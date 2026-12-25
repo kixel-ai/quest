@@ -9,6 +9,7 @@ import {
 	GitHubReader,
 	reading,
 } from "@kixel-ai/quest-github/client";
+import type { Schema } from "@kixel-ai/quest-protocol/schema";
 import { Command, Option } from "commander";
 import { description } from "../../package.json";
 import { baseMergeReaches, tokenFetch } from "../pr/base-merge";
@@ -42,6 +43,18 @@ export const DOCS = "https://github.com/kixel-ai/quest/blob/main/docs";
 /** Help for the token a command that writes to GitHub uses. */
 export const FORGE_WRITES = "Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. ";
 
+/** A read command's `--json`, holding the schema of what it prints, which `quest schema` prints. */
+export class JsonOption<T> extends Option {
+	constructor(
+		readonly output: Schema<T>,
+		description: string,
+	) {
+		super("--json", description);
+	}
+}
+
+type Immutable<T> = T extends object ? { readonly [K in keyof T]: Immutable<T[K]> } : T;
+
 /** The exit code a command leaves: `pending`'s once it settles, else `code`. */
 interface Outcome {
 	pending?: Promise<number>;
@@ -58,6 +71,8 @@ export function createCli(argv: string[], out: Output) {
 	const print = (line: string): void => {
 		out.stdout(`${line}\n`);
 	};
+	/** Print `value` as one line of what a `--json` option's `output` describes. */
+	const printJson = <T>(_output: Schema<T>, value: Immutable<T>): void => print(JSON.stringify(value));
 	const warn = (line: string): void => {
 		out.stderr(`quest: ${line}\n`);
 	};
@@ -235,6 +250,7 @@ export function createCli(argv: string[], out: Output) {
 		program,
 		root,
 		print,
+		printJson,
 		warn,
 		settle,
 		flushRecords,

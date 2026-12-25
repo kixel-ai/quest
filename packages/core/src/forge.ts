@@ -1,7 +1,8 @@
 // The types quest reads from GitHub and writes to it: pull request, check, review, hold, and queue state, claims,
 // activity to wait on, and a PR's discussion; and what opening, holding, and picking a PR take and return.
 
-import type { IdleReason } from "./idle";
+import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
+import { IDLE_REASONS } from "./idle";
 
 /** A GitHub repository, by owner and name. */
 export interface Repository {
@@ -20,47 +21,60 @@ export class InputError extends Error {}
 /** GitHub or a claim refused the request, such as someone else holding the PR; distinct from a failure. */
 export class Refusal extends Error {}
 
-/** A check run or commit status on the head, as `quest status` prints it. */
-export interface Check {
-	name: string;
-	required: boolean;
+const check = s.object({
+	name: s.string(),
+	required: s.boolean,
 	/** The lowercased check-run conclusion or status, or commit-status state. */
-	result: string;
-	url: string | null;
-}
+	result: s.string(),
+	url: s.nullable(s.string()),
+});
+
+/** A check run or commit status on the head, as `quest status` prints it. */
+export type Check = Infer<typeof check>;
+
+const review = s.object({
+	reviewer: s.string(),
+	/** approved, changes_requested, commented, or dismissed. */
+	state: s.string(),
+	/** Whether the review was submitted against the current head. */
+	current: s.boolean,
+	commit: s.nullable(s.string()),
+	submittedAt: s.string(),
+	url: s.string(),
+});
 
 /** A reviewer's latest submitted review. */
-export interface Review {
-	reviewer: string;
-	/** approved, changes_requested, commented, or dismissed. */
-	state: string;
-	/** Whether the review was submitted against the current head. */
-	current: boolean;
-	commit: string | null;
-	submittedAt: string;
-	url: string;
-}
+export type Review = Infer<typeof review>;
+
+const reaction = s.object({
+	content: s.string(),
+	actor: s.string(),
+	createdAt: s.string(),
+	/** The PR or review reacted to. */
+	url: s.string(),
+});
 
 /** A reaction on the PR or one of its reviews. */
-export interface Reaction {
-	content: string;
-	actor: string;
-	createdAt: string;
-	/** The PR or review reacted to. */
-	url: string;
-}
+export type Reaction = Infer<typeof reaction>;
+
+const thread = s.object({
+	id: s.string(),
+	path: s.string(),
+	/** The line on the current diff, or the original line once outdated. */
+	line: s.nullable(s.number()),
+	outdated: s.boolean,
+	lastAuthor: s.string(),
+	/** The thread's latest comment. */
+	url: s.string(),
+});
 
 /** An unresolved review thread. */
-export interface Thread {
-	id: string;
-	path: string;
-	/** The line on the current diff, or the original line once outdated. */
-	line: number | null;
-	outdated: boolean;
-	lastAuthor: string;
-	/** The thread's latest comment. */
-	url: string;
-}
+export type Thread = Infer<typeof thread>;
+
+const reviewRecord = s.object({
+	state: s.enum(["current", "diff-identical", "stale", "unknown"]),
+	head: s.string(),
+});
 
 /**
  * The commit holding the review that counts, which a passing `quest review` status of a user who can push attests.
@@ -69,168 +83,193 @@ export interface Thread {
  * one whose diff differs otherwise; `unknown` one that cannot be compared, such as a
  * diff too large to render.
  */
-export interface ReviewRecord {
-	state: "current" | "diff-identical" | "stale" | "unknown";
-	head: string;
-}
+export type ReviewRecord = Infer<typeof reviewRecord>;
+
+const signal = s.object({
+	/** `finding`: on the head, from an online reviewer the base requires. `decision`: a marked comment newer than the head's commit. */
+	kind: s.enum(["finding", "decision"]),
+	/** The review, thread, or comment that raised it. */
+	url: s.string(),
+	author: s.string(),
+	/** The finding's title or thread's first line, or the decision's first line. */
+	text: s.string(),
+});
 
 /** One signal on a PR's head that holds it from landing until it is fixed or answered. */
-export interface Signal {
-	/** `finding`: on the head, from an online reviewer the base requires. `decision`: a marked comment newer than the head's commit. */
-	kind: "finding" | "decision";
-	/** The review, thread, or comment that raised it. */
-	url: string;
-	author: string;
-	/** The finding's title or thread's first line, or the decision's first line. */
-	text: string;
-}
+export type Signal = Infer<typeof signal>;
+
+const holdFact = s.object({
+	label: s.string(),
+	/** Null when the acquisition is older than the available timeline. */
+	token: s.nullable(s.string()),
+	takenAt: s.nullable(s.string()),
+	age: s.nullable(s.string()),
+	/** GitHub's verified event URL; the opaque token is not a browser anchor. */
+	eventUrl: s.nullable(s.string()),
+});
 
 /** A hold label on a PR, and the event that took it when the timeline still shows it. */
-export interface HoldFact {
-	label: string;
-	/** Null when the acquisition is older than the available timeline. */
-	token: string | null;
-	takenAt: string | null;
-	age: string | null;
-	/** GitHub's verified event URL; the opaque token is not a browser anchor. */
-	eventUrl: string | null;
-}
+export type HoldFact = Infer<typeof holdFact>;
+
+const starterHold = s.object({
+	lastActive: s.string(),
+	age: s.string(),
+	url: s.string(),
+});
 
 /** A draft its starter still holds: one not handed back with `## Waiting`. */
-export interface StarterHold {
-	lastActive: string;
-	age: string;
-	url: string;
-}
+export type StarterHold = Infer<typeof starterHold>;
 
 /** A contributor PR's security pass on its head and current body, as `quest status` reports it. */
 export const SECURITY_PASSES = ["clear", "failed", "stale-body", "missing"] as const;
 export type SecurityPass = (typeof SECURITY_PASSES)[number];
 
-/** Everything `quest status` reports about a PR. */
-export interface Status {
-	url: string;
+const pullState = s.enum(["open", "closed", "merged"]);
+
+/** What `quest status --json` prints of each PR. */
+export const status = s.object({
+	url: s.string(),
 	/** The PR author and whether they can push to its base, or null when GitHub does not say. */
-	author: { login: string; access: "write" | "read" } | null;
-	state: "open" | "closed" | "merged";
-	draft: boolean;
-	head: string;
-	mergeable: string;
-	mergeState: string;
-	reviewDecision: string | null;
+	author: s.nullable(s.object({ login: s.string(), access: s.enum(["write", "read"]) })),
+	state: pullState,
+	draft: s.boolean,
+	head: s.string(),
+	mergeable: s.string(),
+	mergeState: s.string(),
+	reviewDecision: s.nullable(s.string()),
 	/** `head` is the head it was enabled on, or null when that cannot be told. */
-	autoMerge: { method: string; enabledBy: string; enabledAt: string; head: string | null } | null;
-	mergeQueue: { state: string; position: number; enqueuedAt: string } | null;
+	autoMerge: s.nullable(
+		s.object({ method: s.string(), enabledBy: s.string(), enabledAt: s.string(), head: s.nullable(s.string()) }),
+	),
+	mergeQueue: s.nullable(s.object({ state: s.string(), position: s.number(), enqueuedAt: s.string() })),
 	/**
 	 * The latest exit from the merge queue, auto-merge, or `quest land`'s queue, and the reason for it;
 	 * null once the PR is queued again.
 	 */
-	landingStopped: { reason: string; actor: string; at: string } | null;
-	checks: { state: string | null; passed: number; failing: Check[]; pending: Check[]; expected: Check[] };
+	landingStopped: s.nullable(s.object({ reason: s.string(), actor: s.string(), at: s.string() })),
+	checks: s.object({
+		state: s.nullable(s.string()),
+		passed: s.number(),
+		failing: s.array(check),
+		pending: s.array(check),
+		expected: s.array(check),
+	}),
 	/** Each reviewer's latest submitted review, oldest first. */
-	reviews: Review[];
+	reviews: s.array(review),
 	/** The online reviewers whose rounds on the head have reached the point where the user decides. */
-	checkpoints: { reviewer: string; round: number; url: string }[];
+	checkpoints: s.array(s.object({ reviewer: s.string(), round: s.number(), url: s.string() })),
 	/**
 	 * Null when no writer's passing `quest review` status on a commit of the PR counts for the head.
 	 * `localReview` is whether that status attests a local reviewer's round, false only for a low head an older
 	 * `quest` passed with none.
 	 */
-	reviewRecord: (ReviewRecord & { localReview: boolean }) | null;
+	reviewRecord: s.nullable(s.object({ ...reviewRecord.shape, localReview: s.boolean })),
 	/**
 	 * Why the check of whether the head only merged the base since a review failed, as without a clone, when that leaves
 	 * `reviewRecord` `unknown`: its pass may still count.
 	 */
-	reviewUnread?: string;
+	reviewUnread: s.optional(s.string()),
 	/**
 	 * A contributor PR's security pass: `clear` or `failed` as a writer's `quest review` status on the head itself attests
 	 * it for the PR's current body, `stale-body` when the body changed since, and `missing` when no such status names
 	 * one. Null for a PR whose author can push.
 	 */
-	securityPass: SecurityPass | null;
+	securityPass: s.nullable(s.enum(SECURITY_PASSES)),
 	/**
 	 * Whether a contributor PR needs no security pass, as a bot's head in the base repository itself; a field of its own
 	 * so a pinned client that predates it drops it and still reads `securityPass`.
 	 */
-	securityPassExempt: boolean;
+	securityPassExempt: s.boolean,
 	/**
 	 * Whether the counted pass attests unsettled decisions
 	 * (`pending`) or none (`clear`); absent when no passing review counts, or from a Kixel Quest predating it. Only
 	 * `clear` permits automatic merge selection; `pending` never blocks a maintainer's pick.
 	 */
-	decisions?: "pending" | "clear";
-	reactions: Reaction[];
+	decisions: s.optional(s.enum(["pending", "clear"])),
+	reactions: s.array(reaction),
 	/** Unresolved review threads, oldest first. */
-	threads: Thread[];
+	threads: s.array(thread),
 	/** What holds the head from landing: unanswered findings on it from online reviewers the base requires, and newer maintainer decisions. */
-	signals: Signal[];
+	signals: s.array(signal),
 	/**
 	 * The unsettled `AFK (unsure):` items in the body's `## Decisions`, which `quest merge --land` refuses until
 	 * `/quest-back` settles them; absent from a Kixel Quest predating it.
 	 */
-	afkUnsure?: number;
-	holds: HoldFact[];
-	starterHold: StarterHold | null;
+	afkUnsure: s.optional(s.number()),
+	holds: s.array(holdFact),
+	starterHold: s.nullable(starterHold),
 	/** When work last happened on an open PR, as {@link PullTriage.idleSince} gives it, and how long ago; null once closed. */
-	idleSince: string | null;
-	idleAge: string | null;
+	idleSince: s.nullable(s.string()),
+	idleAge: s.nullable(s.string()),
 	/** What an open PR waits on; null once closed. */
-	idleReason: IdleReason | null;
+	idleReason: s.nullable(s.enum(IDLE_REASONS)),
 	/**
 	 * Whether a review checkpoint locks an open PR until the user picks, which `idleReason` names only when nothing ahead
 	 * of it does; absent from a Kixel Quest predating it.
 	 */
-	locked?: boolean;
+	locked: s.optional(s.boolean),
 	/** Always empty. Quest v0.32.1 and older require it, and Kixel Quest serves clients pinned that far back. */
-	duplicates: [];
-}
+	duplicates: s.transform(s.array(s.unknown, { max: 0 }), (): [] => []),
+});
+
+/** Everything `quest status` reports about a PR. */
+export type Status = Infer<typeof status>;
+
+const comment = s.object({
+	author: s.string(),
+	body: s.string(),
+	createdAt: s.string(),
+	url: s.string(),
+});
 
 /** A comment on a PR, or in one of its review threads. */
-export interface Comment {
-	author: string;
-	body: string;
-	createdAt: string;
-	url: string;
-}
+export type Comment = Infer<typeof comment>;
+
+const postedReview = s.object({
+	reviewer: s.string(),
+	/** approved, changes_requested, commented, or dismissed. */
+	state: s.string(),
+	body: s.string(),
+	commit: s.nullable(s.string()),
+	submittedAt: s.string(),
+	url: s.string(),
+});
 
 /** A submitted review and its body; its inline comments are in its threads. */
-export interface PostedReview {
-	reviewer: string;
-	/** approved, changes_requested, commented, or dismissed. */
-	state: string;
-	body: string;
-	commit: string | null;
-	submittedAt: string;
-	url: string;
-}
+export type PostedReview = Infer<typeof postedReview>;
+
+const reviewThread = s.object({
+	/** The ID `quest pr comment --thread` and `quest pr resolve` take. */
+	id: s.string(),
+	path: s.string(),
+	/** The line on the current diff, or the original line once outdated. */
+	line: s.nullable(s.number()),
+	outdated: s.boolean,
+	resolved: s.boolean,
+	comments: s.array(comment),
+});
 
 /** A review thread on a line of the diff, and its comments, oldest first. */
-export interface ReviewThread {
-	/** The ID `quest pr comment --thread` and `quest pr resolve` take. */
-	id: string;
-	path: string;
-	/** The line on the current diff, or the original line once outdated. */
-	line: number | null;
-	outdated: boolean;
-	resolved: boolean;
-	comments: Comment[];
-}
+export type ReviewThread = Infer<typeof reviewThread>;
+
+/** What `quest pr view --json` prints. */
+export const pullView = s.object({
+	url: s.string(),
+	title: s.string(),
+	author: s.string(),
+	state: pullState,
+	draft: s.boolean,
+	body: s.string(),
+	/** Comments on the PR itself, oldest first. */
+	comments: s.array(comment),
+	/** Every submitted review, oldest first. */
+	reviews: s.array(postedReview),
+	/** Every review thread, resolved ones included, by its first comment. */
+	threads: s.array(reviewThread),
+});
 
 /** A PR's title, body, and discussion, as `quest pr view` prints them. */
-export interface PullView {
-	url: string;
-	title: string;
-	author: string;
-	state: Status["state"];
-	draft: boolean;
-	body: string;
-	/** Comments on the PR itself, oldest first. */
-	comments: Comment[];
-	/** Every submitted review, oldest first. */
-	reviews: PostedReview[];
-	/** Every review thread, resolved ones included, by its first comment. */
-	threads: ReviewThread[];
-}
+export type PullView = Infer<typeof pullView>;
 
 /** An open PR, from any head repository, as the claim checks read it. */
 export interface OpenPull {
@@ -253,62 +292,68 @@ export interface OpenPull {
 	body: string;
 }
 
-/**
- * An open PR's state as one sweep over every open PR reads it, enough to triage without a `quest status` per PR. It
- * trusts nothing: `quest status` still decides whether a review counts or a PR may land.
- */
-export interface PullTriage {
-	draft: boolean;
+const pullTriage = s.object({
+	draft: s.boolean,
 	/** The branch it merges into. */
-	base: string;
+	base: s.string(),
 	/** The head branch's name. */
-	headRef: string;
-	headSha: string;
+	headRef: s.string(),
+	headSha: s.string(),
 	/** Null once the author's account is deleted. */
-	author: string | null;
+	author: s.nullable(s.string()),
 	/** ISO time of the last push, comment, edit, or label. */
-	updatedAt: string;
+	updatedAt: s.string(),
 	/**
 	 * ISO time of the last work on it: its opening, latest push, hold change, `quest review` status, or comment by a
 	 * person with a role in the repository. Unlike `updatedAt`, a bot's comment never moves it.
 	 */
-	idleSince: string;
+	idleSince: s.string(),
 	/** What it waits on, the first that applies; `actionable` when a session can advance it now. */
-	idleReason: IdleReason;
+	idleReason: s.enum(IDLE_REASONS),
 	/** `mergeable`, `conflicting`, or `unknown` while GitHub computes it, as `quest status` reports it. */
-	mergeable: string;
+	mergeable: s.string(),
 	/** Its body has a `## Waiting` section, so it waits on the maintainer. */
-	handedBack: boolean;
+	handedBack: s.boolean,
 	/** The unsettled `AFK (unsure):` items in its body's `## Decisions`, which `quest merge --land` refuses. */
-	afkUnsure: number;
+	afkUnsure: s.number(),
 	/** The hold label on it, such as `quest:active`, if any. */
-	hold: string | null;
+	hold: s.nullable(s.string()),
 	/**
 	 * ISO time the hold label was last added; null without a hold, or when the event is past the timeline window read,
 	 * so a later comment or edit never makes a stale hold look fresh.
 	 */
-	holdTakenAt: string | null;
+	holdTakenAt: s.nullable(s.string()),
 	/** Auto-merge is enabled, as `quest merge` does when the base has no merge queue. */
-	autoMerge: boolean;
+	autoMerge: s.boolean,
 	/** It is in its base's native merge queue. */
-	inMergeQueue: boolean;
+	inMergeQueue: s.boolean,
 	/**
 	 * The `quest review` commit status on the head, raw: its state (`success`, `failure`, `pending`, `error`) and
 	 * description. Advisory only, since anyone with commit-status access can set it; null when the head has none.
 	 */
-	reviewStatus: { state: string; description: string | null } | null;
-}
+	reviewStatus: s.nullable(s.object({ state: s.string(), description: s.nullable(s.string()) })),
+});
+
+/**
+ * An open PR's state as one sweep over every open PR reads it, enough to triage without a `quest status` per PR. It
+ * trusts nothing: `quest status` still decides whether a review counts or a PR may land.
+ */
+export type PullTriage = Infer<typeof pullTriage>;
+
+/** What `quest pr list --json` prints of each PR. */
+export const pullFiles = s.object({
+	...s.partial(pullTriage.shape),
+	number: s.number(),
+	url: s.string(),
+	/** Every path the PR adds, changes, or removes; renames list the new path and, at GitHub's REST cap, the old path too. */
+	files: s.array(s.string()),
+});
 
 /**
  * An open PR, its triage state, and the paths it changes, as `quest pr list` prints them. Triage fields are absent
  * from a Kixel Quest predating them.
  */
-export interface PullFiles extends Partial<PullTriage> {
-	number: number;
-	url: string;
-	/** Every path the PR adds, changes, or removes; renames list the new path and, at GitHub's REST cap, the old path too. */
-	files: string[];
-}
+export type PullFiles = Infer<typeof pullFiles>;
 
 /** A held quest branch, and the open PR from it if there is one. */
 export interface Claim {

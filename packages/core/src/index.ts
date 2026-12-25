@@ -32,7 +32,6 @@ export {
 	REVIEW_DECISION_STATUSES,
 	REVIEW_DECISIONS,
 } from "@kixel-ai/quest-protocol/ingest";
-export { parser } from "@kixel-ai/quest-protocol/parse";
 export {
 	type DecisionLookupRef,
 	type HeldPullRef,
@@ -69,6 +68,7 @@ export {
 	QUOTA_AGE,
 	type QuotaUpload,
 } from "@kixel-ai/quest-protocol/quota";
+export * as schema from "@kixel-ai/quest-protocol/schema";
 export {
 	parseTaskCacheEvent,
 	parseTaskLookup,
@@ -162,6 +162,7 @@ export {
 	has,
 	holds,
 	hosts,
+	hostsNamed,
 	isEpic,
 	isMilestone,
 	isQuest,
@@ -219,6 +220,8 @@ export {
 	type PullRequest,
 	type PullTriage,
 	type PullView,
+	pullFiles,
+	pullView,
 	type Reaction,
 	Refusal,
 	type Repository,
@@ -229,6 +232,7 @@ export {
 	type Signal,
 	type StarterHold,
 	type Status,
+	status,
 	type Thread,
 	type WaitEvent,
 	type Watch,
@@ -383,6 +387,7 @@ export {
 	type CarriedRun,
 	type FindingOutcome,
 	type FindingRef,
+	findingOutcomes,
 	type OutcomesRefused,
 	outcomeKey,
 	type PostedCarry,
@@ -398,6 +403,7 @@ export {
 	parseReviewDecision,
 	parseReviews,
 	parseWorkerReviews,
+	postedCopy,
 	type ReviewDecision,
 	type ReviewedRun,
 	type ReviewRun,
@@ -433,15 +439,19 @@ export {
 export { type Superseded, supersededPulls } from "./supersedes";
 export {
 	type CheckedWait,
+	checkedWait,
 	type Draft,
 	type Gate,
+	gate,
 	gating,
 	type RankedQuest,
+	rankedQuest,
 	ranking,
 	unblocked,
 	type WaitingCheck,
 	type WaitingQuest,
 	waiting,
+	waitingQuest,
 } from "./unblocked";
 export {
 	type Action,

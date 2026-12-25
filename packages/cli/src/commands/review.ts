@@ -3,12 +3,13 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { InputError, type Routing, SIZES, type Size } from "@kixel-ai/quest-core";
+import { s } from "@kixel-ai/quest-protocol/schema";
 import { Argument, Option } from "commander";
 import { OWN_REVIEW, runsFromCheckout, runsFromHead } from "../ci/own-build";
 import { knownWriters } from "../pr/writers";
-import { ReviewerUnavailableError, ReviewInputError, ReviewOutageError } from "../review/errors";
+import { ReviewerUnavailableError, ReviewInputError, ReviewOutageError, skip } from "../review/errors";
 import { REVIEW_HARNESSES, type ReviewHarness } from "../review/harness";
-import { readiness, reviewerEntries } from "../review/host";
+import { readiness, reviewerEntries, reviewersOutput } from "../review/host";
 import {
 	ARM_NAMES,
 	type Arm,
@@ -16,6 +17,7 @@ import {
 	MODEL_ROLES,
 	type Model,
 	type ModelRole,
+	model,
 	REVIEWS,
 	sameEntry,
 	WRITER_MODELS,
@@ -27,6 +29,7 @@ import {
 	pullModels,
 	pullOn,
 	type Recorded,
+	recordOutcome,
 	recordRounds,
 	requirePosting,
 	reviewAuthor,
@@ -35,13 +38,13 @@ import {
 import { nextStep, roundLines } from "../review/report";
 import { review } from "../review/review";
 import { postedLevel } from "../review/size";
-import type { Started } from "../review/types";
+import { flagged, round, type Started, tally, unneeded } from "../review/types";
 import { invokingSession } from "../telemetry/implementer";
 import { passedEntry, type RouteOptions, routeLine } from "../telemetry/route-command";
 import { queue } from "../telemetry/send";
 import type { Fork } from "../telemetry/sessions";
 import { effortLevel, nonEmpty } from "./arguments";
-import { type Cli, DOCS, UsageError } from "./cli";
+import { type Cli, DOCS, JsonOption, UsageError } from "./cli";
 
 /** quest review's exit code for `error`: 2 for a usage error, 3 when no reviewer could run, else 1. */
 function reviewFailure({ out, warn }: Cli, error: unknown): number {
@@ -63,9 +66,37 @@ interface ModelsOptions {
 	json?: boolean;
 }
 
+const modelsOutput = s.array(
+	s.object({
+		...model.shape,
+		/** With `--route`, the command that records the entry's routing. */
+		routeCommand: s.optional(s.string()),
+	}),
+);
+
+/** What a run of `quest review --json` prints. */
+const runOutput = s.object({
+	/** One per reviewer. */
+	rounds: s.array(round),
+	/** Every reviewer's findings across the branch's rounds. */
+	tallies: s.array(tally),
+	level: s.enum(SIZES),
+	skipped: s.array(skip),
+	/** The second reviewer the round skipped. */
+	unneeded: s.nullable(unneeded),
+	/** The branch's flagged decisions. */
+	decisions: s.array(flagged),
+	/** The acceptance reason under `--accept`. */
+	accepted: s.nullable(s.string()),
+	record: s.nullable(recordOutcome),
+	next: s.string(),
+});
+
+const reviewOutput = s.union(runOutput, reviewersOutput);
+
 /** Register `quest models`. */
 export function registerModels(cli: Cli): void {
-	const { print, program } = cli;
+	const { print, printJson, program } = cli;
 	program
 		.command("models")
 		.summary("Print the harnesses, models, and efforts for a role and size, ranked")
@@ -75,8 +106,8 @@ export function registerModels(cli: Cli): void {
 				"can run reviews an XS or S PR; the first two review a larger one, a contributor's, or one that changes " +
 				"workflows, actions, or CODEOWNERS. --arm with --cohort prints a writer A/B arm's entry at the " +
 				"size its cohort enrolls, and refuses an ended cohort.\n\n" +
-				"Prints harness, model, and effort per line, tab-separated; --json prints an array of {harness, " +
-				"model, effort} objects. --route prints each entry's `quest records route` command instead, for the " +
+				"Prints harness, model, and effort per line, tab-separated; `quest schema models` " +
+				"prints the fields of --json. --route prints each entry's `quest records route` command instead, for the " +
 				"brief of the session that runs it, or adds it to the JSON as routeCommand. Name each entry you skip " +
 				"with --passed, which drops it and adds the flag to the commands below it.\n\n" +
 				`${DOCS}/routing.md`,
@@ -91,7 +122,7 @@ export function registerModels(cli: Cli): void {
 			"With --route, an entry skipped as missing, logged-out, or limited (repeatable)",
 			passedEntry,
 		)
-		.option("--json", "Print a JSON array")
+		.addOption(new JsonOption(modelsOutput, "Print a JSON array"))
 		.action((size: Size, options: ModelsOptions) => {
 			const { arm, cohort, passed = [] } = options;
 			if (passed.length && !options.route) throw new UsageError("--passed needs --route");
@@ -130,7 +161,7 @@ export function registerModels(cli: Cli): void {
 					routeCommand: routeLine(size, entry, { arm, cohort, passed: above(entry) }),
 				}));
 			}
-			if (options.json) print(JSON.stringify(entries));
+			if (options.json) printJson(modelsOutput, entries);
 			else
 				for (const e of entries as readonly (Model & { routeCommand?: string })[])
 					print(e.routeCommand ?? [e.harness, e.model, e.effort].join("\t"));
@@ -139,7 +170,7 @@ export function registerModels(cli: Cli): void {
 
 /** Register `quest review`. */
 export function registerReview(cli: Cli): void {
-	const { claimDependencies, flushRecords, out, outcome, postingDeps, print, program, root, warn } = cli;
+	const { claimDependencies, flushRecords, out, outcome, postingDeps, print, printJson, program, root, warn } = cli;
 	program
 		.command("review")
 		.summary("Have a model no weaker than the PR's writers review the committed branch, read-only")
@@ -205,7 +236,7 @@ export function registerReview(cli: Cli): void {
 			"--reviewers",
 			"Print every reviewer a level seats and whether each harness can run here, running no reviewer",
 		)
-		.option("--json", "Print one JSON object")
+		.addOption(new JsonOption(reviewOutput, "Print one JSON object, whose fields `quest schema review` prints"))
 		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
 		.action(
 			(options: {
@@ -232,7 +263,7 @@ export function registerReview(cli: Cli): void {
 					outcome.pending = readiness(process.env).then(
 						(harnesses) => {
 							const reviewers = reviewerEntries();
-							if (options.json) print(JSON.stringify({ reviewers, harnesses }));
+							if (options.json) printJson(reviewersOutput, { reviewers, harnesses });
 							else {
 								for (const e of reviewers) print(`reviewer ${e.harness} ${e.model} ${e.effort}`);
 								for (const h of harnesses)
@@ -372,19 +403,17 @@ export function registerReview(cli: Cli): void {
 									? `next stop: nothing was recorded, so ${OWN_REVIEW}`
 									: step;
 						if (options.json)
-							print(
-								JSON.stringify({
-									rounds,
-									tallies,
-									level: reviewed.level,
-									skipped,
-									unneeded: reviewed.unneeded ?? null,
-									decisions: reviewed.decisions ?? [],
-									accepted: reviewed.accepted ?? null,
-									record: record ?? null,
-									next,
-								}),
-							);
+							printJson(runOutput, {
+								rounds,
+								tallies,
+								level: reviewed.level,
+								skipped,
+								unneeded: reviewed.unneeded ?? null,
+								decisions: reviewed.decisions ?? [],
+								accepted: reviewed.accepted ?? null,
+								record: record ?? null,
+								next,
+							});
 						else {
 							for (const line of roundLines(reviewed)) print(line);
 							if (record !== undefined)

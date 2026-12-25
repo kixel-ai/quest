@@ -5,6 +5,7 @@
 // `(Recommended)`, is a decision a client can render as buttons. The same
 // heading hands a draft PR back (claim.ts).
 
+import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import type { Bullet, Doc, Entry, NestedList, Part } from "./doc";
 import { ancestors, entries } from "./doc";
 
@@ -14,51 +15,57 @@ export const WAITING = "Waiting";
 /** The party that names the maintainer: a decision or action only they can take. */
 export const MAINTAINER = "Maintainer";
 
+const item = {
+	/** 1-based source line, for findings. */
+	line: s.number(),
+	/** Who acts, as the item opens: `Maintainer`, or an outside party. */
+	party: s.string(),
+	/** The condition, and how to check or advance it; a decision's leaves out its choice list. */
+	text: s.string(),
+};
+
+export const prose = s.object({
+	...item,
+	kind: s.literal("prose"),
+	/** Set on a `Maintainer (PC):` item read as prose for its malformed choice list, so `--no-pc` still skips it. */
+	pc: s.optional(s.literal(true)),
+});
+
+/** An item read as written: an outside party's condition, or a maintainer's item without a marked choice list. */
+export type Prose = Infer<typeof prose>;
+
+const choice = s.object({
+	label: s.string(),
+	description: s.nullable(s.string()),
+	/** The one choice marked `(Recommended)`. */
+	recommended: s.boolean,
+});
+
+/** One option of a decision, written `label` or `label - description`. */
+export type Choice = Infer<typeof choice>;
+
+export const decision = s.object({ ...item, kind: s.literal("decision"), choices: s.array(choice) });
+
+/** The maintainer's choice among the options its choice list gives. */
+export type Decision = Infer<typeof decision>;
+
+export const action = s.object({
+	...item,
+	kind: s.literal("action"),
+	/** A step they can take only at one of their computers, opened as `Maintainer (PC):`. */
+	pc: s.boolean,
+});
+
+/** A step only the maintainer can take, opened as `Maintainer (action):` or `Maintainer (PC):`. */
+export type Action = Infer<typeof action>;
+
 /** One item of a `## Waiting` section, by the kind of answer it needs. */
 export type Wait = Prose | Decision | Action;
 
-interface Item {
-	/** 1-based source line, for findings. */
-	line: number;
-	/** Who acts, as the item opens: `Maintainer`, or an outside party. */
-	party: string;
-	/** The condition, and how to check or advance it; a decision's leaves out its choice list. */
-	text: string;
-}
-
-/** An item read as written: an outside party's condition, or a maintainer's item without a marked choice list. */
-export interface Prose extends Item {
-	kind: "prose";
-	/** Set on a `Maintainer (PC):` item read as prose for its malformed choice list, so `--no-pc` still skips it. */
-	pc?: true;
-}
-
-/** The maintainer's choice among the options its choice list gives. */
-export interface Decision extends Item {
-	kind: "decision";
-	choices: Choice[];
-}
-
-/** A step only the maintainer can take, opened as `Maintainer (action):` or `Maintainer (PC):`. */
-export interface Action extends Item {
-	kind: "action";
-	/** A step they can take only at one of their computers, opened as `Maintainer (PC):`. */
-	pc: boolean;
-}
-
-/** One option of a decision, written `label` or `label - description`. */
-export interface Choice {
-	label: string;
-	description: string | null;
-	/** The one choice marked `(Recommended)`. */
-	recommended: boolean;
-}
+export const waitProblem = s.object({ line: s.number(), message: s.string() });
 
 /** A malformed choice list, which `quest check` rejects and a draft's hand-back reads as prose. */
-export interface WaitProblem {
-	line: number;
-	message: string;
-}
+export type WaitProblem = Infer<typeof waitProblem>;
 
 /** An item as `readWait` reads it: `null` when it does not open with its party. */
 export interface ReadWait {

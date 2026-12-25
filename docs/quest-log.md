@@ -86,7 +86,7 @@ Each plain output line contains the count, a tab, and the path. `--json` prints 
 when no quests are ready, and gives each quest the `hosts` its `## Hosts`
 section names as `{os, arch, nix}`, the `size` whose list ranks it, its `role` (`code` by default, or `advice` from `## Role`), its writer A/B `arm` and
 `cohort`, and the ranked `models` that run it, as [Route work by size](routing.md)
-describes; `--limit <count>`
+describes (`quest schema unblocked` prints its fields); `--limit <count>`
 requires a positive integer.
 In `## Hosts`, put one token per bullet with an optional reason, such as
 `- linux - needs namespaces`. Match any listed OS (`linux`, `macos`, `windows`)
@@ -185,8 +185,8 @@ blocked quests the quest's own waits stall alone and jointly with other
 waits, whether the quest is otherwise ready or still blocked, its path or the draft's URL, and
 the item with a decision's choices; `--maintainer` keeps only the
 maintainer's, `--no-pc` drops the `Maintainer (PC):` ones for a session away
-from your computers, and `--json` prints `{path, pr, dependents, ready, gates, waits,
-problems}` objects. Quest entries also carry `hosts` as in `unblocked --json`.
+from your computers, and `--json` prints an array, whose fields `quest schema waiting`
+prints. Quest entries also carry `hosts` as in `unblocked --json`.
 The `gates` field is `{alone, jointly}`, `problems` listing a draft's malformed choice lists as
 `{line, message}`. Each wait is `{line, party, kind, text}`: a decision adds `choices:
 [{label, description, recommended}]` and leaves its choice list out of `text`,

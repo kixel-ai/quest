@@ -1,8 +1,9 @@
 // Why a reviewer, or a whole run, gave no verdict, and the models a run passed over.
 
 import type { PassedReason, Size } from "@kixel-ai/quest-core";
+import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import type { HarnessName } from "./harness";
-import type { Model } from "./models";
+import { type Model, model } from "./models";
 import { flat } from "./types";
 
 /** A mistake in the arguments, checkout, or environment, reported as a usage error. */
@@ -103,12 +104,15 @@ export function passedReason(error: ReviewerUnavailableError | undefined): Passe
 	return null;
 }
 
-/** A reviewer the size ranks that a run passed over, since it could not run, and why. */
-export interface Skip extends Model {
-	reason: string;
+export const skip = s.object({
+	...model.shape,
+	reason: s.string(),
 	/** The status timeout or the declining reviewer’s rationale. */
-	detail?: string;
-}
+	detail: s.optional(s.string()),
+});
+
+/** A reviewer the size ranks that a run passed over, since it could not run, and why. */
+export type Skip = Infer<typeof skip>;
 
 /** A skipped model as `quest review` prints it, after `skipped `. */
 export const skipLine = (skip: Skip) =>

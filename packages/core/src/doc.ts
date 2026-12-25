@@ -157,9 +157,10 @@ export function questBranch(path: string): string {
 	return path.replace(/\.md$/, "");
 }
 
-/** The t-shirt sizes a quest's title gives it, smallest first. */
 import { SIZES, type Size } from "@kixel-ai/quest-protocol/constants";
+import { s } from "@kixel-ai/quest-protocol/schema";
 
+/** The t-shirt sizes a quest's title gives it, smallest first. */
 export { SIZES, type Size, storedSize } from "@kixel-ai/quest-protocol/constants";
 
 /**
@@ -236,6 +237,9 @@ export type Arch = (typeof ARCH)[number];
 
 /** All valid tokens in a host constraint. */
 export const HOST_TOKENS = [...HOST, ...ARCH, "nix"] as const;
+
+/** The schema of what {@link hosts} reads. */
+export const hostsNamed = s.object({ os: s.array(s.enum(HOST)), arch: s.array(s.enum(ARCH)), nix: s.boolean });
 
 /** The constraint named by one bullet, optionally followed by a reason. */
 export function hostOf(entry: Entry) {

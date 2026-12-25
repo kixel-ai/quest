@@ -326,7 +326,7 @@ test("an invalid artifact fails before requesting OIDC or sending any rows", asy
 				fetch: fake.fetch,
 				now: () => NOW,
 			}),
-		).rejects.toThrow(/CI post/);
+		).rejects.toThrow(/malformed (stage table|CI post)/);
 	}
 	expect(fake.posts).toEqual([]);
 	expect(fake.tokenRequests).toEqual([]);

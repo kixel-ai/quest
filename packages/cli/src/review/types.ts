@@ -1,51 +1,75 @@
 // The records a review keeps and reports, shared by every module that runs, saves, or prints one.
 
-import type { FindingOutcome, ReviewedRun, Routing, SeatRole, Size } from "@kixel-ai/quest-core";
-import type { Security, WriterComment } from "@kixel-ai/quest-github/review-trust";
+import { type FindingOutcome, type Routing, SEATS, SIZES, type Size } from "@kixel-ai/quest-core";
+import type { WriterComment } from "@kixel-ai/quest-github/review-trust";
+import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import type { recorded } from "../telemetry/models-record";
 import type { Untracked } from "../telemetry/untracked";
 import type { Skip } from "./errors";
-import type { HarnessName, ReviewHarness } from "./harness";
+import { HARNESSES, type ReviewHarness } from "./harness";
 
 export const SEVERITIES = ["high", "medium", "low"] as const;
 
 /** What became of a finding by the next round: the head fixes it, the author's refutation holds, or it still holds. */
 export const DISPOSITIONS = ["fixed", "refuted", "open"] as const;
 
-export interface Finding {
+/**
+ * A seat beside the pick, on a multi-seat level (`third` is kept for historical records).
+ */
+export type ExtraSeat = "second" | "third";
+/** Every seat past the first, in order. */
+export const EXTRA_SEATS: readonly ExtraSeat[] = ["second", "third"];
+
+const seatId = s.object({ reviewer: s.enum(HARNESSES), seat: s.optional(s.enum(EXTRA_SEATS)) });
+
+/** A reviewer's seat on a branch: its harness, and its seat beside the pick, if any. */
+export type SeatId = Infer<typeof seatId>;
+
+const finding = s.object({
 	/** Repository-relative path. */
-	file: string;
+	file: s.string(),
 	/** The line at the reviewed head, or null when no single line fits. */
-	line: number | null;
-	severity: (typeof SEVERITIES)[number];
-	title: string;
+	line: s.nullable(s.number()),
+	severity: s.enum(SEVERITIES),
+	title: s.string(),
 	/** The concrete scenario, the input or state and the wrong result, then the recommended fix. */
-	body: string;
+	body: s.string(),
 	/** The number of the last round's finding this one reports again, kept open; absent for a new one. */
-	carries?: number;
+	carries: s.optional(s.number()),
 	/** The seat that raised it, where another seat's round carries it, which keeps the credit. */
-	raised?: SeatId;
-}
+	raised: s.optional(seatId),
+});
+
+export type Finding = Infer<typeof finding>;
+
+const { file, line, title, body } = finding.shape;
+const decision = s.object({ file, line, title, body });
 
 /**
  * A consequential choice the change makes that no one asked for, which a reviewer flags for the maintainer's pick: no
  * defect, so it takes no number or answer and never holds the head, but it holds automatic merge selection.
  */
-export type Decision = Pick<Finding, "file" | "line" | "title" | "body">;
+export type Decision = Infer<typeof decision>;
+
+export const flagged = s.object({
+	...decision.shape,
+	seats: s.array(s.enum(SEATS)),
+});
 
 /** A decision the branch's reviewers flagged, with each seat that flagged it, the pick's as `pick`. */
-export interface Flagged extends Decision {
-	seats: SeatRole[];
-}
+export type Flagged = Infer<typeof flagged>;
+
+const settled = s.object({
+	...finding.shape,
+	/** Its number in the last round, counted across every reviewer's findings in order. */
+	number: s.number(),
+	disposition: s.enum(DISPOSITIONS),
+	/** One sentence citing the fix or the refutation's evidence, or why it still holds. */
+	reason: s.string(),
+});
 
 /** A finding of the last round, with what became of it by this one. */
-export interface Settled extends Finding {
-	/** Its number in the last round, counted across every reviewer's findings in order. */
-	number: number;
-	disposition: (typeof DISPOSITIONS)[number];
-	/** One sentence citing the fix or the refutation's evidence, or why it still holds. */
-	reason: string;
-}
+export type Settled = Infer<typeof settled>;
 
 /**
  * A finding an earlier round on the branch settled without a fix: one the author refuted, or the maintainer
@@ -57,59 +81,56 @@ export interface Past extends Finding {
 	reason: string;
 }
 
-/** Tokens one reviewer turn reported; `cached` is the part of `input` read from the prompt cache. */
-export interface Usage {
-	turn: "review" | "findings";
-	input: number;
-	cached: number;
-	output: number;
-}
+const usage = s.object({
+	turn: s.enum(["review", "findings"]),
+	input: s.number(),
+	cached: s.number(),
+	output: s.number(),
+});
 
-/**
- * A seat beside the pick, on a multi-seat level (`third` is kept for historical records).
- */
-export type ExtraSeat = "second" | "third";
-/** Every seat past the first, in order. */
-export const EXTRA_SEATS: readonly ExtraSeat[] = ["second", "third"];
+/** Tokens one reviewer turn reported; `cached` is the part of `input` read from the prompt cache. */
+export type Usage = Infer<typeof usage>;
+
+export const round = s.object({
+	reviewer: s.enum(HARNESSES),
+	/** The seat the round is in, absent for the pick's. */
+	seat: s.optional(s.enum(EXTRA_SEATS)),
+	model: s.string(),
+	effort: s.string(),
+	/** The branch whose session the round continues. */
+	branch: s.string(),
+	/** The PR size that picked the reviewer. */
+	size: s.enum(SIZES),
+	/** Where the size came from: the quest's path on the base, `--size`, or `default`. */
+	sizeFrom: s.string(),
+	session: s.string(),
+	/** 1 for the session's first round. */
+	round: s.number(),
+	base: s.object({ ref: s.string(), sha: s.string() }),
+	head: s.string(),
+	usage: s.array(usage),
+	/** How ready the head is to land, from 0 to 10; see `SCALE`. */
+	score: s.number(),
+	/** One sentence on why. */
+	rationale: s.string(),
+	/** The approach the reviewer would build instead, and why, or null when it found none better. */
+	recommendation: s.nullable(s.string()),
+	/** The findings that hold the head: each a realistic way the change hurts someone, or the wrong direction. */
+	findings: s.array(finding),
+	/** What the reviewer rated low: the author's to take or leave, never held, answered, or carried to a later round. */
+	notes: s.array(finding),
+	/** The decisions the round flagged; absent when none. */
+	decisions: s.optional(s.array(decision)),
+	/** The security pass the reviewer reported on a contributor's PR; absent on a writer's. */
+	securityPass: s.optional(s.enum(["clear", "failed"])),
+	/** The last round's head and its findings, settled by this round; null on the branch's first round. */
+	earlier: s.nullable(s.object({ head: s.string(), findings: s.array(settled) })),
+	/** No reviewer ran, since its last round of this very change left nothing open. */
+	unchanged: s.boolean,
+});
 
 /** One reviewer's finished round, as `quest review` prints it. */
-export interface Round {
-	reviewer: HarnessName;
-	/** The seat the round is in, absent for the pick's. */
-	seat?: ExtraSeat;
-	model: string;
-	effort: string;
-	/** The branch whose session the round continues. */
-	branch: string;
-	/** The PR size that picked the reviewer. */
-	size: Size;
-	/** Where the size came from: the quest's path on the base, `--size`, or `default`. */
-	sizeFrom: string;
-	session: string;
-	/** 1 for the session's first round. */
-	round: number;
-	base: { ref: string; sha: string };
-	head: string;
-	usage: Usage[];
-	/** How ready the head is to land, from 0 to 10; see `SCALE`. */
-	score: number;
-	/** One sentence on why. */
-	rationale: string;
-	/** The approach the reviewer would build instead, and why, or null when it found none better. */
-	recommendation: string | null;
-	/** The findings that hold the head: each a realistic way the change hurts someone, or the wrong direction. */
-	findings: Finding[];
-	/** What the reviewer rated low: the author's to take or leave, never held, answered, or carried to a later round. */
-	notes: Finding[];
-	/** The decisions the round flagged; absent when none. */
-	decisions?: Decision[];
-	/** The security pass the reviewer reported on a contributor's PR; absent on a writer's. */
-	securityPass?: Security["pass"];
-	/** The last round's head and its findings, settled by this round; null on the branch's first round. */
-	earlier: { head: string; findings: Settled[] } | null;
-	/** No reviewer ran, since its last round of this very change left nothing open. */
-	unchanged: boolean;
-}
+export type Round = Infer<typeof round>;
 
 /** Whether a round read nothing: earlier CLIs could save a zero with no findings after a failed review. */
 export const unread = (round: Round) => round.score === 0 && round.findings.length === 0 && round.notes.length === 0;
@@ -221,30 +242,36 @@ export interface Started {
 /** A session a round started, before the run adds the caller’s checkout and the branch reviewed. */
 export type Spent = Omit<Started, "branch" | "cwd">;
 
-/** One reviewer's findings across every round on a branch, which a `--new` session continues. */
-export interface Tally {
-	reviewer: HarnessName;
+const bySeverity = s.object({ high: s.number(), medium: s.number(), low: s.number() });
+
+export const tally = s.object({
+	reviewer: s.enum(HARNESSES),
 	/** The seat's tally, kept apart from the pick's; absent for the pick's. */
-	seat?: ExtraSeat;
+	seat: s.optional(s.enum(EXTRA_SEATS)),
 	/** Its latest round's model, effort, and session, which the record names even once a run leaves it out. */
-	model: string;
-	effort: string;
-	session?: string;
-	rounds: number;
+	model: s.string(),
+	effort: s.string(),
+	session: s.optional(s.string()),
+	rounds: s.number(),
 	/** Each finding it raised, once however many rounds of either seat keep it open, by its latest severity. */
-	findings: Record<(typeof SEVERITIES)[number], number>;
+	findings: bySeverity,
 	/** Its first round's findings by severity, which later rounds leave as they were; absent on a tally begun before. */
-	first?: Record<(typeof SEVERITIES)[number], number>;
-	fixed: number;
-	refuted: number;
-}
+	first: s.optional(bySeverity),
+	fixed: s.number(),
+	refuted: s.number(),
+});
+
+/** One reviewer's findings across every round on a branch, which a `--new` session continues. */
+export type Tally = Infer<typeof tally>;
 
 /** Findings still open across a reviewer's rounds. */
 export const openCount = ({ findings, fixed, refuted }: Tally): number =>
 	SEVERITIES.reduce((sum, severity) => sum + findings[severity], 0) - fixed - refuted;
 
+export const unneeded = s.object({ harness: s.string(), model: s.string(), effort: s.string(), seat: s.enum(SEATS) });
+
 /** The reviewer of a level's second seat that a run did not need; see `sparable`. */
-export type Unneeded = NonNullable<ReviewedRun["unneeded"]> & { seat: SeatRole };
+export type Unneeded = Infer<typeof unneeded>;
 
 /** What a run of `quest review` gives: each reviewer's round, every tally on the branch, and the run's first. */
 export interface Reviewed {
@@ -321,8 +348,6 @@ export interface Change {
 	empty: string;
 }
 
-/** A reviewer's seat on a branch: its harness, and its seat beside the pick, if any. */
-export type SeatId = { reviewer: HarnessName; seat?: ExtraSeat };
 /** A seat's reviewer and place, as one string. */
 export const seatKey = (seat: SeatId) => `${seat.reviewer}${seat.seat ? ` ${seat.seat}` : ""}`;
 

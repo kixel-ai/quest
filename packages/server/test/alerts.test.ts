@@ -123,8 +123,8 @@ test("a malformed, unbounded, or unauthorized post is refused whole", async () =
 	const long = (field: keyof typeof ALERT_TEXT_LIMITS) => "x".repeat(ALERT_TEXT_LIMITS[field] + 1);
 	const bad: [string, unknown][] = [
 		["not an object", []],
-		["events is not an array", { events: [] }],
-		["events is not an array", { events: Array(ALERT_EVENT_LIMIT + 1).fill(good) }],
+		["events is empty", { events: [] }],
+		["events holds more than", { events: Array(ALERT_EVENT_LIMIT + 1).fill(good) }],
 		["unknown field body", { events: [{ ...good, body: "log" }] }],
 		["title", { events: [untitled] }],
 		["title", { events: [{ ...good, title: long("title") }] }],
@@ -142,7 +142,7 @@ test("a malformed, unbounded, or unauthorized post is refused whole", async () =
 		["last 30 days", { events: [{ ...good, at: ago(-6 * MINUTE) }] }],
 		["pr", { events: [{ ...good, pr: 0 }] }],
 		["pr", { events: [{ ...good, pr: 2 ** 32 }] }],
-		["pr_merged event lacks its pr", { events: [{ ...good, action: "pr_merged" }] }],
+		["pr is missing from a pr_merged event", { events: [{ ...good, action: "pr_merged" }] }],
 		["durationMs", { events: [{ ...good, durationMs: 1.5 }] }],
 	];
 	for (const [why, body] of bad) {

@@ -39,7 +39,7 @@ test("parseQueue keeps a post exactly and refuses one past its bounds, with an u
 	expect(queue([{ ...event(), extra: 1 }])).toThrow(/unknown field extra/);
 	expect(queue([event(), event({ reason: "again" })])).toThrow(/twice/);
 	expect(queue([event(), event({ repository: "kixel-ai/other", number: 8 })])).toThrow(/more than one repository/);
-	expect(() => parseQueue({ events: [event()] })).toThrow(/repository ID/);
+	expect(() => parseQueue({ events: [event()] })).toThrow(/repositoryId is missing/);
 });
 
 test("parseQueue keeps a dropped event's failing jobs and refuses them on another state or past their bounds", () => {
@@ -53,7 +53,7 @@ test("parseQueue keeps a dropped event's failing jobs and refuses them on anothe
 	expect(dropped([{ ...job, units: Array(QUEUE_FAILURE_LIMIT + 1).fill("a") }])).toThrow(/more than/);
 	expect(dropped([{ ...job, units: ["x".repeat(QUEUE_NAME_LIMIT + 1)] }])).toThrow(/longer than/);
 	expect(dropped([{ ...job, log: "x" }])).toThrow(/unknown field log/);
-	expect(dropped("Build")).toThrow(/failing jobs/);
+	expect(dropped("Build")).toThrow(/failures is not a list/);
 });
 
 const run = (fields: Record<string, unknown> = {}) => ({

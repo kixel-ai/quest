@@ -305,6 +305,31 @@ test("models --route prints each entry's routing command, dropping and naming th
 		expect(tree.run("models", "M", ...args).code).toBe(2);
 });
 
+test("schema lists the commands that print JSON, and describes what one prints", () => {
+	const { code, stdout } = run("schema");
+	expect(code).toBe(0);
+	const commands = stdout.trimEnd().split("\n");
+	expect(commands).toEqual(expect.arrayContaining(["unblocked", "waiting", "next", "status", "pr view", "review"]));
+	// Every command that takes --json is described, so none is left to a hand-kept list.
+	for (const command of commands) {
+		const words = command.split(" ");
+		expect(run(...words, "--help").stdout).toContain("--json");
+		expect(JSON.parse(run("schema", ...words).stdout)).toBeObject();
+	}
+	expect(JSON.parse(run("schema", "unblocked").stdout)).toMatchObject({
+		type: "array",
+		items: {
+			additionalProperties: false,
+			properties: { path: { type: "string" }, size: { enum: ["XS", "S", "M", "L", "XL", null] } },
+		},
+	});
+	for (const words of [["pr"], ["gate"], ["pr", "merge"], ["bogus"]]) {
+		const refused = run("schema", ...words);
+		expect(refused).toMatchObject({ code: 2, stdout: "" });
+		expect(refused.stderr).toContain(`quest ${words.join(" ")} has no --json output`);
+	}
+});
+
 test("models ranks each role's list and rejects ended writer cohorts", () => {
 	const tree = Tree.baseline();
 	expect(tree.run("models", "XS")).toEqual({

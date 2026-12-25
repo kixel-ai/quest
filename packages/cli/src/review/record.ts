@@ -34,13 +34,13 @@ import {
 	writerComments,
 } from "@kixel-ai/quest-github/review-trust";
 import { authorAccess } from "@kixel-ai/quest-github/signals";
+import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { type ClaimDependencies, ensure, resolveRepo, same } from "../pr/claims";
 import { parsePull, remoteRepository, requireRemote } from "../pr/github";
 import { contains } from "../pr/land";
 import { GitError, git } from "../sys/git";
 import { version } from "../sys/version";
 import { recorded } from "../telemetry/models-record";
-import type { Fork } from "../telemetry/sessions";
 import { parseBase } from "./base";
 import { ReviewFailure, ReviewInputError } from "./errors";
 import {
@@ -227,23 +227,30 @@ export const passed = ({
 	(accepted !== undefined ||
 		(rounds.every((round) => round.findings.length === 0) && tallies.every((tally) => openCount(tally) === 0)));
 
+const skipped = s.object({ skipped: s.string() });
+
+const unattested = s.union(skipped, s.object({ refused: s.string() }));
+
+/** Why `quest review` set no status on the head it recorded. */
+type Unattested = Infer<typeof unattested>;
+
+export const recordOutcome = s.union(
+	s.object({
+		url: s.string(),
+		status: s.optional(unattested),
+		/** Why nothing was posted, so the status alone records the run. */
+		post: s.optional(skipped),
+		/** The fork when the PR is its own rather than upstream's. */
+		fork: s.optional(s.object({ repository: s.string(), id: s.number() })),
+	}),
+	skipped,
+);
+
 /**
  * Where a run's record went: the PR it was posted for, and why its status was not set, skipped for a token that cannot
  * push, whose status would count for nothing, else refused; or why nothing was posted.
  */
-export type Recorded =
-	| {
-			url: string;
-			status?: Unattested;
-			/** Why nothing was posted, so the status alone records the run. */
-			post?: { skipped: string };
-			/** The fork when the PR is its own rather than upstream's. */
-			fork?: Fork;
-	  }
-	| { skipped: string };
-
-/** Why `quest review` set no status on the head it recorded. */
-type Unattested = { skipped: string } | { refused: string };
+export type Recorded = Infer<typeof recordOutcome>;
 
 /** A GitHub commit status's numeric ID, used to compare writes. */
 function statusId(value: unknown): number {

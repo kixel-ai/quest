@@ -2,6 +2,7 @@
 // reaches, so placement rules stay with it.
 import { execFile } from "node:child_process";
 import type { PassedReason, Routing, Size } from "@kixel-ai/quest-core";
+import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { InvalidArgumentError } from "commander";
 import { COMMAND_CPUS } from "../ci/gate";
 import { type HostProbe, hostProbe } from "../ci/probe";
@@ -20,26 +21,30 @@ const PROBE_TIMEOUT_MS = 30_000;
 /** One host's probe, or why there is none. */
 export type ProbedHost = { host: string; probe: HostProbe; error: null } | { host: string; probe: null; error: string };
 
-/** A host that can take an action. */
-export interface RankedHost {
-	host: string;
+const rankedHost = s.object({
+	host: s.string(),
 	/** Whether it has room now; null when its probe failed. */
-	ready: boolean | null;
+	ready: s.nullable(s.boolean),
 	/** Committed CPUs over its budget, counting actions ranked earlier; null when its probe failed. */
-	load: number | null;
+	load: s.nullable(s.number()),
 	/** The index in `models` of the first entry that runs there; null for an action on a PR. */
-	entry: number | null;
+	entry: s.nullable(s.number()),
 	/** That entry's routing command, with each entry above it passed over; null for an action on a PR. */
-	routeCommand: string | null;
+	routeCommand: s.nullable(s.string()),
 	/** Why its probe failed, which leaves everything about it unknown. */
-	error: string | null;
-}
+	error: s.nullable(s.string()),
+});
+
+/** A host that can take an action. */
+export type RankedHost = Infer<typeof rankedHost>;
+
+export const fleet = s.object({
+	ranked: s.array(rankedHost),
+	excluded: s.array(s.object({ host: s.string(), why: s.string() })),
+});
 
 /** Where one action may run. */
-export interface Fleet {
-	ranked: RankedHost[];
-	excluded: { host: string; why: string }[];
-}
+export type Fleet = Infer<typeof fleet>;
 
 /** The hosts `--hosts` lists. */
 export function hostList(value: string): string[] {

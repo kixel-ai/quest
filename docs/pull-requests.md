@@ -218,10 +218,10 @@ workflow a ruleset requires. Like `quest wait`, it reads an open PR's
 requirements from the base, matches a required check by name and, when the
 requirement names one, its app, as GitHub and `quest land` do, and leaves out
 `quest land`'s check, which no head carries. `--json` prints the
-same facts as one object with the fields `url`, `state`, `draft`, `head`,
-`mergeable`, `mergeState`, `reviewDecision`, `autoMerge`, `mergeQueue`,
-`landingStopped`, `checks` (`state`, `passed`, `failing`, `pending`, `expected`), `reviews`, `checkpoints` (`reviewer`, `round`, `url`), `reactions`,
-`threads`, `reviewUnread` (why the clone could not check the head's merges of the base, when that leaves the review `unknown`), `signals` (`kind`, `url`, `author`, `text`), `holds` (`label`, `token`, `takenAt`, `age`, `eventUrl`), `starterHold` (`lastActive`, `age`, `url`, or null), `idleSince`, `idleAge`, `idleReason` (null once closed), `locked` (a review checkpoint waits for the user; absent once closed), and `duplicates` (always empty; quest v0.32.1 and older require it). Ownership uses the state commands' shared reader without changing labels, and event links match the opaque acquisition token against GitHub's event listing. Long lists are paged; reactions are the newest 100 per PR or review,
+same facts as one object, whose fields `quest schema status` prints. `reviewUnread` says why the clone could not check
+the head's merges of the base, when that leaves the review `unknown`; `idleReason` is null and `locked` (a review
+checkpoint waits for the user) absent once closed; and `duplicates` is always empty, since quest v0.32.1 and older
+require it. Ownership uses the state commands' shared reader without changing labels, and event links match the opaque acquisition token against GitHub's event listing. Long lists are paged; reactions are the newest 100 per PR or review,
 as in `quest wait`. Any PR state exits 0, invalid arguments exit 2, and other
 failures exit 1.
 
@@ -367,8 +367,7 @@ When `quest check` fails on the default branch, `quest next` prints the findings
 to stderr, plans the PRs alone without their quests, and exits 1, so the PR that
 repairs the tree can still land.
 
-`--json` prints an array of `{action, pr, quest, head, idleSince, reasons, judge,
-waits, hosts}` objects. `waits` holds the items as `quest waiting --check --json`
+`--json` prints an array of actions, whose fields `quest schema next` prints. `waits` holds the items as `quest waiting --check --json`
 prints them. `ask_human` adds `gates` (the quests a base wait stalls) and `afk`,
 null unless `--afk` marks it `decide` (`/quest-afk` takes the recommended option)
 or `hold` (it waits for `/quest-back`). `dispatch_start` adds `cleared`, `overlaps`

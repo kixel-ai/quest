@@ -1,7 +1,7 @@
 // The visibility server's push endpoints, which hosts, CI, and the `quest land` daemon post to with a bearer token (or,
 // for CI, a GitHub Actions OIDC token), and the largest body each takes.
 
-import { parser } from "@kixel-ai/quest-protocol/parse";
+import { type Infer, parse, s } from "@kixel-ai/quest-protocol/schema";
 
 const KiB = 1024;
 const MiB = 1024 * KiB;
@@ -45,103 +45,63 @@ export const REVIEW_DECISIONS = "/ingest/review-decisions";
 /** Writer-only short-lived read-only GitHub App installation token for one admitted repository. */
 export const GITHUB_READ_TOKEN = "/ingest/github-token";
 
+const readToken = s.object({ token: s.text, expiresAt: s.instant, viewer: s.text });
+
 /** A short-lived single-repository GitHub App read token returned by {@link GITHUB_READ_TOKEN}. */
-export interface GitHubReadToken {
-	token: string;
-	expiresAt: string;
-	viewer: string;
-}
+export type GitHubReadToken = Infer<typeof readToken>;
 
 /** Validate a {@link GITHUB_READ_TOKEN} response. */
-export function parseGitHubReadToken(value: unknown): GitHubReadToken {
-	const { isObject, fail, exact, instant, text } = parser("github read token");
-	if (!isObject(value)) return fail("the response");
-	exact(value, ["token", "expiresAt", "viewer"], "the response");
-	return {
-		token: text(value.token, "token"),
-		expiresAt: instant(value.expiresAt, "expiresAt"),
-		viewer: text(value.viewer, "viewer"),
-	};
-}
+export const parseGitHubReadToken = (value: unknown): GitHubReadToken => parse(readToken, value, "github read token");
 
 /** The most comma-separated `statuses` one {@link REVIEW_DECISIONS} request may name. */
 export const REVIEW_DECISION_STATUSES = 100;
 
+const pick = s.object({
+	repository: s.repository,
+	number: s.pull,
+	head: s.sha,
+	mode: s.enum(["auto_merge", "manual"]),
+	at: s.instant,
+	rulesVersion: s.optional(s.text),
+});
+const merges = s.refine(s.object({ repositoryId: s.ordinal, picks: s.array(pick, { min: 1 }) }), ({ picks }, at) => {
+	if (picks.some((each) => each.repository !== picks[0]!.repository)) at.fail("name more than one repository", "picks");
+});
+
 /** Successful merge picks for one repository, timed at the pick, before any retries. */
-export interface MergeUpload {
-	repositoryId: number;
-	picks: {
-		repository: string;
-		number: number;
-		head: string;
-		mode: "auto_merge" | "manual";
-		at: string;
-		rulesVersion?: string;
-	}[];
-}
+export type MergeUpload = Infer<typeof merges>;
 
 /** Validate one repository's merge picks before admitting any of them. */
-export function parseMerges(value: unknown): MergeUpload {
-	const { isObject, fail, exact, pull, repository, sha, instant, oneOf, text, whole } = parser("merge post");
-	if (!isObject(value)) return fail("the post");
-	exact(value, ["repositoryId", "picks"], "the post");
-	if (!Array.isArray(value.picks) || !value.picks.length) return fail("the picks");
-	const picks = value.picks.map((p): MergeUpload["picks"][number] => {
-		if (!isObject(p)) return fail("a pick");
-		exact(p, ["repository", "number", "head", "mode", "at", "rulesVersion"], "a pick");
-		return {
-			repository: repository(p.repository, "repository"),
-			number: whole(p.number, "number", 0xffffffff, 1),
-			head: sha(p.head, "head"),
-			mode: oneOf(p.mode, ["auto_merge", "manual"] as const, "mode"),
-			at: instant(p.at, "at"),
-			...(p.rulesVersion === undefined ? {} : { rulesVersion: text(p.rulesVersion, "rulesVersion") }),
-		};
-	});
-	if (new Set(picks.map((p) => p.repository)).size !== 1) fail("picks name more than one repository");
-	return { repositoryId: pull(value.repositoryId, "repositoryId"), picks };
-}
+export const parseMerges = (value: unknown): MergeUpload => parse(merges, value, "merge post");
+
+const holdOwner = s.object({
+	/** The PR held. */
+	number: s.pull,
+	/** The `quest:active` label's timeline event ID, or the claim commit's SHA for a starter hold. */
+	key: s.text,
+	harness: s.text,
+	session: s.text,
+	/** When the session last took or continued the hold. */
+	at: s.instant,
+	/** When its host found the session's process gone, or null while unknown, which never means alive. */
+	goneAt: s.nullable(s.instant),
+});
 
 /** A session's claim on one PR hold. Repeating or reordering posts changes nothing: the latest times win. */
-export interface HoldOwner {
-	/** The PR held. */
-	number: number;
-	/** The `quest:active` label's timeline event ID, or the claim commit's SHA for a starter hold. */
-	key: string;
-	harness: string;
-	session: string;
-	/** When the session last took or continued the hold. */
-	at: string;
-	/** When its host found the session's process gone, or null while unknown, which never means alive. */
-	goneAt: string | null;
-}
+export type HoldOwner = Infer<typeof holdOwner>;
+
+const holds = s.object({
+	repositoryId: s.ordinal,
+	holds: s.array(
+		s.refine(holdOwner, (hold, at) => {
+			if (hold.goneAt !== null && Date.parse(hold.goneAt) < Date.parse(hold.at)) at.fail("is before at", "goneAt");
+		}),
+		{ min: 1 },
+	),
+});
 
 /** One repository's hold owners, on the host that posts them. */
-export interface HoldUpload {
-	repositoryId: number;
-	holds: HoldOwner[];
-}
+export type HoldUpload = Infer<typeof holds>;
 
 /** Validate one repository's hold owners before admitting any of them. */
-export function parseHolds(value: unknown): HoldUpload {
-	const { isObject, fail, exact, pull, instant, text, whole } = parser("hold post");
-	if (!isObject(value)) return fail("the post");
-	exact(value, ["repositoryId", "holds"], "the post");
-	if (!Array.isArray(value.holds) || !value.holds.length) return fail("the holds");
-	const holds = value.holds.map((h): HoldOwner => {
-		if (!isObject(h)) return fail("a hold");
-		exact(h, ["number", "key", "harness", "session", "at", "goneAt"], "a hold");
-		const at = instant(h.at, "at");
-		const goneAt = h.goneAt === null ? null : instant(h.goneAt, "goneAt");
-		if (goneAt !== null && Date.parse(goneAt) < Date.parse(at)) fail("goneAt is before at");
-		return {
-			number: whole(h.number, "number", 0xffffffff, 1),
-			key: text(h.key, "key"),
-			harness: text(h.harness, "harness"),
-			session: text(h.session, "session"),
-			at,
-			goneAt,
-		};
-	});
-	return { repositoryId: pull(value.repositoryId, "repositoryId"), holds };
-}
+export const parseHolds = (value: unknown): HoldUpload => parse(holds, value, "hold post");

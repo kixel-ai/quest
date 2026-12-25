@@ -80,17 +80,17 @@ test("a request and its response survive the wire", () => {
 
 test("a request is bounded, strict, and names something", () => {
 	const bad: [unknown, string][] = [
-		[[], "the request"],
+		[[], "it is not an object"],
 		[{}, "names no PR"],
 		[{ holds: [], pulls: [] }, "names no PR"],
 		[{ ...request, viewer: "ada" }, "unknown field viewer"],
 		[{ pulls: [{ ...pull, repository: "a/b" }] }, "unknown field repository"],
 		[{ pulls: [{ ...pull, repositoryId: 0 }] }, "repositoryId"],
 		[{ pulls: [{ ...pull, number: 2 ** 32 }] }, "number"],
-		[{ pulls: Array(PR_STATE_REFS + 1).fill(pull) }, "more than 100 pulls"],
+		[{ pulls: Array(PR_STATE_REFS + 1).fill(pull) }, "pulls holds more than 100 items"],
 		[{ holds: [{ ...pull, key: "a'b" }] }, "key"],
 		[{ decisions: [pull] }, "statuses"],
-		[{ decisions: [{ ...pull, statuses: Array(101).fill("a") }] }, "more than 100 statuses"],
+		[{ decisions: [{ ...pull, statuses: Array(101).fill("a") }] }, "statuses holds more than 100 items"],
 	];
 	for (const [value, message] of bad) expect(() => parsePrStateRequest(value)).toThrow(message);
 });
@@ -115,5 +115,5 @@ test("a response must answer every ref and keep each hold's state unambiguous", 
 	expect(parse({ holds: [{ state: "unknown", owner, goneAt: "2030-01-01T00:00:00Z" }, response.holds[1]] })).toThrow(
 		"unknown field goneAt",
 	);
-	expect(parse({ writers: [{ ...response.writers[0], arm: "C" }] })).toThrow("an arm");
+	expect(parse({ writers: [{ ...response.writers[0], arm: "C" }] })).toThrow("writers[0].arm is not one of");
 });

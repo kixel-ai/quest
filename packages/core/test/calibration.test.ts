@@ -87,7 +87,7 @@ const upload = (runs: ReviewRun[], outcomes: FindingOutcome[] = []): ReviewUploa
 
 test("a review post carries one repository's ID for all its runs, which the legacy Worker's body omits", () => {
 	const { repositoryId: _, ...worker } = upload([run()]);
-	expect(() => parseReviews(worker)).toThrow(/repository ID/);
+	expect(() => parseReviews(worker)).toThrow(/repositoryId is missing/);
 	expect(parseWorkerReviews(worker)).toEqual(worker);
 	expect(() => parseWorkerReviews(upload([run()]))).toThrow(/unknown field repositoryId/);
 	expect(() => parseReviews(upload([run(), { ...run(), repository: "acme/other" }]))).toThrow(
@@ -207,14 +207,16 @@ describe("parseReviews passed runs", () => {
 		run({ outcome: "passed", ...extra }, findings);
 
 	test("keep a gating finding only when the same post refutes it", () => {
-		expect(() => parseReviews(upload([passed()]))).toThrow("a run with findings did not pass");
+		expect(() => parseReviews(upload([passed()]))).toThrow("findings[0] is open though its run passed");
 		expect(parseReviews(upload([passed()], [refuted()])).runs[0]!.rounds[0]!.findings).toEqual([finding]);
 	});
 
 	test("need every gating finding refuted, matched to its place in its round", () => {
 		const two = [finding, { ...finding, title: "Also leaks" }];
-		expect(() => parseReviews(upload([passed(two)], [refuted()]))).toThrow("did not pass");
-		expect(() => parseReviews(upload([passed(two)], [refuted({ finding: 2 })]))).toThrow("did not pass");
+		expect(() => parseReviews(upload([passed(two)], [refuted()]))).toThrow("is open though its run passed");
+		expect(() => parseReviews(upload([passed(two)], [refuted({ finding: 2 })]))).toThrow(
+			"is open though its run passed",
+		);
 		expect(parseReviews(upload([passed(two)], [refuted(), refuted({ finding: 2 })]))).toBeTruthy();
 	});
 
@@ -228,7 +230,7 @@ describe("parseReviews passed runs", () => {
 			refuted({ number: 2 }),
 			refuted({ repository: "acme/other" }),
 		])
-			expect(() => parseReviews(upload([passed()], [other]))).toThrow("did not pass");
+			expect(() => parseReviews(upload([passed()], [other]))).toThrow("is open though its run passed");
 	});
 
 	test("ignore a shadow seat's findings and a round's notes", () => {
@@ -343,7 +345,7 @@ describe("parseDecisions", () => {
 
 	test("rejects a decision sent twice, or a post that is not a list of them", () => {
 		expect(() => parseDecisions({ decisions: [decision(), decision({ title: "Again" })] })).toThrow("twice");
-		expect(() => parseDecisions({ decisions: {} })).toThrow("no decision list");
+		expect(() => parseDecisions({ decisions: {} })).toThrow("decisions is not a list");
 		expect(() => parseDecisions({ decisions: [], extra: 1 })).toThrow("unknown field");
 		expect(parseDecisions({ decisions: [] })).toEqual({ decisions: [] });
 	});

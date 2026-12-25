@@ -1,8 +1,9 @@
 // A PR's writers as Kixel Quest records them: the implementing and iterating sessions' spend on it, read from
 // ClickHouse through `/api/query`, which iterates route on and reviews stay no weaker than.
 
-import { ARMS as ARM_NAMES, type Arm } from "@kixel-ai/quest-core";
-import { armEntry, type Model } from "../review/models";
+import { ARMS, type Arm } from "@kixel-ai/quest-core";
+import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
+import { armEntry, model } from "../review/models";
 import { latestModel, type TranscriptSession } from "../telemetry/implementer";
 import { canonicalModel } from "../telemetry/models-record";
 import { type QueryDependencies, query, reviewQuery } from "../telemetry/query";
@@ -72,8 +73,7 @@ export function parseWriterRows(text: string): WriterRow[] {
 		.map((line) => {
 			const row = JSON.parse(line) as Record<string, unknown>;
 			const arm = nullable(row.arm, "arm");
-			if (arm !== null && !(ARM_NAMES as readonly string[]).includes(arm))
-				throw new Error(`a writer row names arm ${arm}`);
+			if (arm !== null && !(ARMS as readonly string[]).includes(arm)) throw new Error(`a writer row names arm ${arm}`);
 			if (typeof row.cost !== "number" || !Number.isFinite(row.cost))
 				throw new Error("a writer row's cost is not a number");
 			return {
@@ -115,11 +115,15 @@ export async function readPullWriters(pull: WrittenPull, deps: QueryDependencies
 	return pullWriters(parseWriterRows(await query(writerSql(pull), "json", deps)));
 }
 
+/** What `quest writer --json` prints. */
+export const iterateOutput = s.object({
+	...model.shape,
+	arm: s.nullable(s.enum(ARMS)),
+	cohort: s.nullable(s.string()),
+});
+
 /** The entry an iterate runs, and the writer A/B arm and cohort it records. */
-export interface IterateEntry extends Model {
-	arm: Arm | null;
-	cohort: string | null;
-}
+export type IterateEntry = Infer<typeof iterateOutput>;
 
 /**
  * The entry an iterate runs on a PR `writer` wrote: its writer A/B arm's entry while its cohort runs

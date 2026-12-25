@@ -1,4 +1,4 @@
-import { parser } from "@kixel-ai/quest-protocol/parse";
+import { type Infer, parse, s } from "@kixel-ai/quest-protocol/schema";
 
 // What an alert receiver did with the alerts it took, as it posts to `POST /ingest/alerts`. The sources and keys are
 // those of the alerts themselves: ci-alert.yml's, `quest land --alert-url`'s, and hosts' own.
@@ -48,87 +48,48 @@ export const ALERT_ACTIONS = [
 ] as const;
 export type AlertAction = (typeof ALERT_ACTIONS)[number];
 
-/** One step of one alert's remediation. A resend under the same repository, id, action, and time replaces it. */
-export interface AlertEvent {
+const limits = ALERT_TEXT_LIMITS;
+const event = s.object({
 	/** `<key>:<cycle>`, shared by every event from an alert's first post to its resolution. */
-	id: string;
+	id: s.line(limits.id),
 	/** When it happened, ISO 8601 UTC. */
-	at: string;
-	source: AlertSource;
+	at: s.recent(ALERT_AGE, SKEW),
+	source: s.enum(ALERT_SOURCES),
 	/** The repository remediated, as lowercase `owner/repo`. */
-	repository: string;
+	repository: s.repository,
 	/** The host the alert is about. */
-	host?: string;
+	host: s.optional(s.line(limits.host)),
 	/** The alert's own `key`, which repeats of one failure share. */
-	key: string;
-	title: string;
-	action: AlertAction;
+	key: s.line(limits.key),
+	title: s.line(limits.title),
+	action: s.enum(ALERT_ACTIONS),
 	/** The agent thread working on it. */
-	threadId?: string;
+	threadId: s.optional(s.line(limits.threadId)),
 	/** The fix's PR in `repository`, which `pr_opened` and `pr_merged` require. */
-	pr?: number;
-	model?: string;
+	pr: s.optional(s.pull),
+	model: s.optional(s.line(limits.model)),
 	/** How long the action took, in ms. */
-	durationMs?: number;
-	reason?: string;
-}
+	durationMs: s.optional(s.whole),
+	reason: s.optional(s.line(limits.reason)),
+});
+
+/** One step of one alert's remediation. A resend under the same repository, id, action, and time replaces it. */
+export type AlertEvent = Infer<typeof event>;
+
+const upload = s.object({
+	events: s.array(
+		s.refine(event, ({ id, key, action, pr }, at) => {
+			if (!id.startsWith(`${key}:`) || id.length === key.length + 1) at.fail("is not its key, `:`, and a cycle", "id");
+			if (pr === undefined && (action === "pr_opened" || action === "pr_merged"))
+				at.fail(`is missing from a ${action} event`, "pr");
+		}),
+		{ min: 1, max: ALERT_EVENT_LIMIT },
+	),
+});
 
 /** A post's events. */
-export interface AlertUpload {
-	events: AlertEvent[];
-}
-
-const { fail, isObject, instant, oneOf, exact, repository, whole } = parser("alert post");
-
-function line(value: unknown, field: keyof typeof ALERT_TEXT_LIMITS): string {
-	const limit = ALERT_TEXT_LIMITS[field];
-	return typeof value === "string" && value !== "" && value.length <= limit && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value)
-		? value
-		: fail(`an event's ${field} is not one line of at most ${limit} characters`);
-}
+export type AlertUpload = Infer<typeof upload>;
 
 /** Check a post's events against `now` (epoch ms), keeping all of them or throwing an error naming the bad field. */
-export function parseAlertEvents(value: unknown, now: number): AlertUpload {
-	if (!isObject(value)) return fail("not an object");
-	exact(value, ["events"], "the post");
-	const list = value.events;
-	if (!Array.isArray(list) || list.length === 0 || list.length > ALERT_EVENT_LIMIT)
-		return fail(`events is not an array of 1 to ${ALERT_EVENT_LIMIT} events`);
-	const events = list.map((e: unknown): AlertEvent => {
-		if (!isObject(e)) return fail("an event is not an object");
-		exact(
-			e,
-			[
-				...["id", "at", "source", "repository", "host", "key", "title", "action"],
-				...["threadId", "pr", "model", "durationMs", "reason"],
-			],
-			"an event",
-		);
-		const at = instant(e.at, "an event's at");
-		const ms = Date.parse(at);
-		if (ms < now - ALERT_AGE || ms > now + SKEW) fail("an event's at is not within the last 30 days");
-		const key = line(e.key, "key");
-		const id = line(e.id, "id");
-		if (!id.startsWith(`${key}:`) || id.length === key.length + 1)
-			fail("an event's id is not its key, `:`, and a cycle");
-		const action = oneOf(e.action, ALERT_ACTIONS, "an event's action");
-		if (e.pr === undefined && (action === "pr_opened" || action === "pr_merged"))
-			fail(`a ${action} event lacks its pr`);
-		return {
-			id,
-			at,
-			source: oneOf(e.source, ALERT_SOURCES, "an event's source"),
-			repository: repository(e.repository, "an event's repository"),
-			...(e.host !== undefined && { host: line(e.host, "host") }),
-			key,
-			title: line(e.title, "title"),
-			action,
-			...(e.threadId !== undefined && { threadId: line(e.threadId, "threadId") }),
-			...(e.pr !== undefined && { pr: whole(e.pr, "an event's pr", 0xffffffff, 1) }),
-			...(e.model !== undefined && { model: line(e.model, "model") }),
-			...(e.durationMs !== undefined && { durationMs: whole(e.durationMs, "an event's durationMs") }),
-			...(e.reason !== undefined && { reason: line(e.reason, "reason") }),
-		};
-	});
-	return { events };
-}
+export const parseAlertEvents = (value: unknown, now: number): AlertUpload =>
+	parse(upload, value, "alert post", { now });

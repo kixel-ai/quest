@@ -319,8 +319,8 @@ Decisions take no number or answer and never fail the review; they stay listed
 on later runs in this checkout, `--new` included. Another clone does not know
 them, so keep them in a writer PR's `## Review`, which `quest next` holds until a
 `Maintainer:` entry settles it. The maintainer settles each. Last
-come a `record` line and a `next` line. `--json` prints one object with
-`rounds`, one per reviewer, `tallies`, every reviewer's findings across the
+come a `record` line and a `next` line. `--json` prints one object, whose
+fields `quest schema review` prints: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the
 branch's rounds, `level`, `skipped`, `unneeded`, the second reviewer the round skipped or null,
 `decisions`, the branch's flagged decisions, `accepted`, the acceptance reason under `--accept` or null, `record`, and
 `next`.

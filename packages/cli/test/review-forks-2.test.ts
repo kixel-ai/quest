@@ -764,7 +764,7 @@ test("only a contributor's reply schema requires securityPass, which must agree 
 	expect(parse("clear", [])).toBe("clear");
 	expect(parse("clear", [FINDING])).toBe("clear");
 	expect(parse("failed", [FINDING, threat])).toBe("failed");
-	for (const missing of [undefined, "passed"]) expect(() => parse(missing, [])).toThrow("no securityPass");
+	for (const missing of [undefined, "passed"]) expect(() => parse(missing, [])).toThrow("securityPass is");
 	const placeholder = { ...FINDING, title: "Security pass: no issue found" };
 	expect(() => parse("clear", [placeholder])).toThrow("`securityPass` is clear but");
 	for (const findings of [[], [FINDING]])

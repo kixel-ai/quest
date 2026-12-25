@@ -132,7 +132,8 @@ The result is a commit status on the exact head it judged.
 
 ## Reference
 
-`quest <command> --help` lists every flag. These pages explain the behavior:
+`quest <command> --help` lists every flag, and `quest schema <command>` prints the JSON Schema of what its `--json`
+prints. These pages explain the behavior:
 
 | Page | Covers |
 | --- | --- |

@@ -1,5 +1,6 @@
 // Rank ready work without mistaking epic membership for downstream work.
 
+import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { handBackItems } from "./claim";
 import {
 	ancestors,
@@ -15,16 +16,29 @@ import {
 	SCHEDULED,
 } from "./doc";
 import type { Repository } from "./forge";
-import { type Evidence, type Ref, references } from "./liveness";
+import { type Evidence, evidenceFound, type Ref, references } from "./liveness";
 import { ready, treeOrder } from "./ready";
 import { check, formatFinding, ROOT } from "./rules";
-import { onMaintainer, standingWaits, type Wait, type WaitItem, type WaitProblem, waitItems } from "./waiting";
+import {
+	action,
+	decision,
+	onMaintainer,
+	prose,
+	standingWaits,
+	type Wait,
+	type WaitItem,
+	waitItems,
+	waitProblem,
+} from "./waiting";
 
-export interface RankedQuest {
-	path: string;
+/** What `quest unblocked --json` prints of each quest, before what runs it. */
+export const rankedQuest = s.object({
+	path: s.string(),
 	/** Distinct transitive dependents; other prerequisites may still remain. */
-	dependents: number;
-}
+	dependents: s.number(),
+});
+
+export type RankedQuest = Infer<typeof rankedQuest>;
 
 /**
  * How much finishing a quest matters: the milestone its subtree belongs to, and
@@ -104,13 +118,15 @@ export function unblocked(docs: Doc[], today: string): RankedQuest[] {
 		.sort((a, b) => rank.priority(a.path) - rank.priority(b.path) || b.dependents - a.dependents);
 }
 
-/** The blocked quests one document's `## Waiting` section holds back. */
-export interface Gate {
+export const gate = s.object({
 	/** Quests stalled by this section's waits and nothing else. */
-	alone: number;
+	alone: s.number(),
 	/** Quests stalled by this section's waits together with other sections'. */
-	jointly: number;
-}
+	jointly: s.number(),
+});
+
+/** The blocked quests one document's `## Waiting` section holds back. */
+export type Gate = Infer<typeof gate>;
 
 /**
  * Every document whose own `## Waiting` section stalls a blocked quest, in
@@ -180,22 +196,34 @@ export interface Draft {
 	body: string;
 }
 
-/** A quest with a `## Waiting` section, or a draft PR handed back, as `quest waiting` lists it. */
-export interface WaitingQuest {
+const checked = { evidence: s.optional(s.array(evidenceFound)) };
+
+/** The schema of a {@link CheckedWait}. */
+export const checkedWait = s.union(
+	s.object({ ...prose.shape, ...checked }),
+	s.object({ ...decision.shape, ...checked }),
+	s.object({ ...action.shape, ...checked }),
+);
+
+/** What `quest waiting --json` prints of each entry, before its hosts. */
+export const waitingQuest = s.object({
 	/** The quest, or the one the draft carries; `null` for a draft that carries none. */
-	path: string | null;
+	path: s.nullable(s.string()),
 	/** The draft's URL, or `null` for a quest's own section. */
-	pr: string | null;
+	pr: s.nullable(s.string()),
 	/** Distinct transitive dependents, as `quest unblocked` counts them. */
-	dependents: number;
+	dependents: s.number(),
 	/** No `Required` entry or future `Scheduled` date remains on it or an epic above it, so clearing its waits lets the work go on. */
-	ready: boolean;
+	ready: s.boolean,
 	/** The blocked quests its own `## Waiting` section holds back, as `gating` counts them. */
-	gates: Gate;
-	waits: CheckedWait[];
+	gates: gate,
+	waits: s.array(checkedWait),
 	/** A draft's malformed choice lists, which made their items prose; a quest's are `quest check`'s, so it has none. */
-	problems: WaitProblem[];
-}
+	problems: s.array(waitProblem),
+});
+
+/** A quest with a `## Waiting` section, or a draft PR handed back, as `quest waiting` lists it. */
+export type WaitingQuest = Infer<typeof waitingQuest>;
 
 /** A wait, with the evidence `WaitingOptions.check` found when it ran. */
 export type CheckedWait = Wait & { evidence?: Evidence[] };

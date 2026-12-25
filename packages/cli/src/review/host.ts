@@ -5,12 +5,13 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 
 import { SIZES } from "@kixel-ai/quest-core";
+import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { logDirectory } from "../pr/waits";
 import { save } from "../sys/state-io";
 import { ReviewerUnavailableError, ReviewLimitError } from "./errors";
 import { REVIEW_HARNESSES, type ReviewHarness } from "./harness";
 import { codexSandbox } from "./harnesses/codex";
-import { REVIEWS, type ReviewModel } from "./models";
+import { model, REVIEWS, type ReviewModel } from "./models";
 import { workspace } from "./process";
 import { prepare } from "./runner";
 
@@ -24,18 +25,35 @@ export function reviewerEntries(): ReviewModel[] {
 	return [...entries.values()];
 }
 
+const harness = s.enum(REVIEW_HARNESSES);
+const limited = s.object({
+	harness,
+	state: s.literal("limited"),
+	model: s.string(),
+	resets: s.nullable(s.string()),
+	error: s.string(),
+});
+const broken = s.object({
+	harness,
+	state: s.enum(["missing", "logged-out", "unsupported", "unavailable"]),
+	error: s.string(),
+});
+
 /**
  * Why a harness cannot run: its CLI is `missing`, it is `logged-out` (or its login or gateway credential is refused),
  * this host or install cannot run it as quest runs it (`unsupported`: it cannot be confined, its routing config is one
  * quest cannot carry, or its command line is too long), its model is `limited` until `resets` (ISO 8601 UTC, or
  * null when the CLI named no reset), or it is otherwise `unavailable`, as when its provider cannot be reached.
  */
-type Unavailable =
-	| { harness: ReviewHarness; state: "limited"; model: string; resets: string | null; error: string }
-	| { harness: ReviewHarness; state: "missing" | "logged-out" | "unsupported" | "unavailable"; error: string };
+type Unavailable = Infer<typeof limited> | Infer<typeof broken>;
+
+const readinessShown = s.union(s.object({ harness, state: s.literal("ready") }), limited, broken);
 
 /** Whether a harness can run here, as `quest review --reviewers` reports it. */
-export type Readiness = { harness: ReviewHarness; state: "ready" } | Unavailable;
+export type Readiness = Infer<typeof readinessShown>;
+
+/** What `quest review --reviewers --json` prints. */
+export const reviewersOutput = s.object({ reviewers: s.array(model), harnesses: s.array(readinessShown) });
 
 /** `error` as the state a reviewer host reads. */
 function unavailable(error: ReviewerUnavailableError): Unavailable {

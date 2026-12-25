@@ -17,7 +17,7 @@ import { GitHub } from "@kixel-ai/quest-github/client";
 import { Argument, Option } from "commander";
 import { currentRepository } from "../pr/claims";
 import { readWaits } from "../pr/waits";
-import { iterateEntry, readPullWriters } from "../pr/writers";
+import { iterateEntry, iterateOutput, readPullWriters } from "../pr/writers";
 import { saveRouting } from "../review/routing";
 import { lockFile } from "../sys/lock";
 import { removeSender } from "../sys/service";
@@ -28,7 +28,7 @@ import { type RouteOptions, routeCommand, routeOptions } from "../telemetry/rout
 import { BACKOFF_START, background, parseInstant, reportIncident } from "../telemetry/send";
 import { pricingKey, runTokenMax } from "../telemetry/sessions";
 import { nonEmpty, positiveInteger } from "./arguments";
-import { type Cli, DOCS, PR_ARGUMENT, UsageError } from "./cli";
+import { type Cli, DOCS, JsonOption, PR_ARGUMENT, UsageError } from "./cli";
 
 /** Register `quest implementer`. */
 export function registerImplementer(cli: Cli): void {
@@ -56,7 +56,7 @@ export function registerImplementer(cli: Cli): void {
 
 /** Register `quest writer`. */
 export function registerWriter(cli: Cli): void {
-	const { claimDependencies, print, program, pulls, settle } = cli;
+	const { claimDependencies, print, printJson, program, pulls, settle } = cli;
 	program
 		.command("writer")
 		.summary("Print the writer A/B arm entry an iterate of an armed PR runs, as Kixel Quest records it")
@@ -71,7 +71,7 @@ export function registerWriter(cli: Cli): void {
 		)
 		.argument("<pr>", PR_ARGUMENT)
 		.addArgument(new Argument("<size>", "The iterate's size").choices(SIZES))
-		.option("--json", "Print one JSON object")
+		.addOption(new JsonOption(iterateOutput, "Print one JSON object"))
 		.action((value: string, _size: Size, options: { json?: boolean }) => {
 			const work = (async () => {
 				const [pull] = (await pulls([value])) as [PullRequest];
@@ -85,7 +85,7 @@ export function registerWriter(cli: Cli): void {
 				return iterateEntry(writers);
 			})();
 			settle(work, (entry) => {
-				if (options.json) print(JSON.stringify(entry));
+				if (options.json) printJson(iterateOutput, entry);
 				else print([entry.harness, entry.model, entry.effort, entry.arm, entry.cohort].join("\t"));
 			});
 		});

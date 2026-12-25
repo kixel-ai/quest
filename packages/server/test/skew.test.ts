@@ -77,7 +77,7 @@ describe("skew", () => {
 		const sends = { ...PAYLOADS, queue: [queueWith({ priority: 1 })] };
 		const parsers = { ...PARSERS, queue: tolerating("priority") };
 		expect(skew(head, wire({ parsers, payloads: sends }))).toEqual([
-			"the old server refuses the new sender's /ingest/queue payload 1: malformed queue post: an event has an unknown field priority",
+			"the old server refuses the new sender's /ingest/queue payload 1: malformed queue post: events[0] has an unknown field priority",
 		]);
 		// Expanded first, the server takes it before any sender posts it, and then the sender passes.
 		expect(skew(head, wire({ parsers }))).toEqual([]);
@@ -102,7 +102,7 @@ describe("skew", () => {
 		expect(skew(wire({ parsers }), head)).toEqual([]);
 		const stillSent = wire({ parsers, payloads: { ...PAYLOADS, queue: [queueWith({ legacy: true })] } });
 		expect(skew(stillSent, head)).toEqual([
-			"the new server refuses the old sender's /ingest/queue payload 1: malformed queue post: an event has an unknown field legacy",
+			"the new server refuses the old sender's /ingest/queue payload 1: malformed queue post: events[0] has an unknown field legacy",
 		]);
 	});
 
@@ -154,7 +154,7 @@ describe("enum values", () => {
 		const parsers = { ...PARSERS, queue: taking("parked") };
 		const payloads = emitting("parked");
 		expect(skew(head, wire({ parsers, payloads }))).toEqual([
-			`the old server refuses the new sender's /ingest/queue payload ${payloads.queue.length}: malformed queue post: an event's state`,
+			`the old server refuses the new sender's /ingest/queue payload ${payloads.queue.length}: malformed queue post: events[0].state is not one of queued, testing, landed, dropped`,
 		]);
 		// Once the old server takes it, the sender passes.
 		expect(skew(wire({ parsers }), wire({ parsers, payloads }))).toEqual([]);

@@ -6,7 +6,7 @@ import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
 import { discoveryEnv } from "../src/sys/git";
-import { configure, initRepository, tempDir } from "./fixture";
+import { configure, describedOutput, initRepository, tempDir } from "./fixture";
 import { KIXEL } from "./kixel-fakes";
 
 beforeEach(() => {
@@ -30,6 +30,7 @@ async function cli(...args: string[]): Promise<{ code: number; stdout: string; s
 		},
 	};
 	const code = await main(args, out);
+	describedOutput(args, stdout);
 	return { code, stdout, stderr };
 }
 

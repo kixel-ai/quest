@@ -2661,7 +2661,7 @@ test.each([
 			expect(run(...brief, ...flags, "--claude-session", "sub")).toEqual({ code: 0, stdout: "", stderr: "" });
 			const invalid = run(...brief, "--arm", "A", "--claude-session", "sub");
 			expect(invalid.code).toBe(2);
-			expect(invalid.stderr).toContain("the routing's arm and cohort go together");
+			expect(invalid.stderr).toContain("holds an arm or a cohort alone");
 		} finally {
 			unstubAllEnvs();
 		}
@@ -2697,7 +2697,7 @@ test("invalid routing fails at its source, with a review seat still queued", () 
 		cohort: null,
 		passed: [],
 	};
-	expect(() => saveRouting(env, "claude", "s2", routing)).toThrow("the routing's arm and cohort go together");
+	expect(() => saveRouting(env, "claude", "s2", routing)).toThrow("holds an arm or a cohort alone");
 	const seat = queue(
 		{
 			harness: "codex",
@@ -2713,7 +2713,7 @@ test("invalid routing fails at its source, with a review seat still queued", () 
 	);
 	expect(seat).toEqual({
 		queued: true,
-		notices: [expect.stringContaining("cannot keep this session's routing: malformed session record")],
+		notices: [expect.stringContaining("cannot keep this session's routing: malformed routing")],
 	});
 });
 

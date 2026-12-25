@@ -83,6 +83,9 @@
     },
     "packages/protocol": {
       "name": "@kixel-ai/quest-protocol",
+      "devDependencies": {
+        "@kixel-ai/quest-test-support": "workspace:*",
+      },
     },
     "packages/server": {
       "name": "@kixel-ai/quest-server",

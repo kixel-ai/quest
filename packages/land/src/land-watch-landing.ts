@@ -4,7 +4,7 @@
 // evidence keep batch counters able to identify it after the quest is deleted.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type LandingCheck, MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core";
+import { type LandingCheck, MANIFEST_FILE, parseQuestManifest, schema } from "@kixel-ai/quest-core";
 import { Unreadable, unzip } from "@kixel-ai/quest-github/artifact";
 import { array, type GitHub, link, type ObjectValue, string } from "@kixel-ai/quest-github/client";
 import { save } from "./land-daemon";
@@ -15,29 +15,38 @@ import { type Filing, fetched, fileCommit, firstMilestone, mergeBranch, type Red
 export const LANDING_OUTCOMES = ["pass", "accepted", "regression", "measurement_failure"] as const;
 export type LandingOutcome = (typeof LANDING_OUTCOMES)[number];
 
-/** A landing check's JSON report, as its artifact's file holds it. */
-export interface LandingReport {
-	/** The report contract version. */
-	version: 1;
-	/** The landing commit the run measured, which must be the run's own head. */
-	sha: string;
-	/** The pull request that landed it, or null for a direct push. */
-	pull: number | null;
-	/**
-	 * `pass` and `accepted` (a regression a maintainer accepted) file nothing; `regression` files an unaccepted
-	 * regression, and `measurement_failure` a landing the check could not measure, which stays eligible for batch
-	 * counting.
-	 */
-	outcome: LandingOutcome;
-	/** One line each, such as the controls and functions that moved, listed in the quest. */
-	details: string[];
-}
-
 /** The most bytes a landing check's artifact may download as, and its report inflate to. */
 const ARTIFACT = 1 << 20;
 /** The most details a report lists, and characters a detail holds. */
 const DETAILS = 100;
 const DETAIL = 1000;
+
+const { s } = schema;
+const landingReport = s.object({
+	/** The report contract version. */
+	version: s.literal(1),
+	/** The landing commit the run measured, which must be the run's own head. */
+	sha: s.sha,
+	/** The pull request that landed it, or null for a direct push. */
+	pull: s.nullable(s.ordinal),
+	/**
+	 * `pass` and `accepted` (a regression a maintainer accepted) file nothing; `regression` files an unaccepted
+	 * regression, and `measurement_failure` a landing the check could not measure, which stays eligible for batch
+	 * counting.
+	 */
+	outcome: s.enum(LANDING_OUTCOMES),
+	/** One line each, such as the controls and functions that moved, listed in the quest. */
+	details: s.array(
+		s.preprocess(
+			(detail) => (typeof detail === "string" ? detail.replace(/\s+/g, " ").trim() : detail),
+			s.string({ min: 1, max: DETAIL }),
+		),
+		{ max: DETAILS },
+	),
+});
+
+/** A landing check's JSON report, as its artifact's file holds it. */
+export type LandingReport = schema.Infer<typeof landingReport>;
 
 /** `text`, a landing check's report, validated; {@link Unreadable} names what is wrong with one that is not. */
 export function parseLandingReport(text: string): LandingReport {
@@ -47,24 +56,11 @@ export function parseLandingReport(text: string): LandingReport {
 	} catch (error) {
 		throw new Unreadable(`its report is not JSON: ${(error as Error).message}`);
 	}
-	if (typeof value !== "object" || value === null || Array.isArray(value))
-		throw new Unreadable("its report is not a JSON object");
-	const report = value as Record<string, unknown>;
-	const { version, sha, pull, outcome, details } = report;
-	if (version !== 1) throw new Unreadable("its report's `version` is not 1");
-	if (typeof sha !== "string" || !/^[0-9a-f]{40}$/.test(sha))
-		throw new Unreadable("its report's `sha` is not a full commit SHA");
-	if (pull !== null && !(typeof pull === "number" && Number.isSafeInteger(pull) && pull > 0))
-		throw new Unreadable("its report's `pull` is neither a pull request number nor null");
-	if (!LANDING_OUTCOMES.includes(outcome as LandingOutcome))
-		throw new Unreadable(`its report's \`outcome\` is not one of ${LANDING_OUTCOMES.join(", ")}`);
-	if (!Array.isArray(details) || details.some((detail) => typeof detail !== "string"))
-		throw new Unreadable("its report's `details` is not a list of strings");
-	if (details.length > DETAILS) throw new Unreadable(`its report lists over ${DETAILS} details`);
-	const lines = (details as string[]).map((detail) => detail.replace(/\s+/g, " ").trim());
-	if (lines.some((line) => line === "" || line.length > DETAIL))
-		throw new Unreadable(`its report has an empty detail or one over ${DETAIL} characters`);
-	return { version: 1, sha, pull, outcome: outcome as LandingOutcome, details: lines };
+	try {
+		return schema.parse(landingReport, value, "landing report", { strict: false });
+	} catch (error) {
+		throw error instanceof schema.SchemaError ? new Unreadable(error.message) : error;
+	}
 }
 
 /** One landing check run attempt, as its filing records it. */

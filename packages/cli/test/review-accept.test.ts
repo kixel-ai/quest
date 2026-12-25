@@ -196,12 +196,12 @@ fakes("a reply that does not match the schema fails rather than reads as clean",
 	);
 	const wrong = await quest("--root", s.repo, "review");
 	expect(wrong.code).toBe(1);
-	expect(wrong.stderr).toContain("finding 1 does not match the schema");
+	expect(wrong.stderr).toContain("findings[0].severity is not one of");
 
 	stubEnv("FAKE_REPLY", JSON.stringify({ findings: [] }));
 	const unscored = await quest("--root", s.repo, "review");
 	expect(unscored.code).toBe(1);
-	expect(unscored.stderr).toContain("no score from 0 to 10");
+	expect(unscored.stderr).toContain("score is");
 	expect(existsSync(sessionFile(join(s.repo, ".git"), "feature"))).toBe(false);
 });
 
@@ -259,7 +259,7 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 	const later = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses, "--json");
 	expect(later.code, later.stderr).toBe(0);
 	expect(repairs()).toHaveLength(2);
-	expect(repairs()[1]!.stdin).toContain("earlier entry 1 does not match the schema");
+	expect(repairs()[1]!.stdin).toContain("earlier[0].finding is missing");
 	expect(repairs()[1]!.stdin).toContain("findings 1 exactly once");
 	expect((JSON.parse(later.stdout).rounds as Round[]).map(({ round }) => round)).toEqual([2]);
 
@@ -296,7 +296,7 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 	stubEnv("FAKE_REPAIR", "Still prose.");
 	const twice = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses);
 	expect(twice.code).toBe(1);
-	expect(twice.stderr).toContain("is not JSON after a repair turn (first reply: the reviewer's earlier entry 1");
+	expect(twice.stderr).toContain("is not JSON after a repair turn (first reply: malformed reviewer reply: earlier[0]");
 	expect(repairs()).toHaveLength(5);
 
 	// Codex resumes its session for the repair too.
@@ -336,12 +336,12 @@ test("the verdict is checked field by field, settling each earlier finding once"
 		decisions: [],
 	});
 	expect(() => verdict({ structured: { ...scored, findings: [{ ...FINDING, line: 0 }] } }, 0)).toThrow(
-		"does not match",
+		"findings[0].line",
 	);
 	for (const severity of ["high", "low"]) {
 		for (const blank of [{ file: "" }, { title: " " }, { body: " " }]) {
 			const finding = { ...FINDING, severity, ...blank };
-			expect(() => verdict({ structured: { ...scored, findings: [finding] } }, 0)).toThrow("does not match");
+			expect(() => verdict({ structured: { ...scored, findings: [finding] } }, 0)).toThrow(/findings\[0\]\.\w+ is/);
 		}
 	}
 	expect(() => verdict({ text: '{"verdict":"approve"}' }, 0)).toThrow("missing reviewed");
@@ -355,11 +355,11 @@ test("the verdict is checked field by field, settling each earlier finding once"
 	expect(() => verdict({ structured: { reviewed: false, rationale: "x".repeat(10_000) } }, 0)).toThrow(
 		/^no completed verdict \(reviewed=false\): x{499}…$/,
 	);
-	expect(() => verdict({ text: '{"reviewed":true}' }, 0)).toThrow("no findings list");
+	expect(() => verdict({ text: '{"reviewed":true}' }, 0)).toThrow("is missing");
 	for (const score of [-1, 11, 7.5, "7", undefined]) {
-		expect(() => verdict({ structured: { ...scored, score, findings: [] } }, 0)).toThrow("no score from 0 to 10");
+		expect(() => verdict({ structured: { ...scored, score, findings: [] } }, 0)).toThrow("score is");
 	}
-	expect(() => verdict({ structured: { ...scored, rationale: " ", findings: [] } }, 0)).toThrow("no rationale");
+	expect(() => verdict({ structured: { ...scored, rationale: " ", findings: [] } }, 0)).toThrow("rationale is");
 	// Only notes may accompany a score that lands the change.
 	const scoring = (score: number, severity: string) =>
 		verdict({ structured: { ...scored, score, findings: [{ ...FINDING, severity }] } }, 0).score;
@@ -372,7 +372,7 @@ test("the verdict is checked field by field, settling each earlier finding once"
 	const instead = "Derive the average in the query, which drops the cache.";
 	expect(verdict({ structured: { ...scored, recommendation: instead, findings: [] } }, 0).recommendation).toBe(instead);
 	for (const recommendation of [undefined, " ", 3]) {
-		expect(() => verdict({ structured: { ...scored, recommendation, findings: [] } }, 0)).toThrow("no recommendation");
+		expect(() => verdict({ structured: { ...scored, recommendation, findings: [] } }, 0)).toThrow("recommendation is");
 	}
 
 	const fixed = { finding: 1, disposition: "fixed", reason: "src/lib.ts:2 divides by the length." };
@@ -381,7 +381,9 @@ test("the verdict is checked field by field, settling each earlier finding once"
 	expect(verdict({ structured: answered }, 2).earlier).toEqual([refuted, fixed]);
 	// A first round's schema has no `earlier`; a later one's requires it.
 	expect(verdict({ structured: { ...scored, findings: [], earlier: undefined } }, 0).earlier).toEqual([]);
-	expect(() => verdict({ structured: { ...scored, findings: [], earlier: undefined } }, 1)).toThrow("no earlier list");
+	expect(() => verdict({ structured: { ...scored, findings: [], earlier: undefined } }, 1)).toThrow(
+		"earlier is missing",
+	);
 	// A finding kept open is reported again above low, naming it in `carries`, so a reply cannot keep one open and read
 	// as clean, nor credit another finding's copy.
 	const open = { ...fixed, disposition: "open" };
@@ -403,10 +405,10 @@ test("the verdict is checked field by field, settling each earlier finding once"
 	).toThrow("settle each");
 	// Once a reply settles earlier findings, every finding says whether it carries one; a first round's never does.
 	expect(() => verdict({ structured: { ...scored, findings: [FINDING], earlier: [open] } }, 1)).toThrow(
-		"finding 1 carries no earlier finding",
+		"findings[0].carries is missing",
 	);
 	expect(() => verdict({ structured: { ...scored, findings: [carrying] } }, 0)).toThrow(
-		"finding 1 carries no earlier finding",
+		"findings[0].carries is not null",
 	);
 	const kept = verdict({ structured: { ...scored, findings: [carrying], earlier: [open] } }, 1);
 	expect(kept.earlier).toEqual([open]);
@@ -420,7 +422,7 @@ test("the verdict is checked field by field, settling each earlier finding once"
 		{ ...fixed, reason: " " },
 		{ ...fixed, finding: 1.5 },
 	]) {
-		expect(() => verdict({ structured: { ...scored, findings: [], earlier: [bad] } }, 1)).toThrow("earlier entry 1");
+		expect(() => verdict({ structured: { ...scored, findings: [], earlier: [bad] } }, 1)).toThrow("earlier[0].");
 	}
 });
 
@@ -429,10 +431,10 @@ test("a reply's decisions parse apart from findings, and a CLI that leaves out a
 	const decision = { file: "src/lib.ts", line: 3, title: "Adds a public flag", body: "A config key would do." };
 	expect(verdict({ structured: { ...scored, decisions: [decision] } }, 0).decisions).toEqual([decision]);
 	expect(verdict({ structured: scored }, 0).decisions).toEqual([]);
-	expect(() => verdict({ structured: { ...scored, decisions: {} } }, 0)).toThrow("no decisions list");
+	expect(() => verdict({ structured: { ...scored, decisions: {} } }, 0)).toThrow("decisions is not a list");
 	for (const bad of [{ title: " " }, { body: "" }, { line: 0 }, { severity: undefined, file: 3 }])
 		expect(() => verdict({ structured: { ...scored, decisions: [{ ...decision, ...bad }] } }, 0)).toThrow(
-			"decision 1 does not match",
+			"decisions[0].",
 		);
 });
 
@@ -540,6 +542,19 @@ test("saved sessions are read only in the current format, or refused naming --ne
 	const current = { branch: "feature", sessions: [session], tallies: [tally], floor };
 	const history = [{ ...finding, disposition: "refuted", reason: "r" }];
 	expect(parseState({ ...current, history })).toEqual({ ...current, history });
+	// Another version of quest sharing the clone may have added fields. An outcome drops one, since it is posted.
+	const outcome = {
+		repository: "o/r",
+		number: 1,
+		harness: "codex",
+		session: "thread-1",
+		round: 1,
+		finding: 1,
+		outcome: "fixed",
+		reason: "r",
+	};
+	const newer = { ...current, floor: { ...floor, pull: { repository: "o/r", number: 1, later: 1 } }, later: 1 };
+	expect(parseState({ ...newer, pending: [{ ...outcome, later: 1 }] })).toEqual({ ...newer, pending: [outcome] });
 	// State saved at the retired XXS and XXL levels reads them as XS and XL, keeping its floor and rounds.
 	const retiredRound = { ...session, rounds: session.rounds.map((round) => ({ ...round, level: "XXS" })) };
 	expect(parseState({ ...current, sessions: [retiredRound], floor: { ...floor, level: "XXL" } })).toEqual({
@@ -549,7 +564,7 @@ test("saved sessions are read only in the current format, or refused naming --ne
 	});
 	const routing = { picked: { harness: "codex", model: "m", effort: "e" }, arm: null, cohort: null, passed: [] };
 	expect(parseRouting({ ...routing, size: "XXS" }).size).toBe("XS");
-	expect(() => parseRouting({ ...routing, size: "XXXL" })).toThrow("the routing's size");
+	expect(() => parseRouting({ ...routing, size: "XXXL" })).toThrow("size is not one of");
 	const { floor: __, ...floorless } = current;
 	const { started: _, ...unstarted } = session;
 	const retired = { ...session, reviewer: "opencode", session: "ses_1" };

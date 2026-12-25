@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { pullView as pullViewed, schema } from "@kixel-ai/quest-core";
 
 import type { GitHub } from "../src/client";
 import { pullView } from "../src/view";
@@ -77,7 +78,10 @@ describe("GitHub's view", () => {
 	} as unknown as GitHub;
 
 	test("reads the PR, its submitted reviews, and its threads as gh pr view shows them", async () => {
-		expect(await pullView(github, { owner: "acme", repo: "proj", number: 1 })).toEqual({
+		const view = await pullView(github, { owner: "acme", repo: "proj", number: 1 });
+		// What `quest schema pr view` describes.
+		expect(schema.parse(pullViewed, view, "view")).toEqual(view);
+		expect(view).toEqual({
 			url: "https://github.com/acme/proj/pull/1",
 			title: "Fix",
 			author: "-",

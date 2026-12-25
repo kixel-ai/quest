@@ -13,18 +13,21 @@ import {
 	size,
 	WRITER_EXPERIMENTS,
 } from "@kixel-ai/quest-core";
-import type { HarnessName, ReviewHarness } from "./harness";
+import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
+import { HARNESSES, type ReviewHarness } from "./harness";
 
 /** The ranked model lists `quest` ships: `code` writers, which `advice` quests run too, and `review` seats. */
 export const MODEL_ROLES = ["code", "review"] as const;
 export type ModelRole = (typeof MODEL_ROLES)[number];
 
+export const model = s.object({
+	harness: s.enum(HARNESSES),
+	model: s.string(),
+	effort: s.string(),
+});
+
 /** One harness running one model at one effort. */
-export interface Model {
-	harness: HarnessName;
-	model: string;
-	effort: string;
-}
+export type Model = Infer<typeof model>;
 
 /** One reviewing CLI running one model at one effort. */
 export interface ReviewModel extends Model {

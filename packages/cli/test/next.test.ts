@@ -18,11 +18,20 @@ import type { HostProbe } from "../src/ci/probe";
 import type { ClaimDependencies, Upstream } from "../src/pr/claims";
 import { hostList, type ProbedHost, probeFleet, rankFleet } from "../src/pr/fleet";
 import { logCompaction } from "../src/pr/loop";
-import { gather, type NextFacts, nextLine, type PullState, plan, reporter, rotation } from "../src/pr/next";
+import {
+	gather,
+	type NextFacts,
+	nextAction,
+	nextLine,
+	type PullState,
+	plan as planned,
+	reporter,
+	rotation,
+} from "../src/pr/next";
 import * as models from "../src/review/models";
 import { cacheRunawaySessions } from "../src/telemetry/health";
 import { routeCommand, routeLine, routeOptions } from "../src/telemetry/route-command";
-import { TODAY, Tree, tempDir } from "./fixture";
+import { described, TODAY, Tree, tempDir } from "./fixture";
 
 afterEach(() => {
 	mock.restore();
@@ -35,6 +44,9 @@ const LATER = "2026-12-21T00:00:00Z";
 const QUEUE_WORKFLOW =
 	"on:\n  push:\n    branches: [quest-queue/main/candidate]\njobs:\n  build:\n    name: Queue build\n    uses: ./.github/workflows/build.yml\n";
 const PULL_WORKFLOW = "on:\n  pull_request:\njobs:\n  lint:\n    runs-on: x\n";
+
+/** `plan`, whose actions `quest schema next` describes. */
+const plan = (given: NextFacts) => planned(given).map((action) => described(nextAction, action));
 
 /** Base quests by file name under `quest/m0/`, each a body after its Goal. */
 function tree(quests: Record<string, string> = {}, size: Size = "S"): Doc[] {
@@ -775,7 +787,9 @@ test("each action counts on its first host before the next is ranked, and only d
 	const docs = tree({ "a.md": "", "b.md": "", "c.md": "", "d.md": "" });
 	const probes = [probed("one"), probed("two", { load: 2, headroom: 8 })];
 	const pulls = [pull({ mergeable: "conflicting" }, 1), pull({ branch: "x/y" }, 2)];
-	const found = rankFleet(plan(facts({ docs, pulls, claims: [] })), probes);
+	const found = rankFleet(plan(facts({ docs, pulls, claims: [] })), probes).map((action) =>
+		described(nextAction, action),
+	);
 	expect(found.map(({ action, fleet }) => `${action} ${fleet?.ranked[0]?.host ?? "-"}`)).toEqual([
 		"merge_candidate -",
 		"dispatch_iterate one",

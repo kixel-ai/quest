@@ -187,19 +187,21 @@ test("parseHostMetrics keeps a valid upload whole, an older sender's rollups and
 	};
 	expect(broken((c) => (c.extra = 1))).toThrow("unknown field extra");
 	expect(broken((c) => (c.gateRuns[0].argv = ["secret"]))).toThrow("unknown field argv");
-	expect(broken((c) => delete c.gateRuns[1].waited.queue)).toThrow("waited lacks queue");
+	expect(broken((c) => delete c.gateRuns[1].waited.queue)).toThrow("waited.queue is missing");
 	expect(broken((c) => (c.gateRuns[1].waited.priority = 1))).toThrow("unknown field priority");
-	expect(broken((c) => (c.gateRuns[1].waited.load = -1))).toThrow("waited load");
-	expect(broken((c) => (c.gateRuns[1].waited.memory = 0.5))).toThrow("waited memory");
+	expect(broken((c) => (c.gateRuns[1].waited.load = -1))).toThrow("waited.load");
+	expect(broken((c) => (c.gateRuns[1].waited.memory = 0.5))).toThrow("waited.memory");
 	expect(broken((c) => (c.gateRuns[1].waited = null))).toThrow("waited is not an object");
 	expect(broken((c) => (c.rollups[0].cpu.userMs = -1))).toThrow("userMs");
-	expect(broken((c) => (c.rollups[0].cpu.groups.build = c.rollups[0].cpu.groups.other))).toThrow("group name");
+	expect(broken((c) => (c.rollups[0].cpu.groups.build = c.rollups[0].cpu.groups.other))).toThrow(
+		"cpu.groups.build is not one of",
+	);
 	expect(broken((c) => (c.gateRuns[0].command = "curl -H token"))).toThrow("command");
 	expect(broken((c) => (c.gateRuns[0].command = "nix develop ?; lake build"))).not.toThrow();
 	expect(broken((c) => (c.gateRuns[0].command = "nix develop ? x"))).toThrow("command");
 	expect(broken((c) => (c.gateRuns[0].recipe = "check; rm"))).toThrow("recipe");
 	expect(broken((c) => (c.gateRuns[0].repository = "https://x@github.com/a/b"))).toThrow("repository");
-	expect(broken((c) => (c.cacheSavings[0].units[0].unit = "other"))).toThrow("unit's name");
+	expect(broken((c) => (c.cacheSavings[0].units[0].unit = "other"))).toThrow("units[0].unit is not its task and crate");
 	// A unit or gate run names a scoped npm package up to 200 characters, or a legacy dotted identifier.
 	const named = (crate: string) => {
 		// biome-ignore lint/suspicious/noExplicitAny: untyped JSON the test reads or breaks
@@ -212,24 +214,28 @@ test("parseHostMetrics keeps a valid upload whole, an older sender's rollups and
 	expect(named(scoped).cacheSavings[0]!.units[0]!.crate).toBe(scoped);
 	expect(named(scoped).gateRuns[0]!.crate).toBe(scoped);
 	expect(named("legacy.crate.v1").cacheSavings[0]!.units[0]!.crate).toBe("legacy.crate.v1");
-	expect(() => named(`@kixel-ai/${"p".repeat(200)}`)).toThrow("crate is malformed");
-	expect(() => named("@Kixel/Upper")).toThrow("crate is malformed");
-	expect(() => named("../secret")).toThrow("crate is malformed");
-	expect(broken((c) => (c.gateRuns[0].task = "@s/task"))).toThrow("task is malformed");
+	expect(() => named(`@kixel-ai/${"p".repeat(200)}`)).toThrow("crate is not");
+	expect(() => named("@Kixel/Upper")).toThrow("crate is not");
+	expect(() => named("../secret")).toThrow("crate is not");
+	expect(broken((c) => (c.gateRuns[0].task = "@s/task"))).toThrow("task is not");
 	const baseline = { task: "test", seconds: 2, cpuMs: 2500 };
 	expect(
 		broken((c) => (c.cacheSavings[0].cargoBaselines = Array(HOST_METRICS_LIMITS.cargoBaselines + 1).fill(baseline))),
-	).toThrow("cargoBaselines is not an array of at most");
-	expect(broken((c) => (c.cacheSavings[0].cargoBaselines = [baseline, baseline]))).toThrow("baseline's task repeats");
-	expect(broken((c) => (c.cacheSavings[0].cargoBaselines = [{ ...baseline, cpuMs: -1 }]))).toThrow("baseline's cpuMs");
+	).toThrow("cargoBaselines holds more than");
+	expect(broken((c) => (c.cacheSavings[0].cargoBaselines = [baseline, baseline]))).toThrow(
+		"cargoBaselines[1] appears twice",
+	);
+	expect(broken((c) => (c.cacheSavings[0].cargoBaselines = [{ ...baseline, cpuMs: -1 }]))).toThrow(
+		"cargoBaselines[0].cpuMs",
+	);
 	expect(
 		broken((c) => (c.cacheSavings[0].nix.substituters["https://user:pw@cache"] = { paths: 0, downloadBytes: 0 })),
 	).toThrow("substituter");
 	expect(broken((c) => (c.cacheScrapes[0].source = "redis"))).toThrow("source");
-	expect(broken((c) => (c.gateRuns[0].start = iso(now - HOST_METRICS_AGE - 1)))).toThrow("last week");
+	expect(broken((c) => (c.gateRuns[0].start = iso(now - HOST_METRICS_AGE - 1)))).toThrow("not within the last 7 days");
 	expect(broken((c) => (c.rollups[0].start = iso(T0 + 1)))).toThrow("clock hour");
-	expect(broken((c) => (c.spec.host = "other"))).toThrow("spec's host");
-	expect(broken((c) => delete c.rollups[0].psi)).toThrow("lacks psi");
+	expect(broken((c) => (c.spec.host = "other"))).toThrow("spec.host");
+	expect(broken((c) => delete c.rollups[0].psi)).toThrow("psi is missing");
 });
 
 test("a unit takes a digest, pass flag, and lookup and finish times only under the epic's null and ordering rules", () => {
@@ -260,17 +266,17 @@ test("a unit takes a digest, pass flag, and lookup and finish times only under t
 		digest: null,
 		lookedUpAt: null,
 	});
-	expect(() => parse({ ...ran, digest: "A".repeat(64) })).toThrow("digest is malformed");
-	expect(() => parse({ ...ran, digest: "a".repeat(63) })).toThrow("digest is malformed");
+	expect(() => parse({ ...ran, digest: "A".repeat(64) })).toThrow("digest is not a hex SHA-256");
+	expect(() => parse({ ...ran, digest: "a".repeat(63) })).toThrow("digest is not a hex SHA-256");
 	expect(() => parse({ ...hit, passed: true })).toThrow("passed is not a boolean exactly when it ran");
 	expect(() => parse({ ...hit, outcome: "skipped-diff", passed: false })).toThrow("exactly when it ran");
 	expect(() => parse({ ...ran, passed: null })).toThrow("exactly when it ran");
-	expect(() => parse({ ...ran, passed: "yes" })).toThrow("a unit's passed");
+	expect(() => parse({ ...ran, passed: "yes" })).toThrow("passed is not a boolean");
 	expect(() => parse({ ...ran, lookedUpAt: iso(T0 - 1) })).toThrow("lookedUpAt is before its run's at");
 	expect(() => parse({ ...ran, finishedAt: iso(T0 + 9) })).toThrow("finishedAt is before its lookedUpAt");
 	expect(() => parse({ ...ran, lookedUpAt: null, finishedAt: iso(T0 - 1) })).toThrow("finishedAt is before");
 	expect(() => parse({ ...hit, finishedAt: iso(T0 + 20) })).toThrow("finishedAt is set though it did not run");
-	expect(() => parse({ ...ran, finishedAt: iso(now + HOUR) })).toThrow("last week");
+	expect(() => parse({ ...ran, finishedAt: iso(now + HOUR) })).toThrow("not within the last 7 days");
 });
 
 test("draining reads only top-level daily logs, skips stale, malformed, and scrape lines, and resumes at its cursor", () => {

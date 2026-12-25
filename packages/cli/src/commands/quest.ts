@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+	ARMS,
 	ancestors,
 	type Blocker,
 	blockers,
@@ -11,21 +12,27 @@ import {
 	formatFinding,
 	gating,
 	hosts,
+	hostsNamed,
 	InputError,
 	label,
 	lookup,
 	onMaintainer,
+	QUEST_ROLES,
 	questBranch,
 	type RankedQuest,
+	rankedQuest,
 	ready,
 	renderBlocker,
+	SIZES,
 	size,
 	standingWaits,
 	unblocked,
 	waiting,
+	waitingQuest,
 	waitLine,
 	waits,
 } from "@kixel-ai/quest-core";
+import { s } from "@kixel-ai/quest-protocol/schema";
 import { Option } from "commander";
 import { manifestProblems, workingTree } from "../ci/test";
 import { held, openDrafts, reach, target, upstreamRefs } from "../pr/claims";
@@ -34,17 +41,17 @@ import { parsePull } from "../pr/github";
 import { landed } from "../pr/landed";
 import { checkedWaiting, evidenceColumn } from "../pr/liveness";
 import { clearLoop, currentSession, parseLoop, readLoop, saveLoop, takeLoop } from "../pr/loop";
-import { gather, nextLine, plan, rotation } from "../pr/next";
+import { gather, nextAction, nextLine, plan, rotation } from "../pr/next";
 import { notUpstream, releaseQuest, skipped, startQuest } from "../pr/start";
 import { fixQuests, moveQuests, type Report, removeQuest } from "../quest/move";
 import { BinaryFile, type ResolveOptions, resolveFile } from "../quest/resolve";
 import { checkoutRoot, questRoot } from "../quest/rules";
 import { referenceFindings, stubFindings } from "../quest/setup";
 import { checkout, collect, load, type Snapshot, snapshot, under } from "../quest/tree";
-import { questWriters } from "../review/models";
+import { model, questWriters } from "../review/models";
 import { noteClaim } from "../review/routing";
 import { positiveInteger, withinRoot } from "./arguments";
-import { type Cli, DOCS, UsageError } from "./cli";
+import { type Cli, DOCS, JsonOption, UsageError } from "./cli";
 
 /** The local calendar date as `## Scheduled` writes it, `YYYY-MM-DD`. */
 const today = () => {
@@ -180,9 +187,27 @@ export function registerCheck(cli: Cli): void {
 		});
 }
 
+/** What `quest unblocked --json` prints: each ready quest, and the entries that run it, ranked. */
+const unblockedOutput = s.array(
+	s.object({
+		...rankedQuest.shape,
+		hosts: hostsNamed,
+		size: s.nullable(s.enum(SIZES)),
+		role: s.enum(QUEST_ROLES),
+		arm: s.nullable(s.enum(ARMS)),
+		cohort: s.nullable(s.string()),
+		models: s.array(model),
+	}),
+);
+
+/** What `quest waiting --json` prints: each entry, with its `## Hosts` when it is a quest. */
+const waitingOutput = s.array(s.object({ ...waitingQuest.shape, hosts: s.optional(hostsNamed) }));
+
+const nextOutput = s.array(nextAction);
+
 /** Register `quest unblocked`. */
 export function registerUnblocked(cli: Cli): void {
-	const { claimDependencies, print, program, root, settle, warn } = cli;
+	const { claimDependencies, print, printJson, program, root, settle, warn } = cli;
 	const { explain, find, valid } = treeHelpers(cli);
 	program
 		.command("unblocked")
@@ -191,16 +216,16 @@ export function registerUnblocked(cli: Cli): void {
 			"Rank ready quests by milestone, then by how many quests transitively depend on each, then by path. " +
 				"Quests with a ## Waiting item on them or their epics are left out; quest waiting lists those. Given " +
 				"a path, print what blocks that quest instead, or nothing when it is ready.\n\n" +
-				"Prints a count and path per line. --json prints {path, dependents, hosts, size, role, arm, cohort, " +
-				"models} objects, whose models rank the entries that run the quest. Stderr names the waits that " +
-				"stall blocked quests.\n\n" +
+				"Prints a count and path per line. --json adds what each quest needs and the models that run it, " +
+				"ranked; `quest schema unblocked` prints its fields. Stderr names the waits that stall blocked " +
+				"quests.\n\n" +
 				"--unclaimed reads the upstream's default branch instead of the checkout and drops quests with a " +
 				"claim branch or open PR, listing each on stderr with how long ago its PR was active.\n\n" +
 				"Exits 0 whether or not a quest is blocked.\n\n" +
 				`${DOCS}/quest-log.md#prioritize-ready-work`,
 		)
 		.argument("[path]", "Quest to explain instead of ranking every ready quest")
-		.option("--json", "Print a deterministic JSON array")
+		.addOption(new JsonOption(unblockedOutput, "Print a deterministic JSON array"))
 		.option("--limit <count>", "Maximum number of ready quests to print", positiveInteger("limit"))
 		.option("--unclaimed", "Skip quests with a claim branch or open PR, listing them on stderr")
 		.option("--remote <name>", "Remote whose upstream holds the claims", "origin")
@@ -222,13 +247,12 @@ export function registerUnblocked(cli: Cli): void {
 					const shown = quests.slice(0, options.limit);
 					if (options.json) {
 						const byPath = new Map(docs.map((doc) => [doc.path, doc]));
-						print(
-							JSON.stringify(
-								shown.map((quest) => {
-									const doc = byPath.get(quest.path)!;
-									return { ...quest, hosts: hosts(doc), size: size(doc), ...questWriters(doc) };
-								}),
-							),
+						printJson(
+							unblockedOutput,
+							shown.map((quest) => {
+								const doc = byPath.get(quest.path)!;
+								return { ...quest, hosts: hosts(doc), size: size(doc), ...questWriters(doc) };
+							}),
 						);
 						return;
 					}
@@ -272,7 +296,7 @@ export function registerUnblocked(cli: Cli): void {
 
 /** Register `quest waiting`. */
 export function registerWaiting(cli: Cli): void {
-	const { claimDependencies, print, program, root, settle, warn } = cli;
+	const { claimDependencies, print, printJson, program, root, settle, warn } = cli;
 	const { valid } = treeHelpers(cli);
 	program
 		.command("waiting")
@@ -282,14 +306,14 @@ export function registerWaiting(cli: Cli): void {
 				"maintainer's first, then in quest unblocked's order. An item is a decision (a Maintainer: item with " +
 				"choices), an action (Maintainer (action): or (PC):), or prose.\n\n" +
 				"Prints a line per item: dependents, blocked quests its quest stalls alone and jointly, ready or " +
-				"blocked, the quest's path or the draft's URL, and the item. --json prints {path, pr, dependents, " +
-				"ready, gates, waits, problems} objects.\n\n" +
+				"blocked, the quest's path or the draft's URL, and the item. `quest schema " +
+				"waiting` prints the fields of --json.\n\n" +
 				"--check adds evidence that a PR, issue, quest, or date an item names has gone stale, never that its " +
 				"whole condition cleared, and fails when GitHub cannot be read. Without it, unreadable drafts are " +
 				"skipped with a warning.\n\n" +
 				`${DOCS}/quest-log.md#find-what-waits-on-you`,
 		)
-		.option("--json", "Print a deterministic JSON array")
+		.addOption(new JsonOption(waitingOutput, "Print a deterministic JSON array"))
 		.option("--maintainer", "Only items waiting on the maintainer")
 		.option("--no-pc", "Skip the steps only the maintainer's computers can take, Maintainer (PC): actions")
 		.option("--limit <count>", "Maximum number of entries to print", positiveInteger("limit"))
@@ -317,14 +341,13 @@ export function registerWaiting(cli: Cli): void {
 							warn(`${quest.pr}: line ${problem.line}: '## Waiting' ${problem.message}; read as prose`);
 					if (options.json) {
 						const byPath = new Map(tree.docs.map((doc) => [doc.path, doc]));
-						print(
-							JSON.stringify(
-								found.map((entry) => {
-									if (entry.pr !== null || entry.path === null) return entry;
-									const doc = byPath.get(entry.path);
-									return { ...entry, hosts: doc && hosts(doc) };
-								}),
-							),
+						printJson(
+							waitingOutput,
+							found.map((entry) => {
+								if (entry.pr !== null || entry.path === null) return entry;
+								const doc = byPath.get(entry.path);
+								return { ...entry, hosts: doc && hosts(doc) };
+							}),
 						);
 						return;
 					}
@@ -343,7 +366,7 @@ export function registerWaiting(cli: Cli): void {
 
 /** Register `quest next`. */
 export function registerNext(cli: Cli): void {
-	const { claimDependencies, print, program, root, settle, warn } = cli;
+	const { claimDependencies, print, printJson, program, root, settle, warn } = cli;
 	const { valid } = treeHelpers(cli);
 	program
 		.command("next")
@@ -355,10 +378,9 @@ export function registerNext(cli: Cli): void {
 				"session has compacted or its spend is runaway: hand the loop to a fresh session, with quest loop.\n\n" +
 				"Every action gives its reasons, and under judge each gate the command cannot decide, which you settle " +
 				"before acting: a merge_candidate passed only the mechanical gates.\n\n" +
-				"Prints action, PR or quest, reasons, and judge per line, tab-separated. --json prints an array of " +
-				"{action, pr, quest, head, idleSince, reasons, judge, waits, hosts} objects; ask_human adds afk and gates, " +
-				"and dispatch_start adds cleared, overlaps, dependents, size, role, arm, cohort, and models, each with the " +
-				"routeCommand its session runs first.\n\n" +
+				"Prints action, PR or quest, reasons, and judge per line, tab-separated. --json adds to each " +
+				"dispatch_start the models that run it, each with the routeCommand its session runs first; `quest schema " +
+				"next` prints its fields.\n\n" +
 				"--hosts probes each host at once, this one as local and the rest over SSH, and adds to every dispatch_* " +
 				"action a fleet of {ranked, excluded}: the hosts that can take it, best first, and why each other cannot. It " +
 				"counts each action on its first host before ranking the next. A host whose probe fails ranks last with " +
@@ -368,7 +390,7 @@ export function registerNext(cli: Cli): void {
 				"PRs alone, and exits 1.\n\n" +
 				`${DOCS}/pull-requests.md#plan-the-next-actions`,
 		)
-		.option("--json", "Print a deterministic JSON array")
+		.addOption(new JsonOption(nextOutput, "Print a deterministic JSON array"))
 		.option("--afk", "Mark each ask_human as one /quest-afk may decide or must hold for /quest-back")
 		.option("--hosts <host,...>", "Rank these hosts for each dispatch: local, or SSH destinations", hostList)
 		.option("--remote <name>", "Remote whose upstream to read", "origin")
@@ -394,7 +416,7 @@ export function registerNext(cli: Cli): void {
 					return { sound, actions: rankFleet(actions, probes) };
 				})(),
 				({ sound, actions }) => {
-					if (options.json) print(JSON.stringify(actions));
+					if (options.json) printJson(nextOutput, actions);
 					else for (const item of actions) print(nextLine(item));
 					return sound ? 0 : 1;
 				},

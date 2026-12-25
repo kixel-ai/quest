@@ -245,14 +245,14 @@ test("a carried run holds no review of its own, on the post and in the hosted re
 		rationale: "ok",
 		findings: [],
 	};
-	expect(() => parseReviews(post({ rounds: [round] }))).toThrow("a carried run holds rounds");
-	expect(() => parseReviews(post({ disputes: [] }))).toThrow("a carried run holds disputes");
-	expect(() => parseReviews(post({ level: "M" }))).toThrow("a carried run names a review level");
-	expect(() => parseReviews(post({ outcome: "findings open" }))).toThrow("a carried run has findings open");
-	expect(() => parseReviews(post({ carried: { from: B, reason: "typo" } }))).toThrow("a run carries its own head");
+	expect(() => parseReviews(post({ rounds: [round] }))).toThrow("runs[0].rounds");
+	expect(() => parseReviews(post({ disputes: [] }))).toThrow("unknown field disputes");
+	expect(() => parseReviews(post({ level: "M" }))).toThrow("unknown field level");
+	expect(() => parseReviews(post({ outcome: "findings open" }))).toThrow("runs[0].outcome");
+	expect(() => parseReviews(post({ carried: { from: B, reason: "typo" } }))).toThrow("runs[0].carried");
 	expect(() => parseReviews(post({ carried: { from: A } }))).toThrow();
 	expect(() => parseReviews(post({ outcome: "passed with no local reviewer" }))).toThrow(
-		"only a low head passes with no local reviewer",
+		"passed with no local reviewer though its risk is not low",
 	);
 	// Without its carry, the same run is a reviewed one, which passes with no local reviewer only when no seat ran.
 	const { carried: _, ...reviewed } = carried;

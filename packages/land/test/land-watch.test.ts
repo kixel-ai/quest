@@ -3219,7 +3219,7 @@ Landing evidence:
 			`landing unfiled kuic ${url(13)}: its artifact kuic-landing was deleted before it was read`,
 			`landing unfiled kuic ${url(14)}: its report names ${sha("f")}, not the run's head ${sha("e")}`,
 			expect.stringMatching(new RegExp(`^landing unfiled kuic ${url(15)}: its report is not JSON`)),
-			`landing unfiled kuic ${url(16)}: its report's \`outcome\` is not one of pass, accepted, regression, measurement_failure`,
+			`landing unfiled kuic ${url(16)}: malformed landing report: outcome is not one of pass, accepted, regression, measurement_failure`,
 			`landing unfiled kuic ${url(17)}: its artifact kuic-landing holds no report/landing.json`,
 		]);
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
@@ -3254,7 +3254,7 @@ test("a landing check's report validates its version and fields", () => {
 	});
 	const refused = (value: unknown) => () => parseLandingReport(JSON.stringify(value));
 	const valid = { ...good, version: 1 };
-	expect(refused([])).toThrow("not a JSON object");
+	expect(refused([])).toThrow("it is not an object");
 	expect(parseLandingReport(JSON.stringify({ ...valid, extra: 1 }))).toEqual({
 		...good,
 		version: 1,
@@ -3262,12 +3262,12 @@ test("a landing check's report validates its version and fields", () => {
 	});
 	expect(refused({ ...valid, version: 2 })).toThrow("version");
 	expect(refused(good)).toThrow("version");
-	expect(refused({ ...valid, sha: "abc" })).toThrow("full commit SHA");
-	expect(refused({ ...valid, pull: 0 })).toThrow("`pull`");
-	expect(refused({ ...valid, pull: "7" })).toThrow("`pull`");
-	expect(refused({ ...valid, details: "x" })).toThrow("list of strings");
-	expect(refused({ ...valid, details: Array(101).fill("x") })).toThrow("over 100 details");
-	expect(refused({ ...valid, details: [" "] })).toThrow("empty detail");
-	expect(refused({ ...valid, details: ["x".repeat(1001)] })).toThrow("over 1000 characters");
-	expect(refused({ ...valid, pull: undefined })).toThrow("`pull`");
+	expect(refused({ ...valid, sha: "abc" })).toThrow("sha is");
+	expect(refused({ ...valid, pull: 0 })).toThrow("pull is");
+	expect(refused({ ...valid, pull: "7" })).toThrow("pull is");
+	expect(refused({ ...valid, details: "x" })).toThrow("details is not a list");
+	expect(refused({ ...valid, details: Array(101).fill("x") })).toThrow("details holds more than 100");
+	expect(refused({ ...valid, details: [" "] })).toThrow("details[0] is");
+	expect(refused({ ...valid, details: ["x".repeat(1001)] })).toThrow("details[0] is longer than 1000");
+	expect(refused({ ...valid, pull: undefined })).toThrow("pull is");
 });

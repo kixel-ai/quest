@@ -2,7 +2,8 @@
 
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { type FindingOutcome, parseWorkerReviews, SIZES, type Size, storedSize } from "@kixel-ai/quest-core";
+import { type FindingOutcome, findingOutcomes, outcomeKey, postedCopy, type Size } from "@kixel-ai/quest-core";
+import { type ObjectSchema, parse, SchemaError, type Shape, s } from "@kixel-ai/quest-protocol/schema";
 import { save } from "../sys/state-io";
 import { ReviewInputError } from "./errors";
 import type { HarnessName } from "./harness";
@@ -18,7 +19,6 @@ import {
 	type PostedOn,
 	type ReviewDependencies,
 	type Round,
-	SEVERITIES,
 	sameSeat,
 	type Tally,
 	type Unneeded,
@@ -162,11 +162,11 @@ export function reviewState(
 ) {
 	const local = sessionPath(common, branch, own);
 	const path = pull ? sessionPath(common, pullKey(pull), own) : local;
-	const exact = savedState(path, fresh);
+	const exact = loadState(path, fresh);
 	const last = isolated ? local : sessionFile(common, branch, own);
 	let saved = exact;
 	if (!isolated && last !== path && (!exact || last !== local)) {
-		const candidate = savedState(last, fresh);
+		const candidate = loadState(last, fresh);
 		// Only adopt a branch file from before the PR opened or from this same PR.
 		if (last === local) {
 			if (!candidate?.floor.pull || (pull && samePull(candidate.floor.pull, pull))) saved = candidate;
@@ -199,106 +199,83 @@ function load(path: string): unknown {
 	}
 }
 
-/** Whether `value` names a PR as a session's `posted` does. */
-function postedOn(value: unknown): boolean {
-	const at = value as PostedOn | null;
-	return (
-		typeof at === "object" &&
-		at !== null &&
-		Object.keys(at).length === 2 &&
-		typeof at.repository === "string" &&
-		Number.isSafeInteger(at.number)
-	);
-}
+/** Saved fields: an unknown one stays, since another version of quest sharing the clone may have added it. */
+const saved = <P extends Shape>(shape: P): ObjectSchema<P> => s.object(shape, { passthrough: true });
 
-/** Whether `value` is a session's `held` copies, each null or a finding Kixel Quest would take an outcome for. */
-function heldCopies(value: unknown): boolean {
-	if (!Array.isArray(value)) return false;
-	const copies = value.filter((each) => each !== null);
-	return pendingOutcomes(copies.map((copy) => ({ ...copy, outcome: "superseded", reason: "held" })));
-}
+const seat = s.optional(s.enum(EXTRA_SEATS));
+const reviewer = s.enum(Object.keys(REVIEWERS) as HarnessName[]);
+const bySeverity = saved({ high: s.number(), medium: s.number(), low: s.number() });
+const postedOn = saved({ repository: s.string(), number: s.integer() });
 
-/** Whether `value` is a branch's `pending` outcomes, each one Kixel Quest would take. */
-function pendingOutcomes(value: unknown): boolean {
-	try {
-		parseWorkerReviews({ runs: [], outcomes: value });
-		return true;
-	} catch {
-		return false;
-	}
-}
+const savedState = s.refine(
+	saved({
+		branch: s.optional(s.string()),
+		continuedFrom: s.optional(s.string()),
+		sessions: s.array(
+			saved({
+				reviewer,
+				seat,
+				session: s.string(),
+				started: s.number(),
+				rounds: s.array(
+					saved({
+						head: s.optional(s.string()),
+						mergeBase: s.optional(s.string()),
+						level: s.optional(s.size),
+						score: s.optional(s.score),
+						findings: s.array(s.unknown),
+					}),
+					{ min: 1 },
+				),
+				last: saved({ notes: s.array(s.unknown) }),
+				posted: s.optional(postedOn),
+				// Each null or a finding Kixel Quest would take an outcome for.
+				held: s.optional(
+					s.array(s.nullable(postedCopy), { unique: (copy) => (copy === null ? Symbol() : outcomeKey(copy)) }),
+				),
+				given: saved({}),
+			}),
+		),
+		tallies: s.array(
+			saved({
+				reviewer,
+				seat,
+				session: s.optional(s.string()),
+				rounds: s.number(),
+				fixed: s.number(),
+				refuted: s.number(),
+				findings: bySeverity,
+				first: s.optional(bySeverity),
+			}),
+		),
+		history: s.optional(s.array(saved({ title: s.string(), reason: s.string() }))),
+		floor: saved({ level: s.size, head: s.string(), pull: s.optional(postedOn) }),
+		pending: s.optional(findingOutcomes),
+		runSeat: seat,
+		decisions: s.optional(s.array(saved({ file: s.string(), title: s.string(), seats: s.array(s.string()) }))),
+	}),
+	({ sessions, tallies }, at) => {
+		for (const [index, session] of sessions.entries()) {
+			if (!tallies.some((tally) => sameSeat(tally, session))) at.fail("has no tally", "sessions", index);
+			if (session.seat && sessions.findIndex((each) => each.seat === session.seat) !== index)
+				at.fail("repeats another session's seat", "sessions", index, "seat");
+		}
+	},
+);
 
 /**
  * A branch's saved sessions, read before any reviewer runs, so a file this
- * quest cannot resume is refused, naming `--new`, rather than failing after a
- * reviewer spent its round.
+ * quest cannot resume is refused, naming the field and `--new`, rather than failing after a
+ * reviewer spent its round. State saved before XXS and XXL were retired keeps its floor and history.
  */
 export function parseState(value: unknown): State {
-	const state = value as Partial<State> | null;
-	// State saved before XXS and XXL were retired keeps its floor and history.
-	if (typeof state?.floor === "object" && state.floor !== null)
-		state.floor.level = storedSize(state.floor.level) as Size;
-	for (const session of Array.isArray(state?.sessions) ? state.sessions : [])
-		for (const round of Array.isArray(session?.rounds) ? session.rounds : [])
-			if (typeof round === "object" && round !== null && "level" in round)
-				round.level = storedSize(round.level) as Size;
-	const valid =
-		typeof state === "object" &&
-		state !== null &&
-		Array.isArray(state.sessions) &&
-		Array.isArray(state.tallies) &&
-		state.tallies.every(
-			(tally) =>
-				Object.hasOwn(REVIEWERS, tally?.reviewer) &&
-				(tally.seat === undefined || EXTRA_SEATS.includes(tally.seat)) &&
-				(tally.session === undefined || typeof tally.session === "string") &&
-				typeof tally.rounds === "number" &&
-				typeof tally.fixed === "number" &&
-				typeof tally.refuted === "number" &&
-				SEVERITIES.every((severity) => typeof tally.findings?.[severity] === "number") &&
-				(tally.first === undefined || SEVERITIES.every((severity) => typeof tally.first?.[severity] === "number")),
-		) &&
-		state.sessions.every(
-			(session) =>
-				Object.hasOwn(REVIEWERS, session?.reviewer) &&
-				(session.seat === undefined || EXTRA_SEATS.includes(session.seat)) &&
-				(session.posted === undefined || postedOn(session.posted)) &&
-				(session.held === undefined || heldCopies(session.held)) &&
-				state.tallies!.some((tally) => sameSeat(tally, session)) &&
-				typeof session.session === "string" &&
-				typeof session.started === "number" &&
-				Array.isArray(session.rounds) &&
-				session.rounds.length > 0 &&
-				session.rounds.every((round) => Array.isArray(round?.findings)) &&
-				typeof session.last === "object" &&
-				session.last !== null &&
-				Array.isArray(session.last.notes) &&
-				typeof session.given === "object" &&
-				session.given !== null,
-		) &&
-		EXTRA_SEATS.every((seat) => state.sessions!.filter((session) => session.seat === seat).length <= 1) &&
-		(state.pending === undefined || pendingOutcomes(state.pending)) &&
-		(state.runSeat === undefined || EXTRA_SEATS.includes(state.runSeat)) &&
-		(state.decisions === undefined ||
-			(Array.isArray(state.decisions) &&
-				state.decisions.every(
-					(each) =>
-						typeof each?.file === "string" &&
-						typeof each.title === "string" &&
-						Array.isArray(each.seats) &&
-						each.seats.every((seat) => typeof seat === "string"),
-				))) &&
-		(state.history === undefined ||
-			(Array.isArray(state.history) &&
-				state.history.every((past) => typeof past?.title === "string" && typeof past.reason === "string"))) &&
-		(state.continuedFrom === undefined || typeof state.continuedFrom === "string") &&
-		typeof state.floor === "object" &&
-		state.floor !== null &&
-		SIZES.includes(state.floor.level) &&
-		typeof state.floor.head === "string" &&
-		(state.floor.pull === undefined || postedOn(state.floor.pull));
-	if (!valid) throw new ReviewInputError("the saved review sessions are not ones quest review reads; pass --new");
-	return state as State;
+	try {
+		// What no resumed round depends on is kept as saved, unchecked. An outcome still to post drops a field this quest
+		// does not know, since the server takes none.
+		return parse(savedState, value, "review state", { strict: false }) as unknown as State;
+	} catch (error) {
+		throw error instanceof SchemaError ? new ReviewInputError(`${error.message}; pass --new`) : error;
+	}
 }
 
 /**
@@ -306,7 +283,7 @@ export function parseState(value: unknown): State {
  * less the findings it drops unsettled, so it reads them too, starting them over only when the state is one this quest cannot read, which is what
  * `--new` is for.
  */
-function savedState(path: string, fresh: boolean | undefined): State | undefined {
+function loadState(path: string, fresh: boolean | undefined): State | undefined {
 	try {
 		const stored = load(path);
 		return stored === undefined ? undefined : parseState(stored);

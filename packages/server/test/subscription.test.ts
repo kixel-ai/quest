@@ -141,7 +141,7 @@ describe("the parser", () => {
 		["an unknown provider", { provider: "openai" }, "provider"],
 		["an unknown window", { window: "monthly" }, "window"],
 		["a negative use", { used_percent: -1 }, "used_percent"],
-		["a share outside a fable window", { share_of_weekly: 0.5 }, "only a fable sample"],
+		["a share outside a fable window", { share_of_weekly: 0.5 }, "set on a window other than fable"],
 		["a zero share", { window: "fable", share_of_weekly: 0 }, "share_of_weekly"],
 		["a negative price", { monthly_usd: -5 }, "monthly_usd"],
 		["an offset instant", { at: "2033-06-14T00:00:00+00:00" }, "at"],
@@ -156,9 +156,9 @@ describe("the parser", () => {
 
 	test("refuses a missing nullable field, a repeated reading, and an empty post", () => {
 		const { resets_at: _, ...partial } = sample(D0, 1);
-		expect(parse([partial])).toThrow("lacks resets_at");
-		expect(parse([sample(D0, 1), sample(D0, 2)])).toThrow("sampled twice");
-		expect(parse([])).toThrow("samples is not an array");
+		expect(parse([partial])).toThrow("resets_at is missing");
+		expect(parse([sample(D0, 1), sample(D0, 2)])).toThrow("samples[1] appears twice");
+		expect(parse([])).toThrow("samples is empty");
 	});
 });
 

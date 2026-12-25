@@ -2,35 +2,61 @@
 // later PR naming the culprit under `## Caused by`, or from an incident a deploy or alert reports. Reverts and red
 // default-branch runs are left to the store, which reads them from the forge itself.
 
-import { parser } from "@kixel-ai/quest-protocol/parse";
-import { SIZES, type Size } from "./doc";
-import { SEVERITIES, type Severity, TIERS, type Tier } from "./reviews";
+import { type Infer, parse, s } from "@kixel-ai/quest-protocol/schema";
+import { SIZES } from "./doc";
+import { SEVERITIES, TIERS } from "./reviews";
 
 /** Who or what found a breakage, cheapest first: a person or customer finding it costs more than a check. */
 export const FINDERS = ["check", "reviewer", "queue", "canary", "person", "customer"] as const;
 export type Finder = (typeof FINDERS)[number];
 
+const seat = s.object({ harness: s.text, model: s.text, effort: s.text });
+
 /** One writer or reviewer seat as the culprit's PR body records it. */
-export interface Seat {
-	harness: string;
-	model: string;
-	effort: string;
-}
+export type Seat = Infer<typeof seat>;
+
+const culprit = s.object({
+	number: s.ordinal,
+	/** When it merged, ISO 8601 UTC; null when it never did, as a closed PR whose commits landed elsewhere. */
+	merged: s.nullable(s.instant),
+	/** Its risk tier, which only an older `quest` read from its `## Review` record; null otherwise. */
+	tier: s.nullable(s.enum(TIERS)),
+	/** Its size, from its `## Models` record. */
+	size: s.nullable(s.enum(SIZES)),
+	/** The writers its `Implementer:` lines name. */
+	writers: s.array(seat),
+	/** The local reviewers its `## Review` record names, the guardrail it passed. */
+	reviewers: s.array(seat),
+});
 
 /** The PR that caused a breakage, with what its body records of how it was made and checked. */
-export interface Culprit {
-	number: number;
-	/** When it merged, ISO 8601 UTC; null when it never did, as a closed PR whose commits landed elsewhere. */
-	merged: string | null;
-	/** Its risk tier, which only an older `quest` read from its `## Review` record; null otherwise. */
-	tier: Tier | null;
-	/** Its size, from its `## Models` record. */
-	size: Size | null;
-	/** The writers its `Implementer:` lines name. */
-	writers: Seat[];
-	/** The local reviewers its `## Review` record names, the guardrail it passed. */
-	reviewers: Seat[];
-}
+export type Culprit = Infer<typeof culprit>;
+
+const oneLine = s.refine(s.text, (value, at) => {
+	if (/[\r\n]/.test(value)) at.fail("spans lines");
+});
+
+const fields = s.object({
+	/** The culprit's repository as lowercase `owner/repo`. */
+	repository: s.repository,
+	/** Null only for an incident whose culprit is not known yet. */
+	culprit: s.nullable(culprit),
+	/** The PR naming the culprit under `## Caused by`, or null for an incident a fix has not closed. */
+	fix: s.nullable(s.ordinal),
+	/** The ID its reporter gave an incident, such as the alert's URL, or null for a fix naming no incident. */
+	incident: s.nullable(oneLine),
+	/** Null when the fix's `## Caused by` line does not say. */
+	found: s.nullable(s.enum(FINDERS)),
+	/** When it was found, ISO 8601 UTC: the incident's report, else the fix PR's opening. */
+	at: s.instant,
+	// Each absent from a sender older than the field, and kept absent, so a record reads back as sent.
+	/** The reviewer a `reviewer` finder names, if the line names one. */
+	reviewer: s.optional(s.nullable(oneLine)),
+	/** How far the regression reached, as the line says; null or absent when it does not. */
+	severity: s.optional(s.nullable(s.enum(SEVERITIES))),
+	/** The earlier fix in the fix's repository, closed unmerged, that this one redoes; null or absent for none. */
+	replaces: s.optional(s.nullable(s.ordinal)),
+});
 
 /**
  * One breakage. One naming an incident is keyed by its repository and that ID, else by its repository, culprit, and
@@ -38,86 +64,18 @@ export interface Culprit {
  * fix's `## Caused by` names it: the fix's record, holding culprit, fix, and incident, then replaces it. A store
  * replacing an incident keeps its earlier `at`, and its finder when the fix names none, since the fix opened later.
  */
-export interface BreakageRecord {
-	/** The culprit's repository as lowercase `owner/repo`. */
-	repository: string;
-	/** Null only for an incident whose culprit is not known yet. */
-	culprit: Culprit | null;
-	/** The PR naming the culprit under `## Caused by`, or null for an incident a fix has not closed. */
-	fix: number | null;
-	/** The ID its reporter gave an incident, such as the alert's URL, or null for a fix naming no incident. */
-	incident: string | null;
-	/** Null when the fix's `## Caused by` line does not say. */
-	found: Finder | null;
-	/** When it was found, ISO 8601 UTC: the incident's report, else the fix PR's opening. */
-	at: string;
-	/** The reviewer a `reviewer` finder names, if the line names one. */
-	reviewer?: string | null;
-	/** How far the regression reached, as the line says; null or absent when it does not. */
-	severity?: Severity | null;
-	/** The earlier fix in the fix's repository, closed unmerged, that this one redoes; null or absent for none. */
-	replaces?: number | null;
-}
+export type BreakageRecord = Infer<typeof fields>;
 
-const { fail, isObject, text, maybe, instant, oneOf, exact, pull, repository } = parser("breakage record");
-
-const seat = (value: unknown): Seat => {
-	if (!isObject(value)) return fail("a seat");
-	exact(value, ["harness", "model", "effort"], "a seat");
-	return {
-		harness: text(value.harness, "a seat's harness"),
-		model: text(value.model, "a seat's model"),
-		effort: text(value.effort, "a seat's effort"),
-	};
-};
-
-const seats = (value: unknown, what: string): Seat[] => (Array.isArray(value) ? value.map(seat) : fail(what));
-
-function culprit(value: unknown): Culprit {
-	if (!isObject(value)) return fail("the culprit");
-	exact(value, ["number", "merged", "tier", "size", "writers", "reviewers"], "the culprit");
-	return {
-		number: pull(value.number, "the culprit's number"),
-		merged: value.merged === null ? null : instant(value.merged, "the culprit's merge"),
-		tier: value.tier === null ? null : oneOf(value.tier, TIERS, "the culprit's tier"),
-		size: value.size === null ? null : oneOf(value.size, SIZES, "the culprit's size"),
-		writers: seats(value.writers, "the culprit's writers"),
-		reviewers: seats(value.reviewers, "the culprit's reviewers"),
-	};
-}
+/** The schema of a breakage, which names a fix, an incident, or both. */
+export const breakage = s.refine(fields, ({ fix, incident, culprit, reviewer, found }, at) => {
+	if (fix === null && incident === null) at.fail("names neither a fix nor an incident");
+	if (fix !== null && culprit === null) at.fail("has a fix that names no culprit");
+	if (fix !== null && fix === culprit?.number) at.fail("has a PR that fixes itself");
+	if ((reviewer ?? null) !== null && found !== "reviewer") at.fail("is set without found reviewer", "reviewer");
+});
 
 /** `value` as a breakage, failing on any missing, extra, or ill-typed field, or one naming neither fix nor incident. */
-export function parseBreakage(value: unknown): BreakageRecord {
-	if (!isObject(value)) return fail("not an object");
-	exact(
-		value,
-		["repository", "culprit", "fix", "incident", "found", "at", "reviewer", "severity", "replaces"],
-		"the breakage",
-	);
-	const incident = maybe(value.incident, "the incident");
-	if (incident !== null && /[\r\n]/.test(incident)) fail("the incident spans lines");
-	const record: BreakageRecord = {
-		repository: repository(value.repository, "repository"),
-		culprit: value.culprit === null ? null : culprit(value.culprit),
-		fix: value.fix === null ? null : pull(value.fix, "the fix"),
-		incident,
-		found: value.found === null ? null : oneOf(value.found, FINDERS, "how it was found"),
-		at: instant(value.at, "when it was found"),
-	};
-	// Each absent from a sender older than the field, and kept absent, so a record reads back as sent.
-	if (value.reviewer !== undefined) record.reviewer = maybe(value.reviewer, "the reviewer");
-	if (value.severity !== undefined)
-		record.severity = value.severity === null ? null : oneOf(value.severity, SEVERITIES, "its severity");
-	if (value.replaces !== undefined)
-		record.replaces = value.replaces === null ? null : pull(value.replaces, "the fix it replaces");
-	if (record.fix === null && record.incident === null) fail("it names neither a fix nor an incident");
-	if (record.fix !== null && record.culprit === null) fail("a fix names no culprit");
-	if (record.fix !== null && record.fix === record.culprit?.number) fail("a PR fixes itself");
-	const reviewer = record.reviewer ?? null;
-	if (reviewer !== null && /[\r\n]/.test(reviewer)) fail("the reviewer spans lines");
-	if (reviewer !== null && record.found !== "reviewer") fail("a reviewer names no reviewer finder");
-	return record;
-}
+export const parseBreakage = (value: unknown): BreakageRecord => parse(breakage, value, "breakage record");
 
 /** The identity a store replaces a breakage by. */
 export const breakageKey = (b: BreakageRecord): string =>

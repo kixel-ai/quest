@@ -3,23 +3,26 @@
 // under `judge` for the coordinator. Nothing here writes.
 
 import {
+	ARMS,
 	ancestors,
 	branchQuest,
 	type CheckedWait,
 	refused as causedByRefused,
+	checkedWait,
 	type Doc,
-	type Gate,
+	gate,
 	handedBack,
 	hosts,
+	hostsNamed,
 	type OpenPull,
 	onMaintainer,
 	type PullFiles,
-	type QuestRole,
+	QUEST_ROLES,
 	questBranch,
 	questRole,
 	ready,
 	reviewerOutage,
-	type Size,
+	SIZES,
 	type Status,
 	section,
 	sectionItems,
@@ -34,12 +37,13 @@ import { openPullFiles } from "@kixel-ai/quest-github/files";
 import { QUEUE_CHECK } from "@kixel-ai/quest-github/land";
 import { REVIEW_CONTEXT } from "@kixel-ai/quest-github/review-trust";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
-import { type Arm, type Model, questWriters, WRITERS } from "../review/models";
+import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
+import { model, questWriters, WRITERS } from "../review/models";
 import { git } from "../sys/git";
 import { isCachedRunawaySession } from "../telemetry/health";
 import { routeLine } from "../telemetry/route-command";
 import { type ClaimDependencies, held, type Upstream, upstreamTip } from "./claims";
-import type { Fleet } from "./fleet";
+import { fleet } from "./fleet";
 import { checkWaits } from "./liveness";
 import { compactions, currentSession } from "./loop";
 
@@ -83,105 +87,116 @@ export const JUDGE = {
 export type JudgeGate = keyof typeof JUDGE;
 
 /** Why an item got its action. */
-export type ReasonCode =
-	| "abandoned_hold"
-	| "afk_unsure"
-	| "caused_by"
-	| "changes_requested"
-	| "checks_pending"
-	| "checks_unreported"
-	| "claim_without_pr"
-	| "cleared_wait"
-	| "compacted"
-	| "conflict"
-	| "contributor_pick"
-	| "decisions_pending"
-	| "failed_checks"
-	| "gates_passed"
-	| "head_moved"
-	| "held"
-	| "landing_stopped"
-	| "maintainer_wait"
-	| "manual_dequeue"
-	| "mergeability_unknown"
-	| "missing_review"
-	| "no_write_access"
-	| "open_findings"
-	| "outside_wait"
-	| "queued"
-	| "ready_quest"
-	| "release"
-	| "review_lock"
-	| "review_unverified"
-	| "reviewer_outage"
-	| "runaway"
-	| "security_pass"
-	| "security_pass_failed"
-	| "signal"
-	| "stale_review"
-	| "unresolved_threads"
-	| "unsettled_choices"
-	| "writer_steps";
+const REASON_CODES = [
+	"abandoned_hold",
+	"afk_unsure",
+	"caused_by",
+	"changes_requested",
+	"checks_pending",
+	"checks_unreported",
+	"claim_without_pr",
+	"cleared_wait",
+	"compacted",
+	"conflict",
+	"contributor_pick",
+	"decisions_pending",
+	"failed_checks",
+	"gates_passed",
+	"head_moved",
+	"held",
+	"landing_stopped",
+	"maintainer_wait",
+	"manual_dequeue",
+	"mergeability_unknown",
+	"missing_review",
+	"no_write_access",
+	"open_findings",
+	"outside_wait",
+	"queued",
+	"ready_quest",
+	"release",
+	"review_lock",
+	"review_unverified",
+	"reviewer_outage",
+	"runaway",
+	"security_pass",
+	"security_pass_failed",
+	"signal",
+	"stale_review",
+	"unresolved_threads",
+	"unsettled_choices",
+	"writer_steps",
+] as const;
+export type ReasonCode = (typeof REASON_CODES)[number];
 
-export interface Reason {
-	code: ReasonCode;
+const reasonGiven = s.object({
+	code: s.enum(REASON_CODES),
 	/** What was seen, such as the failed checks' names. */
-	detail: string | null;
-}
+	detail: s.nullable(s.string()),
+});
 
-interface Common {
+export type Reason = Infer<typeof reasonGiven>;
+
+const common = {
 	/** The PR's URL, or null for a quest without one or a `rotate`. */
-	pr: string | null;
+	pr: s.nullable(s.string()),
 	/** The base quest it is or carries. */
-	quest: string | null;
+	quest: s.nullable(s.string()),
 	/** The PR head this was decided on, which `quest merge --land` takes. */
-	head: string | null;
-	idleSince: string | null;
+	head: s.nullable(s.string()),
+	idleSince: s.nullable(s.string()),
 	/** Why, most pressing first; never empty. */
-	reasons: Reason[];
+	reasons: s.array(reasonGiven),
 	/** The gates left to the coordinator; settle each before acting. */
-	judge: { gate: JudgeGate; question: string }[];
+	judge: s.array(s.object({ gate: s.enum(Object.keys(JUDGE) as JudgeGate[]), question: s.string() })),
 	/** The `## Waiting` items behind it, with any evidence that a reference went stale. */
-	waits: CheckedWait[];
+	waits: s.array(checkedWait),
 	/** The base quest's `## Hosts`, or null without one. */
-	hosts: ReturnType<typeof hosts> | null;
+	hosts: s.nullable(hostsNamed),
 	/** With `--hosts`, where a `dispatch_*` action may run, best first. */
-	fleet?: Fleet;
-}
+	fleet: s.optional(fleet),
+};
+
+const routedModel = s.object({ ...model.shape, routeCommand: s.string() });
 
 /** One entry that can start a quest, with the command its session records the routing with. */
-export interface RoutedModel extends Model {
-	routeCommand: string;
-}
+export type RoutedModel = Infer<typeof routedModel>;
+
+/** What `quest next --json` prints of each action. */
+export const nextAction = s.union(
+	s.object({
+		action: s.enum(["rotate", "merge_candidate", "dispatch_iterate", "dispatch_review", "wait"]),
+		...common,
+	}),
+	s.object({
+		action: s.literal("ask_human"),
+		...common,
+		/**
+		 * With `--afk`, whether `/quest-afk` may `decide` it by taking the recommended option, or must `hold` it for
+		 * `/quest-back`; null otherwise.
+		 */
+		afk: s.nullable(s.enum(["decide", "hold"])),
+		/** The blocked quests a base quest's waits stall; null for a PR. */
+		gates: s.nullable(gate),
+	}),
+	s.object({
+		action: s.literal("dispatch_start"),
+		...common,
+		/** Every wait on it is an outside one, so it starts with `quest start --cleared` once verified. */
+		cleared: s.boolean,
+		/** The open PRs that change the quest's file. */
+		overlaps: s.array(s.string()),
+		dependents: s.number(),
+		size: s.enum(SIZES),
+		role: s.enum(QUEST_ROLES),
+		arm: s.nullable(s.enum(ARMS)),
+		cohort: s.nullable(s.string()),
+		models: s.array(routedModel),
+	}),
+);
 
 /** One thing to do next. */
-export type NextAction = Common &
-	(
-		| { action: "rotate" | "merge_candidate" | "dispatch_iterate" | "dispatch_review" | "wait" }
-		| {
-				action: "ask_human";
-				/**
-				 * With `--afk`, whether `/quest-afk` may `decide` it by taking the recommended option, or must `hold` it for
-				 * `/quest-back`; null otherwise.
-				 */
-				afk: "decide" | "hold" | null;
-				/** The blocked quests a base quest's waits stall; null for a PR. */
-				gates: Gate | null;
-		  }
-		| {
-				action: "dispatch_start";
-				/** Every wait on it is an outside one, so it starts with `quest start --cleared` once verified. */
-				cleared: boolean;
-				/** The open PRs that change the quest's file. */
-				overlaps: string[];
-				dependents: number;
-				size: Size;
-				role: QuestRole;
-				arm: Arm | null;
-				cohort: string | null;
-				models: readonly RoutedModel[];
-		  }
-	);
+export type NextAction = Infer<typeof nextAction>;
 
 /** One open PR as `plan` reads it. */
 export interface PullState {

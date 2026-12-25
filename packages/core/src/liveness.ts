@@ -2,6 +2,7 @@
 // paths, and the dates its conditions name. `quest waiting --check` looks them up and reports what it finds as
 // evidence, never as proof that the item's whole condition cleared.
 
+import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { rooted } from "./doc";
 import type { Repository } from "./forge";
 import type { ItemLink } from "./waiting";
@@ -49,12 +50,14 @@ export interface Facts {
 	finished: ReadonlySet<string>;
 }
 
+export const evidenceFound = s.object({
+	kind: s.enum(["pr-merged", "pr-closed", "issue-closed", "quest-done", "date-passed"]),
+	ref: s.string(),
+	detail: s.string(),
+});
+
 /** One reference found stale: what it is, the reference as `refLabel` writes it, and what was seen. */
-export interface Evidence {
-	kind: "pr-merged" | "pr-closed" | "issue-closed" | "quest-done" | "date-passed";
-	ref: string;
-	detail: string;
-}
+export type Evidence = Infer<typeof evidenceFound>;
 
 const OWNER = "[A-Za-z0-9](?:[\\w-]*[A-Za-z0-9])?";
 // A repository name may open with a dot, as `.github` does.

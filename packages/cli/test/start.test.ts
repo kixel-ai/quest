@@ -26,7 +26,17 @@ import { main } from "../src/main";
 import { claims, openDrafts, resolvePulls, target } from "../src/pr/claims";
 import { githubRepository, readRemote, remoteRepository } from "../src/pr/github";
 import { releaseQuest, startQuest } from "../src/pr/start";
-import { configure, EPIC_README, GIT_SETTINGS, initRepository, Tree, TWO, tempDir, template } from "./fixture";
+import {
+	configure,
+	describedOutput,
+	EPIC_README,
+	GIT_SETTINGS,
+	initRepository,
+	Tree,
+	TWO,
+	tempDir,
+	template,
+} from "./fixture";
 import { KIXEL } from "./kixel-fakes";
 
 const ONE = "quest/m0/epic/one.md";
@@ -379,6 +389,7 @@ async function cli(...args: string[]): Promise<{ code: number; stdout: string; s
 		},
 	};
 	const code = await main(args, out);
+	describedOutput(args, stdout);
 	return { code, stdout, stderr };
 }
 

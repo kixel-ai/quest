@@ -1,223 +1,119 @@
 // The reply schema a reviewer fills in, and the checks its verdict passes.
 
 import { type Security, securityFinding } from "@kixel-ai/quest-github/review-trust";
+import { type Infer, parse, type Schema, s, toJsonSchema } from "@kixel-ai/quest-protocol/schema";
 import { ReviewFailure, UnreviewedError } from "./errors";
-import {
-	type Decision,
-	DISPOSITIONS,
-	type Finding,
-	type Flagged,
-	type Round,
-	SEVERITIES,
-	type Settled,
-	type Verdict,
-} from "./types";
+import { type Decision, DISPOSITIONS, type Flagged, type Round, SEVERITIES, type Verdict } from "./types";
 import { record } from "./values";
 
-const FINDINGS = {
-	type: "object",
-	additionalProperties: false,
-	required: ["reviewed", "score", "rationale", "recommendation", "findings", "decisions"],
-	properties: {
-		reviewed: { type: "boolean" },
-		score: { type: "integer", minimum: 0, maximum: 10 },
-		rationale: { type: "string" },
-		recommendation: { type: ["string", "null"] },
-		findings: {
-			type: "array",
-			items: {
-				type: "object",
-				additionalProperties: false,
-				required: ["file", "line", "severity", "title", "body"],
-				properties: {
-					file: { type: "string" },
-					line: { type: ["integer", "null"] },
-					severity: { type: "string", enum: SEVERITIES },
-					title: { type: "string" },
-					body: { type: "string" },
-				},
-			},
-		},
-		decisions: {
-			type: "array",
-			items: {
-				type: "object",
-				additionalProperties: false,
-				required: ["file", "line", "title", "body"],
-				properties: {
-					file: { type: "string" },
-					line: { type: ["integer", "null"] },
-					title: { type: "string" },
-					body: { type: "string" },
-				},
-			},
-		},
-	},
-} as const;
+/** Text that says something. The reviewer's JSON Schema leaves the rule out, so the parser repairs it. */
+const prose = s.refine(s.string(), (value, at) => {
+	if (value.trim() === "") at.fail("is blank");
+});
+const line = s.nullable(
+	s.refine(s.integer(), (value, at) => {
+		if (value < 1) at.fail("is not a line number");
+	}),
+);
 
-/** A finding's item in a reply that settles the last round's: each names the earlier finding it carries, or null. */
-const CARRYING = {
-	...FINDINGS.properties.findings.items,
-	required: [...FINDINGS.properties.findings.items.required, "carries"],
-	properties: {
-		...FINDINGS.properties.findings.items.properties,
-		carries: { type: ["integer", "null"], minimum: 1 },
-	},
-} as const;
+const decision = s.object({ file: prose, line, title: prose, body: prose });
+const finding = s.object({ file: prose, line, severity: s.enum(SEVERITIES), title: prose, body: prose });
+const settled = s.object({ finding: s.ordinal, disposition: s.enum(DISPOSITIONS), reason: prose });
 
-const EARLIER = {
-	type: "array",
-	items: {
-		type: "object",
-		additionalProperties: false,
-		required: ["finding", "disposition", "reason"],
-		properties: {
-			finding: { type: "integer", minimum: 1 },
-			disposition: { type: "string", enum: DISPOSITIONS },
-			reason: { type: "string" },
-		},
-	},
-} as const;
+const reply = s.object({
+	reviewed: s.literal(true),
+	score: s.score,
+	rationale: prose,
+	recommendation: s.nullable(prose),
+	findings: s.array(finding),
+	// A CLI that does not enforce the schema may leave out an empty list, or send null.
+	decisions: s.default(
+		s.preprocess((value) => value ?? [], s.array(decision)),
+		[],
+	),
+});
 
-const SECURITY_PASS: readonly Security["pass"][] = ["clear", "failed"];
+/** What the reviewer fills in: `reviewed` is its to answer, though the parser reads only a true one. */
+const asked = { ...reply.shape, reviewed: s.boolean };
 
 /**
- * Only include `earlier` when the round has previous findings to settle. Otherwise the reviewer may
- * try to settle the findings it just raised. Only a `contributor`'s PR gets a security pass, so only its reply has
- * `securityPass`.
+ * A reply's fields. It holds `earlier`, and each finding `carries`, only when the round has previous findings to
+ * settle, since otherwise the reviewer may try to settle the findings it just raised; one volunteered empty is ignored.
+ * Only a `contributor`'s PR gets a security pass, so only its reply has `securityPass`.
  */
-export const schema = (earlier: number, contributor = false) => ({
-	...FINDINGS,
-	required: [...FINDINGS.required, ...(earlier > 0 ? ["earlier"] : []), ...(contributor ? ["securityPass"] : [])],
-	properties: {
-		...FINDINGS.properties,
-		...(earlier > 0 && { findings: { type: "array", items: CARRYING }, earlier: EARLIER }),
-		...(contributor && { securityPass: { type: "string", enum: SECURITY_PASS } }),
-	},
-});
+const settling = {
+	/** The earlier finding this one reports again, or null. */
+	findings: s.array(s.object({ ...finding.shape, carries: s.nullable(s.ordinal) })),
+	earlier: s.array(settled),
+};
+const settlingNone = {
+	findings: s.array(s.object({ ...finding.shape, carries: s.ignored(s.literal(null)) })),
+	earlier: s.ignored(s.array(settled, { max: 0 })),
+};
+const pass = { securityPass: s.enum(["clear", "failed"]) };
+
+/** The JSON Schema of the reply to a round with `earlier` findings to settle. */
+export const schema = (earlier: number, contributor = false) =>
+	toJsonSchema(s.object({ ...asked, ...(earlier > 0 ? settling : settlingNone), ...(contributor && pass) }));
+
+type Reply = Omit<Infer<typeof reply>, "findings"> & {
+	findings: (Infer<typeof finding> & { carries?: number | null })[];
+	earlier?: Infer<typeof settled>[];
+	securityPass?: Security["pass"];
+};
 
 /**
  * The verdict in a reply, checked against `schema` so a malformed reply fails rather than reads as clean,
  * and settling each of the last round's `earlier` findings, numbered from 1, exactly once. On a `contributor`'s
  * PR its `securityPass` must agree with its findings, so a clean pass cannot block as a placeholder finding.
  */
-export function verdict(reply: { structured?: unknown; text?: string }, earlier: number, contributor = false): Verdict {
-	const fields = record(replied(reply, "the reviewer's reply"));
+export function verdict(
+	answer: { structured?: unknown; text?: string },
+	earlier: number,
+	contributor = false,
+): Verdict {
+	const value = replied(answer, "the reviewer's reply");
+	const fields = record(value);
 	// A parsed verdict must confirm review before any of its other fields can be repaired.
 	if (fields?.reviewed === undefined) throw new UnreviewedError("missing reviewed", fields?.rationale);
 	if (fields.reviewed === false) throw new UnreviewedError("reviewed=false", fields.rationale);
 	if (fields.reviewed !== true) throw new UnreviewedError("invalid reviewed", fields.rationale);
-	const list = fields.findings;
-	if (!Array.isArray(list)) throw new Error("the reviewer's reply has no findings list");
-	const score = fields.score;
-	if (score === 0 && list.length === 0) throw new UnreviewedError("score=0 with no findings", fields.rationale);
-	if (!(Number.isSafeInteger(score) && (score as number) >= 0 && (score as number) <= 10)) {
-		throw new Error("the reviewer's reply has no score from 0 to 10");
-	}
-	if (typeof fields.rationale !== "string" || fields.rationale.trim() === "") {
-		throw new Error("the reviewer's reply has no rationale for its score");
-	}
-	const recommendation = fields.recommendation;
-	if (!(recommendation === null || (typeof recommendation === "string" && recommendation.trim() !== ""))) {
-		throw new Error("the reviewer's reply has no recommendation, null or text");
-	}
-	const found = list.map((item, index) => {
-		const finding = record(item);
-		const line = finding?.line;
-		if (
-			finding === undefined ||
-			typeof finding.file !== "string" ||
-			!(line === null || (Number.isSafeInteger(line) && (line as number) > 0)) ||
-			!SEVERITIES.includes(finding.severity as Finding["severity"]) ||
-			typeof finding.title !== "string" ||
-			typeof finding.body !== "string" ||
-			finding.file.trim() === "" ||
-			finding.title.trim() === "" ||
-			finding.body.trim() === ""
-		) {
-			throw new Error(`the reviewer's finding ${index + 1} does not match the schema`);
-		}
-		const carries = finding.carries;
-		if (
-			earlier === 0
-				? carries !== undefined && carries !== null
-				: !(carries === null || (Number.isSafeInteger(carries) && (carries as number) >= 1))
-		)
-			throw new Error(`the reviewer's finding ${index + 1} carries no earlier finding of the schema's`);
-		return {
-			file: finding.file,
-			line: line as number | null,
-			severity: finding.severity as Finding["severity"],
-			title: finding.title,
-			body: finding.body,
-			// A note holds nothing, so it carries nothing either; the earlier finding it repeats was refuted.
-			...(typeof carries === "number" && finding.severity !== "low" && { carries }),
-		};
+	if (fields.score === 0 && Array.isArray(fields.findings) && fields.findings.length === 0)
+		throw new UnreviewedError("score=0 with no findings", fields.rationale);
+	const shape: Schema<Reply> = s.object({
+		...reply.shape,
+		...(earlier > 0 ? settling : settlingNone),
+		...(contributor && pass),
 	});
-	if ((score as number) >= 9 && found.some((f) => f.severity !== "low"))
+	// A CLI that does not enforce the schema may also add a field.
+	const read = parse(shape, value, "reviewer reply", { strict: false });
+	const { score, rationale, recommendation, decisions, securityPass } = read;
+	const found = read.findings.map(({ carries, ...each }) => ({
+		...each,
+		// A note holds nothing, so it carries nothing either; the earlier finding it repeats was refuted.
+		...(typeof carries === "number" && each.severity !== "low" && { carries }),
+	}));
+	if (score >= 9 && found.some((f) => f.severity !== "low"))
 		throw new Error("a score of 9 or 10 cannot have a finding above low");
-	const answers = earlier === 0 && fields.earlier === undefined ? [] : fields.earlier;
-	if (!Array.isArray(answers)) throw new Error("the reviewer's reply has no earlier list");
-	const settled = answers.map((item, index) => {
-		const answer = record(item);
-		if (
-			answer === undefined ||
-			!Number.isSafeInteger(answer.finding) ||
-			!DISPOSITIONS.includes(answer.disposition as Settled["disposition"]) ||
-			typeof answer.reason !== "string" ||
-			answer.reason.trim() === ""
-		) {
-			throw new Error(`the reviewer's earlier entry ${index + 1} does not match the schema`);
-		}
-		return {
-			finding: answer.finding as number,
-			disposition: answer.disposition as Settled["disposition"],
-			reason: answer.reason,
-		};
-	});
-	const numbers = settled.map((answer) => answer.finding).sort((a, b) => a - b);
+	const answers = read.earlier ?? [];
+	const numbers = answers.map((each) => each.finding).sort((a, b) => a - b);
 	if (numbers.length !== earlier || numbers.some((n, i) => n !== i + 1)) {
 		throw new Error(`the reviewer's reply does not settle each of the last round's ${earlier} finding(s) once`);
 	}
 	// A finding still open is one this round reports again, above low, naming it once; one left out of `findings`
 	// would read as clean, and a note holds nothing, so it cannot stand for one either.
-	const open = settled
-		.filter((answer) => answer.disposition === "open")
-		.map((answer) => answer.finding)
+	const open = answers
+		.filter((each) => each.disposition === "open")
+		.map((each) => each.finding)
 		.sort((a, b) => a - b);
-	const carried = found
-		.filter((finding) => finding.carries !== undefined)
-		.map((finding) => finding.carries!)
-		.sort((a, b) => a - b);
+	const carried = found.flatMap((each) => each.carries ?? []).sort((a, b) => a - b);
 	if (carried.length !== open.length || carried.some((n, i) => n !== open[i])) {
 		throw new Error(
 			`the reviewer's reply keeps earlier finding(s) ${open.join(", ") || "none"} open but its findings above low carry ${carried.join(", ") || "none"}`,
 		);
 	}
-	// A reply from a CLI that does not enforce the schema may leave out an empty list.
-	const flagged = fields.decisions ?? [];
-	if (!Array.isArray(flagged)) throw new Error("the reviewer's reply has no decisions list");
-	const decisions = flagged.map((item, index) => {
-		const decision = record(item);
-		const line = decision?.line;
-		if (
-			decision === undefined ||
-			typeof decision.file !== "string" ||
-			!(line === null || (Number.isSafeInteger(line) && (line as number) > 0)) ||
-			typeof decision.title !== "string" ||
-			typeof decision.body !== "string" ||
-			decision.file.trim() === "" ||
-			decision.title.trim() === "" ||
-			decision.body.trim() === ""
-		)
-			throw new Error(`the reviewer's decision ${index + 1} does not match the schema`);
-		return { file: decision.file, line: line as number | null, title: decision.title, body: decision.body };
-	});
-	const securityPass = fields.securityPass as Security["pass"];
 	if (contributor) {
-		if (!SECURITY_PASS.includes(securityPass))
-			throw new Error("the reviewer's reply has no securityPass, clear or failed");
-		const failures = found.filter((finding) => securityFinding(finding.title));
+		const failures = found.filter((each) => securityFinding(each.title));
 		if (securityPass === "clear" && failures.length > 0)
 			throw new Error(
 				"`securityPass` is clear but a finding is titled `Security pass:`: set it to failed if that finding is a " +
@@ -226,15 +122,14 @@ export function verdict(reply: { structured?: unknown; text?: string }, earlier:
 		if (securityPass === "failed" && failures.length === 0)
 			throw new Error("`securityPass` is failed but no finding is titled `Security pass:`");
 		// A note holds nothing, so the head would be blocked with nothing to fix.
-		if (failures.some((finding) => finding.severity === "low"))
-			throw new Error("a `Security pass:` finding cannot be low");
+		if (failures.some((each) => each.severity === "low")) throw new Error("a `Security pass:` finding cannot be low");
 	}
 	return {
-		score: score as number,
-		rationale: fields.rationale,
+		score,
+		rationale,
 		recommendation,
 		findings: found,
-		earlier: settled,
+		earlier: answers,
 		decisions,
 		...(contributor && { securityPass }),
 	};

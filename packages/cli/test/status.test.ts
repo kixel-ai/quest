@@ -1,9 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { type HoldEnds, REVIEW_MARK } from "@kixel-ai/quest-core";
+import { type HoldEnds, REVIEW_MARK, status as statusShown } from "@kixel-ai/quest-core";
 import { commit, git, gitRoutes } from "@kixel-ai/quest-core/test/git-history";
 import { GitHubReader } from "@kixel-ai/quest-github/client";
 import { attestation, bodyDigest, reviewTarget } from "@kixel-ai/quest-github/review-trust";
-import { classifyCheck, pullRequestStatus, pullRequestStatuses, requiredOf } from "@kixel-ai/quest-github/status";
+import {
+	classifyCheck,
+	pullRequestStatuses,
+	pullRequestStatus as readStatus,
+	requiredOf,
+} from "@kixel-ai/quest-github/status";
 import {
 	A,
 	B,
@@ -26,7 +31,12 @@ import { baseMergeReaches } from "../src/pr/base-merge";
 import { runawayRotationLine, runawayStatusLine, statusLines } from "../src/pr/status";
 import { securityOf } from "../src/review/record";
 import type { Round } from "../src/review/types";
+import { described } from "./fixture";
 import { repository } from "./quest-repository";
+
+/** `pullRequestStatus`, whose reading `quest schema status` describes. */
+const pullRequestStatus = async (...given: Parameters<typeof readStatus>) =>
+	described(statusShown, await readStatus(...given));
 
 test("classifies a contradictory completed CheckRun by its conclusion", () => {
 	const context = {

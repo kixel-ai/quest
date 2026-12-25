@@ -272,7 +272,7 @@ test("a breaking session lands with its outcome, read back through v_priced_sess
 		breakages: [],
 	});
 	expect(refused.status).toBe(400);
-	expect(await refused.text()).toContain("breaker verdict on role implementing");
+	expect(await refused.text()).toContain("breakerVerdict is set on role implementing");
 });
 
 test("a writing session's plan-advice draw lands in its routing and reads back as the PR's draw", async () => {
@@ -293,7 +293,7 @@ test("a writing session's plan-advice draw lands in its routing and reads back a
 		breakages: [],
 	});
 	expect(refused.status).toBe(400);
-	expect(await refused.text()).toContain("plan advice");
+	expect(await refused.text()).toContain("routing.planAdvice is not a boolean");
 });
 
 test("per-PR query shares session measurements and keeps historical time unknown", async () => {
@@ -751,7 +751,7 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		outcomes: [{ ...outcome, carriedTo: superseded.carriedTo }],
 	});
 	expect(refused.status).toBe(400);
-	expect(await refused.text()).toContain("only a superseded outcome names what carried it");
+	expect(await refused.text()).toContain("carriedTo is set on an outcome other than superseded");
 	expect(
 		await select(`SELECT countIf(outcome = 'fixed') AS fixed, countIf(outcome IN ('fixed', 'refuted')) AS judged,
 			countIf(outcome = '') AS open FROM v_finding_outcomes WHERE number = 7`),
@@ -1034,7 +1034,7 @@ test("a run that did not need its second reviewer names it", async () => {
 	// A run that seated its second reviewer cannot say it left that one out.
 	const both = { ...run, rounds: [round, { ...round, ...opus, seat: "second" }] };
 	expect(() => parseReviews({ repositoryId: QUEST_ID, runs: [both], outcomes: [] })).toThrow(
-		"unneeded reviewer holds a round",
+		"unneeded is set though the second seat ran",
 	);
 });
 

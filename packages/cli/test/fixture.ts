@@ -8,6 +8,8 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, wa
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { blockers, check, formatFinding, lookup, ready, renderBlocker } from "@kixel-ai/quest-core";
+import { parse, type Schema } from "@kixel-ai/quest-protocol/schema";
+import { jsonSchemaErrors } from "@kixel-ai/quest-test-support/json-schema";
 import { onTestEnd, tempDir, template } from "@kixel-ai/quest-test-support/teardown";
 import { TODAY } from "@kixel-ai/quest-test-support/today";
 import { NIX_CACHE, NIX_CACHE_KEY } from "../src/ci/test";
@@ -203,6 +205,7 @@ export class Tree {
 			},
 		};
 		const code = await main(["--root", this.path, ...args], out);
+		describedOutput(args, stdout);
 		return { code, stdout, stderr };
 	}
 
@@ -227,6 +230,23 @@ export class Tree {
 	}
 }
 
+/** Fail unless what a call given `--json` printed is what `quest schema` says its command prints. */
+export function describedOutput(args: readonly string[], stdout: string): void {
+	if (!args.includes("--json") || stdout === "") return;
+	const command = args.slice(args[0] === "--root" ? 2 : 0);
+	const names = run("schema").stdout.trimEnd().split("\n");
+	const name = names.find((each) => each.split(" ").every((word, index) => word === command[index]));
+	if (name === undefined) throw new Error(`quest schema does not list ${command.join(" ")}`);
+	const schema = JSON.parse(run("schema", ...name.split(" ")).stdout);
+	for (const line of stdout.trimEnd().split("\n")) expect(jsonSchemaErrors(JSON.parse(line), schema)).toEqual([]);
+}
+
+/** `value`, once its JSON holds exactly what `schema` describes. */
+export function described<T>(schema: Schema<unknown>, value: T): T {
+	parse(schema, JSON.parse(JSON.stringify(value)), "output");
+	return value;
+}
+
 /** Run the CLI in-process with stdout piped, capturing its output. */
 export function run(...args: string[]): { code: number; stdout: string; stderr: string } {
 	let stdout = "";
@@ -241,6 +261,7 @@ export function run(...args: string[]): { code: number; stdout: string; stderr: 
 	};
 	const code = main(args, out);
 	if (typeof code !== "number") throw new Error("use await main for asynchronous CLI commands");
+	describedOutput(args, stdout);
 	return { code, stdout, stderr };
 }
 

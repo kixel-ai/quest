@@ -104,7 +104,7 @@ describe("parseRecord", () => {
 
 	test.each([
 		["an unknown field", { ...record(), extra: 1 }, "unknown field extra"],
-		["a rules version that is no text", record({ rulesVersion: 1 as never }), "rules version"],
+		["a rules version that is no text", record({ rulesVersion: 1 as never }), "rulesVersion"],
 		["an unknown role", record({ role: "lurking" as never }), "role"],
 		["a negative cost", record({ cost: -1 }), "cost"],
 		["a PR listed twice", record({ pulls: [10, 10] }), "twice"],
@@ -128,7 +128,7 @@ describe("parseRecord", () => {
 					},
 				],
 			}),
-			"names what ended it",
+			"waits[0].until is set",
 		],
 		[
 			"an end before its start in finer precision",
@@ -172,8 +172,16 @@ describe("parseRecord", () => {
 			"program names alone",
 		],
 		["a quest that is not a path", record({ quest: "a.md" }), "quest path"],
-		["a breaker verdict on another role", record({ breakerVerdict: "clean" }), "breaker verdict on role implementing"],
-		["an unknown breaker verdict", record({ role: "breaking", breakerVerdict: "flaky" as never }), "breaker verdict"],
+		[
+			"a breaker verdict on another role",
+			record({ breakerVerdict: "clean" }),
+			"breakerVerdict is set on role implementing",
+		],
+		[
+			"an unknown breaker verdict",
+			record({ role: "breaking", breakerVerdict: "flaky" as never }),
+			"breakerVerdict is not one of",
+		],
 		[
 			"a breaker summary, which records never carry",
 			{ ...record({ role: "breaking", breakerVerdict: "reproduced" }), breakerSummary: "x" },
@@ -189,10 +197,10 @@ describe("parseRecord", () => {
 		expect(() => parseUpload(upload([record(), record({ session: "s2", cost: Number.NaN })]))).toThrow("cost");
 		expect(() => parseUpload(upload([record(), record()]))).toThrow("twice");
 		expect(() => parseUpload({ ...upload([]), more: true })).toThrow("unknown field");
-		expect(() => parseUpload({ repositoryId: 7, records: [] })).toThrow("no breakage list");
+		expect(() => parseUpload({ repositoryId: 7, records: [] })).toThrow("breakages is missing");
 		// The repository ID is the sender's resolution of the one repository the upload names.
-		expect(() => parseUpload({ records: [], breakages: [] })).toThrow("repository ID");
-		expect(() => parseUpload({ ...upload([]), repositoryId: 0 })).toThrow("repository ID");
+		expect(() => parseUpload({ records: [], breakages: [] })).toThrow("repositoryId");
+		expect(() => parseUpload({ ...upload([]), repositoryId: 0 })).toThrow("repositoryId");
 		expect(() => parseUpload(upload([record(), record({ session: "s2", repository: "acme/other" })]))).toThrow(
 			"more than one repository",
 		);
@@ -243,7 +251,7 @@ describe("parseBreakage", () => {
 		["neither fix nor incident", breakage({ fix: null }), "neither a fix nor an incident"],
 		["a fix with no culprit", breakage({ culprit: null }), "names no culprit"],
 		["a PR fixing itself", breakage({ fix: 5 }), "fixes itself"],
-		["an unknown finder", breakage({ found: "luck" as never }), "how it was found"],
+		["an unknown finder", breakage({ found: "luck" as never }), "found is not one of"],
 		["an incident spanning lines", breakage({ fix: null, incident: "a\nb" }), "spans lines"],
 		["an unknown tier", breakage({ culprit: { ...breakage().culprit!, tier: "severe" as never } }), "tier"],
 		[
@@ -252,9 +260,9 @@ describe("parseBreakage", () => {
 			"unknown field cost",
 		],
 		["a mixed-case repository", breakage({ repository: "Acme/proj" }), "lowercase"],
-		["an impossible calendar day", breakage({ at: "2026-02-30T10:00:00Z" }), "when it was found"],
-		["an unknown severity", breakage({ severity: "huge" as never }), "its severity"],
-		["a reviewer under another finder", breakage({ found: "check", reviewer: "Pullfrog" }), "no reviewer finder"],
+		["an impossible calendar day", breakage({ at: "2026-02-30T10:00:00Z" }), "at is not a day"],
+		["an unknown severity", breakage({ severity: "huge" as never }), "severity is not one of"],
+		["a reviewer under another finder", breakage({ found: "check", reviewer: "Pullfrog" }), "reviewer is set without"],
 		["a fix in another repository", breakage({ fixRepository: "acme/app" } as never), "fixRepository"],
 	])("refuses %s", (_, value, message) => {
 		expect(() => parseBreakage(value)).toThrow(message);
@@ -267,13 +275,15 @@ describe("parseBreakage", () => {
 			parseUpload({ repositoryId: 7, records: [], breakages: [breakage(), breakage({ fix: 10 }), closed] }).breakages,
 		).toHaveLength(3);
 		expect(() => parseUpload({ repositoryId: 7, records: [], breakages: [breakage(), breakage()] })).toThrow(
-			"breakage twice",
+			"breakages[1] appears twice",
 		);
-		expect(() => parseUpload({ repositoryId: 7, records: [], breakages: [closed, open] })).toThrow("breakage twice");
+		expect(() => parseUpload({ repositoryId: 7, records: [], breakages: [closed, open] })).toThrow(
+			"breakages[1] appears twice",
+		);
 		// A fix closing the incident replaces it, so the two never travel together.
 		expect(() =>
 			parseUpload({ repositoryId: 7, records: [], breakages: [open, breakage({ incident: "i1" })] }),
-		).toThrow("breakage twice");
+		).toThrow("breakages[1] appears twice");
 	});
 });
 

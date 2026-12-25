@@ -18,7 +18,7 @@ import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
 import { flushReviews } from "../src/review/queue";
-import { tempDir } from "./fixture";
+import { describedOutput, tempDir } from "./fixture";
 import { configureIngest } from "./kixel-fakes";
 
 /** The Kixel Quest every review run posts to, signed in by `setup`. */
@@ -715,6 +715,7 @@ export async function questFrom(
 		entry,
 	};
 	const code = await main(args, out);
+	describedOutput(args, stdout);
 	return { code, stdout, stderr };
 }
 

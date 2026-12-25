@@ -2,11 +2,19 @@
 
 import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
-import { type Hold, InputError, type Status } from "@kixel-ai/quest-core";
+import {
+	type Hold,
+	InputError,
+	pullFiles,
+	pullView as pullViewed,
+	type Status,
+	status as statusShown,
+} from "@kixel-ai/quest-core";
 import { GitHubReader } from "@kixel-ai/quest-github/client";
 import { openPullFiles } from "@kixel-ai/quest-github/files";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
 import { pullView } from "@kixel-ai/quest-github/view";
+import { s } from "@kixel-ai/quest-protocol/schema";
 import { type Command, Option } from "commander";
 import { OWN_MERGE, runsFromCheckout, runsFromHead } from "../ci/own-build";
 import { resolvePulls, same, upstream } from "../pr/claims";
@@ -23,7 +31,7 @@ import { interrupts } from "../sys/interrupt";
 import { version } from "../sys/version";
 import { runawaySessionSignal } from "../telemetry/health";
 import { positiveSeconds } from "./arguments";
-import { type Cli, DOCS, FORGE_WRITES, PR_ARGUMENT, UsageError } from "./cli";
+import { type Cli, DOCS, FORGE_WRITES, JsonOption, PR_ARGUMENT, UsageError } from "./cli";
 
 const OWNERSHIP =
 	"One session works on a PR at a time, marked by its quest:active label and named by the hold token iterate prints, since sessions " +
@@ -126,7 +134,7 @@ export function registerWait(cli: Cli): void {
 
 /** Register `quest status`. */
 export function registerStatus(cli: Cli): void {
-	const { outcome, print, program, pulls, readDeps, warn } = cli;
+	const { outcome, print, printJson, program, pulls, readDeps, warn } = cli;
 	program
 		.command("status")
 		.summary("Print pull requests' current state on GitHub")
@@ -143,7 +151,7 @@ export function registerStatus(cli: Cli): void {
 				`${DOCS}/pull-requests.md#read-a-pull-requests-state`,
 		)
 		.argument("<pr...>", PR_ARGUMENT)
-		.option("--json", "Print a deterministic JSON object per PR")
+		.addOption(new JsonOption(statusShown, "Print a deterministic JSON object per PR"))
 		.action((values: string[], options: { json?: boolean }) => {
 			const current = currentSession();
 			const readStatuses = async () => {
@@ -176,7 +184,7 @@ export function registerStatus(cli: Cli): void {
 			]).then(
 				([found, runaway]) => {
 					for (const status of found) {
-						if (options.json) print(JSON.stringify(status));
+						if (options.json) printJson(statusShown, status);
 						else for (const line of statusLines(status)) print(line);
 					}
 					if (!options.json && runaway !== null && runaway.count > 0) {
@@ -373,7 +381,7 @@ export function registerRelease(cli: Cli): void {
 
 /** Register `quest pr`. */
 export function registerPr(cli: Cli): void {
-	const { claimDependencies, located, print, program, pulls, readDeps, root, settle } = cli;
+	const { claimDependencies, located, print, printJson, program, pulls, readDeps, root, settle } = cli;
 	const pr = program
 		.command("pr")
 		.summary("Read, open, edit, and comment on pull requests, and resolve their review threads")
@@ -389,7 +397,7 @@ export function registerPr(cli: Cli): void {
 				"follows a -- line, as a header line and its text.",
 		)
 		.argument("<pr>", PR_ARGUMENT)
-		.option("--json", "Print a deterministic JSON object")
+		.addOption(new JsonOption(pullViewed, "Print a deterministic JSON object"))
 		.action((value: string, options: { json?: boolean }) => {
 			settle(
 				(async () => {
@@ -397,7 +405,7 @@ export function registerPr(cli: Cli): void {
 					return pullView(new GitHubReader(await readDeps(pull)), pull!);
 				})(),
 				(view) => {
-					if (options.json) print(JSON.stringify(view));
+					if (options.json) printJson(pullViewed, view);
 					else for (const line of viewLines(view)) print(line);
 				},
 			);
@@ -408,7 +416,7 @@ export function registerPr(cli: Cli): void {
 				"so a grep for a path names the PRs changing it. --json adds each PR's draft, merge, hold, and " +
 				"review state, and since when and why it is idle. Fails rather than list incompletely.",
 		)
-		.option("--json", "Print a deterministic JSON array")
+		.addOption(new JsonOption(s.array(pullFiles), "Print a deterministic JSON array"))
 		.action((options: { json?: boolean }) => {
 			settle(
 				(async () => {
@@ -419,7 +427,7 @@ export function registerPr(cli: Cli): void {
 					return openPullFiles(await deps.reader(up.github.repository), up.github.repository);
 				})(),
 				(found) => {
-					if (options.json) print(JSON.stringify(found));
+					if (options.json) printJson(s.array(pullFiles), found);
 					else for (const line of pullFileLines(found)) print(line);
 				},
 			);
