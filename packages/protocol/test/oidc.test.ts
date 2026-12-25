@@ -147,3 +147,46 @@ test("concurrent requests on a cold verifier each read GitHub's keys until one r
 	await expect(verify(await jwt({}, { kid: "k9" }))).rejects.toBeInstanceOf(Unavailable);
 	expect(state.reads).toBe(3);
 });
+
+test("another issuer's tokens verify against its own key set, and its outage names it", async () => {
+	const issuer = "https://team.example.com";
+	const jwks = `${issuer}/certs`;
+	let status = 503;
+	const reads: string[] = [];
+	const state = { now: NOW };
+	const verify = verifier({
+		issuer,
+		jwks,
+		audience: AUDIENCE,
+		claims: (payload) => payload.job,
+		now: () => state.now,
+		fetch: (async (url: string | URL | Request) => {
+			reads.push(String(url));
+			return Response.json({ keys: [{ ...jwk, kid: "k1" }] }, { status });
+		}) as unknown as typeof fetch,
+	});
+	const failure = async (token: string) => (await verify(token).catch((error: unknown) => error)) as Error;
+
+	const down = await failure(await jwt({ iss: issuer }));
+	expect(down).toBeInstanceOf(Unavailable);
+	expect(down.message).toBe(`reading ${issuer}'s OIDC keys failed`);
+	expect((down.cause as Error).message).toBe(`${issuer}'s OIDC keys answered HTTP 503`);
+
+	status = 200;
+	state.now += 60 * 1000;
+	expect(await verify(await jwt({ iss: issuer }))).toBe("build");
+	expect(reads).toEqual([jwks, jwks]);
+	const github = await failure(await jwt());
+	expect(github).toBeInstanceOf(Refused);
+	expect(github.message).toBe(`not issued by ${issuer}`);
+});
+
+test("a key set without a key list is an outage, not a refusal", async () => {
+	const verify = verifier({
+		audience: AUDIENCE,
+		claims: () => null,
+		now: () => NOW,
+		fetch: (async () => Response.json({})) as unknown as typeof fetch,
+	});
+	await expect(verify(await jwt())).rejects.toBeInstanceOf(Unavailable);
+});

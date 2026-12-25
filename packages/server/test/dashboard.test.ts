@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { runInNewContext, SyntheticModule } from "node:vm";
-import { exportJWK, generateKeyPair, type JWTPayload, SignJWT } from "jose";
 import { access } from "../src/access";
 import { routes } from "../src/main";
 
@@ -13,8 +12,11 @@ let keyReads = 0;
 let server: ReturnType<typeof Bun.serve>;
 let disabled: ReturnType<typeof Bun.serve>;
 
-const sign = (extra: JWTPayload = {}) =>
-	new SignJWT({
+const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+
+/** An Access application token whose payload is `extra` over valid defaults, signed under `header`. */
+async function sign(extra: Record<string, unknown> = {}, header: Record<string, unknown> = { kid: "test-key" }) {
+	const signed = `${encode({ alg: "RS256", ...header })}.${encode({
 		iss: issuer,
 		aud: ["dashboard"],
 		sub: "user-id",
@@ -22,9 +24,10 @@ const sign = (extra: JWTPayload = {}) =>
 		type: "app",
 		exp: Math.floor(Date.now() / 1000) + 600,
 		...extra,
-	})
-		.setProtectedHeader({ alg: "RS256", kid: "test-key" })
-		.sign(signer);
+	})}`;
+	const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", signer, new TextEncoder().encode(signed));
+	return `${signed}.${Buffer.from(signature).toString("base64url")}`;
+}
 
 const serve = (verifyAccess?: ReturnType<typeof access>) =>
 	Bun.serve({
@@ -44,9 +47,13 @@ const serve = (verifyAccess?: ReturnType<typeof access>) =>
 let verifier: ReturnType<typeof access>;
 
 beforeAll(async () => {
-	const pair = await generateKeyPair("RS256");
+	const pair = (await crypto.subtle.generateKey(
+		{ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+		true,
+		["sign", "verify"],
+	)) as CryptoKeyPair;
 	signer = pair.privateKey;
-	const jwk = { ...(await exportJWK(pair.publicKey)), kid: "test-key" };
+	const jwk = { ...(await crypto.subtle.exportKey("jwk", pair.publicKey)), kid: "test-key" };
 	verifier = access("test-team", "dashboard", (async (url) => {
 		expect(String(url)).toBe(`${issuer}/cdn-cgi/access/certs`);
 		keyReads++;
@@ -68,26 +75,21 @@ const get = (path: string, assertion: string | null = token, init: RequestInit =
 	});
 
 test("a token Access's keys cannot settle is refused, and an unreachable key set is an outage", async () => {
-	const keys = await Promise.all([generateKeyPair("RS256"), generateKeyPair("RS256")]);
-	const jwks = { keys: await Promise.all(keys.map(async (pair) => exportJWK(pair.publicKey))) };
 	const request = (assertion: string) =>
 		new Request("http://dashboard/", { headers: { "Cf-Access-Jwt-Assertion": assertion } });
-	const unkeyed = await new SignJWT({ iss: issuer, aud: "dashboard", sub: "u", email: "u@example.com", type: "app" })
-		.setProtectedHeader({ alg: "RS256" })
-		.setExpirationTime("10m")
-		.sign(keys[0].privateKey);
-	const both = access("test-team", "dashboard", (async () => Response.json(jwks)) as unknown as typeof fetch);
-	expect(await both(request(unkeyed))).toBeNull();
-	const down = access(
-		"test-team",
-		"dashboard",
-		(async () => new Response("", { status: 503 })) as unknown as typeof fetch,
-	);
-	await expect(down(request(unkeyed))).rejects.toThrow();
+	const answering = (response: () => Response) =>
+		access("test-team", "dashboard", (async () => response()) as unknown as typeof fetch);
+	expect(await verifier(request(token))).toBe(EMAIL);
+	expect(await answering(() => Response.json({ keys: [] }))(request(token))).toBeNull();
+	const down = answering(() => new Response("", { status: 503 }));
+	// A token naming no key is refused whatever the key set answers.
+	expect(await down(request(await sign({}, {})))).toBeNull();
+	await expect(down(request(token))).rejects.toThrow();
+	await expect(answering(() => Response.json({}))(request(token))).rejects.toThrow();
 	// An outage answers 503 rather than a refusal.
 	const outage = serve(down);
 	try {
-		const response = await fetch(new URL("/", outage.url), { headers: { "Cf-Access-Jwt-Assertion": unkeyed } });
+		const response = await fetch(new URL("/", outage.url), { headers: { "Cf-Access-Jwt-Assertion": token } });
 		expect(response.status).toBe(503);
 	} finally {
 		await outage.stop(true);
@@ -108,6 +110,7 @@ test("only a verified Access application token reaches pages, scripts and data",
 		await sign({ exp: 1 }),
 		await sign({ nbf: Math.ceil(Date.now() / 1000) + 100 }),
 		await sign({ type: "org" }),
+		await sign({ sub: undefined }),
 		await sign({ email: undefined }),
 		await sign({ email: "" }),
 		await sign({ exp: undefined }),

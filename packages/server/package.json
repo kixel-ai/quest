@@ -9,7 +9,6 @@
 	"dependencies": {
 		"@kixel-ai/quest-core": "workspace:*",
 		"@kixel-ai/quest-protocol": "workspace:*",
-		"jose": "6.3.1",
 		"@kixel-ai/quest-github": "workspace:*"
 	},
 	"exports": {

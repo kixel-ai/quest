@@ -1,4 +1,4 @@
-import { createRemoteJWKSet, customFetch, errors, jwtVerify } from "jose";
+import * as oidc from "@kixel-ai/quest-protocol/oidc";
 
 /** Verifies a request's Access application token, resolving to the verified email, or `null` for a missing or invalid token. */
 export type Verify = (request: Request) => Promise<string | null>;
@@ -8,37 +8,25 @@ export function access(team: string, audience: string, fetchKeys?: typeof global
 	if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(team) || team.length > 63 || !audience)
 		throw new Error("Access needs a Cloudflare team name and application audience");
 	const issuer = `https://${team}.cloudflareaccess.com`;
-	const keys = createRemoteJWKSet(new URL(`${issuer}/cdn-cgi/access/certs`), { [customFetch]: fetchKeys });
+	const verify = oidc.verifier({
+		issuer,
+		jwks: `${issuer}/cdn-cgi/access/certs`,
+		audience,
+		fetch: fetchKeys,
+		claims: ({ type, sub, email }) => {
+			if (type !== "app" || typeof sub !== "string" || typeof email !== "string" || email.length === 0)
+				throw new oidc.Refused("not an application token naming a user's email");
+			return email;
+		},
+	});
 	return async (request) => {
 		const token = request.headers.get("Cf-Access-Jwt-Assertion");
-		if (!token || token.length > 16384) return null;
+		if (!token) return null;
 		try {
-			const { payload } = await jwtVerify(token, keys, {
-				issuer,
-				audience,
-				algorithms: ["RS256"],
-				requiredClaims: ["exp", "sub", "email"],
-				// Access stamps `nbf` with its own clock and redirects straight here, as oidc.ts allows for GitHub.
-				clockTolerance: 60,
-			});
-			return payload.type === "app" && typeof payload.email === "string" && payload.email.length > 0
-				? payload.email
-				: null;
+			return await verify(token);
 		} catch (error) {
-			// What the token alone can cause is a refusal. Anything else, such as Access's key endpoint failing or
-			// answering malformed keys (a plain JOSEError), is an outage.
-			if (
-				error instanceof errors.JWTClaimValidationFailed ||
-				error instanceof errors.JWTExpired ||
-				error instanceof errors.JWSInvalid ||
-				error instanceof errors.JWTInvalid ||
-				error instanceof errors.JWSSignatureVerificationFailed ||
-				error instanceof errors.JOSEAlgNotAllowed ||
-				error instanceof errors.JOSENotSupported ||
-				error instanceof errors.JWKSNoMatchingKey ||
-				error instanceof errors.JWKSMultipleMatchingKeys
-			)
-				return null;
+			// Anything else, such as Access's key endpoint failing or answering malformed keys, is an outage.
+			if (error instanceof oidc.Refused) return null;
 			throw error;
 		}
 	};
