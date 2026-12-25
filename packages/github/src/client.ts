@@ -28,13 +28,16 @@ export type CredentialSource =
 
 /**
  * Whether `head` only merged the base branch, whose tip is `base`, since the commit `reviewed`: whether that is one of
- * its first parents back across clean merges of the base. It throws when it cannot tell.
+ * its first parents back across clean merges of the base. It throws when it cannot tell. `allowGenerated`, false by
+ * default and only for a PR whose author can push, lets those merges also regenerate files the merged base commit's
+ * `[land.generated]` covers.
  */
 export type BaseMergeReaches = (merges: {
 	repository: Repository;
 	head: string;
 	base: string;
 	reviewed: string;
+	allowGenerated?: boolean;
 }) => Promise<boolean>;
 
 /**

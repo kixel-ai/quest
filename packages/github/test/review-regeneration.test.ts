@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-import { GitHubReader } from "../src/client";
-import { unreviewedProtected } from "../src/review-trust";
+import { type BaseMergeReaches, GitHubReader } from "../src/client";
+import { contributorClearance, unreviewedProtected } from "../src/review-trust";
 import { A, B, CI, MERGE_BASE, pr, reviewStatus, setup as statusSetup } from "./status-fakes";
 
 describe("the land gate's trust", () => {
@@ -102,6 +102,31 @@ describe("the land gate's trust", () => {
 	test("never lets a regeneration outrank the head's own review", async () => {
 		const own = { [A]: reviewStatus("SUCCESS", passing, A), [B]: reviewStatus("FAILURE", open, B) };
 		expect(await unreviewedProtected(gate(own), base, B, fix(A))).toContain("a review of its own diff outranks");
+	});
+
+	test("allows a base merge to regenerate files only on a writer's PR, never for a security pass", async () => {
+		const permissions = { maintainer: "admin", stranger: "read" };
+		const setup = (author: string) => {
+			const asked: (boolean | undefined)[] = [];
+			const baseMergeReaches: BaseMergeReaches = async ({ allowGenerated }) => {
+				asked.push(allowGenerated);
+				return allowGenerated === true;
+			};
+			const statuses = { [A]: reviewStatus("SUCCESS", passing, A) };
+			const diffs = { [A]: "a diff", [B]: "another diff" };
+			const { deps } = statusSetup([], { statuses, files: [CI], diffs, permissions, author, baseMergeReaches });
+			return { github: new GitHubReader(deps), asked };
+		};
+		const writer = setup("maintainer");
+		expect(await unreviewedProtected(writer.github, base, B)).toBeNull();
+		expect(writer.asked).toEqual([true]);
+		const contributor = setup("stranger");
+		expect(await unreviewedProtected(contributor.github, base, B)).toContain(`${B} needs a review of its own`);
+		expect(await contributorClearance(contributor.github, base, B)).toMatchObject({
+			trusted: false,
+			uncleared: expect.stringContaining("is missing"),
+		});
+		expect(contributor.asked).toEqual([false, false]);
 	});
 
 	test("holds no head that changes no protected path, reviewed or not", async () => {

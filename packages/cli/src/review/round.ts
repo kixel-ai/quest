@@ -25,7 +25,6 @@ interface FreshRound {
 	/** Where the reviewer reads the head. */
 	cwd: string;
 	opening: Opening;
-	direct?: boolean;
 	/** The findings the round settles, numbered from 1. */
 	earlier: Finding[];
 	/** Whether the reply reports a contributor PR's security pass. */
@@ -132,7 +131,7 @@ export async function freshRound(round: FreshRound): Promise<Fresh> {
 		}
 	};
 	try {
-		if ("full" in opening && reviewer.review && !round.direct) {
+		if ("full" in opening && reviewer.review) {
 			await step(() => reviewer.review!(context, randomUUID(), reviewPrompt(opening.full, "native")), "review");
 			const checked = await reply(reportPrompt(opening.full.head, earlier));
 			return { checked, session: session!, usage };

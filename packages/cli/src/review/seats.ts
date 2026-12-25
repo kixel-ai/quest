@@ -2,7 +2,6 @@
 
 import { mkdirSync, rmSync } from "node:fs";
 import type { Size } from "@kixel-ai/quest-core/doc";
-import { CLAUDE_ASK } from "@kixel-ai/quest-core/experiments";
 import type { Routing } from "@kixel-ai/quest-core/record";
 import { securityFinding, type WriterComment } from "@kixel-ai/quest-github/review-trust";
 import { sameModel } from "../telemetry/models-record";
@@ -283,7 +282,7 @@ interface Shared {
 	env: NodeJS.ProcessEnv;
 	queued: (session: Spent) => void;
 	/** What a seat running `entry` was routed for. */
-	routing?: (entry: ReviewModel, opening: Opening) => Routing;
+	routing?: (entry: ReviewModel) => Routing;
 	signal: AbortSignal;
 	/**
 	 * Marks the seat ready, its CLI prepared or its round repeated, and settles once every seat is, so no seat spends a
@@ -481,9 +480,8 @@ async function reviewWith(
 				}),
 			};
 		}
-		const routing = shared.routing?.(picked, opening);
+		const routing = shared.routing?.(picked);
 		ran = await freshRound({
-			direct: routing?.experiments?.[CLAUDE_ASK.id] === "B",
 			cli,
 			harness,
 			context,

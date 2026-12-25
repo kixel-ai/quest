@@ -151,6 +151,8 @@ export function setup(
 		mergeBase?: number;
 		/** Each login's permission on the repository, or the status GitHub refuses it with; by default `maintainer` is an admin. */
 		permissions?: Record<string, string | number>;
+		/** The PR author's login, as REST gives it; `maintainer` by default. */
+		author?: string;
 		/** Whether the head only merged the base since a review; by default every commit is an ordinary one. */
 		baseMergeReaches?: GitHubReadDependencies["baseMergeReaches"];
 		/** A real repository answering commit, tree, branch, and comparison requests first. */
@@ -179,6 +181,14 @@ export function setup(
 			if (routed) return routed;
 			if (path.pathname === "/repos/example/project/git/ref/heads/main")
 				return Response.json({ object: { sha: MERGE_BASE } });
+			if (path.pathname === "/repos/example/project/pulls/1")
+				return Response.json({
+					body: "Summary.",
+					user: { login: options.author ?? "maintainer", type: "User" },
+					author_association: "NONE",
+					base: { repo: { id: 1 } },
+					head: { repo: { id: 1 } },
+				});
 			if (path.pathname === "/repos/fork/project/activity") {
 				activityRequests.push(`${path.pathname}${path.search}`);
 				const page = activityPages.shift();

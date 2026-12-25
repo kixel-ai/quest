@@ -181,8 +181,9 @@ export type Regeneration =
  * The newest `quest review` status a writer set on a commit of the PR whose diff is the head's, or that the head only
  * cleanly merged the base since, decides it: the head lands when that status passed, so a round that failed outweighs
  * an earlier pass of the same diff, and any push after the last review that changes the diff other than a clean merge of
- * the base, whoever made it, waits for a new one. Otherwise it waits only when its diff from its merge base with the
- * base touches a {@link protectedReason} path, on either side of a rename.
+ * the base, whoever made it, waits for a new one. When the PR's author can push, such a merge may also regenerate the
+ * base's `[land.generated]` files. Otherwise it waits only when its diff from its merge base with the base touches a
+ * {@link protectedReason} path, on either side of a rename.
  *
  * `regenerated` names a regeneration the caller proved: a head no status of its own diff covers is then covered by the
  * regenerated commit's passing review, when GitHub names exactly the regeneration's parents as the head's: a
@@ -198,11 +199,12 @@ export async function unreviewedProtected(
 	regenerated?: Regeneration,
 ): Promise<string | null> {
 	const head = sha.toLowerCase();
-	const statuses = await reviewStatuses(github, pr);
-	const own = await coverage(github, pr, head, statuses);
-	if (own.uncovered === null) return null;
 	const reason = await pathProtected(github, pr, head);
 	if (reason === null) return null;
+	const statuses = await reviewStatuses(github, pr);
+	const { writer } = await pullAuthor(github, pr, pr.number);
+	const own = await coverage(github, pr, head, statuses, writer);
+	if (own.uncovered === null) return null;
 	let carried = "";
 	if (regenerated !== undefined) {
 		const expected = (regenerated.kind === "check-fix" ? [regenerated.parent] : regenerated.parents).map((parent) =>
@@ -219,10 +221,10 @@ export async function unreviewedProtected(
 		else {
 			// Along a chain of regenerations the nearest head any review rated decides, else the first head's coverage.
 			let link = parent;
-			let before = await coverage(github, pr, link, statuses);
+			let before = await coverage(github, pr, link, statuses, writer);
 			for (const earlier of regenerated.kind === "generated" ? regenerated.earlier : []) {
 				if (before.counted !== null) break;
-				const next = await coverage(github, pr, earlier, statuses);
+				const next = await coverage(github, pr, earlier, statuses, writer);
 				if (next.counted !== null) [link, before] = [earlier, next];
 			}
 			if (before.uncovered === null) return null;
@@ -238,9 +240,11 @@ async function coverage(
 	pr: PullRequest & { base: string },
 	head: string,
 	statuses: ReviewStatus[],
+	allowGenerated: boolean,
 ): Promise<{ counted: Counted | null; uncovered: string | null }> {
 	// `skipped` also says why reading the head's merges of the base failed, when it did.
-	const { counted, skipped } = await countedReview(github, pr, head, statuses, { report: false, merged: false });
+	const reading = { report: false, merged: false, allowGenerated };
+	const { counted, skipped } = await countedReview(github, pr, head, statuses, reading);
 	return { counted, uncovered: uncoveredBy(head, statuses, counted, skipped) };
 }
 
@@ -300,6 +304,8 @@ interface Reading {
 	 * no earlier commit's diff compares against the base, so only a status on the head counts, and any other is `unknown`.
 	 */
 	merged: boolean;
+	/** Whether the PR's author can push, so its merges of the base may also regenerate `[land.generated]` files. */
+	allowGenerated: boolean;
 }
 
 /**
@@ -313,7 +319,7 @@ export async function countedReview(
 	pr: PullRequest & { base: string },
 	head: string,
 	statuses: ReviewStatus[],
-	{ report, merged }: Reading,
+	{ report, merged, allowGenerated }: Reading,
 ): Promise<{ counted: Counted | null; skipped: string[]; unread?: string }> {
 	const skipped: string[] = [];
 	let tip: Promise<string> | undefined;
@@ -325,7 +331,7 @@ export async function countedReview(
 			if (github.baseMergeReaches === undefined) throw new Error("no local clone to check its merges in");
 			// The branch's tip now, since the base a PR reports is only as new as its last push.
 			tip ??= baseTip(github, pr);
-			return await github.baseMergeReaches({ repository: pr, head, base: await tip, reviewed: sha });
+			return await github.baseMergeReaches({ repository: pr, head, base: await tip, reviewed: sha, allowGenerated });
 		} catch (error) {
 			// The gate never takes an outage for a missing review.
 			if (error instanceof GitHubDeadline || (!report && unanswered(error)) || !(error instanceof Error)) throw error;
@@ -659,6 +665,7 @@ export async function contributorClearance(
 	const { counted, skipped } = await countedReview(github, pr, sha, await reviewStatuses(github, pr), {
 		report: false,
 		merged: false,
+		allowGenerated: false,
 	});
 	const pass = await securityPass(counted, author.body);
 	const why =

@@ -38,7 +38,7 @@ import {
 } from "../review/record";
 import { nextStep, roundLines } from "../review/report";
 import { review } from "../review/review";
-import { postedLevel } from "../review/size";
+import { postedFloor } from "../review/size";
 import { flagged, round, type Started, tally, unneeded } from "../review/types";
 import { reviewedPull } from "../telemetry/pr-state";
 import { passedEntry, type RouteOptions, routeLine } from "../telemetry/route-command";
@@ -108,9 +108,8 @@ export function registerModels(cli: Cli): void {
 		.summary("Print the harnesses, models, and efforts for a role and size, ranked")
 		.description(
 			"Print the ranked entries for a role and size, the same for every repository unless its AGENTS.md " +
-				"names others. A quest runs on the first code entry that can run. The first review entry that " +
-				"can run reviews an XS or S PR; the first two review a larger one, a contributor's, or one that changes " +
-				"workflows, actions, or CODEOWNERS. --arm with --cohort prints a writer A/B arm's entry at the " +
+				"names others. A quest runs on the first code entry that can run. Review entries fill the " +
+				"seats of a PR in order; `quest review --help` says how many it has. --arm with --cohort prints a writer A/B arm's entry at the " +
 				"size its cohort enrolls, and refuses an ended cohort.\n\n" +
 				"Prints harness, model, and effort per line, tab-separated; `quest schema models` " +
 				"prints the fields of --json. --route prints each entry's `quest records route` command instead, for the " +
@@ -187,8 +186,8 @@ export function registerReview(cli: Cli): void {
 		.summary("Have the models its size seats review the committed branch, read-only")
 		.description(
 			"Review the committed, pushed branch, or --pr, against its base, read-only, and set the result as " +
-				"the head's quest review commit status. An XS or S PR, or one that changes only quests or Markdown but no agent instructions, " +
-				"seats one reviewer. A larger one, a contributor's, " +
+				"the head's quest review commit status. An XS or S PR, one that changes only quests or Markdown but no agent instructions, " +
+				"or a drawn quarter of M PRs seats one reviewer. A larger one, a contributor's, " +
 				"or one that changes workflows, actions, or CODEOWNERS seats two of different families; " +
 				"`quest models <size> --role review` prints them. Run an installed quest: a PR's own build reviews " +
 				"but records nothing.\n\n" +
@@ -339,7 +338,7 @@ export function registerReview(cli: Cli): void {
 						{
 							env: process.env,
 							models: (dir, base, branch) => pullModels(dir, base, branch, github),
-							level: async (pull) => postedLevel(await reviewedPull(pull, { env: process.env, fetch, warn })),
+							floor: async (pull) => postedFloor(await reviewedPull(pull, { env: process.env, fetch, warn })),
 							posting,
 							// Keep checkout-only runs possible without a forge login.
 							merged: own ? undefined : (pull) => pullMerged(pull, github),

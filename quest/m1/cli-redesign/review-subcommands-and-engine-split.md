@@ -32,4 +32,4 @@ Implementation:
 ## Related
 
 - [Extract quest admit and split wait, setup, and hook into clean subcommands](/quest/m1/cli-redesign/subcommand-cleanup-admit-wait-setup-hook.md) - hosts reviewer readiness under `quest admit --probe`
-- [Drop the server's GET /ingest/review-decisions route](/quest/m1/cli-redesign/cli-pr-state-client.md) - what remains of moving `postedLevel` and the other operational reads to `packages/cli/src/telemetry/pr-state.ts`
+- [Drop the server's GET /ingest/review-decisions route](/quest/m1/cli-redesign/cli-pr-state-client.md) - what remains of moving `postedFloor` and the other operational reads to `packages/cli/src/telemetry/pr-state.ts`

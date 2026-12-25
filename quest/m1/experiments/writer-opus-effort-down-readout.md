@@ -19,9 +19,9 @@ Non-goals: changing reviewer ladders (owned by [m-single-opus-readout.md](/quest
 
 - advice
 
-## Required
+## Scheduled
 
-- [End claude-ask and launch 75/25 review-m-single-opus and writer-opus-effort-down experiments](/quest/m0/token-efficiency/experiments-opus-effort-and-m-single-seat.md) - experiment must roll out before collecting the mature 14-day sample
+- 2027-01-08 - 14 days after launch, so enrolled PRs have mature 7-day escape windows
 
 ## Related
 

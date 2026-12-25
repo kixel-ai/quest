@@ -8,7 +8,7 @@ import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/
 import { passed } from "../src/review/record";
 import { review } from "../src/review/review";
 import { sessionFile } from "../src/review/state";
-import type { Round, Started, Tally } from "../src/review/types";
+import type { ReviewFloor, Round, Tally } from "../src/review/types";
 import { asked, FINDING, fakes, git, quest, reviewed, setup, write } from "./review-fakes";
 import { codexReset, moveBase, onGitHub, reviewersOf } from "./review-shared";
 
@@ -18,7 +18,7 @@ afterEach(() => {
 
 fakes("an unread seat cannot complete a review or save a round", async () => {
 	const s = setup();
-	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
 	const run = () => quest("--root", s.repo, "review", "--harness", "claude");
 	try {
 		for (const [result, diagnostic] of [
@@ -96,7 +96,7 @@ fakes("an explicit decline seats Astra on a single seat and reports the skip in 
 
 fakes("Codex attests in the turn that sees the diff and an unread replacement cannot overwrite a pass", async () => {
 	const s = setup();
-	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
 	const run = () => quest("--root", s.repo, "review", "--new");
 	const clean = { score: 9, rationale: "Ready.", recommendation: null, findings: [] };
 	stubEnv("FAKE_REPLY", JSON.stringify(clean));
@@ -159,7 +159,7 @@ fakes("Codex distinguishes missing and invalid confirmation and an empty zero wi
 
 fakes("a clean lone seat cannot certify a contributor's head", async () => {
 	const { repo } = setup();
-	const writes = onGitHub(repo, [{ number: 7, body: "Fix.", author: { login: "stranger", association: "NONE" } }]);
+	const writes = onGitHub(repo, [{ number: 11, body: "Fix.", author: { login: "stranger", association: "NONE" } }]);
 	try {
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Looks good.", findings: [] }));
 		const lone = await quest("--root", repo, "review", "--size", "M", "--harness", "claude");
@@ -180,7 +180,7 @@ fakes("a clean lone seat cannot certify a contributor's head", async () => {
 
 fakes("a finding carried forward then fixed has an outcome on both posted rounds and counts once", async () => {
 	const { repo } = setup();
-	const { posts } = onGitHub(repo, [{ number: 7, body: "" }]);
+	const { posts } = onGitHub(repo, [{ number: 11, body: "" }]);
 	const responses = join(repo, ".tmp", "responses.md");
 	write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
 	try {
@@ -229,7 +229,7 @@ fakes("a finding carried forward then fixed has an outcome on both posted rounds
 
 fakes("--new with a lone clean seat defers superseding both posted seats until a full review", async () => {
 	const { repo } = setup();
-	const { posts } = onGitHub(repo, [{ number: 7, body: "" }]);
+	const { posts } = onGitHub(repo, [{ number: 11, body: "" }]);
 	try {
 		const first = await quest("--root", repo, "review", "--size", "M");
 		expect(first.code, first.stderr).toBe(0);
@@ -242,7 +242,7 @@ fakes("--new with a lone clean seat defers superseding both posted seats until a
 		expect(posts.map(({ runs }) => runs)).toMatchObject([
 			[
 				{
-					number: 7,
+					number: 11,
 					rounds: [
 						{ harness: "claude", seat: "pick", round: 1, findings: [{ title: FINDING.title }] },
 						{ harness: "codex", seat: "second", round: 1, findings: [{ title: FINDING.title }] },
@@ -251,7 +251,7 @@ fakes("--new with a lone clean seat defers superseding both posted seats until a
 			],
 			[
 				{
-					number: 7,
+					number: 11,
 					rounds: [
 						{ seat: "pick", findings: [] },
 						{ seat: "second", findings: [] },
@@ -325,13 +325,13 @@ fakes(
 			"- Size: M",
 			"- Implementer: Claude Code, claude-opus-5-6, high effort",
 		].join("\r\n");
-		const pull = { number: 7, body };
+		const pull = { number: 11, body };
 		const writes = onGitHub(s.repo, [pull]);
 		try {
 			const first = await quest("--root", s.repo, "review");
 			expect(first.stderr).toBe("");
 			expect(first.code).toBe(0);
-			expect(first.stdout).toContain("record https://github.com/acme/widget/pull/7\n");
+			expect(first.stdout).toContain("record https://github.com/acme/widget/pull/11\n");
 			const head = git(s.repo, "rev-parse", "HEAD");
 			const base = git(s.repo, "rev-parse", "origin/main");
 			// The head carries a status saying it has not passed, which the land gate reads.
@@ -350,7 +350,7 @@ fakes(
 				changedGithub: false,
 				changedRules: false,
 				repository: "acme/widget",
-				number: 7,
+				number: 11,
 				base: { ref: "main", sha: base },
 				rulesVersion: "dev",
 				level: "M",
@@ -417,7 +417,7 @@ fakes(
 			);
 			expect(second.code, second.stderr).toBe(0);
 			const secondOut = JSON.parse(second.stdout);
-			expect(secondOut.record).toEqual({ url: "https://github.com/acme/widget/pull/7" });
+			expect(secondOut.record).toEqual({ url: "https://github.com/acme/widget/pull/11" });
 			const secondSession: string = secondOut.rounds[0].session;
 			// Each round starts a fresh session.
 			expect(secondSession).not.toBe(claudeSession);
@@ -442,7 +442,7 @@ fakes(
 			const secondRounds = [{ ...opus, ...again, session: secondSession }];
 			const refuted = (harness: string, session: string) => ({
 				repository: "acme/widget",
-				number: 7,
+				number: 11,
 				harness,
 				session,
 				round: 1,
@@ -523,7 +523,7 @@ fakes(
 				outcomes: [
 					{
 						repository: "acme/widget",
-						number: 7,
+						number: 11,
 						harness: "claude",
 						session: secondSession,
 						round: 2,
@@ -704,7 +704,7 @@ fakes(
 
 fakes("a writer's XS or S PR passes on Claude alone, every round, until it touches a guarded path", async () => {
 	const s = setup();
-	const { posts, statuses } = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	const { posts, statuses } = onGitHub(s.repo, [{ number: 11, body: "" }]);
 	stubEnv("FAKE_REPLY", JSON.stringify({ reviewed: true, score: 10, rationale: "Ready.", findings: [] }));
 	const run = async (size: Size) => {
 		const result = await quest("--root", s.repo, "review", "--size", size, "--json");
@@ -749,7 +749,7 @@ fakes("a writer's XS or S PR passes on Claude alone, every round, until it touch
 
 fakes("a finding on a stale dependent outside the diff holds the head while the second seat is skipped", async () => {
 	const s = setup();
-	const { statuses } = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	const { statuses } = onGitHub(s.repo, [{ number: 11, body: "" }]);
 	const reply = (...findings: object[]) => JSON.stringify({ reviewed: true, score: 6, rationale: "Read.", findings });
 	const run = async (...args: string[]) => {
 		const result = await quest("--root", s.repo, "review", "--json", ...args);
@@ -805,7 +805,7 @@ fakes("a PR claims the branch's state from before it opened only when its head c
 	const deps = {
 		env: process.env,
 		queue: () => {},
-		identify: async () => ({ repository: "acme/widget", repositoryId: 1, number: 7 }),
+		identify: async () => ({ repository: "acme/widget", repositoryId: 1, number: 11 }),
 	};
 	await expect(review({ root: s.repo, size: "S" }, deps)).rejects.toThrow(
 		"the branch's review from before its PR opened is not one this head continues; pass --responses to continue it, or --new to start over",
@@ -824,7 +824,7 @@ fakes("--new starts over from a branch's review the PR's head does not continue"
 	const deps = {
 		env: process.env,
 		queue: () => {},
-		identify: async () => ({ repository: "acme/widget", repositoryId: 1, number: 7 }),
+		identify: async () => ({ repository: "acme/widget", repositoryId: 1, number: 11 }),
 	};
 	expect((await review({ root: s.repo, size: "S", fresh: true }, deps)).level).toBe("S");
 });
@@ -851,7 +851,7 @@ fakes(
 	"level XL seats Opus and Astra, numbering findings across seats, and a smaller later head stays at XL",
 	async () => {
 		const s = setup();
-		const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+		const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
 		try {
 			const first = await quest("--root", s.repo, "review", "--size", "XL");
 			expect(first.code, first.stderr).toBe(0);
@@ -953,7 +953,7 @@ fakes("every PR reviews at its size, the same every round, under the level's flo
 
 fakes("accepting a level XL head's findings refuses a lower level's rounds", async () => {
 	const s = setup();
-	onGitHub(s.repo, [{ number: 7, body: "" }]);
+	onGitHub(s.repo, [{ number: 11, body: "" }]);
 	try {
 		// The lower level shows the head was never reviewed at XL.
 		const one = await quest("--root", s.repo, "review", "--size", "S");
@@ -971,7 +971,7 @@ fakes("accepting a level XL head's findings refuses a lower level's rounds", asy
 
 fakes("open findings escalate once they stall, with no lock, until a writer comments", async () => {
 	const { repo } = setup();
-	const github = onGitHub(repo, [{ number: 7, body: "" }]);
+	const github = onGitHub(repo, [{ number: 11, body: "" }]);
 	try {
 		expect((await quest("--root", repo, "review")).code).toBe(0);
 		write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n2. The fix is in src/lib.ts.\n");
@@ -1016,7 +1016,7 @@ fakes("open findings escalate once they stall, with no lock, until a writer comm
 fakes("an acceptance needs the user's attestation", async () => {
 	const s = setup();
 	const { repo } = s;
-	onGitHub(repo, [{ number: 7, body: "" }]);
+	onGitHub(repo, [{ number: 11, body: "" }]);
 	const responses = join(repo, ".tmp", "responses.md");
 	write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
 	try {
@@ -1061,7 +1061,7 @@ fakes(
 	async () => {
 		const s = setup();
 		const { repo } = s;
-		const { posts } = onGitHub(repo, [{ number: 7, body: "" }]);
+		const { posts } = onGitHub(repo, [{ number: 11, body: "" }]);
 		const source = git(repo, "rev-parse", "HEAD");
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		try {
@@ -1126,7 +1126,7 @@ fakes(
 fakes("a contributor PR does not replay across a diff-identical rebase", async () => {
 	const s = setup();
 	const { repo } = s;
-	onGitHub(repo, [{ number: 7, body: "Contributor fix.", author: { login: "stranger", association: "NONE" } }]);
+	onGitHub(repo, [{ number: 11, body: "Contributor fix.", author: { login: "stranger", association: "NONE" } }]);
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	try {
 		const first = await quest("--root", repo, "review", "--json");
@@ -1147,31 +1147,101 @@ fakes("a contributor PR does not replay across a diff-identical rebase", async (
 	}
 });
 
-fakes("a later Claude round skips the whole-change draw", async () => {
-	stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Ready.", findings: [] }));
-	const s = setup(null);
-	const queued: Started[] = [];
-	const run = () =>
-		review(
-			{ root: s.repo, size: "XL" },
-			{
-				env: process.env,
-				queue: (session) => queued.push(session),
-				posting: async () => ({
-					repository: "acme/widget",
-					repositoryId: 1,
-					number: 1,
-				}),
-			},
-		);
-	await run();
-	write(s.repo, "src/lib.ts", "export const x = 10;\n");
-	git(s.repo, "commit", "-qam", "update");
-	await run();
-	expect(queued.filter((q) => q.harness === "claude").map((q) => q.routing?.experiments)).toEqual([
-		{ "claude-ask": "A" },
-		undefined,
-	]);
+/** Review `repo` as acme/widget's PR `number`, by a writer unless told, and what the run seated and recorded. */
+const pilot = async (
+	repo: string,
+	number: number,
+	options: { size?: Size; fresh?: boolean; harness?: "claude"; accept?: string } = {},
+	{ writer = true, floor }: { writer?: boolean; floor?: ReviewFloor } = {},
+) => {
+	const arms: unknown[] = [];
+	const reviewed = await review(
+		{ root: repo, ...options },
+		{
+			env: process.env,
+			queue: ({ routing }) => arms.push(routing?.experiments),
+			posting: async () => ({ repository: "acme/widget", repositoryId: 1, number }),
+			author: async () => ({ login: "acme", body: "", writer }),
+			...(floor && { floor: async () => floor }),
+		},
+	);
+	return { reviewed, seats: reviewed.rounds.map(({ reviewer }) => reviewer), arms };
+};
+const ARM_A = { "review-m-single-opus": "A" };
+const ARM_B = { "review-m-single-opus": "B" };
+
+fakes("the single-seat pilot seats Opus alone on its arm's M PRs, and records every enrolled round", async () => {
+	stubEnv("FAKE_REPLY", PASSING);
+	const { repo } = setup(null);
+	// PR 1 draws the control and PR 7 the treatment.
+	const control = await pilot(repo, 1);
+	expect(control).toMatchObject({ seats: ["claude", "codex"], arms: [ARM_A, ARM_A] });
+
+	const other = setup(null);
+	const treated = await pilot(other.repo, 7);
+	expect(treated).toMatchObject({ seats: ["claude"], arms: [ARM_B] });
+	expect(treated.reviewed.partial).toBeUndefined();
+	const [review] = reviewed(other.calls(), "claude");
+	expect(review!.stdin.startsWith("/code-review high ")).toBe(true);
+	commit(other.repo, "export const x = 10;\n");
+	expect(await pilot(other.repo, 7)).toMatchObject({ seats: ["claude"], arms: [ARM_B] });
+	// A resize leaves the pilot and seats the level's two.
+	expect((await pilot(other.repo, 7, { size: "L" })).seats).toEqual(["claude", "codex"]);
+});
+
+fakes("the single-seat pilot enrolls no contributor, guarded, docs-only, or resized PR", async () => {
+	stubEnv("FAKE_REPLY", JSON.stringify({ ...JSON.parse(PASSING), securityPass: "clear" }));
+	const none = [undefined, undefined];
+	expect(await pilot(setup(null).repo, 7, {}, { writer: false })).toMatchObject({
+		seats: ["claude", "codex"],
+		arms: none,
+	});
+	expect(await pilot(setup(null).repo, 7, { size: "L" })).toMatchObject({ seats: ["claude", "codex"], arms: none });
+	expect(await pilot(setup(null).repo, 7, { size: "S" })).toMatchObject({ seats: ["claude"], arms: [undefined] });
+
+	const guarded = setup(null);
+	write(guarded.repo, ".github/workflows/ci.yml", "on: push\n");
+	git(guarded.repo, "add", ".");
+	git(guarded.repo, "commit", "-qm", "workflow");
+	expect(await pilot(guarded.repo, 7)).toMatchObject({ seats: ["claude", "codex"], arms: none });
+
+	const docs = setup(null);
+	git(docs.repo, "reset", "-q", "--hard", "origin/main");
+	write(docs.repo, "notes.md", "Notes.\n");
+	git(docs.repo, "add", ".");
+	git(docs.repo, "commit", "-qm", "docs");
+	expect(await pilot(docs.repo, 1)).toMatchObject({ seats: ["claude"], arms: [undefined] });
+});
+
+fakes("a PR two seats reviewed on any host keeps both in the single-seat arm", async () => {
+	stubEnv("FAKE_REPLY", PASSING);
+	const elsewhere = { floor: { level: "M", twoSeats: true } } as const;
+	const both = { seats: ["claude", "codex"], arms: [ARM_B, ARM_B] };
+	const { repo } = setup(null);
+	expect(await pilot(repo, 7, {}, elsewhere)).toMatchObject(both);
+	// The host's own state remembers it, even through --new.
+	expect(await pilot(repo, 7, { fresh: true })).toMatchObject(both);
+	const single = { floor: { level: "M", twoSeats: false } } as const;
+	expect(await pilot(setup(null).repo, 7, { size: "S" }, single)).toMatchObject({ seats: ["claude"], arms: [ARM_B] });
+});
+
+fakes("the single-seat arm falls back to Astra, and accepts its one reviewer's findings", async () => {
+	stubEnv("QUEST_USER_ASKED", "1");
+	const { repo } = setup(null);
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 6, rationale: "Fix it.", findings: [FINDING] }));
+	expect((await pilot(repo, 7)).seats).toEqual(["claude"]);
+	const { reviewed: accepted } = await pilot(repo, 7, { accept: "Known." });
+	expect(accepted.accepted).toBe("Known.");
+	// The control's head needs its second reviewer, so a lone run's findings are not accepted.
+	const lone = setup(null).repo;
+	await pilot(lone, 1, { harness: "claude" });
+	await expect(pilot(lone, 1, { accept: "Known." })).rejects.toThrow("needs its second reviewer's round");
+
+	const out = setup(null).repo;
+	stubEnv("FAKE_REPLY", PASSING);
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv("FAKE_FAILS", "claude");
+	expect((await pilot(out, 7)).seats).toEqual(["codex"]);
 });
 
 const PASSING = JSON.stringify({ score: 10, rationale: "Ready.", findings: [] });
@@ -1184,7 +1254,7 @@ function commit(repo: string, text: string) {
 fakes("a later round passes a writer PR's head without the second seat until a new session needs it", async () => {
 	const s = setup();
 	const { repo } = s;
-	const { posts, statuses } = onGitHub(repo, [{ number: 7, body: "" }]);
+	const { posts, statuses } = onGitHub(repo, [{ number: 11, body: "" }]);
 	const run = async (...args: string[]) => {
 		const result = await quest("--root", repo, "review", "--json", ...args);
 		expect(result.code, result.stderr).toBe(0);
@@ -1263,7 +1333,7 @@ fakes("Claude repeats its clean round beside a new Codex session without holding
 fakes("a head Codex was not needed on keeps passing across retries, merges, and rebases", async () => {
 	const s = setup();
 	const { repo } = s;
-	const { posts, statuses } = onGitHub(repo, [{ number: 7, body: "" }]);
+	const { posts, statuses } = onGitHub(repo, [{ number: 11, body: "" }]);
 	stubEnv("FAKE_REPLY", PASSING);
 	const run = async (size: string) => {
 		const result = await quest("--root", repo, "review", "--json", "--size", size);
@@ -1313,7 +1383,7 @@ fakes("a head Codex was not needed on keeps passing across retries, merges, and 
 
 fakes("a lone Claude round is no Round 1, and never lets an acceptance skip Codex", async () => {
 	const { repo } = setup();
-	const { statuses } = onGitHub(repo, [{ number: 7, body: "" }]);
+	const { statuses } = onGitHub(repo, [{ number: 11, body: "" }]);
 	const claude = (...args: string[]) => quest("--root", repo, "review", "--size", "M", "--harness", "claude", ...args);
 	const full = async () => {
 		const result = await quest("--root", repo, "review", "--size", "M", "--json");
@@ -1349,7 +1419,7 @@ fakes(
 	"protected paths and changed base rules require Codex even after a clean M round, as does a new file",
 	async () => {
 		const { repo } = setup();
-		onGitHub(repo, [{ number: 7, body: "" }]);
+		onGitHub(repo, [{ number: 11, body: "" }]);
 		stubEnv("FAKE_REPLY", PASSING);
 		const reviewers = async () => {
 			const result = await quest("--root", repo, "review", "--size", "M", "--json");
@@ -1391,7 +1461,7 @@ fakes(
 fakes("a second seat with findings sits out while the first carries and settles them, until a new file", async () => {
 	const s = setup();
 	const { repo } = s;
-	const { posts, statuses } = onGitHub(repo, [{ number: 7, body: "" }]);
+	const { posts, statuses } = onGitHub(repo, [{ number: 11, body: "" }]);
 	const responses = join(repo, ".tmp", "responses.md");
 	const run = async (...args: string[]) => {
 		const result = await quest("--root", repo, "review", "--json", ...args);
@@ -1460,7 +1530,7 @@ fakes("a second seat with findings sits out while the first carries and settles 
 
 fakes("a guarded PR's second seat runs every round, findings or none", async () => {
 	const { repo } = setup();
-	onGitHub(repo, [{ number: 7, body: "" }]);
+	onGitHub(repo, [{ number: 11, body: "" }]);
 	write(repo, ".github/workflows/a.yml", "name: a\n");
 	git(repo, "add", "-A");
 	git(repo, "commit", "-qm", "workflow");
@@ -1482,7 +1552,7 @@ fakes("a guarded PR's second seat runs every round, findings or none", async () 
 
 fakes("a PR of quests or Markdown alone seats Opus at its level's effort, unless it steers agents", async () => {
 	const { repo } = setup();
-	const { posts } = onGitHub(repo, [{ number: 7, body: "" }]);
+	const { posts } = onGitHub(repo, [{ number: 11, body: "" }]);
 	const opus = "reviewer claude claude-opus-5-6 high";
 	const both = [opus, "reviewer codex gpt-6.3-astra medium second"];
 	const run = async (path: string, ...args: string[]) => {
