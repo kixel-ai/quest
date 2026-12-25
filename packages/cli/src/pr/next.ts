@@ -37,7 +37,9 @@ import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
 import { ADVICE, type Arm, type Model, questWriters, WRITERS } from "../review/models";
 import { git } from "../sys/git";
 import { isCachedRunawaySession } from "../telemetry/health";
+import { routeLine } from "../telemetry/route-command";
 import { type ClaimDependencies, held, type Upstream, upstreamTip } from "./claims";
+import type { Fleet } from "./fleet";
 import { checkWaits } from "./liveness";
 import { compactions, currentSession } from "./loop";
 
@@ -146,6 +148,13 @@ interface Common {
 	waits: CheckedWait[];
 	/** The base quest's `## Hosts`, or null without one. */
 	hosts: ReturnType<typeof hosts> | null;
+	/** With `--hosts`, where a `dispatch_*` action may run, best first. */
+	fleet?: Fleet;
+}
+
+/** One entry that can start a quest, with the command its session records the routing with. */
+export interface RoutedModel extends Model {
+	routeCommand: string;
 }
 
 /** One thing to do next. */
@@ -173,7 +182,7 @@ export type NextAction = Common &
 				role: QuestRole;
 				arm: Arm | null;
 				cohort: string | null;
-				models: readonly Model[];
+				models: readonly RoutedModel[];
 		  }
 	);
 
@@ -608,6 +617,8 @@ export function plan(facts: NextFacts): NextAction[] {
 		const sized = size(doc)!;
 		const role = questRole(doc);
 		const ranked = role === "advice" ? ADVICE[sized].models : WRITERS[sized];
+		// A cleared start stays out of any writer A/B, whose cohorts enroll quests ready on their own.
+		const writers = cleared.length ? { role, arm: null, cohort: null, models: ranked } : questWriters(doc);
 		const overlaps = facts.pulls
 			.filter(({ sweep }) => sweep.files.includes(facts.prefix + path))
 			.map(({ sweep }) => sweep.url);
@@ -624,8 +635,12 @@ export function plan(facts: NextFacts): NextAction[] {
 			overlaps,
 			dependents,
 			size: sized,
-			// A cleared start stays out of any writer A/B, whose cohorts enroll quests ready on their own.
-			...(cleared.length ? { role, arm: null, cohort: null, models: ranked } : questWriters(doc)),
+			...writers,
+			// Only the first entry runs the arm.
+			models: writers.models.map((entry, i) => ({
+				...entry,
+				routeCommand: routeLine(sized, entry, i === 0 ? writers : {}),
+			})),
 		};
 	};
 	const free = (path: string) => !claims.has(questBranch(path));
@@ -683,7 +698,8 @@ export function nextLine(item: NextAction): string {
 	const reasons = item.reasons.map(({ code, detail }) => (detail === null ? code : `${code} (${detail})`)).join(", ");
 	const afk = item.action === "ask_human" && item.afk !== null ? `; afk ${item.afk}` : "";
 	const judge = item.judge.length ? `judge ${item.judge.map(({ gate }) => gate).join(", ")}` : "-";
-	return [item.action, item.pr ?? item.quest ?? "-", `${reasons}${afk}`, judge]
+	const fleet = item.fleet ? [`hosts ${item.fleet.ranked.map(({ host }) => host).join(", ") || "none"}`] : [];
+	return [item.action, item.pr ?? item.quest ?? "-", `${reasons}${afk}`, judge, ...fleet]
 		.join("\t")
 		.replace(/\r\n|\r|\n/g, "\\n");
 }

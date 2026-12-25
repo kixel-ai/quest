@@ -29,6 +29,7 @@ import {
 import { Option } from "commander";
 import { manifestProblems, workingTree } from "../ci/test";
 import { held, openDrafts, reach, target, upstreamRefs } from "../pr/claims";
+import { hostList, probeFleet, rankFleet } from "../pr/fleet";
 import { parsePull } from "../pr/github";
 import { landed } from "../pr/landed";
 import { checkedWaiting, evidenceColumn } from "../pr/liveness";
@@ -342,7 +343,7 @@ export function registerWaiting(cli: Cli): void {
 
 /** Register `quest next`. */
 export function registerNext(cli: Cli): void {
-	const { claimDependencies, print, program, root, settle } = cli;
+	const { claimDependencies, print, program, root, settle, warn } = cli;
 	const { valid } = treeHelpers(cli);
 	program
 		.command("next")
@@ -356,7 +357,12 @@ export function registerNext(cli: Cli): void {
 				"before acting: a merge_candidate passed only the mechanical gates.\n\n" +
 				"Prints action, PR or quest, reasons, and judge per line, tab-separated. --json prints an array of " +
 				"{action, pr, quest, head, idleSince, reasons, judge, waits, hosts} objects; ask_human adds afk and gates, " +
-				"and dispatch_start adds cleared, overlaps, dependents, size, role, arm, cohort, and models.\n\n" +
+				"and dispatch_start adds cleared, overlaps, dependents, size, role, arm, cohort, and models, each with the " +
+				"routeCommand its session runs first.\n\n" +
+				"--hosts probes each host at once, this one as local and the rest over SSH, and adds to every dispatch_* " +
+				"action a fleet of {ranked, excluded}: the hosts that can take it, best first, and why each other cannot. It " +
+				"counts each action on its first host before ranking the next. A host whose probe fails ranks last with " +
+				"its error, which stderr also names, and changes no exit code.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 whatever it finds, 2 for invalid arguments, " +
 				"and 1 for other failures. When the default branch's quests are invalid, it reports why on stderr, prints the " +
 				"PRs alone, and exits 1.\n\n" +
@@ -364,11 +370,13 @@ export function registerNext(cli: Cli): void {
 		)
 		.option("--json", "Print a deterministic JSON array")
 		.option("--afk", "Mark each ask_human as one /quest-afk may decide or must hold for /quest-back")
+		.option("--hosts <host,...>", "Rank these hosts for each dispatch: local, or SSH destinations", hostList)
 		.option("--remote <name>", "Remote whose upstream to read", "origin")
-		.action((options: { json?: boolean; afk?: boolean; remote: string }) => {
+		.action((options: { json?: boolean; afk?: boolean; hosts?: string[]; remote: string }) => {
 			const deps = claimDependencies();
 			settle(
 				(async () => {
+					const probing = options.hosts && probeFleet(options.hosts, process.env);
 					const at = await target(root(), options.remote, deps);
 					// An invalid tree starts nothing, but the PR that repairs it still has to land.
 					const sound = valid(at.tree);
@@ -379,7 +387,11 @@ export function registerNext(cli: Cli): void {
 						{ afk: options.afk ?? false, today: today(), now: Date.now(), rotation: rotation(process.env) },
 						deps,
 					);
-					return { sound, actions: plan(facts) };
+					const actions = plan(facts);
+					if (probing === undefined) return { sound, actions };
+					const probes = await probing;
+					for (const { host, error } of probes) if (error !== null) warn(`${host}: ${error}`);
+					return { sound, actions: rankFleet(actions, probes) };
 				})(),
 				({ sound, actions }) => {
 					if (options.json) print(JSON.stringify(actions));

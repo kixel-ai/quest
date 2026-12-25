@@ -4,7 +4,7 @@
 
 Add optional `[pr...]` filtering to `quest next` so single-PR operations stop scanning the whole repository, retire the dead-argument `quest writer` command, standardize `--json` output shapes across all read commands, and enforce one uniform `0`/`1`/`2`/`3` exit-code contract in `commands/cli.ts`.
 
-Non-goals: moving top-level PR lifecycle verbs under `quest pr` (handled in [pr-lifecycle-and-session-holds.md](/quest/m1/cli-redesign/pr-lifecycle-and-session-holds.md)) or adding fleet multi-host probing (handled in [coordinator-fleet-scheduling.md](/quest/m0/coordinator-fleet-scheduling.md)).
+Non-goals: moving top-level PR lifecycle verbs under `quest pr` (handled in [pr-lifecycle-and-session-holds.md](/quest/m1/cli-redesign/pr-lifecycle-and-session-holds.md)) or adding fleet multi-host probing (handled in coordinator-fleet-scheduling.md).
 
 ## Plan
 

@@ -373,7 +373,55 @@ prints them. `ask_human` adds `gates` (the quests a base wait stalls) and `afk`,
 null unless `--afk` marks it `decide` (`/quest-afk` takes the recommended option)
 or `hold` (it waits for `/quest-back`). `dispatch_start` adds `cleared`, `overlaps`
 (open PRs that change the quest's file), `dependents`, `size`, `role`, `arm`,
-`cohort`, and `models`.
+`cohort`, and `models`, each entry with the `routeCommand` its session runs before
+any work ([Headless agents](routing.md#headless-agents)).
+
+### Choose a host
+
+`--hosts` takes the hosts work may go to: `local` for this one, and SSH
+destinations for the rest. Quest ships no host list and keeps none.
+
+```sh
+quest next --hosts local,builder,mac --json
+```
+
+It runs `quest gate admit --probe` on them all at once, over non-pty SSH, giving
+each 30 seconds, and adds a `fleet` to every `dispatch_*` action:
+
+```json
+{
+  "ranked": [
+    { "host": "builder", "ready": true, "load": 0.25, "entry": 1, "error": null,
+      "routeCommand": "quest records route --size M --harness codex --model gpt-6.3-astra --effort medium --passed claude/claude-opus-5-6/medium=limited" }
+  ],
+  "excluded": [{ "host": "mac", "why": "runs macos, not linux" }]
+}
+```
+
+A host is excluded when it does not meet the quest's `## Hosts`, when none of the
+action's `models` can run there (its CLI is missing or logged out, or its quota is
+at 0%), or when the review that ends the work could not run: a primary reviewer
+cannot be confined, or too few reviewers are left to fill the seats. The rest
+rank, in order, by:
+
+1. `ready`, room for an agent now;
+2. `entry`, the index of the first of the action's `models` that runs there;
+3. more `agy` quota left, when that entry runs on `agy`;
+4. `load`, the CPUs running, queued, and expected of agents admitted in the last
+   five minutes, over the host's budget;
+5. more memory headroom, then the order given to `--hosts`.
+
+Each action is counted on its first host before the next is ranked, so a batch
+spreads out. `routeCommand` already names the entries passed over there;
+`entry` and `routeCommand` are null for an action on a PR, whose size the
+coordinator picks. Plain output adds a column naming the ranked hosts.
+
+A host that cannot be probed is named on stderr and ranks last with its `error`,
+or is excluded from a quest with `## Hosts`, since its platform is unknown. It
+changes no exit code. Over SSH, a login that macOS keeps in a locked keychain, and
+Codex's Windows sandbox, look broken when they may work in the worker's own
+session, so neither excludes a remote host. `ready` is a snapshot: still run
+`quest gate admit --try` on the host before dispatching.
 
 ## Hand a loop to a fresh session
 

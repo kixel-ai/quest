@@ -158,7 +158,17 @@ slot or waiting. It reports `os`, `arch`, `nix` (on PATH outside Windows),
 are taken to use, `runningCpu` and `queuedCpu` (4 each), the `budget` those are
 held to, `backlog` (no slot is free), and `pressure`, always null. A busy probe
 still exits zero with `ready: false` and `reason` of `memory` or `queue` (null
-when ready).
+when ready). `quest gate status` prints the same snapshot.
+
+`reviewers` says whether each reviewing CLI (`claude`, `codex`, `agy`) can run
+there, by the checks behind `quest review --reviewers`, with no model call: a
+`state` of `ready`, `missing`, `logged-out`, `unsupported` (this host cannot
+confine it, such as when Codex's sandbox starts no command), or `unavailable`,
+with an `error` for all but `ready`. A check is reused for five minutes, kept
+under `$XDG_STATE_HOME/quest/readiness` by the environment that decides it, so an
+SSH session and a desktop one never answer for each other. A CLI that does not
+answer within 15 seconds is `unavailable`, which is never kept. Run `quest review --reviewers` to
+check again at once.
 
 When fresh local provider quota readings exist, `--probe` also includes an
 optional `quota` map keyed by harness (`claude`, `codex`, `agy`) with
@@ -186,4 +196,4 @@ minutes, about as long as an agent takes to start its first build. Admission
 waits for a free gate slot and for one command's memory on top of as much for
 each agent admitted in the last five minutes; on macOS, with none, it skips the
 memory check. Running agents continue and their builds queue independently. Use
-`quest gate -- admit` to run an executable named `admit`.
+`quest gate -- admit` to run an executable named `admit`, and likewise `status`.

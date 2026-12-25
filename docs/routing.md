@@ -105,6 +105,18 @@ The command records routing for the child session identified by the harness.
 Claude Code and Codex need `quest setup` and a Quest with `records route` on the
 harness's hook `PATH`.
 
+Copy it rather than writing it: `quest next --json` gives each `dispatch_start`
+entry its `routeCommand`, with `--arm` and `--cohort` only on the first, and
+`quest models <size> --route` prints the same for an iterate or review. When
+entries are skipped, name each with `--passed`, which drops it and carries the
+flag, in rank order, to every entry below:
+
+```console
+$ quest models M --route --passed claude/claude-opus-5-6/medium=limited
+quest records route --size M --harness codex --model gpt-6.3-astra --effort medium --passed claude/claude-opus-5-6/medium=limited
+quest records route --size M --harness agy --model gemini-4-neon --effort high --passed claude/claude-opus-5-6/medium=limited
+```
+
 Keep the literal `quest records route` prefix in Codex briefs. Codex must trust
 the Quest hooks and support rewriting Bash input with `PreToolUse`, verified
 with Codex 0.172.0. Its hook saves the routing outside the shell sandbox.

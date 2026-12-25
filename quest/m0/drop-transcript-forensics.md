@@ -43,5 +43,4 @@ Implementation:
 
 ## Related
 
-- [Add fleet host probing, reviewer readiness, and routeCommand to quest next](/quest/m0/coordinator-fleet-scheduling.md) - emits `--role` in `routeCommand`
 - [kixel-ai/dotfiles#1447](https://github.com/kixel-ai/dotfiles/issues/1447) - guards and removes `--decisions` in `py/dotfiles/sync/quest_hooks.py`

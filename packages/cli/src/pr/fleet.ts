@@ -1,0 +1,257 @@
+// `quest next --hosts`: which hosts can take each dispatch, best first. The caller supplies every host, by a name `ssh`
+// reaches, so placement rules stay with it.
+import { execFile } from "node:child_process";
+import type { PassedReason, Routing } from "@kixel-ai/quest-core";
+import { InvalidArgumentError } from "commander";
+import { COMMAND_CPUS } from "../ci/gate";
+import { type HostProbe, hostProbe } from "../ci/probe";
+import type { ReviewerReadiness } from "../review/host";
+import { DEFAULT_SIZE, type Model, REVIEWS } from "../review/models";
+import { programEnvironment, requireProgram } from "../sys/program";
+import { routeLine } from "../telemetry/route-command";
+import type { NextAction } from "./next";
+
+/** The `--hosts` entry for the host running `quest next`. */
+export const LOCAL = "local";
+
+/** How long one host has to answer, past its own bound on slow reviewer checks. */
+const PROBE_TIMEOUT_MS = 30_000;
+
+/** One host's probe, or why there is none. */
+export type ProbedHost = { host: string; probe: HostProbe; error: null } | { host: string; probe: null; error: string };
+
+/** A host that can take an action. */
+export interface RankedHost {
+	host: string;
+	/** Whether it has room now; null when its probe failed. */
+	ready: boolean | null;
+	/** Committed CPUs over its budget, counting actions ranked earlier; null when its probe failed. */
+	load: number | null;
+	/** The index in `models` of the first entry that runs there; null for an action on a PR. */
+	entry: number | null;
+	/** That entry's routing command, with each entry above it passed over; null for an action on a PR. */
+	routeCommand: string | null;
+	/** Why its probe failed, which leaves everything about it unknown. */
+	error: string | null;
+}
+
+/** Where one action may run. */
+export interface Fleet {
+	ranked: RankedHost[];
+	excluded: { host: string; why: string }[];
+}
+
+/** The hosts `--hosts` lists. */
+export function hostList(value: string): string[] {
+	const found = value.split(",").map((host) => host.trim());
+	// A leading dash would reach ssh as an option.
+	if (found.some((host) => !/^[^\s-]\S*$/.test(host)))
+		throw new InvalidArgumentError("give local or SSH destinations, separated by commas");
+	if (new Set(found).size !== found.length) throw new InvalidArgumentError("give each host once");
+	return found;
+}
+
+/** How a command on a host ended; `code` is null when it was stopped or never started. */
+interface Ran {
+	code: number | null;
+	stdout: string;
+	stderr: string;
+}
+
+/** Run `command` on `host` over its own non-pty connection. */
+const overSsh = (host: string, command: string, env: NodeJS.ProcessEnv, timeout: number): Promise<Ran> =>
+	new Promise((resolve) => {
+		const args = ["-n", "-T", "-S", "none", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", host, command];
+		execFile(
+			requireProgram("ssh", env),
+			args,
+			{ env: programEnvironment(env), timeout, windowsHide: true },
+			(error, stdout, stderr) => {
+				const code = error === null ? 0 : typeof error.code === "number" ? error.code : null;
+				resolve({ code, stdout, stderr: error?.killed ? `no answer within ${timeout / 1000}s` : stderr });
+			},
+		);
+	});
+
+const PROBE = "quest gate admit --probe";
+/**
+ * The remote commands to try: a login shell first, since the CLIs a worker runs are often only on its PATH, then the
+ * plain command, for a server whose shell is cmd.exe or PowerShell.
+ */
+const COMMANDS = [`exec "$SHELL" -lc '${PROBE}'`, PROBE];
+
+/** What the fleet reads hosts with, replaceable in tests. */
+export interface FleetDependencies {
+	local(env: NodeJS.ProcessEnv): Promise<HostProbe>;
+	remote(host: string, command: string, env: NodeJS.ProcessEnv, timeout: number): Promise<Ran>;
+}
+
+/** Probe every host at once. One that fails says why and holds up no other. */
+export function probeFleet(
+	hosts: readonly string[],
+	env: NodeJS.ProcessEnv,
+	deps: FleetDependencies = { local: hostProbe, remote: overSsh },
+): Promise<ProbedHost[]> {
+	return Promise.all(
+		hosts.map(async (host): Promise<ProbedHost> => {
+			try {
+				if (host === LOCAL) return { host, probe: await deps.local(env), error: null };
+				let failed = "";
+				for (const command of COMMANDS) {
+					const ran = await deps.remote(host, command, env, PROBE_TIMEOUT_MS);
+					const line = ran.stdout
+						.split(/\r?\n/)
+						.filter((each) => each.startsWith("{"))
+						.at(-1);
+					if (ran.code === 0 && line !== undefined) return { host, probe: parseProbe(line), error: null };
+					failed = ran.stderr.trim().split(/\r?\n/).at(-1) || `\`${PROBE}\` exited ${ran.code} without a snapshot`;
+					// ssh itself failed, or the host never answered, so no other command would.
+					if (ran.code === 255 || ran.code === null) break;
+				}
+				return { host, probe: null, error: failed };
+			} catch (error) {
+				return { host, probe: null, error: error instanceof Error ? error.message : String(error) };
+			}
+		}),
+	);
+}
+
+/** A remote quest's snapshot. Another release may have printed it, so what ranking reads is checked. */
+function parseProbe(line: string): HostProbe {
+	const probe = JSON.parse(line) as HostProbe;
+	const numbers = [probe.pending, probe.cpu?.budget, probe.cpu?.runningCpu, probe.cpu?.queuedCpu];
+	const sound =
+		[...numbers, probe.memory?.need, probe.memory?.headroom].every((each) => Number.isFinite(each)) &&
+		probe.cpu.budget > 0 &&
+		[probe.ready, probe.nix].every((each) => typeof each === "boolean") &&
+		[probe.os, probe.arch].every((each) => typeof each === "string");
+	if (!sound) throw new Error("its quest printed an unreadable snapshot; upgrade quest there");
+	return probe;
+}
+
+/** The remaining percentage `probe` reports for `entry`'s model, or null when unknown. */
+function remaining(probe: HostProbe, entry: Model): number | null {
+	const quota = probe.quota?.[entry.harness];
+	return (quota?.models?.[entry.model] ?? quota)?.remainingPercent ?? null;
+}
+
+/**
+ * What stops `entry`'s CLI on `host`, or undefined when it runs or nobody can tell. SSH cannot unlock the macOS
+ * keychain that holds a login, nor start Codex's Windows sandbox, either of which may work in the worker's session.
+ */
+function obstacle({ host, probe }: { host: string; probe: HostProbe }, { harness }: Model) {
+	const found: ReviewerReadiness[Model["harness"]] = probe.reviewers?.[harness];
+	if (found === undefined || found.state === "ready") return undefined;
+	const sessionBound =
+		host !== LOCAL &&
+		((probe.os === "macos" && found.state === "logged-out") ||
+			(probe.os === "windows" && harness === "codex" && found.state === "unsupported"));
+	return sessionBound ? undefined : found;
+}
+
+/** Why `host` cannot finish work that ends in `quest review`, or null. */
+function unreviewable(at: { host: string; probe: HostProbe }): string | null {
+	// Every size seats the same harnesses, so any size's ladder tells.
+	const { seats, models } = REVIEWS[DEFAULT_SIZE];
+	for (const entry of models.slice(0, seats)) {
+		const found = obstacle(at, entry);
+		if (found?.state === "unsupported") return `${entry.harness} cannot review there: ${found.error}`;
+	}
+	const out = models.flatMap((entry) => {
+		const state = remaining(at.probe, entry) === 0 ? "limited" : obstacle(at, entry)?.state;
+		return state === undefined ? [] : [`${entry.harness} ${state}`];
+	});
+	return models.length - out.length < seats ? `too few reviewers can run: ${out.join(", ")}` : null;
+}
+
+/** Why `entry` cannot write on `host`, as `quest records route --passed` names it, or null. */
+function passedOver(at: { host: string; probe: HostProbe }, entry: Model): PassedReason | null {
+	const state = obstacle(at, entry)?.state;
+	// Any other state is the review's, which a writer does not share.
+	if (state === "missing" || state === "logged-out") return state;
+	return remaining(at.probe, entry) === 0 ? "limited" : null;
+}
+
+type Candidate = { host: string; probe: HostProbe | null; error: string | null };
+
+/** Whether `at` can take `item`, as its ranked host and the quota it ranks by, or why it cannot. */
+function place(item: NextAction, { host, probe, error }: Candidate): { ranked: RankedHost; quota: number } | string {
+	const { os = [], arch = [], nix = false } = item.hosts ?? {};
+	const start = item.action === "dispatch_start" ? item : null;
+	if (probe === null) {
+		if (os.length || arch.length || nix) return `unknown whether it meets the quest's hosts: ${error}`;
+		const routeCommand = start?.models[0]?.routeCommand ?? null;
+		return {
+			ranked: { host, ready: null, load: null, entry: start && 0, routeCommand, error },
+			quota: 0,
+		};
+	}
+	if (os.length && !os.includes(probe.os)) return `runs ${probe.os}, not ${os.join(" or ")}`;
+	if (arch.length && !(arch as string[]).includes(probe.arch)) return `is ${probe.arch}, not ${arch.join(" or ")}`;
+	if (nix && !probe.nix) return "has no nix";
+	const broken = unreviewable({ host, probe });
+	if (broken !== null) return broken;
+	const passed: Routing["passed"] = [];
+	for (const { harness, model, effort } of start?.models ?? []) {
+		const reason = passedOver({ host, probe }, { harness, model, effort });
+		if (reason === null) break;
+		passed.push({ harness, model, effort, reason });
+	}
+	const picked = start?.models[passed.length];
+	if (start && picked === undefined)
+		return `no entry can run: ${passed.map((each) => `${each.harness} ${each.reason}`).join(", ")}`;
+	const { cpu, pending } = probe;
+	const load = (cpu.runningCpu + cpu.queuedCpu + pending * COMMAND_CPUS) / cpu.budget;
+	return {
+		ranked: {
+			host,
+			ready: probe.ready,
+			load: Math.round(load * 1000) / 1000,
+			entry: start && passed.length,
+			routeCommand: start && picked ? routeLine(start.size, picked, { ...(passed.length ? {} : start), passed }) : null,
+			error: null,
+		},
+		// Only Antigravity's quota is small enough to spread work by.
+		quota: picked?.harness === "agy" ? (remaining(probe, picked) ?? 0) : 0,
+	};
+}
+
+/**
+ * `actions`, each `dispatch_*` one with its {@link Fleet}. Hosts rank by room now, then the best model entry they run,
+ * then remaining quota for Antigravity, then least CPU load, then most free memory, then `--hosts` order; one whose
+ * probe failed comes last. Each action is counted on its first host before the next is ranked, so they spread.
+ */
+export function rankFleet(actions: readonly NextAction[], probes: readonly ProbedHost[]): NextAction[] {
+	const state = probes.map((each): Candidate => ({ ...each }));
+	return actions.map((item) => {
+		if (!item.action.startsWith("dispatch_")) return item;
+		const excluded: Fleet["excluded"] = [];
+		const fits = state.flatMap((at) => {
+			const found = place(item, at);
+			if (typeof found !== "string") return [{ at, ...found }];
+			excluded.push({ host: at.host, why: found });
+			return [];
+		});
+		fits.sort(
+			(a, b) =>
+				Number(a.at.probe === null) - Number(b.at.probe === null) ||
+				Number(b.ranked.ready) - Number(a.ranked.ready) ||
+				(a.ranked.entry ?? 0) - (b.ranked.entry ?? 0) ||
+				b.quota - a.quota ||
+				(a.ranked.load ?? 0) - (b.ranked.load ?? 0) ||
+				(b.at.probe?.memory.headroom ?? 0) - (a.at.probe?.memory.headroom ?? 0),
+		);
+		const first = fits[0]?.at;
+		if (first?.probe) {
+			const { memory, pending, ready } = first.probe;
+			const headroom = memory.headroom - memory.need;
+			first.probe = {
+				...first.probe,
+				pending: pending + 1,
+				memory: { ...memory, headroom },
+				ready: ready && headroom >= memory.need,
+			};
+		}
+		return { ...item, fleet: { ranked: fits.map(({ ranked }) => ranked), excluded } };
+	});
+}

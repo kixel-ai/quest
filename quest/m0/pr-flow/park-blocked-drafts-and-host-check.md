@@ -14,7 +14,7 @@ Implementation:
 
 - **Pre-start `## Hosts` enforcement (`packages/cli/src/commands/quest.ts`, `packages/cli/src/pr/next.ts`, `packages/cli/assets/skills/run.md`)**:
   - In `quest start` (`packages/cli/src/commands/quest.ts:449-468`), evaluate the quest's `hosts(doc)` (plus ancestor epic `## Hosts`) against the current host's OS (`process.platform`), arch (`process.arch`), and Nix availability (`which nix`). Refuse with exit 3 naming the mismatched host constraint unless `--force` is passed.
-  - In plain `quest next` (without `--hosts`), **keep the action as `dispatch_start`** so multi-host `/quest-yolo` (`packages/cli/assets/skills/yolo.md:6,9`) can still match `hosts` against linked remotes before [coordinator-fleet-scheduling.md](/quest/m0/coordinator-fleet-scheduling.md) lands; attach a `localHostMismatch: string | null` marker on `dispatch_start` so single-host `/quest-run` skips mismatched quests without touching `/quest-yolo`.
+  - In plain `quest next` (without `--hosts`), **keep the action as `dispatch_start`** so multi-host `/quest-yolo` (`packages/cli/assets/skills/yolo.md:6,9`) can still match `hosts` against linked remotes before coordinator-fleet-scheduling.md lands; attach a `localHostMismatch: string | null` marker on `dispatch_start` so single-host `/quest-run` skips mismatched quests without touching `/quest-yolo`.
 - **`quest pr park <pr>` (`packages/cli/src/commands/pr.ts`, new `packages/cli/src/pr/park.ts`, `packages/cli/src/pr/start.ts`, `packages/cli/src/commands/quest.ts`)**:
   - Require base write access and an open draft PR on a same-repo `quest/<path>` branch (refuse non-drafts, PRs held by another session, or PRs without a base quest unless `--quest <path>` is specified).
   - Verify the base branch can complete `Supersedes:` cleanup: either it has a `quest-land` watcher (own queue via `quest land` required check, or GitHub `merge_queue` watched by `quest-land`) OR it is an ungated base where `land()` merges immediately (in which case `quest pr park` performs the same SHA-checked draft close + `quest/*` branch deletion right after the immediate merge); refuse with exit 3 on bases that use plain async GitHub auto-merge with no watcher so claims are never leaked.
@@ -36,5 +36,4 @@ Implementation:
 
 ## Related
 
-- [Add fleet host probing, reviewer readiness, and routeCommand to quest next](/quest/m0/coordinator-fleet-scheduling.md) - multi-host `## Hosts` routing via `quest next --hosts`
 - [Consolidate PR lifecycle under quest pr with session-bound holds](/quest/m1/cli-redesign/pr-lifecycle-and-session-holds.md) - `quest pr` command hierarchy and `quest start --abort`

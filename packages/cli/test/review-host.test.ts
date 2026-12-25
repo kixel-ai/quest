@@ -7,6 +7,7 @@ import { SIZES } from "@kixel-ai/quest-core";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { exportHead } from "../src/review/export";
 import { REVIEW_HARNESSES } from "../src/review/harness";
+import { cachedReadiness, READINESS_TTL_MS } from "../src/review/host";
 import { REVIEWS } from "../src/review/models";
 import { fakes, git, only, quest, type Setup, setup, write } from "./review-fakes";
 
@@ -31,6 +32,54 @@ function offline(...names: string[]): { s: Setup; home: string; fetched: string[
 	});
 	return { s, home, fetched };
 }
+
+fakes("Codex is ready only once its sandbox starts a command and denies it a write, on every OS", async () => {
+	const { s } = offline("codex");
+	const codex = async () => {
+		const run = await quest("--root", s.repo, "review", "--reviewers", "--json");
+		return JSON.parse(run.stdout).harnesses.find((each: { harness: string }) => each.harness === "codex");
+	};
+	expect(await codex()).toEqual({ harness: "codex", state: "ready" });
+	for (const [sandbox, error] of [
+		["broken", "could not start a command (exit 3)"],
+		["open", "let a read-only command write"],
+	] as const) {
+		stubEnv("FAKE_SANDBOX", sandbox);
+		expect(await codex()).toEqual({ harness: "codex", state: "unsupported", error: expect.stringContaining(error) });
+	}
+});
+
+fakes("a probe reuses one readiness check for its environment until it ages out, and never fails", async () => {
+	const env = { XDG_STATE_HOME: join(dirname(setup().repo), "state"), PATH: "/bin" };
+	const checks: string[] = [];
+	let failing = true;
+	const check: Parameters<typeof cachedReadiness>[2] = async (harness) => {
+		checks.push(harness);
+		if (harness === "agy" && failing) throw new Error("disk full");
+		return harness === "codex" ? { harness, state: "unsupported", error: "no\n sandbox" } : { harness, state: "ready" };
+	};
+	const found = {
+		claude: { state: "ready" },
+		codex: { state: "unsupported", error: "no sandbox" },
+		agy: { state: "unavailable", error: "disk full" },
+	};
+	const read = (over: NodeJS.ProcessEnv, now: number) => cachedReadiness({ ...env, ...over }, now, check);
+	expect(await read({}, 0)).toEqual(found);
+	// A failure may be over by the next probe, so it is not kept.
+	failing = false;
+	checks.length = 0;
+	const sound = { ...found, agy: { state: "ready" } };
+	expect(await read({}, 0)).toEqual(sound);
+	expect(await read({ CLAUDE_CODE_SESSION_ID: "s" }, READINESS_TTL_MS - 1)).toEqual(sound);
+	expect(checks).toHaveLength(3);
+	await read({}, READINESS_TTL_MS);
+	expect(checks).toHaveLength(6);
+	// An SSH session may find other CLIs and logins, whatever its ports.
+	await read({ SSH_CONNECTION: "a 1 b 22" }, READINESS_TTL_MS);
+	expect(checks).toHaveLength(9);
+	await read({ SSH_CONNECTION: "a 2 b 22" }, READINESS_TTL_MS);
+	expect(checks).toHaveLength(9);
+});
 
 fakes("--reviewers lists every level's reviewers and whether each harness can run, with no model call", async () => {
 	const { s, fetched } = offline("claude");

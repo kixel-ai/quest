@@ -1,6 +1,5 @@
 // Claude Code as a reviewer.
 
-import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { privateDirectory, saveText } from "../../sys/state-io";
@@ -8,7 +7,7 @@ import { claudeSandbox, confinable, nameable, requiredSandbox } from "../claude-
 import { ReviewerUnavailableError } from "../errors";
 import { LOGINS } from "../harness";
 import { LIMIT } from "../limit";
-import { reviewerCommand } from "../process";
+import { printed } from "../process";
 import { count, digest, enabled, json, record, set, text } from "../values";
 import type { Context, Reply, Reviewer, Turn } from "./types";
 
@@ -46,8 +45,8 @@ const authorizes = (headers: string | undefined) =>
  */
 export const claude: Reviewer = {
 	status: ["claude", "auth", "status"],
-	supported: (dir, env) => {
-		if (confinable()) startsSandbox(dir, env);
+	supported: async (dir, env, signal) => {
+		if (confinable()) await startsSandbox(dir, env, signal);
 	},
 	login: LOGINS.claude.command,
 	profile: "CLAUDE_CONFIG_DIR",
@@ -186,17 +185,9 @@ export const claude: Reviewer = {
  * Refuse a host whose sandbox Claude Code cannot start. Asked of the CLI, whose install may bring its own `bwrap`: given
  * no prompt, it ends before any model call, and names a missing sandbox before a missing prompt.
  */
-function startsSandbox(dir: string, env: NodeJS.ProcessEnv): void {
-	const command = reviewerCommand("claude", ["-p", "--setting-sources", "", "--settings", requiredSandbox], env);
-	// Bounded, since this blocks every seat's status check while it runs.
-	const { stdout, stderr } = spawnSync(command.file, command.args, {
-		cwd: dir,
-		env: command.env,
-		input: "",
-		encoding: "utf8",
-		timeout: 60_000,
-	});
-	const refused = /^.*sandbox required but unavailable.*$/im.exec(`${stdout ?? ""}\n${stderr ?? ""}`);
+async function startsSandbox(dir: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void> {
+	const argv = ["claude", "-p", "--setting-sources", "", "--settings", requiredSandbox];
+	const refused = /^.*sandbox required but unavailable.*$/im.exec(await printed(argv, dir, env, signal));
 	if (refused) throw new ReviewerUnavailableError("claude", "not supported", refused[0].trim());
 }
 

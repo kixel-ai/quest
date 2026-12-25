@@ -2,7 +2,7 @@
 
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { InputError, SIZES, type Size } from "@kixel-ai/quest-core";
+import { InputError, type Routing, SIZES, type Size } from "@kixel-ai/quest-core";
 import { Argument, Option } from "commander";
 import { OWN_REVIEW, runsFromCheckout, runsFromHead } from "../ci/own-build";
 import { knownWriters } from "../pr/writers";
@@ -25,6 +25,8 @@ import {
 	type Model,
 	type ModelRole,
 	REVIEWS,
+	sameEntry,
+	WRITER_MODELS,
 	WRITERS,
 } from "../review/models";
 import { postedProgress } from "../review/progress";
@@ -44,6 +46,7 @@ import { nextStep, roundLines } from "../review/report";
 import { review } from "../review/review";
 import type { Started, UnrecoveredDecisionHold } from "../review/types";
 import { invokingSession } from "../telemetry/implementer";
+import { passedEntry, type RouteOptions, routeLine } from "../telemetry/route-command";
 import { queue } from "../telemetry/send";
 import type { Fork } from "../telemetry/sessions";
 import { effortLevel, nonEmpty } from "./arguments";
@@ -86,6 +89,15 @@ function reviewFailure({ out, warn }: Cli, error: unknown): number {
 	return 1;
 }
 
+interface ModelsOptions {
+	role: ModelRole;
+	arm?: Arm;
+	cohort?: string;
+	route?: boolean;
+	passed?: RouteOptions["passed"];
+	json?: boolean;
+}
+
 /** Register `quest models`. */
 export function registerModels(cli: Cli): void {
 	const { print, program } = cli;
@@ -98,7 +110,9 @@ export function registerModels(cli: Cli): void {
 				"entries that can run review together. --arm with --cohort prints a writer A/B arm's entry at the " +
 				"size its cohort enrolls, and refuses an ended cohort.\n\n" +
 				"Prints harness, model, and effort per line, tab-separated; --json prints an array of {harness, " +
-				"model, effort} objects.\n\n" +
+				"model, effort} objects. --route prints each entry's `quest records route` command instead, for the " +
+				"brief of the session that runs it, or adds it to the JSON as routeCommand. Name each entry you skip " +
+				"with --passed, which drops it and adds the flag to the commands below it.\n\n" +
 				`${DOCS}/routing.md`,
 		)
 		.addArgument(new Argument("<size>", "The work's size, or the review level").choices(SIZES))
@@ -107,8 +121,18 @@ export function registerModels(cli: Cli): void {
 		)
 		.addOption(new Option("--arm <arm>", "Print only this writer A/B arm's entry").choices(ARM_NAMES))
 		.option("--cohort <cohort>", "The writer A/B cohort of --arm")
+		.option("--route", "Print the command that records each entry's routing")
+		.option(
+			"--passed <harness/model/effort=reason>",
+			"With --route, an entry skipped as missing, logged-out, or limited (repeatable)",
+			passedEntry,
+		)
 		.option("--json", "Print a JSON array")
-		.action((size: Size, options: { role: ModelRole; arm?: Arm; cohort?: string; json?: boolean }) => {
+		.action((size: Size, options: ModelsOptions) => {
+			const { arm, cohort, passed = [] } = options;
+			if (passed.length && !options.route) throw new UsageError("--passed needs --route");
+			if (passed.length && arm !== undefined)
+				throw new UsageError("--arm prints only that entry, so --passed leaves none; drop --arm and --cohort");
 			if ((options.arm === undefined) !== (options.cohort === undefined))
 				throw new UsageError("give --arm and --cohort together");
 			if (options.arm !== undefined && options.role !== "code")
@@ -126,8 +150,28 @@ export function registerModels(cli: Cli): void {
 					entries = [entry];
 				}
 			}
+			if (options.route) {
+				const all = entries;
+				// An arm's entry leads the list of the size its cohort enrolls, whether or not the size ranks it.
+				const arms = options.role === "code" ? Object.values(WRITER_MODELS).flatMap((each) => Object.values(each)) : [];
+				const rank = (entry: Routing["picked"]) => all.findIndex((each) => sameEntry(each, entry));
+				for (const entry of passed)
+					if (![...all, ...arms].some((each) => sameEntry(each, entry)))
+						throw new UsageError(
+							`${entry.harness}/${entry.model}/${entry.effort} is not on the ${options.role} list at ${size}`,
+						);
+				entries = all.filter((entry) => !passed.some((each) => sameEntry(each, entry)));
+				const above = (entry: Model) =>
+					passed.filter((each) => rank(each) < rank(entry)).sort((a, b) => rank(a) - rank(b));
+				entries = entries.map((entry) => ({
+					...entry,
+					routeCommand: routeLine(size, entry, { arm, cohort, passed: above(entry) }),
+				}));
+			}
 			if (options.json) print(JSON.stringify(entries));
-			else for (const e of entries) print([e.harness, e.model, e.effort].join("\t"));
+			else
+				for (const e of entries as readonly (Model & { routeCommand?: string })[])
+					print(e.routeCommand ?? [e.harness, e.model, e.effort].join("\t"));
 		});
 }
 

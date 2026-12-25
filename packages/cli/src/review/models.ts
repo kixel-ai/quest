@@ -7,6 +7,7 @@ import {
 	drawExperiment,
 	type QuestRole,
 	questRole,
+	type Routing,
 	SIZES,
 	type Size,
 	size,
@@ -146,7 +147,7 @@ export function armEntry(arm: Arm, cohort: string): Model | string {
 }
 
 /** Whether two entries run the same harness, model, and effort. */
-export const sameEntry = (a: Model, b: Model): boolean =>
+export const sameEntry = (a: Routing["picked"], b: Routing["picked"]): boolean =>
 	a.harness === b.harness && a.model === b.model && a.effort === b.effort;
 
 /**

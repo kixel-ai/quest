@@ -13,7 +13,7 @@ Decided 2026-12-24 (maintainer, `/quest-plan`): ✅ extract top-level `quest adm
 Implementation:
 
 - **Top-level `quest admit` & zero-drift `quest gate` (`packages/cli/src/commands/ci.ts`, `packages/cli/src/commands/arguments.ts`, `packages/core/src/wrappers.ts`)**:
-  - Register `quest admit [--try | --probe | --rank <file|->]` (with real `quest admit --help` and hosting cached reviewer readiness from [coordinator-fleet-scheduling.md](/quest/m0/coordinator-fleet-scheduling.md) once landed).
+  - Register `quest admit [--try | --probe | --rank <file|->]` (with real `quest admit --help` and hosting cached reviewer readiness from coordinator-fleet-scheduling.md once landed).
   - Remove `--try`, `--probe`, and the `admit` sentinel from `quest gate` (`packages/cli/src/commands/ci.ts:33-105`), and derive `GATE_VALUES` (`packages/core/src/wrappers.ts:135`) directly from one shared option spec so adding a `quest gate` flag can never silently break `argumentBoundary()` or `runningTasks()`.
 - **Clean subcommands for `quest wait` & unified `--timeout` (`packages/cli/src/commands/pr.ts`, `packages/cli/src/commands/arguments.ts`)**:
   - Replace mutually exclusive flags (`packages/cli/src/commands/pr.ts:58-80`) with `quest wait pr <pr> [--since <point>] [--timeout <duration>]`, `quest wait land <pr...> [--timeout <duration>]`, and `quest wait decisions [--timeout <duration>]`.
@@ -31,6 +31,5 @@ Implementation:
 
 ## Related
 
-- [Add fleet host probing, reviewer readiness, and routeCommand to quest next](/quest/m0/coordinator-fleet-scheduling.md) - reviewer readiness moves onto `quest admit --probe`
 - [Split quest review subcommands, fix exit codes, and decouple engine from recorder](/quest/m1/cli-redesign/review-subcommands-and-engine-split.md) - drops `quest review --reviewers` in favor of `quest admit --probe`
 - [Unify session identity across harnesses and simplify routing](/quest/m1/cli-redesign/session-identity-and-routing.md) - shared session resolver for `resumeHolds`

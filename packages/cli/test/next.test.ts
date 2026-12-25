@@ -13,10 +13,14 @@ import { commit } from "@kixel-ai/quest-core/test/git-history";
 import * as github from "@kixel-ai/quest-github/claims";
 import * as files from "@kixel-ai/quest-github/files";
 import * as status from "@kixel-ai/quest-github/status";
+import type { HostProbe } from "../src/ci/probe";
 import type { ClaimDependencies, Upstream } from "../src/pr/claims";
+import { hostList, type ProbedHost, probeFleet, rankFleet } from "../src/pr/fleet";
 import { logCompaction } from "../src/pr/loop";
 import { gather, type NextFacts, nextLine, type PullState, plan, reporter, rotation } from "../src/pr/next";
+import * as models from "../src/review/models";
 import { cacheRunawaySessions } from "../src/telemetry/health";
+import { routeCommand, routeLine, routeOptions } from "../src/telemetry/route-command";
 import { TODAY, Tree, tempDir } from "./fixture";
 
 afterEach(() => {
@@ -581,6 +585,234 @@ test("ready quests start with their models, leaving out claims and naming open P
 	// A tree below the top level is named by its repository path.
 	const nested = pull({ files: ["app/quest/m0/b.md"] }, 7);
 	expect(plan(facts({ docs, prefix: "app/", pulls: [nested] })).at(-1)).toMatchObject({ overlaps: [nested.sweep.url] });
+});
+
+const starts = (docs: Doc[]) =>
+	plan(facts({ docs, claims: [] })).flatMap((item) => (item.action === "dispatch_start" ? [item] : []));
+
+test("each entry carries the command its session records, with the arm on the first alone", () => {
+	const docs = tree({ "a.md": "" });
+	const listed = models.WRITERS.S;
+	expect(starts(docs)[0]!.models.map(({ routeCommand }) => routeCommand)).toEqual(
+		listed.map(
+			(each) => `quest records route --size S --harness ${each.harness} --model ${each.model} --effort ${each.effort}`,
+		),
+	);
+	spyOn(models, "questWriters").mockReturnValue({ role: "code", arm: "B", cohort: "s-try", models: listed });
+	const [first, ...rest] = starts(docs)[0]!.models.map(({ routeCommand }) => routeCommand);
+	expect(first).toEndWith(" --arm B --cohort s-try");
+	for (const command of rest) expect(command).not.toMatch(/--arm|--cohort/);
+});
+
+test("a routing command parses back to the decision it names", () => {
+	const [first, second, third] = models.WRITERS.M;
+	const passed = [
+		{ ...first!, reason: "limited" as const },
+		{ ...second!, reason: "logged-out" as const },
+	];
+	const line = routeLine("M", third!, { passed });
+	const command = routeCommand().action(() => {});
+	command.parse(line.split(" ").slice(3), { from: "user" });
+	expect(routeOptions(command.opts())).toEqual({ size: "M", picked: third!, arm: null, cohort: null, passed });
+});
+
+const GiB = 2 ** 30;
+
+/** An idle Linux host whose every CLI runs, changed by `given`. */
+function probed(host: string, given: Partial<HostProbe> & { load?: number; headroom?: number } = {}): ProbedHost {
+	const { load = 0, headroom = 32, ...rest } = given;
+	const probe: HostProbe = {
+		os: "linux",
+		arch: "x86_64",
+		nix: true,
+		memory: { total: 64 * GiB, available: 64 * GiB, need: 4 * GiB, headroom: headroom * GiB },
+		pending: 0,
+		cpu: { budget: 40, running: 0, runningCpu: load, queued: 0, queuedCpu: 0, backlog: false, pressure: null },
+		ready: true,
+		reason: null,
+		reviewers: { claude: { state: "ready" }, codex: { state: "ready" }, agy: { state: "ready" } },
+		...rest,
+	};
+	return { host, probe, error: null };
+}
+
+/** The first quest's fleet, ranked hosts by name and excluded ones with why. */
+function fleetOf(probes: ProbedHost[], body = "") {
+	const [item] = rankFleet(starts(tree({ "a.md": body })), probes);
+	const { ranked, excluded } = item!.fleet!;
+	return {
+		ranked,
+		names: ranked.map(({ host }) => host),
+		excluded: excluded.map(({ host, why }) => `${host}: ${why}`),
+	};
+}
+
+const percent = (remainingPercent: number) => ({ remainingPercent, updatedAt: AT });
+const bad = (state: "missing" | "logged-out" | "unsupported" | "unavailable") => ({ state, error: "why" });
+const all = { claude: { state: "ready" }, codex: { state: "ready" }, agy: { state: "ready" } } as const;
+
+test("hosts rank by room, then load, then memory, and one that cannot be probed comes last", () => {
+	const { ranked, names } = fleetOf([
+		{ host: "down", probe: null, error: "Connection refused" },
+		probed("full", { ready: false, reason: "queue" }),
+		probed("loaded", { load: 20 }),
+		probed("small", { headroom: 8 }),
+		probed("pending", { pending: 1, headroom: 60 }),
+		probed("big", { headroom: 48 }),
+	]);
+	expect(names).toEqual(["big", "small", "pending", "loaded", "full", "down"]);
+	expect(ranked.at(-1)).toMatchObject({ ready: null, load: null, error: "Connection refused" });
+	expect(ranked[3]).toMatchObject({ ready: true, load: 0.5, entry: 0, error: null });
+});
+
+test("a host is excluded when its review sandbox is broken or too few reviewers can run", () => {
+	const { names, excluded } = fleetOf([
+		probed("broken", { reviewers: { ...all, codex: bad("unsupported") } }),
+		probed("alone", { reviewers: { ...all, codex: bad("missing"), agy: bad("logged-out") } }),
+		probed("spent", { quota: { agy: percent(0) }, reviewers: { ...all, codex: bad("unavailable") } }),
+		// The backup fills a seat a missing CLI leaves, and one the backup leaves needs no filling.
+		probed("backup", { reviewers: { ...all, codex: bad("missing") } }),
+		probed("primary", { reviewers: { ...all, agy: bad("unsupported") } }),
+		// A quest there that reports no reviewers says nothing against it.
+		probed("older", { reviewers: undefined as never }),
+	]);
+	expect(names).toEqual(["backup", "primary", "older"]);
+	expect(excluded).toEqual([
+		"broken: codex cannot review there: why",
+		"alone: too few reviewers can run: codex missing, agy logged-out",
+		"spent: too few reviewers can run: codex unavailable, agy limited",
+	]);
+});
+
+test("SSH hides a macOS login and Codex's Windows sandbox, so neither excludes a remote host", () => {
+	const mac = { os: "macos" as const, reviewers: { ...all, claude: bad("logged-out"), agy: bad("logged-out") } };
+	const windows = { os: "windows" as const, reviewers: { ...all, codex: bad("unsupported") } };
+	expect(fleetOf([probed("mac", mac), probed("win", windows)])).toMatchObject({
+		names: ["mac", "win"],
+		ranked: [{ entry: 0 }, { entry: 0 }],
+	});
+	expect(fleetOf([probed("local", mac)]).names).toEqual([]);
+	expect(fleetOf([probed("local", windows)]).names).toEqual([]);
+});
+
+test("a host runs the first entry it can, naming those passed over, and ranks below one with room that runs a better entry", () => {
+	const [opus, astra, neon] = models.WRITERS.S;
+	const spent = { claude: percent(0) };
+	const { ranked, excluded } = fleetOf([
+		probed("astra", { quota: spent }),
+		probed("full", { ready: false, reason: "queue" }),
+		// Its model has quota left, whatever the provider's total says.
+		probed("model", { load: 35, quota: { claude: { ...percent(0), models: { [opus!.model]: percent(5) } } } }),
+		probed("none", { quota: { ...spent, codex: percent(0), agy: percent(0) } }),
+	]);
+	expect(ranked.map(({ host, entry }) => [host, entry])).toEqual([
+		["model", 0],
+		["astra", 1],
+		["full", 0],
+	]);
+	expect(ranked[1]!.routeCommand).toBe(
+		`quest records route --size S --harness codex --model ${astra!.model} --effort ${astra!.effort} --passed claude/${opus!.model}/${opus!.effort}=limited`,
+	);
+	expect(excluded).toHaveLength(1);
+	// Antigravity's small quota spreads its work: the most left first, then unknown.
+	const neons = { ...all, codex: bad("missing") };
+	const agy = (host: string, load: number, left?: number) =>
+		probed(host, {
+			load,
+			reviewers: neons,
+			quota: { claude: { ...percent(0), models: {} }, ...(left !== undefined && { agy: percent(left) }) },
+		});
+	// Review still needs two seats, so with Opus spent and Codex missing neither host can take the work.
+	expect(fleetOf([agy("a", 0), agy("b", 1, 40)]).names).toEqual([]);
+	spyOn(models, "questWriters").mockReturnValue({ role: "advice", arm: null, cohort: null, models: [neon!] });
+	const left = (host: string, load: number, quota?: number) =>
+		probed(host, { load, ...(quota !== undefined && { quota: { agy: percent(quota) } }) });
+	expect(fleetOf([left("unknown", 0), left("some", 1, 40), left("most", 20, 90)]).names).toEqual([
+		"most",
+		"some",
+		"unknown",
+	]);
+});
+
+test("a quest's hosts exclude any other platform, and one nobody can tell", () => {
+	const hosts = "\n## Hosts\n\n- linux - KVM\n- aarch64 - NEON\n- nix\n";
+	const { names, excluded } = fleetOf(
+		[
+			probed("arm", { arch: "aarch64" }),
+			probed("x64"),
+			probed("mac", { os: "macos", arch: "aarch64" }),
+			probed("bare", { arch: "aarch64", nix: false }),
+			{ host: "down", probe: null, error: "refused" },
+		],
+		hosts,
+	);
+	expect(names).toEqual(["arm"]);
+	expect(excluded).toEqual([
+		"x64: is x86_64, not aarch64",
+		"mac: runs macos, not linux",
+		"bare: has no nix",
+		"down: unknown whether it meets the quest's hosts: refused",
+	]);
+});
+
+test("each action counts on its first host before the next is ranked, and only dispatches get a fleet", () => {
+	const docs = tree({ "a.md": "", "b.md": "", "c.md": "", "d.md": "" });
+	const probes = [probed("one"), probed("two", { load: 2, headroom: 8 })];
+	const pulls = [pull({ mergeable: "conflicting" }, 1), pull({ branch: "x/y" }, 2)];
+	const found = rankFleet(plan(facts({ docs, pulls, claims: [] })), probes);
+	expect(found.map(({ action, fleet }) => `${action} ${fleet?.ranked[0]?.host ?? "-"}`)).toEqual([
+		"merge_candidate -",
+		"dispatch_iterate one",
+		"dispatch_start two",
+		"dispatch_start one",
+		"dispatch_start two",
+		"dispatch_start one",
+	]);
+	// An action on a PR has no size to pick a model by.
+	expect(found[1]!.fleet!.ranked[0]).toMatchObject({ entry: null, routeCommand: null });
+	// Two's memory holds two agents, one of them already placed.
+	expect([3, 5].map((i) => found[i]!.fleet!.ranked[1])).toMatchObject([
+		{ host: "two", ready: true },
+		{ host: "two", ready: false },
+	]);
+	expect(nextLine(found[1]!)).toEndWith("\thosts one, two");
+	// The caller's probes are its own.
+	expect(probes[0]!.probe!.pending).toBe(0);
+});
+
+test("every host is probed at once, through a login shell first, and a failure is that host's alone", async () => {
+	const snapshot = JSON.stringify(probed("x").probe);
+	const calls: string[] = [];
+	const found = await probeFleet(
+		["local", "sh", "cmd", "down", "old", "hung", "noisy"],
+		{},
+		{
+			local: async () => probed("local").probe!,
+			remote: async (host, command) => {
+				const login = command.startsWith("exec ");
+				calls.push(`${host} ${login ? "login" : "plain"}`);
+				if (host === "down") return { code: 255, stdout: "", stderr: "** warning\nssh: Connection refused\n" };
+				if (host === "hung") return { code: null, stdout: "", stderr: "no answer within 30s" };
+				if (host === "old") return { code: 0, stdout: "{}\n", stderr: "" };
+				if (host === "cmd" && login) return { code: 1, stdout: "", stderr: "'exec' is not recognized" };
+				return { code: 0, stdout: `${host === "noisy" ? "Welcome!\r\n" : ""}${snapshot}\r\n`, stderr: "" };
+			},
+		},
+	);
+	expect(found.map(({ host, error }) => [host, error])).toEqual([
+		["local", null],
+		["sh", null],
+		["cmd", null],
+		["down", "ssh: Connection refused"],
+		["old", expect.stringContaining("upgrade quest there")],
+		["hung", "no answer within 30s"],
+		["noisy", null],
+	]);
+	expect(calls.sort()).toEqual(
+		["cmd login", "cmd plain", "down login", "hung login", "noisy login", "old login", "sh login"].sort(),
+	);
+	expect(hostList("local, me@box")).toEqual(["local", "me@box"]);
+	for (const list of ["", "local,", "-oProxyCommand=x", "a,a", "a b"]) expect(() => hostList(list)).toThrow();
 });
 
 /** `waiting`'s base entries, with `evidence` on the waits of `cleared` quests. */

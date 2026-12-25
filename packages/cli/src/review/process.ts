@@ -166,6 +166,19 @@ export async function run(
 	}
 }
 
+/** What `argv` prints to either stream, given no input, run as {@link run} runs a turn. */
+export async function printed(argv: string[], cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal) {
+	let stdout = "";
+	const reader: Reader = {
+		line: (line) => {
+			stdout = `${stdout}${line}\n`.slice(-TAIL);
+		},
+		reply: () => ({}),
+	};
+	const { stderr } = await run(argv, cwd, env, "", { reader, signal });
+	return `${stdout}${stderr}`;
+}
+
 /** How a CLI ended, for an error message: its exit status, or the signal that killed it. */
 export function ended({ code, signal }: { code: number | null; signal: NodeJS.Signals | number | null }): string {
 	return signal !== null || code === null ? `terminated by signal ${signal ?? "unknown"}` : `exit status ${code}`;

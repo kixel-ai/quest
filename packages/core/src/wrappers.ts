@@ -134,13 +134,13 @@ function nixCommand(args: string[], legacy: boolean): number {
 /** The options of `quest gate` (and the global `--root`) that take a value. */
 const GATE_VALUES = ["--root", "--timeout"];
 
-/** The first argument owned by the executable in `quest gate`, or null for coordinator admission. */
+/** The first argument owned by the executable in `quest gate`, or null for its own `admit` and `status`. */
 export function gateBoundary(args: string[], index: number): number | null {
 	for (;;) {
 		const arg = args[index];
 		const option = GATE_VALUES.find((name) => arg === name || arg?.startsWith(`${name}=`));
 		if (option !== undefined) index += arg === option ? 2 : 1;
-		else return arg === "admit" ? null : index;
+		else return arg === "admit" || arg === "status" ? null : index;
 	}
 }
 

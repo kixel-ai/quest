@@ -8,7 +8,7 @@ import { programEnvironment } from "../../sys/program";
 import { ReviewerUnavailableError } from "../errors";
 import { exported } from "../export";
 import { AGY_LIMIT, agyReset, agyRetry } from "../limit";
-import { installed, reviewerCommand, workspace } from "../process";
+import { installed, printed, workspace } from "../process";
 import { beside, HOME_CREDENTIALS, SEATBELT, seatbelt, userHome } from "../sandbox";
 import { agyHome, agyProfile, agyPrograms, agyToken } from "../seatbelt";
 import { count, json, names, record, set, text } from "../values";
@@ -48,16 +48,9 @@ function agySandbox(dir: string, env: NodeJS.ProcessEnv, reuse = false): Sandbox
 const AGY_MIN = [1, 5, 18] as const;
 
 /** Refuse an agy older than {@link AGY_MIN}, whose file tool reads any path given as a `file://` URI past every rule. */
-function agyVersion(dir: string, env: NodeJS.ProcessEnv): void {
-	// Bounded, since this blocks every seat's status check while it runs.
-	const command = reviewerCommand("agy", ["--version"], env);
-	const printed = spawnSync(command.file, command.args, {
-		cwd: dir,
-		env: command.env,
-		encoding: "utf8",
-		timeout: 60_000,
-	});
-	const found = /(\d+)\.(\d+)\.(\d+)/.exec(printed.stdout ?? "");
+async function agyVersion(dir: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void> {
+	const output = await printed(["agy", "--version"], dir, env, signal);
+	const found = /(\d+)\.(\d+)\.(\d+)/.exec(output);
 	const version = found?.slice(1).map(Number);
 	// The first part that differs from the minimum's decides, and none differing meets it.
 	const at = version?.findIndex((part, i) => part !== AGY_MIN[i]) ?? 0;
@@ -65,7 +58,7 @@ function agyVersion(dir: string, env: NodeJS.ProcessEnv): void {
 	throw new ReviewerUnavailableError(
 		"agy",
 		"not supported",
-		`quest needs agy ${AGY_MIN.join(".")} or later, whose read rules also bind \`file://\` URIs, and \`agy --version\` printed ${found?.[0] ?? (printed.error?.message || JSON.stringify(`${printed.stdout ?? ""}${printed.stderr ?? ""}`.trim()))}; upgrade agy`,
+		`quest needs agy ${AGY_MIN.join(".")} or later, whose read rules also bind \`file://\` URIs, and \`agy --version\` printed ${found?.[0] ?? JSON.stringify(output.trim())}; upgrade agy`,
 	);
 }
 
@@ -250,8 +243,8 @@ export const agy: Reviewer = {
 	status: ["agy", "models"],
 	isolated: true,
 	remoteStatus: true,
-	supported: (dir, env) => {
-		agyVersion(dir, env);
+	supported: async (dir, env, signal) => {
+		await agyVersion(dir, env, signal);
 		beside(dir);
 		if (SEATBELT) seatbelt(env);
 	},

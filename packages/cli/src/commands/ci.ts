@@ -12,15 +12,15 @@ import {
 	type TaskTier,
 } from "@kixel-ai/quest-core";
 import { InvalidArgumentError, Option } from "commander";
-import { admission, probe as probeAdmission, processAdmission } from "../ci/admission";
+import { admission, processAdmission } from "../ci/admission";
 import { push as cachePush, realNix } from "../ci/cache-push";
 import { type CacheOptions, serveCache } from "../ci/cache-serve";
 import { ciPost } from "../ci/ci-post";
 import { fmt } from "../ci/fmt";
 import { gate } from "../ci/gate";
+import { hostProbe } from "../ci/probe";
 import { nativeOs, test as runTests } from "../ci/test";
 import { cancelled, interrupts } from "../sys/interrupt";
-import { which } from "../sys/program";
 import { SERVER_URL } from "../telemetry/query";
 import { INGEST_TOKEN } from "../telemetry/tokens";
 import { gateTimeout, nonEmpty, positiveInteger } from "./arguments";
@@ -28,7 +28,7 @@ import { type Cli, DOCS, UsageError } from "./cli";
 
 /** Register `quest gate`. */
 export function registerGate(cli: Cli): void {
-	const { argv, outcome, print, program, warn } = cli;
+	const { argv, outcome, print, program, settle, warn } = cli;
 	program
 		.command("gate")
 		.summary("Run a CPU-heavy command or admit an agent")
@@ -38,8 +38,8 @@ export function registerGate(cli: Cli): void {
 				"the slots and the memory floor, with nothing to configure. Gate by CPU, not run time: leave model " +
 				"calls such as quest review, servers, and formatters out. A nested gate runs at once.\n\n" +
 				"`quest gate admit` waits for room to dispatch one subagent; --try exits 3 when busy instead, and " +
-				"--probe prints host capacity as JSON without reserving. `quest gate -- admit` runs an executable " +
-				"named admit.\n\n" +
+				"--probe prints host capacity and reviewer readiness as JSON without reserving. `quest gate status` " +
+				"is `quest gate admit --probe`. `quest gate -- <command>` runs an executable named admit or status.\n\n" +
 				"Over SSH, gate the remote command last on its own non-pty connection: `ssh -S none host 'cd <dir> " +
 				"&& exec quest gate <command>'`, without exec in cmd.exe or PowerShell.\n\n" +
 				"QUEST_GATE_PRIORITY=1 puts a check that lands PRs past the queue, waiting only for memory.\n\n" +
@@ -54,25 +54,20 @@ export function registerGate(cli: Cli): void {
 		)
 		.option("--try", "With admit, exit 3 when busy instead of waiting")
 		.addOption(new Option("--probe", "With admit, print capacity JSON without reserving").conflicts("try"))
-		.argument("<command>", "Executable to run, or admit to wait for room for a subagent")
+		.argument("<command>", "Executable to run, admit to wait for room for a subagent, or status")
 		.argument("[args...]", "Arguments forwarded verbatim")
 		.action((command: string, args: string[], options: { timeout?: number; try?: boolean; probe?: boolean }) => {
 			if (gateBoundary(questCommand(argv), 1) === null) {
+				const status = command === "status";
+				if (status && (args.length || Object.keys(options).length))
+					throw new UsageError("gate status takes no arguments; it prints what gate admit --probe does");
 				if (args.length || options.timeout !== undefined)
 					throw new UsageError("gate admit accepts only --try or --probe");
-				const deps = processAdmission(process.env, warn);
-				if (options.probe) {
-					const arch = process.arch === "x64" ? "x86_64" : process.arch === "arm64" ? "aarch64" : process.arch;
-					print(
-						JSON.stringify({
-							os: nativeOs(),
-							arch,
-							nix: process.platform !== "win32" && which("nix", process.env) !== undefined,
-							...probeAdmission(deps),
-						}),
-					);
+				if (status || options.probe) {
+					settle(hostProbe(process.env), (probe) => print(JSON.stringify(probe)));
 					return;
 				}
+				const deps = processAdmission(process.env, warn);
 				const cancel = interrupts();
 				outcome.pending = admission
 					.admit(deps, cancel.signal, { tryOnly: options.try })

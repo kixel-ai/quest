@@ -118,7 +118,7 @@ export interface Asker {
 	 */
 	remoteStatus?: true;
 	/** Throws when this host or install cannot run the CLI as quest confines it, given the status check's empty workspace. */
-	supported?(workspace: string, env: NodeJS.ProcessEnv): void;
+	supported?(workspace: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void>;
 	/** The Seatbelt profile that keeps the CLI's run in `dir`, and the environment it runs in, where this host needs one. */
 	sandbox?(dir: string, env: NodeJS.ProcessEnv): Sandbox | undefined;
 	/** How the user logs in. */

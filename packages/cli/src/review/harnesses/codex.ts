@@ -158,13 +158,15 @@ const CODEX_NO_TOOLS = [
 const CODEX_WINDOWS_SANDBOX = ["-c", 'windows.sandbox="mxc"', "-c", "windows.allow_mxc=true"];
 
 /**
- * Throws unless Codex's MXC sandbox can start a command on this host and denies it a write: it cannot start one in a
- * non-interactive session, such as over SSH, where every tool call a review makes would fail instead. `codex sandbox`
- * has no `--ignore-user-config`, so it runs on an empty home, needing no login, and the review's stripped environment.
+ * Throws unless Codex's sandbox can start a command on this host and denies it a write: Windows' MXC cannot start one in
+ * a non-interactive session, such as over SSH, nor Linux's where user namespaces are off, and every tool call a review
+ * makes would fail instead. `codex sandbox` has no `--ignore-user-config`, so it runs on an empty home, needing no login,
+ * and the review's stripped environment.
  */
-export async function windowsSandbox(userEnv: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void> {
+export async function codexSandbox(userEnv: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void> {
 	const dir = workspace({ "home/.keep": "" }, userEnv, "codex");
 	const env = { ...strippedEnvironment(userEnv), CODEX_HOME: join(dir, "home") };
+	const windows = process.platform === "win32";
 	try {
 		const sandboxed = (command: string) =>
 			run(
@@ -173,11 +175,9 @@ export async function windowsSandbox(userEnv: NodeJS.ProcessEnv, signal?: AbortS
 					"sandbox",
 					"-c",
 					'sandbox_mode="read-only"',
-					...CODEX_WINDOWS_SANDBOX,
+					...(windows ? CODEX_WINDOWS_SANDBOX : []),
 					"--",
-					system32(env, "cmd.exe"),
-					"/d",
-					"/c",
+					...(windows ? [system32(env, "cmd.exe"), "/d", "/c"] : ["/bin/sh", "-c"]),
 					command,
 				],
 				dir,
@@ -186,15 +186,16 @@ export async function windowsSandbox(userEnv: NodeJS.ProcessEnv, signal?: AbortS
 				{ signal },
 			);
 		const unavailable = (reason: string) =>
-			new ReviewerUnavailableError("codex", "not supported", `Codex's MXC sandbox ${reason}`);
+			new ReviewerUnavailableError("codex", "not supported", `Codex's ${windows ? "MXC " : ""}sandbox ${reason}`);
 		const started = await sandboxed("exit 0");
 		if (started.code !== 0) {
 			const code = (started.code ?? 1) >>> 0;
 			const shown = code > 0xffff ? `0x${code.toString(16).toUpperCase()}` : String(code);
 			const said = started.stderr.trim();
 			throw unavailable(
-				`could not start a command (exit ${shown}${said ? `: ${said}` : ""}), as in a non-interactive ` +
-					"session such as over SSH, or with a Codex too old for it",
+				`could not start a command (exit ${shown}${said ? `: ${said}` : ""})${
+					windows ? ", as in a non-interactive session such as over SSH, or with a Codex too old for it" : ""
+				}`,
 			);
 		}
 		await sandboxed("echo written>probe");

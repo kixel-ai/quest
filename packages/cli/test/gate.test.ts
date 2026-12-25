@@ -1274,9 +1274,11 @@ test("gate admit --probe prints capacity without reserving, and excludes --try",
 	const quotaFile = join(state, "provider-quota.json");
 	stubEnv("XDG_STATE_HOME", state);
 	stubEnv("QUEST_PROVIDER_QUOTA_PATH", undefined);
-	const runProbe = async () => {
+	// No reviewer's CLI, so none runs.
+	stubEnv("PATH", state);
+	const runProbe = async (...args: string[]) => {
 		const output: string[] = [];
-		const code = await main(["gate", "admit", "--probe"], {
+		const code = await main(["gate", ...(args.length ? args : ["admit", "--probe"])], {
 			stdout: (line) => output.push(line),
 			stderr: () => {},
 		});
@@ -1293,6 +1295,12 @@ test("gate admit --probe prints capacity without reserving, and excludes --try",
 		cpu: { budget: expect.any(Number) },
 	});
 	expect(plain.json.quota).toBeUndefined();
+	const missing = { state: "missing", error: expect.stringContaining("is not installed") };
+	expect(plain.json.reviewers).toEqual({ claude: missing, codex: missing, agy: missing });
+	// Agents guess this name for it.
+	const status = await runProbe("status");
+	expect(status.code).toBe(0);
+	expect(Object.keys(status.json)).toEqual(Object.keys(plain.json));
 
 	const future = new Date(Date.now() + 3_600_000).toISOString();
 	const updatedAt = new Date().toISOString();
@@ -1321,5 +1329,10 @@ test("gate admit --probe prints capacity without reserving, and excludes --try",
 		},
 	});
 
-	expect(await main(["gate", "admit", "--probe", "--try"], { stdout: () => {}, stderr: () => {} })).toBe(2);
+	for (const args of [
+		["admit", "--probe", "--try"],
+		["status", "--try"],
+		["status", "now"],
+	])
+		expect(await main(["gate", ...args], { stdout: () => {}, stderr: () => {} })).toBe(2);
 });

@@ -20,7 +20,7 @@ import { unreadDiffs, withoutHooks } from "./export";
 import { type HarnessName, strippedEnvironment } from "./harness";
 import { CLIS } from "./harnesses";
 import { agyEnvironment } from "./harnesses/agy";
-import { windowsSandbox } from "./harnesses/codex";
+import { codexSandbox } from "./harnesses/codex";
 import type { Asker, Reader, Reply, Turn } from "./harnesses/types";
 import { ended, installed, run, TAIL, workspace } from "./process";
 import type { Usage } from "./types";
@@ -91,7 +91,7 @@ export async function prepare(
 		const limited = localQuotaLimit(harness, model, userEnv, now());
 		if (limited !== null) throw new ReviewLimitError(harness, limited.until, model);
 	}
-	if (process.platform === "win32" && harness === "codex") await windowsSandbox(userEnv, signal);
+	if (process.platform === "win32" && harness === "codex") await codexSandbox(userEnv, signal);
 	// A host-managed provider's route and credentials bill the review through the host, so it runs on the stored login.
 	const managed = reviewer.managed?.(userEnv) ?? false;
 	const env = managed ? strippedEnvironment(userEnv) : userEnv;
@@ -125,21 +125,22 @@ export async function prepare(
 			reply: () => ({}),
 		};
 		try {
-			// A host that cannot run the CLI is that, whatever its login.
-			reviewer.supported?.(dir, env);
 			// A check that never answers, as one whose CLI waits on a stalled server, passes the question on, while the
 			// caller's own abort still stops the run.
-			const sandbox = reviewer.sandbox?.(dir, env);
 			const probe = new AbortController();
 			const timer = setTimeout(
 				() => probe.abort(new StatusTimeoutError(harness, reviewer.status, STATUS_TIMEOUT_MS)),
 				STATUS_TIMEOUT_MS,
 			);
+			const bounded = signal === undefined ? probe.signal : AbortSignal.any([signal, probe.signal]);
 			let exit: Awaited<ReturnType<typeof run>>;
 			try {
+				// A host that cannot run the CLI is that, whatever its login.
+				await reviewer.supported?.(dir, env, bounded);
+				const sandbox = reviewer.sandbox?.(dir, env);
 				exit = await run(reviewer.status, dir, { ...env, ...sandbox?.env }, "", {
 					reader,
-					signal: signal === undefined ? probe.signal : AbortSignal.any([signal, probe.signal]),
+					signal: bounded,
 					sandbox: sandbox?.profile,
 				});
 			} finally {

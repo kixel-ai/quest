@@ -184,4 +184,5 @@ test("Nix option values never become commands", () => {
 test("gate admit is a Quest command unless escaped", () => {
 	expect(argvName(["quest", "gate", "admit"], () => true)).toBe("quest gate");
 	expect(argvName(["quest", "gate", "--", "admit"], () => true)).toBe("admit");
+	expect(argvName(["quest", "gate", "status"], () => true)).toBe("quest gate");
 });

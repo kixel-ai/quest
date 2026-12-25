@@ -1,7 +1,7 @@
 import { InputError, PASSED_REASONS, type Routing, SIZES } from "@kixel-ai/quest-core";
 import { Command, InvalidArgumentError, Option } from "commander";
 import { HARNESSES } from "../review/harness";
-import { ARM_NAMES } from "../review/models";
+import { ARM_NAMES, type Model } from "../review/models";
 
 /** Options shared by the shell command and the trusted Codex hook. */
 export type RouteOptions = Routing["picked"] & {
@@ -58,8 +58,30 @@ export function routeOptions({
 	};
 }
 
+/** The standalone command a delegated session records `entry` with; each `passed` entry was ranked above it. */
+export function routeLine(
+	size: RouteOptions["size"],
+	entry: Model,
+	{ arm = null, cohort = null, passed = [] }: Pick<RouteOptions, "arm" | "cohort" | "passed"> = {},
+): string {
+	const flags = [
+		["--size", size],
+		["--harness", entry.harness],
+		["--model", entry.model],
+		["--effort", entry.effort],
+		...(arm !== null && cohort !== null
+			? [
+					["--arm", arm],
+					["--cohort", cohort],
+				]
+			: []),
+		...passed.map((each) => ["--passed", `${each.harness}/${each.model}/${each.effort}=${each.reason}`]),
+	];
+	return ["quest records route", ...flags.flat()].join(" ");
+}
+
 /** One passed entry, appended in the order the coordinator ranked it. */
-function passedEntry(value: string, previous: Routing["passed"] = []): Routing["passed"] {
+export function passedEntry(value: string, previous: Routing["passed"] = []): Routing["passed"] {
 	const match = /^([^/]+)\/(.+)\/([^/=]+)=([^=]+)$/.exec(value);
 	const reason = PASSED_REASONS.find((reason) => reason === match?.[4]);
 	if (!match || !reason) throw new InvalidArgumentError("give harness/model/effort=reason with a listed reason");

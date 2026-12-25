@@ -277,6 +277,34 @@ test("unblocked routes ## Role: advice quests to ADVICE, and others to code", ()
 	});
 });
 
+test("models --route prints each entry's routing command, dropping and naming those passed", () => {
+	const tree = Tree.baseline();
+	const [first, second, third] = WRITERS.M.map(
+		({ harness, model, effort }) =>
+			`quest records route --size M --harness ${harness} --model ${model} --effort ${effort}`,
+	);
+	expect(tree.run("models", "M", "--route").stdout).toBe(`${first}\n${second}\n${third}\n`);
+	const passed = (at: number, reason: string) => {
+		const { harness, model, effort } = WRITERS.M[at]!;
+		return ["--passed", `${harness}/${model}/${effort}=${reason}`];
+	};
+	// Rank order, whatever order they are given in.
+	const both = tree.run("models", "M", "--route", ...passed(1, "limited"), ...passed(0, "missing"));
+	expect(both.stdout).toBe(`${[third, ...passed(0, "missing"), ...passed(1, "limited")].join(" ")}\n`);
+	// An entry names only those ranked above it.
+	const lower = tree.run("models", "M", "--route", "--json", ...passed(1, "limited"));
+	expect(JSON.parse(lower.stdout)).toEqual([
+		{ ...WRITERS.M[0], routeCommand: first },
+		{ ...WRITERS.M[2], routeCommand: [third, ...passed(1, "limited")].join(" ") },
+	]);
+	for (const args of [
+		passed(0, "limited"),
+		["--route", ...passed(0, "tired")],
+		["--route", "--passed", "claude/claude-opus-5-6/low=limited"],
+	])
+		expect(tree.run("models", "M", ...args).code).toBe(2);
+});
+
 test("models ranks each role's list and rejects ended writer cohorts", () => {
 	const tree = Tree.baseline();
 	expect(tree.run("models", "XS")).toEqual({

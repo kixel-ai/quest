@@ -321,7 +321,7 @@ if (argv[0] === "login" && fake("FAKE_HANG_STATUS")) {
 	return;
 }
 if (argv[0] === "login") process.exit(fake("FAKE_LOGGED_OUT") && !process.env.CODEX_ACCESS_TOKEN ? 1 : 0);
-// Windows' sandbox check: FAKE_SANDBOX "broken" cannot start a command, as in a non-interactive session, and "open"
+// The sandbox check: FAKE_SANDBOX "broken" cannot start a command, as in a non-interactive session, and "open"
 // runs it unconfined; otherwise it starts and denies every write.
 if (argv[0] === "sandbox") {
 	const command = argv.slice(argv.indexOf("--") + 1);

@@ -220,17 +220,20 @@ test("only blocked draft writers may retry a failed check hook", () => {
 	}
 });
 
-test("yolo filters before ranking and reserves only at dispatch", () => {
+test("yolo takes hosts from quest next, reserves only at dispatch, and pastes the routing command", () => {
 	const body = skill("yolo")!.body;
+	expect(body).toContain("`--hosts local,<ssh destination,...>`");
+	for (const field of ["fleet.ranked", "fleet.excluded", "routeCommand", "models[entry]", "error"])
+		expect(body).toContain(field);
 	expect(body).toMatch(
-		/gate admit --probe.*models.*arch.*nix.*for OS constraints.*memory\.headroom` >= `memory\.need`.*quota\.agy\.models\[<model>\].*quota\.agy.*remainingPercent > 0.*lowest CPU load.*cpu\.runningCpu \+ cpu\.queuedCpu \+ 4 \* pending\) \/ cpu\.budget.*cpu\.pressure.*avg10.*avg60.*memory\.headroom` only breaks ties.*unknown capacity last.*counting agents admitted since the probe in `pending`.*gate admit --try.*all compatible hosts.*ready: false.*reason: "load".*waiter/s,
+		/gate admit --try` there even when `ready` is false; dispatch only on admit, else start a waiter/,
 	);
-	expect(body).toContain("Neon");
-	expect(body).toContain("`advice` quests");
-	expect(body).toContain("/quest-review");
-	expect(body).toContain("/quest-advice");
-	expect(body).toContain("unknown");
+	expect(body).toContain(
+		"`quest models <size> --route` (`--role advice` for `advice` quests and planning PRs), adding `--passed <entry>=<reason>`",
+	);
 	expect(body).toContain("1 active");
+	// The command owns the ranking.
+	expect(body).not.toMatch(/--probe|runningCpu|headroom|remainingPercent/);
 });
 
 test("coordinators wait on queued PRs with quest wait --land before exiting", () => {
