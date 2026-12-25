@@ -152,6 +152,8 @@ Pin shared actions and reusable workflows to a release tag's commit.
   on a GitHub-hosted runner with `id-token: write`, for npm's trusted
   publishing, which accepts no other runner. npm checks the calling workflow's
   file name.
+- `.github/workflows/dependabot-land.yml` requests landing for safe bot PRs.
+  See [Land bot pull requests](pull-requests.md#land-bot-pull-requests).
 
 ```yaml
 jobs:

@@ -1,0 +1,148 @@
+name: Bot landing
+
+# Requests landing for a Dependabot update through `quest merge --land`, pinned to
+# the head it judged. docs/pull-requests.md has the caller, which runs on
+# `pull_request_target`.
+#
+# No job checks out or runs the PR's code: quest comes from this workflow's own
+# commit, and reads the PR from GitHub. Only `land` mints a write token, once
+# `classify` allows the PR. It omits `workflows`, so a PR changing a workflow is
+# left to a maintainer.
+on:
+  workflow_call:
+    inputs:
+      pr-number:
+        description: The pull request's number.
+        required: true
+        type: string
+      pr-head:
+        description: The full head SHA to judge and land.
+        required: true
+        type: string
+      pr-url:
+        description: The pull request's URL.
+        required: true
+        type: string
+      deny-paths:
+        description: Path patterns, one per line, whose change leaves the PR to a maintainer.
+        default: ""
+        type: string
+      quest-ref:
+        description: The kixel-ai/quest commit to run. Empty runs this workflow's own.
+        default: ""
+        type: string
+      environment:
+        description: The caller's Environment holding the App's secrets, which should admit only protected branches.
+        default: bot
+        type: string
+    secrets:
+      # The `environment`'s secrets of the same names override these.
+      APP_CLIENT_ID:
+        required: false
+      APP_PRIVATE_KEY:
+        required: false
+
+permissions: {}
+
+jobs:
+  classify:
+    name: Classify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      request_landing: ${{ steps.classify.outputs.request_landing }}
+    steps:
+      - name: Check out the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: repo
+          persist-credentials: false
+      - name: Check out quest
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ inputs.quest-ref || job.workflow_sha }}
+          path: quest
+          persist-credentials: false
+      - uses: $/.github/actions/setup-bun
+        with:
+          package-json: quest/package.json
+      - name: Install quest's dependencies
+        working-directory: quest
+        run: bun install --frozen-lockfile
+      - name: Classify the pull request
+        id: classify
+        working-directory: repo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr-number }}
+          PR_HEAD: ${{ inputs.pr-head }}
+          PR_URL: ${{ inputs.pr-url }}
+          DENY_PATHS: ${{ inputs.deny-paths }}
+        run: |
+          # The `land` job takes the URL, so it must name the PR judged here.
+          if [ "$PR_URL" != "https://github.com/$GITHUB_REPOSITORY/pull/$PR_NUMBER" ]; then
+            echo "::error::pr-url is not pull request pr-number of $GITHUB_REPOSITORY" >&2
+            exit 1
+          fi
+          args=("$PR_URL" --head "$PR_HEAD" --github-output)
+          while read -r pattern; do
+            if [ -n "$pattern" ]; then args+=("--deny=$pattern"); fi
+          done <<< "$DENY_PATHS"
+          bun --no-env-file --config=../quest/packages/cli/bunfig.toml ../quest/packages/cli/src/bin.ts pr classify-bot "${args[@]}"
+
+  land:
+    name: Request landing
+    needs: classify
+    if: needs.classify.outputs.request_landing == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+    steps:
+      - name: Check out quest
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ inputs.quest-ref || job.workflow_sha }}
+          path: quest
+          persist-credentials: false
+      - uses: $/.github/actions/setup-bun
+        with:
+          package-json: quest/package.json
+      - name: Install quest's dependencies
+        working-directory: quest
+        run: bun install --frozen-lockfile
+      # Last, so no install runs beside it. It covers the calling repository alone.
+      - name: Mint the App token
+        id: token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        with:
+          client-id: ${{ secrets.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-merge-queues: write
+          # quest merge refuses a head with a failed check, which a private repository shows only with these.
+          permission-actions: read
+          permission-checks: read
+          permission-statuses: read
+      - name: Request landing
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          PR_HEAD: ${{ inputs.pr-head }}
+          PR_URL: ${{ inputs.pr-url }}
+        run: |
+          status=0
+          bun --no-env-file --config=quest/packages/cli/bunfig.toml quest/packages/cli/src/bin.ts merge "$PR_URL" --land "$PR_HEAD" --auto || status=$?
+          # A refusal is no failure: a failed check here would block the maintainer's own `quest merge --land`.
+          if [ "$status" = 3 ]; then
+            echo "::notice::quest merge refused $PR_URL, so a maintainer must land it; see this step's log"
+          else
+            exit "$status"
+          fi

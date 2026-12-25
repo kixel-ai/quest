@@ -1,6 +1,6 @@
 // The commands that watch, hold, and land pull requests.
 
-import { existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -12,6 +12,7 @@ import {
 	InputError,
 	lookup,
 	type PullRequest,
+	patternError,
 	pullFiles,
 	pullView as pullViewed,
 	SEVERITIES,
@@ -19,13 +20,14 @@ import {
 	type Status,
 	status as statusShown,
 } from "@kixel-ai/quest-core";
-import { GitHubReader } from "@kixel-ai/quest-github/client";
+import { GitHubReader, reading } from "@kixel-ai/quest-github/client";
 import { openPullFiles } from "@kixel-ai/quest-github/files";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
 import { pullView } from "@kixel-ai/quest-github/view";
 import { s } from "@kixel-ai/quest-protocol/schema";
 import { type Command, Option } from "commander";
 import { OWN_MERGE, runsFromCheckout, runsFromHead } from "../ci/own-build";
+import { classifyBot } from "../pr/bot";
 import { resolvePulls, same, target, upstream } from "../pr/claims";
 import { parsePull, requireRemote } from "../pr/github";
 import { forgetHold } from "../pr/hold-owners";
@@ -507,6 +509,50 @@ export function registerPr(cli: Cli): void {
 				(found) => {
 					if (options.json) printJson(s.array(pullFiles), found);
 					else for (const line of pullFileLines(found)) print(line);
+				},
+			);
+		});
+	pr.command("classify-bot")
+		.summary("Judge whether a bot's PR may request its own landing")
+		.description(
+			"Judge from GitHub alone whether a Dependabot update may request its own landing, " +
+				"and print {action} as JSON: request_landing, or writer_handoff with its reason when a maintainer must " +
+				"land it. It hands off commits Dependabot did not make, protected and denied paths, and a base with " +
+				"neither a merge queue nor a required check. Exits 1 for any other author, a fork, a moved head, or an incomplete file list.\n\n" +
+				`${DOCS}/pull-requests.md#land-bot-pull-requests`,
+		)
+		.argument("<pr>", PR_ARGUMENT)
+		.requiredOption("--head <sha>", "Judge this full 40-character lowercase head SHA")
+		.option("--deny <pattern...>", "Hand off a PR changing a path matching any of these patterns")
+		.option(
+			"--github-output",
+			"Write request_landing=true or false to $GITHUB_OUTPUT, and print a handoff as a workflow notice",
+		)
+		.action((value: string, options: { head: string; deny?: string[]; githubOutput?: boolean }) => {
+			if (!/^[\da-f]{40}$/.test(options.head)) throw new UsageError("--head needs a full 40-character lowercase SHA");
+			const deny = options.deny ?? [];
+			for (const pattern of deny) {
+				const problem = patternError(pattern);
+				if (problem !== null)
+					throw new UsageError(`--deny ${JSON.stringify(pattern)} is not a path pattern: ${problem}`);
+			}
+			const output = process.env.GITHUB_OUTPUT;
+			if (options.githubOutput && !output) throw new UsageError("--github-output needs GITHUB_OUTPUT set");
+			settle(
+				// It guards a write, so it reads GitHub itself with the caller's own token.
+				(async () => {
+					const [pull] = await pulls([value]);
+					const github = new GitHubReader(reading(cli.github()));
+					return { pull: pull!, result: await classifyBot(github, pull!, { head: options.head, deny }) };
+				})(),
+				({ pull, result }) => {
+					if (!options.githubOutput) return print(JSON.stringify(result));
+					appendFileSync(output!, `request_landing=${result.action === "request_landing"}\n`);
+					if (result.action === "request_landing") return print("The update can request landing");
+					const url = `https://github.com/${pull.owner}/${pull.repo}/pull/${pull.number}`;
+					const notice = `${url} needs a maintainer: ${result.reason}. Turn off any auto-merge an earlier head left on. After review, run: quest merge ${url} --land ${options.head}`;
+					// A path may hold a line break, which would start another workflow command.
+					print(`::notice::${notice.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A")}`);
 				},
 			);
 		});

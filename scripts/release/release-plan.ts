@@ -16,7 +16,7 @@ import { lockChanged } from "./release-lock";
  * `lockChanged`.
  */
 const SHIPS =
-	/^(packages\/(cli|core|github|protocol)\/(src\/|package\.json$)|packages\/land\/src\/land-checks\.ts$|packages\/cli\/(assets\/|bunfig\.toml$)|nix\/|scripts\/|package\.json$|bunfig\.toml$|tsconfig\.json$|flake\.(nix|lock)$|\.github\/workflows\/(release|gate-macos|install-check|batch|promote|platform|npm-publish|ci-alert)\.yml$|\.github\/actions\/)/;
+	/^(packages\/(cli|core|github|protocol)\/(src\/|package\.json$)|packages\/land\/src\/land-checks\.ts$|packages\/cli\/(assets\/|bunfig\.toml$)|nix\/|scripts\/|package\.json$|bunfig\.toml$|tsconfig\.json$|flake\.(nix|lock)$|\.github\/workflows\/(release|gate-macos|install-check|batch|promote|platform|npm-publish|ci-alert|dependabot-land)\.yml$|\.github\/actions\/)/;
 
 export const BUMPS = ["patch", "minor", "major"] as const;
 export type Bump = (typeof BUMPS)[number];
