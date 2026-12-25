@@ -59,6 +59,7 @@ export async function arbitrate(
 		| "rules"
 		| "split"
 		| "contributor"
+		| "trusted"
 		| "given"
 		| "dir"
 		| "env"
@@ -111,6 +112,7 @@ export async function arbitrate(
 				head: change.head,
 				ranges: [`${change.mergeBase}..${change.head}`],
 				readable,
+				trusted: shared.trusted,
 				// A failed turn, as agy's on a dropped connection, passes the question to the next model.
 				failover: true,
 				spent,

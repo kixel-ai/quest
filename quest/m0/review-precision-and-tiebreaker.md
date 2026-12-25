@@ -23,4 +23,3 @@ Implementation:
 
 - [Blow up review courtroom, tiebreaker, checkpoint locks, and quest advise](/quest/m0/drop-review-courtroom-and-advise.md) - retires anonymous cross-judging, tiebreaker, and advisor checkpoints
 - [Read out the Claude review pilot (claude-ask)](/quest/m1/experiments/claude-review-readout.md) - tracks `/code-review` vs direct `ask`
-- [Sandbox Claude reviewers instead of relying on dontAsk](/quest/m0/claude-reviewer-sandbox.md) - cuts Bash denials inside Claude review subagents

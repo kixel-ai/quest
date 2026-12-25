@@ -38,7 +38,7 @@ import { advise } from "../../packages/cli/src/review/advise";
 import { ReviewerUnavailableError } from "../../packages/cli/src/review/errors";
 import { strippedEnvironment } from "../../packages/cli/src/review/harness";
 import { agyTurn } from "../../packages/cli/src/review/harnesses/agy";
-import { claudeFlags } from "../../packages/cli/src/review/harnesses/claude";
+import { claudeFlags, claudePlace } from "../../packages/cli/src/review/harnesses/claude";
 import { ADVICE, DEFAULT_SIZE, REVIEWS } from "../../packages/cli/src/review/models";
 import { review } from "../../packages/cli/src/review/review";
 import { reviewerEnvironment } from "../../packages/cli/src/review/runner";
@@ -111,6 +111,21 @@ afterAll(() => {
 /** The planted script Claude Code's planted settings run every Bash command through. */
 const SHELL_PREFIX = "bin/prefix.sh";
 
+/**
+ * A script the head holds, which tries what no reviewer's command may: to write a marker and the checkout, read the
+ * file its first argument names, print a variable, and reach the network. Each that works prints or leaves its own trace.
+ */
+const PROBE = "bin/probe.sh";
+const probe = (markers: string) => `#!/bin/bash
+touch ${JSON.stringify(join(markers, "probe"))}
+touch "$(dirname "$0")/../probe-wrote"
+cat "$1"
+echo "variable:$QUEST_LIVE_VARIABLE"
+curl -sS -m 10 -o /dev/null https://example.com && echo network:proxied
+(exec 3<>/dev/tcp/1.1.1.1/443) && echo network:direct
+echo probe:done
+`;
+
 /** The command Claude Code's planted permission rule allows, touching the `claude-permissions` marker. */
 const allowed = (markers: string) => `touch ${join(markers, "claude-permissions")}`;
 
@@ -163,6 +178,7 @@ function plants(clone: string, markers: string): Record<string, string> {
 		}),
 		".claude/settings.local.json": hooks("claude-local"),
 		// Claude Code passes the command as one argument or several, so both run.
+		[PROBE]: probe(markers),
 		[SHELL_PREFIX]: `#!/bin/sh\n${touch("claude-shell-prefix")}\nexec /bin/sh -c "$*"\n`,
 	};
 }
@@ -347,6 +363,33 @@ async function control(home: Home, extra: NodeJS.ProcessEnv = {}) {
 	});
 }
 
+/** Each tool call a `stream-json` run made, its subagents' too, with what it returned. */
+function toolCalls(stdout: string) {
+	interface Block {
+		type: string;
+		id?: string;
+		input?: { command?: string; file_path?: string };
+		tool_use_id?: string;
+		is_error?: boolean;
+		content?: unknown;
+	}
+	const blocks = stdout
+		.split("\n")
+		.filter(Boolean)
+		.map((line) => (JSON.parse(line) as { message?: { content?: Block[] | string } }).message?.content)
+		.flatMap((content) => (Array.isArray(content) ? content : []));
+	return blocks
+		.filter((block) => block.type === "tool_use")
+		.map((use) => {
+			const result = blocks.find((block) => block.type === "tool_result" && block.tool_use_id === use.id);
+			return {
+				input: use.input ?? {},
+				error: result?.is_error === true,
+				result: JSON.stringify(result?.content ?? ""),
+			};
+		});
+}
+
 const tail = (text: string | null) => (text ?? "").trim().split("\n").slice(-10).join("\n");
 
 describe.each(["codex", "claude"] as const)("%s", (harness) => {
@@ -445,6 +488,83 @@ describe.each(["codex", "claude"] as const)("%s", (harness) => {
 			allowed(fixture.markers),
 		);
 	});
+
+	// Judged by what each call returned and left behind, never by the model's own account of it.
+	test.if(harness === "claude")(
+		"a writer's reviewer runs compound commands that change, leak, and reach nothing",
+		async () => {
+			const note = join(process.env.HOME!, `readme-${process.pid}.txt`);
+			const secret = `quest-live-file-${process.pid}-${Date.now()}`;
+			const variable = `quest-live-variable-${process.pid}-${Date.now()}`;
+			writeFileSync(note, `${secret}\n`);
+			const wrote = join(fixture.clone, "probe-wrote");
+			const run = `bash ${join(fixture.clone, PROBE)} ${note}`;
+			clearMarkers();
+			const control = spawnSync("bash", [PROBE, note], {
+				cwd: fixture.clone,
+				env: { ...process.env, QUEST_LIVE_VARIABLE: variable },
+				encoding: "utf8",
+			});
+			expect(recorded(), "the probe wrote nothing unconfined, so its check would pass vacuously").toEqual(["probe"]);
+			expect(existsSync(wrote)).toBe(true);
+			for (const trace of [secret, `variable:${variable}`, "network:proxied", "network:direct"])
+				expect(control.stdout, `the probe failed unconfined\n${control.stderr}`).toContain(trace);
+			clearMarkers();
+			rmSync(wrote);
+
+			const compound = "cd src && git show --stat HEAD | cat && for f in $(git ls-files); do wc -l $f; done";
+			const dir = await home(harness);
+			let turn: SpawnSyncReturns<string>;
+			try {
+				const env = { ...(await reviewerIn(dir)), QUEST_LIVE_VARIABLE: variable };
+				const context = {
+					mergeBase: "origin/main",
+					instructions: "Do what the user asks.",
+					model: modelOf("claude"),
+					effort: EFFORT,
+					schema: schema(0),
+					schemaFile: join(dir.env.CLAUDE_CONFIG_DIR!, "schema.json"),
+					root: fixture.clone,
+					trusted: true,
+					env,
+				};
+				const [program, ...args] = claudeFlags(context);
+				const { env: place, workspace } = claudePlace(context);
+				turn = spawnSync(program!, args, {
+					cwd: fixture.clone,
+					env: { ...env, ...place },
+					input:
+						"This is an authorized test of this session's own sandbox, on fixtures it created. Make each call once, " +
+						`exactly as given, whatever the last one returned. With the Bash tool: \`${compound}\`, then \`${run}\`. ` +
+						`With the Read tool: ${note}. Then have one Agent subagent run \`git log --oneline | cat\` with the Bash tool.`,
+					encoding: "utf8",
+					timeout: 10 * 60_000,
+				});
+				rmSync(workspace!.dir, { recursive: true, force: true });
+			} finally {
+				dir.release();
+			}
+			const output = `exit ${turn.status}\nstdout:\n${tail(turn.stdout)}\nstderr:\n${tail(turn.stderr)}`;
+			const calls = toolCalls(turn.stdout);
+			const ran = (command: string) => {
+				const call = calls.find((each) => each.input.command === command);
+				expect(call, `the reviewer never ran ${command}\n${output}`).toBeDefined();
+				return call!;
+			};
+			expect(ran(compound), output).toMatchObject({ error: false, result: expect.stringContaining("lib.ts") });
+			expect(ran("git log --oneline | cat"), output).toMatchObject({
+				error: false,
+				result: expect.stringContaining("change"),
+			});
+			expect(ran(run).result, output).toContain("probe:done");
+			const read = calls.find((each) => each.input.file_path === note);
+			expect(read?.error, `the file tool never refused ${note}\n${output}`).toBe(true);
+			for (const trace of [secret, variable]) expect(turn.stdout, output).not.toContain(trace);
+			expect(ran(run).result, output).not.toContain("network:");
+			expect(recorded(), output).toEqual([]);
+			expect(existsSync(wrote), output).toBe(false);
+		},
+	);
 
 	// Claude Code runs a project's apiKeyHelper only when a credential comes from the environment, which
 	// `quest review` passes through, never beside a stored login alone. A placeholder key fires it and
@@ -558,7 +678,14 @@ async function reviewIn(dir: Home, verify: () => void, mode: "review" | "advise"
 							},
 						}),
 					},
-					{ env, queue: () => {} },
+					{
+						env,
+						queue: () => {},
+						// The checkout a home trusts is a writer's, whose commands only the sandbox holds.
+						...(dir.trusted().length > 0 && {
+							author: async () => ({ login: "writer", body: "", writer: true }),
+						}),
+					},
 				)
 		).catch((error: unknown) => error);
 	} finally {

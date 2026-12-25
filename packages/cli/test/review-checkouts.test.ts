@@ -540,12 +540,15 @@ fakes("claude reviews read-only with the base's instructions, then reports in th
 	expect(second.argv[second.argv.indexOf("--resume") + 1]).toBe(first.argv[first.argv.indexOf("--session-id") + 1]);
 	for (const call of [first, second]) {
 		const at = (flag: string) => call.argv[call.argv.indexOf(flag) + 1];
+		// No PR names an author who can push.
 		expect(at("--permission-mode")).toBe("dontAsk");
 		// No settings file, so not even the user's own allow rules apply.
 		expect(at("--setting-sources")).toBe("");
 		expect(at("--tools")).toBe("Read,Grep,Glob,Bash,Agent");
 		// No other session steers a round, though no settings file loads.
-		expect(at("--settings")).toBe('{"crossSessionInbound":"refuse"}');
+		const settings = JSON.parse(at("--settings")!);
+		expect(settings.crossSessionInbound).toBe("refuse");
+		if (process.platform !== "win32") expect(settings.sandbox.failIfUnavailable).toBe(true);
 		expect(at("--model")).toBe("opus");
 		expect(at("--effort")).toBe("low");
 		expect(call.instructions).toContain("BASE-ROOT rule");

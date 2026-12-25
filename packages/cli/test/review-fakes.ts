@@ -169,6 +169,11 @@ export const FAKES: Record<string, string> = {
 const fs = require("node:fs");${LOG}
 const argv = process.argv.slice(2);
 const stdin = fs.readFileSync(0, "utf8");
+// The sandbox check, which no test counts as a call: FAKE_NO_SANDBOX says why the host has none.
+if (argv.includes("-p") && stdin === "") {
+	console.error(process.env.FAKE_NO_SANDBOX ? "Error: sandbox required but unavailable: " + process.env.FAKE_NO_SANDBOX : "Error: Input must be provided");
+	process.exit(1);
+}
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(CLAUDE|CODEX|ANTHROPIC|FAKE_HOST|PATH$)/.test(k)));
 // The directory --add-dir lets it read, as it stood.
 const extra = argv.includes("--add-dir") ? argv[argv.indexOf("--add-dir") + 1] : undefined;

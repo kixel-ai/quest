@@ -37,6 +37,8 @@ export interface Question<T = unknown, E extends Model = ReviewModel> {
 	tools?: string;
 	/** A directory outside `cwd` that a Claude model may read, which the prompt names files in, and `ranges`' diffs go to. */
 	readable?: string;
+	/** Whether the change's author can push to the base; see {@link Context.trusted}. */
+	trusted?: boolean;
 	/** The head a CLI with no shell reads an export of, and each `git diff` range the prompt names, as it names it. */
 	head?: string;
 	ranges?: string[];
@@ -119,6 +121,7 @@ export async function ask<T, E extends Model = ReviewModel>(
 				schemaFile,
 				...(question.tools !== undefined && { tools: question.tools }),
 				...(question.readable !== undefined && { readable: question.readable }),
+				...(question.trusted !== undefined && { trusted: question.trusted }),
 				...(question.head !== undefined && { head: question.head }),
 				...(question.ranges !== undefined && { ranges: question.ranges }),
 				...(cli.codexRoute && { codexRoute: cli.codexRoute }),

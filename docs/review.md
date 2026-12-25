@@ -215,6 +215,34 @@ session may instead prefix another round or `--new` with `QUEST_AFK_UNLOCK=1`,
 which unlocks the same way but only once until the user's next unlock, even
 across `--new`, and never for `--accept` or an advisor hand-back. A PR's own build is never locked.
 
+### Claude Code's sandbox
+
+Every Bash command a Claude reviewer or its subagents run is confined by Claude Code's own sandbox (`bwrap` on
+Linux, Seatbelt on macOS), while the CLI itself still reaches its model. A command:
+
+- writes nothing but the session's temporary directory: the checkout, its shared
+  Git directory, and the diff files are read-only
+- reaches no network and no Unix socket
+- finds the home, runtime, and temporary directories hidden but for the checkout, its Git directory,
+  `PATH`'s programs, and the sources Cargo, rustup, Bun, pnpm, and Go keep, and
+  never sees quest's own review state or a login that a
+  variable such as `CLAUDE_CONFIG_DIR` or `CODEX_HOME` keeps elsewhere
+- inherits only plain variables such as `PATH`, `HOME`, and the locale, and the Git settings quest makes for a detached checkout
+
+The file tools run outside the sandbox, so Claude Code's rules limit them to
+the checkout, the diff files, those sources, `/usr`, and `/nix/store`, by where a symlink leads.
+
+On a PR whose author can push to the base, any command runs that way,
+pipelines and loops included. A script the change holds could then run, but not
+write or connect; it could still read, and so print, what your user can read
+outside the hidden directories, such as under `/etc`. On a contributor's PR, or where no PR names an author (as with
+`--base` and `--head`, or `quest advise`), a command must also be one Claude Code judges read-only (`dontAsk`), so
+nothing the change holds runs.
+
+Linux needs `bwrap` and `socat` on `PATH`. Where the sandbox cannot start, or the checkout holds the home
+directory, Claude Code counts as unavailable and its seat passes on. Windows has no such sandbox,
+so there Claude Code runs without it, in `dontAsk` mode for every PR.
+
 ### Judging Codex's findings
 
 Claude reads the change before it sees any of Codex's findings. The turn that
@@ -304,21 +332,23 @@ quest cannot read.
 rounds continue that branch's session.
 
 The reviewer is read-only: Codex in its `read-only` sandbox, ignoring
-execpolicy rules, and Claude Code with only read tools and the Bash commands it
-judges read-only, in `dontAsk` mode. Its instructions say the base's files and
+execpolicy rules, and Claude Code with only read tools and [Bash in a
+sandbox](#claude-codes-sandbox). Its instructions say the base's files and
 `REVIEW.md` are all it needs, and that it runs no builds, tests, or `quest`
 commands. Codex leaves out its skills catalog; it still loads the user's
 `$CODEX_HOME/AGENTS.md`, which no setting skips and a separate home would
-split the login, so the reviewer is told to disregard it. Claude Code loads no settings files, so no
-allow rule, even the user's own, widens that. Codex skips the user's config,
+split the login, so the reviewer is told to disregard it. Claude Code loads no settings files, so
+none, even the user's own, loosens its sandbox. Codex skips the user's config,
 whose project trust would load the checkout's `.codex/config.toml` and start its
 MCP servers outside the sandbox. Whether those flags isolate is up to each
 CLI's release, so `just review-sandbox`, in this repository, plants project MCP
 servers and hooks for both CLIs on a head, and for Claude Code local settings,
 an allow rule, an `env` shell prefix, an API key helper, and a status line. It
 runs `quest review` with the installed CLIs and copies of your logins, and
-fails if any of it runs, the review trusts a new directory, or the reviewer's
-flags let the planted rule allow a command. Claude Code and Codex run with a fresh
+fails if any of it runs, the review trusts a new directory, the reviewer's
+flags let the planted rule allow a command, or a planted script its Bash runs
+writes, reads a file under `HOME` or an environment variable, or reaches the
+network. Claude Code and Codex run with a fresh
 `HOME` and disposable CLI profiles. A provider launcher must work in that environment,
 including its login status command. A launcher that withholds its
 key there can install a `claude-gateway` command, which the suite runs as `claude`; Claude and

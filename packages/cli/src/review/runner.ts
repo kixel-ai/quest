@@ -274,7 +274,7 @@ export async function turn(cli: Cli, call: Turn, cwd: string, model: string, pha
 		// Some CLIs report provider failures as ordinary messages on successful exits.
 		const message = reply.text?.trim() ?? "";
 		if (API_ERROR.test(message) || LOGIN_ERROR.test(message) || POLICY.test(message)) reply.error ??= message;
-		if (code !== 0 || reply.error !== undefined) {
+		if (code !== 0 || reply.error !== undefined || reply.unsupported !== undefined) {
 			const error = failure(cli, call, model, reply, stderr, ran, phase);
 			if (error instanceof ReviewLimitError && cli.harness === "agy" && error.until !== null) {
 				try {
@@ -329,6 +329,8 @@ function failure(
 	exit: Awaited<ReturnType<typeof run>>,
 	phase: string,
 ): Error {
+	if (reply.unsupported !== undefined)
+		return new ReviewerUnavailableError(cli.harness, "not supported", reply.unsupported);
 	// A revoked login can also return 403. Only the current error can distinguish it from a refusal.
 	if (LOGIN_ERROR.test(reply.error ?? ""))
 		return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);

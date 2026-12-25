@@ -410,6 +410,8 @@ export interface Shared {
 	given: Session["given"];
 	/** The PR author who cannot push to the base, which every reviewer of the run is told. */
 	contributor: Contributor | null;
+	/** Whether the PR's author is known to be able to push to the base; see `Context.trusted`. */
+	trusted: boolean;
 	/** What the branch's earlier rounds settled without a fix, which no reviewer reports again as new. */
 	past: Past[];
 	/** The decisions the branch's earlier rounds flagged, which no reviewer lists again. */
@@ -562,6 +564,7 @@ async function reviewWith(
 		env: cli.env,
 		...(cli.codexRoute && { codexRoute: cli.codexRoute }),
 		readable,
+		trusted: shared.trusted,
 		...(cli.reviewer.isolated && {
 			head: change.head,
 			ranges: [],

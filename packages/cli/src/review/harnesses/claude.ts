@@ -1,15 +1,26 @@
 // Claude Code as a reviewer.
 
-import { existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { saveText } from "../../sys/state-io";
-import { LOGINS } from "../harness";
+import { claudeSandbox, confinable, nameable, requiredSandbox } from "../claude-sandbox";
+import { ReviewerUnavailableError } from "../errors";
+import { LOGINS, privateDirectory } from "../harness";
 import { LIMIT } from "../limit";
+import { reviewerCommand } from "../process";
 import { count, digest, enabled, json, record, set, text } from "../values";
-import type { Context, Reply, Reviewer } from "./types";
+import type { Context, Reply, Reviewer, Turn } from "./types";
 
 /** The cloud providers Claude Code reaches its model through, each with a `CLAUDE_CODE_USE_` switch. */
 const CLAUDE_PROVIDERS = ["BEDROCK", "VERTEX", "FOUNDRY", "MANTLE", "ANTHROPIC_AWS", "ANTHROPIC_GOOGLE_CLOUD"];
+
+/** The tools a reviewer has. */
+const TOOLS = "Read,Grep,Glob,Bash,Agent";
+
+/** The credentials Claude Code reads from the environment. */
+const CREDENTIALS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"];
+const ROUTE_CREDENTIALS = ["ANTHROPIC_AWS_API_KEY", "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_AUTH_TOKEN"];
 
 /** The `CLAUDE_CODE_USE_` switches `env` turns on. */
 const claudeProviders = (env: NodeJS.ProcessEnv) =>
@@ -27,19 +38,22 @@ const authorizes = (headers: string | undefined) =>
 
 /**
  * Claude Code reads no settings files: the checkout's would let a change
- * instruct or hook its reviewer, and an allow rule in any of them, such as the
- * user's own `Bash(gh pr merge *)`, would run under `dontAsk`. It keeps its
- * login. It has no write tools, and `dontAsk` denies every Bash command Claude
- * Code does not itself judge read-only, such as `git diff --output`. Every turn
- * passes the same flags, so the resumed turn reads the review's prompt cache.
+ * instruct or hook its reviewer, and any of them, the user's own included,
+ * could loosen the sandbox its commands run in (see `claudeSandbox`). It keeps
+ * its login. It has no write tools, and refuses what its rules do not allow,
+ * since nobody can be asked. Every turn passes the same flags, so the resumed
+ * turn reads the review's prompt cache.
  */
 export const claude: Reviewer = {
 	status: ["claude", "auth", "status"],
+	supported: (dir, env) => {
+		if (confinable()) startsSandbox(dir, env);
+	},
 	login: LOGINS.claude.command,
 	profile: "CLAUDE_CONFIG_DIR",
-	credentials: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"],
+	credentials: CREDENTIALS,
 	// Claude Code lists these with its credentials, and reads them only while a provider's switch is on.
-	routeCredentials: ["ANTHROPIC_AWS_API_KEY", "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_AUTH_TOKEN"],
+	routeCredentials: ROUTE_CREDENTIALS,
 	// A provider's own settings take effect only while its switch is on. Model choices,
 	// such as ANTHROPIC_MODEL, stay stripped: the review pins its own.
 	connection: [
@@ -84,18 +98,18 @@ export const claude: Reviewer = {
 	review: (context, session, prompt) => ({
 		argv: [...claudeFlags(context), "--session-id", session],
 		stdin: `/code-review ${context.effort} ${context.mergeBase}...HEAD "${prompt.replace(/["\\]/g, "\\$&")}"`,
-		env: {},
+		...claudePlace(context),
 	}),
 	resume: (context, session, prompt) => ({
 		argv: [...claudeFlags(context), "--resume", session, "--json-schema", JSON.stringify(context.schema)],
 		stdin: prompt,
-		env: {},
+		...claudePlace(context),
 	}),
 	// One turn, so the default cache is enough.
 	ask: (context, session, prompt) => ({
 		argv: [...claudeFlags(context), "--session-id", session, "--json-schema", JSON.stringify(context.schema)],
 		stdin: prompt,
-		env: {},
+		...claudePlace(context),
 	}),
 	// A spent limit shows up as a rejected rate_limit_event carrying its reset, or a
 	// billing_error, or otherwise only in the failed turn's message.
@@ -133,6 +147,10 @@ export const claude: Reviewer = {
 					LIMIT.test(`${error ?? ""}\n${stderr}`)
 				)
 					limited = { until: null, outranksLogin: false };
+				if (result?.startup_failure_reason === "sandbox_required_unavailable")
+					return {
+						unsupported: (Array.isArray(result.errors) && text(result.errors[0])) || "claude has no sandbox here",
+					};
 				if (result === undefined) return { session, error: "claude printed no result", noResult: true, limited };
 				const usage = record(result.usage) ?? {};
 				let input = count(usage.input_tokens) + count(usage.cache_read_input_tokens);
@@ -164,10 +182,50 @@ export const claude: Reviewer = {
 	},
 };
 
+/**
+ * Refuse a host whose sandbox Claude Code cannot start. Asked of the CLI, whose install may bring its own `bwrap`: given
+ * no prompt, it ends before any model call, and names a missing sandbox before a missing prompt.
+ */
+function startsSandbox(dir: string, env: NodeJS.ProcessEnv): void {
+	const command = reviewerCommand("claude", ["-p", "--setting-sources", "", "--settings", requiredSandbox], env);
+	// Bounded, since this blocks every seat's status check while it runs.
+	const { stdout, stderr } = spawnSync(command.file, command.args, {
+		cwd: dir,
+		env: command.env,
+		input: "",
+		encoding: "utf8",
+		timeout: 60_000,
+	});
+	const refused = /^.*sandbox required but unavailable.*$/im.exec(`${stdout ?? ""}\n${stderr ?? ""}`);
+	if (refused) throw new ReviewerUnavailableError("claude", "not supported", refused[0].trim());
+}
+
+/** Whether Claude Code's sandbox confines the commands of `context`'s turns; a question about data alone runs none. */
+const sandboxed = (context: Context) => confinable() && (context.tools ?? TOOLS).split(",").includes("Bash");
+
+/**
+ * Claude Code's temporary directory for one turn: its commands' output passes through files there, which they must
+ * read under Seatbelt, and its usual place also holds other sessions'. Its path is the same on every turn, as flags are.
+ */
+const temporary = (context: Context) =>
+	join(realpathSync("/tmp"), `quest-claude-${digest(`${context.root}\0${context.readable ?? ""}`)}`);
+
+/** What a turn runs with beside its flags: in the checkout, with a temporary directory removed once it ends. */
+export function claudePlace(context: Context): Pick<Turn, "env" | "workspace"> {
+	if (!sandboxed(context)) return { env: {} };
+	const dir = privateDirectory(temporary(context));
+	// No sandbox setting can withhold a variable whose name holds punctuation, so the CLI itself goes without.
+	const dropped = Object.keys(context.env).filter((name) => !nameable(name));
+	const env = { ...Object.fromEntries(dropped.map((name) => [name, undefined])), CLAUDE_CODE_TMPDIR: dir };
+	return { env, workspace: { dir, cwd: context.root } };
+}
+
 /** The same file path on every turn keeps the instructions in Claude's prompt cache. */
 export function claudeFlags(context: Context): string[] {
 	const instructions = join(dirname(context.schemaFile), `instructions-${digest(context.instructions)}.txt`);
 	if (!existsSync(instructions)) saveText(instructions, context.instructions);
+	const confined = sandboxed(context);
+	const trusted = confined && context.trusted === true;
 	return [
 		"claude",
 		"-p",
@@ -175,19 +233,42 @@ export function claudeFlags(context: Context): string[] {
 		"--output-format",
 		"stream-json",
 		"--verbose",
+		// `default` runs what the allow rules name and refuses the rest, as nobody can be asked. `dontAsk` also refuses each
+		// command Claude Code does not judge read-only, sandboxed or not, which only an untrusted change or a platform
+		// with no sandbox needs.
 		"--permission-mode",
-		"dontAsk",
+		trusted ? "default" : "dontAsk",
 		"--setting-sources",
 		"",
-		// `--setting-sources ""` skips the person's `refuse`, and dontAsk counts as prompting, so with no value
+		// `--setting-sources ""` skips the person's `refuse`, and both modes count as prompting, so with no value
 		// the reviewer would take messages from any session that doesn't bypass prompts. Needs Claude Code 2.1.224
 		// or later; checked against 2.1.330. `--tools` leaves out SendMessage and ListAgents, so none is denied.
 		"--settings",
-		JSON.stringify({ crossSessionInbound: "refuse" }),
+		JSON.stringify({
+			crossSessionInbound: "refuse",
+			...(confined &&
+				claudeSandbox({
+					root: context.root,
+					env: context.env,
+					credentials: [
+						...CREDENTIALS,
+						...ROUTE_CREDENTIALS,
+						"ANTHROPIC_CUSTOM_HEADERS",
+						"CLAUDE_CODE_MESSAGING_TOKEN",
+						"AWS_BEARER_TOKEN_BEDROCK",
+						"AWS_ACCESS_KEY_ID",
+						"AWS_SECRET_ACCESS_KEY",
+						"AWS_SESSION_TOKEN",
+					],
+					trusted,
+					temporary: temporary(context),
+					...(context.readable !== undefined && { readable: context.readable }),
+				})),
+		}),
 		"--strict-mcp-config",
 		...(context.readable === undefined ? [] : ["--add-dir", context.readable]),
 		"--tools",
-		context.tools ?? "Read,Grep,Glob,Bash,Agent",
+		context.tools ?? TOOLS,
 		"--append-system-prompt-file",
 		instructions,
 		"--model",

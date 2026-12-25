@@ -747,7 +747,7 @@ test("a question about data alone runs with no tools on either CLI", () => {
 		effort: "low",
 		schema: {},
 		schemaFile: join(tempDir(), "s.json"),
-		root: "/r",
+		root: import.meta.dirname,
 		ranges: [],
 		env: {},
 	};

@@ -32,6 +32,11 @@ export interface Context {
 	tools?: string;
 	/** A directory outside the checkout that Claude may also read, such as one holding a diff too large for the prompt. */
 	readable?: string;
+	/**
+	 * Whether the change's author can push to the base, so Claude may run any command its sandbox confines. Otherwise,
+	 * as for a contributor's PR or an author nobody looked up, it runs only those Claude Code judges read-only.
+	 */
+	trusted?: boolean;
 	/** The head whose tracked files a CLI with no shell, as agy, reads from an export; none for a question about data. */
 	head?: string;
 	/** Each `git diff` range the prompt names, as it names it, which a CLI with no shell is handed as a file. */
@@ -75,6 +80,8 @@ export interface Reply {
 	structured?: unknown;
 	usage?: Omit<Usage, "turn">;
 	error?: string;
+	/** Why this host cannot run the CLI as quest confines it, found only when the turn started. */
+	unsupported?: string;
 	/** The API's HTTP status when the turn failed on an API error, if the CLI reports one. */
 	status?: number;
 	/** The CLI ended without the final result event, so `error` is only the reader's fallback, not the CLI's own. */

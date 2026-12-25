@@ -352,6 +352,8 @@ async function reviewHead(
 		// Read once, outside every reviewer's sandbox.
 		writers: author?.comments ?? [],
 		contributor,
+		// An author nobody could look up, as with no PR, is not taken for one who can push.
+		trusted: author?.writer === true,
 		dir,
 		diffs: statePath.replace(/\.json$/, ""),
 		env: deps.env,

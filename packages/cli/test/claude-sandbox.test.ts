@@ -1,0 +1,182 @@
+import { expect, test } from "bun:test";
+import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
+import { worktreeEnvironment } from "../src/review/base";
+import { claudeSandbox } from "../src/review/claude-sandbox";
+import { ReviewerUnavailableError } from "../src/review/errors";
+import { exportHead } from "../src/review/export";
+import { claudeFlags } from "../src/review/harnesses/claude";
+import { readiness } from "../src/review/host";
+import { tempDir } from "./fixture";
+import { fakes, git, quest, setup } from "./review-fakes";
+
+/** A home holding a clone and a linked worktree of it, whose shared repository lies outside the worktree. */
+function layout() {
+	const home = join(realpathSync(tempDir()), "home");
+	const main = join(home, "work", "main");
+	mkdirSync(main, { recursive: true });
+	git(main, "init", "-q", "-b", "main");
+	writeFileSync(join(main, "a.ts"), "export const a = 1;\n");
+	git(main, "add", ".");
+	git(main, "-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qm", "base");
+	const root = join(home, "work", "wt");
+	git(main, "worktree", "add", "-q", "--detach", root);
+	return { home, main, root };
+}
+
+const confine = (root: string, env: NodeJS.ProcessEnv, trusted = true, readable?: string) =>
+	claudeSandbox({
+		root,
+		temporary: "/turn",
+		env,
+		credentials: ["ANTHROPIC_API_KEY"],
+		trusted,
+		...(readable && { readable }),
+	});
+
+test.skipIf(process.platform === "win32")(
+	"commands read the checkout and dependencies in an otherwise hidden home",
+	() => {
+		const { home, main, root } = layout();
+		const readable = join(home, "diffs");
+		const registry = join(home, ".cargo", "registry");
+		const bin = join(home, "bin");
+		for (const dir of [readable, registry, bin, join(main, ".git", "quest"), join(home, ".ssh")])
+			mkdirSync(dir, { recursive: true });
+		const { permissions, sandbox } = confine(root, { HOME: home, PATH: `${bin}:relative:/usr/bin` }, true, readable);
+		const { denyRead, allowRead, denyWrite } = sandbox.filesystem;
+		expect(denyRead).toEqual(expect.arrayContaining([home, join(main, ".git", "quest")]));
+		expect(allowRead.filter((path) => path.startsWith(home) || path === "/turn").sort()).toEqual(
+			["/turn", registry, bin, readable, join(main, ".git"), root].sort(),
+		);
+		// Claude Code would otherwise open each of these to writes.
+		expect(denyWrite).toEqual(expect.arrayContaining([root, join(main, ".git"), readable, home]));
+		// File tools run outside the sandbox, so their rules name no place under home but the dependencies.
+		expect(permissions.allow.filter((rule) => rule.includes(home))).toEqual([`Read(/${registry}/**)`]);
+		expect(permissions.allow).toContain("Bash");
+	},
+);
+
+test.skipIf(process.platform === "win32")("a scratch checkout's commands read the objects it borrows", () => {
+	const { home, main } = layout();
+	const scratch = join(home, "scratch");
+	mkdirSync(scratch);
+	exportHead(main, "HEAD", join(scratch, "checkout"), "keep");
+	const { sandbox } = confine(join(scratch, "checkout"), { HOME: home });
+	expect(sandbox.filesystem.allowRead).toContain(join(main, ".git", "objects"));
+	expect(sandbox.filesystem.allowRead).not.toContain(join(main, ".git"));
+});
+
+test.skipIf(process.platform === "win32")("commands inherit no variable but the plain ones", () => {
+	const { home, root } = layout();
+	const env = { HOME: home, PATH: "/usr/bin", LC_ALL: "C", GH_TOKEN: "x", DATABASE_URL: "x" };
+	const names = confine(root, env).sandbox.credentials.envVars.map(({ name }) => name);
+	expect(names).toEqual(["ANTHROPIC_API_KEY", "DATABASE_URL", "GH_TOKEN"]);
+});
+
+test.skipIf(process.platform === "win32")("a checkout holding the home directory cannot be confined", () => {
+	const { main } = layout();
+	const inner = join(main, "home");
+	mkdirSync(inner);
+	const link = join(tempDir(), "home");
+	symlinkSync(inner, link);
+	for (const home of [main, inner, link]) expect(() => confine(main, { HOME: home })).toThrow(ReviewerUnavailableError);
+});
+
+/** The mode and settings a reviewer of `root` runs with. */
+function flags(root: string, home: string, extra: { trusted?: boolean; tools?: string }) {
+	const argv = claudeFlags({
+		mergeBase: "",
+		root,
+		instructions: "i",
+		model: "m",
+		effort: "low",
+		schema: {},
+		schemaFile: join(tempDir(), "s.json"),
+		env: { HOME: home },
+		...extra,
+	});
+	const at = (flag: string) => argv[argv.indexOf(flag) + 1]!;
+	return { mode: at("--permission-mode"), settings: JSON.parse(at("--settings")) };
+}
+
+test.skipIf(process.platform === "win32")("only a change by a known writer runs commands on the sandbox's word", () => {
+	const { home, root } = layout();
+	const writer = flags(root, home, { trusted: true });
+	expect(writer.mode).toBe("default");
+	expect(writer.settings.sandbox.autoAllowBashIfSandboxed).toBe(true);
+	for (const extra of [{}, { trusted: false }]) {
+		const { mode, settings } = flags(root, home, extra);
+		expect(mode).toBe("dontAsk");
+		expect(settings.permissions.allow).toEqual([]);
+		expect(settings.sandbox.autoAllowBashIfSandboxed).toBe(false);
+	}
+	for (const { settings } of [writer, flags(root, home, {})]) {
+		expect(settings.crossSessionInbound).toBe("refuse");
+		expect(settings.sandbox).toMatchObject({
+			enabled: true,
+			failIfUnavailable: true,
+			allowUnsandboxedCommands: false,
+			network: { allowedDomains: [], strictAllowlist: true },
+		});
+	}
+	// With no command to confine, a host without the sandbox can still answer.
+	expect(flags(root, home, { trusted: true, tools: "" })).toEqual({
+		mode: "dontAsk",
+		settings: { crossSessionInbound: "refuse" },
+	});
+});
+
+const missing = "bubblewrap (bwrap) not installed";
+
+fakes("a host whose sandbox Claude Code cannot start is not ready, and runs no turn", async () => {
+	const s = setup();
+	stubEnv("FAKE_NO_SANDBOX", missing);
+	const ready = await readiness(process.env);
+	expect(ready.find(({ harness }) => harness === "claude")).toMatchObject({
+		state: "unsupported",
+		error: expect.stringContaining(missing),
+	});
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
+	expect(result.code).toBe(3);
+	expect(result.stderr).toContain(missing);
+	expect(s.calls().filter((call) => call.argv.includes("--session-id"))).toEqual([]);
+});
+
+fakes("a sandbox lost after the check counts Claude unavailable", async () => {
+	const s = setup();
+	stubEnv(
+		"FAKE_REVIEW_RESULT",
+		JSON.stringify({ is_error: true, startup_failure_reason: "sandbox_required_unavailable", errors: [missing] }),
+	);
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
+	expect(result.code).toBe(3);
+	expect(result.stderr).toContain(missing);
+});
+
+test.skipIf(process.platform === "win32")(
+	"no spelling of home on PATH opens it, and logins kept elsewhere stay hidden",
+	() => {
+		const { home, root } = layout();
+		const codex = join(realpathSync(tempDir()), "codex");
+		mkdirSync(codex);
+		symlinkSync(home, join(home, "loop"));
+		const env = { HOME: home, PATH: `${home}/:${home}/work/..:${home}/loop`, CODEX_HOME: codex };
+		const { denyRead, allowRead } = confine(root, env).sandbox.filesystem;
+		expect(allowRead.filter((path) => realpathSync(existsSync(path) ? path : "/") === home)).toEqual([]);
+		expect(denyRead).toContain(codex);
+	},
+);
+
+test.skipIf(process.platform === "win32")("commands keep the Git settings quest makes, but none of the user's", () => {
+	const { home, main, root } = layout();
+	git(main, "config", "filter.gen.clean", "./tools/clean.sh");
+	const withheld = (env: NodeJS.ProcessEnv) =>
+		confine(root, env)
+			.sandbox.credentials.envVars.map(({ name }) => name)
+			.filter((name) => name.startsWith("GIT_"));
+	expect(withheld(worktreeEnvironment(root, { HOME: home, PATH: process.env.PATH }))).toEqual([]);
+	const user = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.extraHeader", GIT_CONFIG_VALUE_0: "Authorization: x" };
+	expect(withheld({ HOME: home, ...user })).toEqual(Object.keys(user));
+});
