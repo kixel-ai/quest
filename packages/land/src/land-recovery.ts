@@ -231,7 +231,7 @@ async function repair(
 	const relink = log.includes(`: ${DANGLING}: /`) || log.includes(`: ${UNSIZED}`);
 	if ((conflict || relink) && !contains(root, base.sha, head)) {
 		const merged = mergeBase(root, head, base.sha);
-		const edited = "head" in merged && merged.pruned.length + merged.emptied.length > 0;
+		const edited = "head" in merged && merged.pruned.length + merged.emptied.length + merged.settledDeleted.length > 0;
 		// A generate pass would merge and prune the same tree again, so it must not publish a repair that failed here.
 		if (edited && !repaired(root, base.sha, merged.tree)) throw new Handback(unrepaired(base));
 		if ("head" in merged && (conflict || edited))
@@ -246,7 +246,8 @@ async function repair(
 		const pass = generation(root, head, base.sha);
 		if ("merge" in pass) {
 			// Settling a generated-file conflict lets the merge prune, which the conflicted merge above never reached.
-			if (pass.emptied.length > 0 && !repaired(root, base.sha, pass.merge)) throw new Handback(unrepaired(base));
+			const edited = pass.emptied.length + pass.settledDeleted.length > 0;
+			if (edited && !repaired(root, base.sha, pass.merge)) throw new Handback(unrepaired(base));
 			if (!generator) throw new Handback("[land.generated] needs a configured generator sandbox");
 			if (context.running) return;
 			await checkRepair(github, repository, entry, base.ref, "generate");
@@ -255,7 +256,7 @@ async function repair(
 				event: removal.event,
 				done: regenerate(root, state, number, pass, generator, conflict).then(
 					(next) => {
-						if (next && pass.emptied.length && !repaired(root, base.sha, next)) {
+						if (next && edited && !repaired(root, base.sha, next)) {
 							job.result = { error: new Handback(unrepaired(base)) };
 							return;
 						}

@@ -7,32 +7,8 @@ import { isGenerated, type LandGenerated, MANIFEST_FILE, parseQuestManifest } fr
 import type { Regeneration } from "@kixel-ai/quest-github/review-trust";
 import { BOT, mergeBase } from "./land";
 import { save } from "./land-daemon";
-import { git, tryGit } from "./land-git";
+import { git, mergeConflicts, tryGit, unmerged } from "./land-git";
 import { plainTail, streamTail } from "./land-output";
-
-/** Reject conflicts that Git cannot attribute to a declared path. */
-function unlistedConflict(output: string): string | undefined {
-	const fields = output.split("\0");
-	const tree = fields[0];
-	if (!/^[a-f0-9]{40}$/.test(tree)) throw new Error("invalid protected merge tree");
-	// The conflicted files end at an empty field, which opens the messages.
-	let at = fields.indexOf("", 1);
-	if (at < 0) throw new Error("invalid protected merge output");
-	const conflicts = fields.slice(1, at);
-	const listed = new Set(conflicts);
-	let unlisted: string | undefined;
-	// Each message is its path count, those paths, its type, and its text.
-	for (at++; at < fields.length && fields[at] !== ""; ) {
-		const count = Number(fields[at]);
-		if (!Number.isSafeInteger(count) || count < 0 || at + count + 2 >= fields.length)
-			throw new Error("invalid protected merge message");
-		const named = fields.slice(at + 1, at + 1 + count);
-		if (fields[at + 1 + count].startsWith("CONFLICT") && !named.some((path) => listed.has(path)))
-			unlisted ??= named[0] ?? "an unnamed path";
-		at += count + 3;
-	}
-	return unlisted;
-}
 
 /** A generate pass: what the base declared, the host's merge it starts at, and the parents its commit takes. */
 export interface Generation {
@@ -43,6 +19,8 @@ export interface Generation {
 	parents: string[];
 	/** The emptied epic READMEs `merge` removed, as {@link mergeBase} reports them. */
 	emptied: string[];
+	/** The quests whose deletion `merge` kept over link edits, as {@link mergeBase} reports them. */
+	settledDeleted: string[];
 }
 
 /** `[land.generated]` as the base commit `commit` declares it, or null; throws on an invalid manifest. */
@@ -61,21 +39,14 @@ function declaredGenerated(root: string, commit: string): LandGenerated | null {
 export function generation(root: string, head: string, base: string): Generation | { not: string } {
 	const generated = declaredGenerated(root, base);
 	if (generated === null) return { not: `${base} declares no [land.generated]` };
-	if (contains(root, base, head)) return { generated, merge: head, parents: [head], emptied: [] };
+	if (contains(root, base, head)) return { generated, merge: head, parents: [head], emptied: [], settledDeleted: [] };
 	// A conflict Git names no file for, such as a directory rename split, may fall anywhere.
-	const plain = tryGit(root, ["merge-tree", "--write-tree", "--name-only", "-z", head, base]);
-	if (plain.status !== 0 && plain.status !== 1) throw new Error(`git merge-tree failed: ${plain.stderr.trim()}`);
-	const unlisted = unlistedConflict(plain.stdout);
-	if (unlisted !== undefined) return { not: `the merge conflicts at ${unlisted}, naming no conflicted file` };
+	const unlisted = mergeConflicts(root, head, base).find((conflict) => !conflict.listed);
+	if (unlisted)
+		return { not: `the merge conflicts at ${unlisted.paths[0] ?? "an unnamed path"}, naming no conflicted file` };
 	let not = "";
 	const merged = mergeBase(root, head, base, (dir) => {
-		const entries = git(dir, ["ls-files", "--unmerged", "-z"])
-			.split("\0")
-			.filter(Boolean)
-			.map((line) => {
-				const [mode, oid, stage] = line.slice(0, line.indexOf("\t")).split(" ");
-				return { mode: mode!, oid: oid!, stage: stage!, path: line.slice(line.indexOf("\t") + 1) };
-			});
+		const entries = unmerged(dir);
 		const outside = entries.find((entry) => !isGenerated(generated, entry.path) || entry.mode === "160000");
 		if (entries.length === 0 || outside !== undefined) {
 			not = outside
@@ -93,7 +64,8 @@ export function generation(root: string, head: string, base: string): Generation
 		return true;
 	});
 	if (!("head" in merged)) return { not: not || merged.detail };
-	return { generated, merge: merged.head, parents: [head, base], emptied: merged.emptied };
+	const { emptied, settledDeleted } = merged;
+	return { generated, merge: merged.head, parents: [head, base], emptied, settledDeleted };
 }
 
 /**

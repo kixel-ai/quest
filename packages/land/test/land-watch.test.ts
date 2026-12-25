@@ -2099,6 +2099,51 @@ describe("the watcher's recovery", () => {
 		expect(git(repo.origin, "rev-parse", "refs/heads/branch-4")).toBe(code);
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
 	});
+	for (const kind of ["quest", "epic with a new child", "quest before a failed build"] as const) {
+		const success = kind === "quest";
+		test(`a relinked ${kind} the base deleted is ${success ? "requeued deleted" : "handed back"}`, async () => {
+			const { repo, state, context } = setup();
+			const path = kind.startsWith("epic") ? "quest/m0/group/README.md" : "quest/m0/gone.md";
+			const text = `${kind.startsWith("epic") ? "# Group" : "# [S] Gone"}\n\n## Goal\n\nGone.\n`;
+			const generates = kind === "quest before a failed build";
+			repo.advance({
+				[path]: text,
+				"flake.nix": CACHED_FLAKE,
+				...(generates ? GENERATED : {}),
+			});
+			if (generates) {
+				context.generator = join(state, "generator");
+				writeFileSync(context.generator, '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
+			}
+			const head = repo.pull(5, {
+				[path]: `${text}\n## Related\n\n- [A](/quest/m0/a.md) - a\n`,
+				...(kind.startsWith("epic") ? { "quest/m0/group/new.md": "# [S] New\n\n## Goal\n\nNew.\n" } : {}),
+				// The generate pass settles the same merge, whose finding only checking it sees.
+				...(generates ? { lock: "2\n", "quest/m0/b.md": "# [S] B\n\nNo goal.\n" } : {}),
+			});
+			const built = repo.advance({ [path]: null });
+			const github = {
+				...world(
+					[dropped(5, head, generates ? "failed_checks" : "merge_conflict")],
+					generates ? [failedRun(5, at(3), built)] : [],
+				),
+				origin: repo.origin,
+			};
+			github.now = Date.parse(at(6));
+			const out = await watchPass(REPOSITORY, { state }, deps(github), context);
+			const merged = git(repo.origin, "rev-parse", "refs/heads/branch-5");
+			expect(context.running).toBeUndefined();
+			if (success) {
+				expect(out).toContain(`requeued 5 ${merged}`);
+				expect(git(repo.origin, "rev-parse", `${merged}^1`, `${merged}^2`).split("\n")).toEqual([head, built]);
+				expect(git(repo.origin, "ls-tree", "-r", "--name-only", merged, "--", path)).toBe("");
+			} else {
+				expect(out).toContain("handback 5");
+				expect(merged).toBe(head);
+				expect(github.comments[5].at(-1)!.body).toContain("still leaves quest check findings");
+			}
+		});
+	}
 	for (const dangling of ["finished", "mistyped", "both"] as const) {
 		test(`a failed build's dangling link to a ${dangling} quest ${dangling === "finished" ? "is dropped by merging its base, without a model" : "is handed back"}`, async () => {
 			const { repo, state, context } = setup();

@@ -384,3 +384,35 @@ function mergeLinks(o: Linked, b: Linked, t: Linked): string[] | null {
 		.join("")
 		.split("\n");
 }
+
+/**
+ * Whether `modified` changes nothing in the quest `base` but the entries of `## Required` and `## Related` that open
+ * with a link, and those headings once empty: an edit that means nothing once the other side of a merge deletes the
+ * quest. Prose in those sections counts as a change, as does any edit to a document without a literal `# ` title.
+ */
+export function isLinkOnlyQuestEdit(path: string, base: string, modified: string): boolean {
+	const before = withoutLinks(path, base);
+	return before !== null && before === withoutLinks(path, modified);
+}
+
+/** `text` without what {@link isLinkOnlyQuestEdit} lets change, or null when its title is not a literal `# `. */
+function withoutLinks(path: string, text: string): string | null {
+	const doc = parse(path, text);
+	if (!doc.title?.literal) return null;
+	const lines = text.split("\n");
+	const kept: string[] = [];
+	let from = 0;
+	doc.headings.forEach((heading, index) => {
+		if (!heading.literal || !["Required", "Related"].includes(heading.text)) return;
+		const end = (doc.headings[index + 1]?.line ?? lines.length + 1) - 1;
+		// Lines are 1-based, so the section's body is the 0-based lines from `heading.line` up to `end`.
+		const body = lines.slice(heading.line, end);
+		for (const entry of doc.entries)
+			if (entry.target !== null && entry.line > heading.line && entry.line <= end)
+				body.fill("", entry.line - 1 - heading.line, entry.end - heading.line);
+		const rest = body.filter((line) => line.trim() !== "");
+		kept.push(...lines.slice(from, heading.line - 1), ...(rest.length ? [heading.text, ...rest] : []));
+		from = end;
+	});
+	return [...kept, ...lines.slice(from)].join("\n").trimEnd();
+}

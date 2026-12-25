@@ -331,7 +331,7 @@ export {
 	type WorkspaceKind,
 	workspaceRoot,
 } from "./manifest";
-export { type Chunk, type Clean, type Conflict, LABELS, render, resolveConflicts } from "./merge";
+export { type Chunk, type Clean, type Conflict, isLinkOnlyQuestEdit, LABELS, render, resolveConflicts } from "./merge";
 export { comparePaths, normalize } from "./path";
 export {
 	changesCodeowners,

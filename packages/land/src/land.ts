@@ -8,6 +8,7 @@ import {
 	afkUnsure,
 	emptiedEpics,
 	isHoldLabel,
+	isLinkOnlyQuestEdit,
 	isQuest,
 	MANIFEST_FILE,
 	parseQuestManifest,
@@ -35,7 +36,7 @@ import { LAND_CHECK, pinned, type Reason } from "@kixel-ai/quest-github/land";
 import { contributorClearance } from "@kixel-ai/quest-github/review-trust";
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
 import { classifyCheck, type Needs, reported } from "@kixel-ai/quest-github/status";
-import { git, tryGit } from "./land-git";
+import { git, mergeConflicts, tryGit, unmerged } from "./land-git";
 
 const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
 	number body repository { nameWithOwner } state baseRefName headRefOid mergeStateStatus reviewDecision mergeQueueEntry { enqueuedAt } autoMergeRequest { enabledAt }
@@ -694,6 +695,31 @@ function prunesEmptyEpics(root: string, commit: string): boolean {
 	return parsed.ok && parsed.manifest.land.pruneEmptyEpics;
 }
 
+/**
+ * Settle a conflicted merge of `head` into `onto`, left in `dir`, by keeping each deletion, when every conflict is a
+ * quest one side deleted while the other only edited its links. Returns the quests deleted, or none, with the merge
+ * untouched, when any conflict is anything else.
+ */
+function settleDeleted(dir: string, onto: string, head: string): string[] {
+	const stages = unmerged(dir);
+	const paths = [...new Set(stages.map((entry) => entry.path))];
+	for (const path of paths) {
+		const entries = stages.filter((entry) => entry.path === path);
+		const [base, side] = entries;
+		// Stages come in order, so a base and one side is a deletion. A mode change is no link edit.
+		if (!path.startsWith("quest/") || !isQuest(path) || entries.length !== 2 || base!.stage !== "1") return [];
+		if (!base!.mode.startsWith("100") || side!.mode !== base!.mode) return [];
+		const [before, after] = [base!, side!].map(({ oid }) => git(dir, ["cat-file", "blob", oid]));
+		if (!isLinkOnlyQuestEdit(path, before!, after!)) return [];
+	}
+	// The index shows a deletion against a move the same way, and a directory rename split not at all. The merge driver
+	// may have settled a content conflict; one it left is in the index.
+	const kinds = ["CONFLICT (contents)", "CONFLICT (modify/delete)"];
+	if (paths.length === 0 || !mergeConflicts(dir, onto, head).every(({ type }) => kinds.includes(type))) return [];
+	git(dir, ["update-index", "--force-remove", "--", ...paths]);
+	return paths;
+}
+
 function finishedQuests(dir: string, head: string): Set<string> {
 	// `head...HEAD` diffs from their merge base.
 	return new Set(
@@ -753,13 +779,16 @@ export class MergeWorktree {
 
 	/**
 	 * Merge `head` into `onto`, staged in the worktree, and finish it as `prune` does; no PR hooks or config run.
-	 * `settle`, given a conflicted merge, may resolve every conflict in the worktree and return true to keep it.
+	 * `recovery` also settles conflicts between a quest's deletion and link edits as `settleDeleted` does, so its
+	 * caller must check the tree when `settledDeleted` names any; a queue batch, which nothing checks before its
+	 * push, leaves them conflicted. Its `settle`, given a merge still conflicted, may resolve every conflict in the
+	 * worktree and return true to keep it.
 	 */
 	merge(
 		head: string,
 		onto: string,
 		recovery?: { settle?: (dir: string) => boolean },
-	): ({ tree: string } & Pruned) | { reason: "merge_conflict"; detail: string } {
+	): ({ tree: string; settledDeleted: string[] } & Pruned) | { reason: "merge_conflict"; detail: string } {
 		if (this.at !== onto) git(this.dir, ["reset", "--quiet", "--hard", onto]);
 		if (this.dirty) git(this.dir, ["clean", "--quiet", "-ffdx"]);
 		this.at = null;
@@ -776,14 +805,15 @@ export class MergeWorktree {
 		// `git merge` exits 1 for a conflict; anything else is git or the environment failing, never the PR's fault.
 		if (result.status !== 0 && result.status !== 1)
 			throw new Error(`git merge ${head} onto ${onto} failed: ${`${result.stdout}\n${result.stderr}`.trim()}`);
-		if (result.status !== 0 && !recovery?.settle?.(this.dir))
+		const settledDeleted = result.status !== 0 && recovery ? settleDeleted(this.dir, onto, head) : [];
+		if (result.status !== 0 && !settledDeleted.length && !recovery?.settle?.(this.dir))
 			return { reason: "merge_conflict", detail: `${result.stdout}\n${result.stderr}`.trim() };
 		const pruned = prune(
 			this.dir,
 			recovery ? null : finishedQuests(this.dir, head),
 			this.epics ? removedQuests(this.dir) : [],
 		);
-		return { tree: git(this.dir, ["write-tree"]), ...pruned };
+		return { tree: git(this.dir, ["write-tree"]), settledDeleted, ...pruned };
 	}
 
 	/**
@@ -799,19 +829,23 @@ export class MergeWorktree {
 
 /**
  * A merge whose first parent remains the approved PR head; no PR hooks or config run. `settle`, given the worktree a
- * conflicted merge left, may resolve every conflict there and return true to commit it anyway.
+ * conflicted merge left, may resolve every conflict there and return true to commit it anyway. The caller checks a merge
+ * whose `settledDeleted` names any quest, as {@link MergeWorktree.merge} says.
  */
 export function mergeBase(
 	root: string,
 	head: string,
 	base: string,
 	settle?: (dir: string) => boolean,
-): ({ head: string; tree: string } & Pruned) | { reason: "merge_conflict"; detail: string } {
+): ({ head: string; tree: string; settledDeleted: string[] } & Pruned) | { reason: "merge_conflict"; detail: string } {
 	const worktree = new MergeWorktree(root, base);
 	try {
 		const merged = worktree.merge(head, base, { settle });
 		if ("reason" in merged) return merged;
 		const notes = [
+			...(merged.settledDeleted.length
+				? [`Keep the deletion of ${merged.settledDeleted.join(", ")} over edits to its links alone.`]
+				: []),
 			...(merged.pruned.length ? [`Apply quest check --fix to ${merged.pruned.join(", ")}.`] : []),
 			...(merged.emptied.length ? [`Remove the emptied epics ${merged.emptied.join(", ")}.`] : []),
 		];

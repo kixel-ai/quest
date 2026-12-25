@@ -618,6 +618,22 @@ describe("the watcher's own queue", () => {
 		expect(queued(forge)).toBeNull();
 	});
 
+	test("a waiting pick relinking a quest the base deleted is dropped, so recovery's push runs its checks", async () => {
+		const { forge, queue, pass } = setup();
+		const start = LAUNCH(["a"]);
+		forge.advance({ "quest/m0/gone.md": start });
+		// GitHub runs no PR workflow on a conflicting head, so its required check never reports.
+		forge.pull(
+			"Relink",
+			{ "quest/m0/gone.md": `${start}\n## Related\n\n- [A](/quest/m0/a.md)\n` },
+			{ pull: { runs: [] } },
+		);
+		forge.advance({ "quest/m0/gone.md": null });
+		expect(await pass()).toContain("removed 1");
+		expect(readRemoval(queue.state, 1)!.reason).toBe("merge_conflict");
+		expect(queued(forge)).toBeNull();
+	});
+
 	test.each([
 		[
 			"closed",

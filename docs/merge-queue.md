@@ -190,6 +190,11 @@ and introduce no new quest or manifest findings compared with the base.
 The watcher checks an epic repair both before and after regeneration when
 settling a conflict in `[land.generated]` files.
 
+That base merge also settles a quest one side deleted while the other changed
+only its `## Required` and `## Related` links: the deletion wins, and links to
+the quest are dropped. The repair must introduce no new findings, as above. Any
+other edit to the quest, a move, or a conflict elsewhere hands the PR back.
+
 ## Landing checks
 
 A landing check is a workflow that runs on each push to `[repo] merge` and
