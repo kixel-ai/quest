@@ -1,12 +1,8 @@
 // The host, cache and ingestion panels.
 
 import { expect, test } from "bun:test";
-import {
-	HOST_METRICS_LIMITS,
-	type HostGateRun,
-	type HostMetricsUpload,
-	TASK_CACHE_EVENTS_LIMIT,
-} from "@kixel-ai/quest-core";
+import { HOST_METRICS_LIMITS, type HostGateRun, type HostMetricsUpload } from "@kixel-ai/quest-core/host-metrics";
+import { TASK_CACHE_EVENTS_LIMIT } from "@kixel-ai/quest-protocol/task-cache";
 import { pages } from "../dashboards/pages";
 import { STALE_MINUTES } from "../src/health";
 import { exec, insert, rows } from "../src/shared/clickhouse";

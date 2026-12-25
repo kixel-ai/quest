@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { plan } from "./fast";
 
 const biome = (...files: string[]) => ["biome", "check", "--error-on-warnings", "--no-errors-on-unmatched", ...files];
-const missing = new Set(["packages/core/test/index.test.ts", "packages/core/src/gone.ts"]);
+const missing = new Set(["packages/core/test/toml.test.ts", "packages/core/src/gone.ts"]);
 const exists = (path: string) => !missing.has(path);
 const TSC = ["bun", "run", "tsc", "-b"];
 const bunTest = (...files: string[]) => ["bun", "test", "--timeout", "300000", ...files.map((file) => `./${file}`)];
@@ -45,11 +45,11 @@ test("the server's suites run through the runner that starts ClickHouse", () => 
 });
 
 test("a file without a test here is reported, and a live test never runs", () => {
-	const files = ["packages/core/src/index.ts", "packages/cache/test/cache.test.ts", "test/live/review-sandbox.test.ts"];
+	const files = ["packages/core/src/toml.ts", "packages/cache/test/cache.test.ts", "test/live/review-sandbox.test.ts"];
 	const { commands, untested } = plan(files, exists);
 	expect(commands).toEqual([biome(...files), TSC, bunTest(BOUNDARIES)]);
 	expect(untested).toEqual([
-		"packages/core/src/index.ts: no packages/core/test/index.test.ts; run `just test`",
+		"packages/core/src/toml.ts: no packages/core/test/toml.test.ts; run `just test`",
 		"packages/cache/test/cache.test.ts: needs the Worker's own toolchain; run `just check` and `just test`",
 		"test/live/review-sandbox.test.ts: spends the agent CLIs' logins; run `just review-sandbox`",
 	]);

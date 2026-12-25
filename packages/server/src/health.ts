@@ -2,7 +2,7 @@
 // - `GET /healthz`, unauthenticated: whether ClickHouse answers the read-only user, with no details.
 // - `GET /api/health`, with a query token: structured freshness checks, HTTP 503 while any is degraded.
 
-import type { AlertSource } from "@kixel-ai/quest-core";
+import type { AlertSource } from "@kixel-ai/quest-core/alerts";
 import { json, text } from "@kixel-ai/quest-protocol/http";
 import { bearer, match } from "./auth";
 import type { QueryConfig } from "./query";

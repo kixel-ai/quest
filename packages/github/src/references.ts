@@ -1,6 +1,8 @@
 // The state of the GitHub PRs and issues `## Waiting` items reference, as `quest waiting --check` reads it: one
 // GraphQL query per repository, each number an alias, and REST for each number of a repository GraphQL refused.
-import { type GitHubFact, type GitHubRef, type Repository, refLabel } from "@kixel-ai/quest-core";
+
+import type { Repository } from "@kixel-ai/quest-core/forge";
+import { type GitHubFact, type GitHubRef, refLabel } from "@kixel-ai/quest-core/liveness";
 import { type GitHubReader, type ObjectValue, object, repositoryPath } from "./client";
 
 // GraphQL's node limit allows far more, but a short query keeps one bad number from costing many.

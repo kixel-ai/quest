@@ -1,20 +1,9 @@
 // What the commands that read or edit the quest tree share. An action loads it, since it brings the tree's parser.
 
-import {
-	ancestors,
-	type Blocker,
-	blockers,
-	check,
-	type Doc,
-	formatFinding,
-	label,
-	lookup,
-	onMaintainer,
-	renderBlocker,
-	standingWaits,
-	waitLine,
-	waits,
-} from "@kixel-ai/quest-core";
+import { ancestors, type Doc } from "@kixel-ai/quest-core/doc";
+import { type Blocker, blockers, label, lookup, renderBlocker } from "@kixel-ai/quest-core/ready";
+import { check, formatFinding } from "@kixel-ai/quest-core/rules";
+import { onMaintainer, standingWaits, waitLine, waits } from "@kixel-ai/quest-core/waiting";
 import type { Report } from "../quest/move";
 import { type Snapshot, under } from "../quest/tree";
 import { withinRoot } from "./arguments";

@@ -1,18 +1,17 @@
 // A pull request's current state on GitHub, as facts for an agent to judge: what `quest status` prints.
 
-import {
-	afkUnsure,
-	type Check,
-	handBackWaits,
-	idleReason,
-	type PullRequest,
-	type Reaction,
-	type Repository,
-	type Review,
-	type Signal,
-	type Status,
-	type Thread,
-} from "@kixel-ai/quest-core";
+import type {
+	Check,
+	PullRequest,
+	Reaction,
+	Repository,
+	Review,
+	Signal,
+	Status,
+	Thread,
+} from "@kixel-ai/quest-core/forge";
+import { idleReason } from "@kixel-ai/quest-core/idle";
+import { afkUnsure, handBackWaits } from "@kixel-ai/quest-core/pr-body";
 import { reportedHead } from "./activity";
 import { eachPull } from "./batch";
 import { appOf, contextOutcome } from "./checks";

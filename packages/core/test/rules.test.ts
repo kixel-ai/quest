@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { check, formatFinding, parse } from "../src";
+import { parse } from "../src/doc";
+import { check, formatFinding } from "../src/rules";
 
 const closes = "\n## Closes\n\n- [#1](https://github.com/o/r/issues/1)\n";
 

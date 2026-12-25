@@ -5,16 +5,10 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import {
-	type HeldPull,
-	type HoldEnd,
-	type HoldEnds,
-	type HoldOwner,
-	type HoldState,
-	INGEST,
-	PR_STATE_REFS,
-	parseHolds,
-} from "@kixel-ai/quest-core";
+import type { HeldPull, HoldEnd, HoldEnds } from "@kixel-ai/quest-core/hold";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
+import { type HoldOwner, parseHolds } from "@kixel-ai/quest-protocol/ingest/holds";
+import { type HoldState, PR_STATE_REFS } from "@kixel-ai/quest-protocol/pr-state";
 import { type Calling, callingSession } from "../sys/session";
 import { startTime } from "../sys/supervise";
 import { digest, type Target, writeObject } from "../sys/user-config";

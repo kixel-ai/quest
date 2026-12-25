@@ -5,7 +5,7 @@
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { Repository } from "@kixel-ai/quest-core";
+import type { Repository } from "@kixel-ai/quest-core/forge";
 import { githubRepository, type Remote, readRemote, remoteRepository } from "../packages/cli/src/pr/github";
 import { checkoutRoot, RECOMMENDED_EITHER } from "../packages/cli/src/quest/rules";
 import { claudeLogs, eachLine, parseLine } from "../packages/cli/src/telemetry/session-logs";

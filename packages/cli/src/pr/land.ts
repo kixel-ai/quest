@@ -1,4 +1,4 @@
-import type { LandingReceipt, Method, Repository } from "@kixel-ai/quest-core";
+import type { LandingReceipt, Method, Repository } from "@kixel-ai/quest-core/forge";
 import { array, type GitHub, type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
 import { pin } from "@kixel-ai/quest-github/land";
 import { git } from "../sys/git";

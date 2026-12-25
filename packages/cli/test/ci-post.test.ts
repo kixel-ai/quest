@@ -4,8 +4,9 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-
-import { type CiUpload, parseCi, readJunit, reportDirs, unitNameSegment } from "@kixel-ai/quest-core";
+import { readJunit, reportDirs } from "@kixel-ai/quest-core/ci-reports";
+import { type CiUpload, parseCi } from "@kixel-ai/quest-protocol/ci";
+import { unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
 
 import { batches, type CiPostOptions, ciPost, readBenchmarks } from "../src/ci/ci-post";
 import { tempDir } from "./fixture";

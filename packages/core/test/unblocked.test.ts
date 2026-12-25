@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import { TODAY } from "@kixel-ai/quest-test-support/today";
-import { blockers, check, type Doc, owner, parse, ready, renderBlocker, unblocked, waiting } from "../src";
+import { type Doc, owner, parse } from "../src/doc";
+import { blockers, ready, renderBlocker } from "../src/ready";
+import { check } from "../src/rules";
+import { unblocked, waiting } from "../src/unblocked";
 
 /** A valid tree: each spec quest with its blockers, and the READMEs its directories need as epics. */
 function graph(spec: Record<string, string[]>, milestones = ["m0"]): Doc[] {

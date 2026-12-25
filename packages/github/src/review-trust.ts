@@ -1,15 +1,10 @@
 // Which `quest review` commit statuses count: only one set on a commit of the PR by a user with write access to the base
 // repository, bound to that commit's diff from its merge base. The land gate and `quest status` read the review from
 // them alone, through one walk, so they cannot disagree.
-import {
-	ASK_FIRST_GATES,
-	type AskFirst,
-	type PullRequest,
-	protectedReason,
-	type Repository,
-	type ReviewRecord,
-	type SecurityPass,
-} from "@kixel-ai/quest-core";
+
+import type { PullRequest, Repository, ReviewRecord, SecurityPass } from "@kixel-ai/quest-core/forge";
+import { protectedReason } from "@kixel-ai/quest-core/paths";
+import { ASK_FIRST_GATES, type AskFirst } from "@kixel-ai/quest-core/reviews";
 import { eachPull } from "./batch";
 import {
 	array,

@@ -1,6 +1,6 @@
 // GitHub-specific landing decisions.
 // Keep these outside the tracker-independent quest core.
-import type { LandingReceipt, Method } from "@kixel-ai/quest-core";
+import type { LandingReceipt, Method } from "@kixel-ai/quest-core/forge";
 import type { GitHub } from "./client";
 
 /** GitHub merges these states at once and refuses auto-merge because the PR is clean. */

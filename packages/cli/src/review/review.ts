@@ -16,7 +16,10 @@
 
 import { mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
-import { CLAUDE_ASK, drawExperiment, type FindingOutcome, type Routing, SIZES, type Size } from "@kixel-ai/quest-core";
+import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
+import { CLAUDE_ASK, drawExperiment } from "@kixel-ai/quest-core/experiments";
+import type { Routing } from "@kixel-ai/quest-core/record";
+import type { FindingOutcome } from "@kixel-ai/quest-core/reviews";
 import { securityFinding } from "@kixel-ai/quest-github/review-trust";
 import { REVIEW } from "../quest/context";
 import { git } from "../sys/git";

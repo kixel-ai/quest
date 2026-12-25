@@ -1,16 +1,15 @@
 import { describe, expect, test, vi } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { type BreakageRecord, parseBreakage } from "@kixel-ai/quest-core/breakage";
 import {
-	type BreakageRecord,
-	parseBreakage,
 	parseRecord,
 	parseUpload,
 	parseWorkerUpload,
 	type Role,
 	type SessionRecord,
 	type SessionWait,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/record";
 import { type LoggedWait, logWait, pullWaitKind, readWaits, waitsDirectory } from "../src/pr/waits";
 import { buildRecords } from "../src/telemetry/records";
 import { type Pull, type Session, sessionRecords } from "../src/telemetry/sessions";

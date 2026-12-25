@@ -4,7 +4,7 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { REFERENCE_LINE } from "@kixel-ai/quest-core";
+import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 import { clearLoop, saveLoop, takeLoop } from "../src/pr/loop";
 import { CONTEXT_PACKS, contextPacks } from "../src/quest/context";
 import {

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { INGEST } from "@kixel-ai/quest-core";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { ingestServer, iso, NOW, QUEST_ID, sha } from "./server";
 
 const { post, read } = ingestServer();

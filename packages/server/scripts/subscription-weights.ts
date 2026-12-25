@@ -7,7 +7,7 @@
 // Read-only: `QUEST_INGEST_URL=https://... QUEST_QUERY_TOKEN=... bun packages/server/scripts/subscription-weights.ts
 // [--days 28]` prints JSON.
 
-import { QUERY_PATH } from "@kixel-ai/quest-core";
+import { QUERY_PATH } from "@kixel-ai/quest-protocol/query";
 
 /** One pool-hour as {@link hourlySql} returns it. */
 export interface Hour {

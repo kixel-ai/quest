@@ -1,12 +1,12 @@
 import { spawnSync } from "node:child_process";
+import type { Repository } from "@kixel-ai/quest-core/forge";
 import {
 	CATALOG_REVISION,
-	type Repository,
 	type Role,
 	type Routing,
 	type SessionRecord,
 	UNPRICED_CODE,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/record";
 import {
 	type GitHub,
 	type GitHubReader,

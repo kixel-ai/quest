@@ -1,6 +1,6 @@
 // A PR's title, body, and discussion as GitHub gives them: what `gh pr view --comments` shows, with its review
 // threads' comments too.
-import type { Comment, PullRequest, PullView } from "@kixel-ai/quest-core";
+import type { Comment, PullRequest, PullView } from "@kixel-ai/quest-core/forge";
 import { actor, array, type GitHubReader, type ObjectValue, object, string } from "./client";
 import { readActivity } from "./online-review";
 

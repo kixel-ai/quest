@@ -1,15 +1,9 @@
 // The deletion-only PR that retires a quest claimed with `quest start --base`: `quest merge` opens it into the default
 // branch before that claim's PR lands on its base, so its open PR holds the quest once GitHub deletes the claim
 // branch, and lands it only after that PR merged there.
-import {
-	branchQuest,
-	type PullRequest,
-	Refusal,
-	retireBranch,
-	retirement,
-	retirementBody,
-	retires,
-} from "@kixel-ai/quest-core";
+import { branchQuest, retireBranch, retirement } from "@kixel-ai/quest-core/doc";
+import { type PullRequest, Refusal } from "@kixel-ai/quest-core/forge";
+import { retirementBody, retires } from "@kixel-ai/quest-core/pr-body";
 import { landedHeads } from "@kixel-ai/quest-github/claims";
 import { type GitHub, type ObjectValue, object, repositoryPath, string } from "@kixel-ai/quest-github/client";
 

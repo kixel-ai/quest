@@ -5,7 +5,7 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, un
 import { writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import { InputError } from "@kixel-ai/quest-core";
+import { InputError } from "@kixel-ai/quest-core/forge";
 import { boundedBytes, json } from "@kixel-ai/quest-protocol/http";
 import {
 	DIGEST,

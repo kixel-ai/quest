@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { heartbeat } from "@kixel-ai/quest-cli/telemetry/send";
-import { INGEST } from "@kixel-ai/quest-core";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { DOTTED_TOKEN, ingestServer, NOW } from "./server";
 
 const server = ingestServer();

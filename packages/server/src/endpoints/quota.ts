@@ -1,4 +1,5 @@
-import { INGEST, parseQuota, type QuotaUpload } from "@kixel-ai/quest-core";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
+import { parseQuota, type QuotaUpload } from "@kixel-ai/quest-protocol/quota";
 import type { Sender } from "../auth";
 import { type Ingest, open } from "../endpoint";
 import { type Rows, seconds, u32 } from "../rows";

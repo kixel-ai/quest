@@ -2,45 +2,33 @@
 // one typed action. `plan` is a pure function of those facts: it decides every gate a program can, and names the rest
 // under `judge` for the coordinator. Nothing here writes.
 
+import { refused as causedByRefused } from "@kixel-ai/quest-core/caused";
 import {
-	ARMS,
-	type Arm,
-	ASK_FIRST,
-	AWAITING_PICK_LABEL,
 	ancestors,
-	autoMergeOptOut,
 	branchQuest,
-	type CheckedWait,
-	refused as causedByRefused,
-	checkedWait,
-	type Decider,
 	type Doc,
-	decisions,
-	gate,
 	type HostFacts,
-	handedBack,
 	hostMismatch,
 	hostsNamed,
-	issueReferences,
-	MANIFEST_FILE,
-	type OpenPull,
-	onMaintainer,
-	type PullFiles,
 	QUEST_ROLES,
 	questBranch,
 	questRole,
-	ready,
-	reviewerOutage,
 	SIZES,
 	type Size,
-	type Status,
-	sectionText,
 	size,
 	standingHosts,
-	standingWaits,
-	unblocked,
-	type WaitingQuest,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/doc";
+import type { OpenPull, PullFiles, Status } from "@kixel-ai/quest-core/forge";
+import { AWAITING_PICK_LABEL } from "@kixel-ai/quest-core/hold";
+import { reviewerOutage } from "@kixel-ai/quest-core/idle";
+import { issueReferences } from "@kixel-ai/quest-core/issues";
+import { autoMergeOptOut, MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
+import { type Decider, decisions, handedBack, sectionText } from "@kixel-ai/quest-core/pr-body";
+import { ready } from "@kixel-ai/quest-core/ready";
+import { ARMS, type Arm } from "@kixel-ai/quest-core/record";
+import { ASK_FIRST } from "@kixel-ai/quest-core/reviews";
+import { type CheckedWait, checkedWait, gate, unblocked, type WaitingQuest } from "@kixel-ai/quest-core/unblocked";
+import { onMaintainer, standingWaits } from "@kixel-ai/quest-core/waiting";
 import { openPullRequests } from "@kixel-ai/quest-github/claims";
 import { object, requirements } from "@kixel-ai/quest-github/client";
 import { fileTexts, headFiles, openPullFiles } from "@kixel-ai/quest-github/files";

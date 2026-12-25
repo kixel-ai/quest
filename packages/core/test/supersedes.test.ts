@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { supersededPulls } from "../src/index";
+import { supersededPulls } from "../src/supersedes";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);

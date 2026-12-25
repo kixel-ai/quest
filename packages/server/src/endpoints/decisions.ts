@@ -1,4 +1,5 @@
-import { type DecisionUpload, INGEST, parseDecisions } from "@kixel-ai/quest-core";
+import { type DecisionUpload, parseDecisions } from "@kixel-ai/quest-core/decisions";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { type Ingest, open } from "../endpoint";
 import { instant, type Rows, u16, u32, u64 } from "../rows";
 

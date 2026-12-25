@@ -1,6 +1,6 @@
 // The prompts a reviewer's turns are given.
 
-import { ASK_FIRST } from "@kixel-ai/quest-core";
+import { ASK_FIRST } from "@kixel-ai/quest-core/reviews";
 import type { WriterComment } from "@kixel-ai/quest-github/review-trust";
 import { REVIEW } from "../quest/context";
 import { DIFF_FLAGS } from "./history";

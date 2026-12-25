@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { GITHUB_READ_TOKEN, parseGitHubReadToken } from "@kixel-ai/quest-core";
+import { GITHUB_READ_TOKEN, parseGitHubReadToken } from "@kixel-ai/quest-protocol/ingest/github-token";
 
 import { ingestTokens, tokenDigests } from "../src/auth";
 import { routes } from "../src/main";

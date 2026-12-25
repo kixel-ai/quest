@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 
-import { type Chunk, type Conflict, LABELS, render, resolveConflicts } from "@kixel-ai/quest-core";
+import { type Chunk, type Conflict, LABELS, render, resolveConflicts } from "@kixel-ai/quest-core/merge";
 import { GitInterrupted } from "../sys/git";
 
 /** Git's default conflict marker length. */

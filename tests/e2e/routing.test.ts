@@ -3,7 +3,7 @@
 // PR coverage by host.
 
 import { beforeAll, expect, test } from "bun:test";
-import { ENDED_EXPERIMENTS } from "@kixel-ai/quest-core";
+import { ENDED_EXPERIMENTS } from "@kixel-ai/quest-core/experiments";
 import { pages } from "@kixel-ai/quest-server/dashboards/pages";
 import { parameters, type QueryId, queries } from "@kixel-ai/quest-server/dashboards/queries";
 import { experimentQueries, targets } from "@kixel-ai/quest-server/dashboards/routing";

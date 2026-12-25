@@ -2,7 +2,8 @@
 
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { ALERT_EVENT_LIMIT, ALERT_TEXT_LIMITS, type AlertEvent, INGEST } from "@kixel-ai/quest-core";
+import { ALERT_EVENT_LIMIT, ALERT_TEXT_LIMITS, type AlertEvent } from "@kixel-ai/quest-core/alerts";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 
 import { pages } from "../dashboards/pages";
 import { ingestTokens, tokenDigests } from "../src/auth";

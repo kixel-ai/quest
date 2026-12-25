@@ -2,6 +2,7 @@
 
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import type { Size } from "@kixel-ai/quest-core/doc";
 import {
 	ASK_FIRST_GATES,
 	type AskFirst,
@@ -9,8 +10,7 @@ import {
 	findingOutcomes,
 	outcomeKey,
 	postedCopy,
-	type Size,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/reviews";
 import { type ObjectSchema, parse, SchemaError, type Shape, s } from "@kixel-ai/quest-protocol/schema";
 import { save } from "../sys/state-io";
 import { ReviewInputError } from "./errors";

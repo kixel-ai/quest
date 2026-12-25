@@ -5,7 +5,8 @@ import { accessSync, constants, existsSync, readFileSync, writeFileSync } from "
 import { join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { baseMergeReaches } from "@kixel-ai/quest-cli/pr/base-merge";
-import { afkUnsure, type Repository, type Signal } from "@kixel-ai/quest-core";
+import type { Repository, Signal } from "@kixel-ai/quest-core/forge";
+import { afkUnsure } from "@kixel-ai/quest-core/pr-body";
 import { enabledHead, headBefore } from "@kixel-ai/quest-github/activity";
 import {
 	array,

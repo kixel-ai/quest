@@ -1,11 +1,6 @@
-import {
-	type BreakageRecord,
-	INGEST,
-	parseUpload,
-	type RecordUpload,
-	type SessionRecord,
-	sessionTiming,
-} from "@kixel-ai/quest-core";
+import type { BreakageRecord } from "@kixel-ai/quest-core/breakage";
+import { parseUpload, type RecordUpload, type SessionRecord, sessionTiming } from "@kixel-ai/quest-core/record";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import type { Sender } from "../auth";
 import type { Ingest } from "../endpoint";
 import { instant, type Rows, u32, u64 } from "../rows";

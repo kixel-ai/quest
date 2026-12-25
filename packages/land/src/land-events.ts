@@ -1,6 +1,6 @@
 import { ingestTarget } from "@kixel-ai/quest-cli/telemetry/tokens";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import {
-	INGEST,
 	QUEUE_FAILURE_LIMIT,
 	QUEUE_NAME_LIMIT,
 	QUEUE_REASON_LIMIT,
@@ -8,7 +8,7 @@ import {
 	type QueueFailure,
 	type QueueSnapshot,
 	type QueueUpload,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-protocol/queue";
 import { IDLE_DELAY } from "./land-daemon";
 import type { FailedJob } from "./land-watch";
 

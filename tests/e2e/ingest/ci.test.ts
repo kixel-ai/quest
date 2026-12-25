@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ciPost as questCiPost } from "@kixel-ai/quest-cli/ci/ci-post";
-import { INGEST } from "@kixel-ai/quest-core";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { CI_AUDIENCE, OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
 import { ACTIONS_HOST } from "@kixel-ai/quest-server/endpoints/ci";
 import { ISSUER } from "@kixel-ai/quest-server/oidc";

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseQuota, QUOTA_AGE, type QuotaUpload } from "../src";
+import { parseQuota, QUOTA_AGE, type QuotaUpload } from "@kixel-ai/quest-protocol/quota";
 
 const NOW = Date.parse("2030-03-04T12:00:00Z");
 const AT = NOW / 1000;

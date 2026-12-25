@@ -5,7 +5,8 @@
 	"dependencies": {
 		"@kixel-ai/quest-cli": "workspace:*",
 		"@kixel-ai/quest-core": "workspace:*",
-		"@kixel-ai/quest-github": "workspace:*"
+		"@kixel-ai/quest-github": "workspace:*",
+		"@kixel-ai/quest-protocol": "workspace:*"
 	},
 	"exports": {
 		"./*": "./src/*.ts"

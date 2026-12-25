@@ -7,7 +7,9 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { programName, questCommand, type Repository, shellScript, simpleCommands, unwrap } from "@kixel-ai/quest-core";
+import { simpleCommands } from "@kixel-ai/quest-core/command";
+import type { Repository } from "@kixel-ai/quest-core/forge";
+import { programName, questCommand, shellScript, unwrap } from "@kixel-ai/quest-core/wrappers";
 import { readRemote, remoteRepository } from "../pr/github";
 import { compactedLoop, logCompaction, resumeCommand, spentLoop } from "../pr/loop";
 import { reachBranch, readStarted, saveRoute, saveStarted } from "../review/routing";

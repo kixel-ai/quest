@@ -1,5 +1,5 @@
 // What a coordinator reads of a host before it dispatches there: its platform, capacity, quota, and reviewers.
-import type { Arch, HostFacts, Host as Os } from "@kixel-ai/quest-core";
+import type { Arch, HostFacts, Host as Os } from "@kixel-ai/quest-core/doc";
 import { cachedReadiness, type ReviewerReadiness } from "../review/host";
 import { which } from "../sys/program";
 import type { ProviderQuotaMap } from "../telemetry/provider-quota";

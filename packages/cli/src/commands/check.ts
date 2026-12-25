@@ -32,7 +32,7 @@ export function registerCheck(cli: Cli): void {
 			if (options.branch !== undefined && options.base === undefined) {
 				throw new UsageError("--branch requires --base");
 			}
-			const { check, formatFinding } = await import("@kixel-ai/quest-core");
+			const { check, formatFinding } = await import("@kixel-ai/quest-core/rules");
 			const { manifestProblems, workingTree } = await import("../ci/manifest");
 			const { checkoutRoot, questRoot } = await import("../quest/rules");
 			const { referenceFindings, stubFindings } = await import("../quest/setup");

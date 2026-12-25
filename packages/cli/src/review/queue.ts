@@ -4,13 +4,12 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
 	type FindingOutcome,
-	type MergeUpload,
 	outcomeKey,
-	parseMerges,
 	parseOutcomesRefused,
 	parseReviews,
 	type ReviewUpload,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/reviews";
+import { type MergeUpload, parseMerges } from "@kixel-ai/quest-protocol/ingest/merges";
 import { lockFile } from "../sys/lock";
 import { quarantine } from "../sys/state-io";
 import { digest, MalformedJson, readPrivateJson, type Target, writeObject } from "../sys/user-config";

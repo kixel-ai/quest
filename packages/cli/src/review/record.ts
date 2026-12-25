@@ -1,12 +1,9 @@
 // `quest review` posts each run to Kixel Quest and attests it with a `quest review` commit status on GitHub, on its
 // branch's open PR.
-import {
-	changesCodeowners,
-	type Repository,
-	type ReviewedRun,
-	type ReviewUpload,
-	type RunOutcome,
-} from "@kixel-ai/quest-core";
+
+import type { Repository } from "@kixel-ai/quest-core/forge";
+import { changesCodeowners } from "@kixel-ai/quest-core/paths";
+import type { ReviewedRun, ReviewUpload, RunOutcome } from "@kixel-ai/quest-core/reviews";
 import { landedHeads, openPullRequests, pullsFrom } from "@kixel-ai/quest-github/claims";
 import {
 	CLOCK_SKEW,

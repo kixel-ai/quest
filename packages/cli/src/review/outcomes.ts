@@ -1,6 +1,6 @@
 // What became of each finding across rounds, sessions, and the PRs it was posted on.
 
-import type { FindingOutcome, FindingRef } from "@kixel-ai/quest-core";
+import type { FindingOutcome, FindingRef } from "@kixel-ai/quest-core/reviews";
 import { securityFinding } from "@kixel-ai/quest-github/review-trust";
 import type { Open } from "./seats";
 import { type Session, type State, samePull } from "./state";

@@ -9,7 +9,7 @@ import {
 	parseHostLogEntry,
 	parseHostMetrics,
 	type UnitSaving,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/host-metrics";
 import { drainLog, type HostLogsDependencies, hostLogsPass, metricsDirectory } from "../src/telemetry/host-logs";
 import { tempDir } from "./fixture";
 

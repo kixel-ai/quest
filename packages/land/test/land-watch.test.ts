@@ -1,8 +1,10 @@
 import { committedSources } from "@kixel-ai/quest-cli/quest/tree";
-import { check as checkDocs, parse as parseDoc, parseQueue, type QueueEvent } from "@kixel-ai/quest-core";
+import { parse as parseDoc } from "@kixel-ai/quest-core/doc";
 import { parseQuestManifest } from "@kixel-ai/quest-core/manifest";
+import { check as checkDocs } from "@kixel-ai/quest-core/rules";
 import { EJECTED } from "@kixel-ai/quest-github/land";
 import { bodyDigest, reviewTarget } from "@kixel-ai/quest-github/review-trust";
+import { parseQueue, type QueueEvent } from "@kixel-ai/quest-protocol/queue";
 import { zip } from "@kixel-ai/quest-test-support/zip";
 import { type Alert, Alerts, QUEUE_GRACE } from "../src/land-alerts";
 import { carriedBy, jobsSection } from "../src/land-publish";

@@ -1,4 +1,5 @@
-import { INGEST, parseMerges } from "@kixel-ai/quest-core";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
+import { parseMerges } from "@kixel-ai/quest-protocol/ingest/merges";
 import type { Ingest } from "../endpoint";
 
 export const { path } = INGEST.merges;

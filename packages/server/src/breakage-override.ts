@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { FINDERS, SEVERITIES } from "@kixel-ai/quest-core";
+import { FINDERS } from "@kixel-ai/quest-core/breakage";
+import { SEVERITIES } from "@kixel-ai/quest-core/reviews";
 import { DATABASE } from "./migrate";
 import { type Connection, insert, rows } from "./shared/clickhouse";
 

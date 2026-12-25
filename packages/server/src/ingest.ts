@@ -9,22 +9,19 @@
 // for its own run attempt in a repository of an allowed owner. The App must admit the repositories named by records,
 // reviews, merges and holds. The preflight list is advisory: every post checks admission anew before the first insert.
 
+import type { FindingOutcome, OutcomesRefused } from "@kixel-ai/quest-core/reviews";
+import { boundedBytes, json } from "@kixel-ai/quest-protocol/http";
 import {
-	type FindingOutcome,
-	GITHUB_READ_TOKEN,
-	GITHUB_READ_TOKEN_REJECTED,
-	type HoldUpload,
 	INGEST,
 	INGEST_REPOSITORIES,
 	type IngestKind,
-	type OutcomesRefused,
-	PR_STATE,
-	parsePrStateRequest,
 	REVIEW_DECISION_STATUSES,
 	REVIEW_DECISIONS,
-	TASK_CACHE_EVENTS_PATH,
-} from "@kixel-ai/quest-core";
-import { boundedBytes, json } from "@kixel-ai/quest-protocol/http";
+} from "@kixel-ai/quest-protocol/ingest";
+import { GITHUB_READ_TOKEN, GITHUB_READ_TOKEN_REJECTED } from "@kixel-ai/quest-protocol/ingest/github-token";
+import type { HoldUpload } from "@kixel-ai/quest-protocol/ingest/holds";
+import { PR_STATE, parsePrStateRequest } from "@kixel-ai/quest-protocol/pr-state";
+import { TASK_CACHE_EVENTS_PATH } from "@kixel-ai/quest-protocol/task-cache";
 import { type IngestConfig, refuse, repositories, writerAccess } from "./admission";
 import { bearer, match, type Sender } from "./auth";
 import type { Post, Poster } from "./endpoint";

@@ -1,4 +1,4 @@
-import type { Repository } from "@kixel-ai/quest-core";
+import type { Repository } from "@kixel-ai/quest-core/forge";
 import { type GitHubReader, object, repositoryPath, string } from "./client";
 
 type Access = { kind: "write" } | { kind: "no-write"; role: string } | { unreadable: string };

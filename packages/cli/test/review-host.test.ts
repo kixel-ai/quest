@@ -2,7 +2,7 @@
 
 import { afterEach, expect } from "bun:test";
 import { dirname, join } from "node:path";
-import { SIZES } from "@kixel-ai/quest-core";
+import { SIZES } from "@kixel-ai/quest-core/doc";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { REVIEW_HARNESSES } from "../src/review/harness";
 import { cachedReadiness, READINESS_TTL_MS } from "../src/review/host";

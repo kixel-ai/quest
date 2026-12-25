@@ -2,8 +2,8 @@
 // The user's CONST settings profile (`readerStatements` in migrate.ts) is what makes it read-only and bounded; this
 // handler only authenticates, bounds the request, and picks the output format.
 
-import { QUERY_FORMATS, QUERY_LIMIT, type QueryFormat } from "@kixel-ai/quest-core";
 import { bounded, text } from "@kixel-ai/quest-protocol/http";
+import { QUERY_FORMATS, QUERY_LIMIT, type QueryFormat } from "@kixel-ai/quest-protocol/query";
 import { bearer, match } from "./auth";
 import { type Connection, send } from "./shared/clickhouse";
 

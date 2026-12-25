@@ -1,4 +1,4 @@
-import type { Repository } from "@kixel-ai/quest-core";
+import type { Repository } from "@kixel-ai/quest-core/forge";
 import { array, type GitHubReader, type ObjectValue, object } from "./client";
 
 /**

@@ -1,10 +1,10 @@
+import { bounded, json } from "@kixel-ai/quest-protocol/http";
 import {
 	parseTaskCacheEvent,
 	TASK_CACHE_EVENTS_LIMIT,
 	TASK_CACHE_EVENTS_PATH,
 	type TaskCacheEvent,
-} from "@kixel-ai/quest-core";
-import { bounded, json } from "@kixel-ai/quest-protocol/http";
+} from "@kixel-ai/quest-protocol/task-cache";
 import type { IngestConfig } from "../admission";
 import { bearer, match } from "../auth";
 import { budgeted, type Connection, insert, rows } from "../shared/clickhouse";

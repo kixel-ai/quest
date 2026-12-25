@@ -1,17 +1,10 @@
 import { expect, test } from "bun:test";
 
-import {
-	type Doc,
-	evidence,
-	type Facts,
-	type GitHubFact,
-	handBackItems,
-	parse,
-	type Ref,
-	references,
-	waitItems,
-	waiting,
-} from "@kixel-ai/quest-core";
+import { type Doc, parse } from "@kixel-ai/quest-core/doc";
+import { evidence, type Facts, type GitHubFact, type Ref, references } from "@kixel-ai/quest-core/liveness";
+import { handBackItems } from "@kixel-ai/quest-core/pr-body";
+import { waiting } from "@kixel-ai/quest-core/unblocked";
+import { waitItems } from "@kixel-ai/quest-core/waiting";
 import { TODAY } from "@kixel-ai/quest-test-support/today";
 import { GitHubReader, type ObjectValue } from "../src/client";
 import { lookupReferences } from "../src/references";

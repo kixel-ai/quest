@@ -1,6 +1,7 @@
 // `quest unblocked`: rank ready quests, or explain a blocked one.
 
-import type { Doc, RankedQuest } from "@kixel-ai/quest-core";
+import type { Doc } from "@kixel-ai/quest-core/doc";
+import type { RankedQuest } from "@kixel-ai/quest-core/unblocked";
 import { ARMS, SIZES } from "@kixel-ai/quest-protocol/constants";
 import { s } from "@kixel-ai/quest-protocol/schema";
 import { model } from "../review/roles";
@@ -9,7 +10,8 @@ import { type Cli, DOCS, JsonOption, UsageError } from "./cli";
 
 /** What `quest unblocked --json` prints: each ready quest, and the entries that run it, ranked. */
 const unblockedOutput = async () => {
-	const { hostsNamed, QUEST_ROLES, rankedQuest } = await import("@kixel-ai/quest-core");
+	const { hostsNamed, QUEST_ROLES } = await import("@kixel-ai/quest-core/doc");
+	const { rankedQuest } = await import("@kixel-ai/quest-core/unblocked");
 	return s.array(
 		s.object({
 			...rankedQuest.shape,
@@ -51,7 +53,9 @@ export function registerUnblocked(cli: Cli): void {
 				path: string | undefined,
 				options: { json?: boolean; limit?: number; unclaimed?: boolean; remote: string },
 			) => {
-				const { gating, hosts, questBranch, ready, size, unblocked } = await import("@kixel-ai/quest-core");
+				const { hosts, questBranch, size } = await import("@kixel-ai/quest-core/doc");
+				const { ready } = await import("@kixel-ai/quest-core/ready");
+				const { gating, unblocked } = await import("@kixel-ai/quest-core/unblocked");
 				const { checkout, load, snapshot } = await import("../quest/tree");
 				const { today, treeHelpers } = await import("./tree");
 				const { explain, find, valid } = treeHelpers(cli);

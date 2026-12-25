@@ -1,7 +1,9 @@
 // A PR's writers as Kixel Quest records them: the implementing and iterating sessions' spend on it, which iterates
 // route on.
 
-import { ARMS, type Arm, type PullRef, type PullWriterState, type Size } from "@kixel-ai/quest-core";
+import type { Size } from "@kixel-ai/quest-core/doc";
+import { ARMS, type Arm } from "@kixel-ai/quest-core/record";
+import type { PullRef, PullWriterState } from "@kixel-ai/quest-protocol/pr-state";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { armEntry, type Model, model, sameEntry, WRITERS } from "../review/models";
 import { canonicalModel } from "../telemetry/models-record";

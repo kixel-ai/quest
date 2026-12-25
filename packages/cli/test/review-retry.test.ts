@@ -1,7 +1,7 @@
 // Review attestation is independent of retries by the records queue.
 
 import { afterEach, expect } from "bun:test";
-import { parseReviews } from "@kixel-ai/quest-core";
+import { parseReviews } from "@kixel-ai/quest-core/reviews";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { flushReviews } from "../src/review/queue";
 import { FINDING, fakes, KIXEL, quest, questFrom, setup } from "./review-fakes";

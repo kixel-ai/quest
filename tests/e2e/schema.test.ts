@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { query, SCHEMA_SQL } from "@kixel-ai/quest-cli/telemetry/query";
-import { QUERY_LIMIT } from "@kixel-ai/quest-core";
+import { QUERY_LIMIT } from "@kixel-ai/quest-protocol/query";
 import { tokenDigests } from "@kixel-ai/quest-server/auth";
 import { handleQuery } from "@kixel-ai/quest-server/query";
 import { insert } from "@kixel-ai/quest-server/shared/clickhouse";

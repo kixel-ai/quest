@@ -1,4 +1,5 @@
-import { INGEST, parseQueue, type QueueUpload } from "@kixel-ai/quest-core";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
+import { parseQueue, type QueueUpload } from "@kixel-ai/quest-protocol/queue";
 import type { Sender } from "../auth";
 import { CLOCK_SKEW, type Ingest, open } from "../endpoint";
 import { instant, type Rows, u32, u64 } from "../rows";

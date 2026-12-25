@@ -5,14 +5,14 @@ import { createHash } from "node:crypto";
 import { readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { Repository } from "@kixel-ai/quest-core/forge";
+import type { CredentialSource } from "@kixel-ai/quest-github/client";
+import { githubApp } from "@kixel-ai/quest-protocol/github-app";
 import {
 	GITHUB_READ_TOKEN,
 	GITHUB_READ_TOKEN_REJECTED,
 	parseGitHubReadToken,
-	type Repository,
-} from "@kixel-ai/quest-core";
-import type { CredentialSource } from "@kixel-ai/quest-github/client";
-import { githubApp } from "@kixel-ai/quest-protocol/github-app";
+} from "@kixel-ai/quest-protocol/ingest/github-token";
 import { digest, readObject, writeObject } from "../sys/user-config";
 import { errorDetail, ingestTarget } from "../telemetry/tokens";
 

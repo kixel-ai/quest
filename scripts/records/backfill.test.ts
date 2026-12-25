@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseUpload, type RecordUpload, type SessionRecord } from "@kixel-ai/quest-core";
+import { parseUpload, type RecordUpload, type SessionRecord } from "@kixel-ai/quest-core/record";
 import { withPassLock } from "../../packages/cli/src/telemetry/flush";
 import { flushRequest, type Pending, type SendDependencies } from "../../packages/cli/src/telemetry/send";
 import type { Session } from "../../packages/cli/src/telemetry/sessions";

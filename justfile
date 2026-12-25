@@ -40,10 +40,14 @@ _test tag *args:
         export QUEST_DEV_SHELL=$PWD
         # Only the package-* tasks need the Nix evaluator. Leave setup steps to their dependents.
         picked=$(quest test --query "${args[@]}")
-        # jq ends its lines with CRLF on Windows.
-        names=$(jq -r '.include[] | select(.tier != null and (.task | startswith("package-") | not)) | .task' <<<"$picked" | tr -d "\r")
+        names=$(jq -r '.include[] | select(.tier != null and (.task | startswith("package-") | not)) | .task' <<<"$picked")
         if [[ -z $names ]]; then echo "quest: no affected tests without Nix"; exit 0; fi
-        while read -r task; do args+=(--only "$task"); done <<<"$names"
+        while IFS= read -r task; do
+            # On Windows, jq ends its lines with CRLF, and jq 1.6 has no --binary to stop it. Stripped on its own line,
+            # since Bash takes the quotes of $'\r' literally in "${task%$'\r'}" within args+=(...).
+            task=${task%$'\r'}
+            args+=(--only "$task")
+        done <<<"$names"
         args+=(--no-cache)
     fi
     quest test "${args[@]}"

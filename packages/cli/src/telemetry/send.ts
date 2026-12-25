@@ -8,19 +8,18 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { homedir, setPriority } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
+import type { BreakageRecord, Finder } from "@kixel-ai/quest-core/breakage";
+import type { Repository } from "@kixel-ai/quest-core/forge";
 import {
-	type BreakageRecord,
 	type EndedSession,
-	type Finder,
-	INGEST,
 	parseHeartbeat,
 	parseUpload,
 	type RecordUpload,
-	type Repository,
 	type Routing,
 	type SessionRecord,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/record";
 import { CLOCK_SKEW, GitHub, type GitHubDependencies } from "@kixel-ai/quest-github/client";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { destination, isolatedFrom } from "../pr/claims";
 import { readRemote, remoteRepository } from "../pr/github";
 import type { LoggedWait } from "../pr/waits";

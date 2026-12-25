@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { REFERENCE_LINE } from "@kixel-ai/quest-core";
+import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 import { bodyDigest } from "@kixel-ai/quest-github/review-trust";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { laterPrompt, reviewPrompt } from "../src/review/prompt";

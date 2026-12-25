@@ -2,8 +2,10 @@
 // The asker must be able to push to every repository first; each read then answers only for the repository IDs its refs
 // name.
 
+import { storedSize } from "@kixel-ai/quest-core/doc";
+import type { AskFirst, ReviewDecision } from "@kixel-ai/quest-core/reviews";
+import { json } from "@kixel-ai/quest-protocol/http";
 import {
-	type AskFirst,
 	type HeldPullRef,
 	type HoldState,
 	PR_STATE,
@@ -14,13 +16,10 @@ import {
 	type PullWriterState,
 	parsePrStateRequest,
 	type ReviewAttempt,
-	type ReviewDecision,
 	type ReviewedFinding,
 	type ReviewedSeat,
 	type ReviewReplay,
-	storedSize,
-} from "@kixel-ai/quest-core";
-import { json } from "@kixel-ai/quest-protocol/http";
+} from "@kixel-ai/quest-protocol/pr-state";
 import { type IngestConfig, refuse, repositories, writerAccess } from "../admission";
 import type { Poster } from "../endpoint";
 import { type Connection, rows } from "../shared/clickhouse";

@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 
-import { SIZES } from "@kixel-ai/quest-core";
+import { SIZES } from "@kixel-ai/quest-core/doc";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { logDirectory } from "../pr/waits";
 import { save } from "../sys/state-io";

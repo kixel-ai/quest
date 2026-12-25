@@ -1,4 +1,4 @@
-import type { SubscriptionSeat } from "@kixel-ai/quest-core";
+import type { SubscriptionSeat } from "@kixel-ai/quest-core/subscription-quota";
 import type { parse } from "../../src/endpoints/subscription-quota";
 import { bodies, type Canonical, HOUR, iso, MINUTE, NOW } from "./shared";
 

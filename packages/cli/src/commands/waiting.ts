@@ -6,7 +6,8 @@ import { type Cli, DOCS, JsonOption } from "./cli";
 
 /** What `quest waiting --json` prints: each entry, with its `## Hosts` when it is a quest. */
 const waitingOutput = async () => {
-	const { hostsNamed, waitingQuest } = await import("@kixel-ai/quest-core");
+	const { hostsNamed } = await import("@kixel-ai/quest-core/doc");
+	const { waitingQuest } = await import("@kixel-ai/quest-core/unblocked");
 	return s.array(s.object({ ...waitingQuest.shape, hosts: s.optional(hostsNamed) }));
 };
 
@@ -44,7 +45,9 @@ export function registerWaiting(cli: Cli): void {
 				remote: string;
 				check?: boolean;
 			}) => {
-				const { hosts, waiting, waitLine } = await import("@kixel-ai/quest-core");
+				const { hosts } = await import("@kixel-ai/quest-core/doc");
+				const { waiting } = await import("@kixel-ai/quest-core/unblocked");
+				const { waitLine } = await import("@kixel-ai/quest-core/waiting");
 				const { openDrafts } = await import("../pr/claims");
 				const { checkedWaiting, evidenceColumn } = await import("../pr/liveness");
 				const { checkout } = await import("../quest/tree");

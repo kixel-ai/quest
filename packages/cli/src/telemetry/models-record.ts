@@ -1,6 +1,7 @@
 // A pull request body's `## Models` record, which names the PR's size and each session that implemented it.
 
-import { models, SIZES } from "@kixel-ai/quest-core";
+import { SIZES } from "@kixel-ai/quest-core/doc";
+import { models } from "@kixel-ai/quest-core/pr-body";
 import { ARM_NAMES, type Arm, REVIEWS, WRITER_MODELS, WRITERS } from "../review/models";
 
 /** The fields an `Implementer:` item names, with its model as an ID and `unknown` for what it leaves out. */

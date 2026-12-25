@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { INGEST } from "@kixel-ai/quest-core";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { ingestTokens } from "@kixel-ai/quest-server/auth";
 import { owners } from "@kixel-ai/quest-server/main";
 import { ciPost, ciRun, DOTTED_TOKEN, digest, ingestServer, QUERY_TOKEN, QUEST_ID, record, TOKEN } from "./server";

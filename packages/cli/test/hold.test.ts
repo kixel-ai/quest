@@ -1,4 +1,7 @@
-import { parseMerges } from "@kixel-ai/quest-core";
+import { Refusal } from "@kixel-ai/quest-core/forge";
+import type { HeldPull, HoldEnds } from "@kixel-ai/quest-core/hold";
+import { retirementBody, withoutHandBack } from "@kixel-ai/quest-core/pr-body";
+import { parseMerges } from "@kixel-ai/quest-protocol/ingest/merges";
 import { collaboratorPermission } from "@kixel-ai/quest-test-support/collaborator";
 import { flushReviews } from "../src/review/queue";
 import { tempDir } from "./fixture";
@@ -7,7 +10,6 @@ import { tempDir } from "./fixture";
 import { describe, expect, mock, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type HeldPull, type HoldEnds, Refusal, retirementBody, withoutHandBack } from "@kixel-ai/quest-core";
 import { commit, git, gitRoutes } from "@kixel-ai/quest-core/test/git-history";
 import type { BaseMergeReaches, GitHubDependencies, ObjectValue } from "@kixel-ai/quest-github/client";
 import { object } from "@kixel-ai/quest-github/client";

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { Repository } from "@kixel-ai/quest-core";
+import type { Repository } from "@kixel-ai/quest-core/forge";
 import { points } from "@kixel-ai/quest-test-support/points";
 import { type GitHub, GitHubReader } from "../src/client";
 import { openPullFiles } from "../src/files";

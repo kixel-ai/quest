@@ -2,7 +2,10 @@
 // what endpoints share, never another endpoint or the registry (src/registry.ts), so the `server-skew` check can load one
 // from another commit's tree by its `path` and `parse` alone.
 
-import type { HoldUpload, MergeUpload, RecordUpload, ReviewUpload } from "@kixel-ai/quest-core";
+import type { RecordUpload } from "@kixel-ai/quest-core/record";
+import type { ReviewUpload } from "@kixel-ai/quest-core/reviews";
+import type { HoldUpload } from "@kixel-ai/quest-protocol/ingest/holds";
+import type { MergeUpload } from "@kixel-ai/quest-protocol/ingest/merges";
 import type { Sender } from "./auth";
 import type { Claims } from "./oidc";
 import type { Rows } from "./rows";

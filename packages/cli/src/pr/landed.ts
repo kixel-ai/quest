@@ -9,17 +9,10 @@ import { accessSync, constants, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import {
-	branchQuest,
-	check,
-	type Doc,
-	type Finding,
-	isQuest,
-	issueOwners,
-	issueReferences,
-	MANIFEST_FILE,
-	parse,
-} from "@kixel-ai/quest-core";
+import { branchQuest, type Doc, isQuest, parse } from "@kixel-ai/quest-core/doc";
+import { issueOwners, issueReferences } from "@kixel-ai/quest-core/issues";
+import { MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
+import { check, type Finding } from "@kixel-ai/quest-core/rules";
 import { manifestProblems, type RootFile } from "../ci/manifest";
 import { type CommittedSource, committedSources, hasQuests } from "../quest/tree";
 import { git } from "../sys/git";

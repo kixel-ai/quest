@@ -1,18 +1,18 @@
 // `cli_auto_enqueue`: whether `quest ready` may land the PR it just readied with nobody picking it. It is stricter than
 // a coordinator's auto-merge pick, which settles by judgment what this refuses. Each gate fails closed.
 
+import { refused as causedByRefused } from "@kixel-ai/quest-core/caused";
+import { branchQuest } from "@kixel-ai/quest-core/doc";
 import {
-	autoMergeOptOut,
-	branchQuest,
-	refused as causedByRefused,
 	type FileChange,
-	handedBack,
 	type LandingReceipt,
 	type PullRequest,
-	protectedReason,
 	Refusal,
 	type Status,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/forge";
+import { autoMergeOptOut } from "@kixel-ai/quest-core/manifest";
+import { protectedReason } from "@kixel-ai/quest-core/paths";
+import { handedBack } from "@kixel-ai/quest-core/pr-body";
 import {
 	GitHub,
 	type GitHubDependencies,

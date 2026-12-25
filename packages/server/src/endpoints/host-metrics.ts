@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { type HostMetricsUpload, INGEST, parseHostMetrics } from "@kixel-ai/quest-core";
+import { type HostMetricsUpload, parseHostMetrics } from "@kixel-ai/quest-core/host-metrics";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import type { Sender } from "../auth";
 import { type Ingest, open } from "../endpoint";
 import { type Rows, Unfit } from "../rows";

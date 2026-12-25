@@ -1,5 +1,5 @@
 // When work last happened on an open PR, read from its own GraphQL node so it costs no request.
-import { isHoldLabel } from "@kixel-ai/quest-core";
+import { isHoldLabel } from "@kixel-ai/quest-core/hold";
 import { array, type ObjectValue, object, string } from "./client";
 import { REVIEW_CONTEXT } from "./review-trust";
 

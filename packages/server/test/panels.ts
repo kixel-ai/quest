@@ -2,7 +2,7 @@
 
 import { afterAll, beforeAll, expect } from "bun:test";
 import { createHash } from "node:crypto";
-import { TASK_CACHE_EVENTS_PATH } from "@kixel-ai/quest-core";
+import { TASK_CACHE_EVENTS_PATH } from "@kixel-ai/quest-protocol/task-cache";
 import { parameters, type QueryId, queries } from "../dashboards/queries";
 import { ingestTokens } from "../src/auth";
 import { routes } from "../src/main";

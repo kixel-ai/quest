@@ -44,7 +44,9 @@ export function registerStart(cli: Cli): void {
 
 				options: { release?: boolean; cleared?: boolean; force?: boolean; remote: string; base?: string },
 			) => {
-				const { blockers, hostMismatch, onMaintainer, standingWaits } = await import("@kixel-ai/quest-core");
+				const { hostMismatch } = await import("@kixel-ai/quest-core/doc");
+				const { blockers } = await import("@kixel-ai/quest-core/ready");
+				const { onMaintainer, standingWaits } = await import("@kixel-ai/quest-core/waiting");
 				const { localHost } = await import("../ci/probe");
 				const { target } = await import("../pr/claims");
 				const { parsePull } = await import("../pr/github");

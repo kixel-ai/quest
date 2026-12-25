@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { emptiedEpics, move, remove } from "@kixel-ai/quest-core";
+import { emptiedEpics, move, remove } from "@kixel-ai/quest-core/edit";
 import { openPullRequests } from "@kixel-ai/quest-github/claims";
 import { GitHub, type GitHubDependencies } from "@kixel-ai/quest-github/client";
 import { main } from "../src/main";

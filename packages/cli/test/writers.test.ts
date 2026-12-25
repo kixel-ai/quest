@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { PrStateResponse, PullProgress, PullWriterState } from "@kixel-ai/quest-core";
+import type { PrStateResponse, PullProgress, PullWriterState } from "@kixel-ai/quest-protocol/pr-state";
 
 import { iterateEntry, pullWriters, readPullWriters } from "../src/pr/writers";
 import { postedLevel } from "../src/review/size";

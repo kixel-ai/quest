@@ -1,12 +1,6 @@
 // Each session's record, as the stop hook sends it: its PRs, role, spend, and waits.
-import {
-	branchQuest,
-	type GatedRun,
-	type Role,
-	type Routing,
-	type SessionRecord,
-	type SessionWait,
-} from "@kixel-ai/quest-core";
+import { branchQuest } from "@kixel-ai/quest-core/doc";
+import type { GatedRun, Role, Routing, SessionRecord, SessionWait } from "@kixel-ai/quest-core/record";
 import type { LoggedWait } from "../pr/waits";
 import { checkoutRoot } from "../quest/rules";
 import type { ReachedBranch, Started } from "../review/routing";

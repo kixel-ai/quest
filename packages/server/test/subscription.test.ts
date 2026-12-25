@@ -4,8 +4,8 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-
-import { INGEST, parseSubscriptionQuota } from "@kixel-ai/quest-core";
+import { parseSubscriptionQuota } from "@kixel-ai/quest-core/subscription-quota";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 
 import { ingestTokens } from "../src/auth";
 import { routes } from "../src/main";

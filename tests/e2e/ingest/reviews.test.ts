@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import { postedLevel } from "@kixel-ai/quest-cli/review/size";
 import { reviewedPull } from "@kixel-ai/quest-cli/telemetry/pr-state";
-import { INGEST, PR_STATE, parsePrStateResponse, parseReviews } from "@kixel-ai/quest-core";
+import { parseReviews } from "@kixel-ai/quest-core/reviews";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
+import { PR_STATE, parsePrStateResponse } from "@kixel-ai/quest-protocol/pr-state";
 import { exec, insert } from "@kixel-ai/quest-server/shared/clickhouse";
 import { ingestServer, OUTAGE_TOKEN, QUERY_TOKEN, QUEST_ID, READER_TOKEN, sha, TOKEN } from "./server";
 

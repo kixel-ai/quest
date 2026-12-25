@@ -1,6 +1,6 @@
 // Sessions editing one PR body at once, in every order a seed gives their reads, writes, and answers.
 import { expect, test } from "bun:test";
-import { decisions, handedBack, patchPrBody, withoutHandBack } from "@kixel-ai/quest-core";
+import { decisions, handedBack, patchPrBody, withoutHandBack } from "@kixel-ai/quest-core/pr-body";
 import { GitHub, type ObjectValue } from "@kixel-ai/quest-github/client";
 import { patchBody } from "../src/pr/body";
 

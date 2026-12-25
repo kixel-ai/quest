@@ -2,7 +2,7 @@ import { afterEach, expect, test, vi } from "bun:test";
 import { rejects } from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { parseToml } from "@kixel-ai/quest-core";
+import { parseToml } from "@kixel-ai/quest-core/toml";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { codexRoute } from "../src/review/codex-route";
 import { ReviewerUnavailableError } from "../src/review/errors";
