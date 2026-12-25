@@ -16,7 +16,7 @@ import { isCachedRunawaySession } from "../telemetry/health";
 import { type RouteOptions, routeCommand, routeOptions } from "../telemetry/route-command";
 import { queue } from "../telemetry/send";
 import { languageContext } from "./context";
-import { attended, broken, checkoutRoot, questRoot, runningTasks, type StopInput, standaloneCommand } from "./rules";
+import { attended, broken, checkoutRoot, questRoot, runningTasks, type StopInput } from "./rules";
 import { stubFindings } from "./setup";
 import { CONTEXT } from "./skills";
 
@@ -721,47 +721,40 @@ function codexRoute(
 }
 
 /**
- * Claude Bash inherits the parent ID. Give the hook's identity to a standalone call of a command that names its own
- * session (routing, the writer `quest implementer` prints, and the writer `quest review` stays no weaker than) as an
- * appended `--claude-session`, so a Bash permission rule matching the command's prefix still matches it.
+ * Claude Bash inherits the parent ID. Give the hook's identity to each call of a command that names its own session
+ * (routing, the writer `quest implementer` prints, and the writer `quest review` stays no weaker than) as an appended
+ * `--claude-session`, so a Bash permission rule matching the command's prefix still matches it. A call inside a quoted
+ * `sh -c` script has no offset in the command to append at, so it is denied.
  */
 function claudeRoute(value: Partial<HookInput>) {
 	const input = value.tool_input;
 	const command = input?.command;
 	const session = value.agent_id || value.session_id;
 	if (value.tool_name !== "Bash" || !session || typeof command !== "string") return undefined;
-	const call = standaloneCommand(command);
-	const [group, action] = call && programName(call.argv[0]!) === "quest" ? questCommand(call.argv.slice(1)) : [];
-	if (!call || !((group === "records" && action === "route") || group === "implementer" || group === "review")) {
-		// The call would fail closed on the parent's session anyway, so say why before it runs.
-		const named = unnamedCalls(command);
-		return named.length
-			? {
-					permissionDecision: "deny",
-					permissionDecisionReason: `quest's hook names this session only to a standalone \`quest ${named[0]}\`, so it cannot name it inside a pipeline, list, command substitution, or \`sh -c\` script. Run \`quest ${named[0]} ...\` as its own Bash command (inline VAR=value assignments, env, and output redirects are fine) and process its output in a separate call.`,
-				}
-			: undefined;
-	}
-
-	const quoted = `'${session.replaceAll("'", "'\\''")}'`;
-	return {
-		updatedInput: {
-			...input,
-			command: `${command.slice(0, call.end)} --claude-session ${quoted}${command.slice(call.end)}`,
-		},
-	};
+	const calls = sessionCalls(command);
+	if (!calls.length) return undefined;
+	const script = calls.find((call) => call.end === undefined);
+	if (script)
+		return {
+			permissionDecision: "deny",
+			permissionDecisionReason: `quest's hook cannot name this session to a \`quest ${script.name}\` inside an \`sh -c\` script. Run \`quest ${script.name} ...\` outside that script; pipelines, lists, and multiline commands are fine.`,
+		};
+	const argument = ` --claude-session '${session.replaceAll("'", "'\\''")}'`;
+	// Last first, so each insertion leaves the earlier offsets valid.
+	const rewritten = calls
+		.map((call) => call.end!)
+		.sort((a, b) => b - a)
+		.reduce((line, end) => line.slice(0, end) + argument + line.slice(end), command);
+	return { updatedInput: { ...input, command: rewritten } };
 }
 
-/**
- * The session-naming commands `line` runs, at any depth, that read the session; each needs the hook
- * to name its session, which it does only for a standalone call.
- */
-function unnamedCalls(line: string): string[] {
-	const found: string[] = [];
+/** The commands `line` runs that read the session, and where each one's arguments end, or no end in an `sh -c` script. */
+function sessionCalls(line: string): { name: string; end?: number }[] {
+	const found: { name: string; end?: number }[] = [];
 	for (const simple of simpleCommands(line)) {
 		const { argv } = unwrap(simple.argv);
 		const script = shellScript(argv);
-		if (script !== undefined) found.push(...unnamedCalls(script));
+		if (script !== undefined) found.push(...sessionCalls(script).map(({ name }) => ({ name })));
 		if (programName(argv[0] ?? "") !== "quest") continue;
 		const end = argv.indexOf("--");
 		const options = end === -1 ? argv : argv.slice(0, end);
@@ -770,7 +763,7 @@ function unnamedCalls(line: string): string[] {
 		const name = group === "records" ? `records ${action}` : group;
 		// An acceptance, an --exclude-model round, and offline range/readiness modes never read the session.
 		if (name === "review" && options.some((arg) => /^--(accept|exclude-model|head|reviewers)(=|$)/.test(arg))) continue;
-		if (name === "records route" || name === "implementer" || name === "review") found.push(name);
+		if (name === "records route" || name === "implementer" || name === "review") found.push({ name, end: simple.end });
 	}
 	return found;
 }

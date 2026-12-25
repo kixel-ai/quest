@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { broken, CHECKED_CONTEXT, RULES, standaloneCommand, USER_ASKED } from "../src/quest/rules";
+import { broken, CHECKED_CONTEXT, RULES, USER_ASKED } from "../src/quest/rules";
 import { CONTEXT } from "../src/quest/skills";
 
 const DENIED_REWRITE = `${RULES.rewrite} If the user asked for this in their own words, prefix the command with \`${USER_ASKED}\`.`;
@@ -136,27 +136,4 @@ test("a command substitution's commands are checked, and quoted text runs nothin
 
 test("Antigravity's shell is checked as Claude Code's", () => {
 	expect(broken({ tool: "run_command", input: { CommandLine: "git rebase main" } })).toEqual([DENIED_REWRITE]);
-});
-
-test("a standalone command names its unwrapped argv and where its last argument ends", () => {
-	expect(standaloneCommand("quest review --base origin/main 2>&1")).toEqual({
-		argv: ["quest", "review", "--base", "origin/main"],
-		end: 31,
-	});
-	expect(standaloneCommand("A=1 bun run --silent quest records route # note")).toEqual({
-		argv: ["quest", "records", "route"],
-		end: 40,
-	});
-	expect(standaloneCommand("quest review 'a b'\n")).toEqual({
-		argv: ["quest", "review", "a b"],
-		end: 18,
-	});
-	expect(standaloneCommand("quest review; echo")).toBeUndefined();
-	// A substitution runs inside the command, which stays standalone.
-	expect(standaloneCommand('quest --root "$(git rev-parse --show-toplevel)" review')).toEqual({
-		argv: ["quest", "--root", "\0", "review"],
-		end: 54,
-	});
-	expect(standaloneCommand("x=$(quest review)")).toBeUndefined();
-	expect(standaloneCommand("A=1")).toBeUndefined();
 });

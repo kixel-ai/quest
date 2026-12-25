@@ -73,7 +73,7 @@ Implementer: Claude Code, claude-opus-5-6, medium
 ```
 
 In Claude Code, quest's PreToolUse hook names the session or sub-agent running
-a standalone `quest implementer` call, since a sub-agent's commands carry its
+a `quest implementer` call outside any `sh -c` script, since a sub-agent's commands carry its
 parent's `CLAUDE_CODE_SESSION_ID`; elsewhere `CODEX_THREAD_ID` names the Codex
 thread, and in Antigravity it prints the
 entry `quest records route` saved for `ANTIGRAVITY_CONVERSATION_ID`. It takes the effort from the

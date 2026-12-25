@@ -150,9 +150,10 @@ since losing one loses a whole build, but never by another agent's wait. Claude 
 only while it runs, so the refusal ends with the command. When a turn,
 subagent, or session ends, Claude Code's, Codex's, and Antigravity's hooks
 queue the session's [record](telemetry.md#session-records) and start a flush.
-For a standalone `quest records route`, `quest implementer`, or `quest review`
-call, Claude Code's `PreToolUse` hook appends the calling agent's ID as a
-hidden `--claude-session` argument.
+Claude Code's `PreToolUse` hook appends the calling agent's ID as a hidden
+`--claude-session` argument to each `quest records route`, `quest implementer`,
+or `quest review` call, in pipelines, lists, and multiline scripts too, and
+denies one inside an `sh -c` script.
 Codex's trusted `PreToolUse` hook checks the literal routing arguments, saves
 them under the session ID from the hook event, and replaces the command with
 a confirmation.

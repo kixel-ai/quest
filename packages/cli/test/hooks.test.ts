@@ -515,11 +515,14 @@ test.each(["quest", "bun run --silent quest", "quest --root 'path with ; # insid
 			tool_input: { command, description: "Record routing" },
 		};
 		expect(hook({ ...call, agent_id: "child", tool_input: { command: "quest records flush" } }, deps)).toBe("");
-		for (const wrapped of [`cd repo && ${command}`, `bash -c "${command}"`])
-			expect(
-				JSON.parse(hook({ ...call, agent_id: "child", tool_input: { command: wrapped } }, deps)).hookSpecificOutput
-					.permissionDecision,
-			).toBe("deny");
+		expect(
+			JSON.parse(hook({ ...call, agent_id: "child", tool_input: { command: `cd repo && ${command}` } }, deps))
+				.hookSpecificOutput.updatedInput.command,
+		).toBe(`cd repo && ${command} --claude-session 'child'`);
+		expect(
+			JSON.parse(hook({ ...call, agent_id: "child", tool_input: { command: `bash -c "${command}"` } }, deps))
+				.hookSpecificOutput.permissionDecision,
+		).toBe("deny");
 		for (const agent of [undefined, "child"]) {
 			for (const suffix of ["", ";", " # record routing", "; # record routing", "\n# record routing\n"]) {
 				const original = { ...call.tool_input, command: `${command}${suffix}` };
@@ -557,28 +560,38 @@ test("Claude's Bash hook names each concurrent child to quest implementer and qu
 	expect(hook({ ...outside, tool_input: { command: "quest status 7" } }, deps)).toBe("");
 });
 
-test("Claude's Bash hook denies a session-naming quest call it cannot name, and never allows one", () => {
+test("Claude's Bash hook names each session-naming quest call in place, denies one in sh -c, and never allows one", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const deps = sampled();
 	const call = { hook_event_name: "PreToolUse", cwd, session_id: "parent", agent_id: "child", tool_name: "Bash" };
 	const output = (command: string, at = cwd) => hook({ ...call, cwd: at, tool_input: { command } }, deps);
 	for (const [command, name] of [
-		["quest implementer | head -5", "implementer"],
-		["quest implementer 2>&1 | tail -1", "implementer"],
-		["cd repo && quest review --base origin/main", "review"],
-		[`${USER_ASKED} quest review; echo done`, "review"],
-		["echo $(quest implementer)", "implementer"],
 		["sh -c 'quest records route --size S'", "records route"],
-		["bun run --silent quest records route --size S | cat", "records route"],
-		["quest review -- --help | cat", "review"],
-		["~/.nix-profile/bin/quest review 2>&1 | tail -5", "review"],
-		['"$HOME/.nix-profile/bin/quest" implementer | cat', "implementer"],
+		["bash -c 'quest review --base origin/main'", "review"],
 	] as const) {
 		const { permissionDecision, permissionDecisionReason } = JSON.parse(output(command)).hookSpecificOutput;
 		expect(permissionDecision).toBe("deny");
-		expect(permissionDecisionReason).toContain(`\`quest ${name} ...\` as its own Bash command`);
+		expect(permissionDecisionReason).toContain(`\`quest ${name} ...\``);
 		// Denied from outside any checkout too, where no repository rule runs.
 		expect(JSON.parse(output(command, tempDir())).hookSpecificOutput.permissionDecision).toBe("deny");
+	}
+	// Each `@` is where the session's argument lands in a pipeline, list, substitution, or multiline script.
+	for (const marked of [
+		"quest implementer@ | head -5",
+		"quest implementer@ 2>&1 | tail -1",
+		"cd repo && quest review --base origin/main@",
+		`${USER_ASKED} quest review@; echo done`,
+		"echo $(quest implementer@)",
+		'echo "$(quest implementer@)" && quest review@ | tail',
+		"quest review --responses <(printf 'F1: fixed')@ 2> >(tee log) | tail",
+		"cd repo\nquest implementer@\nquest review \\\n  --new@ 2>&1 | tail\n",
+		"bun run --silent quest records route --size S@ | cat",
+		"~/.nix-profile/bin/quest review@ 2>&1 | tail -5",
+		'"$HOME/.nix-profile/bin/quest" implementer@ | cat',
+	]) {
+		const { hookSpecificOutput } = JSON.parse(output(marked.replaceAll("@", "")));
+		expect(hookSpecificOutput.updatedInput.command).toBe(marked.replaceAll("@", " --claude-session 'child'"));
+		expect(hookSpecificOutput).not.toHaveProperty("permissionDecision");
 	}
 	// Help, other quest commands, and mere mentions run as before.
 	for (const command of [

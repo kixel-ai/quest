@@ -90,7 +90,7 @@ holds a query token, in `QUEST_QUERY_TOKEN` or `query.json` as for `quest query`
 and the model of the latest turn naming one in the agent
 session running the review, read from its transcript, since a writer reviewing
 the head it just pushed has not sent its record yet; quest's Claude Code hook
-names that session on a standalone call, as for `quest implementer`, and
+names that session, as for `quest implementer`, and
 `CODEX_THREAD_ID` a Codex thread's when `CLAUDE_CODE_SESSION_ID` is unset; in a
 Claude Code session the hook did not name, the review fails.
 `--exclude-model`
