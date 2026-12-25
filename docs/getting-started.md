@@ -7,6 +7,31 @@ arrives as pull requests you review.
 The binary carries the skills, the quest guide, and the engineering context, so your
 repository only needs small stubs that call it.
 
+## Before you start
+
+On your machine:
+
+- Git 2.41 or later, which `quest review` needs.
+- The [GitHub CLI](https://cli.github.com), signed in with `gh auth login`, or a
+  token in `GH_TOKEN`.
+- Claude Code, Codex, or both, logged in. Either one can review an `XS` or `S`
+  pull request; [larger and guarded ones](review.md) need both.
+- On Linux, `bwrap` and `socat` on `PATH`, for the
+  [sandbox](review.md#claude-codes-sandbox) of Claude Code reviews.
+
+In the GitHub repository's **Settings → General → Pull Requests**, unless
+GitHub's own merge queue lands your pull requests (`quest-land` still needs
+auto-merge allowed):
+
+- Turn on **Allow auto-merge**, which `quest merge` uses to land a pull request
+  once its checks pass. Without it, `quest merge --direct` merges at once, so
+  wait for the checks yourself.
+- Choose a merge method. `quest merge` uses the only one allowed, or a merge
+  commit when several are; `--squash` or `--rebase` picks another.
+
+Nix, `quest.toml`, a Kixel Quest server, and token-max are optional.
+Only `quest records flush` and `quest implementer` need token-max.
+
 ## Set it up
 
 Paste this into Claude Code or Codex from your repository root:
@@ -70,7 +95,8 @@ quest check
 quest unblocked
 ```
 
-Review the plan before setting out. `/quest-start` claims one quest and opens a
+Review the plan, then commit it and push it to the upstream default branch:
+`quest start` reads quests there, not from your checkout. `/quest-start` claims one quest and opens a
 pull request; `/quest-run` runs several agents when your session supports them,
 starting each once your host has room, auto-merging clean write-access and reviewed `security-pass exempt` bot PRs, and
 asking only when a PR genuinely needs your attention.

@@ -242,7 +242,7 @@ value, that each `after` names a test a run of the task's tier includes (the
 same or an earlier tier, or for a weekly test another weekly one) or a setup
 step that runs on every OS the task does, without a cycle, that no
 release-gating test runs after a `release_gate = false` one, and the root `flake.nix` below.
-`quest/core` exports the parser, `parseQuestManifest`, with no
+`@kixel-ai/quest-core` exports the parser, `parseQuestManifest`, with no
 Node or Nix dependency, so a service such as Kixel Quest can validate a
 manifest straight from a git tree. `quest check --no-stubs` skips this check.
 

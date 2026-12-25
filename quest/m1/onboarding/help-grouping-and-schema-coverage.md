@@ -32,4 +32,3 @@ Implementation:
 ## Related
 
 - [CLI and internal API simplification](/quest/m1/cli-redesign/README.md) - additive polish designed to remain compatible with planned subcommand consolidation
-- [Add CI-checked llms.txt and fix external onboarding docs](/quest/m1/onboarding/onboarding-docs-and-llms-txt.md) - keeps `llms.txt` in sync with `quest schema` and help groups

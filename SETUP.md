@@ -8,6 +8,25 @@ every file you changed before committing.
 Quest carries its skills and guide. Each repository keeps small skill stubs
 and a reference line in its root instructions.
 
+## Check the prerequisites
+
+Check these first, and tell the user what is missing:
+
+- `git --version` is 2.41 or later, which `quest review` needs.
+- `gh auth status` succeeds, or `GH_TOKEN` is set. If neither, ask the user to
+  run `gh auth login`.
+- Claude Code, Codex, or both are logged in. Either one can review an `XS` or
+  `S` pull request; larger ones, contributors', and ones that change workflows,
+  actions, or `CODEOWNERS` need both.
+- On Linux, `bwrap` and `socat` are on `PATH`, for the sandbox of Claude Code
+  reviews.
+- The GitHub repository allows auto-merge and the merge method the user wants
+  (Settings → General → Pull Requests), or its default branch has GitHub's own
+  merge queue. `quest-land` needs auto-merge allowed too. Elsewhere, without either, `quest merge` lands only with `--direct`, which merges at once
+  without waiting for pending checks. Change settings only if the user agrees.
+
+Nix and token-max are optional.
+
 ## Install once per host
 
 Check `quest --version` first. **Ask the user before changing their global
@@ -104,7 +123,8 @@ a terminal, as an agent runs it, it only prints its report and exits 1 when it
 recommends a change; show the user the recommendations and apply none unasked.
 On a terminal, it walks the user through each change and writes settings only
 after a final yes.
-`quest implementer` and `quest records flush` also need `token-max` on the `PATH`.
+Installing `token-max` is optional: only `quest records flush`, which uploads to a
+Kixel Quest server, and `quest implementer` need it on the `PATH`.
 `quest implementer` needs token-max 0.2.0 or newer for `sessions --session`.
 Ask before installing it globally with `cargo install --locked token-max`.
 
@@ -146,7 +166,9 @@ keep write `permissions:` out of jobs that pull requests and pushes to other
 branches run.
 Change settings and workflows only if the user agrees.
 
-Run `quest check`, then suggest next steps: restart the agent session so it
+Run `quest check`. Once the user approves the changes, commit and push them to
+the default branch: `quest start` reads quests there, not from the checkout.
+Then suggest next steps: restart the agent session so it
 loads the new skills, then `/quest-plan` (`$quest-plan` in Codex) to plan
 work or `/quest-import` to bring in open GitHub issues.
 

@@ -46,15 +46,20 @@ beside the code. [The quest log](docs/quest-log.md) covers the layout and rules.
 Install once per host:
 
 ```sh
-nix profile add github:kixel-ai/quest
+# macOS (Apple Silicon) or Linux
+curl -LsSf https://github.com/kixel-ai/quest/releases/latest/download/quest-installer.sh | sh
 # or
 mise use -g github:kixel-ai/quest@latest
+# or
+nix profile add github:kixel-ai/quest
 ```
 
-There is also a [shell installer](SETUP.md#install-once-per-host) for macOS
-(Apple Silicon) and Linux, and a [verified ZIP for native Windows](docs/windows.md).
-Update those with `quest upgrade`; add `--check` to preview, or
-`--version <tag>` to pick a release. To try Quest without installing it, run
+You need Git 2.41 or later, the [GitHub CLI](https://cli.github.com) logged in, and Claude Code, Codex, or both; the
+[prerequisites](docs/getting-started.md#before-you-start) list the GitHub settings too. Nix and a server are optional.
+
+Native Windows has a [verified ZIP](docs/windows.md). Update it or a shell
+install with `quest upgrade`; add `--check` to preview, or `--version <tag>` to
+pick a release. To try Quest without installing it, run
 `nix run github:kixel-ai/quest -- --help`.
 
 From a checkout of this repository, walk the loop above offline in a throwaway
@@ -129,7 +134,7 @@ The result is a commit status on the exact head it judged.
 ## Reference
 
 `quest <command> --help` lists every flag, and `quest schema <command>` prints the JSON Schema of what its `--json`
-prints. These pages explain the behavior:
+prints. [`llms.txt`](llms.txt) sums up the CLI for a coding agent. These pages explain the core workflow:
 
 | Page | Covers |
 | --- | --- |
@@ -139,13 +144,18 @@ prints. These pages explain the behavior:
 | [Routing](docs/routing.md) | Which model writes which size, and briefing delegated agents |
 | [Agents](docs/agents.md) | Skills, `setup`, and the hooks it installs |
 | [Gate](docs/gate.md) | How `gate` shares a host's CPU and memory |
+| [Windows](docs/windows.md) | Native installation and removal |
+
+These cover optional CI, Nix, and server features:
+
+| Page | Covers |
+| --- | --- |
 | [CI](docs/ci.md) | `quest.toml`, `quest test`, and `quest changed` |
 | [Caching](docs/caching.md) | Cached passes, `cache serve`, and `cache push` |
 | [GitHub Actions](docs/github-actions.md) | `ci post` and shared workflows |
 | [Nix](docs/nix.md) | `quest.lib.mkFlake` and `fmt` |
 | [Merge queue](docs/merge-queue.md) | Running `quest-land` |
 | [Telemetry](docs/telemetry.md) | Session records, `query`, and the self-hosted server |
-| [Windows](docs/windows.md) | Native installation and removal |
 
 ## Contributing
 

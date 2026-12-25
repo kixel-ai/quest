@@ -8,7 +8,7 @@ When an agent session's turn ends in a checkout that uses Quest, `quest`
 sends Kixel Quest one record of it, rebuilt each time, so a resend replaces
 the last and the store follows the session as it grows. The store keeps the
 latest upload, since one flush at a time sends a session's uploads, in order. The type is
-`SessionRecord`, exported from `quest/core` with `parseRecord` and
+`SessionRecord`, exported from `@kixel-ai/quest-core` with `parseRecord` and
 `parseUpload`, which refuse a malformed record whole:
 
 ```json

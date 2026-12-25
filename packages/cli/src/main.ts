@@ -33,7 +33,7 @@ import { registerImplementer, registerQuery, registerRecords, registerWriter } f
 import { heal } from "./quest/setup";
 
 /** Every command, in the order help lists them. */
-const COMMANDS: ((cli: Cli) => void)[] = [
+export const COMMANDS: ((cli: Cli) => void)[] = [
 	registerGate,
 	registerTest,
 	registerChanged,

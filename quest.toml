@@ -102,7 +102,7 @@ dev_shell = "test"
 tier = "gate"
 paths = ["scripts/nightly/", "scripts/records/", ".github/workflows/", "packages/cli/src/", "packages/cli/assets/", "packages/cli/package.json", "packages/cli/test/fixture.ts", "packages/core/src/", "packages/core/package.json", "packages/github/src/", "packages/github/package.json", "packages/protocol/src/", "packages/protocol/package.json", "scripts/release/", "scripts/shell.ts", "scripts/ci-alert.ts", "scripts/ci-alert.test.ts", "scripts/fast.ts", "scripts/fast.test.ts", "scripts/demo-svg.ts", "scripts/demo.test.ts", "design/demo.svg", "examples/export/", "packages/land/src/land-checks.ts", "scripts/nix-cache.test.ts", "scripts/queue-build.test.ts", "scripts/setup-mbx.test.ts", ".github/actions/setup-mbx/"]
 inputs = ["package.json", "bun.lock", "packages/test-support/src/"]
-run = "bun test --timeout 300000 --path-ignore-patterns 'scripts/{boundaries,bun-run}.test.ts' ./scripts/"
+run = "bun test --timeout 300000 --path-ignore-patterns 'scripts/{boundaries,bun-run,docs}.test.ts' ./scripts/"
 
 # Packages import each other by name, never by a relative path out of their own directory. Its own task, so a package's
 # test edit does not run the release scripts' tests.
@@ -115,6 +115,15 @@ paths = ["packages/", "tests/", "scripts/boundaries.test.ts"]
 exclude = ["packages/cli/assets/**/*.md"]
 inputs = ["package.json", "bun.lock"]
 run = "bun test --timeout 300000 ./scripts/boundaries.test.ts"
+
+# The docs' and the CLI's links and anchors, and llms.txt against the CLI's commands and schemas. A link can name any file,
+# so any change runs it (1s).
+[tests.docs]
+tags = ["check"]
+dev_shell = "js"
+tier = "gate"
+phase = "fast"
+run = "bun test --timeout 300000 ./scripts/docs.test.ts"
 
 # The installed lifecycle of both builds, in parallel: the bundle, dist/quest.js, and the compiled dist/quest.
 [tests.lifecycle-js]
