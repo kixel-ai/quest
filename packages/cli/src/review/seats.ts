@@ -547,6 +547,7 @@ async function reviewWith(
 			mergeBase: change.mergeBase,
 			level: shared.level,
 			score,
+			at: Date.now(),
 			...(shared.alone && { alone: true }),
 			findings: found,
 			...(notes.length > 0 && { notes }),

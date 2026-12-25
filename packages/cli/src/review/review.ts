@@ -70,6 +70,7 @@ import {
 	sparable,
 } from "./seats";
 import { floorPlanned, recordedSize, reviewSize, type Sized } from "./size";
+import { sessionStall } from "./stall";
 import { continued, holds, landedFor, reviewState, type Session, type State, samePull } from "./state";
 import {
 	type Change,
@@ -324,6 +325,7 @@ async function reviewHead(
 		tallies: Tally[],
 		history: Past[],
 		pending: FindingOutcome[],
+		acceptedAt = prior?.acceptedAt,
 		{ decisions, askFirst, runSeat }: Pick<State, "decisions" | "askFirst" | "runSeat"> = {
 			decisions: decided,
 			askFirst: tripped,
@@ -339,6 +341,7 @@ async function reviewHead(
 		...(decisions?.length && { decisions }),
 		...(askFirst?.length && { askFirst }),
 		...(runSeat && { runSeat }),
+		...(acceptedAt !== undefined && { acceptedAt }),
 		floor: {
 			level: levelAt(sized.size),
 			head: replay?.head ?? reviewedHead,
@@ -489,7 +492,7 @@ async function reviewHead(
 			recorded: (at) => {
 				const stored =
 					at === null ? sessions : sessions.map((each) => (last.includes(each.last) ? storedOn(each, at) : each));
-				saveState(state(stored, tallies, kept, at === null ? unsent() : []));
+				saveState(state(stored, tallies, kept, at === null ? unsent() : [], Date.now()));
 			},
 		};
 	}
@@ -649,12 +652,18 @@ async function reviewHead(
 	);
 	const decisions = flaggedUnion(decided, rounds);
 	const askFirst = trippedGates(tripped, rounds);
+	const answered = Math.max(prior?.acceptedAt ?? -Infinity, ...shared.writers.map(({ at }) => Date.parse(at)));
+	const stallReason = sessionStall(done, opens, answered);
 	const runSeat = fresh.length > 0 ? fresh[0]!.seat : prior?.runSeat;
 	// Until a post carries them, the branch keeps the outcomes, for the next run to post.
 	const store = (at: PostedOn | null) => {
 		const stored = done.map(({ session }) => (at === null ? session : storedOn(session, at)));
 		saveState(
-			state([...stored, ...kept], after, history, at === null ? outcomes : [], { decisions, askFirst, runSeat }),
+			state([...stored, ...kept], after, history, at === null ? outcomes : [], prior?.acceptedAt, {
+				decisions,
+				askFirst,
+				runSeat,
+			}),
 		);
 	};
 	store(null);
@@ -670,6 +679,7 @@ async function reviewHead(
 		sized,
 		...(runSeat && { runSeat }),
 		...(replay && { moved: replay }),
+		...(stallReason !== null && { stallReason }),
 		...(decisions.length > 0 && { decisions }),
 		...attestedGates(rounds),
 		...(pull && { pull }),

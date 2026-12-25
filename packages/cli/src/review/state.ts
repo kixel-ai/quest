@@ -104,6 +104,8 @@ export interface State {
 	decisions?: Flagged[];
 	/** The `Ask first` gates the branch's rounds found tripped, which no later round clears. */
 	askFirst?: AskFirst[];
+	/** When the maintainer last accepted its findings, in epoch ms, before which no round counts toward a stall. */
+	acceptedAt?: number;
 }
 
 /** One reviewer's session on a branch. */
@@ -115,14 +117,15 @@ export interface Session {
 	/** The instant, epoch ms, before its latest round's turn, so a records flush reads all of it. */
 	started: number;
 	/**
-	 * Each round's head, merge base, the level that seated it, whether `--harness` ran it alone, findings, and optional
-	 * low-severity notes.
+	 * Each round's head, merge base, the level that seated it, when it finished in epoch ms, whether `--harness` ran it
+	 * alone, findings, and optional low-severity notes.
 	 */
 	rounds: {
 		head: string;
 		mergeBase: string;
 		level: Size;
 		score: number;
+		at: number;
 		alone?: true;
 		findings: Finding[];
 		notes?: Finding[];
@@ -232,6 +235,7 @@ const savedState = s.refine(
 						mergeBase: s.optional(s.string()),
 						level: s.optional(s.size),
 						score: s.optional(s.score),
+						at: s.optional(s.number()),
 						findings: s.array(s.unknown),
 					}),
 					{ min: 1 },
@@ -261,6 +265,7 @@ const savedState = s.refine(
 		floor: saved({ level: s.size, head: s.string(), pull: s.optional(postedOn) }),
 		pending: s.optional(findingOutcomes),
 		runSeat: seat,
+		acceptedAt: s.optional(s.number()),
 		askFirst: s.optional(s.array(s.enum(ASK_FIRST_GATES))),
 		decisions: s.optional(s.array(saved({ file: s.string(), title: s.string(), seats: s.array(s.string()) }))),
 	}),

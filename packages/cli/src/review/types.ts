@@ -291,6 +291,8 @@ export interface Reviewed {
 	head: string;
 	base: Round["base"];
 	sized: { size: Size; from: string };
+	/** Why the review stalled, so the maintainer picks what comes next; absent while its rounds converge. */
+	stallReason?: string;
 	/** The open PR the run was sized and seated for, if any, so its record goes on no other. */
 	pull?: PostedOn;
 	/** The maintainer's reason for accepting the open findings of `rounds`, from `--accept`. */

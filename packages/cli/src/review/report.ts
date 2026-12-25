@@ -5,11 +5,22 @@ import { type Finding, flat, located, type Reviewed, type Round, seatKey } from 
 
 /**
  * The author's next step after a run's `rounds`, printed last so each step of the procedure arrives when it
- * applies: answering a round's findings, or nothing left to do but ask about the `decisions` its reviewers flagged. On a
- * `contributor`'s PR the answers stay out of the body, whose every edit voids its security pass.
+ * applies: answering a round's findings, asking the maintainer once they stalled for `stallReason`, or nothing left to do
+ * but ask about the `decisions` its reviewers flagged. On a `contributor`'s PR the answers stay out of the body, whose
+ * every edit voids its security pass.
  */
-export function nextStep(rounds: Round[], decisions = 0, contributor = false): string {
-	if (rounds.some((round) => round.findings.length > 0))
+export function nextStep(
+	rounds: Round[],
+	{
+		decisions = 0,
+		contributor = false,
+		stallReason,
+	}: { decisions?: number; contributor?: boolean; stallReason?: string } = {},
+): string {
+	const open = rounds.some((round) => round.findings.length > 0);
+	if (open && stallReason !== undefined)
+		return `next escalate: ${stallReason}; stop iterating and ask the maintainer whether to change approach, accept findings, or drop the PR`;
+	if (open)
 		return "next respond: evaluate each finding skeptically; fix real bugs with the smallest change (or deletion), or refute with evidence or scope/complexity pushback, commit, rerun the checks the fixes affect, push, then run the next round with --responses, one response per finding by its number";
 	const done = rounds.some((round) => round.notes.length > 0)
 		? "next done: no finding holds this head; its notes are yours to take or leave, and need no answer"

@@ -434,11 +434,11 @@ test("the branch's decisions are a union naming every seat that flagged each, wh
 	]);
 	// The earlier union is left as it was.
 	expect(first).toEqual([{ ...decision, seats: ["pick", "second"] }]);
-	expect(nextStep([{ ...round([]), findings: [], notes: [] } as Round], 2)).toBe(
+	expect(nextStep([{ ...round([]), findings: [], notes: [] } as Round], { decisions: 2 })).toBe(
 		"next done: no findings remain on this head; the maintainer settles the 2 flagged decision(s), so ask, record each answer as `Maintainer:` in the PR's `## Decisions`, and change nothing for them before that",
 	);
 	// Editing a contributor's body would void the security pass the round just gave.
-	expect(nextStep([{ ...round([]), findings: [], notes: [] } as Round], 1, true)).toContain(
+	expect(nextStep([{ ...round([]), findings: [], notes: [] } as Round], { decisions: 1, contributor: true })).toContain(
 		"record each answer in a PR comment, never its body",
 	);
 });
