@@ -1,7 +1,7 @@
 // Runs `bun test` with the arguments given, its files sharing one ClickHouse server through test/clickhouse.ts's
 // sharedClickHouse: Bun loads each file afresh, so they would otherwise start one each.
 //
-// bun packages/server/test/run.ts --parallel=4 packages/server
+// bun packages/server/test/run.ts --parallel=6 packages/server
 
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";

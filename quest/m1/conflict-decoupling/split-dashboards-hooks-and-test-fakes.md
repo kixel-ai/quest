@@ -13,7 +13,7 @@ Decided 2026-12-25 (maintainer authorization, conflict-magnet audit): ✅ split 
 Implementation:
 
 - **Dashboards by tab (`packages/server/dashboards/`)**:
-  - Split `packages/server/dashboards/queries.ts` and `packages/server/dashboards/pages.ts` into per-tab/per-report modules under `packages/server/dashboards/queries/<tab>.ts` and `packages/server/dashboards/pages/<tab>.ts` with thin typed barrel indexes aggregating `queries` and `pages` for `server.ts`, `pages.test.ts`, and `ui.test.ts`.
+  - Split `packages/server/dashboards/queries.ts` and `packages/server/dashboards/pages.ts` into per-tab/per-report modules under `packages/server/dashboards/queries/<tab>.ts` and `packages/server/dashboards/pages/<tab>.ts` with thin typed barrel indexes aggregating `queries` and `pages` for `server.ts`, `pages*.test.ts`, and `ui*.test.ts`.
   - Split `packages/server/dashboards/ui/dashboard.js` (55 KB) into native ES modules under `packages/server/dashboards/ui/` (shared state/fetch/formatting helpers + one module per dashboard tab, served directly by `packages/server/dashboards/server.ts` with `type="module"` in `index.html` and included in `nix/server.nix` — zero bundler needed).
 - **Agent hooks by harness (`packages/cli/src/quest/hooks/`)**:
   - Split `packages/cli/src/quest/hooks.ts` into shared hook primitives (`types.ts`, `dispatch.ts`) plus one module per harness (`claude.ts`, `codex.ts`, `agy.ts`) so edits to one harness's payload format or guard never collide with another harness.
@@ -30,4 +30,3 @@ Implementation:
 
 - [Extract pure PR policy evaluator](/quest/m1/cli-redesign/pr-policy-evaluator.md) - touches PR next-action evaluation logic
 - [Consolidate next onto single-PR JSON and exit codes](/quest/m1/cli-redesign/next-single-pr-json-and-exit-codes.md) - touches `quest next` output and exit codes
-- [Fix pages.test.ts EXPLAIN timeout, parallelize ClickHouse views, and split server and e2e suites](/quest/m0/inner-loop/server-and-e2e-clickhouse-test-speed.md) - splits `views.sql` and server dashboard tests

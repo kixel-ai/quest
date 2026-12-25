@@ -1,4 +1,5 @@
-// Applies packages/server/migrations/NNNN_name.sql in order, once each, recording each in `schema_migrations`.
+// Applies packages/server/migrations/NNNN_name.sql in order, once each, recording each in `schema_migrations`, then
+// replaces every plain view in packages/server/migrations/views/.
 //
 // ClickHouse DDL is not transactional, so every statement is idempotent (`IF NOT EXISTS`, `CREATE OR REPLACE`): a
 // migration that failed partway runs again whole on the next start. An applied migration whose file has since
@@ -38,7 +39,7 @@ interface Migration {
 /** The migrations in `directory`, in version order, failing on a malformed name or a repeated version. */
 export function migrations(directory = DIRECTORY): Migration[] {
 	const list = readdirSync(directory)
-		.filter((file) => file.endsWith(".sql") && file !== "views.sql")
+		.filter((file) => file.endsWith(".sql"))
 		.map((file) => {
 			const match = /^(\d{4})_([a-z0-9_]+)\.sql$/.exec(file);
 			if (match === null) throw new Error(`${file}: a migration is named NNNN_name.sql`);
@@ -57,9 +58,57 @@ export function migrations(directory = DIRECTORY): Migration[] {
 	return list;
 }
 
-/** The plain views, refreshed on every startup rather than tracked as immutable migrations. */
-export function views(directory = DIRECTORY): string[] {
-	return statements(readFileSync(join(directory, "views.sql"), "utf8"));
+/** One plain view, refreshed on every startup rather than tracked as an immutable migration. */
+export interface View {
+	name: string;
+	sql: string;
+	/** The other views its definition names, which must exist first. */
+	needs: string[];
+}
+
+/**
+ * The plain views of every file in `directory`'s `views/`, each after the views it needs whatever file defines them,
+ * failing on a repeated name or a cycle. The files only group views by domain; their order carries no meaning.
+ */
+export function views(directory = DIRECTORY): View[] {
+	const found = new Map<string, string>();
+	for (const file of readdirSync(join(directory, "views")).sort()) {
+		if (!file.endsWith(".sql")) throw new Error(`views/${file}: a views file is named <domain>.sql`);
+		for (const sql of statements(readFileSync(join(directory, "views", file), "utf8"))) {
+			const name = /^CREATE OR REPLACE VIEW (\w+)/.exec(stripComments(sql))?.[1];
+			if (name === undefined) throw new Error(`views/${file}: only CREATE OR REPLACE VIEW belongs here: ${sql}`);
+			if (found.has(name)) throw new Error(`views/${file}: view ${name} is defined twice`);
+			found.set(name, sql);
+		}
+	}
+	const sorted = new Map<string, View>();
+	const visit = (name: string, path: string[]): void => {
+		if (path.includes(name)) throw new Error(`views need each other: ${[...path, name].join(" -> ")}`);
+		if (sorted.has(name)) return;
+		const sql = found.get(name)!;
+		const needs = identifiers(sql).filter((word) => word !== name && found.has(word));
+		for (const need of needs) visit(need, [...path, name]);
+		sorted.set(name, { name, sql, needs });
+	};
+	for (const name of found.keys()) visit(name, []);
+	return [...sorted.values()];
+}
+
+/** Every distinct word of `sql` outside its strings and comments. */
+export const identifiers = (sql: string): string[] => [
+	...new Set(sql.replace(/'(?:[^'\\]|\\.|'')*'|--.*$/gm, " ").match(/\w+/g)),
+];
+
+/** Create each view as soon as those it needs exist, which `list` orders before it, ending only once every statement has. */
+async function applyViews(db: Connection, list: View[]): Promise<void> {
+	const created = new Map<string, Promise<unknown>>();
+	for (const { name, sql, needs } of list)
+		created.set(
+			name,
+			Promise.all(needs.map((need) => created.get(need))).then(() => exec(db, sql)),
+		);
+	for (const result of await Promise.allSettled(created.values()))
+		if (result.status === "rejected") throw result.reason;
 }
 
 /**
@@ -169,7 +218,7 @@ export async function migrate(
 		);
 		applied.push(migration.version);
 	}
-	for (const statement of views()) await exec(db, statement);
+	await applyViews(db, views());
 	// Keep the password out of both the statement and ClickHouse's query log.
 	const hash = createHash("sha256").update(readonlyPassword).digest("hex");
 	for (const statement of readerStatements(database, hash)) await exec(db, statement);

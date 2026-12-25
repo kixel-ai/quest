@@ -2,7 +2,7 @@
 // Windows included, where scripts/test.ts runs this file alone of the server's, whose others need ClickHouse.
 
 import { expect, test } from "bun:test";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { tempDir } from "@kixel-ai/quest-test-support/teardown";
@@ -15,10 +15,34 @@ test("the server's migrations are numbered from 1 with no gap or repeat", () => 
 	expect(list.map((migration) => migration.version)).toEqual(list.map((_, i) => i + 1));
 });
 
-test("the consolidated views file contains complete statements", () => {
+test("the shipped views each follow every view they need", () => {
 	const list = views();
 	expect(list.length).toBeGreaterThan(50);
-	expect(list.every((statement) => /CREATE OR REPLACE VIEW /.test(statement))).toBe(true);
+	const seen = new Set<string>();
+	for (const { name, needs } of list) {
+		expect(needs.filter((need) => !seen.has(need))).toEqual([]);
+		seen.add(name);
+	}
+});
+
+test("views order across files by the views they name, refusing a cycle, a repeat, and any other statement", () => {
+	const dir = tempDir();
+	mkdirSync(join(dir, "views"));
+	const write = (file: string, sql: string) => writeFileSync(join(dir, "views", file), sql);
+	// Only a reference in code orders: comments and strings may name any view.
+	write("a.sql", "-- before v_top\nCREATE OR REPLACE VIEW v_top AS\nSELECT 'v_top''s v_top' AS s FROM v_base;\n");
+	write("b.sql", "CREATE OR REPLACE VIEW v_base AS SELECT 1 AS n -- not v_top's\nCOMMENT 'under v_top';\n");
+	expect(views(dir).map(({ name, needs }) => [name, needs])).toEqual([
+		["v_base", []],
+		["v_top", ["v_base"]],
+	]);
+	write("c.sql", "CREATE OR REPLACE VIEW v_base AS SELECT 2 AS n;\n");
+	expect(() => views(dir)).toThrow(/c\.sql: view v_base is defined twice/);
+	write("c.sql", "DROP VIEW v_base;\n");
+	expect(() => views(dir)).toThrow(/c\.sql: only CREATE OR REPLACE VIEW/);
+	write("c.sql", "");
+	write("b.sql", "CREATE OR REPLACE VIEW v_base AS SELECT * FROM v_top;\n");
+	expect(() => views(dir)).toThrow(/v_top -> v_base -> v_top/);
 });
 
 test("migration files are numbered from 1 without gaps and split into statements", () => {
@@ -34,7 +58,7 @@ test("migration files are numbered from 1 without gaps and split into statements
 	]);
 	expect(() => statements("SELECT 1;\nSELECT 2")).toThrow(/lacks its `;`/);
 	// Every shipped migration splits cleanly, each statement idempotent so a failed run can run again; a guard only reads.
-	for (const file of readdirSync(MIGRATIONS)) {
+	for (const file of readdirSync(MIGRATIONS).filter((name) => name.endsWith(".sql"))) {
 		const sql = readFileSync(join(MIGRATIONS, file), "utf8");
 		for (const statement of statements(sql))
 			expect(statement).toMatch(

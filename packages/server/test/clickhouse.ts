@@ -19,7 +19,7 @@ export interface TestServer {
 	stop(): Promise<void>;
 }
 
-/** How long a setup step runs before it is reported, well within the suites' 60s hook timeout. */
+/** How long a setup step runs before it is reported, well within the suites' hook timeout. */
 const SLOW = 20_000;
 
 /** Run `work`, reporting on stderr once it outlasts {@link SLOW} and again when it ends, so a hook timeout names its step. */
@@ -171,7 +171,7 @@ async function migrateShared({ admin, db }: SharedClickHouse): Promise<void> {
 	const { database } = db;
 	await migrate(admin, SHARED_READER_PASSWORD, migrations(), { database });
 	// These suites check results, and a busy host can stretch any query past production's wall-clock limit, which
-	// tests/e2e/schema.test.ts asserts on its own server.
+	// tests/e2e/schema-migrate.test.ts asserts on its own server.
 	await exec(db, `ALTER SETTINGS PROFILE ${database}_reader MODIFY SETTINGS max_execution_time = 0 CONST`);
 }
 
