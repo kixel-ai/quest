@@ -119,14 +119,19 @@ jobs:
             ./quest-base/bin/quest --root "$GITHUB_WORKSPACE" check --no-stubs --base "$parent" --branch "$head_ref"
           done <<<"$PICKS"
           git -C "$GITHUB_WORKSPACE" checkout --quiet --detach "$SHA"
-      - name: Install dependencies
-        run: '"$RUNNER_TEMP/quest-base/bin/quest" ci run --stage install -- nix develop --command just install'
       # The gate tests in quest.toml (including the flake's checks in `[tests.package-*]`) that the candidate changes
       # since the base affects, run in parallel; a test that already passed on the same files here is not run again.
+      # Most candidates passed the fast tests locally, so `--no-phases` starts every test at once. The test shell has no
+      # ClickHouse; `test-packages` enters its own shell for it.
       - name: Check and test
         env:
           BASE: ${{ steps.picks.outputs.base }}
-        run: '"$RUNNER_TEMP/quest-base/bin/quest" ci run --stage gate -- nix develop --command just gate --base "$BASE" --fail-fast'
+          # Landing goes ahead of other work on the host, waiting only for memory.
+          QUEST_GATE_PRIORITY: "1"
+        run: |
+          # shellcheck disable=SC2016 # The inner shell expands $BASE.
+          "$RUNNER_TEMP/quest-base/bin/quest" ci run --stage gate -- \
+            nix develop .#test --command bash -eo pipefail -c 'bun install --frozen-lockfile && just gate --base "$BASE" --fail-fast --no-phases'
       - name: Save measured stages for the isolated post job
         if: always()
         continue-on-error: true

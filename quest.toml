@@ -4,6 +4,10 @@
 # skips unrelated tests and a test can reuse its pass for the same inputs.
 
 [repo]
+# Workstations and CI read each other's passes from the remote cache, and hosts with a write token upload them. No test
+# branches on CI, so none gets it, which would key their passes apart.
+task_cache = "public"
+ci = false
 # What every test reads without a path of its own: the runtime's config. A change to this manifest runs every test too.
 # The root package.json and bun.lock are each root-level task's inputs, so test-packages caches each package
 # against only the locked packages it resolves to.

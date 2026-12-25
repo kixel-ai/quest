@@ -13,7 +13,7 @@ Decided 2026-12-24 (maintainer, `/quest-plan` CLI deletion diet, confirmed after
 Implementation:
 
 - **Delete `quest ci run` and remove its `queue-build.yml`/`queue.yml` wiring atomically**:
-  - In `.github/workflows/queue-build.yml` (`:123`, `:129`, `:131-137`), run `nix develop --command just install` and `nix develop --command just gate --base "$BASE" --fail-fast` directly without `quest ci run --stage ... --`, and remove the `queue-stages-*` artifact upload step.
+  - In `.github/workflows/queue-build.yml`'s `Check and test` step, drop only the `quest ci run --stage gate --` wrapper, keeping its single `nix develop .#test` command, `--no-phases`, and `QUEST_GATE_PRIORITY` as they are, and remove the `queue-stages-*` artifact upload step.
   - In `.github/workflows/queue.yml` (`:96` and its stage-artifact download), stop downloading `queue-stages-*` and passing `--stages` to `quest ci post`. Because `queue.yml` calls `queue-build.yml` from `main` and builds `quest-base` from `main`, landing the workflow and CLI deletions in the same PR keeps the PR's own merge-queue candidate on the old pair and switches `main` atomically on landing.
   - Delete `packages/cli/src/ci/ci-run.ts` and `packages/cli/test/ci-run.test.ts`, remove the `run` subcommand from `registerCi` in `packages/cli/src/commands/ci.ts`, and keep `quest ci post` (and its optional `--stages` flag for any external caller, or `stages: []` default) intact for `.github/workflows/platform.yml` and `moq-dev/moq`.
 - **Delete `nix-log.ts` & `cache-savings.ts` telemetry**:
