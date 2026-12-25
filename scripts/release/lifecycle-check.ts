@@ -62,6 +62,11 @@ try {
 			env: { ...process.env, NO_COLOR: "1" },
 		});
 	assert.equal((await run(work, "--version")).trim(), `quest ${expectedVersion}`);
+	// `NODE_ENV=production` picks dependencies' production builds. Bun names each bundled module in a comment, compiled or not.
+	const bundled = readFileSync(input, "latin1");
+	const development = bundled.match(/node_modules\/(?:micromark[^/\s]*\/dev|debug)\/[\w./-]*/)?.[0];
+	assert.equal(development, undefined, "the build bundles a development-only module");
+	assert(/node_modules\/micromark\/lib\//.test(bundled), "the build names no micromark module to check");
 	// The build carries its price catalog, which any token-max run writes to the cache, even one that finds no token-max.
 	const cache = join(work, "cache");
 	write(work, "codex/sessions/rollout-lifecycle.jsonl", '{"timestamp":"2026-12-01T00:00:00.000Z"}\n');

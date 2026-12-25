@@ -9,10 +9,6 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-    # Bun 1.4.5, ahead of `nixpkgs`: 1.4.2 passes its non-blocking stderr to the
-    # commands it spawns, which uv aborts on (oven-sh/bun#43868). Drop this input
-    # once `nixpkgs` reaches 1.4.5.
-    nixpkgs-bun.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     flake-utils.url = "github:numtide/flake-utils";
     # Builds `lib.mkFlake`'s formatter, so a repository using it needs no input of its own for it.
     treefmt-nix = {
@@ -38,7 +34,6 @@
     {
       self,
       nixpkgs,
-      nixpkgs-bun,
       flake-utils,
       treefmt-nix,
       rust-overlay,
@@ -61,7 +56,6 @@
     // lib.mkFlake {
       inherit self nixpkgs;
       overlays = [
-        (_: prev: { inherit (nixpkgs-bun.legacyPackages.${prev.stdenv.hostPlatform.system}) bun; })
         # bun.lock's packages, parsed once for every derivation that reads them.
         (final: _: { questBunLock = final.callPackage ./nix/lock.nix { }; })
       ];

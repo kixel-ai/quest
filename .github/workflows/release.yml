@@ -115,7 +115,7 @@ jobs:
             mkdir -p "dist/$target"
             (
               cd "dist/$target"
-              bun --config=../../packages/cli/bunfig.toml build ../../packages/cli/src/bin.ts \
+              NODE_ENV=production bun --config=../../packages/cli/bunfig.toml build ../../packages/cli/src/bin.ts \
                 --compile --no-compile-autoload-dotenv --target="$bun_target" \
                 --define "QUEST_VERSION=\"$VERSION\"" --outfile quest
             )
@@ -126,7 +126,7 @@ jobs:
             mkdir -p "dist/$target"
             (
               cd "dist/$target"
-              bun --config=../../packages/cli/bunfig.toml build ../../packages/cli/src/bin.ts \
+              NODE_ENV=production bun --config=../../packages/cli/bunfig.toml build ../../packages/cli/src/bin.ts \
                 --compile --no-compile-autoload-dotenv --target="$bun_target" \
                 --define "QUEST_VERSION=\"$VERSION\"" --outfile quest.exe
             )

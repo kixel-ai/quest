@@ -49,7 +49,8 @@ stdenvNoCC.mkDerivation {
   };
   buildPhase = ''
     export HOME=$TMPDIR
-    bun build packages/land/src/bin.ts --target=bun --outfile=quest-land.js
+    # Picks each package's production build, as the CLI's bundle script does.
+    NODE_ENV=production bun build packages/land/src/bin.ts --target=bun --outfile=quest-land.js
   '';
   installPhase = ''
     install -Dm644 quest-land.js "$out/lib/quest-land.js"
