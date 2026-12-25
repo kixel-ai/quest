@@ -3,8 +3,12 @@
 	"compilerOptions": {
 		"target": "ES2024",
 		"lib": ["ES2024"],
-		"types": ["@cloudflare/vitest-plugin/types"]
+		"types": ["@cloudflare/vitest-plugin/types"],
+		// Emits nothing and checks the protocol from source: a project reference would write the root `tsc -b`'s outputs,
+		// which `quest test` runs at the same time.
+		"composite": false,
+		"emitDeclarationOnly": false,
+		"noEmit": true
 	},
-	"include": ["src", "test", "worker-configuration.d.ts"],
-	"references": [{ "path": "../protocol" }]
+	"include": ["src", "test", "worker-configuration.d.ts"]
 }

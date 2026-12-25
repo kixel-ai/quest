@@ -49,9 +49,6 @@
 			"path": "packages/server"
 		},
 		{
-			"path": "packages/cache"
-		},
-		{
 			"path": "tests/e2e"
 		},
 		{

@@ -81,9 +81,8 @@
           # package.json's packageManager pins Bun for CI runners without Nix.
           bunVersion = pkgs.lib.removePrefix "bun@" manifest.packageManager;
           jsShell = args: pkgs.mkShell (args // { inputsFrom = [ self.devShells.${system}.js ]; });
-          # Wrangler needs Node and gate cancellation tests need GNU time.
+          # Gate cancellation tests need GNU time.
           testTools = [
-            pkgs.nodejs_24
             pkgs.time
           ]
           # The node_modules hook's lock, which util-linux provides on Linux.
@@ -111,6 +110,8 @@
               pkgs.jq
             ];
           };
+          # The cache Worker's own toolchain: Wrangler, Vitest, and miniflare need Node.
+          devShells.cache = jsShell { packages = [ pkgs.nodejs_24 ]; };
           devShells.server = jsShell {
             # Runs every package's suite, so the test shell's tools and ClickHouse.
             packages = testTools ++ [

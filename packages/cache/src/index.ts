@@ -1,6 +1,5 @@
+import { boundedBytes } from "@kixel-ai/quest-protocol/http";
 import { TASK_LOOKUP_BODY_LIMIT, TASK_UPLOAD_LIMIT } from "@kixel-ai/quest-protocol/task-cache";
-import { Hono } from "hono";
-import { bodyLimit } from "hono/body-limit";
 import { allowedOwner, nixCredential, orgsFor } from "./auth";
 import { rulesets } from "./github";
 import { mint } from "./mbx";
@@ -10,32 +9,34 @@ import { tagGuarded } from "./tags";
 import * as tasks from "./tasks";
 
 const SITE = "kixel.quest";
-const app = new Hono<{ Bindings: Env }>();
 
-app.onError((error, c) => {
-	logError(`Cache request failed: ${c.req.method} ${c.req.path} (ray ${c.req.header("cf-ray") ?? "none"})`, error);
-	return json({ error: "Cache request failed." }, 500);
-});
-app.notFound(() => json({ error: "Not Found" }, 404));
+/** Each `POST` route on `SITE`, with its body limit in bytes. */
+const ROUTES = new Map([
+	["/mbx/credentials", { limit: 1024, handle: mint }],
+	["/tasks/lookup", { limit: TASK_LOOKUP_BODY_LIMIT, handle: tasks.lookup }],
+	["/tasks/upload", { limit: TASK_UPLOAD_LIMIT, handle: tasks.upload }],
+]);
 
-for (const [path, limit, handle] of [
-	["/mbx/credentials", 1024, mint],
-	["/tasks/lookup", TASK_LOOKUP_BODY_LIMIT, tasks.lookup],
-	["/tasks/upload", TASK_UPLOAD_LIMIT, tasks.upload],
-] as const) {
-	app.post(
-		path,
-		bodyLimit({ maxSize: limit, onError: () => json({ error: `Over ${limit} bytes.` }, 413) }),
-		async (c) => {
-			let body: string;
-			try {
-				body = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(await c.req.arrayBuffer());
-			} catch {
-				return json({ error: "Not UTF-8." }, 400);
-			}
-			return handle(c.env, c.req.header("Authorization"), body, Date.now(), c.executionCtx);
-		},
-	);
+async function serveSite(request: Request, env: Env, ctx: ExecutionContext, pathname: string): Promise<Response> {
+	const route = request.method === "POST" ? ROUTES.get(pathname) : undefined;
+	if (route === undefined) return json({ error: "Not Found" }, 404);
+	try {
+		const bytes = await boundedBytes(request, route.limit);
+		if (bytes === null) return json({ error: `Over ${route.limit} bytes.` }, 413);
+		let body: string;
+		try {
+			body = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
+		} catch {
+			return json({ error: "Not UTF-8." }, 400);
+		}
+		return await route.handle(env, request.headers.get("Authorization") ?? undefined, body, Date.now(), ctx);
+	} catch (error) {
+		logError(
+			`Cache request failed: ${request.method} ${pathname} (ray ${request.headers.get("cf-ray") ?? "none"})`,
+			error,
+		);
+		return json({ error: "Cache request failed." }, 500);
+	}
 }
 
 // The lookup order is independent of the order in which token hashes are configured.
@@ -66,7 +67,7 @@ async function readNix(env: Env, authorization: string | undefined): Promise<nix
 export default {
 	async fetch(request, env, ctx) {
 		const { hostname, pathname } = new URL(request.url);
-		if (hostname === SITE) return app.fetch(request, env, ctx);
+		if (hostname === SITE) return serveSite(request, env, ctx, pathname);
 		if (hostname !== nix.HOST) return json({ error: "Not Found" }, 404);
 		const report = (error: unknown) =>
 			logError(

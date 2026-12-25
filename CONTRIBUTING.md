@@ -25,6 +25,17 @@ Nix, install Git, that Bun, and the developer tools the dev shell in
 `flake.nix` names yourself, then run `bun install --frozen-lockfile`,
 `bun run check`, and `bun run test`.
 
+`packages/cache` is outside the root workspace: it keeps its own `bun.lock`, so
+the root install skips the Cloudflare toolchain. `just check` and `just test`
+install and run it when a change reaches it. To run it directly, use Node 24
+(`nix develop .#cache`):
+
+```sh
+bun install --frozen-lockfile --cwd packages/cache
+bun run --cwd packages/cache check
+bun run --cwd packages/cache test
+```
+
 On Unix, the cancellation tests also require GNU `time` on `PATH`. Use the Nix
 shell for checks that need ClickHouse, nixfmt, or Nix itself and for the
 commit-pinned token-max used by `quest records flush`.
@@ -45,7 +56,7 @@ only by name (`@kixel-ai/quest-<name>`), from the packages its manifest lists:
 | `packages/cli` | The `quest` command, and in `assets/` the context, skills, and prices it ships | `core`, `github`, `protocol` |
 | `packages/land` | `quest-land`, the merge queue | `cli`, `core`, `github` |
 | `packages/server` | The kixel.quest server and dashboards | `core`, `github`, `protocol` |
-| `packages/cache` | The Cloudflare cache Worker | `protocol` |
+| `packages/cache` | The Cloudflare cache Worker, with its own lockfile | `protocol` |
 | `packages/test-support` | Test preload and fakes, for tests only | |
 | `tests/e2e` | Suites that run the CLI against the server | |
 
@@ -53,9 +64,9 @@ only by name (`@kixel-ai/quest-<name>`), from the packages its manifest lists:
 packages and import sources by path, so workflows can run a script without
 installing.
 
-`tsc -b` type-checks every project, one Biome config at the root formats and
-lints, and `quest.toml` declares each check. `quest test --only test-packages`
-runs the suites of the packages a change reaches, `--unit @kixel-ai/quest-core`
+`tsc -b` type-checks every project but `packages/cache`, which has its own
+`check` script. One Biome config at the root formats and lints, and `quest.toml`
+declares each check. `quest test --only test-packages` runs the suites of the packages a change reaches, `--unit @kixel-ai/quest-core`
 exactly one, and `quest test --tier gate --tag check` the checks alone.
 
 ## Pull requests

@@ -46,17 +46,29 @@ async function escapes(files: Record<string, string>): Promise<string[]> {
 
 test("no workspace package imports a relative path outside its own directory", async () => {
 	const { workspaces } = JSON.parse(readFileSync(resolve(ROOT, "package.json"), "utf8")) as { workspaces: string[] };
-	// The two-segment form `escapes` takes a package's directory from.
-	for (const pattern of workspaces) expect(pattern).toMatch(/^[^/*]+\/\*$/);
+	// The two-segment form `escapes` takes a package's directory from, as a directory or a glob of them.
+	for (const pattern of workspaces) expect(pattern).toMatch(/^[^/*]+\/(\*|[^/*]+)$/);
+	// The cache Worker installs from its own lockfile, outside the workspace, but keeps the same boundary.
+	const patterns = [...workspaces, "packages/cache"];
+	// Every other package is a workspace, so a new one cannot go unscanned.
+	const manifests = execFileSync(
+		"git",
+		["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ":(glob)packages/*/package.json"],
+		{ cwd: ROOT, encoding: "utf8" },
+	)
+		.split("\0")
+		.filter((path) => path !== "" && existsSync(resolve(ROOT, path)));
+	expect(patterns).toEqual(expect.arrayContaining(manifests.map((path) => posix.dirname(path))));
 	const listed = execFileSync(
 		"git",
-		["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...workspaces],
+		["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...patterns],
 		{ cwd: ROOT, encoding: "utf8" },
 	)
 		.split("\0")
 		// A file deleted but not yet staged is still listed.
 		.filter((path) => SOURCE.test(path) && existsSync(resolve(ROOT, path)));
-	for (const pattern of workspaces) expect(listed.some((path) => path.startsWith(pattern.slice(0, -1)))).toBe(true);
+	for (const pattern of patterns)
+		expect(listed.some((path) => path.startsWith(`${pattern.replace(/\/\*$/, "")}/`))).toBe(true);
 	expect(
 		await escapes(Object.fromEntries(listed.map((path) => [path, readFileSync(resolve(ROOT, path), "utf8")]))),
 	).toEqual([]);

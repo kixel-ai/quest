@@ -43,4 +43,14 @@ The CLI and Worker share `taskCacheTrusted`. When it trusts a new ref, deploy th
 
 Every completed lookup reports its repository, authentication flag, task names and hit durations in the background. The server uses the receipt hour in UTC and retains 31 days of hourly counts. A dropped event during an ingest outage is logged by the Worker. The producing runs' recorded wall seconds estimate time saved on hits on the remote task cache report, which defaults to authenticated lookups.
 
-Run `just check` and `just test` from the repository root. The cache contract tests run the Worker with its Wrangler config against faked GitHub, R2 and B2.
+## Development
+
+The Worker installs from its own `bun.lock`, outside the root workspace, and needs Node 24, which `nix develop .#cache` provides. From the repository root:
+
+```sh
+bun install --frozen-lockfile --cwd packages/cache
+bun run --cwd packages/cache check  # Generate the Worker's types, then type-check
+bun run --cwd packages/cache test
+```
+
+`just check` and `just test` run the same when a change reaches `packages/cache` or `packages/protocol`. The cache contract tests run the Worker with its Wrangler config against faked GitHub, R2 and B2.

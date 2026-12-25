@@ -3,17 +3,19 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
-		"types": "node ../../node_modules/wrangler/bin/wrangler.js types --env-file /dev/null",
-		"test": "node ../../node_modules/vitest/vitest.mjs run"
+		"types": "node ./node_modules/wrangler/bin/wrangler.js types",
+		"check": "bun run types && tsc -b",
+		"test": "node ./node_modules/vitest/vitest.mjs run"
 	},
 	"devDependencies": {
 		"@cloudflare/vitest-plugin": "1.11.3",
+		"typescript": "7.0.2",
 		"vitest": "^5.1.2",
 		"wrangler": "4.173.1"
 	},
 	"dependencies": {
-		"@kixel-ai/quest-protocol": "workspace:*",
-		"aws4fetch": "1.0.20",
-		"hono": "^5.0.1"
-	}
+		"@kixel-ai/quest-protocol": "link:../protocol",
+		"aws4fetch": "1.0.20"
+	},
+	"trustedDependencies": []
 }

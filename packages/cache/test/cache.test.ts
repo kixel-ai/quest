@@ -1015,6 +1015,30 @@ test("mbx refuses write requests and malformed restrictions before minting", asy
 	expect(minting).toEqual([]);
 });
 
+test("mbx and task routes refuse other methods and paths, oversized bodies, and invalid UTF-8", async () => {
+	for (const path of ["/mbx/credentials", "/tasks/lookup", "/tasks/upload"]) {
+		const response = await route(`${SITE}${path}`);
+		expect(response.status).toBe(404);
+		expect(await response.json()).toEqual({ error: "Not Found" });
+		const invalid = await route(`${SITE}${path}`, { method: "POST", body: new Uint8Array([0x22, 0xff, 0x22]) });
+		expect(invalid.status).toBe(400);
+		expect(await invalid.json()).toEqual({ error: "Not UTF-8." });
+	}
+	expect((await post(`${SITE}/tasks/lookup/`, query)).status).toBe(404);
+	const url = `${SITE}/mbx/credentials`;
+	// A stream declares no length, so only the bytes read can refuse it.
+	const stream = (bytes: number) => new Response("x".repeat(bytes)).body?.pipeThrough(new TransformStream());
+	for (const body of ["x".repeat(1025), stream(1025)]) {
+		const over = await route(url, { method: "POST", body });
+		expect(over.status).toBe(413);
+		expect(over.headers.get("Cache-Control")).toBe("no-store");
+		expect(await over.json()).toEqual({ error: "Over 1024 bytes." });
+	}
+	// At the limit the handler answers instead.
+	expect((await route(url, { method: "POST", body: stream(1024) })).status).not.toBe(413);
+	expect(minting).toEqual([]);
+});
+
 test("mbx and task jobs may run in another workflow", async () => {
 	const workflow = "moq-dev/open/.github/workflows/build.yml@refs/heads/main";
 	const oidc = await token({ workflow_ref: workflow, job_workflow_ref: workflow });

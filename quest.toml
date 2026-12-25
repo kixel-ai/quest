@@ -17,7 +17,7 @@ invalidate_all = ["bunfig.toml"]
 shell = ["nix/"]
 # The flake outputs .github/workflows/nix-cache.yml publishes to nix.kixel.quest weekly and when a dev shell input
 # changes. Other matching main pushes publish only packages.default and its bundle, which the workflow names itself.
-cache = ["devShells.default", "devShells.js", "devShells.lint", "devShells.format", "devShells.test", "devShells.server", "packages.default", "packages.default.bundle"]
+cache = ["devShells.default", "devShells.js", "devShells.lint", "devShells.format", "devShells.test", "devShells.server", "devShells.cache", "packages.default", "packages.default.bundle"]
 
 # Read-only checks, never treefmt, which writes: a test must not rewrite the files the tests beside it read.
 [tests.format]
@@ -39,7 +39,7 @@ listed '*.nix' | xargs -0 nixfmt --check
 """
 
 # Every package and suite as TypeScript project references, so each keeps its own ambient types and sees its
-# dependencies only through their declarations. The cache Worker's types are generated first.
+# dependencies only through their declarations. The cache Worker, which installs apart, has cache-check.
 [tests.tsc]
 tags = ["check"]
 dev_shell = "js"
@@ -47,7 +47,6 @@ tier = "gate"
 phase = "fast"
 paths = ["packages/", "tests/", "test/live/", "scripts/", "tsconfig.json"]
 inputs = ["package.json", "bun.lock"]
-after = ["cache-types"]
 run = "bun run tsc -b"
 
 # This checkout's quest tree and the example's, checked with this checkout's CLI. `quest check` also reads root files,
@@ -100,7 +99,7 @@ tier = "gate"
 paths = ["scripts/nightly/", "scripts/records/", ".github/workflows/", "packages/cli/", "packages/core/", "packages/github/", "scripts/release/", "scripts/shell.ts", "scripts/ci-alert.ts", "scripts/ci-alert.test.ts", "packages/land/src/land-checks.ts", "scripts/nix-cache.test.ts", "scripts/queue-build.test.ts", "scripts/setup-mbx.test.ts", ".github/actions/setup-mbx/"]
 exclude = ["packages/*/test/"]
 inputs = ["package.json", "bun.lock", "packages/test-support/src/"]
-run = "bun test --timeout 300000 --path-ignore-patterns scripts/boundaries.test.ts ./scripts/"
+run = "bun test --timeout 300000 --path-ignore-patterns 'scripts/{boundaries,bun-run}.test.ts' ./scripts/"
 
 # Packages import each other by name, never by a relative path out of their own directory. Its own task, so a package's
 # test edit does not run the release scripts' tests.
@@ -187,10 +186,31 @@ inputs = ["package.json", "bun.lock"]
 cache = false
 run = "bun --no-env-file packages/server/scripts/check-skew.ts"
 
-[setup.cache-types]
-dev_shell = "test"
-inputs = ["package.json", "bun.lock", "packages/cache/wrangler.jsonc", "packages/cache/src/", "packages/cache/tsconfig.json", "packages/cache/package.json"]
-run = "bun run --cwd packages/cache types"
+# The cache Worker keeps its Cloudflare toolchain in its own lockfile, outside the root workspace, so only a change that
+# reaches it installs or runs it.
+[setup.cache-install]
+dev_shell = "cache"
+inputs = ["packages/cache/package.json", "packages/cache/bun.lock"]
+run = "bun install --frozen-lockfile --cwd packages/cache"
+
+# The Worker's types, which Wrangler generates first, checked with the protocol's sources.
+[tests.cache-check]
+tags = ["check"]
+dev_shell = "cache"
+tier = "gate"
+phase = "fast"
+after = ["cache-install"]
+paths = ["packages/cache/", "packages/protocol/", "tsconfig.json"]
+run = "bun run --cwd packages/cache check"
+
+# The Worker's contract tests, after checking that `bun run` leaves `node` as the Node they run on.
+[tests.cache-test]
+tags = ["test"]
+dev_shell = "cache"
+tier = "gate"
+after = ["cache-install"]
+paths = ["packages/cache/", "packages/protocol/", "scripts/bun-run.test.ts"]
+run = "bun test scripts/bun-run.test.ts && bun run --cwd packages/cache test"
 
 # Every member package's own suite, its `test` script, cached per package against the files and locked packages it
 # reads: a change runs the packages it reaches, and each the cache misses runs at once in a run of its own, so a failing
@@ -211,7 +231,7 @@ run = 'bun run --elide-lines=0 $QUEST_BUN_FILTERS test'
 
 # The native Windows suite, which .github/workflows/windows.yml runs nightly through platform.yml, whose Bun, the one
 # that built quest there, runs it. Nix runs no gate test on Windows, so there `just check` and `just test` run its
-# check and test halves instead. The check leaves out the cache Worker, whose types Wrangler generates.
+# check and test halves instead.
 [setup.windows-install]
 nix = false
 os = ["windows"]
@@ -223,7 +243,7 @@ tier = "nightly"
 nix = false
 os = ["windows"]
 after = ["windows-install"]
-run = "bun run tsc -b packages/protocol/test packages/core/test packages/github/test tests/e2e scripts test/live"
+run = "bun run check"
 
 # After the check, as one script ran both before, so the suite never competes with tsc for a small runner's CPU.
 [tests.windows-test]

@@ -59,7 +59,7 @@ in
   # entries come unpacked from one derivation whose inputs are only their tarballs, so a source edit puts them in again
   # instead of unpacking them again. They are symlinked, or with `copy` copied, as a bundle needs: Bun's bundler names
   # each module's real path in a comment, which would keep a symlinked tree in the bundle's runtime closure. The
-  # lockfile also covers the Worker and the test tooling, which no Nix build needs.
+  # lockfile also covers the test tooling, which no Nix build needs.
   nodeModules =
     {
       workspaces,

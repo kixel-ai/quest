@@ -11,7 +11,7 @@
 		"bundle": "bun run --cwd packages/cli bundle",
 		"compile": "bun run --cwd packages/cli compile",
 		"quest": "bun packages/cli/src/bin.ts",
-		"check": "bun run --cwd packages/cache types && tsc -b",
+		"check": "tsc -b",
 		"test": "bun scripts/test.ts"
 	},
 	"devDependencies": {
@@ -22,7 +22,13 @@
 	},
 	"trustedDependencies": [],
 	"workspaces": [
-		"packages/*",
+		"packages/cli",
+		"packages/core",
+		"packages/github",
+		"packages/land",
+		"packages/protocol",
+		"packages/server",
+		"packages/test-support",
 		"tests/*"
 	]
 }
