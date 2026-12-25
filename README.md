@@ -15,6 +15,8 @@ work and set out on it.
 It grew out of [MoQ](https://github.com/moq-dev/moq). This is the standalone
 version, being built for use in other repositories.
 
+<p align="center"><img src="design/demo.svg" alt="A terminal lists a ready quest, claims it, reviews it twice, merges it, and lists the quest that unblocks" width="800"></p>
+
 ## Every plan is a file
 
 ```markdown
@@ -55,21 +57,15 @@ Update those with `quest upgrade`; add `--check` to preview, or
 `--version <tag>` to pick a release. To try Quest without installing it, run
 `nix run github:kixel-ai/quest -- --help`.
 
-The [CSV export example](examples/export/quest/README.md) is a small working
-quest tree. From a checkout of this repository:
+From a checkout of this repository, walk the loop above offline in a throwaway
+repository, with no GitHub login or model:
 
-```console
-$ quest --root examples/export check
-quest: 4 documents ok
-
-$ quest --root examples/export unblocked
-1	quest/m0/export.md
-
-$ quest --root examples/export unblocked quest/m0/download.md
-quest/m0/export.md
+```sh
+examples/export/demo.sh
 ```
 
-The last command prints what blocks that quest, with advice on stderr.
+It plays out the [CSV export example](examples/export/quest/README.md), a small
+working quest tree.
 
 ## Set up your repository
 

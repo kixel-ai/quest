@@ -83,7 +83,7 @@ review-sandbox *args: install
 # Apply formatters and Biome's safe lint fixes.
 fix:
     biome check --write .
-    shfmt -w scripts/*/*.sh
+    shfmt -w scripts/*/*.sh examples/*/*.sh
     nixfmt flake.nix nix/*.nix
 
 # Build the bundled CLI into dist/quest.js.
