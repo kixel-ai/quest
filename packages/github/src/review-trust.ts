@@ -534,9 +534,9 @@ async function baseDiff(github: GitHubReader, pr: PullRequest & { base: string }
 
 /**
  * Why `sha`'s diff from its merge base with the base needs a review of its own, or null: it touches a
- * {@link protectedReason} path, on either side of a rename.
+ * {@link protectedReason} path, on either side of a rename. A `base` that names a commit fixes the answer for good.
  */
-async function pathProtected(
+export async function pathProtected(
 	github: GitHubReader,
 	pr: PullRequest & { base: string },
 	sha: string,

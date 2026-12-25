@@ -29,7 +29,7 @@ import {
 	unanswered,
 } from "@kixel-ai/quest-github/client";
 import { LAND_CHECK, pinned, type Reason } from "@kixel-ai/quest-github/land";
-import { contributorClearance } from "@kixel-ai/quest-github/review-trust";
+import { contributorClearance, REVIEW_CONTEXT } from "@kixel-ai/quest-github/review-trust";
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
 import { classifyCheck, type Needs, reported } from "@kixel-ai/quest-github/status";
 import { git, mergeConflicts, tryGit, unmerged } from "./land-git";
@@ -38,6 +38,7 @@ const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
 	number body repository { nameWithOwner } state baseRefName headRefOid mergeStateStatus reviewDecision mergeQueueEntry { enqueuedAt } autoMergeRequest { enabledAt }
 	labels(first: 100) { nodes { name } }
 	headRefName headRepository { nameWithOwner }
+	commits(last: 1) { nodes { commit { oid status { context(name: "${REVIEW_CONTEXT}") { state description } } } } }
 } } }`;
 
 /** Read the live pull request fields used by the landing watcher. */
@@ -77,6 +78,17 @@ export const isHeld = (pull: ObjectValue): boolean =>
 /** Why the live PR description's `## Caused by` blocks landing, or null if it passes. */
 export const causedByRefusal = (pull: ObjectValue): string | null =>
 	pickBlockers(pull).find(({ code }) => code === "caused_by")?.detail ?? null;
+
+/** Why the newest `quest review` status on `head`, as the live `pull` shows it, failed; null when it did not, or the PR shows another head. */
+export function failedReview(pull: ObjectValue, head: string): string | null {
+	const commit = object(object(array(object(pull.commits).nodes)[0]).commit);
+	const status = commit.oid !== head || commit.status == null ? null : object(commit.status).context;
+	if (status == null) return null;
+	const { state, description } = object(status);
+	return state === "FAILURE" || state === "ERROR"
+		? `the ${REVIEW_CONTEXT} status on ${head} is ${state.toLowerCase()}: ${String(description)}`
+		: null;
+}
 
 /**
  * Why `entry`'s pinned head may not build on the runner or land through the watcher's own queue, or null when it may,
@@ -150,6 +162,8 @@ export interface Plan {
 	/** Why the repository's settings or the base's rules refuse a merge commit, or null when they allow one. */
 	mergeRefusal: string | null;
 	base: { ref: string; sha: string };
+	/** Whether the base's rules refuse a head with unresolved review threads. */
+	resolvesThreads: boolean;
 	/** All checks required on the base besides `quest land`, from the same ruleset snapshot that judged admission. */
 	required: RequiredCheck[];
 	/** Queued PRs in enqueue order. */
@@ -268,7 +282,7 @@ const THREADS = `query($id: ID!, $after: String) {
 }`;
 
 /** How many of a PR's review threads are unresolved. */
-async function unresolved(github: GitHub, id: string): Promise<number> {
+export async function unresolved(github: GitHub, id: string): Promise<number> {
 	let count = 0;
 	for (let after: string | null = null; ; ) {
 		const threads = object(object(object((await github.graphql(THREADS, { id, after })).node).reviewThreads));
@@ -280,16 +294,17 @@ async function unresolved(github: GitHub, id: string): Promise<number> {
 }
 
 /**
- * What a landing PR's head carries unread: a head the gate merged the base into after its pin carries the pin's
- * signals since the pick, and whatever the retry history carries for the pin or the head.
+ * What a landing PR's `head` carries unread: one the gate wrote after its pin `approved` carries the pin's signals
+ * since the pick, and whatever `fixed`, the retry history, carries for the pin or the head.
  */
-function carriedFrom(node: ObjectValue, carried: QueueOptions["carried"]): Carried | undefined {
-	const request = object(node.autoMergeRequest);
-	const head = string(node.headRefOid);
-	const approved = pinned(typeof request.commitBody === "string" ? request.commitBody : "");
-	const fixed = carried?.(Number(node.number), approved ?? head);
-	if (approved === null || approved === head) return fixed;
-	return { heads: [approved, ...(fixed?.heads ?? [])], picked: fixed?.picked ?? string(request.enabledAt) };
+export function carriedFrom(
+	head: string,
+	approved: string,
+	enabledAt: string,
+	fixed: Carried | undefined,
+): Carried | undefined {
+	if (approved === head) return fixed;
+	return { heads: [approved, ...(fixed?.heads ?? [])], picked: fixed?.picked ?? enabledAt };
 }
 
 /**
@@ -466,6 +481,7 @@ export async function resolveQueue(
 				? `${ref} refuses ${METHOD_NAMES.merge}: ${unmergeable.join("; ")}`
 				: null,
 		base: { ref, sha: sha! },
+		resolvesThreads: resolution,
 		required: baseChecks,
 		queue: [],
 		eject: [],
@@ -480,8 +496,12 @@ export async function resolveQueue(
 		landing.map((node) => Number(node.number)),
 		new Map(
 			landing.flatMap((node) => {
-				const carry = carriedFrom(node, carried);
-				return carry ? [[Number(node.number), carry] as const] : [];
+				const number = Number(node.number);
+				const request = object(node.autoMergeRequest);
+				const head = string(node.headRefOid);
+				const approved = pinned(typeof request.commitBody === "string" ? request.commitBody : "") ?? head;
+				const carry = carriedFrom(head, approved, string(request.enabledAt), carried?.(number, approved));
+				return carry ? [[number, carry] as const] : [];
 			}),
 		),
 	);

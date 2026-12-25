@@ -202,7 +202,11 @@ describe("a sync pull request in a squash queue", () => {
 	test("asks for a workflows token when only the second parent's history changes one", async () => {
 		const { forge, pass, hooks } = queueSetup({}, true);
 		const workflow = { ".github/workflows/one.yml": "one" };
-		forge.pull("Sync", { ...workflow, "sync.txt": "1\n" }, { branch: BACK_SYNC });
+		forge.pull(
+			"Sync",
+			{ ...workflow, "sync.txt": "1\n" },
+			{ branch: BACK_SYNC, pull: { security: { pass: "clear" } } },
+		);
 		// The base has the same workflow already, as after a backport, so the merge changes none.
 		forge.advance(workflow);
 		const grants: boolean[] = [];
@@ -290,8 +294,7 @@ describe("recovery of a dropped sync pull request", () => {
 		const base = forge.main();
 		await pass();
 		report(forge, "FAILURE", "quest/m0/b.md:5: link does not resolve: /quest/m0/a.md\n");
-		// The fake GitHub cannot compare the pushed merge, so its requeue waits on a retry.
-		expect(await pass()).toEqual(["removed 1"]);
+		expect(await pass()).toEqual(["removed 1", "requeued 1"]);
 		expect(parents(context, branchTip(context, BACK_SYNC))).toEqual([head, base]);
 	});
 

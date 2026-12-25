@@ -410,6 +410,26 @@ export class Forge {
 		return found;
 	}
 
+	/** GitHub's compare of a base with a head, given the changes the real commits hold, which the fake's world does not. */
+	private async compared(
+		input: Parameters<typeof fetch>[0],
+		init: RequestInit | undefined,
+		response: Response,
+	): Promise<Response> {
+		const [, from, head] = /\/compare\/([^/]+)\.\.\.([0-9a-f]{40})/.exec(String(input)) ?? [];
+		if (!from || !head) return response;
+		const range = `${decodeURIComponent(from)}...${head}`;
+		if (new Headers(init?.headers).get("Accept")?.includes("diff"))
+			return new Response(git(this.origin, "diff", range));
+		// The world lacks a head pushed since its last read, and compares a base named by commit another way.
+		const known = response.ok && !/^[0-9a-f]{40}$/.test(from);
+		const compared = known
+			? ((await response.json()) as object)
+			: { merge_base_commit: { sha: git(this.origin, "merge-base", decodeURIComponent(from), head) } };
+		const files = git(this.origin, "diff", "--no-renames", "--name-only", range).split("\n").filter(Boolean);
+		return Response.json({ ...compared, files: files.map((filename) => ({ filename })) });
+	}
+
 	readonly merges: { number: number; body: Record<string, unknown>; authorization: string | null }[] = [];
 	beforeMerge?: (number: number) => void;
 	mismatch?: number;
@@ -498,7 +518,7 @@ export class Forge {
 						}
 					}
 				}
-				const response = await fetch(input, init);
+				const response = await this.compared(input, init, await fetch(input, init));
 				if (base && response.ok && ((await response.clone().json()) as { merged?: boolean }).merged) {
 					const pull = this.repo.pulls.find((pull) => pull.number === Number(number))!;
 					// A fast-forward, as the push of a squash on main was: it fails if main moved.

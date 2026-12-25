@@ -348,7 +348,10 @@ watcher is the base's only writer outside an admin's emergency bypass.
 Its picks are the open PRs whose auto-merge `quest merge --land` armed, pinned
 to their head, in the order they were armed. It ejects, with a comment, a pick
 whose head moved since its pin, that lacks a pin, that has a requested change
-or unresolved conversations, or whose required check failed. Pins, required
+or unresolved conversations, or whose required check failed. It ejects as
+`unreviewed` a pick whose head has a failing `quest review` status, or changes a
+[protected path](review.md#protected-paths) no passing review covers; a review
+carries to a head the watcher regenerated from the reviewed one. Pins, required
 checks, reviews, conversations, and rulesets stay enforced, and ruleset rules
 it cannot uphold refuse the queue, as does, every pass, classic branch
 protection or a ruleset that refuses a direct push without letting the App
@@ -404,14 +407,17 @@ commits, with fresh dates, so GitHub fires a new run for it.
 The base's required checks other than `quest land`, reported on the
 candidate's tip, decide it. Once they pass, and the base is still the one it
 tested, the watcher checks each pick again live: still open, armed with the
-same pick at the same head, with no changes requested, unheld, and cleared; a
+same pick at the same head, with no changes requested, unheld, cleared, still
+reviewed, and with no [signal](#signals-that-hold-a-head) or, when the base
+requires resolved conversations, unresolved thread; a
 pick that fails this gives the candidate up, and the next pass ejects it. It then records the landing,
 pushes each squash pick's topic branch in the repository, still at the tested
 head, to its landed commit (leased on that head, so a writer's push is never
 replaced), and fast-forwards the base to the tip in one push leased on the
 tested base, so every pick lands as exactly the tested tree or none does.
 GitHub marks a PR merged only when a base push brings in the head it already
-shows, so the heads move first. It never moves the default branch, or one with
+shows, so the heads move first. Just before the base push it checks each pick live once
+more, carrying the review of the tested head to the commit its branch moved to. It never moves the default branch, or one with
 classic protection or rules guarding its history, such as `main` as the head
 of a PR into `release`. If the base push fails, or a pick was closed in the
 meantime, it puts each moved branch back on its tested head before giving up.

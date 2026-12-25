@@ -111,6 +111,16 @@ describe("a generator sandbox", () => {
 		expect(generatedBy(state, 1, sha)).toEqual({ kind: "generated", parents: [head, base], earlier: [] });
 		expect(generatedBy(state, 1, head)).toBeUndefined();
 	});
+	test("refuses a symlink the generator writes, new or over a file", async () => {
+		const { root, head, base } = history();
+		const pass = generation(root, head, base) as Generation;
+		for (const path of ["nix/link", "nix/hash"]) {
+			pass.generated.command = ["sh", "-c", `ln -sf /etc/passwd ${path}`];
+			const run = regenerate(root, tempDir(), 1, pass, sandbox(), true);
+			await expect(run).rejects.toBeInstanceOf(GenerateRefusal);
+			await expect(run).rejects.toThrow(`unexpected generated change at ${path}`);
+		}
+	});
 	test("only a conflict justifies publishing unchanged output, and a failed command never publishes", async () => {
 		const { root, head, base } = history();
 		const pass = generation(root, head, base) as Generation;

@@ -334,7 +334,7 @@ describe("the watcher's own batch-and-bisect queue (checks and replacement)", ()
 		const grants: boolean[] = [];
 		hooks.token = (workflows) => void grants.push(workflows);
 		forge.pull("Code", { "code.txt": "two" });
-		forge.pull("Workflow", { ".github/workflows/one.yml": "one" });
+		forge.pull("Workflow", { ".github/workflows/one.yml": "one" }, { pull: { security: { pass: "clear" } } });
 		expect(await pass()).toEqual(["building 1"]);
 		report(forge, "SUCCESS");
 		expect(await pass()).toEqual(["landed 1"]);

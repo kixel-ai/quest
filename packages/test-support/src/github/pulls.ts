@@ -25,6 +25,16 @@ export function autoMergeRequest(pull: Pull) {
 		: null;
 }
 
+/** The `quest review` commit status on a pull request's head, which only a run named so reports. */
+function reviewStatus(repo: Repo, pull: Pull) {
+	const run = [...(pull.runs ?? [])]
+		.reverse()
+		.find(
+			(run) => run.context && run.name === "quest review" && (run.commit ?? headOf(repo, pull)) === headOf(repo, pull),
+		);
+	return run ? { context: { state: run.conclusion, description: "Review: findings open" } } : null;
+}
+
 /** A pull request as `quest land` reads its queue: auto-merge, head, reviews, and checks. */
 function queueTarget(repo: Repo, pull: Pull) {
 	return {
@@ -203,6 +213,7 @@ export function pullNodes({ world, scope, writes, query, variables }: Query): Re
 								labels: { nodes: (pull.labels ?? []).map((name) => ({ name })) },
 								headRepository: pull.headDeleted ? null : { nameWithOwner: holderOf(repo, pull) },
 								autoMergeRequest: autoMergeRequest(pull),
+								commits: { nodes: [{ commit: { oid: headOf(repo, pull), status: reviewStatus(repo, pull) } }] },
 								closingIssuesReferences: {
 									totalCount: (pull.closes ?? []).length,
 									nodes: (pull.closes ?? []).map((number) => ({

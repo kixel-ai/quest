@@ -561,6 +561,23 @@ export async function advanceRemovals(
 	}
 }
 
+/**
+ * Why `head` of `pr` touches a protected path without a passing review, or null when it may land: a review of its own
+ * covers it, or one of the head it regenerates, by the watcher's records in `state` or a replay in `root`, which holds it.
+ */
+export async function unreviewedHead(
+	github: GitHub,
+	pr: Parameters<typeof unreviewedProtected>[1],
+	head: string,
+	state: string,
+	root: string,
+): Promise<string | null> {
+	const unreviewed = await unreviewedProtected(github, pr, head);
+	if (unreviewed === null) return null;
+	const replayed = generatedBy(state, pr.number, head) ?? regeneratedFrom(root, state, head);
+	return "not" in replayed ? `${unreviewed}; ${replayed.not}` : unreviewedProtected(github, pr, head, replayed);
+}
+
 async function requeue(
 	github: GitHub,
 	entry: Pick<Entry, "number" | "id">,
@@ -588,12 +605,7 @@ async function requeue(
 	).get(number)!;
 	if (held.head !== head) throw new Handback("head moved before it was re-enqueued");
 	const pr = { owner: owner!, repo: repo!, number, base };
-	let unreviewed = held.signals.length > 0 ? null : await unreviewedProtected(github, pr, head);
-	if (unreviewed !== null) {
-		const replayed = generatedBy(state, number, head) ?? regeneratedFrom(root, state, head);
-		unreviewed =
-			"not" in replayed ? `${unreviewed}; ${replayed.not}` : await unreviewedProtected(github, pr, head, replayed);
-	}
+	const unreviewed = held.signals.length > 0 ? null : await unreviewedHead(github, pr, head, state, root);
 	// Even a deterministic merge changes a contributor's head and needs a fresh security pass.
 	const clearance =
 		held.signals.length > 0 || unreviewed !== null ? null : await contributorClearance(github, pr, head);
