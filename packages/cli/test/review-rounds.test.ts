@@ -6,7 +6,7 @@ import type { PostedRound, Size } from "@kixel-ai/quest-core";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { passed } from "../src/review/record";
 import { review } from "../src/review/review";
-import { savedReview, sessionFile } from "../src/review/state";
+import { sessionFile } from "../src/review/state";
 import type { Round } from "../src/review/types";
 import { agyFakes, asked, FINDING, fakes, git, quest, setup, without, write } from "./review-fakes";
 import { codexReset, moveBase, onGitHub } from "./review-shared";
@@ -304,10 +304,9 @@ fakes("a change to the applicable instructions starts a new session that weighs 
 	const round = await quest("--root", s.repo, "review", "--responses", responses);
 	expect(round.code).toBe(0);
 	expect(round.stdout).toContain("round 1\n");
-	// The turn that judges comes after the seat's own.
 	const review = s
 		.calls()
-		.filter((call) => call.argv[0] === "exec" && !call.stdin.includes("<peer-findings>"))
+		.filter((call) => call.argv[0] === "exec")
 		.at(-1)!;
 	expect(review.argv).toContain("--output-schema");
 	expect(review.argv.find((arg) => arg.startsWith("developer_instructions="))).toContain("BASE-SRC new rule");
@@ -348,24 +347,17 @@ fakes(
 					target_url: `https://github.com/acme/widget/compare/${base}...${head}`,
 				},
 			]);
-			const run = (round: number) => ({
+			const run = {
 				authorAccess: "write",
 				changedCodeowners: false,
 				changedGithub: false,
 				changedRules: false,
-				checkpoint: {
-					round,
-					locked: false,
-					remaining: round === 2 ? 2 : 0,
-					afkUnlocked: false,
-					scores: { pick: 8, second: 8 },
-				},
 				repository: "acme/widget",
 				number: 7,
 				base: { ref: "main", sha: base },
 				rulesVersion: "dev",
 				level: "S",
-			});
+			};
 			// The body's `## Models` record sizes the PR S (level S: Astra low and Opus medium).
 			const seat = {
 				harness: "codex",
@@ -394,8 +386,7 @@ fakes(
 					repositoryId: 3001,
 					runs: [
 						{
-							...run(1),
-							disputes: [],
+							...run,
 							head,
 							outcome: "findings open",
 							// Both GitHub IDs refer to the status the run set before posting.
@@ -416,7 +407,6 @@ fakes(
 			git(s.repo, "commit", "-qam", "fix");
 			write(s.repo, ".tmp/responses.md", "1. See the guard.\n2. See the test.\n");
 			stubEnv("FAKE_DISPOSITION", "refuted");
-			stubEnv("FAKE_REFUTATIONS", JSON.stringify({ 1: "See the guard.", 2: "See the test." }));
 			stubEnv(
 				"FAKE_REPLY",
 				JSON.stringify({
@@ -473,32 +463,16 @@ fakes(
 				outcome: "refuted",
 				reason: "Checked against the head.",
 			});
-			const disputes = [seat, opus].map(({ harness, session }, i) => ({
-				roundId: `${harness}:${session}:1`,
-				finding: 1,
-				path: FINDING.file,
-				start: FINDING.line,
-				end: FINDING.line,
-				title: FINDING.title,
-				body: FINDING.body,
-				writer: {
-					refutation: i === 0 ? "See the guard." : "See the test.",
-					reviewerReply: "Checked against the head.",
-				},
-				peer: null,
-				ruling: null,
-			}));
 			expect(writes.posts[1]).toEqual({
 				repositoryId: 3001,
 				runs: [
 					{
-						...run(2),
+						...run,
 						head: kept,
 						outcome: "findings open",
 						order: 2,
 						status: "SC_2",
 						rounds: secondRounds,
-						disputes,
 					},
 				],
 				outcomes: [refuted("codex", "thread-1"), refuted("claude", claudeSession)],
@@ -549,13 +523,12 @@ fakes(
 				repositoryId: 3001,
 				runs: [
 					{
-						...run(2),
+						...run,
 						head: kept,
 						outcome: "findings accepted",
 						acceptedBy: "maintainer",
 						status: "SC_3",
 						rounds: secondRounds,
-						disputes,
 					},
 				],
 				outcomes: [
@@ -672,7 +645,6 @@ fakes("a merged PR's review state belongs to no other PR, though the next head d
 				},
 			)
 		).level;
-	const common = join(s.repo, ".git");
 	// Each PR here draws no exploration shift, so its level is its size and risk's.
 	const pull = (number: number) => ({ repository: "acme/widget", repositoryId: 1, number });
 	expect(await at("L", 7)).toBe("L");
@@ -680,17 +652,8 @@ fakes("a merged PR's review state belongs to no other PR, though the next head d
 	expect(asked).toEqual([]);
 	expect(await at("S", 8)).toBe("L");
 	expect(asked).toEqual([7]);
-	const head = git(s.repo, "rev-parse", "HEAD");
-	const base = git(s.repo, "rev-parse", "origin/main");
-	const rounds = async (on: { repository: string; number: number } | undefined) =>
-		(await savedReview(s.repo, common, "feature", head, base, on, merge)).rounds;
-	expect(await rounds(pull(12))).not.toBeNull();
 	// PR 8 merged, so a PR on the same head, which a squash merge leaves the base without, starts over.
 	merged.add(8);
-	expect(await rounds(pull(8))).not.toBeNull();
-	expect(await rounds(pull(12))).toBeNull();
-	// A reused branch with no PR yet is not the merged PR either, so its state starts over too.
-	expect(await rounds(undefined)).toBeNull();
 	const next = await review(
 		{ root: s.repo, size: "S" },
 		{
@@ -709,28 +672,6 @@ fakes("a merged PR's review state belongs to no other PR, though the next head d
 	git(s.repo, "commit", "-qam", "unrelated");
 	expect(await at("S", 13)).toBe("S");
 	expect(asked).toEqual([]);
-});
-
-fakes("an advisor's lookup of a merged PR follows any round's head, not only the last", async () => {
-	const s = setup();
-	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-	const pull = { repository: "acme/widget", repositoryId: 1, number: 7 };
-	const run = () =>
-		review({ root: s.repo, size: "S" }, { env: process.env, queue: () => {}, posting: async () => pull });
-	await run();
-	const first = git(s.repo, "rev-parse", "HEAD");
-	write(s.repo, "src/lib.ts", "export const x = 8;\n");
-	git(s.repo, "commit", "-qam", "second");
-	await run();
-	// A new PR on the branch's name that descends from the first reviewed head only.
-	git(s.repo, "reset", "-q", "--hard", first);
-	write(s.repo, "src/lib.ts", "export const x = 9;\n");
-	git(s.repo, "commit", "-qam", "remainder");
-	const head = git(s.repo, "rev-parse", "HEAD");
-	const common = join(s.repo, ".git");
-	const base = git(s.repo, "rev-parse", "origin/main");
-	const saved = await savedReview(s.repo, common, "feature", head, base, { ...pull, number: 9 }, async () => true);
-	expect(saved.rounds).toBeNull();
 });
 
 fakes(

@@ -4,7 +4,7 @@ import { expect, setSystemTime, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { ADVICE, REVIEWS, WRITERS } from "../src/review/models";
+import { REVIEWS, WRITERS } from "../src/review/models";
 import { ONE, run, Tree, tempDir } from "./fixture";
 
 test("check reports the document count", () => {
@@ -125,7 +125,7 @@ test("version", () => {
 test("skill lists every skill", () => {
 	const out = run("skill");
 	expect(out.code).toBe(0);
-	expect(out.stdout).toMatch(/^advice - /m);
+	expect(out.stdout).toMatch(/^afk - /m);
 	expect(out.stdout).toMatch(/^start - /m);
 });
 
@@ -146,7 +146,7 @@ test("guide prints the named sections in the guide's order", () => {
 test("skill rejects an unknown name", () => {
 	const out = run("skill", "nope");
 	expect(out.code).toBe(1);
-	expect(out.stderr).toMatch(/^quest: no skill named nope \(have: advice, afk, back, brainstorm, finish, import, /);
+	expect(out.stderr).toMatch(/^quest: no skill named nope \(have: afk, back, brainstorm, finish, import, /);
 });
 
 test("usage errors exit 2", () => {
@@ -248,7 +248,7 @@ test("unblocked leaves out a quest waiting on its own or an epic's ## Waiting, a
 	expect(explained.stderr).not.toContain("--cleared");
 });
 
-test("unblocked routes ## Role: advice quests to ADVICE, and others to code", () => {
+test("unblocked starts every role on its size's writers", () => {
 	const tree = Tree.baseline()
 		.write("quest/m0/epic/think.md", "# [S] Think\n\n## Goal\n\nWork.\n\n## Role\n\n- advice - planning\n")
 		.write("quest/m0/epic/plain.md", "# [S] Plain\n\n## Goal\n\nWork.\n");
@@ -267,7 +267,7 @@ test("unblocked routes ## Role: advice quests to ADVICE, and others to code", ()
 		role: "advice",
 		arm: null,
 		cohort: null,
-		models: ADVICE.S.models,
+		models: WRITERS.S,
 	});
 	expect(byPath.get("quest/m0/epic/plain.md")).toMatchObject({
 		role: "code",
@@ -331,15 +331,9 @@ test("models ranks each role's list and rejects ended writer cohorts", () => {
 		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
 	]);
 	expect(tree.run("models", "XXL").code).toBe(2);
-	expect(tree.run("models", "M", "--role", "advice")).toEqual({
-		code: 0,
-		stdout: "agy\tgemini-4-neon\thigh\nclaude\tclaude-opus-5-6\thigh\n",
-		stderr: "",
-	});
-	expect(JSON.parse(tree.run("models", "XS", "--role", "advice", "--json").stdout)).toEqual(ADVICE.XS.models);
 	expect(JSON.parse(tree.run("models", "XL", "--role", "review", "--json").stdout)).toEqual(REVIEWS.XL.models);
-	expect(tree.run("models", "L", "--role", "advice", "--arm", "A", "--cohort", "l-opus-astra").code).toBe(2);
-	expect(tree.run("models", "M", "--role", "bogus").code).toBe(2);
+	expect(tree.run("models", "L", "--role", "review", "--arm", "A", "--cohort", "l-opus-astra").code).toBe(2);
+	for (const role of ["advice", "bogus"]) expect(tree.run("models", "M", "--role", role).code).toBe(2);
 	const arm = (size: string, name: string, cohort = "m-backup-writer") =>
 		tree.run("models", size, "--arm", name, "--cohort", cohort);
 	expect(arm("M", "A")).toMatchObject({

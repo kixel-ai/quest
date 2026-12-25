@@ -9,17 +9,7 @@ import {
 	type SecurityPass,
 } from "@kixel-ai/quest-core";
 import { eachPull } from "./batch";
-import {
-	array,
-	GitHubDeadline,
-	GitHubGraphQLError,
-	type GitHubReader,
-	link,
-	type ObjectValue,
-	object,
-	repositoryPath,
-	string,
-} from "./client";
+import { array, GitHubDeadline, type GitHubReader, type ObjectValue, object, repositoryPath, string } from "./client";
 import { readActivity } from "./online-review";
 import { permission } from "./permission";
 import { pullAuthor, verifiedWriterComments, writersOf } from "./signals";
@@ -45,17 +35,15 @@ export interface Security {
 export const securityFinding = (title: string): boolean => /^security pass:/i.test(title.trim());
 
 /**
- * Describe the outcome and contributor security pass, with any pending `decisions` on a passing head, or whether the
- * review checkpoint left the branch `locked` with its findings open.
+ * Describe the outcome and contributor security pass, with any pending `decisions` on a passing head.
  */
 export function attestation(
 	outcome: Outcome,
 	bound?: Security,
-	{ decisions = false, locked = false }: { decisions?: boolean; locked?: boolean } = {},
+	{ decisions = false }: { decisions?: boolean } = {},
 ): string {
 	const pass = bound ? `, body ${bound.body}, security ${bound.pass}` : "";
-	const suffix = outcome === "findings open" ? (locked ? ", locked" : "") : decisions ? ", decisions" : "";
-	return `Review${pass}: ${outcome}${suffix}`;
+	return `Review${pass}: ${outcome}${decisions && outcome !== "findings open" ? ", decisions" : ""}`;
 }
 
 /**
@@ -80,126 +68,9 @@ export function reviewTarget(repository: Repository, from: string, sha: string):
 
 const ATTESTED =
 	// An older `quest` named the head's risk tier, its classifier's class, and the base's risk file first, which count
-	// for nothing now, so a review it attested still counts once a host upgrades.
-	/^(?:Review|Risk (?:low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file (?:[0-9a-f]{12}|none))?)(?:, body ([A-Za-z0-9_-]{22}), security (clear|failed))?: (?:(passed(?: with no local reviewer)?|findings accepted)(?:, carried from [0-9a-f]{12})?(, unrecorded)?(, decisions)?|findings open(, locked)?)$/;
-
-/** Whether a `quest review` status, as GitHub returns it, says the review checkpoint locked the branch. */
-export function attestsLock(status: ObjectValue): boolean {
-	return status.state === "FAILURE" && ATTESTED.exec(String(status.description))?.[6] !== undefined;
-}
-
-// A force push can remove an entire sequence of reviewed commits. Walk each old head against the current base,
-// keeping these candidates out of the land gate: a removed review can hold a pick but never cover the new head.
-const REWRITES = `query ReviewRewrites($owner: String!, $repo: String!, $number: Int!, $before: String) {
-	repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
-		timelineItems(last: 100, before: $before, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {
-			pageInfo { hasPreviousPage startCursor }
-			nodes { ... on HeadRefForcePushedEvent { beforeCommit { oid } } }
-		}
-	} }
-}`;
-const FORMER = `query FormerReviews($owner: String!, $repo: String!, $number: Int!, $head: String!, $before: String) {
-	repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
-		baseRef { compare(headRef: $head) { commits(last: 100, before: $before) {
-			pageInfo { hasPreviousPage startCursor }
-			nodes { oid status { context(name: "${REVIEW_CONTEXT}") { id } } }
-		} } }
-	} }
-}`;
-
-// GraphQL connections can contain null nodes when an old commit is gone.
-function availableNodes(nodes: unknown) {
-	return array(Array.isArray(nodes) ? nodes.filter((node) => node !== null) : nodes);
-}
-
-async function* reviewedCommits(github: GitHubReader, pr: PullRequest) {
-	for (const { oid } of await reviewStatuses(github, pr)) yield { sha: oid, former: false };
-	const { owner, repo, number } = pr;
-	const heads = new Set<string>();
-	let before: string | null = null;
-	for (;;) {
-		const data = await github.graphql(REWRITES, { owner, repo, number, before });
-		const events = object(object(object(data.repository).pullRequest).timelineItems);
-		for (const event of availableNodes(events.nodes))
-			if (event.beforeCommit != null) heads.add(string(object(event.beforeCommit).oid));
-		const page = object(events.pageInfo);
-		if (!page.hasPreviousPage) break;
-		before = string(page.startCursor);
-	}
-	for (const head of heads) {
-		before = null;
-		for (;;) {
-			let data: ObjectValue;
-			try {
-				data = await github.graphql(FORMER, { owner, repo, number, head, before });
-			} catch (error) {
-				if (
-					error instanceof GitHubGraphQLError &&
-					error.types.every((type) => type === "NOT_FOUND" || type === "UNPROCESSABLE")
-				)
-					break;
-				throw error;
-			}
-			const base = object(object(data.repository).pullRequest).baseRef;
-			const compare = base == null ? null : object(base).compare;
-			if (compare == null) break;
-			const commits = object(object(compare).commits);
-			for (const commit of availableNodes(commits.nodes))
-				if (commit.status != null && object(commit.status).context != null)
-					yield { sha: string(commit.oid).toLowerCase(), former: true };
-			const page = object(commits.pageInfo);
-			if (!page.hasPreviousPage) break;
-			before = string(page.startCursor);
-		}
-	}
-}
-
-/**
- * Every writer status attesting decisions on `pr`, by status node ID and reviewed head. Flagged choices stay
- * pending until the maintainer's pick, so a later review from another checkout must keep them. A newer status
- * on the same commit hides an older one from the commits'
- * latest, so each reviewed commit's full list is read. Only a status bound to its commit's diff from the merge base
- * with the PR's current base counts, as the land gate binds one, so a shared commit's status on another PR, or one set
- * before a retarget, flags nothing here.
- */
-export async function flaggedDecisions(github: GitHubReader, pr: PullRequest & { base: string }) {
-	const acceptances = new Map<string, string>();
-	const holds = new Map<string, string>();
-	const reviewed = new Set<string>();
-	const writers = new Map<string, boolean>();
-	for await (const { sha, former } of reviewedCommits(github, pr)) {
-		if (reviewed.has(sha)) continue;
-		reviewed.add(sha);
-		let path: string | undefined = `${repositoryPath(pr)}/commits/${sha}/statuses?per_page=100`;
-		while (path) {
-			const page = await github.request(path, { allow: former ? [404, 422] : [] });
-			if (!page.ok) break;
-			path = link(page, "next");
-			for (const row of array(await page.json())) {
-				if (row.context !== REVIEW_CONTEXT) continue;
-				const description = typeof row.description === "string" ? row.description : "";
-				const match = ATTESTED.exec(description);
-				const accepted = match?.[3] === "findings accepted" && !match[4] && row.state === "success";
-				if (!match?.[5]) continue;
-				if (await bindingFault(github, pr, sha, row.target_url)) continue;
-				const user = row.creator == null ? null : object(row.creator);
-				const key = user === null ? "" : `${String(user.type)}:${String(user.login).toLowerCase()}`;
-				if (!writers.has(key)) {
-					// REST names the creator's kind `type`, where the gate's GraphQL read names it `__typename`.
-					const creator = user === null ? null : { __typename: user.type, login: user.login };
-					const fault = await writerFault(github, pr, sha, { creator });
-					// A permission GitHub will not show says nothing either way, and dropping the hold on it is unsafe.
-					if (fault?.unreadable) throw new Error(fault.why);
-					writers.set(key, fault === null);
-				}
-				if (!writers.get(key)) continue;
-				holds.set(string(row.node_id), sha);
-				if (accepted) acceptances.set(string(row.node_id), sha);
-			}
-		}
-	}
-	return { holds, acceptances };
-}
+	// for nothing now, so a review it attested still counts once a host upgrades. A trailing `, locked` counts for nothing
+	// either.
+	/^(?:Review|Risk (?:low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file (?:[0-9a-f]{12}|none))?)(?:, body ([A-Za-z0-9_-]{22}), security (clear|failed))?: (?:(passed(?: with no local reviewer)?|findings accepted)(?:, carried from [0-9a-f]{12})?(, unrecorded)?(, decisions)?|findings open(?:, locked)?)$/;
 
 /** A PR comment, review body, or inline review comment by an account GitHub shows with write access to the PR's repository. */
 export interface WriterComment {

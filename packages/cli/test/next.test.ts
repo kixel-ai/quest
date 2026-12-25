@@ -275,12 +275,6 @@ const cases: [string, Given, string][] = [
 		"ask_human: review_lock",
 	],
 	["an unsettled AFK (unsure)", { afkUnsure: 1 }, "ask_human: afk_unsure"],
-	["the advisor's drop", { body: "## Decisions\n\n- Advisor: drop — unneeded\n" }, "ask_human: advisor_drop"],
-	[
-		"a drop the maintainer overruled",
-		{ body: "## Decisions\n\n- Advisor: drop — unneeded\n- Maintainer: keep it\n" },
-		"merge_candidate: gates_passed",
-	],
 	["a release", { ...bot, branch: "release-plz-2026-12-20" }, "ask_human: release"],
 	// Landing stops
 	["a manual dequeue", stopped("manual"), "ask_human: manual_dequeue"],
@@ -301,16 +295,18 @@ const cases: [string, Given, string][] = [
 	["a fixed Caused by drop", stopped("caused_by"), "merge_candidate: gates_passed"],
 	// Decisions the reviewers flagged
 	["flagged with an empty Review", { decisions: "pending" }, "dispatch_review: decisions_pending"],
+	["flagged and unsettled", { decisions: "pending", body: "## Review\n\n- pick: a\n" }, "ask_human: decisions_pending"],
 	[
-		"flagged and unsettled",
-		{ decisions: "pending", body: "## Review\n\n- pick: a\n" },
-		"dispatch_iterate: decisions_pending",
+		"flagged with only an agent's entry",
+		{ decisions: "pending", body: "## Review\n\n- pick: a\n\n## Decisions\n\n- Advisor: keep — fine\n- Agent: b\n" },
+		"ask_human: decisions_pending",
 	],
 	[
 		"flagged with a settling entry",
-		{ decisions: "pending", body: "## Review\n\n- pick: a\n\n## Decisions\n\n- Advisor: keep — fine\n" },
+		{ decisions: "pending", body: "## Review\n\n- pick: a\n\n## Decisions\n\n- Maintainer: keep — fine\n" },
 		"merge_candidate: gates_passed [flagged_decisions]",
 	],
+	["listed, then passed by another clone", { body: "## Review\n\n- pick: a\n" }, "ask_human: decisions_pending"],
 	["flagged on a bot's PR", { ...bot, decisions: "pending" }, "ask_human: decisions_pending"],
 	// Untracked work
 	["no quest", { branch: "feat/x" }, "merge_candidate: gates_passed [untracked_feature]"],
@@ -353,7 +349,7 @@ const cases: [string, Given, string][] = [
 		"dispatch_review: security_pass",
 	],
 	// Handed-back drafts
-	["a decision", waits(DECISION), "dispatch_iterate: maintainer_decision [reserved_decision]"],
+	["a decision", waits(DECISION), "ask_human: maintainer_wait"],
 	["a maintainer's step", waits("- Maintainer (PC): plug it in"), "ask_human: maintainer_wait"],
 	["a decision beside a step", waits(`${DECISION}\n- Maintainer (action): log in`), "ask_human: maintainer_wait"],
 	["prose", { draft: true, body: "## Waiting\n\nHelp.\n" }, "ask_human: maintainer_wait"],
@@ -412,14 +408,15 @@ test("the sweep settles held and queued PRs without a status, and a closed PR dr
 
 test("--afk marks what /quest-afk may decide and what it holds, and changes no action", () => {
 	const afk = { afk: true };
-	expect(decide({ branch: "quest-plan/x", ...waits(DECISION) }, afk)).toBe("ask_human: maintainer_wait decide");
-	expect(decide(waits("- Maintainer (action): log in"), afk)).toBe("ask_human: maintainer_wait hold");
+	for (const branch of ["quest-plan/x", "quest/m0/x"])
+		expect(decide({ branch, ...waits(DECISION) }, afk)).toBe("ask_human: maintainer_wait decide");
+	for (const step of ["- Maintainer (action): log in", `${DECISION}\n- Maintainer (action): log in`])
+		expect(decide(waits(step), afk)).toBe("ask_human: maintainer_wait hold");
+	const flagged = { decisions: "pending" as const, body: "## Review\n\n- pick: a\n" };
+	expect(decide(flagged, afk)).toBe("ask_human: decisions_pending hold");
 	expect(decide({ idleReason: "locked" }, afk)).toBe("ask_human: review_lock decide");
 	// The first AFK unlock left an `AFK (unsure)`, and a second is the user's.
 	expect(decide({ idleReason: "locked", afkUnsure: 1 }, afk)).toBe("ask_human: review_lock hold");
-	expect(decide({ idleReason: "locked", body: "## Decisions\n\n- **Advisor:** drop\n" }, afk)).toBe(
-		"ask_human: advisor_drop hold",
-	);
 	for (const given of [{ afkUnsure: 1 }, { ...reader, securityPass: "clear" as const }, stopped("manual")])
 		expect(decide(given, afk)).toMatch(/^ask_human: \S+ hold/);
 	for (const [, given] of cases) {
@@ -546,6 +543,7 @@ test("no combination of facts makes a merge candidate past a mechanical gate", (
 				reviewed &&
 				at.decisions === "clear" &&
 				!at.body.includes("## Waiting") &&
+				!(at.author === "writer" && at.body.includes("## Review")) &&
 				at.unsure === 0 &&
 				at.reason === "actionable" &&
 				at.blocker === null,

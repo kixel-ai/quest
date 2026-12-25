@@ -3,9 +3,6 @@
 import {
 	INSTRUCTIONS,
 	matches,
-	parseReviewDecision,
-	REVIEW_DECISION_STATUSES,
-	REVIEW_DECISIONS,
 	REVIEW_MARK,
 	type Repository,
 	type ReviewedRun,
@@ -28,7 +25,6 @@ import {
 import {
 	attestation,
 	bodyDigest,
-	flaggedDecisions,
 	REVIEW_CONTEXT,
 	reviewTarget,
 	type Security,
@@ -44,17 +40,13 @@ import { GitError, git } from "../sys/git";
 import { version } from "../sys/version";
 import { recorded } from "../telemetry/models-record";
 import type { Fork } from "../telemetry/sessions";
-import { ingestGet, requireIngest } from "../telemetry/tokens";
 import { parseBase } from "./base";
 import { ReviewFailure, ReviewInputError } from "./errors";
-import { revises } from "./tiebreak";
 import {
 	type Contributor,
 	type Finding,
-	type Flagged,
 	type IdentifiedPull,
 	openCount,
-	openFindings,
 	type PostedOn,
 	type PullModels,
 	type Reviewed,
@@ -62,9 +54,7 @@ import {
 	SEVERITIES,
 	type Tally,
 	type Unneeded,
-	type UnrecoveredDecisionHold,
 } from "./types";
-import { mergeDecisions } from "./verdict";
 
 /** The name a PR body's review record gives each reviewer's CLI. */
 export const HARNESSES: Record<Round["reviewer"], string> = {
@@ -224,22 +214,17 @@ function parseCounts(text: string): Counts | null {
 }
 
 /**
- * Whether a run passed its head: no finding open, including a reviewer's the run left out, past those the tiebreaker
- * closed, and no tiebreaker hand-back or revising verdict; or the findings were accepted.
+ * Whether a run passed its head: no finding open, including a reviewer's the run left out, or the findings were accepted.
  */
 export const passed = ({
 	rounds,
 	tallies,
 	accepted,
-	tiebreak,
 	partial,
-}: Pick<Reviewed, "partial" | "rounds" | "tallies" | "accepted" | "tiebreak">) =>
+}: Pick<Reviewed, "partial" | "rounds" | "tallies" | "accepted">) =>
 	!partial &&
 	(accepted !== undefined ||
-		(tiebreak?.decide !== true &&
-			!(revises(tiebreak?.verdict) && tiebreak?.body === undefined) &&
-			rounds.every((round) => openFindings(round).length === 0) &&
-			tallies.every((tally) => openCount(tally) === 0)));
+		(rounds.every((round) => round.findings.length === 0) && tallies.every((tally) => openCount(tally) === 0)));
 
 /**
  * Where a run's record went: the PR it was posted for, and why its status was not set, skipped for a token that cannot
@@ -297,8 +282,6 @@ type ReviewPull = {
 		state: "success" | "failure";
 		description: string;
 	}): Promise<Unattested | { id: number; node: string }>;
-	/** Post an issue comment on the PR using the caller's write-capable GitHub token. */
-	comment(body: string): Promise<void>;
 };
 
 const PREFLIGHT = `query ReviewPreflight($owner: String!, $name: String!, $number: Int!, $pull: Boolean!, $ref: String!, $branch: Boolean!) {
@@ -625,11 +608,6 @@ function reviewPull(
 					}
 				: { skipped: `you cannot push to ${name}, so only a maintainer's round counts` };
 		},
-		comment: async (body) => {
-			await github.client.request(`${repositoryPath(repository)}/issues/${pull.number}/comments`, {
-				body: { body },
-			});
-		},
 	};
 }
 
@@ -693,28 +671,6 @@ export async function reviewAuthor(
 	return { ...author, comments };
 }
 
-/**
- * The URL, body, repository, and number of `branch`'s open PR into `baseRef`, with the fork when it is a fork's own,
- * or null when it has none.
- */
-export async function pullBody(
-	root: string,
-	baseRef: string,
-	branch: string,
-	deps: ClaimDependencies,
-): Promise<{ url: string; body: string; repository: string; number: number; fork?: Fork } | null> {
-	const pull = await openPull(root, baseRef, branch, deps);
-	return "skipped" in pull
-		? null
-		: {
-				url: pull.url,
-				body: await pull.body(),
-				repository: pull.repository,
-				number: pull.number,
-				...(pull.location !== "upstream" && { fork: { repository: pull.repository, id: pull.repositoryId } }),
-			};
-}
-
 /** Validate the GitHub PR and its base before starting reviewers. */
 export async function requirePosting(
 	root: string,
@@ -737,152 +693,6 @@ export async function requirePosting(
 	return { repository: pull.repository, repositoryId: pull.repositoryId, number: pull.number };
 }
 
-/**
- * Only a verified post for the same status and head can account for a GitHub hold. A branch reused after its PR landed
- * inherits that PR's holds, which the landing settled; an inherited hold of any other PR is recovered as the PR's own.
- */
-async function recoverDecisions(
-	pull: ReviewPull,
-	repository: Repository,
-	reviewed: Reviewed,
-	deps: { env: NodeJS.ProcessEnv; fetch: typeof fetch } & Pick<ClaimDependencies, "warn">,
-) {
-	const recovered: Flagged[] = [];
-	const historical = new Map<string, string>();
-	const unreadable = new Set<string>();
-	let holds: Map<string, string> | undefined;
-	let lookupFailed = false;
-	let released = false;
-	let settled = false;
-	const requested = new Set(reviewed.releaseMissingUpload);
-	const releases = new Map<string, string>();
-	try {
-		const history = await flaggedDecisions(pull.reader, { ...repository, number: pull.number, base: pull.base });
-		holds = history.holds;
-		const statuses = [...holds.keys()];
-		const flagged = holds.size > 0;
-		for (const id of reviewed.decisionStatuses ?? []) holds.delete(id);
-		if (!holds.size) {
-			if (requested.size)
-				throw new ReviewInputError(`cannot release status(es) not held as missing: ${[...requested].join(", ")}`);
-			if (flagged && !reviewed.decisions?.length) reviewed.incompleteDecisions = [];
-			return;
-		}
-		const target = requireIngest(deps.env);
-		const rows: ObjectValue[] = [];
-		for (let i = 0; i < statuses.length; i += REVIEW_DECISION_STATUSES) {
-			const params = new URLSearchParams({
-				repositoryId: String(pull.repositoryId),
-				number: String(pull.number),
-				unrecorded: "1",
-				statuses: statuses.slice(i, i + REVIEW_DECISION_STATUSES).join(","),
-			});
-			const response = await ingestGet(target, `${REVIEW_DECISIONS}?${params}`, deps.fetch, 5000);
-			const page: unknown = await response.json();
-			if (!Array.isArray(page)) throw new Error("invalid decision response");
-			rows.push(...page.map(object));
-		}
-		const landings = new Map<number, Promise<boolean>>();
-		/** Whether the row's PR is another one that landed, or null when GitHub cannot say. */
-		const landedElsewhere = async (row: ObjectValue): Promise<boolean | null> => {
-			// An older server names no PR and returns only this one's rows.
-			if (row.number === undefined || row.number === pull.number) return false;
-			const number = Number(row.number);
-			if (!Number.isSafeInteger(number) || number < 1) throw new Error("invalid decision PR number");
-			let landing = landings.get(number);
-			if (!landing) {
-				landing = landed(pull.reader, repository, number);
-				landings.set(number, landing);
-			}
-			try {
-				return await landing;
-			} catch (error) {
-				if (requested.size) throw error;
-				deps.warn(`cannot tell whether PR #${number}, which recorded ${String(row.status)}, landed: ${String(error)}`);
-				return null;
-			}
-		};
-		const covered = new Set<string>();
-		const closed = new Set<string>();
-		for (const row of rows) {
-			const status = string(row.status);
-			const head = string(row.head);
-			const held = holds.get(status) === head;
-			const elsewhere = held || history.acceptances.get(status) === head ? await landedElsewhere(row) : false;
-			if (elsewhere === null) {
-				if (held) unreadable.add(status);
-				continue;
-			}
-			if (
-				history.acceptances.get(status) === head &&
-				Array.isArray(row.decisions) &&
-				row.coveredStatuses !== undefined
-			) {
-				if (!Array.isArray(row.coveredStatuses)) throw new Error("invalid covered statuses");
-				for (const id of row.coveredStatuses) (elsewhere ? closed : covered).add(string(id));
-			}
-			if (!held) {
-				if (requested.has(status))
-					throw new ReviewInputError(`cannot release ${status}: a verified upload already exists`);
-				continue;
-			}
-			if (elsewhere) {
-				holds.delete(status);
-				settled = true;
-				continue;
-			}
-			if (row.decisions === null) {
-				historical.set(status, head);
-				continue;
-			}
-			if (!Array.isArray(row.decisions)) throw new Error("invalid decision list");
-			const choices = row.decisions.map((choice) => parseReviewDecision(choice));
-			for (const { path, start, title, body, seats } of choices)
-				recovered.push({ file: path, line: start, title, body, seats });
-			reviewed.decisionStatuses?.push(status);
-			holds.delete(status);
-			historical.delete(status);
-		}
-		// The landing also settled the missing uploads its PR released.
-		for (const id of closed) if (!historical.has(id) && !unreadable.has(id)) holds.delete(id);
-		// A late upload takes precedence over a release, including a historical record.
-		for (const id of covered) {
-			if (!historical.has(id) && !unreadable.has(id) && holds.delete(id)) released = true;
-		}
-	} catch (error) {
-		// With no known hold, an unreadable history must still prevent publishing a plain pass.
-		if (requested.size || (!holds && !reviewed.decisions?.length)) throw error;
-		lookupFailed = true;
-		settled = false;
-		deps.warn(`cannot recover review decisions: ${String(error)}`);
-	}
-	if (recovered.length) reviewed.decisions = mergeDecisions(reviewed.decisions ?? [], recovered);
-	for (const status of requested) {
-		if (!holds?.has(status)) throw new ReviewInputError(`cannot release ${status}: not held as missing`);
-		if (historical.has(status)) throw new ReviewInputError(`cannot release ${status}: its upload is historical`);
-		releases.set(status, holds.get(status)!);
-		holds.delete(status);
-	}
-	const empty = !reviewed.decisions?.length && !requested.size && !released;
-	// Any empty list left only repeated the holds a landing settled, so nothing still waits on the maintainer.
-	if (holds?.size === 0 && empty && settled) return;
-	if (!holds || holds.size || empty) {
-		const missing: UnrecoveredDecisionHold[] = [];
-		if (holds) {
-			for (const [status, head] of holds) {
-				const cause = historical.has(status)
-					? "historical"
-					: lookupFailed || unreadable.has(status)
-						? "unreadable"
-						: "missing";
-				missing.push({ head, status, cause });
-			}
-		}
-		reviewed.incompleteDecisions = missing;
-	}
-	return releases;
-}
-
 /** Publish the final GitHub verdict once, then hand the telemetry to the records queue. */
 export async function recordRounds(
 	root: string,
@@ -894,7 +704,7 @@ export async function recordRounds(
 	// A clean or accepted lone retry cannot supersede a full review's status or settle its posted findings.
 	if (
 		reviewed.partial &&
-		(reviewed.accepted !== undefined || reviewed.rounds.every((round) => openFindings(round).length === 0))
+		(reviewed.accepted !== undefined || reviewed.rounds.every((round) => round.findings.length === 0))
 	)
 		return { skipped: "complete the review without --harness to record it" };
 	const pull = await openPull(root, reviewed.base.ref, reviewed.branch, deps);
@@ -911,7 +721,6 @@ export async function recordRounds(
 	// A contributor PR opened after preflight missed the review of its body and the contributor rules.
 	if (reviewed.pull === undefined && reviewed.body === undefined && !(await pull.author()).writer)
 		throw new Error(`${pull.url} opened during review and needs a contributor security pass; review it again`);
-	const [owner, repo] = pull.repository.split("/") as [string, string];
 	const { moved, body } = reviewed;
 	await deps.selected?.verify(body);
 	const outcome = runOutcome(reviewed);
@@ -930,16 +739,8 @@ export async function recordRounds(
 				},
 			};
 	}
-	// The branch's flagged decisions stay pending until the maintainer's pick, so every pass attests them, including
-	// those a writer's earlier status on the PR attests that this checkout's state never saw, as from another clone. A
-	// token that cannot push sets no status that counts, so it reads none.
-	const releases =
-		outcome !== "findings open" && pull.canPush !== false
-			? await recoverDecisions(pull, { owner, repo }, reviewed, deps)
-			: undefined;
-	// Even when a release completes an empty list the maintainer still owes the PR a pick.
-	const decisions =
-		releases !== undefined || reviewed.incompleteDecisions !== undefined || !!reviewed.decisions?.length;
+	// The branch's flagged decisions stay pending until the maintainer's pick, so every pass attests them.
+	const decisions = !!reviewed.decisions?.length;
 	const verdict =
 		pull.canPush === false
 			? { skipped: `you cannot push to ${pull.repository}, so only a maintainer's round counts` }
@@ -947,7 +748,7 @@ export async function recordRounds(
 					head: reviewed.head,
 					from: mergeBase,
 					state: outcome === "findings open" ? "failure" : "success",
-					description: attestation(outcome, security, { decisions, locked: reviewed.checkpoint }),
+					description: attestation(outcome, security, { decisions }),
 				});
 	const at = { repository: pull.repository, number: pull.number };
 	// Pin sessions to the PR repository so upload never walks from a private fork to its public parent.
@@ -955,16 +756,13 @@ export async function recordRounds(
 		url: pull.url,
 		...(pull.location !== "upstream" && { fork: { repository: pull.repository, id: pull.repositoryId } }),
 	};
-	const explicitAccept = reviewed.acceptedBy === "maintainer";
+	const accepted = reviewed.accepted !== undefined;
 	const attested = "id" in verdict;
 	// Explicit --accept and moved-head carries have no review order. A new head's status cannot order source rounds.
-	const order = attested && !explicitAccept && !moved ? (reviewed.replayOrder ?? verdict.id) : undefined;
+	const order = attested && !accepted && !moved ? verdict.id : undefined;
 	const result = attested ? on : { ...on, status: verdict };
 	// Explicit `--accept` ran no new reviewer rounds, so if GitHub did not attest it, upload nothing.
-	if (!attested && explicitAccept) return result;
-	// For an advisor-accepted run whose status could not be attested, upload the real rounds as `findings open` without
-	// deferring findings, and commit acceptance to local state only when attested.
-	const recordedOutcome: RunOutcome = !attested && reviewed.acceptedBy === "advisor" ? "findings open" : outcome;
+	if (!attested && accepted) return result;
 	// Reposting a session and round replaces its stored row. Keep it on the commit the reviewer actually read.
 	const run = {
 		...reviewRun(root, reviewed, {
@@ -973,17 +771,12 @@ export async function recordRounds(
 			mergeBase: moved?.mergeBase ?? mergeBase,
 			...(order !== undefined && { order }),
 		}),
-		outcome: recordedOutcome,
-		...(recordedOutcome === "findings accepted" && reviewed.acceptedBy && { acceptedBy: reviewed.acceptedBy }),
+		...(accepted && { acceptedBy: "maintainer" as const }),
 	};
-	const hold = attested && recordedOutcome !== "findings open" && decisions;
-	const recorded: Pick<ReviewedRun, "status" | "decisions" | "coveredStatuses"> = attested
-		? { status: verdict.node }
-		: {};
-	if (hold || reviewed.decisions?.length) {
-		if (releases?.size) recorded.coveredStatuses = [...releases.keys()];
-		// An explicit empty list on a hold attests propagation only.
-		recorded.decisions = (reviewed.decisions ?? []).map(({ file, line, title, body, seats }) => ({
+	const hold = attested && outcome !== "findings open" && decisions;
+	const recorded: Pick<ReviewedRun, "status" | "decisions"> = attested ? { status: verdict.node } : {};
+	if (reviewed.decisions?.length)
+		recorded.decisions = reviewed.decisions.map(({ file, line, title, body, seats }) => ({
 			path: file,
 			start: line,
 			end: line,
@@ -991,8 +784,6 @@ export async function recordRounds(
 			body,
 			seats,
 		}));
-	}
-	if (hold && "id" in verdict) reviewed.decisionStatuses?.push(verdict.node);
 	const upload: ReviewUpload = {
 		repositoryId: pull.repositoryId,
 		runs: moved
@@ -1003,8 +794,8 @@ export async function recordRounds(
 						head: reviewed.head,
 						...reviewMetadata(root, reviewed, mergeBase, reviewed.head),
 						base: { ref: pull.base, sha: mergeBase },
-						outcome: explicitAccept ? "findings accepted" : "passed",
-						...(explicitAccept && { acceptedBy: "maintainer" as const }),
+						outcome: accepted ? "findings accepted" : "passed",
+						...(accepted && { acceptedBy: "maintainer" as const }),
 						rulesVersion: version,
 						rounds: [],
 						carried: {
@@ -1015,26 +806,10 @@ export async function recordRounds(
 					{ ...run, ...recorded },
 				]
 			: [{ ...run, ...recorded }],
-		outcomes: reviewed.outcomes(at, attested),
+		outcomes: reviewed.outcomes(at),
 	};
 	const skipped = await deps.enqueue(upload, hold);
-	if (skipped === null || (attested && reviewed.accepted !== undefined) || hold)
-		reviewed.recorded?.(skipped === null ? at : null, reviewed, order);
-	if (releases?.size && "id" in verdict) {
-		const lines = [...releases].map(([id, head]) => `- \`${id}\` on ${head}`);
-		const body = [
-			`Missing review uploads released on ${reviewed.head} by \`${verdict.node}\`.`,
-			"",
-			...lines,
-			"",
-			`Reason: ${reviewed.accepted}`,
-		].join("\n");
-		try {
-			await pull.comment(body);
-		} catch (error) {
-			deps.warn(`could not post release comment (${String(error)}):\n${body}`);
-		}
-	}
+	if (skipped === null || accepted || hold) reviewed.recorded?.(skipped === null ? at : null);
 	return skipped === null ? result : { ...result, post: { skipped } };
 }
 
@@ -1052,7 +827,7 @@ export async function securityOf(
 		(round) =>
 			round.head === reviewed.head &&
 			round.securityPass === "clear" &&
-			!openFindings(round).some((finding) => securityFinding(finding.title)),
+			!round.findings.some((finding) => securityFinding(finding.title)),
 	);
 	return {
 		body: await bodyDigest(reviewed.body),
@@ -1115,12 +890,10 @@ function reviewRun(
 		number: pull.number,
 		head: reviewed.moved?.head ?? reviewed.head,
 		...reviewMetadata(root, reviewed, pull.mergeBase, reviewed.moved?.head ?? reviewed.head),
-		checkpoint: reviewed.postedCheckpoint,
 		base: { ref: pull.base, sha: pull.mergeBase },
 		outcome: runOutcome(reviewed),
 		rulesVersion: version,
 		level: reviewed.level,
-		disputes: reviewed.disputes,
 		...(reviewed.unneeded && { unneeded: spared(reviewed.unneeded) }),
 		rounds: rounds.map((round) => ({
 			harness: round.reviewer,

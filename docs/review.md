@@ -41,10 +41,10 @@ the round runs, but posts nothing and sets no `quest review`
 status, and prints `record skipped:` telling you to rerun with an installed
 `quest`. `quest merge` run that way refuses.
 
-Codex reviews first, then Claude reviews and [judges Codex's findings](#judging-codexs-findings) in the same
-session. Round 1, a review session's first with both reviewers, always runs both,
-and Claude starts reading beside Codex when no earlier finding is left to
-settle. In a later round Claude runs only when Codex leaves a finding
+Each reviewer reads the change alone and never sees the other's new findings, which
+all go to the writer. Round 1, a review session's first with both reviewers, always runs both,
+side by side when no earlier finding is left to
+settle. In a later round Codex goes first, and Claude runs only when Codex leaves a finding
 open. A clean Codex round passes the head alone, and the report's `not needed`
 line, `unneeded` in `--json`, and the posted run name the reviewer it spared, which
 is Neon when it last filled Claude's seat.
@@ -185,35 +185,16 @@ informs the author's choice but holds nothing. A score of 9 or 10 with a medium 
 A clean review passes at any valid score. Later rounds take `--responses`,
 the author's fixes and refutations, required after a round with open findings.
 
-A seat stalls if its score stays flat or falls across consecutive rounds
-with open findings. A clean round clears its baseline. An upheld
-reversible medium finding follows the same score rule. A dispute referred to
-the maintainer locks immediately. With query access, Quest reads posted PR
-rounds alongside local progress and keeps the highest review level across
-hosts. Only runs and carries with verified push access for the repository ID
-count. Quest warns once when it skips history without proof. A fresh host
-may miss an older lock if the original records are gone.
-Each reviewed run saves the checkpoint round, lock, remaining authorized
-rounds, AFK use and seat scores for open findings. Unlocks name the reviewer
-turns they answer so concurrent locks survive retries and delayed posts.
-An acceptance saves the state before the pick. Recovery unlocks it from a verified `findings accepted` run with its locked checkpoint on the same diff. A single final GitHub status records each run.
-If a writer or progress lookup times out, loses its connection or returns HTTP
-5xx, Quest warns and uses local history for that lookup. A fresh host may miss
-a remote checkpoint or writer during the outage. Other failures, including
-HTTP 4xx, invalid configuration and malformed results, stop review. Explicit
-queries still fail on outages. Without query credentials,
-only local history is available. Changing sessions or using `--new` preserves
-progress. On paired implementation writer PRs, a stall before Round 5 calls the advisor
-only outside an unlocked two-round window. A stall at the end of that window,
-from Round 5 onward, or on other PRs prints `next decide` and locks the branch, including
-`--new` and `--accept`. The user picks fixing the findings, accepting them,
-dropping the PR, or asking for `/quest-advice`. Prefix the chosen command
-with `QUEST_USER_ASKED=1` to unlock two rounds. Only a new advisor hand-back can lock the first of those rounds. The second checks
-progress again. Attesting an unlocked branch leaves the window unchanged.
-An unattended `/quest-afk`
-session may instead prefix another round or `--new` with `QUEST_AFK_UNLOCK=1`,
-which unlocks the same way but only once until the user's next unlock, even
-across `--new`, and never for `--accept` or an advisor hand-back. A PR's own build is never locked.
+Rounds are not capped: each one with open findings prints `next respond`, and
+the writer fixes or refutes them, or asks the maintainer to accept them, change
+the approach, or drop the PR.
+
+With query access, Quest keeps the highest level any host posted for the PR, so
+a fresh clone never reviews it lower. Only runs with verified push access for
+the repository ID count. If that or the writer lookup times out, loses its
+connection or returns HTTP 5xx, Quest warns and uses local history alone. Other
+failures, including HTTP 4xx, invalid configuration and malformed results, stop
+the review.
 
 ### Claude Code's sandbox
 
@@ -235,73 +216,28 @@ the checkout, the diff files, those sources, `/usr`, and `/nix/store`, by where 
 On a PR whose author can push to the base, any command runs that way,
 pipelines and loops included. A script the change holds could then run, but not
 write or connect; it could still read, and so print, what your user can read
-outside the hidden directories, such as under `/etc`. On a contributor's PR, or where no PR names an author (as with
-`quest advise`), a command must also be one Claude Code judges read-only (`dontAsk`), so
+outside the hidden directories, such as under `/etc`. On a contributor's PR, or where no PR names an author (as before one
+opens), a command must also be one Claude Code judges read-only (`dontAsk`), so
 nothing the change holds runs.
 
 Linux needs `bwrap` and `socat` on `PATH`. Where the sandbox cannot start, or the checkout holds the home
 directory, Claude Code counts as unavailable and its seat passes on. Windows has no such sandbox,
 so there Claude Code runs without it, in `dontAsk` mode for every PR.
 
-### Judging Codex's findings
-
-Claude reads the change before it sees any of Codex's findings. The turn that
-reports its verdict then lists those Codex left open, anonymized, and Claude
-agrees with or refutes each with a `path:line` or concrete behavior. (A pilot round
-that reviews in one turn gets a second to judge.) A finding it agrees with stays
-open. One it refutes goes to Antigravity Neon, which rules `uphold` or `dismiss`
-against the review rules and code at medium effort. If Neon cannot run, or
-reviewed in this run, the finding stays open for the writer: Claude never rules on
-its own refutation. Claude's own findings go to the writer unjudged.
+### Settling earlier findings
 
 The first seat's next round settles every open finding, Claude's included. One it keeps
 open still counts for the reviewer that raised it, and the report ends its line
-with `(raised by claude second)`. When Codex accepts the writer's refutation of
-a contributor PR's `Security pass:` finding that Claude raised and Claude
-still holds it, that dispute goes to Neon too. When Codex instead keeps one open as a normal
-finding, whoever raised it, Claude weighs that as well: if Claude still calls it an attack, the finding keeps its
-`Security pass:` title and the pass stays `failed`.
-
-On paired implementation writer PRs, the level's advice ladder (Neon, then Opus 5.6) runs the full advisor at
-eligible stalls and, once per PR, at the **third run that ends with open
-findings**, even if scores are improving or a two-round window is unlocked. That
-count spans heads, hosts and `--new`. It skips clean and repeated runs and runs
-whose findings were all refuted. A stall on the same run takes precedence, and
-only a stall can grant two more rounds or defer findings.
-
-At the third failure the advisor also reads every earlier run's findings and
-outcomes, and its verdict is `split` (land the settled part and rewrite the
-quest to what remains), `redesign`, `continue` (naming a behavior test for the
-recurring problem), or `drop` (when not worth landing). `split` and `redesign`
-print `next revise`, `continue` prints `next respond` with the test, and `drop`
-prints `next decide` and locks the branch for the maintainer.
-
-The advisor reads the diff, commits, quest and all open findings, rules on
-disputes and returns a verdict with approaches, recommendation, rationale and
-steps. Opus as the advisor, or Neon when it reviewed in this run, rules on no dispute and cannot `accept` while one stands. If no advisor can run, the review reports an outage. Every dismissed non-security finding closes as refuted (posted with its
-reviewer's score for calibration, printed unnumbered, and refuted in the same
-post). When the advisor runs, `revise` blocks
-passing and prints `next revise` so the writer applies its steps directly
-without prompting the user; `keep` lets the head pass if no open findings remain
-(or prints `next respond` for remaining findings); at the stall checkpoint, `accept` automatically accepts
-and defers remaining non-security open findings and passes as `findings
-accepted` once GitHub attests the status; only `drop` or a disputed `Security
-pass:` finding prints `next decide` and locks the branch for the maintainer
-(`QUEST_USER_ASKED=1` required). On the same diff a
-`drop` or `Security pass:` lock requires an attested `--accept`, with one
-exception. After a contributor edits the PR body, a two-seat review with no open
-findings retires a hand-back if the verdict was not `drop` and the raising seats
-explicitly marked every disputed `Security pass:` finding on that body fixed. A
-code ruling, a refutation, or `--new` cannot clear it.
-A judging turn that fails, or replies unusably after its repair, fails the round.
-A `--harness` run alone has nobody to judge it.
-Each tiebreaker session is queued as advising, and the branch keeps every ruling in its saved
-review state.
+with `(raised by claude second)`. On a contributor's PR, only the reviewer that
+raised a `Security pass:` finding settles it, whatever seat it sits in, so no
+reviewer or backup dismisses a threat another found; both run every round
+there. A run that cannot seat that reviewer stops, and `--new` reviews the whole
+change again instead.
 
 Every
 prompt lists the findings the branch settled without a fix, those refuted and
-those the maintainer or advisor accepted, with their reasons, so no reviewer reports them
-again; `--new` keeps that list. A later round starts a fresh CLI session and checks only
+those the maintainer accepted, with their reasons, so no reviewer reports them
+again, but never a `Security pass:` one; `--new` keeps that list. A later round starts a fresh CLI session and checks only
 what changed since the last round's head and its findings (with the review rules and
 earlier finding descriptions in the prompt) when nothing but the head changed: the same
 model, effort, and base, a merge base the last round's covers, as when the base moved on,
@@ -309,7 +245,7 @@ the same applicable `AGENTS.md`, `CLAUDE.md`, shipped shared review rules, and `
 and the last round's head still in the clone, which an amend and a prune can remove.
 Otherwise it starts a new review session that audits the whole change and still weighs the
 responses. A round that would check the head the last round reviewed — or, on a local branch
-or verified writer PR with no unresolved advisor hold, a clean rebase or base merge whose raw
+or verified writer PR, a clean rebase or base merge whose raw
 diff from its merge base is identical (with matching instructions and `REVIEW.md`) — when that
 round found nothing, runs no reviewer and repeats that round, marked `unchanged` (contributor
 PRs always run a fresh security pass on any moved head). A pass that did not need Claude repeats without it.
@@ -319,8 +255,8 @@ reviewers, in the order the round printed them. The prompt numbers the last
 round's findings, and the reply settles each by its number as fixed, refuted,
 or still open, with a one-sentence reason; a reply that skips or repeats one,
 or keeps more open than it reports, fails like any malformed reply. A first
-round's schema has no such list. The first seat settles every open finding and gets
-`--responses` when there are some. Each reviewer's state is kept per PR in the
+round's schema has no such list. A seat that settles findings gets
+`--responses`; one that settles none is never shown them. Each reviewer's state is kept per PR in the
 clone's common Git directory, so a checkout of the same PR continues its
 `--pr` rounds. A takeover replacement starts its own writer review. Before a PR opens, checkout reviews use the branch name.
 A direct `--pr` review never inherits a same-named local branch's state.
@@ -379,49 +315,20 @@ review bodies, and inline review comments by accounts with write access before
 any reviewer runs and gives them to every prompt) as `- <seats> path:line title` over
 its body, the seats that flagged it comma-separated (`pick`, `second`).
 Decisions take no number or answer and never fail the review; they stay listed
-on later runs in this checkout, `--new` included. A run
-whose findings Claude judged then prints a `judged` line with its agreed and
-refuted counts, a `skipped tiebreaker` line per tiebreaker that could not run, a
-`tiebreaker` line, a `ruling` line per
-finding it ruled on over the refutation and ruling, a `disputed` line per refuted finding
-nobody ruled on over its refutation, and when the advisor ran also
-`verdict`, `recommendation`, `rationale`, and numbered
-`step` lines, then a `test` line when a `continue` verdict names one; a round's `findings` line counts its open
-findings and adds `closed` and the count of those the tiebreaker closed. Last
+on later runs in this checkout, `--new` included. Another clone does not know
+them, so keep them in a writer PR's `## Review`, which `quest next` holds until a
+`Maintainer:` entry settles it. The maintainer settles each. Last
 come a `record` line and a `next` line. `--json` prints one object with
-`rounds`, one per reviewer, each with `closed` listing the findings the tiebreaker
-closed, `tallies`, every reviewer's findings across the
+`rounds`, one per reviewer, `tallies`, every reviewer's findings across the
 branch's rounds, `level`, `skipped`, `unneeded`, the reviewer a clean Codex round spared or null,
-`tiebreak`, the judged counts, rulings, unruled disputes, and advisor verdict or null, `decisions`, the branch's flagged decisions, `accepted`, the acceptance reason under `--accept` or an advisor `accept` verdict or null, `record`, and
+`decisions`, the branch's flagged decisions, `accepted`, the acceptance reason under `--accept` or null, `record`, and
 `next`.
 
 Only GitHub validation is required for attestation. The records uploader
 checks the host's ingest token and `GET /ingest/repositories` before posting.
 A pass or acceptance with a decision hold tries to flush the choices and
 reviewer seats before returning. The upload also includes author access,
-changes to agent rules and merge gates, and the review checkpoint before
-any acceptance. Later passes reuse locally saved choices for the exact
-statuses they cover. A fresh checkout uses
-the host's ingest token at `GET /ingest/review-decisions` with `repositoryId`,
-`number`, `unrecorded=1`, and up to 100 comma-separated status node IDs in
-`statuses`. The server verifies current push access before returning this PR's
-verified lists and those recorded with the named statuses on the repository's
-other PRs, each with its PR's `number`. `unrecorded=1` additionally returns
-verified rows without a recorded list (other than `findings open`) as
-`decisions: null`. Deploy the server
-with migration 0062 before releasing CLIs with this reader to writer hosts. A
-missing endpoint reports HTTP 404.
-A branch reused after its PR landed inherits that PR's statuses. A hold recorded
-on another PR that GitHub or the queue's landing comment shows landed is
-settled; one from an open or closed-unlanded PR is recovered as this PR's own.
-An explicit empty list only repeats an earlier hold, so it clears with the
-landed holds once no other remains. If a list is unavailable,
-the hold stays in place and the review reports
-`next stop: decision list incomplete`, naming each affected head and status.
-A `null` row matching a flagged hold's head and status marks it a historical
-pre-upload review; any other unrecovered hold is a missing upload (older servers
-ignore `unrecorded=1`, so they cannot tell the two apart). Keep the review
-handoff in the writer PR's `## Review` or the contributor review summary.
+and changes to agent rules and merge gates.
 Without `--pr`, `quest review` finds the open PR from the branch into the base,
 among the upstream's PRs: the one from the repository the base's remote pushes
 to, else the only one from another repository whose pushed head the
@@ -430,14 +337,9 @@ fork PR. On GitHub it first sets the `quest review` commit status on the head,
 on the GitHub token (`GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`), so push
 the head first. It sets `failure` for open findings or `success` for a pass
 or acceptance in one write. A passing outcome on a
-branch with flagged decisions, its own or those any writer's earlier
-`quest review` status on the PR bound to the PR's current base attests (as
-from another clone), ends with `, decisions`, as in
+branch with flagged decisions ends with `, decisions`, as in
 `Review: passed, decisions`, which `quest status` prints as `decisions pending`
-and the land gate accepts as a pass. Only publication of a pass
-checks history, including commits removed by force pushes. Missing former
-commits and comparisons cannot establish a hold against the current base. An older writer's
-plain pass can mask a hold until a current writer publishes again.
+and the land gate accepts as a pass.
 Open findings keep the unsuffixed failure
 format. Choices first flagged in a failed round mark the next pass. The land gate still
 reads the `Risk <tier>` descriptions an older `quest` set.
@@ -450,9 +352,7 @@ It queues the run for `quest records flush` and prints `record
 <url>`: the PR, its head, base branch, and merge base, its review level, the run's outcome as the status names it, the version of the `quest` that ran it as `rulesVersion`, and each reviewer's round
 with its harness, model, effort, seat (`pick` for the first, then `second` on
 two-seat levels, with `third` retained for historical records), session, round number, score and rationale, and findings and notes,
-each with its file, line, severity, title, and body. Disputes record writer
-responses and reviewer replies, Claude's refutations and tiebreaker rulings,
-including the models and whether the ruling closed the finding. A run names the reviewer it did not need as `unneeded`. Deploy the server with migration 0007 before releasing a CLI that sends it. The status's numeric ID orders one person's reviewer sessions in a seat across hosts.
+each with its file, line, severity, title, and body. A run names the reviewer it did not need as `unneeded`. Deploy the server with migration 0007 before releasing a CLI that sends it. The status's numeric ID orders one person's reviewer sessions in a seat across hosts.
 Beside the run go the outcomes of the findings an earlier posted round
 raised that this one fixed, refuted, carried forward, or dropped with `--new`.
 A carried or dropped finding is marked `superseded`. Each outcome includes its reason,
@@ -469,7 +369,7 @@ GitHub refusing the status prints `; status refused: <why>` and exits 1.
 The command exits 0 once the
 round finishes, whatever it found, 2 for invalid arguments or a checkout that
 cannot be reviewed, 3 when too few reviewers could run to fill the level's
-seats or no tiebreaker could rule on a disputed finding, each not installed, logged out, its login
+seats, each not installed, logged out, its login
 rejected, at its usage limit, a rate limit, or capacity, or unable to run on this host, or
 failing any other way but a policy refusal once another model was passed over,
 and 1 for other failures. A reviewer named with `--harness`, `--model`, or `--effort` that
@@ -541,8 +441,7 @@ model changes starts a new review session.
 model, and the one reviewer `--harness` names runs alone.
 
 `--accept <reason>` records acceptance of the findings the
-head's last rounds left open, as when the maintainer sides with the author at a
-`next decide`. It needs the `QUEST_USER_ASKED=1` prefix attesting that the user
+head's last rounds left open, as when the maintainer sides with the author. It needs the `QUEST_USER_ASKED=1` prefix attesting that the user
 picked acceptance, and is a usage error without it. It
 runs no reviewer: it repeats each reviewer's last round of
 the last reviewed diff against this base, sets the `quest review` status to
@@ -551,8 +450,7 @@ deferred for the given reason on every PR holding it. It is a usage error when n
 reviewed that diff, when a level lacks its second reviewer's
 round, when a round not run alone under `--harness` ran at a lower level than
 the head needs, as after a resize or a lone `--harness` run that raised the
-level, which takes another review, or when there is no open finding, tiebreaker
-hand-back, or missing upload to release. A lone `--harness` run cannot stand in for the level's first seat.
+level, which takes another review, or when there is no open finding. A lone `--harness` run cannot stand in for the level's first seat.
 
 After a base merge, `--accept` can attest the merged head directly. The
 rounds stay on the reviewed commit and the merged head records their reuse. The last
@@ -563,70 +461,14 @@ PR body, so editing `## Waiting` or `## Validation` does not invalidate their
 rounds. A contributor's new head needs its own security pass on the current
 PR body. If these checks fail, nothing is
 accepted. Review the same target again, passing `--responses <file>` for
-open findings and prefixing the command with `QUEST_USER_ASKED=1` on a
-locked branch once the maintainer picks another round.
+open findings.
 
 `--accept` takes no option that would run or reset a round. Its status goes
 first, so a token that cannot push records nothing, printing `next stop` and
 exiting 1.
 
-When a pass stops with `missing verified upload(s)`, a maintainer may release
-specific missing status IDs with `QUEST_USER_ASKED=1 quest review --accept
-<reason> --release-missing-upload <status>`. Repeat the option for multiple
-statuses. Use the checkout that reviewed the current diff. This also accepts
-its open findings and posts the reason, heads and status IDs in a PR comment.
-The decision hold remains for the maintainer’s pick. Only missing uploads for writer statuses on this PR's
-reviewed history qualify. A verified acceptance records the IDs in
-`coveredStatuses` so another checkout can recover the release. A late upload
-still supplies its decisions. Historical records without decisions, unreadable
-uploads and unlisted holds stay pending.
+## Antigravity, the backup reviewer
 
-## Ask for advice
-
-`quest advise` asks a stronger model, read-only, about a PR decision or a fresh
-approach when a branch is stuck.
-It prioritizes the best long-term architectural direction and simplicity, and
-may challenge settled maintainer decisions when codebase reality clashes with
-them or a meaningfully simpler alternative exists. Standalone `quest advise` is
-read-only (used directly by `/quest-advice`, or auto-applied on non-plan,
-non-import PRs by `/quest-run`, `/quest-yolo`, `/quest-iterate`, and
-`/quest-review`).
-
-```console
-$ quest advise "Three rounds keep flagging the cache invalidation; I patched each case and the reviewer finds another."
-level M
-advisor agy gemini-4-neon high
-verdict revise
-recommendation Key the cache by content hash
-...
-```
-
-State the choices and constraints, or what was tried and where it is stuck. `-`
-reads the question from stdin, and `--json` prints the advice as JSON. The
-advisor also reads the change, the quest file its branch names, the open PR's
-body, the saved review rounds, and the base's `AGENTS.md` and `REVIEW.md`. It
-compares two or three approaches and recommends one. The verdict is `keep` to
-retain the current design when no findings are open, `revise` to change the PR
-(including scope or architecture), `accept` to accept the review's open
-findings, or `drop` to close the PR. `--limit` passes an explicit limit the
-request states, such as "fix the packaging only", and the advisor says whether
-its recommendation goes past it.
-
-One model advises, chosen by the PR's review level: its size, held at the level
-its reviews reached. Before any review, or with
-no PR, advice uses the size `quest review` reads, including planned quests. The first model that can run answers, past any that is not
-installed, logged out, at its usage limit, unable to run sandboxed on this host,
-or whose login check did not answer within 60s, each named in a `skipped` line
-(a timed-out check adds the command in parentheses):
-
-| Levels | First | Then |
-|---|---|---|
-| `XS`-`S` | Antigravity (`agy`) `gemini-4-neon` medium | Claude Code `claude-opus-5-6` medium |
-| `M`-`XL` | Antigravity (`agy`) `gemini-4-neon` high | Claude Code `claude-opus-5-6` high |
-
-Neither runs at `low`.
-
-`agy` runs read-only here (as it does as the backup reviewer in `quest review` and on `advice` quests via `delegate_task`). Claude Code runs as `quest review` runs its reviewers.
 `agy` runs on your own Antigravity login with no `ANTIGRAVITY_*` or `AGY_*`
 variable, as an agent whose only tools are reading a file and replying, from a
 private directory outside any repository holding an export of the head and the
@@ -646,19 +488,6 @@ and connect only
 to port 443 and to local ports. There it is passed over while it keeps its login
 in a file rather than the keychain, as when signed in over ssh. On
 another case-insensitive volume it is passed over, as is an `agy` older than
-1.5.18, whose rules miss a path given as a `file://` URI.
-`--harness` asks only that harness's model at the level, never passing it over,
-and `--model` and `--effort` replace its listed ones.
-
-Asking is not capped: a branch is advised as often as the maintainer asks. A call
-refuses while another runs on the branch, which holds an OS lock (`flock`
-from util-linux on Linux, the base system's `lockf` on macOS, either of which
-must be on `PATH`) that the kernel drops however the call ends. Ctrl-C
-stops the call at once, even mid PR lookup, and asks no further advisor. An advisor whose turn fails passes the question
-on, and Claude Code reads the change from diff files written as a review's
-are. Calls are kept under the clone's common Git directory in
-`quest/advise/` with their level and the models passed over, and each session is
-queued for Kixel Quest with the role
-`advising`. An `agy` session's spend is
+1.5.18, whose rules miss a path given as a `file://` URI. An `agy` session's spend is
 token-max's price for its transcript, read before a macOS turn's temporary home is
-removed, or marked incomplete where token-max priced none. It exits 3 when no advisor could run.
+removed, or marked incomplete where token-max priced none.

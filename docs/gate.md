@@ -184,8 +184,8 @@ expired (`resetsAt` in the past) snapshots are treated as unknown and omitted.
 Live `agy` `ReviewLimitError` responses naming an explicit `resetsAt` are also
 cached in `$XDG_STATE_HOME/quest/provider-quota-observed.json` until `resetsAt`
 (unknown-reset throttles are never cached). Before spawning an `agy` backup
-reviewer, tiebreaker, or advisor turn, `quest review` and `quest advise` check
-this combined fresh quota state and short-circuit with `ReviewLimitError` when
+reviewer, `quest review` checks
+this combined fresh quota state and short-circuits with `ReviewLimitError` when
 the target model or harness is at `0%`, failing over immediately instead of
 paying a 429 round-trip.
 

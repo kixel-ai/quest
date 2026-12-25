@@ -154,7 +154,7 @@ export function registerRecords(cli: Cli): void {
 		.summary("Send queued reviews, session records, heartbeats, and host metrics once, if a pass is due")
 		.description(
 			"Send queued session records, review runs, merge picks, heartbeats, and opted-in decisions " +
-				"and host metrics to the ingest server. Quest's hooks, quest review, and quest advise start one in " +
+				"and host metrics to the ingest server. Quest's hooks and quest review start one in " +
 				"the background, so run it by hand only to look into a failure, or from an hourly timer on a host " +
 				"that should report while no agent runs.\n\n" +
 				`Passes start at least ${RECORDS_INTERVAL / 60_000} minutes apart. This makes at most one: when one is ` +

@@ -33,7 +33,6 @@ import { IDLE_COMMIT, IDLE_WORK, idleSince } from "./idle";
 import { EJECTED, LAND_CHECK } from "./land";
 import { login } from "./online-review";
 import {
-	attestsLock,
 	countedReview,
 	passExempt,
 	type ReviewStatus,
@@ -275,7 +274,7 @@ export async function pullRequestStatus(
 			fresh && known.abandoned !== undefined ? [known.abandoned] : await abandoned([ownership.held], deps.holdEnds);
 		status.idleSince = idleSince(first!);
 		status.idleAge = ago(deps.now(), Date.parse(status.idleSince));
-		status.locked = status.checkpoints.length > 0 || (counted !== null && attestsLock(counted.status));
+		status.locked = status.checkpoints.length > 0;
 		status.idleReason = idleReason({
 			held: ownership.holds.length > 0 || ownership.starter !== null,
 			abandoned: ended!,
@@ -522,7 +521,7 @@ function summarize(
 }
 
 /**
- * The design checkpoint `/quest-review` takes every third round, put on the head by an online reviewer: a bot that
+ * The design checkpoint an online reviewer puts on the head every third round: a bot that
  * approves or requests changes, which `quest status` keeps only when the base requires it as it does a finding's
  * reviewer, whose latest review is of the head
  * and whose latest verdict on the head, ignoring plain comments, is not an approval or a dismissal, in its third,

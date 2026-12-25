@@ -1,18 +1,16 @@
 import { afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseRouting } from "@kixel-ai/quest-core";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { runsFromCheckout, runsFromHead } from "../src/ci/own-build";
-import { claudeFlags } from "../src/review/harnesses/claude";
-import { codexFlags } from "../src/review/harnesses/codex";
 import { baseInstructions } from "../src/review/instructions";
 import { tallied } from "../src/review/outcomes";
 import { repairPrompt, reportPrompt, reviewPrompt } from "../src/review/prompt";
 import { flushReviews } from "../src/review/queue";
 import { nextStep } from "../src/review/report";
-import { parseState, savedReview, sessionFile } from "../src/review/state";
+import { parseState, sessionFile } from "../src/review/state";
 import type { Finding, Round, Settled, Tally } from "../src/review/types";
 import { flaggedUnion, schema, verdict } from "../src/review/verdict";
 import { tempDir } from "./fixture";
@@ -245,7 +243,6 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 	const settled = (finding: number, disposition: string) => ({
 		finding,
 		disposition,
-		refutation: null,
 		reason: "Checked.",
 	});
 	const kept = { ...FINDING, carries: null };
@@ -363,6 +360,14 @@ test("the verdict is checked field by field, settling each earlier finding once"
 		expect(() => verdict({ structured: { ...scored, score, findings: [] } }, 0)).toThrow("no score from 0 to 10");
 	}
 	expect(() => verdict({ structured: { ...scored, rationale: " ", findings: [] } }, 0)).toThrow("no rationale");
+	// Only notes may accompany a score that lands the change.
+	const scoring = (score: number, severity: string) =>
+		verdict({ structured: { ...scored, score, findings: [{ ...FINDING, severity }] } }, 0).score;
+	for (const score of [9, 10]) {
+		expect(scoring(score, "low")).toBe(score);
+		expect(() => scoring(score, "medium")).toThrow("cannot have a finding above low");
+	}
+	expect(scoring(8, "medium")).toBe(8);
 	// A recommendation is the approach the reviewer would build instead, or null; never missing or blank.
 	const instead = "Derive the average in the query, which drops the cache.";
 	expect(verdict({ structured: { ...scored, recommendation: instead, findings: [] } }, 0).recommendation).toBe(instead);
@@ -370,8 +375,8 @@ test("the verdict is checked field by field, settling each earlier finding once"
 		expect(() => verdict({ structured: { ...scored, recommendation, findings: [] } }, 0)).toThrow("no recommendation");
 	}
 
-	const fixed = { finding: 1, disposition: "fixed", refutation: null, reason: "src/lib.ts:2 divides by the length." };
-	const refuted = { finding: 2, disposition: "refuted", refutation: null, reason: "The maintainer decided it." };
+	const fixed = { finding: 1, disposition: "fixed", reason: "src/lib.ts:2 divides by the length." };
+	const refuted = { finding: 2, disposition: "refuted", reason: "The maintainer decided it." };
 	const answered = { ...scored, findings: [], earlier: [refuted, fixed] };
 	expect(verdict({ structured: answered }, 2).earlier).toEqual([refuted, fixed]);
 	// A first round's schema has no `earlier`; a later one's requires it.
@@ -413,7 +418,6 @@ test("the verdict is checked field by field, settling each earlier finding once"
 	for (const bad of [
 		{ ...fixed, disposition: "deferred" },
 		{ ...fixed, reason: " " },
-		{ ...refuted, finding: 1, refutation: "Invented." },
 		{ ...fixed, finding: 1.5 },
 	]) {
 		expect(() => verdict({ structured: { ...scored, findings: [], earlier: [bad] } }, 1)).toThrow("earlier entry 1");
@@ -449,8 +453,12 @@ test("the branch's decisions are a union naming every seat that flagged each, wh
 	]);
 	// The earlier union is left as it was.
 	expect(first).toEqual([{ ...decision, seats: ["pick", "second"] }]);
-	expect(nextStep([{ ...round([]), findings: [], notes: [] } as Round], undefined, true, undefined, 2)).toBe(
-		"next done: no findings remain on this head; settle the 2 flagged decision(s) via `quest advise` (or ask the user on `quest-plan/*` / `quest-import/*`), but fix nothing for them before advising",
+	expect(nextStep([{ ...round([]), findings: [], notes: [] } as Round], 2)).toBe(
+		"next done: no findings remain on this head; the maintainer settles the 2 flagged decision(s), so ask, record each answer as `Maintainer:` in the PR's `## Decisions`, and change nothing for them before that",
+	);
+	// Editing a contributor's body would void the security pass the round just gave.
+	expect(nextStep([{ ...round([]), findings: [], notes: [] } as Round], 1, true)).toContain(
+		"record each answer in a PR comment, never its body",
 	);
 });
 
@@ -474,18 +482,14 @@ test("each changed directory keeps its own instructions, and a directory's symli
 	]);
 });
 
-test("the next step follows the checkpoint across seat session resets", () => {
+test("the next step answers findings at any round, never notes", () => {
 	const open = {
 		round: 1,
 		findings: [{ severity: "medium" }],
 		notes: [],
 	} as unknown as Round;
-	expect(nextStep([open], true)).toMatch(
-		/^next decide: .*or ask \/quest-advice, as \/quest-review describes; .*QUEST_USER_ASKED=1/,
-	);
-	expect(nextStep([open], true, false)).not.toMatch(/locked|QUEST_USER_ASKED/);
-	expect(nextStep([{ ...open, round: 4 }], false)).toStartWith("next respond");
-	expect(nextStep([{ ...open, findings: [], notes: open.findings }], false)).toStartWith("next done: no finding holds");
+	for (const round of [1, 3, 8]) expect(nextStep([{ ...open, round }])).toStartWith("next respond");
+	expect(nextStep([{ ...open, findings: [], notes: open.findings }])).toStartWith("next done: no finding holds");
 });
 
 fakes("a lone run is refused while another reviewer's findings are open, which the level's run settles", async () => {
@@ -546,14 +550,7 @@ test("saved sessions are read only in the current format, or refused naming --ne
 	const routing = { picked: { harness: "codex", model: "m", effort: "e" }, arm: null, cohort: null, passed: [] };
 	expect(parseRouting({ ...routing, size: "XXS" }).size).toBe("XS");
 	expect(() => parseRouting({ ...routing, size: "XXXL" })).toThrow("the routing's size");
-	// `quest advise`, which reads the rounds and has no --new, names the review's.
 	const { floor: __, ...floorless } = current;
-	const common = tempDir();
-	mkdirSync(join(common, "quest", "review"), { recursive: true });
-	writeFileSync(sessionFile(common, "feature"), JSON.stringify(floorless));
-	await expect(savedReview(common, common, "feature", "a", "a", undefined, undefined)).rejects.toThrow(
-		"run `quest review --new`",
-	);
 	const { started: _, ...unstarted } = session;
 	const retired = { ...session, reviewer: "opencode", session: "ses_1" };
 	for (const older of [
@@ -570,17 +567,10 @@ test("saved sessions are read only in the current format, or refused naming --ne
 		{ branch: "feature", floor, sessions: [session], tallies: [tally], history: [{ ...finding, reason: 1 }] },
 		{ sessions: [{ ...session, given: undefined }] },
 		{ sessions: [{ ...session, session: undefined }] },
-		// Saved before tallies, or with a session no tally counts, or a pre-advisor tiebreak shape.
+		// Saved before tallies, or with a session no tally counts.
 		{ branch: "feature", floor, sessions: [session] },
 		{ branch: "feature", floor, sessions: [session], tallies: [] },
 		{ branch: "feature", floor, sessions: [session], tallies: [{ ...tally, findings: { high: 0, low: 1 } }] },
-		{
-			branch: "feature",
-			floor,
-			sessions: [session],
-			tallies: [tally],
-			tiebreaks: [{ head: "a", mergeBase: "m", checks: [], advisor: null, skipped: [], rulings: [], decide: false }],
-		},
 	])
 		expect(() => parseState(older)).toThrow(/--new/);
 });
@@ -737,33 +727,6 @@ test("a tally counts each finding once, by who raised it, through every round", 
 			],
 		),
 	).toThrow(/no tally/);
-});
-
-test("a question about data alone runs with no tools on either CLI", () => {
-	const context = {
-		mergeBase: "",
-		instructions: "i",
-		model: "m",
-		effort: "low",
-		schema: {},
-		schemaFile: join(tempDir(), "s.json"),
-		root: import.meta.dirname,
-		ranges: [],
-		env: {},
-	};
-	const claude = claudeFlags({ ...context, tools: "" });
-	expect(claude[claude.indexOf("--tools") + 1]).toBe("");
-	expect(claudeFlags(context)[claudeFlags(context).indexOf("--tools") + 1]).toBe("Read,Grep,Glob,Bash,Agent");
-	const codex = codexFlags({ ...context, tools: "" });
-	for (const off of [
-		"features.apps=false",
-		"features.shell_tool=false",
-		"features.unified_exec=false",
-		'web_search="disabled"',
-		"--skip-git-repo-check",
-	])
-		expect(codex).toContain(off);
-	expect(codexFlags(context)).not.toContain("features.shell_tool=false");
 });
 
 fakes("a review run from the judged checkout's own source records nothing", async () => {

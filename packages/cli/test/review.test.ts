@@ -504,8 +504,7 @@ agyFakes(
 			expect.objectContaining({
 				harness: "agy",
 				session: "conversation-1",
-				// Its review, then its judging of Codex's finding.
-				untracked: expect.objectContaining({ model: "gemini-4-neon", effort: "medium", input: 2000 }),
+				untracked: expect.objectContaining({ model: "gemini-4-neon", effort: "medium", input: 1000 }),
 			}),
 		);
 	},
@@ -528,11 +527,7 @@ agyFakes(
 				"codex gpt-6.3-astra",
 				"agy gemini-4-neon",
 			]);
-			const agyTurns = s
-				.calls()
-				.filter(
-					(c) => c.argv.includes("--model") && c.argv.includes("gemini-4-neon") && !c.stdin.includes("<peer-findings>"),
-				);
+			const agyTurns = s.calls().filter((c) => c.argv.includes("--model") && c.argv.includes("gemini-4-neon"));
 			expect(agyTurns).toHaveLength(2);
 			expect(agyTurns[1]!.argv).toContain("--resume");
 			expect(agyTurns[1]!.argv[agyTurns[1]!.argv.indexOf("--resume") + 1]).toBe("conversation-1");

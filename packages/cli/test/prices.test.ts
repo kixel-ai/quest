@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import dated from "../assets/prices/dated.json";
 import type { HarnessName } from "../src/review/harness";
-import { ADVICE, type Model, REVIEWS, WRITERS } from "../src/review/models";
+import { type Model, REVIEWS, WRITERS } from "../src/review/models";
 import { catalogDigest, catalogFile } from "../src/telemetry/prices";
 import { tempDir } from "./fixture";
 
@@ -17,7 +17,7 @@ const PROVIDERS: Record<HarnessName, string> = { claude: "anthropic", codex: "op
 
 const ROUTED: Model[] = [
 	...Object.values(WRITERS).flat(),
-	...[REVIEWS, ADVICE].flatMap((ladders) => Object.values(ladders).flatMap((ladder) => ladder.models)),
+	...Object.values(REVIEWS).flatMap((ladder) => ladder.models),
 ];
 
 const read = (path: string): Catalog => JSON.parse(readFileSync(path, "utf8"));

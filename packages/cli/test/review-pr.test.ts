@@ -7,7 +7,6 @@ import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/
 import { flushReviews } from "../src/review/queue";
 import { pullMerged, selectPull } from "../src/review/record";
 import { review } from "../src/review/review";
-import { savedReview } from "../src/review/state";
 import type { Started } from "../src/review/types";
 import { asked, FINDING, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
 import { type FakePull, onGitHub } from "./review-shared";
@@ -207,8 +206,8 @@ fakes("--pr rejects conflicting flags, closed PRs, wrong bases and raced pull re
 	expect(writes.statuses).toEqual([]);
 });
 
-fakes("--pr rounds and refutations follow the PR through takeover without locking local main", async () => {
-	const { repo, args, head, writes } = fixture();
+fakes("--pr rounds and refutations follow the PR through takeover", async () => {
+	const { repo, args, head, writes, calls } = fixture();
 	const run = [...args, "--pr", "7", "--harness", "codex"];
 	stubEnv(
 		"FAKE_REPLY",
@@ -226,19 +225,14 @@ fakes("--pr rounds and refutations follow the PR through takeover without lockin
 	stubEnv("FAKE_DISPOSITION", "refuted");
 	const second = await quest(...run, ...responses);
 	expect(second.code, second.stderr).toBe(0);
-	const at = { repository: "upstream/widget", number: 7 };
-	const base = git(repo, "rev-parse", "main");
-	const saved = await savedReview(repo, join(repo, ".git"), "main", head, base, at, undefined);
-	expect(saved.rounds).toContain("refuted: Checked against the head.");
-	expect((await savedReview(repo, join(repo, ".git"), "main", head, base, undefined, undefined)).rounds).toBeNull();
 	git(repo, "checkout", "-q", "--detach", head);
 	const checkout = [...args, "--branch", "main", "--base", "upstream/main", "--harness", "codex"];
 	const third = await quest(...checkout, ...responses);
 	expect(third.code, third.stderr).toBe(0);
-	expect(third.stdout).toContain("next decide");
-	expect(writes.posts.at(-1)?.runs[0]).toMatchObject({ checkpoint: { round: 3, locked: true, remaining: 0 } });
+	expect(third.stdout).toContain("next respond");
+	// The third round is told what the second refuted, so it does not report it again as new.
+	expect(calls().at(-1)!.stdin).toContain("Checked against the head.");
 	expect(writes.posts.map((post) => post.runs[0]!.rounds[0]!.round)).toEqual([1, 2, 3]);
-	for (const cmd of [checkout, run]) expect((await quest(...cmd, "--new")).stderr).toContain("locked at its Round 3");
 });
 
 fakes("--pr checks the selected PR on acceptance and accepts without a worktree", async () => {
@@ -316,7 +310,8 @@ fakes("a checkout round between PRs survives a reopening and a replacement", asy
 	pulls.push({ number: 7, body: "" });
 	const third = await quest(...args, ...responses);
 	expect(third.code, third.stderr).toBe(0);
-	expect(third.stdout).toContain("next decide");
+	expect(third.stdout).toContain("next respond");
 	pulls[0]!.number = 8;
-	expect((await quest(...args, "--new")).stderr).toContain("locked at its Round 3");
+	const fourth = await quest(...args, ...responses);
+	expect(fourth.code, fourth.stderr).toBe(0);
 });

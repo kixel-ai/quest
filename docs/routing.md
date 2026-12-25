@@ -12,10 +12,9 @@ the same for every repository unless its `AGENTS.md` names others. Claude Opus
 | L | Claude Code `claude-opus-5-6` high, then Codex `gpt-6.3-astra` high, then Antigravity (`agy`) `gemini-4-neon` high |
 | XL | Claude Code `claude-opus-5-6` xhigh, then Codex `gpt-6.3-astra` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
 
-`quest unblocked --json` lists each ready quest's model `role` (`code` by
-default, or `advice` for quests with `## Role` naming
-`advice`) and ranked `models` from that role's list (`WRITERS` for `code`,
-`ADVICE` for `advice`). `/quest-run` starts a quest on the first entry that can
+`quest unblocked --json` lists each ready quest's `role` (`code` by
+default, or `advice` for thinking, planning, or audit work with `## Role` naming
+it, which no writer A/B enrolls) and its size's ranked `models`. `/quest-run` starts a quest on the first entry that can
 run, and falls to the next when its CLI is missing or logged out or it reaches
 its usage limit: it releases a claim with no work and starts again, or records
 the handoff under the draft's `## Waiting` and continues it as an iterate in
@@ -26,11 +25,11 @@ cohorts, such as `m-opus-astra`, `l-opus-astra`, and `xl-opus-astra`, retain
 their recorded arms for attribution. Iterates on those PRs use the current
 size's ladder.
 
-A `/quest-iterate` runs on its role and size's first entry that can run,
+A `/quest-iterate` runs on its size's first entry that can run,
 whichever model wrote the PR, skipping a writer at its usage limit rather than
 waiting. The coordinator dispatching it sizes the work left on the PR, not the
 quest's original size, so a merge-and-record iterate on an L quest runs at XS,
-and `quest models` prints the entries (`--role code`, `review`, or `advice`;
+and `quest models` prints the entries (`--role code` or `review`;
 `code` by default; `review` prints all seats that run together):
 
 ```console
@@ -38,10 +37,6 @@ $ quest models XS
 claude	claude-opus-5-6	low
 codex	gpt-6.3-astra	medium
 agy	gemini-4-neon	medium
-
-$ quest models M --role advice
-agy	gemini-4-neon	high
-claude	claude-opus-5-6	high
 ```
 
 An iterate on a PR whose first armed writing session ran a writer A/B cohort

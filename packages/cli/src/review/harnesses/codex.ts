@@ -131,27 +131,6 @@ export const codex: Reviewer = {
 };
 
 /**
- * What turns off every Codex tool that reaches past the reply, for a question about data alone: the read-only
- * sandbox still lets a shell read any file, and the rest reach the web or start other agents.
- */
-const CODEX_NO_TOOLS = [
-	...[
-		"shell_tool",
-		"unified_exec",
-		"multi_agent",
-		"image_generation",
-		"browser_use",
-		"computer_use",
-		"goals",
-		"view_image",
-	].flatMap((feature) => ["-c", `features.${feature}=false`]),
-	"-c",
-	'web_search="disabled"',
-	// Such a question runs outside any checkout, which Codex otherwise refuses.
-	"--skip-git-repo-check",
-];
-
-/**
  * Codex's Windows sandbox backend: Microsoft's MXC, the only one that keeps a turn read-only and offline without device
  * setup. Ignoring the user config also drops its own pick, so every turn names it.
  */
@@ -231,7 +210,6 @@ export function codexFlags(context: Context): string[] {
 		// Allow long blocking waits inside Codex unified exec instead of short empty-stdin polling loops.
 		"-c",
 		"background_terminal_max_timeout=300000",
-		...(context.tools === "" ? CODEX_NO_TOOLS : []),
 		...(process.platform === "win32" ? CODEX_WINDOWS_SANDBOX : []),
 		"-m",
 		context.model,

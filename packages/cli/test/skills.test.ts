@@ -77,7 +77,7 @@ test("import loops independently and keeps triage read-only for delegates", () =
 	expect(body).toMatch(/read-only `\/quest-import`.*`quest models M`/);
 	expect(skill("run")!.body).toMatch(/read-only `\/quest-import`.*`quest models M`/);
 	expect(body).toMatch(/`Fix`.*`quest models XS`/);
-	expect(body).toContain("quest models <size> --role advice");
+	expect(body).toMatch(/`Plan` only on `quest models <size>`/);
 	expect(body).toContain("Stop when idle");
 	expect(body).toContain("blank-line spacing");
 	expect(body).toContain("selectable options");
@@ -161,7 +161,6 @@ test("a skill that builds on nothing prints only its own instructions and guide 
 test("an internal skill composes into others but is neither installed nor listed", () => {
 	expect(skill("grill")).toBeUndefined();
 	expect(SKILLS.map((s) => s.name)).toEqual([
-		"advice",
 		"afk",
 		"back",
 		"brainstorm",
@@ -211,7 +210,7 @@ test("only blocked draft writers may retry a failed check hook", () => {
 	expect(workspace).toContain("never on ready PRs, `/quest-review` or `/quest-merge`");
 	expect(workspace).toContain("stop without pushing (no `--no-verify`)");
 	expect(workspace).toMatch(/## Waiting.*release any hold/);
-	expect(workspace).toMatch(/next decide.*Ask first.*no unpushed or unfinished work.*ready/);
+	expect(workspace).toMatch(/Ask first.*no unpushed or unfinished work.*ready/);
 	for (const name of ["start", "iterate", "run"]) {
 		expect(skill(name)!.body).toContain("Workspace checkpoint");
 	}
@@ -228,9 +227,7 @@ test("yolo takes hosts from quest next, reserves only at dispatch, and pastes th
 	expect(body).toMatch(
 		/gate admit --try` there even when `ready` is false; dispatch only on admit, else start a waiter/,
 	);
-	expect(body).toContain(
-		"`quest models <size> --route` (`--role advice` for `advice` quests and planning PRs), adding `--passed <entry>=<reason>`",
-	);
+	expect(body).toContain("`quest models <size> --route`, adding `--passed <entry>=<reason>`");
 	expect(body).toContain("1 active");
 	// The command owns the ranking.
 	expect(body).not.toMatch(/--probe|runningCpu|headroom|remainingPercent/);
@@ -250,23 +247,13 @@ test("loops mark held decisions with quest wait --decisions and clear it on afk"
 	expect(skill("afk")!.body).toMatch(/Clear any running `quest wait --decisions`/);
 });
 
-test("one guide section settles PR decisions via the advisor and escalates drop, security, and Ask first", () => {
-	const locks = guideSections(["Advisor & review locks"]);
-	expect(locks).toContain("settle PR decisions with `quest advise`");
-	expect(locks).toContain(
-		"Ask the user only on `drop`, disputed `Security pass:`, irreversible or high-blast-radius changes",
-	);
-	expect(locks).toContain("never `--accept`");
-	expect(locks).toMatch(/QUEST_USER_ASKED=1.*a merge pick is no answer/);
-	expect(guideSections(["Execution"])).toContain("unless Advisor & review locks settles it");
-	expect(guideSections(["Coordination"])).toContain("Advisor decision");
-	for (const name of ["advice", "afk", "iterate", "review", "run"]) {
-		expect(skill(name)!.body).toContain("Advisor & review locks");
-		expect(skill(name)!.instructions).toContain("## Advisor & review locks");
-	}
-	for (const name of ["start", "merge", "import"]) {
-		expect(skill(name)!.instructions).not.toContain("## Advisor & review locks");
-	}
+test("the maintainer settles PR decisions, and no shipped text names the retired advisor", () => {
+	expect(guideSections(["Merge picks"])).toMatch(/`decisions pending`.*needs a `Maintainer:` entry in `## Decisions`/);
+	expect(skill("run")!.body).toMatch(/`decisions_pending`, ask each/);
+	expect(skill("afk")!.body).toMatch(/Hard gates[\s\S]*Decisions `quest review` flagged/);
+	expect(skill("review")!.body).toMatch(/`--accept` requires `QUEST_USER_ASKED=1`.*a merge pick is none/);
+	for (const { name, instructions } of SKILLS)
+		expect(instructions, name).not.toMatch(/quest[- ]advi[cs]e|advisor|next (decide|revise)|QUEST_AFK_UNLOCK/i);
 });
 
 test("coordinators fall through per quest/PR after two consecutive capacity, 429, or disconnect failures", () => {
@@ -290,18 +277,4 @@ test("coordinators own open writer PRs and avoid shared-worktree/narrow-runtimeM
 	expect(run).toContain("quest iterate --takeover");
 	expect(run).toContain("Never skip `starter-hold` on a draft your own delegate finished");
 	expect(skill("iterate")!.body).toContain("--takeover");
-});
-
-test("afk settles reversible engineering choices via quest advise without holding for quest-back", () => {
-	const afk = skill("afk")!.body;
-	expect(afk).toMatch(
-		/run `quest advise` on close reversible choices[^\n]*outside the named `AFK \(unsure\)` classes[^\n]*- AFK: Advisor: <verdict>/,
-	);
-	expect(afk).toMatch(
-		/unsettled drafted `quest-plan\/\*` \/ `quest-import\/\*` PRs[^\n]*run `quest advise` once[^\n]*holding unsettled `quest-plan\/\*` \/ `quest-import\/\*` PRs[^\n]*per Merge picks/,
-	);
-	const advice = skill("advice")!.body;
-	expect(advice).toContain("`/quest-afk` stress-testing unsettled drafted `quest-plan/*` / `quest-import/*` PRs");
-	expect(advice).toContain("hold unsettled `quest-plan/*` / `quest-import/*` PRs");
-	expect(advice).toContain("interactive `quest-plan/*`, `quest-import/*` PRs");
 });

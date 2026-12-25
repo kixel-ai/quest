@@ -1,7 +1,6 @@
 // Why a reviewer, or a whole run, gave no verdict, and the models a run passed over.
 
 import type { PassedReason, Size } from "@kixel-ai/quest-core";
-import type { Answer } from "./ask";
 import type { HarnessName } from "./harness";
 import type { Model } from "./models";
 import { flat } from "./types";
@@ -22,18 +21,8 @@ export class ReviewFailure extends Error {
 /** A reviewer process ended without a usable result and may be retried once on the same seat. */
 export class TransientReviewFailure extends ReviewFailure {}
 
-/** A policy refusal ends the run, including a question that normally tries another provider. */
+/** A policy refusal ends the run rather than passing the seat to another provider. */
 export class ProviderRefusal extends ReviewFailure {}
-
-/** No model could answer a question, with the turns that replied unusably, which the caller may still count. */
-export class UnansweredError extends ReviewInputError {
-	constructor(
-		message: string,
-		readonly spent: Answer<unknown, Model>["spent"],
-	) {
-		super(message);
-	}
-}
 
 /**
  * A model cannot run, as its CLI or provider reported before it saved any finding: the CLI is not installed or
@@ -65,17 +54,6 @@ export class ReviewDeclinedError extends ReviewerUnavailableError {
 export class StatusTimeoutError extends ReviewerUnavailableError {
 	constructor(harness: HarnessName, status: string[], ms: number) {
 		super(harness, "unavailable", `\`${status.join(" ")}\` did not finish within ${ms / 1000}s`);
-	}
-}
-
-/** No model could run to answer a question, an outage, with the turns that failed partway, which the caller may still count. */
-export class UnrunError extends ReviewerUnavailableError {
-	constructor(
-		first: ReviewerUnavailableError,
-		message: string,
-		readonly spent: Answer<unknown, Model>["spent"],
-	) {
-		super(first.harness, first.reason, message);
 	}
 }
 
@@ -128,11 +106,11 @@ export function passedReason(error: ReviewerUnavailableError | undefined): Passe
 /** A reviewer the size ranks that a run passed over, since it could not run, and why. */
 export interface Skip extends Model {
 	reason: string;
-	/** The status timeout, a question failure summary or the declining reviewer’s rationale. */
+	/** The status timeout or the declining reviewer’s rationale. */
 	detail?: string;
 }
 
-/** A skipped model as `quest review` and `quest advise` print it, after `skipped `. */
+/** A skipped model as `quest review` prints it, after `skipped `. */
 export const skipLine = (skip: Skip) =>
 	`${skip.harness} ${skip.model} ${skip.effort} ${skip.reason}${skip.detail === undefined ? "" : ` (${skip.detail})`}`;
 
@@ -183,6 +161,3 @@ export class UnreviewedError extends Error {
 		this.rationale = quoted;
 	}
 }
-
-/** No advisor could answer a run that needs one: an outage. */
-export class TiebreakOutageError extends Error {}

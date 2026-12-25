@@ -43,17 +43,17 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   recognized no checkout. It asks `/api/query` which of this host's sessions are
   stored and queues the rest that belong to the repository for the next flush. One a
   stored review round names is sent as that PR's reviewer, and any other
-  `quest review` or `quest advise` turn as advising. It leaves and counts those
+  `quest review` turn, or one of the retired `quest advise`, as advising. It leaves and counts those
   whose repository, runner, or transcript it cannot tell, and routing and
   `rulesVersion` stay unknown. The store keeps one row per session, so running
   it twice adds nothing. `--dry-run` prints the counts and queues nothing.
 - `role` is reviewing when `quest review` ran it as a reviewer, an earlier PR's
   `## Review` record names it so, or
-  Codex marks it a review, advising for `quest advise` or the review tiebreaker (`breaking` appears only on historical `quest break` records), else the one the first role-bearing quest skill it ran gives: planning
+  Codex marks it a review, else the one the first role-bearing quest skill it ran gives: planning
   (`/quest-plan`, `/quest-recurring`, `/quest-import`,
   `/quest-grill`, `/quest-delete`, `/quest-export`), implementing
   (`/quest-start`), iterating (`/quest-iterate`), reviewing (`/quest-review`),
-  advising (`/quest-advice`), merging (`/quest-merge`, `/quest-complete`), or coordinating (`/quest-run`,
+  merging (`/quest-merge`, `/quest-complete`), or coordinating (`/quest-run`,
   `/quest-finish`, `/quest-yolo`, `/quest-back`, `/quest-spawn`). Without one, a sub-agent takes its parent's role unless that
   is coordinating; a session on its sub-agents' PRs only, or a PR-less session
   outside a `quest/` branch that delegates work via `delegate_task`, is
@@ -132,8 +132,7 @@ flush takes over what it infers, so a session from the runner's review checkout 
 fork's included, and sent on the fork itself for a fork's own PR, as is a sub-agent it starts anywhere in that checkout. A round that recorded on no PR is sent on a PR its branch heads in the checkout's own repository, never
 on a stranger fork's of the same name.
 
-`quest advise` queues each session it starts the same way, with the role advising, answered or not (skipping only
-verified 0-token `agy` quota rejections). On macOS an `agy` turn's transcript goes with its temporary home, so its
+A verified 0-token `agy` quota rejection is not queued. On macOS an `agy` turn's transcript goes with its temporary home, so its
 queue entry carries token-max's price, read before that home is removed. A flush sends it only where token-max lists no
 transcript for the session, so none counts twice. The price token-max gave a session waiting for its PR is kept the same way,
 so a later resend holds it once the transcript is pruned. With neither, the record holds the tokens the turn reported at zero cost,
@@ -248,7 +247,7 @@ next stop.
 Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
 `SubagentStop` queues the parent in Claude Code so a flush also reads its
 children. In Codex it queues the child. Each hook that queues a record,
-`quest review` and `quest advise` start `quest records flush`
+and `quest review` start `quest records flush`
 in the background at low priority. Passes start at least 15 minutes apart, since
 a pass runs token-max and reads GitHub. The background flush is the scheduler: one per user takes requests
 from the others and waits out the interval. Run by hand or from a timer,

@@ -414,7 +414,7 @@ fakes("a flagged decision passes the head, stays on the branch, and marks every 
 			"\ndecisions 1\n\n- pick,second src/lib.ts:1 Adds a public --fast flag\n  The Plan names no flag; a config key would do.\n",
 		);
 		expect(first.stdout).toMatch(
-			/\nnext done: no findings remain on this head; settle the 1 flagged decision\(s\) via `quest advise`/,
+			/\nnext done: no findings remain on this head; the maintainer settles the 1 flagged decision\(s\)/,
 		);
 		const head = git(s.repo, "rev-parse", "HEAD");
 		expect(writes.statuses.at(-1)).toMatchObject({
@@ -567,57 +567,6 @@ test("bounded writer comments keep every comment and short body whole, cutting o
 	}
 });
 
-fakes("another checkout's pass keeps the decisions a writer's earlier status on the PR attests", async () => {
-	const s = setup();
-	const writes = onGitHub(s.repo, [{ number: 7, body: "## Models\n\n- Size: M\n" }]);
-	writes.permissions.acme = "write";
-	// A checkout that never reviewed the branch holds none of its review state.
-	const otherClone = () =>
-		rmSync(join(git(s.repo, "rev-parse", "--path-format=absolute", "--git-common-dir"), "quest", "review"), {
-			recursive: true,
-			force: true,
-		});
-	try {
-		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [], decisions: [DECISION] }));
-		expect((await quest("--root", s.repo, "review")).code).toBe(0);
-		expect(writes.statuses.at(-1)!.description).toBe("Review: passed, decisions");
-
-		// A non-writer's status settles nothing either way, so its `, decisions` holds nothing.
-		otherClone();
-		write(s.repo, "src/lib.ts", "export const x = 4;\n");
-		git(s.repo, "commit", "-qam", "tidy");
-		writes.permissions.acme = "read";
-		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [] }));
-		expect((await quest("--root", s.repo, "review")).code).toBe(0);
-		expect(writes.statuses.at(-1)!.description).toBe("Review: passed");
-		writes.permissions.acme = "write";
-
-		// Another clone's round with findings open on the flagged head hides its pass from the commit's latest status.
-		otherClone();
-		git(s.repo, "reset", "-q", "--hard", "HEAD~1");
-		const flagged = git(s.repo, "rev-parse", "HEAD");
-		stubEnv("FAKE_REPLY", JSON.stringify({ score: 5, rationale: "Fix it.", findings: [FINDING] }));
-		const failing = await quest("--root", s.repo, "review");
-		expect(failing.code, failing.stderr).toBe(0);
-		expect(writes.statuses.at(-1)).toMatchObject({ sha: flagged, state: "failure" });
-
-		// Its fixed head passes with no reviewer flagging the decision again, and still attests it.
-		otherClone();
-		write(s.repo, "src/lib.ts", "export const x = 5;\n");
-		git(s.repo, "commit", "-qam", "fix");
-		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [] }));
-		const passing = await quest("--root", s.repo, "review");
-		expect(passing.code, passing.stderr).toBe(0);
-		expect(writes.statuses.at(-1)).toMatchObject({
-			sha: git(s.repo, "rev-parse", "HEAD"),
-			state: "success",
-			description: "Review: passed, decisions",
-		});
-	} finally {
-		unstubAllGlobals();
-	}
-});
-
 fakes("a round with findings open keeps the decisions it flags for the next local pass", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "## Models\n\n- Size: M\n" }]);
@@ -716,9 +665,7 @@ fakes("what the branch settled without a fix reaches every later prompt, even af
 		expect((await quest("--root", s.repo, "review", "--new")).code).toBe(0);
 		const fresh = at(s.calls(), "medium", "codex").at(-1)!;
 		expect(fresh.stdin).toContain(`<settled-findings>\n${refuted}\n`);
-		expect(fresh.stdin).toContain(
-			"- accepted (by maintainer) src/lib.ts:1 Rounds down: It pings no one.\n</settled-findings>",
-		);
+		expect(fresh.stdin).toContain("- accepted src/lib.ts:1 Rounds down: It pings no one.\n</settled-findings>");
 	} finally {
 		unstubAllGlobals();
 	}

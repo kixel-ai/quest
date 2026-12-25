@@ -4,7 +4,7 @@
 
 Reduce review spend without increasing escaped bugs by dropping the low-signal Codex seat on non-protected writer `XS`/`S` PRs and skipping a clean second reviewer seat on Round 2+ when no new files enter the diff.
 
-Non-goals: changing the `claude-ask` pilot ([readout](/quest/m1/experiments/claude-review-readout.md)), relaxing contributor `Security pass:` isolation or dual-seat review on contributor or protected-path (`.github/workflows/`, `.github/actions/`, `CODEOWNERS`) PRs, changing writer model ladders, or scoping the review tiebreaker (the entire review courtroom/tiebreaker is retired by [drop-review-courtroom-and-advise.md](/quest/m0/drop-review-courtroom-and-advise.md)).
+Non-goals: changing the `claude-ask` pilot ([readout](/quest/m1/experiments/claude-review-readout.md)), relaxing contributor `Security pass:` isolation or dual-seat review on contributor or protected-path (`.github/workflows/`, `.github/actions/`, `CODEOWNERS`) PRs, changing writer model ladders, or scoping the review tiebreaker (the entire review courtroom/tiebreaker is retired by drop-review-courtroom-and-advise.md).
 
 ## Plan
 
@@ -21,5 +21,4 @@ Implementation:
 
 ## Related
 
-- [Blow up review courtroom, tiebreaker, checkpoint locks, and quest advise](/quest/m0/drop-review-courtroom-and-advise.md) - retires anonymous cross-judging, tiebreaker, and advisor checkpoints
 - [Read out the Claude review pilot (claude-ask)](/quest/m1/experiments/claude-review-readout.md) - tracks `/code-review` vs direct `ask`

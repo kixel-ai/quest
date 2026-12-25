@@ -13,7 +13,7 @@ Decided 2026-12-24 (maintainer, `/quest-plan` CLI deletion diet, superseding the
 Implementation:
 
 - **Remove `agy` from headless review harnesses**:
-  - Remove `"agy"` from `REVIEW_HARNESSES` in `packages/cli/src/review/harness.ts` and `REVIEWERS` in `packages/cli/src/review/harnesses/index.ts`, and remove `neon(...)` backup entries from `REVIEWS` in `packages/cli/src/review/models.ts` (keeping `agy`/`neon` in `WRITERS` for interactive coding sessions). With 2 models (`opus` + `astra`) for 2 required seats on `M+`, contributor, and protected-path PRs, a single-provider usage limit cleanly reports an exit-3 review outage until quota resets; single-seat `XS`/`S` writer PRs continue falling back from Opus to Astra. If [drop-review-courtroom-and-advise.md](/quest/m0/drop-review-courtroom-and-advise.md) has not landed yet, also drop `agy`/`neon` from `ADVICE`/`TIEBREAKER` (falling back to Opus) so both quests execute independently.
+  - Remove `"agy"` from `REVIEW_HARNESSES` in `packages/cli/src/review/harness.ts` and `REVIEWERS` in `packages/cli/src/review/harnesses/index.ts`, and remove `neon(...)` backup entries from `REVIEWS` in `packages/cli/src/review/models.ts` (keeping `agy`/`neon` in `WRITERS` for interactive coding sessions). With 2 models (`opus` + `astra`) for 2 required seats on `M+`, contributor, and protected-path PRs, a single-provider usage limit cleanly reports an exit-3 review outage until quota resets; single-seat `XS`/`S` writer PRs continue falling back from Opus to Astra.
   - Delete `packages/cli/src/review/harnesses/agy.ts` and `packages/cli/src/review/export.ts`.
   - Delete `packages/cli/src/review/seatbelt.ts` and `packages/cli/src/review/sandbox.ts`: Claude's sandbox (`claude-sandbox.ts`) is Claude Code's own and uses neither, so also drop the `sandbox` option of `run()` in `packages/cli/src/review/process.ts`.
   - Remove `untracked` / isolated-Antigravity-home spend-capture branches from `packages/cli/src/telemetry/send.ts` and `sessions.ts` (and `advise.ts`/`arbitrate.ts` if still present), and drop `agy`-specific export/escaping prompt notes (`ESCAPES`) from `packages/cli/src/review/review.ts` and `prompt.ts`.
@@ -24,5 +24,4 @@ Implementation:
 
 ## Related
 
-- [Blow up review courtroom, tiebreaker, checkpoint locks, and quest advise](/quest/m0/drop-review-courtroom-and-advise.md) - retires `TIEBREAKER` and `quest advise`
 - [kixel-ai/dotfiles#1447](https://github.com/kixel-ai/dotfiles/issues/1447) - retires `launchd/review-sandbox.plist` after `agy` headless review drops

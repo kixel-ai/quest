@@ -34,7 +34,7 @@ import { openPullFiles } from "@kixel-ai/quest-github/files";
 import { QUEUE_CHECK } from "@kixel-ai/quest-github/land";
 import { REVIEW_CONTEXT } from "@kixel-ai/quest-github/review-trust";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
-import { ADVICE, type Arm, type Model, questWriters, WRITERS } from "../review/models";
+import { type Arm, type Model, questWriters, WRITERS } from "../review/models";
 import { git } from "../sys/git";
 import { isCachedRunawaySession } from "../telemetry/health";
 import { routeLine } from "../telemetry/route-command";
@@ -70,13 +70,12 @@ export const JUDGE = {
 	untracked_feature:
 		"No base quest covers it: is it more than a clear bug, test, or docs fix, with no maintainer pick?",
 	plan_choices: "Was every kept quest and choice in it picked, as Merge picks requires?",
-	flagged_decisions: "Does a Maintainer: or Advisor: entry in ## Decisions settle each item in ## Review?",
+	flagged_decisions: "Does a Maintainer: entry in ## Decisions settle each item in ## Review?",
 	trivial_edits:
 		"Is every commit since the reviewed head trivial, as /quest-merge defines it? If not, run /quest-review.",
 	queue_only_checks: "Do the workflow triggers show that each unreported required check runs only on queue candidates?",
 	landing_stopped: "Did a push or rerun since the queue dropped it fix why? If not, run /quest-iterate.",
 	manual_dequeue: "Did the maintainer take it out of the queue? If so, it needs their new pick.",
-	reserved_decision: "Do Advisor & review locks reserve this decision for the user? If so, ask instead.",
 	wait_cleared: "Has the whole condition cleared? Evidence shows only that a reference went stale.",
 	stale_hold: "Is the hold stale (ask before taking it over), or your own delegate's finished draft?",
 	implemented_elsewhere: "Does an open PR that changes this quest's file already implement it?",
@@ -86,7 +85,6 @@ export type JudgeGate = keyof typeof JUDGE;
 /** Why an item got its action. */
 export type ReasonCode =
 	| "abandoned_hold"
-	| "advisor_drop"
 	| "afk_unsure"
 	| "caused_by"
 	| "changes_requested"
@@ -103,7 +101,6 @@ export type ReasonCode =
 	| "head_moved"
 	| "held"
 	| "landing_stopped"
-	| "maintainer_decision"
 	| "maintainer_wait"
 	| "manual_dequeue"
 	| "mergeability_unknown"
@@ -268,16 +265,6 @@ function decided(body: string, labels: readonly string[]): boolean {
 	return sectionItems(body, "Decisions").some(({ text }) => label.test(text));
 }
 
-/** Whether the advisor's `drop` stands, with no later maintainer entry overruling it. */
-function dropped(body: string): boolean {
-	let standing = false;
-	for (const { text } of sectionItems(body, "Decisions")) {
-		if (/^[*_`]*Advisor[*_`]*:[*_`\s]*drop\b/i.test(text)) standing = true;
-		else if (/^[*_`]*Maintainer\b/i.test(text)) standing = false;
-	}
-	return standing;
-}
-
 /** An event's filters, and the branches it names, if any. */
 function filtered(filter: unknown): { filters: Record<string, unknown>; branches: string[] | undefined } {
 	const filters = object(filter ?? {});
@@ -432,9 +419,8 @@ function classify(state: PullState, facts: NextFacts, tracked: boolean): Verdict
 	}
 
 	const planning = PLANNING.test(pull.branch);
-	// A second unlock is the user's, and the first is always recorded as `AFK (unsure)`.
+	// `/quest-afk` settles an online reviewer's lock once, recorded as `AFK (unsure)`; a second is the user's.
 	const unsure = status.afkUnsure ?? 0;
-	if (dropped(body)) return { action: "ask_human", reasons: [reason("advisor_drop"), ...faults], waits };
 	if (locked)
 		return { action: "ask_human", reasons: [reason("review_lock"), ...faults], waits, decidable: unsure === 0 };
 	if (abandoned)
@@ -443,16 +429,12 @@ function classify(state: PullState, facts: NextFacts, tracked: boolean): Verdict
 	if (waits.length > 0) {
 		const others = waits.filter((wait) => !reviewerOutage(wait));
 		const maintainer = others.filter(onMaintainer);
-		const decisions = maintainer.every((wait) => wait.kind === "decision");
-		if (maintainer.length > 0 && (planning || !decisions))
-			return { action: "ask_human", reasons: [reason("maintainer_wait"), ...faults], waits, decidable: decisions };
-		// `quest advise` settles an implementation PR's decisions, except those the rules reserve.
 		if (maintainer.length > 0)
 			return {
-				action: "dispatch_iterate",
-				reasons: [reason("maintainer_decision"), ...faults],
-				judge: ["reserved_decision", ...untracked],
+				action: "ask_human",
+				reasons: [reason("maintainer_wait"), ...faults],
 				waits,
+				decidable: maintainer.every((wait) => wait.kind === "decision"),
 			};
 		if (others.length === 0)
 			return { action: "wait", reasons: [reason("reviewer_outage"), ...faults], judge: ["wait_cleared"], waits };
@@ -503,20 +485,21 @@ function classify(state: PullState, facts: NextFacts, tracked: boolean): Verdict
 		return { action: "dispatch_review", reasons: [reason("stale_review", record!.head)], judge: untracked };
 
 	if (unsure > 0) return { action: "ask_human", reasons: [reason("afk_unsure", String(unsure))] };
-	const flagged = status.decisions !== "clear";
+	const review = writer ? section(body, "Review") : null;
+	const listed = review !== null && body.slice(review.start, review.end).trim() !== "";
+	// A pass from another clone does not know what this PR's earlier rounds flagged, so `## Review` counts too.
+	const flagged = status.decisions !== "clear" || listed;
 	if (planning && ((flagged && !decided(body, ["Maintainer"])) || decided(body, UNPICKED)))
 		return { action: "ask_human", reasons: [reason("unsettled_choices")] };
 	if (flagged && !writer) return { action: "ask_human", reasons: [reason("decisions_pending")] };
 	if (flagged) {
-		const range = section(body, "Review");
-		if (range === null || body.slice(range.start, range.end).trim() === "")
+		if (!listed)
 			return {
 				action: "dispatch_review",
 				reasons: [reason("decisions_pending", "## Review names none")],
 				judge: untracked,
 			};
-		if (!decided(body, ["Maintainer", "Advisor"]))
-			return { action: "dispatch_iterate", reasons: [reason("decisions_pending")], judge: untracked };
+		if (!decided(body, ["Maintainer"])) return { action: "ask_human", reasons: [reason("decisions_pending")] };
 	}
 	const culprit = causedByRefused(body);
 	if (culprit !== null)
@@ -615,10 +598,10 @@ export function plan(facts: NextFacts): NextAction[] {
 	const start = (path: string, dependents: number, cleared: CheckedWait[]): NextAction => {
 		const doc = byPath.get(path)!;
 		const sized = size(doc)!;
-		const role = questRole(doc);
-		const ranked = role === "advice" ? ADVICE[sized].models : WRITERS[sized];
 		// A cleared start stays out of any writer A/B, whose cohorts enroll quests ready on their own.
-		const writers = cleared.length ? { role, arm: null, cohort: null, models: ranked } : questWriters(doc);
+		const writers = cleared.length
+			? { role: questRole(doc), arm: null, cohort: null, models: WRITERS[sized] }
+			: questWriters(doc);
 		const overlaps = facts.pulls
 			.filter(({ sweep }) => sweep.files.includes(facts.prefix + path))
 			.map(({ sweep }) => sweep.url);

@@ -191,9 +191,6 @@ async function startsSandbox(dir: string, env: NodeJS.ProcessEnv, signal?: Abort
 	if (refused) throw new ReviewerUnavailableError("claude", "not supported", refused[0].trim());
 }
 
-/** Whether Claude Code's sandbox confines the commands of `context`'s turns; a question about data alone runs none. */
-const sandboxed = (context: Context) => confinable() && (context.tools ?? TOOLS).split(",").includes("Bash");
-
 /**
  * Claude Code's temporary directory for one turn: its commands' output passes through files there, which they must
  * read under Seatbelt, and its usual place also holds other sessions'. Its path is the same on every turn, as flags are.
@@ -203,7 +200,7 @@ const temporary = (context: Context) =>
 
 /** What a turn runs with beside its flags: in the checkout, with a temporary directory removed once it ends. */
 export function claudePlace(context: Context): Pick<Turn, "env" | "workspace"> {
-	if (!sandboxed(context)) return { env: {} };
+	if (!confinable()) return { env: {} };
 	const dir = privateDirectory(temporary(context));
 	// No sandbox setting can withhold a variable whose name holds punctuation, so the CLI itself goes without.
 	const dropped = Object.keys(context.env).filter((name) => !nameable(name));
@@ -215,7 +212,7 @@ export function claudePlace(context: Context): Pick<Turn, "env" | "workspace"> {
 export function claudeFlags(context: Context): string[] {
 	const instructions = join(dirname(context.schemaFile), `instructions-${digest(context.instructions)}.txt`);
 	if (!existsSync(instructions)) saveText(instructions, context.instructions);
-	const confined = sandboxed(context);
+	const confined = confinable();
 	const trusted = confined && context.trusted === true;
 	return [
 		"claude",
@@ -259,7 +256,7 @@ export function claudeFlags(context: Context): string[] {
 		"--strict-mcp-config",
 		...(context.readable === undefined ? [] : ["--add-dir", context.readable]),
 		"--tools",
-		context.tools ?? TOOLS,
+		TOOLS,
 		"--append-system-prompt-file",
 		instructions,
 		"--model",

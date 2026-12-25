@@ -18,7 +18,7 @@ import { abandoned, HOLD_FIELDS, heldPull } from "./hold";
 import { IDLE_WORK, idleSince } from "./idle";
 import { LAND_CHECK } from "./land";
 import { login } from "./online-review";
-import { attestsLock, REVIEW_CONTEXT } from "./review-trust";
+import { REVIEW_CONTEXT } from "./review-trust";
 
 /** The most files GitHub's REST API lists for a PR. */
 const REST_LIMIT = 3000;
@@ -145,7 +145,7 @@ function triage(node: ObjectValue, ended: boolean): PullTriage {
 			autoMerge,
 			stuck: mergeable === "conflicting" || outcomes.includes("failing"),
 			waits: handBackWaits(body),
-			locked: status !== null && attestsLock(status),
+			locked: false,
 			checking: outcomes.includes("pending"),
 		}),
 		mergeable,

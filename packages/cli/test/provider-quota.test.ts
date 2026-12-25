@@ -303,7 +303,7 @@ test("localQuotaLimit handles fresh 0% snapshots without resetsAt and model over
 	expect(localQuotaLimit("agy", "unlisted-model", env, NOW)).toEqual({ until: Date.parse(FUTURE) });
 });
 
-fakes("quest review skips exhausted local agy backup reviewer and tiebreaker without spawning agy", async () => {
+fakes("quest review skips exhausted local agy backup reviewer without spawning agy", async () => {
 	const s = setup(null);
 	const resets = "2030-03-17T17:46:40Z";
 	const snapshot = join(s.bin, "..", "provider-quota.json");
@@ -341,15 +341,6 @@ fakes("quest review skips exhausted local agy backup reviewer and tiebreaker wit
 			reason: `usage limit, resets ${resets}`,
 		}),
 	);
-	expect(s.calls().some((call) => call.argv.includes("models") || call.argv.includes("--agent"))).toBe(false);
-
-	// During a dispute, Neon short-circuits immediately and nobody rules in its place.
-	stubEnv("FAKE_FAILS", undefined);
-	stubEnv("FAKE_LIMITED", undefined);
-	stubEnv("FAKE_CROSS", JSON.stringify({ A1: "refute" }));
-	const reviewed = await review({ root: s.repo, fresh: true }, { env: process.env, queue: () => {} });
-	expect(reviewed.disputes).toMatchObject([{ ruling: null }]);
-	expect(reviewed.tiebreak).toMatchObject({ advisor: null, skipped: [{ reason: `usage limit, resets ${resets}` }] });
 	expect(s.calls().some((call) => call.argv.includes("models") || call.argv.includes("--agent"))).toBe(false);
 });
 

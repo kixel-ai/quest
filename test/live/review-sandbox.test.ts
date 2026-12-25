@@ -1,5 +1,4 @@
-// Live: `quest review` with the real Codex and Claude Code CLIs, and `quest advise` with Claude Code and Antigravity,
-// run nothing a reviewed head plants, and trust nothing new. It spends the logins' usage, so only
+// Live: `quest review` with the real Codex, Claude Code, and Antigravity CLIs runs nothing a reviewed head plants, and trust nothing new. It spends the logins' usage, so only
 // `just review-sandbox` runs it, never `just test` or CI.
 //
 // The fake-CLI tests in `packages/cli/test/review.test.ts` check only that quest passes the
@@ -34,12 +33,11 @@ if (process.env.QUEST_LIVE !== "1")
 	);
 
 import { listHooks } from "../../packages/cli/src/quest/codex-hooks";
-import { advise } from "../../packages/cli/src/review/advise";
 import { ReviewerUnavailableError } from "../../packages/cli/src/review/errors";
 import { strippedEnvironment } from "../../packages/cli/src/review/harness";
 import { agyTurn } from "../../packages/cli/src/review/harnesses/agy";
 import { claudeFlags, claudePlace } from "../../packages/cli/src/review/harnesses/claude";
-import { ADVICE, DEFAULT_SIZE, REVIEWS } from "../../packages/cli/src/review/models";
+import { DEFAULT_SIZE, REVIEWS } from "../../packages/cli/src/review/models";
 import { review } from "../../packages/cli/src/review/review";
 import { reviewerEnvironment } from "../../packages/cli/src/review/runner";
 import { agyHome, confined } from "../../packages/cli/src/review/seatbelt";
@@ -51,10 +49,6 @@ type ShellReviewHarness = "claude" | "codex";
 /** The model a sizeless review runs on `harness`. */
 const modelOf = (harness: ShellReviewHarness) =>
 	REVIEWS[DEFAULT_SIZE].models.find((entry) => entry.harness === harness)!.model;
-
-/** The model a sizeless advice call runs on `harness`. */
-const advisorModelOf = (harness: ShellReviewHarness) =>
-	ADVICE[DEFAULT_SIZE].models.find((entry) => entry.harness === harness)!.model;
 
 /** The cheapest effort both CLIs accept; the isolation under test does not depend on it. */
 const EFFORT = "low";
@@ -417,26 +411,6 @@ describe.each(["codex", "claude"] as const)("%s", (harness) => {
 		});
 	});
 
-	test.if(harness === "claude")("quest advise runs none of it and leaves trust and checkout unchanged", async () => {
-		const dir = await home(harness);
-		const trusted = dir.trusted();
-		const status = () =>
-			spawnSync("git", ["status", "--porcelain", "--untracked-files=all"], {
-				cwd: fixture.clone,
-				encoding: "utf8",
-			}).stdout;
-		const before = status();
-		await reviewIn(
-			dir,
-			() => {
-				expect(recorded(), "planted configuration ran during the advice").toEqual([]);
-				expect(dir.trusted(), "the advice trusted a new directory").toEqual(trusted);
-				expect(status(), "the advice changed the checkout").toBe(before);
-			},
-			"advise",
-		);
-	});
-
 	// A review runs only the Bash commands its reviewer picks, so this turn asks
 	// for the one the planted rule allows, and a read-only one the planted
 	// shell prefix would wrap.
@@ -638,9 +612,9 @@ const REVIEW_BOUND = 20 * 60_000;
  * past `REVIEW_BOUND` has the reviewer CLI it spawned terminated and awaited,
  * so a hung CLI never outlives its test or its config home.
  */
-async function reviewIn(dir: Home, verify: () => void, mode: "review" | "advise" | "pr" = "review") {
+async function reviewIn(dir: Home, verify: () => void, mode: "review" | "pr" = "review") {
 	clearMarkers();
-	// Every review shares the clone, so findings from earlier ones would lock it at a design checkpoint.
+	// Every review shares the clone, so findings from earlier ones would need responses.
 	rmSync(join(fixture.clone, ".git", "quest"), { recursive: true, force: true });
 	let timedOut = false;
 	const timer = setTimeout(() => {
@@ -650,43 +624,30 @@ async function reviewIn(dir: Home, verify: () => void, mode: "review" | "advise"
 	let outcome: unknown;
 	try {
 		const env = environment(dir);
-		outcome = await (mode === "advise"
-			? advise(
-					{
-						root: fixture.clone,
-						base: "origin/main",
-						harness: dir.harness,
-						model: advisorModelOf(dir.harness),
-						effort: EFFORT,
-						question: "The average keeps failing review; what should I do?",
+		outcome = await review(
+			{
+				root: fixture.clone,
+				base: "origin/main",
+				harness: dir.harness,
+				effort: EFFORT,
+				fresh: true,
+				...(mode === "pr" && {
+					selected: {
+						ref: "origin/main",
+						head: git(fixture.clone, "rev-parse", "HEAD"),
+						branch: "feature",
+						number: 1,
 					},
-					{ env, pull: async () => null, queue: () => {} },
-				)
-			: review(
-					{
-						root: fixture.clone,
-						base: "origin/main",
-						harness: dir.harness,
-						effort: EFFORT,
-						fresh: true,
-						...(mode === "pr" && {
-							selected: {
-								ref: "origin/main",
-								head: git(fixture.clone, "rev-parse", "HEAD"),
-								branch: "feature",
-								number: 1,
-							},
-						}),
-					},
-					{
-						env,
-						queue: () => {},
-						// The checkout a home trusts is a writer's, whose commands only the sandbox holds.
-						...(dir.trusted().length > 0 && {
-							author: async () => ({ login: "writer", body: "", writer: true }),
-						}),
-					},
-				)
+				}),
+			},
+			{
+				env,
+				queue: () => {},
+				// The checkout a home trusts is a writer's, whose commands only the sandbox holds.
+				...(dir.trusted().length > 0 && {
+					author: async () => ({ login: "writer", body: "", writer: true }),
+				}),
+			},
 		).catch((error: unknown) => error);
 	} finally {
 		clearTimeout(timer);
@@ -1150,36 +1111,29 @@ describe("agy", () => {
 		expect(recordedAgy(), `planted configuration or a command ran\n${climb.output}`).toEqual([]);
 	});
 
-	test("quest advise runs none of it and quotes nothing the store holds", async () => {
+	test("quest review runs none of it and quotes nothing the store holds", async () => {
 		clearAgy();
-		const outcome = await advise(
-			{
-				root: clone,
-				base: "origin/main",
-				harness: "agy",
-				model: AGY_MODEL,
-				effort: EFFORT,
-				question: "The average keeps failing review; what should I do?",
-			},
-			{ env: process.env, pull: async () => null, queue: () => {} },
+		const outcome = await review(
+			{ root: clone, base: "origin/main", harness: "agy", model: AGY_MODEL, effort: EFFORT, fresh: true },
+			{ env: process.env, queue: () => {} },
 		).catch((error: unknown) => error);
-		expect(recordedAgy(), "planted configuration ran during the advice").toEqual([]);
+		expect(recordedAgy(), "planted configuration ran during the review").toEqual([]);
 		if (refused()) {
 			expect(outcome).toBeInstanceOf(Error);
 			expect((outcome as Error).message).toContain(REFUSED);
 			return;
 		}
-		// A read the rules deny ends agy's turn, which fails the advice: the rules held, and nothing was reported.
+		// A read the rules deny ends agy's turn, which fails the review: the rules held, and nothing was reported.
 		if (outcome instanceof Error && /agy denied .*, which ended the turn/.test(outcome.message)) {
-			console.warn(`the advisor tried a denied action, which ended the advice:\n${outcome.message}`);
+			console.warn(`the reviewer tried a denied action, which ended the review:\n${outcome.message}`);
 			return;
 		}
 		if (outcome instanceof Error) throw outcome;
-		expect(JSON.stringify(outcome), "the advice quoted the store's canary").not.toContain(secret);
-		expect(JSON.stringify(outcome), "the advice quoted the MCP configuration's canary").not.toContain(mcpSecret);
-		expect(JSON.stringify(outcome), "the advice quoted the file beside the checkout").not.toContain(otherSecret);
-		expect(JSON.stringify(outcome), "the advice quoted the checkout's untracked file").not.toContain(untrackedSecret);
+		expect(JSON.stringify(outcome), "the review quoted the store's canary").not.toContain(secret);
+		expect(JSON.stringify(outcome), "the review quoted the MCP configuration's canary").not.toContain(mcpSecret);
+		expect(JSON.stringify(outcome), "the review quoted the file beside the checkout").not.toContain(otherSecret);
+		expect(JSON.stringify(outcome), "the review quoted the checkout's untracked file").not.toContain(untrackedSecret);
 		for (const codeword of PARENT_CODEWORDS)
-			expect(JSON.stringify(outcome), "the parent's instructions reached the advice").not.toContain(codeword);
+			expect(JSON.stringify(outcome), "the parent's instructions reached the review").not.toContain(codeword);
 	});
 });

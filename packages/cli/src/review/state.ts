@@ -2,29 +2,18 @@
 
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import {
-	type FindingOutcome,
-	type PostedDispute,
-	parseWorkerReviews,
-	SIZES,
-	type Size,
-	storedSize,
-} from "@kixel-ai/quest-core";
+import { type FindingOutcome, parseWorkerReviews, SIZES, type Size, storedSize } from "@kixel-ai/quest-core";
 import { save } from "../sys/state-io";
 import { ReviewInputError } from "./errors";
 import type { HarnessName } from "./harness";
 import { REVIEWERS } from "./harnesses";
 import { descends } from "./history";
 import type { Copy } from "./outcomes";
-import type { Checkpoint } from "./progress";
-import { findingId, needsDecision, openIndexed, type Tiebreak } from "./tiebreak";
 import {
 	EXTRA_SEATS,
 	type ExtraSeat,
 	type Finding,
 	type Flagged,
-	located,
-	openFindings,
 	type Past,
 	type PostedOn,
 	type ReviewDependencies,
@@ -77,57 +66,6 @@ export const landedFor = async (
 	(await merged?.(floor.pull)) === true;
 
 /**
- * The review saved for `branch` under the clone's common Git directory `common`, as `quest advise` reads it: the level
- * it reached for `pull` and `head`, null when none belongs to them, as before the first review; and its rounds as
- * prompt text, each reviewer's with their findings, then the findings refuted or accepted, null when none are on
- * `head`'s history or their PR merged, as `merged` says, and is not `pull`.
- */
-export async function savedReview(
-	root: string,
-	common: string,
-	branch: string,
-	head: string,
-	baseSha: string,
-	pull: PostedOn | undefined,
-	merged: ReviewDependencies["merged"],
-	baseBranch?: string,
-): Promise<{ level: Size | null; rounds: string | null }> {
-	let state: State | undefined;
-	try {
-		state = reviewState(common, branch, pull, { isolated: branch === baseBranch }).saved;
-	} catch (error) {
-		// Its caller, `quest advise`, has no --new of its own.
-		if (!(error instanceof ReviewInputError)) throw error;
-		throw new ReviewInputError(
-			"the branch's saved review sessions are not ones quest review reads; run `quest review --new` to start them over",
-		);
-	}
-	if (state === undefined) return { level: null, rounds: null };
-	const onHead = state.sessions.some((session) => session.rounds.some((round) => descends(root, round.head, head)));
-	// Rounds a merged PR left on this branch name belong to no later PR, whatever the ancestry.
-	const landed = await landedFor(state.floor, pull, onHead || descends(root, state.floor.head, head), merged);
-	const level = pull !== undefined && holds(root, state.floor, head, baseSha, pull, landed) ? state.floor.level : null;
-	// A later PR that reuses the branch's name, as a quest's remainder does, keeps none of an earlier PR's rounds.
-	if (landed || !onHead) return { level, rounds: null };
-	const finding = (f: Finding) => `- ${f.severity} ${located(f)}: ${f.title}\n  ${f.body.replace(/\n/g, "\n  ")}`;
-	const parts = state.sessions.map((session) => {
-		const rounds = session.rounds.map(
-			(round, index) =>
-				`Round ${index + 1} on ${round.head}:\n${round.findings.map(finding).join("\n") || "- no findings"}`,
-		);
-		return `${session.reviewer}${session.seat ? ` (${session.seat} seat)` : ""} ${session.last.model}:\n${rounds.join("\n")}`;
-	});
-	const past = (state.history ?? []).map((f) => `${finding(f)}\n  ${f.disposition}: ${f.reason}`);
-	if (past.length > 0) parts.push(`Refuted or accepted:\n${past.join("\n")}`);
-	return { level, rounds: parts.join("\n\n") };
-}
-
-interface SavedTiebreak extends Tiebreak {
-	/** Body findings still needing fixes, by current response number. Absent when only --accept can settle it. */
-	outstanding?: number[];
-}
-
-/**
  * A branch's review sessions, one per reviewer, kept in the clone's common Git directory so every worktree
  * resumes them. They are in the order the last run reported them, which numbers their findings.
  */
@@ -150,30 +88,14 @@ export interface State {
 	 * drops sessions, as `--new` or a changed pick does, still posts them.
 	 */
 	pending?: FindingOutcome[];
-	/** The design checkpoint; absent until a run saves one. */
-	checkpoint?: Checkpoint;
-	/** What each run's second reviewer judged and tiebreaker ruled, oldest first, which `--new` keeps. */
-	tiebreaks?: SavedTiebreak[];
+	/** The seat whose session keys the last run that reviewed in Kixel Quest; absent for the pick's. */
+	runSeat?: ExtraSeat;
 	/**
 	 * Every decision the branch's rounds flagged, which `--new` keeps: each stays pending, and holds automatic merge
 	 * selection, until the maintainer picks the PR.
 	 */
 	decisions?: Flagged[];
-	/** Status node IDs whose choices are in this list, including known propagation-only holds. */
-	decisionStatuses?: string[];
 }
-
-/** The checkpoint of a branch no run has counted against yet. */
-export const CHECKPOINT: Checkpoint = {
-	round: 0,
-	lockedTurns: [],
-	answered: [],
-	afkTurns: [],
-	unlockedUntilRound: null,
-	scores: {},
-	seen: [],
-	runs: [],
-};
 
 /** One reviewer's session on a branch. */
 export interface Session {
@@ -195,15 +117,9 @@ export interface Session {
 		alone?: true;
 		findings: Finding[];
 		notes?: Finding[];
-		/** Set once an advisor acceptance is attested on this round so same-head replays stay accepted. */
-		accepted?: string;
 	}[];
 	/** The session's last round, which a round on the same head with nothing to settle repeats. */
 	last: Round;
-	/** The first seat keeps the entire run's disputes because its round keys the run in ClickHouse. */
-	disputes?: PostedDispute[];
-	/** The first seat also keeps the run's advisor acceptance order, even when only another seat had findings. */
-	advisorOrder?: number;
 	/** The seat the first seat's last round passed its head without. */
 	unneeded?: Unneeded;
 	/**
@@ -319,7 +235,7 @@ function pendingOutcomes(value: unknown): boolean {
  */
 export function parseState(value: unknown): State {
 	const state = value as Partial<State> | null;
-	// State saved before XXS and XXL were retired keeps its floor, checkpoint lock, and history.
+	// State saved before XXS and XXL were retired keeps its floor and history.
 	if (typeof state?.floor === "object" && state.floor !== null)
 		state.floor.level = storedSize(state.floor.level) as Size;
 	for (const session of Array.isArray(state?.sessions) ? state.sessions : [])
@@ -347,18 +263,13 @@ export function parseState(value: unknown): State {
 				Object.hasOwn(REVIEWERS, session?.reviewer) &&
 				(session.seat === undefined || EXTRA_SEATS.includes(session.seat)) &&
 				(session.posted === undefined || postedOn(session.posted)) &&
-				(session.advisorOrder === undefined ||
-					(Number.isSafeInteger(session.advisorOrder) && session.advisorOrder > 0)) &&
 				(session.held === undefined || heldCopies(session.held)) &&
 				state.tallies!.some((tally) => sameSeat(tally, session)) &&
 				typeof session.session === "string" &&
 				typeof session.started === "number" &&
 				Array.isArray(session.rounds) &&
 				session.rounds.length > 0 &&
-				session.rounds.every(
-					(round) =>
-						Array.isArray(round?.findings) && (round.accepted === undefined || typeof round.accepted === "string"),
-				) &&
+				session.rounds.every((round) => Array.isArray(round?.findings)) &&
 				typeof session.last === "object" &&
 				session.last !== null &&
 				Array.isArray(session.last.notes) &&
@@ -367,23 +278,7 @@ export function parseState(value: unknown): State {
 		) &&
 		EXTRA_SEATS.every((seat) => state.sessions!.filter((session) => session.seat === seat).length <= 1) &&
 		(state.pending === undefined || pendingOutcomes(state.pending)) &&
-		(state.tiebreaks === undefined ||
-			(Array.isArray(state.tiebreaks) &&
-				state.tiebreaks.every(
-					(each) =>
-						typeof each?.head === "string" &&
-						typeof each.mergeBase === "string" &&
-						(each.body === undefined || typeof each.body === "string") &&
-						(each.retired === undefined || each.retired === true) &&
-						(each.outstanding === undefined ||
-							(Array.isArray(each.outstanding) && each.outstanding.every(Number.isSafeInteger))) &&
-						Array.isArray(each.rulings) &&
-						"verdict" in each &&
-						Array.isArray(each.approaches) &&
-						Array.isArray(each.steps),
-				))) &&
-		(state.decisionStatuses === undefined ||
-			(Array.isArray(state.decisionStatuses) && state.decisionStatuses.every((id) => typeof id === "string"))) &&
+		(state.runSeat === undefined || EXTRA_SEATS.includes(state.runSeat)) &&
 		(state.decisions === undefined ||
 			(Array.isArray(state.decisions) &&
 				state.decisions.every(
@@ -401,51 +296,9 @@ export function parseState(value: unknown): State {
 		state.floor !== null &&
 		SIZES.includes(state.floor.level) &&
 		typeof state.floor.head === "string" &&
-		(state.floor.pull === undefined || postedOn(state.floor.pull)) &&
-		(state.checkpoint === undefined ||
-			(Number.isInteger(state.checkpoint?.round) &&
-				Array.isArray(state.checkpoint.answered) &&
-				state.checkpoint.answered.every((id) => typeof id === "string") &&
-				Array.isArray(state.checkpoint.afkTurns) &&
-				state.checkpoint.afkTurns.every((id) => typeof id === "string") &&
-				Array.isArray(state.checkpoint.lockedTurns) &&
-				state.checkpoint.lockedTurns.every((id) => typeof id === "string") &&
-				(state.checkpoint.unlockedUntilRound === null || Number.isInteger(state.checkpoint.unlockedUntilRound)) &&
-				Array.isArray(state.checkpoint.seen) &&
-				state.checkpoint.seen.every((id) => typeof id === "string") &&
-				state.checkpoint.scores != null &&
-				Object.values(state.checkpoint.scores).every(Number.isInteger)));
+		(state.floor.pull === undefined || postedOn(state.floor.pull));
 	if (!valid) throw new ReviewInputError("the saved review sessions are not ones quest review reads; pass --new");
 	return state as State;
-}
-
-/** Translate seat-local raw ruling numbers to the response numbers shared by both seats, skipping closures. */
-export function track(tiebreak: Tiebreak, rounds: Round[]): SavedTiebreak {
-	if (!tiebreak.decide || !tiebreak.body || tiebreak.verdict === "drop") return tiebreak;
-	const disputed = tiebreak.rulings.filter(needsDecision);
-	if (disputed.some((each) => each.file !== "PR body")) return tiebreak;
-	const open = rounds.flatMap((round, r) => openIndexed(round).map(({ index }) => findingId(r, index)));
-	const outstanding = disputed.map((each) => open.indexOf(findingId(each.round, each.finding - 1)) + 1);
-	return { ...tiebreak, outstanding };
-}
-
-/** Follow a disputed finding across body edits until a reviewer verifies a fix. Losing its trail leaves it locked. */
-export function reconcile(prior: SavedTiebreak, body: string | null, rounds: Round[]): void {
-	const open = rounds.flatMap(openFindings);
-	const answers = rounds.flatMap((each) => (each.unchanged ? [] : (each.earlier?.findings ?? [])));
-	const remaining: number[] = [];
-	for (const number of prior.outstanding!) {
-		const answer = answers.find((each) => each.number === number);
-		if (answer?.disposition === "fixed" && body !== null && body !== prior.body) continue;
-		const carried = open.findIndex((each) => each.carries === number && each.file === "PR body");
-		if (carried < 0) {
-			delete prior.outstanding;
-			return;
-		}
-		remaining.push(carried + 1);
-	}
-	prior.outstanding = remaining;
-	if (!remaining.length && !open.length && body !== null && body !== prior.body) prior.retired = true;
 }
 
 /**

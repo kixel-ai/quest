@@ -1,5 +1,5 @@
 // Local per-host provider quota snapshot and observed-429 cache, shared by `quest gate admit --probe`
-// and local failover in `quest review` and `quest advise`.
+// and local failover in `quest review`.
 import { mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";

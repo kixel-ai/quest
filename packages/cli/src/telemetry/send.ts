@@ -27,7 +27,6 @@ import { destination, isolatedFrom } from "../pr/claims";
 import { readRemote, remoteRepository } from "../pr/github";
 import type { EnvSession, LoggedWait } from "../pr/waits";
 import { questRoot } from "../quest/rules";
-import { type Untracked, unlisted, untrackedSession } from "../review/advise";
 import {
 	privateTranscript,
 	ROUTING_AGE,
@@ -80,6 +79,7 @@ import {
 import { decisionsEnabled } from "./telemetry-config";
 import { coverage, ingestTarget, Refused, requireIngest, telemetryRecovery, telemetryToken } from "./tokens";
 import { type Answer, eachLine } from "./transcript-parse";
+import { type Untracked, unlisted, untrackedSession } from "./untracked";
 
 /** One queued session. */
 export interface Pending {
@@ -1628,7 +1628,7 @@ async function resendsDue(
 		const path = join(dir, name);
 		if (!name.endsWith(".json") || fresh.has(path)) continue;
 		const kept = readRemembered(path);
-		// A session with no transcript, as an agy advisor's, carries its own tokens, so it waits for its PR.
+		// A session with no transcript, as an agy reviewer's, carries its own tokens, so it waits for its PR.
 		if (kept.pending.untracked === undefined && !kept.files.some(transcriptStays)) due.forget.push(path);
 		else {
 			// A branch remembered before its repository moved names the old one, which GitHub's PRs no longer do.

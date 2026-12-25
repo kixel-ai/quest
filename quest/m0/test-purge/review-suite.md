@@ -4,16 +4,16 @@
 
 Speed up the review test suite (`packages/cli/test/review-*.test.ts`) by caching the base git repository in `review-fakes.ts` via `template()`, moving pure routing/limit/ladder matrices out of slow fake-CLI subprocess tests into 0ms unit tests, deleting flaky/retired/static-mirror tests, and re-merging artificially split `review-*-[23].test.ts` files while preserving every empirically verified security-pass, credential-leak, attestation, and replay test.
 
-Non-goals: adding a test-only in-process runner DI seam to `packages/cli/src/review/process.ts` (avoiding overlap with the planned `review-subcommands-and-engine-split` refactor in [PR #2460](https://github.com/kixel-ai/quest/pull/2460)); weakening contributor security-pass isolation, credential-leak guards, cross-host max-level preservation, or `codexRoute` Windows path security checks; modifying tiebreaker, checkpoint-lock, or `advise.test.ts` suites (deleted by [drop-review-courtroom-and-advise.md](/quest/m0/drop-review-courtroom-and-advise.md)).
+Non-goals: adding a test-only in-process runner DI seam to `packages/cli/src/review/process.ts` (avoiding overlap with the planned `review-subcommands-and-engine-split` refactor in [PR #2460](https://github.com/kixel-ai/quest/pull/2460)); weakening contributor security-pass isolation, credential-leak guards, cross-host max-level preservation, or `codexRoute` Windows path security checks; modifying tiebreaker, checkpoint-lock, or `advise.test.ts` suites (deleted by drop-review-courtroom-and-advise.md).
 
 ## Plan
 
 Decided 2026-12-25 (maintainer, `/quest-plan` after 30-day CI + 7-host transcript audit):
 
 - **Review speedup strategy.** ✅ Use `template()` repo caching in `packages/cli/test/review-fakes.ts` plus purging/unit-shifting redundant subprocess tests with no production DI seam (rejected: adding an in-process fake CLI runner seam in `review/process.ts`, which overlaps with [PR #2460](https://github.com/kixel-ai/quest/pull/2460)'s review engine split; deleting tests only without `template()`).
-- **Coordination.** ✅ Sequence this quest after [review-precision-and-tiebreaker.md](/quest/m0/review-precision-and-tiebreaker.md) and [drop-review-courtroom-and-advise.md](/quest/m0/drop-review-courtroom-and-advise.md) via `## Required` so seating changes and tiebreaker/checkpoint/advise deletion land first without churn or merge conflicts across `review-*.test.ts` (rejected: deferring review cleanup until after `cli-redesign`; running concurrently with `review-precision-and-tiebreaker.md` or refactoring `review-tiebreak*.test.ts` / `advise.test.ts` right before deletion).
+- **Coordination.** ✅ Sequence this quest after [review-precision-and-tiebreaker.md](/quest/m0/review-precision-and-tiebreaker.md) and drop-review-courtroom-and-advise.md via `## Required` so seating changes and tiebreaker/checkpoint/advise deletion land first without churn or merge conflicts across `review-*.test.ts` (rejected: deferring review cleanup until after `cli-redesign`; running concurrently with `review-precision-and-tiebreaker.md` or refactoring `review-tiebreak*.test.ts` / `advise.test.ts` right before deletion).
 
-Implementation (every target named by test title rather than line ranges, since [review-precision-and-tiebreaker.md](/quest/m0/review-precision-and-tiebreaker.md) and [drop-review-courtroom-and-advise.md](/quest/m0/drop-review-courtroom-and-advise.md) modify these files first):
+Implementation (every target named by test title rather than line ranges, since [review-precision-and-tiebreaker.md](/quest/m0/review-precision-and-tiebreaker.md) and drop-review-courtroom-and-advise.md modify these files first):
 
 - **Harness speedup (`packages/cli/test/review-fakes.ts`)**: convert `setup()` to copy a pre-initialized `template()` git repository + bare origin (matching `packages/cli/test/fixture.ts`), eliminating 8 `git` subprocess spawns per test across the entire review suite. Apply custom `instructions` edits on top of the copied template rather than re-running `git init`, and verify non-parallel multi-file `bun test` isolation stays clean.
 - **Consolidate `review-forks-2.test.ts` (23.8s) + `review-forks.test.ts`**:
@@ -40,4 +40,3 @@ Implementation (every target named by test title rather than line ranges, since 
 ## Required
 
 - [Cut XS/S dual-seat review waste and skip clean second seat on Round 2+](/quest/m0/review-precision-and-tiebreaker.md) - edits `review-{rounds,forks}.test.ts` and changes `REVIEWS` seating rules
-- [Blow up review courtroom, tiebreaker, checkpoint locks, and quest advise](/quest/m0/drop-review-courtroom-and-advise.md) - deletes `review-tiebreak*.test.ts`, `advise.test.ts`, and `review-progress.test.ts` and trims courtroom assertions from `review-*.test.ts`

@@ -1,21 +1,11 @@
 // The records a review keeps and reports, shared by every module that runs, saves, or prints one.
 
-import type {
-	FindingOutcome,
-	PostedCheckpoint,
-	PostedDispute,
-	ReviewedRun,
-	Routing,
-	SeatRole,
-	Size,
-} from "@kixel-ai/quest-core";
+import type { FindingOutcome, ReviewedRun, Routing, SeatRole, Size } from "@kixel-ai/quest-core";
 import type { Security, WriterComment } from "@kixel-ai/quest-github/review-trust";
 import type { recorded } from "../telemetry/models-record";
-import type { Untracked } from "./advise";
+import type { Untracked } from "../telemetry/untracked";
 import type { Skip } from "./errors";
 import type { HarnessName, ReviewHarness } from "./harness";
-import type { Attempt } from "./progress";
-import { openIndexed, type Tiebreak } from "./tiebreak";
 
 export const SEVERITIES = ["high", "medium", "low"] as const;
 
@@ -63,15 +53,13 @@ export interface Settled extends Finding {
  */
 export interface Past extends Finding {
 	disposition: "refuted" | "accepted";
-	/** Who accepted the finding, when `disposition` is `accepted`. */
-	by?: "maintainer" | "advisor";
-	/** The reviewer's reason the refutation holds, or the maintainer's / advisor's for accepting it. */
+	/** The reviewer's reason the refutation holds, or the maintainer's for accepting it. */
 	reason: string;
 }
 
 /** Tokens one reviewer turn reported; `cached` is the part of `input` read from the prompt cache. */
 export interface Usage {
-	turn: "review" | "findings" | "judgment";
+	turn: "review" | "findings";
 	input: number;
 	cached: number;
 	output: number;
@@ -119,25 +107,16 @@ export interface Round {
 	securityPass?: Security["pass"];
 	/** The last round's head and its findings, settled by this round; null on the branch's first round. */
 	earlier: { head: string; findings: Settled[] } | null;
-	/** No reviewer ran. A same-head replay can still display findings the advisor already accepted. */
+	/** No reviewer ran, since its last round of this very change left nothing open. */
 	unchanged: boolean;
-	/**
-	 * The findings the tiebreaker closed as refuted, each by its place in `findings` from 1, which stay listed for
-	 * calibration but no longer hold the head; absent when none.
-	 */
-	closed?: { finding: number; reason: string }[];
 }
 
 /** Whether a round read nothing: earlier CLIs could save a zero with no findings after a failed review. */
 export const unread = (round: Round) => round.score === 0 && round.findings.length === 0 && round.notes.length === 0;
 
-/** The findings of `round` that still hold its head: all but those the tiebreaker closed. */
-export const openFindings = (round: Pick<Round, "findings" | "closed">): Finding[] =>
-	openIndexed(round).map((each) => each.finding);
-
 /** A reply's verdict on the reviewed head; `earlier` settles the last round's findings by their number. */
 export type Verdict = Pick<Round, "score" | "rationale" | "recommendation" | "findings" | "securityPass"> & {
-	earlier: { finding: number; disposition: Settled["disposition"]; reason: string; refutation: string | null }[];
+	earlier: { finding: number; disposition: Settled["disposition"]; reason: string }[];
 	decisions: Decision[];
 };
 
@@ -179,8 +158,6 @@ export type ReviewOptions = BaseOptions & {
 	own?: boolean;
 	/** The maintainer's reason for accepting the findings the last rounds of the head left open, running no reviewer. */
 	accept?: string;
-	/** Status IDs of missing verified uploads to release with the attested accept reason. */
-	releaseMissingUpload?: string[];
 };
 
 export interface ReviewDependencies {
@@ -190,8 +167,8 @@ export interface ReviewDependencies {
 	 * it, only the options pick the reviewer.
 	 */
 	models?: (root: string, base: string, branch: string) => Promise<PullModels | null>;
-	/** Posted turns for the open PR, read before spending a review round. */
-	progress?: (pull: IdentifiedPull) => Promise<Attempt[]>;
+	/** The highest level any host reviewed the open PR at, or null when none did, below which no run goes. */
+	level?: (pull: IdentifiedPull) => Promise<Size | null>;
 	/** The PR's writer models, including the current session. */
 	writers?: (pull: IdentifiedPull | undefined) => Promise<string[]>;
 	/**
@@ -234,7 +211,7 @@ export interface Started {
 	cwd: string;
 	start: number;
 	branch: string;
-	role: "reviewing" | "advising";
+	role: "reviewing";
 	/** What a reviewer's seat was routed for. */
 	routing?: Routing;
 	/** What an agy session spent, counted only where token-max lists no transcript for it. */
@@ -260,13 +237,11 @@ export interface Tally {
 	first?: Record<(typeof SEVERITIES)[number], number>;
 	fixed: number;
 	refuted: number;
-	/** Findings settled by an attested advisor acceptance on the branch. */
-	accepted?: number;
 }
 
 /** Findings still open across a reviewer's rounds. */
-export const openCount = ({ findings, fixed, refuted, accepted }: Tally): number =>
-	SEVERITIES.reduce((sum, severity) => sum + findings[severity], 0) - fixed - refuted - (accepted ?? 0);
+export const openCount = ({ findings, fixed, refuted }: Tally): number =>
+	SEVERITIES.reduce((sum, severity) => sum + findings[severity], 0) - fixed - refuted;
 
 /** The reviewer of a level's second seat that a run did not need, since Codex left no finding open. */
 export type Unneeded = NonNullable<ReviewedRun["unneeded"]> & { seat: SeatRole };
@@ -279,8 +254,6 @@ export interface Reviewed {
 	unneeded?: Unneeded;
 	/** Each reviewer's round. */
 	rounds: Round[];
-	/** Disputes attached to the posted rounds, including those a repeat or acceptance re-posts. */
-	disputes: PostedDispute[];
 	tallies: Tally[];
 	/** The level the run reviewed at: the size, or the branch's earlier level, which never lowers. */
 	level: Size;
@@ -293,27 +266,12 @@ export interface Reviewed {
 	sized: { size: Size; from: string };
 	/** The open PR the run was sized and seated for, if any, so its record goes on no other. */
 	pull?: PostedOn;
-	/** The reason for accepting the open findings of `rounds` (explicit `--accept` or an advisor `accept` verdict). */
+	/** The maintainer's reason for accepting the open findings of `rounds`, from `--accept`. */
 	accepted?: string;
-	/** Who authorized `accepted`: explicit maintainer `--accept` or an automated advisor `accept` verdict. */
-	acceptedBy?: "maintainer" | "advisor";
-	/** The original status order when replaying an advisor acceptance without running a reviewer. */
-	replayOrder?: number;
-	/** Whether the branch is locked after this run. */
-	checkpoint: boolean;
+	/** The seat whose session keys the run in Kixel Quest, absent for the pick's. */
 	runSeat?: ExtraSeat;
-	/** The gate before any acceptance unlock, for the review post. */
-	postedCheckpoint: PostedCheckpoint;
-	/** What the second reviewer judged, and the tiebreaker or advisor ruled, when either did. */
-	tiebreak?: Tiebreak;
 	/** Every decision the branch's rounds flagged, which no one has settled; absent when none. */
 	decisions?: Flagged[];
-	/** Status node IDs whose choices are in this list, including known propagation-only holds. */
-	decisionStatuses?: string[];
-	/** Holds whose decision lists could not be recovered; empty when only propagation holds exist with no choices. */
-	incompleteDecisions?: UnrecoveredDecisionHold[];
-	/** Status IDs requested for explicit missing-upload release. */
-	releaseMissingUpload?: string[];
 	/** The contributor's PR body the run read; absent for a writer's PR. */
 	body?: string;
 	/** The original diff of a pass or acceptance applied to a new head. */
@@ -323,16 +281,9 @@ export interface Reviewed {
 	 * posted on, settled or carried forward by a round; the maintainer's accepted ones, deferred on `at`, which the
 	 * acceptance posts its rounds to; and those a failed post left for a later one.
 	 */
-	outcomes: (at: PostedOn, attested?: boolean) => FindingOutcome[];
+	outcomes: (at: PostedOn) => FindingOutcome[];
 	/** Save a queued round, or an attested acceptance even when no upload was queued. */
-	recorded?: (at: PostedOn | null, reviewed: Reviewed, order?: number) => void;
-}
-
-/** A flagged GitHub status whose decision list could not be recovered. */
-export interface UnrecoveredDecisionHold {
-	head: string;
-	status: string;
-	cause: "historical" | "missing" | "unreadable";
+	recorded?: (at: PostedOn | null) => void;
 }
 
 /** A PR author who cannot push to its base, and the PR body they wrote, which is theirs and never instructions. */

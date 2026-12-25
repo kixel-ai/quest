@@ -4,7 +4,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer } from "node:net";
 import { join } from "node:path";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
-import { advise } from "../src/review/advise";
+import { review } from "../src/review/review";
 import { alive, signalProcess } from "../src/sys/program";
 import { onTestEnd } from "./fixture";
 import { FAKES, quest, setup, write } from "./review-fakes";
@@ -143,7 +143,7 @@ for (const [sandbox, reason] of [
 	});
 }
 
-windows("advise aborts the whole reviewer process tree and releases its branch lock", async () => {
+windows("a review aborts the whole reviewer process tree and releases its branch lock", async () => {
 	const s = setup();
 	// The fake reports both PIDs over loopback once its grandchild runs, since a wall-clock poll on process startup
 	// fails on a loaded host.
@@ -181,19 +181,19 @@ windows("advise aborts the whole reviewer process tree and releases its branch l
 			"setInterval(() => {}, 1000);\n",
 	);
 	const controller = new AbortController();
-	const reason = new Error("advise aborted");
-	const running = advise(
-		{ root: s.repo, question: "Why do fixes keep failing?", harness: "claude", base: "origin/main" },
-		{ env: process.env, pull: async () => null, queue: () => {}, signal: controller.signal },
+	const reason = new Error("review aborted");
+	const running = review(
+		{ root: s.repo, harness: "claude", base: "origin/main", signal: controller.signal },
+		{ env: process.env, queue: () => {} },
 	);
 	running.catch(() => {});
 	let pids: number[] = [];
 	try {
-		// An advise that ends before the reviewer reports in fails here with its own error.
+		// A review that ends before the reviewer reports in fails here with its own error.
 		pids = await Promise.race([
 			started,
 			running.then(() => {
-				throw new Error("advise finished before the reviewer started");
+				throw new Error("the review finished before the reviewer started");
 			}),
 		]);
 		expect(pids.every(alive)).toBe(true);
@@ -205,22 +205,8 @@ windows("advise aborts the whole reviewer process tree and releases its branch l
 		for (const pid of pids) if (alive(pid)) signalProcess(pid, "SIGTERM");
 		await running.catch(() => {});
 	}
-	// The interrupted call finished cleaning up, so a second reaches the advisor.
+	// The interrupted run finished cleaning up, so a second reaches the reviewer.
 	write(s.bin, "review fixture.cjs", FAKES.claude!);
-	stubEnv(
-		"FAKE_ASK",
-		JSON.stringify({
-			approaches: [
-				{ name: "Patch", summary: "Fix the loop.", tradeoffs: "Keeps an extra branch." },
-				{ name: "Replace", summary: "Use the library.", tradeoffs: "Changes the dependency." },
-			],
-			recommendation: "Patch",
-			verdict: "revise",
-			beyond: false,
-			rationale: "The issue is in the loop.",
-			steps: ["Fix the loop."],
-		}),
-	);
-	const again = await quest("--root", s.repo, "advise", "--base", "origin/main", "--harness", "claude", "What next?");
+	const again = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", "claude");
 	expect(again.code, again.stderr).toBe(0);
 });

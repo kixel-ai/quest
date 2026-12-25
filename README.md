@@ -119,13 +119,11 @@ Claims are draft PRs, so everyone sees who is working on what.
 
 `quest review` has two models from different families review the committed
 branch on your machine, through the CLIs and logins you already have. They read
-and never write, judge each other's findings, and bring in an advisor when they
-disagree. Reviews scale with the size of the quest.
+and never write, and neither sees the other's findings. Reviews scale with the size of the quest.
 
 ```sh
 quest review                                # round 1
 quest review --responses .tmp/responses.md  # round 2: your fixes and refutations
-quest advise "Two designs fit; which one lasts?"
 ```
 
 The result is a commit status on the exact head it judged.
@@ -139,7 +137,7 @@ The result is a commit status on the exact head it judged.
 | --- | --- |
 | [The quest log](docs/quest-log.md) | Layout, ranking, dates, waits, claims, checks, moves, and list merges |
 | [Pull requests](docs/pull-requests.md) | `wait`, `status`, `pr`, and the ownership commands |
-| [Review](docs/review.md) | `review`, protected paths, and `advise` |
+| [Review](docs/review.md) | `review` and protected paths |
 | [Routing](docs/routing.md) | Which model writes which size, and briefing delegated agents |
 | [Agents](docs/agents.md) | Skills, `setup`, and the hooks it installs |
 | [Gate](docs/gate.md) | How `gate` shares a host's CPU and memory |

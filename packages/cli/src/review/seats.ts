@@ -1,7 +1,7 @@
-// The reviewers seated for a run, their rounds, and how the second weighs the first's findings.
+// The reviewers seated for a run, and their rounds.
 
 import { mkdirSync, rmSync } from "node:fs";
-import { CLAUDE_ASK, type PostedDispute, type Routing, type Size } from "@kixel-ai/quest-core";
+import { CLAUDE_ASK, type Routing, type Size } from "@kixel-ai/quest-core";
 import { securityFinding, type WriterComment } from "@kixel-ai/quest-github/review-trust";
 import { sameModel } from "../telemetry/models-record";
 import {
@@ -17,12 +17,11 @@ import type { Context } from "./harnesses/types";
 import { covers, present, roundDiff } from "./history";
 import { instructionsPrompt } from "./instructions";
 import type { ReviewModel } from "./models";
-import { copyOf, disputedFinding, rawIndex, remembered } from "./outcomes";
+import { copyOf, remembered } from "./outcomes";
 import { laterPrompt } from "./prompt";
 import { type Fresh, freshRound, type Opening, type RetryBudget } from "./round";
 import { prepare, saveSchema } from "./runner";
 import type { Session } from "./state";
-import { type Dispute, findingId, type Judged, type Judgment, openIndexed, type Tiebreak } from "./tiebreak";
 import {
 	type Change,
 	type Contributor,
@@ -31,12 +30,10 @@ import {
 	type ExtraSeat,
 	type Finding,
 	located,
-	openFindings,
 	type Past,
 	type Round,
 	type Rules,
 	type SeatId,
-	type Settled,
 	type Spent,
 	sameSeat,
 	unread,
@@ -56,6 +53,8 @@ export interface Open {
 interface Seating {
 	seated: ReviewModel[];
 	auto: boolean;
+	/** Whether the PR's author cannot push to the base. */
+	contributor: boolean;
 	sessions: Session[];
 	opens: Open[];
 	responses: string | undefined;
@@ -71,13 +70,28 @@ export const sessionIn = (
 /**
  * The seats a run of `seated` fills, the saved sessions it keeps without a round, and the refusals that stop it
  * before any reviewer runs: a session whose findings no seat settles, or responses missing or given for nothing. The
- * level's first seat settles every open finding, whoever raised it.
+ * level's first seat settles every open finding, whoever raised it, but a contributor's `Security pass:` finding, which
+ * only the reviewer that raised it settles, in whichever seat, so no reviewer dismisses a threat another found.
  */
-export function seatsFor({ seated, auto, sessions, opens, responses }: Seating): { seats: Seat[]; kept: Session[] } {
+export function seatsFor({ seated, auto, contributor, sessions, opens, responses }: Seating): {
+	seats: Seat[];
+	kept: Session[];
+} {
+	const settler = (open: Open): number => {
+		if (!contributor || !securityFinding(open.finding.title)) return 0;
+		const { reviewer } = open.finding.raised ?? open.session;
+		const at = seated.findIndex((each) => each.harness === reviewer);
+		if (at < 0)
+			throw new ReviewInputError(
+				`${reviewer} raised a Security pass: finding only it settles, and this run does not seat it; run it, or pass --new to review the whole change again`,
+			);
+		return at;
+	};
+	const settlers = auto ? opens.map(settler) : [];
 	const seats = seated.map((reviewer, i): Seat => {
 		const seat = i === 0 ? undefined : EXTRA_SEATS[i - 1]!;
 		const session = sessionIn(sessions, reviewer, seat);
-		const settles = i > 0 ? [] : auto ? opens : opens.filter((each) => each.session === session);
+		const settles = opens.filter((each, at) => (auto ? settlers[at] === i : each.session === session));
 		return { reviewer, ...(seat && { seat }), ...(session && { session }), settles };
 	});
 	// A run of --harness's reviewer alone keeps the others' sessions for the level's next run, and refuses to pass a head
@@ -120,147 +134,11 @@ export class SeatFailure extends Error {
 	}
 }
 
-/** What the second seat's reviewer is given of the first's round. */
-interface Second {
-	/** The findings it judges, which it hears of only once its own review is done. */
-	judged: Promise<Judged[]>;
-	/** Its own earlier findings the first keeps open, or settled as refuted and leaves it to weigh. */
-	own: Finding[];
-}
-
-/** Whether the second seat raised `finding`, which the first's round only settles. */
-const raisedSecond = (finding: Finding) => finding.raised?.seat !== undefined;
-
-/** Whether `round` carries the `Security pass:` finding `each` on without that label. */
-const unlabels = (round: Round, each: Settled) =>
-	securityFinding(each.title) &&
-	round.findings.some((finding) => finding.carries === each.number && !securityFinding(finding.title));
-
 /**
- * What the second seat's reviewer judges after the first's round: the first's own open findings, the refutations of
- * its own to weigh, and whether a `Security pass:` finding the first carried on without that label keeps it.
- */
-function judgedAfter({ round }: Seated, contributor: boolean): Judged[] {
-	// A repeated round raised nothing here.
-	if (round.unchanged) return [];
-	// No other check stands between a contributor and a refuted threat, or one no longer called a threat.
-	const reopenable = (each: Settled) =>
-		each.disposition === "refuted" && raisedSecond(each) && securityFinding(each.title);
-	return [
-		...openIndexed(round)
-			.filter(({ finding }) => !raisedSecond(finding))
-			.map(({ index, finding }) => ({ id: findingId(0, index), finding })),
-		...(contributor ? (round.earlier?.findings ?? []) : []).flatMap((each): Judged[] => {
-			const threat = { id: `S${each.number}`, finding: each };
-			if (unlabels(round, each)) return [{ ...threat, unlabeled: each.reason }];
-			return reopenable(each) ? [{ ...threat, refuted: each.reason }] : [];
-		}),
-	];
-}
-
-/** The second reviewer's judgments: what it said of the findings it was given, and those it and the first dispute. */
-export interface Judgments extends Pick<Tiebreak, "judged"> {
-	disputes: Dispute[];
-}
-
-/**
- * The run's rounds once `second` judged `judged`, with what it disputes. A `Security pass:` finding `first` settled as
- * refuted and `second` holds is open again, in `second`'s round, and one `first` carried on without that label keeps it.
- */
-function weigh(first: Seated, second: Seated, judged: Judged[], opens: Open[]): [Seated, Seated] {
-	const rulings = second.rulings ?? [];
-	if (rulings.length === 0) return [first, second];
-	const disputes: Dispute[] = [];
-	const reopened: Settled[] = [];
-	const relabeled = new Map<number, Settled>();
-	for (const { id, finding, unlabeled } of judged) {
-		const { verdict, reason } = rulings.find((each) => each.id === id)!;
-		const settled = finding as Settled;
-		if (unlabeled !== undefined && verdict === "agree") relabeled.set(settled.number, { ...settled, reason });
-	}
-	const labeled = (each: Finding): Finding => {
-		const title = relabeled.get(each.carries ?? 0)?.title;
-		return title === undefined ? each : { ...each, title };
-	};
-	for (const { id, finding, refuted, unlabeled } of judged) {
-		if (unlabeled !== undefined) continue;
-		const { verdict, reason } = rulings.find((each) => each.id === id)!;
-		if (refuted === undefined) {
-			const index = first.round.findings.indexOf(finding);
-			// The tiebreaker never closes a finding under its restored label.
-			if (verdict === "refute") disputes.push({ round: 0, index, id, finding: labeled(finding), refutation: reason });
-		} else if (verdict === "agree") {
-			const index = second.round.findings.length + reopened.length;
-			disputes.push({ round: 1, index, id: findingId(1, index), finding, refutation: refuted });
-			reopened.push({ ...(finding as Settled), disposition: "open", reason });
-		}
-	}
-	const { reviewer, model, effort, session } = second.round;
-	const count = (verdict: Judgment["verdict"]) => rulings.filter((each) => each.verdict === verdict).length;
-	const judgments: Judgments = {
-		judged: { harness: reviewer, model, effort, session, agreed: count("agree"), refuted: count("refute") },
-		disputes,
-	};
-	const settledBy = (seated: Seated, round: Round): Seated => ({
-		...seated,
-		round,
-		session: {
-			...seated.session,
-			last: round,
-			rounds: [...seated.session.rounds.slice(0, -1), { ...seated.session.rounds.at(-1)!, findings: round.findings }],
-		},
-	});
-	const kept =
-		relabeled.size === 0
-			? first
-			: settledBy(first, {
-					...first.round,
-					securityPass: "failed",
-					findings: first.round.findings.map(labeled),
-					earlier: {
-						...first.round.earlier!,
-						findings: first.round.earlier!.findings.map((each) => relabeled.get(each.number) ?? each),
-					},
-				});
-	if (reopened.length === 0) return [kept, { ...second, judgments }];
-	const held = [
-		...(second.session.held ?? second.round.findings.map(() => null)),
-		...reopened.map(({ number }) => copyOf(opens[number - 1]!.session, opens[number - 1]!.index)),
-	];
-	const findings = [
-		...second.round.findings,
-		...reopened.map(({ number, disposition: _, reason: __, raised, ...finding }) => ({
-			...finding,
-			carries: number,
-			...(raised && !sameSeat(raised, second.round) && { raised }),
-		})),
-	];
-	const reraisedNumbers = new Set(reopened.map((each) => each.number));
-	const { earlier } = kept.round;
-	const reraised = settledBy(second, {
-		...second.round,
-		findings,
-		securityPass: "failed",
-		earlier: { head: earlier!.head, findings: reopened },
-	});
-	return [
-		settledBy(kept, {
-			...kept.round,
-			earlier: { ...earlier!, findings: earlier!.findings.filter((each) => !reraisedNumbers.has(each.number)) },
-		}),
-		{
-			...reraised,
-			judgments,
-			session: { ...reraised.session, ...(held.some((each) => each !== null) && { held }) },
-		},
-	];
-}
-
-/**
- * The run's rounds, in seat order. The first seat settles every open finding, then the second reviews and judges what
- * the first holds, unless the first leaves nothing open and there is a `sparable` second seat, whose session then
- * stands. With nothing to settle and both due, as on a branch's first round, the second starts beside the first and
- * only its judging waits.
+ * The run's rounds, in seat order, each blind to the other's findings. With nothing for the first seat to settle and
+ * both due, as on a branch's first round, they run at once. Otherwise the second starts once the first settled the open
+ * findings, or not at all when the first leaves nothing open and there is a `sparable` second seat, whose session then
+ * stands.
  */
 export async function runSeats(
 	shared: Omit<Shared, "signal" | "ready">,
@@ -271,35 +149,28 @@ export async function runSeats(
 	sparable: Seat | undefined,
 ): Promise<Seated[]> {
 	const [pick, second] = seats as [Seat, Seat?];
-	const contributor = shared.contributor !== null;
-	if (second === undefined) return seatTogether(shared, [pick], responses, stop, replace);
-	if (sparable === undefined && pick.settles.length === 0 && !repeats(shared, second)) {
-		const judged = seatTogether(shared, [pick, second], responses, stop, replace);
-		const [a, b] = (await judged) as [Seated, Seated];
-		return weigh(a, b, judgedAfter(a, contributor), pick.settles);
-	}
+	if (second === undefined || (sparable === undefined && pick.settles.length === 0))
+		return seatTogether(shared, seats, responses, stop, replace);
 	const [first] = (await seatTogether(shared, [pick], responses, stop, replace)) as [Seated];
-	const { findings, reviewer, unchanged } = first.round;
+	const { findings, reviewer, unchanged, earlier } = first.round;
 	// A reviewer that replaced Codex never lets the second go.
 	const spared = findings.length === 0 && reviewer === "codex" ? sparable : undefined;
 	if (spared && !repeats(shared, spared)) return [first];
-	const judged = judgedAfter(first, contributor);
-	// What the first settled as refuted is past, except what the second is asked to weigh.
-	const weighed = new Set(judged.map((each) => each.finding));
-	const own = unchanged ? [] : [...findings, ...weighed].filter(raisedSecond);
-	const settled = unchanged ? [] : (first.round.earlier?.findings ?? []).filter((each) => !weighed.has(each));
-	const past = remembered(shared.past, settled);
-	const [last] = (await seatTogether({ ...shared, past }, [spared ?? second], responses, stop, replace, {
-		judged: Promise.resolve(judged),
-		own,
-	})) as [Seated];
-	return weigh(first, last, judged, pick.settles);
+	// A repeated round settled nothing here.
+	const own = unchanged
+		? []
+		: findings.filter(({ raised }) => raised?.seat !== undefined && raised.reviewer !== reviewer);
+	const past = remembered(shared.past, unchanged ? [] : (earlier?.findings ?? []));
+	const [last] = (await seatTogether({ ...shared, past }, [spared ?? second], responses, stop, replace, own)) as [
+		Seated,
+	];
+	return [first, last];
 }
 
 /**
  * Every seat's round at once, none spending a turn until every seat's CLI is ready. Recoverable seat outages replace
- * only their own seat, while failures that invalidate the run stop every in-flight reviewer. Of two seats, the second
- * judges the first's findings, else what `after` gives.
+ * only their own seat, while failures that invalidate the run stop every in-flight reviewer. `own` is what the seats
+ * raised before that another keeps open.
  */
 async function seatTogether(
 	shared: Omit<Shared, "signal" | "ready">,
@@ -307,7 +178,7 @@ async function seatTogether(
 	responses: string | undefined,
 	stop: AbortSignal | undefined,
 	replace: (seat: Seat, error: ReviewerUnavailableError) => Seat,
-	after?: Second,
+	own: Finding[] = [],
 ): Promise<Seated[]> {
 	const controller = new AbortController();
 	const signal = stop ? AbortSignal.any([stop, controller.signal]) : controller.signal;
@@ -322,12 +193,6 @@ async function seatTogether(
 		else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
 	});
 	stopped.catch(() => {});
-	let raise = (_: Judged[]) => {};
-	const raised = new Promise<Judged[]>((resolve, reject) => {
-		raise = resolve;
-		signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-	});
-	raised.catch(() => {});
 	const ready = () => {
 		if (signal.aborted) return Promise.reject(signal.reason);
 		if (!released && --waiting === 0) {
@@ -337,17 +202,14 @@ async function seatTogether(
 		return Promise.race([all, stopped]);
 	};
 	const results = await Promise.allSettled(
-		seats.map((seat, i) =>
+		seats.map((seat) =>
 			(async () => {
-				const second = i === 0 ? after : { judged: raised, own: [] };
 				let current = seat;
 				let retried = false;
 				const retryBudget: RetryBudget = { retries: 0 };
 				for (;;) {
 					try {
-						const seated = await reviewWith({ ...shared, signal, ready }, current, responses, second, retryBudget);
-						if (i === 0) raise(judgedAfter(seated, shared.contributor !== null));
-						return seated;
+						return await reviewWith({ ...shared, signal, ready }, current, responses, own, retryBudget);
 					} catch (caught: unknown) {
 						let error = caught;
 						// The seats it stops may reject with this same error, which must keep naming the seat that failed.
@@ -415,7 +277,6 @@ export interface Shared {
 	/** What the branch's earlier rounds settled without a fix, which no reviewer reports again as new. */
 	past: Past[];
 	/** The decisions the branch's earlier rounds flagged, which no reviewer lists again. */
-	split: Tiebreak | undefined;
 	decided: Decision[];
 	/** The quest the branch implements, from the base, so reviewers can tell what its Plan settles. */
 	quest: { path: string; text: string } | null;
@@ -447,12 +308,8 @@ export interface Seat {
 
 /** A reviewer's finished round and its session as saved. */
 export interface Seated {
-	writer?: PostedDispute[];
 	round: Round;
 	session: Session;
-	/** What the second seat's reviewer said of the findings it judged, and what follows once {@link weigh} read them. */
-	rulings?: Judgment[];
-	judgments?: Judgments;
 }
 
 export function matchesSeat(shared: Pick<Shared, "root" | "given" | "base">, seat: Seat): boolean {
@@ -492,21 +349,21 @@ function repeats(shared: Settings, seat: Seat): boolean {
 		previous.mergeBase === shared.change.mergeBase &&
 		previous.findings.length === 0 &&
 		// A round whose findings another seat has since settled still reports them.
-		(previous.accepted !== undefined || openFindings(seat.session!.last).length === 0) &&
+		seat.session!.last.findings.length === 0 &&
 		seat.session!.given.body === shared.given.body &&
 		continues(shared, seat)
 	);
 }
 
 /**
- * One reviewer's round, running a fresh scoped check when nothing but the head changed. A level's `second` seat then
- * judges the first's findings.
+ * One reviewer's round, running a fresh scoped check when nothing but the head changed. `own` is what it raised before
+ * that another seat keeps open.
  */
 async function reviewWith(
 	shared: Shared,
 	seat: Seat,
 	responses: string | undefined,
-	second: Second | undefined,
+	own: Finding[],
 	retryBudget?: RetryBudget,
 ): Promise<Seated> {
 	const { root, change, given, rules } = shared;
@@ -514,15 +371,14 @@ async function reviewWith(
 	const harness = picked.harness;
 	const previous = stored?.rounds.at(-1);
 	const earlier = settles.map((each) => each.finding);
-	// Responses answer the findings the round settles. A second reviewer sees them only when it judges, since they may
-	// quote the first's findings.
+	// Responses answer the findings the round settles. A reviewer settling none never sees them, since they may quote
+	// another's findings.
 	const answered = earlier.length > 0 ? responses : undefined;
 	const last = stored?.last;
 	const same = continues(shared, seat);
-	const repeated = earlier.length === 0 && repeats(shared, seat);
-	// The first seat waits for this one before the round that gives it anything to judge.
-	if (repeated) shared.ready().catch(() => {});
-	if (repeated && ((await second?.judged) ?? []).length === 0) {
+	if (earlier.length === 0 && repeats(shared, seat)) {
+		// Another seat waits for this one before its round.
+		shared.ready().catch(() => {});
 		const { size, from: sizeFrom } = shared.sized;
 		// The same model and effort reviewed this head, so the repeat covers it at this run's level, which a resize
 		// may have raised; `--accept` checks each round's level.
@@ -588,11 +444,11 @@ async function reviewWith(
 			diff,
 			earlier,
 			responses: answered,
-			own: second?.own,
+			numbers: settles.map((each) => each.number),
+			own,
 			past: shared.past,
 			contributor: shared.contributor,
 			quest: shared.quest,
-			split: shared.split,
 			decided: shared.decided,
 			writers: shared.writers,
 		};
@@ -626,8 +482,6 @@ async function reviewWith(
 			cwd: root,
 			opening,
 			earlier,
-			responses: answered,
-			...(second && { judging: { judged: second.judged, responses } }),
 			contributor: shared.contributor !== null,
 			opened: (id, tokens, captured) =>
 				shared.queued({
@@ -653,7 +507,7 @@ async function reviewWith(
 	} finally {
 		rmSync(readable, { recursive: true, force: true });
 	}
-	const { checked, rulings, session: sessionId, usage } = ran;
+	const { checked, session: sessionId, usage } = ran;
 	const { score, rationale, recommendation, findings: all, earlier: answers, decisions, securityPass } = checked;
 	const self: SeatId = { reviewer: harness, ...(role && { seat: role }) };
 	// The seat a finding this round settles is credited to, unless it is this one.
@@ -664,15 +518,17 @@ async function reviewWith(
 		};
 		return sameSeat(raised, self) ? {} : { raised };
 	};
-	// Only what the reviewer rated above low holds the head, and is numbered, answered, and settled next round.
-	const found = all
-		.filter((finding) => finding.severity !== "low")
-		.map((finding) =>
-			finding.carries === undefined ? finding : { ...finding, ...credit(settles[finding.carries - 1]!) },
-		);
+	// Only what the reviewer rated above low holds the head, and is numbered, answered, and settled next round. The
+	// reviewer numbers the findings it settles from 1; the run numbers them across every seat.
+	const above = all.filter((finding) => finding.severity !== "low");
+	const found = above.map((finding) => {
+		if (finding.carries === undefined) return finding;
+		const open = settles[finding.carries - 1]!;
+		return { ...finding, ...credit(open), carries: open.number };
+	});
 	const notes = all.filter((finding) => finding.severity === "low");
 	// Each carried finding stands for the posted copy of the one it carries until a post stores it.
-	const held = found.map(({ carries }) => {
+	const held = above.map(({ carries }) => {
 		if (carries === undefined) return null;
 		const { session, index } = settles[carries - 1]!;
 		return copyOf(session, index);
@@ -720,27 +576,13 @@ async function reviewWith(
 							.map(({ finding, disposition, reason }) => {
 								const open = settles[finding - 1]!;
 								const { raised: _, ...raw } = open.finding;
-								return { ...raw, ...credit(open), number: finding, disposition, reason };
+								return { ...raw, ...credit(open), number: open.number, disposition, reason };
 							}),
 					},
 		unchanged: false,
 	};
-	const writer = answers.flatMap(({ finding, refutation, reason }): PostedDispute[] => {
-		if (refutation === null) return [];
-		const { session, index } = settles[finding - 1]!;
-		return [
-			{
-				...disputedFinding(session.last, rawIndex(session, index) + 1),
-				writer: { refutation, reviewerReply: reason },
-				peer: null,
-				ruling: null,
-			},
-		];
-	});
 	return {
-		writer,
 		round,
-		...(rulings.length > 0 && { rulings }),
 		session: {
 			reviewer: harness,
 			...(role && { seat: role }),

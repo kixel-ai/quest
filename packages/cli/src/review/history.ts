@@ -19,7 +19,7 @@ export function requireAttrSource(): void {
 	// A Git that prints no version fails on the first command that needs it.
 	if (major === undefined || minor === undefined || major > 2 || (major === 2 && minor >= 41)) return;
 	throw new ReviewInputError(
-		`quest needs Git 2.41 or later, whose --attr-source keeps the head's .gitattributes from hiding its hunks from reviewers and advisors; ${printed} is installed`,
+		`quest needs Git 2.41 or later, whose --attr-source keeps the head's .gitattributes from hiding its hunks from reviewers; ${printed} is installed`,
 	);
 }
 

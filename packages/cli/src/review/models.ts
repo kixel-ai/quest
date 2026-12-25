@@ -15,8 +15,8 @@ import {
 } from "@kixel-ai/quest-core";
 import type { HarnessName, ReviewHarness } from "./harness";
 
-/** The ranked model lists `quest` ships: `code` writers, `review` seats, and `advice` (advisors and planning). */
-export const MODEL_ROLES = ["code", "review", "advice"] as const;
+/** The ranked model lists `quest` ships: `code` writers, which `advice` quests run too, and `review` seats. */
+export const MODEL_ROLES = ["code", "review"] as const;
 export type ModelRole = (typeof MODEL_ROLES)[number];
 
 /** One harness running one model at one effort. */
@@ -106,29 +106,6 @@ export const fill = <T extends Model>(ladder: Ladder<T>, runs: (entry: T) => boo
 export type Arm = "A" | "B";
 export const ARM_NAMES: readonly Arm[] = ["A", "B"];
 
-const SMALL: Ladder = { seats: 1, models: [neon("medium"), opus("medium")] };
-const LARGE: Ladder = { seats: 1, models: [neon("high"), opus("high")] };
-
-/**
- * The only model that rules on a finding one review seat holds and the other refutes, and only while it holds neither
- * seat: Opus dismissed every finding it had itself refuted, and Astra's rulings showed strong self-preference. A
- * dispute it cannot rule on stays open for the writer.
- */
-export const TIEBREAKER: Model = neon("medium");
-
-/**
- * The advice ladder: the ranked models for `quest advise`, thinking/planning quests, and the review's advisor, so the
- * first that can run answers, past any not installed, logged out, at its usage limit, or unable to run sandboxed on
- * this host. Neon then Opus 5.6, never Astra; both raise effort at M, where mistakes cost more.
- */
-export const ADVICE: Record<Size, Ladder> = {
-	XS: SMALL,
-	S: SMALL,
-	M: LARGE,
-	L: LARGE,
-	XL: LARGE,
-};
-
 /** The CLI entries for each enrolled arm, independent of the current iterate size. */
 export const WRITER_MODELS: Readonly<Record<string, Record<Arm, Model>>> = {};
 
@@ -152,7 +129,7 @@ export const sameEntry = (a: Routing["picked"], b: Routing["picked"]): boolean =
 
 /**
  * The models that start quest `doc`, ranked, its model role, and its writer A/B arm and cohort. An `advice` quest
- * (explicit `## Role` naming `advice`) runs `ADVICE[size]` and stays out of any code writer A/B. Otherwise a quest
+ * (explicit `## Role` naming `advice`) stays out of any code writer A/B. Otherwise a quest
  * whose size runs a writer A/B arm starts on the arm's entry (hashed from its path), then the size's list without it.
  */
 export function questWriters(doc: Doc): {
@@ -165,8 +142,7 @@ export function questWriters(doc: Doc): {
 	// `quest check` requires a size of every quest that is not an epic, and only those can be ready.
 	if (sized === null) throw new Error(`${doc.path} has no size`);
 	const role = questRole(doc);
-	if (role === "advice") return { role, arm: null, cohort: null, models: ADVICE[sized].models };
-	const cohort = WRITER_EXPERIMENTS.find((each) => each.sizes[0] === sized);
+	const cohort = role === "advice" ? undefined : WRITER_EXPERIMENTS.find((each) => each.sizes[0] === sized);
 	if (!cohort) return { role, arm: null, cohort: null, models: WRITERS[sized] };
 	const arm = drawExperiment(cohort, doc.path);
 	const entry = WRITER_MODELS[cohort.id]![arm];

@@ -11,7 +11,6 @@
 import { PREFIX, type SkillDir } from "@kixel-ai/quest-core";
 import guide from "../../assets/AGENTS.md";
 import context from "../../assets/CONTEXT.md";
-import advice from "../../assets/skills/advice.md";
 import afk from "../../assets/skills/afk.md";
 import back from "../../assets/skills/back.md";
 import brainstorm from "../../assets/skills/brainstorm.md";
@@ -168,7 +167,6 @@ export function compose(skills: readonly Skill[]): string {
 
 /** Every skill a repository installs, sorted by name. */
 export const SKILLS: readonly Skill[] = Object.entries({
-	advice,
 	afk,
 	back,
 	brainstorm,

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { type HoldEnds, REVIEW_MARK } from "@kixel-ai/quest-core";
 import { commit, git, gitRoutes } from "@kixel-ai/quest-core/test/git-history";
 import { GitHubReader } from "@kixel-ai/quest-github/client";
-import { attestation, bodyDigest, flaggedDecisions, reviewTarget } from "@kixel-ai/quest-github/review-trust";
+import { attestation, bodyDigest, reviewTarget } from "@kixel-ai/quest-github/review-trust";
 import { classifyCheck, pullRequestStatus, pullRequestStatuses, requiredOf } from "@kixel-ai/quest-github/status";
 import {
 	A,
@@ -1043,17 +1043,9 @@ describe("the review record", () => {
 		expect((await read({ statuses: { [B]: passed(B), [A]: unknown }, ...same })).record).toBe("review-record -");
 	});
 
-	test("reads the lock a failing review attests, which a pass never carries", async () => {
-		const locked = attestation("findings open", undefined, { locked: true });
-		expect(locked).toBe("Review: findings open, locked");
-		expect(attestation("findings accepted", undefined, { locked: true })).toBe("Review: findings accepted");
-		const status = async (description: string, fields: Node = {}) =>
-			(await read({ statuses: { [A]: reviewStatus("FAILURE", description, A) } }, fields)).status;
-		expect(await status(locked)).toMatchObject({ idleReason: "locked", locked: true });
-		expect(await status("Review: findings open")).toMatchObject({ idleReason: "actionable", locked: false });
-		// A wait is the idle reason ahead of the lock, which stays visible.
-		const body = "## Waiting\n\n- Maintainer: unlock it?\n";
-		expect(await status(locked, { body })).toMatchObject({ idleReason: "maintainer", locked: true });
+	test("reads an older quest's locked failure as a failure that locks nothing", async () => {
+		const statuses = { [A]: reviewStatus("FAILURE", "Review: findings open, locked", A) };
+		expect((await read({ statuses })).status).toMatchObject({ idleReason: "actionable", locked: false });
 	});
 
 	test("counts no status from a non-writer or bound to another base, and says why", async () => {
@@ -1139,64 +1131,6 @@ describe("the review record", () => {
 					},
 				}),
 			).toMatchObject({ record: `review-record current ${A} ${review}`, warnings: [] });
-	});
-
-	test("status uses the counted pass alone, but the next publication recovers a masked hold", async () => {
-		const options = {
-			statuses: { [A]: passed(A) },
-			history: { [A]: [held(A)] },
-		};
-		const found = await read(options);
-		expect(found.status.decisions).toBe("clear");
-		expect(found.fixture.permissionRequests).toEqual(["maintainer"]);
-		expect(await recover(options)).toBe(true);
-	});
-
-	async function recover(options: Parameters<typeof setup>[1]) {
-		return (
-			(
-				await flaggedDecisions(new GitHubReader(setup([], { permissions, ...options }).deps), {
-					...pr,
-					base: "main",
-				})
-			).holds.size > 0
-		);
-	}
-
-	function held(sha: string) {
-		return {
-			node_id: `SC_${sha}`,
-			context: "quest review",
-			description: "Review: passed, decisions",
-			creator: { type: "User", login: "writer" },
-			target_url: passed(sha).targetUrl,
-		};
-	}
-
-	test("a force push preserves a writer hold even on an ancestor of the removed head, only for its base", async () => {
-		const readWith = (row: Node) => recover({ formerHeads: { [C]: [B] }, history: { [B]: [row] } });
-		expect(await readWith(held(B))).toBe(true);
-		expect(await readWith({ ...held(B), target_url: passed(A).targetUrl })).toBe(false);
-		expect(await readWith({ ...held(B), creator: { type: "User", login: "alice" } })).toBe(false);
-	});
-
-	test("unavailable comparisons cannot establish a hold on this base", async () => {
-		for (const mergeBase of [404, 422])
-			expect(
-				await recover({
-					formerHeads: { [C]: [B] },
-					history: { [B]: [held(B)] },
-					mergeBase,
-				}),
-			).toBe(false);
-	});
-
-	test("unavailable force-push events do not prevent recovery", async () => {
-		const formerHeads = { missing: null, [A]: null, [C]: [C, B] };
-		const git = async (url: URL) =>
-			url.pathname.endsWith(`/${C}/statuses`) ? new Response(null, { status: 404 }) : undefined;
-		expect(await recover({ formerHeads, git })).toBe(false);
-		expect(await recover({ formerHeads, git, history: { [B]: [held(B)] } })).toBe(true);
 	});
 
 	test("reads the decisions marker from the counted status, in plain lines and JSON", async () => {

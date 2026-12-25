@@ -9,9 +9,9 @@
 // a clean context instead of re-sending prior-round transcripts, and a finding
 // the author refuted with evidence does not recur.
 //
-// The first seat settles every open finding. The second reviews, then judges the
-// first's findings in the same session, and later rounds skip it once Codex
-// leaves none open.
+// The first seat settles every open finding, but a contributor's security
+// findings, which the reviewer that raised each settles. The second reviews on
+// its own, and later rounds skip it once Codex leaves no finding open.
 
 import { mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
@@ -20,7 +20,6 @@ import { securityFinding } from "@kixel-ai/quest-github/review-trust";
 import { REVIEW } from "../quest/context";
 import { git } from "../sys/git";
 import { canonicalModel, sameModel } from "../telemetry/models-record";
-import { arbitrate, closeRuled } from "./arbitrate";
 import { fetchBase, fetchPull, parseBase, sessionBranch, trackedBase, worktreeEnvironment } from "./base";
 import {
 	passedReason,
@@ -39,25 +38,19 @@ import { baseRules, questOf } from "./instructions";
 import { authored, seating } from "./lineup";
 import { fill, higher, type Model, outrankable, REVIEWS, type ReviewModel } from "./models";
 import {
-	answeredBy,
 	type Copy,
-	closedOutcomes,
 	copyOf,
-	disputedFinding,
 	dropped,
 	findingRef,
 	mergeOutcomes,
-	pastFindings,
 	remembered,
 	same,
 	sameFinding,
 	settledOutcomes,
 	storedOn,
 	tallied,
-	turnOf,
 } from "./outcomes";
 import { workspace } from "./process";
-import { type Attempt, advance, type Checkpoint, recover, settle, snapshot, thirdFailure, unlock } from "./progress";
 import { BODY_LIMIT, contributorPrompt } from "./prompt";
 import type { Opening } from "./round";
 import {
@@ -72,34 +65,18 @@ import {
 	sessionIn,
 } from "./seats";
 import { floorPlanned, recordedSize, reviewSize, type Sized } from "./size";
-import {
-	CHECKPOINT,
-	continued,
-	holds,
-	landedFor,
-	reconcile,
-	reviewState,
-	type Session,
-	type State,
-	samePull,
-	track,
-} from "./state";
-import { type AdviceTrigger, openIndexed, revises, type Tiebreak, type Unruled } from "./tiebreak";
+import { continued, holds, landedFor, reviewState, type Session, type State, samePull } from "./state";
 import {
 	type Change,
 	EXTRA_SEATS,
-	flat,
 	type IdentifiedPull,
 	openCount,
-	openFindings,
 	type Past,
 	type PostedOn,
 	type ReviewDependencies,
 	type Reviewed,
 	type ReviewOptions,
-	type Round,
 	type Spent,
-	sameSeat,
 	type Tally,
 	type Unneeded,
 	unread,
@@ -141,11 +118,9 @@ async function detachedReview(
  */
 export async function review(options: ReviewOptions, deps: ReviewDependencies): Promise<Reviewed> {
 	const root = git(options.root, ["rev-parse", "--show-toplevel"]);
-	// Explicit `--accept` is strictly maintainer-attested; advisor acceptance runs inside `quest review` directly.
-	const afk = deps.env.QUEST_AFK_UNLOCK === "1";
 	if (options.accept !== undefined && deps.env.QUEST_USER_ASKED !== "1")
 		throw new ReviewInputError(
-			`--accept needs the user's explicit pick to accept these findings; ${afk ? "QUEST_AFK_UNLOCK=1 never attests it, so leave it for the user" : "if they asked for it in their own words, prefix the command with QUEST_USER_ASKED=1"}`,
+			"--accept needs the user's explicit pick to accept these findings; if they asked for it in their own words, prefix the command with QUEST_USER_ASKED=1",
 		);
 
 	if (!options.selected && git(root, ["status", "--porcelain"]) !== "") {
@@ -176,8 +151,6 @@ async function reviewHead(
 	root: string,
 	{ ref: baseRef, sha: baseSha }: { ref: string; sha: string },
 ): Promise<Reviewed> {
-	const asked = deps.env.QUEST_USER_ASKED === "1";
-	const afk = deps.env.QUEST_AFK_UNLOCK === "1";
 	const { branch: baseBranch } = parseBase(root, baseRef);
 	const branch = options.selected?.branch ?? sessionBranch(root, options.branch, baseBranch);
 	const checked: IdentifiedPull | undefined =
@@ -242,31 +215,13 @@ async function reviewHead(
 			(earned.pull === undefined && pull !== undefined && options.responses !== undefined))
 			? saved
 			: undefined;
-	// A locked checkpoint holds every run on the branch, `--new` included, until the user's pick (`QUEST_USER_ASKED=1`)
-	// or, once for a non-`drop` lock, an AFK unlock answers it. A PR's own build judges itself unattended and records
-	// nothing, so no checkpoint holds it.
-	// A branch rebased before its PR opened continues no saved review, yet its lock still holds.
-	const gated = prior ?? (unclaimed ? saved : undefined);
-	const posted = checked && !options.own ? await deps.progress?.(checked) : undefined;
-	const { gate: earlier, floor: remoteFloor } = recover(gated?.checkpoint ?? CHECKPOINT, posted ?? []);
-	const held = options.own || !earlier.lockedTurns.length ? null : earlier.round;
-	const afkSpent = earlier.afkTurns.length > 0;
-	const lockedDrop = earlier.lockedTurns.some((id) => earlier.hardTurns?.includes(id));
-	if (held !== null && !asked && (!afk || afkSpent || lockedDrop))
-		throw new ReviewInputError(
-			lockedDrop
-				? `the branch is locked at its Round ${held} design checkpoint (advisor recommended drop or disputed a Security pass finding), so no reviewer ran; only the user's pick unlocks it with QUEST_USER_ASKED=1`
-				: `the branch is locked at its Round ${held} design checkpoint (next decide), so no reviewer ran; ask the user to pick fixing the findings as recommended, accepting them, dropping the PR, or /quest-advice, then prefix the command with QUEST_USER_ASKED=1 if they picked another round, --new, or --accept${afkSpent ? "; QUEST_AFK_UNLOCK=1 already unlocked it once, so only the user's pick unlocks it now" : "; an unattended /quest-afk session may instead prefix another round or --new with QUEST_AFK_UNLOCK=1, once until the user's next unlock"}`,
-		);
-	// Only once the lock is answered, so a locked branch's first refusal names the user's pick.
 	if (unclaimed && options.responses === undefined && !options.fresh)
 		throw new ReviewInputError(
 			"the branch's review from before its PR opened is not one this head continues; pass --responses to continue it, or --new to start over",
 		);
-	// Unlocking grants two more rounds; an attestation on an unlocked branch moves nothing, so leaving it set never
-	// slides the next checkpoint.
-	const checkpoint = earlier.lockedTurns.length > 0 ? unlock(earlier, !asked && !options.own) : earlier;
-	const floor = higher(prior?.floor.level ?? SIZES[0], remoteFloor);
+	// A PR's own build judges itself and records nothing, so no other host's level holds it.
+	const posted = checked && !options.own ? await deps.level?.(checked) : undefined;
+	const floor = higher(prior?.floor.level ?? SIZES[0], posted ?? SIZES[0]);
 	const floorPull = pull ?? prior?.floor.pull;
 	const sessions = options.fresh || prior === undefined ? [] : prior.sessions;
 	// The last run numbered each session's findings after those of the sessions before it.
@@ -278,7 +233,8 @@ async function reviewHead(
 	// Models passed over this run, which no later seat falls to.
 	// Keyed by canonical ID, so a saved session's other spelling of a model is the same model.
 	const passedOver = new Map<string, ReviewerUnavailableError>();
-	const plan = (seated: ReviewModel[]) => seatsFor({ seated, auto, sessions, opens, responses: options.responses });
+	const plan = (seated: ReviewModel[]) =>
+		seatsFor({ seated, auto, contributor: contributor !== null, sessions, opens, responses: options.responses });
 	// A PR's level never lowers, whatever a later head's size.
 	const levelAt = (size: Size) => higher(size, floor);
 
@@ -322,19 +278,8 @@ async function reviewHead(
 	};
 	const queued = (session: Spent) => deps.queue({ ...session, branch, cwd: checkoutRoot });
 
-	// The branch's judgments and rulings, which `--new` keeps too, as it does what the branch settled.
-	const tiebreaks = prior?.tiebreaks ?? [];
 	// Every decision the branch flagged, which `--new` keeps too, since only the maintainer's pick settles one.
-	let flagged = prior?.decisions ?? [];
-	const decisionStatuses = prior?.decisionStatuses ?? [];
-	// Another review of the same diff does not settle a hand-back or a writer PR's revising verdict by itself.
-	// On contributor PRs (`each.body !== undefined`), `revise` stays advisory since the writer cannot push there.
-	const holdsDiff = (each: Tiebreak, at = head, from = mergeBase) =>
-		(each.decide || (revises(each.verdict) && each.body === undefined)) &&
-		each.head === at &&
-		each.mergeBase === from &&
-		each.accepted === undefined &&
-		!each.retired;
+	const decided = prior?.decisions ?? [];
 	const shared = {
 		root,
 		branch,
@@ -346,9 +291,8 @@ async function reviewHead(
 		rules,
 		given,
 		past: prior?.history ?? [],
-		decided: prior?.decisions ?? [],
+		decided,
 		quest: questOf(root, baseSha, branch),
-		split: tiebreaks.filter((each) => each.verdict === "split" && !each.decide).at(-1),
 		// Read once, outside every reviewer's sandbox.
 		writers: author?.comments ?? [],
 		contributor,
@@ -367,7 +311,7 @@ async function reviewHead(
 	const past = prior?.history ?? [];
 	// What a failed post left, which `--new` keeps too.
 	const carried = saved?.pending ?? [];
-	// Capture the predecessor before this round updates its tallies and tiebreaks in place.
+	// Capture the predecessor before this round updates its tallies in place.
 	const continuedFrom =
 		prior?.floor.pull && pull && !samePull(prior.floor.pull, pull)
 			? digest(JSON.stringify(prior))
@@ -377,19 +321,17 @@ async function reviewHead(
 		kept: Session[],
 		tallies: Tally[],
 		history: Past[],
-		pending: FindingOutcome[] = [],
-		gate: Checkpoint = checkpoint,
+		pending: FindingOutcome[],
+		{ decisions, runSeat }: Pick<State, "decisions" | "runSeat"> = { decisions: decided, runSeat: prior?.runSeat },
 	): State => ({
 		branch,
 		continuedFrom,
-		checkpoint: gate,
 		sessions: kept,
 		tallies,
 		history,
 		...(pending.length > 0 && { pending }),
-		...(tiebreaks.length > 0 && { tiebreaks }),
-		...(flagged.length > 0 && { decisions: flagged }),
-		decisionStatuses,
+		...(decisions?.length && { decisions }),
+		...(runSeat && { runSeat }),
 		floor: {
 			level: levelAt(sized.size),
 			head: replay?.head ?? reviewedHead,
@@ -437,9 +379,6 @@ async function reviewHead(
 			original = { head: reviewedHead, mergeBase: from };
 		}
 		const last = accepting.map((session) => session.last);
-		const pending = last.map((r) => `${r.reviewer}:${r.session}:${r.round}`);
-		if (earlier.lockedTurns.some((id) => !pending.includes(id)))
-			throw new ReviewInputError(`the checkpoint holds different reviewer turns from the local rounds; ${retry}`);
 		if (last.some(unread)) throw new ReviewInputError("an unread round cannot be accepted; review the head again");
 		// Use the largest size among the current sizing and the rounds being accepted, so a `--size L` run cannot be
 		// accepted with a smaller default size that skips a seat it requires.
@@ -471,19 +410,15 @@ async function reviewHead(
 			throw new ReviewInputError(
 				"the level's first reviewer must review this head without --harness before acceptance",
 			);
-		// The report replays all seats, but only the response list still needs a maintainer's decision.
-		const outstanding = accepting.flatMap((session) => {
-			const round = session.last;
-			const open = openIndexed(round);
-			return session.rounds.at(-1)!.findings.map((finding, i) => ({
+		const outstanding = accepting.flatMap((session) =>
+			session.last.findings.map((finding, index) => ({
 				finding,
-				round,
-				index: open[i]!.index,
-				copy: copyOf(session, i),
-			}));
-		});
-		const handBacks = tiebreaks.filter((each) => holdsDiff(each, reviewedHead, from));
-		if (outstanding.length === 0 && handBacks.length === 0 && !options.releaseMissingUpload?.length)
+				round: session.last,
+				index,
+				copy: copyOf(session, index),
+			})),
+		);
+		if (outstanding.length === 0)
 			throw new ReviewInputError(`no finding is open on ${head}, so there is nothing to accept`);
 		// An accepted security failure stays out of the history later reviewers are told to skip, so a new review of
 		// the same head reports it again rather than attesting a clear pass.
@@ -492,7 +427,6 @@ async function reviewHead(
 			.map(({ finding }) => ({
 				...finding,
 				disposition: "accepted" as const,
-				by: "maintainer" as const,
 				reason: options.accept!,
 			}));
 		// An acceptance GitHub does not attest has not happened, so the caller saves it only once it is.
@@ -522,8 +456,7 @@ async function reviewHead(
 						];
 			});
 			// A deferral an earlier unposted acceptance left goes once, as this one's.
-			// The tiebreaker's refutations go too, for rounds no earlier post stored.
-			return mergeOutcomes(carried, [...deferred, ...closedOutcomes(last, at)]);
+			return mergeOutcomes(carried, deferred);
 		};
 		const unsent = () =>
 			mergeOutcomes(
@@ -533,7 +466,6 @@ async function reviewHead(
 		return {
 			rounds: last.map((round) => ({ ...round, usage: [], unchanged: true })),
 			...(unneeded && { unneeded }),
-			disputes: accepting[0]!.disputes ?? [],
 			tallies,
 			level,
 			skipped: [],
@@ -543,31 +475,15 @@ async function reviewHead(
 			sized: acceptSized,
 			...(pull && { pull }),
 			accepted: options.accept,
-			acceptedBy: "maintainer",
-			...(flagged.length > 0 && { decisions: flagged }),
-			decisionStatuses,
-			...(options.releaseMissingUpload && { releaseMissingUpload: options.releaseMissingUpload }),
+			...(decided.length > 0 && { decisions: decided }),
 			...(original && { moved: original }),
-			postedCheckpoint: snapshot(earlier, pending),
-			checkpoint: false,
-			runSeat: earlier.runSeat,
+			...(prior?.runSeat && { runSeat: prior.runSeat }),
 			...(contributor && { body: contributor.body }),
 			outcomes,
-			recorded: (at, reviewed) => {
-				flagged = reviewed.decisions ?? [];
+			recorded: (at) => {
 				const stored =
 					at === null ? sessions : sessions.map((each) => (last.includes(each.last) ? storedOn(each, at) : each));
-				// The hand-back keeps the maintainer's reason, which settles it, so no later run accepts it again.
-				for (const each of handBacks) each.accepted = options.accept!;
-				saveState(
-					state(
-						stored,
-						tallies,
-						kept,
-						at === null ? unsent() : [],
-						options.accept !== undefined ? { ...checkpoint, scores: {} } : checkpoint,
-					),
-				);
+				saveState(state(stored, tallies, kept, at === null ? unsent() : []));
 			},
 		};
 	}
@@ -641,9 +557,8 @@ async function reviewHead(
 			previous?.head === source!.head &&
 			previous.mergeBase === source!.mergeBase &&
 			previous.findings.length === 0 &&
-			previous.accepted === undefined &&
 			each.session!.given.body === given.body &&
-			openFindings(each.session!.last).length === 0 &&
+			each.session!.last.findings.length === 0 &&
 			matchesSeat(shared, each)
 		);
 	};
@@ -653,7 +568,6 @@ async function reviewHead(
 		seats.length === REVIEWS[level].seats &&
 		(pull === undefined || writerPR) &&
 		tallies.every((tally) => openCount(tally) === 0) &&
-		!tiebreaks.some((each) => holdsDiff(each, source.head, source.mergeBase) || holdsDiff(each)) &&
 		replayable(pick) &&
 		replayed.every((each) => replayable(each) || (!source.alone && each === sparable)) &&
 		present(root, source.mergeBase) &&
@@ -678,7 +592,12 @@ async function reviewHead(
 					const reviewer = seat().find(
 						(each) => !seats.some((current) => current !== failedSeat && sameModel(current.reviewer.model, each.model)),
 					);
-					if (reviewer === undefined) throw new ReviewOutageError(level, skipped, messages);
+					// No backup settles a contributor's security finding another reviewer raised.
+					const guarded =
+						contributor !== null &&
+						reviewer?.harness !== failedSeat.reviewer.harness &&
+						failedSeat.settles.some(({ finding }) => securityFinding(finding.title));
+					if (reviewer === undefined || guarded) throw new ReviewOutageError(level, skipped, messages);
 					const session = sessionIn(sessions, reviewer, failedSeat.seat);
 					const replacement: Seat = {
 						reviewer,
@@ -719,149 +638,14 @@ async function reviewHead(
 		: planned.kept;
 	const { unneeded: _, ...first } = done[0]!.session;
 	done[0] = { ...done[0]!, session: { ...first, ...(unneeded && { unneeded }) } };
-	const ran = done.map((each) => each.round);
-	const firstRun = ran.find((each) => !each.unchanged);
-	const reviewed = firstRun !== undefined;
-	const round = checkpoint.round + (reviewed ? 1 : 0);
-	const manualBranch = branch.startsWith("quest-plan/") || branch.startsWith("quest-import/");
-	const paired = auto && done.length === 2 && reviewed;
-	const answered: Checkpoint = {
-		...checkpoint,
-		runs: settle(
-			checkpoint.runs,
-			done.flatMap(({ round }) => answeredBy(opens, round)),
-		),
-	};
-	const attempt = (rounds: Round[]): Omit<Attempt, "handBack"> => ({
-		level,
-		seats: rounds.map((r) => ({
-			id: turnOf(r),
-			seat: r.seat ?? "pick",
-			score: r.score,
-			open: openFindings(r).length > 0,
-			findings: pastFindings(r),
-		})),
-	});
-	// A stall takes precedence, whether the advisor answers it or it locks the branch. Only a stall can authorize deferral
-	// or unlock more rounds.
-	let trigger: AdviceTrigger | null = null;
-	const freshOpen = ran.filter((r) => !r.unchanged && openFindings(r).length > 0);
-	if (paired && !options.own && !manualBranch && writerPR && freshOpen.length > 0) {
-		const stalled = freshOpen.some((r) => r.score <= (checkpoint.scores[r.seat ?? "pick"] ?? -1));
-		if (stalled && round >= (checkpoint.unlockedUntilRound ?? 0)) {
-			if (round < 5 && checkpoint.unlockedUntilRound === null) trigger = "stall";
-		} else if (thirdFailure(advance(answered, { ...attempt(ran), handBack: false }).runs)) {
-			// An acceptance reaches the posted outcomes, which this host may not read, but always its own history.
-			const accepted = past.filter((each) => each.disposition === "accepted");
-			trigger = {
-				earlier: answered.runs.map((run) => ({
-					...run,
-					findings: run.findings.map((finding) => {
-						const by = finding.outcome === null ? accepted.find(same(finding)) : undefined;
-						return by ? { ...finding, outcome: "deferred", reason: by.reason } : finding;
-					}),
-				})),
-			};
-		}
-	}
-	const tiebreak = paired
-		? await arbitrate(
-				{
-					...shared,
-					level,
-					manual: manualBranch,
-					trigger,
-					signal: options.signal,
-				},
-				ran,
-				done[1]!.judgments,
-				options.responses,
-			)
-		: undefined;
-	const disputes = done[0]!.session.disputes ?? [];
-	for (const seat of done) if (seat.writer) disputes.push(...seat.writer);
-	// Bind rulings to this run's judgments, not a prior hand-back still locking the branch.
-	if (tiebreak) {
-		const dispute = ({ round: at, finding, refutation }: Unruled) => {
-			// The other seat refuted it.
-			const { reviewer: harness, model, effort, session } = done[1 - at]!.round;
-			return {
-				...disputedFinding(done[at]!.round, finding),
-				writer: null,
-				peer: { harness, model, effort, session, refutation },
-			};
-		};
-		for (const ruling of tiebreak.rulings) {
-			const { verdict, irreversible, closed, reason } = ruling;
-			disputes.push({ ...dispute(ruling), ruling: { ...tiebreak.advisor!, verdict, irreversible, closed, reason } });
-		}
-		for (const each of tiebreak.unruled ?? []) disputes.push({ ...dispute(each), ruling: null });
-		done = done.map((each, r) => closeRuled(each, tiebreak, r));
-	}
-	if (disputes.length) done[0]!.session.disputes = disputes;
 	const rounds = done.map((each) => each.round);
-	if (reviewed) {
-		for (const prior of tiebreaks) {
-			if (!prior.outstanding) continue;
-			if (!paired || options.fresh || !holdsDiff(prior)) delete prior.outstanding;
-			else reconcile(prior, given.body, rounds);
-		}
-	}
-	if (tiebreak !== undefined) tiebreaks.push(track(tiebreak, rounds));
-	// A later revise cannot supersede a hand-back that still needs the maintainer's decision.
-	const unresolved = tiebreaks.filter((each) => holdsDiff(each));
-	const handBack = unresolved.filter((each) => each.decide).at(-1);
-	const heldBack = handBack ?? unresolved.at(-1);
 	const after = tallied(tallies, rounds);
-	const closures = (tiebreak?.rulings ?? []).filter((each) => each.closed);
 	// Replays still report the original findings, but only fresh rounds add findings to settle.
 	const fresh = rounds.filter((round) => !round.unchanged);
 	const history = remembered(
 		past,
 		fresh.flatMap((round) => round.earlier?.findings ?? []),
 	);
-	for (const closure of closures) {
-		const raised = done[closure.round]!.round;
-		const { carries: _, ...finding } = raised.findings[closure.finding - 1]!;
-		if (!history.some(same(finding)))
-			history.push({
-				...finding,
-				disposition: "refuted",
-				reason: `The tiebreaker dismissed it: ${closure.reason}`,
-			});
-	}
-	// When the advisor returns `accept` on an implementation writer PR with no open `Security pass:`
-	// finding and no existing hand-back lock on the same diff, defer remaining open findings — committing acceptance
-	// to local history, sessions, and tallies ONLY once GitHub attests the status, matching `--accept`'s ordering.
-	// An unchanged same-head rerun replays the already-attested advisor acceptance so it never turns into a clean pass.
-	const hasSecurityOpen = rounds.some((r) => openFindings(r).some((finding) => securityFinding(finding.title)));
-	const hasOpen = rounds.some((r) => openFindings(r).length > 0);
-	const advisorAccepted =
-		trigger === "stall" &&
-		tiebreak?.verdict === "accept" &&
-		!tiebreak.decide &&
-		handBack === undefined &&
-		!hasSecurityOpen &&
-		hasOpen
-			? `Advisor (${tiebreak.recommendation}): ${flat(tiebreak.rationale!)}`
-			: undefined;
-	// A resize can replay one seat while another earns a different acceptance on the same head.
-	const reasonFor = ({ round, session }: Seated) =>
-		round.unchanged ? session.rounds.at(-1)!.accepted : advisorAccepted;
-	const reasons = new Set(done.map(reasonFor).filter((reason) => reason !== undefined));
-	const canReplay =
-		writerPR &&
-		heldBack === undefined &&
-		reasons.size > 0 &&
-		done.every((seat) => openFindings(seat.round).length === 0 || reasonFor(seat) !== undefined);
-	const accepted = advisorAccepted ?? (canReplay ? [...reasons].join(" / ") : undefined);
-	// An earlier same-diff `revise` stays held unless this run's advisor explicitly accepted it; a `decide` hand-back
-	// always wins over a same-diff run.
-	let holding = tiebreak;
-	if (heldBack && accepted === undefined) {
-		const { outstanding: _, ...ruling } = heldBack;
-		holding = ruling;
-	}
 	const settled = done.map((each) => settledOutcomes(opens, each.round));
 	const outcomes = mergeOutcomes(carried, reset?.outcomes ?? settled.flatMap((each) => each.settled));
 	// A carried finding's posted copy is superseded only by the post that stores its replacement, so a run that posts
@@ -870,103 +654,16 @@ async function reviewHead(
 		outcomes,
 		settled.flatMap((each) => each.superseded),
 	);
-	const deferredByAdvisor = (at: PostedOn): FindingOutcome[] => {
-		if (accepted === undefined) return [];
-		return done.flatMap((seat) => {
-			const reason = reasonFor(seat);
-			if (reason === undefined) return [];
-			const r = seat.round;
-			return openIndexed(r).map(({ index }) => ({
-				...at,
-				harness: r.reviewer,
-				session: r.session,
-				round: r.round,
-				finding: index + 1,
-				outcome: "deferred" as const,
-				reason,
-			}));
-		});
-	};
-	// An unchanged replay spends no round. Repeating the same hand-back answers none of its turns.
-	const advanced = {
-		...(!reviewed
-			? holding?.decide
-				? { ...earlier, afkTurns: checkpoint.afkTurns }
-				: checkpoint
-			: advance(answered, { ...attempt(rounds), handBack: holding?.decide === true })),
-		// A pass clears every seat's stall baseline, the one it did without included.
-		...(unneeded && { scores: {} }),
-	};
-	const runSeat = reviewed ? firstRun.seat : checkpoint.runSeat;
-	const gateFor = (committed?: string): Checkpoint => {
-		const gate = { ...advanced, runSeat };
-		if (holding?.decide)
-			return {
-				...gate,
-				afkTurns: [...new Set([...gate.afkTurns, ...gate.lockedTurns])],
-				hardTurns: gate.lockedTurns,
-			};
-		if (committed !== undefined) return { ...(gate.lockedTurns.length > 0 ? unlock(gate, false) : gate), scores: {} };
-		if (trigger === "stall" && (tiebreak?.verdict === "keep" || tiebreak?.verdict === "revise"))
-			return { ...gate, lockedTurns: [], unlockedUntilRound: round + 2 };
-		return gate;
-	};
-	flagged = flaggedUnion(flagged, rounds);
+	const decisions = flaggedUnion(decided, rounds);
+	const runSeat = fresh.length > 0 ? fresh[0]!.seat : prior?.runSeat;
 	// Until a post carries them, the branch keeps the outcomes, for the next run to post.
-	// An advisor acceptance is committed to history, sessions, and tallies only once GitHub attests the status.
-	let committedAccept: string | undefined;
-	const store = (at: PostedOn | null, order?: number) => {
-		if (accepted !== undefined && order !== undefined) done[0]!.session.advisorOrder = order;
-		if (advisorAccepted !== undefined && order !== undefined && committedAccept === undefined) {
-			committedAccept = advisorAccepted;
-			if (tiebreak?.verdict === "accept") tiebreak.accepted = advisorAccepted;
-			for (const each of unresolved) each.accepted = advisorAccepted;
-			for (const round of fresh)
-				for (const finding of openFindings(round)) {
-					const tally = after.find((each) => sameSeat(each, finding.raised ?? round))!;
-					tally.accepted = (tally.accepted ?? 0) + 1;
-				}
-		}
-		// The initial save must hold the checkpoint even if posting the status fails entirely.
-		const gate = gateFor(committedAccept);
-		const reason = committedAccept;
-		const savedHistory =
-			reason !== undefined
-				? [
-						...history,
-						...fresh
-							.flatMap((r) => openFindings(r))
-							.map((f) => ({
-								...f,
-								disposition: "accepted" as const,
-								by: "advisor" as const,
-								reason,
-							}))
-							.filter((f, i, all) => all.findIndex(same(f)) === i && !history.some(same(f))),
-					]
-				: history;
-		// Clear only the outstanding response list (`rounds.at(-1).findings`) and stamp `accepted` so follow-up commits
-		// need no `--responses` while keeping `last` intact for accurate same-head replays.
-		const savedSessions = done.map(({ session, round }) => {
-			const updated =
-				committedAccept !== undefined && !round.unchanged
-					? {
-							...session,
-							rounds: [
-								...session.rounds.slice(0, -1),
-								{ ...session.rounds.at(-1)!, findings: [], accepted: committedAccept },
-							],
-						}
-					: session;
-			return at === null ? updated : storedOn(updated, at);
-		});
-		saveState(state([...savedSessions, ...kept], after, savedHistory, at === null ? outcomes : [], gate));
+	const store = (at: PostedOn | null) => {
+		const stored = done.map(({ session }) => (at === null ? session : storedOn(session, at)));
+		saveState(state([...stored, ...kept], after, history, at === null ? outcomes : [], { decisions, runSeat }));
 	};
 	store(null);
-	const initialGate = gateFor();
 	return {
 		rounds,
-		disputes,
 		...(unneeded ? { unneeded } : rounds.length < REVIEWS[level].seats && { partial: true }),
 		tallies: after,
 		level,
@@ -975,27 +672,12 @@ async function reviewHead(
 		head,
 		base,
 		sized,
-		postedCheckpoint: snapshot(
-			initialGate,
-			accepted !== undefined ? rounds.map((r) => `${r.reviewer}:${r.session}:${r.round}`) : [],
-		),
-		checkpoint: initialGate.lockedTurns.length > 0,
-		runSeat,
+		...(runSeat && { runSeat }),
 		...(replay && { moved: replay }),
-		...(accepted !== undefined && { accepted, acceptedBy: "advisor" as const }),
-		...(!reviewed && canReplay && { replayOrder: done[0]!.session.advisorOrder }),
-		...(flagged.length > 0 && { decisions: flagged }),
-		decisionStatuses,
-		...(holding && { tiebreak: holding }),
+		...(decisions.length > 0 && { decisions }),
 		...(pull && { pull }),
 		...(contributor && { body: contributor.body }),
-		// Each finding the tiebreaker closed is refuted in the same post as its round, and advisor-accepted findings are
-		// deferred when attested on GitHub.
-		outcomes: (at, attested = true) =>
-			mergeOutcomes(posting, [...(attested ? deferredByAdvisor(at) : []), ...closedOutcomes(rounds, at)]),
-		recorded: (at, updated, order) => {
-			flagged = updated.decisions ?? [];
-			store(at, order);
-		},
+		outcomes: () => posting,
+		recorded: store,
 	};
 }

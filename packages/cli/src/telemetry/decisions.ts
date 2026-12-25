@@ -520,7 +520,7 @@ function answerOf(a: Answer, picked: string[]): DecisionAnswer | null {
 	return chosen.size === recommended.size && [...chosen].every((p) => recommended.has(p)) ? "agreed" : "other-option";
 }
 
-/** The skills whose dialogs offer to accept a review's open findings, as the review checkpoint does. */
+/** The skills whose dialogs offer to accept a review's open findings; `/quest-advice` is retired. */
 const REVIEWING = ["quest-review", "quest-iterate", "quest-advice"];
 
 /** Whether any of `options` opens with one of `words`, a regular expression's alternatives. */

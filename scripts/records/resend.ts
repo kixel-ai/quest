@@ -52,13 +52,13 @@ const UNKNOWN = "of any repository, since nothing left on this host names theirs
 
 const name = (s: { harness: string; id: string | null }) => `${s.harness}\0${s.id}`;
 
-/** A headless turn's marker in its first records, and how `quest review` and `quest advise` open their prompts. */
+/** A headless turn's marker in its first records, and how `quest review`, or the retired `quest advise`, opens its prompts. */
 const HEADLESS = /"entrypoint":"sdk-cli"|"originator":"codex_exec"/;
 const ATTENDED = /"entrypoint":"|"originator":"/;
 const PROMPT =
 	/Read the change from these files, written with|The change under review is the branch's own, |The branch is now at [0-9a-f]{40}; the last review/;
 
-/** Who ran a session, by its transcript: a person or an agent's harness, `quest review` or `quest advise`, or unclear. */
+/** Who ran a session, by its transcript: a person or an agent's harness, `quest review` or the retired `quest advise`, or unclear. */
 function runner(session: Session): "writer" | "quest" | "unclear" {
 	// Antigravity records neither.
 	if (session.harness === "agy") return "unclear";
@@ -78,8 +78,7 @@ function runner(session: Session): "writer" | "quest" | "unclear" {
 /**
  * Find the sessions of `missing.repositories` on this host that the configured ingest server never stored, and, unless
  * `dryRun`, queue them. A session a stored review round names is sent as that PR's reviewer. Another turn `quest review`
- * or `quest advise` ran is sent as advising on the branch it named, as those commands queue it, never as the PR's
- * writer. A session whose runner, repository, or branch is unclear is left and counted.
+ * or the retired `quest advise` ran is sent as advising on the branch it named, never as the PR's writer. A session whose runner, repository, or branch is unclear is left and counted.
  */
 export async function resendMissing(
 	deps: SendDependencies,

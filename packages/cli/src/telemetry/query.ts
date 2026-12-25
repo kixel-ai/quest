@@ -89,7 +89,7 @@ export async function reviewQuery(
 	} catch (error) {
 		if (!(error instanceof QueryUnavailableError)) throw error;
 		(deps.warn ?? console.warn)(
-			`${error.summary}. Using local review history only. Remote writers or checkpoints may be missing.`,
+			`${error.summary}. Using local review history only. Remote writers or review levels may be missing.`,
 		);
 		return "";
 	}

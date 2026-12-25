@@ -1,10 +1,9 @@
 // What became of each finding across rounds, sessions, and the PRs it was posted on.
 
 import type { FindingOutcome, FindingRef } from "@kixel-ai/quest-core";
-import { findingKey, type PastFinding } from "./progress";
+import { securityFinding } from "@kixel-ai/quest-github/review-trust";
 import type { Open } from "./seats";
 import { type Session, type State, samePull } from "./state";
-import { openIndexed } from "./tiebreak";
 import {
 	type Finding,
 	type Past,
@@ -74,52 +73,11 @@ export function settledOutcomes(
 	return { settled, superseded };
 }
 
-/** A round's own turn, which no other round shares. */
-export const turnOf = (round: Round) => `${round.reviewer}:${round.session}:${round.round}`;
-
-/** `round`'s findings as the PR's run history keeps them. */
-export const pastFindings = (round: Round): PastFinding[] =>
-	round.findings.map(({ severity, file, line, title, body }, i) => {
-		const ruling = round.closed?.find((each) => each.finding === i + 1);
-		return {
-			turn: turnOf(round),
-			finding: i + 1,
-			...{ severity, file, line, title, body },
-			open: ruling === undefined,
-			outcome: ruling ? "refuted" : null,
-			reason: ruling?.reason ?? null,
-			carriedTo: null,
-		};
-	});
-
-/** What `round` made of each of the last run's open findings it settled, posted or not. */
-export function answeredBy(opens: Open[], round: Round) {
-	if (round.unchanged) return [];
-	return (round.earlier?.findings ?? []).map(({ number, disposition, reason }) => {
-		const { session, index } = opens[number - 1]!;
-		const next = round.findings.findIndex((each) => each.carries === number) + 1;
-		return {
-			turn: turnOf(session.last),
-			finding: rawIndex(session, index) + 1,
-			outcome: disposition === "open" ? ("superseded" as const) : disposition,
-			reason,
-			carriedTo: disposition === "open" ? findingKey({ turn: turnOf(round), finding: next }) : null,
-		};
-	});
-}
-
-/**
- * Where open finding `index` (from 0) of `session`'s last round stands among all of its findings, since the
- * tiebreaker's closed ones are out of the open list.
- */
-export const rawIndex = ({ last }: Session, index: number): number => openIndexed(last)[index]?.index ?? index;
-
 /** The posted copy open finding `index` of `session`'s last round stands for: its own once posted, else the one it holds. */
 export function copyOf(session: Session, index: number): Copy | null {
 	const { posted, last } = session;
-	const raw = rawIndex(session, index);
-	if (posted === undefined) return session.held?.[raw] ?? null;
-	return { ...posted, ...findingRef(last, raw + 1) };
+	if (posted === undefined) return session.held?.[index] ?? null;
+	return { ...posted, ...findingRef(last, index + 1) };
 }
 
 /** `session` once its last round is stored on `at`, where its findings stand for themselves. */
@@ -132,24 +90,16 @@ export function storedOn(session: Session, at: PostedOn): Session {
 export const same = (a: Pick<Finding, "file" | "title">) => (past: Past) =>
 	past.file === a.file && past.title === a.title;
 
-/** `past` with each of `settled` that was refuted, once. */
+/**
+ * `past` with each of `settled` that was refuted, once. A security finding stays out, since telling the other reviewer
+ * not to report it would let one reviewer dismiss a threat for both.
+ */
 export function remembered(past: Past[], settled: Settled[]): Past[] {
 	const all = [...past];
 	for (const { number: _, disposition, ...finding } of settled)
-		if (disposition === "refuted" && !all.some(same(finding))) all.push({ ...finding, disposition });
+		if (disposition === "refuted" && !securityFinding(finding.title) && !all.some(same(finding)))
+			all.push({ ...finding, disposition });
 	return all;
-}
-
-/** The refuted outcome of each finding the tiebreaker closed in `rounds`, for the post on PR `at` that holds them. */
-export function closedOutcomes(rounds: Round[], at: PostedOn): FindingOutcome[] {
-	return rounds.flatMap((round) =>
-		(round.closed ?? []).map(({ finding, reason }) => ({
-			...at,
-			...findingRef(round, finding),
-			outcome: "refuted" as const,
-			reason: `The tiebreaker dismissed it: ${reason}`,
-		})),
-	);
 }
 
 /**
@@ -212,25 +162,10 @@ export function tallied(tallies: Tally[], rounds: Round[]): Tally[] {
 			else tally.findings[finding.severity]--;
 		}
 		for (const finding of round.findings) raiser(round, finding).findings[finding.severity]++;
-		for (const { finding } of round.closed ?? []) raiser(round, round.findings[finding - 1]!).refuted++;
 	}
 	const run = rounds.map(seatKey);
 	return [
 		...run.flatMap((key) => by.get(key) ?? []),
 		...[...by].filter(([key]) => !run.includes(key)).map(([, tally]) => tally),
 	];
-}
-
-/** A dispute names the raising round and its raw, one-based finding, even after closures renumber responses. */
-export function disputedFinding(round: Round, finding: number) {
-	const { file, line, title, body } = round.findings[finding - 1]!;
-	return {
-		roundId: turnOf(round),
-		finding,
-		path: file,
-		start: line,
-		end: line,
-		title,
-		body,
-	};
 }

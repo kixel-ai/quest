@@ -1,4 +1,4 @@
-// Antigravity's `agy` as an advisor, which has no shell and so reads the head from an export.
+// Antigravity's `agy` as a reviewer, which has no shell and so reads the head from an export.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -15,7 +15,7 @@ import { count, json, names, record, set, text } from "../values";
 import type { Context, Reviewer, Sandbox, Turn } from "./types";
 
 /** The agent every Antigravity turn runs as, which its workspace defines. */
-const AGY_AGENT = "quest-advisor";
+const AGY_AGENT = "quest-reviewer";
 
 /** The settings file in a turn's directory, which holds its deny rules. */
 const AGY_SETTINGS = "settings.json";
@@ -99,7 +99,7 @@ function agyAgent(context: Context): string {
 	return [
 		"---",
 		`name: ${AGY_AGENT}`,
-		"description: Reviews or advises on a change by reading its files.",
+		"description: Reviews a change by reading its files.",
 		"tools:",
 		"  - view_file",
 		"  - finish",
@@ -232,7 +232,7 @@ function exportPrompt(context: Context, dir: string, prompt: string): string {
 }
 
 /**
- * Google's Antigravity CLI, which answers `quest advise`'s questions and serves as the backup reviewer seat. It runs
+ * Google's Antigravity CLI, which serves as the backup reviewer seat. It runs
  * on the user's own login and, off macOS, configuration directory, where it keeps its login when no keyring holds it,
  * as over ssh; on macOS, on a home of its own; the reviewer agent keeps the user's customizations out, except their
  * skills' text and their MCP servers' processes, whose tools it cannot call. Its status check lists the account's

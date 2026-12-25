@@ -15,7 +15,7 @@ Require base write access. At start and on agent reports refresh base, open PRs 
 - For a new batch with no workers active, delegate read-only `/quest-import` at fetched base on `quest models M`. Set every `delegate_task` target per Coordination.
 - Settle the report. Brief parallel `/quest-import` worktree writers with issues, Goals, explicit picks, decisions and triage evidence.
   - One worker per `Fix` on `quest models XS`.
-  - `Plan` only on `quest models <size> --role advice` (never Astra). Batch related small keepers. Separate writer and PR per `[L]`/`[XL]` quest or distinct epic.
+  - `Plan` only on `quest models <size>` (never Astra). Batch related small keepers. Separate writer and PR per `[L]`/`[XL]` quest or distinct epic.
 - Advance only this run's PRs via `quest status <pr>...`. Respect holds and queues. Ask open decisions and review stops, dispatch `/quest-iterate` for fixes or settled answers. Apply Merge picks inline to `Fix` and `quest-import/*` PRs (a `quest-import/*` PR is settled once every keeper was picked per Settle with no open `## Waiting`, `Agent:`, or `AFK (unsure)` decisions left). If deleted, remove orphaned labels and ask to close its unpicked issues.
 - When idle, use one `quest wait --land <pr...>` for all queued PRs and `quest wait` for checks. Recheck issues. Stop when idle with none landing and all issues and own PRs settled, skipped or externally blocked. List remaining issue URLs.
 

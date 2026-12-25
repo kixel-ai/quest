@@ -27,7 +27,7 @@ import {
 	registerUnblocked,
 	registerWaiting,
 } from "./commands/quest";
-import { registerAdvise, registerModels, registerReview } from "./commands/review";
+import { registerModels, registerReview } from "./commands/review";
 import { registerImplementer, registerQuery, registerRecords, registerWriter } from "./commands/telemetry";
 import { heal } from "./quest/setup";
 
@@ -58,7 +58,6 @@ const COMMANDS: ((cli: Cli) => void)[] = [
 	registerCi,
 	registerRecords,
 	registerReview,
-	registerAdvise,
 	registerMv,
 	registerRm,
 	registerResolve,

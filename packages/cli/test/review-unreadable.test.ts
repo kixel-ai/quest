@@ -8,7 +8,7 @@ import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { ReviewOutageError } from "../src/review/errors";
 import { exportDiff, unreadDiffs } from "../src/review/export";
 import { review } from "../src/review/review";
-import { agyFakes, git, judges, setup, write } from "./review-fakes";
+import { agyFakes, git, setup, write } from "./review-fakes";
 
 afterEach(unstubAllEnvs);
 
@@ -216,5 +216,5 @@ agyFakes("a failed agy read_file on a diff file declines the seat and keeps the 
 	const recovered = await review({ root: s.repo }, { env: process.env, queue: () => {} });
 	expect(recovered.rounds.map((r) => r.reviewer)).toEqual(["codex", "agy"]);
 	const agyCalls = s.calls().filter((c) => c.argv.includes("--model") && c.argv.includes("gemini-4-neon"));
-	expect(agyCalls.filter((call) => !judges(call)).at(-1)!.stdin).toContain(`${base}..${head}`);
+	expect(agyCalls.at(-1)!.stdin).toContain(`${base}..${head}`);
 });

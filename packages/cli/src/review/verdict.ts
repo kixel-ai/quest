@@ -2,7 +2,6 @@
 
 import { type Security, securityFinding } from "@kixel-ai/quest-github/review-trust";
 import { ReviewFailure, UnreviewedError } from "./errors";
-import { JUDGE_SCHEMA } from "./tiebreak";
 import {
 	type Decision,
 	DISPOSITIONS,
@@ -71,11 +70,10 @@ const EARLIER = {
 	items: {
 		type: "object",
 		additionalProperties: false,
-		required: ["finding", "disposition", "reason", "refutation"],
+		required: ["finding", "disposition", "reason"],
 		properties: {
 			finding: { type: "integer", minimum: 1 },
 			disposition: { type: "string", enum: DISPOSITIONS },
-			refutation: { type: ["string", "null"] },
 			reason: { type: "string" },
 		},
 	},
@@ -86,21 +84,15 @@ const SECURITY_PASS: readonly Security["pass"][] = ["clear", "failed"];
 /**
  * Only include `earlier` when the round has previous findings to settle. Otherwise the reviewer may
  * try to settle the findings it just raised. Only a `contributor`'s PR gets a security pass, so only its reply has
- * `securityPass`, and only a reply `judging` another reviewer's findings has `rulings`.
+ * `securityPass`.
  */
-export const schema = (earlier: number, contributor = false, judging = false) => ({
+export const schema = (earlier: number, contributor = false) => ({
 	...FINDINGS,
-	required: [
-		...FINDINGS.required,
-		...(earlier > 0 ? ["earlier"] : []),
-		...(contributor ? ["securityPass"] : []),
-		...(judging ? JUDGE_SCHEMA.required : []),
-	],
+	required: [...FINDINGS.required, ...(earlier > 0 ? ["earlier"] : []), ...(contributor ? ["securityPass"] : [])],
 	properties: {
 		...FINDINGS.properties,
 		...(earlier > 0 && { findings: { type: "array", items: CARRYING }, earlier: EARLIER }),
 		...(contributor && { securityPass: { type: "string", enum: SECURITY_PASS } }),
-		...(judging && JUDGE_SCHEMA.properties),
 	},
 });
 
@@ -109,11 +101,7 @@ export const schema = (earlier: number, contributor = false, judging = false) =>
  * and settling each of the last round's `earlier` findings, numbered from 1, exactly once. On a `contributor`'s
  * PR its `securityPass` must agree with its findings, so a clean pass cannot block as a placeholder finding.
  */
-export function verdict(
-	reply: { structured?: unknown; text?: string },
-	earlier: number,
-	{ responses, contributor = false }: { responses?: string; contributor?: boolean } = {},
-): Verdict {
+export function verdict(reply: { structured?: unknown; text?: string }, earlier: number, contributor = false): Verdict {
 	const fields = record(replied(reply, "the reviewer's reply"));
 	// A parsed verdict must confirm review before any of its other fields can be repaired.
 	if (fields?.reviewed === undefined) throw new UnreviewedError("missing reviewed", fields?.rationale);
@@ -181,14 +169,7 @@ export function verdict(
 		) {
 			throw new Error(`the reviewer's earlier entry ${index + 1} does not match the schema`);
 		}
-		const refutation = answer.refutation;
-		if (
-			refutation !== null &&
-			(typeof refutation !== "string" || !refutation.trim() || !responses?.includes(refutation))
-		)
-			throw new Error(`earlier entry ${index + 1} needs a verbatim writer refutation from the responses or null`);
 		return {
-			refutation,
 			finding: answer.finding as number,
 			disposition: answer.disposition as Settled["disposition"],
 			reason: answer.reason,

@@ -25,11 +25,6 @@ export interface Context {
 	env: NodeJS.ProcessEnv;
 	/** The gateway or provider that each Codex turn carries, if any. */
 	codexRoute?: CodexRoute;
-	/**
-	 * The tools Claude may call, comma-separated; a reviewer's by default. Empty asks a question about data alone,
-	 * which Codex answers with its tools off.
-	 */
-	tools?: string;
 	/** A directory outside the checkout that Claude may also read, such as one holding a diff too large for the prompt. */
 	readable?: string;
 	/**
@@ -106,7 +101,7 @@ export interface Reader {
 	reply(code: number, stderr: string): Reply;
 }
 
-/** A CLI that answers one-turn questions, as `quest advise` asks. */
+/** A CLI that answers one-turn questions. */
 export interface Asker {
 	/** Exits non-zero when the CLI is logged out. */
 	status: string[];
@@ -155,7 +150,7 @@ export interface Asker {
 	unauthorized: RegExp;
 	/** Matches the CLI's terminal error for a provider it gave up connecting to, which rules out its every model. */
 	unreachable?: RegExp;
-	/** A new session's one turn, which replies in the schema, as an advisor's. */
+	/** A new session's one turn, which replies in the schema. */
 	ask(context: Context, session: string, prompt: string): Turn;
 	/** A reader for one turn on `route`, the gateway or provider a Codex turn carries. */
 	reader(route?: CodexRoute): Reader;

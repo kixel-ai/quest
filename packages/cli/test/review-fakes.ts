@@ -60,7 +60,6 @@ const listed = /<earlier-findings>\\n([\\s\\S]*?)\\n<\\/earlier-findings>/.exec(
 const earlier = [...listed.matchAll(/^(\\d+)\\. /gm)].map((m) => ({
 	finding: Number(m[1]),
 	disposition: process.env.FAKE_DISPOSITION ?? "fixed",
-	refutation: JSON.parse(process.env.FAKE_REFUTATIONS ?? "{}")[m[1]] ?? null,
 	reason: "Checked against the head.",
 }));
 let reply = (stdin.includes("<validation-error>") ? process.env.FAKE_REPAIR : undefined) ?? process.env.FAKE_REPLY ?? JSON.stringify({ score: 8, rationale: "Lands once the off-by-one is fixed.", findings: [${JSON.stringify(FINDING)}] });
@@ -87,44 +86,8 @@ try {
 	}
 	if (Array.isArray(final.findings) && !("securityPass" in final)) reply = JSON.stringify({ ...JSON.parse(reply), securityPass: final.findings.some((f) => /^security pass:/i.test(f.title)) ? "failed" : "clear" });
 	if (parsed && typeof parsed === "object" && !("recommendation" in parsed)) reply = JSON.stringify({ ...JSON.parse(reply), recommendation: null });
-	const { rulings } = judged();
-	if (rulings.length > 0 && parsed && typeof parsed === "object" && !("rulings" in parsed)) reply = JSON.stringify({ ...JSON.parse(reply), rulings });
 } catch {}
 `;
-
-/** The ids a prompt lists between `<tag>` and `</tag>`, as `[A1]` opens each finding. */
-const IDS = (tag: string) =>
-	`(stdin.includes("<${tag}>\\n") ? [...stdin.split("<${tag}>\\n")[1].split("</${tag}>")[0].matchAll(/^\\[(\\w+)\\]/gm)].map((m) => m[1]) : [])`;
-
-/**
- * The second reviewer's judgments: `agree` with each finding the prompt lists, or the verdict FAKE_CROSS, a JSON object,
- * names for its id. A repair turn, whose prompt lists none, answers for the last turn's.
- */
-const JUDGED = `
-const judged = () => {
-	const file = require("node:path").join(process.env.FAKE_LOG, "judged");
-	const ids = ${IDS("peer-findings")};
-	if (ids.length > 0) fs.writeFileSync(file, JSON.stringify(ids));
-	const asked = ids.length > 0 ? ids : stdin.includes("<validation-error>") && stdin.includes('"rulings"') ? JSON.parse(fs.readFileSync(file, "utf8")) : [];
-	return { rulings: asked.map((id) => ({ id, verdict: JSON.parse(process.env.FAKE_CROSS ?? "{}")[id] ?? "agree", reason: "Checked src/lib.ts:2." })) };
-};
-`;
-/** Whether the turn, whose schema requires `required`, only judges another reviewer's findings. */
-const JUDGES = `(required.length === 1 && required[0] === "rulings" && !stdin.includes("<disputed-findings>\\n"))`;
-
-const DISPUTE_REPLY = `(() => { const t = JSON.parse(process.env.FAKE_TIEBREAK ?? "{}"); return JSON.stringify({ rulings: ${IDS("disputed-findings")}.map((id) => ({ id, verdict: t.verdict ?? "dismiss", irreversible: t.irreversible ?? false, reason: "The refutation holds at src/lib.ts:2." })) }); })()`;
-
-/**
- * A tiebreaker-advisor's reply: each disputed finding dismissed as reversible with verdict `keep`, or as FAKE_TIEBREAK,
- * a JSON object of `verdict`, `irreversible`, `adviceVerdict`, `recommendation`, `rationale`, `approaches`, and
- * `steps`, says.
- */
-const TIEBREAK_REPLY = `(() => { const t = JSON.parse(process.env.FAKE_TIEBREAK ?? "{}"); const third = stdin.includes("<earlier-runs>\\n"); const rec = t.recommendation ?? "Keep current design"; const approaches = t.approaches ?? [{ name: rec, summary: "Recommended path.", tradeoffs: "Low churn." }, { name: "Alternative", summary: "Other path.", tradeoffs: "Higher churn." }]; return JSON.stringify({ rulings: ${IDS("disputed-findings")}.map((id) => ({ id, verdict: t.verdict ?? "dismiss", irreversible: t.irreversible ?? false, reason: "The refutation holds at src/lib.ts:2." })), approaches, recommendation: rec, verdict: t.adviceVerdict ?? (third ? "continue" : "keep"), test: third ? (t.test ?? "average([1, 2]) returns 1.5") : null, rationale: t.rationale ?? "The current design fits the goal.", steps: t.steps ?? ["Keep the current implementation."] }); })()`;
-
-/**
- * A one-turn question's reply: a checkpoint tiebreaker-advisor's, or a ruling-only tiebreaker's, by the sections its prompt lists; else FAKE_ASK, as an advisor's.
- */
-const ASK_REPLY = `((stdin.includes("<commits>\\n") && (stdin.includes("<disputed-findings>\\n") || stdin.includes("<agreed-findings>\\n"))) ? ${TIEBREAK_REPLY} : stdin.includes("<disputed-findings>\\n") ? ${DISPUTE_REPLY} : process.env.FAKE_ASK ?? "{}")`;
 
 /**
  * Records one call as its own file in FAKE_LOG, a directory, renamed into place
@@ -159,7 +122,7 @@ const logged = (call) => {
  * FAKE_LIMITED to the harnesses and models it lists, comma-separated, so one
  * reviewer fails while the next runs. FAKE_QUOTED fails Claude Code's findings
  * turn with a reply that only quotes a limit's message. FAKE_REPLY replaces the
- * findings reply, FAKE_CODEX_REPLY Codex's alone, and FAKE_REPAIR the reply to a schema repair turn. FAKE_CROSS_CRASH crashes Claude Code's turn that judges Codex's findings. FAKE_HANG_CLAUDE and FAKE_HANG_CODEX name FIFOs that a hanging reviewer signals on before its
+ * findings reply, FAKE_CODEX_REPLY Codex's alone, and FAKE_REPAIR the reply to a schema repair turn. FAKE_HANG_CLAUDE and FAKE_HANG_CODEX name FIFOs that a hanging reviewer signals on before its
  * peer reports a limit. FAKE_HANG_STATUS hangs Codex's status check. FAKE_HANG saves the first Codex attempt's PID and lets later turns run; FAKE_HANG_READY names a
  * FIFO that attempt then writes its PID to, once its SIGTERM handler is installed. Opening the Codex FIFO pairs the two turns before the PID write,
  * even when that write fails.
@@ -183,12 +146,11 @@ const instructions = argv.includes("--append-system-prompt-file") ? fs.readFileS
 // The checkout's src/lib.ts, so a test sees which head the turn read.
 const lib = fs.existsSync("src/lib.ts") ? fs.readFileSync("src/lib.ts", "utf8") : undefined;
 logged({ argv, stdin, env, cwd: process.cwd(), readable, instructions, lib });
-// FAKE_FAILS limits the FAKE_* failures to the harnesses, models, model:effort, or model:tiebreak pairs it lists.
+// FAKE_FAILS limits the FAKE_* failures to the harnesses, models, or model:effort pairs it lists.
 const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : argv.includes("-m") ? argv[argv.indexOf("-m") + 1] : undefined;
 const effort = argv.includes("--effort") ? argv[argv.indexOf("--effort") + 1] : undefined;
-const tiebreak = stdin.includes("<disputed-findings>\\n") || stdin.includes("<agreed-findings>\\n");
 const only = process.env.FAKE_FAILS?.split(",");
-const fake = (name) => (!only || only.includes("claude") || only.includes(model) || (effort && only.includes(model + ":" + effort)) || (tiebreak && only.includes(model + ":tiebreak")) ? process.env[name] : undefined);
+const fake = (name) => (!only || only.includes("claude") || only.includes(model) || (effort && only.includes(model + ":" + effort)) ? process.env[name] : undefined);
 const credential = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"].some((k) => process.env[k]);
 const provider = Object.entries(process.env).some(([k, v]) => k.startsWith("CLAUDE_CODE_USE_") && v === "1");
 const loggedIn = !fake("FAKE_LOGGED_OUT") || credential || provider;
@@ -220,7 +182,6 @@ if (rejected) {
 }
 const required = argv.includes("--json-schema") ? (JSON.parse(at("--json-schema")).required ?? []) : [];
 const findingsTurn = argv.includes("--resume") || required.includes("findings");
-${JUDGED}
 const sessionId = argv.includes("--resume") ? at("--resume") : at("--session-id");
 // A turn that prints an event and ends with no result: FAKE_NO_RESULT is an exit status, or a signal's name.
 const endsWithoutResult = () => {
@@ -261,24 +222,8 @@ if (fake("FAKE_LIMITED") && (findingsTurn || process.env.FAKE_HANG_CODEX)) {
 	result({ session_id: sessionId, is_error: true, result: "You've hit your weekly limit · resets Nov 5, 3pm (UTC)" });
 	process.exit(1);
 }
-// A judging turn that crashes without a login or limit error, as on a dropped connection.
-if (process.env.FAKE_CROSS_CRASH && stdin.includes("<peer-findings>")) {
-	console.error("socket hang up");
-	process.exit(1);
-}
 const usage = { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 };
-if (argv.includes("--resume") && ${JUDGES}) {
-	const reply = process.env.FAKE_JUDGE ?? JSON.stringify(judged());
-	result({ session_id: sessionId, result: reply, usage: { ...usage, input_tokens: 40, output_tokens: 3 } });
-} else if (argv.includes("--session-id") && argv.includes("--json-schema") && !findingsTurn) {
-	const reply = ${ASK_REPLY};
-	result({
-		session_id: at("--session-id"),
-		result: reply,
-		structured_output: JSON.parse(reply),
-		usage: { ...usage, input_tokens: 40, output_tokens: 3 },
-	});
-} else if (argv.includes("--session-id") && !argv.includes("--json-schema")) {
+if (argv.includes("--session-id") && !argv.includes("--json-schema")) {
 	result({
 		session_id: at("--session-id"),
 		result: "Found an off-by-one.",
@@ -447,24 +392,11 @@ if (fake("FAKE_LIMITED") && fake("FAKE_LIMITED") !== "tpm-once") {
 }
 const message = (text) => event({ type: "item.completed", item: { type: "agent_message", text } });
 const zero = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 };
-const schemaPath = argv.includes("--output-schema") ? argv[argv.indexOf("--output-schema") + 1] : undefined;
-const required = schemaPath === undefined ? [] : (JSON.parse(fs.readFileSync(schemaPath, "utf8")).required ?? []);
-const findingsTurn = argv[1] === "resume" || required.includes("findings");
-${JUDGED}
-if (argv[1] === "resume" && ${JUDGES}) {
-	event({ type: "thread.started", thread_id: argv.at(-2) });
-	message(JSON.stringify(judged()));
-	event({ type: "turn.completed", usage: { input_tokens: 40, cached_input_tokens: 0, output_tokens: 3 } });
-} else if (argv[1] === "review") {
+if (argv[1] === "review") {
 	// Native review reports only the parent ID. Its child reads the diff and returns a summary.
 	event({ type: "thread.started", thread_id: "parent" });
 	message(JSON.stringify({ findings: [], overall_correctness: "patch is correct" }));
 	event({ type: "turn.completed", usage: zero });
-} else if (!findingsTurn) {
-	const threadId = stdin.startsWith("The branch is now at ") ? "thread-" + require("node:crypto").randomUUID().slice(0, 8) : stdin.includes("<disputed-findings>\\n") || stdin.includes("<agreed-findings>\\n") ? "thread-tiebreak" : "thread-ask";
-	event({ type: "thread.started", thread_id: threadId });
-	message(${ASK_REPLY});
-	event({ type: "turn.completed", usage: { input_tokens: 40, cached_input_tokens: 0, output_tokens: 3 } });
 } else {
 	// The test's first findings session has a fixed ID, and each later one its own.
 	const first = require("node:path").join(process.env.FAKE_LOG, "thread-1");
@@ -479,7 +411,7 @@ if (argv[1] === "resume" && ${JUDGES}) {
 	event({ type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 80, output_tokens: 7 } });
 }
 `,
-	// Antigravity's print mode, which quest runs for one-turn questions: the prompt is one stream-json line on stdin,
+	// Antigravity's print mode, which quest runs as the backup reviewer: the prompt is one stream-json line on stdin,
 	// and the turn's directory is logged as it stood, since quest removes it after the turn.
 	agy: `
 const fs = require("node:fs");
@@ -513,16 +445,8 @@ if (argv[0] === "models") {
 	console.log("gemini-4-neon-high\tGemini 4 Neon (High)");
 	process.exit(0);
 }
-const schemaPath = argv.includes("--json-schema") ? argv[argv.indexOf("--json-schema") + 1] : undefined;
-const required = schemaPath === undefined ? [] : (JSON.parse(fs.readFileSync(schemaPath, "utf8")).required ?? []);
-const findingsTurn = required.includes("findings");
-${JUDGED}
 const resumeAt = argv.indexOf("--resume");
-const conversation = resumeAt >= 0
-	? process.env.FAKE_REPAIR_SESSION ?? argv[resumeAt + 1]
-	: findingsTurn
-		? "conversation-1"
-		: "conversation-ask";
+const conversation = resumeAt >= 0 ? process.env.FAKE_REPAIR_SESSION ?? argv[resumeAt + 1] : "conversation-1";
 const event = (value) => console.log(JSON.stringify(value));
 const result = (fields, ...steps) => {
 	const dir = path.dirname(process.cwd());
@@ -574,17 +498,9 @@ if (fake("FAKE_CUT")) {
 	event({ event: "step_update", step_update: { conversation_id: conversation, step_index: 1, state: "DONE", usage: { input_tokens: 300, output_tokens: 20, cache_read_tokens: 0 } } });
 	process.exit(1);
 }
-if (resumeAt >= 0 && ${JUDGES}) {
-	const reply = JSON.stringify(judged());
-	result({ response: reply + "\\n", structured_output: JSON.parse(reply) }, { input_tokens: 600, output_tokens: 90, cache_read_tokens: 400 });
-} else if (findingsTurn) {
-	${REPLY}
-	const out = stdin.includes("<validation-error>") ? reply : (process.env.FAKE_AGY_REPLY ?? reply);
-	result({ response: out + "\\n", structured_output: JSON.parse(out) }, { input_tokens: 600, output_tokens: 90, cache_read_tokens: 400 });
-} else {
-	const reply = ${ASK_REPLY};
-	result({ response: reply + "\\n", structured_output: JSON.parse(reply) }, { input_tokens: 600, output_tokens: 90, cache_read_tokens: 400 });
-}
+${REPLY}
+const out = stdin.includes("<validation-error>") ? reply : (process.env.FAKE_AGY_REPLY ?? reply);
+result({ response: out + "\\n", structured_output: JSON.parse(out) }, { input_tokens: 600, output_tokens: 90, cache_read_tokens: 400 });
 `,
 };
 
@@ -719,16 +635,10 @@ export function setup(
 		"FAKE_HANG_READY",
 		"FAKE_CONFIG_WARNING",
 		"FAKE_DISPOSITION",
-		"FAKE_REFUTATIONS",
-		"FAKE_ASK",
 		"FAKE_OFFLINE",
 		"FAKE_CUT",
 		"FAKE_NO_RESULT_ONCE",
 		"FAKE_AGY_CRASH",
-		"FAKE_CROSS",
-		"FAKE_TIEBREAK",
-		"FAKE_CROSS_CRASH",
-		"FAKE_JUDGE",
 		"ANTIGRAVITY_CONVERSATION_ID",
 		"QUEST_PROVIDER_QUOTA_PATH",
 	]) {
@@ -771,14 +681,10 @@ export function effortOf(call: Call): string | null {
 	return setting ? JSON.parse(setting.slice("model_reasoning_effort=".length)) : null;
 }
 
-/** Whether a turn only judges another reviewer's findings, after a review whose own turn already reported. */
-export const judges = (call: Call) => call.stdin.startsWith("Another reviewer's findings");
-
-/** The review turns at `effort` (optionally for one harness), leaving out those that only judge. */
+/** The review turns at `effort` (optionally for one harness). */
 export const at = (calls: Call[], effort: string, harness?: "codex" | "claude") =>
 	calls.filter(
-		(call) =>
-			effortOf(call) === effort && !judges(call) && (!harness || (call.argv[0] === "exec") === (harness === "codex")),
+		(call) => effortOf(call) === effort && (!harness || (call.argv[0] === "exec") === (harness === "codex")),
 	);
 
 export const quest = async (...args: string[]) => {
@@ -812,20 +718,14 @@ export async function questFrom(
 	return { code, stdout, stderr };
 }
 
-/** Run the CLI as `quest` does, prefixed with `<name>=1`. */
-async function prefixed(name: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-	const before = process.env[name];
-	process.env[name] = "1";
+/** Run the CLI prefixed with `QUEST_USER_ASKED=1`, as the user's own pick attests an acceptance. */
+export async function asked(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+	const before = process.env.QUEST_USER_ASKED;
+	process.env.QUEST_USER_ASKED = "1";
 	try {
 		return await quest(...args);
 	} finally {
-		if (before === undefined) delete process.env[name];
-		else process.env[name] = before;
+		if (before === undefined) delete process.env.QUEST_USER_ASKED;
+		else process.env.QUEST_USER_ASKED = before;
 	}
 }
-
-/** Run the CLI prefixed with `QUEST_USER_ASKED=1`, as the user's own pick attests a checkpoint or acceptance. */
-export const asked = (...args: string[]) => prefixed("QUEST_USER_ASKED", args);
-
-/** Run the CLI prefixed with `QUEST_AFK_UNLOCK=1`, as an unattended `/quest-afk` session unlocks a checkpoint. */
-export const afk = (...args: string[]) => prefixed("QUEST_AFK_UNLOCK", args);

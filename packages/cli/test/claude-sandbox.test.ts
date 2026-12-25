@@ -119,11 +119,6 @@ test.skipIf(process.platform === "win32")("only a change by a known writer runs 
 			network: { allowedDomains: [], strictAllowlist: true },
 		});
 	}
-	// With no command to confine, a host without the sandbox can still answer.
-	expect(flags(root, home, { trusted: true, tools: "" })).toEqual({
-		mode: "dontAsk",
-		settings: { crossSessionInbound: "refuse" },
-	});
 });
 
 const missing = "bubblewrap (bwrap) not installed";

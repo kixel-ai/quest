@@ -541,7 +541,7 @@ export interface Fork {
 }
 
 /**
- * The PR `quest review` or `quest advise` recorded a session it started on, by URL so a same-numbered
+ * The PR `quest review` recorded a session it started on, by URL so a same-numbered
  * PR in another repository never claims it, or null when it recorded on none; its branch; and, when fixed by the
  * command, its role.
  */
@@ -556,7 +556,7 @@ export interface Reviewed {
 	privateEvidence?: true;
 }
 
-/** The sessions `quest review` and `quest advise` started, by `harness\0id`, with the repository of the checkout that queued each. */
+/** The sessions `quest review` started, by `harness\0id`, with the repository of the checkout that queued each. */
 export type Pins = Map<string, Reviewed & { origin: string }>;
 
 const pinOf = (session: Session, pins: Pins | undefined) =>

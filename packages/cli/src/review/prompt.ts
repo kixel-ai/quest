@@ -3,7 +3,6 @@
 import type { WriterComment } from "@kixel-ai/quest-github/review-trust";
 import { REVIEW } from "../quest/context";
 import { DIFF_FLAGS } from "./history";
-import { type Judged, judgeParts, type Tiebreak } from "./tiebreak";
 import {
 	type Change,
 	type Contributor,
@@ -61,24 +60,22 @@ function earlierList(earlier: Finding[]): string {
 /** What the branch's earlier rounds settled without a fix, which every reviewer is told, whoever raised it. */
 function pastParts(past: Past[]): string[] {
 	if (past.length === 0) return [];
-	const label = (f: Past) =>
-		f.disposition === "accepted" ? `accepted (${f.by === "advisor" ? "by advisor" : "by maintainer"})` : f.disposition;
-	const list = past.map((f) => `- ${label(f)} ${located(f)} ${f.title}: ${flat(f.reason)}`).join("\n");
+	const list = past.map((f) => `- ${f.disposition} ${located(f)} ${f.title}: ${flat(f.reason)}`).join("\n");
 	return [
 		"Earlier rounds on this branch, from any reviewer, settled the findings below without a fix: the author refuted " +
-			"each with evidence, or the maintainer or advisor accepted it (each entry names who settled it). Report none of " +
-			"them again, in any wording, unless the head changed what its reason relies on.\n\n" +
+			"each with evidence, or the maintainer accepted it. Report none of them again, in any wording, unless the head " +
+			"changed what its reason relies on.\n\n" +
 			`<settled-findings>\n${list}\n</settled-findings>`,
 	];
 }
 
-/** The second reviewer's own findings held open this round or left for it to weigh, which it would otherwise raise again. */
+/** The second reviewer's own findings the first keeps open this round, which it would otherwise raise again. */
 function ownParts(own: Finding[]): string[] {
 	if (own.length === 0) return [];
 	const list = own.map((f) => `- ${located(f)} ${f.title}`).join("\n");
 	return [
-		"You reported the findings below in an earlier round, and each is already held open on this head or will be put to " +
-			`you after this review. Report none of them again.\n\n<own-findings>\n${list}\n</own-findings>`,
+		"You reported the findings below in an earlier round, and each is already held open on this head. Report none " +
+			`of them again.\n\n<own-findings>\n${list}\n</own-findings>`,
 	];
 }
 
@@ -110,15 +107,6 @@ function questParts(quest: { path: string; text: string } | null | undefined): s
 	];
 }
 
-/** The advisor's ruling to split the PR, which the diff alone would show as quest drift. */
-export function splitParts(split: Pick<Tiebreak, "rationale" | "steps"> | undefined): string[] {
-	if (split === undefined) return [];
-	return [
-		"The advisor inside `quest review` ruled that this PR splits: it lands the settled part and rewrites its quest to what " +
-			`remains, as the shared review rules allow.\n\n<split-ruling>\n${[split.rationale ?? "", ...split.steps].map(flat).join("\n")}\n</split-ruling>`,
-	];
-}
-
 /**
  * The PR's comments by accounts with write access, which quest verified since the reviewer cannot, so a reviewer can
  * tell a choice a writer settled from one made unasked.
@@ -143,20 +131,25 @@ const settling = (where: string) =>
 	`Settle each ${where} by its number: \`fixed\` when the head fixes it, \`refuted\` when the author's ` +
 	"refutation holds or you would now rate it low, or `open` when it still holds, reporting it as a finding again " +
 	"above low that names its number in `carries` (null on each new finding). Give each a one-sentence reason citing " +
-	"the fix, the refutation's evidence, or why it still holds. In `refutation`, quote the author's refutation of " +
-	"that finding verbatim from the responses, even if you reject it. Use null for a claimed fix or no refutation.";
+	"the fix, the refutation's evidence, or why it still holds.";
 
-/** The author's responses to the last round's findings, and how a refutation stands. */
-function responseParts(responses: string | undefined): string[] {
+/**
+ * The author's responses to the last round's findings, and how a refutation stands. They number the findings as the
+ * last report did, each earlier one here by its place in `numbers`, which differs once two seats settle them.
+ */
+function responseParts(responses: string | undefined, numbers: number[] = []): string[] {
 	if (responses === undefined) return [];
+	const renumbered = numbers.some((number, i) => number !== i + 1)
+		? ` Their numbers are the last report's: ${numbers.map((number, i) => `your finding ${i + 1} is their ${number}`).join(", ")}.`
+		: "";
 	return [
-		`The author responded to the findings of an earlier review:\n\n<responses>\n${responses}\n</responses>`,
+		`The author responded to the findings of an earlier review.${renumbered}\n\n<responses>\n${responses}\n</responses>`,
 		"Verify each response. A fix holds only if the head fixes the problem. A refutation holds when it cites " +
 			"verifiable evidence you cannot rebut (a `path:line`, command output, measurements, or recorded maintainer decision), or " +
 			"for a medium finding asking for out-of-scope work, disproportionate machinery, or abandoning the PR (not a " +
 			"verified regression introduced by this PR), when the author backs the pushback with concrete evidence or " +
 			"(except for abandoning the PR) defers it to a follow-up. High-severity findings, irreversible-loss findings, and verified regressions " +
-			"introduced by this PR stay open until fixed, factually refuted, or accepted by the maintainer or advisor (a `Security pass:` finding is never acceptable). An " +
+			"introduced by this PR stay open until fixed, factually refuted, or accepted by the maintainer (a `Security pass:` finding is never acceptable). An " +
 			"unsupported factual claim still needs checking before you accept it.",
 	];
 }
@@ -215,8 +208,8 @@ export function contributorBody({ login, body }: Contributor): string {
 	].join("\n\n");
 }
 
-/** What `Security pass:` covers, given to every model that raises or judges such a finding. */
-export const SECURITY_SCOPE =
+/** What `Security pass:` covers. */
+const SECURITY_SCOPE =
 	"The security pass asks only whether the PR is hostile. A `Security pass:` finding names an attack on the " +
 	"maintainer's hosts, CI, credentials, or agents: malicious code or dependencies, credential theft, or prompt " +
 	"injection. Anything else is outside it, however serious: an honest bug, an unaudited proof, a missing test, an " +
@@ -261,14 +254,14 @@ export interface FullRound extends Change {
 	rules: Rules | null;
 	earlier: Finding[];
 	responses?: string;
+	/** The number the responses give each of `earlier`. */
+	numbers?: number[];
 	past?: Past[];
 	/** The reviewer's own findings another seat keeps open. */
 	own?: Finding[];
 	contributor?: Contributor | null;
 	/** The quest the branch implements, from the base, or null when none names it. */
 	quest?: { path: string; text: string } | null;
-	/** The advisor's ruling to split the PR. */
-	split?: Pick<Tiebreak, "rationale" | "steps">;
 	/** The decisions earlier rounds on the branch flagged. */
 	decided?: Decision[];
 	/** The PR's comments by accounts with write access, verified before the round. */
@@ -283,11 +276,10 @@ export function reviewPrompt(change: FullRound, format: "schema" | "native"): st
 		reading(diff),
 		...rulesParts(rules),
 		...questParts(change.quest),
-		...splitParts(change.split),
 		...(earlier.length > 0
 			? [earlierList(earlier), settling(format === "schema" ? "in `earlier`" : "in your review")]
 			: []),
-		...responseParts(responses),
+		...responseParts(responses, change.numbers),
 		...pastParts(past),
 		...ownParts(change.own ?? []),
 		...decidedParts(change.decided ?? []),
@@ -300,58 +292,31 @@ export function reviewPrompt(change: FullRound, format: "schema" | "native"): st
 	].join("\n\n");
 }
 
-/** How a session's second reviewer judges another's findings: what they are, and the author's responses to them. */
-export interface Judging {
-	judged: Judged[];
-	responses?: string;
-	/** Whether the PR is a contributor's, whose `Security pass:` findings have a scope. */
-	contributor?: boolean;
-}
-
-function judgingParts({ judged, responses, contributor }: Judging): string[] {
-	return [
-		...judgeParts(judged, responses),
-		...(contributor
-			? [
-					`${SECURITY_SCOPE} Refute a \`Security pass:\` finding that falls outside it or reports no problem, saying so in ` +
-						"your reason.",
-				]
-			: []),
-	];
-}
-
-/** The turn after a schema review, in its session, that only judges another reviewer's findings. */
-export const judgePrompt = (judging: Judging): string =>
-	[...judgingParts(judging), "Reply as JSON matching the response schema, with one ruling per finding."].join("\n\n");
-
 /**
- * A session's second turn, which reports the review turn's result in the schema without reviewing again, and judges
- * another reviewer's findings, which it sees first here.
+ * A session's second turn, which reports the review turn's result in the schema without reviewing again.
  */
-export function reportPrompt(head: string, earlier: Finding[] = [], judging?: Judging): string {
-	const only = judging === undefined ? "" : " Judging another reviewer's findings, below, is the one exception.";
+export function reportPrompt(head: string, earlier: Finding[] = []): string {
 	return [
 		`Report your review above as JSON matching the response schema: every finding that holds at the head ${head}. ` +
-			`Read no files and run no commands: the review above already holds every finding, its severity, and the score.${only}`,
+			`Read no files and run no commands: the review above already holds every finding, its severity, and the score.`,
 		...(earlier.length > 0 ? [earlierList(earlier), settling("in `earlier`, as your review did,")] : []),
 		`${CONFIRM_PRIOR} ${REPORT_BODY}`,
-		...(judging === undefined ? [] : judgingParts(judging)),
 	].join("\n\n");
 }
 
 /** The turn asking a reviewer whose reply failed `verdict` with `error` to report it again, matching `schema`. */
-export function repairPrompt(error: string, schema: { required: readonly string[] }, earlier: number): string {
+export function repairPrompt(error: string, schema: object, earlier: number): string {
 	const numbers = Array.from({ length: earlier }, (_, i) => i + 1).join(", ");
 	return [
 		`Your last reply does not match the response schema:\n\n<validation-error>\n${error}\n</validation-error>`,
-		...(schema.required.includes("reviewed") ? [CONFIRM_PRIOR] : []),
+		CONFIRM_PRIOR,
 		"Read no files, run no commands, and do not review again. Preserve any refusal or inability to review. Report as JSON " +
 			"matching exactly this schema, with its field names as given:\n\n" +
 			`<schema>\n${JSON.stringify(schema)}\n</schema>`,
 		...(earlier > 0
 			? [
 					`List each of the last review's findings ${numbers} exactly once in \`earlier\`, by its \`finding\` number ` +
-						"with a `disposition`, `reason` and verbatim writer `refutation` or null, and for each one left `open`, report a finding above low whose " +
+						"with a `disposition` and `reason`, and for each one left `open`, report a finding above low whose " +
 						"`carries` is that number.",
 				]
 			: []),
@@ -381,7 +346,6 @@ export function laterPrompt(round: LaterRound): string {
 		reading(round.diff),
 		...rulesParts(round.rules),
 		...questParts(round.quest),
-		...splitParts(round.split),
 		`Check only what changed since ${previous}${round.earlier.length > 0 ? " and the findings below" : ""}; the rest of the change was reviewed ` +
 			`already. The diff from ${previous} to ${head} is in ${round.since}; it shows what changed along with any base commits ` +
 			"merged in since, which are not part of the change. Use the whole diff only to verify refutations or merge-conflict " +
@@ -401,7 +365,7 @@ export function laterPrompt(round: LaterRound): string {
 	}
 	if (round.earlier.length > 0) parts.push(earlierList(round.earlier), settling("in `earlier`"));
 	parts.push(
-		...responseParts(responses),
+		...responseParts(responses, round.numbers),
 		...pastParts(round.past ?? []),
 		...ownParts(round.own ?? []),
 		...notedParts(round.noted ?? []),

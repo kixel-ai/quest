@@ -84,7 +84,7 @@ ready and blocked quests; a nonzero exit means the command failed.
 
 Each plain output line contains the count, a tab, and the path. `--json` prints an ordered array, including `[]`
 when no quests are ready, and gives each quest the `hosts` its `## Hosts`
-section names as `{os, arch, nix}`, the `size` whose list ranks it, its model `role` (`code` by default, or `advice` from `## Role`), its writer A/B `arm` and
+section names as `{os, arch, nix}`, the `size` whose list ranks it, its `role` (`code` by default, or `advice` from `## Role`), its writer A/B `arm` and
 `cohort`, and the ranked `models` that run it, as [Route work by size](routing.md)
 describes; `--limit <count>`
 requires a positive integer.
@@ -254,7 +254,7 @@ whether it is a merged PR's head, and leaves it in place. A PR counts as merged
 when GitHub marks it so, or when Kixel Quest's queue, or a `quest-land`
 running as another App that posted its `quest queue` check on the head it
 tested, closed it with its landing comment, at the head the queue tested or the
-commit that landed, with that commit on its base; `quest review` and `quest advise` read a saved review's PR
+commit that landed, with that commit on its base; `quest review` reads a saved review's PR
 the same way. A landing by the retiring host `quest land` daemon, which comments
 under a person's token, does not count. Off GitHub, it pushes the branch without a PR.
 

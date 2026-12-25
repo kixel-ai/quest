@@ -1,6 +1,6 @@
 ---
 description: Use to orchestrate a repository's quest work in a loop, starting ready quests, advancing open PRs, and settling waits. Not for a single quest or PR.
-guide: Deletion, Advisor & review locks, Coordination, Rotation, Merge picks, Contributors, Summaries, Questions
+guide: Deletion, Coordination, Rotation, Merge picks, Contributors, Summaries, Questions
 skills: grill, merge
 ---
 
@@ -20,9 +20,9 @@ Never triage or list GitHub issues (`/quest-import`'s job).
 
 - **`rotate`**: follow Rotation. If that keeps this session running, work the rest.
 - **`merge_candidate`**: once every `judge` question is settled, auto-merge per Merge picks.
-- **`dispatch_iterate`**: `/quest-iterate`, unasked. Release an approved stale hold by token, then brief `--takeover` if starter-held. On `caused_by` and `landing_stopped`, follow Active merge picks; on `decisions_pending` and `maintainer_decision`, Advisor & review locks. After a Workspace checkpoint start fresh unless work remains unpushed.
+- **`dispatch_iterate`**: `/quest-iterate`, unasked. Release an approved stale hold by token, then brief `--takeover` if starter-held. On `caused_by` and `landing_stopped`, follow Active merge picks. After a Workspace checkpoint start fresh unless work remains unpushed.
 - **`dispatch_review`**: `/quest-review`, unasked and without takeover on another contributor's PR. Skip one whose body-length refusal stands since the author's last edit or reply.
-- **`ask_human`**: read current-head comments (`quest pr view <pr>`) first, then ask, dispatching `/quest-iterate` with the answer. Grill on `quest-plan/*`/`quest-import/*` PRs, and rewrite prose waits into structured `## Waiting` items. Ask directly to skip/delete. On `contributor_pick`, skip an original a writer's open replacement PR names in `Supersedes:` (it closes when that lands), and surface pending `--accept` proposals and signal requests (neither approves).
+- **`ask_human`**: read current-head comments (`quest pr view <pr>`) first, then ask, dispatching `/quest-iterate` with the answer. Grill on `quest-plan/*`/`quest-import/*` PRs, and rewrite prose waits into structured `## Waiting` items. Ask directly to skip/delete. On `decisions_pending`, ask each `## Review` decision lacking a `Maintainer:` entry in `## Decisions`, recording a kept one there without a dispatch. On `contributor_pick`, skip an original a writer's open replacement PR names in `Supersedes:` (it closes when that lands), and surface pending `--accept` proposals and signal requests (neither approves).
 - **`dispatch_start`**: `/quest-start` on the first runnable `models` entry with its size (arg order, else as listed; `prs` starts none), adding `--cleared` when `cleared`, and naming PRs with overlapping files in briefs. List dubious quests for `/quest-plan`/deletion instead.
   - Pass non-null arm/cohort to `quest records route` only on `models[0]`. On unavailable/limited CLIs or 2 consecutive capacity/429/disconnect failures on that quest, fall through: with no work past the claim, `quest start --release <quest>` (re-dispatch, or report outages once if all fail); else handoff in draft `## Waiting`, then `/quest-iterate <pr>`. Wait only if all entries are blocked.
 - **`wait`**: nothing to do but settle its `judge`. Never skip `starter-hold` on a draft your own delegate finished: brief `quest iterate --takeover`, then `/quest-review`/`/quest-iterate`. Ask before taking over another's stale hold or claim, once per contributor group.
@@ -34,7 +34,7 @@ Never triage or list GitHub issues (`/quest-import`'s job).
 - Hide `Maintainer (PC):` prompts only when remote/phone, never from dispatch checks (ask them first at PC).
 - `wait_cleared`: verify outside waits via read-only subagent(s), draft PRs first and those with `evidence` first (also check unread refs, git ancestry, outages, releases, agent work), re-verifying on ref/condition changes and without stalling starts. On a cleared one, dispatch `/quest-iterate`, or `/quest-start --cleared` when the quest is ready and its epics' waits cleared too. Ask only if the user can advance it.
 - For a base quest wait with nonzero `gates`, recommend settling it or ask whether the stalled quests' `## Required` links should become `## Related`. Note what each ask unblocks and group shared blockers (steps + check for actions; host secret prompt for secrets).
-- If the user answers `/quest-advice`, run it inline and keep the decision open. Delegate nontrivial feature scoping to a worktree child on `quest models <size> --role advice` that expands the quest's Plan in a `quest-plan/<slug>` PR, leaving only genuine forks in `## Waiting`. Apply other quest wait answers (`Decided <date> (maintainer, /quest-run): ...` in Plan, plus PR `## Decisions` if multi-quest; or delete wait-only quests with reason) in one `quest-run/<slug>` draft PR -> `quest check` -> `/quest-review`.
+- Delegate nontrivial feature scoping to a worktree child on `quest models <size>` that expands the quest's Plan in a `quest-plan/<slug>` PR, leaving only genuine forks in `## Waiting`. Apply other quest wait answers (`Decided <date> (maintainer, /quest-run): ...` in Plan, plus PR `## Decisions` if multi-quest; or delete wait-only quests with reason) in one `quest-run/<slug>` draft PR -> `quest check` -> `/quest-review`.
 
 ## Loop
 

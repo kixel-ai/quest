@@ -2,18 +2,16 @@
 
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
-import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Captured } from "../telemetry/sessions";
 import { ReviewFailure, ReviewLimitError, UnreviewedError } from "./errors";
 import type { ReviewHarness } from "./harness";
 import { REVIEWERS } from "./harnesses";
 import type { Context, Reply, Turn } from "./harnesses/types";
-import { type FullRound, type Judging, judgePrompt, repairPrompt, reportPrompt, reviewPrompt } from "./prompt";
-import { type Cli, reported, saveSchema, turn } from "./runner";
-import { JUDGE_SCHEMA, type Judged, type Judgment, parseJudgments } from "./tiebreak";
+import { type FullRound, repairPrompt, reportPrompt, reviewPrompt } from "./prompt";
+import { type Cli, reported, turn } from "./runner";
 import type { Finding, Usage, Verdict } from "./types";
-import { replied, schema, verdict } from "./verdict";
+import { verdict } from "./verdict";
 
 /** How many times, and how long after its first failure, a model waits out a rate limit that lifts within seconds. */
 const SHORT_RETRIES = 3;
@@ -32,9 +30,6 @@ interface FreshRound {
 	direct?: boolean;
 	/** The findings the round settles, numbered from 1. */
 	earlier: Finding[];
-	responses?: string;
-	/** Another reviewer's findings the session judges once its own review is done, and what it weighs them by. */
-	judging?: { judged: Promise<Judged[]>; responses?: string };
 	/** Whether the reply reports a contributor PR's security pass. */
 	contributor?: boolean;
 	/** Hears each session a turn opened, whether the round finished or not, since each spent tokens. */
@@ -51,26 +46,21 @@ export interface RetryBudget {
 /** A round's reply from its one CLI session. */
 export interface Fresh {
 	checked: Verdict;
-	/** The session's judgments of the findings it was given. */
-	rulings: Judgment[];
 	session: string;
 	usage: Usage[];
 }
 
 /**
  * Run a round's turns in one new CLI session: a whole-change review turn and then a findings turn for a reviewer with a
- * native review, else one findings turn, and one repair turn for a reply that breaks the schema. It judges another
- * reviewer's findings only once its own review is done: with the native review's report, else in one turn more. Every
- * turn must stay in the session that read the change.
+ * native review, else one findings turn, and one repair turn for a reply that breaks the schema. Every turn must stay
+ * in the session that read the change.
  */
 export async function freshRound(round: FreshRound): Promise<Fresh> {
-	const { cli, harness, context, cwd, opening, earlier, responses, contributor } = round;
+	const { cli, harness, context, cwd, opening, earlier, contributor } = round;
 	const reviewer = REVIEWERS[harness];
 	const usage: Usage[] = [];
 	let session: string | undefined;
 	let phase: Usage["turn"] | "repair" = "findings";
-	// What a repair turn's usage counts as.
-	let repairs: Usage["turn"] = "findings";
 	const retryBudget = round.retryBudget ?? { retries: 0 };
 	let failedLimited = false;
 	const captured = new Map<string, Captured>();
@@ -106,7 +96,7 @@ export async function freshRound(round: FreshRound): Promise<Fresh> {
 				if (failed !== undefined && failed !== session && (harness !== "agy" || tokens.length > 0))
 					round.opened?.(failed, tokens, cli.failedCaptured);
 				else if (spent !== undefined && reported(spent))
-					usage.push({ turn: phase === "repair" ? repairs : phase, ...spent });
+					usage.push({ turn: phase === "repair" ? "findings" : phase, ...spent });
 				// Recorded once here, so a cancelled wait never records it again.
 				cli.failed = undefined;
 				cli.failedUsage = undefined;
@@ -125,36 +115,26 @@ export async function freshRound(round: FreshRound): Promise<Fresh> {
 		if (done.captured) captured.set(done.session, done.captured);
 		if (done.structured === undefined && !done.text?.trim())
 			throw new ReviewFailure(`${harness} ${context.model} ${phase} turn: no review output`);
-		if (reported(done.usage)) usage.push({ turn: phase === "repair" ? repairs : phase, ...done.usage });
+		if (reported(done.usage)) usage.push({ turn: phase === "repair" ? "findings" : phase, ...done.usage });
 		return done;
 	};
-	// One turn that replies in `format`. A reply that breaks it, as from a proxy that ignores it, gets one turn to
+	// One turn that replies in the schema. A reply that breaks it, as from a proxy that ignores it, gets one turn to
 	// reformat; a second failure throws, saving no round so the head stays eligible for retry. A reviewer that says it did
 	// not review the head fails closed, since a reformat would only invent a verdict.
-	const reply = async <T>(
-		prompt: string,
-		format: { required: readonly string[] },
-		parse: (reply: Reply) => T,
-		name: "findings" | "judgment" = "findings",
-	): Promise<T> => {
-		repairs = name;
-		const asked: Context =
-			format === context.schema
-				? context
-				: { ...context, schema: format, schemaFile: saveSchema(dirname(context.schemaFile), format) };
+	const reply = async (prompt: string): Promise<Verdict> => {
 		const first = await step(
 			() =>
-				session === undefined ? reviewer.ask(asked, randomUUID(), prompt) : reviewer.resume(asked, session, prompt),
-			name,
+				session === undefined ? reviewer.ask(context, randomUUID(), prompt) : reviewer.resume(context, session, prompt),
+			"findings",
 		);
 		try {
-			return parse(first);
+			return verdict(first, earlier.length, contributor);
 		} catch (error) {
 			if (error instanceof UnreviewedError || !(error instanceof Error)) throw error;
-			const repair = repairPrompt(error.message, format, name === "judgment" ? 0 : earlier.length);
-			const repaired = await step(() => reviewer.resume(asked, session!, repair), "repair");
+			const repair = repairPrompt(error.message, context.schema, earlier.length);
+			const repaired = await step(() => reviewer.resume(context, session!, repair), "repair");
 			try {
-				return parse(repaired);
+				return verdict(repaired, earlier.length, contributor);
 			} catch (again) {
 				if (!(again instanceof Error) || again instanceof UnreviewedError) throw again;
 				throw new ReviewFailure(
@@ -164,38 +144,14 @@ export async function freshRound(round: FreshRound): Promise<Fresh> {
 			}
 		}
 	};
-	const checked = (reply: Reply) => verdict(reply, earlier.length, { responses, contributor });
-	const rulingsOn = (judged: Judged[], reply: Reply) =>
-		parseJudgments(
-			replied(reply, "the reviewer's reply"),
-			judged.map((each) => each.id),
-		);
-	const peers = async (): Promise<Judging | undefined> => {
-		const judged = (await round.judging?.judged) ?? [];
-		return judged.length === 0 ? undefined : { judged, responses: round.judging!.responses, contributor };
-	};
-	const plain = schema(earlier.length, contributor);
 	try {
 		if ("full" in opening && reviewer.review && !round.direct) {
 			await step(() => reviewer.review!(context, randomUUID(), reviewPrompt(opening.full, "native")), "review");
-			const judging = await peers();
-			const prompt = reportPrompt(opening.full.head, earlier, judging);
-			const both = await reply(prompt, judging ? schema(earlier.length, contributor, true) : plain, (reported) => ({
-				checked: checked(reported),
-				rulings: judging ? rulingsOn(judging.judged, reported) : [],
-			}));
-			return { ...both, session: session!, usage };
+			const checked = await reply(reportPrompt(opening.full.head, earlier));
+			return { checked, session: session!, usage };
 		}
-		const found = await reply(
-			"later" in opening ? opening.later : reviewPrompt(opening.full, "schema"),
-			plain,
-			checked,
-		);
-		const judging = await peers();
-		const rulings = judging
-			? await reply(judgePrompt(judging), JUDGE_SCHEMA, (judged) => rulingsOn(judging.judged, judged), "judgment")
-			: [];
-		return { checked: found, rulings, session: session!, usage };
+		const checked = await reply("later" in opening ? opening.later : reviewPrompt(opening.full, "schema"));
+		return { checked, session: session!, usage };
 	} catch (error) {
 		failedLimited = error instanceof ReviewLimitError;
 		if (error instanceof UnreviewedError) error.message = `${harness} ${context.model} ${phase} turn: ${error.message}`;

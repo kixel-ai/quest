@@ -497,7 +497,8 @@ describe("GitHub's files", () => {
 		});
 		const AT = "2026-11-02T00:00:00Z";
 		const cases: [object, string][] = [
-			[review("FAILURE", "Review: findings open, locked"), "locked"],
+			// An older quest's status may name a lock, which holds nothing.
+			[review("FAILURE", "Review: findings open, locked"), "actionable"],
 			[review("FAILURE", "Review: findings open"), "actionable"],
 			[review("SUCCESS", "Review: findings open, locked"), "actionable"],
 			[checks(run("build", 5)), "checks"],

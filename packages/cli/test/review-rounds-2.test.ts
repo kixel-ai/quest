@@ -1,10 +1,10 @@
 import { afterEach, expect } from "bun:test";
 import { join } from "node:path";
 import { parseReviews, type Size } from "@kixel-ai/quest-core";
-import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
+import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { review } from "../src/review/review";
 import type { Round, Started } from "../src/review/types";
-import { afk, agyFakes, asked, FINDING, fakes, git, quest, setup, without, write } from "./review-fakes";
+import { agyFakes, asked, FINDING, fakes, git, quest, setup, without, write } from "./review-fakes";
 import { moveBase, onGitHub, reviewersOf } from "./review-shared";
 
 afterEach(() => {
@@ -201,95 +201,30 @@ fakes("accepting a level XL head's findings refuses a lower level's rounds", asy
 	}
 });
 
-/** A plan branch reviewed to its Round 3 design checkpoint, with helpers to run further rounds and refused turns. */
-async function atCheckpoint() {
-	const s = setup();
-	const { repo } = s;
-	// Plan branches lock at Round 3 directly (implementation writer PRs run the checkpoint advisor at Round 3).
-	git(repo, "branch", "-m", "quest-plan/test");
+fakes("open findings hold a head for as many rounds as they take, with no lock", async () => {
+	const { repo } = setup();
 	onGitHub(repo, [{ number: 7, body: "" }]);
-	const responses = join(repo, ".tmp", "responses.md");
-	write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
-	stubEnv("FAKE_DISPOSITION", "open");
-	const round = async (run: typeof quest, ...args: string[]) => {
-		const result = await run("--root", repo, "review", "--responses", responses, "--json", ...args);
-		expect(result.code, result.stderr).toBe(0);
-		const { rounds, next } = JSON.parse(result.stdout);
-		return { round: rounds[0].round as number, next: next as string };
-	};
-	// Refused before any reviewer runs.
-	const refused = async (run: typeof quest, ...args: string[]) => {
-		const before = s.calls().length;
-		const result = await run("--root", repo, "review", ...args);
-		expect(result.code).toBe(2);
-		expect(s.calls()).toHaveLength(before);
-		return result.stderr;
-	};
-	stubEnv("FAKE_REPLY", JSON.stringify({ score: 6, rationale: "Needs work.", findings: [FINDING] }));
-	expect((await quest("--root", repo, "review")).code).toBe(0);
-	stubEnv("FAKE_REPLY", undefined);
-	expect((await round(quest)).next).toMatch(/^next respond: /);
-	expect(await round(quest)).toMatchObject({ round: 3, next: expect.stringMatching(/^next decide: /) });
-	return { repo, responses, round, refused };
-}
-
-fakes("a Round 3 checkpoint locks the branch and the user's pick unlocks only the next two rounds", async () => {
-	const { responses, round, refused } = await atCheckpoint();
-	// Refused turns leave the branch where it was, so the pick still continues it.
-	expect(await refused(quest, "--responses", responses)).toContain("locked at its Round 3 design checkpoint");
-	await refused(quest, "--responses", responses, "--size", "L");
-	await refused(quest, "--new");
-	await refused(quest, "--accept", "Fine.");
-	// Leaving the attestation set slides nothing past Round 5.
-	expect(await round(asked)).toMatchObject({ round: 4, next: expect.stringMatching(/^next respond: /) });
-	expect(await round(asked)).toMatchObject({ round: 5, next: expect.stringMatching(/^next decide: /) });
-	expect(await refused(quest, "--responses", responses)).toContain("locked at its Round 5 design checkpoint");
-	expect(await round(asked)).toMatchObject({ round: 6, next: expect.stringMatching(/^next respond: /) });
-	expect((await round(asked)).next).toMatch(/^next decide: /);
+	try {
+		expect((await quest("--root", repo, "review")).code).toBe(0);
+		write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n2. The fix is in src/lib.ts.\n");
+		stubEnv("FAKE_DISPOSITION", "open");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 6, rationale: "Needs work.", findings: [] }));
+		for (const round of [2, 3, 4, 5, 6]) {
+			const result = await quest(
+				...["--root", repo, "review", "--json", "--responses", join(repo, ".tmp", "responses.md")],
+			);
+			expect(result.code, result.stderr).toBe(0);
+			expect(JSON.parse(result.stdout)).toMatchObject({
+				rounds: [{ round, findings: [{}, {}] }, {}],
+				next: expect.stringMatching(/^next respond: /),
+			});
+		}
+	} finally {
+		unstubAllGlobals();
+	}
 });
 
-fakes("an attested --new at a checkpoint restarts only the sessions", async () => {
-	const { repo, round } = await atCheckpoint();
-	const fresh = await asked("--root", repo, "review", "--new", "--json");
-	expect(fresh.code, fresh.stderr).toBe(0);
-	expect(JSON.parse(fresh.stdout)).toMatchObject({
-		rounds: [{ round: 1 }, { round: 1 }],
-		next: expect.stringMatching(/^next respond: /),
-	});
-	expect((await round(quest)).round).toBe(2);
-});
-
-fakes("an AFK unlock runs the next two rounds once, never --accept, until the user's own unlock", async () => {
-	const { responses, round, refused } = await atCheckpoint();
-	expect(await refused(quest, "--responses", responses)).toContain("QUEST_AFK_UNLOCK=1, once");
-	// Refused before it spends the unlock.
-	expect(await refused(afk, "--accept", "Fine.")).toContain("--accept needs the user's explicit pick");
-	expect(await round(afk)).toMatchObject({ round: 4, next: expect.stringMatching(/^next respond: /) });
-	// Leaving it set slides nothing past Round 5, and the branch takes no second AFK unlock.
-	expect(await round(afk)).toMatchObject({ round: 5, next: expect.stringMatching(/^next decide: /) });
-	expect(await refused(afk, "--responses", responses)).toContain("QUEST_AFK_UNLOCK=1 already unlocked it once");
-	await refused(afk, "--new");
-	// The user's unlock gives the next lock an AFK unlock again.
-	expect(await round(asked)).toMatchObject({ round: 6, next: expect.stringMatching(/^next respond: /) });
-	expect((await round(quest)).next).toMatch(/^next decide: /);
-	expect((await round(afk)).round).toBe(8);
-});
-
-fakes("an AFK --new preserves the checkpoint, yet the branch takes no second AFK unlock", async () => {
-	const { repo, round, refused } = await atCheckpoint();
-	const fresh = await afk("--root", repo, "review", "--new", "--json");
-	expect(fresh.code, fresh.stderr).toBe(0);
-	expect(JSON.parse(fresh.stdout)).toMatchObject({
-		rounds: [{ round: 1 }, { round: 1 }],
-	});
-	expect(await round(quest)).toMatchObject({
-		round: 2,
-		next: expect.stringMatching(/^next decide: /),
-	});
-	expect(await refused(afk, "--new")).toContain("QUEST_AFK_UNLOCK=1 already unlocked it once");
-});
-
-fakes("an acceptance needs the user's attestation, and a clean Round 3 never locks", async () => {
+fakes("an acceptance needs the user's attestation", async () => {
 	const s = setup();
 	const { repo } = s;
 	onGitHub(repo, [{ number: 7, body: "" }]);
@@ -323,90 +258,10 @@ fakes("an acceptance needs the user's attestation, and a clean Round 3 never loc
 			rounds: [{ round: 3 }, { round: 2, unchanged: true }],
 			next: expect.stringMatching(/^next done: /),
 		});
-		// Unlocked, a later round needs no attestation.
 		write(repo, "src/more.ts", "export const more = 1;\n");
 		git(repo, "add", ".");
 		git(repo, "commit", "-qm", "more");
 		expect((await quest("--root", repo, "review")).code).toBe(0);
-	} finally {
-		unstubAllGlobals();
-	}
-});
-
-fakes("a reviewer's new session gains no rounds past the branch's checkpoint", async () => {
-	const s = setup();
-	const { repo } = s;
-	git(repo, "branch", "-m", "quest-plan/test");
-	onGitHub(repo, [{ number: 7, body: "" }]);
-	const responses = join(repo, ".tmp", "responses.md");
-	write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
-	stubEnv("FAKE_DISPOSITION", "open");
-	const run = async (...args: string[]) => {
-		const result = await quest("--root", repo, "review", "--json", ...args);
-		expect(result.code, result.stderr).toBe(0);
-		return JSON.parse(result.stdout) as { rounds: Round[]; next: string };
-	};
-	try {
-		stubEnv(
-			"FAKE_REPLY",
-			JSON.stringify({
-				score: 6,
-				rationale: "Needs work.",
-				findings: [FINDING],
-			}),
-		);
-		await run();
-		stubEnv("FAKE_REPLY", undefined);
-		expect((await run("--responses", responses)).next).toMatch(/^next respond: /);
-		// New base instructions start every seat's session over at its Round 1, yet this is the branch's third round.
-		moveBase(repo, (dir) => write(dir, "AGENTS.md", "BASE-ROOT rule, revised\n"));
-		const third = await run("--responses", responses);
-		expect(third.rounds.map((round) => round.round)).toEqual(third.rounds.map(() => 1));
-		expect(third.next).toMatch(/^next decide: /);
-		expect((await quest("--root", repo, "review", "--responses", responses)).code).toBe(2);
-	} finally {
-		unstubAllGlobals();
-	}
-});
-
-fakes("acceptance cannot attach a remote lock to older local rounds", async () => {
-	const { repo } = setup();
-	const github = onGitHub(repo, [{ number: 7, body: "" }]);
-	try {
-		expect((await quest("--root", repo, "review")).code).toBe(0);
-		const fetching = globalThis.fetch;
-		stubEnv("QUEST_INGEST_URL", "https://query.test");
-		stubEnv("QUEST_QUERY_TOKEN", "reader");
-		stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
-			new URL(input).origin !== "https://query.test"
-				? fetching(input, init)
-				: new Response(
-						JSON.stringify({
-							run: "remote",
-							level: "S",
-							outcome: "findings open",
-							seat: "pick",
-							turn: "codex:remote:2",
-							score: 7,
-							findings: 1,
-							high: [],
-							rulings: [],
-							open: [1],
-							told: [],
-							settled: [],
-							checkpoint: JSON.stringify({
-								round: 2,
-								locked: true,
-								remaining: 0,
-								afkUnlocked: false,
-								scores: { pick: 7 },
-							}),
-						}),
-					),
-		);
-		const result = await asked("--root", repo, "review", "--accept", "Fine.");
-		expect(result.stderr).toContain("different reviewer turns");
-		expect(github.posts).toHaveLength(1);
 	} finally {
 		unstubAllGlobals();
 	}

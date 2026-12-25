@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ciPost as questCiPost } from "@kixel-ai/quest-cli/ci/ci-post";
-import { postedProgress, progressSql } from "@kixel-ai/quest-cli/review/progress";
+import { postedLevel } from "@kixel-ai/quest-cli/review/size";
 import { heartbeat } from "@kixel-ai/quest-cli/telemetry/send";
 import { INGEST, PR_STATE, parsePrStateResponse, parseReviews } from "@kixel-ai/quest-core";
 import { CI_AUDIENCE, OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
@@ -1532,7 +1532,13 @@ test("a non-writer cannot replace the verified run or its moved-head carry", asy
 			repositoryId: QUEST_ID,
 			outcomes: [],
 			runs: [
-				{ ...fields, head: sha(72), checkpoint, rounds: [{ ...round, score }] },
+				{
+					...fields,
+					head: sha(72),
+					level: status === "SC_reader" ? "XL" : "M",
+					checkpoint,
+					rounds: [{ ...round, score }],
+				},
 				{ ...fields, head: sha(73), rounds: [], carried: { from: sha(72), reason: "same diff" } },
 			],
 		};
@@ -1551,6 +1557,7 @@ test("a non-writer cannot replace the verified run or its moved-head carry", asy
 				number,
 				base,
 				head: sha(72),
+				level: "L",
 				outcome: "findings open",
 				order: 55,
 				rounds: [round, { ...round, session: "shadow", seat: "shadow" }],
@@ -1558,13 +1565,7 @@ test("a non-writer cannot replace the verified run or its moved-head carry", asy
 		],
 	};
 	await postTwice(INGEST.reviews.path, original);
-	const pull = { repository: "renamed/quest", repositoryId: QUEST_ID, number };
 	const attempts = async () => {
-		const posted = await postedProgress(pull, {
-			env: { QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: QUERY_TOKEN },
-			fetch,
-		});
-		// The typed endpoint answers what the CLI's own SQL reads.
 		const request = { pulls: [{ repositoryId: QUEST_ID, number }] };
 		const answer = await fetch(`${origin}${PR_STATE.path}`, {
 			method: "POST",
@@ -1572,15 +1573,12 @@ test("a non-writer cannot replace the verified run or its moved-head carry", asy
 			body: JSON.stringify(request),
 		});
 		const response = parsePrStateResponse(await answer.json(), request);
-		expect(response.progress[0]!.attempts).toEqual(
-			posted.map((run) => ({ ...run, snapshot: run.snapshot ?? null, accepted: run.accepted ?? false })) as never,
-		);
-		return posted;
+		return response.progress[0]!.attempts;
 	};
 	const finding = {
 		turn: "codex:verified:1",
 		finding: 1,
-		severity: "high",
+		severity: "high" as const,
 		file: "a",
 		line: 1,
 		title: "bug",
@@ -1591,7 +1589,9 @@ test("a non-writer cannot replace the verified run or its moved-head carry", asy
 		carriedTo: null,
 	};
 	const seat = { id: "codex:verified:1", seat: "pick" as const, score: 6, open: true };
-	expect(await attempts()).toEqual([{ level: null, handBack: false, seats: [{ ...seat, findings: [finding] }] }]);
+	expect(await attempts()).toEqual([
+		{ level: "L", handBack: false, snapshot: null, accepted: false, seats: [{ ...seat, findings: [finding] }] },
+	]);
 	const outcome = { repository, number, harness: "codex", session: "verified", round: 1, finding: 1 };
 	const carriedTo = { harness: "codex", session: "verified", round: 2, finding: 3 };
 	const post = (fields: object) =>
@@ -1614,14 +1614,17 @@ test("a non-writer cannot replace the verified run or its moved-head carry", asy
 		{ push_verified: false, review_status: "SC_reader" },
 	]);
 	expect(await verified()).toEqual(expected);
-	const progress = () => read(progressSql(pull));
-	expect(await progress()).toMatchObject([
-		{ turn: "codex:verified:1", score: 6, high: [1], findings: 1 },
-		{ turn: "codex:verified:1", score: 6, checkpoint: JSON.stringify(checkpoint) },
-	]);
+	// The highest level a writer reviewed the PR at, by its ID whatever its name, and never a reader's.
+	const level = (pull: { repositoryId: number; number: number }) =>
+		postedLevel(
+			{ repository: "renamed/quest", ...pull },
+			{ env: { QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: QUERY_TOKEN }, fetch },
+		);
+	expect(await level({ repositoryId: QUEST_ID, number })).toBe("L");
+	expect(await level({ repositoryId: QUEST_ID + 1, number })).toBeNull();
+	expect(await level({ repositoryId: QUEST_ID, number: 7200 })).toBeNull();
 	await postTwice(INGEST.reviews.path, upload("SC_retry", 6));
 	expect(await attempts()).toHaveLength(3);
-	expect((await progress()).filter((row) => row.turn === "codex:verified:1")).toHaveLength(3);
 });
 
 test("session ingest merges legacy, concurrent and mixed assignments without changing scalar arms", async () => {

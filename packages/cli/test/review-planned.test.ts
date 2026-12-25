@@ -2,12 +2,11 @@ import { afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
-import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
-import { advise } from "../src/review/advise";
+import { unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { emptyTree } from "../src/review/history";
 import { floorPlanned, plannedSize } from "../src/review/size";
 import { tempDir } from "./fixture";
-import { agyFakes, asked, fakes, git, quest, setup, write } from "./review-fakes";
+import { asked, fakes, git, quest, setup, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
 
 afterEach(() => {
@@ -146,27 +145,4 @@ fakes("a review floors its size at the largest quest the change plans, unless --
 	expect(accepted.stdout).toMatch(/^size L planned \(quest\/m0\/follow.md\)\n[\s\S]*\nlevel L\n/);
 	const sized = await quest("--root", s.repo, "review", "--size", "S", "--new");
 	expect(sized.stdout).toMatch(/^size S --size\n/);
-});
-
-agyFakes("pre-review advice sizes a change as its review does, planned quests included", async () => {
-	const s = followUp();
-	stubEnv(
-		"FAKE_ASK",
-		JSON.stringify({
-			approaches: [
-				{ name: "A", summary: "a", tradeoffs: "a" },
-				{ name: "B", summary: "b", tradeoffs: "b" },
-			],
-			recommendation: "A",
-			verdict: "revise",
-			beyond: false,
-			rationale: "a",
-			steps: ["a"],
-		}),
-	);
-	const advised = await advise(
-		{ root: s.repo, question: "Stuck." },
-		{ env: process.env, pull: async () => null, queue: () => {}, now: () => 0 },
-	);
-	expect(advised.call).toMatchObject({ level: "L" });
 });

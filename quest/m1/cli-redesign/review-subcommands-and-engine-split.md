@@ -4,7 +4,7 @@
 
 Split `quest review`'s five overloaded flag modes into disjoint subcommands with typed JSON dispositions, explicit unlock/accept flags, and consistent exit codes, and decouple the pure review engine from GitHub attestation and two-phase state persistence so the mutable `reviewed.recorded` closure disappears.
 
-Non-goals: changing review model ladders, removing tiebreaker/checkpoint/advise machinery, or sandbox isolation (described in [docs/review.md](/docs/review.md#claude-codes-sandbox); the rest handled in [review-precision-and-tiebreaker.md](/quest/m0/review-precision-and-tiebreaker.md) and [drop-review-courtroom-and-advise.md](/quest/m0/drop-review-courtroom-and-advise.md); omit `--unlock`, checkpoint locks, and `revise`/`decide` dispositions once `drop-review-courtroom-and-advise.md` lands in `m0`).
+Non-goals: changing review model ladders or sandbox isolation (described in [docs/review.md](/docs/review.md#claude-codes-sandbox)), or the seating changes in [review-precision-and-tiebreaker.md](/quest/m0/review-precision-and-tiebreaker.md). Checkpoint locks, `quest advise`, and `next revise`/`next decide` are gone, so skip `--unlock` and the `revise`, `decide`, and `locked` dispositions below.
 
 ## Plan
 
@@ -28,5 +28,5 @@ Implementation:
 ## Related
 
 - [Extract quest admit and split wait, setup, and hook into clean subcommands](/quest/m1/cli-redesign/subcommand-cleanup-admit-wait-setup-hook.md) - hosts reviewer readiness under `quest admit --probe`
-- [Switch CLI operational reads to POST /ingest/pr-state and delete embedded SQL](/quest/m1/cli-redesign/cli-pr-state-client.md) - removes `progressSql` and `GET /ingest/review-decisions` special-casing from `review/`
-- [Build zero-dep schema combinators in protocol and replace hand-rolled validators](/quest/m1/cli-redesign/protocol-schema-combinators.md) - replaces `parseState`, `verdict`, and `advise` schema duplication
+- [Switch CLI operational reads to POST /ingest/pr-state and delete embedded SQL](/quest/m1/cli-redesign/cli-pr-state-client.md) - removes the `postedLevel` query from `review/`
+- [Build zero-dep schema combinators in protocol and replace hand-rolled validators](/quest/m1/cli-redesign/protocol-schema-combinators.md) - replaces `parseState` and `verdict` schema duplication
