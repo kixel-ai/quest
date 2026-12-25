@@ -1,0 +1,101 @@
+import { parseArgs } from "node:util";
+import { type CandidateCheck, parseCandidateCheck } from "./land";
+import type { WatchOptions } from "./land-watch";
+
+/** What `quest-land --help` prints. */
+export const HELP = `Usage: quest-land [options]
+
+Watch GitHub’s merge queue or run the batch-and-bisect queue on one base.
+
+Options:
+  --root <path>                Repository checkout (default: ".")
+  --base <branch>              Base branch (default: repository default)
+  --method <method>            On the own queue, land each PR as a squash commit
+                               or a merge commit (choices: "squash", "merge",
+                               default: "squash")
+  --batch-size <count>         On the own queue, the most picks one candidate
+                               builds and lands together; above 1 only with
+                               --method squash (default: 8 with --method squash,
+                               1 with --method merge)
+  --timeout <minutes>          On the own queue, fail a candidate still building
+                               after this long (default: 60)
+  --state <path>               Private daemon state directory (default:
+                               <owner>-<repo>@<base> under $STATE_DIRECTORY or
+                               the XDG state home)
+  --app-id <id>                GitHub App id
+  --generator <path>           Credential-free sandbox executable for the base’s
+                               [land.generated] command
+  --alert-url <url>            Post a JSON alert here for each PR dropped
+                               unrepaired and each red or regressed landing's
+                               quest filed, with the bearer token in
+                               $QUEST_ALERT_TOKEN or the alert-token systemd
+                               credential
+  --refuse-forks               Eject forks before sending builds to a private
+                               runner
+  --candidate-check <context>  On the own queue, a required check context
+                               produced only on the candidate branch, omitted
+                               from PR-head admission while still required on
+                               the candidate tip; pin an app with "<context>
+                               (from app <id|any>)" when ambiguous (repeatable)
+                               (default: [])
+  -h, --help                   display help for command
+`;
+
+/** The checkout and `watch` options that `args` name, or null when they ask for help. Throws why on a usage error. */
+export function parseOptions(args: string[]): { root: string; options: WatchOptions } | null {
+	const { values } = parseArgs({
+		args,
+		strict: true,
+		allowPositionals: false,
+		options: {
+			root: { type: "string", default: "." },
+			base: { type: "string" },
+			method: { type: "string", default: "squash" },
+			"batch-size": { type: "string" },
+			timeout: { type: "string", default: "60" },
+			state: { type: "string", default: "" },
+			"app-id": { type: "string" },
+			generator: { type: "string" },
+			"alert-url": { type: "string" },
+			"refuse-forks": { type: "boolean" },
+			"candidate-check": { type: "string", multiple: true },
+			help: { type: "boolean", short: "h" },
+		},
+	});
+	if (values.help) return null;
+	const { root, base, method, state, generator } = values;
+	const appId = values["app-id"];
+	if (appId === undefined) throw new Error("--app-id <id> is required");
+	if (method !== "squash" && method !== "merge") throw new Error("--method must be squash or merge");
+	const batchSize =
+		values["batch-size"] === undefined
+			? method === "squash"
+				? 8
+				: 1
+			: positiveInteger("--batch-size", values["batch-size"]);
+	if (batchSize > 1 && method === "merge") throw new Error("--batch-size above 1 needs --method squash");
+	const candidateChecks: CandidateCheck[] | undefined = values["candidate-check"]?.map(parseCandidateCheck);
+	return {
+		root,
+		options: {
+			base,
+			method,
+			timeout: positiveInteger("--timeout", values.timeout),
+			state,
+			appId,
+			generator,
+			refuseForks: values["refuse-forks"],
+			batchSize,
+			candidateChecks,
+			alertUrl: values["alert-url"],
+		},
+	};
+}
+
+/** `value` as a positive, safe integer, or an error naming its `flag`. */
+function positiveInteger(flag: string, value: string): number {
+	const count = Number(value);
+	if (!/^\d+$/.test(value) || !Number.isSafeInteger(count) || count <= 0)
+		throw new Error(`${flag} must be a positive safe integer`);
+	return count;
+}

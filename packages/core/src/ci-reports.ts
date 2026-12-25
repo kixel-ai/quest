@@ -5,7 +5,6 @@
 
 import type { CiBenchmark } from "@kixel-ai/quest-protocol/ci";
 import { isPackageUnitName, unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
-import { SaxesParser } from "saxes";
 
 /** One report directory: its task and crate, and its files' paths. */
 export interface ReportDir {
@@ -136,6 +135,7 @@ export function readMetrics(text: string, head: string): MetricsPoint[] {
 /** A child of `testcase` that says it failed, and one that says it failed before a retry passed. */
 const FAILED = new Set(["failure", "error", "rerunFailure", "rerunError"]);
 const FLAKY = new Set(["flakyFailure", "flakyError"]);
+const SKIPPED = new Set(["skipped"]);
 
 /** One testcase, as its report named it. */
 export interface Testcase {
@@ -146,63 +146,60 @@ export interface Testcase {
 	status: "passed" | "failed" | "flaky" | "skipped";
 }
 
+/** One whitespace run, declaration, processing instruction, or comment before a document's doctype or root. */
+const PROLOG = /\s+|<\?[\s\S]*?\?>|<!--[\s\S]*?-->/y;
+
+/**
+ * The root element of an XML document. Throws why on XML that is not well formed or a DTD, which `Bun.XML` would expand
+ * and leave out of its tree.
+ */
+function parseXml(text: string): Bun.XML.Node {
+	PROLOG.lastIndex = 0;
+	let root = 0;
+	while (PROLOG.test(text)) root = PROLOG.lastIndex;
+	if (text.startsWith("<!DOCTYPE", root)) throw new Error("it declares a DTD");
+	return Bun.XML.parse(text, { compact: false });
+}
+
+/** An element's child elements, leaving out its text, comments, and processing instructions. */
+const elements = (node: Bun.XML.Node): Bun.XML.Node[] =>
+	node.children.filter((child) => typeof child === "object" && "name" in child);
+
 /**
  * Each testcase of a JUnit report, in order. Throws why on XML that is not well formed, a DTD, a root other than
  * `testsuites` or `testsuite`, a testcase outside a testsuite, or a testcase with no name.
  */
 export function readJunit(text: string): Testcase[] {
-	const parser = new SaxesParser();
-	const suites: string[] = [];
+	const root = parseXml(text);
+	if (root.name !== "testsuites" && root.name !== "testsuite")
+		throw new Error(`its root is ${root.name}, not testsuites or testsuite`);
 	const found: Testcase[] = [];
-	let test: { suite: string; name: string; failed: boolean; flaky: boolean; skipped: boolean } | null = null;
-	const stack: string[] = [];
-	const fail = (why: string): never => {
-		throw new Error(why);
-	};
-	parser.on("doctype", () => fail("it declares a DTD"));
-	parser.on("opentag", (tag) => {
-		const parent = stack.at(-1);
-		if (parent === undefined && tag.name !== "testsuites" && tag.name !== "testsuite")
-			fail(`its root is ${tag.name}, not testsuites or testsuite`);
-		stack.push(tag.name);
-		const attr = (key: string) => {
-			const value = tag.attributes[key];
-			return typeof value === "string" ? value : "";
-		};
-		if (tag.name === "testsuite") suites.push(attr("name"));
-		else if (tag.name === "testcase") {
-			if (test !== null || suites.length === 0) fail("a testcase is outside a testsuite");
-			if (attr("name") === "") fail("a testcase has no name");
-			test = {
-				suite: attr("classname") || (suites.at(-1) ?? ""),
-				name: attr("name"),
-				failed: false,
-				flaky: false,
-				skipped: false,
-			};
-		} else if (test !== null && parent === "testcase") {
+	/** Reads the testcases in `node`, whose innermost testsuite is `suite`, null outside one. */
+	const visit = (node: Bun.XML.Node, suite: string | null, inTest: boolean) => {
+		const { name = "", classname } = node.attributes;
+		const children = elements(node);
+		if (node.name === "testcase") {
+			if (suite === null || inTest) throw new Error("a testcase is outside a testsuite");
+			if (name === "") throw new Error("a testcase has no name");
 			// Only the testcase's own children say how it ended, not, say, a `<failure>` inside its `<system-out>`.
-			if (FAILED.has(tag.name)) test.failed = true;
-			else if (FLAKY.has(tag.name)) test.flaky = true;
-			else if (tag.name === "skipped") test.skipped = true;
+			const has = (outcomes: Set<string>) => children.some((child) => outcomes.has(child.name));
+			const status = has(FAILED) ? "failed" : has(FLAKY) ? "flaky" : has(SKIPPED) ? "skipped" : "passed";
+			found.push({ suite: classname || suite, name, status });
 		}
-	});
-	parser.on("closetag", (tag) => {
-		stack.pop();
-		if (tag.name === "testsuite") suites.pop();
-		if (tag.name !== "testcase" || test === null) return;
-		const { suite, name, failed, flaky, skipped } = test;
-		test = null;
-		found.push({ suite, name, status: failed ? "failed" : flaky ? "flaky" : skipped ? "skipped" : "passed" });
-	});
-	// A handler's refusal and saxes' own, for XML that is not well formed, both throw out of here.
-	parser.write(text).close();
+		for (const child of children)
+			visit(child, node.name === "testsuite" ? name : suite, inTest || node.name === "testcase");
+	};
+	visit(root, null, false);
 	return found;
 }
 
-/** Text escaped for an XML attribute value or character data. */
-const escapeXml = (text: string): string =>
-	text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+/** `node` without the comments and processing instructions in it. */
+const stripped = (node: Bun.XML.Node): Bun.XML.Node => ({
+	...node,
+	children: node.children.flatMap((child): Bun.XML.Node["children"] =>
+		typeof child === "string" ? [child] : "name" in child ? [stripped(child)] : [],
+	),
+});
 
 /**
  * A JUnit report's outermost testsuites grouped by `key` of each one's name, each group written as a `<testsuites>`
@@ -210,45 +207,22 @@ const escapeXml = (text: string): string =>
  * outside a testsuite drop out. Throws why on XML that is not well formed or a DTD.
  */
 export function splitJunit<K = string>(text: string, key: (suite: string) => K): Map<K, string> {
-	const parser = new SaxesParser();
-	const groups = new Map<K, string[]>();
-	let out: string[] | null = null;
-	let depth = 0;
-	/** The depth of the open outermost testsuite, or -1 outside one. */
-	let suiteDepth = -1;
-	parser.on("doctype", () => {
-		throw new Error("it declares a DTD");
-	});
-	parser.on("opentag", (tag) => {
-		depth++;
-		if (suiteDepth < 0 && tag.name === "testsuite") {
-			suiteDepth = depth;
-			const name = typeof tag.attributes.name === "string" ? tag.attributes.name : "";
-			const group = key(name);
-			if (!groups.has(group)) groups.set(group, []);
-			out = groups.get(group)!;
+	const groups = new Map<K, Bun.XML.Node[]>();
+	const visit = (node: Bun.XML.Node) => {
+		if (node.name !== "testsuite") {
+			for (const child of elements(node)) visit(child);
+			return;
 		}
-		if (out === null) return;
-		const attributes = Object.entries(tag.attributes)
-			.map(([name, value]) => ` ${name}="${escapeXml(String(value))}"`)
-			.join("");
-		out.push(`<${tag.name}${attributes}>`);
-	});
-	parser.on("text", (value) => out?.push(escapeXml(value)));
-	parser.on("cdata", (value) => out?.push(escapeXml(value)));
-	parser.on("closetag", (tag) => {
-		out?.push(`</${tag.name}>`);
-		if (depth === suiteDepth) {
-			suiteDepth = -1;
-			out = null;
-		}
-		depth--;
-	});
-	parser.write(text).close();
+		const group = key(node.attributes.name ?? "");
+		const suites = groups.get(group) ?? [];
+		suites.push(stripped(node));
+		groups.set(group, suites);
+	};
+	visit(parseXml(text));
 	return new Map(
-		[...groups].map(([group, parts]) => [
+		[...groups].map(([group, children]) => [
 			group,
-			`<?xml version="1.0" encoding="UTF-8"?>\n<testsuites>${parts.join("")}</testsuites>\n`,
+			`<?xml version="1.0" encoding="UTF-8"?>\n${Bun.XML.stringify({ name: "testsuites", attributes: {}, children })}\n`,
 		]),
 	);
 }

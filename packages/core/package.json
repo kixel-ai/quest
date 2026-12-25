@@ -13,8 +13,7 @@
 		"mdast-util-gfm-strikethrough": "2.0.1",
 		"mdast-util-gfm-table": "2.0.1",
 		"micromark-extension-gfm-strikethrough": "2.1.0",
-		"micromark-extension-gfm-table": "2.1.2",
-		"saxes": "6.0.0"
+		"micromark-extension-gfm-table": "2.1.2"
 	},
 	"scripts": {
 		"test": "cd ../.. && bun test --parallel --timeout 300000 packages/core/"

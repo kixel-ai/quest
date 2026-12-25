@@ -685,7 +685,7 @@ test("a report Kixel Quest's reader would refuse is named", () => {
 	];
 	for (const [why, name, text] of refused) expect(problem(name, text), why).toBe(why);
 	// A truncated file is not well formed.
-	expect(problem("junit.xml", "<testsuites><testsuite>")).toMatch(/unclosed tag/);
+	expect(problem("junit.xml", "<testsuites><testsuite>")).toMatch(/Missing closing tag/);
 });
 
 // The real CLI and the real gate, admitted at once so a loaded host does not hold the test.
