@@ -1,0 +1,203 @@
+// What the `quest next` tests share: quest trees, PR states, and a decision's facts.
+
+import { expect } from "bun:test";
+import { type Doc, parse, type Size } from "@kixel-ai/quest-core/doc";
+import type { PullFiles, Status } from "@kixel-ai/quest-core/forge";
+import { handBackWaits } from "@kixel-ai/quest-core/pr-body";
+import { type CheckedWait, type WaitingQuest, waiting } from "@kixel-ai/quest-core/unblocked";
+import { type NextFacts, nextAction, type PullState, plan as planned } from "../src/pr/next";
+import type { Routine } from "../src/pr/routine";
+import type { PullState as RecordedPull } from "../src/telemetry/pr-state";
+import { described, TODAY } from "./fixture";
+
+export const HEAD = "a".repeat(40);
+export const OLD = "b".repeat(40);
+export const AT = "2026-12-20T00:00:00Z";
+export const LATER = "2026-12-21T00:00:00Z";
+export const QUEUE_WORKFLOW =
+	"on:\n  push:\n    branches: [quest-queue/main/candidate]\njobs:\n  build:\n    name: Queue build\n    uses: ./.github/workflows/build.yml\n";
+export const PULL_WORKFLOW = "on:\n  pull_request:\njobs:\n  lint:\n    runs-on: x\n";
+
+/** `plan`, whose actions `quest schema next` describes. */
+export const plan = (given: NextFacts) => planned(given).map((action) => described(nextAction, action));
+
+/** Base quests by file name under `quest/m0/`, each a body after its Goal. */
+export function tree(quests: Record<string, string> = {}, size: Size = "S"): Doc[] {
+	return [
+		parse("quest/README.md", "# Quests\n\n## Goal\n\nAll.\n"),
+		parse("quest/m0/README.md", "# m0\n\n## Goal\n\nWork.\n"),
+		...Object.entries(quests).map(([name, body]) =>
+			parse(`quest/m0/${name}`, `# [${size}] ${name}\n\n## Goal\n\nWork.\n${body}`),
+		),
+	];
+}
+
+export const check = (name: string, required = true, result = "failure") => ({ name, required, result, url: null });
+
+export type Given = Partial<Omit<Status, "checks">> & {
+	checks?: Partial<Status["checks"]>;
+	branch?: string;
+	/** The head repository, the upstream unless a fork. */
+	from?: string;
+	body?: string;
+	files?: string[];
+	sweep?: Partial<PullFiles>;
+	waits?: CheckedWait[];
+	resolvesThreads?: boolean;
+	workflows?: string[];
+	optOut?: string;
+	routine?: Routine | null;
+	parkable?: boolean;
+	recorded?: RecordedPull;
+};
+
+/** A writer's ready PR that passes every mechanical gate, changed by `given`. */
+export function pull(given: Given = {}, number = 1): PullState {
+	const { branch = "quest/m0/a", from = "o/r", body = "", files = ["src/a.ts"], sweep, checks, ...rest } = given;
+	const { waits = handBackWaits(body), resolvesThreads = false, workflows = [QUEUE_WORKFLOW], ...others } = rest;
+	const { optOut = null, routine = null, parkable = true, recorded = null, ...status } = others;
+	const url = `https://github.com/o/r/pull/${number}`;
+	return {
+		sweep: { number, url, files, changes: {}, headSha: HEAD, base: "main", idleSince: LATER, ...sweep },
+		pull: { branch, head: from, body },
+		waits,
+		resolvesThreads,
+		workflows,
+		optOut,
+		routine,
+		parkable,
+		recorded,
+		status: {
+			url,
+			author: { login: "writer", access: "write" },
+			state: "open",
+			draft: false,
+			head: HEAD,
+			mergeable: "mergeable",
+			mergeState: "blocked",
+			reviewDecision: null,
+			autoMerge: null,
+			mergeQueue: null,
+			landingStopped: null,
+			reviews: [],
+			checkpoints: [],
+			reviewRecord: { state: "current", head: HEAD, localReview: true, askFirst: [] },
+			securityPass: null,
+			securityPassExempt: false,
+			decisions: "clear",
+			reactions: [],
+			threads: [],
+			signals: [],
+			afkUnsure: 0,
+			holds: [],
+			starterHold: null,
+			idleSince: LATER,
+			idleAge: "1 day ago",
+			idleReason: "actionable",
+			duplicates: [],
+			...status,
+			checks: { state: "success", passed: 1, failing: [], pending: [], expected: [], ...checks },
+		},
+	};
+}
+
+export function facts(given: Partial<NextFacts> = {}): NextFacts {
+	return {
+		repository: "o/r",
+		viewer: "writer",
+		push: true,
+		docs: tree({ "a.md": "" }),
+		prefix: "",
+		pulls: [],
+		waiting: [],
+		claims: [{ branch: "quest/m0/a", url: "https://github.com/o/r/pull/1" }],
+		today: TODAY,
+		now: Date.parse(LATER),
+		host: { os: "linux", arch: "x86_64", nix: true },
+		afk: false,
+		rotation: [],
+		...given,
+	};
+}
+
+/** The one action for a PR, as `action: codes [judge]`. */
+export function decide(given: Given, context: Partial<NextFacts> = {}): string {
+	const [item, ...rest] = plan(facts({ pulls: [pull(given)], ...context })).filter(({ pr }) => pr !== null);
+	expect(rest).toEqual([]);
+	const judge = item!.judge.map(({ gate }) => gate).filter((gate) => !ALWAYS.includes(gate));
+	const afk = item!.action === "ask_human" && item!.afk !== null ? ` ${item!.afk}` : "";
+	return `${item!.action}: ${item!.reasons.map(({ code }) => code).join(" ")}${afk}${judge.length ? ` [${judge.join(" ")}]` : ""}`;
+}
+
+/** The gates every merge candidate leaves to the coordinator. */
+export const ALWAYS = ["plan_override", "pivot", "trust_boundary", "irreversible"];
+
+export const thread = {
+	id: "T",
+	path: "a.ts",
+	line: 1,
+	outdated: false,
+	lastAuthor: "bot",
+	url: "https://github.com/o/r/pull/1#t",
+};
+export const signal = {
+	kind: "decision" as const,
+	url: "https://github.com/o/r/pull/1#c",
+	author: "writer",
+	text: "Maintainer decision",
+};
+export const hold = { label: "quest:active", token: "L", takenAt: AT, age: "3 hours ago", eventUrl: null };
+
+export const stopped = (reason: string, at = LATER) => ({ landingStopped: { reason, actor: "queue", at } });
+export const waits = (items: string) => ({ draft: true, body: `## Waiting\n\n${items}\n` });
+export const DECISION = "- Maintainer: which?\n  - One (Recommended) - why\n  - Two - why not";
+export const stale: CheckedWait = {
+	line: 1,
+	party: "moq-dev/moq",
+	kind: "prose",
+	text: "lands #1",
+	evidence: [{ kind: "pr-merged", ref: "moq-dev/moq#1", detail: "merged" }],
+};
+
+export const quest = (body = "", title = "[S] New") => `# ${title}\n\n## Goal\n\nWork.\n${body}`;
+
+export const starts = (docs: Doc[]) =>
+	plan(facts({ docs, claims: [] })).flatMap((item) => (item.action === "dispatch_start" ? [item] : []));
+
+/** `waiting`'s base entries, with `evidence` on the waits of `cleared` quests. */
+export const listed = (docs: Doc[], cleared: string[] = []): WaitingQuest[] =>
+	waiting(docs, TODAY).map((quest) => ({
+		...quest,
+		waits: quest.waits.map((wait) => ({ ...wait, evidence: cleared.includes(quest.path!) ? stale.evidence : [] })),
+	}));
+
+/** Kixel Quest's record of a PR whose last run left findings of `severities` open. */
+export function recorded(severities: ("low" | "medium" | "high")[], arm: "A" | "B" | null = null): RecordedPull {
+	const finding = (severity: "low" | "medium" | "high", index: number, open = true) => ({
+		turn: "claude:s:1",
+		finding: index + 1,
+		severity,
+		file: "a.ts",
+		line: 1,
+		title: "t",
+		body: "b",
+		open,
+		outcome: null,
+		reason: null,
+		carriedTo: null,
+	});
+	const attempt = (findings: ReturnType<typeof finding>[]) => ({
+		level: "M" as const,
+		seats: [{ id: "claude:s:1", seat: "pick" as const, score: 5, open: true, findings }],
+		handBack: false,
+	});
+	const fixed = finding("high", severities.length, false);
+	return {
+		writers: { models: [], arm, cohort: arm && "m-try" },
+		// Only the last run's open findings are work left.
+		progress: {
+			attempts: [attempt([finding("high", 0)]), attempt([...severities.map((each, i) => finding(each, i)), fixed])],
+			skipped: false,
+		},
+	};
+}

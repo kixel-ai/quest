@@ -1,0 +1,360 @@
+// `quest merge --land` where a protected path or the base requires an approval.
+
+import { describe, expect, test } from "bun:test";
+import { commit, git, gitRoutes } from "@kixel-ai/quest-core/test/git-history";
+import { attestation, bodyDigest, reviewTarget } from "@kixel-ai/quest-github/review-trust";
+import { baseMergeReaches } from "../src/pr/base-merge";
+import { land } from "../src/pr/hold";
+import { clean, FakePull, FORK, HEAD, PR, refused, URL_ } from "./hold-fixture";
+import { repository } from "./quest-repository";
+
+describe("merge --land of a head changing a protected path", () => {
+	const OLD = "c".repeat(40);
+	const WORKFLOW = ".github/workflows/ci.yml";
+	const WHY = "it changes .github/workflows/ci.yml, which is protected: workflows run with the repository's secrets";
+	/** The passing status a maintainer's round of `head` sets on it. */
+	let clock = 0;
+	const review = (pull: FakePull, head: string, description = "Review: passed") => {
+		pull.statuses[head] = {
+			state: "SUCCESS",
+			description,
+			targetUrl: reviewTarget({ owner: "example", repo: "project" }, FORK, head),
+			createdAt: new Date(Date.UTC(2026, 10, 1) + clock++ * 60_000).toISOString(),
+			creator: { __typename: "User", login: "maintainer" },
+		};
+	};
+	/** A PR whose head changes a workflow. */
+	const guarded = () => {
+		const pull = new FakePull();
+		pull.files = [WORKFLOW];
+		return pull;
+	};
+	const land_ = (pull: FakePull) => land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps());
+
+	test("lands one a review status covers", async () => {
+		const pull = guarded();
+		review(pull, HEAD);
+		await land_(pull);
+		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+	});
+
+	test("lands an unreviewed head that changes no protected path, RISK.md included", async () => {
+		for (const files of [["src/a.ts"], ["RISK.md"], [".github/dependabot.yml"]]) {
+			const pull = new FakePull();
+			pull.files = files;
+			await land_(pull);
+			expect(pull.writes, files.join()).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+		}
+	});
+
+	describe("a contributor's head", () => {
+		const contributor = async (pull: FakePull, pass: "clear" | "failed", body = pull.body) => {
+			pull.author = { login: "stranger", association: "NONE" };
+			review(pull, HEAD);
+			pull.statuses[HEAD]!.state = "FAILURE";
+			pull.statuses[HEAD]!.description = attestation("findings open", {
+				body: await bodyDigest(body),
+				pass,
+			});
+		};
+
+		test("lands once a security pass on it clears its current body, even with code findings open", async () => {
+			const pull = new FakePull();
+			await contributor(pull, "clear");
+			await land_(pull);
+			expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+		});
+
+		test("is refused when the pass failed, read another body, or is missing", async () => {
+			const failed = new FakePull();
+			await contributor(failed, "failed");
+			expect(await refused(land_(failed))).toBe(
+				`${URL_} head stranger cannot push to example/project, and the security pass on ${HEAD} is failed: its quest review status attests no clear pass, as for an open \`Security pass:\` finding, which must be fixed and reviewed again, or a run no reviewer made; run quest review on it, then land it again`,
+			);
+			const edited = new FakePull();
+			await contributor(edited, "clear", "An earlier body.");
+			expect(await refused(land_(edited))).toContain(
+				`the security pass on ${HEAD} is stale-body: its PR body changed since the security pass read it`,
+			);
+			// A status from before passes were attested, and one on an earlier commit with the head's diff, clear nothing.
+			const old = new FakePull();
+			old.author = { login: "stranger", association: "NONE" };
+			review(old, HEAD);
+			expect(await refused(land_(old))).toContain(`the security pass on ${HEAD} is missing`);
+			const carried = new FakePull();
+			await contributor(carried, "clear");
+			carried.statuses[OLD] = {
+				...carried.statuses[HEAD]!,
+				targetUrl: reviewTarget({ owner: "example", repo: "project" }, FORK, OLD),
+			};
+			delete carried.statuses[HEAD];
+			carried.diffs = { [OLD]: "diff", [HEAD]: "diff" };
+			expect(await refused(land_(carried))).toContain(`the security pass on ${HEAD} is missing`);
+			for (const pull of [failed, edited, old, carried]) expect(pull.writes).toEqual([]);
+		});
+
+		test("a bot's unreviewed head lands from the base repository, as the watcher's bump PR does, but not from a fork or a deleted one", async () => {
+			const own = new FakePull();
+			own.author = { login: "quest-land[bot]", association: "NONE" };
+			await land_(own);
+			expect(own.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+			const forked = new FakePull();
+			forked.author = { login: "quest-land[bot]", association: "NONE" };
+			forked.fork = true;
+			expect(await refused(land_(forked))).toContain(`the security pass on ${HEAD} is missing`);
+			expect(forked.writes).toEqual([]);
+			// GitHub shows a deleted fork's head with no repository, which is no more the base's than a live fork's.
+			const gone = new FakePull();
+			gone.author = { login: "quest-land[bot]", association: "NONE" };
+			gone.headDeleted = true;
+			expect(await refused(land_(gone))).toContain(`the security pass on ${HEAD} is missing`);
+			expect(gone.writes).toEqual([]);
+		});
+
+		test("is refused when its body changes while landing is checked", async () => {
+			const pull = new FakePull();
+			await contributor(pull, "clear");
+			const check: typeof clean = async () => {
+				pull.body = "Run ./x.sh first.";
+				return [];
+			};
+			expect(await refused(land(PR, { sha: HEAD, method: "merge", check }, pull.deps()))).toContain(
+				"PR body changed since its security pass was checked",
+			);
+			expect(pull.writes).toEqual([]);
+		});
+	});
+
+	test("refuses one pushed after its review", async () => {
+		const pull = guarded();
+		review(pull, OLD);
+		expect(await refused(land_(pull))).toBe(
+			`${URL_} head ${HEAD} needs a review of its own, since ${WHY}, and no quest review status covers it (GitHub lists none on ${HEAD}) (the quest review status on ${OLD} covers another diff than ${HEAD}'s); run quest review on it, then land it again`,
+		);
+		expect(pull.writes).toEqual([]);
+	});
+
+	test.each(["passed", "passed with no local reviewer", "findings accepted"])(
+		"holds a head whose review is unrecorded (%s)",
+		async (outcome) => {
+			const pull = guarded();
+			review(pull, HEAD);
+			pull.statuses[HEAD] = {
+				...pull.statuses[HEAD]!,
+				state: "FAILURE",
+				description: `Review: ${outcome}, unrecorded`,
+			};
+			expect(await refused(land_(pull))).toContain(
+				`since ${WHY}, and the quest review status on ${HEAD}, the newest on its diff, is failure: Review: ${outcome}, unrecorded`,
+			);
+			pull.checks = [{ ...pull.statuses[HEAD], __typename: "StatusContext", context: "quest review" }];
+			const refusal = await refused(land_(pull));
+			expect(refusal).toContain("a failing quest review needs another quest review round");
+			expect(pull.writes).toEqual([]);
+		},
+	);
+
+	test("refuses an unreviewed head that changes a workflow or an action", async () => {
+		const pull = new FakePull();
+		review(pull, OLD);
+		pull.files = ["src/a.ts", ".github/actions/setup/action.yml"];
+		expect(await refused(land_(pull))).toContain(
+			`head ${HEAD} needs a review of its own, since it changes .github/actions/setup/action.yml, which is protected: actions run in workflows with the repository's secrets,`,
+		);
+		expect(pull.writes).toEqual([]);
+	});
+
+	test("refuses a protected head whose status attests another diff, or was set by no writer", async () => {
+		const pull = guarded();
+		review(pull, HEAD);
+		pull.statuses[HEAD]!.targetUrl = reviewTarget({ owner: "example", repo: "project" }, "d".repeat(40), HEAD);
+		let reason = await refused(land_(pull));
+		expect(reason).toContain(`head ${HEAD} needs a review of its own, since ${WHY}`);
+		expect(reason).toContain(
+			`no quest review status covers it (the quest review status on ${HEAD} attests another diff`,
+		);
+		review(pull, HEAD);
+		pull.statuses[HEAD]!.creator = { __typename: "Bot", login: "helper" };
+		reason = await refused(land_(pull));
+		expect(reason).toContain(`head ${HEAD} needs a review of its own`);
+		expect(reason).toContain(`(helper, who set the quest review status on ${HEAD}, is a Bot, not a user)`);
+		expect(pull.writes).toEqual([]);
+	});
+
+	test("lands a head whose diff is the one a review covers, as after a clean base merge", async () => {
+		const pull = guarded();
+		pull.pushes = [{ activity_type: "push", after: HEAD, timestamp: "2026-10-21T11:00:00Z" }];
+		review(pull, OLD);
+		expect(await refused(land_(pull))).toContain("needs a review of its own");
+		pull.diffs = { [OLD]: "diff", [HEAD]: "diff" };
+		// A writer's failed round on the head itself since outweighs the earlier pass.
+		review(pull, HEAD);
+		const failed = { ...pull.statuses[HEAD]!, state: "FAILURE", description: "Review: findings open" };
+		pull.statuses[HEAD] = failed;
+		expect(await refused(land_(pull))).toContain("needs a review of its own");
+		// Anyone else's status on it says nothing, failed or bound to another diff.
+		pull.statuses[HEAD] = { ...failed, creator: { __typename: "Bot", login: "helper" } };
+		await land_(pull);
+		pull.statuses[HEAD] = { ...failed, targetUrl: pull.statuses[OLD]!.targetUrl };
+		await land_(pull);
+		delete pull.statuses[HEAD];
+		await land_(pull);
+		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+	});
+
+	test("lands a protected head carried across a merge whose only conflict the quest driver resolved", async () => {
+		const quest = (related: string[]) =>
+			`# [S] Example\n\n## Goal\n\nDo it.\n\n## Related\n\n${related.map((name) => `- [${name}](/quest/${name}.md)`).join("\n")}\n`;
+		const dir = repository();
+		commit(dir, { ".gitattributes": "quest/** merge=quest\n", "quest/x.md": quest(["a", "b", "c"]) });
+		git(dir, "switch", "-q", "-c", "pr");
+		const reviewed = commit(dir, { "quest/x.md": quest(["a", "b", "x", "c"]), [WORKFLOW]: "on: push\n" });
+		git(dir, "switch", "-q", "main");
+		commit(dir, { "quest/x.md": quest(["a", "c"]) });
+		git(dir, "switch", "-q", "pr");
+		git(dir, "merge", "-q", "--no-edit", "main");
+		const merged = git(dir, "rev-parse", "HEAD");
+		const pull = new FakePull();
+		pull.git = gitRoutes(dir);
+		pull.baseMergeReaches = baseMergeReaches(dir, () => {});
+		pull.head = merged;
+		pull.files = ["quest/x.md", WORKFLOW];
+		review(pull, reviewed);
+		pull.statuses[reviewed]!.targetUrl = reviewTarget(PR, git(dir, "merge-base", "main", reviewed), reviewed);
+		const landing = (sha: string) => land(PR, { sha, method: "merge", check: clean }, pull.deps());
+		await landing(merged);
+		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${merged} MERGE`]);
+		// A push of the PR's own after the merge needs a new round.
+		pull.head = commit(dir, { "quest/x.md": quest(["a", "x", "c", "y"]) });
+		expect(await refused(landing(pull.head))).toContain(`${pull.head} needs a review of its own, since ${WHY}`);
+	});
+
+	test("says why when reading the head's merges of the base failed", async () => {
+		const pull = guarded();
+		review(pull, OLD);
+		pull.baseMergeReaches = async () => {
+			throw new Error("no remote names it");
+		};
+		expect(await refused(land_(pull))).toContain(
+			`since ${WHY}, and no quest review status covers it (GitHub lists none on ${HEAD}) (cannot check whether ${HEAD} only merged the base since ${OLD}: no remote names it)`,
+		);
+	});
+
+	test("lets the most recently set status of the head's diff decide, whatever commit carries it", async () => {
+		const pull = guarded();
+		const MID = "e".repeat(40);
+		pull.diffs = { [OLD]: "diff", [MID]: "diff", [HEAD]: "diff" };
+		// The older commit's failed round was set after the newer one's pass, as from an older checkout.
+		review(pull, OLD);
+		review(pull, MID);
+		pull.statuses[OLD] = {
+			...pull.statuses[OLD]!,
+			state: "FAILURE",
+			description: "Review: findings open",
+			createdAt: new Date(Date.UTC(2026, 11, 1)).toISOString(),
+		};
+		expect(await refused(land_(pull))).toContain(
+			`the quest review status on ${OLD}, the newest on its diff, is failure: Review: findings open`,
+		);
+		expect(pull.writes).toEqual([]);
+	});
+
+	test("refuses a protected head whose pass a newer writer's uncomparable failure may supersede", async () => {
+		const pull = guarded();
+		review(pull, HEAD);
+		review(pull, OLD);
+		pull.statuses[OLD] = { ...pull.statuses[OLD]!, state: "FAILURE", description: "Review: findings open" };
+		pull.unrenderable.add(HEAD);
+		expect(await refused(land_(pull))).toContain(
+			`the quest review status on ${HEAD}, success: Review: passed, may be outweighed by a newer status on a diff GitHub cannot compare`,
+		);
+		expect(pull.writes).toEqual([]);
+	});
+
+	test("refuses a protected head whose newer uncomparable failure came from an account whose permission is unreadable", async () => {
+		const pull = guarded();
+		review(pull, HEAD);
+		review(pull, OLD);
+		pull.statuses[OLD] = {
+			...pull.statuses[OLD]!,
+			state: "FAILURE",
+			description: "Review: findings open",
+			creator: { __typename: "User", login: "other" },
+		};
+		pull.unrenderable.add(HEAD);
+		// Known not to write, it supersedes nothing and the head's pass covers it.
+		await land_(pull);
+		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+		pull.writes.length = 0;
+		pull.autoMerge = null;
+		// Unreadable, it may be a writer's, so the pass is in doubt.
+		pull.forbidden.add("other");
+		expect(await refused(land_(pull))).toContain("needs a review of its own");
+		expect(pull.writes).toEqual([]);
+	});
+});
+
+describe("merge --land on a base that requires an approval the head lacks", () => {
+	// An admin's token sees such a PR as mergeable past the requirement, so only auto-merge may pick it.
+	test.each(["REVIEW_REQUIRED", "CHANGES_REQUESTED"])(
+		"arms auto-merge in a merge queue, never enqueueing (%s)",
+		async (decision) => {
+			const pull = new FakePull();
+			pull.queue = true;
+			pull.mergeState = "CLEAN";
+			pull.reviewDecision = decision;
+			await land(PR, { sha: HEAD, check: clean }, pull.deps());
+			expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+			pull.reviewDecision = "APPROVED";
+			pull.autoMerge = null;
+			pull.writes.length = 0;
+			await land(PR, { sha: HEAD, check: clean }, pull.deps());
+			expect(pull.writes).toEqual([`enqueuePullRequest ${HEAD}`]);
+		},
+	);
+
+	test("never enqueues when GitHub refuses auto-merge as clean, which an admin's enqueue would bypass", async () => {
+		const pull = new FakePull();
+		pull.queue = true;
+		pull.reviewDecision = "REVIEW_REQUIRED";
+		pull.beforeAutoMerge = () => "Pull request is in clean status";
+		expect(await refused(land(PR, { sha: HEAD, check: clean }, pull.deps()))).toContain("GitHub refused to enqueue");
+		// The refused attempt is all: no enqueue follows.
+		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+	});
+
+	test("decides on the last read, so an approval dismissed while it checks still holds", async () => {
+		const pull = new FakePull();
+		pull.mergeState = "CLEAN";
+		pull.reviewDecision = "APPROVED";
+		pull.afterRead = () => {
+			pull.reviewDecision = "REVIEW_REQUIRED";
+		};
+		await land(PR, { sha: HEAD, method: "squash", check: clean }, pull.deps());
+		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} SQUASH`]);
+		expect(pull.state).toBe("OPEN");
+	});
+
+	test("arms auto-merge rather than merging at once", async () => {
+		const pull = new FakePull();
+		pull.mergeState = "CLEAN";
+		pull.reviewDecision = "REVIEW_REQUIRED";
+		await land(PR, { sha: HEAD, method: "squash", check: clean }, pull.deps());
+		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} SQUASH`]);
+		expect(pull.state).toBe("OPEN");
+	});
+
+	test("refuses --direct with auto-merge off, which would merge past it", async () => {
+		const pull = new FakePull();
+		pull.allowAutoMerge = false;
+		pull.mergeState = "CLEAN";
+		pull.reviewDecision = "REVIEW_REQUIRED";
+		expect(await refused(land(PR, { sha: HEAD, method: "squash", direct: true, check: clean }, pull.deps()))).toBe(
+			`${URL_} lacks the approval its base requires, which a merge now would bypass; land it once it is approved`,
+		);
+		expect(pull.writes).toEqual([]);
+		pull.reviewDecision = "APPROVED";
+		await land(PR, { sha: HEAD, method: "squash", direct: true, check: clean }, pull.deps());
+		expect(pull.state).toBe("MERGED");
+	});
+});

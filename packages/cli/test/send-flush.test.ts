@@ -1,0 +1,289 @@
+// When a flush runs, waits, and leaves its request to another.
+
+import { expect, mock, spyOn, test } from "bun:test";
+import * as childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { flush, schedule } from "../src/telemetry/flush";
+import * as staleness from "../src/telemetry/release";
+import { flushRequest, HEARTBEAT_INTERVAL, queue } from "../src/telemetry/send";
+import { RECORDS_INTERVAL, startFlush } from "../src/telemetry/start-flush";
+import { checkout, flushing, home, pending, sender, session, stopped, URL_ } from "./send-fixture";
+
+test("a failing group never keeps the flush alive: the next trigger after its backoff retries it", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	// Kixel Quest keeps failing until the third upload.
+	const sent = sender(env, () => (sent.uploads.length < 3 ? 500 : 200), [session("s1", "quest/m0/a")]);
+	sent.deps.interval = 40 * 60_000;
+	const { run, log, passes, waits, locks } = flushing(sent);
+	const start = sent.clock.now;
+	expect(await run()).toBe(false);
+	expect(log[0]).toContain("tried again by the first flush after 40 minutes");
+	expect(log[1]).toBe(`sent a heartbeat naming 1 ended sessions to ${URL_}/ingest/heartbeats`);
+	// One pass, then the lock is let go with the group still backing off.
+	expect(passes).toEqual([start]);
+	expect(waits).toEqual([]);
+	expect(locks.size).toBe(0);
+	expect(pending(env)).toHaveLength(1);
+	// A stop a minute later waits out the interval; its group still backs off and sits that pass out.
+	sent.clock.now += 60_000;
+	queue(stopped(root), env);
+	expect(await run()).toBe(true);
+	expect(passes).toEqual([start, start + RECORDS_INTERVAL]);
+	expect(sent.uploads).toHaveLength(1);
+	expect(pending(env)).toHaveLength(2);
+	// A trigger after the backoff sends both stops, failing once more and then recovering on the next trigger.
+	sent.clock.now = start + 40 * 60_000;
+	expect(await run()).toBe(false);
+	sent.clock.now = start + 200 * 60_000;
+	expect(await run()).toBe(true);
+	expect(sent.uploads).toHaveLength(3);
+	expect(pending(env)).toEqual([]);
+	expect(waits).toEqual([RECORDS_INTERVAL - 60_000]);
+});
+
+test("a flush that finds another running leaves it the request, which it takes up an interval later", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	let second: Promise<boolean> | undefined;
+	const sent = sender(env, 200, [session("s1", "quest/m0/a")], () => {
+		if (sent.uploads.length !== 1) return;
+		// Queued while the first pass uploads, then requested by a flush that finds the lock held.
+		queue(stopped(root), env);
+		second = other.run();
+	});
+	const first = flushing(sent);
+	const other = { run: () => first.run({ ...first.deps }) };
+	const start = sent.clock.now;
+	expect(await first.run()).toBe(true);
+	expect(await second).toBe(true);
+	expect(first.log).toContain("another flush is running, which takes up this request");
+	expect(first.passes).toEqual([start, start + RECORDS_INTERVAL]);
+	expect(pending(env)).toEqual([]);
+	expect(first.locks.size).toBe(0);
+});
+
+test("a request made as the running flush releases its lock is taken up, not stranded", async () => {
+	const env = home();
+	const root = checkout();
+	const sent = sender(env, 200, [session("s1", "quest/m0/a")]);
+	let releases = 0;
+	const first = flushing(sent, () => {
+		if (++releases > 1) return;
+		// Requested after the runner's last check, by a flush that still finds the lock held.
+		queue(stopped(root), env);
+		void schedule({ ...first.deps, lock: async () => null }, () => {});
+	});
+	expect(await first.run()).toBe(true);
+	expect(releases).toBe(2);
+	expect(sent.uploads).toHaveLength(1);
+	expect(pending(env)).toEqual([]);
+});
+
+test("a flush started within the interval of the last pass waits for it, and a clock set back waits for nothing", async () => {
+	const env = home();
+	const sent = sender(env, 200, []);
+	const start = sent.clock.now;
+	const { run, passes, waits, log } = flushing(sent);
+	await run();
+	sent.clock.now += 5 * 60_000;
+	await run();
+	expect(passes).toEqual([start, start + RECORDS_INTERVAL]);
+	expect(waits).toEqual([RECORDS_INTERVAL - 5 * 60_000]);
+	expect(log).toContain(`waiting until ${new Date(start + RECORDS_INTERVAL).toISOString()} for the next pass`);
+	sent.clock.now = start - 60_000;
+	await run();
+	expect(passes.at(-1)).toBe(start - 60_000);
+	expect(waits).toHaveLength(1);
+});
+
+test("a flush run by hand or a timer makes one pass however many requests arrive, and never waits", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	// A busy host: a session stops during every upload.
+	const sent = sender(env, 200, [session("s1", "quest/m0/a")], () => queue(stopped(root), env));
+	const { once, passes, waits, log, locks } = flushing(sent);
+	const start = sent.clock.now;
+	expect(await once()).toBe(true);
+	expect(sent.uploads).toHaveLength(1);
+	expect(existsSync(flushRequest(env))).toBe(true);
+	// Within the interval it only says when the next pass is due, leaving the request.
+	sent.clock.now += RECORDS_INTERVAL - 1;
+	expect(await once()).toBe(true);
+	expect(log.at(-1)).toBe(
+		`the next pass is due at ${new Date(start + RECORDS_INTERVAL).toISOString()}, so this request waits for a later flush`,
+	);
+	expect(passes).toEqual([start]);
+	expect(existsSync(flushRequest(env))).toBe(true);
+	sent.clock.now += 1;
+	expect(await once()).toBe(true);
+	expect(passes).toEqual([start, start + RECORDS_INTERVAL]);
+	expect(waits).toEqual([]);
+	expect(locks.size).toBe(0);
+});
+
+test("a stop during a timer's pass gets its own scheduler, so the request outlives the timer", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	let scheduler: Promise<boolean> | undefined;
+	const sent = sender(env, 200, [session("s1", "quest/m0/a")], () => {
+		if (sent.uploads.length !== 1) return;
+		queue(stopped(root), env);
+		// The timer's pass ends well within the interval the scheduler waits out.
+		scheduler = first.run({
+			...first.deps,
+			sleep: async (ms) => {
+				await timer;
+				await first.deps.sleep(ms);
+			},
+		});
+	});
+	const first = flushing(sent);
+	const start = sent.clock.now;
+	const timer = first.once();
+	expect(await timer).toBe(true);
+	expect(await scheduler).toBe(true);
+	expect(first.log).not.toContain("another flush is running, which takes up this request");
+	expect(first.passes).toEqual([start, start + RECORDS_INTERVAL]);
+	expect(pending(env)).toEqual([]);
+	expect(first.locks.size).toBe(0);
+});
+
+test("a pass killed midway leaves its request due at once, and a completed one keeps only what arrived during it", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	const sent = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const { deps, once, run, passes } = flushing(sent);
+	const start = sent.clock.now;
+	let reached = () => {};
+	const uploading = new Promise<void>((resolve) => {
+		reached = resolve;
+	});
+	// A killed process runs nothing more: its pass never settles, and the kernel frees its lock.
+	void flush(
+		{
+			...deps,
+			lock: async () => async () => {},
+			fetch: (async () => {
+				reached();
+				return new Promise<Response>(() => {});
+			}) as unknown as typeof fetch,
+		},
+		() => {},
+	);
+	await uploading;
+	expect(existsSync(flushRequest(env))).toBe(false);
+	// The next scheduler repeats it without waiting out the interval, as one with no new request of its own would.
+	sent.clock.now += 1000;
+	expect(await run()).toBe(true);
+	expect(passes).toEqual([start + 1000]);
+	expect(sent.uploads).toHaveLength(1);
+	expect(pending(env)).toEqual([]);
+	expect(readdirSync(join(flushRequest(env), "..")).sort()).toEqual(["passed"]);
+
+	// A pass that throws outside its steps keeps the request too.
+	sent.clock.now += RECORDS_INTERVAL;
+	const release = spyOn(staleness, "staleRelease").mockRejectedValue(new Error("disk full"));
+	try {
+		await expect(once()).rejects.toThrow("disk full");
+	} finally {
+		release.mockRestore();
+	}
+	expect(passes).toEqual([start + 1000]);
+	expect(await once()).toBe(true);
+	expect(passes).toEqual([start + 1000, start + 1000 + RECORDS_INTERVAL]);
+});
+
+test("a flush run by hand or a timer never waits for a running pass", async () => {
+	const env = home();
+	const sent = sender(env, 200, []);
+	const { once, waits, log, locks, passes } = flushing(sent);
+	locks.add(join(flushRequest(env), "..", "lock"));
+	expect(await once()).toBe(true);
+	expect(log).toEqual(["another flush is sending, so this one leaves its request for a later flush"]);
+	expect([waits, passes]).toEqual([[], []]);
+	expect(existsSync(flushRequest(env))).toBe(true);
+});
+
+// Intercepts one spawn, without starting a process to wait for. Bun applies a module mock to the modules that already
+// imported `node:child_process`, which a spy on its exports does not reach.
+const spawning: { instead?: (...args: unknown[]) => EventEmitter } = {};
+const realChildProcess = { ...childProcess };
+mock.module("node:child_process", () => ({
+	...realChildProcess,
+	default: realChildProcess,
+	spawn: (...args: Parameters<typeof realChildProcess.spawn>) =>
+		spawning.instead ? spawning.instead(...args) : realChildProcess.spawn(...args),
+}));
+
+test("the flush Quest starts in the background is the scheduler", () => {
+	const spawned: unknown[][] = [];
+	let detached = false;
+	const child = Object.assign(new EventEmitter(), {
+		unref: () => {
+			detached = true;
+		},
+	});
+	spawning.instead = (...args) => {
+		spawned.push(args);
+		return child;
+	};
+	const env = home();
+	try {
+		startFlush(env, ["/opt/quest.js", "/opt/bun"]);
+	} finally {
+		spawning.instead = undefined;
+	}
+	expect(spawned).toEqual([
+		[
+			"/opt/bun",
+			["--no-env-file", "/opt/quest.js", "records", "flush", "--schedule"],
+			{ cwd: homedir(), env, detached: true, stdio: "ignore", windowsHide: true },
+		],
+	]);
+	expect(detached).toBe(true);
+	// One that cannot start leaves its request for the next trigger rather than failing the hook.
+	expect(() => child.emit("error", new Error("ENOENT"))).not.toThrow();
+});
+
+test("a flush that fails outside its steps leaves the failure for the next stop hook", async () => {
+	const env = home();
+	const { deps, run } = flushing(sender(env, 200, []));
+	deps.lock = async () => {
+		throw new Error("flock is not installed");
+	};
+	await expect(run()).rejects.toThrow("flock is not installed");
+	expect(readFileSync(join(env.XDG_STATE_HOME!, "quest", "records", "failure"), "utf8")).toBe(
+		"a records flush failed, so queued records wait: flock is not installed\n",
+	);
+});
+
+test("a scheduler rechecks the request after losing the pass lock to a flush run by hand", async () => {
+	const sent = sender(home(), 200, []);
+	const { deps, run, log } = flushing(sent);
+	let raced = false;
+	await run({
+		...deps,
+		lock: async (path) => {
+			if (!raced && path === join(flushRequest(deps.env), "..", "lock")) {
+				raced = true;
+				await flush(deps, () => {});
+				// What only a second pass would send again.
+				sent.beats.length = 0;
+				sent.clock.now += HEARTBEAT_INTERVAL;
+			}
+			return deps.lock(path);
+		},
+	});
+	expect(raced).toBe(true);
+	expect(sent.beats).toEqual([]);
+	expect(log).toEqual([]);
+});

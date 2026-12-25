@@ -1,0 +1,229 @@
+// How `quest next` ranks hosts for each action.
+
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import type { Size } from "@kixel-ai/quest-core/doc";
+import type { HostProbe } from "../src/ci/probe";
+import { hostList } from "../src/commands/arguments";
+import { type ProbedHost, probeFleet, rankFleet } from "../src/pr/fleet";
+import { nextAction, nextLine } from "../src/pr/next";
+import * as models from "../src/review/models";
+import { described } from "./fixture";
+import { AT, facts, plan, pull, starts, tree } from "./next-fixture";
+
+afterEach(() => {
+	mock.restore();
+});
+
+const GiB = 2 ** 30;
+
+/** An idle Linux host whose every CLI runs, changed by `given`. */
+function probed(host: string, given: Partial<HostProbe> & { load?: number; headroom?: number } = {}): ProbedHost {
+	const { load = 0, headroom = 32, ...rest } = given;
+	const probe: HostProbe = {
+		os: "linux",
+		arch: "x86_64",
+		nix: true,
+		memory: { total: 64 * GiB, available: 64 * GiB, need: 4 * GiB, headroom: headroom * GiB },
+		pending: 0,
+		cpu: { budget: 40, running: 0, runningCpu: load, queued: 0, queuedCpu: 0, backlog: false, pressure: null },
+		ready: true,
+		reason: null,
+		reviewers: { claude: { state: "ready" }, codex: { state: "ready" } },
+		...rest,
+	};
+	return { host, probe, error: null };
+}
+
+/** The first quest's fleet, ranked hosts by name and excluded ones with why. */
+function fleetOf(probes: ProbedHost[], body = "", size: Size = "S") {
+	const [item] = rankFleet(starts(tree({ "a.md": body }, size)), probes);
+	const { ranked, excluded } = item!.fleet!;
+	return {
+		ranked,
+		names: ranked.map(({ host }) => host),
+		excluded: excluded.map(({ host, why }) => `${host}: ${why}`),
+	};
+}
+
+const percent = (remainingPercent: number) => ({ remainingPercent, updatedAt: AT });
+const bad = (state: "missing" | "logged-out" | "unsupported" | "unavailable") => ({ state, error: "why" });
+const all = { claude: { state: "ready" }, codex: { state: "ready" } } as const;
+
+test("hosts rank by room, then load, then memory, and one that cannot be probed comes last", () => {
+	const { ranked, names } = fleetOf([
+		{ host: "down", probe: null, error: "Connection refused" },
+		probed("full", { ready: false, reason: "queue" }),
+		probed("loaded", { load: 20 }),
+		probed("small", { headroom: 8 }),
+		probed("pending", { pending: 1, headroom: 60 }),
+		probed("big", { headroom: 48 }),
+	]);
+	expect(names).toEqual(["big", "small", "pending", "loaded", "full", "down"]);
+	expect(ranked.at(-1)).toMatchObject({ ready: null, load: null, error: "Connection refused" });
+	expect(ranked[3]).toMatchObject({ ready: true, load: 0.5, entry: 0, error: null });
+});
+
+test("a host is excluded when its review sandbox is broken or too few reviewers can run", () => {
+	const { names, excluded } = fleetOf(
+		[
+			probed("broken", { reviewers: { ...all, codex: bad("unsupported") } }),
+			probed("alone", { reviewers: { ...all, codex: bad("missing") } }),
+			probed("spent", { quota: { claude: percent(0) } }),
+			probed("sound"),
+			// A quest there that reports no reviewers says nothing against it.
+			probed("older", { reviewers: undefined as never }),
+		],
+		"",
+		"M",
+	);
+	expect(names).toEqual(["sound", "older"]);
+	expect(excluded).toEqual([
+		"broken: codex cannot review there: why",
+		"alone: too few reviewers can run: codex missing",
+		"spent: too few reviewers can run: claude limited",
+	]);
+	// S seats Claude alone, so only a host where no reviewer runs, or Claude's sandbox is broken, is out.
+	const codexless = { ...all, codex: bad("missing") };
+	const small = fleetOf([
+		probed("alone", { reviewers: codexless }),
+		probed("broken", { reviewers: { ...all, claude: bad("unsupported") } }),
+		probed("none", { reviewers: { ...codexless, claude: bad("logged-out") } }),
+	]);
+	expect(small.names).toEqual(["alone"]);
+	expect(small.excluded).toEqual([
+		"broken: claude cannot review there: why",
+		"none: too few reviewers can run: claude logged-out, codex missing",
+	]);
+});
+
+test("SSH hides a macOS login and Codex's Windows sandbox, so neither excludes a remote host", () => {
+	const mac = { os: "macos" as const, reviewers: { ...all, claude: bad("logged-out") } };
+	const windows = { os: "windows" as const, reviewers: { ...all, codex: bad("unsupported") } };
+	expect(fleetOf([probed("mac", mac), probed("win", windows)], "", "M")).toMatchObject({
+		names: ["mac", "win"],
+		ranked: [{ entry: 0 }, { entry: 0 }],
+	});
+	expect(fleetOf([probed("local", mac)], "", "M").names).toEqual([]);
+	expect(fleetOf([probed("local", windows)], "", "M").names).toEqual([]);
+});
+
+test("a host runs the first entry it can, naming those passed over, and ranks below one with room that runs a better entry", () => {
+	const [opus, astra, neon] = models.WRITERS.S;
+	const spent = { claude: percent(0) };
+	const { ranked, excluded } = fleetOf([
+		probed("astra", { quota: spent }),
+		probed("full", { ready: false, reason: "queue" }),
+		// Its model has quota left, whatever the provider's total says.
+		probed("model", { load: 35, quota: { claude: { ...percent(0), models: { [opus!.model]: percent(5) } } } }),
+		probed("none", { quota: { ...spent, codex: percent(0) } }),
+	]);
+	expect(ranked.map(({ host, entry }) => [host, entry])).toEqual([
+		["model", 0],
+		["astra", 1],
+		["full", 0],
+	]);
+	expect(ranked[1]!.routeCommand).toBe(
+		`quest records route --size S --harness codex --model ${astra!.model} --effort ${astra!.effort} --role implementing --passed claude/${opus!.model}/${opus!.effort}=limited`,
+	);
+	expect(excluded).toHaveLength(1);
+	// Antigravity's small quota spreads its work: the most left first, then unknown.
+	spyOn(models, "questWriters").mockReturnValue({ role: "advice", arm: null, cohort: null, models: [neon!] });
+	const left = (host: string, load: number, quota?: number) =>
+		probed(host, { load, ...(quota !== undefined && { quota: { agy: percent(quota) } }) });
+	expect(fleetOf([left("unknown", 0), left("some", 1, 40), left("most", 20, 90)]).names).toEqual([
+		"most",
+		"some",
+		"unknown",
+	]);
+});
+
+test("a quest's hosts exclude any other platform, and one nobody can tell", () => {
+	const hosts = "\n## Hosts\n\n- linux - KVM\n- aarch64 - NEON\n- nix\n";
+	const { names, excluded } = fleetOf(
+		[
+			probed("arm", { arch: "aarch64" }),
+			probed("x64"),
+			probed("mac", { os: "macos", arch: "aarch64" }),
+			probed("bare", { arch: "aarch64", nix: false }),
+			{ host: "down", probe: null, error: "refused" },
+		],
+		hosts,
+	);
+	expect(names).toEqual(["arm"]);
+	expect(excluded).toEqual([
+		"x64: is x86_64, not aarch64",
+		"mac: runs macos, not linux",
+		"bare: has no nix",
+		"down: unknown whether it meets the quest's hosts: refused",
+	]);
+});
+
+test("each action counts on its first host before the next is ranked, and only dispatches get a fleet", () => {
+	const docs = tree({ "a.md": "", "b.md": "", "c.md": "", "d.md": "" });
+	const probes = [probed("one"), probed("two", { load: 2, headroom: 8 })];
+	const pulls = [pull({ mergeable: "conflicting" }, 1), pull({ branch: "x/y" }, 2)];
+	const found = rankFleet(plan(facts({ docs, pulls, claims: [] })), probes).map((action) =>
+		described(nextAction, action),
+	);
+	expect(found.map(({ action, fleet }) => `${action} ${fleet?.ranked[0]?.host ?? "-"}`)).toEqual([
+		"merge_candidate -",
+		"dispatch_iterate one",
+		"dispatch_start two",
+		"dispatch_start one",
+		"dispatch_start two",
+		"dispatch_start one",
+	]);
+	expect(found[1]!.fleet!.ranked[0]).toMatchObject({
+		entry: 0,
+		routeCommand: expect.stringMatching(/ --size XS .* --role iterating$/),
+	});
+	// A review has no size to pick a model by.
+	const [review] = rankFleet(plan(facts({ pulls: [pull({ reviewRecord: null })] })), probes);
+	expect(review).toMatchObject({
+		action: "dispatch_review",
+		fleet: { ranked: [{ entry: null, routeCommand: null }, {}] },
+	});
+	// Two's memory holds two agents, one of them already placed.
+	expect([3, 5].map((i) => found[i]!.fleet!.ranked[1])).toMatchObject([
+		{ host: "two", ready: true },
+		{ host: "two", ready: false },
+	]);
+	expect(nextLine(found[1]!)).toEndWith("\thosts one, two");
+	// The caller's probes are its own.
+	expect(probes[0]!.probe!.pending).toBe(0);
+});
+
+test("every host is probed at once, through a login shell first, and a failure is that host's alone", async () => {
+	const snapshot = JSON.stringify(probed("x").probe);
+	const calls: string[] = [];
+	const found = await probeFleet(
+		["local", "sh", "cmd", "down", "old", "hung", "noisy"],
+		{},
+		{
+			local: async () => probed("local").probe!,
+			remote: async (host, command) => {
+				const login = command.startsWith("exec ");
+				calls.push(`${host} ${login ? "login" : "plain"}`);
+				if (host === "down") return { code: 255, stdout: "", stderr: "** warning\nssh: Connection refused\n" };
+				if (host === "hung") return { code: null, stdout: "", stderr: "no answer within 30s" };
+				if (host === "old") return { code: 0, stdout: "{}\n", stderr: "" };
+				if (host === "cmd" && login) return { code: 1, stdout: "", stderr: "'exec' is not recognized" };
+				return { code: 0, stdout: `${host === "noisy" ? "Welcome!\r\n" : ""}${snapshot}\r\n`, stderr: "" };
+			},
+		},
+	);
+	expect(found.map(({ host, error }) => [host, error])).toEqual([
+		["local", null],
+		["sh", null],
+		["cmd", null],
+		["down", "ssh: Connection refused"],
+		["old", expect.stringContaining("upgrade quest there")],
+		["hung", "no answer within 30s"],
+		["noisy", null],
+	]);
+	expect(calls.sort()).toEqual(
+		["cmd login", "cmd plain", "down login", "hung login", "noisy login", "old login", "sh login"].sort(),
+	);
+	expect(hostList("local, me@box")).toEqual(["local", "me@box"]);
+	for (const list of ["", "local,", "-oProxyCommand=x", "a,a", "a b"]) expect(() => hostList(list)).toThrow();
+});

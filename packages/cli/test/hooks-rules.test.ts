@@ -1,0 +1,400 @@
+// The calls `quest hook` denies or rewrites before a tool runs.
+
+import { afterEach, expect, mock, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
+import { agyHook, CLAUDE_HOOKS, CODEX_HOOKS, hook } from "../src/quest/hooks";
+import { RULES, USER_ASKED } from "../src/quest/rules";
+import { initRepository } from "./fixture";
+import { agyInput, checkout, sampled } from "./hooks-fixture";
+
+afterEach(() => {
+	mock.restore();
+});
+
+const EM_DASH = String.fromCharCode(0x2014);
+
+test("PreToolUse denies a call that breaks a checked rule, only where the repository uses Quest", () => {
+	const cwd = checkout(`${REFERENCE_LINE}\n`);
+	const deps = sampled();
+	const call = {
+		hook_event_name: "PreToolUse",
+		cwd,
+		session_id: "s1",
+		tool_use_id: "t1",
+		tool_name: "Bash",
+		tool_input: { command: "git push" },
+	};
+	const output = JSON.parse(hook(call, deps));
+	expect(output.hookSpecificOutput).toMatchObject({ hookEventName: "PreToolUse", permissionDecision: "deny" });
+	expect(output.hookSpecificOutput.permissionDecisionReason).toContain("refspec");
+	expect(hook({ ...call, tool_input: { command: "git push origin refs/heads/a:refs/heads/a" } }, deps)).toBe("");
+	expect(hook({ ...call, cwd: checkout(null) }, deps)).toBe("");
+	expect(() => hook({ hook_event_name: "PreToolUse", cwd }, deps)).toThrow("tool_name");
+});
+
+test("PreToolUse gives a leading push its refspec in Claude Code and Codex, and Antigravity runs it as is", () => {
+	const root = initRepository();
+	writeFileSync(join(root, "AGENTS.md"), `${REFERENCE_LINE}\n`);
+	execFileSync("git", ["-C", root, "symbolic-ref", "HEAD", "refs/heads/a"]);
+	const deps = sampled();
+	const pushed = "git push origin refs/heads/a:refs/heads/a";
+	const run = (command: string, codex = false) => {
+		const tool_input = { command, description: "Push" };
+		const call = { hook_event_name: "PreToolUse", cwd: root, session_id: "s1", tool_name: "Bash", tool_input };
+		return JSON.parse(hook(call, { ...deps, codex })).hookSpecificOutput;
+	};
+	const updatedInput = { command: pushed, description: "Push" };
+	// Claude Code keeps asking its own permission; Codex refuses a rewrite without an allow.
+	expect(run("git push")).toEqual({ hookEventName: "PreToolUse", updatedInput });
+	expect(run("git push", true)).toEqual({ hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput });
+	expect(run("git push && quest implementer").updatedInput.command).toBe(
+		`${pushed} && quest implementer --claude-session 's1'`,
+	);
+	expect(agyHook(agyInput(root, "run_command", { CommandLine: "git push" }))).toBe("");
+	// On the default branch, every harness denies it until the user asks.
+	execFileSync("git", ["-C", root, "symbolic-ref", "HEAD", "refs/heads/main"]);
+	const reason = run("git push").permissionDecisionReason;
+	expect(reason).toStartWith(RULES.base);
+	expect(run("git push", true).permissionDecisionReason).toBe(reason);
+	expect(agyDenial(agyHook(agyInput(root, "run_command", { CommandLine: "git push" })))).toBe(reason);
+	expect(run(`${USER_ASKED} git push`).updatedInput.command).toBe(
+		`${USER_ASKED} git push origin refs/heads/main:refs/heads/main`,
+	);
+});
+
+test("PreToolUse denies a question dialog that recommends no option, in Claude Code and Codex", () => {
+	const cwd = checkout(`${REFERENCE_LINE}\n`);
+	const deps = sampled();
+	const ask = (tool_name: string, labels: string[], extra = {}) =>
+		hook(
+			{
+				hook_event_name: "PreToolUse",
+				cwd,
+				session_id: "s1",
+				tool_use_id: "t1",
+				tool_name,
+				tool_input: {
+					questions: [{ question: "Which?", header: "Pick", options: labels.map((label) => ({ label })) }],
+				},
+				...extra,
+			},
+			deps,
+		);
+	const codex = { turn_id: "turn-1" };
+	for (const [tool, extra] of [
+		["AskUserQuestion", {}],
+		["request_user_input", codex],
+		["request_user_input_async", codex],
+	] as const) {
+		const output = JSON.parse(ask(tool, ["Keep it", "Drop it"], extra));
+		expect(output.hookSpecificOutput).toEqual({
+			hookEventName: "PreToolUse",
+			permissionDecision: "deny",
+			permissionDecisionReason: RULES.recommend,
+		});
+		expect(ask(tool, ["Keep it (Recommended)", "Drop it"], extra)).toBe("");
+	}
+});
+
+const agyDenial = (output: string) => {
+	const parsed = JSON.parse(output);
+	expect(Object.keys(parsed)).toEqual(["decision", "reason"]);
+	expect(parsed.decision).toBe("deny");
+	return parsed.reason as string;
+};
+
+test("T3 delegation requires an explicit route remotely or from Antigravity in repositories with a quest tree", () => {
+	const cwd = checkout(null);
+	const root = dirname(dirname(cwd));
+	const remote = { environmentId: "remote" };
+	const route = { providerInstanceId: "antigravity", model: "gemini" };
+	const agy = { ANTIGRAVITY_CONVERSATION_ID: "c1" };
+	const reason = "Set both target.providerInstanceId and target.model when delegating remotely or from Antigravity.";
+	const call = (args: Record<string, unknown>, env: NodeJS.ProcessEnv, denied: boolean) => {
+		for (const [codex, tool_name] of [
+			[false, "mcp__t3-code__delegate_task"],
+			[true, "mcp__t3_code__delegate_task"],
+		] as const) {
+			const result = hook({ hook_event_name: "PreToolUse", cwd, tool_name, tool_input: args }, { env, codex });
+			if (denied)
+				expect(JSON.parse(result).hookSpecificOutput).toMatchObject({
+					permissionDecision: "deny",
+					permissionDecisionReason: reason,
+				});
+			else expect(result).toBe("");
+		}
+		const result = agyHook(
+			agyInput(cwd, "call_mcp_tool", { ServerName: "t3-code", ToolName: "delegate_task", Arguments: args }),
+			env,
+		);
+		if (denied) expect(agyDenial(result)).toBe(reason);
+		else expect(result).toBe("");
+	};
+	writeFileSync(join(root, "AGENTS.md"), REFERENCE_LINE);
+	call({ target: remote }, agy, false);
+	rmSync(join(root, "AGENTS.md"));
+	mkdirSync(join(root, "quest"));
+	writeFileSync(join(root, "quest", "README.md"), "# Quests");
+	call({}, {}, false);
+	call({}, agy, true);
+	call({ target: remote }, {}, true);
+	call({ target: { ...remote, model: route.model } }, {}, true);
+	call({ target: { ...remote, providerInstanceId: route.providerInstanceId } }, {}, true);
+	call({ target: { ...remote, ...route } }, agy, false);
+	call({ target: route }, agy, false);
+	expect(
+		agyHook(agyInput(cwd, "call_mcp_tool", { ServerName: "other", ToolName: "delegate_task", Arguments: {} }), agy),
+	).toBe("");
+	expect(
+		agyHook(agyInput(cwd, "call_mcp_tool", { ServerName: "t3-code", ToolName: "task_status", Arguments: {} }), agy),
+	).toBe("");
+});
+
+test("no harness delegates at max effort, locally or remotely, in a repository using Quest", () => {
+	const cwd = checkout(REFERENCE_LINE);
+	const root = dirname(dirname(cwd));
+	const reason = "Never delegate at `max` effort; use a stronger model instead.";
+	const route = { providerInstanceId: "p", model: "m" };
+	const reasons = (target: Record<string, unknown>, at = cwd) => {
+		const args = { target };
+		const results = [
+			hook({ hook_event_name: "PreToolUse", cwd: at, tool_name: "mcp__t3-code__delegate_task", tool_input: args }),
+			hook(
+				{ hook_event_name: "PreToolUse", cwd: at, tool_name: "mcp__t3_code__delegate_task", tool_input: args },
+				{ env: {}, codex: true },
+			),
+		].map((result) =>
+			result === "" ? null : (JSON.parse(result).hookSpecificOutput.permissionDecisionReason as string),
+		);
+		const agy = agyHook(
+			agyInput(at, "call_mcp_tool", { ServerName: "t3-code", ToolName: "delegate_task", Arguments: args }),
+			{ ANTIGRAVITY_CONVERSATION_ID: "c1" },
+		);
+		return [...results, agy === "" ? null : agyDenial(agy)];
+	};
+	const all = (value: string | null) => [value, value, value];
+	const check = () => {
+		for (const id of ["effort", "reasoningEffort", "thought_level"]) {
+			for (const options of [
+				{ [id]: "max" },
+				[
+					{ id: "fast", value: true },
+					{ id, value: "max" },
+				],
+			]) {
+				expect(reasons({ ...route, options })).toEqual(all(reason));
+				expect(reasons({ ...route, environmentId: "remote", options })).toEqual(all(reason));
+			}
+			expect(reasons({ ...route, options: { [id]: "xhigh" } })).toEqual(all(null));
+			expect(reasons({ ...route, options: [{ id, value: "xhigh" }] })).toEqual(all(null));
+		}
+		for (const options of [undefined, null, "max", [null, "max"], { label: "max" }])
+			expect(reasons({ ...route, options })).toEqual(all(null));
+	};
+	check();
+	// Either the reference line or a quest tree is enough; with neither, the call is left alone.
+	rmSync(join(root, "quest"), { recursive: true });
+	check();
+	rmSync(join(root, "AGENTS.md"));
+	expect(reasons({ ...route, options: { effort: "max" } })).toEqual(all(null));
+	mkdirSync(join(root, "quest"));
+	writeFileSync(join(root, "quest", "README.md"), "# Quests");
+	check();
+});
+
+test("all PreToolUse hooks block per-job gh log downloads in Quest checkouts", () => {
+	const cwd = checkout(`${REFERENCE_LINE}\n`);
+	const deps = sampled();
+	const blocked = [
+		"gh run view --repo owner/repo --job 123 --log",
+		'for id in 1 2; do gh run view --log-failed -j "$id"; done',
+		'while read id; do (command gh run view --job="$id" --log); done',
+		"sh -c 'gh -R owner/repo run view -j123 --log'",
+		"env gh run view -vj123 --log=true",
+		"gh run --job 123 view --log",
+	];
+	const allowed = [
+		"gh run view 123 --log-failed",
+		"gh run view --job 123",
+		"gh run view --job 123 --log --help",
+		"gh run view --job 123 --log=false",
+		"gh run view --job 123 && gh run view 456 --log",
+		`${USER_ASKED} sh -c 'gh run view -j 123 --log'`,
+	];
+	for (const command of [...blocked, ...allowed]) {
+		const expected = blocked.includes(command) ? RULES.ghJobLogs : "";
+		const call = {
+			hook_event_name: "PreToolUse",
+			cwd,
+			tool_name: "Bash",
+			tool_input: { command },
+		};
+		for (const codex of [false, true]) {
+			const result = hook(call, { ...deps, codex });
+			expect(result && JSON.parse(result).hookSpecificOutput.permissionDecisionReason, command).toBe(expected);
+		}
+		const agy = agyHook(agyInput(cwd, "run_command", { CommandLine: command }));
+		expect(agy && agyDenial(agy), command).toBe(expected);
+	}
+});
+
+test("PreToolUse denies a gh body file that ignores redirected stdin, across hosts", () => {
+	const cwd = checkout(`${REFERENCE_LINE}\n`);
+	const deps = sampled();
+	const heredoc = "<<'EOF'\nbody\nEOF";
+	const blocked = [
+		`gh pr edit 21 --body-file /tmp/prbody ${heredoc}`,
+		`gh pr create --title "-F x" --body-file="$TMPDIR/body.md" ${heredoc}`,
+		`gh issue comment 3 -F body.md ${heredoc}`,
+		`gh -R owner/repo issue create -Fbody.md ${heredoc}`,
+		`gh pr create -dF body.md ${heredoc}`,
+		"gh pr review 3 -c -F body.md <<< text",
+		"gh pr comment 3 -F old.md < new.md",
+		`gh pr edit 3 -F - --body-file body.md ${heredoc}`,
+		`cd repo && url=$(gh pr create -F 'my body.md' ${heredoc}\n)`,
+		`sh -c "gh pr edit 3 -F body.md < new.md"`,
+	];
+	const allowed = [
+		`gh pr edit 21 --body-file - ${heredoc}`,
+		`gh pr edit 21 --body-file=- ${heredoc}`,
+		`gh pr edit 21 -F- ${heredoc}`,
+		`gh pr edit 21 -F /dev/stdin ${heredoc}`,
+		"gh pr edit 21 --body-file /tmp/pr-21.md",
+		"xargs -n1 gh issue comment -F body.md < issues.txt",
+		"gh pr edit 21 --body-file /tmp/pr-21.md < /dev/null",
+		"gh pr edit 21 --body-file /tmp/pr-21.md > out 2>&1",
+		`cat > /tmp/pr-21.md ${heredoc}\ngh pr edit 21 --body-file /tmp/pr-21.md`,
+		`gh pr create --body-file body.md --title "$(cat ${heredoc}\n)"`,
+		`gh pr create --title "-F x" --body-file - ${heredoc}`,
+		`gh api repos/owner/repo/pulls -F draft=true --input - ${heredoc}`,
+		`gh workflow run pr -F key=value --json ${heredoc}`,
+	];
+	for (const command of [...blocked, ...allowed]) {
+		const expected = blocked.includes(command) ? RULES.ghBodyFile : "";
+		const call = { hook_event_name: "PreToolUse", cwd, tool_name: "Bash", tool_input: { command } };
+		for (const codex of [false, true]) {
+			const result = hook(call, { ...deps, codex });
+			expect(result && JSON.parse(result).hookSpecificOutput.permissionDecisionReason, command).toBe(expected);
+		}
+		const agy = agyHook(agyInput(cwd, "run_command", { CommandLine: command }));
+		expect(agy && agyDenial(agy), command).toBe(expected);
+	}
+});
+
+test("Antigravity's PreToolUse denies exactly what Claude Code's does, naming the same rules", () => {
+	const cwd = checkout(`${REFERENCE_LINE}\n`);
+	const deps = sampled();
+	const commands = [
+		"ls -la",
+		"git status",
+		"git push origin refs/heads/a:refs/heads/a",
+		"pkill node",
+		"killall bun",
+		"git push --force origin refs/heads/a:refs/heads/a",
+		"git rebase main",
+		`${USER_ASKED} git rebase main`,
+		"git push origin a",
+		"stress-ng --cpu 8",
+		"echo x > /tmp/notes.txt",
+		`git commit -m "a ${EM_DASH} b"`,
+		"quest gate admit &",
+		"cargo test",
+	];
+	let denied = 0;
+	for (const command of commands) {
+		const claude = hook(
+			{
+				hook_event_name: "PreToolUse",
+				cwd,
+				session_id: "s1",
+				tool_use_id: "t1",
+				tool_name: "Bash",
+				tool_input: { command },
+			},
+			deps,
+		);
+		const reasons = claude === "" ? "" : (JSON.parse(claude).hookSpecificOutput.permissionDecisionReason as string);
+		const agy = agyHook(agyInput(cwd, "run_command", { CommandLine: command, WaitMsBeforeAsync: 5000 }));
+		expect([command, agy === "" ? "" : agyDenial(agy)]).toEqual([command, reasons]);
+		if (agy !== "") denied++;
+	}
+	// The list exercises both outcomes.
+	expect(denied).toBeGreaterThan(4);
+	expect(denied).toBeLessThan(commands.length);
+});
+
+test("Antigravity's PreToolUse checks its question dialogs", () => {
+	const cwd = checkout(`${REFERENCE_LINE}\n`);
+	const call = (name: string, args: Record<string, unknown>) => agyHook(agyInput(cwd, name, args));
+
+	const ask = (options: string[]) => call("ask_question", { questions: [{ question: "Which?", options }] });
+	expect(agyDenial(ask(["Keep it", "Drop it"]))).toBe(RULES.recommend);
+	expect(ask(["Keep it (Recommended)", "Drop it"])).toBe("");
+	// Antigravity's own tool description puts the mark first.
+	expect(ask(["(Recommended) Keep it", "Drop it"])).toBe("");
+	// Reading is never checked.
+	expect(call("read_file", { Path: "/tmp/x" })).toBe("");
+});
+
+test("Antigravity's PreToolUse lets everything through outside Quest, and denies when it cannot check", () => {
+	const outside = checkout(null);
+	expect(agyHook(agyInput(outside, "run_command", { CommandLine: "pkill node" }))).toBe("");
+	// A payload Quest cannot read passes outside Quest too.
+	expect(agyHook(JSON.stringify({ hookEventName: "PreToolUse", cwd: outside, tool_call: {} }))).toBe("");
+	const cwd = checkout(`${REFERENCE_LINE}\n`);
+	const failed = (text: string, why: string) => {
+		const reason = agyDenial(agyHook(text));
+		expect(reason).toStartWith("quest hook --agy failed, so it denies this call: ");
+		expect(reason).toContain(why);
+	};
+	failed("{ nope", "JSON");
+	failed(
+		JSON.stringify({ hookEventName: "PostToolUse", cwd }),
+		"handles only SessionStart, PreToolUse, and Stop, not PostToolUse",
+	);
+	failed(JSON.stringify({ hookEventName: "PreToolUse", cwd }), "toolCall.name");
+	// Antigravity before 1.5.4 names no cwd, so no repository can be told apart.
+	failed(JSON.stringify({ toolCall: { name: "run_command", args: {} } }), "upgrade Antigravity to 1.5.4 or later");
+	// A renamed argument would let the call through unchecked.
+	failed(agyInput(cwd, "run_command", { Command: "pkill node" }), "run_command has no CommandLine argument");
+	failed(agyInput(cwd, "ask_question", { Question: "Which?" }), "ask_question has no questions argument");
+	failed(
+		JSON.stringify({ hookEventName: "PreToolUse", cwd, toolCall: { name: "run_command", args: [] } }),
+		"toolCall.args",
+	);
+});
+
+test("PostToolUse events, which an older setup installed, print nothing and write nothing", () => {
+	const cwd = checkout(`${REFERENCE_LINE}\n`);
+	const deps = sampled();
+	const call = { cwd, session_id: "s1", tool_use_id: "t1", tool_name: "Bash", tool_input: { command: "ls" } };
+	for (const event of ["PostToolUse", "PostToolUseFailure"])
+		expect(hook({ ...call, hook_event_name: event, tool_response: { exitCode: 1 } }, deps)).toBe("");
+	expect(readdirSync(deps.env.XDG_STATE_HOME)).toEqual([]);
+	for (const entries of [CLAUDE_HOOKS, CODEX_HOOKS])
+		expect(entries.map((entry) => entry.event)).not.toContain("PostToolUse");
+});
+
+test("PreToolUse adds no context to reads and edits an older setup still sends it", () => {
+	const cwd = checkout(`${REFERENCE_LINE}\n`);
+	writeFileSync(join(cwd, "lib.rs"), "");
+	for (const [tool_name, tool_input] of [
+		["Read", { file_path: join(cwd, "lib.rs") }],
+		["Edit", { file_path: "/tmp/x.rs", old_string: "a", new_string: `b ${EM_DASH}` }],
+		["apply_patch", { command: "*** Begin Patch\n*** Add File: /tmp/x.ts\n+x\n*** End Patch" }],
+	] as const)
+		expect(
+			hook(
+				{ hook_event_name: "PreToolUse", cwd, session_id: "s1", tool_use_id: "t1", tool_name, tool_input },
+				sampled(),
+			),
+		).toBe("");
+});
+
+test("hook refuses malformed input and events it does not handle", () => {
+	expect(() => hook({ cwd: "/" })).toThrow("hook_event_name");
+	expect(() => hook({ hook_event_name: "Notification", cwd: "/" })).toThrow("quest setup");
+});

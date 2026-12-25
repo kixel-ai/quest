@@ -1,0 +1,469 @@
+// What the hold tests share: an in-memory PR on GitHub, with the landing check mocked.
+
+import { expect, mock } from "bun:test";
+import { Refusal } from "@kixel-ai/quest-core/forge";
+import type { BaseMergeReaches, GitHubDependencies, ObjectValue } from "@kixel-ai/quest-github/client";
+import { collaboratorPermission } from "@kixel-ai/quest-test-support/collaborator";
+import * as landedModule from "../src/pr/landed";
+
+/** The landing check itself, read before the mock replaces it. */
+export const realCheck = landedModule.landingCheck;
+// `quest merge` and `quest ready` through main would fetch the PR from GitHub to check it; these PRs exist only in memory.
+mock.module("../src/pr/landed", () => ({
+	...landedModule,
+	landingCheck: () => async () => [],
+}));
+
+export const PR = { owner: "example", repo: "project", number: 7 };
+export const URL_ = "https://github.com/example/project/pull/7";
+export const HEAD = "a".repeat(40);
+export const BASE = "b".repeat(40);
+const MERGE_GROUP = "d".repeat(40);
+/** The head's merge base with the base. */
+export const FORK = "f".repeat(40);
+/** A landing check that finds nothing. */
+export const clean = async () => [];
+
+interface Event {
+	__typename: "LabeledEvent" | "AutoMergeEnabledEvent" | "AddedToMergeQueueEvent";
+	id: string;
+	createdAt: string;
+	label?: { name: string };
+	actor?: { login: string };
+}
+
+/** One PR on GitHub: its labels, timeline, and landing state. */
+export class FakePull {
+	state = "OPEN";
+	draft = false;
+	body = "Summary.";
+	/** The PR's author as GitHub's REST API shows it. */
+	author = { login: "maintainer", association: "OWNER" };
+	fork = false;
+	/** The head's fork was deleted; GitHub then shows no head repository. */
+	headDeleted = false;
+	viewerDidAuthor = false;
+	viewerCanLabel = true;
+	head = HEAD;
+	mergeState = "BLOCKED";
+	/** GitHub's review decision, null when the base requires no review. */
+	reviewDecision: string | null = null;
+	queue = false;
+	allowAutoMerge: boolean | null = true;
+	/** The repository's merge method settings, hidden from the token when null. */
+	methods: Record<string, boolean> | null = null;
+	baseRef = "main";
+	/** The head branch's name. */
+	branch = "quest/m0/example";
+	/** Runs after each pull request read, to change it between reads. */
+	afterRead?: () => void;
+	comparison = "ahead";
+	/** Runs on each base comparison, the last request before landing. */
+	afterCompare?: () => void;
+	base = BASE;
+	readonly comparisons: string[] = [];
+	/** Check names the base branch's rulesets require. */
+	required: string[] = [];
+	/** The base branch's other ruleset rules. */
+	rules: ObjectValue[] = [];
+	/** The head's check runs, as its `statusCheckRollup` lists them. */
+	checks: ObjectValue[] = [];
+	/** The PR's reviews, threads, and comments as the signal reader reads them, and its head's commit time. */
+	activity: ObjectValue = {};
+	committed = "2026-10-21T11:00:00Z";
+	/** The head's workflow runs, as `GET /actions/runs` lists them. */
+	runs: ObjectValue[] = [];
+	autoMerge: ObjectValue | null = null;
+	pushes: ObjectValue[] = [];
+	queueEntry: ObjectValue | null = null;
+	labelId: string | null = "L";
+	/** The `quest:awaiting-pick` label's ID, null until the repository has it. */
+	pickLabelId: string | null = null;
+	/** The body as each edit left it, newest first, as `userContentEdits` lists it. */
+	edits: string[] = [];
+	/** Runs before a mutation takes effect, by name: another writer's change, or a failure when it throws. */
+	before: Record<string, () => void> = {};
+	labels: string[] = [];
+	/** The account that adds each label. */
+	labeler = "maintainer";
+	/** The PR's first commit, as a claim's. */
+	claim = "c".repeat(40);
+	events: Event[] = [];
+	/** Mutations and label writes, in order. */
+	readonly writes: string[] = [];
+	beforeAutoMerge?: () => string | undefined;
+	afterAutoMerge?: () => void;
+	dropLabelReply = false;
+	/** A label mutation's reply lists the events from before it. */
+	staleLabelReply = false;
+	/** The GraphQL error GitHub answers a pull request read with, if any. */
+	failRead?: () => ObjectValue | undefined;
+	dropLandingReply = false;
+	confirmations = 0;
+	/** The error GitHub answers `enqueuePullRequest` with, if any. */
+	beforeEnqueue?: () => { message: string; type?: string } | undefined;
+	reads = 0;
+	/** The paths the PR changes, as GitHub's compare lists them. */
+	files: string[] = [];
+	/** Which of {@link files} the PR deletes. */
+	removed = new Set<string>();
+	/** Each commit's diff from the base, by SHA; its SHA by default, so no two commits share one. */
+	diffs: Record<string, string> = {};
+	/** The commits whose diff GitHub refuses to render, as one too large. */
+	unrenderable = new Set<string>();
+	/** The accounts whose repository permission GitHub refuses to show. */
+	forbidden = new Set<string>();
+	/** The `quest review` status on each commit, as GraphQL's `StatusContext` gives it. */
+	statuses: Record<string, ObjectValue> = {};
+	backport = {
+		number: 4,
+		url: "https://github.com/example/project/pull/4",
+		state: "MERGED",
+		headRefName: "quest/m0/example",
+		headRefOid: "6".repeat(40),
+		baseRefName: "release",
+		mergeCommit: { oid: "7".repeat(40) },
+	};
+	/** A real repository's commits, trees, blobs, and comparisons other than the head's with the base. */
+	git?: (url: URL, init?: RequestInit) => Promise<Response | undefined>;
+	/** Without a repository, every commit is an ordinary one, merging nothing. */
+	baseMergeReaches: BaseMergeReaches = async () => false;
+	private clock = Date.parse("2026-10-21T12:00:00Z");
+
+	/** Add a label as GitHub does: re-adding one already on the PR records no event. */
+	label(name: string): string | undefined {
+		if (this.labels.includes(name)) return undefined;
+		this.labels.push(name);
+		return this.event("LabeledEvent", { label: { name }, actor: { login: this.labeler } });
+	}
+
+	/** Edit the body as GitHub does, whoever does it: the first edit also lists the original. */
+	edit(body: string): void {
+		if (this.edits.length === 0) this.edits = [this.body];
+		this.body = body;
+		this.edits.unshift(body);
+	}
+
+	event(type: Event["__typename"], extra: Partial<Event> = {}): string {
+		const id = `${type}_${this.events.length + 1}`;
+		this.events.push({ __typename: type, id, createdAt: new Date(this.clock++).toISOString(), ...extra });
+		return id;
+	}
+
+	deps(warnings: string[] = []): GitHubDependencies {
+		return {
+			fetch: async (input, init) => this.handle(new URL(String(input)), init ?? {}),
+			now: () => this.clock,
+			sleep: async () => undefined,
+			token: "token",
+			quota: "wait",
+			warn: (message) => warnings.push(message),
+			baseMergeReaches: (merges) => this.baseMergeReaches(merges),
+		};
+	}
+
+	private async handle(url: URL, init: RequestInit): Promise<Response> {
+		const method = init.method ?? "GET";
+		const body = init.body ? (JSON.parse(String(init.body)) as ObjectValue) : {};
+		const json = (status: number, value: unknown) => new Response(JSON.stringify(value), { status });
+		if (url.pathname === "/repos/example/project")
+			return json(200, {
+				id: 123,
+				full_name: "Example/Renamed",
+				default_branch: "main",
+				...(this.allowAutoMerge === null ? {} : { allow_auto_merge: this.allowAutoMerge }),
+				...this.methods,
+			});
+		if (url.pathname === "/graphql") {
+			const query = String(body.query);
+			if (query.includes("labels(first:100)"))
+				return json(200, {
+					data: {
+						node: {
+							labels: {
+								nodes: this.labels.map(() => ({ id: this.labelId })),
+								pageInfo: { hasNextPage: false },
+							},
+							...(query.includes("LABELED_EVENT") ? this.timeline() : {}),
+						},
+					},
+				});
+			const result = this.graphql(query, body.variables as ObjectValue);
+			if (
+				(this.dropLabelReply && query.includes("LabelsFromLabelable")) ||
+				(this.dropLabelReply && query.includes("addLabelsToLabelable"))
+			)
+				return json(502, {});
+			if (
+				this.dropLandingReply &&
+				result.data &&
+				/^mutation[\s\S]+(?:enablePullRequestAutoMerge|mergePullRequest)\(/.test(query)
+			) {
+				this.dropLandingReply = false;
+				return json(502, {});
+			}
+			return json(200, result);
+		}
+		const collaboratorMatch = /^\/repos\/example\/project\/collaborators\/([^/]+)\/permission$/.exec(url.pathname);
+		if (collaboratorMatch) {
+			const login = decodeURIComponent(collaboratorMatch[1]!);
+			return collaboratorPermission(this.forbidden.has(login) ? 403 : login === "maintainer" ? "write" : 404);
+		}
+		if (/^\/repos\/example\/project\/branches\/[\w-]+$/.test(url.pathname)) return json(200, { protection: {} });
+		if (url.pathname === "/repos/example/project/activity") return json(200, this.pushes);
+		if (url.pathname === "/repos/example/project/actions/runs" && url.searchParams.get("head_sha") === this.head)
+			return json(200, { total_count: this.runs.length, workflow_runs: this.runs });
+		const compared = /^\/repos\/example\/project\/compare\/[\w-]+\.\.\.(\w+)$/.exec(url.pathname);
+		const routed = compared?.[1] === this.head ? undefined : await this.git?.(url, init);
+		if (routed) return routed;
+		if (/^\/repos\/example\/project\/git\/ref\/heads\/[\w-]+$/.test(url.pathname))
+			return json(200, { object: { sha: this.base } });
+		if (compared && new Headers(init.headers).get("Accept") === "application/vnd.github.diff")
+			return this.unrenderable.has(compared[1]!)
+				? json(406, { message: "diff too large" })
+				: new Response(this.diffs[compared[1]!] ?? compared[1]);
+		if (compared) {
+			const files = this.files.map((filename) =>
+				this.removed.has(filename) ? { filename, status: "removed" } : { filename },
+			);
+			// Only `quest merge`'s own check of the head against the base, which asks for one commit.
+			if (compared[1] === this.head && url.search === "?per_page=1") {
+				this.comparisons.push(`${url.pathname}${url.search}`);
+				this.afterCompare?.();
+			}
+			return json(200, {
+				status: compared[1] === this.head ? this.comparison : "ahead",
+				base_commit: { sha: this.base },
+				merge_base_commit: { sha: FORK },
+				files,
+			});
+		}
+		if (/^\/repos\/example\/project\/rules\/branches\/[\w-]+$/.test(url.pathname)) {
+			const checks = this.required.map((context) => ({ context }));
+			return json(200, [
+				...(checks.length ? [{ type: "required_status_checks", parameters: { required_status_checks: checks } }] : []),
+				...this.rules,
+			]);
+		}
+		if (url.pathname === "/repos/example/project/pulls/7" && method === "GET")
+			return json(200, {
+				number: 7,
+				body: this.body,
+				user: { login: this.author.login, type: this.author.login.endsWith("[bot]") ? "Bot" : "User" },
+				author_association: this.author.association,
+				base: { ref: this.baseRef, repo: { id: 1 } },
+				head: { sha: this.head, repo: this.headDeleted ? null : { id: this.fork ? 2 : 1 } },
+			});
+		return json(404, { message: `no route for ${method} ${url.pathname}` });
+	}
+
+	private graphql(query: string, variables: ObjectValue): ObjectValue {
+		if (query.startsWith("mutation")) {
+			const name = /\{\s*(\w+)\(/.exec(query)![1];
+			try {
+				this.before[name!]?.();
+			} catch (error) {
+				return { errors: [{ message: (error as Error).message }] };
+			}
+			if (name === "createLabel") {
+				expect(variables.repository).toBe("R");
+				expect(["quest:active", "quest:awaiting-pick"]).toContain(String(variables.name));
+				const id = variables.name === "quest:active" ? "created" : "P";
+				if (variables.name === "quest:active") this.labelId = id;
+				else this.pickLabelId = id;
+				return { data: { createLabel: { label: { id } } } };
+			}
+			if (variables.id !== "PR_7") throw new Error("mutation on the wrong PR");
+			if (name === "updatePullRequest") {
+				this.edit(String(variables.body));
+				this.writes.push("edit body");
+				const nodes = this.edits.map((diff) => ({ diff }));
+				return { data: { updatePullRequest: { pullRequest: { userContentEdits: { nodes } } } } };
+			}
+			if (name === "addLabelsToLabelable" || name === "removeLabelsFromLabelable") {
+				if (!this.viewerCanLabel) return { errors: [{ type: "FORBIDDEN", message: "Must have triage access" }] };
+				expect([this.labelId, this.pickLabelId]).toContain(variables.label as string);
+				const label = variables.label === this.labelId ? "quest:active" : "quest:awaiting-pick";
+				const add = name === "addLabelsToLabelable";
+				const before = this.timeline();
+				if (add) this.label(label);
+				else this.labels = this.labels.filter((each) => each !== label);
+				this.writes.push(`${add ? "add" : "remove"} ${label}`);
+				if (!add) return { data: { removeLabelsFromLabelable: { clientMutationId: null } } };
+				const labelable = this.staleLabelReply ? before : this.timeline();
+				return { data: { addLabelsToLabelable: { labelable } } };
+			}
+			const method = variables.method ?? /mergeMethod: (\w+)/.exec(query)?.[1];
+			const body = variables.body ? ` ${String(variables.body)}` : "";
+			this.writes.push([name, variables.sha, method].filter(Boolean).join(" ") + body);
+			if (variables.sha !== undefined && variables.sha !== this.head)
+				return { errors: [{ message: "Head ref has moved" }] };
+			if (name === "markPullRequestReadyForReview") this.draft = false;
+			if (name === "mergePullRequest") this.state = "MERGED";
+			if (name === "enablePullRequestAutoMerge") {
+				const reason = this.beforeAutoMerge?.();
+				if (reason) return { errors: [{ message: reason }] };
+				// Like GitHub, enabling it again keeps the existing request and its commit body.
+				this.autoMerge ??= { enabledAt: "2026-10-21T12:00:00Z", commitBody: variables.body ?? null };
+				this.event("AutoMergeEnabledEvent");
+				this.afterAutoMerge?.();
+			}
+			if (name === "disablePullRequestAutoMerge") this.autoMerge = null;
+			if (name === "enqueuePullRequest") {
+				const error = this.beforeEnqueue?.();
+				if (error) return { errors: [error] };
+				this.queueEntry = this.entry();
+			}
+			return { data: { [name]: { pullRequest: this.landing(), mergeQueueEntry: this.queueEntry } } };
+		}
+		if (query.includes("query BodyTarget"))
+			return { data: { repository: { pullRequest: { id: "PR_7", body: this.body } } } };
+		if (query.includes("query Backport") || query.includes("query LandingComments")) {
+			expect(variables.number).toBe(this.backport.number);
+			const comments = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
+			const pullRequest = query.includes("query Backport") ? this.backport : { comments };
+			return { data: { repository: { pullRequest } } };
+		}
+		if (query.includes("query ReviewStatuses"))
+			return {
+				data: {
+					repository: {
+						pullRequest: {
+							commits: {
+								pageInfo: { hasPreviousPage: false, startCursor: null },
+								nodes: Object.entries(this.statuses).map(([oid, context]) => ({
+									commit: { oid, status: { context } },
+								})),
+							},
+						},
+					},
+				},
+			};
+		if (query.includes("query ReviewStatus")) {
+			const status = this.statuses[String(variables.sha)];
+			return {
+				data: {
+					repository: { object: { status: status === undefined ? null : { context: status } } },
+				},
+			};
+		}
+		if (query.includes("p7: pullRequest(number: 7)")) {
+			const empty = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
+			return {
+				data: {
+					repository: {
+						p7: {
+							headRefOid: this.head,
+							commits: { nodes: [{ commit: { oid: this.head, committedDate: this.committed } }] },
+							reviews: empty,
+							reviewThreads: empty,
+							comments: empty,
+							...this.activity,
+						},
+					},
+				},
+			};
+		}
+		if (query.includes("node(id: $id)")) {
+			if (query.includes("headRefOid merged")) this.confirmations++;
+			return { data: { node: this.landing() } };
+		}
+		if (query.includes("query RequiredPostersBatch(")) {
+			const rollup = {
+				statusCheckRollup: {
+					contexts: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: this.checks },
+				},
+			};
+			const entries: Record<string, unknown> = {};
+			for (const match of query.matchAll(/\b(c\d+): object\(oid: \$o\d+\)/g)) entries[match[1]!] = rollup;
+			return { data: { repository: entries } };
+		}
+		if (query.includes("statusCheckRollup"))
+			return {
+				data: {
+					repository: {
+						object: {
+							statusCheckRollup: {
+								contexts: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: this.checks },
+							},
+						},
+					},
+				},
+			};
+		this.reads++;
+		const failure = this.failRead?.();
+		if (failure) return { errors: [failure] };
+		const read = this.read();
+		this.afterRead?.();
+		return read;
+	}
+
+	private read(): ObjectValue {
+		return {
+			data: {
+				repository: {
+					id: "R",
+					databaseId: 123,
+					active: this.labelId ? { id: this.labelId } : null,
+					awaitingPick: this.pickLabelId ? { id: this.pickLabelId } : null,
+					pullRequest: {
+						id: "PR_7",
+						number: 7,
+						author: { __typename: "User", login: this.author.login },
+						baseRepository: { databaseId: 123 },
+						claim: { nodes: [{ commit: { oid: this.claim } }] },
+						url: URL_,
+						state: this.state,
+						isDraft: this.draft,
+						body: this.body,
+						isCrossRepository: this.fork,
+						viewerDidAuthor: this.viewerDidAuthor,
+						viewerCanLabel: this.viewerCanLabel,
+						updatedAt: new Date(this.clock).toISOString(),
+						baseRefName: this.baseRef,
+						baseRefOid: this.base,
+						headRefName: this.branch,
+						headRefOid: this.head,
+						mergeStateStatus: this.mergeState,
+						reviewDecision: this.reviewDecision,
+						isMergeQueueEnabled: this.queue,
+						isInMergeQueue: this.queueEntry !== null,
+						autoMergeRequest: this.autoMerge,
+						mergeQueueEntry: this.queueEntry,
+						labels: { nodes: this.labels.map((name) => ({ name })) },
+						...this.timeline(),
+					},
+				},
+			},
+		};
+	}
+
+	private timeline(): ObjectValue {
+		return { timelineItems: { nodes: this.events.slice(-100) } };
+	}
+
+	private landing(): ObjectValue {
+		return {
+			headRefOid: this.head,
+			headRefName: this.branch,
+			headRepository: { nameWithOwner: "example/project" },
+			merged: this.state === "MERGED",
+			autoMergeRequest: this.autoMerge,
+			mergeQueueEntry: this.queueEntry,
+		};
+	}
+
+	entry(): ObjectValue {
+		return { state: "QUEUED", headCommit: { oid: MERGE_GROUP }, pullRequest: { headRefOid: this.head } };
+	}
+}
+
+/** The refusal a promise rejects with. */
+export async function refused(work: Promise<unknown>): Promise<string> {
+	const error = await work.then(
+		() => undefined,
+		(caught: unknown) => caught,
+	);
+	expect(error).toBeInstanceOf(Refusal);
+	return (error as Refusal).message;
+}
