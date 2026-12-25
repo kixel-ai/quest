@@ -762,7 +762,8 @@ export async function failingJobs(
 		const step =
 			steps.find((item) => typeof item.conclusion === "string" && FAILED.includes(item.conclusion)) ??
 			steps.find((item) => item.conclusion === "cancelled");
-		const log = job.status !== "completed" ? "" : await jobLog(github, repository, Number(job.id));
+		const log =
+			conclusion === null && job.status !== "completed" ? "" : await jobLog(github, repository, Number(job.id));
 		const units = failedUnits(log);
 		jobs.push({
 			workflow: string(run.name),
