@@ -86,7 +86,7 @@ export function routes(config: Config) {
 			if (path === "/api/health") return handleHealth(request, config.query, health);
 			if (path === "/webhooks/github") return config.webhook ? handleWebhook(request, config.webhook) : notFound();
 			if (path === QUERY_PATH) return handleQuery(request, config.query);
-			if (isIngest(path)) return handleIngest(request, path, config.ingest);
+			if (isIngest(path)) return handleIngest(request, path, config.ingest, config.query.readonly);
 			return site ? site(request) : notFound();
 		},
 	};

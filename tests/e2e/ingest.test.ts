@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { ciPost as questCiPost } from "@kixel-ai/quest-cli/ci/ci-post";
 import { postedProgress, progressSql } from "@kixel-ai/quest-cli/review/progress";
 import { heartbeat } from "@kixel-ai/quest-cli/telemetry/send";
-import { INGEST, parseReviews } from "@kixel-ai/quest-core";
+import { INGEST, PR_STATE, parsePrStateResponse, parseReviews } from "@kixel-ai/quest-core";
 import { CI_AUDIENCE, OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
 
 import { ingestTokens, tokenDigests } from "@kixel-ai/quest-server/auth";
@@ -1559,8 +1559,24 @@ test("a non-writer cannot replace the verified run or its moved-head carry", asy
 	};
 	await postTwice(INGEST.reviews.path, original);
 	const pull = { repository: "renamed/quest", repositoryId: QUEST_ID, number };
-	const attempts = () =>
-		postedProgress(pull, { env: { QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: QUERY_TOKEN }, fetch });
+	const attempts = async () => {
+		const posted = await postedProgress(pull, {
+			env: { QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: QUERY_TOKEN },
+			fetch,
+		});
+		// The typed endpoint answers what the CLI's own SQL reads.
+		const request = { pulls: [{ repositoryId: QUEST_ID, number }] };
+		const answer = await fetch(`${origin}${PR_STATE.path}`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${TOKEN}` },
+			body: JSON.stringify(request),
+		});
+		const response = parsePrStateResponse(await answer.json(), request);
+		expect(response.progress[0]!.attempts).toEqual(
+			posted.map((run) => ({ ...run, snapshot: run.snapshot ?? null, accepted: run.accepted ?? false })) as never,
+		);
+		return posted;
+	};
 	const finding = {
 		turn: "codex:verified:1",
 		finding: 1,
@@ -1604,6 +1620,7 @@ test("a non-writer cannot replace the verified run or its moved-head carry", asy
 		{ turn: "codex:verified:1", score: 6, checkpoint: JSON.stringify(checkpoint) },
 	]);
 	await postTwice(INGEST.reviews.path, upload("SC_retry", 6));
+	expect(await attempts()).toHaveLength(3);
 	expect((await progress()).filter((row) => row.turn === "codex:verified:1")).toHaveLength(3);
 });
 

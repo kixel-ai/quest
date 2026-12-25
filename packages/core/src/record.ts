@@ -1,4 +1,8 @@
+import { ARMS, type Arm } from "@kixel-ai/quest-protocol/constants";
 import { parser } from "@kixel-ai/quest-protocol/parse";
+
+export { ARMS, type Arm } from "@kixel-ai/quest-protocol/constants";
+
 import { type BreakageRecord, breakageKey, parseBreakage } from "./breakage";
 import { isCommandName } from "./command";
 import { SIZES, type Size, storedSize } from "./doc";
@@ -124,10 +128,6 @@ export interface RoutedModel {
 /** Why `quest` passed over a ranked entry: its CLI is not installed, it is logged out, or it is at its usage limit. */
 export const PASSED_REASONS = ["missing", "logged-out", "limited"] as const;
 export type PassedReason = (typeof PASSED_REASONS)[number];
-
-/** A writer A/B arm: A runs the size's own first writer, B the alternative. */
-export const ARMS = ["A", "B"] as const;
-export type Arm = (typeof ARMS)[number];
 
 /**
  * What `quest` routed a session for: the size whose list ranked its entry, for the record's role, the entry it ran, its

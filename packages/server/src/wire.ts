@@ -5,6 +5,7 @@
 import {
 	INGEST,
 	type IngestKind,
+	PR_STATE,
 	parseAlertEvents,
 	parseCi,
 	parseDecisions,
@@ -12,6 +13,7 @@ import {
 	parseHolds,
 	parseHostMetrics,
 	parseMerges,
+	parsePrStateRequest,
 	parseQueue,
 	parseQuota,
 	parseReviews,
@@ -37,7 +39,9 @@ export const PARSERS = {
 	alerts: (body: unknown, now: number) => parseAlertEvents(body, now),
 	/** The cache Worker's lookup events, at `TASK_CACHE_EVENTS_PATH`. */
 	"task-cache": (body: unknown) => parseTaskCacheEvent(body),
-} satisfies Record<IngestKind | "task-cache", (body: unknown, now: number) => unknown>;
+	/** What `quest` asks before acting on PRs, at `PR_STATE`; it stores nothing. */
+	"pr-state": (body: unknown) => parsePrStateRequest(body),
+} satisfies Record<IngestKind | "task-cache" | "pr-state", (body: unknown, now: number) => unknown>;
 
 /** An endpoint the wire contract covers. */
 export type Endpoint = keyof typeof PARSERS;
@@ -49,4 +53,5 @@ export type Body<K extends Endpoint> = ReturnType<(typeof PARSERS)[K]>;
 export const PATHS: Record<Endpoint, string> = {
 	...(Object.fromEntries(Object.entries(INGEST).map(([kind, { path }]) => [kind, path])) as Record<IngestKind, string>),
 	"task-cache": TASK_CACHE_EVENTS_PATH,
+	"pr-state": PR_STATE.path,
 };

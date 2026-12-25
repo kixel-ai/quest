@@ -1,0 +1,399 @@
+// The ClickHouse reads behind `POST /ingest/pr-state` and `GET /ingest/review-decisions`. src/ingest.ts checks that the
+// asker can push to every repository first; each read here then answers only for the repository IDs its refs name.
+
+import {
+	type DecisionLookupRef,
+	type HeldPullRef,
+	type HoldState,
+	type PrStateRequest,
+	type PrStateResponse,
+	type PullProgress,
+	type PullRef,
+	type PullWriterState,
+	parseCheckpoint,
+	type RecordedDecisions,
+	type ReviewAttempt,
+	type ReviewedFinding,
+	type ReviewedSeat,
+	storedSize,
+} from "@kixel-ai/quest-core";
+
+import { type Connection, rows } from "./shared/clickhouse";
+
+/** Run `query`, which reads `refs` as the table `name`, sent beside it so a full batch stays out of the URL. */
+function read<T>(db: Connection, query: string, name: string, structure: string, refs: object[]): Promise<T[]> {
+	const form = new FormData();
+	form.set(name, new Blob([refs.map((ref) => JSON.stringify(ref)).join("\n")]), `${name}.json`);
+	return rows<T>(db, form, {
+		query,
+		[`${name}_format`]: "JSONEachRow",
+		[`${name}_structure`]: structure,
+		output_format_json_quote_64bit_integers: "0",
+	});
+}
+
+/** A ref's PR as a query returns it. */
+interface PullRow {
+	repository_id: number;
+	number: number;
+}
+
+const pullKey = ({ repository_id, number }: PullRow) => `${repository_id}#${number}`;
+const refKey = ({ repositoryId, number }: PullRef) => `${repositoryId}#${number}`;
+
+function groupBy<T>(items: readonly T[], key: (item: T) => string): Map<string, T[]> {
+	const groups = new Map<string, T[]>();
+	for (const item of items) {
+		const group = groups.get(key(item));
+		if (group) group.push(item);
+		else groups.set(key(item), [item]);
+	}
+	return groups;
+}
+
+/** Whether each hold's newest recorded session ended, proven only to `person`, whose token posted it. */
+async function holdStates(db: Connection, refs: HeldPullRef[], person: string): Promise<HoldState[]> {
+	if (refs.length === 0) return [];
+	type Row = PullRow & {
+		key: string;
+		harness: string;
+		session: string;
+		person: string;
+		host: string;
+		gone: string | null;
+	};
+	const found = await read<Row>(
+		db,
+		`SELECT repository_id, number, key, harness, session, person, host,
+			formatDateTime(gone_at, '%Y-%m-%dT%H:%i:%SZ', 'UTC') AS gone
+		FROM v_hold_owners WHERE (repository_id, number, key) IN (SELECT repository_id, number, key FROM refs)`,
+		"refs",
+		"repository_id UInt64, number UInt32, key String",
+		refs.map(({ repositoryId, number, key }) => ({ repository_id: repositoryId, number, key })),
+	);
+	const owners = new Map(found.map((row) => [`${pullKey(row)}#${row.key}`, row]));
+	return refs.map((ref) => {
+		const row = owners.get(`${refKey(ref)}#${ref.key}`);
+		if (row === undefined) return { state: "unrecorded" };
+		const owner = { harness: row.harness, session: row.session, person: row.person, host: row.host };
+		if (row.gone === null) return { state: "unknown", owner };
+		if (row.person.toLowerCase() !== person.toLowerCase()) return { state: "foreign", owner };
+		return { state: "ended", owner, goneAt: row.gone };
+	});
+}
+
+/**
+ * The refs a view's rows match by the repository ID they resolve to (`id`), so rows under a former name count, or by
+ * the repository's current name where none resolved (`unresolved`).
+ */
+const RESOLVED = "id UInt64, unresolved String, number UInt32, repository_id UInt64";
+const resolved = (pulls: PullRef[], names: ReadonlyMap<number, string>) =>
+	pulls.flatMap(({ repositoryId, number }) => [
+		{ id: repositoryId, unresolved: "", number, repository_id: repositoryId },
+		{ id: 0, unresolved: names.get(repositoryId)!, number, repository_id: repositoryId },
+	]);
+
+/** Each PR's writing spend by model, each session's split equally over its PRs, and its earliest armed session's arm. */
+async function writerStates(
+	db: Connection,
+	pulls: PullRef[],
+	names: ReadonlyMap<number, string>,
+): Promise<Map<string, PullWriterState>> {
+	type Row = PullRow & { arm: PullWriterState["arm"] | ""; cohort: string | null; model: string | null; cost: number };
+	const found = await read<Row>(
+		db,
+		`SELECT r.repository_id AS repository_id, r.number AS number, w.arm AS arm, w.cohort AS cohort, w.model AS model,
+			w.cost / w.shares AS cost
+		FROM (
+			SELECT id, unresolved, harness, session, start, arm, cohort, model, cost, length(pulls) AS shares,
+				arrayJoin(arrayDistinct(pulls)) AS number
+			FROM v_writer_spend
+		) AS w
+		INNER JOIN refs AS r ON (r.id, r.unresolved, r.number) = (w.id, w.unresolved, w.number)
+		ORDER BY w.start, w.session, w.harness`,
+		"refs",
+		RESOLVED,
+		resolved(pulls, names),
+	);
+	return new Map(
+		[...groupBy(found, pullKey)].map(([key, spent]) => {
+			const cost = new Map<string, number>();
+			for (const { model, cost: spend } of spent) if (model) cost.set(model, (cost.get(model) ?? 0) + spend);
+			// Rows come oldest first, so the first armed one enrolled the PR.
+			const armed = spent.find(({ arm }) => arm);
+			return [
+				key,
+				{
+					models: [...cost].map(([model, cost]) => ({ model, cost })).sort((a, b) => b.cost - a.cost),
+					arm: armed?.arm || null,
+					cohort: armed?.cohort || null,
+				},
+			];
+		}),
+	);
+}
+
+/** A reviewing turn on a PR, as the finding tables key it. */
+type TurnRow = PullRow & { harness: string; session: string; round: number };
+const turnId = ({ harness, session, round }: Pick<TurnRow, "harness" | "session" | "round">) =>
+	`${harness}:${session}:${round}`;
+
+/** A verified run, with the seats that gated it. */
+type RunRow = PullRow & {
+	level: string | null;
+	outcome: string;
+	checkpoint: string | null;
+	disputes: string;
+	seats: {
+		seat: ReviewedSeat["seat"];
+		harness: string;
+		session: string;
+		round: number;
+		score: number | null;
+		open_findings: number[];
+		open_high_findings: number[];
+	}[];
+};
+
+/** What telemetry says of a finding: its text, and how it settled. */
+type FindingRow = TurnRow & { finding: number };
+type ToldRow = FindingRow & Pick<ReviewedFinding, "severity" | "line" | "title" | "body"> & { path: string };
+type SettledRow = FindingRow & {
+	outcome: ReviewedFinding["outcome"];
+	reason: string;
+	carried_round: string | null;
+	carried_finding: number | null;
+};
+
+/**
+ * The rows of `source`, a finding table, on the external table `turns`, taking `columns` of it as `f`. Those tables hold
+ * the name a post used and any poster can name any round, so a row counts only for the repository its round was posted
+ * for or, where no round holds an ID, one that has held the name. Otherwise a turn claimed in one repository would read
+ * another's findings.
+ */
+const onTurns = (source: string, id: string, columns: string) => `
+	SELECT t.repository_id AS repository_id, f.number AS number, f.harness AS harness, f.session AS session,
+		f.round AS round, f.finding AS finding, f.ingested_at AS ingested_at, ${columns}
+	FROM (
+		SELECT *, ${id} AS own FROM ${source} FINAL
+		WHERE (number, harness, session, round) IN (SELECT number, harness, session, round FROM turns)
+	) AS f
+	INNER JOIN turns AS t ON (t.number, t.harness, t.session, t.round) = (f.number, f.harness, f.session, f.round)
+	LEFT JOIN (
+		SELECT repository, repository_id, number, harness, session, round FROM review_rounds FINAL
+		WHERE (number, harness, session, round) IN (SELECT number, harness, session, round FROM turns)
+	) AS p ON (p.repository, p.number, p.harness, p.session, p.round)
+		= (f.repository, f.number, f.harness, f.session, f.round)
+	WHERE if(p.repository_id != 0, p.repository_id, f.own) = t.repository_id
+		OR (p.repository_id = 0 AND f.own = 0
+			AND (f.repository, t.repository_id) IN (SELECT name, repository_id FROM repository_names))`;
+
+const TOLD = `SELECT * EXCEPT ingested_at FROM (${onTurns(
+	"review_findings",
+	"0",
+	"f.note AS note, f.severity AS severity, f.path AS path, f.line_start AS line, f.title AS title, ifNull(f.body, '') AS body",
+)}) WHERE NOT note
+	ORDER BY ingested_at DESC LIMIT 1 BY repository_id, number, harness, session, round, finding`;
+
+// A ruling outranks a supersession, whichever came last.
+const SETTLED = `SELECT * EXCEPT ingested_at FROM (${onTurns(
+	"finding_outcomes",
+	"repository_id",
+	"toString(f.outcome) AS outcome, f.reason AS reason, CAST(NULL, 'Nullable(String)') AS carried_round, CAST(NULL, 'Nullable(UInt16)') AS carried_finding",
+)} UNION ALL ${onTurns(
+	"finding_supersessions",
+	"0",
+	"'superseded' AS outcome, f.reason AS reason, f.carried_round AS carried_round, f.carried_finding AS carried_finding",
+)})
+	ORDER BY outcome = 'superseded', ingested_at DESC
+	LIMIT 1 BY repository_id, number, harness, session, round, finding`;
+
+const findingKey = (row: FindingRow) => `${pullKey(row)}#${turnId(row)}`;
+
+/** Only verified runs supply gating facts; the findings' text and outcomes are whatever a poster said of them. */
+async function progressStates(
+	db: Connection,
+	pulls: PullRef[],
+	names: ReadonlyMap<number, string>,
+): Promise<Map<string, PullProgress>> {
+	const [runs, skipped] = await Promise.all([
+		read<RunRow>(
+			db,
+			`SELECT repository_id, number, level, outcome, checkpoint, disputes, seats FROM verified_review_runs FINAL
+			WHERE (repository_id, number) IN (SELECT repository_id, number FROM refs)
+			AND carried_from IS NULL AND notEmpty(seats)
+			AND if(checkpoint IS NULL, review_order > 0, review_status != '')
+			ORDER BY review_order, ingested_at, head, run, outcome, base_sha, review_status`,
+			"refs",
+			"repository_id UInt64, number UInt32",
+			pulls.map(({ repositoryId, number }) => ({ repository_id: repositoryId, number })),
+		),
+		read<PullRow>(
+			db,
+			`SELECT DISTINCT r.repository_id AS repository_id, r.number AS number FROM v_review_runs AS v
+			INNER JOIN refs AS r ON (r.id, r.unresolved, r.number) = (v.id, v.unresolved, v.number)
+			WHERE v.push_verified IS NULL`,
+			"refs",
+			RESOLVED,
+			resolved(pulls, names),
+		),
+	]);
+	const turns = new Map(
+		runs.flatMap(({ repository_id, number, seats }) =>
+			seats.map(({ harness, session, round }) => {
+				const turn = { repository_id, number, harness, session, round };
+				return [`${pullKey(turn)}#${turnId(turn)}`, turn] as const;
+			}),
+		),
+	);
+	const structure = "repository_id UInt64, number UInt32, harness String, session String, round UInt16";
+	const [told, settled] =
+		turns.size === 0
+			? [[], []]
+			: await Promise.all([
+					read<ToldRow>(db, TOLD, "turns", structure, [...turns.values()]),
+					read<SettledRow>(db, SETTLED, "turns", structure, [...turns.values()]),
+				]);
+	const texts = groupBy(told, findingKey);
+	const outcomes = groupBy(settled, findingKey);
+	const progress = new Map<string, PullProgress>();
+	const of = (row: PullRow) => {
+		const known = progress.get(pullKey(row)) ?? { attempts: [], skipped: false };
+		progress.set(pullKey(row), known);
+		return known;
+	};
+	for (const row of skipped) of(row).skipped = true;
+	for (const run of runs) of(run).attempts.push(attempt(run, texts, outcomes));
+	return progress;
+}
+
+function attempt(
+	run: RunRow,
+	texts: ReadonlyMap<string, ToldRow[]>,
+	outcomes: ReadonlyMap<string, SettledRow[]>,
+): ReviewAttempt {
+	const held = run.outcome === "findings open";
+	const disputes = JSON.parse(run.disputes) as {
+		roundId: string;
+		finding: number;
+		ruling: { irreversible: boolean; closed?: boolean } | null;
+	}[];
+	let handBack = false;
+	// `pick`, `second` and `third` sort in panel order.
+	const seats = run.seats
+		.sort((a, b) => (a.seat < b.seat ? -1 : 1))
+		.map((seat): ReviewedSeat => {
+			const id = turnId(seat);
+			const open = new Set(seat.open_findings);
+			for (const { roundId, finding, ruling } of disputes) {
+				if (roundId !== id || !ruling || !seat.open_findings.includes(finding)) continue;
+				if (ruling.closed === true) open.delete(finding);
+				else if (held && (ruling.irreversible || seat.open_high_findings.includes(finding))) handBack = true;
+			}
+			const key = `${pullKey(run)}#${id}`;
+			const text = new Map(texts.get(key)?.map((row) => [row.finding, row]));
+			const settled = new Map(outcomes.get(key)?.map((row) => [row.finding, row]));
+			const findings = [...new Set([...seat.open_findings, ...text.keys()])]
+				.sort((a, b) => a - b)
+				.map((finding): ReviewedFinding => {
+					const said = text.get(finding);
+					const now = settled.get(finding);
+					return {
+						turn: id,
+						finding,
+						severity: said?.severity ?? "medium",
+						file: said?.path ?? "",
+						line: said?.line ?? null,
+						title: said?.title ?? "",
+						body: said?.body ?? "",
+						open: open.has(finding),
+						outcome: now?.outcome ?? null,
+						reason: now?.reason ?? null,
+						carriedTo: now?.carried_round ? `${now.carried_round}#${now.carried_finding}` : null,
+					};
+				});
+			return { id, seat: seat.seat, score: seat.score, open: held && open.size > 0, findings };
+		});
+	return {
+		level: storedSize(run.level) as ReviewAttempt["level"],
+		seats,
+		// A redesign can hold the run even after every finding was dismissed.
+		handBack: handBack || (held && !seats.some((seat) => seat.open)),
+		snapshot: run.checkpoint === null ? null : parseCheckpoint(JSON.parse(run.checkpoint)),
+		accepted: run.checkpoint !== null && run.outcome === "findings accepted",
+	};
+}
+
+/**
+ * Each lookup's verified decision lists: its PR's, and those recorded with its statuses on the repository's other PRs.
+ * A settled run that recorded no list reads as null.
+ */
+export async function recordedDecisions(db: Connection, refs: DecisionLookupRef[]): Promise<RecordedDecisions[][]> {
+	if (refs.length === 0) return [];
+	type Row = {
+		lookup: number;
+		number: number;
+		head: string;
+		status: string;
+		list: string;
+		covered: string[];
+		recorded: boolean;
+	};
+	const found = await read<Row>(
+		db,
+		`SELECT l.lookup AS lookup, r.number AS number, r.head AS head, r.status AS status, r.decisions AS list,
+			r.covered_statuses AS covered, r.recorded AS recorded
+		FROM (
+			SELECT repository_id, number, head, assumeNotNull(review_status) AS status, decisions, covered_statuses,
+				ingested_at, toBool(propagated OR decisions != '[]') AS recorded
+			FROM verified_review_runs FINAL
+			WHERE repository_id IN (SELECT repository_id FROM lookups) AND review_status IS NOT NULL
+			AND (recorded OR outcome != 'findings open')
+		) AS r
+		INNER JOIN lookups AS l ON l.repository_id = r.repository_id
+		WHERE r.number = l.number OR has(l.statuses, r.status)
+		ORDER BY lookup, r.ingested_at, status`,
+		"lookups",
+		"lookup UInt32, repository_id UInt64, number UInt32, statuses Array(String)",
+		refs.map(({ repositoryId, number, statuses }, lookup) => ({
+			lookup,
+			repository_id: repositoryId,
+			number,
+			statuses,
+		})),
+	);
+	const answers: RecordedDecisions[][] = refs.map(() => []);
+	for (const { lookup, number, head, status, list, covered, recorded } of found)
+		answers[lookup]!.push({
+			number,
+			head,
+			status,
+			decisions: recorded ? JSON.parse(list) : null,
+			coveredStatuses: recorded ? covered : [],
+		});
+	return answers;
+}
+
+/** Answer `request` for `person`, who can push to every repository it names, each named now as `names` holds. */
+export async function prState(
+	db: Connection,
+	request: PrStateRequest,
+	person: string,
+	names: ReadonlyMap<number, string>,
+): Promise<PrStateResponse> {
+	const { holds = [], pulls = [], decisions = [] } = request;
+	// A repeated ref would double the rows it joins.
+	const distinct = [...new Map(pulls.map((ref) => [refKey(ref), ref])).values()];
+	const [held, writers, progress, recorded] = await Promise.all([
+		holdStates(db, holds, person),
+		distinct.length === 0 ? new Map<string, PullWriterState>() : writerStates(db, distinct, names),
+		distinct.length === 0 ? new Map<string, PullProgress>() : progressStates(db, distinct, names),
+		recordedDecisions(db, decisions),
+	]);
+	return {
+		holds: held,
+		writers: pulls.map((ref) => writers.get(refKey(ref)) ?? { models: [], arm: null, cohort: null }),
+		progress: pulls.map((ref) => progress.get(refKey(ref)) ?? { attempts: [], skipped: false }),
+		decisions: recorded,
+	};
+}

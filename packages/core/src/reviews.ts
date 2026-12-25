@@ -1,20 +1,42 @@
-import { storedSize, TIERS, type Tier } from "@kixel-ai/quest-protocol/constants";
+import {
+	SEATS,
+	SETTLED,
+	SEVERITIES,
+	type SeatRole,
+	type Settled,
+	type Severity,
+	storedSize,
+	TIERS,
+	type Tier,
+} from "@kixel-ai/quest-protocol/constants";
+import { parser } from "@kixel-ai/quest-protocol/parse";
+import {
+	type PostedCheckpoint,
+	parseCheckpoint,
+	parseReviewDecision,
+	type ReviewDecision,
+} from "@kixel-ai/quest-protocol/review";
 import { SIZES, type Size } from "./doc";
 
-export { TIERS, type Tier } from "@kixel-ai/quest-protocol/constants";
-
-import { parser } from "@kixel-ai/quest-protocol/parse";
+export {
+	SEATS,
+	SETTLED,
+	SEVERITIES,
+	type SeatRole,
+	type Settled,
+	type Severity,
+	TIERS,
+	type Tier,
+} from "@kixel-ai/quest-protocol/constants";
+export {
+	type PostedCheckpoint,
+	parseCheckpoint,
+	parseReviewDecision,
+	type ReviewDecision,
+} from "@kixel-ai/quest-protocol/review";
 
 // A review post, `POST /reviews` on Kixel Quest: what one `quest review` run settled on a PR's head, and the outcomes
 // of its findings as later rounds settle them. Kixel Quest imports this shape and parser, so sender and store agree.
-
-/** A reviewing seat's role: the rung's pick, the shadow one effort away that gates nothing, or a multi-seat rung's second or third. */
-export const SEATS = ["pick", "shadow", "second", "third"] as const;
-export type SeatRole = (typeof SEATS)[number];
-
-/** How severe a local reviewer judged a finding. */
-export const SEVERITIES = ["high", "medium", "low"] as const;
-export type Severity = (typeof SEVERITIES)[number];
 
 /**
  * How a run left its head, as its `quest review` status attests it: every gating reviewer passed it, none ran since it
@@ -22,10 +44,6 @@ export type Severity = (typeof SEVERITIES)[number];
  */
 export const RUN_OUTCOMES = ["passed", "passed with no local reviewer", "findings accepted", "findings open"] as const;
 export type RunOutcome = (typeof RUN_OUTCOMES)[number];
-
-/** How a posted finding settled, including when a later round or a new session replaced it. */
-export const SETTLED = ["fixed", "refuted", "deferred", "superseded"] as const;
-export type Settled = (typeof SETTLED)[number];
 
 /** One finding a round raised, its lines null where none fits. */
 export interface PostedFinding {
@@ -131,7 +149,7 @@ interface RunFields {
 	changedCodeowners?: boolean;
 	changedGithub?: boolean;
 	changedRules?: boolean;
-	decisions?: (Required<Omit<PostedFinding, "severity">> & { seats: SeatRole[] })[];
+	decisions?: ReviewDecision[];
 	/** Status IDs whose decision list this run explicitly carries forward. */
 	coveredStatuses?: string[];
 	repository: string;
@@ -159,54 +177,6 @@ interface RunFields {
 	 * The carry identifies that head and its base. Only the reviewed run holds the checkpoint.
 	 */
 	status?: string;
-}
-
-/** State after the round, before a pending acceptance changes the lock. */
-export interface PostedCheckpoint {
-	round: number;
-	locked: boolean;
-	remaining: number;
-	afkUnlocked: boolean;
-	/** Prior turns explicitly answered, independent of any acceptance pending on this run. */
-	answered?: string[];
-	scores: Partial<Record<Exclude<SeatRole, "shadow">, number>>;
-}
-
-/** Validate both incoming review posts and snapshots read back from the warehouse. */
-export function parseCheckpoint(value: unknown, strict = true): PostedCheckpoint {
-	const { fail, isObject, exact, flag, whole, score } = review;
-	if (!isObject(value) || !isObject(value.scores)) return fail("a checkpoint");
-	if (strict) {
-		exact(value, ["round", "locked", "remaining", "afkUnlocked", "scores", "answered"], "a checkpoint");
-		exact(value.scores, ["pick", "second", "third"], "checkpoint scores");
-	}
-	const locked = flag(value.locked, "checkpoint lock");
-	const remaining = whole(value.remaining, "checkpoint rounds remaining", locked ? 0 : 2);
-	const scores: PostedCheckpoint["scores"] = {};
-	for (const seat of ["pick", "second", "third"] as const) {
-		if (value.scores[seat] !== undefined) scores[seat] = score(value.scores[seat], "checkpoint score");
-	}
-	// Concurrent hosts may answer more than one panel. The review body bounds the list,
-	// and each turn must fit review_rounds.round (UInt16), even when read back from storage.
-	let answered: string[] | undefined;
-	if (value.answered !== undefined) {
-		if (!Array.isArray(value.answered)) return fail("checkpoint answered turns");
-		answered = value.answered.map((item) => {
-			const turn = review.roundId(item, "checkpoint answered turn");
-			if (/[\s\p{Cc}]/u.test(turn)) fail("checkpoint answered turn");
-			whole(Number(turn.slice(turn.lastIndexOf(":") + 1)), "checkpoint answered round", 0xffff, 1);
-			return turn;
-		});
-		if (new Set(answered).size !== answered.length) fail("checkpoint answers a turn twice");
-	}
-	return {
-		round: whole(value.round, "checkpoint round", Number.MAX_SAFE_INTEGER - 2, 1),
-		locked,
-		remaining,
-		afkUnlocked: flag(value.afkUnlocked, "checkpoint AFK unlock"),
-		scores,
-		...(answered && { answered }),
-	};
 }
 
 /** A run whose seats reviewed its head: each seat's round (empty only on an older quest's low-tier runs). */
@@ -428,22 +398,6 @@ function postedRisk(value: unknown): PostedRisk {
 		classified: oneOf(value.classified, TIERS, "the classified tier"),
 		classifier,
 		riskFile: file,
-	};
-}
-
-/** Parse a flagged choice in an upload or a forge response. */
-export function parseReviewDecision(d: unknown, strict = true): NonNullable<ReviewRun["decisions"]>[number] {
-	const { isObject, fail, exact, text, oneOf } = review;
-	if (!isObject(d)) return fail("a decision");
-	if (strict) exact(d, ["path", "start", "end", "title", "body", "seats"], "a decision");
-	if (!Array.isArray(d.seats) || !d.seats.length || new Set(d.seats).size !== d.seats.length)
-		return fail("a decision's seats");
-	return {
-		path: text(d.path, "decision path"),
-		...review.lines(d.start, d.end, "a decision"),
-		title: text(d.title, "decision title"),
-		body: text(d.body, "decision body"),
-		seats: d.seats.map((seat) => oneOf(seat, SEATS, "decision seat")),
 	};
 }
 

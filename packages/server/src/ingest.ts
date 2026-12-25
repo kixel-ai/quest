@@ -2,13 +2,15 @@
 // with the core parser its sender checks against, and inserting the rows it maps to (src/rows.ts). Every table is a
 // ReplacingMergeTree on its natural key, so a retried post replaces its earlier copy, except a heartbeat, which the
 // server times on receipt, so a retried one is a second beat naming the same ended sessions, and a hold, whose copies
-// merge to their latest times in any order.
+// merge to their latest times in any order. `POST /ingest/pr-state` stores nothing: it answers what `quest` asks before
+// acting on PRs (src/pr-state.ts).
 //
 // Each holds a static ingest token naming its person and host; `/ingest/ci` also takes a GitHub Actions OIDC token,
 // for its own run attempt in a repository of an allowed owner. The App must admit the repositories named by records,
 // reviews, merges and holds. The preflight list is advisory: every post checks admission anew before the first insert.
 
 import {
+	type DecisionLookupRef,
 	type FindingOutcome,
 	GITHUB_READ_TOKEN,
 	type HoldUpload,
@@ -17,7 +19,9 @@ import {
 	type IngestKind,
 	type MergeUpload,
 	type OutcomesRefused,
-	REVIEW_DECISION_STATUSES,
+	PR_STATE,
+	type PrStateRequest,
+	parsePrStateRequest,
 	REVIEW_DECISIONS,
 	type RecordUpload,
 	type ReviewUpload,
@@ -27,6 +31,7 @@ import { boundedBytes, json } from "@kixel-ai/quest-protocol/http";
 import { bearer, type IngestToken, match, type Sender } from "./auth";
 import { hostMetrics } from "./host-metrics";
 import { type Claims, isJwt, Refused } from "./oidc";
+import { prState, recordedDecisions } from "./pr-state";
 import * as rows from "./rows";
 import { type Connection, insert, rows as query } from "./shared/clickhouse";
 import type { PushCheck } from "./shared/github";
@@ -158,6 +163,7 @@ export const isIngest = (path: string): boolean =>
 	path === GITHUB_READ_TOKEN ||
 	path === REVIEW_DECISIONS ||
 	path === INGEST_REPOSITORIES ||
+	path === PR_STATE.path ||
 	path === TASK_CACHE_EVENTS_PATH ||
 	KINDS.has(path);
 
@@ -166,7 +172,7 @@ const refuse = (status: number, error: string, headers: Record<string, string> =
 
 async function authorize(
 	request: Request,
-	kind: IngestKind | "repositories",
+	kind: IngestKind | "repositories" | "pr-state",
 	config: IngestConfig,
 ): Promise<Poster | Response> {
 	const unauthorized = (why: string) => refuse(401, why, { "WWW-Authenticate": "Bearer" });
@@ -292,78 +298,80 @@ function unavailable(path: string, error: unknown) {
 	return refuse(502, "the database refused or did not answer; retry later", { "Retry-After": "60" });
 }
 
-/** A GitHub node ID, bounded so that a full list fits an HTTP request line; no character needs escaping in ClickHouse. */
-const NODE_ID = /^[A-Za-z0-9_+/=-]{1,128}$/;
-
-async function reviewDecisions(request: Request, poster: Poster, config: IngestConfig) {
-	const params = new URL(request.url).searchParams;
-	const id = params.get("repositoryId") ?? "";
-	const number = params.get("number") ?? "";
-	const unrecorded = params.get("unrecorded");
-	if (
-		!/^[1-9]\d*$/.test(id) ||
-		!Number.isSafeInteger(Number(id)) ||
-		!/^[1-9]\d*$/.test(number) ||
-		Number(number) > 0xffffffff
-	)
-		return refuse(400, "expected a repositoryId and PR number");
-	if (unrecorded !== null && unrecorded !== "1") return refuse(400, "expected unrecorded=1");
-	const statuses = params.get("statuses")?.split(",") ?? [];
-	if (statuses.length > REVIEW_DECISION_STATUSES || !statuses.every((status) => NODE_ID.test(status)))
-		return refuse(400, `expected at most ${REVIEW_DECISION_STATUSES} comma-separated status node IDs`);
-	const repository = Number(id);
-	const admitted = [...(await repositories(config.db)).values()].find((row) => row.repository_id === repository);
+/** Refuse `poster` unless GitHub says now that they can push to `admitted`, a repository of {@link repositories}. */
+async function writerAccess(
+	poster: Poster,
+	admitted: { repository_id: number; installation: number } | undefined,
+	config: IngestConfig,
+): Promise<Response | null> {
 	if (!admitted || poster.kind !== "token" || !poster.sender.githubId) return refuse(403, "writer access required");
 	if (!config.canPush) return refuse(503, "GitHub App unavailable");
 	try {
-		if (
-			!(await config.canPush({
-				installation: admitted.installation,
-				repository,
-				sender: poster.sender.githubId,
-				now: config.now(),
-				fresh: true,
-			}))
-		)
-			return refuse(403, "writer access required");
+		const verified = await config.canPush({
+			installation: admitted.installation,
+			repository: admitted.repository_id,
+			sender: poster.sender.githubId,
+			now: config.now(),
+			fresh: true,
+		});
+		return verified ? null : refuse(403, "writer access required");
 	} catch {
 		return refuse(503, "GitHub could not confirm push access");
 	}
-	const rows = await query<{
-		number: number;
-		head: string;
-		status: string;
-		decisions: string;
-		covered_statuses: string[];
-		recorded: boolean;
-	}>(
-		config.db,
-		`SELECT number, head, review_status AS status, decisions, covered_statuses,
-			toBool(propagated OR decisions != '[]') AS recorded
-		FROM verified_review_runs FINAL
-		WHERE repository_id = {id:UInt64}
-		AND (number = {number:UInt32} OR review_status IN {statuses:Array(String)})
-		AND review_status IS NOT NULL
-		AND (recorded OR ({includeUnrecorded:Bool} AND outcome != 'findings open'))
-		ORDER BY ingested_at, review_status`,
-		{
-			param_id: id,
-			param_number: number,
-			param_includeUnrecorded: String(unrecorded === "1"),
-			param_statuses: `[${statuses.map((status) => `'${status}'`).join(",")}]`,
-		},
+}
+
+async function reviewDecisions(request: Request, poster: Poster, config: IngestConfig) {
+	const params = new URL(request.url).searchParams;
+	const unrecorded = params.get("unrecorded");
+	if (unrecorded !== null && unrecorded !== "1") return refuse(400, "expected unrecorded=1");
+	let lookups: DecisionLookupRef[];
+	try {
+		const lookup = {
+			repositoryId: Number(params.get("repositoryId")),
+			number: Number(params.get("number")),
+			statuses: params.get("statuses")?.split(",") ?? [],
+		};
+		lookups = parsePrStateRequest({ decisions: [lookup] }).decisions!;
+	} catch (error) {
+		return refuse(400, (error as Error).message);
+	}
+	const admitted = [...(await repositories(config.db)).values()].find(
+		(row) => row.repository_id === lookups[0]!.repositoryId,
 	);
-	return json(
-		200,
-		rows.map(({ number, head, status, decisions, covered_statuses, recorded }) => ({
-			number,
-			head,
-			status,
-			decisions: recorded ? JSON.parse(decisions) : null,
-			coveredStatuses: recorded ? covered_statuses : [],
-		})),
-		{ "Cache-Control": "no-store" },
-	);
+	const refused = await writerAccess(poster, admitted, config);
+	if (refused) return refused;
+	const [found] = await recordedDecisions(config.db, lookups);
+	return json(200, unrecorded ? found : found!.filter(({ decisions }) => decisions !== null), {
+		"Cache-Control": "no-store",
+	});
+}
+
+/** How long a request's reads may take together, under Bun's idle timeout (src/main.ts), as `/api/query` allows. */
+const READ_TIMEOUT = 20_000;
+
+/** Answer a {@link PR_STATE} request whole, or refuse it whole when its poster cannot push to one repository it names. */
+async function answerPrState(body: unknown, poster: Poster, config: IngestConfig, reader: Connection) {
+	let asked: PrStateRequest;
+	try {
+		asked = PARSERS["pr-state"](body);
+	} catch (error) {
+		return refuse(400, (error as Error).message);
+	}
+	if (poster.kind !== "token") return refuse(403, "this endpoint takes an ingest token");
+	const { holds = [], pulls = [], decisions = [] } = asked;
+	const named = new Set([...holds, ...pulls, ...decisions].map(({ repositoryId }) => repositoryId));
+	const admitted = new Map([...(await repositories(config.db)).values()].map((row) => [row.repository_id, row]));
+	// Every repository must be admitted before GitHub is asked about any, so a request cannot choose how many it checks.
+	const uncovered = [...named].some((id) => !admitted.has(id));
+	const refusals = uncovered
+		? [refuse(403, "writer access required")]
+		: await Promise.all([...named].map((id) => writerAccess(poster, admitted.get(id), config)));
+	// Refused for good before refused for now, so a caller never retries what cannot succeed.
+	const refused = refusals.find((r) => r?.status === 403) ?? refusals.find((r) => r !== null);
+	if (refused) return refused;
+	const names = new Map([...named].map((id) => [id, admitted.get(id)!.name]));
+	const bounded = { ...reader, signal: AbortSignal.timeout(READ_TIMEOUT) };
+	return json(200, await prState(bounded, asked, poster.sender.person, names), { "Cache-Control": "no-store" });
 }
 
 const REPOSITORY_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/([A-Za-z0-9._-]{1,100})$/;
@@ -375,24 +383,11 @@ async function githubReadToken(request: Request, poster: Poster, config: IngestC
 	if (poster.kind !== "token" || !poster.sender.githubId) return refuse(403, "writer access required");
 	const admitted = (await repositories(config.db)).get(name.toLowerCase());
 	if (!admitted) return refuse(404, `repository ${name} is not admitted by the Kixel Quest App`);
-	if (!config.canPush || !config.readToken) return refuse(503, "GitHub App unavailable");
-	const now = config.now();
+	if (!config.readToken) return refuse(503, "GitHub App unavailable");
+	const refused = await writerAccess(poster, admitted, config);
+	if (refused) return refused;
 	try {
-		if (
-			!(await config.canPush({
-				installation: admitted.installation,
-				repository: admitted.repository_id,
-				sender: poster.sender.githubId,
-				now,
-				fresh: true,
-			}))
-		)
-			return refuse(403, "writer access required");
-	} catch {
-		return refuse(503, "GitHub could not confirm push access");
-	}
-	try {
-		const minted = await config.readToken(admitted.installation, admitted.repository_id, now);
+		const minted = await config.readToken(admitted.installation, admitted.repository_id, config.now());
 		return json(
 			200,
 			{ token: minted.token, expiresAt: minted.expiresAt, viewer: poster.sender.person },
@@ -405,12 +400,20 @@ async function githubReadToken(request: Request, poster: Poster, config: IngestC
 }
 
 /** Serve one `/ingest/*` request. */
-export async function handleIngest(request: Request, path: string, config: IngestConfig): Promise<Response> {
+export async function handleIngest(
+	request: Request,
+	path: string,
+	config: IngestConfig,
+	/** ClickHouse as the bounded read-only user, which answers {@link PR_STATE}. */
+	reader: Connection,
+): Promise<Response> {
 	if (path === TASK_CACHE_EVENTS_PATH) return taskCacheEvent(request, config);
 	const kind =
 		path === GITHUB_READ_TOKEN || path === REVIEW_DECISIONS || path === INGEST_REPOSITORIES
 			? "repositories"
-			: KINDS.get(path);
+			: path === PR_STATE.path
+				? "pr-state"
+				: KINDS.get(path);
 	if (kind === undefined) return refuse(404, "not an ingest endpoint");
 	const method = kind === "repositories" ? "GET" : "POST";
 	if (request.method !== method) return refuse(405, `use ${method}`, { Allow: method });
@@ -425,12 +428,14 @@ export async function handleIngest(request: Request, path: string, config: Inges
 			return unavailable(path, error);
 		}
 	}
-	const { limit } = INGEST[kind];
+	const { limit } = kind === "pr-state" ? PR_STATE : INGEST[kind];
 	const body = await boundedBytes(request, limit);
 	if (body === null) return refuse(413, `the body is over ${limit} bytes; post less at once`);
 	let parsed: Post | string;
 	try {
 		const value: unknown = JSON.parse(UTF8.decode(body));
+		if (kind === "pr-state")
+			return await answerPrState(value, poster, config, reader).catch((e) => unavailable(path, e));
 		const now = config.now();
 		parsed =
 			kind === "ci"

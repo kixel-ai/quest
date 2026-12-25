@@ -33,6 +33,25 @@ export {
 	REVIEW_DECISIONS,
 } from "@kixel-ai/quest-protocol/ingest";
 export { parser } from "@kixel-ai/quest-protocol/parse";
+export {
+	type DecisionLookupRef,
+	type HeldPullRef,
+	type HoldSession,
+	type HoldState,
+	PR_STATE,
+	PR_STATE_REFS,
+	type PrStateRequest,
+	type PrStateResponse,
+	type PullProgress,
+	type PullRef,
+	type PullWriterState,
+	parsePrStateRequest,
+	parsePrStateResponse,
+	type RecordedDecisions,
+	type ReviewAttempt,
+	type ReviewedFinding,
+	type ReviewedSeat,
+} from "@kixel-ai/quest-protocol/pr-state";
 export { QUERY_FORMATS, QUERY_LIMIT, QUERY_PATH, type QueryFormat } from "@kixel-ai/quest-protocol/query";
 export {
 	parseQueue,
@@ -381,6 +400,7 @@ export {
 	parseReviewDecision,
 	parseReviews,
 	parseWorkerReviews,
+	type ReviewDecision,
 	type ReviewedRun,
 	type ReviewRun,
 	type ReviewUpload,

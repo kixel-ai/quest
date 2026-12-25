@@ -26,4 +26,3 @@ Implementation:
 ## Related
 
 - [Split quest review subcommands, fix exit codes, and decouple engine from recorder](/quest/m1/cli-redesign/review-subcommands-and-engine-split.md) - consumer of review state and verdict schemas
-- [Serve typed POST /ingest/pr-state on packages/server under QUEST_INGEST_TOKEN](/quest/m1/cli-redesign/server-pr-state-endpoint.md) - uses `@kixel-ai/quest-protocol` codecs
