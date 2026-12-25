@@ -726,26 +726,47 @@ function claudeRoute(value: Partial<HookInput>) {
 	const command = input?.command;
 	const session = value.agent_id || value.session_id;
 	if (value.tool_name !== "Bash" || !session || typeof command !== "string") return undefined;
-	const call = standaloneCommand(command);
-	const [group, action] = call && programName(call.argv[0]!) === "quest" ? questCommand(call.argv.slice(1)) : [];
-	if (!call || !((group === "records" && action === "route") || group === "implementer" || group === "review")) {
-		// The call would fail closed on the parent's session anyway, so say why before it runs.
-		const named = unnamedCalls(command);
-		return named.length
-			? {
-					permissionDecision: "deny",
-					permissionDecisionReason: `quest's hook names this session only to a standalone \`quest ${named[0]}\`, so it cannot name it inside a pipeline, list, command substitution, or \`sh -c\` script. Run \`quest ${named[0]} ...\` as its own Bash command (inline VAR=value assignments, env, and output redirects are fine) and process its output in a separate call.`,
-				}
-			: undefined;
-	}
-
 	const quoted = `'${session.replaceAll("'", "'\\''")}'`;
-	return {
-		updatedInput: {
-			...input,
-			command: `${command.slice(0, call.end)} --claude-session ${quoted}${command.slice(call.end)}`,
-		},
-	};
+	const standalone = standaloneCommand(command);
+	if (standalone) {
+		const [group, action] =
+			programName(standalone.argv[0]!) === "quest" ? questCommand(standalone.argv.slice(1)) : [];
+		if ((group === "records" && action === "route") || group === "implementer" || group === "review") {
+			return {
+				updatedInput: {
+					...input,
+					command: `${command.slice(0, standalone.end)} --claude-session ${quoted}${command.slice(standalone.end)}`,
+				},
+			};
+		}
+	}
+	const ends: number[] = [];
+	const nested: string[] = [];
+	for (const simple of simpleCommands(command)) {
+		const { argv } = unwrap(simple.argv);
+		const script = shellScript(argv);
+		if (script !== undefined) nested.push(...unnamedCalls(script));
+		if (programName(argv[0] ?? "") !== "quest") continue;
+		const end = argv.indexOf("--");
+		const options = end === -1 ? argv : argv.slice(0, end);
+		if (options.some((arg) => arg === "--help" || arg === "-h")) continue;
+		const [group, action] = questCommand(argv.slice(1));
+		const name = group === "records" ? `records ${action}` : group;
+		if (name === "review" && options.some((arg) => /^--(accept|exclude-model|head|reviewers)(=|$)/.test(arg))) continue;
+		if (name === "records route" || name === "implementer" || name === "review") ends.push(simple.end);
+	}
+	if (nested.length) {
+		return {
+			permissionDecision: "deny",
+			permissionDecisionReason: `quest's hook names this session only to a top-level \`quest ${nested[0]}\`, so it cannot name it inside an \`sh -c\` script. Run \`quest ${nested[0]} ...\` outside the nested shell wrapper.`,
+		};
+	}
+	if (!ends.length) return undefined;
+	let rewritten = command;
+	for (const pos of ends.sort((a, b) => b - a)) {
+		rewritten = `${rewritten.slice(0, pos)} --claude-session ${quoted}${rewritten.slice(pos)}`;
+	}
+	return { updatedInput: { ...input, command: rewritten } };
 }
 
 /**
