@@ -2,7 +2,8 @@
 
 import { afterEach, expect, mock, test } from "bun:test";
 import type { PullFiles } from "@kixel-ai/quest-core/forge";
-import { nextLine, type PullState } from "../src/pr/next";
+import type { PullState } from "../src/pr/next/gather";
+import { nextLine } from "../src/pr/next/render";
 import { type Routine, type RoutinePull, routine } from "../src/pr/routine";
 import { AT, DECISION, decide, facts, HEAD, LATER, OLD, plan, pull, quest } from "./next-fixture";
 

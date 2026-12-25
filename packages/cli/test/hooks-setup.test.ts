@@ -3,24 +3,12 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-	AGY_HOOK_COMMAND,
-	AGY_HOOK_NAME,
-	AGY_HOOKS,
-	BASH_MAX_TIMEOUT_MS,
-	CLAUDE_ENV,
-	CLAUDE_HOOKS,
-	CODEX_HOOK_COMMAND,
-	CODEX_HOOKS,
-	CONTEXT_LIMIT,
-	HOOK_COMMAND,
-	hookState,
-	PACKS_HOOK_COMMAND,
-	settingsPath,
-	setup,
-	type Target,
-	targets,
-} from "../src/quest/hooks";
+import { AGY_HOOK_COMMAND, AGY_HOOK_NAME, AGY_HOOKS } from "../src/quest/hooks/agy";
+import { BASH_MAX_TIMEOUT_MS, CLAUDE_ENV, CLAUDE_HOOKS, settingsPath } from "../src/quest/hooks/claude";
+import { CODEX_HOOK_COMMAND, CODEX_HOOKS } from "../src/quest/hooks/codex";
+import { hookState, setup, targets } from "../src/quest/hooks/settings";
+import { CONTEXT_LIMIT, HOOK_COMMAND, PACKS_HOOK_COMMAND } from "../src/quest/hooks/shared";
+import type { Target } from "../src/quest/hooks/types";
 import { tempDir } from "./fixture";
 
 afterEach(() => {

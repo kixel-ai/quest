@@ -37,10 +37,13 @@ test("starting the CLI loads no command's implementation", () => {
 	expect(modules.filter((path) => heavy.test(path))).toEqual([]);
 });
 
-test("handling a hook loads neither the sender, a review, GitHub's client, nor the quest parser", () => {
-	const modules = loaded("cli/src/quest/hooks.ts");
-	expect(modules).toContain("cli/src/telemetry/queue.ts");
-	const heavy =
-		/^(github|land)\/|^cli\/src\/telemetry\/(send|sessions|records)\.ts$|^cli\/src\/review\/(review|models)\.ts$|^core\/src\/(doc|rules)\.ts$/;
-	expect(modules.filter((path) => heavy.test(path))).toEqual([]);
-});
+test.each(["dispatch", "agy"])(
+	"handling a hook through %s loads neither the sender, a review, GitHub's client, nor the quest parser",
+	(entry) => {
+		const modules = loaded(`cli/src/quest/hooks/${entry}.ts`);
+		expect(modules).toContain("cli/src/telemetry/queue.ts");
+		const heavy =
+			/^(github|land)\/|^cli\/src\/telemetry\/(send|sessions|records)\.ts$|^cli\/src\/review\/(review|models)\.ts$|^core\/src\/(doc|rules)\.ts$/;
+		expect(modules.filter((path) => heavy.test(path))).toEqual([]);
+	},
+);

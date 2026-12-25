@@ -28,7 +28,7 @@ import { LAND_CHECK, QUEUE_CHECK } from "@kixel-ai/quest-github/land";
 import { pullRequestStatus } from "@kixel-ai/quest-github/status";
 import { OWN_MERGE } from "../ci/own-build";
 import { type LandRequest, land } from "./hold";
-import { flagsReview, MANUAL, unpicked } from "./next";
+import { flagsReview, MANUAL, unpicked } from "./next/classify";
 import { type Routine, routine } from "./routine";
 
 /** One file of a PR's diff. */

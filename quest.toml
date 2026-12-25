@@ -159,7 +159,7 @@ bash scripts/release/lifecycle-check.sh "$PWD/dist/quest" dev
 tags = ["test"]
 dev_shell = "js"
 tier = "gate"
-paths = ["packages/protocol/", "packages/land/", "packages/cli/", "packages/core/", "packages/github/", "nix/mk-flake.nix", "nix/package.nix", "nix/land.nix", "nix/lock.nix", "tsconfig.json", "flake.nix", "flake.lock", "package.json", "bun.lock"]
+paths = ["packages/protocol/", "packages/land/", "packages/cli/", "packages/core/", "packages/github/", "nix/checks/package.nix", "nix/mk-flake.nix", "nix/package.nix", "nix/land.nix", "nix/lock.nix", "tsconfig.json", "flake.nix", "flake.lock", "package.json", "bun.lock"]
 exclude = ["packages/*/test/"]
 run = """
 checks=".#checks.$(nix config show system)"
@@ -190,7 +190,7 @@ run = 'nix build --no-link --print-build-logs ".#checks.$(nix config show system
 tags = ["test"]
 dev_shell = "js"
 tier = "gate"
-paths = ["test/fixtures/mk-flake/", "nix/mk-flake.nix", "nix/mbx-shell-hook.sh", "flake.nix", "flake.lock", "quest.toml"]
+paths = ["test/fixtures/mk-flake/", "nix/checks/mk-flake.nix", "nix/mk-flake.nix", "nix/mbx-shell-hook.sh", "flake.nix", "flake.lock", "quest.toml"]
 run = """
 nix build --no-link --print-build-logs ".#checks.$(nix config show system).mk-flake"
 nix flake check --no-build

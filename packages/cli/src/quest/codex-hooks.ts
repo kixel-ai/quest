@@ -7,7 +7,9 @@ import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { version } from "../sys/version";
-import { CODEX_HOOK_COMMAND, hookState, type Target } from "./hooks";
+import { CODEX_HOOK_COMMAND } from "./hooks/codex";
+import { hookState } from "./hooks/settings";
+import type { Target } from "./hooks/types";
 
 /** One hook as Codex's `hooks/list` reports it. */
 export interface ListedHook {

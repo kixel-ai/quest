@@ -26,7 +26,8 @@ export function registerHook(cli: Cli): void {
 		.action(async (options: { codex?: boolean; agy?: boolean; packs?: boolean }) => {
 			if ([options.codex, options.agy, options.packs].filter(Boolean).length > 1)
 				throw new UsageError("--codex, --agy, and --packs name different hooks");
-			const { agyHook, hook } = await import("../quest/hooks");
+			const { agyHook } = await import("../quest/hooks/agy");
+			const { hook } = await import("../quest/hooks/dispatch");
 			if (options.agy) {
 				out.stdout(agyHook(readFileSync(0, "utf8"), process.env, flushRecords));
 				return;

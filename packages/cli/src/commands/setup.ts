@@ -14,7 +14,7 @@ export function registerSetup(cli: Cli): void {
 	// Report each agent's hooks; for Codex, whether it trusts them.
 	const setupStatus = async (): Promise<boolean> => {
 		const { codexHooks, describe, listHooks } = await import("../quest/codex-hooks");
-		const { hookState, targets } = await import("../quest/hooks");
+		const { hookState, targets } = await import("../quest/hooks/settings");
 		const { version } = await import("../sys/version");
 		let ok = true;
 		for (const target of targets()) {
@@ -72,7 +72,7 @@ export function registerSetup(cli: Cli): void {
 					throw new UsageError("--status changes nothing; give it no other option");
 				return settle(setupStatus(), (ok) => (ok ? 0 : 1));
 			}
-			const { setup, targets } = await import("../quest/hooks");
+			const { setup, targets } = await import("../quest/hooks/settings");
 			const hooks = () => {
 				for (const target of targets()) {
 					const changes = setup(target, options);

@@ -6,7 +6,10 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { dirname, join } from "node:path";
 import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 import { CONTEXT_PACKS, contextPacks } from "../src/quest/context";
-import { agyHook, CODEX_POLL_RULE, CONTEXT_LIMIT, hook, LOADED_NOTE } from "../src/quest/hooks";
+import { agyHook } from "../src/quest/hooks/agy";
+import { CODEX_POLL_RULE } from "../src/quest/hooks/codex";
+import { hook, LOADED_NOTE } from "../src/quest/hooks/dispatch";
+import { CONTEXT_LIMIT } from "../src/quest/hooks/shared";
 import { CHECKED_CONTEXT, RULES } from "../src/quest/rules";
 import { init } from "../src/quest/setup";
 import { CONTEXT } from "../src/quest/skills";

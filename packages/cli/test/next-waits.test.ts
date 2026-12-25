@@ -2,7 +2,7 @@
 
 import { afterEach, expect, mock, test } from "bun:test";
 import { parse } from "@kixel-ai/quest-core/doc";
-import { nextLine } from "../src/pr/next";
+import { nextLine } from "../src/pr/next/render";
 import {
 	DECISION,
 	decide,

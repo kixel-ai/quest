@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseUpload } from "@kixel-ai/quest-core/record";
-import { hook } from "../src/quest/hooks";
+import { hook } from "../src/quest/hooks/dispatch";
 import { reachBranch, saveStarted } from "../src/review/routing";
 import { queue } from "../src/telemetry/queue";
 import { sendPass } from "../src/telemetry/send";

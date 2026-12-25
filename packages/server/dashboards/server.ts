@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { json, text } from "@kixel-ai/quest-protocol/http";
 import type { Verify } from "../src/access";
 import {
@@ -23,8 +23,9 @@ import { defaults, parameters, type QueryId, queries } from "./queries";
 
 const files: [string, string, string][] = [
 	["/", "text/html", "./ui/index.html"],
-	["/dashboard.js", "text/javascript", "./ui/dashboard.js"],
-	["/display.js", "text/javascript", "./ui/display.js"],
+	...readdirSync(new URL("./ui/", import.meta.url))
+		.filter((name) => name.endsWith(".js"))
+		.map((name): [string, string, string] => [`/${name}`, "text/javascript", `./ui/${name}`]),
 	["/dashboard.css", "text/css", "./ui/dashboard.css"],
 	["/logo.svg", "image/svg+xml", "../../../design/theme/logo.svg"],
 ];

@@ -6,7 +6,7 @@ import { appendFileSync, mkdirSync, readdirSync, readFileSync, utimesSync, write
 import { join } from "node:path";
 import { parseUpload, type Routing } from "@kixel-ai/quest-core/record";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
-import { agyHook } from "../src/quest/hooks";
+import { agyHook } from "../src/quest/hooks/agy";
 import { readRole, saveRouting, saveStarted } from "../src/review/routing";
 import { type Pending, queue } from "../src/telemetry/queue";
 import { HEARTBEAT_INTERVAL, heartbeat, sendPass } from "../src/telemetry/send";

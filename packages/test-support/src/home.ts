@@ -2,7 +2,8 @@
 // preload points HOME and the agents' config variables at temporary directories, but a subprocess given an env that
 // leaves HOME out still finds the account's home through the password database, as Bun's `os.homedir()` does.
 
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 
@@ -22,17 +23,32 @@ function t3Profiles(home: string): string[] {
 		.map((entry) => join(profiles, entry.name));
 }
 
-/** Each settings file under `homes`, by path, with its modification time and size, or null where none exists. */
+/**
+ * What `path` holds: whether it is a symlink, and a hash of its contents, so an identical rewrite reads as unchanged.
+ * A directory or unreadable file has no contents to hash and reports its modification time and size instead.
+ */
+function state(path: string): string | null {
+	const entry = lstatSync(path, { throwIfNoEntry: false });
+	if (!entry) return null;
+	const kind = entry.isSymbolicLink() ? "symlink" : "direct";
+	const stat = statSync(path, { throwIfNoEntry: false });
+	if (!stat) return `${kind} dangling`;
+	try {
+		return `${kind} ${createHash("sha256").update(readFileSync(path)).digest("hex")}`;
+	} catch (error) {
+		return `${kind} ${(error as NodeJS.ErrnoException).code} ${stat.mtimeMs} ${stat.size}`;
+	}
+}
+
+/** Each settings file under `homes`, by path, with its state, or null where none exists. */
 export function snapshot(homes: readonly string[]): Map<string, string | null> {
 	const found = new Map<string, string | null>();
 	for (const home of new Set(homes))
 		for (const path of [
 			...SETTINGS.map((file) => join(home, file)),
 			...t3Profiles(home).map((profile) => join(profile, "config", "hooks.json")),
-		]) {
-			const stat = statSync(path, { throwIfNoEntry: false });
-			found.set(path, stat ? `${stat.mtimeMs} ${stat.size}` : null);
-		}
+		])
+			found.set(path, state(path));
 	return found;
 }
 
@@ -47,14 +63,14 @@ export function changed(before: Map<string, string | null>, after: Map<string, s
  */
 export const REAL_HOMES: readonly string[] = [homedir(), userInfo().homedir];
 
-/** Watches the real homes' settings from now, returning a check that throws if any test changed them. */
+/** Watches the real homes' settings from now, returning a check that throws if their contents changed. */
 export function guard(homes: readonly string[] = REAL_HOMES): () => void {
 	const before = snapshot(homes);
 	return () => {
 		const paths = changed(before, snapshot(homes));
 		if (paths.length > 0)
 			throw new Error(
-				`a test changed the developer's real settings, which every test must leave alone: ${paths.join(", ")}`,
+				`a test changed the developer's real settings, which every test must leave alone: ${paths.join(", ")} (or another program changed them during the test run)`,
 			);
 	};
 }

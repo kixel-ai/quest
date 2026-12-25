@@ -2,7 +2,7 @@
 
 import { afterEach, expect, mock, test } from "bun:test";
 import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
-import { hook } from "../src/quest/hooks";
+import { hook } from "../src/quest/hooks/dispatch";
 import { USER_ASKED } from "../src/quest/rules";
 import { readRole, readRouting } from "../src/review/routing";
 import { tempDir } from "./fixture";

@@ -5,7 +5,7 @@ import { hostList } from "./arguments";
 import { type Cli, DOCS, JsonOption } from "./cli";
 
 /** What `quest next --json` prints: each action, ranked. */
-const nextOutput = async () => s.array((await import("../pr/next")).nextAction);
+const nextOutput = async () => s.array((await import("../pr/next/action")).nextAction);
 
 /** Register `quest next`. */
 export function registerNext(cli: Cli): void {
@@ -41,7 +41,9 @@ export function registerNext(cli: Cli): void {
 			const { localHost } = await import("../ci/probe");
 			const { target } = await import("../pr/claims");
 			const { probeFleet, rankFleet } = await import("../pr/fleet");
-			const { gather, nextLine, plan, rotation } = await import("../pr/next");
+			const { gather, rotation } = await import("../pr/next/gather");
+			const { plan } = await import("../pr/next/plan");
+			const { nextLine } = await import("../pr/next/render");
 			const { staleRelease } = await import("../telemetry/release");
 			const { today, treeHelpers } = await import("./tree");
 			const { valid } = treeHelpers(cli);

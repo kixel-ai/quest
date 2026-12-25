@@ -5,7 +5,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 import { clearLoop, saveLoop, takeLoop } from "../src/pr/loop";
-import { compactedNotice, hook, RUNAWAY_ROTATION_NOTICE, resumeNotice } from "../src/quest/hooks";
+import { compactedNotice, hook, RUNAWAY_ROTATION_NOTICE, resumeNotice } from "../src/quest/hooks/dispatch";
 import { CONTEXT } from "../src/quest/skills";
 import { cacheRunawaySessions } from "../src/telemetry/health";
 import { initRepository, tempDir } from "./fixture";

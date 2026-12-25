@@ -2,7 +2,8 @@
 
 import { afterEach, expect, mock, test } from "bun:test";
 import { handBackWaits } from "@kixel-ai/quest-core/pr-body";
-import { type PullState, reporter } from "../src/pr/next";
+import { reporter } from "../src/pr/next/checks";
+import type { PullState } from "../src/pr/next/gather";
 import {
 	ALWAYS,
 	AT,
