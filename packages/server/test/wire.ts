@@ -165,7 +165,6 @@ export const legacyCi = {
 		startedAt: iso(NOW - 10 * MINUTE),
 		endedAt: iso(NOW - MINUTE),
 	},
-	tests: [],
 	benchmarks: [{ benchmark: "b", measure: "m", unit: "ns", value: 1.5, lower: 1, upper: 2 }],
 } satisfies Body<"ci">;
 

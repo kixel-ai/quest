@@ -74,8 +74,6 @@ export interface CiBenchmark {
 export interface CiUpload {
 	run: CiRun;
 	stages?: CiStage[];
-	/** Always empty: servers that stored per-test results refuse a post without it. Drop once none run. */
-	tests: [];
 	benchmarks: CiBenchmark[];
 }
 
@@ -183,8 +181,8 @@ function benchmark(value: unknown): CiBenchmark {
 }
 
 /**
- * A CI post's body, failing whole on any malformed field or a list past its limit. Per-test results an older sender
- * still posts are ignored.
+ * A CI post's body, failing whole on any malformed field or a list past its limit. The `tests` list an older sender
+ * still posts is ignored.
  */
 export function parseCi(value: unknown): CiUpload {
 	if (!isObject(value)) return fail("not an object");
@@ -197,7 +195,7 @@ export function parseCi(value: unknown): CiUpload {
 	// Each is one row of a table keyed by it, where a second would silently replace the first.
 	if (new Set(benchmarks.map((b) => JSON.stringify([b.benchmark, b.measure, b.unit]))).size !== benchmarks.length)
 		fail("the post holds a benchmark measure twice");
-	const upload: CiUpload = { run: parsed, tests: [], benchmarks };
+	const upload: CiUpload = { run: parsed, benchmarks };
 	if ("stages" in value) {
 		if (!Array.isArray(value.stages)) return fail("the post's stage list");
 		upload.stages = value.stages.map(stage);

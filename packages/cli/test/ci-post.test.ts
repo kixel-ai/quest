@@ -122,7 +122,7 @@ test("posts a run's benchmark points and no test results, checked as the server 
 		startedAt: "2030-03-04T12:20:00.000Z",
 		endedAt: "2030-03-04T12:30:00.000Z",
 	});
-	expect(body.tests).toEqual([]);
+	expect(Object.keys(body).sort()).toEqual(["benchmarks", "run"]);
 	// The base's sample describes another commit and is left out.
 	expect(body.benchmarks).toEqual([
 		{ benchmark: "parse", measure: "latency", unit: "ns", value: 12.5, lower: 11, upper: null },
@@ -149,7 +149,6 @@ test("a host's ingest token wins over the job's OIDC token, and a run without re
 	expect(fake.posts.map((p) => p.auth)).toEqual(["Bearer land-token"]);
 	expect(fake.posts[0]!.body).toMatchObject({
 		run: { branch: "main", number: null, status: "cancelled", workflow: "Windows", job: "windows-ARM64" },
-		tests: [],
 		benchmarks: [],
 	});
 });
@@ -244,7 +243,6 @@ test("a run past one post's bytes splits across posts, each naming the run", () 
 			startedAt: "2030-03-04T12:20:00.000Z",
 			endedAt: "2030-03-04T12:30:00.000Z",
 		},
-		tests: [],
 		benchmarks: readBenchmarks(dir, HEAD),
 	};
 	const limit = 64 * 1024 + 30_000;

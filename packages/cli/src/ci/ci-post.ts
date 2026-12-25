@@ -157,7 +157,7 @@ export function batches(upload: CiUpload, limit: number = INGEST.ci.limit): CiUp
 	const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value)) + 1;
 	const room = limit - OVERHEAD - bytes(upload.run);
 	const out: CiUpload[] = [];
-	let current: CiUpload = { run: upload.run, tests: [], benchmarks: [] };
+	let current: CiUpload = { run: upload.run, benchmarks: [] };
 	let size = 0;
 	if (upload.stages) {
 		current.stages = upload.stages;
@@ -169,7 +169,7 @@ export function batches(upload: CiUpload, limit: number = INGEST.ci.limit): CiUp
 		if (n > room) throw new Error(`a benchmark takes ${n} bytes, past a post's`);
 		if (size + n > room || current.benchmarks.length === CI_BENCHMARK_LIMIT) {
 			out.push(current);
-			current = { run: upload.run, tests: [], benchmarks: [] };
+			current = { run: upload.run, benchmarks: [] };
 			size = 0;
 		}
 		current.benchmarks.push(point);
@@ -201,7 +201,6 @@ export async function ciPost(options: CiPostOptions, deps: CiPostDependencies): 
 	const measured = options.stages === undefined ? undefined : readStages(options.stages);
 	const posts = batches({
 		run: { ...run, ...measured?.totals },
-		tests: [],
 		benchmarks,
 		stages: measured?.stages,
 	}).map((post) => parseCi(post));

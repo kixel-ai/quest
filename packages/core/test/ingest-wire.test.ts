@@ -75,11 +75,11 @@ const run = (fields: Record<string, unknown> = {}) => ({
 const benchmark = { benchmark: "b", measure: "m", unit: "ns", value: -1.5, lower: null, upper: 2 };
 
 test("parseCi keeps a post exactly and refuses one past its bounds or out of order", () => {
-	const post = { run: run(), tests: [], benchmarks: [benchmark] };
+	const post = { run: run(), benchmarks: [benchmark] };
 	expect(parseCi(JSON.parse(JSON.stringify(post)))).toEqual(post);
-	// An older sender's per-test results are ignored, and a later sender may leave the list out.
+	// An older sender's `tests` list is ignored, empty or not.
+	expect(parseCi({ ...post, tests: [] })).toEqual(post);
 	expect(parseCi({ ...post, tests: [{ task: "t", test: "x", status: "failed" }] })).toEqual(post);
-	expect(parseCi({ run: post.run, benchmarks: post.benchmarks })).toEqual(post);
 	expect(() =>
 		parseCi({ ...post, benchmarks: Array.from({ length: CI_BENCHMARK_LIMIT + 1 }, () => benchmark) }),
 	).toThrow(/more than/);

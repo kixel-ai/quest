@@ -21,7 +21,7 @@ export const INGEST = {
 	heartbeats: { path: "/ingest/heartbeats", limit: MiB },
 	/** A {@link HoldUpload}: the sessions that took, continued, or left PR holds. */
 	holds: { path: "/ingest/holds", limit: MiB },
-	/** A {@link CiUpload}: one job's measurements, tests and benchmark points. */
+	/** A {@link CiUpload}: one job's outcome, measurements and benchmark points. */
 	ci: { path: "/ingest/ci", limit: 16 * MiB },
 	/** A {@link QueueUpload}: the daemon's candidate state changes and live queue. */
 	queue: { path: "/ingest/queue", limit: MiB },
