@@ -10,12 +10,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { branchQuest, type Doc, isQuest, parse } from "@kixel-ai/quest-core/doc";
+import type { Source } from "@kixel-ai/quest-core/edit";
+import type { Checkout } from "@kixel-ai/quest-core/init";
 import { issueOwners, issueReferences } from "@kixel-ai/quest-core/issues";
 import { MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
-import { check, type Finding } from "@kixel-ai/quest-core/rules";
-import { manifestProblems, type RootFile } from "../ci/manifest";
-import { type CommittedSource, committedSources, hasQuests } from "../quest/tree";
-import { git } from "../sys/git";
+import { check, type Finding, formatFinding } from "@kixel-ai/quest-core/rules";
+import { manifestProblems, type RootFile, workingTree } from "../ci/manifest";
+import { checkout as installed } from "../quest/setup";
+import {
+	type CommittedSource,
+	checkout,
+	committedCheckout,
+	committedSources,
+	hasQuests,
+	type Note,
+} from "../quest/tree";
+import { GitInterrupted, git } from "../sys/git";
 import { conflicted } from "./land";
 
 /**
@@ -249,20 +259,12 @@ export function landingCheck(root: string): LandingCheck {
 			// base fixed since, whose fix the merge takes; nor is one the base tip has, as when the head
 			// carries a base commit it did not merge, such as a squash-landed branch it was stacked on. One
 			// more of the same in the head is.
-			const known = new Map<string, number>();
-			for (const ref of tree.length ? new Set([fork, base]) : []) {
-				const counts = new Map<string, number>();
-				for (const { key } of readable(dir, ref)) counts.set(key, (counts.get(key) ?? 0) + 1);
-				for (const [key, count] of counts) known.set(key, Math.max(known.get(key) ?? 0, count));
-			}
-			const findings = tree
-				.filter(({ key }) => {
-					const left = known.get(key) ?? 0;
-					known.set(key, left - 1);
-					return left <= 0;
-				})
-				.map(({ finding }) => finding);
-			return [...findings, ...accurate].map(tidied);
+			const refs = tree.length ? [...new Set([fork, base])] : [];
+			const { introduced } = split(
+				tree,
+				refs.map((ref) => readable(() => treeCheck(dir, ref))),
+			);
+			return [...introduced.map(({ finding }) => finding), ...accurate].map(tidied);
 		} finally {
 			if (!borrowed) rmSync(dir, { recursive: true, force: true });
 		}
@@ -389,7 +391,7 @@ function writable(dir: string): boolean {
 }
 
 /**
- * A finding, keyed by its file, its message, and the source it points at: the whole entry holding its
+ * A finding, keyed by its file, its message or identity, and the source it points at: the whole entry holding its
  * line, continuation lines included, or else that line, split at line endings as the parser splits
  * them. The key survives edits elsewhere and changes of line ending.
  */
@@ -398,32 +400,134 @@ interface Keyed {
 	key: string;
 }
 
+/** `findings` in none of `baselines`, and the rest; one more of a finding than any baseline holds is introduced. */
+function split<T extends { key: string }>(
+	findings: T[],
+	baselines: { key: string }[][],
+): { introduced: T[]; existing: T[] } {
+	const known = new Map<string, number>();
+	for (const baseline of baselines) {
+		const counts = new Map<string, number>();
+		for (const { key } of baseline) counts.set(key, (counts.get(key) ?? 0) + 1);
+		for (const [key, count] of counts) known.set(key, Math.max(known.get(key) ?? 0, count));
+	}
+	const introduced: T[] = [];
+	const existing: T[] = [];
+	for (const finding of findings) {
+		const left = known.get(finding.key) ?? 0;
+		known.set(finding.key, left - 1);
+		(left > 0 ? existing : introduced).push(finding);
+	}
+	return { introduced, existing };
+}
+
+/** Opens each finding `quest check --base` prints without failing, so a job's log tells it from one that failed. */
+export const PREEXISTING = "warning: already at the merge base with";
+
+/** What `quest check` reports on a working tree, each finding as it prints. */
+export interface Checked {
+	introduced: string[];
+	/** Findings the merge base already had, which are not the branch's. */
+	existing: string[];
+}
+
+/**
+ * Check the working tree at `root`: its quests and, with `repository`, the findings that reads from the
+ * repository's own files. With `base`, a finding the merge base already had is existing, keyed as `landingCheck`
+ * keys it, and `landed`'s findings, all introduced, are added.
+ */
+export function checkTree(
+	root: string,
+	note: Note,
+	repository: (files: RepositoryFiles) => string[],
+	options: { base?: string; branch?: string } = {},
+): Checked {
+	const { base, branch } = options;
+	const tree = checkout(root, note);
+	const quests = keyed(tree.sources, tree.docs, check(tree.docs, tree.exists)).map(line);
+	const problems = repository({ checkout: installed(root), read: workingTree(root) }).map(problemLine);
+	const text = ({ text }: Line) => text;
+	if (base === undefined) return { introduced: [...quests, ...problems].map(text), existing: [] };
+	const fork = forkPoint(root, base, "HEAD");
+	const accurate = landed(root, base, { branch }).map(formatFinding);
+	// The working tree's check already noted any submodule it skips.
+	const before = quests.length ? readable(() => questCheck(root, fork, () => {}, undefined, "follow")) : [];
+	const old = split(quests, [before]);
+	const known = problems.length
+		? repository({ checkout: committedCheckout(root, fork), read: committedRoot(root, fork) }).map(problemLine)
+		: [];
+	const kept = split(problems, [known]);
+	return {
+		introduced: [...old.introduced.map(text), ...accurate, ...kept.introduced.map(text)],
+		existing: [...old.existing, ...kept.existing].map(text),
+	};
+}
+
+/** A repository's own files, on disk or at a commit. */
+export interface RepositoryFiles {
+	checkout: Checkout;
+	read(path: string): RootFile;
+}
+
+/** A finding as `quest check` prints it, and its key. */
+interface Line {
+	text: string;
+	key: string;
+}
+
+const line = ({ finding, key }: Keyed): Line => ({ text: formatFinding(finding), key });
+
+/** A repository problem, keyed without the position a TOML error opens with or the tasks a missing flake names. */
+const problemLine = (text: string): Line => ({
+	text,
+	key: text
+		.replace(/^([^:\s]+):\d+:\d+: /, "$1: ")
+		.replace(/^([^:\s]+: Nix is needed) by .*(, but .* at its root).*$/s, "$1$2"),
+});
+
 /** `quest check`'s findings on `commit`, failing on a tree it cannot read, such as one with no quests. */
 export function treeCheck(dir: string, commit: string, removed?: string, links: "skip" | "follow" = "skip"): Keyed[] {
-	const tree = committedSources(dir, commit, null, links);
+	const quests = questCheck(dir, commit, null, removed, links);
+	const manifest = manifestProblems(committedRoot(dir, commit)).map((problem): Keyed => {
+		const [, line, message] = /^[^:]+(?::(\d+):\d+)?: (.*)$/s.exec(problem)!;
+		const finding = { path: MANIFEST_FILE, line: line === undefined ? null : Number(line), message: message! };
+		return { finding, key: problemLine(problem).key };
+	});
+	return [...quests, ...manifest];
+}
+
+/** The quest tree's findings on `commit`, as `committedSources` reads it, without the document at `removed`. */
+function questCheck(
+	dir: string,
+	commit: string,
+	note: Note | null,
+	removed: string | undefined,
+	links: "skip" | "follow",
+): Keyed[] {
+	const tree = committedSources(dir, commit, note, links);
 	const sources = tree.sources.filter(({ path }) => path !== removed);
 	const exists = (path: string) => path !== removed && tree.exists(path);
 	const docs = sources.map((source) => parse(source.path, source.text));
+	return keyed(sources, docs, check(docs, exists));
+}
+
+/** Key each of `findings` on `docs`, parsed from `sources` in the same order. */
+function keyed(sources: Source[], docs: Doc[], findings: Finding[]): Keyed[] {
 	const files = new Map(
 		sources.map((source, index) => [
 			source.path,
 			{ lines: source.text.split(/\r\n?|\n/), entries: docs[index].entries },
 		]),
 	);
-	const manifest = manifestProblems(committedRoot(dir, commit)).map((problem): Keyed => {
-		const [, line, message] = /^[^:]+(?::(\d+):\d+)?: (.*)$/s.exec(problem)!;
-		const finding = { path: MANIFEST_FILE, line: line === undefined ? null : Number(line), message: message! };
-		return { finding, key: `${MANIFEST_FILE}\0${message}\0` };
-	});
-	const quests = check(docs, exists).map((finding) => {
+	return findings.map((finding) => {
 		const file = files.get(finding.path);
 		const line = finding.line;
-		if (line === null || file === undefined) return { finding, key: `${finding.path}\0${finding.message}\0` };
+		const what = `${finding.path}\0${finding.identity ?? finding.message}\0`;
+		if (line === null || file === undefined) return { finding, key: what };
 		const entry = file.entries.find(({ line: start, end }) => start <= line && line <= end);
 		const text = file.lines.slice((entry?.line ?? line) - 1, entry?.end ?? line).join("\n");
-		return { finding, key: `${finding.path}\0${finding.message}\0${text}` };
+		return { finding, key: `${what}${text}` };
 	});
-	return [...quests, ...manifest];
 }
 
 /** How to read a file at the root of `commit`, a commit or a tree, as `quest check` reads the working tree's. */
@@ -440,11 +544,12 @@ function committedRoot(dir: string, commit: string): (path: string) => RootFile 
 	};
 }
 
-/** `treeCheck` on a commit the head is screened against, where an unreadable tree screens nothing. */
-function readable(dir: string, commit: string): Keyed[] {
+/** `findings` on a commit the head is screened against, where an unreadable tree screens nothing. */
+function readable(findings: () => Keyed[]): Keyed[] {
 	try {
-		return treeCheck(dir, commit);
-	} catch {
+		return findings();
+	} catch (error) {
+		if (error instanceof GitInterrupted) throw error;
 		return [];
 	}
 }

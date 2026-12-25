@@ -142,10 +142,10 @@ describe("a stop", () => {
 		const state = tempDir();
 		const pids = join(state, "pids");
 		const sandbox = join(tempDir(), "sandbox");
-		// Its child ignores the signal the sandbox obeys, holding no output open.
+		// Its child ignores the signal the sandbox obeys, holding no output open, and publishes both PIDs once it does.
 		writeFileSync(
 			sandbox,
-			`#!/bin/sh\n(trap '' TERM; exec sleep 300 >/dev/null 2>&1) &\necho "$$ $!" > '${pids}.new' && mv '${pids}.new' '${pids}'\nwait\n`,
+			`#!/bin/sh\nsh -c 'trap "" TERM; echo "$PPID $$" > "$0.new" && mv "$0.new" "$0"; exec sleep 300' '${pids}' >/dev/null 2>&1 &\nwait\n`,
 			{ mode: 0o755 },
 		);
 		const stop = new AbortController();

@@ -99,7 +99,8 @@ for tickets.
 ## Cancellation and descendants
 
 Once the command exits, the gate kills any descendant still running, so a build
-or test run leaves nothing behind.
+or test run leaves nothing behind. A gate that cannot confirm within ten
+seconds that a systemd scope emptied exits 1, naming the command's own status.
 
 Cancelling the gate with SIGINT, SIGTERM, or SIGHUP delivers that signal once to
 every process of the command's session. Each runs its own handling, even behind
@@ -115,13 +116,14 @@ The command leads a session of its own, without a controlling terminal: it keeps
 the terminal as its streams, but cannot open `/dev/tty`, and Ctrl-Z suspends only
 Quest. How far ownership reaches depends on the host:
 
-- Linux with a systemd 254+ user manager runs the command in a systemd user scope
-  (`systemd-run --user --scope`) in `background.slice`, whose low CPU weight keeps
-  the desktop session ahead of gated work. The scope holds every descendant,
-  including ones that start their own session; only a process that asks another
-  service manager to start it escapes. A nested gate's scope ends with the
-  enclosing one. A gate that is killed outright leaves its scope running until the
-  next gate reads the line or, at the latest, a minute past the deadline.
+- Linux 5.14+ with a systemd 254+ user manager, whose cgroups the gate can
+  write, runs the command in a systemd user scope (`systemd-run --user --scope`)
+  in `background.slice`, whose low CPU weight keeps the desktop session ahead of
+  gated work. The scope holds every descendant, including ones that start their
+  own session; only a process that asks another service manager to start it
+  escapes. A nested gate's scope ends with the enclosing one. A gate that is
+  killed outright leaves its scope running until the next gate reads the line or,
+  at the latest, a minute past the deadline.
 - macOS, and Linux without such a user manager (as in most containers and on
   Ubuntu 22.04), run the command under `nice -n 10` and own its process group,
   those of a nested gate, and any other group a member's descendants started,

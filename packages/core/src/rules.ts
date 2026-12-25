@@ -77,6 +77,8 @@ export interface Finding {
 	line: number | null;
 	/** What is wrong, and often why the rule exists. */
 	message: string;
+	/** What stands for `message` when comparing trees, for one naming a document that edits elsewhere can change. */
+	identity?: string;
 }
 
 /** `path:line: message`, or `path: message` for a whole-file finding. */
@@ -131,6 +133,7 @@ function uniqueCloses(found: Finding[], docs: Doc[]) {
 					path: doc.path,
 					line,
 					message: `'## Closes' also lists ${issue} in ${first}. Keep it on the sized epic README.md or final quest and use '## Related' on the others`,
+					identity: `'## Closes' also lists ${issue}`,
 				});
 			}
 		}
@@ -155,6 +158,7 @@ function collisions(found: Finding[], known: Set<string>, docs: Doc[]) {
 			path: doc.path,
 			line: null,
 			message: `quest path collides with ${nested}; rename one of these documents`,
+			identity: "quest path collides",
 		});
 	}
 }
@@ -483,11 +487,14 @@ function cycles(found: Finding[], docs: Doc[]) {
 		const seen = state.get(node);
 		if (seen === "done") return;
 		if (seen === "open") {
-			const from = Math.max(0, stack.indexOf(node));
+			// Start from the same quest wherever the walk entered, so an edit elsewhere leaves the finding alone.
+			const cycle = stack.slice(stack.indexOf(node));
+			const start = cycle.indexOf([...cycle].sort(comparePaths)[0]!);
+			const path = cycle[start]!;
 			found.push({
-				path: node,
+				path,
 				line: null,
-				message: `Required cycle: ${[...stack.slice(from), node].join(" -> ")}`,
+				message: `Required cycle: ${[...cycle.slice(start), ...cycle.slice(0, start), path].join(" -> ")}`,
 			});
 			return;
 		}

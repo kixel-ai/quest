@@ -315,8 +315,15 @@ uses `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`.
 ## Check a quest's PR
 
 A PR from a quest's branch must leave that quest accurate. `quest check --base
-<ref>` runs the usual check, then compares the working tree with its merge base
-with `<ref>`. When the branch is a quest's path without `.md` (an epic's is
+<ref>` compares the working tree with its merge base with `<ref>`, and fails
+only on what the PR introduces. A finding the merge base already had, such as
+one a newer Quest's rule reports on a long-lived `release` branch, prints as a
+`warning:` on stderr and exits 0. A finding counts as the PR's once the PR edits
+the entry or line it points at. This covers the quest tree, the skill stubs,
+root instructions, and `quest.toml`; without `--base`, `quest check` fails on
+every finding.
+
+It also checks the PR's own quest, whose findings always fail. When the branch is a quest's path without `.md` (an epic's is
 `quest/<path>/README`) and that quest exists at the merge base, the diff must
 delete or edit it. A branch under `quest/` also may not add a quest document
 (committed, staged, or untracked): file new work as a GitHub issue, and plan
@@ -339,7 +346,26 @@ quests already merged upstream look like additions. `quest merge`
 runs this on the head it lands. A merge queue's build can run it too; its
 checkout is detached, so pass the PR's head branch, as the
 [`queue-run`](github-actions.md#build-a-queue-candidate) action's `check-picks` does:
-`quest check --base "$BASE" --branch "$head_ref"`.
+`quest check --base "$BASE" --branch "$head_ref"`. A GitHub Actions pull request
+job, whose checkout needs the merge base (`fetch-depth: 0`), passes
+`--base "origin/$GITHUB_BASE_REF" --branch "$GITHUB_HEAD_REF"`.
+
+A `quest.toml` task gets the merge base in `QUEST_BASE`, which
+[`quest test`](ci.md) sets only when diffing, so a full run checks everything.
+It needs `cache = false`, since [the cache's digest](caching.md) leaves that
+variable out:
+
+```toml
+[tests.quest-check]
+tier = "pr"
+cache = false
+run = """
+quest check ${QUEST_BASE:+--base "$QUEST_BASE" --branch "${GITHUB_HEAD_REF:-$(git branch --show-current)}"}
+"""
+```
+
+A merge queue's detached checkout names no branch there, so this task skips the
+check of the PR's own quest, which the queue build above runs.
 
 The check is a floor, not a review: any edit to the quest passes, so reviewers
 still judge whether a rewrite matches what remains.

@@ -14,7 +14,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { constants, hostname } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseHostLogEntry } from "@kixel-ai/quest-core/host-metrics";
@@ -275,12 +275,42 @@ test("a state directory broken for another reason than a sandbox fails the gate"
 	expect(() => testLine(undefined, state)).toThrow();
 });
 
-test.skipIf(process.platform === "win32")("a user manager that never answers cannot hang the stop of a scope", () => {
-	const bin = tempDir();
-	writeFileSync(join(bin, "systemctl"), "#!/bin/sh\nexec sleep 600\n");
-	chmodSync(join(bin, "systemctl"), 0o755);
-	stubEnv("PATH", `${bin}:${process.env.PATH}`);
-	expect(() => stopScope("quest-gate-x.scope", 100)).toThrow("cannot confirm that quest-gate-x.scope stopped");
+/** A slice's cgroup directory with these scopes in it, each still holding processes or not. */
+function slice(scopes: Record<string, boolean>) {
+	const directory = tempDir();
+	for (const [name, populated] of Object.entries(scopes)) {
+		mkdirSync(join(directory, name));
+		writeFileSync(join(directory, name, "cgroup.kill"), "");
+		writeFileSync(join(directory, name, "cgroup.events"), `populated ${Number(populated)}\nfrozen 0\n`);
+	}
+	const killed = () => Object.keys(scopes).filter((name) => readFileSync(join(directory, name, "cgroup.kill"), "utf8"));
+	return { directory, killed };
+}
+
+test("stopping a scope kills it and those nested in it at any depth, but no other", () => {
+	const nested = ["quest-gate-a.scope", "quest-gate-a-1.scope", "quest-gate-a-1-2.scope"];
+	const { directory, killed } = slice(
+		Object.fromEntries([...nested, "quest-gate-ab.scope", "quest-gate-b.scope"].map((name) => [name, false])),
+	);
+	stopScope(join(directory, nested[1]!));
+	expect(killed()).toEqual(nested.slice(1));
+	stopScope(join(directory, nested[0]!));
+	expect(killed()).toEqual(nested);
+});
+
+test("a scope systemd already removed is stopped, and those nested in it are still killed", () => {
+	const { directory, killed } = slice({ "quest-gate-a-1.scope": false });
+	stopScope(join(directory, "quest-gate-a.scope"));
+	expect(killed()).toEqual(["quest-gate-a-1.scope"]);
+	expect(() => stopScope(join(directory, "missing", "quest-gate-a.scope"))).toThrow(/cannot confirm .* ENOENT/);
+});
+
+test("a scope that keeps its processes, or one nested in it, fails the stop", () => {
+	const { directory } = slice({ "quest-gate-a.scope": false, "quest-gate-a-1.scope": true });
+	expect(() => stopScope(join(directory, "quest-gate-a-1.scope"), 0)).toThrow("cannot confirm that");
+	expect(() => stopScope(join(directory, "quest-gate-a.scope"), 0)).toThrow(
+		"quest-gate-a-1.scope still holds processes",
+	);
 });
 
 test.if(REFUSES)("a line in a state directory that cannot be written is shared under TMPDIR, saying so once", () => {
@@ -727,11 +757,48 @@ describe.skipIf(process.platform === "win32")("an outermost gate owning a proces
 	});
 });
 
+/** Leaves this process a user bus that fails every call. */
+function brokenBus() {
+	const bin = tempDir();
+	writeFileSync(join(bin, "systemctl"), "#!/bin/sh\nexit 1\n");
+	chmodSync(join(bin, "systemctl"), 0o755);
+	stubEnv("PATH", `${bin}:${process.env.PATH}`);
+}
+
 describe.if(process.platform === "linux")("a systemd scope", async () => {
 	test("also stops a descendant that left its process group", async () => {
 		const { command, pid } = descendant(tempDir(), "exit 3", { leave: true });
-		expect(await supervise(command, process.env, cancellation().cancel, { unit: scopeUnit() })).toBe(3);
+		const unit = scopeUnit()!;
+		// Its teardown never asks the user bus, which a busy host may leave unanswered.
+		brokenBus();
+		expect(await supervise(command, process.env, cancellation().cancel, { unit })).toBe(3);
 		expect(stopped(pid())).toBe(true);
+	});
+
+	test("also stops the scopes of nested gates its command left running", async () => {
+		const dir = tempDir();
+		const ready = join(dir, "ready");
+		spawnSync("mkfifo", [ready]);
+		const leaf = join(dir, "leaf.sh");
+		writeFileSync(leaf, `echo $$ > ${quote(ready)}; exec sleep 1000`);
+		const gate = [process.execPath, config, bin, "gate"];
+		const inner = [...gate, ...gate, "/bin/sh", leaf].map(quote).join(" ");
+		const pid = join(dir, "pid");
+		const script = `${inner} & read -r pid < ${quote(ready)}; echo $pid > ${quote(pid)}; exit 3`;
+		const command = ["/bin/sh", "-c", script];
+		const unit = scopeUnit()!;
+		const env = { ...process.env, QUEST_GATE_ADMITTED: "1" };
+		expect(await supervise(command, env, cancellation().cancel, { unit })).toBe(3);
+		expect(stopped(Number(readFileSync(pid, "utf8")))).toBe(true);
+	});
+
+	test.each([
+		["exit 7", "exited with status 7"],
+		["kill -KILL $$", "was killed by SIGKILL"],
+	])("that cannot be confirmed stopped after `%s` fails naming that end", async (script, ended) => {
+		const unit = join(tempDir(), "missing", basename(scopeUnit()!));
+		const result = supervise(["/bin/sh", "-c", script], process.env, cancellation().cancel, { unit });
+		await expect(result).rejects.toThrow(new RegExp(`^cannot confirm that .*; the command itself ${ended}$`));
 	});
 
 	test("outlives a killed gate only until the next one reads the line", async () => {
@@ -746,6 +813,8 @@ describe.if(process.platform === "linux")("a systemd scope", async () => {
 		child.kill("SIGKILL");
 		await once(child, "exit");
 		expect(stopped(pid)).toBe(false);
+		// The ticket alone tells the reader where the scope is.
+		brokenBus();
 		expect(numbers(testLine(undefined, state))).toEqual([]);
 		expect(stopped(pid)).toBe(true);
 	});

@@ -17,7 +17,7 @@ test("the agent environment holds no session credentials or harness state", () =
 		ANTHROPIC_BASE_URL: "https://proxy",
 		QUEST_GATE_ADMITTED: "1",
 		QUEST_GATE_PRIORITY: "1",
-		QUEST_GATE_UNIT: "quest-gate-1.scope",
+		QUEST_GATE_SCOPE: "/sys/fs/cgroup/background.slice/quest-gate-1.scope",
 		MBX_SCHEDULER_PRIORITY: "normal",
 		OP_SERVICE_ACCOUNT_TOKEN: "t",
 		OP_SESSION_me: "s",

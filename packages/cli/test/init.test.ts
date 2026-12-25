@@ -15,7 +15,7 @@ import {
 import { dirname, join, relative } from "node:path";
 import { hook, LOADED_NOTE } from "../src/quest/hooks/dispatch";
 import { CONTEXT_LIMIT } from "../src/quest/hooks/shared";
-import { init, REFERENCE_LINE, stubFindings, uninstall } from "../src/quest/setup";
+import { checkout, init, REFERENCE_LINE, stubFindings, uninstall } from "../src/quest/setup";
 import { CONTEXT, SKILLS } from "../src/quest/skills";
 import { run, tempDir } from "./fixture";
 
@@ -462,27 +462,27 @@ test("stub check allows older stubs and flags missing and edited stubs, and the 
 	const flagged = (text: string) => text.includes("update Quest before running `quest init`");
 
 	// No stubs.
-	expect(stubFindings(dir).some((line) => line.includes("is missing"))).toBe(true);
+	expect(stubFindings(checkout(dir)).some((line) => line.includes("is missing"))).toBe(true);
 	expect(context().every(flagged)).toBe(true);
 
 	// Current stubs.
 	init(dir);
-	expect(stubFindings(dir)).toEqual([]);
+	expect(stubFindings(checkout(dir))).toEqual([]);
 	expect(context().some(flagged)).toBe(false);
 
 	// A newer release may ship a skill this binary does not know yet.
 	write(dir, ".claude/skills/quest-ready/SKILL.md", READY_STUB);
-	expect(stubFindings(dir)).toEqual([]);
+	expect(stubFindings(checkout(dir))).toEqual([]);
 	expect(context().some(flagged)).toBe(false);
 
 	// An older version's stub.
 	write(dir, ".claude/skills/quest-import/SKILL.md", OLD_IMPORT_STUB);
-	expect(stubFindings(dir)).toEqual([]);
+	expect(stubFindings(checkout(dir))).toEqual([]);
 	expect(context().some(flagged)).toBe(false);
 
 	// An edited stub init refuses to rewrite.
 	write(dir, ".claude/skills/quest-import/SKILL.md", "my own skill\n");
-	expect(stubFindings(dir)).toEqual([
+	expect(stubFindings(checkout(dir))).toEqual([
 		".claude/skills/quest-import/SKILL.md is not a Quest stub; remove or rename it before running `quest init`",
 	]);
 	expect(context().every(flagged)).toBe(true);

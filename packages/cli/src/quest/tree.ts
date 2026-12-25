@@ -6,6 +6,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Doc, isQuest, parse } from "@kixel-ai/quest-core/doc";
 import type { Source } from "@kixel-ai/quest-core/edit";
+import type { Checkout, Kind } from "@kixel-ai/quest-core/init";
 import { comparePaths } from "@kixel-ai/quest-core/path";
 import { discoveryEnv, GitInterrupted } from "../sys/git";
 
@@ -74,8 +75,9 @@ export type Note = (message: string) => void;
  * not checked out, as in a fresh worktree, resolves at the submodule's pinned
  * commit instead of its empty directory.
  */
-export function checkout(root: string, note: Note): Snapshot {
-	return { docs: load(root), exists: onDisk(root, note) };
+export function checkout(root: string, note: Note): Snapshot & { sources: Source[] } {
+	const read = sources(root);
+	return { sources: read, docs: read.map(({ path, text }) => parse(path, text)), exists: onDisk(root, note) };
 }
 
 /**
@@ -98,7 +100,8 @@ export interface CommittedSource extends Source {
 /**
  * Every quest document's source at `commit`, a commit or a tree, in tree order, read from git
  * objects alone, and whether a repository-relative path exists there. For symlinks, `paths`
- * includes paths with empty text so edits cannot change the link. `follow` reads its target.
+ * includes paths with empty text so edits cannot change the link. `follow` reads its target, and
+ * a path exists as in a checkout, through any links on it.
  */
 export function committedSources(
 	root: string,
@@ -111,23 +114,118 @@ export function committedSources(
 	const quests = tree.entries.filter((entry) => questDocument(entry, links));
 	if (quests.length === 0) throw new Error(`no quest documents found under ${under(root, "quest")} at ${commit}`);
 
-	// One `cat-file --batch` reads every document: `<oid> blob <size>\n<content>\n` each, in input order.
 	// Only Git resolves symbolic links, against this tree and never against the host.
-	const objects = quests.map(({ mode, path, oid }) =>
-		links === "follow" && mode === "120000" ? `${commit}:${path}` : oid,
-	);
-	const batch = git(repo, ["cat-file", "--batch", "--follow-symlinks", "-z"], `${objects.join("\0")}\0`);
-	let offset = 0;
-	const sources = quests.map(({ path, mode }) => {
-		const header = batch.indexOf(10, offset);
-		const blob = /^([0-9a-f]+) blob (\d+)$/.exec(batch.toString("utf8", offset, header));
-		if (!blob) throw new Error(`cannot resolve ${path} at ${commit}`);
-		const size = Number(blob[2]);
-		const text = decode(batch.subarray(header + 1, header + 1 + size), path);
-		offset = header + size + 2;
+	const linked = ({ mode }: Entry) => links === "follow" && mode === "120000";
+	// `<commit>:<path>` starts at the repository's top level, which `root` may sit below.
+	const prefix = quests.some(linked) ? git(repo, ["rev-parse", "--show-prefix"]).toString("utf8").trimEnd() : "";
+	const objects = quests.map((entry) => (linked(entry) ? `${commit}:${prefix}${entry.path}` : entry.oid));
+	const blobs = readBlobs(repo, objects, (index) => `${quests[index]!.path} at ${commit}`);
+	const sources = quests.map(({ path, mode }, index) => {
+		const text = decode(blobs[index]!, path);
 		return { path, mode, text: links === "paths" && mode === "120000" ? "" : text };
 	});
-	return { sources: sources.sort((a, b) => comparePaths(a.path, b.path)), exists: tree.exists };
+	sources.sort((a, b) => comparePaths(a.path, b.path));
+	if (links !== "follow") return { sources, exists: tree.exists };
+	const files = committedCheckout(root, commit);
+	// Only a path inside a submodule is left to the gitlink's tree; a link to nothing is itself in this one.
+	const exists = (path: string) => files.stat(path) !== null || (files.lstat(path) === null && tree.exists(path));
+	return { sources, exists };
+}
+
+/** The blobs `objects` name, in order, with links followed; `name` says which one failed. */
+function readBlobs(repo: Repo, objects: string[], name: (index: number) => string): Uint8Array[] {
+	// One `cat-file --batch` reads them all: `<oid> blob <size>\n<content>\n` each, in input order.
+	const batch = git(repo, ["cat-file", "--batch", "--follow-symlinks", "-z"], `${objects.join("\0")}\0`);
+	let offset = 0;
+	return objects.map((_, index) => {
+		const header = batch.indexOf(10, offset);
+		const blob = /^([0-9a-f]+) blob (\d+)$/.exec(batch.toString("utf8", offset, header));
+		if (!blob) throw new Error(`cannot resolve ${name(index)}`);
+		const size = Number(blob[2]);
+		offset = header + size + 2;
+		return batch.subarray(header + 1, header + 1 + size);
+	});
+}
+
+/**
+ * The files at `commit`, relative to `root`, as `quest init`'s plan reads them, so stub checks can judge a commit.
+ * Links resolve within the tree alone: one that leaves it, or loops, resolves to nothing.
+ */
+export function committedCheckout(root: string, commit: string): Checkout {
+	const repo = { dir: root };
+	const entries = new Map<string, Entry>();
+	const dirs = new Map<string, Set<string>>([["", new Set()]]);
+	for (const entry of listTree(repo, commit, [])) {
+		entries.set(entry.path, entry);
+		for (let path = entry.path; path !== ""; ) {
+			const slash = path.lastIndexOf("/");
+			const dir = path.slice(0, Math.max(slash, 0));
+			const names = dirs.get(dir) ?? new Set();
+			dirs.set(dir, names.add(path.slice(slash + 1)));
+			path = dir;
+		}
+	}
+	const kind = (path: string): Kind | null => {
+		if (dirs.has(path)) return "dir";
+		const entry = entries.get(path);
+		if (entry === undefined) return null;
+		// Git checks out a submodule as a directory.
+		return entry.type === "commit" ? "dir" : entry.mode === "120000" ? "symlink" : "file";
+	};
+	const blobs = new Map<string, Uint8Array>();
+	const blob = (path: string): string => {
+		const { oid } = entries.get(path)!;
+		if (!blobs.has(oid)) {
+			// Stubs and links are nearly all the plan reads, so the first read takes them together.
+			const wanted = new Set([oid]);
+			if (blobs.size === 0)
+				for (const entry of entries.values())
+					if (entry.mode === "120000" || entry.path.endsWith("/SKILL.md")) wanted.add(entry.oid);
+			const oids = [...wanted];
+			readBlobs(repo, oids, (index) => `${oids[index]} at ${commit}`).forEach((bytes, index) => {
+				blobs.set(oids[index]!, bytes);
+			});
+		}
+		// Lenient, as the plan reads a checkout.
+		return Buffer.from(blobs.get(oid)!).toString("utf8");
+	};
+	/** `path` with its links followed, less the last one unless `last`, or null when that leaves the tree or loops. */
+	const follow = (path: string, last: boolean): string | null => {
+		const rest = path.split("/");
+		let at = "";
+		for (let hops = 0; rest.length > 0; ) {
+			const name = rest.shift()!;
+			if (name === "" || name === ".") continue;
+			if (name === "..") {
+				if (at === "") return null;
+				at = at.slice(0, Math.max(at.lastIndexOf("/"), 0));
+				continue;
+			}
+			const next = at === "" ? name : `${at}/${name}`;
+			if (kind(next) === "symlink" && (last || rest.length > 0)) {
+				const target = blob(next);
+				// Linux gives up after 40 links too.
+				if (target.startsWith("/") || ++hops > 40) return null;
+				rest.unshift(...target.split("/"));
+			} else if (kind(next) === null) return null;
+			else at = next;
+		}
+		return at;
+	};
+	const lstat = (path: string) => {
+		const at = follow(path, false);
+		return at === null ? null : kind(at);
+	};
+	return {
+		lstat,
+		stat: (path) => {
+			const at = follow(path, true);
+			return at === null ? null : (kind(at) as Exclude<Kind, "symlink"> | null);
+		},
+		read: (path) => blob(follow(path, true)!),
+		list: (path) => [...(dirs.get(follow(path, true)!) ?? [])],
+		real: (path) => follow(path, true) ?? path,
+	};
 }
 
 /** Whether `commit`, a commit or a tree, holds any quest document `committedSources` would read. */

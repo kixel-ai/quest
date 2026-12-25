@@ -107,25 +107,39 @@ function refuse(path: string, why: string): never {
  * skills to install and `goal` as a new `quest/README.md`'s Goal. Every
  * conflict throws an `InitRefused` before any change is returned, so a
  * refused init leaves the repository as it was. An empty plan means Quest is
- * already installed.
+ * already installed. With `refused`, a stub's conflict is added there instead,
+ * so a check can report every one.
  */
-export function planInit(repo: Checkout, stubs: readonly Stub[], options: { goal?: string } = {}): InitChange[] {
+export function planInit(
+	repo: Checkout,
+	stubs: readonly Stub[],
+	options: { goal?: string; refused?: InitRefused[] } = {},
+): InitChange[] {
 	const dirs = skillDirs(repo);
+	const plan = (skills: SkillDir, shared: boolean, skill: Stub): InitChange[] => {
+		const dir = `${skills}/${skill.installed}`;
+		const path = `${dir}/SKILL.md`;
+		checkPath(repo, path, "file");
+		const stub = skill.stubs[shared || sharedSkill(repo, skill.installed) ? PORTABLE : skills];
+		if (repo.stat(path) === "file") {
+			if (!isStub(repo, path, skill.installed)) refuse(path, "is not a Quest stub");
+			// An older version's stub is rewritten in place, keeping its newlines; Quest writes no links, so it leaves linked ones.
+			const content = repo.read(path);
+			if (content.replaceAll("\r\n", "\n") === stub) return [];
+			if (repo.lstat(dir) !== "dir" || repo.lstat(path) !== "file") return [];
+			return [{ path, content: stub.replaceAll("\n", newline(content)) }];
+		} else if (repo.lstat(dir) !== null) refuse(dir, "exists without SKILL.md");
+		return [{ path, content: stub }];
+	};
 	const written = dirs.flatMap(({ skills, shared }) =>
 		stubs.flatMap((skill): InitChange[] => {
-			const dir = `${skills}/${skill.installed}`;
-			const path = `${dir}/SKILL.md`;
-			const stub = skill.stubs[shared || sharedSkill(repo, skill.installed) ? PORTABLE : skills];
-			checkPath(repo, path, "file");
-			if (repo.stat(path) === "file") {
-				if (!isStub(repo, path, skill.installed)) refuse(path, "is not a Quest stub");
-				// An older version's stub is rewritten in place, keeping its newlines; Quest writes no links, so it leaves linked ones.
-				const content = repo.read(path);
-				if (content.replaceAll("\r\n", "\n") === stub) return [];
-				if (repo.lstat(dir) !== "dir" || repo.lstat(path) !== "file") return [];
-				return [{ path, content: stub.replaceAll("\n", newline(content)) }];
-			} else if (repo.lstat(dir) !== null) refuse(dir, "exists without SKILL.md");
-			return [{ path, content: stub }];
+			try {
+				return plan(skills, shared, skill);
+			} catch (error) {
+				if (!options.refused || !(error instanceof InitRefused)) throw error;
+				options.refused.push(error);
+				return [];
+			}
 		}),
 	);
 	const current = new Set(stubs.map((skill) => skill.installed));
