@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { splitJunit } from "@kixel-ai/quest-core/ci-reports";
-import type { Host } from "@kixel-ai/quest-core/doc";
+import { HOST, type Host } from "@kixel-ai/quest-core/doc";
 import {
 	MANIFEST_FILE,
 	type ManifestTask,
@@ -23,11 +23,13 @@ import {
 	reachedPaths,
 	redeclaredTasks,
 	shellPatterns,
+	TASK_TIERS,
 	type TaskTier,
 	unitMatches,
 	variableProblem,
 } from "@kixel-ai/quest-core/manifest";
 import { SHIM_FIRST } from "@kixel-ai/quest-core/wrappers";
+import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { type TaskResult, type TaskUnit, taskNamesFit } from "@kixel-ai/quest-protocol/task-cache";
 import { unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
 import { GitError, git } from "../sys/git";
@@ -262,6 +264,23 @@ function explainKey(name: string, key: { digest: string; material: KeyMaterial }
 	return lines.map((line) => `${name} ${line.join(" ")}\n`).join("");
 }
 
+/** What `quest test --query` prints: a GitHub Actions matrix with an entry per picked task and operating system. */
+export const queryOutput = s.object({
+	include: s.array(
+		s.object({
+			task: s.string(),
+			os: s.enum(HOST),
+			/** Null for a setup step. */
+			tier: s.nullable(s.enum(TASK_TIERS)),
+			tags: s.array(s.string()),
+			after: s.array(s.string()),
+			nix: s.boolean,
+			capabilities: s.array(s.string()),
+			caches: s.array(s.string()),
+		}),
+	),
+});
+
 /** Run, or with `query` or `explainKey` print about, the tasks `options` picks, returning the exit status. */
 export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const explained = options.explainKey;
@@ -361,7 +380,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				caches: task.caches,
 			}));
 		});
-		io.stdout(`${JSON.stringify({ include })}\n`);
+		io.stdout(`${JSON.stringify({ include } satisfies Infer<typeof queryOutput>)}\n`);
 		return 0;
 	}
 	// An opted-in host's gate log names each run's task and context.

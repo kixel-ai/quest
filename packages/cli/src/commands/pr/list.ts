@@ -3,7 +3,7 @@
 import { InputError } from "@kixel-ai/quest-core/errors";
 import { s } from "@kixel-ai/quest-protocol/schema";
 import type { Command } from "commander";
-import { type Cli, JsonOption } from "../cli";
+import { type Cli, JsonOption, READ_EXITS } from "../cli";
 
 /** What `quest pr list --json` prints: each open PR and the paths it changes. */
 const listOutput = async () => s.array((await import("@kixel-ai/quest-core/forge")).pullFiles);
@@ -13,10 +13,11 @@ export function registerList(cli: Cli, parent: Command): void {
 	const { forge, print, printJson, root, settle } = cli;
 	parent
 		.command("list")
+		.summary("List the upstream's open PRs with every path each changes")
 		.description(
 			"List the upstream's open PRs with every path each changes, one `file <url> <path>` line per path, " +
 				"so a grep for a path names the PRs changing it. --json adds each PR's draft, merge, hold, and " +
-				"review state, and since when and why it is idle. Fails rather than list incompletely.",
+				`review state, and since when and why it is idle. Fails rather than list incompletely.\n\n${READ_EXITS}`,
 		)
 		.addOption(new JsonOption(listOutput, "Print a deterministic JSON array"))
 		.action(async (options: { json?: boolean }) => {

@@ -11,6 +11,7 @@ import {
 	requirements,
 	string,
 } from "@kixel-ai/quest-github/client";
+import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 
 /** GitHub's changed-file listing stops at this many entries without saying so. */
 const MAX_FILES = 3000;
@@ -19,7 +20,12 @@ const MAX_FILES = 3000;
 const DEPENDABOT = "dependabot[bot]";
 
 /** What to do with a bot's PR: request its landing, or leave it to a maintainer and why. */
-export type BotAction = { action: "request_landing" } | { action: "writer_handoff"; reason: string };
+export const botAction = s.union(
+	s.object({ action: s.literal("request_landing") }),
+	s.object({ action: s.literal("writer_handoff"), reason: s.string() }),
+);
+
+export type BotAction = Infer<typeof botAction>;
 
 /** What a classification rests on, which must not change while the files are read. */
 interface Metadata {

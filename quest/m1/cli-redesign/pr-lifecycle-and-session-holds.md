@@ -31,4 +31,3 @@ Implementation:
 ## Related
 
 - [Add single-PR quest next, retire quest writer, and unify JSON and exit codes](/quest/m1/cli-redesign/next-single-pr-json-and-exit-codes.md) - standardizes `quest pr status --json` and exit codes
-- [Unify session identity across harnesses and simplify routing](/quest/m1/cli-redesign/session-identity-and-routing.md) - shared session lookup for auto-tokens

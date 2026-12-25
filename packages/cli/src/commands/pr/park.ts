@@ -10,6 +10,7 @@ export function registerPark(cli: Cli, parent: Command): void {
 	const { forge, print, root, settle } = cli;
 	parent
 		.command("park")
+		.summary("Fold a blocked draft back into its quest")
 		.description(
 			"Fold a blocked draft back into its quest. It keeps the draft's commits on parked/<quest>, opens a " +
 				"quest-park/* PR adding the draft's ## Waiting and ## Scheduled items to the quest, and lands that as quest " +
@@ -18,6 +19,7 @@ export function registerPark(cli: Cli, parent: Command): void {
 				"the same draft to finish a run that stopped, or to park a head pushed since.\n\n" +
 				"Refuses a PR that is ready, held, from a fork, or into another base, a draft without a ## Waiting " +
 				"section, and a base whose auto-merge no quest-land watches.\n\n" +
+				"Exits 0 when done, not landed included, 3 when refused, 2 for invalid arguments, and 1 for other failures.\n\n" +
 				`${DOCS}/pull-requests/park.md`,
 		)
 		.argument("<pr>", PR_ARGUMENT)

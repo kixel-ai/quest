@@ -8,7 +8,7 @@ import { registerCache } from "./commands/cache";
 import { registerChanged } from "./commands/changed";
 import { registerCheck } from "./commands/check";
 import { registerCi } from "./commands/ci";
-import { type Cli, createCli, type Output, UsageError } from "./commands/cli";
+import { type Cli, createCli, HELP_COMMAND, type Output, UsageError } from "./commands/cli";
 import { registerContext } from "./commands/context";
 import { registerFmt } from "./commands/fmt";
 import { registerGate } from "./commands/gate";
@@ -43,52 +43,59 @@ import { registerWait } from "./commands/wait";
 import { registerWaiting } from "./commands/waiting";
 import { registerWriter } from "./commands/writer";
 
-/** Every command, in the order help lists them. */
-export const COMMANDS: ((cli: Cli) => void)[] = [
-	registerGate,
-	registerTest,
-	registerChanged,
-	registerFmt,
-	registerCache,
-	registerCheck,
-	registerUpgrade,
-	registerUnblocked,
-	registerWaiting,
-	registerNext,
-	registerLoop,
-	registerStart,
-	registerWait,
-	registerStatus,
-	registerIterate,
-	registerReady,
-	registerMerge,
-	registerRelease,
-	registerPr,
-	registerModels,
-	registerImplementer,
-	registerWriter,
-	registerQuery,
-	registerCi,
-	registerRecords,
-	registerReview,
-	registerMv,
-	registerRm,
-	registerResolve,
-	registerGuide,
-	registerContext,
-	registerSkill,
-	registerSchema,
-	registerSetup,
-	registerHook,
-	registerInit,
-	registerUninstall,
-];
+/** Every command by the workflow it serves, in the order help lists them: a newcomer's first, Quest's own plumbing last. */
+const GROUPS: Record<string, ((cli: Cli) => void)[]> = {
+	"Setup:": [registerInit, registerSetup, registerUpgrade, registerUninstall],
+	"Quest tree:": [
+		registerCheck,
+		registerUnblocked,
+		registerWaiting,
+		registerNext,
+		registerStart,
+		registerMv,
+		registerRm,
+	],
+	"Pull requests & review:": [
+		registerIterate,
+		registerReview,
+		registerReady,
+		registerMerge,
+		registerRelease,
+		registerStatus,
+		registerWait,
+		registerPr,
+		registerModels,
+	],
+	"CI & gate:": [registerGate, registerTest, registerChanged, registerFmt],
+	"Reference:": [registerGuide, registerContext, registerSkill, registerSchema],
+	"Telemetry & plumbing:": [
+		registerQuery,
+		registerRecords,
+		registerImplementer,
+		registerWriter,
+		registerLoop,
+		registerHook,
+		registerResolve,
+		registerCi,
+		registerCache,
+	],
+};
+
+/** Register every command on `cli`, each under its group's heading. */
+export function registerCommands(cli: Cli): void {
+	for (const [heading, commands] of Object.entries(GROUPS)) {
+		cli.program.commandsGroup(heading);
+		for (const register of commands) register(cli);
+	}
+	// Last, since each command with subcommands inherits the ungrouped one.
+	cli.program.commandsGroup("Reference:").helpCommand(...HELP_COMMAND);
+}
 
 /** Run the CLI with `argv` (arguments only, no executable). Returns the exit code. */
 export async function main(argv: string[], out: Output): Promise<number> {
 	const cli = createCli(argv, out);
 	const { outcome, program, root, warn } = cli;
-	for (const register of COMMANDS) register(cli);
+	registerCommands(cli);
 
 	// Fresh clones and worktrees get the merge driver from whichever command runs first.
 	program.hook("preAction", async (_program, action) => {

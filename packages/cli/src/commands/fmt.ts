@@ -7,7 +7,7 @@ export function registerFmt(cli: Cli): void {
 	const { outcome, program, root, warn } = cli;
 	program
 		.command("fmt")
-		.summary("Format the repository in its dev shell")
+		.summary("Format the repository in its dev shell (its help: quest help fmt)")
 		.description(
 			"Format the repository with its dev shell's treefmt, or the run script of quest.toml's [fmt] table. " +
 				"Every argument after fmt goes to the formatter, --help and --root included, so Quest's own --root " +

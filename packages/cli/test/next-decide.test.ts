@@ -148,6 +148,21 @@ const cases: [string, Given, string][] = [
 		{ ...reader, locked: true, idleReason: "maintainer", body: "## Waiting\n\n- Maintainer: merge it\n" },
 		"ask_human: review_lock",
 	],
+	[
+		"a stalled review",
+		{ checks: { failing: [check("quest review")] }, stall: "s" },
+		"ask_human: review_stall open_findings",
+	],
+	[
+		"a stalled review handed back as a decision",
+		{ checks: { failing: [check("quest review")] }, stall: "s", ...waits(DECISION) },
+		"ask_human: review_stall open_findings",
+	],
+	[
+		"a stalled review under an ended hold",
+		{ checks: { failing: [check("quest review")] }, stall: "s", holds: [hold], idleReason: "abandoned" },
+		"ask_human: review_stall open_findings",
+	],
 	["an unsettled AFK (unsure)", { afkUnsure: 1 }, "ask_human: afk_unsure"],
 	["a release", { ...bot, branch: "release-plz-2026-12-20" }, "ask_human: release"],
 	// Landing stops
@@ -326,6 +341,8 @@ test("--afk marks what /quest-afk may decide and what it holds, and changes no a
 	expect(decide({ idleReason: "locked" }, afk)).toBe("ask_human: review_lock decide");
 	// The first AFK unlock left an `AFK (unsure)`, and a second is the user's.
 	expect(decide({ idleReason: "locked", afkUnsure: 1 }, afk)).toBe("ask_human: review_lock hold");
+	const stalled = { checks: { failing: [check("quest review")] }, stall: "s", ...waits(DECISION) };
+	expect(decide(stalled, afk)).toBe("ask_human: review_stall open_findings hold");
 	const held = [{ afkUnsure: 1 }, { awaitingPick: true }, { ...reader, securityPass: "clear" as const }];
 	for (const given of [...held, stopped("manual")]) expect(decide(given, afk)).toMatch(/^ask_human: \S+ hold/);
 	for (const [, given] of cases) {

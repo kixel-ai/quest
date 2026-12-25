@@ -4,17 +4,19 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { commit } from "@kixel-ai/quest-core/test/git-history";
 import * as github from "@kixel-ai/quest-github/claims";
 import * as files from "@kixel-ai/quest-github/files";
+import * as trust from "@kixel-ai/quest-github/review-trust";
 import * as status from "@kixel-ai/quest-github/status";
 import type { ClaimDependencies, Upstream } from "../src/pr/claims";
 import { logCompaction, saveLoop } from "../src/pr/loop";
 import { gather, nextLine, rotation } from "../src/pr/next";
 import { cacheRunawaySessions } from "../src/telemetry/health";
-import type { PrStateDependencies } from "../src/telemetry/pr-state";
+import type { PrStateDependencies, PullState as RecordedPull } from "../src/telemetry/pr-state";
 import { initRepository, TODAY, Tree, tempDir } from "./fixture";
 import {
 	AT,
 	check,
 	facts,
+	HEAD,
 	LATER,
 	listed,
 	PULL_WORKFLOW,
@@ -155,6 +157,10 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 	const json = (value: unknown) => new Response(JSON.stringify(value));
 	const client = {
 		viewer: async () => "writer",
+		all: async (path: string) => {
+			expect(path).toBe(`/repos/o/r/commits/${HEAD}/statuses?per_page=100`);
+			return history;
+		},
 		request: async (path: string) =>
 			path.includes("/rules/branches/")
 				? json([{ type: "pull_request", parameters: { required_review_thread_resolution: true } }])
@@ -198,6 +204,12 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 		);
 	const ingest = { QUEST_INGEST_URL: "https://kixel.test", QUEST_INGEST_TOKEN: "ingest" };
 	const known = recorded(["low"], "B");
+	const failing = { checks: { failing: [check("quest review")] } };
+	const stalled = structuredClone(known);
+	stalled.progress.attempts = [1, 2, 3].map((round) => ({
+		...known.progress.attempts[0]!,
+		seats: [{ ...known.progress.attempts[0]!.seats[0]!, id: `claude:s${round}:${round}` }],
+	}));
 	const answer = { holds: [], writers: [known.writers, known.writers], progress: [known.progress, known.progress] };
 	const found = await gathered(() => Response.json(answer), ingest);
 	expect(refs).toEqual([{ pulls: [1, 4].map((number) => ({ repositoryId: 9, number })) }]);
@@ -229,6 +241,41 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 		routine: null,
 	});
 	expect(found.pulls[3]!.waits).toMatchObject([{ party: "o/r", evidence: [{ kind: "pr-merged", ref: "o/r#9" }] }]);
+	// Only a failing review whose recorded rounds stalled reads the PR's comments, and only rounds since the last count.
+	const comments = spyOn(trust, "writerComments").mockResolvedValue([]);
+	// Every round reviewed one head, of which GraphQL names only the newest status.
+	const at = (day: number, state: string) => ({
+		context: "quest review",
+		state,
+		created_at: `2026-12-${day}T00:00:00Z`,
+	});
+	const history = [23, 22, 21].map((day) => at(day, "failure"));
+	spyOn(trust, "reviewStatuses").mockResolvedValue([
+		{ oid: HEAD, status: { state: "FAILURE", createdAt: "2026-12-23T00:00:00Z" } },
+	]);
+	spyOn(status, "pullRequestStatuses").mockImplementation(async (pulls) =>
+		pulls.map(({ number }) => pull(number === 1 ? failing : {}, number).status!),
+	);
+	const stalls = async (progress: RecordedPull["progress"]) => {
+		const answer = { holds: [], writers: [known.writers, known.writers], progress: [progress, progress] };
+		return (await gathered(() => Response.json(answer), ingest)).pulls.map(({ stall }) => stall);
+	};
+	expect(await stalls(known.progress)).toEqual([null, null, null, null]);
+	expect(comments).not.toHaveBeenCalled();
+	const why = "findings stayed open for 3 rounds in a row";
+	expect(await stalls(stalled.progress)).toEqual([why, null, null, null]);
+	expect(comments).toHaveBeenCalledTimes(1);
+	for (const [day, stall] of [
+		[20, why],
+		[21, null],
+	] as const) {
+		comments.mockResolvedValue([{ login: "writer", at: `2026-12-${day}T12:00:00Z`, body: "Keep going." }]);
+		expect((await stalls(stalled.progress))[0]).toBe(stall);
+	}
+	comments.mockResolvedValue([]);
+	// An acceptance after the first round leaves two.
+	history.splice(2, 0, { ...at(21, "success"), created_at: "2026-12-21T12:00:00Z" });
+	expect((await stalls(stalled.progress))[0]).toBeNull();
 	expect(found.waiting.map(({ path, pr }) => [path, pr])).toEqual([["quest/m0/out.md", null]]);
 	expect(found).toMatchObject({ repository: "o/r", viewer: "writer", push: true });
 	await expect(

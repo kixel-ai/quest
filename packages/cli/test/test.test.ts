@@ -31,14 +31,14 @@ import { waitFor } from "@kixel-ai/quest-test-support/stubs";
 import { resolveBase } from "../src/ci/changed";
 import { manifestProblems, nativeOs } from "../src/ci/manifest";
 import { DEV_SHELL_ENV_SCHEMA_VERSION, nixSystem } from "../src/ci/task-cache";
-import { test as questTest, type TestOptions } from "../src/ci/test";
+import { queryOutput, test as questTest, type TestOptions } from "../src/ci/test";
 import { main } from "../src/main";
 import { pathExecutable } from "../src/sys/program";
 import { supervise } from "../src/sys/supervise";
 import { writeObject } from "../src/sys/user-config";
 import { hostLogsPass } from "../src/telemetry/host-logs";
 import { reportProblem } from "../src/telemetry/reports";
-import { CACHED_FLAKE, INTERRUPTS, initRepository, onTerminal, tempDir } from "./fixture";
+import { CACHED_FLAKE, described, INTERRUPTS, initRepository, onTerminal, tempDir } from "./fixture";
 import { jsFiles } from "./js-fixture";
 
 // The stubs are shell scripts.
@@ -511,7 +511,7 @@ test.if(posix)("query prints one matrix entry per task and operating system and 
 	});
 	const out = await runIn(dir, { tier: "gate", all: true, query: true, os: ["linux", "macos"] });
 	expect(out.code).toBe(0);
-	expect(JSON.parse(out.stdout)).toEqual({
+	expect(described(queryOutput, JSON.parse(out.stdout))).toEqual({
 		include: [
 			{
 				task: "build",
@@ -2906,7 +2906,8 @@ test.if(posix)("skip leaves a task out of a run and of a query", async () => {
 	const run = await cli("--no-cache", "--all", "--skip", "rs", "--skip", "lint");
 	expect(ran(run), run.stderr).toEqual(["app  | app", "prep | prep"]);
 	const query = await cli("--all", "--skip", "rs", "--query", "--os", "linux", "--os", "macos");
-	const names = JSON.parse(query.stdout).include.map(({ task, os }: { task: string; os: string }) => `${os} ${task}`);
+	const { include } = described(queryOutput, JSON.parse(query.stdout));
+	const names = include.map(({ task, os }: { task: string; os: string }) => `${os} ${task}`);
 	expect(names).toEqual(["linux", "macos"].flatMap((os) => ["prep", "app", "lint"].map((task) => `${os} ${task}`)));
 	for (const [args, message] of [
 		[["--skip", "nope"], "declares no test or setup step named nope"],

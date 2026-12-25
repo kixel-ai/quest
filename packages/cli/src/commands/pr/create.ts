@@ -1,7 +1,7 @@
 // `quest pr create`: open a PR from a pushed branch.
 
 import type { Command } from "commander";
-import { type Cli, UsageError } from "../cli";
+import { type Cli, UsageError, WRITE_EXITS } from "../cli";
 import { bodyOptions, bodyText } from "./body";
 
 /** Register `quest pr create` on `parent`. */
@@ -10,9 +10,10 @@ export function registerCreate(cli: Cli, parent: Command): void {
 	bodyOptions(
 		parent
 			.command("create")
+			.summary("Open a PR from a branch already pushed")
 			.description(
 				"Open a PR from a branch already pushed to the remote and print its URL. A fork's PR opens on its " +
-					"upstream, as quest start finds it.",
+					`upstream, as quest start finds it.\n\n${WRITE_EXITS}`,
 			)
 			.requiredOption("-t, --title <title>", "Title")
 			.option("-B, --base <branch>", "Branch to merge into (default: the upstream's default branch)")

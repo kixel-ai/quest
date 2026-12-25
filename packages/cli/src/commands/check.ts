@@ -10,12 +10,13 @@ export function registerCheck(cli: Cli): void {
 		.command("check")
 		.summary("Report every structural mistake in the tree; exit non-zero if any")
 		.description(
-			"Report every structural mistake in the tree, the skill stubs, and quest.toml; exit non-zero if " +
-				"any.\n\n" +
+			"Report every structural mistake in the tree, the skill stubs, and quest.toml.\n\n" +
 				"--base also checks that a PR from a quest's branch deletes or edits that quest and adds none; fetch " +
 				"<ref> first, since a stale base misjudges both. --fix first drops links to finished quests, as " +
 				"after merging the base, and repairs misleveled section headings, printing M for each document it " +
 				"edits and leaving the edits unstaged.\n\n" +
+				"Prints the document count when nothing is wrong, else each finding on stderr. Exits 0 when the tree is " +
+				"sound, 1 on any finding or other failure, and 2 for invalid arguments.\n\n" +
 				`${DOCS}/quest-log.md#check-a-quests-pr`,
 		)
 		.option(

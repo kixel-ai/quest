@@ -1,6 +1,6 @@
 // `quest pr`: read, open, edit, and comment on pull requests.
 
-import { type Cli, FORGE_WRITES } from "./cli";
+import { type Cli, FORGE_WRITES, WRITE_EXITS } from "./cli";
 import { registerCausedBy } from "./pr/caused-by";
 import { registerClassifyBot } from "./pr/classify-bot";
 import { registerComment } from "./pr/comment";
@@ -21,7 +21,7 @@ export function registerPr(cli: Cli): void {
 			"Read, open, edit, and comment on pull requests, and resolve their review threads, as gh pr " +
 				"does, with its flags.\n\n" +
 				FORGE_WRITES +
-				"Exits 0 when done, 3 when refused, 2 for invalid arguments, and 1 for other failures.",
+				WRITE_EXITS,
 		);
 	registerView(cli, pr);
 	registerList(cli, pr);

@@ -51,7 +51,7 @@ export function registerSetup(cli: Cli): void {
 				"sessions, and Claude Code's Bash timeouts. Keeps every other setting and prints each change. Rerun " +
 				"it after upgrading, and trust Codex's hooks through /hooks when it asks. `quest` must be on the " +
 				"PATH the agent starts with.\n\n" +
-				"Host metrics (--host-metrics: gated runs, admission waits, and cache savings) are off until you " +
+				"Host metrics (--host-metrics: gated runs and admission waits) are off until you " +
 				"enable them; on a terminal, setup asks when they are unset. The hooks send session records " +
 				"whenever an ingest server and token are configured, whatever this is set to.\n\n" +
 				"--status exits 1 unless every hook is current and, in Codex, trusted.\n\n" +

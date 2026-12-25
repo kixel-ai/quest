@@ -133,7 +133,7 @@ The result is a commit status on the exact head it judged.
 
 ## Reference
 
-`quest <command> --help` lists every flag, and `quest schema <command>` prints the JSON Schema of what its `--json`
+`quest <command> --help` lists every flag, and `quest schema <command>` prints the JSON Schema of the JSON it
 prints. [`llms.txt`](llms.txt) sums up the CLI for a coding agent. These pages explain the core workflow:
 
 | Page | Covers |

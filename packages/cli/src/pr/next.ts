@@ -18,7 +18,7 @@ import {
 	size,
 	standingHosts,
 } from "@kixel-ai/quest-core/doc";
-import type { OpenPull, PullFiles, Status } from "@kixel-ai/quest-core/forge";
+import type { OpenPull, PullFiles, PullRequest, Status } from "@kixel-ai/quest-core/forge";
 import { AWAITING_PICK_LABEL } from "@kixel-ai/quest-core/hold";
 import { reviewerOutage } from "@kixel-ai/quest-core/idle";
 import { issueReferences } from "@kixel-ai/quest-core/issues";
@@ -30,13 +30,15 @@ import { ASK_FIRST } from "@kixel-ai/quest-core/reviews";
 import { type CheckedWait, checkedWait, gate, unblocked, type WaitingQuest } from "@kixel-ai/quest-core/unblocked";
 import { onMaintainer, standingWaits } from "@kixel-ai/quest-core/waiting";
 import { openPullRequests } from "@kixel-ai/quest-github/claims";
-import { object, requirements } from "@kixel-ai/quest-github/client";
+import { type GitHubReader, object, repositoryPath, requirements } from "@kixel-ai/quest-github/client";
 import { fileTexts, headFiles, openPullFiles } from "@kixel-ai/quest-github/files";
 import { QUEUE_CHECK } from "@kixel-ai/quest-github/land";
-import { REVIEW_CONTEXT } from "@kixel-ai/quest-github/review-trust";
+import { REVIEW_CONTEXT, reviewStatuses, writerComments } from "@kixel-ai/quest-github/review-trust";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
+import type { ReviewAttempt } from "@kixel-ai/quest-protocol/pr-state";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { DEFAULT_SIZE, higher, type Model, model, questWriters, WRITERS } from "../review/models";
+import { attemptStall } from "../review/stall";
 import { git } from "../sys/git";
 import { isCachedRunawaySession } from "../telemetry/health";
 import { type PrStateDependencies, pullStates, type PullState as RecordedPull } from "../telemetry/pr-state";
@@ -119,6 +121,7 @@ const REASON_CODES = [
 	"ready_quest",
 	"release",
 	"review_lock",
+	"review_stall",
 	"review_unverified",
 	"reviewer_outage",
 	"runaway",
@@ -232,6 +235,8 @@ export interface PullState {
 	parkable: boolean;
 	/** Its writers and review findings as Kixel Quest records them, or null when unknown. */
 	recorded: RecordedPull | null;
+	/** Why its failing review stopped converging since a writer last commented, or null while it has not. */
+	stall: string | null;
 }
 
 /** Everything `plan` decides from. */
@@ -535,6 +540,9 @@ function classify(state: PullState, facts: NextFacts, tracked: boolean): Verdict
 	const unsure = status.afkUnsure ?? 0;
 	if (locked)
 		return { action: "ask_human", reasons: [reason("review_lock"), ...faults], waits, decidable: unsure === 0 };
+	// Ahead of its waits, since `/quest-afk` may decide those.
+	if (findings && state.stall !== null)
+		return { action: "ask_human", reasons: [reason("review_stall", state.stall), ...faults], waits, decidable: false };
 	if (abandoned)
 		return { action: "dispatch_iterate", reasons: [reason("abandoned_hold"), ...faults], judge: untracked, waits };
 
@@ -948,6 +956,16 @@ export async function gather(
 			}),
 		),
 	);
+	const stalls = new Map(
+		await Promise.all(
+			unsettled.map(async ({ number }, index) => {
+				const attempts = recorded[index]?.progress.attempts ?? [];
+				const failing = statuses[index]!.checks.failing.some((check) => check.name === REVIEW_CONTEXT);
+				if (!failing || attemptStall(attempts) === null) return [number, null] as const;
+				return [number, await stallSince(reader, { ...repository, number }, attempts)] as const;
+			}),
+		),
+	);
 	return {
 		repository: name,
 		viewer,
@@ -962,11 +980,39 @@ export async function gather(
 			...(required.get(sweep.base!) ?? { resolvesThreads: false, workflows: [], optOut: null, parkable: false }),
 			routine: routines.get(sweep.number) ?? null,
 			recorded: records.get(sweep.number) ?? null,
+			stall: stalls.get(sweep.number) ?? null,
 		})),
 		waiting: waiting.filter(({ pr }) => pr === null),
 		claims,
 		...options,
 	};
+}
+
+/**
+ * Why `attempts` on `pr` stalled since a writer last commented or a review last passed or was accepted, as `quest review`
+ * counts it, or null. Attempts carry no time, so the failed review statuses set since say how many came after.
+ */
+async function stallSince(
+	reader: GitHubReader,
+	pr: PullRequest,
+	attempts: readonly ReviewAttempt[],
+): Promise<string | null> {
+	const [comments, reviews] = await Promise.all([writerComments(reader, pr), reviewStatuses(reader, pr)]);
+	const last = comments.at(-1);
+	const told = last === undefined ? -Infinity : Date.parse(last.at);
+	// GraphQL names only each commit's newest status, so a commit reviewed since then lists every one it was given.
+	const lists = await Promise.all(
+		reviews
+			.filter(({ status }) => Date.parse(String(status.createdAt)) > told)
+			.map(({ oid }) => reader.all(`${repositoryPath(pr)}/commits/${oid}/statuses?per_page=100`)),
+	);
+	const set = lists
+		.flat()
+		.filter(({ context }) => context === REVIEW_CONTEXT)
+		.map(({ state, created_at }) => ({ state, at: Date.parse(String(created_at)) }));
+	const answered = Math.max(told, ...set.filter(({ state }) => state === "success").map(({ at }) => at));
+	if (answered === -Infinity) return attemptStall(attempts);
+	return attemptStall(attempts, set.filter(({ state, at }) => state === "failure" && at > answered).length);
 }
 
 /** The text of each workflow file at `commit`. */

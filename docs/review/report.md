@@ -21,8 +21,8 @@ them, so keep them in a writer PR's `## Review`, which `quest next` holds until 
 come a `record` line and a `next` line. `--json` prints one object, whose
 fields `quest schema review` prints: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the
 branch's rounds, `level`, `skipped`, `unneeded`, the second reviewer the round skipped or null,
-`decisions`, the branch's flagged decisions, `accepted`, the acceptance reason under `--accept` or null, `record`, and
-`next`.
+`decisions`, the branch's flagged decisions, `accepted`, the acceptance reason under `--accept` or null, `stalled` and
+`stallReason`, whether and why the review stopped converging, `record`, and `next`.
 
 Only GitHub validation is required for attestation. The records uploader
 checks the host's ingest token and `GET /ingest/repositories` before posting.

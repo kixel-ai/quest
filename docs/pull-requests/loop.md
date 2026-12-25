@@ -35,7 +35,7 @@ quest loop --clear            # delete it once the loop ends
 `/quest-finish` once winding down, and never holds `afk`; `environment` names a delegate's T3 Code
 environment when it runs on another machine, and `afk` is when `/quest-afk`
 started. Quest adds the `owner` session and `savedAt`, and since that session first saved
-or took the loop, its `startedAt` and saved `rounds`. Each clone keeps one loop:
+or took the loop, its `startedAt` and saved `rounds`; `quest schema loop` prints every field. Each clone keeps one loop:
 the first session to save owns it, and `--save` and `--clear` from any other exit
 3 until it runs `--take`, after which the session it replaced is refused instead.
 An owner whose process is proven ended refuses no one. Codex's app server,

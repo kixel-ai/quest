@@ -49,13 +49,14 @@ export type Given = Partial<Omit<Status, "checks">> & {
 	routine?: Routine | null;
 	parkable?: boolean;
 	recorded?: RecordedPull;
+	stall?: string;
 };
 
 /** A writer's ready PR that passes every mechanical gate, changed by `given`. */
 export function pull(given: Given = {}, number = 1): PullState {
 	const { branch = "quest/m0/a", from = "o/r", body = "", files = ["src/a.ts"], sweep, checks, ...rest } = given;
 	const { waits = handBackWaits(body), resolvesThreads = false, workflows = [QUEUE_WORKFLOW], ...others } = rest;
-	const { optOut = null, routine = null, parkable = true, recorded = null, ...status } = others;
+	const { optOut = null, routine = null, parkable = true, recorded = null, stall = null, ...status } = others;
 	const url = `https://github.com/o/r/pull/${number}`;
 	return {
 		sweep: { number, url, files, changes: {}, headSha: HEAD, base: "main", idleSince: LATER, ...sweep },
@@ -67,6 +68,7 @@ export function pull(given: Given = {}, number = 1): PullState {
 		routine,
 		parkable,
 		recorded,
+		stall,
 		status: {
 			url,
 			author: { login: "writer", access: "write" },

@@ -1,14 +1,15 @@
 // `quest pr resolve`: resolve review threads.
 
 import type { Command } from "commander";
-import { type Cli, PR_ARGUMENT } from "../cli";
+import { type Cli, PR_ARGUMENT, WRITE_EXITS } from "../cli";
 
 /** Register `quest pr resolve` on `parent`. */
 export function registerResolveThreads(cli: Cli, parent: Command): void {
 	const { forge, settle } = cli;
 	parent
 		.command("resolve")
-		.description("Resolve review threads, each named by its ID as quest status prints it.")
+		.summary("Resolve review threads")
+		.description(`Resolve review threads, each named by its ID as quest status prints it.\n\n${WRITE_EXITS}`)
 		.argument("<pr>", PR_ARGUMENT)
 		.argument("<threads...>", "Review thread IDs")
 		.action(async (value: string, threads: string[]) => {

@@ -1,16 +1,17 @@
 // `quest pr view`: a PR's body and discussion.
 
 import type { Command } from "commander";
-import { type Cli, JsonOption, PR_ARGUMENT } from "../cli";
+import { type Cli, JsonOption, PR_ARGUMENT, READ_EXITS } from "../cli";
 
 /** Register `quest pr view` on `parent`. */
 export function registerView(cli: Cli, parent: Command): void {
 	const { forge, print, printJson, settle } = cli;
 	parent
 		.command("view")
+		.summary("Print a PR's title, body, comments, reviews, and review threads")
 		.description(
 			"Print a PR's title, body, comments, reviews, and review threads, resolved ones included. Each post " +
-				"follows a -- line, as a header line and its text.",
+				`follows a -- line, as a header line and its text.\n\n${READ_EXITS}`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
 		.addOption(

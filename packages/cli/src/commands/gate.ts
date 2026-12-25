@@ -7,7 +7,10 @@ import { type Cli, DOCS, UsageError } from "./cli";
 
 /** Register `quest gate`. */
 export function registerGate(cli: Cli): void {
-	const { argv, outcome, print, program, settle, warn } = cli;
+	const { argv, outcome, outputs, printJson, program, settle, warn } = cli;
+	const probeOutput = async () => (await import("../ci/probe")).hostProbeOutput;
+	outputs.set("gate status", probeOutput);
+	outputs.set("gate admit --probe", probeOutput);
 	program
 		.command("gate")
 		.summary("Run a CPU-heavy command or admit an agent")
@@ -18,7 +21,7 @@ export function registerGate(cli: Cli): void {
 				"calls such as quest review, servers, and formatters out. A nested gate runs at once.\n\n" +
 				"`quest gate admit` waits for room to dispatch one subagent; --try exits 3 when busy instead, and " +
 				"--probe prints host capacity and reviewer readiness as JSON without reserving. `quest gate status` " +
-				"is `quest gate admit --probe`. `quest gate -- <command>` runs an executable named admit or status.\n\n" +
+				"is `quest gate admit --probe`, whose fields `quest schema gate status` prints. `quest gate -- <command>` runs an executable named admit or status.\n\n" +
 				"Over SSH, gate the remote command last on its own non-pty connection: `ssh -S none host 'cd <dir> " +
 				"&& exec quest gate <command>'`, without exec in cmd.exe or PowerShell.\n\n" +
 				"QUEST_GATE_PRIORITY=1 puts a check that lands PRs past the queue, waiting only for memory.\n\n" +
@@ -43,8 +46,8 @@ export function registerGate(cli: Cli): void {
 				if (args.length || options.timeout !== undefined)
 					throw new UsageError("gate admit accepts only --try or --probe");
 				if (status || options.probe) {
-					const { hostProbe } = await import("../ci/probe");
-					settle(hostProbe(process.env), (probe) => print(JSON.stringify(probe)));
+					const { hostProbe, hostProbeOutput } = await import("../ci/probe");
+					settle(hostProbe(process.env), (probe) => printJson(hostProbeOutput, probe));
 					return;
 				}
 				const { admission, processAdmission } = await import("../ci/admission");

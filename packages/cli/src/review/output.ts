@@ -23,6 +23,9 @@ export const runOutput = s.object({
 	askFirst: s.nullable(s.array(s.enum(ASK_FIRST_GATES))),
 	/** The acceptance reason under `--accept`. */
 	accepted: s.nullable(s.string()),
+	/** Whether the review stopped converging, so the maintainer picks what comes next. */
+	stalled: s.boolean,
+	stallReason: s.nullable(s.string()),
 	record: s.nullable(recordOutcome),
 	next: s.string(),
 });

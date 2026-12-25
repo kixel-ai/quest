@@ -33,7 +33,7 @@ Quest has two parts, and most repositories need only the first:
 - Optional telemetry: `quest records`, `quest query`, `quest writer`, `quest implementer`
 - Run by agents, not by you: `quest hook`
 
-**JSON**: these commands take `--json`, and `quest schema <command>` prints the JSON Schema of their output: `quest schema unblocked`, `quest schema waiting`, `quest schema next`, `quest schema status`, `quest schema pr view`, `quest schema pr list`, `quest schema models`, `quest schema writer`, `quest schema review`.
+**JSON**: `quest schema <command>` prints the JSON Schema of what a command's `--json` prints: `quest schema unblocked`, `quest schema waiting`, `quest schema next`, `quest schema status`, `quest schema pr view`, `quest schema pr list`, `quest schema models`, `quest schema writer`, `quest schema review`. These always print JSON: `quest schema gate status`, `quest schema gate admit --probe`, `quest schema test --query`, `quest schema loop`, `quest schema pr classify-bot`.
 
 **Pitfalls**:
 

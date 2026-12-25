@@ -2,7 +2,7 @@
 
 import { type Command, Option } from "commander";
 import { oneLine, positiveInteger } from "../arguments";
-import { type Cli, PR_ARGUMENT, UsageError } from "../cli";
+import { type Cli, PR_ARGUMENT, UsageError, WRITE_EXITS } from "../cli";
 
 /** Who `quest pr decide` records: everyone with a current workflow, which leaves out the retired advisor. */
 const RECORDED = ["maintainer", "afk", "afk-unsure", "agent", "triage"] as const;
@@ -12,17 +12,26 @@ export function registerDecide(cli: Cli, parent: Command): void {
 	const { forge, print, settle } = cli;
 	parent
 		.command("decide")
+		.summary("Add a decision to a PR body, or settle an AFK (unsure) one")
 		.description(
 			"Add a decision to a PR body's ## Decisions, or with --settle-afk relabel an AFK (unsure) one as the " +
 				"maintainer's, and print the line. It edits the live body and leaves the rest of it alone.\n\n" +
 				"--comment also posts it as a `Maintainer decision:` comment and prints its URL. That comment holds the " +
 				"PR from landing until a new head or a reply answers it, so leave it off for a choice the head already " +
-				"implements.",
+				`implements.\n\n${WRITE_EXITS}`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
-		.addOption(new Option("--by <who>", "Who decided").choices(RECORDED).makeOptionMandatory())
+		.addOption(
+			new Option("--by <who>", "Who decided; required without --settle-afk, which takes only maintainer, its default")
+				.choices(RECORDED)
+				.makeOptionMandatory(),
+		)
 		.option("--text <text>", "The decision, on one line; with --settle-afk, what replaces the AFK choice", oneLine)
-		.option("--settle-afk", "Settle the AFK (unsure) decision --index names")
+		.addOption(
+			new Option("--settle-afk", "Settle the AFK (unsure) decision --index names as the maintainer's").implies({
+				by: "maintainer",
+			}),
+		)
 		.option(
 			"--index <n>",
 			"Its place in ## Decisions, from 1; leave it out to list the unsettled ones",

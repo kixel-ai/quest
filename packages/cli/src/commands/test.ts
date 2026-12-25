@@ -23,7 +23,8 @@ function envOption(value: string, previous: Map<string, Map<string, string>> = n
 
 /** Register `quest test`. */
 export function registerTest(cli: Cli): void {
-	const { out, outcome, program, root, warn } = cli;
+	const { out, outcome, outputs, program, root, warn } = cli;
+	outputs.set("test --query", async () => (await import("../ci/test")).queryOutput);
 	program
 		.command("test")
 		.summary("Run the CI tests quest.toml declares that a change affects")
@@ -35,7 +36,7 @@ export function registerTest(cli: Cli): void {
 				"QUEST_TIER, QUEST_BASE (only with a diff), and, for a workspace task, QUEST_UNITS with " +
 				"QUEST_CARGO_PACKAGES or QUEST_BUN_FILTERS, which its command must honor.\n\n" +
 				"--query prints {include: [{task, os, tier, tags, after, nix, capabilities, caches}]} for a CI " +
-				"runner's matrix. --explain-key prints <unit> <part> <hash> lines to diff between hosts, and " +
+				"runner's matrix, as `quest schema test --query` describes. --explain-key prints <unit> <part> <hash> lines to diff between hosts, and " +
 				"<unit> uncached <reason> for each reason a task is not cached. Exits 1 when a task fails or writes " +
 				"a malformed report.\n\n" +
 				`${DOCS}/ci.md\n` +

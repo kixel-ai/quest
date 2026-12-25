@@ -14,9 +14,6 @@ import {
 
 type Body = ReturnType<typeof parse>;
 
-// quest names no Antigravity caller until the server that accepts one is deployed.
-type Unemitted = "gateRuns.harness=agy" | "admitWaits.harness=agy";
-
 const usage = {
 	cpuMs: 1,
 	memMeanBytes: 2,
@@ -255,9 +252,9 @@ const ran = {
 	})),
 };
 const WAIT_REASONS = { load: null, memory: null, queue: null } as const;
-const HARNESSES = { claude: null, codex: null } as const;
+const HARNESSES = { agy: null, claude: null, codex: null } as const;
 
-export const payloads = bodies<Body, never, Unemitted>(canonical, {
+export const payloads = bodies<Body>(canonical, {
 	"gateRuns.kind": { gate: null },
 	"gateRuns.context": { agent: null, ci: null, land: null, manual: null },
 	"gateRuns.harness": HARNESSES,

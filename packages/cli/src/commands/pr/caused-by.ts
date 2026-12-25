@@ -4,17 +4,18 @@ import { InputError } from "@kixel-ai/quest-core/errors";
 import { FINDERS, type Finder, SEVERITIES, type Severity } from "@kixel-ai/quest-protocol/constants";
 import { type Command, Option } from "commander";
 import { oneLine } from "../arguments";
-import { type Cli, PR_ARGUMENT, UsageError } from "../cli";
+import { type Cli, PR_ARGUMENT, UsageError, WRITE_EXITS } from "../cli";
 
 /** Register `quest pr caused-by` on `parent`. */
 export function registerCausedBy(cli: Cli, parent: Command): void {
 	const { forge, print, settle } = cli;
 	parent
 		.command("caused-by")
+		.summary("Name the PR whose regression this one fixes or redoes")
 		.description(
 			"Add the PR whose regression this one fixes or redoes to its body's ## Caused by, replacing any line that " +
 				"names it for the same incident, and print the line. It " +
-				"edits the live body and leaves the rest of it alone.",
+				`edits the live body and leaves the rest of it alone.\n\n${WRITE_EXITS}`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
 		.argument("<culprit>", "The PR at fault, as owner/repo#N")

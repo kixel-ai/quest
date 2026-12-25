@@ -31,13 +31,19 @@ export const DOCS = "https://github.com/kixel-ai/quest/blob/main/docs";
 /** Help for the token a command that writes to GitHub uses. */
 export const FORGE_WRITES = "Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. ";
 
+/** The exit codes of a `quest pr` command that only reads. */
+export const READ_EXITS = "Exits 0 when done, 2 for invalid arguments, and 1 for other failures.";
+
+/** The exit codes of one that writes, which may be refused. */
+export const WRITE_EXITS = "Exits 0 when done, 3 when refused, 2 for invalid arguments, and 1 for other failures.";
+
 /** Help for the commands that take, land, and hand back a PR. */
 export const OWNERSHIP =
 	"One session works on a PR at a time, marked by its quest:active label and named by the hold token iterate prints, since sessions " +
 	"often share an account. A command refuses a PR another session holds, a merged or closed one, and a draft its starter still " +
 	"holds (no ## Waiting section). quest status shows the holder's token; releasing a stale hold is the user's choice.\n\n" +
 	FORGE_WRITES +
-	"Exits 0 when done, 3 when refused, 2 for invalid arguments, and 1 for other failures.\n\n" +
+	`${WRITE_EXITS}\n\n` +
 	`${DOCS}/pull-requests/own.md`;
 
 /** A read command's `--json`, loading the schema of what it prints, which `quest schema` prints. */
@@ -61,6 +67,9 @@ interface Outcome {
 /** The context each command registers with. */
 export type Cli = ReturnType<typeof createCli>;
 
+/** The `help` command of the program and of each command with subcommands. */
+export const HELP_COMMAND = ["help [command]", "Print this message or the help of the given subcommand"] as const;
+
 /** The program `argv` runs on, with no command registered yet, writing to `out`. */
 export function createCli(argv: string[], out: Output) {
 	const outcome: Outcome = { code: 0 };
@@ -68,8 +77,10 @@ export function createCli(argv: string[], out: Output) {
 	const print = (line: string): void => {
 		out.stdout(`${line}\n`);
 	};
-	/** Print `value` as one line of what a `--json` option's `output` describes. */
+	/** Print `value` as one line of what `output`, which `quest schema` prints, describes. */
 	const printJson = <T>(_output: Schema<T>, value: Immutable<T>): void => print(JSON.stringify(value));
+	/** What each invocation that prints JSON without a `--json` prints, by its words after `quest`, for `quest schema` to load. */
+	const outputs = new Map<string, JsonOption<unknown>["output"]>();
 	const warn = (line: string): void => {
 		out.stderr(`quest: ${line}\n`);
 	};
@@ -100,7 +111,7 @@ export function createCli(argv: string[], out: Output) {
 		.description(description)
 		.version(`quest ${version}`, "-V, --version", "Print version")
 		.helpOption("-h, --help", "Print help")
-		.helpCommand("help [command]", "Print this message or the help of the given subcommand")
+		.helpCommand(...HELP_COMMAND)
 		.addOption(
 			new Option("--root <root>", "Repository root holding the quest/ directory").default(".").argParser(nonEmpty),
 		)
@@ -135,6 +146,7 @@ export function createCli(argv: string[], out: Output) {
 		root,
 		print,
 		printJson,
+		outputs,
 		warn,
 		settle,
 		flushRecords,

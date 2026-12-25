@@ -7,13 +7,14 @@ import { type Cli, DOCS, UsageError } from "./cli";
 
 /** Register `quest loop`. */
 export function registerLoop(cli: Cli): void {
-	const { print, program, root, settle } = cli;
+	const { outputs, print, program, root, settle } = cli;
+	outputs.set("loop", async () => (await import("../pr/loop")).loopOutput);
 	program
 		.command("loop")
 		.summary("Keep a coordinator's state for a compacted or fresh session to continue")
 		.description(
 			"Print the checkpoint of this clone's coordinator loop as JSON, or null without one. It is kept in " +
-				".git/quest/loop.json, which every worktree shares.\n\n" +
+				".git/quest/loop.json, which every worktree shares, and `quest schema loop` prints its fields.\n\n" +
 				"--save replaces it with the object on stdin, which has exactly these fields: command (the loop skill now in effect, " +
 				'such as "/quest-yolo m0" or, once winding down, "/quest-finish", without afk), delegates (running threads, as {thread, environment, target}, environment null when ' +
 				"local), decisions (strings awaiting the user), picks (URLs of PRs whose merge pick stands), afk (when " +

@@ -1,7 +1,7 @@
 // `quest pr comment`: comment on a PR, or reply in a thread.
 
 import type { Command } from "commander";
-import { type Cli, PR_ARGUMENT, UsageError } from "../cli";
+import { type Cli, PR_ARGUMENT, UsageError, WRITE_EXITS } from "../cli";
 import { bodyOptions, bodyText } from "./body";
 
 /** Register `quest pr comment` on `parent`. */
@@ -10,7 +10,8 @@ export function registerComment(cli: Cli, parent: Command): void {
 	bodyOptions(
 		parent
 			.command("comment")
-			.description("Comment on a PR, or reply in a review thread, and print the comment's URL.")
+			.summary("Comment on a PR, or reply in a review thread")
+			.description(`Comment on a PR, or reply in a review thread, and print the comment's URL.\n\n${WRITE_EXITS}`)
 			.argument("<pr>", PR_ARGUMENT)
 			.option("--thread <id>", "Reply in this review thread"),
 	).action(async (value: string, options: { thread?: string; body?: string; bodyFile?: string }) => {

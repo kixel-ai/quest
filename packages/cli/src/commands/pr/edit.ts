@@ -1,7 +1,7 @@
 // `quest pr edit`: replace a PR's title or body.
 
 import type { Command } from "commander";
-import { type Cli, PR_ARGUMENT, UsageError } from "../cli";
+import { type Cli, PR_ARGUMENT, UsageError, WRITE_EXITS } from "../cli";
 import { bodyOptions, bodyText } from "./body";
 
 /** Register `quest pr edit` on `parent`. */
@@ -10,7 +10,8 @@ export function registerEdit(cli: Cli, parent: Command): void {
 	bodyOptions(
 		parent
 			.command("edit")
-			.description("Replace a PR's title, body, or both.")
+			.summary("Replace a PR's title, body, or both")
+			.description(`Replace a PR's title, body, or both.\n\n${WRITE_EXITS}`)
 			.argument("<pr>", PR_ARGUMENT)
 			.option("-t, --title <title>", "New title"),
 	).action(async (value: string, options: { title?: string; body?: string; bodyFile?: string }) => {

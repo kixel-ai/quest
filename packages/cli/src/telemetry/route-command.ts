@@ -48,7 +48,7 @@ export function routeCommand(command = new Command("route")): Command {
 		.addOption(
 			new Option(
 				"--json <entry>",
-				"The selected entry as quest models --json or quest next --json prints it; its routeCommand is ignored, so give --size, --role, --arm, and --passed as flags",
+				"The selected entry as quest models <size> --json or quest next --json prints it; its routeCommand is ignored, so give --size, --role, --arm, --cohort, and --passed as flags",
 			)
 				.argParser(jsonEntry)
 				.conflicts(["entry", "harness", "model", "effort"]),

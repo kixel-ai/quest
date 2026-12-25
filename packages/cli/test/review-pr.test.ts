@@ -243,7 +243,7 @@ fakes("--pr rounds and refutations follow the PR through takeover", async () => 
 	const checkout = [...args, "--branch", "main", "--base", "upstream/main", "--harness", "codex"];
 	const third = await quest(...checkout, ...responses);
 	expect(third.code, third.stderr).toBe(0);
-	expect(third.stdout).toContain("next respond");
+	expect(third.stdout).toContain("next escalate");
 	// The third round is told what the second refuted, so it does not report it again as new.
 	expect(calls().at(-1)!.stdin).toContain("Checked against the head.");
 	expect(writes.posts.map((post) => post.runs[0]!.rounds[0]!.round)).toEqual([1, 2, 3]);
@@ -324,7 +324,7 @@ fakes("a checkout round between PRs survives a reopening and a replacement", asy
 	pulls.push({ number: 7, body: "" });
 	const third = await quest(...args, ...responses);
 	expect(third.code, third.stderr).toBe(0);
-	expect(third.stdout).toContain("next respond");
+	expect(third.stdout).toContain("next escalate");
 	pulls[0]!.number = 8;
 	const fourth = await quest(...args, ...responses);
 	expect(fourth.code, fourth.stderr).toBe(0);

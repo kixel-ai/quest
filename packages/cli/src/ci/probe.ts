@@ -1,19 +1,39 @@
 // What a coordinator reads of a host before it dispatches there: its platform, capacity, quota, and reviewers.
-import type { Arch, HostFacts, Host as Os } from "@kixel-ai/quest-core/doc";
-import { cachedReadiness, type ReviewerReadiness } from "../review/host";
+import { HOST, type HostFacts } from "@kixel-ai/quest-core/doc";
+import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
+import { cachedReadiness, reviewerReadiness } from "../review/host";
 import { which } from "../sys/program";
-import type { ProviderQuotaMap } from "../telemetry/provider-quota";
+import { providerQuotaMap } from "../telemetry/provider-quota";
 import { probe, processAdmission } from "./admission";
 import { nativeOs } from "./manifest";
 
-/** What `quest gate admit --probe` prints. */
-export type HostProbe = ReturnType<typeof probe> & {
-	os: Os;
-	arch: Arch | (string & {});
-	nix: boolean;
-	quota?: ProviderQuotaMap;
-	reviewers: ReviewerReadiness;
-};
+/** What `quest gate admit --probe` and `quest gate status` print. */
+export const hostProbeOutput = s.object({
+	os: s.enum(HOST),
+	/** `x86_64`, `aarch64`, or Node's name for another. */
+	arch: s.string(),
+	nix: s.boolean,
+	/** Bytes; `headroom` goes negative once pending agents need more than is available. */
+	memory: s.object({ total: s.count, available: s.count, need: s.count, headroom: s.number() }),
+	pending: s.whole,
+	cpu: s.object({
+		budget: s.whole,
+		running: s.whole,
+		runningCpu: s.whole,
+		queued: s.whole,
+		queuedCpu: s.whole,
+		backlog: s.boolean,
+		pressure: s.literal(null),
+	}),
+	ready: s.boolean,
+	/** What holds an agent back; null when ready. */
+	reason: s.nullable(s.enum(["memory", "queue"])),
+	/** Absent without a fresh local snapshot. */
+	quota: s.optional(providerQuotaMap),
+	reviewers: reviewerReadiness,
+});
+
+export type HostProbe = Infer<typeof hostProbeOutput>;
 
 /** This host, as `## Hosts` constrains it. */
 export const localHost = (env: NodeJS.ProcessEnv): HostFacts => ({

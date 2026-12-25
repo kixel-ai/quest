@@ -39,9 +39,9 @@ already there only once. GitHub has no conditional body edit, so two edits in th
 same moment can still lose one. `--by` takes `maintainer`, `afk`,
 `afk-unsure`, `agent`, or `triage`.
 
-`quest pr decide 12 --settle-afk --index 2 --by maintainer` relabels the second
+`quest pr decide 12 --settle-afk --index 2` relabels the second
 `## Decisions` item from `AFK (unsure):` to `Maintainer:`, and `--text` replaces
-what it says. Items count from 1, nested ones included, and settling one shifts
+what it says. `--by` then defaults to `maintainer`, the only value it takes. Items count from 1, nested ones included, and settling one shifts
 no other; without `--index` it exits 3 and lists the unsettled ones. `--comment`
 also posts a maintainer's decision as a `Maintainer decision:` comment, which
 [holds the head](../merge-queue.md#signals-that-hold-a-head) until answered.

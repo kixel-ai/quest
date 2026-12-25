@@ -40,13 +40,17 @@ export function registerUnblocked(cli: Cli): void {
 				"quests.\n\n" +
 				"--unclaimed reads the upstream's default branch instead of the checkout and drops quests with a " +
 				"claim branch or open PR, listing each on stderr with how long ago its PR was active.\n\n" +
-				"Exits 0 whether or not a quest is blocked.\n\n" +
+				"Exits 0 whether or not a quest is blocked, 2 for invalid arguments, such as --json, --limit, or --unclaimed " +
+				"with a path, and 1 for other failures.\n\n" +
 				`${DOCS}/quest-log.md#prioritize-ready-work`,
 		)
 		.argument("[path]", "Quest to explain instead of ranking every ready quest")
-		.addOption(new JsonOption(unblockedOutput, "Print a deterministic JSON array"))
-		.option("--limit <count>", "Maximum number of ready quests to print", positiveInteger("limit"))
-		.option("--unclaimed", "Skip quests with a claim branch or open PR, listing them on stderr")
+		.addOption(new JsonOption(unblockedOutput, "Print the ranking as a deterministic JSON array; not with [path]"))
+		.option("--limit <count>", "Maximum number of ready quests to print; not with [path]", positiveInteger("limit"))
+		.option(
+			"--unclaimed",
+			"Leave quests with a claim branch or open PR out of the ranking, listing them on stderr; not with [path]",
+		)
 		.option("--remote <name>", "Remote whose upstream holds the claims", "origin")
 		.action(
 			async (
