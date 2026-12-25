@@ -49,7 +49,7 @@ test.skipIf(process.platform === "win32")("only a process proven gone here is go
 });
 
 /** A host whose server answers a hold post with what `answer` returns. */
-function host(answer: () => Response, repositories = ["acme/proj"]) {
+function host(answer: () => Response | Promise<Response>, repositories = ["acme/proj"]) {
 	const env = {
 		XDG_STATE_HOME: tempDir(),
 		QUEST_INGEST_URL: "https://kixel.example",
@@ -72,7 +72,15 @@ function host(answer: () => Response, repositories = ["acme/proj"]) {
 	const session = { harness: "claude", session: "s", pid: running().pid! };
 	const hold = (key: string) =>
 		recordHold({ repository: "acme/proj", repositoryId: 1, number: 7, key }, deps, { session });
-	return { deps, posts, kept, hold };
+	const quarantined = () => {
+		const dir = join(env.XDG_STATE_HOME, "quest", "records", "quarantine");
+		return existsSync(dir)
+			? readdirSync(dir).map(
+					(name) => JSON.parse(readFileSync(join(dir, name), "utf8")) as { item: Kept; reason: string },
+				)
+			: [];
+	};
+	return { deps, posts, kept, hold, quarantined };
 }
 
 test("a server without the endpoint blocks nothing, and gets the owner once it has it", async () => {
@@ -201,4 +209,41 @@ test("a hold handed to another session stays that one's when the first resumes",
 	});
 	await resumeHolds({ ...session, pid: running().pid! }, deps);
 	expect(posts).toHaveLength(1);
+});
+
+test.each([400, 413, 422])("a hold refused with %d is set aside alone, and its batch still posts", async (status) => {
+	const keys = ["LE_1", "LE_2", "LE_3", "LE_4", "LE_5"];
+	let down = true;
+	const stored: string[] = [];
+	const { deps, posts, kept, quarantined } = host(() => {
+		if (down) return new Response("down", { status: 503 });
+		const sent = posts.at(-1)!.holds.map(({ key }) => key);
+		if (sent.includes("LE_4")) return new Response("a hold is ahead of the server", { status });
+		stored.push(...sent);
+		return Response.json({});
+	});
+	const session = { harness: "claude", session: "s", pid: null };
+	for (const key of keys)
+		await recordHold({ repository: "acme/proj", repositoryId: 1, number: 7, key }, deps, { session });
+	// One whose time no column holds, which this host finds before posting.
+	await recordHold(
+		{ repository: "acme/proj", repositoryId: 1, number: 7, key: "LE_far" },
+		{ ...deps, now: () => Date.parse("2400-01-01T00:00:00Z") },
+		{ session },
+	);
+	expect(quarantined().map(({ item }) => item.owner.key)).toEqual(["LE_far"]);
+	down = false;
+	await expect(flushHolds(deps)).rejects.toThrow("a hold is ahead of the server");
+	expect(stored.sort()).toEqual(["LE_1", "LE_2", "LE_3", "LE_5"]);
+	expect(kept()).toEqual([]);
+	expect(
+		quarantined()
+			.map(({ item, reason }) => [item.owner.key, reason])
+			.sort(),
+	).toEqual([
+		["LE_4", expect.stringContaining(`answered ${status}: a hold is ahead of the server`)],
+		["LE_far", expect.stringContaining("out of range")],
+	]);
+	// Nothing is left to try again.
+	expect(await flushHolds(deps)).toEqual([]);
 });

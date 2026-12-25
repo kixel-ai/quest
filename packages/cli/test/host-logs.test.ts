@@ -291,7 +291,10 @@ test("draining reads only top-level daily logs, skips stale, malformed, and scra
 	write(join(dir, "exits", "2026-11-30.jsonl"), line(gateRun(T0 + 1)));
 	write(join(dir, "scrape.json"), "{}");
 	const lists = emptyLists();
-	const cursor = drainLog(dir, undefined, now, lists);
+	const { cursor, skipped, reason } = drainLog(dir, undefined, now, lists);
+	// The expired run, the broken JSON, the malformed run, and the scrape.
+	expect(skipped).toBe(4);
+	expect(reason).toContain("not within the last 7 days");
 	expect(lists.gateRuns).toHaveLength(1);
 	// The unfinished last line waits for its newline.
 	const size = readFileSync(join(dir, "2026-11-30.jsonl")).length;
@@ -301,7 +304,7 @@ test("draining reads only top-level daily logs, skips stale, malformed, and scra
 		readFileSync(join(dir, "2026-11-30.jsonl"), "utf8").replace(/\{"kind":"gate"$/, "") + line(savings(T0)),
 	);
 	const more = emptyLists();
-	drainLog(dir, cursor, now, more);
+	expect(drainLog(dir, cursor, now, more).skipped).toBe(0);
 	expect(more.cacheSavings).toHaveLength(1);
 	expect(more.gateRuns).toHaveLength(0);
 });
@@ -335,7 +338,7 @@ function optedIn(
 		now: () => clock.now,
 		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
 			if (String(input) === "https://ingest.example/ingest/repositories") {
-				expect((init!.headers as Record<string, string>).authorization).toBe("Bearer host-token");
+				expect((init!.headers as Record<string, string>).authorization).toBe(`Bearer ${env.QUEST_INGEST_TOKEN}`);
 				return covered === null ? new Response("down", { status: 503 }) : Response.json(covered);
 			}
 			posted.push({
@@ -509,8 +512,8 @@ test("a host metrics post that never answers is given up on, and backs off", asy
 	} finally {
 		timeout.mockRestore();
 	}
-	// Coverage, then the post.
-	expect(allowed).toEqual([30_000, 30_000]);
+	// Coverage alone, without which nothing is posted.
+	expect(allowed).toEqual([30_000]);
 	expect(host.queue()).toHaveLength(1);
 	expect(await hostLogsPass(host.deps)).toEqual([]);
 });
@@ -532,12 +535,39 @@ test("a 401 keeps the queue when the ingest server changed while the post was in
 test.each([
 	{ covered: { repositories: ["Kixel-AI/Quest"] }, named: ["kixel-ai/quest"] },
 	{ covered: { repositories: [] }, named: [null] },
-	// Coverage that cannot be read names no repository at all, rather than risk a private fork's.
-	{ covered: null, named: [null] },
 ])("host metrics name only repositories the ingest server covers ($covered)", async ({ covered, named }) => {
 	const host = optedIn([], covered);
 	host.log(gateRun(T0 + 1000), T0);
 	await hostLogsPass(host.deps);
 	const { body } = host.posted[0]!;
 	expect(body.gateRuns.map((run) => run.repository)).toEqual(named);
+});
+
+test("host metrics wait, repositories intact, while the covered repositories cannot be read", async () => {
+	const covered = { repositories: ["kixel-ai/quest"] };
+	const host = optedIn([], covered);
+	host.log(gateRun(T0 + 1000), T0);
+	host.log({ kind: "gate", bogus: true }, T0);
+	const failing = (status: number): HostLogsDependencies => ({
+		...host.deps,
+		fetch: (async () => new Response("down", { status })) as unknown as typeof fetch,
+	});
+	expect(await hostLogsPass(failing(503))).toEqual([
+		expect.stringContaining("skipped 1 malformed or expired host-runs log lines"),
+		expect.stringContaining("host metrics stay queued"),
+	]);
+	expect(host.queue()).toHaveLength(1);
+	// Backing off, it asks for nothing.
+	expect(await hostLogsPass(host.deps)).toEqual([]);
+	expect(host.posted).toEqual([]);
+	host.clock.now += 60_000;
+	await hostLogsPass(host.deps);
+	expect(host.posted.flatMap(({ body }) => body.gateRuns.map((run) => run.repository))).toEqual(["kixel-ai/quest"]);
+	expect(host.queue()).toEqual([]);
+
+	// A token refused here stops uploads as one refused by a post does.
+	host.log(gateRun(T0 + 2000), T0);
+	expect((await hostLogsPass(failing(401))).at(-1)).toContain("401");
+	expect(await hostLogsPass(host.deps)).toEqual([]);
+	expect(host.queue()).toHaveLength(1);
 });

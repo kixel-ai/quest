@@ -101,17 +101,8 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 	const deps = { fetch, now: () => NOW, sleep: async () => {} };
 	// The CLI's own clients, each posting a whole body as its sender builds one.
 	for (const upload of recordsBodies) {
-		const { response, oversized, refused } = await postIngest(
-			fetch,
-			origin + INGEST.records.path,
-			INGEST_SECRET,
-			upload,
-		);
-		expect({ status: response?.status, oversized: oversized.size, refused }).toEqual({
-			status: 200,
-			oversized: 0,
-			refused: undefined,
-		});
+		const { response, refused } = await postIngest(fetch, origin + INGEST.records.path, INGEST_SECRET, upload);
+		expect({ status: response?.status, refused: refused.size }).toEqual({ status: 200, refused: 0 });
 	}
 	for (const upload of reviewsBodies) await sendReviews(`${origin}/ingest`, INGEST_SECRET, deps, upload);
 	// The reporter posts in the background, once it has the repository's ID, so its fetch hands the response back.
@@ -355,7 +346,7 @@ test("revocation after preflight blocks retries and every outcome before inserti
 		body: { error: expect.stringContaining(repository) },
 	});
 	const sent = await postIngest(fetch, origin + INGEST.records.path, INGEST_SECRET, records);
-	expect({ status: sent.response?.status, refused: sent.refused }).toEqual({ status: 422, refused: undefined });
+	expect({ status: sent.response?.status, refused: sent.refused.size }).toEqual({ status: 422, refused: 0 });
 	expect((await post("reviews", reviews, INGEST_SECRET)).status).toBe(422);
 	expect(await listing()).not.toContain(repository);
 	// Outcomes on an uncovered repository's rounds are refused alone and named, so the sender posts again without them.

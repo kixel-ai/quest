@@ -5,7 +5,6 @@
 import { existsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { parseRecord, type RecordUpload, type SessionRecord } from "@kixel-ai/quest-core/record";
-import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 
 import { query, queryTarget } from "../../packages/cli/src/telemetry/query";
 import { priced, spendOf } from "../../packages/cli/src/telemetry/records";
@@ -164,7 +163,7 @@ FROM sessions FINAL WHERE (harness, session) IN (${keys}) AND ${INCOMPLETE}`;
 
 		for (const group of changed.values()) {
 			const upload: RecordUpload = { repositoryId: group.id, records: group.records, breakages: [] };
-			const { response, oversized, refused } = await postIngest(deps.fetch, endpoint, target.token, upload);
+			const { response, refused } = await postIngest(deps.fetch, endpoint, target.token, upload);
 			if (response?.status === 401) {
 				refuse(deps.env, url, target.token);
 				throw new Error(`${url} refused this host's ingest token (401)`);
@@ -179,10 +178,9 @@ FROM sessions FINAL WHERE (harness, session) IN (${keys}) AND ${INCOMPLETE}`;
 			if (response !== null && !response.ok)
 				throw new Error(`${endpoint} answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
 			await response?.body?.cancel();
-			if (refused) result.unread.push(`${endpoint} refused ${refused.records.size} records: ${refused.reason}`);
-			if (oversized.size > 0)
-				result.unread.push(`${endpoint} takes no record over ${INGEST.records.limit} bytes; left ${oversized.size}`);
-			const sent = group.records.filter((r) => !oversized.has(r) && !refused?.records.has(r));
+			for (const [{ harness, session }, reason] of refused)
+				result.unread.push(`${harness} session ${session} was refused: ${reason}`);
+			const sent = group.records.filter((r) => !refused.has(r));
 			result.sent += sent.length;
 			result.exact += sent.filter(priced).length;
 		}

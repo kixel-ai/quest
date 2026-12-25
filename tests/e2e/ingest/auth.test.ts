@@ -32,7 +32,7 @@ test("refuses missing or wrong tokens, other methods, malformed or oversized bod
 		}),
 	).toBe(400);
 	expect(await status(INGEST.quota.path, "x".repeat(INGEST.quota.limit + 1))).toBe(413);
-	// Each parser takes these, but no column could hold them.
+	// No column could hold these.
 	expect(
 		await status(INGEST.records.path, {
 			repositoryId: QUEST_ID,

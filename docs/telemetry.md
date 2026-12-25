@@ -245,7 +245,7 @@ a pass runs token-max and reads GitHub. The background flush is the scheduler: o
 from the others and waits out the interval. Run by hand or from a timer,
 `quest records flush` makes at most one pass and never waits for the next: when one is
 running or started less than 15 minutes ago, it says so, leaves its request for a later flush, and
-exits 0. Queued sending scans transcripts at most once per destination,
+exits 0. After a pass that failed, or left a repository backing off, it doesn't wait out the 15 minutes. Queued sending scans transcripts at most once per destination,
 from its earliest eligible session start. A separate OS lock keeps passes from overlapping,
 which a [backfill](#session-records) also waits for and holds. The scheduler exits once no stop queued since its
 last pass, resend, or partly read transcript asks for another pass, so a queued
@@ -286,10 +286,11 @@ waits) logged since the last to `/ingest/host-metrics`, as
 only the `spec` fields Node reports on every OS and no rollups, cache scrapes, or
 cache savings, which only an older `quest` sent. Each entry's `repository` is kept only when the
 ingest server's `GET /ingest/repositories` lists it, read as each pass posts,
-and nulled otherwise, or for every entry when that list cannot be read.
+and nulled otherwise. While that list cannot be read, nothing is posted. The flush says how many malformed or
+expired log lines it skipped.
 `quest records flush` samples no OS or cache-server metrics.
 Gate runs leave every resource null, since the gate measures none. Uploads stay queued under
-`$XDG_STATE_HOME/quest/records/host-metrics` through an outage, a 403, a 404, or a 5xx,
+`$XDG_STATE_HOME/quest/records/host-metrics` through an outage, an unreadable repository list, a 403, a 404, or a 5xx,
 backing off from a minute to six hours, and entries older than a week are
 dropped. A 401 stops uploads until the token changes, which sends what stayed queued.
 
@@ -307,15 +308,20 @@ own PRs; one whose fork GitHub no longer shows is dropped, and the next stop
 says so once.
 Breakages are left to Kixel Quest, which reads each merged PR's `## Caused by`
 from the body it indexes, so a Kixel Quest that predates that index records none.
-Each upload is checked with `parseUpload` before it is posted. A 2xx clears the
-stops it sent. If token-max skipped lines or reported deferred bytes (a line it had not yet
+Each record is checked with the server's own parser before it is posted. A 2xx clears the
+stops it sent. A session token-max does not list yet gets one more pass before its stop is dropped and said. If token-max skipped lines or reported deferred bytes (a line it had not yet
 read when it scanned) in a session or its sub-agents, it keeps the stop for one more
 pass so the next upload can replace the partial record. A fully read transcript with unknown
 model pricing clears on the first successful upload. Hooks that fire during a
 pass leave their own entries for the next pass. A 401 stops uploads
 using that credential until it changes, which sends the stops still queued; until then a flush
 drops only those older than 90 days. A 403, which a proxy before the server may answer, is retried
-as any other failure is. A flush drops batches refused with 400 or 413 and the repository group on 422.
+as any other failure is. A batch refused with 400 or 413
+is split until each refused record is alone, so the rest are stored. A record refused alone, or
+by the check before posting, moves to `$XDG_STATE_HOME/quest/records/quarantine/`
+with the reason. The flush and the next stop say so. PR holds refused with 400, 413, or 422
+are split and set aside the same way. Nothing sends or deletes a quarantined file, so remove it once read.
+A 422 drops the repository's group of records.
 Any other failure keeps them queued, and the next stop says so once. A failing
 repository retries on the first flush after its backoff, which starts
 at one minute and doubles up to six hours. A flush checks for a missing token-max again on the next pass.

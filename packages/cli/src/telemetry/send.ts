@@ -13,6 +13,7 @@ import type { Repository } from "@kixel-ai/quest-core/forge";
 import {
 	type EndedSession,
 	parseHeartbeat,
+	parseRecord,
 	parseUpload,
 	type RecordUpload,
 	type Routing,
@@ -251,6 +252,20 @@ export function requestFlush(env: NodeJS.ProcessEnv): void {
 
 type PendingFile = Pending & { retriedRead?: boolean };
 
+/**
+ * Keep `item`, which `endpoint` will never take, with the `reason` under `quarantine/`, in place of an earlier copy named
+ * `name`. Nothing sends it again. Returns its file.
+ */
+export function setAside(
+	env: NodeJS.ProcessEnv,
+	name: string,
+	refused: { endpoint: string; reason: string; at: string; item: object },
+): string {
+	const path = join(stateDirectory(env), "quarantine", `${name}.json`);
+	writeObject(path, refused);
+	return path;
+}
+
 /** The last flush's failure when the person has not seen it yet, marking it seen. */
 function unseenFailure(env: NodeJS.ProcessEnv): string | null {
 	const path = join(stateDirectory(env), "failure");
@@ -460,11 +475,12 @@ export async function heartbeat(
 /**
  * Send queued sessions to their configured destination. Mismatched ingest queues wait. Other failures leave the
  * stops queued, record the failure for the stop hook, and throw. Stops queued during an upload wait for the next pass.
+ * `log` is told each note left for the stop hook.
  */
-export async function sendPass(deps: SendDependencies): Promise<Sent[]> {
+export async function sendPass(deps: SendDependencies, log: (line: string) => void = () => {}): Promise<Sent[]> {
 	const dir = stateDirectory(deps.env);
 	try {
-		return await sendOnce(deps, dir);
+		return await sendOnce(deps, dir, log);
 	} catch (error) {
 		writeFailure(
 			deps.env,
@@ -540,7 +556,7 @@ interface Pass {
 	notes: string[];
 }
 
-async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
+async function sendOnce(deps: SendDependencies, dir: string, log: (line: string) => void): Promise<Sent[]> {
 	const out: Pass = { sent: [], failures: [], notes: [] };
 	let due = false;
 	// A failed pricing probe must not prevent an otherwise working sessions export.
@@ -580,7 +596,7 @@ async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
 		}
 	}
 	// A pass with nothing to say leaves the last failure for the stop hook, which a quiet group's backoff still owes.
-	return due || out.failures.length || out.notes.length ? finish(deps, dir, out) : out.sent;
+	return due || out.failures.length || out.notes.length ? finish(deps, dir, out, log) : out.sent;
 }
 
 /** A lowercase `owner/repo` as a {@link Repository}. */
@@ -842,10 +858,17 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 				if (session) emit.add(session);
 				else missing.push(q);
 			}
-			// A session token-max no longer lists, as when its transcript was deleted, can never be built: it is
+			// A session token-max does not list may have stopped before its harness wrote its transcript, so it gets one
+			// more pass. One still missing then, as when its transcript was deleted, can never be built: it is
 			// dropped and said, so it does not hold back the rest of its group forever. One remembered to name a PR
 			// later is dropped silently, since its first upload sent everything but that PR.
+			const unlisted = new Set<QueuedStop>();
 			for (const q of missing) {
+				if (!q.retriedRead) {
+					retryRead(deps.env, q);
+					unlisted.add(q);
+					continue;
+				}
 				settle(q);
 				if (forget(deps.env, id, q.pending)) continue;
 				notes.push(
@@ -919,7 +942,10 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 					}
 				}
 			}
-			if (emit.size === 0) continue;
+			if (emit.size === 0) {
+				clearBackoff(deps.env, id);
+				continue;
+			}
 			const incomplete = incompleteTrees(emit, byId);
 			const records = sessionRecords({
 				repository: key(repository),
@@ -939,15 +965,7 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 			const upload: RecordUpload = { repositoryId, records: [...records.values()], breakages: [] };
 			const due = await resendsDue(deps.env, id, pulls, group, current);
 			const endpoint = `${url}/records`;
-			const { response, oversized, refused } = await postIngest(
-				deps.fetch,
-				endpoint,
-				token,
-				upload,
-				INGEST.records.limit,
-			);
-			if (oversized.size > 0)
-				notes.push(`${endpoint} takes no session record over ${INGEST.records.limit} bytes; dropped ${oversized.size}`);
+			const { response, refused } = await postIngest(deps.fetch, endpoint, token, upload, INGEST.records.limit);
 			if (response?.status === 401) {
 				refuseAll(key(repository), upload.records.length);
 				break;
@@ -970,17 +988,17 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 			}
 			if (response !== null && !response.ok)
 				throw new Error(`${endpoint} answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
-			if (refused)
-				notes.push(
-					`${endpoint} refused ${refused.records.size} session records (${refused.status}); dropped: ${refused.reason}`,
-				);
-			if (response === null) {
-				for (const q of group) settle(q);
-				clearBackoff(deps.env, id);
-				continue;
+			for (const [record, reason] of refused) {
+				const path = setAside(deps.env, `session-${digest(`${record.harness}\0${record.session}`)}`, {
+					endpoint,
+					reason,
+					at: new Date(deps.now()).toISOString(),
+					item: { ...upload, records: [record] },
+				});
+				notes.push(`${record.harness} session ${record.session} was not stored and moved to ${path}: ${reason}`);
 			}
 			// A later PR on any branch resends the tree, even if this pass refused its parent's record.
-			const dropped = new Set([...records].flatMap(([s, record]) => (refused?.records.has(record) ? [s] : [])));
+			const dropped = new Set([...records].flatMap(([s, record]) => (refused.has(record) ? [s] : [])));
 			clearBackoff(deps.env, id);
 			remember(deps.env, id, {
 				group,
@@ -993,22 +1011,19 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 			});
 			for (const path of due.forget) rmSync(path, { force: true });
 			for (const pending of due.resend) enqueue(deps.env, { ...pending, queued: randomUUID() });
-			// Only once every resend these PRs call for is queued, so a pass that fails before then reads them again.
-			writeCursor(deps.env, id, read);
+			// Only once every resend these PRs call for is queued, so a pass that fails before then reads them again, as
+			// does one that stored nothing.
+			if (response !== null) writeCursor(deps.env, id, read);
 			const exhausted = new Set<Session>();
 			for (const q of group) {
+				if (unlisted.has(q)) continue;
 				const stop = byId.get(`${q.pending.harness}\0${q.pending.session}`);
 				const unread = stop && !dropped.has(stop) && incomplete.get(stop);
 				if (unread) {
 					// Give the harness another pass to finish writing. Keep this per stop so a new hook event
 					// always gets a fresh read, and a corrupt line cannot force resends indefinitely.
 					if (!q.retriedRead) {
-						writeObject(q.path, {
-							...q.pending,
-							read: from,
-							retriedRead: true,
-						} satisfies PendingFile);
-						requestFlush(deps.env);
+						retryRead(deps.env, q, { read: from });
 						continue;
 					}
 					exhausted.add(unread);
@@ -1017,16 +1032,23 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 			}
 			for (const { harness, id } of exhausted)
 				notes.push(`${harness} session ${id} was sent with unreadable transcript data after a retry`);
-			sent.push({
-				endpoint,
-				repository: key(repository),
-				records: upload.records.length - (refused?.records.size ?? 0),
-				refused: false,
-			});
+			if (response !== null)
+				sent.push({
+					endpoint,
+					repository: key(repository),
+					records: upload.records.length - refused.size,
+					refused: false,
+				});
 		} catch (error) {
 			failed(id, origin, error);
 		}
 	}
+}
+
+/** Keep `q` queued for one more pass, which drops what it still cannot read. */
+function retryRead(env: NodeJS.ProcessEnv, q: QueuedStop, resent: Pick<Pending, "read"> = {}): void {
+	writeObject(q.path, { ...q.pending, ...resent, retriedRead: true } satisfies PendingFile);
+	requestFlush(env);
 }
 
 /** Map each affected session to an incomplete transcript it brings into the upload. */
@@ -1056,10 +1078,16 @@ function failureText(failures: Pass["failures"], now: number): string {
 }
 
 /** End a pass: throw its failures, else leave its notes for the stop hook to say, or clear the last failure. */
-function finish(deps: SendDependencies, dir: string, { sent, failures, notes }: Pass): Sent[] {
+function finish(
+	deps: SendDependencies,
+	dir: string,
+	{ sent, failures, notes }: Pass,
+	log: (line: string) => void,
+): Sent[] {
 	if (failures.length) throw new Error([...notes, failureText(failures, deps.now())].join("; "));
 	if (notes.length) writeFailure(deps.env, notes.join("; "));
 	else rmSync(join(dir, "failure"), { force: true });
+	for (const note of notes) log(note);
 	return sent;
 }
 
@@ -1137,17 +1165,23 @@ export async function reportIncident(
 	return breakage;
 }
 
-/** The records of ingest posts refused for good, with the first refusal's status and reason. */
-interface IngestRefusal {
-	records: Set<SessionRecord>;
-	status: number;
-	reason: string;
+/** Why no post of `record` could be stored: it is malformed, or over `room` bytes. Null when it fits. */
+function unfit(record: SessionRecord, bytes: number, room: number): string | null {
+	if (bytes > room) return `the record is ${bytes} bytes, over the ${room} a post has room for`;
+	try {
+		parseRecord(record);
+		return null;
+	} catch (error) {
+		return (error as Error).message;
+	}
 }
 
 /**
- * POST `upload` to the ingest `endpoint` in posts under its size limit, so a backlog an outage built up still fits;
- * returns the first failure a retry may fix, else the last stored answer, or null when every post was refused for good,
- * with the records of each refused post. A resent post replaces its sessions' rows, so a retry is safe.
+ * POST `upload` to the ingest `endpoint` in posts under its size limit, so a backlog an outage built up still fits. A
+ * post answered 400 or 413 is split in half and tried again, down to the records refused alone, so none takes another
+ * with it. Returns the first failure a retry may fix, else the last stored answer, or null when nothing was stored; and
+ * why each record that will never be stored was refused, here before any post or by the endpoint. A resent post replaces
+ * its sessions' rows, so a retry is safe.
  */
 export async function postIngest(
 	fetch: typeof globalThis.fetch,
@@ -1155,46 +1189,47 @@ export async function postIngest(
 	token: string,
 	upload: RecordUpload,
 	limit: number = INGEST.records.limit,
-): Promise<{ response: Response | null; oversized: Set<SessionRecord>; refused?: IngestRefusal }> {
+): Promise<{ response: Response | null; refused: Map<SessionRecord, string> }> {
 	const empty = Buffer.byteLength(JSON.stringify({ ...upload, records: [] }));
-	const oversized = new Set<SessionRecord>();
-	// A post refused for good drops its own records alone, so the rest still post; any other failure stops them all for
-	// a retry of the whole group.
-	let refused: IngestRefusal | undefined;
-	let stored: Response | null = null;
-	let cursor = 0;
-	let sent = false;
-	do {
-		const records: SessionRecord[] = [];
-		let size = empty;
-		while (cursor < upload.records.length) {
-			const record = upload.records[cursor]!;
-			const bytes = Buffer.byteLength(JSON.stringify(record));
-			if (empty + bytes > limit) {
-				oversized.add(record);
-				cursor++;
-				continue;
-			}
-			const added = (records.length > 0 ? 1 : 0) + bytes;
-			if (size + added > limit) break;
-			size += added;
-			records.push(record);
-			cursor++;
+	const refused = new Map<SessionRecord, string>();
+	const posts: SessionRecord[][] = [];
+	let size = 0;
+	for (const record of upload.records) {
+		const bytes = Buffer.byteLength(JSON.stringify(record));
+		const reason = unfit(record, bytes, limit - empty);
+		if (reason !== null) {
+			refused.set(record, reason);
+			continue;
 		}
-		if (sent && records.length === 0) break;
-		sent = true;
+		const last = posts.at(-1);
+		if (last && size + 1 + bytes <= limit) {
+			last.push(record);
+			size += 1 + bytes;
+		} else {
+			posts.push([record]);
+			size = empty + bytes;
+		}
+	}
+	// An upload of breakages alone still posts.
+	if (posts.length === 0 && (refused.size === 0 || upload.breakages.length > 0)) posts.push([]);
+	let stored: Response | null = null;
+	for (let records = posts.shift(); records; records = posts.shift()) {
 		const response = await post(fetch, endpoint, token, { ...upload, records });
-		if (response.status === 400 || response.status === 413) {
-			const reason = (await response.text()).slice(0, 500);
-			refused ??= { records: new Set(), status: response.status, reason };
-			for (const record of records) refused.records.add(record);
+		if ((response.status === 400 || response.status === 413) && records.length > 0) {
+			const reason = `${endpoint} answered ${response.status}: ${(await response.text()).slice(0, 500)}`;
+			if (records.length === 1) refused.set(records[0]!, reason);
+			else {
+				const half = records.length >> 1;
+				posts.unshift(records.slice(0, half), records.slice(half));
+			}
 			continue;
 		}
 		await stored?.body?.cancel();
-		if (!response.ok) return { response, oversized, ...(refused && { refused }) };
+		// Any other failure stops the rest, for a retry of the whole group.
+		if (!response.ok) return { response, refused };
 		stored = response;
-	} while (cursor < upload.records.length);
-	return { response: stored, oversized, ...(refused && { refused }) };
+	}
+	return { response: stored, refused };
 }
 
 /** Validate the upload locally before posting it. */
@@ -1250,8 +1285,19 @@ function writeCursor(env: NodeJS.ProcessEnv, id: string, at: number): void {
 const backoffPath = (env: NodeJS.ProcessEnv, id: string) => join(stateDirectory(env), "backoff", digest(id));
 
 /** A group's backoff, or null without one. */
-export function readBackoff(env: NodeJS.ProcessEnv, id: string): Backoff | null {
-	const path = backoffPath(env, id);
+export const readBackoff = (env: NodeJS.ProcessEnv, id: string): Backoff | null => backoffAt(backoffPath(env, id));
+
+/** When the first group still backing off at `now` may be tried again, epoch ms, or null when none is. */
+export function nextRetry(env: NodeJS.ProcessEnv, now: number): number | null {
+	const dir = join(stateDirectory(env), "backoff");
+	if (!existsSync(dir)) return null;
+	const later = readdirSync(dir)
+		.map((name) => backoffAt(join(dir, name))?.next ?? 0)
+		.filter((next) => next > now);
+	return later.length > 0 ? Math.min(...later) : null;
+}
+
+function backoffAt(path: string): Backoff | null {
 	const value = readObject(path);
 	if (Object.keys(value).length === 0) return null;
 	if (!Number.isSafeInteger(value.failures) || !Number.isFinite(value.next))

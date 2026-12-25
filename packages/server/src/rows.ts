@@ -3,6 +3,8 @@
 // the column comments in migrations/, so a post ClickHouse would refuse is the sender's 400 rather than a 502 its retries
 // repeat forever.
 
+import { DATETIME64 } from "@kixel-ai/quest-protocol/schema";
+
 /** Rows to insert, by table. */
 export type Rows = Record<string, Record<string, unknown>[]>;
 
@@ -20,8 +22,7 @@ export const u16 = whole(0xffff);
 export const u32 = whole(0xffffffff);
 export const u64 = whole(Number.MAX_SAFE_INTEGER);
 
-// DateTime64's range, and DateTime's, which the epoch-second columns use.
-const DATETIME64 = [Date.parse("1900-01-01T00:00:00Z"), Date.parse("2299-12-31T23:59:59.999Z")] as const;
+// DateTime's range, which the epoch-second columns use.
 const DATETIME = [0, 0xffffffff * 1000] as const;
 
 export function instant(iso: string, field: string, [min, max]: readonly [number, number] = DATETIME64): string {

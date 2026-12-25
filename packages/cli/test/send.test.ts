@@ -25,6 +25,7 @@ import {
 } from "@kixel-ai/quest-core/record";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
+import { recordHold } from "../src/pr/hold-owners";
 import { agyHook } from "../src/quest/hooks/agy";
 import { hook } from "../src/quest/hooks/dispatch";
 import { ROUTING_AGE, reachBranch, readRole, readRouting, saveRouting, saveStarted } from "../src/review/routing";
@@ -1095,16 +1096,58 @@ test("a failing group backs off, doubling, without widening the others' window",
 	expect(pending(env)).toEqual([]);
 });
 
-test("an upload this version's own parseUpload refuses fails on the host, never posted", async () => {
+/** Each quarantined session's refusal, by session. */
+const quarantined = (env: NodeJS.ProcessEnv) => {
+	const dir = join(env.XDG_STATE_HOME!, "quest", "records", "quarantine");
+	if (!existsSync(dir)) return {};
+	return Object.fromEntries(
+		readdirSync(dir).map((name) => {
+			const { item, reason } = JSON.parse(readFileSync(join(dir, name), "utf8")) as {
+				item: RecordUpload;
+				reason: string;
+			};
+			return [item.records[0]!.session, reason];
+		}),
+	);
+};
+
+test.each([
+	["cost", { cost: -1 }],
+	["models[0].input", { models: [{ ...session("s", "b").models[0]!, input: 1.5 }] }],
+	["models", { models: Array(2).fill({ ...session("s", "b").models[0]!, output: Number.MAX_SAFE_INTEGER }) }],
+	["end", { end: Date.parse("2400-01-01T00:00:00Z") }],
+] satisfies [string, Partial<Session>][])(
+	"a session record no post could store, by its %s, is set aside unposted, and its group still sends",
+	async (field, broken) => {
+		const env = home();
+		const root = checkout();
+		queue(stopped(root), env);
+		queue({ ...stopped(root), session: "s2" }, env);
+		const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a", broken), session("s2", "quest/m0/a")]);
+		const log: string[] = [];
+		expect(await sendPass(deps, (line) => log.push(line))).toEqual([expect.objectContaining({ records: 1 })]);
+		expect(uploads.flatMap((each) => parseUpload(each.body).records.map((r) => r.session))).toEqual(["s2"]);
+		expect(quarantined(env)).toEqual({ s1: expect.stringContaining(`: ${field} `) });
+		expect(log).toEqual([expect.stringContaining("claude session s1 was not stored and moved to")]);
+		expect(pending(env)).toEqual([]);
+	},
+);
+
+test("a session token-max does not list yet is sent by the next pass", async () => {
 	const env = home();
 	queue(stopped(checkout()), env);
-	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a", { cost: -1 })]);
-	await expect(sendPass(deps)).rejects.toThrow("its own parseUpload refuses");
-	expect(uploads).toEqual([]);
+	const none = sender(env, 200, []);
+	expect(await sendPass(none.deps)).toEqual([]);
+	expect(none.uploads).toEqual([]);
 	expect(pending(env)).toHaveLength(1);
+	expect(existsSync(flushRequest(env))).toBe(true);
+	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	await sendPass(deps);
+	expect(uploads).toHaveLength(1);
+	expect(pending(env)).toEqual([]);
 });
 
-test("a session token-max no longer lists is dropped and said, without holding back the rest", async () => {
+test("a session token-max no longer lists is dropped and said by its second pass, without holding back the rest", async () => {
 	const env = home();
 	const root = checkout();
 	queue(stopped(root), env);
@@ -1112,6 +1155,8 @@ test("a session token-max no longer lists is dropped and said, without holding b
 	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
 	expect(await sendPass(deps)).toEqual([{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, refused: false }]);
 	expect(parseUpload(uploads[0]!.body).records.map((r) => r.session)).toEqual(["s1"]);
+	expect(pending(env)).toHaveLength(1);
+	expect(await sendPass(deps)).toEqual([]);
 	expect(pending(env)).toEqual([]);
 	expect(queue(stopped(root), env).notices).toEqual([
 		expect.stringContaining("lists no claude session gone on this host, so its record was dropped"),
@@ -1348,6 +1393,74 @@ test("a failing group never keeps the flush alive: the next trigger after its ba
 	expect(sent.uploads).toHaveLength(3);
 	expect(pending(env)).toEqual([]);
 	expect(waits).toEqual([RECORDS_INTERVAL - 60_000]);
+});
+
+test("holds a pass set aside are all said by the next stop, even when its records send cleanly", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	const sent = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const { once, deps } = flushing(sent);
+	// Kept while the server is down, for the flush to post.
+	for (const key of ["LE_1", "LE_2"])
+		await recordHold(
+			{ repository: "acme/proj", repositoryId: 1001, number: 7, key },
+			{ ...deps, fetch: (async () => new Response("down", { status: 503 })) as unknown as typeof fetch },
+			{ session: { harness: "claude", session: `holder-${key}`, pid: null } },
+		);
+	const refusing = (async (input: string | URL | Request, init?: RequestInit) =>
+		String(input).endsWith("/ingest/holds")
+			? new Response("ahead of the server", { status: 400 })
+			: deps.fetch(input, init)) as typeof fetch;
+	expect(await once({ ...deps, fetch: refusing })).toBe(false);
+	expect(sent.uploads).toHaveLength(1);
+	const said = queue(stopped(root), env).notices.join("\n");
+	expect(said).toContain("session holder-LE_1's hold");
+	expect(said).toContain("session holder-LE_2's hold");
+});
+
+test("a flush run by hand after a failed pass retries without waiting out the interval, until one leaves nothing unsent", async () => {
+	const env = home();
+	queue(stopped(checkout()), env);
+	const sent = sender(env, () => (sent.uploads.length < 3 ? 500 : 200), [session("s1", "quest/m0/a")]);
+	const { once, passes, log } = flushing(sent);
+	const start = sent.clock.now;
+	expect(await once()).toBe(false);
+	// Run again at once, the group still backs off, which is said, and masks nothing.
+	sent.clock.now += 1000;
+	expect(await once()).toBe(true);
+	expect(log.at(-1)).toBe(
+		`uploads that failed earlier wait for the first flush after ${new Date(start + 60_000).toISOString()}`,
+	);
+	expect(sent.uploads).toHaveLength(1);
+	sent.clock.now = start + 60_000;
+	expect(await once()).toBe(false);
+	expect(sent.uploads).toHaveLength(2);
+	sent.clock.now = start + 180_000;
+	expect(await once()).toBe(true);
+	expect(sent.uploads).toHaveLength(3);
+	expect(pending(env)).toEqual([]);
+	expect(passes).toEqual([start, start + 1000, start + 60_000, start + 180_000]);
+	// Only then does the interval hold again.
+	sent.clock.now += 1000;
+	expect(await once()).toBe(true);
+	expect(log.at(-1)).toContain("the next pass is due at");
+	expect(passes).toHaveLength(4);
+});
+
+test("a failed step without a backoff is retried by a flush run by hand, while the scheduler waits", async () => {
+	const env = home();
+	const sent = sender(env, 200, []);
+	sent.beat.status = 500;
+	const { once, run, passes, waits } = flushing(sent);
+	const start = sent.clock.now;
+	expect(await once()).toBe(false);
+	sent.clock.now += 1000;
+	expect(await once()).toBe(false);
+	expect(sent.beats).toHaveLength(2);
+	expect(await run()).toBe(false);
+	expect(waits).toEqual([RECORDS_INTERVAL]);
+	expect(passes).toEqual([start, start + 1000, start + 1000 + RECORDS_INTERVAL]);
 });
 
 test("a flush that finds another running leaves it the request, which it takes up an interval later", async () => {
@@ -2091,8 +2204,10 @@ test("a remembered session is forgotten once its transcript is gone or unlisted,
 	await sendPass(next.deps);
 	expect(pending(env)).toHaveLength(1);
 	expect(remembered(env)).toEqual(["s2", "unlisted"]);
-	// token-max no longer lists it, as once its transcript is pruned: it is dropped without a notice.
+	// token-max no longer lists it, as once its transcript is pruned: its second pass drops it without a notice.
 	const resend = sender(env, 200, [s2], () => {}, pulls);
+	await sendPass(resend.deps);
+	expect([pending(env).length, remembered(env)]).toEqual([1, ["s2", "unlisted"]]);
 	await sendPass(resend.deps);
 	expect(resend.uploads).toEqual([]);
 	expect(pending(env)).toEqual([]);
@@ -2471,7 +2586,7 @@ test.each([
 	expect(windows).toEqual([]);
 });
 
-test("ingest record posts fill up to the size limit exactly, leave out only a record over it alone, and drop only a refused post", async () => {
+test("ingest record posts fill up to the size limit exactly, leave out only a record over it alone, and split a refused post down to the records refused", async () => {
 	const env = home();
 	env.QUEST_INGEST_URL = URL_;
 	env.QUEST_INGEST_TOKEN = "static";
@@ -2500,14 +2615,16 @@ test("ingest record posts fill up to the size limit exactly, leave out only a re
 	const exact = (body: RecordUpload) => Buffer.byteLength(JSON.stringify(body));
 	const post = (body: RecordUpload, limit: number) =>
 		postIngest(fetch, `${URL_}/ingest/records`, "static", body, limit);
-	expect((await post(one, exact(one))).oversized.size).toBe(0);
-	expect((await post(two, exact(two))).oversized.size).toBe(0);
+	expect((await post(one, exact(one))).refused.size).toBe(0);
+	expect((await post(two, exact(two))).refused.size).toBe(0);
 	expect(sizes).toEqual([exact(one), exact(two)]);
 	sizes.length = 0;
 	// One byte less splits the pair, and leaves out a record that alone is over it.
-	expect((await post(two, exact(two) - 1)).oversized.size).toBe(0);
+	expect((await post(two, exact(two) - 1)).refused.size).toBe(0);
 	expect(sizes).toEqual([exact(one), exact(one)]);
-	expect((await post(one, exact(one) - 1)).oversized.size).toBe(1);
+	const over = await post(one, exact(one) - 1);
+	expect([over.response, over.refused.size]).toEqual([null, 1]);
+	expect(sizes).toHaveLength(2);
 
 	// A post refused for good drops only its own records: the ones after it still post. A failure a retry may fix stops
 	// them, and is the answer, so the whole group is retried.
@@ -2528,7 +2645,7 @@ test("ingest record posts fill up to the size limit exactly, leave out only a re
 	const settled = await postIngest(refused.fetch, `${URL_}/ingest/records`, "static", three, exact(one));
 	expect(refused.sent).toEqual([200, 400, 200]);
 	expect(settled.response?.status).toBe(200);
-	expect([...settled.refused!.records]).toEqual([three.records[1]!]);
+	expect([...settled.refused]).toEqual([[three.records[1]!, `${ENDPOINT} answered 400: {}`]]);
 	const revoked = answers([200, 422, 200]);
 	const halted = await postIngest(revoked.fetch, ENDPOINT, "static", three, exact(one));
 	expect(revoked.sent).toEqual([200, 422]);
@@ -2540,7 +2657,27 @@ test("ingest record posts fill up to the size limit exactly, leave out only a re
 	// With every post refused, nothing was stored.
 	const all = await postIngest(answers([413, 400, 400]).fetch, `${URL_}/ingest/records`, "static", three, exact(one));
 	expect(all.response).toBeNull();
-	expect(all.refused?.records.size).toBe(3);
+	expect(all.refused.size).toBe(3);
+
+	// In one post, any set of refused records is found alone, and every other is stored exactly once.
+	const many = {
+		...one,
+		records: Array.from({ length: 7 }, (_, i) => ({ ...one.records[0]!, session: `s${i}` })),
+	};
+	for (let poison = 0; poison < 2 ** many.records.length; poison++) {
+		const bad = new Set(many.records.filter((_, i) => poison & (1 << i)).map((r) => r.session));
+		const landed: string[] = [];
+		const store = (async (_input, init) => {
+			const sessions = (JSON.parse(String(init?.body)) as RecordUpload).records.map((r) => r.session!);
+			if (sessions.some((s) => bad.has(s))) return new Response("poison", { status: 400 });
+			landed.push(...sessions);
+			return Response.json({ rows: {} });
+		}) as typeof globalThis.fetch;
+		const { response, refused } = await postIngest(store, ENDPOINT, "static", many);
+		expect([...refused.keys()].map((r) => r.session)).toEqual([...bad]);
+		expect(landed).toEqual(many.records.map((r) => r.session!).filter((s) => !bad.has(s)));
+		expect(response === null).toBe(landed.length === 0);
+	}
 });
 
 test("a refused ingest post drops only its own sessions", async () => {
@@ -2594,8 +2731,50 @@ test("a refused ingest post drops only its own sessions", async () => {
 	expect(sent).toEqual([expect.objectContaining({ records: 1, refused: false })]);
 	expect(pending(env)).toEqual([]);
 	expect(queue({ ...stopped(root), session: "s3" }, env).notices).toEqual([
-		expect.stringContaining(`${URL_}/ingest/records refused 1 session records (400); dropped: bad record`),
+		expect.stringMatching(/claude session s1 was not stored and moved to .*answered 400: bad record$/),
 	]);
+	expect(quarantined(env)).toEqual({ s1: `${ENDPOINT} answered 400: bad record` });
+});
+
+test("a pass whose every record is refused still remembers its sessions, reading their PRs again from where it did", async () => {
+	const env = home();
+	const root = checkout();
+	queue({ ...stopped(root), session: "sent" }, env);
+	const sent = session("sent", "fix/late", { files: [transcript()] });
+	await sendPass(sender(env, 200, [sent]).deps);
+	expect(remembered(env)).toEqual(["sent"]);
+	const cursors = join(env.XDG_STATE_HOME!, "quest", "records", "read");
+	const read = () => readdirSync(cursors).map((name) => readFileSync(join(cursors, name), "utf8"));
+	const before = read();
+
+	// The sent session's PR opens, in a pass whose own session is refused.
+	queue(stopped(root), env);
+	const refusedOne = session("s1", "fix/none", { files: [transcript()] });
+	const late = {
+		number: 9,
+		html_url: "https://github.com/acme/proj/pull/9",
+		title: "Late",
+		head: { ref: "fix/late", repo: { full_name: "acme/proj" } },
+		state: "open",
+		draft: true,
+		merged_at: null,
+		created_at: "2026-11-06T10:10:00Z",
+		updated_at: "2026-11-06T12:30:00Z",
+		closed_at: null,
+		body: "",
+	};
+	clockOf(env).now += 60 * 60_000;
+	const refusing = sender(env, 400, [sent, refusedOne], undefined, [late]);
+	expect(await sendPass(refusing.deps)).toEqual([]);
+	expect(Object.keys(quarantined(env))).toEqual(["s1"]);
+	expect(remembered(env).sort()).toEqual(["s1", "sent"]);
+	expect(pending(env)).toHaveLength(1);
+	expect(read()).toEqual(before);
+	// The next pass resends the one whose PR opened.
+	const next = sender(env, 200, [sent, refusedOne], undefined, [late]);
+	await sendPass(next.deps);
+	expect(parseUpload(next.uploads[0]!.body).records.map((r) => [r.session, r.pulls])).toEqual([["sent", [9]]]);
+	expect(read()).not.toEqual(before);
 });
 
 test("hooks and a flush read ingest.json alike, and a queue keeps its origin when the file names another", async () => {

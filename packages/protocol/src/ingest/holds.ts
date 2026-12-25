@@ -10,9 +10,9 @@ const holdOwner = s.object({
 	harness: s.text,
 	session: s.text,
 	/** When the session last took or continued the hold. */
-	at: s.instant,
+	at: s.stored,
 	/** When its host found the session's process gone, or null while unknown, which never means alive. */
-	goneAt: s.nullable(s.instant),
+	goneAt: s.nullable(s.stored),
 });
 
 /** A session's claim on one PR hold. Repeating or reordering posts changes nothing: the latest times win. */
