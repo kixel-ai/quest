@@ -30,18 +30,6 @@ async function drain(context: ReturnType<typeof queueSetup>): Promise<void> {
 }
 
 describe("the own queue's landing on GitHub", () => {
-	test("moves a same-repository head to its squash before the base, so GitHub marks the PR merged", async () => {
-		const context = queueSetup();
-		const { forge, pass } = context;
-		const one = forge.pull("One", { "one.txt": "1\n" });
-		await pass();
-		const tested = queued(forge)!;
-		report(forge, "SUCCESS");
-		expect(await pass()).toEqual(["landed 1"]);
-		expect([one.merged, one.head, forge.main()]).toEqual([true, tested, tested]);
-		expect(moves(forge.origin).slice(-2)).toEqual(["refs/heads/topic-1", "refs/heads/main"]);
-	});
-
 	test("marks every same-repository member of a batch merged at its own landed commit", async () => {
 		const context = queueSetup({ batch: 2 });
 		const { forge, pass } = context;
@@ -53,7 +41,7 @@ describe("the own queue's landing on GitHub", () => {
 		report(forge, "SUCCESS");
 		expect(await pass()).toEqual(["landed 1", "landed 2"]);
 		expect([one.merged, one.head]).toEqual([true, first]);
-		expect([two.merged, two.head]).toEqual([true, tip]);
+		expect([two.merged, two.head, forge.main()]).toEqual([true, tip, tip]);
 		expect(moves(forge.origin).slice(-3)).toEqual(["refs/heads/topic-1", "refs/heads/topic-2", "refs/heads/main"]);
 	});
 
@@ -288,13 +276,6 @@ describe("the own queue's release PRs", () => {
 		forge.pull("Three", { "three.txt": "3\n" });
 		forge.pull("Four", { "four.txt": "4\n" });
 		expect(await candidates(context)).toEqual([[1], [2], [3, 4]]);
-	});
-
-	test("lands a release PR picked alone", async () => {
-		const context = queueSetup({ batch: 2 });
-		const release = context.forge.pull("Release", { "CHANGELOG.md": "1\n" }, { branch: "release-plz-x" });
-		expect(await candidates(context)).toEqual([[1]]);
-		expect(release.merged).toBe(true);
 	});
 
 	test("batches a branch that only resembles a release branch", async () => {

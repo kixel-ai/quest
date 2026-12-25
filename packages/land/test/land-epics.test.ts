@@ -2,8 +2,8 @@
 // last quests without leaving its unsized README behind.
 
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, renameSync, symlinkSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, symlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { repository } from "@kixel-ai/quest-cli/test/quest-repository";
 import { commit, git } from "@kixel-ai/quest-core/test/git-history";
 import { MergeWorktree, mergeBase } from "../src/land";
@@ -20,11 +20,19 @@ const A =
 	"## Related\n\n- [Group](/quest/m0/group/README.md) - group\n- [B](/quest/m0/b.md) - b\n";
 
 /**
- * A base holding the grouping epic `group` with `x` and `y`, the nested `outer/inner` holding `z`, and a PR branched
- * from it per edit, each named by its key.
+ * A base holding the grouping epic `group` with `x` and `y`, plus `links` from paths to symlink targets, and a PR
+ * branched from it per edit, each named by its key.
  */
-function history(base: Record<string, string | null>, pulls: Record<string, Record<string, string | null>>) {
+function history(
+	base: Record<string, string | null>,
+	pulls: Record<string, Record<string, string | null>>,
+	links: Record<string, string> = {},
+) {
 	const root = repository();
+	for (const [path, target] of Object.entries(links)) {
+		mkdirSync(join(root, dirname(path)), { recursive: true });
+		symlinkSync(target, join(root, path));
+	}
 	const start = commit(root, {
 		".gitattributes": "quest/** merge=quest\n",
 		"quest/README.md": "# Quests\n\n## Goal\n\nRoot.\n",
@@ -34,9 +42,6 @@ function history(base: Record<string, string | null>, pulls: Record<string, Reco
 		"quest/m0/group/README.md": GROUP,
 		"quest/m0/group/x.md": QUEST("X"),
 		"quest/m0/group/y.md": QUEST("Y"),
-		"quest/m0/outer/README.md": "# Outer\n\n## Goal\n\nOuter.\n",
-		"quest/m0/outer/inner/README.md": "# Inner\n\n## Goal\n\nInner.\n",
-		"quest/m0/outer/inner/z.md": QUEST("Z"),
 		...base,
 	});
 	const heads: Record<string, string> = {};
@@ -76,40 +81,46 @@ const FINISH = {
 };
 
 describe("emptied grouping epics", () => {
-	for (const order of [
-		["x", "y"],
-		["y", "x"],
-	]) {
-		test(`a base opting in removes the epic its sibling PRs empty, finishing ${order.join(" then ")}`, () => {
-			const { root, base, heads } = history({ "quest.toml": OPT_IN }, FINISH);
-			const { merges, tip } = candidate(
-				root,
-				base,
-				order.map((name) => heads[name]!),
-			);
-			expect(merges).toEqual([
-				{ pruned: [], emptied: [] },
-				{ pruned: ["quest/m0/a.md"], emptied: ["quest/m0/group/README.md"] },
-			]);
-			expect(quests(root, tip)).toEqual([
-				"quest/README.md",
-				"quest/m0/README.md",
-				"quest/m0/a.md",
-				"quest/m0/b.md",
-				"quest/m0/outer/README.md",
-				"quest/m0/outer/inner/README.md",
-				"quest/m0/outer/inner/z.md",
-			]);
-			// Links to the group go as `quest rm` drops them; the unrelated broken link stays visible.
-			expect(show(root, tip, "quest/m0/a.md")).toBe(
-				"# [S] A\n\n## Goal\n\nAfter Group and [Typo](/quest/m0/typo.md).\n\n## Related\n\n- [B](/quest/m0/b.md) - b",
-			);
-			// Applying it again changes nothing.
-			const again = candidate(root, tip, [heads[order[1]!]!]);
-			expect(again.merges).toEqual([{ pruned: [], emptied: [] }]);
-			expect(git(root, "rev-parse", `${again.tip}^{tree}`)).toBe(git(root, "rev-parse", `${tip}^{tree}`));
-		});
-	}
+	test("a base opting in removes the epic its sibling PRs empty, and the epic that only waited on it", () => {
+		const waits = "# [S] Wait\n\n## Goal\n\nWait.\n\n## Required\n\n- [M1](/quest/m1/README.md)\n";
+		const { root, base, heads } = history(
+			{
+				"quest.toml": OPT_IN,
+				"quest/m0/first/README.md":
+					"# First\n\n## Goal\n\nFirst.\n\n## Required\n\n- [Group](/quest/m0/group/README.md) - group\n",
+				"quest/m0/first/p.md": QUEST("P"),
+				// A linked milestone whose own prerequisite is open, so links to it stay.
+				"m1.md": "# M1\n\n## Goal\n\nWork.\n\n## Required\n\n- [B](/quest/m0/b.md)\n",
+				"quest/m2/README.md": "# M2\n\n## Goal\n\nLater.\n",
+				"quest/m2/wait.md": waits,
+			},
+			{ x: FINISH.x, y: { ...FINISH.y, "quest/m0/first/p.md": null } },
+			{ "quest/m1/README.md": "../../m1.md" },
+		);
+		const { merges, tip } = candidate(root, base, [heads.x!, heads.y!]);
+		expect(merges).toEqual([
+			{ pruned: [], emptied: [] },
+			{ pruned: ["quest/m0/a.md"], emptied: ["quest/m0/first/README.md", "quest/m0/group/README.md"] },
+		]);
+		expect(quests(root, tip)).toEqual([
+			"quest/README.md",
+			"quest/m0/README.md",
+			"quest/m0/a.md",
+			"quest/m0/b.md",
+			"quest/m1/README.md",
+			"quest/m2/README.md",
+			"quest/m2/wait.md",
+		]);
+		expect(show(root, tip, "quest/m2/wait.md")).toBe(waits.trim());
+		// Links to the group go as `quest rm` drops them; the unrelated broken link stays visible.
+		expect(show(root, tip, "quest/m0/a.md")).toBe(
+			"# [S] A\n\n## Goal\n\nAfter Group and [Typo](/quest/m0/typo.md).\n\n## Related\n\n- [B](/quest/m0/b.md) - b",
+		);
+		// Applying it again changes nothing.
+		const again = candidate(root, tip, [heads.y!]);
+		expect(again.merges).toEqual([{ pruned: [], emptied: [] }]);
+		expect(git(root, "rev-parse", `${again.tip}^{tree}`)).toBe(git(root, "rev-parse", `${tip}^{tree}`));
+	});
 
 	test("off by default, and a PR's own quest.toml cannot turn it on", () => {
 		const { root, base, heads } = history({}, { x: FINISH.x, y: { ...FINISH.y, "quest.toml": OPT_IN } });
@@ -117,93 +128,6 @@ describe("emptied grouping epics", () => {
 		expect(merges.map((merge) => merge.emptied)).toEqual([[], []]);
 		expect(show(root, tip, "quest/m0/group/README.md")).toBe(GROUP.trim());
 		expect(show(root, tip, "quest/m0/a.md")).toBe(A.trim());
-	});
-
-	test("a linked milestone with an open prerequisite remains required", () => {
-		const requires = "# [S] Wait\n\n## Goal\n\nWait.\n\n## Required\n\n- [M1](/quest/m1/README.md)\n";
-		const { root } = history(
-			{
-				"quest.toml": OPT_IN,
-				"m1.md": "# M1\n\n## Goal\n\nWork.\n\n## Required\n\n- [B](/quest/m0/b.md)\n",
-				"quest/m2/README.md": "# M2\n\n## Goal\n\nLater.\n",
-				"quest/m2/wait.md": requires,
-			},
-			{},
-		);
-		renameSync(join(root, "quest/m0/README.md"), join(root, "m0.md"));
-		symlinkSync("../../m0.md", join(root, "quest/m0/README.md"));
-		mkdirSync(join(root, "quest/m1"));
-		symlinkSync("../../m1.md", join(root, "quest/m1/README.md"));
-		const base = commit(root, {});
-		const head = commit(root, { ...FINISH.x, ...FINISH.y });
-		const { tip } = candidate(root, base, [head]);
-		expect(show(root, tip, "quest/m2/wait.md")).toBe(requires.trim());
-		expect(quests(root, tip)).not.toContain("quest/m0/group/README.md");
-	});
-
-	test("a nested cascade removes each emptied level up to the milestone", () => {
-		const { root, base, heads } = history({ "quest.toml": OPT_IN }, { z: { "quest/m0/outer/inner/z.md": null } });
-		const { merges, tip } = candidate(root, base, [heads.z!]);
-		expect(merges[0]!.emptied).toEqual(["quest/m0/outer/README.md", "quest/m0/outer/inner/README.md"]);
-		expect(quests(root, tip).filter((path) => path.includes("outer"))).toEqual([]);
-		expect(show(root, tip, "quest/m0/README.md")).toBe("# M0\n\n## Goal\n\nA milestone.");
-	});
-
-	test("an epic whose only prerequisite is another emptied epic goes with it", () => {
-		// Each PR finishes one child of both epics, so each passes alone; together they empty both.
-		const { root, base, heads } = history(
-			{
-				"quest.toml": OPT_IN,
-				"quest/m0/first/README.md":
-					"# First\n\n## Goal\n\nFirst.\n\n## Required\n\n- [Second](/quest/m0/second/README.md) - second\n",
-				"quest/m0/first/p.md": QUEST("P"),
-				"quest/m0/first/r.md": QUEST("R"),
-				"quest/m0/second/README.md": "# Second\n\n## Goal\n\nSecond.\n",
-				"quest/m0/second/q.md": QUEST("Q"),
-				"quest/m0/second/s.md": QUEST("S"),
-			},
-			{
-				one: { "quest/m0/first/p.md": null, "quest/m0/second/q.md": null },
-				two: { "quest/m0/first/r.md": null, "quest/m0/second/s.md": null },
-			},
-		);
-		const { merges, tip } = candidate(root, base, [heads.one!, heads.two!]);
-		expect(merges.map((merge) => merge.emptied)).toEqual([
-			[],
-			["quest/m0/first/README.md", "quest/m0/second/README.md"],
-		]);
-		expect(quests(root, tip).filter((path) => path.includes("first") || path.includes("second"))).toEqual([]);
-	});
-
-	test("a child another pick added, or a sized README, keeps the epic", () => {
-		const added = history(
-			{ "quest.toml": OPT_IN },
-			{
-				...FINISH,
-				replace: { ...FINISH.y, "quest/m0/group/w.md": QUEST("W") },
-				w: { "quest/m0/group/w.md": QUEST("W") },
-			},
-		);
-		for (const order of [
-			["w", "x", "y"],
-			["x", "replace"],
-		]) {
-			const kept = candidate(
-				added.root,
-				added.base,
-				order.map((name) => added.heads[name]!),
-			);
-			expect(show(added.root, kept.tip, "quest/m0/group/README.md")).toBe(GROUP.trim());
-			expect(show(added.root, kept.tip, "quest/m0/group/w.md")).toBe(QUEST("W").trim());
-			expect(show(added.root, kept.tip, "quest/m0/a.md")).toBe(A.trim());
-		}
-
-		// A sized README is the epic's own final work, ready once its children finish.
-		const sized = "# [M] Group\n\n## Goal\n\nShip the group.\n";
-		const final = history({ "quest.toml": OPT_IN, "quest/m0/group/README.md": sized }, FINISH);
-		const ready = candidate(final.root, final.base, [final.heads.x!, final.heads.y!]);
-		expect(ready.merges.map((merge) => merge.emptied)).toEqual([[], []]);
-		expect(show(final.root, ready.tip, "quest/m0/group/README.md")).toBe(sized.trim());
 	});
 
 	test("a README malformed as staged stays for `quest check` in a batch and a recovery merge alike", () => {

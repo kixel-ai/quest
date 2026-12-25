@@ -11,7 +11,7 @@ Non-goals: splitting `packages/cli/test/gate.test.ts` (left untouched while acti
 ## Plan
 
 - **Split profiled single-file test stragglers into balanced ~10–12 s peer files (preserving 100% of test cases):**
-  - `packages/land/test/`: split `land-queue-4.test.ts`, `land-queue-1.test.ts`, `land-queue-sync.test.ts`, and `land-watch.test.ts`, reusing `land-queue-helpers.ts` and `land-shared.ts`.
+  - `packages/land/test/`: split `land-queue-3.test.ts`, `land-queue-1.test.ts`, `land-queue-sync.test.ts`, and `land-watch.test.ts`, reusing `land-queue-helpers.ts` and `land-shared.ts`.
   - `packages/cli/test/`: split `test.test.ts` and `review-rounds-2.test.ts`. Leave `gate.test.ts` untouched to avoid conflicts with [collapse-gate.md](/quest/m0/collapse-gate.md) and [#2462](https://github.com/kixel-ai/quest/pull/2462).
   - `tests/e2e/`: split `schema.test.ts` and `routing.test.ts` (reconciling [#2425](https://github.com/kixel-ai/quest/pull/2425) if already merged), and update `tests/e2e/package.json:6` from `--parallel=7` to `--parallel`.
   - `packages/server/test/`: split `pages.test.ts`, `ui.test.ts`, and `identity.test.ts`, and parallelize `pages.test.ts:61`'s sequential check loop using `concurrent()` from `packages/server/test/clickhouse.ts`.

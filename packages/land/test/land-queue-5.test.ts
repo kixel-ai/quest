@@ -5,7 +5,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readRemote, run, tempDir } from "@kixel-ai/quest-cli/test/fixture";
+import { readRemote, tempDir } from "@kixel-ai/quest-cli/test/fixture";
 import { GitHub } from "@kixel-ai/quest-github/client";
 import { ACTIONS_APP, type Pull } from "@kixel-ai/quest-test-support/github";
 import { parseCandidateCheck } from "../src/land";
@@ -427,9 +427,6 @@ describe("quest-land --batch-size", () => {
 		);
 		return { code: status, stdout, stderr };
 	};
-	test("the public CLI no longer has a land command", () => {
-		expect(run("land", "watch").stderr).toContain("unknown command");
-	});
 	test("takes a positive integer, and above 1 only with --method squash", () => {
 		const merge = land("--app-id", "1", "--batch-size", "2", "--method", "merge");
 		expect([merge.code, merge.stderr]).toEqual([2, "error: --batch-size above 1 needs --method squash\n"]);

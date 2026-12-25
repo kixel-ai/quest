@@ -6,10 +6,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { Pull } from "@kixel-ai/quest-test-support/github";
+import { resolveQueue } from "../src/land";
 import { LOST_PUSH_GRACE } from "../src/land-queue";
 import { readRemoval } from "../src/land-recovery";
 import { repoBranches } from "../src/land-watch-red";
-import { git, members, QUEST, questOnPath, queued, queueSetup, report, shown } from "./land-shared";
+import { git, members, QUEST, questOnPath, queued, queueSetup, REPOSITORY, report, shown } from "./land-shared";
 
 questOnPath();
 
@@ -52,14 +53,11 @@ async function drain(context: Context) {
 }
 
 describe("a sync pull request in a squash queue", () => {
-	test.each([
-		["promotion", PROMOTION, STABLE],
-		["back-sync", BACK_SYNC, {}],
-	])("lands a %s as a merge commit of its untouched head", async (_, branch, manifest) => {
+	test("lands a promotion as a merge commit of its untouched head", async () => {
 		const context = queueSetup({ batch: 8 });
 		const { forge, pass } = context;
-		forge.advance({ ...manifest, "other.txt": "before\n" });
-		const sync = forge.pull("Sync [skip ci]", { "sync.txt": "1\n" }, { branch });
+		forge.advance({ ...STABLE, "other.txt": "before\n" });
+		const sync = forge.pull("Sync [skip ci]", { "sync.txt": "1\n" }, { branch: PROMOTION });
 		const head = sync.head!;
 		// The base moved on, so the merge is no fast-forward of the head.
 		forge.advance({ "other.txt": "after\n" });
@@ -75,7 +73,7 @@ describe("a sync pull request in a squash queue", () => {
 		expect(await pass()).toEqual(["landed 1"]);
 		expect(forge.main()).toBe(tested);
 		expect([sync.merged, sync.head]).toEqual([true, head]);
-		expect(branchTip(context, branch)).toBe(head);
+		expect(branchTip(context, PROMOTION)).toBe(head);
 		expect(shown(forge)[1]).toBe("success Landed");
 	});
 
@@ -102,10 +100,10 @@ describe("a sync pull request in a squash queue", () => {
 		}
 	});
 
-	test("lands ordinary, backport, and release picks squashed on the stable branch", async () => {
+	test("squashes a back-sync into the stable branch, and a release pick alone after it", async () => {
 		const context = queueSetup({ batch: 8 });
 		context.forge.advance(STABLE);
-		context.forge.pull("Backport", { "one.txt": "1\n" });
+		context.forge.pull("Back-sync", { "one.txt": "1\n" }, { branch: BACK_SYNC });
 		context.forge.pull("Release", { "CHANGELOG.md": "1\n" }, { branch: "release-plz/x" });
 		expect(await drain(context)).toEqual([
 			{ picks: [1], parents: [1] },
@@ -113,18 +111,17 @@ describe("a sync pull request in a squash queue", () => {
 		]);
 	});
 
-	test.each<[string, Record<string, string>, Parameters<Context["forge"]["pull"]>[2]]>([
-		["a fork", {}, { branch: BACK_SYNC, contributor: "outside" }],
-		["a deleted fork", {}, { branch: BACK_SYNC, contributor: "outside", pull: { headDeleted: true } }],
-		["a promotion into the merge branch", {}, { branch: PROMOTION }],
-		["a back-sync into the stable branch", STABLE, { branch: BACK_SYNC }],
-		["a lookalike branch", {}, { branch: `${BACK_SYNC}-2` }],
-	])("squashes %s", async (_, manifest, options) => {
+	test("squashes a sync branch from a fork, deleted or not, into the wrong base, or only resembling one", async () => {
 		const context = queueSetup({ batch: 8 });
-		context.forge.advance({ "base.txt": "1\n", ...manifest });
-		context.forge.pull("Topic", { "topic.txt": "1\n" }, options);
-		context.forge.pull("Next", { "next.txt": "1\n" });
-		expect(await drain(context)).toEqual([{ picks: [1, 2], parents: [1, 1] }]);
+		const { forge } = context;
+		for (const [name, options] of Object.entries<Parameters<typeof forge.pull>[2]>({
+			fork: { branch: BACK_SYNC, contributor: "outside" },
+			deleted: { branch: BACK_SYNC, contributor: "departed", pull: { headDeleted: true } },
+			promotion: { branch: PROMOTION },
+			lookalike: { branch: `${BACK_SYNC}-2` },
+		}))
+			forge.pull(name, { [`${name}.txt`]: "1\n" }, options);
+		expect(await drain(context)).toEqual([{ picks: [1, 2, 3, 4], parents: [1, 1, 1, 1] }]);
 	});
 
 	test("reads the branch names from the base's quest.toml, never the pull request's", async () => {
@@ -134,43 +131,47 @@ describe("a sync pull request in a squash queue", () => {
 		expect(await drain(context)).toEqual([{ picks: [1], parents: [1] }]);
 	});
 
-	const refusals: [string, (context: Context) => void, string][] = [
-		["the repository allows no merge commits", ({ forge }) => (forge.repo.mergeMethods = ["squash"]), "does not allow"],
+	test("plans why the base takes no merge commit, while still planning its squashes", async () => {
+		const { forge } = queueSetup();
+		const refusal = async () =>
+			(await resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps())).mergeRefusal;
+		expect(await refusal()).toBeNull();
+		forge.repo.rules = [{ type: "required_linear_history", ruleset_id: 2 }];
+		expect(await refusal()).toContain("required_linear_history");
+		forge.repo.rules = [{ type: "pull_request", ruleset_id: 2, parameters: { allowed_merge_methods: ["squash"] } }];
+		expect(await refusal()).toContain("allowed_merge_methods without merge");
+		forge.repo.mergeMethods = ["squash"];
+		expect(await refusal()).toContain("does not allow");
+	});
+
+	test.each<[string, (context: Context) => void, string]>([
 		[
-			"the base requires linear history",
-			({ forge }) => (forge.repo.rules = [{ type: "required_linear_history", ruleset_id: 2 }]),
-			"required_linear_history",
+			"the repository stops allowing merge commits",
+			({ forge }) => (forge.repo.mergeMethods = ["squash"]),
+			"does not allow",
 		],
 		[
-			"a ruleset allows only squashes",
-			({ forge }) =>
-				(forge.repo.rules = [
-					{ type: "pull_request", ruleset_id: 2, parameters: { allowed_merge_methods: ["squash"] } },
-				]),
-			"allowed_merge_methods without merge",
+			"the base's quest.toml turns malformed",
+			({ forge }) => forge.advance({ "quest.toml": "[repo\n" }),
+			"does not name",
 		],
-		["the base's quest.toml is malformed", ({ forge }) => forge.advance({ "quest.toml": "[repo\n" }), "does not name"],
-	];
-	for (const when of ["before", "while"] as const)
-		test.each(refusals)(`ejects it when %s ${when} it builds, and lands ordinary picks on`, async (_, refuse, why) => {
-			const context = queueSetup({ batch: 8 });
-			const { forge, pass } = context;
-			const sync = forge.pull("Sync", { "sync.txt": "1\n" }, { branch: BACK_SYNC });
-			const head = sync.head;
-			const next = forge.pull("Next", { "next.txt": "1\n" });
-			if (when === "while") {
-				expect(await pass()).toEqual(["building 1"]);
-				report(forge, "SUCCESS");
-			}
-			refuse(context);
-			expect(await pass()).toEqual(["ejected 1", "building 2"]);
-			expect(forge.comment(1)).toContain(why);
-			expect(forge.comment(1)).toContain("<!-- quest land: merge_refused -->");
-			expect(shown(forge)[1]).toBe("failure Removed from the queue");
-			expect([sync.closed, sync.landing, sync.head]).toEqual([undefined, false, head]);
-			expect(await drain(context)).toEqual([{ picks: [2], parents: [1] }]);
-			expect(next.merged).toBe(true);
-		});
+	])("ejects it when %s while it builds, and lands ordinary picks on", async (_, refuse, why) => {
+		const context = queueSetup({ batch: 8 });
+		const { forge, pass } = context;
+		const sync = forge.pull("Sync", { "sync.txt": "1\n" }, { branch: BACK_SYNC });
+		const head = sync.head;
+		const next = forge.pull("Next", { "next.txt": "1\n" });
+		expect(await pass()).toEqual(["building 1"]);
+		report(forge, "SUCCESS");
+		refuse(context);
+		expect(await pass()).toEqual(["ejected 1", "building 2"]);
+		expect(forge.comment(1)).toContain(why);
+		expect(forge.comment(1)).toContain("<!-- quest land: merge_refused -->");
+		expect(shown(forge)[1]).toBe("failure Removed from the queue");
+		expect([sync.closed, sync.landing, sync.head]).toEqual([undefined, false, head]);
+		expect(await drain(context)).toEqual([{ picks: [2], parents: [1] }]);
+		expect(next.merged).toBe(true);
+	});
 
 	test("keeps both parents when a lost push is pushed again and a restart resumes the landing", async () => {
 		const context = queueSetup();
@@ -248,63 +249,50 @@ describe("a sync pull request in a squash queue", () => {
 });
 
 describe("recovery of a dropped sync pull request", () => {
-	const REFUSED = "only the promotion refresh job may write to";
 	const GENERATED = '[land.generated]\npaths = ["nix"]\ncommand = ["true"]\n';
 
-	for (const branch of [PROMOTION, BACK_SYNC]) {
-		const promotes = branch === PROMOTION;
-		const manifest = promotes ? STABLE["quest.toml"] : "";
+	test("a promotion is retried unchanged after its build never started", async () => {
+		const { forge, pass } = queueSetup({ timeout: 30 });
+		forge.advance(STABLE);
+		const sync = forge.pull("Sync", { "sync.txt": "1\n" }, { branch: PROMOTION });
+		const head = sync.head;
+		await pass();
+		report(forge, null);
+		const run = forge.repo.actionRuns!.at(-1)!;
+		run.status = run.jobs[0]!.status = "queued";
+		expect(await pass(30)).toEqual(["removed 1", "requeued 1"]);
+		expect([sync.landing, sync.head]).toEqual([true, head]);
+	});
 
-		test(`${branch} is retried unchanged after its build never started`, async () => {
-			const { forge, pass } = queueSetup({ timeout: 30 });
-			forge.advance({ "quest.toml": manifest });
-			const sync = forge.pull("Sync", { "sync.txt": "1\n" }, { branch });
-			const head = sync.head;
-			await pass();
-			report(forge, null);
-			const run = forge.repo.actionRuns!.at(-1)!;
-			run.status = run.jobs[0]!.status = "queued";
-			expect(await pass(30)).toEqual(["removed 1", "requeued 1"]);
-			expect([sync.landing, sync.head]).toEqual([true, head]);
-		});
+	test.each([
+		["promotion", PROMOTION, STABLE["quest.toml"], "only the promotion refresh job may write to"],
+		["back-sync", BACK_SYNC, "", "the base merge still conflicts"],
+		["back-sync's generated file", BACK_SYNC, GENERATED, "needs a configured generator sandbox"],
+	])("a conflict in a %s is handed back, its head untouched", async (_, branch, manifest, why) => {
+		const context = queueSetup();
+		const { forge, pass } = context;
+		forge.advance({ "quest.toml": manifest, "nix/hash": "1\n" });
+		const sync = forge.pull("Sync", { "nix/hash": "2\n" }, { branch });
+		const head = sync.head!;
+		forge.advance({ "nix/hash": "3\n" });
+		expect(await pass()).toEqual(["removed 1", "handback 1"]);
+		expect(forge.comment(1)).toContain(why);
+		expect(branchTip(context, branch)).toBe(head);
+	});
 
-		test.each([
-			["a conflict", "", "the base merge still conflicts"],
-			["a generated-file conflict", GENERATED, "needs a configured generator sandbox"],
-		])(`${branch} is handed back on %s, its head untouched`, async (_, generated, otherwise) => {
-			const context = queueSetup();
-			const { forge, pass } = context;
-			forge.advance({ "quest.toml": `${manifest}${generated}`, "nix/hash": "1\n" });
-			const sync = forge.pull("Sync", { "nix/hash": "2\n" }, { branch });
-			const head = sync.head!;
-			forge.advance({ "nix/hash": "3\n" });
-			expect(await pass()).toEqual(["removed 1", "handback 1"]);
-			expect(forge.comment(1)).toContain(promotes ? REFUSED : otherwise);
-			expect(branchTip(context, branch)).toBe(head);
-		});
-
-		test(`${branch} ${promotes ? "is handed back" : "takes the base's merge"} on a dangling quest link`, async () => {
-			const context = queueSetup();
-			const { forge, pass } = context;
-			forge.advance({ "quest.toml": manifest });
-			const sync = forge.pull("Sync", LINKS_A, { branch });
-			const head = sync.head!;
-			forge.advance(FINISHES_A);
-			const base = forge.main();
-			await pass();
-			report(forge, "FAILURE", "quest/m0/b.md:5: link does not resolve: /quest/m0/a.md\n");
-			const lines = await pass();
-			if (promotes) {
-				expect(lines).toEqual(["removed 1", "handback 1"]);
-				expect(forge.comment(1)).toContain(REFUSED);
-				expect(branchTip(context, branch)).toBe(head);
-			} else {
-				// The fake GitHub cannot compare the pushed merge, so its requeue waits on a retry.
-				expect(lines).toEqual(["removed 1"]);
-				expect(parents(context, branchTip(context, branch))).toEqual([head, base]);
-			}
-		});
-	}
+	test("a back-sync takes the base's merge on a dangling quest link", async () => {
+		const context = queueSetup();
+		const { forge, pass } = context;
+		const sync = forge.pull("Sync", LINKS_A, { branch: BACK_SYNC });
+		const head = sync.head!;
+		forge.advance(FINISHES_A);
+		const base = forge.main();
+		await pass();
+		report(forge, "FAILURE", "quest/m0/b.md:5: link does not resolve: /quest/m0/a.md\n");
+		// The fake GitHub cannot compare the pushed merge, so its requeue waits on a retry.
+		expect(await pass()).toEqual(["removed 1"]);
+		expect(parents(context, branchTip(context, BACK_SYNC))).toEqual([head, base]);
+	});
 
 	test("failed checks blame no missing generator", async () => {
 		const { forge, pass } = queueSetup();

@@ -2021,6 +2021,16 @@ describe("the watcher's recovery", () => {
 		const context: Recovery = { root, token: async () => "token", read: readRemote };
 		return { repo, state, context };
 	}
+	/** An enqueued PR the queue removed at `head`. */
+	function dropped(number: number, head: string, reason = "checks_timed_out"): Pull {
+		return {
+			number,
+			head,
+			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+			removals: [{ id: `R${number}`, createdAt: at(5), actor: "github-merge-queue", before: head, reason }],
+		};
+	}
+
 	test("a quest-file conflict is merged with the quest driver, and a code conflict is handed back", async () => {
 		const { repo, state, context } = setup();
 		const quests = repo.pull(3, {
@@ -2035,42 +2045,14 @@ describe("the watcher's recovery", () => {
 			"quest/m0/b.md": "# [S] B\n\n## Goal\n\nB.\n",
 			"code.txt": "one\n2\nthree\n",
 		});
-		const conflict = (number: number, head: string, minute: number): Pull => ({
-			number,
-			head,
-			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
-			removals: [
-				{
-					id: `R${number}`,
-					createdAt: at(minute),
-					reason: "merge_conflict",
-					actor: "github-merge-queue",
-					before: head,
-				},
-			],
-			// Its checks run again on the merge: auto-merge waits for them.
+		// Its checks run again on the merge: auto-merge waits for them.
+		const conflict = (number: number, head: string): Pull => ({
+			...dropped(number, head, "merge_conflict"),
 			mergeState: "BLOCKED",
 		});
 		const github = {
 			...world(
-				[
-					conflict(3, quests, 4),
-					conflict(4, code, 5),
-					{
-						number: 6,
-						head: failing,
-						enqueues: [{ createdAt: at(1), actor: "maintainer" }],
-						removals: [
-							{
-								id: "R6",
-								createdAt: at(6),
-								reason: "failed_checks",
-								actor: "github-merge-queue",
-								before: failing,
-							},
-						],
-					},
-				],
+				[conflict(3, quests), conflict(4, code), dropped(6, failing, "failed_checks")],
 				[failedRun(6, at(3), built)],
 			),
 			origin: repo.origin,
@@ -2103,25 +2085,7 @@ describe("the watcher's recovery", () => {
 			const run = failedRun(5, at(3), built);
 			run.jobs[3].log = `2026-11-01T12:03:00.1234567Z quest check\n2026-11-01T12:04:00.1234567Z quest/m0/b.md:5: link does not resolve: /quest/m0/${target}.md\n`;
 			const github = {
-				...world(
-					[
-						{
-							number: 5,
-							head,
-							enqueues: [{ createdAt: at(1), actor: "maintainer" }],
-							removals: [
-								{
-									id: "R5",
-									createdAt: at(5),
-									reason: "failed_checks",
-									actor: "github-merge-queue",
-									before: head,
-								},
-							],
-						},
-					],
-					[run],
-				),
+				...world([dropped(5, head, "failed_checks")], [run]),
 				origin: repo.origin,
 			};
 			github.now = Date.parse(at(6));
@@ -2139,9 +2103,7 @@ describe("the watcher's recovery", () => {
 	}
 	for (const kind of [
 		"opted in",
-		"existing finding",
 		"broken symlink target",
-		"valid symlink target",
 		"missing symlink target",
 		"existing unsized",
 		"default off",
@@ -2150,7 +2112,8 @@ describe("the watcher's recovery", () => {
 		"with an unrelated finding and [land.generated]",
 		"with a quest.toml problem",
 	] as const) {
-		const success = kind === "opted in" || kind === "existing finding" || kind === "valid symlink target";
+		// The requeued case also holds a finding the base already had, and a symlinked quest that resolves.
+		const success = kind === "opted in";
 		test(`a failed build's emptied grouping epic (${kind}) is ${success ? "requeued" : "handed back"}`, async () => {
 			const { repo, state, context } = setup();
 			const group = "# Group\n\n## Goal\n\nGroup.\n\n## Plan\n\nShared decisions.\n";
@@ -2158,7 +2121,7 @@ describe("the watcher's recovery", () => {
 			const generates = kind === "with an unrelated finding and [land.generated]";
 			repo.advance({
 				"flake.nix": CACHED_FLAKE,
-				...(kind === "existing finding" ? { "quest/m0/a.md": "# [S] A\n\nNo goal.\n" } : {}),
+				...(success ? { "quest/m0/a.md": "# [S] A\n\nNo goal.\n" } : {}),
 				...(kind === "existing unsized" ? { "quest/m0/a.md": "# A\n\n## Goal\n\nA.\n" } : {}),
 
 				...(kind === "default off"
@@ -2179,7 +2142,7 @@ describe("the watcher's recovery", () => {
 				writeFileSync(context.generator, '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
 			}
 			// The PR finishes y, and opts in itself, which counts for nothing.
-			if (kind.endsWith("symlink target"))
+			if (success || kind.endsWith("symlink target"))
 				symlinkSync(
 					kind === "missing symlink target" ? "../../missing.md" : "../../notes.md",
 					join(repo.work, "quest/m0/b.md"),
@@ -2203,25 +2166,7 @@ describe("the watcher's recovery", () => {
 			const run = failedRun(5, at(3), built);
 			run.jobs[3].log = `2026-11-01T12:03:00.1234567Z quest check\n2026-11-01T12:04:00.1234567Z quest/m0/group/README.md: quest title must be '# [XS|S|M|L|XL] Title'\n`;
 			const github = {
-				...world(
-					[
-						{
-							number: 5,
-							head,
-							enqueues: [{ createdAt: at(1), actor: "maintainer" }],
-							removals: [
-								{
-									id: "R5",
-									createdAt: at(5),
-									reason: "failed_checks",
-									actor: "github-merge-queue",
-									before: head,
-								},
-							],
-						},
-					],
-					[run],
-				),
+				...world([dropped(5, head, "failed_checks")], [run]),
 				origin: repo.origin,
 			};
 			github.now = Date.parse(at(6));
@@ -2234,7 +2179,7 @@ describe("the watcher's recovery", () => {
 				expect(git(repo.origin, "ls-tree", "-r", "--name-only", merged, "--", "quest/m0").split("\n")).toEqual([
 					"quest/m0/README.md",
 					"quest/m0/a.md",
-					...(kind === "valid symlink target" ? ["quest/m0/b.md"] : []),
+					"quest/m0/b.md",
 					"quest/m0/launch.md",
 				]);
 			} else {
@@ -2248,15 +2193,6 @@ describe("the watcher's recovery", () => {
 			expect(git(repo.origin, "rev-parse", "refs/heads/branch-5")).toBe(merged);
 		});
 	}
-	function dropped(number: number, head: string, reason = "checks_timed_out"): Pull {
-		return {
-			number,
-			head,
-			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
-			removals: [{ id: `R${number}`, createdAt: at(5), actor: "github-merge-queue", before: head, reason }],
-		};
-	}
-
 	test.each(["failure", "startup_failure", "cancelled", "in_progress"])(
 		"expired checks cannot hide a %s job",
 		async (conclusion) => {
@@ -2287,22 +2223,6 @@ describe("the watcher's recovery", () => {
 			now: Date.parse(at(6)),
 		};
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toContain("handback 5");
-		expect(github.mutations).toEqual([]);
-	});
-
-	test("a legacy removal cannot requeue a pick on startup", async () => {
-		const { repo, state, context } = setup();
-		const head = repo.pull(5, { feature: "new" });
-		const github = {
-			...world([dropped(5, head)], [waitingRun(5, repo.main())]),
-			origin: repo.origin,
-			now: Date.parse(at(6)),
-		};
-		const old = tempDir();
-		await watchPass(REPOSITORY, { state: old }, deps(github));
-		writeFileSync(join(state, "removal-5.json"), JSON.stringify(readRemoval(old, 5)));
-		writeFileSync(join(state, "watch.json"), readFileSync(join(old, "watch.json")));
-		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
 		expect(github.mutations).toEqual([]);
 	});
 

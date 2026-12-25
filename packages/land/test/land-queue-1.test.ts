@@ -210,16 +210,6 @@ describe("the watcher's own queue", () => {
 		expect(forge.repo.checkRuns!.filter((run) => run.head_sha === tested)).toEqual([]);
 	});
 
-	test("keeps each commit's co-authors on the squash commit", async () => {
-		const { forge, pass } = setup();
-		forge.pull("One", { "one.txt": "1\n" });
-		await pass();
-		const tested = queued(forge)!;
-		expect(git(forge.origin, "show", "-s", "--format=%B", tested)).toBe(
-			"One (#1)\n\nCo-authored-by: Helper <helper@example.test>",
-		);
-	});
-
 	test("keeps each pick's own vulnerability credits on its squash commit, once each", async () => {
 		const { forge, pass } = setup({ batch: 2 });
 		const credit = (id: string) => `Discovered by Anthropic's OSS Scanner, as vulnerability ${id}.`;

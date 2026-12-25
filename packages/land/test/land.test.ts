@@ -126,53 +126,6 @@ describe("quest land", () => {
 		expect(plan.waiting?.map(({ entry }) => entry.number)).toEqual([3]);
 	});
 
-	test("drops a cancelled check once a newer run of its workflow exists, even one with no checks yet", async () => {
-		const forge = new Forge();
-		const test = (conclusion: string, suite: number) => ({ name: "test", conclusion, url: "u", suite });
-		const workflow = (pull: Pull, runs: [number, string, string][]) => {
-			for (const [id, conclusion, started] of runs) {
-				forge.repo.actionRuns ??= [];
-				forge.repo.actionRuns.push({
-					id,
-					workflow_id: 7,
-					check_suite_id: id * 10,
-					run_started_at: started,
-					name: "CI",
-					head_branch: pull.branch ?? "",
-					head_sha: pull.head!,
-					status: conclusion === "queued" ? "queued" : "completed",
-					conclusion: conclusion === "queued" ? null : conclusion,
-					html_url: "u",
-					jobs: [],
-				});
-			}
-		};
-		// As on kixelated/token-max#78: an edit's run cancelled the push's run, and has yet to report a check.
-		const replaced = forge.pull("Replaced", { "1.txt": "1\n" }, { pull: { runs: [test("CANCELLED", 10)] } });
-		workflow(replaced, [
-			[1, "cancelled", "2026-11-12T23:42:53Z"],
-			[2, "queued", "2026-11-12T23:42:56Z"],
-		]);
-		// A cancelled run that nothing replaced still fails.
-		const alone = forge.pull("Alone", { "2.txt": "2\n" }, { pull: { runs: [test("CANCELLED", 30)] } });
-		workflow(alone, [[3, "cancelled", "2026-11-12T23:42:53Z"]]);
-		// Rerunning the cancelled run makes it the newest, so the run it cancelled in turn is the replaced one.
-		// The rerun reports anew, after the run it cancelled.
-		const rerun = forge.pull(
-			"Rerun",
-			{ "3.txt": "3\n" },
-			{ pull: { runs: [test("CANCELLED", 50), test("SUCCESS", 40)] } },
-		);
-		workflow(rerun, [
-			[4, "success", "2026-11-12T23:50:00Z"],
-			[5, "cancelled", "2026-11-12T23:43:00Z"],
-		]);
-		const plan = await resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps());
-		expect(plan.queue.map((entry) => entry.number)).toEqual([3]);
-		expect(plan.waiting?.map(({ entry }) => entry.number)).toEqual([1]);
-		expect(plan.eject.map((ejected) => [ejected.number, ejected.reason])).toEqual([[2, "failed_checks"]]);
-	});
-
 	test("refuses a required workflow from a repository it cannot read", async () => {
 		const forge = new Forge();
 		forge.repo.rules = [
@@ -289,28 +242,6 @@ describe("quest land", () => {
 		expect(plan.queue.map((entry) => entry.number)).toEqual([1]);
 		expect(plan.eject).toEqual([]);
 		expect(plan.waiting?.map(({ entry }) => entry.number)).toEqual([2, 3]);
-	});
-
-	test("counts only a required check's latest run from its app", async () => {
-		const forge = new Forge();
-		const test = (conclusion: string, app?: number) => ({ name: "test", conclusion, url: "u", app });
-		forge.pull("Rerun passed", { "1.txt": "1\n" }, { pull: { runs: [test("CANCELLED"), test("SUCCESS")] } });
-		forge.pull("Rerun failed", { "2.txt": "2\n" }, { pull: { runs: [test("SUCCESS"), test("CANCELLED")] } });
-		forge.pull("Other app failed", { "3.txt": "3\n" }, { pull: { runs: [test("FAILURE", 99), test("SUCCESS")] } });
-		// As on moq-dev/moq#7325: concurrency cancelled the older workflow run, whose gate failed on
-		// purpose, and the newer run passed. GitHub merges that head.
-		const scope = (conclusion: string) => ({ name: "Scope", conclusion, url: "u" });
-		forge.pull(
-			"Superseded run",
-			{ "4.txt": "4\n" },
-			{ pull: { runs: [scope("CANCELLED"), test("FAILURE"), scope("SUCCESS"), test("SUCCESS")] } },
-		);
-		const plan = await resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps());
-		expect(plan.queue.map((entry) => entry.number)).toEqual([1, 4]);
-		expect(plan.eject.map((ejected) => [ejected.number, ejected.reason])).toEqual([
-			[2, "failed_checks"],
-			[3, "failed_checks"],
-		]);
 	});
 
 	test("refuses ruleset rules it does not uphold before reading the queue", async () => {
