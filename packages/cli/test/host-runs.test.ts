@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cgroupMetrics } from "../src/sys/supervise";
+import { cgroupMetrics, cpuDelegated, userManagerGroup } from "../src/sys/supervise";
 import { commandMetrics, declaresRecipe, gateSource } from "../src/telemetry/host-runs";
 import { initRepository, tempDir } from "./fixture";
 
@@ -122,4 +122,15 @@ test("just attributes recipes after a backslash-continued header and a comment e
 	);
 	expect(declaresRecipe(text, "lint")).toBe(true);
 	expect(declaresRecipe(text, "check")).toBe(true);
+});
+
+test("scopes get CPU weights only where the user manager holds the cpu controller", () => {
+	const root = tempDir();
+	expect(cpuDelegated(1000, root)).toBe(false);
+	const manager = join(root, userManagerGroup(1000));
+	mkdirSync(manager, { recursive: true });
+	writeFileSync(join(manager, "cgroup.controllers"), "io memory pids\n");
+	expect(cpuDelegated(1000, root)).toBe(false);
+	writeFileSync(join(manager, "cgroup.controllers"), "cpu io memory pids\n");
+	expect(cpuDelegated(1000, root)).toBe(true);
 });

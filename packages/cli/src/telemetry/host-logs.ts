@@ -1,7 +1,6 @@
-// Uploading an opted-in host's gate runs, agent admission waits, and cache savings, which `quest gate`, `quest gate
-// admit`, and `quest test` log under `$XDG_STATE_HOME/quest/{host-runs,cache-savings}/`, to the ingest server's
-// `POST /ingest/host-metrics`. Each `quest records flush` queues what was logged since and posts the queue, which keeps
-// through an outage until a week old.
+// Uploading an opted-in host's gate runs and agent admission waits, which `quest gate` and `quest gate admit` log under
+// `$XDG_STATE_HOME/quest/host-runs/`, to the ingest server's `POST /ingest/host-metrics`. Each `quest records flush`
+// queues what was logged since and posts the queue, which keeps through an outage until a week old.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism, totalmem } from "node:os";
@@ -18,7 +17,6 @@ import {
 	parseHostLogEntry,
 	parseHostMetrics,
 } from "@kixel-ai/quest-core";
-import { cacheSavingsDirectory } from "../ci/cache-savings";
 import { logDays, logDirectory } from "../pr/waits";
 import { stateDirectory } from "./send";
 import { hostMetricsConsent, hostMetricsEnabled } from "./telemetry-config";
@@ -43,7 +41,7 @@ interface Cursor {
 	offset: number;
 }
 
-type Cursors = Partial<Record<"host-runs" | "cache-savings", Cursor>>;
+type Cursors = Partial<Record<"host-runs", Cursor>>;
 
 const digest = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 32);
 
@@ -314,7 +312,7 @@ export async function hostLogsPass(deps: HostLogsDependencies): Promise<string[]
 		mkdirSync(metricsDirectory(env), { recursive: true, mode: 0o700 });
 		writeFileSync(marker, "");
 		return [
-			`host metrics are on, but neither ${INGEST_URL} and ${INGEST_TOKEN} in the flush's environment nor ingest.json name an ingest server, so gate runs and cache savings stay logged on this host`,
+			`host metrics are on, but neither ${INGEST_URL} and ${INGEST_TOKEN} in the flush's environment nor ingest.json name an ingest server, so gate runs stay logged on this host`,
 		];
 	}
 	rmSync(join(metricsDirectory(env), "untargeted"), { force: true });
@@ -327,7 +325,6 @@ export async function hostLogsPass(deps: HostLogsDependencies): Promise<string[]
 		bytes: INGEST["host-metrics"].limit - Buffer.byteLength(JSON.stringify({ ...head, ...lists, cacheScrapes: [] })),
 	};
 	cursors["host-runs"] = drainLog(logDirectory("host-runs", env), cursors["host-runs"], now, lists, budget);
-	cursors["cache-savings"] = drainLog(cacheSavingsDirectory(env), cursors["cache-savings"], now, lists, budget);
 	const upload: HostMetricsUpload = { ...head, ...lists, cacheScrapes: [] };
 	await consent(() => {
 		mkdirSync(metricsDirectory(env), { recursive: true, mode: 0o700 });

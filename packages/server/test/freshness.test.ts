@@ -197,70 +197,23 @@ test("an event-driven stream with no recent work is quiet, and a late upload of 
 	expect(await statuses(1, "sessions")).toEqual({ sessions: "fresh" });
 });
 
-test("CI jobs without stage resources are partial coverage, and skipped jobs or jobs that never send stages are not expected", async () => {
-	const job = (job: string, status = "success", workflow = "ci") => ({
-		repository: "org/repo",
-		run_id: 1,
-		attempt: 1,
-		workflow,
-		job,
-		event: "push",
-		branch: "main",
-		commit: "a".repeat(40),
-		status,
-		started_at: ago(10),
-		ended_at: ago(5),
-		host: "runner",
-	});
-	await insert(db, "ci_runs", [job("check"), job("test"), job("docs", "skipped"), job("linux", "success", "platform")]);
-	await insert(db, "ci_stages", [
-		// An earlier run's `test` sent stages, so this run's `test` should have; `platform` never sends them.
+test("CI runs stay fresh once their jobs stop sending stages", async () => {
+	const job = { repository: "org/repo", attempt: 1, workflow: "ci", job: "build" };
+	await insert(db, "ci_runs", [
 		{
-			repository: "org/repo",
-			run_id: 0,
-			attempt: 1,
-			workflow: "ci",
-			job: "test",
-			started_at: ago(3 * 24 * 60),
-			stage: "test",
+			...job,
+			run_id: 2,
+			event: "push",
+			branch: "main",
+			commit: "a".repeat(40),
 			status: "success",
-			wall_ms: 1,
-		},
-		{
-			repository: "org/repo",
-			run_id: 1,
-			attempt: 1,
-			workflow: "ci",
-			job: "check",
 			started_at: ago(10),
-			stage: "build",
-			status: "success",
-			wall_ms: 1,
+			ended_at: ago(5),
+			host: "runner",
 		},
 	]);
-	expect(
-		await rows(
-			reader,
-			"SELECT status, reason, covered, expected FROM ui_ingestion_health WHERE days = 1 AND stream = 'ci_runs'",
-		),
-	).toEqual([{ status: "partial", reason: "1 of 2 CI jobs sent no stage resources", covered: 1, expected: 2 }]);
-	expect((await health()).body.checks.streams).toMatchObject({
-		streams: expect.arrayContaining([
-			expect.objectContaining({ stream: "ci_runs", status: "partial", coverage: { covered: 1, expected: 2 } }),
-		]),
-	});
 	await insert(db, "ci_stages", [
-		{
-			repository: "org/repo",
-			run_id: 1,
-			attempt: 1,
-			workflow: "ci",
-			job: "test",
-			started_at: ago(10),
-			stage: "test",
-			status: "success",
-			wall_ms: 1,
-		},
+		{ ...job, run_id: 1, started_at: ago(3 * 24 * 60), stage: "test", status: "success", wall_ms: 1 },
 	]);
-	expect(await statuses(1, "ci_runs", "ci_stages")).toEqual({ ci_runs: "fresh", ci_stages: "fresh" });
+	expect(await statuses(1, "ci_runs", "ci_stages")).toEqual({ ci_runs: "fresh", ci_stages: "quiet" });
 });

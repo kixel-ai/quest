@@ -145,7 +145,7 @@ The result is a commit status on the exact head it judged.
 | [Gate](docs/gate.md) | How `gate` shares a host's CPU and memory |
 | [CI](docs/ci.md) | `quest.toml` and `quest test` |
 | [Caching](docs/caching.md) | Cached passes, `cache serve`, and `cache push` |
-| [GitHub Actions](docs/github-actions.md) | `ci run`, `ci post`, and shared workflows |
+| [GitHub Actions](docs/github-actions.md) | `ci post` and shared workflows |
 | [Nix](docs/nix.md) | `quest.lib.mkFlake` and `fmt` |
 | [Merge queue](docs/merge-queue.md) | Running `quest-land` |
 | [Telemetry](docs/telemetry.md) | Session records, `query`, and the self-hosted server |

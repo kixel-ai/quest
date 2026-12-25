@@ -376,6 +376,7 @@ test("an opted-in pass posts the entries logged since the last, with only the sp
 	// Nothing logged, nothing posted.
 	expect(await hostLogsPass(host.deps)).toEqual([]);
 	host.log(gateRun(T0 + 1000), T0);
+	// What an older quest logged stays on the host.
 	write(
 		join(host.env.XDG_STATE_HOME!, "quest", "cache-savings", `${iso(T0).slice(0, 10)}.jsonl`),
 		`${JSON.stringify(savings(T0))}\n`,
@@ -388,7 +389,7 @@ test("an opted-in pass posts the entries logged since the last, with only the sp
 	expect(token).toBe("Bearer host-token");
 	expect(body).toMatchObject({ host: "fixture", rollups: [], cacheScrapes: [], admitWaits: [] });
 	expect(body.gateRuns).toHaveLength(1);
-	expect(body.cacheSavings).toHaveLength(1);
+	expect(body.cacheSavings).toEqual([]);
 	expect(body.spec).toMatchObject({
 		host: "fixture",
 		os: process.platform,
@@ -500,18 +501,14 @@ test("a 401 keeps the queue when the ingest server changed while the post was in
 });
 
 test.each([
-	{ covered: { repositories: ["Kixel-AI/Quest"] }, named: ["kixel-ai/quest", "kixel-ai/quest"] },
-	{ covered: { repositories: [] }, named: [null, null] },
+	{ covered: { repositories: ["Kixel-AI/Quest"] }, named: ["kixel-ai/quest"] },
+	{ covered: { repositories: [] }, named: [null] },
 	// Coverage that cannot be read names no repository at all, rather than risk a private fork's.
-	{ covered: null, named: [null, null] },
+	{ covered: null, named: [null] },
 ])("host metrics name only repositories the ingest server covers ($covered)", async ({ covered, named }) => {
 	const host = optedIn([], covered);
 	host.log(gateRun(T0 + 1000), T0);
-	write(
-		join(host.env.XDG_STATE_HOME!, "quest", "cache-savings", `${iso(T0).slice(0, 10)}.jsonl`),
-		`${JSON.stringify({ ...savings(T0), repository: "kixel-ai/quest" })}\n`,
-	);
 	await hostLogsPass(host.deps);
 	const { body } = host.posted[0]!;
-	expect([...body.gateRuns, ...body.cacheSavings].map((run) => run.repository)).toEqual(named);
+	expect(body.gateRuns.map((run) => run.repository)).toEqual(named);
 });

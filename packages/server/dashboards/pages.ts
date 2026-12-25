@@ -374,7 +374,7 @@ export const pages = {
 		repositories: projectNames,
 	},
 	"system/sources": {
-		events: `SELECT stream s,status st,reason why,observed_at o,latest_at t,events n,covered c,expected z
+		events: `SELECT stream s,status st,reason why,observed_at o,latest_at t,events n
     FROM ui_ingestion_health
     WHERE days=7
     ORDER BY observed_at DESC`,

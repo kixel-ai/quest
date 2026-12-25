@@ -118,7 +118,6 @@ function index() {
 const STREAM_TONES = {
 	stale: "red",
 	"never-seen": "gold",
-	partial: "gold",
 	quiet: "muted",
 	"fresh (empty)": "blue",
 	disabled: "muted",
@@ -1421,7 +1420,7 @@ function sourcesTab() {
 					.map((x) => [
 						e(x.s),
 						`<div class="line flow">${streamStatus(x)}${x.why ? `<small>${e(x.why)}</small>` : ""}</div>`,
-						num(x.n) + (x.z == null ? "" : ` · ${num(x.c)}/${num(x.z)} staged`),
+						num(x.n),
 						x.o ? age(x.o) : "—",
 						x.t ? age(x.t) : pill("No rows", "gold"),
 					])

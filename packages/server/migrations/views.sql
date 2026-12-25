@@ -157,47 +157,38 @@ SELECT days, stream,
 	maxIf(at, at >= live) AS latest_at, maxIf(observed, at >= live) AS observed_at,
 	if(stream = 'app_repositories', admitted, countIf(recent)) AS events,
 	if(stream = 'queue_snapshots', countIf(recent AND empty), NULL) AS empty_events,
-	if(stream = 'ci_runs', countIf(recent AND staged), NULL) AS covered,
-	if(stream = 'ci_runs', countIf(recent AND isNotNull(staged)), NULL) AS expected,
 	multiIf(latest_at IS NULL, 'never-seen',
 		stream != 'app_repositories' AND coalesce(observed_at, latest_at) < now64(3) - toIntervalDay(days), 'quiet',
-		ifNull(covered < expected, false), 'partial',
 		ifNull(empty_events > 0 AND empty_events = events, false), 'fresh (empty)',
 		'fresh') AS status,
 	multiIf(status = 'never-seen', 'Nothing has arrived since the stream began',
 		status = 'quiet', 'Nothing observed in the window, as when no work ran',
-		status = 'partial', concat(toString(expected - covered), ' of ', toString(expected), ' CI jobs sent no stage resources'),
 		status = 'fresh (empty)', 'Recent polls found nothing queued',
 		'') AS reason
 FROM (
-	SELECT stream, at, observed, empty, staged, at BETWEEN now64(3) - toIntervalDay(days) AND now64(3) AS recent, days
+	SELECT stream, at, observed, empty, at BETWEEN now64(3) - toIntervalDay(days) AND now64(3) AS recent, days
 	FROM (
 		SELECT arrayJoin(['alerts', 'sessions', 'review_runs', 'decisions', 'pulls', 'quest_trees', 'ci_runs', 'ci_stages',
 			'queue_events', 'queue_snapshots', 'host_gate_runs', 'cache_savings', 'breakage_reports', 'app_repositories',
 			'workflow_jobs', 'workflow_runs'])
 			AS stream, CAST(NULL, 'Nullable(DateTime64(3, \'UTC\'))') AS at, at AS observed,
-			CAST(NULL, 'Nullable(Bool)') AS empty, empty AS staged
-		UNION ALL SELECT 'alerts', ingested_at, at, NULL, NULL FROM alerts FINAL
-		UNION ALL SELECT 'sessions', ingested_at, end, NULL, NULL FROM sessions FINAL
-		UNION ALL SELECT 'review_runs', ingested_at, NULL, NULL, NULL FROM review_runs FINAL
-		UNION ALL SELECT 'decisions', ingested_at, at, NULL, NULL FROM decisions FINAL
-		UNION ALL SELECT 'workflow_jobs', ingested_at, coalesce(completed_at, started_at, created_at), NULL, NULL FROM workflow_jobs FINAL
-		UNION ALL SELECT 'workflow_runs', ingested_at, coalesce(updated_at, created_at), NULL, NULL FROM workflow_runs FINAL
-		UNION ALL SELECT 'pulls', ingested_at, updated_at, NULL, NULL FROM pulls FINAL
-		UNION ALL SELECT 'quest_trees', ingested_at, pushed_at, NULL, NULL FROM quest_trees FINAL
-		UNION ALL SELECT 'ci_runs', r.ingested_at, r.ended_at, NULL, if(r.status = 'skipped' OR NOT k.sends, NULL, s.staged)
-		FROM ci_runs AS r FINAL
-		LEFT JOIN (SELECT DISTINCT repository, run_id, attempt, job, true AS staged FROM ci_stages) AS s
-			ON s.repository = r.repository AND s.run_id = r.run_id AND s.attempt = r.attempt AND s.job = r.job
-		LEFT JOIN (SELECT DISTINCT repository, workflow, job, true AS sends FROM ci_stages) AS k
-			ON k.repository = r.repository AND k.workflow = r.workflow AND k.job = r.job
-		UNION ALL SELECT 'ci_stages', ingested_at, started_at, NULL, NULL FROM ci_stages FINAL
-		UNION ALL SELECT 'queue_events', ingested_at, at, NULL, NULL FROM queue_events FINAL
-		UNION ALL SELECT 'queue_snapshots', ingested_at, at, empty(entries), NULL FROM queue_snapshots FINAL
-		UNION ALL SELECT 'host_gate_runs', ingested_at, end, NULL, NULL FROM host_gate_runs FINAL
-		UNION ALL SELECT 'cache_savings', ingested_at, ifNull(at, toDateTime64(hour, 3, 'UTC')), NULL, NULL FROM cache_savings FINAL
-		UNION ALL SELECT 'breakage_reports', ingested_at, at, NULL, NULL FROM breakage_reports FINAL
-		UNION ALL SELECT 'app_repositories', at, at, NULL, NULL FROM app_repositories FINAL
+			CAST(NULL, 'Nullable(Bool)') AS empty
+		UNION ALL SELECT 'alerts', ingested_at, at, NULL FROM alerts FINAL
+		UNION ALL SELECT 'sessions', ingested_at, end, NULL FROM sessions FINAL
+		UNION ALL SELECT 'review_runs', ingested_at, NULL, NULL FROM review_runs FINAL
+		UNION ALL SELECT 'decisions', ingested_at, at, NULL FROM decisions FINAL
+		UNION ALL SELECT 'workflow_jobs', ingested_at, coalesce(completed_at, started_at, created_at), NULL FROM workflow_jobs FINAL
+		UNION ALL SELECT 'workflow_runs', ingested_at, coalesce(updated_at, created_at), NULL FROM workflow_runs FINAL
+		UNION ALL SELECT 'pulls', ingested_at, updated_at, NULL FROM pulls FINAL
+		UNION ALL SELECT 'quest_trees', ingested_at, pushed_at, NULL FROM quest_trees FINAL
+		UNION ALL SELECT 'ci_runs', ingested_at, ended_at, NULL FROM ci_runs FINAL
+		UNION ALL SELECT 'ci_stages', ingested_at, started_at, NULL FROM ci_stages FINAL
+		UNION ALL SELECT 'queue_events', ingested_at, at, NULL FROM queue_events FINAL
+		UNION ALL SELECT 'queue_snapshots', ingested_at, at, empty(entries) FROM queue_snapshots FINAL
+		UNION ALL SELECT 'host_gate_runs', ingested_at, end, NULL FROM host_gate_runs FINAL
+		UNION ALL SELECT 'cache_savings', ingested_at, ifNull(at, toDateTime64(hour, 3, 'UTC')), NULL FROM cache_savings FINAL
+		UNION ALL SELECT 'breakage_reports', ingested_at, at, NULL FROM breakage_reports FINAL
+		UNION ALL SELECT 'app_repositories', at, at, NULL FROM app_repositories FINAL
 	) ARRAY JOIN [1, 7, 30] AS days
 )
 GROUP BY days, stream

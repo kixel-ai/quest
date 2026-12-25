@@ -588,10 +588,16 @@ if (resumeAt >= 0 && ${JUDGES}) {
 `,
 };
 
+/** Without Git's background maintenance, whose lock file comes and goes while a test lists files. */
 export const git = (dir: string, ...args: string[]) =>
-	execFileSync("git", ["-C", dir, "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", ...args], {
-		encoding: "utf8",
-	}).trim();
+	execFileSync(
+		"git",
+		[
+			...["-C", dir, "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost"],
+			...["-c", "maintenance.auto=false", ...args],
+		],
+		{ encoding: "utf8" },
+	).trim();
 
 export function write(dir: string, path: string, text: string) {
 	mkdirSync(join(dir, path, ".."), { recursive: true });

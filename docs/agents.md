@@ -56,7 +56,7 @@ Flags work with or without a terminal.
   sent to the visibility server. Transcripts stay local.
 - `--host-metrics` and `--no-host-metrics` set host-wide consent in
   `$XDG_CONFIG_HOME/quest/config.json` for uploading this host's gated command
-  runs, agent admission waits, and cache savings. Disabling removes pending host
+  runs and agent admission waits. Disabling removes pending host
   metrics and their local logs at once.
 
 Explicit flags take effect before any prompt or hook change.

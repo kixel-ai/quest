@@ -12,9 +12,6 @@ import {
 import { appendLog, envSessions, logDirectory } from "../pr/waits";
 import { GitError, git } from "../sys/git";
 
-/** The subset of gate measurements handed to a task runner. */
-export type UnitMetrics = Pick<CommandMetrics, "cpuMs" | "peakMemBytes" | "ioReadBytes" | "ioWriteBytes">;
-
 export const isoTime = (ms: number) => new Date(ms).toISOString();
 
 const SESSION = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -137,20 +134,13 @@ export function gateSource(
 	};
 }
 
-/** The four per-task readings, leaving missing kernel counters explicitly null. */
-export function unitMetrics(metrics: Partial<CommandMetrics>): UnitMetrics {
+/** Fill unavailable resource readings for the local gate log. */
+export function commandMetrics(metrics: Partial<CommandMetrics>): CommandMetrics {
 	return {
 		cpuMs: metrics.cpuMs ?? null,
 		peakMemBytes: metrics.peakMemBytes ?? null,
 		ioReadBytes: metrics.ioReadBytes ?? null,
 		ioWriteBytes: metrics.ioWriteBytes ?? null,
-	};
-}
-
-/** Fill unavailable resource readings for the local gate log. */
-export function commandMetrics(metrics: Partial<CommandMetrics>): CommandMetrics {
-	return {
-		...unitMetrics(metrics),
 		cpuUserMs: metrics.cpuUserMs ?? null,
 		cpuSystemMs: metrics.cpuSystemMs ?? null,
 		cpuThrottledMs: metrics.cpuThrottledMs ?? null,

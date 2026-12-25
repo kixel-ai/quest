@@ -18,15 +18,9 @@ if (argv[0] === "gate") {
 		cpuPressure: () => null,
 		pressure: () => 0,
 	};
-	// Leading `--metrics-out <path>` and `--tmpfs <size>`, as the CLI takes them.
-	const options: { host: typeof host; metricsOut?: string; tmpfs?: number } = { host };
-	let index = 1;
-	for (; ; index += 2) {
-		if (argv[index] === "--metrics-out") options.metricsOut = argv[index + 1];
-		else if (argv[index] === "--tmpfs") options.tmpfs = tmpfsSize(argv[index + 1]!);
-		else break;
-	}
-	process.exitCode = await gate(argv.slice(index), options);
+	// A leading `--tmpfs <size>`, as the CLI takes it.
+	const capped = argv[1] === "--tmpfs";
+	process.exitCode = await gate(argv.slice(capped ? 3 : 1), { host, tmpfs: capped ? tmpfsSize(argv[2]!) : undefined });
 } else {
 	process.exitCode = await main(argv, {
 		stdout: (text) => void process.stdout.write(text),

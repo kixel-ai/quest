@@ -170,7 +170,7 @@ for (const argv of [
 		"-c",
 		"cargo check hidden",
 	],
-	["quest", "gate", "--metrics-out", "/private/file", "--", "cargo", "check", "hidden"],
+	["quest", "gate", "--timeout", "90m", "--", "cargo", "check", "hidden"],
 	["sudo", "-n", "cargo", "check", "hidden"],
 	["taskset", "-c", "2", "cargo", "check", "hidden"],
 ])

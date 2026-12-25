@@ -16,7 +16,6 @@ import { admission, probe as probeAdmission, processAdmission } from "../ci/admi
 import { push as cachePush, realNix } from "../ci/cache-push";
 import { type CacheOptions, serveCache } from "../ci/cache-serve";
 import { ciPost } from "../ci/ci-post";
-import { ciRun } from "../ci/ci-run";
 import { fmt } from "../ci/fmt";
 import { gate } from "../ci/gate";
 import { nativeOs, test as runTests } from "../ci/test";
@@ -49,7 +48,6 @@ export function registerGate(cli: Cli): void {
 				"cancelled.\n\n" +
 				`${DOCS}/gate.md`,
 		)
-		.addOption(new Option("--metrics-out <path>").hideHelp())
 		.option(
 			"--timeout <duration>",
 			"Time from admission, such as 90m, 2h, or 250ms (default: 55m, or longer as learned from recent successes up to 4h; none for a nested gate)",
@@ -64,15 +62,10 @@ export function registerGate(cli: Cli): void {
 			(
 				command: string,
 				args: string[],
-				options: { metricsOut?: string; timeout?: number; tmpfs?: number; try?: boolean; probe?: boolean },
+				options: { timeout?: number; tmpfs?: number; try?: boolean; probe?: boolean },
 			) => {
 				if (gateBoundary(questCommand(argv), 1) === null) {
-					if (
-						args.length ||
-						options.tmpfs !== undefined ||
-						options.metricsOut !== undefined ||
-						options.timeout !== undefined
-					)
+					if (args.length || options.tmpfs !== undefined || options.timeout !== undefined)
 						throw new UsageError("gate admit accepts only --try or --probe");
 					const deps = processAdmission(process.env, warn);
 					if (options.probe) {
@@ -315,19 +308,7 @@ export function registerCache(cli: Cli): void {
 /** Register `quest ci`. */
 export function registerCi(cli: Cli): void {
 	const { out, program, settle } = cli;
-	const ci = program.command("ci").summary("Measure and report CI runs to the visibility server");
-	ci.command("run")
-		.summary("Measure a job stage and return its command's exit status")
-		.description(
-			"Run a command and append its wall time, CPU, memory, and Nix builds to " +
-				"$QUEST_CI_METRICS_DIR/stages.jsonl, even when it fails. Use -- before the command.\n\n" +
-				`${DOCS}/github-actions.md#measure-ci-stages`,
-		)
-		.requiredOption("--stage <name>", "Stage name, unique within the job")
-		.argument("<command...>", "Command and arguments to run")
-		.action((command: string[], options: { stage: string }) => {
-			settle(ciRun(options.stage, command, process.env), (status) => status);
-		});
+	const ci = program.command("ci").summary("Report CI runs to the visibility server");
 	ci.command("post")
 		.summary("Post this GitHub Actions job's status, stages, and benchmark points")
 		.description(

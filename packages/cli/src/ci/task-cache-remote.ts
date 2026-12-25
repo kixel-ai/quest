@@ -1,5 +1,5 @@
-// The remote task-result cache: batch lookups after local disk misses, pass downloads with provenance stamping, and
-// publication by protected GitHub Actions OIDC runs (Kixel Quest) or host write tokens (a loopback or tailnet server).
+// The remote task-result cache: batch lookups after local disk misses, pass downloads, and publication
+// by protected GitHub Actions OIDC runs (Kixel Quest) or host write tokens (a loopback or tailnet server).
 import { join } from "node:path";
 import { OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
 import {
@@ -313,14 +313,9 @@ async function kixelCredential(
 	return visibility === "public" ? "anonymous" : null;
 }
 
-export interface RemoteHit {
-	result: TaskResult;
-	latencyMs: number;
-}
-
 /** The remote pass lookup and, for a writer, publication. */
 export interface RemoteTaskCache {
-	lookup(units: TaskUnit[]): Promise<(RemoteHit | null)[]>;
+	lookup(units: TaskUnit[]): Promise<(TaskResult | null)[]>;
 	upload: ((unit: TaskUnit, result: TaskResult) => Promise<void>) | undefined;
 }
 
@@ -362,7 +357,6 @@ async function download(
 	try {
 		const result = parseTaskPass(JSON.parse(text), key);
 		if (result.seconds !== hit.seconds) return null;
-		if (result.resources !== undefined) result.resources.provenance = "remote";
 		return result;
 	} catch {
 		return null;
@@ -412,8 +406,8 @@ async function server(
 		if (served) io.stderr(`quest: skipping the ${at.label} for the rest of this run: ${error.message}\n`);
 		served = false;
 	};
-	const lookup = async (units: TaskUnit[]): Promise<(RemoteHit | null)[]> => {
-		const all: (RemoteHit | null)[] = [];
+	const lookup = async (units: TaskUnit[]): Promise<(TaskResult | null)[]> => {
+		const all: (TaskResult | null)[] = [];
 		try {
 			await batches(units, all);
 		} catch (error) {
@@ -421,11 +415,10 @@ async function server(
 		}
 		return [...all, ...units.slice(all.length).map(() => null)];
 	};
-	const batches = async (units: TaskUnit[], all: (RemoteHit | null)[]) => {
+	const batches = async (units: TaskUnit[], all: (TaskResult | null)[]) => {
 		for (let i = 0; i < units.length && served; i += TASK_LOOKUP_LIMIT) {
 			const batch = units.slice(i, i + TASK_LOOKUP_LIMIT);
 			const body: TaskLookup = parseTaskLookup({ ...scope, visibility, units: batch });
-			const start = io.now();
 			const response = await post("lookup", JSON.stringify(body));
 			const text = await receive(at.label, "lookup", response, CONTROL_LIMIT);
 			if (!response.ok) {
@@ -445,8 +438,7 @@ async function server(
 					group.map(async (hit, index) => {
 						if (hit === null) return null;
 						const key = { ...scope, ...batch[j + index]! };
-						const result = await download(send, at, auth, hit, key, visibility);
-						return result === null ? null : { result, latencyMs: Math.max(0, io.now() - start) };
+						return download(send, at, auth, hit, key, visibility);
 					}),
 				);
 				const failures = settled.flatMap((outcome) => (outcome.status === "rejected" ? [outcome.reason] : []));
@@ -535,7 +527,7 @@ export async function remoteTaskCache(
 	if (second !== null && fallback === null)
 		io.stderr(`quest: skipping the fallback ${second.label}, since this run has no credential to read it with\n`);
 	if (main === null && fallback === null) return null;
-	const lookup = async (units: TaskUnit[]): Promise<(RemoteHit | null)[]> => {
+	const lookup = async (units: TaskUnit[]): Promise<(TaskResult | null)[]> => {
 		const hits = main === null ? units.map(() => null) : await main.lookup(units);
 		if (fallback === null) return hits;
 		const missed = units.flatMap((_, index) => (hits[index] === null ? [index] : []));

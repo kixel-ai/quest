@@ -34,7 +34,6 @@ import { parse, type TomlTable } from "smol-toml";
 import { type DiskCache, diskCache } from "../sys/disk-cache";
 import { GitError, git } from "../sys/git";
 import { pathExecutable } from "../sys/program";
-import { NIX_JSON_LOG, type NixLog } from "./nix-log";
 
 // Cargo resolves these paths even when they are bare names, unlike executables, which Cargo finds on PATH.
 const CARGO_PATH_KEYS = new Set([
@@ -380,7 +379,6 @@ interface ShellTarget {
 	nix: string;
 	top: string;
 	name: string;
-	log?: NixLog;
 }
 
 const shellAttribute = (name: string) => `devShells.${nixSystem()}.${name}`;
@@ -398,27 +396,26 @@ type ShellLookup = ShellTarget & { env: NodeJS.ProcessEnv };
  * --derivation` answers from Nix's evaluation cache like `nix develop` does, about 60 ms warm, where `nix eval
  * ...drvPath` re-evaluates the flake for 2 to 3 s on every run.
  */
-export function devShell({ nix, top, name, env, log, flake = top }: ShellLookup & { flake?: string }): string {
+export function devShell({ nix, top, name, env, flake = top }: ShellLookup & { flake?: string }): string {
 	const outputs = [shellAttribute(name)];
 	if (name === "default") {
 		const system = nixSystem();
 		outputs.push(`devShell.${system}`, `packages.${system}.default`, `defaultPackage.${system}`);
 	}
 	for (const output of outputs) {
-		const result = spawnSync(nix, ["path-info", ...(log ? NIX_JSON_LOG : []), "--derivation", `${flake}#${output}`], {
+		const result = spawnSync(nix, ["path-info", "--derivation", `${flake}#${output}`], {
 			cwd: top,
 			env,
 			encoding: "utf8",
 			maxBuffer: 1 << 24,
 		});
 		if (result.error) throw result.error;
-		const stderr = log ? log.read(result.stderr) : result.stderr;
 		if (result.status === 0) {
 			const drv = result.stdout.trim();
 			if (/^\/\S+\.drv$/.test(drv)) return drv;
 		}
-		if (result.status !== 0 && /does not provide attribute/.test(stderr)) continue;
-		throw new Error(`cannot evaluate ${output} to identify the dev shell:\n${stderr.trim()}`);
+		if (result.status !== 0 && /does not provide attribute/.test(result.stderr)) continue;
+		throw new Error(`cannot evaluate ${output} to identify the dev shell:\n${result.stderr.trim()}`);
 	}
 	throw new Error(`the flake provides none of ${outputs.join(", ")} for nix develop to enter`);
 }
@@ -634,35 +631,23 @@ function spawnAsync(
 	});
 }
 
-async function devShellAsync({
-	nix,
-	top,
-	name,
-	env,
-	log,
-	flake = top,
-}: ShellLookup & { flake?: string }): Promise<string> {
+async function devShellAsync({ nix, top, name, env, flake = top }: ShellLookup & { flake?: string }): Promise<string> {
 	const outputs = [shellAttribute(name)];
 	if (name === "default") {
 		const system = nixSystem();
 		outputs.push(`devShell.${system}`, `packages.${system}.default`, `defaultPackage.${system}`);
 	}
 	for (const output of outputs) {
-		const result = await spawnAsync(
-			nix,
-			["path-info", ...(log ? NIX_JSON_LOG : []), "--derivation", `${flake}#${output}`],
-			{
-				cwd: top,
-				env,
-			},
-		);
-		const stderr = log ? log.read(result.stderr) : result.stderr;
+		const result = await spawnAsync(nix, ["path-info", "--derivation", `${flake}#${output}`], {
+			cwd: top,
+			env,
+		});
 		if (result.status === 0) {
 			const drv = result.stdout.trim();
 			if (/^\/\S+\.drv$/.test(drv)) return drv;
 		}
-		if (result.status !== 0 && /does not provide attribute/.test(stderr)) continue;
-		throw new Error(`cannot evaluate ${output} to identify the dev shell:\n${stderr.trim()}`);
+		if (result.status !== 0 && /does not provide attribute/.test(result.stderr)) continue;
+		throw new Error(`cannot evaluate ${output} to identify the dev shell:\n${result.stderr.trim()}`);
 	}
 	throw new Error(`the flake provides none of ${outputs.join(", ")} for nix develop to enter`);
 }
@@ -1082,30 +1067,21 @@ export function parseDevShellEnvEntry(value: unknown): DevShellEnvEntry | undefi
  * directories go back to `base`'s, since `nix develop` removes its own when the capture ends.
  */
 async function shellEnvironment(
-	{ nix, top, name, log }: ShellTarget,
+	{ nix, top, name }: ShellTarget,
 	base: NodeJS.ProcessEnv,
 ): Promise<Record<string, string>> {
 	const result = await spawnAsync(
 		nix,
-		[
-			"develop",
-			...(log ? NIX_JSON_LOG : []),
-			shellInstallable(top, name),
-			"--command",
-			"sh",
-			"-c",
-			`printf '\\0quest-env\\0' && exec env -0`,
-		],
+		["develop", shellInstallable(top, name), "--command", "sh", "-c", `printf '\\0quest-env\\0' && exec env -0`],
 		{
 			cwd: top,
 			env: base,
 		},
 	);
-	const stderr = log ? log.read(result.stderr) : result.stderr;
 	const mark = result.stdout.lastIndexOf(MARK);
 	if (result.status !== 0 || mark < 0)
 		throw new Error(
-			`cannot capture the dev shell's environment for the task cache; pass --no-cache to run without it:\n${stderr.trim()}`,
+			`cannot capture the dev shell's environment for the task cache; pass --no-cache to run without it:\n${result.stderr.trim()}`,
 		);
 	const environment: Record<string, string> = {};
 	for (const entry of result.stdout.slice(mark + MARK.length).split("\0")) {

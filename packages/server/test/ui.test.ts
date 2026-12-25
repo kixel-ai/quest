@@ -143,7 +143,7 @@ test("every panel's query handles an empty store", async () => {
 		),
 	);
 	expect((await data("health")).rows).toEqual([
-		{ active_hosts: 0, quiet_hosts: 0, missing_streams: STREAMS.length - 1, partial_streams: 0 },
+		{ active_hosts: 0, quiet_hosts: 0, missing_streams: STREAMS.length - 1 },
 	]);
 });
 
@@ -1611,7 +1611,6 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 			active_hosts: active,
 			quiet_hosts: quiet,
 			missing_streams: count("never-seen"),
-			partial_streams: count("partial"),
 		},
 	]);
 

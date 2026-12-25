@@ -219,8 +219,7 @@ on the host:
   or session. Only a process that asks another service manager to start it
   escapes. Where the user manager holds the cgroup `cpu` controller, scopes
   share the CPU per scope rather than per thread, so a many-threaded build
-  cannot crowd out a few-threaded test; a CI stage's slice weighs as one
-  scope per gated command running in it. Without the controller, scopes share
+  cannot crowd out a few-threaded test. Without the controller, scopes share
   per thread as before.
   A cancelled gate waits until the scope is empty. A terminal's Ctrl-C reaches
   only its foreground process group, so the gate interrupts the scope's other

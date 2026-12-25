@@ -48,16 +48,14 @@ import {
 import { runs } from "../sys/program";
 import {
 	cgroupMetrics,
-	ciSlice,
 	measuredRun,
 	questScope,
 	startTime,
 	subgroup,
 	systemdScopes,
 	userManagerGroup,
-	weighCiSlice,
 } from "../sys/supervise";
-import { commandMetrics, gateSource, isoTime, logHostRun, unitMetrics } from "../telemetry/host-runs";
+import { commandMetrics, gateSource, isoTime, logHostRun } from "../telemetry/host-runs";
 import { hostMetricsConsent, warnHostMetrics } from "../telemetry/telemetry-config";
 import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "./gate-lifetime";
 import {
@@ -103,13 +101,13 @@ export interface Admission extends Entry, Charge {
 	tmpfs?: number;
 	/**
 	 * The cgroup of the systemd scope that runs the command, which holds its tmpfs pages, as a path under the user's
-	 * `background.slice`: the scope, or inside a CI stage the stage's slice and the scope (see `ciSlice`).
+	 * `background.slice`.
 	 */
 	group?: string;
 }
 
 /** A scope's group read from the ledger, which `tmpfsUsed` reads under the slice, must name a gate scope there. */
-const SCOPE_GROUP = /^(?:background-questci[0-9a-f]+\.slice\/)?quest-gate-[\w-]+\.scope$/;
+const SCOPE_GROUP = /^quest-gate-[\w-]+\.scope$/;
 
 /** One version of a ledger. Versions only grow; 0 is the empty ledger. */
 export interface Ledger<T extends Entry = Admission> {
@@ -1292,23 +1290,15 @@ function background(unit: string, enclosing: string | null, tmpfs: number | unde
 				process.stderr.write(`quest gate: cannot sample the command's memory: ${message(error)}\n`);
 			}
 		};
-		// Inside a CI stage, its slice weighs as many consumers as the gate scopes in it (see `ciSliceWeight`).
-		const stage = ciSlice(enclosing);
-		let stageGroup: string | undefined;
-		const weigh = () => {
-			if (stage !== undefined && stageGroup !== undefined) weighCiSlice(stage, stageGroup, env);
-		};
 		try {
 			const { status, cpu } = await measuredRun(unit, process.cwd(), command, {
 				env: { ...env, [GROUP]: undefined },
 				cancel,
 				within: enclosing,
-				slice: stage ?? BACKGROUND_SLICE,
+				slice: BACKGROUND_SLICE,
 				// Not sampled on entry, which would read the launcher's shell before the command starts. A run too short
 				// for one sample has no peak here, so the gate falls back to the cgroup's `memory.peak`.
 				entered(group) {
-					stageGroup = dirname(group);
-					weigh();
 					sampler = setInterval(() => sample(group), SAMPLE_MS);
 				},
 				resources: report && ((group) => report(cgroupMetrics(group))),
@@ -1318,7 +1308,6 @@ function background(unit: string, enclosing: string | null, tmpfs: number | unde
 		} finally {
 			clearInterval(sampler);
 			if (failed) peak = null;
-			weigh();
 		}
 	};
 	return Object.assign(run, { cpu: () => used, peak: () => peak });
@@ -1356,9 +1345,6 @@ export type Measuring = Owner & { cpu(): number | null; peak(): number | null };
  * if given (see `background`).
  */
 export const scope = (unit: string, tmpfs?: number): Measuring => background(unit, null, tmpfs);
-
-/** Run the command in background scope `unit`, a new name, bound to the Quest scope `enclosing` (see `background`). */
-export const bound = (unit: string, enclosing: string, tmpfs?: number): Measuring => background(unit, enclosing, tmpfs);
 
 /**
  * On Windows, run the command under a stub in a kill-on-close Job Object that forbids breakaway
@@ -1525,28 +1511,12 @@ export function owner(
 	if (env[GROUP_TREE]) return { run: group };
 	if (enclosing && env[ADMITTED] === "1") {
 		return {
-			run: async (command, env, cancel, report) => {
-				const { status } = await subgroup(enclosing.group, process.cwd(), command, {
-					env,
-					cancel,
-					resources:
-						report &&
-						((group, peakMemBytes) =>
-							report({ ...cgroupMetrics(group), ...(peakMemBytes !== undefined && { peakMemBytes }) })),
-				});
-				return status;
-			},
+			run: async (command, env, cancel) =>
+				(await subgroup(enclosing.group, process.cwd(), command, { env, cancel })).status,
 		};
 	}
 	const unit = `${name}.scope`;
-	if (enclosing) {
-		const slice = ciSlice(enclosing.unit);
-		return {
-			run: bound(unit, enclosing.unit, tmpfs),
-			unit,
-			group: slice === undefined ? unit : `${slice}/${unit}`,
-		};
-	}
+	if (enclosing) return { run: background(unit, enclosing.unit, tmpfs), unit, group: unit };
 	if (env[ADMITTED] === "1") return { run: explicit ? group : env[GROUP] === "1" ? inside : direct };
 	if (process.platform !== "linux") return { run: group };
 	try {
@@ -1595,8 +1565,6 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 export interface GateOptions {
 	/** The admission ledger and host measures; this user's on this host when omitted. */
 	host?: Host;
-	/** An internal file for per-unit metrics from an opted-in gate. */
-	metricsOut?: string;
 	/** Command budget in milliseconds, starting once it is admitted. */
 	timeout?: number;
 	/** The commands' recent run times; this user's when omitted. */
@@ -1659,15 +1627,12 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 	if (options.tmpfs !== undefined && !outermost)
 		throw new Error("--tmpfs needs an outermost gate, whose admission charges its cap; this one is nested");
 	const started = Date.now();
-	const output = process.platform === "win32" ? undefined : options.metricsOut;
-	const consent = outermost || output !== undefined ? hostMetricsConsent() : undefined;
-	const metricsOut = consent ? output : undefined;
-	if (metricsOut !== undefined && !isAbsolute(metricsOut)) throw new Error("--metrics-out must be an absolute path");
+	const consent = outermost ? hostMetricsConsent() : undefined;
 	const waits = outermost && envSessions().length > 0;
 	// Read now: the command may remove its own directory.
 	const directory = process.cwd();
 	let source: ReturnType<typeof gateSource> | undefined;
-	if (outermost && consent) {
+	if (consent) {
 		try {
 			source = gateSource(command, directory, process.env);
 		} catch (error) {
@@ -1677,7 +1642,7 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 	const cancel = interrupts();
 	const observed: Observed = {};
 	if (waits || source) observed.command = argvName(command, runs(process.env, directory), null);
-	const collect = source !== undefined || metricsOut !== undefined;
+	const collect = source !== undefined;
 	try {
 		let status: number;
 		let failure: unknown;
@@ -1727,42 +1692,30 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 					{ cwd: directory },
 				),
 			);
-		const resources = observed.resources ?? {};
-		if (consent && collect) {
-			const write = () =>
-				consent(() => {
-					try {
-						if (source !== undefined)
-							logHostRun(
-								{
-									kind: "gate",
-									...source,
-									command: observed.command!,
-									start,
-									admitted,
-									end: ended,
-									waitReason: observed.waitReason ?? null,
-									...(observed.waited && { waited: observed.waited }),
-									exit: status,
-									cancelled: cancel.signal.aborted,
-									...commandMetrics(resources),
-									peakWorkingSetBytes: observed.workingSet ?? null,
-									lane: observed.lane ?? null,
-								},
-								now,
-								process.env,
-							);
-					} catch (error) {
-						warnHostMetrics(error);
-					}
-					if (metricsOut !== undefined && observed.resources !== undefined)
-						writeFileSync(metricsOut, `${JSON.stringify(unitMetrics(resources))}\n`, {
-							mode: 0o600,
-							flag: "wx",
-						});
-				});
-			// Host metrics never change the measured command's outcome; a task runner reads a missing file as unmeasured.
-			await write().catch(warnHostMetrics);
+		if (consent && source !== undefined) {
+			const run = source;
+			// Host metrics never change the measured command's outcome.
+			await consent(() =>
+				logHostRun(
+					{
+						kind: "gate",
+						...run,
+						command: observed.command!,
+						start,
+						admitted,
+						end: ended,
+						waitReason: observed.waitReason ?? null,
+						...(observed.waited && { waited: observed.waited }),
+						exit: status,
+						cancelled: cancel.signal.aborted,
+						...commandMetrics(observed.resources ?? {}),
+						peakWorkingSetBytes: observed.workingSet ?? null,
+						lane: observed.lane ?? null,
+					},
+					now,
+					process.env,
+				),
+			).catch(warnHostMetrics);
 		}
 		if (failure !== undefined) throw failure;
 		return status;

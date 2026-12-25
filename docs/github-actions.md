@@ -43,30 +43,24 @@ only trusted code posts itself:
     quest ci post "${args[@]}"
 ```
 
-## Measure CI stages
+## Report the queue's build
 
-Run each stage once with a unique name and a fresh `QUEST_CI_METRICS_DIR` per job
-attempt. `quest ci run --stage <name> -- <command...>` returns the command's exit
-status and appends to `stages.jsonl` even on failure. `quest ci post --stages <path>`
-accepts that file, a JSON array, or TSV with a header. It can also take `--report`.
+`quest ci post --stages <path>` adds stages another tool measured, as a JSON array,
+JSON Lines, or TSV with a header. It can also take `--report`.
 
 ```json
 [{"name":"compile","status":"success","wallMs":210,"cpuMs":316.5,"peakMemoryBytes":45000000}]
 ```
 
-Each row needs `name`, `status` and whole `wallMs`. The job sums measured counters
-and keeps the maximum peak across sequential stages. Stage detail includes CPU,
-peak memory and Nix builds. Job totals also include `ioReadBytes`, `ioWriteBytes`,
-`psiCpuMs`, `psiMemoryMs`, `psiIoMs`, `nixSubstitutedPaths` and `nixDownloadedBytes`
-when measured. Linux uses a fresh systemd scope where available. Otherwise it
-uses runner cgroup deltas (other activity in the same cgroup can contribute)
-and the child's peak RSS. Direct `nix` commands use internal JSON logs to count
-`nixBuiltPaths` and substitutions. Out-of-scope Nix daemon CPU is excluded.
-Job duration includes setup, while resource totals cover wrapped commands.
+Each row needs `name`, `status` and whole `wallMs`, and may carry `cpuMs`,
+`peakMemoryBytes` and `nixBuiltPaths`. Rows may also carry `ioReadBytes`, `ioWriteBytes`,
+`psiCpuMs`, `psiMemoryMs`, `psiIoMs`, `nixSubstitutedPaths` and `nixDownloadedBytes`,
+which count only toward the job. The job sums measured counters and keeps the
+maximum peak across stages.
 
 For a public repository, use an ephemeral GitHub-hosted `post` job. In private
 repositories replace `ubuntu-latest` with an isolated, single-use self-hosted
-runner. Install a trusted pinned Quest in each job. Keep candidate code and
+runner. Install a trusted pinned Quest in it. Keep candidate code and
 host tokens out of `post` and OIDC off the build and any persistent pool.
 An ephemeral candidate job in a repository that sets `[repo] task_cache` may
 instead grant `id-token: write` to use the task cache on protected pushes to
@@ -84,16 +78,8 @@ jobs:
     permissions:
       contents: read
     steps:
-      # Check out the candidate and install the pinned CLI first.
-      - run: quest ci run --stage package -- nix flake check
-        env:
-          QUEST_CI_METRICS_DIR: ${{ runner.temp }}/metrics
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        continue-on-error: true
-        with:
-          name: stages-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/metrics/stages.jsonl
+      # Check out the candidate first.
+      - run: nix flake check
   post:
     needs: build
     if: always()
@@ -104,27 +90,17 @@ jobs:
       id-token: write
     steps:
       # Install only the trusted CLI here.
-      - id: stages
-        continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: stages-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/metrics
       - continue-on-error: true
         env:
           QUEST_INGEST_URL: https://kixel.quest
-          DOWNLOAD: ${{ steps.stages.outcome }}
           GH_TOKEN: ${{ github.token }}
         run: |
           job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
             --jq '.jobs[] | select(.name == "build")')
           # A post-only rerun has no build in this attempt.
           [[ -n "$job" ]] || exit 0
-          args=()
-          if [[ "$DOWNLOAD" == success ]]; then args+=(--stages "$RUNNER_TEMP/metrics/stages.jsonl"); fi
           quest ci post --job build --status "$(jq -er .conclusion <<<"$job")" \
-            --started-at "$(jq -er .started_at <<<"$job")" --ended-at "$(jq -er .completed_at <<<"$job")" \
-            "${args[@]}"
+            --started-at "$(jq -er .started_at <<<"$job")" --ended-at "$(jq -er .completed_at <<<"$job")"
 ```
 
 ## Shared GitHub Actions

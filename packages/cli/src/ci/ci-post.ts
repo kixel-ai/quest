@@ -24,7 +24,7 @@ import { INGEST_TOKEN, INGEST_URL, ingestTarget } from "../telemetry/tokens";
 export interface CiPostOptions {
 	/** The directory `quest test --report` wrote, or null when the run wrote none. */
 	report: string | null;
-	/** A stage table written by quest ci run or a custom runner. */
+	/** A stage table a custom runner wrote. */
 	stages?: string;
 	status: CiStatus;
 	/** When the job started, as an ISO 8601 time. */

@@ -148,19 +148,11 @@ type QueueCheck =
 	  };
 
 /** A stream's status, gaps first: {@link classify} adds `stale` and `disabled` to `ui_ingestion_health`'s. */
-export const STREAM_STATUSES = [
-	"stale",
-	"never-seen",
-	"partial",
-	"quiet",
-	"fresh (empty)",
-	"fresh",
-	"disabled",
-] as const;
+export const STREAM_STATUSES = ["stale", "never-seen", "quiet", "fresh (empty)", "fresh", "disabled"] as const;
 /** A stream's status. */
 export type StreamStatus = (typeof STREAM_STATUSES)[number];
 /** The statuses Overview lists as gaps. */
-export const GAPS: readonly StreamStatus[] = ["stale", "never-seen", "partial"];
+export const GAPS: readonly StreamStatus[] = ["stale", "never-seen"];
 
 /** What classifying a stream depends on in this deployment. */
 export interface StreamPolicy {
@@ -206,8 +198,6 @@ interface StreamReport {
 	observedAt: string | null;
 	/** Arrivals in the last day. */
 	events: number;
-	/** For `ci_runs`, the last day's non-skipped jobs and those that sent stage resources. */
-	coverage?: { covered: number; expected: number };
 }
 
 /** The `/api/health` body. */
@@ -655,12 +645,10 @@ async function streams(readonly: Connection, policy: StreamPolicy, signal: Abort
 		latest_at: string | null;
 		observed_at: string | null;
 		events: string;
-		covered: string | null;
-		expected: string | null;
 	}>(
 		readonly,
 		`SELECT stream, status, reason, toUnixTimestamp64Milli(latest_at) AS latest_at,
-		toUnixTimestamp64Milli(observed_at) AS observed_at, events, covered, expected
+		toUnixTimestamp64Milli(observed_at) AS observed_at, events
 		FROM ui_ingestion_health WHERE days = 1 AND has({streams:Array(String)}, stream) ORDER BY stream`,
 		{ param_streams: `[${STREAMS.map((stream) => `'${stream}'`).join(",")}]` },
 		signal,
@@ -672,8 +660,6 @@ async function streams(readonly: Connection, policy: StreamPolicy, signal: Abort
 		latestAt: at(row.latest_at),
 		observedAt: at(row.observed_at),
 		events: Number(row.events),
-		...(row.covered !== null &&
-			row.expected !== null && { coverage: { covered: Number(row.covered), expected: Number(row.expected) } }),
 	}));
 }
 

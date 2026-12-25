@@ -289,19 +289,14 @@ or 403 stops records and heartbeats until the ingest token changes.
 
 With host metrics on (`quest setup --host-metrics`) and `QUEST_INGEST_URL` and
 `QUEST_INGEST_TOKEN`, or `ingest.json`, naming an ingest server and this host's token for it, each
-flush also posts the `host-runs/` (gated command runs and agent admission waits)
-and `cache-savings/` entries logged since the last to `/ingest/host-metrics`, as
+flush also posts the `host-runs/` entries (gated command runs and agent admission
+waits) logged since the last to `/ingest/host-metrics`, as
 `HostMetricsUpload` in `packages/core/src/host-metrics.ts` defines, with
-only the `spec` fields Node reports on every OS and no rollups or cache scrapes,
-which only an older `quest` sent. Only `quest test` logs cache savings, so a
-host whose recipes run Cargo or Bun directly, as some do on Windows without
-Nix, reports gate runs and no savings. Each entry's `repository` is kept only when the
+only the `spec` fields Node reports on every OS and no rollups, cache scrapes, or
+cache savings, which only an older `quest` sent. Each entry's `repository` is kept only when the
 ingest server's `GET /ingest/repositories` lists it, read as each pass posts,
-and nulled otherwise, or for every entry when that list cannot be read. Cache savings include each unit’s cache lookup
-time and SHA-256 key (which hashes keyed variables by value) and, for units
-that ran, the batch finish time and whether they passed. Skipped units, units
-without a lookup, and passes with malformed reports or changed inputs carry
-no key. `quest records flush` samples no OS or cache-server metrics.
+and nulled otherwise, or for every entry when that list cannot be read.
+`quest records flush` samples no OS or cache-server metrics.
 A gate run's line also keeps
 `peakWorkingSetBytes`, the most a 500 ms sample saw its Linux scope hold less
 clean file-backed page cache (`active_file + inactive_file - file_dirty - file_writeback`;

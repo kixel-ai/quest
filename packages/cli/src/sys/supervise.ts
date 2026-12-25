@@ -19,7 +19,6 @@ import { join } from "node:path/posix";
 import type { Readable, Writable } from "node:stream";
 import type { CommandMetrics } from "@kixel-ai/quest-core";
 import { CANCEL_GRACE } from "../ci/gate-lifetime";
-import { withPeak } from "../ci/job";
 import {
 	type Cancellation,
 	cancelled,
@@ -87,8 +86,6 @@ export interface RunOptions {
 	 * signals (see `interrupts`).
 	 */
 	cancel?: Cancellation;
-	/** Read only stderr while the command inherits stdin and stdout. */
-	stderr?(stream: Readable): void;
 	/**
 	 * The Quest scope the supervisor runs in, which the run's own scope moves the command out of:
 	 * the one around this process when omitted, and none when null. The run binds its scope to it,
@@ -102,8 +99,8 @@ export interface RunOptions {
 	usage?(group: string): number | null;
 	/** Told the cgroup once a measured command runs in it, so it can be sampled while the command runs. */
 	entered?(group: string): void;
-	/** Sample additional opted-in resources before the cgroup is released. */
-	resources?(group: string, peakMemBytes?: number): void;
+	/** Sample additional resources before the cgroup is released. */
+	resources?(group: string): void;
 }
 
 /**
@@ -119,13 +116,13 @@ const UNSUPPORTED =
  * The shell proves it runs in the scope's own v2 cgroup, then waits for the supervisor before it
  * executes the command. A supervisor that died never acknowledges, so the command never starts.
  */
-const handshake = (peak = false) =>
+const handshake = () =>
 	"IFS=: read -r hierarchy controllers path </proc/self/cgroup || exit 125; " +
 	'[ "$hierarchy:$controllers" = 0: ] || exit 125; ' +
 	HOLD +
 	'printf "%s\\n" "$path" >&3; ' +
 	"read -r admitted <&4 || exit 125; " +
-	`exec ${peak ? "" : "3>&- "}4<&- 5<&-; exec "$@"`;
+	'exec 3>&- 4<&- 5<&-; exec "$@"';
 
 /**
  * Keeps the scope's cgroup until the supervisor has read what it used: systemd removes an empty scope's cgroup as
@@ -358,14 +355,11 @@ export async function subgroup(parent: string, cwd: string, command: string[], o
 	const group = join(parent, `${NESTED_GATE}${randomUUID()}`);
 	mkdirSync(group);
 	try {
-		// A child cgroup has no memory controller while its parent also holds processes.
-		const peak = options.resources !== undefined;
-		const [argv, env] = peak ? withPeak(command, options.env ?? process.env) : [command, options.env];
 		return await contain(
 			[
 				"/bin/sh",
 				"-c",
-				`printf "%s\\n" "$$" >"$1/cgroup.procs" || exit 125; shift; ${handshake(peak)}`,
+				`printf "%s\\n" "$$" >"$1/cgroup.procs" || exit 125; shift; ${handshake()}`,
 				"quest-gate",
 				group,
 			],
@@ -378,11 +372,10 @@ export async function subgroup(parent: string, cwd: string, command: string[], o
 				abandon() {},
 				bound: false,
 				local: true,
-				peak,
 			},
 			cwd,
-			argv,
-			{ ...options, env },
+			command,
+			options,
 		);
 	} finally {
 		// The launcher can enter the cgroup before its handshake is read.
@@ -403,13 +396,6 @@ function removeGroup(group: string): void {
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}
-}
-
-/** One stage and its separately admitted gate scopes share this unique child of background.slice. */
-export function ciSlice(unit: string | null): string | undefined {
-	const id = unit && /^quest-ci-([0-9a-f-]+)\.scope$/.exec(unit)?.[1];
-	// Each hyphen denotes another slice level.
-	return id ? `background-questci${id.replaceAll("-", "")}.slice` : undefined;
 }
 
 /** The cgroup of user `uid`'s systemd user manager, below the cgroup v2 root. */
@@ -433,44 +419,6 @@ export function cpuDelegated(uid = process.getuid?.(), cgroups = "/sys/fs/cgroup
 		// Weights only share CPU under contention, so an unreadable layout runs the scope unweighted.
 		return false;
 	}
-}
-
-/**
- * The `CPUWeight` a CI stage's slice (see `ciSlice`) needs so it weighs as many consumers as the gate scopes running in
- * its cgroup `group`, at least one for the stage's own scope, rather than as one against each standalone gate scope.
- */
-export function ciSliceWeight(group: string): number {
-	let running = 0;
-	try {
-		for (const entry of readdirSync(group, { withFileTypes: true }))
-			if (entry.isDirectory() && entry.name.startsWith(NESTED_GATE) && populated(join(group, entry.name))) running++;
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-	}
-	// systemd's ceiling.
-	return Math.min(10_000, SCOPE_WEIGHT * Math.max(1, running));
-}
-
-/**
- * Reweigh CI stage slice `slice`, whose cgroup is `group`, for the gate scopes now running in it (see `ciSliceWeight`),
- * without waiting: the weight only shares CPU, so neither a busy user manager nor an unreadable cgroup delays or fails
- * the gate. Concurrent gates may write in either order, which can leave the weight off by several scopes until the
- * next one starts or ends. The stage reverts the runtime property when it stops the slice (see ci-run.ts).
- */
-export function weighCiSlice(slice: string, group: string, env: NodeJS.ProcessEnv = process.env): void {
-	if (!cpuDelegated()) return;
-	let weight: number;
-	try {
-		weight = ciSliceWeight(group);
-	} catch {
-		return;
-	}
-	const set = spawn("systemctl", ["--user", "set-property", "--runtime", slice, `CPUWeight=${weight}`], {
-		env,
-		stdio: ["ignore", "ignore", "inherit"],
-	});
-	set.on("error", () => {});
-	set.unref();
 }
 
 /**
@@ -615,8 +563,6 @@ interface Containment {
 	bound: boolean;
 	/** A child cgroup with a direct launcher that can be killed during startup. */
 	local?: boolean;
-	/** Read the nested command's peak RSS from the launcher once it exits. */
-	peak?: boolean;
 }
 
 /**
@@ -639,9 +585,8 @@ function contain(
 		const child = spawn(launch[0], [...launch.slice(1), ...command], {
 			cwd,
 			env: { ...(options.env ?? process.env), [OWNER_GROUP]: ownGroup() },
-			stdio: ["inherit", "inherit", options.stderr ? "pipe" : "inherit", "pipe", "pipe", "pipe"],
+			stdio: ["inherit", "inherit", "inherit", "pipe", "pipe", "pipe"],
 		});
-		options.stderr?.(child.stderr!);
 		const report = child.stdio[3] as Readable;
 		const admission = child.stdio[4] as Writable;
 		// Closing it releases the process holding the cgroup.
@@ -739,16 +684,10 @@ function contain(
 			if (error.code !== "EPIPE" && error.code !== "ECONNRESET") failure = error;
 		});
 		let text = "";
-		let peakMemBytes: number | undefined;
 		report.setEncoding("utf8");
 		report.on("data", (data: string) => {
 			text += data;
 			if (!text.endsWith("\n")) return;
-			if (group !== undefined) {
-				if (describe.peak && /^\d+\n$/.test(text)) peakMemBytes = Number(text);
-				text = "";
-				return;
-			}
 			const path = text.slice(0, -1);
 			text = "";
 			// A unique name can never name a later cgroup, so this path stays this run's.
@@ -786,10 +725,7 @@ function contain(
 			}
 			if (admitted && group && options.resources) {
 				try {
-					// The launcher writes RSS before it exits, but the pipe's last read can arrive after exit.
-					if (describe.peak && !report.readableEnded && !report.destroyed)
-						await new Promise<void>((resolve) => report.once("close", resolve));
-					options.resources(group, peakMemBytes);
+					options.resources(group);
 				} catch (error) {
 					process.stderr.write(`quest: cannot read resources from ${describe.name}: ${error}\n`);
 				}

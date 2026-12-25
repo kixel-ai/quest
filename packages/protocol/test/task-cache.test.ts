@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { TASK_STORAGE, taskCacheTrusted, taskObjectPath } from "../src/task-cache";
+import { parseTaskResult, TASK_STORAGE, taskCacheTrusted, taskObjectPath } from "../src/task-cache";
 
 const scope = { repository: "moq-dev/moq", os: "linux", arch: "x86_64" } as const;
 const digest = "a".repeat(64);
@@ -51,4 +51,19 @@ test("only a protected push to main's, nightly's, or stable's queue candidate is
 		"quest-queue/main/candidate",
 	])
 		expect(taskCacheTrusted({ ref, protected: true, event: "push" })).toBe(false);
+});
+
+test("a pass carries an older producer's resources only as an exact block", () => {
+	const pass = { task: "test", crate: null, seconds: 2, reports: [] };
+	expect(parseTaskResult(pass)).toEqual(pass);
+	const resources = { provenance: "remote", cpuMs: 10, peakMemBytes: null, ioReadBytes: 0, ioWriteBytes: 5 };
+	expect(parseTaskResult({ ...pass, resources })).toEqual({ ...pass, resources });
+	for (const bad of [
+		{ ...resources, provenance: "elsewhere" },
+		{ ...resources, cpuMs: -1 },
+		{ ...resources, wallMs: 1 },
+		{ provenance: "local", cpuMs: 1 },
+		null,
+	])
+		expect(() => parseTaskResult({ ...pass, resources: bad }), JSON.stringify(bad)).toThrow(/resources/);
 });

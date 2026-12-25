@@ -116,8 +116,8 @@ export async function setupTelemetry(
 		const savedHost = readConfig(env).telemetry?.hostMetrics;
 		if (savedHost === undefined || options.reconfigure) {
 			const answer = await ask?.(
-				"Upload this host's gated command runs (CPU/RAM/IO and unwrapped program/task/recipe names), agent " +
-					"admission waits, and cache hit/miss savings to Kixel Quest? " +
+				"Upload this host's gated command runs (CPU/RAM/IO and unwrapped program/task/recipe names) and agent " +
+					"admission waits to Kixel Quest? " +
 					"(No file contents, secrets, or command arguments.) [y/N] ",
 			);
 			if (answer != null) await setHostMetrics(["y", "yes"].includes(answer.trim().toLowerCase()), env);
@@ -136,6 +136,7 @@ function setHostMetrics(enabled: boolean, env: NodeJS.ProcessEnv): Promise<void>
 		// Disable collectors before deleting their queues. A later opt-in also finishes any interrupted cleanup.
 		if (!enabled && previous !== false) save();
 		if (!enabled || previous === false) {
+			// An older quest logged under cache-savings.
 			for (const name of [join("records", "host-metrics"), "host-runs", "cache-savings"])
 				rmSync(logDirectory(name, env), { recursive: true, force: true });
 		}
