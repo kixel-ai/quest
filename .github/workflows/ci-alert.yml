@@ -5,9 +5,11 @@ name: CI alert
 # has the caller.
 #
 # It reads the run from GitHub rather than trusting the caller, and refuses
-# events an outsider can trigger, runs of another repository's code, and branches other than
-# main and stable: a caller's `branches: [main]` matches a fork's branch named
-# main too, and a receiver acts on these logs as output of landed code.
+# events an outsider can trigger, runs of another repository's code, and refs
+# other than main, stable, a protected release branch, and tags: a caller's
+# `branches: [main]` matches a fork's branch named main too, and a receiver acts
+# on these logs as output of landed code. A tag can name code that never landed,
+# so its runs only go to Discord, without their log.
 on:
   workflow_call:
     inputs:
@@ -24,11 +26,12 @@ on:
         description: The receiver's bearer token. Without it, alerts go to Discord.
         required: false
       DISCORD_WEBHOOK:
-        description: Takes the alerts the receiver does not. Without it, those fail the job.
+        description: Takes the alerts the receiver does not, and every tag run's. Without it, those fail the job.
         required: false
 
 permissions:
   actions: read
+  checks: read
   contents: read
 
 jobs:

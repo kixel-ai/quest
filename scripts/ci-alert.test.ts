@@ -2,8 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { type Alert, deliver, describe, failureTail } from "./ci-alert";
-import type { Api } from "./nightly/github";
+import { type Alert, deliver, describe, failureTail, forward } from "./ci-alert";
+import { type Api, HttpError } from "./nightly/github";
 
 const RUN = {
 	id: 7,
@@ -12,19 +12,30 @@ const RUN = {
 	event: "schedule",
 	conclusion: "timed_out",
 	head_branch: "main",
+	head_sha: "c0ffee",
 	html_url: "https://github.com/Org/Repo/actions/runs/7",
 	repository: { full_name: "Org/Repo" },
 	head_repository: { full_name: "Org/Repo" } as { full_name: string } | null,
 	triggering_actor: { login: "octocat" },
 };
+/** GitHub with `run`, and `routes` by path without its paging. Anything else is a 404. */
 const github =
-	(run: Partial<typeof RUN> = {}): Api =>
+	(run: Partial<typeof RUN> = {}, routes: Record<string, unknown> = {}): Api =>
 	async (path) => {
 		if (path === "actions/runs/7") return { ...RUN, ...run };
 		if (path === "actions/workflows/3") return { name: "Nightly" };
-		throw new Error(path);
+		const { pathname, searchParams } = new URL(path, "https://api.github.com/");
+		const found = routes[pathname.slice(1)];
+		if (found === undefined) throw new HttpError(404, path);
+		if (found instanceof Error) throw found;
+		const page = <T>(items: T[]) => {
+			const size = Number(searchParams.get("per_page"));
+			return items.slice((Number(searchParams.get("page")) - 1) * size).slice(0, size);
+		};
+		if (Array.isArray(found)) return page(found);
+		return "jobs" in (found as object) ? { jobs: page((found as { jobs: unknown[] }).jobs) } : found;
 	};
-const ALERT: Alert = { ...(await describe(github(), "7"))!, body: "boom" };
+const ALERT: Alert = { ...(await describe(github(), "7"))!.alert, body: "boom" };
 
 test("an alert names the workflow, not the run, and lowercases only the key's repository", () => {
 	expect(ALERT).toEqual({
@@ -53,18 +64,39 @@ test("runs whose code had not landed are refused", async () => {
 		// A fork's branch named main under any other event.
 		[{ event: "workflow_run", head_repository: fork }, "head repository is evil/Repo"],
 		[{ head_repository: null }, "head repository is gone"],
-		[{ event: "push", head_branch: "quest-queue/main/candidate" }, "is not main or stable"],
+		[{ event: "push", head_branch: "quest-queue/main/candidate" }, "is not main, stable"],
+		[{ event: "push", head_branch: null as unknown as string }, "is not main, stable"],
 	];
 	for (const [run, reason] of refused) await expect(describe(github(run), "7")).rejects.toThrow(reason);
 	await expect(describe(github(), "7/../8")).rejects.toThrow("Invalid run id");
-	expect((await describe(github({ head_branch: "stable" }), "7"))?.ref).toBe("stable");
+	expect((await describe(github({ head_branch: "stable" }), "7"))?.alert.ref).toBe("stable");
 });
 
 test("only failures alert, so a rerun that is going or passed sends nothing", async () => {
-	for (const conclusion of [null, "success", "cancelled", "skipped"])
+	for (const conclusion of [null, "success", "skipped"])
 		expect(await describe(github({ conclusion } as Partial<typeof RUN>), "7")).toBeNull();
 	for (const conclusion of ["failure", "startup_failure"])
-		expect((await describe(github({ conclusion }), "7"))?.conclusion).toBe(conclusion);
+		expect((await describe(github({ conclusion }), "7"))?.alert.conclusion).toBe(conclusion);
+});
+
+test("a cancelled run alerts as timed out only when a job hit its time limit, or when GitHub cannot say", async () => {
+	const TIMEOUT = { message: "The job has exceeded the maximum execution time of 6h0m0s" };
+	const NOISE = { message: "The operation was canceled." };
+	// The limit is on the second page of both listings.
+	const jobs = [
+		...Array.from({ length: 100 }, () => ({ id: 1, conclusion: "success" })),
+		{ id: 2, conclusion: "cancelled" },
+	];
+	const run = { conclusion: "cancelled" };
+	const conclude = async (routes: Record<string, unknown>) =>
+		(await describe(github(run, routes), "7"))?.alert.conclusion;
+	const listed = { "actions/runs/7/jobs": { jobs } };
+	const annotations = "check-runs/2/annotations";
+	expect(await conclude({ ...listed, [annotations]: [...Array(100).fill(NOISE), TIMEOUT] })).toBe("timed_out");
+	expect(await conclude({ ...listed, [annotations]: [NOISE, { message: null }] })).toBeUndefined();
+	expect(await conclude({ "actions/runs/7/jobs": { jobs: [] } })).toBeUndefined();
+	expect(await conclude({ ...listed, [annotations]: new HttpError(403, annotations) })).toBe("timed_out");
+	expect(await conclude({ "actions/runs/7/jobs": new HttpError(502, "jobs") })).toBe("timed_out");
 });
 
 async function* from(lines: string[]) {
@@ -159,4 +191,42 @@ test("a missing token skips the receiver, and an alert nobody took fails the job
 	await expect(deliver(ALERT, { ...targets, token: "", webhook: "" })).rejects.toThrow("DISCORD_WEBHOOK is not set");
 	const down = await serve({ status: 503 }, 500);
 	await expect(deliver(ALERT, down.targets)).rejects.toThrow("Discord answered HTTP 500");
+});
+
+test("a release branch reaches the receiver only while protected", async () => {
+	const run = { event: "push", head_branch: "release" };
+	const { seen, targets } = await serve({ status: 200, body: ACK });
+	const sent = await forward(github(run, { "branches/release": { protected: true } }), "7", targets, async () => "log");
+	expect(sent).toBe("Sent ci:org/repo:Nightly:release to the receiver");
+	expect(seen).toMatchObject([{ url: "/alerts", body: { ref: "release", body: "log" } }]);
+	for (const routes of [{ "branches/release": { protected: false } }, {}])
+		await expect(describe(github(run, routes), "7")).rejects.toThrow("release is not main, stable");
+	const outage = github(run, { "branches/release": new HttpError(502, "branches/release") });
+	await expect(describe(outage, "7")).rejects.toThrow("HTTP 502");
+});
+
+test("a tag's run goes only to Discord, and its log is never read", async () => {
+	const run = { event: "push", head_branch: "cli/v1.0" };
+	const tag = "git/ref/tags/cli%2Fv1.0";
+	const commit = (sha: string) => ({ object: { type: "commit", sha } });
+	const annotated = { [tag]: { object: { type: "tag", sha: "a1" } } };
+	const readLog = () => Promise.reject(new Error("read the log"));
+	for (const routes of [{ [tag]: commit("c0ffee") }, { ...annotated, "git/tags/a1": commit("c0ffee") }]) {
+		const { seen, targets } = await serve({ status: 200, body: ACK });
+		await forward(github(run, routes), "7", targets, readLog);
+		expect(seen.map(({ url }) => url)).toEqual(["/discord"]);
+		expect(seen[0].body).toMatchObject({
+			embeds: [{ title: "Nightly timed out on Org/Repo cli/v1.0", url: RUN.html_url }],
+		});
+		const silent = forward(github(run, routes), "7", { ...targets, webhook: "" }, readLog);
+		await expect(silent).rejects.toThrow("DISCORD_WEBHOOK is not set");
+	}
+	// A tag named like a landed branch.
+	for (const head_branch of ["main", "release"]) {
+		const routes = { "branches/release": { protected: true }, [`git/ref/tags/${head_branch}`]: commit("c0ffee") };
+		expect((await describe(github({ ...run, head_branch }, routes), "7"))?.landed).toBe(false);
+	}
+	// A tag moved since, and a branch that is no tag.
+	for (const routes of [{ [tag]: commit("dead") }, { ...annotated, "git/tags/a1": commit("dead") }, {}])
+		await expect(describe(github(run, routes), "7")).rejects.toThrow("cli/v1.0 is not main, stable");
 });

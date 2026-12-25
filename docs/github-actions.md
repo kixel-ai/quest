@@ -233,8 +233,9 @@ optional:
 
 ## Alert on CI failures
 
-`.github/workflows/ci-alert.yml` sends a failed run of `main` or `stable` to an
-alert receiver, with the last 16 KiB of its failed steps' log. Call it from a
+`.github/workflows/ci-alert.yml` sends a failed run of `main`, `stable` or a
+protected `release` branch to an alert receiver, with the last 16 KiB of its
+failed steps' log, and a tag's failed run to Discord. Call it from a
 `workflow_run` workflow that lists by `name:` the schedules, pushes, releases
 and deploys nobody watches, and none that prints pull request content, since the
 receiver may act on the log:
@@ -250,14 +251,15 @@ permissions:
   contents: read
 jobs:
   alert:
-    # Cancelled and skipped runs are not failures.
+    # Skipped runs are not failures. A cancelled one alerts only if a job hit its time limit.
     if: >-
-      contains(fromJSON('["failure", "timed_out", "startup_failure"]'), github.event.workflow_run.conclusion) &&
+      contains(fromJSON('["failure", "timed_out", "startup_failure", "cancelled"]'), github.event.workflow_run.conclusion) &&
       contains(fromJSON('["schedule", "push", "deployment", "workflow_dispatch", "workflow_run"]'), github.event.workflow_run.event) &&
       github.event.workflow_run.head_repository.full_name == github.repository
     uses: kixel-ai/quest/.github/workflows/ci-alert.yml@<sha> # vX.Y.Z
     permissions:
       actions: read
+      checks: read
       contents: read
     with:
       run_id: ${{ github.event.workflow_run.id }}
@@ -267,12 +269,26 @@ jobs:
       DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
 ```
 
+Grant `checks: read` in the same pull request that moves an older pin here:
+GitHub refuses to start a caller that grants less than the workflow asks for.
+
 The workflow reads the run from GitHub and fails without sending anything when
 its event is not one listed above, its code came from another repository, or its
-branch is not `main` or `stable`. `branches:` alone does not stop a fork's
-branch named `main`. A run on a tag has the tag as its branch, so it is not
-forwarded. A run that is no longer failed, such as one being rerun, sends
-nothing.
+ref is none of these:
+
+- `main` or `stable`.
+- `release`, while GitHub reports that branch protected. Add it to `branches:`.
+- A tag that still names the run's commit, whatever its name. A tag can name code that never
+  landed, so the receiver never gets its run: Discord gets a short embed without
+  the log, and the job fails without `DISCORD_WEBHOOK`. GitHub gives a tag's run
+  the tag as its branch, so add a pattern such as `"v*"` to `branches:`.
+
+`branches:` alone does not stop a fork's branch named `main`. A run that is no
+longer failed, such as one being rerun, sends nothing.
+
+GitHub ends a job that passes `timeout-minutes`, or its own limit, as
+`cancelled`. The workflow sends a cancelled run as `timed_out` when one of its
+jobs did, or when it cannot tell, and nothing for any other cancellation.
 
 It posts this JSON with `Authorization: Bearer <ALERT_TOKEN>`, following no
 redirect and waiting 30 seconds:

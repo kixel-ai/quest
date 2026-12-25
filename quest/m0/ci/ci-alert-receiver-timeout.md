@@ -4,7 +4,7 @@
 
 Fix the flaky `TimeoutError` in `scripts/ci-alert.test.ts` (`"anything but an acknowledgement falls back to Discord, without the log or the token"`) by giving `deliver()` in `scripts/ci-alert.ts:148` an independent receiver timeout so shortening the receiver deadline in tests (or production) cannot starve the Discord fallback POST on a busy host.
 
-Non-goals: raising the test's 100 ms receiver timeout, or changing alert eligibility rules (tracked in [ci-alert-timeouts-release-and-tags.md](/quest/m0/ci/ci-alert-timeouts-release-and-tags.md)).
+Non-goals: raising the test's 100 ms receiver timeout, or changing alert eligibility rules (tracked in ci-alert-timeouts-release-and-tags.md).
 
 ## Plan
 
@@ -21,7 +21,3 @@ Implementation:
 ## Closes
 
 - [#2511](https://github.com/kixel-ai/quest/issues/2511)
-
-## Related
-
-- [Handle timeout cancellations, protected release branches, and tag Discord alerts in ci-alert.yml](/quest/m0/ci/ci-alert-timeouts-release-and-tags.md) - also edits `scripts/ci-alert.ts` and `scripts/ci-alert.test.ts`

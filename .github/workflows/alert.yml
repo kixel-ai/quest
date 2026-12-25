@@ -13,14 +13,15 @@ permissions:
 
 jobs:
   alert:
-    # Cancelled and skipped runs are not failures.
+    # Skipped runs are not failures. A cancelled one alerts only if a job hit its time limit.
     if: >-
-      contains(fromJSON('["failure", "timed_out", "startup_failure"]'), github.event.workflow_run.conclusion) &&
+      contains(fromJSON('["failure", "timed_out", "startup_failure", "cancelled"]'), github.event.workflow_run.conclusion) &&
       contains(fromJSON('["schedule", "push", "deployment", "workflow_dispatch", "workflow_run"]'), github.event.workflow_run.event) &&
       github.event.workflow_run.head_repository.full_name == github.repository
     uses: ./.github/workflows/ci-alert.yml # zizmor: ignore[self-repository] actionlint cannot read `$/`.
     permissions:
       actions: read
+      checks: read
       contents: read
     with:
       run_id: ${{ github.event.workflow_run.id }}

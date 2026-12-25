@@ -4,12 +4,14 @@ import { createInterface } from "node:readline";
 
 import { httpsOrigin } from "../packages/cli/src/sys/user-config";
 import { redactTokens } from "../packages/land/src/land-checks";
-import { type Api, api } from "./nightly/github";
+import { type Api, api, HttpError, pages } from "./nightly/github";
 
 const BRANCHES = ["main", "stable"];
 /** What only landed code or a writer triggers. An outsider's comment also runs on `main`, and its text can reach the log. */
 const EVENTS = ["schedule", "push", "deployment", "workflow_dispatch", "workflow_run"];
 const FAILURES = ["failure", "timed_out", "startup_failure"];
+/** GitHub's annotation on a job past `timeout-minutes` or its own limit, which ends `cancelled` like any other stop. */
+const TIME_LIMIT = "has exceeded the maximum execution time of ";
 /** The receiver keeps this much of a body, and with control characters gone its JSON fits the receiver's 64 KiB. */
 const MAX_LOG_BYTES = 16 * 1024;
 
@@ -19,6 +21,7 @@ interface Run {
 	event: string;
 	conclusion: string | null;
 	head_branch: string | null;
+	head_sha: string;
 	html_url: string;
 	repository: { full_name: string };
 	head_repository: { full_name: string } | null;
@@ -40,11 +43,60 @@ export interface Alert {
 	body: string;
 }
 
+/** The object at `path`, or null when GitHub has none. */
+async function find<T>(request: Api, path: string): Promise<T | null> {
+	try {
+		return (await request(path)) as T;
+	} catch (error) {
+		if (error instanceof HttpError && error.status === 404) return null;
+		throw error;
+	}
+}
+
+/** Whether the run's code had landed. A `release` branch counts only while protected, as anyone who can push makes one. */
+async function hasLanded(request: Api, ref: string): Promise<boolean> {
+	if (BRANCHES.includes(ref)) return true;
+	return ref === "release" && (await find<{ protected: boolean }>(request, "branches/release"))?.protected === true;
+}
+
+/** Whether `ref` is a tag, lightweight or annotated, of commit `sha`. */
+async function isTagOf(request: Api, ref: string, sha: string): Promise<boolean> {
+	type Target = { object: { type: string; sha: string } };
+	let target = await find<Target>(request, `git/ref/tags/${encodeURIComponent(ref)}`);
+	// A tag object can name another tag.
+	while (target?.object.type === "tag") target = await find<Target>(request, `git/tags/${target.object.sha}`);
+	return target?.object.type === "commit" && target.object.sha === sha;
+}
+
+/** Whether a job of the cancelled run hit its time limit. A failed lookup counts, so that it never hides a hung run. */
+async function hitTimeLimit(request: Api, id: string): Promise<boolean> {
+	try {
+		for await (const job of pages<{ id: number; conclusion: string | null }>(
+			request,
+			`actions/runs/${id}/jobs`,
+			"jobs",
+		)) {
+			if (job.conclusion !== "cancelled") continue;
+			for await (const { message } of pages<{ message: string | null }>(request, `check-runs/${job.id}/annotations`))
+				if (message?.includes(TIME_LIMIT)) return true;
+		}
+		return false;
+	} catch (error) {
+		const reason = (error as Error).message.replaceAll(/\s+/g, " ");
+		console.log(`::warning::Alerting without knowing whether run ${id} hit a time limit: ${reason}`);
+		return true;
+	}
+}
+
 /**
- * The run's alert without its log, or null once a rerun has replaced the failure. Everything comes from GitHub's
- * record of the run, never the caller. Throws unless the run's code had landed, since a receiver acts on its logs.
+ * The run's alert without its log, and whether its code had `landed`, or null when it did not fail or a rerun has
+ * replaced the failure. Everything comes from GitHub's record of the run, never the caller. Throws unless the code had
+ * landed or the run is a tag's. A receiver acts on logs as landed code's output, so a tag's run must not reach it.
  */
-export async function describe(request: Api, id: string): Promise<Omit<Alert, "body"> | null> {
+export async function describe(
+	request: Api,
+	id: string,
+): Promise<{ alert: Omit<Alert, "body">; landed: boolean } | null> {
 	if (!/^\d+$/.test(id)) throw new Error(`Invalid run id ${JSON.stringify(id)}`);
 	const run = (await request(`actions/runs/${id}`)) as Run;
 	const repo = run.repository.full_name;
@@ -52,13 +104,20 @@ export async function describe(request: Api, id: string): Promise<Omit<Alert, "b
 	if (!EVENTS.includes(run.event)) throw new Error(`Refusing run ${id}: its event is ${run.event}`);
 	if (run.head_repository?.full_name !== repo)
 		throw new Error(`Refusing run ${id}: its head repository is ${run.head_repository?.full_name ?? "gone"}`);
-	if (!ref || !BRANCHES.includes(ref)) throw new Error(`Refusing run ${id}: ${ref} is not ${BRANCHES.join(" or ")}`);
-	const { conclusion } = run;
+	// A tag's run has the tag as its `head_branch`, so a tag named like a branch must not pass for it.
+	const tagged = ref !== null && (await isTagOf(request, ref, run.head_sha));
+	const landed = ref !== null && !tagged && (await hasLanded(request, ref));
+	if (!ref || !(tagged || landed))
+		throw new Error(
+			`Refusing run ${id}: ${ref} is not main, stable, a protected release branch, or a tag of its commit`,
+		);
+	const timedOut = run.conclusion === "cancelled" && (await hitTimeLimit(request, id));
+	const conclusion = timedOut ? "timed_out" : run.conclusion;
 	if (!conclusion || !FAILURES.includes(conclusion)) return null;
 	// The run's own `name` is its expanded `run-name`, which would give every run its own key.
 	const { name } = (await request(`actions/workflows/${run.workflow_id}`)) as { name: string };
-	return {
-		source: "ci",
+	const alert = {
+		source: "ci" as const,
 		key: `ci:${repo.toLowerCase()}:${name}:${ref}`,
 		title: `${name} ${conclusion.replaceAll("_", " ")} on ${repo} ${ref}`,
 		repo,
@@ -69,6 +128,7 @@ export async function describe(request: Api, id: string): Promise<Omit<Alert, "b
 		actor: run.triggering_actor?.login ?? "",
 		url: run.html_url,
 	};
+	return { alert, landed };
 }
 
 /**
@@ -144,13 +204,11 @@ export interface Targets {
 	webhook: string;
 }
 
-/** Deliver to the receiver, else to Discord, returning why the receiver did not take it. Throws when neither did. */
-export async function deliver(alert: Alert, targets: Targets, timeout = 30_000): Promise<string | undefined> {
-	const reason = await refusal(alert, targets.alertUrl, targets.token, timeout);
-	if (!reason) return;
-	if (!targets.webhook) throw new Error(`Alert not sent: ${reason}, and DISCORD_WEBHOOK is not set`);
+/** Announce the alert, without its log, saying why no receiver has it. */
+async function announce(alert: Omit<Alert, "body">, webhook: string, reason: string, timeout: number) {
+	if (!webhook) throw new Error(`Alert not sent: ${reason}, and DISCORD_WEBHOOK is not set`);
 	const { status } = await post(
-		targets.webhook,
+		webhook,
 		{
 			embeds: [
 				{
@@ -165,19 +223,31 @@ export async function deliver(alert: Alert, targets: Targets, timeout = 30_000):
 		timeout,
 	);
 	if (status < 200 || status > 299) throw new Error(`Alert not sent: ${reason}, and Discord answered HTTP ${status}`);
+}
+
+/** Deliver to the receiver, else to Discord, returning why the receiver did not take it. Throws when neither did. */
+export async function deliver(alert: Alert, targets: Targets, timeout = 30_000): Promise<string | undefined> {
+	const reason = await refusal(alert, targets.alertUrl, targets.token, timeout);
+	if (reason) await announce(alert, targets.webhook, reason, timeout);
 	return reason;
+}
+
+/** Alert on a run, reading its log only when the receiver may have it, and return what happened. */
+export async function forward(request: Api, id: string, targets: Targets, readLog = failedLog): Promise<string> {
+	const found = await describe(request, id);
+	if (!found) return `Run ${id} did not fail or is being rerun; nothing to send`;
+	const { alert, landed } = found;
+	if (!landed) {
+		await announce(alert, targets.webhook, "tag runs only go to Discord", 30_000);
+		return `Sent ${alert.key} to Discord, as a tag's run`;
+	}
+	const reason = await deliver({ ...alert, body: await readLog(id) }, targets);
+	return reason
+		? `::warning::Sent ${alert.key} to Discord: ${reason.replaceAll(/\s+/g, " ")}`
+		: `Sent ${alert.key} to the receiver`;
 }
 
 if (import.meta.main) {
 	const { RUN_ID = "", ALERT_URL = "", ALERT_TOKEN = "", DISCORD_WEBHOOK = "" } = process.env;
-	const found = await describe(api, RUN_ID);
-	if (found) {
-		const alert = { ...found, body: await failedLog(RUN_ID) };
-		const reason = await deliver(alert, { alertUrl: ALERT_URL, token: ALERT_TOKEN, webhook: DISCORD_WEBHOOK });
-		console.log(
-			reason
-				? `::warning::Sent ${alert.key} to Discord: ${reason.replaceAll(/\s+/g, " ")}`
-				: `Sent ${alert.key} to the receiver`,
-		);
-	} else console.log(`Run ${RUN_ID} is no longer failed; nothing to send`);
+	console.log(await forward(api, RUN_ID, { alertUrl: ALERT_URL, token: ALERT_TOKEN, webhook: DISCORD_WEBHOOK }));
 }
