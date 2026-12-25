@@ -6,9 +6,8 @@ import { bodyDigest } from "@kixel-ai/quest-github/review-trust";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { flushReviews } from "../src/review/queue";
 import { pullMerged, selectPull } from "../src/review/record";
-import { review } from "../src/review/review";
 import type { Started } from "../src/review/types";
-import { asked, FINDING, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
+import { asked, FINDING, fakes, git, quest, questFrom, review, setup, write } from "./review-fakes";
 import { type FakePull, onGitHub } from "./review-shared";
 
 afterEach(() => {

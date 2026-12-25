@@ -1,0 +1,362 @@
+// How signals reach a gated command's processes, whoever owns them, and what stops with it.
+
+import { afterEach, describe, expect, test } from "bun:test";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { constants } from "node:os";
+import { basename, join } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
+import { reap, type SuperviseOptions, scopeUnit, supervise } from "../src/sys/supervise";
+import { INTERRUPTS, onTerminal, onTestEnd, pipeReceipt, signalled, tempDir } from "./fixture";
+import {
+	bin,
+	cancellation,
+	config,
+	descendant,
+	just,
+	numbers,
+	phase,
+	quote,
+	type Run,
+	stopped,
+	testLine,
+	until,
+} from "./gate-shared";
+
+afterEach(() => unstubAllEnvs());
+
+const supervised =
+	(options: () => SuperviseOptions): Run =>
+	(command, env, cancel) =>
+		supervise(command, env, cancel, options());
+
+const owners: [string, Run][] =
+	process.platform === "win32"
+		? []
+		: [
+				["a process group", supervised(() => ({}))],
+				["a nested process group", supervised(() => ({ nested: true }))],
+				...(process.platform === "linux"
+					? [["a systemd scope", supervised(() => ({ unit: scopeUnit()! }))] as [string, Run]]
+					: []),
+			];
+
+describe.each(owners)("an owner using %s", (_name, run) => {
+	test("keeps the exact exit status and stops descendants left behind", async () => {
+		const { command, pid } = descendant(tempDir(), "exit 7");
+		expect(await run(command, process.env, cancellation().cancel)).toBe(7);
+		await until(() => stopped(pid()));
+	});
+
+	test("hands the command its environment and arguments, and reports a missing one as a shell would", async () => {
+		const env = { ...process.env, GIVEN: "yes" };
+		const command = ["/bin/sh", "-c", '[ "$GIVEN $1" = "yes \\$HOME %n" ]', "sh", "$HOME %n"];
+		expect(await run(command, env, cancellation().cancel)).toBe(0);
+		expect(await run([join(tempDir(), "missing")], process.env, cancellation().cancel)).toBe(127);
+	});
+
+	test("a command cancelled before it starts still stops", async () => {
+		const { stop, cancel } = cancellation();
+		stop.abort("SIGHUP");
+		expect(await run(["sleep", "1000"], process.env, cancel)).toBe(128 + constants.signals.SIGHUP);
+	});
+
+	test("cancelling stops a grandchild", async () => {
+		const dir = tempDir();
+		const ready = join(dir, "ready");
+		const started = pipeReceipt(ready);
+		const { command, pid } = descendant(dir, `: > ${JSON.stringify(ready)}; wait`);
+		const { stop, cancel } = cancellation();
+		const result = run(command, process.env, cancel);
+		await started;
+		stop.abort("SIGTERM");
+		expect(await result).toBe(128 + constants.signals.SIGTERM);
+		await until(() => stopped(pid()));
+	});
+
+	for (const name of ["SIGTERM", "SIGHUP"] as const)
+		test(`${name} reaches a phase under Just, a trapping Bash, and GNU time`, async () => {
+			const dir = tempDir();
+			const leaf = signalled(dir, ["SIGTERM", "SIGHUP"], 200);
+			const { stop, cancel } = cancellation();
+			const result = run(phase(dir, leaf.script), process.env, cancel);
+			const pid = Number(await leaf.ready);
+			stop.abort(name);
+			// The leaf runs until signalled, so a gate that left it running never returns.
+			expect(await result).toBe(128 + constants.signals[name]);
+			expect(leaf.log()).toEqual([name]);
+			// It finished its cleanup, though its wrappers exited at once.
+			expect(existsSync(leaf.done)).toBe(true);
+			await until(() => stopped(pid));
+		});
+
+	test("a second signal kills a phase still cleaning up", async () => {
+		const dir = tempDir();
+		const leaf = signalled(dir, ["SIGTERM"]);
+		const receipt = pipeReceipt(leaf.received);
+		const { stop, kill, cancel } = cancellation();
+		const result = run(phase(dir, leaf.script), process.env, cancel);
+		const pid = Number(await leaf.ready);
+		stop.abort("SIGTERM");
+		expect(await receipt).toBe("SIGTERM\n");
+		kill.abort();
+		// Signalled, whether Just exited on the first signal or the second killed it.
+		expect(await result).toBeGreaterThan(128);
+		await until(() => stopped(pid));
+	});
+
+	for (const name of ["SIGTERM", "SIGHUP"] as const)
+		test(`delivers ${name} once to a command under a nested gate, without killing it`, async () => {
+			const dir = tempDir();
+			const leaf = signalled(dir, [name], 200);
+			const { stop, cancel } = cancellation();
+			const env = { ...process.env, QUEST_GATE_ADMITTED: "1" };
+			// Just also forwards SIGTERM to its own child, the nested gate, on top of the owner's.
+			const nested = [process.execPath, config, bin, "gate", process.execPath, leaf.script].map(quote).join(" ");
+			const result = run(just(dir, nested), env, cancel);
+			await leaf.ready;
+			stop.abort(name);
+			expect(await result).toBe(128 + constants.signals[name]);
+			expect(leaf.log()).toEqual([name]);
+			// The leaf finished its own cleanup: neither gate killed it.
+			expect(existsSync(leaf.done)).toBe(true);
+		});
+
+	test("killing stops a command that ignores the request", async () => {
+		const dir = tempDir();
+		const ready = join(dir, "ready");
+		const started = pipeReceipt(ready);
+		const pid = join(dir, "descendant");
+		// The descendant must inherit the ignored signal so TERM cannot make wait return.
+		const command = ["/bin/sh", "-c", `trap '' TERM; sleep 1000 & echo $! > ${quote(pid)}; : > ${quote(ready)}; wait`];
+		const { stop, kill, cancel } = cancellation();
+		const result = run(command, process.env, cancel);
+		await started;
+		stop.abort("SIGTERM");
+		kill.abort();
+		expect(await result).not.toBe(0);
+		const descendantPid = Number(readFileSync(pid, "utf8"));
+		await until(() => stopped(descendantPid));
+	});
+});
+
+/**
+ * Just, as a recipe like `[script("quest", "gate", "--", "bash")]` has it, runs an outermost gate
+ * that owns `command` through a process group, as on macOS or Linux without a systemd user
+ * manager: a Bun script that follows its own signals as `quest gate` does, short of admission, and
+ * prints the number of signals it has handled. Just leads a process group of its own,
+ * as under a terminal or a CI runner.
+ */
+function outermostUnderJust(dir: string, command: string[]) {
+	const script = join(dir, "outermost.ts");
+	const pid = join(dir, "gate");
+	const owner = fileURLToPath(new URL("../src/sys/supervise.ts", import.meta.url));
+	const interrupt = fileURLToPath(new URL("../src/sys/interrupt.ts", import.meta.url));
+	writeFileSync(
+		script,
+		`import { writeFileSync, writeSync } from "node:fs";
+		import { supervise } from ${JSON.stringify(owner)};
+		import { cancelled, interrupts } from ${JSON.stringify(interrupt)};
+		const cancel = interrupts();
+		let handled = 0;
+		for (const name of ["SIGINT", "SIGTERM", "SIGHUP"])
+			process.on(name, () => writeSync(1, ++handled + "\\n"));
+		writeFileSync(${JSON.stringify(pid)}, String(process.pid));
+		const status = await supervise(${JSON.stringify(command)}, process.env, cancel);
+		cancel.close();
+		process.exit(cancel.signal.aborted ? cancelled(cancel.signal) : status);`,
+	);
+	const env = { ...process.env };
+	delete env.QUEST_GATE_ADMITTED;
+	const [file, ...args] = just(dir, [process.execPath, config, script].map(quote).join(" "));
+	const child = spawn(file, args, { env, stdio: ["inherit", "pipe", "inherit"], detached: true });
+	const lines = createInterface({ input: child.stdout });
+	const receipts = lines[Symbol.asyncIterator]();
+	onTestEnd(async () => lines.close());
+	return {
+		/** Signal Just alone, which forwards SIGTERM to the gate. */
+		just: (name: NodeJS.Signals) => process.kill(child.pid!, name),
+		/** Signal the gate alone. */
+		gate: (name: NodeJS.Signals) => process.kill(Number(readFileSync(pid, "utf8")), name),
+		/** Signal Just's whole process group, which holds the gate too. */
+		group: (name: NodeJS.Signals) => process.kill(-child.pid!, name),
+		/** Resolves once the gate has handled its nth signal. */
+		handled: async (n: number) => expect(await receipts.next()).toMatchObject({ value: String(n), done: false }),
+		exited: once(child, "exit"),
+	};
+}
+
+describe.skipIf(process.platform === "win32")("an outermost gate owning a process group under Just", () => {
+	test("takes Just's copy of a SIGTERM it already handled as the same cancellation", async () => {
+		const dir = tempDir();
+		const leaf = signalled(dir, ["SIGTERM"], 200);
+		const run = outermostUnderJust(dir, [process.execPath, leaf.script]);
+		await leaf.ready;
+		// A SIGTERM to Just's process group reaches the gate directly and again through Just, whose
+		// copy may come only after the gate handled the first.
+		run.gate("SIGTERM");
+		await run.handled(1);
+		run.just("SIGTERM");
+		await run.handled(2);
+		await run.exited;
+		expect(leaf.log()).toEqual(["SIGTERM"]);
+		// The leaf finished its own cleanup: the gate did not take Just's copy as a second signal.
+		expect(existsSync(leaf.done)).toBe(true);
+	});
+
+	test("a SIGTERM beyond Just's copy kills a command still cleaning up", async () => {
+		const dir = tempDir();
+		const leaf = signalled(dir, ["SIGTERM"]);
+		const run = outermostUnderJust(dir, [process.execPath, leaf.script]);
+		const pid = Number(await leaf.ready);
+		run.gate("SIGTERM");
+		await run.handled(1);
+		run.just("SIGTERM");
+		await run.handled(2);
+		run.gate("SIGTERM");
+		await run.exited;
+		await until(() => stopped(pid));
+	});
+
+	test("a repeated SIGINT, which Just does not forward, kills a command still cleaning up", async () => {
+		const dir = tempDir();
+		const leaf = signalled(dir, ["SIGINT"]);
+		const run = outermostUnderJust(dir, [process.execPath, leaf.script]);
+		const pid = Number(await leaf.ready);
+		run.group("SIGINT");
+		await run.handled(1);
+		run.group("SIGINT");
+		await run.exited;
+		await until(() => stopped(pid));
+	});
+});
+
+/** Leaves this process a user bus that fails every call. */
+function brokenBus() {
+	const bin = tempDir();
+	writeFileSync(join(bin, "systemctl"), "#!/bin/sh\nexit 1\n");
+	chmodSync(join(bin, "systemctl"), 0o755);
+	stubEnv("PATH", `${bin}:${process.env.PATH}`);
+}
+
+describe.if(process.platform === "linux")("a systemd scope", () => {
+	test("also stops a descendant that left its process group", async () => {
+		const { command, pid } = descendant(tempDir(), "exit 3", { leave: true });
+		const unit = scopeUnit()!;
+		// Its teardown never asks the user bus, which a busy host may leave unanswered.
+		brokenBus();
+		expect(await supervise(command, process.env, cancellation().cancel, { unit })).toBe(3);
+		expect(stopped(pid())).toBe(true);
+	});
+
+	test("also stops the scopes of nested gates its command left running", async () => {
+		const dir = tempDir();
+		const ready = join(dir, "ready");
+		spawnSync("mkfifo", [ready]);
+		const leaf = join(dir, "leaf.sh");
+		writeFileSync(leaf, `echo $$ > ${quote(ready)}; exec sleep 1000`);
+		const gate = [process.execPath, config, bin, "gate"];
+		const inner = [...gate, ...gate, "/bin/sh", leaf].map(quote).join(" ");
+		const pid = join(dir, "pid");
+		const script = `${inner} & read -r pid < ${quote(ready)}; echo $pid > ${quote(pid)}; exit 3`;
+		const command = ["/bin/sh", "-c", script];
+		const unit = scopeUnit()!;
+		const env = { ...process.env, QUEST_GATE_ADMITTED: "1" };
+		expect(await supervise(command, env, cancellation().cancel, { unit })).toBe(3);
+		expect(stopped(Number(readFileSync(pid, "utf8")))).toBe(true);
+	});
+
+	test.each([
+		["exit 7", "exited with status 7"],
+		["kill -KILL $$", "was killed by SIGKILL"],
+	])("that cannot be confirmed stopped after `%s` fails naming that end", async (script, ended) => {
+		const unit = join(tempDir(), "missing", basename(scopeUnit()!));
+		const result = supervise(["/bin/sh", "-c", script], process.env, cancellation().cancel, { unit });
+		await expect(result).rejects.toThrow(new RegExp(`^cannot confirm that .*; the command itself ${ended}$`));
+	});
+
+	test("outlives a killed gate only until the next one reads the line", async () => {
+		const state = tempDir();
+		const ready = join(state, "ready");
+		const started = pipeReceipt(ready);
+		const env: NodeJS.ProcessEnv = { ...process.env, XDG_STATE_HOME: state };
+		delete env.QUEST_GATE_ADMITTED;
+		const command = ["/bin/sh", "-c", `echo $$ > ${quote(ready)}; exec sleep 1000`];
+		const child = spawn(process.execPath, [config, bin, "gate", ...command], { env, stdio: "inherit" });
+		const pid = Number(await started);
+		child.kill("SIGKILL");
+		await once(child, "exit");
+		expect(stopped(pid)).toBe(false);
+		// The ticket alone tells the reader where the scope is.
+		brokenBus();
+		expect(numbers(testLine(undefined, state))).toEqual([]);
+		expect(stopped(pid)).toBe(true);
+	});
+});
+
+test.skipIf(process.platform === "win32")(
+	"killing a command also kills the session a nested gate gave its own",
+	async () => {
+		const leaf = signalled(tempDir(), ["SIGTERM"]);
+		const { kill, cancel } = cancellation();
+		const env = { ...process.env, QUEST_GATE_ADMITTED: "1" };
+		const result = supervise([process.execPath, config, bin, "gate", process.execPath, leaf.script], env, cancel);
+		const pid = Number(await leaf.ready);
+		kill.abort();
+		expect(await result).toBe(128 + constants.signals.SIGKILL);
+		await until(() => stopped(pid));
+		expect(leaf.log()).toEqual([]);
+		reap(pid); // Already gone, which is fine.
+	},
+);
+
+describe.skipIf(process.platform === "win32")("a process group", () => {
+	test("delivers SIGINT once to a command under a nested gate", async () => {
+		const leaf = signalled(tempDir(), ["SIGINT"], 200);
+		const { stop, cancel } = cancellation();
+		const env = { ...process.env, QUEST_GATE_ADMITTED: "1" };
+		const result = supervise([process.execPath, bin, "gate", process.execPath, leaf.script], env, cancel);
+		await leaf.ready;
+		stop.abort("SIGINT");
+		expect(await result).toBe(128 + constants.signals.SIGINT);
+		expect(leaf.log()).toEqual(["SIGINT"]);
+	});
+
+	test("leaves a descendant that started its own session", async () => {
+		const { command, pid } = descendant(tempDir(), "exit 3", { leave: true });
+		expect(await supervise(command, process.env, cancellation().cancel)).toBe(3);
+		try {
+			expect(stopped(pid())).toBe(false);
+		} finally {
+			process.kill(pid(), "SIGKILL");
+		}
+	});
+});
+
+test.if(process.platform === "linux")("a terminal Ctrl-C reaches the gated command once", async () => {
+	const child = join(tempDir(), "child.js");
+	writeFileSync(child, INTERRUPTS);
+	const result = await onTerminal([process.execPath, bin, "gate", process.execPath, child], "\x03", {
+		...process.env,
+		QUEST_GATE_ADMITTED: "1",
+	});
+	expect(result.output).toContain("interrupts=1");
+	expect(result.code).toBe(128 + constants.signals.SIGINT);
+});
+
+test.skipIf(process.platform === "win32")("a Ctrl-C lets the group finish, but not a job that ignores it", async () => {
+	const dir = tempDir();
+	const ready = join(dir, "ready");
+	const started = pipeReceipt(ready);
+	// A shell starts its `&` jobs ignoring SIGINT; the trap gives every shell one status for it.
+	const command = ["/bin/sh", "-c", `trap "exit 5" INT; sleep 1000 & echo $! > ${quote(ready)}; wait`];
+	const { stop, cancel } = cancellation();
+	const result = supervise(command, process.env, cancel, { grace: 100 });
+	const pid = Number(await started);
+	stop.abort("SIGINT");
+	expect(await result).toBe(5);
+	await until(() => stopped(pid));
+});

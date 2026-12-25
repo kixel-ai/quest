@@ -8,7 +8,7 @@ import { ReviewerUnavailableError } from "../src/review/errors";
 import { claudeFlags } from "../src/review/harnesses/claude";
 import { readiness } from "../src/review/host";
 import { tempDir } from "./fixture";
-import { fakes, git, quest, setup } from "./review-fakes";
+import { fakes, git, inProcess, quest, setup } from "./review-fakes";
 
 /** A home holding a clone and a linked worktree of it, whose shared repository lies outside the worktree. */
 function layout() {
@@ -126,7 +126,7 @@ const missing = "bubblewrap (bwrap) not installed";
 fakes("a host whose sandbox Claude Code cannot start is not ready, and runs no turn", async () => {
 	const s = setup();
 	stubEnv("FAKE_NO_SANDBOX", missing);
-	const ready = await readiness(process.env);
+	const ready = await readiness(process.env, inProcess);
 	expect(ready.find(({ harness }) => harness === "claude")).toMatchObject({
 		state: "unsupported",
 		error: expect.stringContaining(missing),

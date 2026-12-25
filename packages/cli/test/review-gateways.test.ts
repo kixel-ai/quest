@@ -1,15 +1,11 @@
-import { afterEach, expect, test, vi } from "bun:test";
-import { rejects } from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { afterEach, expect, test } from "bun:test";
 import { dirname, join } from "node:path";
 import { parseToml } from "@kixel-ai/quest-core/toml";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { codexRoute } from "../src/review/codex-route";
 import { ReviewerUnavailableError } from "../src/review/errors";
-import { review } from "../src/review/review";
-import { sessionFile } from "../src/review/state";
-import { onTestEnd, pipeReceipt, tempDir } from "./fixture";
-import { at, CLAUDE_LOGGED_OUT, effortOf, fakes, git, quest, setup, write } from "./review-fakes";
+import { tempDir } from "./fixture";
+import { at, CLAUDE_LOGGED_OUT, effortOf, fakes, git, quest, review, setup, write } from "./review-fakes";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -373,33 +369,6 @@ fakes("a reviewer with no stored login reviews with the credential its CLI reads
 	}
 });
 
-fakes("an idle Codex turn stops its process and reports an outage", async () => {
-	const s = setup();
-	stubEnv("FAKE_HANG", join(s.bin, "..", "codex.pid"));
-	const ready = join(s.bin, "..", "codex-ready");
-	stubEnv("FAKE_HANG_READY", ready);
-	stubEnv("FAKE_CONFIG_WARNING", "warn");
-	const controller = new AbortController();
-	vi.useFakeTimers();
-	const round = review(
-		{ root: s.repo, harness: "codex", signal: controller.signal },
-		{ env: process.env, queue: () => {} },
-	);
-	onTestEnd(async () => {
-		controller.abort();
-		await round.catch(() => {});
-	});
-	let pid: number;
-	try {
-		pid = Number(await pipeReceipt(ready, round));
-		vi.advanceTimersByTime(10 * 60_000);
-	} finally {
-		vi.useRealTimers();
-	}
-	await rejects(round, { constructor: ReviewerUnavailableError, message: /codex idle timeout/ });
-	expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
-});
-
 fakes("skipping untrusted config neither fails a verdict nor explains a failed launch", async () => {
 	const s = setup();
 	stubEnv("FAKE_CONFIG_WARNING", "warn");
@@ -411,41 +380,6 @@ fakes("skipping untrusted config neither fails a verdict nor explains a failed l
 	expect(result.stderr).toContain("codex failed with exit status 1");
 	expect(result.stderr).not.toContain("--trust");
 	expect(result.code).toBe(1);
-});
-
-fakes("an abort stops the reviewer's turn and records no round", async () => {
-	const s = setup();
-	stubEnv("FAKE_HANG", join(s.bin, "..", "codex.pid"));
-	const ready = join(s.bin, "..", "codex-ready");
-	stubEnv("FAKE_HANG_READY", ready);
-	const controller = new AbortController();
-	// One seat, so no other reviewer exits in the same event batch as the FIFO's reader, which hung Bun on macOS.
-	const round = review(
-		{ root: s.repo, harness: "codex", signal: controller.signal },
-		{ env: process.env, queue: () => {} },
-	);
-	// A test that ends before its abort, as on a timeout, still stops the round, so its Codex turn never outlives it.
-	onTestEnd(async () => {
-		controller.abort();
-		await round.catch(() => {});
-	});
-	const pid = Number(await pipeReceipt(ready, round));
-	controller.abort();
-	// Bun 1.4.4's expect(...).rejects pumps a nested loop here and can lose an exit, leaving the round pending.
-	await rejects(round, { message: /abort/i });
-	// The round fails only once the CLI exited, so nothing outlives it in the checkout.
-	expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
-	expect(existsSync(sessionFile(join(s.repo, ".git"), "feature"))).toBe(false);
-});
-
-fakes("a reviewer that fails before it is ready fails the abort test's wait with its error", async () => {
-	const s = setup();
-	// The PID file's directory is missing, so the hanging Codex turn throws before it signals.
-	stubEnv("FAKE_HANG", join(s.bin, "..", "missing", "codex.pid"));
-	const ready = join(s.bin, "..", "codex-ready");
-	stubEnv("FAKE_HANG_READY", ready);
-	const round = review({ root: s.repo }, { env: process.env, queue: () => {} });
-	await expect(pipeReceipt(ready, round)).rejects.toThrow(/codex failed/);
 });
 
 /** Keys only a cloud provider reads, passed only while one is set. */

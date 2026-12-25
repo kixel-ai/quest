@@ -1,14 +1,22 @@
+// How the review tests run the fake Codex and Claude Code CLIs (review-clis.ts), and the fixture clone they run in.
 import { test } from "bun:test";
-// The fake Codex and Claude Code CLIs and the fixture clone the review tests run them in.
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
+import { installed, type Transport } from "../src/review/process";
 import { flushReviews } from "../src/review/queue";
-import { configure, describedOutput, tempDir, template } from "./fixture";
+import { review as reviewWith } from "../src/review/review";
+import type { ReviewDependencies, ReviewOptions } from "../src/review/types";
+import { programEnvironment } from "../src/sys/program";
+import { configure, describedOutput, onTestEnd, tempDir, template } from "./fixture";
 import { configureIngest } from "./kixel-fakes";
+import { CLIS, FINDING } from "./review-clis";
+
+export { FINDING };
 
 /** The Kixel Quest every review run posts to, signed in by `setup`. */
 export const KIXEL = "https://kixel.example";
@@ -16,366 +24,104 @@ export const KIXEL = "https://kixel.example";
 /** The fake CLIs are shebang scripts found on a POSIX PATH, which Windows cannot run. */
 export const fakes = test.skipIf(process.platform === "win32");
 
-export const FINDING = {
-	file: "src/lib.ts",
-	line: 2,
-	severity: "high",
-	title: "Off by one",
-	body: "average([3]) is 0.",
-};
-
 export const CODEX_LOGGED_OUT =
 	"codex is not logged in to its default profile (CODEX_HOME is unset); run `codex login`";
 export const CLAUDE_LOGGED_OUT =
 	"claude is not logged in to its default profile (CLAUDE_CONFIG_DIR is unset); run `claude auth login`";
 
-/**
- * The findings turn's reply, `reply`: FAKE_REPLY, or one finding. A JSON reply without `earlier` settles
- * each earlier finding the prompt numbers as FAKE_DISPOSITION says, `fixed` by default, and a finding without
- * `carries` carries the next one kept open; those it leaves out are restated as listed, and one the prompt says the
- * reviewer already holds open is left out. One without `securityPass` reports it as its findings' titles say.
- */
-const REPLY = `
-const listed = /<earlier-findings>\\n([\\s\\S]*?)\\n<\\/earlier-findings>/.exec(stdin)?.[1] ?? "";
-const earlier = [...listed.matchAll(/^(\\d+)\\. /gm)].map((m) => ({
-	finding: Number(m[1]),
-	disposition: process.env.FAKE_DISPOSITION ?? "fixed",
-	reason: "Checked against the head.",
-}));
-let reply = (stdin.includes("<validation-error>") ? process.env.FAKE_REPAIR : undefined) ?? process.env.FAKE_REPLY ?? JSON.stringify({ score: 8, rationale: "Lands once the off-by-one is fixed.", findings: [${JSON.stringify(FINDING)}] });
-try {
-	const parsed = JSON.parse(reply);
-	if (parsed && typeof parsed === "object" && !("earlier" in parsed)) reply = JSON.stringify({ ...parsed, earlier });
-	// Each finding above low carries the next earlier one kept open, in order; the rest are new.
-	const final = { ...(typeof sent === "undefined" && { reviewed: true }), ...JSON.parse(reply) };
-	reply = JSON.stringify(final);
-	const kept = (Array.isArray(final.earlier) ? final.earlier : []).filter((each) => each.disposition === "open").map((each) => each.finding);
-	const carry = (f) => ("carries" in f ? f : { ...f, carries: f.severity === "low" ? null : (kept.shift() ?? null) });
-	if (Array.isArray(final.findings)) {
-		const own = /<own-findings>\\n([\\s\\S]*?)\\n<\\/own-findings>/.exec(stdin)?.[1].split("\\n") ?? [];
-		const findings = final.findings.filter((f) => !own.some((line) => line.endsWith(" " + f.title)));
-		if (earlier.length > 0) {
-			final.findings = findings.map(carry);
-			// The earlier ones kept open that the reply leaves out, as the prompt listed them.
-			const told = [...listed.matchAll(/^(\\d+)\\. (\\w+) (PR body|\\S+?)(?::(\\d+))? (.*)\\n {2}(.*)$/gm)];
-			if (!("earlier" in parsed))
-				for (const [, n, severity, file, line, title, body] of told.filter((each) => kept.includes(Number(each[1]))))
-					final.findings.push({ file, line: line ? Number(line) : null, severity, title, body, carries: Number(n) });
-		} else final.findings = findings;
-		reply = JSON.stringify(final);
-	}
-	if (Array.isArray(final.findings) && !("securityPass" in final)) reply = JSON.stringify({ ...JSON.parse(reply), securityPass: final.findings.some((f) => /^security pass:/i.test(f.title)) ? "failed" : "clear" });
-	if (parsed && typeof parsed === "object" && !("recommendation" in parsed)) reply = JSON.stringify({ ...JSON.parse(reply), recommendation: null });
-} catch {}
-`;
+/** A fake CLI's end: its exit status, or the signal that ended it. */
+class Ended {
+	constructor(
+		readonly code: number | null,
+		readonly signal: NodeJS.Signals | null = null,
+	) {}
+}
 
 /**
- * Records one call as its own file in FAKE_LOG, a directory, renamed into place
- * once whole, named by its microsecond start so the files sort in call order. A
- * fake the review aborts can die mid-write, and a partial line in one shared
- * log would break the reader.
+ * Answers a review's command lines with the fake CLIs in this process, as `run` answers with a child's: the CLI is
+ * found on PATH, given only PATH's absolute directories, and stopped by an abort or the line that settles its turn.
  */
-const LOG = `
-const logged = (call) => {
-	const name = Math.round((performance.timeOrigin + performance.now()) * 1000).toString() + "-" + process.pid;
-	const file = require("node:path").join(process.env.FAKE_LOG, name);
-	fs.writeFileSync(file + ".tmp", JSON.stringify(call));
-	fs.renameSync(file + ".tmp", file + ".json");
+export const inProcess: Transport = async (argv, cwd, env, stdin, { reader, signal } = {}) => {
+	signal?.throwIfAborted();
+	const name = argv[0]!;
+	installed(name, env);
+	const hanging = Object.keys(env).filter((key) => key.startsWith("FAKE_HANG") && env[key] !== undefined);
+	if (hanging.length > 0) throw new Error(`${hanging} synchronizes real processes; call spawned() in this test`);
+	let abort!: () => void;
+	const stopped = new Promise<never>((_, reject) => {
+		abort = () => reject(signal!.reason);
+	});
+	stopped.catch(() => {});
+	signal?.addEventListener("abort", abort, { once: true });
+	let stderr = "";
+	const end = (code: number | null, by?: NodeJS.Signals): never => {
+		throw new Ended(code, by);
+	};
+	const program = async () => {
+		// A real CLI starts only after its caller yields, so seats started together run together.
+		await new Promise(setImmediate);
+		signal?.throwIfAborted();
+		await CLIS[name]!({
+			argv: argv.slice(1),
+			stdin,
+			env: { ...programEnvironment(env) },
+			cwd,
+			out: (line) => {
+				if (reader?.line(line) === "end") end(null, "SIGTERM");
+			},
+			err: (line) => {
+				stderr += `${line}\n`;
+			},
+			exit: (code) => end(code),
+			die: async (by) => end(null, by),
+			hang: () => stopped,
+		});
+		return new Ended(0);
+	};
+	try {
+		const { code, signal: by } = await Promise.race([program(), stopped]).catch((error: unknown) => {
+			if (error instanceof Ended) return error;
+			throw error;
+		});
+		signal?.throwIfAborted();
+		return { code, signal: by, stderr, forwarded: false };
+	} finally {
+		signal?.removeEventListener("abort", abort);
+	}
 };
-`;
 
-/**
- * Fake reviewer CLIs. Each logs its argv, stdin, and the variables it was
- * given, then answers as the FAKE_* variables say. FAKE_LOGGED_OUT removes the
- * stored login, so only a credential variable the real CLI reads, or Claude
- * Code's switch to a cloud provider, authenticates; like the real ones,
- * `claude auth status` counts such a variable, and `codex login status` counts
- * CODEX_ACCESS_TOKEN but not CODEX_API_KEY, and a Codex turn sent to a custom
- * `model_provider` needs no login. FAKE_REJECTED has the API
- * reject the login in each turn with the real CLI's error, in the style it
- * names. FAKE_LIMITED fails a turn on the account's usage limit with the real
- * CLI's error, naming its reset unless set to `unknown`; Codex's `retried`
- * gives up on a 429, then sleeps through a routed pool's Retry-After, and `retried-reset` names its UTC reset;
- * its `tpm` fails each turn on a TPM rate limit that lifts in 0.05s, `tpm-once` only the first. FAKE_UNREACHABLE has Codex's provider refuse
- * connections, failing the turn once its retries are bounded. FAKE_FAILS limits FAKE_LOGGED_OUT, FAKE_REJECTED, and
- * FAKE_LIMITED to the harnesses and models it lists, comma-separated, so one
- * reviewer fails while the next runs. FAKE_REPLY replaces the
- * findings reply, FAKE_CODEX_REPLY Codex's alone, and FAKE_REPAIR the reply to a schema repair turn. FAKE_HANG_CLAUDE and FAKE_HANG_CODEX name FIFOs that a hanging reviewer signals on before its
- * peer reports a limit. FAKE_HANG_STATUS hangs Codex's status check. FAKE_HANG saves the first Codex attempt's PID and lets later turns run; FAKE_HANG_READY names a
- * FIFO that attempt then writes its PID to, once its SIGTERM handler is installed. Opening the Codex FIFO pairs the two turns before the PID write,
- * even when that write fails.
- */
-export const FAKES: Record<string, string> = {
-	claude: `
-const fs = require("node:fs");${LOG}
-const argv = process.argv.slice(2);
-const stdin = fs.readFileSync(0, "utf8");
-// The sandbox check, which no test counts as a call: FAKE_NO_SANDBOX says why the host has none.
-if (argv.includes("-p") && stdin === "") {
-	console.error(process.env.FAKE_NO_SANDBOX ? "Error: sandbox required but unavailable: " + process.env.FAKE_NO_SANDBOX : "Error: Input must be provided");
-	process.exit(1);
+/** The fake CLI `name` as a script for Node or Bun. */
+export function script(name: string): string {
+	const entry = fileURLToPath(new URL("review-cli-main.ts", import.meta.url));
+	const args = ["--target=node", "--format=cjs", "--define", `FAKE_CLI=${JSON.stringify(name)}`];
+	return execFileSync(process.execPath, ["build", entry, ...args], { encoding: "utf8" });
 }
-const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(CLAUDE|CODEX|ANTHROPIC|FAKE_HOST|PATH$)/.test(k)));
-// The directory --add-dir lets it read, as it stood.
-const extra = argv.includes("--add-dir") ? argv[argv.indexOf("--add-dir") + 1] : undefined;
-const readable = extra && Object.fromEntries(fs.readdirSync(extra).map((name) => [name, fs.readFileSync(require("node:path").join(extra, name), "utf8")]));
-const promptFile = argv[argv.indexOf("--append-system-prompt-file") + 1];
-const instructions = argv.includes("--append-system-prompt-file") ? fs.readFileSync(promptFile, "utf8") : undefined;
-// The checkout's src/lib.ts, so a test sees which head the turn read.
-const lib = fs.existsSync("src/lib.ts") ? fs.readFileSync("src/lib.ts", "utf8") : undefined;
-logged({ argv, stdin, env, cwd: process.cwd(), readable, instructions, lib });
-// FAKE_FAILS limits the FAKE_* failures to the harnesses, models, or model:effort pairs it lists.
-const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : argv.includes("-m") ? argv[argv.indexOf("-m") + 1] : undefined;
-const effort = argv.includes("--effort") ? argv[argv.indexOf("--effort") + 1] : undefined;
-const only = process.env.FAKE_FAILS?.split(",");
-const fake = (name) => (!only || only.includes("claude") || only.includes(model) || (effort && only.includes(model + ":" + effort)) ? process.env[name] : undefined);
-const credential = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"].some((k) => process.env[k]);
-const provider = Object.entries(process.env).some(([k, v]) => k.startsWith("CLAUDE_CODE_USE_") && v === "1");
-const loggedIn = !fake("FAKE_LOGGED_OUT") || credential || provider;
-if (argv[0] === "auth" && fake("FAKE_HANG_STATUS")) {
-	const hold = 'const [fifo, escape] = process.argv.slice(1); const fs = require("node:fs"); if (escape) fs.writeFileSync(fifo + ".pid", String(process.pid)); fs.openSync(fifo, "w"); setInterval(() => {}, 1000);';
-	require("node:child_process").spawn(process.execPath, ["-e", hold, fake("FAKE_HANG_STATUS"), process.env.FAKE_ESCAPE ?? ""], { stdio: "inherit", detached: !!process.env.FAKE_ESCAPE });
-	setInterval(() => {}, 1000);
-	return;
-}
-if (argv[0] === "auth") process.exit(loggedIn ? 0 : 1);
-const at = (flag) => argv[argv.indexOf(flag) + 1];
-if (process.env.FAKE_HANG_CLAUDE && argv.includes("--session-id") && !argv.includes("--json-schema")) {
-	fs.writeFileSync(process.env.FAKE_HANG_CLAUDE, "");
-	setInterval(() => {}, 1000);
-	return;
-}
-const result = (fields) => console.log(JSON.stringify({ type: "result", is_error: false, ...fields }));
-const rejected = fake("FAKE_REJECTED") ?? (loggedIn ? undefined : "status");
-if (rejected) {
-	const session_id = at("--session-id") ?? at("--resume");
-	if (rejected === "status") {
-		result({ session_id, is_error: true, api_error_status: 401, result: "Failed to authenticate. API Error: 401 Invalid bearer token" });
-	} else if (rejected === "stderr") {
-		console.error("Login expired · Please run /login");
-	} else {
-		result({ session_id, is_error: true, result: "OAuth token revoked · Please run /login" });
-	}
-	process.exit(1);
-}
-const required = argv.includes("--json-schema") ? (JSON.parse(at("--json-schema")).required ?? []) : [];
-const findingsTurn = argv.includes("--resume") || required.includes("findings");
-const sessionId = argv.includes("--resume") ? at("--resume") : at("--session-id");
-// A turn that prints an event and ends with no result: FAKE_NO_RESULT is an exit status, or a signal's name.
-const endsWithoutResult = () => {
-	const how = fake("FAKE_NO_RESULT");
-	if (how === undefined) return;
-	if (/^SIG/.test(how)) process.kill(process.pid, how);
-	else process.exit(Number(how));
-};
-// FAKE_NO_RESULT_TURN limits it to the findings turn. FAKE_NO_RESULT_ONCE makes only the first matching process fail.
-const noResultOnce = fake("FAKE_NO_RESULT_ONCE");
-if (fake("FAKE_NO_RESULT") && (findingsTurn || !process.env.FAKE_NO_RESULT_TURN) && (!noResultOnce || !fs.existsSync(noResultOnce))) {
-	if (noResultOnce) fs.writeFileSync(noResultOnce, "failed");
-	console.log(JSON.stringify({ type: "system", session_id: sessionId }));
-	endsWithoutResult();
-}
-// The limit hits the findings turn, after the review turn passed, or the first beside a hanging Codex, whose findings
-// the findings turn would wait for.
-if (fake("FAKE_LIMITED") && (findingsTurn || process.env.FAKE_HANG_CODEX)) {
-	const ready = process.env.FAKE_HANG_CODEX;
-	if (ready) {
-		// EOF without a ready byte means Codex failed before publishing its PID. Wait for cancellation.
-		const fd = fs.openSync(ready, "r");
-		const received = fs.readSync(fd, Buffer.alloc(1), 0, 1, null);
-		fs.closeSync(fd);
-		if (!received) {
-			setInterval(() => {}, 1000);
-			return;
-		}
-	}
-	if (fake("FAKE_LIMITED") !== "unknown") {
-		console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1900000000 } }));
-	}
-	result({ session_id: sessionId, is_error: true, result: "You've hit your weekly limit · resets Nov 5, 3pm (UTC)" });
-	process.exit(1);
-}
-const usage = { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 };
-if (argv.includes("--session-id") && !argv.includes("--json-schema")) {
-	result({
-		session_id: at("--session-id"),
-		result: "Found an off-by-one.",
-		...JSON.parse(process.env.FAKE_REVIEW_RESULT ?? "{}"),
-		usage,
-		modelUsage: {
-			"claude-small": { inputTokens: 1, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
-			"claude-big": { inputTokens: 10, outputTokens: 50, cacheReadInputTokens: 0, cacheCreationInputTokens: 90 },
-		},
+
+/** The fake CLIs as executables, built once for a file's tests of real processes. */
+const scripts = template((dir) => {
+	for (const name of Object.keys(CLIS))
+		writeFileSync(join(dir, name), `#!${process.execPath}\n${script(name)}`, { mode: 0o755 });
+});
+
+/** Run `s`'s fake CLIs as real child processes for the rest of the test, instead of {@link inProcess}. */
+export function spawned(s: Setup): Setup {
+	scripts(s.bin);
+	spawns = true;
+	onTestEnd(async () => {
+		spawns = false;
 	});
-} else {
-	${REPLY}
-	result({
-		session_id: sessionId,
-		result: reply,
-		structured_output: process.env.FAKE_REPLY ? undefined : JSON.parse(reply),
-		usage: { ...usage, input_tokens: 5, cache_read_input_tokens: 80, cache_creation_input_tokens: 15, output_tokens: 7 },
-		modelUsage: { "claude-big": { inputTokens: 15, outputTokens: 57 } },
-	});
+	return s;
 }
-`,
-	codex: `
-const fs = require("node:fs");${LOG}
-const argv = process.argv.slice(2);
-const stdin = fs.readFileSync(0, "utf8");
-const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(CLAUDE|CODEX|ANTHROPIC|FAKE_HOST|PATH$)/.test(k)));
-logged({ argv, stdin, env, cwd: process.cwd() });
-// FAKE_FAILS limits the FAKE_* failures to the harnesses, models, or model:effort pairs it lists.
-const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : argv.includes("-m") ? argv[argv.indexOf("-m") + 1] : undefined;
-const effort = argv.find((arg) => arg.startsWith("model_reasoning_effort="))?.split("=")[1]?.replace(/^"|"$/g, "");
-const only = process.env.FAKE_FAILS?.split(",");
-const fake = (name) => (!only || only.includes("codex") || only.includes(model) || (effort && only.includes(model + ":" + effort)) ? process.env[name] : undefined);
-// FAKE_HANG_STATUS names a FIFO that a descendant holds open, sharing the status check's pipes, while the check hangs.
-if (argv[0] === "login" && fake("FAKE_HANG_STATUS")) {
-	// FAKE_ESCAPE has it leave the check's process group, saving its PID beside the FIFO before opening it, so the PID
-	// is there once the FIFO's reader sees it open.
-	const hold = 'const [fifo, escape] = process.argv.slice(1); const fs = require("node:fs"); if (escape) fs.writeFileSync(fifo + ".pid", String(process.pid)); fs.openSync(fifo, "w"); setInterval(() => {}, 1000);';
-	require("node:child_process").spawn(process.execPath, ["-e", hold, fake("FAKE_HANG_STATUS"), process.env.FAKE_ESCAPE ?? ""], { stdio: "inherit", detached: !!process.env.FAKE_ESCAPE });
-	setInterval(() => {}, 1000);
-	return;
-}
-if (argv[0] === "login") process.exit(fake("FAKE_LOGGED_OUT") && !process.env.CODEX_ACCESS_TOKEN ? 1 : 0);
-// The sandbox check: FAKE_SANDBOX "broken" cannot start a command, as in a non-interactive session, and "open"
-// runs it unconfined; otherwise it starts and denies every write.
-if (argv[0] === "sandbox") {
-	const command = argv.slice(argv.indexOf("--") + 1);
-	if (process.env.FAKE_SANDBOX === "broken") process.exit(3);
-	if (process.env.FAKE_SANDBOX === "open")
-		process.exit(require("node:child_process").spawnSync(command[0], command.slice(1), { stdio: "inherit" }).status);
-	process.exit(command.at(-1) === "exit 0" ? 0 : 1);
-}
-const event = (value) => console.log(JSON.stringify(value));
-if (process.env.FAKE_CONFIG_WARNING) {
-	console.error("warning: Untrusted project-local configuration is disabled. Run codex exec --trust to allow project configuration and MCP servers for this and future chats in the project.");
-	if (process.env.FAKE_CONFIG_WARNING === "exit") process.exit(1);
-}
-const pid = process.env.FAKE_HANG;
-const ready = process.env.FAKE_HANG_CODEX;
-if (pid ? !fs.existsSync(pid) : ready && !fake("FAKE_LIMITED")) {
-	// Opening the FIFO waits for Claude's findings turn. Signal readiness only after the
-	// handler and marker are in place, without relying on an empty write followed by EOF.
-	const fd = ready ? fs.openSync(ready, "w") : undefined;
-	if (pid) {
-		fs.writeFileSync(pid, String(process.pid));
-		const published = process.env.FAKE_HANG_READY;
-		// A FIFO open blocks until its reader arrives. Keep SIGTERM's default action until then.
-		const receipt = published ? fs.openSync(published, "w") : undefined;
-		process.on("SIGTERM", () => setTimeout(() => process.exit(143), 300));
-		if (receipt !== undefined) {
-			fs.writeSync(receipt, String(process.pid));
-			fs.closeSync(receipt);
-		}
-	}
-	if (fd !== undefined) {
-		event({ type: "thread.started", thread_id: "thread-1" });
-		fs.writeSync(fd, "1");
-		fs.closeSync(fd);
-	}
-	setInterval(() => {}, 1000);
-	return;
-}
-// A custom provider authenticates itself, as with its own auth command, whatever the stored login.
-const custom = argv.some((arg) => arg.startsWith("model_provider="));
-const loggedIn = !fake("FAKE_LOGGED_OUT") || process.env.CODEX_API_KEY || process.env.CODEX_ACCESS_TOKEN || custom;
-const rejected = fake("FAKE_REJECTED") ?? (loggedIn ? undefined : "turn");
-if (rejected === "turn") {
-	const message = "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses";
-	event({ type: "thread.started", thread_id: "thread-1" });
-	event({ type: "error", message: "Reconnecting... 1/5 (" + message + ")" });
-	event({ type: "turn.failed", error: { message } });
-	process.exit(1);
-}
-if (rejected) {
-	console.error("Error: Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.");
-	process.exit(1);
-}
-if (fake("FAKE_UNREACHABLE")) {
-	event({ type: "thread.started", thread_id: "thread-1" });
-	event({ type: "error", message: "Reconnecting... 1/5 (Connection failed: error sending request)" });
-	// Codex reconnects forever unless its retries are bounded.
-	if (!argv.includes("features.unbounded_connection_retries=false")) setInterval(() => {}, 1000);
-	else {
-		event({ type: "turn.failed", error: { message: "Connection failed: error sending request" } });
-		process.exit(1);
-	}
-	return;
-}
-// A shared org's TPM limit, lifting in a fraction of a second: "tpm" every turn, "tpm-once" only the first.
-const tpmMarker = require("node:path").join(process.env.FAKE_LOG, "tpm-once");
-if (fake("FAKE_LIMITED") === "tpm" || (fake("FAKE_LIMITED") === "tpm-once" && !fs.existsSync(tpmMarker))) {
-	if (fake("FAKE_LIMITED") === "tpm-once") fs.writeFileSync(tpmMarker, "");
-	if (fake("FAKE_LIMITED") === "tpm-once" && ready) {
-		const fd = fs.openSync(ready, "w");
-		fs.writeSync(fd, "1");
-		fs.closeSync(fd);
-	}
-	const launches = require("node:path").join(process.env.FAKE_LOG, "tpm-launches");
-	fs.appendFileSync(launches, "1");
-	// The first launch fails only once Claude's review turn is running, so the limit cancels it mid-turn.
-	if (process.env.FAKE_HANG_CLAUDE && fs.readFileSync(launches, "utf8").length === 1) fs.readFileSync(process.env.FAKE_HANG_CLAUDE);
-	if (fake("FAKE_STDERR_401")) console.error("unexpected status 401 Unauthorized: Missing bearer or basic authentication in header");
-	const message = "rate limit exceeded: Rate limit reached for " + model + " in organization org-1 on tokens per min (TPM): Limit 30000, Used 29500, Requested 1200. Please try again in 0.05s. Visit https://platform.openai.com/account/rate-limits to learn more.";
-	event({ type: "thread.started", thread_id: "thread-1" });
-	// Like every failure, Codex reports it as a terminal error event too.
-	event({ type: "error", message });
-	event({ type: "turn.failed", error: { message } });
-	process.exit(1);
-}
-if (fake("FAKE_LIMITED") && fake("FAKE_LIMITED") !== "tpm-once") {
-	// A read of the FIFO blocks until Claude's review turn is running, with nothing to poll.
-	if (process.env.FAKE_HANG_CLAUDE) fs.readFileSync(process.env.FAKE_HANG_CLAUDE);
-	// An earlier attempt's credential error left in the output, which an explicit limit outranks and a bare 429 does not.
-	if (fake("FAKE_STDERR_401")) console.error("unexpected status 401 Unauthorized: Missing bearer or basic authentication in header");
-	// Redacted from real Codex turns that failed after #2187.
-	const message = fake("FAKE_LIMITED") === "retried"
-		? "exceeded retry limit, last status: 429 Too Many Requests"
-		: fake("FAKE_LIMITED") === "retried-reset"
-		? "exceeded retry limit, last status: 429 Too Many Requests. Try again at 2026-12-18 11:17:51 UTC."
-		: fake("FAKE_LIMITED") === "unknown"
-		? "You've hit your usage limit."
-		: "You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 5th, 2026 3:15 PM.";
-	event({ type: "thread.started", thread_id: "thread-1" });
-	if (fake("FAKE_LIMITED") === "retried" || fake("FAKE_LIMITED") === "retried-reset") {
-		if (fake("FAKE_STDERR_401") === "before-message") event({ type: "item.completed", item: { type: "agent_message", text: "Checking." } });
-		event({ type: "error", message: "Reconnecting... 1/5 (" + message + ")" });
-		// A gateway or custom provider's pool sets Retry-After to its reset, which Codex sleeps through.
-		if (argv.some((arg) => /^(openai_base_url|model_provider)=/.test(arg))) setInterval(() => {}, 1000);
-		else {
-			event({ type: "turn.failed", error: { message } });
-			process.exit(1);
-		}
-		return;
-	}
-	event({ type: "error", message });
-	event({ type: "turn.failed", error: { message } });
-	process.exit(1);
-}
-const message = (text) => event({ type: "item.completed", item: { type: "agent_message", text } });
-const zero = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 };
-if (argv[1] === "review") {
-	// Native review reports only the parent ID. Its child reads the diff and returns a summary.
-	event({ type: "thread.started", thread_id: "parent" });
-	message(JSON.stringify({ findings: [], overall_correctness: "patch is correct" }));
-	event({ type: "turn.completed", usage: zero });
-} else {
-	// The test's first findings session has a fixed ID, and each later one its own.
-	const first = require("node:path").join(process.env.FAKE_LOG, "thread-1");
-	const threadId = argv[1] === "resume" ? process.env.FAKE_REPAIR_SESSION ?? argv.at(-2)
-		: stdin.startsWith("The branch is now at ") || fs.existsSync(first) ? "thread-" + require("node:crypto").randomUUID().slice(0, 8) : "thread-1";
-	fs.writeFileSync(first, "");
-	event({ type: "thread.started", thread_id: threadId });
-	message("Checking the findings.");
-	if (process.env.FAKE_CODEX_REPLY) var sent = (process.env.FAKE_REPLY = process.env.FAKE_REPAIR = process.env.FAKE_CODEX_REPLY);
-	${REPLY}
-	message(threadId === "parent" ? JSON.stringify({ reviewed: false, score: 9, rationale: "No reads.", findings: [] }) : reply);
-	event({ type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 80, output_tokens: 7 } });
-}
-`,
-};
+
+/** Whether the running test spawns the fake CLIs. */
+let spawns = false;
+
+/** The transport for a review: the fakes in this process, unless the test spawns them or, as on Windows, its own. */
+const transport = (): Transport | undefined => (process.platform === "win32" || spawns ? undefined : inProcess);
+
+/** Review with the fake CLIs, outside the command. */
+export const review = (options: ReviewOptions, deps: Omit<ReviewDependencies, "transport">) =>
+	reviewWith(options, { ...deps, transport: transport() });
 
 /** Without Git's background maintenance, whose lock file comes and goes while a test lists files. */
 export const git = (dir: string, ...args: string[]) =>
@@ -455,11 +201,12 @@ const BASE_INSTRUCTIONS = "BASE-ROOT rule\n";
 const fixture = template((dir) => {
 	const bin = join(dir, "bin");
 	mkdirSync(bin);
+	// Found on PATH as the real CLIs are, though only `spawned` makes them runnable.
 	if (process.platform !== "win32")
-		for (const [name, body] of Object.entries(FAKES)) {
-			writeFileSync(join(bin, name), `#!${process.execPath}\n${body}`);
-			chmodSync(join(bin, name), 0o755);
-		}
+		for (const name of Object.keys(CLIS))
+			writeFileSync(join(bin, name), `#!/bin/sh\necho "${name}: call spawned() to run it" >&2\nexit 97\n`, {
+				mode: 0o755,
+			});
 	const origin = join(dir, "origin.git");
 	// Without Git's sample hooks, which every copy would carry.
 	execFileSync("git", ["init", "-q", "--template=", "--bare", "-b", "main", origin]);
@@ -619,6 +366,7 @@ export async function questFrom(
 			stderr += text;
 		},
 		entry,
+		transport: transport(),
 	};
 	const code = await main(args, out);
 	describedOutput(args, stdout);

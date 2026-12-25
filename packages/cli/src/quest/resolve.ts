@@ -100,6 +100,22 @@ export function resolveFile(ours: string, base: string, theirs: string, options:
 	return conflicts;
 }
 
+/** `quest resolve`'s exit status, passing `warn` why it failed. */
+export function resolveStatus(
+	[ours, base, theirs]: [ours: string, base: string, theirs: string],
+	options: ResolveOptions,
+	warn: (message: string) => void,
+): 0 | 1 | 2 {
+	try {
+		return resolveFile(ours, base, theirs, options) > 0 ? 1 : 0;
+	} catch (error) {
+		warn(error instanceof Error ? error.message : String(error));
+		// Exit 1 means conflicts remain, so git keeps both sides of a binary file; above it sends the
+		// driver to git merge-file.
+		return error instanceof BinaryFile ? 1 : 2;
+	}
+}
+
 /** `git merge-file --diff3`'s merge of the files at `paths`, ours, base, and theirs, which hold `texts`. */
 function mergeFile(paths: string[], texts: string[]): Chunk[] {
 	// Markers longer than any run of their characters that opens a line, so no line of the files reads as one.

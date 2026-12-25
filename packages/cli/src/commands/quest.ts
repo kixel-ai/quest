@@ -42,7 +42,7 @@ import { plan } from "../pr/next/plan";
 import { nextLine } from "../pr/next/render";
 import { notUpstream, releaseQuest, skipped, startQuest } from "../pr/start";
 import { fixQuests, moveQuests, type Report, removeQuest } from "../quest/move";
-import { BinaryFile, type ResolveOptions, resolveFile } from "../quest/resolve";
+import { type ResolveOptions, resolveStatus } from "../quest/resolve";
 import { checkoutRoot } from "../quest/rules";
 import { referenced, referenceFindings, stubFindings } from "../quest/setup";
 import { checkout, collect, load, type Snapshot, snapshot, under } from "../quest/tree";
@@ -692,13 +692,6 @@ export function registerResolve(cli: Cli): void {
 		.option("--base-label <label>", "Ancestor conflict label (git's %S; default: base)")
 		.option("--theirs-label <label>", "Their conflict label (git's %Y; default: theirs)")
 		.action((ours: string, base: string, theirs: string, options: ResolveOptions) => {
-			try {
-				if (resolveFile(ours, base, theirs, options) > 0) outcome.code = 1;
-			} catch (error) {
-				warn(error instanceof Error ? error.message : String(error));
-				// Exit 1 means conflicts remain, so git keeps both sides of a binary file; above it sends the
-				// driver to git merge-file.
-				outcome.code = error instanceof BinaryFile ? 1 : 2;
-			}
+			outcome.code = resolveStatus([ours, base, theirs], options, warn);
 		});
 }

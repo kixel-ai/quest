@@ -7,7 +7,7 @@ import { codexRoute } from "../codex-route";
 import { ReviewerUnavailableError } from "../errors";
 import { LOGINS, strippedEnvironment } from "../harness";
 import { CAPACITY, codexReset, LIMIT, RATE_LIMITED, RETRIED_429, retryAfter } from "../limit";
-import { run, workspace } from "../process";
+import { type Transport, workspace } from "../process";
 import type { Usage } from "../types";
 import { count, json, record, text } from "../values";
 import type { Context, Reply, Reviewer } from "./types";
@@ -142,13 +142,17 @@ const CODEX_WINDOWS_SANDBOX = ["-c", 'windows.sandbox="mxc"', "-c", "windows.all
  * makes would fail instead. `codex sandbox` has no `--ignore-user-config`, so it runs on an empty home, needing no login,
  * and the review's stripped environment.
  */
-export async function codexSandbox(userEnv: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void> {
+export async function codexSandbox(
+	transport: Transport,
+	userEnv: NodeJS.ProcessEnv,
+	signal?: AbortSignal,
+): Promise<void> {
 	const dir = workspace({ "home/.keep": "" }, userEnv, "codex");
 	const env = { ...strippedEnvironment(userEnv), CODEX_HOME: join(dir, "home") };
 	const windows = process.platform === "win32";
 	try {
 		const sandboxed = (command: string) =>
-			run(
+			transport(
 				[
 					"codex",
 					"sandbox",

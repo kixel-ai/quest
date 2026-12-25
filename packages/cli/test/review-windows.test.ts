@@ -4,10 +4,9 @@ import { existsSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer } from "node:net";
 import { join } from "node:path";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
-import { review } from "../src/review/review";
 import { alive, signalProcess } from "../src/sys/program";
 import { onTestEnd } from "./fixture";
-import { FAKES, quest, setup, write } from "./review-fakes";
+import { quest, review, script, setup, write } from "./review-fakes";
 
 const windows = test.if(process.platform === "win32");
 const instructions = `Use 100% of the evidence.\n${"Keep reviewer arguments intact.\n".repeat(1200)}`;
@@ -59,12 +58,12 @@ for (const [install, shim] of [
 ] as const) {
 	windows(`review runs Claude through its ${install} with a long, multiline base prompt`, async () => {
 		const s = setup(null, instructions);
-		const script = join(s.bin, "review fixture.cjs");
-		writeFileSync(script, FAKES.claude!);
+		const fixture = join(s.bin, "review fixture.cjs");
+		writeFileSync(fixture, script("claude"));
 		if (shim === null) {
 			execFileSync(
 				process.execPath,
-				["build", "--compile", "--no-compile-autoload-dotenv", script, "--outfile", join(s.bin, "claude.exe")],
+				["build", "--compile", "--no-compile-autoload-dotenv", fixture, "--outfile", join(s.bin, "claude.exe")],
 				{ stdio: "pipe" },
 			);
 		} else {
@@ -100,9 +99,9 @@ windows("review rejects arbitrary batch code before running it", async () => {
 function shimmed() {
 	const s = setup();
 	write(s.bin, "claude.cmd", npm9);
-	write(s.bin, "review fixture.cjs", FAKES.claude!);
+	write(s.bin, "review fixture.cjs", script("claude"));
 	write(s.bin, "codex.cmd", npm9.replace("review fixture.cjs", "codex fixture.cjs"));
-	write(s.bin, "codex fixture.cjs", FAKES.codex!);
+	write(s.bin, "codex fixture.cjs", script("codex"));
 	stubEnv("FAKE_REPLY", JSON.stringify(clean));
 	return s;
 }
@@ -168,7 +167,7 @@ windows("a review aborts the whole reviewer process tree and releases its branch
 		server.listen(0, "127.0.0.1", resolve);
 	});
 	write(s.bin, "claude.cmd", npm9);
-	write(s.bin, "probe.cjs", FAKES.claude!);
+	write(s.bin, "probe.cjs", script("claude"));
 	write(
 		s.bin,
 		"review fixture.cjs",
@@ -205,7 +204,7 @@ windows("a review aborts the whole reviewer process tree and releases its branch
 		await running.catch(() => {});
 	}
 	// The interrupted run finished cleaning up, so a second reaches the reviewer.
-	write(s.bin, "review fixture.cjs", FAKES.claude!);
+	write(s.bin, "review fixture.cjs", script("claude"));
 	const again = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", "claude");
 	expect(again.code, again.stderr).toBe(0);
 });

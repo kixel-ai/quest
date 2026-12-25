@@ -7,7 +7,7 @@ import { claudeSandbox, confinable, nameable, requiredSandbox } from "../claude-
 import { ReviewerUnavailableError } from "../errors";
 import { LOGINS } from "../harness";
 import { LIMIT } from "../limit";
-import { printed } from "../process";
+import { printed, type Transport } from "../process";
 import { count, digest, enabled, json, record, set, text } from "../values";
 import type { Context, Reply, Reviewer, Turn } from "./types";
 
@@ -45,8 +45,8 @@ const authorizes = (headers: string | undefined) =>
  */
 export const claude: Reviewer = {
 	status: ["claude", "auth", "status"],
-	supported: async (dir, env, signal) => {
-		if (confinable()) await startsSandbox(dir, env, signal);
+	supported: async (transport, dir, env, signal) => {
+		if (confinable()) await startsSandbox(transport, dir, env, signal);
 	},
 	login: LOGINS.claude.command,
 	profile: "CLAUDE_CONFIG_DIR",
@@ -185,9 +185,14 @@ export const claude: Reviewer = {
  * Refuse a host whose sandbox Claude Code cannot start. Asked of the CLI, whose install may bring its own `bwrap`: given
  * no prompt, it ends before any model call, and names a missing sandbox before a missing prompt.
  */
-async function startsSandbox(dir: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void> {
+async function startsSandbox(
+	transport: Transport,
+	dir: string,
+	env: NodeJS.ProcessEnv,
+	signal?: AbortSignal,
+): Promise<void> {
 	const argv = ["claude", "-p", "--setting-sources", "", "--settings", requiredSandbox];
-	const refused = /^.*sandbox required but unavailable.*$/im.exec(await printed(argv, dir, env, signal));
+	const refused = /^.*sandbox required but unavailable.*$/im.exec(await printed(transport, argv, dir, env, signal));
 	if (refused) throw new ReviewerUnavailableError("claude", "not supported", refused[0].trim());
 }
 

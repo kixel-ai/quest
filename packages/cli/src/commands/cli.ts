@@ -19,6 +19,7 @@ import { holdEnds, recordHold, type TakenHold } from "../pr/hold-owners";
 import { landingCheck } from "../pr/landed";
 import { type ReadCredential, readTokenResolver } from "../pr/read-token";
 import { GitHubWrites } from "../pr/writes";
+import type { Transport } from "../review/process";
 import { version } from "../sys/version";
 import { startFlush } from "../telemetry/flush";
 import { nonEmpty } from "./arguments";
@@ -29,6 +30,8 @@ export interface Output {
 	stderr(text: string): void;
 	/** The files the running quest executes from, so `review` and `merge` can tell a PR's own build; none under test. */
 	entry?: string[];
+	/** Answers for the reviewers' CLIs under test; child processes run them otherwise. */
+	transport?: Transport;
 }
 
 /** A failure the user caused rather than the command, reported as a usage error. */

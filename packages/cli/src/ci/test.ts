@@ -103,6 +103,8 @@ export interface TestOptions {
 	os: Host[];
 	/** Stop every task at the first failure. */
 	failFast: boolean;
+	/** How many milliseconds a task fail-fast stopped has before it is killed, `CANCEL_GRACE` by default. */
+	grace?: number;
 	/**
 	 * On a `pr` or `gate` run, finish the `fast` phase's tests before starting any `main` task, and skip those after a
 	 * `fast` failure; false runs both phases at once, as other tiers always do.
@@ -1204,7 +1206,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				if (outcome === "failed" && options.failFast && !stopping) {
 					stopping = true;
 					signalAll("SIGTERM");
-					failFastKill = setTimeout(() => signalAll("SIGTERM"), CANCEL_GRACE);
+					failFastKill = setTimeout(() => signalAll("SIGTERM"), options.grace ?? CANCEL_GRACE);
 				}
 			};
 			/**

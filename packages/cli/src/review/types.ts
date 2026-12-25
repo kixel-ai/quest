@@ -8,6 +8,7 @@ import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import type { recorded } from "../telemetry/models-record";
 import type { Skip } from "./errors";
 import { REVIEW_HARNESSES, type ReviewHarness } from "./harness";
+import type { Transport } from "./process";
 
 export const SEVERITIES = ["high", "medium", "low"] as const;
 
@@ -193,6 +194,8 @@ export interface ReviewFloor {
 
 export interface ReviewDependencies {
 	env: NodeJS.ProcessEnv;
+	/** Runs the reviewers' CLIs, as child processes by default. */
+	transport?: Transport;
 	/**
 	 * The `## Models` record of the open PR from `branch` into `base`, or null when it has none; without
 	 * it, only the options pick the reviewer.
