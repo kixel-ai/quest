@@ -395,33 +395,6 @@ repository, the pinned PR's `quest/*` branch is deleted too, if it is still at
 that commit, even when the PR was already closed unmerged. A failure is logged
 and skipped, never holding the queue.
 
-## List unpublished security advisories with `quest advisories`
-
-`quest advisories [--remote <name>] [--json]` lists the triage and draft
-security advisories of the GitHub repository a remote (default `origin`) names,
-with each temporary private fork's open PRs, read straight from GitHub on your
-token. It only reads, and caches, logs, and sends nothing: no response
-cache, no Kixel Quest. It leaves out summaries and descriptions,
-which minimizes accidental exposure when a listing is pasted, and never feeds
-private-fork PRs into `/quest-run` or `quest review`.
-
-```sh
-quest advisories
-quest advisories --json
-```
-
-GitHub shows unpublished advisories only to administrators, security managers,
-and advisory collaborators, and answers anyone else with an empty list, so an
-empty result reads `0 draft/triage advisories visible to this token`. A 403 or
-404 on the listing fails with exit 1, naming the `repository_advisories:read`
-permission and carrying GitHub's message, instead of reporting none; a fork whose PRs GitHub refuses reads
-`pulls unavailable` rather than 0 PRs.
-
-`--json` prints an array of `{ghsaId, state, severity, createdAt, updatedAt, url,
-privateFork}`. `privateFork` is null or `{repository, url, pulls}`, whose `pulls`
-is `{status: "listed", pulls: [{number, url, draft, updatedAt}]}`, or
-`{status: "unavailable", http}` when GitHub refuses the fork.
-
 ## Own a pull request
 
 Before pushing to an existing PR, a session runs `quest iterate` to check

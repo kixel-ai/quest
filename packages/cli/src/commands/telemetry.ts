@@ -14,7 +14,7 @@ import {
 	type Size,
 } from "@kixel-ai/quest-core";
 import { GitHub } from "@kixel-ai/quest-github/client";
-import { Argument, InvalidArgumentError, Option } from "commander";
+import { Argument, Option } from "commander";
 import { currentRepository } from "../pr/claims";
 import { readWaits } from "../pr/waits";
 import { iterateEntry, readPullWriters } from "../pr/writers";
@@ -24,7 +24,6 @@ import { removeSender } from "../sys/service";
 import { type FlushDependencies, flush, RECORDS_INTERVAL, schedule } from "../telemetry/flush";
 import { implementerLine, invokingSession, sessionWriter } from "../telemetry/implementer";
 import { QUERY_TOKEN, query, SCHEMA_SQL, SERVER_URL } from "../telemetry/query";
-import { resendLines, resendMissing } from "../telemetry/resend";
 import { type RouteOptions, routeCommand, routeOptions } from "../telemetry/route-command";
 import { BACKOFF_START, background, parseInstant, reportIncident } from "../telemetry/send";
 import { pricingKey, runTokenMax } from "../telemetry/sessions";
@@ -123,17 +122,9 @@ export function registerQuery(cli: Cli): void {
 		});
 }
 
-interface FlushOptions {
-	repriceIncomplete?: boolean;
-	since?: number;
-	resendMissing?: string[];
-	dryRun?: boolean;
-	schedule?: boolean;
-}
-
 /** Register `quest records`. */
 export function registerRecords(cli: Cli): void {
-	const { flushRecords, github, print, program, root, settle, warn } = cli;
+	const { github, print, program, root, settle, warn } = cli;
 	const recordsCommand = program.command("records").summary("Send agent sessions' records to Kixel Quest");
 	routeCommand(recordsCommand.command("route"))
 		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
@@ -172,40 +163,13 @@ export function registerRecords(cli: Cli): void {
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 1 when any step failed.\n\n" +
 				`${DOCS}/telemetry.md#session-records`,
 		)
-		.option(
-			"--reprice-incomplete",
-			"First price again the incomplete records the ingest server stores for this host's transcripts",
-		)
-		.option(
-			"--since <date>",
-			"The first local date to price again (default: all), or, with --resend-missing, to look from, as YYYY-MM-DD",
-			(value) => {
-				if (parseInstant(`${value}T00:00:00Z`) === null) throw new InvalidArgumentError("a date must be YYYY-MM-DD");
-				return new Date(`${value}T00:00:00`).getTime();
-			},
-		)
-		.option(
-			"--resend-missing <owner/repo>",
-			"First queue this host's sessions of the repository since --since that the ingest server never stored; repeatable",
-			(value: string, all: string[] = []) => {
-				if (!/^[\w.-]+\/[\w.-]+$/.test(value)) throw new InvalidArgumentError("a repository must be owner/repo");
-				return [...all, value.toLowerCase()];
-			},
-		)
-		.option("--dry-run", "With --resend-missing, print what it would send, and queue and send nothing")
 		.addOption(
-			new Option("--schedule", "Pass until nothing asks for another, as the flush Quest starts in the background does")
-				.conflicts(["repriceIncomplete", "resendMissing"])
-				.hideHelp(),
+			new Option(
+				"--schedule",
+				"Pass until nothing asks for another, as the flush Quest starts in the background does",
+			).hideHelp(),
 		)
-		.action((options: FlushOptions) => {
-			if (options.repriceIncomplete && options.resendMissing)
-				throw new UsageError("--reprice-incomplete and --resend-missing are separate backfills; run one at a time");
-			if (options.since !== undefined && !options.repriceIncomplete && !options.resendMissing)
-				throw new UsageError("--since only applies with --reprice-incomplete or --resend-missing");
-			if (options.resendMissing && options.since === undefined) throw new UsageError("--resend-missing needs --since");
-			if (options.dryRun && !options.resendMissing)
-				throw new UsageError("--dry-run only applies with --resend-missing");
+		.action((options: { schedule?: boolean }) => {
 			background();
 			const log = (line: string) => print(`${new Date().toISOString()} ${line}`);
 			const deps: FlushDependencies = {
@@ -221,21 +185,7 @@ export function registerRecords(cli: Cli): void {
 				lock: lockFile,
 				sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 			};
-			const resend = options.resendMissing && {
-				repositories: options.resendMissing,
-				since: options.since!,
-			};
-			if (resend && options.dryRun) {
-				settle(resendMissing(deps, resend, { dryRun: true }), (report) => {
-					for (const line of resendLines(report, true)) log(line);
-					return 0;
-				});
-				return;
-			}
-			const backfill = options.repriceIncomplete
-				? { reprice: { since: options.since ?? null }, followUp: flushRecords }
-				: resend && { resend, followUp: flushRecords };
-			settle(options.schedule ? schedule(deps, log) : flush(deps, log, backfill), (ok) => (ok ? 0 : 1));
+			settle((options.schedule ? schedule : flush)(deps, log), (ok) => (ok ? 0 : 1));
 		});
 	recordsCommand
 		.command("install")

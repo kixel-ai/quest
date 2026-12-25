@@ -384,13 +384,6 @@ test("unblocked starts every code quest on its size's Claude writer, outside any
 	}
 });
 
-test("unblocked explains the count on a terminal, including NO_COLOR", () => {
-	const result = Tree.baseline().runOn({ colour: false }, "unblocked");
-	expect(result.code).toBe(0);
-	expect(result.stdout).toContain("other prerequisites may remain");
-	expect(result.stdout).toContain("1\tquest/m0/epic/one.md\n");
-});
-
 test("unblocked returns an empty JSON array for an empty milestone", () => {
 	const tree = Tree.baseline().remove("quest/m0/epic").write("quest/m0/README.md", "# M0\n\n## Goal\n\nWork.\n");
 	expect(tree.run("unblocked", "--json")).toEqual({ code: 0, stdout: "[]\n", stderr: "" });

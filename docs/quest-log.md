@@ -78,16 +78,11 @@ $ quest --root examples/export unblocked --json --limit 1
 [{"path":"quest/m0/export.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-6","effort":"medium"},{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"},{"harness":"agy","model":"gemini-4-neon","effort":"medium"}]}]
 ```
 
-Given a path, `unblocked` shows what blocks that quest instead. On a terminal, a
-yellow `!` marks a ready quest and a grey `!` a blocked one, and each size
-label takes its colour, like loot rarity: XS grey, S green, M blue, L purple,
-and XL orange (your terminal's yellow). Set `NO_COLOR` to keep the layout
-without colours. Piped, a path prints that quest's blockers as plain text, with
-an explanation on stderr; no blockers means no stdout. It exits zero for both
+Given a path, `unblocked` shows what blocks that quest instead. It prints them
+on stdout, with an explanation on stderr; no blockers means no stdout. It exits zero for both
 ready and blocked quests; a nonzero exit means the command failed.
 
-Each plain output line contains the count, a tab, and the path. On a terminal,
-a heading explains the count. `--json` prints an ordered array, including `[]`
+Each plain output line contains the count, a tab, and the path. `--json` prints an ordered array, including `[]`
 when no quests are ready, and gives each quest the `hosts` its `## Hosts`
 section names as `{os, arch, nix}`, the `size` whose list ranks it, its model `role` (`code` by default, or `advice` from `## Role`), its writer A/B `arm` and
 `cohort`, and the ranked `models` that run it, as [Route work by size](routing.md)

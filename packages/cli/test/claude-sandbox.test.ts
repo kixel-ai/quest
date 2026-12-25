@@ -5,7 +5,6 @@ import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
 import { worktreeEnvironment } from "../src/review/base";
 import { claudeSandbox } from "../src/review/claude-sandbox";
 import { ReviewerUnavailableError } from "../src/review/errors";
-import { exportHead } from "../src/review/export";
 import { claudeFlags } from "../src/review/harnesses/claude";
 import { readiness } from "../src/review/host";
 import { tempDir } from "./fixture";
@@ -58,12 +57,11 @@ test.skipIf(process.platform === "win32")(
 	},
 );
 
-test.skipIf(process.platform === "win32")("a scratch checkout's commands read the objects it borrows", () => {
+test.skipIf(process.platform === "win32")("a checkout's commands read the objects it borrows", () => {
 	const { home, main } = layout();
-	const scratch = join(home, "scratch");
-	mkdirSync(scratch);
-	exportHead(main, "HEAD", join(scratch, "checkout"), "keep");
-	const { sandbox } = confine(join(scratch, "checkout"), { HOME: home });
+	const checkout = join(home, "checkout");
+	git(home, "clone", "-q", "--shared", main, checkout);
+	const { sandbox } = confine(checkout, { HOME: home });
 	expect(sandbox.filesystem.allowRead).toContain(join(main, ".git", "objects"));
 	expect(sandbox.filesystem.allowRead).not.toContain(join(main, ".git"));
 });

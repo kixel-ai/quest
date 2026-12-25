@@ -8,7 +8,6 @@ import { registerCache, registerCi, registerFmt, registerGate, registerTest } fr
 import { type Cli, createCli, type Output, UsageError } from "./commands/cli";
 import { registerInit, registerSetup, registerUninstall, registerUpgrade } from "./commands/install";
 import {
-	registerAdvisories,
 	registerIterate,
 	registerMerge,
 	registerPr,
@@ -49,7 +48,6 @@ const COMMANDS: ((cli: Cli) => void)[] = [
 	registerReady,
 	registerMerge,
 	registerRelease,
-	registerAdvisories,
 	registerPr,
 	registerModels,
 	registerImplementer,

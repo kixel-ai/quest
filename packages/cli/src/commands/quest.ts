@@ -70,7 +70,7 @@ const report =
 
 /** What the quest commands read of the tree. */
 function treeHelpers(cli: Cli) {
-	const { outcome, print, root, theme, warn } = cli;
+	const { outcome, print, root, warn } = cli;
 	/** The quest document `path` names, as the tree writes it, as the shell completes it, or as a filesystem path. */
 	const locate = (docs: Doc[], path: string): Doc | null => {
 		const inside = withinRoot(root(), path);
@@ -92,17 +92,12 @@ function treeHelpers(cli: Cli) {
 		return findings.length === 0;
 	};
 
-	/** Print what blocks `doc`, its `## Waiting` items and its epics' included: the themed log on a terminal, else the blocker list with advice on stderr. */
+	/** Print what blocks `doc`, its `## Waiting` items and its epics' included, with advice on stderr. */
 	const explain = (docs: Doc[], doc: Doc, path: string) => {
 		const found = [...blockers(docs, doc, today()), ...waitBlockers(docs, doc)];
-		if (theme) {
-			// The themed log already names every blocker; stderr keeps only the advice.
-			for (const line of theme.blockers(new Map(docs.map((d) => [d.path, d])), doc, found)) print(line);
-		} else {
-			for (const blocker of found) {
-				for (const line of renderBlocker(blocker)) print(line);
-				warn(`blocked by ${label(blocker)}`);
-			}
+		for (const blocker of found) {
+			for (const line of renderBlocker(blocker)) print(line);
+			warn(`blocked by ${label(blocker)}`);
 		}
 		if (found.length > 0 && blockers(docs, doc, today()).length === 0) {
 			// Only waits remain: settling them, not splitting the plan, is what lets it start.
@@ -126,7 +121,7 @@ function treeHelpers(cli: Cli) {
 
 /** Register `quest check`. */
 export function registerCheck(cli: Cli): void {
-	const { outcome, print, program, root, theme, warn } = cli;
+	const { outcome, print, program, root, warn } = cli;
 	program
 		.command("check")
 		.summary("Report every structural mistake in the tree; exit non-zero if any")
@@ -171,7 +166,7 @@ export function registerCheck(cli: Cli): void {
 			];
 			if (findings.length === 0 && repository.length === 0) {
 				const count = collect(root()).length;
-				print(theme ? theme.checked(count) : `quest: ${count} documents ok`);
+				print(`quest: ${count} documents ok`);
 				return;
 			}
 			for (const finding of findings) warn(formatFinding(finding));
@@ -182,7 +177,7 @@ export function registerCheck(cli: Cli): void {
 
 /** Register `quest unblocked`. */
 export function registerUnblocked(cli: Cli): void {
-	const { claimDependencies, print, program, root, settle, theme, warn } = cli;
+	const { claimDependencies, print, program, root, settle, warn } = cli;
 	const { explain, find, valid } = treeHelpers(cli);
 	program
 		.command("unblocked")
@@ -190,7 +185,7 @@ export function registerUnblocked(cli: Cli): void {
 		.description(
 			"Rank ready quests by milestone, then by how many quests transitively depend on each, then by path. " +
 				"Quests with a ## Waiting item on them or their epics are left out; quest waiting lists those. Given " +
-				"a path, print what blocks that quest instead, or, piped, nothing when it is ready.\n\n" +
+				"a path, print what blocks that quest instead, or nothing when it is ready.\n\n" +
 				"Prints a count and path per line. --json prints {path, dependents, hosts, size, role, arm, cohort, " +
 				"models} objects, whose models rank the entries that run the quest. Stderr names the waits that " +
 				"stall blocked quests.\n\n" +
@@ -232,7 +227,6 @@ export function registerUnblocked(cli: Cli): void {
 						);
 						return;
 					}
-					if (theme) print("Ready quests by milestone and downstream impact (other prerequisites may remain):");
 					for (const quest of shown) print(`${quest.dependents}\t${quest.path}`);
 				};
 				if (!options.unclaimed) {
@@ -273,7 +267,7 @@ export function registerUnblocked(cli: Cli): void {
 
 /** Register `quest waiting`. */
 export function registerWaiting(cli: Cli): void {
-	const { claimDependencies, print, program, root, settle, theme, warn } = cli;
+	const { claimDependencies, print, program, root, settle, warn } = cli;
 	const { valid } = treeHelpers(cli);
 	program
 		.command("waiting")
@@ -329,7 +323,6 @@ export function registerWaiting(cli: Cli): void {
 						);
 						return;
 					}
-					if (theme) print("Quests and drafts waiting, the maintainer's first, by milestone and downstream impact:");
 					for (const quest of found) {
 						for (const wait of quest.waits) {
 							const marker = options.check ? `${evidenceColumn(wait.evidence)}\t` : "";

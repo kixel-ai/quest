@@ -9,9 +9,8 @@ import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
 import { pullView } from "@kixel-ai/quest-github/view";
 import { type Command, Option } from "commander";
 import { OWN_MERGE, runsFromCheckout, runsFromHead } from "../ci/own-build";
-import { advisories, advisoryLines, advisoryReader } from "../pr/advisories";
 import { resolvePulls, same, upstream } from "../pr/claims";
-import { gitHubToken, readRemote, remoteRepository, requireRemote } from "../pr/github";
+import { requireRemote } from "../pr/github";
 import { forgetHold } from "../pr/hold-owners";
 import { currentBranch, landingCheck } from "../pr/landed";
 import { pullFileLines, runawayRotationLine, runawayStatusLine, statusLines, viewLines } from "../pr/status";
@@ -370,43 +369,6 @@ export function registerRelease(cli: Cli): void {
 					warn(`cannot forget who held the PR: ${error instanceof Error ? error.message : String(error)}`);
 				}
 			});
-		});
-}
-
-/** Register `quest advisories`. */
-export function registerAdvisories(cli: Cli): void {
-	const { print, program, root, settle, warn } = cli;
-	program
-		.command("advisories")
-		.summary("List a repository's draft and triage security advisories and their private forks' open PRs")
-		.description(
-			"List the repository's draft and triage GitHub security advisories, with the open PRs of each " +
-				"temporary private fork. It only reads, stores and sends nothing, and leaves out summaries and " +
-				"descriptions. GitHub answers accounts without access with an empty list, so an empty result means " +
-				"none are visible to this token.\n\n" +
-				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 when done, 2 for invalid arguments, and 1 " +
-				"for other failures, including a refused listing.\n\n" +
-				`${DOCS}/pull-requests.md#list-unpublished-security-advisories-with-quest-advisories`,
-		)
-		.option("--remote <name>", "Remote naming the GitHub repository", "origin")
-		.option("--json", "Print a deterministic JSON array")
-		.action((options: { remote: string; json?: boolean }) => {
-			settle(
-				(async () => {
-					const remote = readRemote(root(), options.remote);
-					if (remote === null) throw new InputError(`no ${options.remote} remote in ${root()}`);
-					const { repository } = remoteRepository(remote);
-					if (repository === null) throw new InputError(`${options.remote} does not name a github.com repository`);
-					return {
-						repository,
-						found: await advisories(advisoryReader(gitHubToken(), warn), repository),
-					};
-				})(),
-				({ repository, found }) => {
-					if (options.json) print(JSON.stringify(found));
-					else for (const line of advisoryLines(repository, found, Date.now())) print(line);
-				},
-			);
 		});
 }
 

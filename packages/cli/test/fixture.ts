@@ -16,7 +16,6 @@ import { main } from "../src/main";
 import type { RemoteRead } from "../src/pr/land";
 import { checkout, load } from "../src/quest/tree";
 import { git } from "../src/sys/git";
-import type { Terminal } from "../src/sys/theme";
 
 export const ROOT_README = `# Quests
 
@@ -207,11 +206,6 @@ export class Tree {
 		return { code, stdout, stderr };
 	}
 
-	/** Run the CLI against this tree with stdout on a terminal. */
-	runOn(terminal: Terminal, ...args: string[]): { code: number; stdout: string; stderr: string } {
-		return runOn(terminal, "--root", this.path, ...args);
-	}
-
 	accepts() {
 		expect(this.findings()).toEqual([]);
 	}
@@ -235,14 +229,6 @@ export class Tree {
 
 /** Run the CLI in-process with stdout piped, capturing its output. */
 export function run(...args: string[]): { code: number; stdout: string; stderr: string } {
-	return runOn(undefined, ...args);
-}
-
-/** Run the CLI in-process with stdout on `terminal`, or piped when `undefined`. */
-export function runOn(
-	terminal: Terminal | undefined,
-	...args: string[]
-): { code: number; stdout: string; stderr: string } {
 	let stdout = "";
 	let stderr = "";
 	const out: Output = {
@@ -252,7 +238,6 @@ export function runOn(
 		stderr: (text) => {
 			stderr += text;
 		},
-		terminal,
 	};
 	const code = main(args, out);
 	if (typeof code !== "number") throw new Error("use await main for asynchronous CLI commands");

@@ -1,14 +1,22 @@
-// `quest records flush --resend-missing <owner/repo>`: queue the sessions this host still holds that the ingest store
-// never received, as when hooks did not recognize a repository's checkouts. The pass it runs in then builds and posts
-// them like any queued stop. The store keeps one row per harness and session, so sending one twice replaces it.
+// `backfill.ts resend <owner/repo>`: queue the sessions this host still holds that the ingest store never received, as
+// when hooks did not recognize a repository's checkouts. The next flush builds and posts them like any queued stop. The
+// store keeps one row per harness and session, so sending one twice replaces it.
 import { randomUUID } from "node:crypto";
 import { GitHub } from "@kixel-ai/quest-github/client";
-import { readStarted } from "../review/routing";
+import { readStarted } from "../../packages/cli/src/review/routing";
+import { enqueue, queuedSessions, type SendDependencies, transcriptStart } from "../../packages/cli/src/telemetry/send";
+import {
+	currentNamer,
+	currentNames,
+	currentStarts,
+	fold,
+	owners,
+	type Reviewed,
+	type Session,
+} from "../../packages/cli/src/telemetry/sessions";
+import { coverage } from "../../packages/cli/src/telemetry/tokens";
+import { eachLine } from "../../packages/cli/src/telemetry/transcript-parse";
 import { readFor, storeTarget } from "./reprice";
-import { enqueue, queuedSessions, type SendDependencies, transcriptStart } from "./send";
-import { currentNamer, currentNames, currentStarts, fold, owners, type Reviewed, type Session } from "./sessions";
-import { coverage } from "./tokens";
-import { eachLine } from "./transcript-parse";
 
 /** What to look for. */
 export interface Missing {
@@ -30,7 +38,7 @@ export interface Resent {
 	cost: number;
 }
 
-/** What the resend found, for the flush to log. */
+/** What the resend found, for the script to log. */
 export interface ResendReport {
 	repositories: Map<string, Resent>;
 	/** Missing sessions left alone, by why. */
@@ -78,7 +86,7 @@ export async function resendMissing(
 	missing: Missing,
 	{ dryRun = false } = {},
 ): Promise<ResendReport> {
-	const { target, url } = storeTarget(deps.env, "--resend-missing");
+	const { target, url } = storeTarget(deps.env, "resend");
 	const served = await coverage(target, deps.fetch)();
 	for (const repository of missing.repositories)
 		if (!served.has(repository)) throw new Error(`${url} does not serve ${repository}`);

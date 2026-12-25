@@ -60,18 +60,16 @@ quest tree. From a checkout of this repository:
 
 ```console
 $ quest --root examples/export check
-The quest log is in order: 4 documents checked.
+quest: 4 documents ok
 
 $ quest --root examples/export unblocked
 1	quest/m0/export.md
 
 $ quest --root examples/export unblocked quest/m0/download.md
-! [S] Add a download button        quest/m0/download.md
-  Blocked by:
-    [S] Add a CSV export endpoint  quest/m0/export.md
+quest/m0/export.md
 ```
 
-Piped output is plain text for scripts and agents.
+The last command prints what blocks that quest, with advice on stderr.
 
 ## Set up your repository
 
@@ -140,7 +138,7 @@ The result is a commit status on the exact head it judged.
 | Page | Covers |
 | --- | --- |
 | [The quest log](docs/quest-log.md) | Layout, ranking, dates, waits, claims, checks, moves, and list merges |
-| [Pull requests](docs/pull-requests.md) | `wait`, `status`, `pr`, `advisories`, and the ownership commands |
+| [Pull requests](docs/pull-requests.md) | `wait`, `status`, `pr`, and the ownership commands |
 | [Review](docs/review.md) | `review`, protected paths, and `advise` |
 | [Routing](docs/routing.md) | Which model writes which size, and briefing delegated agents |
 | [Agents](docs/agents.md) | Skills, `setup`, and the hooks it installs |

@@ -8,7 +8,7 @@ import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { ReviewOutageError } from "../src/review/errors";
 import { exportDiff, unreadDiffs } from "../src/review/export";
 import { review } from "../src/review/review";
-import { agyFakes, git, judges, quest, setup, write } from "./review-fakes";
+import { agyFakes, git, judges, setup, write } from "./review-fakes";
 
 afterEach(unstubAllEnvs);
 
@@ -218,31 +218,3 @@ agyFakes("a failed agy read_file on a diff file declines the seat and keeps the 
 	const agyCalls = s.calls().filter((c) => c.argv.includes("--model") && c.argv.includes("gemini-4-neon"));
 	expect(agyCalls.filter((call) => !judges(call)).at(-1)!.stdin).toContain(`${base}..${head}`);
 });
-
-agyFakes(
-	"an unread agy diff in offline range review exits 1 as an incomplete verdict, not a harness outage",
-	async () => {
-		const s = setup(null);
-		stubEnv("FAKE_AGY_READS", JSON.stringify([{ path: "diff-1.diff", state: "ERROR" }]));
-		const run = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--head",
-			"feature",
-			"--base",
-			"main",
-			"--harness",
-			"agy",
-			"--model",
-			"gemini-4-neon",
-			"--effort",
-			"high",
-			"--json",
-		);
-		expect(run.code).toBe(1);
-		expect(run.stdout).toBe("");
-		expect(run.stderr).toContain("reviewed=false");
-		expect(run.stderr).toContain("could not read diff-1.diff");
-	},
-);

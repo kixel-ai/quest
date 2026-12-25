@@ -41,11 +41,9 @@ export function exportEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
  * borrows the checkout's objects and reads no configuration or attributes: the head's `.gitattributes`
  * could otherwise run a filter driver or hide a file, as an archive leaves out what it marks `export-ignore`, and the
  * user's could run one the head's own attributes turn off, or a hook path run a hook. The checkout's own index stays
- * untouched. A symlink becomes a file holding its target, so no read follows one. The scratch directory's HEAD is detached at
- * `head`; with `keep` as `"keep"` it is `into`'s `.git`, so a reviewer reading `into` can run `git` there, and with
- * `"drop"` it is removed.
+ * untouched. A symlink becomes a file holding its target, so no read follows one.
  */
-export function exportHead(root: string, head: string, into: string, keep: "keep" | "drop"): void {
+export function exportHead(root: string, head: string, into: string): void {
 	// The scratch directory has no refs, so the head is named by its commit.
 	const commit = git(root, ["rev-parse", "--verify", `${head}^{commit}`]);
 	const objects = join(git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), "objects");
@@ -56,14 +54,13 @@ export function exportHead(root: string, head: string, into: string, keep: "keep
 	const listed = git(root, ["rev-list", "--objects", "--missing=print", "--no-walk", commit]);
 	if (listed.split("\n").some((line) => line.startsWith("?")))
 		git(root, ["diff", "--no-ext-diff", "--no-textconv", "--numstat", empty, commit]);
-	const scratch = keep === "keep" ? join(into, ".git") : `${into}.git`;
+	const scratch = `${into}.git`;
 	mkdirSync(join(scratch, "objects", "info"), { recursive: true, mode: 0o700 });
 	mkdirSync(join(scratch, "refs"), { mode: 0o700 });
 	writeFileSync(join(scratch, "HEAD"), `${commit}\n`);
 	writeFileSync(join(scratch, "objects", "info", "alternates"), `${objects}\n`);
-	// The files hold symlinks as their targets, which a kept repository's own `git` must read the same way. Its own
-	// configuration outranks the user's, so a reviewer's `git` there runs no hook or fsmonitor the user's names, and
-	// Git reads no attributes file of the user's, which it otherwise does even with no configuration.
+	// Its own configuration outranks the user's, so the export runs no hook or fsmonitor the user's names, and Git reads no
+	// attributes file of the user's, which it otherwise does even with no configuration.
 	writeFileSync(
 		join(scratch, "config"),
 		`[core]\n\trepositoryformatversion = ${format === "sha1" ? 0 : 1}\n\tsymlinks = false\n` +
@@ -91,7 +88,7 @@ export function exportHead(root: string, head: string, into: string, keep: "keep
 		run("read-tree", ["read-tree", commit]);
 		run("checkout-index", [`--attr-source=${empty}`, "checkout-index", "--all", `--prefix=${into}/`]);
 	} finally {
-		if (keep === "drop") rmSync(scratch, { recursive: true, force: true });
+		rmSync(scratch, { recursive: true, force: true });
 	}
 }
 
@@ -100,7 +97,7 @@ export function exportHead(root: string, head: string, into: string, keep: "keep
  * the diff of each range the prompt names, written by {@link exportDiff}. Returns the diff paths relative to `dir`.
  */
 export function exported(context: Context, dir: string): string[] {
-	if (context.head !== undefined) exportHead(context.root, context.head, join(dir, "head"), "drop");
+	if (context.head !== undefined) exportHead(context.root, context.head, join(dir, "head"));
 	const ranges = context.ranges ?? [];
 	const empty = ranges.length > 0 ? emptyTree(context.root) : "";
 	return ranges.flatMap((range, index) =>

@@ -118,24 +118,22 @@ export function registerSetup(cli: Cli): void {
 
 /** Register `quest init`. */
 export function registerInit(cli: Cli): void {
-	const { print, program, root, theme } = cli;
+	const { print, program, root } = cli;
 	program
 		.command("init")
 		.description("Install skill stubs, a quest root, agent pointers, and the merge driver")
 		.action(() => {
-			const changes = init(root());
-			for (const line of theme ? theme.init(changes) : changes) print(line);
+			for (const line of init(root())) print(line);
 		});
 }
 
 /** Register `quest uninstall`. */
 export function registerUninstall(cli: Cli): void {
-	const { print, program, root, theme } = cli;
+	const { print, program, root } = cli;
 	program
 		.command("uninstall")
 		.description("Remove Quest stubs, markers, and the merge driver installed by `quest init`")
 		.action(() => {
-			const changes = uninstall(root());
-			for (const line of theme ? theme.uninstall(changes) : changes) print(line);
+			for (const line of uninstall(root())) print(line);
 		});
 }

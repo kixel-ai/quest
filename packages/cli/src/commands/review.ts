@@ -15,7 +15,7 @@ import {
 	UnansweredError,
 } from "../review/errors";
 import { type HarnessName, REVIEW_HARNESSES, type ReviewHarness } from "../review/harness";
-import { rangeLines, readiness, reviewerEntries, reviewRange, unavailable } from "../review/host";
+import { readiness, reviewerEntries } from "../review/host";
 import {
 	ADVICE,
 	ARM_NAMES,
@@ -164,10 +164,7 @@ export function registerReview(cli: Cli): void {
 		.addOption(
 			new Option("--pr <number|url>", "Review an open GitHub PR without checking it out here").conflicts(["branch"]),
 		)
-		.option(
-			"--base <remote/branch>",
-			"Base branch to review against (default: PR base or origin's default branch), or with --head, a commit",
-		)
+		.option("--base <remote/branch>", "Base branch to review against (default: PR base or origin's default branch)")
 		.addOption(
 			new Option(
 				"--harness <name>",
@@ -206,10 +203,6 @@ export function registerReview(cli: Cli): void {
 			(value: string, previous: string[] = []) => [...previous, value],
 		)
 		.option(
-			"--head <commit>",
-			"Review the range from commit --base to this one offline, with the reviewer --harness, --model, and --effort name",
-		)
-		.option(
 			"--reviewers",
 			"Print every reviewer a level seats and whether each harness can run here, running no reviewer",
 		)
@@ -217,7 +210,6 @@ export function registerReview(cli: Cli): void {
 		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
 		.action(
 			(options: {
-				head?: string;
 				reviewers?: boolean;
 				pr?: string;
 				base?: string;
@@ -234,14 +226,10 @@ export function registerReview(cli: Cli): void {
 				json?: boolean;
 				claudeSession?: string;
 			}) => {
-				// Every flag given but those `allowed`, as a mode that runs no branch round takes no other. Quest's own
-				// Claude Code hook appends the hidden --claude-session to every call, which neither mode reads.
-				const given = (allowed: string[]) =>
-					Object.entries(options).filter(
-						([name, value]) => value !== undefined && !["json", "claudeSession", ...allowed].includes(name),
-					);
 				if (options.reviewers) {
-					if (given(["reviewers"]).length > 0)
+					// Quest's own Claude Code hook appends the hidden --claude-session to every call, which this never reads.
+					const read = ["reviewers", "json", "claudeSession"];
+					if (Object.entries(options).some(([name, value]) => value !== undefined && !read.includes(name)))
 						throw new UsageError("--reviewers runs no reviewer, so it takes only --json");
 					outcome.pending = readiness(process.env).then(
 						(harnesses) => {
@@ -257,33 +245,6 @@ export function registerReview(cli: Cli): void {
 							return 0;
 						},
 						(error) => reviewFailure(cli, error),
-					);
-					return;
-				}
-				if (options.head !== undefined) {
-					const { head, base, harness, model, effort } = options;
-					if (given(["head", "base", "harness", "model", "effort"]).length > 0)
-						throw new UsageError(
-							"--head reviews a range offline with one named reviewer, so it takes only --base, --harness, --model, --effort, and --json",
-						);
-					if (base === undefined || harness === undefined || model === undefined || effort === undefined)
-						throw new UsageError(
-							"--head needs --base naming the base commit, and --harness, --model, and --effort naming the reviewer",
-						);
-					outcome.pending = reviewRange(
-						{ root: root(), base, head, reviewer: { harness, model, effort } },
-						process.env,
-					).then(
-						(reviewed) => {
-							if (options.json) print(JSON.stringify(reviewed));
-							else for (const line of rangeLines(reviewed)) print(line);
-							return 0;
-						},
-						(error) => {
-							if (options.json && error instanceof ReviewerUnavailableError)
-								print(JSON.stringify({ unavailable: unavailable(error) }));
-							return reviewFailure(cli, error);
-						},
 					);
 					return;
 				}

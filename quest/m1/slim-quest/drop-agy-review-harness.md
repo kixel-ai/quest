@@ -17,7 +17,6 @@ Implementation:
   - Delete `packages/cli/src/review/harnesses/agy.ts` and `packages/cli/src/review/export.ts`.
   - Delete `packages/cli/src/review/seatbelt.ts` and `packages/cli/src/review/sandbox.ts`: Claude's sandbox (`claude-sandbox.ts`) is Claude Code's own and uses neither, so also drop the `sandbox` option of `run()` in `packages/cli/src/review/process.ts`.
   - Remove `untracked` / isolated-Antigravity-home spend-capture branches from `packages/cli/src/telemetry/send.ts` and `sessions.ts` (and `advise.ts`/`arbitrate.ts` if still present), and drop `agy`-specific export/escaping prompt notes (`ESCAPES`) from `packages/cli/src/review/review.ts` and `prompt.ts`.
-  - Note: if `packages/cli/src/review/host.ts`'s `reviewRange` (`--head`) is still present before [drop-zero-caller-cli-features.md](/quest/m1/slim-quest/drop-zero-caller-cli-features.md) lands, replace its `exportHead` call with `git worktree add --detach` (matching `detachedReview` in `review.ts`) so the two quests stay parallel.
 - **Docs & tests**:
   - Delete `packages/cli/test/seatbelt.test.ts` and `packages/cli/test/review-unreadable.test.ts`; remove `agy` review/sandbox cases from `packages/cli/test/review.test.ts`, `review-fakes.ts`, `review-host.test.ts`, and `test/live/review-sandbox.test.ts` (keep `test/live/agy-hooks.test.ts` for `quest hook --agy`!).
   - Update `docs/review.md` and `docs/routing.md` to document Claude + Codex as the headless review harnesses and the 2-seat outage behavior when either family is quota-limited.
@@ -26,5 +25,4 @@ Implementation:
 ## Related
 
 - [Blow up review courtroom, tiebreaker, checkpoint locks, and quest advise](/quest/m0/drop-review-courtroom-and-advise.md) - retires `TIEBREAKER` and `quest advise`
-- [Drop TTY theme, quest advisories, offline review --head, and move backfills to scripts](/quest/m1/slim-quest/drop-zero-caller-cli-features.md) - removes `review --head`
 - [kixel-ai/dotfiles#1447](https://github.com/kixel-ai/dotfiles/issues/1447) - retires `launchd/review-sandbox.plist` after `agy` headless review drops

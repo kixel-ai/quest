@@ -33,15 +33,15 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   Quest [price catalog](#prices) is installed. Automatic repricing stops 90
   days after session start, when routing and waits may expire. token-max builds
   with unchanged version strings need a manual backfill.
-  `quest records flush --reprice-incomplete [--since YYYY-MM-DD]` backfills
-  older records as the first step of a flush pass: it asks the ingest server's
+  In a checkout of this repository, `bun scripts/records/backfill.ts reprice
+  [--since YYYY-MM-DD]` backfills older records: it asks the ingest server's
   `/api/query` (with the query token `quest query` reads) for the incomplete
   records it stores, and resends each whose transcript is on this host as
   stored, with only these fields and `catalogRevision` priced afresh.
-- `quest records flush --resend-missing <owner/repo> --since YYYY-MM-DD`
+- `bun scripts/records/backfill.ts resend <owner/repo> --since YYYY-MM-DD`
   backfills sessions the store never received, as when a repository's hooks
   recognized no checkout. It asks `/api/query` which of this host's sessions are
-  stored, queues the rest that belong to the repository, and flushes them. One a
+  stored and queues the rest that belong to the repository for the next flush. One a
   stored review round names is sent as that PR's reviewer, and any other
   `quest review` or `quest advise` turn as advising. It leaves and counts those
   whose repository, runner, or transcript it cannot tell, and routing and
@@ -257,9 +257,8 @@ from the others and waits out the interval. Run by hand or from a timer,
 `quest records flush` makes at most one pass and never waits for the next: when one is
 running or started less than 15 minutes ago, it says so, leaves its request for a later flush, and
 exits 0. Queued sending scans transcripts at most once per destination,
-from its earliest eligible session start. A manual backfill scans separately. A separate OS lock keeps passes from overlapping.
-A manual backfill waits only for an active pass, runs with the caller's settings,
-then flushes queued records even if repricing failed. The scheduler exits once no stop queued since its
+from its earliest eligible session start. A separate OS lock keeps passes from overlapping,
+which a [backfill](#session-records) also waits for and holds. The scheduler exits once no stop queued since its
 last pass, resend, or partly read transcript asks for another pass, so a queued
 record waits at most 15 minutes with no other trigger. A resend or partly read
 transcript from a pass run by hand or a timer waits for the next flush. The scheduler never stays to wait

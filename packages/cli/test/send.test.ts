@@ -23,7 +23,6 @@ import {
 	REFERENCE_LINE,
 	type RecordUpload,
 	type Routing,
-	type SessionRecord,
 } from "@kixel-ai/quest-core";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { agyHook, hook } from "../src/quest/hooks";
@@ -31,8 +30,6 @@ import { ROUTING_AGE, saveRouting, saveStarted } from "../src/review/routing";
 import { diskResponseCache } from "../src/sys/response-cache";
 import { type FlushDependencies, flush, RECORDS_INTERVAL, schedule, startFlush } from "../src/telemetry/flush";
 import { catalogDigest } from "../src/telemetry/prices";
-import { repriceIncomplete } from "../src/telemetry/reprice";
-import { resendLines, resendMissing } from "../src/telemetry/resend";
 import {
 	flushRequest,
 	HEARTBEAT_INTERVAL,
@@ -1700,29 +1697,6 @@ test("a flush sends the resend its own pass queues, an interval later, with no o
 	expect(pending(env)).toEqual([]);
 });
 
-test("a manual pass hands its resend to a detached scheduler without waiting an interval", async () => {
-	const env = home();
-	const root = checkout();
-	queue(stopped(root), env);
-	const first = session("s1", "fix/x", { files: [transcript()] });
-	await sendPass(sender(env, 200, [first]).deps);
-	const s2 = later(env, root, "s2");
-	const next = sender(env, 200, [first, s2], () => {}, [opened(9, "fix/x", "2026-11-06T13:30:00Z")]);
-	next.clock.now = Date.parse("2026-11-06T14:00:00Z");
-	const { deps, run, waits, locks } = flushing(next);
-	const followUps: number[] = [];
-	// No ingest server, so repricing fails but the ordinary pass still discovers the PR.
-	expect(await flush(deps, () => {}, { reprice: { since: null }, followUp: () => followUps.push(locks.size) })).toBe(
-		false,
-	);
-	expect(followUps).toEqual([0]);
-	expect(waits).toEqual([]);
-	expect(pending(env)).toHaveLength(1);
-	await run();
-	expect(waits).toEqual([RECORDS_INTERVAL]);
-	expect(pending(env)).toEqual([]);
-});
-
 test("a session whose checkout is deleted names the repository and PR it started on", async () => {
 	// Whether the fork a sub-agent's origin pushed to is private, of this public repository.
 	for (const fork of [false, true]) {
@@ -2700,11 +2674,17 @@ test.each([
 		const records = parseUpload(uploads[0]!.body).records;
 
 		expect(Object.fromEntries(records.map((r) => [r.session, r.routing]))).toEqual({ s1: null, sub: routing });
-		const ingest = { ...ingestHome(), XDG_STATE_HOME: env.XDG_STATE_HOME };
+		const ingest = {
+			...home(),
+			QUEST_INGEST_URL: URL_,
+			QUEST_INGEST_TOKEN: "static",
+			XDG_STATE_HOME: env.XDG_STATE_HOME,
+		};
 		queue(stopped(cwd), ingest);
-		const pass = store(ingest, [session("s1", "quest/m0/a"), session("sub", "quest/m0/a", { parent: "s1" })], []);
+		const pass = sender(ingest, 200, [session("s1", "quest/m0/a"), session("sub", "quest/m0/a", { parent: "s1" })]);
 		await sendPass(pass.deps);
-		expect(pass.bodies[0]!.records.find((r) => r.session === "sub")?.routing).toEqual(routing);
+		const [sent] = pass.uploads;
+		expect(parseUpload(sent!.body).records.find((r) => r.session === "sub")?.routing).toEqual(routing);
 	},
 );
 
@@ -3351,362 +3331,24 @@ test("an incomplete session whose transcript is gone is forgotten, not queued, o
 	expect(remembered(env)).toEqual([]);
 });
 
-/** A record the store holds, as an older pass sent it for a detached reviewer. */
-const storedRecord = (id: string, extra: Partial<SessionRecord> = {}): SessionRecord => ({
-	harness: "codex",
-	session: id,
-	parent: null,
-	repository: "acme/proj",
-	branch: "fix/x",
-	quest: null,
-	pulls: [5],
-	role: "reviewing",
-	models: [
-		{
-			model: "new-model",
-			effort: "high",
-			input: 1,
-			cacheWrite: 0,
-			cacheRead: 0,
-			output: 1,
-			cost: 0,
-			complete: false,
-			unpricedCodes: ["missing_catalog_rate"],
-		},
-	],
-	catalogRevision: OLD_CATALOG,
-	cost: 0,
-	complete: false,
-	start: "2026-11-06T10:00:00.000Z",
-	end: "2026-11-06T11:00:00.000Z",
-	waits: [],
-	gated: [],
-	shell: null,
-	split: null,
-	routing: {
-		size: "M",
-		picked: { harness: "codex", model: "gpt", effort: "high" },
-		arm: null,
-		cohort: null,
-		passed: [],
-	},
-	rulesVersion: "0.30.0",
-	...extra,
-});
-
-/** A user whose host sends to, and queries, one ingest server. */
-const ingestHome = () => ({ ...home(), QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static", QUEST_QUERY_TOKEN: "q" });
-
-/**
- * An ingest host's sender whose query server stores `stored`, by repository ID, recording each SQL and upload, and
- * refusing uploads naming a repository in `stale` as the store refuses one it no longer admits under that name.
- */
-function store(
-	env: NodeJS.ProcessEnv,
-	sessions: Session[],
-	stored: { id: number; record: SessionRecord }[],
-	stale: string[] = [],
-) {
-	const pass = sender(env, 200, sessions);
-	const worker = pass.deps.fetch;
-	const sql: string[] = [];
-	const bodies: RecordUpload[] = [];
-	const down = { query: false };
-	pass.deps.fetch = (async (input, init) => {
-		const url = String(input);
-		if (url === `${URL_}/ingest/repositories`) return worker(input, init);
-		if (url === `${URL_}/api/query?format=json`) {
-			expect(new Headers(init?.headers).get("authorization")).toBe("Bearer q");
-			if (down.query) return new Response("down", { status: 503 });
-			const text = String(init?.body);
-			sql.push(text);
-			const line = (row: object) => `${JSON.stringify(row)}\n`;
-			const asked = [...text.matchAll(/\('(\w+)', '([\w-]+)'\)/g)].map((m) => `${m[1]}\0${m[2]}`);
-			const rows = asked.length
-				? stored
-						.filter(({ record }) => asked.includes(`${record.harness}\0${record.session}`))
-						.map(({ id, record }) =>
-							line({
-								harness: record.harness,
-								session: record.session,
-								repository_id: String(id),
-								raw: JSON.stringify(record),
-							}),
-						)
-				: stored.map(({ record }) =>
-						line({
-							harness: record.harness,
-							session: record.session,
-							start_ms: String(Date.parse(record.start)),
-						}),
-					);
-			return new Response(rows.join(""));
-		}
-		// A flush's heartbeat step, which these tests leave failing.
-		if (url !== `${URL_}/ingest/records`) return new Response("not here", { status: 404 });
-		expect(new Headers(init?.headers).get("authorization")).toBe("Bearer static");
-		const body = parseUpload(JSON.parse(String(init?.body)));
-		if (stale.includes(body.records[0]!.repository))
-			return new Response("repository acme/old (id 1001) is not one the Kixel Quest App admits here", {
-				status: 422,
-			});
-		bodies.push(body);
-		return Response.json({ rows: {} });
-	}) as typeof fetch;
-	return { ...pass, sql, bodies, down };
-}
-
-test("--reprice-incomplete reprices only stored incomplete records with transcripts here, keeping all else as stored", async () => {
-	const env = ingestHome();
-	const root = checkout();
-	queue({ ...stopped(root), session: "kept" }, env);
-	const codex = (id: string, extra: Partial<Session> = {}) =>
-		session(id, "fix/x", { harness: "codex", files: [transcript()], ...extra });
-	const kept = session("kept", "quest/m0/a", { files: [transcript()] });
-	// The host first sends one incomplete session itself, so it is remembered for a token-max upgrade.
-	const before = store(env, [unpriced(kept)], []);
-	await sendPass(before.deps);
-	expect(remembered(env)).toEqual(["kept"]);
-	const remembering = rememberedFiles(env).get("kept");
-
-	const sessions = [
-		repriced(codex("old")),
-		unpriced(codex("unknown")),
-		codex("exact"),
-		repriced(kept),
-		repriced(codex("moved")),
-		repriced(codex("orphan")),
-	];
-	const stored = [
-		{ id: 1001, record: storedRecord("old") },
-		// token-max still cannot price it, so it is not resent.
-		{ id: 1001, record: storedRecord("unknown") },
-		// Another host's: token-max lists no transcript for it here.
-		{ id: 1001, record: storedRecord("elsewhere") },
-		{ id: 1001, record: storedRecord("kept", { harness: "claude", role: "implementing", pulls: [7] }) },
-		// Sent before its repository was renamed, so the store no longer admits it under that name.
-		{ id: 1001, record: storedRecord("moved", { repository: "acme/old" }) },
-		// Neither its sender nor the store's name history names its repository.
-		{ id: 0, record: storedRecord("orphan", { repository: "acme/gone" }) },
-	];
-	const pass = store(env, sessions, stored, ["acme/old"]);
-	const done = await repriceIncomplete(pass.deps, Date.parse("2026-11-01T00:00:00Z"));
-	expect(done).toEqual({
-		stored: 6,
-		local: 5,
-		sent: 2,
-		exact: 2,
-		unread: [
-			"codex session orphan: the store resolves acme/gone to no repository",
-			`${URL_}/ingest/records refused 1 records of acme/old: repository acme/old (id 1001) is not one the Kixel Quest App admits here`,
-		],
-	});
-	expect(pass.sql[0]).toContain("NOT (complete AND arrayAll(m -> tupleElement(m, 'complete'), models))");
-	expect(pass.sql[0]).toContain(`start >= fromUnixTimestamp64Milli(toInt64(${Date.parse("2026-11-01T00:00:00Z")}))`);
-	expect(pass.sql[0]).toContain("FROM sessions FINAL");
-	expect(pass.sql[1]).toContain("aliases[repository]");
-	expect(pass.sql[1]).toContain(
-		"FROM sessions FINAL WHERE (harness, session) IN (('codex', 'old'), ('codex', 'unknown'), ('claude', 'kept'), ('codex', 'moved'), ('codex', 'orphan')) AND NOT (complete",
-	);
-	expect(pass.windows).toEqual([new Date("2026-11-06T10:00:00Z")]);
-	// Only its pricing changes: the detached reviewer's and the remembered session's role, PR, routing, and rules
-	// stay as stored.
-	// The reprice drops the stale codes and names the catalog that priced it now.
-	const patched = (record: SessionRecord, s: Session) => ({
-		...record,
-		catalogRevision: NEW_CATALOG,
-		models: [s.models[0]!],
-		cost: 3,
-		complete: true,
-	});
-	expect(pass.bodies).toEqual([
-		{
-			repositoryId: 1001,
-			records: [
-				patched(storedRecord("old"), repriced(codex("old"))),
-				patched(storedRecord("kept", { harness: "claude", role: "implementing", pulls: [7] }), repriced(kept)),
-			],
-			breakages: [],
-		},
-	]);
-	// Nothing is queued, and the remembered session is left for the upgrade path.
-	expect(pending(env)).toEqual([]);
-	expect(rememberedFiles(env).get("kept")).toEqual(remembering);
-});
-
-test("a manual pass bypasses a sleeping scheduler, uses the caller's query token and flushes even on failure", async () => {
-	const env = ingestHome();
-	const root = checkout();
-	const old = session("old", "fix/x", {
-		harness: "codex",
-		files: [transcript()],
-	});
-	const pass = store(env, [repriced(old), session("s1", "quest/m0/a")], [{ id: 1001, record: storedRecord("old") }]);
-	const { deps, run, waits } = flushing(pass);
-	await run();
-	const lines: string[] = [];
-	const manual = () =>
-		flush(deps, (line) => lines.push(line), {
-			reprice: { since: null },
-			followUp: () => {
-				throw new Error("unexpected follow-up");
-			},
-		});
-	queue(stopped(root), env);
-	await run({
-		...deps,
-		env: { ...env, QUEST_QUERY_TOKEN: "other" },
-		sleep: async (ms) => {
-			await manual();
-			pass.clock.now += ms;
-		},
-	});
-	expect(lines[0]).toContain("sent 1 priced afresh");
-	expect(pass.bodies.map((b) => b.records.map((r) => r.session))).toEqual([["old"], ["s1"]]);
-	expect(waits).toEqual([]);
-	pass.down.query = true;
-	queue(stopped(root), env);
-	lines.length = 0;
-	expect(await manual()).toBe(false);
-	expect(lines[0]).toContain("503");
-	expect(lines[1]).toContain("sent 1 records");
-	expect(pending(env)).toEqual([]);
-});
-
-test("a manual pass waits for a killed holder and preserves the request through repricing", async () => {
-	const env = ingestHome();
-	const pass = store(env, [], []);
-	const { deps, locks } = flushing(pass);
-	queue(stopped(checkout()), env);
-	const path = join(flushRequest(env), "..", "lock");
-	locks.add(path);
-	const events: string[] = [];
-	const fetch = deps.fetch;
-	deps.fetch = (async (input, init) => {
-		if (String(input).includes("/api/query")) events.push(`query: ${locks.has(path)} ${existsSync(flushRequest(env))}`);
-		return fetch(input, init);
-	}) as typeof fetch;
-	deps.sleep = async () => {
-		if (!locks.delete(path)) throw new Error("unexpected wait");
-		events.push("holder died");
-	};
-	await flush(deps, () => {}, { reprice: { since: null }, followUp: () => {} });
-	expect(events).toEqual(["holder died", "query: true true"]);
-	expect(locks.size).toBe(0);
-});
-
-test("a scheduler rechecks the request after losing the pass lock to a manual flush", async () => {
-	const pass = store(ingestHome(), [], []);
-	const { deps, run, log } = flushing(pass);
+test("a scheduler rechecks the request after losing the pass lock to a flush run by hand", async () => {
+	const sent = sender(home(), 200, []);
+	const { deps, run, log } = flushing(sent);
 	let raced = false;
 	await run({
 		...deps,
 		lock: async (path) => {
 			if (!raced && path === join(flushRequest(deps.env), "..", "lock")) {
 				raced = true;
-				await flush(deps, () => {}, { reprice: { since: null }, followUp: () => {} });
+				await flush(deps, () => {});
+				// What only a second pass would send again.
+				sent.beats.length = 0;
+				sent.clock.now += HEARTBEAT_INTERVAL;
 			}
 			return deps.lock(path);
 		},
 	});
-	expect(pass.sql).toHaveLength(1);
+	expect(raced).toBe(true);
+	expect(sent.beats).toEqual([]);
 	expect(log).toEqual([]);
-});
-
-test("--reprice-incomplete fails before reading anything without an ingest server, or querying another", async () => {
-	const env = home(null);
-	const { deps } = sender(env, 200, []);
-	await expect(repriceIncomplete(deps, null)).rejects.toThrow("none is configured");
-	Object.assign(env, { QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static" });
-	writeFileSync(
-		join(env.XDG_CONFIG_HOME!, "quest", "query.json"),
-		JSON.stringify({ url: "https://other.example", token: "q" }),
-		{ mode: 0o600 },
-	);
-	await expect(repriceIncomplete(deps, null)).rejects.toThrow(
-		"the query server https://other.example is not the ingest server",
-	);
-});
-
-test("--resend-missing sends what the store never received, each once and in the role it played", async () => {
-	const env = ingestHome();
-	const root = checkout();
-	const file = (...lines: object[]) => {
-		const path = transcript();
-		for (const line of lines) appendFileSync(path, `${JSON.stringify(line)}\n`);
-		return path;
-	};
-	const headless = (harness: string, prompt: string) =>
-		harness === "claude"
-			? file({ type: "user", entrypoint: "sdk-cli", message: { content: prompt } })
-			: file({ type: "session_meta", payload: { originator: "codex_exec" } }, { payload: { text: prompt } });
-	const PROMPT = "Read the change from these files, written with `git diff`";
-	const quote = file({ type: "user", entrypoint: "t3-code", message: { content: PROMPT } });
-	const at = { cwd: root, repositories: ["acme/proj"] };
-	const codex = { ...at, harness: "codex" };
-	const listed = [
-		session("stored", "quest/m0/a", { ...at, files: [quote] }),
-		session("late", "quest/m0/a", { ...at, parent: "stored", files: [quote] }),
-		// A writer that quotes a review prompt is still a writer.
-		session("writer", "quest/m0/a", { ...at, files: [quote] }),
-		session("agent", "quest/m0/a", { ...at, parent: "writer", files: [quote] }),
-		session("reviewer", "quest/m0/a", { ...codex, files: [headless("codex", PROMPT)] }),
-		session("tiebreaker", "quest/m0/a", { ...at, files: [headless("claude", PROMPT)] }),
-		session("script", "quest/m0/a", { ...codex, files: [headless("codex", "Reply ok.")] }),
-		session("gone", "quest/m0/a", { ...at, files: [join(tempDir(), "gone.jsonl")] }),
-		// Its deleted checkout left nothing naming a repository, so the count must not read as complete.
-		session("lost", "main", { ...at, cwd: "/deleted", repositories: null, files: [quote] }),
-		session("elsewhere", "main", { ...at, cwd: "/other", repositories: ["acme/other"], files: [quote] }),
-	];
-	const stored = [{ id: 1001, record: storedRecord("stored", { harness: "claude" }) }];
-	const pass = store(env, listed, stored);
-	const worker = pass.deps.fetch;
-	const line = (row: object) => `${JSON.stringify(row)}\n`;
-	pass.deps.fetch = (async (input, init) => {
-		const sql = String(init?.body);
-		if (!String(input).endsWith("/api/query?format=json") || !sql.includes("review_rounds")) {
-			const response = await worker(input, init);
-			// The store keeps what each upload sent.
-			if (String(input) === `${URL_}/ingest/records`)
-				for (const record of pass.bodies.at(-1)!.records) stored.push({ id: 1001, record });
-			return response;
-		}
-		return new Response(line({ harness: "codex", session: "reviewer", repository: "acme/proj", number: "7" }));
-	}) as typeof fetch;
-	const missing = { repositories: ["acme/proj"], since: Date.parse("2026-11-06T00:00:00Z") };
-
-	const planned = await resendMissing(pass.deps, missing, { dryRun: true });
-	expect(resendLines(planned, true)).toEqual([
-		"would send 3 missing sessions of acme/proj (1 reviewing, 1 advising, 1 other) with 1 sub-agents, $8.00 at list price",
-		"left 1 missing sessions that name no writer, review round, or branch",
-		"left 1 missing sessions whose transcript is gone",
-		"left 1 missing sessions of any repository, since nothing left on this host names theirs",
-		"left 1 missing sessions of the repositories spawned by a session not sent",
-	]);
-	expect(existsSync(flushRequest(env))).toBe(false);
-	expect(pass.bodies).toEqual([]);
-
-	const { deps } = flushing(pass);
-	const manual = () => flush(deps, () => {}, { resend: missing, followUp: () => {} });
-	await manual();
-	const records = pass.bodies.flatMap((body) => body.records);
-	expect(records.map((r) => [r.session, r.role, r.pulls]).sort()).toEqual([
-		["agent", "implementing", [7]],
-		["reviewer", "reviewing", [7]],
-		["tiebreaker", "advising", [7]],
-		["writer", "implementing", [7]],
-	]);
-	expect(pending(env)).toEqual([]);
-
-	// A second run finds them stored.
-	await manual();
-	expect(pass.bodies).toHaveLength(1);
-});
-
-test("--resend-missing refuses a repository the server does not serve before reading any transcript", async () => {
-	const pass = store(ingestHome(), [], []);
-	await expect(resendMissing(pass.deps, { repositories: ["acme/typo"], since: 0 })).rejects.toThrow(
-		"does not serve acme/typo",
-	);
-	expect(pass.windows).toEqual([]);
 });

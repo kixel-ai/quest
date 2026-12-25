@@ -18,7 +18,6 @@ import { holdEnds, recordHold, type TakenHold } from "../pr/hold-owners";
 import { landingCheck } from "../pr/landed";
 import { type ReadCredential, readTokenResolver } from "../pr/read-token";
 import { GitHubWrites } from "../pr/writes";
-import { type Terminal, Theme } from "../sys/theme";
 import { version } from "../sys/version";
 import { startFlush } from "../telemetry/flush";
 import { nonEmpty } from "./arguments";
@@ -27,8 +26,6 @@ import { nonEmpty } from "./arguments";
 export interface Output {
 	stdout(text: string): void;
 	stderr(text: string): void;
-	/** Set when stdout is a terminal, which gets themed output. Piped output is plain. */
-	terminal?: Terminal;
 	/** The files the running quest executes from, so `review` and `merge` can tell a PR's own build; none under test. */
 	entry?: string[];
 }
@@ -204,7 +201,6 @@ export function createCli(argv: string[], out: Output) {
 		const [pull] = await pulls([value]);
 		return { pull: pull!, writes: new GitHubWrites(personal(), landingCheck(root())) };
 	};
-	const theme = out.terminal ? new Theme(out.terminal) : null;
 
 	const program = new Command("quest")
 		.description(description)
@@ -216,12 +212,7 @@ export function createCli(argv: string[], out: Output) {
 		)
 		.configureOutput({ writeOut: out.stdout, writeErr: out.stderr })
 		.configureHelp({ showGlobalOptions: true })
-		.addHelpText(
-			"after",
-			"\nOn a terminal, output is themed as a quest log; set NO_COLOR to drop the colours.\n" +
-				"Piped output is plain text for scripts and agents.\n\n" +
-				"Reference: https://github.com/kixel-ai/quest#reference",
-		)
+		.addHelpText("after", "\nReference: https://github.com/kixel-ai/quest#reference")
 		.exitOverride();
 	const root = () => program.opts<{ root: string }>().root;
 
@@ -245,7 +236,6 @@ export function createCli(argv: string[], out: Output) {
 		root,
 		print,
 		warn,
-		theme,
 		settle,
 		flushRecords,
 		withQuestions,

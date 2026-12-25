@@ -2,8 +2,7 @@
 
 Quest presents itself as an original quest log for your repository and your
 agents. This page is the source of truth for that presentation: the status
-markers, size colours, and mark. The CLI (`packages/cli/src/sys/theme.ts`) keeps a small
-table that cites it.
+markers, size colours, and mark. The CLI prints plain text and uses none of it.
 
 The theme is presentation only. Quest files, `quest check`, `quest guide`, and
 the skills keep the format's own terms (quest, epic, milestone, ready,
@@ -37,21 +36,18 @@ art or sound.
 Quests are coloured by size along the loot-rarity ladder players already know:
 grey, green, blue, purple, orange. Show the size label next to its colour.
 
-| Size | Colour | Hex | Terminal SGR |
-| --- | --- | --- | --- |
-| XS | grey | `#9ba5b4` | `90` |
-| S | green | `#4ade80` | `32` |
-| M | blue | `#4da3ff` | `34` |
-| L | purple | `#b98cff` | `35` |
-| XL | orange | `#ff9a3c` | `33` |
+| Size | Colour | Hex |
+| --- | --- | --- |
+| XS | grey | `#9ba5b4` |
+| S | green | `#4ade80` |
+| M | blue | `#4da3ff` |
+| L | purple | `#b98cff` |
+| XL | orange | `#ff9a3c` |
 
 XL has no extra tag: its orange and its size label already stand out.
 
-Markers use the accent: amber (`#ffc53d`, SGR `33`) for `!` ready and `?` in
-review, and grey (`#9ba5b4`, SGR `90`) for a blocked `!`.
-Terminal colours are named ANSI SGR codes, so they follow the user's terminal
-palette and work on any colour terminal. The 16-colour palette has no orange,
-so XL uses yellow `33`, which many palettes render orange-brown.
+Markers use the accent: amber (`#ffc53d`) for `!` ready and `?` in
+review, and grey (`#9ba5b4`) for a blocked `!`.
 
 ## Mark
 

@@ -600,11 +600,10 @@ test("Claude's Bash hook names each session-naming quest call in place, denies o
 		"quest records flush && echo ok",
 		"echo quest review | cat",
 		"grep -n 'quest implementer' README.md",
-		// An acceptance, an --exclude-model round, and offline range/readiness modes never read the session.
+		// An acceptance, an --exclude-model round, and a readiness check never read the session.
 		`${USER_ASKED} quest review --accept ok && echo ok`,
 		"quest review --exclude-model=x | tail",
 		"quest review --reviewers --json | jq .harnesses",
-		"quest review --head abc123 --json | jq .",
 	])
 		expect(output(command)).toBe("");
 	// Standalone calls, with inline assignments, env, and redirects, are routed without granting permission.

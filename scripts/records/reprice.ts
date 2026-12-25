@@ -1,20 +1,19 @@
-// `quest records flush --reprice-incomplete`: price again the incomplete session records the ingest store holds for
-// transcripts still on this host, as when token-max first lacked a model's rates. Each is sent again as the store holds
-// it, with only its tokens and cost read afresh. A resend replaces the stored row, since the store keeps a session's
-// latest upload. It runs first in a locked flush pass, so no other pass posts a newer record of a session between its
-// read and its resend.
+// `backfill.ts reprice`: price again the incomplete session records the ingest store holds for transcripts still on
+// this host, as when token-max first lacked a model's rates. Each is sent again as the store holds it, with only its
+// tokens and cost read afresh. A resend replaces the stored row, since the store keeps a session's latest upload. It
+// runs under the flush's pass lock, so no pass posts a newer record of a session between its read and its resend.
 import { existsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 
 import { INGEST, parseRecord, type RecordUpload, type SessionRecord } from "@kixel-ai/quest-core";
 
-import { query, queryTarget } from "./query";
-import { priced, spendOf } from "./records";
-import { postIngest, refusal, refuse, type SendDependencies } from "./send";
-import { fold, type Session } from "./sessions";
-import { ingestTarget } from "./tokens";
+import { query, queryTarget } from "../../packages/cli/src/telemetry/query";
+import { priced, spendOf } from "../../packages/cli/src/telemetry/records";
+import { postIngest, refusal, refuse, type SendDependencies } from "../../packages/cli/src/telemetry/send";
+import { fold, type Session } from "../../packages/cli/src/telemetry/sessions";
+import { ingestTarget } from "../../packages/cli/src/telemetry/tokens";
 
-/** What the backfill did, for the flush to log. */
+/** What the backfill did, for the script to log. */
 export interface Repriced {
 	/** Incomplete sessions the store holds since the cutoff. */
 	stored: number;
@@ -73,14 +72,14 @@ export async function readFor(
 }
 
 /**
- * The ingest server the backfill `flag` names resends to, with its telemetry URL, failing when this host names none,
+ * The ingest server the backfill `name` runs resends to, with its telemetry URL, failing when this host names none,
  * its token was refused, or it queries another server than it sends to.
  */
-export function storeTarget(env: NodeJS.ProcessEnv, flag: string) {
+export function storeTarget(env: NodeJS.ProcessEnv, name: string) {
 	const target = ingestTarget(env);
 	if (target === null)
 		throw new Error(
-			`${flag} resends to an ingest server, and none is configured; set QUEST_INGEST_URL and QUEST_INGEST_TOKEN or write ingest.json`,
+			`${name} resends to an ingest server, and none is configured; set QUEST_INGEST_URL and QUEST_INGEST_TOKEN or write ingest.json`,
 		);
 	const url = `${target.url}/ingest`;
 	if (existsSync(refusal(env, url, target.token)))
@@ -96,7 +95,7 @@ export function storeTarget(env: NodeJS.ProcessEnv, flag: string) {
  * them) whose transcript token-max lists on this host. Fails before sending anything when {@link storeTarget} does.
  */
 export async function repriceIncomplete(deps: SendDependencies, since: number | null): Promise<Repriced> {
-	const { target, url } = storeTarget(deps.env, "--reprice-incomplete");
+	const { target, url } = storeTarget(deps.env, "reprice");
 	const ask = (sql: string) => query(sql, "json", { env: deps.env, fetch: deps.fetch });
 
 	const stored: Stored[] = rows(

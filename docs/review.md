@@ -236,7 +236,7 @@ On a PR whose author can push to the base, any command runs that way,
 pipelines and loops included. A script the change holds could then run, but not
 write or connect; it could still read, and so print, what your user can read
 outside the hidden directories, such as under `/etc`. On a contributor's PR, or where no PR names an author (as with
-`--base` and `--head`, or `quest advise`), a command must also be one Claude Code judges read-only (`dontAsk`), so
+`quest advise`), a command must also be one Claude Code judges read-only (`dontAsk`), so
 nothing the change holds runs.
 
 Linux needs `bwrap` and `socat` on `PATH`. Where the sandbox cannot start, or the checkout holds the home
@@ -515,37 +515,12 @@ line, and link it from the original. Leave the contributor's branch untouched.
 `--pr` excludes `--branch`. With `--accept` it verifies the PR
 and uses its saved rounds without creating a worktree.
 
-## Review a commit range offline
-
-A reviewer host, such as a mesh node that claims reviews by harness, model, and
-effort, reviews a commit range already in a local repository, bare or not, with
-no remote:
-
-```sh
-quest --root mirror.git review --head <commit> --base <commit> \
-  --harness claude --model claude-opus-5-6 --effort medium --json
-```
-
-The named reviewer alone reviews the change from the two commits' merge base to
-the head, in a new session, in the same read-only sandbox and with the base
-commit's `AGENTS.md`, `CLAUDE.md`, and `REVIEW.md` as a branch's round. Quest
-itself makes no network call: no fetch, PR lookup, ingest configuration, size,
-level, judging, status, or post, and it saves no review session and leaves
-no record or checkout behind. Antigravity reads an isolated export of the head
-and its diff. Claude Code and Codex read a temporary copy of the head in
-a scratch repository that borrows the repository's objects: Quest writes it
-reading no Git configuration, attributes, or hooks, and the reviewer's own `git`
-there runs no hook or fsmonitor and reads no attributes file of the user's. A commit the repository lacks, or a head
-the base already holds, is a usage error. `--json` prints `reviewer`, `base`,
-`mergeBase`, `head`, `usage`, `score`, `rationale`, `recommendation`, `findings`, and `notes`; a
-reviewer that cannot run also prints `{"unavailable": {...}}` with its
-`harness`, `state` (`missing`, `logged-out`, `unsupported`, `unavailable`, or
-`limited` with `model` and `resets`), and `error`, exiting 3.
+## List the reviewers a host can run
 
 `quest review --reviewers --json` prints every `{harness, model, effort}` a level
 seats, and for each harness whether it can run on this host, as a round checks
-before its first turn and with no model call: `ready`, or a state above with its
-error.
+before its first turn and with no model call: `ready`, or `missing`, `logged-out`,
+`unsupported`, `unavailable`, or `limited` (with `model` and `resets`) with its `error`.
 
 ## Protected paths
 
