@@ -152,6 +152,9 @@ Pin shared actions and reusable workflows to a release tag's commit.
   on a GitHub-hosted runner with `id-token: write`, for npm's trusted
   publishing, which accepts no other runner. npm checks the calling workflow's
   file name.
+- `.github/workflows/nix-cache-publish.yml` publishes the flake outputs
+  `quest.toml`'s `[repo] cache` lists to the Nix cache.
+  See [Publish to the Nix cache](#publish-to-the-nix-cache).
 - `.github/workflows/dependabot-land.yml` requests landing for safe bot PRs.
   See [Land bot pull requests](pull-requests.md#land-bot-pull-requests).
 
@@ -186,6 +189,47 @@ jobs:
       # A quest.lib.mkFlake dev shell puts mbx's Cargo shim back ahead of its own Cargo.
       - run: nix develop --command cargo test
 ```
+
+## Publish to the Nix cache
+
+`.github/workflows/nix-cache-publish.yml` runs
+[`quest cache push`](caching.md#publish-to-the-nix-cache) from the workflow's
+own commit on each runner, publishing the outputs `quest.toml`'s
+`[repo] cache` lists. Call it from `.github/workflows/nix-cache.yml`, the only
+file the cache accepts, at a full commit SHA, a `v*` tag, or `main`:
+
+```yaml
+name: nix-cache
+on:
+  push:
+    branches: [main]
+    paths: [flake.nix, flake.lock, quest.toml, "nix/**", .github/workflows/nix-cache.yml]
+  schedule:
+    - cron: "37 4 * * 2" # weekly, before the CI cache's 30-day expiry
+  workflow_dispatch:
+concurrency: # never cancel a run halfway through its uploads
+  group: nix-cache-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write # the OIDC token quest cache push authenticates with
+    uses: kixel-ai/quest/.github/workflows/nix-cache-publish.yml@<sha> # vX.Y.Z
+```
+
+List in `paths` every file the published outputs are built from. All inputs are
+optional:
+
+- `runners` is a JSON array of runners, one job each (default
+  `'["ubuntu-24.04", "ubuntu-24.04-arm"]'`). GitHub-hosted runners get Nix
+  installed, and a self-hosted one must have it.
+- `submodules` goes to `actions/checkout`: `'false'` (the default), `'true'`,
+  or `recursive`.
+- `verify: true` then copies every published output from `nix.kixel.quest` into
+  a fresh store, failing on any path the cache lacks. It reads only the public
+  cache, so leave it off in a private repository.
 
 ## Alert on CI failures
 

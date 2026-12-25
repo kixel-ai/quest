@@ -80,6 +80,14 @@ const HASH_LIMIT = 1000;
 
 const PUBLISHER = ".github/workflows/nix-cache.yml";
 
+/**
+ * Quest's shared publisher, which a repository's own PUBLISHER may call, at a commit, a `v*` release tag, or `main`.
+ * Another branch is any writer's to push. Only the owner and repository names are case-insensitive.
+ */
+const SHARED_REPOSITORY = "kixel-ai/quest";
+const SHARED_PUBLISHER =
+	/^\/\.github\/workflows\/nix-cache-publish\.yml@(?:[0-9a-f]{40}|refs\/tags\/v[^/]+|refs\/heads\/main)$/;
+
 /** Events that may write. `pull_request_target` and `workflow_run` can act on a PR. */
 const EVENTS = new Set(["push", "schedule", "workflow_dispatch", "release"]);
 
@@ -443,6 +451,12 @@ function resume(
 	});
 }
 
+/** What follows `repository`, named in any case, in a workflow ref, or undefined when it names another repository. */
+function within(workflow: string | undefined, repository: string): string | undefined {
+	if (workflow?.slice(0, repository.length).toLowerCase() !== repository.toLowerCase()) return undefined;
+	return workflow.slice(repository.length);
+}
+
 /** A verified push: the job's repository, its write destination, and the public buckets to check for existing paths. */
 interface Pusher {
 	repository: string;
@@ -462,16 +476,18 @@ async function push(
 ): Promise<Response> {
 	const claims = await oidc.verify(request.headers.get("Authorization") ?? undefined);
 	if (claims instanceof Response) return claims;
-	// A reusable workflow must satisfy the same restriction as its caller.
-	const repository = claims.repository.toLowerCase();
-	for (const workflow of [claims.workflowRef, claims.jobWorkflowRef]) {
-		if (
-			workflow === undefined ||
-			workflow.slice(0, repository.length).toLowerCase() !== repository ||
-			workflow.slice(repository.length) !== `/${PUBLISHER}@${claims.ref}`
-		) {
-			return json({ error: `Only ${claims.repository}/${PUBLISHER} at ${claims.ref} may push to the Nix cache.` }, 403);
-		}
+	// The run must start in the repository's own publisher, and its job be defined there or in Quest's shared one.
+	const own = (workflow: string | undefined) => within(workflow, claims.repository) === `/${PUBLISHER}@${claims.ref}`;
+	const shared = SHARED_PUBLISHER.test(within(claims.jobWorkflowRef, SHARED_REPOSITORY) ?? "");
+	if (!own(claims.workflowRef) || !(own(claims.jobWorkflowRef) || shared)) {
+		return json(
+			{
+				error:
+					`Only ${claims.repository}/${PUBLISHER} at ${claims.ref} may push to the Nix cache, directly or by calling ` +
+					`${SHARED_REPOSITORY}'s nix-cache-publish.yml at a full commit SHA, a v* tag, or main.`,
+			},
+			403,
+		);
 	}
 	// A protection rule on the ref means only reviewed code, or an admin, put the run there: an unprotected tag is any
 	// writer's to push. A `v*` tag is a release tag the organizations' shared ruleset lets only admins create or move

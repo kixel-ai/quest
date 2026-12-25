@@ -1,0 +1,82 @@
+name: Nix cache publish
+
+# Publishes the flake outputs the calling repository's quest.toml lists in `[repo] cache` to nix.kixel.quest, one job
+# per runner, with this workflow's own commit of quest. docs/github-actions.md has the caller.
+#
+# The cache Worker (packages/cache/src/nix.ts) takes a push only from a run of the caller's own
+# .github/workflows/nix-cache.yml on a protected ref, whose job that file or this one defines.
+on:
+  workflow_call:
+    inputs:
+      runners:
+        description: A JSON array of the runners to publish from, one per system.
+        default: '["ubuntu-24.04", "ubuntu-24.04-arm"]'
+        type: string
+      submodules:
+        description: Passed to actions/checkout, `false`, `true`, or `recursive`.
+        default: "false"
+        type: string
+      verify:
+        description: Then copy each published output from the public cache into a fresh store.
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: ${{ matrix.runner }}
+    # One native runner per architecture; a transient failure on one never cancels the other's publish.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write # the OIDC token quest cache push authenticates with
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repo
+          submodules: ${{ inputs.submodules }}
+          persist-credentials: false
+      - name: Check out quest
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: quest
+          persist-credentials: false
+      # A self-hosted runner brings its own Nix.
+      - if: runner.environment == 'github-hosted'
+        uses: $/.github/actions/setup-nix
+      - uses: $/.github/actions/setup-bun
+        with:
+          package-json: quest/package.json
+      - name: Install quest's dependencies
+        working-directory: quest
+        run: bun install --frozen-lockfile
+      - name: Publish the flake outputs
+        working-directory: repo
+        shell: bash
+        # Quest's own bunfig, so the repository's cannot override loaders or preload code.
+        run: |
+          bun --no-env-file --config=../quest/packages/cli/bunfig.toml ../quest/packages/cli/src/bin.ts cache push \
+            | tee "$RUNNER_TEMP/published"
+      # The fresh store trusts only nix.kixel.quest's key, as a host substituting these outputs would.
+      - name: Check a fresh store substitutes them
+        if: inputs.verify
+        shell: bash
+        run: |
+          mapfile -t paths < "$RUNNER_TEMP/published"
+          if [ "${#paths[@]}" = 0 ]; then
+            echo "::error::quest cache push published no outputs" >&2
+            exit 1
+          fi
+          nix copy --from https://nix.kixel.quest --to "$RUNNER_TEMP/fresh" \
+            --option trusted-public-keys "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=" \
+            "${paths[@]}"

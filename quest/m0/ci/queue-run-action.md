@@ -35,4 +35,3 @@ Implementation:
 
 - [Unified Nix-backed CI runner, flake helper, and shared workflows](/quest/m0/ci/README.md)
 - [Uniform main/stable promotion, release-gate queue, and back-sync contract](/quest/m0/ci/release-check-target.md) - owns `stable` candidate triggers and end-to-end promotion/back-sync verification
-- [Ship reusable nix-cache-publish.yml and allow its job_workflow_ref in packages/cache](/quest/m0/ci/reusable-nix-cache-publish.md)

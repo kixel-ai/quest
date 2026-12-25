@@ -900,6 +900,49 @@ test.each(["workflow_ref", "job_workflow_ref"])("Nix requires the repository's p
 	}
 });
 
+const SHARED = "kixel-ai/quest/.github/workflows/nix-cache-publish.yml";
+const SHA = "0123456789abcdef0123456789abcdef01234567";
+
+test.each([
+	`${SHARED}@${SHA}`,
+	`${SHARED}@refs/tags/v1.2.3`,
+	`${SHARED}@refs/heads/main`,
+	`Kixel-AI/Quest${SHARED.slice(14)}@${SHA}`,
+])("Nix accepts a job the repository's publisher runs from %s", async (job) => {
+	const body = { cache: "public-ci", nars: [NAR] };
+	const push = async (claims: Record<string, unknown>) =>
+		(await post(`${NIX}/push/upload`, body, await nixToken({ job_workflow_ref: job, ...claims }))).status;
+	expect(await push({})).toBe(200);
+	// The caller's own restrictions still hold.
+	expect(await push({ workflow_ref: "moq-dev/open/.github/workflows/build.yml@refs/heads/main" })).toBe(403);
+	expect(await push({ workflow_ref: job })).toBe(403);
+	expect(await push({ ref_protected: "false" })).toBe(403);
+	expect(await push({ event_name: "pull_request_target" })).toBe(403);
+});
+
+test.each([
+	`${SHARED}@refs/heads/feature`,
+	`${SHARED}@refs/heads/main2`,
+	`${SHARED}@refs/tags/nightly`,
+	`${SHARED}@refs/tags/v`,
+	`${SHARED}@refs/tags/v1/x`,
+	`${SHARED}@refs/pull/1/merge`,
+	`${SHARED}@${SHA.slice(1)}`,
+	`${SHARED}@${SHA}0`,
+	`${SHARED}@${SHA.toUpperCase()}`,
+	SHARED,
+	`${SHARED.replace("publish", "Publish")}@${SHA}`,
+	`${SHARED.replace("nix-cache-publish", "platform")}@${SHA}`,
+	`${SHARED.replace("kixel-ai", "moq-dev")}@${SHA}`,
+	`${SHARED.replace("quest", "quest2")}@${SHA}`,
+	`evil/${SHARED}@${SHA}`,
+])("Nix refuses a job defined by %s", async (job) => {
+	const oidc = await nixToken({ job_workflow_ref: job });
+	const response = await post(`${NIX}/push/upload`, { cache: "public-ci", nars: [NAR] }, oidc);
+	expect(response.status).toBe(403);
+	expect(await response.json()).toMatchObject({ error: expect.stringContaining("nix-cache-publish.yml") });
+});
+
 test("Nix refuses other workflows on every push route before looking up tag rules", async () => {
 	const workflow = "kixelated/open/.github/workflows/build.yml@refs/tags/release-v1";
 	const oidc = await token({

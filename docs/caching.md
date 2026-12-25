@@ -405,9 +405,11 @@ Once the push succeeds, it prints each output store path it built or was given
 to stdout, one per line, including those the cache already held, so a job can
 read them back from the cache. Progress goes to stderr.
 
-Run the job directly in the repository's `.github/workflows/nix-cache.yml`.
-The cache checks that both the caller and the job come from that file at the
-run's ref.
+Run the job from the repository's `.github/workflows/nix-cache.yml`, either by
+calling Quest's
+[reusable workflow](github-actions.md#publish-to-the-nix-cache) or directly, as
+below. The cache checks that the run started in that file at the run's ref, and
+that the job is defined there or in the reusable workflow.
 
 ```yaml
 jobs:

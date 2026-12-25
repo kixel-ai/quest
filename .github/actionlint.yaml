@@ -11,6 +11,7 @@ paths:
   .github/workflows/promote.yml: *shared
   .github/workflows/ci-alert.yml: *shared
   .github/workflows/dependabot-land.yml: *shared
+  .github/workflows/nix-cache-publish.yml: *shared
   .github/workflows/platform.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'
