@@ -32,9 +32,12 @@ whether that person can push to every repository named. One it does not serve, o
 they cannot push to, refuses the whole batch with HTTP 403, and an unanswered
 check with 503. `quest status` and the commands that take a PR read whether its
 hold ended there, `quest writer` its writers, and `quest review` its
-review level. They need only the ingest token, never the query token.
+review level and open findings. They need only the ingest token, never the query token.
 
-Each `progress` entry's `replay` is the PR's latest passing review, for another
+Each `progress` entry's `attempts` are its runs, oldest first. One whose `ordered` is
+false had no review status to order it, so it sorts last whatever ran after it.
+
+Each entry's `replay` is the PR's latest passing review, for another
 host to recognize the same change by. It holds the reviewed `head`, `mergeBase`,
 `baseRef`, and `level`, a `diffDigest` and `rulesDigest`, and the `decisions` and
 `askFirst` gates it recorded. `diffDigest` is the SHA-256 of the raw diff, and

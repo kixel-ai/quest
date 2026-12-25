@@ -4,6 +4,7 @@ import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
 import type { Routing } from "@kixel-ai/quest-core/record";
 import { ASK_FIRST_GATES, type AskFirst, type FindingOutcome, SEATS } from "@kixel-ai/quest-core/reviews";
 import type { WriterComment } from "@kixel-ai/quest-github/review-trust";
+import type { PullProgress } from "@kixel-ai/quest-protocol/pr-state";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import type { recorded } from "../telemetry/models-record";
 import type { Skip } from "./errors";
@@ -127,8 +128,11 @@ export const round = s.object({
 	askFirst: s.optional(s.array(s.enum(ASK_FIRST_GATES))),
 	/** The security pass the reviewer reported on a contributor's PR; absent on a writer's. */
 	securityPass: s.optional(s.enum(["clear", "failed"])),
-	/** The last round's head and its findings, settled by this round; null on the branch's first round. */
-	earlier: s.nullable(s.object({ head: s.string(), findings: s.array(settled) })),
+	/**
+	 * The last round's findings, settled by this round, and its head, absent when another host ran it; null on the PR's
+	 * first round.
+	 */
+	earlier: s.nullable(s.object({ head: s.optional(s.string()), findings: s.array(settled) })),
 	/** No reviewer ran, since its last round of this very change left nothing open. */
 	unchanged: s.boolean,
 });
@@ -201,8 +205,11 @@ export interface ReviewDependencies {
 	 * it, only the options pick the reviewer.
 	 */
 	models?: (root: string, base: string, branch: string) => Promise<PullModels | null>;
-	/** What any host already reviewed the open PR at, below which no run goes. */
-	floor?: (pull: IdentifiedPull) => Promise<ReviewFloor>;
+	/**
+	 * What any host recorded of reviews of the open PR, or null when it cannot be read: the level no run goes below, and
+	 * the findings another host's run left open.
+	 */
+	progress?: (pull: IdentifiedPull) => Promise<PullProgress | null>;
 	/**
 	 * Fails unless the run can be recorded, before any reviewer spends a round, and returns the open PR it records on,
 	 * or null when there is none; without it, nothing is checked.
@@ -257,9 +264,12 @@ export const tally = s.object({
 	reviewer: s.enum(REVIEW_HARNESSES),
 	/** The seat's tally, kept apart from the pick's; absent for the pick's. */
 	seat: s.optional(s.enum(EXTRA_SEATS)),
-	/** Its latest round's model, effort, and session, which the record names even once a run leaves it out. */
-	model: s.string(),
-	effort: s.string(),
+	/**
+	 * Its latest round's model, effort, and session, which the record names even once a run leaves it out; absent when
+	 * only other hosts ran its rounds.
+	 */
+	model: s.optional(s.string()),
+	effort: s.optional(s.string()),
 	session: s.optional(s.string()),
 	rounds: s.number(),
 	/** Each finding it raised, once however many rounds of either seat keep it open, by its latest severity. */

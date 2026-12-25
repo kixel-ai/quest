@@ -16,7 +16,7 @@ function reason(rounds: number, carried: boolean): string | null {
 /**
  * Why the run that finished `done` stalled, or null, counting only rounds finished after `since`, the epoch ms of the
  * maintainer's last answer: a comment by an account with write access, or an acceptance. `opens` are the findings the run
- * set out to settle.
+ * set out to settle; one another host's run left open has no local time to count.
  */
 export function sessionStall(done: readonly Seated[], opens: readonly Open[], since: number): string | null {
 	const streaks = done.map(({ session }) => {
@@ -27,8 +27,8 @@ export function sessionStall(done: readonly Seated[], opens: readonly Open[], si
 	const carried = done.some(({ round }) =>
 		round.findings.some(({ carries }) => {
 			if (carries === undefined) return false;
-			const { finding, session } = opens[carries - 1]!;
-			return finding.carries !== undefined && session.rounds.at(-1)!.at > since;
+			const { finding, at } = opens[carries - 1]!;
+			return finding.carries !== undefined && at !== undefined && at > since;
 		}),
 	);
 	return reason(Math.max(0, ...streaks), carried);

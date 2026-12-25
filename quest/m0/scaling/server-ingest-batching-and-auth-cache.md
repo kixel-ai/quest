@@ -1,0 +1,34 @@
+# [M] Buffer ClickHouse writes, deduplicate repository_names, cache pr-state push checks, and move webhook tree sync off-thread
+
+## Goal
+
+Prevent `kixel.quest` from exhausting GitHub App installation REST quota, hitting ClickHouse MergeTree part limits (`parts_to_throw_insert`), timing out GitHub `push` webhooks on `/tmp` git clones, or re-scanning 900 delivery pages on restart as traffic grows 10–25x.
+
+Non-goals: introducing a second server database, adding multi-node HA or external message brokers, or dropping `fresh: true` push verification on `GET /ingest/github-token`.
+
+## Plan
+
+Decided 2026-12-25 (maintainer, `/quest-plan` scaling audit): ✅ cache `canPush()` for 15 minutes (with immediate webhook invalidation) on `POST /ingest/pr-state` while keeping `fresh: true` on `GET /ingest/github-token` (rejected: caching `canPush()` on `github-token` as well; keeping `fresh: true` on `pr-state`).
+
+Implementation:
+
+- **Buffered ClickHouse writes (`packages/server/src/shared/clickhouse.ts`, `packages/server/src/ingest.ts`, `packages/server/src/shared/webhook.ts`, `packages/server/src/refs.ts`, `packages/server/src/shared/tree.ts`)**:
+  - Change `insert()` in `packages/server/src/shared/clickhouse.ts` to default to `async_insert: "1"` (keeping `wait_for_async_insert: "1"` so callers still get durable ack/failure semantics) across webhook and ingest writers instead of only `packages/server/src/endpoints/task-cache.ts`, with an explicit synchronous opt-out only where a test or migration needs immediate part visibility.
+- **Stop duplicate `repository_names` webhook writes (`packages/server/src/shared/webhook.ts`, `packages/server/src/shared/repositories.ts`)**:
+  - Track the latest observed `(name, default_branch)` per `repository_id` in memory (seeded from `v_repositories` on startup and updated on repo/installation events) and skip inserting into `repository_names` on `pull_request`/`pull_request_review` webhooks when neither `name` nor `default_branch` changed, preventing unbounded linear growth of `repository_names`.
+- **Cache `canPush` for `pr-state` with webhook invalidation (`packages/server/src/admission.ts`, `packages/server/src/endpoints/pr-state.ts`, `packages/server/src/shared/github.ts`, `packages/server/src/shared/webhook.ts`, `docs/telemetry.md`)**:
+  - Add a `fresh?: boolean` parameter to `writerAccess()` in `packages/server/src/admission.ts` (default `true` so `GET /ingest/github-token` stays strictly fresh because minted tokens live up to 50 min and are cached client-side), and pass `fresh: false` from `packages/server/src/endpoints/pr-state.ts` so `pr-state` reuses the 15-minute `grants` cache in `packages/server/src/shared/github.ts`.
+  - Expose a `grants` invalidation hook on the server GitHub client and wire explicit webhook handlers in `packages/server/src/shared/webhook.ts` for `member`, `membership`, `team`, and `organization` alongside `repository`, `installation`, and `installation_repositories`. Key `member` and `membership` invalidation on the **affected collaborator's GitHub ID** (`payload.member.id`, never `payload.sender` which is the acting admin) or clear all cached grants for the affected `repository_id` / `installation_id`; always clear the full `repository_id` or `installation_id` on `organization` (whose `member_removed` payload carries `membership.user.id` rather than `member.id`), `team`, `repository`, `installation`, and `installation_repositories` events so nested team/org revocations never slip through. Document the required GitHub App webhook subscriptions (`member`, `membership`, `team`, `organization`) in `docs/telemetry.md` (the 15-min TTL bounds exposure until the App subscribes to them).
+- **Persist redelivery watermark & delivery state (`packages/server/src/redelivery.ts`, `packages/server/migrations/`)**:
+  - Persist the latest inspected webhook delivery timestamp (`since`) **alongside** the active `unresolved` and `expired` GUID maps (each GUID's earliest observed attempt timestamp) in small ClickHouse `ReplacingMergeTree` tables loaded on startup so server restarts resume from `since` without paginating 3 days of `/app/hook/deliveries` **and** preserve exact 3-day expiration semantics (never reviving a delivery whose original attempt GitHub has aged out).
+- **Durable off-thread shallow git tree sync (`packages/server/src/shared/github.ts`, `packages/server/src/refs.ts`, `packages/server/src/shared/tree.ts`, `packages/server/src/shared/sync-tree.ts`, `packages/server/src/health.ts`, `packages/server/migrations/`)**:
+  - Keep the existing shallow `git fetch --depth=1 --filter=blob:none` reader (zero GitHub REST/GraphQL quota cost, preserves both `quest/**/*.md` and root `flake.lock` for `writePins` in `sync-tree.ts`), and move it off the `POST /webhooks/github` request path without losing failed syncs: before returning HTTP 202 on a qualifying `push` webhook, durably insert a `pending_tree_syncs` row (`repository_id`, `repository`, `commit`, `pushed_at`, `attempts`, `next_retry_at`) into ClickHouse.
+  - Run a bounded-concurrency background worker (concurrency 2–4 **across** repositories, strictly serialized **per repository in ascending `pushed_at` order** so retries never process pushes out of order and break downstream delta syncs) that processes pending commits with backoff until `quest_trees` holds `(repository_id, commit)` with **`pushed_at >= pending.pushed_at`** (matching `snapshot()` in `sync-tree.ts` so a force-push back to an older commit still updates the latest tree), surviving GitHub 5xx, rate limits, and server restarts, and report overdue/stuck pending tree syncs in `/api/health`.
+- **Verification**:
+  - Unit and integration tests in `packages/server/test/` covering: `async_insert=1` query params on webhook/ingest writes, unchanged `repository_names` deduplication + rename recording, `pr-state` cache hit vs `github-token` `fresh: true` vs `member`/`team`/`organization` webhook invalidation keyed on `member.id`/repo/installation (asserting `sender` alone is not the only key cleared), persisted redelivery cursor + `unresolved`/`expired` GUID state across restarts (keeping the existing expired-original non-revival test green), and durable per-repo `pushed_at`-ordered `pending_tree_syncs` retry after transient fetch failure, force-push revert to an earlier commit, and simulated restart while preserving both `quest/**/*.md` and root `flake.lock` pin snapshots.
+  - Run `just check` and `just test`.
+
+## Related
+
+- [Cache /api/health, decouple CLI runaway signal, and bound dashboard fan-out](/quest/m0/scaling/cache-health-and-bound-dashboard-fanout.md) - pairs with write batching to protect ClickHouse under bursty host/dashboard traffic
+- [Compact quest_snapshots, partition hot ClickHouse tables with TTLs, and back ui_* views with Materialized Views](/quest/m1/scaling/clickhouse-compaction-partitions-ttls-and-mvs.md) - schema and view scaling on the same server tables

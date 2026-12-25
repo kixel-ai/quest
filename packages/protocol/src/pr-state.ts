@@ -106,6 +106,8 @@ const attempt = s.object({
 	seats: s.array(seat),
 	/** Whether the run needs a person: an open high or irreversible finding was ruled on, or it was held with none open. */
 	handBack: s.boolean,
+	/** Whether its review status orders it; one without sorts last whatever ran after it. Absent from older servers. */
+	ordered: s.optional(s.boolean),
 });
 
 /** One verified `quest review` run. */

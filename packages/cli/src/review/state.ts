@@ -95,6 +95,11 @@ export interface State {
 	 * drops sessions, as `--new` or a changed pick does, still posts them.
 	 */
 	pending?: FindingOutcome[];
+	/**
+	 * The turns, as `harness:session:round`, whose findings this clone's rounds already took in: its own, those of other
+	 * hosts it settled, and those `--new` dropped.
+	 */
+	turns?: string[];
 	/** The seat whose session keys the last run that reviewed in Kixel Quest; absent for the pick's. */
 	runSeat?: ExtraSeat;
 	/**
@@ -263,6 +268,7 @@ const savedState = s.refine(
 		),
 		history: s.optional(s.array(saved({ title: s.string(), reason: s.string() }))),
 		floor: saved({ level: s.size, head: s.string(), pull: s.optional(postedOn) }),
+		turns: s.optional(s.array(s.string())),
 		pending: s.optional(findingOutcomes),
 		runSeat: seat,
 		acceptedAt: s.optional(s.number()),

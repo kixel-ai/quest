@@ -640,6 +640,52 @@ test("a finding later rounds keep open counts once, for the round that raised it
 	]);
 });
 
+test("a superseded finding nothing carried still counts for the round that raised it", async () => {
+	const repository = "uncarried/quest";
+	await admit(db, repository);
+	const seat = (number: number, session: string) => ({ repository, number, harness: "codex", session, round: 1 });
+	// PR 1's finding was dropped, as by --new; PR 2's only a later session superseded, by its review order; PR 3's was
+	// carried into a later session.
+	const dropped = seat(1, "un-dropped");
+	const older = seat(2, "un-older");
+	const newer = seat(2, "un-newer");
+	const carried = seat(3, "un-carried");
+	const carrier = seat(3, "un-carrier");
+	await insert(db, "review_rounds", [
+		round({ ...dropped, head: sha(1), findings: 1 }),
+		round({ ...older, head: sha(2), findings: 1 }),
+		round({ ...newer, head: sha(3), findings: 0 }),
+		round({ ...carried, head: sha(4), findings: 1 }),
+		round({ ...carrier, head: sha(5), findings: 1 }),
+	]);
+	await insert(
+		db,
+		"review_findings",
+		[dropped, older, carried, carrier].map((each) => finding(each)),
+	);
+	await insert(
+		db,
+		"review_round_orders",
+		[older, newer].map((each, i) => ({ ...each, seat: "pick", github_id: 7, review_order: i + 1 })),
+	);
+	await insert(db, "finding_supersessions", [
+		{ ...dropped, finding: 1, reason: "Dropped." },
+		{ ...carried, finding: 1, reason: "Still open.", carried_round: "codex:un-carrier:1", carried_finding: 1 },
+	]);
+	expect(
+		await rows(
+			db,
+			`SELECT number, findings, superseded, open FROM ui_reviewer_pulls
+			WHERE repository = '${repository}' ORDER BY number`,
+			{ output_format_json_quote_64bit_integers: "0" },
+		),
+	).toEqual([
+		{ number: 1, findings: 1, superseded: 1, open: 0 },
+		{ number: 2, findings: 1, superseded: 1, open: 0 },
+		{ number: 3, findings: 1, superseded: 1, open: 1 },
+	]);
+});
+
 test("the Model Health page includes each active and ended arm before telemetry arrives", async () => {
 	const designs = await rows(reader, pages["models/health"].designs);
 	expect(designs).toEqual(

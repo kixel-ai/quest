@@ -140,7 +140,6 @@ export function registerReview(cli: Cli): void {
 				);
 				const { nextStep, roundLines } = await import("../review/report");
 				const { review } = await import("../review/review");
-				const { postedFloor } = await import("../review/size");
 				const { reviewedPull } = await import("../telemetry/pr-state");
 				const { queue } = await import("../telemetry/queue");
 				const { claimDependencies } = await forge();
@@ -203,7 +202,7 @@ export function registerReview(cli: Cli): void {
 							env: process.env,
 							transport: out.transport,
 							models: (dir, base, branch) => pullModels(dir, base, branch, github),
-							floor: async (pull) => postedFloor(await reviewedPull(pull, { env: process.env, fetch, warn })),
+							progress: (pull) => reviewedPull(pull, { env: process.env, fetch, warn }),
 							posting,
 							// Keep checkout-only runs possible without a forge login.
 							merged: own ? undefined : (pull) => pullMerged(pull, github),
