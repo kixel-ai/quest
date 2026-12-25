@@ -8,7 +8,7 @@ Non-goals: changing non-`M` review ladders (owned by [model-check.md](/quest/m1/
 
 ## Plan
 
-- Pull per-arm intent-to-treat and actual-model outcomes from ClickHouse (`ui_reviewer_pulls`, `v_sessions`, `v_pr_cost`, `v_landed`, `v_escaped_bugs`, `v_subscription_cost`) for `review-m-single-opus` (unguarded `M` writer PRs enrolled from the cohort's `start` date onward), including closed-unmerged PRs for cost/bounce metrics and restricting 7-day `## Caused by` escapes to mature merged PRs.
+- Pull per-arm intent-to-treat and actual-model outcomes from ClickHouse (`ui_reviewer_pulls`, `v_sessions`, `v_pr_cost`, `v_landed`, `v_escaped_bugs`, `v_subscription_cost`) for `review-m-single-opus` (unguarded `M` writer PRs enrolled from the cohort's `start` date onward), including closed-unmerged PRs for cost/bounce metrics and restricting 7-day `## Caused by` escapes to mature merged PRs. Ignore the dashboard's `unknown` arm: it holds the `M` PRs the pilot never enrolls (contributor, guarded, or docs-only).
 - Compare control (`A`: Opus-first + R1-only Astra-second) vs treatment (`B`: single-seat Opus 5.6 high):
   - Total PR cost and review cost in API $, published `$200/mo` subscription-effective $, and realized pool cost (`v_subscription_cost`).
   - Average review rounds, R1 clean %, bounce rate caused solely by Astra findings, and Astra unique fixed findings vs refuted findings in control `A`.
@@ -19,9 +19,9 @@ Non-goals: changing non-`M` review ladders (owned by [model-check.md](/quest/m1/
 
 - advice
 
-## Required
+## Scheduled
 
-- [End claude-ask and launch 75/25 review-m-single-opus and writer-opus-effort-down experiments](/quest/m0/token-efficiency/experiments-opus-effort-and-m-single-seat.md) - experiment must roll out before collecting the mature 14-day sample
+- 2027-01-08 - 14 days after launch, so enrolled PRs have mature 7-day escape windows
 
 ## Related
 

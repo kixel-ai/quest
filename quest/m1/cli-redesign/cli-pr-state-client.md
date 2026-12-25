@@ -16,4 +16,4 @@ Remove `GET /ingest/review-decisions` from `packages/server` once no installed `
 
 ## Related
 
-- [Split quest review subcommands, fix exit codes, and decouple engine from recorder](/quest/m1/cli-redesign/review-subcommands-and-engine-split.md) - reads `postedLevel`
+- [Split quest review subcommands, fix exit codes, and decouple engine from recorder](/quest/m1/cli-redesign/review-subcommands-and-engine-split.md) - reads `postedFloor`

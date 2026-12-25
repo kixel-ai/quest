@@ -185,6 +185,12 @@ export type ReviewOptions = BaseOptions & {
 	accept?: string;
 };
 
+/** The highest level a PR was reviewed at, or null when none was recorded, and whether a second seat ever ran. */
+export interface ReviewFloor {
+	level: Size | null;
+	twoSeats: boolean;
+}
+
 export interface ReviewDependencies {
 	env: NodeJS.ProcessEnv;
 	/**
@@ -192,8 +198,8 @@ export interface ReviewDependencies {
 	 * it, only the options pick the reviewer.
 	 */
 	models?: (root: string, base: string, branch: string) => Promise<PullModels | null>;
-	/** The highest level any host reviewed the open PR at, or null when none did, below which no run goes. */
-	level?: (pull: IdentifiedPull) => Promise<Size | null>;
+	/** What any host already reviewed the open PR at, below which no run goes. */
+	floor?: (pull: IdentifiedPull) => Promise<ReviewFloor>;
 	/**
 	 * Fails unless the run can be recorded, before any reviewer spends a round, and returns the open PR it records on,
 	 * or null when there is none; without it, nothing is checked.

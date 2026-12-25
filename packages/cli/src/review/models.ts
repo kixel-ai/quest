@@ -60,7 +60,7 @@ export interface Ladder<T extends Model = Model> {
 
 /**
  * The review ladder. A writer's XS or S PR seats Opus alone, since Astra there cost 8× as much per fix and most of its
- * findings were refuted; {@link reviewLadder} seats two on a guarded one. M and up seat two reviewers of different
+ * findings were refuted; {@link reviewLadder} seats two on a guarded one, and one on an M PR the single-seat pilot draws. M and up seat two reviewers of different
  * families: Opus first, since the first seat reads every round and most of what Astra raised there was refuted, then
  * Astra, which later rounds mostly skip. A model past the seats backs up one that cannot run (missing, logged out, or at its
  * usage limit), so Astra covers for Opus on a single seat; fewer runnable models than seats is an outage, so two seats
@@ -78,12 +78,12 @@ export const REVIEWS: Record<Size, Ladder<ReviewModel>> = {
 
 /**
  * `level`'s ladder, seating two when `guarded`: a contributor's PR, or a change to a protected path or the code owners.
- * Any other `docsOnly` change seats one, at the level's effort.
+ * Any other `single` change, one of documents alone or drawn for it, seats one, at the level's effort.
  */
-export function reviewLadder(level: Size, guarded: boolean, docsOnly: boolean): Ladder<ReviewModel> {
+export function reviewLadder(level: Size, guarded: boolean, single: boolean): Ladder<ReviewModel> {
 	const ladder = REVIEWS[level];
 	if (guarded) return { ...ladder, seats: 2 };
-	return docsOnly ? { ...ladder, seats: 1 } : ladder;
+	return single ? { ...ladder, seats: 1 } : ladder;
 }
 
 /** The first of `ladder`'s models `runs` allows, in priority order, up to its seats; fewer when too few can run. */
@@ -95,7 +95,12 @@ export type Arm = "A" | "B";
 export const ARM_NAMES: readonly Arm[] = ["A", "B"];
 
 /** The CLI entries for each enrolled arm, independent of the current iterate size. */
-export const WRITER_MODELS: Readonly<Record<string, Record<Arm, Model>>> = {};
+export const WRITER_MODELS: Readonly<Record<string, Record<Arm, Model>>> = {
+	"s-opus-effort-down": { A: opus("medium"), B: opus("low") },
+	"m-opus-effort-down": { A: opus("medium"), B: opus("low") },
+	"l-opus-effort-down": { A: opus("high"), B: opus("medium") },
+	"xl-opus-effort-down": { A: opus("xhigh"), B: opus("high") },
+};
 
 /**
  * Writer A/B `arm`'s entry in `cohort`, at the cohort's enrollment size whatever size an iterate runs at, or why it

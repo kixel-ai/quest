@@ -4,7 +4,7 @@ Before you start, you need:
 
 - Git 2.41 or later
 - on Linux, `bwrap` (bubblewrap) and `socat` on `PATH` for [Claude Code's sandbox](#claude-codes-sandbox)
-- a logged-in Claude Code or Codex for a writer's `XS`, `S`, or docs-only PR, and both for any other `M` and up or any guarded PR
+- a logged-in Claude Code or Codex for a writer's `XS`, `S`, or docs-only PR, and both for any guarded PR and any other `M` and up outside the single-seat pilot
 
 `quest review` has other sessions review the checkout's
 committed and pushed branch before it is marked ready for review, picking seats
@@ -28,7 +28,7 @@ either one failing that way is an outage until it can run again:
 |---|---|---|---|
 | `XS` | 1, or 2 guarded | Claude Code `claude-opus-5-6` medium | Codex `gpt-6.3-astra` medium |
 | `S` | 1, or 2 guarded | Claude Code `claude-opus-5-6` medium | Codex `gpt-6.3-astra` medium |
-| `M` | 2, or 1 docs-only | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` medium |
+| `M` | 2, or 1 docs-only or drawn | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` medium |
 | `L` | 2, or 1 docs-only | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` medium |
 | `XL` | 2, or 1 docs-only | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` high |
 
@@ -42,6 +42,11 @@ attests with the body's digest (`security clear`, or `security failed`, which `-
 reviewer runs when the forge cannot say whether the author can push, or when the body is over 100,000 characters, which
 no reviewer reads whole, until the author or a maintainer shortens it; a PR's own build,
 which can review a checkout without forge access, still reads the PR under `--pr`.
+
+The `review-m-single-opus` A/B asks whether an `M` PR needs its second reviewer. A hash of the PR's
+repository and number draws a quarter of writers' `M` PRs, never a guarded or docs-only one, to seat Opus `high`
+alone, with Astra `medium` as its fallback. A PR two seats already reviewed keeps both. Every round of an
+enrolled PR records its arm.
 
 A model may review its own work, in a session of its own, so the writer's model
 is never skipped for that alone.
@@ -153,8 +158,7 @@ review rules (`packages/cli/assets/REVIEW.md`), the base's `REVIEW.md`, if any
 (which adds to them and takes precedence), and any earlier findings and responses up front. It
 also asks the reviewer to name each contract the change alters and search past
 the diff for the dependents left on the old one. `codex exec --output-schema`
-reads the change and reports the verdict in the same turn. Claude Code does
-the same on an independent quarter of PRs. Otherwise it runs
+reads the change and reports the verdict in the same turn. Claude Code runs
 `/code-review <effort> <merge-base>...HEAD`, then reports in the same session
 without reading the change again. Both must confirm they reviewed this head.
 Quest rejects empty output and JSON verdicts with missing, invalid or negative

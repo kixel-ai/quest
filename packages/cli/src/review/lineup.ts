@@ -42,10 +42,10 @@ interface Lineup {
 /**
  * What a run at `level` seats from: `--harness`'s reviewer alone; the ladder with the reviewer `--model` or
  * `--effort` names first, in place of the entry it stands in for; or the ladder as it is. A `guarded` change seats two
- * at every level, and any other `docsOnly` one seats one.
+ * at every level, and any other `single` one seats one.
  */
-export function seating(level: Size, choice: Choice, guarded: boolean, docsOnly: boolean): Lineup {
-	const ladder = reviewLadder(level, guarded, docsOnly);
+export function seating(level: Size, choice: Choice, guarded: boolean, single: boolean): Lineup {
+	const ladder = reviewLadder(level, guarded, single);
 	if (choice.harness !== undefined) {
 		const { picked } = pickReviewer(level, choice);
 		return { ladder: { seats: 1, models: [picked] }, named: picked };

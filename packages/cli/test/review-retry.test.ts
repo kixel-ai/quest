@@ -42,7 +42,7 @@ fakes(
 	"a pass never contacts ingest, and a refused flush retries with only the host token, without changing GitHub",
 	async () => {
 		const s = setup();
-		const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+		const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
 		stubEnv("FAKE_REPLY", PASS);
 		stubEnv("QUEST_INGEST_URL", "https://visibility.example");
 		stubEnv("QUEST_INGEST_TOKEN", "host-token");
@@ -88,7 +88,7 @@ fakes(
 		const lists: number[] = [];
 		writes.listing = (count) => {
 			lists.push(count);
-			if (lists.length === 2) pulls.push({ number: 7, body: "" });
+			if (lists.length === 2) pulls.push({ number: 11, body: "" });
 		};
 		const worker = globalThis.fetch;
 		const ingested: string[] = [];
@@ -108,7 +108,7 @@ fakes(
 
 fakes("an unchanged clean round gets its first order when GitHub accepts the retry", async () => {
 	const { repo } = setup();
-	const writes = onGitHub(repo, [{ number: 7, body: "" }]);
+	const writes = onGitHub(repo, [{ number: 11, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);
 	const run = () => quest("--root", repo, "review");
 	writes.pushAccess["acme/widget"] = true;
@@ -125,7 +125,7 @@ fakes("an unchanged clean round gets its first order when GitHub accepts the ret
 
 fakes("a decision hold flushes synchronously with the choices and seats", async () => {
 	const { repo } = setup();
-	const writes = onGitHub(repo, [{ number: 7, body: "## Models\n\n- Size: M\n" }]);
+	const writes = onGitHub(repo, [{ number: 11, body: "## Models\n\n- Size: M\n" }]);
 	writes.permissions.acme = "write";
 	const decision = { file: "src/lib.ts", line: 1, title: "Flag", body: "Choose a default." };
 	stubEnv("FAKE_REPLY", JSON.stringify({ ...JSON.parse(PASS), decisions: [decision] }));
@@ -163,7 +163,7 @@ fakes("a decision hold flushes synchronously with the choices and seats", async 
 
 fakes("a flagged acceptance drains the open round first, even inside the scheduler interval", async () => {
 	const { repo } = setup();
-	const writes = onGitHub(repo, [{ number: 7, body: "" }]);
+	const writes = onGitHub(repo, [{ number: 11, body: "" }]);
 	stubEnv(
 		"FAKE_REPLY",
 		JSON.stringify({
@@ -186,7 +186,7 @@ fakes("a flagged acceptance drains the open round first, even inside the schedul
 
 fakes("--accept retries a 502 despite a recent failing status on the same head", async () => {
 	const { repo } = setup();
-	const writes = onGitHub(repo, [{ number: 7, body: "" }]);
+	const writes = onGitHub(repo, [{ number: 11, body: "" }]);
 	const run = (...args: string[]) => questFrom(undefined, "--root", repo, "review", ...args);
 	expect((await run()).code).toBe(0);
 	const github = globalThis.fetch;
@@ -205,7 +205,7 @@ fakes("--accept retries a 502 despite a recent failing status on the same head",
 
 fakes("a lost GitHub response recovers the stored verdict without a second write", async () => {
 	const { repo } = setup();
-	const writes = onGitHub(repo, [{ number: 7, body: "" }]);
+	const writes = onGitHub(repo, [{ number: 11, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);
 	const github = globalThis.fetch;
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
@@ -220,7 +220,7 @@ fakes("a lost GitHub response recovers the stored verdict without a second write
 
 fakes("uncovered and permanently refused runs do not poison later passes", async () => {
 	const { repo } = setup();
-	const writes = onGitHub(repo, [{ number: 7, body: "" }]);
+	const writes = onGitHub(repo, [{ number: 11, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);
 	const run = () => questFrom(undefined, "--root", repo, "review");
 	await run();
@@ -240,7 +240,7 @@ fakes("uncovered and permanently refused runs do not poison later passes", async
 
 fakes("a temporary refusal holds only that PR's later rounds", async () => {
 	const { repo } = setup();
-	const pull = { number: 7, body: "" };
+	const pull = { number: 11, body: "" };
 	const writes = onGitHub(repo, [pull]);
 	stubEnv("FAKE_REPLY", PASS);
 	for (const number of [7, 7, 8]) {

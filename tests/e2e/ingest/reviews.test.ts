@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { postedLevel } from "@kixel-ai/quest-cli/review/size";
+import { postedFloor } from "@kixel-ai/quest-cli/review/size";
 import { reviewedPull } from "@kixel-ai/quest-cli/telemetry/pr-state";
 import { parseReviews } from "@kixel-ai/quest-core/reviews";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
@@ -668,7 +668,7 @@ test("a non-writer cannot replace the verified run or its moved-head carry", asy
 	const warnings: string[] = [];
 	const level = async (pull: { repositoryId: number; number: number }, token = TOKEN) => {
 		const env = { QUEST_INGEST_URL: server.origin, QUEST_INGEST_TOKEN: token };
-		return postedLevel(await reviewedPull(pull, { env, fetch, warn: (line) => warnings.push(line) }));
+		return postedFloor(await reviewedPull(pull, { env, fetch, warn: (line) => warnings.push(line) })).level;
 	};
 	expect(await level({ repositoryId: QUEST_ID, number })).toBe("L");
 	expect(await level({ repositoryId: QUEST_ID, number: 7200 })).toBeNull();
