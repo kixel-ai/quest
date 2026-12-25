@@ -10,6 +10,8 @@ Non-goals: restoring anything [#2457](https://github.com/kixel-ai/quest/pull/245
 
 Decided 2026-12-25 (maintainer, `/quest-run`, [on the PR](https://github.com/kixel-ai/quest/pull/2454)): ✅ accept [#2454](https://github.com/kixel-ai/quest/pull/2454) trimmed (`Kept: accept trimmed`). That PR is the implementation; continue it with `/quest-iterate` instead of starting a second one.
 
+Amended 2026-12-25 (maintainer, `/quest-plan`): ✅ fold [#2510](https://github.com/kixel-ai/quest/issues/2510) (retired advisor exception in `CONTEXT.md`) and [#2515](https://github.com/kixel-ai/quest/issues/2515) (stale `QUEST_GATE_STAGE` instructions in `iterate.md`/`review.md` and `hooks.test.ts`) into this quest so [#2454](https://github.com/kixel-ai/quest/pull/2454) lands them cleanly without asset conflicts (rejected: creating a separate `[XS]` `m0` quest that conflicts with `#2454`).
+
 Accepted scope:
 
 - **Prose**: shorter `CONTEXT.md`, `AGENTS.md`, `REVIEW.md`, packs, and skills, no `docs` or `shell` packs, one `quest hook` for context and packs, and character budgets in `skills.test.ts` replacing its prose assertions, except the one that no shipped text names the retired advisor.
@@ -22,8 +24,8 @@ Required trims before it lands:
 
 1. Merge `main`, keeping what has landed since the PR branched, in particular:
    - [#2457](https://github.com/kixel-ai/quest/pull/2457): the shortened `REVIEW.md` and `prompt.ts` still ask first whether a PR is worth merging, and still let a reviewer block on a failed spike or net-negative change.
-   - [#2495](https://github.com/kixel-ai/quest/pull/2495): drop the inferred `QUEST_GATE_STAGE=finish` stage and its `active-holds` lookup, and fit `--tail` to the slot-based gate.
-   - [#2496](https://github.com/kixel-ai/quest/pull/2496): drop the uncleared-contributor guard in `quest advise`, `advise.ts`, `skills/advice.md`, and every advisor, review-lock, `next decide`/`next revise`, and `QUEST_AFK_UNLOCK` rule in the shipped assets and `docs/`. The maintainer settles PR decisions.
+   - [#2495](https://github.com/kixel-ai/quest/pull/2495): drop the inferred `QUEST_GATE_STAGE=finish` stage and its `active-holds` lookup, fit `--tail` to the slot-based gate, and remove the stale `QUEST_GATE_STAGE` sentences from `packages/cli/assets/skills/iterate.md:7`, `packages/cli/assets/skills/review.md:6`, and `packages/cli/test/hooks.test.ts:630` ([#2515](https://github.com/kixel-ai/quest/issues/2515)).
+   - [#2496](https://github.com/kixel-ai/quest/pull/2496): drop the uncleared-contributor guard in `quest advise`, `advise.ts`, `skills/advice.md`, every advisor, review-lock, `next decide`/`next revise`, and `QUEST_AFK_UNLOCK` rule in the shipped assets and `docs/`, and the retired `", unless the running skill hands it to the advisor"` exception from `packages/cli/assets/CONTEXT.md:36` and `docs/context.md:36` ([#2510](https://github.com/kixel-ai/quest/issues/2510)). The maintainer settles PR decisions.
    - [#2513](https://github.com/kixel-ai/quest/pull/2513): keep the `Rotation` guide section, which hook messages name, and the `quest loop` steps, in short form.
    - [#2486](https://github.com/kixel-ai/quest/pull/2486): `quest takeover` writes the `Supersedes: #<original>` line that closes the original once its replacement lands.
 2. Fix `packages/cli/src/review/trivial.ts`, which skips review for edits that change behavior:
@@ -42,6 +44,11 @@ Re-measure the size cut after the trims and update the PR body. The 66% is a res
 ## Waiting
 
 - kixel-ai/quest: https://github.com/kixel-ai/quest/pull/2454 merges and deletes this quest
+
+## Closes
+
+- [#2510](https://github.com/kixel-ai/quest/issues/2510)
+- [#2515](https://github.com/kixel-ai/quest/issues/2515)
 
 ## Related
 

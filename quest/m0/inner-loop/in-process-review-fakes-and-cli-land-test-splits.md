@@ -4,7 +4,7 @@
 
 Cut `packages/cli` and `packages/land` test wall time from ~33–35 s each down to ~6–10 s and cut total CPU work by ~2x–3x by replacing hundreds of real `bun` subprocess spawns in `review*.test.ts` with an injectable in-process transport, splitting the 6 serial mega-test files across parallel workers, removing real-clock 2 s cancellation sleeps in unit tests, and making `land-shared.ts`'s git hooks and `quest resolve` shim lightweight.
 
-Non-goals: dropping real subprocess/signal/process-group coverage (dedicated `review-process.test.ts` and supervision tests retain real child-process checks), weakening `packages/test-support`'s CPU budgets, or duplicating test-isolation fixes already landed in [kixel-ai/quest#2518](https://github.com/kixel-ai/quest/pull/2518), [kixel-ai/quest#2519](https://github.com/kixel-ai/quest/pull/2519), [kixel-ai/quest#2525](https://github.com/kixel-ai/quest/pull/2525), or [kixel-ai/quest#2526](https://github.com/kixel-ai/quest/pull/2526).
+Non-goals: dropping real subprocess/signal/process-group coverage (dedicated `review-process.test.ts` and supervision tests retain real child-process checks), weakening `packages/test-support`'s CPU budgets, or duplicating the deterministic test-timing fixes tracked in [fix-gate-and-test-timing-flakes.md](/quest/m0/inner-loop/fix-gate-and-test-timing-flakes.md) ([kixel-ai/quest#2518](https://github.com/kixel-ai/quest/issues/2518), [kixel-ai/quest#2519](https://github.com/kixel-ai/quest/issues/2519), [kixel-ai/quest#2526](https://github.com/kixel-ai/quest/issues/2526)).
 
 ## Plan
 
@@ -34,8 +34,5 @@ Implementation:
 
 ## Related
 
-- [kixel-ai/quest#2518](https://github.com/kixel-ai/quest/pull/2518) - prior test-runner isolation work
-- [kixel-ai/quest#2519](https://github.com/kixel-ai/quest/pull/2519) - prior test-runner isolation work
-- [kixel-ai/quest#2525](https://github.com/kixel-ai/quest/pull/2525) - prior test-runner isolation work
-- [kixel-ai/quest#2526](https://github.com/kixel-ai/quest/pull/2526) - prior test-runner isolation work
+- [Fix deterministic timing races in gate.test.ts and test.test.ts](/quest/m0/inner-loop/fix-gate-and-test-timing-flakes.md) - owns the timing-race fixes in `gate.test.ts` and `test.test.ts` ([#2518](https://github.com/kixel-ai/quest/issues/2518), [#2519](https://github.com/kixel-ai/quest/issues/2519), [#2526](https://github.com/kixel-ai/quest/issues/2526))
 - [Schedule quest test gate admission in-process with dynamic worker budgets and shell-env reuse](/quest/m0/inner-loop/test-gate-scheduling-and-worker-budget.md) - complementary cross-package scheduling and worker budget
