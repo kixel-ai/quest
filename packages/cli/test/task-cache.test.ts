@@ -562,10 +562,50 @@ test("a run reads each Cargo home's configuration once, and a check without its 
 	writeFileSync(join(a, "config.toml"), "[build]\njobs = 3\n");
 	expect(cargoConfigs(top, { CARGO_HOME: a }, memo)).toEqual(first);
 	expect(cargoConfigs(top, { CARGO_HOME: a })).toEqual([["home:config.toml", "[build]\njobs = 3\n", null]]);
-	// A lockfile override is the task's own, whatever its home found.
+	// A lockfile override is the task's own, whatever its home found, or any config's.
 	expect(cargoConfigs(top, { CARGO_HOME: a, CARGO_RESOLVER_LOCKFILE_PATH: "other.lock" }, memo)).toEqual({
 		uncached: "it uses a Cargo lockfile override",
 	});
+});
+
+test("a Cargo config keys on its location only where it may name a relative path", () => {
+	const top = realpathSync(tempDir());
+	const home = realpathSync(tempDir());
+	mkdirSync(join(top, ".cargo"));
+	const file = join(top, ".cargo", "config.toml");
+	const location = (text: string) => {
+		writeFileSync(file, text);
+		const configs = cargoConfigs(top, { CARGO_HOME: home });
+		if ("uncached" in configs) throw new Error(configs.uncached);
+		expect(configs.map(([provenance]) => provenance)).toEqual(["repo:config.toml"]);
+		return configs[0]![2];
+	};
+	for (const portable of [
+		'[build]\nrustflags = ["-D", "warnings"]\n',
+		// moq-dev/moq's Android flags: library names and operand-free linker switches name no file.
+		`[target.'cfg(target_os = "android")']\nrustflags = ["-C", "link-arg=-lc++abi", "-C", "link-arg=-Wl,--no-undefined"]\n`,
+	])
+		expect(location(portable), portable).toBeNull();
+	for (const relative of [
+		'[target.x86_64-unknown-linux-gnu]\nlinker = "../toolchain/cc"\n',
+		'[build]\nrustflags = ["-C", "link-arg=-Tmemory.x"]\n',
+		'[build]\nrustflags = ["-C", "link-arg=-Wl,--version-script=exports.map"]\n',
+		'[build]\nrustflags = ["-Clink-arg=-l:libfoo.a"]\n',
+		'[build]\nrustflags = ["--cfg", "@flags"]\n',
+		'[alias]\ndocs = ["rustdoc", "--lib", "--", "--html-in-header", "header.html"]\n',
+		'[alias]\ndocs = "rustdoc --lib -- --html-in-header header.html"\n',
+		'[source.local]\ndirectory = "vendor"\n',
+		'[env]\nSDK = { value = "sdk", relative = true }\n',
+	])
+		expect(location(relative), relative).toEqual([top, join(top, ".cargo"), join(top, ".cargo")]);
+	// The Cargo home's own config names paths from there.
+	rmSync(file);
+	writeFileSync(join(home, "config.toml"), '[source.local]\ndirectory = "vendor"\n');
+	expect(cargoConfigs(top, { CARGO_HOME: home })).toEqual([
+		["home:config.toml", '[source.local]\ndirectory = "vendor"\n', [top, home, home]],
+	]);
+	writeFileSync(file, '[resolver]\nlockfile-path = "generated/Cargo.lock"\n');
+	expect(cargoConfigs(top, { CARGO_HOME: home })).toEqual({ uncached: "it uses a Cargo lockfile override" });
 });
 
 test("the Cargo home config keys alike for checkouts at any depth under it or outside it", () => {
@@ -646,7 +686,7 @@ test.if(posix)("dev-shell lookup follows tracked membership, working bytes, and 
 });
 
 /** A checkout whose flake locks `sub`, a submodule holding a flake, a data file, and an in-tree link, as `path:./sub`. */
-function submoduleCheckout(inputs: Record<string, unknown> = { sub: { type: "path", path: "./sub" } }) {
+function submoduleCheckout() {
 	const child = initRepository(tempDir());
 	const git = (dir: string, ...args: string[]) =>
 		execFileSync(
@@ -671,10 +711,8 @@ function submoduleCheckout(inputs: Record<string, unknown> = { sub: { type: "pat
 	git(child, "commit", "-q", "-m", "child");
 	const top = initRepository(tempDir());
 	git(top, "submodule", "add", "-q", child, "sub");
-	const nodes: Record<string, unknown> = {
-		root: { inputs: Object.fromEntries(Object.keys(inputs).map((name) => [name, name])) },
-	};
-	for (const [name, locked] of Object.entries(inputs)) nodes[name] = { locked, original: locked, parent: [] };
+	const locked = { type: "path", path: "./sub" };
+	const nodes = { root: { inputs: { sub: "sub" } }, sub: { locked, original: locked, parent: [] } };
 	writeFileSync(join(top, "flake.nix"), "{}");
 	writeFileSync(join(top, "flake.lock"), JSON.stringify({ nodes, root: "root", version: 7 }));
 	writeFileSync(join(top, "README"), "0");
@@ -798,18 +836,16 @@ test.if(posix)("dev-shell lookup stays live for path inputs no copy of the check
 		writeFileSync(join(top, "README"), "edited");
 		for (const _ of [0, 1]) expect((await lookup(top)).outcome, why).toBe("live");
 	};
-	for (const [why, locked] of [
-		["absolute", { type: "path", path: tempDir() }],
-		["outside", { type: "path", path: "../outside" }],
-		["the flake itself", { type: "path", path: "./" }],
-		["a missing directory", { type: "path", path: "./nix" }],
-	] as const)
-		await twice(submoduleCheckout({ sub: { type: "path", path: "./sub" }, other: locked }).top, why);
 	const chained = submoduleCheckout();
-	const lock = JSON.parse(readFileSync(join(chained.top, "flake.lock"), "utf8"));
-	lock.nodes.sub.parent = ["other"];
-	writeFileSync(join(chained.top, "flake.lock"), JSON.stringify(lock));
+	const locked = (sub: object) => {
+		const lock = JSON.parse(readFileSync(join(chained.top, "flake.lock"), "utf8"));
+		Object.assign(lock.nodes.sub, sub);
+		writeFileSync(join(chained.top, "flake.lock"), JSON.stringify(lock));
+	};
+	locked({ parent: ["other"] });
 	await twice(chained.top, "relative to another input");
+	locked({ parent: [], locked: { type: "path", path: "./" } });
+	await twice(chained.top, "the flake itself");
 	const nested = submoduleCheckout();
 	chained.git(join(nested.top, "sub"), "submodule", "add", "-q", nested.child, "inner");
 	await twice(nested.top, "a submodule inside the submodule");

@@ -182,11 +182,6 @@ describe("parseRecord", () => {
 			record({ role: "breaking", breakerVerdict: "flaky" as never }),
 			"breakerVerdict is not one of",
 		],
-		[
-			"a breaker summary, which records never carry",
-			{ ...record({ role: "breaking", breakerVerdict: "reproduced" }), breakerSummary: "x" },
-			"unknown field breakerSummary",
-		],
 	])("refuses %s", (_, value, message) => {
 		expect(() => parseRecord(value)).toThrow(message);
 	});
@@ -254,12 +249,6 @@ describe("parseBreakage", () => {
 		["an unknown finder", breakage({ found: "luck" as never }), "found is not one of"],
 		["an incident spanning lines", breakage({ fix: null, incident: "a\nb" }), "spans lines"],
 		["an unknown tier", breakage({ culprit: { ...breakage().culprit!, tier: "severe" as never } }), "tier"],
-		[
-			"an extra culprit field",
-			breakage({ culprit: { ...breakage().culprit!, cost: 1 } as never }),
-			"unknown field cost",
-		],
-		["a mixed-case repository", breakage({ repository: "Acme/proj" }), "lowercase"],
 		["an impossible calendar day", breakage({ at: "2026-02-30T10:00:00Z" }), "at is not a day"],
 		["an unknown severity", breakage({ severity: "huge" as never }), "severity is not one of"],
 		["a reviewer under another finder", breakage({ found: "check", reviewer: "Pullfrog" }), "reviewer is set without"],

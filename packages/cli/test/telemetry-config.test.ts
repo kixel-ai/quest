@@ -126,26 +126,21 @@ test("setup without a terminal leaves the choice for the first terminal setup, a
 	for (const path of queues) expect(existsSync(path)).toBe(false);
 });
 
-test("headless quest setup routes flags and arguments, and persists them without a terminal", () => {
+test("headless quest setup persists its flags, which removing hooks leaves untouched even with opposing ones", () => {
 	const env = user();
 	const result = setup(env, "--host-metrics");
 	expect(result.failure === "" ? result.code : result.failure).toBe(0);
 	expect(JSON.parse(readFileSync(configPath(env), "utf8"))).toEqual({ telemetry: { hostMetrics: true } });
+	const removed = setup(env, "--remove", "--no-host-metrics");
+	expect(removed.code).toBe(0);
+	expect(removed.out).toContain("removed Quest's hooks");
+	expect(hostMetricsEnabled(env)).toBe(true);
 });
 
 test("removing hooks writes no telemetry preferences even with flags", () => {
 	const env = user();
 	expect(setup(env, "--remove", "--host-metrics", "--reconfigure").out).not.toContain("stay off");
 	expect(existsSync(configPath(env))).toBe(false);
-});
-
-test("removing hooks leaves saved telemetry preferences untouched even with opposing flags", () => {
-	const env = user();
-	expect(setup(env, "--host-metrics").code).toBe(0);
-	const removed = setup(env, "--remove", "--no-host-metrics");
-	expect(removed.code).toBe(0);
-	expect(removed.out).toContain("removed Quest's hooks");
-	expect(hostMetricsEnabled(env)).toBe(true);
 });
 
 function pendingMetrics(env: ReturnType<typeof user>): string[] {

@@ -461,6 +461,8 @@ const reviewed = template((dir) => {
 	const origin = join(dir, "origin.git");
 	// Without Git's sample hooks, which every copy would carry.
 	execFileSync("git", ["init", "-q", "--template=", "--bare", "-b", "main", origin]);
+	// A push starts maintenance here whatever the pusher's config, and its lock file could vanish mid-copy.
+	configure(origin, { "receive.autogc": "false" });
 	const repo = join(dir, "repo");
 	execFileSync("git", ["init", "-q", "--template=", "-b", "main", repo]);
 	write(repo, "AGENTS.md", BASE_INSTRUCTIONS);

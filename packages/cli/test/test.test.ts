@@ -32,11 +32,11 @@ import { DEV_SHELL_ENV_SCHEMA_VERSION, nixSystem } from "../src/ci/task-cache";
 import { manifestProblems, nativeOs, test as questTest, type TestOptions } from "../src/ci/test";
 import { main } from "../src/main";
 import { pathExecutable } from "../src/sys/program";
-import { scopeUnit, supervise } from "../src/sys/supervise";
+import { supervise } from "../src/sys/supervise";
 import { writeObject } from "../src/sys/user-config";
 import { hostLogsPass } from "../src/telemetry/host-logs";
 import { reportProblem } from "../src/telemetry/reports";
-import { CACHED_FLAKE, initRepository, onTerminal, pipeReceipt, tempDir } from "./fixture";
+import { CACHED_FLAKE, INTERRUPTS, initRepository, onTerminal, tempDir } from "./fixture";
 import { jsFiles } from "./js-fixture";
 
 // The stubs are shell scripts.
@@ -352,56 +352,15 @@ test.if(posix)(
 	},
 );
 
-// The real gate, admitted at once, passes fail-fast's signal on to its command.
-test.if(posix)("fail-fast stops a task's command under an enclosing gate", async () => {
-	// broken fails only once slow's gate runs its command, which the gate's signal handling then covers.
+// The real gates, admitted at once. broken fails only once slow's gate runs its command, which then ignores the first
+// signal, so only fail-fast's second one, after its grace, ends the run.
+test.if(posix)("fail-fast stops a task that ignores SIGTERM under an enclosing gate", async () => {
 	const fifo = join(tempDir(), "started");
 	execFileSync("mkfifo", [fifo]);
 	const dir = repository({
 		"quest.toml": [
-			task("slow", `echo > ${quote(fifo)}; exec sleep 300`),
-			task("broken", `read -r _ < ${quote(fifo)}; exit 1`),
-		].join(""),
-	});
-	const out = await runIn(
-		dir,
-		{ all: true, failFast: true },
-		{ PATH: `${realQuest()}:${process.env.PATH}`, QUEST_GATE_ADMITTED: "1" },
-	);
-	expect(out.code).toBe(1);
-	expect(out.stderr).toContain("quest: slow cancelled in 0.0s: exit 143\n");
-});
-
-test.if(process.platform === "linux")("fail-fast stops a detached descendant in an enclosed task", async () => {
-	const fifo = join(tempDir(), "started");
-	execFileSync("mkfifo", [fifo]);
-	const dir = repository({
-		"quest.toml": [
-			task("slow", `trap 'exit 0' TERM; setsid ${quote(process.execPath)} leaf.js & wait`),
-			task("broken", `read -r _ < ${quote(fifo)}; exit 1`),
-		].join(""),
-		"leaf.js": `const fs = require('node:fs');
-			process.on('SIGTERM', () => {});
-			fs.writeFileSync('.git/leaf', String(process.pid));
-			fs.writeFileSync(${JSON.stringify(fifo)}, 'ready\\n');
-			setInterval(() => {}, 1000);`,
-	});
-	const bin = realQuest();
-	const command = [join(bin, "quest"), "--root", dir, "test", "--tier", "pr", "--all", "--no-cache", "--fail-fast"];
-	// The suite's timeout catches a hang; a fixed abort here races the nested gate's startup and cancel grace.
-	const cancel = { signal: new AbortController().signal, kill: new AbortController().signal };
-	const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, QUEST_GATE_ADMITTED: "1" };
-	expect(await supervise(command, env, cancel, { unit: scopeUnit() })).toBe(1);
-	await terminated(readFileSync(join(dir, ".git/leaf"), "utf8"));
-});
-
-test.if(posix)("fail-fast stops a task that ignores SIGTERM under a process-group gate", async () => {
-	const fifo = join(tempDir(), "started");
-	execFileSync("mkfifo", [fifo]);
-	const dir = repository({
-		"quest.toml": [
-			task("slow", `trap '' TERM; echo ready > ${quote(fifo)}; sleep 300 & wait`),
-			task("broken", `read -r _ < ${quote(fifo)}; exit 1`),
+			task("slow", `trap '' TERM; echo "$$" > ${quote(fifo)}; sleep 300 & wait`),
+			task("broken", `read -r pid < ${quote(fifo)}; echo "$pid" > .git/slow; exit 1`),
 		].join(""),
 	});
 	const bin = realQuest();
@@ -409,68 +368,37 @@ test.if(posix)("fail-fast stops a task that ignores SIGTERM under a process-grou
 	const cancel = { signal: new AbortController().signal, kill: new AbortController().signal };
 	const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, QUEST_GATE_ADMITTED: "1" };
 	expect(await supervise(command, env, cancel)).toBe(1);
+	await terminated(readFileSync(join(dir, ".git", "slow"), "utf8").trim());
 });
 
 // The terminal interrupts only the outer gate, which passes it to its command's session, and so does each gate below.
 // A job-control shell gives `quest test` a group of its own in that session.
-for (const [via, shell] of [
-	["", []],
-	[" through a job-control shell", ["bash", "-c", 'set -m; "$@"; exit $?', "bash"]],
-] as const) {
-	test.if(process.platform === "linux")(`terminal Ctrl-C reaches tasks under an outer gate's scope${via}`, async () => {
-		const dir = repository({
-			"quest.toml": task("task", `exec ${quote(process.execPath)} leaf.js`),
-			"leaf.js": `let signals = 0;
-				process.on('SIGINT', () => signals++);
-				console.log('ready');
-				setTimeout(() => console.log('interrupts=' + signals), 1000);`,
-		});
-		const bin = realQuest();
-		const owner = join(tempDir(), "owner.ts");
-		const source = (path: string) => JSON.stringify(fileURLToPath(new URL(path, import.meta.url)));
-		writeFileSync(
-			owner,
-			`import { interrupts } from ${source("../src/sys/interrupt.ts")};
-			import { scopeUnit, supervise } from ${source("../src/sys/supervise.ts")};
-			process.exit(await supervise(process.argv.slice(2), process.env, interrupts(), { unit: scopeUnit() }));`,
-		);
-		const command = [
-			process.execPath,
-			`--config=${fileURLToPath(new URL("../../../bunfig.toml", import.meta.url))}`,
-			owner,
-			...shell,
-			join(bin, "quest"),
-			"--root",
-			dir,
-			"test",
-			"--tier",
-			"pr",
-			"--all",
-			"--no-cache",
-		];
-		const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, QUEST_GATE_ADMITTED: "1" };
-		const result = await onTerminal(command, "\x03", env);
-		expect(result.output).toContain("interrupts=1");
-		expect(result.code).toBe(130);
-	});
-}
-
-test.if(posix)("killing an enclosing process group gate kills a stubborn quest test task", async () => {
-	const ready = join(tempDir(), "pid");
-	const receipt = pipeReceipt(ready);
+test.if(process.platform === "linux")("terminal Ctrl-C reaches tasks under an outer gate's scope", async () => {
 	const dir = repository({
-		"quest.toml": task("stubborn", `trap '' TERM; echo "$$" > ${quote(ready)}; exec sleep 300`),
+		"quest.toml": task("task", `exec ${quote(process.execPath)} leaf.js`),
+		"leaf.js": INTERRUPTS,
 	});
-	const quest = join(realQuest(), "quest");
-	const [stop, kill] = [new AbortController(), new AbortController()];
-	const env = { ...process.env, QUEST_GATE_ADMITTED: "1" };
-	const command = [quest, "--root", dir, "test", "--tier", "pr", "--all", "--no-cache"];
-	const result = supervise(command, env, { signal: stop.signal, kill: kill.signal });
-	const pid = (await receipt).trim();
-	stop.abort();
-	kill.abort();
-	await result;
-	await terminated(pid);
+	const bin = realQuest();
+	const owner = join(tempDir(), "owner.ts");
+	const source = (path: string) => JSON.stringify(fileURLToPath(new URL(path, import.meta.url)));
+	writeFileSync(
+		owner,
+		`import { interrupts } from ${source("../src/sys/interrupt.ts")};
+		import { scopeUnit, supervise } from ${source("../src/sys/supervise.ts")};
+		process.exit(await supervise(process.argv.slice(2), process.env, interrupts(), { unit: scopeUnit() }));`,
+	);
+	const command = [
+		process.execPath,
+		`--config=${fileURLToPath(new URL("../../../bunfig.toml", import.meta.url))}`,
+		owner,
+		...["bash", "-c", 'set -m; "$@"; exit $?', "bash"],
+		join(bin, "quest"),
+		...["--root", dir, "test", "--tier", "pr", "--all", "--no-cache"],
+	];
+	const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, QUEST_GATE_ADMITTED: "1" };
+	const result = await onTerminal(command, "\x03", env);
+	expect(result.output).toContain("interrupts=1");
+	expect(result.code).toBe(130);
 });
 
 test.if(posix)("tasks get the tier, the merge base, and their environment inside the shell", async () => {
@@ -1501,49 +1429,6 @@ test.if(posix)("a change reaching a workspace task through a task it runs after 
 	expect(ran(await runIn(dir, {}, env))).toEqual(["test    | a b"]);
 });
 
-test.if(posix)("a Cargo.lock change selects only the crates whose resolved packages it changes", async () => {
-	const lock = (rand: string, extra = "") =>
-		`version = 4\n${extra}\n` +
-		[
-			'name = "a"\nversion = "0.1.0"\ndependencies = ["rand"]',
-			'name = "b"\nversion = "0.1.0"\ndependencies = ["serde"]',
-			'name = "c"\nversion = "0.1.0"\ndependencies = ["a"]',
-			`name = "rand"\nversion = "${rand}"\nsource = "registry+https://github.com/rust-lang/crates.io-index"`,
-			'name = "serde"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"',
-		]
-			.map((entry) => `\n[[package]]\n${entry}\n`)
-			.join("");
-	const dir = repository({
-		"flake.nix": "{}",
-		"Cargo.toml": '[workspace]\nmembers = ["a", "b", "c"]\n',
-		"a/Cargo.toml": "",
-		"b/Cargo.toml": "",
-		"c/Cargo.toml": "",
-		"Cargo.lock": lock("0.8.0"),
-		"quest.toml": `[tests.test]\ntier = "pr"\nrun = 'echo "testing $QUEST_UNITS"'\nworkspace = "cargo"\n`,
-	});
-	const file = join(dir, ".git", "stub-metadata.json");
-	const crates = (rand: string) => ({
-		a: { registry: { rand } },
-		b: { registry: { serde: "1.0.0" } },
-		c: { deps: ["a"] },
-	});
-	const go = () => runIn(dir, {}, { XDG_CACHE_HOME: tempDir(), STUB_METADATA: file });
-
-	// Bumping a's registry package selects a and its dependent c, not b.
-	writeFileSync(file, metadata(dir, crates("0.8.5")));
-	write(dir, { "Cargo.lock": lock("0.8.5") });
-	const bumped = await go();
-	expect(bumped.stderr).toContain("quest: test selects 2 of 3 crates\n");
-	expect(ran(bumped)).toEqual(["test | testing a c"]);
-	// A table outside the packages, such as an unused patch, can change any crate's build.
-	write(dir, { "Cargo.lock": lock("0.8.5", '\n[[patch.unused]]\nname = "x"\nversion = "1.0.0"\n') });
-	expect(ran(await go())).toEqual(["test | testing a b c"]);
-	// So can a lockfile no structured diff reads.
-	write(dir, { "Cargo.lock": "# changed" });
-	expect(ran(await go())).toEqual(["test | testing a b c"]);
-});
-
 test.if(posix)(
 	"a batch's JUnit report is split into each crate's pass, and refused when it names another crate",
 	async () => {
@@ -2220,21 +2105,6 @@ test.if(posix)("Cargo config cache keys travel across checkouts and distinguish 
 	write(otherParent, { ".cargo/config": "[net]\nretry = 3\n" });
 	write(secondHome, { config: "[net]\nretry = 2\n" });
 	expect(ran(await go(second, secondHome))).toEqual(["test | tested"]);
-	// The same ancestor config a level further away has different provenance.
-	execFileSync("git", ["clone", "-q", dir, join(second, "nested")]);
-	rmSync(join(second, ".cargo"), { recursive: true });
-	expect(ran(await go(join(second, "nested"), secondHome))).toEqual(["test | tested"]);
-	write(secondHome, { config: "[net]\nretry = 4\n" });
-	expect(ran(await go(join(second, "nested"), secondHome))).toEqual(["test | tested"]);
-	// Cargo versions disagree on whether to load the same ancestor config again via a symlinked home.
-	const ancestorCargo = join(otherParent, ".cargo");
-	const alias = join(tempDir(), "home");
-	symlinkSync(ancestorCargo, alias);
-	write(secondHome, { config: "[net]\nretry = 3\n" });
-	expect(ran(await go(join(second, "nested"), secondHome))).toEqual(["test | tested"]);
-	expect(ran(await go(join(second, "nested"), ancestorCargo))).toEqual(["test | tested"]);
-	expect(ran(await go(join(second, "nested"), alias))).toEqual(["test | tested"]);
-	expect((await go(join(second, "nested"), alias)).stderr).toContain("quest: cached (hit) test\n");
 });
 
 /** `--explain-key` output as each line's hash or reason by its unit and part. */
@@ -2404,73 +2274,19 @@ test.if(posix)("explain-key says why a task is uncached, and refuses an unknown 
 	}
 });
 
-test.if(posix)("path-free link arguments in a Cargo config keep cache passes portable across checkouts", async () => {
-	// moq-dev/moq's Android flags: library names and operand-free linker switches name no file.
-	const android =
-		'[target.\'cfg(target_os = "android")\']\nrustflags = ["-C", "link-arg=-lc++abi", "-C", "link-arg=-Wl,--no-undefined"]\n';
-	const dir = repository({
-		"flake.nix": "{}",
-		"quest.toml": '[tests.test]\ntier = "pr"\nrun = "echo tested"\npass = ["CARGO_HOME"]\n',
-		".cargo/config.toml": android,
-	});
-	const first = join(tempDir(), "repo");
-	const second = join(tempDir(), "nested", "repo");
-	for (const checkout of [first, second]) execFileSync("git", ["clone", "-q", dir, checkout]);
-	const cache = tempDir();
-	const home = tempDir();
-	const go = (checkout: string) =>
-		runIn(checkout, { all: true, cache: true }, { XDG_CACHE_HOME: cache, CARGO_HOME: home });
-	expect(ran(await go(first))).toEqual(["test | tested"]);
-	expect((await go(second)).stderr).toContain("quest: cached (hit) test\n");
-	// Editing the config still invalidates the pass.
-	write(second, {
-		".cargo/config.toml": android.replace("--no-undefined", "--as-needed"),
-	});
-	expect(ran(await go(second))).toEqual(["test | tested"]);
-});
-
-test.if(posix)("relative Cargo paths can tie a cache pass to the checkout or the config location", async () => {
+test.if(posix)("a relative path in a Cargo config ties a cache pass to its checkout", async () => {
 	const dir = repository({
 		"flake.nix": "{}",
 		"quest.toml": '[tests.test]\ntier = "pr"\nrun = "echo tested"\npass = ["CARGO_HOME"]\n',
 		".cargo/config.toml": '[target.x86_64-unknown-linux-gnu]\nlinker = "../toolchain/cc"\n',
 	});
-	const firstParent = tempDir();
-	const secondParent = tempDir();
-	const first = join(firstParent, "repo");
-	const second = join(secondParent, "repo");
+	const [first, second] = [join(tempDir(), "repo"), join(tempDir(), "repo")];
 	for (const checkout of [first, second]) execFileSync("git", ["clone", "-q", dir, checkout]);
-	const firstHome = tempDir();
-	const secondHome = tempDir();
-	const cache = tempDir();
-	const go = (checkout: string, home: string) =>
-		runIn(checkout, { all: true, cache: true }, { XDG_CACHE_HOME: cache, CARGO_HOME: home });
-	expect(ran(await go(first, firstHome))).toEqual(["test | tested"]);
-	expect(ran(await go(second, secondHome))).toEqual(["test | tested"]);
-	for (const checkout of [first, second]) rmSync(join(checkout, ".cargo/config.toml"));
-	for (const [firstConfig, secondConfig, name, text] of [
-		[first, second, ".cargo/config.toml", '[build]\nrustflags = ["-C", "link-arg=-Tmemory.x"]\n'],
-		[first, second, ".cargo/config.toml", '[build]\nrustflags = ["-C", "link-arg=-Wl,--version-script=exports.map"]\n'],
-		[first, second, ".cargo/config.toml", '[build]\nrustflags = ["-Clink-arg=-l:libfoo.a"]\n'],
-		[first, second, ".cargo/config.toml", '[build]\nrustflags = ["--cfg", "@flags"]\n'],
-		[
-			first,
-			second,
-			".cargo/config.toml",
-			'[alias]\ndocs = ["rustdoc", "--lib", "--", "--html-in-header", "header.html"]\n',
-		],
-		[first, second, ".cargo/config.toml", '[alias]\ndocs = "rustdoc --lib -- --html-in-header header.html"\n'],
-		[firstParent, secondParent, ".cargo/config.toml", '[source.local]\ndirectory = "vendor"\n'],
-		[firstHome, secondHome, "config.toml", '[env]\nSDK = { value = "sdk", relative = true }\n'],
-	] as const) {
-		write(firstConfig, { [name]: text });
-		write(secondConfig, { [name]: text });
-		expect(ran(await go(first, firstHome))).toEqual(["test | tested"]);
-		expect(ran(await go(second, secondHome))).toEqual(["test | tested"]);
-		expect((await go(first, firstHome)).stderr).toContain("quest: cached (hit) test\n");
-		rmSync(join(firstConfig, name));
-		rmSync(join(secondConfig, name));
-	}
+	const env = { XDG_CACHE_HOME: tempDir(), CARGO_HOME: tempDir() };
+	const go = (checkout: string) => runIn(checkout, { all: true, cache: true }, env);
+	expect(ran(await go(first))).toEqual(["test | tested"]);
+	expect(ran(await go(second))).toEqual(["test | tested"]);
+	expect((await go(first)).stderr).toContain("quest: cached (hit) test\n");
 });
 
 test.if(posix)("a Cargo config that includes other files leaves the task uncached", async () => {
@@ -2509,40 +2325,21 @@ test.if(posix)("a Cargo lockfile override runs the selected batch uncached", asy
 	expect(ran(fromFile)).toEqual(["test | testing a"]);
 });
 
-for (const source of ["caller environment", "task environment", "Cargo config"] as const) {
-	test.if(posix)(`a Cargo lockfile override from the ${source} leaves an ordinary task uncached`, async () => {
-		const dir = repository({
-			"flake.nix": "{}",
-			".gitignore": "generated/\n",
-			"quest.toml":
-				'[tests.test]\ntier = "pr"\n' +
-				(source === "Cargo config"
-					? 'run = "cat generated/Cargo.lock"\n'
-					: `run = 'cat "$CARGO_RESOLVER_LOCKFILE_PATH"'\n`) +
-				(source === "task environment"
-					? 'environment = { CARGO_RESOLVER_LOCKFILE_PATH = "generated/Cargo.lock" }\n'
-					: ""),
-			...(source === "Cargo config"
-				? { ".cargo/config.toml": '[resolver]\nlockfile-path = "generated/Cargo.lock"\n' }
-				: {}),
-		});
-		const env = {
-			XDG_CACHE_HOME: tempDir(),
-			...(source === "caller environment" ? { CARGO_RESOLVER_LOCKFILE_PATH: "generated/Cargo.lock" } : {}),
-		};
-		const go = () => runIn(dir, { all: true, cache: true }, env);
-		write(dir, { "generated/Cargo.lock": "version = 3\n" });
-		const first = await go();
-		expect(first.code, first.stderr).toBe(0);
-		expect(ran(first)).toEqual(["test | version = 3"]);
-
-		write(dir, { "generated/Cargo.lock": "version = 4\n" });
-		const second = await go();
-		expect(second.code, second.stderr).toBe(0);
-		expect(ran(second)).toEqual(["test | version = 4"]);
-		expect(second.stderr).toContain("quest: test is not cached, since it uses a Cargo lockfile override\n");
+test.if(posix)("a Cargo lockfile override leaves an ordinary task uncached", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		".gitignore": "generated/\n",
+		"quest.toml": `[tests.test]\ntier = "pr"\nrun = 'cat "$CARGO_RESOLVER_LOCKFILE_PATH"'\n`,
 	});
-}
+	const env = { XDG_CACHE_HOME: tempDir(), CARGO_RESOLVER_LOCKFILE_PATH: "generated/Cargo.lock" };
+	for (const version of ["version = 3", "version = 4"]) {
+		write(dir, { "generated/Cargo.lock": `${version}\n` });
+		const out = await runIn(dir, { all: true, cache: true }, env);
+		expect(out.code, out.stderr).toBe(0);
+		expect(ran(out)).toEqual([`test | ${version}`]);
+		expect(out.stderr).toContain("quest: test is not cached, since it uses a Cargo lockfile override\n");
+	}
+});
 
 test.if(posix)("a Cargo resolver variable other than the lockfile override is keyed", async () => {
 	const dir = repository({
@@ -3081,34 +2878,6 @@ test.if(posix)(
 		expect((await runIn(dir)).stderr).toContain("quest: test selects 0 of 2 packages\nquest: no unit to run\n");
 	},
 );
-
-test.if(posix)("a bun.lock change selects only the packages whose locked packages it changes", async () => {
-	const files = (pad: string) =>
-		jsFiles(
-			{
-				"packages/a": { name: "a", dependencies: { "left-pad": "^1.0.0" } },
-				"packages/c": { name: "c", dependencies: { a: "workspace:*" } },
-				"packages/d": { name: "d", dependencies: { "is-odd": "^1.0.0" } },
-			},
-			{ "left-pad": { resolution: `left-pad@${pad}` }, "is-odd": { resolution: "is-odd@1.0.0" } },
-		);
-	const dir = repository({
-		"flake.nix": "{}",
-		...files("1.0.0"),
-		"quest.toml": `[tests.test]\ntier = "pr"\nrun = 'echo "$QUEST_UNITS"'\nworkspace = "js"\n`,
-	});
-	// Bumping a's locked package within its range selects a and its dependent c, not d.
-	write(dir, files("1.0.1"));
-	const bumped = await runIn(dir);
-	expect(bumped.stderr).toContain("quest: test selects 2 of 3 packages\n");
-	expect(ran(bumped)).toEqual(["test | a", "test | c"]);
-	// An override, which can change any package's install, selects them all.
-	const text = readFileSync(join(dir, "bun.lock"), "utf8");
-	write(dir, {
-		"bun.lock": text.replace('"lockfileVersion": 1,', '"lockfileVersion": 1,\n  "overrides": { "is-odd": "1.0.0" },'),
-	});
-	expect(ran(await runIn(dir))).toEqual(["test | a", "test | c", "test | d"]);
-});
 
 test.if(posix)(
 	"a JS batch's JUnit report is split by package directory, under escaped scoped names, and a failed batch caches nothing",

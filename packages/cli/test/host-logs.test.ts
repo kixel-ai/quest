@@ -315,7 +315,6 @@ test("an earlier version's local-only fields are never drained into the upload",
 	expect(lists.gateRuns).toEqual([gateRun(T0)]);
 });
 
-/** A host opted in to host metrics with an ingest server, whose answers the test scripts. */
 /** A host opted in to host metrics, whose ingest server answers posts with `answers` and covers `covered`, or cannot list them. */
 function optedIn(
 	answers: (() => Response)[] = [],

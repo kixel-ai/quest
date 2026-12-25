@@ -32,7 +32,7 @@ import { processStart } from "../src/pr/hold-owners";
 import { readWaits } from "../src/pr/waits";
 import { type Cancellation, type GroupProbe, signalGroup, statProcess } from "../src/sys/interrupt";
 import { alive, currentOwner, job, reap, type SuperviseOptions, scopeUnit, supervise } from "../src/sys/supervise";
-import { created, onTerminal, onTestEnd, pipeReceipt, run, signalled, tempDir } from "./fixture";
+import { created, INTERRUPTS, onTerminal, onTestEnd, pipeReceipt, run, signalled, tempDir } from "./fixture";
 
 const GiB = 2 ** 30;
 const bin = fileURLToPath(new URL("../src/bin.ts", import.meta.url));
@@ -448,19 +448,10 @@ describe.each(owners)("an owner using %s", (_name, run) => {
 			// The leaf runs until signalled, so a gate that left it running never returns.
 			expect(await result).toBe(128 + constants.signals[name]);
 			expect(leaf.log()).toEqual([name]);
+			// It finished its cleanup, though its wrappers exited at once.
+			expect(existsSync(leaf.done)).toBe(true);
 			await until(() => stopped(pid));
 		});
-
-	test("lets a cancelled phase finish its cleanup after its wrappers exit", async () => {
-		const dir = tempDir();
-		const leaf = signalled(dir, ["SIGTERM"], 200);
-		const { stop, cancel } = cancellation();
-		const result = run(phase(dir, leaf.script), process.env, cancel);
-		await leaf.ready;
-		stop.abort("SIGTERM");
-		expect(await result).toBe(128 + constants.signals.SIGTERM);
-		expect(existsSync(leaf.done)).toBe(true);
-	});
 
 	test("a second signal kills a phase still cleaning up", async () => {
 		const dir = tempDir();
@@ -573,17 +564,6 @@ describe.skipIf(process.platform === "win32")("an outermost gate owning a proces
 		await run.exited;
 		expect(leaf.log()).toEqual(["SIGTERM"]);
 		// The leaf finished its own cleanup: the gate did not take Just's copy as a second signal.
-		expect(existsSync(leaf.done)).toBe(true);
-	});
-
-	test("lets the command finish its cleanup after a SIGTERM to Just's process group", async () => {
-		const dir = tempDir();
-		const leaf = signalled(dir, ["SIGTERM"], 200);
-		const run = outermostUnderJust(dir, [process.execPath, leaf.script]);
-		await leaf.ready;
-		run.group("SIGTERM");
-		await run.exited;
-		expect(leaf.log()).toEqual(["SIGTERM"]);
 		expect(existsSync(leaf.done)).toBe(true);
 	});
 
@@ -861,26 +841,14 @@ describe.if(process.platform === "win32")("a job object", () => {
 
 describe.skipIf(process.platform === "win32")("a process group", () => {
 	test("delivers SIGINT once to a command under a nested gate", async () => {
-		const dir = tempDir();
-		const ready = join(dir, "ready");
-		const started = pipeReceipt(ready);
-		const count = join(dir, "count");
-		const child = join(dir, "child.js");
-		writeFileSync(
-			child,
-			`const { writeFileSync } = require("node:fs");
-			let interrupts = 0;
-			process.on("SIGINT", () => interrupts++);
-			writeFileSync(${JSON.stringify(ready)}, "");
-			setTimeout(() => writeFileSync(${JSON.stringify(count)}, String(interrupts)), 1000);`,
-		);
+		const leaf = signalled(tempDir(), ["SIGINT"], 200);
 		const { stop, cancel } = cancellation();
 		const env = { ...process.env, QUEST_GATE_ADMITTED: "1" };
-		const result = supervise([process.execPath, bin, "gate", process.execPath, child], env, cancel);
-		await started;
+		const result = supervise([process.execPath, bin, "gate", process.execPath, leaf.script], env, cancel);
+		await leaf.ready;
 		stop.abort("SIGINT");
 		expect(await result).toBe(128 + constants.signals.SIGINT);
-		expect(readFileSync(count, "utf8")).toBe("1");
+		expect(leaf.log()).toEqual(["SIGINT"]);
 	});
 
 	test("leaves a descendant that started its own session", async () => {
@@ -918,13 +886,7 @@ test("a group probe treats macOS EPERM as stopped only once no live member remai
 
 test.if(process.platform === "linux")("a terminal Ctrl-C reaches the gated command once", async () => {
 	const child = join(tempDir(), "child.js");
-	writeFileSync(
-		child,
-		`let interrupts = 0;
-		process.on("SIGINT", () => interrupts++);
-		console.log("ready");
-		setTimeout(() => console.log("interrupts=" + interrupts), 1000);`,
-	);
+	writeFileSync(child, INTERRUPTS);
 	const result = await onTerminal([process.execPath, bin, "gate", process.execPath, child], "\x03", {
 		...process.env,
 		QUEST_GATE_ADMITTED: "1",

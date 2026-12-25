@@ -312,58 +312,38 @@ group("canPush and writersOf", () => {
 		return { client, calls };
 	}
 
+	const user = (login: string, association: string, bot = false) => ({ login, bot, association });
+
 	test("checks collaborator permission for CONTRIBUTOR and NONE via direct REST permission checks", async () => {
 		const { client, calls } = fakeGitHub({
 			rest: { owner: "admin", writer: "write", reader: "read", hidden: 403, broken: 500 },
 		});
-		expect(await canPush(client, repo, { login: "owner", bot: false, association: "CONTRIBUTOR" })).toBe(true);
-		expect(await canPush(client, repo, { login: "writer", bot: false, association: "NONE" })).toBe(true);
-		expect(await canPush(client, repo, { login: "reader", bot: false, association: "CONTRIBUTOR" })).toBe(false);
-		expect(await canPush(client, repo, { login: "stranger", bot: false, association: "NONE" })).toBe(false);
-		// Default mode ("throw", used by landing gates) keeps unreadable permissions fatal for every association.
-		await expect(canPush(client, repo, { login: "hidden", bot: false, association: "CONTRIBUTOR" })).rejects.toThrow(
-			"cannot read the permission of hidden",
-		);
-		await expect(canPush(client, repo, { login: "hidden", bot: false, association: "NONE" })).rejects.toThrow(
-			"cannot read the permission of hidden",
-		);
-		// Contributor mode fails closed to false for CONTRIBUTOR/NONE on 403, while MEMBER/COLLABORATOR and 500 still throw.
-		expect(
-			await canPush(client, repo, { login: "hidden", bot: false, association: "CONTRIBUTOR" }, "contributor"),
-		).toBe(false);
-		expect(await canPush(client, repo, { login: "hidden", bot: false, association: "NONE" }, "contributor")).toBe(
-			false,
-		);
-		await expect(
-			canPush(client, repo, { login: "hidden", bot: false, association: "MEMBER" }, "contributor"),
-		).rejects.toThrow("cannot read the permission of hidden");
-		await expect(
-			canPush(client, repo, { login: "hidden", bot: false, association: "COLLABORATOR" }, "contributor"),
-		).rejects.toThrow("cannot read the permission of hidden");
-		expect(calls).toEqual([
-			"rest:owner",
-			"rest:writer",
-			"rest:reader",
-			"rest:stranger",
-			"rest:hidden",
-			"rest:hidden",
-			"rest:hidden",
-			"rest:hidden",
-			"rest:hidden",
-			"rest:hidden",
-		]);
-		await expect(
-			canPush(client, repo, { login: "broken", bot: false, association: "CONTRIBUTOR" }, "contributor"),
-		).rejects.toThrow();
+		for (const [login, association, pushes] of [
+			["owner", "CONTRIBUTOR", true],
+			["writer", "NONE", true],
+			["reader", "CONTRIBUTOR", false],
+			["stranger", "NONE", false],
+		] as const)
+			expect(await canPush(client, repo, user(login, association)), login).toBe(pushes);
+		expect(calls).toEqual(["rest:owner", "rest:writer", "rest:reader", "rest:stranger"]);
+		const unreadable = "cannot read the permission of hidden";
+		for (const association of ["CONTRIBUTOR", "NONE"]) {
+			// Default mode ("throw", used by landing gates) keeps unreadable permissions fatal for every association.
+			await expect(canPush(client, repo, user("hidden", association))).rejects.toThrow(unreadable);
+			// Contributor mode fails closed to false on 403, while MEMBER/COLLABORATOR and 500 still throw.
+			expect(await canPush(client, repo, user("hidden", association), "contributor")).toBe(false);
+		}
+		for (const association of ["MEMBER", "COLLABORATOR"])
+			await expect(canPush(client, repo, user("hidden", association), "contributor")).rejects.toThrow(unreadable);
+		await expect(canPush(client, repo, user("broken", "CONTRIBUTOR"), "contributor")).rejects.toThrow();
 	});
 
 	test("short-circuits bots, OWNER, empty logins, and ghost without querying GitHub", async () => {
 		const { client, calls } = fakeGitHub({});
-		expect(await canPush(client, repo, { login: "kixelated", bot: false, association: "OWNER" })).toBe(true);
-		expect(await canPush(client, repo, { login: "dependabot[bot]", bot: true, association: "OWNER" })).toBe(false);
-		expect(await canPush(client, repo, { login: "", bot: false, association: "OWNER" })).toBe(false);
-		expect(await canPush(client, repo, { login: "ghost", bot: false, association: "NONE" })).toBe(false);
-		expect(await canPush(client, repo, { login: "Ghost", bot: false, association: "OWNER" })).toBe(false);
+		expect(await canPush(client, repo, user("kixelated", "OWNER"))).toBe(true);
+		for (const given of [user("dependabot[bot]", "OWNER", true), user("", "OWNER"), user("ghost", "NONE")])
+			expect(await canPush(client, repo, given)).toBe(false);
+		expect(await canPush(client, repo, user("Ghost", "OWNER"))).toBe(false);
 		expect(calls).toEqual([]);
 	});
 

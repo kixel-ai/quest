@@ -69,17 +69,18 @@ async function hits(base: string, body: typeof scope & { units: TaskUnit[] }, to
 
 test("a non-loopback listener needs both token files and every configured token must be usable", async () => {
 	const outside = ["--listen", "192.0.2.1:0"];
-	const dir = tempDir();
 	const args = tokens();
-	await expect(start(dir, [...outside, ...args.slice(0, 2)])).rejects.toThrow("outside loopback");
-	await expect(start(dir, [...outside, ...args.slice(2)])).rejects.toThrow("outside loopback");
-	await expect(start(dir, [...outside, ...args, "--write-token-file", join(dir, "missing")])).rejects.toThrow(
-		"missing",
-	);
-	await expect(start(dir, [...args, "--write-token-file", args[1]!])).rejects.toThrow("must differ");
-	writeFileSync(args[1]!, "\n");
-	await expect(start(dir, args)).rejects.toThrow("base64url");
-	await expect(start(dir, ["--listen", "127.0.0.1:65536"])).rejects.toThrow("--listen");
+	const blank = tokens();
+	writeFileSync(blank[1]!, "\n");
+	const refused = (given: string[], why: string) => expect(start(tempDir(), given)).rejects.toThrow(why);
+	await Promise.all([
+		refused([...outside, ...args.slice(0, 2)], "outside loopback"),
+		refused([...outside, ...args.slice(2)], "outside loopback"),
+		refused([...outside, ...args, "--write-token-file", join(tempDir(), "missing")], "missing"),
+		refused([...args, "--write-token-file", args[1]!], "must differ"),
+		refused(blank, "base64url"),
+		refused(["--listen", "127.0.0.1:65536"], "--listen"),
+	]);
 });
 
 test.if(posix)("an unconfigured loopback server grants only public reads", async () => {

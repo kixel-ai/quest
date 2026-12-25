@@ -49,4 +49,3 @@ Re-measure the size cut after the trims and update the PR body. The 66% is a res
 - [Consolidate PR lifecycle under quest pr](/quest/m1/cli-redesign/pr-lifecycle-and-session-holds.md) - renames `quest iterate`, which gains `--checkpoint`
 - [Delete dead outranking and legacy review parsers](/quest/m1/slim-quest/drop-dead-outranking-and-legacy-review-parsers.md) - deletes the `implementer.ts` helpers left after the command goes
 - [Guard CLI hooks, docs, and issue drift](/quest/m1/cli-hooks-drift-and-orphan-guards.md) - also plans retiring `quest implementer`, and skips what lands here first
-- [Purge low-signal tests](/quest/m0/test-purge/README.md) - leaves the `skills.test.ts` prose assertions to this work

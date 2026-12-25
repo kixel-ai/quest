@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
@@ -56,6 +56,8 @@ const exported = (session: string, model: string, effort: string, cost: number, 
 const parse = (...rows: object[]) => parseSessions(`${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
 
 describe.skipIf(process.platform === "win32")("runTokenMax", () => {
+	afterEach(unstubAllEnvs);
+
 	// A fake token-max that records its arguments, or fails as v0.1.2 does on --session.
 	const fake = (script: string) => {
 		const bin = tempDir();
@@ -65,76 +67,34 @@ describe.skipIf(process.platform === "win32")("runTokenMax", () => {
 	};
 	const since = new Date("2026-12-01T00:00:00.000Z");
 
-	test("reads one session under its harness, and a window with no harness filter", () => {
+	test("names one session's harness, repeats those of session roots, and leaves a window unfiltered", () => {
 		const args = fake(`printf '%s\\n' "$@" > "$(dirname "$0")/args"`);
-		try {
-			expect(runTokenMax(since, { harness: "agy", session: "s1" })).toEqual([]);
-			expect(args()).toEqual([
-				"sessions",
-				"--prices-file",
-				catalogFile(process.env),
-				"--since",
-				since.toISOString(),
-				"--harness",
-				"antigravity",
-				"--session",
-				"s1",
-			]);
-			// v0.1.2 keeps only the last of repeated --harness flags, so a window names none.
-			expect(runTokenMax(since)).toEqual([]);
-			expect(args()).toEqual(["sessions", "--prices-file", catalogFile(process.env), "--since", since.toISOString()]);
-		} finally {
-			unstubAllEnvs();
-		}
+		const window = ["sessions", "--prices-file", catalogFile(process.env), "--since", since.toISOString()];
+		expect(runTokenMax(since, { harness: "agy", session: "s1" })).toEqual([]);
+		expect(args()).toEqual([...window, "--harness", "antigravity", "--session", "s1"]);
+		// v0.1.2 keeps only the last of repeated --harness flags, so a window names none.
+		expect(runTokenMax(since)).toEqual([]);
+		expect(args()).toEqual(window);
+		runTokenMax(since, { roots: ["s1", "s2"] });
+		expect(args()).toEqual([
+			...window,
+			...["claude", "codex", "antigravity"].flatMap((harness) => ["--harness", harness]),
+			...["--session", "s1", "--session", "s2", "--descendants"],
+		]);
 	});
 
 	test("keys pricing by token-max's version and the shipped catalog, and by neither without token-max", () => {
 		fake("echo 0.9.0");
-		try {
-			expect(pricingKey()).toBe(`0.9.0 ${catalogDigest()}`);
-			stubEnv("PATH", tempDir());
-			expect(pricingKey()).toBeNull();
-		} finally {
-			unstubAllEnvs();
-		}
+		expect(pricingKey()).toBe(`0.9.0 ${catalogDigest()}`);
+		stubEnv("PATH", tempDir());
+		expect(pricingKey()).toBeNull();
 	});
 
 	test("fails loudly with an upgrade hint when token-max rejects --session", () => {
 		fake(`echo '{"error":"unknown option --session"}' >&2; exit 2`);
-		try {
-			expect(() => runTokenMax(since, { harness: "claude", session: "s1" })).toThrow(
-				`token-max sessions exited 2: {"error":"unknown option --session"}; if it rejects --session, install token-max 0.2.0 or newer with \`cargo install --locked token-max\``,
-			);
-		} finally {
-			unstubAllEnvs();
-		}
-	});
-
-	test("targets repeated harnesses and session roots with descendants", () => {
-		const args = fake(`printf '%s\\n' "$@" > "$(dirname "$0")/args"`);
-		try {
-			runTokenMax(since, { roots: ["s1", "s2"] });
-			expect(args()).toEqual([
-				"sessions",
-				"--prices-file",
-				catalogFile(process.env),
-				"--since",
-				since.toISOString(),
-				"--harness",
-				"claude",
-				"--harness",
-				"codex",
-				"--harness",
-				"antigravity",
-				"--session",
-				"s1",
-				"--session",
-				"s2",
-				"--descendants",
-			]);
-		} finally {
-			unstubAllEnvs();
-		}
+		expect(() => runTokenMax(since, { harness: "claude", session: "s1" })).toThrow(
+			`token-max sessions exited 2: {"error":"unknown option --session"}; if it rejects --session, install token-max 0.2.0 or newer with \`cargo install --locked token-max\``,
+		);
 	});
 });
 

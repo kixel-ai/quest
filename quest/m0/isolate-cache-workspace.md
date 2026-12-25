@@ -44,4 +44,3 @@ Implementation and verification checklist:
 ## Related
 
 - [Alias nix.moq.dev onto nix.kixel.quest after moq-dev/moq migrates](/quest/m2/nix-cache.md) - also edits `packages/cache/src/index.ts`
-- [Trim CLI gate, runner, cache, and telemetry test monoliths](/quest/m0/test-purge/cli-gate-and-telemetry.md) - defers `packages/cli/test/bun-run.test.ts` relocation to this quest

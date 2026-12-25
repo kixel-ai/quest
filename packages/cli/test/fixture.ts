@@ -292,6 +292,21 @@ export async function onTerminal(
 	return { code, output };
 }
 
+/**
+ * A script for `process.execPath` that prints `ready`, as {@link onTerminal} waits for, then the interrupts it got in
+ * the 200 milliseconds from the first, which catches a repeated delivery however late the first comes.
+ */
+export const INTERRUPTS = `let interrupts = 0;
+process.on("SIGINT", () => {
+	if (++interrupts > 1) return;
+	setTimeout(() => {
+		console.log("interrupts=" + interrupts);
+		process.exit(0);
+	}, 200);
+});
+setInterval(() => {}, 1000);
+console.log("ready");`;
+
 /** Resolves once `file` exists, woken by its directory's change events rather than a poll. */
 export function created(file: string): Promise<void> {
 	return new Promise((resolve, reject) => {

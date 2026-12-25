@@ -1,5 +1,7 @@
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
+import * as childProcess from "node:child_process";
 import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import {
 	appendFileSync,
 	existsSync,
@@ -11,8 +13,7 @@ import {
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import {
 	type Heartbeat,
@@ -453,34 +454,6 @@ test("a child in a deleted checkout borrows its repository from outside the targ
 	expect(parseUpload(pass.uploads[0]!.body).records.map((r) => r.session)).toEqual(["s1", "child"]);
 });
 
-test("breaker outcomes survive an ingest flush", async () => {
-	const env = home();
-	const root = checkout();
-	const stopped = {
-		harness: "claude",
-		cwd: root,
-		start: Date.parse("2026-11-06T10:00:00Z"),
-		pull: "https://github.com/acme/proj/pull/3",
-		branch: "quest/m0/a",
-	};
-	queue({ ...stopped, session: "breaker", role: "breaking", breakerVerdict: "reproduced" }, env);
-	queue({ ...stopped, session: "ruling", role: "advising" }, env);
-	const { deps, uploads } = sender(
-		env,
-		200,
-		["breaker", "ruling"].map((id) => session(id, "quest/m0/a")),
-	);
-	await sendPass(deps);
-	const records = parseUpload(uploads[0]!.body).records;
-	expect(records.find((r) => r.session === "breaker")).toMatchObject({
-		role: "breaking",
-		breakerVerdict: "reproduced",
-		pulls: [3],
-	});
-	expect(records.find((r) => r.session === "ruling")).not.toHaveProperty("breakerVerdict");
-	expect(uploads).toHaveLength(1);
-});
-
 test("a session `quest review` queued is sent on the PR it recorded on, as the role it played", async () => {
 	const env = home();
 	const root = checkout();
@@ -896,6 +869,7 @@ test("a token Kixel Quest refuses at GET /ingest/repositories drops the queue an
 		notices: [expect.stringContaining("refused this host's token (401)")],
 		queued: false,
 	});
+	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: false });
 });
 
 test("a refusal at upload stops the pass's other repositories and drops what is queued", async () => {
@@ -1390,28 +1364,45 @@ test("a flush run by hand or a timer never waits for a running pass", async () =
 	expect(existsSync(flushRequest(env))).toBe(true);
 });
 
-test("the flush Quest starts in the background is the scheduler", async () => {
-	const script = join(tempDir(), "quest.js");
-	const server = createServer();
+// Intercepts one spawn, without starting a process to wait for. Bun applies a module mock to the modules that already
+// imported `node:child_process`, which a spy on its exports does not reach.
+const spawning: { instead?: (...args: unknown[]) => EventEmitter } = {};
+const realChildProcess = { ...childProcess };
+mock.module("node:child_process", () => ({
+	...realChildProcess,
+	default: realChildProcess,
+	spawn: (...args: Parameters<typeof realChildProcess.spawn>) =>
+		spawning.instead ? spawning.instead(...args) : realChildProcess.spawn(...args),
+}));
+
+test("the flush Quest starts in the background is the scheduler", () => {
+	const spawned: unknown[][] = [];
+	let detached = false;
+	const child = Object.assign(new EventEmitter(), {
+		unref: () => {
+			detached = true;
+		},
+	});
+	spawning.instead = (...args) => {
+		spawned.push(args);
+		return child;
+	};
+	const env = home();
 	try {
-		const args = await new Promise<string | null>((resolve) => {
-			server.on("request", (request, response) => {
-				response.end();
-				resolve(new URL(request.url!, "http://localhost").searchParams.get("args"));
-			});
-			server.listen(0, "127.0.0.1", () => {
-				const { port } = server.address() as AddressInfo;
-				writeFileSync(
-					script,
-					`await fetch("http://127.0.0.1:${port}/?args=" + encodeURIComponent(process.argv.slice(2).join(" ")));`,
-				);
-				startFlush(process.env, [script]);
-			});
-		});
-		expect(args).toBe("records flush --schedule");
+		startFlush(env, ["/opt/quest.js", "/opt/bun"]);
 	} finally {
-		server.close();
+		spawning.instead = undefined;
 	}
+	expect(spawned).toEqual([
+		[
+			"/opt/bun",
+			["--no-env-file", "/opt/quest.js", "records", "flush", "--schedule"],
+			{ cwd: homedir(), env, detached: true, stdio: "ignore", windowsHide: true },
+		],
+	]);
+	expect(detached).toBe(true);
+	// One that cannot start leaves its request for the next trigger rather than failing the hook.
+	expect(() => child.emit("error", new Error("ENOENT"))).not.toThrow();
 });
 
 test("a flush that fails outside its steps leaves the failure for the next stop hook", async () => {
@@ -2216,29 +2207,6 @@ test("the sender's hourly heartbeat names each session it saw end, once, and bea
 	expect(beats).toHaveLength(sent);
 });
 
-test("ingest posts records with the static token while transcripts stay local", async () => {
-	const env = home();
-	env.QUEST_INGEST_URL = URL_;
-	env.QUEST_INGEST_TOKEN = "static";
-	const root = checkout();
-	queue(stopped(root), env);
-	const { deps, asked } = sender(env, 200, [session("s1", "quest/m0/a", { files: [transcript()] })]);
-	const worker = deps.fetch;
-	const posted: string[] = [];
-	deps.fetch = (async (input, init) => {
-		if (String(input) === `${URL_}/ingest/repositories`) return worker(input, init);
-		expect(new Headers(init?.headers).get("authorization")).toBe("Bearer static");
-		expect(init?.method).toBe("POST");
-		posted.push(new URL(String(input)).pathname);
-		// Records carry the ID of the repository the sender resolved their name to.
-		expect(parseUpload(JSON.parse(String(init?.body))).repositoryId).toBe(1001);
-		return Response.json({ rows: {} });
-	}) as typeof fetch;
-	await sendPass(deps);
-	expect(posted).toEqual(["/ingest/records"]);
-	expect(asked).toEqual(["Bearer static"]);
-});
-
 test("records carry the quest version their stop queued, sub-agents their nearest ancestor's", async () => {
 	const env = home();
 	env.QUEST_INGEST_URL = URL_;
@@ -2271,37 +2239,6 @@ test("records carry the quest version their stop queued, sub-agents their neares
 	}) as typeof fetch;
 	await sendPass(deps);
 	expect(posted.map(versions)).toEqual([{ s1: "dev", child: "dev", grandchild: "dev", old: "unknown" }]);
-});
-
-test("an ingest host whose ingest token is refused drops its queued records and says so once", async () => {
-	const env = home();
-	env.QUEST_INGEST_URL = URL_;
-	env.QUEST_INGEST_TOKEN = "static";
-	const root = checkout();
-	expect(queue(stopped(root), env).queued).toBe(true);
-	const { deps } = sender(env, 200, [session("s1", "quest/m0/a")]);
-	const posted: string[] = [];
-	deps.fetch = (async (input) => {
-		posted.push(String(input));
-		return new Response("", { status: 401 });
-	}) as typeof fetch;
-	await sendPass(deps);
-	expect(posted).toEqual([`${URL_}/ingest/repositories`]);
-	expect(pending(env)).toEqual([]);
-	expect(queue(stopped(root), env).notices).toEqual([
-		expect.stringContaining(`${URL_}/ingest refused this host's token (401), so it is sent no more session records`),
-	]);
-	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: false });
-});
-
-test("a flush discards old non-ingest stops without pricing or forwarding them", async () => {
-	const env = home();
-	queue(stopped(checkout()), env);
-	const file = join(env.XDG_STATE_HOME!, "quest", "records", "pending", pending(env)[0]!);
-	writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), url: URL_ }));
-	const { deps, windows, asked, uploads } = sender(env, 200, []);
-	expect(await sendPass(deps)).toEqual([]);
-	expect([pending(env), windows, asked, uploads]).toEqual([[], [], [], []]);
 });
 
 test("an ingest 422 for one repository's coverage drops only its group and keeps the token", async () => {
