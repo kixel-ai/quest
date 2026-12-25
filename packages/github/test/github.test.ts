@@ -588,6 +588,19 @@ describe("confirmed thread and queue mutations", () => {
 		expect(again.calls.map(({ body }) => body?.query?.split("(")[0])).toEqual(["mutation", "query", "mutation"]);
 	});
 
+	test("a label whose reply was lost is confirmed with the label events its reply would list", async () => {
+		const pull = {
+			labels: { nodes: [{ id: "L" }], pageInfo: { hasNextPage: false } },
+			timelineItems: { nodes: [{ __typename: "LabeledEvent", id: "LE_1" }] },
+		};
+		const { github, calls } = fixture([bad(502), thread(pull)]);
+		expect(await github.graphql(WRITE.addLabelsToLabelable, { id: "PR_1", label: "L" })).toMatchObject({
+			addLabelsToLabelable: { labelable: { timelineItems: pull.timelineItems } },
+		});
+		expect(calls).toHaveLength(2);
+		for (const { body } of calls) expect(body?.query).toContain("LABELED_EVENT");
+	});
+
 	test("a dequeue is confirmed only when the pull request left the queue unmerged", async () => {
 		const done = fixture([bad(502), thread({ merged: false, mergeQueueEntry: null })]);
 		await done.github.graphql(WRITE.dequeuePullRequest, { id: "PR_1" });

@@ -34,7 +34,15 @@ import {
 	string,
 	WRITE,
 } from "@kixel-ai/quest-github/client";
-import { ago, type LabelIds, readSnapshot, type Snapshot, starterHeld } from "@kixel-ai/quest-github/hold";
+import {
+	ago,
+	type LabelEvent,
+	type LabelIds,
+	labelEvents,
+	readSnapshot,
+	type Snapshot,
+	starterHeld,
+} from "@kixel-ai/quest-github/hold";
 import { LAND_CHECK, QUEUE_CHECK } from "@kixel-ai/quest-github/land";
 import { cleanAutoMergeRefusal, immediateMerge, queueHead } from "@kixel-ai/quest-github/merge";
 import { contributorClearance, REVIEW_CONTEXT, unreviewedProtected } from "@kixel-ai/quest-github/review-trust";
@@ -96,11 +104,25 @@ export async function take(
 		return null;
 	}
 
-	await labels.add(snapshot, ACTIVE_LABEL);
-	const after = await labels.read();
-	const ours = latestHold(after.events, ACTIVE_LABEL);
-	if (!ours) throw new Error(`added ${ACTIVE_LABEL} to ${after.url}, but its timeline does not show it`);
-	taken?.(after);
+	// An event read before labeling belongs to an earlier hold, so it never names this one.
+	const before = new Set(snapshot.events.map(({ id }) => id));
+	const added = (events: LabelEvent[]) =>
+		latestHold(
+			events.filter(({ id }) => !before.has(id)),
+			ACTIVE_LABEL,
+		);
+	let ours = added(await labels.add(snapshot, ACTIVE_LABEL));
+	if (!ours) {
+		const after = await labels.read().catch((error: unknown) => {
+			throw new Error(
+				`${error instanceof Error ? error.message : String(error)}; ${ACTIVE_LABEL} may already be on ${snapshot.url} from this attempt, but its hold token could not be read, so stop and report it`,
+				{ cause: error },
+			);
+		});
+		ours = added(after.events);
+	}
+	if (!ours) throw new Error(`added ${ACTIVE_LABEL} to ${snapshot.url}, but its timeline does not show it`);
+	taken?.(snapshot);
 	return { label: ACTIVE_LABEL, token: ours.id };
 }
 
@@ -681,13 +703,16 @@ class Labels {
 		return readSnapshot(this.github, this.pr);
 	}
 
-	async add(snapshot: Awaited<ReturnType<typeof readSnapshot>>, name: keyof LabelIds): Promise<void> {
+	/** Add a label and return the label events GitHub's reply lists, which may lack the new one. */
+	async add(snapshot: Awaited<ReturnType<typeof readSnapshot>>, name: keyof LabelIds): Promise<LabelEvent[]> {
 		let label = snapshot.labelIds[name];
 		if (label === null) {
 			const data = await this.github.graphql(WRITE.createLabel, { repository: snapshot.repositoryNode, name });
 			label = string(object(object(data.createLabel).label).id);
 		}
-		await this.github.graphql(WRITE.addLabelsToLabelable, { id: snapshot.id, label });
+		const data = await this.github.graphql(WRITE.addLabelsToLabelable, { id: snapshot.id, label });
+		const { labelable } = object(data.addLabelsToLabelable);
+		return labelable == null ? [] : labelEvents(object(labelable));
 	}
 
 	async remove(snapshot: Awaited<ReturnType<typeof readSnapshot>>, name: keyof LabelIds): Promise<void> {

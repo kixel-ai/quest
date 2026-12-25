@@ -109,6 +109,10 @@ class FakePull {
 	beforeAutoMerge?: () => string | undefined;
 	afterAutoMerge?: () => void;
 	dropLabelReply = false;
+	/** A label mutation's reply lists the events from before it. */
+	staleLabelReply = false;
+	/** The GraphQL error GitHub answers a pull request read with, if any. */
+	failRead?: () => ObjectValue | undefined;
 	dropLandingReply = false;
 	confirmations = 0;
 	/** The error GitHub answers `enqueuePullRequest` with, if any. */
@@ -195,6 +199,7 @@ class FakePull {
 								nodes: this.labels.map(() => ({ id: this.labelId })),
 								pageInfo: { hasNextPage: false },
 							},
+							...(query.includes("LABELED_EVENT") ? this.timeline() : {}),
 						},
 					},
 				});
@@ -295,10 +300,13 @@ class FakePull {
 				expect([this.labelId, this.pickLabelId]).toContain(variables.label as string);
 				const label = variables.label === this.labelId ? "quest:active" : "quest:awaiting-pick";
 				const add = name === "addLabelsToLabelable";
+				const before = this.timeline();
 				if (add) this.label(label);
 				else this.labels = this.labels.filter((each) => each !== label);
 				this.writes.push(`${add ? "add" : "remove"} ${label}`);
-				return { data: {} };
+				if (!add) return { data: { removeLabelsFromLabelable: { clientMutationId: null } } };
+				const labelable = this.staleLabelReply ? before : this.timeline();
+				return { data: { addLabelsToLabelable: { labelable } } };
 			}
 			const method = variables.method ?? /mergeMethod: (\w+)/.exec(query)?.[1];
 			const body = variables.body ? ` ${String(variables.body)}` : "";
@@ -398,6 +406,8 @@ class FakePull {
 				},
 			};
 		this.reads++;
+		const failure = this.failRead?.();
+		if (failure) return { errors: [failure] };
 		const read = this.read();
 		this.afterRead?.();
 		return read;
@@ -436,11 +446,15 @@ class FakePull {
 						autoMergeRequest: this.autoMerge,
 						mergeQueueEntry: this.queueEntry,
 						labels: { nodes: this.labels.map((name) => ({ name })) },
-						timelineItems: { nodes: this.events.slice(-100) },
+						...this.timeline(),
 					},
 				},
 			},
 		};
+	}
+
+	private timeline(): ObjectValue {
+		return { timelineItems: { nodes: this.events.slice(-100) } };
 	}
 
 	private landing(): ObjectValue {
@@ -621,6 +635,46 @@ describe("taking a PR", () => {
 		const hold = await take(PR, null, pull.deps());
 		await release(PR, hold!.token, pull.deps());
 		expect(pull.writes).toEqual(["add quest:active", "remove quest:active"]);
+	});
+
+	/** A PR held once before, on which every read after a label is added hits the rate limit. */
+	const limited = () => {
+		const pull = new FakePull();
+		pull.label("quest:active");
+		pull.labels = [];
+		pull.failRead = () =>
+			pull.writes.length > 0 ? { type: "RATE_LIMITED", message: "API rate limit exceeded" } : undefined;
+		return { pull, deps: { ...pull.deps(), quota: "fail" as const } };
+	};
+	test.each([false, true])(
+		"takes the token from the label's own reply, reading nothing after it (reply lost: %p)",
+		async (lost) => {
+			const { pull, deps } = limited();
+			pull.dropLabelReply = lost;
+			const taken = mock();
+			expect(await take(PR, null, deps, { taken })).toEqual({ label: "quest:active", token: "LabeledEvent_2" });
+			expect(pull.reads).toBe(1);
+			expect(taken.mock.calls[0]![0]).toMatchObject({ url: URL_, repositoryId: 123, branch: pull.branch });
+		},
+	);
+	test("rereads the timeline when the label's reply lists only an earlier hold", async () => {
+		const { pull, deps } = limited();
+		pull.staleLabelReply = true;
+		pull.failRead = undefined;
+		expect((await take(PR, null, deps))?.token).toBe("LabeledEvent_2");
+		expect(pull.reads).toBe(2);
+	});
+	test("says the label may be on the PR when that reread fails", async () => {
+		const { pull, deps } = limited();
+		pull.staleLabelReply = true;
+		const error = await take(PR, null, deps).catch((caught: Error) => caught);
+		expect(error).toBeInstanceOf(Error);
+		const { message } = error as Error;
+		expect(message).toContain("rate limit");
+		expect(message).toContain(`quest:active may already be on ${URL_}`);
+		expect(message).not.toContain("quest status");
+		expect(message).not.toContain("quest release");
+		expect(pull.labels).toEqual(["quest:active"]);
 	});
 	test("creates a missing repository label before taking the hold", async () => {
 		const pull = new FakePull();

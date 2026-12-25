@@ -17,6 +17,7 @@ import {
 	array,
 	type GitHubReadDependencies,
 	GitHubReader,
+	LABEL_EVENTS,
 	type ObjectValue,
 	object,
 	repositoryPath,
@@ -27,9 +28,7 @@ import { lacksApproval } from "./merge";
 /** What {@link heldPull} reads of a `PullRequest`; a query may select the same fields again. */
 export const HOLD_FIELDS = `number isDraft body author { __typename login } baseRepository { databaseId }
 labels(first: 100) { nodes { name } }
-timelineItems(last: 100, itemTypes: [LABELED_EVENT]) {
-	nodes { __typename ... on LabeledEvent { id createdAt label { name } actor { login } } }
-}
+${LABEL_EVENTS}
 claim: commits(first: 1) { nodes { commit { oid } } }`;
 
 /** The PR, its `quest:*` labels, and the timeline events that add a label. */
@@ -45,7 +44,7 @@ const READ = `query HoldOwnership($owner: String!, $repo: String!, $number: Int!
 }`;
 
 /** A timeline event on a PR, as the hold reader reads it: when, and the label it added. */
-interface LabelEvent {
+export interface LabelEvent {
 	id: string;
 	time: number;
 	/** The label it added; `null` for any other event. */
@@ -157,7 +156,7 @@ function snapshotOf(row: ObjectValue): Snapshot {
 			row.isCrossRepository === true && row.viewerDidAuthor === true && row.viewerCanLabel === false,
 		labels: labels.filter(isHoldLabel),
 		awaitingPick: labels.includes(AWAITING_PICK_LABEL),
-		events: array(object(row.timelineItems).nodes).map(event),
+		events: labelEvents(row),
 		held: heldPull(row),
 	};
 }
@@ -237,6 +236,11 @@ export async function readHoldStatus(
 /** Whether a PR is an open draft its starter still holds: one not handed back with `## Waiting`. */
 export function starterHeld(snapshot: Snapshot): boolean {
 	return snapshot.state === "OPEN" && snapshot.draft && !handedBack(snapshot.body);
+}
+
+/** The label events of a PR node selected with {@link LABEL_EVENTS}, oldest first. */
+export function labelEvents(row: ObjectValue): LabelEvent[] {
+	return array(object(row.timelineItems).nodes).map(event);
 }
 
 function event(row: ObjectValue): LabelEvent {

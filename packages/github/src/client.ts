@@ -989,7 +989,7 @@ export class GitHub extends GitHubReader {
 			const label = string(variables.label, "label ID");
 			return this.confirmPull(
 				string(variables.id, "labelable ID"),
-				"labels(first:100){nodes{id} pageInfo{hasNextPage}}",
+				`labels(first:100){nodes{id} pageInfo{hasNextPage}} ${query === WRITE.addLabelsToLabelable ? LABEL_EVENTS : ""}`,
 				(pull) => {
 					const labels = object(pull.labels, "labels");
 					const present = array(labels.nodes, "labels.nodes").some((node) => node.id === label);
@@ -997,6 +997,7 @@ export class GitHub extends GitHubReader {
 						throw new Error("cannot confirm label change from a partial label list");
 					return present === (query === WRITE.addLabelsToLabelable);
 				},
+				(pull) => (query === WRITE.addLabelsToLabelable ? { addLabelsToLabelable: { labelable: pull } } : {}),
 			);
 		}
 		if (query === WRITE.updatePullRequest) {
@@ -1075,13 +1076,19 @@ export class GitHub extends GitHubReader {
 
 /** The newest body edits, newest first. Despite its name, `diff` is the whole body as that edit left it. */
 const BODY_EDITS = "userContentEdits(first: 20) { nodes { diff } }";
+/** The newest events that added a label to a `PullRequest`, oldest first. */
+export const LABEL_EVENTS = `timelineItems(last: 100, itemTypes: [LABELED_EVENT]) {
+	nodes { __typename ... on LabeledEvent { id createdAt label { name } actor { login } } }
+}`;
 /** Exact mutation documents whose variable and result shapes the retry checks rely on. */
 export const WRITE = {
 	createLabel: `mutation($repository: ID!, $name: String!) {
 		createLabel(input: { repositoryId: $repository, name: $name, color: "5319E7" }) { label { id } }
 	}`,
 	addLabelsToLabelable: `mutation($id: ID!, $label: ID!) {
-		addLabelsToLabelable(input: { labelableId: $id, labelIds: [$label] }) { clientMutationId }
+		addLabelsToLabelable(input: { labelableId: $id, labelIds: [$label] }) {
+			labelable { ... on PullRequest { ${LABEL_EVENTS} } }
+		}
 	}`,
 	removeLabelsFromLabelable: `mutation($id: ID!, $label: ID!) {
 		removeLabelsFromLabelable(input: { labelableId: $id, labelIds: [$label] }) { clientMutationId }
