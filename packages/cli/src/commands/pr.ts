@@ -95,8 +95,13 @@ export function registerWait(cli: Cli): void {
 					return false;
 				}
 			};
+			const sameRepo = prs.every(
+				(pr) =>
+					pr.owner.toLowerCase() === prs[0]!.owner.toLowerCase() &&
+					pr.repo.toLowerCase() === prs[0]!.repo.toLowerCase(),
+			);
 			const choice = {
-				choose: async () => forge("wait"),
+				choose: () => forge(sameRepo ? prs[0] : undefined, "wait"),
 			};
 			const work = options.land
 				? waitForLanding(prs, options, choice, { now: Date.now, sleep })
@@ -144,8 +149,30 @@ export function registerStatus(cli: Cli): void {
 					? { harness: "agy", session: process.env.ANTIGRAVITY_CONVERSATION_ID }
 					: null,
 			].filter((value): value is { harness: string; session: string } => value !== null);
+			const readStatuses = async () => {
+				const groups = new Map<
+					string,
+					{ repo: { owner: string; repo: string }; entries: { index: number; pr: (typeof prs)[number] }[] }
+				>();
+				for (const [index, pr] of prs.entries()) {
+					const key = `${pr.owner}/${pr.repo}`.toLowerCase();
+					const group = groups.get(key) ?? { repo: { owner: pr.owner, repo: pr.repo }, entries: [] };
+					group.entries.push({ index, pr });
+					groups.set(key, group);
+				}
+				const ordered = new Array<Awaited<ReturnType<Awaited<ReturnType<typeof forge>>["statuses"]>>[number]>(
+					prs.length,
+				);
+				await Promise.all(
+					[...groups.values()].map(async ({ repo, entries }) => {
+						const results = await (await forge(repo)).statuses(entries.map((entry) => entry.pr));
+						for (const [offset, entry] of entries.entries()) ordered[entry.index] = results[offset]!;
+					}),
+				);
+				return ordered;
+			};
 			outcome.pending = Promise.all([
-				forge().statuses(prs),
+				readStatuses(),
 				!options.json ? runawaySessionSignal(process.env) : Promise.resolve(null),
 			]).then(
 				([found, runaway]) => {
@@ -398,10 +425,13 @@ export function registerPr(cli: Cli): void {
 		.option("--json", "Print a deterministic JSON object")
 		.action((value: string, options: { json?: boolean }) => {
 			const pull = pullRequest(value, root());
-			settle(forge().view(pull), ({ value: view }) => {
-				if (options.json) print(JSON.stringify(view));
-				else for (const line of viewLines(view)) print(line);
-			});
+			settle(
+				forge(pull).then((f) => f.view(pull)),
+				({ value: view }) => {
+					if (options.json) print(JSON.stringify(view));
+					else for (const line of viewLines(view)) print(line);
+				},
+			);
 		});
 	pr.command("list")
 		.description(

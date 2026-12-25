@@ -231,3 +231,67 @@ test("the claim token reads a landing receipt whose tested head has both check r
 	const row = { number: 4, state: "MERGED", headRefOid: commit, baseRefName: "main", mergeCommit: { oid: commit } };
 	expect(await landedHeads(reader, { owner: "example", repo: "project" }, row)).toEqual([tested, commit]);
 });
+
+test("readToken mints a single-repository read-only token cached per installation and repository until ten minutes before expiry", async () => {
+	const { privateKey } = generateKeyPairSync("rsa", {
+		modulusLength: 2048,
+		privateKeyEncoding: { type: "pkcs1", format: "pem" },
+		publicKeyEncoding: { type: "spki", format: "pem" },
+	});
+	const base = Date.now();
+	let now = base;
+	let minted = 0;
+	const bodies: unknown[] = [];
+	spyOn(globalThis, "fetch").mockImplementation((async (input: URL, init?: RequestInit) => {
+		const path = new URL(input).pathname;
+		expect(path).toBe("/app/installations/5/access_tokens");
+		bodies.push(JSON.parse(String(init?.body)));
+		minted++;
+		return Response.json({ token: `r${minted}`, expires_at: new Date(now + 60 * 60_000).toISOString() });
+	}) as typeof fetch);
+	const gh = await github(1, privateKey);
+	const first = await gh.readToken(5, 7, now);
+	expect(first.token).toBe("r1");
+	// Same repo reuses cached token; another repo gets its own independent cached token.
+	expect((await gh.readToken(5, 7, now)).token).toBe("r1");
+	expect((await gh.readToken(5, 8, now)).token).toBe("r2");
+	expect((await gh.readToken(5, 7, now)).token).toBe("r1");
+	// Within ten minutes of expiry, refreshes cleanly.
+	now += 50 * 60_000;
+	expect((await gh.readToken(5, 7, now)).token).toBe("r3");
+	expect(bodies).toEqual([
+		{
+			repository_ids: [7],
+			permissions: {
+				actions: "read",
+				checks: "read",
+				contents: "read",
+				issues: "read",
+				pull_requests: "read",
+				statuses: "read",
+			},
+		},
+		{
+			repository_ids: [8],
+			permissions: {
+				actions: "read",
+				checks: "read",
+				contents: "read",
+				issues: "read",
+				pull_requests: "read",
+				statuses: "read",
+			},
+		},
+		{
+			repository_ids: [7],
+			permissions: {
+				actions: "read",
+				checks: "read",
+				contents: "read",
+				issues: "read",
+				pull_requests: "read",
+				statuses: "read",
+			},
+		},
+	]);
+});

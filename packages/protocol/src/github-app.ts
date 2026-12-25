@@ -62,7 +62,15 @@ const MARGIN = 5 * 60 * 1000;
 /** What an installation token may do: the repositories it reaches (all the installation's when absent) and its permissions. */
 export interface TokenScope {
 	repositories?: readonly number[];
+	/** Repository names (without owner) inside the installation, when their numeric IDs are not known. */
+	repositoryNames?: readonly string[];
 	permissions: Readonly<Record<string, "read" | "write">>;
+}
+
+/** A freshly minted GitHub App installation token and its ISO expiry timestamp. */
+export interface MintedToken {
+	token: string;
+	expiresAt: string;
 }
 
 /** A GitHub App's REST access, pinned to api.github.com, as the App or one of its installations. */
@@ -74,6 +82,8 @@ export interface GitHubApp {
 	request(path: string, token: string, init?: { method?: string; body?: object }): Promise<Response>;
 	/** A JWT acting as the App itself. */
 	jwt(): Promise<string>;
+	/** Mint a fresh installation token for `scope` and return its value and ISO expiry timestamp. */
+	mint(installation: number, scope: TokenScope): Promise<MintedToken>;
 	/**
 	 * An installation token for `scope`, cached per installation until {@link MARGIN} before it expires unless `fresh`
 	 * or the cached one has another scope, so the cache holds one token per installation however many scopes ask.
@@ -115,19 +125,20 @@ export async function githubApp(options: {
 	};
 	const jwt = () => appJwt(id, key, now());
 
-	async function token(installation: number, scope: TokenScope, fresh = false): Promise<string> {
-		if (!Number.isSafeInteger(installation) || installation < 1) throw new Error("invalid installation ID");
-		const body = {
+	function scopeBody(scope: TokenScope) {
+		return {
 			...(scope.repositories && { repository_ids: scope.repositories }),
+			...(scope.repositoryNames && { repositories: scope.repositoryNames }),
 			permissions: scope.permissions,
 		};
-		const wanted = JSON.stringify(body);
+	}
+
+	async function mint(installation: number, scope: TokenScope): Promise<MintedToken> {
+		if (!Number.isSafeInteger(installation) || installation < 1) throw new Error("invalid installation ID");
 		const at = now();
-		const cached = tokens.get(installation);
-		if (!fresh && cached?.scope === wanted && cached.expires > at + MARGIN) return cached.value;
 		const response = await request(`/app/installations/${installation}/access_tokens`, await jwt(), {
 			method: "POST",
-			body,
+			body: scopeBody(scope),
 		});
 		if (!response.ok) {
 			await response.body?.cancel();
@@ -137,9 +148,19 @@ export async function githubApp(options: {
 		const expires = typeof minted.expires_at === "string" ? Date.parse(minted.expires_at) : Number.NaN;
 		if (typeof minted.token !== "string" || minted.token === "" || !Number.isFinite(expires) || expires <= at)
 			throw new Error("GitHub returned no usable installation token");
-		tokens.set(installation, { scope: wanted, value: minted.token, expires });
+		return { token: minted.token, expiresAt: minted.expires_at as string };
+	}
+
+	async function token(installation: number, scope: TokenScope, fresh = false): Promise<string> {
+		if (!Number.isSafeInteger(installation) || installation < 1) throw new Error("invalid installation ID");
+		const wanted = JSON.stringify(scopeBody(scope));
+		const at = now();
+		const cached = tokens.get(installation);
+		if (!fresh && cached?.scope === wanted && cached.expires > at + MARGIN) return cached.value;
+		const minted = await mint(installation, scope);
+		tokens.set(installation, { scope: wanted, value: minted.token, expires: Date.parse(minted.expiresAt) });
 		return minted.token;
 	}
 
-	return { request, jwt, token };
+	return { request, jwt, mint, token };
 }

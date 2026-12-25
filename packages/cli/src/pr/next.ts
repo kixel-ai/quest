@@ -694,6 +694,7 @@ export async function gather(
 	const settled = (sweep: PullFiles) => sweep.inMergeQueue === true || sweep.idleReason === "held";
 	const unsettled = pulls.filter((sweep) => !settled(sweep));
 	const bases = [...new Set(unsettled.map((sweep) => sweep.base!))];
+	const repoReader = (await deps.reader?.(repository)) ?? client;
 	const [statuses, waiting, needs] = await Promise.all([
 		forge.statuses(unsettled.map(({ number }) => ({ ...repository, number }))),
 		checkWaits(
@@ -701,11 +702,11 @@ export async function gather(
 			up.github,
 			docs,
 			pulls.map(({ number }) => byNumber.get(number)!).filter((pull) => handedBack(pull.body)),
-			{ today: options.today, now: options.now, base: () => base, warn: deps.warn },
+			{ today: options.today, now: options.now, base: () => base, reader: deps.reader, warn: deps.warn },
 		),
 		Promise.all(
 			bases.map(async (branch) => {
-				const { rules } = await requirements(client, repository, branch);
+				const { rules } = await requirements(repoReader, repository, branch);
 				const resolvesThreads = rules.some(
 					(rule) => rule.type === "pull_request" && object(rule.parameters).required_review_thread_resolution === true,
 				);

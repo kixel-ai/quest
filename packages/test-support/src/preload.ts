@@ -18,7 +18,15 @@ process.env.QUEST_GATE_GROUP = "";
 process.env.QUEST_GATE_STAGE = "";
 // An agent host exports the real ingest and query endpoints and tokens, which would post fake runs to the live
 // server; a test that wants one passes a fake local server in its own `env`.
-for (const name of ["QUEST_INGEST_URL", "QUEST_INGEST_TOKEN", "QUEST_QUERY_TOKEN"]) {
+for (const name of [
+	"QUEST_INGEST_URL",
+	"QUEST_INGEST_TOKEN",
+	"QUEST_QUERY_TOKEN",
+	"QUEST_GITHUB_READ_TOKEN",
+	"QUEST_GITHUB_VIEWER",
+	"QUEST_GITHUB_APP_ID",
+	"QUEST_GITHUB_APP_KEY",
+]) {
 	delete process.env[name];
 }
 // `quest test` names the package it runs, which the gates and runs under test would record as their own unit.

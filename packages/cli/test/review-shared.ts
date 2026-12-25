@@ -125,6 +125,7 @@ export function onGitHub(
 		if (url.origin === KIXEL) {
 			expect(new Headers(init?.headers).get("authorization")).toBe("Bearer secret");
 			if (url.pathname === "/ingest/repositories") return json({ repositories: writes.served });
+			if (url.pathname === "/ingest/github-token") return json({}, 404);
 			if (url.pathname === "/ingest/reviews" && init?.method === "POST") {
 				const upload = parseReviews(JSON.parse(String(init.body)));
 				writes.posts.push(upload);

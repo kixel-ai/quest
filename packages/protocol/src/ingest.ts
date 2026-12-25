@@ -42,6 +42,28 @@ export const INGEST_REPOSITORIES = "/ingest/repositories";
 /** Writer-only verified decision lists for one repository ID and PR number, plus any review statuses named. */
 export const REVIEW_DECISIONS = "/ingest/review-decisions";
 
+/** Writer-only short-lived read-only GitHub App installation token for one admitted repository. */
+export const GITHUB_READ_TOKEN = "/ingest/github-token";
+
+/** A short-lived single-repository GitHub App read token returned by {@link GITHUB_READ_TOKEN}. */
+export interface GitHubReadToken {
+	token: string;
+	expiresAt: string;
+	viewer: string;
+}
+
+/** Validate a {@link GITHUB_READ_TOKEN} response. */
+export function parseGitHubReadToken(value: unknown): GitHubReadToken {
+	const { isObject, fail, exact, instant, text } = parser("github read token");
+	if (!isObject(value)) return fail("the response");
+	exact(value, ["token", "expiresAt", "viewer"], "the response");
+	return {
+		token: text(value.token, "token"),
+		expiresAt: instant(value.expiresAt, "expiresAt"),
+		viewer: text(value.viewer, "viewer"),
+	};
+}
+
 /** The most comma-separated `statuses` one {@link REVIEW_DECISIONS} request may name. */
 export const REVIEW_DECISION_STATUSES = 100;
 

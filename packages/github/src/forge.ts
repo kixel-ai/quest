@@ -24,13 +24,15 @@ import { watchLanding, watchPull } from "./wait";
 export class GitHubForge implements Forge {
 	readonly name = "GitHub";
 	#viewer: Promise<string> | undefined;
+	readonly #resolveViewer: (() => Promise<string>) | undefined;
 
-	/** `viewer` names the person reading when the token is not theirs, such as an App installation's. */
+	/** `viewer` names (or resolves) the person reading when the token is not theirs, such as an App installation's. */
 	constructor(
 		private readonly deps: GitHubReadDependencies,
-		viewer?: string,
+		viewer?: string | (() => Promise<string>),
 	) {
-		if (viewer !== undefined) this.#viewer = Promise.resolve(viewer);
+		if (typeof viewer === "string") this.#viewer = Promise.resolve(viewer);
+		else if (viewer !== undefined) this.#resolveViewer = viewer;
 	}
 
 	viewer(): Promise<string> {
@@ -39,7 +41,9 @@ export class GitHubForge implements Forge {
 
 	/** The viewer, read on `github`, whose deadline then bounds the read; kept once read, and read again after a failure. */
 	#viewerOn(github: GitHubReader): Promise<string> {
-		this.#viewer ??= github.graphql("query { viewer { login } }", {}).then((data) => string(object(data.viewer).login));
+		this.#viewer ??= this.#resolveViewer
+			? this.#resolveViewer()
+			: github.graphql("query { viewer { login } }", {}).then((data) => string(object(data.viewer).login));
 		const read = this.#viewer;
 		read.catch(() => {
 			if (this.#viewer === read) this.#viewer = undefined;

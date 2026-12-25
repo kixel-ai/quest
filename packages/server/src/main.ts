@@ -195,6 +195,7 @@ if (import.meta.main) {
 			ingest: {
 				db,
 				canPush: gh?.canPush,
+				readToken: gh?.readToken,
 				queueSenders: senders,
 				tokens,
 				taskCacheTokens,

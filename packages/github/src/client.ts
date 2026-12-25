@@ -28,7 +28,13 @@ export interface GitHubReadDependencies {
 	fetch: typeof fetch;
 	now(): number;
 	sleep(milliseconds: number): Promise<unknown>;
-	readToken: string;
+	/** Static token or async getter (e.g. a refreshing GitHub App installation token). */
+	readToken: string | (() => Promise<string>);
+	/**
+	 * Stable identity for on-disk ETag cache keys when `readToken` rotates (e.g. hourly App installation tokens).
+	 * Defaults to the resolved token string.
+	 */
+	cacheIdentity?: string;
 	warn(message: string): void;
 	/**
 	 * `wait` sleeps until a spent quota resets, up to an hour, for a daemon or a waiter whose job is to
@@ -447,6 +453,10 @@ export class GitHubReader {
 		const digest = options.read === "digest";
 		const named = this.cache?.memoryOnly ? null : pathRepository(url.pathname);
 		const advisory = url.pathname.split("/").includes("security-advisories");
+		const currentToken = () =>
+			typeof this.deps.readToken === "function" ? this.deps.readToken() : Promise.resolve(this.deps.readToken);
+		const initialToken = await currentToken();
+		const cacheOwner = this.deps.cacheIdentity ?? initialToken;
 		// Consult only fresh metadata already on disk. A cache miss never adds a GitHub request.
 		if (this.cache && !advisory && named && (!get || !named.metadata) && !this.isolation.has(named.key)) {
 			const metadata = new URL(
@@ -456,7 +466,7 @@ export class GitHubReader {
 					.join("/"),
 				API,
 			);
-			const key = await cacheKey(this.deps.readToken, json, metadata.href);
+			const key = await cacheKey(cacheOwner, json, metadata.href);
 			const stored = await this.cached(() => this.cache!.get(key));
 			if (stored) {
 				const age = this.deps.now() - stored.cachedAt;
@@ -468,7 +478,7 @@ export class GitHubReader {
 			(named.metadata ? !digest && this.isolation.get(named.key) !== true : this.isolation.get(named.key) === false);
 		const cache = !get || advisory ? undefined : persistent && this.cache ? this.cache : this.polling;
 		const memoryOnly = cache?.memoryOnly;
-		const key = cache && (await cacheKey(this.deps.readToken, digest ? `${accept}; sha256` : accept, url.href));
+		const key = cache && (await cacheKey(cacheOwner, digest ? `${accept}; sha256` : accept, url.href));
 		const stored = key === undefined ? undefined : await this.cached(() => cache!.get(key));
 		// Metadata kept before its repository was known private with a public parent marks it, and is reread.
 		// A day-old rename hint must not grant permission to log or persist other routes.
@@ -494,6 +504,7 @@ export class GitHubReader {
 			let response: Response | undefined;
 			let failure: unknown;
 			try {
+				const token = limits === 0 && failures === 0 ? initialToken : await currentToken();
 				response = await this.deps.fetch(url, {
 					...(options.redirect && { redirect: options.redirect }),
 					...(options.body === undefined
@@ -501,7 +512,7 @@ export class GitHubReader {
 						: { method: options.method ?? "POST", body: JSON.stringify(options.body) }),
 					headers: {
 						Accept: accept,
-						Authorization: `Bearer ${this.deps.readToken}`,
+						Authorization: `Bearer ${token}`,
 						"X-GitHub-Api-Version": "2022-11-28",
 						"User-Agent": "quest",
 						...(cached ? { "If-None-Match": cached.etag } : {}),

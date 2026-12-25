@@ -236,8 +236,17 @@ from `head` means a push followed auto-merge: disable it, or land the new head.
 
 ### GitHub reads and review posts
 
-Quest reads pull requests, claims, and activity directly from GitHub using
-`GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`. Reads share that account's quota.
+Quest prefers a repository-scoped read-only GitHub App installation token for
+reads — resolved in order from `QUEST_GITHUB_READ_TOKEN` (`owner/repo=token`,
+comma-separated for multiple repositories, or a plain unscoped read token, with
+optional `QUEST_GITHUB_VIEWER`), a local GitHub App key (`QUEST_GITHUB_APP_ID`
++ `QUEST_GITHUB_APP_KEY`), or the visibility server's `GET /ingest/github-token`
+endpoint using `ingest.json` (minting a short-lived single-repository token for
+verified writers, cached under `$XDG_CACHE_HOME/quest/github-read-tokens`) — so
+fleet reads draw from each installation's own 5,000-point/hour GraphQL bucket
+instead of sharing one personal account's quota. Writes (review statuses,
+comments, PR edits, merges) and repositories without an App read token use
+`GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`.
 
 `quest review` posts to `/ingest/reviews` with the host's ingest token and the repository's GitHub ID,
 `{"repositoryId", "runs", "outcomes"}`, as `parseReviews` reads it. A run's

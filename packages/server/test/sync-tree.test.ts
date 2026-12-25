@@ -53,6 +53,7 @@ const gitHub = (overrides: Partial<GitHub> = {}): GitHub => ({
 		return "t";
 	},
 	claimToken: async () => "t",
+	readToken: unexpected,
 	latestRelease: async () => null,
 	queued: async () => new Set(),
 	list: async () => [],

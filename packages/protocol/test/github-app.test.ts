@@ -107,3 +107,19 @@ test("refuses invalid ids, failed mints, and paths off the GitHub API", async ()
 	await expect(app.request("//example.com/app", "token")).rejects.toThrow(/outside the GitHub API/);
 	expect(await (await app.request("/repos/a/b", "token")).json()).toEqual({ path: "/repos/a/b", redirect: "manual" });
 });
+
+test("mint returns the token with its ISO expiry and supports repositoryNames", async () => {
+	const { app, state } = await harness();
+	const minted = await app.mint(9, { repositoryNames: ["quest"], permissions: { contents: "read" } });
+	expect(minted).toEqual({
+		token: "t1",
+		expiresAt: new Date(NOW + 60 * 60 * 1000).toISOString(),
+	});
+	expect(state.minted).toEqual([
+		{
+			installation: "9",
+			body: { repositories: ["quest"], permissions: { contents: "read" } },
+			jwt: expect.any(String),
+		},
+	]);
+});

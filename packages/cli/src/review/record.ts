@@ -19,6 +19,7 @@ import {
 	CLOCK_SKEW,
 	GitHub,
 	GitHubGraphQLError,
+	type GitHubReader,
 	type ObjectValue,
 	object,
 	repositoryPath,
@@ -279,8 +280,8 @@ type ReviewPull = {
 	location: "fork" | "isolated" | "upstream";
 	/** Whether the GitHub token can push to the PR's base repository, or null when GitHub omitted permissions. */
 	canPush: boolean | null;
-	/** GitHub on the person's token, for the land gate's own reads. */
-	reader: GitHub;
+	/** Read-only GitHub client for the repository (App read token when available, else the caller's token). */
+	reader: GitHubReader;
 	/** The PR's body as it is now. */
 	body(): Promise<string>;
 	/** The tip of the PR's base branch on GitHub; null when GitHub does not name it. */
@@ -296,6 +297,8 @@ type ReviewPull = {
 		state: "success" | "failure";
 		description: string;
 	}): Promise<Unattested | { id: number; node: string }>;
+	/** Post an issue comment on the PR using the caller's write-capable GitHub token. */
+	comment(body: string): Promise<void>;
 };
 
 const PREFLIGHT = `query ReviewPreflight($owner: String!, $name: String!, $number: Int!, $pull: Boolean!, $ref: String!, $branch: Boolean!) {
@@ -382,7 +385,7 @@ async function reviewRemote(top: string, name: string, deps: ClaimDependencies, 
 
 type GitHubRemote = NonNullable<Awaited<ReturnType<typeof reviewRemote>>>;
 
-async function snapshot(client: GitHub, repository: Repository, number: number): Promise<ObjectValue> {
+async function snapshot(client: GitHubReader, repository: Repository, number: number): Promise<ObjectValue> {
 	const data = await client.graphql(
 		`query ReviewPull($owner:String!, $repo:String!, $number:Int!) {
 		repository(owner:$owner, name:$repo) {
@@ -407,7 +410,7 @@ function bodyOf(data: ObjectValue) {
 	return data.body === "" ? "" : string(data.body);
 }
 
-async function snapshotAuthor(client: GitHub, repository: Repository, data: ObjectValue) {
+async function snapshotAuthor(client: GitHubReader, repository: Repository, data: ObjectValue) {
 	const access = await authorAccess(client, repository, data.author, data.authorAssociation);
 	return { login: access?.login ?? "ghost", writer: access?.access === "write", body: bodyOf(data) };
 }
@@ -440,7 +443,8 @@ export async function selectPull(root: string, value: string, baseRef: string | 
 	const data = (fork ? github.head : github.up).pr;
 	if (data?.state !== "OPEN") throw new ReviewInputError(`${url} is not open`);
 	if (data.number !== number) throw new Error(`GitHub returned a different PR for ${url}`);
-	const author = await snapshotAuthor(github.client, repository, data);
+	const pullReader = (await deps.reader?.(repository)) ?? github.client;
+	const author = await snapshotAuthor(pullReader, repository, data);
 	if (!remote || !matches(remote)) throw new ReviewInputError(`--pr needs a --base remote fetching from ${name}`);
 	const selected = {
 		head: string(data.headRefOid),
@@ -450,7 +454,7 @@ export async function selectPull(root: string, value: string, baseRef: string | 
 	if (!/^[0-9a-f]{40}$/.test(selected.head)) throw new Error(`invalid head SHA for ${url}`);
 	if (parseBase(top, `${remote}/${selected.base}`).remote !== remote || (base && base.branch !== selected.base))
 		throw new ReviewInputError(`--base must target ${name}'s ${selected.base} branch`);
-	const pull = reviewPull(top, github, { url, number }, selected.base, fork);
+	const pull = reviewPull(top, github, pullReader, { url, number }, selected.base, fork);
 	return {
 		...pull,
 		ref: `${remote}/${selected.base}`,
@@ -459,7 +463,7 @@ export async function selectPull(root: string, value: string, baseRef: string | 
 		author: async () => author,
 		body: async () => author.body,
 		async verify(body: string | undefined) {
-			const now = await snapshot(github.client, repository, number);
+			const now = await snapshot(pullReader, repository, number);
 			if (string(now.nameWithOwner).toLowerCase() !== name)
 				throw new Error(`GitHub returned a different PR for ${url}`);
 			if (now.state !== "OPEN") throw new ReviewInputError(`${url} is not open`);
@@ -505,7 +509,8 @@ async function openPull(
 			skipped: `for a PR into ${name}, pass a base on a remote that fetches from it`,
 			canPush: github.head.push,
 		};
-	const candidates = pullsFrom(await openPullRequests(github.client, repository), branch).filter(
+	const upReader = (await deps.reader?.(repository)) ?? github.client;
+	const candidates = pullsFrom(await openPullRequests(upReader, repository), branch).filter(
 		(each) => each.base === base,
 	);
 	const own = candidates.find((each) => each.head?.toLowerCase() === name);
@@ -516,14 +521,17 @@ async function openPull(
 	// A fork that works on itself opens its PRs there, never upstream: with none upstream, the head repository's own
 	// PR from the branch into the same base takes the record, as `quest merge` on that fork reads it.
 	let fork = false;
+	let pullReader: GitHubReader = upReader;
 	// The base must be the fork's own branch, which the remote fetches only when it fetches from the fork itself.
 	const fetchesHead = same(github.fetched, head);
 	if (pull === undefined && held.length === 0 && !same(head, repository) && fetchesHead) {
-		pull = pullsFrom(await openPullRequests(github.client, head), branch).find(
+		const headReader = (await deps.reader?.(head)) ?? github.client;
+		pull = pullsFrom(await openPullRequests(headReader, head), branch).find(
 			(each) => each.base === base && each.head?.toLowerCase() === name,
 		);
 		if (pull !== undefined) {
 			fork = true;
+			pullReader = headReader;
 		}
 	}
 	if (pull === undefined)
@@ -542,12 +550,13 @@ async function openPull(
 						: `several open PRs from ${branch} into ${base} with heads this checkout holds, none from ${head.owner}: ${held.map((each) => each.url).join(", ")}`,
 			canPush: github.up.push,
 		};
-	return reviewPull(top, github, pull, base, fork);
+	return reviewPull(top, github, pullReader, pull, base, fork);
 }
 
 function reviewPull(
 	root: string,
 	github: GitHubRemote,
+	reader: GitHubReader,
 	pull: { url: string; number: number },
 	base: string,
 	fork: boolean,
@@ -561,12 +570,12 @@ function reviewPull(
 		base,
 		location: fork ? "fork" : isolated ? "isolated" : "upstream",
 		canPush: push,
-		reader: github.client,
-		body: async () => bodyOf(await snapshot(github.client, repository, pull.number)),
+		reader,
+		body: async () => bodyOf(await snapshot(reader, repository, pull.number)),
 		baseTip: tip,
 		// GraphQL Comparison exposes no merge base. Use the fork's live tip, even when the fetch URL is a mirror.
 		mergeBase: async (sha) => {
-			const data = await github.client.graphql(
+			const data = await reader.graphql(
 				`query ReviewBase($owner:String!, $repo:String!, $ref:String!) {
 				repository(owner:$owner, name:$repo) { ref(qualifiedName:$ref) { target { oid } } }
 			}`,
@@ -583,8 +592,7 @@ function reviewPull(
 				throw error;
 			}
 		},
-		author: async () =>
-			snapshotAuthor(github.client, repository, await snapshot(github.client, repository, pull.number)),
+		author: async () => snapshotAuthor(reader, repository, await snapshot(reader, repository, pull.number)),
 		// The status goes on the person's own token, which the land gate counts only when it can push.
 		attest: async ({ head: sha, from, state, description }) => {
 			const { client } = github;
@@ -617,6 +625,11 @@ function reviewPull(
 					}
 				: { skipped: `you cannot push to ${name}, so only a maintainer's round counts` };
 		},
+		comment: async (body) => {
+			await github.client.request(`${repositoryPath(repository)}/issues/${pull.number}/comments`, {
+				body: { body },
+			});
+		},
 	};
 }
 
@@ -626,10 +639,12 @@ function reviewPull(
  */
 export async function pullMerged(pull: PostedOn, deps: ClaimDependencies): Promise<boolean> {
 	const [owner, repo] = pull.repository.split("/");
-	return landed(new GitHub(deps.github()), { owner, repo }, pull.number);
+	const repository = { owner, repo };
+	const reader = (await deps.reader?.(repository)) ?? new GitHub(deps.github());
+	return landed(reader, repository, pull.number);
 }
 
-async function landed(github: GitHub, repository: Repository, number: number): Promise<boolean> {
+async function landed(github: GitHubReader, repository: Repository, number: number): Promise<boolean> {
 	return (await landedHeads(github, repository, await snapshot(github, repository, number))).length > 0;
 }
 
@@ -1015,9 +1030,7 @@ export async function recordRounds(
 			`Reason: ${reviewed.accepted}`,
 		].join("\n");
 		try {
-			await pull.reader.request(`${repositoryPath({ owner, repo })}/issues/${pull.number}/comments`, {
-				body: { body },
-			});
+			await pull.comment(body);
 		} catch (error) {
 			deps.warn(`could not post release comment (${String(error)}):\n${body}`);
 		}

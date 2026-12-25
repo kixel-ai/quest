@@ -13,7 +13,7 @@ import {
 	type WaitingQuest,
 	waiting,
 } from "@kixel-ai/quest-core";
-import type { GitHub } from "@kixel-ai/quest-github/client";
+import type { GitHub, GitHubReader } from "@kixel-ai/quest-github/client";
 import { lookupReferences } from "@kixel-ai/quest-github/references";
 import { git } from "../sys/git";
 import { type ClaimDependencies, upstream, upstreamRefs } from "./claims";
@@ -50,6 +50,7 @@ export async function checkedWaiting(
 		today,
 		now,
 		base: () => upstreamRefs(root, up.git).base,
+		reader: deps.reader,
 		warn: deps.warn,
 	});
 }
@@ -65,10 +66,11 @@ export async function checkWaits(
 		now: number;
 		/** The upstream default branch's fetched tip, read only when a draft names a quest path. */
 		base(): string;
+		reader?: (repository: Repository) => Promise<GitHubReader>;
 		warn(message: string): void;
 	},
 ): Promise<WaitingQuest[]> {
-	const { today, now, base, warn, ...kept } = options;
+	const { today, now, base, reader, warn, ...kept } = options;
 	const listed = (check: (refs: Ref[]) => Evidence[]) =>
 		waiting(docs, today, { ...kept, drafts, check: { repository, evidence: check } });
 
@@ -79,7 +81,24 @@ export async function checkWaits(
 		return [];
 	});
 	const github = wanted.filter((ref): ref is GitHubRef => ref.kind === "github");
-	const facts = github.length === 0 ? new Map<string, GitHubFact>() : await lookupReferences(client, github);
+	const facts = new Map<string, GitHubFact>();
+	if (github.length > 0) {
+		if (!reader) {
+			for (const [label, fact] of await lookupReferences(client, github)) facts.set(label, fact);
+		} else {
+			const byRepo = new Map<string, { repo: Repository; refs: GitHubRef[] }>();
+			for (const ref of github) {
+				const key = `${ref.repository.owner}/${ref.repository.repo}`.toLowerCase();
+				const group = byRepo.get(key) ?? { repo: ref.repository, refs: [] };
+				group.refs.push(ref);
+				byRepo.set(key, group);
+			}
+			for (const { repo, refs } of byRepo.values()) {
+				const repoReader = await reader(repo);
+				for (const [label, fact] of await lookupReferences(repoReader, refs)) facts.set(label, fact);
+			}
+		}
+	}
 	for (const [label, fact] of facts)
 		if (fact.type === "unreadable") warn(`cannot read ${label} (${fact.reason}), so waits naming it are unverified`);
 	const paths = [...new Set(wanted.flatMap((ref) => (ref.kind === "quest" ? [ref.path] : [])))];

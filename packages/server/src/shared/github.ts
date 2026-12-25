@@ -16,6 +16,21 @@ const SCOPE = {
 	permissions: { contents: "read", pull_requests: "read" },
 } as const;
 
+/** Read-only permissions minted for CLI forge reads on one admitted repository. */
+const CLI_READ_SCOPE = {
+	permissions: {
+		actions: "read",
+		checks: "read",
+		contents: "read",
+		issues: "read",
+		pull_requests: "read",
+		statuses: "read",
+	},
+} as const;
+
+/** Server-side refresh margin so handed-out CLI read tokens always have at least ten minutes left. */
+const CLI_READ_MARGIN = 10 * 60_000;
+
 /** An authenticated review uploader and the admitted installation serving its repository. */
 export interface PushCheck {
 	installation: number;
@@ -173,6 +188,18 @@ export async function github(id: number, pem: string) {
 			`/repositories/${repository}/issues?state=open&per_page=100`,
 			await client.token(installation, { permissions: { issues: "read" } }, true),
 		);
+	// Cached per `(installation, repository)` so parallel CLI hosts share one single-repo read token until ten minutes before expiry.
+	const readTokens = new Map<string, { token: string; expiresAt: string; expires: number }>();
+	async function readToken(installation: number, repository: number, now = Date.now()) {
+		const key = `${installation}:${repository}`;
+		const cached = readTokens.get(key);
+		if (cached && cached.expires > now + CLI_READ_MARGIN) return { token: cached.token, expiresAt: cached.expiresAt };
+		readTokens.delete(key);
+		for (const [k, entry] of readTokens) if (entry.expires <= now + CLI_READ_MARGIN) readTokens.delete(k);
+		const minted = await client.mint(installation, { repositories: [repository], ...CLI_READ_SCOPE });
+		readTokens.set(key, { ...minted, expires: Date.parse(minted.expiresAt) });
+		return minted;
+	}
 	async function tagCommit(repository: number, tag: string, installation: number) {
 		const commit = await get(
 			`/repositories/${repository}/commits/${encodeURIComponent(`refs/tags/${tag}`)}`,
@@ -203,6 +230,7 @@ export async function github(id: number, pem: string) {
 		resolve,
 		listing,
 		claimToken,
+		readToken,
 		openIssues,
 	};
 }

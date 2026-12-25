@@ -91,6 +91,7 @@ fakes(
 		stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 			if (new URL(input).origin !== "https://visibility.example") return worker(input, init);
 			if (new URL(input).pathname === "/ingest/repositories") return Response.json({ repositories: writes.served });
+			if (new URL(input).pathname === "/ingest/github-token") return new Response(null, { status: 404 });
 			ingested.push(String(input));
 			return Response.json({ rows: {} });
 		});

@@ -7,6 +7,7 @@ import { questBranches } from "@kixel-ai/quest-github/claims";
 import {
 	GitHub,
 	type GitHubDependencies,
+	type GitHubReader,
 	METADATA_TTL,
 	object,
 	RENAME_TTL,
@@ -24,6 +25,8 @@ export interface ClaimDependencies {
 	github(): GitHubDependencies;
 	/** The forge answering reads of a repository on GitHub, such as its claims and open PRs. */
 	forge(repository: Repository): Promise<Forge>;
+	/** Optional per-repository read client (e.g. GitHub App read token); falls back to the caller's token when absent. */
+	reader?(repository: Repository): Promise<GitHubReader>;
 	warn(message: string): void;
 }
 

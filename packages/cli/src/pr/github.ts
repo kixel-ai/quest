@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { InputError, type PullRequest, type Repository } from "@kixel-ai/quest-core";
-import type { GitHubDependencies } from "@kixel-ai/quest-github/client";
+import type { GitHubDependencies, GitHubReadDependencies } from "@kixel-ai/quest-github/client";
 import { GitError, git } from "../sys/git";
 import { diskResponseCache, responseCacheDirectory } from "../sys/response-cache";
 import { countGitHubRequests } from "./github-requests";
@@ -140,14 +140,38 @@ export function githubRepository(url: string): Repository | null {
 export function gitHubDependencies(
 	warn: (message: string) => void,
 	quota: GitHubDependencies["quota"] = "fail",
+	isolation: Map<string, boolean> = new Map(),
 ): GitHubDependencies {
-	const isolation = new Map<string, boolean>();
 	return {
 		isolation,
 		fetch: countGitHubRequests(fetch, process.env, Date.now, warn, isolation),
 		now: Date.now,
 		sleep,
 		token: gitHubToken(),
+		warn,
+		quota,
+		cache: diskResponseCache(responseCacheDirectory()),
+	};
+}
+
+/**
+ * Read-only GitHub client dependencies using an explicit read token (such as a GitHub App installation token),
+ * sharing the CLI's request counter and on-disk ETag response cache without requiring a personal token.
+ */
+export function gitHubReadDependencies(
+	readToken: GitHubReadDependencies["readToken"],
+	warn: (message: string) => void,
+	quota: GitHubReadDependencies["quota"] = "fail",
+	options: { isolation?: Map<string, boolean>; cacheIdentity?: string } = {},
+): GitHubReadDependencies {
+	const isolation = options.isolation ?? new Map<string, boolean>();
+	return {
+		isolation,
+		fetch: countGitHubRequests(fetch, process.env, Date.now, warn, isolation),
+		now: Date.now,
+		sleep,
+		readToken,
+		...(options.cacheIdentity !== undefined && { cacheIdentity: options.cacheIdentity }),
 		warn,
 		quota,
 		cache: diskResponseCache(responseCacheDirectory()),

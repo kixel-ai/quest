@@ -10,6 +10,7 @@
 
 import {
 	type FindingOutcome,
+	GITHUB_READ_TOKEN,
 	type HoldUpload,
 	INGEST,
 	INGEST_REPOSITORIES,
@@ -42,6 +43,8 @@ export interface IngestConfig {
 	tokens: IngestToken[];
 	/** Absent until the GitHub App is provisioned. Reviews with runs must retry then. */
 	canPush?: (check: PushCheck) => Promise<boolean>;
+	/** Absent until the GitHub App is provisioned. Mints a read-only token scoped to one repository. */
+	readToken?: (installation: number, repository: number, now?: number) => Promise<{ token: string; expiresAt: string }>;
 	/** Digests authorized for task cache events only. */
 	taskCacheTokens?: Buffer[];
 	/** The `person@host` identities trusted for queue snapshots and landing evidence. */
@@ -152,7 +155,11 @@ const KINDS = new Map<string, IngestKind>(Object.entries(INGEST).map(([kind, { p
 
 /** Whether `path` is an ingest endpoint. */
 export const isIngest = (path: string): boolean =>
-	path === REVIEW_DECISIONS || path === INGEST_REPOSITORIES || path === TASK_CACHE_EVENTS_PATH || KINDS.has(path);
+	path === GITHUB_READ_TOKEN ||
+	path === REVIEW_DECISIONS ||
+	path === INGEST_REPOSITORIES ||
+	path === TASK_CACHE_EVENTS_PATH ||
+	KINDS.has(path);
 
 const refuse = (status: number, error: string, headers: Record<string, string> = {}) =>
 	json(status, { error }, headers);
@@ -359,10 +366,51 @@ async function reviewDecisions(request: Request, poster: Poster, config: IngestC
 	);
 }
 
+const REPOSITORY_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/([A-Za-z0-9._-]{1,100})$/;
+
+async function githubReadToken(request: Request, poster: Poster, config: IngestConfig) {
+	const name = new URL(request.url).searchParams.get("repository") ?? "";
+	const matched = REPOSITORY_NAME.exec(name);
+	if (!matched || matched[1] === "." || matched[1] === "..") return refuse(400, "expected a repository as owner/repo");
+	if (poster.kind !== "token" || !poster.sender.githubId) return refuse(403, "writer access required");
+	const admitted = (await repositories(config.db)).get(name.toLowerCase());
+	if (!admitted) return refuse(404, `repository ${name} is not admitted by the Kixel Quest App`);
+	if (!config.canPush || !config.readToken) return refuse(503, "GitHub App unavailable");
+	const now = config.now();
+	try {
+		if (
+			!(await config.canPush({
+				installation: admitted.installation,
+				repository: admitted.repository_id,
+				sender: poster.sender.githubId,
+				now,
+				fresh: true,
+			}))
+		)
+			return refuse(403, "writer access required");
+	} catch {
+		return refuse(503, "GitHub could not confirm push access");
+	}
+	try {
+		const minted = await config.readToken(admitted.installation, admitted.repository_id, now);
+		return json(
+			200,
+			{ token: minted.token, expiresAt: minted.expiresAt, viewer: poster.sender.person },
+			{ "Cache-Control": "no-store" },
+		);
+	} catch (error) {
+		console.error("Cannot mint a GitHub App read token", error);
+		return refuse(503, "GitHub could not mint a read token; retry later", { "Retry-After": "60" });
+	}
+}
+
 /** Serve one `/ingest/*` request. */
 export async function handleIngest(request: Request, path: string, config: IngestConfig): Promise<Response> {
 	if (path === TASK_CACHE_EVENTS_PATH) return taskCacheEvent(request, config);
-	const kind = path === REVIEW_DECISIONS || path === INGEST_REPOSITORIES ? "repositories" : KINDS.get(path);
+	const kind =
+		path === GITHUB_READ_TOKEN || path === REVIEW_DECISIONS || path === INGEST_REPOSITORIES
+			? "repositories"
+			: KINDS.get(path);
 	if (kind === undefined) return refuse(404, "not an ingest endpoint");
 	const method = kind === "repositories" ? "GET" : "POST";
 	if (request.method !== method) return refuse(405, `use ${method}`, { Allow: method });
@@ -370,6 +418,7 @@ export async function handleIngest(request: Request, path: string, config: Inges
 	if (poster instanceof Response) return poster;
 	if (kind === "repositories") {
 		try {
+			if (path === GITHUB_READ_TOKEN) return await githubReadToken(request, poster, config);
 			if (path === REVIEW_DECISIONS) return await reviewDecisions(request, poster, config);
 			return json(200, { repositories: [...(await repositories(config.db)).keys()] }, { "Cache-Control": "no-store" });
 		} catch (error) {
