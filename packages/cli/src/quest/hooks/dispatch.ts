@@ -6,7 +6,7 @@ import { isCachedRunawaySession } from "../../telemetry/health";
 import { cachedStale } from "../../telemetry/release";
 import { queue } from "../../telemetry/send";
 import { languageContext } from "../context";
-import { attended, broken, pinPush, questRoot, runningTasks, type StopInput } from "../rules";
+import { attended, broken, pinPush, questRoot, reachedRoot, runningTasks, type StopInput } from "../rules";
 import { checkout, stubFindings } from "../setup";
 import { CONTEXT } from "../skills";
 import { CLAUDE_DELEGATE, claudeRoute } from "./claude";
@@ -43,7 +43,8 @@ const BLOCK_ON_TASKS =
  * to the session's context, so its agents never run the command themselves,
  * and the primary language packs for the manifests at the checkout's root.
  * PreToolUse denies a tool call that breaks a rule `broken` checks, giving the
- * rule as the reason, and rewrites a `git push` that `pinPush` reads to name its
+ * rule as the reason, even from outside such a repository when the call reaches
+ * into one (see `reachedRoot`), and rewrites a `git push` that `pinPush` reads to name its
  * refspec. Stop and SubagentStop refuse to end the turn while a gate or wait
  * the agent started runs in the background, except in an attended session's
  * Stop (see `runningTasks`).
@@ -143,9 +144,14 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 					result = { ...result, additionalContext: RUNAWAY_ROTATION_NOTICE };
 				return result === undefined ? "" : JSON.stringify({ hookSpecificOutput: { hookEventName: event, ...result } });
 			};
-			if (questRoot(value.cwd) !== null) {
-				const rules = broken({ tool: value.tool_name, input: value.tool_input }, value.cwd);
+			const call = { tool: value.tool_name, input: value.tool_input };
+			const inside = questRoot(value.cwd) !== null;
+			const reached = inside ? null : reachedRoot(call, value.cwd);
+			if (inside || reached !== null) {
+				const rules = broken(call, value.cwd, reached);
 				if (rules.length) return deny(rules.join("\n"));
+			}
+			if (inside) {
 				// Both harnesses send the directory the call runs in as `cwd`, a Codex call's own `workdir` included.
 				const { command } = value.tool_input;
 				const pinned = value.tool_name === "Bash" && typeof command === "string" ? pinPush(command, value.cwd) : null;

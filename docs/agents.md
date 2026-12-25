@@ -98,7 +98,10 @@ the loop in a fresh session while you attend it and nothing is in flight.
 Rerun `quest setup` after upgrading to remove obsolete Claude Code worktree hooks.
 
 The rules a program can check are enforced instead of read. A `PreToolUse`
-hook denies the following calls and explains why:
+hook denies the following calls and explains why. It checks calls made in a
+checkout with the `Quests: ` line, and shell commands made elsewhere that run
+`git`, `gh`, or `quest` and enter or name such a checkout with `cd`, `git -C`,
+or `quest --root`:
 
 - a T3 `delegate_task` call missing `target.providerInstanceId` or `target.model`
   when `target.environmentId` or `ANTIGRAVITY_CONVERSATION_ID` is set. This

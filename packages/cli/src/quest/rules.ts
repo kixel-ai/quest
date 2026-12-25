@@ -207,19 +207,76 @@ export interface ToolCall {
 	input: Record<string, unknown>;
 }
 
-/** The rules `call`, made from the directory `cwd`, breaks, each said once, in the order of `RULES`. */
-export function broken(call: ToolCall, cwd: string): string[] {
-	const found = new Set<Rule>();
-	const text = (key: string) => (typeof call.input[key] === "string" ? (call.input[key] as string) : undefined);
-	switch (call.tool) {
-		// Claude Code's and Codex's shell, and Antigravity's, whose arguments are capitalized.
-		case "Bash":
-		case "run_command": {
-			const command = text(call.tool === "Bash" ? "command" : "CommandLine");
-			// Antigravity's call can name a directory of its own.
-			if (command !== undefined) shell(command, found, resolve(cwd, text("Cwd") ?? ""));
-			break;
+/** The command line a shell tool's `call` runs, and the directory it starts in, or null for any other call. */
+function shellCall({ tool, input }: ToolCall, cwd: string): { line: string; start: string } | null {
+	// Claude Code's and Codex's shell, and Antigravity's, whose arguments are capitalized.
+	const line = tool === "Bash" ? input.command : tool === "run_command" ? input.CommandLine : undefined;
+	if (typeof line !== "string") return null;
+	// Antigravity's call can name a directory of its own.
+	return { line, start: resolve(cwd, typeof input.Cwd === "string" ? input.Cwd : "") };
+}
+
+/**
+ * The root of the first checkout using Quest that `call`, made from a directory `cwd` outside any, enters or names with
+ * `cd`, `git -C`, or `quest --root` in a command line that runs `git`, `gh`, or `quest`, so `broken` judges it too, or
+ * null. Found without running git, since every tool call waits on it.
+ */
+export function reachedRoot(call: ToolCall, cwd: string): string | null {
+	const run = shellCall(call, cwd);
+	if (run === null || !/git|gh|quest/i.test(run.line)) return null;
+	const targets = { dirs: new Set([""]), runs: false };
+	collectTargets(run.line, "", targets);
+	if (!targets.runs) return null;
+	for (const dir of targets.dirs) {
+		const root = questRoot(locate(run.start, dir));
+		if (root !== null) return root;
+	}
+	return null;
+}
+
+/**
+ * Add each directory `line`, run from `cwd`, enters or names to `targets`, and whether it runs `git`, `gh`, or `quest`.
+ * A `cd` in a subshell also moves the commands after it, but every directory entered counts, so none is lost.
+ */
+function collectTargets(line: string, cwd: string, targets: { dirs: Set<string>; runs: boolean }) {
+	for (const simple of simpleCommands(line)) {
+		const { argv } = unwrap(simple.argv, {
+			quest: (_, all) => {
+				targets.runs = true;
+				for (const [i, arg] of all.entries()) {
+					if (arg === "--") break;
+					const root = arg === "--root" ? all[i + 1] : /^--root=(.*)$/s.exec(arg)?.[1];
+					if (root !== undefined) targets.dirs.add(within(cwd, root));
+				}
+			},
+		});
+		const script = shellScript(argv);
+		if (script !== undefined) {
+			collectTargets(script, cwd, targets);
+			continue;
 		}
+		const [name = "", ...args] = argv;
+		const program = programName(name);
+		if (program === "cd") {
+			// `cd -` and other options name no directory; a bare `cd` goes home.
+			cwd = within(cwd, args.find((arg) => !arg.startsWith("-")) ?? (args.length > 0 ? "." : "~"));
+			targets.dirs.add(cwd);
+		} else if (program === "git") {
+			targets.runs = true;
+			targets.dirs.add(gitDirectory(args, cwd).cwd);
+		} else if (program === "gh") targets.runs = true;
+	}
+}
+
+/**
+ * The rules `call`, made from the directory `cwd`, breaks, each said once, in the order of `RULES`. `reached` is the
+ * checkout a call from outside any works in (see `reachedRoot`).
+ */
+export function broken(call: ToolCall, cwd: string, reached?: string | null): string[] {
+	const found = new Set<Rule>();
+	const run = shellCall(call, cwd);
+	if (run !== null) shell(run.line, found, run.start, reached ?? run.start);
+	switch (call.tool) {
 		// Claude Code's question dialog, Codex's, and Antigravity's.
 		case "AskUserQuestion":
 		case "request_user_input":
@@ -245,10 +302,17 @@ export function checkoutRoot(cwd: string): string {
 
 /**
  * Check each simple command in a shell command line run from `start`, following `sh -c` into its script, which inherits `inherited`
- * and follows a `cd` to `entered`, if any. Only a `cd` right before a command tells where it runs: following one any
+ * and follows a `cd` to `entered`, if any. A push whose directory is unknown is judged in `repo`. Only a `cd` right before a command tells where it runs: following one any
  * further would take subshells, `cd -`, and `popd` too.
  */
-function shell(line: string, found: Set<Rule>, start: string, inherited?: ReadonlySet<string>, entered = "") {
+function shell(
+	line: string,
+	found: Set<Rule>,
+	start: string,
+	repo: string,
+	inherited?: ReadonlySet<string>,
+	entered = "",
+) {
 	// Only a call's own command line can hold a push that `pinPush` reads, never a script's inside it.
 	const pinned = inherited === undefined ? pinPush(line, start) : null;
 	for (const [index, simple] of simpleCommands(line).entries()) {
@@ -259,7 +323,7 @@ function shell(line: string, found: Set<Rule>, start: string, inherited?: Readon
 		entered = programName(argv[0] ?? "") === "cd" ? (argv[1] ?? "") : "";
 		const script = shellScript(argv);
 		if (script !== undefined) {
-			shell(script, found, start, env, cwd);
+			shell(script, found, start, repo, env, cwd);
 			continue;
 		}
 		const [name, ...args] = argv;
@@ -278,7 +342,7 @@ function shell(line: string, found: Set<Rule>, start: string, inherited?: Readon
 			if (!wrappers.has("xargs") && ghIgnoresStdin(args, simple.stdin)) found.add("ghBodyFile");
 			if (!asked && args[0] === "repo" && args[1] === "clone" && clonesToTemp(args.slice(2), cwd))
 				found.add("tempClone");
-		} else if (program === "git") git(args, asked, found, cwd, start, index === 0 ? pinned : null);
+		} else if (program === "git") git(args, asked, found, cwd, { start, repo }, index === 0 ? pinned : null);
 		else if (!asked && !help() && installsGlobally(program, args)) found.add("globalInstall");
 	}
 }
@@ -342,6 +406,15 @@ function within(cwd: string, path: string): string {
 	return posix.normalize(cwd === "" || /^([/$%~]|[A-Za-z]:)/.test(path) ? path : `${cwd}/${path}`);
 }
 
+/** The directory a shell in `start` reads `path` as, with a leading home directory, or Git Bash's `/c/` drive on Windows, resolved. */
+function locate(start: string, path: string): string {
+	const expanded = path.replace(
+		/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/,
+		(tilde) => process.env.HOME ?? process.env.USERPROFILE ?? tilde,
+	);
+	return resolve(start, process.platform === "win32" ? expanded.replace(/^\/([a-z])(?=\/|$)/i, "$1:/") : expanded);
+}
+
 /** `git clone` and `gh repo clone` options that take the next word. */
 const CLONE_VALUE_OPTIONS = new Set(
 	`-b -c -j -o -u --branch --bundle-uri --config --depth --filter --jobs --origin --ref-format --reference
@@ -400,19 +473,32 @@ function ghIgnoresStdin(args: string[], stdin: SimpleCommand["stdin"]): boolean 
 /** Options of `git` itself that take the next word. */
 const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]);
 
-function git(argv: string[], asked: boolean, found: Set<Rule>, cwd: string, start: string, pinned: PinnedPush | null) {
+/** Where `git argv`, run from `cwd`, works once its `-C` options apply, and its arguments from the subcommand on. */
+function gitDirectory(argv: string[], cwd: string): { cwd: string; rest: string[] } {
 	let i = 0;
 	while (i < argv.length && argv[i]!.startsWith("-")) {
 		if (argv[i] === "-C" && argv[i + 1] !== undefined) cwd = within(cwd, argv[i + 1]!);
 		i += GIT_VALUE_OPTIONS.has(argv[i]!) ? 2 : 1;
 	}
-	const [sub, ...args] = argv.slice(i);
+	return { cwd, rest: argv.slice(i) };
+}
+
+function git(
+	argv: string[],
+	asked: boolean,
+	found: Set<Rule>,
+	from: string,
+	{ start, repo }: { start: string; repo: string },
+	pinned: PinnedPush | null,
+) {
+	const { cwd, rest } = gitDirectory(argv, from);
+	const [sub, ...args] = rest;
 	// A help flag anywhere passes, even as an option's value: a missed nudge is cheaper than per-subcommand grammars.
 	if (argv.some((arg) => arg === "--help" || arg === "-h")) return;
 	if (sub === "push") {
-		// A directory only the shell can resolve, such as `$repo`, falls back to the call's own.
-		const dir = resolve(start, cwd);
-		push(args, asked, found, existsSync(dir) ? dir : start, pinned);
+		// None named, or one only the shell can resolve, such as `$repo`, falls back to the call's own checkout.
+		const dir = locate(start, cwd);
+		push(args, asked, found, cwd !== "" && existsSync(dir) ? dir : repo, pinned);
 	} else if (sub === "clone") {
 		if (!asked && clonesToTemp(args, cwd)) found.add("tempClone");
 	} else if (sub === "rebase") {

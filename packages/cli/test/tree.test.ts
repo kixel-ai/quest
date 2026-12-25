@@ -6,7 +6,8 @@
 // exactly one thing. The cases that must still PASS matter just as much.
 
 import { describe, expect, test } from "bun:test";
-import { basename } from "node:path";
+import { symlinkSync } from "node:fs";
+import { basename, join } from "node:path";
 
 import { collect } from "../src/quest/tree";
 import { ONE, Tree, TWO } from "./fixture";
@@ -21,6 +22,15 @@ test("agent instructions are not quests", () => {
 	t.accepts();
 	expect(collect(t.path)).toHaveLength(5);
 	expect(t.ready()).toEqual(["quest/m0/epic/one.md"]);
+});
+
+test("a symbolic link is not a quest", () => {
+	const tree = Tree.baseline();
+	const before = collect(tree.path);
+	symlinkSync("one.md", join(tree.path, "quest/m0/epic/alias.md"), "file");
+	symlinkSync("missing.md", join(tree.path, "quest/m0/epic/dangling.md"), "file");
+	symlinkSync(join(tree.path, "quest/m0/epic"), join(tree.path, "quest/m0/again"), "junction");
+	expect(collect(tree.path)).toEqual(before);
 });
 
 test("an empty permanent root is valid and has no ready work", () => {
