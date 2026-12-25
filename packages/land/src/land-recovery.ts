@@ -240,7 +240,8 @@ async function repair(
 				reason: `merged ${base.ref} at ${base.sha} with the quest merge driver`,
 			};
 	}
-	if (!generatedBy(state, number, head) || !contains(root, base.sha, head)) {
+	// Without a generator, only a conflict is the generator's to blame: failed checks keep their own diagnosis.
+	if ((generator || conflict) && (!generatedBy(state, number, head) || !contains(root, base.sha, head))) {
 		const pass = generation(root, head, base.sha);
 		if ("merge" in pass) {
 			// Settling a generated-file conflict lets the merge prune, which the conflicted merge above never reached.
