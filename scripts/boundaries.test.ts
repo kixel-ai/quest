@@ -8,9 +8,9 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isStringLiteralLikeNode } from "typescript/unstable/ast/is";
-import { API } from "typescript/unstable/async";
-import { createVirtualFileSystem } from "typescript/unstable/fs";
+import { isStringLiteralLikeNode } from "typescript/ast/is";
+import { API } from "typescript/async";
+import { createFileSystem } from "typescript/fs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SOURCE = /\.[cm]?[jt]sx?$/;
@@ -47,22 +47,14 @@ function mayEscape(path: string, text: string): boolean {
 /** Every relative import in `files`, sources by path from the repository root, that leaves its `<group>/<name>/`. */
 async function escapes(files: Record<string, string>): Promise<string[]> {
 	const paths = Object.keys(files);
-	const config = "/repo/tsconfig.json";
 	const compilerOptions = { allowJs: true, noLib: true, noResolve: true, types: [] };
-	const api = new API({
-		cwd: "/repo",
-		fs: {
-			...createVirtualFileSystem({
-				[config]: JSON.stringify({ compilerOptions, files: paths }),
-				...Object.fromEntries(paths.map((path) => [`/repo/${path}`, files[path]!])),
-			}),
-			// Spares hundreds of round trips: TypeScript looks for no imported file or package.json in a missing directory.
-			directoryExists: () => false,
-		},
-	});
+	const api = new API({ cwd: "/repo" });
 	try {
-		const snapshot = await api.updateSnapshot({ openProjects: [config] });
-		const program = snapshot.getProject(config)!.program;
+		const snapshot = await api.createSnapshot({
+			fileSystem: createFileSystem(paths.map((path) => [`/repo/${path}`, files[path]!])),
+			createPrograms: [{ rootFiles: paths.map((path) => `/repo/${path}`), compilerOptions }],
+		});
+		const [program] = snapshot.operation.createdPrograms;
 		const found = await Promise.all(
 			paths.map(async (path) => {
 				const source = await program.getSourceFile(`/repo/${path}`);
