@@ -1,14 +1,7 @@
 // The GitHub client: authenticated REST and GraphQL requests with paging, retries, rate limits, and a deadline.
 // No Node APIs, so it runs wherever `fetch` does; the caller supplies the token and clock.
 
-import {
-	type History,
-	type HoldEnds,
-	type LandingReceipt,
-	type Method,
-	Refusal,
-	type Repository,
-} from "@kixel-ai/quest-core";
+import { type HoldEnds, type LandingReceipt, type Method, Refusal, type Repository } from "@kixel-ai/quest-core";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { enabledHead } from "./activity";
@@ -18,6 +11,17 @@ import { pinned } from "./land";
 
 const API = "https://api.github.com";
 const MAX_SLEEP = 2_147_483_647;
+
+/**
+ * Whether `head` only merged the base branch, whose tip is `base`, since the commit `reviewed`: whether that is one of
+ * its first parents back across clean merges of the base. It throws when it cannot tell.
+ */
+export type BaseMergeReaches = (merges: {
+	repository: Repository;
+	head: string;
+	base: string;
+	reviewed: string;
+}) => Promise<boolean>;
 
 /**
  * What a read-only client needs from its host: `fetch`, a clock, a way to pause, the token it reads
@@ -45,8 +49,8 @@ export interface GitHubReadDependencies {
 	cache?: ResponseCache;
 	/** Repository visibility shared by this token's clients. */
 	isolation?: Isolation;
-	/** Optional checkout reads, with GitHub as the authority on misses. */
-	localHistory?: (remote: History, base: string, baseSha?: string) => History;
+	/** Whether a head only merged the base since a review; without it such a review is unread, never stale. */
+	baseMergeReaches?: BaseMergeReaches;
 	/** Whether holds' sessions have ended; without it every hold reads as held. */
 	holdEnds?: HoldEnds;
 	/** Names the person reading when `readToken` is not theirs, such as an App installation's. */
@@ -74,7 +78,7 @@ export function reading(deps: GitHubDependencies): GitHubReadDependencies {
 		warn: (message) => deps.warn(message),
 		readToken: deps.token,
 		isolation: deps.isolation,
-		localHistory: deps.localHistory,
+		baseMergeReaches: deps.baseMergeReaches,
 		holdEnds: deps.holdEnds,
 		viewer: deps.viewer,
 		quota: deps.quota,
@@ -311,8 +315,8 @@ export type ReadOptions = Pick<RequestOptions, "allow" | "accept" | "ttl">;
 export class GitHubReader {
 	/** The longest X-Poll-Interval GitHub asked for since the caller last set this, in milliseconds. */
 	pollInterval = 0;
-	/** The host's optional checkout overlay. */
-	readonly localHistory: GitHubReadDependencies["localHistory"];
+	/** The host's check of a head's merges of the base, when it has a clone. */
+	readonly baseMergeReaches: GitHubReadDependencies["baseMergeReaches"];
 	/** The response cache, dropped after its first failure. */
 	private cache: ResponseCache | undefined;
 	/** A wait can revalidate even when the repository cannot be persisted. */
@@ -328,7 +332,7 @@ export class GitHubReader {
 		this.cache = deps.cache;
 		this.polling = deps.quota === "wait" && !deps.cache?.memoryOnly ? memoryResponseCache() : undefined;
 		this.isolation = deps.isolation ?? new Map();
-		this.localHistory = deps.localHistory;
+		this.baseMergeReaches = deps.baseMergeReaches;
 	}
 
 	/**

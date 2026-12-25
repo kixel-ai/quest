@@ -22,6 +22,7 @@ import {
 	URL_,
 } from "@kixel-ai/quest-github/test/status-fakes";
 import { main } from "../src/main";
+import { baseMergeReaches } from "../src/pr/base-merge";
 import { runawayRotationLine, runawayStatusLine, statusLines } from "../src/pr/status";
 import { securityOf } from "../src/review/record";
 import type { Round } from "../src/review/types";
@@ -1289,7 +1290,7 @@ describe("the review record", () => {
 			expect(found.warnings, description).toEqual([]);
 		}
 	});
-	test("carries across clean merges of the base, whose diff text changed, read from GitHub's commits", async () => {
+	test("carries across clean merges of the base, whose diff text changed, checked in the local clone", async () => {
 		const text = (edits: Record<number, string>) =>
 			Array.from({ length: 20 }, (_, i) => `${edits[i + 1] ?? i + 1}\n`).join("");
 		const dir = repository();
@@ -1306,38 +1307,58 @@ describe("the review record", () => {
 		const from = git(dir, "merge-base", "main", reviewed);
 		const statuses = { [reviewed]: { ...passed(reviewed), targetUrl: reviewTarget(pr, from, reviewed) } };
 		const routes = gitRoutes(dir);
-		const at = async (head: string, refuse: "diff" | "commit" | null = null) => {
-			const { record, warnings } = await read(
+		const at = async (head: string, refuse: "diff" | "clone" | null = null) => {
+			const { record, warnings, status } = await read(
 				{
 					statuses,
+					baseMergeReaches:
+						refuse === "clone"
+							? async () => {
+									throw new Error("no remote names it");
+								}
+							: baseMergeReaches(dir, () => {}),
 					git: async (url, init) => {
-						// A diff too large for GitHub to send, or a commit GitHub fails to read.
+						// A diff too large for GitHub to send.
 						if (refuse === "diff" && new Headers(init?.headers).get("Accept") === "application/vnd.github.diff")
 							return Response.json({ message: "too large" }, { status: 406 });
-						if (refuse === "commit" && url.pathname.includes("/git/commits/"))
-							return Response.json({ message: "Not Found" }, { status: 404 });
 						return routes(url, init);
 					},
 				},
 				{ head },
 			);
-			return { record, warnings };
+			return { record, warnings, unread: status.reviewUnread };
 		};
-		const carried = { record: `review-record diff-identical ${reviewed} local-review`, warnings: [] };
+		const carried = {
+			record: `review-record diff-identical ${reviewed} local-review`,
+			warnings: [],
+			unread: undefined,
+		};
 		const once = merge();
 		expect(git(dir, "diff", `main...${once}`)).not.toBe(git(dir, "diff", `main...${reviewed}`));
 		expect(await at(once)).toEqual(carried);
 		expect(await at(once, "diff")).toEqual(carried);
 		const twice = merge();
 		expect(await at(twice)).toEqual(carried);
-		// A walk GitHub fails leaves the review unknown, with a warning, never carried or stale.
-		const failed = await at(twice, "commit");
+		// A check the clone fails leaves the review unknown, with a warning, never carried or stale.
+		const failed = await at(twice, "clone");
+		expect(failed.unread).toBe("no remote names it");
 		expect(failed.record).toBe(`review-record unknown ${reviewed} local-review`);
 		expect(failed.warnings.join("\n")).toContain(
 			`cannot check whether ${twice} only merged the base since ${reviewed}`,
 		);
+		// A failed review could not cover the head, so it holds nothing back.
+		statuses[reviewed] = {
+			...reviewStatus("FAILURE", "Review: findings open", reviewed),
+			targetUrl: reviewTarget(pr, from, reviewed),
+		};
+		expect((await at(twice, "clone")).unread).toBeUndefined();
+		statuses[reviewed] = { ...passed(reviewed), targetUrl: reviewTarget(pr, from, reviewed) };
 		const pushed = commit(dir, { "b.txt": "b\n" });
-		expect(await at(pushed)).toEqual({ record: `review-record stale ${reviewed} local-review`, warnings: [] });
+		expect(await at(pushed)).toEqual({
+			record: `review-record stale ${reviewed} local-review`,
+			warnings: [],
+			unread: undefined,
+		});
 		expect((await at(pushed, "diff")).record).toBe(`review-record unknown ${reviewed} local-review`);
 	});
 });

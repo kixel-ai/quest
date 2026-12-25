@@ -65,8 +65,8 @@ export interface Thread {
 /**
  * The commit holding the review that counts, which a passing `quest review` status of a user who can push attests.
  * `current` is the PR's head; `diff-identical` an earlier commit whose diff from the base (`git diff <base>...<sha>`)
- * matches the head's, or that the head only merged the base since, each merge the clean merge of its parents as
- * `BaseMerges` checks it; `stale` one whose diff differs otherwise; `unknown` one GitHub cannot compare, such as a
+ * matches the head's, or that the head only merged the base since, each merge the clean merge of its parents; `stale`
+ * one whose diff differs otherwise; `unknown` one that cannot be compared, such as a
  * diff too large to render.
  */
 export interface ReviewRecord {
@@ -137,6 +137,11 @@ export interface Status {
 	 * `quest` passed with none.
 	 */
 	reviewRecord: (ReviewRecord & { localReview: boolean }) | null;
+	/**
+	 * Why the check of whether the head only merged the base since a review failed, as without a clone, when that leaves
+	 * `reviewRecord` `unknown`: its pass may still count.
+	 */
+	reviewUnread?: string;
 	/**
 	 * A contributor PR's security pass: `clear` or `failed` as a writer's `quest review` status on the head itself attests
 	 * it for the PR's current body, `stale-body` when the body changed since, and `missing` when no such status names

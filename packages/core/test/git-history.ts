@@ -1,10 +1,9 @@
-// A real repository's history, as the core's base-merge check reads it and as GitHub's REST API serves it.
+// A real repository's history, as GitHub's REST API serves it.
 import { type ChildProcessByStdio, execFileSync, spawn } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { onTestEnd } from "@kixel-ai/quest-test-support/teardown";
-import type { History, TreeEntry } from "../src";
 
 export function git(dir: string, ...args: string[]): string {
 	return execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -111,7 +110,7 @@ function objects(dir: string): Objects {
 }
 
 /**
- * `dir`'s commits, trees, blobs, and ancestry, read through its one `cat-file` process rather than a `git` process
+ * `dir`'s commits, trees, and ancestry, read through its one `cat-file` process rather than a `git` process
  * per read, since every process is slow to start on Windows and property tests ask hundreds of times.
  */
 function walker(dir: string) {
@@ -143,7 +142,7 @@ function walker(dir: string) {
 			// stores a directory's mode without its leading zero.
 			const { oid: id, body } = await objects(dir).read(oid, "tree");
 			const width = id.length / 2;
-			const entries = new Map<string, TreeEntry>();
+			const entries = new Map<string, { mode: string; type: string; oid: string }>();
 			for (let at = 0; at < body.length; ) {
 				const space = body.indexOf(32, at);
 				const nul = body.indexOf(0, space);
@@ -158,9 +157,6 @@ function walker(dir: string) {
 			}
 			return entries;
 		},
-		async blob(oid: string) {
-			return (await objects(dir).read(oid, "blob")).body;
-		},
 		/** As `git merge-base --all`: the common ancestors no other common ancestor descends from. */
 		async mergeBases(a: string, b: string) {
 			const [ofA, ofB] = await Promise.all([ancestors(a), ancestors(b)]);
@@ -174,32 +170,9 @@ function walker(dir: string) {
 	};
 }
 
-/** `dir`'s history, with `base` as the PR's base branch; its reads end with the test. */
-export function gitHistory(dir: string, base = "main"): History {
-	const walk = walker(dir);
-	return {
-		async commit(sha) {
-			const { tree, parents } = await walk.commit(sha);
-			return { tree, parents };
-		},
-		tree: walk.tree,
-		async blob(oid) {
-			return new Uint8Array(await walk.blob(oid));
-		},
-		async mergeBase(a, b) {
-			const lowest = await walk.mergeBases(a, b);
-			return lowest.length === 1 ? lowest[0]! : null;
-		},
-		async onBase(sha) {
-			const [{ oid }, reached] = await Promise.all([walk.commit(sha), walk.ancestors(base)]);
-			return reached.has(oid);
-		},
-	};
-}
-
 /**
- * The GitHub REST routes the base-merge check and the review readers call for `repository`, answered from `dir`
- * through its `cat-file` process: commits, trees, blobs, and comparisons, as JSON or, through `git diff`, as a diff.
+ * The GitHub REST routes the history and review readers call for `repository`, answered from `dir`
+ * through its `cat-file` process: commits, trees, branch tips, and comparisons, as JSON or, through `git diff`, as a diff.
  * Undefined for any other request.
  */
 export function gitRoutes(
@@ -211,7 +184,7 @@ export function gitRoutes(
 	return async (url, init) => {
 		if (!url.pathname.startsWith(`${prefix}/`)) return undefined;
 		const route = url.pathname.slice(prefix.length);
-		const object = /^\/git\/(commits|trees|blobs)\/([0-9a-f]{40})$/.exec(route);
+		const object = /^\/git\/(commits|trees)\/([0-9a-f]{40})$/.exec(route);
 		if (object?.[1] === "commits") {
 			const { oid, tree, parents } = await walk.commit(object[2]!);
 			return Response.json({ sha: oid, tree: { sha: tree }, parents: parents.map((sha) => ({ sha })) });
@@ -225,10 +198,8 @@ export function gitRoutes(
 			}));
 			return Response.json({ sha: object[2], tree, truncated: false });
 		}
-		if (object?.[1] === "blobs") {
-			const bytes = await walk.blob(object[2]!);
-			return Response.json({ sha: object[2], content: bytes.toString("base64"), encoding: "base64" });
-		}
+		const ref = /^\/git\/ref\/(heads\/.+)$/.exec(route);
+		if (ref) return Response.json({ object: { sha: (await walk.commit(`refs/${decodeURIComponent(ref[1]!)}`)).oid } });
 		const compare = /^\/compare\/(.+)\.\.\.([^.].*)$/.exec(route);
 		if (!compare) return undefined;
 		// A branch name resolves afresh on each read, as the test moves it.

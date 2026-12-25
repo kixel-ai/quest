@@ -47,7 +47,7 @@ function privateGit(expected?: string): { seen: string; reject: string } {
 	const seen = join(tools, "seen");
 	const reject = join(tools, "reject");
 	const expectedHash = expected
-		? createHash("sha256").update(gitAuthentication(expected).GIT_CONFIG_VALUE_0).digest("hex")
+		? createHash("sha256").update(gitAuthentication(expected).GIT_CONFIG_VALUE_2).digest("hex")
 		: "";
 	writeFileSync(
 		join(tools, "git"),
@@ -58,16 +58,16 @@ for arg do
 done
 if [ -n "$kind" ]; then
  if [ -n "$remote" ]; then
-  if [ "\${GIT_CONFIG_KEY_0-}" != http.https://github.com/.extraheader ] || [ -z "\${GIT_CONFIG_VALUE_0-}" ]; then
+  if [ "\${GIT_CONFIG_KEY_0-}" != http.https://github.com/.extraheader ] || [ -z "\${GIT_CONFIG_VALUE_2-}" ]; then
    printf 'fatal: Authentication failed\\n' >&2; exit 128
   fi
-  hash=$(printf '%s' "$GIT_CONFIG_VALUE_0" | sha256sum); hash=\${hash%% *}
+  hash=$(printf '%s' "$GIT_CONFIG_VALUE_2" | sha256sum); hash=\${hash%% *}
   printf '%s %s\\n' "$kind" "$hash" >> '${seen}'
   if { [ -n '${expectedHash}' ] && [ "$hash" != '${expectedHash}' ]; } || [ -e '${reject}' ]; then
    rm -f '${reject}'; printf 'fatal: requested URL returned error: 401\\n' >&2; exit 128
   fi
  else
-  [ -z "\${GIT_CONFIG_VALUE_0-}" ] || { printf 'credential leaked into a local fetch' >&2; exit 128; }
+  [ -z "\${GIT_CONFIG_VALUE_2-}" ] || { printf 'credential leaked into a local fetch' >&2; exit 128; }
  fi
 fi
 exec '${real}' "$@"
@@ -97,7 +97,7 @@ describe("private repository reads", () => {
 		writeFileSync(transport.reject, "reject once");
 		await read(root, args);
 		const digest = (token: string) =>
-			createHash("sha256").update(gitAuthentication(token).GIT_CONFIG_VALUE_0).digest("hex");
+			createHash("sha256").update(gitAuthentication(token).GIT_CONFIG_VALUE_2).digest("hex");
 		expect(readFileSync(transport.seen, "utf8").trim().split("\n")).toEqual(
 			["read-1", "read-2", "read-2", "read-3"].map((token) => `ls-remote ${digest(token)}`),
 		);

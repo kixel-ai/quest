@@ -11,11 +11,11 @@ import {
 } from "@kixel-ai/quest-github/client";
 import { Command, Option } from "commander";
 import { description } from "../../package.json";
+import { baseMergeReaches, tokenFetch } from "../pr/base-merge";
 import { type ClaimDependencies, resolvePulls } from "../pr/claims";
 import { gitHubDependencies, gitHubReadDependencies } from "../pr/github";
 import { holdEnds, recordHold, type TakenHold } from "../pr/hold-owners";
 import { landingCheck } from "../pr/landed";
-import { localHistory } from "../pr/local-history";
 import { type ReadCredential, readTokenResolver } from "../pr/read-token";
 import { GitHubWrites } from "../pr/writes";
 import { type Terminal, Theme } from "../sys/theme";
@@ -111,10 +111,11 @@ export function createCli(argv: string[], out: Output) {
 		}
 		return read;
 	};
-	/** The person's own token, reading this checkout's objects before GitHub's. */
+	const mergesRead = (token: Parameters<typeof tokenFetch>[1]) => baseMergeReaches(root(), tokenFetch(root(), token));
+	/** The person's own token, checking merges of the base in this checkout. */
 	const personal = (quota?: GitHubDependencies["quota"], signal?: AbortSignal): GitHubDependencies => ({
 		...cancellable(github(quota), signal),
-		localHistory: localHistory(root()),
+		baseMergeReaches: mergesRead(github().token),
 		holdEnds: ends,
 	});
 	const scoped = (
@@ -147,7 +148,7 @@ export function createCli(argv: string[], out: Output) {
 					isolation,
 					cacheIdentity: initial.cacheIdentity,
 				}),
-				localHistory: localHistory(root()),
+				baseMergeReaches: mergesRead(readToken),
 				holdEnds: ends,
 				viewer: async () => initial.viewer ?? personalViewer(quota, signal),
 			},

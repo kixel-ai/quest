@@ -220,6 +220,22 @@ const cases: [string, Given, string][] = [
 		"dispatch_review: missing_review",
 	],
 	[
+		"a review the clone could not check",
+		{ reviewRecord: { state: "unknown", head: OLD, localReview: true }, reviewUnread: "no remote" },
+		"wait: review_unverified",
+	],
+	[
+		"no pass, with a status the clone could not check",
+		{ reviewRecord: null, reviewUnread: "x" },
+		"wait: review_unverified",
+	],
+	["a review that counts beside one unread", { reviewUnread: "x" }, "merge_candidate: gates_passed"],
+	[
+		"a conflict beside an unread review",
+		{ mergeable: "conflicting", reviewRecord: null, reviewUnread: "x" },
+		"dispatch_iterate: conflict review_unverified",
+	],
+	[
 		"a review with the head's diff",
 		{ reviewRecord: { state: "diff-identical", head: OLD, localReview: true } },
 		"merge_candidate: gates_passed",
@@ -318,6 +334,11 @@ const cases: [string, Given, string][] = [
 		"a cleared contributor without a review",
 		{ ...reader, securityPass: "clear", reviewRecord: null },
 		"dispatch_review: missing_review",
+	],
+	[
+		"a cleared contributor whose review is unread",
+		{ ...reader, securityPass: "clear", reviewRecord: null, reviewUnread: "x" },
+		"wait: review_unverified",
 	],
 	["a cleared, reviewed contributor", { ...reader, securityPass: "clear" }, "ask_human: contributor_pick"],
 	[

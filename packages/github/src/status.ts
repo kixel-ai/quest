@@ -60,7 +60,7 @@ function stateOf(number: string, paged: boolean, batched = false): string {
 	const page = (cursor: string, more: string) => (paged ? `, after: $${cursor}) @include(if: $${more})` : ")");
 	const limit = !paged && batched ? 10 : 40;
 	return `{
-	url body author { __typename login } authorAssociation baseRefName baseRefOid state isDraft headRefOid headRefName mergeable mergeStateStatus reviewDecision
+	url body author { __typename login } authorAssociation baseRefName state isDraft headRefOid headRefName mergeable mergeStateStatus reviewDecision
 	baseRepository { id databaseId nameWithOwner }
 	headRepository { id nameWithOwner }
 	autoMergeRequest { enabledAt mergeMethod commitBody enabledBy { login } }
@@ -226,14 +226,10 @@ export async function pullRequestStatus(
 	}
 	status.author = await access;
 	// The review that counts is a writer's `quest review` status, as the land gate reads it, so no edit of the body drops it.
-	const pull = {
-		...pr,
-		base: baseRef,
-		baseSha: typeof first!.baseRefOid === "string" ? first!.baseRefOid : undefined,
-	};
+	const pull = { ...pr, base: baseRef };
 	const reading = { report: true, merged: first!.state === "MERGED" };
 	const reviews = fresh && known.reviews !== undefined ? known.reviews : await reviewStatuses(github, pull);
-	const { counted, skipped } = await countedReview(github, pull, head, reviews, reading);
+	const { counted, skipped, unread } = await countedReview(github, pull, head, reviews, reading);
 	const where = `${pr.owner}/${pr.repo}#${pr.number}`;
 	if (skipped.length > 0) deps.warn(`${where}: a quest review status does not count: ${skipped.join("; ")}`);
 	if (counted !== null && !counted.passed) {
@@ -245,6 +241,8 @@ export async function pullRequestStatus(
 			head: counted.oid,
 			localReview: counted.attested.outcome !== "passed with no local reviewer",
 		};
+		// Without a pass the check could decide, only a new review can cover the head.
+		if (unread !== undefined && counted.state === "unknown") status.reviewUnread = unread;
 		status.decisions = counted.attested.decisions ? "pending" : "clear";
 	}
 	// Indexed copies of this read lag body edits, so it reports a contributor's pass; landing reads it live again.

@@ -109,6 +109,7 @@ export type ReasonCode =
 	| "ready_quest"
 	| "release"
 	| "review_lock"
+	| "review_unverified"
 	| "reviewer_outage"
 	| "security_pass"
 	| "security_pass_failed"
@@ -388,6 +389,8 @@ function classify(state: PullState, facts: NextFacts, tracked: boolean): Verdict
 	const record = status.reviewRecord;
 	const passed = record?.localReview ? record.state : null;
 	const counted = passed === "current" || passed === "diff-identical";
+	// A review may count that this read could not check, so a new one could be a needless round.
+	const unread = counted ? null : (status.reviewUnread ?? null);
 	const untracked: JudgeGate[] = tracked || status.securityPassExempt ? [] : ["untracked_feature"];
 
 	// `idleReason` names a wait or an ended hold ahead of a lock.
@@ -406,6 +409,7 @@ function classify(state: PullState, facts: NextFacts, tracked: boolean): Verdict
 				reasons: [reason("security_pass", status.securityPass ?? "missing")],
 				judge: untracked,
 			};
+		if (unread !== null && !findings) return { action: "wait", reasons: [reason("review_unverified", unread)] };
 		if (!counted && !findings)
 			return { action: "dispatch_review", reasons: [reason("missing_review")], judge: untracked };
 		return { action: "ask_human", reasons: [reason("contributor_pick"), ...faults], judge: untracked };
@@ -453,7 +457,7 @@ function classify(state: PullState, facts: NextFacts, tracked: boolean): Verdict
 			reasons: [
 				...faults,
 				...(requested ? [reason("changes_requested")] : []),
-				...(counted ? [] : [reason("missing_review")]),
+				...(counted ? [] : [unread === null ? reason("missing_review") : reason("review_unverified", unread)]),
 			],
 			judge: untracked,
 		};
@@ -476,6 +480,7 @@ function classify(state: PullState, facts: NextFacts, tracked: boolean): Verdict
 			? { action: "wait", reasons: [reason("writer_steps")] }
 			: { action: "dispatch_review", reasons: [reason("missing_review")] };
 	}
+	if (unread !== null) return { action: "wait", reasons: [reason("review_unverified", unread)] };
 	const edits = passed === "stale";
 	if (!counted && !edits) return { action: "dispatch_review", reasons: [reason("missing_review")], judge: untracked };
 	if (edits && (!writer || sweep.files.some((path) => WORKFLOWS.test(path))))

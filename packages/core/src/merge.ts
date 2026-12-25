@@ -1,21 +1,14 @@
-// Three-way merging of quest files, for the `quest resolve` merge driver and
-// for merge queues that cannot run git.
+// Settling the conflicts git's line merge of a quest file leaves, for the `quest resolve` merge driver.
 //
-// The line merge, git's own, already applies every edit only one side made. What is left
-// are conflicts, and the common one in a quest tree is a link list both sides
-// touched: the base branch deleting finished quests' lines while a branch
-// inserts a new quest next to them. Such a conflict merges item by item: keep
-// what neither side removed and add what either side inserted. The other is a
-// prose line linking quests, where a completion PR rewrites the link to its
-// finished quest: when the sides changed only different links, each is taken
-// from the side that changed it. Anything else, including other prose, a
-// heading, or an item both sides rewrote, stays a conflict.
-// A `Required` list the merge empties loses its heading too, since an empty
-// one would block its quest forever.
+// The common one in a quest tree is a link list both sides touched: the base branch deleting finished quests' lines
+// while a branch inserts a new quest next to them. Such a conflict merges item by item: keep what neither side removed
+// and add what either side inserted. The other is a prose line linking quests, where a completion PR rewrites the link
+// to its finished quest: when the sides changed only different links, each is taken from the side that changed it.
+// Anything else, including other prose, a heading, or an item both sides rewrote, stays a conflict.
+// A `Required` list the merge empties loses its heading too, since an empty one would block its quest forever.
 
 import { parse } from "./doc";
 import { LINK_LISTS, LIST_SECTIONS } from "./rules";
-import { diff, records, regions } from "./xdiff";
 
 /** Lines on which neither side conflicts, without their `\n`. */
 export type Clean = string[];
@@ -27,8 +20,6 @@ export interface Conflict {
 	theirs: string[];
 	/** Whether its markers end in `\r\n`, as git decides from the lines around it. */
 	crlf: boolean;
-	/** The 0-based line each side's lines start at in that side's own file. */
-	start: Record<Side, number>;
 }
 
 /** A file merged by lines: clean regions and conflicts, in order. */
@@ -46,83 +37,6 @@ interface Item {
 
 /** Labels, in order, that conflict markers carry unless the caller names others. */
 export const LABELS: Record<Side, string> = { ours: "ours", base: "base", theirs: "theirs" };
-
-/**
- * How git merges a file by lines: as `git merge-file --diff3` does, or as `git merge` and GitHub's merges do through
- * merge-ort, which diff by histogram and settle a conflict whose sides end up the same.
- */
-export type Strategy = "merge-file" | "ort";
-
-/**
- * Merge `theirs` into `ours` from their common `base` by lines, exactly as
- * `strategy` does, into clean regions and conflicts.
- */
-export function merge(ours: string, base: string, theirs: string, strategy: Strategy = "merge-file"): Chunk[] {
-	const [o, b, t] = [ours, base, theirs].map(records);
-	const algorithm = strategy === "ort" ? "histogram" : "myers";
-	const out: Chunk[] = [];
-	// Clean text since the last conflict, copied as git copies it.
-	let clean = "";
-	let i = 0;
-	for (const m of regions(o, t, b.length, diff(b, o, algorithm), diff(b, t, algorithm))) {
-		clean += o.slice(i, m.i1).join("");
-		// XDL_MERGE_ZEALOUS, which merge-ort runs, takes ours where both sides wrote the same non-empty lines.
-		const same =
-			strategy === "ort" &&
-			m.mode === 0 &&
-			m.chg1 > 0 &&
-			m.chg2 > 0 &&
-			o.slice(m.i1, m.i1 + m.chg1).join("") === t.slice(m.i2, m.i2 + m.chg2).join("");
-		if (m.mode === 1 || same) {
-			clean += o.slice(m.i1, m.i1 + m.chg1).join("");
-		} else if (m.mode === 2) {
-			clean += t.slice(m.i2, m.i2 + m.chg2).join("");
-		} else {
-			// A conflict starts on a line of its own, so the clean text before it ends with a newline.
-			if (clean !== "") out.push(side(clean, false));
-			clean = "";
-			// is_cr_needed: the line before the conflict on each side, or the first, then the base's first line.
-			let crlf = eol(o, m.i1 > 0 ? m.i1 - 1 : 0);
-			if (crlf !== 0) crlf = eol(t, m.i2 > 0 ? m.i2 - 1 : 0);
-			if (crlf !== 0) crlf = eol(b, 0);
-			const cr = crlf === 1;
-			out.push({
-				ours: side(o.slice(m.i1, m.i1 + m.chg1).join(""), cr),
-				base: side(b.slice(m.i0, m.i0 + m.chg0).join(""), cr),
-				theirs: side(t.slice(m.i2, m.i2 + m.chg2).join(""), cr),
-				crlf: cr,
-				start: { ours: m.i1, base: m.i0, theirs: m.i2 },
-			});
-		}
-		i = m.i1 + m.chg1;
-	}
-	out.push((clean + o.slice(i).join("")).split("\n"));
-	return out;
-}
-
-/**
- * The lines of text a marker follows. Git ends it with a newline, adding one
- * if missing, with a `\r` before it when the conflict's markers take one.
- */
-function side(text: string, crlf: boolean): string[] {
-	if (text === "") return [];
-	if (!text.endsWith("\n")) text += crlf ? "\r\n" : "\n";
-	return text.slice(0, -1).split("\n");
-}
-
-/**
- * xdiff's is_eol_crlf: 1 when line `i` of `file` ends in `\r\n`, 0 when in a
- * bare `\n`, and -1 when it cannot tell. A last line without a newline takes
- * the line before it.
- */
-function eol(file: string[], i: number): -1 | 0 | 1 {
-	const crlf = (line: string) => (line.endsWith("\r\n") ? 1 : 0);
-	if (i < file.length - 1) return crlf(file[i]);
-	if (file.length === 0) return -1;
-	if (file[i].endsWith("\n")) return crlf(file[i]);
-	if (i === 0) return -1;
-	return crlf(file[i - 1]);
-}
 
 /**
  * Join chunks back into a file. A conflict is written with standard
@@ -144,16 +58,13 @@ export function render(chunks: Chunk[], size: number, diff3: boolean, labels = L
 }
 
 /**
- * Merge `theirs` into `ours` from `base` as `git merge-file` does, then resolve
- * every conflict the quest merge driver settles: one that only edits the
- * entries of one link list, and then one that only changes different
- * `[label](target)` links, none opening a list entry or in a heading, outside
- * any `Required`, `Related`, or `Closes` entry in the three files. Every other
+ * Resolve every conflict in `merged`, git's line merge of `files`, that the quest merge driver settles: one that only
+ * edits the entries of one link list, and then one that only changes different `[label](target)` links, none opening a
+ * list entry or in a heading, outside any `Required`, `Related`, or `Closes` entry in the three files. Every other
  * conflict is returned as it was.
  */
-export function resolveConflicts(path: string, ours: string, base: string, theirs: string): Chunk[] {
-	const resolved = resolveLists(path, merge(ours, base, theirs));
-	const files: Record<Side, string> = { ours, base, theirs };
+export function resolveConflicts(path: string, merged: Chunk[], files: Record<Side, string>): Chunk[] {
+	const resolved = resolveLists(path, merged);
 	const [o, b, t] = SIDES.map((side) => linked(path, resolved, side, files[side]));
 	return resolved.map((chunk, index) =>
 		Array.isArray(chunk) ? chunk : (mergeLinks(o.get(index)!, b.get(index)!, t.get(index)!) ?? chunk),
@@ -386,7 +297,7 @@ function same(a: Item, b: Item): boolean {
 interface Linked {
 	text: string[];
 	links: { source: string; fixed: boolean }[];
-	/** Whether it overlaps a `Required`, `Related`, or `Closes` entry, which only the list merge may settle. */
+	/** Whether it may overlap a `Required`, `Related`, or `Closes` entry, which only the list merge may settle. */
 	listed: boolean;
 }
 
@@ -394,7 +305,7 @@ interface Linked {
  * For the document with every conflict taken from `side`, each conflict's side split at the `[label](target)` links
  * Markdown parses wholly inside it, keyed by the conflict's index. A link is fixed, never taken from the other side,
  * when it opens a list entry, whose notes may hold only for its old destination, or sits in a heading. Whether it
- * overlaps a link-list entry is read from `file`, that side's own file, since the clean regions may hold the other
+ * may overlap a link-list entry is read from `file`, that side's own file, since the clean regions may hold the other
  * side's edits, such as a renamed heading.
  */
 function linked(path: string, merged: Chunk[], side: Side, file: string): Map<number, Linked> {
@@ -420,11 +331,18 @@ function linked(path: string, merged: Chunk[], side: Side, file: string): Map<nu
 		(entry) => entry.section !== null && LINK_LISTS.includes(entry.section),
 	);
 
+	const source = file.split("\n").map(bare);
+
 	const out = new Map<number, Linked>();
 	for (const [index, [start, end]] of ranges) {
 		const conflict = merged[index] as Conflict;
-		const [first, last] = [conflict.start[side] + 1, conflict.start[side] + conflict[side].length];
-		const listed = listEntries.some((entry) => entry.end >= first && entry.line <= last);
+		const own = conflict[side].map(bare);
+		// Git does not say where in the file a conflict's lines were, so any place that holds them counts.
+		const listed = source.some(
+			(_, at) =>
+				own.every((line, i) => source[at + i] === line) &&
+				listEntries.some((entry) => entry.end > at && entry.line <= at + own.length),
+		);
 		const linked: Linked = { text: [], links: [], listed };
 		let at = start;
 		for (const link of inline) {
@@ -439,6 +357,9 @@ function linked(path: string, merged: Chunk[], side: Side, file: string): Map<nu
 	}
 	return out;
 }
+
+/** `line` without the `\r` git may add to one that ended its file. */
+const bare = (line: string) => line.replace(/\r$/, "");
 
 /**
  * A conflict's lines when the sides changed only different inline links: the text around the links is the same in all

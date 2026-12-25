@@ -1,14 +1,14 @@
-// The core's check that a head only merged the base since a review, against real merges and git's own.
+// The check that a head only merged the base since a review, against real merges.
 
 import { describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { BaseMerges, merge, render } from "@kixel-ai/quest-core";
-import { commit, git, gitHistory, gitRoutes } from "@kixel-ai/quest-core/test/git-history";
+import { commit, git, gitRoutes } from "@kixel-ai/quest-core/test/git-history";
 import { GitHubReader } from "@kixel-ai/quest-github/client";
 import { history } from "@kixel-ai/quest-github/history";
-import { localHistory } from "../src/pr/local-history";
+import { baseMergeReaches, tokenFetch } from "../src/pr/base-merge";
+import { tempDir } from "./fixture";
 import { repository } from "./quest-repository";
 
 /** Numbered lines, with `edits` replacing some by number. */
@@ -40,8 +40,26 @@ function reviewed(): { dir: string; reviewed: string } {
 	return { dir, reviewed: head };
 }
 
+const PROJECT = { owner: "example", repo: "project" };
+
+const refuse = () => {
+	throw new Error("nothing to fetch");
+};
+
+/** Whether a review of `reviewed` carries to `head`, on the base `main`, with every commit already in `dir`. */
 const carries = (dir: string, reviewed: string, head = git(dir, "rev-parse", "HEAD")) =>
-	new BaseMerges(gitHistory(dir), head).reaches(reviewed);
+	baseMergeReaches(dir, refuse)({ repository: PROJECT, head, base: git(dir, "rev-parse", "main"), reviewed });
+
+/** `git merge-file`'s clean merge of three texts, or null when it conflicts. */
+function mergeFile(ours: string, base: string, theirs: string): string | null {
+	const dir = tempDir();
+	const files = [ours, base, theirs].map((text, i) => {
+		writeFileSync(join(dir, String(i)), text);
+		return join(dir, String(i));
+	});
+	const merged = spawnSync("git", ["merge-file", "-p", ...files], { encoding: "utf8" });
+	return merged.status === 0 ? merged.stdout : null;
+}
 
 describe("a review carries", () => {
 	test("across clean merges of the base next to the PR's lines, whose diff text changed", async () => {
@@ -89,6 +107,16 @@ describe("a review carries", () => {
 		expect(await carries(dir, head)).toBe(true);
 	});
 
+	test("across a clean merge the base renamed a file in", async () => {
+		const { dir, reviewed: head } = reviewed();
+		git(dir, "switch", "-q", "main");
+		git(dir, "mv", "a.txt", "moved.txt");
+		commit(dir, {});
+		git(dir, "switch", "-q", "pr");
+		expect(mergeMain(dir)).toBe(true);
+		expect(await carries(dir, head)).toBe(true);
+	});
+
 	test("across a clean merge that keeps the base's mode change on a file the PR edited", async () => {
 		const { dir, reviewed: head } = reviewed();
 		git(dir, "switch", "-q", "main");
@@ -115,7 +143,7 @@ describe("a merge both sides changed a file in", () => {
 
 	test("carries where git's histogram merge is clean, though merge-file's Myers merge conflicts", async () => {
 		const [ours, base, theirs] = ["x\n}\n}\n\na\nb\n\n\n", "x\n}\n}\nb\n\nb\n\n", "}\n}\n}\nb\n\n\n"];
-		expect(merge(ours, base, theirs).every((chunk) => Array.isArray(chunk))).toBe(false);
+		expect(mergeFile(ours, base, theirs)).toBeNull();
 		const { dir, head, clean } = merged(ours, base, theirs);
 		expect(clean).toBe(true);
 		expect(await carries(dir, head)).toBe(true);
@@ -123,11 +151,10 @@ describe("a merge both sides changed a file in", () => {
 
 	test("does not carry a conflict git's histogram merge left, resolved as Myers would have merged it", async () => {
 		const [ours, base, theirs] = ["c\n\nc\n", "}\nc\nc\n", "c\nc\n}\n"];
-		const myers = merge(ours, base, theirs);
-		expect(myers.every((chunk) => Array.isArray(chunk))).toBe(true);
+		const myers = mergeFile(ours, base, theirs)!;
 		const { dir, head, clean } = merged(ours, base, theirs);
 		expect(clean).toBe(false);
-		writeFileSync(join(dir, "a.txt"), render(myers, 7, false));
+		writeFileSync(join(dir, "a.txt"), myers);
 		conclude(dir);
 		expect(await carries(dir, head)).toBe(false);
 	});
@@ -235,112 +262,124 @@ describe("a review does not carry", () => {
 		expect(await carries(dir, head)).toBe(false);
 	});
 
-	test("across a clean merge the base renamed a file in, which a per-path merge cannot follow", async () => {
-		const { dir, reviewed: head } = reviewed();
-		git(dir, "switch", "-q", "main");
-		git(dir, "mv", "a.txt", "moved.txt");
-		commit(dir, {});
-		git(dir, "switch", "-q", "pr");
-		expect(mergeMain(dir)).toBe(true);
-		expect(await carries(dir, head)).toBe(false);
-	});
-
-	test("across a clean merge of a file whose attributes name another merge", async () => {
-		for (const attributes of ["a.txt -merge\n", "*.txt merge=union\n", "a.txt binary\n", "[attr]m merge=x\n* m\n"]) {
+	test("across a hand merge of a file the base's attributes let no merge touch", async () => {
+		for (const attributes of ["a.txt -merge\n", "a.txt binary\n", "[attr]m -merge\n* m\n"]) {
 			const { dir, reviewed: head } = reviewed();
 			git(dir, "switch", "-q", "main");
 			commit(dir, { ".gitattributes": attributes });
 			git(dir, "switch", "-q", "pr");
-			commit(dir, { ".gitattributes": attributes });
-			// Committed on both sides, so git reads them whichever tree it reads; the merge then takes the line merge.
 			mergeMain(dir, true);
 			writeFileSync(join(dir, "a.txt"), lines({ 5: "ours", 7: "theirs" }));
 			conclude(dir);
 			expect(await carries(dir, head)).toBe(false);
 		}
 	});
+
+	test("across a conflict only the PR's own attributes or the clone's settings merge", async () => {
+		const dir = repository();
+		commit(dir, { "a.txt": "a\n" });
+		git(dir, "switch", "-q", "-c", "pr");
+		const head = commit(dir, { "a.txt": "ours\n", ".gitattributes": "a.txt merge=union\n" });
+		git(dir, "switch", "-q", "main");
+		commit(dir, { "a.txt": "theirs\n" });
+		git(dir, "switch", "-q", "pr");
+		git(dir, "config", "merge.default", "union");
+		expect(mergeMain(dir)).toBe(true);
+		expect(git(dir, "show", "HEAD:a.txt")).toBe("ours\ntheirs");
+		expect(await carries(dir, head)).toBe(false);
+	});
+
+	test("across a merge the clone's own driver made without the base's change", async () => {
+		const { dir, reviewed: head } = reviewed();
+		git(dir, "switch", "-q", "main");
+		commit(dir, { ".gitattributes": "a.txt merge=ours\n" });
+		git(dir, "switch", "-q", "pr");
+		commit(dir, { ".gitattributes": "a.txt merge=ours\n" });
+		const own = git(dir, "rev-parse", "HEAD");
+		git(dir, "config", "merge.ours.driver", "true");
+		expect(mergeMain(dir)).toBe(true);
+		expect(git(dir, "show", "HEAD:a.txt")).toBe(git(dir, "show", `${head}:a.txt`));
+		expect(await carries(dir, own)).toBe(false);
+	});
+
+	test("to a head the base already holds", async () => {
+		const { dir, reviewed: head } = reviewed();
+		expect(mergeMain(dir)).toBe(true);
+		const merged = git(dir, "rev-parse", "HEAD");
+		git(dir, "switch", "-q", "main");
+		git(dir, "merge", "-q", "--ff-only", "pr");
+		expect(await carries(dir, head, merged)).toBe(false);
+	});
 });
 
-describe("GitHub's merge base", () => {
-	const github = (dir: string, checkout?: string, calls: string[] = []) => {
-		const routes = gitRoutes(dir);
-		return new GitHubReader({
-			readToken: "token",
-			localHistory: checkout === undefined ? undefined : localHistory(checkout),
-			quota: "wait",
-			now: () => 0,
-			sleep: async () => {},
-			warn: () => {},
-			fetch: async (url, init) => {
-				calls.push(new URL(String(url)).pathname);
-				return (await routes(new URL(String(url)), init)) ?? Response.json({ message: "Not Found" }, { status: 404 });
-			},
-		});
-	};
-	const pr = { owner: "example", repo: "project", number: 1, base: "main" };
+describe("a clone", () => {
+	/** A merged PR in `dir`, and what asks whether its review carries. */
+	function merged() {
+		const { dir, reviewed: head } = reviewed();
+		mergeMain(dir);
+		const [tip, base] = git(dir, "rev-parse", "HEAD", "main").split("\n") as [string, string];
+		return { dir, asked: { repository: PROJECT, head: tip, base, reviewed: head } };
+	}
 
-	test("reads local objects byte for byte and asks GitHub for misses and a stale base", async () => {
-		const dir = repository();
-		const head = commit(dir, {
-			"d/a": "a",
-			bytes: new Uint8Array([0, 255, 10]),
-		});
-		const calls: string[] = [];
-		const read = history(github(dir, dir, calls), { ...pr, baseSha: head });
-		const expected = gitHistory(dir);
-		const { tree } = await expected.commit(head);
-		const entries = await expected.tree(tree);
-		const blob = entries.get("bytes")!.oid;
-		expect(await read.commit(head)).toEqual(await expected.commit(head));
-		expect(await read.tree(tree)).toEqual(entries);
-		expect(await read.blob(blob)).toEqual(await expected.blob(blob));
-		expect(await read.onBase(head)).toBe(true);
-		expect(calls).toEqual([]);
-		const remote = history(github(dir, repository(), calls), pr);
-		expect(await remote.commit(head)).toEqual(await expected.commit(head));
-		expect(await remote.tree(tree)).toEqual(entries);
-		expect(await remote.blob(blob)).toEqual(await expected.blob(blob));
-		expect(await remote.mergeBase(head, head)).toBe(head);
-		const tip = commit(dir, {});
-		git(dir, "branch", "stale", head);
-		expect(
-			await history(github(dir, dir, calls), {
-				...pr,
-				base: "stale",
-				baseSha: tip,
-			}).onBase(tip),
-		).toBe(false);
-		expect(calls).toHaveLength(5);
+	test("fetches the commits it lacks from GitHub, writing no ref", async () => {
+		const { dir, asked } = merged();
+		const clone = repository();
+		git(clone, "config", `url.${dir}.insteadOf`, "https://github.com/example/project.git");
+		expect(await baseMergeReaches(clone, tokenFetch(clone, "token"))(asked)).toBe(true);
+		expect(git(clone, "for-each-ref")).toBe("");
+		expect(await baseMergeReaches(clone, refuse)(asked)).toBe(true);
 	});
 
-	test("is one GitHub names when it is the only one, and none when the parents have several", async () => {
-		const dir = repository();
-		const root = commit(dir, { "a.txt": "a\n" });
-		git(dir, "switch", "-q", "-c", "left");
-		const left = commit(dir, { "l.txt": "l\n" });
-		git(dir, "switch", "-q", "-c", "right", root);
-		const right = commit(dir, { "r.txt": "r\n" });
-		const reader = history(github(dir), pr);
-		expect(await reader.mergeBase(left, right)).toBe(root);
-		// A criss-cross: each side merges the other's first commit.
-		git(dir, "merge", "-q", "--no-edit", left);
-		const crossed = git(dir, "rev-parse", "HEAD");
-		git(dir, "switch", "-q", "left");
-		git(dir, "merge", "-q", "--no-edit", right);
-		const other = git(dir, "rev-parse", "HEAD");
-		expect(git(dir, "merge-base", "--all", crossed, other).split("\n")).toHaveLength(2);
-		expect(await reader.mergeBase(crossed, other)).toBeNull();
-		expect(await reader.mergeBase(other, crossed)).toBeNull();
-		// The checkout alone also distinguishes one merge base from several.
-		const calls: string[] = [];
-		const local = history(github(dir, dir, calls), { ...pr, baseSha: root });
-		expect(await local.mergeBase(left, right)).toBe(root);
-		expect(await local.mergeBase(crossed, left)).toBe(left);
-		expect(await local.mergeBase(crossed, other)).toBeNull();
-		expect(await local.onBase(root)).toBe(true);
-		expect(await local.onBase(right)).toBe(false);
-		expect(calls).toEqual([]);
+	test("fetches no base for a head that merges nothing", async () => {
+		const { dir, reviewed: head } = reviewed();
+		const pushed = commit(dir, { "b.txt": "changed\n" });
+		const asked = { repository: PROJECT, head: pushed, base: "f".repeat(40), reviewed: head };
+		expect(await baseMergeReaches(dir, refuse)(asked)).toBe(false);
+		// Nor in a shallow clone, whose boundary such a head may be.
+		const shallow = tempDir();
+		git(shallow, "clone", "-q", "--depth=1", "--branch=pr", `file://${dir}`, ".");
+		expect(await baseMergeReaches(shallow, refuse)(asked)).toBe(false);
 	});
+
+	test("that cannot tell throws, never answering that a review does not carry", async () => {
+		const { dir, asked } = merged();
+		await expect(baseMergeReaches(repository(), refuse)(asked)).rejects.toThrow("nothing to fetch");
+		const outside = tempDir();
+		const fetch = tokenFetch(outside, async () => "token");
+		await expect(baseMergeReaches(outside, fetch)(asked)).rejects.toThrow("not a git repository");
+		const shallow = tempDir();
+		git(shallow, "clone", "-q", "--depth=1", "--branch=pr", `file://${dir}`, ".");
+		await expect(baseMergeReaches(shallow, refuse)(asked)).rejects.toThrow("is a shallow clone");
+	});
+});
+
+test("GitHub's merge base is the one it names when it is the only one, and none when there are several", async () => {
+	const dir = repository();
+	const root = commit(dir, { "a.txt": "a\n" });
+	git(dir, "switch", "-q", "-c", "left");
+	const left = commit(dir, { "l.txt": "l\n" });
+	git(dir, "switch", "-q", "-c", "right", root);
+	const right = commit(dir, { "r.txt": "r\n" });
+	const routes = gitRoutes(dir);
+	const github = new GitHubReader({
+		readToken: "token",
+		quota: "wait",
+		now: () => 0,
+		sleep: async () => {},
+		warn: () => {},
+		fetch: async (url, init) => (await routes(new URL(String(url)), init))!,
+	});
+	const reader = history(github, PROJECT);
+	expect(await reader.mergeBase(left, right)).toBe(root);
+	// A criss-cross: each side merges the other's first commit.
+	git(dir, "merge", "-q", "--no-edit", left);
+	const crossed = git(dir, "rev-parse", "HEAD");
+	git(dir, "switch", "-q", "left");
+	git(dir, "merge", "-q", "--no-edit", right);
+	const other = git(dir, "rev-parse", "HEAD");
+	expect(git(dir, "merge-base", "--all", crossed, other).split("\n")).toHaveLength(2);
+	expect(await reader.mergeBase(crossed, other)).toBeNull();
+	expect(await reader.mergeBase(other, crossed)).toBeNull();
 });
 
 describe("a quest file", () => {
@@ -453,8 +492,12 @@ describe("a quest file", () => {
 		commit(dir, { "quest/a.md": t1, "quest/b.md": t2 });
 		git(dir, "switch", "-q", "pr");
 		expect(mergeMain(dir)).toBe(false);
-		writeFileSync(join(dir, "quest/a.md"), render(merge(o1, b1, t1), 7, false));
-		writeFileSync(join(dir, "quest/b.md"), render(merge(o2, b2, t2, "ort"), 7, false));
+		writeFileSync(join(dir, "quest/a.md"), mergeFile(o1, b1, t1)!);
+		// Without the driver, git merges the second cleanly.
+		git(dir, "config", "--unset", "merge.quest.driver");
+		const plain = spawnSync("git", ["-C", dir, "merge-tree", "--write-tree", "pr", "main"], { encoding: "utf8" });
+		const shown = execFileSync("git", ["-C", dir, "show", `${plain.stdout.split("\n")[0]}:quest/b.md`]);
+		writeFileSync(join(dir, "quest/b.md"), shown);
 		conclude(dir);
 		expect(await carries(dir, head)).toBe(false);
 	});
@@ -477,153 +520,4 @@ describe("a quest file", () => {
 		conclude(dir);
 		expect(await carries(dir, head)).toBe(false);
 	});
-});
-
-/** A deterministic generator, so a failure reproduces from its seed. */
-function random(seed: number): (n: number) => number {
-	let state = seed >>> 0 || 1;
-	return (n) => {
-		state ^= state << 13;
-		state ^= state >>> 17;
-		state ^= state << 5;
-		return (state >>> 0) % n;
-	};
-}
-
-const WORDS = ["", "a", "b", "c", "d", "}", "- [x](/quest/x.md)"];
-const PATHS = ["a", "b", "c", "d/e", "d/f"];
-
-/** Random file contents, null for an absent file. */
-function file(next: (n: number) => number): string | null {
-	if (next(6) === 0) return null;
-	const words = Array.from({ length: next(8) }, () => WORDS[next(WORDS.length)]!);
-	return words.join("\n") + (next(4) === 0 ? "" : "\n");
-}
-
-/** `base` with a few random edits: a file rewritten, edited by lines, added, deleted, or made executable. */
-function edit(next: (n: number) => number, base: Record<string, string | null>): Record<string, string | null> {
-	const out = { ...base };
-	for (const path of PATHS) {
-		const op = next(5);
-		if (op === 0) out[path] = file(next);
-		else if (op === 1 && out[path]) {
-			const words = out[path]!.split("\n");
-			words.splice(next(words.length), next(2), WORDS[next(WORDS.length)]!);
-			out[path] = words.join("\n");
-		}
-	}
-	return out;
-}
-
-/** Files, null for an absent one, and the paths among them that are executable. */
-type Snapshot = { files: Record<string, string | null>; exec: Set<string> };
-
-/** A `git fast-import` commit on `ref`, marked `mark`, of `tree` lines on `parents` (marks or commit ids). */
-function fastCommit(ref: string, mark: number, parents: string[], tree: string[]): string {
-	return [
-		`commit ${ref}`,
-		`mark :${mark}`,
-		"committer Quest test <test@example.invalid> 0 +0000",
-		"data 6",
-		"commit",
-		...parents.map((parent, i) => `${i === 0 ? "from" : "merge"} ${parent}`),
-		...tree,
-		"",
-	].join("\n");
-}
-
-/** The tree lines that make a commit's tree `snapshot`. */
-function snapshotTree({ files, exec }: Snapshot): string[] {
-	return [
-		"deleteall",
-		...PATHS.filter((path) => files[path] != null).flatMap((path) => [
-			`M ${exec.has(path) ? "100755" : "100644"} inline ${path}`,
-			`data ${Buffer.byteLength(files[path]!)}`,
-			files[path]!,
-		]),
-	];
-}
-
-/** Runs one `git fast-import` of `commits`; each mark's commit id. */
-function fastImport(dir: string, commits: string[]): Map<string, string> {
-	const marks = join(dir, ".git", "marks");
-	execFileSync("git", ["-C", dir, "fast-import", "--quiet", `--export-marks=${marks}`], {
-		input: commits.join(""),
-		stdio: ["pipe", "ignore", "inherit"],
-	});
-	return new Map(
-		readFileSync(marks, "utf8")
-			.trim()
-			.split("\n")
-			.map((line) => line.split(" ") as [string, string]),
-	);
-}
-
-test("judges a merge clean exactly when git merges its parents, without renames, into its tree", async () => {
-	// One repository for every history, each written, merged, and committed for all seeds in one process: seed `s`
-	// roots its own history, its base side on `base-<s>`.
-	const dir = repository();
-	const seeds = Array.from({ length: 60 }, (_, i) => i + 1);
-	const written = fastImport(
-		dir,
-		seeds.flatMap((seed) => {
-			const next = random(seed);
-			const base = Object.fromEntries(PATHS.map((path) => [path, file(next)]));
-			const execs = () => new Set(PATHS.filter(() => next(6) === 0));
-			const side = (): Snapshot => ({ files: edit(next, base), exec: execs() });
-			const [ours, theirs] = [side(), side()];
-			const root = `:${3 * seed}`;
-			return [
-				fastCommit(`refs/heads/root-${seed}`, 3 * seed, [], snapshotTree({ files: base, exec: new Set() })),
-				fastCommit(`refs/heads/pr-${seed}`, 3 * seed + 1, [root], snapshotTree(ours)),
-				fastCommit(`refs/heads/base-${seed}`, 3 * seed + 2, [root], snapshotTree(theirs)),
-			];
-		}),
-	);
-	const parents = seeds.map((seed) => ({
-		ours: written.get(`:${3 * seed + 1}`)!,
-		theirs: written.get(`:${3 * seed + 2}`)!,
-	}));
-	// Each merge's status (1 clean, 0 conflicted), its tree, its conflicted paths, and an empty field.
-	const merged = execFileSync(
-		"git",
-		["-C", dir, "merge-tree", "--stdin", "--name-only", "--no-messages", "-X", "no-renames"],
-		{ input: parents.map(({ ours, theirs }) => `${ours} ${theirs}\n`).join(""), encoding: "utf8" },
-	).split("\0");
-	const merges = parents.map(() => {
-		const [status, tree] = merged.splice(0, 2);
-		merged.splice(0, merged.indexOf("") + 1);
-		return { clean: status === "1", tree: tree! };
-	});
-	expect(merged).toEqual([""]);
-	// Git's own merge, conflicted or not, and each parent's tree taken whole, each committed on the parents.
-	const objects = gitHistory(dir);
-	const cases = await Promise.all(
-		seeds.map(async (seed, i) => {
-			const { ours, theirs } = parents[i]!;
-			const candidates = {
-				merge: merges[i]!.tree,
-				ours: (await objects.commit(ours)).tree,
-				theirs: (await objects.commit(theirs)).tree,
-			};
-			return Object.entries(candidates).map(([name, tree]) => ({ seed, name, tree }));
-		}),
-	);
-	const heads = fastImport(
-		dir,
-		cases.flat().map(({ seed, name, tree }, mark) => {
-			const { ours, theirs } = parents[seed - 1]!;
-			return fastCommit(`refs/heads/head-${seed}-${name}`, mark + 1, [ours, theirs], [`M 040000 ${tree} ""`]);
-		}),
-	);
-	for (const [mark, { seed, name, tree }] of cases.flat().entries()) {
-		const { ours } = parents[seed - 1]!;
-		const { clean, tree: mergedTree } = merges[seed - 1]!;
-		const head = heads.get(`:${mark + 1}`)!;
-		const reached = await new BaseMerges(gitHistory(dir, `base-${seed}`), head).reaches(ours);
-		expect(reached, `seed ${seed}, the ${name} tree`).toBe(clean && tree === mergedTree);
-	}
-	// The histories cover both outcomes.
-	expect(merges.filter(({ clean }) => clean).length).toBeGreaterThan(5);
-	expect(merges.filter(({ clean }) => !clean).length).toBeGreaterThan(5);
 });

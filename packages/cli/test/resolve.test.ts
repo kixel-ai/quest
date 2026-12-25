@@ -120,8 +120,7 @@ describe("resolve", () => {
 	});
 
 	test("renders a conflict's base only in diff3 style", () => {
-		const start = { ours: 1, base: 1, theirs: 1 };
-		const chunks = [["a"], { ours: ["b"], base: ["c"], theirs: ["d"], crlf: false, start }, ["e", ""]];
+		const chunks = [["a"], { ours: ["b"], base: ["c"], theirs: ["d"], crlf: false }, ["e", ""]];
 		expect(render(chunks, 7, true)).toBe("a\n<<<<<<< ours\nb\n||||||| base\nc\n=======\nd\n>>>>>>> theirs\ne\n");
 		expect(render(chunks, 7, false)).toBe("a\n<<<<<<< ours\nb\n=======\nd\n>>>>>>> theirs\ne\n");
 	});

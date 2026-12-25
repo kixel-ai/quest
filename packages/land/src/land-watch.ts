@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { baseMergeReaches } from "@kixel-ai/quest-cli/pr/base-merge";
 import { afkUnsure, type Repository, type Signal } from "@kixel-ai/quest-core";
 import { enabledHead, headBefore } from "@kixel-ai/quest-github/activity";
 import {
@@ -20,7 +21,7 @@ import {
 import type { Reason } from "@kixel-ai/quest-github/land";
 import { lacksApproval } from "@kixel-ai/quest-github/merge";
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
-import { type CandidateCheck, type Entry, isHeld, type LandMethod, type Plan, readPull } from "./land";
+import { baseRemote, type CandidateCheck, type Entry, isHeld, type LandMethod, type Plan, readPull } from "./land";
 import { Alerts, alertTarget } from "./land-alerts";
 import { jobLog } from "./land-checks";
 import {
@@ -1342,19 +1343,23 @@ export async function watch(
 	try {
 		const github = watchPermissions();
 		const own = watchPermissions(true);
+		const token = (workflows: boolean) => mint(workflows ? own.pushWorkflows : own.push);
+		const read = authenticatedRead(() => mint(own.read));
+		const trusted = privateRepository(options.state);
+		const reaches = baseMergeReaches(trusted, async ({ owner, repo }, shas) => {
+			const remote = baseRemote({ repository: `${owner}/${repo}` });
+			await read(trusted, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", remote, ...shas]);
+		});
 		const deps = apiDependencies(
 			() => mint(github.api),
-			{ ...now, sleep, warn, quota, cache: memoryResponseCache() },
+			{ ...now, sleep, warn, quota, cache: memoryResponseCache(), baseMergeReaches: reaches },
 			limits,
 		);
 		const ownDeps = apiDependencies(
 			() => mint(own.api),
-			{ ...now, sleep, warn, quota, cache: memoryResponseCache() },
+			{ ...now, sleep, warn, quota, cache: memoryResponseCache(), baseMergeReaches: reaches },
 			limits,
 		);
-		const token = (workflows: boolean) => mint(workflows ? own.pushWorkflows : own.push);
-		const read = authenticatedRead(() => mint(own.read));
-		const trusted = privateRepository(options.state);
 		const report = queueReporter(
 			`${repository.owner}/${repository.repo}`,
 			() => repositoryId(new GitHub(probe), repository),

@@ -176,7 +176,7 @@ async function diff(
 	state: PullTriage,
 	baseSha: string,
 ): Promise<string[]> {
-	const reader = history(github, { ...repository, base: state.base, baseSha });
+	const reader = history(github, repository);
 	const head = state.headSha;
 	const merge = await reader.mergeBase(baseSha, head);
 	if (merge === null) throw new Error("cannot determine a unique merge base");
@@ -223,7 +223,7 @@ async function diff(
 				);
 		}
 	}
-	await walk("", 0, (await reader.commit(merge)).tree, (await reader.commit(head)).tree);
+	await walk("", 0, await reader.root(merge), await reader.root(head));
 	return paths;
 }
 

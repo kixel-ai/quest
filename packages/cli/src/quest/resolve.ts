@@ -1,10 +1,11 @@
-// `quest resolve`: the merge driver for quest files. The core merges by line,
-// as git does, then resolves the conflicts that only edit a link list.
+// `quest resolve`: the merge driver for quest files. `git merge-file` merges by
+// line, then the core resolves the conflicts that only edit a link list or
+// different links.
 
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 
-import { LABELS, render, resolveConflicts } from "@kixel-ai/quest-core";
+import { type Chunk, type Conflict, LABELS, render, resolveConflicts } from "@kixel-ai/quest-core";
 
 /** Git's default conflict marker length. */
 const MARKER_SIZE = 7;
@@ -89,12 +90,53 @@ export function resolveFile(ours: string, base: string, theirs: string, options:
 		}
 	});
 
-	const resolved = resolveConflicts(ours, o, b, t);
+	const merged = mergeFile([ours, base, theirs], [o!, b!, t!]);
+	const resolved = resolveConflicts(ours, merged, { ours: o!, base: b!, theirs: t! });
 	const conflicts = resolved.filter((chunk) => !Array.isArray(chunk)).length;
 	// The style only renders conflicts, so a clean merge asks git nothing.
 	const style = conflicts === 0 ? false : (options.diff3 ?? diff3());
 	writeFileSync(ours, render(resolved, markerSize, style, labels));
 	return conflicts;
+}
+
+/** `git merge-file --diff3`'s merge of the files at `paths`, ours, base, and theirs, which hold `texts`. */
+function mergeFile(paths: string[], texts: string[]): Chunk[] {
+	// Markers longer than any run of their characters that opens a line, so no line of the files reads as one.
+	let size = MARKER_SIZE;
+	for (const text of texts) for (const [run] of text.matchAll(/^[<|=>]+/gm)) size = Math.max(size, run.length + 1);
+	const labels = Object.values(LABELS).flatMap((label) => ["-L", label]);
+	const result = spawnSync("git", ["merge-file", "-p", "--diff3", `--marker-size=${size}`, ...labels, "--", ...paths], {
+		stdio: ["ignore", "pipe", "pipe"],
+		maxBuffer: 1 << 30,
+	});
+	if (result.error) throw result.error;
+	// The status counts the conflicts, up to 127; above that git failed.
+	if (result.status === null || result.status > 127)
+		throw new Error(`git merge-file failed: ${result.stderr.toString().trim()}`);
+
+	const chunks: Chunk[] = [];
+	let conflict: Conflict | undefined;
+	let into: string[] = [];
+	const clean = () => {
+		if (into.length > 0) chunks.push(into);
+	};
+	for (const line of UTF8.decode(result.stdout).split("\n")) {
+		const crlf = line.endsWith("\r");
+		const marker = crlf ? line.slice(0, -1) : line;
+		if (marker === `${"<".repeat(size)} ${LABELS.ours}`) {
+			clean();
+			conflict = { ours: [], base: [], theirs: [], crlf };
+			into = conflict.ours;
+		} else if (conflict && marker === `${"|".repeat(size)} ${LABELS.base}`) into = conflict.base;
+		else if (conflict && marker === "=".repeat(size)) into = conflict.theirs;
+		else if (conflict && marker === `${">".repeat(size)} ${LABELS.theirs}`) {
+			chunks.push(conflict);
+			conflict = undefined;
+			into = [];
+		} else into.push(line);
+	}
+	clean();
+	return chunks;
 }
 
 /** Strict, and keeping a byte order mark, so the text written back is the bytes read. */

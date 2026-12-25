@@ -2,7 +2,6 @@
 // repository, bound to that commit's diff from its merge base. The land gate and `quest status` read the review from
 // them alone, through one walk, so they cannot disagree.
 import {
-	BaseMerges,
 	type PullRequest,
 	protectedReason,
 	type Repository,
@@ -21,7 +20,6 @@ import {
 	repositoryPath,
 	string,
 } from "./client";
-import { history } from "./history";
 import { readActivity } from "./online-review";
 import { permission } from "./permission";
 import { pullAuthor, verifiedWriterComments, writersOf } from "./signals";
@@ -429,13 +427,16 @@ export async function countedReview(
 	{ report, merged }: Reading,
 ): Promise<{ counted: Counted | null; skipped: string[]; unread?: string }> {
 	const skipped: string[] = [];
-	const merges = new BaseMerges(history(github, pr), head);
+	let tip: Promise<string> | undefined;
 	let unread: string | undefined;
 	// Whether the head only merged the base since `sha`: another diff text, but no change of its own. It needs no diff,
 	// so it also settles one GitHub cannot send.
 	const carried = async (sha: string): Promise<boolean> => {
 		try {
-			return await merges.reaches(sha);
+			if (github.baseMergeReaches === undefined) throw new Error("no local clone to check its merges in");
+			// The branch's tip now, since the base a PR reports is only as new as its last push.
+			tip ??= baseTip(github, pr);
+			return await github.baseMergeReaches({ repository: pr, head, base: await tip, reviewed: sha });
 		} catch (error) {
 			if (error instanceof GitHubDeadline || !(error instanceof Error)) throw error;
 			if (unread === undefined)
@@ -586,6 +587,13 @@ async function statusesFrom(github: GitHubReader, pr: PullRequest, newest?: Obje
 	}
 	const set = (each: ReviewStatus) => Date.parse(string(each.status.createdAt));
 	return found.sort((a, b) => set(b) - set(a));
+}
+
+/** The commit at the tip of `pr`'s base branch. */
+async function baseTip(github: GitHubReader, pr: PullRequest & { base: string }): Promise<string> {
+	const branch = pr.base.split("/").map(encodeURIComponent).join("/");
+	const ref = object(await (await github.request(`${repositoryPath(pr)}/git/ref/heads/${branch}`)).json());
+	return string(object(ref.object).sha).toLowerCase();
 }
 
 /** A digest of `sha`'s diff from its merge base with the base, equal only for the same diff; null for one GitHub cannot diff. */

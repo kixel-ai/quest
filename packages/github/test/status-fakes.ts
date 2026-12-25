@@ -151,7 +151,9 @@ export function setup(
 		mergeBase?: number;
 		/** Each login's permission on the repository, or the status GitHub refuses it with; by default `maintainer` is an admin. */
 		permissions?: Record<string, string | number>;
-		/** A real repository answering commit, tree, blob, and comparison requests first. */
+		/** Whether the head only merged the base since a review; by default every commit is an ordinary one. */
+		baseMergeReaches?: GitHubReadDependencies["baseMergeReaches"];
+		/** A real repository answering commit, tree, branch, and comparison requests first. */
 		git?: (url: URL, init?: RequestInit) => Promise<Response | undefined>;
 	} = {},
 ) {
@@ -170,13 +172,13 @@ export function setup(
 		now: () => options.now ?? 0,
 		sleep: async () => {},
 		warn: (message) => options.warnings?.push(message),
+		baseMergeReaches: options.baseMergeReaches ?? (async () => false),
 		fetch: async (url, init) => {
 			const path = new URL(String(url));
 			const routed = await options.git?.(path, init);
 			if (routed) return routed;
-			// Without a repository, every commit is an ordinary one, merging nothing.
-			const read = /^\/repos\/example\/project\/git\/commits\/(\w+)$/.exec(path.pathname);
-			if (read) return Response.json({ sha: read[1], tree: { sha: "0".repeat(40) }, parents: [{ sha: MERGE_BASE }] });
+			if (path.pathname === "/repos/example/project/git/ref/heads/main")
+				return Response.json({ object: { sha: MERGE_BASE } });
 			if (path.pathname === "/repos/fork/project/activity") {
 				activityRequests.push(`${path.pathname}${path.search}`);
 				const page = activityPages.shift();

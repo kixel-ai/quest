@@ -1,8 +1,16 @@
-// A PR's repository history read from GitHub's REST API, for the core's check of base merges.
-import type { History, Repository, TreeEntry } from "@kixel-ai/quest-core";
+// A repository's commits and trees read from GitHub's REST API, for the files of a PR too large for its file lists.
+import type { Repository } from "@kixel-ai/quest-core";
 import { array, type GitHubReader, object, repositoryPath, string } from "./client";
 
 const SHA = /^[a-f0-9]{40}$/i;
+/** A tree's entry, as git stores it. */
+interface TreeEntry {
+	type: "blob" | "tree" | "commit";
+	/** Git's mode, such as `100644`, `100755`, `120000`, or `040000`. */
+	mode: string;
+	oid: string;
+}
+
 const TYPES = ["blob", "tree", "commit"];
 
 function entries(oid: string, tree: Record<string, unknown>) {
@@ -34,34 +42,28 @@ export async function recursiveTree(github: GitHubReader, repository: Repository
 	return entries(oid, tree);
 }
 
-/** `repository` as {@link History} reads it, with `repository.base` as the base branch. */
-export function history(github: GitHubReader, repository: Repository & { base: string; baseSha?: string }): History {
+/** Reads `repository`'s objects one request each. */
+export function history(github: GitHubReader, repository: Repository) {
 	const path = repositoryPath(repository);
 	const get = async (route: string, immutable: boolean) =>
 		object(await (await github.request(`${path}${route}`, immutable ? { ttl: Infinity } : {})).json());
 	// `per_page=1` keeps the commits GitHub lists short; only the comparison's summary is read.
 	const compare = (from: string, to: string) =>
 		get(`/compare/${from}...${to}?per_page=1`, SHA.test(from) && SHA.test(to));
-	const remote: History = {
-		async commit(sha) {
+	return {
+		/** A commit's root tree. */
+		async root(sha: string) {
 			const commit = await get(`/git/commits/${sha}`, SHA.test(sha));
-			return {
-				tree: string(object(commit.tree).sha),
-				parents: array(commit.parents).map((parent) => string(parent.sha)),
-			};
+			return string(object(commit.tree).sha);
 		},
-		async tree(oid) {
+		/** A tree's entries by name. */
+		async tree(oid: string) {
 			const tree = await get(`/git/trees/${oid}`, SHA.test(oid));
 			if (tree.truncated !== false) throw new Error(`GitHub lists only part of tree ${oid}`);
 			return entries(oid, tree);
 		},
-		async blob(oid) {
-			// The reader decodes every body as text, so the bytes come base64-encoded in JSON.
-			const blob = await get(`/git/blobs/${oid}`, SHA.test(oid));
-			if (blob.encoding !== "base64") throw new Error(`GitHub sent blob ${oid} as ${String(blob.encoding)}`);
-			return Uint8Array.from(atob(string(blob.content).replace(/\n/g, "")), (char) => char.charCodeAt(0));
-		},
-		async mergeBase(a, b) {
+		/** The merge base of two commits, or null when they have none, or several. */
+		async mergeBase(a: string, b: string) {
 			const compared = await compare(a, b);
 			if (compared.merge_base_commit == null) return null;
 			const base = string(object(compared.merge_base_commit).sha);
@@ -74,10 +76,5 @@ export function history(github: GitHubReader, repository: Repository & { base: s
 				throw new Error(`GitHub sent no commit counts comparing ${a} with ${b}`);
 			return lacks === compared.behind_by ? base : null;
 		},
-		async onBase(sha) {
-			const status = (await compare(encodeURIComponent(repository.base), sha)).status;
-			return status === "behind" || status === "identical";
-		},
 	};
-	return github.localHistory?.(remote, repository.base, repository.baseSha) ?? remote;
 }

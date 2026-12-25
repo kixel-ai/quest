@@ -7,12 +7,13 @@ import { tempDir } from "./fixture";
 import { describe, expect, mock, test } from "bun:test";
 import { type HeldPull, type HoldEnds, Refusal, withoutHandBack } from "@kixel-ai/quest-core";
 import { commit, git, gitRoutes } from "@kixel-ai/quest-core/test/git-history";
-import type { GitHubDependencies, ObjectValue } from "@kixel-ai/quest-github/client";
+import type { BaseMergeReaches, GitHubDependencies, ObjectValue } from "@kixel-ai/quest-github/client";
 import { object } from "@kixel-ai/quest-github/client";
 import { attestation, bodyDigest, reviewTarget } from "@kixel-ai/quest-github/review-trust";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
+import { baseMergeReaches } from "../src/pr/base-merge";
 import { finish, land, release, take } from "../src/pr/hold";
 import * as landedModule from "../src/pr/landed";
 import { retirementBody } from "../src/pr/retire";
@@ -128,6 +129,8 @@ class FakePull {
 	};
 	/** A real repository's commits, trees, blobs, and comparisons other than the head's with the base. */
 	git?: (url: URL, init?: RequestInit) => Promise<Response | undefined>;
+	/** Without a repository, every commit is an ordinary one, merging nothing. */
+	baseMergeReaches: BaseMergeReaches = async () => false;
 	private clock = Date.parse("2026-10-21T12:00:00Z");
 
 	/** Add a label as GitHub does: re-adding one already on the PR records no event. */
@@ -151,6 +154,7 @@ class FakePull {
 			token: "token",
 			quota: "wait",
 			warn: (message) => warnings.push(message),
+			baseMergeReaches: (merges) => this.baseMergeReaches(merges),
 		};
 	}
 
@@ -207,9 +211,8 @@ class FakePull {
 		const compared = /^\/repos\/example\/project\/compare\/[\w-]+\.\.\.(\w+)$/.exec(url.pathname);
 		const routed = compared?.[1] === this.head ? undefined : await this.git?.(url, init);
 		if (routed) return routed;
-		// Without a repository, every commit is an ordinary one, merging nothing.
-		const read = /^\/repos\/example\/project\/git\/commits\/(\w+)$/.exec(url.pathname);
-		if (read) return json(200, { sha: read[1], tree: { sha: "0".repeat(40) }, parents: [{ sha: FORK }] });
+		if (/^\/repos\/example\/project\/git\/ref\/heads\/[\w-]+$/.test(url.pathname))
+			return json(200, { object: { sha: this.base } });
 		if (compared && new Headers(init.headers).get("Accept") === "application/vnd.github.diff")
 			return this.unrenderable.has(compared[1]!)
 				? json(406, { message: "diff too large" })
@@ -2310,6 +2313,7 @@ describe("merge --land of a head changing a protected path", () => {
 		const merged = git(dir, "rev-parse", "HEAD");
 		const pull = new FakePull();
 		pull.git = gitRoutes(dir);
+		pull.baseMergeReaches = baseMergeReaches(dir, () => {});
 		pull.head = merged;
 		pull.files = ["quest/x.md", WORKFLOW];
 		review(pull, reviewed);
@@ -2325,10 +2329,11 @@ describe("merge --land of a head changing a protected path", () => {
 	test("says why when reading the head's merges of the base failed", async () => {
 		const pull = guarded();
 		review(pull, OLD);
-		pull.git = async (url) =>
-			url.pathname.includes("/git/commits/") ? Response.json({ message: "Not Found" }, { status: 404 }) : undefined;
+		pull.baseMergeReaches = async () => {
+			throw new Error("no remote names it");
+		};
 		expect(await refused(land_(pull))).toContain(
-			`since ${WHY}, and no quest review status covers it (GitHub lists none on ${HEAD}) (cannot check whether ${HEAD} only merged the base since ${OLD}: GitHub HTTP 404 for /repos/example/project/git/commits/${HEAD}`,
+			`since ${WHY}, and no quest review status covers it (GitHub lists none on ${HEAD}) (cannot check whether ${HEAD} only merged the base since ${OLD}: no remote names it)`,
 		);
 	});
 

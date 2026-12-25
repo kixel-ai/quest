@@ -105,7 +105,6 @@ export {
 	type AlertUpload,
 	parseAlertEvents,
 } from "./alerts";
-export { BaseMerges, type History, type TreeEntry } from "./base-merge";
 export {
 	type BreakageRecord,
 	breakageKey,
@@ -334,7 +333,7 @@ export {
 	type WorkspaceKind,
 	workspaceRoot,
 } from "./manifest";
-export { type Chunk, type Clean, type Conflict, LABELS, merge, render, resolveConflicts } from "./merge";
+export { type Chunk, type Clean, type Conflict, LABELS, render, resolveConflicts } from "./merge";
 export { comparePaths, normalize } from "./path";
 export {
 	INSTRUCTIONS,
