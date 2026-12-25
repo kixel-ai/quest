@@ -1,4 +1,7 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Pull } from "@kixel-ai/quest-test-support/github";
+import { type Alert, Alerts } from "../src/land-alerts";
 import { type Forge, git, members, queued, type queueSetup, report } from "./land-shared";
 
 export type Context = ReturnType<typeof queueSetup>;
@@ -44,3 +47,18 @@ export function picks(forge: Forge, count: number): Pull[] {
 		),
 	);
 }
+
+/** Alerts a daemon started on `state` raises, which wait there for their grace. */
+export const startAlerts = (state: string) =>
+	new Alerts({ url: "https://alerts.example/alerts", token: "secret" }, state, {
+		fetch,
+		now: () => 0,
+		warn: () => {},
+		stillDue: async () => true,
+	});
+
+/** The bodies of the alerts waiting in `state`. */
+export const alertBodies = (state: string) =>
+	Object.values(
+		JSON.parse(readFileSync(join(state, "alerts.json"), "utf8")) as Record<string, { pending: { alert: Alert } }>,
+	).map(({ pending }) => pending.alert.body);

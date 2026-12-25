@@ -26,14 +26,7 @@ export function registerResolve(cli: Cli): void {
 		.option("--base-label <label>", "Ancestor conflict label (git's %S; default: base)")
 		.option("--theirs-label <label>", "Their conflict label (git's %Y; default: theirs)")
 		.action(async (ours: string, base: string, theirs: string, options: ResolveOptions) => {
-			const { BinaryFile, resolveFile } = await import("../quest/resolve");
-			try {
-				if (resolveFile(ours, base, theirs, options) > 0) outcome.code = 1;
-			} catch (error) {
-				warn(error instanceof Error ? error.message : String(error));
-				// Exit 1 means conflicts remain, so git keeps both sides of a binary file; above it sends the
-				// driver to git merge-file.
-				outcome.code = error instanceof BinaryFile ? 1 : 2;
-			}
+			const { resolveStatus } = await import("../quest/resolve");
+			outcome.code = resolveStatus([ours, base, theirs], options, warn);
 		});
 }

@@ -151,7 +151,7 @@ SELECT harness, session, start, arm, cohort, pulls, tupleElement(m, 'model') AS 
 	if(id = 0, repository, '') AS unresolved
 FROM v_sessions
 LEFT ARRAY JOIN models AS m
-WHERE role IN ('implementing', 'iterating')
+WHERE hasAny(roles, ['implementing', 'iterating'])
 COMMENT 'Implementing and iterating sessions'' spend per model, by resolved repository ID (`id`, else its name as `unresolved`); `cost` is the session''s whole spend on the model, over all its `pulls`';
 
 -- 0056's ui_spend split by each session's v_sized_sessions size.

@@ -142,22 +142,30 @@ COMMENT 'Each landed PR once per landing with the head its passing or accepted r
 
 -- Each reviewer seat's returns on each PR it reviewed, under the model and effort that ran it and the PR's quest size
 -- (else the level its session was routed at): its rounds and their cost, as the reviewing session's split over its
--- rounds plus its sub-agents' shares; its findings net of superseded copies carried into later rounds, by outcome as
+-- rounds plus the shares of its sub-agents at any depth; its findings net of superseded copies carried into later rounds, by outcome as
 -- v_finding_outcomes settles them, superseded and unobserved (open) ones apart, each credited to the round that raised
 -- it, whichever round kept it open; whether another seat reviewed one of
 -- its heads (`shared`); whether it scored a round 0 to 3, the wrong approach; its fixed findings no other seat
 -- raised on the same head within 3 lines (`unique_fixed`), counted only on heads another seat reviewed; and the escaped
--- bugs later found naming the PR, which it missed. `sub_cost` prices its cost on a $200 subscription, as ui_reviewers
--- did, which this replaces.
+-- bugs later found naming the PR, which it missed. `sub_cost` prices each model it and its sub-agents ran on a $200
+-- subscription; `sub_cost_complete` is false where any of that spend has no multiplier.
 CREATE OR REPLACE VIEW ui_reviewer_pulls AS
 WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
 	(SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders,
 	(SELECT multipliers FROM v_subscription_multipliers) AS multipliers,
+	-- Each sub-agent between a reviewer and a deeper one, with its parent: few or none, so one scalar holds them all.
+	(
+		SELECT mapFromArrays(groupArray(concat(harness, ':', session)), groupArray(concat(harness, ':', assumeNotNull(parent))))
+		FROM v_sessions
+		WHERE notEmpty(parent) AND role = 'reviewing'
+			AND (harness, session) IN (SELECT harness, assumeNotNull(parent) FROM v_sessions WHERE notEmpty(parent) AND role = 'reviewing')
+			AND (harness, session) NOT IN (SELECT harness, session FROM v_review_rounds)
+	) AS ancestors,
 rounds AS (
 	SELECT *, count() OVER (PARTITION BY harness, session) AS session_rounds,
 		count() OVER (PARTITION BY harness, session, id, unresolved) AS repository_rounds,
 		count() OVER (PARTITION BY harness, session, id, unresolved, number) AS pull_rounds
-	FROM v_review_rounds
+	FROM v_review_rounds WHERE seat != 'shadow'
 ),
 findings AS (
 	SELECT f.id AS id, f.unresolved AS unresolved, f.number AS number, r.harness AS harness, r.session AS session,
@@ -202,19 +210,35 @@ by_round AS (
 	LEFT JOIN raised AS g ON (g.id, g.unresolved, g.number, g.head) = (f.id, f.unresolved, f.number, f.head)
 	GROUP BY id, unresolved, number, harness, session, round
 ),
+-- Each session's spend at its own models' multipliers, capped at the session's total as ui_spend caps it.
+priced AS (
+	SELECT *, arraySum(m -> tupleElement(m, 'cost'), models) AS recorded, if(recorded > cost, cost / recorded, 1) AS scale,
+		arrayFilter(m -> mapContains(multipliers, ifNull(tupleElement(m, 'model'), '')), models) AS known,
+		cost_complete AND cost - recorded <= 1e-9
+			AND arrayAll(m -> tupleElement(m, 'cost') = 0 OR mapContains(multipliers, ifNull(tupleElement(m, 'model'), '')), models)
+			AS sub_complete,
+		if(empty(known) AND NOT sub_complete, NULL,
+			scale * arraySum(m -> tupleElement(m, 'cost') / multipliers[ifNull(tupleElement(m, 'model'), '')], known)) AS sub_cost
+	FROM v_priced_sessions
+),
 reviewing AS (
-	SELECT *, if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
+	SELECT *,
+		-- Eight hops up at most, so a cycle ends. A session with rounds of its own is no hop.
+		substring(arrayFold((at, _) -> if(mapContains(ancestors, at), ancestors[at], at), range(8),
+			concat(harness, ':', assumeNotNull(parent))), length(harness) + 2) AS reviewer,
+		if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
 		if(id = 0, repository, '') AS unresolved
-	FROM v_priced_sessions WHERE notEmpty(parent) AND role = 'reviewing'
+	FROM priced WHERE notEmpty(parent) AND role = 'reviewing'
 ),
 children AS (
-	SELECT harness, assumeNotNull(parent) AS reviewer, id, unresolved, number, sum(cost / length(pulls)) AS cost,
-		min(cost_complete) AS cost_complete
+	SELECT harness, reviewer, id, unresolved, number, sum(cost / length(pulls)) AS cost, min(cost_complete) AS cost_complete,
+		sumOrNull(sub_cost / length(pulls)) AS sub_cost, min(sub_complete) AS sub_complete
 	FROM reviewing ARRAY JOIN pulls AS number
 	GROUP BY harness, reviewer, id, unresolved, number
 ),
 unscoped AS (
-	SELECT harness, assumeNotNull(parent) AS reviewer, id, unresolved, sum(cost) AS cost, min(cost_complete) AS cost_complete
+	SELECT harness, reviewer, id, unresolved, sum(cost) AS cost, min(cost_complete) AS cost_complete,
+		sumOrNull(sub_cost) AS sub_cost, min(sub_complete) AS sub_complete
 	FROM reviewing WHERE empty(pulls)
 	GROUP BY harness, reviewer, id, unresolved
 ),
@@ -246,13 +270,16 @@ SELECT multiIf(r.id = 0, r.unresolved, mapContains(names, r.id), names[r.id],
 	(max(h.seats) > 1)::Bool AS shared,
 	(countIf(r.score <= 3) > 0)::Bool AS wrong_approach, any(ifNull(b.bugs, 0)) AS missed_bugs,
 	sum(s.cost / r.session_rounds + c.cost / r.pull_rounds + u.cost / r.repository_rounds) AS cost,
-	if(mapContains(multipliers, r.model), cost / multipliers[r.model], NULL) AS sub_cost,
+	sumOrNull(arrayReduce('sumOrNull', [s.sub_cost / r.session_rounds, c.sub_cost / r.pull_rounds,
+		u.sub_cost / r.repository_rounds])) AS sub_cost,
+	(countIf(s.session = '' OR NOT s.sub_complete OR (c.reviewer != '' AND NOT c.sub_complete)
+		OR (u.reviewer != '' AND NOT u.sub_complete)) = 0)::Bool AS sub_cost_complete,
 	countIf(s.session = '' OR NOT s.cost_complete OR (c.reviewer != '' AND NOT c.cost_complete)
 		OR (u.reviewer != '' AND NOT u.cost_complete)) AS incomplete_rounds
 FROM rounds AS r
 LEFT JOIN by_round AS o ON (o.id, o.unresolved, o.number, o.harness, o.session, o.round)
 	= (r.id, r.unresolved, r.number, r.harness, r.session, r.round)
-LEFT JOIN v_priced_sessions AS s ON s.harness = r.harness AND s.session = r.session
+LEFT JOIN priced AS s ON s.harness = r.harness AND s.session = r.session
 LEFT JOIN children AS c ON c.harness = r.harness AND c.reviewer = r.session AND c.id = r.id
 	AND c.unresolved = r.unresolved AND c.number = r.number
 LEFT JOIN unscoped AS u ON u.harness = r.harness AND u.reviewer = r.session AND u.id = r.id
@@ -261,7 +288,6 @@ LEFT JOIN pulls AS p ON (p.id, p.unresolved, p.number) = (r.id, r.unresolved, r.
 LEFT JOIN landed AS l ON (l.id, l.unresolved, l.number) = (r.id, r.unresolved, r.number)
 LEFT JOIN heads AS h ON (h.id, h.unresolved, h.number, h.head) = (r.id, r.unresolved, r.number, r.head)
 LEFT JOIN bugs AS b ON (b.id, b.number) = (r.id, r.number)
-WHERE r.seat != 'shadow'
 GROUP BY r.id, r.unresolved, r.number, size, r.harness, r.model, r.effort, r.seat
 COMMENT 'Dashboard: each reviewer seat''s rounds, API list-price and $200 subscription-effective cost, findings by outcome (superseded and open apart), wrong-approach score, unique fixed catches, and missed escaped bugs on each PR it reviewed';
 

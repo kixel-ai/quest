@@ -115,7 +115,7 @@ export function registerReview(cli: Cli): void {
 					if (Object.entries(options).some(([name, value]) => value !== undefined && !read.includes(name)))
 						throw new UsageError("--reviewers runs no reviewer, so it takes only --json");
 					const { readiness, reviewerEntries, reviewersOutput } = await import("../review/host");
-					outcome.pending = readiness(process.env).then(
+					outcome.pending = readiness(process.env, out.transport).then(
 						(harnesses) => {
 							const reviewers = reviewerEntries();
 							if (options.json) printJson(reviewersOutput, { reviewers, harnesses });
@@ -201,6 +201,7 @@ export function registerReview(cli: Cli): void {
 						},
 						{
 							env: process.env,
+							transport: out.transport,
 							models: (dir, base, branch) => pullModels(dir, base, branch, github),
 							floor: async (pull) => postedFloor(await reviewedPull(pull, { env: process.env, fetch, warn })),
 							posting,

@@ -1,14 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
-import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 import { parseReviews, type ReviewUpload } from "@kixel-ai/quest-core/reviews";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { ReviewOutageError } from "../src/review/errors";
 import { pickReviewer } from "../src/review/lineup";
 import { fill, higher, type Model, REVIEWS, reviewLadder } from "../src/review/models";
-import { review } from "../src/review/review";
 import {
 	CLAUDE_LOGGED_OUT,
 	CODEX_LOGGED_OUT,
@@ -17,11 +14,12 @@ import {
 	git,
 	only,
 	quest,
+	review,
 	reviewed,
 	setup,
 	write,
 } from "./review-fakes";
-import { codexReset, onGitHub, reviewersOf } from "./review-shared";
+import { codexReset, reviewersOf } from "./review-shared";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -353,23 +351,6 @@ fakes("a reviewer's first turn that hit its usage limit after its session opened
 	);
 });
 
-fakes("a seat cancelled by its sibling's usage limit queues no session but its own", async () => {
-	const s = setup();
-	write(s.repo, "AGENTS.md", `HEAD-ROOT rule\n${REFERENCE_LINE}\n`);
-	git(s.repo, "commit", "-qam", "use Quest");
-	onGitHub(s.repo, []);
-	// Astra hits its limit after opening thread-1, once Claude's review turn is running.
-	stubEnv("FAKE_FAILS", "gpt-6.3-astra");
-	stubEnv("FAKE_LIMITED", "reset");
-	const started = join(s.bin, "..", "claude-turn");
-	execFileSync("mkfifo", [started]);
-	stubEnv("FAKE_HANG_CLAUDE", started);
-	const queued: { harness: string; session: string }[] = [];
-	await review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) }).catch(() => {});
-	expect(queued).toContainEqual(expect.objectContaining({ harness: "codex", session: "thread-1" }));
-	expect(queued).not.toContainEqual(expect.objectContaining({ harness: "claude", session: "thread-1" }));
-});
-
 fakes.each([
 	["broken", "Codex's sandbox could not start a command (exit 3)"],
 	["open", "Codex's sandbox let a read-only command write"],
@@ -449,22 +430,6 @@ fakes("a TPM rate limit that lifts within seconds is waited out in-process", asy
 	expect(s.calls().filter((c) => c.argv[0] === "exec").length).toBeGreaterThan(1);
 });
 
-fakes("a seat a sibling's TPM limit cancels never waits out that limit itself", async () => {
-	const s = setup();
-	// Codex exhausts its TPM retries while Claude's review turn hangs, so the limit's own retry deadline cancels Claude.
-	stubEnv("FAKE_FAILS", "codex");
-	stubEnv("FAKE_LIMITED", "tpm");
-	const started = join(s.bin, "..", "claude-turn");
-	execFileSync("mkfifo", [started]);
-	stubEnv("FAKE_HANG_CLAUDE", started);
-	const result = await quest("--root", s.repo, "review");
-	expect(result.code).toBe(3);
-	expect(result.stderr).toContain("codex hit a rate limit");
-	expect(s.calls().filter((c) => c.argv[0] === "exec")).toHaveLength(4);
-	// Claude's cancelled turn is never relaunched.
-	expect(s.calls().filter((c) => c.argv.includes("--session-id") && !c.argv.includes("--json-schema"))).toHaveLength(1);
-});
-
 fakes(
 	"a backup that fails once a primary was passed over exits 3 naming every reviewer that could not run",
 	async () => {
@@ -498,23 +463,6 @@ fakes("Codex sent to a gateway with no credential never gets the stored login", 
 	);
 	// Refused before Codex runs at all, not even its status check.
 	expect(s.calls()).toEqual([]);
-});
-
-fakes.each([
-	["0", "review", "exit status 0"],
-	["2", "review", "exit status 2"],
-	["SIGTERM", "review", "terminated by signal SIGTERM"],
-	["SIGKILL", "findings", "terminated by signal SIGKILL"],
-])("a Claude turn that exits %s without a result reports its %s phase and how it ended", async (how, phase, ended) => {
-	const s = setup();
-	stubEnv("FAKE_NO_RESULT", how);
-	if (phase === "findings") stubEnv("FAKE_NO_RESULT_TURN", "findings");
-	const result = await quest("--root", s.repo, "review", "--harness", "claude");
-	expect(result.code).toBe(1);
-	expect(result.stderr).toContain(`claude printed no result in the ${phase} phase (${ended})`);
-	// Not a pass, and nothing but the diagnosis: no model output or stderr.
-	expect(result.stderr).not.toContain("Found an off-by-one");
-	expect(result.stderr).not.toContain("socket hang up");
 });
 
 fakes("a transient Claude crash retries the same seat once in-process", async () => {

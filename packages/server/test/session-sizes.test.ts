@@ -16,19 +16,25 @@ const NOW = Date.now();
 let db: Connection;
 let reader: Connection;
 
-/** A hand-started session: no route record, so no size, model, or effort. */
-const unrouted = (name: string, start: number, fields: Record<string, unknown> = {}) =>
-	session({
+let started = 0;
+/**
+ * A hand-started session: no route record, so no size, model, or effort. Each starts at its own millisecond, since
+ * Claude sessions sharing one read as snapshots of a single resumed session.
+ */
+const unrouted = (name: string, start: number, fields: Record<string, unknown> = {}) => {
+	const at = start + ++started;
+	return session({
 		repository: REPOSITORY,
 		session: name,
 		size: null,
 		model: null,
 		effort: null,
-		start: iso(start),
-		end: iso(start + 60_000),
+		start: iso(at),
+		end: iso(at + 60_000),
 		cost: 1,
 		...fields,
 	});
+};
 
 beforeAll(async () => {
 	const clickhouse = await sharedClickHouse();

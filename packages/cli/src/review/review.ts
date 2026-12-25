@@ -313,6 +313,7 @@ async function reviewHead(
 		dir,
 		diffs: statePath.replace(/\.json$/, ""),
 		env: deps.env,
+		transport: deps.transport,
 		queued,
 	};
 	const base = { ref: baseRef, sha: baseSha };

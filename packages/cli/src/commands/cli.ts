@@ -6,6 +6,7 @@ import { InputError, Refusal } from "@kixel-ai/quest-core/errors";
 import type { Schema } from "@kixel-ai/quest-protocol/schema";
 import { Command, Option } from "commander";
 import { description } from "../../package.json";
+import type { Transport } from "../review/process";
 import { version } from "../sys/version";
 import { startFlush } from "../telemetry/start-flush";
 import { nonEmpty } from "./arguments";
@@ -17,6 +18,8 @@ export interface Output {
 	stderr(text: string): void;
 	/** The files the running quest executes from, so `review` and `merge` can tell a PR's own build; none under test. */
 	entry?: string[];
+	/** Answers for the reviewers' CLIs under test; child processes run them otherwise. */
+	transport?: Transport;
 }
 
 /** A failure the user caused rather than the command, reported as a usage error. */

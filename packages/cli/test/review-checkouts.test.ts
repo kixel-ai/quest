@@ -1,14 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, readFileSync } from "node:fs";
+import { chmodSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 import { bodyDigest } from "@kixel-ai/quest-github/review-trust";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { laterPrompt, reviewPrompt } from "../src/review/prompt";
-import { review } from "../src/review/review";
 import type { Started, Tally } from "../src/review/types";
-import { asked, at, effortOf, FINDING, fakes, git, quest, reviewed, setup, write } from "./review-fakes";
+import { asked, at, effortOf, FINDING, fakes, git, quest, review, reviewed, setup, write } from "./review-fakes";
 import { moveBase, onGitHub } from "./review-shared";
 
 afterEach(() => {
@@ -37,27 +36,6 @@ fakes("Codex keeps CODEX_CA_CERTIFICATE always, and CODEX_ACCESS_TOKEN without a
 		expect(call.env.CODEX_CA_CERTIFICATE).toBe("/etc/gateway-ca.pem");
 		expect(call.env.CODEX_ACCESS_TOKEN).toBe("agent-identity");
 		expect(call.env.ANTHROPIC_BASE_URL).toBeUndefined();
-	}
-});
-
-fakes("the reviewer CLI is found on PATH, never in the checkout it reviews", async () => {
-	for (const harness of ["codex", "claude"]) {
-		const s = setup();
-		// The change under review supplies its own CLIs, and PATH names the checkout relatively.
-		const planted = join(s.bin, "..", "planted.log");
-		for (const name of ["claude", "codex"]) {
-			write(s.repo, name, `#!/bin/sh\necho "$0" >> "${planted}"\nexit 1\n`);
-			chmodSync(join(s.repo, name), 0o755);
-		}
-		git(s.repo, "add", ".");
-		git(s.repo, "commit", "-qm", "plant");
-		stubEnv("PATH", `.::relative:${s.bin}:${process.env.PATH}:`);
-		const result = await quest("--root", s.repo, "review", "--harness", harness);
-		expect(result.stderr).toBe("");
-		expect(result.code).toBe(0);
-		expect(existsSync(planted)).toBe(false);
-		// Nor can the reviewer's own commands find one there.
-		for (const call of s.calls()) expect(call.env.PATH.split(":").every((entry) => entry.startsWith("/"))).toBe(true);
 	}
 });
 

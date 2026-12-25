@@ -24,4 +24,3 @@ Decided 2026-12-25 (maintainer, `/quest-plan` after Dark Matter accounting audit
 
 - [Replay identical-diff base merges across hosts in quest review](/quest/m0/token-efficiency/cli-cross-host-review-replay.md) - also reads `POST /ingest/pr-state` in `quest review`
 - [Split quest review subcommands, fix exit codes, and decouple engine from recorder](/quest/m1/cli-redesign/review-subcommands-and-engine-split.md) - refactors `review.ts` and `record.ts`
-- [Preserve Claude resume metadata in v_sessions and fix ClickHouse cost and review views](/quest/m0/accounting-accuracy/session-resume-and-view-dedup.md) - also edits `packages/server/migrations/views/reviews.sql`

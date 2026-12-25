@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { parseReviews, type ReviewUpload } from "@kixel-ai/quest-core/reviews";
 import { gitRoutes } from "@kixel-ai/quest-core/test/git-history";
 import { stubEnv, stubGlobal } from "@kixel-ai/quest-test-support/stubs";
-import { git, KIXEL } from "./review-fakes";
+import { git, KIXEL, write } from "./review-fakes";
 
 // Codex prints its reset in the local time zone, which this process shares.
 export const codexReset = new Date(2026, 10, 5, 15, 15).toISOString().replace(".000Z", "Z");
@@ -367,3 +367,12 @@ export function moveBase(repo: string, change: (dir: string) => void): string {
 		if (existsSync(base)) git(repo, "worktree", "remove", "--force", base);
 	}
 }
+
+export function commit(repo: string, text: string) {
+	write(repo, "src/lib.ts", text);
+	git(repo, "commit", "-qam", "edit");
+}
+
+/** The outcomes of the findings Codex raised, since both fakes raise the same ones. */
+export const codex = <T extends { harness?: string }>(outcomes: readonly T[] = []) =>
+	outcomes.filter((each) => each.harness === "codex");

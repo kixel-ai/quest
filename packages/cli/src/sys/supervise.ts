@@ -199,6 +199,8 @@ export interface SuperviseOptions {
 	unit?: string;
 	/** The caller's deadline in milliseconds, past which systemd ends the scope even if this process was killed. */
 	timeout?: number;
+	/** How many milliseconds what outlives a Ctrl-C has to finish. */
+	grace?: number;
 }
 
 /**
@@ -207,7 +209,7 @@ export interface SuperviseOptions {
  * On POSIX the command leads a session of its own, so a terminal's signals reach only Quest, which delivers each
  * exactly once, to every group of that session: a nested gate in it passes the signal on to its own. After a signal,
  * processes that outlive the command get to finish their cleanup, until a second signal kills them; a Ctrl-C
- * bounds that by `CANCEL_GRACE`, since a shell's `&` jobs ignore it.
+ * bounds that by `grace`, since a shell's `&` jobs ignore it.
  *
  * With a `unit`, the command runs in a systemd user scope, which holds even descendants that left its session, in
  * `background.slice`, whose low CPU weight keeps the desktop session ahead of gated work. The scope's own `CPUWeight`
@@ -218,7 +220,7 @@ export async function supervise(
 	command: string[],
 	env: NodeJS.ProcessEnv,
 	cancel: Cancellation,
-	{ nested = false, unit, timeout }: SuperviseOptions = {},
+	{ nested = false, unit, timeout, grace = CANCEL_GRACE }: SuperviseOptions = {},
 ): Promise<number> {
 	if (process.platform === "win32") return job(command, env, cancel);
 	const enclosing = env[SCOPE] && basename(env[SCOPE]);
@@ -256,7 +258,7 @@ export async function supervise(
 	);
 	try {
 		const status = await exit;
-		const drained = cancel.signal.reason === "SIGINT" ? performance.now() + CANCEL_GRACE : Infinity;
+		const drained = cancel.signal.reason === "SIGINT" ? performance.now() + grace : Infinity;
 		while (cancel.signal.aborted && !cancel.kill.aborted && performance.now() < drained) {
 			if (session(pid).length === 0) break;
 			await sleep(DRAIN_MS, undefined, { signal: cancel.kill }).catch(() => {});

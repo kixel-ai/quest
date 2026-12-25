@@ -18,7 +18,7 @@ import { type ReviewHarness, strippedEnvironment } from "./harness";
 import { REVIEWERS } from "./harnesses";
 import { codexSandbox } from "./harnesses/codex";
 import type { Asker, Reply, Turn } from "./harnesses/types";
-import { ended, installed, run } from "./process";
+import { ended, installed, run, type Transport } from "./process";
 import type { Usage } from "./types";
 import { digest, names, set } from "./values";
 
@@ -35,6 +35,8 @@ export interface Cli {
 	unauthorized: string;
 	/** The gateway or provider that each Codex turn carries, if any. */
 	codexRoute?: CodexRoute;
+	/** Runs the CLI's turns. */
+	transport: Transport;
 	/** Stops the review's CLI turns. */
 	signal?: AbortSignal;
 	/** The session a failed or cancelled turn had already opened, which spent tokens before it ended. */
@@ -71,13 +73,13 @@ export async function prepare(
 	harness: ReviewHarness,
 	cwd: string,
 	userEnv: NodeJS.ProcessEnv,
-	signal?: AbortSignal,
+	{ signal, transport = run }: { signal?: AbortSignal; transport?: Transport } = {},
 ): Promise<Cli> {
 	userEnv = withoutHooks(userEnv);
 	const reviewer = REVIEWERS[harness];
 	// A CLI that is not installed passes the seat on as missing, whatever route or sandbox it would take.
 	installed(reviewer.status[0]!, userEnv);
-	if (harness === "codex") await codexSandbox(userEnv, signal);
+	if (harness === "codex") await codexSandbox(transport, userEnv, signal);
 	// A host-managed provider's route and credentials bill the review through the host, so it runs on the stored login.
 	const managed = reviewer.managed?.(userEnv) ?? false;
 	const env = managed ? strippedEnvironment(userEnv) : userEnv;
@@ -111,8 +113,8 @@ export async function prepare(
 		const bounded = signal === undefined ? probe.signal : AbortSignal.any([signal, probe.signal]);
 		try {
 			// A host that cannot run the CLI is that, whatever its login.
-			await reviewer.supported?.(cwd, env, bounded);
-			return (await run(reviewer.status, cwd, env, "", { signal: bounded })).code === 0;
+			await reviewer.supported?.(transport, cwd, env, bounded);
+			return (await transport(reviewer.status, cwd, env, "", { signal: bounded })).code === 0;
 		} finally {
 			clearTimeout(timer);
 		}
@@ -122,36 +124,26 @@ export async function prepare(
 	);
 	const withCredentials = { ...connected, ...pick(env, credentials) };
 	const rejected = `${harness} rejected ${names(credentials)}${through}; replace it, or run \`${reviewer.login}\``;
-	const carried = codexRoute && { codexRoute };
+	const shared = { harness, reviewer, transport, signal, ...(codexRoute && { codexRoute }) };
 	if (provider && !provider.login)
 		return {
-			harness,
-			reviewer,
+			...shared,
 			env: connected,
 			unauthorized: `${harness} was refused by ${provider.name}; fix that provider's credential`,
-			signal,
-			...carried,
 		};
 	if (routes.length > 0) {
 		// Codex's status check ignores CODEX_API_KEY and checks CODEX_ACCESS_TOKEN with OpenAI.
 		if (!gateway && !(await loggedIn(withCredentials)))
 			throw new ReviewerUnavailableError(harness, "logged out", loggedOut);
-		return {
-			harness,
-			reviewer,
-			env: withCredentials,
-			unauthorized: credentials.length > 0 ? rejected : loggedOut,
-			signal,
-			...carried,
-		};
+		return { ...shared, env: withCredentials, unauthorized: credentials.length > 0 ? rejected : loggedOut };
 	}
 	if (await loggedIn(connected)) {
 		const ignored =
 			credentials.length > 0 ? `; quest review strips ${names(credentials)} while a stored login exists` : "";
-		return { harness, reviewer, env: connected, unauthorized: `${loggedOut}${ignored}`, signal, ...carried };
+		return { ...shared, env: connected, unauthorized: `${loggedOut}${ignored}` };
 	}
 	if (credentials.length === 0) throw new ReviewerUnavailableError(harness, "logged out", loggedOut);
-	return { harness, reviewer, env: withCredentials, unauthorized: rejected, signal, ...carried };
+	return { ...shared, env: withCredentials, unauthorized: rejected };
 }
 
 /**
@@ -177,10 +169,10 @@ export async function turn(cli: Cli, call: Turn, cwd: string, model: string, pha
 	const idle = setTimeout(() => expire("idle timeout after 10 minutes"), 10 * 60_000);
 	const limit = setTimeout(() => expire("turn timeout after 20 minutes"), 20 * 60_000);
 	try {
-		let ran: Awaited<ReturnType<typeof run>>;
+		let ran: Awaited<ReturnType<Transport>>;
 		try {
 			const at = call.workspace?.cwd ?? cwd;
-			ran = await run(call.argv, at, { ...cli.env, ...call.env }, call.stdin, {
+			ran = await cli.transport(call.argv, at, { ...cli.env, ...call.env }, call.stdin, {
 				reader: {
 					...reader,
 					line(line) {
@@ -248,7 +240,7 @@ function failure(
 	model: string,
 	reply: Reply,
 	stderr: string,
-	exit: Awaited<ReturnType<typeof run>>,
+	exit: Awaited<ReturnType<Transport>>,
 	phase: string,
 ): Error {
 	if (reply.unsupported !== undefined)

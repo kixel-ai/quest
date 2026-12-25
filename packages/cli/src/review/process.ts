@@ -163,8 +163,17 @@ export async function run(
 	}
 }
 
-/** What `argv` prints to either stream, given no input, run as {@link run} runs a turn. */
-export async function printed(argv: string[], cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal) {
+/** How a review runs each of its CLIs' command lines: {@link run}, unless a test answers in its place. */
+export type Transport = typeof run;
+
+/** What `argv` prints to either stream, given no input, run by `transport` as a turn is. */
+export async function printed(
+	transport: Transport,
+	argv: string[],
+	cwd: string,
+	env: NodeJS.ProcessEnv,
+	signal?: AbortSignal,
+) {
 	let stdout = "";
 	const reader: Reader = {
 		line: (line) => {
@@ -172,7 +181,7 @@ export async function printed(argv: string[], cwd: string, env: NodeJS.ProcessEn
 		},
 		reply: () => ({}),
 	};
-	const { stderr } = await run(argv, cwd, env, "", { reader, signal });
+	const { stderr } = await transport(argv, cwd, env, "", { reader, signal });
 	return `${stdout}${stderr}`;
 }
 

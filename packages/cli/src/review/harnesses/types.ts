@@ -2,6 +2,7 @@
 
 import type { CodexRoute } from "../codex-route";
 import type { LimitKind } from "../errors";
+import type { Transport } from "../process";
 import type { Usage } from "../types";
 
 /** What a turn needs to build its command line. */
@@ -81,7 +82,7 @@ export interface Asker {
 	/** Exits non-zero when the CLI is logged out. */
 	status: string[];
 	/** Throws when this host or install cannot run the CLI as quest confines it, given the directory its status check runs in. */
-	supported?(dir: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void>;
+	supported?(transport: Transport, dir: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void>;
 	/** How the user logs in. */
 	login: string;
 	/** The variable naming the configuration directory, and so the stored login, the status check reads, if any. */
