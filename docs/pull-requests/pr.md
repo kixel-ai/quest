@@ -72,7 +72,7 @@ a rename. It fails if it cannot establish the complete list.
 date), hold change, `quest review` status, or comment by a person with a role in
 the repository. `idleReason` is the first that applies: `abandoned` (your own hold, whose session is
 proven ended), `held`, `queued` (or
-auto-merge on, unless it conflicts or a required check failed), `maintainer` or `outside` (`## Waiting`), `locked` (a review
+auto-merge on, unless it conflicts, a required check failed, or, as `quest status` alone can tell, it was enabled on an older head), `maintainer` or `outside` (`## Waiting`), `locked` (a review
 checkpoint), `outage` (`## Waiting` records only a reviewer outage), `checks`
 (a required check is running), or `actionable`. `quest status` prints both, and
 the age, as `idle <reason> <time> <age>`, and reads more locks: `quest pr list`

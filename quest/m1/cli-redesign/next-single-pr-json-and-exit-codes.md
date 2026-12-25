@@ -31,4 +31,3 @@ Implementation:
 ## Related
 
 - [Consolidate PR lifecycle under quest pr with session-bound holds](/quest/m1/cli-redesign/pr-lifecycle-and-session-holds.md) - moves `status` under `quest pr status`
-- [Unify PR landability evaluation into one pure policy in core](/quest/m1/cli-redesign/pr-policy-evaluator.md) - powers `quest next` classification

@@ -1,0 +1,692 @@
+// What an open PR's facts allow, decided in one place: `quest next`'s triage, `quest status` and `quest pr list`'s idle
+// reason, `quest merge`'s preflight, `quest ready`'s unpicked landing, and `quest-land`'s queue all read the same gates
+// here, each in its own mode. Everything is a pure function of facts its caller read.
+
+import type { AskFirst } from "@kixel-ai/quest-protocol/constants";
+import { refused as causedByRefused } from "./caused";
+import type { FileChange, SecurityPass, Status } from "./forge";
+import { AWAITING_PICK_LABEL } from "./hold";
+import { IDLE_REASONS, type IdleReason, reviewerOutage } from "./idle";
+import { changesCodeowners, protectedHits, protectedReason } from "./paths";
+import { type Decider, decisions, handedBack, sectionText, settlesReview } from "./pr-body";
+import type { CheckedWait } from "./unblocked";
+import { onMaintainer, type Wait } from "./waiting";
+
+/** The commit status `quest review` sets on a PR's head. */
+export const REVIEW_CONTEXT = "quest review";
+/** The check `quest-land` reports a pick's progress through its queue with, which says nothing about the head. */
+export const QUEUE_CHECK = "quest queue";
+
+/** Which question {@link evaluatePr} answers. */
+export type PrMode =
+	/** What a coordinator does next with it. */
+	| "triage"
+	/** Whether a person's pick may land it. */
+	| "manual_land"
+	/** Whether a coordinator's `--auto` pick may. */
+	| "auto_land"
+	/** Whether `quest ready` may land it with nobody picking it. */
+	| "cli_auto_enqueue"
+	/** Whether a pick `quest-land` or GitHub's queue already took still stands. */
+	| "queue_tick";
+
+/** Every reason a triage gives for a PR's next action. */
+export const TRIAGE_BLOCKERS = [
+	"abandoned_hold",
+	"afk_unsure",
+	"auto_merge_off",
+	"awaiting_pick",
+	"caused_by",
+	"changes_requested",
+	"checks_pending",
+	"checks_unreported",
+	"cleared_wait",
+	"conflict",
+	"contributor_pick",
+	"decisions_pending",
+	"failed_checks",
+	"head_moved",
+	"held",
+	"landing_stopped",
+	"maintainer_wait",
+	"manual_dequeue",
+	"mergeability_unknown",
+	"missing_review",
+	"no_write_access",
+	"open_findings",
+	"outside_wait",
+	"parking",
+	"queued",
+	"release",
+	"review_lock",
+	"review_stall",
+	"review_unverified",
+	"reviewer_outage",
+	"security_pass",
+	"security_pass_failed",
+	"signal",
+	"stale_blocked_draft",
+	"stale_review",
+	"unresolved_threads",
+	"unsettled_choices",
+	"writer_steps",
+] as const;
+type TriageCode = (typeof TRIAGE_BLOCKERS)[number];
+/** A triage's reasons, and those only a landing refuses for. */
+type PrBlockerCode =
+	| TriageCode
+	| "ambiguous_method"
+	| "armed"
+	| "ask_first"
+	| "breaking"
+	| "destructive_migration"
+	| "not_open"
+	| "protected_path"
+	| "unlisted_files"
+	| "unreviewed"
+	| "untracked";
+
+/** One reason a PR is not simply landable, and what was seen, such as the failed checks' names. */
+export interface PrBlocker<Code extends PrBlockerCode = PrBlockerCode> {
+	code: Code;
+	detail: string | null;
+}
+
+/** A gate no program can decide, which the coordinator settles before acting. */
+export type PrJudgeGate =
+	| AskFirst
+	| "untracked_feature"
+	| "plan_choices"
+	| "flagged_decisions"
+	| "trivial_edits"
+	| "queue_only_checks"
+	| "landing_stopped"
+	| "manual_dequeue"
+	| "wait_cleared"
+	| "stale_hold";
+
+/** One file of a PR's diff. */
+export interface ChangedFile {
+	path: string;
+	/** Where a rename moved it from. */
+	previous: string | null;
+	change: FileChange;
+	/** The lines it adds; null when GitHub sends no patch for a file it says gains some. */
+	added: string | null;
+}
+
+type Check = Status["checks"]["failing"][number];
+
+/** What decides an open PR's {@link IdleReason}. */
+export interface IdleFacts {
+	/** The hold labels on it, which other sessions hold it by. */
+	holds: readonly { label: string; age?: string | null }[];
+	/** Its starter still holds this draft, not handed back; null otherwise. */
+	starterHold: { age?: string } | null;
+	/** The session behind that hold is proven ended. */
+	abandoned: boolean;
+	/** Its merge queue entry, or null outside one. */
+	mergeQueue: object | null;
+	/** Auto-merge is on, and the head it was enabled on, or null when that cannot be told. */
+	autoMerge: { head: string | null } | null;
+	/** `mergeable`, `conflicting`, or `unknown`. */
+	mergeable: string;
+	head: string;
+	/** Its checks still counting, failed and running. */
+	checks: {
+		failing: readonly Pick<Check, "name" | "required">[];
+		pending: readonly Pick<Check, "name" | "required">[];
+	};
+	/** What its body hands back. */
+	waits: readonly Wait[];
+	/** A review checkpoint locks it until the user picks. */
+	locked?: boolean;
+}
+
+/** What landing a pick turns on, from `quest merge`'s preflight to the queue. */
+export interface LandFacts extends IdleFacts {
+	state: Status["state"];
+	/** The head its caller decided on, which must still be its head. */
+	picked: string;
+	/** It carries the label that leaves its landing to a person's pick. */
+	awaitingPick?: boolean;
+	body: string;
+	/** The unsettled `AFK (unsure)` items in its body. */
+	afkUnsure?: number;
+	reviewDecision: string | null;
+	checks: Pick<Status["checks"], "failing" | "pending">;
+	signals: Status["signals"];
+	/** Why its head needs a review of its own diff before it lands, or null. */
+	unreviewed: string | null;
+	/** Why a contributor's head lacks a security pass, or null. */
+	uncleared: string | null;
+	/** Whether the review that counts flagged decisions; null or absent when none counts. */
+	decisions?: Status["decisions"] | null;
+	/** Whoever wrote its body can push, or is an installed App, so its `## Decisions` are to be believed. */
+	trusted: boolean;
+	/** `park` for one that only parks a quest, which no review judges. */
+	routine?: "plan" | "park" | null;
+}
+
+/** Everything any mode decides from. */
+export interface PrFacts extends Omit<LandFacts, "unreviewed" | "uncleared" | "trusted" | "waits" | "routine"> {
+	draft: boolean;
+	branch: string;
+	author: Status["author"];
+	waits: readonly CheckedWait[];
+	checks: Omit<Status["checks"], "expected"> & {
+		/** The checks nothing reports yet, and where the base's workflows run each. */
+		expected: (Check & { runs: "pull" | "queue" | "unknown" })[];
+	};
+	threads: Status["threads"];
+	/** Its base refuses a head with unresolved review threads. */
+	resolvesThreads: boolean;
+	reviewRecord: Status["reviewRecord"];
+	reviewUnread?: string;
+	securityPass: SecurityPass | null;
+	securityPassExempt: boolean;
+	landingStopped: Status["landingStopped"];
+	idleSince: string | null;
+	/** Why its base lands nothing without a pick, or null when it does. */
+	optOut: string | null;
+	/** What kind of planning PR it is, when it is one that needs no pick of its own. */
+	routine: "plan" | "park" | null;
+	/** A base quest, or a skill of the base's own, covers it. */
+	tracked: boolean;
+}
+
+/** What `triage` needs of an open PR beyond {@link PrFacts}. */
+export interface TriageFacts extends Omit<PrFacts, "state"> {
+	/** The paths it changes. */
+	files: readonly string[];
+	/** Who is asking, and whether they can push. */
+	viewer: { login: string; push: boolean };
+	/** Why its failing review stopped converging since a writer last commented, or null while it has not. */
+	stall: string | null;
+	/** What parking a draft its waits have long blocked comes to: running it, or waiting for the PR already doing so. */
+	parking: { code: "stale_blocked_draft" | "parking"; detail: string } | null;
+}
+
+/** What `cli_auto_enqueue` needs beyond {@link PrFacts}. */
+export interface EnqueueFacts extends Omit<PrFacts, "checks" | "waits" | "picked" | "abandoned"> {
+	checks: Status["checks"];
+	title: string;
+	/** Its head is in the base repository itself. */
+	inBase: boolean;
+	/** Null when GitHub cannot list them all. */
+	files: ChangedFile[] | null;
+	/** The base has a required check or a merge queue, so landing waits for what still runs. */
+	gated: boolean;
+	/** The base has a merge queue or `quest land`, which tests the head again before it lands. */
+	queued: boolean;
+	/** Landing needs a method only the repository's own instructions name. */
+	ambiguousMethod: boolean;
+}
+
+/** What a coordinator does with a PR. */
+type TriageAction = "merge_candidate" | "dispatch_iterate" | "dispatch_review" | "ask_human" | "wait";
+
+/** What {@link evaluatePr} decides. */
+interface PrVerdict<Action, Code extends PrBlockerCode = PrBlockerCode> {
+	action: Action;
+	/** What it waits on, from the same facts. */
+	idleReason: IdleReason;
+	/** Why, most pressing first; a landing has none, and a `merge_candidate` only stops its coordinator must judge. */
+	blockers: PrBlocker<Code>[];
+	/** The gates left to the coordinator, only in `triage`. */
+	judge: PrJudgeGate[];
+}
+
+/** What a `triage` decides. */
+export interface TriageVerdict extends PrVerdict<TriageAction, TriageCode> {
+	/** Whether `/quest-afk` may decide an `ask_human` itself. */
+	decidable: boolean;
+	/** The waits it turned on, none when it stopped before believing the body. */
+	waits: readonly CheckedWait[];
+}
+
+/** Branches that plan quests rather than implement one. */
+export const PLANNING = /^quest-(?:plan|import)\//;
+/** Documentation no quest needs to plan, unlike instructions agents load. */
+const DOCUMENT = /^(?:docs\/(?!(?:.*\/)?(?:AGENTS|CLAUDE|GEMINI|SKILL)\.md$).+|README)\.md$/;
+const RELEASE_BRANCH = /^release-plz-/;
+/** Landing stops a person made, which end the merge pick. */
+const MANUAL = ["manual", "manually_disabled"];
+/** Landing stops whose cause the PR's own state shows, so one it no longer shows is over. */
+const SHOWN = [
+	"afk_unsure",
+	"caused_by",
+	"changes_requested",
+	"merge_conflict",
+	"security_pass",
+	"unanswered_signal",
+	"unresolved_conversations",
+	"unreviewed",
+];
+/** Landing stops an iterate repairs. */
+const REPAIRS = [
+	"merge_conflict",
+	"failed_checks",
+	"checks_timed_out",
+	"unanswered_signal",
+	"changes_requested",
+	"unresolved_conversations",
+];
+/** A title that marks a breaking change, as `feat!:` or `feat(api)!:` does. */
+const BREAKING = /^[^:]*!(?:\([^)]*\))?:/;
+const MIGRATION = /\.sql$|(?:^|\/)migrations?\//i;
+const GAP = String.raw`(?:\s|/\*[\s\S]*?\*/|--[^\n]*\n)+`;
+const DESTRUCTIVE = new RegExp(String.raw`\bDROP${GAP}(?:TABLE|COLUMN)\b|\bTRUNCATE\b`, "i");
+
+/**
+ * The `## Decisions` labels that leave a choice on a `quest-plan/*` or `quest-import/*` PR unpicked, so it asks. Whether
+ * an unflagged `Triage:` pick counts as settled is the maintainer's open question; it does today, and adding `triage`
+ * here makes those PRs ask.
+ */
+const UNPICKED: Decider[] = ["agent", "afk", "afk-unsure"];
+
+/** Whether `body`'s `## Decisions` has an item by one of `deciders`. */
+const decided = (body: string, deciders: readonly Decider[]): boolean =>
+	decisions(body).some(({ by }) => by !== null && deciders.includes(by));
+
+/**
+ * Whether `body`'s `## Review` lists a decision a review flagged. A pass from another clone does not know what the PR's
+ * earlier rounds flagged, so this counts beside its status.
+ */
+const listsReview = (body: string): boolean => (sectionText(body, "Review") ?? "").trim() !== "";
+
+/**
+ * Whether `body` lists what a review flagged and records a maintainer decision, without which nothing lands unattended.
+ * {@link settlesReview} asks more, that an entry name each item's place, and so always implies this: a body that passes
+ * only this one is a candidate whose coordinator must still judge `flagged_decisions`.
+ */
+const settled = (body: string): boolean => listsReview(body) && decided(body, ["maintainer"]);
+
+const blocker = <Code extends PrBlockerCode>(code: Code, detail: string | null = null): PrBlocker<Code> => ({
+	code,
+	detail,
+});
+const named = (checks: readonly { name: string }[]): string => checks.map(({ name }) => name).join(", ");
+const held = ({ holds, starterHold }: Pick<IdleFacts, "holds" | "starterHold">) =>
+	holds.length > 0 || starterHold !== null;
+/** The failed checks that say something about the head, unlike the queue's report. */
+const failing = <T extends { name: string }>(checks: { failing: readonly T[] }): T[] =>
+	checks.failing.filter(({ name }) => name !== QUEUE_CHECK);
+
+/** Whether auto-merge is on an older head than the PR's, which lands only once enabled again. */
+export const armedElsewhere = ({ autoMerge, head }: Pick<IdleFacts, "autoMerge" | "head">): boolean =>
+	autoMerge !== null && autoMerge.head !== null && autoMerge.head !== head;
+
+/** Whether it is queued, or auto-merge will queue it: that stays on through a conflict, a failed required check, and a push. */
+const queued = (facts: Pick<IdleFacts, "mergeQueue" | "autoMerge" | "head" | "mergeable" | "checks">): boolean =>
+	facts.mergeQueue !== null ||
+	(facts.autoMerge !== null &&
+		!armedElsewhere(facts) &&
+		facts.mergeable !== "conflicting" &&
+		!failing(facts.checks).some(({ required }) => required));
+
+/** Whether a local review counts for the head. */
+export const reviewCounts = ({ reviewRecord }: Pick<Status, "reviewRecord">): boolean =>
+	reviewRecord?.localReview === true && (reviewRecord.state === "current" || reviewRecord.state === "diff-identical");
+
+/** The first of {@link IDLE_REASONS} that applies. A wait recording a reviewer outage counts only as `outage`. */
+export function idleReason(facts: IdleFacts): IdleReason {
+	const others = facts.waits.filter((wait) => !reviewerOutage(wait));
+	const applies: Record<IdleReason, boolean> = {
+		abandoned: held(facts) && facts.abandoned,
+		held: held(facts),
+		queued: queued(facts),
+		maintainer: others.some(onMaintainer),
+		outside: others.length > 0,
+		locked: facts.locked === true,
+		outage: facts.waits.length > 0,
+		checks: facts.checks.pending.some(({ required }) => required),
+		actionable: true,
+	};
+	return IDLE_REASONS.find((reason) => applies[reason])!;
+}
+
+/** The gates landing a pick shares, whoever picked it. Each reads only its own facts, and passes one its caller has not read yet. */
+const LAND_GATES = {
+	not_open: ({ state }) => (state !== undefined && state !== "open" ? blocker("not_open", state) : null),
+	head_moved: ({ head, picked }) =>
+		head !== undefined && picked !== undefined && head.toLowerCase() !== picked.toLowerCase()
+			? blocker("head_moved", head)
+			: null,
+	awaiting_pick: ({ awaitingPick }) => (awaitingPick ? blocker("awaiting_pick", AWAITING_PICK_LABEL) : null),
+	held: ({ holds = [], starterHold = null }) =>
+		held({ holds, starterHold }) ? blocker("held", holds[0]?.label ?? null) : null,
+	caused_by: ({ body }) => {
+		const why = body === undefined ? null : causedByRefused(body);
+		return why === null ? null : blocker("caused_by", why);
+	},
+	afk_unsure: ({ afkUnsure = 0 }) => (afkUnsure > 0 ? blocker("afk_unsure", String(afkUnsure)) : null),
+	failed_checks: ({ checks }) => {
+		const failed = checks === undefined ? [] : failing(checks);
+		return failed.length > 0 ? blocker("failed_checks", named(failed)) : null;
+	},
+	changes_requested: ({ reviewDecision }) =>
+		reviewDecision === "changes_requested" ? blocker("changes_requested") : null,
+	signal: ({ signals = [] }) =>
+		signals.length > 0 ? blocker("signal", signals.map(({ url }) => url).join(", ")) : null,
+	unreviewed: ({ unreviewed = null }) => (unreviewed !== null ? blocker("unreviewed", unreviewed) : null),
+	security_pass: ({ uncleared = null }) => (uncleared !== null ? blocker("security_pass", uncleared) : null),
+	// A contributor could write the entry that settles it themselves.
+	decisions_pending: ({ decisions, body = "", trusted = false, routine }) =>
+		decisions === "pending" && !(trusted && (routine === "park" || settled(body)))
+			? blocker("decisions_pending")
+			: null,
+} satisfies Record<string, (facts: Partial<LandFacts>) => PrBlocker | null>;
+
+const PICK_GATES = [
+	"not_open",
+	"head_moved",
+	"held",
+	"caused_by",
+	"afk_unsure",
+	"failed_checks",
+	"signal",
+	"unreviewed",
+	"security_pass",
+] as const;
+
+/** The gates each landing mode applies, in the order its caller reports them. */
+const LAND_ORDER: Record<"manual_land" | "auto_land" | "queue_tick", readonly (keyof typeof LAND_GATES)[]> = {
+	manual_land: PICK_GATES,
+	auto_land: ["not_open", "head_moved", "awaiting_pick", ...PICK_GATES.slice(2), "decisions_pending"],
+	// The pick already passed the rest, or the queue's own required checks decide them.
+	queue_tick: ["held", "afk_unsure", "changes_requested", "caused_by", "signal", "unreviewed", "security_pass"],
+};
+
+/**
+ * What `facts` allow in `mode`. The landing modes take the facts read so far, so a caller stops at the first refusal
+ * before it pays for the next read; it lands only once it evaluated them all.
+ */
+export function evaluatePr(facts: TriageFacts, mode: "triage"): TriageVerdict;
+export function evaluatePr(facts: EnqueueFacts, mode: "cli_auto_enqueue"): PrVerdict<"land" | "refuse">;
+export function evaluatePr(
+	facts: Partial<LandFacts>,
+	mode: "manual_land" | "auto_land" | "queue_tick",
+): PrVerdict<"land" | "refuse">;
+export function evaluatePr(
+	facts: TriageFacts | EnqueueFacts | Partial<LandFacts>,
+	mode: PrMode,
+): PrVerdict<TriageAction | "land" | "refuse"> {
+	const idle = idleReason({
+		holds: [],
+		starterHold: null,
+		abandoned: false,
+		mergeQueue: null,
+		autoMerge: null,
+		mergeable: "unknown",
+		head: "",
+		checks: { failing: [], pending: [] },
+		waits: [],
+		...facts,
+	});
+	if (mode === "triage") {
+		return { idleReason: idle, judge: [], decidable: false, waits: [], ...triage(facts as TriageFacts) };
+	}
+	const blockers =
+		mode === "cli_auto_enqueue"
+			? enqueueBlockers(facts as EnqueueFacts)
+			: LAND_ORDER[mode].flatMap((gate) => LAND_GATES[gate](facts as Partial<LandFacts>) ?? []);
+	return { action: blockers.length > 0 ? "refuse" : "land", idleReason: idle, blockers, judge: [] };
+}
+
+/** Why `quest ready` leaves a PR for a pick, each detail a clause that says so. It settles nothing by judgment, so each gate fails closed. */
+function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
+	const { files, body, routine, reviewRecord: record, landingStopped } = facts;
+	const parks = routine === "park";
+	const failed = failing(facts.checks);
+	// Without a queue, GitHub merges once the required checks pass, whatever else still runs.
+	const optional = facts.queued ? [] : facts.checks.pending.filter(({ required }) => !required);
+	const caused = LAND_GATES.caused_by(facts);
+	const paths = (files ?? []).flatMap(({ path, previous }) => (previous === null ? [path] : [path, previous]));
+	const guarded =
+		protectedReason(paths) ??
+		paths
+			.filter((path) => changesCodeowners([path]) || /(?:^|\/)quest\.toml$/.test(path))
+			.map((path) => `it changes ${path}`)[0];
+	const migrations = (files ?? []).filter(({ path }) => MIGRATION.test(path));
+	const unread = migrations.find(({ added }) => added === null);
+	const destroys = migrations.find(({ added }) => added !== null && DESTRUCTIVE.test(added));
+	const unattested = (): PrBlocker | false => {
+		if (record?.state !== "current" || !record.localReview)
+			return blocker("missing_review", "no passing quest review is on its exact head");
+		if (record.askFirst === null) return blocker("ask_first", "its review attests nothing about the Ask first gates");
+		return (
+			record.askFirst.length > 0 &&
+			blocker("ask_first", `its review tripped Ask first gates: ${record.askFirst.join(", ")}`)
+		);
+	};
+	const gates: (PrBlocker | false)[] = [
+		facts.optOut !== null && blocker("auto_merge_off", facts.optOut),
+		(facts.state !== "open" || facts.draft) &&
+			blocker("not_open", `the PR is ${facts.draft ? "a draft" : facts.state}`),
+		facts.mergeQueue !== null && blocker("queued", "it is already queued"),
+		facts.autoMerge !== null && blocker("armed", "auto-merge is already on"),
+		held(facts) && blocker("held", "a session holds it"),
+		facts.author?.access !== "write" && blocker("no_write_access", "its author cannot push to the base repository"),
+		routine === null &&
+			!(facts.tracked && facts.inBase) &&
+			blocker("untracked", "no base quest covers it, and it is no settled add-only plan or parked quest"),
+		facts.mergeable !== "mergeable" && blocker("mergeability_unknown", `its mergeability is ${facts.mergeable}`),
+		failed.length > 0 && blocker("failed_checks", `checks failed: ${named(failed)}`),
+		optional.length > 0 &&
+			blocker(
+				"checks_pending",
+				`checks its base does not require are still running, and landing would not wait for them: ${named(optional)}`,
+			),
+		// Its own review status is a check too, and CI that has not started yet lists none.
+		// A parked quest changes no code, and quest check alone judges it.
+		!parks &&
+			!facts.gated &&
+			facts.checks.passed <= (record === null ? 0 : 1) &&
+			blocker(
+				"checks_unreported",
+				"its base requires no check and none has reported, so landing would not wait for one still to start",
+			),
+		facts.ambiguousMethod &&
+			blocker("ambiguous_method", "its repository allows several merge methods, so quest merge must name one"),
+		landingStopped !== null &&
+			MANUAL.includes(landingStopped.reason) &&
+			blocker("manual_dequeue", `${landingStopped.actor} took it out of the queue`),
+		!parks && unattested(),
+		!parks &&
+			(facts.decisions !== "clear" || listsReview(body)) &&
+			blocker("decisions_pending", "its reviews flagged decisions"),
+		facts.locked === true && blocker("review_lock", "an online reviewer's checkpoint locks it"),
+		handedBack(body) && blocker("maintainer_wait", "its body still has a ## Waiting section"),
+		routine === "plan" &&
+			decided(body, UNPICKED) &&
+			blocker("unsettled_choices", "its ## Decisions records choices the maintainer did not pick"),
+		facts.afkUnsure !== 0 && blocker("afk_unsure", "it has unsettled AFK (unsure) decisions"),
+		facts.signals.length > 0 && blocker("signal", `it is held by ${facts.signals.map(({ url }) => url).join(", ")}`),
+		facts.reviewDecision === "changes_requested" && blocker("changes_requested", "a reviewer requested changes"),
+		facts.resolvesThreads &&
+			facts.threads.length > 0 &&
+			blocker("unresolved_threads", "it has unresolved review threads"),
+		caused ?? false,
+		BREAKING.test(facts.title) && blocker("breaking", "its title marks a breaking change"),
+		files === null && blocker("unlisted_files", "it changes more files than GitHub lists"),
+		guarded !== undefined && blocker("protected_path", guarded),
+		unread !== undefined && blocker("destructive_migration", `GitHub sends no diff of the migration ${unread.path}`),
+		destroys !== undefined && blocker("destructive_migration", `${destroys.path} drops or truncates stored data`),
+	];
+	return gates.filter((gate) => gate !== false);
+}
+
+type Triage = Pick<TriageVerdict, "action" | "blockers"> & Partial<TriageVerdict>;
+
+/** The one next action for an open PR, by the first of its gates that applies. */
+function triage(facts: TriageFacts): Triage {
+	const { body, author, waits, viewer, reviewRecord: record, landingStopped: stopped, afkUnsure = 0 } = facts;
+	if (LAND_GATES.head_moved(facts))
+		return { action: "wait", blockers: [blocker("head_moved", `now ${facts.head}; run quest next again`)] };
+	if (queued(facts)) return { action: "wait", blockers: [blocker("queued")] };
+	if (held(facts) && !facts.abandoned) {
+		const [hold] = facts.holds;
+		const since = hold
+			? `${hold.label}, ${hold.age ?? "unknown age"}`
+			: `draft, last active ${facts.starterHold!.age ?? "unknown age"}`;
+		return { action: "wait", blockers: [blocker("held", since)], judge: ["stale_hold"] };
+	}
+
+	const broken = failing(facts.checks).filter(({ name }) => name !== REVIEW_CONTEXT);
+	const findings = facts.checks.failing.some(({ name }) => name === REVIEW_CONTEXT);
+	const threads = facts.resolvesThreads ? facts.threads : [];
+	const faults = [
+		...(facts.mergeable === "conflicting" ? [blocker("conflict")] : []),
+		...(broken.length ? [blocker("failed_checks", named(broken))] : []),
+		...(findings ? [blocker("open_findings")] : []),
+		...facts.signals.map((signal) => blocker("signal", `${signal.kind} ${signal.url}`)),
+		...(threads.length ? [blocker("unresolved_threads", threads.map((thread) => thread.url).join(" "))] : []),
+	];
+	const counted = reviewCounts(facts);
+	// A review may count that this read could not check, so a new one could be a needless round.
+	const unread = counted ? null : (facts.reviewUnread ?? null);
+	const documents = facts.files.length > 0 && facts.files.every((path) => DOCUMENT.test(path));
+	const untracked: PrJudgeGate[] = facts.tracked || documents || facts.securityPassExempt ? [] : ["untracked_feature"];
+	const review = (found: PrBlocker<TriageCode>): Triage => ({
+		action: "dispatch_review",
+		blockers: [found],
+		judge: untracked,
+	});
+	const iterate = (...blockers: PrBlocker<TriageCode>[]): Triage => ({
+		action: "dispatch_iterate",
+		blockers,
+		judge: untracked,
+	});
+	const ask = (...blockers: PrBlocker<TriageCode>[]): Triage => ({ action: "ask_human", blockers });
+
+	const writer = author?.access === "write";
+	const own = !viewer.push && author?.login.toLowerCase() === viewer.login.toLowerCase();
+	if (!viewer.push && !own) return { action: "wait", blockers: [blocker("no_write_access")] };
+	if (!writer && !own && !facts.securityPassExempt) {
+		// Nothing in an untrusted body counts, and only a read-only review may touch the head until a writer takes it over.
+		if (facts.locked) return ask(blocker("review_lock"), ...faults);
+		if (facts.securityPass === "failed") return ask(blocker("security_pass_failed"), ...faults);
+		if (facts.securityPass !== "clear") return review(blocker("security_pass", facts.securityPass ?? "missing"));
+		if (unread !== null && !findings) return { action: "wait", blockers: [blocker("review_unverified", unread)] };
+		if (!counted && !findings) return review(blocker("missing_review"));
+		return { ...ask(blocker("contributor_pick"), ...faults), judge: untracked };
+	}
+
+	const planning = PLANNING.test(facts.branch);
+	// Neither kind is routine from an author who cannot push.
+	const routine = writer ? facts.routine : null;
+	const parks = routine === "park";
+	// `/quest-afk` settles an online reviewer's lock once, recorded as `AFK (unsure)`; a second is the user's.
+	if (facts.locked) return { ...ask(blocker("review_lock"), ...faults), decidable: afkUnsure === 0, waits };
+	// Ahead of its waits, since `/quest-afk` may decide those.
+	if (findings && facts.stall !== null) return { ...ask(blocker("review_stall", facts.stall), ...faults), waits };
+	if (held(facts)) return { ...iterate(blocker("abandoned_hold"), ...faults), waits };
+
+	if (waits.length > 0) {
+		const others = waits.filter((wait) => !reviewerOutage(wait));
+		if (writer && others.length > 0 && facts.parking !== null) {
+			const { code, detail } = facts.parking;
+			const action = code === "parking" ? "wait" : "dispatch_iterate";
+			return { action, blockers: [blocker(code, detail), ...faults], waits };
+		}
+		const maintainer = others.filter(onMaintainer);
+		if (maintainer.length > 0)
+			return {
+				...ask(blocker("maintainer_wait"), ...faults),
+				decidable: maintainer.every((wait) => wait.kind === "decision"),
+				waits,
+			};
+		if (others.length === 0)
+			return { action: "wait", blockers: [blocker("reviewer_outage"), ...faults], judge: ["wait_cleared"], waits };
+		return staleWaits(others)
+			? { ...iterate(blocker("cleared_wait"), ...faults), judge: ["wait_cleared", ...untracked], waits }
+			: { action: "wait", blockers: [blocker("outside_wait"), ...faults], judge: ["wait_cleared"], waits };
+	}
+
+	const requested = LAND_GATES.changes_requested(facts);
+	if (faults.length > 0 || (requested !== null && facts.threads.length > 0))
+		return iterate(
+			...faults,
+			...(requested === null ? [] : [requested]),
+			...(counted ? [] : [unread === null ? blocker("missing_review") : blocker("review_unverified", unread)]),
+		);
+	if (requested !== null) return ask({ ...requested, detail: "every finding is settled" });
+
+	const pending = facts.checks.pending.filter(({ required }) => required);
+	if (pending.length) return { action: "wait", blockers: [blocker("checks_pending", named(pending))] };
+	const expected = facts.checks.expected.filter(({ required }) => required);
+	const unreported = expected.filter(({ runs }) => runs === "pull");
+	if (unreported.length) return { action: "wait", blockers: [blocker("checks_unreported", named(unreported))] };
+
+	if (own) {
+		// The author records the head a local review passed, since they cannot attest it upstream.
+		return sectionText(body, "Validation")?.includes(facts.head)
+			? { action: "wait", blockers: [blocker("writer_steps")] }
+			: { ...review(blocker("missing_review")), judge: [] };
+	}
+	if (unread !== null && !parks) return { action: "wait", blockers: [blocker("review_unverified", unread)] };
+	const edits = record?.localReview === true && record.state === "stale" && !parks;
+	if (!counted && !edits && !parks) return review(blocker("missing_review"));
+	// A protected path takes a new review for every edit, trivial or not.
+	if (edits && (!writer || protectedHits(facts.files).length > 0)) return review(blocker("stale_review", record.head));
+
+	const unsure = LAND_GATES.afk_unsure(facts);
+	if (unsure !== null) return ask(unsure);
+	const listed = writer && listsReview(body);
+	const flagged = (facts.decisions !== "clear" && !parks) || listed;
+	if (planning && ((flagged && !decided(body, ["maintainer"])) || decided(body, UNPICKED)))
+		return ask(blocker("unsettled_choices"));
+	if (flagged && !(writer && settled(body)))
+		return writer && !listed
+			? review(blocker("decisions_pending", "## Review names none"))
+			: ask(blocker("decisions_pending"));
+	const caused = LAND_GATES.caused_by(facts);
+	if (caused !== null) return iterate(caused);
+	if (RELEASE_BRANCH.test(facts.branch)) return ask(blocker("release"));
+
+	const manual = stopped !== null && MANUAL.includes(stopped.reason);
+	const detail = stopped === null ? null : `${stopped.reason} by ${stopped.actor} at ${stopped.at}`;
+	// Any activity since a stop, even a comment, may answer it, so a later candidate still asks.
+	if (stopped !== null && Date.parse(facts.idleSince!) <= Date.parse(stopped.at)) {
+		if (manual) return ask(blocker("manual_dequeue", detail));
+		if (REPAIRS.includes(stopped.reason)) return iterate(blocker("landing_stopped", detail));
+		if (stopped.reason === "unreviewed" || stopped.reason === "security_pass")
+			return review(blocker("landing_stopped", detail));
+		// The body check above already cleared these two.
+		if (stopped.reason !== "caused_by" && stopped.reason !== "afk_unsure")
+			return ask(blocker("landing_stopped", detail));
+	}
+	if (facts.mergeable !== "mergeable")
+		return { action: "wait", blockers: [blocker("mergeability_unknown", "run quest next again")] };
+	// Only a person's pick lands these, and whoever picks still settles every gate a candidate leaves to judge.
+	const awaiting = LAND_GATES.awaiting_pick(facts);
+	const picks = [
+		...(facts.optOut === null ? [] : [blocker("auto_merge_off", facts.optOut)]),
+		...(awaiting === null ? [] : [awaiting]),
+	];
+	const unanswered =
+		stopped === null || SHOWN.includes(stopped.reason)
+			? []
+			: ([manual ? "manual_dequeue" : "landing_stopped"] as const);
+	return {
+		action: picks.length > 0 ? "ask_human" : "merge_candidate",
+		blockers: [...picks, ...unanswered.map((code) => blocker(code, detail))],
+		judge: [
+			"plan_override",
+			"pivot",
+			"trust_boundary",
+			"irreversible",
+			...untracked,
+			...(planning && routine !== "plan" ? (["plan_choices"] as const) : []),
+			...(flagged && !settlesReview(body) ? (["flagged_decisions"] as const) : []),
+			...(edits ? (["trivial_edits"] as const) : []),
+			...(expected.some(({ runs }) => runs === "unknown") ? (["queue_only_checks"] as const) : []),
+			...unanswered,
+		],
+	};
+}
+
+/** Whether every one of `waits` names a reference that went stale: a sign to verify it, never proof that it cleared. */
+export const staleWaits = (waits: readonly CheckedWait[]): boolean =>
+	waits.every((wait) => (wait.evidence ?? []).length > 0);

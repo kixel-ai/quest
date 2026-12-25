@@ -10,8 +10,8 @@ import type {
 	Status,
 	Thread,
 } from "@kixel-ai/quest-core/forge";
-import { idleReason } from "@kixel-ai/quest-core/idle";
 import { afkUnsure, handBackWaits } from "@kixel-ai/quest-core/pr-body";
+import { idleReason } from "@kixel-ai/quest-core/pr-policy";
 import { reportedHead } from "./activity";
 import { eachPull } from "./batch";
 import { appOf, contextOutcome } from "./checks";
@@ -280,14 +280,11 @@ export async function pullRequestStatus(
 		status.idleAge = ago(deps.now(), Date.parse(status.idleSince));
 		status.locked = status.checkpoints.length > 0;
 		status.idleReason = idleReason({
-			held: ownership.holds.length > 0 || ownership.starter !== null,
+			...status,
+			holds: ownership.holds,
+			starterHold: ownership.starter,
 			abandoned: ended!,
-			queued: status.mergeQueue !== null,
-			autoMerge: status.autoMerge !== null,
-			stuck: status.mergeable === "conflicting" || status.checks.failing.some((check) => check.required),
 			waits: handBackWaits(typeof first!.body === "string" ? first!.body : ""),
-			locked: status.locked,
-			checking: status.checks.pending.some((check) => check.required),
 		});
 	}
 	return {

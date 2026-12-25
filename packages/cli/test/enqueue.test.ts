@@ -1,8 +1,9 @@
 // `cli_auto_enqueue`: what `quest ready` lands with nobody picking it.
 import { expect, test } from "bun:test";
 import type { Status } from "@kixel-ai/quest-core/forge";
+import type { ChangedFile, EnqueueFacts } from "@kixel-ai/quest-core/pr-policy";
 import { A, B, page, pr, pull, reviewStatus, setup } from "@kixel-ai/quest-github/test/status-fakes";
-import { type ChangedFile, type EnqueueFacts, enqueue, enqueueRefusal } from "../src/pr/enqueue";
+import { enqueue, enqueueRefusal } from "../src/pr/enqueue";
 
 const HEAD = "a".repeat(40);
 const AT = "2026-12-20T00:00:00Z";
@@ -15,7 +16,7 @@ const file = (path: string, added: string | null = "", previous: string | null =
 });
 const REVIEW = { state: "current", head: HEAD, localReview: true, askFirst: [] } as const;
 
-type Given = Partial<Omit<EnqueueFacts, "status">> & {
+type Given = Partial<Omit<EnqueueFacts, keyof Status>> & {
 	status?: Partial<Omit<Status, "checks">>;
 	checks?: Partial<Status["checks"]>;
 };
@@ -36,38 +37,36 @@ function refusal({ status, checks, ...given }: Given = {}): string | null {
 		queued: false,
 		ambiguousMethod: false,
 		...given,
-		status: {
-			url: "https://github.com/o/r/pull/1",
-			author: { login: "writer", access: "write" },
-			state: "open",
-			draft: false,
-			head: HEAD,
-			mergeable: "mergeable",
-			mergeState: "blocked",
-			reviewDecision: null,
-			autoMerge: null,
-			mergeQueue: null,
-			landingStopped: null,
-			reviews: [],
-			checkpoints: [],
-			reviewRecord: { ...REVIEW, askFirst: [] },
-			securityPass: null,
-			securityPassExempt: false,
-			decisions: "clear",
-			reactions: [],
-			threads: [],
-			signals: [],
-			afkUnsure: 0,
-			holds: [],
-			starterHold: null,
-			idleSince: AT,
-			idleAge: "1 day ago",
-			idleReason: "actionable",
-			locked: false,
-			duplicates: [],
-			...status,
-			checks: { state: "success", passed: 1, failing: [], pending: [], expected: [], ...checks },
-		},
+		url: "https://github.com/o/r/pull/1",
+		author: { login: "writer", access: "write" },
+		state: "open",
+		draft: false,
+		head: HEAD,
+		mergeable: "mergeable",
+		mergeState: "blocked",
+		reviewDecision: null,
+		autoMerge: null,
+		mergeQueue: null,
+		landingStopped: null,
+		reviews: [],
+		checkpoints: [],
+		reviewRecord: { ...REVIEW, askFirst: [] },
+		securityPass: null,
+		securityPassExempt: false,
+		decisions: "clear",
+		reactions: [],
+		threads: [],
+		signals: [],
+		afkUnsure: 0,
+		holds: [],
+		starterHold: null,
+		idleSince: AT,
+		idleAge: "1 day ago",
+		idleReason: "actionable",
+		locked: false,
+		duplicates: [],
+		...status,
+		checks: { state: "success", passed: 1, failing: [], pending: [], expected: [], ...checks },
 	});
 }
 

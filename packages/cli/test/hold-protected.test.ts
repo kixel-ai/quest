@@ -1,10 +1,11 @@
 // `quest merge --land` where a protected path or the base requires an approval.
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { commit, git, gitRoutes } from "@kixel-ai/quest-core/test/git-history";
 import { attestation, bodyDigest, reviewTarget } from "@kixel-ai/quest-github/review-trust";
 import { baseMergeReaches } from "../src/pr/base-merge";
 import { land } from "../src/pr/hold";
+import * as routines from "../src/pr/routine";
 import { clean, FakePull, FORK, HEAD, PR, refused, URL_ } from "./hold-fixture";
 import { repository } from "./quest-repository";
 
@@ -36,6 +37,105 @@ describe("merge --land of a head changing a protected path", () => {
 		review(pull, HEAD);
 		await land_(pull);
 		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+	});
+
+	describe("whose review flagged decisions", () => {
+		const LISTED = "## Review\n\n- pick: a\n";
+		const SETTLED = `${LISTED}\n## Decisions\n\n- Maintainer: a\n`;
+		const flagged = (body: string, reviewed = HEAD) => {
+			const pull = guarded();
+			review(pull, reviewed, "Review: passed, decisions");
+			pull.body = body;
+			return pull;
+		};
+		const pick = (pull: FakePull, auto: boolean, check = clean) =>
+			land(PR, { sha: HEAD, method: "merge", auto, check }, pull.deps());
+
+		test.each([
+			["lists none", ""],
+			["leaves them open", LISTED],
+			["lets an agent settle them", `${LISTED}\n## Decisions\n\n- Agent: a\n`],
+		])("is refused to --auto while its body %s, and lands by a person's pick", async (_, body) => {
+			const pull = flagged(body);
+			expect(await refused(pick(pull, true))).toContain("flagged decisions the maintainer has not settled");
+			expect(pull.writes).toEqual([]);
+			await pick(pull, false);
+			expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+		});
+
+		test("lands by --auto once the maintainer settled them", async () => {
+			const pull = flagged(SETTLED);
+			await pick(pull, true);
+			expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+		});
+
+		test("lands by --auto when it only parks a quest", async () => {
+			const kind = spyOn(routines, "readRoutine");
+			try {
+				for (const [branch, routine, lands] of [
+					["quest-park/m0/example", "park", true],
+					["quest-park/m0/example", null, false],
+					["quest/m0/example", "park", false],
+				] as const) {
+					const pull = flagged("");
+					pull.branch = branch;
+					pull.files = ["quest/m0/example.md"];
+					kind.mockResolvedValue(routine);
+					if (lands) await pick(pull, true);
+					else expect(await refused(pick(pull, true))).toContain("flagged decisions");
+					expect(pull.writes).toEqual(lands ? [`enablePullRequestAutoMerge ${HEAD} MERGE`] : []);
+				}
+			} finally {
+				kind.mockRestore();
+			}
+		});
+
+		test("counts those of a review an edit since left stale", async () => {
+			const pull = flagged(LISTED, OLD);
+			pull.files = ["src/a.ts"];
+			expect(await refused(pick(pull, true))).toContain("flagged decisions");
+		});
+
+		test("reads the review a merge regenerating the base's files carried, over a newer one of another diff", async () => {
+			const pull = flagged("", OLD);
+			pull.files = ["src/a.ts"];
+			const newer = "e".repeat(40);
+			review(pull, newer);
+			pull.diffs = { [OLD]: "diff", [newer]: "another diff", [HEAD]: "regenerated diff" };
+			pull.baseMergeReaches = async ({ reviewed, allowGenerated }) => reviewed === OLD && allowGenerated === true;
+			expect(await refused(pick(pull, true))).toContain("flagged decisions");
+		});
+
+		test("fails rather than landing by an older review when a newer one cannot be read", async () => {
+			for (const doubt of ["who set it", "its diff"]) {
+				const pull = flagged("", OLD);
+				pull.files = ["src/a.ts"];
+				pull.statuses[OLD]!.description = "Review: passed";
+				pull.diffs = { [OLD]: "diff", [HEAD]: "diff" };
+				await pick(pull, true);
+				pull.writes.length = 0;
+				pull.autoMerge = null;
+				const newer = "e".repeat(40);
+				review(pull, newer, "Review: passed, decisions");
+				if (doubt === "its diff") pull.unrenderable.add(newer);
+				else {
+					pull.forbidden.add("other");
+					pull.statuses[newer]!.creator = { __typename: "User", login: "other" };
+				}
+				await expect(pick(pull, true), doubt).rejects.toThrow("cannot tell whether a review flagged decisions");
+				expect(pull.writes).toEqual([]);
+			}
+		});
+
+		test("is refused when the settling entry goes while landing is checked", async () => {
+			const pull = flagged(SETTLED);
+			const check: typeof clean = async () => {
+				pull.body = LISTED;
+				return [];
+			};
+			expect(await refused(pick(pull, true, check))).toContain("flagged decisions");
+			expect(pull.writes).toEqual([]);
+		});
 	});
 
 	test("lands an unreviewed head that changes no protected path, RISK.md included", async () => {

@@ -4,7 +4,6 @@ import { ALLOWS, CONTEXTS, contexts, METHOD_NAMES } from "@kixel-ai/quest-cli/pr
 import { isolated } from "@kixel-ai/quest-cli/quest/driver";
 import { fixEdits } from "@kixel-ai/quest-cli/quest/move";
 import { committedSources } from "@kixel-ai/quest-cli/quest/tree";
-import { refused } from "@kixel-ai/quest-core/caused";
 import { isQuest, permanent } from "@kixel-ai/quest-core/doc";
 import { emptiedEpics, remove } from "@kixel-ai/quest-core/edit";
 import type { Repository } from "@kixel-ai/quest-core/forge";
@@ -12,6 +11,7 @@ import { isHoldLabel } from "@kixel-ai/quest-core/hold";
 import { MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core/manifest";
 import { isLinkOnlyQuestEdit } from "@kixel-ai/quest-core/merge";
 import { afkUnsure } from "@kixel-ai/quest-core/pr-body";
+import { evaluatePr, type LandFacts, type PrBlocker } from "@kixel-ai/quest-core/pr-policy";
 import type { WorkflowRun } from "@kixel-ai/quest-github/checks";
 import { appOf } from "@kixel-ai/quest-github/checks";
 import {
@@ -45,20 +45,38 @@ export async function readPull(github: GitHub, id: string): Promise<ObjectValue>
 	return object((await github.graphql(PULL, { id })).node);
 }
 
+/** GitHub's review decision on `pull`, as `quest status` reports it. */
+const decisionOf = ({ reviewDecision }: ObjectValue): string | null =>
+	typeof reviewDecision === "string" ? reviewDecision.toLowerCase() : null;
+
+/** Why the pick of a live `pull` no longer stands, most pressing first, by what it says and what `read` adds. */
+export function pickBlockers(pull: ObjectValue, read: Partial<LandFacts> = {}): PrBlocker[] {
+	const { body } = pull;
+	if (typeof body !== "string") throw new Error("invalid GitHub response: expected a pull request body");
+	return evaluatePr(
+		{
+			holds: array(object(pull.labels).nodes)
+				.map(({ name }) => ({ label: string(name) }))
+				.filter(({ label }) => isHoldLabel(label)),
+			body,
+			afkUnsure: afkUnsure(body),
+			reviewDecision: decisionOf(pull),
+			...read,
+		},
+		"queue_tick",
+	).blockers;
+}
+
 /**
  * Whether another session holds the PR with a hold label, such as `/quest-iterate`'s `quest:active`, or its description
  * holds an unsettled `AFK (unsure)` decision for `/quest-back`.
  */
 export const isHeld = (pull: ObjectValue): boolean =>
-	array(object(pull.labels).nodes).some((label) => isHoldLabel(string(label.name))) ||
-	(typeof pull.body === "string" && afkUnsure(pull.body) > 0);
+	pickBlockers(pull).some(({ code }) => code === "held" || code === "afk_unsure");
 
-/** Why the live PR description blocks landing, or null if it passes. */
-export function causedByRefusal(pull: ObjectValue): string | null {
-	const body = pull.body;
-	if (typeof body !== "string") throw new Error("invalid GitHub response: expected a pull request body");
-	return refused(body);
-}
+/** Why the live PR description's `## Caused by` blocks landing, or null if it passes. */
+export const causedByRefusal = (pull: ObjectValue): string | null =>
+	pickBlockers(pull).find(({ code }) => code === "caused_by")?.detail ?? null;
 
 /**
  * Why `entry`'s pinned head may not build on the runner or land through the watcher's own queue, or null when it may,
@@ -483,19 +501,22 @@ export async function resolveQueue(
 			repository: node.headRepository === null ? null : string(object(node.headRepository).nameWithOwner),
 			branch: string(node.headRefName),
 		};
+		const signals = held.get(entry.number)?.head === head ? held.get(entry.number)!.signals : [];
+		const { blockers } = evaluatePr({ reviewDecision: decisionOf(node), signals }, "queue_tick");
+		const blocked = (code: PrBlocker["code"]) => blockers.some((blocker) => blocker.code === code);
 		const eject = (reason: Reason, detail: string) => plan.eject.push(ejection(entry, reason, detail));
 		if (approved === null) {
 			eject("not_pinned", "auto-merge was enabled without `quest merge --land`, which pins the head to land");
 		} else if (approved !== head) {
 			eject("head_moved", `its head moved from ${approved} to ${head} after it was queued`);
-		} else if (node.reviewDecision === "CHANGES_REQUESTED") {
+		} else if (blocked("changes_requested")) {
 			eject("changes_requested", "a reviewer requested changes");
 		} else if (resolution && (await unresolved(github, entry.id)) > 0) {
 			eject("unresolved_conversations", "it has unresolved review threads; resolve them and land it again");
-		} else if (held.get(entry.number)?.head === head && held.get(entry.number)!.signals.length > 0) {
+		} else if (blocked("signal")) {
 			eject(
 				"unanswered_signal",
-				`its head is held by ${describe(held.get(entry.number)!.signals)}; push a fix, or answer each by a thread reply or a comment linking its review or decision, then land it again`,
+				`its head is held by ${describe(signals)}; push a fix, or answer each by a thread reply or a comment linking its review or decision, then land it again`,
 			);
 		} else {
 			let unmet: { failing: string[]; pending: string[] } = { failing: [], pending: [] };

@@ -5,6 +5,7 @@ import { UNREFUSED } from "@kixel-ai/quest-cli/pr/hold";
 import { contains, enqueue, type RemoteRead } from "@kixel-ai/quest-cli/pr/land";
 import { PREEXISTING, treeCheck } from "@kixel-ai/quest-cli/pr/landed";
 import { type LandingReceipt, Refusal } from "@kixel-ai/quest-core/forge";
+import { evaluatePr } from "@kixel-ai/quest-core/pr-policy";
 import { DANGLING, UNSIZED } from "@kixel-ai/quest-core/rules";
 import {
 	GitHub,
@@ -597,7 +598,8 @@ async function requeue(
 	const clearance =
 		held.signals.length > 0 || unreviewed !== null ? null : await contributorClearance(github, pr, head);
 	const uncleared = clearance === null || clearance.trusted ? null : clearance.uncleared;
-	if (held.signals.length > 0 || unreviewed !== null || uncleared !== null) {
+	const [blocked] = evaluatePr({ signals: held.signals, unreviewed, uncleared }, "queue_tick").blockers;
+	if (blocked !== undefined) {
 		// A workflow may have queued the head while the checks above ran, so act on the PR as it is now.
 		pull = await readPull(github, id);
 		if (string(pull.headRefOid) !== head) throw new Handback("head moved before it was re-enqueued");
@@ -614,9 +616,8 @@ async function requeue(
 				"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
 				{ id },
 			);
-		if (unreviewed !== null) throw new ReviewRefusal(`its head ${unreviewed}`);
-		if (uncleared !== null) throw new ReviewRefusal(`its head ${uncleared}`);
-		throw new SignalRefusal(`its head is held by ${describe(held.signals)}`);
+		if (blocked.code === "signal") throw new SignalRefusal(`its head is held by ${describe(held.signals)}`);
+		throw new ReviewRefusal(`its head ${blocked.detail}`);
 	}
 	if (!queued(pull, dropped)) {
 		try {

@@ -5,12 +5,13 @@ import type { GateWaited, WaitReason } from "@kixel-ai/quest-core/host-metrics";
 import { hostCaller, isoTime, logHostRun } from "../telemetry/host-runs";
 import { type ProviderQuotaMap, readProviderQuota } from "../telemetry/provider-quota";
 import { hostMetricsConsent, warnHostMetrics } from "../telemetry/telemetry-config";
-import { COMMAND_CPUS, commandMemory, type Host, Line, saturated, thisHost } from "./gate";
+import { COMMAND_CPUS, commandMemory, type Host, Line, reserved, saturated, thisHost } from "./gate";
 
 /**
- * How long an admitted agent counts against the host's memory: an agent adds no gated work until its first build. Of
- * 263 sub-agents on one host over three weeks, the 126 that gated anything reached their first gated command in a
- * median of 133 seconds, and three quarters within 265; the rest never gated, so no later event ends the count.
+ * How long an admitted agent counts against the host's memory, less as it ages: it adds no gated work until its first
+ * build, whose own memory the gate then waits for. Of 263 sub-agents on one host over three weeks, the 126 that gated anything
+ * reached their first gated command in a median of 133 seconds, when 56% of the reservation is left, and three quarters
+ * within 265, when 12% is; the rest never gated, so no later event ends the count.
  */
 export const PENDING_MS = 5 * 60_000;
 
@@ -53,8 +54,11 @@ export function probe(deps: AdmissionDependencies) {
 function capacity({ host, commands, agents }: AdmissionDependencies, own = Infinity) {
 	const { total, available } = host.memory();
 	const need = commandMemory(total);
-	const pending = agents.tickets().filter(({ number }) => number < own).length;
-	const headroom = available - pending * need;
+	const admitted = agents.tickets().filter(({ number }) => number < own);
+	const pending = admitted.length;
+	const now = agents.now();
+	const share = admitted.reduce((sum, { number }) => sum + reserved(number, now, PENDING_MS), 0);
+	const headroom = available - Math.round(share * need);
 	const tickets = commands.tickets();
 	const running = tickets.filter(({ admitted }) => admitted !== undefined).length;
 	const queued = tickets.length - running;
@@ -75,8 +79,8 @@ function capacity({ host, commands, agents }: AdmissionDependencies, own = Infin
 /**
  * Claim room for one agent and return true. On a busy host, return false with `tryOnly`, otherwise wait. The host has
  * room while its CPUs are not saturated, a gate slot is free, and its available memory leaves one agent's need
- * after taking that much for each agent admitted in the last PENDING_MS. With none pending, the memory check passes
- * where `host.idleFloor` is false.
+ * after reserving that much for each agent just admitted, shrinking linearly to nothing over PENDING_MS. With none
+ * pending, the memory check passes where `host.idleFloor` is false.
  */
 export async function admit(
 	deps: AdmissionDependencies,

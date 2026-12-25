@@ -36,6 +36,7 @@ import {
 	MergeWorktree,
 	type Plan,
 	PROMOTION,
+	pickBlockers,
 	readPull,
 	requiredChecks,
 	resolveQueue,
@@ -1039,11 +1040,10 @@ class Queue {
 			request !== null &&
 			string(request.enabledAt) === entry.enabledAt &&
 			string(pull.headRefOid) === head &&
-			pull.reviewDecision !== "CHANGES_REQUESTED" &&
-			!isHeld(pull) &&
+			pickBlockers(pull).length === 0 &&
 			(method === this.queue.method || (!isFork(pull, this.name) && pull.headRefName === entry.branch)) &&
 			// The PR body may have changed since this pass's check, and a contributor's lands only as its pass read it.
-			(causedByRefusal(pull) ?? (await this.uncleared(entry))) === null &&
+			pickBlockers(pull, { uncleared: await this.uncleared(entry) }).length === 0 &&
 			// The issues it closes are in its commit, so a change since gives the candidate up for one that names them.
 			(await this.closing(entry)).join("\n") === closes.join("\n")
 		);

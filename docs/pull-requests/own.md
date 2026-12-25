@@ -17,7 +17,12 @@ quest merge 128 --land <sha> # prints queued, armed, or merged and the head SHA
 
 Pass `--auto` to `quest merge` for a coordinator auto-merge pick. A user pick
 defaults to manual. This records how the PR was picked, independently of how
-GitHub lands it. With ingest configured, successful picks queue for
+GitHub lands it. A coordinator's pick is also refused while the review that
+counts flagged decisions (`decisions pending`) that `## Review` does not list
+or no `Maintainer:` entry in `## Decisions` settles, and always when the PR's
+author cannot push; a user pick still lands it. A PR that only parks a quest
+(`quest-park/*`) skips this. One `Maintainer:` entry is enough here; `quest next`
+still asks `flagged_decisions` until an entry names each item's `path:line`. With ingest configured, successful picks queue for
 `quest records flush` at `/ingest/merges`. Upload failures never block landing.
 
 `quest ready 128` without a token refuses while any session holds the PR, for a

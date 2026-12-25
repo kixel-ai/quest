@@ -1,9 +1,8 @@
 // Which checks block a PR, and where a required one runs.
 
 import type { Status } from "@kixel-ai/quest-core/forge";
+import { QUEUE_CHECK, REVIEW_CONTEXT } from "@kixel-ai/quest-core/pr-policy";
 import { object } from "@kixel-ai/quest-github/client";
-import { QUEUE_CHECK } from "@kixel-ai/quest-github/land";
-import { REVIEW_CONTEXT } from "@kixel-ai/quest-github/review-trust";
 
 /** The parts of the `Bun` global used here; Bun's own types clash with Node's. */
 declare const Bun: {

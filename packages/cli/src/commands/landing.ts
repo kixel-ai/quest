@@ -44,7 +44,7 @@ export function recordPick(
 }
 
 /** Where the quest tree at `root` sits in its repository, such as `app/`, or `""` at the top level or with no tree there. */
-function treePrefix(root: string): string {
+export function treePrefix(root: string): string {
 	if (!existsSync(join(root, "quest"))) return "";
 	try {
 		return git(root, ["rev-parse", "--show-prefix"]);

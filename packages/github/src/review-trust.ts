@@ -4,6 +4,7 @@
 
 import type { PullRequest, Repository, ReviewRecord, SecurityPass } from "@kixel-ai/quest-core/forge";
 import { protectedReason } from "@kixel-ai/quest-core/paths";
+import { REVIEW_CONTEXT } from "@kixel-ai/quest-core/pr-policy";
 import { ASK_FIRST_GATES, type AskFirst } from "@kixel-ai/quest-core/reviews";
 import { eachPull } from "./batch";
 import {
@@ -20,8 +21,7 @@ import { readActivity } from "./online-review";
 import { permission } from "./permission";
 import { pullAuthor, verifiedWriterComments, writersOf } from "./signals";
 
-/** The commit status context `quest review` sets on each head it records. */
-export const REVIEW_CONTEXT = "quest review";
+export { REVIEW_CONTEXT };
 
 /**
  * A run's outcome as its status names it, including whether a local reviewer ran, which a standing pick needs, and
@@ -429,6 +429,38 @@ export async function countedReview(
 				};
 		}
 	return { counted: null, skipped, unread };
+}
+
+/**
+ * Whether the passing review that counts for `head` flagged decisions, `pending` or `clear`, else the newest one an edit
+ * since left stale, as `quest status` reads it; null when no review passed. Unlike that report it gates, so a failed
+ * read throws rather than reading as nothing flagged.
+ */
+export async function reviewDecisions(
+	github: GitHubReader,
+	pr: PullRequest & { base: string },
+	head: string,
+): Promise<"pending" | "clear" | null> {
+	const flagged = ({ decisions }: Attested) => (decisions ? "pending" : "clear");
+	const statuses = await reviewStatuses(github, pr);
+	const unknown = (why: string) => new Error(`cannot tell whether a review flagged decisions: ${why}`);
+	// Any of them may be the one that counts, so none is skipped for want of knowing who set it.
+	for (const { oid, status } of statuses) {
+		const fault = await writerFault(github, pr, oid, status);
+		if (fault?.unreadable) throw unknown(fault.why);
+	}
+	const { writer } = await pullAuthor(github, pr, pr.number);
+	const gate = { report: false, merged: false, allowGenerated: writer };
+	const { counted } = await countedReview(github, pr, head.toLowerCase(), statuses, gate);
+	if (counted?.state === "unknown")
+		throw unknown(`a newer review than the one on ${counted.oid} has a diff GitHub cannot compare with ${head}'s`);
+	if (counted !== null) return counted.passed ? flagged(counted.attested) : null;
+	for (const { oid, status } of statuses) {
+		if (status.state !== "SUCCESS") continue;
+		const bound = await boundStatus(github, pr, oid, status, { bind: true, report: false });
+		if (typeof bound !== "string" && !bound.interim) return flagged(bound);
+	}
+	return null;
 }
 
 /**

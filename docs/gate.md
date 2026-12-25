@@ -166,8 +166,8 @@ pressure to ease (`load`). With host metrics enabled, the gate also uploads the 
 `quest gate admit --probe` prints a read-only JSON snapshot without reserving a
 slot or waiting. It reports `os`, `arch`, `nix` (on PATH outside Windows),
 `pending` agents and `memory` in bytes (`total` usable, `available`, per-agent
-`need` and `headroom` equal to available minus pending reservations). The
-`cpu` object includes the command counts `running` and `queued`, the CPUs they
+`need`, and `headroom`, which is `available` minus what pending agents still
+reserve). The `cpu` object includes the command counts `running` and `queued`, the CPUs they
 are taken to use, `runningCpu` and `queuedCpu` (4 each), the `budget` those are
 held to, `backlog` (no slot is free), and `pressure`: Linux's stall percentages
 `avg10` and `avg60`, macOS's load averages per CPU `load1` and `load5`, or null
@@ -200,9 +200,10 @@ expired (`resetsAt` in the past) snapshots are treated as unknown and omitted.
 
 Before dispatch, run `quest gate admit --try` on the target host. On busy
 (exit 3), leave one `quest gate admit` waiting in the background there while
-other work continues. Each success admits one dispatch, which counts for five
-minutes, about as long as an agent takes to start its first build. Admission
-waits for the CPUs not to be saturated, a free gate slot, and one command's memory on top of as much for
-each agent admitted in the last five minutes; on macOS, with none, it skips the
-memory check. Running agents continue and their builds queue independently. Use
+other work continues. Each success admits one dispatch, which stays `pending` for
+five minutes, about as long as an agent takes to start its first build, and
+reserves one command's memory that shrinks linearly to nothing over them.
+Admission waits for the CPUs not to be saturated, a free gate slot, and one
+command's memory on top of those reservations; on macOS, with no agent pending,
+it skips the memory check. Running agents continue and their builds queue independently. Use
 `quest gate -- admit` to run an executable named `admit`, and likewise `status`.

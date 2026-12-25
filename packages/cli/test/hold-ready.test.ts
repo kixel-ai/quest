@@ -139,7 +139,7 @@ describe("ready", () => {
 			pull.draft = true;
 			pull.body = "Summary.\n\n## Waiting\n\n- Pick one.";
 			const { token } = (await take(PR, null, pull.deps()))!;
-			const unpicked = () => land(PR, { sha: pull.head, unpicked: true, check: clean }, pull.deps());
+			const unpicked = () => land(PR, { sha: pull.head, auto: true, check: clean }, pull.deps());
 			pull.before[step] = () => {
 				throw new Error("GitHub fell over");
 			};
@@ -159,7 +159,7 @@ describe("ready", () => {
 			expect(await refused(unpicked())).toContain("quest:awaiting-pick");
 			// Nor does a coordinator's pick, which `quest merge --auto` makes.
 			const pick = { head: pull.head, method: null, direct: false };
-			const auto = new GitHubWrites(pull.deps(), clean).pick(PR, pick, { unpicked: true });
+			const auto = new GitHubWrites(pull.deps(), clean).pick(PR, pick, { auto: true });
 			expect(await refused(auto)).toContain("without --auto");
 			expect(pull.autoMerge).toBeNull();
 			pull.labels = [];

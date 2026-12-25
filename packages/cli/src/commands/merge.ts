@@ -30,7 +30,8 @@ export function registerMerge(cli: Cli): void {
 		.option("--rebase", "Rebase and merge")
 		.option(
 			"--auto",
-			"Record a coordinator auto-merge pick (default: manual). Refuses a PR labeled quest:awaiting-pick",
+			"Record a coordinator auto-merge pick (default: manual). Refuses a PR labeled quest:awaiting-pick, or whose " +
+				"review flagged decisions no Maintainer: entry in ## Decisions settles, unless it only parks a quest",
 		)
 		.option("--direct", "Merge at once when repository auto-merge is disabled; wait for checks to pass first")
 		.action(
@@ -44,7 +45,7 @@ export function registerMerge(cli: Cli): void {
 				// The URL names the PR whatever --root is, so the head it pins is checked as well.
 				if (runsFromCheckout(root(), out.entry) || runsFromHead(options.land, out.entry))
 					throw new UsageError(OWN_MERGE);
-				const { recordPick } = await import("./landing");
+				const { recordPick, treePrefix } = await import("./landing");
 				const { located } = await forge();
 				const method = options.squash ? "squash" : options.rebase ? "rebase" : null;
 				settle(
@@ -52,7 +53,11 @@ export function registerMerge(cli: Cli): void {
 						writes.pick(
 							pull,
 							{ head: options.land, method, direct: options.direct ?? false },
-							{ picked: recordPick(cli, pull, options.auto ? "auto_merge" : "manual"), unpicked: options.auto },
+							{
+								picked: recordPick(cli, pull, options.auto ? "auto_merge" : "manual"),
+								auto: options.auto,
+								prefix: treePrefix(root()),
+							},
 						),
 					),
 					({ outcome, head }) => out.stdout(`${outcome} ${head}\n`),
