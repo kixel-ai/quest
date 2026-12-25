@@ -420,6 +420,9 @@ const pull = integer({ min: 1, max: 0xffffffff });
 /** A full commit SHA. */
 const sha = string({ pattern: /^[0-9a-f]{40}$/, expected: "a full lowercase SHA" });
 
+/** A SHA-256 digest. */
+const sha256 = string({ pattern: /^[0-9a-f]{64}$/, expected: "a lowercase SHA-256 hash" });
+
 /** A repository as `owner/repo`. */
 const repository = string({ pattern: /^[a-z\d._-]+\/[a-z\d._-]+$/, expected: "a lowercase owner/repo" });
 
@@ -508,6 +511,7 @@ export const s = {
 	ordinal,
 	pull,
 	sha,
+	sha256,
 	repository,
 	score,
 	roundId,

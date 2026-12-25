@@ -4,7 +4,7 @@
 
 Enable zero-token cross-host identical-diff base-merge review replays in `quest review` by sending `rawDiff` and `given` digests on review uploads and checking `PullProgress.replay` from `POST /ingest/pr-state`, and pre-merge `origin/<base>` before Round 1 when overlapping open PRs make a conflict likely.
 
-Non-goals: storing server replay digests (done first in [server-review-replay-digests.md](/quest/m0/token-efficiency/server-review-replay-digests.md)), or replaying contributor PRs (which always run a fresh security pass on every moved head).
+Non-goals: storing server replay digests (the server already takes and answers them), or replaying contributor PRs (which always run a fresh security pass on every moved head).
 
 ## Plan
 
@@ -13,7 +13,7 @@ Decided 2026-12-25 (maintainer, `/quest-plan` after 30-day telemetry showed `1,2
 Implementation:
 
 - **Send replay digests on review uploads (`packages/cli/src/review/review.ts`, `packages/cli/src/review/record.ts`)**:
-  - Compute `diffDigest = digest(rawDiff(root, mergeBase, head))` and `rulesDigest = digest(JSON.stringify([given.instructions, given.rules]))` in `packages/cli/src/review/review.ts` and include `diffDigest`, `rulesDigest`, and `askFirst` in `reviewRun()` (`packages/cli/src/review/record.ts:624-662`).
+  - Compute `diffDigest = digest(rawDiff(root, mergeBase, head))` and `rulesDigest = digest(JSON.stringify([given.instructions, given.rules]))` in `packages/cli/src/review/review.ts` and include `diffDigest`, `rulesDigest`, and `askFirst` in `reviewRun()` (`packages/cli/src/review/record.ts:624-662`). Drop the three fields from `Unsent` and `runs.askFirst` from `Unemitted` in `packages/server/test/wire.ts`, and add them to its payloads and variants.
 - **Consume `PullProgress.replay` for cross-host identical-diff replay (`packages/cli/src/review/review.ts`, `packages/cli/src/telemetry/pr-state.ts`, `packages/cli/src/commands/review.ts`)**:
   - Pass the `PullProgress.replay` payload from `reviewedPull()` (`packages/cli/src/telemetry/pr-state.ts`) into `reviewHead()` alongside `postedLevel`.
   - When local `prior` does not allow a local replay (`packages/cli/src/review/review.ts:492-516`) on a writer PR (`writerPR === true`, never contributor PRs, never `--new` or `--harness`), and `replay !== null` with `replay.head !== head`, `replay.baseRef === baseBranch`, `SIZES.indexOf(replay.level) >= SIZES.indexOf(level)`, `replay.diffDigest === diffDigest`, `replay.rulesDigest === rulesDigest`, and no local open findings: replay the passing run with zero model turns.
@@ -24,11 +24,7 @@ Implementation:
 
 ## Waiting
 
-- kixel-ai/quest: server-review-replay-digests deployed to kixel.quest with migration 0013 (verify `POST /ingest/pr-state` returns `replay` and accepts `diffDigest`/`rulesDigest` on `POST /ingest/reviews`)
-
-## Required
-
-- [Persist review diff and rules digests in server and expose replay tokens in POST /ingest/pr-state](/quest/m0/token-efficiency/server-review-replay-digests.md) - server and protocol schema must land and deploy before CLI uploads include `diffDigest` and `rulesDigest`
+- kixel-ai/quest: [PR #2564](https://github.com/kixel-ai/quest/pull/2564) deployed to kixel.quest with migration 0013 (verify `POST /ingest/pr-state` returns `replay` and accepts `diffDigest`/`rulesDigest` on `POST /ingest/reviews`)
 
 ## Related
 

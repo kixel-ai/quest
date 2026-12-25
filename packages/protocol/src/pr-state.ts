@@ -1,7 +1,8 @@
 // `POST /ingest/pr-state`: what Kixel Quest knows of the PRs a `quest` command is about to act on, in one batch. Each
 // section answers its refs in order, so a caller never matches rows back to what it asked.
 
-import { ARMS, SETTLED, SEVERITIES, SIZES } from "@kixel-ai/quest-protocol/constants";
+import { ARMS, ASK_FIRST_GATES, SETTLED, SEVERITIES, SIZES } from "@kixel-ai/quest-protocol/constants";
+import { reviewDecision } from "@kixel-ai/quest-protocol/review";
 import { type Infer, parse, s } from "@kixel-ai/quest-protocol/schema";
 
 /** The endpoint's path and body limit in bytes, which fits the largest request {@link parsePrStateRequest} takes. */
@@ -110,11 +111,31 @@ const attempt = s.object({
 /** One verified `quest review` run. */
 export type ReviewAttempt = Infer<typeof attempt>;
 
+const replay = s.object({
+	/** The reviewed head, and the merge base and base branch it was reviewed against. */
+	head: s.sha,
+	mergeBase: s.sha,
+	baseRef: s.text,
+	level: s.enum(SIZES),
+	/** The SHA-256 of the raw diff the run reviewed, and of the instructions and rules it reviewed under. */
+	diffDigest: s.sha256,
+	rulesDigest: s.sha256,
+	/** The choices the run flagged for the maintainer. */
+	decisions: s.array(reviewDecision),
+	/** The `Ask first` gates the head trips. */
+	askFirst: s.array(s.enum(ASK_FIRST_GATES)),
+});
+
+/** A writer PR's passing review, which a later head with the same diff and rules can take over without a new one. */
+export type ReviewReplay = Infer<typeof replay>;
+
 const progress = s.object({
 	/** Oldest first. */
 	attempts: s.array(attempt),
 	/** Whether runs with no proof of push access were left out. */
 	skipped: s.boolean,
+	/** The latest passing review, null when none is replayable or a later run left findings open; absent from older servers. */
+	replay: s.optional(s.nullable(replay)),
 });
 
 /** A PR's review progress from runs whose poster could push. */

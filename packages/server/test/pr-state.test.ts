@@ -85,7 +85,7 @@ test("only an ingest token whose holder can push to every repository named is an
 	checks.length = 0;
 	expect(await ask({ pulls: [pull(1), pull(1), pull(2)] })).toMatchObject({
 		writers: Array(3).fill({ models: [], arm: null, cohort: null }),
-		progress: Array(3).fill({ attempts: [], skipped: false }),
+		progress: Array(3).fill({ attempts: [], skipped: false, replay: null }),
 	});
 	// Never from a cached grant, and once a repository.
 	expect(checks).toEqual([{ installation: 1, repository: open, sender: 1, now: NOW, fresh: true }]);
@@ -216,7 +216,7 @@ test("progress reads verified runs in order, with their rulings, and says when u
 	]);
 	await insert(db, "review_runs", [reviewRun({ repository: OPEN, number: 22, run: "old" })]);
 	const { progress } = await ask({ pulls: [pull(22), pull(20), pull(21)] });
-	expect(progress[0]).toEqual({ attempts: [], skipped: true });
+	expect(progress[0]).toEqual({ attempts: [], skipped: true, replay: null });
 	expect(progress[1]).toMatchObject({
 		skipped: false,
 		attempts: [
@@ -241,6 +241,69 @@ test("progress reads verified runs in order, with their rulings, and says when u
 			// Held with nothing open.
 			{ handBack: true, seats: [{ open: false }] },
 		],
+	});
+});
+
+test("a replay is the latest pass on a writer's PR that no later run left findings open after", async () => {
+	const [diff_digest, rules_digest] = ["d".repeat(64), "e".repeat(64)];
+	const clean = (order: number) => [seat(`p${order}`, { open_findings: [] })];
+	const pass = (number: number, order: number, fields: object = {}) =>
+		verified(number, order, {
+			outcome: "passed",
+			base_ref: "main",
+			author_access: "write",
+			seats: clean(order),
+			diff_digest,
+			rules_digest,
+			...fields,
+		});
+	const decisions = [{ path: "a.ts", start: 1, end: 1, title: "Choice", body: "Why.", seats: ["pick"] }];
+	const cases: [string, Record<string, unknown>[], number | null][] = [
+		["the newest pass", [pass(40, 2), pass(40, 1)], 2],
+		["a fixed finding", [verified(41, 1), pass(41, 2)], 2],
+		["a later open finding", [pass(42, 1), verified(42, 2)], null],
+		["a later accepted finding", [pass(43, 1), verified(43, 2, { outcome: "findings accepted" })], null],
+		["a later hold with no finding open", [pass(44, 1), verified(44, 2, { seats: clean(2) })], null],
+		["a contributor's PR", [pass(45, 1, { author_access: "read" })], null],
+		["unknown access", [pass(46, 1, { author_access: null })], null],
+		["no diff digest", [pass(47, 1, { diff_digest: null })], null],
+		["no rules digest", [pass(48, 1, { rules_digest: null })], null],
+		["a pass with a finding open", [pass(49, 1, { seats: [seat("p1")] })], null],
+		["another PR's", [pass(50, 1, { repository_id: locked })], null],
+		// A carry holds no review of its own, so it neither replays nor voids the pass it carries.
+		["a later carry", [pass(51, 1), pass(51, 2, { carried_from: sha(1), seats: [] })], 1],
+		["a later pass without digests", [pass(52, 1), pass(52, 2, { diff_digest: null, rules_digest: null })], 1],
+		// Nothing proves an unordered pass ran after the open finding.
+		["an unordered pass", [verified(53, 1), pass(53, 2, { review_order: null })], null],
+		["no level", [pass(54, 1, { level: null })], null],
+	];
+	await insert(
+		db,
+		"verified_review_runs",
+		cases.flatMap(([, runs]) => runs),
+	);
+	await insert(db, "verified_review_runs", [
+		pass(55, 1, { level: "XXL", decisions: JSON.stringify(decisions), ask_first: ["pivot", "irreversible"] }),
+	]);
+	const { progress } = await ask({ pulls: [...cases.map((_, i) => pull(40 + i)), pull(55)] });
+	const token = (order: number) => ({
+		head: sha(order),
+		mergeBase: sha(0),
+		baseRef: "main",
+		level: "M",
+		diffDigest: diff_digest,
+		rulesDigest: rules_digest,
+		decisions: [],
+		askFirst: [],
+	});
+	expect<unknown>(cases.map(([name], i) => [name, progress[i]!.replay])).toEqual(
+		cases.map(([name, , order]) => [name, order === null ? null : token(order)]),
+	);
+	expect<unknown>(progress.at(-1)!.replay).toEqual({
+		...token(1),
+		level: "XL",
+		decisions,
+		askFirst: ["pivot", "irreversible"],
 	});
 });
 

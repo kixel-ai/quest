@@ -149,6 +149,18 @@ check with 503. `quest status` and the commands that take a PR read whether its
 hold ended there, `quest writer` its writers, and `quest review` its
 review level. They need only the ingest token, never the query token.
 
+Each `progress` entry's `replay` is the PR's latest passing review, for another
+host to recognize the same change by. It holds the reviewed `head`, `mergeBase`,
+`baseRef`, and `level`, a `diffDigest` and `rulesDigest`, and the `decisions` and
+`askFirst` gates it recorded. `diffDigest` is the SHA-256 of the raw diff, and
+`rulesDigest` of the review instructions and rules. It comes only from a run on a
+writer's PR that was posted with both digests, `askFirst` (empty when no gate
+tripped), a level, and a review status order, by someone who could push. It is
+null when there is no such run, a later run had open findings, or a maintainer
+ever accepted open findings on the PR, since an acceptance has no order. Review posts to `/ingest/reviews`
+may send `diffDigest`, `rulesDigest`, and `askFirst` on a reviewed run, and a
+carried run takes none of them.
+
 Hosts that read subscription quotas outside `quest` post them to
 `POST /ingest/subscription-quota` with an ingest token, as `{"samples": [...]}`
 of up to 1,500 readings from the last 90 days. Each has `at` (ISO 8601 UTC

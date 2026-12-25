@@ -44,6 +44,7 @@ export {
 	type ReviewAttempt,
 	type ReviewedFinding,
 	type ReviewedSeat,
+	type ReviewReplay,
 } from "@kixel-ai/quest-protocol/pr-state";
 export { QUERY_FORMATS, QUERY_LIMIT, QUERY_PATH, type QueryFormat } from "@kixel-ai/quest-protocol/query";
 export {

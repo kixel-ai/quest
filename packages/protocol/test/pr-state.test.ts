@@ -17,6 +17,16 @@ const request: PrStateRequest = {
 	pulls: [pull],
 };
 const owner = { harness: "codex", session: "s", person: "ada", host: "desk" };
+const replay = {
+	head: "a".repeat(40),
+	mergeBase: "b".repeat(40),
+	baseRef: "main",
+	level: "M" as const,
+	diffDigest: "c".repeat(64),
+	rulesDigest: "d".repeat(64),
+	decisions: [{ path: "a.ts", start: 1, end: 2, title: "Choice", body: "Why.", seats: ["pick" as const] }],
+	askFirst: ["pivot" as const],
+};
 const response: PrStateResponse = {
 	holds: [{ state: "ended", owner, goneAt: "2030-01-01T00:00:00Z" }, { state: "unrecorded" }],
 	writers: [{ models: [{ model: "m", cost: 1.5 }], arm: "A", cohort: "c" }],
@@ -52,6 +62,7 @@ const response: PrStateResponse = {
 				},
 			],
 			skipped: true,
+			replay,
 		},
 	],
 };
@@ -111,4 +122,20 @@ test("a response from another version's server parses without the fields this on
 	const attempts = progress!.attempts.map((run) => ({ ...run, snapshot: null, accepted: false }));
 	const older = { ...response, progress: [{ ...progress, attempts }], decisions: [] };
 	expect(parsePrStateResponse(wire(older), request)).toEqual(response);
+});
+
+test("a replay may be null or absent, but never malformed", () => {
+	const { replay: _, ...bare } = response.progress[0]!;
+	const parse = (fields: object) =>
+		parsePrStateResponse(wire({ ...response, progress: [{ ...bare, ...fields }] }), request);
+	expect(parse({}).progress).toEqual([bare]);
+	expect(parse({ replay: null }).progress).toEqual([{ ...bare, replay: null }]);
+	for (const [field, value] of Object.entries({
+		head: "abc",
+		level: null,
+		diffDigest: "C".repeat(64),
+		rulesDigest: null,
+		askFirst: ["unknown"],
+	}))
+		expect(() => parse({ replay: { ...replay, [field]: value } })).toThrow(`progress[0].replay.${field}`);
 });

@@ -1,8 +1,11 @@
-import { SEATS, SETTLED, SEVERITIES, TIERS } from "@kixel-ai/quest-protocol/constants";
+import { ASK_FIRST_GATES, SEATS, SETTLED, SEVERITIES, TIERS } from "@kixel-ai/quest-protocol/constants";
 import { checkpoint, reviewDecision } from "@kixel-ai/quest-protocol/review";
 import { type At, type Infer, parse, s } from "@kixel-ai/quest-protocol/schema";
 
 export {
+	ASK_FIRST,
+	ASK_FIRST_GATES,
+	type AskFirst,
 	SEATS,
 	SETTLED,
 	SEVERITIES,
@@ -28,20 +31,6 @@ export {
  */
 const RUN_OUTCOMES = ["passed", "passed with no local reviewer", "findings accepted", "findings open"] as const;
 export type RunOutcome = (typeof RUN_OUTCOMES)[number];
-
-/**
- * The `Ask first` gates only a reader can judge, as the question each asks. A `quest review` status attests which of
- * them its head trips, so a landing no person or coordinator picks never bypasses one.
- */
-export const ASK_FIRST = {
-	plan_override: "Does it override a settled plan or Goal that no recorded decision covers?",
-	pivot: "Does it make a major architecture, public API, or wire format pivot?",
-	trust_boundary: "Does it widen a trust boundary, such as CODEOWNERS, a merge gate, or a workflow's permissions?",
-	irreversible: "Does landing it cut a release or destroy production data or schema?",
-} as const;
-export type AskFirst = keyof typeof ASK_FIRST;
-/** {@link ASK_FIRST}'s gates, in the order a status names them. */
-export const ASK_FIRST_GATES = Object.keys(ASK_FIRST) as AskFirst[];
 
 const findingFields = s.object({
 	path: s.text,
@@ -207,6 +196,12 @@ const reviewedFields = s.object({
 	level: s.optional(s.size),
 	disputes: s.optional(s.array(dispute)),
 	checkpoint: s.optional(checkpoint),
+	/** The SHA-256 of the raw diff from the merge base to the head, so another host can recognize the same change. */
+	diffDigest: s.optional(s.sha256),
+	/** The SHA-256 of the review instructions and rules the seats were given. */
+	rulesDigest: s.optional(s.sha256),
+	/** The `Ask first` gates the head trips, as its status attests them; absent on a run posted before they were. */
+	askFirst: s.optional(s.array(s.enum(ASK_FIRST_GATES))),
 	/** The level's second reviewer, when the run never started it since its last clean round covers the change's files. */
 	unneeded: s.optional(postedModel),
 });

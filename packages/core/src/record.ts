@@ -96,7 +96,7 @@ const shellGroup = s.object({
 	/** Whether calls of other sessions in its cgroup ran in it too, sharing its CPU. */
 	shared: s.boolean,
 	/** A hash of the cgroup path and group start, absent before groups had an identity. */
-	groupId: s.optional(s.string({ pattern: /^[0-9a-f]{64}$/, expected: "a lowercase SHA-256 hash" })),
+	groupId: s.optional(s.sha256),
 });
 
 /** A token-max unpriced-reason code's format: stable snake_case. */

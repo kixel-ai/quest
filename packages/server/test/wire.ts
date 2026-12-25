@@ -14,10 +14,11 @@ import type { Body, Endpoint } from "../src/wire";
  * payload must leave these out, so listing a field is the claim the skew check rests on: drop it from here in the PR
  * whose sender starts posting it, and add it in the one whose senders stop.
  */
-// quest classifies no risk tier, so no run carries one.
+// quest classifies no risk tier, so no run carries one, and names no replay digests until the server that takes them is
+// deployed.
 type Unsent = {
 	queue: "commit";
-	reviews: "risk";
+	reviews: "risk" | "diffDigest" | "rulesDigest" | "askFirst";
 };
 
 /**
@@ -31,12 +32,13 @@ type Unemitted = {
 	// The breaker emits sessions only, never decisions.
 	// quest reads no culprit's tier.
 	records: `breakages.culprit.tier=${string}`;
-	// The parser refuses a note above low severity. quest classifies no risk tier.
+	// The parser refuses a note above low severity. quest classifies no risk tier, and posts no `Ask first` gates yet.
 	reviews:
 		| "runs.rounds.notes.severity=medium"
 		| "runs.rounds.notes.severity=high"
 		| `runs.risk.tier=${string}`
-		| `runs.risk.classified=${string}`;
+		| `runs.risk.classified=${string}`
+		| `runs.askFirst=${string}`;
 	decisions: "decisions.actor.role=breaking";
 	// quest names no Antigravity caller until the server that accepts one is deployed.
 	"host-metrics": "gateRuns.harness=agy" | "admitWaits.harness=agy";
