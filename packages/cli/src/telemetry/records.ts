@@ -161,7 +161,6 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			quest: branch?.startsWith("quest/") ? branchQuest(branch) : null,
 			pulls: pulls.map((p) => p.number),
 			role: roleOf(s),
-			...(pinOf(s)?.breakerVerdict && { breakerVerdict: pinOf(s)!.breakerVerdict }),
 			...spendOf(s),
 			start: iso(s.start),
 			end: iso(s.end),

@@ -539,8 +539,7 @@ export interface Reviewed {
 	/** The fork when `pull` is its own PR, whose sessions are sent there rather than upstream. */
 	base?: Fork;
 	branch: string;
-	role?: "reviewing" | "advising" | "breaking";
-	breakerVerdict?: SessionRecord["breakerVerdict"];
+	role?: "reviewing" | "advising";
 }
 
 /** The sessions `quest review` started, by `harness\0id`, with the repository of the checkout that queued each. */

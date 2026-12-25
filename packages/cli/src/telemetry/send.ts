@@ -202,7 +202,6 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { 
 			pull: stopped.pull,
 			branch: stopped.branch,
 			...(stopped.role && { role: stopped.role }),
-			...(stopped.breakerVerdict && { breakerVerdict: stopped.breakerVerdict }),
 			...(stopped.base && { base: stopped.base }),
 		};
 	} else {
@@ -566,10 +565,6 @@ async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
 	const target = ingestTarget(deps.env);
 	for (const [url, records] of queued) {
 		try {
-			if (!url.endsWith("/ingest")) {
-				for (const q of records) settle(q);
-				continue;
-			}
 			if (!target || url !== `${target.url}/ingest`) {
 				out.notes.push(
 					`session records queued for ${url} wait, since this flush posts to ${target ? `${target.url}/ingest` : "no ingest server"}; give every flush the same QUEST_INGEST_URL and QUEST_INGEST_TOKEN as the hooks, or set neither and use ingest.json`,
