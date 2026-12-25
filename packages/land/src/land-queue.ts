@@ -526,8 +526,12 @@ class Queue {
 		);
 		for (const run of runs.filter((item) => item.status !== "completed")) {
 			const jobs = await this.jobs(run);
-			// A run without visible jobs may still be waiting to start.
-			if (jobs.length && jobs.every((job) => job.status === "completed" || job.name === "post")) continue;
+			// A run without visible jobs may still be waiting to start. GitHub can leave a job's status in_progress after setting its conclusion.
+			if (
+				jobs.length &&
+				jobs.every((job) => job.status === "completed" || job.conclusion != null || job.name === "post")
+			)
+				continue;
 			await this.github.request(`/repos/${this.name}/actions/runs/${Number(run.id)}/cancel`, {
 				method: "POST",
 				allow: [409],
