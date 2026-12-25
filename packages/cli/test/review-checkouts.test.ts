@@ -504,7 +504,7 @@ fakes("a review is a usage error with a Git older than 2.41, which has no --attr
 	const result = await quest("--root", s.repo, "review");
 	expect(result.code, result.stderr).toBe(2);
 	expect(result.stderr).toContain("quest needs Git 2.41 or later");
-	expect(result.stderr).toContain("git version 2.40.1 is installed");
+	expect(result.stderr).toContain("git version 2.40.1 is installed; upgrade Git");
 	expect(s.calls()).toEqual([]);
 });
 

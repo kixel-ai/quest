@@ -112,6 +112,16 @@ test("a review goes on without an unavailable answer, always saying so", async (
 	expect(warnings).toEqual([expect.stringContaining("no ingest token")]);
 });
 
+test("a review on a host that never configured telemetry asks and says nothing", async () => {
+	const unasked = () => {
+		throw new Error("asked");
+	};
+	for (const url of [undefined, " "]) {
+		const host = { XDG_CONFIG_HOME: new Tree().path, QUEST_INGEST_URL: url };
+		expect(await reading(unasked, host)).toMatchObject({ state: null, warnings: [] });
+	}
+});
+
 test("a review fails on a refused token, a malformed answer, or invalid settings", async () => {
 	for (const [respond, message] of [
 		[() => new Response("", { status: 302 }), "HTTP 302"],

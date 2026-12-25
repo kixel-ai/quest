@@ -10,7 +10,7 @@ import {
 	type PullWriterState,
 	parsePrStateResponse,
 } from "@kixel-ai/quest-core";
-import { ingestTarget, requireIngest } from "./tokens";
+import { INGEST_URL, ingestTarget, requireIngest } from "./tokens";
 
 const TIMEOUT = 30_000;
 
@@ -85,7 +85,7 @@ export async function pullStates(
 
 /**
  * The review progress Kixel Quest records on `pull`. A review goes on without an answer, warning that other hosts' work
- * may be missing, but fails on a refused token or a malformed answer.
+ * may be missing unless this host configures no telemetry, but fails on a refused token or a malformed answer.
  */
 export async function reviewedPull(
 	{ repositoryId, number }: PullRef,
@@ -95,7 +95,10 @@ export async function reviewedPull(
 		deps.warn(`${why}. Using local review history only. Remote review levels may be missing.`);
 		return null;
 	};
-	if (ingestTarget(deps.env) === null) return missing("This host has no ingest token for Kixel Quest");
+	if (ingestTarget(deps.env) === null) {
+		// Naming only the server means the token is missing; naming nothing means this host never set up telemetry.
+		return deps.env[INGEST_URL]?.trim() ? missing("This host has no ingest token for Kixel Quest") : null;
+	}
 	try {
 		return (await prState({ pulls: [{ repositoryId, number }] }, deps)).progress[0]!;
 	} catch (error) {

@@ -1,5 +1,11 @@
 # Review locally
 
+Before you start, you need:
+
+- Git 2.41 or later
+- on Linux, `bwrap` (bubblewrap) and `socat` on `PATH` for [Claude Code's sandbox](#claude-codes-sandbox)
+- a logged-in Claude Code or Codex for a writer's `XS` or `S` PR, and both for `M` and up or any guarded PR
+
 `quest review` has other sessions review the checkout's
 committed and pushed branch before it is marked ready for review, picking seats
 and effort from its review level: the PR's size. A PR's level never lowers: a smaller `--size` or `--new` keeps the highest
@@ -176,10 +182,11 @@ the approach, or drop the PR.
 
 With an ingest token, Quest keeps the highest level any host posted for the PR, so
 a fresh clone never reviews it lower. Only runs with verified push access for
-the repository ID count. One request reads both that and the PR's writers. On a
-host with no ingest token, or when the request times out, loses its connection,
+the repository ID count. One request reads both that and the PR's writers. A
+host that sets neither `QUEST_INGEST_URL` nor `ingest.json` uses local history alone. When
+`QUEST_INGEST_URL` is set without a token, or the request times out, loses its connection,
 or returns HTTP 5xx or 403 (a repository Kixel Quest does not serve, or one the
-token's holder cannot push to), Quest warns and uses local history alone. Other
+token's holder cannot push to), Quest warns and does the same. Other
 failures, including any other HTTP 4xx, invalid configuration and malformed
 results, stop the review.
 
