@@ -1,0 +1,38 @@
+# [L] Split packages/manifest from core and decouple packages/land from cli
+
+## Goal
+
+Cut cross-package CI/test blast radius across the workspace so editing `quest.toml` manifest logic no longer triggers `server-skew` and 18 s Nix ClickHouse `package-server` builds, and editing CLI commands, review runners, or shipped skills no longer triggers `packages/land`, `quest-land` Nix builds, or `tests/e2e` ClickHouse suites.
+
+Non-goals: publishing separate npm packages, changing the `quest` or `quest-land` CLI interfaces, or altering `quest.toml` schema semantics.
+
+## Plan
+
+Decided 2026-12-25 (maintainer authorization, inner-loop & blast-radius audit): ✅ split CI/manifest modules out of `packages/core` into `packages/manifest` (`@kixel-ai/quest-manifest`), move `manifestProblems()` out of `packages/cli/src/ci/test.ts`, and extract the small subset of local git/quest-tree/PR helpers that `packages/land` actually shares with `packages/cli` into a narrow shared workspace package (`@kixel-ai/quest-git` or `@kixel-ai/quest-local`) so `packages/land` drops its `@kixel-ai/quest-cli` dependency completely (rejected: keeping `packages/land` dependent on all of `@kixel-ai/quest-cli`; duplicating git/landed helpers inside `packages/land`).
+
+Measured blast-radius root causes:
+- `packages/server` depends on `@kixel-ai/quest-core`, which currently bundles CI manifest parsing (`manifest.ts`, `ci-reports.ts`, `wrappers.ts`) alongside wire/quest helpers (`packages/core/src/host-metrics.ts:5` also re-imports `TASK_TIERS` via `./manifest` instead of `@kixel-ai/quest-protocol/constants`, while `host-metrics.ts:4` and `record.ts:7` use `isCommandName` from `./command`). Editing `manifest.ts` or `ready.ts` therefore triggers `server-skew`, `package-server` (17.9 s Nix ClickHouse sandbox), and 6/9 workspace suites even though the server needs only `TASK_TIERS` (already in `@kixel-ai/quest-protocol/constants`) and `isCommandName` (in `command.ts`), not manifest parsing.
+- `packages/land` declares `@kixel-ai/quest-cli` in `dependencies` (`packages/land/package.json:6`, `nix/land.nix:12-36`), even though `packages/land/src/` only imports a small subset of local git/quest/PR/config helpers (`sys/{git,lock,program,user-config}`, `quest/{tree,resolve,move}`, `pr/{github,base-merge,land,landed}`, `UNREFUSED` from `pr/hold`, and `ingestTarget` from `telemetry/tokens`) — pulling in `packages/cli/src/ci/*` via `pr/landed.ts:24` (`manifestProblems` from `../ci/test`) and `telemetry/query` via `telemetry/tokens.ts:4` (`SERVER_URL`). Consequently, any edit to CLI commands, review harnesses, telemetry uploads, or `packages/cli/assets/` rebuilds `quest-land` and runs `packages/land` + `tests/e2e`.
+
+Implementation:
+
+- **Extract `@kixel-ai/quest-manifest` (`packages/manifest/`)**:
+  - First sever the two runtime edges from core wire parsers to manifest parsing: update `packages/core/src/host-metrics.ts:5` to import `TASK_TIERS` directly from `@kixel-ai/quest-protocol/constants` (where it is already defined), and keep `packages/core/src/command.ts` in `@kixel-ai/quest-core` (or move `isCommandName` to `@kixel-ai/quest-protocol` alongside `COMMAND_LIMIT`) so `host-metrics.ts` and `record.ts` never depend on `@kixel-ai/quest-manifest`.
+  - Create workspace package `packages/manifest` (`@kixel-ai/quest-manifest`) containing `manifest.ts`, `ci-reports.ts`, `wrappers.ts`, `manifestProblems` (moved out of `packages/cli/src/ci/test.ts` so `landed.ts` no longer imports `ci/test.ts`), and their unit tests (`packages/manifest/test/`), with a strict one-way dependency: `@kixel-ai/quest-manifest` depends on `@kixel-ai/quest-core` and `@kixel-ai/quest-protocol` (never the reverse).
+  - Add `packages/manifest` to root `package.json` `workspaces`, root `tsconfig.json` references, `packages/{cli,land}/package.json`, `nix/{package,land}.nix`, `quest.toml`, and `CONTRIBUTING.md`'s package list (recording the maintainer decision from this quest).
+  - Verify `packages/core`, `packages/server`, `[tests.package-server]`, and `[tests.server-skew]` (`packages/server/scripts/skew.ts`'s `WORKSPACES`) have **zero** dependency on `@kixel-ai/quest-manifest`, and audit what `packages/server` still imports from `@kixel-ai/quest-core` (migrating wire-only types/parsers to `@kixel-ai/quest-protocol` where appropriate so `packages/server` depends on as narrow a core surface as possible).
+- **Decouple `packages/land` from `@kixel-ai/quest-cli`**:
+  - Move the shared local helpers that `packages/land/src/` and `packages/land/test/` reach out of `packages/cli` into a focused shared workspace package (`packages/local` / `@kixel-ai/quest-local`, moving only the git and temp-dir helpers from `packages/cli/test/fixture.ts` plus `quest-repository.ts` into `@kixel-ai/quest-local/test/*`, never the whole `fixture.ts` which imports `ci/test`, `commands/cli`, and `main`):
+    - `sys/{git,lock,program,user-config,response-cache,disk-cache}`, `quest/{tree,resolve,move}`, and `pr/{github,base-merge,land,landed,claims}` (with `UNREFUSED` moved from `packages/cli/src/pr/hold.ts` into `pr/land` so `land-recovery.ts` never reaches `pr/hold`).
+    - The small ingest-target config helper (`SERVER_URL`/`INGEST_URL`, `INGEST_TOKEN`, `ingestPath`, `ingestTarget`, `requireIngest`, `telemetryToken`, `Refused` — decoupled from `telemetry/query.ts` by defining `SERVER_URL` in `sys/user-config` or `ingest-target.ts`) so `land-events.ts` drops its `telemetry/tokens` -> `telemetry/query` dependency without bringing telemetry upload/query code into `@kixel-ai/quest-local`.
+  - Move or decouple the land tests that invoke the full CLI (`packages/land/test/land-queue-3.test.ts` calling `fixture`'s `run` and `packages/land/test/land-shared.ts` referencing `../../cli/src/bin.ts`) into `tests/e2e` / `packages/cli/test` or onto a standalone `resolve`-only shim so `@kixel-ai/quest-land` has no test-time dependency on CLI commands or `bin.ts` either.
+  - Keep `@kixel-ai/quest-local` strictly dependent only on `@kixel-ai/quest-core`, `@kixel-ai/quest-manifest`, and `@kixel-ai/quest-github` — never CLI commands, Commander, skills/assets, review harnesses, or CLI telemetry senders/queries.
+  - Update `packages/cli` and `packages/land` to import from `@kixel-ai/quest-local/*`, remove `@kixel-ai/quest-cli` from `packages/land/package.json` and `packages/land/tsconfig.json`, and remove `../packages/cli/{src,assets,package.json}` from `nix/land.nix`'s `src` fileset and `workspaces` list (keeping `quest.bundle` on `PATH` only for the `quest resolve` runtime merge driver as `nix/land.nix:59` already does).
+  - Update `quest.toml` (`[tests.package-cli]`, `[tests.lifecycle-js]`, `[tests.lifecycle-bin]`) so CLI-only edits do not rebuild `quest-land` unnecessarily, and split `[tests.package-land]` if helpful so `quest-land` Nix checks run only when `packages/land` or its actual transitive dependencies change.
+- **Verification**:
+  - Verify `bun run --silent quest test --query --tag test` for (a) an edit to `packages/manifest/src/manifest.ts` does NOT select `server-skew`, `package-server`, or `@kixel-ai/quest-server`, and (b) an edit to `packages/cli/src/commands/*` or `packages/cli/src/review/*` does NOT select `@kixel-ai/quest-land`.
+  - Verify `scripts/boundaries.test.ts`, `nix build .#quest-land .#quest .#server`, `server-skew`, and `just check && just test` all pass.
+
+## Required
+
+- [Delete the packages/core root barrel and switch callers to subpath imports](/quest/m0/inner-loop/delete-core-barrel.md) - subpath imports make moving modules out of `packages/core` mechanical and conflict-free
