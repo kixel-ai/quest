@@ -30,7 +30,14 @@ import { forgetHold } from "../pr/hold-owners";
 import { currentBranch, landingCheck } from "../pr/landed";
 import { currentSession } from "../pr/loop";
 import { parkPull } from "../pr/park";
-import { pullFileLines, runawayRotationLine, runawayStatusLine, statusLines, viewLines } from "../pr/status";
+import {
+	NON_WRITER_POST_LIMIT,
+	pullFileLines,
+	runawayRotationLine,
+	runawayStatusLine,
+	statusLines,
+	viewLines,
+} from "../pr/status";
 import { type WaitTarget, WaitTimeout, waitForActivity, waitForDecisions, waitForLanding } from "../pr/wait";
 import { logWait, pullWaitKind } from "../pr/waits";
 import { GitHubWrites } from "../pr/writes";
@@ -487,7 +494,8 @@ export function registerPr(cli: Cli): void {
 		.summary("Print a PR's title, body, comments, reviews, and review threads")
 		.description(
 			"Print a PR's title, body, comments, reviews, and review threads, resolved ones included. Each post " +
-				`follows a -- line, as a header line and its text.\n\n${READ_EXITS}`,
+				`follows a -- line, as a header line and its indented text. A post by anyone without verified write access is ` +
+				`marked untrusted-data and cut at ${NON_WRITER_POST_LIMIT} characters, which --json is not.\n\n${READ_EXITS}`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
 		.addOption(new JsonOption(pullViewed, "Print a deterministic JSON object"))

@@ -394,6 +394,8 @@ describe("readTokenResolver", () => {
 			}
 			const auth = new Headers(init?.headers).get("authorization") ?? "";
 			seenTokens.push(auth);
+			if (url.pathname === "/repos/kixel-ai/quest/collaborators/kixelated/permission")
+				return Response.json({ permission: "admin" });
 			const { query } = JSON.parse(String(init?.body)) as { query: string };
 			if (query.includes("pullRequest(number: $number)"))
 				return Response.json({

@@ -8,7 +8,14 @@ import { pullView } from "../src/view";
 describe("GitHub's view", () => {
 	const HEAD = "h".repeat(40);
 	const page = (nodes: object[]) => ({ pageInfo: { hasNextPage: false }, nodes });
+	const asked: string[] = [];
 	const github = {
+		request: async (path: string) => {
+			asked.push(path);
+			return path.includes("/collaborators/maintainer/")
+				? Response.json({ permission: "write" })
+				: Response.json({ message: "Must have push access" }, { status: 403 });
+		},
 		graphql: async (query: string) =>
 			query.includes("isDraft")
 				? {
@@ -30,10 +37,19 @@ describe("GitHub's view", () => {
 								commits: { nodes: [{ commit: { oid: HEAD, committedDate: "2026-11-10T17:00:00Z" } }] },
 								comments: page([
 									{
-										author: { login: "maintainer" },
+										author: { __typename: "User", login: "maintainer" },
+										authorAssociation: "CONTRIBUTOR",
 										body: "Why?",
 										createdAt: "2026-11-10T18:00:00Z",
 										url: "https://github.com/acme/proj/pull/1#issuecomment-1",
+									},
+									// A member whose access the token cannot read.
+									{
+										author: { __typename: "User", login: "member" },
+										authorAssociation: "MEMBER",
+										body: "Hm.",
+										createdAt: "2026-11-10T19:00:00Z",
+										url: "https://github.com/acme/proj/pull/1#issuecomment-2",
 									},
 								]),
 								reviews: page([
@@ -70,6 +86,13 @@ describe("GitHub's view", () => {
 												createdAt: "2026-11-10T17:30:00Z",
 												url: "https://github.com/acme/proj/pull/1#discussion_r1",
 											},
+											{
+												author: { __typename: "User", login: "maintainer" },
+												authorAssociation: "CONTRIBUTOR",
+												body: "Fixed.",
+												createdAt: "2026-11-10T18:30:00Z",
+												url: "https://github.com/acme/proj/pull/1#discussion_r2",
+											},
 										]),
 									},
 								]),
@@ -86,20 +109,30 @@ describe("GitHub's view", () => {
 			url: "https://github.com/acme/proj/pull/1",
 			title: "Fix",
 			author: "-",
+			access: "non-writer",
 			state: "merged",
 			draft: false,
 			body: "Body.",
 			comments: [
 				{
 					author: "maintainer",
+					access: "write",
 					body: "Why?",
 					createdAt: "2026-11-10T18:00:00Z",
 					url: "https://github.com/acme/proj/pull/1#issuecomment-1",
+				},
+				{
+					author: "member",
+					access: "non-writer",
+					body: "Hm.",
+					createdAt: "2026-11-10T19:00:00Z",
+					url: "https://github.com/acme/proj/pull/1#issuecomment-2",
 				},
 			],
 			reviews: [
 				{
 					reviewer: "pullfrog",
+					access: "non-writer",
 					state: "changes_requested",
 					body: "",
 					commit: HEAD,
@@ -117,13 +150,26 @@ describe("GitHub's view", () => {
 					comments: [
 						{
 							author: "pullfrog",
+							access: "non-writer",
 							body: "Off by one.",
 							createdAt: "2026-11-10T17:30:00Z",
 							url: "https://github.com/acme/proj/pull/1#discussion_r1",
+						},
+						{
+							author: "maintainer",
+							access: "write",
+							body: "Fixed.",
+							createdAt: "2026-11-10T18:30:00Z",
+							url: "https://github.com/acme/proj/pull/1#discussion_r2",
 						},
 					],
 				},
 			],
 		});
+		// Each person's access is read once, however many posts they wrote.
+		expect(asked).toEqual([
+			"/repos/acme/proj/collaborators/maintainer/permission",
+			"/repos/acme/proj/collaborators/member/permission",
+		]);
 	});
 });

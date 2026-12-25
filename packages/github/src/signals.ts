@@ -163,9 +163,10 @@ interface Account {
  * How {@link canPush} handles an unreadable collaborator lookup (such as HTTP 403 from a token without push access):
  * `"throw"` (the default, used by landing gates) always throws; `"contributor"` fails closed to false for associations
  * other than MEMBER and COLLABORATOR so read-only contributor commands keep working, while still throwing for MEMBER
- * and COLLABORATOR.
+ * and COLLABORATOR; `"unverified"` fails closed to false for every association, for labels that claim only verified
+ * access.
  */
-type UnreadableAccess = "throw" | "contributor";
+type UnreadableAccess = "throw" | "contributor" | "unverified";
 
 /**
  * Whether `account` can push to `repository`. Bots and deleted (`ghost`) accounts never can; an author association of
@@ -185,6 +186,7 @@ export async function canPush(
 	if (account.association === "OWNER") return true;
 	const result = await permission(client, repository, account.login);
 	if ("unreadable" in result) {
+		if (unreadable === "unverified") return false;
 		if (unreadable === "contributor" && account.association !== "MEMBER" && account.association !== "COLLABORATOR")
 			return false;
 		throw new Error(`cannot read the permission of ${account.login}: ${result.unreadable}`);
@@ -251,11 +253,13 @@ export async function writersOf(
 			}
 		}
 	}
-	for (const { names, association } of byLogin.values()) {
-		const canonical = names.values().next().value!;
-		if (await canPush(client, repository, { login: canonical, bot: false, association }, unreadable))
-			for (const name of names) writers.add(name);
-	}
+	await Promise.all(
+		[...byLogin.values()].map(async ({ names, association }) => {
+			const canonical = names.values().next().value!;
+			if (await canPush(client, repository, { login: canonical, bot: false, association }, unreadable))
+				for (const name of names) writers.add(name);
+		}),
+	);
 	return writers;
 }
 

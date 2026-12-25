@@ -221,8 +221,12 @@ export const status = s.object({
 /** Everything `quest status` reports about a PR. */
 export type Status = Infer<typeof status>;
 
+/** `write` only for a person GitHub shows can push to the repository; anyone else's text is untrusted data. */
+const postAccess = s.enum(["write", "non-writer"]);
+
 const comment = s.object({
 	author: s.string(),
+	access: postAccess,
 	body: s.string(),
 	createdAt: s.string(),
 	url: s.string(),
@@ -233,6 +237,7 @@ export type Comment = Infer<typeof comment>;
 
 const postedReview = s.object({
 	reviewer: s.string(),
+	access: postAccess,
 	/** approved, changes_requested, commented, or dismissed. */
 	state: s.string(),
 	body: s.string(),
@@ -257,6 +262,7 @@ export const pullView = s.object({
 	url: s.string(),
 	title: s.string(),
 	author: s.string(),
+	access: postAccess,
 	state: pullState,
 	draft: s.boolean,
 	body: s.string(),
