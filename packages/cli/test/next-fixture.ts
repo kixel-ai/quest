@@ -62,7 +62,7 @@ export function pull(given: Given = {}, number = 1): PullState {
 	const url = `https://github.com/o/r/pull/${number}`;
 	return {
 		sweep: { number, url, files, changes: {}, headSha: HEAD, base: "main", idleSince: LATER, ...sweep },
-		pull: { branch, head: from, body },
+		pull: { branch, head: from, sha: HEAD, body },
 		waits,
 		resolvesThreads,
 		workflows,

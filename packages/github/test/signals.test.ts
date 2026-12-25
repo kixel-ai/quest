@@ -271,7 +271,14 @@ group("canPush and writersOf", () => {
 	const repo = { owner: "acme", repo: "proj" };
 
 	/** Fake GitHub whose REST `/collaborators/{login}/permission` answers from `rest` (or 404). */
-	function fakeGitHub(options: { rest?: Record<string, string | number>; pull?: Partial<Activity> }) {
+	function fakeGitHub(options: {
+		rest?: Record<string, string | number>;
+		pull?: Partial<Activity>;
+		/** The base's active ruleset rules. */
+		rules?: object[];
+		/** Whether the PR merged and its base is gone. */
+		merged?: boolean;
+	}) {
 		const calls: string[] = [];
 		const client = new GitHubReader({
 			readToken: "token",
@@ -287,13 +294,27 @@ group("canPush and writersOf", () => {
 					calls.push(`rest:${name}`);
 					return collaboratorPermission(options.rest?.[name]);
 				}
+				if (path === "/repos/acme/proj/branches/main" && !options.merged)
+					return Response.json({ protection: { enabled: false } });
+				if (path === "/repos/acme/proj/rules/branches/main") return Response.json(options.rules ?? []);
+				if (path === "/repositories/1") return Response.json({ full_name: "acme/proj" });
+				if (path.startsWith("/apps/")) {
+					calls.push(path);
+					const id = { rabbit: 7, frog: 8, "github-actions": 15368 }[path.slice("/apps/".length)];
+					return id === undefined ? Response.json({ message: "Not Found" }, { status: 404 }) : Response.json({ id });
+				}
 				const body = JSON.parse(String(init?.body));
+				// Nothing has reported on the head yet.
+				if (String(body.query).includes("query RequiredPostersBatch("))
+					return Response.json({ data: { repository: { c0: { statusCheckRollup: null } } } });
 				if (String(body.query).includes("p1: pullRequest(number: 1)")) {
 					const empty = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
 					return Response.json({
 						data: {
 							repository: {
 								p1: {
+									state: options.merged ? "MERGED" : "OPEN",
+									baseRefName: "main",
 									headRefOid: HEAD,
 									commits: {
 										nodes: [{ commit: { oid: HEAD, committedDate: "2026-11-10T17:00:00Z" } }],
@@ -431,6 +452,33 @@ group("canPush and writersOf", () => {
 		// kixelated appeared with CONTRIBUTOR and NONE -> queried once; direct-owner had OWNER -> never queried.
 		expect(calls).toEqual(["rest:kixelated", "rest:reader"]);
 		expect(await tookOver(client, repo, 1)).toBe(true);
+	});
+
+	test("a finding posted before its required check starts holds when the base's rules name its app", async () => {
+		const findings = (rules: object[], merged = false) => {
+			const names = ["rabbit", "frog", "github-actions", "private"];
+			const reviews = names.map((name) => review(name, bot(name), `[P1] By ${name}`, "2026-11-10T17:05:00Z"));
+			const { client, calls } = fakeGitHub({ rules, merged, pull: { reviews } });
+			return readSignals(client, repo, [1]).then((read) => ({
+				authors: read.get(1)!.signals.map(({ author }) => author),
+				calls,
+			}));
+		};
+		const checks = (integration_id: number | null) => ({
+			type: "required_status_checks",
+			parameters: { required_status_checks: [{ context: "Rabbit", integration_id }] },
+		});
+		const workflows = {
+			type: "workflows",
+			parameters: { workflows: [{ repository_id: 1, path: ".github/workflows/review.yml" }] },
+		};
+		expect((await findings([checks(7)])).authors).toEqual(["rabbit[bot]"]);
+		expect((await findings([workflows])).authors).toEqual(["github-actions[bot]"]);
+		// Any workflow posts as Actions, so its required job names no reviewer, such as one only the queue runs.
+		expect((await findings([checks(15368)])).authors).toEqual([]);
+		// A check any app may post names no reviewer, and a merged PR's base may be gone.
+		expect(await findings([checks(null)])).toEqual({ authors: [], calls: [] });
+		expect(await findings([checks(7)], true)).toEqual({ authors: [], calls: [] });
 	});
 
 	test("landing readSignals throws on unreadable permissions, while contributor mode keeps NONE from shadowing MEMBER", async () => {

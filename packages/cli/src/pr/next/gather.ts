@@ -28,7 +28,7 @@ import { type Reason, reason } from "./action";
 export interface PullState {
 	/** Its triage from the sweep over every open PR. */
 	sweep: PullFiles;
-	pull: Pick<OpenPull, "branch" | "head" | "body">;
+	pull: Pick<OpenPull, "branch" | "head" | "sha" | "body">;
 	/** Null when the sweep already settles it: held, or in the merge queue. */
 	status: Status | null;
 	/** Its `## Waiting` items. */

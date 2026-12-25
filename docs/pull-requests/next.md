@@ -37,6 +37,11 @@ instructions. A `merge_candidate` always carries `plan_override`, `pivot`,
 `quest merge --land` still runs its own checks, including `quest check` on the
 head, which `quest next` does not.
 
+`auto_merge_unverified` marks a PR to iterate or ask about whose auto-merge is on for
+a head GitHub has not named. It may be left from an older head, so a finding, signal,
+change request, required thread, or unsettled `AFK (unsure)` keeps the PR from being
+`queued`; disable auto-merge before pushing a fix.
+
 A `quest-plan/*` or `quest-import/*` PR that [settles every quest it
 adds](own.md#land-without-a-pick) needs no choice, and a `quest-park/*` one needs no
 review, so either can be a `merge_candidate`. `quest next` runs `quest check` on

@@ -524,7 +524,9 @@ merge ends the pick. There are two kinds:
   `Automated review by <name>`) on the head, when the base requires that
   reviewer: on the commit it reviewed, GitHub reports a check posted by the
   bot account the review came from, a check run from its app or a commit
-  status it created, as required for the PR. Every GitHub Actions workflow
+  status it created, as required for the PR. Before that check reports, a base
+  rule that takes a required check only from that bot's app counts too, except
+  GitHub Actions, for which only a required workflow counts. Every GitHub Actions workflow
   posts as `github-actions[bot]`, so a reviewer posting as that account is
   required wherever any Actions job is, and one posting as its own bot from a
   required workflow is not. A review thread

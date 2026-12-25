@@ -99,6 +99,8 @@ export interface Pull {
 	activity?: Record<string, unknown>;
 	/** Its `updatedAt` timestamp in OPEN, when testing signal caching across passes. */
 	updatedAt?: string;
+	/** How many checks its head has in OPEN; none by default. */
+	checkCount?: number;
 	/** The accounts that post a commit status its base requires, by commit; none by default. */
 	requiredBy?: Record<string, string[]>;
 }
@@ -373,7 +375,7 @@ export function deps(world: World): GitHubDependencies {
 					const contexts = { nodes, pageInfo: { hasNextPage: false, endCursor: null } };
 					return Response.json({ data: { repository: { object: { statusCheckRollup: { contexts } } } } });
 				}
-				if (query.includes("statusCheckRollup")) {
+				if (query.includes("statusCheckRollup") && !query.includes("pullRequests(states: OPEN")) {
 					expect(variables.id).toMatch(/^PR_\d+$/);
 					const contexts = world.checks?.[variables.sha];
 					// One context a page, so a second page is read by its cursor.
@@ -528,6 +530,16 @@ export function deps(world: World): GitHubDependencies {
 													}
 												: null,
 											autoMergeRequest: pull.armed ? { enabledAt: pull.armed, commitBody: "" } : null,
+											commits: {
+												nodes: [
+													{
+														commit: {
+															oid: headOf(world, pull),
+															statusCheckRollup: pull.checkCount ? { contexts: { totalCount: pull.checkCount } } : null,
+														},
+													},
+												],
+											},
 											labels: labelsOf(pull),
 											removals: removalPage(pull, variables.since, null),
 										})),
