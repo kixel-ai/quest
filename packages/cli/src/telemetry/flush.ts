@@ -12,6 +12,7 @@ import { flushReviews } from "../review/queue";
 import { questExecutable } from "../sys/program";
 import { runawaySessionSignal } from "./health";
 import { hostLogsPass } from "./host-logs";
+import { staleRelease } from "./release";
 import {
 	flushRequest,
 	heartbeat,
@@ -197,6 +198,8 @@ async function pass(deps: FlushDependencies, log: (line: string) => void): Promi
 	await step(() => hostLogsPass(deps));
 	// Refresh the local runaway-session snapshot for Stop-hook rotation notices without affecting flush status.
 	await runawaySessionSignal(deps.env, deps.fetch, deps.now()).catch(() => null);
+	// And whether this quest is stale, for SessionStart hooks.
+	await staleRelease(deps.env, deps.fetch);
 	return ok;
 }
 

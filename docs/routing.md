@@ -27,11 +27,22 @@ cohorts, such as `m-opus-astra`, `l-opus-astra`, and `xl-opus-astra`, retain
 their recorded arms for attribution. Iterates on those PRs use the current
 size's ladder.
 
+### Size an iterate
+
 A `/quest-iterate` runs on its size's first entry that can run,
 whichever model wrote the PR, skipping a writer at its usage limit rather than
-waiting. The coordinator dispatching it sizes the work left on the PR, not the
-quest's original size, so a merge-and-record iterate on an L quest runs at XS,
-and `quest models` prints the entries (`--role code` or `review`;
+waiting. `quest next` sizes the work left on the PR, not the quest, and gives each
+`dispatch_iterate` its `size`, `arm`, `cohort`, and `models`:
+
+| Size | Work left |
+|---|---|
+| XS | Mechanical: a conflict, a culprit line, an ended hold on a reviewed head, parking a draft, or one failed formatting check |
+| S | One or two fixes: failed checks, open findings, unresolved threads, or signals, or a cleared wait on a reviewed head |
+| M, or the quest's own size up to L | More than two fixes, any high-severity finding, or an ended hold or cleared wait on an unreviewed head |
+
+It counts findings from the PR's last review run as Kixel Quest records it. When
+none is recorded, or this host has no ingest token, an iterate on open findings runs
+at M. `quest models` prints any size's entries (`--role code` or `review`;
 `code` by default; `review` prints the reviewers in the order they fill the size's [seats](review.md)):
 
 ```console
@@ -42,9 +53,8 @@ agy	gemini-4-neon	medium
 ```
 
 An iterate on a PR whose first armed writing session ran a writer A/B cohort
-that still runs tries that arm's entry first, even after the PR is resized,
-and `quest writer` prints it, followed by the arm and cohort, which the
-coordinator passes to the iterate's `quest records route`. It reads the PR's
+that still runs tries that arm's entry first, even after the PR is resized:
+`quest next` lists it first, and `quest writer` prints it alone, followed by the arm and cohort. It reads the PR's
 sessions as Kixel Quest records them, through the visibility server's
 `/ingest/pr-state` with this host's ingest token, by the repository's GitHub ID, which it looks
 up on GitHub first (with `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`), so
@@ -103,9 +113,9 @@ Claude Code and Codex need `quest setup` and a Quest with `records route` on the
 harness's hook `PATH`.
 
 Copy it rather than writing it: `quest next --json` gives each `dispatch_start`
-entry its `routeCommand` with `--role implementing`, and `--arm` and `--cohort`
-on the first alone. `quest models <size> --route` prints the same for an iterate
-or review, without a role, so add its `--role`. When entries are skipped, name
+and `dispatch_iterate` entry its `routeCommand` with its `--role`, and `--arm` and
+`--cohort` on the first alone. `quest models <size> --route` prints the same for a
+review, or an iterate `quest next` did not list, without a role, so add its `--role`. When entries are skipped, name
 each with `--passed`, which drops it and carries the flag, in rank order, to
 every entry below:
 

@@ -420,7 +420,7 @@ other quests ahead of every other ask:
 
 | Action | Meaning |
 | --- | --- |
-| `rotate` | First, with no PR or quest, when the agent session running it has compacted (`compacted`, with how often) or its spend is flagged as [runaway](telemetry.md#engineering-dashboard) (`runaway`): [hand the loop to a fresh session](#hand-a-loop-to-a-fresh-session). |
+| `rotate` | First, with no PR or quest, when the agent session running it has compacted (`compacted`, with how often) or its spend is flagged as [runaway](telemetry.md#engineering-dashboard) (`runaway`), or it has run the loop for 60 minutes or 25 saved rounds (`loop_budget`): [hand the loop to a fresh session](#hand-a-loop-to-a-fresh-session). |
 | `merge_candidate` | Every gate a program can check passed: a counting local review, no failed or running required check, no conflict, signal, open wait, or unsettled `AFK (unsure)`, and an author who can push or a bot exempt from the security pass. |
 | `dispatch_iterate` | Work an agent can do: a conflict, failed check, open finding, stale outside wait, a hold whose session is proven ended, or a draft [to park](#park-a-blocked-draft) (`stale_blocked_draft`). |
 | `dispatch_review` | A review is missing: a contributor's security pass, or a review that counts for the head. |
@@ -471,7 +471,9 @@ or `hold` (it waits for `/quest-back`). `dispatch_start` adds `cleared`, `overla
 it does not meet the `## Hosts` of the quest or an epic above it, or null;
 another host still may), `dependents`, `size`, `role`, `arm`,
 `cohort`, and `models`, each entry with the `routeCommand` its session runs before
-any work ([Headless agents](routing.md#headless-agents)).
+any work ([Headless agents](routing.md#headless-agents)). `dispatch_iterate` adds
+the last four too, sized by [the work left on the PR](routing.md#size-an-iterate).
+When the `quest` running it is older than the latest release, stderr says so.
 
 ### Choose a host
 
@@ -499,7 +501,8 @@ A host is excluded when it does not meet the quest's `## Hosts`, when none of th
 action's `models` can run there (its CLI is missing or logged out, or its quota is
 at 0%), or when the review that ends the work could not run: a primary reviewer
 cannot be confined, or too few reviewers are left to fill the seats of the quest's
-size (one at XS or S) or, for an action on a PR, of M. The rest
+size (one at XS or S) or, for an action on a PR, of M, since the review covers the
+whole PR. The rest
 rank, in order, by:
 
 1. `ready`, room for an agent now;
@@ -511,8 +514,7 @@ rank, in order, by:
 
 Each action is counted on its first host before the next is ranked, so a batch
 spreads out. `routeCommand` already names the entries passed over there;
-`entry` and `routeCommand` are null for an action on a PR, whose size the
-coordinator picks. Plain output adds a column naming the ranked hosts.
+`entry` and `routeCommand` are null for a `dispatch_review`. Plain output adds a column naming the ranked hosts.
 
 A host that cannot be probed is named on stderr and ranks last with its `error`,
 or is excluded from a quest with `## Hosts`, since its platform is unknown. It
@@ -527,7 +529,8 @@ A compaction summarizes a session's loaded rules and earlier rounds away, so a
 coordinator that has compacted should continue in a fresh session. `quest hook`
 counts each Claude Code and Codex session's compactions on this host, under
 `$XDG_STATE_HOME/quest/compactions`, and `quest next` then lists `rotate` first.
-No dollar cap or age triggers it.
+It also does once the loop's owner has run it for 60 minutes or 25 saved rounds,
+before a long context makes every turn expensive.
 
 `quest loop` keeps what the fresh session needs in `quest/loop.json` under the
 clone's common Git directory, which every worktree shares:
@@ -556,7 +559,8 @@ quest loop --clear            # delete it once the loop ends
 `--save` takes exactly these fields. `command` is the loop skill now in effect,
 `/quest-finish` once winding down, and never holds `afk`; `environment` names a delegate's T3 Code
 environment when it runs on another machine, and `afk` is when `/quest-afk`
-started. Quest adds the `owner` session and `savedAt`. Each clone keeps one loop:
+started. Quest adds the `owner` session and `savedAt`, and since that session first saved
+or took the loop, its `startedAt` and saved `rounds`. Each clone keeps one loop:
 the first session to save owns it, and `--save` and `--clear` from any other exit
 3 until it runs `--take`, after which the session it replaced is refused instead.
 An owner whose process is proven ended refuses no one. Codex's app server,

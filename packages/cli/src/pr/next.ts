@@ -4,6 +4,7 @@
 
 import {
 	ARMS,
+	type Arm,
 	ASK_FIRST,
 	ancestors,
 	autoMergeOptOut,
@@ -30,6 +31,7 @@ import {
 	ready,
 	reviewerOutage,
 	SIZES,
+	type Size,
 	type Status,
 	sectionText,
 	size,
@@ -45,16 +47,18 @@ import { QUEUE_CHECK } from "@kixel-ai/quest-github/land";
 import { REVIEW_CONTEXT } from "@kixel-ai/quest-github/review-trust";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
-import { model, questWriters, WRITERS } from "../review/models";
+import { DEFAULT_SIZE, higher, type Model, model, questWriters, WRITERS } from "../review/models";
 import { git } from "../sys/git";
 import { isCachedRunawaySession } from "../telemetry/health";
+import { type PrStateDependencies, pullStates, type PullState as RecordedPull } from "../telemetry/pr-state";
 import { routeLine } from "../telemetry/route-command";
 import { type ClaimDependencies, held, type Upstream, upstreamTip } from "./claims";
-import { fleet } from "./fleet";
+import { fleet, ROUTED_ROLES } from "./fleet";
 import { landingCheck } from "./landed";
 import { checkWaits } from "./liveness";
-import { compactions, currentSession } from "./loop";
+import { compactions, currentSession, spentLoop } from "./loop";
 import { PARKING, PLANNING, parkedLanding, type Routine, routine, supersededDraft } from "./routine";
+import { iterateWriters } from "./writers";
 
 /** The parts of the `Bun` global used here; Bun's own types clash with Node's. */
 declare const Bun: {
@@ -112,6 +116,7 @@ const REASON_CODES = [
 	"head_moved",
 	"held",
 	"landing_stopped",
+	"loop_budget",
 	"maintainer_wait",
 	"manual_dequeue",
 	"mergeability_unknown",
@@ -168,12 +173,25 @@ const common = {
 
 const routedModel = s.object({ ...model.shape, routeCommand: s.string() });
 
+/** One entry that can run a start or iterate, with the command its session records the routing with. */
+type RoutedModel = Infer<typeof routedModel>;
+
+/** What runs a start or iterate, the first entry in the writer A/B `arm` when there is one. */
+const routed = {
+	size: s.enum(SIZES),
+	arm: s.nullable(s.enum(ARMS)),
+	cohort: s.nullable(s.string()),
+	models: s.array(routedModel),
+};
+
 /** What `quest next --json` prints of each action. */
 export const nextAction = s.union(
 	s.object({
-		action: s.enum(["rotate", "merge_candidate", "dispatch_iterate", "dispatch_review", "wait"]),
+		action: s.enum(["rotate", "merge_candidate", "dispatch_review", "wait"]),
 		...common,
 	}),
+	// Its size is the work left on the PR, not its quest's.
+	s.object({ action: s.literal("dispatch_iterate"), ...common, ...routed }),
 	s.object({
 		action: s.literal("ask_human"),
 		...common,
@@ -195,11 +213,8 @@ export const nextAction = s.union(
 		/** Why the host running `quest next` cannot start it, by its `## Hosts`; another host still may. */
 		localHostMismatch: s.nullable(s.string()),
 		dependents: s.number(),
-		size: s.enum(SIZES),
 		role: s.enum(QUEST_ROLES),
-		arm: s.nullable(s.enum(ARMS)),
-		cohort: s.nullable(s.string()),
-		models: s.array(routedModel),
+		...routed,
 	}),
 );
 
@@ -225,6 +240,8 @@ export interface PullState {
 	routine: Routine | null;
 	/** Whether `quest pr park` can retire a draft into its base. */
 	parkable: boolean;
+	/** Its writers and review findings as Kixel Quest records them, or null when unknown. */
+	recorded: RecordedPull | null;
 }
 
 /** Everything `plan` decides from. */
@@ -381,6 +398,63 @@ export function reporter(
 	return queue && !unknown ? "queue" : "unknown";
 }
 
+/** Whether a local review counts for the head. */
+const reviewed = ({ reviewRecord }: Status): boolean =>
+	reviewRecord?.localReview === true && (reviewRecord.state === "current" || reviewRecord.state === "diff-identical");
+
+/** A check whose failure a formatter run fixes. */
+const FORMATTING = /\b(?:fmt|treefmt|format(?:ting)?|prettier)\b/i;
+
+/** The failed checks an iterate fixes: neither the review's own nor the queue's report. */
+const brokenChecks = (status: Status) =>
+	status.checks.failing.filter(({ name }) => name !== REVIEW_CONTEXT && name !== QUEUE_CHECK);
+
+/**
+ * The size of the work `reasons` leave on a PR: XS when mechanical, such as a merge, body fix, or format run; S for one or
+ * two targeted fixes; and `quest`'s own size, from M to L, for more, a high finding, or unfinished work no review passed.
+ */
+export function iterateSize(
+	reasons: readonly Reason[],
+	{ status, recorded }: { status: Status; recorded: RecordedPull | null },
+	quest: Size | null,
+): Size {
+	const has = (code: ReasonCode) => reasons.some((each) => each.code === code);
+	const rework = higher("M", quest === "XL" ? "L" : (quest ?? "M"));
+	if (has("stale_blocked_draft")) return "XS";
+	if ((has("abandoned_hold") || has("cleared_wait")) && !reviewed(status)) return rework;
+	const seats = has("open_findings") ? (recorded?.progress.attempts.at(-1)?.seats ?? []) : [];
+	const findings = seats.flatMap((seat) => seat.findings).filter(({ open }) => open);
+	if (findings.some(({ severity }) => severity === "high")) return rework;
+	// Nothing says how many findings there are, or how severe.
+	if (has("open_findings") && findings.length === 0) return DEFAULT_SIZE;
+	const checks = brokenChecks(status);
+	const stops = reasons.filter(
+		({ code, detail }) => code === "landing_stopped" && !detail?.startsWith("merge_conflict"),
+	);
+	// A required reviewer's unresolved thread is also a signal, so it counts once.
+	const threads = has("unresolved_threads") || has("changes_requested") ? status.threads : [];
+	const signals = status.signals.filter(({ url }) => !threads.some((thread) => thread.url === url));
+	const fixes =
+		(checks.length === 1 && FORMATTING.test(checks[0]!.name) ? 0 : checks.length) +
+		findings.length +
+		signals.length +
+		threads.length +
+		stops.length +
+		(has("cleared_wait") ? 1 : 0);
+	return fixes === 0 ? "XS" : fixes <= 2 ? "S" : rework;
+}
+
+/** `models` with the command each one's session records its routing with; only the first entry runs the arm. */
+const withRoutes = (
+	action: keyof typeof ROUTED_ROLES,
+	size: Size,
+	{ arm, cohort, models }: { arm: Arm | null; cohort: string | null; models: readonly Model[] },
+): RoutedModel[] =>
+	models.map((entry, i) => ({
+		...entry,
+		routeCommand: routeLine(size, entry, { ...(i === 0 ? { arm, cohort } : {}), role: ROUTED_ROLES[action] }),
+	}));
+
 /** What `classify` decides about a PR; `plan` adds what names it. */
 interface Verdict {
 	action: Exclude<ActionKind, "rotate" | "dispatch_start">;
@@ -405,11 +479,16 @@ function classify(state: PullState, facts: NextFacts, tracked: boolean): Verdict
 	if (status.head !== sweep.headSha)
 		return { action: "wait", reasons: [reason("head_moved", `now ${status.head}; run quest next again`)] };
 
-	const failing = status.checks.failing.filter((check) => check.name !== QUEUE_CHECK);
+	const broken = brokenChecks(status);
+	const findings = status.checks.failing.some((check) => check.name === REVIEW_CONTEXT);
 	const conflicting = status.mergeable === "conflicting";
 	// Auto-merge stays on through a conflict, a failed required check, and a push, none of which it lands.
 	const moved = status.autoMerge !== null && status.autoMerge.head !== null && status.autoMerge.head !== status.head;
-	const armed = status.autoMerge !== null && !moved && !conflicting && !failing.some((check) => check.required);
+	const armed =
+		status.autoMerge !== null &&
+		!moved &&
+		!conflicting &&
+		!status.checks.failing.some((check) => check.required && check.name !== QUEUE_CHECK);
 	if (status.mergeQueue !== null || armed) return { action: "wait", reasons: [reason("queued")] };
 
 	const abandoned = status.idleReason === "abandoned";
@@ -421,8 +500,6 @@ function classify(state: PullState, facts: NextFacts, tracked: boolean): Verdict
 		return { action: "wait", reasons: [reason("held", since)], judge: ["stale_hold"] };
 	}
 
-	const findings = failing.some((check) => check.name === REVIEW_CONTEXT);
-	const broken = failing.filter((check) => check.name !== REVIEW_CONTEXT);
 	const threads = state.resolvesThreads ? status.threads : [];
 	const faults = [
 		...(conflicting ? [reason("conflict")] : []),
@@ -433,7 +510,7 @@ function classify(state: PullState, facts: NextFacts, tracked: boolean): Verdict
 	];
 	const record = status.reviewRecord;
 	const passed = record?.localReview ? record.state : null;
-	const counted = passed === "current" || passed === "diff-identical";
+	const counted = reviewed(status);
 	// A review may count that this read could not check, so a new one could be a needless round.
 	const unread = counted ? null : (status.reviewUnread ?? null);
 	const untracked: JudgeGate[] = tracked || status.securityPassExempt ? [] : ["untracked_feature"];
@@ -661,6 +738,15 @@ export function plan(facts: NextFacts): NextAction[] {
 			judge: judging(judge),
 			waits,
 		};
+		if (action === "dispatch_iterate") {
+			const doc = byPath.get(named);
+			// `classify` sends only a PR whose status was read to an iterate.
+			const sized = iterateSize(reasons, { status: status!, recorded: state.recorded }, doc ? size(doc) : null);
+			const { arm, cohort, models } = iterateWriters(sized, state.recorded?.writers ?? null);
+			return [
+				{ ...item, action, size: sized, arm, cohort, models: withRoutes(action, sized, { arm, cohort, models }) },
+			];
+		}
 		if (action !== "ask_human") return [{ ...item, action }];
 		return [{ ...item, action, afk: facts.afk ? (decidable ? "decide" : "hold") : null, gates: null }];
 	});
@@ -692,11 +778,7 @@ export function plan(facts: NextFacts): NextAction[] {
 			dependents,
 			size: sized,
 			...writers,
-			// Only the first entry runs the arm.
-			models: writers.models.map((entry, i) => ({
-				...entry,
-				routeCommand: routeLine(sized, entry, { ...(i === 0 ? writers : {}), role: "implementing" }),
-			})),
+			models: withRoutes("dispatch_start", sized, writers),
 		};
 	};
 	const free = (path: string) => !claims.has(questBranch(path));
@@ -762,14 +844,16 @@ export function nextLine(item: NextAction): string {
 		.replace(/\r\n|\r|\n/g, "\\n");
 }
 
-/** Why the session `env` names should hand its loop to a fresh one: it compacted, or its spend is flagged as runaway. */
-export function rotation(env: NodeJS.ProcessEnv): Reason[] {
+/** Why the session `env` names should hand the loop at `root` to a fresh one: it compacted, its spend is flagged as runaway, or it ran the loop past its budget. */
+export function rotation(env: NodeJS.ProcessEnv, root: string, now = Date.now()): Reason[] {
 	const session = currentSession(env);
 	if (session === null) return [];
 	const count = compactions(env, session);
+	const spent = spentLoop(root, session, now);
 	return [
 		...(count > 0 ? [reason("compacted", String(count))] : []),
 		...(isCachedRunawaySession(env, session.harness, session.session) ? [reason("runaway")] : []),
+		...(spent !== null ? [reason("loop_budget", spent.spent)] : []),
 	];
 }
 
@@ -779,10 +863,10 @@ export async function gather(
 	up: Upstream,
 	tree: { base: string; branches: Map<string, string>; docs: Doc[] },
 	options: Pick<NextFacts, "afk" | "today" | "now" | "rotation" | "host">,
-	deps: ClaimDependencies,
+	deps: ClaimDependencies & PrStateDependencies,
 ): Promise<NextFacts> {
 	if (up.github === null) throw new Error("quest next reads GitHub, and the remote is not on GitHub");
-	const { repository, defaultBranch, push, prefix } = up.github;
+	const { repository, repositoryId, defaultBranch, push, prefix } = up.github;
 	const { docs, base } = tree;
 	const reader = await deps.reader(repository);
 	const paths = ready(docs, options.today);
@@ -798,10 +882,14 @@ export async function gather(
 	const settled = (sweep: PullFiles) => sweep.inMergeQueue === true || sweep.idleReason === "held";
 	const unsettled = pulls.filter((sweep) => !settled(sweep));
 	const bases = [...new Set(unsettled.map((sweep) => sweep.base!))];
-	const [statuses, waiting, needs] = await Promise.all([
+	const [statuses, recorded, waiting, needs] = await Promise.all([
 		pullRequestStatuses(
 			unsettled.map(({ number }) => ({ ...repository, number })),
 			reader.deps,
+		),
+		pullStates(
+			unsettled.map(({ number }) => ({ repositoryId, number })),
+			deps,
 		),
 		checkWaits(
 			root,
@@ -826,6 +914,7 @@ export async function gather(
 		),
 	]);
 	const status = new Map(unsettled.map(({ number }, index) => [number, statuses[index]!]));
+	const records = new Map(unsettled.map(({ number }, index) => [number, recorded[index]!]));
 	const required = new Map(needs);
 	const handed = new Map(waiting.map((each) => [each.pr, each]));
 	const name = `${repository.owner}/${repository.repo}`;
@@ -876,6 +965,7 @@ export async function gather(
 			waits: handed.get(sweep.url)?.waits ?? [],
 			...(required.get(sweep.base!) ?? { resolvesThreads: false, workflows: [], optOut: null, parkable: false }),
 			routine: routines.get(sweep.number) ?? null,
+			recorded: records.get(sweep.number) ?? null,
 		})),
 		waiting: waiting.filter(({ pr }) => pr === null),
 		claims,

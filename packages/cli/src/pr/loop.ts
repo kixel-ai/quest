@@ -32,6 +32,9 @@ interface Checkpoint extends LoopState {
 	/** The session running the loop, with its process when one ends with it, or null once handed off and until taken. */
 	owner: (EnvSession & { process: SessionProcess | null }) | null;
 	savedAt: string;
+	/** When the owner first saved or took the loop, and how many times it has saved it, one a round. */
+	startedAt: string;
+	rounds: number;
 }
 
 /** The agent session running this command, or null when a person is. */
@@ -100,15 +103,17 @@ export function saveLoop(
 	return change(root, (kept, path) => {
 		refuseOthers(kept, by);
 		const owner = handOff ? null : ownership(by);
-		save(path, { ...state, owner, savedAt: new Date(now).toISOString() } satisfies Checkpoint);
+		const savedAt = new Date(now).toISOString();
+		const { startedAt, rounds } = kept !== null && owns(kept, by) ? kept : { startedAt: savedAt, rounds: 0 };
+		save(path, { ...state, owner, savedAt, startedAt, rounds: rounds + 1 } satisfies Checkpoint);
 	});
 }
 
 /** Make `by` the checkpoint's session, so the one it replaces can no longer save, and return it. */
-export function takeLoop(root: string, by: Calling): Promise<Checkpoint> {
+export function takeLoop(root: string, by: Calling, now = Date.now()): Promise<Checkpoint> {
 	return change(root, (kept, path) => {
 		if (kept === null) throw new Refusal("this clone keeps no loop checkpoint to take");
-		const taken = { ...kept, owner: ownership(by) };
+		const taken = { ...kept, owner: ownership(by), startedAt: new Date(now).toISOString(), rounds: 0 };
 		save(path, taken);
 		return taken;
 	});
@@ -200,6 +205,23 @@ export function compactedLoop(
 	if (count === 0) return null;
 	const kept = readLoop(root);
 	return kept !== null && owns(kept, session) ? { count, kept } : null;
+}
+
+/** How long, and for how many rounds, one session runs a loop before handing it off, by maintainer decision. */
+const LOOP_MINUTES = 60;
+const LOOP_ROUNDS = 25;
+
+/** The checkpoint of a coordinator that has run its loop past the budget, and for how long, or null for any other session. */
+export function spentLoop(
+	root: string,
+	session: EnvSession,
+	now = Date.now(),
+): { spent: string; kept: Checkpoint } | null {
+	const kept = readLoop(root);
+	if (kept === null || !owns(kept, session)) return null;
+	const minutes = Math.floor((now - Date.parse(kept.startedAt)) / 60_000);
+	if (minutes < LOOP_MINUTES && kept.rounds < LOOP_ROUNDS) return null;
+	return { spent: `${minutes} minutes, ${kept.rounds} rounds`, kept };
 }
 
 /** The command a fresh session runs to continue `kept`. */

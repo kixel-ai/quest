@@ -17,7 +17,7 @@ import * as status from "@kixel-ai/quest-github/status";
 import type { HostProbe } from "../src/ci/probe";
 import type { ClaimDependencies, Upstream } from "../src/pr/claims";
 import { hostList, type ProbedHost, probeFleet, rankFleet } from "../src/pr/fleet";
-import { logCompaction } from "../src/pr/loop";
+import { logCompaction, saveLoop } from "../src/pr/loop";
 import {
 	gather,
 	type NextFacts,
@@ -31,8 +31,9 @@ import {
 import { type Routine, type RoutinePull, routine } from "../src/pr/routine";
 import * as models from "../src/review/models";
 import { cacheRunawaySessions } from "../src/telemetry/health";
+import type { PrStateDependencies, PullState as RecordedPull } from "../src/telemetry/pr-state";
 import { routeCommand, routeLine, routeOptions } from "../src/telemetry/route-command";
-import { described, TODAY, Tree, tempDir } from "./fixture";
+import { described, initRepository, TODAY, Tree, tempDir } from "./fixture";
 
 afterEach(() => {
 	mock.restore();
@@ -76,13 +77,14 @@ type Given = Partial<Omit<Status, "checks">> & {
 	optOut?: string;
 	routine?: Routine | null;
 	parkable?: boolean;
+	recorded?: RecordedPull;
 };
 
 /** A writer's ready PR that passes every mechanical gate, changed by `given`. */
 function pull(given: Given = {}, number = 1): PullState {
 	const { branch = "quest/m0/a", from = "o/r", body = "", files = ["src/a.ts"], sweep, checks, ...rest } = given;
 	const { waits = handBackWaits(body), resolvesThreads = false, workflows = [QUEUE_WORKFLOW], ...others } = rest;
-	const { optOut = null, routine = null, parkable = true, ...status } = others;
+	const { optOut = null, routine = null, parkable = true, recorded = null, ...status } = others;
 	const url = `https://github.com/o/r/pull/${number}`;
 	return {
 		sweep: { number, url, files, changes: {}, headSha: HEAD, base: "main", idleSince: LATER, ...sweep },
@@ -93,6 +95,7 @@ function pull(given: Given = {}, number = 1): PullState {
 		optOut,
 		routine,
 		parkable,
+		recorded,
 		status: {
 			url,
 			author: { login: "writer", access: "write" },
@@ -924,8 +927,16 @@ test("each action counts on its first host before the next is ranked, and only d
 		"dispatch_start two",
 		"dispatch_start one",
 	]);
-	// An action on a PR has no size to pick a model by.
-	expect(found[1]!.fleet!.ranked[0]).toMatchObject({ entry: null, routeCommand: null });
+	expect(found[1]!.fleet!.ranked[0]).toMatchObject({
+		entry: 0,
+		routeCommand: expect.stringMatching(/ --size XS .* --role iterating$/),
+	});
+	// A review has no size to pick a model by.
+	const [review] = rankFleet(plan(facts({ pulls: [pull({ reviewRecord: null })] })), probes);
+	expect(review).toMatchObject({
+		action: "dispatch_review",
+		fleet: { ranked: [{ entry: null, routeCommand: null }, {}] },
+	});
 	// Two's memory holds two agents, one of them already placed.
 	expect([3, 5].map((i) => found[i]!.fleet!.ranked[1])).toMatchObject([
 		{ host: "two", ready: true },
@@ -1120,7 +1131,8 @@ test("without the base's quests, as when they are invalid, PRs still get their a
 
 test("a compacted or runaway session is asked to rotate ahead of every other action, and no other session is", () => {
 	const env = { XDG_STATE_HOME: tempDir(), CLAUDE_CODE_SESSION_ID: "s1" };
-	expect(rotation(env)).toEqual([]);
+	const root = initRepository();
+	expect(rotation(env, root)).toEqual([]);
 	logCompaction(env, { harness: "claude", session: "s1" });
 	logCompaction(env, { harness: "claude", session: "s1" });
 	cacheRunawaySessions(env, { count: 1, sessions: [{ harness: "claude", session: "s1" }] });
@@ -1129,8 +1141,8 @@ test("a compacted or runaway session is asked to rotate ahead of every other act
 		{ CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "s1" },
 		{ CLAUDE_CODE_SESSION_ID: "" },
 	])
-		expect(rotation({ ...env, ...other })).toEqual([]);
-	const found = plan(facts({ pulls: [pull()], rotation: rotation(env) }));
+		expect(rotation({ ...env, ...other }, root)).toEqual([]);
+	const found = plan(facts({ pulls: [pull()], rotation: rotation(env, root) }));
 	expect(found.map(({ action }) => action)).toEqual(["rotate", "merge_candidate"]);
 	expect(found[0]).toMatchObject({
 		pr: null,
@@ -1138,6 +1150,128 @@ test("a compacted or runaway session is asked to rotate ahead of every other act
 		reasons: [{ code: "compacted", detail: "2" }, { code: "runaway" }],
 	});
 	expect(nextLine(found[0]!)).toBe("rotate\t-\tcompacted (2), runaway\t-");
+});
+
+test("a coordinator rotates after 60 minutes or 25 rounds of the loop it owns", async () => {
+	const root = initRepository();
+	const env = { XDG_STATE_HOME: tempDir(), CLAUDE_CODE_SESSION_ID: "s1" };
+	const loop = { command: "/quest-run", delegates: [], decisions: [], picks: [], afk: null, retries: {} };
+	const owner = { harness: "claude", session: "s1", pid: null };
+	const minute = 60_000;
+	await saveLoop(root, owner, loop, { now: 0 });
+	expect(rotation(env, root, 60 * minute - 1)).toEqual([]);
+	expect(rotation(env, root, 60 * minute)).toEqual([{ code: "loop_budget", detail: "60 minutes, 1 rounds" }]);
+	expect(rotation({ ...env, CLAUDE_CODE_SESSION_ID: "s2" }, root, 60 * minute)).toEqual([]);
+	for (let round = 2; round < 25; round++) await saveLoop(root, owner, loop, { now: minute });
+	expect(rotation(env, root, minute)).toEqual([]);
+	await saveLoop(root, owner, loop, { now: minute });
+	expect(rotation(env, root, minute)).toEqual([{ code: "loop_budget", detail: "1 minutes, 25 rounds" }]);
+});
+
+/** Kixel Quest's record of a PR whose last run left findings of `severities` open. */
+function recorded(severities: ("low" | "medium" | "high")[], arm: "A" | "B" | null = null): RecordedPull {
+	const finding = (severity: "low" | "medium" | "high", index: number, open = true) => ({
+		turn: "claude:s:1",
+		finding: index + 1,
+		severity,
+		file: "a.ts",
+		line: 1,
+		title: "t",
+		body: "b",
+		open,
+		outcome: null,
+		reason: null,
+		carriedTo: null,
+	});
+	const attempt = (findings: ReturnType<typeof finding>[]) => ({
+		level: "M" as const,
+		seats: [{ id: "claude:s:1", seat: "pick" as const, score: 5, open: true, findings }],
+		handBack: false,
+	});
+	const fixed = finding("high", severities.length, false);
+	return {
+		writers: { models: [], arm, cohort: arm && "m-try" },
+		// Only the last run's open findings are work left.
+		progress: {
+			attempts: [attempt([finding("high", 0)]), attempt([...severities.map((each, i) => finding(each, i)), fixed])],
+			skipped: false,
+		},
+	};
+}
+
+/** The `dispatch_iterate` of a PR on a quest of `size`. */
+function iterate(given: Given, quest: Size = "M") {
+	const [item] = plan(facts({ docs: tree({ "a.md": "" }, quest), pulls: [pull(given)] }));
+	if (item?.action !== "dispatch_iterate") throw new Error(`expected an iterate, got ${item?.action}`);
+	return item;
+}
+
+test("an iterate is sized by the work left on its PR, never above L", () => {
+	const failing = (...names: string[]) => ({ checks: { failing: names.map((name) => check(name)) } });
+	const open = (...severities: ("low" | "medium" | "high")[]) => ({
+		...failing("quest review"),
+		reviewRecord: null,
+		recorded: recorded(severities),
+	});
+	const ended = { holds: [hold], idleReason: "abandoned" as const };
+	const sizes: [string, Given, Size, Size][] = [
+		["a conflict", { mergeable: "conflicting" }, "L", "XS"],
+		["an ended hold on a reviewed head", ended, "L", "XS"],
+		["an ended hold on unreviewed work", { ...ended, reviewRecord: null }, "L", "L"],
+		["a formatting check", failing("Format"), "L", "XS"],
+		["one check", failing("Build"), "L", "S"],
+		["a conflict and one check", { mergeable: "conflicting", ...failing("Build") }, "L", "S"],
+		["three checks", failing("Build", "Test", "Lint"), "S", "M"],
+		["two small findings", open("medium", "low"), "L", "S"],
+		["three findings", open("medium", "medium", "low"), "L", "L"],
+		["a high finding", open("high"), "XL", "L"],
+		["a high finding on a small quest", open("high"), "XS", "M"],
+		["findings nothing records", { ...failing("quest review"), reviewRecord: null }, "L", "M"],
+		[
+			"two threads that are also signals",
+			{
+				resolvesThreads: true,
+				threads: [thread, { ...thread, url: `${thread.url}2` }],
+				signals: [thread.url, `${thread.url}2`].map((url) => ({ ...signal, kind: "finding" as const, url })),
+			},
+			"L",
+			"S",
+		],
+		["a cleared wait on a reviewed head", { ...waits("- o/r: #1 lands"), waits: [stale] }, "L", "S"],
+		[
+			"a cleared wait on unreviewed work",
+			{ ...waits("- o/r: #1 lands"), waits: [stale], reviewRecord: null },
+			"L",
+			"L",
+		],
+		["a landing stopped by a conflict", stopped("merge_conflict"), "L", "XS"],
+		["a landing stopped by a check", stopped("failed_checks"), "L", "S"],
+	];
+	expect(sizes.map(([name, given, quest]) => [name, iterate(given, quest).size])).toEqual(
+		sizes.map(([name, , , size]) => [name, size]),
+	);
+});
+
+test("an iterate lists its size's models, a running arm's entry first with its cohort", () => {
+	const conflict = { mergeable: "conflicting" as const };
+	const plain = iterate({ ...conflict, recorded: recorded([], "B") });
+	// An ended cohort's arm runs the size's own list.
+	expect(plain).toMatchObject({ size: "XS", arm: null, cohort: null });
+	expect(plain.models).toEqual(
+		models.WRITERS.XS.map((each) => ({ ...each, routeCommand: routeLine("XS", each, { role: "iterating" }) })),
+	);
+	const entry = models.WRITERS.M[1]!;
+	spyOn(models, "armEntry").mockReturnValue(entry);
+	const armed = iterate({ ...conflict, recorded: recorded([], "B") });
+	expect(armed).toMatchObject({ size: "XS", arm: "B", cohort: "m-try" });
+	const [first, ...rest] = armed.models.map(({ routeCommand }) => routeCommand);
+	expect(first).toBe(routeLine("XS", entry, { role: "iterating", arm: "B", cohort: "m-try" }));
+	expect(rest).toEqual(
+		models.WRITERS.XS.filter((each) => !models.sameEntry(each, entry)).map((each) =>
+			routeLine("XS", each, { role: "iterating" }),
+		),
+	);
+	expect(iterate(conflict)).toMatchObject({ arm: null, cohort: null });
 });
 
 test("plain output keeps one line per action", () => {
@@ -1201,6 +1335,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 		github: {
 			client,
 			repository,
+			repositoryId: 9,
 			head: repository,
 			defaultBranch: "main",
 			push: true,
@@ -1208,13 +1343,43 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 		},
 	} as unknown as Upstream;
 	const docs = tree({ "out.md": "\n## Waiting\n\n- o/r: #9 lands\n" });
-	const found = await gather(
-		repo.path,
-		up,
-		{ base, branches: new Map(), docs },
-		{ afk: false, today: TODAY, now: Date.parse(LATER), rotation: [], host: facts().host },
-		{ reader: async () => client } as unknown as ClaimDependencies,
-	);
+	const refs: unknown[] = [];
+	const warnings: string[] = [];
+	const gathered = (respond: () => Response, env: NodeJS.ProcessEnv) =>
+		gather(
+			repo.path,
+			up,
+			{ base, branches: new Map(), docs },
+			{ afk: false, today: TODAY, now: Date.parse(LATER), rotation: [], host: facts().host },
+			{
+				reader: async () => client,
+				warn: (line: string) => warnings.push(line),
+				env,
+				fetch: async (_url: string, init: RequestInit) => {
+					refs.push(JSON.parse(String(init.body)));
+					return respond();
+				},
+			} as unknown as ClaimDependencies & PrStateDependencies,
+		);
+	const ingest = { QUEST_INGEST_URL: "https://kixel.test", QUEST_INGEST_TOKEN: "ingest" };
+	const known = recorded(["low"], "B");
+	const answer = { holds: [], writers: [known.writers, known.writers], progress: [known.progress, known.progress] };
+	const found = await gathered(() => Response.json(answer), ingest);
+	expect(refs).toEqual([{ pulls: [1, 4].map((number) => ({ repositoryId: 9, number })) }]);
+	expect(found.pulls.map(({ recorded }) => recorded)).toEqual([known, null, null, known]);
+	expect(warnings).toEqual([]);
+	// Without an answer or a token, the plan goes on without records.
+	const down = await gathered(() => new Response("maintenance", { status: 503 }), ingest);
+	expect(down.pulls.every(({ recorded }) => recorded === null)).toBe(true);
+	const refused = await gathered(() => new Response("unauthorized", { status: 401 }), ingest);
+	expect(refused.pulls.every(({ recorded }) => recorded === null)).toBe(true);
+	expect(warnings).toEqual([
+		expect.stringContaining("HTTP 503: maintenance"),
+		expect.stringContaining("HTTP 401: unauthorized"),
+	]);
+	await gathered(() => Response.json(answer), { XDG_CONFIG_HOME: tempDir() });
+	expect(refs).toHaveLength(3);
+	asked.splice(2);
 	expect(asked).toEqual([1, 4]);
 	expect(found.pulls.map(({ sweep, status }) => [sweep.number, status !== null])).toEqual([
 		[1, true],

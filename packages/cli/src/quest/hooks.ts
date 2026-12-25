@@ -9,12 +9,13 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, join } from "node:path";
 import { programName, questCommand, type Repository, shellScript, simpleCommands, unwrap } from "@kixel-ai/quest-core";
 import { readRemote, remoteRepository } from "../pr/github";
-import { compactedLoop, logCompaction, resumeCommand } from "../pr/loop";
+import { compactedLoop, logCompaction, resumeCommand, spentLoop } from "../pr/loop";
 import { reachBranch, readStarted, saveStarted } from "../review/routing";
 import { git } from "../sys/git";
 import { envSession } from "../sys/session";
 import { version } from "../sys/version";
 import { isCachedRunawaySession } from "../telemetry/health";
+import { cachedStale } from "../telemetry/release";
 import { type RouteOptions, routeCommand, routeOptions, saveRoute } from "../telemetry/route-command";
 import { queue } from "../telemetry/send";
 import { languageContext } from "./context";
@@ -459,9 +460,9 @@ const times = (count: number) => (count === 1 ? "once" : `${count} times`);
 export const compactedNotice = (count: number) =>
 	`quest: this coordinator has compacted ${times(count)}. \`quest loop\` prints its last saved state; rotate per \`quest guide Rotation\`.`;
 
-/** What a compacted coordinator's Stop tells the user. */
-export const resumeNotice = (count: number, command: string) =>
-	`quest: this coordinator has compacted ${times(count)}. Continue it in a fresh session with: ${command}`;
+/** What the Stop of a coordinator that should rotate tells the user. */
+export const resumeNotice = (why: string, command: string) =>
+	`quest: this coordinator has ${why}. Continue it in a fresh session with: ${command}`;
 
 /** What a Stop or SubagentStop refusal tells the agent, after the commands it names. */
 const BLOCK_ON_TASKS =
@@ -513,7 +514,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				isCachedRunawaySession(deps.env, harness, value.session_id);
 			// A counting failure leaves the rules to load, and the person is told, as for a start that cannot be kept.
 			let compacted: string[] = [];
-			const failed: string[] = [];
+			const told: string[] = [];
 			if (event === "SessionStart" && typeof value.session_id === "string" && !value.agent_id)
 				try {
 					const session = { harness, session: value.session_id };
@@ -521,7 +522,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 					const loop = compactedLoop(root, deps.env, session);
 					if (loop !== null) compacted = [compactedNotice(loop.count)];
 				} catch (error) {
-					failed.push(
+					told.push(
 						`quest: cannot tell whether this coordinator should rotate: ${error instanceof Error ? error.message : String(error)}`,
 					);
 				}
@@ -545,13 +546,16 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				try {
 					keepStart(root, harness, id, value.transcript_path, deps.env);
 				} catch (error) {
-					failed.push(
+					told.push(
 						`quest: cannot keep where this session started, so its record may name no PR once its checkout is deleted: ${error instanceof Error ? error.message : String(error)}`,
 					);
 				}
+			// The person upgrades quest, not the agent, so only they are told, once a session.
+			const stale = event === "SessionStart" && id !== undefined ? cachedStale(deps.env) : null;
+			if (stale !== null) told.push(stale);
 			return JSON.stringify({
 				hookSpecificOutput: { hookEventName: event, additionalContext: context },
-				...(failed.length ? { systemMessage: failed.join("\n") } : {}),
+				...(told.length ? { systemMessage: told.join("\n") } : {}),
 			});
 		}
 		case "PreToolUse": {
@@ -894,18 +898,21 @@ function stopped(value: Partial<HookInput>, harness: string, deps: HookDependenc
 const AWAITS_USER = /\bquest\b.*\bwait\b.*--decisions\b/;
 
 /**
- * The resume command for the user attending a compacted coordinator that stopped with nothing in flight, which only
+ * The resume command for the user attending a coordinator that compacted or ran past its loop budget and stopped with nothing in flight, which only
  * Claude Code lists; a Codex coordinator gives the command itself.
  */
 function resumeNotices(value: Partial<HookInput>, harness: string, session: string, env: NodeJS.ProcessEnv): string[] {
 	try {
-		const root = questRoot(value.cwd!);
-		const loop = root === null ? null : compactedLoop(root, env, { harness, session });
-		if (loop === null || loop.kept.afk !== null || loop.kept.delegates.length > 0) return [];
 		const tasks = (value as StopInput).background_tasks;
 		if (!attended(env) || !Array.isArray(tasks) || tasks.some(({ command }) => !AWAITS_USER.test(command ?? "")))
 			return [];
-		return [resumeNotice(loop.count, resumeCommand(loop.kept))];
+		const root = questRoot(value.cwd!);
+		if (root === null) return [];
+		const compacted = compactedLoop(root, env, { harness, session });
+		const loop = compacted ?? spentLoop(root, { harness, session });
+		if (loop === null || loop.kept.afk !== null || loop.kept.delegates.length > 0) return [];
+		const why = "count" in loop ? `compacted ${times(loop.count)}` : `run its loop for ${loop.spent}`;
+		return [resumeNotice(why, resumeCommand(loop.kept))];
 	} catch (error) {
 		return [
 			`quest: cannot tell whether this coordinator should rotate: ${error instanceof Error ? error.message : String(error)}`,

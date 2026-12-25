@@ -53,6 +53,7 @@ import { referenceFindings, stubFindings } from "../quest/setup";
 import { checkout, collect, load, type Snapshot, snapshot, under } from "../quest/tree";
 import { model, questWriters } from "../review/models";
 import { noteBranch } from "../review/routing";
+import { staleRelease } from "../telemetry/release";
 import { positiveInteger, withinRoot } from "./arguments";
 import { type Cli, DOCS, JsonOption, UsageError } from "./cli";
 
@@ -378,16 +379,17 @@ export function registerNext(cli: Cli): void {
 			"Sort the upstream's open PRs, ready quests, and waits into one action each: merge_candidate, " +
 				"dispatch_iterate, dispatch_review, ask_human, dispatch_start, or wait, in that order, PRs longest idle " +
 				"first. It reads live state and changes nothing. A rotate leads them, with no PR or quest, once this agent " +
-				"session has compacted or its spend is runaway: hand the loop to a fresh session, with quest loop.\n\n" +
+				"session has compacted, its spend is runaway, or it has run the loop for 60 minutes or 25 rounds: hand the loop to a fresh session, with quest loop.\n\n" +
 				"Every action gives its reasons, and under judge each gate the command cannot decide, which you settle " +
 				"before acting: a merge_candidate passed only the mechanical gates.\n\n" +
 				"Prints action, PR or quest, reasons, and judge per line, tab-separated. --json adds to each " +
-				"dispatch_start the models that run it, each with the routeCommand its session runs first; `quest schema " +
+				"dispatch_start and dispatch_iterate the size and models that run it, each with the routeCommand its session runs first; `quest schema " +
 				"next` prints its fields.\n\n" +
 				"--hosts probes each host at once, this one as local and the rest over SSH, and adds to every dispatch_* " +
 				"action a fleet of {ranked, excluded}: the hosts that can take it, best first, and why each other cannot. It " +
 				"counts each action on its first host before ranking the next. A host whose probe fails ranks last with " +
 				"its error, which stderr also names, and changes no exit code.\n\n" +
+				"Stderr also says when this quest is older than the latest release.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 whatever it finds, 2 for invalid arguments, " +
 				"and 1 for other failures. When the default branch's quests are invalid, it reports why on stderr, prints the " +
 				"PRs alone, and exits 1.\n\n" +
@@ -401,6 +403,7 @@ export function registerNext(cli: Cli): void {
 			const deps = claimDependencies();
 			settle(
 				(async () => {
+					const release = staleRelease(process.env, fetch);
 					const probing = options.hosts && probeFleet(options.hosts, process.env);
 					const at = await target(root(), options.remote, deps);
 					// An invalid tree starts nothing, but the PR that repairs it still has to land.
@@ -413,12 +416,14 @@ export function registerNext(cli: Cli): void {
 							afk: options.afk ?? false,
 							today: today(),
 							now: Date.now(),
-							rotation: rotation(process.env),
+							rotation: rotation(process.env, root()),
 							host: localHost(process.env),
 						},
-						deps,
+						{ ...deps, env: process.env, fetch },
 					);
 					const actions = plan(facts);
+					const stale = await release;
+					if (stale !== null) warn(stale);
 					if (probing === undefined) return { sound, actions };
 					const probes = await probing;
 					for (const { host, error } of probes) if (error !== null) warn(`${host}: ${error}`);

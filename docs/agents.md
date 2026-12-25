@@ -92,7 +92,8 @@ turn ends on in the hook's checkout, and
 `CLAUDE_CODE_SESSION_ID`). The record sender matches those branches to PRs too.
 A `compact` start also counts the session's compaction. If the session owns the
 clone's [saved loop](pull-requests.md#hand-a-loop-to-a-fresh-session), its start
-then tells it to rotate, and Claude Code's `Stop` hook shows you the command that continues
+then tells it to rotate. After a compaction, or past the loop's time and round
+budget, Claude Code's `Stop` hook shows you the command that continues
 the loop in a fresh session while you attend it and nothing is in flight.
 Rerun `quest setup` after upgrading to remove obsolete Claude Code worktree hooks.
 

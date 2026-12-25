@@ -1,9 +1,9 @@
 // A PR's writers as Kixel Quest records them: the implementing and iterating sessions' spend on it, which iterates
 // route on.
 
-import { ARMS, type Arm, type PullRef, type PullWriterState } from "@kixel-ai/quest-core";
+import { ARMS, type Arm, type PullRef, type PullWriterState, type Size } from "@kixel-ai/quest-core";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
-import { armEntry, model } from "../review/models";
+import { armEntry, type Model, model, sameEntry, WRITERS } from "../review/models";
 import { canonicalModel } from "../telemetry/models-record";
 import { type PrStateDependencies, prState } from "../telemetry/pr-state";
 
@@ -51,4 +51,18 @@ export function iterateEntry(writer: Pick<PullWriters, "arm" | "cohort">): Itera
 	const entry = armEntry(writer.arm, writer.cohort);
 	if (typeof entry === "string") throw new Error(entry);
 	return { ...entry, arm: writer.arm, cohort: writer.cohort };
+}
+
+/**
+ * The ranked models an iterate of `size` runs on a PR `writer` wrote: its writer A/B arm's entry first while its cohort
+ * runs, then the size's list without it.
+ */
+export function iterateWriters(
+	size: Size,
+	writer: Pick<PullWriters, "arm" | "cohort"> | null,
+): { arm: Arm | null; cohort: string | null; models: readonly Model[] } {
+	const { arm = null, cohort = null } = writer ?? {};
+	const entry = arm === null || cohort === null ? null : armEntry(arm, cohort);
+	if (entry === null || typeof entry === "string") return { arm: null, cohort: null, models: WRITERS[size] };
+	return { arm, cohort, models: [entry, ...WRITERS[size].filter((each) => !sameEntry(each, entry))] };
 }

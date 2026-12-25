@@ -12,8 +12,14 @@ export function installation(entry: string[]) {
 	return { path: realpathSync(compiled ? process.execPath : entry[0]), compiled, current: version };
 }
 
-async function latest(releases: string) {
-	const response = await fetch(`${releases}/latest`, { redirect: "manual" });
+export const RELEASES = "https://github.com/kixel-ai/quest/releases";
+
+/** Whether release `a` precedes `b`, both as `1.2.3`. */
+export const precedes = (a: string, b: string): boolean => a.localeCompare(b, "en", { numeric: true }) < 0;
+
+/** The tag of the latest release at `releases`. */
+export async function latest(releases: string, fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<string> {
+	const response = await fetcher(`${releases}/latest`, { redirect: "manual", signal });
 	await response.body?.cancel();
 	const location = response.headers.get("location");
 	if (response.status >= 300 && response.status < 400 && location) {
@@ -49,7 +55,7 @@ export async function upgrade(
 		compiled,
 		current,
 		windows = process.platform === "win32",
-		releases = "https://github.com/kixel-ai/quest/releases",
+		releases = RELEASES,
 	}: ReturnType<typeof installation> & { releases?: string; windows?: boolean },
 ): Promise<string> {
 	if (path.startsWith("/nix/store/"))
@@ -88,7 +94,7 @@ export async function upgrade(
 	if (matches.length !== 1 || !/^[a-f0-9]{64}$/.test(expected))
 		throw new Error(`Missing or ambiguous SHA-256 for ${asset}`);
 	if (options.check) {
-		const status = tag.slice(1).localeCompare(current, "en", { numeric: true }) < 0 ? "(downgrade)" : "available";
+		const status = precedes(tag.slice(1), current) ? "(downgrade)" : "available";
 		return `Quest v${current} → ${tag} ${status}`;
 	}
 

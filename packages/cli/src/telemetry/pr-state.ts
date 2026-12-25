@@ -2,10 +2,12 @@
 
 import {
 	PR_STATE,
+	PR_STATE_REFS,
 	type PrStateRequest,
 	type PrStateResponse,
 	type PullProgress,
 	type PullRef,
+	type PullWriterState,
 	parsePrStateResponse,
 } from "@kixel-ai/quest-core";
 import { ingestTarget, requireIngest } from "./tokens";
@@ -47,6 +49,38 @@ export async function prState(request: PrStateRequest, deps: PrStateDependencies
 	const message = `${endpoint} answered HTTP ${response.status}: ${text.trim().slice(0, 500)}`;
 	if (response.status === 403 || response.status >= 500) throw new PrStateUnavailableError(message);
 	throw new Error(message);
+}
+
+/** What Kixel Quest knows of one PR. */
+export interface PullState {
+	writers: PullWriterState;
+	progress: PullProgress;
+}
+
+/**
+ * Read each of `pulls` in order, null for all in a batch that cannot be read, which it warns of, and for every one
+ * without an ingest token. No failure stops the caller, whose plan only tunes by the answer.
+ */
+export async function pullStates(
+	pulls: readonly PullRef[],
+	deps: PrStateDependencies & { warn: (line: string) => void },
+): Promise<(PullState | null)[]> {
+	const batches: PullRef[][] = [];
+	for (let i = 0; i < pulls.length; i += PR_STATE_REFS) batches.push(pulls.slice(i, i + PR_STATE_REFS));
+	const read = await Promise.all(
+		batches.map(async (batch): Promise<(PullState | null)[]> => {
+			try {
+				if (ingestTarget(deps.env) === null) return batch.map(() => null);
+				const { writers, progress } = await prState({ pulls: batch }, deps);
+				return batch.map((_, i) => ({ writers: writers[i]!, progress: progress[i]! }));
+			} catch (error) {
+				const why = error instanceof Error ? error.message : String(error);
+				deps.warn(`cannot read PR records: ${why}. Iterates are sized without review findings or writer A/B arms.`);
+				return batch.map(() => null);
+			}
+		}),
+	);
+	return read.flat();
 }
 
 /**

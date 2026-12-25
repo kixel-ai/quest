@@ -6,7 +6,7 @@ skills: grill, merge
 
 Orchestrate the repo in a loop until only user decisions remain: start ready quests, advance PRs, and settle waits. Optional arg `afk` / `afk soon` runs under `/quest-afk` from the start; `resume` runs `quest loop --take` and continues what it prints, under `/quest-afk` only if `afk` is set, reading each delegate's thread once for results the old session missed. Remaining args filter/order only which quests start (e.g. `m0`, or `prs` for none); PRs, picks, and waits cover all open PRs.
 
-At startup, run standalone `quest records route --role coordinating` to record this session's own role (the only routing a coordinator records for itself). Add `--role iterating` or `--role reviewing` to the command an iterate or review brief opens with; a `routeCommand` already names its role.
+At startup, run standalone `quest records route --role coordinating` to record this session's own role (the only routing a coordinator records for itself). Add `--role iterating` or `--role reviewing` to the command an iterate or review brief opens with, unless it is a `routeCommand`, which already names its role.
 
 Each round, run `quest next --json` (adding `--afk` under `/quest-afk`) and work its actions in order, never re-deriving them from `quest pr list`, `quest status`, or `quest waiting`. It sorts every open PR, ready quest, and wait, checks the gates a program can, and gives its `reasons`. Own every open writer PR it lists, whoever opened it. Settle each `judge` question from the PR, quest, or code before acting. Briefs give task, context, `reasons`, settled decisions vs recommendations, and expected result (never restate rules).
 
@@ -14,15 +14,15 @@ Each round, run `quest next --json` (adding `--afk` under `/quest-afk`) and work
 - Batch questions per Questions. Prefer `request_user_input_async`; continue independent work with answers pending.
 - Never run `quest review` or repo checks in the foreground: dispatch code PRs' `/quest-review` (with fix rounds) as background tasks; run own `quest-run/*` wait answers and read-only contributor passes as background shell tasks.
 - Never delegate `/quest-merge` or PR watching. Run independent approved `quest merge <pr> --land <sha>` in parallel background tasks, handling refusals on completion.
-- Prefer Claude for coordinators (never override `quest models`'s worker routing).
+- Prefer Claude at `medium` effort for coordinators (never override `quest models`'s worker routing).
 
 Never triage or list GitHub issues (`/quest-import`'s job).
 
 ## Actions
 
-- **`rotate`**: follow Rotation. If that keeps this session running, work the rest.
+- **`rotate`**: follow Rotation, starting the fresh session at `medium` effort. If that keeps this session running, work the rest.
 - **`merge_candidate`**: once every `judge` question is settled, auto-merge per Merge picks.
-- **`dispatch_iterate`**: `/quest-iterate`, unasked. Release an approved stale hold by token, then brief `--takeover` if starter-held. On `stale_blocked_draft`, dispatch nothing: run `quest pr park <pr>`, and on a refusal treat its waits as `ask_human`. On `caused_by` and `landing_stopped`, follow Active merge picks. After a Workspace checkpoint start fresh unless work remains unpushed.
+- **`dispatch_iterate`**: `/quest-iterate`, unasked, on `models[0]`, opening the brief with its `routeCommand` verbatim (never sizing it yourself or running `quest writer`); fall through as `dispatch_start` does. Release an approved stale hold by token, then brief `--takeover` if starter-held. On `stale_blocked_draft`, dispatch nothing: run `quest pr park <pr>`, and on a refusal treat its waits as `ask_human`. On `caused_by` and `landing_stopped`, follow Active merge picks. After a Workspace checkpoint start fresh unless work remains unpushed.
 - **`dispatch_review`**: `/quest-review`, unasked and without takeover on another contributor's PR. Skip one whose body-length refusal stands since the author's last edit or reply.
 - **`ask_human`**: read current-head comments (`quest pr view <pr>`) first, then ask, dispatching `/quest-iterate` with the answer. Grill on `quest-plan/*`/`quest-import/*` PRs, and rewrite prose waits into structured `## Waiting` items. Ask directly to skip/delete. On `decisions_pending`, ask each `## Review` decision lacking a `Maintainer:` entry in `## Decisions`, recording a kept one there without a dispatch. On `contributor_pick`, skip an original a writer's open replacement PR names in `Supersedes:` (it closes when that lands), and surface pending `--accept` proposals and signal requests (neither approves).
 - **`dispatch_start`**: `/quest-start` on the first runnable `models` entry with its size (arg order, else as listed; `prs` starts none), adding `--cleared` when `cleared`, and naming PRs with overlapping files in briefs. Skip one with a `localHostMismatch` unless a linked host runs it. List dubious quests for `/quest-plan`/deletion instead.
@@ -36,7 +36,7 @@ Never triage or list GitHub issues (`/quest-import`'s job).
 - Hide `Maintainer (PC):` prompts only when remote/phone, never from dispatch checks (ask them first at PC).
 - `wait_cleared`: verify outside waits via read-only subagent(s), draft PRs first and those with `evidence` first (also check unread refs, git ancestry, outages, releases, agent work), re-verifying on ref/condition changes and without stalling starts. On a cleared one, dispatch `/quest-iterate`, or `/quest-start --cleared` when the quest is ready and its epics' waits cleared too. Ask only if the user can advance it.
 - For a base quest wait with nonzero `gates`, recommend settling it or ask whether the stalled quests' `## Required` links should become `## Related`. Note what each ask unblocks and group shared blockers (steps + check for actions; host secret prompt for secrets).
-- Delegate nontrivial feature scoping to a worktree child on `quest models <size>` that expands the quest's Plan in a `quest-plan/<slug>` PR, leaving only genuine forks in `## Waiting`. Apply other quest wait answers (`Decided <date> (maintainer, /quest-run): ...` in Plan, plus PR `## Decisions` if multi-quest; or delete wait-only quests with reason) in one `quest-run/<slug>` draft PR -> `quest check` -> `/quest-review`.
+- Delegate nontrivial feature scoping to a worktree child on `quest models M` that expands the quest's Plan in a `quest-plan/<slug>` PR, leaving only genuine forks in `## Waiting`. Apply other quest wait answers (`Decided <date> (maintainer, /quest-run): ...` in Plan, plus PR `## Decisions` if multi-quest; or delete wait-only quests with reason) in one `quest-run/<slug>` draft PR -> `quest check` -> `/quest-review`.
 
 ## Loop
 

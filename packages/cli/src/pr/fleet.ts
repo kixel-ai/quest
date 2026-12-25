@@ -11,6 +11,9 @@ import { programEnvironment, requireProgram } from "../sys/program";
 import { routeLine } from "../telemetry/route-command";
 import type { NextAction } from "./next";
 
+/** The session role each routed action records. */
+export const ROUTED_ROLES = { dispatch_start: "implementing", dispatch_iterate: "iterating" } as const;
+
 /** The `--hosts` entry for the host running `quest next`. */
 const LOCAL = "local";
 
@@ -26,9 +29,9 @@ const rankedHost = s.object({
 	ready: s.nullable(s.boolean),
 	/** Committed CPUs over its budget, counting actions ranked earlier; null when its probe failed. */
 	load: s.nullable(s.number()),
-	/** The index in `models` of the first entry that runs there; null for an action on a PR. */
+	/** The index in `models` of the first entry that runs there; null for a review. */
 	entry: s.nullable(s.number()),
-	/** That entry's routing command, with each entry above it passed over; null for an action on a PR. */
+	/** That entry's routing command, with each entry above it passed over; null for a review. */
 	routeCommand: s.nullable(s.string()),
 	/** Why its probe failed, which leaves everything about it unknown. */
 	error: s.nullable(s.string()),
@@ -182,27 +185,28 @@ type Candidate = { host: string; probe: HostProbe | null; error: string | null }
 /** Whether `at` can take `item`, as its ranked host and the quota it ranks by, or why it cannot. */
 function place(item: NextAction, { host, probe, error }: Candidate): { ranked: RankedHost; quota: number } | string {
 	const { os = [], arch = [], nix = false } = item.hosts ?? {};
-	const start = item.action === "dispatch_start" ? item : null;
+	const work = item.action === "dispatch_start" || item.action === "dispatch_iterate" ? item : null;
 	if (probe === null) {
 		if (os.length || arch.length || nix) return `unknown whether it meets the quest's hosts: ${error}`;
-		const routeCommand = start?.models[0]?.routeCommand ?? null;
+		const routeCommand = work?.models[0]?.routeCommand ?? null;
 		return {
-			ranked: { host, ready: null, load: null, entry: start && 0, routeCommand, error },
+			ranked: { host, ready: null, load: null, entry: work && 0, routeCommand, error },
 			quota: 0,
 		};
 	}
 	const unmet = unmetHosts({ os, arch, nix }, probe);
 	if (unmet !== null) return unmet;
-	const broken = unreviewable({ host, probe }, start?.size ?? DEFAULT_SIZE);
+	// An iterate's size is the work left, while its review covers the whole PR.
+	const broken = unreviewable({ host, probe }, item.action === "dispatch_start" ? item.size : DEFAULT_SIZE);
 	if (broken !== null) return broken;
 	const passed: Routing["passed"] = [];
-	for (const { harness, model, effort } of start?.models ?? []) {
+	for (const { harness, model, effort } of work?.models ?? []) {
 		const reason = passedOver({ host, probe }, { harness, model, effort });
 		if (reason === null) break;
 		passed.push({ harness, model, effort, reason });
 	}
-	const picked = start?.models[passed.length];
-	if (start && picked === undefined)
+	const picked = work?.models[passed.length];
+	if (work && picked === undefined)
 		return `no entry can run: ${passed.map((each) => `${each.harness} ${each.reason}`).join(", ")}`;
 	const { cpu, pending } = probe;
 	const load = (cpu.runningCpu + cpu.queuedCpu + pending * COMMAND_CPUS) / cpu.budget;
@@ -211,10 +215,10 @@ function place(item: NextAction, { host, probe, error }: Candidate): { ranked: R
 			host,
 			ready: probe.ready,
 			load: Math.round(load * 1000) / 1000,
-			entry: start && passed.length,
+			entry: work && passed.length,
 			routeCommand:
-				start && picked
-					? routeLine(start.size, picked, { ...(passed.length ? {} : start), role: "implementing", passed })
+				work && picked
+					? routeLine(work.size, picked, { ...(passed.length ? {} : work), role: ROUTED_ROLES[work.action], passed })
 					: null,
 			error: null,
 		},

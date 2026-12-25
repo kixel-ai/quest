@@ -1,11 +1,11 @@
 // `quest setup`'s user-level Claude Code settings, and `quest hook`, which handles its hooks.
 
-import { expect, test } from "bun:test";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { REFERENCE_LINE } from "@kixel-ai/quest-core";
-import { saveLoop } from "../src/pr/loop";
+import { clearLoop, saveLoop, takeLoop } from "../src/pr/loop";
 import { CONTEXT_PACKS, contextPacks } from "../src/quest/context";
 import {
 	AGY_HOOK_COMMAND,
@@ -37,7 +37,13 @@ import { init } from "../src/quest/setup";
 import { CONTEXT } from "../src/quest/skills";
 import { noteBranch, readRole, readRouting, readStarted, saveRole, saveStarted } from "../src/review/routing";
 import { cacheRunawaySessions } from "../src/telemetry/health";
+import * as release from "../src/telemetry/release";
+import { cachedStale, staleRelease } from "../src/telemetry/release";
 import { initRepository, run, tempDir } from "./fixture";
+
+afterEach(() => {
+	mock.restore();
+});
 
 const EM_DASH = String.fromCharCode(0x2014);
 const ours = { type: "command", command: HOOK_COMMAND };
@@ -1397,7 +1403,7 @@ test("a compaction asks only the coordinator that owns the loop to rotate, and t
 	expect(start("lead", "resume")).toContain(compactedNotice(1));
 	expect(start("worker", "compact")).not.toContain("has compacted");
 
-	expect(JSON.parse(stop()).systemMessage).toBe(resumeNotice(1, "/quest-yolo resume"));
+	expect(JSON.parse(stop()).systemMessage).toBe(resumeNotice("compacted once", "/quest-yolo resume"));
 	const task = (command: string) => [{ id: "t1", type: "shell", command }];
 	expect(JSON.parse(stop(task("quest wait --decisions"))).systemMessage).toContain("/quest-yolo resume");
 	expect(stop(task("quest merge 1 --land abc"))).toBe("");
@@ -1412,6 +1418,22 @@ test("a compaction asks only the coordinator that owns the loop to rotate, and t
 	await saveLoop(cwd, lead, loop, { handOff: true });
 	expect(stop()).toBe("");
 
+	// One that never compacted is told once it runs past its budget.
+	const long = { harness: "claude", session: "long", pid: null };
+	await takeLoop(cwd, lead);
+	await clearLoop(cwd, lead);
+	await saveLoop(cwd, long, loop);
+	const ended = () =>
+		hook(
+			{ ...base, hook_event_name: "Stop", session_id: "long", background_tasks: [] },
+			{ env: { ...env, CLAUDE_CODE_ENTRYPOINT: "cli" } },
+		);
+	expect(ended()).toBe("");
+	for (let round = 2; round <= 25; round++) await saveLoop(cwd, long, loop);
+	expect(JSON.parse(ended()).systemMessage).toBe(
+		resumeNotice("run its loop for 0 minutes, 25 rounds", "/quest-yolo resume"),
+	);
+
 	// A checkpoint that cannot be read is reported, and the rules still load.
 	writeFileSync(join(cwd, ".git", "quest", "loop.json"), "{");
 	const broken = JSON.parse(
@@ -1419,4 +1441,55 @@ test("a compaction asks only the coordinator that owns the loop to rotate, and t
 	);
 	expect(broken.hookSpecificOutput.additionalContext).toContain(CONTEXT);
 	expect(broken.systemMessage).toContain("cannot tell whether this coordinator should rotate");
+});
+
+test("a session's start tells the person once that quest is stale, from the last lookup alone", async () => {
+	const dir = tempDir();
+	const env = { HOME: dir, XDG_STATE_HOME: join(dir, "state") };
+	const cwd = initRepository();
+	writeFileSync(join(cwd, "AGENTS.md"), `${REFERENCE_LINE}\n`);
+	const asked: string[] = [];
+	/** GitHub, whose latest release is `tag` and has `ahead` commits the asking build lacks. */
+	const github = (tag: string, ahead = 0) =>
+		(async (url: string) => {
+			asked.push(url);
+			if (url.includes("/compare/")) return Response.json({ ahead_by: ahead });
+			const location = `https://github.com/kixel-ai/quest/releases/tag/${tag}`;
+			return new Response(null, { status: 302, headers: { location } });
+		}) as unknown as typeof fetch;
+
+	expect(await staleRelease(env, github("v0.10.0"), "0.9.1")).toContain(
+		"quest 0.9.1 is older than the latest release, v0.10.0",
+	);
+	expect(cachedStale(env, "0.9.1")).toContain("quest upgrade");
+	// An upgrade makes the last answer another build's.
+	expect(cachedStale(env, "0.10.0")).toBeNull();
+	expect(await staleRelease(env, github("v0.10.0"), "0.10.0")).toBeNull();
+	expect(await staleRelease(env, github("v0.10.0"), "0.11.0")).toBeNull();
+
+	// A flake build is a commit, compared once a release.
+	asked.length = 0;
+	expect(await staleRelease(env, github("v0.10.0", 3), "8125f85")).toContain("8125f85 is older");
+	expect(await staleRelease(env, github("v0.10.0", 3), "8125f85")).toContain("8125f85 is older");
+	expect(asked.filter((url) => url.includes("/compare/8125f85...v0.10.0"))).toHaveLength(1);
+	expect(await staleRelease(env, github("v0.11.0", 0), "8125f85")).toBeNull();
+
+	// A checkout has no release to compare, and a failed lookup says nothing.
+	asked.length = 0;
+	expect(await staleRelease(env, github("v0.10.0"), "dev")).toBeNull();
+	expect(asked).toEqual([]);
+	const down = (async () => {
+		throw new TypeError("offline");
+	}) as unknown as typeof fetch;
+	expect(await staleRelease(env, down, "0.9.1")).toBeNull();
+
+	const start = (source: string) =>
+		JSON.parse(hook({ hook_event_name: "SessionStart", cwd, session_id: "s", source }, { env })) as {
+			systemMessage?: string;
+		};
+	expect(start("startup").systemMessage).toBeUndefined();
+	spyOn(release, "cachedStale").mockReturnValue("quest is old");
+	expect(start("startup").systemMessage).toBe("quest is old");
+	expect(start("compact").systemMessage).toBeUndefined();
+	expect(start("resume").systemMessage).toBeUndefined();
 });

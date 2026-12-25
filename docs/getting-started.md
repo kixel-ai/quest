@@ -104,7 +104,8 @@ it or `--version <tag>` to pick a release. Quest labels older releases as
 downgrades and verifies the archive against the release's `SHA256SUMS` before
 extracting it with `tar`. On Windows, even a check removes unlocked images left
 by earlier upgrades. For Nix or mise, use your package manager, and rebuild a
-source checkout. Run `quest init` to add stubs for new
+source checkout. `quest next`, and a session's start, say when the installed
+Quest is older than the latest release. Run `quest init` to add stubs for new
 skills, refresh the unmodified stubs whose description or setup link changed,
 and remove the unmodified stubs of retired ones; a stub you edited stays as it
 is. To remove Quest, ask your agent to follow SETUP.md. It runs `quest uninstall`
