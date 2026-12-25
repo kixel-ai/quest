@@ -164,9 +164,8 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 		}
 		const branch = own?.branch ?? pinOf(s)?.branch ?? lastBranch(s);
 		if (branch && PLANNING.some((prefix) => branch.startsWith(prefix))) return "planning";
-		// A brainstorm delegates its second source, not work.
-		const delegated = facts?.delegated && !skills.includes("quest-brainstorm");
-		if (!own && (pullsOf(s).via === "children" || (delegated && !branch?.startsWith("quest/")))) return "coordinating";
+		if (!own && (pullsOf(s).via === "children" || (facts?.delegated && !branch?.startsWith("quest/"))))
+			return "coordinating";
 		const commands = facts?.commands;
 		if (commands?.includes("start")) return "implementing";
 		if (commands?.includes("iterate")) return "iterating";

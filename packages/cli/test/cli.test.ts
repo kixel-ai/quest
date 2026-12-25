@@ -195,12 +195,12 @@ test("a wait that alone stalls a quest is named on unblocked's stderr and counte
 test("unblocked prints ranked counts and paths, with deterministic JSON and a limit", () => {
 	const tree = Tree.baseline();
 	expect(tree.run("unblocked")).toEqual({ code: 0, stdout: "1\tquest/m0/epic/one.md\n", stderr: "" });
-	const opusHigh = '{"harness":"claude","model":"claude-opus-5-6","effort":"high"}';
+	const opusMedium = '{"harness":"claude","model":"claude-opus-5-6","effort":"medium"}';
 	const astraMedium = '{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"}';
 	const neonMedium = '{"harness":"agy","model":"gemini-4-neon","effort":"medium"}';
 	expect(tree.run("unblocked", "--json", "--limit", "1")).toEqual({
 		code: 0,
-		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":null,"cohort":null,"models":[${opusHigh},${astraMedium},${neonMedium}]}]\n`,
+		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":null,"cohort":null,"models":[${opusMedium},${astraMedium},${neonMedium}]}]\n`,
 		stderr: "",
 	});
 	tree.write("quest/m0/epic/two.md", "# [S] Two\n\n## Goal\n\nWork.\n");
@@ -292,19 +292,19 @@ test("models ranks each role's list and rejects ended writer cohorts", () => {
 	const tree = Tree.baseline();
 	expect(tree.run("models", "XS")).toEqual({
 		code: 0,
-		stdout: "claude\tclaude-opus-5-6\tmedium\ncodex\tgpt-6.3-astra\tmedium\nagy\tgemini-4-neon\tmedium\n",
+		stdout: "claude\tclaude-opus-5-6\tlow\ncodex\tgpt-6.3-astra\tmedium\nagy\tgemini-4-neon\tmedium\n",
 		stderr: "",
 	});
 	expect(tree.run("models", "S").stdout).toBe(
-		"claude\tclaude-opus-5-6\thigh\ncodex\tgpt-6.3-astra\tmedium\nagy\tgemini-4-neon\tmedium\n",
+		"claude\tclaude-opus-5-6\tmedium\ncodex\tgpt-6.3-astra\tmedium\nagy\tgemini-4-neon\tmedium\n",
 	);
 	expect(JSON.parse(tree.run("models", "M", "--json").stdout)).toEqual([
-		{ harness: "claude", model: "claude-opus-5-6", effort: "high" },
+		{ harness: "claude", model: "claude-opus-5-6", effort: "medium" },
 		{ harness: "codex", model: "gpt-6.3-astra", effort: "medium" },
 		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
 	]);
 	expect(JSON.parse(tree.run("models", "L", "--json").stdout)).toEqual([
-		{ harness: "claude", model: "claude-opus-5-6", effort: "xhigh" },
+		{ harness: "claude", model: "claude-opus-5-6", effort: "high" },
 		{ harness: "codex", model: "gpt-6.3-astra", effort: "high" },
 		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
 	]);
