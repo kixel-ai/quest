@@ -18,7 +18,7 @@ import type { Context } from "./harnesses/types";
 import { covers, present, roundDiff } from "./history";
 import { changedPaths, instructionsPrompt } from "./instructions";
 import type { ReviewModel } from "./models";
-import { copyOf, remembered } from "./outcomes";
+import { type Copy, remembered } from "./outcomes";
 import type { Transport } from "./process";
 import { laterPrompt } from "./prompt";
 import { type Fresh, freshRound, type Opening, type RetryBudget } from "./round";
@@ -38,6 +38,7 @@ import {
 	type SeatId,
 	type Spent,
 	sameSeat,
+	seatKey,
 	unread,
 } from "./types";
 import { schema } from "./verdict";
@@ -46,9 +47,13 @@ import { schema } from "./verdict";
 export interface Open {
 	number: number;
 	finding: Finding;
-	/** The session whose last round holds it, and its place among that round's open findings, from 0. */
-	session: Session;
-	index: number;
+	/** The seat whose last round holds it. */
+	holder: SeatId;
+	/** Its posted copy, which its outcome settles, or null when none is stored. */
+	copy: Copy | null;
+	/** That round's head, and when it finished in epoch ms; absent when another host ran it. */
+	head?: string;
+	at?: number;
 }
 
 /** What picks a run's seats: the reviewers seated, pick first, whether the level picked them, and the branch's sessions. */
@@ -81,7 +86,7 @@ export function seatsFor({ seated, auto, contributor, sessions, opens, responses
 } {
 	const settler = (open: Open): number => {
 		if (!contributor || !securityFinding(open.finding.title)) return 0;
-		const { reviewer } = open.finding.raised ?? open.session;
+		const { reviewer } = open.finding.raised ?? open.holder;
 		const at = seated.findIndex((each) => each.harness === reviewer);
 		if (at < 0)
 			throw new ReviewInputError(
@@ -93,13 +98,16 @@ export function seatsFor({ seated, auto, contributor, sessions, opens, responses
 	const seats = seated.map((reviewer, i): Seat => {
 		const seat = i === 0 ? undefined : EXTRA_SEATS[i - 1]!;
 		const session = sessionIn(sessions, reviewer, seat);
-		const settles = opens.filter((each, at) => (auto ? settlers[at] === i : each.session === session));
+		const settles = opens.filter((each, at) =>
+			auto ? settlers[at] === i : sameSeat(each.holder, { reviewer: reviewer.harness, seat }),
+		);
 		return { reviewer, ...(seat && { seat }), ...(session && { session }), settles };
 	});
 	// A run of --harness's reviewer alone keeps the others' sessions for the level's next run, and refuses to pass a head
 	// while one of them has findings it cannot settle.
 	const kept = auto ? [] : sessions.filter((each) => each !== seats[0]!.session);
-	const held = kept.filter((each) => each.rounds.at(-1)!.findings.length > 0);
+	const unsettled = auto ? [] : opens.filter((each) => !seats[0]!.settles.includes(each));
+	const held = [...new Map(unsettled.map(({ holder }) => [seatKey(holder), holder])).values()];
 	if (held.length > 0) {
 		const names = held.map((each) => `${each.reviewer}${each.seat ? ` (${each.seat})` : ""}`).join(" and ");
 		const alone = held.every((each) => each.seat === undefined);
@@ -107,7 +115,8 @@ export function seatsFor({ seated, auto, contributor, sessions, opens, responses
 			`${names} still ${held.length > 1 ? "have" : "has"} findings to settle on this branch; settle them in a run of the level's reviewers, without --harness,${alone ? " or of that reviewer with --harness," : ""} with --responses, or pass --new to drop them`,
 		);
 	}
-	if ((auto ? sessions.length === 0 : seats[0]!.session === undefined) && responses !== undefined) {
+	const resumes = auto ? sessions.length > 0 : seats[0]!.session !== undefined;
+	if (!resumes && opens.length === 0 && responses !== undefined) {
 		throw new ReviewInputError(
 			"--responses answers a previous round, and each reviewer of this run has none to resume",
 		);
@@ -440,7 +449,7 @@ async function reviewWith(
 
 	// Every round runs in a fresh CLI session, queued for a records flush whatever its turns end in, since each spent
 	// tokens. Recording each round under its own CLI session ID lets Kixel Quest join every round's spend and sub-agents
-	// directly while `copyOf(stored)` still settles the earlier round's findings under its own session and round number.
+	// directly while each open finding's `copy` still settles the earlier round's findings under its own session and round number.
 	const started = Date.now();
 	let ran: Fresh;
 	try {
@@ -518,11 +527,8 @@ async function reviewWith(
 	} = checked;
 	const self: SeatId = { reviewer: harness, ...(role && { seat: role }) };
 	// The seat a finding this round settles is credited to, unless it is this one.
-	const credit = ({ finding, session }: Open) => {
-		const raised = finding.raised ?? {
-			reviewer: session.reviewer,
-			...(session.seat && { seat: session.seat }),
-		};
+	const credit = ({ finding, holder }: Open) => {
+		const raised = finding.raised ?? holder;
 		return sameSeat(raised, self) ? {} : { raised };
 	};
 	// Only what the reviewer rated above low holds the head, and is numbered, answered, and settled next round. The
@@ -535,11 +541,7 @@ async function reviewWith(
 	});
 	const notes = all.filter((finding) => finding.severity === "low");
 	// Each carried finding stands for the posted copy of the one it carries until a post stores it.
-	const held = above.map(({ carries }) => {
-		if (carries === undefined) return null;
-		const { session, index } = settles[carries - 1]!;
-		return copyOf(session, index);
-	});
+	const held = above.map(({ carries }) => (carries === undefined ? null : settles[carries - 1]!.copy));
 
 	const rounds: Session["rounds"] = [
 		...(same ? stored!.rounds : []),
@@ -554,6 +556,7 @@ async function reviewWith(
 			...(notes.length > 0 && { notes }),
 		},
 	];
+	const earlierHead = previous?.head ?? settles[0]?.head;
 	const round: Round = {
 		reviewer: harness,
 		...(role && { seat: role }),
@@ -579,7 +582,7 @@ async function reviewWith(
 			previous === undefined && settles.length === 0
 				? null
 				: {
-						head: previous?.head ?? settles[0]!.session.last.head,
+						...(earlierHead !== undefined && { head: earlierHead }),
 						findings: answers
 							.sort((a, b) => a.finding - b.finding)
 							.map(({ finding, disposition, reason }) => {

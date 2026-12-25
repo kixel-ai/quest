@@ -37,6 +37,7 @@ import {
 } from "./errors";
 import type { ReviewHarness } from "./harness";
 import { DIFF_FLAGS, emptyTree, present, rawDiff, requireAttrSource } from "./history";
+import { merged, recordedTurns, recounted, requireAnswers, turnOf } from "./hydrate";
 import { baseRules, questOf } from "./instructions";
 import { seating } from "./lineup";
 import { fill, higher, type ReviewModel, reviewLadder } from "./models";
@@ -68,7 +69,7 @@ import {
 	sessionIn,
 	sparable,
 } from "./seats";
-import { floorPlanned, recordedSize, reviewSize, type Sized } from "./size";
+import { floorPlanned, postedFloor, recordedSize, reviewSize, type Sized } from "./size";
 import { sessionStall } from "./stall";
 import { continued, holds, landedFor, reviewState, type Session, type State, samePull } from "./state";
 import {
@@ -83,6 +84,7 @@ import {
 	type ReviewOptions,
 	type Round,
 	type Spent,
+	sameSeat,
 	type Tally,
 	type Unneeded,
 	unread,
@@ -215,14 +217,39 @@ async function reviewHead(
 			"the branch's review from before its PR opened is not one this head continues; pass --responses to continue it, or --new to start over",
 		);
 	// A PR's own build judges itself and records nothing, so no other host's level holds it.
-	const posted = checked && !options.own ? await deps.floor?.(checked) : undefined;
-	const floor = higher(prior?.floor.level ?? SIZES[0], posted?.level ?? SIZES[0]);
+	const progress = checked && !options.own ? ((await deps.progress?.(checked)) ?? null) : null;
+	const posted = postedFloor(progress);
+	const floor = higher(prior?.floor.level ?? SIZES[0], posted.level ?? SIZES[0]);
 	const floorPull = pull ?? prior?.floor.pull;
-	const sessions = options.fresh || prior === undefined ? [] : prior.sessions;
+	const saves = options.fresh || prior === undefined ? [] : prior.sessions;
 	// The last run numbered each session's findings after those of the sessions before it.
-	const opens: Open[] = sessions
-		.flatMap((session) => session.rounds.at(-1)!.findings.map((finding, index) => ({ finding, session, index })))
-		.map((each, i) => ({ ...each, number: i + 1 }));
+	const own = saves
+		.flatMap((session): Omit<Open, "number">[] => {
+			const { findings, head, at } = session.rounds.at(-1)!;
+			const holder = { reviewer: session.reviewer, ...(session.seat && { seat: session.seat }) };
+			return findings.map((finding, index) => ({ finding, holder, copy: copyOf(session, index), head, at }));
+		})
+		.map((each, i): Open => ({ ...each, number: i + 1 }));
+	// The turns this clone ran or settled, which no later run takes findings from again. `--new` drops every recorded one.
+	const turns = new Set([
+		...(prior?.turns ?? []),
+		...(prior?.sessions ?? []).map(({ last }) => turnOf({ ...last, harness: last.reviewer })),
+		...(options.fresh ? recordedTurns(progress) : []),
+	]);
+	const elsewhere =
+		pull === undefined || options.fresh || options.accept !== undefined
+			? { opens: own, settled: [], added: [] }
+			: merged(progress, pull, own, turns, contributor !== null);
+	const { opens } = elsewhere;
+	if (opens.length > 0 && (elsewhere.settled.length > 0 || elsewhere.added.length > 0))
+		requireAnswers(opens, options.responses, `${statePath}.shown`);
+	for (const { copy } of elsewhere.added) turns.add(turnOf(copy!));
+	// A session whose every finding another host settled leaves none for its seat.
+	const sessions = saves.map((session) => {
+		const { reviewer, seat } = session;
+		const gone = elsewhere.settled.filter(({ holder }) => sameSeat(holder, { reviewer, seat })).length;
+		return gone > 0 && gone === session.rounds.at(-1)!.findings.length ? relieved(session) : session;
+	});
 	// A login or a missing CLI rules out its harness's every model; a usage limit only the model that hit it.
 	const down = new Map<ReviewHarness, ReviewerUnavailableError>();
 	// Models passed over this run, which no later seat falls to.
@@ -256,7 +283,7 @@ async function reviewHead(
 			? drawExperiment(REVIEW_M_SINGLE_OPUS, drawKey)
 			: null;
 	// A PR two seats already reviewed, as before the pilot or while guarded, keeps both whatever its arm.
-	const twoSeats = posted?.twoSeats === true || (prior?.sessions.some(({ seat }) => seat !== undefined) ?? false);
+	const twoSeats = posted.twoSeats || (prior?.sessions.some(({ seat }) => seat !== undefined) ?? false);
 	const single = (at: Size) => docsOnly || (!twoSeats && drawn(at) === "B");
 
 	const level = levelAt(sized.size);
@@ -319,7 +346,7 @@ async function reviewHead(
 	const base = { ref: baseRef, sha: baseSha };
 	// Sessions `--new` drops take their open findings out of the tallies, since none can settle them.
 	const reset = options.fresh ? dropped(prior) : undefined;
-	const tallies = reset?.tallies ?? prior?.tallies ?? [];
+	const tallies = recounted(reset?.tallies ?? prior?.tallies ?? [], elsewhere);
 	// `--new` drops the sessions, never what the branch already settled.
 	const past = prior?.history ?? [];
 	// What a failed post left, which `--new` keeps too.
@@ -347,6 +374,7 @@ async function reviewHead(
 		sessions: kept,
 		tallies,
 		history,
+		...(turns.size > 0 && { turns: [...turns] }),
 		...(pending.length > 0 && { pending }),
 		...(decisions?.length && { decisions }),
 		...(askFirst?.length && { askFirst }),
@@ -578,6 +606,7 @@ async function reviewHead(
 		source &&
 		source.head !== head &&
 		seats.length === required &&
+		opens.length === 0 &&
 		(pull === undefined || writerPR) &&
 		tallies.every((tally) => openCount(tally) === 0) &&
 		replayable(pick) &&

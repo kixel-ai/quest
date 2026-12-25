@@ -9,6 +9,7 @@ import { join } from "node:path";
 
 import { parseReviews, type ReviewUpload } from "@kixel-ai/quest-core/reviews";
 import { gitRoutes } from "@kixel-ai/quest-core/test/git-history";
+import type { ReviewAttempt } from "@kixel-ai/quest-protocol/pr-state";
 import { stubEnv, stubGlobal } from "@kixel-ai/quest-test-support/stubs";
 import { git, KIXEL, write } from "./review-fakes";
 
@@ -68,6 +69,8 @@ export function onGitHub(
 	/** The repositories Kixel Quest serves. */
 	served: string[];
 	posts: ReviewUpload[];
+	/** The runs Kixel Quest says any host recorded on the PR, oldest first. */
+	attempts: ReviewAttempt[];
 	/** Each login's permission on the repository, as GitHub answers its lookup; unnamed ones are refused. */
 	permissions: Record<string, string>;
 	/** Who GitHub's GraphQL names as having set every status. */
@@ -88,6 +91,7 @@ export function onGitHub(
 		statuses: [] as { sha: string; state: string; context: string; description: string; target_url: string }[],
 		attestedIn: [] as string[],
 		posts: [] as ReviewUpload[],
+		attempts: [] as ReviewAttempt[],
 		liveForkTip: undefined as string | undefined,
 		forkBaseTip: undefined as string | undefined,
 		forbidden: false,
@@ -126,12 +130,12 @@ export function onGitHub(
 			expect(new Headers(init?.headers).get("authorization")).toBe("Bearer secret");
 			if (url.pathname === "/ingest/repositories") return json({ repositories: writes.served });
 			if (url.pathname === "/ingest/github-token") return json({}, 404);
-			// Nobody has written or reviewed the PR yet.
+			// Nobody has written the PR yet.
 			if (url.pathname === "/ingest/pr-state")
 				return json({
 					holds: [],
 					writers: [{ models: [], arm: null, cohort: null }],
-					progress: [{ attempts: [], skipped: false }],
+					progress: [{ attempts: writes.attempts, skipped: false }],
 				});
 			if (url.pathname === "/ingest/reviews" && init?.method === "POST") {
 				const upload = parseReviews(JSON.parse(String(init.body)));

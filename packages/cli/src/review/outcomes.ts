@@ -57,8 +57,7 @@ export function settledOutcomes(
 	const superseded: FindingOutcome[] = [];
 	if (round.unchanged) return { settled, superseded };
 	for (const { number, disposition, reason } of round.earlier?.findings ?? []) {
-		const { session, index } = opens[number - 1]!;
-		const copy = copyOf(session, index);
+		const { copy } = opens[number - 1]!;
 		if (copy === null) continue;
 		if (disposition === "open") {
 			const finding = round.findings.findIndex((each) => each.carries === number) + 1;

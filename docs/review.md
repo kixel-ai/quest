@@ -204,6 +204,13 @@ token's holder cannot push to), Quest warns and does the same. Other
 failures, including any other HTTP 4xx, invalid configuration and malformed
 results, stop the review.
 
+The same answer carries what other hosts' reviews of the PR settled and left open.
+A round drops this clone's findings that another host settled, and also settles those the
+latest run on another host left open, posting each outcome to the round that raised
+it. When either changes the list, the round first stops and prints every open
+finding with its new number, and takes `--responses` only once it has. `--new` drops
+the other host's findings too, and `--accept` takes none of them.
+
 ### Claude Code's sandbox
 
 Every Bash command a Claude reviewer or its subagents run is confined by Claude Code's own sandbox (`bwrap` on

@@ -38,7 +38,6 @@ import {
 } from "../review/record";
 import { nextStep, roundLines } from "../review/report";
 import { review } from "../review/review";
-import { postedFloor } from "../review/size";
 import { flagged, round, type Started, tally, unneeded } from "../review/types";
 import { reviewedPull } from "../telemetry/pr-state";
 import { passedEntry, type RouteOptions, routeLine } from "../telemetry/route-command";
@@ -339,7 +338,7 @@ export function registerReview(cli: Cli): void {
 							env: process.env,
 							transport: out.transport,
 							models: (dir, base, branch) => pullModels(dir, base, branch, github),
-							floor: async (pull) => postedFloor(await reviewedPull(pull, { env: process.env, fetch, warn })),
+							progress: (pull) => reviewedPull(pull, { env: process.env, fetch, warn }),
 							posting,
 							// Keep checkout-only runs possible without a forge login.
 							merged: own ? undefined : (pull) => pullMerged(pull, github),

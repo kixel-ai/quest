@@ -113,7 +113,7 @@ test("a review goes on without an unavailable answer, always saying so", async (
 		const { state, warnings, fetch } = await reading(respond);
 		expect(state).toBeNull();
 		expect(warnings).toEqual([expect.stringContaining(`${endpoint} ${reason}`)]);
-		expect(warnings[0]).toContain("Remote review levels may be missing");
+		expect(warnings[0]).toContain("Remote review levels and open findings may be missing");
 		await expect(readPullWriters(pull, { env, fetch })).rejects.toThrow(reason);
 	}
 	// A query token alone reads nothing.

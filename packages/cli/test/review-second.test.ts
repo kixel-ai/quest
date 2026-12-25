@@ -5,9 +5,10 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Size } from "@kixel-ai/quest-core/doc";
 import { parseReviews } from "@kixel-ai/quest-core/reviews";
+import type { ReviewedSeat } from "@kixel-ai/quest-protocol/pr-state";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { sessionFile } from "../src/review/state";
-import type { ReviewFloor, Round, Tally } from "../src/review/types";
+import type { Round, Tally } from "../src/review/types";
 import { asked, FINDING, fakes, git, quest, review, reviewed, setup, write } from "./review-fakes";
 import { commit, moveBase, onGitHub, reviewersOf } from "./review-shared";
 
@@ -111,7 +112,7 @@ const pilot = async (
 	repo: string,
 	number: number,
 	options: { size?: Size; fresh?: boolean; harness?: "claude"; accept?: string } = {},
-	{ writer = true, floor }: { writer?: boolean; floor?: ReviewFloor } = {},
+	{ writer = true, elsewhere }: { writer?: boolean; elsewhere?: ReviewedSeat["seat"][] } = {},
 ) => {
 	const arms: unknown[] = [];
 	const reviewed = await review(
@@ -121,7 +122,18 @@ const pilot = async (
 			queue: ({ routing }) => arms.push(routing?.experiments),
 			posting: async () => ({ repository: "acme/widget", repositoryId: 1, number }),
 			author: async () => ({ login: "acme", body: "", writer }),
-			...(floor && { floor: async () => floor }),
+			...(elsewhere && {
+				progress: async () => ({
+					attempts: [
+						{
+							level: "M" as const,
+							seats: elsewhere.map((seat) => ({ id: `claude:${seat}:1`, seat, score: 10, open: false, findings: [] })),
+							handBack: false,
+						},
+					],
+					skipped: false,
+				}),
+			}),
 		},
 	);
 	return { reviewed, seats: reviewed.rounds.map(({ reviewer }) => reviewer), arms };
@@ -174,13 +186,13 @@ fakes("the single-seat pilot enrolls no contributor, guarded, docs-only, or resi
 
 fakes("a PR two seats reviewed on any host keeps both in the single-seat arm", async () => {
 	stubEnv("FAKE_REPLY", PASSING);
-	const elsewhere = { floor: { level: "M", twoSeats: true } } as const;
+	const elsewhere = { elsewhere: ["pick" as const, "second" as const] };
 	const both = { seats: ["claude", "codex"], arms: [ARM_B, ARM_B] };
 	const { repo } = setup(null);
 	expect(await pilot(repo, 7, {}, elsewhere)).toMatchObject(both);
 	// The host's own state remembers it, even through --new.
 	expect(await pilot(repo, 7, { fresh: true })).toMatchObject(both);
-	const single = { floor: { level: "M", twoSeats: false } } as const;
+	const single = { elsewhere: ["pick" as const] };
 	expect(await pilot(setup(null).repo, 7, { size: "S" }, single)).toMatchObject({ seats: ["claude"], arms: [ARM_B] });
 });
 

@@ -261,7 +261,7 @@ beforeAll(async () => {
 			session: "rv1",
 			round: 1,
 			finding: 2,
-			reason: "carried",
+			reason: "dropped",
 		},
 	]);
 });
@@ -336,14 +336,14 @@ test("reviewer ROI splits outcomes, unique catches on shared heads, wrong approa
 	]);
 	expect(seats.find((row) => row.effort === "medium")).toMatchObject({ prs: 1, findings_per_pr: 3 });
 	const pick = seats.find((row) => row.seat === "pick" && row.effort === "high")!;
-	// The superseded finding counts in neither rate nor findings, and the open one apart; PR 3's fix stands alone on its
+	// The superseded finding nothing carried counts in findings but neither rate, and the open one apart; PR 3's fix stands alone on its
 	// head, so it is no unique catch and PR 3 no shared PR, and the pick's a.ts:10 is, while the second seat's d.ts:7
 	// sits beside the pick's d.ts:5.
 	expect(pick).toMatchObject({
 		prs: 2,
 		spend_usd: 4,
 		per_pr_usd: 2,
-		findings_per_pr: 2,
+		findings_per_pr: 2.5,
 		shared_prs: 1,
 		unique_per_pr: 1,
 		fixed_findings: 2,

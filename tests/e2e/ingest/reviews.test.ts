@@ -641,7 +641,9 @@ test("a non-writer cannot replace the verified run or its moved-head carry", asy
 		carriedTo: null,
 	};
 	const seat = { id: "codex:verified:1", seat: "pick" as const, score: 6, open: true };
-	expect(await attempts()).toEqual([{ level: "L", handBack: false, seats: [{ ...seat, findings: [finding] }] }]);
+	expect(await attempts()).toEqual([
+		{ level: "L", handBack: false, ordered: true, seats: [{ ...seat, findings: [finding] }] },
+	]);
 	const outcome = { repository, number, harness: "codex", session: "verified", round: 1, finding: 1 };
 	const carriedTo = { harness: "codex", session: "verified", round: 2, finding: 3 };
 	const post = (fields: object) =>

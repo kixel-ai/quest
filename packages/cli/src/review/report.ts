@@ -90,7 +90,7 @@ export function roundLines({
 		for (const note of round.notes)
 			lines.push("", `- ${located(note)} ${note.title}`, ...note.body.split("\n").map((l) => `  ${l}`));
 		const settled = round.earlier?.findings ?? [];
-		if (settled.length > 0) lines.push("", `earlier ${settled.length} ${round.earlier!.head}`);
+		if (settled.length > 0) lines.push("", `earlier ${settled.length} ${round.earlier!.head ?? "from another host"}`);
 		for (const finding of settled) {
 			lines.push(
 				"",
