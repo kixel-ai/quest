@@ -7,7 +7,7 @@ import { cachedStale } from "../../telemetry/release";
 import { queue } from "../../telemetry/send";
 import { languageContext } from "../context";
 import { attended, broken, pinPush, questRoot, runningTasks, type StopInput } from "../rules";
-import { stubFindings } from "../setup";
+import { checkout, stubFindings } from "../setup";
 import { CONTEXT } from "../skills";
 import { CLAUDE_DELEGATE, claudeRoute } from "./claude";
 import { CODEX_DELEGATE, CODEX_POLL_RULE, codexRoute, reachHead } from "./codex";
@@ -67,7 +67,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			// The rules load even when the stub comparison cannot read the checkout, such as a symlink loop.
 			let note = "";
 			try {
-				const stubs = stubFindings(root).length;
+				const stubs = stubFindings(checkout(root)).length;
 				if (stubs > 0)
 					note = `\nQuest found ${stubs} skill stub issues here (\`quest check\` lists them). With consent, update Quest before running \`quest init\` in a PR. Check the diff for unintended skill removals.\n`;
 			} catch {

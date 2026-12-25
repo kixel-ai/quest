@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { UNREFUSED } from "@kixel-ai/quest-cli/pr/hold";
 import { contains, enqueue, type RemoteRead } from "@kixel-ai/quest-cli/pr/land";
-import { treeCheck } from "@kixel-ai/quest-cli/pr/landed";
+import { PREEXISTING, treeCheck } from "@kixel-ai/quest-cli/pr/landed";
 import { type LandingReceipt, Refusal } from "@kixel-ai/quest-core/forge";
 import { DANGLING, UNSIZED } from "@kixel-ai/quest-core/rules";
 import {
@@ -238,7 +238,12 @@ async function repair(
 	await read(root, ["fetch", "--quiet", "--no-tags", baseRemote({ repository }), base.sha, head]);
 	const log = conflict ? "" : readFileSync(removal.log, "utf8");
 	// Unless the base opts out, the merge removes an epic it empties, which `quest check` reports as unsized, link or not.
-	const relink = log.includes(`: ${DANGLING}: /`) || log.includes(`: ${UNSIZED}`);
+	// A finding the base already had failed nothing.
+	const relink = log
+		.split("\n")
+		.some(
+			(line) => !line.includes(PREEXISTING) && (line.includes(`: ${DANGLING}: /`) || line.includes(`: ${UNSIZED}`)),
+		);
 	if ((conflict || relink) && !contains(root, base.sha, head)) {
 		const merged = mergeBase(root, head, base.sha);
 		const edited = "head" in merged && merged.pruned.length + merged.emptied.length + merged.settledDeleted.length > 0;

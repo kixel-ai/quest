@@ -32,7 +32,6 @@ import {
 } from "@kixel-ai/quest-core/init";
 import { git } from "../sys/git";
 import { DRIVER } from "./resolve";
-import { referencesQuest } from "./rules";
 import { SKILLS } from "./skills";
 
 export { ATTRIBUTES_LINE, REFERENCE_LINE } from "@kixel-ai/quest-core/init";
@@ -59,7 +58,7 @@ export function init(root: string): string[] {
 }
 
 /** The checkout under `root`, as the core's file plan reads it. */
-function checkout(root: string): Checkout {
+export function checkout(root: string): Checkout {
 	return {
 		lstat: (path) => kind(join(root, path)),
 		stat: (path) => {
@@ -219,35 +218,44 @@ function removeLine(root: string, path: string, drops: (line: string) => boolean
 	return true;
 }
 
+/** Whether the root agent instructions of `repo` hold Quest's reference line, as `referencesQuest` reads a directory's. */
+export function referenced(repo: Checkout): boolean {
+	return ["AGENTS.md", "CLAUDE.md"].some(
+		(name) => repo.stat(name) === "file" && lines(repo.read(name)).some(isReference),
+	);
+}
+
 /**
  * A repository that installs Quest's skills but whose root instructions lost its reference line, without which every
  * hook does nothing and no session there is recorded, neither saying so. An uninstalled one keeps only its quest tree.
  */
-export function referenceFindings(root: string): string[] {
-	const repo = checkout(root);
-	if (referencesQuest(resolve(root)) || !SKILL_DIRS.some((dir) => installedStubs(repo, dir).length > 0)) return [];
+export function referenceFindings(repo: Checkout): string[] {
+	if (referenced(repo) || !SKILL_DIRS.some((dir) => installedStubs(repo, dir).length > 0)) return [];
 	return [
 		"AGENTS.md: no line starts with `Quests: ` or names `quest context`, so Quest's hooks and session records skip this repository; run `quest init`",
 	];
 }
 
 /** Missing or invalid skill stubs. Only an explicit init refreshes valid stubs. */
-export function stubFindings(root: string): string[] {
-	const repo = checkout(root);
-	let changes: ReturnType<typeof planInit>;
+export function stubFindings(repo: Checkout): string[] {
+	const refused: InitRefused[] = [];
+	let changes: ReturnType<typeof planInit> = [];
 	try {
-		changes = planInit(repo, SKILLS);
+		changes = planInit(repo, SKILLS, { refused });
 	} catch (error) {
-		// Refusals elsewhere, such as on `quest/README.md`, are not about stubs.
-		if (error instanceof InitRefused)
-			return SKILL_DIRS.some((dir) => error.path === dir || error.path.startsWith(`${dir}/`)) ? [error.message] : [];
-		throw error;
+		if (!(error instanceof InitRefused)) throw error;
+		refused.push(error);
 	}
+	// Refusals elsewhere, such as on `quest/README.md`, are not about stubs.
+	const invalid = refused
+		.filter(({ path }) => SKILL_DIRS.some((dir) => path === dir || path.startsWith(`${dir}/`)))
+		.map(({ message }) => message);
 	// planInit validates existing stubs. A planned deletion may be a newer release's skill.
-	return changes
+	const missing = changes
 		.filter(
 			({ path, content }) =>
 				content !== null && SKILL_DIRS.some((dir) => path.startsWith(`${dir}/`)) && repo.stat(path) === null,
 		)
 		.map(({ path }) => `${path}: is missing; use an up-to-date Quest to run \`quest init\` and review the changes`);
+	return [...new Set([...invalid, ...missing])];
 }
