@@ -479,12 +479,6 @@ landed PR's sessions by host). A query may read the raw
 tables too, which read deduplicated as well. Queries run as a read-only
 ClickHouse user limited to 10 seconds, 1 GB of memory, and 100,000 result rows.
 
-Before upgrading an existing database to the consolidated schema, run the
-previous server through migration `0069_empty_polls.sql`. Migration 0066
-adds `queue_landings.commit`, which the refreshed views require. The first
-startup rewrites the legacy ledger and drops `otel_spans`, `breakages` and
-`transcripts`. Take a backup first. Fresh databases need no legacy migrations.
-
 The server seeds each repository the App newly admits in the background, one at a time after every admission sweep (at startup, hourly, and on membership deliveries): the default branch's quest tree and root `flake.lock` pins, latest stable release, open issues, open PRs (including auto-merge and native queue membership), and upstream claim refs that did not land. A failed seed is logged and retried on the next sweep until it completes. Repositories with no branches still seed their issues, and the dashboard leaves the import count unknown until the seed completes. Enable Checks, Commit statuses, Contents, Issues and Pull requests read permissions and issue, pull request, review and release events on the App first. Seeded repositories are never seeded again automatically, including ones withdrawn or suspended and then readmitted: run `kixel-quest-sync-tree <owner/repo>` on the visibility server, with its GitHub App and ClickHouse environment, to reseed one.
 
 ## Engineering dashboard

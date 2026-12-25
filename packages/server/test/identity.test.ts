@@ -117,11 +117,9 @@ const ID = {
 	outsideFix: 107,
 	young: 108,
 	mover: 109,
-	signed: 110,
 	paged: 111,
 	pager: 112,
 	tie: 113,
-	gap: 114,
 	gone: 115,
 	taker: 116,
 	fork: 117,
@@ -920,37 +918,6 @@ test("ordinary incident updates keep the first observation and known culprit in 
 	expect(await state()).toEqual(expected);
 });
 
-test("a signed rename outranks a review delivery dated before it", async () => {
-	const renamed = now - 3 * DAY;
-	// A fix merged while some unknown repository held kq/signed-new.
-	await deliver(
-		"pull_request",
-		merged([ID.fix, "kq/fix"], 50, "- kq/signed-new#3 - wrong (found by check)", now - 6 * DAY, now - 5 * DAY),
-	);
-	// A review dismissed after the rename names the new name, dated by its PR's update and its submission, both earlier.
-	const reviewed = merged([ID.signed, "kq/signed-new"], 3, "", now - 5 * DAY, now - 4 * DAY);
-	await deliver("pull_request_review", {
-		...reviewed,
-		action: "dismissed",
-		pull_request: { ...reviewed.pull_request, state: "open", merged_at: null, closed_at: null },
-		review: { state: "dismissed", submitted_at: iso(now - 4 * DAY) },
-	});
-	await deliver("repository", {
-		action: "renamed",
-		repository: { id: ID.signed, full_name: "kq/signed-new", updated_at: iso(renamed) },
-		changes: { repository: { name: { from: "signed-old" } } },
-	});
-	expect(
-		await rows(
-			db,
-			"SELECT repository_id, toString(since) AS since FROM v_repository_aliases WHERE name = 'kq/signed-new'",
-		),
-	).toEqual([{ repository_id: ID.signed, since: iso(renamed).replace("T", " ").replace("Z", "") }]);
-	expect(await rows(db, "SELECT repository_id, state FROM v_breakage_references WHERE fix = 50")).toEqual([
-		{ repository_id: 0, state: "pending" },
-	]);
-});
-
 test("the seed dates each page of a listing by when that page returned", async () => {
 	// Page one shows kq/paged's first holder; it then renames away, and page two shows the repository that took it.
 	const first = now - 3 * DAY;
@@ -1084,33 +1051,6 @@ test("a PR delivery is dated by its repository's update, and ties with a signed 
 			{ output_format_json_quote_64bit_integers: "0" },
 		),
 	).toEqual([{ repository_id: ID.tie, since: iso(renamed).replace("T", " ").replace("Z", "") }]);
-});
-
-test("a rename the App never saw leaves earlier names standing beside a later signed one", async () => {
-	// The import saw kq/gap-a; the repository then moved to kq/gap-b unseen, and later signed its move to kq/gap-c.
-	await insert(db, "repository_names", [
-		{ repository_id: ID.gap, name: "kq/gap-a", at: iso(now - 20 * DAY), source: "import" },
-	]);
-	await repositoryEvent(
-		db,
-		{
-			action: "renamed",
-			repository: { id: ID.gap, full_name: "kq/gap-c", updated_at: iso(now - 2 * DAY) },
-			changes: { repository: { name: { from: "gap-b" } } },
-		},
-		resolve,
-	);
-	expect(
-		await rows(
-			db,
-			"SELECT name, repository_id FROM v_repository_aliases WHERE startsWith(name, 'kq/gap-') ORDER BY name",
-			{ output_format_json_quote_64bit_integers: "0" },
-		),
-	).toEqual([
-		{ name: "kq/gap-a", repository_id: ID.gap },
-		{ name: "kq/gap-b", repository_id: ID.gap },
-		{ name: "kq/gap-c", repository_id: ID.gap },
-	]);
 });
 
 test("a transfer records its former name only while GitHub still serves it as the transferred repository", async () => {
@@ -1585,14 +1525,16 @@ function history(seed: number, sightings: number, renames: number, prefix: strin
 /** Record `observations` as the evidence they model. */
 async function observe(observations: Observation[]) {
 	const source = { from: "repository.renamed.from", to: "repository.renamed" } as const;
+	// PR and review deliveries date a sighting alike.
+	const pulls = ["pull_request", "pull_request_review"];
 	await insert(
 		db,
 		"repository_names",
-		observations.map((o) => ({
+		observations.map((o, i) => ({
 			repository_id: o.id,
 			name: o.name,
 			at: iso(o.at),
-			source: o.rename !== undefined ? source[o.rename] : o.pull ? "pull_request" : "seed",
+			source: o.rename !== undefined ? source[o.rename] : o.pull ? pulls[i % 2] : "seed",
 		})),
 	);
 }

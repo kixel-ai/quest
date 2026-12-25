@@ -2,12 +2,8 @@ import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { runInNewContext, SyntheticModule } from "node:vm";
 import { exportJWK, generateKeyPair, type JWTPayload, SignJWT } from "jose";
-import { pages } from "../dashboards/pages";
-import { dashboard } from "../dashboards/server";
 import { access } from "../src/access";
 import { routes } from "../src/main";
-import { sharedClickHouse } from "./clickhouse";
-import { admit } from "./seed";
 
 const issuer = "https://test-team.cloudflareaccess.com";
 const EMAIL = "user@example.com";
@@ -133,6 +129,7 @@ test("only a verified Access application token reaches pages, scripts and data",
 	expect((await get("/ingest/records", token, { method: "POST", body: "{}" })).status).toBe(401);
 	expect((await get("/webhooks/github", token, { method: "POST", body: "{}" })).status).toBe(404);
 });
+
 test("only packaged assets and named reads are exposed", async () => {
 	for (const path of ["/", "/dashboard.css", "/dashboard.js", "/logo.svg"]) {
 		const response = await get(path);
@@ -261,27 +258,4 @@ test("split views require Access and GET, and reject invalid selectors", async (
 	])
 		expect((await get(`/dashboard/${path}`)).status).toBe(404);
 	expect((await get("/dashboard/grant?host=unknown")).status).toBe(403);
-});
-
-test("split views handle an admitted repository without telemetry", async () => {
-	const { db, reader } = await sharedClickHouse();
-	await admit(db, "empty/repo");
-	const site = dashboard(async () => "user", reader, {
-		expectedHosts: [],
-		staleMinutes: 120,
-		redelivery: () => ({ status: "unconfigured" }),
-	});
-	const read = (page: string) => site(new Request(`http://dashboard/dashboard/${page}`));
-	expect((await read("project?repo=unknown/repo")).status).toBe(404);
-	for (const [name, queries] of Object.entries(pages)) {
-		const res = await read(name === "project" ? "project?repo=empty/repo" : name);
-		expect(res.status, name).toBe(200);
-		const { data } = (await res.json()) as { data: Record<string, unknown[]> };
-		for (const key of Object.keys(queries)) expect(Array.isArray(data[key]), `${name}.${key}`).toBe(true);
-		if (name === "attention") {
-			expect(data.pulse).toHaveLength(30);
-			expect(data.ciTrend).toHaveLength(30);
-			expect(data.cacheTrend).toHaveLength(30);
-		}
-	}
 });

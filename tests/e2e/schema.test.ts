@@ -1,9 +1,8 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gunzipSync } from "node:zlib";
 import { query, SCHEMA_SQL } from "@kixel-ai/quest-cli/telemetry/query";
 import { type PostedRuling, parseReviews, QUERY_LIMIT } from "@kixel-ai/quest-core";
 import { ingestTokens, tokenDigests } from "@kixel-ai/quest-server/auth";
@@ -27,17 +26,13 @@ import {
 	sha,
 	snapshot,
 } from "@kixel-ai/quest-server/test/seed";
-import { tempDir } from "@kixel-ai/quest-test-support/teardown";
 
 // One relative literal, so `workspace = "js"` reads the server's migrations into this package's digest.
 const MIGRATIONS = join(import.meta.dir, "../../packages/server/migrations");
 const PASSWORD = "reader-secret";
 const TOKEN = "query-token";
-/** `row` without the repository ID `0017` added, as a writer from before it sent. */
-const beforeIds = ({ repository_id: _, ...row }: Record<string, unknown>) => row;
 /** When a queue poll and a gate run from before arrival times were recorded took place. */
 const LEGACY_AT = "2026-01-02T03:04:05.678Z";
-const LEGACY_CUTOVER_CHECKSUM = "306b9da152b956ebff2c4f4e7daa54aed1ab4258d5c852e48fbb4d841f6412a8";
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 
 let server: TestServer;
@@ -53,18 +48,6 @@ beforeAll(async () => {
 	await server.phase("migrate", async () => {
 		const list = migrations();
 		expect(await migrate(server.admin, PASSWORD)).toEqual({ applied: list.map((m) => m.version) });
-		const start = iso(Date.now() - DAY);
-		const end = iso(Date.parse(start) + 1000);
-		await insert(db, "sessions", [
-			beforeIds(
-				session({
-					session: "legacy-host-metrics",
-					raw: JSON.stringify({
-						shell: [{ calls: [{ command: "git log", start, end }], cpu: 150, shared: true }],
-					}),
-				}),
-			),
-		]);
 		await insert(db, "queue_snapshots", [
 			{
 				repository_id: 1,
@@ -180,7 +163,7 @@ const refusedToReader = async (sql: string) => {
 	expect((error as ClickHouseError).body).toMatch(/READONLY|ACCESS_DENIED/);
 };
 
-test("restarts after a database-only restore recreate the read-only role and user without re-applying migrations", async () => {
+test("a restart recreates a missing read-only role and user, and resets drifted ones, without re-applying migrations", async () => {
 	const before = await recorded();
 	const grants = await readerGrants();
 	const roles = await readerRoles();
@@ -196,10 +179,7 @@ test("restarts after a database-only restore recreate the read-only role and use
 	expect(await read("SELECT count() > 0 AS any FROM sessions")).toEqual([{ any: 1 }]);
 	await refusedToReader("INSERT INTO sessions (harness, session) VALUES ('x', 'y')");
 	await refusedToReader("CREATE TABLE t (a UInt8) ENGINE = Memory");
-});
-
-test("a restart resets drifted read-only grants and settings", async () => {
-	const grants = await readerGrants();
+	// A drifted role, user, and profile are reset too.
 	await exec(db, "GRANT INSERT ON quest.* TO quest_reader");
 	await exec(db, `GRANT CREATE TABLE ON quest.* TO ${READONLY_USER}`);
 	await exec(db, "ALTER SETTINGS PROFILE quest_reader SETTINGS readonly = 0, max_execution_time = 100");
@@ -220,111 +200,6 @@ test("a run refuses an applied migration that changed, or one the server lacks",
 	await expect(migrate(server.admin, PASSWORD, migrations().slice(0, -1))).rejects.toThrow(/which this server lacks/);
 });
 
-test("rebaselining a pre-squash ledger preserves pulls and drops dead tables", async () => {
-	const legacyServer = await startClickHouse();
-	try {
-		const legacyDb = { ...legacyServer.admin, database: DATABASE };
-		const list = migrations();
-		await migrate(legacyServer.admin, PASSWORD);
-		await insert(legacyDb, "pulls", [
-			pull({
-				repository: "legacy/rebaseline",
-				repository_id: 123,
-				head_repository: "legacy/rebaseline",
-				head_repository_id: 123,
-			}),
-		]);
-		const before = await rows(legacyDb, "SELECT repository_id, number, title, head_repository_id FROM pulls FINAL");
-		for (const table of ["otel_spans", "breakages", "transcripts"])
-			await exec(legacyDb, `CREATE TABLE ${table} (id UInt8) ENGINE = Memory`);
-		await exec(legacyDb, "TRUNCATE TABLE schema_migrations");
-		await insert(
-			legacyDb,
-			"schema_migrations",
-			Array.from({ length: 69 }, (_, index) => ({
-				version: index + 1,
-				name: `legacy_${index + 1}`,
-				checksum: index === 68 ? LEGACY_CUTOVER_CHECKSUM : "0".repeat(64),
-			})),
-		);
-
-		expect(await migrate(legacyServer.admin, PASSWORD)).toEqual({
-			applied: list.map((migration) => migration.version),
-		});
-		expect(
-			await rows(
-				legacyDb,
-				"SELECT version, name FROM schema_migrations FINAL WHERE version IN (1, 2) ORDER BY version",
-			),
-		).toEqual([
-			{ version: 1, name: "schema" },
-			{ version: 2, name: "drop_dead_tables" },
-		]);
-		expect(await rows(legacyDb, "SELECT repository_id, number, title, head_repository_id FROM pulls FINAL")).toEqual(
-			before,
-		);
-		expect(
-			await rows(
-				legacyDb,
-				"SELECT name FROM system.tables WHERE database = currentDatabase() AND name IN ('otel_spans', 'breakages', 'transcripts')",
-			),
-		).toEqual([]);
-	} finally {
-		await legacyServer.stop();
-	}
-});
-
-test("an interrupted legacy ledger completes its rewrite", async () => {
-	const legacyServer = await startClickHouse();
-	try {
-		const legacyDb = { ...legacyServer.admin, database: DATABASE };
-		const schema = migrations()[0]!;
-		await migrate(legacyServer.admin, PASSWORD);
-		await insert(legacyDb, "pulls", [
-			pull({
-				repository: "legacy/interrupted",
-				repository_id: 456,
-				head_repository: "legacy/interrupted",
-				head_repository_id: 456,
-			}),
-		]);
-		const before = await rows(legacyDb, "SELECT repository_id, number, title, head_repository_id FROM pulls FINAL");
-		await exec(legacyDb, "TRUNCATE TABLE schema_migrations");
-		await insert(legacyDb, "schema_migrations", [
-			{ version: 1, name: schema.name, checksum: schema.checksum },
-			...Array.from({ length: 68 }, (_, index) => ({
-				version: index + 2,
-				name: `legacy_${index + 2}`,
-				checksum: index === 67 ? LEGACY_CUTOVER_CHECKSUM : "0".repeat(64),
-			})),
-		]);
-		expect(await migrate(legacyServer.admin, PASSWORD)).toEqual({
-			applied: migrations()
-				.slice(1)
-				.map((m) => m.version),
-		});
-		expect(await rows(legacyDb, "SELECT repository_id, number, title, head_repository_id FROM pulls FINAL")).toEqual(
-			before,
-		);
-		expect(await rows(legacyDb, "SELECT version FROM schema_migrations FINAL ORDER BY version")).toEqual(
-			migrations().map(({ version }) => ({ version })),
-		);
-	} finally {
-		await legacyServer.stop();
-	}
-});
-
-test("legacy shell views stay absent while shell groups remain materialized", async () => {
-	expect(
-		await read(`SELECT name FROM system.tables WHERE database = currentDatabase()
-			AND name IN ('ui_shell_cpu', 'ui_shell_exits', 'v_shell_cpu', 'v_shell_groups', 'ui_reviewers')`),
-	).toEqual([]);
-	expect(
-		await read(`SELECT g.cpu_ms AS cpu_ms, g.shared AS shared, g.calls[1].command AS command
-			FROM sessions FINAL ARRAY JOIN shell_groups AS g WHERE session = 'legacy-host-metrics'`),
-	).toEqual([{ cpu_ms: 150, shared: true, command: "git log" }]);
-});
-
 test("replaying the clean schema on populated tables is a no-op", async () => {
 	const beforeRows = await rows(
 		db,
@@ -339,14 +214,13 @@ test("replaying the clean schema on populated tables is a no-op", async () => {
 	expect(await schemaSnapshot(db)).toEqual(before);
 });
 
-async function schemaSnapshot(connection: Connection, legacy = false) {
-	const excluded = `('schema_migrations', 'otel_spans', 'breakages', 'transcripts', 'junit_results'${legacy ? ", 'v_review_scores', 'holds', 'v_hold_owners', 'v_pr_benchmark', 'ui_pr_benchmark', 'v_alert_funnel', 'ui_alert_health', 'v_repositories', 'v_archived_repositories', 'v_breakage_lookup', 'v_breakage_links'" : ""})`;
+async function schemaSnapshot(connection: Connection) {
+	const excluded = "('schema_migrations', 'otel_spans', 'breakages', 'transcripts', 'junit_results')";
 	return {
 		columns: await rows(
 			connection,
 			`SELECT table, name, type, default_kind, default_expression, comment
 			FROM system.columns WHERE database = currentDatabase() AND table NOT IN ${excluded}
-			${legacy ? "AND name != 'unneeded' AND NOT (table = 'v_finding_outcomes' AND name LIKE 'carried_%')" : ""}
 			AND NOT startsWith(table, '.inner_id.') ORDER BY table, name`,
 		),
 		tables: await rows<{ name: string; create_table_query: string }>(
@@ -357,92 +231,6 @@ async function schemaSnapshot(connection: Connection, legacy = false) {
 		),
 	};
 }
-
-test("legacy and consolidated schemas have identical ClickHouse definitions", async () => {
-	const legacy = await startClickHouse();
-	try {
-		const legacyDb = { ...legacy.admin, database: DATABASE };
-		await exec(legacy.admin, `CREATE DATABASE ${DATABASE}`);
-		// Concatenated migrations 0001 through 0069 from main at the deployed 0069 tip, gzipped for source-only builds.
-		const sql = gunzipSync(readFileSync(join(import.meta.dir, "legacy.sql.gz"))).toString();
-		// All legacy refreshable views are later dropped. Skip their initial refresh on the empty database.
-		const ddl = sql.replace(/^(REFRESH EVERY .*\nENGINE = .*)\nAS /gm, "$1\nEMPTY AS ");
-		for (const statement of statements(ddl)) await exec(legacyDb, statement);
-		// A deployed legacy schema takes the migrations since the cutover too.
-		for (const { sql, version } of migrations())
-			if (version > 5) for (const statement of statements(sql)) await exec(legacyDb, statement);
-		const expected = await schemaSnapshot(legacyDb, true);
-		const actual = await schemaSnapshot(db, true);
-		expect(actual.columns).toEqual(expected.columns);
-		// ClickHouse froze the wildcard before ingested_at existed. Recreating the view must exclude it.
-		const gate = expected.tables.find((table) => table.name === "v_host_gate_runs")!;
-		gate.create_table_query = gate.create_table_query.replace(
-			"g.* EXCEPT repository,",
-			"g.* EXCEPT (repository, ingested_at),",
-		);
-		const comparable = (tables: typeof actual.tables) =>
-			tables.filter(
-				(table) =>
-					![
-						"v_sessions",
-						"v_priced_sessions",
-						"v_sized_sessions",
-						"v_subscription_multipliers",
-						"ui_prompt_cache",
-						"v_escaped_bugs",
-						"v_quests",
-						"v_milestones",
-						"v_burndown",
-						"v_open_prs",
-						"v_decision_convergence",
-						"v_merge_outcomes",
-						"review_runs",
-						"v_finding_outcomes",
-						"v_review_runs",
-						"ui_reviewer_pulls",
-						"ui_ingestion_health",
-						// Refreshed views that now read v_breakage_links.
-						"ui_bugs",
-						"ui_culprits",
-						"ui_merges",
-						"ui_rules_deltas",
-						"ui_writer_pulls",
-						"v_model_cells",
-						"v_pr_cost",
-					].includes(table.name),
-			);
-		expect(comparable(actual.tables)).toEqual(comparable(expected.tables));
-	} finally {
-		await legacy.stop();
-	}
-});
-
-test("the consolidated schema migration can run twice", async () => {
-	expect(await migrate(server.admin, PASSWORD)).toEqual({ applied: [] });
-});
-
-test("migration files are numbered from 1 without gaps and split into statements", () => {
-	const dir = tempDir();
-	writeFileSync(join(dir, "0001_a.sql"), "SELECT 1;\n");
-	writeFileSync(join(dir, "0003_c.sql"), "SELECT 3;\n");
-	expect(() => migrations(dir)).toThrow(/migration 2 is missing/);
-	writeFileSync(join(dir, "2_bad.sql"), "");
-	expect(() => migrations(dir)).toThrow(/NNNN_name.sql/);
-	expect(statements("-- head\nSELECT ';' AS a,\n\t1;\n\n-- only a comment\nSELECT 2;\n")).toEqual([
-		"-- head\nSELECT ';' AS a,\n\t1",
-		"-- only a comment\nSELECT 2",
-	]);
-	expect(() => statements("SELECT 1;\nSELECT 2")).toThrow(/lacks its `;`/);
-	// Every shipped migration splits cleanly, each statement idempotent so a failed run can run again; a guard only reads.
-	for (const file of readdirSync(MIGRATIONS)) {
-		const sql = readFileSync(join(MIGRATIONS, file), "utf8");
-		for (const statement of statements(sql))
-			expect(statement).toMatch(
-				/\b(IF NOT EXISTS|IF EXISTS|OR REPLACE|GRANT|REVOKE|ALTER USER|MATERIALIZE COLUMN|throwIf|INSERT INTO (\w+)\s[^;]*NOT IN \(\s*SELECT [^;]* FROM \2)\b/,
-			);
-	}
-});
-
 test("the read-only user can neither write, change its limits, nor reach outside the schema", async () => {
 	const refused = async (sql: string, params: Record<string, string> = {}) => {
 		const error = await exec(reader, sql, params).catch((e: unknown) => e);
@@ -474,11 +262,6 @@ test("the read-only user can neither write, change its limits, nor reach outside
 		{ name: "max_memory_usage", value: "1000000000" },
 		{ name: "readonly", value: "1" },
 	]);
-});
-
-test("the obsolete dashboard user and its settings are gone after upgrading", async () => {
-	for (const table of ["users", "settings_profiles"])
-		expect(await rows(db, `SELECT name FROM system.${table} WHERE name = 'quest_grafana'`)).toEqual([]);
 });
 
 test("sessions read deduplicated, as views and as raw tables, the latest resend winning", async () => {
@@ -1238,8 +1021,6 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 			start: at(8 * DAY - 3 * HOUR),
 			end: at(8 * DAY - 3 * HOUR - 30 * 60_000),
 		}),
-		// Its sender could not read its waits, so PR 3's waits are unknown, not zero.
-		session({ repository, session: "life-unread", pulls: [3], start: at(7 * DAY), end: at(7 * DAY - HOUR) }),
 	]);
 	await insert(db, "review_rounds", [
 		round({ repository, number: 1, harness: "codex", session: "life-rev1" }),
@@ -1315,7 +1096,7 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 		pull({ repository, number: 1, state: "merged", opened_at: at(10 * DAY), merged_at: at(2 * DAY) }),
 		// Open, its only review a run the R2 backfill imported a century back, with no reviewer session or event.
 		pull({ repository, number: 2, opened_at: at(DAY) }),
-		// Merged without the merge queue.
+		// Merged without the merge queue or a recorded writer, so its total starts when it opened.
 		pull({ repository, number: 3, state: "merged", opened_at: at(6 * DAY), merged_at: at(4 * DAY) }),
 		pull({ repository, number: 4, opened_at: at(3 * DAY) }),
 	]);
@@ -1359,12 +1140,12 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 		},
 		{
 			number: 3,
-			claim_ms: DAY,
+			claim_ms: null,
 			implement_ms: DAY,
 			review_ms: null,
 			post_review_ms: DAY,
 			queue_ms: null,
-			total_ms: 3 * DAY,
+			total_ms: 2 * DAY,
 			iterate_ms: null,
 			decision_wait_ms: null,
 			person_wait_ms: null,

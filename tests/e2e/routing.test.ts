@@ -464,7 +464,11 @@ test("A/B arms count PRs by their assigned arm, unknown apart, with one design's
 			raw: routed({ arm: "B", cohort: "l-neon-writer" }),
 		}),
 	]);
-	expect((await data("experiments")).filter((row) => row.cohort === "l-neon-writer")).toEqual([]);
+	const shown = await data("experiments");
+	expect(shown.filter((row) => row.cohort === "l-neon-writer")).toEqual([]);
+	// The Models health tab reads the same cells across every repository.
+	const tab = await rows<Record<string, unknown>>(reader, pages["models/health"].experiments);
+	expect(tab.map((row) => row.cell)).toEqual(shown.map((row) => row.cell));
 	expect(await rows<Record<string, unknown>>(reader, experimentQueries([]).experiments("true"))).toEqual([]);
 });
 
@@ -504,13 +508,6 @@ test("merged PR coverage splits each host's measured PRs from those no session n
 			["workstation", 1, 2],
 		],
 	);
-});
-
-test("the Models health tab reads the same experiment cells across every repository", async () => {
-	const read = (sql: string) =>
-		rows<Record<string, unknown>>(reader, sql, { output_format_json_quote_64bit_integers: "0" });
-	const experiments = await read(pages["models/health"].experiments);
-	expect(experiments.map((row) => row.cell)).toEqual((await data("experiments")).map((row) => row.cell));
 });
 
 test("weekly scores read gating seats and count mature PRs once", async () => {

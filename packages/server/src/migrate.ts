@@ -26,8 +26,6 @@ export const READONLY_USER = readonlyUser(DATABASE);
 
 // A file URL rather than Bun's `import.meta.dir`, so the CLI suite, which runs on every host, can load the real migrations.
 const DIRECTORY = fileURLToPath(new URL("../migrations", import.meta.url));
-const LEGACY_CUTOVER_VERSION = 69;
-const LEGACY_CUTOVER_CHECKSUM = "306b9da152b956ebff2c4f4e7daa54aed1ab4258d5c852e48fbb4d841f6412a8";
 
 /** One migration file. */
 interface Migration {
@@ -153,33 +151,13 @@ export async function migrate(
 			await rows<{ version: number; checksum: string }>(db, "SELECT version, checksum FROM schema_migrations FINAL")
 		).map((row) => [row.version, row.checksum]),
 	);
-	const schema = list.find((migration) => migration.version === 1);
-	if (schema === undefined) throw new Error("migration 0001_schema.sql is missing");
-	const applied: number[] = [];
-	if (
-		done.size === LEGACY_CUTOVER_VERSION &&
-		done.get(LEGACY_CUTOVER_VERSION) === LEGACY_CUTOVER_CHECKSUM &&
-		[...done.keys()].every((version) => version >= 1 && version <= LEGACY_CUTOVER_VERSION)
-	) {
-		// A restart after inserting the new baseline only needs to finish deleting the old entries.
-		if (done.get(1) !== schema.checksum) {
-			await exec(
-				db,
-				`INSERT INTO schema_migrations (version, name, checksum) VALUES (1, '${schema.name}', '${schema.checksum}')`,
-			);
-			applied.push(1);
-		}
-		await exec(db, "ALTER TABLE schema_migrations DELETE WHERE version > 1 SETTINGS mutations_sync = 1");
-		done.clear();
-		done.set(1, schema.checksum);
-	} else {
-		for (const [version, checksum] of done) {
-			const migration = list.find((m) => m.version === version);
-			if (migration === undefined) throw new Error(`the database holds migration ${version}, which this server lacks`);
-			if (migration.checksum !== checksum)
-				throw new Error(`migration ${version}_${migration.name} changed after it was applied; add a new migration`);
-		}
+	for (const [version, checksum] of done) {
+		const migration = list.find((m) => m.version === version);
+		if (migration === undefined) throw new Error(`the database holds migration ${version}, which this server lacks`);
+		if (migration.checksum !== checksum)
+			throw new Error(`migration ${version}_${migration.name} changed after it was applied; add a new migration`);
 	}
+	const applied: number[] = [];
 	for (const migration of list) {
 		if (done.has(migration.version)) continue;
 		// The baseline's materialized views read `quest.` tables by name. Its checksum still covers the file's own bytes.

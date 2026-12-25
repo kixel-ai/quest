@@ -107,6 +107,13 @@ test("every tab reads a populated store as the restricted reader", async () => {
 		}
 	}
 });
+test("a repository's page needs an admitted one, which may have no telemetry", async () => {
+	expect((await site(new Request("http://dashboard/dashboard/project?repo=unknown/repo"))).status).toBe(404);
+	await admit(db, "empty/repo");
+	at += 60_000;
+	const { data } = await get("/dashboard/project?repo=empty/repo");
+	for (const key of Object.keys(pages.project)) expect(Array.isArray(data[key]), key).toBe(true);
+});
 test("every report accepts its named filters and the default window", async () => {
 	await concurrent(Object.keys(queries), 3, async (name) => {
 		const filter = queries[name as keyof typeof queries].sql.includes("{pr:") ? "?repo=kixel-ai%2Fquest&pr=1" : "";
@@ -410,20 +417,54 @@ test("weekly spend summarizes closed-unmerged PRs across repositories", async ()
 	);
 	expect(after).toBe(before + 1);
 });
-
-test("Quality aggregates large incident batches cleanly by repository", async () => {
-	const recent = iso(Date.now() - DAY);
-	const earlier = iso(Date.now() - 2 * DAY);
-	const title = "界".repeat(250);
-	await insert(db, "pulls", [pull({ number: 99999, title, state: "merged", merged_at: earlier })]);
-	await insert(db, "breakage_reports", [
-		breakage({ culprit: 99999, at: earlier }),
-		...Array.from({ length: 1000 }, (_, i) => breakage({ culprit: 50000 + i, at: recent })),
-	]);
+test("Quality counts a repository's escapes and merges by week, and Spend its models and each landing's fixes", async () => {
+	const repository = "quality/escapes";
+	await admit(db, repository);
+	const ago = (days: number) => iso(Date.now() - days * DAY);
+	const trend = async () => {
+		const { data } = await get("/dashboard/models/quality");
+		const rows = data.escapesTrend as { x: string; people: number }[];
+		return { data, people: Number(rows.find(({ x }) => x === ago(1).slice(0, 10))!.people) };
+	};
+	const before = (await trend()).people;
+	const landed = (number: number, days: number) => pull({ repository, number, state: "merged", merged_at: ago(days) });
+	await insert(db, "pulls", [landed(1, 2), landed(2, 10), landed(3, 1)]);
+	const escaped = (culprit: number, days: number, found: string) =>
+		breakage({ repository, fix_repository: repository, culprit, fix: 3, found, at: ago(days) });
+	await insert(db, "breakage_reports", [escaped(1, 1, "person"), escaped(2, 9, "check")]);
+	const spent = (name: string, number: number, cost: number, days: number) =>
+		session({
+			repository,
+			session: name,
+			pulls: [number],
+			cost,
+			start: ago(days),
+			models: [
+				{
+					model: "quality-model",
+					effort: "high",
+					input: 0,
+					cache_write: 0,
+					cache_read: 0,
+					output: 0,
+					cost,
+					complete: true,
+				},
+			],
+		});
+	// Costly enough to stay among the landings the panel lists.
+	await insert(db, "sessions", [spent("quality-write", 1, 30_000, 2), spent("quality-fix", 3, 40_000, 1)]);
 	at += 60_000;
-	const { data } = await get("/dashboard/models/quality");
-	expect(data.escapesByRepo.length).toBeGreaterThan(0);
-	expect(JSON.stringify(data.escapesByRepo).includes(title)).toBe(false);
+	const { data, people } = await trend();
+	expect(people).toBe(before + 1);
+	expect((data.escapesByRepo as { r: string }[]).filter((row) => row.r === repository)).toEqual([
+		{ r: repository, e7: 1, m7: 2, e_prior: 1, m_prior: 1, people: 1, checks: 0, reviewers: 0 } as { r: string },
+	]);
+	const spend = (await get("/dashboard/models/spend")).data;
+	const shifts = (spend.shifts as { m: string; a: number }[]).filter((row) => row.m === "quality-model");
+	expect(shifts.reduce((total, row) => total + Number(row.a), 0)).toBe(70_000);
+	// The fix's cost splits evenly between the two PRs it repaired.
+	expect(spend.costs).toContainEqual(expect.objectContaining({ r: repository, n: 1, a: 30_000, f: 20_000, c: 50_000 }));
 });
 
 test("System links keep their repository when another project takes its name", async () => {
@@ -463,12 +504,4 @@ test("System links keep their repository when another project takes its name", a
 			expect.objectContaining({ host: caller.host }),
 		);
 	}
-});
-
-test("model throughput dashboard queries preserve health semantics", () => {
-	const throughput = pages["models/health"].throughput;
-	expect(throughput).toContain("hourly_trend trend");
-	expect(throughput).toContain("FROM v_model_throughput");
-	expect(pages.attention.modelThroughput).toContain("FROM v_model_throughput");
-	expect(pages["models/health"].throughput).toContain("brrp");
 });

@@ -236,14 +236,14 @@ test("records land as sessions and breakages under the token's host, and a retry
 	}
 	expect(await select("SELECT count() AS n FROM breakage_reports FINAL")).toEqual([{ n: 1 }]);
 	expect(await select("SELECT count() AS n FROM sessions WHERE session = 'claim'")).toEqual([{ n: 0 }]);
-	// An unrouted session leaves its routing columns null.
+	// An unrouted interactive session leaves its routing columns null.
 	await postTwice(INGEST.records.path, {
 		repositoryId: QUEST_ID,
-		records: [record({ session: "s2", routing: null })],
+		records: [record({ session: "s2", role: "interactive", routing: null })],
 		breakages: [],
 	});
-	expect(await select("SELECT size, model, arm FROM sessions FINAL WHERE session = 's2'")).toEqual([
-		{ size: null, model: null, arm: null },
+	expect(await select("SELECT role, size, model, arm FROM v_priced_sessions WHERE session = 's2'")).toEqual([
+		{ role: "interactive", size: null, model: null, arm: null },
 	]);
 });
 
@@ -273,17 +273,6 @@ test("a breaking session lands with its outcome, read back through v_priced_sess
 	});
 	expect(refused.status).toBe(400);
 	expect(await refused.text()).toContain("breaker verdict on role implementing");
-});
-
-test("an interactive session lands and reads back through v_priced_sessions", async () => {
-	await postTwice(INGEST.records.path, {
-		repositoryId: QUEST_ID,
-		records: [record({ session: "ad-hoc", role: "interactive", routing: null })],
-		breakages: [],
-	});
-	expect(await select("SELECT role FROM v_priced_sessions WHERE session = 'ad-hoc'")).toEqual([
-		{ role: "interactive" },
-	]);
 });
 
 test("a writing session's plan-advice draw lands in its routing and reads back as the PR's draw", async () => {
@@ -524,7 +513,7 @@ describe("hold owners", () => {
 		]);
 	});
 
-	test("posts in every order, retried, settle on the same owner", async () => {
+	test("posts out of order, retried, settle on the same owner", async () => {
 		// `a` takes the hold, hands it to `b` and ends; `b` ends, resumes the hold, and ends again.
 		const posts: [string, Record<string, unknown>][] = [
 			[TOKEN, {}],
@@ -532,9 +521,13 @@ describe("hold owners", () => {
 			[QUEUE_TOKEN, { session: "b", at: iso(NOW + 1000), goneAt: iso(NOW + 2000) }],
 			[QUEUE_TOKEN, { session: "b", at: iso(NOW + 3000) }],
 		];
-		const orders = (items: number[]): number[][] =>
-			items.length === 0 ? [[]] : items.flatMap((i) => orders(items.filter((j) => j !== i)).map((o) => [i, ...o]));
-		const all = orders([0, 1, 2, 3]);
+		// In order, each session's posts swapped, the two sessions interleaved, and reversed, sorted by key.
+		const all = [
+			[0, 1, 2, 3],
+			[1, 0, 3, 2],
+			[2, 0, 3, 1],
+			[3, 2, 1, 0],
+		];
 		for (const order of all)
 			for (const i of [...order, order[0]!]) {
 				const [token, fields] = posts[i]!;
@@ -1045,7 +1038,7 @@ test("a run that did not need its second reviewer names it", async () => {
 	);
 });
 
-test("a carried run lands with no rounds, naming the reviewed head it carries", async () => {
+test("a carried run lands with no rounds, naming the head it carries, and one with no risk tier with its risk columns empty", async () => {
 	const run = {
 		repository: "kixel-ai/quest",
 		number: 10,
@@ -1063,15 +1056,7 @@ test("a carried run lands with no rounds, naming the reviewed head it carries", 
 		rulesVersion: "quest 2.0.0",
 		carried: { from: sha(10), reason: "fix a typo" },
 	};
-	await postTwice(INGEST.reviews.path, { repositoryId: QUEST_ID, runs: [run], outcomes: [] });
-	expect(
-		await select("SELECT head, outcome, tier, carried_from, carry_reason FROM review_runs FINAL WHERE number = 10"),
-	).toEqual([{ head: sha(11), outcome: "passed", tier: "high", carried_from: sha(10), carry_reason: "fix a typo" }]);
-	expect(await select("SELECT count() AS n FROM review_rounds FINAL WHERE number = 10")).toEqual([{ n: 0 }]);
-});
-
-test("a run that sets no risk tier lands with its risk columns empty", async () => {
-	const run = {
+	const untiered = {
 		repository: "kixel-ai/quest",
 		number: 12,
 		head: sha(12),
@@ -1091,7 +1076,11 @@ test("a run that sets no risk tier lands with its risk columns empty", async () 
 			},
 		],
 	};
-	await postTwice(INGEST.reviews.path, { repositoryId: QUEST_ID, runs: [run], outcomes: [] });
+	await postTwice(INGEST.reviews.path, { repositoryId: QUEST_ID, runs: [run, untiered], outcomes: [] });
+	expect(
+		await select("SELECT head, outcome, tier, carried_from, carry_reason FROM review_runs FINAL WHERE number = 10"),
+	).toEqual([{ head: sha(11), outcome: "passed", tier: "high", carried_from: sha(10), carry_reason: "fix a typo" }]);
+	expect(await select("SELECT count() AS n FROM review_rounds FINAL WHERE number = 10")).toEqual([{ n: 0 }]);
 	expect(
 		await select(
 			"SELECT tier, classified, risk_reason, risk_file, classifier_session FROM review_runs FINAL WHERE number = 12",

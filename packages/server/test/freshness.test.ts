@@ -103,15 +103,6 @@ test("queue staleness and disabled streams follow the deployment's policy", () =
 	expect(classify("queue_snapshots", view, { ...policy, disabled: ["queue_snapshots"] }).status).toBe("disabled");
 });
 
-test("a configured stall window marks the queue stream stale where the queue check degrades", async () => {
-	await insert(db, "queue_snapshots", [snapshot(ago(30), ago(30))]);
-	expect((await reported()).queue_snapshots).toBe("fresh (empty)");
-	const { status, body } = await health({ queueStallMinutes: 15 });
-	expect(status).toBe(503);
-	expect(body.checks.queue).toMatchObject({ ok: false, status: "reported", stallMinutes: 15 });
-	expect((await reported({ queueStallMinutes: 15 })).queue_snapshots).toBe("stale");
-});
-
 test("a never-seen queue degrades /api/health unless disabled, and other never-seen streams stay informational", async () => {
 	expect(await statuses(1, "queue_snapshots", "ci_stages")).toEqual({
 		ci_stages: "never-seen",
@@ -158,7 +149,14 @@ test("a fresh empty poll is fresh (empty), not stale or never-seen", async () =>
 	expect((await health()).body.checks.queue).toMatchObject({ queues: 1, empty: 0 });
 });
 
-test("a stale poll stays stale when a delayed upload of an old one arrives late", async () => {
+test("a poll past the configured stall window is stale, and stays stale when a delayed upload of an old one arrives late", async () => {
+	await insert(db, "queue_snapshots", [snapshot(ago(30), ago(30))]);
+	expect((await reported()).queue_snapshots).toBe("fresh (empty)");
+	const strict = await health({ queueStallMinutes: 15 });
+	expect(strict.status).toBe(503);
+	expect(strict.body.checks.queue).toMatchObject({ ok: false, status: "reported", stallMinutes: 15 });
+	expect((await reported({ queueStallMinutes: 15 })).queue_snapshots).toBe("stale");
+	await exec(db, "TRUNCATE TABLE queue_snapshots");
 	await insert(db, "queue_snapshots", [snapshot(ago(QUEUE_STALL_MINUTES + 30), ago(QUEUE_STALL_MINUTES + 30))]);
 	expect((await reported()).queue_snapshots).toBe("stale");
 	// A replay of an older poll arrives now: the stream has a recent arrival but no recent observation.
@@ -184,9 +182,19 @@ test("an event-driven stream with no recent work is quiet, and a late upload of 
 	expect(await statuses(1, "host_gate_runs")).toEqual({ host_gate_runs: "quiet" });
 	await insert(db, "host_gate_runs", [gateRun(ago(5), ago(0))]);
 	expect(await statuses(1, "host_gate_runs")).toEqual({ host_gate_runs: "fresh" });
-	// Quiet never degrades.
+	// Sessions too: a late flush arrives without freshening the stream.
+	const old = iso(Date.now() - 3 * 24 * 60 * MINUTE);
+	await insert(db, "sessions", [{ ...session({ start: old, end: old }), ingested_at: ago(0) }]);
+	const [row] = await rows<{ status: string; arrived: number }>(
+		reader,
+		"SELECT status, latest_at > now64(3) - INTERVAL 1 MINUTE AS arrived FROM ui_ingestion_health WHERE days = 1 AND stream = 'sessions'",
+	);
+	expect(row).toEqual({ status: "quiet", arrived: 1 });
 	await insert(db, "queue_snapshots", [snapshot(ago(0), ago(0))]);
+	// Quiet never degrades.
 	expect((await health()).status).toBe(200);
+	await insert(db, "sessions", [{ ...session({ session: "now", start: ago(5), end: ago(0) }), ingested_at: ago(0) }]);
+	expect(await statuses(1, "sessions")).toEqual({ sessions: "fresh" });
 });
 
 test("CI jobs without stage resources are partial coverage, and skipped jobs or jobs that never send stages are not expected", async () => {
@@ -255,16 +263,4 @@ test("CI jobs without stage resources are partial coverage, and skipped jobs or 
 		},
 	]);
 	expect(await statuses(1, "ci_runs", "ci_stages")).toEqual({ ci_runs: "fresh", ci_stages: "fresh" });
-});
-
-test("a late flush of old sessions arrives without freshening the stream", async () => {
-	const old = iso(Date.now() - 3 * 24 * 60 * MINUTE);
-	await insert(db, "sessions", [{ ...session({ start: old, end: old }), ingested_at: ago(0) }]);
-	const [row] = await rows<{ status: string; arrived: number }>(
-		reader,
-		"SELECT status, latest_at > now64(3) - INTERVAL 1 MINUTE AS arrived FROM ui_ingestion_health WHERE days = 1 AND stream = 'sessions'",
-	);
-	expect(row).toEqual({ status: "quiet", arrived: 1 });
-	await insert(db, "sessions", [{ ...session({ session: "now", start: ago(5), end: ago(0) }), ingested_at: ago(0) }]);
-	expect(await statuses(1, "sessions")).toEqual({ sessions: "fresh" });
 });
