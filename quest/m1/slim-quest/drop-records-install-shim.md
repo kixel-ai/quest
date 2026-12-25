@@ -11,7 +11,7 @@ Non-goals: removing `quest records flush` or removing `quest setup --host-metric
 Decided 2026-12-11 (maintainer, `/quest-import` of [#1826](https://github.com/kixel-ai/quest/issues/1826), aligned with [kixel-ai/dotfiles#921](https://github.com/kixel-ai/dotfiles/pull/921)):
 
 - ✅ Remove the transition self-teardown shim only once rollout evidence confirms Linux, macOS, and Windows hosts have upgraded, stopped their legacy resident sender units (`quest-records.service`, `dev.moq.quest.records`, `\Quest Records <SID>`), drained queued records, and migrated callers off `quest records install` (an offline host or latest-version updater can skip a single release tag, so removal waits on rollout rather than release count). (The transition shim itself shipped in [#1824](https://github.com/kixel-ai/quest/pull/1824); [#1826](https://github.com/kixel-ai/quest/issues/1826) was closed on 2026-12-25 so `kixel-ai/dotfiles`'s `quest/m1/slim-quest-host-cleanup.md` is no longer deadlocked waiting on `#1826`.)
-- Delete the deprecated `quest records install` subcommand from `packages/cli/src/commands/telemetry.ts`, delete `packages/cli/src/sys/service.ts` and `packages/cli/test/service.test.ts`, and remove any remaining `quest records install` mentions in docs.
+- Delete the deprecated `quest records install` subcommand (`packages/cli/src/commands/records/install.ts`), delete `packages/cli/src/sys/service.ts` and `packages/cli/test/service.test.ts`, and remove any remaining `quest records install` mentions in docs.
 - Keep `quest records flush` and `quest setup --host-metrics` / `--no-host-metrics` intact.
 - Verification: `just check`, `just test`, and the Windows nightly suite pass.
 
