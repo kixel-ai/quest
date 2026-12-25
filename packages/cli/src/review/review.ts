@@ -11,8 +11,8 @@
 //
 // The first seat settles every open finding, but a contributor's security
 // findings, which the reviewer that raised each settles. A level with a second
-// seat reviews there on its own, and later rounds skip it while its last round
-// was clean and the change touches no new file.
+// seat reviews there on its own, and later rounds of a writer's
+// unguarded PR skip it until the change touches a new file.
 
 import { mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
@@ -56,6 +56,7 @@ import type { Opening } from "./round";
 import {
 	matchesSeat,
 	type Open,
+	relieved,
 	repeats,
 	runSeats,
 	type Seat,
@@ -112,7 +113,7 @@ async function detachedReview(
 
 /**
  * Review the checkout's committed branch: a round of each of its level's seats ({@link runSeats}), less a second one
- * its last clean round spares ({@link sparable}), or only `--harness`'s, each resuming its session on the branch unless
+ * its earlier round spares ({@link sparable}), or only `--harness`'s, each resuming its session on the branch unless
  * `fresh`. The first failure stops the run, saving no round. An unavailable or declining reviewer gives way to the next
  * eligible model.
  *
@@ -244,12 +245,13 @@ async function reviewHead(
 	if (moved) requireAttrSource();
 	const sized = resize ? floorPlanned(root, resolved, change) : resolved;
 
-	const { files, rules, guarded } = baseRules(root, baseSha, mergeBase, head);
+	const { files, rules, guarded, docsOnly } = baseRules(root, baseSha, mergeBase, head);
 	const both = contributor !== null || guarded;
 
 	// Accepting runs no reviewer, so it picks none. Otherwise the flags and missing `--responses` are
 	// checked before any reviewer starts.
-	if (options.accept === undefined) plan(fill(seating(levelAt(sized.size), options, both).ladder, () => true));
+	if (options.accept === undefined)
+		plan(fill(seating(levelAt(sized.size), options, both, docsOnly).ladder, () => true));
 
 	// Digests of content only, so a base that moved without changing them restates nothing.
 	const given = {
@@ -391,7 +393,7 @@ async function reviewHead(
 			sized,
 		);
 		const needed = levelAt(acceptSized.size);
-		const required = reviewLadder(needed, both).seats;
+		const required = reviewLadder(needed, both, docsOnly).seats;
 		// Levels can seat as many, so only the level each round ran at shows a higher rung, as after a resize or a lone
 		// run that raised the floor, never reviewed the head with that seat.
 		const below = accepting
@@ -489,8 +491,8 @@ async function reviewHead(
 		};
 	}
 
-	const lineup = seating(level, options, both);
-	const required = reviewLadder(level, both).seats;
+	const lineup = seating(level, options, both, docsOnly);
+	const required = reviewLadder(level, both, docsOnly).seats;
 	const skipped: Skip[] = [];
 	const messages: string[] = [];
 	const failed = (entry: ReviewModel) => down.get(entry.harness) ?? passedOver.get(canonicalModel(entry.model));
@@ -623,7 +625,7 @@ async function reviewHead(
 	}
 	const spared = done.length < seats.length ? spare : undefined;
 	const unneeded: Unneeded | undefined = spared && { ...spared.reviewer, seat: spared.seat! };
-	const kept = spared ? [spared.session!] : planned.kept;
+	const kept = spared ? [relieved(spared.session!)] : planned.kept;
 	const { unneeded: _, ...first } = done[0]!.session;
 	done[0] = { ...done[0]!, session: { ...first, ...(unneeded && { unneeded }) } };
 	const rounds = done.map((each) => each.round);

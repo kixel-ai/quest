@@ -202,7 +202,7 @@ const reviewedFields = s.object({
 	rulesDigest: s.optional(s.sha256),
 	/** The `Ask first` gates the head trips, as its status attests them; absent on a run posted before they were. */
 	askFirst: s.optional(s.array(s.enum(ASK_FIRST_GATES))),
-	/** The level's second reviewer, when the run never started it since its last clean round covers the change's files. */
+	/** The level's second reviewer, when the run never started it since its last round covers the change's files. */
 	unneeded: s.optional(postedModel),
 });
 

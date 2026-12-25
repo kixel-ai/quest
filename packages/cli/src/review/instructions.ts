@@ -1,12 +1,31 @@
 // The base's agent instructions, review rules, and quest, which the head under review cannot change.
 
 import { posix } from "node:path";
-import { branchQuest, changesCodeowners, protectedReason } from "@kixel-ai/quest-core";
+import { branchQuest, changesCodeowners, INSTRUCTIONS, matches, protectedReason } from "@kixel-ai/quest-core";
 import { git } from "../sys/git";
 import { exists, show } from "./history";
 import type { Rules } from "./types";
 
 const INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md"];
+
+/** The files that steer agents or reviewers. */
+const RULES = [
+	...INSTRUCTIONS,
+	"**/CONTRIBUTING.md",
+	"**/.codex/rules/",
+	"**/.codex/skills/",
+	"packages/cli/assets/CONTEXT.md",
+	"packages/cli/assets/context/",
+	"packages/cli/assets/skills/",
+];
+
+/** Whether any of `paths` steers agents or reviewers. */
+export const changesRules = (paths: readonly string[]): boolean =>
+	paths.some((path) => RULES.some((pattern) => matches(pattern, path)));
+
+/** Whether `paths` are all quests or Markdown, none of which steers agents. */
+export const docsOnly = (paths: readonly string[]): boolean =>
+	paths.length > 0 && paths.every((path) => path.startsWith("quest/") || /\.md$/i.test(path)) && !changesRules(paths);
 
 /** The paths `mergeBase..head` changes: both sides of a rename, and every submodule update, whatever the local config hides. */
 export const changedPaths = (root: string, mergeBase: string, head: string): string[] =>
@@ -17,18 +36,19 @@ export const changedPaths = (root: string, mergeBase: string, head: string): str
 /**
  * What a round of `mergeBase..head` follows from the base commit `base`: the instructions for every path it changes
  * and the base's REVIEW.md, if any. `guarded` is whether it changes a protected path or the code owners, which two
- * reviewers read at every size.
+ * reviewers read at every size, and `docsOnly` whether one reviewer is otherwise enough at every size.
  */
 export function baseRules(
 	root: string,
 	base: string,
 	mergeBase: string,
 	head: string,
-): { files: { path: string; text: string }[]; rules: Rules | null; guarded: boolean } {
+): { files: { path: string; text: string }[]; rules: Rules | null; guarded: boolean; docsOnly: boolean } {
 	const changed = changedPaths(root, mergeBase, head);
 	return {
 		files: baseInstructions(root, base, changed),
 		guarded: protectedReason(changed) !== null || changesCodeowners(changed),
+		docsOnly: docsOnly(changed),
 		rules: exists(root, base, "REVIEW.md") ? { sha: base, text: show(root, base, "REVIEW.md") } : null,
 	};
 }

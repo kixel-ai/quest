@@ -2,8 +2,6 @@
 // branch's open PR.
 import {
 	changesCodeowners,
-	INSTRUCTIONS,
-	matches,
 	type Repository,
 	type ReviewedRun,
 	type ReviewUpload,
@@ -42,6 +40,7 @@ import { recorded } from "../telemetry/models-record";
 import { parseBase } from "./base";
 import { ReviewFailure, ReviewInputError } from "./errors";
 import type { HarnessName } from "./harness";
+import { changesRules } from "./instructions";
 import {
 	type Contributor,
 	type Finding,
@@ -713,16 +712,6 @@ function postedFinding({ file, line, severity, title, body }: Finding) {
 	return { path: file, start: line, end: line, severity, title, body };
 }
 
-const RULES = [
-	...INSTRUCTIONS,
-	"**/CONTRIBUTING.md",
-	"**/.codex/rules/",
-	"**/.codex/skills/",
-	"packages/cli/assets/CONTEXT.md",
-	"packages/cli/assets/context/",
-	"packages/cli/assets/skills/",
-];
-
 function reviewMetadata(root: string, reviewed: Reviewed, base: string, head: string) {
 	// A rename out of a guarded path counts as much as a rename into one.
 	const paths = git(root, ["diff", "--no-renames", "--name-only", "-z", base, head, "--"]).split("\0");
@@ -730,7 +719,7 @@ function reviewMetadata(root: string, reviewed: Reviewed, base: string, head: st
 		authorAccess: reviewed.body === undefined ? ("write" as const) : ("read" as const),
 		changedCodeowners: changesCodeowners(paths),
 		changedGithub: paths.some((path) => path.startsWith(".github/")),
-		changedRules: paths.some((path) => RULES.some((pattern) => matches(pattern, path))),
+		changedRules: changesRules(paths),
 	};
 }
 

@@ -8,7 +8,7 @@ import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-s
 import { laterPrompt, reviewPrompt } from "../src/review/prompt";
 import { review } from "../src/review/review";
 import type { Started, Tally } from "../src/review/types";
-import { asked, at, effortOf, FINDING, fakes, git, quest, setup, write } from "./review-fakes";
+import { asked, at, effortOf, FINDING, fakes, git, quest, reviewed, setup, write } from "./review-fakes";
 import { moveBase, onGitHub } from "./review-shared";
 
 afterEach(() => {
@@ -161,12 +161,12 @@ fakes("codex reviews read-only with the base's instructions and reports in the s
 	const base = git(s.repo, "rev-parse", "origin/main");
 	expect(result.stdout).toStartWith(`size M default\nbase ${base} origin/main\nhead ${head}\nlevel M\n`);
 	for (const line of [
-		"reviewer codex gpt-6.3-astra medium",
+		"reviewer codex gpt-6.3-astra medium second",
 		"session thread-1",
 		"usage findings input 100 cached 80 output 7",
 		"score 8 Lands once the off-by-one is fixed.",
 		"1. high src/lib.ts:2 Off by one",
-		"reviewer claude claude-opus-5-6 high second",
+		"reviewer claude claude-opus-5-6 high",
 		"2. high src/lib.ts:2 Off by one",
 		// The fixture's origin is a local path, which can have no PR.
 		"record skipped: origin is not on GitHub",
@@ -527,16 +527,15 @@ fakes(
 		expect(later.stdout).toContain("round 2\n");
 		expect(later.stdout).toContain("findings 0\n");
 		expect(later.stdout).toMatch(/\nnext done: no findings remain on this head\n$/);
-		// The round settles the last round's findings, Claude's included, by their numbers in the prompt.
+		// The round settles the last round's findings, Astra's included, by their numbers in the prompt.
 		const first = git(s.repo, "rev-parse", "HEAD~1");
 		expect(later.stdout).toContain(
-			`earlier 2 ${first}\n\n1. fixed high src/lib.ts:2 Off by one\n  Checked against the head.\n\n2. fixed high src/lib.ts:2 Off by one (raised by claude second)\n  Checked against the head.\n`,
+			`earlier 2 ${first}\n\n1. fixed high src/lib.ts:2 Off by one\n  Checked against the head.\n\n2. fixed high src/lib.ts:2 Off by one (raised by codex second)\n  Checked against the head.\n`,
 		);
-		const calls = at(s.calls(), "medium", "codex");
+		const calls = reviewed(s.calls(), "claude");
 		const fresh = calls.at(-1)!;
-		expect(fresh.argv.slice(0, 2)).toEqual(["exec", "--json"]);
-		expect(fresh.argv).not.toContain("resume");
-		const bounded = JSON.parse(readFileSync(fresh.argv[fresh.argv.indexOf("--output-schema") + 1], "utf8"));
+		expect(fresh.argv).not.toContain("--resume");
+		const bounded = JSON.parse(fresh.argv[fresh.argv.indexOf("--json-schema") + 1]!);
 		expect(bounded.required).toEqual([
 			"reviewed",
 			"score",
@@ -560,6 +559,7 @@ fakes(
 		const head = git(s.repo, "rev-parse", "HEAD");
 		expect(fresh.stdin).toContain(`\`${git(s.repo, "rev-parse", "origin/main")}..${head}\``);
 		expect(calls).toHaveLength(2);
+		expect(reviewed(s.calls(), "codex")).toHaveLength(1);
 	},
 );
 
@@ -577,8 +577,8 @@ fakes("--new starts over, and a first round takes no responses", async () => {
 	expect(
 		JSON.parse(restarted.stdout).tallies.map((t: Tally) => [t.reviewer, t.rounds, t.findings.high, t.fixed]),
 	).toEqual([
-		["codex", 2, 1, 0],
 		["claude", 2, 1, 0],
+		["codex", 2, 1, 0],
 	]);
 });
 
@@ -593,7 +593,7 @@ function moveNext(repo: string, edit: () => void): string[] {
 }
 
 fakes.each([
-	["another effort", (_: string) => ["--effort", "high"]],
+	["another effort", (_: string) => ["--effort", "low"]],
 	["a changed REVIEW.md", (repo: string) => moveNext(repo, () => write(repo, "REVIEW.md", "NEW rule\n"))],
 	["a removed REVIEW.md", (repo: string) => moveNext(repo, () => git(repo, "rm", "-q", "REVIEW.md"))],
 	["an older base", (_: string) => ["--base", "origin/main"]],
@@ -618,13 +618,11 @@ fakes.each([
 		expect(round.code, round.stderr).toBe(0);
 		expect(round.stdout).toContain("round 1\n");
 		// --effort moves only the first seat's reviewer, so only its session starts over.
-		const changed = flags.includes("--effort") ? round.stdout.split("\nreviewer claude")[0]! : round.stdout;
+		const changed = flags.includes("--effort") ? round.stdout.split("\nreviewer codex")[0]! : round.stdout;
 		expect(changed).not.toContain("unchanged");
-		const effort = flags.includes("--effort") ? "high" : "medium";
-		const prompt = at(s.calls(), effort, "codex").at(-1)!.stdin;
-		expect(prompt).toContain(
-			`Report as JSON matching the response schema every finding that holds at ${git(s.repo, "rev-parse", "HEAD")}.`,
-		);
+		const turn = reviewed(s.calls(), "claude").at(-1)!;
+		expect(effortOf(turn)).toBe(flags.includes("--effort") ? "low" : "high");
+		const prompt = turn.stdin;
 		expect(prompt).not.toContain("Check only what changed since");
 	},
 );
@@ -634,7 +632,7 @@ fakes.each([
 		number: 1,
 		size: "XL",
 		ask: "A",
-		effort: "high",
+		effort: "medium",
 		override: "medium",
 	},
 	{ number: 41, size: "L", ask: "B", effort: "high" },

@@ -452,7 +452,7 @@ const BASE_INSTRUCTIONS = "BASE-ROOT rule\n";
  * What `setup` copies for each test: the fake CLIs in `bin`, and `repo`, a clone of `origin.git` without its remote,
  * whose URL is the copy's own path.
  */
-const reviewed = template((dir) => {
+const fixture = template((dir) => {
 	const bin = join(dir, "bin");
 	mkdirSync(bin);
 	if (process.platform !== "win32")
@@ -490,7 +490,7 @@ export function setup(
 	host: "CLAUDECODE" | "CODEX_THREAD_ID" | null = "CLAUDECODE",
 	instructions = BASE_INSTRUCTIONS,
 ): Setup {
-	const dir = reviewed();
+	const dir = fixture();
 	const bin = join(dir, "bin");
 	const repo = join(dir, "repo");
 	configure(repo, {
@@ -584,6 +584,13 @@ export function effortOf(call: Call): string | null {
 export const at = (calls: Call[], effort: string, harness?: "codex" | "claude") =>
 	calls.filter(
 		(call) => effortOf(call) === effort && (!harness || (call.argv[0] === "exec") === (harness === "codex")),
+	);
+
+/** The turns given the change to review, one per round, optionally for one harness. */
+export const reviewed = (calls: Call[], harness?: "codex" | "claude") =>
+	calls.filter(
+		(call) =>
+			call.stdin.includes("<shared-review-rules>") && (!harness || (call.argv[0] === "exec") === (harness === "codex")),
 	);
 
 export const quest = async (...args: string[]) => {

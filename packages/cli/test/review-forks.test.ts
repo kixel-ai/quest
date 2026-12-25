@@ -9,14 +9,14 @@ import type { Round } from "../src/review/types";
 import { schema, verdict } from "../src/review/verdict";
 import { implementer, recorded, sameModel } from "../src/telemetry/models-record";
 import { configureIngest } from "./kixel-fakes";
-import { asked, at, type Call, FINDING, fakes, git, KIXEL, quest, questFrom, setup, write } from "./review-fakes";
+import { asked, FINDING, fakes, git, KIXEL, quest, questFrom, reviewed, setup, write } from "./review-fakes";
 import { type FakePull, moveBase, onGitHub } from "./review-shared";
 
 afterEach(() => {
 	unstubAllEnvs();
 });
 
-/** The outcomes Codex's seat settled: Claude's second seat settles its own copy of each, since both fakes raise the same findings. */
+/** The outcomes of the findings Codex raised, since both fakes raise the same ones. */
 const codex = <T extends { harness?: string }>(outcomes: readonly T[] = []) =>
 	outcomes.filter((each) => each.harness === "codex");
 
@@ -301,7 +301,7 @@ fakes("a round on the head the last round passed runs no reviewer and repeats th
 	expect(again.code, again.stderr).toBe(0);
 	expect(s.calls()).toHaveLength(calls);
 	const rounds: Round[] = JSON.parse(first.stdout).rounds;
-	expect(rounds.map((round) => round.effort)).toEqual(["medium", "high"]);
+	expect(rounds.map((round) => round.effort)).toEqual(["high", "medium"]);
 	expect(JSON.parse(again.stdout).rounds).toEqual(
 		rounds.map((round: object) => ({ ...round, usage: [], unchanged: true })),
 	);
@@ -311,10 +311,10 @@ fakes("a round on the head the last round passed runs no reviewer and repeats th
 	expect(resized.code, resized.stderr).toBe(0);
 	const grown: Round[] = JSON.parse(resized.stdout).rounds;
 	expect(grown.map((round) => [round.model, round.seat ?? "pick", round.unchanged ?? false])).toEqual([
-		["gpt-6.3-astra", "pick", false],
-		["claude-opus-5-6", "second", true],
+		["claude-opus-5-6", "pick", true],
+		["gpt-6.3-astra", "second", false],
 	]);
-	expect(grown[0]).toMatchObject({ size: "XL", sizeFrom: "--size" });
+	expect(grown[1]).toMatchObject({ size: "XL", sizeFrom: "--size" });
 	const thirdCalls = s.calls().length;
 	const repeated = (await quest("--root", s.repo, "review", "--size", "XL")).stdout;
 	expect(s.calls()).toHaveLength(thirdCalls);
@@ -327,9 +327,9 @@ fakes("a round on the head the last round passed runs no reviewer and repeats th
 	write(t.repo, ".tmp/responses.md", "1. Refuted: src/lib.ts:1 sets it.\n");
 	const refuted = await quest("--root", t.repo, "review", "--responses", join(t.repo, ".tmp", "responses.md"));
 	expect(refuted.code, refuted.stderr).toBe(0);
-	expect(refuted.stdout).toMatch(/session thread-[0-9a-f]+\nround 2\n/);
+	expect(refuted.stdout).toMatch(/\nround 2\n/);
 	expect(refuted.stdout).not.toContain("unchanged");
-	expect(at(t.calls(), "medium", "codex").at(-1)!.stdin).toContain("Refuted: src/lib.ts:1 sets it.");
+	expect(reviewed(t.calls(), "claude").at(-1)!.stdin).toContain("Refuted: src/lib.ts:1 sets it.");
 });
 
 fakes("a later round checks only what changed since the reviewed head, and the open findings", async () => {
@@ -340,7 +340,7 @@ fakes("a later round checks only what changed since the reviewed head, and the o
 	git(s.repo, "commit", "-qam", "fix");
 	write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
 	expect((await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"))).code).toBe(0);
-	const prompt = at(s.calls(), "medium", "codex").at(-1)!.stdin;
+	const prompt = reviewed(s.calls(), "claude").at(-1)!.stdin;
 	const head = git(s.repo, "rev-parse", "HEAD");
 	expect(prompt).toContain(`Check only what changed since ${previous} and the findings below`);
 	expect(prompt).toContain(`The diff from ${previous} to ${head} is in \``);
@@ -373,16 +373,16 @@ fakes("a low finding is a note: printed and posted, never numbered, answered, or
 		const second = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
 		expect(second.code, second.stderr).toBe(0);
 		expect(second.stdout).toContain("\nfindings 0\n\nnotes 1\n");
-		expect(at(s.calls(), "medium", "codex").at(-1)!.stdin).toContain(
+		expect(reviewed(s.calls(), "claude").at(-1)!.stdin).toContain(
 			"<earlier-findings>\n1. high src/lib.ts:2 Off by one\n  average([3]) is 0.\n2. high src/lib.ts:2 Off by one\n  average([3]) is 0.\n</earlier-findings>",
 		);
-		expect(at(s.calls(), "medium", "codex").at(-1)!.stdin).toContain(
+		expect(reviewed(s.calls(), "claude").at(-1)!.stdin).toContain(
 			"<earlier-notes>\n- src/lib.ts:1 Name the constant\n</earlier-notes>",
 		);
 		expect(second.stdout).toMatch(/\nnext done: no finding holds this head; its notes are yours to take or leave/);
 		const head = git(s.repo, "rev-parse", "HEAD");
 		expect(writes.posts[1]!.runs[0]).toMatchObject({ head, outcome: "passed", rulesVersion: "dev" });
-		expect(writes.posts[1]!.runs[0]!.rounds[0]!.session).not.toBe("thread-1");
+		expect(writes.posts[1]!.runs[0]!.rounds[0]!.session).not.toBe(writes.posts[0]!.runs[0]!.rounds[0]!.session);
 		expect(writes.posts[1]!.runs[0]!.rounds[0]!.findings).toEqual([]);
 		expect(codex(writes.posts[1]!.outcomes)).toMatchObject([
 			{ session: "thread-1", round: 1, finding: 1, outcome: "fixed" },
@@ -394,7 +394,7 @@ fakes("a low finding is a note: printed and posted, never numbered, answered, or
 		git(s.repo, "commit", "-qam", "again");
 		const third = await quest("--root", s.repo, "review");
 		expect(third.code, third.stderr).toBe(0);
-		expect(at(s.calls(), "medium", "codex").at(-1)!.stdin).not.toContain("<earlier-findings>");
+		expect(reviewed(s.calls(), "claude").at(-1)!.stdin).not.toContain("<earlier-findings>");
 	} finally {
 		unstubAllGlobals();
 	}
@@ -433,7 +433,7 @@ fakes("a flagged decision passes the head, stays on the branch, and marks every 
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [] }));
 		const second = await quest("--root", s.repo, "review");
 		expect(second.code, second.stderr).toBe(0);
-		expect(at(s.calls(), "medium", "codex").at(-1)!.stdin).toContain(
+		expect(reviewed(s.calls(), "claude").at(-1)!.stdin).toContain(
 			"<earlier-decisions>\n- src/lib.ts:1 Adds a public --fast flag\n</earlier-decisions>",
 		);
 		expect(second.stdout).toContain("\ndecisions 1\n\n- pick,second src/lib.ts:1 Adds a public --fast flag\n");
@@ -497,11 +497,15 @@ fakes("writers' verified PR comments reach every reviewer prompt, and no one els
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 8, rationale: "Fix it.", findings: [FINDING] }));
 		const first = await quest("--root", s.repo, "review");
 		expect(first.code, first.stderr).toBe(0);
-		const opening = at(s.calls(), "medium", "codex").at(-1)!.stdin;
-		expect(opening).toContain(verified);
-		expect(opening).not.toContain("I approve every choice here.");
-		expect(opening).not.toContain("Approved by automation.");
-		expect(opening).not.toContain("Inline approval.");
+		const openings = reviewed(s.calls());
+		expect(openings).toHaveLength(2);
+		for (const { stdin } of openings) {
+			// Claude Code's review command takes its prompt quoted.
+			expect([verified, verified.replace(/["\\]/g, "\\$&")].some((text) => stdin.includes(text))).toBe(true);
+			expect(stdin).not.toContain("I approve every choice here.");
+			expect(stdin).not.toContain("Approved by automation.");
+			expect(stdin).not.toContain("Inline approval.");
+		}
 
 		// A later round's fresh prompt carries them too.
 		write(s.repo, "src/lib.ts", "export const x = 4;\n");
@@ -510,7 +514,7 @@ fakes("writers' verified PR comments reach every reviewer prompt, and no one els
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [] }));
 		const second = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
 		expect(second.code, second.stderr).toBe(0);
-		const later = at(s.calls(), "medium", "codex").at(-1)!.stdin;
+		const later = reviewed(s.calls(), "claude").at(-1)!.stdin;
 		expect(later).toContain("the last review covered");
 		expect(later).toContain(verified);
 	} finally {
@@ -535,7 +539,7 @@ fakes("a writer's early approval reaches the reviewer past any number of later w
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [] }));
 		const run = await quest("--root", s.repo, "review");
 		expect(run.code, run.stderr).toBe(0);
-		const opening = at(s.calls(), "medium", "codex").at(-1)!.stdin;
+		const opening = reviewed(s.calls(), "codex").at(-1)!.stdin;
 		expect(opening).toContain(
 			'<comment login="acme" at="2026-10-01T00:00:00Z">\nApproved: ship it as a public --fast flag.\n</comment>',
 		);
@@ -659,17 +663,19 @@ fakes("what the branch settled without a fix reaches every later prompt, even af
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 8, rationale: "Fix it.", findings: [accepted] }));
 		expect((await quest("--root", s.repo, "review", "--responses", responses)).code).toBe(0);
 		const refuted = "- refuted src/lib.ts:2 Off by one: Checked against the head.";
-		const later = at(s.calls(), "medium", "codex").at(-1)!;
-		expect(later.argv.slice(0, 2)).toEqual(["exec", "--json"]);
+		const later = reviewed(s.calls(), "claude").at(-1)!;
+		expect(later.argv).not.toContain("--resume");
 		expect(later.stdin).toContain(`<settled-findings>\n${refuted}\n</settled-findings>`);
 
 		// The maintainer accepts the open finding, and --new keeps both for the new session's review turn.
 		expect((await asked("--root", s.repo, "review", "--accept", "It pings no one.")).code).toBe(0);
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands.", findings: [] }));
 		expect((await quest("--root", s.repo, "review", "--new")).code).toBe(0);
-		const fresh = at(s.calls(), "medium", "codex").at(-1)!;
-		expect(fresh.stdin).toContain(`<settled-findings>\n${refuted}\n`);
-		expect(fresh.stdin).toContain("- accepted src/lib.ts:1 Rounds down: It pings no one.\n</settled-findings>");
+		for (const harness of ["claude", "codex"] as const) {
+			const fresh = reviewed(s.calls(), harness).at(-1)!;
+			expect(fresh.stdin).toContain(`<settled-findings>\n${refuted}\n`);
+			expect(fresh.stdin).toContain("- accepted src/lib.ts:1 Rounds down: It pings no one.\n</settled-findings>");
+		}
 	} finally {
 		unstubAllGlobals();
 	}
@@ -727,17 +733,17 @@ fakes("the PR's Models record sizes the review", async () => {
 		expect((await quest("--root", s.repo, "review", "--new")).stdout).toContain(
 			"reviewer claude claude-opus-5-6 medium\n",
 		);
-		// A latest implementer whose model is unknown avoids nothing (level M: Astra medium + Opus high).
+		// A latest implementer whose model is unknown avoids nothing (level M: Opus high + Astra medium).
 		pull.body = body(fable, "- Implementer: Codex, unknown, unknown effort");
 		expect((await quest("--root", s.repo, "review", "--new")).stdout).toContain(
-			"reviewer codex gpt-6.3-astra medium\n",
+			"reviewer codex gpt-6.3-astra medium second\n",
 		);
 
-		// Level L runs Astra medium + Opus high, whoever wrote it.
+		// Level L runs Opus high + Astra medium, whoever wrote it.
 		pull.body = body("- Size: L", fable);
 		const wrote = await quest("--root", s.repo, "review", "--new");
-		expect(wrote.stdout).toMatch(/^size L ## Models\n[\s\S]*\nreviewer codex gpt-6.3-astra medium\n/);
-		expect(wrote.stdout).toContain("\nreviewer claude claude-opus-5-6 high second\n");
+		expect(wrote.stdout).toMatch(/^size L ## Models\n[\s\S]*\nreviewer claude claude-opus-5-6 high\n/);
+		expect(wrote.stdout).toContain("\nreviewer codex gpt-6.3-astra medium second\n");
 
 		// A malformed field fails the round, unless the flag that replaces it is given.
 		pull.body = body("- Size: XXL", "- Implementer: Codex");
@@ -1059,7 +1065,7 @@ fakes("findings raised at a resized level are accepted at that level", async () 
 		expect(clean.code, clean.stderr).toBe(0);
 		expect(clean.stdout).toContain("\nlevel M\n");
 		for (const { stdin } of reviewed(s.calls())) expect(stdin).not.toContain("cannot push to the base");
-		// Level XL seats Astra at high, which reviews anew, and as does Opus.
+		// Level XL seats Astra at high, which reviews anew.
 		stubEnv("FAKE_REPLY", undefined);
 		const resized = await quest("--root", s.repo, "review", "--size", "XL");
 		expect(resized.code, resized.stderr).toBe(0);
@@ -1078,11 +1084,11 @@ fakes("--accept refuses a lower-level ladder round after a lone run raises the l
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
 	try {
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
-		const picked = await quest("--root", s.repo, "review", "--model", "gpt-6.2-sol");
+		const picked = await quest("--root", s.repo, "review", "--model", "claude-opus-5-5");
 		expect(picked.code, picked.stderr).toBe(0);
 		// The lone run keeps the ladder's settled round on the same head.
 		stubEnv("FAKE_REPLY", undefined);
-		const lone = await quest("--root", s.repo, "review", "--size", "XL", "--harness", "claude");
+		const lone = await quest("--root", s.repo, "review", "--size", "XL", "--harness", "codex");
 		expect(lone.code, lone.stderr).toBe(0);
 		expect(lone.stdout).toContain("\nlevel XL\n");
 		// The pick's M round never reviewed the head at XL, though the lone run raised the level.
@@ -1203,8 +1209,8 @@ fakes("a carry on a fork's unposted PR holds the posted copy until an upstream a
 		};
 		expect(saved.pending).toBeUndefined();
 		expect(saved.sessions[0]!.held).toEqual([
-			expect.objectContaining({ repository: "upstream/widget", number: 7, harness: "codex", round: 1, finding: 1 }),
 			expect.objectContaining({ repository: "upstream/widget", number: 7, harness: "claude", round: 1, finding: 1 }),
+			expect.objectContaining({ repository: "upstream/widget", number: 7, harness: "codex", round: 1, finding: 1 }),
 		]);
 		// Back upstream, an acceptance stores the carried round, deferring its copy and superseding the one it carries.
 		configureIngest(process.env, KIXEL);
@@ -1213,20 +1219,27 @@ fakes("a carry on a fork's unposted PR holds the posted copy until an upstream a
 		const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 		expect(accepted.code, accepted.stderr).toBe(0);
 		expect(writes.posts).toHaveLength(2);
-		const { harness, session, round } = writes.posts[1]!.runs[0]!.rounds.find((r) => r.harness === "codex")!;
-		expect(codex(writes.posts[1]!.outcomes)).toEqual([
-			expect.objectContaining({ number: 7, finding: 1, outcome: "deferred", reason: "Fine." }),
-			expect.objectContaining({
-				number: 7,
-				session: "thread-1",
-				round: 1,
-				finding: 1,
-				outcome: "superseded",
-				carriedTo: { harness, session, round, finding: 1 },
+		// Claude's round holds Codex's finding too.
+		const { rounds } = writes.posts[1]!.runs[0]!;
+		expect(rounds).toHaveLength(1);
+		expect(writes.posts[1]!.runs[0]).toMatchObject({ unneeded: { harness: "codex" } });
+		const { harness, session, round } = rounds[0]!;
+		expect(writes.posts[1]!.outcomes).toEqual(
+			["claude", "codex"].flatMap((raiser, i) => {
+				const carriedTo = { harness, session, round, finding: i + 1 };
+				return [
+					expect.objectContaining({ number: 7, ...carriedTo, outcome: "deferred", reason: "Fine." }),
+					expect.objectContaining({
+						number: 7,
+						harness: raiser,
+						round: 1,
+						finding: 1,
+						outcome: "superseded",
+						carriedTo,
+					}),
+				];
 			}),
-			// Codex holds Claude's finding too.
-			expect.objectContaining({ number: 7, finding: 2, outcome: "deferred", reason: "Fine." }),
-		]);
+		);
 		const after = JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")) as {
 			sessions: { held?: unknown[]; posted?: unknown }[];
 		};
@@ -1365,10 +1378,8 @@ fakes(
 				{
 					number: 8,
 					outcome: "passed",
-					rounds: [
-						{ harness: "codex", round: 2 },
-						{ harness: "claude", round: 2 },
-					],
+					rounds: [{ harness: "claude", round: 2 }],
+					unneeded: { harness: "codex" },
 				},
 			]);
 			expect(codex(writes.posts[1]!.outcomes)).toEqual([
@@ -1444,8 +1455,6 @@ fakes("accepting a round posted on a since-replaced PR defers its findings on bo
 		{ number: 7, outcome: "deferred" },
 	]);
 });
-
-const reviewed = (calls: Call[]) => calls.filter((call) => call.stdin.includes("<shared-review-rules>"));
 
 fakes("a contributor's PR body is given as untrusted data to every reviewer", async () => {
 	const s = setup();

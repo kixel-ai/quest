@@ -11,7 +11,7 @@ Pruned 2026-12-10 (`/quest-plan` backlog audit; earlier November/early-December 
 Current ladders in `packages/cli/src/review/models.ts` (2026-12-25):
 
 - **Writers** start with Opus 5.6 (`XS` low, `S`/`M` medium, `L` high, `XL` xhigh). Astra 6.3 and Neon cover outages and quota limits. No writer A/B runs: every size starts 100% of its code on Opus 5.6.
-- **Reviews** run Opus 5.6 medium alone for XS/S, with Astra medium as its fallback and the second seat on guarded PRs. M and up seat Astra (medium for M/L, high for XL) and Opus 5.6 high, with no backup.
+- **Reviews** run Opus 5.6 medium alone for XS/S, with Astra medium as its fallback and the second seat on guarded PRs. M and up seat Opus 5.6 high first and Astra second (medium for M/L, high for XL), with no backup; later rounds of an unguarded writer PR skip Astra until a new file enters the diff. An unguarded PR that changes only `quest/` or non-instruction `*.md` files seats Opus alone at its level's effort, with Astra as its fallback.
 
 What to check each milestone:
 

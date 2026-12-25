@@ -14,7 +14,7 @@ import { parseState, sessionFile } from "../src/review/state";
 import type { Finding, Round, Settled, Tally } from "../src/review/types";
 import { flaggedUnion, schema, verdict } from "../src/review/verdict";
 import { tempDir } from "./fixture";
-import { asked, FINDING, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
+import { asked, FINDING, fakes, git, quest, questFrom, reviewed, setup, write } from "./review-fakes";
 import { type FakePull, moveBase, onGitHub } from "./review-shared";
 
 afterEach(() => {
@@ -478,12 +478,12 @@ fakes("a lone run is refused while another reviewer's findings are open, which t
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Checked.", findings: [] }));
 	expect((await quest("--root", s.repo, "review")).code).toBe(0);
 	stubEnv("FAKE_REPLY", undefined);
-	const claude = ["--harness", "claude", "--model", "opus", "--effort", "low"];
-	expect((await quest("--root", s.repo, "review", ...claude)).code).toBe(0);
-	const held = await quest("--root", s.repo, "review", "--harness", "codex");
+	const codex = ["--harness", "codex", "--effort", "low"];
+	expect((await quest("--root", s.repo, "review", ...codex)).code).toBe(0);
+	const held = await quest("--root", s.repo, "review", "--harness", "claude");
 	expect(held.code).toBe(2);
 	expect(held.stderr).toContain(
-		"claude still has findings to settle on this branch; settle them in a run of the level's reviewers, without --harness, or of that reviewer with --harness, with --responses, or pass --new to drop them",
+		"codex still has findings to settle on this branch; settle them in a run of the level's reviewers, without --harness, or of that reviewer with --harness, with --responses, or pass --new to drop them",
 	);
 	// The level's first seat settles whatever any run left open.
 	write(s.repo, ".tmp/responses.md", "1. Fixed.\n");
@@ -493,8 +493,8 @@ fakes("a lone run is refused while another reviewer's findings are open, which t
 	);
 	expect(settled.code, settled.stderr).toBe(0);
 	expect(JSON.parse(settled.stdout).rounds[0]).toMatchObject({
-		reviewer: "codex",
-		earlier: { findings: [{ number: 1, disposition: "fixed", raised: { reviewer: "claude" } }] },
+		reviewer: "claude",
+		earlier: { findings: [{ number: 1, disposition: "fixed", raised: { reviewer: "codex" } }] },
 	});
 });
 
@@ -593,20 +593,20 @@ fakes("--harness reviews alone, keeping the size pick's session for its next run
 	expect((await quest("--root", s.repo, "review")).code).toBe(0);
 	write(s.repo, "src/lib.ts", "export const x = 4;\n");
 	git(s.repo, "commit", "-qam", "more");
-	const claude = ["--harness", "claude", "--model", "opus", "--effort", "low"];
-	const alone = await quest("--root", s.repo, "review", ...claude, "--json");
+	const codex = ["--harness", "codex", "--effort", "low"];
+	const alone = await quest("--root", s.repo, "review", ...codex, "--json");
 	expect(alone.code, alone.stderr).toBe(0);
-	expect(JSON.parse(alone.stdout).rounds.map((r: Round) => r.reviewer)).toEqual(["claude"]);
+	expect(JSON.parse(alone.stdout).rounds.map((r: Round) => r.reviewer)).toEqual(["codex"]);
 	// The size pick's next run resumes its kept session on the new head.
 	const picked = await quest("--root", s.repo, "review", "--json");
 	expect(picked.code, picked.stderr).toBe(0);
-	expect(JSON.parse(picked.stdout).rounds.map((r: Round) => [r.reviewer, r.round])).toEqual([["codex", 2]]);
+	expect(JSON.parse(picked.stdout).rounds.map((r: Round) => [r.reviewer, r.round])).toEqual([["claude", 2]]);
 });
 
-fakes("a default review replaces a saved Sol seat with Astra and settles its findings", async () => {
+fakes("a default review replaces a saved older Opus seat and settles its findings", async () => {
 	const s = setup();
 	// Seed the branch with an older ladder's model at the same effort.
-	expect((await quest("--root", s.repo, "review", "--model", "gpt-6.2-sol")).code).toBe(0);
+	expect((await quest("--root", s.repo, "review", "--model", "claude-opus-5-5")).code).toBe(0);
 	write(s.repo, "src/lib.ts", "export const x = 4;\n");
 	git(s.repo, "commit", "-qam", "fix");
 	const unanswered = await quest("--root", s.repo, "review");
@@ -618,15 +618,15 @@ fakes("a default review replaces a saved Sol seat with Astra and settles its fin
 	expect(round.code, round.stderr).toBe(0);
 	const rounds: Round[] = JSON.parse(round.stdout).rounds;
 	expect(rounds.map((r) => [r.reviewer, r.effort, r.round, r.earlier!.findings.map((f) => f.number)])).toEqual([
-		["codex", "medium", 1, [1, 2]],
-		["claude", "high", 2, []],
+		["claude", "high", 1, [1, 2]],
 	]);
-	const review = s.calls().find((call) => call.argv.join(" ").includes("gpt-6.3-astra"))!;
+	const review = reviewed(s.calls(), "claude").at(-1)!;
+	expect(review.argv).toContain("claude-opus-5-6");
 	expect(review.stdin).toContain("Fixed at src/lib.ts:1.");
-	// Sol's finding is settled fixed, while the pick that replaced it counts its own on the same harness's tally.
+	// The older model's finding is settled fixed, while the pick that replaced it counts its own on the same harness's tally.
 	expect(JSON.parse(round.stdout).tallies.map((t: Tally) => [t.reviewer, t.rounds, t.findings.high, t.fixed])).toEqual([
-		["codex", 2, 2, 1],
 		["claude", 2, 2, 1],
+		["codex", 1, 1, 1],
 	]);
 });
 

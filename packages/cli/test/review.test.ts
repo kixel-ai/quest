@@ -7,8 +7,19 @@ import { ReviewOutageError } from "../src/review/errors";
 import { pickReviewer } from "../src/review/lineup";
 import { fill, higher, type Model, REVIEWS, reviewLadder } from "../src/review/models";
 import { review } from "../src/review/review";
-import { CLAUDE_LOGGED_OUT, CODEX_LOGGED_OUT, effortOf, fakes, git, only, quest, setup, write } from "./review-fakes";
-import { codexReset, onGitHub } from "./review-shared";
+import {
+	CLAUDE_LOGGED_OUT,
+	CODEX_LOGGED_OUT,
+	effortOf,
+	fakes,
+	git,
+	only,
+	quest,
+	reviewed,
+	setup,
+	write,
+} from "./review-fakes";
+import { codexReset, onGitHub, reviewersOf } from "./review-shared";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -23,7 +34,7 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	const rank = (e: Model) => EFFORTS.indexOf(e.effort);
 	for (const [i, level] of SIZES.entries()) {
 		// A guarded change seats two of different families at every size.
-		const { seats, models } = reviewLadder(level, true);
+		const { seats, models } = reviewLadder(level, true, false);
 		expect(seats).toBe(2);
 		expect(new Set(models.map((e) => e.harness)).size).toBe(models.length);
 		if (i === 0) continue;
@@ -37,13 +48,20 @@ test("review levels order by size, and their ladders fill seats left to right fr
 		(...harnesses: string[]) =>
 		(e: Model) =>
 			!harnesses.includes(e.harness);
-	const seated = (level: Size, runs: (e: Model) => boolean, guarded = true) =>
-		named(fill(reviewLadder(level, guarded), runs)).map((each) => each.split(" ")[1]);
+	const seated = (level: Size, runs: (e: Model) => boolean, guarded = true, docsOnly = false) =>
+		named(fill(reviewLadder(level, guarded, docsOnly), runs)).map((each) => each.split(" ")[1]);
 	for (const level of SIZES) {
 		expect(seated(level, withoutHarness("codex"))).toEqual(["claude-opus-5-6"]);
 		expect(seated(level, withoutHarness("claude"))).toEqual(["gpt-6.3-astra"]);
 	}
-	expect(seated("XL", () => true)).toEqual(["gpt-6.3-astra", "claude-opus-5-6"]);
+	expect(seated("XL", () => true)).toEqual(["claude-opus-5-6", "gpt-6.3-astra"]);
+	// Documents alone seat one, with the other family as its backup, unless guarded.
+	for (const level of ["M", "L", "XL"] as const) {
+		expect(seated(level, () => true, false)).toEqual(["claude-opus-5-6", "gpt-6.3-astra"]);
+		expect(named(fill(reviewLadder(level, false, true), () => true))).toEqual(["claude claude-opus-5-6 high"]);
+		expect(seated(level, withoutHarness("claude"), false, true)).toEqual(["gpt-6.3-astra"]);
+		expect(seated(level, () => true, true, true)).toHaveLength(2);
+	}
 	for (const level of ["XS", "S"] as const) {
 		expect(seated(level, () => true, false)).toEqual(["claude-opus-5-6"]);
 		expect(seated(level, withoutHarness("claude"), false)).toEqual(["gpt-6.3-astra"]);
@@ -55,14 +73,14 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	};
 	expect(at("XS")).toBe("claude claude-opus-5-6 medium");
 	expect(at("S")).toBe("claude claude-opus-5-6 medium");
-	expect(at("M")).toBe("codex gpt-6.3-astra medium");
-	expect(at("L")).toBe("codex gpt-6.3-astra medium");
-	expect(at("XL")).toBe("codex gpt-6.3-astra high");
+	expect(at("M")).toBe("claude claude-opus-5-6 high");
+	expect(at("L")).toBe("claude claude-opus-5-6 high");
+	expect(at("XL")).toBe("claude claude-opus-5-6 high");
 
 	// A qualified --model keeps its spelling yet matches its entry.
 	expect(pickReviewer("L", { harness: "codex", model: "openai/gpt-6.3-astra" })).toEqual({
 		picked: { harness: "codex", model: "openai/gpt-6.3-astra", effort: "medium" },
-		at: 0,
+		at: 1,
 	});
 	// A listed --model runs on its own entry's harness and effort, standing in for that entry; an unlisted one at
 	// --harness's first entry.
@@ -194,15 +212,14 @@ fakes("a quest branch is reviewed at its quest's size on the base, which its own
 	const result = await quest("--root", s.repo, "review");
 	expect(result.stderr).toBe("");
 	expect(result.stdout).toMatch(/^size L quest\/m0\/big.md\n/);
-	expect(result.stdout).toContain("\nreviewer codex gpt-6.3-astra medium\n");
-	expect(result.stdout).toContain("\nreviewer claude claude-opus-5-6 high second\n");
+	// Its change is documents alone, which one reviewer reads at the level's effort.
+	expect(reviewersOf(result.stdout)).toEqual(["reviewer claude claude-opus-5-6 high"]);
 
 	// --size overrides the quest's, though never below the level the branch already reviewed at, even with --new.
 	const sized = await quest("--root", s.repo, "review", "--size", "S", "--new");
 	expect(sized.stdout).toMatch(/^size S --size\n/);
 	expect(sized.stdout).toContain("\nlevel L held\n");
-	expect(sized.stdout).toContain("\nreviewer codex gpt-6.3-astra medium\n");
-	expect(sized.stdout).toContain("\nreviewer claude claude-opus-5-6 high second\n");
+	expect(reviewersOf(sized.stdout)).toEqual(["reviewer claude claude-opus-5-6 high"]);
 	const invalid = await quest("--root", s.repo, "review", "--size", "XXL", "--new");
 	expect(invalid.code).not.toBe(0);
 	expect(invalid.stderr).toContain("Allowed choices are XS, S, M, L, XL");
@@ -371,20 +388,20 @@ fakes.each([
 });
 
 fakes.each([
-	["--harness", "codex"],
-	["--model", "gpt-6.3-astra"],
-	["--effort", "high"],
-])("a reviewer named with %s %s never falls through", async (flag, value) => {
+	["--harness", "codex", "codex", codexReset],
+	["--model", "gpt-6.3-astra", "codex", codexReset],
+	["--effort", "high", "claude", "2030-03-17T17:46:40Z"],
+] as const)("a reviewer named with %s %s never falls through", async (flag, value, harness, resets) => {
 	const s = setup(null);
-	stubEnv("FAKE_FAILS", "codex");
+	stubEnv("FAKE_FAILS", harness);
 	stubEnv("FAKE_LIMITED", "reset");
 	const result = await quest("--root", s.repo, "review", flag, value);
-	expect(result.stderr).toBe(`error: codex hit its usage limit; resets ${codexReset}\n`);
+	expect(result.stderr).toBe(`error: ${harness} hit its usage limit; resets ${resets}\n`);
 	expect(result.code).toBe(3);
-	// Codex never runs another model in the named reviewer's place.
-	const codex = s.calls().filter((c) => c.argv[0] === "exec");
-	expect(codex.length).toBeGreaterThan(0);
-	for (const call of codex) expect(call.argv[call.argv.indexOf("-m") + 1]).toBe("gpt-6.3-astra");
+	// Its CLI never runs another model in the named reviewer's place.
+	const turns = reviewed(s.calls(), harness);
+	expect(turns.length).toBeGreaterThan(0);
+	for (const call of turns) expect(call.argv).toContain(harness === "codex" ? "gpt-6.3-astra" : "claude-opus-5-6");
 	if (flag === "--harness") expect(s.calls().filter((c) => c.argv[0] !== "exec" && c.argv[0] !== "login")).toEqual([]);
 });
 

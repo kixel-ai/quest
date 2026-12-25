@@ -45,7 +45,7 @@ export function roundLines({
 		...skipped.map((skip) => `skipped ${skipLine(skip)}`),
 		...(unneeded
 			? [
-					`not needed ${unneeded.harness} ${unneeded.model} ${unneeded.effort} ${unneeded.seat} (its last round was clean, and the change has touched no new file since)`,
+					`not needed ${unneeded.harness} ${unneeded.model} ${unneeded.effort} ${unneeded.seat} (it reviewed these files in an earlier round, the change has touched no new file since, and the first reviewer settles any finding it left open)`,
 				]
 			: []),
 	];

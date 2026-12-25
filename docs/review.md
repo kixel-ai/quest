@@ -4,7 +4,7 @@ Before you start, you need:
 
 - Git 2.41 or later
 - on Linux, `bwrap` (bubblewrap) and `socat` on `PATH` for [Claude Code's sandbox](#claude-codes-sandbox)
-- a logged-in Claude Code or Codex for a writer's `XS` or `S` PR, and both for `M` and up or any guarded PR
+- a logged-in Claude Code or Codex for a writer's `XS`, `S`, or docs-only PR, and both for any other `M` and up or any guarded PR
 
 `quest review` has other sessions review the checkout's
 committed and pushed branch before it is marked ready for review, picking seats
@@ -15,7 +15,9 @@ later PR that reuses the branch's name from the base, or any PR after one whose 
 `.gitattributes` from hiding its hunks from the diffs it writes for
 reviewers, and is a usage error
 before it, except when accepting the same head. `XS` and `S` seat one reviewer, and
-`M` and up two of different families. A contributor's PR, and one that touches
+`M` and up two of different families. A PR that changes only `quest/` or `*.md` files seats one
+at every size, at its level's effort, unless it touches agent or review instructions such as
+`AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, `CONTRIBUTING.md`, rules, or skills. A contributor's PR, and one that touches
 `.github/workflows/`, `.github/actions/`, or a `CODEOWNERS` file GitHub reads, is
 guarded: it seats two at every size. Claude Code and Codex are the only reviewers.
 On a single seat, Astra fills in for an Opus that cannot run (missing, logged out, or at
@@ -26,9 +28,9 @@ either one failing that way is an outage until it can run again:
 |---|---|---|---|
 | `XS` | 1, or 2 guarded | Claude Code `claude-opus-5-6` medium | Codex `gpt-6.3-astra` medium |
 | `S` | 1, or 2 guarded | Claude Code `claude-opus-5-6` medium | Codex `gpt-6.3-astra` medium |
-| `M` | 2 | Codex `gpt-6.3-astra` medium | Claude Code `claude-opus-5-6` high |
-| `L` | 2 | Codex `gpt-6.3-astra` medium | Claude Code `claude-opus-5-6` high |
-| `XL` | 2 | Codex `gpt-6.3-astra` high | Claude Code `claude-opus-5-6` high |
+| `M` | 2, or 1 docs-only | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` medium |
+| `L` | 2, or 1 docs-only | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` medium |
+| `XL` | 2, or 1 docs-only | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` high |
 
 On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
@@ -55,8 +57,8 @@ all go to the writer. Two seats run side by side when no earlier finding is left
 settle; otherwise the second starts once the first settled them.
 
 The first seat reads every changed diff. A later round skips the second seat while
-its own last round left no finding open and the PR's diff touches no file outside
-those that round's diff did, whatever the first seat finds. The report's `not needed`
+the PR's diff touches no file outside those its own last round's diff did, whatever
+either seat found, since the first settles the second's open findings too. The report's `not needed`
 line, `unneeded` in `--json`, and the posted run name the reviewer skipped. A new file in the diff brings the second
 seat back, and so does anything that starts it a new session, such as `--new`, changed
 base instructions, or a level that seats it at another model or effort. A guarded PR never skips a seat. The first
@@ -222,7 +224,7 @@ so there Claude Code runs without it, in `dontAsk` mode for every PR.
 
 The first seat's next round settles every open finding, the second's included. One it keeps
 open still counts for the reviewer that raised it, and the report ends its line
-with `(raised by claude second)`. On a contributor's PR, only the reviewer that
+with `(raised by codex second)`. On a contributor's PR, only the reviewer that
 raised a `Security pass:` finding settles it, whatever seat it sits in, so no
 reviewer dismisses a threat another found; both run every round
 there. A run that cannot seat that reviewer stops, and `--new` reviews the whole

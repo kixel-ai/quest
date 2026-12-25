@@ -283,7 +283,7 @@ export type Unneeded = Infer<typeof unneeded>;
 export interface Reviewed {
 	/** The level requires a seat absent from this run. */
 	partial?: true;
-	/** The seat that did not run since its own last clean round still covers the change's files. */
+	/** The seat that did not run since its own last round still covers the change's files. */
 	unneeded?: Unneeded;
 	/** Each reviewer's round. */
 	rounds: Round[];

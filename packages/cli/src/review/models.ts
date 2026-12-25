@@ -69,7 +69,8 @@ export interface Ladder<T extends Model = Model> {
 /**
  * The review ladder. A writer's XS or S PR seats Opus alone, since Astra there cost 8× as much per fix and most of its
  * findings were refuted; {@link reviewLadder} seats two on a guarded one. M and up seat two reviewers of different
- * families, Codex and Claude. A model past the seats backs up one that cannot run (missing, logged out, or at its
+ * families: Opus first, since the first seat reads every round and most of what Astra raised there was refuted, then
+ * Astra, which later rounds mostly skip. A model past the seats backs up one that cannot run (missing, logged out, or at its
  * usage limit), so Astra covers for Opus on a single seat; fewer runnable models than seats is an outage, so two seats
  * wait until both families can run. M upgrades the cheaper Opus seat to `high` (`xhigh` `/code-review` runs burned
  * disproportionate quota), and Astra stays one rung leaner on L/XL where `high`/`xhigh` reviews cost 5–10× Opus per
@@ -78,14 +79,20 @@ export interface Ladder<T extends Model = Model> {
 export const REVIEWS: Record<Size, Ladder<ReviewModel>> = {
 	XS: { seats: 1, models: [opus("medium"), astra("medium")] },
 	S: { seats: 1, models: [opus("medium"), astra("medium")] },
-	M: { seats: 2, models: [astra("medium"), opus("high")] },
-	L: { seats: 2, models: [astra("medium"), opus("high")] },
-	XL: { seats: 2, models: [astra("high"), opus("high")] },
+	M: { seats: 2, models: [opus("high"), astra("medium")] },
+	L: { seats: 2, models: [opus("high"), astra("medium")] },
+	XL: { seats: 2, models: [opus("high"), astra("high")] },
 };
 
-/** `level`'s ladder, seating two when `guarded`: a contributor's PR, or a change to a protected path or the code owners. */
-export const reviewLadder = (level: Size, guarded: boolean): Ladder<ReviewModel> =>
-	guarded ? { ...REVIEWS[level], seats: 2 } : REVIEWS[level];
+/**
+ * `level`'s ladder, seating two when `guarded`: a contributor's PR, or a change to a protected path or the code owners.
+ * Any other `docsOnly` change seats one, at the level's effort.
+ */
+export function reviewLadder(level: Size, guarded: boolean, docsOnly: boolean): Ladder<ReviewModel> {
+	const ladder = REVIEWS[level];
+	if (guarded) return { ...ladder, seats: 2 };
+	return docsOnly ? { ...ladder, seats: 1 } : ladder;
+}
 
 /** The first of `ladder`'s models `runs` allows, in priority order, up to its seats; fewer when too few can run. */
 export const fill = <T extends Model>(ladder: Ladder<T>, runs: (entry: T) => boolean): T[] =>

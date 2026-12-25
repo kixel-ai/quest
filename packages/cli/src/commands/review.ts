@@ -176,13 +176,14 @@ export function registerReview(cli: Cli): void {
 		.summary("Have the models its size seats review the committed branch, read-only")
 		.description(
 			"Review the committed, pushed branch, or --pr, against its base, read-only, and set the result as " +
-				"the head's quest review commit status. An XS or S PR seats one reviewer. A larger one, a contributor's, " +
+				"the head's quest review commit status. An XS or S PR, or one that changes only quests or Markdown but no agent instructions, " +
+				"seats one reviewer. A larger one, a contributor's, " +
 				"or one that changes workflows, actions, or CODEOWNERS seats two of different families; " +
 				"`quest models <size> --role review` prints them. Run an installed quest: a PR's own build reviews " +
 				"but records nothing.\n\n" +
 				"Round 1 reads the whole change. A later round takes --responses with your fix or refutation for " +
-				"each finding, then checks those and what changed, skipping the second reviewer while its last round " +
-				"was clean and the diff touches no new file, unless the PR is a contributor's or changes " +
+				"each finding, then checks those and what changed, skipping the second reviewer while the " +
+				"diff touches no file it has not read, unless the PR is a contributor's or changes " +
 				"workflows, actions, or CODEOWNERS. High and medium findings hold the head; notes do not.\n\n" +
 				"The last line names your next step:\n" +
 				"  next respond  Fix or refute the findings, then run again with --responses\n" +

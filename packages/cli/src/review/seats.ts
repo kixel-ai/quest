@@ -334,16 +334,22 @@ const continues = (shared: Settings, seat: Seat): boolean =>
 	matchesSeat(shared, seat) && covers(shared.root, seat.session!.rounds.at(-1)!.mergeBase, shared.change.mergeBase);
 
 /**
- * Whether the run can do without `seat`, a second one: its last round left nothing open, its session still holds, and
- * the change touches no file outside those that round's change did. The caller keeps the first seat running, so a
- * changed diff is never passed unread.
+ * Whether the run can do without `seat`, a second one: its session still holds, and the change touches no file outside
+ * those its last round's change did. The caller keeps the first seat running, which reads what changed since and settles
+ * whatever either seat left open.
  */
 export function sparable(shared: Settings, seat: Seat): boolean {
 	const previous = seat.session?.rounds.at(-1);
-	if (previous === undefined || previous.findings.length > 0 || !continues(shared, seat)) return false;
+	if (previous === undefined || !continues(shared, seat)) return false;
 	const { root, change } = shared;
 	const read = new Set(changedPaths(root, previous.mergeBase, previous.head));
 	return changedPaths(root, change.mergeBase, change.head).every((path) => read.has(path));
+}
+
+/** A spared `session` once the first seat's round settled or carried its open findings, which now holds them. */
+export function relieved(session: Session): Session {
+	const { held: _, ...rest } = session;
+	return { ...rest, rounds: [...session.rounds.slice(0, -1), { ...session.rounds.at(-1)!, findings: [] }] };
 }
 
 /** Whether `seat`'s last round of this very change left nothing open, so it stands as this one. */

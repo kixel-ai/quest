@@ -25,10 +25,6 @@ Implementation:
   - Populate `WRITER_MODELS` in `packages/cli/src/review/models.ts` for all four cohorts so `quest writers`, `quest next`, and `quest models --arm --cohort` route and retain arm attribution across iterates (`advice` quests stay excluded).
 - **Tests, readouts & docs**: update `packages/cli/test/experiments.test.ts` (preserving the 1-question-per-surface invariant and hash distribution checks), `packages/cli/test/review*.test.ts`, `docs/routing.md`, and `docs/review.md`; set `## Scheduled` on [m-single-opus-readout.md](/quest/m1/experiments/m-single-opus-readout.md) and [writer-opus-effort-down-readout.md](/quest/m1/experiments/writer-opus-effort-down-readout.md) to 14 days after this PR lands so both accumulate mature 7-day escape windows.
 
-## Required
-
-- [Seat Opus first on M-XL reviews, skip Astra on R2+, and single-seat markdown/quest-only PRs](/quest/m0/token-efficiency/review-seat-order-and-plan-prs.md) - ensures the `review-m-single-opus` control arm measures the Opus-first + R1-only Astra baseline rather than the inverted Astra-first baseline
-
 ## Related
 
 - [Read out the M single-seat Opus review experiment](/quest/m1/experiments/m-single-opus-readout.md) - scheduled readout for `review-m-single-opus`
