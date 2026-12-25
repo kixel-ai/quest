@@ -1,6 +1,6 @@
 // Host-wide command admission: each waiting or running gate holds a ticket in one line, and starts once the commands
-// running and those waiting ahead of it leave one of the host's slots, and available memory leaves room. The gate then
-// owns the command's descendants until they stop (see sys/supervise.ts).
+// running and those waiting ahead of it leave one of the host's slots, available memory leaves room, and the host's CPUs
+// are not saturated. The gate then owns the command's descendants until they stop (see sys/supervise.ts).
 import { spawnSync } from "node:child_process";
 import {
 	existsSync,
@@ -12,7 +12,7 @@ import {
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
-import { availableParallelism, cpus, freemem, hostname, totalmem } from "node:os";
+import { availableParallelism, cpus, freemem, hostname, loadavg, totalmem } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isCommandName } from "@kixel-ai/quest-core/command";
@@ -33,6 +33,9 @@ const POLL_MS = 250;
 
 /** How long an admitted command may take to grow into its memory; the share still reserved for it shrinks until then. */
 export const RAMP_MS = 60_000;
+
+/** How long an admitted command takes to show in Linux's shortest CPU stall average, which spans 10 seconds. */
+export const SETTLE_MS = 10_000;
 
 /** The memory a command needs free to start: one parallel build's typical working set, less on a small host. */
 export const COMMAND_MEMORY = 4 * 2 ** 30;
@@ -213,16 +216,46 @@ export interface Host {
 	idleFloor: boolean;
 	/** The memory gated commands may use, and how much of it is free now, in bytes. */
 	memory(): { total: number; available: number };
+	/** How contended its CPUs are, whatever uses them, or null where nothing measures it, as on Windows. */
+	pressure(): Pressure | null;
 }
 
 /**
- * This host. Slots count every CPU, not only those the caller may run on, so callers with different affinities agree.
+ * A short and a long average of CPU contention: on Linux, the percent of the last 10 and 60 seconds some task waited
+ * for a CPU (PSI `some`); on macOS, the load average per CPU over 1 and 5 minutes.
+ */
+export type Pressure = { avg10: number; avg60: number } | { load1: number; load5: number };
+
+/**
+ * Whether the host's CPUs have more work than they can run: a spike in the short average alone, or a lower level both
+ * averages hold. After a spike the long average keeps the lower level in force, so admission does not flap around the
+ * higher one, and either average falling below the lower level ends it.
  *
- * macOS keeps little memory free and compresses or swaps instead, so with nothing running there a command starts at once.
+ * The maintainer chose 15% in https://github.com/kixel-ai/quest/pull/2152, and 1.5 to 2 load per CPU in planning
+ * https://github.com/kixel-ai/quest/issues/2493. 40% catches the burst reported there, which stalled Linux 41% before
+ * its 60-second average showed it.
+ */
+export function saturated(pressure: Pressure | null): boolean {
+	if (pressure === null) return false;
+	const { short, long, sustained, spike } = levels(pressure);
+	return short >= spike || (short >= sustained && long >= sustained);
+}
+
+const levels = (pressure: Pressure) =>
+	"avg10" in pressure
+		? { short: pressure.avg10, long: pressure.avg60, sustained: 15, spike: 40 }
+		: { short: pressure.load1, long: pressure.load5, sustained: 1.5, spike: 2 };
+
+/** Every CPU, not only those the caller may run on, so callers with different affinities agree. */
+const hostCpus = () => Math.max(availableParallelism(), cpus().length);
+
+/**
+ * This host. macOS keeps little memory free and compresses or swaps instead, so with nothing running there a command starts at
+ * once.
  */
 export const thisHost: Host = {
 	get slots() {
-		return Math.max(1, Math.floor((2 * Math.max(availableParallelism(), cpus().length)) / COMMAND_CPUS));
+		return Math.max(1, Math.floor((2 * hostCpus()) / COMMAND_CPUS));
 	},
 	idleFloor: process.platform !== "darwin",
 	memory() {
@@ -234,7 +267,32 @@ export const thisHost: Host = {
 		const cap = cgroupMemory();
 		return { total: Math.min(total, cap.total), available: Math.min(Number(free) * 1024, cap.available) };
 	},
+	pressure() {
+		if (process.platform === "linux") return linuxPressure();
+		return process.platform === "darwin" ? darwinPressure(loadavg(), hostCpus()) : null;
+	},
 };
+
+/** Linux's CPU stalls, or null where the kernel keeps none. */
+export function linuxPressure(file = "/proc/pressure/cpu"): Pressure | null {
+	let text: string;
+	try {
+		text = readFileSync(file, "utf8");
+	} catch (error) {
+		// Built without PSI, or with it off at boot (`psi=0`).
+		if (["ENOENT", "EOPNOTSUPP", "ENOTSUP"].includes((error as NodeJS.ErrnoException).code ?? "")) return null;
+		throw error;
+	}
+	const some = /^some avg10=(\d+(?:\.\d+)?) avg60=(\d+(?:\.\d+)?) /m.exec(text);
+	if (some === null) throw new Error(`gate cannot read CPU pressure from ${file}`);
+	return { avg10: Number(some[1]), avg60: Number(some[2]) };
+}
+
+/** macOS's load averages per CPU, rounded to hundredths as the kernel reports Linux's stalls. */
+export function darwinPressure([one, five]: number[], count: number): Pressure {
+	const each = (load: number) => Math.round((load / count) * 100) / 100;
+	return { load1: each(one!), load5: each(five!) };
+}
 
 /**
  * What the caps on the cgroup gated commands run in, and on those above it, leave them. That cgroup is the user
@@ -306,7 +364,8 @@ export interface Wait {
 
 /**
  * Why the holder of ticket `own` cannot start yet, or undefined once it can. With `priority`, it passes the line and
- * the slots, waiting only for memory behind the priority tickets taken before it.
+ * the slots, waiting only for memory behind the priority tickets taken before it. A saturated host still runs one
+ * command at a time, since the pressure may come from work outside the gate that never ends.
  */
 export function blocked(host: Host, tickets: Ticket[], own: number, now: number, priority = false): Wait | undefined {
 	const others = tickets.filter(({ number }) => number !== own);
@@ -316,11 +375,21 @@ export function blocked(host: Host, tickets: Ticket[], own: number, now: number,
 	const running = others.filter(({ admitted }) => admitted !== undefined);
 	const wait = (reason: WaitReason): Wait => ({ reason, ahead: waiting, running: running.length });
 	if (!priority && waiting + running.length >= host.slots) return wait("queue");
-	if (!host.idleFloor && running.length + waiting === 0) return undefined;
+	const alone = running.length + waiting === 0;
+	if (!host.idleFloor && alone) return undefined;
 	const { total, available } = host.memory();
 	// The memory callers ahead are about to take, and what commands admitted lately may have yet to use, less as they age.
 	const growing = running.reduce((sum, { admitted }) => sum + Math.max(0, 1 - Math.abs(now - admitted!) / RAMP_MS), 0);
-	return available < commandMemory(total) * (1 + waiting + growing) ? wait("memory") : undefined;
+	if (available < commandMemory(total) * (1 + waiting + growing)) return wait("memory");
+	if (priority || alone) return undefined;
+	const pressure = host.pressure();
+	if (pressure === null) return undefined;
+	if (saturated(pressure)) return wait("load");
+	// Right after saturation, start one at a time, or all it held would start at once. Linux's average shows each before
+	// the next; macOS's 1-minute load shows it only in part, so there this just spaces them.
+	const { long, sustained } = levels(pressure);
+	const settling = waiting > 0 || running.some(({ admitted }) => Math.abs(now - admitted!) < SETTLE_MS);
+	return long >= sustained && settling ? wait("load") : undefined;
 }
 
 const NOTICES: Record<WaitReason, string> = {
@@ -424,7 +493,7 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 		admitted: observed.admitted === undefined ? null : isoTime(observed.admitted),
 		end: isoTime(now),
 		waited: {
-			load: 0,
+			load: Math.round(observed.waited.load),
 			memory: Math.round(observed.waited.memory),
 			queue: Math.round(observed.waited.queue),
 		},

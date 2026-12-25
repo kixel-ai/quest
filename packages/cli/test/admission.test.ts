@@ -2,15 +2,15 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AdmissionDependencies, admit, PENDING_MS, probe, processAdmission } from "../src/ci/admission";
-import { type Host, Line } from "../src/ci/gate";
+import { type Host, Line, type Pressure } from "../src/ci/gate";
 import { tempDir } from "./fixture";
 
 const GiB = 2 ** 30;
 const signal = new AbortController().signal;
 
-/** Real lines on a 16-CPU, 64 GiB host whose clock and available memory the test controls. */
+/** Real lines on a 16-CPU, 64 GiB host whose clock, available memory, and CPU pressure the test controls. */
 function host() {
-	const state = { now: 10 * PENDING_MS, memory: Infinity };
+	const state = { now: 10 * PENDING_MS, memory: Infinity, cpu: null as Pressure | null };
 	const env = { XDG_STATE_HOME: tempDir() };
 	const now = () => state.now;
 	const notices: string[] = [];
@@ -18,6 +18,7 @@ function host() {
 		slots: 8,
 		idleFloor: true,
 		memory: () => ({ total: 64 * GiB, available: state.memory }),
+		pressure: () => state.cpu,
 	};
 	const deps = {
 		host: capacity,
@@ -82,6 +83,30 @@ test("a full set of gate slots pauses admission until one frees", async () => {
 	expect(await admit(deps, signal)).toBe(true);
 	expect(notices).toEqual(["busy (queue)", "waiting for a free gate slot before starting an agent"]);
 	expect(waits).toEqual([[start, start + 5000, "queue"]]);
+});
+
+test.each<Pressure>([
+	{ avg10: 50.5, avg60: 30 },
+	{ load1: 2.91, load5: 1.8 },
+])("saturated CPUs pause admission with slots free, and the probe reports %o", async (cpu) => {
+	const { state, deps, notices, atOnce, gated } = host();
+	state.cpu = cpu;
+	expect(probe(deps)).toMatchObject({ cpu: { pressure: cpu, backlog: false }, ready: false, reason: "load" });
+	expect(await atOnce()).toBe(false);
+	// Named before a full line, which a saturated host drains slowly.
+	gated(8);
+	expect(probe(deps).reason).toBe("load");
+	for (const { number } of deps.commands.tickets()) deps.commands.release(number);
+	const waits: string[] = [];
+	deps.waited = async (_start, _end, reason) => void waits.push(reason);
+	const notice = deps.notice;
+	deps.notice = (text) => {
+		notice(text);
+		state.cpu = null;
+	};
+	expect(await admit(deps, signal)).toBe(true);
+	expect(notices).toEqual(["busy (load)", "waiting for CPU pressure to ease before starting an agent"]);
+	expect(waits).toEqual(["load"]);
 });
 
 test("try admission refuses without logging a wait or claiming room, naming memory first", async () => {

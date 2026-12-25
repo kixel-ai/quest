@@ -1,11 +1,11 @@
-// Defer new agents while memory is tight or every gate slot is taken.
+// Defer new agents while memory is tight, the CPUs are saturated, or every gate slot is taken.
 // Agents already running are never paused or stopped.
 import { setTimeout as sleep } from "node:timers/promises";
 import type { GateWaited, WaitReason } from "@kixel-ai/quest-core/host-metrics";
 import { hostCaller, isoTime, logHostRun } from "../telemetry/host-runs";
 import { type ProviderQuotaMap, readProviderQuota } from "../telemetry/provider-quota";
 import { hostMetricsConsent, warnHostMetrics } from "../telemetry/telemetry-config";
-import { COMMAND_CPUS, commandMemory, type Host, Line, thisHost } from "./gate";
+import { COMMAND_CPUS, commandMemory, type Host, Line, saturated, thisHost } from "./gate";
 
 /**
  * How long an admitted agent counts against the host's memory: an agent adds no gated work until its first build. Of
@@ -14,7 +14,7 @@ import { COMMAND_CPUS, commandMemory, type Host, Line, thisHost } from "./gate";
  */
 export const PENDING_MS = 5 * 60_000;
 
-/** How often a waiting coordinator checks the host's memory and the gate's queue again. */
+/** How often a waiting coordinator checks the host's memory, its CPU pressure, and the gate's queue again. */
 const AGENT_POLL_MS = 5000;
 
 /** What a waiting coordinator tells the user, by what holds it. */
@@ -65,17 +65,18 @@ function capacity({ host, commands, agents }: AdmissionDependencies, own = Infin
 		queued,
 		queuedCpu: queued * COMMAND_CPUS,
 		backlog: tickets.length >= host.slots,
-		pressure: null,
+		pressure: host.pressure(),
 	};
 	const memory = (!host.idleFloor && pending === 0) || headroom >= need;
-	const reason = !memory ? "memory" : cpu.backlog ? "queue" : null;
+	const reason = !memory ? "memory" : saturated(cpu.pressure) ? "load" : cpu.backlog ? "queue" : null;
 	return { memory: { total, available, need, headroom }, pending, cpu, ready: reason === null, reason } as const;
 }
 
 /**
  * Claim room for one agent and return true. On a busy host, return false with `tryOnly`, otherwise wait. The host has
- * room while a gate slot is free and its available memory leaves one agent's need after taking that much for each
- * agent admitted in the last PENDING_MS. With none pending, the memory check passes where `host.idleFloor` is false.
+ * room while its CPUs are not saturated, a gate slot is free, and its available memory leaves one agent's need
+ * after taking that much for each agent admitted in the last PENDING_MS. With none pending, the memory check passes
+ * where `host.idleFloor` is false.
  */
 export async function admit(
 	deps: AdmissionDependencies,

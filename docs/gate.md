@@ -38,7 +38,7 @@ remote command.
 ## Admission
 
 Admission is sized from the host, with no configuration. Commands start first
-come, first served, once both hold:
+come, first served, once all hold:
 
 - **A slot is free.** A host has one slot per two logical CPUs, and at least
   one: each command is taken to use 4 CPUs, against twice the CPUs the host has,
@@ -49,6 +49,15 @@ come, first served, once both hold:
   nothing over that minute. On macOS, a command
   starts beside nothing else whatever memory reads, since macOS keeps little
   free and compresses or swaps instead.
+- **The CPUs are not saturated**, whatever saturates them, such as builds inside
+  the Nix daemon or a CI guest. On Linux that is some task waiting for a CPU for
+  40% of the last 10 seconds, or 15% of both the last 10 and 60 (PSI `some` in
+  `/proc/pressure/cpu`). On macOS it is a load average per CPU of 2 over the last
+  minute, or 1.5 over both the last one and five. Windows, and Linux without PSI,
+  skip this check. Once pressure eases, waiting commands start in order, 10
+  seconds apart, until the longer average is below its level too. A command with none
+  running or waiting ahead starts anyway, so a host busy with other work still
+  runs one at a time.
 
 Available memory is Linux's `MemAvailable`, macOS's `vm_stat` with file cache
 and purgeable memory counted as free, as Activity Monitor does, or what Windows
@@ -148,8 +157,8 @@ or `ANTIGRAVITY_CONVERSATION_ID` is set,
 an outermost gate adds a line to the waits log (`$XDG_STATE_HOME/quest/waits`),
 and one it cannot write fails the gate. The line names the command by its program
 and known subcommand alone, and records when it was queued, admitted, and done, and
-`waited`, the milliseconds it waited for a slot (`queue`) and for `memory`. `load`
-is always zero. With host metrics enabled, the gate also uploads the run (see
+`waited`, the milliseconds it waited for a slot (`queue`), for `memory`, and for CPU
+pressure to ease (`load`). With host metrics enabled, the gate also uploads the run (see
 [telemetry](telemetry.md)); neither log measures the command's CPU, memory, or I/O.
 
 ## Admit agents
@@ -160,9 +169,11 @@ slot or waiting. It reports `os`, `arch`, `nix` (on PATH outside Windows),
 `need` and `headroom` equal to available minus pending reservations). The
 `cpu` object includes the command counts `running` and `queued`, the CPUs they
 are taken to use, `runningCpu` and `queuedCpu` (4 each), the `budget` those are
-held to, `backlog` (no slot is free), and `pressure`, always null. A busy probe
-still exits zero with `ready: false` and `reason` of `memory` or `queue` (null
-when ready). `quest gate status` prints the same snapshot, whose fields
+held to, `backlog` (no slot is free), and `pressure`: Linux's stall percentages
+`avg10` and `avg60`, macOS's load averages per CPU `load1` and `load5`, or null
+where neither exists. A busy probe still exits zero with `ready: false` and
+`reason` of `memory`, `load` (the CPUs are saturated), or `queue` (null when
+ready). `quest gate status` prints the same snapshot, whose fields
 `quest schema gate status` prints.
 
 `reviewers` says whether each reviewing CLI (`claude`, `codex`) can run
@@ -191,7 +202,7 @@ Before dispatch, run `quest gate admit --try` on the target host. On busy
 (exit 3), leave one `quest gate admit` waiting in the background there while
 other work continues. Each success admits one dispatch, which counts for five
 minutes, about as long as an agent takes to start its first build. Admission
-waits for a free gate slot and for one command's memory on top of as much for
+waits for the CPUs not to be saturated, a free gate slot, and one command's memory on top of as much for
 each agent admitted in the last five minutes; on macOS, with none, it skips the
 memory check. Running agents continue and their builds queue independently. Use
 `quest gate -- admit` to run an executable named `admit`, and likewise `status`.
