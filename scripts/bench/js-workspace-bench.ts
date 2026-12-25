@@ -10,8 +10,8 @@ import { cpuUsage } from "node:process";
 
 import { unitMatches } from "@kixel-ai/quest-core";
 import { jsWorkspace } from "../../packages/cli/src/ci/js-workspace";
+import { rootManifest } from "../../packages/cli/src/ci/manifest";
 import { digest, inputFiles, treeFiles } from "../../packages/cli/src/ci/task-cache";
-import { rootManifest } from "../../packages/cli/src/ci/test";
 import { git } from "../../packages/cli/src/sys/git";
 
 const top = process.argv[2];

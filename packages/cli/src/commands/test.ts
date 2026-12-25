@@ -133,7 +133,8 @@ export function registerTest(cli: Cli): void {
 						if (options[flag] !== undefined)
 							throw new UsageError(`--unit <name> cannot be used with --${flag}; --unit <task>:<name> can`);
 				}
-				const { nativeOs, test } = await import("../ci/test");
+				const { nativeOs } = await import("../ci/manifest");
+				const { test } = await import("../ci/test");
 				outcome.pending = test(
 					{
 						root: root(),

@@ -30,7 +30,7 @@ async function cli(...args: string[]): Promise<{ code: number; stdout: string; s
 		},
 	};
 	const code = await main(args, out);
-	describedOutput(args, stdout);
+	await describedOutput(args, stdout);
 	return { code, stdout, stderr };
 }
 

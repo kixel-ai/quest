@@ -621,7 +621,7 @@ export async function questFrom(
 		entry,
 	};
 	const code = await main(args, out);
-	describedOutput(args, stdout);
+	await describedOutput(args, stdout);
 	return { code, stdout, stderr };
 }
 

@@ -940,10 +940,10 @@ describe("taking a PR", () => {
 		expect(await main(["iterate", "--hand-off", URL_], out)).toBe(2);
 	});
 
-	test("CLI rejects --takeover combined with a hold token", () => {
+	test("CLI rejects --takeover combined with a hold token", async () => {
 		const errors: string[] = [];
 		const output: Output = { stdout: () => {}, stderr: (text) => errors.push(text) };
-		expect(main(["iterate", "--takeover", URL_, "LabeledEvent_1"], output)).toBe(2);
+		expect(await main(["iterate", "--takeover", URL_, "LabeledEvent_1"], output)).toBe(2);
 		expect(errors.join("")).toContain("--takeover cannot be combined with a hold token");
 	});
 });

@@ -164,7 +164,7 @@ describe("checkout submodule links", () => {
 		expect(seen).toEqual([]);
 	});
 
-	test("ignores the repository location a Git hook exports", () => {
+	test("ignores the repository location a Git hook exports", async () => {
 		const { tree, module } = fixture();
 		const nested = initRepository();
 		writeFileSync(join(nested, "README.md"), "# Nested\n");
@@ -182,7 +182,7 @@ describe("checkout submodule links", () => {
 		stubEnv("GIT_DIR", store);
 		stubEnv("GIT_WORK_TREE", tree.path);
 		stubEnv("GIT_INDEX_FILE", join(store, "index"));
-		const result = run("--root", tree.path, "check");
+		const result = await run("--root", tree.path, "check");
 		expect(result.stderr).toBe(
 			"quest: quest/m0/epic/one.md:11: link does not resolve: ../../../dependency/nested/missing.md\n",
 		);
@@ -202,7 +202,7 @@ describe("checkout submodule links", () => {
 		expect(seen).toEqual([]);
 	});
 
-	test("notes and skips an uninitialized submodule whose commit is unavailable", () => {
+	test("notes and skips an uninitialized submodule whose commit is unavailable", async () => {
 		const { tree, pin } = fixture();
 		tree.append("quest/m0/epic/one.md", "\nMissing [source](../../../dependency/missing.md).\n");
 		git(tree.path, "submodule", "deinit", "-q", "-f", "dependency");
@@ -210,9 +210,9 @@ describe("checkout submodule links", () => {
 		// A relative root, which git must not resolve twice once it runs there.
 		const cwd = process.cwd();
 		process.chdir(dirname(tree.path));
-		let result: ReturnType<typeof run>;
+		let result: Awaited<ReturnType<typeof run>>;
 		try {
-			result = run("--root", basename(tree.path), "check");
+			result = await run("--root", basename(tree.path), "check");
 		} finally {
 			process.chdir(cwd);
 		}

@@ -15,8 +15,9 @@ import * as github from "@kixel-ai/quest-github/claims";
 import * as files from "@kixel-ai/quest-github/files";
 import * as status from "@kixel-ai/quest-github/status";
 import type { HostProbe } from "../src/ci/probe";
+import { hostList } from "../src/commands/arguments";
 import type { ClaimDependencies, Upstream } from "../src/pr/claims";
-import { hostList, type ProbedHost, probeFleet, rankFleet } from "../src/pr/fleet";
+import { type ProbedHost, probeFleet, rankFleet } from "../src/pr/fleet";
 import { logCompaction, saveLoop } from "../src/pr/loop";
 import {
 	gather,

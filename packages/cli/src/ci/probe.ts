@@ -4,7 +4,7 @@ import { cachedReadiness, type ReviewerReadiness } from "../review/host";
 import { which } from "../sys/program";
 import type { ProviderQuotaMap } from "../telemetry/provider-quota";
 import { probe, processAdmission } from "./admission";
-import { nativeOs } from "./test";
+import { nativeOs } from "./manifest";
 
 /** What `quest gate admit --probe` prints. */
 export type HostProbe = ReturnType<typeof probe> & {

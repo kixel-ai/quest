@@ -20,7 +20,7 @@ import {
 	MANIFEST_FILE,
 	parse,
 } from "@kixel-ai/quest-core";
-import { manifestProblems, type RootFile } from "../ci/test";
+import { manifestProblems, type RootFile } from "../ci/manifest";
 import { type CommittedSource, committedSources, hasQuests } from "../quest/tree";
 import { git } from "../sys/git";
 import { conflicted } from "./land";

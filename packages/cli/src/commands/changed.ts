@@ -32,7 +32,7 @@ export function registerChanged(cli: Cli): void {
 				options: { base?: boolean; mergeBase?: boolean; null?: boolean; offline?: boolean },
 			) => {
 				const { changes, mergeBase, resolveBase } = await import("../ci/changed");
-				const { rootManifest } = await import("../ci/test");
+				const { rootManifest } = await import("../ci/manifest");
 				const { git } = await import("../sys/git");
 				const top = git(root(), ["rev-parse", "--show-toplevel"]);
 				const ref = resolveBase(top, explicit, process.env, {

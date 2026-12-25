@@ -29,7 +29,7 @@ import { agyHook, hook } from "../src/quest/hooks";
 import { ROUTING_AGE, reachBranch, readRole, readRouting, saveRouting, saveStarted } from "../src/review/routing";
 import { diskResponseCache } from "../src/sys/response-cache";
 import { digest } from "../src/sys/user-config";
-import { type FlushDependencies, flush, RECORDS_INTERVAL, schedule, startFlush } from "../src/telemetry/flush";
+import { type FlushDependencies, flush, schedule } from "../src/telemetry/flush";
 import { catalogDigest } from "../src/telemetry/prices";
 import * as staleness from "../src/telemetry/release";
 import {
@@ -46,6 +46,7 @@ import {
 	writeFailure,
 } from "../src/telemetry/send";
 import type { Session } from "../src/telemetry/sessions";
+import { RECORDS_INTERVAL, startFlush } from "../src/telemetry/start-flush";
 import { ingestPath } from "../src/telemetry/tokens";
 import { run, tempDir } from "./fixture";
 import { configureIngest } from "./kixel-fakes";
@@ -2217,13 +2218,13 @@ test.each([
 		stubEnv("CODEX_THREAD_ID", "coordinator");
 		stubEnv("CLAUDE_CODE_SESSION_ID", undefined);
 		try {
-			expect(run(...brief, ...flags).stderr).toContain("this session runs in codex, not claude");
+			expect((await run(...brief, ...flags)).stderr).toContain("this session runs in codex, not claude");
 			stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
-			const unbound = run(...brief, ...flags);
+			const unbound = await run(...brief, ...flags);
 			expect(unbound.code).toBe(2);
 			expect(unbound.stderr).toContain("with the Quest hook installed");
-			expect(run(...brief, ...flags, "--claude-session", "sub")).toEqual({ code: 0, stdout: "", stderr: "" });
-			const invalid = run(...brief, "--arm", "A", "--claude-session", "sub");
+			expect(await run(...brief, ...flags, "--claude-session", "sub")).toEqual({ code: 0, stdout: "", stderr: "" });
+			const invalid = await run(...brief, "--arm", "A", "--claude-session", "sub");
 			expect(invalid.code).toBe(2);
 			expect(invalid.stderr).toContain("holds an arm or a cohort alone");
 		} finally {
@@ -2262,24 +2263,24 @@ test("a session's recorded role, with or without a routing, is the one its recor
 	stubEnv("CLAUDE_CODE_SESSION_ID", undefined);
 	stubEnv("CODEX_THREAD_ID", undefined);
 	try {
-		expect(route("--role", "planning").stderr).toContain("the environment names no agent session");
+		expect((await route("--role", "planning")).stderr).toContain("the environment names no agent session");
 		stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
-		expect(route("--role", "planning").stderr).toContain("with the Quest hook installed");
+		expect((await route("--role", "planning")).stderr).toContain("with the Quest hook installed");
 		// Its hook names a Claude Code session even where a Codex one started it.
 		stubEnv("CODEX_THREAD_ID", "outer");
-		expect(route("--role", "planning").stderr).toContain("sessions of claude and codex");
+		expect((await route("--role", "planning")).stderr).toContain("sessions of claude and codex");
 		for (const flags of [
 			["--role", "coordinating", "--claude-session", "s1"],
 			[...routing, "--role", "iterating", "--claude-session", "sub"],
 			[...routing, "--claude-session", "plain"],
 		])
-			expect(route(...flags)).toEqual({ code: 0, stdout: "", stderr: "" });
+			expect(await route(...flags)).toEqual({ code: 0, stdout: "", stderr: "" });
 		for (const flags of [[], ["--size", "M"], ["--role", "planning", "--size", "M"], ["--role", "breaking"]])
-			expect(route(...flags, "--claude-session", "s1").code).toBe(2);
+			expect((await route(...flags, "--claude-session", "s1")).code).toBe(2);
 		stubEnv("CLAUDE_CODE_SESSION_ID", undefined);
 		stubEnv("CODEX_THREAD_ID", undefined);
 		stubEnv("ANTIGRAVITY_CONVERSATION_ID", "c1");
-		expect(route("--role", "reviewing").code).toBe(0);
+		expect((await route("--role", "reviewing")).code).toBe(0);
 		expect(readRole(env, "agy", "c1")).toBe("reviewing");
 	} finally {
 		unstubAllEnvs();
@@ -2877,7 +2878,7 @@ test("a scheduler rechecks the request after losing the pass lock to a flush run
 	expect(log).toEqual([]);
 });
 
-test("a route takes its harness from the calling session, and its entry in any one form", () => {
+test("a route takes its harness from the calling session, and its entry in any one form", async () => {
 	const env = home();
 	const cwd = checkout();
 	const route = (...flags: string[]) => run("--root", cwd, "records", "route", "--size", "S", ...flags);
@@ -2894,7 +2895,7 @@ test("a route takes its harness from the calling session, and its entry in any o
 			["json", ["--json", json]],
 		] as const) {
 			stubEnv("ANTIGRAVITY_CONVERSATION_ID", session);
-			expect(route(...flags)).toEqual({ code: 0, stdout: "", stderr: "" });
+			expect(await route(...flags)).toEqual({ code: 0, stdout: "", stderr: "" });
 			expect(readRouting(env, "agy", session)?.picked).toEqual(entry);
 		}
 		stubEnv("ANTIGRAVITY_CONVERSATION_ID", "refused");
@@ -2907,23 +2908,25 @@ test("a route takes its harness from the calling session, and its entry in any o
 			["--json", JSON.stringify({ ...entry, extra: 1 })],
 			["--json", "{"],
 		])
-			expect(route(...flags).code).toBe(2);
-		expect(route("--entry", "claude/claude-opus-5-6/medium").stderr).toContain("runs in agy, not claude");
+			expect((await route(...flags)).code).toBe(2);
+		expect((await route("--entry", "claude/claude-opus-5-6/medium")).stderr).toContain("runs in agy, not claude");
 		// Claude Code's hook names the caller, whatever else the environment inherited.
 		const claude = ["--claude-session", "c1"];
-		expect(route("--entry", listed, ...claude).stderr).toContain("runs in claude, not agy");
-		expect(route("--entry", "claude/claude-opus-5-6/medium", ...claude).code).toBe(0);
+		expect((await route("--entry", listed, ...claude)).stderr).toContain("runs in claude, not agy");
+		expect((await route("--entry", "claude/claude-opus-5-6/medium", ...claude)).code).toBe(0);
 		expect(readRouting(env, "claude", "c1")?.picked.harness).toBe("claude");
 		// Among several sessions with no hook, only the call itself can say which is calling.
 		stubEnv("CODEX_THREAD_ID", "outer");
-		expect(route("--model", entry.model, "--effort", entry.effort).stderr).toContain("sessions of codex and agy");
+		expect((await route("--model", entry.model, "--effort", entry.effort)).stderr).toContain(
+			"sessions of codex and agy",
+		);
 		expect(readRouting(env, "agy", "refused")).toBeNull();
-		expect(route("--entry", listed).code).toBe(0);
+		expect((await route("--entry", listed)).code).toBe(0);
 		expect(readRouting(env, "agy", "refused")?.picked).toEqual(entry);
 		const role = (harness: string) =>
 			run("--root", cwd, "records", "route", "--role", "coordinating", "--harness", harness);
-		expect(role("claude").code).toBe(2);
-		expect(role("agy").code).toBe(0);
+		expect((await role("claude")).code).toBe(2);
+		expect((await role("agy")).code).toBe(0);
 		expect(readRole(env, "agy", "refused")).toBe("coordinating");
 	} finally {
 		unstubAllEnvs();

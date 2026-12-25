@@ -9,7 +9,8 @@ import { join, resolve } from "node:path";
 import { MANIFEST_FILE } from "@kixel-ai/quest-core";
 import { git } from "../sys/git";
 import { requireProgram, which } from "../sys/program";
-import { inDevShell, nativeOs, rootManifest } from "./test";
+import { nativeOs, rootManifest } from "./manifest";
+import { inDevShell } from "./test";
 
 /** Format the repository holding `root`, passing `args` on, and return the formatter's exit status. */
 export function fmt(root: string, args: string[], env: NodeJS.ProcessEnv): number {

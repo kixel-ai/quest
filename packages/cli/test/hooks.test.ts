@@ -1299,18 +1299,18 @@ test("hook refuses malformed input and events it does not handle", () => {
 	expect(() => hook({ hook_event_name: "Notification", cwd: "/" })).toThrow("quest setup");
 });
 
-test("quest context prints the rules for a hookless harness, lists its packs, and prints them by name", () => {
+test("quest context prints the rules for a hookless harness, lists its packs, and prints them by name", async () => {
 	const root = tempDir();
-	expect(run("--root", root, "context").stdout).toBe(`${CONTEXT}\n${CHECKED_CONTEXT}`);
-	const list = run("--root", root, "context", "--list").stdout;
+	expect((await run("--root", root, "context")).stdout).toBe(`${CONTEXT}\n${CHECKED_CONTEXT}`);
+	const list = (await run("--root", root, "context", "--list")).stdout;
 	expect(list).toContain("pr - Pull request hygiene");
 	expect(list).toContain("rust - Rust crate conventions");
-	expect(run("--root", root, "context", "Rust", "perf").stdout).toBe(contextPacks(["perf", "rust"]));
-	expect(run("--root", root, "context", "pr").stdout).toStartWith("## PR hygiene\n");
-	const missing = run("--root", root, "context", "nope");
+	expect((await run("--root", root, "context", "Rust", "perf")).stdout).toBe(contextPacks(["perf", "rust"]));
+	expect((await run("--root", root, "context", "pr")).stdout).toStartWith("## PR hygiene\n");
+	const missing = await run("--root", root, "context", "nope");
 	expect(missing.code).toBe(2);
 	expect(missing.stderr).toContain("no context pack named nope");
-	expect(run("--root", root, "context", "--list", "rust").stderr).toContain("--list takes no names");
+	expect((await run("--root", root, "context", "--list", "rust")).stderr).toContain("--list takes no names");
 });
 
 test("Stop hook emits a rotation notice when the session is cached as runaway and ignores stale or other sessions", () => {

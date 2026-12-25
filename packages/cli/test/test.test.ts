@@ -29,8 +29,9 @@ import {
 } from "@kixel-ai/quest-core";
 import { waitFor } from "@kixel-ai/quest-test-support/stubs";
 import { resolveBase } from "../src/ci/changed";
+import { manifestProblems, nativeOs } from "../src/ci/manifest";
 import { DEV_SHELL_ENV_SCHEMA_VERSION, nixSystem } from "../src/ci/task-cache";
-import { manifestProblems, nativeOs, test as questTest, type TestOptions } from "../src/ci/test";
+import { test as questTest, type TestOptions } from "../src/ci/test";
 import { main } from "../src/main";
 import { pathExecutable } from "../src/sys/program";
 import { supervise } from "../src/sys/supervise";

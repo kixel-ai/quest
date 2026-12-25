@@ -513,7 +513,7 @@ function phase(dir: string, leaf: string): string[] {
 	return just(dir, `bash ${quote(script)}`);
 }
 
-describe.each(owners)("an owner using %s", (_name, run) => {
+describe.each(owners)("an owner using %s", async (_name, run) => {
 	test("keeps the exact exit status and stops descendants left behind", async () => {
 		const { command, pid } = descendant(tempDir(), "exit 7");
 		expect(await run(command, process.env, cancellation().cancel)).toBe(7);
@@ -658,7 +658,7 @@ function outermostUnderJust(dir: string, command: string[]) {
 	};
 }
 
-describe.skipIf(process.platform === "win32")("an outermost gate owning a process group under Just", () => {
+describe.skipIf(process.platform === "win32")("an outermost gate owning a process group under Just", async () => {
 	test("takes Just's copy of a SIGTERM it already handled as the same cancellation", async () => {
 		const dir = tempDir();
 		const leaf = signalled(dir, ["SIGTERM"], 200);
@@ -703,7 +703,7 @@ describe.skipIf(process.platform === "win32")("an outermost gate owning a proces
 	});
 });
 
-describe.if(process.platform === "linux")("a systemd scope", () => {
+describe.if(process.platform === "linux")("a systemd scope", async () => {
 	test("also stops a descendant that left its process group", async () => {
 		const { command, pid } = descendant(tempDir(), "exit 3", { leave: true });
 		expect(await supervise(command, process.env, cancellation().cancel, { unit: scopeUnit() })).toBe(3);
@@ -727,7 +727,7 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
 	});
 });
 
-describe.skipIf(process.platform === "win32")("a gate's own cancellation", () => {
+describe.skipIf(process.platform === "win32")("a gate's own cancellation", async () => {
 	test("at its deadline, stops a descendant that ignores SIGTERM once its grace ends", async () => {
 		const dir = tempDir();
 		const { stdout, status } = spawnSync(
@@ -910,7 +910,7 @@ test("the checkout's Bun config hands a gated command no .env files from its dir
 	expect(seen).not.toHaveProperty("LEAK");
 });
 
-describe.if(process.platform === "win32")("a job object", () => {
+describe.if(process.platform === "win32")("a job object", async () => {
 	test("keeps the exact exit status and stops a detached descendant", async () => {
 		const { command, pid } = detached(tempDir(), "process.exit(7);");
 		expect(await job(command, process.env, cancellation().cancel)).toBe(7);
@@ -948,7 +948,7 @@ describe.if(process.platform === "win32")("a job object", () => {
 	});
 });
 
-describe.skipIf(process.platform === "win32")("a process group", () => {
+describe.skipIf(process.platform === "win32")("a process group", async () => {
 	test("delivers SIGINT once to a command under a nested gate", async () => {
 		const leaf = signalled(tempDir(), ["SIGINT"], 200);
 		const { stop, cancel } = cancellation();
@@ -1039,15 +1039,15 @@ test("the gated command keeps its own flags, even ones Quest also parses", () =>
 });
 
 test("global options after gate keep working", async () => {
-	expect(run("gate", "--version").stdout).toMatch(/^quest /);
+	expect((await run("gate", "--version")).stdout).toMatch(/^quest /);
 	stubEnv("QUEST_GATE_ADMITTED", "1");
 	const out = { stdout: () => {}, stderr: () => {} };
 	expect(await main(["gate", "--root", ".", process.execPath, "-e", "process.exit(5)"], out)).toBe(5);
 });
 
-test("gate has command help and requires an executable", () => {
-	expect(run("gate", "--help").stdout).toContain("Arguments forwarded verbatim");
-	expect(run("gate").code).toBe(2);
+test("gate has command help and requires an executable", async () => {
+	expect((await run("gate", "--help")).stdout).toContain("Arguments forwarded verbatim");
+	expect((await run("gate")).code).toBe(2);
 });
 
 test("gate accepts a deadline before the command and passes its own 124 through", async () => {
@@ -1059,14 +1059,14 @@ test("gate accepts a deadline before the command and passes its own 124 through"
 		"echo",
 		"--timeout",
 	]);
-	expect(run("gate", "--timeout=0s", "echo").code).toBe(2);
+	expect((await run("gate", "--timeout=0s", "echo")).code).toBe(2);
 	stubEnv("QUEST_GATE_ADMITTED", "1");
 	expect(await gate([process.execPath, "-e", "process.exit(124)"])).toBe(124);
 	expect(await gate([process.execPath, "-e", "setInterval(() => {}, 1000)"], { timeout: 20 })).toBe(124);
 });
 
-test("gate rejects unknown options before the executable and forwards flags after it", () => {
-	const result = run("gate", "--host", process.execPath, "-e", "process.exit(0)");
+test("gate rejects unknown options before the executable and forwards flags after it", async () => {
+	const result = await run("gate", "--host", process.execPath, "-e", "process.exit(0)");
 	expect(result.code).toBe(2);
 	expect(result.stderr).toContain("unknown option '--host'");
 	expect(argumentBoundary(["gate", "--unknown", "ls"])).toEqual(["gate", "--unknown", "ls"]);

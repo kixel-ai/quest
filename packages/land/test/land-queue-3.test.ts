@@ -211,7 +211,7 @@ describe("the watcher's own batch-and-bisect queue", () => {
 		const commits = git(checkout, "rev-list", "--reverse", `${forge.main()}..${queued(forge)!}`).split("\n");
 		for (const [index, commit] of commits.entries()) {
 			git(checkout, "checkout", "--quiet", "--detach", commit);
-			const result = run(
+			const result = await run(
 				"--root",
 				checkout,
 				"check",
