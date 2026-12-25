@@ -225,7 +225,11 @@ export async function pullRequestStatus(
 	status.author = await access;
 	// The review that counts is a writer's `quest review` status, as the land gate reads it, so no edit of the body drops it.
 	const pull = { ...pr, base: baseRef };
-	const reading = { report: true, merged: first!.state === "MERGED" };
+	const reading = {
+		report: true,
+		merged: first!.state === "MERGED",
+		allowGenerated: status.author?.access === "write",
+	};
 	const reviews = fresh && known.reviews !== undefined ? known.reviews : await reviewStatuses(github, pull);
 	const { counted, skipped, unread } = await countedReview(github, pull, head, reviews, reading);
 	const where = `${pr.owner}/${pr.repo}#${pr.number}`;

@@ -2,8 +2,8 @@
 
 import { describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { commit, git, gitRoutes } from "@kixel-ai/quest-core/test/git-history";
 import { GitHubReader } from "@kixel-ai/quest-github/client";
 import { history } from "@kixel-ai/quest-github/history";
@@ -49,6 +49,19 @@ const refuse = () => {
 /** Whether a review of `reviewed` carries to `head`, on the base `main`, with every commit already in `dir`. */
 const carries = (dir: string, reviewed: string, head = git(dir, "rev-parse", "HEAD")) =>
 	baseMergeReaches(dir, refuse)({ repository: PROJECT, head, base: git(dir, "rev-parse", "main"), reviewed });
+
+/** Whether a review of `reviewed` carries to `HEAD` where the base's merges may regenerate files. */
+const regenerates = (dir: string, reviewed: string) =>
+	baseMergeReaches(
+		dir,
+		refuse,
+	)({
+		repository: PROJECT,
+		head: git(dir, "rev-parse", "HEAD"),
+		base: git(dir, "rev-parse", "main"),
+		reviewed,
+		allowGenerated: true,
+	});
 
 /** `git merge-file`'s clean merge of three texts, or null when it conflicts. */
 function mergeFile(ours: string, base: string, theirs: string): string | null {
@@ -309,6 +322,217 @@ describe("a review does not carry", () => {
 		git(dir, "switch", "-q", "main");
 		git(dir, "merge", "-q", "--ff-only", "pr");
 		expect(await carries(dir, head, merged)).toBe(false);
+	});
+});
+
+describe("a merge that regenerates files", () => {
+	const manifest = (...paths: string[]) =>
+		`[land.generated]\npaths = ${JSON.stringify(paths)}\ncommand = ["regenerate"]\n`;
+
+	/**
+	 * A PR and a base that each edit `a.txt` apart, over `files` and what each side writes, with the base merged into
+	 * the PR and `HEAD` that merge, holding `result` too.
+	 */
+	function regenerated(
+		files: Record<string, string | Uint8Array | null>,
+		ours: Record<string, string | Uint8Array | null>,
+		theirs: Record<string, string | Uint8Array | null>,
+		result: Record<string, string | null>,
+	) {
+		const dir = repository();
+		commit(dir, { "a.txt": lines(), "b.txt": "b\n", ...files });
+		git(dir, "switch", "-q", "-c", "pr");
+		const head = commit(dir, { "a.txt": lines({ 5: "ours" }), ...ours });
+		git(dir, "switch", "-q", "main");
+		commit(dir, { "a.txt": lines({ 7: "theirs" }), ...theirs });
+		git(dir, "switch", "-q", "pr");
+		const clean = mergeMain(dir, true);
+		write(dir, result);
+		conclude(dir);
+		return { dir, head, clean };
+	}
+
+	/** Write each of `files` in the work tree, or remove it when null. */
+	function write(dir: string, files: Record<string, string | null>): void {
+		for (const [path, text] of Object.entries(files)) {
+			if (text === null) rmSync(join(dir, path), { force: true });
+			else {
+				mkdirSync(dirname(join(dir, path)), { recursive: true });
+				writeFileSync(join(dir, path), text);
+			}
+		}
+	}
+
+	const DECLARED = { "quest.toml": manifest("gen.lock", "gen"), "gen.lock": "base\n" };
+
+	test("carries where allowed across one and across several, and never where not", async () => {
+		const { dir, head, clean } = regenerated(DECLARED, {}, {}, { "gen.lock": "both\n", "gen/new.txt": "new\n" });
+		expect(clean).toBe(true);
+		const ask = baseMergeReaches(dir, refuse);
+		const asked = { repository: PROJECT, base: git(dir, "rev-parse", "main"), reviewed: head };
+		const at = { ...asked, head: git(dir, "rev-parse", "HEAD") };
+		// One check answers both ways, whichever is asked first.
+		expect(await ask({ ...at, allowGenerated: true })).toBe(true);
+		expect(await ask(at)).toBe(false);
+		expect(await ask({ ...at, allowGenerated: true })).toBe(true);
+		git(dir, "switch", "-q", "main");
+		commit(dir, { "c.txt": "c\n" });
+		git(dir, "switch", "-q", "pr");
+		mergeMain(dir, true);
+		write(dir, { "gen.lock": null });
+		conclude(dir);
+		expect(await regenerates(dir, head)).toBe(true);
+		expect(await carries(dir, head)).toBe(false);
+	});
+
+	test("carries across conflicts in generated files, whatever their merge attribute", async () => {
+		const bytes = (last: number) => new Uint8Array([0, 1, last]);
+		const files = {
+			...DECLARED,
+			".gitattributes": "gen/attributed.txt -merge\n",
+			"gen/attributed.txt": "base\n",
+			"gen/binary": bytes(1),
+			"gen/deleted.txt": "base\n",
+		};
+		const { dir, head, clean } = regenerated(
+			files,
+			{ "gen.lock": "ours\n", "gen/attributed.txt": "ours\n", "gen/binary": bytes(2), "gen/deleted.txt": null },
+			{
+				"gen.lock": "theirs\n",
+				"gen/attributed.txt": "theirs\n",
+				"gen/binary": bytes(3),
+				"gen/deleted.txt": "theirs\n",
+			},
+			{ "gen.lock": "both\n", "gen/attributed.txt": "both\n", "gen/binary": "both\n", "gen/deleted.txt": "both\n" },
+		);
+		expect(clean).toBe(false);
+		expect(await regenerates(dir, head)).toBe(true);
+		expect(await carries(dir, head)).toBe(false);
+	});
+
+	test("carries across a generated conflict beside one the quest driver resolved", async () => {
+		const quest = (...names: string[]) =>
+			`# [S] X\n\n## Goal\n\nDo x.\n\n## Related\n\n${names.map((name) => `- [${name}](/quest/${name}.md)\n`).join("")}`;
+		const files = { ...DECLARED, ".gitattributes": "quest/** merge=quest\n", "quest/x.md": quest("a", "b", "c") };
+		const ours = { "gen.lock": "ours\n", "quest/x.md": quest("a", "b", "x", "c") };
+		const theirs = { "gen.lock": "theirs\n", "quest/x.md": quest("a", "c") };
+		const { dir, head } = regenerated(files, ours, theirs, { "gen.lock": "both\n" });
+		expect(git(dir, "show", "HEAD:quest/x.md")).toBe(quest("a", "x", "c").trimEnd());
+		expect(await regenerates(dir, head)).toBe(true);
+		const other = regenerated(files, ours, theirs, { "gen.lock": "both\n", "quest/x.md": quest("a", "c", "x") });
+		expect(await regenerates(other.dir, other.head)).toBe(false);
+	});
+
+	test("does not carry a change to any other file, or a conflict in one", async () => {
+		const edits: Record<string, string>[] = [
+			{ "b.txt": "evil\n" },
+			{ "gen.lock.txt": "evil\n" },
+			{ "a.txt": lines({ 5: "ours", 9: "mine" }) },
+		];
+		for (const edit of edits) {
+			const { dir, head } = regenerated(DECLARED, {}, {}, { "gen.lock": "both\n", ...edit });
+			expect(await regenerates(dir, head)).toBe(false);
+		}
+		const { dir, head } = regenerated(
+			DECLARED,
+			{ "b.txt": "ours\n", "gen.lock": "ours\n" },
+			{ "b.txt": "theirs\n", "gen.lock": "theirs\n" },
+			{ "b.txt": "theirs\n", "gen.lock": "both\n" },
+		);
+		expect(await regenerates(dir, head)).toBe(false);
+	});
+
+	test("does not carry a workflow, an action, or a code owners file, changed or in conflict", async () => {
+		for (const path of [".github/workflows/ci.yml", ".github/actions/a/action.yml", ".github/CODEOWNERS"]) {
+			const files = { "quest.toml": manifest(".github"), [path]: "base\n", ".github/other.txt": "base\n" };
+			const changed = regenerated(files, {}, {}, { [path]: "both\n" });
+			expect(await regenerates(changed.dir, changed.head)).toBe(false);
+			const clash = regenerated(files, { [path]: "ours\n" }, { [path]: "theirs\n" }, { [path]: "theirs\n" });
+			expect(await regenerates(clash.dir, clash.head)).toBe(false);
+			const other = regenerated(files, {}, {}, { ".github/other.txt": "both\n" });
+			expect(await regenerates(other.dir, other.head)).toBe(true);
+		}
+	});
+
+	test("does not carry a submodule at a generated path, added or in conflict", async () => {
+		const { dir, reviewed: head } = reviewed();
+		git(dir, "switch", "-q", "main");
+		commit(dir, DECLARED);
+		git(dir, "switch", "-q", "pr");
+		mergeMain(dir, true);
+		git(dir, "update-index", "--add", "--cacheinfo", `160000,${head},gen/sub`);
+		git(dir, "commit", "-q", "--no-edit");
+		expect(await regenerates(dir, head)).toBe(false);
+
+		const clash = repository();
+		const root = commit(clash, { ...DECLARED, "b.txt": "b\n" });
+		const pin = (sha: string) => {
+			git(clash, "update-index", "--add", "--cacheinfo", `160000,${sha},gen/sub`);
+			git(clash, "commit", "-q", "-m", "pin");
+			return git(clash, "rev-parse", "HEAD");
+		};
+		const first = pin(root);
+		git(clash, "switch", "-q", "-c", "pr");
+		const own = pin("1".repeat(40));
+		git(clash, "switch", "-q", "main");
+		const main = pin("2".repeat(40));
+		expect(git(clash, "merge-base", own, main)).toBe(first);
+		// The merge settles the conflict with an ordinary file.
+		git(clash, "switch", "-q", "--detach", main);
+		git(clash, "update-index", "--force-remove", "gen/sub");
+		const tree = git(clash, "write-tree");
+		git(clash, "switch", "-q", "-f", "pr");
+		const merge = git(clash, "commit-tree", tree, "-p", own, "-p", main, "-m", "merge");
+		git(clash, "reset", "-q", "--hard", merge);
+		expect(await regenerates(clash, own)).toBe(false);
+	});
+
+	test("does not carry a moved submodule that .gitmodules hides from diffs", async () => {
+		const dir = repository();
+		const pin = (sha: string) => git(dir, "update-index", "--add", "--cacheinfo", `160000,${sha},sub`);
+		commit(dir, { ".gitmodules": '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n' });
+		mkdirSync(join(dir, "sub"));
+		pin("1".repeat(40));
+		git(dir, "commit", "-q", "-m", "pin");
+		git(dir, "switch", "-q", "-c", "pr");
+		git(dir, "commit", "-q", "--allow-empty", "-m", "ours");
+		const head = git(dir, "rev-parse", "HEAD");
+		git(dir, "switch", "-q", "main");
+		git(dir, "commit", "-q", "--allow-empty", "-m", "theirs");
+		git(dir, "switch", "-q", "pr");
+		expect(mergeMain(dir, true)).toBe(true);
+		pin("2".repeat(40));
+		git(dir, "commit", "-q", "-m", "merge");
+		expect(git(dir, "rev-parse", "HEAD:sub")).toBe("2".repeat(40));
+		expect(await carries(dir, head)).toBe(false);
+		expect(await regenerates(dir, head)).toBe(false);
+	});
+
+	test("does not carry paths only the PR declares, or a base manifest that does not parse", async () => {
+		const plain = { "gen.lock": "base\n" };
+		const added = regenerated(plain, { "quest.toml": manifest("gen.lock") }, {}, { "gen.lock": "both\n" });
+		expect(await regenerates(added.dir, added.head)).toBe(false);
+		const widened = regenerated(DECLARED, { "quest.toml": manifest("gen.lock", "b.txt") }, {}, { "b.txt": "evil\n" });
+		expect(await regenerates(widened.dir, widened.head)).toBe(false);
+		const invalid = { ...plain, "quest.toml": `${manifest("gen.lock")}unknown = 1\n` };
+		const broken = regenerated(invalid, {}, {}, { "gen.lock": "both\n" });
+		expect(await regenerates(broken.dir, broken.head)).toBe(false);
+		// The strict check still applies.
+		const strict = regenerated(invalid, {}, {}, {});
+		expect(await regenerates(strict.dir, strict.head)).toBe(true);
+	});
+
+	test("does not carry a directory rename git only suggests, even within generated paths", async () => {
+		const files = { ...DECLARED, "gen/old/x.txt": lines(), "gen/old/y.txt": lines({ 1: "y" }) };
+		const moved = {
+			"gen/old/x.txt": null,
+			"gen/old/y.txt": null,
+			"gen/new/x.txt": lines(),
+			"gen/new/y.txt": lines({ 1: "y" }),
+		};
+		const { dir, head, clean } = regenerated(files, moved, { "gen/old/z.txt": "z\n" }, {});
+		expect(clean).toBe(false);
+		expect(await regenerates(dir, head)).toBe(false);
 	});
 });
 

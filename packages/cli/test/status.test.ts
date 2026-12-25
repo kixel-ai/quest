@@ -1178,6 +1178,25 @@ describe("the review record", () => {
 		}
 	});
 
+	test("lets a merge of the base regenerate files only where the author can push", async () => {
+		for (const [login, state] of [
+			["writer", "diff-identical"],
+			["stranger", "stale"],
+		] as const) {
+			const found = await read(
+				{
+					statuses: { [B]: passed(B) },
+					diffs: { [A]: "a diff", [B]: "another diff" },
+					permissions: { maintainer: "admin", writer: "write", stranger: "read" },
+					baseMergeReaches: async ({ allowGenerated }) => allowGenerated === true,
+				},
+				{ author: { __typename: "User", login }, authorAssociation: "NONE" },
+			);
+			expect(found.record).toBe(`review-record ${state} ${B} local-review`);
+			expect(found.status.securityPass).toBe(login === "writer" ? null : "missing");
+		}
+	});
+
 	test("carries across clean merges of the base, whose diff text changed, checked in the local clone", async () => {
 		const text = (edits: Record<number, string>) =>
 			Array.from({ length: 20 }, (_, i) => `${edits[i + 1] ?? i + 1}\n`).join("");
