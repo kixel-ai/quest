@@ -8,7 +8,7 @@ Non-goals: changing how `quest test` runs Nix tasks, changing `quest cache push`
 
 ## Plan
 
-Decided 2026-12-25 (maintainer, `/quest-plan`, amending the 2026-11-26 rule in [quest/README.md](/quest/README.md)): ✅ derive `flake.nix` and `nix.kixel.quest` validation in `manifestProblems()` from the features `quest.toml` actually declares (rejected: dropping the `nix.kixel.quest` check from `quest check` entirely; keeping `quest.toml` Nix+Kixel-only and only editing docs).
+Decided 2026-12-25 (maintainer, `/quest-plan`, amending the 2026-11-26 rule in [unified Nix CI](/docs/decisions/2026-11-26-nix-ci-and-caches.md)): ✅ derive `flake.nix` and `nix.kixel.quest` validation in `manifestProblems()` from the features `quest.toml` actually declares (rejected: dropping the `nix.kixel.quest` check from `quest check` entirely; keeping `quest.toml` Nix+Kixel-only and only editing docs).
 
 Implementation:
 

@@ -1,0 +1,16 @@
+# Trial, expand, then remove pre-start advice
+
+Status: Partly superseded
+
+Superseded by:
+
+- [Delete risk tiers and shipped audits, then the diff-size bump](2026-12-10-delete-risk-tiers.md)
+- [Retire the review courtroom, `quest advise`, and the Neon reviewer](2026-12-24-retire-review-courtroom.md)
+
+## Record
+
+Amended 2026-12-09 (maintainer, [kixel-ai/quest#1718](https://github.com/kixel-ai/quest/pull/1718)): ✅ Run pre-start `quest advise --quest <path>` on ready `code` quests in a deterministic 75/25 A/B (`advise: true` in `quest unblocked --json`: 75% of `L`/`XL`, 25% of `M`, 0% of `XS`/`S` and `advice` quests; hashed independently via `plan-advice:<path>`), weaken settled maintainer decisions across `quest advise`, tiebreaker, and `assets/CONTEXT.md` so Neon and agents freely challenge and relitigate them when codebase reality clashes or a meaningfully simpler long-term alternative exists, ship recurring `brainstorm` as a built-in `## Audit` (routes to `advice` = Neon; amended 2026-12-10 below: shipped audits deleted), and default to two-bucket 75/25 A/Bs across Quest experiments (documented in `AGENTS.md`). Backed by a 15-PR `moq-dev/moq` M+ replay eval catching 9/10 painful PRs (including exact mid-PR `quest advise` picks, maintainer reversals, and post-merge escapes) at $1.22 avg on M / $3.62 on L vs $758+ spent on those 10 PRs (rejected: 100% M+ without a control bucket; putting Neon back on routine code review; forcing recursive `quest review` PR loops on non-fork plan refinements).
+
+Amended 2026-12-13 (maintainer): ✅ Raise `M` pre-start `quest advise --quest <path>` share in `PLAN_ADVICE_SHARE` from 25% (`64/256`) to 75% (`192/256`, matching `L`/`XL`, keeping a 25% control arm through the 2026-12-24 readout in plan-advice-readout.md). Backed by a 3.3-day ClickHouse A/B audit (262 `M` / 103 `L`+`XL` PRs since `#1718`, validated against a 722-PR pre-`#1718` placebo and `(size × repo)` fixed effects): total spend was cost-neutral (`-$0.44` API / `+$0.007` `$200/mo` sub-effective pooled ITT; `M` `-$0.76` API / `+$0.000` sub) as upfront advice (`~$2.04` API/call) was offset by lower post-review tiebreaker (`-$0.58`, `p = 0.013`), iterate, and review spend, alongside lower Round-1 findings (`-1.55`, `p = 0.002`), Round-1 fixed bugs on `M` (`1.55` vs `2.15`), and mid-PR maintainer checkpoints (`-15.8pp`, `z = -2.72`) (rejected: 50/50 split on `M`, which trades away immediate benefit and diverges from the 75/25 default).
+
+Amended 2026-12-15 (maintainer): ✅ Remove pre-start `quest advise --quest <path>` entirely (`PLAN_ADVICE_SHARE`, `preStartAdvice`, `quest advise --quest`, `--plan-advice`, the `advise` JSON field, skill hooks, and `plan-advice-*` dashboard cohorts), superseding `#1718`'s pre-start critique A/B and the 2026-12-13 `M` expansion. Backed by a 797-PR ClickHouse ITT audit (2026-12-09–15): on `M` (69% of pre-start Gemini spend, `$362` over Dec 14–15), pre-start advice increased total PR cost by `+$2.89` (`p = 0.031`) with no downstream cost or round reduction; across all sizes, pre-start advice consumed 22.7% of Gemini (`agy`) burn (`$519` over 2 days) with duplicate calls (`89` extra runs) and `79` advised quests never opening PRs (rejected: keeping `L`/`XL` only).
