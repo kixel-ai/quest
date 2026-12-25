@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 
 import { isNpmPackageName, type ManifestTask, matches } from "@kixel-ai/quest-core";
-import type { WorkspaceMember } from "./task-cache";
+import { isTestEntry, type WorkspaceMember } from "./task-cache";
 
 /** One package of a JS workspace and everything its tests read. */
 export interface JsPackage extends WorkspaceMember {
@@ -328,7 +328,8 @@ export function jsWorkspace(top: string, listed: readonly string[], baseLock?: s
 
 	/**
 	 * What `seeds`, source files of the package in `dir`, read outside it: each path a relative literal names, and each
-	 * source file it reaches, followed through its own relative imports; and the workspace packages owning those.
+	 * source file it reaches but another package's test entry files, followed through its own relative imports; and the
+	 * workspace packages owning those.
 	 */
 	const scan = (dir: string, seeds: string[]): { reads: Set<string>; reached: Set<string> } => {
 		const reads = new Set<string>();
@@ -357,8 +358,9 @@ export function jsWorkspace(top: string, listed: readonly string[], baseLock?: s
 				if (stem !== path) reads.add(stem);
 				const source = sourceAt(path);
 				if (source === undefined || inside(source)) continue;
-				reads.add(source);
 				const from = owner(source);
+				if (from !== undefined && isTestEntry(source)) continue;
+				reads.add(source);
 				if (from !== undefined) reached.add(from);
 				if (!followed.has(source)) {
 					followed.add(source);
@@ -368,20 +370,22 @@ export function jsWorkspace(top: string, listed: readonly string[], baseLock?: s
 		}
 		return { reads, reached };
 	};
-	// What each package's sources read outside it, less its bench/, which only its own tests run, and what its bench/
-	// reads.
+	// What each package's sources read outside it, less its bench/ and test entry files, which only its own tests run,
+	// and what those read. A package nested in its directory keeps its own test entry files.
 	const scanned = new Map(
 		[...members].map(([name, { dir }]) => {
-			const own = [...sources].filter((path) => path.startsWith(`${dir}/`));
-			const bench = (path: string) => path.startsWith(`${dir}/bench/`);
+			const own = [...sources].filter(
+				(path) => path.startsWith(`${dir}/`) && (!isTestEntry(path) || owner(path) === name),
+			);
+			const testOnly = (path: string) => path.startsWith(`${dir}/bench/`) || isTestEntry(path);
 			return [
 				name,
 				{
 					shared: scan(
 						dir,
-						own.filter((path) => !bench(path)),
+						own.filter((path) => !testOnly(path)),
 					),
-					local: scan(dir, own.filter(bench)),
+					local: scan(dir, own.filter(testOnly)),
 				},
 			];
 		}),
@@ -412,6 +416,7 @@ export function jsWorkspace(top: string, listed: readonly string[], baseLock?: s
 			units: [...loads.keys()],
 			dirs: [...whole].map((each) => members.get(each)!.dir).sort(),
 			local: [`${dir}/bench`],
+			testsIn: dir,
 			reads: [...reads].sort(),
 			packages: external(loads).sort(),
 			unlisted: [],

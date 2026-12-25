@@ -225,6 +225,7 @@ test("a crate's closure takes every kind of its own dependencies, and only what 
 			units: ["app", "lib"],
 			dirs: ["app", "lib"],
 			local: ["app/benches"],
+			testsIn: null,
 			packages: ["serde 1.0.0 registry+https://github.com/rust-lang/crates.io-index [derive,std]"],
 			reads: [],
 			unlisted: [],
@@ -235,6 +236,7 @@ test("a crate's closure takes every kind of its own dependencies, and only what 
 			units: ["fixtures"],
 			dirs: ["lib/fixtures"],
 			local: ["lib/fixtures/benches"],
+			testsIn: null,
 			packages: [],
 			reads: [],
 			unlisted: [],
@@ -245,6 +247,7 @@ test("a crate's closure takes every kind of its own dependencies, and only what 
 			units: ["lib", "fixtures"],
 			dirs: ["lib", "lib/fixtures"],
 			local: ["lib/benches"],
+			testsIn: null,
 			packages: ["serde 1.0.0 registry+https://github.com/rust-lang/crates.io-index [derive,std]"],
 			reads: [],
 			unlisted: [],
@@ -325,6 +328,7 @@ const crateOf = (name: string, dirs: string[], local: string[] = []) => ({
 	id: `path+file:///repo/${name}#0.1.0`,
 	dirs,
 	local,
+	testsIn: null,
 	reads: [],
 	packages: [],
 	unlisted: [],
@@ -1054,7 +1058,7 @@ test.if(posix)("devShellEnvCache enforces 0700/0600 permissions and recovers fro
 	expect(readdirSync(dir).map((name) => readFileSync(join(dir, name), "utf8"))).toEqual([]);
 });
 
-/** `reads` as it was before memoizing the task's patterns, which the memoized one must agree with everywhere. */
+/** `reads` without memoizing the task's patterns, which the memoized one must agree with everywhere. */
 function readsReference(task: ManifestTask, invalidateAll: string[], unit: WorkspaceUnit | null) {
 	const inputs =
 		unit === null ? task.inputs : [...task.inputs, ...unit.member.units.flatMap((name) => task.unitInputs[name] ?? [])];
@@ -1068,10 +1072,12 @@ function readsReference(task: ManifestTask, invalidateAll: string[], unit: Works
 		if (inputs.some((pattern) => matches(pattern, path))) return true;
 		if (unit === null) return task.paths === null || task.paths.some((pattern) => matches(pattern, path));
 		if (WORKSPACE_SHARED[unit.kind].includes(path)) return true;
-		const { dirs, local, reads } = unit.member;
+		const { dirs, local, testsIn, reads } = unit.member;
+		const dir = owner(path);
+		if (testsIn !== null && dir !== undefined && ![testsIn, ...local].includes(dir) && matches("**/*.test.*", path))
+			return false;
 		if (mode === "160000" && [...dirs, ...local, ...reads].some((dir) => dir === path || dir.startsWith(`${path}/`)))
 			return true;
-		const dir = owner(path);
 		if (dir !== undefined && (dirs.includes(dir) || local.includes(dir))) return true;
 		const stem = path.replace(/\.[^./]*$/, "");
 		if (reads.some((each) => path === each || path.startsWith(`${each}/`) || stem === each)) return true;
@@ -1086,7 +1092,7 @@ function readsReference(task: ManifestTask, invalidateAll: string[], unit: Works
 		(own(path, mode) && !task.exclude.some((pattern) => matches(pattern, path)));
 }
 
-test("every unit reads exactly the files it read before the task's patterns were memoized", () => {
+test("every unit reads exactly the files it reads without memoizing the task's patterns", () => {
 	// A deterministic generator, so a failure reproduces from its seed.
 	let state = 0x9e3779b9;
 	const next = (n: number) => {
@@ -1134,6 +1140,7 @@ test("every unit reads exactly the files it read before the task's patterns were
 									units: some(unitNames, 2),
 									dirs: some(all, 2),
 									local: some(all, 1),
+									testsIn: kind === "js" ? pick(DIRS) : null,
 									reads: some(READS, 3),
 									packages: [],
 									unlisted: [],

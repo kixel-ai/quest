@@ -1220,6 +1220,11 @@ export interface WorkspaceMember {
 	dirs: string[];
 	/** The directories only its own tests read, such as its benchmarks. A change there selects no dependent. */
 	local: string[];
+	/**
+	 * Its directory, where each member's own `isTestEntry` files reach no dependent, so that it reads none of another
+	 * member's but those the task's inputs or unit_inputs name; null where a member's tests are its dependents' too.
+	 */
+	testsIn: string | null;
 	/** Paths outside its directories it reads: files, directories, or an import's path without its extension. */
 	reads: string[];
 	/** Each registry, git, or lock package it depends on, as its digest names it. */
@@ -1382,6 +1387,7 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 			units: [...seen].filter((id) => members.has(id)).map((id) => packages.get(id)!.name),
 			dirs: [...dirs].sort(),
 			local: [...layout.get(member)!.local].sort(),
+			testsIn: null,
 			reads: [],
 			packages: external.sort(),
 			unlisted: [...unlisted].sort(),
@@ -1435,6 +1441,11 @@ function taskFlags(task: ManifestTask, invalidateAll: string[]): (path: string) 
 	};
 }
 
+/** Whether `path` is a `*.test.*` file, a test runner's entry file rather than a helper another package may import. */
+export function isTestEntry(path: string): boolean {
+	return /[^/]\.test\.[^/]+$/.test(path);
+}
+
 /** The longest of `path`'s proper ancestor directories in `dirs`, or undefined. */
 function longestAncestor(dirs: ReadonlySet<string>, path: string): string | undefined {
 	for (let at = path.lastIndexOf("/"); at > 0; at = path.lastIndexOf("/", at - 1)) {
@@ -1464,7 +1475,7 @@ export function reads(
 		};
 	const unitInputs = unit.member.units.flatMap((name) => task.unitInputs[name] ?? []);
 	const all = new Set(unit.dirs);
-	const { dirs, local, reads } = unit.member;
+	const { dirs, local, testsIn, reads } = unit.member;
 	const owned = new Set([...dirs, ...local]);
 	const named = new Set(reads);
 	const shared = WORKSPACE_SHARED[unit.kind] as readonly string[];
@@ -1472,11 +1483,14 @@ export function reads(
 	const own = (path: string, mode: string, flags: number): boolean => {
 		if ((flags & INPUT) !== 0 || unitInputs.some((pattern) => matches(pattern, path))) return true;
 		if (shared.includes(path)) return true;
+		// The member owning it, with `""` for a root package.
+		const dir = longestAncestor(all, path) ?? (all.has("") ? "" : undefined);
+		// Another member's test entry file, even one its sources name.
+		if (testsIn !== null && dir !== undefined && dir !== testsIn && !local.includes(dir) && isTestEntry(path))
+			return false;
 		// A submodule holding one of the unit's directories or files, whose files Git lists only as its commit.
 		if (mode === "160000" && [...dirs, ...local, ...reads].some((dir) => dir === path || dir.startsWith(`${path}/`)))
 			return true;
-		// The member owning it, with `""` for a root package.
-		const dir = longestAncestor(all, path) ?? (all.has("") ? "" : undefined);
 		if (dir !== undefined && owned.has(dir)) return true;
 		// A file its sources name outside its tree, such as another package's source or a fixture, or one under a
 		// directory they name, or an import's file, which the source names without its extension.

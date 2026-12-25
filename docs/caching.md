@@ -236,7 +236,8 @@ dependencies as its `package.json` declares them, as `bun install
 --frozen-lockfile` checks. A change selects the packages whose files it
 touches, and the packages that depend on them through any kind of dependency,
 by name or through a `workspace:` path under an alias;
-a package's own `bench/` reaches that package alone. A change to the root
+a package's own `bench/` and `*.test.*` files reach that package alone, unless
+the task's `inputs` or `unit_inputs` name them. A change to the root
 `bun.lock` selects the packages whose locked closure it changes, resolving each
 again through the base's `bun.lock`, and takes every package when the base has
 no `bun.lock`, either does not parse, or they differ outside their packages and
@@ -262,12 +263,13 @@ testsuite outside the run's packages fails them all.
 Each package's digest reads:
 
 - its own directory, and those of the workspace packages it depends on, without
-  their dev-dependencies or their `bench/`
+  their dev-dependencies, their `bench/`, or their `*.test.*` files, though with
+  the helpers and fixtures beside those
 - the files its sources, and those of the workspace packages it depends on
-  but their `bench/`, name outside their directories by a relative path, such
-  as `../../cli/src/bin.ts` or a fixture directory, and each source file those
+  but their `bench/` and `*.test.*` files, name outside their directories by a
+  relative path, such as `../../cli/src/bin.ts` or a fixture directory, and each source file those
   import by a relative path in turn, wherever it lies, a `.js` specifier
-  loading its TypeScript source
+  loading its TypeScript source, but no other package's `*.test.*` file
 - the `bun.lock` packages its closure resolves to, and those of the root
   package and of each workspace package whose source it reaches that way, since
   any package may load them
@@ -279,7 +281,13 @@ Each package's digest reads:
 
 A file a test reads only through a path its source builds at runtime, such as
 `join(dir, "..", "cli")`, is no literal, so name it in `inputs` or spell it as
-one relative literal.
+one relative literal. A package whose tests read another's `*.test.*` file, even
+through a literal, must name it, and what it reads outside its package, in
+`inputs` or `unit_inputs`.
+
+Leaving dependencies' `*.test.*` files out of these digests changed the key of
+each package whose workspace dependencies hold any, so such packages miss the
+cache once after upgrading.
 
 Passes live in `$XDG_CACHE_HOME/quest/tasks`, or `~/.cache/quest/tasks`, at
 most 256 MiB, least recently used first out. Shell derivation paths and

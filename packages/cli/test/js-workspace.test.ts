@@ -267,6 +267,71 @@ test("a dependent reads what its workspace dependencies' sources read outside th
 	expect(unitSelected(task, [], unit, ["shared/util.ts"])).toBe(true);
 });
 
+test("a package's test entry files, and what only they read, reach no other package, while the helpers beside them do", () => {
+	const files = {
+		...jsFiles(
+			{
+				"packages/a": { name: "a" },
+				"packages/a/nested": { name: "nested" },
+				"packages/b": { name: "b", dependencies: { a: "workspace:*" } },
+				"packages/c": { name: "c" },
+				"packages/lib": { name: "lib", dependencies: { "left-pad": "1.0.0" } },
+			},
+			{ "left-pad": { resolution: "left-pad@1.0.0" } },
+			{ workspaces: ["packages/*", "packages/a/nested"] },
+		),
+		"packages/a/src/index.ts": "",
+		"packages/a/test/a.test.ts": 'import "../../lib/src/index";\nconst f = "../../../only-a/";\n',
+		"packages/a/test/helper.ts": 'import "./deep";\n',
+		"packages/a/test/deep.ts": 'import "../../../shared/x";\n',
+		"packages/a/nested/n.test.ts": 'const f = "../../../only-nested/";\n',
+		"packages/c/test/c.test.ts":
+			'import "../../a/test/helper";\nimport "../../a/test/a.test";\nimport "../../a/test/a.test.js";\nconst dir = "../../a/test";\n',
+		"packages/lib/src/index.ts": "",
+		"scripts/s.test.ts": "",
+		"shared/x.ts": 'import "../scripts/s.test";\n',
+	};
+	const workspace = discover(files);
+	const byName = Object.fromEntries(workspace.packages.map((each) => [each.name, each]));
+	expect(byName.a!.reads).toContain("only-a");
+	expect(byName.a!.reads).toContain("packages/lib/src/index.ts");
+	expect(byName.a!.packages).toHaveLength(1);
+	expect(byName.a!.reads).not.toContain("only-nested");
+	expect(byName.nested!.reads).toEqual(["only-nested"]);
+	// A helper's own reads outside the package reach its dependents, and an entry file's do not.
+	expect(byName.b!.reads).toEqual(["scripts/s.test", "scripts/s.test.ts", "shared/x", "shared/x.ts"]);
+	expect(byName.b!.packages).toEqual([]);
+	expect(byName.c!.reads).toContain("packages/a/test/deep.ts");
+	expect(byName.c!.reads).not.toContain("only-a");
+	expect(byName.c!.packages).toEqual([]);
+
+	/** The packages that read `path`, agreeing whether it changed or enters the digest. */
+	const readers = (path: string, declared: Partial<ManifestTask> = {}) => {
+		const task = { paths: null, inputs: [], unitInputs: {}, exclude: [], ...declared } as unknown as ManifestTask;
+		return workspace.packages.flatMap((member) => {
+			const unit: WorkspaceUnit = { kind: "js", member, dirs: workspace.dirs };
+			const digested = inputFiles(task, [{ path, mode: "100644", oid: "" }], [], unit).length > 0;
+			expect(unitSelected(task, [], unit, [path])).toBe(digested);
+			return digested ? [member.name] : [];
+		});
+	};
+	// c names a's entry file and its directory, which still reach a alone, as does one added or deleted.
+	for (const path of ["packages/a/test/a.test.ts", "packages/a/test/new.test.tsx", "packages/a/bench/b.test.ts"])
+		expect(readers(path)).toEqual(["a"]);
+	expect(readers("packages/a/nested/n.test.ts")).toEqual(["nested"]);
+	for (const path of ["packages/a/test/helper.ts", "packages/a/test/deep.ts", "packages/a/test/fixture/data.json"])
+		expect(readers(path)).toEqual(["a", "b", "c"]);
+	// No package owns a file outside them all, whatever its name.
+	expect(readers("scripts/s.test.ts")).toEqual(["a", "b", "c"]);
+	// A declared glob is the exception, which b inherits as a dependent and c through the helper it reads.
+	expect(readers("packages/a/test/a.test.ts", { inputs: ["packages/a/test/"] })).toHaveLength(5);
+	expect(readers("packages/a/test/a.test.ts", { unitInputs: { c: ["packages/a/test/*.test.ts"] } })).toEqual([
+		"a",
+		"c",
+	]);
+	expect(readers("packages/a/test/a.test.ts", { unitInputs: { a: ["packages/a/test/"] } })).toEqual(["a", "b", "c"]);
+});
+
 test("a workspace: path spec links the package it names, under an alias", () => {
 	const files = jsFiles(
 		{

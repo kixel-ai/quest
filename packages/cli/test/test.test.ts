@@ -10,6 +10,7 @@ import {
 	mkdirSync,
 	readdirSync,
 	readFileSync,
+	renameSync,
 	rmSync,
 	statSync,
 	symlinkSync,
@@ -3472,6 +3473,56 @@ test.if(posix)(
 			"package.json": readFileSync(join(dir, "package.json"), "utf8").replace('"root"', '"renamed"'),
 		});
 		expect(ran(await go())).toEqual(all);
+	},
+);
+
+test.if(posix)(
+	"a JS package's test entry files rerun it alone, and the helpers beside them its dependents too",
+	async () => {
+		const manifest = `[tests.js]\ntier = "pr"\nrun = 'echo "$QUEST_UNITS"'\nworkspace = "js"\n`;
+		const dir = repository({
+			"flake.nix": "{}",
+			...jsWorkspaceFiles(),
+			"packages/a/test/x.test.ts": 'import "./helper";\n',
+			"packages/a/test/helper.ts": 'import "./deep";\n',
+			"packages/a/test/deep.ts": "",
+			// b, which does not depend on a, imports its helper by path.
+			"packages/b/test/b.test.ts": 'import "../../a/test/helper";\n',
+			"packages/c/src/index.ts": "",
+			"quest.toml": manifest,
+		});
+		const env = { XDG_CACHE_HOME: tempDir() };
+		const go = () => runIn(dir, { all: true, cache: true }, env);
+		const digests = async () => {
+			const out = await runIn(dir, { all: true, explainKey: "js" }, env);
+			expect(out.code, out.stderr).toBe(0);
+			const parts = explained(out);
+			return Object.fromEntries(["@s/a", "b", "c"].map((name) => [name, parts[`js:${name} digest`]!]));
+		};
+		/** The packages whose key an edit changed and which reran, having also been those a diff selects. */
+		const edit = async (change: () => void) => {
+			execFileSync("git", ["-C", dir, "add", "-A"]);
+			execFileSync("git", ["-C", dir, "commit", "--allow-empty", "-qm", "base"]);
+			const before = await digests();
+			change();
+			const after = await digests();
+			const moved = Object.keys(before).filter((name) => before[name] !== after[name]);
+			const rerun = moved.map((name) => `js | ${name}`);
+			expect(ran(await runIn(dir, { base: "HEAD" }))).toEqual(rerun);
+			expect(ran(await go())).toEqual(rerun);
+			return moved;
+		};
+		expect(ran(await go())).toEqual(["js | @s/a", "js | b", "js | c"]);
+		const tests = join(dir, "packages/a/test");
+		expect(await edit(() => write(tests, { "x.test.ts": "// edited\n" }))).toEqual(["@s/a"]);
+		expect(await edit(() => write(tests, { "y.test.ts": "" }))).toEqual(["@s/a"]);
+		expect(await edit(() => renameSync(join(tests, "y.test.ts"), join(tests, "z.test.ts")))).toEqual(["@s/a"]);
+		expect(await edit(() => rmSync(join(tests, "x.test.ts")))).toEqual(["@s/a"]);
+		expect(await edit(() => write(tests, { "deep.ts": "// edited\n" }))).toEqual(["@s/a", "b", "c"]);
+		// Declaring the entry files a dependent reads reaches it again.
+		write(dir, { "quest.toml": `${manifest}unit_inputs.c = ["packages/a/test/*.test.ts"]\n` });
+		expect(ran(await go())).toEqual(["js | c"]);
+		expect(await edit(() => write(tests, { "z.test.ts": "// again\n" }))).toEqual(["@s/a", "c"]);
 	},
 );
 
