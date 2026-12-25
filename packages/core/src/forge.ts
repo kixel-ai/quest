@@ -200,6 +200,8 @@ export const status = s.object({
 	 * `/quest-back` settles them; absent from a Kixel Quest predating it.
 	 */
 	afkUnsure: s.optional(s.number()),
+	/** Whether it carries `quest:awaiting-pick`, so only a person's pick lands it; absent from a Kixel Quest predating it. */
+	awaitingPick: s.optional(s.boolean),
 	holds: s.array(holdFact),
 	starterHold: s.nullable(starterHold),
 	/** When work last happened on an open PR, as {@link PullTriage.idleSince} gives it, and how long ago; null once closed. */

@@ -287,7 +287,13 @@ export async function pullRequestStatus(
 			checking: status.checks.pending.some((check) => check.required),
 		});
 	}
-	return { ...status, holds: ownership.holds, starterHold: ownership.starter, duplicates: [] };
+	return {
+		...status,
+		awaitingPick: ownership.awaitingPick,
+		holds: ownership.holds,
+		starterHold: ownership.starter,
+		duplicates: [],
+	};
 }
 
 /**

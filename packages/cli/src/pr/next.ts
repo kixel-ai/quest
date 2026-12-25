@@ -6,6 +6,7 @@ import {
 	ARMS,
 	type Arm,
 	ASK_FIRST,
+	AWAITING_PICK_LABEL,
 	ancestors,
 	autoMergeOptOut,
 	branchQuest,
@@ -101,6 +102,7 @@ const REASON_CODES = [
 	"abandoned_hold",
 	"afk_unsure",
 	"auto_merge_off",
+	"awaiting_pick",
 	"caused_by",
 	"changes_requested",
 	"checks_pending",
@@ -644,15 +646,21 @@ function classify(state: PullState, facts: NextFacts, tracked: boolean): Verdict
 	}
 	if (status.mergeable !== "mergeable")
 		return { action: "wait", reasons: [reason("mergeability_unknown", "run quest next again")] };
-	if (state.optOut !== null) return { action: "ask_human", reasons: [reason("auto_merge_off", state.optOut)] };
+	// Only a person's pick lands these, and whoever picks still settles every gate a candidate leaves to judge.
+	const picks = [
+		...(state.optOut === null ? [] : [reason("auto_merge_off", state.optOut)]),
+		...(status.awaitingPick ? [reason("awaiting_pick", AWAITING_PICK_LABEL)] : []),
+	];
 	const unanswered =
 		stopped === null || SHOWN.includes(stopped.reason)
 			? []
 			: ([manual ? "manual_dequeue" : "landing_stopped"] as const);
 	return {
-		action: "merge_candidate",
+		action: picks.length > 0 ? "ask_human" : "merge_candidate",
 		reasons: [
-			reason("gates_passed", moved ? `auto-merge is on ${status.autoMerge!.head}; disable it first` : null),
+			...(picks.length > 0
+				? picks
+				: [reason("gates_passed", moved ? `auto-merge is on ${status.autoMerge!.head}; disable it first` : null)]),
 			...unanswered.map((code) => reason(code, detail)),
 		],
 		judge: [

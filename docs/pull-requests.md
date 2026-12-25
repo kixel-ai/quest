@@ -438,7 +438,7 @@ other quests ahead of every other ask:
 | `merge_candidate` | Every gate a program can check passed: a counting local review, no failed or running required check, no conflict, signal, open wait, or unsettled `AFK (unsure)`, and an author who can push or a bot exempt from the security pass. |
 | `dispatch_iterate` | Work an agent can do: a conflict, failed check, open finding, stale outside wait, a hold whose session is proven ended, or a draft [to park](#park-a-blocked-draft) (`stale_blocked_draft`). |
 | `dispatch_review` | A review is missing: a contributor's security pass, or a review that counts for the head. |
-| `ask_human` | Only the maintainer can settle it: their wait, a decision the review flagged, an online reviewer's lock, an unsettled `quest-plan/*` or `quest-import/*` choice, a contributor's PR, a release, a manual dequeue, or a base that opts out of auto-merge (`auto_merge_off`). |
+| `ask_human` | Only the maintainer can settle it: their wait, a decision the review flagged, an online reviewer's lock, an unsettled `quest-plan/*` or `quest-import/*` choice, a contributor's PR, a release, a manual dequeue, a base that opts out of auto-merge (`auto_merge_off`), or a PR labeled `quest:awaiting-pick` that passed every other gate (`awaiting_pick`). |
 | `dispatch_start` | A ready quest nobody holds, with the `models` that run it. `cleared` means its outside waits all look stale, so it starts with `quest start --cleared`. |
 | `wait` | Someone or something else moves it: a queue, running checks, a held PR, or an outside party. |
 
@@ -454,7 +454,8 @@ adds](#land-without-a-pick) needs no choice, and a `quest-park/*` one needs no
 review, so either can be a `merge_candidate`. `quest next` runs `quest check` on
 a `quest-park/*` head, since no review read it. When the base's `quest.toml` sets
 `[repo] auto_merge = false`, or cannot be read, what would be a
-`merge_candidate` is `ask_human` with `auto_merge_off`.
+`merge_candidate` is `ask_human` with `auto_merge_off`; `quest:awaiting-pick`
+makes it `ask_human` with `awaiting_pick`. Both keep the candidate's `judge` gates.
 
 A writer's `quest/*` draft idle for over 7 days is `stale_blocked_draft`, whose
 `detail` is the `quest pr park` command to run, when only `Maintainer (action)`,

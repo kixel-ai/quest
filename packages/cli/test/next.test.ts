@@ -441,6 +441,29 @@ const cases: [string, Given, string][] = [
 		{ optOut: "auto_merge = false", mergeable: "conflicting" },
 		"dispatch_iterate: conflict",
 	],
+	// `quest:awaiting-pick`
+	["one only a person may pick", { awaitingPick: true }, "ask_human: awaiting_pick"],
+	[
+		"an unpicked PR on an opted-out base",
+		{ awaitingPick: true, optOut: "auto_merge = false" },
+		"ask_human: auto_merge_off awaiting_pick",
+	],
+	[
+		"an unpicked PR changed since its review and a manual dequeue",
+		{
+			awaitingPick: true,
+			reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] },
+			...stopped("manual", AT),
+		},
+		"ask_human: awaiting_pick manual_dequeue [trivial_edits manual_dequeue]",
+	],
+	["an unpicked conflict", { awaitingPick: true, mergeable: "conflicting" }, "dispatch_iterate: conflict"],
+	[
+		"an unpicked failed check",
+		{ awaitingPick: true, checks: { failing: [check("CI")] } },
+		"dispatch_iterate: failed_checks",
+	],
+	["an unpicked PR without a review", { awaitingPick: true, reviewRecord: null }, "dispatch_review: missing_review"],
 	["a code PR's own choice", { body: "## Decisions\n\n- Agent: a\n" }, "merge_candidate: gates_passed"],
 ];
 test.each(cases)("%s", (_, given, expected) => {
@@ -567,8 +590,8 @@ test("--afk marks what /quest-afk may decide and what it holds, and changes no a
 	expect(decide({ idleReason: "locked" }, afk)).toBe("ask_human: review_lock decide");
 	// The first AFK unlock left an `AFK (unsure)`, and a second is the user's.
 	expect(decide({ idleReason: "locked", afkUnsure: 1 }, afk)).toBe("ask_human: review_lock hold");
-	for (const given of [{ afkUnsure: 1 }, { ...reader, securityPass: "clear" as const }, stopped("manual")])
-		expect(decide(given, afk)).toMatch(/^ask_human: \S+ hold/);
+	const held = [{ afkUnsure: 1 }, { awaitingPick: true }, { ...reader, securityPass: "clear" as const }];
+	for (const given of [...held, stopped("manual")]) expect(decide(given, afk)).toMatch(/^ask_human: \S+ hold/);
 	for (const [, given] of cases) {
 		const kinds = [false, true].map((away) =>
 			plan(facts({ afk: away, pulls: [pull(given)] })).map(({ action }) => action),
@@ -658,7 +681,7 @@ test("no combination of facts makes a merge candidate past a mechanical gate", (
 		body: bodies,
 		unsure: [0, 1],
 		reason: ["actionable", "held", "abandoned", "locked"],
-		blocker: [null, "pending", "signal", "queued"],
+		blocker: [null, "pending", "signal", "queued", "unpicked"],
 	} as const)) {
 		const given: Given = {
 			...(at.author === "writer" ? {} : at.author === "bot" ? bot : { ...reader, securityPass: "clear" }),
@@ -677,6 +700,7 @@ test("no combination of facts makes a merge candidate past a mechanical gate", (
 			body: at.body,
 			waits: waits.get(at.body)!,
 			afkUnsure: at.unsure,
+			awaitingPick: at.blocker === "unpicked",
 			idleReason: at.reason,
 			holds: at.reason === "held" || at.reason === "abandoned" ? [hold] : [],
 			signals: at.blocker === "signal" ? [signal] : [],

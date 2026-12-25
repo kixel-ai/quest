@@ -90,9 +90,10 @@ export interface Snapshot {
 	held: HeldPull | null;
 }
 
-/** The PR head a hold read saw, its holds, and its starter's hold on a draft not handed back. */
+/** The PR head a hold read saw, whether it awaits a pick, its holds, and its starter's hold on a draft not handed back. */
 interface HoldReport {
 	head: string;
+	awaitingPick: boolean;
 	holds: HoldFact[];
 	starter: StarterHold | null;
 	/** The hold itself, for {@link abandoned}. */
@@ -221,6 +222,7 @@ export async function readHoldStatus(
 	}
 	return {
 		head: snapshot.head,
+		awaitingPick: snapshot.awaitingPick,
 		holds,
 		starter: starterHeld(snapshot)
 			? {
