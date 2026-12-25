@@ -1,7 +1,7 @@
 // quest.toml: its schema, the problems a malformed one reports, and the tests and setup steps a run picks from it.
 import { expect, test } from "bun:test";
 
-import { type Manifest, parseQuestManifest, pickTasks, type TaskPick, unitMatches } from "../src";
+import { autoMergeOptOut, type Manifest, parseQuestManifest, pickTasks, type TaskPick, unitMatches } from "../src";
 
 const manifest = (text: string): Manifest => {
 	const parsed = parseQuestManifest(text);
@@ -59,6 +59,7 @@ nix = false
 		shell: ["nix/"],
 		shellEnvCache: true,
 		ci: true,
+		autoMerge: true,
 	});
 	expect(parsed.tasks.map((task) => task.name)).toEqual(["lint", "test", "windows"]);
 	expect(parsed.tasks[0]).toEqual({
@@ -294,6 +295,7 @@ test("an empty manifest has the default repo and no tasks", () => {
 			shell: [],
 			shellEnvCache: true,
 			ci: true,
+			autoMerge: true,
 		},
 		tasks: [],
 		fmt: null,
@@ -1046,4 +1048,13 @@ test("cpu_features opts a Nix task into keying on the host's CPU, and a task wit
 	expect(problems('[tests.a]\ntier = "pr"\nrun = "x"\ncpu_features = "yes"\n')).toEqual([
 		"quest.toml: [tests.a] cpu_features: expected true or false",
 	]);
+});
+
+test("[repo] auto_merge = false opts a base out of landing without a pick, as does a manifest nothing can read", () => {
+	expect(autoMergeOptOut(null)).toBeNull();
+	expect(autoMergeOptOut('[repo]\nmerge = "main"\n')).toBeNull();
+	expect(autoMergeOptOut("[repo]\nauto_merge = true\n")).toBeNull();
+	expect(autoMergeOptOut("[repo]\nauto_merge = false\n")).toContain("auto_merge = false");
+	expect(autoMergeOptOut("[repo\n")).not.toBeNull();
+	expect(problems('[repo]\nauto_merge = "no"\n')).toHaveLength(1);
 });

@@ -1,0 +1,127 @@
+// The planning PRs that land without a pick of their own: an add-only plan whose every quest is picked or waits on the
+// maintainer, and one parking a claimed quest. `quest next` and `quest ready` both classify them here.
+
+import {
+	branchQuest,
+	decisions,
+	type FileChange,
+	isQuest,
+	markdown,
+	onMaintainer,
+	parse,
+	size,
+	waits,
+} from "@kixel-ai/quest-core";
+
+/** `plan` for a settled add-only `quest-plan/*` or `quest-import/*` PR, `park` for a `quest-park/*` one. */
+export type Routine = "plan" | "park";
+
+/** Branches that plan quests rather than implement one. */
+export const PLANNING = /^quest-(?:plan|import)\//;
+const PARKING = /^quest-park\//;
+
+/** A same-repository PR as {@link routine} reads it. */
+export interface RoutinePull {
+	branch: string;
+	body: string;
+	/** What it does to each path, by its path in the repository. */
+	changes: Readonly<Record<string, FileChange>>;
+	/** The folder the quest tree sits in, such as `app/`, or `""` at the top level. */
+	prefix: string;
+}
+
+/** What {@link routine} reads beyond the PR itself, only for a PR whose branch and paths qualify. */
+export interface RoutineSource {
+	/** Each path's text at the PR's head, or at its base's tip, null where it has none. */
+	texts(at: "head" | "base", paths: string[]): Promise<Map<string, string | null>>;
+	/** An open same-repository draft's branch and head, or null when `number` names none. */
+	draft(number: number): Promise<{ branch: string; sha: string } | null>;
+}
+
+/** Which kind of PR that needs no pick `pull` is, or null when it is neither. */
+export async function routine(pull: RoutinePull, source: RoutineSource): Promise<Routine | null> {
+	const paths = Object.keys(pull.changes);
+	const local = (path: string) => path.slice(pull.prefix.length);
+	const quests = paths.every((path) => path.startsWith(`${pull.prefix}quest/`) && isQuest(path));
+	if (paths.length === 0 || !quests) return null;
+	if (PLANNING.test(pull.branch)) {
+		if (paths.some((path) => pull.changes[path] !== "added")) return null;
+		const texts = await source.texts("head", paths);
+		const settled = paths.every((path) => {
+			const text = texts.get(path);
+			return text != null && settledQuest(local(path), text, pull.body);
+		});
+		return settled ? "plan" : null;
+	}
+	if (!PARKING.test(pull.branch) || paths.length !== 1 || pull.changes[paths[0]!] !== "modified") return null;
+	const path = paths[0]!;
+	const parks = supersededDraft(pull.body);
+	if (parks === null) return null;
+	const draft = await source.draft(parks.number);
+	if (draft === null || branchQuest(draft.branch) !== local(path) || draft.sha.toLowerCase() !== parks.head)
+		return null;
+	const [head, base] = await Promise.all([source.texts("head", [path]), source.texts("base", [path])]);
+	return parked(local(path), base.get(path) ?? null, head.get(path) ?? null) ? "park" : null;
+}
+
+/** Whether the quest a plan adds at `path` was picked in the PR's `body`, or waits on the maintainer's decision. */
+function settledQuest(path: string, text: string, body: string): boolean {
+	const doc = parse(path, text);
+	// An unsized epic only groups quests, so nothing starts from it.
+	if (size(doc) === null) return path.endsWith("/README.md");
+	if (waits(doc).some((wait) => onMaintainer(wait) && wait.kind === "decision")) return true;
+	// By its path, since a pick of another quest settles nothing here.
+	const escaped = path.replace(/(?:\/README)?\.md$/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	const named = new RegExp(`(?<![\\w.-])${escaped}(?:/README)?(?:\\.md)?(?![\\w/-]|\\.\\w)`);
+	return decisions(body).some(({ by, text: picked }) => (by === "maintainer" || by === "triage") && named.test(picked));
+}
+
+/** The one draft a parking PR's `body` replaces, and the head it was parked at. */
+function supersededDraft(body: string): { number: number; head: string } | null {
+	const found = [...body.matchAll(/^(?:[-*] )?Supersedes: #([1-9]\d*) \(head ([\da-f]{40})\)[ \t]*\r?$/gim)];
+	return found.length === 1 ? { number: Number(found[0]![1]), head: found[0]![2]!.toLowerCase() } : null;
+}
+
+/**
+ * Whether `head` only parks the quest `base` holds: it waits, or is scheduled, names the `parked/` ref keeping the
+ * work, keeps each wait on the maintainer, and changes nothing else.
+ */
+function parked(path: string, base: string | null, head: string | null): boolean {
+	if (base === null || head === null || base === head) return false;
+	const ref = `parked/${path.replace(/^quest\//, "").replace(/\.md$/, "")}`;
+	const asks = (text: string) =>
+		waits(parse(path, text))
+			.filter(onMaintainer)
+			.map(({ line: _, ...wait }) => JSON.stringify(wait));
+	const kept = asks(head);
+	if (!asks(base).every((ask) => kept.includes(ask))) return false;
+	const [before, after] = [holding(base), holding(head)];
+	const text = (lines: string[]) =>
+		lines
+			.map((line) => line.trimEnd())
+			.filter((line) => line !== "")
+			.join("\n");
+	// Only a line the head adds may name the ref, so no line the base has changes unseen.
+	const rest = after.rest.filter((line) => !line.includes(ref) || before.rest.includes(line));
+	return text(after.holds) !== "" && head.includes(ref) && text(before.rest) === text(rest);
+}
+
+/** A quest's lines under its `## Waiting` and `## Scheduled` headings, and all its others but those headings. */
+function holding(text: string): { holds: string[]; rest: string[] } {
+	const lines = text.split(/\r?\n/);
+	const holds: string[] = [];
+	const rest: string[] = [];
+	let into = rest;
+	let from = 0;
+	for (const node of markdown(text).children) {
+		if (node.type !== "heading" || node.depth > 2) continue;
+		// Parsed from text, so every node has its position.
+		const at = node.position!.start.line - 1;
+		into.push(...lines.slice(from, at));
+		const held = /^## +(?:Waiting|Scheduled)\s*$/.test(lines[at]!);
+		into = held ? holds : rest;
+		from = held ? at + 1 : at;
+	}
+	into.push(...lines.slice(from));
+	return { holds, rest };
+}

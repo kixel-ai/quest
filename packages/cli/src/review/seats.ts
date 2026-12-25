@@ -497,7 +497,16 @@ async function reviewWith(
 		rmSync(readable, { recursive: true, force: true });
 	}
 	const { checked, session: sessionId, usage } = ran;
-	const { score, rationale, recommendation, findings: all, earlier: answers, decisions, securityPass } = checked;
+	const {
+		score,
+		rationale,
+		recommendation,
+		findings: all,
+		earlier: answers,
+		decisions,
+		askFirst,
+		securityPass,
+	} = checked;
 	const self: SeatId = { reviewer: harness, ...(role && { seat: role }) };
 	// The seat a finding this round settles is credited to, unless it is this one.
 	const credit = ({ finding, session }: Open) => {
@@ -554,6 +563,7 @@ async function reviewWith(
 		findings: found,
 		notes,
 		...(decisions.length > 0 && { decisions }),
+		...(askFirst && { askFirst }),
 		...(securityPass && { securityPass }),
 		earlier:
 			previous === undefined && settles.length === 0

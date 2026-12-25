@@ -341,7 +341,17 @@ the head first. It sets `failure` for open findings or `success` for a pass
 or acceptance in one write. A passing outcome on a
 branch with flagged decisions ends with `, decisions`, as in
 `Review: passed, decisions`, which `quest status` prints as `decisions pending`
-and the land gate accepts as a pass.
+and the land gate accepts as a pass. On a writer's PR it then names the
+`Ask first` gates the change trips, as in `Review: passed, asks none` or
+`Review: passed, asks pivot+irreversible`: `plan_override`, `pivot`,
+`trust_boundary`, and `irreversible`. Each reviewer reports them in `askFirst`,
+the report prints them as `ask-first`, and one tripped in any round stays with
+the branch's review state in that clone. The suffix is missing when a reviewer
+of the head judged none, which attests nothing. The gates hold only what lands
+with no pick, by [`quest ready`](pull-requests.md#land-without-a-pick), and
+`quest status --json` gives them as `reviewRecord.askFirst`, null when
+unattested. An older `quest` or `quest-land` reads no review in a status that
+names them.
 Open findings keep the unsuffixed failure
 format. Choices first flagged in a failed round mark the next pass. The land gate still
 reads the `Risk <tier>` descriptions an older `quest` set.
@@ -433,7 +443,7 @@ check catches it. The land gate holds a protected head until a `quest review` of
 its own diff passes, and two reviewers read it at every size. A `CODEOWNERS` change also seats two, but no other path is held, and no repository file changes the
 list.
 
-In an interactive `/quest-run` session (unless `CONTRIBUTING.md` opts out), clean write-access and reviewed `security-pass exempt` bot PRs auto-merge without a pick unless they hit an `Ask first` gate (irreversible/high-blast-radius changes, dramatic changes in direction, or hard stops); `/quest-run` carries active picks and prompts only when maintainer attention is genuinely needed.
+In an interactive `/quest-run` session (unless the base's `quest.toml` sets `[repo] auto_merge = false`), clean write-access and reviewed `security-pass exempt` bot PRs auto-merge without a pick unless they hit an `Ask first` gate (irreversible/high-blast-radius changes, dramatic changes in direction, or hard stops); `/quest-run` carries active picks and prompts only when maintainer attention is genuinely needed.
 
 The seat past the first is marked `second` (or `third` in historical
 records), in a review track of its own, and a seat whose

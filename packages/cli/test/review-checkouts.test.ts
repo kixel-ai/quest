@@ -201,7 +201,15 @@ fakes("codex reviews read-only with the base's instructions and reports in the s
 	const schema = call.argv[call.argv.indexOf("--output-schema") + 1];
 	// A first round settles nothing, so its own review turn's findings never land in `earlier`.
 	const replySchema = JSON.parse(readFileSync(schema, "utf8"));
-	expect(replySchema.required).toEqual(["reviewed", "score", "rationale", "recommendation", "findings", "decisions"]);
+	expect(replySchema.required).toEqual([
+		"reviewed",
+		"score",
+		"rationale",
+		"recommendation",
+		"findings",
+		"decisions",
+		"askFirst",
+	]);
 	expect(replySchema.properties.earlier).toBeUndefined();
 });
 
@@ -536,6 +544,7 @@ fakes(
 			"recommendation",
 			"findings",
 			"decisions",
+			"askFirst",
 			"earlier",
 		]);
 		// Nothing was settled without a fix, so the prompt lists no settled findings.

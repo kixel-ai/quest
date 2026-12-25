@@ -322,7 +322,8 @@ items its body's `## Decisions` holds, which `quest merge --land` refuses), `hol
 (when that label was last added, null if unread), `autoMerge`, `inMergeQueue`,
 `reviewStatus` (the head's raw `quest review` commit status, `{state,
 description}` or null, advisory only: `quest status` decides whether a review
-counts), and `files`. It reads the upstream that holds origin's claims (a fork's
+counts), `files`, and `changes` (what the PR does to each path: `added`, `modified`,
+`removed`, or `renamed`). It reads the upstream that holds origin's claims (a fork's
 parent), with no 100-file cap, where `gh pr list --json files` stops at 100. It
 compares Git trees at GitHub's 3,000-file REST limit, listing both paths of
 a rename. It fails if it cannot establish the complete list.
@@ -363,7 +364,7 @@ other quests ahead of every other ask:
 | `merge_candidate` | Every gate a program can check passed: a counting local review, no failed or running required check, no conflict, signal, open wait, or unsettled `AFK (unsure)`, and an author who can push or a bot exempt from the security pass. |
 | `dispatch_iterate` | Work an agent can do: a conflict, failed check, open finding, stale outside wait, or a hold whose session is proven ended. |
 | `dispatch_review` | A review is missing: a contributor's security pass, or a review that counts for the head. |
-| `ask_human` | Only the maintainer can settle it: their wait, a decision the review flagged, an online reviewer's lock, an unsettled `quest-plan/*` or `quest-import/*` choice, a contributor's PR, a release, or a manual dequeue. |
+| `ask_human` | Only the maintainer can settle it: their wait, a decision the review flagged, an online reviewer's lock, an unsettled `quest-plan/*` or `quest-import/*` choice, a contributor's PR, a release, a manual dequeue, or a base that opts out of auto-merge (`auto_merge_off`). |
 | `dispatch_start` | A ready quest nobody holds, with the `models` that run it. `cleared` means its outside waits all look stale, so it starts with `quest start --cleared`. |
 | `wait` | Someone or something else moves it: a queue, running checks, a held PR, or an outside party. |
 
@@ -373,6 +374,13 @@ acting. A `merge_candidate` always carries `plan_override`, `pivot`,
 `trust_boundary`, and `irreversible`, so it is never an approval to merge.
 `quest merge --land` still runs its own checks, including `quest check` on the
 head, which `quest next` does not.
+
+A `quest-plan/*` or `quest-import/*` PR that [settles every quest it
+adds](#land-without-a-pick) needs no choice, and a `quest-park/*` one needs no
+review, so either can be a `merge_candidate`. `quest next` runs `quest check` on
+a `quest-park/*` head, since no review read it. When the base's `quest.toml` sets
+`[repo] auto_merge = false`, or cannot be read, what would be a
+`merge_candidate` is `ask_human` with `auto_merge_off`.
 
 A hold counts as over only when its session is proven ended. Any other is
 `wait` with its age and `stale_hold`, since how old is too old is the user's
@@ -525,7 +533,8 @@ quest iterate --takeover 128 # take a starter-held draft without editing its bod
 quest iterate --takeover-ended 128 # take your own hold once its session is proven ended
 quest iterate --interrupt-queue 128 # take a PR the merge queue is testing, once the user asks to cancel its build
 quest iterate 128 <token> --hand-off # before giving the token to another session
-quest ready 128 <token>      # drop "Waiting" and mark it ready
+quest ready 128 <token>      # drop "Waiting", mark it ready, release the hold, and land it if nobody must pick it
+quest ready 128 <token> --no-land # only mark it ready, keeping the hold
 quest release 128 <token>    # hand it back
 quest merge 128 --land <sha> # prints queued, armed, or merged and the head SHA
 ```
@@ -535,14 +544,53 @@ defaults to manual. This records how the PR was picked, independently of how
 GitHub lands it. With ingest configured, successful picks queue for
 `quest records flush` at `/ingest/merges`. Upload failures never block landing.
 
-`quest ready 128` without a token only marks a draft ready, refusing while any
-session holds it, for a draft its starter reviewed without taking a hold.
+`quest ready 128` without a token refuses while any session holds the PR, for a
+draft its starter reviewed without taking a hold. It works on a PR already
+ready.
 
 Before writing, `quest ready` runs the same quest and issue closure checks as
 `quest merge --land` on the fetched PR head and base. A `quest/*` branch must
 delete or edit its quest if it existed at the merge base. Local edits do not
 count. It also refuses a PR whose `## Caused by` section names a culprit
 without an allowed finder. Landing repeats the checks.
+
+### Land without a pick
+
+Once the PR is ready and its hold released, `quest ready` lands the head as
+`quest merge --land --auto` does and prints `queued`, `armed`, or `merged` with
+the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
+0, and leaves the PR for a pick.
+
+- You and its author can push to the base repository, whose `quest.toml` does
+  not set `[repo] auto_merge = false`.
+- It is one of three kinds:
+  - a `quest/*` branch whose quest the base has;
+  - a `quest-plan/*` or `quest-import/*` branch that only adds quests, each
+    sized one either named by its path in a `Maintainer:` or `Triage:` entry of
+    the PR's `## Decisions`, or carrying a `Maintainer:` decision in its own
+    `## Waiting`, and whose `## Decisions` has no `Agent:` or `AFK:` entry;
+  - a `quest-park/*` branch that changes one quest, only to add `## Waiting` or
+    `## Scheduled` and name its `parked/<path>` ref, keeping every `Maintainer:`
+    wait it had, with one
+    `Supersedes: #<draft> (head <sha>)` line in its body naming an open draft on
+    that quest's branch, still at that head.
+- It is mergeable, unheld, not queued or armed, and nobody took it out of the
+  queue, or turned off its auto-merge, even an agent: who meant to stop it
+  cannot be told apart. No check failed. Any may still run when the base has a
+  merge queue or `quest land`, and otherwise only those it requires, since
+  landing waits for no other. A base that requires none also needs one reported.
+- A `quest review` of this exact head passed, attesting that no
+  [`Ask first` gate](review.md) was tripped, with no decision flagged there or
+  listed in the PR's `## Review`. A `quest-park/*` PR skips only this.
+- Nothing is open on it: no `## Waiting` (even one this call just dropped), `AFK (unsure)`, review lock, requested
+  change, signal, or review thread the base requires resolved.
+- It changes no `.github/workflows/`, `.github/actions/`, `CODEOWNERS`, or
+  `quest.toml`, its title marks no breaking change (`feat!:`), and no migration
+  drops a table or column or truncates one.
+- Its merge method is not in doubt: the base has a merge queue or `quest land`,
+  or the repository allows a single method.
+
+The PR's own build never lands it, so run an installed `quest`.
 
 A taken PR carries the `quest:active` label while an agent works on it.
 Sessions often share a GitHub account, so taking it prints a hold token: the

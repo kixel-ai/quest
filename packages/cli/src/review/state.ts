@@ -2,7 +2,15 @@
 
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { type FindingOutcome, findingOutcomes, outcomeKey, postedCopy, type Size } from "@kixel-ai/quest-core";
+import {
+	ASK_FIRST_GATES,
+	type AskFirst,
+	type FindingOutcome,
+	findingOutcomes,
+	outcomeKey,
+	postedCopy,
+	type Size,
+} from "@kixel-ai/quest-core";
 import { type ObjectSchema, parse, SchemaError, type Shape, s } from "@kixel-ai/quest-protocol/schema";
 import { save } from "../sys/state-io";
 import { ReviewInputError } from "./errors";
@@ -94,6 +102,8 @@ export interface State {
 	 * selection, until the maintainer picks the PR.
 	 */
 	decisions?: Flagged[];
+	/** The `Ask first` gates the branch's rounds found tripped, which no later round clears. */
+	askFirst?: AskFirst[];
 }
 
 /** One reviewer's session on a branch. */
@@ -251,6 +261,7 @@ const savedState = s.refine(
 		floor: saved({ level: s.size, head: s.string(), pull: s.optional(postedOn) }),
 		pending: s.optional(findingOutcomes),
 		runSeat: seat,
+		askFirst: s.optional(s.array(s.enum(ASK_FIRST_GATES))),
 		decisions: s.optional(s.array(saved({ file: s.string(), title: s.string(), seats: s.array(s.string()) }))),
 	}),
 	({ sessions, tallies }, at) => {

@@ -34,6 +34,7 @@ export function roundLines({
 	accepted,
 	unneeded,
 	decisions = [],
+	askFirst,
 }: Reviewed): string[] {
 	const lines = [
 		`size ${sized.size} ${sized.from}`,
@@ -95,5 +96,6 @@ export function roundLines({
 			`- ${decision.seats.join(",")} ${located(decision)} ${decision.title}`,
 			...decision.body.split("\n").map((l) => `  ${l}`),
 		);
+	if (askFirst !== undefined) lines.push("", `ask-first ${askFirst.join(" ") || "none"}`);
 	return lines;
 }

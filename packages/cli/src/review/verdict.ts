@@ -1,5 +1,6 @@
 // The reply schema a reviewer fills in, and the checks its verdict passes.
 
+import { ASK_FIRST_GATES, type AskFirst } from "@kixel-ai/quest-core";
 import { type Security, securityFinding } from "@kixel-ai/quest-github/review-trust";
 import { type Infer, parse, type Schema, s, toJsonSchema } from "@kixel-ai/quest-protocol/schema";
 import { ReviewFailure, UnreviewedError } from "./errors";
@@ -20,6 +21,8 @@ const decision = s.object({ file: prose, line, title: prose, body: prose });
 const finding = s.object({ file: prose, line, severity: s.enum(SEVERITIES), title: prose, body: prose });
 const settled = s.object({ finding: s.ordinal, disposition: s.enum(DISPOSITIONS), reason: prose });
 
+const gates = s.array(s.enum(ASK_FIRST_GATES));
+
 const reply = s.object({
 	reviewed: s.literal(true),
 	score: s.score,
@@ -31,10 +34,12 @@ const reply = s.object({
 		s.preprocess((value) => value ?? [], s.array(decision)),
 		[],
 	),
+	// A reply that leaves it out attests nothing about the gates, which holds the head from landing unasked.
+	askFirst: s.optional(gates),
 });
 
-/** What the reviewer fills in: `reviewed` is its to answer, though the parser reads only a true one. */
-const asked = { ...reply.shape, reviewed: s.boolean };
+/** What the reviewer fills in: `reviewed` is its to answer, though the parser reads only a true one, and `askFirst` required. */
+const asked = { ...reply.shape, reviewed: s.boolean, askFirst: gates };
 
 /**
  * A reply's fields. It holds `earlier`, and each finding `carries`, only when the round has previous findings to
@@ -87,7 +92,7 @@ export function verdict(
 	});
 	// A CLI that does not enforce the schema may also add a field.
 	const read = parse(shape, value, "reviewer reply", { strict: false });
-	const { score, rationale, recommendation, decisions, securityPass } = read;
+	const { score, rationale, recommendation, decisions, askFirst, securityPass } = read;
 	const found = read.findings.map(({ carries, ...each }) => ({
 		...each,
 		// A note holds nothing, so it carries nothing either; the earlier finding it repeats was refuted.
@@ -131,6 +136,7 @@ export function verdict(
 		findings: found,
 		earlier: answers,
 		decisions,
+		...(askFirst && { askFirst }),
 		...(contributor && { securityPass }),
 	};
 }
@@ -148,6 +154,12 @@ export function flaggedUnion(known: readonly Flagged[], rounds: readonly Round[]
 					})),
 		),
 	);
+}
+
+/** `known` with each `Ask first` gate `rounds` found tripped, in the order a status names them. */
+export function trippedGates(known: readonly AskFirst[], rounds: readonly Round[]): AskFirst[] {
+	const tripped = new Set([...known, ...rounds.flatMap((round) => round.askFirst ?? [])]);
+	return ASK_FIRST_GATES.filter((gate) => tripped.has(gate));
 }
 
 /** Keep the first report of each choice and every seat that flagged it. */

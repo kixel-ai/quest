@@ -2,7 +2,7 @@
 
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { InputError, type Routing, SIZES, type Size } from "@kixel-ai/quest-core";
+import { ASK_FIRST_GATES, InputError, type Routing, SIZES, type Size } from "@kixel-ai/quest-core";
 import { s } from "@kixel-ai/quest-protocol/schema";
 import { Argument, Option } from "commander";
 import { OWN_REVIEW, runsFromCheckout, runsFromHead } from "../ci/own-build";
@@ -87,6 +87,8 @@ const runOutput = s.object({
 	unneeded: s.nullable(unneeded),
 	/** The branch's flagged decisions. */
 	decisions: s.array(flagged),
+	/** The `Ask first` gates the branch trips; null when a reviewer judged none. */
+	askFirst: s.nullable(s.array(s.enum(ASK_FIRST_GATES))),
 	/** The acceptance reason under `--accept`. */
 	accepted: s.nullable(s.string()),
 	record: s.nullable(recordOutcome),
@@ -410,6 +412,7 @@ export function registerReview(cli: Cli): void {
 								skipped,
 								unneeded: reviewed.unneeded ?? null,
 								decisions: reviewed.decisions ?? [],
+								askFirst: reviewed.askFirst ?? null,
 								accepted: reviewed.accepted ?? null,
 								record: record ?? null,
 								next,

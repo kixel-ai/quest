@@ -3,6 +3,7 @@
 
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { IDLE_REASONS } from "./idle";
+import { ASK_FIRST_GATES } from "./reviews";
 
 /** A GitHub repository, by owner and name. */
 export interface Repository {
@@ -161,9 +162,12 @@ export const status = s.object({
 	/**
 	 * Null when no writer's passing `quest review` status on a commit of the PR counts for the head.
 	 * `localReview` is whether that status attests a local reviewer's round, false only for a low head an older
-	 * `quest` passed with none.
+	 * `quest` passed with none. `askFirst` is the `Ask first` gates it attests the head trips, null when it attests
+	 * nothing about them, as one an older `quest` set.
 	 */
-	reviewRecord: s.nullable(s.object({ ...reviewRecord.shape, localReview: s.boolean })),
+	reviewRecord: s.nullable(
+		s.object({ ...reviewRecord.shape, localReview: s.boolean, askFirst: s.nullable(s.array(s.enum(ASK_FIRST_GATES))) }),
+	),
 	/**
 	 * Why the check of whether the head only merged the base since a review failed, as without a clone, when that leaves
 	 * `reviewRecord` `unknown`: its pass may still count.
@@ -340,6 +344,10 @@ const pullTriage = s.object({
  */
 export type PullTriage = Infer<typeof pullTriage>;
 
+/** What a PR's diff does to a path; anything GitHub calls neither added, removed, nor renamed is `modified`. */
+const fileChange = s.enum(["added", "modified", "removed", "renamed"]);
+export type FileChange = Infer<typeof fileChange>;
+
 /** What `quest pr list --json` prints of each PR. */
 export const pullFiles = s.object({
 	...s.partial(pullTriage.shape),
@@ -347,6 +355,8 @@ export const pullFiles = s.object({
 	url: s.string(),
 	/** Every path the PR adds, changes, or removes; renames list the new path and, at GitHub's REST cap, the old path too. */
 	files: s.array(s.string()),
+	/** What it does to each of `files`. */
+	changes: s.record(s.string(), fileChange),
 });
 
 /**

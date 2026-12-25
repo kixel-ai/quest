@@ -84,7 +84,8 @@ Standalone `/quest-review` has a model no weaker than its writers review a
 draft locally, marks it ready, and asks for your pick; `/quest-merge`
 (`$quest-merge` in Codex) queues it once a review covers its head, and the merge
 queue lands it once its checks pass. `/quest-run` queues a write-access author's or reviewed `security-pass exempt`
-bot's ready PR without asking (unless your `CONTRIBUTING.md` opts out), and
+bot's ready PR without asking (unless `quest.toml` sets
+`[repo] auto_merge = false`), and
 asks only when landing genuinely needs you: irreversible/high-blast-radius
 changes (releases, destructive production data/schema changes, `CODEOWNERS` or
 merge-gate/workflow-permission widenings), dramatic changes in direction

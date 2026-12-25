@@ -480,9 +480,53 @@ describe("taking a PR", () => {
 			// The session clears Waiting during its normal PR body edit once the decisions are settled.
 			expect(await main(["pr", "edit", URL_, "--body", "Summary."], out)).toBe(0);
 			expect(await main(["ready", URL_], out)).toBe(0);
+			expect(stdout).toEndWith("not landed: you cannot push to the base repository\n");
 			expect(pull.draft).toBe(false);
 			expect(pull.body).toBe("Summary.");
 			expect(pull.writes).toEqual(["edit body", "markPullRequestReadyForReview"]);
+		} finally {
+			unstubAllEnvs();
+			unstubAllGlobals();
+		}
+	});
+
+	test("ready releases the hold before it considers landing, and --no-land keeps it", async () => {
+		const pull = new FakePull();
+		pull.draft = true;
+		const token = pull.label("quest:active")!;
+		stubEnv("GH_TOKEN", "token");
+		stubGlobal("fetch", pull.deps().fetch);
+		let stdout = "";
+		const out: Output = {
+			stdout: (text) => {
+				stdout += text;
+			},
+			stderr: () => {},
+		};
+		try {
+			expect(await main(["ready", URL_, token, "--no-land"], out)).toBe(0);
+			expect(stdout).toBe(`${token}\n`);
+			expect(pull.draft).toBe(false);
+			expect(pull.labels).toEqual(["quest:active"]);
+
+			// The PR is already ready, so a second call only hands it back and tries to land it.
+			stdout = "";
+			expect(await main(["ready", URL_, token], out)).toBe(0);
+			expect(stdout).toStartWith("not landed: ");
+			expect(pull.labels).toEqual([]);
+			expect(pull.writes).toEqual(["markPullRequestReadyForReview", "remove quest:active"]);
+
+			// A landing that failed after the release is retried without the token.
+			stdout = "";
+			expect(await main(["ready", URL_], out)).toBe(0);
+			expect(stdout).toStartWith("not landed: ");
+
+			// An open question it drops leaves the PR for a pick, before anything else is asked.
+			stdout = "";
+			pull.body = "## Waiting\n\n- Maintainer: keep x?";
+			expect(await main(["ready", URL_, pull.label("quest:active")!], out)).toBe(0);
+			expect(stdout).toStartWith("not landed: it had a ## Waiting section");
+			expect(pull.labels).toEqual([]);
 		} finally {
 			unstubAllEnvs();
 			unstubAllGlobals();
@@ -713,7 +757,7 @@ describe("taking a PR", () => {
 		const message = await refused(finish(PR, null, uncaused.deps(), clean));
 		const template = /"(- \[owner[^"]*)"/.exec(message)![1]!;
 		uncaused.body = `## Caused by\n\n${template.replaceAll("#N", "#1")}`;
-		expect(await finish(PR, null, uncaused.deps(), clean)).toBeNull();
+		expect(await finish(PR, null, uncaused.deps(), clean)).toEqual({ hold: null, cleared: false });
 	});
 
 	test("refuses a merged or closed PR", async () => {
@@ -942,7 +986,7 @@ describe("ready", () => {
 		pull.draft = true;
 		pull.body = "Summary.\n\n## Waiting\n\n1. Pick one.\n\n## Validation\n\nTests pass.";
 		const hold = await take(PR, null, pull.deps());
-		expect(await finish(PR, hold!.token, pull.deps(), clean)).toEqual(hold);
+		expect(await finish(PR, hold!.token, pull.deps(), clean)).toEqual({ hold, cleared: true });
 		expect(pull.body).toBe("Summary.\n\n## Validation\n\nTests pass.");
 		expect(pull.draft).toBe(false);
 		expect(pull.labels).toEqual(["quest:active"]);
@@ -953,7 +997,7 @@ describe("ready", () => {
 		const pull = new FakePull();
 		pull.draft = true;
 		pull.body = "Summary.\n\n## Waiting\n\n1. Pick one.";
-		expect(await finish(PR, null, pull.deps(), clean)).toBeNull();
+		expect(await finish(PR, null, pull.deps(), clean)).toEqual({ hold: null, cleared: false });
 		expect(pull.draft).toBe(false);
 		expect(pull.body).toBe("Summary.\n\n## Waiting\n\n1. Pick one.");
 		expect(pull.writes).toEqual(["markPullRequestReadyForReview"]);

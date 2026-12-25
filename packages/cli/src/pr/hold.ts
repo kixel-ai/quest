@@ -156,13 +156,16 @@ function changedClosures(head: LandingHead, fresh: Snapshot): boolean {
 	return closing.size !== head.closing.size || [...closing].some((issue) => !head.closing.has(issue));
 }
 
-/** Check the pushed head before marking a draft ready and clearing Waiting under a hold. */
+/**
+ * Check the pushed head before marking a draft ready and clearing Waiting under a hold; `cleared` is whether there was
+ * one to clear.
+ */
 export async function finish(
 	pr: PullRequest,
 	token: string | null,
 	deps: GitHubDependencies,
 	check: LandingCheck,
-): Promise<Hold | null> {
+): Promise<{ hold: Hold | null; cleared: boolean }> {
 	const labels = new Labels(pr, deps);
 	const ownership = (pull: Snapshot) => {
 		open(pull);
@@ -174,6 +177,7 @@ export async function finish(
 	};
 	const snapshot = await labels.read();
 	const hold = ownership(snapshot);
+	let cleared = false;
 	const ready = async () => {
 		validCausedBy(snapshot);
 		const head = landingHead(pr, snapshot, deps.token);
@@ -195,17 +199,19 @@ export async function finish(
 			throw new Refusal(
 				`${snapshot.url} head, base, or issue closing keywords changed during quest check. Refresh the PR and run quest ready again`,
 			);
-		if (hold && handedBack(fresh.body))
+		if (hold && handedBack(fresh.body)) {
 			await updatePull(labels.github, fresh.id, { title: null, body: withoutHandBack(fresh.body) });
+			cleared = true;
+		}
 		if (fresh.draft)
 			await labels.github.graphql(
 				`mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { clientMutationId } }`,
 				{ id: fresh.id },
 			);
 	};
-	if (hold) return holding(hold, ready);
-	await ready();
-	return null;
+	if (hold) await holding(hold, ready);
+	else await ready();
+	return { hold, cleared };
 }
 
 /**

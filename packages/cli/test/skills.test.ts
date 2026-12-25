@@ -100,7 +100,7 @@ test("contributor takeover moves work to a writer PR only from the live cleared 
 
 test("merge rules auto-merge clean PRs and settled plan/import/bot PRs with no fixed requeue cap", () => {
 	const rules = guideSections(["Merge picks"]);
-	expect(rules).toContain("unless `CONTRIBUTING.md` opts out");
+	expect(rules).toContain("unless the base's `quest.toml` sets `[repo] auto_merge = false`");
 	expect(rules).toContain("**Ask first**");
 	expect(rules).toMatch(/`merge_candidate` in a fresh `quest next --json`.*every `judge` question is settled/);
 	expect(rules).toContain("No fixed round cap");

@@ -114,3 +114,34 @@ fakes("quest review only needs REST for the status writes on an uncontested head
 	expect(run.code, run.stderr).toBe(0);
 	expect(writes.statuses.map((row) => row.state)).toEqual(["success"]);
 });
+
+fakes("a passing status attests the Ask first gates every reviewer judged, and keeps one tripped earlier", async () => {
+	const { repo } = setup();
+	const { statuses, permissions } = onGitHub(repo, [{ number: 7, body: "" }]);
+	permissions.acme = "write";
+	const review = async (askFirst?: string[]) => {
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [], askFirst }));
+		const result = await quest("--root", repo, "review");
+		expect(result.code, result.stderr).toBe(0);
+		return { stdout: result.stdout, description: statuses.at(-1)?.description };
+	};
+	const next = (text: string) => {
+		write(repo, "src/lib.ts", text);
+		git(repo, "commit", "-qam", "change");
+	};
+	// A reply that judged none of them attests nothing rather than failing the review.
+	expect((await review()).description).toBe("Review: passed");
+	next("export const x = 5;\n");
+	const clean = await review([]);
+	expect(clean.description).toBe("Review: passed, asks none");
+	expect(clean.stdout).toContain("\nask-first none\n");
+	next("export const x = 6;\n");
+	expect((await review(["pivot"])).description).toBe("Review: passed, asks pivot");
+	// A later round reads less, so its silence does not clear the gate.
+	next("export const x = 7;\n");
+	expect((await review([])).description).toBe("Review: passed, asks pivot");
+	next("export const x = 8;\n");
+	const unknown = JSON.stringify({ score: 9, rationale: "Lands.", findings: [], askFirst: ["vibes"] });
+	stubEnv("FAKE_REPLY", unknown);
+	expect((await quest("--root", repo, "review")).code).not.toBe(0);
+});

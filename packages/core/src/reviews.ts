@@ -29,6 +29,20 @@ export {
 export const RUN_OUTCOMES = ["passed", "passed with no local reviewer", "findings accepted", "findings open"] as const;
 export type RunOutcome = (typeof RUN_OUTCOMES)[number];
 
+/**
+ * The `Ask first` gates only a reader can judge, as the question each asks. A `quest review` status attests which of
+ * them its head trips, so a landing no person or coordinator picks never bypasses one.
+ */
+export const ASK_FIRST = {
+	plan_override: "Does it override a settled plan or Goal that no recorded decision covers?",
+	pivot: "Does it make a major architecture, public API, or wire format pivot?",
+	trust_boundary: "Does it widen a trust boundary, such as CODEOWNERS, a merge gate, or a workflow's permissions?",
+	irreversible: "Does landing it cut a release or destroy production data or schema?",
+} as const;
+export type AskFirst = keyof typeof ASK_FIRST;
+/** {@link ASK_FIRST}'s gates, in the order a status names them. */
+export const ASK_FIRST_GATES = Object.keys(ASK_FIRST) as AskFirst[];
+
 const findingFields = s.object({
 	path: s.text,
 	...s.lines,

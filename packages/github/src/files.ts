@@ -2,6 +2,7 @@
 // its cap, in one paginated sweep.
 import {
 	afkUnsure,
+	type FileChange,
 	type HoldEnds,
 	handBackWaits,
 	handedBack,
@@ -39,7 +40,7 @@ commits(last: 1) {
 		} } }
 	} }
 }
-files(first: 100) { pageInfo { hasNextPage } nodes { path } }
+files(first: 100) { pageInfo { hasNextPage } nodes { path changeType } }
 ${IDLE_WORK}
 baseRef {
 	refUpdateRule { requiredStatusCheckContexts }
@@ -103,6 +104,19 @@ function requiredOutcomes(node: ObjectValue, commit: ObjectValue): ReturnType<ty
 		);
 	});
 	return counted.map(contextOutcome);
+}
+
+/** A change as GitHub names it, in GraphQL's `changeType` or REST's `status`. */
+export function fileChange(name: unknown): FileChange {
+	const kind = String(name).toLowerCase();
+	if (kind === "added" || kind === "copied") return "added";
+	if (kind === "removed" || kind === "deleted") return "removed";
+	return kind === "renamed" ? "renamed" : "modified";
+}
+
+/** `changes` as a PR's files and what it does to each. */
+function changed(changes: [string, FileChange][]): Pick<PullFiles, "files" | "changes"> {
+	return { files: changes.map(([path]) => path), changes: Object.fromEntries(changes) };
 }
 
 /** The triage state of one `OPEN` node, whose hold is {@link abandoned} or not. */
@@ -175,17 +189,17 @@ async function diff(
 	repository: Repository,
 	state: PullTriage,
 	baseSha: string,
-): Promise<string[]> {
+): Promise<[string, FileChange][]> {
 	const reader = history(github, repository);
 	const head = state.headSha;
 	const merge = await reader.mergeBase(baseSha, head);
 	if (merge === null) throw new Error("cannot determine a unique merge base");
 	if (merge === head) return [];
-	const paths: string[] = [];
+	const paths: [string, FileChange][] = [];
 	let reads = 0;
-	function add(path: string) {
+	function add(path: string, change: FileChange) {
 		if (paths.length >= MAX_PATHS) throw new Error("too many changed paths");
-		paths.push(path);
+		paths.push([path, change]);
 	}
 	function budget() {
 		if (++reads > MAX_TREES) throw new Error("too many Git tree reads");
@@ -213,7 +227,8 @@ async function diff(
 			if (a?.oid === b?.oid && a?.mode === b?.mode && a?.type === b?.type) continue;
 			if (flat && depth + name.split("/").length - 1 > MAX_DEPTH) throw new Error("Git tree exceeds maximum depth");
 			const path = prefix + name;
-			if ((a && a.type !== "tree") || (b && b.type !== "tree")) add(path);
+			if ((a && a.type !== "tree") || (b && b.type !== "tree"))
+				add(path, a === undefined ? "added" : b === undefined ? "removed" : "modified");
 			if (!flat && (a?.type === "tree" || b?.type === "tree"))
 				await walk(
 					`${path}/`,
@@ -241,20 +256,76 @@ async function pullFiles(
 		const pull = { number, url: string(node.url), ...state };
 		const capped = Number(node.changedFiles) >= REST_LIMIT;
 		if (!capped && object(files.pageInfo).hasNextPage !== true)
-			return { ...pull, files: array(files.nodes).map((file) => string(file.path)) };
+			return {
+				...pull,
+				...changed(array(files.nodes).map((file) => [string(file.path), fileChange(file.changeType)])),
+			};
 		const baseSha = string(node.baseRefOid);
 		// Skip 30 discarded pages for known large PRs. REST can still hit the cap if the count lags.
 		const rest = capped ? null : await github.all(`${repositoryPath(repository)}/pulls/${number}/files?per_page=100`);
-		const changed =
+		const found: [string, FileChange][] =
 			rest === null || rest.length >= REST_LIMIT
 				? await diff(github, repository, state, baseSha)
-				: rest.map((row) => string(row.filename));
+				: rest.map((row) => [string(row.filename), fileChange(row.status)]);
 		const live = await github.graphql(SNAPSHOT, { owner: repository.owner, repo: repository.repo, number });
 		node = object(object(live.repository).pullRequest);
 		[ended] = (await abandoned([heldPull(node)], ends)) as [boolean];
-		if (node.headRefOid === state.headSha && node.baseRefOid === baseSha) return { ...pull, files: changed };
+		if (node.headRefOid === state.headSha && node.baseRefOid === baseSha) return { ...pull, ...changed(found) };
 		if (attempt > 0) throw new Error("changed while listing files");
 	}
+}
+
+/** The most files GitHub's compare API lists. */
+const COMPARE_LIMIT = 300;
+
+/**
+ * GitHub's rows for the files `sha` changes since its merge base with the branch `base`, or null for more than it lists.
+ * It compares `sha` itself, since GitHub recomputes a PR's own file list only some time after a push.
+ */
+export async function headFiles(
+	github: GitHubReader,
+	repository: Repository,
+	base: string,
+	sha: string,
+): Promise<ObjectValue[] | null> {
+	const path = `${repositoryPath(repository)}/compare/${encodeURIComponent(base)}...${sha}`;
+	const files = array(object(await (await github.request(path)).json()).files);
+	return files.length >= COMPARE_LIMIT ? null : files;
+}
+
+/** The most files one {@link fileTexts} query reads. */
+const TEXT_CHUNK = 50;
+
+/**
+ * The text of each file in `paths` at `revision`, a commit or branch, by path; null for one that is not there. It fails
+ * on a file GitHub cuts short or calls binary, whose text would mislead.
+ */
+export async function fileTexts(
+	github: GitHubReader,
+	{ owner, repo }: Repository,
+	revision: string,
+	paths: readonly string[],
+): Promise<Map<string, string | null>> {
+	const texts = new Map<string, string | null>();
+	for (let at = 0; at < paths.length; at += TEXT_CHUNK) {
+		const chunk = paths.slice(at, at + TEXT_CHUNK);
+		const data = await github.graphql(
+			`query FileTexts($owner: String!, $repo: String!, ${chunk.map((_, i) => `$f${i}: String!`).join(", ")}) {
+	repository(owner: $owner, name: $repo) {
+		${chunk.map((_, i) => `f${i}: object(expression: $f${i}) { ... on Blob { text isTruncated } }`).join("\n\t\t")}
+	}
+}`,
+			{ owner, repo, ...Object.fromEntries(chunk.map((path, i) => [`f${i}`, `${revision}:${path}`])) },
+		);
+		const found = object(data.repository);
+		for (const [i, path] of chunk.entries()) {
+			const blob = found[`f${i}`] == null ? null : object(found[`f${i}`]);
+			if (blob !== null && (typeof blob.text !== "string" || blob.isTruncated === true))
+				throw new Error(`GitHub does not send ${path} at ${revision} as whole text`);
+			texts.set(path, blob === null ? null : (blob.text as string));
+		}
+	}
+	return texts;
 }
 
 /** Every open PR in `repository` with its triage state and changed files. */

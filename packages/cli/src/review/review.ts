@@ -77,13 +77,14 @@ import {
 	type ReviewDependencies,
 	type Reviewed,
 	type ReviewOptions,
+	type Round,
 	type Spent,
 	type Tally,
 	type Unneeded,
 	unread,
 } from "./types";
 import { digest } from "./values";
-import { flaggedUnion } from "./verdict";
+import { flaggedUnion, trippedGates } from "./verdict";
 
 /** Populate only a detached, private checkout, without applying attributes from the reviewed tree. */
 async function detachedReview(
@@ -282,6 +283,12 @@ async function reviewHead(
 
 	// Every decision the branch flagged, which `--new` keeps too, since only the maintainer's pick settles one.
 	const decided = prior?.decisions ?? [];
+	const tripped = prior?.askFirst ?? [];
+	/** The gates the head trips, when each of `rounds` judged them. */
+	const attestedGates = (rounds: readonly Round[]) =>
+		rounds.length > 0 && rounds.every((round) => round.askFirst !== undefined)
+			? { askFirst: trippedGates(tripped, rounds) }
+			: {};
 	const shared = {
 		root,
 		branch,
@@ -324,7 +331,11 @@ async function reviewHead(
 		tallies: Tally[],
 		history: Past[],
 		pending: FindingOutcome[],
-		{ decisions, runSeat }: Pick<State, "decisions" | "runSeat"> = { decisions: decided, runSeat: prior?.runSeat },
+		{ decisions, askFirst, runSeat }: Pick<State, "decisions" | "askFirst" | "runSeat"> = {
+			decisions: decided,
+			askFirst: tripped,
+			runSeat: prior?.runSeat,
+		},
 	): State => ({
 		branch,
 		continuedFrom,
@@ -333,6 +344,7 @@ async function reviewHead(
 		history,
 		...(pending.length > 0 && { pending }),
 		...(decisions?.length && { decisions }),
+		...(askFirst?.length && { askFirst }),
 		...(runSeat && { runSeat }),
 		floor: {
 			level: levelAt(sized.size),
@@ -476,6 +488,7 @@ async function reviewHead(
 			...(pull && { pull }),
 			accepted: options.accept,
 			...(decided.length > 0 && { decisions: decided }),
+			...attestedGates(last),
 			...(original && { moved: original }),
 			...(prior?.runSeat && { runSeat: prior.runSeat }),
 			...(contributor && { body: contributor.body }),
@@ -642,11 +655,14 @@ async function reviewHead(
 		settled.flatMap((each) => each.superseded),
 	);
 	const decisions = flaggedUnion(decided, rounds);
+	const askFirst = trippedGates(tripped, rounds);
 	const runSeat = fresh.length > 0 ? fresh[0]!.seat : prior?.runSeat;
 	// Until a post carries them, the branch keeps the outcomes, for the next run to post.
 	const store = (at: PostedOn | null) => {
 		const stored = done.map(({ session }) => (at === null ? session : storedOn(session, at)));
-		saveState(state([...stored, ...kept], after, history, at === null ? outcomes : [], { decisions, runSeat }));
+		saveState(
+			state([...stored, ...kept], after, history, at === null ? outcomes : [], { decisions, askFirst, runSeat }),
+		);
 	};
 	store(null);
 	return {
@@ -662,6 +678,7 @@ async function reviewHead(
 		...(runSeat && { runSeat }),
 		...(replay && { moved: replay }),
 		...(decisions.length > 0 && { decisions }),
+		...attestedGates(rounds),
 		...(pull && { pull }),
 		...(contributor && { body: contributor.body }),
 		outcomes: () => posting,

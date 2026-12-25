@@ -21,6 +21,7 @@ import {
 	updatePull,
 	WRITE,
 } from "@kixel-ai/quest-github/client";
+import { type EnqueueOptions, enqueue } from "./enqueue";
 import { finish, type LandRequest, land, release, type TakeOptions, take } from "./hold";
 import type { LandingCheck } from "./landed";
 
@@ -129,9 +130,10 @@ export class GitHubWrites {
 
 	/**
 	 * Mark a draft ready for review. With `token`, as the session holding it: also drop its body's `## Waiting`
-	 * section, keeping the hold it returns. Without one, it refuses while any session holds the PR.
+	 * section, which `cleared` reports, keeping the hold it returns. Without one, it refuses while any session holds the
+	 * PR.
 	 */
-	ready(pull: PullRequest, token: string | null): Promise<Hold | null> {
+	ready(pull: PullRequest, token: string | null): Promise<{ hold: Hold | null; cleared: boolean }> {
 		return finish(pull, token, this.deps, this.check);
 	}
 
@@ -143,6 +145,11 @@ export class GitHubWrites {
 	/** Land the PR's head or request its landing, returning the observed disposition. */
 	pick(pull: PullRequest, { head, method, direct }: Pick, picked?: LandRequest["picked"]): Promise<LandingReceipt> {
 		return land(pull, { sha: head, method: method ?? undefined, direct, check: this.check, picked }, this.deps);
+	}
+
+	/** Land the PR `ready` left unheld with nobody picking it, or say why it needs a pick. */
+	enqueue(pull: PullRequest, options: Omit<EnqueueOptions, "check">): Promise<LandingReceipt | { skipped: string }> {
+		return enqueue(pull, { ...options, check: this.check }, this.deps);
 	}
 
 	async #id({ owner, repo, number }: PullRequest): Promise<string> {

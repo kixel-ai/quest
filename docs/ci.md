@@ -15,6 +15,7 @@ invalidate_all = ["package.json"] # a change here runs every task, and every dig
 shell = ["nix/", "bun.lock"]      # files the dev shell reads; a change here selects every Nix task
 shell_env_cache = true            # set false if a custom shellHook reads untracked local files outside drvPath
 ci = true                         # set false to strip CI from every task that sets no ci of its own
+auto_merge = true                 # set false so every PR into this branch waits for a person to pick it
 
 [tests.lint]
 dev_shell = "rust"

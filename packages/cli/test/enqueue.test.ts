@@ -1,0 +1,284 @@
+// `cli_auto_enqueue`: what `quest ready` lands with nobody picking it.
+import { expect, test } from "bun:test";
+import type { Status } from "@kixel-ai/quest-core";
+import { A, B, page, pr, pull, reviewStatus, setup } from "@kixel-ai/quest-github/test/status-fakes";
+import { type ChangedFile, type EnqueueFacts, enqueue, enqueueRefusal } from "../src/pr/enqueue";
+
+const HEAD = "a".repeat(40);
+const AT = "2026-12-20T00:00:00Z";
+const check = (name: string, required = true) => ({ name, required, result: "pending", url: null });
+const file = (path: string, added: string | null = "", previous: string | null = null): ChangedFile => ({
+	path,
+	previous,
+	change: previous === null ? "modified" : "renamed",
+	added,
+});
+const REVIEW = { state: "current", head: HEAD, localReview: true, askFirst: [] } as const;
+
+type Given = Partial<Omit<EnqueueFacts, "status">> & {
+	status?: Partial<Omit<Status, "checks">>;
+	checks?: Partial<Status["checks"]>;
+};
+
+/** A quest's clean, reviewed PR on a gated base, changed by `given`. */
+function refusal({ status, checks, ...given }: Given = {}): string | null {
+	return enqueueRefusal({
+		title: "feat(cli): x",
+		body: "",
+		branch: "quest/m0/a",
+		inBase: true,
+		optOut: null,
+		tracked: true,
+		routine: null,
+		files: [file("src/a.ts"), file("quest/m0/a.md")],
+		resolvesThreads: false,
+		gated: true,
+		queued: false,
+		ambiguousMethod: false,
+		...given,
+		status: {
+			url: "https://github.com/o/r/pull/1",
+			author: { login: "writer", access: "write" },
+			state: "open",
+			draft: false,
+			head: HEAD,
+			mergeable: "mergeable",
+			mergeState: "blocked",
+			reviewDecision: null,
+			autoMerge: null,
+			mergeQueue: null,
+			landingStopped: null,
+			reviews: [],
+			checkpoints: [],
+			reviewRecord: { ...REVIEW, askFirst: [] },
+			securityPass: null,
+			securityPassExempt: false,
+			decisions: "clear",
+			reactions: [],
+			threads: [],
+			signals: [],
+			afkUnsure: 0,
+			holds: [],
+			starterHold: null,
+			idleSince: AT,
+			idleAge: "1 day ago",
+			idleReason: "actionable",
+			locked: false,
+			duplicates: [],
+			...status,
+			checks: { state: "success", passed: 1, failing: [], pending: [], expected: [], ...checks },
+		},
+	});
+}
+
+const untracked = { tracked: false, branch: "quest-plan/x" };
+test.each<[string, Given]>([
+	["a clean quest PR", {}],
+	["one whose required checks still run", { checks: { pending: [check("CI")] } }],
+	["a queued base whose optional checks run", { queued: true, checks: { pending: [check("test", false)] } }],
+	["one whose last pick failed in the queue", { checks: { failing: [check("quest queue", false)] } }],
+	[
+		"one the queue dropped for a cause since fixed",
+		{ status: { landingStopped: { reason: "failed_checks", actor: "queue", at: AT } } },
+	],
+	["a settled add-only plan", { ...untracked, routine: "plan" }],
+	[
+		"a parked quest without a review",
+		{ ...untracked, routine: "park", status: { reviewRecord: null, decisions: undefined } },
+	],
+	["threads the base ignores", { status: { threads: [{} as never] } }],
+	["a migration that only adds", { files: [file("db/migrations/2.sql", "ALTER TABLE a ADD COLUMN b Int8;")] }],
+	["code that names a drop", { files: [file("src/a.ts", 'const x = "DROP TABLE a";')] }],
+	["an ungated base whose checks all passed", { gated: false, checks: { passed: 2 } }],
+])("lands %s", (_, given) => {
+	expect(refusal(given)).toBeNull();
+});
+
+test.each<[string, Given, string]>([
+	["a base that opted out", { optOut: "sets [repo] auto_merge = false" }, "auto_merge = false"],
+	["an ungated base whose checks run", { gated: false, checks: { pending: [check("CI", false)] } }, "still running"],
+	["a base without a queue whose optional checks run", { checks: { pending: [check("test", false)] } }, "test"],
+	["an ungated base where only the review reported", { gated: false }, "none has reported"],
+	[
+		"a plan with an agent's own choice",
+		{ ...untracked, routine: "plan", body: "## Decisions\n\n- Agent: a\n" },
+		"did not pick",
+	],
+	["an ambiguous merge method", { ambiguousMethod: true }, "several merge methods"],
+	["a draft", { status: { draft: true } }, "a draft"],
+	["a merged PR", { status: { state: "merged" } }, "is merged"],
+	["a queued PR", { status: { mergeQueue: { state: "queued", position: 1, enqueuedAt: AT } } }, "already queued"],
+	[
+		"an armed PR",
+		{ status: { autoMerge: { method: "squash", enabledBy: "w", enabledAt: AT, head: HEAD } } },
+		"already on",
+	],
+	["another session's hold", { status: { holds: [{} as never] } }, "holds it"],
+	["a contributor", { status: { author: { login: "x", access: "read" } } }, "cannot push"],
+	["a fork's branch posing as a quest's", { inBase: false }, "no base quest"],
+	["a PR no quest covers", { tracked: false, branch: "feat/x" }, "no base quest"],
+	["a release", { tracked: false, branch: "release-plz-1" }, "no base quest"],
+	["a plan that is not settled", untracked, "no base quest"],
+	["a conflict", { status: { mergeable: "conflicting" } }, "conflicting"],
+	["mergeability not computed", { status: { mergeable: "unknown" } }, "unknown"],
+	["a failed optional check", { checks: { failing: [check("CI", false)] } }, "checks failed: CI"],
+	["a manual dequeue", { status: { landingStopped: { reason: "manual", actor: "writer", at: AT } } }, "took it out"],
+	["no review", { status: { reviewRecord: null } }, "no passing quest review"],
+	[
+		"a review of another commit",
+		{ status: { reviewRecord: { ...REVIEW, state: "diff-identical", askFirst: [] } } },
+		"no passing",
+	],
+	["a review without the attestation", { status: { reviewRecord: { ...REVIEW, askFirst: null } } }, "attests nothing"],
+	["a tripped gate", { status: { reviewRecord: { ...REVIEW, askFirst: ["irreversible"] } } }, "irreversible"],
+	["flagged decisions", { status: { decisions: "pending" } }, "flagged decisions"],
+	["a review lock", { status: { locked: true } }, "locks it"],
+	["a decision only an earlier clone's review flagged", { body: "## Review\n\n- pick: a\n" }, "flagged decisions"],
+	["an open wait", { body: "## Waiting\n\n- x\n" }, "## Waiting"],
+	["an AFK (unsure)", { status: { afkUnsure: 1 } }, "AFK (unsure)"],
+	["a signal", { status: { signals: [{ url: "https://x" } as never] } }, "held by https://x"],
+	["changes requested", { status: { reviewDecision: "changes_requested" } }, "requested changes"],
+	["threads the base resolves", { resolvesThreads: true, status: { threads: [{} as never] } }, "unresolved"],
+	[
+		"an unfinished Caused by",
+		{ body: "## Caused by\n\n- [o/r#3](https://github.com/o/r/pull/3) - broke\n" },
+		"Caused by",
+	],
+	["a breaking title", { title: "feat(api)!: x" }, "breaking"],
+	["a breaking title before its scope", { title: "feat!(api): x" }, "breaking"],
+	["more files than GitHub lists", { files: null }, "more files"],
+	["a workflow", { files: [file(".github/workflows/a.yml")] }, "protected"],
+	["a file moved out of a protected path", { files: [file("a.yml", "", ".github/actions/a.yml")] }, "protected"],
+	["CODEOWNERS", { files: [file(".github/CODEOWNERS")] }, "CODEOWNERS"],
+	["quest.toml", { files: [file("quest.toml")] }, "quest.toml"],
+	["a dropped table", { files: [file("db/2.sql", "drop\n  table a;")] }, "drops or truncates"],
+	["a dropped column behind a comment", { files: [file("migrations/2.ts", "DROP /* old */ COLUMN a")] }, "drops"],
+	["a truncated table", { files: [file("db/2.sql", "TRUNCATE a;")] }, "drops or truncates"],
+	["a migration GitHub does not show", { files: [file("db/2.sql", null)] }, "no diff"],
+])("leaves %s for a pick", (_, given, why) => {
+	expect(refusal(given)).toContain(why);
+});
+
+test("a parked quest still waits on every gate but the review's", () => {
+	const parked = { ...untracked, routine: "park" as const };
+	const status = { reviewRecord: null };
+	expect(refusal({ ...parked, status: { ...status, afkUnsure: 1 } })).toContain("AFK (unsure)");
+	expect(refusal({ ...parked, status, optOut: "off" })).toBe("off");
+	expect(refusal({ ...parked, status, body: "## Waiting\n\n- x\n" })).toContain("## Waiting");
+});
+
+/** Run `enqueue` against a quest's reviewed PR on GitHub, changed by the arguments; returns its result and mutations. */
+async function landing({
+	push = true,
+	own = false,
+	manifest = null as string | null,
+	asks = "none",
+	files = ["src/a.ts"],
+	findings = [] as { path: string; line: number; message: string }[],
+} = {}) {
+	const mutations: string[] = [];
+	const state = () =>
+		pull({
+			checks: page([]),
+			reviews: page([]),
+			threads: page([]),
+			isMergeQueueEnabled: true,
+			reviewDecision: null,
+			mergeStateStatus: "CLEAN",
+			isInMergeQueue: false,
+			viewerCanLabel: true,
+			viewerDidAuthor: false,
+			isCrossRepository: false,
+		});
+	const repository = {
+		id: 1,
+		full_name: "example/project",
+		default_branch: "main",
+		permissions: { push },
+		allow_squash_merge: true,
+	};
+	const git = async (url: URL, init?: RequestInit) => {
+		if (url.pathname === "/repos/example/project") return Response.json(repository);
+		if (url.pathname === "/repos/example/project/pulls/1")
+			return Response.json({
+				number: 1,
+				title: "feat: x",
+				body: "Summary.",
+				user: { login: "maintainer", type: "User" },
+				author_association: "OWNER",
+				base: { ref: "main", repo: { id: 1 } },
+				head: { ref: "quest/m0/example", sha: A, repo: { id: 1 } },
+			});
+		// The PR's own list lags a push, so only the head's compare counts.
+		if (url.pathname.endsWith("/pulls/1/files")) return Response.json([]);
+		if (url.pathname !== "/graphql") return undefined;
+		const { query, variables } = JSON.parse(String(init?.body));
+		if (query.includes("statusCheckRollup") && query.includes("object(") && !query.includes("RequiredPosters"))
+			return Response.json({
+				data: { repository: { object: { statusCheckRollup: { contexts: page([]) } } } },
+			});
+		if (query.includes("query FileTexts("))
+			return Response.json({
+				data: {
+					repository: {
+						f0: manifest === null ? null : { text: manifest, isTruncated: false },
+						f1: { text: "# [S] Example\n", isTruncated: false },
+					},
+				},
+			});
+		if (query.includes("query LandingState("))
+			return Response.json({
+				data: { node: { headRefOid: A, merged: false, mergeQueueEntry: null, autoMergeRequest: null } },
+			});
+		const mutation = /^mutation[^{]*\{\s*(\w+)\(/.exec(query)?.[1];
+		if (mutation === undefined) return undefined;
+		mutations.push(`${mutation} ${variables.sha}`);
+		const entry = { headCommit: { oid: B }, pullRequest: { headRefOid: A } };
+		return Response.json({
+			data: {
+				[mutation]: { mergeQueueEntry: entry, pullRequest: { headRefOid: A, merged: false, mergeQueueEntry: entry } },
+			},
+		});
+	};
+	const { deps } = setup(Array.from({ length: 9 }, state), {
+		statuses: { [A]: reviewStatus("SUCCESS", `Review: passed, asks ${asks}`, A) },
+		rules: [{ type: "merge_queue" }],
+		runs: [],
+		files,
+		git,
+	});
+	const picks: string[] = [];
+	const options = {
+		prefix: "",
+		own: () => own,
+		check: async () => findings as never,
+		picked: (_id: number, repo: string, head: string) => picks.push(`${repo} ${head}`),
+	};
+	const result = await enqueue(pr, options, { ...deps, token: "token" });
+	return { result, mutations, picks };
+}
+
+test("lands a clean quest PR through the base's merge queue, recording the pick", async () => {
+	const { result, mutations, picks } = await landing();
+	expect(result).toMatchObject({ outcome: "queued", head: A });
+	expect(mutations).toEqual([`enqueuePullRequest ${A}`]);
+	expect(picks).toEqual([`example/project ${A}`]);
+});
+
+test.each([
+	["a reader", { push: false }, "cannot push"],
+	["the PR's own build", { own: true }, "installed quest"],
+	["a base that opts out", { manifest: "[repo]\nauto_merge = false\n" }, "auto_merge = false"],
+	["a guarded path the PR's own list lags behind", { files: ["CODEOWNERS"] }, "CODEOWNERS"],
+	[
+		"more files than GitHub lists",
+		{ files: Array.from({ length: 300 }, (_, i) => `${i}.ts`) },
+		"more files than GitHub lists",
+	],
+	["a tripped gate", { asks: "pivot" }, "pivot"],
+	["a failing quest check", { findings: [{ path: "quest/a.md", line: 1, message: "broken" }] }, "fails quest check"],
+])("writes nothing for %s", async (_, given, why) => {
+	const { result, mutations, picks } = await landing(given);
+	expect(result).toEqual({ skipped: expect.stringContaining(why) });
+	expect([mutations, picks]).toEqual([[], []]);
+});

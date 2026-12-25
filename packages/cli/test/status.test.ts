@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type HoldEnds, status as statusShown } from "@kixel-ai/quest-core";
+import { ASK_FIRST_GATES, type HoldEnds, status as statusShown } from "@kixel-ai/quest-core";
 import { commit, git, gitRoutes } from "@kixel-ai/quest-core/test/git-history";
 import { GitHubReader } from "@kixel-ai/quest-github/client";
 import { attestation, bodyDigest, reviewTarget } from "@kixel-ai/quest-github/review-trust";
@@ -1160,6 +1160,22 @@ describe("the review record", () => {
 		expect(unreviewed.status).not.toHaveProperty("decisions");
 		expect(statusLines(unreviewed.status).some((line) => line.startsWith("decisions "))).toBe(false);
 	});
+
+	test("reads the Ask first gates a passing review attests, null when it attests none of them", async () => {
+		for (const [description, askFirst, decisions] of [
+			["Review: passed, asks none", [], "clear"],
+			["Review: passed, decisions, asks pivot+irreversible", ["pivot", "irreversible"], "pending"],
+			[`Review: findings accepted, carried from ${B.slice(0, 12)}, asks none`, [], "clear"],
+			["Review: passed", null, "clear"],
+			// A newer quest's gate, which this one cannot judge.
+			["Review: passed, asks pivot+unheard_of", null, "clear"],
+		] as const) {
+			const found = await read({ statuses: { [A]: reviewStatus("SUCCESS", description, A) } });
+			expect(found.status.reviewRecord?.askFirst, description).toEqual(askFirst as never);
+			expect(found.status.decisions, description).toBe(decisions);
+		}
+	});
+
 	test("carries across clean merges of the base, whose diff text changed, checked in the local clone", async () => {
 		const text = (edits: Record<number, string>) =>
 			Array.from({ length: 20 }, (_, i) => `${edits[i + 1] ?? i + 1}\n`).join("");
@@ -1511,13 +1527,14 @@ describe("security pass", () => {
 	});
 
 	test("the longest description stays within GitHub's 140 characters with a decision marker", async () => {
-		const longest = attestation(
-			"passed with no local reviewer",
-			{ body: await bodyDigest("x"), pass: "failed" },
-			{ decisions: true },
-		);
-		expect(longest.length).toBeLessThanOrEqual(140);
-		expect(longest).toEndWith(": passed with no local reviewer, decisions");
+		const gates = { decisions: true, askFirst: ASK_FIRST_GATES };
+		const bound = { body: await bodyDigest("x"), pass: "failed" } as const;
+		const contributor = attestation("passed with no local reviewer", bound, gates);
+		expect(contributor.length).toBeLessThanOrEqual(140);
+		expect(contributor).toEndWith(": passed with no local reviewer, decisions");
+		const writer = attestation("passed with no local reviewer", undefined, gates);
+		expect(writer.length).toBeLessThanOrEqual(140);
+		expect(writer).toEndWith(", decisions, asks plan_override+pivot+trust_boundary+irreversible");
 		expect(await bodyDigest("x")).toMatch(/^[A-Za-z0-9_-]{22}$/);
 	});
 });

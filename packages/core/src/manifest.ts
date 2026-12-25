@@ -155,6 +155,8 @@ export interface ManifestRepo {
 	shellEnvCache: boolean;
 	/** Whether a task gets `CI` unless its own `ci` says otherwise; true unless set. */
 	ci: boolean;
+	/** Whether a PR may land without a maintainer's pick; true unless set. The base's own manifest decides. */
+	autoMerge: boolean;
 }
 
 /** The files every flake's dev shell reads, which select every Nix task as `[repo] shell` paths do. */
@@ -248,7 +250,17 @@ const LABEL = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const VARIABLE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** A unit name pattern: a Cargo package or npm package name's characters, and wildcards. */
 const UNIT_PATTERN = /^[A-Za-z0-9_@/.*?-]+$/;
-const REPO_KEYS = ["merge", "stable", "cache", "task_cache", "invalidate_all", "shell", "shell_env_cache", "ci"];
+const REPO_KEYS = [
+	"merge",
+	"stable",
+	"cache",
+	"task_cache",
+	"invalidate_all",
+	"shell",
+	"shell_env_cache",
+	"ci",
+	"auto_merge",
+];
 const SETUP_KEYS = [
 	"run",
 	"after",
@@ -419,6 +431,7 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 		shell: [],
 		shellEnvCache: true,
 		ci: true,
+		autoMerge: true,
 	};
 	if (!isTable(table)) {
 		read.problem("repo", "expected a table");
@@ -439,7 +452,20 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 	if (table.shell_env_cache !== undefined)
 		repo.shellEnvCache = read.boolean("[repo] shell_env_cache", table.shell_env_cache) ?? repo.shellEnvCache;
 	if (table.ci !== undefined) repo.ci = read.boolean("[repo] ci", table.ci) ?? repo.ci;
+	if (table.auto_merge !== undefined)
+		repo.autoMerge = read.boolean("[repo] auto_merge", table.auto_merge) ?? repo.autoMerge;
 	return repo;
+}
+
+/**
+ * Why the base whose `quest.toml` is `text`, null without one, lands no PR without a maintainer's pick, or null when it
+ * does. An invalid manifest may hide the opt-out, so it counts as one.
+ */
+export function autoMergeOptOut(text: string | null): string | null {
+	if (text === null) return null;
+	const parsed = parseQuestManifest(text);
+	if (!parsed.ok) return `the base's ${MANIFEST_FILE} is invalid: ${parsed.problems.join("; ")}`;
+	return parsed.manifest.repo.autoMerge ? null : `the base's ${MANIFEST_FILE} sets [repo] auto_merge = false`;
 }
 
 /** The keys a task and `[fmt]` share: its script, whether it runs in Nix, where, and with what variables. */

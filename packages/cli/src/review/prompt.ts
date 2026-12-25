@@ -1,5 +1,6 @@
 // The prompts a reviewer's turns are given.
 
+import { ASK_FIRST } from "@kixel-ai/quest-core";
 import type { WriterComment } from "@kixel-ai/quest-github/review-trust";
 import { REVIEW } from "../quest/context";
 import { DIFF_FLAGS } from "./history";
@@ -38,6 +39,14 @@ const DECISIONS =
 	"List in `decisions`, never as findings, only the unasked choices the shared review rules call decisions, each with " +
 	"its file and line, a title naming the choice, and a body naming the alternatives; report an empty list when there is none.";
 
+/** The gates a passing status attests, so a landing nobody picks never bypasses one. */
+const GATES =
+	"Judge these gates over the whole branch change, in a later round too, and list in `askFirst` each one whose answer " +
+	"is yes or that you cannot rule out, else report an empty list. They are never findings, and hold nothing but an " +
+	`unattended landing. ${Object.entries(ASK_FIRST)
+		.map(([gate, question]) => `\`${gate}\`: ${question}`)
+		.join(" ")}`;
+
 const CONFIRM_PRIOR =
 	"Set `reviewed` to true only if your prior review turn above actually read and reviewed the requested change at this head. " +
 	"If that prior turn could not complete the review, including after an error or refusal, set `reviewed` to false and explain why in `rationale`.";
@@ -47,7 +56,7 @@ const REPORT_BODY =
 	"when no single line fits. Its body gives the concrete scenario, the input or state and the wrong result, then " +
 	"the fix you recommend. Report an empty list when you have neither a finding nor a note. Set `recommendation` to null unless you would " +
 	"build the change another way: then give that approach and why, never the findings' fixes again. " +
-	DECISIONS;
+	`${DECISIONS} ${GATES}`;
 
 const REPORT = `${CONFIRM} ${REPORT_BODY}`;
 
@@ -288,7 +297,7 @@ export function reviewPrompt(change: FullRound, format: "schema" | "native"): st
 		DEPENDENTS,
 		format === "schema"
 			? `Report as JSON matching the response schema every finding that holds at ${change.head}. ${REPORT}`
-			: `${SEVERITY} ${DECISIONS} ${SCALE}`,
+			: `${SEVERITY} ${DECISIONS} ${GATES} ${SCALE}`,
 	].join("\n\n");
 }
 

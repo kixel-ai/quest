@@ -200,6 +200,7 @@ export {
 	type ClaimSource,
 	type ClaimSources,
 	type Comment,
+	type FileChange,
 	type Hold,
 	type HoldFact,
 	type Holdings,
@@ -305,6 +306,7 @@ export {
 	refLabel,
 } from "./liveness";
 export {
+	autoMergeOptOut,
 	CARGO_SHARED,
 	isGenerated,
 	JS_SHARED,
@@ -400,6 +402,9 @@ export {
 export {
 	ACCEPTED_BY,
 	type AcceptedBy,
+	ASK_FIRST,
+	ASK_FIRST_GATES,
+	type AskFirst,
 	type CarriedRun,
 	type FindingOutcome,
 	type FindingRef,

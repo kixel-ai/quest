@@ -1,6 +1,14 @@
 // The records a review keeps and reports, shared by every module that runs, saves, or prints one.
 
-import { type FindingOutcome, type Routing, SEATS, SIZES, type Size } from "@kixel-ai/quest-core";
+import {
+	ASK_FIRST_GATES,
+	type AskFirst,
+	type FindingOutcome,
+	type Routing,
+	SEATS,
+	SIZES,
+	type Size,
+} from "@kixel-ai/quest-core";
 import type { WriterComment } from "@kixel-ai/quest-github/review-trust";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import type { recorded } from "../telemetry/models-record";
@@ -120,6 +128,8 @@ export const round = s.object({
 	notes: s.array(finding),
 	/** The decisions the round flagged; absent when none. */
 	decisions: s.optional(s.array(decision)),
+	/** The `Ask first` gates the reviewer found the whole change trips; absent when it judged none. */
+	askFirst: s.optional(s.array(s.enum(ASK_FIRST_GATES))),
 	/** The security pass the reviewer reported on a contributor's PR; absent on a writer's. */
 	securityPass: s.optional(s.enum(["clear", "failed"])),
 	/** The last round's head and its findings, settled by this round; null on the branch's first round. */
@@ -135,7 +145,10 @@ export type Round = Infer<typeof round>;
 export const unread = (round: Round) => round.score === 0 && round.findings.length === 0 && round.notes.length === 0;
 
 /** A reply's verdict on the reviewed head; `earlier` settles the last round's findings by their number. */
-export type Verdict = Pick<Round, "score" | "rationale" | "recommendation" | "findings" | "securityPass"> & {
+export type Verdict = Pick<
+	Round,
+	"score" | "rationale" | "recommendation" | "findings" | "securityPass" | "askFirst"
+> & {
 	earlier: { finding: number; disposition: Settled["disposition"]; reason: string }[];
 	decisions: Decision[];
 };
@@ -296,6 +309,11 @@ export interface Reviewed {
 	runSeat?: ExtraSeat;
 	/** Every decision the branch's rounds flagged, which no one has settled; absent when none. */
 	decisions?: Flagged[];
+	/**
+	 * The `Ask first` gates any of the branch's rounds found it trips; absent when a reviewer of this head judged none, so
+	 * nothing attests them.
+	 */
+	askFirst?: AskFirst[];
 	/** The contributor's PR body the run read; absent for a writer's PR. */
 	body?: string;
 	/** The original diff of a pass or acceptance applied to a new head. */

@@ -4,7 +4,9 @@
 
 import {
 	ARMS,
+	ASK_FIRST,
 	ancestors,
+	autoMergeOptOut,
 	branchQuest,
 	type CheckedWait,
 	refused as causedByRefused,
@@ -16,6 +18,8 @@ import {
 	handedBack,
 	hosts,
 	hostsNamed,
+	issueReferences,
+	MANIFEST_FILE,
 	type OpenPull,
 	onMaintainer,
 	type PullFiles,
@@ -34,7 +38,7 @@ import {
 } from "@kixel-ai/quest-core";
 import { openPullRequests } from "@kixel-ai/quest-github/claims";
 import { object, requirements } from "@kixel-ai/quest-github/client";
-import { openPullFiles } from "@kixel-ai/quest-github/files";
+import { fileTexts, headFiles, openPullFiles } from "@kixel-ai/quest-github/files";
 import { QUEUE_CHECK } from "@kixel-ai/quest-github/land";
 import { REVIEW_CONTEXT } from "@kixel-ai/quest-github/review-trust";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
@@ -45,8 +49,10 @@ import { isCachedRunawaySession } from "../telemetry/health";
 import { routeLine } from "../telemetry/route-command";
 import { type ClaimDependencies, held, type Upstream, upstreamTip } from "./claims";
 import { fleet } from "./fleet";
+import { landingCheck } from "./landed";
 import { checkWaits } from "./liveness";
 import { compactions, currentSession } from "./loop";
+import { PLANNING, type Routine, routine } from "./routine";
 
 /** The parts of the `Bun` global used here; Bun's own types clash with Node's. */
 declare const Bun: {
@@ -68,10 +74,7 @@ export type ActionKind = (typeof ACTIONS)[number];
 
 /** Each gate `quest next` cannot decide, as the question the coordinator settles before acting. */
 export const JUDGE = {
-	plan_override: "Does it override a settled plan or Goal that no recorded decision covers?",
-	pivot: "Does it make a major architecture, public API, or wire format pivot?",
-	trust_boundary: "Does it widen a trust boundary, such as CODEOWNERS, a merge gate, or a workflow's permissions?",
-	irreversible: "Does landing it cut a release or destroy production data or schema?",
+	...ASK_FIRST,
 	untracked_feature:
 		"No base quest covers it: is it more than a clear bug, test, or docs fix, with no maintainer pick?",
 	plan_choices: "Was every kept quest and choice in it picked, as Merge picks requires?",
@@ -91,6 +94,7 @@ export type JudgeGate = keyof typeof JUDGE;
 const REASON_CODES = [
 	"abandoned_hold",
 	"afk_unsure",
+	"auto_merge_off",
 	"caused_by",
 	"changes_requested",
 	"checks_pending",
@@ -212,6 +216,10 @@ export interface PullState {
 	resolvesThreads: boolean;
 	/** The workflow files on its base, which say where a required check runs. */
 	workflows: readonly string[];
+	/** Why its base lands nothing without a maintainer's pick, or null when it does. */
+	optOut: string | null;
+	/** Whether it is a planning PR that needs no pick of its own. */
+	routine: Routine | null;
 }
 
 /** Everything `plan` decides from. */
@@ -243,7 +251,15 @@ export interface NextFacts {
  */
 const UNPICKED: Decider[] = ["agent", "afk", "afk-unsure"];
 
-const PLANNING = /^quest-(?:plan|import)\//;
+/** Whether `body` records a choice an agent took, which a planning PR leaves to the maintainer. */
+export const unpicked = (body: string): boolean => decided(body, UNPICKED);
+
+/**
+ * Whether `body`'s `## Review` lists a decision a review flagged. A pass from another clone does not know what the PR's
+ * earlier rounds flagged, so this counts beside its status.
+ */
+export const flagsReview = (body: string): boolean => (sectionText(body, "Review") ?? "").trim() !== "";
+
 /** Branches quest's own skills and commands open, which their skill or quest already covers. */
 const SKILL_BRANCH = /^(?:quest-[a-z]+|retire)\//;
 const RELEASE_BRANCH = /^release-plz-/;
@@ -251,7 +267,7 @@ const RELEASE_BRANCH = /^release-plz-/;
 const WORKFLOWS = /^\.github\/(?:workflows|actions)\//;
 
 /** Landing stops a person made, which end the merge pick. */
-const MANUAL = ["manual", "manually_disabled"];
+export const MANUAL = ["manual", "manually_disabled"];
 /** Landing stops whose cause the PR's own state shows, so one it no longer shows is over. */
 const SHOWN = [
 	"afk_unsure",
@@ -433,6 +449,9 @@ function classify(state: PullState, facts: NextFacts, tracked: boolean): Verdict
 	}
 
 	const planning = PLANNING.test(pull.branch);
+	// Neither kind is routine from an author who cannot push.
+	const routine = writer ? state.routine : null;
+	const parks = routine === "park";
 	// `/quest-afk` settles an online reviewer's lock once, recorded as `AFK (unsure)`; a second is the user's.
 	const unsure = status.afkUnsure ?? 0;
 	if (locked)
@@ -491,17 +510,17 @@ function classify(state: PullState, facts: NextFacts, tracked: boolean): Verdict
 			? { action: "wait", reasons: [reason("writer_steps")] }
 			: { action: "dispatch_review", reasons: [reason("missing_review")] };
 	}
-	if (unread !== null) return { action: "wait", reasons: [reason("review_unverified", unread)] };
-	const edits = passed === "stale";
-	if (!counted && !edits) return { action: "dispatch_review", reasons: [reason("missing_review")], judge: untracked };
+	if (unread !== null && !parks) return { action: "wait", reasons: [reason("review_unverified", unread)] };
+	const edits = passed === "stale" && !parks;
+	if (!counted && !edits && !parks)
+		return { action: "dispatch_review", reasons: [reason("missing_review")], judge: untracked };
 	if (edits && (!writer || sweep.files.some((path) => WORKFLOWS.test(path))))
 		return { action: "dispatch_review", reasons: [reason("stale_review", record!.head)], judge: untracked };
 
 	if (unsure > 0) return { action: "ask_human", reasons: [reason("afk_unsure", String(unsure))] };
-	const listed = writer && (sectionText(body, "Review") ?? "").trim() !== "";
-	// A pass from another clone does not know what this PR's earlier rounds flagged, so `## Review` counts too.
-	const flagged = status.decisions !== "clear" || listed;
-	if (planning && ((flagged && !decided(body, ["maintainer"])) || decided(body, UNPICKED)))
+	const listed = writer && flagsReview(body);
+	const flagged = (status.decisions !== "clear" && !parks) || listed;
+	if (planning && ((flagged && !decided(body, ["maintainer"])) || unpicked(body)))
 		return { action: "ask_human", reasons: [reason("unsettled_choices")] };
 	if (flagged && !writer) return { action: "ask_human", reasons: [reason("decisions_pending")] };
 	if (flagged) {
@@ -534,6 +553,7 @@ function classify(state: PullState, facts: NextFacts, tracked: boolean): Verdict
 	}
 	if (status.mergeable !== "mergeable")
 		return { action: "wait", reasons: [reason("mergeability_unknown", "run quest next again")] };
+	if (state.optOut !== null) return { action: "ask_human", reasons: [reason("auto_merge_off", state.optOut)] };
 	const unanswered =
 		stopped === null || SHOWN.includes(stopped.reason)
 			? []
@@ -550,7 +570,7 @@ function classify(state: PullState, facts: NextFacts, tracked: boolean): Verdict
 			"trust_boundary",
 			"irreversible",
 			...untracked,
-			...(planning ? (["plan_choices"] as const) : []),
+			...(planning && routine !== "plan" ? (["plan_choices"] as const) : []),
 			...(flagged ? (["flagged_decisions"] as const) : []),
 			...(edits ? (["trivial_edits"] as const) : []),
 			...(expected.some((check) => check.runs === "unknown") ? (["queue_only_checks"] as const) : []),
@@ -754,15 +774,52 @@ export async function gather(
 					(rule) => rule.type === "pull_request" && object(rule.parameters).required_review_thread_resolution === true,
 				);
 				const tip = branch === defaultBranch ? base : upstreamTip(root, up.git, branch);
-				return [branch, { resolvesThreads, workflows: workflowsAt(root, tip) }] as const;
+				const manifest = git(root, ["ls-tree", "--full-tree", "--name-only", tip, MANIFEST_FILE]);
+				const optOut = autoMergeOptOut(manifest === "" ? null : git(root, ["show", `${tip}:${MANIFEST_FILE}`]));
+				return [branch, { resolvesThreads, workflows: workflowsAt(root, tip), optOut }] as const;
 			}),
 		),
 	]);
 	const status = new Map(unsettled.map(({ number }, index) => [number, statuses[index]!]));
 	const required = new Map(needs);
 	const handed = new Map(waiting.map((each) => [each.pr, each]));
+	const name = `${repository.owner}/${repository.repo}`;
+	const inBase = (pull: OpenPull) => pull.head?.toLowerCase() === name.toLowerCase();
+	const routines = new Map(
+		await Promise.all(
+			unsettled.map(async (sweep) => {
+				const pull = byNumber.get(sweep.number)!;
+				if (!inBase(pull)) return [sweep.number, null] as const;
+				const [head, target] = [sweep.headSha!, sweep.base!];
+				const kind = await routine(
+					{ branch: pull.branch, body: pull.body, changes: sweep.changes, prefix },
+					{
+						texts: (at, paths) => fileTexts(reader, repository, at === "head" ? head : target, paths),
+						draft: async (number) => {
+							const draft = byNumber.get(number);
+							const sha = pulls.find((each) => each.number === number)?.headSha;
+							return draft?.draft && inBase(draft) && sha !== undefined ? { branch: draft.branch, sha } : null;
+						},
+					},
+				);
+				if (kind !== "park") return [sweep.number, kind] as const;
+				// Nothing reviewed it, so the head's own files must be the one quest, and the check it would land by stands in.
+				if ((await headFiles(reader, repository, target, head))?.length !== 1) return [sweep.number, null] as const;
+				const findings = await landingCheck(root)({
+					remote: `https://github.com/${name}.git`,
+					base: target,
+					branch: pull.branch,
+					sha: head,
+					token: deps.github().token,
+					repository: name,
+					closing: issueReferences(pull.body, name, true),
+				});
+				return [sweep.number, findings.length === 0 ? kind : null] as const;
+			}),
+		),
+	);
 	return {
-		repository: `${repository.owner}/${repository.repo}`,
+		repository: name,
 		viewer,
 		push: push === true,
 		docs,
@@ -772,7 +829,8 @@ export async function gather(
 			pull: byNumber.get(sweep.number)!,
 			status: status.get(sweep.number) ?? null,
 			waits: handed.get(sweep.url)?.waits ?? [],
-			...(required.get(sweep.base!) ?? { resolvesThreads: false, workflows: [] }),
+			...(required.get(sweep.base!) ?? { resolvesThreads: false, workflows: [], optOut: null }),
+			routine: routines.get(sweep.number) ?? null,
 		})),
 		waiting: waiting.filter(({ pr }) => pr === null),
 		claims,

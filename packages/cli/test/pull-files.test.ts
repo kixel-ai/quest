@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import type { HeldPull, HoldEnds, PullFiles } from "@kixel-ai/quest-core";
 import type { GitHub } from "@kixel-ai/quest-github/client";
-import { openPullFiles } from "@kixel-ai/quest-github/files";
+import { fileTexts, openPullFiles } from "@kixel-ai/quest-github/files";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
@@ -184,12 +184,38 @@ describe("quest pr list in a fork on GitHub", () => {
 				inMergeQueue: false,
 				reviewStatus: null,
 				files: ["quest/m0/a.md"],
+				changes: { "quest/m0/a.md": "added" },
 			},
 		]);
 	});
 });
 
 describe("GitHub's files", () => {
+	test("reads whole files at a revision, null for one not there, and fails on one GitHub cuts short", async () => {
+		const blobs: Record<string, object | null> = {
+			"main:a.md": { text: "", isTruncated: false },
+			"main:gone.md": null,
+			"main:big.md": { text: "cut", isTruncated: true },
+			"main:image.png": { text: null, isTruncated: false },
+		};
+		const github = {
+			graphql: async (_: string, variables: Record<string, string>) => ({
+				repository: Object.fromEntries(
+					Object.entries(variables)
+						.filter(([name]) => /^f\d+$/.test(name))
+						.map(([name, expression]) => [name, blobs[expression]]),
+				),
+			}),
+		} as unknown as GitHub;
+		const read = (...paths: string[]) => fileTexts(github, { owner: "acme", repo: "proj" }, "main", paths);
+		expect([...(await read("a.md", "gone.md"))]).toEqual([
+			["a.md", ""],
+			["gone.md", null],
+		]);
+		await expect(read("big.md")).rejects.toThrow("whole text");
+		await expect(read("image.png")).rejects.toThrow("whole text");
+	});
+
 	const HEAD = "a".repeat(40);
 	const BASE = "b".repeat(40);
 	const MERGE = "c".repeat(40);
@@ -285,9 +311,13 @@ describe("GitHub's files", () => {
 		} as unknown as GitHub;
 
 		expect(await openPullFiles(github, { owner: "acme", repo: "proj" })).toEqual([
-			{ ...plain(2), files: ["quest/m0/a.md", "src/renamed.ts"] },
-			{ ...plain(5), files: ["README.md"] },
-			{ ...plain(9), files: ["src/z.ts"] },
+			{
+				...plain(2),
+				files: ["quest/m0/a.md", "src/renamed.ts"],
+				changes: { "quest/m0/a.md": "added", "src/renamed.ts": "renamed" },
+			},
+			{ ...plain(5), files: ["README.md"], changes: { "README.md": "removed" } },
+			{ ...plain(9), files: ["src/z.ts"], changes: { "src/z.ts": "modified" } },
 		]);
 		expect(requests).toEqual([
 			"graphql null",
@@ -385,7 +415,7 @@ describe("GitHub's files", () => {
 			),
 			{ owner: "acme", repo: "proj" },
 		);
-		const triage = ({ number, url: _, files: __, ...rest }: PullFiles) => [number, rest];
+		const triage = ({ number, url: _, files: __, changes: ___, ...rest }: PullFiles) => [number, rest];
 		const base = (number: number) => {
 			const { number: _, url: __, ...rest } = plain(number);
 			return rest;
@@ -576,8 +606,8 @@ describe("GitHub's files", () => {
 				after: tree(...files.map((path) => entry(path))),
 			}),
 		).toEqual([
-			{ ...plain(4), files },
-			{ ...plain(9), files: ["small"] },
+			{ ...plain(4), files, changes: Object.fromEntries(files.map((path) => [path, "added"])) },
+			{ ...plain(9), files: ["small"], changes: { small: "added" } },
 		]);
 	});
 
@@ -645,6 +675,7 @@ describe("GitHub's files", () => {
 				...plain(4),
 				headSha: change.headRefOid ?? HEAD,
 				files: ["fresh"],
+				changes: { fresh: "added" },
 			});
 	});
 	test("rejects continued drift after a retry", async () => {

@@ -1,6 +1,7 @@
 // The commands that watch, hold, and land pull requests.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
 	causedByItem,
@@ -8,8 +9,8 @@ import {
 	decisions,
 	FINDERS,
 	type Finder,
-	type Hold,
 	InputError,
+	type PullRequest,
 	pullFiles,
 	pullView as pullViewed,
 	SEVERITIES,
@@ -35,6 +36,7 @@ import { logWait, pullWaitKind } from "../pr/waits";
 import { GitHubWrites } from "../pr/writes";
 import { queueMerge } from "../review/queue";
 import { dropTaken, noteBranch } from "../review/routing";
+import { GitError, git } from "../sys/git";
 import { interrupts } from "../sys/interrupt";
 import { version } from "../sys/version";
 import { runawaySessionSignal } from "../telemetry/health";
@@ -280,30 +282,102 @@ export function registerIterate(cli: Cli): void {
 		);
 }
 
+/** Drop this host's record of who holds `token`, once released. */
+function forget({ warn }: Cli, token: string): void {
+	try {
+		forgetHold(process.env, token);
+	} catch (error) {
+		warn(`cannot forget who held the PR: ${error instanceof Error ? error.message : String(error)}`);
+	}
+}
+
+/** Queue the record that `pull` was picked in `mode`, once it lands or queues; a failure never undoes the landing. */
+function recordPick(
+	{ flushRecords, warn }: Cli,
+	pull: PullRequest,
+	mode: "auto_merge" | "manual",
+): (repositoryId: number, repository: string, head: string) => void {
+	return (repositoryId, repository, head) => {
+		try {
+			const queued = queueMerge(process.env, repositoryId, {
+				repository,
+				number: pull.number,
+				head,
+				mode,
+				at: new Date().toISOString(),
+				rulesVersion: version,
+			});
+			if (queued) flushRecords();
+		} catch (error) {
+			warn(`cannot schedule merge pick upload: ${String(error)}`);
+		}
+	};
+}
+
+/** Where the quest tree at `root` sits in its repository, such as `app/`, or `""` at the top level or with no tree there. */
+function treePrefix(root: string): string {
+	if (!existsSync(join(root, "quest"))) return "";
+	try {
+		return git(root, ["rev-parse", "--show-prefix"]);
+	} catch (error) {
+		if (error instanceof GitError) return "";
+		throw error;
+	}
+}
+
 /** Register `quest ready`. */
 export function registerReady(cli: Cli): void {
-	const { located, print, program, settle } = cli;
-	const printToken = (work: Promise<Hold | null>) => settle(work, (hold) => (hold ? print(hold.token) : undefined));
-
+	const { located, out, print, program, root, settle } = cli;
 	program
 		.command("ready")
-		.summary("Hand a PR this session holds to reviewers")
+		.summary("Hand a PR this session holds to reviewers, landing it when nobody needs to pick it")
 		.description(
-			"Remove the PR body's Waiting section and mark a draft ready for review, keeping the hold and " +
-				"printing its token again. Without a token, only mark a draft ready that no session holds. Refuses a " +
-				"head whose quest/* branch leaves its quest untouched, and an incomplete ## Caused by line.\n\n" +
+			"Remove the PR body's Waiting section, mark a draft ready for review, release the hold, and land the head " +
+				"as quest merge does when no gate needs a pick. Prints queued, armed, or merged, then the SHA, or " +
+				"not landed: and why. Without a token, only mark a draft ready that no session holds, then land it the " +
+				"same way. Works on a PR already ready.\n\n" +
+				"It lands only a clean, reviewed PR of a writer: a quest's own, a settled add-only plan or import, or a " +
+				"parked quest, never one the base's [repo] auto_merge = false in quest.toml, its review, or its paths " +
+				"leave to a person. --no-land instead keeps the hold and prints its token.\n\n" +
+				"Refuses a head whose quest/* branch leaves its quest untouched, and an incomplete ## Caused by line. " +
+				"Dropping a Waiting section leaves the PR for a pick, which still exits 0.\n\n" +
 				`${OWNERSHIP}`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
 		.argument("[token]", "Hold token printed by iterate")
-		.action((value: string, token: string | undefined) => {
-			printToken(located(value).then(({ pull, writes }) => writes.ready(pull, token ?? null)));
+		.option("--no-land", "Only mark it ready, keeping the hold")
+		.action((value: string, token: string | undefined, options: { land: boolean }) => {
+			const work = async (): Promise<string | null> => {
+				const { pull, writes } = await located(value);
+				const { hold, cleared } = await writes.ready(pull, token ?? null);
+				if (!options.land) return hold?.token ?? null;
+				if (hold) {
+					await writes.release(pull, hold.token);
+					forget(cli, hold.token);
+				}
+				// Only the session says those items are settled, so a person confirms it.
+				if (cleared) return "not landed: it had a ## Waiting section, now dropped, so a person picks it";
+				let landed: Awaited<ReturnType<typeof writes.enqueue>>;
+				try {
+					landed = await writes.enqueue(pull, {
+						prefix: treePrefix(root()),
+						own: (head) => runsFromCheckout(root(), out.entry) || runsFromHead(head, out.entry),
+						picked: recordPick(cli, pull, "auto_merge"),
+					});
+				} catch (error) {
+					cli.warn("the PR is ready and unheld; rerun quest ready without the token to try landing it again");
+					throw error;
+				}
+				if ("skipped" in landed) return `not landed: ${landed.skipped.replace(/\s*\n\s*/g, "; ")}`;
+				return `${landed.outcome} ${landed.head}`;
+			};
+			settle(work(), (line) => (line === null ? undefined : print(line)));
 		});
 }
 
 /** Register `quest merge`. */
 export function registerMerge(cli: Cli): void {
-	const { flushRecords, located, out, program, root, settle, warn } = cli;
+	const { located, out, program, root, settle } = cli;
 	program
 		.command("merge")
 		.summary("Land a PR's reviewed head")
@@ -343,21 +417,7 @@ export function registerMerge(cli: Cli): void {
 						writes.pick(
 							pull,
 							{ head: options.land, method, direct: options.direct ?? false },
-							(repositoryId, repository, head) => {
-								try {
-									const queued = queueMerge(process.env, repositoryId, {
-										repository,
-										number: pull.number,
-										head,
-										mode: options.auto ? "auto_merge" : "manual",
-										at: new Date().toISOString(),
-										rulesVersion: version,
-									});
-									if (queued) flushRecords();
-								} catch (error) {
-									warn(`cannot schedule merge pick upload: ${String(error)}`);
-								}
-							},
+							recordPick(cli, pull, options.auto ? "auto_merge" : "manual"),
 						),
 					),
 					({ outcome, head }) => out.stdout(`${outcome} ${head}\n`),
@@ -368,7 +428,7 @@ export function registerMerge(cli: Cli): void {
 
 /** Register `quest release`. */
 export function registerRelease(cli: Cli): void {
-	const { located, print, program, settle, warn } = cli;
+	const { located, print, program, settle } = cli;
 	program
 		.command("release")
 		.summary("Hand back a PR by removing the label a hold token holds")
@@ -383,11 +443,7 @@ export function registerRelease(cli: Cli): void {
 			const work = located(value).then(({ pull, writes }) => writes.release(pull, token));
 			settle(work, (hold) => {
 				print(`released ${hold.label}`);
-				try {
-					forgetHold(process.env, token);
-				} catch (error) {
-					warn(`cannot forget who held the PR: ${error instanceof Error ? error.message : String(error)}`);
-				}
+				forget(cli, token);
 			});
 		});
 }
