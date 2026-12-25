@@ -1,5 +1,6 @@
 // The commands that read, claim, and edit the quest tree.
 
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
 	ancestors,
@@ -10,6 +11,7 @@ import {
 	formatFinding,
 	gating,
 	hosts,
+	InputError,
 	label,
 	lookup,
 	onMaintainer,
@@ -24,12 +26,14 @@ import {
 	waitLine,
 	waits,
 } from "@kixel-ai/quest-core";
+import { Option } from "commander";
 import { manifestProblems, workingTree } from "../ci/test";
 import { held, openDrafts, reach, target, upstreamRefs } from "../pr/claims";
 import { parsePull } from "../pr/github";
 import { landed } from "../pr/landed";
 import { checkedWaiting, evidenceColumn } from "../pr/liveness";
-import { gather, nextLine, plan } from "../pr/next";
+import { clearLoop, currentSession, parseLoop, readLoop, saveLoop, takeLoop } from "../pr/loop";
+import { gather, nextLine, plan, rotation } from "../pr/next";
 import { notUpstream, releaseQuest, skipped, startQuest } from "../pr/start";
 import { fixQuests, moveQuests, type Report, removeQuest } from "../quest/move";
 import { BinaryFile, type ResolveOptions, resolveFile } from "../quest/resolve";
@@ -346,7 +350,8 @@ export function registerNext(cli: Cli): void {
 		.description(
 			"Sort the upstream's open PRs, ready quests, and waits into one action each: merge_candidate, " +
 				"dispatch_iterate, dispatch_review, ask_human, dispatch_start, or wait, in that order, PRs longest idle " +
-				"first. It reads live state and changes nothing.\n\n" +
+				"first. It reads live state and changes nothing. A rotate leads them, with no PR or quest, once this agent " +
+				"session has compacted or its spend is runaway: hand the loop to a fresh session, with quest loop.\n\n" +
 				"Every action gives its reasons, and under judge each gate the command cannot decide, which you settle " +
 				"before acting: a merge_candidate passed only the mechanical gates.\n\n" +
 				"Prints action, PR or quest, reasons, and judge per line, tab-separated. --json prints an array of " +
@@ -371,7 +376,7 @@ export function registerNext(cli: Cli): void {
 						root(),
 						at.up,
 						{ base: at.base, branches: at.branches, docs: sound ? at.tree.docs : [] },
-						{ afk: options.afk ?? false, today: today(), now: Date.now() },
+						{ afk: options.afk ?? false, today: today(), now: Date.now(), rotation: rotation(process.env) },
 						deps,
 					);
 					return { sound, actions: plan(facts) };
@@ -380,6 +385,51 @@ export function registerNext(cli: Cli): void {
 					if (options.json) print(JSON.stringify(actions));
 					else for (const item of actions) print(nextLine(item));
 					return sound ? 0 : 1;
+				},
+			);
+		});
+}
+
+/** Register `quest loop`. */
+export function registerLoop(cli: Cli): void {
+	const { print, program, root, settle } = cli;
+	program
+		.command("loop")
+		.summary("Keep a coordinator's state for a compacted or fresh session to continue")
+		.description(
+			"Print the checkpoint of this clone's coordinator loop as JSON, or null without one. It is kept in " +
+				".git/quest/loop.json, which every worktree shares.\n\n" +
+				"--save replaces it with the object on stdin, which has exactly these fields: command (the loop skill now in effect, " +
+				'such as "/quest-yolo m0" or, once winding down, "/quest-finish", without afk), delegates (running threads, as {thread, environment, target}, environment null when ' +
+				"local), decisions (strings awaiting the user), picks (URLs of PRs whose merge pick stands), afk (when " +
+				"/quest-afk started, or null), and retries (consecutive failures by PR or quest).\n\n" +
+				"The session that first saves owns the loop until it clears it or its process is proven ended. --save " +
+				"--hand-off leaves the loop for the next --take, which makes that session the owner and prints the " +
+				"state; the session it replaces can then save no more. Take it only when handed over.\n\n" +
+				"Exits 0 when done, 3 when the loop is another session's or there is none to take, 2 for invalid " +
+				"arguments or state, and 1 for other failures.\n\n" +
+				`${DOCS}/pull-requests.md#hand-a-loop-to-a-fresh-session`,
+		)
+		.addOption(new Option("--save", "Replace the state with the JSON on stdin").conflicts(["take", "clear"]))
+		.option("--hand-off", "With --save, leave the loop for a fresh session to --take")
+		.addOption(new Option("--take", "Continue another session's loop as this one").conflicts("clear"))
+		.option("--clear", "Delete the state of a loop that ended")
+		.action((options: { save?: boolean; handOff?: boolean; take?: boolean; clear?: boolean }) => {
+			if (options.handOff && !options.save) throw new UsageError("--hand-off needs --save");
+			settle(
+				(async () => {
+					if (!options.save && !options.take && !options.clear) return readLoop(root());
+					const session = currentSession();
+					if (session === null)
+						throw new InputError("only an agent session can own the loop, and this command runs under none");
+					if (options.take) return takeLoop(root(), session);
+					if (options.save)
+						await saveLoop(root(), session, parseLoop(readFileSync(0, "utf8")), { handOff: options.handOff });
+					else await clearLoop(root(), session);
+					return undefined;
+				})(),
+				(kept) => {
+					if (kept !== undefined) print(JSON.stringify(kept, null, 2));
 				},
 			);
 		});

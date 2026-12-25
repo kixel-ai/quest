@@ -14,8 +14,10 @@ import * as github from "@kixel-ai/quest-github/claims";
 import * as files from "@kixel-ai/quest-github/files";
 import * as status from "@kixel-ai/quest-github/status";
 import type { ClaimDependencies, Upstream } from "../src/pr/claims";
-import { gather, type NextFacts, nextLine, type PullState, plan, reporter } from "../src/pr/next";
-import { TODAY, Tree } from "./fixture";
+import { logCompaction } from "../src/pr/loop";
+import { gather, type NextFacts, nextLine, type PullState, plan, reporter, rotation } from "../src/pr/next";
+import { cacheRunawaySessions } from "../src/telemetry/health";
+import { TODAY, Tree, tempDir } from "./fixture";
 
 afterEach(() => {
 	mock.restore();
@@ -112,6 +114,7 @@ function facts(given: Partial<NextFacts> = {}): NextFacts {
 		claims: [{ branch: "quest/m0/a", url: "https://github.com/o/r/pull/1" }],
 		today: TODAY,
 		afk: false,
+		rotation: [],
 		...given,
 	};
 }
@@ -675,6 +678,28 @@ test("without the base's quests, as when they are invalid, PRs still get their a
 	expect(found[0]!.judge.map(({ gate }) => gate)).toContain("untracked_feature");
 });
 
+test("a compacted or runaway session is asked to rotate ahead of every other action, and no other session is", () => {
+	const env = { XDG_STATE_HOME: tempDir(), CLAUDE_CODE_SESSION_ID: "s1" };
+	expect(rotation(env)).toEqual([]);
+	logCompaction(env, { harness: "claude", session: "s1" });
+	logCompaction(env, { harness: "claude", session: "s1" });
+	cacheRunawaySessions(env, { count: 1, sessions: [{ harness: "claude", session: "s1" }] });
+	for (const other of [
+		{ CLAUDE_CODE_SESSION_ID: "s2" },
+		{ CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "s1" },
+		{ CLAUDE_CODE_SESSION_ID: "" },
+	])
+		expect(rotation({ ...env, ...other })).toEqual([]);
+	const found = plan(facts({ pulls: [pull()], rotation: rotation(env) }));
+	expect(found.map(({ action }) => action)).toEqual(["rotate", "merge_candidate"]);
+	expect(found[0]).toMatchObject({
+		pr: null,
+		quest: null,
+		reasons: [{ code: "compacted", detail: "2" }, { code: "runaway" }],
+	});
+	expect(nextLine(found[0]!)).toBe("rotate\t-\tcompacted (2), runaway\t-");
+});
+
 test("plain output keeps one line per action", () => {
 	const [item] = plan(facts({ pulls: [pull({ checks: { failing: [check("a\nb")] } })] }));
 	expect(nextLine(item!)).toBe("dispatch_iterate\thttps://github.com/o/r/pull/1\tfailed_checks (a\\nb)\t-");
@@ -746,7 +771,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 		repo.path,
 		up,
 		{ base, branches: new Map(), docs },
-		{ afk: false, today: TODAY, now: Date.parse(LATER) },
+		{ afk: false, today: TODAY, now: Date.parse(LATER), rotation: [] },
 		{ reader: async () => client } as unknown as ClaimDependencies,
 	);
 	expect(asked).toEqual([1, 4]);
@@ -765,7 +790,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 			repo.path,
 			{ ...up, github: null },
 			{ base, branches: new Map(), docs },
-			{ afk: false, today: TODAY, now: 0 },
+			{ afk: false, today: TODAY, now: 0, rotation: [] },
 			{} as never,
 		),
 	).rejects.toThrow("not on GitHub");

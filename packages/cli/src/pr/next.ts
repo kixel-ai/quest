@@ -36,8 +36,10 @@ import { REVIEW_CONTEXT } from "@kixel-ai/quest-github/review-trust";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
 import { ADVICE, type Arm, type Model, questWriters, WRITERS } from "../review/models";
 import { git } from "../sys/git";
+import { isCachedRunawaySession } from "../telemetry/health";
 import { type ClaimDependencies, held, type Upstream, upstreamTip } from "./claims";
 import { checkWaits } from "./liveness";
+import { compactions, currentSession } from "./loop";
 
 /** The parts of the `Bun` global used here; Bun's own types clash with Node's. */
 declare const Bun: {
@@ -47,6 +49,7 @@ declare const Bun: {
 
 /** What a coordinator can do, in the order `quest next` lists them. */
 export const ACTIONS = [
+	"rotate",
 	"merge_candidate",
 	"dispatch_iterate",
 	"dispatch_review",
@@ -89,6 +92,7 @@ export type ReasonCode =
 	| "checks_unreported"
 	| "claim_without_pr"
 	| "cleared_wait"
+	| "compacted"
 	| "conflict"
 	| "contributor_pick"
 	| "decisions_pending"
@@ -111,6 +115,7 @@ export type ReasonCode =
 	| "review_lock"
 	| "review_unverified"
 	| "reviewer_outage"
+	| "runaway"
 	| "security_pass"
 	| "security_pass_failed"
 	| "signal"
@@ -126,7 +131,7 @@ export interface Reason {
 }
 
 interface Common {
-	/** The PR's URL, or null for a quest without one. */
+	/** The PR's URL, or null for a quest without one or a `rotate`. */
 	pr: string | null;
 	/** The base quest it is or carries. */
 	quest: string | null;
@@ -146,7 +151,7 @@ interface Common {
 /** One thing to do next. */
 export type NextAction = Common &
 	(
-		| { action: "merge_candidate" | "dispatch_iterate" | "dispatch_review" | "wait" }
+		| { action: "rotate" | "merge_candidate" | "dispatch_iterate" | "dispatch_review" | "wait" }
 		| {
 				action: "ask_human";
 				/**
@@ -205,6 +210,8 @@ export interface NextFacts {
 	/** The local date, `YYYY-MM-DD`. */
 	today: string;
 	afk: boolean;
+	/** Why the session asking should hand its loop to a fresh one, if it should. */
+	rotation: Reason[];
 }
 
 /**
@@ -338,7 +345,7 @@ export function reporter(
 
 /** What `classify` decides about a PR; `plan` adds what names it. */
 interface Verdict {
-	action: Exclude<ActionKind, "dispatch_start">;
+	action: Exclude<ActionKind, "rotate" | "dispatch_start">;
 	reasons: Reason[];
 	judge?: JudgeGate[];
 	waits?: CheckedWait[];
@@ -554,7 +561,8 @@ const stale = (waits: readonly CheckedWait[]) => waits.every((wait) => (wait.evi
 const judging = (gates: readonly JudgeGate[]) => gates.map((gate) => ({ gate, question: JUDGE[gate] }));
 
 /**
- * One action per open PR, ready quest, and waiting quest, in {@link ACTIONS} order. PRs come longest idle first, asks
+ * A `rotate` when the session should hand off, then one action per open PR, ready quest, and waiting quest, in
+ * {@link ACTIONS} order. PRs come longest idle first, asks
  * open with the base waits that stall other quests, and starts and waits keep `quest unblocked`'s and
  * `quest waiting`'s order.
  */
@@ -659,7 +667,8 @@ export function plan(facts: NextFacts): NextAction[] {
 		.map(({ branch }): NextAction => {
 			return { ...common(branchQuest(branch)), action: "wait", reasons: [reason("claim_without_pr", branch)] };
 		});
-	const all = [
+	const all: NextAction[] = [
+		...(facts.rotation.length ? [{ ...common(null), action: "rotate" as const, reasons: facts.rotation }] : []),
 		...quests.filter(stalling),
 		...pulls,
 		...starts,
@@ -674,7 +683,20 @@ export function nextLine(item: NextAction): string {
 	const reasons = item.reasons.map(({ code, detail }) => (detail === null ? code : `${code} (${detail})`)).join(", ");
 	const afk = item.action === "ask_human" && item.afk !== null ? `; afk ${item.afk}` : "";
 	const judge = item.judge.length ? `judge ${item.judge.map(({ gate }) => gate).join(", ")}` : "-";
-	return [item.action, item.pr ?? item.quest, `${reasons}${afk}`, judge].join("\t").replace(/\r\n|\r|\n/g, "\\n");
+	return [item.action, item.pr ?? item.quest ?? "-", `${reasons}${afk}`, judge]
+		.join("\t")
+		.replace(/\r\n|\r|\n/g, "\\n");
+}
+
+/** Why the session `env` names should hand its loop to a fresh one: it compacted, or its spend is flagged as runaway. */
+export function rotation(env: NodeJS.ProcessEnv): Reason[] {
+	const session = currentSession(env);
+	if (session === null) return [];
+	const count = compactions(env, session);
+	return [
+		...(count > 0 ? [reason("compacted", String(count))] : []),
+		...(isCachedRunawaySession(env, session.harness, session.session) ? [reason("runaway")] : []),
+	];
 }
 
 /** Read what `plan` decides from: `docs` at the upstream default branch's tip `base`, and everything else live. */
@@ -682,7 +704,7 @@ export async function gather(
 	root: string,
 	up: Upstream,
 	tree: { base: string; branches: Map<string, string>; docs: Doc[] },
-	options: { afk: boolean; today: string; now: number },
+	options: { afk: boolean; today: string; now: number; rotation: Reason[] },
 	deps: ClaimDependencies,
 ): Promise<NextFacts> {
 	if (up.github === null) throw new Error("quest next reads GitHub, and the remote is not on GitHub");
@@ -745,6 +767,7 @@ export async function gather(
 		claims,
 		today: options.today,
 		afk: options.afk,
+		rotation: options.rotation,
 	};
 }
 

@@ -18,6 +18,7 @@ import {
 } from "./commands/pr";
 import {
 	registerCheck,
+	registerLoop,
 	registerMv,
 	registerNext,
 	registerResolve,
@@ -41,6 +42,7 @@ const COMMANDS: ((cli: Cli) => void)[] = [
 	registerUnblocked,
 	registerWaiting,
 	registerNext,
+	registerLoop,
 	registerStart,
 	registerWait,
 	registerStatus,

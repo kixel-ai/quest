@@ -19,7 +19,7 @@ Implementation:
   - Delete `registerWriter` (whose required `<size>` argument is unused at `packages/cli/src/commands/telemetry.ts:77` and which exits `1` whenever no writer A/B cohort is active).
   - Add `--pr <pr>` to `quest models <size>` so callers needing the ranked iterate models for a PR (with any active writer A/B arm first) get a consistent list instead of a failing side-command.
 - **Uniform `--json` output (`packages/cli/src/commands/pr.ts`, `packages/cli/src/commands/ci.ts`)**:
-  - Make `status --json <pr...>` emit one JSON array (`Status[]`) instead of NDJSON (`packages/cli/src/commands/pr.ts:153`), matching `next`, `pr list`, `unblocked`, `waiting`, `models`, and `advisories`. (Runaway rotation signals move to `quest next` and `quest hook` per [coordinator-mechanical-rotation.md](/quest/m0/coordinator-mechanical-rotation.md).)
+  - Make `status --json <pr...>` emit one JSON array (`Status[]`) instead of NDJSON (`packages/cli/src/commands/pr.ts:153`), matching `next`, `pr list`, `unblocked`, `waiting`, `models`, and `advisories`. (`quest next` and `quest hook` already carry the rotation signals.)
   - Standardize `quest test --query` / `--json` naming so every machine-readable read command follows the same `--json` convention.
 - **Single global exit-code contract (`packages/cli/src/commands/cli.ts`, `packages/cli/src/main.ts`, `packages/cli/src/commands/{pr,quest,ci,review,telemetry,install}.ts`)**:
   - Handle `UsageError` alongside `InputError` (`2`) and `Refusal` (`3`) in `settle()` (`packages/cli/src/commands/cli.ts:157`, fixing async `UsageError` exiting `1`).
@@ -30,4 +30,3 @@ Implementation:
 
 - [Consolidate PR lifecycle under quest pr with session-bound holds](/quest/m1/cli-redesign/pr-lifecycle-and-session-holds.md) - moves `status` under `quest pr status`
 - [Unify PR landability evaluation into one pure policy in core](/quest/m1/cli-redesign/pr-policy-evaluator.md) - powers `quest next` classification
-- [Add mechanical checkpoint and rotation for long coordinator sessions](/quest/m0/coordinator-mechanical-rotation.md) - moves rotation signals off `status` onto `quest next` and `quest hook`

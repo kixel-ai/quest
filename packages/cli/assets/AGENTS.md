@@ -130,6 +130,13 @@ Abandon unneeded quests via `quest rm` (fix reported mentions, explain why in PR
 - **Models & delegation**: run `quest`'s ranked lists (unless repo `AGENTS.md` overrides) via async `delegate_task` (`isolation: "worktree"`, omitting `runtimeMode` so children inherit access; `agy` -> `antigravity`, `thought_level`), falling back only to native workers that isolate worktrees and match the entry, never shared-worktree native subagents (e.g. Codex `spawn_agent`). Size `/quest-iterate` by remaining work on first runnable `quest models <size>` (`--role advice` for `advice`/planning PRs), skipping limited writers, in a worktree (fresh unless resuming/dirty) with its hold token (first `quest iterate <pr> <token> --hand-off`); first try `quest writer <pr> <size>` for an active cohort's arm (or the start's `--arm`/`--cohort` if unrecorded yet), passing arm/cohort to routing only on that entry. Tell workers they cannot prompt and brief + loaded rules are the whole bar (no invented gates/rounds); stop only your workers.
 - Open each delegated start/iterate/review brief with standalone `quest records route` for the child to run, never the coordinator (Codex: literal prefix; Claude Code: routing-capable Quest invocation; `--harness agy` reads `ANTIGRAVITY_CONVERSATION_ID`).
 
+## Rotation
+
+Once `quest next` lists `rotate` or a hook asks for it, and no blocking prompt is open, a loop coordinator runs `quest loop --save --hand-off`, starts one fresh session on the same clone with the harness's tool (T3 Code: `t3_thread_launch`; the user's request for the loop covers it) prompted with only `<skill> resume` (such as `/quest-yolo resume`), and ends. It then only forwards each later wake, delegate result, or user answer to that session (T3 Code: `t3_thread_send`). If the start fails, `--take` the loop back.
+
+- Under `/quest-afk`, or without tools to start and message a session, save and keep running. Give the user that command only at a stop with nothing in flight, while they are here.
+- A refused save means another session took the loop over: stop. If this session never owned it, ask whether to `--take` it, or under `/quest-afk` run without saving.
+
 ## Merge picks
 
 - **Auto-merge** (unless `CONTRIBUTING.md` opts out; ends on `Ask first` or manual dequeue): queue each `merge_candidate` in a fresh `quest next --json` via `/quest-merge` (`--auto`, noted in summary) once every `judge` question is settled without an `Ask first`. Routine `.github/`/instruction edits, settled plan/import PRs, settled `decisions pending`, and validation caveats auto-merge.

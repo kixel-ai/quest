@@ -224,7 +224,7 @@ test("runaway sessions reports recent p98 crossings without degrading health", a
 	}
 });
 
-test("runaway sessions must reach both their role's 28-day p98 and the shared 7-day p98", async () => {
+test("runaway sessions must reach the shared 7-day p98 and, unless coordinating, their role's 28-day p98", async () => {
 	// Coordinating's baseline all predates the 7-day window, so the shared p98 is interactive's $20, not $50.
 	// Planning has a 50th session, but on day 29.
 	const insert = (role: string, sessions: number, cost: number, end: string) =>
@@ -252,7 +252,7 @@ test("runaway sessions must reach both their role's 28-day p98 and the shared 7-
 		expect(await read()).toMatchObject({ thresholds: { costUsd: null }, sessions: [] });
 
 		await insert("interactive", 60, 20, spread(1, 100));
-		await insert("coordinating", 1, 40, "now64(3)"); // Above the shared p98, below its own.
+		await insert("coordinating", 1, 40, "now64(3)"); // Above the shared p98, below its own, which its runaways set.
 		await insert("implementing", 1, 10, "now64(3)"); // Above its own p98, below the shared one.
 		await insert("implementing", 1, 25, "now64(3) - INTERVAL 5 MINUTE");
 		await insert("planning", 1, 500, "now64(3)");
@@ -267,7 +267,8 @@ test("runaway sessions must reach both their role's 28-day p98 and the shared 7-
 			},
 		});
 		expect(check.sessions.map((x) => [x.role, x.costUsd, x.thresholdUsd])).toEqual([
-			["coordinating", 70, 50],
+			["coordinating", 70, 20],
+			["coordinating", 40, 20],
 			["implementing", 25, 20],
 		]);
 	} finally {

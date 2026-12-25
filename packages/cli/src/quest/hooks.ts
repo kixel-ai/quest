@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, join } from "node:path";
 import { programName, questCommand, type Repository, shellScript, simpleCommands, unwrap } from "@kixel-ai/quest-core";
 import { readRemote, remoteRepository } from "../pr/github";
+import { compactedLoop, logCompaction, resumeCommand } from "../pr/loop";
 import { reachBranch, readStarted, saveRouting, saveStarted } from "../review/routing";
 import { git } from "../sys/git";
 import { version } from "../sys/version";
@@ -447,9 +448,19 @@ export const LOADED_NOTE =
 export const CODEX_POLL_RULE =
 	"Codex shell waits: for long-running commands (`quest gate`, builds, tests, `quest review`, `quest wait`), pass a long `yield_time_ms` (e.g. `60000`–`300000`) to `exec_command` and `write_stdin`, or loop `write_stdin` inside one `exec` script until the command outputs or exits; never burn separate model turns polling with `yield_time_ms: 1000`.";
 
-/** Stop-hook notice alerting a session that reached both its role's 28-day and the shared 7-day p98 spend. */
+/** Notice alerting a session whose spend the server flags as runaway. */
 export const RUNAWAY_ROTATION_NOTICE =
-	"quest: this session reached its role's 28-day and the shared 7-day p98 spend (this-session-runaway rotate); wrap up, hand off state, and rotate to a fresh session.";
+	"quest: this session's spend is runaway (this-session-runaway rotate). A coordinator rotates per `quest guide Rotation`; any other session wraps up, hands off its state, and continues in a fresh one.";
+
+const times = (count: number) => (count === 1 ? "once" : `${count} times`);
+
+/** What a compacted coordinator's SessionStart tells it. */
+export const compactedNotice = (count: number) =>
+	`quest: this coordinator has compacted ${times(count)}. \`quest loop\` prints its last saved state; rotate per \`quest guide Rotation\`.`;
+
+/** What a compacted coordinator's Stop tells the user. */
+export const resumeNotice = (count: number, command: string) =>
+	`quest: this coordinator has compacted ${times(count)}. Continue it in a fresh session with: ${command}`;
 
 /** What a Stop or SubagentStop refusal tells the agent, after the commands it names. */
 const BLOCK_ON_TASKS =
@@ -499,10 +510,25 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				event === "SessionStart" &&
 				typeof value.session_id === "string" &&
 				isCachedRunawaySession(deps.env, harness, value.session_id);
+			// A counting failure leaves the rules to load, and the person is told, as for a start that cannot be kept.
+			let compacted: string[] = [];
+			const failed: string[] = [];
+			if (event === "SessionStart" && typeof value.session_id === "string" && !value.agent_id)
+				try {
+					const session = { harness, session: value.session_id };
+					if (value.source === "compact") logCompaction(deps.env, session);
+					const loop = compactedLoop(root, deps.env, session);
+					if (loop !== null) compacted = [compactedNotice(loop.count)];
+				} catch (error) {
+					failed.push(
+						`quest: cannot tell whether this coordinator should rotate: ${error instanceof Error ? error.message : String(error)}`,
+					);
+				}
 			const parts = [
 				`${LOADED_NOTE}${CONTEXT}${note}`,
 				...(deps.codex ? [CODEX_POLL_RULE] : []),
 				...(languages === "" ? [] : [languages]),
+				...compacted,
 				...(runaway ? [RUNAWAY_ROTATION_NOTICE] : []),
 			];
 			const context = parts.join("\n");
@@ -514,16 +540,17 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 					: value.source === "resume" || value.source === "compact"
 						? undefined
 						: value.session_id;
-			let kept: string | null = null;
 			if (typeof id === "string" && typeof value.transcript_path === "string")
 				try {
 					keepStart(root, harness, id, value.transcript_path, deps.env);
 				} catch (error) {
-					kept = `quest: cannot keep where this session started, so its record may name no PR once its checkout is deleted: ${error instanceof Error ? error.message : String(error)}`;
+					failed.push(
+						`quest: cannot keep where this session started, so its record may name no PR once its checkout is deleted: ${error instanceof Error ? error.message : String(error)}`,
+					);
 				}
 			return JSON.stringify({
 				hookSpecificOutput: { hookEventName: event, additionalContext: context },
-				...(kept === null ? {} : { systemMessage: kept }),
+				...(failed.length ? { systemMessage: failed.join("\n") } : {}),
 			});
 		}
 		case "PreToolUse": {
@@ -863,5 +890,29 @@ function stopped(value: Partial<HookInput>, harness: string, deps: HookDependenc
 	}
 	if (value.hook_event_name === "Stop" && isCachedRunawaySession(deps.env, harness, session))
 		notices = [...notices, RUNAWAY_ROTATION_NOTICE];
+	if (value.hook_event_name === "Stop") notices = [...notices, ...resumeNotices(value, harness, session, deps.env)];
 	return notices.length ? JSON.stringify({ systemMessage: notices.join("\n") }) : "";
+}
+
+/** A `quest wait --decisions`, which only marks that the user is awaited. */
+const AWAITS_USER = /\bquest\b.*\bwait\b.*--decisions\b/;
+
+/**
+ * The resume command for the user attending a compacted coordinator that stopped with nothing in flight, which only
+ * Claude Code lists; a Codex coordinator gives the command itself.
+ */
+function resumeNotices(value: Partial<HookInput>, harness: string, session: string, env: NodeJS.ProcessEnv): string[] {
+	try {
+		const root = questRoot(value.cwd!);
+		const loop = root === null ? null : compactedLoop(root, env, { harness, session });
+		if (loop === null || loop.kept.afk !== null || loop.kept.delegates.length > 0) return [];
+		const tasks = (value as StopInput).background_tasks;
+		if (!attended(env) || !Array.isArray(tasks) || tasks.some(({ command }) => !AWAITS_USER.test(command ?? "")))
+			return [];
+		return [resumeNotice(loop.count, resumeCommand(loop.kept))];
+	} catch (error) {
+		return [
+			`quest: cannot tell whether this coordinator should rotate: ${error instanceof Error ? error.message : String(error)}`,
+		];
+	}
 }

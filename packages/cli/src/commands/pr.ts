@@ -13,9 +13,10 @@ import { resolvePulls, same, upstream } from "../pr/claims";
 import { requireRemote } from "../pr/github";
 import { forgetHold } from "../pr/hold-owners";
 import { currentBranch, landingCheck } from "../pr/landed";
+import { currentSession } from "../pr/loop";
 import { pullFileLines, runawayRotationLine, runawayStatusLine, statusLines, viewLines } from "../pr/status";
 import { type WaitTarget, WaitTimeout, waitForActivity, waitForDecisions, waitForLanding } from "../pr/wait";
-import { envSessions, logWait, pullWaitKind } from "../pr/waits";
+import { logWait, pullWaitKind } from "../pr/waits";
 import { GitHubWrites } from "../pr/writes";
 import { queueMerge } from "../review/queue";
 import { interrupts } from "../sys/interrupt";
@@ -136,7 +137,7 @@ export function registerStatus(cli: Cli): void {
 				"Prints a record per line, its type first and any free text last, with - for a missing value; each " +
 				"PR starts at its url line, and an open one ends with how long and why it is idle. --json prints one object per PR, one per line. " +
 				"After the PRs, plain output may add fleet-runaway-sessions, how many recent sessions of any agent reached " +
-				"both their role's 28-day and the shared 7-day p98 cost, and this-session-runaway rotate, which asks this one to hand off to a fresh session.\n\n" +
+				"the shared 7-day p98 cost and, unless coordinating, their role's 28-day one, and this-session-runaway rotate, which asks this one to hand off to a fresh session.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 for any PR state, 2 for invalid arguments, " +
 				"and 1 for other failures.\n\n" +
 				`${DOCS}/pull-requests.md#read-a-pull-requests-state`,
@@ -144,12 +145,7 @@ export function registerStatus(cli: Cli): void {
 		.argument("<pr...>", PR_ARGUMENT)
 		.option("--json", "Print a deterministic JSON object per PR")
 		.action((values: string[], options: { json?: boolean }) => {
-			const current = [
-				...envSessions(process.env),
-				process.env.ANTIGRAVITY_CONVERSATION_ID
-					? { harness: "agy", session: process.env.ANTIGRAVITY_CONVERSATION_ID }
-					: null,
-			].filter((value): value is { harness: string; session: string } => value !== null);
+			const current = currentSession();
 			const readStatuses = async () => {
 				const prs = await pulls(values);
 				const groups = new Map<
@@ -186,10 +182,8 @@ export function registerStatus(cli: Cli): void {
 					if (!options.json && runaway !== null && runaway.count > 0) {
 						print(runawayStatusLine(runaway.count));
 						if (
-							current.length === 1 &&
-							runaway.sessions.some(
-								(item) => item.harness === current[0].harness && item.session === current[0].session,
-							)
+							current !== null &&
+							runaway.sessions.some((item) => item.harness === current.harness && item.session === current.session)
 						)
 							print(runawayRotationLine());
 					}

@@ -194,7 +194,7 @@ comes last, and a missing value prints as `-`:
 | `reacted:<content>` | Actor, time, and the PR or review reacted to, as `quest wait` names reactions. |
 | `thread` | Node ID, `current` or `outdated`, last commenter, latest comment URL, and `path:line` of each unresolved thread. |
 | `signal` | `finding` or `decision`, its URL, who posted it, and its text, for each [signal](merge-queue.md#signals-that-hold-a-head) holding the head. |
-| `fleet-runaway-sessions` | Plain output only, after the PR records: how many sessions of any agent, ended or updated in the last hour, cost at least both the p98 of their own role (coordinating, planning, implementing, or interactive) over the prior 28 days and the p98 across those roles over the prior 7. A baseline with fewer than 50 sessions flags none. Only printed when nonzero. |
+| `fleet-runaway-sessions` | Plain output only, after the PR records: how many sessions of any agent, ended or updated in the last hour, cost at least the p98 across the coordinating, planning, implementing, and interactive roles over the prior 7 days and, except for coordinating, the p98 of their own role over the prior 28. A baseline with fewer than 50 sessions flags none. Only printed when nonzero. |
 | `this-session-runaway` | Plain output only, after `fleet-runaway-sessions`: `rotate` when the invoking session is one of them, asking it to hand off to a fresh session. |
 | `afk-unsure` | How many `AFK (unsure):` items `/quest-afk` left in the body's `## Decisions` (outside code fences), which `quest merge --land` refuses, the queues hold, and the native-queue watcher dequeues and disarms (as `afk_unsure`) until `/quest-back` rewrites each to `Maintainer:`. Only printed when nonzero, and never through a Kixel Quest older than this line. |
 | `hold` | Label, acquisition token, acquisition time, verified GitHub event API URL, and age; `hold -` when no label holds it. Unknown acquisition facts print as `-` and `unknown age`. |
@@ -338,6 +338,7 @@ other quests ahead of every other ask:
 
 | Action | Meaning |
 | --- | --- |
+| `rotate` | First, with no PR or quest, when the agent session running it has compacted (`compacted`, with how often) or its spend is flagged as [runaway](telemetry.md#engineering-dashboard) (`runaway`): [hand the loop to a fresh session](#hand-a-loop-to-a-fresh-session). |
 | `merge_candidate` | Every gate a program can check passed: a counting local review, no failed or running required check, no conflict, signal, open wait, or unsettled `AFK (unsure)`, and an author who can push or a bot exempt from the security pass. |
 | `dispatch_iterate` | Work an agent can do: a conflict, failed check, open finding, decision for `quest advise`, stale outside wait, or a hold whose session is proven ended. |
 | `dispatch_review` | A review is missing: a contributor's security pass, or a review that counts for the head. |
@@ -373,6 +374,55 @@ null unless `--afk` marks it `decide` (`/quest-afk` takes the recommended option
 or `hold` (it waits for `/quest-back`). `dispatch_start` adds `cleared`, `overlaps`
 (open PRs that change the quest's file), `dependents`, `size`, `role`, `arm`,
 `cohort`, and `models`.
+
+## Hand a loop to a fresh session
+
+A compaction summarizes a session's loaded rules and earlier rounds away, so a
+coordinator that has compacted should continue in a fresh session. `quest hook`
+counts each Claude Code and Codex session's compactions on this host, under
+`$XDG_STATE_HOME/quest/compactions`, and `quest next` then lists `rotate` first.
+No dollar cap or age triggers it.
+
+`quest loop` keeps what the fresh session needs in `quest/loop.json` under the
+clone's common Git directory, which every worktree shares:
+
+```sh
+quest loop                    # print it, or null
+quest loop --save             # replace it with the JSON on stdin
+quest loop --save --hand-off  # and leave it for a fresh session
+quest loop --take             # continue the loop in this session, and print it
+quest loop --clear            # delete it once the loop ends
+```
+
+```json
+{
+  "command": "/quest-yolo m0",
+  "delegates": [
+    { "thread": "0f2c", "environment": null, "target": "https://github.com/OWNER/REPO/pull/128" }
+  ],
+  "decisions": ["https://github.com/OWNER/REPO/pull/131: which cache backend?"],
+  "picks": ["https://github.com/OWNER/REPO/pull/126"],
+  "afk": null,
+  "retries": { "quest/m0/export.md": 1 }
+}
+```
+
+`--save` takes exactly these fields. `command` is the loop skill now in effect,
+`/quest-finish` once winding down, and never holds `afk`; `environment` names a delegate's T3 Code
+environment when it runs on another machine, and `afk` is when `/quest-afk`
+started. Quest adds the `owner` session and `savedAt`. Each clone keeps one loop:
+the first session to save owns it, and `--save` and `--clear` from any other exit
+3 until it runs `--take`, after which the session it replaced is refused instead.
+An owner whose process is proven ended refuses no one. Codex's app server,
+Antigravity, and Windows show no such process, so there a stale loop needs `--take`.
+
+`/quest-run` saves after each round. On `rotate` it hands off, starts a fresh
+session with `/quest-run resume`, which takes the loop, and forwards it whatever
+still reports to the old one. Under `/quest-afk`, or where the harness cannot
+start and message a session, it keeps running. Claude Code's `Stop` hook then shows
+you the resume command while you attend the session, unless `/quest-afk` is on, a
+delegate was running at the last save, or a background task still runs. Codex lists
+no background tasks to its hooks, so there the coordinator gives you the command.
 
 ## Supersede a pull request
 

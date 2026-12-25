@@ -851,7 +851,7 @@ function spendTab() {
 			) +
 			(D.runaways?.sessions?.length
 				? panel(
-						"Runaway sessions · last 1h (≥ role's 28-day and shared 7-day p98)",
+						"Runaway sessions · last 1h (≥ shared 7-day p98 and, unless coordinating, role's 28-day)",
 						table(
 							["Repository", "Host", "Harness / Model", "Role", "Duration", "Threshold", "API spend"],
 							D.runaways.sessions.map((x) => [

@@ -258,7 +258,7 @@ export interface Health {
 		streams: { ok: true; streams: StreamReport[] } | { ok: true; error: string };
 		/** Informational per-model throughput degradation. */
 		modelThroughput: { ok: true; models: ModelThroughput[] } | { ok: true; error: string };
-		/** Informational: top-level target-role sessions reaching both their role's 28-day and the shared 7-day cost p98. */
+		/** Informational: top-level target-role sessions reaching the shared 7-day cost p98 and, unless coordinating, their role's 28-day one. */
 		runawaySessions: RunawaySessions;
 		/** Informational: models whose last day's sessions cost $0 for want of a catalog price, hiding them from spend checks. */
 		unpricedModels: UnpricedModels;
@@ -358,7 +358,7 @@ export interface RunawaySession {
 	model: string | null;
 	role: string;
 	costUsd: number;
-	/** The higher of the role and shared p98 costs, which `costUsd` reached. */
+	/** What `costUsd` reached: the shared p98 cost, or the role's own when higher, except for coordinating. */
 	thresholdUsd: number;
 	durationMs: number;
 	cacheReadTokens: number;
@@ -924,7 +924,8 @@ export async function escapeRate(readonly: Connection, at: number, signal: Abort
 /**
  * Sessions of the last hour whose cost reached both their role's p98 over the prior 28 days and the p98 across roles
  * over the prior 7. A role needs 28 days for enough samples; the shared p98 stays at 7 so no role is flagged more
- * than under that p98 alone.
+ * than under that p98 alone. Coordinating answers to the shared p98 only: its own tail is the runaway sessions
+ * themselves, so it would hide the next one.
  */
 export async function runawaySessions(readonly: Connection, signal: AbortSignal, at: number): Promise<RunawaySessions> {
 	type Row = {
@@ -967,14 +968,16 @@ export async function runawaySessions(readonly: Connection, signal: AbortSignal,
 	const total = baselines.find((row) => row.role === "");
 	const shared = total ? baseline(total.week_count, total.week_p98) : null;
 	const roles: Record<string, { costUsd: number | null; sampleCount: number }> = {};
-	/** What a session of each role must reach: the higher of the two p98s. */
+	/** What a session of each role must reach. */
 	const applied = new Map<string, number>();
 	for (const row of baselines) {
 		if (row.role === "") continue;
 		const costUsd = baseline(row.sample_count, row.p98);
 		roles[row.role] = { costUsd, sampleCount: Number(row.sample_count) };
-		if (shared !== null && costUsd !== null) applied.set(row.role, Math.max(shared, costUsd));
+		if (shared !== null && costUsd !== null && row.role !== "coordinating")
+			applied.set(row.role, Math.max(shared, costUsd));
 	}
+	if (shared !== null) applied.set("coordinating", shared);
 	const thresholds = { costUsd: shared, roles };
 	if (applied.size === 0) return { ok: true, windowHours: 1, thresholds, sessions: [] };
 	const rows = await select<Row>(

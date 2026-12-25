@@ -18,7 +18,3 @@ Implementation:
 - **Fleet probing & ranking in `quest next --hosts <host,...>`** (`packages/cli/src/pr/next.ts`, `packages/cli/src/commands/pr.ts`): accept an optional comma-separated `--hosts` list (with `local` meaning this host and other entries probed in parallel over non-pty `ssh -S none` running `quest gate admit --probe` with bounded timeout and graceful partial-failure reporting). Attach ranked eligible hosts to each dispatchable action using the placement/headroom/CPU-load/quota/reviewer-readiness rules currently written as prose in `/quest-yolo`, keeping private host names completely outside the repository.
 - **Skill & doc updates**: update `packages/cli/assets/skills/yolo.md`, `docs/agents.md`, `docs/gate.md`, and `docs/pull-requests.md` to drive fleet scheduling through `quest next --hosts ... --json` and pass the selected `models[i].routeCommand` (plus any `--passed` skips) verbatim into worker briefs.
 - **Tests**: add unit tests in `packages/cli/test/next.test.ts`, `packages/cli/test/gate.test.ts`, and `packages/cli/test/skills.test.ts` covering per-entry `routeCommand` generation (with `--arm`/`--cohort` restricted to `models[0]` and `--passed` formatting on fallthrough), cached reviewer-readiness in `--probe`, `quest gate status`, and multi-host ranking (including excluding hosts with broken review sandboxes or exhausted quotas).
-
-## Related
-
-- [Add mechanical checkpoint and rotation for long coordinator sessions](/quest/m0/coordinator-mechanical-rotation.md) - sibling coordinator velocity quest

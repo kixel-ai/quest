@@ -1,10 +1,10 @@
 ---
 description: Use to orchestrate a repository's quest work in a loop, starting ready quests, advancing open PRs, and settling waits. Not for a single quest or PR.
-guide: Deletion, Advisor & review locks, Coordination, Merge picks, Contributors, Summaries, Questions
+guide: Deletion, Advisor & review locks, Coordination, Rotation, Merge picks, Contributors, Summaries, Questions
 skills: grill, merge
 ---
 
-Orchestrate the repo in a loop until only user decisions remain: start ready quests, advance PRs, and settle waits. Optional arg `afk` / `afk soon` runs under `/quest-afk` from the start; remaining args filter/order only which quests start (e.g. `m0`, or `prs` for none); PRs, picks, and waits cover all open PRs.
+Orchestrate the repo in a loop until only user decisions remain: start ready quests, advance PRs, and settle waits. Optional arg `afk` / `afk soon` runs under `/quest-afk` from the start; `resume` runs `quest loop --take` and continues what it prints, under `/quest-afk` only if `afk` is set, reading each delegate's thread once for results the old session missed. Remaining args filter/order only which quests start (e.g. `m0`, or `prs` for none); PRs, picks, and waits cover all open PRs.
 
 Each round, run `quest next --json` (adding `--afk` under `/quest-afk`) and work its actions in order, never re-deriving them from `quest pr list`, `quest status`, or `quest waiting`. It sorts every open PR, ready quest, and wait, checks the gates a program can, and gives its `reasons`. Own every open writer PR it lists, whoever opened it. Settle each `judge` question from the PR, quest, or code before acting. Briefs give task, context, `reasons`, settled decisions vs recommendations, and expected result (never restate rules).
 
@@ -12,12 +12,13 @@ Each round, run `quest next --json` (adding `--afk` under `/quest-afk`) and work
 - Batch questions per Questions. Prefer `request_user_input_async`; continue independent work with answers pending.
 - Never run `quest review` or repo checks in the foreground: dispatch code PRs' `/quest-review` (with fix rounds) as background tasks; run own `quest-run/*` wait answers and read-only contributor passes as background shell tasks.
 - Never delegate `/quest-merge` or PR watching. Run independent approved `quest merge <pr> --land <sha>` in parallel background tasks, handling refusals on completion.
-- Prefer Claude for coordinators (never override `quest models`'s worker routing); compact/rotate after many rounds rather than polling at 200K+ context.
+- Prefer Claude for coordinators (never override `quest models`'s worker routing).
 
 Never triage or list GitHub issues (`/quest-import`'s job).
 
 ## Actions
 
+- **`rotate`**: follow Rotation. If that keeps this session running, work the rest.
 - **`merge_candidate`**: once every `judge` question is settled, auto-merge per Merge picks.
 - **`dispatch_iterate`**: `/quest-iterate`, unasked. Release an approved stale hold by token, then brief `--takeover` if starter-held. On `caused_by` and `landing_stopped`, follow Active merge picks; on `decisions_pending` and `maintainer_decision`, Advisor & review locks. After a Workspace checkpoint start fresh unless work remains unpushed.
 - **`dispatch_review`**: `/quest-review`, unasked and without takeover on another contributor's PR. Skip one whose body-length refusal stands since the author's last edit or reply.
@@ -37,6 +38,7 @@ Never triage or list GitHub issues (`/quest-import`'s job).
 
 ## Loop
 
+- End each round with `quest loop --save` (`quest loop --help` gives the JSON), and the loop with `--clear`.
 - Each round, fast-forward the default branch to fetched upstream (skip dirty/diverged; report once); if rules/tooling/skills changed, reload. On waking harnesses, end turn when only pending answers/tasks remain; never poll (`t3_thread_wait`, `wait_agent`, `write_stdin`, `sleep`), and keep looping after merges while open PRs or ready quests remain actionable. When idle except for held or unanswered questions, run one `quest wait --land <pr...>` for queued/armed PRs without another hold (active picks and queued PRs unblocking/adding quests) and `quest wait` on ready PRs awaiting required PR checks, handling `landing-stopped` handbacks per Merge picks before exiting. Wait out rate/usage limits per `dispatch_start`.
 - Stop only when idle with no tracked queued/armed PRs still landing and every other open PR and wait settled, skipped, held by another session, or externally waiting. Summarize own `quest-run/*` PRs and settled/remaining waits with options/recommendations.
 - Controls: `"decisions"` (batch-ask pending questions, continue), `"finish up"` (run `/quest-finish`), `"afk"` / `"afk soon"` (run `/quest-afk`), and `"back"` (run `/quest-back`).
