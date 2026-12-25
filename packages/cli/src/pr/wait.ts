@@ -1,5 +1,7 @@
-// `quest wait`: poll a pull request's activity through its forge until something happens or the timeout.
-import type { Forge, PullRequest, Repository, Watch } from "@kixel-ai/quest-core";
+// `quest wait`: poll a pull request's activity on GitHub until something happens or the timeout.
+import type { PullRequest, Watch } from "@kixel-ai/quest-core";
+import { type GitHubReadDependencies, GitHubReader } from "@kixel-ai/quest-github/client";
+import { watchLanding, watchPull } from "@kixel-ai/quest-github/wait";
 
 const POLL = 5 * 60_000;
 /** Batched landing watches read one GraphQL query per 20 PRs, so polling every 2 minutes catches handbacks promptly. */
@@ -7,7 +9,7 @@ export const LAND_POLL = 2 * 60_000;
 /**
  * The last poll before a timeout starts this long before it, leaving time for its few requests;
  * activity after it is left for the returned cursor. Polling only on the 5-minute schedule left
- * up to 5 minutes before a timeout unread. A longer poll interval from the forge still wins.
+ * up to 5 minutes before a timeout unread. A longer poll interval from GitHub still wins.
  */
 const FINAL_POLL = 30_000;
 const MAX_SLEEP = 2_147_483_647;
@@ -19,13 +21,12 @@ export interface WaitOptions {
 }
 
 export class WaitTimeout extends Error {
-	/** Where to resume, when the wait got far enough to know; and how current an index's last answer was. */
+	/** Where to resume, when the wait got far enough to know. */
 	constructor(
 		readonly cursor?: string,
-		asOf?: { forge: string; at: string },
 		what = "pull request activity",
 	) {
-		super(`timed out waiting for ${what}${asOf ? `; ${asOf.forge}'s last answer was current to ${asOf.at}` : ""}`);
+		super(`timed out waiting for ${what}`);
 	}
 }
 
@@ -35,52 +36,27 @@ export interface Clock {
 	sleep(milliseconds: number): Promise<unknown>;
 }
 
-/** Chooses the forge a wait reads, asking no longer than its deadline, epoch milliseconds. */
-export interface ForgeChoice {
-	choose(repository: Repository, deadline: number): Promise<Forge>;
-}
+/** Finds the PRs a wait watches and what reads them, asking no longer than its deadline, epoch milliseconds. */
+export type WaitTarget = (deadline: number) => Promise<{ pulls: PullRequest[]; deps: GitHubReadDependencies }>;
 
 /**
  * Wait until activity, returning plain output lines: each event, the last followed by its resume cursor. The timeout
- * covers choosing the forge too.
+ * covers finding the PR too.
  */
-export function waitForActivity(
-	pr: PullRequest,
-	options: WaitOptions,
-	choice: ForgeChoice,
-	clock: Clock,
-): Promise<string[]> {
-	return pollUntil(
-		pr,
-		options,
-		choice,
-		clock,
-		POLL,
-		(forge, deadline, started) => forge.watch(pr, { since: options.since, deadline, started }),
-		true,
-	);
+export function waitForActivity(target: WaitTarget, options: WaitOptions, clock: Clock): Promise<string[]> {
+	return pollUntil(target, options, clock, POLL, (github, [pull]) => watchPull(github, pull!, options.since), true);
 }
 
 /**
- * Wait until any queued PR in `prs` merges, closes, leaves the merge queue and auto-merge, or keeps a `quest land`
+ * Wait until any queued PR `target` finds merges, closes, leaves the merge queue and auto-merge, or keeps a `quest land`
  * pin on another head. Prints one plain line per settled or stopped PR without a resume cursor.
  */
 export function waitForLanding(
-	prs: PullRequest[],
+	target: WaitTarget,
 	options: Pick<WaitOptions, "timeout">,
-	choice: ForgeChoice,
 	clock: Clock,
 ): Promise<string[]> {
-	if (prs.length === 0) throw new Error("waitForLanding requires at least one pull request");
-	return pollUntil(
-		prs[0]!,
-		options,
-		choice,
-		clock,
-		LAND_POLL,
-		(forge, deadline) => forge.watchLanding(prs, { deadline }),
-		false,
-	);
+	return pollUntil(target, options, clock, LAND_POLL, watchLanding, false);
 }
 
 /**
@@ -96,7 +72,7 @@ export async function waitForDecisions(
 	for (;;) {
 		if (signal?.aborted) return;
 		const remaining = deadline - clock.now();
-		if (remaining <= 0) throw new WaitTimeout(undefined, undefined, "decisions");
+		if (remaining <= 0) throw new WaitTimeout(undefined, "decisions");
 		try {
 			await clock.sleep(Math.min(remaining, MAX_SLEEP));
 		} catch (error) {
@@ -104,29 +80,22 @@ export async function waitForDecisions(
 			throw error;
 		}
 		if (signal?.aborted) return;
-		if (clock.now() >= deadline) throw new WaitTimeout(undefined, undefined, "decisions");
+		if (clock.now() >= deadline) throw new WaitTimeout(undefined, "decisions");
 	}
 }
 
 async function pollUntil(
-	repository: Repository,
+	target: WaitTarget,
 	options: WaitOptions,
-	choice: ForgeChoice,
 	clock: Clock,
 	interval: number,
-	open: (forge: Forge, deadline: number, started: number) => Watch,
+	open: (github: GitHubReader, pulls: PullRequest[]) => Watch,
 	appendCursor: boolean,
 ): Promise<string[]> {
 	const started = clock.now();
 	const deadline = options.timeout === undefined ? Infinity : started + options.timeout * 1000;
-	let forge: Forge | undefined;
 	let watch: Watch | undefined;
-	let asOf: string | null = null;
-	const timedOut = () =>
-		new WaitTimeout(
-			watch ? watch.resume : options.since,
-			asOf === null || forge === undefined ? undefined : { forge: forge.name, at: asOf },
-		);
+	const timedOut = () => new WaitTimeout(watch ? watch.resume : options.since);
 	const pause = async (milliseconds: number) => {
 		const remaining = deadline - clock.now();
 		if (remaining <= 0) throw timedOut();
@@ -134,18 +103,16 @@ async function pollUntil(
 		if (clock.now() >= deadline) throw timedOut();
 	};
 	try {
-		forge = await choice.choose(repository, deadline);
-		watch = open(forge, deadline, started);
+		const { pulls, deps } = await target(deadline);
+		watch = open(new GitHubReader(deps, deadline), pulls);
 		for (;;) {
-			const answer = await watch.poll();
-			asOf = answer.asOf;
-			const { events, cursor, pollInterval } = answer.value;
+			const { events, cursor, pollInterval } = await watch.poll();
 			if (events.length)
 				return events.map(
 					(event, index) =>
 						`${event.point} ${event.type} ${event.actor} ${event.url}${appendCursor && index === events.length - 1 ? ` ${cursor}` : ""}`,
 				);
-			// The forge's poll interval is a floor: the final poll shortens only the default schedule,
+			// GitHub's poll interval is a floor: the final poll shortens only the default schedule,
 			// and is skipped when that interval runs past it.
 			const remaining = deadline - clock.now();
 			const next = Math.min(Math.max(interval, pollInterval), remaining - FINAL_POLL);

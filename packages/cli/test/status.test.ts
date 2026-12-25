@@ -719,10 +719,10 @@ test("a push between pages, a GraphQL error, or a missing PR fails instead of mi
 	await expect(pullRequestStatus(pr, missing.deps)).rejects.toThrow("is not a pull request");
 });
 
-test("an invalid PR argument is a usage error before authentication", () => {
+test("an invalid PR argument is a usage error before authentication", async () => {
 	const errors: string[] = [];
 	const output = { stdout: () => {}, stderr: (text: string) => errors.push(text) };
-	expect(main(["status", "https://evil.example/example/project/pull/1"], output)).toBe(2);
+	expect(await main(["status", "https://evil.example/example/project/pull/1"], output)).toBe(2);
 	expect(errors.join("")).toContain("GitHub pull request URL");
 });
 

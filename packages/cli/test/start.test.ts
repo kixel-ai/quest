@@ -16,15 +16,14 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { basename, join } from "node:path";
-import { Refusal } from "@kixel-ai/quest-core";
+import { Refusal, type Repository } from "@kixel-ai/quest-core";
 import { landedComment, QUEUE_APP } from "@kixel-ai/quest-github/claims";
-import { type GitHubDependencies, type ObjectValue, reading } from "@kixel-ai/quest-github/client";
-import { GitHubForge } from "@kixel-ai/quest-github/forge";
+import { GitHub, type GitHubDependencies, type ObjectValue } from "@kixel-ai/quest-github/client";
 import { ago } from "@kixel-ai/quest-github/hold";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
-import { claims, openDrafts, target } from "../src/pr/claims";
+import { claims, openDrafts, resolvePulls, target } from "../src/pr/claims";
 import { githubRepository, readRemote, remoteRepository } from "../src/pr/github";
 import { notUpstream, releaseQuest, startQuest } from "../src/pr/start";
 import { configure, EPIC_README, GIT_SETTINGS, initRepository, Tree, TWO, tempDir, template } from "./fixture";
@@ -334,7 +333,7 @@ class FakeGitHub {
 function deps(github: FakeGitHub, warnings: string[] = []) {
 	return {
 		github: () => github.deps(),
-		forge: async () => new GitHubForge(reading(github.deps())),
+		reader: async () => new GitHub(github.deps()),
 		warn: (message: string) => warnings.push(message),
 	};
 }
@@ -1019,6 +1018,47 @@ describe("start on GitHub", () => {
 		expect(tip(forkBare)).toBe("");
 	});
 
+	test("a bare PR number on a fork names the upstream's PR, walking once for all of them", async () => {
+		const github = new FakeGitHub();
+		github.fork("me/project");
+		const asked: string[] = [];
+		const reader = async (repository: Repository) => {
+			asked.push(`${repository.owner}/${repository.repo}`);
+			return new GitHub(github.deps());
+		};
+		const work = clone(FORK, { [FORK]: upstream() });
+		const fork = "https://github.com/me/project/pull/3";
+		expect(await resolvePulls(work, ["7", fork, "8"], reader)).toEqual([
+			{ owner: "example", repo: "project", number: 7 },
+			{ owner: "me", repo: "project", number: 3 },
+			{ owner: "example", repo: "project", number: 8 },
+		]);
+		// Each repository is read through its own reader, since an App's read token covers only one.
+		expect(asked).toEqual(["me/project", "example/project", "example/project"]);
+		await expect(resolvePulls(work, ["0"], reader)).rejects.toThrow("expected a GitHub pull request URL");
+		// A fork whose parent keeps no quests opens its PRs on itself.
+		github.files.delete("example/project/quest/README.md");
+		expect(await resolvePulls(work, ["7"], reader)).toEqual([{ owner: "me", repo: "project", number: 7 }]);
+	});
+
+	test.each([
+		["fetching and pushing to", FORK],
+		["pushing to", UPSTREAM],
+	])("a bare PR number in a checkout %s a private fork of a public parent stays on that fork", async (_, fetches) => {
+		const github = new FakeGitHub();
+		github.repo("me/project", {
+			fork: true,
+			private: true,
+			default_branch: "main",
+			parent: { owner: { login: "example" }, name: "project", private: false },
+		});
+		const work = clone(fetches, { [fetches]: upstream() });
+		git(work, "remote", "set-url", "--push", "origin", FORK);
+		expect(await resolvePulls(work, ["7"], async () => new GitHub(github.deps()))).toEqual([
+			{ owner: "me", repo: "project", number: 7 },
+		]);
+	});
+
 	test("a fork whose parent keeps no quests claims on itself", async () => {
 		const parentBare = initRepository(undefined, { bare: true });
 		const forkBare = upstream();
@@ -1517,7 +1557,7 @@ test("openDrafts skips drafts with a warning when GitHub cannot be read", async 
 		github: () => {
 			throw new Error("set GH_TOKEN or GITHUB_TOKEN, or sign in with gh auth login");
 		},
-		forge: async () => new GitHubForge(reading(offline.github())),
+		reader: async () => new GitHub(offline.github()),
 		warn: (message: string) => warnings.push(message),
 	};
 	expect(await openDrafts(work, "origin", offline)).toEqual([]);

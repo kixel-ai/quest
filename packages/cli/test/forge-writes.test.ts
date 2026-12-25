@@ -5,8 +5,8 @@ import { execFileSync } from "node:child_process";
 import { InputError } from "@kixel-ai/quest-core";
 import type { GitHubDependencies } from "@kixel-ai/quest-github/client";
 import { main } from "../src/main";
-import { upstream } from "../src/pr/claims";
-import { originRepository, pullRequest } from "../src/pr/github";
+import { resolvePulls, upstream } from "../src/pr/claims";
+import { originRepository, parsePull } from "../src/pr/github";
 import { GitHubWrites } from "../src/pr/writes";
 import { tempDir } from "./fixture";
 import { KIXEL, REPOSITORY } from "./kixel-fakes";
@@ -23,18 +23,18 @@ function checkout(url: string): string {
 
 describe("where a PR lives", () => {
 	test("only a GitHub PR URL names a PR", () => {
-		expect(pullRequest("https://github.com/example/project/pull/12", ".")).toEqual({ ...REPOSITORY, number: 12 });
+		expect(parsePull("https://github.com/example/project/pull/12")).toEqual({ ...REPOSITORY, number: 12 });
 		for (const url of [`${KIXEL}/example/project/pull/12`, "https://kixel.quest/example/project/12"])
-			expect(() => pullRequest(url, ".")).toThrow(InputError);
+			expect(parsePull(url)).toBeNull();
 	});
 
-	test("a number names a PR on GitHub's origin alone", () => {
-		expect(pullRequest("7", checkout("https://github.com/example/project.git"))).toEqual({
-			...REPOSITORY,
-			number: 7,
-		});
+	test("a number names no PR where origin is not on GitHub", async () => {
 		const work = checkout(`${KIXEL}/example/project.git`);
-		expect(() => pullRequest("7", work)).toThrow("origin does not name a github.com repository");
+		const asked = async () => {
+			throw new Error("asked GitHub");
+		};
+		await expect(resolvePulls(work, ["7"], asked)).rejects.toThrow(InputError);
+		await expect(resolvePulls(work, ["7"], asked)).rejects.toThrow("origin does not name a github.com repository");
 		expect(originRepository(work)).toBeNull();
 	});
 
@@ -48,7 +48,7 @@ describe("where a PR lives", () => {
 			configured: { fetch: `${KIXEL}/example/project.git`, push: null },
 			used: () => ({ fetch: `${KIXEL}/example/project.git`, push: `${KIXEL}/example/project.git` }),
 		};
-		expect((await upstream(work, remote, { github, forge: github, warn: () => undefined })).github).toBeNull();
+		expect((await upstream(work, remote, { github, reader: github, warn: () => undefined })).github).toBeNull();
 		let stderr = "";
 		const out = {
 			stdout: () => undefined,

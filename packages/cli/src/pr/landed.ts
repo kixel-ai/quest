@@ -5,7 +5,6 @@
 // `quest-import/*`. Reading the diff needs git, so it lives here rather than
 // in the core.
 
-import { spawnSync } from "node:child_process";
 import { accessSync, constants, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,7 +22,7 @@ import {
 } from "@kixel-ai/quest-core";
 import { manifestProblems, type RootFile } from "../ci/test";
 import { type CommittedSource, committedSources, hasQuests } from "../quest/tree";
-import { discoveryEnv } from "../sys/git";
+import { git } from "../sys/git";
 import { conflicted } from "./land";
 
 /**
@@ -55,7 +54,9 @@ export function landed(root: string, base: string, options: { branch?: string; h
 		}),
 	);
 	if (path === null) return findings;
-	const diff = git(root, ["diff", "--quiet", "--no-ext-diff", commit, ...heads, "--", `${relative}${path}`]);
+	const diff = git(root, ["diff", "--quiet", "--no-ext-diff", commit, ...heads, "--", `${relative}${path}`], {
+		allowFailure: true,
+	});
 	if (diff.status === 1) return findings;
 	if (diff.status !== 0) throw new Error(`git diff ${commit} -- ${path}: ${diff.stderr.trim()}`);
 	return [
@@ -78,7 +79,8 @@ export function landed(root: string, base: string, options: { branch?: string; h
  * in the next milestone does; and a README in a directory new since `commit` holding one of those.
  */
 function added(root: string, base: string, commit: string, heads: string[], relative: string): string[] {
-	const at = (ref: string, path: string) => git(root, ["cat-file", "-e", `${ref}:${relative}${path}`]).status === 0;
+	const at = (ref: string, path: string) =>
+		git(root, ["cat-file", "-e", `${ref}:${relative}${path}`], { allowFailure: true }).status === 0;
 	// The base already has a quest a head carries without merging it, such as a squash-landed plan it was stacked on.
 	const additions = questAdditions(root, commit, heads, relative, (file) => !at(base, file));
 	const allowed = new Set<string>();
@@ -147,7 +149,7 @@ function questAdditions(
 
 /** A git command's NUL-separated output, failing loudly. */
 function lines(root: string, args: string[]): string[] {
-	const result = git(root, args);
+	const result = git(root, args, { allowFailure: true });
 	if (result.status !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr.trim()}`);
 	return result.stdout.split("\0").filter(Boolean);
 }
@@ -185,21 +187,14 @@ export type LandingCheck = (head: LandingHead) => Promise<Finding[]>;
  */
 export function landingCheck(root: string): LandingCheck {
 	return async (head) => {
-		const local = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir", "--is-shallow-repository"]);
+		const local = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir", "--is-shallow-repository"], {
+			allowFailure: true,
+		});
 		const [common, shallow] = local.stdout.trim().split("\n");
 		const borrowed = local.status === 0 && shallow === "false" && writable(common);
 		const dir = borrowed ? common : mkdtempSync(join(tmpdir(), "quest-merge-"));
 		const { sha: tip } = head;
-		const run = (args: string[], env: Record<string, string> = {}) => {
-			const result = spawnSync("git", ["-c", "core.hooksPath=/dev/null", "-C", dir, ...args], {
-				encoding: "utf8",
-				env: { ...discoveryEnv(), GIT_TERMINAL_PROMPT: "0", ...env },
-				maxBuffer: 1 << 30,
-			});
-			if (result.error) throw result.error;
-			if (result.status !== 0) throw new Error(`git ${args[0]} failed: ${result.stderr.trim()}`);
-			return result.stdout.trim();
-		};
+		const run = (args: string[], env?: Record<string, string>) => git(dir, args, { hooks: false, env });
 		try {
 			if (!borrowed) run(["init", "--quiet", "--bare"]);
 			// The token rides in the environment, after any configuration the user's environment already passes.
@@ -285,7 +280,9 @@ export function landingCheck(root: string): LandingCheck {
 function landingTree(dir: string, base: string, tip: string, fork: string): string {
 	const unchanged = (ref: string) => {
 		if (ref === fork) return true;
-		const diff = git(dir, ["diff", "--quiet", "--no-ext-diff", "--no-renames", fork, ref, "--", "quest/"]);
+		const diff = git(dir, ["diff", "--quiet", "--no-ext-diff", "--no-renames", fork, ref, "--", "quest/"], {
+			allowFailure: true,
+		});
 		if (diff.status === 0 || diff.status === 1) return diff.status === 0;
 		throw new Error(`git diff ${fork} ${ref}: ${diff.stderr.trim()}`);
 	};
@@ -439,12 +436,12 @@ export function treeCheck(dir: string, commit: string, removed?: string, links: 
 /** How to read a file at the root of `commit`, a commit or a tree, as `quest check` reads the working tree's. */
 function committedRoot(dir: string, commit: string): (path: string) => RootFile {
 	return (path) => {
-		const entry = git(dir, ["ls-tree", commit, "--", path]);
+		const entry = git(dir, ["ls-tree", commit, "--", path], { allowFailure: true });
 		if (entry.status !== 0) throw new Error(`git ls-tree ${commit} -- ${path}: ${entry.stderr.trim()}`);
 		if (entry.stdout === "") return null;
 		// A link, as `quest check` reads it, is the link and not its target.
 		if (entry.stdout.startsWith("120000 ")) return { kind: "link" };
-		const read = git(dir, ["cat-file", "blob", `${commit}:${path}`]);
+		const read = git(dir, ["cat-file", "blob", `${commit}:${path}`], { allowFailure: true });
 		if (read.status !== 0) throw new Error(`git cat-file ${commit}:${path}: ${read.stderr.trim()}`);
 		return { kind: "file", text: read.stdout };
 	};
@@ -463,12 +460,14 @@ function readable(dir: string, commit: string): Keyed[] {
 function questAt(root: string, commit: string, branch: string, relative: string): string | null {
 	if (branch.endsWith("/")) return null;
 	const path = branchQuest(branch);
-	return git(root, ["cat-file", "-e", `${commit}:${relative}${path}`]).status === 0 ? path : null;
+	return git(root, ["cat-file", "-e", `${commit}:${relative}${path}`], { allowFailure: true }).status === 0
+		? path
+		: null;
 }
 
 /** The commit where `head` branched from `base`, failing on unrelated histories. */
 function forkPoint(root: string, base: string, head: string): string {
-	const result = git(root, ["merge-base", base, head]);
+	const result = git(root, ["merge-base", base, head], { allowFailure: true });
 	if (result.status !== 0)
 		throw new Error(`no merge base between ${base} and ${head}: ${result.stderr.trim() || "unrelated histories"}`);
 	return result.stdout.trim();
@@ -476,17 +475,7 @@ function forkPoint(root: string, base: string, head: string): string {
 
 /** The branch checked out at `root`, failing on a detached HEAD with a hint to pass `flag`. */
 export function currentBranch(root: string, flag = "--branch"): string {
-	const head = git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+	const head = git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"], { allowFailure: true });
 	if (head.status !== 0) throw new Error(`HEAD is not on a branch; pass ${flag} with the PR's head branch`);
 	return head.stdout.trim();
-}
-
-function git(root: string, args: string[]): { status: number | null; stdout: string; stderr: string } {
-	const result = spawnSync("git", ["-C", root, ...args], {
-		encoding: "utf8",
-		env: discoveryEnv(),
-		stdio: ["ignore", "pipe", "pipe"],
-	});
-	if (result.error) throw new Error(`running git: ${result.error.message}`);
-	return result;
 }

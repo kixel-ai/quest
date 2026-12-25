@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import {
 	type CheckedWait,
 	type Doc,
@@ -10,9 +10,16 @@ import {
 	waiting,
 } from "@kixel-ai/quest-core";
 import { commit } from "@kixel-ai/quest-core/test/git-history";
-import type { Upstream } from "../src/pr/claims";
+import * as github from "@kixel-ai/quest-github/claims";
+import * as files from "@kixel-ai/quest-github/files";
+import * as status from "@kixel-ai/quest-github/status";
+import type { ClaimDependencies, Upstream } from "../src/pr/claims";
 import { gather, type NextFacts, nextLine, type PullState, plan, reporter } from "../src/pr/next";
 import { TODAY, Tree } from "./fixture";
+
+afterEach(() => {
+	mock.restore();
+});
 
 const HEAD = "a".repeat(40);
 const OLD = "b".repeat(40);
@@ -682,19 +689,16 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 		body: number === 4 ? body : "",
 	}));
 	const asked: number[] = [];
-	const live = <T>(value: T) => ({ value, asOf: null });
-	const forge = {
-		files: async () => live(sweeps),
-		pulls: async () => live(open),
-		viewer: async () => "writer",
-		held: async () => live({ claims: [], landed: new Map() }),
-		statuses: async (pulls: { number: number }[]) => {
-			asked.push(...pulls.map(({ number }) => number));
-			return pulls.map(({ number }) => live(pull({}, number).status!));
-		},
-	};
+	spyOn(files, "openPullFiles").mockImplementation(async () => sweeps);
+	spyOn(github, "openPullRequests").mockImplementation(async () => open);
+	spyOn(github, "held").mockImplementation(async () => ({ claims: [], landed: new Map() }));
+	spyOn(status, "pullRequestStatuses").mockImplementation(async (pulls) => {
+		asked.push(...pulls.map(({ number }) => number));
+		return pulls.map(({ number }) => pull({}, number).status!);
+	});
 	const json = (value: unknown) => new Response(JSON.stringify(value));
 	const client = {
+		viewer: async () => "writer",
 		request: async (path: string) =>
 			path.includes("/rules/branches/")
 				? json([{ type: "pull_request", parameters: { required_review_thread_resolution: true } }])
@@ -714,7 +718,6 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 			defaultBranch: "main",
 			push: true,
 			prefix: "",
-			forge: async () => forge,
 		},
 	} as unknown as Upstream;
 	const docs = tree({ "out.md": "\n## Waiting\n\n- o/r: #9 lands\n" });
@@ -723,7 +726,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 		up,
 		{ base, branches: new Map(), docs },
 		{ afk: false, today: TODAY, now: Date.parse(LATER) },
-		{} as never,
+		{ reader: async () => client } as unknown as ClaimDependencies,
 	);
 	expect(asked).toEqual([1, 4]);
 	expect(found.pulls.map(({ sweep, status }) => [sweep.number, status !== null])).toEqual([

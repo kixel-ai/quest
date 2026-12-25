@@ -26,7 +26,7 @@ import {
 } from "@kixel-ai/quest-core";
 import { manifestProblems, workingTree } from "../ci/test";
 import { held, openDrafts, reach, target, upstreamRefs } from "../pr/claims";
-import { pullRequest } from "../pr/github";
+import { parsePull } from "../pr/github";
 import { landed } from "../pr/landed";
 import { checkedWaiting, evidenceColumn } from "../pr/liveness";
 import { gather, nextLine, plan } from "../pr/next";
@@ -254,7 +254,7 @@ export function registerUnblocked(cli: Cli): void {
 						// waiting quests are read too, to offer a stale one for takeover.
 						const paths = ready(tree.docs, today());
 						const branches = paths.map(questBranch);
-						const holdings = up === null ? [] : (await held(root(), up, branches, refs?.branches)).claims;
+						const holdings = up === null ? [] : (await held(root(), up, branches, deps, refs?.branches)).claims;
 						return { ranked, paths, holdings, docs: tree.docs };
 					})(),
 					(result) => {
@@ -477,7 +477,7 @@ export function registerStart(cli: Cli): void {
 					print(started.url ?? started.branch);
 					if (started.worktree !== null) print(started.worktree);
 					if (started.repositoryId !== null && started.url !== null) {
-						const { owner, repo, number } = pullRequest(started.url, root());
+						const { owner, repo, number } = parsePull(started.url)!;
 						await record({
 							repository: `${owner}/${repo}`,
 							repositoryId: started.repositoryId,

@@ -1,7 +1,6 @@
 // A fake GitHub for `quest wait`: scripted REST pages and GraphQL answers, and a clock that advances as it sleeps.
 
 import type { CachedResponse, GitHubReadDependencies } from "@kixel-ai/quest-github/client";
-import { GitHubForge } from "@kixel-ai/quest-github/forge";
 import { type WaitOptions, waitForActivity } from "../src/pr/wait";
 
 export const A = "a".repeat(40);
@@ -269,7 +268,7 @@ export function setup(
 
 /** Wait on GitHub, with the fixture's clock. */
 export function waitOn(pull: typeof pr, options: WaitOptions, deps: GitHubReadDependencies): Promise<string[]> {
-	return waitForActivity(pull, options, { choose: async () => new GitHubForge(deps) }, deps);
+	return waitForActivity(async () => ({ pulls: [pull], deps }), options, deps);
 }
 
 export function graphql(fixture: ReturnType<typeof setup>) {

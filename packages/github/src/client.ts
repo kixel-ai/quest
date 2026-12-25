@@ -49,6 +49,8 @@ export interface GitHubReadDependencies {
 	localHistory?: (remote: History, base: string, baseSha?: string) => History;
 	/** Whether holds' sessions have ended; without it every hold reads as held. */
 	holdEnds?: HoldEnds;
+	/** Names the person reading when `readToken` is not theirs, such as an App installation's. */
+	viewer?: () => Promise<string>;
 }
 
 /**
@@ -74,6 +76,7 @@ export function reading(deps: GitHubDependencies): GitHubReadDependencies {
 		isolation: deps.isolation,
 		localHistory: deps.localHistory,
 		holdEnds: deps.holdEnds,
+		viewer: deps.viewer,
 		quota: deps.quota,
 		...(deps.cache === undefined ? {} : { cache: deps.cache }),
 	};
@@ -322,15 +325,31 @@ export class GitHubReader {
 	private readonly polling: ResponseCache | undefined;
 	/** Which repositories may be named and cached with this token. */
 	private readonly isolation: Isolation;
+	#viewer: Promise<string> | undefined;
 
 	constructor(
-		protected readonly deps: GitHubReadDependencies,
+		readonly deps: GitHubReadDependencies,
 		protected readonly deadline = Infinity,
 	) {
 		this.cache = deps.cache;
 		this.polling = deps.quota === "wait" && !deps.cache?.memoryOnly ? memoryResponseCache() : undefined;
 		this.isolation = deps.isolation ?? new Map();
 		this.localHistory = deps.localHistory;
+	}
+
+	/**
+	 * The login of the person reading, whichever credential serves the reads: whose own activity `quest wait` ignores.
+	 * Kept once read, and read again after a failure.
+	 */
+	viewer(): Promise<string> {
+		this.#viewer ??=
+			this.deps.viewer?.() ??
+			this.graphql("query { viewer { login } }", {}).then((data) => string(object(data.viewer).login));
+		const read = this.#viewer;
+		read.catch(() => {
+			if (this.#viewer === read) this.#viewer = undefined;
+		});
+		return read;
 	}
 
 	/** The `owner/name` of the repository with `id`, or null when the read token cannot see it. */

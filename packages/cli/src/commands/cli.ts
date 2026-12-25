@@ -2,13 +2,17 @@
 
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
-import { type Forge, InputError, type PullRequest, Refusal, type Repository } from "@kixel-ai/quest-core";
-import { type GitHubDependencies, GitHubReader, reading } from "@kixel-ai/quest-github/client";
-import { GitHubForge } from "@kixel-ai/quest-github/forge";
+import { InputError, type PullRequest, Refusal, type Repository } from "@kixel-ai/quest-core";
+import {
+	type GitHubDependencies,
+	type GitHubReadDependencies,
+	GitHubReader,
+	reading,
+} from "@kixel-ai/quest-github/client";
 import { Command, Option } from "commander";
 import { description } from "../../package.json";
-import type { ClaimDependencies } from "../pr/claims";
-import { gitHubDependencies, gitHubReadDependencies, pullRequest } from "../pr/github";
+import { type ClaimDependencies, resolvePulls } from "../pr/claims";
+import { gitHubDependencies, gitHubReadDependencies } from "../pr/github";
 import { holdEnds, recordHold, type TakenHold } from "../pr/hold-owners";
 import { landingCheck } from "../pr/landed";
 import { localHistory } from "../pr/local-history";
@@ -33,7 +37,7 @@ export interface Output {
 export class UsageError extends Error {}
 
 /** Help for an argument naming a PR. */
-export const PR_ARGUMENT = "GitHub PR URL, or a PR number in origin";
+export const PR_ARGUMENT = "GitHub PR URL, or a PR number in origin's upstream";
 
 /** Where each command's reference lives. */
 export const DOCS = "https://github.com/kixel-ai/quest/blob/main/docs";
@@ -95,12 +99,10 @@ export function createCli(argv: string[], out: Output) {
 	const personalViewer = (quota: GitHubDependencies["quota"] = "fail", signal?: AbortSignal) => {
 		if (knownViewer !== undefined) return Promise.resolve(knownViewer);
 		if (quota === "fail" && signal === undefined && personalViewerPromise !== undefined) return personalViewerPromise;
-		const read = personalForge(quota, signal)
-			.viewer()
-			.then((login) => {
-				knownViewer = login;
-				return login;
-			});
+		const read = new GitHubReader(reading(personal(quota, signal))).viewer().then((login) => {
+			knownViewer = login;
+			return login;
+		});
 		if (quota === "fail" && signal === undefined) {
 			personalViewerPromise = read;
 			read.catch(() => {
@@ -109,18 +111,18 @@ export function createCli(argv: string[], out: Output) {
 		}
 		return read;
 	};
-	const personalForge = (quota?: GitHubDependencies["quota"], signal?: AbortSignal) =>
-		new GitHubForge(
-			reading({ ...cancellable(github(quota), signal), localHistory: localHistory(root()), holdEnds: ends }),
-		);
-	const sameRepo = (a: Repository, b: Repository) =>
-		a.owner.toLowerCase() === b.owner.toLowerCase() && a.repo.toLowerCase() === b.repo.toLowerCase();
-	const readDeps = (
+	/** The person's own token, reading this checkout's objects before GitHub's. */
+	const personal = (quota?: GitHubDependencies["quota"], signal?: AbortSignal): GitHubDependencies => ({
+		...cancellable(github(quota), signal),
+		localHistory: localHistory(root()),
+		holdEnds: ends,
+	});
+	const scoped = (
 		repository: Repository,
 		initial: ReadCredential,
 		quota: GitHubDependencies["quota"] = "fail",
 		signal?: AbortSignal,
-	) => {
+	): GitHubReadDependencies => {
 		let current = {
 			token: initial.token,
 			expiresAt: initial.expiresAt ? Date.parse(initial.expiresAt) : undefined,
@@ -147,53 +149,21 @@ export function createCli(argv: string[], out: Output) {
 				}),
 				localHistory: localHistory(root()),
 				holdEnds: ends,
+				viewer: async () => initial.viewer ?? personalViewer(quota, signal),
 			},
 			signal,
 		);
 	};
-	const forge = async (
-		repository?: Repository,
+	/** What reads `repository`, or several without one: its App read token when there is one, else the person's own. */
+	const readDeps = async (
+		repository: Repository | undefined,
 		quota?: GitHubDependencies["quota"],
 		signal?: AbortSignal,
-	): Promise<Forge> => {
-		if (repository !== undefined) {
-			const credential = await resolveReadToken(repository);
-			if (credential !== null) {
-				if (credential.viewer !== undefined) knownViewer = credential.viewer;
-				const scoped = new GitHubForge(
-					readDeps(repository, credential, quota, signal),
-					credential.viewer ?? (() => personalViewer(quota, signal)),
-				);
-				return {
-					name: scoped.name,
-					viewer: () => scoped.viewer(),
-					status: (pull) => scoped.status(pull),
-					statuses: (pulls) => scoped.statuses(pulls),
-					pulls: (repo) => scoped.pulls(repo),
-					files: (repo) => scoped.files(repo),
-					held: (sources, branches) =>
-						sources.fork !== undefined && !sameRepo(sources.fork.repository, repository)
-							? personalForge(quota, signal).held(sources, branches)
-							: scoped.held(sources, branches),
-					watch: (pull, options) => scoped.watch(pull, options),
-					watchLanding: (pulls, options) => scoped.watchLanding(pulls, options),
-					view: (pull) => scoped.view(pull),
-				};
-			}
-		}
-		return personalForge(quota, signal);
-	};
-	const reader = async (
-		repository: Repository,
-		quota: GitHubDependencies["quota"] = "fail",
-		signal?: AbortSignal,
-	): Promise<GitHubReader> => {
-		const credential = await resolveReadToken(repository);
-		if (credential !== null) {
-			if (credential.viewer !== undefined) knownViewer = credential.viewer;
-			return new GitHubReader(readDeps(repository, credential, quota, signal));
-		}
-		return new GitHubReader(reading(cancellable(github(quota), signal)));
+	): Promise<GitHubReadDependencies> => {
+		const credential = repository === undefined ? null : await resolveReadToken(repository);
+		if (repository === undefined || credential === null) return reading(personal(quota, signal));
+		if (credential.viewer !== undefined) knownViewer = credential.viewer;
+		return scoped(repository, credential, quota, signal);
 	};
 	const ends = holdEnds(postingDeps, personalViewer);
 	/** Record this session as the hold's owner. The hold stands whatever goes wrong. */
@@ -221,16 +191,18 @@ export function createCli(argv: string[], out: Output) {
 					sleep: (milliseconds: number) => sleep(milliseconds, undefined, { signal }),
 				};
 	const claimDependencies = (signal?: AbortSignal): ClaimDependencies => ({
-		github: () => cancellable(github(), signal),
-		forge: (repository) => forge(repository, "fail", signal),
-		reader: (repository) => reader(repository, "fail", signal),
+		github: () => personal("fail", signal),
+		reader: async (repository) => new GitHubReader(await readDeps(repository, "fail", signal)),
 		warn,
 	});
-	/** The PR `value` names, with the GitHub forge taking its writes. */
-	const located = (value: string): { pull: PullRequest; writes: GitHubWrites } => ({
-		pull: pullRequest(value, root()),
-		writes: new GitHubWrites({ ...github(), localHistory: localHistory(root()) }, landingCheck(root())),
-	});
+	/** The PRs `values` name. */
+	const pulls = (values: string[]): Promise<PullRequest[]> =>
+		resolvePulls(root(), values, async (repository) => new GitHubReader(await readDeps(repository)));
+	/** The PR `value` names, with what writes to it. */
+	const located = async (value: string): Promise<{ pull: PullRequest; writes: GitHubWrites }> => {
+		const [pull] = await pulls([value]);
+		return { pull: pull!, writes: new GitHubWrites(personal(), landingCheck(root())) };
+	};
 	const theme = out.terminal ? new Theme(out.terminal) : null;
 
 	const program = new Command("quest")
@@ -278,7 +250,8 @@ export function createCli(argv: string[], out: Output) {
 		withQuestions,
 		github,
 		postingDeps,
-		forge,
+		readDeps,
+		pulls,
 		ends,
 		record,
 		claimDependencies,

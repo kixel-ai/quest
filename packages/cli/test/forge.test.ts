@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { GitHubReadDependencies } from "@kixel-ai/quest-github/client";
-import { GitHubForge } from "@kixel-ai/quest-github/forge";
+import { type GitHubReadDependencies, GitHubReader } from "@kixel-ai/quest-github/client";
 import { WaitTimeout } from "../src/pr/wait";
 import * as wait from "./wait-fakes";
 
@@ -74,10 +73,10 @@ describe("wait deadlines and arguments", () => {
 					? Response.json({ message: "Bad gateway" }, { status: 400 })
 					: Response.json({ data: { viewer: { login: "kixelated" } } }),
 		};
-		const forge = new GitHubForge(github);
-		await expect(forge.viewer()).rejects.toThrow("Bad gateway");
-		expect(await forge.viewer()).toBe("kixelated");
-		expect(await forge.viewer()).toBe("kixelated");
+		const reader = new GitHubReader(github);
+		await expect(reader.viewer()).rejects.toThrow("Bad gateway");
+		expect(await reader.viewer()).toBe("kixelated");
+		expect(await reader.viewer()).toBe("kixelated");
 		expect(viewers).toBe(2);
 	});
 });

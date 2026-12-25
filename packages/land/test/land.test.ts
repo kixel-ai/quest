@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { commandEnvironment } from "@kixel-ai/quest-cli/pr/land";
+import { commandEnvironment } from "@kixel-ai/quest-cli/sys/program";
 import { tempDir } from "@kixel-ai/quest-cli/test/fixture";
 import { GitHub, GitHubReader, reading, requirements } from "@kixel-ai/quest-github/client";
 import { pin } from "@kixel-ai/quest-github/land";

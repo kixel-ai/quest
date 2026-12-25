@@ -2,17 +2,22 @@
 
 import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
-import { type Hold, InputError } from "@kixel-ai/quest-core";
+import { type Hold, InputError, type Status } from "@kixel-ai/quest-core";
+import { GitHubReader } from "@kixel-ai/quest-github/client";
+import { openPullFiles } from "@kixel-ai/quest-github/files";
+import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
+import { pullView } from "@kixel-ai/quest-github/view";
 import { type Command, Option } from "commander";
 import { OWN_MERGE, runsFromCheckout, runsFromHead } from "../ci/own-build";
 import { advisories, advisoryLines, advisoryReader } from "../pr/advisories";
-import { upstream } from "../pr/claims";
-import { gitHubToken, pullRequest, readRemote, remoteRepository, requireRemote } from "../pr/github";
+import { resolvePulls, same, upstream } from "../pr/claims";
+import { gitHubToken, readRemote, remoteRepository, requireRemote } from "../pr/github";
 import { forgetHold } from "../pr/hold-owners";
-import { currentBranch } from "../pr/landed";
+import { currentBranch, landingCheck } from "../pr/landed";
 import { pullFileLines, runawayRotationLine, runawayStatusLine, statusLines, viewLines } from "../pr/status";
-import { WaitTimeout, waitForActivity, waitForDecisions, waitForLanding } from "../pr/wait";
+import { type WaitTarget, WaitTimeout, waitForActivity, waitForDecisions, waitForLanding } from "../pr/wait";
 import { envSessions, logWait, pullWaitKind } from "../pr/waits";
+import { GitHubWrites } from "../pr/writes";
 import { queueMerge } from "../review/queue";
 import { interrupts } from "../sys/interrupt";
 import { version } from "../sys/version";
@@ -30,7 +35,7 @@ const OWNERSHIP =
 
 /** Register `quest wait`. */
 export function registerWait(cli: Cli): void {
-	const { forge, outcome, print, program, root, warn } = cli;
+	const { outcome, print, program, readDeps, root, warn } = cli;
 	program
 		.command("wait")
 		.summary("Wait for pull request activity, landing, or held decisions")
@@ -78,7 +83,6 @@ export function registerWait(cli: Cli): void {
 			if (values.length === 0) throw new UsageError("pass a pull request, or --decisions");
 			if (!options.land && values.length > 1) throw new UsageError("pass --land to wait on multiple pull requests");
 			if (options.land && options.since !== undefined) throw new UsageError("--since cannot be combined with --land");
-			const prs = values.map((value) => pullRequest(value, root()));
 			const started = new Date().toISOString();
 			// An agent session's wait is logged for its record, named by the first activity, or by none on timeout.
 			const logged = (until: string | null): boolean => {
@@ -95,17 +99,16 @@ export function registerWait(cli: Cli): void {
 					return false;
 				}
 			};
-			const sameRepo = prs.every(
-				(pr) =>
-					pr.owner.toLowerCase() === prs[0]!.owner.toLowerCase() &&
-					pr.repo.toLowerCase() === prs[0]!.repo.toLowerCase(),
-			);
-			const choice = {
-				choose: () => forge(sameRepo ? prs[0] : undefined, "wait"),
+			const target: WaitTarget = async (deadline) => {
+				const pulls = await resolvePulls(
+					root(),
+					values,
+					async (repository) => new GitHubReader(await readDeps(repository, "wait"), deadline),
+				);
+				const [first] = pulls;
+				return { pulls, deps: await readDeps(pulls.every((pull) => same(pull, first!)) ? first : undefined, "wait") };
 			};
-			const work = options.land
-				? waitForLanding(prs, options, choice, { now: Date.now, sleep })
-				: waitForActivity(prs[0]!, options, choice, { now: Date.now, sleep });
+			const work = (options.land ? waitForLanding : waitForActivity)(target, options, { now: Date.now, sleep });
 			outcome.pending = work.then(
 				(lines) => {
 					for (const line of lines) print(line);
@@ -123,7 +126,7 @@ export function registerWait(cli: Cli): void {
 
 /** Register `quest status`. */
 export function registerStatus(cli: Cli): void {
-	const { forge, outcome, print, program, root, warn } = cli;
+	const { outcome, print, program, pulls, readDeps, warn } = cli;
 	program
 		.command("status")
 		.summary("Print pull requests' current state on GitHub")
@@ -142,7 +145,6 @@ export function registerStatus(cli: Cli): void {
 		.argument("<pr...>", PR_ARGUMENT)
 		.option("--json", "Print a deterministic JSON object per PR")
 		.action((values: string[], options: { json?: boolean }) => {
-			const prs = values.map((value) => pullRequest(value, root()));
 			const current = [
 				...envSessions(process.env),
 				process.env.ANTIGRAVITY_CONVERSATION_ID
@@ -150,6 +152,7 @@ export function registerStatus(cli: Cli): void {
 					: null,
 			].filter((value): value is { harness: string; session: string } => value !== null);
 			const readStatuses = async () => {
+				const prs = await pulls(values);
 				const groups = new Map<
 					string,
 					{ repo: { owner: string; repo: string }; entries: { index: number; pr: (typeof prs)[number] }[] }
@@ -160,12 +163,13 @@ export function registerStatus(cli: Cli): void {
 					group.entries.push({ index, pr });
 					groups.set(key, group);
 				}
-				const ordered = new Array<Awaited<ReturnType<Awaited<ReturnType<typeof forge>>["statuses"]>>[number]>(
-					prs.length,
-				);
+				const ordered = new Array<Status>(prs.length);
 				await Promise.all(
 					[...groups.values()].map(async ({ repo, entries }) => {
-						const results = await (await forge(repo)).statuses(entries.map((entry) => entry.pr));
+						const results = await pullRequestStatuses(
+							entries.map((entry) => entry.pr),
+							await readDeps(repo),
+						);
 						for (const [offset, entry] of entries.entries()) ordered[entry.index] = results[offset]!;
 					}),
 				);
@@ -176,7 +180,7 @@ export function registerStatus(cli: Cli): void {
 				!options.json ? runawaySessionSignal(process.env) : Promise.resolve(null),
 			]).then(
 				([found, runaway]) => {
-					for (const { value: status } of found) {
+					for (const status of found) {
 						if (options.json) print(JSON.stringify(status));
 						else for (const line of statusLines(status)) print(line);
 					}
@@ -194,7 +198,7 @@ export function registerStatus(cli: Cli): void {
 				},
 				(error: unknown) => {
 					warn(error instanceof Error ? error.message : String(error));
-					return 1;
+					return error instanceof InputError ? 2 : 1;
 				},
 			);
 		});
@@ -230,14 +234,16 @@ export function registerIterate(cli: Cli): void {
 				if (options.takeover && options.takeoverEnded)
 					throw new InputError("--takeover cannot be combined with --takeover-ended");
 				if (options.handOff && token === undefined) throw new InputError("--hand-off needs the hold token");
-				const { pull, writes } = located(value);
 				let repositoryId: number | null = null;
-				const work = writes.hold(pull, token ?? null, {
-					takeover: options.takeover,
-					ended: options.takeoverEnded ? ends : undefined,
-					taken: (id) => (repositoryId = id),
-				});
-				settle(work, async (hold) => {
+				const work = located(value).then(async ({ pull, writes }) => ({
+					pull,
+					hold: await writes.hold(pull, token ?? null, {
+						takeover: options.takeover,
+						ended: options.takeoverEnded ? ends : undefined,
+						taken: (id) => (repositoryId = id),
+					}),
+				}));
+				settle(work, async ({ pull, hold }) => {
 					if (hold === null) return;
 					print(hold.token);
 					if (repositoryId !== null)
@@ -272,8 +278,7 @@ export function registerReady(cli: Cli): void {
 		.argument("<pr>", PR_ARGUMENT)
 		.argument("[token]", "Hold token printed by iterate")
 		.action((value: string, token: string | undefined) => {
-			const { pull, writes } = located(value);
-			printToken(writes.ready(pull, token ?? null));
+			printToken(located(value).then(({ pull, writes }) => writes.ready(pull, token ?? null)));
 		});
 }
 
@@ -313,27 +318,28 @@ export function registerMerge(cli: Cli): void {
 				// The URL names the PR whatever --root is, so the head it pins is checked as well.
 				if (runsFromCheckout(root(), out.entry) || runsFromHead(options.land, out.entry))
 					throw new UsageError(OWN_MERGE);
-				const { pull, writes } = located(value);
 				const method = options.squash ? "squash" : options.rebase ? "rebase" : null;
 				settle(
-					writes.pick(
-						pull,
-						{ head: options.land, method, direct: options.direct ?? false },
-						(repositoryId, repository, head) => {
-							try {
-								const queued = queueMerge(process.env, repositoryId, {
-									repository,
-									number: pull.number,
-									head,
-									mode: options.auto ? "auto_merge" : "manual",
-									at: new Date().toISOString(),
-									rulesVersion: version,
-								});
-								if (queued) flushRecords();
-							} catch (error) {
-								warn(`cannot schedule merge pick upload: ${String(error)}`);
-							}
-						},
+					located(value).then(({ pull, writes }) =>
+						writes.pick(
+							pull,
+							{ head: options.land, method, direct: options.direct ?? false },
+							(repositoryId, repository, head) => {
+								try {
+									const queued = queueMerge(process.env, repositoryId, {
+										repository,
+										number: pull.number,
+										head,
+										mode: options.auto ? "auto_merge" : "manual",
+										at: new Date().toISOString(),
+										rulesVersion: version,
+									});
+									if (queued) flushRecords();
+								} catch (error) {
+									warn(`cannot schedule merge pick upload: ${String(error)}`);
+								}
+							},
+						),
 					),
 					({ outcome, head }) => out.stdout(`${outcome} ${head}\n`),
 				);
@@ -355,8 +361,8 @@ export function registerRelease(cli: Cli): void {
 		.argument("<pr>", PR_ARGUMENT)
 		.argument("<token>", "Hold token printed when the label was taken")
 		.action((value: string, token: string) => {
-			const { pull, writes } = located(value);
-			settle(writes.release(pull, token), (hold) => {
+			const work = located(value).then(({ pull, writes }) => writes.release(pull, token));
+			settle(work, (hold) => {
 				print(`released ${hold.label}`);
 				try {
 					forgetHold(process.env, token);
@@ -406,7 +412,7 @@ export function registerAdvisories(cli: Cli): void {
 
 /** Register `quest pr`. */
 export function registerPr(cli: Cli): void {
-	const { claimDependencies, forge, located, print, program, root, settle } = cli;
+	const { claimDependencies, located, print, program, pulls, readDeps, root, settle } = cli;
 	const pr = program
 		.command("pr")
 		.summary("Read, open, edit, and comment on pull requests, and resolve their review threads")
@@ -424,10 +430,12 @@ export function registerPr(cli: Cli): void {
 		.argument("<pr>", PR_ARGUMENT)
 		.option("--json", "Print a deterministic JSON object")
 		.action((value: string, options: { json?: boolean }) => {
-			const pull = pullRequest(value, root());
 			settle(
-				forge(pull).then((f) => f.view(pull)),
-				({ value: view }) => {
+				(async () => {
+					const [pull] = await pulls([value]);
+					return pullView(new GitHubReader(await readDeps(pull)), pull!);
+				})(),
+				(view) => {
 					if (options.json) print(JSON.stringify(view));
 					else for (const line of viewLines(view)) print(line);
 				},
@@ -443,14 +451,15 @@ export function registerPr(cli: Cli): void {
 		.action((options: { json?: boolean }) => {
 			settle(
 				(async () => {
-					const up = await upstream(root(), requireRemote(root(), "origin"), claimDependencies());
+					const deps = claimDependencies();
+					const up = await upstream(root(), requireRemote(root(), "origin"), deps);
 					if (up.github === null) throw new InputError("origin does not name a github.com repository");
 					// Verifies a search, so it reads GitHub itself, directly.
-					return (await up.github.forge()).files(up.github.repository);
+					return openPullFiles(await deps.reader(up.github.repository), up.github.repository);
 				})(),
-				({ value: pulls }) => {
-					if (options.json) print(JSON.stringify(pulls));
-					else for (const line of pullFileLines(pulls)) print(line);
+				(found) => {
+					if (options.json) print(JSON.stringify(found));
+					else for (const line of pullFileLines(found)) print(line);
 				},
 			);
 		});
@@ -489,10 +498,11 @@ export function registerPr(cli: Cli): void {
 			const branch = options.head ?? currentBranch(root(), "--head");
 			settle(
 				(async () => {
-					const up = await upstream(root(), requireRemote(root(), options.remote), claimDependencies());
+					const deps = claimDependencies();
+					const up = await upstream(root(), requireRemote(root(), options.remote), deps);
 					if (up.github === null) throw new Error(`${options.remote} is not on GitHub`);
 					const { repository, head, defaultBranch } = up.github;
-					return up.github.writes().open({
+					return new GitHubWrites(deps.github(), landingCheck(root())).open({
 						repository,
 						head,
 						branch,
@@ -515,8 +525,10 @@ export function registerPr(cli: Cli): void {
 	).action((value: string, options: { title?: string; body?: string; bodyFile?: string }) => {
 		const change = { title: options.title ?? null, body: body(options) };
 		if (change.title === null && change.body === null) throw new UsageError("pass --title, --body, or --body-file");
-		const { pull, writes } = located(value);
-		settle(writes.edit(pull, change), () => undefined);
+		settle(
+			located(value).then(({ pull, writes }) => writes.edit(pull, change)),
+			() => undefined,
+		);
 	});
 	bodyOptions(
 		pr
@@ -527,17 +539,19 @@ export function registerPr(cli: Cli): void {
 	).action((value: string, options: { thread?: string; body?: string; bodyFile?: string }) => {
 		const text = body(options);
 		if (text === null) throw new UsageError("pass --body or --body-file");
-		const { pull, writes } = located(value);
-		settle(writes.comment(pull, { body: text, thread: options.thread ?? null }), (url) => print(url));
+		settle(
+			located(value).then(({ pull, writes }) => writes.comment(pull, { body: text, thread: options.thread ?? null })),
+			(url) => print(url),
+		);
 	});
 	pr.command("resolve")
 		.description("Resolve review threads, each named by its ID as quest status prints it.")
 		.argument("<pr>", PR_ARGUMENT)
 		.argument("<threads...>", "Review thread IDs")
 		.action((value: string, threads: string[]) => {
-			const { pull, writes } = located(value);
 			settle(
 				(async () => {
+					const { pull, writes } = await located(value);
 					for (const thread of threads) await writes.resolve(pull, thread);
 				})(),
 				() => undefined,

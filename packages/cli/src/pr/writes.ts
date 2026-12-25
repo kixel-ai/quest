@@ -1,7 +1,6 @@
-// GitHub's backend for the forge writes: REST and GraphQL for opening, editing, commenting, and threads, and the
+// Every write quest makes to a GitHub PR: REST and GraphQL for opening, editing, commenting, and threads, and the
 // label holds and landing `quest iterate`, `ready`, `release`, and `merge` already make.
 import {
-	type ForgeWrites,
 	type Hold,
 	handedBack,
 	type LandingReceipt,
@@ -28,8 +27,8 @@ const THREAD = `query($id: ID!) {
 	node(id: $id) { __typename ... on PullRequestReviewThread { pullRequest { number repository { nameWithOwner } } } }
 }`;
 
-/** Writes to GitHub, as the token in `deps` may. */
-export class GitHubWrites implements ForgeWrites {
+/** Writes to GitHub, as the token in `deps` may. What the caller should report, not retry, is a `Refusal`. */
+export class GitHubWrites {
 	readonly #github: GitHub;
 
 	/** `check` is the quest check run before readying or landing a head. */
@@ -40,6 +39,7 @@ export class GitHubWrites implements ForgeWrites {
 		this.#github = new GitHub(deps);
 	}
 
+	/** Open a PR, returned as `openPullRequests` lists it. */
 	async open({ repository, head, branch, base, title, body, draft }: Opening): Promise<OpenPull> {
 		const fork = head.owner !== repository.owner || head.repo !== repository.repo;
 		// GitHub needs `head_repo` to tell apart two repositories of one owner, such as an organization's fork.
@@ -62,6 +62,7 @@ export class GitHubWrites implements ForgeWrites {
 		};
 	}
 
+	/** Close a PR without merging it. */
 	async close(pull: PullRequest): Promise<void> {
 		await this.#github.graphql(
 			`mutation($id: ID!) { closePullRequest(input: { pullRequestId: $id }) { clientMutationId } }`,
@@ -69,10 +70,12 @@ export class GitHubWrites implements ForgeWrites {
 		);
 	}
 
+	/** Replace a PR's title, body, or both; null keeps one. */
 	async edit(pull: PullRequest, { title, body }: { title: string | null; body: string | null }): Promise<void> {
 		await updatePull(this.#github, await this.#id(pull), { title, body });
 	}
 
+	/** Comment on a PR, or reply in the review thread `thread` names; returns the comment's URL. */
 	async comment(pull: PullRequest, { body, thread }: { body: string; thread: string | null }): Promise<string> {
 		if (thread === null) {
 			const data = await this.#github.graphql(WRITE.addComment, { id: await this.#id(pull), body });
@@ -88,6 +91,7 @@ export class GitHubWrites implements ForgeWrites {
 		return string(object(object(data.addPullRequestReviewThreadReply).comment).url);
 	}
 
+	/** Resolve the review thread `thread` names, as `quest status` lists its ID. */
 	async resolve(pull: PullRequest, thread: string): Promise<void> {
 		await this.#thread(pull, thread);
 		await this.#github.graphql(
@@ -96,18 +100,29 @@ export class GitHubWrites implements ForgeWrites {
 		);
 	}
 
+	/**
+	 * Take a PR for this session, or with `token` keep the hold it names. Refuses while the PR is merged or closed,
+	 * another session holds it, or (without `takeover`) it is a draft its starter still holds. Null for a fork author
+	 * who cannot label their PR and did not supply a token.
+	 */
 	hold(pull: PullRequest, token: string | null, options?: TakeOptions): Promise<Hold | null> {
 		return take(pull, token, this.deps, options);
 	}
 
+	/**
+	 * Mark a draft ready for review. With `token`, as the session holding it: also drop its body's `## Waiting`
+	 * section, keeping the hold it returns. Without one, it refuses while any session holds the PR.
+	 */
 	ready(pull: PullRequest, token: string | null): Promise<Hold | null> {
 		return finish(pull, token, this.deps, this.check);
 	}
 
+	/** Give up the hold `token` names; one already gone counts as given up. Works on a merged or closed PR too. */
 	release(pull: PullRequest, token: string): Promise<Hold> {
 		return release(pull, token, this.deps);
 	}
 
+	/** Land the PR's head or request its landing, returning the observed disposition. */
 	pick(pull: PullRequest, { head, method, direct }: Pick, picked?: LandRequest["picked"]): Promise<LandingReceipt> {
 		return land(pull, { sha: head, method: method ?? undefined, direct, check: this.check, picked }, this.deps);
 	}

@@ -29,5 +29,4 @@ Implementation:
 
 - [Extract quest admit and split wait, setup, and hook into clean subcommands](/quest/m1/cli-redesign/subcommand-cleanup-admit-wait-setup-hook.md) - hosts reviewer readiness under `quest admit --probe`
 - [Switch CLI operational reads to POST /ingest/pr-state and delete embedded SQL](/quest/m1/cli-redesign/cli-pr-state-client.md) - removes `progressSql` and `GET /ingest/review-decisions` special-casing from `review/`
-- [Delete single-backend Forge indirection and unify repo and git helpers](/quest/m1/cli-redesign/drop-single-forge-abstraction.md) - removes duplicate `reviewRemote()` fork-walk in `review/record.ts`
 - [Build zero-dep schema combinators in protocol and replace hand-rolled validators](/quest/m1/cli-redesign/protocol-schema-combinators.md) - replaces `parseState`, `verdict`, and `advise` schema duplication

@@ -1,10 +1,9 @@
-// What quest reads from and writes to a forge, as interfaces with a backend per forge: pull request, check, review,
-// hold, and queue state, claims, activity to wait on, and a PR's discussion; and opening, editing, readying, commenting on, holding,
-// and picking PRs. Writes go to the forge itself.
+// The types quest reads from GitHub and writes to it: pull request, check, review, hold, and queue state, claims,
+// activity to wait on, and a PR's discussion; and what opening, holding, and picking a PR take and return.
 
 import type { IdleReason } from "./idle";
 
-/** A repository on its forge, by owner and name. */
+/** A GitHub repository, by owner and name. */
 export interface Repository {
 	owner: string;
 	repo: string;
@@ -18,7 +17,7 @@ export interface PullRequest extends Repository {
 /** A bad argument, such as a malformed PR or wait point, reported as a usage error. */
 export class InputError extends Error {}
 
-/** The forge or a claim refused the request, such as someone else holding the PR; distinct from a failure. */
+/** GitHub or a claim refused the request, such as someone else holding the PR; distinct from a failure. */
 export class Refusal extends Error {}
 
 /** A check run or commit status on the head, as `quest status` prints it. */
@@ -67,7 +66,7 @@ export interface Thread {
  * The commit holding the review that counts, which a passing `quest review` status of a user who can push attests.
  * `current` is the PR's head; `diff-identical` an earlier commit whose diff from the base (`git diff <base>...<sha>`)
  * matches the head's, or that the head only merged the base since, each merge the clean merge of its parents as
- * `BaseMerges` checks it; `stale` one whose diff differs otherwise; `unknown` one the forge cannot compare, such as a
+ * `BaseMerges` checks it; `stale` one whose diff differs otherwise; `unknown` one GitHub cannot compare, such as a
  * diff too large to render.
  */
 export interface ReviewRecord {
@@ -93,7 +92,7 @@ export interface HoldFact {
 	token: string | null;
 	takenAt: string | null;
 	age: string | null;
-	/** The forge's verified event URL; the opaque token is not a browser anchor. */
+	/** GitHub's verified event URL; the opaque token is not a browser anchor. */
 	eventUrl: string | null;
 }
 
@@ -111,7 +110,7 @@ export type SecurityPass = (typeof SECURITY_PASSES)[number];
 /** Everything `quest status` reports about a PR. */
 export interface Status {
 	url: string;
-	/** The PR author and whether they can push to its base, or null when the forge does not say. */
+	/** The PR author and whether they can push to its base, or null when GitHub does not say. */
 	author: { login: string; access: "write" | "read" } | null;
 	state: "open" | "closed" | "merged";
 	draft: boolean;
@@ -237,7 +236,7 @@ export interface OpenPull {
 	base: string;
 	/** The head repository as `owner/repo`, or `null` once a fork is deleted. */
 	head: string | null;
-	/** The head commit, where the forge reports it. */
+	/** The head commit, where GitHub reports it. */
 	sha?: string;
 	draft: boolean;
 	/** Epoch milliseconds. The earliest open PR on a branch holds the claim. */
@@ -314,7 +313,7 @@ export interface Claim {
 	pull: OpenPull | null;
 	/**
 	 * The PR author's login when they cannot push to the upstream, so their claim is a contributor's; `null` for a
-	 * writer, a claim without a PR, or when the forge cannot read their permission.
+	 * writer, a claim without a PR, or when GitHub cannot read their permission.
 	 */
 	contributor: string | null;
 }
@@ -356,14 +355,8 @@ export interface WatchPoll {
 	events: WaitEvent[];
 	/** Opaque to the caller; `quest wait --since` takes it back. */
 	cursor: string;
-	/** The least time to the next poll the forge asks for, in milliseconds; 0 for none. */
+	/** The least time to the next poll GitHub asks for, in milliseconds; 0 for none. */
 	pollInterval: number;
-}
-
-/** A forge's answer, and the time of the newest webhook behind it, or null for a live read from the forge itself. */
-export interface Answer<T> {
-	value: T;
-	asOf: string | null;
 }
 
 /** Polls of one PR's activity, each resuming where the last stopped. */
@@ -371,40 +364,7 @@ export interface Watch {
 	/** Where a wait that times out now resumes: the latest cursor, else the point it started from, once known. */
 	readonly resume: string | undefined;
 	/** The activity since the last poll, or since the starting point on the first. */
-	poll(): Promise<Answer<WatchPoll>>;
-}
-
-/** Where a watch starts, and when it gives up: epoch milliseconds, or Infinity. */
-export interface WatchOptions {
-	/** An ISO timestamp, a pushed SHA, or a cursor; the head's push time when absent. */
-	since?: string;
-	deadline: number;
-	/** When the wait began, epoch milliseconds; where a backend resumes before it knows the head. Now when absent. */
-	started?: number;
-}
-
-/** The reads quest makes of a forge. */
-export interface Forge {
-	/** What it is called in messages, such as `GitHub`. */
-	readonly name: string;
-	/** The person reading: whose own activity `quest wait` ignores, whichever credential serves the reads. */
-	viewer(): Promise<string>;
-	/** A PR's state, as `quest status` prints it. */
-	status(pull: PullRequest): Promise<Answer<Status>>;
-	/** Each of `pulls`' state, in order, as {@link status} reads it, failing whole if any read fails. */
-	statuses(pulls: PullRequest[]): Promise<Answer<Status>[]>;
-	/** Every open PR in `repository`, from any head repository. */
-	pulls(repository: Repository): Promise<Answer<OpenPull[]>>;
-	/** Every open PR in `repository` with the paths it changes, by number. */
-	files(repository: Repository): Promise<Answer<PullFiles[]>>;
-	/** Which of `branches` someone holds, as `quest start` decides it. */
-	held(sources: ClaimSources, branches: string[]): Promise<Answer<Holdings>>;
-	/** Polls of a PR's activity, starting from `options.since`. */
-	watch(pull: PullRequest, options: WatchOptions): Watch;
-	/** Polls of queued PRs' landing state until any merges, closes, leaves the queue, or moves its pinned head. */
-	watchLanding(pulls: PullRequest[], options: { deadline: number }): Watch;
-	/** A PR's title, body, comments, reviews, and review threads. */
-	view(pull: PullRequest): Promise<Answer<PullView>>;
+	poll(): Promise<WatchPoll>;
 }
 
 /** A PR to open: `branch` in `head` (the repository itself, or a fork of it) onto `base` in `repository`. */
@@ -431,47 +391,15 @@ export type Method = "merge" | "squash" | "rebase";
 export interface Pick {
 	/** The full head SHA, which must still be the PR's head. */
 	head: string;
-	/** Null for the forge's default. */
+	/** Null for GitHub's default. */
 	method: Method | null;
 	/** Merge at once, past an ungated base's disabled auto-merge. */
 	direct: boolean;
 }
 
-/** The disposition the forge observed for the requested landing head. */
+/** The disposition GitHub observed for the requested landing head. */
 export interface LandingReceipt {
 	head: string;
 	/** `armed` means auto-merge is enabled. `queued` means a merge queue has the head. */
 	outcome: "armed" | "queued" | "merged";
-}
-
-/**
- * The writes quest makes to a forge. A refusal the caller should report rather than retry, such as another session
- * holding the PR, is a `Refusal`.
- */
-export interface ForgeWrites {
-	/** Open a PR, returned as `pulls` lists it. A forge that keeps claims refuses a second open PR on a quest branch. */
-	open(opening: Opening): Promise<OpenPull>;
-	/** Close a PR without merging it. */
-	close(pull: PullRequest): Promise<void>;
-	/** Replace a PR's title, body, or both; null keeps one. */
-	edit(pull: PullRequest, change: { title: string | null; body: string | null }): Promise<void>;
-	/** Comment on a PR, or reply in the review thread `thread` names; returns the comment's URL. */
-	comment(pull: PullRequest, comment: { body: string; thread: string | null }): Promise<string>;
-	/** Resolve the review thread `thread` names, as `quest status` lists its ID. */
-	resolve(pull: PullRequest, thread: string): Promise<void>;
-	/**
-	 * Take a PR for this session, or with `token` keep the hold it names. Refuses while the PR is merged or closed,
-	 * another session holds it, or (without `takeover`) it is a draft its starter still holds. GitHub returns null for a
-	 * fork author who cannot label their PR and did not supply a token.
-	 */
-	hold(pull: PullRequest, token: string | null, options?: { takeover?: boolean }): Promise<Hold | null>;
-	/**
-	 * Mark a draft ready for review. With `token`, as the session holding it: also drop its body's `## Waiting`
-	 * section, keeping the hold it returns. Without one, it refuses while any session holds the PR.
-	 */
-	ready(pull: PullRequest, token: string | null): Promise<Hold | null>;
-	/** Give up the hold `token` names; one already gone counts as given up. Works on a merged or closed PR too. */
-	release(pull: PullRequest, token: string): Promise<Hold>;
-	/** Land the PR's head or request its landing, returning the observed disposition. */
-	pick(pull: PullRequest, pick: Pick): Promise<LandingReceipt>;
 }

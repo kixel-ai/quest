@@ -1,6 +1,7 @@
 // Git run on an explicit path. Quest may itself run from a Git hook or `git submodule foreach`, whose
 // repository-local variables would otherwise point every such call at the repository that started it.
 import { execFileSync, spawnSync } from "node:child_process";
+import { commandEnvironment } from "./program";
 
 let located: string[] | undefined;
 /**
@@ -29,20 +30,56 @@ export class GitError extends Error {
 	}
 }
 
+/** How to run a Git command. */
+export interface GitOptions {
+	/** What to write to its standard input, which is closed otherwise. */
+	input?: string;
+	/** Variables set over the environment it would otherwise get. */
+	env?: NodeJS.ProcessEnv;
+	/** The whole environment to run in instead of {@link discoveryEnv}, such as a sandbox's; `trusted` ignores it. */
+	base?: NodeJS.ProcessEnv;
+	/**
+	 * Run trusted work beside untrusted commits: nothing of the caller's environment but PATH's absolute directories, no
+	 * system or global configuration, and never a hook.
+	 */
+	trusted?: boolean;
+	/** Whether the repository's hooks may run; they do by default, unless `trusted`. */
+	hooks?: boolean;
+	/** Return the exit status and raw output instead of throwing on a failure. */
+	allowFailure?: boolean;
+}
+
+/** What a Git command run with `allowFailure` left. */
+export interface GitResult {
+	status: number | null;
+	stdout: string;
+	stderr: string;
+}
+
 /**
- * Git run in the repository at `root`, without prompting, returning its output without trailing newlines.
- * A `config` lookup that matches nothing is empty rather than an error.
+ * Git run in the repository at `root`, without prompting, returning its output without trailing newlines, or with
+ * `allowFailure` its {@link GitResult}. A `config --get` lookup that matches nothing is empty rather than an error.
  */
-export function git(root: string, args: string[], input?: string, env = discoveryEnv()): string {
-	const result = spawnSync("git", ["-C", root, ...args], {
+export function git(root: string, args: string[], options: GitOptions & { allowFailure: true }): GitResult;
+export function git(root: string, args: string[], options?: GitOptions & { allowFailure?: false }): string;
+export function git(root: string, args: string[], options: GitOptions = {}): string | GitResult {
+	const { input, env, base, trusted = false, hooks = true, allowFailure = false } = options;
+	const hookless = trusted || !hooks ? ["-c", "core.hooksPath=/dev/null"] : [];
+	const { error, status, stdout, stderr } = spawnSync("git", ["-C", root, ...hookless, ...args], {
 		encoding: "utf8",
-		env: { ...env, GIT_TERMINAL_PROMPT: "0" },
+		env: { ...(trusted ? trustedEnv() : (base ?? discoveryEnv())), GIT_TERMINAL_PROMPT: "0", ...env },
 		input,
 		maxBuffer: 1 << 30,
 		stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
 	});
-	if (result.error) throw result.error;
-	if (result.status === 0) return result.stdout.replace(/\n+$/, "");
-	if (result.status === 1 && args[0] === "config") return "";
-	throw new GitError(args[0], result.status, result.stdout, result.stderr);
+	if (error) throw error;
+	if (allowFailure) return { status, stdout, stderr };
+	if (status === 0) return stdout.replace(/\n+$/, "");
+	if (status === 1 && args[0] === "config" && args.some((arg) => arg.startsWith("--get"))) return "";
+	throw new GitError(args[0], status, stdout, stderr);
+}
+
+/** Git's environment for trusted work: no system or global configuration. */
+function trustedEnv(): NodeJS.ProcessEnv {
+	return { ...commandEnvironment(), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
 }

@@ -186,14 +186,11 @@ export {
 	WRITER_EXPERIMENTS,
 } from "./experiments";
 export {
-	type Answer,
 	type Check,
 	type Claim,
 	type ClaimSource,
 	type ClaimSources,
 	type Comment,
-	type Forge,
-	type ForgeWrites,
 	type Hold,
 	type HoldFact,
 	type Holdings,
@@ -221,7 +218,6 @@ export {
 	type Thread,
 	type WaitEvent,
 	type Watch,
-	type WatchOptions,
 	type WatchPoll,
 } from "./forge";
 export {

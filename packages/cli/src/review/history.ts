@@ -7,7 +7,7 @@ import { ReviewInputError } from "./errors";
 import type { Context } from "./harnesses/types";
 
 /** The empty tree in `root`'s object format, whose attributes are none. */
-export const emptyTree = (root: string) => git(root, ["hash-object", "-t", "tree", "--stdin"], "");
+export const emptyTree = (root: string) => git(root, ["hash-object", "-t", "tree", "--stdin"], { input: "" });
 
 /**
  * Refuse a Git older than 2.41, whose missing `--attr-source` would let a head's `.gitattributes` hide its hunks from

@@ -309,6 +309,15 @@ export function programEnvironment(
 	return platform === "win32" ? { ...result, NoDefaultCurrentDirectoryInExePath: "1" } : result;
 }
 
+/**
+ * Deliberately exclude HOME, Git configuration, agents, tokens, and systemd
+ * credentials. PATH keeps only its absolute directories: these commands run in
+ * a PR's checkout, which could otherwise supply its own `git` or `sh`.
+ */
+export function commandEnvironment(): NodeJS.ProcessEnv {
+	return { ...programEnvironment({ PATH: process.env.PATH }), LANG: "C.UTF-8" };
+}
+
 /** Whether process `pid` exists, including one this user may not signal. */
 export function alive(pid: number): boolean {
 	try {

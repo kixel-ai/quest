@@ -13,8 +13,9 @@ import { TODAY } from "@kixel-ai/quest-test-support/today";
 import { NIX_CACHE, NIX_CACHE_KEY } from "../src/ci/test";
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
-import { git, type RemoteRead } from "../src/pr/land";
+import type { RemoteRead } from "../src/pr/land";
 import { checkout, load } from "../src/quest/tree";
+import { git } from "../src/sys/git";
 import type { Terminal } from "../src/sys/theme";
 
 export const ROOT_README = `# Quests
@@ -73,7 +74,7 @@ export const GIT_SETTINGS: Record<string, string> = {
 };
 
 /** A remote read with plain local Git, for fixture remotes that need no credentials. */
-export const readRemote: RemoteRead = async (root, args) => git(root, args);
+export const readRemote: RemoteRead = async (root, args) => git(root, args, { trusted: true });
 
 /**
  * Add `settings`, by `section[.subsection].name`, to the config of the

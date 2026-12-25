@@ -302,7 +302,7 @@ export function treeFiles(top: string, { tracked = false }: { tracked?: boolean 
 			files.set(path, {
 				path,
 				mode: "120000",
-				oid: git(top, ["hash-object", "--stdin"], readlinkSync(join(top, path), "utf8")),
+				oid: git(top, ["hash-object", "--stdin"], { input: readlinkSync(join(top, path), "utf8") }),
 			});
 		else if (info.isDirectory()) {
 			// An untracked nested repository, such as an agent's worktree, is no part of the tree.
@@ -318,7 +318,7 @@ export function treeFiles(top: string, { tracked = false }: { tracked?: boolean 
 	if (regular.length > 0) {
 		// Unfiltered, so a file whose bytes differ from its commit's, such as with CRLF endings, never matches it.
 		const paths = regular.map((file) => file.path).join("\n");
-		const oids = git(top, ["hash-object", "--no-filters", "--stdin-paths"], paths).split("\n");
+		const oids = git(top, ["hash-object", "--no-filters", "--stdin-paths"], { input: paths }).split("\n");
 		regular.forEach((file, index) => {
 			file.oid = oids[index]!;
 		});
@@ -345,11 +345,9 @@ function convertedCheckouts(top: string, paths: string[]): string[] {
 	const autoTrue = ["true", "yes", "on", "1"].includes(autocrlf);
 	const textCrlf =
 		autoTrue || (autocrlf !== "input" && (eol === "crlf" || (eol !== "lf" && process.platform === "win32")));
-	const out = git(
-		top,
-		["check-attr", "-z", "--stdin", "text", "eol", "crlf", "filter", "working-tree-encoding"],
-		paths.join("\0"),
-	).split("\0");
+	const out = git(top, ["check-attr", "-z", "--stdin", "text", "eol", "crlf", "filter", "working-tree-encoding"], {
+		input: paths.join("\0"),
+	}).split("\0");
 	const attrs = new Map<string, Record<string, string>>();
 	for (let index = 0; index + 2 < out.length; index += 3) {
 		const [path, name, value] = [out[index]!, out[index + 1]!, out[index + 2]!];

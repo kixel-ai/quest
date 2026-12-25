@@ -258,11 +258,8 @@ async function pullFiles(
 }
 
 /** Every open PR in `repository` with its triage state and changed files. */
-export async function openPullFiles(
-	github: GitHubReader,
-	repository: Repository,
-	ends?: HoldEnds,
-): Promise<PullFiles[]> {
+export async function openPullFiles(github: GitHubReader, repository: Repository): Promise<PullFiles[]> {
+	const ends = github.deps.holdEnds;
 	const pulls: PullFiles[] = [];
 	for (let after: string | null = null, more = true; more; ) {
 		const data = await github.graphql(OPEN, { owner: repository.owner, repo: repository.repo, after });

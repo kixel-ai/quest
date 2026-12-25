@@ -158,8 +158,7 @@ export function worktreeEnvironment(root: string, env: NodeJS.ProcessEnv) {
 	const keys = git(
 		root,
 		["config", "-z", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|smudge|process|required)$"],
-		undefined,
-		clean,
+		{ base: clean },
 	);
 	const settings: Record<string, string> = {
 		...NO_HOOKS,

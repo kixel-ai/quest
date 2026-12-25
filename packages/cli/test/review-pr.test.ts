@@ -1,6 +1,7 @@
 import { afterEach, expect } from "bun:test";
 import { chmodSync, existsSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
+import { GitHub } from "@kixel-ai/quest-github/client";
 import { bodyDigest } from "@kixel-ai/quest-github/review-trust";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { flushReviews } from "../src/review/queue";
@@ -60,20 +61,15 @@ fakes("--pr selects the repository, permission, PR and base tip in one GraphQL r
 		requests.push(new URL(input).pathname);
 		return fetch(input, init);
 	});
-	const deps = {
-		github: () => ({
-			token: "token",
-			fetch: globalThis.fetch,
-			now: Date.now,
-			sleep: async () => {},
-			warn: () => {},
-			quota: "fail" as const,
-		}),
-		forge: async () => {
-			throw Error("unexpected list");
-		},
+	const github = () => ({
+		token: "token",
+		fetch: globalThis.fetch,
+		now: Date.now,
+		sleep: async () => {},
 		warn: () => {},
-	};
+		quota: "fail" as const,
+	});
+	const deps = { github, reader: async () => new GitHub(github()), warn: () => {} };
 	const select = () => selectPull(repo, url, undefined, deps);
 	const selected = await select();
 	expect(selected).toMatchObject({

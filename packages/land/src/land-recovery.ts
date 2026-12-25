@@ -2,7 +2,7 @@
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { UNREFUSED } from "@kixel-ai/quest-cli/pr/hold";
-import { contains, enqueue, type RemoteRead, tryGit } from "@kixel-ai/quest-cli/pr/land";
+import { contains, enqueue, type RemoteRead } from "@kixel-ai/quest-cli/pr/land";
 import { treeCheck } from "@kixel-ai/quest-cli/pr/landed";
 import { DANGLING, type LandingReceipt, Refusal, UNSIZED } from "@kixel-ai/quest-core";
 import {
@@ -21,6 +21,7 @@ import { baseRemote, type Entry, isHeld, type LandMethod, mergeBase, PROMOTION, 
 import { type Alert, type Alerts, alertBody } from "./land-alerts";
 import { IDLE_DELAY, save } from "./land-daemon";
 import { GenerateRefusal, generatedBy, generation, regenerate } from "./land-generated";
+import { tryGit } from "./land-git";
 import { push, remoteHead } from "./land-head";
 import { outputBlock } from "./land-output";
 import {

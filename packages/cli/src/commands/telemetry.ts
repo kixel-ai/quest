@@ -7,6 +7,7 @@ import {
 	FINDERS,
 	type Finder,
 	InputError,
+	type PullRequest,
 	QUERY_FORMATS,
 	type QueryFormat,
 	SIZES,
@@ -15,7 +16,6 @@ import {
 import { GitHub } from "@kixel-ai/quest-github/client";
 import { Argument, InvalidArgumentError, Option } from "commander";
 import { currentRepository } from "../pr/claims";
-import { pullRequest } from "../pr/github";
 import { readWaits } from "../pr/waits";
 import { iterateEntry, readPullWriters } from "../pr/writers";
 import { unrouted } from "../quest/codex-hooks";
@@ -58,7 +58,7 @@ export function registerImplementer(cli: Cli): void {
 
 /** Register `quest writer`. */
 export function registerWriter(cli: Cli): void {
-	const { claimDependencies, print, program, root, settle } = cli;
+	const { claimDependencies, print, program, pulls, settle } = cli;
 	program
 		.command("writer")
 		.summary("Print the writer A/B arm entry an iterate of an armed PR runs, as Kixel Quest records it")
@@ -75,19 +75,17 @@ export function registerWriter(cli: Cli): void {
 		.addArgument(new Argument("<size>", "The iterate's size").choices(SIZES))
 		.option("--json", "Print one JSON object")
 		.action((value: string, _size: Size, options: { json?: boolean }) => {
-			const pull = pullRequest(value, root());
-			const work = currentRepository(new GitHub(claimDependencies().github()), pull)
-				.then(({ repository, id }) =>
-					readPullWriters(
-						{ repository: `${repository.owner}/${repository.repo}`, repositoryId: id, number: pull.number },
-						{ env: process.env, fetch },
-					),
-				)
-				.then((writers) => {
-					if (writers === null)
-						throw new Error(`Kixel Quest records no writer for ${pull.owner}/${pull.repo}#${pull.number}`);
-					return iterateEntry(writers);
-				});
+			const work = (async () => {
+				const [pull] = (await pulls([value])) as [PullRequest];
+				const { repository, id } = await currentRepository(new GitHub(claimDependencies().github()), pull);
+				const writers = await readPullWriters(
+					{ repository: `${repository.owner}/${repository.repo}`, repositoryId: id, number: pull.number },
+					{ env: process.env, fetch },
+				);
+				if (writers === null)
+					throw new Error(`Kixel Quest records no writer for ${pull.owner}/${pull.repo}#${pull.number}`);
+				return iterateEntry(writers);
+			})();
 			settle(work, (entry) => {
 				if (options.json) print(JSON.stringify(entry));
 				else print([entry.harness, entry.model, entry.effort, entry.arm, entry.cohort].join("\t"));

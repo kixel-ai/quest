@@ -261,10 +261,12 @@ original head and reason alongside the rounds on the reviewed commit.
 ### Work on pull requests with `quest pr`
 
 `quest pr` reads, opens, edits, and comments on PRs and resolves review
-threads, with `gh pr`'s flags. It takes a GitHub PR URL or a PR number in
-`origin`, which must be on GitHub, and writes to GitHub as `gh` does.
+threads, with `gh pr`'s flags. It takes a GitHub PR URL or a PR number, as every
+command naming a PR does, and writes to GitHub as `gh` does. A number is read in
+the repository `origin`'s PRs open on: the upstream of a fork, as `quest start`
+finds it, or a private fork of a public parent itself. `origin` must be on GitHub.
 `quest pr view` prints a PR's body, comments, reviews, and every review thread
-with its comments, read from the forge itself rather than an index:
+with its comments, read from GitHub itself:
 
 ```sh
 quest pr view 12
@@ -314,9 +316,6 @@ checkpoint), `outage` (`## Waiting` records only a reviewer outage), `checks`
 the age, as `idle <reason> <time> <age>`, and reads more locks: `quest pr list`
 sees only one posted on the head itself, not an online reviewer's `checkpoint`
 or one on an earlier commit with the same diff.
-
-`quest/core` exports the `ForgeWrites` interface and each write's types, and
-the CLI's `GitHubWrites` implements it on GitHub; writes have no Kixel Quest wire.
 
 ## Plan the next actions
 

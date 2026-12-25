@@ -115,7 +115,7 @@ async function detachedReview(
 	run: (dir: string, env: NodeJS.ProcessEnv) => Promise<Reviewed>,
 ) {
 	const isolated = worktreeEnvironment(root, env);
-	const local = (cwd: string, ...args: string[]) => git(cwd, args, undefined, isolated);
+	const local = (cwd: string, ...args: string[]) => git(cwd, args, { base: isolated });
 	const dir = workspace({}, env);
 	try {
 		local(root, "worktree", "add", "--detach", "--no-checkout", dir, head);

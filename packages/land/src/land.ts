@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
-import { ALLOWS, CONTEXTS, contexts, git, METHOD_NAMES, tryGit } from "@kixel-ai/quest-cli/pr/land";
+import { ALLOWS, CONTEXTS, contexts, METHOD_NAMES } from "@kixel-ai/quest-cli/pr/land";
 import { fixEdits } from "@kixel-ai/quest-cli/quest/move";
 import { isolated } from "@kixel-ai/quest-cli/quest/resolve";
 import { committedSources } from "@kixel-ai/quest-cli/quest/tree";
@@ -35,6 +35,7 @@ import { LAND_CHECK, pinned, type Reason } from "@kixel-ai/quest-github/land";
 import { contributorClearance } from "@kixel-ai/quest-github/review-trust";
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
 import { classifyCheck, type Needs, reported } from "@kixel-ai/quest-github/status";
+import { git, tryGit } from "./land-git";
 
 const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
 	number body repository { nameWithOwner } state baseRefName headRefOid mergeStateStatus reviewDecision mergeQueueEntry { enqueuedAt } autoMergeRequest { enabledAt }

@@ -8,7 +8,8 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 
 import { type Claim, type OpenPull, questBranch, Refusal } from "@kixel-ai/quest-core";
-import { mergedPull, mergedPulls, pullsFrom, reaches } from "@kixel-ai/quest-github/claims";
+import { mergedPull, mergedPulls, openPullRequests, pullsFrom, reaches } from "@kixel-ai/quest-github/claims";
+import type { GitHubReader } from "@kixel-ai/quest-github/client";
 import { ago } from "@kixel-ai/quest-github/hold";
 import { discoveryEnv, GitError, git } from "../sys/git";
 import {
@@ -25,6 +26,8 @@ import {
 	upstreamTip,
 } from "./claims";
 import { requireRemote } from "./github";
+import { landingCheck } from "./landed";
+import { GitHubWrites } from "./writes";
 
 export interface Started {
 	branch: string;
@@ -65,7 +68,7 @@ export async function startQuest(
 	const { remote, up, base, branches, tree, onto } = target;
 	const branch = questBranch(path);
 	if (!tree.docs.some((doc) => doc.path === path)) throw notUpstream(path);
-	const { claims, landed } = await held(root, up, [branch], branches);
+	const { claims, landed } = await held(root, up, [branch], deps, branches);
 	const [claim] = claims;
 	if (claim) throw new Refusal(`${path} is held by ${describe(claim.branch, claim.pull, Date.now())}`);
 	// The claim builds on the chosen branch, such as a release, while readiness and the claim ref stay the default branch's.
@@ -126,7 +129,7 @@ export async function startQuest(
 	if (up.github === null) {
 		deps.warn(`${remote} is not on GitHub, so the claim branch was pushed without a PR`);
 	} else {
-		url = await openDraft(root, up.github, remote, path, title, branch, sha, into);
+		url = await openDraft(root, up.github, remote, path, title, branch, sha, into, deps);
 	}
 
 	let worktree: string | null;
@@ -396,15 +399,16 @@ async function openDraft(
 	branch: string,
 	sha: string,
 	into: string | null,
+	deps: ClaimDependencies,
 ): Promise<string> {
 	const { repository, head, defaultBranch } = hosting;
 	const body = `Claims [${path}](${hosting.link(path)}).`;
-	const writes = hosting.writes();
+	const writes = new GitHubWrites(deps.github(), landingCheck(root));
 	let created: OpenPull;
-	let forge: Awaited<ReturnType<Hosting["forge"]>>;
+	let reader: GitHubReader;
 	try {
-		// Before the PR exists, so a forge that cannot be chosen takes the branch back rather than leaving a PR behind.
-		forge = await hosting.forge();
+		// Before the PR exists, so a reader that cannot be made takes the branch back rather than leaving a PR behind.
+		reader = await deps.reader(repository);
 		created = await writes.open({
 			repository,
 			head,
@@ -424,7 +428,7 @@ async function openDraft(
 	// this PR's webhook, so the created PR joins it here rather than being looked for.
 	let listed: OpenPull[];
 	try {
-		listed = (await forge.pulls(repository)).value;
+		listed = await openPullRequests(reader, repository);
 	} catch (error) {
 		// Unchecked, the claim may be a later one's, so take it back whole, as a refused open does.
 		try {
@@ -485,7 +489,7 @@ export async function releaseQuest(
 	const hosting = up.github;
 	if (hosting) {
 		const head = `${hosting.head.owner}/${hosting.head.repo}`.toLowerCase();
-		const open = (await (await hosting.forge()).pulls(hosting.repository)).value;
+		const open = await openPullRequests(await deps.reader(hosting.repository), hosting.repository);
 		pulls.push(...pullsFrom(open, branch).filter((pull) => pull.head?.toLowerCase() === head));
 	}
 	// Without --base, the claim's open PR names the branch it builds on.
@@ -499,7 +503,10 @@ export async function releaseQuest(
 	}
 	// Deleting first means the lease decides: a push since the check keeps both the branch and its PR.
 	deleteBranch(root, remote, branch, tip);
-	if (hosting) for (const pull of pulls) await hosting.writes().close({ ...hosting.repository, number: pull.number });
+	if (hosting) {
+		const writes = new GitHubWrites(deps.github(), landingCheck(root));
+		for (const pull of pulls) await writes.close({ ...hosting.repository, number: pull.number });
+	}
 	return { branch, closed: pulls.map((pull) => pull.url) };
 }
 

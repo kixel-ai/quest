@@ -1,30 +1,16 @@
 // The CLI's side of the GitHub client: PR arguments, git remotes, and the token, which need a checkout or Node.
 import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
-import { InputError, type PullRequest, type Repository } from "@kixel-ai/quest-core";
+import type { PullRequest, Repository } from "@kixel-ai/quest-core";
 import type { GitHubDependencies, GitHubReadDependencies } from "@kixel-ai/quest-github/client";
 import { GitError, git } from "../sys/git";
 import { diskResponseCache, responseCacheDirectory } from "../sys/response-cache";
 import { countGitHubRequests } from "./github-requests";
 
-/** Accept a GitHub PR URL, or a number in the origin repository. */
-export function pullRequest(value: string, root: string): PullRequest {
-	if (/^[1-9]\d*$/.test(value)) {
-		const outside = `a bare PR number is read from origin in ${root}; pass the full GitHub PR URL, or run inside a checkout or name one with --root`;
-		let origin: Remote | null;
-		try {
-			origin = readRemote(root, "origin");
-		} catch {
-			origin = null;
-		}
-		if (!origin) throw new InputError(`${root} is not a checkout with an origin remote: ${outside}`);
-		const { repository } = remoteRepository(origin);
-		if (!repository) throw new InputError(`origin does not name a github.com repository: ${outside}`);
-		return { ...repository, number: Number(value) };
-	}
+/** The PR a GitHub PR URL names, or null for anything else. */
+export function parsePull(value: string): PullRequest | null {
 	const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)\/?(?:[?#].*)?$/.exec(value);
-	if (!match) throw new InputError("expected a GitHub pull request URL or a PR number in origin");
-	return { owner: match[1], repo: match[2], number: Number(match[3]) };
+	return match && { owner: match[1], repo: match[2], number: Number(match[3]) };
 }
 
 /**

@@ -5,8 +5,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { emptiedEpics, move, remove } from "@kixel-ai/quest-core";
-import { type GitHubDependencies, reading } from "@kixel-ai/quest-github/client";
-import { GitHubForge } from "@kixel-ai/quest-github/forge";
+import { openPullRequests } from "@kixel-ai/quest-github/claims";
+import { GitHub, type GitHubDependencies } from "@kixel-ai/quest-github/client";
 import { main } from "../src/main";
 import { EPIC_README, initRepository, M0_README, ROOT_README, Tree, TWO, tempDir } from "./fixture";
 
@@ -991,7 +991,7 @@ test("open pull requests come from every page, by head branch", async () => {
 		},
 	};
 	const times = { created: Date.parse("2026-10-21T12:00:00Z"), updated: Date.parse("2026-10-21T13:00:00Z") };
-	expect((await new GitHubForge(reading(deps)).pulls({ owner: "example", repo: "project" })).value).toEqual([
+	expect(await openPullRequests(new GitHub(deps), { owner: "example", repo: "project" })).toEqual([
 		{
 			number: 1,
 			sha: "1".repeat(40),

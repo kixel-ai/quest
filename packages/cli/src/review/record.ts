@@ -37,8 +37,8 @@ import {
 	writerComments,
 } from "@kixel-ai/quest-github/review-trust";
 import { authorAccess } from "@kixel-ai/quest-github/signals";
-import { type ClaimDependencies, ensure, same } from "../pr/claims";
-import { pullRequest, remoteRepository, requireRemote } from "../pr/github";
+import { type ClaimDependencies, ensure, resolveRepo, same } from "../pr/claims";
+import { parsePull, remoteRepository, requireRemote } from "../pr/github";
 import { contains } from "../pr/land";
 import { GitError, git } from "../sys/git";
 import { version } from "../sys/version";
@@ -317,70 +317,68 @@ function notFound(error: unknown) {
 	return error instanceof GitHubGraphQLError && error.types.length === 1 && error.types[0] === "NOT_FOUND";
 }
 
-/** Resolve fresh permissions and the selected ref together, following only parents that keep quests. */
+/**
+ * Where reviews of the remote `name` go, or null off GitHub, each repository read live by one GraphQL query, so a spent
+ * REST quota never stops a review, with its PR numbered `selection` or its branch of that name.
+ */
 async function reviewRemote(top: string, name: string, deps: ClaimDependencies, selection: number | string) {
-	const remote = requireRemote(top, name);
-	const fetched = remoteRepository(remote).repository;
-	if (!fetched) return null;
-	const client = new GitHub(deps.github());
-	const read = async ({ owner, repo }: Repository, pull = typeof selection === "number") => {
-		const query = (include: boolean) =>
-			client.graphql(PREFLIGHT, {
-				owner,
-				name: repo,
-				pull: include,
-				number: typeof selection === "number" ? selection : 0,
-				branch: typeof selection === "string",
-				ref: `refs/heads/${selection}`,
-			});
-		// A number on the upstream need not exist on the fork. GitHub rejects the entire query in that case.
-		const data = await query(pull).catch((error: unknown) => {
-			if (pull && notFound(error)) return query(false);
-			throw error;
-		});
-		const info = object(data.repository);
-		const repository = (node: ObjectValue) => ({
-			owner: string(object(node.owner).login),
-			repo: string(node.name),
-		});
-		const id = info.databaseId;
-		if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1)
-			throw new Error(`GitHub names no ID for ${owner}/${repo}`);
-		const parent = info.isFork === true && info.parent != null ? object(info.parent) : null;
-		const pr = info.pullRequest == null ? null : object(info.pullRequest);
-		const ref = pr ? pr.baseRef : info.ref;
-		return {
-			repository: repository(info),
-			id,
-			pr,
-			tip: ref == null ? null : string(object(object(ref).target).oid),
-			parent: parent && repository(parent),
-			isolated: info.isPrivate === true && parent !== null && parent.isPrivate !== true,
-			push:
-				info.viewerPermission == null ? null : ["ADMIN", "MAINTAIN", "WRITE"].includes(string(info.viewerPermission)),
-		};
-	};
-	const pushed = remoteRepository(remote, true).repository;
-	// The remote's fetch URL determines the base even when it pushes to a private fork.
-	const self = await read(fetched);
-	const head = pushed && !same(pushed, self.repository) ? await read(pushed, false) : self;
-	let up = self;
-	while (up.parent && !up.isolated) {
-		const data = await client
-			.graphql(
-				`query QuestParent($owner:String!, $repo:String!) {
-			repository(owner:$owner,name:$repo) { object(expression:"HEAD:quest/README.md") { oid } }
-		}`,
-				{ ...up.parent },
-			)
-			.catch((error: unknown) => {
-				if (notFound(error)) return null;
+	let opened: GitHub | undefined;
+	const client = () => (opened ??= new GitHub(deps.github()));
+	const pull = typeof selection === "number";
+	const source = {
+		async info({ owner, repo }: Repository) {
+			const query = (include: boolean) =>
+				client().graphql(PREFLIGHT, {
+					owner,
+					name: repo,
+					pull: include,
+					number: pull ? selection : 0,
+					branch: !pull,
+					ref: `refs/heads/${selection}`,
+				});
+			// A number on the upstream need not exist on the fork. GitHub rejects the entire query in that case.
+			const data = await query(pull).catch((error: unknown) => {
+				if (pull && notFound(error)) return query(false);
 				throw error;
 			});
-		if (data === null || data.repository === null || object(data.repository).object === null) break;
-		up = await read(up.parent);
-	}
-	return { client, remote: name, fetched: self.repository, head, up };
+			const info = object(data.repository);
+			const named = (node: ObjectValue) => ({ owner: string(object(node.owner).login), repo: string(node.name) });
+			const id = info.databaseId;
+			if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1)
+				throw new Error(`GitHub names no ID for ${owner}/${repo}`);
+			const parent = info.isFork === true && info.parent != null ? object(info.parent) : null;
+			const pr = info.pullRequest == null ? null : object(info.pullRequest);
+			const ref = pr ? pr.baseRef : info.ref;
+			return {
+				repository: named(info),
+				id,
+				pr,
+				/** The tip of the PR's base, or of the selected branch. */
+				tip: ref == null ? null : string(object(object(ref).target).oid),
+				parent: parent && named(parent),
+				isolated: info.isPrivate === true && parent !== null && parent.isPrivate !== true,
+				push:
+					info.viewerPermission == null ? null : ["ADMIN", "MAINTAIN", "WRITE"].includes(string(info.viewerPermission)),
+			};
+		},
+		async has(repository: Repository, path: string) {
+			const data = await client()
+				.graphql(
+					`query QuestParent($owner:String!, $repo:String!, $file:String!) {
+				repository(owner:$owner,name:$repo) { object(expression:$file) { oid } }
+			}`,
+					{ ...repository, file: `HEAD:${path}` },
+				)
+				.catch((error: unknown) => {
+					if (notFound(error)) return { repository: null };
+					throw error;
+				});
+			return data.repository !== null && object(data.repository).object !== null;
+		},
+	};
+	// The remote's fetch URL determines the base even when it pushes to a private fork.
+	const context = await resolveRepo(top, requireRemote(top, name), source, { fetches: true });
+	return context && { ...context, client: client(), remote: name };
 }
 
 type GitHubRemote = NonNullable<Awaited<ReturnType<typeof reviewRemote>>>;
@@ -420,7 +418,9 @@ export async function selectPull(root: string, value: string, baseRef: string | 
 	const top = git(root, ["rev-parse", "--show-toplevel"]);
 	const base = baseRef === undefined ? undefined : parseBase(top, baseRef);
 	const numeric = /^[1-9]\d*$/.test(value);
-	const named = numeric ? undefined : pullRequest(value, top);
+	const named = parsePull(value) ?? undefined;
+	if (!numeric && named === undefined)
+		throw new ReviewInputError("--pr takes a GitHub pull request URL or a PR number");
 	const number = named?.number ?? Number(value);
 	if (!Number.isSafeInteger(number)) throw new ReviewInputError("invalid --pr number");
 	const host = async (name: string) => {
@@ -443,7 +443,7 @@ export async function selectPull(root: string, value: string, baseRef: string | 
 	const data = (fork ? github.head : github.up).pr;
 	if (data?.state !== "OPEN") throw new ReviewInputError(`${url} is not open`);
 	if (data.number !== number) throw new Error(`GitHub returned a different PR for ${url}`);
-	const pullReader = (await deps.reader?.(repository)) ?? github.client;
+	const pullReader = await deps.reader(repository);
 	const author = await snapshotAuthor(pullReader, repository, data);
 	if (!remote || !matches(remote)) throw new ReviewInputError(`--pr needs a --base remote fetching from ${name}`);
 	const selected = {
@@ -504,12 +504,12 @@ async function openPull(
 	const head = github.head.repository;
 	const repository = github.up.repository;
 	const name = `${head.owner}/${head.repo}`.toLowerCase();
-	if (github.head.isolated && !same(github.fetched, head))
+	if (github.head.isolated && !same(github.fetched.repository, head))
 		return {
 			skipped: `for a PR into ${name}, pass a base on a remote that fetches from it`,
 			canPush: github.head.push,
 		};
-	const upReader = (await deps.reader?.(repository)) ?? github.client;
+	const upReader = await deps.reader(repository);
 	const candidates = pullsFrom(await openPullRequests(upReader, repository), branch).filter(
 		(each) => each.base === base,
 	);
@@ -523,9 +523,9 @@ async function openPull(
 	let fork = false;
 	let pullReader: GitHubReader = upReader;
 	// The base must be the fork's own branch, which the remote fetches only when it fetches from the fork itself.
-	const fetchesHead = same(github.fetched, head);
+	const fetchesHead = same(github.fetched.repository, head);
 	if (pull === undefined && held.length === 0 && !same(head, repository) && fetchesHead) {
-		const headReader = (await deps.reader?.(head)) ?? github.client;
+		const headReader = await deps.reader(head);
 		pull = pullsFrom(await openPullRequests(headReader, head), branch).find(
 			(each) => each.base === base && each.head?.toLowerCase() === name,
 		);
@@ -640,7 +640,7 @@ function reviewPull(
 export async function pullMerged(pull: PostedOn, deps: ClaimDependencies): Promise<boolean> {
 	const [owner, repo] = pull.repository.split("/");
 	const repository = { owner, repo };
-	const reader = (await deps.reader?.(repository)) ?? new GitHub(deps.github());
+	const reader = await deps.reader(repository);
 	return landed(reader, repository, pull.number);
 }
 

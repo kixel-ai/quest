@@ -28,9 +28,12 @@ import {
 	unblocked,
 	type WaitingQuest,
 } from "@kixel-ai/quest-core";
+import { openPullRequests } from "@kixel-ai/quest-github/claims";
 import { object, requirements } from "@kixel-ai/quest-github/client";
+import { openPullFiles } from "@kixel-ai/quest-github/files";
 import { QUEUE_CHECK } from "@kixel-ai/quest-github/land";
 import { REVIEW_CONTEXT } from "@kixel-ai/quest-github/review-trust";
+import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
 import { ADVICE, type Arm, type Model, questWriters, WRITERS } from "../review/models";
 import { git } from "../sys/git";
 import { type ClaimDependencies, held, type Upstream, upstreamTip } from "./claims";
@@ -678,25 +681,27 @@ export async function gather(
 	deps: ClaimDependencies,
 ): Promise<NextFacts> {
 	if (up.github === null) throw new Error("quest next reads GitHub, and the remote is not on GitHub");
-	const { client, repository, defaultBranch, push, prefix } = up.github;
+	const { repository, defaultBranch, push, prefix } = up.github;
 	const { docs, base } = tree;
-	const forge = await up.github.forge();
+	const reader = await deps.reader(repository);
 	const paths = ready(docs, options.today);
 	const [sweeps, open, viewer, { claims }] = await Promise.all([
-		forge.files(repository),
-		forge.pulls(repository),
-		forge.viewer(),
-		held(root, up, paths.map(questBranch), tree.branches),
+		openPullFiles(reader, repository),
+		openPullRequests(reader, repository),
+		reader.viewer(),
+		held(root, up, paths.map(questBranch), deps, tree.branches),
 	]);
-	const byNumber = new Map(open.value.map((pull) => [pull.number, pull]));
+	const byNumber = new Map(open.map((pull) => [pull.number, pull]));
 	// A PR opened or closed between the two reads is left to the next run.
-	const pulls = sweeps.value.filter(({ number }) => byNumber.has(number));
+	const pulls = sweeps.filter(({ number }) => byNumber.has(number));
 	const settled = (sweep: PullFiles) => sweep.inMergeQueue === true || sweep.idleReason === "held";
 	const unsettled = pulls.filter((sweep) => !settled(sweep));
 	const bases = [...new Set(unsettled.map((sweep) => sweep.base!))];
-	const repoReader = (await deps.reader?.(repository)) ?? client;
 	const [statuses, waiting, needs] = await Promise.all([
-		forge.statuses(unsettled.map(({ number }) => ({ ...repository, number }))),
+		pullRequestStatuses(
+			unsettled.map(({ number }) => ({ ...repository, number })),
+			reader.deps,
+		),
 		checkWaits(
 			root,
 			up.github,
@@ -706,7 +711,7 @@ export async function gather(
 		),
 		Promise.all(
 			bases.map(async (branch) => {
-				const { rules } = await requirements(repoReader, repository, branch);
+				const { rules } = await requirements(reader, repository, branch);
 				const resolvesThreads = rules.some(
 					(rule) => rule.type === "pull_request" && object(rule.parameters).required_review_thread_resolution === true,
 				);
@@ -715,7 +720,7 @@ export async function gather(
 			}),
 		),
 	]);
-	const status = new Map(unsettled.map(({ number }, index) => [number, statuses[index]!.value]));
+	const status = new Map(unsettled.map(({ number }, index) => [number, statuses[index]!]));
 	const required = new Map(needs);
 	const handed = new Map(waiting.map((each) => [each.pr, each]));
 	return {

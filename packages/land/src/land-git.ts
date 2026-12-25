@@ -1,7 +1,21 @@
-// Credentials belong only to trusted Git subprocesses, never repository configuration or child trees.
+// The queue's Git: every command runs trusted, and credentials belong only to these subprocesses, never to repository
+// configuration or child trees.
 
-import { type RemoteRead, tryGit } from "@kixel-ai/quest-cli/pr/land";
+import type { RemoteRead } from "@kixel-ai/quest-cli/pr/land";
+import { type GitOptions, type GitResult, git as run } from "@kixel-ai/quest-cli/sys/git";
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
+
+type TrustedOptions = Pick<GitOptions, "input" | "env">;
+
+/** Run trusted Git, failing loudly. The queue takes Git only from here, so no call can forget to be trusted. */
+export function git(root: string, args: string[], options: TrustedOptions = {}): string {
+	return run(root, args, { ...options, trusted: true });
+}
+
+/** Run trusted Git, returning its status and output. */
+export function tryGit(root: string, args: string[], options: TrustedOptions = {}): GitResult {
+	return run(root, args, { ...options, trusted: true, allowFailure: true });
+}
 
 /** Refresh before expiry, and retry an authentication refusal once with a newly minted token. */
 export function authenticatedRead(mint: () => Promise<string>, now = Date.now): RemoteRead {

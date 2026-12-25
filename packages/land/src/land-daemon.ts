@@ -3,11 +3,11 @@ import { createPrivateKey, createSign } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { git } from "@kixel-ai/quest-cli/pr/land";
 import { lockFile } from "@kixel-ai/quest-cli/sys/lock";
 import type { Repository } from "@kixel-ai/quest-core";
 import { type GitHub, type GitHubDependencies, object, string } from "@kixel-ai/quest-github/client";
 import { BOT } from "./land";
+import { git } from "./land-git";
 
 /** A request to GitHub's API as the App itself, signed with its key. */
 function appRequest(options: { appId: string }, deps: Pick<GitHubDependencies, "fetch" | "now">) {

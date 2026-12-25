@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import type { HeldPull, PullFiles } from "@kixel-ai/quest-core";
+import type { HeldPull, HoldEnds, PullFiles } from "@kixel-ai/quest-core";
 import type { GitHub } from "@kixel-ai/quest-github/client";
 import { openPullFiles } from "@kixel-ai/quest-github/files";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
@@ -248,12 +248,14 @@ describe("GitHub's files", () => {
 	});
 	const one = (...nodes: object[]) =>
 		({
+			deps: {},
 			graphql: async () => ({ repository: { pullRequests: { pageInfo: { hasNextPage: false }, nodes } } }),
 		}) as unknown as GitHub;
 
 	test("lists every open PR's paths by number, past GraphQL's 100 files through REST, and across pages", async () => {
 		const requests: string[] = [];
 		const github = {
+			deps: {},
 			graphql: async (_query: string, variables: { after: string | null; number?: number }) => {
 				if (variables.number !== undefined) {
 					requests.push(`verify ${variables.number}`);
@@ -303,28 +305,29 @@ describe("GitHub's files", () => {
 			actor: { login },
 		});
 		const asked: HeldPull[][] = [];
-		const pulls = await openPullFiles(
-			one(
-				node(1, [], false, {
-					...active,
-					timelineItems: { nodes: [added("old", "someone"), added("ended", "agent")] },
-				}),
-				node(2, [], false, { ...active, timelineItems: { nodes: [added("live", "agent")] } }),
-				node(3, [], false, { isDraft: true }),
-				// The event that took it is past the window read.
-				node(4, [], false, active),
-				node(5, [], false),
-			),
-			{ owner: "acme", repo: "proj" },
-			async (holds) => {
-				asked.push(holds);
-				return holds.map(({ key }) =>
-					key === "live"
-						? { unknown: "not found gone" }
-						: { ended: { harness: "claude", session: "s", host: "h", at: OPENED } },
-				);
-			},
+		const holdEnds: HoldEnds = async (holds) => {
+			asked.push(holds);
+			return holds.map(({ key }) =>
+				key === "live"
+					? { unknown: "not found gone" }
+					: { ended: { harness: "claude", session: "s", host: "h", at: OPENED } },
+			);
+		};
+		const github = one(
+			node(1, [], false, {
+				...active,
+				timelineItems: { nodes: [added("old", "someone"), added("ended", "agent")] },
+			}),
+			node(2, [], false, { ...active, timelineItems: { nodes: [added("live", "agent")] } }),
+			node(3, [], false, { isDraft: true }),
+			// The event that took it is past the window read.
+			node(4, [], false, active),
+			node(5, [], false),
 		);
+		const pulls = await openPullFiles({ ...github, deps: { holdEnds } } as unknown as GitHub, {
+			owner: "acme",
+			repo: "proj",
+		});
 		expect(asked).toEqual([
 			[
 				{ repositoryId: 1, number: 1, key: "ended", login: "agent" },
@@ -544,6 +547,7 @@ describe("GitHub's files", () => {
 			[`git/commits/${HEAD}`]: { tree: { sha: "after" }, parents: [] },
 		};
 		const github = {
+			deps: {},
 			graphql: async (query: string, variables: { number?: number }) => {
 				expect(query).toContain("baseRefOid");
 				if (variables.number === 4) return { repository: { pullRequest: node(4, [["fresh", "ADDED"]], false, live) } };
@@ -644,6 +648,7 @@ describe("GitHub's files", () => {
 	test("rejects continued drift after a retry", async () => {
 		let revision = 0;
 		const github = {
+			deps: {},
 			graphql: async (query: string, variables: { number?: number }) =>
 				variables.number === 4
 					? { repository: { pullRequest: node(4, [], true, { baseRefOid: String(++revision) }) } }
@@ -674,7 +679,7 @@ describe("GitHub's files", () => {
 	});
 
 	test("a repository the token cannot read fails", async () => {
-		const github = { graphql: async () => ({ repository: null }) } as unknown as GitHub;
+		const github = { deps: {}, graphql: async () => ({ repository: null }) } as unknown as GitHub;
 		await expect(openPullFiles(github, { owner: "acme", repo: "proj" })).rejects.toThrow(
 			"cannot read acme/proj; check the repository and token",
 		);

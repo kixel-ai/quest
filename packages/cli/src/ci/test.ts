@@ -1379,7 +1379,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				});
 				if (rehash.length > 0) {
 					const paths = rehash.map(({ file }) => file.path).join("\n");
-					const oids = git(top, ["hash-object", "--no-filters", "--stdin-paths"], paths).split("\n");
+					const oids = git(top, ["hash-object", "--no-filters", "--stdin-paths"], { input: paths }).split("\n");
 					rehash.forEach(({ file, was }, index) => {
 						if (oids[index] === was) file.oid = was;
 					});

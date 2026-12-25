@@ -1,25 +1,8 @@
-// Polls of a pull request's activity on GitHub, as `quest wait` reports it: the GitHub backend's watch.
-import {
-	type Answer,
-	InputError,
-	type PullRequest,
-	type WaitEvent,
-	type Watch,
-	type WatchPoll,
-} from "@kixel-ai/quest-core";
+// Polls of a pull request's activity on GitHub, as `quest wait` reports it.
+import { InputError, type PullRequest, type WaitEvent, type Watch, type WatchPoll } from "@kixel-ai/quest-core";
 import { BRANCH_UPDATES, enabledHead } from "./activity";
 import { eachPull } from "./batch";
-import {
-	actor,
-	array,
-	currentChecks,
-	type GitHubReadDependencies,
-	type GitHubReader,
-	link,
-	type ObjectValue,
-	object,
-	string,
-} from "./client";
+import { actor, array, currentChecks, type GitHubReader, link, type ObjectValue, object, string } from "./client";
 import { pinned } from "./land";
 import { classifyCheck, type Needs, type Reported, reported, requiredOf, unreported } from "./status";
 
@@ -110,11 +93,6 @@ interface Check extends Reported {
 	result?: { outcome: "passed" | "failed"; point: string; time: number };
 }
 
-/** Names the person waiting. */
-interface Viewer {
-	viewer(): Promise<string>;
-}
-
 const landingFields = (number: number) => `{
 	url state baseRefName headRefOid headRefName mergeable mergedAt closedAt mergedBy { login }
 	headRepository { nameWithOwner }
@@ -140,7 +118,8 @@ const landingFields = (number: number) => `{
  * and auto-merge (`unqueued`), keeps auto-merge on a moved head (`auto-merge:moved`), or — for an unpinned auto-merge
  * PR not yet in the merge queue — hits a merge conflict (`merge_conflict`) or required check failure (`checks:failed`).
  */
-export function watchLanding(github: GitHubReader, deps: GitHubReadDependencies, pulls: PullRequest[]): Watch {
+export function watchLanding(github: GitHubReader, pulls: PullRequest[]): Watch {
+	const { deps } = github;
 	const seen = new Set<string>();
 	const unique = pulls.filter((pull) => {
 		const key = `${pull.owner.toLowerCase()}/${pull.repo.toLowerCase()}#${pull.number}`;
@@ -187,7 +166,7 @@ export function watchLanding(github: GitHubReader, deps: GitHubReadDependencies,
 	};
 	return {
 		resume: undefined,
-		async poll(): Promise<Answer<WatchPoll>> {
+		async poll(): Promise<WatchPoll> {
 			github.pollInterval = 0;
 			const rows = await eachPull(github, unique, {
 				operation: "WaitLanding",
@@ -280,38 +259,32 @@ export function watchLanding(github: GitHubReader, deps: GitHubReadDependencies,
 					}
 				}
 			}
-			return { value: { events, cursor: "", pollInterval: github.pollInterval }, asOf: null };
+			return { events, cursor: "", pollInterval: github.pollInterval };
 		},
 	};
 }
 
 /**
  * Polls of `pr`'s activity since `since`, on `github` and bounded by its deadline. The first poll reads the starting
- * point; each later one rereads only what may have changed, conditionally where GitHub allows it. `identity` names
- * the person whose own label changes, replies, reactions, and edits never wake them.
+ * point; each later one rereads only what may have changed, conditionally where GitHub allows it. The
+ * viewer's own label changes, replies, reactions, and edits never wake them.
  */
-export function watchPull(
-	github: GitHubReader,
-	deps: GitHubReadDependencies,
-	pr: PullRequest,
-	since: string | undefined,
-	identity: Viewer,
-): Watch {
+export function watchPull(github: GitHubReader, pr: PullRequest, since: string | undefined): Watch {
 	const progress = { resume: since };
 	let polling: (() => Promise<WatchPoll>) | undefined;
 	return {
 		get resume() {
 			return progress.resume;
 		},
-		async poll(): Promise<Answer<WatchPoll>> {
-			polling ??= await start(github, deps, pr, progress.resume, identity, progress);
+		async poll(): Promise<WatchPoll> {
+			polling ??= await start(github, pr, progress.resume, progress);
 			const value = await polling();
 			// The next poll starts after what this one reported.
 			if (value.events.length) {
 				progress.resume = value.cursor;
 				polling = undefined;
 			}
-			return { value, asOf: null };
+			return value;
 		},
 	};
 }
@@ -319,12 +292,11 @@ export function watchPull(
 /** Read the starting point, returning one poll from it. */
 async function start(
 	github: GitHubReader,
-	deps: GitHubReadDependencies,
 	pr: PullRequest,
 	from: string | undefined,
-	identity: Viewer,
 	progress: { resume?: string },
 ): Promise<() => Promise<WatchPoll>> {
+	const { deps } = github;
 	// Cursors are case-sensitive base64url; a recased one would otherwise be misreported as a bad timestamp.
 	if (from && /^q1\./i.test(from) && !from.startsWith("q1."))
 		throw new InputError("invalid --since cursor: cursors start with lower-case q1.; pass it exactly as printed");
@@ -611,7 +583,7 @@ async function start(
 		}
 		const replies = await comments();
 		const events = await reactions();
-		const viewer = await identity.viewer();
+		const viewer = await github.viewer();
 		// The waiter's own label changes, replies, and reactions never wake it.
 		found.timeline.push(...labels.filter((event) => event.actor !== viewer));
 		for (const row of replies) {

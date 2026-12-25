@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InputError } from "@kixel-ai/quest-core";
 import { reading } from "@kixel-ai/quest-github/client";
-import { GitHubForge } from "@kixel-ai/quest-github/forge";
 import { pin } from "@kixel-ai/quest-github/land";
 import { main } from "../src/main";
-import { pullRequest } from "../src/pr/github";
+import { resolvePulls } from "../src/pr/claims";
+import { parsePull } from "../src/pr/github";
 import { LAND_POLL, WaitTimeout, waitForDecisions, waitForLanding } from "../src/pr/wait";
 import {
 	A,
@@ -567,23 +567,28 @@ test("malformed and wrong-PR cursors fail without requests", async () => {
 });
 
 test("PR URL parsing and timeout usage fail before authentication", () => {
-	expect(pullRequest("https://github.com/example/project/pull/123", ".")).toEqual({
+	expect(parsePull("https://github.com/example/project/pull/123")).toEqual({
 		owner: "example",
 		repo: "project",
 		number: 123,
 	});
-	expect(() => pullRequest("https://evil.example/example/project/pull/1", ".")).toThrow("GitHub pull request");
+	expect(parsePull("https://evil.example/example/project/pull/1")).toBeNull();
 	for (const timeout of ["0", "-1", "NaN", "Infinity", "2147484"]) {
 		const output = { stdout: () => {}, stderr: () => {} };
 		expect(main(["wait", "1", "--timeout", timeout], output)).toBe(2);
 	}
 });
 
-test("a bare PR number outside a checkout says to pass the URL instead", () => {
+test("a bare PR number outside a checkout says to pass the URL instead", async () => {
 	const outside = mkdtempSync(join(tmpdir(), "quest-wait-"));
 	try {
-		expect(() => pullRequest("1", outside)).toThrow(InputError);
-		expect(() => pullRequest("1", outside)).toThrow("pass the full GitHub PR URL, or run inside a checkout");
+		const asked = async () => {
+			throw new Error("asked GitHub");
+		};
+		await expect(resolvePulls(outside, ["1"], asked)).rejects.toThrow(InputError);
+		await expect(resolvePulls(outside, ["1"], asked)).rejects.toThrow(
+			"pass the full GitHub PR URL, or run inside a checkout",
+		);
 	} finally {
 		rmSync(outside, { recursive: true });
 	}
@@ -1326,12 +1331,7 @@ test("wait --land batches multiple PRs and wakes on merge and unqueued with no c
 			p3: landingPull(3, { autoMergeRequest: null }),
 		},
 	]);
-	const lines = await waitForLanding(
-		[pr, pr2, pr3, pr],
-		{},
-		{ choose: async () => new GitHubForge(fixture.deps) },
-		fixture.deps,
-	);
+	const lines = await waitForLanding(async () => ({ pulls: [pr, pr2, pr3, pr], deps: fixture.deps }), {}, fixture.deps);
 	expect(fixture.queries).toHaveLength(2);
 	expect(fixture.queries[0]).toContain("p1: pullRequest(number: 1)");
 	expect(fixture.queries[0]).toContain("p2: pullRequest(number: 2)");
@@ -1356,7 +1356,7 @@ test("wait --land reports closed, unqueued, and moved auto-merge pins", async ()
 			}),
 		},
 	]);
-	const lines = await waitForLanding(prs, {}, { choose: async () => new GitHubForge(fixture.deps) }, fixture.deps);
+	const lines = await waitForLanding(async () => ({ pulls: prs, deps: fixture.deps }), {}, fixture.deps);
 	expect(lines).toEqual([
 		`${LATER} closed - https://github.com/example/project/pull/1`,
 		`${new Date(Date.parse(POINT)).toISOString()} unqueued - https://github.com/example/project/pull/2`,
@@ -1375,7 +1375,7 @@ test("wait --land detects moved heads on unpinned auto-merge using a cached acti
 			activity: [pushed(A, "2026-10-07T11:55:00Z")],
 		},
 	);
-	const lines = await waitForLanding([pr], {}, { choose: async () => new GitHubForge(fixture.deps) }, fixture.deps);
+	const lines = await waitForLanding(async () => ({ pulls: [pr], deps: fixture.deps }), {}, fixture.deps);
 	expect(fixture.sleeps).toEqual([LAND_POLL]);
 	expect(fixture.restCalls).toEqual(["/repos/contributor/fork/activity?ref=feature%2Fp1&per_page=100"]);
 	expect(lines).toEqual([`${POINT} auto-merge:moved alice https://github.com/example/project/pull/1/commits/${A}`]);
@@ -1410,7 +1410,7 @@ test("wait --land wakes unpinned armed PRs on conflicts and required check failu
 			protected: ["check"],
 		},
 	);
-	const lines = await waitForLanding(prs, {}, { choose: async () => new GitHubForge(fixture.deps) }, fixture.deps);
+	const lines = await waitForLanding(async () => ({ pulls: prs, deps: fixture.deps }), {}, fixture.deps);
 	const now = new Date(Date.parse(POINT)).toISOString();
 	expect(lines).toEqual([
 		`${now} merge_conflict - https://github.com/example/project/pull/1`,
@@ -1427,7 +1427,7 @@ test("wait --land times out with no cursor", async () => {
 	const fixture = landingFixture([{ p1: landingPull(1) }]);
 	let caught: unknown;
 	try {
-		await waitForLanding([pr], { timeout: 60 }, { choose: async () => new GitHubForge(fixture.deps) }, fixture.deps);
+		await waitForLanding(async () => ({ pulls: [pr], deps: fixture.deps }), { timeout: 60 }, fixture.deps);
 	} catch (error) {
 		caught = error;
 	}
