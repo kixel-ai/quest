@@ -22,7 +22,7 @@ Implementation:
 - **Fake GitHub server by route domain (`packages/test-support/src/github/`)**:
   - Split `packages/test-support/src/github.ts` into `world.ts` (shared state types/store) plus per-domain route handler modules (`pulls.ts`, `checks.ts`, `reviews.ts`, `issues.ts`, `contents.ts`, `merges.ts`, `app.ts`) composed by `packages/test-support/src/github.ts` so its public `@kixel-ai/quest-test-support/github` export remains identical while PRs adding endpoints for different GitHub APIs never collide.
 - **Extract inline Nix checks from `flake.nix` (`nix/checks/`)**:
-  - Move the inline `mk-flake`, `bun-version`, and `package` check expressions out of `flake.nix` into dedicated `nix/checks/{mk-flake,bun-version,package}.nix` files imported by `flake.nix`, updating `[tests.package-mk-flake]` and `[tests.package-cli]` paths in `quest.toml` accordingly.
+  - Move the inline `mk-flake` and `package` check expressions out of `flake.nix` into dedicated `nix/checks/{mk-flake,package}.nix` files imported by `flake.nix`, updating `[tests.package-mk-flake]` and `[tests.package-cli]` paths in `quest.toml` accordingly.
 - **Verification**:
   - Confirm dashboard asset serving and UI tests (`packages/server/test/{dashboard,pages,ui}.test.ts`), CLI hook/next tests, `nix flake check --no-build`, `nix build .#checks.<system>.mk-flake .#checks.<system>.bun-version`, and `just check && just test` all pass with zero behavioral change.
 

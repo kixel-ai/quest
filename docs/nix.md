@@ -16,7 +16,7 @@ auto-detected language toolchains and formatters, so its `flake.nix` pins only
     quest.lib.mkFlake {
       inherit self nixpkgs;
       perSystem =
-        { pkgs, system }:
+        { pkgs, ... }:
         {
           packages.default = pkgs.callPackage ./package.nix { };
         };
@@ -24,11 +24,28 @@ auto-detected language toolchains and formatters, so its `flake.nix` pins only
 }
 ```
 
+`perSystem` receives these helpers beside `pkgs` and `system`, so it must
+accept extra arguments with `...` (a caller written as `{ pkgs, system }:`
+adds it when bumping Quest):
+
+- `mkShell`: `pkgs.mkShell` that also sets `QUEST_DEV_SHELL` and runs
+  `quest.lib.mbxShellHook` last, without the default shell's tools.
+- `rustToolchain`: the Rust preset's toolchain, or `null` when Rust is off.
+- `treefmt`: the repository's formatter.
+
+```nix
+perSystem =
+  { pkgs, mkShell, rustToolchain, ... }:
+  {
+    devShells.android = mkShell { packages = [ rustToolchain pkgs.cargo-ndk ]; };
+  };
+```
+
 It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
 `aarch64-linux`, and `aarch64-darwin` unless set), with nixpkgs imported with
 `overlays`:
 
-- `devShells.default`, `pkgs.mkShell` called with `shell`, holding `shell.packages`
+- `devShells.default`, `mkShell` called with `shell`, holding `shell.packages`
   (each replacing the preset of the same name) ahead of
   the repository's `treefmt`, base developer tools (`just`, `jq`, `git`,
   `gh`, `direnv`, `shellcheck`, `shfmt`, `nixfmt`, `taplo`, plus `actionlint`
@@ -42,7 +59,7 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
     `cargo-nextest`, `cargo-deny`, `cargo-shear`, and `cargo-sort`, and enables
     `treefmt`'s `rustfmt` using that toolchain.
   - **TypeScript / JS** (`package.json` or `tsconfig.json`, override with
-    `ts = false` or `{ bun, tsc, biome }`): adds `bun` and `typescript`, plus
+    `ts = false` or `{ bun, tsc, biome, checkBunPin }`): adds `bun` and `typescript`, plus
     `biome` (and `treefmt`'s `biome` using the checkout's config) when
     `biome.jsonc` or `biome.json` exists.
   - **Python** (`pyproject.toml`, override with `python = false` or
@@ -63,13 +80,16 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
   and the checkout marker. Rust also runs the mbx hook. Interactive tools,
   the combined `treefmt` wrapper and `shell.packages` overrides stay in `default`.
   A `perSystem.devShells` entry can replace a preset or add a shell.
-  To extend a preset, use e.g. `devShells.server = pkgs.mkShell { inputsFrom = [ self.devShells.${system}.js ]; packages = [ pkgs.clickhouse ]; };`.
+  To extend a preset, use e.g. `devShells.server = mkShell { inputsFrom = [ self.devShells.${system}.js ]; packages = [ pkgs.clickhouse ]; };`.
 - `formatter`, the same `treefmt` (with `nixfmt`, `shfmt`, `taplo` when
   `.taplo.toml` or `taplo.toml` exists, and any detected language formatters
   enabled via `lib.mkDefault`, customizable via `fmt`), which `nix fmt` runs.
 - `checks.quest`, which runs `quest check` on the flake source with its own
   sandboxed CLI. Override the binary with `perSystem`'s `quest` or replace
   the check with `checks.quest`.
+- `checks.bun-version`, with the Bun preset and a `package.json`, which fails
+  when a `bun@` `packageManager` differs from the flake's Bun. Disable it with
+  `ts.checkBunPin = false` or replace it with `checks.bun-version`.
 
 Keep the flake input for the library and shared nixpkgs. Update it on your
 normal dependency schedule. The shells leave `quest` on the host PATH, so
@@ -77,7 +97,7 @@ remove explicit Quest packages from existing shells and local mise configs.
 Hosted runners without Quest can use `nix run github:kixel-ai/quest -- check`.
 
 `devShells.default` and `formatter` are always these; `perSystem` adds other
-shells and outputs. A flake that calls `pkgs.mkShell` itself runs the same
+shells and outputs. A flake that does not use `mkFlake` runs the same mbx
 hook last:
 
 ```nix

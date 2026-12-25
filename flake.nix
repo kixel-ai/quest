@@ -60,7 +60,7 @@
         (final: _: { questBunLock = final.callPackage ./nix/lock.nix { }; })
       ];
       perSystem =
-        { pkgs, system }:
+        { pkgs, system, ... }:
         let
           # A flake build cannot see tags, so it reports its commit.
           rev = self.shortRev or self.dirtyShortRev or null;
@@ -77,9 +77,6 @@
               questLock = pkgs.questBunLock;
             };
           quest-land = landWith quest;
-          manifest = pkgs.lib.importJSON ./package.json;
-          # package.json's packageManager pins Bun for CI runners without Nix.
-          bunVersion = pkgs.lib.removePrefix "bun@" manifest.packageManager;
           jsShell = args: pkgs.mkShell (args // { inputsFrom = [ self.devShells.${system}.js ]; });
           # Gate cancellation tests need GNU time.
           testTools = [
@@ -147,13 +144,6 @@
             server = pkgs.callPackage ./nix/server-check.nix { inherit server; };
           }
           // {
-            bun-version = pkgs.runCommand "bun-version" { } ''
-              if [ "${pkgs.bun.version}" != "${bunVersion}" ]; then
-                echo "package.json pins bun@${bunVersion}, but the flake provides Bun ${pkgs.bun.version}" >&2
-                exit 1
-              fi
-              touch "$out"
-            '';
             # `lib.mkFlake` as another repository calls it, with a stand-in quest: its dev shell excludes quest, carries
             # treefmt and names the root holding this flake, it puts mbx's Cargo shim ahead of the toolchain's when
             # mbx names one, and it adds the formatter and the tree check.
@@ -200,6 +190,7 @@
                 rustSrc = ./test/fixtures/mk-flake/rust;
                 tsBiomeSrc = ./test/fixtures/mk-flake/ts-biome;
                 pySrc = ./test/fixtures/mk-flake/py;
+                bunMismatchSrc = ./test/fixtures/mk-flake/bun-mismatch;
                 namesOf =
                   s: map (p: p.pname or p.name or "") (s.devShells.${system}.default.nativeBuildInputs or [ ]);
                 rustNames = namesOf (fixtureOf rustSrc { });
@@ -224,6 +215,30 @@
                 tsBiomeNames = namesOf tsBiomeFixture;
                 pyFixture = fixtureOf pySrc { };
                 pyNames = namesOf pyFixture;
+                # A specialized shell built with the helpers `perSystem` receives.
+                extraShell =
+                  (fixtureOf rustSrc {
+                    perSystem =
+                      {
+                        pkgs,
+                        system,
+                        mkShell,
+                        rustToolchain,
+                        ...
+                      }:
+                      {
+                        devShells.extra = mkShell {
+                          name = "extra-${system}";
+                          packages = [
+                            rustToolchain
+                            pkgs.hello
+                          ];
+                          shellHook = "EXTRA=1";
+                        };
+                      };
+                  }).devShells.${system}.extra;
+                bunCheck = f: f.checks.${system}.bun-version;
+                bunMismatch = fixtureOf bunMismatchSrc { };
                 # A repo's own `just` replaces the preset rather than joining it.
                 pinnedJust = pkgs.writeShellScriptBin "just" "echo pinned";
                 pinnedInputs =
@@ -241,6 +256,16 @@
               );
               # The shell's derivation, which keys every cached Nix pass, holds no flake bytes.
               assert (fixtureOf edited { }).devShells.${system}.default.drvPath == shell.drvPath;
+              assert
+                (fixtureOf edited { }).devShells.${system}.js.drvPath == fixture.devShells.${system}.js.drvPath;
+              # The helper adds only its hooks, not the interactive presets.
+              assert
+                map pkgs.lib.getName extraShell.nativeBuildInputs == [
+                  "rust-minimal"
+                  "hello"
+                ];
+              assert !((fixtureOf bunMismatchSrc { ts.checkBunPin = false; }).checks.${system} ? bun-version);
+              assert !((fixtureOf bunMismatchSrc { ts.bun = false; }).checks.${system} ? bun-version);
               # Even in a mixed repository, JS passes survive Rust and interactive CLI upgrades.
               assert languages.js.drvPath == otherRust.js.drvPath;
               assert languages.rust.drvPath != otherRust.rust.drvPath;
@@ -269,6 +294,9 @@
               assert builtins.elem "pyright" pyNames;
               assert builtins.elem pinnedJust pinnedInputs && !(builtins.elem pkgs.just pinnedInputs);
               pkgs.runCommand "mk-flake" { nativeBuildInputs = shell.nativeBuildInputs; } ''
+                # A matching Bun pin passes, as does none; a stale one fails its check.
+                : ${bunCheck fixture} ${bunCheck tsBiomeFixture}
+                grep -q "package.json pins bun@0.0.0" ${pkgs.testers.testBuildFailure (bunCheck bunMismatch)}/testBuildFailure.log
                 treefmt --version
                 [ "$(${pkgs.lib.getExe fixture.formatter.${system}} --version)" = "$(treefmt --version)" ]
                 # Treefmt's Biome wrapper must configure Biome without --config-path and preserve defaults when a repo customizes one field.
@@ -286,6 +314,12 @@
                 ${shell.shellHook}
                 [ "$QUEST_DEV_SHELL" = "$(dirname "$PWD")" ]
                 [ "$HOOKED" = 1 ]
+                (
+                  unset QUEST_DEV_SHELL
+                  ${extraShell.shellHook}
+                  [ "$QUEST_DEV_SHELL" = "$(dirname "$PWD")" ]
+                  [ "$EXTRA" = 1 ]
+                )
                 # No checkout at all; quest, not the hook, tells another flake's checkout apart.
                 cd /
                 ${shell.shellHook}
@@ -303,6 +337,11 @@
                 (
                   PATH=$PWD/fake:$PATH
                   ${shell.shellHook}
+                  [ "$(cargo)" = shim ]
+                )
+                (
+                  PATH=$PWD/fake:$PATH
+                  ${extraShell.shellHook}
                   [ "$(cargo)" = shim ]
                 )
                 # One that names a missing shim, or prints no path, keeps the toolchain's, the latter loudly.

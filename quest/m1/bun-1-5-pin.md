@@ -21,7 +21,7 @@ Decided 2026-12-18 (maintainer, `/quest-import` of [#2226](https://github.com/ki
 Implementation and verification checklist:
 
 - Update `flake.lock` (`nixpkgs`) to a `nixpkgs-unstable` revision shipping Bun 1.5.x.
-- Update `packageManager` and `@types/bun` in `package.json` and refresh `bun.lock` (matching `flake.nix`'s `bun-version` parity check).
+- Update `packageManager` and `@types/bun` in `package.json` and refresh `bun.lock` (matching `mkFlake`'s `bun-version` parity check).
 - Verify blocking-stdio behavior (`packages/cli/test/gate.test.ts` / [#528](https://github.com/kixel-ai/quest/pull/528)) and the two `setTimeout(..., 0)` test sites (`packages/cli/test/cache-push.test.ts`, `packages/cli/test/disk-cache.test.ts`), along with any Bun 1.5.x runtime or `@types/bun` breakage.
 - Verify packaged CLI, `quest-land`, and server derivations (`nix/package.nix`, `nix/land.nix`, `nix/server.nix`), downstream `lib.mkFlake` compatibility (`nix flake check`), existing Windows `EFAULT` guards, `just check`, and `just test`.
 

@@ -27,9 +27,10 @@
   python ? null,
   # A treefmt-nix module, such as `{ programs.prettier.enable = true; }`; base and detected formatters use mkDefault.
   fmt ? { },
-  # `{ pkgs, system }` to this system's outputs: `shell`, the arguments of the default dev shell's
-  # `pkgs.mkShell`; `quest`, the package for `checks.quest`; and any outputs, such as `packages`,
-  # `checks`, or `apps`, merged with those this adds.
+  # `{ pkgs, system, mkShell, rustToolchain, treefmt, ... }` to this system's outputs: `shell`, the arguments of the
+  # default dev shell's `mkShell`; `quest`, the package for `checks.quest`; and any outputs, such as `packages`,
+  # `checks`, or `apps`, merged with those this adds. `mkShell` is `pkgs.mkShell` with the checkout marker and mbx
+  # hook, `rustToolchain` is null when Rust is off, and `treefmt` is the formatter.
   perSystem ? _: { },
   # Internal, for Quest's own checks: an imported nixpkgs per system, with rust-overlay applied, to use instead of
   # importing `nixpkgs` once per call. It cannot combine with `overlays`, which only an import applies.
@@ -121,7 +122,15 @@ let
         ps.pytest-timeout
       ]);
 
-      own = perSystem { inherit pkgs system; };
+      own = perSystem {
+        inherit
+          pkgs
+          system
+          mkShell
+          rustToolchain
+          treefmt
+          ;
+      };
       questPackage = own.quest or quest.packages.${system}.quest;
       treefmt =
         (treefmt-nix.lib.evalModule pkgs {
@@ -221,6 +230,15 @@ let
           unset QUEST_DEV_SHELL
         fi
       '';
+      # The mbx hook puts its Cargo shim first even if the shell's own hook changed PATH.
+      mkShell =
+        args:
+        pkgs.mkShell (
+          args
+          // {
+            shellHook = rootHook + (args.shellHook or "") + "\n" + quest.lib.mbxShellHook;
+          }
+        );
       presets = {
         lint = lintPackages;
       }
@@ -240,14 +258,12 @@ let
       # A repo package replaces the preset of the same name, so a repo pinning its own `just` holds one version.
       repoNames = map lib.getName repoPackages;
       # The repository's shell, with explicit repo packages ahead of quest's presets on PATH.
-      default = pkgs.mkShell (
+      default = mkShell (
         shell
         // {
           packages = lib.unique (
             repoPackages ++ builtins.filter (p: !(builtins.elem (lib.getName p) repoNames)) presetPackages
           );
-          # Put the Cargo shim first even if the repository's hook changed PATH.
-          shellHook = rootHook + shell.shellHook or "" + "\n" + quest.lib.mbxShellHook;
         }
       );
     in
@@ -266,6 +282,18 @@ let
       checks = {
         quest = pkgs.runCommand "quest-check" { nativeBuildInputs = [ questPackage ]; } ''
           quest --root ${self} check
+          touch "$out"
+        '';
+      }
+      # Read package.json in the build, never at evaluation, so editing it keeps every dev shell's derivation.
+      // lib.optionalAttrs (tsBun && has "package.json" && tsCfg.checkBunPin or true) {
+        bun-version = pkgs.runCommand "bun-version" { nativeBuildInputs = [ pkgs.jq ]; } ''
+          pin=$(jq -r '.packageManager // ""' ${self}/package.json)
+          # Corepack may append a hash, as in `bun@1.2.3+sha512.abc`.
+          if [[ "$pin" == bun@* && "''${pin%%+*}" != "bun@${pkgs.bun.version}" ]]; then
+            echo "package.json pins $pin, but the flake provides Bun ${pkgs.bun.version}" >&2
+            exit 1
+          fi
           touch "$out"
         '';
       }
