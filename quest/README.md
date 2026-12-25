@@ -32,9 +32,11 @@ true.
 - **Visibility:** `kixel.quest` is a [read-only ClickHouse metrics layer](/docs/decisions/2026-12-01-clickhouse-visibility.md)
   in `packages/server`; `packages/cache` is the stateless cache Worker, and both
   share `packages/core` with the CLI. Transcripts stay on their hosts.
-- **CI:** [Nix-backed tasks in `quest.toml`](/docs/decisions/2026-11-26-nix-ci-and-caches.md)
-  run in the self-hosted `quest land` merge queue, with no PR CI. `main` is the
-  development branch and `stable` the release branch.
+- **CI:** Nix-backed tasks in `quest.toml` run in the self-hosted `quest land`
+  merge queue with no PR CI (`main` development branch, `stable` release branch);
+  the [CI epic](/quest/m0/ci/README.md) carries the planned
+  [hardware-native fleet CI, `quest run` (replacing `just`), and `mise` Windows toolchain](/docs/decisions/2026-12-25-fleet-ci-and-quest-run.md)
+  redesign still to land.
 - **Milestones:** they [rank work and gate nothing](/docs/decisions/2026-12-01-milestones.md);
   `m0` holds urgent breakage, visibility, and CI velocity.
 - **Hosts:** they are [trusted](/docs/decisions/2026-11-08-trusted-hosts.md), with
