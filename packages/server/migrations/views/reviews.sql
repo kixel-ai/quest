@@ -264,9 +264,12 @@ SELECT multiIf(r.id = 0, r.unresolved, mapContains(names, r.id), names[r.id],
 	any(if(l.landed_at = toDateTime64(0, 3, 'UTC'), NULL, l.landed_at)) AS landed_at, coalesce(p.size, s.size) AS size,
 	r.harness AS harness, r.model AS model, r.effort AS effort, r.seat AS seat,
 	concat('reviewer:', ifNull(size, '-'), ':', harness, ':', model, ':', effort, ':', seat) AS cell,
-	-- Merge each cell's earliest draws across the seat, even when a restart changed model or effort.
-	mapApply((k, v) -> (k, v.3), minMap(minMap(mapApply((k, v) -> (k, (s.start, s.session, v)), s.experiments)))
-		OVER (PARTITION BY r.id, r.unresolved, r.number, r.harness, r.seat)) AS experiments,
+	minOrNullIf(s.start, s.session != '') AS started_at,
+	-- Merge each cell's earliest draws across the seat, even when a restart changed model or effort. Each keeps its
+	-- session's start, so a reader merging a PR's seats takes the earliest too.
+	minMap(minMap(mapApply((k, v) -> (k, (s.start, s.session, v)), s.experiments)))
+		OVER (PARTITION BY r.id, r.unresolved, r.number, r.harness, r.seat) AS draws,
+	mapApply((k, v) -> (k, v.3), draws) AS experiments,
 	count() AS rounds, toInt64(sum(o.raised)) - toInt64(sum(o.carried)) AS findings, sum(o.fixed) AS fixed, sum(o.refuted) AS refuted,
 	sum(o.deferred) AS deferred, sum(o.superseded) AS superseded, sum(o.open) AS open, sum(o.unique_fixed) AS unique_fixed,
 	(max(h.seats) > 1)::Bool AS shared,

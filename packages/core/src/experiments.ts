@@ -31,7 +31,7 @@ const writer = <const Id extends string>(
 		surface: "writer",
 		sizes: [size],
 		control: "A",
-		hashPrefix: "",
+		hashPrefix: id,
 		start,
 		arms: [
 			{ arm: "B", share, label: alternative },
@@ -40,6 +40,9 @@ const writer = <const Id extends string>(
 	}) as const satisfies Experiment;
 
 const START = "2026-12-25";
+
+/** The assignment a session records for an experiment it was kept out of on purpose, which no arm may be named. */
+export const EXCLUDED = "excluded";
 
 /** Each writer pilot enrolls one size, retaining that assignment on smaller iterates. */
 export const WRITER_EXPERIMENTS: readonly Experiment<"A" | "B">[] = [
@@ -74,18 +77,25 @@ const reviewer = <const Id extends string>(
 /** Whether an unguarded writer's M PR, unless docs-only, needs a second reviewer. */
 export const REVIEW_M_SINGLE_OPUS = reviewer("review-m-single-opus", ["M"], "Opus alone", "Opus, then Astra", START);
 
+/** The writer cohort that enrolls quests of `size`, if one runs. */
+export const writerCohort = (size: Size): Experiment<"A" | "B"> | undefined =>
+	WRITER_EXPERIMENTS.find((each) => each.sizes.includes(size));
+
 /** All active draws, at most one question per surface. */
 export const EXPERIMENTS = [...WRITER_EXPERIMENTS, REVIEW_M_SINGLE_OPUS] as const;
+
+/** These cohorts drew from the bare quest path, before each had its own hash prefix. */
+const UNPREFIXED = { hashPrefix: "", end: "2026-12-22" };
 
 /** Pilots no longer drawn, kept so the readouts still name and size their recorded arms. */
 export const ENDED_EXPERIMENTS: readonly (Experiment & { end: string })[] = [
 	{ ...reviewer("claude-ask", SIZES, "direct ask", "/code-review"), end: "2026-12-25" },
 	{
 		...writer("m-opus-astra", "opus-astra", "M", "Opus 5.6 medium", "Astra medium", "2026-12-21"),
-		end: "2026-12-22",
+		...UNPREFIXED,
 	},
-	{ ...writer("l-opus-astra", "opus-astra", "L", "Opus 5.6 high", "Astra high", "2026-12-21"), end: "2026-12-22" },
-	{ ...writer("xl-opus-astra", "opus-astra", "XL", "Opus 5.6 xhigh", "Astra xhigh", "2026-12-21"), end: "2026-12-22" },
+	{ ...writer("l-opus-astra", "opus-astra", "L", "Opus 5.6 high", "Astra high", "2026-12-21"), ...UNPREFIXED },
+	{ ...writer("xl-opus-astra", "opus-astra", "XL", "Opus 5.6 xhigh", "Astra xhigh", "2026-12-21"), ...UNPREFIXED },
 	{
 		id: "review-shift-down",
 		question: "review-shift-down",
@@ -114,7 +124,7 @@ export const ENDED_EXPERIMENTS: readonly (Experiment & { end: string })[] = [
 	},
 ];
 
-/** Draw from the bare quest path or a domain-separated PR key. */
+/** Draw from the quest path or PR key, under the experiment's own prefix so no two draws correlate. */
 export function drawExperiment<A extends string>(experiment: Experiment<A>, key: string): A {
 	const { hashPrefix } = experiment;
 	const input = hashPrefix ? `${hashPrefix}:${key}` : key;

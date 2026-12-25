@@ -3,7 +3,7 @@
 // the session following it passes as flags. The model check
 // (quest/m1/model-check.md) audits these lists each milestone.
 import { type Doc, type QuestRole, questRole, SIZES, type Size, size } from "@kixel-ai/quest-core/doc";
-import { drawExperiment, WRITER_EXPERIMENTS } from "@kixel-ai/quest-core/experiments";
+import { drawExperiment, WRITER_EXPERIMENTS, writerCohort } from "@kixel-ai/quest-core/experiments";
 import type { Routing } from "@kixel-ai/quest-core/record";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { HARNESSES, type ReviewHarness } from "./harness";
@@ -135,7 +135,7 @@ export function questWriters(doc: Doc): {
 	// `quest check` requires a size of every quest that is not an epic, and only those can be ready.
 	if (sized === null) throw new Error(`${doc.path} has no size`);
 	const role = questRole(doc);
-	const cohort = role === "advice" ? undefined : WRITER_EXPERIMENTS.find((each) => each.sizes[0] === sized);
+	const cohort = role === "advice" ? undefined : writerCohort(sized);
 	if (!cohort) return { role, arm: null, cohort: null, models: WRITERS[sized] };
 	const arm = drawExperiment(cohort, doc.path);
 	const entry = WRITER_MODELS[cohort.id]![arm];

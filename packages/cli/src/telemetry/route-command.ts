@@ -1,4 +1,5 @@
 import { SIZES } from "@kixel-ai/quest-core/doc";
+import { EXCLUDED } from "@kixel-ai/quest-core/experiments";
 import { InputError } from "@kixel-ai/quest-core/forge";
 import { PASSED_REASONS, type Routing } from "@kixel-ai/quest-core/record";
 import { parse, s } from "@kixel-ai/quest-protocol/schema";
@@ -15,6 +16,7 @@ export type RouteOptions = Partial<Routing["picked"]> & {
 	role?: SessionRole;
 	arm?: Routing["arm"];
 	cohort?: Routing["cohort"];
+	excluded?: string | null;
 	passed?: Routing["passed"];
 };
 
@@ -27,7 +29,8 @@ export function routeCommand(command = new Command("route")): Command {
 				"from this host. A session with no briefed routing, such as one a person started, records its role alone " +
 				"with --role, and --harness where the environment names several sessions; otherwise give --size and the entry, as --entry, --json, or --model with " +
 				"--effort. The harness is the calling session's, and naming another fails. " +
-				"Give --arm and --cohort together when the session runs a writer A/B arm. " +
+				"Give --arm and --cohort together when the PR drew a writer A/B arm, whichever entry runs, or --excluded " +
+				"with the cohort a start was kept out of on purpose. " +
 				"Repeat --passed in rank order, using these reasons: " +
 				PASSED_REASONS.join(", ") +
 				". Use missing when no supported dispatch path can run the entry. Run it as a standalone Bash call " +
@@ -49,7 +52,7 @@ export function routeCommand(command = new Command("route")): Command {
 		.addOption(
 			new Option(
 				"--json <entry>",
-				"The selected entry as quest models <size> --json or quest next --json prints it; its routeCommand is ignored, so give --size, --role, --arm, --cohort, and --passed as flags",
+				"The selected entry as quest models <size> --json or quest next --json prints it; its routeCommand is ignored, so give --size, --role, --arm, --cohort, --excluded, and --passed as flags",
 			)
 				.argParser(jsonEntry)
 				.conflicts(["entry", "harness", "model", "effort"]),
@@ -61,6 +64,12 @@ export function routeCommand(command = new Command("route")): Command {
 		)
 		.addOption(new Option("--arm <arm>", "Writer A/B arm").choices(ARM_NAMES))
 		.option("--cohort <cohort>", "Writer A/B cohort")
+		.addOption(
+			new Option("--excluded <cohort>", "Writer A/B cohort this start stays out of on purpose").conflicts([
+				"arm",
+				"cohort",
+			]),
+		)
 		.option("--passed <harness/model/effort=reason>", "An entry passed over, with its reason", passedEntry)
 		.allowExcessArguments(false);
 }
@@ -77,12 +86,12 @@ export function routeOptions(
 	options: RouteOptions,
 	running: string,
 ): { routing: Routing | null; role: SessionRole | null } {
-	const { role, size, arm = null, cohort = null, passed = [] } = options;
+	const { role, size, arm = null, cohort = null, excluded = null, passed = [] } = options;
 	const harness = namedHarness(options);
 	const { model, effort } = options.entry ?? options.json ?? options;
 	if (harness !== undefined && harness !== running)
 		throw new InputError(`this session runs in ${running}, not ${harness}; give the entry it runs`);
-	const routed = [size, model, effort, arm, cohort].some((value) => value != null) || passed.length > 0;
+	const routed = [size, model, effort, arm, cohort, excluded].some((value) => value != null) || passed.length > 0;
 	if (role !== undefined && !routed) return { routing: null, role };
 	if (size === undefined || model === undefined || effort === undefined) {
 		const missing = Object.entries({ size, model, effort }).filter(([, value]) => value === undefined);
@@ -98,6 +107,7 @@ export function routeOptions(
 			arm,
 			cohort,
 			...(arm !== null && cohort !== null && { experiments: { [cohort]: arm } }),
+			...(excluded !== null && { experiments: { [excluded]: EXCLUDED } }),
 			passed,
 		},
 		role: role ?? null,
@@ -119,7 +129,13 @@ export function saveRoute(
 export function routeLine(
 	size: RouteOptions["size"],
 	entry: Model,
-	{ role, arm = null, cohort = null, passed = [] }: Pick<RouteOptions, "role" | "arm" | "cohort" | "passed"> = {},
+	{
+		role,
+		arm = null,
+		cohort = null,
+		excluded = null,
+		passed = [],
+	}: Pick<RouteOptions, "role" | "arm" | "cohort" | "excluded" | "passed"> = {},
 ): string {
 	const flags = [
 		["--size", size],
@@ -133,6 +149,7 @@ export function routeLine(
 					["--cohort", cohort],
 				]
 			: []),
+		...(excluded !== null ? [["--excluded", excluded]] : []),
 		...passed.map((each) => ["--passed", `${each.harness}/${each.model}/${each.effort}=${each.reason}`]),
 	];
 	return ["quest records route", ...flags.flat()].join(" ");

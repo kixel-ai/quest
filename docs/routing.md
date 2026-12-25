@@ -23,7 +23,7 @@ the handoff under the draft's `## Waiting` and continues it as an iterate in
 the same worktree.
 
 One writer A/B is running: does Opus 5.6 write as well one effort lower? A hash
-of the quest's path draws a quarter of each size's code quests into arm B:
+of the cohort and the quest's path draws a quarter of each size's code quests into arm B:
 
 | Cohort | A (75%) | B (25%) |
 |---|---|---|
@@ -31,6 +31,10 @@ of the quest's path draws a quarter of each size's code quests into arm B:
 | `m-opus-effort-down` | `claude-opus-5-6` medium | `claude-opus-5-6` low |
 | `l-opus-effort-down` | `claude-opus-5-6` high | `claude-opus-5-6` medium |
 | `xl-opus-effort-down` | `claude-opus-5-6` xhigh | `claude-opus-5-6` high |
+
+A PR stays in the arm it drew even when a backup model runs it. A start kept out
+on purpose, an `advice` quest or one whose waits just cleared, records the cohort
+it was kept out of, so it never reads as a start that lost its draw.
 
 PRs in ended cohorts, such as `m-opus-astra`, retain their recorded arms for
 attribution. Iterates on those PRs use the current size's ladder.
@@ -98,8 +102,9 @@ Claude Code and Codex need `quest setup` and a Quest with `records route` on the
 harness's hook `PATH`.
 
 Copy it rather than writing it: `quest next --json` gives each `dispatch_start`
-and `dispatch_iterate` entry its `routeCommand` with its `--role`, and `--arm` and
-`--cohort` on the first alone. `quest models <size> --route` prints the same for a
+and `dispatch_iterate` entry its `routeCommand` with its `--role`, and the PR's `--arm` and
+`--cohort` on every entry, or `--excluded` with the cohort a start was kept out
+of. When falling past an entry, add its `--passed` to the next one's command. `quest models <size> --route` prints the same for a
 review, or an iterate `quest next` did not list, without a role, so add its `--role`. When entries are skipped, name
 each with `--passed`, which drops it and carries the flag, in rank order, to
 every entry below:
@@ -113,7 +118,7 @@ quest records route --size M --harness agy --model gemini-4-neon --effort high -
 `--harness` defaults to the calling session's, and naming another fails. The entry
 also goes in one flag, as `--entry <harness/model/effort>` or as `--json` with
 the object `quest models <size> --json` or `quest next --json` prints, whose
-`routeCommand` is ignored: `--size`, `--role`, `--arm`, `--cohort`, and
+`routeCommand` is ignored: `--size`, `--role`, `--arm`, `--cohort`, `--excluded`, and
 `--passed` stay flags.
 
 ```sh
@@ -134,8 +139,8 @@ trusted (re-trust them with `/hooks`), or trust Codex could not report.
 In Claude Code, Quest's hook supplies the child ID to the command. Brief a
 routing-capable invocation such as `bun run --silent quest` in the trusted
 Quest checkout or the path to a current installed Quest. In Antigravity,
-the command reads `ANTIGRAVITY_CONVERSATION_ID` with no hook. Repeat `--passed` in rank order. When a writer runs an A/B arm, give both
-`--arm` and `--cohort`.
+the command reads `ANTIGRAVITY_CONVERSATION_ID` with no hook. Repeat `--passed` in rank order. When the PR drew a writer A/B arm, give both
+`--arm` and `--cohort`, whichever entry runs.
 
 Add `--role` (`implementing`, `iterating`, `reviewing`, `planning`, or
 `coordinating`) to name what the session does, which its

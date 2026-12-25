@@ -19,7 +19,3 @@ Decided 2026-12-25 (maintainer, `/quest-plan` after Dark Matter accounting audit
 - **Fix escape-window lower bounds (`packages/server/migrations/views/{breakages,models,reviews}.sql`)**:
   - In `ui_bugs` (`breakages.sql`), `ui_rules_deltas`, `v_merge_outcomes`, `v_model_cells`, `ui_writer_pulls` (`models.sql`), and `v_review_scores` (`reviews.sql`), compare escape windows using `b.at <= l.landed_at + INTERVAL 7 DAY` (or `28 DAY`) and verify the breakage/fix landed at or after the culprit rather than silently dropping escapes whenever `fix.opened_at < culprit.landed_at` or `queue_landings.at` is slightly ahead of GitHub's `opened_at`.
 - **Verification**: add unit and ClickHouse tests covering queue-closed fork PRs with `## Caused by`, webhook-before-queue and queue-before-webhook arrival order, `commit` matching in `v_landed`/`v_claims`, retry persistence on failed queue POSTs, ignoring post-merge body edits from non-writers, and pre-landing fix PRs inside the 7-day window; run `just check` and `just test`.
-
-## Related
-
-- [Enforce writer A/B ITT attribution and fix routing dashboard bias](/quest/m0/accounting-accuracy/experiment-itt-and-dashboard-bias.md) - consumes mature escape rates from `ui_writer_pulls` and `v_merge_outcomes`

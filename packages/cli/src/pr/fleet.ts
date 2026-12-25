@@ -9,11 +9,8 @@ import { COMMAND_CPUS } from "../ci/gate";
 import { type HostProbe, hostProbe } from "../ci/probe";
 import { DEFAULT_SIZE, type Model, REVIEWS } from "../review/models";
 import { programEnvironment, requireProgram } from "../sys/program";
-import { routeLine } from "../telemetry/route-command";
 import type { NextAction } from "./next/action";
-
-/** The session role each routed action records. */
-export const ROUTED_ROLES = { dispatch_start: "implementing", dispatch_iterate: "iterating" } as const;
+import { routeWork } from "./next/route";
 
 /** The `--hosts` entry for the host running `quest next`. */
 const LOCAL = "local";
@@ -217,10 +214,7 @@ function place(item: NextAction, { host, probe, error }: Candidate): { ranked: R
 			ready: probe.ready,
 			load: Math.round(load * 1000) / 1000,
 			entry: work && passed.length,
-			routeCommand:
-				work && picked
-					? routeLine(work.size, picked, { ...(passed.length ? {} : work), role: ROUTED_ROLES[work.action], passed })
-					: null,
+			routeCommand: work && picked ? routeWork(picked, work, passed) : null,
 			error: null,
 		},
 		// Only Antigravity's quota is small enough to spread work by.

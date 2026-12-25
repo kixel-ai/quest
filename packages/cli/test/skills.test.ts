@@ -227,7 +227,7 @@ test("yolo takes hosts from quest next, reserves only at dispatch, and pastes th
 	expect(body).toMatch(
 		/gate admit --try` there even when `ready` is false; dispatch only on admit, else start a waiter/,
 	);
-	expect(body).toContain("`quest models <size> --route`, adding its `--role`");
+	expect(body).toContain("`quest models <size> --route` with `--role reviewing`");
 	expect(body).toContain("1 active");
 	// The command owns the ranking.
 	expect(body).not.toMatch(/--probe|runningCpu|headroom|remainingPercent/);
@@ -261,7 +261,7 @@ test("coordinators fall through per quest/PR after two consecutive capacity, 429
 	expect(coord).toMatch(
 		/2 consecutive capacity\/429\/disconnect failures on one quest\/PR[^\n]*next runnable `quest models` entry for that quest\/PR/,
 	);
-	expect(coord).toContain("`--passed <entry>=limited`, no arm/cohort off `models[0]`");
+	expect(coord).toContain("its own `routeCommand` plus `--passed <entry>=limited`");
 	expect(skill("run")!.body).toContain("2 consecutive capacity/429/disconnect failures on that quest");
 	expect(skill("run")!.body).toContain("Wait out rate/usage limits per `dispatch_start`.");
 	expect(skill("yolo")!.instructions).toContain("for that quest/PR");

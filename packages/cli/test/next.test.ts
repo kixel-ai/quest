@@ -824,20 +824,33 @@ test("ready quests start with their models, leaving out claims and naming open P
 const starts = (docs: Doc[]) =>
 	plan(facts({ docs, claims: [] })).flatMap((item) => (item.action === "dispatch_start" ? [item] : []));
 
-test("each entry carries the command its session records, with the arm on the first alone", () => {
-	// A path the writer A/B draws into its control arm.
+test("each entry carries the command its session records, every one with the PR's arm", () => {
 	const docs = tree({ "c.md": "" });
 	const listed = models.WRITERS.S;
+	spyOn(models, "questWriters").mockReturnValue({ role: "code", arm: "B", cohort: "s-try", models: listed });
 	expect(starts(docs)[0]!.models.map(({ routeCommand }) => routeCommand)).toEqual(
 		listed.map(
-			(each, i) =>
-				`quest records route --size S --harness ${each.harness} --model ${each.model} --effort ${each.effort} --role implementing${i === 0 ? " --arm A --cohort s-opus-effort-down" : ""}`,
+			(each) =>
+				`quest records route --size S --harness ${each.harness} --model ${each.model} --effort ${each.effort} --role implementing --arm B --cohort s-try`,
 		),
 	);
-	spyOn(models, "questWriters").mockReturnValue({ role: "code", arm: "B", cohort: "s-try", models: listed });
-	const [first, ...rest] = starts(docs)[0]!.models.map(({ routeCommand }) => routeCommand);
-	expect(first).toEndWith(" --arm B --cohort s-try");
-	for (const command of rest) expect(command).not.toMatch(/--arm|--cohort/);
+});
+
+test("a start kept out of the writer A/B records the cohort it was kept out of on every entry", () => {
+	const commands = (size: Size) =>
+		starts(tree({ "c.md": "\n## Role\n\n- advice\n" }, size))[0]!.models.map(({ routeCommand }) => routeCommand);
+	for (const command of commands("S")) {
+		expect(command).toEndWith(" --role implementing --excluded s-opus-effort-down");
+		const parsed = routeCommand().action(() => {});
+		parsed.parse(command.split(" ").slice(3), { from: "user" });
+		expect(routeOptions(parsed.opts(), parsed.opts().harness).routing).toMatchObject({
+			arm: null,
+			cohort: null,
+			experiments: { "s-opus-effort-down": "excluded" },
+		});
+	}
+	// No cohort enrolls XS.
+	for (const command of commands("XS")) expect(command).toEndWith(" --role implementing");
 });
 
 test("a routing command parses back to the decision it names", () => {
@@ -950,6 +963,12 @@ test("SSH hides a macOS login and Codex's Windows sandbox, so neither excludes a
 
 test("a host runs the first entry it can, naming those passed over, and ranks below one with room that runs a better entry", () => {
 	const [opus, astra, neon] = models.WRITERS.S;
+	spyOn(models, "questWriters").mockReturnValue({
+		role: "code",
+		arm: "A",
+		cohort: "s-opus-effort-down",
+		models: models.WRITERS.S,
+	});
 	const spent = { claude: percent(0) };
 	const { ranked, excluded } = fleetOf([
 		probed("astra", { quota: spent }),
@@ -964,7 +983,7 @@ test("a host runs the first entry it can, naming those passed over, and ranks be
 		["full", 0],
 	]);
 	expect(ranked[1]!.routeCommand).toBe(
-		`quest records route --size S --harness codex --model ${astra!.model} --effort ${astra!.effort} --role implementing --passed claude/${opus!.model}/${opus!.effort}=limited`,
+		`quest records route --size S --harness codex --model ${astra!.model} --effort ${astra!.effort} --role implementing --arm A --cohort s-opus-effort-down --passed claude/${opus!.model}/${opus!.effort}=limited`,
 	);
 	expect(excluded).toHaveLength(1);
 	// Antigravity's small quota spreads its work: the most left first, then unknown.
@@ -1168,6 +1187,9 @@ test("base waits ask, wait, or start once every reference on the quest and its e
 		cleared: true,
 		arm: null,
 		cohort: null,
+		models: expect.arrayContaining([
+			expect.objectContaining({ routeCommand: expect.stringContaining(" --excluded s-opus-effort-down") }),
+		]),
 		judge: [{ gate: "wait_cleared" }],
 		waits: [{ party: "moq-dev/moq" }],
 	});
@@ -1355,7 +1377,7 @@ test("an iterate lists its size's models, a running arm's entry first with its c
 	expect(first).toBe(routeLine("XS", entry, { role: "iterating", arm: "B", cohort: "m-try" }));
 	expect(rest).toEqual(
 		models.WRITERS.XS.filter((each) => !models.sameEntry(each, entry)).map((each) =>
-			routeLine("XS", each, { role: "iterating" }),
+			routeLine("XS", each, { role: "iterating", arm: "B", cohort: "m-try" }),
 		),
 	);
 	expect(iterate(conflict)).toMatchObject({ arm: null, cohort: null });

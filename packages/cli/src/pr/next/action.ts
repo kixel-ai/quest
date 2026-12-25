@@ -83,7 +83,7 @@ const routedModel = s.object({ ...model.shape, routeCommand: s.string() });
 /** One entry that can run a start or iterate, with the command its session records the routing with. */
 export type RoutedModel = Infer<typeof routedModel>;
 
-/** What runs a start or iterate, the first entry in the writer A/B `arm` when there is one. */
+/** What runs a start or iterate, the first entry the writer A/B `arm`'s own when there is one. */
 const routed = {
 	size: s.enum(SIZES),
 	arm: s.nullable(s.enum(ARMS)),

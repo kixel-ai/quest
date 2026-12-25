@@ -252,7 +252,7 @@ test("unblocked leaves out a quest waiting on its own or an epic's ## Waiting, a
 test("unblocked starts code on its drawn arm and advice on its size's writers", () => {
 	const tree = Tree.baseline()
 		.write("quest/m0/epic/think.md", "# [S] Think\n\n## Goal\n\nWork.\n\n## Role\n\n- advice - planning\n")
-		.write("quest/m0/epic/plain.md", "# [S] Plain\n\n## Goal\n\nWork.\n");
+		.write("quest/m0/epic/pilot.md", "# [S] Pilot\n\n## Goal\n\nWork.\n");
 	const byPath = new Map(
 		(
 			JSON.parse(tree.run("unblocked", "--json").stdout) as {
@@ -270,7 +270,7 @@ test("unblocked starts code on its drawn arm and advice on its size's writers", 
 		cohort: null,
 		models: WRITERS.S,
 	});
-	expect(byPath.get("quest/m0/epic/plain.md")).toMatchObject({
+	expect(byPath.get("quest/m0/epic/pilot.md")).toMatchObject({
 		role: "code",
 		arm: "B",
 		cohort: "s-opus-effort-down",
