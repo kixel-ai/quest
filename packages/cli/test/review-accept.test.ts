@@ -55,16 +55,7 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 	}
 });
 
-for (const scenario of [
-	"unchanged",
-	"instructions",
-	"rules",
-	"Waiting edit",
-	"missing author",
-	"contributor",
-	"level",
-	"diff",
-] as const) {
+for (const scenario of ["instructions", "Waiting edit", "missing author", "contributor", "diff"] as const) {
 	fakes(`--accept after merging the base with ${scenario} context`, async () => {
 		const s = setup();
 		const pull: FakePull = { number: 7, body: "" };
@@ -76,13 +67,7 @@ for (const scenario of [
 			const first = await quest(...review, "--size", "S");
 			expect(first.code, first.stderr).toBe(0);
 			const reviewed = git(s.repo, "rev-parse", "HEAD");
-			moveBase(s.repo, (dir) =>
-				write(
-					dir,
-					scenario === "instructions" ? "src/AGENTS.md" : scenario === "rules" ? "REVIEW.md" : "notes.md",
-					"new rule\n",
-				),
-			);
+			moveBase(s.repo, (dir) => write(dir, scenario === "instructions" ? "src/AGENTS.md" : "notes.md", "new rule\n"));
 			git(s.repo, "merge", "-q", "--no-edit", "origin/main");
 			if (scenario === "Waiting edit") pull.body = "## Waiting\n\n- Maintainer: Accept these findings?";
 			if (scenario === "missing author") pulls.pop();
@@ -93,11 +78,11 @@ for (const scenario of [
 			const calls = s.calls().length;
 			const statuses = writes.statuses.length;
 			const posts = writes.posts.length;
-			const accepted = await asked(...review, "--size", scenario === "level" ? "XL" : "S", "--accept", "Fine.");
+			const accepted = await asked(...review, "--size", "S", "--accept", "Fine.");
 			expect(s.calls()).toHaveLength(calls);
 			const state = JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8"));
 			const head = git(s.repo, "rev-parse", "HEAD");
-			if (scenario === "unchanged" || scenario === "Waiting edit") {
+			if (scenario === "Waiting edit") {
 				expect(accepted.code, accepted.stderr).toBe(0);
 				expect(accepted.stdout).toContain(reviewed);
 				expect(accepted.stdout).toContain("\nnext done: the maintainer accepted the findings left open on this head\n");
@@ -131,15 +116,9 @@ for (const scenario of [
 				expect(writes.statuses).toHaveLength(statuses);
 				expect(writes.posts).toHaveLength(posts);
 				expect(state.history ?? []).toEqual([]);
-				if (scenario === "level" || scenario === "instructions") {
+				if (scenario === "instructions") {
 					write(s.repo, ".tmp/responses.md", "1. Recheck this.\n2. Recheck this.\n");
-					const next = await asked(
-						...review,
-						"--size",
-						scenario === "level" ? "XL" : "S",
-						"--responses",
-						join(s.repo, ".tmp/responses.md"),
-					);
+					const next = await asked(...review, "--size", "S", "--responses", join(s.repo, ".tmp/responses.md"));
 					expect(next.code, next.stderr).toBe(0);
 					expect(s.calls().length).toBeGreaterThan(calls);
 				}

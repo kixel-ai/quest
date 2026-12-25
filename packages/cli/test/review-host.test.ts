@@ -83,6 +83,9 @@ fakes("a probe reuses one readiness check for its environment until it ages out,
 
 fakes("--reviewers lists every level's reviewers and whether each harness can run, with no model call", async () => {
 	const { s, fetched } = offline("claude");
+	// A gateway's credential stands in for a login, not for the CLI.
+	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
+	stubEnv("CODEX_API_KEY", "gateway-key");
 	const run = await quest("--root", s.repo, "review", "--reviewers", "--json");
 	expect(run.stderr).toBe("");
 	expect(run.code).toBe(0);
@@ -125,19 +128,6 @@ fakes("--reviewers accepts the session quest's own Claude Code hook appends", as
 	);
 	expect(listed.stderr).toBe("");
 	expect(listed.code).toBe(0);
-});
-
-fakes("--reviewers reports a harness missing whatever gateway it would take", async () => {
-	const { s } = offline("claude");
-	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
-	stubEnv("CODEX_API_KEY", "gateway-key");
-	const run = await quest("--root", s.repo, "review", "--reviewers", "--json");
-	expect(run.code).toBe(0);
-	expect(JSON.parse(run.stdout).harnesses).toContainEqual({
-		harness: "codex",
-		state: "missing",
-		error: expect.stringContaining("codex"),
-	});
 });
 
 fakes("an exported head runs no hook or filter the repository's or user's Git configuration names", () => {

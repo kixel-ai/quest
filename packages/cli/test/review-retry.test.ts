@@ -34,10 +34,12 @@ function refusing(refusals: (Response | (() => Response | null))[]): { attempts:
 	return seen;
 }
 
+const flush = () => flushReviews({ env: process.env, fetch, now: Date.now });
+
 const PASS = JSON.stringify({ score: 9, rationale: "Lands.", recommendation: null, findings: [] });
 
 fakes(
-	"review retries a temporary ingest refusal using only the host token for the post, naming the repository's ID",
+	"a pass never contacts ingest, and a refused flush retries with only the host token, without changing GitHub",
 	async () => {
 		const s = setup();
 		const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
@@ -46,9 +48,11 @@ fakes(
 		stubEnv("QUEST_INGEST_TOKEN", "host-token");
 		const worker = globalThis.fetch;
 		const attempts: string[] = [];
+		let probes = 0;
 		const posts: ReturnType<typeof parseReviews>[] = [];
 		stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 			if (String(input) === "https://visibility.example/ingest/repositories") {
+				probes++;
 				expect(new Headers(init?.headers).get("authorization")).toBe("Bearer host-token");
 				return Response.json({ repositories: writes.served });
 			}
@@ -59,7 +63,10 @@ fakes(
 		});
 		const result = await questFrom(undefined, "--root", s.repo, "review");
 		expect(result.code, result.stderr).toBe(0);
+		expect({ probes, attempts }).toEqual({ probes: 0, attempts: [] });
 		await expect(flush()).rejects.toThrow("HTTP 502");
+		await flush();
+		// A post that went through is not sent again.
 		await flush();
 		expect(attempts).toEqual(["Bearer host-token", "Bearer host-token"]);
 		expect(posts).toHaveLength(2);
@@ -98,30 +105,6 @@ fakes(
 		expect(writes.statuses.map((row) => row.state)).toEqual(["failure"]);
 	},
 );
-
-const flush = () => flushReviews({ env: process.env, fetch, now: Date.now });
-fakes("a pass never contacts ingest, and a refused flush retries without changing GitHub", async () => {
-	const { repo } = setup();
-	const writes = onGitHub(repo, [{ number: 7, body: "" }]);
-	stubEnv("FAKE_REPLY", PASS);
-	const github = globalThis.fetch;
-	let probes = 0;
-	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
-		if (new URL(input).pathname === "/ingest/repositories") probes++;
-		return github(input, init);
-	});
-	const seen = refusing([busy(403)]);
-	const result = await questFrom(undefined, "--root", repo, "review");
-	expect(result.code, result.stderr).toBe(0);
-	expect(probes).toBe(0);
-	expect(seen.attempts).toBe(0);
-	expect(writes.statuses.map((row) => row.state)).toEqual(["success"]);
-	await expect(flush()).rejects.toThrow("HTTP 403");
-	await flush();
-	await flush();
-	expect(writes.posts).toHaveLength(1);
-	expect(writes.statuses).toHaveLength(1);
-});
 
 fakes("an unchanged clean round gets its first order when GitHub accepts the retry", async () => {
 	const { repo } = setup();

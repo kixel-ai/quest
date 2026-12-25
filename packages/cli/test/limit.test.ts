@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
 
+import { ReviewLimitError } from "../src/review/errors";
+import { claude } from "../src/review/harnesses/claude";
+import { codex } from "../src/review/harnesses/codex";
 import {
 	AGY_LIMIT,
 	agyReset,
@@ -146,4 +149,59 @@ test("an OpenAI-style rate limit matches with its retry-after, and a bare retrie
 	expect(retryAfter("Please try again later.", now)).toBeNull();
 	expect(retryAfter('{"message":"Please try again in 1.845s."}}', now)).toBe(now.getTime() + 1845);
 	expect(retryAfter("Please try again in 500ms", now)).toBe(now.getTime() + 500);
+});
+
+const UNAUTHORIZED = "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header";
+
+/** The limit read from a Codex turn that failed with `message`, after `retried` reconnects, beside `stderr`. */
+function codexLimited(message: string, { retried = false, stderr = "" } = {}) {
+	const reader = codex.reader();
+	if (retried) reader.line(JSON.stringify({ type: "error", message: `Reconnecting... 1/5 (${message})` }));
+	reader.line(JSON.stringify({ type: "error", message }));
+	reader.line(JSON.stringify({ type: "turn.failed", error: { message } }));
+	return reader.reply(1, stderr).limited;
+}
+
+test("a Claude turn's limit is read from the CLI's own error, never from a reply that quotes one", () => {
+	const result = "You've hit your weekly limit · resets Nov 5, 3pm (UTC)";
+	const limited = (fields: object) => {
+		const reader = claude.reader();
+		reader.line(JSON.stringify({ type: "result", result, ...fields }));
+		return reader.reply(1, "").limited;
+	};
+	expect(limited({ is_error: false })).toBeUndefined();
+	expect(limited({ is_error: true })).toEqual({ until: null, outranksLogin: false });
+});
+
+test("a gateway's model cooldown is a usage limit with its reset, whatever credential error stderr also carries", () => {
+	const cooldown =
+		'{"error":{"code":"model_cooldown","last_upstream_error":"usage_limit_reached: The usage limit has been reached","message":"All credentials for model gpt-6.3-astra are cooling down","reset_time":"65h14m10s"}}';
+	const window = (65 * 3600 + 14 * 60 + 10) * 1000;
+	const before = Date.now();
+	const cooled = codexLimited(`unexpected status 429 Too Many Requests: ${cooldown}`, { stderr: UNAUTHORIZED });
+	expect(cooled).toMatchObject({ outranksLogin: true, kind: "usage" });
+	expect(cooled!.until).toBeGreaterThanOrEqual(before + window);
+	expect(cooled!.until).toBeLessThanOrEqual(Date.now() + window);
+	// A cooldown hours away is no contention to wait out.
+	expect(cooled).not.toHaveProperty("retry");
+	// The turn's own credential refusal outranks an earlier attempt's cooldown left on stderr.
+	expect(codexLimited(UNAUTHORIZED, { stderr: cooldown })).toMatchObject({ outranksLogin: false });
+});
+
+test("a turn's own TPM rate limit outranks a credential error on stderr, and is retried only if Codex did not", () => {
+	const tpm =
+		"rate limit exceeded: Rate limit reached for gpt-6.3-astra in organization org-1 on tokens per min (TPM): Limit 30000, Used 29500, Requested 1200. Please try again in 0.05s.";
+	const limited = codexLimited(tpm, { stderr: UNAUTHORIZED });
+	expect(limited).toMatchObject({ outranksLogin: true, kind: "rate", retry: expect.any(Number) });
+	const retried = codexLimited(tpm, { retried: true });
+	expect(retried).toMatchObject({ kind: "rate", until: expect.any(Number) });
+	expect(retried).not.toHaveProperty("retry");
+});
+
+test("a model Codex reports at capacity is never retried, and its error names no usage limit", () => {
+	const limited = codexLimited("Selected model is at capacity. Please try a different model.", { retried: true });
+	expect(limited).toEqual({ until: null, outranksLogin: true, kind: "capacity" });
+	expect(new ReviewLimitError("codex", null, "gpt-6.3-astra", null, "capacity").message).toBe(
+		"codex reported gpt-6.3-astra at capacity",
+	);
 });

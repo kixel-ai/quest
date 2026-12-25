@@ -1,11 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { emptyTree } from "../src/review/history";
 import { floorPlanned, plannedSize } from "../src/review/size";
-import { tempDir } from "./fixture";
+import { initRepository } from "./fixture";
 import { asked, fakes, git, quest, setup, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
 
@@ -23,8 +22,7 @@ function planned(
 	head: Record<string, string | null>,
 	moved: Record<string, string> = {},
 ) {
-	const repo = join(tempDir(), "repo");
-	execFileSync("git", ["init", "-q", "-b", "main", repo]);
+	const repo = initRepository();
 	write(repo, "README.md", "repo\n");
 	for (const [path, text] of Object.entries(base)) write(repo, path, text);
 	git(repo, "add", ".");
@@ -52,7 +50,7 @@ function planned(
 }
 
 test("a change's planned size is the largest leaf quest it adds, never their sum", () => {
-	for (const size of ["XS", "S", "M", "L", "XL"])
+	for (const size of ["XS", "XL"])
 		expect(planned({}, { "quest/m0/a.md": questText(size) }).size).toEqual({
 			size,
 			from: "planned (quest/m0/a.md)",

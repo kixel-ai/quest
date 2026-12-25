@@ -18,7 +18,7 @@ import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
 import { flushReviews } from "../src/review/queue";
-import { describedOutput, tempDir } from "./fixture";
+import { configure, describedOutput, tempDir, template } from "./fixture";
 import { configureIngest } from "./kixel-fakes";
 
 /** The Kixel Quest every review run posts to, signed in by `setup`. */
@@ -116,12 +116,10 @@ const logged = (call) => {
  * names. FAKE_LIMITED fails a turn on the account's usage limit with the real
  * CLI's error, naming its reset unless set to `unknown`; Codex's `retried`
  * gives up on a 429, then sleeps through a routed pool's Retry-After, and `retried-reset` names its UTC reset;
- * `capacity` fails after retrying a model at capacity; its `tpm` fails each turn on a TPM rate limit
- * that lifts in 0.05s, `tpm-once` only the first, and `tpm-retried` after Codex's own retry. Antigravity's `individual` fails on a subscription's quota, and `throttle` on a throttle lifting in 0.05s. FAKE_UNREACHABLE has Codex's provider refuse
+ * its `tpm` fails each turn on a TPM rate limit that lifts in 0.05s, `tpm-once` only the first. Antigravity's `individual` fails on a subscription's quota, and `throttle` on a throttle lifting in 0.05s. FAKE_UNREACHABLE has Codex's provider refuse
  * connections, failing the turn once its retries are bounded. FAKE_FAILS limits FAKE_LOGGED_OUT, FAKE_REJECTED, and
  * FAKE_LIMITED to the harnesses and models it lists, comma-separated, so one
- * reviewer fails while the next runs. FAKE_QUOTED fails Claude Code's findings
- * turn with a reply that only quotes a limit's message. FAKE_REPLY replaces the
+ * reviewer fails while the next runs. FAKE_REPLY replaces the
  * findings reply, FAKE_CODEX_REPLY Codex's alone, and FAKE_REPAIR the reply to a schema repair turn. FAKE_HANG_CLAUDE and FAKE_HANG_CODEX name FIFOs that a hanging reviewer signals on before its
  * peer reports a limit. FAKE_HANG_STATUS hangs Codex's status check. FAKE_HANG saves the first Codex attempt's PID and lets later turns run; FAKE_HANG_READY names a
  * FIFO that attempt then writes its PID to, once its SIGTERM handler is installed. Opening the Codex FIFO pairs the two turns before the PID write,
@@ -196,11 +194,6 @@ if (fake("FAKE_NO_RESULT") && (findingsTurn || !process.env.FAKE_NO_RESULT_TURN)
 	if (noResultOnce) fs.writeFileSync(noResultOnce, "failed");
 	console.log(JSON.stringify({ type: "system", session_id: sessionId }));
 	endsWithoutResult();
-}
-// A turn that fails without the CLI's error, its reply only quoting a limit's message.
-if (process.env.FAKE_QUOTED && findingsTurn) {
-	result({ session_id: sessionId, result: "The diff prints: You've hit your weekly limit · resets Nov 5, 3pm (UTC)" });
-	process.exit(1);
 }
 // The limit hits the findings turn, after the review turn passed, or the first beside a hanging Codex, whose findings
 // the findings turn would wait for.
@@ -309,9 +302,7 @@ if (pid ? !fs.existsSync(pid) : ready && !fake("FAKE_LIMITED")) {
 const custom = argv.some((arg) => arg.startsWith("model_provider="));
 const loggedIn = !fake("FAKE_LOGGED_OUT") || process.env.CODEX_API_KEY || process.env.CODEX_ACCESS_TOKEN || custom;
 const rejected = fake("FAKE_REJECTED") ?? (loggedIn ? undefined : "turn");
-// An earlier attempt's cooldown left on stderr, which the turn's own credential refusal outranks.
-if (rejected === "after-cooldown") console.error('{"error":{"code":"model_cooldown","message":"All credentials for model ' + model + ' are cooling down","reset_time":"1h"}}');
-if (rejected === "turn" || rejected === "after-cooldown") {
+if (rejected === "turn") {
 	const message = "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses";
 	event({ type: "thread.started", thread_id: "thread-1" });
 	event({ type: "error", message: "Reconnecting... 1/5 (" + message + ")" });
@@ -335,7 +326,7 @@ if (fake("FAKE_UNREACHABLE")) {
 }
 // A shared org's TPM limit, lifting in a fraction of a second: "tpm" every turn, "tpm-once" only the first.
 const tpmMarker = require("node:path").join(process.env.FAKE_LOG, "tpm-once");
-if (fake("FAKE_LIMITED") === "tpm" || fake("FAKE_LIMITED") === "tpm-retried" || (fake("FAKE_LIMITED") === "tpm-once" && !fs.existsSync(tpmMarker))) {
+if (fake("FAKE_LIMITED") === "tpm" || (fake("FAKE_LIMITED") === "tpm-once" && !fs.existsSync(tpmMarker))) {
 	if (fake("FAKE_LIMITED") === "tpm-once") fs.writeFileSync(tpmMarker, "");
 	if (fake("FAKE_LIMITED") === "tpm-once" && ready) {
 		const fd = fs.openSync(ready, "w");
@@ -349,7 +340,6 @@ if (fake("FAKE_LIMITED") === "tpm" || fake("FAKE_LIMITED") === "tpm-retried" || 
 	if (fake("FAKE_STDERR_401")) console.error("unexpected status 401 Unauthorized: Missing bearer or basic authentication in header");
 	const message = "rate limit exceeded: Rate limit reached for " + model + " in organization org-1 on tokens per min (TPM): Limit 30000, Used 29500, Requested 1200. Please try again in 0.05s. Visit https://platform.openai.com/account/rate-limits to learn more.";
 	event({ type: "thread.started", thread_id: "thread-1" });
-	if (fake("FAKE_LIMITED") === "tpm-retried") event({ type: "error", message: "Reconnecting... 1/5 (" + message + ")" });
 	// Like every failure, Codex reports it as a terminal error event too.
 	event({ type: "error", message });
 	event({ type: "turn.failed", error: { message } });
@@ -365,10 +355,6 @@ if (fake("FAKE_LIMITED") && fake("FAKE_LIMITED") !== "tpm-once") {
 		? "exceeded retry limit, last status: 429 Too Many Requests"
 		: fake("FAKE_LIMITED") === "retried-reset"
 		? "exceeded retry limit, last status: 429 Too Many Requests. Try again at 2026-12-18 11:17:51 UTC."
-		: fake("FAKE_LIMITED") === "capacity"
-		? "Selected model is at capacity. Please try a different model."
-		: fake("FAKE_LIMITED") === "cooldown"
-		? 'unexpected status 429 Too Many Requests: {"error":{"code":"model_cooldown","last_upstream_error":"usage_limit_reached: The usage limit has been reached","message":"All credentials for model ' + model + ' are cooling down","reset_time":"65h14m10s"}}'
 		: fake("FAKE_LIMITED") === "unknown"
 		? "You've hit your usage limit."
 		: "You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 5th, 2026 3:15 PM.";
@@ -384,8 +370,6 @@ if (fake("FAKE_LIMITED") && fake("FAKE_LIMITED") !== "tpm-once") {
 		}
 		return;
 	}
-	// Codex retries a model at capacity before it gives up on the turn.
-	if (fake("FAKE_LIMITED") === "capacity") event({ type: "error", message: "Reconnecting... 1/5 (" + message + ")" });
 	event({ type: "error", message });
 	event({ type: "turn.failed", error: { message } });
 	process.exit(1);
@@ -573,15 +557,13 @@ const TOOLS = (
 	return [name, execFileSync("which", [name], { encoding: "utf8" }).trim()] as const;
 });
 
+const BASE_INSTRUCTIONS = "BASE-ROOT rule\n";
+
 /**
- * A clone whose origin's main holds instructions and review rules, checked out
- * on a branch that edits a file in `src/`.
+ * What `setup` copies for each test: the fake CLIs in `bin`, and `repo`, a clone of `origin.git` without its remote,
+ * whose URL is the copy's own path.
  */
-export function setup(
-	host: "CLAUDECODE" | "CODEX_THREAD_ID" | null = "CLAUDECODE",
-	instructions = "BASE-ROOT rule\n",
-): Setup {
-	const dir = tempDir();
+const reviewed = template((dir) => {
 	const bin = join(dir, "bin");
 	mkdirSync(bin);
 	if (process.platform !== "win32")
@@ -590,10 +572,11 @@ export function setup(
 			chmodSync(join(bin, name), 0o755);
 		}
 	const origin = join(dir, "origin.git");
-	execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+	// Without Git's sample hooks, which every copy would carry.
+	execFileSync("git", ["init", "-q", "--template=", "--bare", "-b", "main", origin]);
 	const repo = join(dir, "repo");
-	execFileSync("git", ["init", "-q", "-b", "main", repo]);
-	write(repo, "AGENTS.md", instructions);
+	execFileSync("git", ["init", "-q", "--template=", "-b", "main", repo]);
+	write(repo, "AGENTS.md", BASE_INSTRUCTIONS);
 	write(repo, "src/AGENTS.md", "BASE-SRC rule\n");
 	write(repo, "docs/AGENTS.md", "BASE-DOCS rule\n");
 	write(repo, "REVIEW.md", "BASE-REVIEW rule\n");
@@ -601,11 +584,36 @@ export function setup(
 	write(repo, ".gitignore", ".tmp/\n");
 	git(repo, "add", ".");
 	git(repo, "commit", "-qm", "base");
-	git(repo, "remote", "add", "origin", origin);
-	git(repo, "push", "-q", "origin", "main");
+	git(repo, "push", "-q", origin, "main");
+	git(repo, "update-ref", "refs/remotes/origin/main", "main");
 	git(repo, "checkout", "-qb", "feature");
 	write(repo, "src/lib.ts", "export const x = 2;\n");
 	git(repo, "commit", "-qam", "change");
+});
+
+/**
+ * A clone whose origin's main holds instructions and review rules, checked out
+ * on a branch that edits a file in `src/`.
+ */
+export function setup(
+	host: "CLAUDECODE" | "CODEX_THREAD_ID" | null = "CLAUDECODE",
+	instructions = BASE_INSTRUCTIONS,
+): Setup {
+	const dir = reviewed();
+	const bin = join(dir, "bin");
+	const repo = join(dir, "repo");
+	configure(repo, {
+		"remote.origin.url": join(dir, "origin.git"),
+		"remote.origin.fetch": "+refs/heads/*:refs/remotes/origin/*",
+	});
+	if (instructions !== BASE_INSTRUCTIONS) {
+		git(repo, "checkout", "-q", "main");
+		write(repo, "AGENTS.md", instructions);
+		git(repo, "commit", "-qam", "instructions");
+		git(repo, "push", "-q", "origin", "main");
+		git(repo, "checkout", "-q", "feature");
+		git(repo, "rebase", "-q", "main");
+	}
 
 	const log = join(dir, "calls");
 	mkdirSync(log);
@@ -628,7 +636,6 @@ export function setup(
 		"FAKE_REJECTED",
 		"FAKE_LIMITED",
 		"FAKE_FAILS",
-		"FAKE_QUOTED",
 		"FAKE_HANG",
 		"FAKE_HANG_CLAUDE",
 		"FAKE_HANG_CODEX",

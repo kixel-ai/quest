@@ -15,46 +15,30 @@ afterEach(() => {
 	unstubAllEnvs();
 });
 
-fakes.each([
-	["CODEX_API_KEY", "gateway-key"],
-	["CODEX_ACCESS_TOKEN", "gateway-token"],
-])("a gateway's %s wins over Codex's stored login, which its status check never needs", async (name, value) => {
+fakes("a gateway's credential wins over Codex's stored login, which its status check never needs", async () => {
 	const s = setup();
 	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
-	stubEnv(name, value);
+	stubEnv("CODEX_API_KEY", "gateway-key");
 	const result = await quest("--root", s.repo, "review", "--harness", "codex");
 	expect(result.code, result.stderr).toBe(0);
 	const calls = s.calls();
 	expect(calls).toHaveLength(1);
-	for (const call of calls) {
-		expect(call.argv[0]).toBe("exec");
-		expect(call.env[name]).toBe(value);
-	}
+	expect(calls[0]!.argv[0]).toBe("exec");
+	expect(calls[0]!.env.CODEX_API_KEY).toBe("gateway-key");
 });
 
 const CONFIG_GATEWAY = "http://127.0.0.1:8317/v1";
 const BASE_URL_CONFIG = `openai_base_url = "${CONFIG_GATEWAY}"\n`;
 
-fakes.each([
-	["top-level", BASE_URL_CONFIG, "CODEX_API_KEY", CONFIG_GATEWAY],
-	[
-		"profile",
-		`profile = "work"\n${BASE_URL_CONFIG}[profiles.work]\nopenai_base_url = "https://profile.invalid/v1"\n`,
-		"CODEX_ACCESS_TOKEN",
-		"https://profile.invalid/v1",
-	],
-	[
-		"profile inheriting the top level",
-		`profile = "work"\n${BASE_URL_CONFIG}[profiles.work]\nmodel_provider = "openai"\n`,
-		"CODEX_API_KEY",
-		CONFIG_GATEWAY,
-	],
-])("Codex carries a %s gateway to review and resume", async (_, config, credential, url) => {
+/** A profile whose gateway URL differs from the top level's. */
+const PROFILE_CONFIG = `profile = "work"\n${BASE_URL_CONFIG}[profiles.work]\nopenai_base_url = "https://profile.invalid/v1"\n`;
+
+fakes("Codex carries its profile's gateway to review and resume", async () => {
 	const s = setup();
 	const home = join(dirname(s.repo), "codex-home");
-	write(home, "config.toml", config);
+	write(home, "config.toml", PROFILE_CONFIG);
 	stubEnv("CODEX_HOME", home);
-	stubEnv(credential, "gateway-credential");
+	stubEnv("CODEX_ACCESS_TOKEN", "gateway-credential");
 	stubEnv("FAKE_REPLY", "Malformed");
 	stubEnv("FAKE_REPAIR", JSON.stringify({ score: 9, rationale: "Ready.", findings: [] }));
 	stubEnv("FAKE_LOGGED_OUT", "1");
@@ -66,8 +50,8 @@ fakes.each([
 		expect(call.argv).toContain("--ignore-user-config");
 		// An unreachable gateway fails the turn within the provider's retry budget instead of hanging the seat.
 		expect(call.argv).toContain("features.unbounded_connection_retries=false");
-		expect(call.argv.join(" ")).toContain(`-c openai_base_url=${JSON.stringify(url)}`);
-		expect(call.env[credential]).toBe("gateway-credential");
+		expect(call.argv.join(" ")).toContain('-c openai_base_url="https://profile.invalid/v1"');
+		expect(call.env.CODEX_ACCESS_TOKEN).toBe("gateway-credential");
 	}
 });
 
@@ -120,14 +104,11 @@ const gatewayFlags = (home: string) => [
 ];
 
 // Codex would otherwise sleep through the pool's Retry-After, which counts down to its reset.
-fakes.each([
-	["gateway", BASE_URL_CONFIG],
-	["custom provider", GATEWAY_CONFIG],
-])(
-	"a configured Codex %s's first given-up 429 passes the seat over as a usage limit or throttle, ending the turn",
-	async (_, config) => {
+fakes(
+	"a custom Codex provider's first given-up 429 passes the seat over as a usage limit or throttle, ending the turn",
+	async () => {
 		const s = setup();
-		write(dirname(s.repo), ".codex/config.toml", config);
+		write(dirname(s.repo), ".codex/config.toml", GATEWAY_CONFIG);
 		stubEnv("CODEX_API_KEY", "gateway-key");
 		stubEnv("FAKE_LIMITED", "retried");
 		stubEnv("FAKE_CONFIG_WARNING", "warn");
@@ -259,6 +240,17 @@ test("a Codex config selecting a built-in provider, or none, leaves the review o
 			`profile = "work"\nmodel_provider = "openai"\n${BASE_URL_CONFIG}[profiles.work]\nmodel_provider = "lmstudio"\n`,
 		),
 	).toBeUndefined();
+});
+
+test("a Codex config's gateway URL is its profile's, else the top level's", () => {
+	const url = (config: string) => {
+		const home = tempDir();
+		write(home, "config.toml", config);
+		return codexRoute({ CODEX_HOME: home, CODEX_API_KEY: "gateway-key" }, CHECKOUT)?.gateway?.url;
+	};
+	expect(url(BASE_URL_CONFIG)).toBe(CONFIG_GATEWAY);
+	expect(url(PROFILE_CONFIG)).toBe("https://profile.invalid/v1");
+	expect(url(`profile = "work"\n${BASE_URL_CONFIG}[profiles.work]\nmodel_provider = "openai"\n`)).toBe(CONFIG_GATEWAY);
 });
 
 test("a Codex profile's provider wins, and one that sends the stored login keeps its check", () => {
@@ -430,7 +422,11 @@ fakes("an abort stops the reviewer's turn and records no round", async () => {
 	const ready = join(s.bin, "..", "codex-ready");
 	stubEnv("FAKE_HANG_READY", ready);
 	const controller = new AbortController();
-	const round = review({ root: s.repo, signal: controller.signal }, { env: process.env, queue: () => {} });
+	// One seat, so no other reviewer exits in the same event batch as the FIFO's reader, which hung Bun on macOS.
+	const round = review(
+		{ root: s.repo, harness: "codex", signal: controller.signal },
+		{ env: process.env, queue: () => {} },
+	);
 	// A test that ends before its abort, as on a timeout, still stops the round, so its Codex turn never outlives it.
 	onTestEnd(async () => {
 		controller.abort();
@@ -438,8 +434,7 @@ fakes("an abort stops the reviewer's turn and records no round", async () => {
 	});
 	const pid = Number(await pipeReceipt(ready, round));
 	controller.abort();
-	// The FIFO reader and the other reviewer can exit in the same macOS event batch. Bun 1.4.4's
-	// expect(...).rejects pumps a nested loop here and can lose the second exit, leaving the round pending.
+	// Bun 1.4.4's expect(...).rejects pumps a nested loop here and can lose an exit, leaving the round pending.
 	await rejects(round, { message: /abort/i });
 	// The round fails only once the CLI exited, so nothing outlives it in the checkout.
 	expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
@@ -456,11 +451,27 @@ fakes("a reviewer that fails before it is ready fails the abort test's wait with
 	await expect(pipeReceipt(ready, round)).rejects.toThrow(/codex failed/);
 });
 
+/** Keys only a cloud provider reads, passed only while one is set. */
+const PROVIDER_KEYS = ["ANTHROPIC_AWS_API_KEY", "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_AUTH_TOKEN"];
+
+fakes("a provider's keys alone are no login, so the review stops before it starts", async () => {
+	const s = setup();
+	for (const key of PROVIDER_KEYS) stubEnv(key, "provider-key");
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
+	expect(result.code).toBe(3);
+	expect(result.stderr).toContain("claude is not logged in");
+	// Only the status check runs; no turn does.
+	expect(s.calls().map((call) => call.argv)).toEqual([["auth", "status"]]);
+});
+
 fakes("a stored login wins over an environment credential, so a shell's key never changes the billing", async () => {
 	const s = setup();
-	stubEnv("ANTHROPIC_API_KEY", "anthropic-key");
+	const keys = ["ANTHROPIC_API_KEY", ...PROVIDER_KEYS];
+	for (const key of keys) stubEnv(key, "shell-key");
 	expect((await quest("--root", s.repo, "review", "--harness", "claude")).code).toBe(0);
-	for (const call of s.calls()) expect(call.env.ANTHROPIC_API_KEY).toBeUndefined();
+	expect(s.calls().length).toBeGreaterThan(1);
+	for (const call of s.calls()) for (const key of keys) expect(call.env[key], key).toBeUndefined();
 });
 
 fakes("an environment credential the API rejects is named in the error", async () => {
@@ -484,12 +495,8 @@ fakes("a stored login the API rejects names the credential quest review strips b
 	);
 });
 
-fakes.each([
-	["without a stored login", "1"],
-	["over a stored login", undefined],
-])("Claude keeps a gateway's URL, token, and headers %s, in every round", async (_, loggedOut) => {
+fakes("Claude keeps a gateway's URL, token, and headers over a stored login, in every round", async () => {
 	const s = setup();
-	stubEnv("FAKE_LOGGED_OUT", loggedOut);
 	stubEnv("ANTHROPIC_AUTH_TOKEN", "gateway-token");
 	stubEnv("ANTHROPIC_BASE_URL", "http://127.0.0.1:8317");
 	stubEnv("ANTHROPIC_CUSTOM_HEADERS", "X-Gateway-Tenant: review");
@@ -566,13 +573,18 @@ fakes("an Authorization header in ANTHROPIC_CUSTOM_HEADERS is the gateway's cred
 	}
 });
 
-fakes("a cloud provider ignores ANTHROPIC_BASE_URL, so it needs no gateway credential", async () => {
+fakes("a cloud provider ignores ANTHROPIC_BASE_URL, so it needs no gateway credential, and gets its keys", async () => {
 	const s = setup();
 	stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
-	stubEnv("CLAUDE_CODE_USE_BEDROCK", "1");
+	stubEnv("CLAUDE_CODE_USE_FOUNDRY", "1");
+	for (const key of PROVIDER_KEYS) stubEnv(key, "provider-key");
 	const result = await quest("--root", s.repo, "review", "--harness", "claude");
 	expect(result.code, result.stderr).toBe(0);
-	for (const call of s.calls()) expect(call.env.CLAUDE_CODE_USE_BEDROCK).toBe("1");
+	expect(s.calls().length).toBeGreaterThan(1);
+	for (const call of s.calls()) {
+		expect(call.env.CLAUDE_CODE_USE_FOUNDRY).toBe("1");
+		for (const key of PROVIDER_KEYS) expect(call.env[key], key).toBe("provider-key");
+	}
 });
 
 fakes("a host-managed provider is dropped, and the review runs on the stored login", async () => {

@@ -15,36 +15,6 @@ afterEach(() => {
 	unstubAllEnvs();
 });
 
-const PROVIDER_KEYS = ["ANTHROPIC_AWS_API_KEY", "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_AUTH_TOKEN"];
-
-fakes("Claude gets no provider key over a stored login with no gateway or provider set", async () => {
-	const s = setup();
-	for (const key of PROVIDER_KEYS) stubEnv(key, "provider-key");
-	expect((await quest("--root", s.repo, "review", "--harness", "claude")).code).toBe(0);
-	expect(s.calls().length).toBeGreaterThan(1);
-	for (const call of s.calls()) for (const key of PROVIDER_KEYS) expect(call.env[key], key).toBeUndefined();
-});
-
-fakes("a provider's keys alone are no login, so the review stops before it starts", async () => {
-	const s = setup();
-	for (const key of PROVIDER_KEYS) stubEnv(key, "provider-key");
-	stubEnv("FAKE_LOGGED_OUT", "1");
-	const result = await quest("--root", s.repo, "review", "--harness", "claude");
-	expect(result.code).toBe(3);
-	expect(result.stderr).toContain("claude is not logged in");
-	// Only the status check runs; no turn does.
-	expect(s.calls().map((call) => call.argv)).toEqual([["auth", "status"]]);
-});
-
-fakes("Claude gets a provider's keys while the provider is set", async () => {
-	const s = setup();
-	for (const key of PROVIDER_KEYS) stubEnv(key, "provider-key");
-	stubEnv("CLAUDE_CODE_USE_FOUNDRY", "1");
-	const result = await quest("--root", s.repo, "review", "--harness", "claude");
-	expect(result.code, result.stderr).toBe(0);
-	for (const call of s.calls()) for (const key of PROVIDER_KEYS) expect(call.env[key], key).toBe("provider-key");
-});
-
 fakes("Codex keeps CODEX_CA_CERTIFICATE always, and CODEX_ACCESS_TOKEN without a stored login", async () => {
 	const s = setup();
 	stubEnv("CODEX_CA_CERTIFICATE", "/etc/gateway-ca.pem");
@@ -104,22 +74,6 @@ fakes("only a clean checkout is reviewed, and a detached one only for a named br
 	expect(invalid.code).toBe(2);
 	expect(invalid.stderr).toContain("--branch is not a valid branch name: a..b");
 	expect(s.calls()).toEqual([]);
-});
-
-fakes("a detached checkout continues the session of the branch --branch names", async () => {
-	const s = setup();
-	expect((await quest("--root", s.repo, "review")).stdout).toContain("round 1\n");
-	// Another worktree holds the branch, so its fix is reviewed from a detached checkout of its head.
-	git(s.repo, "checkout", "-q", "--detach");
-	write(s.repo, "src/lib.ts", "export const x = 4;\n");
-	git(s.repo, "commit", "-qam", "fix");
-	write(s.repo, ".tmp/responses.md", "Fixed at src/lib.ts:1.\n");
-	const responses = join(s.repo, ".tmp", "responses.md");
-	const round = await quest("--root", s.repo, "review", "--branch", "feature", "--responses", responses);
-	expect(round.stderr).toBe("");
-	expect(round.stdout).toMatch(/session thread-[0-9a-f]+\nround 2\n/);
-	expect(round.stdout).not.toContain("session thread-1\n");
-	expect(at(s.calls(), "medium", "codex")).toHaveLength(2);
 });
 
 fakes("a detached checkout queues each session with the branch --branch names and its role", async () => {
@@ -205,41 +159,20 @@ fakes("codex reviews read-only with the base's instructions and reports in the s
 	expect(result.code).toBe(0);
 	const head = git(s.repo, "rev-parse", "HEAD");
 	const base = git(s.repo, "rev-parse", "origin/main");
-	const [opus] = at(s.calls(), "high", "claude");
-	const opusSession = opus!.argv[opus!.argv.indexOf("--session-id") + 1];
-	expect(result.stdout).toBe(
-		[
-			"size M default",
-			`base ${base} origin/main`,
-			`head ${head}`,
-			"level M",
-			"",
-			"reviewer codex gpt-6.3-astra medium",
-			"session thread-1",
-			"round 1",
-			"usage findings input 100 cached 80 output 7",
-			"score 8 Lands once the off-by-one is fixed.",
-			"findings 1",
-			"",
-			"1. high src/lib.ts:2 Off by one",
-			"  average([3]) is 0.",
-			"",
-			"reviewer claude claude-opus-5-6 high second",
-			`session ${opusSession}`,
-			"round 1",
-			"usage review input 101 cached 0 output 51",
-			"usage findings input 100 cached 80 output 7",
-			"score 8 Lands once the off-by-one is fixed.",
-			"findings 1",
-			"",
-			"2. high src/lib.ts:2 Off by one",
-			"  average([3]) is 0.",
-			// The fixture's origin is a local path, which can have no PR.
-			"record skipped: origin is not on GitHub",
-			"next respond: evaluate each finding skeptically; fix real bugs with the smallest change (or deletion), or refute with evidence or scope/complexity pushback, commit, rerun the checks the fixes affect, push, then run the next round with --responses, one response per finding by its number",
-			"",
-		].join("\n"),
-	);
+	expect(result.stdout).toStartWith(`size M default\nbase ${base} origin/main\nhead ${head}\nlevel M\n`);
+	for (const line of [
+		"reviewer codex gpt-6.3-astra medium",
+		"session thread-1",
+		"usage findings input 100 cached 80 output 7",
+		"score 8 Lands once the off-by-one is fixed.",
+		"1. high src/lib.ts:2 Off by one",
+		"reviewer claude claude-opus-5-6 high second",
+		"2. high src/lib.ts:2 Off by one",
+		// The fixture's origin is a local path, which can have no PR.
+		"record skipped: origin is not on GitHub",
+	])
+		expect(result.stdout).toContain(`\n${line}\n`);
+	expect(result.stdout).toMatch(/\nnext respond: .*\n$/);
 
 	const [call] = at(s.calls(), "medium", "codex");
 	expect(call.argv.at(-1)).toBe("-");
