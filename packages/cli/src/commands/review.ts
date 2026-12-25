@@ -71,8 +71,9 @@ export function registerModels(cli: Cli): void {
 		.summary("Print the harnesses, models, and efforts for a role and size, ranked")
 		.description(
 			"Print the ranked entries for a role and size, the same for every repository unless its AGENTS.md " +
-				"names others. A quest runs on the first code entry that can run; the first two review " +
-				"entries that can run review together. --arm with --cohort prints a writer A/B arm's entry at the " +
+				"names others. A quest runs on the first code entry that can run. The first review entry that " +
+				"can run reviews an XS or S PR; the first two review a larger one, a contributor's, or one that changes " +
+				"workflows, actions, or CODEOWNERS. --arm with --cohort prints a writer A/B arm's entry at the " +
 				"size its cohort enrolls, and refuses an ended cohort.\n\n" +
 				"Prints harness, model, and effort per line, tab-separated; --json prints an array of {harness, " +
 				"model, effort} objects. --route prints each entry's `quest records route` command instead, for the " +
@@ -144,12 +145,14 @@ export function registerReview(cli: Cli): void {
 		.summary("Have a model no weaker than the PR's writers review the committed branch, read-only")
 		.description(
 			"Review the committed, pushed branch, or --pr, against its base, read-only, and set the result as " +
-				"the head's quest review commit status. Two reviewers of different families sit at the PR's size; " +
+				"the head's quest review commit status. An XS or S PR seats one reviewer. A larger one, a contributor's, " +
+				"or one that changes workflows, actions, or CODEOWNERS seats two of different families; " +
 				"`quest models <size> --role review` prints them. Run an installed quest: a PR's own build reviews " +
 				"but records nothing.\n\n" +
 				"Round 1 reads the whole change. A later round takes --responses with your fix or refutation for " +
-				"each finding, then checks those and what changed, and starts Claude only when Codex leaves a finding open. High and medium findings hold the head; notes do " +
-				"not.\n\n" +
+				"each finding, then checks those and what changed, skipping the second reviewer while its last round " +
+				"was clean and the diff touches no new file, unless the PR is a contributor's or changes " +
+				"workflows, actions, or CODEOWNERS. High and medium findings hold the head; notes do not.\n\n" +
 				"The last line names your next step:\n" +
 				"  next respond  Fix or refute the findings, then run again with --responses\n" +
 				"  next done     The head passed\n" +

@@ -816,14 +816,16 @@ fakes("the PR's Models record sizes the review", async () => {
 	const pull: FakePull = { number: 7, body: body("- Size: L", fable) };
 	onGitHub(s.repo, [pull]);
 	try {
-		// Flags override the record: level XS runs Astra low + Opus medium. Each run below reviews at a higher level, since a branch's level never lowers.
+		// Flags override the record: level XS runs Opus medium. Each run below reviews at a higher level, since a branch's level never lowers.
 		const flagged = await quest("--root", s.repo, "review", "--size", "XS", "--exclude-model", "x");
 		expect(flagged.stderr).toBe("");
-		expect(flagged.stdout).toMatch(/^size XS --size\n[\s\S]*\nreviewer \S+ \S+ low\n/);
+		expect(flagged.stdout).toMatch(/^size XS --size\n[\s\S]*\nreviewer claude claude-opus-5-6 medium\n/);
 
-		// The writer's own model may review it: Astra reviews Astra's work (level S: Astra low).
-		pull.body = body("- Size: S", "- Implementer: Codex, gpt-6.3-astra, high effort");
-		expect((await quest("--root", s.repo, "review", "--new")).stdout).toContain("reviewer codex gpt-6.3-astra low\n");
+		// The writer's own model may review it: Opus reviews Opus's work (level S: Opus medium).
+		pull.body = body("- Size: S", "- Implementer: Claude Code, claude-opus-5-6, high effort");
+		expect((await quest("--root", s.repo, "review", "--new")).stdout).toContain(
+			"reviewer claude claude-opus-5-6 medium\n",
+		);
 		// A latest implementer whose model is unknown avoids nothing (level M: Astra medium + Opus high).
 		pull.body = body(fable, "- Implementer: Codex, unknown, unknown effort");
 		expect((await quest("--root", s.repo, "review", "--new")).stdout).toContain(
@@ -872,6 +874,26 @@ fakes("the PR's Models record sizes the review", async () => {
 		const extra = await quest("--root", s.repo, "review", "--new");
 		expect(extra.code).toBe(2);
 		expect(extra.stderr).toContain("names size L extra, not one of");
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("a contributor's XS or S PR seats both reviewers every round, however clean the last", async () => {
+	const s = setup();
+	onGitHub(s.repo, [{ number: 8, body: "Fix it.", author: { login: "stranger", association: "NONE" } }]);
+	stubEnv("FAKE_REPLY", JSON.stringify({ reviewed: true, score: 10, rationale: "Ready.", findings: [] }));
+	try {
+		for (const size of ["XS", "XS", "S"]) {
+			write(s.repo, "src/lib.ts", `// ${s.calls().length}\n`);
+			git(s.repo, "commit", "-qam", "edit");
+			const result = await quest("--root", s.repo, "review", "--size", size, "--json");
+			expect(result.code, result.stderr).toBe(0);
+			expect((JSON.parse(result.stdout) as { rounds: Round[] }).rounds).toMatchObject([
+				{ reviewer: "claude", unchanged: false, securityPass: "clear" },
+				{ reviewer: "codex", seat: "second", unchanged: false, securityPass: "clear" },
+			]);
+		}
 	} finally {
 		unstubAllGlobals();
 	}

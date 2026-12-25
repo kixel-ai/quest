@@ -630,7 +630,14 @@ fakes(
 			expect(s.calls()).toHaveLength(calls);
 			expect(writes.posts).toHaveLength(3);
 			expect(writes.posts[2]!.runs).toMatchObject([
-				{ number: 8, outcome: "passed", rounds: [{ harness: "codex", round: 2 }], unneeded: { harness: "claude" } },
+				{
+					number: 8,
+					outcome: "passed",
+					rounds: [
+						{ harness: "codex", round: 2 },
+						{ harness: "claude", round: 2 },
+					],
+				},
 			]);
 			expect(codex(writes.posts[1]!.outcomes)).toEqual([
 				{
@@ -857,7 +864,7 @@ fakes("only every reviewer's own clear on the exact head and body clears a contr
 			}),
 		);
 		const split = await run();
-		expect(split.rounds.map((round) => round.securityPass)).toEqual(["failed", "clear"]);
+		expect(split.rounds.map((round) => round.securityPass)).toEqual(["clear", "failed"]);
 		expect(split.description).toContain("security failed");
 	} finally {
 		unstubAllGlobals();
@@ -885,7 +892,7 @@ fakes("only the reviewer that raised a contributor's Security pass finding settl
 		stubEnv("FAKE_REPLY", reply(threat("Claude")));
 		await run();
 		expect(writes.statuses.at(-1)!.description).toContain("security failed");
-		write(s.repo, ".tmp/responses.md", "1. No attack, says Codex's answer.\n2. No attack, says Claude's answer.\n");
+		write(s.repo, ".tmp/responses.md", "1. No attack, says Claude's answer.\n2. No attack, says Codex's answer.\n");
 		const responses = ["--responses", join(s.repo, ".tmp", "responses.md")];
 		// Codex takes back its own, which clears neither Claude's finding nor the head.
 		const kept = { ...threat("Claude"), carries: 1 };
@@ -899,12 +906,12 @@ fakes("only the reviewer that raised a contributor's Security pass finding settl
 		);
 		const second = await run(...responses);
 		expect(second.rounds).toMatchObject([
-			{ securityPass: "clear", findings: [], earlier: { findings: [{ number: 1, title: threat("Codex").title }] } },
 			{
 				securityPass: "failed",
 				findings: [{ title: kept.title }],
-				earlier: { findings: [{ number: 2, title: kept.title, disposition: "open" }] },
+				earlier: { findings: [{ number: 1, title: kept.title, disposition: "open" }] },
 			},
+			{ securityPass: "clear", findings: [], earlier: { findings: [{ number: 2, title: threat("Codex").title }] } },
 		]);
 		expect(writes.statuses.at(-1)!.description).toContain("security failed: findings open");
 		expect(second.prompts).toHaveLength(2);
@@ -950,18 +957,18 @@ fakes(
 			expect(excluded.stderr).toContain("claude raised a Security pass: finding only it settles");
 			expect(excluded.prompts).toEqual([]);
 
-			// Codex settles its own before Claude's limit stops the run, which seats no backup in its place.
+			// Claude's limit stops the run, which seats no backup in its place.
 			stubEnv("FAKE_LIMITED", "claude");
 			const limited = await run(...responses);
 			expect(limited.code, limited.stderr).toBe(3);
 			expect(s.calls().filter((call) => call.argv.includes("--agent"))).toEqual([]);
 			stubEnv("FAKE_LIMITED", "");
 
-			// Claude in the first seat still settles its own finding alone.
+			// Codex in the first seat still settles its own finding alone.
 			stubEnv("FAKE_DISPOSITION", "refuted");
 			stubEnv("FAKE_CODEX_REPLY", reply());
 			stubEnv("FAKE_REPLY", reply());
-			const swapped = await run(...responses, "--model", "claude-opus-5-6");
+			const swapped = await run(...responses, "--model", "gpt-6.3-astra");
 			expect(swapped.code, swapped.stderr).toBe(0);
 			expect(swapped.prompts).toHaveLength(2);
 			for (const { argv, stdin } of swapped.prompts) {

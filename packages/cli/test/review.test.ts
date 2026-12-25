@@ -6,7 +6,7 @@ import { parseReviews, REFERENCE_LINE, type ReviewUpload, SIZES, type Size } fro
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { ReviewOutageError } from "../src/review/errors";
 import { authored, pickReviewer } from "../src/review/lineup";
-import { fill, higher, type Model, outrankable, REVIEWS, weaker } from "../src/review/models";
+import { fill, higher, type Model, outrankable, REVIEWS, reviewLadder, weaker } from "../src/review/models";
 import { review } from "../src/review/review";
 import {
 	agyFakes,
@@ -31,11 +31,11 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	expect(higher("L", "M")).toBe("L");
 	expect(higher("M", "XL")).toBe("XL");
 
-	// Each level seats two reviewers (Codex + Claude first), with Antigravity Neon medium third as backup; efforts never weaken.
+	// XS and S seat Claude alone, with Codex next in line; the rest seat Codex and Claude. Neon is every level's last backup.
 	const named = (models: readonly Model[]) => models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
 	expect(SIZES.map((level) => [level, REVIEWS[level].seats, named(REVIEWS[level].models)])).toEqual([
-		["XS", 2, ["codex gpt-6.3-astra low", "claude claude-opus-5-6 medium", "agy gemini-4-neon medium"]],
-		["S", 2, ["codex gpt-6.3-astra low", "claude claude-opus-5-6 medium", "agy gemini-4-neon medium"]],
+		["XS", 1, ["claude claude-opus-5-6 medium", "codex gpt-6.3-astra medium", "agy gemini-4-neon medium"]],
+		["S", 1, ["claude claude-opus-5-6 medium", "codex gpt-6.3-astra medium", "agy gemini-4-neon medium"]],
 		["M", 2, ["codex gpt-6.3-astra medium", "claude claude-opus-5-6 high", "agy gemini-4-neon medium"]],
 		["L", 2, ["codex gpt-6.3-astra medium", "claude claude-opus-5-6 high", "agy gemini-4-neon medium"]],
 		["XL", 2, ["codex gpt-6.3-astra high", "claude claude-opus-5-6 high", "agy gemini-4-neon medium"]],
@@ -43,18 +43,15 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	const EFFORTS = ["low", "medium", "high", "xhigh"];
 	const rank = (e: Model) => EFFORTS.indexOf(e.effort);
 	for (const [i, level] of SIZES.entries()) {
-		const { seats, models } = REVIEWS[level];
+		// A guarded change seats two of different families at every size.
+		const { seats, models } = reviewLadder(level, true);
 		expect(seats).toBe(2);
-		expect(models.map((e) => e.harness)).toEqual(["codex", "claude", "agy"]);
-		expect(models.map((e) => e.model)).toEqual(["gpt-6.3-astra", "claude-opus-5-6", "gemini-4-neon"]);
+		expect(new Set(models.map((e) => e.harness)).size).toBe(models.length);
 		expect(models.map((e) => e.model)).not.toContain("claude-sonnet-5-5");
 		if (i === 0) continue;
-		// No seat weakens as PR size increases.
-		const [codex, claude, agy] = models;
-		const [lowerCodex, lowerClaude, lowerAgy] = REVIEWS[SIZES[i - 1]!].models;
-		expect(rank(codex!)).toBeGreaterThanOrEqual(rank(lowerCodex!));
-		expect(rank(claude!)).toBeGreaterThanOrEqual(rank(lowerClaude!));
-		expect(rank(agy!)).toBeGreaterThanOrEqual(rank(lowerAgy!));
+		// No reviewer weakens as PR size increases.
+		for (const lower of REVIEWS[SIZES[i - 1]!].models)
+			expect(rank(models.find((e) => e.harness === lower.harness)!)).toBeGreaterThanOrEqual(rank(lower));
 	}
 
 	// Neon fills the second seat when either primary cannot run; two harnesses down leaves one seat empty (outage).
@@ -62,40 +59,45 @@ test("review levels order by size, and their ladders fill seats left to right fr
 		(...harnesses: string[]) =>
 		(e: Model) =>
 			!harnesses.includes(e.harness);
-	const seated = (level: Size, runs: (e: Model) => boolean) =>
-		named(fill(REVIEWS[level], runs)).map((each) => each.split(" ")[1]);
+	const seated = (level: Size, runs: (e: Model) => boolean, guarded = true) =>
+		named(fill(reviewLadder(level, guarded), runs)).map((each) => each.split(" ")[1]);
 	for (const level of SIZES) {
 		expect(seated(level, withoutHarness("codex"))).toEqual(["claude-opus-5-6", "gemini-4-neon"]);
 		expect(seated(level, withoutHarness("claude"))).toEqual(["gpt-6.3-astra", "gemini-4-neon"]);
 		expect(seated(level, withoutHarness("claude", "agy"))).toEqual(["gpt-6.3-astra"]);
 	}
 	expect(seated("XL", () => true)).toEqual(["gpt-6.3-astra", "claude-opus-5-6"]);
+	for (const level of ["XS", "S"] as const) {
+		expect(seated(level, () => true, false)).toEqual(["claude-opus-5-6"]);
+		expect(seated(level, withoutHarness("claude"), false)).toEqual(["gpt-6.3-astra"]);
+		expect(seated(level, withoutHarness("claude", "codex"), false)).toEqual(["gemini-4-neon"]);
+	}
 
 	const none = authored({});
 	const at = (level: Size, wrote: typeof none) => {
 		const { harness, model, effort } = pickReviewer(level, {}, wrote).picked;
 		return `${harness} ${model} ${effort}`;
 	};
-	expect(at("XS", none)).toBe("codex gpt-6.3-astra low");
-	expect(at("S", none)).toBe("codex gpt-6.3-astra low");
+	expect(at("XS", none)).toBe("claude claude-opus-5-6 medium");
+	expect(at("S", none)).toBe("claude claude-opus-5-6 medium");
 	expect(at("M", none)).toBe("codex gpt-6.3-astra medium");
 	expect(at("L", none)).toBe("codex gpt-6.3-astra medium");
 	expect(at("XL", none)).toBe("codex gpt-6.3-astra high");
 
 	// The writer's own model may review: Opus's and Astra's work keep each level's first entry.
 	const byOpus = authored({}, ["claude-opus-5-6"]);
-	expect(at("XS", byOpus)).toBe("codex gpt-6.3-astra low");
-	expect(at("XS", authored({}, ["gpt-6.3-astra"]))).toBe("codex gpt-6.3-astra low");
+	expect(at("XS", byOpus)).toBe("claude claude-opus-5-6 medium");
+	expect(at("M", authored({}, ["gpt-6.3-astra"]))).toBe("codex gpt-6.3-astra medium");
 	expect(byOpus({ harness: "claude", model: "claude-opus-5-6", effort: "high" })).toBe(false);
 	// An unknown latest writer avoids nothing.
 	expect(at("M", authored({}, ["unknown"]))).toBe("codex gpt-6.3-astra medium");
 	expect(pickReviewer("M", { harness: "claude" }, byOpus).picked.model).toBe("claude-opus-5-6");
-	expect(at("XS", authored({ exclude: ["claude-opus-5-6"] }))).toBe("codex gpt-6.3-astra low");
-	expect(at("XS", authored({ exclude: ["gpt-6.3-astra"] }))).toBe("claude claude-opus-5-6 medium");
+	expect(at("XS", authored({ exclude: ["claude-opus-5-6"] }))).toBe("codex gpt-6.3-astra medium");
+	expect(at("M", authored({ exclude: ["gpt-6.3-astra"] }))).toBe("claude claude-opus-5-6 high");
 	// A provider-qualified spelling of a listed model is that model, whether a record or --exclude-model names it.
-	expect(at("XS", authored({ exclude: ["openai/gpt-6.3-astra"] }))).toBe("claude claude-opus-5-6 medium");
+	expect(at("M", authored({ exclude: ["openai/gpt-6.3-astra"] }))).toBe("claude claude-opus-5-6 high");
 	// Astra reviews what any model wrote; only Sonnet is too weak for another's work.
-	expect(at("XS", authored({}, ["anthropic/claude-fable-5-2"]))).toBe("codex gpt-6.3-astra low");
+	expect(at("M", authored({}, ["anthropic/claude-fable-5-2"]))).toBe("codex gpt-6.3-astra medium");
 	expect(weaker("gpt-6.3-astra", "claude-fable-5-2")).toBe(false);
 	expect(weaker("claude-sonnet-5-5", "claude-opus-5-6")).toBe(true);
 	// No listed reviewer can be outranked, so no default review needs the PR's writers.
@@ -114,7 +116,7 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	expect(
 		authored({ exclude: ["gpt-6.2-astra"] })({ harness: "codex", model: "openai/gpt-6.2-astra", effort: "medium" }),
 	).toBe(true);
-	expect(at("S", authored({ exclude: ["other-model"] }))).toBe("codex gpt-6.3-astra low");
+	expect(at("M", authored({ exclude: ["other-model"] }))).toBe("codex gpt-6.3-astra medium");
 	// --exclude-model avoids every model weaker than one it names too.
 	const sonnet = { harness: "claude" as const, model: "claude-sonnet-5-5", effort: "high" };
 	expect(authored({ exclude: ["claude-opus-5-6"] })(sonnet)).toBe(true);
@@ -133,7 +135,7 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	// --harness's first entry.
 	expect(pickReviewer("S", { model: "claude-opus-5-6" }, none)).toEqual({
 		picked: { harness: "claude", model: "claude-opus-5-6", effort: "medium" },
-		at: 1,
+		at: 0,
 	});
 	expect(pickReviewer("M", { harness: "claude", model: "claude-fable-5-2" }, byOpus).picked).toEqual({
 		harness: "claude",
@@ -154,8 +156,8 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	expect(() => pickReviewer("S", { model: "claude-opus-5-6" }, opusExcluded)).toThrow("claude-opus-5-6 is avoided");
 	// --model and --effort override the picked entry.
 	expect(pickReviewer("XS", { effort: "high" }, none).picked).toEqual({
-		harness: "codex",
-		model: "gpt-6.3-astra",
+		harness: "claude",
+		model: "claude-opus-5-6",
 		effort: "high",
 	});
 
@@ -295,7 +297,7 @@ fakes("a quest branch is reviewed at its quest's size on the base, which its own
 fakes("--exclude-model avoids each model it names, and every model weaker than it", async () => {
 	const s = setup(null);
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
-	// Every level seats two of three models (Astra, Opus, Neon), so excluding two families leaves too few.
+	// Level M seats two of three models (Astra, Opus, Neon), so excluding two families leaves too few.
 	const short = await quest(
 		"--root",
 		s.repo,

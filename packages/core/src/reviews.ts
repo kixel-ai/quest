@@ -186,7 +186,7 @@ export interface ReviewedRun extends RunFields {
 	level?: Size;
 	disputes?: PostedDispute[];
 	checkpoint?: PostedCheckpoint;
-	/** The level's second reviewer, when the run never started it since the first left no finding open. */
+	/** The level's second reviewer, when the run never started it since its last clean round covers the change's files. */
 	unneeded?: PostedModel;
 }
 

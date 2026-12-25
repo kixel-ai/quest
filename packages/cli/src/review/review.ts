@@ -10,8 +10,9 @@
 // the author refuted with evidence does not recur.
 //
 // The first seat settles every open finding, but a contributor's security
-// findings, which the reviewer that raised each settles. The second reviews on
-// its own, and later rounds skip it once Codex leaves no finding open.
+// findings, which the reviewer that raised each settles. A level with a second
+// seat reviews there on its own, and later rounds skip it while its last round
+// was clean and the change touches no new file.
 
 import { mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
@@ -36,7 +37,7 @@ import type { HarnessName } from "./harness";
 import { DIFF_FLAGS, emptyTree, present, rawDiff, requireAttrSource } from "./history";
 import { baseRules, questOf } from "./instructions";
 import { authored, seating } from "./lineup";
-import { fill, higher, type Model, outrankable, REVIEWS, type ReviewModel } from "./models";
+import { fill, higher, type Model, outrankable, REVIEWS, type ReviewModel, reviewLadder } from "./models";
 import {
 	type Copy,
 	copyOf,
@@ -54,15 +55,16 @@ import { workspace } from "./process";
 import { BODY_LIMIT, contributorPrompt } from "./prompt";
 import type { Opening } from "./round";
 import {
-	continues,
 	matchesSeat,
 	type Open,
+	repeats,
 	runSeats,
 	type Seat,
 	type Seated,
 	SeatFailure,
 	seatsFor,
 	sessionIn,
+	sparable,
 } from "./seats";
 import { floorPlanned, recordedSize, reviewSize, type Sized } from "./size";
 import { continued, holds, landedFor, reviewState, type Session, type State, samePull } from "./state";
@@ -109,10 +111,10 @@ async function detachedReview(
 }
 
 /**
- * Review the checkout's committed branch: a round of its level's first seat, then of the second unless Codex settled
- * every finding ({@link runSeats}), or only `--harness`'s, each resuming its session on the branch unless `fresh`. The
- * first failure stops the run, saving no round. An unavailable or declining reviewer gives way to the next eligible
- * model.
+ * Review the checkout's committed branch: a round of each of its level's seats ({@link runSeats}), less a second one
+ * its last clean round spares ({@link sparable}), or only `--harness`'s, each resuming its session on the branch unless
+ * `fresh`. The first failure stops the run, saving no round. An unavailable or declining reviewer gives way to the next
+ * eligible model.
  *
  * The level is the head's size, and never lower than the branch's earlier runs reviewed at.
  */
@@ -253,12 +255,14 @@ async function reviewHead(
 	if (moved) requireAttrSource();
 	const sized = resize ? floorPlanned(root, resolved, change) : resolved;
 
+	const { files, rules, guarded } = baseRules(root, baseSha, mergeBase, head);
+	const both = contributor !== null || guarded;
+
 	// Accepting runs no reviewer, so it picks none. Otherwise the flags, avoided models, and missing `--responses`
 	// are checked before any reviewer starts.
 	if (options.accept === undefined)
-		plan(fill(seating(levelAt(sized.size), options, avoided).ladder, (entry) => !avoided(entry)));
+		plan(fill(seating(levelAt(sized.size), options, avoided, both).ladder, (entry) => !avoided(entry)));
 
-	const { files, rules, protectedPaths } = baseRules(root, baseSha, mergeBase, head);
 	// Digests of content only, so a base that moved without changing them restates nothing.
 	const given = {
 		instructions: digest(JSON.stringify(files)),
@@ -389,24 +393,22 @@ async function reviewHead(
 			sized,
 		);
 		const needed = levelAt(acceptSized.size);
-		// Every level seats two, so only the level each round ran at shows a higher rung, as after a resize or a lone
+		const required = reviewLadder(needed, both).seats;
+		// Levels can seat as many, so only the level each round ran at shows a higher rung, as after a resize or a lone
 		// run that raised the floor, never reviewed the head with that seat.
 		const below = accepting
 			.map((session) => session.rounds.at(-1)!)
 			.find((round) => round.alone !== true && SIZES.indexOf(round.level) < SIZES.indexOf(needed));
 		if (below !== undefined)
 			throw new ReviewInputError(`a head at level ${needed} was last reviewed at level ${below.level}; ${retry}`);
-		const missing = EXTRA_SEATS.slice(0, REVIEWS[needed].seats - 1).find(
+		const missing = EXTRA_SEATS.slice(0, required - 1).find(
 			(seat) => seat !== unneeded?.seat && !last.some((round) => round.seat === seat),
 		);
 		if (missing !== undefined)
 			throw new ReviewInputError(
 				`a head at level ${needed} needs its ${missing} reviewer's round before its findings are accepted; ${retry}`,
 			);
-		if (
-			REVIEWS[needed].seats > 1 &&
-			!accepting.some((session) => session.seat === undefined && !session.rounds.at(-1)!.alone)
-		)
+		if (required > 1 && !accepting.some((session) => session.seat === undefined && !session.rounds.at(-1)!.alone))
 			throw new ReviewInputError(
 				"the level's first reviewer must review this head without --harness before acceptance",
 			);
@@ -488,7 +490,8 @@ async function reviewHead(
 		};
 	}
 
-	const lineup = seating(level, options, avoided);
+	const lineup = seating(level, options, avoided, both);
+	const required = reviewLadder(level, both).seats;
 	const skipped: Skip[] = [];
 	const messages: string[] = [];
 	const failed = (entry: Model) => down.get(entry.harness) ?? passedOver.get(canonicalModel(entry.model));
@@ -528,29 +531,24 @@ async function reviewHead(
 			return reason === null ? [] : [{ harness: each.harness, model: each.model, effort: each.effort, reason }];
 		}),
 	});
-	const both = contributor !== null || protectedPaths;
 	const planned = plan(seat());
 	const { seats } = planned;
 	const [pick, second] = seats as [Seat, Seat?];
-	/**
-	 * The second seat a round of `pick` that leaves no finding open passes the head without, held by whoever last filled
-	 * it, a backup included: only Codex's round does, after one both reviewed, with neither starting a new session.
-	 */
-	const sparable =
-		second !== undefined &&
-		auto &&
-		!both &&
-		pick.reviewer.harness === "codex" &&
-		continues(shared, pick) &&
-		pick.session!.rounds.some((each) => !each.alone)
+	// The second seat this run can do without, held by whoever last filled it, a backup included.
+	const spare =
+		second !== undefined && auto && !both
 			? order
+					.filter((reviewer) => reviewer.harness !== pick.reviewer.harness)
 					.map((reviewer): Seat => ({ ...second, reviewer, session: sessionIn(sessions, reviewer, second.seat) }))
-					.find((each) => continues(shared, each))
+					.find((each) => sparable(shared, each))
 			: undefined;
+	// It stays seated, so no backup for the pick doubles its model.
+	if (spare) seats[1] = spare;
+	// A round of this very change repeats for free, so it counts as run.
+	const running = spare && !repeats(shared, spare) ? [pick] : seats;
 	let done: Seated[];
-	// A replay has one source diff, which every seat read but one its head passed without.
+	// A replay has one source diff, which every seat read but one spared.
 	const source = pick.session?.rounds.at(-1);
-	const replayed = [pick, sparable ?? second].filter((each) => each !== undefined);
 	const replayable = (each: Seat) => {
 		const previous = each.session?.rounds.at(-1);
 		return (
@@ -565,16 +563,16 @@ async function reviewHead(
 	if (
 		source &&
 		source.head !== head &&
-		seats.length === REVIEWS[level].seats &&
+		seats.length === required &&
 		(pull === undefined || writerPR) &&
 		tallies.every((tally) => openCount(tally) === 0) &&
 		replayable(pick) &&
-		replayed.every((each) => replayable(each) || (!source.alone && each === sparable)) &&
+		seats.every((each) => replayable(each) || each === spare) &&
 		present(root, source.mergeBase) &&
 		rawDiff(root, source.mergeBase, source.head) === rawDiff(root, mergeBase, head)
 	) {
 		replay = { head: source.head, mergeBase: source.mergeBase };
-		done = replayed.filter(replayable).map(({ session }) => ({
+		done = seats.filter(replayable).map(({ session }) => ({
 			session: session!,
 			round: { ...session!.last, size: sized.size, sizeFrom: sized.from, usage: [], unchanged: true },
 		}));
@@ -582,7 +580,7 @@ async function reviewHead(
 		try {
 			done = await runSeats(
 				{ ...shared, level, routing },
-				seats,
+				running,
 				options.responses,
 				options.signal,
 				(failedSeat, error) => {
@@ -608,7 +606,6 @@ async function reviewHead(
 					seats[seats.indexOf(failedSeat)] = replacement;
 					return replacement;
 				},
-				sparable,
 			);
 		} catch (error) {
 			if (error instanceof SeatFailure) {
@@ -625,17 +622,9 @@ async function reviewHead(
 			throw error;
 		}
 	}
-	// Codex settled what the seat the run did without left open, so its session keeps none.
-	const spared = done.length < seats.length ? sparable : undefined;
+	const spared = done.length < seats.length ? spare : undefined;
 	const unneeded: Unneeded | undefined = spared && { ...spared.reviewer, seat: spared.seat! };
-	const kept = spared
-		? [
-				{
-					...spared.session!,
-					rounds: [...spared.session!.rounds.slice(0, -1), { ...spared.session!.rounds.at(-1)!, findings: [] }],
-				},
-			]
-		: planned.kept;
+	const kept = spared ? [spared.session!] : planned.kept;
 	const { unneeded: _, ...first } = done[0]!.session;
 	done[0] = { ...done[0]!, session: { ...first, ...(unneeded && { unneeded }) } };
 	const rounds = done.map((each) => each.round);
@@ -664,7 +653,7 @@ async function reviewHead(
 	store(null);
 	return {
 		rounds,
-		...(unneeded ? { unneeded } : rounds.length < REVIEWS[level].seats && { partial: true }),
+		...(unneeded ? { unneeded } : rounds.length < required && { partial: true }),
 		tallies: after,
 		level,
 		skipped,

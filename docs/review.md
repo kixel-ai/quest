@@ -8,18 +8,20 @@ later PR that reuses the branch's name from the base, or any PR after one whose 
 `held` when that is why. It needs Git 2.41 or later, whose `--attr-source` keeps a head's
 `.gitattributes` from hiding its hunks from the diffs it writes for
 reviewers, and is a usage error
-before it, except when accepting the same head. Every level seats two
-reviewers of different families, Codex and Claude Code first, with Antigravity
-Neon as a backup when either primary seat cannot run (missing, logged out, or at
-its usage limit) or explicitly declines with `reviewed=false`:
+before it, except when accepting the same head. `XS` and `S` seat one reviewer, and
+`M` and up two of different families. A contributor's PR, and one that touches
+`.github/workflows/`, `.github/actions/`, or a `CODEOWNERS` file GitHub reads, is
+guarded: it seats two at every size. The next model in the level's order fills in
+for one that cannot run (missing, logged out, or at its usage limit) or
+explicitly declines with `reviewed=false`:
 
-| Level | Codex | Claude Code | Backup (Antigravity) |
-|---|---|---|---|
-| `XS` | `gpt-6.3-astra` low | `claude-opus-5-6` medium | `gemini-4-neon` medium |
-| `S` | `gpt-6.3-astra` low | `claude-opus-5-6` medium | `gemini-4-neon` medium |
-| `M` | `gpt-6.3-astra` medium | `claude-opus-5-6` high | `gemini-4-neon` medium |
-| `L` | `gpt-6.3-astra` medium | `claude-opus-5-6` high | `gemini-4-neon` medium |
-| `XL` | `gpt-6.3-astra` high | `claude-opus-5-6` high | `gemini-4-neon` medium |
+| Level | Seats | First | Second | Third |
+|---|---|---|---|---|
+| `XS` | 1, or 2 guarded | Claude Code `claude-opus-5-6` medium | Codex `gpt-6.3-astra` medium | Antigravity `gemini-4-neon` medium |
+| `S` | 1, or 2 guarded | Claude Code `claude-opus-5-6` medium | Codex `gpt-6.3-astra` medium | Antigravity `gemini-4-neon` medium |
+| `M` | 2 | Codex `gpt-6.3-astra` medium | Claude Code `claude-opus-5-6` high | Antigravity `gemini-4-neon` medium |
+| `L` | 2 | Codex `gpt-6.3-astra` medium | Claude Code `claude-opus-5-6` high | Antigravity `gemini-4-neon` medium |
+| `XL` | 2 | Codex `gpt-6.3-astra` high | Claude Code `claude-opus-5-6` high | Antigravity `gemini-4-neon` medium |
 
 On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
@@ -42,21 +44,20 @@ status, and prints `record skipped:` telling you to rerun with an installed
 `quest`. `quest merge` run that way refuses.
 
 Each reviewer reads the change alone and never sees the other's new findings, which
-all go to the writer. Round 1, a review session's first with both reviewers, always runs both,
-side by side when no earlier finding is left to
-settle. In a later round Codex goes first, and Claude runs only when Codex leaves a finding
-open. A clean Codex round passes the head alone, and the report's `not needed`
-line, `unneeded` in `--json`, and the posted run name the reviewer it spared, which
-is Neon when it last filled Claude's seat.
-Both reviewers run every round on a contributor's PR, on one that touches
-`.github/workflows/` or `.github/actions/`, and when Neon holds Codex's seat.
-Anything that starts a new session, such as `--new` or a level that seats
-another model or effort, starts again at Round 1; a `--harness` run is no Round 1. The first
+all go to the writer. Two seats run side by side when no earlier finding is left to
+settle; otherwise the second starts once the first settled them.
+
+The first seat reads every changed diff. A later round skips the second seat while
+its own last round left no finding open and the PR's diff touches no file outside
+those that round's diff did, whatever the first seat finds. The report's `not needed`
+line, `unneeded` in `--json`, and the posted run name the reviewer skipped, which
+is the backup when it last filled the seat. A new file in the diff brings the second
+seat back, and so does anything that starts it a new session, such as `--new`, changed
+base instructions, or a level that seats it at another model or effort. A guarded PR never skips a seat. The first
 reviewer to fail, such as on a usage limit, stops the other, and the round
 saves none.
 
-When a seat that must run has no reviewer (so even with the Neon backup a seat stays
-empty), the run fails as an outage, exiting 3 with its error. Besides explicit declines,
+When a seat that must run has no reviewer, even with the backups, the run fails as an outage, exiting 3 with its error. Besides explicit declines,
 Quest recognizes failures reported by the CLI or provider before any finding
 is saved, including a CLI that is not
 installed, logged out, or has its login rejected, or sent to a gateway with no
@@ -106,7 +107,7 @@ a listed model by any spelling too. A `--harness` run cannot certify a multi-sea
 Run again without `--harness` to complete the review. It keeps the other
 reviewers' sessions for the pick's next run, and refuses while one has
 findings to settle, so a head never passes one reviewer alone while the other's
-findings are open. Every level seats one model of each family, so excluding either family's model is an error unless `--harness` names the other. The reviewer reaches its model as the user's own CLI does:
+findings are open. Excluding so many models that too few are left to fill the level's seats is an error unless `--harness` names one. The reviewer reaches its model as the user's own CLI does:
 Claude Code keeps `ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS`, and its
 cloud providers' `CLAUDE_CODE_USE_*` switches and settings, so a gateway such
 as CLIProxyAPI, Bedrock, Vertex, or Foundry works, and Codex keeps
@@ -226,7 +227,7 @@ so there Claude Code runs without it, in `dontAsk` mode for every PR.
 
 ### Settling earlier findings
 
-The first seat's next round settles every open finding, Claude's included. One it keeps
+The first seat's next round settles every open finding, the second's included. One it keeps
 open still counts for the reviewer that raised it, and the report ends its line
 with `(raised by claude second)`. On a contributor's PR, only the reviewer that
 raised a `Security pass:` finding settles it, whatever seat it sits in, so no
@@ -248,7 +249,7 @@ responses. A round that would check the head the last round reviewed — or, on 
 or verified writer PR, a clean rebase or base merge whose raw
 diff from its merge base is identical (with matching instructions and `REVIEW.md`) — when that
 round found nothing, runs no reviewer and repeats that round, marked `unchanged` (contributor
-PRs always run a fresh security pass on any moved head). A pass that did not need Claude repeats without it.
+PRs always run a fresh security pass on any moved head). A pass that skipped its second seat repeats without it.
 A refutation stands only
 when it cites evidence the reviewer can check. Findings are numbered across the
 reviewers, in the order the round printed them. The prompt numbers the last
@@ -300,7 +301,7 @@ change cannot instruct its own reviewer. Quest's shared review rules always come
 stance; the base's `REVIEW.md` is optional, adds repo-specific rules, and takes
 precedence where they conflict.
 
-It prints the size and its source, base, and head; the `level`; a `not needed` line when a clean Codex round spared the second reviewer; then for each reviewer its
+It prints the size and its source, base, and head; the `level`; a `not needed` line when the round skipped the second reviewer; then for each reviewer its
 harness, model, and effort, session, round,
 an `unchanged` line for a repeated round, or an `accepted` line for a round `--accept` repeats, a `usage` line per turn (input tokens, the part read from the prompt cache, and output),
 the score, a `recommendation` line when the reviewer would build it another way, the
@@ -320,7 +321,7 @@ them, so keep them in a writer PR's `## Review`, which `quest next` holds until 
 `Maintainer:` entry settles it. The maintainer settles each. Last
 come a `record` line and a `next` line. `--json` prints one object with
 `rounds`, one per reviewer, `tallies`, every reviewer's findings across the
-branch's rounds, `level`, `skipped`, `unneeded`, the reviewer a clean Codex round spared or null,
+branch's rounds, `level`, `skipped`, `unneeded`, the second reviewer the round skipped or null,
 `decisions`, the branch's flagged decisions, `accepted`, the acceptance reason under `--accept` or null, `record`, and
 `next`.
 
@@ -428,12 +429,12 @@ A head's level comes from the PR's size alone, whatever it changes. A change to 
 either side of a rename, is protected, since workflows and actions run on a PR's
 branch with the repository's secrets, where a mistake can leak them before any
 check catches it. The land gate holds a protected head until a `quest review` of
-its own diff passes, and both reviewers read it; no other path is held, and no repository file changes the
+its own diff passes, and two reviewers read it at every size. A `CODEOWNERS` change also seats two, but no other path is held, and no repository file changes the
 list.
 
 In an interactive `/quest-run` session (unless `CONTRIBUTING.md` opts out), clean write-access and reviewed `security-pass exempt` bot PRs auto-merge without a pick unless they hit an `Ask first` gate (irreversible/high-blast-radius changes, dramatic changes in direction, or hard stops); `/quest-run` carries active picks and prompts only when maintainer attention is genuinely needed.
 
-Every level seats two reviewers, though after Round 1 a clean Codex round passes a head alone. The seat past the first is marked `second` (or `third` in historical
+The seat past the first is marked `second` (or `third` in historical
 records), in a review track of its own, and a seat whose
 model changes starts a new review session.
 `--model` and `--effort` override the entry they name (the first unless
@@ -447,7 +448,7 @@ runs no reviewer: it repeats each reviewer's last round of
 the last reviewed diff against this base, sets the `quest review` status to
 `success` with `findings accepted`, and queues the rounds with each finding
 deferred for the given reason on every PR holding it. It is a usage error when no round
-reviewed that diff, when a level lacks its second reviewer's
+reviewed that diff, when a level that needs a second reviewer lacks its
 round, when a round not run alone under `--harness` ran at a lower level than
 the head needs, as after a resize or a lone `--harness` run that raised the
 level, which takes another review, or when there is no open finding. A lone `--harness` run cannot stand in for the level's first seat.

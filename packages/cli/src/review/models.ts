@@ -83,20 +83,25 @@ export interface Ladder<T extends Model = Model> {
 }
 
 /**
- * The review ladder: every level seats two reviewers of different families, Codex and Claude first, with Antigravity
- * Neon third as a backup when either primary seat cannot run (missing, logged out, or at its usage limit); fewer than
- * two runnable models is still an outage. M upgrades the cheaper Opus seat to `high` (`xhigh` `/code-review` runs
- * burned disproportionate quota), Astra stays one rung leaner on S/L/XL where `high`/`xhigh` reviews cost 5–10× Opus
- * per subscription dollar without cutting escapes, and Neon backup stays at `medium` where `high` burned 10–15× Opus
- * with ~20% escapes. Most of Sonnet's findings were refuted, so it never reviews.
+ * The review ladder. A writer's XS or S PR seats Opus alone, since Astra there cost 8× as much per fix and most of its
+ * findings were refuted; {@link reviewLadder} seats two on a guarded one. M and up seat two reviewers of different
+ * families, Codex and Claude. The models past the seats are backups for one that cannot run (missing, logged out, or at
+ * its usage limit); fewer runnable models than seats is an outage. M upgrades the cheaper Opus seat to `high` (`xhigh`
+ * `/code-review` runs burned disproportionate quota), Astra stays one rung leaner on L/XL where `high`/`xhigh` reviews
+ * cost 5–10× Opus per subscription dollar without cutting escapes, and Neon backup stays at `medium` where `high` burned
+ * 10–15× Opus with ~20% escapes. Most of Sonnet's findings were refuted, so it never reviews.
  */
 export const REVIEWS: Record<Size, Ladder<ReviewModel>> = {
-	XS: { seats: 2, models: [astra("low"), opus("medium"), neon("medium")] },
-	S: { seats: 2, models: [astra("low"), opus("medium"), neon("medium")] },
+	XS: { seats: 1, models: [opus("medium"), astra("medium"), neon("medium")] },
+	S: { seats: 1, models: [opus("medium"), astra("medium"), neon("medium")] },
 	M: { seats: 2, models: [astra("medium"), opus("high"), neon("medium")] },
 	L: { seats: 2, models: [astra("medium"), opus("high"), neon("medium")] },
 	XL: { seats: 2, models: [astra("high"), opus("high"), neon("medium")] },
 };
+
+/** `level`'s ladder, seating two when `guarded`: a contributor's PR, or a change to a protected path or the code owners. */
+export const reviewLadder = (level: Size, guarded: boolean): Ladder<ReviewModel> =>
+	guarded ? { ...REVIEWS[level], seats: 2 } : REVIEWS[level];
 
 /** The first of `ladder`'s models `runs` allows, in priority order, up to its seats; fewer when too few can run. */
 export const fill = <T extends Model>(ladder: Ladder<T>, runs: (entry: T) => boolean): T[] =>

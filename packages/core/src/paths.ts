@@ -16,6 +16,12 @@ export const PROTECTED: readonly ProtectedPath[] = [
 	{ pattern: ".github/actions/", reason: "actions run in workflows with the repository's secrets" },
 ];
 
+/** Where GitHub reads a repository's code owners. */
+const CODEOWNERS: readonly string[] = ["CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS"];
+
+/** Whether `paths`, which must list both sides of a rename, name a file that sets the repository's code owners. */
+export const changesCodeowners = (paths: readonly string[]): boolean => paths.some((path) => CODEOWNERS.includes(path));
+
 /** Each of `paths` a {@link PROTECTED} pattern matches, with that pattern, in `paths`' order. */
 export function protectedHits(paths: readonly string[]): { path: string; rule: ProtectedPath }[] {
 	return paths.flatMap((path) => {

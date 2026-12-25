@@ -4,7 +4,7 @@ import type { Size } from "@kixel-ai/quest-core";
 import { canonicalModel, sameModel } from "../telemetry/models-record";
 import { ReviewInputError } from "./errors";
 import type { ReviewHarness } from "./harness";
-import { fill, type Ladder, type Model, REVIEWS, type ReviewModel, unfit, weaker } from "./models";
+import { fill, type Ladder, type Model, REVIEWS, type ReviewModel, reviewLadder, unfit, weaker } from "./models";
 
 /** What picks a round's reviewer from its size's list. */
 export interface Choice {
@@ -74,10 +74,10 @@ interface Lineup {
 /**
  * What a run at `level` seats from: `--harness`'s reviewer alone; the ladder with the reviewer `--model` or
  * `--effort` names first, in place of the entry it stands in for; or the ladder as it is. Too few models left once the
- * avoided ones are, to fill its seats, is a usage error.
+ * avoided ones are, to fill its seats, is a usage error. A `guarded` change seats two at every level.
  */
-export function seating(level: Size, choice: Choice, avoided: (entry: Model) => boolean): Lineup {
-	const ladder = REVIEWS[level];
+export function seating(level: Size, choice: Choice, avoided: (entry: Model) => boolean, guarded: boolean): Lineup {
+	const ladder = reviewLadder(level, guarded);
 	const lineup = ((): Lineup => {
 		if (choice.harness !== undefined) {
 			const { picked } = pickReviewer(level, choice, avoided);
@@ -91,6 +91,6 @@ export function seating(level: Size, choice: Choice, avoided: (entry: Model) => 
 	const left = fill(lineup.ladder, (entry) => !avoided(entry)).length;
 	if (left >= lineup.ladder.seats) return lineup;
 	throw new ReviewInputError(
-		`level ${level} seats ${lineup.ladder.seats} reviewers, and only ${left} of its models are not avoided, as excluded or weaker than a writer; pass --harness to run one reviewer alone`,
+		`level ${level} seats ${lineup.ladder.seats} reviewer${lineup.ladder.seats === 1 ? "" : "s"}, and only ${left} of its models are not avoided, as excluded or weaker than a writer; pass --harness to run one reviewer alone`,
 	);
 }

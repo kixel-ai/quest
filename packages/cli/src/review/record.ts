@@ -1,6 +1,7 @@
 // `quest review` posts each run to Kixel Quest and attests it with a `quest review` commit status on GitHub, on its
 // branch's open PR. The readers below parse the PR body's `## Review` record earlier versions wrote.
 import {
+	changesCodeowners,
 	INSTRUCTIONS,
 	matches,
 	REVIEW_MARK,
@@ -866,7 +867,7 @@ function reviewMetadata(root: string, reviewed: Reviewed, base: string, head: st
 	const paths = git(root, ["diff", "--no-renames", "--name-only", "-z", base, head, "--"]).split("\0");
 	return {
 		authorAccess: reviewed.body === undefined ? ("write" as const) : ("read" as const),
-		changedCodeowners: paths.some((path) => path === "CODEOWNERS" || path === "docs/CODEOWNERS"),
+		changedCodeowners: changesCodeowners(paths),
 		changedGithub: paths.some((path) => path.startsWith(".github/")),
 		changedRules: paths.some((path) => RULES.some((pattern) => matches(pattern, path))),
 	};

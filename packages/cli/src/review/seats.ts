@@ -15,7 +15,7 @@ import {
 } from "./errors";
 import type { Context } from "./harnesses/types";
 import { covers, present, roundDiff } from "./history";
-import { instructionsPrompt } from "./instructions";
+import { changedPaths, instructionsPrompt } from "./instructions";
 import type { ReviewModel } from "./models";
 import { copyOf, remembered } from "./outcomes";
 import { laterPrompt } from "./prompt";
@@ -137,8 +137,7 @@ export class SeatFailure extends Error {
 /**
  * The run's rounds, in seat order, each blind to the other's findings. With nothing for the first seat to settle and
  * both due, as on a branch's first round, they run at once. Otherwise the second starts once the first settled the open
- * findings, or not at all when the first leaves nothing open and there is a `sparable` second seat, whose session then
- * stands.
+ * findings.
  */
 export async function runSeats(
 	shared: Omit<Shared, "signal" | "ready">,
@@ -146,24 +145,17 @@ export async function runSeats(
 	responses: string | undefined,
 	stop: AbortSignal | undefined,
 	replace: (seat: Seat, error: ReviewerUnavailableError) => Seat,
-	sparable: Seat | undefined,
 ): Promise<Seated[]> {
 	const [pick, second] = seats as [Seat, Seat?];
-	if (second === undefined || (sparable === undefined && pick.settles.length === 0))
-		return seatTogether(shared, seats, responses, stop, replace);
+	if (second === undefined || pick.settles.length === 0) return seatTogether(shared, seats, responses, stop, replace);
 	const [first] = (await seatTogether(shared, [pick], responses, stop, replace)) as [Seated];
 	const { findings, reviewer, unchanged, earlier } = first.round;
-	// A reviewer that replaced Codex never lets the second go.
-	const spared = findings.length === 0 && reviewer === "codex" ? sparable : undefined;
-	if (spared && !repeats(shared, spared)) return [first];
 	// A repeated round settled nothing here.
 	const own = unchanged
 		? []
 		: findings.filter(({ raised }) => raised?.seat !== undefined && raised.reviewer !== reviewer);
 	const past = remembered(shared.past, unchanged ? [] : (earlier?.findings ?? []));
-	const [last] = (await seatTogether({ ...shared, past }, [spared ?? second], responses, stop, replace, own)) as [
-		Seated,
-	];
+	const [last] = (await seatTogether({ ...shared, past }, [second], responses, stop, replace, own)) as [Seated];
 	return [first, last];
 }
 
@@ -341,8 +333,21 @@ type Settings = Pick<Shared, "root" | "given" | "base" | "change">;
 export const continues = (shared: Settings, seat: Seat): boolean =>
 	matchesSeat(shared, seat) && covers(shared.root, seat.session!.rounds.at(-1)!.mergeBase, shared.change.mergeBase);
 
+/**
+ * Whether the run can do without `seat`, a second one: its last round left nothing open, its session still holds, and
+ * the change touches no file outside those that round's change did. The caller keeps the first seat running, so a
+ * changed diff is never passed unread.
+ */
+export function sparable(shared: Settings, seat: Seat): boolean {
+	const previous = seat.session?.rounds.at(-1);
+	if (previous === undefined || previous.findings.length > 0 || !continues(shared, seat)) return false;
+	const { root, change } = shared;
+	const read = new Set(changedPaths(root, previous.mergeBase, previous.head));
+	return changedPaths(root, change.mergeBase, change.head).every((path) => read.has(path));
+}
+
 /** Whether `seat`'s last round of this very change left nothing open, so it stands as this one. */
-function repeats(shared: Settings, seat: Seat): boolean {
+export function repeats(shared: Settings, seat: Seat): boolean {
 	const previous = seat.session?.rounds.at(-1);
 	return (
 		previous?.head === shared.change.head &&

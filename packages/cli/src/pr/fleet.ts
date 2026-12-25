@@ -1,7 +1,7 @@
 // `quest next --hosts`: which hosts can take each dispatch, best first. The caller supplies every host, by a name `ssh`
 // reaches, so placement rules stay with it.
 import { execFile } from "node:child_process";
-import type { PassedReason, Routing } from "@kixel-ai/quest-core";
+import type { PassedReason, Routing, Size } from "@kixel-ai/quest-core";
 import { InvalidArgumentError } from "commander";
 import { COMMAND_CPUS } from "../ci/gate";
 import { type HostProbe, hostProbe } from "../ci/probe";
@@ -149,10 +149,10 @@ function obstacle({ host, probe }: { host: string; probe: HostProbe }, { harness
 	return sessionBound ? undefined : found;
 }
 
-/** Why `host` cannot finish work that ends in `quest review`, or null. */
-function unreviewable(at: { host: string; probe: HostProbe }): string | null {
-	// Every size seats the same harnesses, so any size's ladder tells.
-	const { seats, models } = REVIEWS[DEFAULT_SIZE];
+/** Why `host` cannot finish work that ends in `quest review` at `level`, or null. */
+function unreviewable(at: { host: string; probe: HostProbe }, level: Size): string | null {
+	// Nobody can tell yet whether the change will need two seats at XS or S, which few do.
+	const { seats, models } = REVIEWS[level];
 	for (const entry of models.slice(0, seats)) {
 		const found = obstacle(at, entry);
 		if (found?.state === "unsupported") return `${entry.harness} cannot review there: ${found.error}`;
@@ -189,7 +189,7 @@ function place(item: NextAction, { host, probe, error }: Candidate): { ranked: R
 	if (os.length && !os.includes(probe.os)) return `runs ${probe.os}, not ${os.join(" or ")}`;
 	if (arch.length && !(arch as string[]).includes(probe.arch)) return `is ${probe.arch}, not ${arch.join(" or ")}`;
 	if (nix && !probe.nix) return "has no nix";
-	const broken = unreviewable({ host, probe });
+	const broken = unreviewable({ host, probe }, start?.size ?? DEFAULT_SIZE);
 	if (broken !== null) return broken;
 	const passed: Routing["passed"] = [];
 	for (const { harness, model, effort } of start?.models ?? []) {

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { matches, patternError, protectedHits, protectedReason } from "../src";
+import { changesCodeowners, matches, patternError, protectedHits, protectedReason } from "../src";
 
 test("a pattern is a path from the root whose * stays in a segment and whose ** spans segments", () => {
 	const cases: [string, string, boolean][] = [
@@ -71,4 +71,10 @@ test("only workflows and actions are protected, with why", () => {
 		"it changes .github/workflows/ci.yml, which is protected: workflows run with the repository's secrets",
 	);
 	expect(protectedReason(["src/a.ts"])).toBeNull();
+});
+
+test("code owners change only at the paths GitHub reads them from", () => {
+	for (const path of ["CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS"])
+		expect(changesCodeowners(["src/a.ts", path]), path).toBe(true);
+	expect(changesCodeowners(["src/CODEOWNERS", "CODEOWNERS.md"])).toBe(false);
 });

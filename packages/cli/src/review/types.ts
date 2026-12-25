@@ -243,14 +243,14 @@ export interface Tally {
 export const openCount = ({ findings, fixed, refuted }: Tally): number =>
 	SEVERITIES.reduce((sum, severity) => sum + findings[severity], 0) - fixed - refuted;
 
-/** The reviewer of a level's second seat that a run did not need, since Codex left no finding open. */
+/** The reviewer of a level's second seat that a run did not need; see `sparable`. */
 export type Unneeded = NonNullable<ReviewedRun["unneeded"]> & { seat: SeatRole };
 
 /** What a run of `quest review` gives: each reviewer's round, every tally on the branch, and the run's first. */
 export interface Reviewed {
 	/** The level requires a seat absent from this run. */
 	partial?: true;
-	/** The seat that did not run because Codex settled every finding, which the level then does without. */
+	/** The seat that did not run since its own last clean round still covers the change's files. */
 	unneeded?: Unneeded;
 	/** Each reviewer's round. */
 	rounds: Round[];

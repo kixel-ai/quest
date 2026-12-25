@@ -30,7 +30,7 @@ whichever model wrote the PR, skipping a writer at its usage limit rather than
 waiting. The coordinator dispatching it sizes the work left on the PR, not the
 quest's original size, so a merge-and-record iterate on an L quest runs at XS,
 and `quest models` prints the entries (`--role code` or `review`;
-`code` by default; `review` prints all seats that run together):
+`code` by default; `review` prints the reviewers in the order they fill the size's [seats](review.md)):
 
 ```console
 $ quest models XS

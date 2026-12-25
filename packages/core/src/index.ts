@@ -334,6 +334,7 @@ export {
 export { type Chunk, type Clean, type Conflict, LABELS, render, resolveConflicts } from "./merge";
 export { comparePaths, normalize } from "./path";
 export {
+	changesCodeowners,
 	INSTRUCTIONS,
 	matches,
 	names,

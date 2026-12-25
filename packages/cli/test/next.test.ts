@@ -5,6 +5,7 @@ import {
 	handBackWaits,
 	type PullFiles,
 	parse,
+	type Size,
 	type Status,
 	type WaitingQuest,
 	waiting,
@@ -36,12 +37,12 @@ const QUEUE_WORKFLOW =
 const PULL_WORKFLOW = "on:\n  pull_request:\njobs:\n  lint:\n    runs-on: x\n";
 
 /** Base quests by file name under `quest/m0/`, each a body after its Goal. */
-function tree(quests: Record<string, string> = {}): Doc[] {
+function tree(quests: Record<string, string> = {}, size: Size = "S"): Doc[] {
 	return [
 		parse("quest/README.md", "# Quests\n\n## Goal\n\nAll.\n"),
 		parse("quest/m0/README.md", "# m0\n\n## Goal\n\nWork.\n"),
 		...Object.entries(quests).map(([name, body]) =>
-			parse(`quest/m0/${name}`, `# [S] ${name}\n\n## Goal\n\nWork.\n${body}`),
+			parse(`quest/m0/${name}`, `# [${size}] ${name}\n\n## Goal\n\nWork.\n${body}`),
 		),
 	];
 }
@@ -635,8 +636,8 @@ function probed(host: string, given: Partial<HostProbe> & { load?: number; headr
 }
 
 /** The first quest's fleet, ranked hosts by name and excluded ones with why. */
-function fleetOf(probes: ProbedHost[], body = "") {
-	const [item] = rankFleet(starts(tree({ "a.md": body })), probes);
+function fleetOf(probes: ProbedHost[], body = "", size: Size = "S") {
+	const [item] = rankFleet(starts(tree({ "a.md": body }, size)), probes);
 	const { ranked, excluded } = item!.fleet!;
 	return {
 		ranked,
@@ -664,33 +665,49 @@ test("hosts rank by room, then load, then memory, and one that cannot be probed 
 });
 
 test("a host is excluded when its review sandbox is broken or too few reviewers can run", () => {
-	const { names, excluded } = fleetOf([
-		probed("broken", { reviewers: { ...all, codex: bad("unsupported") } }),
-		probed("alone", { reviewers: { ...all, codex: bad("missing"), agy: bad("logged-out") } }),
-		probed("spent", { quota: { agy: percent(0) }, reviewers: { ...all, codex: bad("unavailable") } }),
-		// The backup fills a seat a missing CLI leaves, and one the backup leaves needs no filling.
-		probed("backup", { reviewers: { ...all, codex: bad("missing") } }),
-		probed("primary", { reviewers: { ...all, agy: bad("unsupported") } }),
-		// A quest there that reports no reviewers says nothing against it.
-		probed("older", { reviewers: undefined as never }),
-	]);
+	const { names, excluded } = fleetOf(
+		[
+			probed("broken", { reviewers: { ...all, codex: bad("unsupported") } }),
+			probed("alone", { reviewers: { ...all, codex: bad("missing"), agy: bad("logged-out") } }),
+			probed("spent", { quota: { agy: percent(0) }, reviewers: { ...all, codex: bad("unavailable") } }),
+			// The backup fills a seat a missing CLI leaves, and one the backup leaves needs no filling.
+			probed("backup", { reviewers: { ...all, codex: bad("missing") } }),
+			probed("primary", { reviewers: { ...all, agy: bad("unsupported") } }),
+			// A quest there that reports no reviewers says nothing against it.
+			probed("older", { reviewers: undefined as never }),
+		],
+		"",
+		"M",
+	);
 	expect(names).toEqual(["backup", "primary", "older"]);
 	expect(excluded).toEqual([
 		"broken: codex cannot review there: why",
 		"alone: too few reviewers can run: codex missing, agy logged-out",
 		"spent: too few reviewers can run: codex unavailable, agy limited",
 	]);
+	// S seats Claude alone, so only a host where no reviewer runs, or Claude's sandbox is broken, is out.
+	const codexless = { ...all, codex: bad("missing"), agy: bad("logged-out") };
+	const small = fleetOf([
+		probed("alone", { reviewers: codexless }),
+		probed("broken", { reviewers: { ...all, claude: bad("unsupported") } }),
+		probed("none", { reviewers: { ...codexless, claude: bad("logged-out") } }),
+	]);
+	expect(small.names).toEqual(["alone"]);
+	expect(small.excluded).toEqual([
+		"broken: claude cannot review there: why",
+		"none: too few reviewers can run: claude logged-out, codex missing, agy logged-out",
+	]);
 });
 
 test("SSH hides a macOS login and Codex's Windows sandbox, so neither excludes a remote host", () => {
 	const mac = { os: "macos" as const, reviewers: { ...all, claude: bad("logged-out"), agy: bad("logged-out") } };
 	const windows = { os: "windows" as const, reviewers: { ...all, codex: bad("unsupported") } };
-	expect(fleetOf([probed("mac", mac), probed("win", windows)])).toMatchObject({
+	expect(fleetOf([probed("mac", mac), probed("win", windows)], "", "M")).toMatchObject({
 		names: ["mac", "win"],
 		ranked: [{ entry: 0 }, { entry: 0 }],
 	});
-	expect(fleetOf([probed("local", mac)]).names).toEqual([]);
-	expect(fleetOf([probed("local", windows)]).names).toEqual([]);
+	expect(fleetOf([probed("local", mac)], "", "M").names).toEqual([]);
+	expect(fleetOf([probed("local", windows)], "", "M").names).toEqual([]);
 });
 
 test("a host runs the first entry it can, naming those passed over, and ranks below one with room that runs a better entry", () => {
@@ -720,8 +737,9 @@ test("a host runs the first entry it can, naming those passed over, and ranks be
 			reviewers: neons,
 			quota: { claude: { ...percent(0), models: {} }, ...(left !== undefined && { agy: percent(left) }) },
 		});
-	// Review still needs two seats, so with Opus spent and Codex missing neither host can take the work.
-	expect(fleetOf([agy("a", 0), agy("b", 1, 40)]).names).toEqual([]);
+	expect(fleetOf([agy("a", 0), agy("b", 1, 40)]).names).toEqual(["b", "a"]);
+	// M's review needs two seats, so with Opus spent and Codex missing neither host can take the work.
+	expect(fleetOf([agy("a", 0), agy("b", 1, 40)], "", "M").names).toEqual([]);
 	spyOn(models, "questWriters").mockReturnValue({ role: "advice", arm: null, cohort: null, models: [neon!] });
 	const left = (host: string, load: number, quota?: number) =>
 		probed(host, { load, ...(quota !== undefined && { quota: { agy: percent(quota) } }) });

@@ -325,7 +325,7 @@ fakes(
 			"",
 			"## Models",
 			"",
-			"- Size: S",
+			"- Size: M",
 			"- Implementer: Claude Code, claude-opus-5-6, high effort",
 		].join("\r\n");
 		const pull = { number: 7, body };
@@ -356,13 +356,13 @@ fakes(
 				number: 7,
 				base: { ref: "main", sha: base },
 				rulesVersion: "dev",
-				level: "S",
+				level: "M",
 			};
-			// The body's `## Models` record sizes the PR S (level S: Astra low and Opus medium).
+			// The body's `## Models` record sizes the PR M (level M: Astra medium and Opus high).
 			const seat = {
 				harness: "codex",
 				model: "gpt-6.3-astra",
-				effort: "low",
+				effort: "medium",
 				seat: "pick",
 				session: "thread-1",
 			};
@@ -370,7 +370,7 @@ fakes(
 			const opus = {
 				harness: "claude",
 				model: "claude-opus-5-6",
-				effort: "medium",
+				effort: "high",
 				seat: "second",
 				session: claudeSession,
 			};
@@ -619,8 +619,8 @@ fakes("a branch's level holds for its work, and a later PR from a branch of the 
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	const next = await review({ root: s.repo, size: "S" }, deps(11));
 	expect(next.level).toBe("S");
-	expect(next.rounds.map((r) => r.round)).toEqual([1, 1]);
-	// The earlier PR's open findings left with its sessions, so the remainder passes on its own reviewers' word.
+	expect(next.rounds.map((r) => r.round)).toEqual([1]);
+	// The earlier PR's open findings left with its sessions, so the remainder passes on its own reviewer's word.
 	expect(passed(next)).toBe(true);
 });
 
@@ -664,7 +664,7 @@ fakes("a merged PR's review state belongs to no other PR, though the next head d
 		},
 	);
 	expect(next.level).toBe("S");
-	expect(next.rounds.map((r) => r.round)).toEqual([1, 1]);
+	expect(next.rounds.map((r) => r.round)).toEqual([1]);
 	// A head the saved state cannot carry over to needs no forge lookup of its PR.
 	asked.length = 0;
 	git(s.repo, "reset", "-q", "--hard", "origin/main");
@@ -712,5 +712,87 @@ fakes(
 		write(s.repo, "src/lib.ts", "export const x = 5;\n");
 		git(s.repo, "commit", "-qam", "remainder");
 		expect(await at("S", 8)).toBe("S");
+	},
+);
+
+fakes("a writer's XS or S PR passes on Claude alone, every round, until it touches a guarded path", async () => {
+	const s = setup();
+	const { posts, statuses } = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", JSON.stringify({ reviewed: true, score: 10, rationale: "Ready.", findings: [] }));
+	const run = async (size: Size) => {
+		const result = await quest("--root", s.repo, "review", "--size", size, "--json");
+		expect(result.code, result.stderr).toBe(0);
+		const { rounds, next } = JSON.parse(result.stdout) as { rounds: Round[]; next: string };
+		expect(next).toStartWith("next done: ");
+		expect(statuses.at(-1)).toMatchObject({ sha: git(s.repo, "rev-parse", "HEAD"), state: "success" });
+		return rounds.map((r) => [r.reviewer, r.effort, r.seat, r.unchanged]);
+	};
+	const commit = (path: string) => {
+		write(s.repo, path, `change ${git(s.repo, "rev-parse", "HEAD")}\n`);
+		git(s.repo, "add", "-A");
+		git(s.repo, "commit", "-qm", "edit");
+	};
+	const alone = ["claude", "medium", undefined, false];
+	try {
+		expect(await run("XS")).toEqual([alone]);
+		expect(posts.at(-1)!.runs[0]).toMatchObject({ level: "XS", outcome: "passed", rounds: [{ seat: "pick" }] });
+		// A changed diff is read again after a clean round, and an unchanged one is not.
+		commit("src/lib.ts");
+		expect(await run("XS")).toEqual([alone]);
+		expect(await run("XS")).toEqual([["claude", "medium", undefined, true]]);
+		commit("src/other.ts");
+		expect(await run("S")).toEqual([alone]);
+		for (const path of [".github/workflows/a.yml", ".github/CODEOWNERS"]) {
+			commit(path);
+			expect(await run("S"), path).toEqual([alone, ["codex", "medium", "second", false]]);
+			git(s.repo, "rm", "-q", path);
+			git(s.repo, "commit", "-qm", "drop");
+		}
+		expect(await run("S")).toEqual([alone]);
+
+		// Codex takes the lone seat when Claude cannot run.
+		commit("src/lib.ts");
+		stubEnv("FAKE_FAILS", "claude");
+		stubEnv("FAKE_LOGGED_OUT", "1");
+		expect(await run("S")).toEqual([["codex", "medium", undefined, false]]);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes(
+	"a finding on a stale dependent outside the diff holds the head while the clean second seat is skipped",
+	async () => {
+		const s = setup();
+		const { statuses } = onGitHub(s.repo, [{ number: 7, body: "" }]);
+		const reply = (...findings: object[]) => JSON.stringify({ reviewed: true, score: 6, rationale: "Read.", findings });
+		const run = async (...args: string[]) => {
+			const result = await quest("--root", s.repo, "review", "--json", ...args);
+			expect(result.code, result.stderr).toBe(0);
+			return (JSON.parse(result.stdout) as { rounds: Round[] }).rounds;
+		};
+		const stale = { ...FINDING, file: "src/caller.ts", line: 1, title: "Caller keeps the old contract" };
+		try {
+			stubEnv("FAKE_REPLY", reply());
+			expect(await run()).toHaveLength(2);
+			write(s.repo, "src/lib.ts", "export const x = 3;\n");
+			git(s.repo, "commit", "-qam", "edit");
+			stubEnv("FAKE_CODEX_REPLY", reply(stale));
+			expect(await run()).toMatchObject([{ reviewer: "codex", findings: [stale] }]);
+			expect(statuses.at(-1)!.state).toBe("failure");
+			// Fixing the caller adds a file Claude has not read.
+			write(s.repo, "src/caller.ts", "import { x } from './lib';\n");
+			git(s.repo, "add", "-A");
+			git(s.repo, "commit", "-qm", "fix the caller");
+			write(s.repo, ".tmp/responses.md", "1. Fixed.\n");
+			stubEnv("FAKE_CODEX_REPLY", reply());
+			expect(await run("--responses", join(s.repo, ".tmp/responses.md"))).toMatchObject([
+				{ reviewer: "codex", earlier: { findings: [{ title: stale.title, disposition: "fixed" }] } },
+				{ reviewer: "claude", findings: [] },
+			]);
+			expect(statuses.at(-1)!.state).toBe("success");
+		} finally {
+			unstubAllGlobals();
+		}
 	},
 );

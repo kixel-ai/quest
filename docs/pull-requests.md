@@ -401,7 +401,8 @@ each 30 seconds, and adds a `fleet` to every `dispatch_*` action:
 A host is excluded when it does not meet the quest's `## Hosts`, when none of the
 action's `models` can run there (its CLI is missing or logged out, or its quota is
 at 0%), or when the review that ends the work could not run: a primary reviewer
-cannot be confined, or too few reviewers are left to fill the seats. The rest
+cannot be confined, or too few reviewers are left to fill the seats of the quest's
+size (one at XS or S) or, for an action on a PR, of M. The rest
 rank, in order, by:
 
 1. `ready`, room for an agent now;

@@ -117,9 +117,10 @@ Claims are draft PRs, so everyone sees who is working on what.
 
 ## Review with more than one model
 
-`quest review` has two models from different families review the committed
-branch on your machine, through the CLIs and logins you already have. They read
-and never write, and neither sees the other's findings. Reviews scale with the size of the quest.
+`quest review` has one model review a small change, and two from different
+families a larger or riskier one, on your machine, through the CLIs and logins
+you already have. They read and never write, and neither sees the other's
+findings.
 
 ```sh
 quest review                                # round 1

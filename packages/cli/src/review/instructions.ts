@@ -1,38 +1,34 @@
 // The base's agent instructions, review rules, and quest, which the head under review cannot change.
 
 import { posix } from "node:path";
-import { branchQuest, protectedReason } from "@kixel-ai/quest-core";
+import { branchQuest, changesCodeowners, protectedReason } from "@kixel-ai/quest-core";
 import { git } from "../sys/git";
 import { exists, show } from "./history";
 import type { Rules } from "./types";
 
 const INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md"];
 
+/** The paths `mergeBase..head` changes: both sides of a rename, and every submodule update, whatever the local config hides. */
+export const changedPaths = (root: string, mergeBase: string, head: string): string[] =>
+	git(root, ["diff", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", `${mergeBase}..${head}`])
+		.split("\0")
+		.filter(Boolean);
+
 /**
  * What a round of `mergeBase..head` follows from the base commit `base`: the instructions for every path it changes
- * and the base's REVIEW.md, if any.
+ * and the base's REVIEW.md, if any. `guarded` is whether it changes a protected path or the code owners, which two
+ * reviewers read at every size.
  */
 export function baseRules(
 	root: string,
 	base: string,
 	mergeBase: string,
 	head: string,
-): { files: { path: string; text: string }[]; rules: Rules | null; protectedPaths: boolean } {
-	// Both sides of a rename, so moving a file out of an instructed directory counts, and every submodule update,
-	// whatever the local config hides.
-	const changed = git(root, [
-		"diff",
-		"--name-only",
-		"--no-renames",
-		"--ignore-submodules=none",
-		"-z",
-		`${mergeBase}..${head}`,
-	])
-		.split("\0")
-		.filter(Boolean);
+): { files: { path: string; text: string }[]; rules: Rules | null; guarded: boolean } {
+	const changed = changedPaths(root, mergeBase, head);
 	return {
 		files: baseInstructions(root, base, changed),
-		protectedPaths: protectedReason(changed) !== null,
+		guarded: protectedReason(changed) !== null || changesCodeowners(changed),
 		rules: exists(root, base, "REVIEW.md") ? { sha: base, text: show(root, base, "REVIEW.md") } : null,
 	};
 }
