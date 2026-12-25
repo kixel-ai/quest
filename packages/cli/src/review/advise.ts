@@ -254,7 +254,7 @@ export function advisePrompt(input: {
 			"and risks, then recommend one, naming it exactly as you named it among the approaches, and list the " +
 			"concrete steps it takes. Its verdict is `keep` to retain the current design when no findings are open, " +
 			"`revise` to change the PR (including scope or architecture), `accept` to keep the change and accept " +
-			"the review's open findings, or `drop` to close the PR. Set `beyond` when the recommendation " +
+			"the review's open findings, or `drop` to close a PR that isn't a net improvement (e.g., a failed spike). Set `beyond` when the recommendation " +
 			"goes past the request's limit below, and false when there is none. Read what the quest and PR link to, " +
 			"such as the quests it requires, where it bears on the goal. Do not edit code.",
 		`The change is \`git diff ${input.mergeBase}..${input.head}\`, branch ${input.branch} against ${input.base.ref} at ${input.base.sha}.`,

@@ -437,7 +437,7 @@ async function twoFailures() {
 	return { s, github, answers };
 }
 
-for (const verdict of ["split", "redesign", "continue"] as const) {
+for (const verdict of ["split", "redesign", "continue", "drop"] as const) {
 	agyFakes(`a third failed run with improving scores follows the advisor's ${verdict} once`, async () => {
 		const { s, github, answers } = await twoFailures();
 		stubEnv("FAKE_TIEBREAK", JSON.stringify({ adviceVerdict: verdict }));
@@ -447,11 +447,14 @@ for (const verdict of ["split", "redesign", "continue"] as const) {
 		if (verdict === "continue") {
 			expect(third.next).toStartWith("next respond: the advisor ruled `continue`");
 			expect(third.next).toContain("average([1, 2]) returns 1.5");
+		} else if (verdict === "drop") {
+			expect(third.tiebreak.decide).toBe(true);
+			expect(third.next).toStartWith("next decide: the advisor handed this PR back to the maintainer");
 		} else expect(third.next).toStartWith(`next revise: the advisor ruled \`${verdict}\``);
-		// Neither unlocks a round nor locks the branch.
+		// Only `drop` locks the branch; none unlocks a round.
 		expect(github.posts.at(-1)!.runs[0]).toMatchObject({
 			outcome: "findings open",
-			checkpoint: { round: 3, remaining: 0, locked: false },
+			checkpoint: { round: 3, remaining: 0, locked: verdict === "drop" },
 		});
 		const prompt = tiebreaks(s.calls())[0]!.stdin;
 		const told = JSON.parse(/<earlier-runs>\n(.*)\n<\/earlier-runs>/.exec(prompt)![1]!);
@@ -466,6 +469,7 @@ for (const verdict of ["split", "redesign", "continue"] as const) {
 				["Rounds up", "fixed"],
 			],
 		]);
+		if (verdict === "drop") return;
 		// The fourth failure calls no advisor, and its reviewers learn only of a split.
 		const before = s.calls().length;
 		const fourth = await reviewRun(s.repo, 7, [{ ...MEDIUM, title: "Underflows" }], ...answers);
@@ -493,10 +497,13 @@ agyFakes("a third failure across --new and a clean run still calls the advisor",
 agyFakes("a run whose findings are all refuted is not a third failure", async () => {
 	const { s, answers } = await twoFailures();
 	stubEnv("FAKE_CROSS", JSON.stringify({ A1: "refute" }));
+	stubEnv("FAKE_TIEBREAK", JSON.stringify({ adviceVerdict: "drop" }));
 	stubEnv("FAKE_CODEX_REPLY", raises([{ ...MEDIUM, title: "Overflows" }], 6));
 	const refuted = await reviewRun(s.repo, 6, [], ...answers);
 	stubEnv("FAKE_CODEX_REPLY", undefined);
+	stubEnv("FAKE_TIEBREAK", undefined);
 	expect(refuted.tiebreak.verdict).toBeNull();
+	expect(refuted.tiebreak.decide).toBe(false);
 	expect(refuted.next).toStartWith("next done:");
 	stubEnv("FAKE_CROSS", undefined);
 	const third = await reviewRun(s.repo, 7, [{ ...MEDIUM, title: "Underflows" }]);

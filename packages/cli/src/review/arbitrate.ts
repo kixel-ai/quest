@@ -17,6 +17,7 @@ import {
 	DISPUTE_SCHEMA,
 	disputePrompt,
 	findingId,
+	needsDecision,
 	openIndexed,
 	parseDispute,
 	parseTiebreak,
@@ -234,16 +235,15 @@ export async function arbitrate(
 		);
 		const open = ruling === null ? disputes.length : rulings.filter((each) => !each.closed).length;
 		const { verdict, approaches, recommendation, rationale, steps, test } = answer.value;
+		const cleared = third && agreed.length === 0 && open === 0;
 		return {
 			...outcome,
 			advisor: { ...answer.entry, session: answer.session },
 			rulings,
 			...(ruling === null && left),
 			// Rulings that dismiss every finding leave no third failure, so its advice answers nothing.
-			...(third && agreed.length === 0 && open === 0
-				? none
-				: { verdict, approaches, recommendation, rationale, steps, ...(test && { test }) }),
-			decide,
+			...(cleared ? none : { verdict, approaches, recommendation, rationale, steps, ...(test && { test }) }),
+			decide: cleared ? rulings.some(needsDecision) : decide,
 		};
 	} finally {
 		// Each turn spent tokens whatever it ended in.

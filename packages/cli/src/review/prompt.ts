@@ -23,13 +23,13 @@ const SCALE =
 /** What each severity means: high and medium hold the head, and low is a note that never does. */
 const SEVERITY =
 	"Rate each finding high when it breaks behavior, security, or data in a case users will hit, medium when fixing it " +
-	"clearly beats shipping as-is: a real bug someone will hit less often (with a realistic input or sequence and wrong " +
-	"result, not a contrived compound failure chain), a loss nothing undoes even when unlikely, or a wrong direction or " +
-	"bloat (defensive machinery, abstractions, or unit tests whose cost outweighs their value), and low when it is " +
-	"anything else worth saying once, such as hardening, missing tests, a speculative or compound-failure case, a " +
-	"challenge to a decision the base's quest Plan settled, naming, or wording. High and medium findings hold the head " +
-	"until fixed or refuted. Low ones are notes: the author takes or leaves them unanswered, so never report one again " +
-	"in a later round.";
+	"or abandoning the PR clearly beats shipping as-is: a real bug someone will hit less often (with a realistic input or " +
+	"sequence and wrong result, not a contrived compound failure chain), a loss nothing undoes even when unlikely, or a " +
+	"wrong direction or bloat (not a net improvement, a failed spike, or machinery, abstractions, or tests whose cost " +
+	"outweighs their value), and low when it is anything else worth saying once, such as hardening, missing tests, a " +
+	"speculative or compound-failure case, a settled-Plan challenge that still leaves the PR worth merging, naming, or " +
+	"wording. High and medium findings hold the head until fixed or refuted. Low ones are notes: the author takes or " +
+	"leaves them unanswered, so never report one again in a later round.";
 
 const CONFIRM =
 	"Set `reviewed` to true only if you actually read and reviewed the requested change at this head. " +
@@ -152,10 +152,10 @@ function responseParts(responses: string | undefined): string[] {
 	return [
 		`The author responded to the findings of an earlier review:\n\n<responses>\n${responses}\n</responses>`,
 		"Verify each response. A fix holds only if the head fixes the problem. A refutation holds when it cites " +
-			"verifiable evidence you cannot rebut (a `path:line`, command output, or recorded maintainer decision), or " +
-			"for a medium finding that asks for an out-of-scope feature/cleanup or disproportionate machinery (not a " +
-			"verified regression introduced by this PR), when the author justifies the scope/complexity pushback or " +
-			"defers it to a follow-up. High-severity findings, irreversible-loss findings, and verified regressions " +
+			"verifiable evidence you cannot rebut (a `path:line`, command output, measurements, or recorded maintainer decision), or " +
+			"for a medium finding asking for out-of-scope work, disproportionate machinery, or abandoning the PR (not a " +
+			"verified regression introduced by this PR), when the author backs the pushback with concrete evidence or " +
+			"(except for abandoning the PR) defers it to a follow-up. High-severity findings, irreversible-loss findings, and verified regressions " +
 			"introduced by this PR stay open until fixed, factually refuted, or accepted by the maintainer or advisor (a `Security pass:` finding is never acceptable). An " +
 			"unsupported factual claim still needs checking before you accept it.",
 	];
@@ -392,10 +392,11 @@ export function laterPrompt(round: LaterRound): string {
 	if (round.round >= 3) {
 		parts.push(
 			`This is round ${round.round}. A healthy review converges in a few rounds: raise a new finding only for a ` +
-				"verified regression directly caused by the fix or merge resolution, or irreversible loss (drop speculative " +
-				"or marginal new medium nits, defensive hardening, and extra tests), while keeping verified earlier findings " +
-				"open until fixed, refuted, or accepted by the maintainer. If fixes keep spawning issues or bloating the " +
-				"diff, stop listing patches and recommend a simpler approach or rework.",
+				"verified regression from the fix or merge resolution, irreversible loss, or one blocking rework-or-abandon " +
+				"finding when fixes show the PR isn't worth landing (drop speculative or marginal new medium nits, defensive " +
+				"hardening, and extra tests), while keeping verified earlier findings open until fixed, refuted, or accepted " +
+				"by the maintainer. If fixes keep spawning issues or bloating the diff, stop listing patches and raise one " +
+				"blocking rework-or-abandon finding.",
 		);
 	}
 	if (round.earlier.length > 0) parts.push(earlierList(round.earlier), settling("in `earlier`"));
@@ -408,7 +409,7 @@ export function laterPrompt(round: LaterRound): string {
 		...writerParts(round.writers ?? []),
 		...(round.contributor ? [contributorPrompt(round.contributor)] : []),
 		`Report as JSON matching the response schema every finding that holds at ${head}: ` +
-			`${round.earlier.length > 0 ? "those still open, and " : ""}any new one that what changed since ${previous} (or a merge resolution) directly causes.`,
+			`${round.earlier.length > 0 ? "those still open, and " : ""}any new one that what changed since ${previous} (or a merge resolution) directly causes, or one blocking rework-or-abandon finding when fixes show the PR isn't worth landing.`,
 		REPORT,
 	);
 	return parts.join("\n\n");

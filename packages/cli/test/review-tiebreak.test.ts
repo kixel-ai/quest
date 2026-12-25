@@ -98,6 +98,7 @@ test("a judgment or ruling that leaves out or adds a finding is unusable", () =>
 	expect(() => parseTiebreak(base, ["B1"], THIRD_VERDICTS)).toThrow("schema");
 	expect(() => parseTiebreak({ ...base, verdict: "split" }, ["B1"])).toThrow("schema");
 	expect(parseTiebreak({ ...base, verdict: "split", test: null }, ["B1"], THIRD_VERDICTS).verdict).toBe("split");
+	expect(parseTiebreak({ ...base, verdict: "drop", test: null }, ["B1"], THIRD_VERDICTS).verdict).toBe("drop");
 	expect(() => parseTiebreak({ ...base, verdict: "continue", test: null }, ["B1"], THIRD_VERDICTS)).toThrow(
 		"behavior test",
 	);

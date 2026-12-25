@@ -242,10 +242,11 @@ whose findings were all refuted. A stall on the same run takes precedence, and
 only a stall can grant two more rounds or defer findings.
 
 At the third failure the advisor also reads every earlier run's findings and
-outcomes, and its verdict is one of `split` (land the settled part and rewrite the
-quest to what remains), `redesign`, or `continue`, which names a behavior test
-that would have caught the recurring problem. `split` and `redesign` print
-`next revise`. `continue` prints `next respond` with the test to add.
+outcomes, and its verdict is `split` (land the settled part and rewrite the
+quest to what remains), `redesign`, `continue` (naming a behavior test for the
+recurring problem), or `drop` (when not worth landing). `split` and `redesign`
+print `next revise`, `continue` prints `next respond` with the test, and `drop`
+prints `next decide` and locks the branch for the maintainer.
 
 The advisor reads the diff, commits, quest and all open findings, rules on
 disputes and returns a verdict with approaches, recommendation, rationale and
