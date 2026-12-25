@@ -39,7 +39,7 @@ import {
 	reviewStatusesOf,
 	securityPass,
 } from "./review-trust";
-import { type Author, authorAccess, readSignals, requiredPosters } from "./signals";
+import { type Author, authorAccess, readSignals, requiredApps, requiredPosters } from "./signals";
 
 /** Timeline items that end landing: merge-queue removals, disabled auto-merge, and `quest-land` ejection comments. */
 const LANDING_TIMELINE = `timelineItems(last: 100, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT, AUTO_MERGE_DISABLED_EVENT, ISSUE_COMMENT]) { nodes {
@@ -269,9 +269,10 @@ export async function pullRequestStatus(
 	// An optional reviewer's findings are suggestions, so only a reviewer the base requires stops iteration.
 	if (status.checkpoints.length > 0) {
 		const required = await requiredPosters(github, pr, pr.number, first!.headRefOid);
-		status.checkpoints = status.checkpoints.filter((due) =>
-			required.has(login({ __typename: "Bot", login: due.reviewer })!),
-		);
+		const poster = (due: Status["checkpoints"][number]) => login({ __typename: "Bot", login: due.reviewer })!;
+		const unvouched = status.checkpoints.map(poster).filter((name) => !required.has(name));
+		const named = await requiredApps(github, needs, unvouched);
+		status.checkpoints = status.checkpoints.filter((due) => required.has(poster(due)) || named.has(poster(due)));
 	}
 	if (status.state === "open") {
 		const [ended] =

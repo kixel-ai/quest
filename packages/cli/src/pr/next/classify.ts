@@ -36,7 +36,8 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 	const verdict = evaluatePr(
 		{
 			...status,
-			picked: sweep.headSha!,
+			// The sweep, the body, and the status are separate reads, and only one head's facts decide together.
+			picked: status.head === sweep.headSha ? pull.sha! : sweep.headSha!,
 			// `idleReason` names an ended hold ahead of all else, and otherwise a wait ahead of a lock.
 			abandoned: status.idleReason === "abandoned",
 			locked: status.locked === true || status.idleReason === "locked",

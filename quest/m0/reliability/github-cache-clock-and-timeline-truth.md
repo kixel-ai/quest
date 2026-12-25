@@ -4,7 +4,7 @@
 
 Eliminate four silent forge-state accuracy bugs across `packages/github`, `packages/cli`, and `packages/land`: full-page ETag truncation on object-wrapped REST listings, host-vs-GitHub clock skew in `quest-land` and App read-token minting, stale `METADATA_TTL`/`RENAME_TTL` permission and rename reads, and unpaginated `last: 100` GraphQL timeline windows dropping manual dequeues and hold tokens.
 
-Non-goals: replacing GitHub REST/GraphQL with a local mirror, or changing `quest next`'s auto-merge classification policy (owned by [next-auto-merge-and-signal-cache-truth.md](/quest/m0/reliability/next-auto-merge-and-signal-cache-truth.md)).
+Non-goals: replacing GitHub REST/GraphQL with a local mirror, or changing `quest next`'s auto-merge classification policy.
 
 ## Plan
 
@@ -23,5 +23,4 @@ Non-goals: replacing GitHub REST/GraphQL with a local mirror, or changing `quest
 
 ## Related
 
-- [Handle unknown auto-merge heads in quest next and invalidate signal caches on check arrivals](/quest/m0/reliability/next-auto-merge-and-signal-cache-truth.md) - sibling forge/queue-truth fixes in `next/classify.ts`, `signals.ts`, and `land-watch.ts`
 - [Telemetry, experiment, and accounting accuracy](/quest/m0/accounting-accuracy/README.md) - sibling audit quests on telemetry and experiments

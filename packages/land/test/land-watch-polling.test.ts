@@ -140,7 +140,13 @@ describe("adaptive active-build polling", () => {
 		expect(await iteration()).toBe("idle");
 		expect(count("pullRequest(number: 3)")).toBe(3);
 
-		// Pass 6 (deep #3 updatedAt advances with a maintainer decision): immediately re-reads and dequeues #3.
+		// Pass 6 (a check arrives on deep #3, which leaves updatedAt alone): immediately re-reads it.
+		deepQueued.checkCount = 1;
+		github.now += IDLE_DELAY;
+		expect(await iteration()).toBe("idle");
+		expect(count("pullRequest(number: 3)")).toBe(4);
+
+		// Pass 7 (deep #3 updatedAt advances with a maintainer decision): immediately re-reads and dequeues #3.
 		deepQueued.updatedAt = at(20);
 		deepQueued.activity = {
 			comments: {
@@ -158,7 +164,7 @@ describe("adaptive active-build polling", () => {
 		};
 		github.now += IDLE_DELAY;
 		expect(await iteration()).toBe("idle");
-		expect(count("pullRequest(number: 3)")).toBe(4);
+		expect(count("pullRequest(number: 3)")).toBe(5);
 		expect(github.mutations).toContain("dequeuePullRequest 3");
 	});
 

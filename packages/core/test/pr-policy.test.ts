@@ -239,7 +239,7 @@ const MIXES = product([
 		{ body: "## Waiting\n\n- Maintainer: which?\n", waits: handBackWaits("## Waiting\n\n- Maintainer: which?\n") },
 	],
 	[{}, { locked: true }],
-	[{}, { autoMerge: { head: HEAD } }, { autoMerge: { head: OLD } }, { mergeQueue: {} }],
+	[{}, { autoMerge: { enabledAt: AT, head: HEAD } }, { autoMerge: { enabledAt: AT, head: OLD } }, { mergeQueue: {} }],
 ]);
 
 test("the modes nest: whatever a stricter one lands, every looser one does", () => {

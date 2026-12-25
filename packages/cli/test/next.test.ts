@@ -78,7 +78,7 @@ function pull(given: Given = {}, number = 1): PullState {
 	const url = `https://github.com/o/r/pull/${number}`;
 	return {
 		sweep: { number, url, files, changes: {}, headSha: HEAD, base: "main", idleSince: LATER, ...sweep },
-		pull: { branch, head: from, body },
+		pull: { branch, head: from, sha: HEAD, body },
 		waits,
 		resolvesThreads,
 		workflows,
@@ -192,6 +192,42 @@ const cases: [string, Given, string][] = [
 	["queued", { mergeQueue: { state: "queued", position: 1, enqueuedAt: AT } }, "wait: queued"],
 	["armed on the head", { autoMerge: armed(HEAD) }, "wait: queued"],
 	["armed on a head GitHub cannot name yet", { autoMerge: armed(null) }, "wait: queued"],
+	[
+		"armed on an unnamed head with a signal",
+		{ autoMerge: armed(null), signals: [signal] },
+		"dispatch_iterate: signal auto_merge_unverified",
+	],
+	[
+		"armed on an unnamed head with changes requested",
+		{ autoMerge: armed(null), reviewDecision: "changes_requested", threads: [thread] },
+		"dispatch_iterate: changes_requested auto_merge_unverified",
+	],
+	[
+		"armed on an unnamed head with open findings",
+		{ autoMerge: armed(null), checks: { failing: [check("quest review", false)] } },
+		"dispatch_iterate: open_findings auto_merge_unverified",
+	],
+	[
+		"armed on an unnamed head with threads the base resolves",
+		{ autoMerge: armed(null), threads: [thread], resolvesThreads: true },
+		"dispatch_iterate: unresolved_threads auto_merge_unverified",
+	],
+	[
+		"armed on an unnamed head with threads the base ignores",
+		{ autoMerge: armed(null), threads: [thread] },
+		"wait: queued",
+	],
+	[
+		"armed on an unnamed head with an unsettled AFK (unsure)",
+		{ autoMerge: armed(null), afkUnsure: 1 },
+		"ask_human: afk_unsure auto_merge_unverified",
+	],
+	[
+		"armed on an unnamed head with an unsettled AFK (unsure) while checks run",
+		{ autoMerge: armed(null), afkUnsure: 1, checks: { pending: [check("CI")] } },
+		"ask_human: afk_unsure auto_merge_unverified",
+	],
+	["armed on the head with a signal", { autoMerge: armed(HEAD), signals: [signal] }, "wait: queued"],
 	["armed on an older head", { autoMerge: armed(OLD) }, "merge_candidate: gates_passed"],
 	["armed but conflicting", { autoMerge: armed(HEAD), mergeable: "conflicting" }, "dispatch_iterate: conflict"],
 	["held", { holds: [hold], idleReason: "held" }, "wait: held [stale_hold]"],
@@ -1323,6 +1359,12 @@ test("an iterate lists its size's models, a running arm's entry first with its c
 		),
 	);
 	expect(iterate(conflict)).toMatchObject({ arm: null, cohort: null });
+});
+
+test("a body read before the head moved never decides with the newer head's status", () => {
+	const state = pull();
+	state.pull.sha = OLD;
+	expect(plan(facts({ pulls: [state] }))[0]).toMatchObject({ action: "wait", reasons: [{ code: "head_moved" }] });
 });
 
 test("plain output keeps one line per action", () => {

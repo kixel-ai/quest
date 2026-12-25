@@ -232,6 +232,9 @@ const OPEN = `query($owner: String!, $name: String!, $base: String!, $qualified:
 				labels(first: 100) { nodes { name } }
 				mergeQueueEntry { id state enqueuedAt }
 				autoMergeRequest { enabledAt commitBody }
+				commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts {
+					totalCount checkRunCountsByState { state count } statusContextCountsByState { state count }
+				} } } } }
 				removals: timelineItems(since: $since, first: 20, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { ${REMOVALS} }
 			}
 		}
@@ -402,6 +405,7 @@ interface CleanSignalEntry {
 	head: string;
 	updatedAt: string;
 	carried: string;
+	checks: string;
 	rules: string;
 	checkedAt: number;
 }
@@ -419,9 +423,12 @@ function rulesDigest(rules: ObjectValue[]): string {
 const carriedKey = (carried: Carried | undefined) =>
 	carried ? JSON.stringify({ picked: carried.picked, heads: carried.heads }) : "";
 
+/** The head's check counts by state, which change when a check arrives, as `updatedAt` does not. */
+const checksKey = (pull: ObjectValue) => JSON.stringify(pull.commits);
+
 /**
  * Read signals for picked PRs in GitHub's merge queue, reusing clean cached results only for deep `QUEUED` PRs where
- * `cacheable(pull)` holds and the PR's head, `updatedAt`, carried heads, and base rules are unchanged within
+ * `cacheable(pull)` holds and the PR's head, `updatedAt`, checks, carried heads, and base rules are unchanged within
  * {@link SIGNAL_CACHE_TTL}. Active/front PRs always bypass the cache and clear any stale entry.
  */
 async function readCachedSignals(
@@ -449,6 +456,7 @@ async function readCachedSignals(
 			entry.head === head &&
 			entry.updatedAt === updatedAt &&
 			entry.carried === carriedKey(carried.get(number)) &&
+			entry.checks === checksKey(pull) &&
 			entry.rules === rules &&
 			now - entry.checkedAt >= 0 &&
 			now - entry.checkedAt < SIGNAL_CACHE_TTL
@@ -490,6 +498,7 @@ async function readCachedSignals(
 				head,
 				updatedAt,
 				carried: carriedKey(carried.get(number)),
+				checks: checksKey(pull),
 				rules,
 				checkedAt: now,
 			});

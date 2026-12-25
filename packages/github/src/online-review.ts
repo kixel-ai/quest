@@ -1,5 +1,5 @@
 import type { Repository } from "@kixel-ai/quest-core/forge";
-import { array, type GitHubReader, type ObjectValue, object } from "./client";
+import { array, type GitHubReader, type ObjectValue, object, string } from "./client";
 
 /**
  * The finding lines of a review body, `[P1] ...` or `P1 — ...` with a dash after the bare marker, in a list item or
@@ -48,6 +48,8 @@ const BATCH = 10;
 export type Activity = Record<Connection, ObjectValue[]> & {
 	head: string;
 	committed: string;
+	/** The branch it merges into, while it is open; a closed PR's may be gone. */
+	base?: string;
 	moved?: boolean;
 };
 
@@ -62,7 +64,7 @@ export async function readActivity(
 	for (let start = 0; start < numbers.length; start += BATCH) {
 		const batch = numbers.slice(start, start + BATCH);
 		const threads = batch.length > 1 ? 10 : 100;
-		const fields = `headRefOid commits(last: 1) { nodes { commit { oid committedDate } } } ${connections.map((name) => page(name, "", threads)).join(" ")}`;
+		const fields = `state baseRefName headRefOid commits(last: 1) { nodes { commit { oid committedDate } } } ${connections.map((name) => page(name, "", threads)).join(" ")}`;
 		const data = await client.graphql(
 			`query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${batch
 				.map((number) => `p${number}: pullRequest(number: ${number}) { ${fields} }`)
@@ -78,6 +80,7 @@ export async function readActivity(
 			const commit = object(object(array(object(pull.commits).nodes)[0] ?? {}).commit ?? {});
 			if (commit.oid !== pull.headRefOid) throw new Error(`the head of PR #${number} changed while it was read; retry`);
 			const nodes = { head: String(pull.headRefOid), committed: String(commit.committedDate) } as Activity;
+			if (pull.state === "OPEN") nodes.base = string(pull.baseRefName);
 			const cursors: Partial<Record<Connection, string>> = {};
 			for (const name of connections) {
 				const connection = object(pull[name]);
