@@ -245,7 +245,10 @@ async function repair(
 		if ("merge" in pass) {
 			// Settling a generated-file conflict lets the merge prune, which the conflicted merge above never reached.
 			if (pass.emptied.length > 0 && !repaired(root, base.sha, pass.merge)) throw new Handback(unrepaired(base));
-			if (!generator) throw new Handback("[land.generated] needs a configured generator sandbox");
+			if (!generator) {
+				if (conflict) throw new Handback("[land.generated] needs a configured generator sandbox");
+				return undefined;
+			}
 			if (context.running) return;
 			await checkRepair(github, repository, entry, base.ref, "generate");
 			const job: Running = {
