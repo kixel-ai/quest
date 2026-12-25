@@ -2741,9 +2741,9 @@ test.skipIf(process.platform === "win32")("Nix gate logs use the shell's executa
 		`[ "$2" != fail ] || exit 8
 shift 2
 cd "$DEV" || exit 1
-exec /usr/bin/env -i PATH="$DEV" MBX_CARGO_SHIM_DIR="$DEV" "$@"`,
+exec /usr/bin/env -i HOME="$DEV" SHLVL=1 PATH="$DEV" MBX_CARGO_SHIM_DIR="$DEV" "$@"`,
 	);
-	executable(join(home, "nix-shell"), `exec /usr/bin/env -i PATH="$DEV" /bin/sh -c "$3"`);
+	executable(join(home, "nix-shell"), `exec /usr/bin/env -i HOME="$DEV" SHLVL=1 PATH="$DEV" /bin/sh -c "$3"`);
 	stubEnv("DEV", shell);
 	stubEnv("PATH", `${home}:${process.env.PATH}`);
 	const host = unlimitedHost();
