@@ -1,9 +1,18 @@
-import { TASK_CACHE_EVENTS_LIMIT, type TaskCacheEvent } from "@kixel-ai/quest-core";
+import {
+	parseTaskCacheEvent,
+	TASK_CACHE_EVENTS_LIMIT,
+	TASK_CACHE_EVENTS_PATH,
+	type TaskCacheEvent,
+} from "@kixel-ai/quest-core";
 import { bounded, json } from "@kixel-ai/quest-protocol/http";
-import { bearer, match } from "./auth";
-import type { IngestConfig } from "./ingest";
-import { budgeted, type Connection, insert, rows } from "./shared/clickhouse";
-import { PARSERS } from "./wire";
+import type { IngestConfig } from "../admission";
+import { bearer, match } from "../auth";
+import { budgeted, type Connection, insert, rows } from "../shared/clickhouse";
+
+export const path = TASK_CACHE_EVENTS_PATH;
+
+/** The cache Worker's lookup events. */
+export const parse = (body: unknown) => parseTaskCacheEvent(body);
 
 /** A metrics bucket outside the accepted owner/repository name space. */
 export const UNATTRIBUTED = "Unattributed";
@@ -34,7 +43,7 @@ export async function taskCacheEvent(request: Request, config: IngestConfig): Pr
 	if (body === null) return json(413, { error: `the body is over ${TASK_CACHE_EVENTS_LIMIT} bytes` });
 	let event: TaskCacheEvent;
 	try {
-		event = PARSERS["task-cache"](JSON.parse(body));
+		event = parse(JSON.parse(body));
 	} catch (error) {
 		return json(400, { error: (error as Error).message });
 	}

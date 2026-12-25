@@ -15,20 +15,19 @@ export {
 	parseCi,
 } from "@kixel-ai/quest-protocol/ci";
 export {
-	GITHUB_READ_TOKEN,
-	GITHUB_READ_TOKEN_REJECTED,
-	type HoldOwner,
-	type HoldUpload,
 	INGEST,
 	INGEST_REPOSITORIES,
 	type IngestKind,
-	type MergeUpload,
-	parseGitHubReadToken,
-	parseHolds,
-	parseMerges,
 	REVIEW_DECISION_STATUSES,
 	REVIEW_DECISIONS,
 } from "@kixel-ai/quest-protocol/ingest";
+export {
+	GITHUB_READ_TOKEN,
+	GITHUB_READ_TOKEN_REJECTED,
+	parseGitHubReadToken,
+} from "@kixel-ai/quest-protocol/ingest/github-token";
+export { type HoldOwner, type HoldUpload, parseHolds } from "@kixel-ai/quest-protocol/ingest/holds";
+export { type MergeUpload, parseMerges } from "@kixel-ai/quest-protocol/ingest/merges";
 export {
 	type HeldPullRef,
 	type HoldState,

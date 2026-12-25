@@ -1,15 +1,18 @@
-// The ClickHouse reads behind `POST /ingest/pr-state` and `GET /ingest/review-decisions`. src/ingest.ts checks that the
-// asker can push to every repository first; each read here then answers only for the repository IDs its refs name.
+// `POST /ingest/pr-state`, which stores nothing, and the ClickHouse reads behind it and `GET /ingest/review-decisions`.
+// The asker must be able to push to every repository first; each read then answers only for the repository IDs its refs
+// name.
 
 import {
 	type AskFirst,
 	type HeldPullRef,
 	type HoldState,
+	PR_STATE,
 	type PrStateRequest,
 	type PrStateResponse,
 	type PullProgress,
 	type PullRef,
 	type PullWriterState,
+	parsePrStateRequest,
 	type ReviewAttempt,
 	type ReviewDecision,
 	type ReviewedFinding,
@@ -17,8 +20,14 @@ import {
 	type ReviewReplay,
 	storedSize,
 } from "@kixel-ai/quest-core";
+import { json } from "@kixel-ai/quest-protocol/http";
+import { type IngestConfig, refuse, repositories, writerAccess } from "../admission";
+import type { Poster } from "../endpoint";
+import { type Connection, rows } from "../shared/clickhouse";
 
-import { type Connection, rows } from "./shared/clickhouse";
+export const { path } = PR_STATE;
+
+export const parse = (body: unknown) => parsePrStateRequest(body);
 
 /** Run `query`, which reads `refs` as the table `name`, sent beside it so a full batch stays out of the URL. */
 function read<T>(db: Connection, query: string, name: string, structure: string, refs: object[]): Promise<T[]> {
@@ -428,7 +437,7 @@ export async function recordedDecisions(db: Connection, refs: DecisionLookupRef[
 }
 
 /** Answer `request` for `person`, who can push to every repository it names, each named now as `names` holds. */
-export async function prState(
+async function prState(
 	db: Connection,
 	request: PrStateRequest,
 	person: string,
@@ -447,4 +456,32 @@ export async function prState(
 		writers: pulls.map((ref) => writers.get(refKey(ref)) ?? { models: [], arm: null, cohort: null }),
 		progress: pulls.map((ref) => progress.get(refKey(ref)) ?? { attempts: [], skipped: false, replay: null }),
 	};
+}
+
+/** How long a request's reads may take together, under Bun's idle timeout (src/main.ts), as `/api/query` allows. */
+const READ_TIMEOUT = 20_000;
+
+/** Answer a {@link PR_STATE} request whole, or refuse it whole when its poster cannot push to one repository it names. */
+export async function answerPrState(body: unknown, poster: Poster, config: IngestConfig, reader: Connection) {
+	let asked: PrStateRequest;
+	try {
+		asked = parse(body);
+	} catch (error) {
+		return refuse(400, (error as Error).message);
+	}
+	if (poster.kind !== "token") return refuse(403, "this endpoint takes an ingest token");
+	const { holds = [], pulls = [] } = asked;
+	const named = new Set([...holds, ...pulls].map(({ repositoryId }) => repositoryId));
+	const admitted = new Map([...(await repositories(config.db)).values()].map((row) => [row.repository_id, row]));
+	// Every repository must be admitted before GitHub is asked about any, so a request cannot choose how many it checks.
+	const uncovered = [...named].some((id) => !admitted.has(id));
+	const refusals = uncovered
+		? [refuse(403, "writer access required")]
+		: await Promise.all([...named].map((id) => writerAccess(poster, admitted.get(id), config)));
+	// Refused for good before refused for now, so a caller never retries what cannot succeed.
+	const refused = refusals.find((r) => r?.status === 403) ?? refusals.find((r) => r !== null);
+	if (refused) return refused;
+	const names = new Map([...named].map((id) => [id, admitted.get(id)!.name]));
+	const bounded = { ...reader, signal: AbortSignal.timeout(READ_TIMEOUT) };
+	return json(200, await prState(bounded, asked, poster.sender.person, names), { "Cache-Control": "no-store" });
 }

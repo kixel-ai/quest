@@ -7,10 +7,12 @@ import { createHash, createHmac } from "node:crypto";
 import { ingestTokens, tokenDigests } from "../src/auth";
 import { routes } from "../src/main";
 import { ClickHouseError, type Connection, exec, insert, rows } from "../src/shared/clickhouse";
-import { PATHS } from "../src/wire";
+import { ENDPOINTS } from "../src/wire";
 import { sharedClickHouse } from "./clickhouse";
 import { pull, repositoryId, sha } from "./seed";
-import { CANONICAL, NOW } from "./wire";
+import { canonical as decisions } from "./wire/decisions";
+import { NOW } from "./wire/shared";
+import { canonical as taskCache } from "./wire/task-cache";
 
 const INGEST = "ingest-token";
 const CACHE = "cache-token";
@@ -93,14 +95,14 @@ test("an insert refuses a field its table lacks, plain or buffered, and stores n
 
 test("sync ingest answers 502 to a mapped column its table lacks and stores none of the row", async () => {
 	await drop("decisions", "title");
-	const response = await post(PATHS.decisions, INGEST, CANONICAL.decisions[0]);
+	const response = await post(ENDPOINTS.decisions.path, INGEST, decisions[0]);
 	expect(response.status).toBe(502);
 	expect(await count("decisions")).toBe(0);
 });
 
 test("a buffered cache event answers 502 to a column its table lacks and stores none of the row", async () => {
 	await drop("task_cache_events", "saved_seconds");
-	const response = await post(PATHS["task-cache"], CACHE, CANONICAL["task-cache"][0]);
+	const response = await post(ENDPOINTS["task-cache"].path, CACHE, taskCache[0]);
 	expect(response.status).toBe(502);
 	expect(await count("task_cache_events")).toBe(0);
 });

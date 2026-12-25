@@ -20,8 +20,18 @@ import { routes } from "@kixel-ai/quest-server/main";
 import { type Connection, insert } from "@kixel-ai/quest-server/shared/clickhouse";
 import { concurrent, sharedClickHouse } from "@kixel-ai/quest-server/test/clickhouse";
 import { admit, pricingCodes, repositoryId } from "@kixel-ai/quest-server/test/seed";
-import { CANONICAL, NOW, REPOSITORY_ID } from "@kixel-ai/quest-server/test/wire";
-import { type Endpoint, PATHS } from "@kixel-ai/quest-server/wire";
+import { canonical as ciBodies } from "@kixel-ai/quest-server/test/wire/ci";
+import { canonical as decisionsBodies } from "@kixel-ai/quest-server/test/wire/decisions";
+import { canonical as heartbeatsBodies } from "@kixel-ai/quest-server/test/wire/heartbeats";
+import { canonical as holdsBodies } from "@kixel-ai/quest-server/test/wire/holds";
+import { canonical as hostMetricsBodies } from "@kixel-ai/quest-server/test/wire/host-metrics";
+import { canonical as queueBodies } from "@kixel-ai/quest-server/test/wire/queue";
+import { canonical as quotaBodies } from "@kixel-ai/quest-server/test/wire/quota";
+import { canonical as recordsBodies } from "@kixel-ai/quest-server/test/wire/records";
+import { canonical as reviewsBodies } from "@kixel-ai/quest-server/test/wire/reviews";
+import { NOW, REPOSITORY_ID } from "@kixel-ai/quest-server/test/wire/shared";
+import { canonical as taskCacheBodies } from "@kixel-ai/quest-server/test/wire/task-cache";
+import { ENDPOINTS, type Endpoint } from "@kixel-ai/quest-server/wire";
 
 const INGEST_SECRET = "laptop-token";
 const DESKTOP_SECRET = "desktop-token";
@@ -70,7 +80,7 @@ afterAll(async () => {
 });
 
 const post = (endpoint: Endpoint, body: unknown, token: string) =>
-	fetch(origin + PATHS[endpoint], {
+	fetch(origin + ENDPOINTS[endpoint].path, {
 		method: "POST",
 		headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
 		body: JSON.stringify(body),
@@ -89,7 +99,7 @@ async function read<T = Record<string, unknown>>(sql: string, token = QUERY_SECR
 test("every payload lands through the CLI's clients and the server, and reads back through quest query", async () => {
 	const deps = { fetch, now: () => NOW, sleep: async () => {} };
 	// The CLI's own clients, each posting a whole body as its sender builds one.
-	for (const upload of CANONICAL.records) {
+	for (const upload of recordsBodies) {
 		const { response, oversized, refused } = await postIngest(
 			fetch,
 			origin + INGEST.records.path,
@@ -102,7 +112,7 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 			refused: undefined,
 		});
 	}
-	for (const upload of CANONICAL.reviews) await sendReviews(`${origin}/ingest`, INGEST_SECRET, deps, upload);
+	for (const upload of reviewsBodies) await sendReviews(`${origin}/ingest`, INGEST_SECRET, deps, upload);
 	// The reporter posts in the background, once it has the repository's ID, so its fetch hands the response back.
 	const answered = Promise.withResolvers<{ status: number; body: unknown }>();
 	const report = queueReporter(
@@ -129,16 +139,24 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 		body: { rows: { queue_events: 1, queue_landings: 1 } },
 	});
 	// The rest, whose senders post from a pass over host state, as their canonical bodies.
-	const direct = ["decisions", "quota", "heartbeats", "holds", "ci", "queue", "host-metrics"] as const;
-	for (const endpoint of direct)
-		for (const body of CANONICAL[endpoint]) {
-			const response = await post(endpoint, body, INGEST_SECRET);
+	const direct = {
+		decisions: decisionsBodies,
+		quota: quotaBodies,
+		heartbeats: heartbeatsBodies,
+		holds: holdsBodies,
+		ci: ciBodies,
+		queue: queueBodies,
+		"host-metrics": hostMetricsBodies,
+	};
+	for (const [endpoint, bodies] of Object.entries(direct))
+		for (const body of bodies) {
+			const response = await post(endpoint as Endpoint, body, INGEST_SECRET);
 			expect({ endpoint, status: response.status, body: await response.text() }).toMatchObject({
 				endpoint,
 				status: 200,
 			});
 		}
-	for (const event of CANONICAL["task-cache"]) expect((await post("task-cache", event, CACHE_SECRET)).status).toBe(204);
+	for (const event of taskCacheBodies) expect((await post("task-cache", event, CACHE_SECRET)).status).toBe(204);
 
 	// The dashboard's ui_* views window on the wall clock, and the payloads date from NOW, so windowed reads use tables.
 	expect(
@@ -165,9 +183,7 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 	]);
 	// Gate runs, turn boundaries and passed-over models live only in the original record.
 	const sessions = await read<{ raw: string }>("SELECT raw FROM sessions ORDER BY session");
-	expect(sessions.map(({ raw }) => JSON.parse(raw))).toEqual(
-		CANONICAL.records.flatMap<unknown>(({ records }) => records),
-	);
+	expect(sessions.map(({ raw }) => JSON.parse(raw))).toEqual(recordsBodies.flatMap<unknown>(({ records }) => records));
 	expect(
 		await read(
 			`SELECT size, model, effort, arm, cohort, shell_groups
@@ -215,7 +231,7 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 		{ resource: "graphql", used: 0 },
 	]);
 	expect(await read("SELECT host, ended FROM heartbeats")).toEqual([
-		{ host: "laptop", ended: CANONICAL.heartbeats[0].ended },
+		{ host: "laptop", ended: heartbeatsBodies[0].ended },
 	]);
 	expect(await read("SELECT run_id, status FROM ci_runs")).toEqual([{ run_id: 1, status: "success" }]);
 	expect(await read("SELECT base, length(entries) AS depth FROM queue_snapshots")).toEqual([
@@ -227,7 +243,7 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 		{ number: 9, state: "landed", units: [] },
 	]);
 	expect(await read("SELECT context, exit, command FROM v_host_gate_runs ORDER BY context, command")).toEqual([
-		...CANONICAL["host-metrics"][0].gateRuns
+		...hostMetricsBodies[0].gateRuns
 			.map(({ command }) => command)
 			.sort()
 			.map((command) => ({ context: "agent", exit: 0, command })),
@@ -268,10 +284,10 @@ test("every curated view runs as the read-only user over the landed rows", async
 });
 
 test("each endpoint refuses a token issued for another", async () => {
-	expect((await post("records", CANONICAL.records[0], "not-a-token")).status).toBe(401);
-	expect((await post("records", CANONICAL.records[0], CACHE_SECRET)).status).toBe(401);
-	expect((await post("task-cache", CANONICAL["task-cache"][0], INGEST_SECRET)).status).toBe(401);
-	expect((await post("records", CANONICAL.records[0], QUERY_SECRET)).status).toBe(401);
+	expect((await post("records", recordsBodies[0], "not-a-token")).status).toBe(401);
+	expect((await post("records", recordsBodies[0], CACHE_SECRET)).status).toBe(401);
+	expect((await post("task-cache", taskCacheBodies[0], INGEST_SECRET)).status).toBe(401);
+	expect((await post("records", recordsBodies[0], QUERY_SECRET)).status).toBe(401);
 	await expect(read("SELECT 1", INGEST_SECRET)).rejects.toThrow(`${QUERY_PATH}?format=json answered HTTP 401`);
 });
 
@@ -291,8 +307,8 @@ test("only an ingest token can list repositories", async () => {
 test("records and reviews bind the posted name to its admitted ID", async () => {
 	const other = "kixel-ai/other";
 	await admit(db, other);
-	const records = CANONICAL.records[0];
-	const reviews = CANONICAL.reviews[0];
+	const records = recordsBodies[0];
+	const reviews = reviewsBodies[0];
 	const wrong = repositoryId(other);
 	expect((await post("records", { ...records, repositoryId: wrong }, INGEST_SECRET)).status).toBe(422);
 	expect((await post("records", { ...records, repositoryId: wrong, records: [] }, INGEST_SECRET)).status).toBe(422);
@@ -308,18 +324,18 @@ test("revocation after preflight blocks retries and every outcome before inserti
 	await admit(db, repository);
 	const records = {
 		repositoryId: id,
-		records: [{ ...CANONICAL.records[0].records[0], repository, session: "retry" }],
+		records: [{ ...recordsBodies[0].records[0], repository, session: "retry" }],
 		breakages: [],
 	};
 	const reviews = {
 		repositoryId: id,
-		runs: [{ ...CANONICAL.reviews[2].runs[0], repository }],
+		runs: [{ ...reviewsBodies[2].runs[0], repository }],
 		outcomes: [],
 	};
-	const outcome = { ...CANONICAL.reviews[0].outcomes[0], repository, session: "outside" };
+	const outcome = { ...reviewsBodies[0].outcomes[0], repository, session: "outside" };
 	const mixed = {
 		repositoryId: REPOSITORY_ID,
-		runs: [{ ...CANONICAL.reviews[2].runs[0], number: 71 }],
+		runs: [{ ...reviewsBodies[2].runs[0], number: 71 }],
 		outcomes: [outcome],
 	};
 	const listing = async () => ((await (await repositories()).json()) as { repositories: string[] }).repositories;
@@ -351,7 +367,7 @@ test("revocation after preflight blocks retries and every outcome before inserti
 	const denied = {
 		...mixed,
 		runs: [{ ...mixed.runs[0], number: 72 }],
-		outcomes: [...CANONICAL.reviews[0].outcomes, foreign],
+		outcomes: [...reviewsBodies[0].outcomes, foreign],
 	};
 	const deps = { fetch, now: () => NOW, sleep: async () => {} };
 	for (const upload of [denied, { ...denied, runs: [] }]) {
@@ -370,7 +386,7 @@ test("admitting a new holder of a name does not authorize outcomes on a revoked 
 	const repository = "kixel-ai/reused";
 	const id = repositoryId(repository);
 	await admit(db, repository);
-	const review = CANONICAL.reviews[0];
+	const review = reviewsBodies[0];
 	const upload = {
 		repositoryId: id,
 		runs: [{ ...review.runs[0], repository }],
@@ -386,7 +402,7 @@ test("admitting a new holder of a name does not authorize outcomes on a revoked 
 	const late = {
 		repositoryId: REPOSITORY_ID,
 		runs: [],
-		outcomes: [{ ...CANONICAL.reviews[2].outcomes[0], repository }],
+		outcomes: [{ ...reviewsBodies[2].outcomes[0], repository }],
 	};
 	const refusal = await post("reviews", late, INGEST_SECRET);
 	expect({ status: refusal.status, outcomes: ((await refusal.json()) as { outcomes: unknown }).outcomes }).toEqual({
@@ -398,7 +414,7 @@ test("admitting a new holder of a name does not authorize outcomes on a revoked 
 
 test("pricing gaps survive ingest once per session per reason", async () => {
 	const catalogRevision = "0123456789abcdef";
-	const base = CANONICAL.records[0].records[0];
+	const base = recordsBodies[0].records[0];
 	const model = { ...base.models[0], complete: false };
 	const record = {
 		...base,
@@ -422,7 +438,7 @@ test("pricing gaps survive ingest once per session per reason", async () => {
 });
 
 test("Codex empty polls distinguish unmeasured records from measured zero", async () => {
-	const base = { ...CANONICAL.records[0].records[0], harness: "codex" };
+	const base = { ...recordsBodies[0].records[0], harness: "codex" };
 	const upload = (records: unknown[]) =>
 		post("records", { repositoryId: REPOSITORY_ID, records, breakages: [] }, INGEST_SECRET);
 	expect(

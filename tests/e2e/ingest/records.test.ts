@@ -1,0 +1,288 @@
+import { expect, test } from "bun:test";
+import { INGEST } from "@kixel-ai/quest-core";
+import { admit, repositoryId } from "@kixel-ai/quest-server/test/seed";
+import { ingestServer, iso, NOW, QUEST_ID, record } from "./server";
+
+const server = ingestServer();
+const { post, postTwice, select } = server;
+
+test("records land as sessions and breakages under the token's host, and a retry replaces them", async () => {
+	const incident = {
+		repository: "kixel-ai/quest",
+		culprit: null,
+		fix: null,
+		incident: "https://alerts.example/1",
+		found: "canary",
+		at: iso(NOW - 120_000),
+	};
+	expect(
+		await postTwice(INGEST.records.path, { repositoryId: QUEST_ID, records: [record()], breakages: [incident] }),
+	).toEqual({
+		rows: { sessions: 1, breakage_reports: 1 },
+	});
+	const [session] = await select("SELECT * EXCEPT (ingested_at, raw), raw FROM sessions FINAL");
+	expect(await select("SELECT count() AS n FROM sessions FINAL")).toEqual([{ n: 1 }]);
+	expect(session).toMatchObject({
+		harness: "claude",
+		session: "s1",
+		repository: "kixel-ai/quest",
+		repository_id: QUEST_ID,
+		pulls: [7],
+		size: "L",
+		model: "claude-opus-5-5",
+		effort: "high",
+		arm: "A",
+		cohort: "m-writer-effort",
+		rules_version: "v0.37.0",
+		breaker_verdict: null,
+		input_tokens: 11,
+		cache_write_tokens: 22,
+		cache_read_tokens: 33,
+		output_tokens: 44,
+		cost: 1.5,
+		complete: false,
+		host: "laptop",
+		start: "2030-03-04 11:30:00.000",
+		waits: [{ kind: "pull", start: "2030-03-04 12:20:00.000", end: "2030-03-04 12:25:00.000", until: "checks:passed" }],
+	});
+	expect(JSON.parse(session!.raw as string)).toEqual(record());
+	expect(await select("SELECT repository, culprit, fix_repository, fix, incident, found FROM v_breakages")).toEqual([
+		{
+			repository: "kixel-ai/quest",
+			culprit: 0,
+			fix_repository: "",
+			fix: 0,
+			incident: "https://alerts.example/1",
+			found: "canary",
+		},
+	]);
+	const culprit = { merged: null, tier: null, size: null, writers: [], reviewers: [] };
+	// Only a signed merge attributes a fix: a post naming one, or a fix it replaced, lands nothing at all.
+	for (const claim of [
+		{ ...incident, culprit: { ...culprit, number: 1 }, fix: 3 },
+		{ ...incident, incident: "https://alerts.example/2", culprit: { ...culprit, number: 1 }, replaces: 2 },
+	]) {
+		const refused = await post(INGEST.records.path, {
+			repositoryId: QUEST_ID,
+			records: [record({ session: "claim" })],
+			breakages: [claim],
+		});
+		expect(refused.status).toBe(400);
+		expect(await refused.text()).toContain("cannot name a fix");
+	}
+	expect(await select("SELECT count() AS n FROM breakage_reports FINAL")).toEqual([{ n: 1 }]);
+	expect(await select("SELECT count() AS n FROM sessions WHERE session = 'claim'")).toEqual([{ n: 0 }]);
+	// An unrouted interactive session leaves its routing columns null.
+	await postTwice(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		records: [record({ session: "s2", role: "interactive", routing: null })],
+		breakages: [],
+	});
+	expect(await select("SELECT role, size, model, arm FROM v_priced_sessions WHERE session = 's2'")).toEqual([
+		{ role: "interactive", size: null, model: null, arm: null },
+	]);
+});
+
+test("a breaking session lands with its outcome, read back through v_priced_sessions", async () => {
+	await postTwice(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		records: [
+			record({ session: "b1", role: "breaking", breakerVerdict: "reproduced" }),
+			record({ session: "b2", role: "breaking", breakerVerdict: "clean" }),
+			record({ session: "b3", role: "breaking" }),
+		],
+		breakages: [],
+	});
+	expect(
+		await select(
+			"SELECT session, role, breaker_verdict FROM v_priced_sessions WHERE session LIKE 'b_' ORDER BY session",
+		),
+	).toEqual([
+		{ session: "b1", role: "breaking", breaker_verdict: "reproduced" },
+		{ session: "b2", role: "breaking", breaker_verdict: "clean" },
+		{ session: "b3", role: "breaking", breaker_verdict: null },
+	]);
+	const refused = await post(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		records: [record({ session: "b4", breakerVerdict: "clean" })],
+		breakages: [],
+	});
+	expect(refused.status).toBe(400);
+	expect(await refused.text()).toContain("breakerVerdict is set on role implementing");
+});
+
+test("a writing session's plan-advice draw lands in its routing and reads back as the PR's draw", async () => {
+	const routing = (planAdvice: unknown) => ({ ...record().routing, planAdvice });
+	await postTwice(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		records: [record({ session: "pa1", pulls: [71], routing: routing(false) })],
+		breakages: [],
+	});
+	expect(
+		await select(
+			`SELECT plan_advice, advice_size FROM ui_writer_pulls WHERE repository_id = ${QUEST_ID} AND number = 71`,
+		),
+	).toEqual([{ plan_advice: false, advice_size: "L" }]);
+	const refused = await post(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		records: [record({ session: "pa2", routing: routing("yes") })],
+		breakages: [],
+	});
+	expect(refused.status).toBe(400);
+	expect(await refused.text()).toContain("routing.planAdvice is not a boolean");
+});
+
+test("per-PR query shares session measurements and keeps historical time unknown", async () => {
+	const at = (ms: number) => iso(NOW + ms);
+	const interval = (start: number, end: number) => ({ start: at(start), end: at(end) });
+	const newer = record({
+		session: "benchmark",
+		repository: "acme/benchmark",
+		pulls: [41, 42],
+		...interval(0, 10_000),
+		turns: [interval(1000, 7000), interval(6000, 8000), interval(9500, 9800)],
+		waits: [
+			{ kind: "gate-run", ...interval(2000, 4000), until: null },
+			{ kind: "pull", ...interval(3500, 6000), until: "checks:passed" },
+			{ kind: "person", ...interval(8500, 9000), until: null },
+		],
+		gated: [{ command: "just check", ...interval(1900, 4000), admitted: at(2000), cpu: 3000.5 }],
+		shell: [
+			{ calls: [{ command: "git status", ...interval(6500, 6501) }], cpu: 13, shared: true },
+			{ calls: [{ command: "rg", ...interval(6600, 6603) }], cpu: 2, shared: false },
+		],
+	});
+	const historical = record({
+		session: "benchmark-old",
+		repository: "acme/benchmark",
+		pulls: [42],
+		...interval(0, 100),
+		// Turns whose waits are unknown, as Antigravity's, cannot be called active.
+		turns: [interval(0, 40), interval(60, 100)],
+		waits: null,
+	});
+	await admit(server.db, "acme/benchmark");
+	const upload = { repositoryId: repositoryId("acme/benchmark"), records: [newer, historical], breakages: [] };
+	expect(await postTwice(INGEST.records.path, upload)).toEqual({
+		rows: { sessions: 2, breakage_reports: 0 },
+	});
+	const result = await select(`SELECT number, input_tokens, active_ms, wait_ms, idle_ms, unknown_ms, observed_cpu_ms,
+		sessions_without_turns, sessions_without_waits, waits_by_kind_ms
+		FROM v_pr_benchmark WHERE repository = 'acme/benchmark' ORDER BY number`);
+	expect(result).toEqual([
+		{
+			number: 41,
+			input_tokens: 5.5,
+			active_ms: 1650,
+			wait_ms: 2250,
+			idle_ms: 500,
+			unknown_ms: 600,
+			observed_cpu_ms: 1501.25,
+			sessions_without_turns: 0,
+			sessions_without_waits: 0,
+			waits_by_kind_ms: { "gate-run": 1000, pull: 1250, person: 250 },
+		},
+		{
+			number: 42,
+			input_tokens: 16.5,
+			active_ms: 1650,
+			wait_ms: 2250,
+			idle_ms: 520,
+			unknown_ms: 680,
+			observed_cpu_ms: 1501.25,
+			sessions_without_turns: 1,
+			sessions_without_waits: 1,
+			waits_by_kind_ms: { "gate-run": 1000, pull: 1250, person: 250 },
+		},
+	]);
+});
+
+test("session ingest merges legacy, concurrent and mixed assignments without changing scalar arms", async () => {
+	const legacy = { "m-writer-effort": "A" };
+	const concurrent = { "review-shift": "nominal", breaker: "control" };
+	const routing = record().routing;
+	await postTwice(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		breakages: [],
+		records: [
+			record({ session: "exp1", pulls: [81] }),
+			record({
+				session: "exp2",
+				pulls: [82],
+				routing: { ...routing, arm: null, cohort: null, experiments: concurrent },
+			}),
+			record({ session: "exp3", pulls: [83], routing: { ...routing, experiments: concurrent } }),
+		],
+	});
+	for (const source of ["sessions FINAL", "v_sessions", "v_priced_sessions", "ui_writer_pulls"]) {
+		const writer = source === "ui_writer_pulls";
+		expect(
+			await select(
+				`SELECT arm,cohort,experiments FROM ${source} WHERE ${writer ? "number IN (81,82,83) ORDER BY number" : "session IN ('exp1','exp2','exp3') ORDER BY session"}`,
+			),
+		).toEqual([
+			{ arm: "A", cohort: routing.cohort, experiments: legacy },
+			{ arm: null, cohort: null, experiments: concurrent },
+			{ arm: "A", cohort: routing.cohort, experiments: { ...legacy, ...concurrent } },
+		]);
+	}
+});
+
+test("parallel agy advisors starting in the same second retain each PR's spend", async () => {
+	const advisor = (session: string, pull: number, cost: number, minutes: number) =>
+		record({
+			harness: "agy",
+			session,
+			role: "advising",
+			pulls: [pull],
+			branch: `fix/${pull}`,
+			quest: null,
+			routing: null,
+			waits: [],
+			models: [{ ...record().models[0], model: "gemini-4-neon", cost }],
+			cost,
+			complete: true,
+			end: iso(NOW - minutes * 60_000),
+		});
+	await postTwice(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		breakages: [],
+		records: [advisor("parallel-a", 91, 2, 10), advisor("parallel-b", 92, 5, 5)],
+	});
+	expect(await select("SELECT number, cost FROM v_pr_cost WHERE number IN (91, 92) ORDER BY number")).toEqual([
+		{ number: 91, cost: 2 },
+		{ number: 92, cost: 5 },
+	]);
+});
+
+test("Claude resumes that rewrite a transcript collapse, while forks with their own start add", async () => {
+	const hour = 60 * 60_000;
+	const row = (session: string, pull: number, cost: number, started: number, ended: number) =>
+		record({
+			harness: "claude",
+			session,
+			pulls: [pull],
+			start: iso(NOW - started * hour),
+			end: iso(NOW - ended * hour),
+			cost,
+			models: [{ ...record().models[0], cost }],
+		});
+	await postTwice(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		breakages: [],
+		records: [
+			// The role a session records does not follow it to its new ID.
+			{ ...row("rewrite-a", 94, 2, 8, 7), role: "coordinating" as const },
+			{ ...row("rewrite-b", 94, 5, 8, 6), role: "interactive" as const },
+			row("source", 95, 2, 9, 5),
+			row("fork", 95, 3, 5, 4),
+		],
+	});
+	expect(await select("SELECT number, cost FROM v_pr_cost WHERE number IN (94, 95) ORDER BY number")).toEqual([
+		{ number: 94, cost: 5 },
+		{ number: 95, cost: 5 },
+	]);
+	expect(await select("SELECT session, role FROM v_sessions WHERE session LIKE 'rewrite-%'")).toEqual([
+		{ session: "rewrite-b", role: "coordinating" },
+	]);
+});

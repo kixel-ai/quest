@@ -2,13 +2,20 @@
 // schedule while the server deploys separately, so each tree's senders must post what the other tree's server parses.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-/** The module holding a tree's parser table, and the one holding its canonical payloads. */
-export const PARSERS_PATH = "packages/server/src/wire.ts";
-export const PAYLOADS_PATH = "packages/server/test/wire.ts";
+/** The directories holding a tree's endpoints and their canonical payloads, one module per kind of post in each. */
+export const ENDPOINTS_DIR = "packages/server/src/endpoints/";
+export const PAYLOADS_DIR = "packages/server/test/wire/";
+
+/** The payload directory's module that holds no payloads, only the receipt time they are dated against. */
+const SHARED = "shared";
+
+/** The modules holding every parser and every payload in a tree from before those directories. */
+export const LEGACY_PARSERS = "packages/server/src/wire.ts";
+export const LEGACY_PAYLOADS = "packages/server/test/wire.ts";
 
 /** An endpoint's body parser; `now` is the receipt time, epoch ms. */
 export type Parse = (body: unknown, now: number) => unknown;
@@ -22,7 +29,7 @@ export interface Wire {
 }
 
 /** A tree's wire, from its modules' endpoint-keyed tables. */
-export function assemble(
+function assemble(
 	parsers: Record<string, Parse>,
 	paths: Record<string, string>,
 	payloads: Record<string, unknown[]>,
@@ -79,37 +86,87 @@ export function skew(base: Wire, head: Wire): string[] {
 /** A tree lacking a wire module, as when a change moves or deletes one: never a reason to skip the comparison. */
 export class MissingWireError extends Error {}
 
-function missingError(where: string, missing: string[]): MissingWireError {
-	return new MissingWireError(
-		`${where} lacks the wire module${missing.length > 1 ? "s" : ""} ${missing.join(" and ")}`,
-	);
+/**
+ * The kinds of post a tree holding `files`, paths from its root, has modules for, or null for a tree from before the
+ * directories. Throws `MissingWireError`, naming the tree `where`, when either side of the contract lacks a module.
+ */
+function kinds(files: string[], where: string): string[] | null {
+	const modules = (dir: string) =>
+		files.filter((path) => path.startsWith(dir) && /^[^/]+\.ts$/.test(path.slice(dir.length)));
+	const names = (dir: string) => modules(dir).map((path) => path.slice(dir.length, -".ts".length));
+	const endpoints = names(ENDPOINTS_DIR);
+	const payloads = names(PAYLOADS_DIR).filter((name) => name !== SHARED);
+	const legacy = [LEGACY_PARSERS, LEGACY_PAYLOADS].filter((path) => !files.includes(path));
+	let missing: string[];
+	if (endpoints.length > 0 && payloads.length > 0)
+		missing = [
+			...payloads.filter((kind) => !endpoints.includes(kind)).map((kind) => `${ENDPOINTS_DIR}${kind}.ts`),
+			...endpoints.filter((kind) => !payloads.includes(kind)).map((kind) => `${PAYLOADS_DIR}${kind}.ts`),
+			...[`${PAYLOADS_DIR}${SHARED}.ts`].filter((path) => !files.includes(path)),
+		];
+	else if (endpoints.length > 0) missing = [PAYLOADS_DIR];
+	else if (payloads.length > 0) missing = [ENDPOINTS_DIR];
+	else if (legacy.length === 0) return null;
+	else missing = legacy.length === 1 ? legacy : [ENDPOINTS_DIR, PAYLOADS_DIR];
+	if (missing.length > 0)
+		throw new MissingWireError(
+			`${where} lacks the wire module${missing.length > 1 ? "s" : ""} ${missing.join(" and ")}`,
+		);
+	return endpoints.sort();
 }
 
 /** Load the wire modules under `root`, a checkout or an extracted tree. */
 export async function load(root: string): Promise<Wire> {
-	const missing = [PARSERS_PATH, PAYLOADS_PATH].filter((path) => !existsSync(join(root, path)));
-	if (missing.length > 0) throw missingError(root, missing);
-	const [server, sender] = await Promise.all([
-		import(pathToFileURL(join(root, PARSERS_PATH)).href) as Promise<{
-			PARSERS: Record<string, Parse>;
-			PATHS: Record<string, string>;
-		}>,
-		import(pathToFileURL(join(root, PAYLOADS_PATH)).href) as Promise<{
-			PAYLOADS: Record<string, unknown[]>;
-			NOW: number;
-		}>,
-	]);
-	return assemble(server.PARSERS, server.PATHS, sender.PAYLOADS, sender.NOW);
+	const module = async <T>(path: string): Promise<T> => import(pathToFileURL(join(root, path)).href);
+	const files = [
+		...[ENDPOINTS_DIR, PAYLOADS_DIR].flatMap((dir) =>
+			existsSync(join(root, dir)) ? readdirSync(join(root, dir)).map((name) => dir + name) : [],
+		),
+		...[LEGACY_PARSERS, LEGACY_PAYLOADS].filter((path) => existsSync(join(root, path))),
+	];
+	const found = kinds(files, root);
+	if (found === null) {
+		const [server, sender] = await Promise.all([
+			module<{ PARSERS: Record<string, Parse>; PATHS: Record<string, string> }>(LEGACY_PARSERS),
+			module<{ PAYLOADS: Record<string, unknown[]>; NOW: number }>(LEGACY_PAYLOADS),
+		]);
+		return assemble(server.PARSERS, server.PATHS, sender.PAYLOADS, sender.NOW);
+	}
+	const { NOW } = await module<{ NOW: number }>(`${PAYLOADS_DIR}${SHARED}.ts`);
+	const sides = await Promise.all(
+		found.map(async (kind) => {
+			const endpoint = `${ENDPOINTS_DIR}${kind}.ts`;
+			const canonical = `${PAYLOADS_DIR}${kind}.ts`;
+			const [{ path, parse }, { payloads }] = await Promise.all([
+				module<{ path?: string; parse?: Parse }>(endpoint),
+				module<{ payloads?: unknown[] }>(canonical),
+			]);
+			// A module without its side would otherwise drop the endpoint out of the comparison.
+			if (typeof path !== "string" || typeof parse !== "function")
+				throw new Error(`${endpoint} does not export a path and parse`);
+			if (!Array.isArray(payloads)) throw new Error(`${canonical} does not export payloads`);
+			return { kind, path, parse, payloads };
+		}),
+	);
+	const table = <T>(pick: (side: (typeof sides)[number]) => T) =>
+		Object.fromEntries(sides.map((side) => [side.kind, pick(side)]));
+	return assemble(
+		table(({ parse }) => parse),
+		table(({ path }) => path),
+		table(({ payloads }) => payloads),
+		NOW,
+	);
 }
 
 /**
- * The workspaces whose parsers a revision's wire modules import, each extracted from that revision so a comparison
- * never resolves the checkout's own. A revision from before the protocol package lacks it and links none, which its
+ * The workspaces a revision's wire modules import, each extracted from that revision so a comparison never resolves the
+ * checkout's own. A revision from before the protocol package lacks it and links none, which its
  * modules never import.
  */
 const WORKSPACES = [
 	["packages/core", "@kixel-ai/quest-core"],
 	["packages/protocol", "@kixel-ai/quest-protocol"],
+	["packages/github", "@kixel-ai/quest-github"],
 ] as const;
 
 function git(root: string, ...args: string[]): string {
@@ -133,9 +190,8 @@ function install(dir: string): void {
 }
 
 /**
- * Extract commit `sha`'s core and protocol packages and wire modules into a new directory under `parent`, resolving
- * its own core and protocol (when it has one) as `@kixel-ai/quest-core` and `@kixel-ai/quest-protocol`, and every
- * other package from `root`'s node_modules, which encloses `parent`, or from an install of its own when its `bun.lock`
+ * Extract commit `sha`'s `WORKSPACES` and wire modules, with the server sources its endpoints import, into a new
+ * directory under `parent`, resolving each workspace it has by name to its own copy, and every other package from `root`'s node_modules, which encloses `parent`, or from an install of its own when its `bun.lock`
  * differs from `root`'s, so a change may drop or bump a package the commit imports. Returns the tree and how to remove
  * it. Throws `MissingWireError` when the commit lacks a wire module.
  */
@@ -144,18 +200,17 @@ export function extract(root: string, sha: string, parent: string): { dir: strin
 	const dir = mkdtempSync(join(parent, `${sha.slice(0, 12)}-`));
 	const remove = () => rmSync(dir, { recursive: true, force: true });
 	try {
-		const held = git(root, "ls-tree", "--name-only", sha, "--", PARSERS_PATH, PAYLOADS_PATH).split("\n");
-		const missing = [PARSERS_PATH, PAYLOADS_PATH].filter((path) => !held.includes(path));
-		if (missing.length > 0) throw missingError(`commit ${sha.slice(0, 12)}`, missing);
-		const tar = join(dir, "tree.tar");
-		const own = WORKSPACES.filter(([path]) => git(root, "ls-tree", "--name-only", sha, "--", path).trim() !== "");
 		const files = git(root, "ls-tree", "-r", "--name-only", sha).split("\n");
+		const split = kinds(files, `commit ${sha.slice(0, 12)}`) !== null;
+		const wire = split ? ["packages/server/src", PAYLOADS_DIR] : [LEGACY_PARSERS, LEGACY_PAYLOADS];
+		const tar = join(dir, "tree.tar");
+		const own = WORKSPACES.filter(([path]) => files.some((file) => file.startsWith(`${path}/`)));
 		const relocked =
 			files.includes("bun.lock") &&
 			git(root, "show", `${sha}:bun.lock`) !== readFileSync(join(root, "bun.lock"), "utf8");
 		// A frozen install reads every workspace's manifest.
 		const manifests = relocked ? files.filter((path) => /^(.*\/)?package\.json$|^bun\.lock$/.test(path)) : [];
-		const paths = [...own.map(([path]) => path), PARSERS_PATH, PAYLOADS_PATH, ...manifests];
+		const paths = [...own.map(([path]) => path), ...wire, ...manifests];
 		git(root, "archive", `--output=${tar}`, sha, "--", ...paths);
 		// Relative, since GNU tar reads a drive-letter path such as `D:\…` as a remote `host:path`.
 		const unpacked = spawnSync("tar", ["-xf", "tree.tar"], { cwd: dir, encoding: "utf8" });

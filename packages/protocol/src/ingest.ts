@@ -1,7 +1,6 @@
 // The visibility server's push endpoints, which hosts, CI, and the `quest land` daemon post to with a bearer token (or,
-// for CI, a GitHub Actions OIDC token), and the largest body each takes.
-
-import { type Infer, parse, s } from "@kixel-ai/quest-protocol/schema";
+// for CI, a GitHub Actions OIDC token), and the largest body each takes. Each endpoint's schema has its own module, here
+// or in core.
 
 const KiB = 1024;
 const MiB = 1024 * KiB;
@@ -42,72 +41,5 @@ export const INGEST_REPOSITORIES = "/ingest/repositories";
 /** Writer-only verified decision lists for one repository ID and PR number, plus any review statuses named. */
 export const REVIEW_DECISIONS = "/ingest/review-decisions";
 
-/** Writer-only short-lived read-only GitHub App installation token for one admitted repository. */
-export const GITHUB_READ_TOKEN = "/ingest/github-token";
-
-/**
- * The optional {@link GITHUB_READ_TOKEN} query parameter holding the hex SHA-256 of a token GitHub answered with 401,
- * so the server mints anew rather than serve that token again.
- */
-export const GITHUB_READ_TOKEN_REJECTED = "rejected";
-
-const readToken = s.object({ token: s.text, expiresAt: s.instant, viewer: s.text });
-
-/** A short-lived single-repository GitHub App read token returned by {@link GITHUB_READ_TOKEN}. */
-type GitHubReadToken = Infer<typeof readToken>;
-
-/** Validate a {@link GITHUB_READ_TOKEN} response. */
-export const parseGitHubReadToken = (value: unknown): GitHubReadToken => parse(readToken, value, "github read token");
-
 /** The most comma-separated `statuses` one {@link REVIEW_DECISIONS} request may name. */
 export const REVIEW_DECISION_STATUSES = 100;
-
-const pick = s.object({
-	repository: s.repository,
-	number: s.pull,
-	head: s.sha,
-	mode: s.enum(["auto_merge", "manual"]),
-	at: s.instant,
-	rulesVersion: s.optional(s.text),
-});
-const merges = s.refine(s.object({ repositoryId: s.ordinal, picks: s.array(pick, { min: 1 }) }), ({ picks }, at) => {
-	if (picks.some((each) => each.repository !== picks[0]!.repository)) at.fail("name more than one repository", "picks");
-});
-
-/** Successful merge picks for one repository, timed at the pick, before any retries. */
-export type MergeUpload = Infer<typeof merges>;
-
-/** Validate one repository's merge picks before admitting any of them. */
-export const parseMerges = (value: unknown): MergeUpload => parse(merges, value, "merge post");
-
-const holdOwner = s.object({
-	/** The PR held. */
-	number: s.pull,
-	/** The `quest:active` label's timeline event ID, or the claim commit's SHA for a starter hold. */
-	key: s.text,
-	harness: s.text,
-	session: s.text,
-	/** When the session last took or continued the hold. */
-	at: s.instant,
-	/** When its host found the session's process gone, or null while unknown, which never means alive. */
-	goneAt: s.nullable(s.instant),
-});
-
-/** A session's claim on one PR hold. Repeating or reordering posts changes nothing: the latest times win. */
-export type HoldOwner = Infer<typeof holdOwner>;
-
-const holds = s.object({
-	repositoryId: s.ordinal,
-	holds: s.array(
-		s.refine(holdOwner, (hold, at) => {
-			if (hold.goneAt !== null && Date.parse(hold.goneAt) < Date.parse(hold.at)) at.fail("is before at", "goneAt");
-		}),
-		{ min: 1 },
-	),
-});
-
-/** One repository's hold owners, on the host that posts them. */
-export type HoldUpload = Infer<typeof holds>;
-
-/** Validate one repository's hold owners before admitting any of them. */
-export const parseHolds = (value: unknown): HoldUpload => parse(holds, value, "hold post");

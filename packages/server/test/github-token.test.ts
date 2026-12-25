@@ -8,7 +8,7 @@ import { type Connection, exec } from "../src/shared/clickhouse";
 import type { PushCheck } from "../src/shared/github";
 import { sharedClickHouse } from "./clickhouse";
 import { admit, repositoryId } from "./seed";
-import { CANONICAL } from "./wire";
+import { canonical as decisions } from "./wire/decisions";
 
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 const NOW = Date.parse("2030-03-04T12:00:00Z");
@@ -147,7 +147,7 @@ test("a wedged ClickHouse write answers 502 within the statement budget", async 
 			new Request("http://quest/ingest/decisions", {
 				method: "POST",
 				headers: { authorization: "Bearer host-token" },
-				body: JSON.stringify(CANONICAL.decisions[0]),
+				body: JSON.stringify(decisions[0]),
 			}),
 		);
 		expect({ status: response.status, retry: response.headers.get("retry-after") }).toEqual({

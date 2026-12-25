@@ -1,14 +1,21 @@
 import { createHash } from "node:crypto";
-import type { HostMetricsUpload } from "@kixel-ai/quest-core";
-import type { Sender } from "./auth";
-import { type Rows, Unfit } from "./rows";
+import { type HostMetricsUpload, INGEST, parseHostMetrics } from "@kixel-ai/quest-core";
+import type { Sender } from "../auth";
+import { type Ingest, open } from "../endpoint";
+import { type Rows, Unfit } from "../rows";
+
+export const { path } = INGEST["host-metrics"];
+
+export const parse = (body: unknown, now: number) => parseHostMetrics(body, now);
+
+export const ingest: Ingest = (body, { poster, now }) => open(hostMetrics(parse(body, now), poster.sender));
 
 const HOUR = 3_600_000;
 const hour = (at: string) => new Date(Math.floor(Date.parse(at) / HOUR) * HOUR).toISOString();
 const id = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 /** The authenticated host's hardware readings and event rows. Event identity survives repackaging a retry. */
-export function hostMetrics(
+function hostMetrics(
 	{ spec, at, rollups, gateRuns, admitWaits, cacheSavings, cacheScrapes }: HostMetricsUpload,
 	sender: Sender,
 ): Rows {

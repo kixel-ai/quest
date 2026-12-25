@@ -11,7 +11,7 @@ import { migrations } from "../src/migrate";
 import { exec, insert, rows } from "../src/shared/clickhouse";
 import { lease, POOL_URL, sharedFixture, startClickHouse } from "./clickhouse";
 import { pull } from "./seed";
-import { NOW } from "./wire";
+import { NOW } from "./wire/shared";
 
 test("a failed shared startup retains its error and leaves no directory behind", async () => {
 	const root = mkdtempSync(join(tmpdir(), "quest-clickhouse-fake-"));

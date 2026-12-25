@@ -1,9 +1,9 @@
-// `/ingest/*`: hosts, CI, and the `quest land` daemon push their records here, each endpoint parsing its body
-// with the core parser its sender checks against, and inserting the rows it maps to (src/rows.ts). Every table is a
+// `/ingest/*`: hosts, CI, and the `quest land` daemon push their records here, each endpoint's module
+// (src/endpoints/) parsing its body with the core parser its sender checks against and mapping it to rows. Every table is a
 // ReplacingMergeTree on its natural key, so a retried post replaces its earlier copy, except a heartbeat, which the
 // server times on receipt, so a retried one is a second beat naming the same ended sessions, and a hold, whose copies
 // merge to their latest times in any order. `POST /ingest/pr-state` stores nothing: it answers what `quest` asks before
-// acting on PRs (src/pr-state.ts).
+// acting on PRs (src/endpoints/pr-state.ts).
 //
 // Each holds a static ingest token naming its person and host; `/ingest/ci` also takes a GitHub Actions OIDC token,
 // for its own run attempt in a repository of an allowed owner. The App must admit the repositories named by records,
@@ -17,149 +17,23 @@ import {
 	INGEST,
 	INGEST_REPOSITORIES,
 	type IngestKind,
-	type MergeUpload,
 	type OutcomesRefused,
 	PR_STATE,
-	type PrStateRequest,
 	parsePrStateRequest,
 	REVIEW_DECISION_STATUSES,
 	REVIEW_DECISIONS,
-	type RecordUpload,
-	type ReviewUpload,
 	TASK_CACHE_EVENTS_PATH,
 } from "@kixel-ai/quest-core";
 import { boundedBytes, json } from "@kixel-ai/quest-protocol/http";
-import { bearer, type IngestToken, match, type Sender } from "./auth";
-import { hostMetrics } from "./host-metrics";
+import { type IngestConfig, refuse, repositories, writerAccess } from "./admission";
+import { bearer, match, type Sender } from "./auth";
+import type { Post, Poster } from "./endpoint";
+import { answerPrState, type DecisionLookupRef, recordedDecisions } from "./endpoints/pr-state";
+import { taskCacheEvent } from "./endpoints/task-cache";
 import { type Claims, isJwt, Refused } from "./oidc";
-import { type DecisionLookupRef, prState, recordedDecisions } from "./pr-state";
-import * as rows from "./rows";
+import { Unfit } from "./rows";
 import { budgeted, type Connection, insert, rows as query } from "./shared/clickhouse";
-import type { PushCheck } from "./shared/github";
-import { taskCacheEvent } from "./task-cache";
-import { PARSERS } from "./wire";
-
-/** The host a CI post authorized by an OIDC token is attributed to. */
-export const ACTIONS_HOST = "github-actions";
-
-/** What the handler needs. */
-export interface IngestConfig {
-	/** ClickHouse as a user that may insert. */
-	db: Connection;
-	tokens: IngestToken[];
-	/** Absent until the GitHub App is provisioned. Reviews with runs must retry then. */
-	canPush?: (check: PushCheck) => Promise<boolean>;
-	/** Absent until the GitHub App is provisioned. Mints a read-only token scoped to one repository. */
-	readToken?: (
-		installation: number,
-		repository: number,
-		now?: number,
-		/** The hex SHA-256 of a token GitHub answered 401, never handed out again. */
-		rejected?: string,
-	) => Promise<{ token: string; expiresAt: string }>;
-	/** Digests authorized for task cache events only. */
-	taskCacheTokens?: Buffer[];
-	/** The `person@host` identities trusted for queue snapshots and landing evidence. */
-	queueSenders?: ReadonlySet<string>;
-	/** GitHub Actions OIDC, or null to accept static tokens alone. */
-	oidc: {
-		verify(token: string): Promise<Claims>;
-		/** The lowercase owners whose repositories' jobs may post. */
-		owners: string[];
-	} | null;
-	now(): number;
-}
-
-/** Who authorized a post. */
-type Poster = { kind: "token"; sender: Sender } | { kind: "oidc"; claims: Claims };
-
-/** A post's rows and the repository references to check before storing any of them. */
-interface Post {
-	rows: rows.Rows | ((writers: ReadonlySet<number>) => rows.Rows);
-	admit: RecordUpload | MergeUpload | ReviewUpload | HoldUpload | null;
-}
-
-/** How far a sender's clock may run ahead. The latest time wins replacement, so a further one would pin its row. */
-const CLOCK_SKEW = 5 * 60_000;
-
-/** Rows any repository may store. */
-const open = (written: rows.Rows): Post => ({ rows: written, admit: null });
-
-/** Each endpoint's post from its parsed body, or the reason it refused the poster. */
-const ENDPOINTS: {
-	[K in IngestKind]: (
-		body: unknown,
-		poster: K extends "ci" ? Poster : Sender,
-		now: number,
-		queueSenders?: ReadonlySet<string>,
-	) => Post | string;
-} = {
-	merges: (body) => {
-		const upload = PARSERS.merges(body);
-		return {
-			admit: upload,
-			rows: {
-				merge_picks: upload.picks.map(({ rulesVersion, ...pick }) => ({
-					...pick,
-					repository_id: upload.repositoryId,
-					rules_version: rulesVersion ?? null,
-				})),
-			},
-		};
-	},
-	records: (body, sender, now) => {
-		const upload = PARSERS.records(body);
-		return { rows: rows.records(upload, sender, now), admit: upload };
-	},
-	reviews: (body, sender, now) => {
-		const upload = PARSERS.reviews(body);
-		const ids = Object.fromEntries(upload.runs.map((run) => [run.repository, upload.repositoryId]));
-		return {
-			rows: (writers) => rows.reviews(upload, sender, new Date(now).toISOString(), { repositories: ids, writers }),
-			admit: upload,
-		};
-	},
-	decisions: (body) => open(rows.decisions(PARSERS.decisions(body))),
-	quota: (body, sender, now) => open(rows.quota(PARSERS.quota(body, now), sender)),
-	heartbeats: (body, sender, now) => open(rows.heartbeat(PARSERS.heartbeats(body), sender, now)),
-	holds: (body, sender, now) => {
-		const upload = PARSERS.holds(body);
-		if (upload.holds.some(({ at, goneAt }) => Date.parse(goneAt ?? at) > now + CLOCK_SKEW))
-			throw new Error("a hold is more than five minutes ahead of the server");
-		return { rows: rows.holds(upload, sender), admit: upload };
-	},
-	queue: (body, sender, now, queueSenders) => {
-		const upload = PARSERS.queue(body);
-		const trusted = queueSenders?.has(`${sender.person}@${sender.host}`) ?? false;
-		if (upload.snapshot && !trusted) return "only a configured queue sender can post a snapshot";
-		if (upload.snapshot && Date.parse(upload.snapshot.at) > now + CLOCK_SKEW)
-			throw new Error("the queue snapshot is more than five minutes ahead of the server");
-		return open(rows.queue(upload, sender, trusted));
-	},
-	"host-metrics": (body, sender, now) => open(hostMetrics(PARSERS["host-metrics"](body, now), sender)),
-	"subscription-quota": (body, sender, now) =>
-		open(rows.subscriptionQuota(PARSERS["subscription-quota"](body, now), sender)),
-	alerts: (body, sender, now) => open(rows.alerts(PARSERS.alerts(body, now), sender)),
-	ci: (body, poster) => {
-		const upload = PARSERS.ci(body);
-		if (poster.kind === "token") return open(rows.ci(upload, poster.sender.host));
-		const { claims } = poster;
-		const { run } = upload;
-		// A job posts only its own run attempt, as the token names it, so a token minted in one repository, run, or ref
-		// cannot write another's, nor relabel its own as `main`'s.
-		const branch = claims.ref.startsWith("refs/heads/") ? claims.ref.slice("refs/heads/".length) : claims.ref;
-		if (
-			run.repository !== claims.repository ||
-			run.runId !== claims.runId ||
-			run.attempt !== claims.attempt ||
-			run.commit !== claims.sha ||
-			run.event !== claims.event ||
-			run.branch !== branch
-		)
-			return `the token is for ${claims.repository} run ${claims.runId} attempt ${claims.attempt} (${claims.event} on ${branch} at ${claims.sha}), not the posted run`;
-		return open(rows.ci(upload, ACTIONS_HOST));
-	},
-};
+import { ENDPOINTS } from "./wire";
 
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 
@@ -173,9 +47,6 @@ export const isIngest = (path: string): boolean =>
 	path === PR_STATE.path ||
 	path === TASK_CACHE_EVENTS_PATH ||
 	KINDS.has(path);
-
-const refuse = (status: number, error: string, headers: Record<string, string> = {}) =>
-	json(status, { error }, headers);
 
 async function authorize(
 	request: Request,
@@ -203,21 +74,6 @@ async function authorize(
 	}
 	if (!config.oidc.owners.includes(claims.owner)) return refuse(403, `${claims.owner}'s repositories do not post here`);
 	return { kind: "oidc", claims };
-}
-
-/** The App's current names and IDs, excluding a name another repository has taken over. */
-async function repositories(db: Connection) {
-	const eligible = await query<{ name: string; repository_id: number; installation: number }>(
-		db,
-		`SELECT name, repository_id, installation FROM v_repositories
-		INNER JOIN (
-			SELECT repository_id, argMax(installation, at) AS installation FROM app_repositories FINAL
-			WHERE admitted GROUP BY repository_id
-		) AS current USING (repository_id)
-		WHERE name = shown ORDER BY name`,
-		{ output_format_json_quote_64bit_integers: "0" },
-	);
-	return new Map(eligible.map((row) => [row.name, row]));
 }
 
 /** A refusal of the post or some outcomes, or the admitted target for a review permission check. */
@@ -305,34 +161,6 @@ function unavailable(path: string, error: unknown) {
 	return refuse(502, "the database refused or did not answer; retry later", { "Retry-After": "60" });
 }
 
-/** Refuse `poster` unless GitHub says now that they can push to `admitted`, a repository of {@link repositories}. */
-async function writerAccess(
-	poster: Poster,
-	admitted: { repository_id: number; installation: number } | undefined,
-	config: IngestConfig,
-): Promise<Response | null> {
-	if (!admitted || poster.kind !== "token" || !poster.sender.githubId) return refuse(403, "writer access required");
-	if (!config.canPush) return refuse(503, "GitHub App unavailable");
-	try {
-		const verified = await config.canPush({
-			installation: admitted.installation,
-			repository: admitted.repository_id,
-			sender: poster.sender.githubId,
-			now: config.now(),
-			fresh: true,
-		});
-		return verified ? null : refuse(403, "writer access required");
-	} catch (error) {
-		console.error("Cannot confirm writer access", {
-			repository_id: admitted.repository_id,
-			installation: admitted.installation,
-			sender: poster.sender.githubId,
-			error,
-		});
-		return refuse(503, "GitHub could not confirm push access");
-	}
-}
-
 /** A GitHub node ID. */
 const NODE_ID = /^[A-Za-z0-9_+/=-]{1,128}$/;
 
@@ -360,34 +188,6 @@ async function reviewDecisions(request: Request, poster: Poster, config: IngestC
 	return json(200, unrecorded ? found : found!.filter(({ decisions }) => decisions !== null), {
 		"Cache-Control": "no-store",
 	});
-}
-
-/** How long a request's reads may take together, under Bun's idle timeout (src/main.ts), as `/api/query` allows. */
-const READ_TIMEOUT = 20_000;
-
-/** Answer a {@link PR_STATE} request whole, or refuse it whole when its poster cannot push to one repository it names. */
-async function answerPrState(body: unknown, poster: Poster, config: IngestConfig, reader: Connection) {
-	let asked: PrStateRequest;
-	try {
-		asked = PARSERS["pr-state"](body);
-	} catch (error) {
-		return refuse(400, (error as Error).message);
-	}
-	if (poster.kind !== "token") return refuse(403, "this endpoint takes an ingest token");
-	const { holds = [], pulls = [] } = asked;
-	const named = new Set([...holds, ...pulls].map(({ repositoryId }) => repositoryId));
-	const admitted = new Map([...(await repositories(config.db)).values()].map((row) => [row.repository_id, row]));
-	// Every repository must be admitted before GitHub is asked about any, so a request cannot choose how many it checks.
-	const uncovered = [...named].some((id) => !admitted.has(id));
-	const refusals = uncovered
-		? [refuse(403, "writer access required")]
-		: await Promise.all([...named].map((id) => writerAccess(poster, admitted.get(id), config)));
-	// Refused for good before refused for now, so a caller never retries what cannot succeed.
-	const refused = refusals.find((r) => r?.status === 403) ?? refusals.find((r) => r !== null);
-	if (refused) return refused;
-	const names = new Map([...named].map((id) => [id, admitted.get(id)!.name]));
-	const bounded = { ...reader, signal: AbortSignal.timeout(READ_TIMEOUT) };
-	return json(200, await prState(bounded, asked, poster.sender.person, names), { "Cache-Control": "no-store" });
 }
 
 const REPOSITORY_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/([A-Za-z0-9._-]{1,100})$/;
@@ -461,9 +261,9 @@ export async function handleIngest(
 		const now = config.now();
 		parsed =
 			kind === "ci"
-				? ENDPOINTS.ci(value, poster, now)
+				? ENDPOINTS.ci.ingest(value, { poster, now })
 				: poster.kind === "token"
-					? ENDPOINTS[kind](value, poster.sender, now, config.queueSenders)
+					? ENDPOINTS[kind].ingest(value, { poster, now, queueSenders: config.queueSenders })
 					: "this endpoint takes an ingest token";
 	} catch (error) {
 		// The core parsers throw plain errors naming the malformed field, as JSON.parse does a malformed body.
@@ -510,7 +310,7 @@ export async function handleIngest(
 			if (values.length > 0) await insert(config.db, table, values);
 		}
 	} catch (error) {
-		if (error instanceof rows.Unfit) return refuse(400, error.message);
+		if (error instanceof Unfit) return refuse(400, error.message);
 		return unavailable(path, error);
 	}
 	return json(200, { rows: counts });
