@@ -15,8 +15,8 @@ export function registerGate(cli: Cli): void {
 		.command("gate")
 		.summary("Run a CPU-heavy command or admit an agent")
 		.description(
-			"Run a CPU-heavy command once this host has a free slot and enough available memory, passing through " +
-				"its streams and exit status, then stop everything it left running. The host's CPUs and memory set " +
+			"Run a CPU-heavy command once this host has a free slot, enough available memory, and no CPU saturation, " +
+				"passing through its streams and exit status, then stop everything it left running. The host's CPUs and memory set " +
 				"the slots and the memory floor, with nothing to configure. Gate by CPU, not run time: leave model " +
 				"calls such as quest review, servers, and formatters out. A nested gate runs at once.\n\n" +
 				"`quest gate admit` waits for room to dispatch one subagent; --try exits 3 when busy instead, and " +

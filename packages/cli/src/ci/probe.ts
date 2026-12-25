@@ -23,11 +23,14 @@ export const hostProbeOutput = s.object({
 		queued: s.whole,
 		queuedCpu: s.whole,
 		backlog: s.boolean,
-		pressure: s.literal(null),
+		/** Linux's stall percentages or macOS's load averages per CPU; null where neither exists. */
+		pressure: s.nullable(
+			s.having("avg10", s.object({ avg10: s.count, avg60: s.count }), s.object({ load1: s.count, load5: s.count })),
+		),
 	}),
 	ready: s.boolean,
 	/** What holds an agent back; null when ready. */
-	reason: s.nullable(s.enum(["memory", "queue"])),
+	reason: s.nullable(s.enum(["load", "memory", "queue"])),
 	/** Absent without a fresh local snapshot. */
 	quota: s.optional(providerQuotaMap),
 	reviewers: reviewerReadiness,

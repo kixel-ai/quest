@@ -28,10 +28,15 @@ import {
 	cgroupMemory,
 	commandName,
 	darwinMemory,
+	darwinPressure,
 	gate,
 	type Host,
 	Line,
+	linuxPressure,
+	type Pressure,
 	RAMP_MS,
+	SETTLE_MS,
+	saturated,
 	type Ticket,
 	thisHost,
 	type Wait,
@@ -63,9 +68,13 @@ const quote = (word: string) => JSON.stringify(word);
 
 afterEach(() => unstubAllEnvs());
 
-/** A host with room for `slots` commands and memory the test sets. */
-function testHost({ slots = 2, available = Infinity, idleFloor = true } = {}) {
-	const host = { slots, idleFloor, available, memory: () => ({ total: 64 * GiB, available: host.available }) };
+/** CPU stalls that hold a command. */
+const STALLED: Pressure = { avg10: 50, avg60: 50 };
+
+/** A host with room for `slots` commands, and memory and CPU pressure the test sets. */
+function testHost({ slots = 2, available = Infinity, idleFloor = true, cpu = null as Pressure | null } = {}) {
+	const memory = () => ({ total: 64 * GiB, available: host.available });
+	const host = { slots, idleFloor, available, cpu, memory, pressure: () => host.cpu };
 	return host satisfies Host;
 }
 
@@ -134,7 +143,7 @@ test("a command needs its memory free after what those ahead and just admitted h
 	expect(blocked(host, running, 2, RAMP_MS / 2 - 1)?.reason).toBe("memory");
 	expect(blocked(host, running, 2, RAMP_MS / 2)).toBeUndefined();
 	// A small host asks for a quarter of its memory.
-	const small: Host = { slots: 1, idleFloor: true, memory: () => ({ total: 2 * GiB, available: GiB / 2 }) };
+	const small: Host = { ...host, slots: 1, memory: () => ({ total: 2 * GiB, available: GiB / 2 }) };
 	expect(blocked(small, [{ number: 1 }], 1, 0)).toBeUndefined();
 });
 
@@ -336,7 +345,7 @@ test("concurrent processes never exceed the slots, and every one runs", async ()
 		`import { appendFileSync } from "node:fs";
 		import { admit, Line } from ${quote(fileURLToPath(new URL("../src/ci/gate.ts", import.meta.url)))};
 		const line = new Line("commands");
-		const host = { slots: 2, idleFloor: true, memory: () => ({ total: 1, available: 64 }) };
+		const host = { slots: 2, idleFloor: true, memory: () => ({ total: 1, available: 64 }), pressure: () => null };
 		const options = { waited: { load: 0, memory: 0, queue: 0 }, notice() {} };
 		const ticket = await admit(line, host, new AbortController().signal, options);
 		appendFileSync(${quote(log)}, "+");
@@ -377,6 +386,114 @@ test("a queued caller learns why it waits, starts once a slot frees, and leaves 
 	const cancelled = admit(line, host, stop.signal, { waited, notice: () => stop.abort("SIGTERM") });
 	expect(await cancelled.catch((error) => error)).toBeInstanceOf(Error);
 	expect(numbers(line)).toEqual([own]);
+});
+
+test("a saturated host holds a command with a free slot, but never the only one", () => {
+	const running = [{ number: 1, admitted: 0 }, { number: 2 }];
+	for (const idleFloor of [true, false]) {
+		const host = testHost({ slots: 8, idleFloor, cpu: STALLED });
+		expect(blocked(host, running, 2, 0)).toEqual({ reason: "load", ahead: 0, running: 1 });
+		// Work outside the gate may saturate the host for good, so one starts at a time, the first in line.
+		expect(blocked(host, [{ number: 1 }, { number: 2 }], 1, 0)).toBeUndefined();
+		expect(blocked(host, [{ number: 1 }, { number: 2 }], 2, 0)).toEqual({ reason: "load", ahead: 1, running: 0 });
+		expect(blocked(host, running, 2, 0, true)).toBeUndefined();
+		host.cpu = null;
+		expect(blocked(host, running, 2, 0)).toBeUndefined();
+	}
+	// A priority caller still waits for memory.
+	const full = testHost({ available: 0, cpu: STALLED });
+	expect(blocked(full, running, 2, 0, true)?.reason).toBe("memory");
+});
+
+test("what a saturated host held starts one at a time until its long average eases", () => {
+	const host = testHost({ slots: 8, cpu: { avg10: 5, avg60: 30 } });
+	const tickets: Ticket[] = [{ number: 1, admitted: -RAMP_MS }, { number: 2 }, { number: 3 }];
+	const starts = (now: number) =>
+		tickets
+			.filter(({ number, admitted }) => admitted === undefined && !blocked(host, tickets, number, now))
+			.map(({ number }) => number);
+	expect(starts(0)).toEqual([2]);
+	tickets[1]!.admitted = 0;
+	expect(starts(SETTLE_MS - 1)).toEqual([]);
+	expect(starts(SETTLE_MS)).toEqual([3]);
+	host.cpu = { avg10: 5, avg60: 14.99 };
+	expect(starts(0)).toEqual([3]);
+	tickets[1]!.admitted = undefined;
+	expect(starts(0)).toEqual([2, 3]);
+});
+
+test("CPUs are saturated by a spike, or by a lower level both averages hold", () => {
+	const cases: [Pressure | null, boolean][] = [
+		[null, false],
+		[{ avg10: 40, avg60: 0 }, true],
+		[{ avg10: 39.99, avg60: 14.99 }, false],
+		[{ avg10: 15, avg60: 15 }, true],
+		// Ended, whatever the long average still remembers.
+		[{ avg10: 14.99, avg60: 90 }, false],
+		[{ load1: 2, load5: 0 }, true],
+		[{ load1: 1.99, load5: 1.49 }, false],
+		[{ load1: 1.5, load5: 1.5 }, true],
+		[{ load1: 1.49, load5: 9 }, false],
+	];
+	for (const [pressure, expected] of cases) expect([pressure, saturated(pressure)]).toEqual([pressure, expected]);
+});
+
+test("a burst of stalls holds the gate within seconds, and releases it once, soon after it ends", () => {
+	/** When `saturated` changes, in seconds, for a host fully stalled for its first `burst` of 120, as Linux averages it. */
+	const changes = (burst: number) => {
+		const pressure = { avg10: 0, avg60: 0 };
+		const found: number[] = [];
+		for (let at = 2; at <= 120; at += 2) {
+			const before = saturated(pressure);
+			const stalled = at <= burst ? 100 : 0;
+			pressure.avg10 += (stalled - pressure.avg10) * (1 - Math.exp(-2 / 10));
+			pressure.avg60 += (stalled - pressure.avg60) * (1 - Math.exp(-2 / 60));
+			if (saturated(pressure) !== before) found.push(at);
+		}
+		return found;
+	};
+	expect(changes(4)).toEqual([]);
+	// The 60-second average alone would first show it at 10 seconds.
+	expect(changes(20)).toEqual([6, 38]);
+	expect(changes(60)).toEqual([6, 80]);
+});
+
+test("CPU pressure reads Linux's stalls, and macOS's load per CPU", () => {
+	const file = join(tempDir(), "cpu");
+	expect(linuxPressure(file)).toBeNull();
+	const full = "full avg10=0.00 avg60=0.00 avg300=0.00 total=0";
+	writeFileSync(file, `some avg10=50.50 avg60=7.02 avg300=3.10 total=10018168115\n${full}\n`);
+	expect(linuxPressure(file)).toEqual({ avg10: 50.5, avg60: 7.02 });
+	writeFileSync(file, `${full}\n`);
+	expect(() => linuxPressure(file)).toThrow("cannot read CPU pressure");
+	// The 15-CPU Mac of issue 2493.
+	expect(darwinPressure([43.61, 30, 9], 15)).toEqual({ load1: 2.91, load5: 2 });
+	if (process.platform === "win32") expect(thisHost.pressure()).toBeNull();
+	if (process.platform === "darwin")
+		expect(thisHost.pressure()).toEqual({ load1: expect.any(Number), load5: expect.any(Number) });
+});
+
+test("a gate held by CPU pressure says so and logs the wait", async () => {
+	const { logs } = hostMetricsConfig(true);
+	const host = testHost({ cpu: STALLED });
+	const line = new Line("commands");
+	line.admit(line.take());
+	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => {
+		host.cpu = null;
+		return true;
+	});
+	try {
+		expect(await gate([process.execPath, "-e", "0"], { host })).toBe(0);
+		expect(stderr.mock.calls.map(([text]) => text)).toEqual([
+			"quest gate: waiting for CPU pressure to ease (0 waiting ahead, 1 running)\n",
+		]);
+	} finally {
+		stderr.mockRestore();
+	}
+	const [logged] = hostRuns(logs);
+	if (logged?.kind !== "gate") throw new Error("expected a gate run");
+	expect(logged.waited!.load).toBeGreaterThan(0);
+	expect(logged).toMatchObject({ waitReason: "load", waited: { memory: 0, queue: 0 } });
 });
 
 test("a cap on the cgroup commands run in bounds their memory, whose file cache counts as free", () => {

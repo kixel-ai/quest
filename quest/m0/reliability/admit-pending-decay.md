@@ -17,10 +17,6 @@ Implementation:
 - **Tests (`packages/cli/test/admission.test.ts:37`)**: a simultaneous fan-out is still held to the host's memory, reservations shrink at several ages, a clock stepped backward still expires them, and `--probe` prints an integer `pending` beside decayed `headroom`.
 - **Verification**: compare host admission waits and gate memory waits before and after, and record in the PR whether loosening admission only shifts the waiting into the command gate.
 
-## Required
-
-- [Add CPU-saturation backpressure to quest gate and admit --probe](/quest/m0/reliability/gate-cpu-saturation-backpressure.md) - edits admission `capacity()` and adds CPU backpressure before loosening memory admission
-
 ## Closes
 
 - [#2610](https://github.com/kixel-ai/quest/issues/2610)
