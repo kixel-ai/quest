@@ -57,6 +57,18 @@ button {
 :focus-visible {
 	outline: 2px solid var(--gold);
 }
+nav a {
+	height: 100%;
+	position: relative;
+	color: var(--faint);
+	font-weight: 550;
+	font-size: 13px;
+	white-space: nowrap;
+	gap: 7px;
+}
+td button {
+	white-space: nowrap;
+}
 button:hover,
 a:hover {
 	color: var(--gold);
@@ -193,15 +205,6 @@ nav {
 	overflow: auto;
 	scrollbar-width: none;
 }
-nav a {
-	height: 100%;
-	position: relative;
-	color: var(--faint);
-	font-weight: 550;
-	font-size: 13px;
-	white-space: nowrap;
-	gap: 7px;
-}
 nav a.on {
 	color: var(--gold);
 }
@@ -242,11 +245,6 @@ select {
 	box-shadow: inset 0 0 0 1px #ffffff0c;
 	color: var(--ink);
 }
-.tabs :is(button, a):hover,
-.chip:hover {
-	color: var(--ink);
-	background: var(--hov);
-}
 .chip,
 select,
 .input {
@@ -255,6 +253,11 @@ select,
 	border-radius: 7px;
 	min-height: 32px;
 	color: var(--ink);
+}
+.tabs :is(button, a):hover,
+.chip:hover {
+	color: var(--ink);
+	background: var(--hov);
 }
 select {
 	max-width: 100%;
@@ -398,9 +401,6 @@ tbody tr:last-child td {
 }
 tbody tr:hover {
 	background: var(--hov);
-}
-td button {
-	white-space: nowrap;
 }
 .repo {
 	gap: 10px;
