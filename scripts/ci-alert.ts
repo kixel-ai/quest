@@ -14,6 +14,8 @@ const FAILURES = ["failure", "timed_out", "startup_failure"];
 const TIME_LIMIT = "has exceeded the maximum execution time of ";
 /** The receiver keeps this much of a body, and with control characters gone its JSON fits the receiver's 64 KiB. */
 const MAX_LOG_BYTES = 16 * 1024;
+/** How long each request to the receiver or Discord may take. */
+const TIMEOUT_MS = 30_000;
 
 interface Run {
 	id: number;
@@ -226,9 +228,13 @@ async function announce(alert: Omit<Alert, "body">, webhook: string, reason: str
 }
 
 /** Deliver to the receiver, else to Discord, returning why the receiver did not take it. Throws when neither did. */
-export async function deliver(alert: Alert, targets: Targets, timeout = 30_000): Promise<string | undefined> {
-	const reason = await refusal(alert, targets.alertUrl, targets.token, timeout);
-	if (reason) await announce(alert, targets.webhook, reason, timeout);
+export async function deliver(
+	alert: Alert,
+	targets: Targets,
+	{ receiverTimeout = TIMEOUT_MS, fallbackTimeout = TIMEOUT_MS } = {},
+): Promise<string | undefined> {
+	const reason = await refusal(alert, targets.alertUrl, targets.token, receiverTimeout);
+	if (reason) await announce(alert, targets.webhook, reason, fallbackTimeout);
 	return reason;
 }
 
@@ -238,7 +244,7 @@ export async function forward(request: Api, id: string, targets: Targets, readLo
 	if (!found) return `Run ${id} did not fail or is being rerun; nothing to send`;
 	const { alert, landed } = found;
 	if (!landed) {
-		await announce(alert, targets.webhook, "tag runs only go to Discord", 30_000);
+		await announce(alert, targets.webhook, "tag runs only go to Discord", TIMEOUT_MS);
 		return `Sent ${alert.key} to Discord, as a tag's run`;
 	}
 	const reason = await deliver({ ...alert, body: await readLog(id) }, targets);

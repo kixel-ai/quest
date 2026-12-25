@@ -126,7 +126,7 @@ afterEach(() => {
 
 type Reply = { status: number; body?: string; location?: string } | "hang";
 /** A receiver at /alerts and a webhook at /discord, recording every request. */
-async function serve(receiver: Reply, discord = 204) {
+async function serve(receiver: Reply, discord: number | "hang" = 204) {
 	const seen: { url: string; auth?: string; body: Record<string, unknown> }[] = [];
 	const server = createServer((request, response) => {
 		let body = "";
@@ -135,10 +135,11 @@ async function serve(receiver: Reply, discord = 204) {
 		});
 		request.on("end", () => {
 			seen.push({ url: request.url!, auth: request.headers.authorization, body: body ? JSON.parse(body) : {} });
-			if (request.url === "/discord") return response.writeHead(discord).end();
-			if (receiver === "hang") return;
-			response.writeHead(receiver.status, receiver.location ? { location: receiver.location } : {});
-			response.end(receiver.body);
+			const reply = request.url === "/discord" ? discord : receiver;
+			if (reply === "hang") return;
+			if (typeof reply === "number") return response.writeHead(reply).end();
+			response.writeHead(reply.status, reply.location ? { location: reply.location } : {});
+			response.end(reply.body);
 		});
 	});
 	servers.push(server);
@@ -168,7 +169,7 @@ test("anything but an acknowledgement falls back to Discord, without the log or 
 	];
 	for (const [reply, reason] of replies) {
 		const { seen, targets } = await serve(reply);
-		expect(await deliver(ALERT, targets, reply === "hang" ? 100 : undefined)).toContain(reason);
+		expect(await deliver(ALERT, targets, reply === "hang" ? { receiverTimeout: 100 } : {})).toContain(reason);
 		expect(seen.map(({ url, auth }) => [url, auth])).toEqual([
 			["/alerts", "Bearer secret"],
 			["/discord", undefined],
@@ -176,6 +177,11 @@ test("anything but an acknowledgement falls back to Discord, without the log or 
 		expect(seen[1].body).toMatchObject({ embeds: [{ title: ALERT.title, url: ALERT.url }] });
 		expect(JSON.stringify(seen[1].body)).not.toContain("boom");
 	}
+});
+
+test("a slow Discord webhook times out on its own deadline", async () => {
+	const { targets } = await serve({ status: 503 }, "hang");
+	await expect(deliver(ALERT, targets, { fallbackTimeout: 100 })).rejects.toThrow("timed out");
 });
 
 test("a receiver without HTTPS is never sent the token", async () => {
