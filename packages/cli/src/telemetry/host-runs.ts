@@ -11,14 +11,11 @@ const SESSION = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const TASK = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const SLUG = /^[A-Za-z0-9_.-]+$/;
 
-/**
- * The calling session, only when its harness supplied a session ID. Antigravity's goes unnamed until the deployed
- * server accepts it, since an older one refuses the whole upload.
- */
+/** The calling session, only when its harness supplied a session ID. */
 export function hostCaller(env: NodeJS.ProcessEnv): Required<Pick<HostGateRun, "harness" | "session">> | undefined {
 	const { harness: name, session } = callingSession(env);
 	const harness = HOST_HARNESSES.find((each) => each === name);
-	return harness && harness !== "agy" && SESSION.test(session) ? { harness, session } : undefined;
+	return harness && SESSION.test(session) ? { harness, session } : undefined;
 }
 
 /** The `owner/repo` of the checkout at `cwd`'s `origin`, without credentials or host, or null. */

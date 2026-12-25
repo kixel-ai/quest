@@ -32,4 +32,3 @@ Implementation:
 ## Related
 
 - [Split quest review subcommands, fix exit codes, and decouple engine from recorder](/quest/m1/cli-redesign/review-subcommands-and-engine-split.md) - drops `quest review --reviewers` in favor of `quest admit --probe`
-- [Unify session identity across harnesses and simplify routing](/quest/m1/cli-redesign/session-identity-and-routing.md) - shared session resolver for `resumeHolds`
