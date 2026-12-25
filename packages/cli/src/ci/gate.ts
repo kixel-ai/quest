@@ -26,7 +26,7 @@ import { repeated, worktree } from "./failures";
 import { gateDirectory } from "./gate-directory";
 
 /** How often a waiting gate checks its place and the host's memory. */
-export const POLL_MS = 250;
+const POLL_MS = 250;
 
 /** How long an admitted command may take to grow into its memory; the share still reserved for it shrinks until then. */
 export const RAMP_MS = 60_000;
@@ -38,7 +38,7 @@ export const COMMAND_MEMORY = 4 * 2 ** 30;
 export const COMMAND_CPUS = 4;
 
 /** The outermost gate's execution budget, excluding its wait for admission. */
-export const DEFAULT_TIMEOUT = 55 * 60_000;
+const DEFAULT_TIMEOUT = 55 * 60_000;
 
 /** A ticket whose owner has no start time to tell it from a reused PID is refreshed this often, and dead after three. */
 const REFRESH_MS = 20_000;
@@ -280,7 +280,7 @@ export function darwinMemory(vmStat: string, total: number): number {
 }
 
 /** macOS available memory now (see `darwinMemory`). */
-export function readDarwinMemory(): number {
+function readDarwinMemory(): number {
 	const vmStat = spawnSync("/usr/bin/vm_stat", { encoding: "utf8", env: { LC_ALL: "C" } });
 	if (vmStat.error || vmStat.status !== 0)
 		throw new Error(`gate cannot run vm_stat: ${vmStat.error?.message ?? vmStat.stderr.trim()}`);
@@ -367,7 +367,7 @@ export function commandName(command: string[]): string {
 }
 
 /** How `gate` runs its command. */
-export interface GateOptions {
+interface GateOptions {
 	/** Command budget in milliseconds, starting once it is admitted. */
 	timeout?: number;
 	/** The host's capacity; this host's when omitted. */

@@ -29,7 +29,7 @@ WHERE c.database = currentDatabase() AND c.table != 'schema_migrations' AND NOT 
 ORDER BY startsWith(c.table, 'v_') DESC, c.table, c.position`;
 
 /** What a query needs from its host. */
-export interface QueryDependencies {
+interface QueryDependencies {
 	env: NodeJS.ProcessEnv;
 	fetch: typeof fetch;
 }

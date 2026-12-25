@@ -4,12 +4,12 @@ export const HOLD_PREFIX = "quest:";
 /** The label a local session adds while its agent works on a PR. */
 export const ACTIVE_LABEL = `${HOLD_PREFIX}active`;
 
-export interface HoldEvent {
+interface HoldEvent {
 	id: string;
 	/** The label added, or null for another timeline event, such as a landing starting. */
 	label: string | null;
 }
-export interface HoldSnapshot {
+interface HoldSnapshot {
 	labels: readonly string[];
 	/** Oldest first. */
 	events: readonly HoldEvent[];

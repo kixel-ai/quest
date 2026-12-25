@@ -21,7 +21,7 @@ import { type ClaimDependencies, upstream, upstreamRefs } from "./claims";
 import { requireRemote } from "./github";
 
 /** What `checkedWaiting` lists, as `waiting` takes it beyond the tree and drafts. */
-export interface CheckOptions {
+interface CheckOptions {
 	maintainer?: boolean;
 	pc?: boolean;
 	limit?: number;

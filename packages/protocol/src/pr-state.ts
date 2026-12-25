@@ -42,9 +42,6 @@ const request = s.refine(requestFields, ({ holds, pulls }, at) => {
 
 const owner = s.object({ harness: s.text, session: s.text, person: s.text, host: s.text });
 
-/** The session that last took a hold, and whose token recorded it. */
-export type HoldSession = Infer<typeof owner>;
-
 const hold = s.union(
 	s.object({ state: s.literal("unrecorded") }),
 	s.object({ state: s.enum(["unknown", "foreign"]), owner }),

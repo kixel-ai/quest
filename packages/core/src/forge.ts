@@ -122,7 +122,7 @@ const starterHold = s.object({
 export type StarterHold = Infer<typeof starterHold>;
 
 /** A contributor PR's security pass on its head and current body, as `quest status` reports it. */
-export const SECURITY_PASSES = ["clear", "failed", "stale-body", "missing"] as const;
+const SECURITY_PASSES = ["clear", "failed", "stale-body", "missing"] as const;
 export type SecurityPass = (typeof SECURITY_PASSES)[number];
 
 const pullState = s.enum(["open", "closed", "merged"]);
@@ -239,9 +239,6 @@ const postedReview = s.object({
 	url: s.string(),
 });
 
-/** A submitted review and its body; its inline comments are in its threads. */
-export type PostedReview = Infer<typeof postedReview>;
-
 const reviewThread = s.object({
 	/** The ID `quest pr comment --thread` and `quest pr resolve` take. */
 	id: s.string(),
@@ -252,9 +249,6 @@ const reviewThread = s.object({
 	resolved: s.boolean,
 	comments: s.array(comment),
 });
-
-/** A review thread on a line of the diff, and its comments, oldest first. */
-export type ReviewThread = Infer<typeof reviewThread>;
 
 /** What `quest pr view --json` prints. */
 export const pullView = s.object({

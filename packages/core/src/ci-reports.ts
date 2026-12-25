@@ -7,7 +7,7 @@ import type { CiBenchmark } from "@kixel-ai/quest-protocol/ci";
 import { isPackageUnitName, unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
 
 /** One report directory: its task and crate, and its files' paths. */
-export interface ReportDir {
+interface ReportDir {
 	/** Its directory, empty at the root. */
 	dir: string;
 	task: string;
@@ -63,7 +63,7 @@ const BENCHMARK_LIMIT = 1024;
 const MEASURE_LIMIT = 64;
 
 /** A benchmark point and the commit its sample measured. */
-export type MetricsPoint = CiBenchmark & { commit: string };
+type MetricsPoint = CiBenchmark & { commit: string };
 
 /**
  * Every benchmark point of a `metrics.json`, each with the commit its sample measured, `head` where it names none.
@@ -138,7 +138,7 @@ const FLAKY = new Set(["flakyFailure", "flakyError"]);
 const SKIPPED = new Set(["skipped"]);
 
 /** One testcase, as its report named it. */
-export interface Testcase {
+interface Testcase {
 	/** Its `classname`, or its suite's name where it names none. */
 	suite: string;
 	name: string;

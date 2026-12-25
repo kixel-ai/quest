@@ -1617,7 +1617,7 @@ test("a non-writer cannot replace the verified run or its moved-head carry", asy
 	const warnings: string[] = [];
 	const level = async (pull: { repositoryId: number; number: number }, token = TOKEN) => {
 		const env = { QUEST_INGEST_URL: origin, QUEST_INGEST_TOKEN: token };
-		return postedLevel(await reviewedPull({ env, fetch, warn: (line) => warnings.push(line) })(pull));
+		return postedLevel(await reviewedPull(pull, { env, fetch, warn: (line) => warnings.push(line) }));
 	};
 	expect(await level({ repositoryId: QUEST_ID, number })).toBe("L");
 	expect(await level({ repositoryId: QUEST_ID, number: 7200 })).toBeNull();

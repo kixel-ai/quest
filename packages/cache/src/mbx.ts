@@ -16,7 +16,7 @@ const LIFETIME = 6 * 60 * 60;
 const WRITERS = new Set(["push", "schedule"]);
 
 /** What a job gets: everything mbx's S3 remote needs. */
-export interface Credentials {
+interface Credentials {
 	bucket: string;
 	endpoint: string;
 	region: string;

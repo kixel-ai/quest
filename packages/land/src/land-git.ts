@@ -29,7 +29,7 @@ export function unmerged(dir: string): { mode: string; oid: string; stage: strin
 }
 
 /** One conflict git reports merging two commits. */
-export interface MergeConflict {
+interface MergeConflict {
 	/** Git's stable name for its kind, such as `CONFLICT (modify/delete)`. */
 	type: string;
 	paths: string[];

@@ -87,7 +87,7 @@ export interface WatchOptions {
  * removal (`removed`), a hold label another session keeps on it (`held`), or a reason the watcher
  * does not know (`unrecognized`).
  */
-export type Verdict = "fix" | "pushed" | "removed" | "held" | "unrecognized" | "unknown";
+type Verdict = "fix" | "pushed" | "removed" | "held" | "unrecognized" | "unknown";
 
 /** A `merge_group` job that failed, or was still running when its checks timed out. */
 export interface FailedJob {
@@ -377,7 +377,7 @@ async function enqueueArmed(
 const unsettledAfk = (pull: ObjectValue): boolean => typeof pull.body === "string" && afkUnsure(pull.body) > 0;
 
 /** Cached clean signal check for one deep queued PR in GitHub's merge queue. */
-export interface CleanSignalEntry {
+interface CleanSignalEntry {
 	head: string;
 	updatedAt: string;
 	carried: string;
@@ -385,7 +385,7 @@ export interface CleanSignalEntry {
 	checkedAt: number;
 }
 
-export type SignalCache = Map<number, CleanSignalEntry>;
+type SignalCache = Map<number, CleanSignalEntry>;
 
 /** Revalidate clean cached signal entries periodically even when `updatedAt` and rules are unchanged. */
 export const SIGNAL_CACHE_TTL = 15 * 60_000;
@@ -480,7 +480,7 @@ async function readCachedSignals(
 }
 
 /** Process-local daemon cache across watcher passes: resolved App login and clean signal checks for deep queued PRs. */
-export interface WatchCache {
+interface WatchCache {
 	app?: string;
 	signals?: SignalCache;
 }
@@ -1278,7 +1278,7 @@ export function watchPermissions(own = false): {
 }
 
 /** Inputs for {@link createWatchIteration}, which drives one daemon tick across own-queue and GitHub merge-queue modes. */
-export interface WatchIterationContext {
+interface WatchIterationContext {
 	repository: Repository;
 	base: string;
 	state: string;

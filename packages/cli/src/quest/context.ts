@@ -21,7 +21,7 @@ import { guideSections } from "./skills";
 export const REVIEW: string = review;
 
 /** One on-demand context pack: its name, summary, and Markdown rules. */
-export interface ContextPack {
+interface ContextPack {
 	readonly name: string;
 	readonly description: string;
 	readonly body: string;

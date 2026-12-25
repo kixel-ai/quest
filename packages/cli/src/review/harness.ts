@@ -10,7 +10,7 @@ export const HARNESSES = [...REVIEW_HARNESSES, "agy"] as const;
 export type HarnessName = (typeof HARNESSES)[number];
 
 /** How a CLI's login is restored, and the errors it fails a turn with once the login is gone. */
-export interface Login {
+interface Login {
 	/** The command the user logs in with. */
 	command: string;
 	/** Matches the CLI's error for a login or credential the API rejected: missing, expired, revoked, or invalid. */

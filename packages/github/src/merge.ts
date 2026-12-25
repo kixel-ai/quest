@@ -24,7 +24,7 @@ export const lacksApproval = (decision: unknown): boolean =>
 const PENDING = ["BLOCKED", "UNKNOWN"];
 
 /** The pull request {@link queueHead} queues, as GitHub last reported it. */
-export interface QueuePick {
+interface QueuePick {
 	/** The pull request's node ID. */
 	id: string;
 	/** The head to queue, which must still be the pull request's. */

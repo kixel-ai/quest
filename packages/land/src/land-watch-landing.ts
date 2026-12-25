@@ -12,8 +12,8 @@ import { tryGit } from "./land-git";
 import { type Filing, fetched, fileCommit, firstMilestone, mergeBranch, type RedContext } from "./land-watch-red";
 
 /** What a landing check's artifact says of the landing it ran on. */
-export const LANDING_OUTCOMES = ["pass", "accepted", "regression", "measurement_failure"] as const;
-export type LandingOutcome = (typeof LANDING_OUTCOMES)[number];
+const LANDING_OUTCOMES = ["pass", "accepted", "regression", "measurement_failure"] as const;
+type LandingOutcome = (typeof LANDING_OUTCOMES)[number];
 
 /** The most bytes a landing check's artifact may download as, and its report inflate to. */
 const ARTIFACT = 1 << 20;
@@ -46,7 +46,7 @@ const landingReport = s.object({
 });
 
 /** A landing check's JSON report, as its artifact's file holds it. */
-export type LandingReport = schema.Infer<typeof landingReport>;
+type LandingReport = schema.Infer<typeof landingReport>;
 
 /** `text`, a landing check's report, validated; {@link Unreadable} names what is wrong with one that is not. */
 export function parseLandingReport(text: string): LandingReport {
@@ -64,7 +64,7 @@ export function parseLandingReport(text: string): LandingReport {
 }
 
 /** One landing check run attempt, as its filing records it. */
-export interface LandingRun {
+interface LandingRun {
 	id: number;
 	attempt: number;
 	/** The workflow's name. */
@@ -108,11 +108,11 @@ export function saveLanding(state: string, landing: LandingState): void {
 }
 
 /** The quest's path under a milestone for one outcome of `check`'s landing `sha`. */
-export const landingQuestName = (check: string, sha: string, outcome: LandingOutcome) =>
+const landingQuestName = (check: string, sha: string, outcome: LandingOutcome) =>
 	`landing/${check}-${sha.slice(0, 12)}-${outcome}.md`;
 
 /** The landing epic's README, written when the base keeps none. */
-export const LANDING_EPIC = `# Fix failing landings
+const LANDING_EPIC = `# Fix failing landings
 
 ## Goal
 
@@ -127,13 +127,7 @@ const pullLink = (repository: string, pull: number | null) =>
 const runTitle = (run: LandingRun) => `${run.name.replace(/[[\]`]/g, "")} run ${run.id} attempt ${run.attempt}`;
 
 /** A failing landing's quest: a fixed template, sized `[S]` for a coordinator to correct. */
-export function landingQuest(
-	repository: string,
-	ref: string,
-	check: string,
-	report: LandingReport,
-	run: LandingRun,
-): string {
+function landingQuest(repository: string, ref: string, check: string, report: LandingReport, run: LandingRun): string {
 	const { sha, pull, outcome } = report;
 	const short = sha.slice(0, 12);
 	const landed = `landing \`${sha}\`${pull === null ? "" : ` (${pullLink(repository, pull)})`}`;

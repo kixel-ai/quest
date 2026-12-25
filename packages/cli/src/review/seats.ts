@@ -250,7 +250,7 @@ async function seatTogether(
 }
 
 /** What every reviewer of a run shares: the branch, its base, its change, and what a session is given. */
-export interface Shared {
+interface Shared {
 	root: string;
 	branch: string;
 	/** The level the run seats from, which `--accept` later checks each round against. */
@@ -330,7 +330,7 @@ type Settings = Pick<Shared, "root" | "given" | "base" | "change">;
  * instructions, and REVIEW.md, a range the last round's covers, and its head still here to diff against. Anything else
  * starts a new review session that audits the whole change under the new rules, model, or base.
  */
-export const continues = (shared: Settings, seat: Seat): boolean =>
+const continues = (shared: Settings, seat: Seat): boolean =>
 	matchesSeat(shared, seat) && covers(shared.root, seat.session!.rounds.at(-1)!.mergeBase, shared.change.mergeBase);
 
 /**

@@ -164,7 +164,7 @@ export function gitHubReadDependencies(
 }
 
 /** The caller's GitHub token: `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`. */
-export function gitHubToken(): string {
+function gitHubToken(): string {
 	let token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
 	if (!token) {
 		try {

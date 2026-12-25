@@ -55,7 +55,7 @@ export class Refused extends Error {
 }
 
 /** Read from the configured ingest origin without forwarding the host token on redirects. */
-export async function ingestGet(target: Target, path: string, fetch: typeof globalThis.fetch, timeout?: number) {
+async function ingestGet(target: Target, path: string, fetch: typeof globalThis.fetch, timeout?: number) {
 	const endpoint = target.url + path;
 	const response = await fetch(endpoint, {
 		method: "GET",

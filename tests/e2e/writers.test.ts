@@ -4,8 +4,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 
-import { iterateEntry, knownWriters, readPullWriters } from "@kixel-ai/quest-cli/pr/writers";
-import { reviewedPull } from "@kixel-ai/quest-cli/telemetry/pr-state";
+import { iterateEntry, readPullWriters } from "@kixel-ai/quest-cli/pr/writers";
 import { ingestTokens, tokenDigests } from "@kixel-ai/quest-server/auth";
 import { routes } from "@kixel-ai/quest-server/main";
 import { insert } from "@kixel-ai/quest-server/shared/clickhouse";
@@ -170,18 +169,6 @@ test("a PR's writers are every model its writing sessions spent on, with its fir
 		arm: "B",
 		cohort: "m-backup-writer",
 	});
-});
-
-test("a review counts the PR's recorded writers", async () => {
-	const warn = (line: string) => {
-		throw new Error(line);
-	};
-	const read = (host: NodeJS.ProcessEnv) =>
-		reviewedPull({ env: host, fetch, warn })({ repositoryId: WIDGET, number: 5 });
-	const deps = { env, home: "/nonexistent" };
-	expect(knownWriters(await read(env), null, deps)).toEqual(["claude-opus-5-5", "gpt-6.2-sol"]);
-	// A configured server that refuses the token fails the review rather than dropping the writer.
-	await expect(read({ ...env, QUEST_INGEST_TOKEN: "wrong" })).rejects.toThrow(/HTTP 401/);
 });
 
 test("a renamed repository's PR keeps the writers posted under its former name", async () => {

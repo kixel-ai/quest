@@ -15,13 +15,13 @@ export interface GitHubRef {
 }
 
 /** A quest path, `quest/...` relative to the quest root. */
-export interface QuestRef {
+interface QuestRef {
 	kind: "quest";
 	path: string;
 }
 
 /** A date or timestamp a condition such as `until` or `after` names. */
-export interface DateRef {
+interface DateRef {
 	kind: "date";
 	/** The condition's keyword, lowercase: `until`, `after`, `no earlier than`, or `before`. */
 	condition: string;
@@ -82,7 +82,7 @@ export function refLabel(ref: Ref): string {
 }
 
 /** What `references` reads from an item beyond its text. */
-export interface ReferenceContext {
+interface ReferenceContext {
 	/** The repository a bare `#12` names: the outside party's, when it names one, else the upstream; null leaves bare numbers unread. */
 	repository: Repository | null;
 	/** Whether quest paths count, as they do in a draft's hand-back, which `quest check` never sees. */

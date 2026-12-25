@@ -3,15 +3,6 @@
 // `quest start` decides them, and `ago`, the "3 hours ago" formatter. The caller supplies `fetch` and the token
 // through `GitHubDependencies`; the read types are `quest/core`'s.
 
-export { claimBranches, held, landedComment, openPullRequests } from "./claims";
-export {
-	GitHub,
-	GitHubDeadline,
-	type GitHubDependencies,
-	GitHubGraphQLError,
-	type GitHubReadDependencies,
-	reading,
-} from "./client";
-export { ago, type HoldReport } from "./hold";
-export { type Counted, countedReview, type ReviewStatus, reviewStatuses } from "./review-trust";
-export { type BaseNeeds, type Known, type Needs, pullRequestStatus, pullRequestStatuses, requiredOf } from "./status";
+export { held } from "./claims";
+export { GitHub, type GitHubDependencies } from "./client";
+export type { Needs } from "./status";

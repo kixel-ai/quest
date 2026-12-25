@@ -22,7 +22,7 @@ import { catalogDigest, catalogFile } from "./prices";
 import { buildRecords, reachedBranches } from "./records";
 
 /** A session's tokens, and their cost at the model's API list price, which subscriptions do not bill. */
-export interface Tokens {
+interface Tokens {
 	input: number;
 	cacheWrite: number;
 	cacheRead: number;
@@ -77,10 +77,10 @@ export interface Session {
 type SessionStart = Started & { copied?: true };
 
 /** Where a session started, looked up for the given host, defaulting to this host. */
-export type StartedOf = (harness: string, session: string, host?: string | null) => SessionStart | null;
+type StartedOf = (harness: string, session: string, host?: string | null) => SessionStart | null;
 
 /** Where `session` started, when one of its exporting hosts kept it. */
-export const startOf = (session: Session, started: StartedOf | undefined): SessionStart | null =>
+const startOf = (session: Session, started: StartedOf | undefined): SessionStart | null =>
 	session.id === null ? null : (started?.(session.harness, session.id, session.host) ?? null);
 
 /**
@@ -209,7 +209,7 @@ export function runTokenMax(
  * The harnesses quest reads from `token-max sessions`, by token-max's name, as quest names them. Any harness filter
  * passed to token-max must take its names from here, so it never drops one quest counts.
  */
-export const TOKEN_MAX_HARNESSES: ReadonlyMap<string, string> = new Map([
+const TOKEN_MAX_HARNESSES: ReadonlyMap<string, string> = new Map([
 	["claude", "claude"],
 	["codex", "codex"],
 	["antigravity", "agy"],
@@ -661,7 +661,7 @@ export function unheaded(
 }
 
 /** What `sessionRecords` builds from. */
-export interface RecordSources {
+interface RecordSources {
 	/** The base repository as lowercase `owner/repo`. */
 	repository: string;
 	/** The sessions to attribute, each once. */

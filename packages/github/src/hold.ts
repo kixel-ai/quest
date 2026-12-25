@@ -44,7 +44,7 @@ const READ = `query HoldOwnership($owner: String!, $repo: String!, $number: Int!
 }`;
 
 /** A timeline event on a PR, as the hold reader reads it: when, and the label it added. */
-export interface LabelEvent {
+interface LabelEvent {
 	id: string;
 	time: number;
 	/** The label it added; `null` for any other event. */
@@ -89,7 +89,7 @@ export interface Snapshot {
 }
 
 /** The PR head a hold read saw, its holds, and its starter's hold on a draft not handed back. */
-export interface HoldReport {
+interface HoldReport {
 	head: string;
 	holds: HoldFact[];
 	starter: StarterHold | null;

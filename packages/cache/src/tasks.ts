@@ -86,7 +86,7 @@ async function storage(work: () => Promise<Response>): Promise<Response> {
 }
 
 /** `POST /tasks/lookup`: each unit's hit, in the order asked, or null. */
-export async function fetchPasses(
+async function fetchPasses(
 	env: Env,
 	found: Bucket,
 	asked: TaskLookup,
@@ -146,7 +146,7 @@ async function reportLookup(token: string, event: TaskCacheEvent): Promise<void>
 }
 
 /** `POST /tasks/upload`: records one pass, replacing any recorded under the same key. */
-export async function storePass(env: Env, found: Bucket, sent: TaskUpload): Promise<Response> {
+async function storePass(env: Env, found: Bucket, sent: TaskUpload): Promise<Response> {
 	const { result } = sent;
 	const unit = { task: result.task, crate: result.crate, digest: sent.digest };
 	return storage(async () => {

@@ -48,7 +48,7 @@ export const GITHUB_READ_TOKEN = "/ingest/github-token";
 const readToken = s.object({ token: s.text, expiresAt: s.instant, viewer: s.text });
 
 /** A short-lived single-repository GitHub App read token returned by {@link GITHUB_READ_TOKEN}. */
-export type GitHubReadToken = Infer<typeof readToken>;
+type GitHubReadToken = Infer<typeof readToken>;
 
 /** Validate a {@link GITHUB_READ_TOKEN} response. */
 export const parseGitHubReadToken = (value: unknown): GitHubReadToken => parse(readToken, value, "github read token");

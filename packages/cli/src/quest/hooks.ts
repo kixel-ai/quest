@@ -42,7 +42,7 @@ export const CONTEXT_LIMIT = 10_000;
  * command (`HOOK_COMMAND` by default), and the handler's settings beyond its
  * command, such as its timeout.
  */
-export interface HookEntry {
+interface HookEntry {
 	event: string;
 	matcher?: string;
 	command?: string;
@@ -431,7 +431,7 @@ interface HookInput {
 }
 
 /** What `hook` reads beyond its input. */
-export interface HookDependencies {
+interface HookDependencies {
 	env: NodeJS.ProcessEnv;
 	/** Whether Codex runs the hook (`quest hook --codex`), whose one start hook adds the language packs too. */
 	codex?: boolean;
@@ -586,7 +586,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				if (deps.codex && value.tool_name === "Bash" && typeof value.tool_input.command === "string")
 					return respond(codexRoute(value.tool_input, value.tool_input.command, value.session_id, deps.env));
 			}
-			// A call such as `quest --root <checkout> review` from outside any checkout still names its session.
+			// A call such as `quest --root <checkout> records route` from outside any checkout still names its session.
 			return deps.codex ? respond(undefined) : respond(claudeRoute(value));
 		}
 		// Settings a `quest setup` older than this one wrote still send these, which Quest no longer reads.
@@ -770,7 +770,7 @@ function codexRoute(
 
 /**
  * Claude Bash inherits the parent ID. Give the hook's identity to each call of a command that names its own session
- * (routing, the writer `quest implementer` prints, and the writer `quest review` stays no weaker than) as an appended
+ * (routing, and the writer `quest implementer` prints) as an appended
  * `--claude-session`, so a Bash permission rule matching the command's prefix still matches it. A call inside a quoted
  * `sh -c` script has no offset in the command to append at, so it is denied.
  */
@@ -809,9 +809,7 @@ function sessionCalls(line: string): { name: string; end?: number }[] {
 		if (options.some((arg) => arg === "--help" || arg === "-h")) continue;
 		const [group, action] = questCommand(argv.slice(1));
 		const name = group === "records" ? `records ${action}` : group;
-		// An acceptance, an --exclude-model round, and offline range/readiness modes never read the session.
-		if (name === "review" && options.some((arg) => /^--(accept|exclude-model|head|reviewers)(=|$)/.test(arg))) continue;
-		if (name === "records route" || name === "implementer" || name === "review") found.push({ name, end: simple.end });
+		if (name === "records route" || name === "implementer") found.push({ name, end: simple.end });
 	}
 	return found;
 }

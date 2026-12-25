@@ -193,10 +193,10 @@ const NULL_BODY = [204, 205];
  * acted anyway: `true` when repeating leaves the same state, or a check, run before each repeat,
  * for the response of an earlier attempt that took effect (undefined if none did).
  */
-export type Repeat = boolean | ((started: number) => Promise<Response | undefined>);
+type Repeat = boolean | ((started: number) => Promise<Response | undefined>);
 
 /** How {@link GitHub.request} sends a request and which refusals it returns rather than throws. */
-export interface RequestOptions {
+interface RequestOptions {
 	body?: unknown;
 	method?: "POST" | "PUT" | "PATCH" | "DELETE";
 	allow?: number[];
@@ -235,7 +235,7 @@ export const METADATA_TTL = 15 * 60_000;
  * Whether each repository read is a private fork of a public parent, such as a security advisory's temporary fork,
  * keyed by lowercase `owner/repo` and by `#<id>`. An isolated repository's answers are never kept on disk.
  */
-export type Isolation = Map<string, boolean>;
+type Isolation = Map<string, boolean>;
 
 /**
  * The key a REST path under `/repos/:owner/:repo` or `/repositories/:id` names its repository by, and whether the path
@@ -305,7 +305,7 @@ function limited(response: Response, body: string): boolean {
 }
 
 /** How {@link GitHubReader.request} reads: a GET, so it takes neither method nor body. */
-export type ReadOptions = Pick<RequestOptions, "allow" | "accept" | "ttl">;
+type ReadOptions = Pick<RequestOptions, "allow" | "accept" | "ttl">;
 
 /**
  * Authenticated REST GETs and GraphQL queries that wait out rate limits, bounded by an optional deadline. It
@@ -1159,7 +1159,7 @@ export async function requirements(
 }
 
 /** Every GitHub Actions workflow run on `head`. Reading them needs Actions read access. */
-export async function workflowRuns(github: GitHubReader, repository: Repository, head: string): Promise<WorkflowRun[]> {
+async function workflowRuns(github: GitHubReader, repository: Repository, head: string): Promise<WorkflowRun[]> {
 	const runs: WorkflowRun[] = [];
 	let path: string | undefined =
 		`/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/actions/runs?head_sha=${head}&per_page=100`;

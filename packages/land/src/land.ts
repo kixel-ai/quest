@@ -356,7 +356,7 @@ export function admissionChecks(
 }
 
 /** How `resolveQueue` reads its picks beyond what GitHub says. */
-export interface QueueOptions {
+interface QueueOptions {
 	/** What PR `number`'s `head` carries from a pick the watcher replaced. */
 	carried?: (number: number, head: string) => Carried | undefined;
 	/**

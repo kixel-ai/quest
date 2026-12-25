@@ -2,7 +2,7 @@
 // work merged holds nothing (the guide's Execution section).
 
 /** A closed PR from a quest's branch: the commit it ended at, and whether it merged. */
-export interface ClosedPull {
+interface ClosedPull {
 	head: string;
 	merged: boolean;
 }

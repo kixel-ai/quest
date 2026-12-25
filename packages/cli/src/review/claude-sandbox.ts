@@ -67,7 +67,7 @@ function gitSettings(env: NodeJS.ProcessEnv): string[] {
 }
 
 /** What a turn's sandbox is built from. */
-export interface Confinement {
+interface Confinement {
 	/** The checkout under review. */
 	root: string;
 	/** A directory outside it that the reviewer also reads. */

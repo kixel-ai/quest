@@ -4,7 +4,7 @@ import { models, SIZES } from "@kixel-ai/quest-core";
 import { ARM_NAMES, type Arm, REVIEWS, WRITER_MODELS, WRITERS } from "../review/models";
 
 /** The fields an `Implementer:` item names, with its model as an ID and `unknown` for what it leaves out. */
-export interface Implementer {
+interface Implementer {
 	harness: string;
 	model: string;
 	effort: string;

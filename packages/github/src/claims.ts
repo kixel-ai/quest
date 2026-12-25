@@ -88,7 +88,7 @@ export function questBranches(refs: Map<string, string>): Map<string, string> {
 }
 
 /** The `quest/*` branches of `repository`, with their tips. */
-export async function claimBranches(github: GitHubReader, repository: Repository): Promise<Map<string, string>> {
+async function claimBranches(github: GitHubReader, repository: Repository): Promise<Map<string, string>> {
 	const rows = await github.all(`${repositoryPath(repository)}/git/matching-refs/heads/quest/`);
 	return questBranches(new Map(rows.map((row) => [string(row.ref), string(object(row.object).sha)])));
 }

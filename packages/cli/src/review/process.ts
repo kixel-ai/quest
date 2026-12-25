@@ -35,7 +35,7 @@ export function workspace(files: Record<string, string>, env: NodeJS.ProcessEnv,
 }
 
 /** The longest stderr tail kept for an error message. */
-export const TAIL = 16 * 1024;
+const TAIL = 16 * 1024;
 
 /** Where `harness`'s CLI is on PATH, else the error that it is not installed, which passes the round on. */
 export function installed(harness: string, env: NodeJS.ProcessEnv): string {
@@ -47,7 +47,7 @@ export function installed(harness: string, env: NodeJS.ProcessEnv): string {
 }
 
 /** Resolve the reviewer and the environment for all its invocations, including status checks. */
-export function reviewerCommand(harness: string, args: string[], env: NodeJS.ProcessEnv) {
+function reviewerCommand(harness: string, args: string[], env: NodeJS.ProcessEnv) {
 	const program = installed(harness, env);
 	try {
 		return directProgram(program, args, programEnvironment(env));

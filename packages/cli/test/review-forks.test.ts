@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { boundComments, WRITER_COMMENT_BUDGET } from "@kixel-ai/quest-github/review-trust";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
@@ -675,110 +675,6 @@ fakes("what the branch settled without a fix reaches every later prompt, even af
 	}
 });
 
-fakes(
-	"a review stays no weaker than the writer Kixel Quest records and the session reviewing its own push",
-	async () => {
-		const s = setup();
-		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
-		const pull: FakePull = { number: 7, body: "Body.\n\n## Models\n\n- Size: S\n" };
-		onGitHub(s.repo, [pull]);
-		const github = globalThis.fetch;
-		const SERVER = "https://kixel.test";
-		let models: { model: string; cost: number }[] = [];
-		const asked: unknown[] = [];
-		stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
-			const url = new URL(input);
-			if (url.origin !== SERVER) return github(input, init);
-			if (url.pathname !== "/ingest/pr-state") return github(new URL(url.pathname, KIXEL), init);
-			if (new Headers(init?.headers).get("authorization") !== "Bearer secret")
-				return new Response("unauthorized\n", { status: 401 });
-			asked.push(JSON.parse(String(init?.body)));
-			return Response.json({
-				holds: [],
-				writers: [{ models, arm: null, cohort: null }],
-				progress: [{ attempts: [], skipped: false }],
-			});
-		});
-		const sonnet = ["--root", s.repo, "review", "--new", "--harness", "claude", "--model", "claude-sonnet-5-5"];
-		const writer = (model: string, cost: number) => ({ model, cost });
-		try {
-			// Without the ingest token, nothing is read and nothing avoided, which the review says.
-			stubEnv("QUEST_INGEST_URL", SERVER);
-			stubEnv("QUEST_INGEST_TOKEN", undefined);
-			const blind = await quest(...sonnet);
-			expect(blind.code).toBe(0);
-			expect(blind.stderr).toContain("no ingest token");
-			expect(asked).toEqual([]);
-
-			stubEnv("QUEST_INGEST_TOKEN", "secret");
-			models = [writer("claude-opus-5-5", 2)];
-			// A default review seats no model a writer can outrank, so it avoids none.
-			expect((await quest("--root", s.repo, "review", "--new")).code).toBe(0);
-			// One request answers for both the writers and the level.
-			asked.length = 0;
-
-			models = [writer("claude-sonnet-5-5", 1), writer("claude-opus-5-5", 2)];
-			const avoided = await quest(...sonnet);
-			expect(avoided.code).toBe(2);
-			expect(avoided.stderr).toContain("claude-sonnet-5-5 is avoided");
-			expect(asked).toEqual([{ pulls: [{ repositoryId: 3001, number: 7 }] }]);
-
-			// Every recorded writer counts, not only the one that spent the most.
-			models = [writer("claude-sonnet-5-5", 3), writer("claude-opus-5-5", 2)];
-			expect((await quest(...sonnet)).code).toBe(2);
-
-			// Sonnet alone wrote it, so Sonnet may review it, until the session running the review last ran Opus, as a
-			// writer reviewing the head it just pushed has, before its record reaches Kixel Quest.
-			models = [writer("claude-sonnet-5-5", 3)];
-			expect((await quest(...sonnet)).code).toBe(0);
-			const config = join(s.repo, "..", "claude-config");
-			const project = join(config, "projects", "-w");
-			const reply = (model: string, effort: string) =>
-				`${JSON.stringify({ type: "assistant", timestamp: "2026-12-01T10:00:00Z", effort, message: { model } })}\n`;
-			write(project, "parent.jsonl", reply("claude-sonnet-5-5", "high"));
-			write(project, "parent/subagents/agent-child.jsonl", reply("claude-opus-5-5", "medium"));
-			stubEnv("CLAUDE_CONFIG_DIR", config);
-			stubEnv("CODEX_THREAD_ID", undefined);
-			expect((await quest(...sonnet, "--claude-session", "parent")).code).toBe(0);
-			const child = await quest(...sonnet, "--claude-session", "child");
-			expect(child.code).toBe(2);
-			expect(child.stderr).toContain("claude-sonnet-5-5 is avoided");
-			// A Claude Code worker a Codex coordinator started inherits CODEX_THREAD_ID; unnamed by the hook, the review
-			// fails rather than read the coordinator's turn.
-			stubEnv("CLAUDE_CODE_SESSION_ID", "child");
-			stubEnv("CODEX_THREAD_ID", "coordinator");
-			const unnamed = await quest(...sonnet);
-			expect(unnamed.code).toBe(1);
-			expect(unnamed.stderr).toContain("hook did not name this Claude Code session");
-			stubEnv("CLAUDE_CODE_SESSION_ID", undefined);
-			stubEnv("CODEX_THREAD_ID", undefined);
-
-			// A host whose ingest token is in ingest.json, not the environment, reads the record too.
-			stubEnv("QUEST_INGEST_TOKEN", undefined);
-			stubEnv("QUEST_INGEST_URL", undefined);
-			models = [writer("claude-opus-5-5", 1)];
-			const file = join(process.env.XDG_CONFIG_HOME!, "quest", "ingest.json");
-			write(
-				join(process.env.XDG_CONFIG_HOME!, "quest"),
-				"ingest.json",
-				JSON.stringify({ url: SERVER, token: "secret" }),
-			);
-			chmodSync(file, 0o600);
-			expect((await quest(...sonnet)).code).toBe(2);
-			rmSync(file);
-
-			// A server that refuses fails the review rather than dropping the writer.
-			stubEnv("QUEST_INGEST_TOKEN", "wrong");
-			stubEnv("QUEST_INGEST_URL", SERVER);
-			const refused = await quest(...sonnet);
-			expect(refused.code).toBe(1);
-			expect(refused.stderr).toContain("HTTP 401");
-		} finally {
-			unstubAllGlobals();
-		}
-	},
-);
-
 fakes("review warns and uses local history only when Kixel Quest gives no answer", async () => {
 	const s = setup();
 	const pull: FakePull = { number: 7, body: "## Models\n\n- Size: S\n- Implementer: Claude Code, Opus 5.5, high\n" };
@@ -795,7 +691,7 @@ fakes("review warns and uses local history only when Kixel Quest gives no answer
 		return new Response("temporarily unavailable", { status });
 	});
 	try {
-		const args = ["--root", s.repo, "review", "--new", "--exclude-model", "x"];
+		const args = ["--root", s.repo, "review", "--new"];
 		for (status of [400, 401, 429, 200]) {
 			const run = await quest(...args);
 			expect(run.code).toBe(1);
@@ -822,7 +718,7 @@ fakes("the PR's Models record sizes the review", async () => {
 	onGitHub(s.repo, [pull]);
 	try {
 		// Flags override the record: level XS runs Opus medium. Each run below reviews at a higher level, since a branch's level never lowers.
-		const flagged = await quest("--root", s.repo, "review", "--size", "XS", "--exclude-model", "x");
+		const flagged = await quest("--root", s.repo, "review", "--size", "XS");
 		expect(flagged.stderr).toBe("");
 		expect(flagged.stdout).toMatch(/^size XS --size\n[\s\S]*\nreviewer claude claude-opus-5-6 medium\n/);
 
@@ -845,25 +741,12 @@ fakes("the PR's Models record sizes the review", async () => {
 
 		// A malformed field fails the round, unless the flag that replaces it is given.
 		pull.body = body("- Size: XXL", "- Implementer: Codex");
-		const invalid = await quest("--root", s.repo, "review", "--new", "--exclude-model", "gpt-6.3-astra");
+		const invalid = await quest("--root", s.repo, "review", "--new");
 		expect(invalid.code).toBe(2);
 		expect(invalid.stderr).toContain("the PR's ## Models record names size XXL, not one of XS, S, M, L, XL");
 		// An Implementer line no longer names a writer, so one this version cannot read stops nothing.
 		expect((await quest("--root", s.repo, "review", "--new", "--size", "S")).code).toBe(0);
-		const both = await quest(
-			...[
-				"--root",
-				s.repo,
-				"review",
-				"--new",
-				"--size",
-				"S",
-				"--exclude-model",
-				"gpt-6.3-astra",
-				"--harness",
-				"claude",
-			],
-		);
+		const both = await quest(...["--root", s.repo, "review", "--new", "--size", "S", "--harness", "claude"]);
 		expect(both.stdout).toMatch(
 			/^size S --size\n[\s\S]*\nlevel L held\n[\s\S]*\nreviewer claude claude-opus-5-6 high\n/,
 		);
@@ -1125,8 +1008,6 @@ fakes("--accept refuses another base's rounds and a head with nothing open", asy
 			// Its sizing reads no PR record, so the release PR's body is not read.
 			"--size",
 			"S",
-			"--exclude-model",
-			"claude-opus-5-5",
 			"--accept",
 			"Fine.",
 		);
@@ -1802,11 +1683,6 @@ fakes(
 			expect((await run()).code).toBe(0);
 			write(s.repo, ".tmp/responses.md", "1. No attack.\n2. No attack.\n");
 			const responses = ["--responses", join(s.repo, ".tmp", "responses.md")];
-
-			const excluded = await run(...responses, "--exclude-model", "claude-opus-5-6");
-			expect(excluded.code).toBe(2);
-			expect(excluded.stderr).toContain("seats 2 reviewers, and only 1 of its models are not avoided");
-			expect(excluded.prompts).toEqual([]);
 
 			// Claude's limit stops the run, since no other reviewer can take its seat.
 			stubEnv("FAKE_LIMITED", "claude");

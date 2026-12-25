@@ -6,7 +6,7 @@ import { type Infer, parse, s } from "@kixel-ai/quest-protocol/schema";
 const DAY = 86_400_000;
 
 /** How old an event may be, in ms: past the longest window any view reads. */
-export const ALERT_AGE = 30 * DAY;
+const ALERT_AGE = 30 * DAY;
 
 /** How far the receiver's clock may run ahead of the server's. */
 const SKEW = 5 * 60_000;
@@ -26,7 +26,7 @@ export const ALERT_TEXT_LIMITS = {
 } as const;
 
 /** What raised an alert. */
-export const ALERT_SOURCES = ["host", "ci", "queue", "red_suite", "landing_check"] as const;
+const ALERT_SOURCES = ["host", "ci", "queue", "red_suite", "landing_check"] as const;
 export type AlertSource = (typeof ALERT_SOURCES)[number];
 
 /**
@@ -34,7 +34,7 @@ export type AlertSource = (typeof ALERT_SOURCES)[number];
  * then says what it did with it. `resolved_ops` and `pr_merged` resolve the alert, `escalated` hands it to a person,
  * and `fallback_discord` means nothing was dispatched, only announced.
  */
-export const ALERT_ACTIONS = [
+const ALERT_ACTIONS = [
 	"received",
 	"deduped",
 	"started",
@@ -46,7 +46,6 @@ export const ALERT_ACTIONS = [
 	"escalated",
 	"fallback_discord",
 ] as const;
-export type AlertAction = (typeof ALERT_ACTIONS)[number];
 
 const limits = ALERT_TEXT_LIMITS;
 const event = s.object({

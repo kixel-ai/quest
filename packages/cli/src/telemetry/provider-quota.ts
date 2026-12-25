@@ -13,7 +13,7 @@ export const PROVIDER_QUOTA_PATH_ENV = "QUEST_PROVIDER_QUOTA_PATH";
 export const SNAPSHOT_TTL_MS = 30 * 60_000;
 
 /** One model's or provider's remaining quota reading. */
-export interface QuotaReading {
+interface QuotaReading {
 	remainingPercent: number;
 	resetsAt?: string;
 }

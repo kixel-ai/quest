@@ -12,7 +12,7 @@ import { type EnvSession, envSessions } from "../sys/session";
  * One outermost `quest gate` run, as the gate logs it; a record takes its queue and run waits from it.
  * `waited` is null if the run failed before admission began. Older lines may omit it, lack load or use null on cancellation.
  */
-export type GateLine = { kind: "gate"; waited?: GateWaited | null } & GatedRun;
+type GateLine = { kind: "gate"; waited?: GateWaited | null } & GatedRun;
 
 /** One logged wait or gate run, with every session its environment named and the directory it ran in. */
 export type LoggedWait = (SessionWait | GateLine) & {
@@ -82,7 +82,7 @@ export function logDays(dir: string): string[] {
  * The lines in `dir`'s files from `since`'s UTC day on, as `parse` reads each, skipping and reporting on stderr each
  * line it cannot read.
  */
-export function readLog<T>(dir: string, since: number, parse: (line: string) => T | null, what: string): T[] {
+function readLog<T>(dir: string, since: number, parse: (line: string) => T | null, what: string): T[] {
 	return readDays(
 		dir,
 		logDays(dir).filter((name) => name >= day(since)),

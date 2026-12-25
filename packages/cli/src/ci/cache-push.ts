@@ -19,7 +19,7 @@ import { NIX_CACHE, rootManifest } from "./test";
 export type Cache = "public-release" | "public-ci" | "private";
 
 /** A store path's metadata, as Nix's `path-info` reports it and a narinfo carries it. */
-export interface PathInfo {
+interface PathInfo {
 	path: string;
 	/** `sha256:` and the NAR's SHA-256 in Nix's base 32. */
 	narHash: string;

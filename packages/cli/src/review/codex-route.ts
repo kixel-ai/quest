@@ -12,10 +12,10 @@ import { ReviewerUnavailableError } from "./errors";
 import { record, set } from "./values";
 
 /** A route setting Codex cannot use, named by its key. */
-export class CodexConfigError extends Error {}
+class CodexConfigError extends Error {}
 
 /** A gateway's base URL, a custom provider's id and table, or undefined for OpenAI itself. */
-export type CodexSelection = { gateway: string } | { provider: string; table: unknown } | undefined;
+type CodexSelection = { gateway: string } | { provider: string; table: unknown } | undefined;
 
 type Table = Record<string, unknown>;
 
@@ -26,7 +26,7 @@ const table = (value: unknown) =>
 const BUILT_IN = new Set(["openai", "ollama", "lmstudio"]);
 
 /** The route a merged Codex config selects, through its active profile. */
-export function codexSelection(config: Table): CodexSelection {
+function codexSelection(config: Table): CodexSelection {
 	const profile = config.profile;
 	const active = typeof profile === "string" ? table(table(config.profiles)?.[profile]) : undefined;
 	const selected = active?.model_provider ?? config.model_provider;
@@ -46,7 +46,7 @@ export function codexSelection(config: Table): CodexSelection {
 }
 
 /** Codex's user config file. */
-export function codexConfigFile(env: NodeJS.ProcessEnv): string {
+function codexConfigFile(env: NodeJS.ProcessEnv): string {
 	return join(env.CODEX_HOME || join(env.HOME || homedir(), ".codex"), "config.toml");
 }
 

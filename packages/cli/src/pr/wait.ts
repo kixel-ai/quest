@@ -31,7 +31,7 @@ export class WaitTimeout extends Error {
 }
 
 /** The clock a wait polls on. */
-export interface Clock {
+interface Clock {
 	now(): number;
 	sleep(milliseconds: number): Promise<unknown>;
 }

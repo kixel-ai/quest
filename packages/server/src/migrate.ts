@@ -118,7 +118,7 @@ function readerStatements(database: string, passwordHash: string): string[] {
 }
 
 /** What a run applied, by version. */
-export interface Applied {
+interface Applied {
 	applied: number[];
 }
 

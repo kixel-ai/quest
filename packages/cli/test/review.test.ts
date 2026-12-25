@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { parseReviews, REFERENCE_LINE, type ReviewUpload, SIZES, type Size } from "@kixel-ai/quest-core";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { ReviewOutageError } from "../src/review/errors";
-import { authored, pickReviewer } from "../src/review/lineup";
-import { fill, higher, type Model, outrankable, REVIEWS, reviewLadder, weaker } from "../src/review/models";
+import { pickReviewer } from "../src/review/lineup";
+import { fill, higher, type Model, REVIEWS, reviewLadder } from "../src/review/models";
 import { review } from "../src/review/review";
 import { CLAUDE_LOGGED_OUT, CODEX_LOGGED_OUT, effortOf, fakes, git, only, quest, setup, write } from "./review-fakes";
 import { codexReset, onGitHub } from "./review-shared";
@@ -49,78 +49,34 @@ test("review levels order by size, and their ladders fill seats left to right fr
 		expect(seated(level, withoutHarness("claude"), false)).toEqual(["gpt-6.3-astra"]);
 	}
 
-	const none = authored({});
-	const at = (level: Size, wrote: typeof none) => {
-		const { harness, model, effort } = pickReviewer(level, {}, wrote).picked;
+	const at = (level: Size) => {
+		const { harness, model, effort } = pickReviewer(level, {}).picked;
 		return `${harness} ${model} ${effort}`;
 	};
-	expect(at("XS", none)).toBe("claude claude-opus-5-6 medium");
-	expect(at("S", none)).toBe("claude claude-opus-5-6 medium");
-	expect(at("M", none)).toBe("codex gpt-6.3-astra medium");
-	expect(at("L", none)).toBe("codex gpt-6.3-astra medium");
-	expect(at("XL", none)).toBe("codex gpt-6.3-astra high");
+	expect(at("XS")).toBe("claude claude-opus-5-6 medium");
+	expect(at("S")).toBe("claude claude-opus-5-6 medium");
+	expect(at("M")).toBe("codex gpt-6.3-astra medium");
+	expect(at("L")).toBe("codex gpt-6.3-astra medium");
+	expect(at("XL")).toBe("codex gpt-6.3-astra high");
 
-	// The writer's own model may review: Opus's and Astra's work keep each level's first entry.
-	const byOpus = authored({}, ["claude-opus-5-6"]);
-	expect(at("XS", byOpus)).toBe("claude claude-opus-5-6 medium");
-	expect(at("M", authored({}, ["gpt-6.3-astra"]))).toBe("codex gpt-6.3-astra medium");
-	expect(byOpus({ harness: "claude", model: "claude-opus-5-6", effort: "high" })).toBe(false);
-	// An unknown latest writer avoids nothing.
-	expect(at("M", authored({}, ["unknown"]))).toBe("codex gpt-6.3-astra medium");
-	expect(pickReviewer("M", { harness: "claude" }, byOpus).picked.model).toBe("claude-opus-5-6");
-	expect(at("XS", authored({ exclude: ["claude-opus-5-6"] }))).toBe("codex gpt-6.3-astra medium");
-	expect(at("M", authored({ exclude: ["gpt-6.3-astra"] }))).toBe("claude claude-opus-5-6 high");
-	// A provider-qualified spelling of a listed model is that model, whether a record or --exclude-model names it.
-	expect(at("M", authored({ exclude: ["openai/gpt-6.3-astra"] }))).toBe("claude claude-opus-5-6 high");
-	// Astra reviews what any model wrote.
-	expect(at("M", authored({}, ["anthropic/claude-fable-5-2"]))).toBe("codex gpt-6.3-astra medium");
-	expect(weaker("gpt-6.3-astra", "claude-fable-5-2")).toBe(false);
-	// No listed reviewer can be outranked, so no default review needs the PR's writers.
-	expect(
-		Object.values(REVIEWS)
-			.flatMap((l) => l.models)
-			.some((e) => outrankable(e.model)),
-	).toBe(false);
 	// A qualified --model keeps its spelling yet matches its entry.
-	expect(pickReviewer("L", { harness: "codex", model: "openai/gpt-6.3-astra" }, () => false)).toEqual({
+	expect(pickReviewer("L", { harness: "codex", model: "openai/gpt-6.3-astra" })).toEqual({
 		picked: { harness: "codex", model: "openai/gpt-6.3-astra", effort: "medium" },
 		at: 0,
 	});
-	// A saved session spelled another way is still the excluded model.
-	expect(
-		authored({ exclude: ["gpt-6.2-astra"] })({ harness: "codex", model: "openai/gpt-6.2-astra", effort: "medium" }),
-	).toBe(true);
-	expect(at("M", authored({ exclude: ["other-model"] }))).toBe("codex gpt-6.3-astra medium");
-	const all = authored({ exclude: ["gpt-6.3-astra", "claude-opus-5-6"] });
-	expect(() => pickReviewer("S", {}, all)).toThrow("is avoided; pass --harness and --model");
-	// A model name is looked up as data, never as one of an object's inherited keys.
-	expect(weaker("constructor", "claude-opus-5-6")).toBe(false);
-
 	// A listed --model runs on its own entry's harness and effort, standing in for that entry; an unlisted one at
 	// --harness's first entry.
-	expect(pickReviewer("S", { model: "claude-opus-5-6" }, none)).toEqual({
+	expect(pickReviewer("S", { model: "claude-opus-5-6" })).toEqual({
 		picked: { harness: "claude", model: "claude-opus-5-6", effort: "medium" },
 		at: 0,
 	});
-	expect(pickReviewer("M", { harness: "claude", model: "claude-fable-5-2" }, byOpus).picked).toEqual({
+	expect(pickReviewer("M", { harness: "claude", model: "claude-fable-5-2" }).picked).toEqual({
 		harness: "claude",
 		model: "claude-fable-5-2",
 		effort: "high",
 	});
-	// With Astra excluded, no Codex entry is left.
-	const astraExcluded = authored({ harness: "codex", exclude: ["gpt-6.3-astra"] });
-	expect(() => pickReviewer("S", { harness: "codex" }, astraExcluded)).toThrow(
-		"gpt-6.3-astra is avoided, as excluded or weaker than a writer; pass --model",
-	);
-	expect(pickReviewer("S", { harness: "codex", model: "gpt-6-astra" }, astraExcluded).picked.model).toBe("gpt-6-astra");
-	// Nor does --model bring back an avoided model.
-	expect(() => pickReviewer("S", { harness: "codex", model: "gpt-6.3-astra" }, astraExcluded)).toThrow(
-		"gpt-6.3-astra is avoided",
-	);
-	const opusExcluded = authored({ exclude: ["claude-opus-5-6"] });
-	expect(() => pickReviewer("S", { model: "claude-opus-5-6" }, opusExcluded)).toThrow("claude-opus-5-6 is avoided");
 	// --model and --effort override the picked entry.
-	expect(pickReviewer("XS", { effort: "high" }, none).picked).toEqual({
+	expect(pickReviewer("XS", { effort: "high" }).picked).toEqual({
 		harness: "claude",
 		model: "claude-opus-5-6",
 		effort: "high",
@@ -257,67 +213,6 @@ fakes("a quest branch is reviewed at its quest's size on the base, which its own
 	git(s.repo, "add", ".");
 	git(s.repo, "commit", "-qm", "new");
 	expect((await quest("--root", s.repo, "review")).stdout).toContain("size M default\n");
-});
-
-fakes("--exclude-model avoids each model it names, and every model weaker than it", async () => {
-	const s = setup(null);
-	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
-	// Level M seats both its models, so excluding either leaves too few.
-	const short = await quest("--root", s.repo, "review", "--exclude-model", "gpt-6.3-astra");
-	expect(short.code).toBe(2);
-	expect(short.stderr).toContain("seats 2 reviewers, and only 1 of its models are not avoided");
-	expect(s.calls()).toEqual([]);
-	// --harness runs the other family's reviewer alone.
-	const result = await quest(
-		"--root",
-		s.repo,
-		"review",
-		"--exclude-model",
-		"gpt-6.3-astra",
-		"--harness",
-		"claude",
-		"--json",
-	);
-	expect(result.stderr).toBe("");
-	const [round] = JSON.parse(result.stdout).rounds;
-	expect([round.reviewer, round.model, round.effort, round.size, round.sizeFrom]).toEqual([
-		"claude",
-		"claude-opus-5-6",
-		"high",
-		"M",
-		"default",
-	]);
-
-	// Qualified flags compare as the listed model, an unlisted --model runs at the harness's first entry's effort, and
-	// the CLI still gets the spelling given.
-	const qualified = await quest(
-		"--root",
-		s.repo,
-		"review",
-		"--exclude-model",
-		"anthropic/claude-opus-5-6",
-		"--harness",
-		"codex",
-		"--model",
-		"openai/gpt-6.2-astra",
-		"--json",
-		"--new",
-	);
-	expect(qualified.stderr).toBe("");
-	const [astra] = JSON.parse(qualified.stdout).rounds;
-	expect([astra.reviewer, astra.model, astra.effort]).toEqual(["codex", "openai/gpt-6.2-astra", "medium"]);
-
-	const all = ["gpt-6.3-astra", "claude-opus-5-6"].flatMap((m) => ["--exclude-model", m]);
-	const none = await quest("--root", s.repo, "review", ...all, "--new");
-	expect(none.code).toBe(2);
-	expect(none.stderr).toContain("level M seats 2 reviewers, and only 0 of its models are not avoided");
-
-	// Exclusions that leave the level too few models fail before any reviewer runs.
-	const twoSeat = setup(null);
-	const excluded = await quest("--root", twoSeat.repo, "review", "--size", "L", "--exclude-model", "claude-opus-5-6");
-	expect(excluded.code).toBe(2);
-	expect(excluded.stderr).toContain("level L seats 2 reviewers, and only 1 of its models are not avoided");
-	expect(twoSeat.calls()).toEqual([]);
 });
 
 fakes.each([

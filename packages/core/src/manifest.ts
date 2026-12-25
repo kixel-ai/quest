@@ -11,7 +11,7 @@ import { parseToml, TomlError } from "./toml";
 export const MANIFEST_FILE = "quest.toml";
 
 /** Files at a Cargo workspace's root that every crate builds or tests with, besides its manifest and lockfile. */
-export const CARGO_SHARED = [
+const CARGO_SHARED = [
 	".cargo/config.toml",
 	".cargo/config",
 	"rust-toolchain.toml",
@@ -20,7 +20,7 @@ export const CARGO_SHARED = [
 ];
 
 /** Files at a JS workspace's root that every package installs or tests with, besides its lockfile. */
-export const JS_SHARED = ["package.json", "bunfig.toml", ".npmrc"];
+const JS_SHARED = ["package.json", "bunfig.toml", ".npmrc"];
 
 /** Each workspace kind's root manifests or lockfiles that can affect dependency resolution. */
 export const WORKSPACE_LOCKS = { cargo: ["Cargo.toml", "Cargo.lock"], js: ["bun.lock"] } as const;
@@ -33,7 +33,7 @@ export const workspaceRoot = (kind: WorkspaceKind, path: string): boolean =>
 	(WORKSPACE_LOCKS[kind] as readonly string[]).includes(path) || WORKSPACE_SHARED[kind].includes(path);
 
 /** The kinds of workspace a task's units can come from. */
-export const WORKSPACES = ["cargo", "js"] as const;
+const WORKSPACES = ["cargo", "js"] as const;
 export type WorkspaceKind = (typeof WORKSPACES)[number];
 
 /**
@@ -49,8 +49,8 @@ export { TASK_TIERS, type TaskTier } from "@kixel-ai/quest-protocol/constants";
  * When a test starts within a `pr` or `gate` run: every selected `fast` test, such as a format, lint, or type check,
  * and the setup steps it runs after, finish before any `main` task starts, and a failing `fast` test skips them all.
  */
-export const TASK_PHASES = ["fast", "main"] as const;
-export type TaskPhase = (typeof TASK_PHASES)[number];
+const TASK_PHASES = ["fast", "main"] as const;
+type TaskPhase = (typeof TASK_PHASES)[number];
 
 /** Whether a run of tier `run` includes a test of tier `task`. */
 function includes(run: TaskTier, task: TaskTier): boolean {
@@ -70,7 +70,7 @@ export interface Manifest {
 }
 
 /** The manifest's `[land]` table. */
-export interface ManifestLand {
+interface ManifestLand {
 	/** The `[land.generated]` table, or null. */
 	generated: LandGenerated | null;
 	/**
@@ -114,7 +114,7 @@ export const isGenerated = (generated: Pick<LandGenerated, "paths">, path: strin
 	generated.paths.some((item) => path === item || path.startsWith(`${item}/`));
 
 /** The `[fmt]` table: the formatter `quest fmt` runs instead of treefmt. */
-export interface ManifestFmt {
+interface ManifestFmt {
 	/** The Bash script it runs from the repository root, with `quest fmt`'s arguments as `$1` onward. */
 	run: string;
 	/** Whether it runs in the repository's Nix dev shell. */
@@ -126,7 +126,7 @@ export interface ManifestFmt {
 }
 
 /** The manifest's `[repo]` table. */
-export interface ManifestRepo {
+interface ManifestRepo {
 	/** The branch PRs merge into, whose `origin` tip a run diffs against by default; `main` unless set. */
 	merge: string;
 	/** The branch `main` promotes into and releases publish from; `stable` unless set. */
@@ -240,7 +240,7 @@ export type ManifestTask = {
 } & ({ nix: true; devShell: string } | { nix: false; devShell: null });
 
 /** A manifest, or every reason it cannot be read. */
-export type ParsedManifest = { ok: true; manifest: Manifest } | { ok: false; problems: string[] };
+type ParsedManifest = { ok: true; manifest: Manifest } | { ok: false; problems: string[] };
 
 /** The variables `quest test` sets for every task, which a task's `environment` cannot replace. */
 const RESERVED = ["QUEST_BASE", "QUEST_BUN_FILTERS", "QUEST_CARGO_PACKAGES", "QUEST_TIER", "QUEST_UNITS"];

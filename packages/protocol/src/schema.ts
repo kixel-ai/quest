@@ -45,7 +45,7 @@ export type Infer<S> = S extends Schema<infer T> ? T : never;
 type Flat<T> = { [K in keyof T]: T[K] };
 
 /** The object type a shape reads. */
-export type Fields<P extends Shape> = Flat<
+type Fields<P extends Shape> = Flat<
 	{ -readonly [K in keyof P as P[K] extends Optional<unknown> | Ignored ? never : K]: Infer<P[K]> } & {
 		-readonly [K in keyof P as P[K] extends Optional<unknown> ? K : never]?: Infer<P[K]>;
 	}
@@ -108,7 +108,7 @@ export class At {
 	}
 }
 
-export interface ParseOptions {
+interface ParseOptions {
 	/** False drops an unknown field instead of failing on it. */
 	strict?: boolean;
 	/** The time, epoch ms, for a schema that bounds an instant by it. */

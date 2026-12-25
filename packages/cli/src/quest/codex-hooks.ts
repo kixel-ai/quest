@@ -24,13 +24,13 @@ export interface ListedHook {
 }
 
 /** Why Codex will not run one of Quest's hooks. */
-export interface Skipped {
+interface Skipped {
 	key: string;
 	status: "untrusted" | "modified" | "disabled";
 }
 
 /** Whether Codex runs Quest's hooks, and if not, why. */
-export type CodexHooks =
+type CodexHooks =
 	| { kind: "missing"; path: string }
 	| { kind: "drifted"; path: string }
 	| { kind: "untrusted"; path: string; hooks: Skipped[] }

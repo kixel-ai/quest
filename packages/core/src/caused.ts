@@ -1,4 +1,4 @@
-import { type BreakageRecord, FINDERS } from "./breakage";
+import { FINDERS } from "./breakage";
 import { causedBy } from "./pr-body";
 import { SEVERITIES } from "./reviews";
 
@@ -36,42 +36,4 @@ export function refused(body: string): string | null {
 	return problems.length === 0
 		? null
 		: `${problems.join(". ")} and pick it again, since editing the description is enough`;
-}
-
-/** A merged fix, as the index read it. */
-export interface Fix {
-	/** Its repository as lowercase `owner/repo`. */
-	repository: string;
-	number: number;
-	/** When it opened, ISO 8601 UTC, which is when its breakages count as found. */
-	created: string;
-	body: string;
-}
-
-/**
- * The breakages `fix`'s `## Caused by` lines record, one per culprit and incident, the first line of each kept. Its
- * culprit record holds only the number: the index reads the rest from the culprit's own closed row. Only a culprit in
- * the fix's own repository is recorded, and a replaced fix only there too; a line naming the fix itself records none.
- */
-export function breakagesOf(fix: Fix): BreakageRecord[] {
-	const out = new Map<string, BreakageRecord>();
-	for (const line of causedBy(fix.body)) {
-		if (line.repository !== fix.repository || line.culprit === fix.number) continue;
-		const replaces = line.replaces?.repository === fix.repository ? line.replaces.number : null;
-		// The fields a line does not say are left out, so a Worker older than them still derives the record.
-		const record: BreakageRecord = {
-			repository: line.repository,
-			culprit: { number: line.culprit, merged: null, tier: null, size: null, writers: [], reviewers: [] },
-			fix: fix.number,
-			incident: line.incident,
-			found: line.found,
-			at: fix.created,
-			...(line.reviewer !== null && { reviewer: line.reviewer }),
-			...(line.severity !== null && { severity: line.severity }),
-			...(replaces !== null && { replaces }),
-		};
-		const key = JSON.stringify(line.incident ?? line.culprit);
-		if (!out.has(key)) out.set(key, record);
-	}
-	return [...out.values()];
 }

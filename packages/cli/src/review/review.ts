@@ -1,5 +1,5 @@
-// `quest review`: a model no weaker than the PR's writers reviews the committed branch, read-only,
-// picked by the PR's size from the lists in `models.ts`, in its own session.
+// `quest review`: models picked by the PR's size from the lists in `models.ts` review the committed branch, read-only,
+// each in its own session.
 //
 // The first round reviews the full range and reports findings in one turn,
 // or Claude Code's /code-review followed by a report in that session.
@@ -35,8 +35,8 @@ import {
 import type { ReviewHarness } from "./harness";
 import { DIFF_FLAGS, emptyTree, present, rawDiff, requireAttrSource } from "./history";
 import { baseRules, questOf } from "./instructions";
-import { authored, seating } from "./lineup";
-import { fill, higher, outrankable, REVIEWS, type ReviewModel, reviewLadder } from "./models";
+import { seating } from "./lineup";
+import { fill, higher, type ReviewModel, reviewLadder } from "./models";
 import {
 	type Copy,
 	copyOf,
@@ -172,17 +172,6 @@ async function reviewHead(
 	// The PR's own record names its size, so the author passes no flag for it.
 	const record = options.size === undefined ? await deps.models?.(root, baseRef, branch) : undefined;
 	const resolved = reviewSize(root, baseSha, branch, options.size, recordedSize(record, options.size));
-	// --exclude-model replaces the writers, and an acceptance seats no reviewer, so they are read only without either.
-	// Writers only avoid a model that some writer outranks, so a run whose candidates (the size's lists and a named
-	// --model) hold none skips the transcript and Kixel Quest reads.
-	const candidates = [...Object.values(REVIEWS).flatMap((ladder) => ladder.models.map((e) => e.model)), options.model];
-	const writers =
-		(options.exclude ?? []).length > 0 ||
-		options.accept !== undefined ||
-		!candidates.some((model) => model !== undefined && outrankable(canonicalModel(model)))
-			? []
-			: ((await deps.writers?.(checked)) ?? []);
-	const avoided = authored(options, writers);
 	// A named reviewer runs alone, as for a repository whose instructions name its own.
 	const auto = options.harness === undefined;
 	// Drawn from the PR, so every host reviews it the same way; a branch with no PR yet draws none.
@@ -258,10 +247,9 @@ async function reviewHead(
 	const { files, rules, guarded } = baseRules(root, baseSha, mergeBase, head);
 	const both = contributor !== null || guarded;
 
-	// Accepting runs no reviewer, so it picks none. Otherwise the flags, avoided models, and missing `--responses`
-	// are checked before any reviewer starts.
-	if (options.accept === undefined)
-		plan(fill(seating(levelAt(sized.size), options, avoided, both).ladder, (entry) => !avoided(entry)));
+	// Accepting runs no reviewer, so it picks none. Otherwise the flags and missing `--responses` are
+	// checked before any reviewer starts.
+	if (options.accept === undefined) plan(fill(seating(levelAt(sized.size), options, both).ladder, () => true));
 
 	// Digests of content only, so a base that moved without changing them restates nothing.
 	const given = {
@@ -501,17 +489,17 @@ async function reviewHead(
 		};
 	}
 
-	const lineup = seating(level, options, avoided, both);
+	const lineup = seating(level, options, both);
 	const required = reviewLadder(level, both).seats;
 	const skipped: Skip[] = [];
 	const messages: string[] = [];
 	const failed = (entry: ReviewModel) => down.get(entry.harness) ?? passedOver.get(canonicalModel(entry.model));
-	const order = lineup.ladder.models.filter((entry) => !avoided(entry));
+	const order = lineup.ladder.models;
 	// The ladder's models that can run fill its seats; each that cannot is named once in the report, in the ladder's
 	// order whichever failed first, wherever it ranks, since a CLI that cannot run rules out its models ranked after the
 	// last seated too, and too few left is an outage.
 	const seat = (): ReviewModel[] => {
-		const seated = fill(lineup.ladder, (entry) => !avoided(entry) && failed(entry) === undefined);
+		const seated = fill(lineup.ladder, (entry) => failed(entry) === undefined);
 		const passed = order.flatMap((each) => {
 			const why = failed(each);
 			return why === undefined ? [] : [{ skip: skipFor(each, why), message: why.message }];

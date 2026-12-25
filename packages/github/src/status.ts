@@ -43,7 +43,7 @@ import {
 import { type Author, authorAccess, readSignals, requiredPosters } from "./signals";
 
 /** Timeline items that end landing: merge-queue removals, disabled auto-merge, and `quest-land` ejection comments. */
-export const LANDING_TIMELINE = `timelineItems(last: 100, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT, AUTO_MERGE_DISABLED_EVENT, ISSUE_COMMENT]) { nodes {
+const LANDING_TIMELINE = `timelineItems(last: 100, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT, AUTO_MERGE_DISABLED_EVENT, ISSUE_COMMENT]) { nodes {
 		__typename
 		... on RemovedFromMergeQueueEvent { createdAt reason actor { login } }
 		... on AutoMergeDisabledEvent { createdAt reasonCode actor { login } }
@@ -108,13 +108,13 @@ ${REACTION}`;
 const STATE_CHUNK = 10;
 
 /** What a repository's base branch requires, as {@link requiredOf} read it for that repository and branch. */
-export interface BaseNeeds extends Repository {
+interface BaseNeeds extends Repository {
 	branch: string;
 	needs: Needs;
 }
 
 /** What a caller reading many PRs already read, so each status need not read it again. */
-export interface Known {
+interface Known {
 	/** The PR's state node as its first page of each connection reads it, from {@link stateOf}. */
 	state?: ObjectValue;
 	/** Authors' access read for earlier PRs, by repository, login, and association, which this read adds to. */
@@ -559,7 +559,7 @@ function checkpoints(head: string, submitted: ObjectValue[]): Status["checkpoint
  * The latest exit from the merge queue, auto-merge, or `quest land`'s queue on `pull` (selecting {@link LANDING_TIMELINE}),
  * or null while the PR has entered the queue or auto-merge at or after it.
  */
-export function landingStoppedOf(pull: ObjectValue): Status["landingStopped"] {
+function landingStoppedOf(pull: ObjectValue): Status["landingStopped"] {
 	const autoMerge = pull.autoMergeRequest === null ? null : object(pull.autoMergeRequest);
 	const queue = pull.mergeQueueEntry === null ? null : object(pull.mergeQueueEntry);
 	const last = array(object(pull.timelineItems).nodes)

@@ -50,7 +50,7 @@ type Unavailable = Infer<typeof limited> | Infer<typeof broken>;
 const readinessShown = s.union(s.object({ harness, state: s.literal("ready") }), limited, broken);
 
 /** Whether a harness can run here, as `quest review --reviewers` reports it. */
-export type Readiness = Infer<typeof readinessShown>;
+type Readiness = Infer<typeof readinessShown>;
 
 /** What `quest review --reviewers --json` prints. */
 export const reviewersOutput = s.object({ reviewers: s.array(model), harnesses: s.array(readinessShown) });

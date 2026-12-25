@@ -18,20 +18,20 @@ export const QUEUE_STALL_MINUTES = 60;
 /** How recently a high-spend open PR must have activity to be marked active in `/api/health`. */
 export const PR_SPEND_ACTIVE_MINUTES = 60;
 /** Rolling 24h spend ratio over the prior 7-day daily average that flags a spend spike (calibrated on 30d live history: steady days 0.57–1.79×, true spikes 2.51×/2.94×). */
-export const SPEND_SPIKE_RATIO = 2;
+const SPEND_SPIKE_RATIO = 2;
 /** Minimum baseline active days required before flagging a spend spike. */
-export const SPEND_BASELINE_MIN_DAYS = 3;
+const SPEND_BASELINE_MIN_DAYS = 3;
 /** Minimum merges in both recent (7d) and baseline (prior 21d) windows before flagging an escape-rate regression. */
-export const ESCAPE_MIN_MERGES = 20;
+const ESCAPE_MIN_MERGES = 20;
 /** Minimum relative jump and percentage-point jump (0.03 = 3 pp) to flag an escape-rate regression. */
-export const ESCAPE_SPIKE_RATIO = 1.5;
-export const ESCAPE_MIN_DELTA = 0.03;
+const ESCAPE_SPIKE_RATIO = 1.5;
+const ESCAPE_MIN_DELTA = 0.03;
 /** Consecutive failed runs that make a workflow's streak red; a release or deploy workflow needs only one. */
-export const RED_STREAK_RUNS = 2;
+const RED_STREAK_RUNS = 2;
 /** How recently a workflow must have finished a run to be reported, so a deleted or renamed one stops alerting. */
-export const RED_STREAK_ACTIVE_DAYS = 30;
+const RED_STREAK_ACTIVE_DAYS = 30;
 /** How long an unresolved alert escalation stays active, so one a person fixed without a trace stops showing. */
-export const ESCALATION_ACTIVE_DAYS = 30;
+const ESCALATION_ACTIVE_DAYS = 30;
 /** How many active escalations the response lists; the count covers all. */
 const ESCALATION_LIMIT = 50;
 /** The ClickHouse-owned streams whose freshness `/api/health` reports from `ui_ingestion_health`. */
@@ -45,7 +45,7 @@ export const STREAMS = [
 	"workflow_runs",
 ] as const;
 /** A ClickHouse-owned stream. */
-export type Stream = (typeof STREAMS)[number];
+type Stream = (typeof STREAMS)[number];
 /** The longest staleness threshold a request may ask for: a week, the informational hosts' window. */
 const MAX_STALE_MINUTES = 7 * 24 * 60;
 /** The recent window a cache hit rate is compared against its baseline over. */
@@ -53,12 +53,12 @@ const RECENT_HOURS = 6;
 /** Lookups both windows need before a drop counts, so a quiet night never degrades. */
 export const MIN_LOOKUPS = 50;
 /** A recent hit rate below this fraction of its baseline is a sharp drop. */
-export const DROP_RATIO = 0.5;
+const DROP_RATIO = 0.5;
 /**
  * Percentage-point fall a sharp drop also needs, so a baseline near zero never degrades on an ordinary run of misses.
  * Over the 16 days to 2026-12-24 it dropped all 6 false remote episodes (3 points) and kept all 6 host ones (at least 14).
  */
-export const DROP_MIN_DELTA = 0.1;
+const DROP_MIN_DELTA = 0.1;
 /** How many unresolved delivery GUIDs the response lists; the count covers all. */
 const GUID_LIMIT = 20;
 
@@ -150,12 +150,12 @@ type QueueCheck =
 /** A stream's status, gaps first: {@link classify} adds `stale` and `disabled` to `ui_ingestion_health`'s. */
 export const STREAM_STATUSES = ["stale", "never-seen", "quiet", "fresh (empty)", "fresh", "disabled"] as const;
 /** A stream's status. */
-export type StreamStatus = (typeof STREAM_STATUSES)[number];
+type StreamStatus = (typeof STREAM_STATUSES)[number];
 /** The statuses Overview lists as gaps. */
 export const GAPS: readonly StreamStatus[] = ["stale", "never-seen"];
 
 /** What classifying a stream depends on in this deployment. */
-export interface StreamPolicy {
+interface StreamPolicy {
 	stallMinutes: number;
 	disabled: readonly string[];
 	now: number;
@@ -256,7 +256,7 @@ export interface Health {
 }
 
 /** One failure's latest unresolved escalation. */
-export interface AlertEscalation {
+interface AlertEscalation {
 	repository: string;
 	source: AlertSource;
 	key: string;
@@ -270,15 +270,13 @@ export interface AlertEscalation {
 }
 
 /** Failures escalated and unresolved, latest first: all of them counted, and the first {@link ESCALATION_LIMIT} listed. */
-export type AlertEscalations =
-	| { ok: true; active: number; escalations: AlertEscalation[] }
-	| { ok: true; error: string };
+type AlertEscalations = { ok: true; active: number; escalations: AlertEscalation[] } | { ok: true; error: string };
 
 /** Each model the price catalog lacks and its sessions of the last 24 hours, most first. */
-export type UnpricedModels = { ok: true; models: { model: string; sessions: number }[] } | { ok: true; error: string };
+type UnpricedModels = { ok: true; models: { model: string; sessions: number }[] } | { ok: true; error: string };
 
 /** Review rounds whose reviewer's session was never stored. */
-export interface ReviewSessions {
+interface ReviewSessions {
 	ok: boolean;
 	/** How long after its round a session may still arrive, in minutes: the heartbeats' staleness threshold. */
 	graceMinutes: number;
@@ -287,7 +285,7 @@ export interface ReviewSessions {
 }
 
 /** One workflow failing on its repository's default branch since its last green run. */
-export interface WorkflowRedStreak {
+interface WorkflowRedStreak {
 	repository: string;
 	workflow: string;
 	event: "push" | "schedule";
@@ -302,13 +300,13 @@ export interface WorkflowRedStreak {
 }
 
 /** Workflows that are red now, longest red first. */
-export interface WorkflowRedStreaks {
+interface WorkflowRedStreaks {
 	ok: true;
 	status: "ok" | "red";
 	streaks: WorkflowRedStreak[];
 }
 
-export type SpendAnomaly =
+type SpendAnomaly =
 	| {
 			ok: true;
 			status: "ok" | "elevated" | "insufficient-data";
@@ -328,7 +326,7 @@ export type SpendAnomaly =
 	  }
 	| { ok: true; error: string };
 
-export type EscapeRate =
+type EscapeRate =
 	| {
 			ok: true;
 			status: "ok" | "degraded" | "insufficient-data";
@@ -338,7 +336,7 @@ export type EscapeRate =
 	  }
 	| { ok: true; error: string };
 
-export interface RunawaySession {
+interface RunawaySession {
 	harness: string;
 	session: string;
 	repository: string;
@@ -353,7 +351,7 @@ export interface RunawaySession {
 	endedAt: string;
 }
 
-export type RunawaySessions =
+type RunawaySessions =
 	| {
 			ok: true;
 			windowHours: number;

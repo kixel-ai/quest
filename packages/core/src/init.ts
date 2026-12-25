@@ -15,7 +15,7 @@ export const PREFIX = "quest-";
  * Marks Quest's line in the root agent instructions, so a repository can
  * reword the rest of it without init adding another.
  */
-export const REFERENCE_MARKER = "Quests: ";
+const REFERENCE_MARKER = "Quests: ";
 
 /**
  * Whether `line` of the root agent instructions is Quest's reference: marked, or reworded past the marker but still
@@ -50,7 +50,7 @@ const PORTABLE: SkillDir = ".agents/skills";
 export const ATTRIBUTES_LINE = "quest/**/*.md merge=quest";
 
 /** The quest tree's root, with the project's goal or a placeholder for it. */
-export function questReadme(goal?: string): string {
+function questReadme(goal?: string): string {
 	return `# Quests\n\n## Goal\n\n${goal?.trim() || "What this project is working toward."}\n`;
 }
 
@@ -76,13 +76,13 @@ export interface Checkout {
 }
 
 /** One skill as a repository installs it: its directory name and the `SKILL.md` each skill directory gets. */
-export interface Stub {
+interface Stub {
 	installed: string;
 	stubs: Readonly<Record<SkillDir, string>>;
 }
 
 /** One file the plan sets to `content`, or, with null content, a retired stub it deletes along with its directory once empty. */
-export interface InitChange {
+interface InitChange {
 	path: string;
 	content: string | null;
 }

@@ -545,22 +545,28 @@ test.each(["quest", "bun run --silent quest", "quest --root 'path with ; # insid
 	},
 );
 
-test("Claude's Bash hook names each concurrent child to quest implementer and quest review", () => {
+test("Claude's Bash hook names each concurrent child to quest implementer, never to quest review", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const deps = sampled();
 	const call = { hook_event_name: "PreToolUse", cwd, session_id: "parent", tool_use_id: "t1", tool_name: "Bash" };
-	for (const command of ["quest implementer", "quest review --base origin/main", "quest --root . review"])
+	for (const command of ["quest implementer", "quest --root . implementer"])
 		for (const agent of ["a1", "a2"])
 			expect(
 				JSON.parse(hook({ ...call, agent_id: agent, tool_input: { command } }, deps)).hookSpecificOutput.updatedInput
 					.command,
 			).toBe(`${command} --claude-session '${agent}'`);
-	expect(hook({ ...call, tool_input: { command: "quest status 7" } }, deps)).not.toContain("updatedInput");
-	// A review of a checkout run from a directory outside any, as for a contributor's PR, is named too.
-	const outside = { ...call, cwd: tempDir(), agent_id: "a1", tool_input: { command: `quest --root ${cwd} review` } };
+	for (const command of ["quest status 7", "quest review --base origin/main"])
+		expect(hook({ ...call, tool_input: { command } }, deps)).not.toContain("updatedInput");
+	// A call from a directory outside any checkout is named too.
+	const outside = {
+		...call,
+		cwd: tempDir(),
+		agent_id: "a1",
+		tool_input: { command: `quest --root ${cwd} implementer` },
+	};
 	expect(JSON.parse(hook(outside, deps)).hookSpecificOutput).toEqual({
 		hookEventName: "PreToolUse",
-		updatedInput: { command: `quest --root ${cwd} review --claude-session 'a1'` },
+		updatedInput: { command: `quest --root ${cwd} implementer --claude-session 'a1'` },
 	});
 	expect(hook({ ...outside, tool_input: { command: "quest status 7" } }, deps)).toBe("");
 });
@@ -572,7 +578,7 @@ test("Claude's Bash hook names each session-naming quest call in place, denies o
 	const output = (command: string, at = cwd) => hook({ ...call, cwd: at, tool_input: { command } }, deps);
 	for (const [command, name] of [
 		["sh -c 'quest records route --size S'", "records route"],
-		["bash -c 'quest review --base origin/main'", "review"],
+		["bash -c 'quest implementer'", "implementer"],
 	] as const) {
 		const { permissionDecision, permissionDecisionReason } = JSON.parse(output(command)).hookSpecificOutput;
 		expect(permissionDecision).toBe("deny");
@@ -584,14 +590,14 @@ test("Claude's Bash hook names each session-naming quest call in place, denies o
 	for (const marked of [
 		"quest implementer@ | head -5",
 		"quest implementer@ 2>&1 | tail -1",
-		"cd repo && quest review --base origin/main@",
-		`${USER_ASKED} quest review@; echo done`,
+		"cd repo && quest implementer@",
+		`${USER_ASKED} quest implementer@; echo done`,
 		"echo $(quest implementer@)",
-		'echo "$(quest implementer@)" && quest review@ | tail',
-		"quest review --responses <(printf 'F1: fixed')@ 2> >(tee log) | tail",
-		"cd repo\nquest implementer@\nquest review \\\n  --new@ 2>&1 | tail\n",
+		'echo "$(quest implementer@)" && quest implementer@ | tail',
+		"quest records route --size <(printf S)@ 2> >(tee log) | tail",
+		"cd repo\nquest implementer@\nquest records route \\\n  --size S@ 2>&1 | tail\n",
 		"bun run --silent quest records route --size S@ | cat",
-		"~/.nix-profile/bin/quest review@ 2>&1 | tail -5",
+		"~/.nix-profile/bin/quest implementer@ 2>&1 | tail -5",
 		'"$HOME/.nix-profile/bin/quest" implementer@ | cat',
 	]) {
 		const { hookSpecificOutput } = JSON.parse(output(marked.replaceAll("@", "")));
@@ -600,27 +606,27 @@ test("Claude's Bash hook names each session-naming quest call in place, denies o
 	}
 	// Help, other quest commands, and mere mentions run as before.
 	for (const command of [
-		"quest review --help | head",
+		"quest implementer --help | head",
 		"quest status 7 | head",
 		"quest records flush && echo ok",
 		"echo quest review | cat",
 		"grep -n 'quest implementer' README.md",
-		// An acceptance, an --exclude-model round, and a readiness check never read the session.
+		// A review never reads the session.
 		`${USER_ASKED} quest review --accept ok && echo ok`,
-		"quest review --exclude-model=x | tail",
+		"sh -c 'quest review --base origin/main'",
 		"quest review --reviewers --json | jq .harnesses",
 	])
 		expect(output(command)).toBe("");
 	// Standalone calls, with inline assignments, env, and redirects, are routed without granting permission.
 	for (const command of [
 		"quest implementer",
-		`${USER_ASKED} quest review --new`,
-		"QUEST_GATE_STAGE=finish quest review",
+		`${USER_ASKED} quest implementer`,
+		"QUEST_GATE_STAGE=finish quest implementer",
 		`env ${USER_ASKED} quest implementer`,
 		"quest implementer 2>&1",
-		"quest review > review.txt",
-		"(quest review)",
-		"quest.exe review",
+		"quest implementer > writer.txt",
+		"(quest implementer)",
+		"quest.exe implementer",
 	]) {
 		const result = JSON.parse(output(command)).hookSpecificOutput;
 		expect(result.updatedInput.command).toContain("--claude-session 'child'");
@@ -752,7 +758,9 @@ test("PreToolUse gives a leading push its refspec in Claude Code and Codex, and 
 	// Claude Code keeps asking its own permission; Codex refuses a rewrite without an allow.
 	expect(run("git push")).toEqual({ hookEventName: "PreToolUse", updatedInput });
 	expect(run("git push", true)).toEqual({ hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput });
-	expect(run("git push && quest review").updatedInput.command).toBe(`${pushed} && quest review --claude-session 's1'`);
+	expect(run("git push && quest implementer").updatedInput.command).toBe(
+		`${pushed} && quest implementer --claude-session 's1'`,
+	);
 	expect(agyHook(agyInput(root, "run_command", { CommandLine: "git push" }))).toBe("");
 	// On the default branch, every harness denies it until the user asks.
 	execFileSync("git", ["-C", root, "symbolic-ref", "HEAD", "refs/heads/main"]);

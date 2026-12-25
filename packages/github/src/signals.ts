@@ -17,7 +17,7 @@ export interface Carried {
  * The marker a comment's first line opens with to record a maintainer decision, after markup such as `**` but not in
  * a quote or code, which four leading spaces or a tab also start.
  */
-export const DECISION = /^ {0,3}(?![ \t])[^A-Za-z>`~\n]*Maintainer decision\b/i;
+const DECISION = /^ {0,3}(?![ \t])[^A-Za-z>`~\n]*Maintainer decision\b/i;
 
 /** A body's first line of prose, past markup such as a bot's HTML comments and images, cut short. */
 const firstLine = (body: string) =>
@@ -39,7 +39,7 @@ const links = (body: string, url: string) =>
 		.some((rest) => !/^[\w-]/.test(rest));
 
 /** A signal as {@link signals} finds it: a finding also names the bot account that posted it, if any, and its commit. */
-export type Found = Signal & { poster?: string | null; commit?: string };
+type Found = Signal & { poster?: string | null; commit?: string };
 
 /**
  * The signals on `pull`'s head, given which accounts can push to its repository, before {@link readSignals} drops
@@ -153,7 +153,7 @@ export function signals(pull: Activity, writers: ReadonlySet<string>, carried?: 
 }
 
 /** An account whose push access is in question: its login, whether it is a bot, and its association with the repository. */
-export interface Account {
+interface Account {
 	login: string;
 	bot: boolean;
 	association: unknown;
@@ -165,7 +165,7 @@ export interface Account {
  * other than MEMBER and COLLABORATOR so read-only contributor commands keep working, while still throwing for MEMBER
  * and COLLABORATOR.
  */
-export type UnreadableAccess = "throw" | "contributor";
+type UnreadableAccess = "throw" | "contributor";
 
 /**
  * Whether `account` can push to `repository`. Bots and deleted (`ghost`) accounts never can; an author association of
@@ -367,6 +367,7 @@ async function readRequiredPosters(
  * reviewed, which a carried head keeps after a push; an optional reviewer's, and one posted under a person's account,
  * are left out.
  */
+
 /**
  * Conversation comments, review bodies, and inline review comments on `pull` posted by verified non-bot accounts in
  * `writers`, sorted chronologically (oldest first) before any prompt truncation.
@@ -454,8 +455,7 @@ export function describe(found: Signal[]): string {
  * The first line of a writer's comment that picks a takeover of a contributor's PR, after the markup a decision's
  * opening allows, with nothing else on it: `Maintainer decision: takeover`. Any explanation goes on the lines after.
  */
-export const TAKEOVER =
-	/^ {0,3}(?![ \t])[^A-Za-z>`~\n]*Maintainer decision\b[*_ \t]*:?[*_ \t]*take ?over[*_ \t]*(?:\r?\n|$)/i;
+const TAKEOVER = /^ {0,3}(?![ \t])[^A-Za-z>`~\n]*Maintainer decision\b[*_ \t]*:?[*_ \t]*take ?over[*_ \t]*(?:\r?\n|$)/i;
 
 /** Whether an account that can push to `repository` recorded a takeover of PR `number` in a comment. */
 export async function tookOver(client: GitHubReader, repository: Repository, number: number): Promise<boolean> {

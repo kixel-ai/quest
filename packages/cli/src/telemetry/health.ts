@@ -6,13 +6,13 @@ import { save } from "../sys/state-io";
 import { queryConfigured, queryTarget } from "./query";
 import { stateDirectory } from "./send";
 
-export interface RunawaySessionSignal {
+interface RunawaySessionSignal {
 	count: number;
 	sessions: { harness: string; session: string }[];
 }
 
 /** How long a cached runaway-session snapshot stays actionable for Stop-hook rotation warnings. */
-export const RUNAWAY_CACHE_TTL_MS = 2 * 60 * 60_000;
+const RUNAWAY_CACHE_TTL_MS = 2 * 60 * 60_000;
 
 const runawayCachePath = (env: NodeJS.ProcessEnv) => join(stateDirectory(env), "runaway.json");
 

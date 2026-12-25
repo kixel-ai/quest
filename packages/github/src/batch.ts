@@ -9,7 +9,7 @@ import { type GitHubReader, type ObjectValue, object } from "./client";
 export const CHUNK = 20;
 
 /** How {@link eachPull} reads: the query's name, each PR's selection, the fragments they use, and PRs per query. */
-export interface Batch {
+interface Batch {
 	operation: string;
 	/** The selection on a `PullRequest`, given its number and how many PRs share the query. */
 	select: (number: number, count: number) => string;

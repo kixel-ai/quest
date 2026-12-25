@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import type { PrStateResponse, PullWriterState } from "@kixel-ai/quest-core";
+import type { PrStateResponse, PullProgress, PullWriterState } from "@kixel-ai/quest-core";
 
-import { iterateEntry, knownWriters, pullWriters, readPullWriters } from "../src/pr/writers";
+import { iterateEntry, pullWriters, readPullWriters } from "../src/pr/writers";
 import { postedLevel } from "../src/review/size";
-import { type PullState, reviewedPull } from "../src/telemetry/pr-state";
+import { reviewedPull } from "../src/telemetry/pr-state";
 import { Tree } from "./fixture";
 
 const none: PullWriterState = { models: [], arm: null, cohort: null };
@@ -59,13 +59,9 @@ const answer: PrStateResponse = {
 	progress: [{ attempts: [attempt("S"), attempt("L"), attempt(null)], skipped: false }],
 };
 
-test("a review reads its PR's writers and highest level in one request with the ingest token alone", async () => {
-	const home = new Tree().write(
-		"projects/-w/session.jsonl",
-		'{"type":"assistant","timestamp":"2026-12-01T10:00:00Z","message":{"model":"claude-sonnet-5-5"}}\n',
-	).path;
+test("a review reads its PR's highest level with the ingest token alone", async () => {
 	const requests: [string, string | null, unknown][] = [];
-	const read = reviewedPull({
+	const progress = await reviewedPull(pull, {
 		env,
 		fetch: (async (url: string, init: RequestInit) => {
 			requests.push([url, new Headers(init.headers).get("authorization"), JSON.parse(String(init.body))]);
@@ -75,11 +71,7 @@ test("a review reads its PR's writers and highest level in one request with the 
 			throw new Error(line);
 		},
 	});
-	expect(postedLevel(await read(pull))).toBe("L");
-	const turn = { harness: "claude", session: "session" } as const;
-	const deps = { env: { CLAUDE_CONFIG_DIR: home }, home };
-	expect(knownWriters(await read(pull), turn, deps)).toEqual(["claude-sonnet-5-5", "gpt-6.2-astra"]);
-	expect(knownWriters(null, turn, deps)).toEqual(["claude-sonnet-5-5"]);
+	expect(postedLevel(progress)).toBe("L");
 	expect(requests).toEqual([[endpoint, "Bearer ingest", { pulls: [pull] }]]);
 	expect(postedLevel(null)).toBeNull();
 });
@@ -88,7 +80,11 @@ test("a review reads its PR's writers and highest level in one request with the 
 async function reading(respond: () => Response, host: NodeJS.ProcessEnv = env) {
 	const warnings: string[] = [];
 	const fetch = (async () => respond()) as unknown as typeof globalThis.fetch;
-	const state: PullState | null = await reviewedPull({ env: host, fetch, warn: (line) => warnings.push(line) })(pull);
+	const state: PullProgress | null = await reviewedPull(pull, {
+		env: host,
+		fetch,
+		warn: (line) => warnings.push(line),
+	});
 	return { state, warnings, fetch };
 }
 
@@ -106,7 +102,7 @@ test("a review goes on without an unavailable answer, always saying so", async (
 		const { state, warnings, fetch } = await reading(respond);
 		expect(state).toBeNull();
 		expect(warnings).toEqual([expect.stringContaining(`${endpoint} ${reason}`)]);
-		expect(warnings[0]).toContain("Remote writers or review levels may be missing");
+		expect(warnings[0]).toContain("Remote review levels may be missing");
 		await expect(readPullWriters(pull, { env, fetch })).rejects.toThrow(reason);
 	}
 	// A query token alone reads nothing.

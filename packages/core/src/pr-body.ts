@@ -19,7 +19,7 @@ import {
 } from "./waiting";
 
 /** A level-2 section of a PR body that `quest` reads or writes. */
-export type PrSection = "Waiting" | "Scheduled" | "Decisions" | "Caused by" | "Models" | "Review" | "Validation";
+type PrSection = "Waiting" | "Scheduled" | "Decisions" | "Caused by" | "Models" | "Review" | "Validation";
 
 /** One section of a PR body, as source offsets. */
 interface Section {
@@ -216,7 +216,7 @@ export const DECIDERS = {
 export type Decider = keyof typeof DECIDERS;
 
 /** One `## Decisions` item. */
-export interface DecisionItem {
+interface DecisionItem {
 	/** Its place among the body's decisions, from 1, which settling one never shifts. */
 	index: number;
 	/** Null for an item that names nobody known, or opens struck through. */
@@ -275,7 +275,7 @@ export const recordedSize = (body: string): Size | null =>
 // A line that does not start with its culprit explains why no single PR caused the fix, and needs no finder.
 
 /** One `## Caused by` line that names a culprit. */
-export interface Caused {
+interface Caused {
 	/** The culprit's repository as lowercase `owner/repo`. */
 	repository: string;
 	culprit: number;

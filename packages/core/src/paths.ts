@@ -2,7 +2,7 @@
 // of its own diff passes, which the land gate enforces.
 
 /** A path pattern whose change a head never lands without a review of its own, and why. */
-export interface ProtectedPath {
+interface ProtectedPath {
 	pattern: string;
 	reason: string;
 }
@@ -11,7 +11,7 @@ export interface ProtectedPath {
  * The workflows and actions that run on a PR's own branch with the repository's secrets, which a mistake can leak before
  * any check catches it.
  */
-export const PROTECTED: readonly ProtectedPath[] = [
+const PROTECTED: readonly ProtectedPath[] = [
 	{ pattern: ".github/workflows/", reason: "workflows run with the repository's secrets" },
 	{ pattern: ".github/actions/", reason: "actions run in workflows with the repository's secrets" },
 ];

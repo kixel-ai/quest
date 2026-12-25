@@ -13,7 +13,7 @@ Decided 2026-12-24 (maintainer, `/quest-plan`): ✅ split `quest review` into di
 Implementation:
 
 - **Disjoint subcommands (`packages/cli/src/commands/review.ts`)**:
-  - `quest review [pr]` (runs a branch or PR review; supports `--base`, `--branch`, `--responses`, `--new`, `--size`, `--harness`, `--model`, `--effort`, `--exclude-model`, `--json`).
+  - `quest review [pr]` (runs a branch or PR review; supports `--base`, `--branch`, `--responses`, `--new`, `--size`, `--harness`, `--model`, `--effort`, `--json`).
   - `quest review accept [pr] --reason <text> --user-asked [--release-status <id>...] [--json]` — takes none of `--responses`, `--harness`, `--model`, `--effort`, or `--new`, eliminating the manual `given([...])` rejection matrix in `packages/cli/src/commands/review.ts`.
   - `quest review range --base <sha> --head <sha> --seat <harness/model/effort> [--json]` — offline single-reviewer audit with no branch/PR/accept flags.
   - Drop `quest review --reviewers` once readiness lives on `quest admit --probe` (or keep readiness in one shared helper consumed by `quest admit`).

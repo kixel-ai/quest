@@ -1,7 +1,6 @@
 // `quest implementer`: the running agent session's own writer, read from its transcript on this host, so a PR's
 // `Implementer:` line names the effort the session really ran at. token-max prices the session for the pair with the
-// most spend; the transcript gives the latest turn's model, which wrote the newest commit and which `quest review`
-// reads before the session's record reaches Kixel Quest.
+// most spend.
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { HarnessName } from "../review/harness";
@@ -12,13 +11,13 @@ import { claudeLogs, eachLine, parseLine } from "./session-logs";
 import { type Session, TOKEN_MAX_SESSION_INSTALL } from "./sessions";
 
 /** One model at one effort. */
-export interface Pair {
+interface Pair {
 	model: string;
 	effort: string;
 }
 
 /** The running session and the pair that wrote it. */
-export interface SessionWriter {
+interface SessionWriter {
 	harness: HarnessName;
 	session: string;
 	/** The pair with the most spend so far, which the `Implementer:` line names. */
@@ -28,15 +27,12 @@ export interface SessionWriter {
 /** A session whose transcript quest reads on this host. */
 export type TranscriptSession = EnvSession & { harness: "claude" | "codex" };
 
-export interface WriterDependencies {
+interface WriterDependencies {
 	env: NodeJS.ProcessEnv;
 	home: string;
 	/** token-max's export of one session on this host with a request since an instant, or null when it is not installed. */
 	sessions: (since: Date, only: TranscriptSession) => Session[] | null;
 }
-
-/** What a transcript records of its turns: each turn's pair in order, null where the transcript names none. */
-export type Turns = { model: string | null; effort: string | null }[];
 
 /**
  * The session running this command, as a trusted source names it: the Claude Code session or sub-agent ID quest's
@@ -52,7 +48,7 @@ export function invokingSession(env: NodeJS.ProcessEnv, claude: string | undefin
 		throw new Error(
 			[
 				"quest's hook did not name this Claude Code session, which this command cannot tell from a sub-agent's or a Codex thread's. The hook appends --claude-session only when:",
-				"- the call is written in the Bash command itself, not inside an sh -c script or a script file, as in `quest review --base origin/main`;",
+				"- the call is written in the Bash command itself, not inside an sh -c script or a script file, as in `quest implementer`;",
 				"- quest setup installed quest's PreToolUse hook in this Claude Code (run quest setup, then start a new session);",
 				"- the harness passes the hook's updated Bash input through (a harness that drops it needs fixing there).",
 			].join("\n"),
@@ -101,18 +97,6 @@ export function sessionWriter(named: TranscriptSession | null, deps: WriterDepen
 		session: named.session,
 		spent: { model: top.model, effort: top.effort },
 	};
-}
-
-/**
- * The model `named`'s latest turn naming one ran, read from its transcript alone, as a review in the turn that pushed
- * its head needs before the session's record is sent; null when it has no transcript here or no turn names a model.
- */
-export function latestModel(named: TranscriptSession, deps: { env: NodeJS.ProcessEnv; home: string }): string | null {
-	const path = transcriptPath(deps, named);
-	if (path === null) return null;
-	const turns = readTurns(named.harness, [path]);
-	for (let i = turns.length - 1; i >= 0; i--) if (turns[i]!.model !== null) return turns[i]!.model;
-	return null;
 }
 
 /** The `Implementer:` line naming the session's most-spend pair, as a PR's `## Models` record takes it. */
@@ -165,56 +149,4 @@ function firstTime(path: string): number {
 	});
 	if (first === null) throw new Error(`${path} has no timestamped record`);
 	return first;
-}
-
-const text = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
-
-/**
- * The turns of a session's transcript files, read as token-max reads them: a Claude reply's model and its record's
- * `effort`, and a Codex turn's model and effort as its `turn_context` or the settings applied before it set them.
- * Unreadable lines are skipped, as token-max skips them.
- */
-export function readTurns(harness: string, files: string[]): Turns {
-	if (harness !== "claude" && harness !== "codex") throw new Error(`quest cannot read a ${harness} transcript`);
-	const turns: Turns = [];
-	const context: { model: string | null; effort: string | null } = { model: null, effort: null };
-	const markers = harness === "claude" ? ['"assistant"'] : ['"turn_context"', '"thread_settings_applied"'];
-	for (const path of files)
-		eachLine(path, (line, complete) => {
-			// Transcripts reach gigabytes, so only the lines that can hold a turn are parsed.
-			if (!markers.some((marker) => line.includes(marker))) return;
-			const record = parseLine(path, line, complete, () => {});
-			if (!record) return;
-			if (harness === "claude") readClaude(record, turns);
-			else readCodex(record, turns, context);
-		});
-	return turns;
-}
-
-function readClaude(record: Record<string, unknown>, turns: Turns): void {
-	if (record.type !== "assistant") return;
-	const message = record.message as { model?: unknown } | undefined;
-	const model = text(message?.model);
-	// Claude Code writes its own notices, such as an API error, as replies from this placeholder model.
-	if (model === "<synthetic>") return;
-	turns.push({ model, effort: text(record.effort) });
-}
-
-function readCodex(
-	record: Record<string, unknown>,
-	turns: Turns,
-	context: { model: string | null; effort: string | null },
-): void {
-	const payload = record.payload as Record<string, unknown> | undefined;
-	if (!payload) return;
-	if (record.type === "event_msg" && payload.type === "thread_settings_applied") {
-		const settings = payload.thread_settings as Record<string, unknown> | undefined;
-		context.model = text(settings?.model) ?? context.model;
-		context.effort = text(settings?.reasoning_effort) ?? context.effort;
-	} else if (record.type === "turn_context") {
-		const mode = (payload.collaboration_mode as { settings?: Record<string, unknown> } | undefined)?.settings;
-		context.model = text(payload.model) ?? context.model;
-		context.effort = text(payload.effort) ?? text(mode?.reasoning_effort) ?? context.effort;
-		turns.push({ ...context });
-	}
 }

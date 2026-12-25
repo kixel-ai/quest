@@ -54,7 +54,7 @@ export interface RoutinePull {
 }
 
 /** What {@link routine} reads beyond the PR itself, only for a PR whose branch and paths qualify. */
-export interface RoutineSource {
+interface RoutineSource {
 	/** Each path's text at the PR's head, or at its base's tip, null where it has none. */
 	texts(at: "head" | "base", paths: string[]): Promise<Map<string, string | null>>;
 	/** An open same-repository draft's branch and head, or null when `number` names none. */

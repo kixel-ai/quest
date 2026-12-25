@@ -28,9 +28,6 @@ const sample = s.object({
 	reset: s.whole,
 });
 
-/** One limit as GitHub reported it. */
-export type QuotaSample = Infer<typeof sample>;
-
 const upload = s.object({
 	host: s.trimmed(HOST_LIMIT),
 	at: s.refine(s.integer(), (seconds, at) => {

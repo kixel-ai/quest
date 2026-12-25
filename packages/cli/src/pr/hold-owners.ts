@@ -88,7 +88,7 @@ export interface TakenHold {
 	key: string;
 }
 
-export interface OwnerDependencies {
+interface OwnerDependencies {
 	env: NodeJS.ProcessEnv;
 	fetch: typeof fetch;
 	now(): number;

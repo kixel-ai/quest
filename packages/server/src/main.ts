@@ -59,7 +59,7 @@ const required = (name: string): string => {
 };
 
 /** What the server's routes need. */
-export interface Config {
+interface Config {
 	query: QueryConfig;
 	/** `/api/health`'s checks, by default no expected hosts, a 120-minute threshold, and no redelivery. */
 	health?: HealthConfig;

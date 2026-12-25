@@ -36,7 +36,7 @@ export interface CiPostOptions {
 }
 
 /** What a post needs from its host. */
-export interface CiPostDependencies {
+interface CiPostDependencies {
 	env: NodeJS.ProcessEnv;
 	fetch: (url: string, init: RequestInit) => Promise<Response>;
 	now(): number;
@@ -118,7 +118,7 @@ export function readBenchmarks(dir: string, head: string): CiBenchmark[] {
 }
 
 /** Accept a JSON array, one JSON object per line, or a tab-separated table with column names. */
-export function readStages(path: string) {
+function readStages(path: string) {
 	const file = statSync(path);
 	if (!file.isFile() || file.size > INGEST.ci.limit)
 		throw new Error("--stages needs a regular file within the CI post limit");

@@ -13,7 +13,7 @@ export const IDLE_REASONS = [
 	"checks",
 	"actionable",
 ] as const;
-export type IdleReason = (typeof IDLE_REASONS)[number];
+type IdleReason = (typeof IDLE_REASONS)[number];
 
 /** What decides an open PR's {@link IdleReason}. */
 export interface IdleFacts {

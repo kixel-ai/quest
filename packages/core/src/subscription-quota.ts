@@ -8,36 +8,35 @@ import { type Infer, parse, s } from "@kixel-ai/quest-protocol/schema";
 const DAY = 86_400_000;
 
 /** How old a sample may be, in ms, so a backfill fits but an unbounded history does not. */
-export const SUBSCRIPTION_QUOTA_AGE = 90 * DAY;
+const SUBSCRIPTION_QUOTA_AGE = 90 * DAY;
 
 /** How far the host's clock may run ahead of the server's. */
 const SKEW = 5 * 60_000;
 
 /** The most samples one post takes, so even the longest fit the body limit: a five-minute tick holds about thirty. */
-export const SUBSCRIPTION_QUOTA_SAMPLES = 1_500;
+const SUBSCRIPTION_QUOTA_SAMPLES = 1_500;
 
 /** The longest opaque label, such as an account or grant name. */
 const LABEL = 100;
 
 /** The pools each subscription provider's seat draws on; an Antigravity seat supplies two. */
-export const SUBSCRIPTION_POOLS = {
+const SUBSCRIPTION_POOLS = {
 	codex: ["codex"],
 	claude: ["claude"],
 	antigravity: ["gemini", "antigravity_claude_gpt"],
 } as const;
 
-export type SubscriptionProvider = keyof typeof SUBSCRIPTION_POOLS;
-export const SUBSCRIPTION_PROVIDERS = Object.keys(SUBSCRIPTION_POOLS) as SubscriptionProvider[];
+type SubscriptionProvider = keyof typeof SUBSCRIPTION_POOLS;
+const SUBSCRIPTION_PROVIDERS = Object.keys(SUBSCRIPTION_POOLS) as SubscriptionProvider[];
 
 /** A seat's provider with one of the pools it supplies. */
 export type SubscriptionSeat = {
 	[P in SubscriptionProvider]: { provider: P; pool: (typeof SUBSCRIPTION_POOLS)[P][number] };
 }[SubscriptionProvider];
-export type SubscriptionPool = SubscriptionSeat["pool"];
 
 /** The plan windows a sample reads. `fable` is scoped to one model family, a share of the weekly window. */
-export const QUOTA_WINDOWS = ["five_hour", "seven_day", "fable"] as const;
-export type QuotaWindow = (typeof QUOTA_WINDOWS)[number];
+const QUOTA_WINDOWS = ["five_hour", "seven_day", "fable"] as const;
+type QuotaWindow = (typeof QUOTA_WINDOWS)[number];
 
 const label = s.line(LABEL);
 
@@ -47,9 +46,6 @@ const grantClaim = s.object({
 	/** When the sender claimed it, ISO 8601 UTC. */
 	at: s.instant,
 });
-
-/** A reset grant the sender claimed, which can lower a window's use before its reset. */
-export type GrantClaim = Infer<typeof grantClaim>;
 
 const fields = s.object({
 	provider: s.enum(SUBSCRIPTION_PROVIDERS),
@@ -72,7 +68,7 @@ const fields = s.object({
 });
 
 /** One window of one seat's pool at one instant. Only the `fable` window has a `share_of_weekly`. */
-export type SubscriptionQuotaSample = SubscriptionSeat &
+type SubscriptionQuotaSample = SubscriptionSeat &
 	Omit<Infer<typeof fields>, "provider" | "pool" | "window" | "share_of_weekly"> &
 	(
 		| { window: "fable"; share_of_weekly: number | null }

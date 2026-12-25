@@ -78,7 +78,7 @@ interface History {
 const historyPath = (state: string, number: number) => join(state, `retry-${number}.json`);
 
 /** How long two PRs' runner faults on one runner pause recovery, so no dropped PR goes back to a failing runner. */
-export const RUNNER_PAUSE = 30 * 60_000;
+const RUNNER_PAUSE = 30 * 60_000;
 
 /** The last runner fault on each runner, and the pause they called, if any. */
 interface RunnerHealth {
@@ -93,7 +93,7 @@ function readHealth(state: string): RunnerHealth {
 }
 
 /** Until when the runner pause lasts, if one is in force at `now`. */
-export function pausedUntil(state: string, now: number): string | undefined {
+function pausedUntil(state: string, now: number): string | undefined {
 	const until = readHealth(state).paused?.until;
 	return until !== undefined && Date.parse(until) > now ? until : undefined;
 }

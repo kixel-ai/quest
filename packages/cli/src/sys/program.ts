@@ -54,7 +54,7 @@ export function questExecutable(entry: string[]): [string, ...string[]] {
 }
 
 /** Arguments ready for `spawn` or `execFileSync`. */
-export interface Command {
+interface Command {
 	file: string;
 	args: string[];
 	/** Set when `args` are already quoted for cmd.exe, which Node must then pass unchanged. */

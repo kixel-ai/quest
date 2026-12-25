@@ -41,7 +41,7 @@ function trustedBypass(actor: { actor_id: number | null; actor_type: string }): 
  * Whether GitHub's ref `pattern` matches `ref`, as its rulesets read fnmatch: `*` and `?` stop at `/`. Null for syntax
  * this does not read (`**`, classes, braces, escapes), which a caller must take the safe way.
  */
-export function refMatches(pattern: string, ref: string): boolean | null {
+function refMatches(pattern: string, ref: string): boolean | null {
 	if (pattern === "~ALL") return true;
 	if (/\*\*|[[\]{}\\~]/.test(pattern)) return null;
 	const source = pattern

@@ -185,7 +185,7 @@ export async function codexSandbox(userEnv: NodeJS.ProcessEnv, signal?: AbortSig
 }
 
 /** Codex takes model settings as TOML values; a JSON string is a valid TOML string. */
-export function codexFlags(context: Context): string[] {
+function codexFlags(context: Context): string[] {
 	return [
 		"-c",
 		'sandbox_mode="read-only"',

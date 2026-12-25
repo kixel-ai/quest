@@ -41,12 +41,12 @@ export type BreakerVerdict = (typeof BREAKER_VERDICTS)[number];
  * on a person's answer to a blocking question.
  */
 export const WAIT_KINDS = ["gate-queue", "gate-run", "pull", "merge-queue", "person"] as const;
-export type WaitKind = (typeof WAIT_KINDS)[number];
+type WaitKind = (typeof WAIT_KINDS)[number];
 
 const interval = s.object({ start: s.instant, end: s.instant });
 
 /** A measured interval, with ISO 8601 UTC endpoints. */
-export type SessionInterval = Infer<typeof interval>;
+type SessionInterval = Infer<typeof interval>;
 
 const sessionWait = s.object({
 	kind: s.enum(WAIT_KINDS),
@@ -88,9 +88,6 @@ const shellCall = s.object({
 	exit: s.optional(s.nullable(s.integer())),
 });
 
-/** One shell call a session's harness ran, its instants ISO 8601 UTC. */
-export type ShellCall = Infer<typeof shellCall>;
-
 const shellGroup = s.object({
 	/** The session's calls in it, oldest first. */
 	calls: s.array(s.refine(shellCall, s.ordered), { min: 1 }),
@@ -101,13 +98,6 @@ const shellGroup = s.object({
 	/** A hash of the cgroup path and group start, absent before groups had an identity. */
 	groupId: s.optional(s.string({ pattern: /^[0-9a-f]{64}$/, expected: "a lowercase SHA-256 hash" })),
 });
-
-/**
- * Shell calls that overlapped in one cgroup, and the CPU milliseconds it used from the first one's start to the
- * last one's end: what ran outside `quest gate`, and the harness itself meanwhile. A group shared by sessions in
- * one cgroup, as a sub-agent's with its parent's, is in each of their records, listing only that session's calls.
- */
-export type ShellGroup = Infer<typeof shellGroup>;
 
 /** A token-max unpriced-reason code's format: stable snake_case. */
 export const UNPRICED_CODE = /^[a-z][a-z0-9]*(_[a-z0-9]+)*$/;
@@ -131,13 +121,10 @@ const modelSpend = s.object({
 	),
 });
 
-/** One model and effort's tokens in a session, and their cost at API list price in USD. */
-export type ModelSpend = Infer<typeof modelSpend>;
-
 const routedModel = s.object({ harness: s.text, model: s.text, effort: s.text });
 
 /** One harness running one model at one effort, as `quest`'s ranked lists name an entry. */
-export type RoutedModel = Infer<typeof routedModel>;
+type RoutedModel = Infer<typeof routedModel>;
 
 /** Why `quest` passed over a ranked entry: its CLI is not installed, it is logged out, or it is at its usage limit. */
 export const PASSED_REASONS = ["missing", "logged-out", "limited"] as const;
@@ -279,9 +266,6 @@ export const parseRecord = (value: unknown): SessionRecord => parse(record, valu
  */
 export const parseRouting = (value: unknown): Routing => parse(routing, value, "routing");
 
-/** A gated run, failing on an admission outside its run. */
-export const parseGated = (value: unknown): GatedRun => parse(gated, value, LABEL);
-
 /**
  * A session's measured time and CPU in milliseconds. Null means no measurement. Time between its turns that no wait
  * covers is idle, as while nobody prompts it; time before its first turn or after its last is unknown, as is its turns'
@@ -343,7 +327,7 @@ const workerUpload = s.object({
 });
 
 /** An upload as the legacy Worker takes it, which predates repository IDs. */
-export type WorkerUpload = Infer<typeof workerUpload>;
+type WorkerUpload = Infer<typeof workerUpload>;
 
 const uploadFields = s.object({ repositoryId: s.ordinal, ...workerUpload.shape });
 

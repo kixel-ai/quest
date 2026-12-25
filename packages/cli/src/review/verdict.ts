@@ -163,7 +163,7 @@ export function trippedGates(known: readonly AskFirst[], rounds: readonly Round[
 }
 
 /** Keep the first report of each choice and every seat that flagged it. */
-export function mergeDecisions(known: readonly Flagged[], added: readonly Flagged[]): Flagged[] {
+function mergeDecisions(known: readonly Flagged[], added: readonly Flagged[]): Flagged[] {
 	const union = known.map((each) => ({ ...each, seats: [...each.seats] }));
 	for (const decision of added) {
 		const found = union.find((each) => sameDecision(each, decision));
@@ -178,7 +178,7 @@ const sameDecision = (a: Decision, b: Decision) =>
 	a.file === b.file && a.title.trim().toLowerCase() === b.title.trim().toLowerCase();
 
 /** A schema reply's value: what the CLI parsed, else its text as JSON. */
-export function replied(reply: { structured?: unknown; text?: string }, what: string): unknown {
+function replied(reply: { structured?: unknown; text?: string }, what: string): unknown {
 	if (reply.structured !== undefined) return reply.structured;
 	try {
 		return JSON.parse(reply.text ?? "");

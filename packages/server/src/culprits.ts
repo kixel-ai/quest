@@ -8,10 +8,10 @@ import { singleFlight } from "./shared/background";
 import { type Connection, insert, rows } from "./shared/clickhouse";
 
 /** PR `number` of the repository with ID `repository`, as its installation reads it, or null when it has none. */
-export type ReadPull = (repository: number, number: number, installation: number) => Promise<ObjectValue | null>;
+type ReadPull = (repository: number, number: number, installation: number) => Promise<ObjectValue | null>;
 
 /** The culprit_pulls row for what GitHub answered of PR `number`. */
-export function culpritRow(repository: number, number: number, pull: ObjectValue | null) {
+function culpritRow(repository: number, number: number, pull: ObjectValue | null) {
 	if (pull === null)
 		return { repository_id: repository, number, missing: true, merged_at: null, tier: null, size: null };
 	const body = typeof pull.body === "string" ? pull.body : "";

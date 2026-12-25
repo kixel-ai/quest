@@ -72,10 +72,10 @@ export const ACTIONS = [
 	"dispatch_start",
 	"wait",
 ] as const;
-export type ActionKind = (typeof ACTIONS)[number];
+type ActionKind = (typeof ACTIONS)[number];
 
 /** Each gate `quest next` cannot decide, as the question the coordinator settles before acting. */
-export const JUDGE = {
+const JUDGE = {
 	...ASK_FIRST,
 	untracked_feature:
 		"No base quest covers it: is it more than a clear bug, test, or docs fix, with no maintainer pick?",
@@ -90,7 +90,7 @@ export const JUDGE = {
 	stale_hold: "Is the hold stale (ask before taking it over), or your own delegate's finished draft?",
 	implemented_elsewhere: "Does an open PR that changes this quest's file already implement it?",
 } as const;
-export type JudgeGate = keyof typeof JUDGE;
+type JudgeGate = keyof typeof JUDGE;
 
 /** Why an item got its action. */
 const REASON_CODES = [
@@ -136,7 +136,7 @@ const REASON_CODES = [
 	"unsettled_choices",
 	"writer_steps",
 ] as const;
-export type ReasonCode = (typeof REASON_CODES)[number];
+type ReasonCode = (typeof REASON_CODES)[number];
 
 const reasonGiven = s.object({
 	code: s.enum(REASON_CODES),
@@ -144,7 +144,7 @@ const reasonGiven = s.object({
 	detail: s.nullable(s.string()),
 });
 
-export type Reason = Infer<typeof reasonGiven>;
+type Reason = Infer<typeof reasonGiven>;
 
 const common = {
 	/** The PR's URL, or null for a quest without one or a `rotate`. */
@@ -167,9 +167,6 @@ const common = {
 };
 
 const routedModel = s.object({ ...model.shape, routeCommand: s.string() });
-
-/** One entry that can start a quest, with the command its session records the routing with. */
-export type RoutedModel = Infer<typeof routedModel>;
 
 /** What `quest next --json` prints of each action. */
 export const nextAction = s.union(

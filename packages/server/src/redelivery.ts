@@ -8,7 +8,7 @@ const RETRY_CHECK_MS = 30_000;
 const SWEEP_INTERVAL_MS = 3_600_000;
 
 /** What one sweep saw in its window and which retries GitHub refused. */
-export interface Sweep {
+interface Sweep {
 	/** GUIDs with a failed attempt and no `OK` one, each queued for one new attempt. */
 	failed: string[];
 	/** GUIDs with an `OK` attempt. */

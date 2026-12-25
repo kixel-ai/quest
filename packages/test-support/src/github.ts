@@ -4,10 +4,10 @@
 // to the repositories and permissions it was minted for.
 import { createHash } from "node:crypto";
 
-export type User = { id: number; login: string; name: string; email: string };
+type User = { id: number; login: string; name: string; email: string };
 /** A comment or review thread reply; a null author is a deleted account. */
-export type Comment = { author: string | null; body: string; at: string };
-export type Issue = {
+type Comment = { author: string | null; body: string; at: string };
+type Issue = {
 	number: number;
 	title: string;
 	author: string;
@@ -19,7 +19,7 @@ export type Issue = {
 	/** When GitHub last saw activity on it; a fixed past date when absent. */
 	updatedAt?: string;
 };
-export type Thread = { path: string; line: number | null; resolved?: boolean; outdated?: boolean; comments: Comment[] };
+type Thread = { path: string; line: number | null; resolved?: boolean; outdated?: boolean; comments: Comment[] };
 export type Pull = Issue & {
 	/** The PR base; retargeting changes its commit list, never the trusted default branch. */
 	base?: string;
@@ -102,7 +102,7 @@ export type Pull = Issue & {
 	/** A fork's head branch accepts pushes from the upstream's maintainers. */
 	maintainerCanModify?: boolean;
 };
-export type Commit = {
+type Commit = {
 	parents: string[];
 	tree: string;
 	message: string;
@@ -111,7 +111,7 @@ export type Commit = {
 	/** GitHub's authenticated signature result, independent of author identity. */
 	signature?: { isValid: boolean; signer: { databaseId: number; login: string } | null } | null;
 };
-export type Repo = {
+type Repo = {
 	id: number;
 	owner: string;
 	name: string;
@@ -216,7 +216,7 @@ export const blob = (content: string | Uint8Array) => {
 	return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
 };
 /** The default branch's first commit, whose tree is `files`. Objects derive from the ID, which a rename keeps. */
-export const commitOf = (repo: Repo) => sha1(`commit ${repo.id}`);
+const commitOf = (repo: Repo) => sha1(`commit ${repo.id}`);
 const treeOf = (repo: Repo) => sha1(`tree ${repo.id}`);
 const defaultOf = (repo: Repo) => repo.defaultBranch ?? "main";
 const methodsOf = (repo: Repo) => repo.mergeMethods ?? ["merge", "squash", "rebase"];
@@ -232,7 +232,7 @@ const roleOf = (repo: Repo, login: string) =>
 				? "write"
 				: "read";
 /** A pull request's head commit: the one it ended at, or its branch's tip where the world lists one. */
-export const headOf = (repo: Repo, pull: Pull) =>
+const headOf = (repo: Repo, pull: Pull) =>
 	pull.head ?? (pull.contributor ? {} : repo.branches)[pull.branch] ?? sha1(`head ${repo.id}#${pull.number}`);
 // GitHub's database IDs differ from numbers; derive stable ones per repository.
 export const databaseId = (repo: Repo, number: number) => String(repo.id * 1000 + number);

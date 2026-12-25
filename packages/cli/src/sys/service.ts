@@ -13,7 +13,7 @@ const UNIT = "quest-records.service";
 const LABEL = "dev.moq.quest.records";
 
 /** What tearing the old sender down reads and runs. */
-export interface ServiceDependencies {
+interface ServiceDependencies {
 	platform: NodeJS.Platform;
 	env: NodeJS.ProcessEnv;
 	/** The user's ID, for launchd's per-user domain. */

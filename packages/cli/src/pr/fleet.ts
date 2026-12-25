@@ -12,7 +12,7 @@ import { routeLine } from "../telemetry/route-command";
 import type { NextAction } from "./next";
 
 /** The `--hosts` entry for the host running `quest next`. */
-export const LOCAL = "local";
+const LOCAL = "local";
 
 /** How long one host has to answer, past its own bound on slow reviewer checks. */
 const PROBE_TIMEOUT_MS = 30_000;
@@ -35,7 +35,7 @@ const rankedHost = s.object({
 });
 
 /** A host that can take an action. */
-export type RankedHost = Infer<typeof rankedHost>;
+type RankedHost = Infer<typeof rankedHost>;
 
 export const fleet = s.object({
 	ranked: s.array(rankedHost),
@@ -43,7 +43,7 @@ export const fleet = s.object({
 });
 
 /** Where one action may run. */
-export type Fleet = Infer<typeof fleet>;
+type Fleet = Infer<typeof fleet>;
 
 /** The hosts `--hosts` lists. */
 export function hostList(value: string): string[] {
@@ -85,7 +85,7 @@ const PROBE = "quest gate admit --probe";
 const COMMANDS = [`exec "$SHELL" -lc '${PROBE}'`, PROBE];
 
 /** What the fleet reads hosts with, replaceable in tests. */
-export interface FleetDependencies {
+interface FleetDependencies {
 	local(env: NodeJS.ProcessEnv): Promise<HostProbe>;
 	remote(host: string, command: string, env: NodeJS.ProcessEnv, timeout: number): Promise<Ran>;
 }

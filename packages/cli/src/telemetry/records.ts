@@ -16,7 +16,7 @@ import type { Pins, Pull, Session } from "./sessions";
 const PLANNING = ["quest-plan/", "quest-recurring/", "quest-import/"];
 
 /** What the records are built from. */
-export interface RecordInput {
+interface RecordInput {
 	/** The base repository as lowercase `owner/repo`. */
 	repository: string;
 	/** The sessions to build records for, each once. */

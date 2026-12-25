@@ -23,7 +23,7 @@ export const REVIEW_CONTEXT = "quest review";
  * A run's outcome as its status names it, including whether a local reviewer ran, which a standing pick needs, and
  * whether the maintainer accepted its open findings.
  */
-export type Outcome = "passed" | "passed with no local reviewer" | "findings accepted" | "findings open";
+type Outcome = "passed" | "passed with no local reviewer" | "findings accepted" | "findings open";
 
 /** A contributor PR's security pass as its review status attests it: the PR body the pass read, and its verdict. */
 export interface Security {
@@ -272,7 +272,7 @@ function uncoveredBy(
 }
 
 /** The review that counts for a head: a writer's `quest review` status, and how its diff relates to the head's. */
-export interface Counted {
+interface Counted {
 	/** The commit the status is on. */
 	oid: string;
 	/** `current` on the head, `diff-identical` on another commit with the head's diff, `stale` on one with another diff, `unknown` when GitHub cannot compare them. */
@@ -285,7 +285,7 @@ export interface Counted {
 }
 
 /** How {@link countedReview} reads: for the land gate, which fails closed, or for `quest status`, which reports. */
-export interface Reading {
+interface Reading {
 	/**
 	 * A read that reports, not gates: a head no status covers falls back to the newest passing writer's status on another
 	 * diff, `stale`, or `unknown` where a diff cannot be compared, which is also what a refused compare gives.
@@ -516,7 +516,7 @@ async function pathProtected(
  * What a `quest review` status attests: the run's outcome, whether its record is still unconfirmed, and a contributor
  * PR's security pass, absent from a writer's PR's status and from one set before statuses named it.
  */
-export interface Attested {
+interface Attested {
 	outcome: Outcome;
 	interim: boolean;
 	/** The status ends in `, decisions`: the branch's reviewers flagged decisions no one has settled. */

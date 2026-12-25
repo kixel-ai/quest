@@ -28,7 +28,7 @@ export interface Source {
 }
 
 /** A link that names a moved path but whose destination is not written as parsed, such as one with escapes. */
-export interface Missed {
+interface Missed {
 	path: string;
 	line: number;
 	target: string;
@@ -41,7 +41,7 @@ export interface Move {
 }
 
 /** What a move changes. */
-export interface Moved {
+interface Moved {
 	/** The new text of every document whose links changed, keyed by its path after the move. */
 	texts: Map<string, string>;
 	/** Links to a moved path that could not be rewritten in place, at their document's path after the move. */
@@ -287,7 +287,7 @@ function drop(text: string, doc: Doc, dropping: (entry: Entry) => boolean): stri
  * A repository-relative path as a root-absolute Markdown destination's path.
  * Parentheses are encoded too, since an unmatched one ends an inline link.
  */
-export function encode(path: string): string {
+function encode(path: string): string {
 	return path
 		.split("/")
 		.map((name) => encodeURIComponent(name).replace(/\(/g, "%28").replace(/\)/g, "%29"))

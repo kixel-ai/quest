@@ -1,15 +1,14 @@
 // A PR's writers as Kixel Quest records them: the implementing and iterating sessions' spend on it, which iterates
-// route on and reviews stay no weaker than.
+// route on.
 
 import { ARMS, type Arm, type PullRef, type PullWriterState } from "@kixel-ai/quest-core";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { armEntry, model } from "../review/models";
-import { latestModel, type TranscriptSession } from "../telemetry/implementer";
 import { canonicalModel } from "../telemetry/models-record";
-import { type PrStateDependencies, type PullState, prState } from "../telemetry/pr-state";
+import { type PrStateDependencies, prState } from "../telemetry/pr-state";
 
 /** The PR's writers: every model its writing sessions spent on, and the A/B arm its first armed session ran. */
-export interface PullWriters {
+interface PullWriters {
 	/** Canonical model names, the most spent on first. */
 	models: string[];
 	arm: Arm | null;
@@ -40,7 +39,7 @@ export const iterateOutput = s.object({
 });
 
 /** The entry an iterate runs, and the writer A/B arm and cohort it records. */
-export type IterateEntry = Infer<typeof iterateOutput>;
+type IterateEntry = Infer<typeof iterateOutput>;
 
 /**
  * The entry an iterate runs on a PR `writer` wrote: its writer A/B arm's entry while its cohort runs
@@ -52,19 +51,4 @@ export function iterateEntry(writer: Pick<PullWriters, "arm" | "cohort">): Itera
 	const entry = armEntry(writer.arm, writer.cohort);
 	if (typeof entry === "string") throw new Error(entry);
 	return { ...entry, arm: writer.arm, cohort: writer.cohort };
-}
-
-/**
- * The models of the writers a review stays no weaker than: the latest turn of the session running it, `turn`, read
- * from its transcript, since a writer reviewing in the turn that pushed its head has not sent its record yet; and every
- * model the PR's writers spent on, as Kixel Quest's `state` of it records them.
- */
-export function knownWriters(
-	state: PullState | null,
-	turn: TranscriptSession | null,
-	deps: { env: NodeJS.ProcessEnv; home: string },
-): string[] {
-	const latest = turn === null ? null : latestModel(turn, deps);
-	const recorded = state === null ? null : pullWriters(state.writers);
-	return [...(latest === null ? [] : [latest]), ...(recorded?.models ?? [])];
 }

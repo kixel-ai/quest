@@ -6,7 +6,6 @@ import {
 	type PrStateResponse,
 	type PullProgress,
 	type PullRef,
-	type PullWriterState,
 	parsePrStateResponse,
 } from "@kixel-ai/quest-core";
 import { ingestTarget, requireIngest } from "./tokens";
@@ -20,7 +19,7 @@ export interface PrStateDependencies {
 }
 
 /** The server gave no answer: it was unreachable, returned HTTP 5xx, or (403) does not answer this token on a PR named. */
-export class PrStateUnavailableError extends Error {}
+class PrStateUnavailableError extends Error {}
 
 /**
  * Ask Kixel Quest about up to `PR_STATE_REFS` holds and PRs in one round trip. It refuses the whole request when the
@@ -50,33 +49,23 @@ export async function prState(request: PrStateRequest, deps: PrStateDependencies
 	throw new Error(message);
 }
 
-/** What Kixel Quest knows of one PR. */
-export interface PullState {
-	writers: PullWriterState;
-	progress: PullProgress;
-}
-
 /**
- * Read the PR a review runs on, once however often it is asked. A review goes on without an answer, warning that other
- * hosts' work may be missing, but fails on a refused token or a malformed answer.
+ * The review progress Kixel Quest records on `pull`. A review goes on without an answer, warning that other hosts' work
+ * may be missing, but fails on a refused token or a malformed answer.
  */
-export function reviewedPull(
+export async function reviewedPull(
+	{ repositoryId, number }: PullRef,
 	deps: PrStateDependencies & { warn: (line: string) => void },
-): (pull: PullRef) => Promise<PullState | null> {
+): Promise<PullProgress | null> {
 	const missing = (why: string) => {
-		deps.warn(`${why}. Using local review history only. Remote writers or review levels may be missing.`);
+		deps.warn(`${why}. Using local review history only. Remote review levels may be missing.`);
 		return null;
 	};
-	const read = async ({ repositoryId, number }: PullRef): Promise<PullState | null> => {
-		if (ingestTarget(deps.env) === null) return missing("This host has no ingest token for Kixel Quest");
-		try {
-			const { writers, progress } = await prState({ pulls: [{ repositoryId, number }] }, deps);
-			return { writers: writers[0]!, progress: progress[0]! };
-		} catch (error) {
-			if (error instanceof PrStateUnavailableError) return missing(error.message);
-			throw error;
-		}
-	};
-	let state: Promise<PullState | null> | undefined;
-	return (pull) => (state ??= read(pull));
+	if (ingestTarget(deps.env) === null) return missing("This host has no ingest token for Kixel Quest");
+	try {
+		return (await prState({ pulls: [{ repositoryId, number }] }, deps)).progress[0]!;
+	} catch (error) {
+		if (error instanceof PrStateUnavailableError) return missing(error.message);
+		throw error;
+	}
 }

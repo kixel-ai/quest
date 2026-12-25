@@ -277,7 +277,7 @@ export function updateRedQuest(text: string, failures: string[], seen: string[])
 const failureItem = (failure: string) => `- \`${failure.replace(/`/g, "")}\``;
 
 /** The red epic's README, written when the base keeps none. */
-export const RED_EPIC = `# Make red release-gating suites pass
+const RED_EPIC = `# Make red release-gating suites pass
 
 ## Goal
 

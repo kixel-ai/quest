@@ -11,7 +11,7 @@ import { parse } from "./doc";
 import { LINK_LISTS, LIST_SECTIONS } from "./rules";
 
 /** Lines on which neither side conflicts, without their `\n`. */
-export type Clean = string[];
+type Clean = string[];
 
 /** One conflicting region, as each version has it. */
 export interface Conflict {

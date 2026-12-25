@@ -54,25 +54,6 @@ export const WRITERS: Record<Size, readonly Model[]> = {
 	XL: [opus("xhigh"), astra("xhigh"), neon("high")],
 };
 
-/**
- * Whether model `reviewer` is too weak to review what model `writer` wrote: only Sonnet is, of any other model's
- * work. A model may review its own work, in a session of its own.
- */
-export const weaker = (reviewer: string, writer: string): boolean =>
-	reviewer !== writer && reviewer === "claude-sonnet-5-5";
-
-/** Whether some writer's model can make `model` {@link weaker}; without one, no writer's record can avoid it. */
-export const outrankable = (model: string): boolean => weaker(model, "");
-
-/**
- * Whether an entry runs model `model` or a {@link weaker} one, as `--exclude-model` avoids. `model` is a listed
- * model's ID, so callers pass a record's or flag's spelling through `canonicalModel` first.
- */
-export const unfit =
-	(model: string) =>
-	(entry: Model): boolean =>
-		entry.model === model || weaker(entry.model, model);
-
 /** The higher of two levels, since a PR's level never lowers. */
 export const higher = (a: Size, b: Size): Size => (SIZES.indexOf(a) >= SIZES.indexOf(b) ? a : b);
 

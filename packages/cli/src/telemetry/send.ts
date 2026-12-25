@@ -136,13 +136,13 @@ export function transcriptStart(harness: string, path: string): number | null {
  * `quest review` started, which knows its own first instant, epoch ms, the PR, branch, and role it reviewed in, and,
  * for a seat, what it was routed for.
  */
-export type Stopped = { harness: string; session: string; cwd: string } & (
+type Stopped = { harness: string; session: string; cwd: string } & (
 	| { transcript: string }
 	| ({ start: number; routing?: Routing } & Reviewed)
 );
 
 /** What `queue` did, for the hook to say. */
-export interface Queued {
+interface Queued {
 	/** Each notice the person has not seen yet. */
 	notices: string[];
 	/** Whether the session was queued. */
@@ -280,7 +280,7 @@ export interface SendDependencies {
 export const BACKOFF_START = 60_000;
 
 /** The outcome of one upload. */
-export interface Sent {
+interface Sent {
 	endpoint: string;
 	repository: string;
 	records: number;
@@ -1044,7 +1044,7 @@ export function parseInstant(text: string): number | null {
 }
 
 /** An incident to report, as a deploy or alert hands it to `quest records incident`. */
-export interface Incident {
+interface Incident {
 	/** A directory in the checkout whose repository it is reported for. */
 	cwd: string;
 	/** The reporter's stable ID for it, such as the alert's URL; reporting the same ID again replaces it. */

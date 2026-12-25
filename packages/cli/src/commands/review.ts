@@ -1,12 +1,10 @@
 // `quest review`, and the models it and a quest's writers run.
 
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { ASK_FIRST_GATES, InputError, type Routing, SIZES, type Size } from "@kixel-ai/quest-core";
 import { s } from "@kixel-ai/quest-protocol/schema";
 import { Argument, Option } from "commander";
 import { OWN_REVIEW, runsFromCheckout, runsFromHead } from "../ci/own-build";
-import { knownWriters } from "../pr/writers";
 import { ReviewerUnavailableError, ReviewInputError, ReviewOutageError, skip } from "../review/errors";
 import { REVIEW_HARNESSES, type ReviewHarness } from "../review/harness";
 import { readiness, reviewerEntries, reviewersOutput } from "../review/host";
@@ -39,12 +37,11 @@ import { nextStep, roundLines } from "../review/report";
 import { review } from "../review/review";
 import { postedLevel } from "../review/size";
 import { flagged, round, type Started, tally, unneeded } from "../review/types";
-import { invokingSession } from "../telemetry/implementer";
 import { reviewedPull } from "../telemetry/pr-state";
 import { passedEntry, type RouteOptions, routeLine } from "../telemetry/route-command";
 import { queue } from "../telemetry/send";
 import type { Fork } from "../telemetry/sessions";
-import { effortLevel, nonEmpty } from "./arguments";
+import { effortLevel } from "./arguments";
 import { type Cli, DOCS, JsonOption, UsageError } from "./cli";
 
 /** quest review's exit code for `error`: 2 for a usage error, 3 when no reviewer could run, else 1. */
@@ -176,7 +173,7 @@ export function registerReview(cli: Cli): void {
 	const { claimDependencies, flushRecords, out, outcome, postingDeps, print, printJson, program, root, warn } = cli;
 	program
 		.command("review")
-		.summary("Have a model no weaker than the PR's writers review the committed branch, read-only")
+		.summary("Have the models its size seats review the committed branch, read-only")
 		.description(
 			"Review the committed, pushed branch, or --pr, against its base, read-only, and set the result as " +
 				"the head's quest review commit status. An XS or S PR seats one reviewer. A larger one, a contributor's, " +
@@ -215,11 +212,6 @@ export function registerReview(cli: Cli): void {
 			"Reasoning effort the pick, or --harness's reviewer, runs at instead, never max",
 			effortLevel,
 		)
-		.option(
-			"--exclude-model <model>",
-			"Never pick this model or a weaker one, instead of avoiding models weaker than the PR's writers (repeatable)",
-			(value: string, previous: string[] = []) => [...previous, value],
-		)
 		.addOption(
 			new Option("--size <size>", "The PR's size, instead of its quest's, its PR record's, or the default").choices(
 				SIZES,
@@ -240,7 +232,6 @@ export function registerReview(cli: Cli): void {
 			"Print every reviewer a level seats and whether each harness can run here, running no reviewer",
 		)
 		.addOption(new JsonOption(reviewOutput, "Print one JSON object, whose fields `quest schema review` prints"))
-		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
 		.action(
 			(options: {
 				reviewers?: boolean;
@@ -250,17 +241,14 @@ export function registerReview(cli: Cli): void {
 				harness?: ReviewHarness;
 				model?: string;
 				effort?: string;
-				excludeModel?: string[];
 				size?: Size;
 				responses?: string;
 				new?: boolean;
 				accept?: string;
 				json?: boolean;
-				claudeSession?: string;
 			}) => {
 				if (options.reviewers) {
-					// Quest's own Claude Code hook appends the hidden --claude-session to every call, which this never reads.
-					const read = ["reviewers", "json", "claudeSession"];
+					const read = ["reviewers", "json"];
 					if (Object.entries(options).some(([name, value]) => value !== undefined && !read.includes(name)))
 						throw new UsageError("--reviewers runs no reviewer, so it takes only --json");
 					outcome.pending = readiness(process.env).then(
@@ -325,13 +313,11 @@ export function registerReview(cli: Cli): void {
 						? undefined
 						: (dir: string, base: string, branch: string, baseSha: string) =>
 								requirePosting(dir, base, branch, baseSha, github);
-					const recorded = reviewedPull({ env: process.env, fetch, warn });
 					const reviewed = await review(
 						{
 							...options,
 							selected,
 							root: root(),
-							exclude: options.excludeModel,
 							responses,
 							fresh: options.new,
 							accept,
@@ -340,12 +326,7 @@ export function registerReview(cli: Cli): void {
 						{
 							env: process.env,
 							models: (dir, base, branch) => pullModels(dir, base, branch, github),
-							level: async (pull) => postedLevel(await recorded(pull)),
-							writers: async (pull) => {
-								const session = invokingSession(process.env, options.claudeSession);
-								const state = pull === undefined ? null : await recorded(pull);
-								return knownWriters(state, session, { env: process.env, home: homedir() });
-							},
+							level: async (pull) => postedLevel(await reviewedPull(pull, { env: process.env, fetch, warn })),
 							posting,
 							// Keep checkout-only runs possible without a forge login.
 							merged: own ? undefined : (pull) => pullMerged(pull, github),

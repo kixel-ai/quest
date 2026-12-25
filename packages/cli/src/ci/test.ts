@@ -116,7 +116,7 @@ export interface TestOptions {
 }
 
 /** Where `quest test` writes, what it runs with, and its clock. */
-export interface TestIO {
+interface TestIO {
 	stdout(text: string): void;
 	stderr(text: string): void;
 	env: NodeJS.ProcessEnv;

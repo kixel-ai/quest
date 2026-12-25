@@ -10,7 +10,7 @@ export type CiStatus = (typeof CI_STATUSES)[number];
 export const CI_BENCHMARK_LIMIT = 10_000;
 
 /** The longest name (workflow, branch, stage, benchmark, ...) a post keeps, in characters. */
-export const CI_NAME_LIMIT = 1024;
+const CI_NAME_LIMIT = 1024;
 
 const name = s.string({ min: 1, max: CI_NAME_LIMIT });
 
@@ -35,7 +35,7 @@ const stageFields = { name, status: s.enum(CI_STATUSES), wallMs: s.whole };
 const stage = s.object({ ...stageFields, ...stageMetrics });
 
 /** A named stage within a job, with only the resources measured for that stage. */
-export type CiStage = Infer<typeof stage>;
+type CiStage = Infer<typeof stage>;
 
 const run = s.object({
 	/** The repository as lowercase `owner/repo`. */

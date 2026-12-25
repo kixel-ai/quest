@@ -1,6 +1,6 @@
 # Review locally
 
-`quest review` has a model no weaker than the PR's writers review the checkout's
+`quest review` has other sessions review the checkout's
 committed and pushed branch before it is marked ready for review, picking seats
 and effort from its review level: the PR's size. A PR's level never lowers: a smaller `--size` or `--new` keeps the highest
 level a run on the PR, or on a head it descends from, reviewed at, while a
@@ -81,32 +81,17 @@ edits, each at the larger of its sizes on the merge base and the head, so an S
 PR that adds an XL quest is reviewed at XL, and the report's `size` line
 says `planned`; edits to other sections, deleted quests, and permanent READMEs count for
 nothing, and acceptance on the same head keeps its rounds' sizes. `--size` overrides all of
-them. The first reviewer whose
-model is not weaker than any of the PR's writers reviews, which may be a writer's
-own model: only Sonnet is weaker, than every other model, so no list names
-it, and a review reads the writers only when `--model` names Sonnet. The writers are every model Kixel Quest records the open PR's implementing
-and iterating sessions spending on, read with this host's ingest token, in
-`QUEST_INGEST_TOKEN` or `ingest.json`,
-and the model of the latest turn naming one in the agent
-session running the review, read from its transcript, since a writer reviewing
-the head it just pushed has not sent its record yet; quest's Claude Code hook
-names that session, as for `quest implementer`, and
-`CODEX_THREAD_ID` a Codex thread's when `CLAUDE_CODE_SESSION_ID` is unset; in a
-Claude Code session the hook did not name, the review fails.
-`--exclude-model`
-names each model to avoid instead, with every model weaker than it. With no
-writer known, none is avoided. `--harness` names the only reviewer instead of
-the level's seats, at the model and effort of its first entry whose model is not avoided, and
+them. `--harness` names the only reviewer instead of
+the level's seats, at the model and effort of its first entry, and
 `--model` and `--effort` override the first seat's or that reviewer's, as a
 repository whose `AGENTS.md` names other reviewers needs; a `--model` the list
 names, in any spelling such as `openai/gpt-6.3-astra`, runs on its own entry's
 harness and effort, passed to the CLI as given, and one it does not at
-`--harness`'s first entry. `--exclude-model` and records match
-a listed model by any spelling too. A `--harness` run cannot certify a multi-seat level or clear its security pass. A clean lone run stays local and leaves any existing status intact.
+`--harness`'s first entry. A `--harness` run cannot certify a multi-seat level or clear its security pass. A clean lone run stays local and leaves any existing status intact.
 Run again without `--harness` to complete the review. It keeps the other
 reviewers' sessions for the pick's next run, and refuses while one has
 findings to settle, so a head never passes one reviewer alone while the other's
-findings are open. Excluding so many models that too few are left to fill the level's seats is an error unless `--harness` names one. The reviewer reaches its model as the user's own CLI does:
+findings are open. The reviewer reaches its model as the user's own CLI does:
 Claude Code keeps `ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS`, and its
 cloud providers' `CLAUDE_CODE_USE_*` switches and settings, so a gateway such
 as CLIProxyAPI, Bedrock, Vertex, or Foundry works, and Codex keeps

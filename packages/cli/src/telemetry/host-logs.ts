@@ -206,7 +206,7 @@ async function coveredRepositories(
 }
 
 /** `upload` with each repository the ingest server does not cover, or every one when `covered` is unknown, nulled. */
-export function coveredOnly(upload: HostMetricsUpload, covered: Set<string> | null): HostMetricsUpload {
+function coveredOnly(upload: HostMetricsUpload, covered: Set<string> | null): HostMetricsUpload {
 	const name = (repository: string | null) =>
 		repository !== null && covered?.has(repository.toLowerCase()) ? repository : null;
 	return {

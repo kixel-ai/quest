@@ -15,7 +15,7 @@ import { COMMAND_CPUS, commandMemory, type Host, Line, thisHost } from "./gate";
 export const PENDING_MS = 5 * 60_000;
 
 /** How often a waiting coordinator checks the host's memory and the gate's queue again. */
-export const AGENT_POLL_MS = 5000;
+const AGENT_POLL_MS = 5000;
 
 /** What a waiting coordinator tells the user, by what holds it. */
 const NOTICES: Record<WaitReason, string> = {

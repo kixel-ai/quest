@@ -46,7 +46,7 @@ export interface Started {
 }
 
 /** A start as kept, with the transcript whose existence keeps it. */
-export interface KeptStart extends Started {
+interface KeptStart extends Started {
 	transcript: string;
 }
 

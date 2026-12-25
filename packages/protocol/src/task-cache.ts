@@ -6,15 +6,13 @@ import { isPackageUnitName, unitNameSegment } from "./unit-name";
 // pass is keyed by repository, OS, CPU, task, crate, and the digest `quest test` computes over everything the task reads.
 
 /** The operating systems the cache keys a pass by, as Nix's systems name them. */
-export const TASK_OSES = ["linux", "darwin"] as const;
-export type TaskOs = (typeof TASK_OSES)[number];
+const TASK_OSES = ["linux", "darwin"] as const;
 
 /** The CPUs the cache keys a pass by, as Nix's systems name them. */
-export const TASK_ARCHES = ["x86_64", "aarch64"] as const;
-export type TaskArch = (typeof TASK_ARCHES)[number];
+const TASK_ARCHES = ["x86_64", "aarch64"] as const;
 
 /** The reports a pass may carry, by the name `quest test --report` gives each copy. */
-export const TASK_REPORTS = ["junit.xml", "metrics.json"] as const;
+const TASK_REPORTS = ["junit.xml", "metrics.json"] as const;
 
 /** The most units one lookup names; a run with more sends several. */
 export const TASK_LOOKUP_LIMIT = 256;
@@ -49,7 +47,6 @@ const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$
 
 /** Where the run that measured a pass's resources ran, as the host holding the pass sees it. */
 export const TASK_PROVENANCES = ["local", "remote"] as const;
-export type TaskProvenance = (typeof TASK_PROVENANCES)[number];
 
 /** A name that fits the storage key of a pass. */
 const taskName = s.string({ max: NAME_LIMIT, pattern: TASK, expected: "a task name" });
@@ -68,12 +65,6 @@ const resources = s.object({
 	ioReadBytes: reading,
 	ioWriteBytes: reading,
 });
-
-/**
- * What the run that recorded a pass used, from a producer that opted in to host metrics: the baseline a later hit
- * saves. A reading the producer's gate could not take is null.
- */
-export type TaskResources = Infer<typeof resources>;
 
 const result = s.object({
 	task: s.text,
@@ -136,7 +127,7 @@ export type TaskHit = Infer<typeof hit>;
 const answer = s.object({ results: s.array(s.nullable(hit)) });
 
 /** `POST /tasks/lookup`'s answer: each unit's hit, in the order asked, or null for a miss. */
-export type TaskLookupAnswer = Infer<typeof answer>;
+type TaskLookupAnswer = Infer<typeof answer>;
 
 const cacheEvent = s.object({
 	repository,

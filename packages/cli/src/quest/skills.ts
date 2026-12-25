@@ -69,7 +69,7 @@ export function sectionHeading(name: string): string {
 }
 
 /** One skill: YAML frontmatter, then the instructions. */
-export class Skill {
+class Skill {
 	/** The one-line summary agents match a request against. */
 	readonly description: string;
 	/** The guide sections it builds on, by heading. */
@@ -149,7 +149,7 @@ export const INLINE_LIMIT = 30_000;
  * start of a long skill, then each other skill and every skill they build on,
  * depth first and once, then the guide sections any of them use.
  */
-export function compose(skills: readonly Skill[]): string {
+function compose(skills: readonly Skill[]): string {
 	const order: Skill[] = [];
 	const visit = (s: Skill) => {
 		if (order.includes(s)) return;

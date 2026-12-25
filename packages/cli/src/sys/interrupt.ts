@@ -73,7 +73,7 @@ export function cancelled(signal: AbortSignal): number {
 }
 
 /** A running process, by the fields that say who started it and which signals reach it. */
-export interface Process {
+interface Process {
 	pid: number;
 	parent: number;
 	group: number;

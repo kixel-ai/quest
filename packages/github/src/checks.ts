@@ -62,14 +62,14 @@ export interface WorkflowRun {
 }
 
 /** Whether `run` started after `other`: by its latest attempt's start, then by ID on a tie. */
-export function newerRun(run: WorkflowRun, other: WorkflowRun): boolean {
+function newerRun(run: WorkflowRun, other: WorkflowRun): boolean {
 	const started = Date.parse(run.run_started_at) - Date.parse(other.run_started_at);
 	if (Number.isNaN(started)) throw new Error(`workflow run ${run.id} or ${other.id} has no valid start time`);
 	return started === 0 ? run.id > other.id : started > 0;
 }
 
 /** Whether a newer run of `run`'s workflow exists among `runs`, from any event. */
-export function replacedRun(run: WorkflowRun, runs: WorkflowRun[]): boolean {
+function replacedRun(run: WorkflowRun, runs: WorkflowRun[]): boolean {
 	return runs.some((other) => other.workflow_id === run.workflow_id && newerRun(other, run));
 }
 

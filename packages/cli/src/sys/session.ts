@@ -33,7 +33,7 @@ export const envSession = (env: NodeJS.ProcessEnv, harness: (typeof VARIABLES)[n
 	envSessions(env).find((each) => each.harness === harness)?.session;
 
 /** An ancestor of this process, nearest first, with its command line. */
-export interface Ancestor {
+interface Ancestor {
 	pid: number;
 	command: string[];
 }

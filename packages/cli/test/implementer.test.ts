@@ -2,13 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { saveRouting } from "../src/review/routing";
-import {
-	implementerLine,
-	invokingSession,
-	latestModel,
-	sessionWriter,
-	type TranscriptSession,
-} from "../src/telemetry/implementer";
+import { implementerLine, invokingSession, sessionWriter, type TranscriptSession } from "../src/telemetry/implementer";
 import type { Session, Spent } from "../src/telemetry/sessions";
 import { tempDir } from "./fixture";
 
@@ -75,7 +69,7 @@ const turnContext = (minute: number, payload: object) =>
 	line({ type: "turn_context", timestamp: at(minute), payload: { turn_id: `t${minute}`, ...payload } });
 
 describe("sessionWriter", () => {
-	test("reads a Claude Code session's most-spend pair for the line and its latest turn", () => {
+	test("reads a Claude Code session's most-spend pair for the line", () => {
 		const home = tempDir();
 		const path = claudeLog(
 			home,
@@ -107,10 +101,9 @@ describe("sessionWriter", () => {
 			spent: { model: "claude-opus-5-5", effort: "high" },
 		});
 		expect(implementerLine(writer)).toBe("Implementer: Claude Code, claude-opus-5-5, high");
-		expect(latestModel(invokingSession(env, "c1")!, { env, home })).toBe("claude-opus-5-5");
 	});
 
-	test("reads a Codex rollout's turns from its turn contexts and applied settings", () => {
+	test("reads a Codex thread's most-spend pair", () => {
 		const home = tempDir();
 		const path = codexLog(
 			home,
@@ -139,7 +132,6 @@ describe("sessionWriter", () => {
 				}),
 			],
 		});
-		expect(latestModel({ harness: "codex", session: "x1" }, { env: {}, home })).toBe("gpt-6.2-sol");
 		expect(implementerLine(writer)).toBe("Implementer: Codex, gpt-6.2-sol, xhigh");
 	});
 
@@ -169,17 +161,6 @@ describe("sessionWriter", () => {
 		expect(() => of(undefined, { CLAUDE_CODE_SESSION_ID: "c1", CODEX_THREAD_ID: "x1" })).toThrow(
 			/hook did not name this Claude Code session/,
 		);
-		// A review reads each child's own latest turn from its transcript alone.
-		expect(latestModel(invokingSession(env, "a1")!, { env, home })).toBe("claude-sonnet-5-5");
-		expect(latestModel(invokingSession(env, "a2")!, { env, home })).toBe("claude-opus-5-5");
-		expect(latestModel({ harness: "claude", session: "gone" }, { env, home })).toBeNull();
-	});
-
-	test("a review reads the latest turn's model even when that turn records no effort", () => {
-		const home = tempDir();
-		claudeLog(home, "c1", claudeReply(1, "claude-sonnet-5-5", "high") + claudeReply(2, "claude-opus-5-5"));
-		const env = { CLAUDE_CODE_SESSION_ID: "c1" };
-		expect(latestModel(invokingSession(env, "c1")!, { env, home })).toBe("claude-opus-5-5");
 	});
 
 	test("prints the line when only the latest turn records no effort", () => {
@@ -190,8 +171,6 @@ describe("sessionWriter", () => {
 			home,
 			sessions: () => [session("claude", "c1", [path], { models: [spent("claude-opus-5-5", "high", 1)] })],
 		});
-		// A review still counts the latest turn's model, which records no effort.
-		expect(latestModel({ harness: "claude", session: "c1" }, { env: {}, home })).toBe("other");
 		expect(implementerLine(writer)).toBe("Implementer: Claude Code, claude-opus-5-5, high");
 	});
 

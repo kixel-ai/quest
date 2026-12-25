@@ -13,7 +13,7 @@ arrives with the guide sections and other skills it builds on, in one call:
 | `quest-import` | Triage untagged GitHub issues, close low-value reports, fix small issues and plan larger keepers, advance the resulting PRs, then recheck until idle (maintainers only). Ask separately about each external or unconfirmed author’s issue. Add `afk` / `afk soon` to run under `quest-afk`. |
 | `quest-start` | Claim a ready quest, complete it, and open a PR. |
 | `quest-iterate` | Iterate on an open PR to settle its open decisions, fix CI and review findings, and push. |
-| `quest-review` | Review a PR's branch locally with a model no weaker than its writers, then mark it ready for review. |
+| `quest-review` | Review a PR's branch locally with the models its size seats, then mark it ready for review. |
 | `quest-merge` | Queue a PR to land (maintainers only), running `quest-iterate` first when it needs work. |
 | `quest-run` | Orchestrate a project from one session: start ready quests, auto-merge clean write-access and reviewed `security-pass exempt` bot PRs (pausing only for irreversible/high-blast-radius changes, dramatic changes in direction, external human PRs, open/disputed decisions including `AFK (unsure)`, or review locks), and settle what quests and drafts wait on you, in a loop until only your decisions remain. Pass `afk` / `afk soon` to run under `quest-afk` from the start; remaining args such as `m0`, or `prs` to start none, narrow only which quests start; PR work always covers every open PR. |
 | `quest-yolo` | Run `quest-run` with `/quest-start`, `/quest-iterate`, and `/quest-review` workers spread across this machine and reachable T3 linked environments, placing each with [`quest next --hosts`](pull-requests.md#choose-a-host), placement rules, and remote `quest gate admit --try` (falling back to 1 task/host where SSH cannot probe) while keeping questions and merges local. Arguments matching a linked environment's label limit which remote hosts join alongside local, `afk` / `afk soon` runs under `quest-afk` from the start, and remaining arguments act as `quest-run`'s quest filter. |
@@ -167,8 +167,8 @@ only while it runs, so the refusal ends with the command. When a turn,
 subagent, or session ends, Claude Code's, Codex's, and Antigravity's hooks
 queue the session's [record](telemetry.md#session-records) and start a flush.
 Claude Code's `PreToolUse` hook appends the calling agent's ID as a hidden
-`--claude-session` argument to each `quest records route`, `quest implementer`,
-or `quest review` call, in pipelines, lists, and multiline scripts too, and
+`--claude-session` argument to each `quest records route` or `quest implementer`
+call, in pipelines, lists, and multiline scripts too, and
 denies one inside an `sh -c` script.
 Codex's trusted `PreToolUse` hook checks the literal routing and role arguments, saves
 them under the session ID from the hook event, and replaces the command with

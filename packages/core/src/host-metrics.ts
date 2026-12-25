@@ -32,8 +32,7 @@ export const HOST_METRICS_LIMITS = {
 } as const;
 
 /** The workload groups a host's cgroups roll up into. */
-export const WORKLOAD_GROUPS = ["gated", "worktree", "nix", "sender", "agents", "ci", "land", "other"] as const;
-export type WorkloadGroup = (typeof WORKLOAD_GROUPS)[number];
+const WORKLOAD_GROUPS = ["gated", "worktree", "nix", "sender", "agents", "ci", "land", "other"] as const;
 
 /** Any instant in an upload. */
 const instant = s.recent(HOST_METRICS_AGE, SKEW);
@@ -83,13 +82,6 @@ const groupUsage = s.object({
 	psiIoFullMs: s.nullable(s.count),
 });
 
-/**
- * One workload group's use over an hour. CPU, memory, and I/O are exclusive of nested groups; memory leaves out the
- * inactive file cache, as the host's used memory does. PSI is the stall time of
- * the group's own cgroups, so nested groups' overlap, and is null for `other`, whose only cgroup is the root.
- */
-export type GroupUsage = Infer<typeof groupUsage>;
-
 const pressure = s.object({
 	cpuSome: s.count,
 	cpuFull: s.count,
@@ -98,9 +90,6 @@ const pressure = s.object({
 	ioSome: s.count,
 	ioFull: s.count,
 });
-
-/** Host-wide pressure stall time over an hour, in ms. */
-export type HostPressure = Infer<typeof pressure>;
 
 const rollup = s.object({
 	start: instant,
@@ -154,11 +143,8 @@ const rollup = s.object({
 	slots: s.object({ activeAgentsMax: s.whole, activeGatesMax: s.whole, queuedGatesMax: s.whole }),
 });
 
-/** One host's resource use over one UTC clock hour `[start, end)`, null where its OS exposes no counter. */
-export type HostRollup = Infer<typeof rollup>;
-
 /** Why a gate or agent launch waited. */
-export const WAIT_REASONS = ["load", "memory", "queue"] as const;
+const WAIT_REASONS = ["load", "memory", "queue"] as const;
 export type WaitReason = (typeof WAIT_REASONS)[number];
 
 const gateWaited = s.object({ load: s.whole, memory: s.whole, queue: s.whole } satisfies Record<WaitReason, unknown>);
@@ -166,8 +152,7 @@ const gateWaited = s.object({ load: s.whole, memory: s.whole, queue: s.whole } s
 /** Whole milliseconds a gate run waited for admission, each counted toward exactly one reason. */
 export type GateWaited = Infer<typeof gateWaited>;
 
-export const GATE_CONTEXTS = ["agent", "ci", "land", "manual"] as const;
-export type GateContext = (typeof GATE_CONTEXTS)[number];
+const GATE_CONTEXTS = ["agent", "ci", "land", "manual"] as const;
 
 /** The harnesses a gate run or admission wait may name its session for. */
 export const HOST_HARNESSES = ["claude", "codex", "agy"] as const;
@@ -191,7 +176,7 @@ const commandMetrics = s.object({
 });
 
 /** Resources a gate run used, null where not measured, as in every run Quest now logs. */
-export type CommandMetrics = Infer<typeof commandMetrics>;
+type CommandMetrics = Infer<typeof commandMetrics>;
 
 /** The resources of a run nothing measured. */
 export const UNMEASURED = Object.fromEntries(
@@ -260,8 +245,7 @@ const admitWait = s.refine(admitWaitFields, (wait, at) => {
 });
 
 /** How one unit of a run got its outcome: run, replayed from this host's or a remote pass, or skipped by the diff. */
-export const SAVING_OUTCOMES = ["ran", "hit-local", "hit-remote", "skipped-diff"] as const;
-export type SavingOutcome = (typeof SAVING_OUTCOMES)[number];
+const SAVING_OUTCOMES = ["ran", "hit-local", "hit-remote", "skipped-diff"] as const;
 
 const unitSaving = s.object({
 	/** The task's name, then `:` and the crate's for one crate. */
@@ -305,13 +289,7 @@ const nixSubstitutions = s.object({
 	builds: s.whole,
 });
 
-/** What one run's Nix invocations substituted, by substituter host (`peer` for an unlisted one), and built. */
-export type NixSubstitutions = Infer<typeof nixSubstitutions>;
-
 const cargoBaseline = s.object({ task: taskName, seconds: s.nullable(s.count), cpuMs: s.nullable(s.count) });
-
-/** The sum of all crates' measurements in one successful Cargo task run. */
-export type CargoBaseline = Infer<typeof cargoBaseline>;
 
 const cacheRunFields = s.object({
 	kind: s.literal("run"),
@@ -349,7 +327,7 @@ const cacheRun = s.refine(cacheRunFields, ({ at: began, units }, at) => {
 });
 
 /** The local caches whose `/metrics` an older sender scraped. */
-export const SCRAPE_SOURCES = ["mbx", "nix"] as const;
+const SCRAPE_SOURCES = ["mbx", "nix"] as const;
 
 const scrape = s.object({
 	kind: s.literal("scrape"),
@@ -360,9 +338,6 @@ const scrape = s.object({
 		max: HOST_METRICS_LIMITS.counters,
 	}),
 });
-
-/** One cache's counters as deltas over `[start, end]`, as an older sender scraped them; null for a counter either scrape lacked. */
-export type CacheScrapeDelta = Infer<typeof scrape>;
 
 const uploadFields = s.object({
 	host: hostName,

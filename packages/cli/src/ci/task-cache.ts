@@ -853,7 +853,7 @@ export function isSensitiveOrEphemeralEnv(name: string): boolean {
 }
 
 /** Non-secret environment delta produced by a repository's dev shell relative to its sanitized base environment. */
-export interface DevShellEnvDelta {
+interface DevShellEnvDelta {
 	version: number;
 	kind: "delta";
 	/** Variables added or replaced by the dev shell. */
@@ -873,13 +873,13 @@ export interface DevShellEnvDelta {
 }
 
 /** A shell whose hook exports a secret or session variable, which only a live `nix develop` reproduces. */
-export interface DevShellEnvLive {
+interface DevShellEnvLive {
 	version: number;
 	kind: "live";
 }
 
 /** What the dev-shell environment cache holds for a shell. */
-export type DevShellEnvEntry = DevShellEnvDelta | DevShellEnvLive;
+type DevShellEnvEntry = DevShellEnvDelta | DevShellEnvLive;
 
 /** Where the shell entered in the checkout at `top` points the {@link DevShellEnvDelta.rooted} variable `name`. */
 function rootedValue(top: string, name: string): string {
@@ -974,7 +974,7 @@ export function diffShellEnvironment(
  * checkout nowhere outside its rooted variables, and only prepends to the caller's `PATH`, which therefore needs no
  * place in its key.
  */
-export function sharedShellEnvironment(delta: DevShellEnvDelta, top: string): boolean {
+function sharedShellEnvironment(delta: DevShellEnvDelta, top: string): boolean {
 	if ("PATH" in delta.set || delta.unset.includes("PATH")) return false;
 	const tops = [top, canonicalPath(top)];
 	return [...Object.values(delta.set), ...Object.values(delta.prepend)].every(
@@ -1123,7 +1123,7 @@ function installedMbxShim(top: string, env: Record<string, string>): string | nu
 }
 
 /** A dev shell's environment as {@link cachedShellEnvironment} reproduces it. */
-export interface ShellEnvironment {
+interface ShellEnvironment {
 	/** The live carried variables with the shell's over them, as a keyed unit runs in. */
 	keyed: Record<string, string>;
 	/** What the shell sets over any caller's environment, or null when only a live `nix develop` reproduces it. */

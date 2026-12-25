@@ -35,7 +35,7 @@ type BucketKeys<Prefix extends string> = Record<
 type Env = BucketKeys<"NIX_R2_PUBLIC_RELEASE" | "NIX_R2_PUBLIC_CI"> & { NIX_SIGNING_KEY_PUBLIC: string };
 
 /** Admission and reporting are supplied by the Worker that serves the cache. */
-export interface Access {
+interface Access {
 	read(authorization: string | undefined, now: number): Promise<Bucket[] | Response>;
 	push(claims: oidc.Claims): Promise<{ privateBucket?: Bucket; tagGuarded(): Promise<boolean> } | Response>;
 	lost(error: unknown): void;

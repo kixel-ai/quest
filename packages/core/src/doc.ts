@@ -20,7 +20,7 @@ import { comparePaths, depth, escapes, fileName, join, normalize, parent } from 
  * - `inside`: somewhere else inside a list item: a sentence that happens to link.
  * - `prose`: outside any list item.
  */
-export type Position = "entry" | "inside" | "prose";
+type Position = "entry" | "inside" | "prose";
 
 /** One Markdown link, located precisely enough to be a graph edge. */
 export interface Link {
@@ -195,7 +195,7 @@ export function claimBranch(ref: string): string | null {
 }
 
 /** What landing a PR from `branch` into `base` needs first. */
-export type Retirement =
+type Retirement =
 	/** Nothing: a PR into the default branch, or one from no quest branch. */
 	| { kind: "none" }
 	/** A claim's PR into another base: its quest's retirement PR must be open first. */

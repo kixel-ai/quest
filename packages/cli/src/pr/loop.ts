@@ -28,7 +28,7 @@ export interface LoopState {
 }
 
 /** The state as kept. */
-export interface Checkpoint extends LoopState {
+interface Checkpoint extends LoopState {
 	/** The session running the loop, with its process when one ends with it, or null once handed off and until taken. */
 	owner: (EnvSession & { process: SessionProcess | null }) | null;
 	savedAt: string;

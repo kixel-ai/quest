@@ -54,7 +54,7 @@ function object(segment: string): Record<string, unknown> {
 }
 
 /** What a verifier accepts and reads: one issuer and audience, its caller's claims, the keys over `fetch`, and the time. */
-export interface VerifierOptions<C> {
+interface VerifierOptions<C> {
 	audience: string;
 	/** The `iss` accepted, GitHub Actions' {@link ISSUER} by default. */
 	issuer?: string;

@@ -83,7 +83,7 @@ export interface Upstream {
 }
 
 /** What {@link resolveRepo} needs of a repository, as GitHub names it now. */
-export interface RepoInfo {
+interface RepoInfo {
 	repository: Repository;
 	id: number;
 	/** The repository it forks, when it is a fork. */
@@ -95,7 +95,7 @@ export interface RepoInfo {
 }
 
 /** How to read repositories: {@link restSource}'s cached metadata, or a query that reads more along with it. */
-export interface RepoSource<Info extends RepoInfo> {
+interface RepoSource<Info extends RepoInfo> {
 	info(repository: Repository): Promise<Info>;
 	/** Whether the default branch has `path`. Only its absence says no; any other failure throws. */
 	has(repository: Repository, path: string): Promise<boolean>;
@@ -109,7 +109,7 @@ interface RestInfo extends RepoInfo {
 }
 
 /** Where a remote's work goes on GitHub, as {@link resolveRepo} finds it. */
-export interface RepoContext<Info extends RepoInfo> {
+interface RepoContext<Info extends RepoInfo> {
 	/** The repository the remote fetches from. */
 	fetched: Info;
 	/** The repository the remote pushes to: `fetched` itself, or another such as a fork. */

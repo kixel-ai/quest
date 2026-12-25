@@ -111,17 +111,3 @@ fakes("--reviewers lists every level's reviewers and whether each harness can ru
 	expect(extra.code).toBe(2);
 	expect(extra.stderr).toBe("error: --reviewers runs no reviewer, so it takes only --json\n");
 });
-
-fakes("--reviewers accepts the session quest's own Claude Code hook appends", async () => {
-	const { s } = offline("claude");
-	const listed = await quest(
-		"--root",
-		s.repo,
-		"review",
-		"--reviewers",
-		"--claude-session",
-		"11111111-2222-3333-4444-555555555555",
-	);
-	expect(listed.stderr).toBe("");
-	expect(listed.code).toBe(0);
-});

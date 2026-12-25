@@ -10,7 +10,7 @@ import { ROLES } from "./record";
  * session's or author's PR, `pr-close` closing a PR unlanded, `maintainer-action` a step only the maintainer can take,
  * `pr-decision` a choice inside one PR, `quest-waiting` a choice a quest file holds, and `scope` whatever is left.
  */
-export const DECISION_CATEGORIES = [
+const DECISION_CATEGORIES = [
 	"plan",
 	"import",
 	"takeover",
@@ -27,11 +27,9 @@ export const DECISION_CATEGORIES = [
 	"merge-pick",
 	"local-choice",
 ] as const;
-export type DecisionCategory = (typeof DECISION_CATEGORIES)[number];
 
 /** How the maintainer answered a surfaced decision: agreed with the recommendation, picked another option, or typed their own. */
-export const DECISION_ANSWERS = ["agreed", "other-option", "override"] as const;
-export type DecisionAnswer = (typeof DECISION_ANSWERS)[number];
+const DECISION_ANSWERS = ["agreed", "other-option", "override"] as const;
 
 const actor = s.object({
 	role: s.enum(ROLES),
@@ -42,9 +40,6 @@ const actor = s.object({
 	cohort: s.nullable(s.text),
 });
 
-/** Who proposed a decision, and under which experiment arm and cohort it ran, null where none applied. */
-export type DecisionActor = Infer<typeof actor>;
-
 const load = s.object({
 	/** The prompts the deciding session has put to the maintainer on the PR so far, this one included. */
 	prompts: s.whole,
@@ -53,9 +48,6 @@ const load = s.object({
 	/** Milliseconds from asking to the answer; null for a decision nobody was asked. */
 	answerMs: s.nullable(s.count),
 });
-
-/** The maintainer's load when it was decided, so an agreement rate never hides rubber-stamping or prompt volume. */
-export type MaintainerLoad = Infer<typeof load>;
 
 const decision = s.object({
 	repository: s.repository,

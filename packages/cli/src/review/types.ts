@@ -165,12 +165,10 @@ export type ReviewOptions = BaseOptions & {
 	selected?: { ref: string; head: string; branch: string; number: number };
 	/** The checkout to review. */
 	root: string;
-	/** The reviewer; defaults to the first of its list whose model is not weaker than the PR's writers'. */
+	/** The reviewer; defaults to the first of its list that can run. */
 	harness?: ReviewHarness;
 	model?: string;
 	effort?: string;
-	/** The models never to pick, with every model weaker than them; without any, those weaker than the PR's writers'. */
-	exclude?: string[];
 	/** The PR's size, instead of its quest's or the default. */
 	size?: Size;
 	/** The author's fixes and refutations of the last round's findings. */
@@ -202,8 +200,6 @@ export interface ReviewDependencies {
 	models?: (root: string, base: string, branch: string) => Promise<PullModels | null>;
 	/** The highest level any host reviewed the open PR at, or null when none did, below which no run goes. */
 	level?: (pull: IdentifiedPull) => Promise<Size | null>;
-	/** The PR's writer models, including the current session. */
-	writers?: (pull: IdentifiedPull | undefined) => Promise<string[]>;
 	/**
 	 * Fails unless the run can be recorded, before any reviewer spends a round, and returns the open PR it records on,
 	 * or null when there is none; without it, nothing is checked.

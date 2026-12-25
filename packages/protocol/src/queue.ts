@@ -3,8 +3,7 @@ import { type Infer, parse, s } from "@kixel-ai/quest-protocol/schema";
 // A merge-queue post, `POST /ingest/queue`: the transitions and current queue the `quest land` daemon saw.
 
 /** A candidate's state: waiting its turn, under test, merged into its base, or dropped from the queue. */
-export const QUEUE_STATES = ["queued", "testing", "landed", "dropped"] as const;
-export type QueueState = (typeof QUEUE_STATES)[number];
+const QUEUE_STATES = ["queued", "testing", "landed", "dropped"] as const;
 
 /** The most events one post carries; a daemon that fell further behind sends the rest in later posts. */
 export const QUEUE_EVENT_LIMIT = 1000;

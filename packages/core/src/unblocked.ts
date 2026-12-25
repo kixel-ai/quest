@@ -45,7 +45,7 @@ export type RankedQuest = Infer<typeof rankedQuest>;
  * its distinct transitive dependents. Validates the graph and document
  * structure; callers validate filesystem links.
  */
-export interface Ranking {
+interface Ranking {
 	/** The rank of the root's child that holds `path`, lowest first; the root itself sorts last. */
 	priority(path: string): number;
 	/** Distinct transitive dependents of `path`, excluding epic membership and milestones, including what an epic requiring it holds back. */
@@ -53,7 +53,7 @@ export interface Ranking {
 }
 
 /** Rank `docs`' quests by milestone, then downstream impact. */
-export function ranking(docs: Doc[]): Ranking {
+function ranking(docs: Doc[]): Ranking {
 	const findings = check(docs, () => true);
 	if (findings.length > 0) throw new Error(findings.map(formatFinding).join("\n"));
 
@@ -229,7 +229,7 @@ export type WaitingQuest = Infer<typeof waitingQuest>;
 export type CheckedWait = Wait & { evidence?: Evidence[] };
 
 /** How `waiting` checks each kept wait's references. */
-export interface WaitingCheck {
+interface WaitingCheck {
 	/** The repository a bare `#12` names; null leaves bare numbers unread. */
 	repository: Repository | null;
 	/** The evidence against one wait's references; a draft's include the quest paths it names. */
@@ -237,7 +237,7 @@ export interface WaitingCheck {
 }
 
 /** What `waiting` reads beyond the tree, and which items it keeps. */
-export interface WaitingOptions {
+interface WaitingOptions {
 	/** The open drafts to read hand-backs from. */
 	drafts?: Draft[];
 	/** Keep only the maintainer's items. */

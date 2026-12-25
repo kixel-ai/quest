@@ -32,7 +32,7 @@ import { parkedLanding } from "./routine";
 import { deleteBranch, keepParked, push } from "./start";
 import { GitHubWrites } from "./writes";
 
-export interface ParkDependencies extends ClaimDependencies {
+interface ParkDependencies extends ClaimDependencies {
 	/** Mark the parking PR ready and land it as `quest ready` does, or say why it waits for a pick. */
 	land(pull: PullRequest): Promise<LandingReceipt | { skipped: string }>;
 	sleep(milliseconds: number): Promise<unknown>;

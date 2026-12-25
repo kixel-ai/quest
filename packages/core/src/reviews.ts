@@ -26,7 +26,7 @@ export {
  * How a run left its head, as its `quest review` status attests it: every gating reviewer passed it, none ran since it
  * is low risk, the maintainer accepted the open findings, or findings are still open, which reviews nothing.
  */
-export const RUN_OUTCOMES = ["passed", "passed with no local reviewer", "findings accepted", "findings open"] as const;
+const RUN_OUTCOMES = ["passed", "passed with no local reviewer", "findings accepted", "findings open"] as const;
 export type RunOutcome = (typeof RUN_OUTCOMES)[number];
 
 /**
@@ -64,9 +64,6 @@ const harness = s.refine(s.text, (name, at) => {
 
 const postedModel = s.object({ harness, model: s.text, effort: s.text });
 
-/** A model that took part in a dispute, as its harness names it. */
-export type PostedModel = Infer<typeof postedModel>;
-
 const roundFields = s.object({
 	...postedModel.shape,
 	seat: s.enum(SEATS),
@@ -97,8 +94,7 @@ const round = s.refine(roundFields, ({ score, rationale }, at) => {
 });
 
 /** How the tiebreaker rules on a disputed finding. */
-export const RULINGS = ["uphold", "dismiss"] as const;
-export type RulingVerdict = (typeof RULINGS)[number];
+const RULINGS = ["uphold", "dismiss"] as const;
 
 const ruling = s.object({
 	...postedModel.shape,
@@ -163,15 +159,8 @@ const risk = s.object({
 	),
 });
 
-/**
- * The head's risk tier before and after review, and the model that classified it, null when a path or default set it,
- * as an older `quest` posted it.
- */
-export type PostedRisk = Infer<typeof risk>;
-
 /** Who accepted a `findings accepted` run: the maintainer via `--accept` or the in-review advisor. */
-export const ACCEPTED_BY = ["maintainer", "advisor"] as const;
-export type AcceptedBy = (typeof ACCEPTED_BY)[number];
+const ACCEPTED_BY = ["maintainer", "advisor"] as const;
 
 /** What every `quest review` run on a PR's head holds, whether its seats reviewed the head or it carries an earlier pass. */
 const runFields = s.object({
@@ -227,9 +216,6 @@ export type ReviewedRun = Infer<typeof reviewedFields>;
 
 const carry = s.object({ from: s.sha, reason: s.text });
 
-/** The reviewed head a carried run's pass comes from, and why the writer found the edits since too trivial to review. */
-export type PostedCarry = Infer<typeof carry>;
-
 const carriedFields = s.object({
 	...runFields.shape,
 	outcome: s.enum(["passed", "passed with no local reviewer", "findings accepted"]),
@@ -241,7 +227,7 @@ const carriedFields = s.object({
  * A carried run, which ran no reviewer: its head carries the pass of an earlier reviewed head, so it holds
  * no rounds, and its outcome and risk are that review's.
  */
-export type CarriedRun = Infer<typeof carriedFields>;
+type CarriedRun = Infer<typeof carriedFields>;
 
 /** One `quest review` run on a PR's head; `"carried" in run` tells a carried run from a reviewed one. */
 export type ReviewRun = ReviewedRun | CarriedRun;

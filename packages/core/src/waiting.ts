@@ -32,7 +32,7 @@ export const prose = s.object({
 });
 
 /** An item read as written: an outside party's condition, or a maintainer's item without a marked choice list. */
-export type Prose = Infer<typeof prose>;
+type Prose = Infer<typeof prose>;
 
 const choice = s.object({
 	label: s.string(),
@@ -42,12 +42,12 @@ const choice = s.object({
 });
 
 /** One option of a decision, written `label` or `label - description`. */
-export type Choice = Infer<typeof choice>;
+type Choice = Infer<typeof choice>;
 
 export const decision = s.object({ ...item, kind: s.literal("decision"), choices: s.array(choice) });
 
 /** The maintainer's choice among the options its choice list gives. */
-export type Decision = Infer<typeof decision>;
+type Decision = Infer<typeof decision>;
 
 export const action = s.object({
 	...item,
@@ -57,7 +57,7 @@ export const action = s.object({
 });
 
 /** A step only the maintainer can take, opened as `Maintainer (action):` or `Maintainer (PC):`. */
-export type Action = Infer<typeof action>;
+type Action = Infer<typeof action>;
 
 /** One item of a `## Waiting` section, by the kind of answer it needs. */
 export type Wait = Prose | Decision | Action;
@@ -65,10 +65,10 @@ export type Wait = Prose | Decision | Action;
 export const waitProblem = s.object({ line: s.number(), message: s.string() });
 
 /** A malformed choice list, which `quest check` rejects and a draft's hand-back reads as prose. */
-export type WaitProblem = Infer<typeof waitProblem>;
+type WaitProblem = Infer<typeof waitProblem>;
 
 /** An item as `readWait` reads it: `null` when it does not open with its party. */
-export interface ReadWait {
+interface ReadWait {
 	wait: Wait | null;
 	problems: WaitProblem[];
 }

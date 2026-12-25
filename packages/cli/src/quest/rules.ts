@@ -60,7 +60,7 @@ export const CHECKED_CONTEXT = `## Checked\n\n${Object.values(RULES)
  * its root `AGENTS.md` or `CLAUDE.md` has Quest's reference line
  * (`isReference`). Found without running git, since every session waits on it.
  */
-export function usesQuest(cwd: string): boolean {
+function usesQuest(cwd: string): boolean {
 	return questRoot(cwd) !== null;
 }
 
@@ -166,7 +166,7 @@ function questCalls(line: string): string[][] {
 }
 
 /** Options an agent marks recommended end with this, as `RULES.recommend` asks. */
-export const RECOMMENDED = /\(recommended\)\s*$/i;
+const RECOMMENDED = /\(recommended\)\s*$/i;
 
 /** The mark at either end, as Antigravity's own tool description has the model put `(Recommended)` first. */
 export const RECOMMENDED_EITHER = /^\s*\(recommended\)|\(recommended\)\s*$/i;

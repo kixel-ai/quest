@@ -62,7 +62,7 @@ export function taskCacheHttpAllowed(url: URL): boolean {
 }
 
 /** Where a host keeps its cache server URL, fallback, and tokens when the environment names none. */
-export function taskCachePath(env: NodeJS.ProcessEnv): string {
+function taskCachePath(env: NodeJS.ProcessEnv): string {
 	return join(configDirectory(env), "task-cache.json");
 }
 
@@ -314,7 +314,7 @@ async function kixelCredential(
 }
 
 /** The remote pass lookup and, for a writer, publication. */
-export interface RemoteTaskCache {
+interface RemoteTaskCache {
 	lookup(units: TaskUnit[]): Promise<(TaskResult | null)[]>;
 	upload: ((unit: TaskUnit, result: TaskResult) => Promise<void>) | undefined;
 }

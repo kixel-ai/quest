@@ -10,7 +10,7 @@ import { IDLE_DELAY, save } from "./land-daemon";
 export const ALERT_TOKEN = "QUEST_ALERT_TOKEN";
 
 /** The drops that alert: each a failure an agent can fix, unlike a person's removal or a missing review. */
-export const ALERT_REASONS = ["merge_conflict", "failed_checks", "checks_timed_out", "caused_by", "unanswered_signal"];
+const ALERT_REASONS = ["merge_conflict", "failed_checks", "checks_timed_out", "caused_by", "unanswered_signal"];
 
 /** An alert's `POST /alerts` body, the contract the receiver shares with CI's own alerts. */
 export interface Alert {
@@ -29,7 +29,7 @@ export interface Alert {
 }
 
 /** Where alerts go. */
-export interface AlertTarget {
+interface AlertTarget {
 	url: string;
 	token: string;
 }

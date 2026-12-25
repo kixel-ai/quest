@@ -4,13 +4,13 @@ import {
 	type Doc,
 	isQuest,
 	matches,
+	type PullProgress,
 	parse,
 	permanent,
 	size as questSize,
 	SIZES,
 	type Size,
 } from "@kixel-ai/quest-core";
-import type { PullState } from "../telemetry/pr-state";
 import { ReviewInputError } from "./errors";
 import { exists, modelDiff, show } from "./history";
 import { DEFAULT_SIZE } from "./models";
@@ -136,9 +136,9 @@ export function recordedSize(record: ModelsRecord, given: Size | undefined): Siz
 }
 
 /**
- * The highest level any host reviewed the PR at, from the runs Kixel Quest's `state` of it verified, so no other host
+ * The highest level any host reviewed the PR at, from the runs its Kixel Quest `progress` verified, so no other host
  * downgrades it; null when none did, or when this host could not read them.
  */
-export function postedLevel(state: PullState | null): Size | null {
-	return largest(state?.progress.attempts.map(({ level }) => level) ?? []);
+export function postedLevel(progress: PullProgress | null): Size | null {
+	return largest(progress?.attempts.map(({ level }) => level) ?? []);
 }

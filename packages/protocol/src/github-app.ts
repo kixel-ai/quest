@@ -6,7 +6,7 @@ import { base64url, fromBase64 } from "./crypto";
 const utf8 = new TextEncoder();
 
 /** Imports the RSA private key GitHub hands out for an App. */
-export function appKey(pem: string): Promise<CryptoKey> {
+function appKey(pem: string): Promise<CryptoKey> {
 	return crypto.subtle.importKey("pkcs8", pkcs8(pkcs1(pem)), { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, [
 		"sign",
 	]);
@@ -45,7 +45,7 @@ function pkcs8(key: Uint8Array): Uint8Array<ArrayBuffer> {
 }
 
 /** A JWT that acts as the App itself for a few minutes. */
-export async function appJwt(appId: number, key: CryptoKey, now: number): Promise<string> {
+async function appJwt(appId: number, key: CryptoKey, now: number): Promise<string> {
 	const seconds = Math.floor(now / 1000);
 	const encode = (value: object) => base64url(utf8.encode(JSON.stringify(value)));
 	// Backdated a minute against clock drift; GitHub refuses an expiry more than ten minutes out.
@@ -60,7 +60,7 @@ const API = "https://api.github.com";
 const MARGIN = 5 * 60 * 1000;
 
 /** What an installation token may do: the repositories it reaches (all the installation's when absent) and its permissions. */
-export interface TokenScope {
+interface TokenScope {
 	repositories?: readonly number[];
 	/** Repository names (without owner) inside the installation, when their numeric IDs are not known. */
 	repositoryNames?: readonly string[];

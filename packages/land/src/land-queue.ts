@@ -307,7 +307,7 @@ export interface ActiveBuild {
 }
 
 /** One pass of the own queue: its log lines, daemon cadence state, and active build snapshot when one is running. */
-export interface OwnPassResult {
+interface OwnPassResult {
 	lines: string[];
 	state: PassState;
 	/** Present when a non-stalled candidate is actively in flight and eligible for lightweight check polling. */
