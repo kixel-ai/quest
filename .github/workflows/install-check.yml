@@ -19,16 +19,12 @@ permissions:
   contents: read
 
 jobs:
+  # One runner per target checks both install methods, avoiding duplicate runner boot and checkout overhead.
   install:
-    name: install (${{ matrix.target }}, ${{ matrix.method }})
+    name: install (${{ matrix.target }})
     strategy:
       fail-fast: false
       matrix:
-        method: [mise, shell]
-        target:
-          - aarch64-apple-darwin
-          - aarch64-unknown-linux-gnu
-          - x86_64-unknown-linux-gnu
         include:
           - target: aarch64-apple-darwin
             runner: macos-15
@@ -43,7 +39,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up mise
-        if: matrix.method == 'mise'
         uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           version: 2026.10.0
@@ -51,23 +46,22 @@ jobs:
           cache: false
           add_shims_to_path: false
           env: false
-      - name: Install and check the published release
+      - name: Install and check the published release (shell and mise)
         shell: bash
         env:
           RELEASE_TAG: ${{ inputs.tag }}
           RELEASE_REPOSITORY: ${{ github.repository }}
           MISE_GITHUB_TOKEN: ${{ github.token }}
-          INSTALL_METHOD: ${{ matrix.method }}
           INSTALL_TARGET: ${{ matrix.target }}
-        run: bash scripts/release/install-check.sh "$INSTALL_METHOD" "$INSTALL_TARGET"
+        run: |
+          bash scripts/release/install-check.sh shell "$INSTALL_TARGET"
+          bash scripts/release/install-check.sh mise "$INSTALL_TARGET"
 
   windows:
-    name: install (${{ matrix.target }}, ${{ matrix.method }})
+    name: install (${{ matrix.target }})
     strategy:
       fail-fast: false
       matrix:
-        method: [mise, archive]
-        target: [x86_64-pc-windows-msvc, aarch64-pc-windows-msvc]
         include:
           - target: x86_64-pc-windows-msvc
             runner: windows-2022
@@ -79,12 +73,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Nix doesn't run here; package.json's packageManager pins the flake's Bun.
-      - uses: $/.github/actions/setup-bun
-        with:
-          package-json: package.json
       - name: Set up mise
-        if: matrix.method == 'mise'
         uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           version: 2026.10.0
@@ -92,12 +81,13 @@ jobs:
           cache: false
           add_shims_to_path: false
           env: false
-      - name: Install and check the published Windows release
+      - name: Install and check the published Windows release (archive and mise)
         shell: pwsh
         env:
           RELEASE_TAG: ${{ inputs.tag }}
           RELEASE_REPOSITORY: ${{ github.repository }}
           MISE_GITHUB_TOKEN: ${{ github.token }}
-          INSTALL_METHOD: ${{ matrix.method }}
           INSTALL_TARGET: ${{ matrix.target }}
-        run: ./scripts/release/install-check.ps1 -Method $env:INSTALL_METHOD -Target $env:INSTALL_TARGET -Tag $env:RELEASE_TAG -Repository $env:RELEASE_REPOSITORY
+        run: |
+          ./scripts/release/install-check.ps1 -Method archive -Target $env:INSTALL_TARGET -Tag $env:RELEASE_TAG -Repository $env:RELEASE_REPOSITORY
+          ./scripts/release/install-check.ps1 -Method mise -Target $env:INSTALL_TARGET -Tag $env:RELEASE_TAG -Repository $env:RELEASE_REPOSITORY

@@ -74,9 +74,10 @@ jobs:
             echo "uploaded=true" >> "$GITHUB_OUTPUT"
           fi
       # The cache must now hold the whole closure: a second push finds nothing to upload, and its refresh fails on any
-      # reused path the Worker answers neither refreshed nor release.
+      # reused path the Worker answers neither refreshed nor release. Run on weekly schedule and manual dispatch rather
+      # than every push to main (~600/mo), where unit tests already guard quest cache push.
       - name: Check a second push uploads nothing
-        if: github.event_name != 'push' || steps.publish.outputs.uploaded == 'true'
+        if: github.event_name != 'push'
         run: |
           set -o pipefail
           out=$(nix develop --command bun run --silent quest cache push 2>&1 | tee /dev/stderr)
@@ -87,7 +88,7 @@ jobs:
       # A store that trusts only nix.kixel.quest's key substitutes the profile and package quest cache push published, as
       # a host entering the dev shell or installing quest would.
       - name: Check a fresh store substitutes the dev shell, quest package, and rev-free bundle
-        if: github.event_name != 'push' || steps.publish.outputs.uploaded == 'true'
+        if: github.event_name != 'push'
         run: |
           nix develop --profile "$RUNNER_TEMP/shell" --command true
           package=$(nix build --no-link --print-out-paths .#default)

@@ -106,34 +106,49 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
-      - name: Install dependencies
-        run: nix develop --command just install
-      # The dev shell's Bun is patched for Nix, so compile with the official
-      # build of the same version, which package.json's packageManager pins.
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: $/.github/actions/setup-bun
         with:
-          bun-version-file: package.json
+          package-json: package.json
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
       # Each binary embeds the version it releases as, which `quest --version` prints.
+      # Compile every target in parallel inside its own directory under dist/ so Bun's temporary staging files never collide.
       - name: Compile
         env:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          declare -A bun_targets=(
-            [aarch64-apple-darwin]=bun-darwin-arm64
-            [aarch64-unknown-linux-gnu]=bun-linux-arm64
-            [x86_64-unknown-linux-gnu]=bun-linux-x64-baseline
-          )
-          mkdir release
-          for target in "${!bun_targets[@]}"; do
-            bun run compile --target="${bun_targets[$target]}" --define "QUEST_VERSION=\"$VERSION\""
-            tar -czf "release/quest-$target.tar.gz" -C dist quest
-          done
-          for pair in x86_64-pc-windows-msvc:bun-windows-x64 aarch64-pc-windows-msvc:bun-windows-arm64; do
-            target=${pair%%:*}
-            bun run compile --target="${pair#*:}" --define "QUEST_VERSION=\"$VERSION\""
-            zip -j "release/quest-$target.zip" dist/quest.exe
-          done
+          mkdir -p release
+          build_unix() {
+            local target=$1 bun_target=$2
+            mkdir -p "dist/$target"
+            (
+              cd "dist/$target"
+              bun --config=../../packages/cli/bunfig.toml build ../../packages/cli/src/bin.ts \
+                --compile --no-compile-autoload-dotenv --target="$bun_target" \
+                --define "QUEST_VERSION=\"$VERSION\"" --outfile quest
+            )
+            tar -czf "release/quest-$target.tar.gz" -C "dist/$target" quest
+          }
+          build_windows() {
+            local target=$1 bun_target=$2
+            mkdir -p "dist/$target"
+            (
+              cd "dist/$target"
+              bun --config=../../packages/cli/bunfig.toml build ../../packages/cli/src/bin.ts \
+                --compile --no-compile-autoload-dotenv --target="$bun_target" \
+                --define "QUEST_VERSION=\"$VERSION\"" --outfile quest.exe
+            )
+            zip -j "release/quest-$target.zip" "dist/$target/quest.exe"
+          }
+          pids=()
+          build_unix aarch64-apple-darwin bun-darwin-arm64 & pids+=($!)
+          build_unix aarch64-unknown-linux-gnu bun-linux-arm64 & pids+=($!)
+          build_unix x86_64-unknown-linux-gnu bun-linux-x64-baseline & pids+=($!)
+          build_windows x86_64-pc-windows-msvc bun-windows-x64 & pids+=($!)
+          build_windows aarch64-pc-windows-msvc bun-windows-arm64 & pids+=($!)
+          status=0
+          for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+          exit "$status"
       - name: Package the installer and checksums
         shell: bash
         env:
@@ -150,10 +165,38 @@ jobs:
           bun --no-env-file scripts/release/installer-release.ts "$GH_REPO" "$TAG" "$last_intel_tag" > release/quest-installer.sh
           cd release
           sha256sum quest-*.tar.gz quest-*.zip quest-installer.sh > SHA256SUMS
+      # Upload each target separately so check jobs download only their own archive (~50 MB instead of all five).
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release
-          path: release
+          name: release-meta
+          path: |
+            release/quest-installer.sh
+            release/SHA256SUMS
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-aarch64-apple-darwin
+          path: release/quest-aarch64-apple-darwin.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-aarch64-unknown-linux-gnu
+          path: release/quest-aarch64-unknown-linux-gnu.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-x86_64-unknown-linux-gnu
+          path: release/quest-x86_64-unknown-linux-gnu.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-x86_64-pc-windows-msvc
+          path: release/quest-x86_64-pc-windows-msvc.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-aarch64-pc-windows-msvc
+          path: release/quest-aarch64-pc-windows-msvc.zip
           if-no-files-found: error
 
   check:
@@ -176,12 +219,16 @@ jobs:
         with:
           persist-credentials: false
       # package.json's packageManager pins the flake's Bun.
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: $/.github/actions/setup-bun
         with:
-          bun-version-file: package.json
+          package-json: package.json
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release
+          name: release-meta
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ matrix.target }}
           path: release
       - name: Install the staged release
         run: QUEST_DOWNLOAD_URL="file://$PWD/release" QUEST_INSTALL_DIR="$RUNNER_TEMP/install" sh release/quest-installer.sh
@@ -233,7 +280,11 @@ jobs:
           package-json: package.json
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release
+          name: release-meta
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ matrix.target }}
           path: release
       - name: Verify the archive, architecture, version, and native lifecycle
         shell: pwsh
@@ -255,7 +306,8 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release
+          pattern: release-*
+          merge-multiple: true
           path: release
       - name: Publish the GitHub release
         env:

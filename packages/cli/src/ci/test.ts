@@ -700,10 +700,15 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		const env = { ...shimFirst(keyed), ...overrides };
 		return { drv, env, variables: keyedVariables(env), delta, bash: requireProgram("bash", env) };
 	};
-	const shells = new Map<string, Awaited<ReturnType<typeof captureShell>>>();
-	for (const task of tasks)
-		if (task.nix && fingerprint.has(task.name) && !shells.has(task.devShell))
-			shells.set(task.devShell, await captureShell(task.devShell));
+	const shellNames = [
+		...new Set(
+			tasks.flatMap((task) =>
+				task.nix && fingerprint.has(task.name) && task.devShell !== null ? [task.devShell] : [],
+			),
+		),
+	];
+	const capturedShells = await Promise.all(shellNames.map(async (name) => [name, await captureShell(name)] as const));
+	const shells = new Map<string, Awaited<ReturnType<typeof captureShell>>>(capturedShells);
 	// An entered shell may match only one of the selected toolchains.
 	const entered = new Map<string, boolean>();
 	const direct = (name: string) => {

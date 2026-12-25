@@ -135,16 +135,16 @@ bun run compile
 bash scripts/release/lifecycle-check.sh "$PWD/dist/quest" dev
 """
 
-# The flake's package, as the merge queue's `nix flake check` builds it, so a file its source set misses fails here.
-# The package derivation can change without changing the dev shell. Key its Nix inputs explicitly.
+# The flake's packages and checks (quest-land and `nix flake check`, including quest, server-check, bun-version, and
+# mk-flake), run inside `just gate` in parallel with `test-packages` rather than serially at the end of the queue build.
 # The flake sees new sources only once staged, which also changes the task digest.
 [tests.package]
 tags = ["test"]
 tier = "gate"
-paths = ["packages/protocol/", "packages/land/", "packages/cli/", "packages/core/", "packages/github/", "tsconfig.json"]
+paths = ["packages/protocol/", "packages/land/", "packages/cli/", "packages/core/", "packages/github/", "packages/server/", "test/fixtures/mk-flake/", "nix/", "tsconfig.json", "flake.nix", "flake.lock", "package.json", "bun.lock", "quest.toml"]
 exclude = ["packages/*/test/"]
-inputs = ["package.json", "bun.lock", "flake.nix", "flake.lock", "nix/mk-flake.nix", "nix/land.nix", "nix/package.nix", "nix/lock.nix"]
-run = "nix build --no-link --print-build-logs .#quest .#quest-land"
+inputs = ["package.json", "bun.lock", "flake.nix", "flake.lock", "nix/", "quest.toml"]
+run = "nix build --no-link --print-build-logs .#quest-land && nix flake check"
 
 # The ingest wire contract between senders and the server, which deploy separately: each side's payloads against the
 # other's parsers at the merge base, which is not part of the pass digest, so it runs whenever selected.

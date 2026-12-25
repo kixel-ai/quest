@@ -121,14 +121,12 @@ jobs:
           git -C "$GITHUB_WORKSPACE" checkout --quiet --detach "$SHA"
       - name: Install dependencies
         run: '"$RUNNER_TEMP/quest-base/bin/quest" ci run --stage install -- nix develop --command just install'
-      # The gate tests in quest.toml that the candidate changes since the base affects, run in parallel; a test that
-      # already passed on the same files here is not run again.
+      # The gate tests in quest.toml (including `nix flake check` in `[tests.package]`) that the candidate changes
+      # since the base affects, run in parallel; a test that already passed on the same files here is not run again.
       - name: Check and test
         env:
           BASE: ${{ steps.picks.outputs.base }}
         run: '"$RUNNER_TEMP/quest-base/bin/quest" ci run --stage gate -- nix develop --command just gate --base "$BASE" --fail-fast'
-      - name: Check Nix package
-        run: '"$RUNNER_TEMP/quest-base/bin/quest" ci run --stage package -- nix flake check'
       - name: Save measured stages for the isolated post job
         if: always()
         continue-on-error: true

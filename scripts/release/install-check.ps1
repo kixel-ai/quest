@@ -51,11 +51,24 @@ try {
         Expand-Archive -LiteralPath (Join-Path $work $archive) -DestinationPath (Join-Path $work 'archive')
         $binary = Join-Path $work 'archive/quest.exe'
     }
-    bun (Join-Path $PSScriptRoot 'windows-architecture.ts') $binary $Target
-    if ($LASTEXITCODE -ne 0) { throw 'Wrong Windows binary architecture' }
-    bun (Join-Path $PSScriptRoot 'lifecycle-check.ts') $binary ($Tag.Substring(1))
-    if ($LASTEXITCODE -ne 0) { throw 'Native Windows lifecycle failed' }
-    Write-Output "$Method ($Target): quest $($Tag.Substring(1))"
+    # Verify PE machine header directly in PowerShell so post-publish checks need no Bun setup.
+    $expectedMachine = if ($Target -eq 'aarch64-pc-windows-msvc') { 0xAA64 } else { 0x8664 }
+    $bytes = [System.IO.File]::ReadAllBytes($binary)
+    if ($bytes.Length -lt 64 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw 'Expected a Windows executable' }
+    $pe = [System.BitConverter]::ToUInt32($bytes, 0x3C)
+    if ($pe + 6 -gt $bytes.Length -or [System.BitConverter]::ToUInt32($bytes, [int]$pe) -ne 0x00004550) { throw 'Expected a PE header' }
+    $machine = [System.BitConverter]::ToUInt16($bytes, [int]($pe + 4))
+    if ($machine -ne $expectedMachine) { throw "Wrong Windows binary architecture for $Target" }
+    $expectedVersion = "quest $($Tag.Substring(1))"
+    if ($ReleaseDirectory) {
+        bun (Join-Path $PSScriptRoot 'lifecycle-check.ts') $binary ($Tag.Substring(1))
+        if ($LASTEXITCODE -ne 0) { throw 'Native Windows lifecycle failed' }
+    } else {
+        # Pre-publish release check already ran lifecycle-check.ts on this exact binary; mirror install-check.sh.
+        $actual = (& $binary --version | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or $actual -ne $expectedVersion) { throw "$Method installed '$actual'; expected '$expectedVersion'" }
+    }
+    Write-Output "$Method ($Target): $expectedVersion"
 } finally {
     Set-Location $originalDirectory
     foreach ($name in $originalMise.Keys) { [Environment]::SetEnvironmentVariable($name, $originalMise[$name], 'Process') }

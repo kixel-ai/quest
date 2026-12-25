@@ -1,6 +1,6 @@
 // `quest test`'s task result cache: a digest of everything a task reads, and the passes recorded under it on this host,
 // so a task whose inputs a pass already covered is not run again.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	accessSync,
@@ -603,6 +603,72 @@ function customProbe(path: string, bytes: Buffer, input?: string): boolean {
 	return false;
 }
 
+interface SpawnOutput {
+	status: number | null;
+	stdout: string;
+	stderr: string;
+}
+
+/** Run a subprocess asynchronously so independent Nix shell lookups and captures run concurrently. */
+function spawnAsync(
+	command: string,
+	args: string[],
+	options: { cwd: string; env: NodeJS.ProcessEnv },
+): Promise<SpawnOutput> {
+	return new Promise((resolve, reject) => {
+		const child = spawn(command, args, {
+			cwd: options.cwd,
+			env: options.env,
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		const stdout: Buffer[] = [];
+		const stderr: Buffer[] = [];
+		child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+		child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+		child.once("error", reject);
+		child.once("close", (status) =>
+			resolve({
+				status,
+				stdout: Buffer.concat(stdout).toString("utf8"),
+				stderr: Buffer.concat(stderr).toString("utf8"),
+			}),
+		);
+	});
+}
+
+async function devShellAsync({
+	nix,
+	top,
+	name,
+	env,
+	log,
+	flake = top,
+}: ShellLookup & { flake?: string }): Promise<string> {
+	const outputs = [shellAttribute(name)];
+	if (name === "default") {
+		const system = nixSystem();
+		outputs.push(`devShell.${system}`, `packages.${system}.default`, `defaultPackage.${system}`);
+	}
+	for (const output of outputs) {
+		const result = await spawnAsync(
+			nix,
+			["path-info", ...(log ? NIX_JSON_LOG : []), "--derivation", `${flake}#${output}`],
+			{
+				cwd: top,
+				env,
+			},
+		);
+		const stderr = log ? log.read(result.stderr) : result.stderr;
+		if (result.status === 0) {
+			const drv = result.stdout.trim();
+			if (/^\/\S+\.drv$/.test(drv)) return drv;
+		}
+		if (result.status !== 0 && /does not provide attribute/.test(stderr)) continue;
+		throw new Error(`cannot evaluate ${output} to identify the dev shell:\n${stderr.trim()}`);
+	}
+	throw new Error(`the flake provides none of ${outputs.join(", ")} for nix develop to enter`);
+}
+
 /** Reuse a checkout's shell derivation only after its declared sources alone reproduced it. */
 export async function cachedDevShell(
 	options: ShellLookup & {
@@ -612,10 +678,10 @@ export async function cachedDevShell(
 ): Promise<string> {
 	const { nix, env, patterns } = options;
 	if (!options.useCache || ["NIX_CONFIG", "NIX_USER_CONF_FILES", "NIX_REMOTE"].some((name) => env[name] !== undefined))
-		return devShell(options);
+		return devShellAsync(options);
 	const top = canonicalPath(options.top);
 	const inputs = shellInputs(top, patterns);
-	if (!inputs) return devShell(options);
+	if (!inputs) return devShellAsync(options);
 	const { files, present, paths } = inputs;
 	// Every worktree of a clone shares entries: the filtered evaluation below proved the declared files alone
 	// give the derivation. Distinct clones still keep their own.
@@ -646,7 +712,7 @@ export async function cachedDevShell(
 	const hit = await cache.get(key);
 	if (hit && existsSync(hit)) return hit;
 
-	const drv = devShell(options);
+	const drv = await devShellAsync(options);
 	const dir = mkdtempSync(join(tmpdir(), "quest-flake-"));
 	try {
 		for (const [path, kind] of present) {
@@ -677,7 +743,7 @@ export async function cachedDevShell(
 		let filtered: string;
 		try {
 			// TMPDIR may itself be inside a Git checkout. Read the snapshot as a plain tree.
-			filtered = devShell({ ...options, top: dir, flake: `path:${dir}` });
+			filtered = await devShellAsync({ ...options, top: dir, flake: `path:${dir}` });
 		} catch (error) {
 			if (paths.size) return drv;
 			throw new Error(
@@ -1017,8 +1083,11 @@ export function parseDevShellEnvEntry(value: unknown): DevShellEnvEntry | undefi
  * hook has run: what a keyed unit runs in directly, without entering the shell again. Its session's temporary
  * directories go back to `base`'s, since `nix develop` removes its own when the capture ends.
  */
-function shellEnvironment({ nix, top, name, log }: ShellTarget, base: NodeJS.ProcessEnv): Record<string, string> {
-	const result = spawnSync(
+async function shellEnvironment(
+	{ nix, top, name, log }: ShellTarget,
+	base: NodeJS.ProcessEnv,
+): Promise<Record<string, string>> {
+	const result = await spawnAsync(
 		nix,
 		[
 			"develop",
@@ -1032,12 +1101,8 @@ function shellEnvironment({ nix, top, name, log }: ShellTarget, base: NodeJS.Pro
 		{
 			cwd: top,
 			env: base,
-			encoding: "utf8",
-			maxBuffer: 1 << 28,
-			stdio: ["ignore", "pipe", "pipe"],
 		},
 	);
-	if (result.error) throw result.error;
 	const stderr = log ? log.read(result.stderr) : result.stderr;
 	const mark = result.stdout.lastIndexOf(MARK);
 	if (result.status !== 0 || mark < 0)
@@ -1103,8 +1168,8 @@ export async function cachedShellEnvironment(
 	},
 ): Promise<ShellEnvironment> {
 	// Inline Nix config can contain credentials. Both opt-outs and inline config use the original in-memory capture.
-	const live = (): ShellEnvironment => ({
-		keyed: shellEnvironment(options, options.liveCarried),
+	const live = async (): Promise<ShellEnvironment> => ({
+		keyed: await shellEnvironment(options, options.liveCarried),
 		delta: null,
 	});
 	if (!options.useCache || options.env.NIX_CONFIG !== undefined) return live();
@@ -1129,7 +1194,7 @@ export async function cachedShellEnvironment(
 	}
 
 	const before = installedMbxShim(options.top, sanitizedBase);
-	const captured = shellEnvironment(options, sanitizedBase);
+	const captured = await shellEnvironment(options, sanitizedBase);
 	// A hook exporting live-only values needs the original inputs and cannot share a disk entry. Marking the shell so
 	// spares every later run, in any checkout, this capture.
 	if (Object.keys(captured).some(isSensitiveOrEphemeralEnv)) {

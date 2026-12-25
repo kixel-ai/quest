@@ -3,7 +3,7 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
-		"test": "cd ../.. && bun test --parallel=4 --timeout 60000 tests/e2e/"
+		"test": "cd ../.. && bun test --parallel=7 --timeout 60000 tests/e2e/"
 	},
 	"devDependencies": {
 		"@kixel-ai/quest-cli": "workspace:*",

@@ -15,7 +15,7 @@ on:
         options: [x64, arm64]
         default: x64
       head:
-        description: Release check on a first-parent main SHA. Empty runs both suites without recording checkpoints.
+        description: Release check on a first-parent main SHA. Empty runs the x64 suite without recording checkpoints.
         type: string
         default: ""
 
@@ -33,7 +33,7 @@ jobs:
       contents: read
       actions: write
     with:
-      suites: ${{ inputs.only && format('[{0}]', toJSON(inputs.arch)) || '["x64","arm64"]' }}
+      suites: ${{ inputs.only && format('[{0}]', toJSON(inputs.arch)) || '["x64"]' }}
       only: ${{ inputs.only || '' }}
       head: ${{ inputs.head || '' }}
   windows:

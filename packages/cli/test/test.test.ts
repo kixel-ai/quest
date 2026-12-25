@@ -122,6 +122,7 @@ function stubs(): { bin: string; log: string } {
 				"  esac; exit 0",
 				"fi",
 				'if [ "$1" = build ]; then echo built; exit 0; fi',
+				'if [ "$1 $2" = "flake check" ]; then exit 0; fi',
 				// A shell's toolchain is its derivation's path, as `entered` holds it.
 				`if [ "$1 $2" = "derivation show" ]; then printf '{"version":4,"derivations":{"shell":{"env":{"name":"nix-shell","outputs":"out","out":"/nix/store/stub-out","stdenv":"/nix/store/stub-stdenv","buildInputs":"","nativeBuildInputs":"%s","shellHook":"hook"}}}}\\n' "$3"; exit 0; fi`,
 				'[ "$1" = develop ] && [ "$3" = --command ] || exit 98',

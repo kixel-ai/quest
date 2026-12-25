@@ -9,7 +9,9 @@ standalone `quest.exe`; Node and Bun are not required to run it.
 The Windows builds target x64 and ARM64, using the repository's pinned Bun.
 Bun requires [Windows 10 version 1809 or later](https://bun.sh/docs/installation)
 and an x64 processor with SSE4.2; ARM64 uses its native build. The release and
-core/lifecycle CI use [Windows Server 2022 x64 and Windows 11 ARM64 runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+lifecycle CI verify [Windows Server 2022 x64 and Windows 11 ARM64 runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners);
+the nightly unit-test suite runs on Windows Server 2022 x64 (with `workflow_dispatch`
+able to target `arm64` on demand).
 
 Releases from v0.3.0 on ship the Windows ZIPs; v0.1.0 does not. See the
 [release list](https://github.com/kixel-ai/quest/releases).
