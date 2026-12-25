@@ -25,6 +25,7 @@ export function reviewerEntries(): ReviewModel[] {
 }
 
 const harness = s.enum(REVIEW_HARNESSES);
+const BROKEN = ["missing", "logged-out", "unsupported", "unavailable"] as const;
 const limited = s.object({
 	harness,
 	state: s.literal("limited"),
@@ -34,7 +35,7 @@ const limited = s.object({
 });
 const broken = s.object({
 	harness,
-	state: s.enum(["missing", "logged-out", "unsupported", "unavailable"]),
+	state: s.enum(BROKEN),
 	error: s.string(),
 });
 
@@ -115,7 +116,11 @@ const READINESS_ENV = [
 ];
 
 /** Each harness's readiness as `quest gate admit --probe` prints it. */
-export type ReviewerReadiness = Partial<Record<ReviewHarness, { state: Readiness["state"]; error?: string }>>;
+export const reviewerReadiness = s.record(
+	harness,
+	s.object({ state: s.enum(["ready", "limited", ...BROKEN]), error: s.optional(s.string()) }),
+);
+type ReviewerReadiness = Infer<typeof reviewerReadiness>;
 
 /**
  * {@link readiness} for a probe, which it never fails or holds up: one check serves this environment for

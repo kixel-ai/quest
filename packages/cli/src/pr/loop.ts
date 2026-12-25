@@ -5,37 +5,54 @@
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { InputError, Refusal } from "@kixel-ai/quest-core/forge";
+import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { git } from "../sys/git";
 import { type Calling, callingSession, type EnvSession } from "../sys/session";
 import { acquire, save, unlock, waiting } from "../sys/state-io";
-import { gone, type SessionProcess, sessionProcess } from "./hold-owners";
+import { gone, sessionProcess } from "./hold-owners";
 import { appendLog, logDays, logDirectory, readDays } from "./waits";
 
 /** What a coordinator saves, whole, on each `quest loop --save`. */
-export interface LoopState {
+const loopState = s.object({
 	/** The loop skill now in effect and its arguments, such as `/quest-yolo m0`; `afk` alone says whether the user is away. */
-	command: string;
+	command: s.string(),
 	/** The delegated threads still running, each with its T3 environment (null when local) and the PR or quest it works on. */
-	delegates: { thread: string; environment: string | null; target: string }[];
+	delegates: s.array(s.object({ thread: s.string(), environment: s.nullable(s.string()), target: s.string() })),
 	/** The decisions waiting on the user, each naming its PR or quest. */
-	decisions: string[];
+	decisions: s.array(s.string()),
 	/** The PRs whose merge pick still stands. */
-	picks: string[];
+	picks: s.array(s.string()),
 	/** When `/quest-afk` started, or null while the user is here. */
-	afk: string | null;
+	afk: s.nullable(s.string()),
 	/** Consecutive failures by PR or quest. */
-	retries: Record<string, number>;
-}
+	retries: s.record(s.string(), s.whole),
+});
+
+export type LoopState = Infer<typeof loopState>;
 
 /** The state as kept. */
-interface Checkpoint extends LoopState {
+const checkpoint = s.object({
+	...loopState.shape,
 	/** The session running the loop, with its process when one ends with it, or null once handed off and until taken. */
-	owner: (EnvSession & { process: SessionProcess | null }) | null;
-	savedAt: string;
+	owner: s.nullable(
+		s.object({
+			harness: s.string(),
+			session: s.string(),
+			process: s.nullable(
+				s.object({ host: s.string(), pid: s.ordinal, start: s.string(), namespace: s.nullable(s.string()) }),
+			),
+		}),
+	),
+	savedAt: s.instant,
 	/** When the owner first saved or took the loop, and how many times it has saved it, one a round. */
-	startedAt: string;
-	rounds: number;
-}
+	startedAt: s.instant,
+	rounds: s.whole,
+});
+
+type Checkpoint = Infer<typeof checkpoint>;
+
+/** What `quest loop` prints: the checkpoint, or null when no loop keeps one. */
+export const loopOutput = s.nullable(checkpoint);
 
 /** The agent session running this command, or null when a person is. */
 export function currentSession(env: NodeJS.ProcessEnv = process.env): Calling | null {

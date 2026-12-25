@@ -113,10 +113,15 @@ export function registerModels(cli: Cli): void {
 				"prints the fields of --json. --route prints each entry's `quest records route` command instead, for the " +
 				"brief of the session that runs it, or adds it to the JSON as routeCommand. Name each entry you skip " +
 				"with --passed, which drops it and adds the flag to the commands below it.\n\n" +
+				"Exits 0 when done, and 2 for invalid arguments, an ended cohort included.\n\n" +
 				`${DOCS}/routing.md`,
 		)
 		.addArgument(new Argument("<size>", "The work's size, or the review level").choices(SIZES))
-		.addOption(new Option("--role <role>", "Model list to print: code or review").choices(MODEL_ROLES).default("code"))
+		.addOption(
+			new Option("--role <role>", "Model list to print: code, which also ranks advice quests, or review")
+				.choices(MODEL_ROLES)
+				.default("code"),
+		)
 		.addOption(new Option("--arm <arm>", "Print only this writer A/B arm's entry").choices(ARM_NAMES))
 		.option("--cohort <cohort>", "The writer A/B cohort of --arm")
 		.option("--route", "Print the command that records each entry's routing")

@@ -24,7 +24,7 @@ function readConfig(env: NodeJS.ProcessEnv, fd?: number): Config {
 	return config as Config;
 }
 
-/** Whether this host opted in to host metrics: its gate runs, agent admission waits, and cache savings. */
+/** Whether this host opted in to host metrics: its gate runs and agent admission waits. */
 export function hostMetricsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
 	return readConfig(env).telemetry?.hostMetrics ?? false;
 }

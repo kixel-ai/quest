@@ -311,9 +311,11 @@ test("schema lists the commands that print JSON, and describes what one prints",
 	const commands = stdout.trimEnd().split("\n");
 	expect(commands).toEqual(expect.arrayContaining(["unblocked", "waiting", "next", "status", "pr view", "review"]));
 	// Every command that takes --json is described, so none is left to a hand-kept list.
+	const always = ["gate status", "gate admit --probe", "test --query", "loop", "pr classify-bot"];
+	expect(commands).toEqual(expect.arrayContaining(always));
 	for (const command of commands) {
 		const words = command.split(" ");
-		expect(run(...words, "--help").stdout).toContain("--json");
+		if (!always.includes(command)) expect(run(...words, "--help").stdout).toContain("--json");
 		expect(JSON.parse(run("schema", ...words).stdout)).toBeObject();
 	}
 	expect(JSON.parse(run("schema", "unblocked").stdout)).toMatchObject({
@@ -323,10 +325,45 @@ test("schema lists the commands that print JSON, and describes what one prints",
 			properties: { path: { type: "string" }, size: { enum: ["XS", "S", "M", "L", "XL", null] } },
 		},
 	});
-	for (const words of [["pr"], ["gate"], ["pr", "merge"], ["bogus"]]) {
+	for (const words of [["pr"], ["gate"], ["test"], ["pr", "merge"], ["bogus"], ["unblocked", "--bogus"]]) {
 		const refused = run("schema", ...words);
 		expect(refused).toMatchObject({ code: 2, stdout: "" });
-		expect(refused.stderr).toContain(`quest ${words.join(" ")} has no --json output`);
+		expect(refused.stderr).toContain(`quest ${words.join(" ")} prints no JSON`);
+	}
+});
+
+/** The commands each group of `quest --help` lists, by its heading. */
+function helpGroups(help: string): Record<string, string[]> {
+	const sections = [...help.matchAll(/^(\S.*:)\n((?: {2}.*\n)+)/gm)];
+	return Object.fromEntries(
+		sections.map(([, heading, lines]) => [heading, [...lines!.matchAll(/^ {2}(\S+)/gm)].map(([, name]) => name!)]),
+	);
+}
+
+test("help groups the commands, a newcomer's before Quest's own plumbing", () => {
+	const { "Options:": _, ...groups } = helpGroups(run("--help").stdout);
+	expect(Object.keys(groups)).toEqual([
+		"Setup:",
+		"Quest tree:",
+		"Pull requests & review:",
+		"CI & gate:",
+		"Reference:",
+		"Telemetry & plumbing:",
+	]);
+	const order = Object.values(groups).flat();
+	const last = (names: string[]) => Math.max(...names.map((name) => order.indexOf(name)));
+	const plumbing = ["hook", "resolve", "loop", "records", "ci", "cache"].map((name) => order.indexOf(name));
+	expect(plumbing).not.toContain(-1);
+	expect(last(["init", "setup", "check", "unblocked", "start", "review", "merge"])).toBeLessThan(Math.min(...plumbing));
+	expect(groups["Reference:"]).toContain("help");
+	expect(helpGroups(run("pr", "--help").stdout)["Commands:"]).toContain("help");
+});
+
+test("the install commands' help says what they print, how they exit, and where to read more", () => {
+	for (const name of ["init", "uninstall", "upgrade"]) {
+		const { code, stdout } = run(name, "--help");
+		expect(code).toBe(0);
+		for (const part of ["Prints ", "Exits 0 when done", "/docs/getting-started.md#"]) expect(stdout).toContain(part);
 	}
 });
 

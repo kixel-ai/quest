@@ -4,7 +4,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { main } from "../src/main";
-import { tempDir } from "./fixture";
+import { botAction } from "../src/pr/bot";
+import { described, tempDir } from "./fixture";
 
 const URL_ = "https://github.com/acme/widget/pull/7";
 const HEAD = "a".repeat(40);
@@ -115,6 +116,7 @@ async function classify(change: Partial<Fake> = {}, ...args: string[]) {
 		},
 	};
 	const code = await main(["pr", "classify-bot", URL_, "--head", HEAD, ...args], out);
+	if (stdout.startsWith("{")) described(botAction, JSON.parse(stdout));
 	return { code, stdout, stderr };
 }
 

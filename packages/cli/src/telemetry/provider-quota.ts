@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
+
 import { HARNESSES, type HarnessName } from "../review/harness";
 import { canonicalModel } from "./models-record";
 
@@ -13,19 +15,18 @@ export const PROVIDER_QUOTA_PATH_ENV = "QUEST_PROVIDER_QUOTA_PATH";
 export const SNAPSHOT_TTL_MS = 30 * 60_000;
 
 /** One model's or provider's remaining quota reading. */
-interface QuotaReading {
-	remainingPercent: number;
-	resetsAt?: string;
-}
+const quotaReading = { remainingPercent: s.number({ min: 0, max: 100 }), resetsAt: s.optional(s.instant) };
 
 /** One provider's combined quota reading exposed by `quest gate admit --probe`. */
-export interface ProviderQuota extends QuotaReading {
-	models?: Record<string, QuotaReading>;
-	updatedAt: string;
-}
+const providerQuota = s.object({
+	...quotaReading,
+	models: s.optional(s.record(s.string(), s.object(quotaReading))),
+	updatedAt: s.instant,
+});
 
 /** Fresh per-provider quota headroom map keyed by harness name. */
-export type ProviderQuotaMap = Partial<Record<HarnessName, ProviderQuota>>;
+export const providerQuotaMap = s.record(s.enum(HARNESSES), providerQuota);
+export type ProviderQuotaMap = Infer<typeof providerQuotaMap>;
 
 interface ParsedReading {
 	remainingPercent: number;

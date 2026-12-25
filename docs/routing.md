@@ -127,7 +127,7 @@ quest records route --size M --harness agy --model gemini-4-neon --effort high -
 
 `--harness` defaults to the calling session's, and naming another fails. The entry
 also goes in one flag, as `--entry <harness/model/effort>` or as `--json` with
-the object `quest models --json` or `quest next --json` prints, whose
+the object `quest models <size> --json` or `quest next --json` prints, whose
 `routeCommand` is ignored: `--size`, `--role`, `--arm`, `--cohort`, and
 `--passed` stay flags.
 

@@ -36,6 +36,7 @@ import {
 	thisHost,
 	type Wait,
 } from "../src/ci/gate";
+import { hostProbeOutput } from "../src/ci/probe";
 import { argumentBoundary } from "../src/commands/arguments";
 import { main } from "../src/main";
 import { processStart } from "../src/pr/hold-owners";
@@ -51,7 +52,7 @@ import {
 	stopScope,
 	supervise,
 } from "../src/sys/supervise";
-import { created, INTERRUPTS, onTerminal, onTestEnd, pipeReceipt, run, signalled, tempDir } from "./fixture";
+import { created, described, INTERRUPTS, onTerminal, onTestEnd, pipeReceipt, run, signalled, tempDir } from "./fixture";
 
 const GiB = 2 ** 30;
 const bin = fileURLToPath(new URL("../src/bin.ts", import.meta.url));
@@ -1351,7 +1352,7 @@ test("gate admit --probe prints capacity without reserving, and excludes --try",
 			stdout: (line) => output.push(line),
 			stderr: () => {},
 		});
-		return { code, json: JSON.parse(output.join("")) };
+		return { code, json: described(hostProbeOutput, JSON.parse(output.join(""))) };
 	};
 	const plain = await runProbe();
 	expect(plain.code).toBe(0);

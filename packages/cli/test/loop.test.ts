@@ -3,9 +3,9 @@ import { expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { join } from "node:path";
-import { clearLoop, type LoopState, parseLoop, readLoop, saveLoop, takeLoop } from "../src/pr/loop";
+import { clearLoop, type LoopState, loopOutput, parseLoop, readLoop, saveLoop, takeLoop } from "../src/pr/loop";
 import { git } from "../src/sys/git";
-import { initRepository, tempDir } from "./fixture";
+import { described, initRepository, tempDir } from "./fixture";
 
 const old = { harness: "claude", session: "old", pid: null };
 const fresh = { harness: "codex", session: "fresh", pid: null };
@@ -30,7 +30,7 @@ test("a fresh session in another worktree takes the loop, and the one it replace
 	await saveLoop(root, old, state, { now: 0 });
 	const epoch = "1970-01-01T00:00:00.000Z";
 	const kept = { ...state, owner: owner(old), savedAt: epoch, startedAt: epoch, rounds: 1 };
-	expect(readLoop(linked)).toEqual(kept);
+	expect(described(loopOutput, readLoop(linked))).toEqual(kept);
 	await expect(saveLoop(linked, fresh, state)).rejects.toThrow("belongs to claude session old");
 	await expect(clearLoop(linked, fresh)).rejects.toThrow("belongs to claude session old");
 	expect(readLoop(root)).toEqual(kept);
@@ -55,6 +55,7 @@ test.skipIf(process.platform === "win32")(
 	async () => {
 		const root = initRepository();
 		await saveLoop(root, old, state, { handOff: true });
+		described(loopOutput, readLoop(root));
 		await expect(saveLoop(root, fresh, state)).rejects.toThrow("was handed off");
 		await takeLoop(root, old);
 		await expect(saveLoop(root, fresh, state)).rejects.toThrow("claude session old");
@@ -62,6 +63,7 @@ test.skipIf(process.platform === "win32")(
 		const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
 		try {
 			await saveLoop(root, { ...old, pid: child.pid! }, state);
+			expect(described(loopOutput, readLoop(root))?.owner?.process).toMatchObject({ pid: child.pid });
 			await expect(saveLoop(root, fresh, state)).rejects.toThrow("claude session old");
 		} finally {
 			const exited = once(child, "exit");
@@ -103,7 +105,9 @@ test("quest loop keeps the calling session's state and exits 3 for any other", a
 		};
 		const bin = join(import.meta.dirname, "../src/bin.ts");
 		const ran = spawnSync(process.execPath, ["--no-env-file", bin, "--root", root, "loop", ...flags], { env, input });
-		return [ran.status, ran.stdout.toString()] as const;
+		const stdout = ran.stdout.toString();
+		if (stdout !== "") described(loopOutput, JSON.parse(stdout));
+		return [ran.status, stdout] as const;
 	};
 	expect(loop("", "")).toEqual([0, "null\n"]);
 	expect(loop("", JSON.stringify(state), "--save")[0]).toBe(2);

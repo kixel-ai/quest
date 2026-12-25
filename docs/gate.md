@@ -160,7 +160,8 @@ slot or waiting. It reports `os`, `arch`, `nix` (on PATH outside Windows),
 are taken to use, `runningCpu` and `queuedCpu` (4 each), the `budget` those are
 held to, `backlog` (no slot is free), and `pressure`, always null. A busy probe
 still exits zero with `ready: false` and `reason` of `memory` or `queue` (null
-when ready). `quest gate status` prints the same snapshot.
+when ready). `quest gate status` prints the same snapshot, whose fields
+`quest schema gate status` prints.
 
 `reviewers` says whether each reviewing CLI (`claude`, `codex`) can run
 there, by the checks behind `quest review --reviewers`, with no model call: a

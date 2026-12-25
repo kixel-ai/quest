@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import type { Nodes } from "mdast";
 
 import { createCli } from "../packages/cli/src/commands/cli";
-import { COMMANDS, main } from "../packages/cli/src/main";
+import { main, registerCommands } from "../packages/cli/src/main";
 import { markdown, rendered } from "../packages/core/src/doc";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -115,7 +115,7 @@ function named(text: string): { commands: Set<string>; schemas: Set<string> } {
 		if (node.type !== "inlineCode") continue;
 		const command = /^quest (?:--root \S+ )?([a-z][a-z-]*)/.exec(node.value)?.[1];
 		if (command !== undefined) commands.add(command);
-		const schema = /^quest schema ([a-z][a-z ]*)$/.exec(node.value)?.[1];
+		const schema = /^quest schema ([a-z][a-z -]*)$/.exec(node.value)?.[1];
 		if (schema !== undefined) schemas.add(schema);
 	}
 	return { commands, schemas };
@@ -184,7 +184,7 @@ test("llms.txt names exactly the CLI's commands and schemas", async () => {
 	};
 	expect(await main(["schema"], out)).toBe(0);
 	const cli = createCli([], out);
-	for (const register of COMMANDS) register(cli);
+	registerCommands(cli);
 
 	const { commands, schemas } = named(readFileSync(resolve(ROOT, "llms.txt"), "utf8"));
 	// Commander adds `help` itself.

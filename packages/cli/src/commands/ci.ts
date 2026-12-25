@@ -13,8 +13,8 @@ import { changes, mergeBase, resolveBase } from "../ci/changed";
 import { ciPost } from "../ci/ci-post";
 import { fmt } from "../ci/fmt";
 import { gate } from "../ci/gate";
-import { hostProbe } from "../ci/probe";
-import { nativeOs, rootManifest, test as runTests } from "../ci/test";
+import { hostProbe, hostProbeOutput } from "../ci/probe";
+import { nativeOs, queryOutput, rootManifest, test as runTests } from "../ci/test";
 import { git } from "../sys/git";
 import { cancelled, interrupts } from "../sys/interrupt";
 import { SERVER_URL } from "../telemetry/query";
@@ -24,7 +24,9 @@ import { type Cli, DOCS, UsageError } from "./cli";
 
 /** Register `quest gate`. */
 export function registerGate(cli: Cli): void {
-	const { argv, outcome, print, program, settle, warn } = cli;
+	const { argv, outcome, outputs, printJson, program, settle, warn } = cli;
+	outputs.set("gate status", hostProbeOutput);
+	outputs.set("gate admit --probe", hostProbeOutput);
 	program
 		.command("gate")
 		.summary("Run a CPU-heavy command or admit an agent")
@@ -35,7 +37,7 @@ export function registerGate(cli: Cli): void {
 				"calls such as quest review, servers, and formatters out. A nested gate runs at once.\n\n" +
 				"`quest gate admit` waits for room to dispatch one subagent; --try exits 3 when busy instead, and " +
 				"--probe prints host capacity and reviewer readiness as JSON without reserving. `quest gate status` " +
-				"is `quest gate admit --probe`. `quest gate -- <command>` runs an executable named admit or status.\n\n" +
+				"is `quest gate admit --probe`, whose fields `quest schema gate status` prints. `quest gate -- <command>` runs an executable named admit or status.\n\n" +
 				"Over SSH, gate the remote command last on its own non-pty connection: `ssh -S none host 'cd <dir> " +
 				"&& exec quest gate <command>'`, without exec in cmd.exe or PowerShell.\n\n" +
 				"QUEST_GATE_PRIORITY=1 puts a check that lands PRs past the queue, waiting only for memory.\n\n" +
@@ -60,7 +62,7 @@ export function registerGate(cli: Cli): void {
 				if (args.length || options.timeout !== undefined)
 					throw new UsageError("gate admit accepts only --try or --probe");
 				if (status || options.probe) {
-					settle(hostProbe(process.env), (probe) => print(JSON.stringify(probe)));
+					settle(hostProbe(process.env), (probe) => printJson(hostProbeOutput, probe));
 					return;
 				}
 				const deps = processAdmission(process.env, warn);
@@ -106,7 +108,8 @@ function envOption(value: string, previous: Map<string, Map<string, string>> = n
 
 /** Register `quest test`. */
 export function registerTest(cli: Cli): void {
-	const { out, outcome, program, root, warn } = cli;
+	const { out, outcome, outputs, program, root, warn } = cli;
+	outputs.set("test --query", queryOutput);
 	program
 		.command("test")
 		.summary("Run the CI tests quest.toml declares that a change affects")
@@ -118,7 +121,7 @@ export function registerTest(cli: Cli): void {
 				"QUEST_TIER, QUEST_BASE (only with a diff), and, for a workspace task, QUEST_UNITS with " +
 				"QUEST_CARGO_PACKAGES or QUEST_BUN_FILTERS, which its command must honor.\n\n" +
 				"--query prints {include: [{task, os, tier, tags, after, nix, capabilities, caches}]} for a CI " +
-				"runner's matrix. --explain-key prints <unit> <part> <hash> lines to diff between hosts, and " +
+				"runner's matrix, as `quest schema test --query` describes. --explain-key prints <unit> <part> <hash> lines to diff between hosts, and " +
 				"<unit> uncached <reason> for each reason a task is not cached. Exits 1 when a task fails or writes " +
 				"a malformed report.\n\n" +
 				`${DOCS}/ci.md\n` +
@@ -294,7 +297,7 @@ export function registerFmt(cli: Cli): void {
 	const { outcome, program, root, warn } = cli;
 	program
 		.command("fmt")
-		.summary("Format the repository in its dev shell")
+		.summary("Format the repository in its dev shell (its help: quest help fmt)")
 		.description(
 			"Format the repository with its dev shell's treefmt, or the run script of quest.toml's [fmt] table. " +
 				"Every argument after fmt goes to the formatter, --help and --root included, so Quest's own --root " +

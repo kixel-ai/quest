@@ -313,9 +313,9 @@ already there only once. GitHub has no conditional body edit, so two edits in th
 same moment can still lose one. `--by` takes `maintainer`, `afk`,
 `afk-unsure`, `agent`, or `triage`.
 
-`quest pr decide 12 --settle-afk --index 2 --by maintainer` relabels the second
+`quest pr decide 12 --settle-afk --index 2` relabels the second
 `## Decisions` item from `AFK (unsure):` to `Maintainer:`, and `--text` replaces
-what it says. Items count from 1, nested ones included, and settling one shifts
+what it says. `--by` then defaults to `maintainer`, the only value it takes. Items count from 1, nested ones included, and settling one shifts
 no other; without `--index` it exits 3 and lists the unsettled ones. `--comment`
 also posts a maintainer's decision as a `Maintainer decision:` comment, which
 [holds the head](merge-queue.md#signals-that-hold-a-head) until answered.
@@ -575,7 +575,7 @@ quest loop --clear            # delete it once the loop ends
 `/quest-finish` once winding down, and never holds `afk`; `environment` names a delegate's T3 Code
 environment when it runs on another machine, and `afk` is when `/quest-afk`
 started. Quest adds the `owner` session and `savedAt`, and since that session first saved
-or took the loop, its `startedAt` and saved `rounds`. Each clone keeps one loop:
+or took the loop, its `startedAt` and saved `rounds`; `quest schema loop` prints every field. Each clone keeps one loop:
 the first session to save owns it, and `--save` and `--clear` from any other exit
 3 until it runs `--take`, after which the session it replaced is refused instead.
 An owner whose process is proven ended refuses no one. Codex's app server,

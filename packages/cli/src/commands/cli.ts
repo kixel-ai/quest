@@ -64,6 +64,9 @@ interface Outcome {
 /** The context each command registers with. */
 export type Cli = ReturnType<typeof createCli>;
 
+/** The `help` command of the program and of each command with subcommands. */
+export const HELP_COMMAND = ["help [command]", "Print this message or the help of the given subcommand"] as const;
+
 /** The program `argv` runs on, with no command registered yet, writing to `out`. */
 export function createCli(argv: string[], out: Output) {
 	const outcome: Outcome = { code: 0 };
@@ -71,8 +74,10 @@ export function createCli(argv: string[], out: Output) {
 	const print = (line: string): void => {
 		out.stdout(`${line}\n`);
 	};
-	/** Print `value` as one line of what a `--json` option's `output` describes. */
+	/** Print `value` as one line of what `output`, which `quest schema` prints, describes. */
 	const printJson = <T>(_output: Schema<T>, value: Immutable<T>): void => print(JSON.stringify(value));
+	/** What each invocation that prints JSON without a `--json` prints, by its words after `quest`, for `quest schema`. */
+	const outputs = new Map<string, Schema<unknown>>();
 	const warn = (line: string): void => {
 		out.stderr(`quest: ${line}\n`);
 	};
@@ -232,7 +237,7 @@ export function createCli(argv: string[], out: Output) {
 		.description(description)
 		.version(`quest ${version}`, "-V, --version", "Print version")
 		.helpOption("-h, --help", "Print help")
-		.helpCommand("help [command]", "Print this message or the help of the given subcommand")
+		.helpCommand(...HELP_COMMAND)
 		.addOption(
 			new Option("--root <root>", "Repository root holding the quest/ directory").default(".").argParser(nonEmpty),
 		)
@@ -262,6 +267,7 @@ export function createCli(argv: string[], out: Output) {
 		root,
 		print,
 		printJson,
+		outputs,
 		warn,
 		settle,
 		flushRecords,

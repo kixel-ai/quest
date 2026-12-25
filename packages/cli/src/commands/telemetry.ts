@@ -94,6 +94,8 @@ export function registerQuery(cli: Cli): void {
 				`${QUERY_TOKEN}, or with both from $XDG_CONFIG_HOME/quest/query.json when ${QUERY_TOKEN} is unset. ` +
 				"Start from the curated v_* views, which --schema lists before the raw tables. Queries stop at 10 " +
 				"seconds or 100,000 rows.\n\n" +
+				"Exits 0 when done, 2 for invalid arguments, and 1 for other failures, such as a missing token or a " +
+				"statement the server refuses.\n\n" +
 				`${DOCS}/telemetry.md#querying-telemetry`,
 		)
 		.argument("[sql]", "The SQL statement, or - to read it from stdin")

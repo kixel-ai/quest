@@ -257,7 +257,7 @@ accepts any supported operating system and prints the picked tasks without
 running them, so a CI runner can plan its legs before installing a
 toolchain. Its JSON is one entry per task and operating system (`tier` is
 null for a setup step), under
-`include` for a GitHub Actions matrix:
+`include` for a GitHub Actions matrix, whose fields `quest schema test --query` prints:
 
 ```json
 {"include":[{"task":"codegen","os":"linux","tier":null,"tags":[],"after":[],"nix":true,"capabilities":[],"caches":[]},{"task":"test","os":"linux","tier":"gate","tags":[],"after":["codegen"],"nix":true,"capabilities":["kvm"],"caches":["mbx"]}]}

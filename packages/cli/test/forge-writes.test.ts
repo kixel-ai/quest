@@ -264,7 +264,7 @@ describe("quest pr decide and caused-by", () => {
 
 	test("settles one AFK (unsure) decision, listing them when none is named", async () => {
 		const body = "## Decisions\n\n- Agent: a\n- `AFK (unsure):` b\n- AFK (unsure): c\n";
-		const settle = ["decide", "--settle-afk", "--by", "maintainer"];
+		const settle = ["decide", "--settle-afk"];
 		const listed = await run(body, settle);
 		expect(listed).toMatchObject({ code: 3, body });
 		expect(listed.stderr).toContain("2: b\n3: c");
@@ -295,6 +295,7 @@ describe("quest pr decide and caused-by", () => {
 	test.each([
 		[["decide", "--by", "advisor", "--text", "x"]],
 		[["decide", "--by", "agent"]],
+		[["decide", "--text", "x"]],
 		[["decide", "--by", "agent", "--text", "a\nb"]],
 		[["decide", "--by", "afk", "--text", "x", "--comment"]],
 		[["decide", "--by", "agent", "--settle-afk", "--index", "1"]],
