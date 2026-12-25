@@ -49,7 +49,7 @@ import { checkoutRoot, questRoot } from "../quest/rules";
 import { referenceFindings, stubFindings } from "../quest/setup";
 import { checkout, collect, load, type Snapshot, snapshot, under } from "../quest/tree";
 import { model, questWriters } from "../review/models";
-import { noteClaim } from "../review/routing";
+import { noteBranch } from "../review/routing";
 import { positiveInteger, withinRoot } from "./arguments";
 import { type Cli, DOCS, JsonOption, UsageError } from "./cli";
 
@@ -543,14 +543,7 @@ export function registerStart(cli: Cli): void {
 				})(),
 				async (started) => {
 					if (typeof started === "number") return started;
-					try {
-						noteClaim(process.env, started.branch);
-					} catch (error) {
-						// The claim stands; only its session's record may name no PR.
-						warn(
-							`cannot note ${started.branch} for this session's record: ${error instanceof Error ? error.message : String(error)}`,
-						);
-					}
+					noteBranch({ branch: started.branch }, warn);
 					print(started.url ?? started.branch);
 					if (started.worktree !== null) print(started.worktree);
 					if (started.repositoryId !== null && started.url !== null) {

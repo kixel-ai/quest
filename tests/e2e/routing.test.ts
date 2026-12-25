@@ -96,15 +96,7 @@ beforeAll(async () => {
 		merged(8),
 		pull({ repository: REPOSITORY, number: 6, size: "M", quest: "quest/m1/six.md", opened_at: iso(NOW - DAY) }),
 		pull({ repository: REPOSITORY, number: 7, size: "M", quest: "quest/m1/seven.md", opened_at: iso(NOW - DAY) }),
-		// PR 9's writer left a wait in its body without recording a decision.
-		pull({
-			repository: REPOSITORY,
-			number: 9,
-			size: "M",
-			quest: "quest/m1/nine.md",
-			opened_at: iso(NOW - DAY),
-			waits: ["Maintainer: pick a schema"],
-		}),
+		pull({ repository: REPOSITORY, number: 9, size: "M", quest: "quest/m1/nine.md", opened_at: iso(NOW - DAY) }),
 	]);
 	await insert(db, "sessions", [
 		// PR 1's first writer fell past a routed entry and drew arm A; the iterate after it ran less on Sol from another
@@ -263,30 +255,6 @@ beforeAll(async () => {
 			reason: "carried",
 		},
 	]);
-	// PR 6's writer asked while its body held a wait, so it was handed back; PR 4's asked with none, and a reviewer's
-	// decision on PR 3 is no hand-back.
-	const decision = (number: number, session: string, role: string, waiting: number) => ({
-		repository: REPOSITORY,
-		number,
-		harness: "claude",
-		session,
-		surfaced: true,
-		ordinal: 1,
-		at: iso(NOW - DAY),
-		title: "Pick a schema",
-		role,
-		model: "claude-sonnet-5-5",
-		effort: "medium",
-		category: "scope",
-		prompts: 1,
-		waiting,
-		rules_version: "1",
-	});
-	await insert(db, "decisions", [
-		decision(6, "w6", "implementing", 1),
-		decision(4, "w4", "implementing", 0),
-		decision(3, "rv3", "reviewing", 2),
-	]);
 });
 
 /** The mean, its 95% normal interval, and the median as quantileExact picks it, of `values`. */
@@ -332,16 +300,14 @@ test("a writer cell charges each merged PR its sessions and later fixes, and cou
 	expect(opus.escape_7d_low_pct).toBeCloseTo(sevenDay.low, 9);
 	expect(opus.escape_7d_high_pct).toBeCloseTo(sevenDay.high, 9);
 	// PR 1's two seats raised 6 in round 1, the shadow left out; PR 3's seat raised 1 in its first session, and its
-	// restart's round 1 is a later review. PRs 1 and 4 fell past an entry, PR 4 only in its iterate. PR 4's writer
-	// asked with no wait in its body, and a reviewer's ask on PR 3 is no hand-back; PR 9's body holds a wait.
+	// restart's round 1 is a later review. PRs 1 and 4 fell past an entry, PR 4 only in its iterate.
 	expect(opus).toMatchObject({ first_round_findings_per_pr: 3.5, rounds_per_pr: 2, fall_through_pct: 40 });
-	expect(opus).toMatchObject({ hand_back_pct: 20, thin: true });
-	// PR 6's writer priced nothing, so its routed entry stands; it was handed back and has not landed, so it has no rates.
+	expect(opus).toMatchObject({ thin: true });
+	// PR 6's writer priced nothing, so its routed entry stands; it has not landed, so it has no rates.
 	expect(cells.find((row) => row.cell === "writer:M:claude:claude-sonnet-5-5:medium")).toMatchObject({
 		prs: 1,
 		merged_prs: 0,
 		mean_usd: null,
-		hand_back_pct: 100,
 		merged_7d: 0,
 		escape_7d_pct: null,
 		escape_28d_pct: null,

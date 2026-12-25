@@ -7,13 +7,13 @@ import {
 	parseRecord,
 	parseUpload,
 	parseWorkerUpload,
+	type Role,
 	type SessionRecord,
 	type SessionWait,
 } from "@kixel-ai/quest-core";
 import { type LoggedWait, logWait, pullWaitKind, readWaits, waitsDirectory } from "../src/pr/waits";
 import { buildRecords } from "../src/telemetry/records";
 import { type Pull, type Session, sessionRecords } from "../src/telemetry/sessions";
-import { transcriptFacts } from "../src/telemetry/transcript";
 import { tempDir } from "./fixture";
 
 const record = (extra: Partial<SessionRecord> = {}): SessionRecord => ({
@@ -385,307 +385,6 @@ describe("wait log", () => {
 	});
 });
 
-const line = (value: object) => `${JSON.stringify(value)}\n`;
-
-describe("transcriptFacts", () => {
-	test("reads a Claude transcript's quest skills in order and how long each question waited", () => {
-		const path = join(tempDir(), "s.jsonl");
-		const skill = (name: string, at: string, dir = "/x/.claude/skills/") =>
-			line({
-				type: "user",
-				isMeta: true,
-				isSidechain: true,
-				timestamp: at,
-				message: {
-					content: [{ type: "text", text: `Base directory for this skill: ${dir}${name}` }],
-				},
-			});
-		writeFileSync(
-			path,
-			line({ type: "summary" }) +
-				skill("simplify", "2026-11-06T10:00:00Z") +
-				skill("quest-start", "2026-11-06T10:01:00Z") +
-				skill("quest-review", "2026-11-06T10:02:00Z") +
-				skill("quest-run", "2026-11-06T10:02:30Z", "C:\\Users\\me\\.claude\\skills\\") +
-				line({
-					type: "assistant",
-					timestamp: "2026-11-06T10:03:00Z",
-					message: { content: [{ type: "tool_use", id: "q1", name: "AskUserQuestion", input: {} }] },
-				}) +
-				line({
-					type: "user",
-					timestamp: "2026-11-06T10:13:00Z",
-					message: { content: [{ type: "tool_result", tool_use_id: "q1", content: "x" }] },
-					toolUseResult: { questions: [], answers: {} },
-				}) +
-				// A question still open has no wait yet.
-				line({
-					type: "assistant",
-					timestamp: "2026-11-06T10:20:00Z",
-					message: { content: [{ type: "tool_use", id: "q2", name: "AskUserQuestion", input: {} }] },
-				}),
-		);
-		expect(transcriptFacts("claude", [path])).toEqual({
-			skills: ["quest-start", "quest-review", "quest-run"],
-			questions: [
-				{ start: Date.parse("2026-11-06T10:03:00Z"), end: Date.parse("2026-11-06T10:13:00Z"), blocking: true },
-			],
-			turns: [],
-			delegated: false,
-			prRefs: [],
-			commands: [],
-		});
-	});
-
-	test("times closed Codex turns and distinguishes asynchronous replies from blocking questions", () => {
-		const path = join(tempDir(), "rollout.jsonl");
-		const item = (at: string, payload: object) => line({ timestamp: at, type: "response_item", payload });
-		const event = (at: string, type: string, turn_id: string) =>
-			line({ timestamp: `2026-11-06T${at}Z`, type: "event_msg", payload: { type, turn_id } });
-		writeFileSync(
-			path,
-			line({ timestamp: "2026-11-06T10:00:00Z", type: "session_meta", payload: { id: "t1" } }) +
-				event("10:00:01", "task_started", "turn-1") +
-				item("2026-11-06T10:00:01Z", {
-					type: "message",
-					role: "user",
-					content: [{ type: "input_text", text: "<skill><name>quest-iterate</name></skill>" }],
-					internal_chat_message_metadata_passthrough: {
-						content_item_metadata: [{ provenance: { type: "skills" } }],
-					},
-				}) +
-				item("2026-11-06T10:01:00Z", {
-					type: "function_call",
-					name: "request_user_input",
-					call_id: "c1",
-					arguments: "{}",
-				}) +
-				item("2026-11-06T10:02:00Z", {
-					type: "function_call_output",
-					call_id: "c1",
-					output: '{"answers":{}}',
-				}) +
-				item("2026-11-06T10:03:00Z", {
-					type: "function_call",
-					name: "request_user_input_async",
-					call_id: "c2",
-					arguments: "{}",
-				}) +
-				item("2026-11-06T10:03:01Z", {
-					type: "function_call_output",
-					call_id: "c2",
-					output: '{"status":"sent"}',
-				}) +
-				item("2026-11-06T10:09:00Z", {
-					type: "message",
-					role: "user",
-					content: [
-						{
-							type: "input_text",
-							text: `<send_user_message_question_reply>${JSON.stringify([{ questionItemId: JSON.stringify(["x", "c2", 0]), answer: "A" }])}</send_user_message_question_reply>`,
-						},
-					],
-				}) +
-				event("10:09:01", "task_complete", "turn-1") +
-				event("10:09:03", "task_started", "turn-2") +
-				event("10:09:10", "turn_aborted", "turn-2") +
-				event("10:10:00", "task_started", "turn-3") +
-				// Killed mid-turn, then resumed, and killed again.
-				item("2026-11-06T10:40:00Z", { type: "message", role: "assistant", content: [] }) +
-				event("12:00:00", "task_started", "turn-4") +
-				item("2026-11-06T12:05:00Z", { type: "message", role: "assistant", content: [] }),
-		);
-		expect(transcriptFacts("codex", [path])).toEqual({
-			skills: ["quest-iterate"],
-			questions: [
-				{ start: Date.parse("2026-11-06T10:01:00Z"), end: Date.parse("2026-11-06T10:02:00Z"), blocking: true },
-				{ start: Date.parse("2026-11-06T10:03:00Z"), end: Date.parse("2026-11-06T10:09:00Z"), blocking: false },
-			],
-			turns: [
-				{ start: Date.parse("2026-11-06T10:00:01Z"), end: Date.parse("2026-11-06T10:09:01Z") },
-				{ start: Date.parse("2026-11-06T10:09:03Z"), end: Date.parse("2026-11-06T10:09:10Z") },
-				{ start: Date.parse("2026-11-06T10:10:00Z"), end: Date.parse("2026-11-06T10:40:00Z") },
-				{ start: Date.parse("2026-11-06T12:00:00Z"), end: Date.parse("2026-11-06T12:05:00Z") },
-			],
-			delegated: false,
-			prRefs: [],
-			commands: [],
-		});
-	});
-
-	test("extracts quest commands from Codex exec scripts", () => {
-		const path = join(tempDir(), "codex.jsonl");
-		writeFileSync(
-			path,
-			line({
-				timestamp: "2026-11-06T10:00:00Z",
-				type: "response_item",
-				payload: {
-					type: "custom_tool_call",
-					name: "exec",
-					call_id: "c1",
-					input:
-						'const r = await tools.exec_command({cmd:"quest records route --size M"});\nconst s = await tools.exec_command({cmd:"quest iterate 42"});',
-				},
-			}) +
-				line({
-					timestamp: "2026-11-06T10:01:00Z",
-					type: "response_item",
-					payload: { type: "custom_tool_call_output", call_id: "c1", output: "ok" },
-				}),
-		);
-		expect(transcriptFacts("codex", [path])).toMatchObject({ commands: ["iterate"], prRefs: ["42"] });
-	});
-
-	test("Claude turns use completed stops, skip queued input, and start fresh on resume", () => {
-		const path = join(tempDir(), "s.jsonl");
-		const at = (n: number) => new Date(Date.UTC(2026, 10, 6, 10, n)).toISOString();
-		const message = (n: number, content: unknown) => line({ type: "user", timestamp: at(n), message: { content } });
-		const stop = (n: number) =>
-			line({ type: "system", subtype: "stop_hook_summary", timestamp: at(n), preventedContinuation: false });
-		writeFileSync(
-			path,
-			message(0, "prompt") +
-				line({
-					type: "user",
-					isMeta: true,
-					timestamp: at(1),
-					message: { content: "Stop hook feedback: background work is still running" },
-				}) +
-				stop(1) +
-				message(2, [{ type: "tool_result", tool_use_id: "id" }]) +
-				line({
-					type: "user",
-					queueTranscriptOnly: true,
-					timestamp: at(2),
-					message: { content: "queued follow-up" },
-				}) +
-				stop(3) +
-				message(8, "interrupted prompt") +
-				message(9, "[Request interrupted by user]") +
-				stop(10) +
-				message(11, "unfinished prompt") +
-				message(40, "resumed prompt") +
-				stop(41) +
-				message(42, "unfinished prompt"),
-		);
-		expect(transcriptFacts("claude", [path]).turns).toEqual([
-			{ start: Date.parse(at(0)), end: Date.parse(at(3)) },
-			{ start: Date.parse(at(40)), end: Date.parse(at(41)) },
-		]);
-	});
-
-	test("a Claude turn no stop closed ends at its last response or tool result, before the next prompt", () => {
-		const path = join(tempDir(), "s.jsonl");
-		const at = (n: number) => new Date(Date.UTC(2026, 10, 6, 10, n)).toISOString();
-		const record = (n: number, type: string, content: unknown, extra = {}) =>
-			line({ type, timestamp: at(n), message: { content }, ...extra });
-		writeFileSync(
-			path,
-			record(0, "user", "sub-agent prompt", { isSidechain: true, isMeta: true }) +
-				record(1, "assistant", [{ type: "tool_use", id: "a", name: "Bash", input: {} }], { isSidechain: true }) +
-				record(4, "user", [{ type: "tool_result", tool_use_id: "a", content: "done" }], { isSidechain: true }) +
-				record(5, "assistant", [{ type: "text", text: "finished" }], { isSidechain: true }) +
-				// Its parent's follow-up, marked meta like the prompt.
-				record(20, "user", "follow-up", { isSidechain: true, isMeta: true }) +
-				record(21, "assistant", [{ type: "tool_use", id: "b", name: "Bash", input: {} }], { isSidechain: true }) +
-				record(22, "user", "a reminder", { isSidechain: true, isMeta: true }) +
-				record(23, "user", [{ type: "tool_result", tool_use_id: "b", content: "ok" }], { isSidechain: true }) +
-				// Neither harness notes nor the next prompt extend the turn.
-				record(24, "user", "a reminder", { isSidechain: true, isMeta: true }) +
-				record(30, "user", "interrupted later") +
-				record(33, "assistant", [{ type: "text", text: "working" }]) +
-				record(50, "user", "[Request interrupted by user]") +
-				record(51, "assistant", [{ type: "text", text: "outside any turn" }]) +
-				record(55, "user", "last prompt") +
-				record(57, "assistant", [{ type: "text", text: "done" }]),
-		);
-		expect(transcriptFacts("claude", [path]).turns).toEqual([
-			{ start: Date.parse(at(0)), end: Date.parse(at(5)) },
-			{ start: Date.parse(at(20)), end: Date.parse(at(23)) },
-			{ start: Date.parse(at(30)), end: Date.parse(at(33)) },
-			{ start: Date.parse(at(55)), end: Date.parse(at(57)) },
-		]);
-	});
-
-	test("Antigravity turns run from each user input to the last step before the next", () => {
-		const path = join(tempDir(), "transcript.jsonl");
-		const at = (n: number) => `2026-11-06T10:${String(n).padStart(2, "0")}:00Z`;
-		const step = (n: number, type: string) => line({ type, created_at: at(n), content: "x" });
-		writeFileSync(
-			path,
-			step(0, "USER_INPUT") +
-				step(1, "PLANNER_RESPONSE") +
-				step(3, "GENERIC") +
-				step(20, "USER_INPUT") +
-				step(22, "PLANNER_RESPONSE"),
-		);
-		expect(transcriptFacts("agy", [path]).turns).toEqual([
-			{ start: Date.parse(at(0)), end: Date.parse(at(3)) },
-			{ start: Date.parse(at(20)), end: Date.parse(at(22)) },
-		]);
-	});
-
-	test("Claude empty polls are responses that only looked at a running command's output and saw nothing new", () => {
-		const path = join(tempDir(), "s.jsonl");
-		const at = (n: number) => new Date(Date.UTC(2026, 10, 6, 10, n)).toISOString();
-		const output = (task: string) => `/tmp/claude-1/-w/s/tasks/${task}.output`;
-		const usage = { input_tokens: 1, cache_creation_input_tokens: 2, cache_read_input_tokens: 30, output_tokens: 9 };
-		let n = 0;
-		/** One response, a line per tool call as Claude Code writes them, and the calls' results. */
-		const respond = (minute: number, ...calls: [name: string, input: object, result: string][]) => {
-			const id = `msg-${n++}`;
-			const blocks = calls.map(([name, input], i) => ({ type: "tool_use", id: `${id}-${i}`, name, input }));
-			return (
-				blocks
-					.map((block) => line({ type: "assistant", timestamp: at(minute), message: { id, usage, content: [block] } }))
-					.join("") +
-				calls
-					.map(([, , content], i) =>
-						line({
-							type: "user",
-							timestamp: at(minute),
-							message: { content: [{ type: "tool_result", tool_use_id: `${id}-${i}`, content }] },
-						}),
-					)
-					.join("")
-			);
-		};
-		const bash = (command: string, result: string): [string, object, string] => ["Bash", { command }, result];
-		const none = "(Bash completed with no output)";
-		const read = () =>
-			transcriptFacts("claude", [path], { start: Date.parse(at(1)), end: Date.parse(at(59)) }).emptyPolls;
-		writeFileSync(path, respond(0, bash(`cat ${output("old")}`, none)));
-		expect(read()).toBeUndefined();
-		appendFileSync(
-			path,
-			respond(1, bash(`cat ${output("a")}`, "building")) +
-				// Other work, alone or beside a poll, and a filter that may hide output.
-				respond(2, bash("just check", none)) +
-				respond(3, bash(`cat ${output("b")}`, none), bash("just check", "ok")) +
-				respond(4, bash(`cat ${output("b")}; git status`, none)) +
-				respond(5, bash(`grep error ${output("b")}`, none)) +
-				// A finished command's log, reread.
-				respond(6, bash(`cat ${output("c")}`, "ok\n[exited with code 0]")) +
-				respond(7, bash(`cat ${output("c")}`, "ok\n[exited with code 0]")),
-		);
-		expect(read()).toEqual({ turns: 0, tokens: 0 });
-		appendFileSync(
-			path,
-			respond(8, bash(`sleep 60; tail -n 40 ${output("a")} 2>/dev/null`, "building")) +
-				respond(9, bash(`sleep 5 && cat ${output("d")} | tail -5`, none)) +
-				respond(10, [
-					"Read",
-					{ file_path: output("e") },
-					"<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>",
-				]) +
-				respond(11, bash(`cat ${output("d")}`, none), bash(`cat ${output("e")}`, none)) +
-				respond(12, bash(`cat ${output("a")}`, "building\nlinking")),
-		);
-		expect(read()).toEqual({ turns: 4, tokens: 4 * 33 });
-	});
-});
-
 describe("buildRecords", () => {
 	const at = (time: string) => Date.parse(`2026-11-06T${time}Z`);
 	const session = (id: string, extra: Partial<Session> = {}): Session => ({
@@ -724,58 +423,6 @@ describe("buildRecords", () => {
 		until: null,
 		sessions: sessions.map((s) => ({ harness: "claude", session: s })),
 		directory,
-	});
-
-	test("Codex records charge idle responses once within the priced window, including cache reads once", () => {
-		const path = join(tempDir(), "rollout.jsonl");
-		const poll = (id: string, text: string, chars = "", time = "10:10:00") => {
-			const timestamp = new Date(at(time)).toISOString();
-			const item = (payload: object) =>
-				line({ timestamp, type: "response_item", payload: { call_id: id, ...payload } });
-			return (
-				item({
-					type: "custom_tool_call",
-					name: "exec",
-					input: `const r = await tools.write_stdin({session_id:42,chars:"${chars}",yield_time_ms:1000}); text(${text.startsWith("{") ? "JSON.stringify(r)" : "r.output"});`,
-				}) +
-				line({
-					timestamp,
-					type: "token_usage_record",
-					payload: { response_id: id, usage: { input_tokens: 20, cached_input_tokens: 15 } },
-				}) +
-				item({
-					type: "custom_tool_call_output",
-					output: [
-						{ type: "input_text", text: "Script completed\nWall time 5.0 seconds\nOutput:\n" },
-						{ type: "input_text", text },
-					],
-				}) +
-				line({ timestamp, type: "event_msg", payload: { type: "token_count" } })
-			);
-		};
-		const idle = JSON.stringify({ session_id: 42, output: "" });
-		const local = session("local", { harness: "codex", files: [path] });
-		const read = () =>
-			parseRecord(
-				buildRecords({
-					repository: "acme/proj",
-					sessions: [local],
-					own: new Map(),
-					waits: [],
-					emit: new Set([local]),
-					since: 0,
-				}).get(local),
-			);
-		writeFileSync(
-			path,
-			poll("old", idle, "", "09:59:00") +
-				poll("input", idle, "y") +
-				poll("progress", "working") +
-				poll("exit", '{"exit_code":0,"output":""}'),
-		);
-		expect(read().emptyPolls).toEqual({ turns: 0, tokens: 0 });
-		appendFileSync(path, poll("blank", "") + poll("running", idle) + poll("running", idle) + poll("unknown", ""));
-		expect(read().emptyPolls).toEqual({ turns: 2, tokens: 40 });
 	});
 
 	test("ad-hoc investigations are interactive while quest writers implement before opening a PR", () => {
@@ -876,26 +523,16 @@ describe("buildRecords", () => {
 		expect(without.get(planner)).toMatchObject({ pulls: [], branch: "t3code/x" });
 	});
 
-	test("reviewers, skills, and the innermost of several sessions a wait names", () => {
-		const transcript = join(tempDir(), "t.jsonl");
-		writeFileSync(
-			transcript,
-			line({
-				type: "user",
-				isMeta: true,
-				timestamp: "2026-11-06T10:00:00Z",
-				message: { content: [{ type: "text", text: "Base directory for this skill: /s/quest-merge" }] },
-			}),
-		);
-		const merger = session("m", { files: [transcript] });
+	test("reviewers, and the innermost of several sessions a wait names", () => {
+		const outer = session("m", { start: at("08:00:00") });
 		const reviewer = session("r", { harness: "codex", start: at("10:30:00"), review: true });
 		const remote = session("far", { host: "box", review: true });
 		const p = pull(3, "quest/m0/c", "09:00:00");
 		const records = buildRecords({
 			repository: "acme/proj",
-			sessions: [merger, reviewer, remote],
+			sessions: [outer, reviewer, remote],
 			own: new Map([
-				[merger, p],
+				[outer, p],
 				[reviewer, p],
 				[remote, p],
 			]),
@@ -910,63 +547,12 @@ describe("buildRecords", () => {
 			],
 			since: 0,
 		});
-		expect(records.get(merger)).toMatchObject({ role: "merging", waits: [] });
+		expect(records.get(outer)).toMatchObject({ role: "implementing", waits: [] });
 		expect(records.get(remote)!.role).toBe("reviewing");
 		expect(records.get(reviewer)!.role).toBe("reviewing");
 		expect(records.get(reviewer)!.waits!.map((w) => w.kind)).toEqual(["gate-run"]);
 		expect(records.get(remote)!.waits).toBeNull();
 		for (const r of records.values()) expect(parseRecord(JSON.parse(JSON.stringify(r)))).toEqual(r);
-	});
-
-	test("brainstorm-only sessions stay out of iteration spend, while follow-on skills or new PRs take their workflow role", () => {
-		const dir = tempDir();
-		const writeSkills = (name: string, skills: string[]) => {
-			const file = join(dir, `${name}.jsonl`);
-			writeFileSync(
-				file,
-				skills
-					.map((skill, i) =>
-						line({
-							type: "user",
-							isMeta: true,
-							timestamp: `2026-11-06T10:0${i}:00Z`,
-							message: {
-								content: [{ type: "text", text: `Base directory for this skill: /s/${skill}` }],
-							},
-						}),
-					)
-					.join(""),
-			);
-			return file;
-		};
-		const readonly = session("ro", { start: at("10:00:00"), files: [writeSkills("ro", ["quest-brainstorm"])] });
-		const iterated = session("it", {
-			start: at("10:00:00"),
-			files: [writeSkills("it", ["quest-brainstorm", "quest-iterate"])],
-		});
-		const started = session("st", {
-			start: at("10:00:00"),
-			files: [writeSkills("st", ["quest-brainstorm", "quest-start"])],
-		});
-		const opened = session("op", { start: at("08:00:00"), files: [writeSkills("op", ["quest-brainstorm"])] });
-		const existing = pull(3, "quest/m0/c", "09:00:00");
-		const created = pull(4, "feat/spike", "09:00:00");
-		const records = buildRecords({
-			repository: "acme/proj",
-			sessions: [readonly, iterated, started, opened],
-			own: new Map([
-				[readonly, existing],
-				[iterated, existing],
-				[started, existing],
-				[opened, created],
-			]),
-			waits: [],
-			since: 0,
-		});
-		expect(records.get(readonly)!.role).toBe("planning");
-		expect(records.get(iterated)!.role).toBe("iterating");
-		expect(records.get(started)!.role).toBe("implementing");
-		expect(records.get(opened)!.role).toBe("implementing");
 	});
 
 	test("a sub-agent known to be in another repository keeps out of its parent's PR", () => {
@@ -1070,45 +656,6 @@ describe("buildRecords", () => {
 		expect(() => parseRecord(JSON.parse(JSON.stringify(of(main))))).not.toThrow();
 	});
 
-	test("a person's wait is windowed, and an unreadable transcript leaves waits unknown", () => {
-		const transcript = join(tempDir(), "t.jsonl");
-		const ask = (id: string, asked: string, answered: string) =>
-			line({
-				type: "assistant",
-				timestamp: `2026-11-06T${asked}Z`,
-				message: { content: [{ type: "tool_use", id, name: "AskUserQuestion", input: {} }] },
-			}) +
-			line({
-				type: "user",
-				timestamp: `2026-11-06T${answered}Z`,
-				message: { content: [{ type: "tool_result", tool_use_id: id }] },
-			});
-		writeFileSync(transcript, ask("q1", "08:00:00", "08:30:00") + ask("q2", "10:10:00", "10:20:00"));
-		const asked = session("asked", { files: [transcript] });
-		const broken = join(tempDir(), "b.jsonl");
-		writeFileSync(broken, '{"type":"assistant","AskUserQuestion" not json\n{"type":"summary"}\n');
-		const skipped = session("skipped", { files: [broken], skippedLines: 1, complete: false });
-		const p = pull(1, "quest/m0/a", "09:00:00");
-		const input = {
-			repository: "acme/proj",
-			sessions: [asked, skipped],
-			own: new Map([
-				[asked, p],
-				[skipped, p],
-			]),
-			waits: [],
-			since: at("09:00:00"),
-		};
-		const records = buildRecords(input);
-		expect(records.get(asked)!.waits).toEqual([
-			{ kind: "person", start: "2026-11-06T10:10:00.000Z", end: "2026-11-06T10:20:00.000Z", until: null },
-		]);
-		expect(records.get(skipped)!.waits).toBeNull();
-		// A line token-max read but quest cannot is a shape quest does not know.
-		const unknown = { ...skipped, skippedLines: 0 };
-		expect(() => buildRecords({ ...input, sessions: [unknown], own: new Map([[unknown, p]]) })).toThrow("not JSON");
-	});
-
 	test("a branch-only pin keeps planning, implementing, and iterating roles", () => {
 		const plan = session("plan", { harness: "agy", start: at("10:00:00") });
 		const impl = session("impl", { harness: "agy", start: at("10:00:00") });
@@ -1135,142 +682,78 @@ describe("buildRecords", () => {
 		expect(records.get(iter)).toMatchObject({ role: "iterating", pulls: [10] });
 	});
 
-	test("Codex delegate_task sessions and Antigravity transcript.jsonl coordinators classify as coordinating", () => {
-		const dir = tempDir();
-		const codexLog = join(dir, "codex.jsonl");
-		writeFileSync(
-			codexLog,
-			`${JSON.stringify({
-				timestamp: "2026-11-06T10:05:00.000Z",
-				type: "response_item",
-				payload: { type: "function_call", name: "delegate_task", call_id: "c1", arguments: "{}" },
-			})}\n`,
-		);
-		const agySkillLog = join(dir, "agy-skill.jsonl");
-		writeFileSync(
-			agySkillLog,
-			`${JSON.stringify({
-				step_index: 1,
-				source: "MODEL",
-				type: "PLANNER_RESPONSE",
-				status: "DONE",
-				tool_calls: [{ name: "run_command", args: { CommandLine: '"quest skill yolo"' } }],
-			})}\n`,
-		);
-
-		const agyDelegateLog = join(dir, "agy-delegate.jsonl");
-		writeFileSync(
-			agyDelegateLog,
-			`${JSON.stringify({
-				step_index: 1,
-				source: "MODEL",
-				type: "PLANNER_RESPONSE",
-				status: "DONE",
-				tool_calls: [{ name: "mcp_t3-code_delegate_task", args: { task: '"run"' } }],
-			})}\n`,
-		);
-
-		const codexCoord = session("c-coord", { harness: "codex", files: [codexLog] });
-		const agySkillCoord = session("a-skill", { harness: "agy", files: [agySkillLog] });
-		const agyDelCoord = session("a-del", { harness: "agy", files: [agyDelegateLog] });
-		// A session that owns a PR or sits on a PR-less `quest/` branch still classifies as implementing.
-		const codexWriter = session("c-writer", { harness: "codex", files: [codexLog], start: at("10:00:00") });
-		const questBranchDelegator = session("c-quest-branch", {
-			harness: "codex",
-			files: [codexLog],
-			branches: [{ name: "quest/m0/wip", first: at("10:00:00"), last: at("10:10:00") }],
-		});
-		const pr = pull(20, "quest/m0/x", "10:30:00");
+	test("the role a session recorded wins over its branch and its parent's, and only a review's pin over it", () => {
+		const on = (name: string, extra: Partial<Session> = {}) =>
+			session(name, { branches: [{ name: "quest/m0/a", first: at("10:00:00"), last: at("10:10:00") }], ...extra });
+		// Writers that ran `/quest-review` on their own PR, and the reviewer seat one started.
+		const writer = on("writer", { start: at("10:00:00") });
+		const fixer = on("fixer", { start: at("11:00:00") });
+		const seat = on("seat", { harness: "codex" });
+		const reviewer = on("reviewer", { start: at("11:00:00") });
+		const planner = on("planner");
+		const coordinator = session("coordinator");
+		const child = session("child", { parent: "coordinator" });
+		const helper = session("helper", { parent: "planner" });
+		const sessions = [writer, fixer, seat, reviewer, planner, coordinator, child, helper];
+		const pr = pull(20, "quest/m0/a", "10:30:00");
+		const recorded: Record<string, Role> = {
+			writer: "implementing",
+			fixer: "iterating",
+			seat: "implementing",
+			reviewer: "reviewing",
+			planner: "planning",
+			coordinator: "coordinating",
+		};
 		const records = buildRecords({
 			repository: "acme/proj",
-			sessions: [codexCoord, agySkillCoord, agyDelCoord, codexWriter, questBranchDelegator],
-			own: new Map([[codexWriter, pr]]),
+			sessions,
+			own: new Map([writer, fixer, seat, reviewer].map((s) => [s, pr])),
+			pins: new Map([
+				["codex\0seat", { pull: pr.url, branch: "quest/m0/a", role: "reviewing" as const, origin: "acme/proj" }],
+			]),
 			waits: [],
-			emit: new Set([codexCoord, agySkillCoord, agyDelCoord, codexWriter, questBranchDelegator]),
+			emit: new Set(sessions),
 			since: 0,
+			role: (s) => recorded[s.id!] ?? null,
 		});
-		expect(records.get(codexCoord)).toMatchObject({ role: "coordinating", pulls: [] });
-		expect(records.get(agySkillCoord)).toMatchObject({ role: "coordinating", pulls: [], waits: null });
-		expect(records.get(agySkillCoord)!.turns).toBeUndefined();
-		expect(records.get(agyDelCoord)).toMatchObject({ role: "coordinating", pulls: [], waits: null });
-		expect(records.get(codexWriter)).toMatchObject({ role: "implementing", pulls: [20] });
-		expect(records.get(questBranchDelegator)).toMatchObject({ role: "implementing", pulls: [] });
+		expect(Object.fromEntries([...records].map(([s, r]) => [s.id, r.role]))).toEqual({
+			writer: "implementing",
+			fixer: "iterating",
+			seat: "reviewing",
+			reviewer: "reviewing",
+			planner: "planning",
+			// Recorded before it spawned anything on a PR.
+			coordinator: "coordinating",
+			// A coordinator hands out whole PRs, so its children take none of its role.
+			child: "interactive",
+			helper: "planning",
+		});
 	});
 
-	test("a coordinator keeps its workers' targets when it runs a separate review", () => {
-		const worker = (id: string, cmd: string, extra: Partial<Session> = {}) => {
-			const path = join(tempDir(), "worker.jsonl");
-			writeFileSync(
-				path,
-				line({
-					type: "response_item",
-					payload: {
-						type: "function_call",
-						name: "shell",
-						arguments: JSON.stringify({ command: ["sh", "-c", cmd] }),
-					},
-				}),
-			);
-			return session(id, { harness: "codex", files: [path], ...extra });
-		};
-		const parent = worker("parent", "quest review --pr 30");
-		const iter = worker("iter", "quest iterate 21", { parent: "parent" });
-		const start = worker("start", "quest ready 22", {
-			parent: "parent",
-			branches: [{ name: "quest/m0/y", first: at("10:00:00"), last: at("10:40:00") }],
-		});
-		const sessions = [parent, iter, start];
-		const records = sessionRecords({
+	test("with no recorded role, only descendants on PRs make a coordinator, and never one on its own branch", () => {
+		const branch = (name: string) => [{ name, first: at("10:00:00"), last: at("10:10:00") }];
+		const spawner = session("spawner");
+		const idle = session("idle", { parent: "spawner" });
+		const lead = session("lead");
+		const worker = session("worker", { parent: "lead" });
+		const wip = session("wip", { branches: branch("quest/m0/wip") });
+		const spike = session("spike", { parent: "wip" });
+		const sessions = [spawner, idle, lead, worker, wip, spike];
+		const records = buildRecords({
 			repository: "acme/proj",
 			sessions,
-			evidence: sessions,
-			pulls: [pull(21, "quest/m0/x", "09:30:00"), pull(22, "quest/m0/y", "10:30:00"), pull(30, "other", "09:00:00")],
+			own: new Map([worker, spike].map((s) => [s, pull(20, "quest/m0/x", "10:30:00")])),
 			waits: [],
-			since: 0,
 			emit: new Set(sessions),
+			since: 0,
 		});
-		expect(records.get(parent)).toMatchObject({ role: "coordinating", pulls: [21, 22] });
-		expect(records.get(iter)).toMatchObject({ role: "iterating", pulls: [21] });
-		expect(records.get(start)).toMatchObject({ role: "implementing", pulls: [22] });
-	});
-
-	test.each([
-		["quest ready 21 && quest iterate 21", "iterating", [21]],
-		["quest iterate --takeover 21", "iterating", [21]],
-		["quest iterate --takeover-ended 21", "iterating", [21]],
-		["quest iterate 21 token --hand-off", "interactive", []],
-		["quest iterate 21; quest ready 99", "iterating", []],
-		["quest review --size 5 --pr=https://github.com/Acme/Proj/pull/21", "reviewing", [21]],
-		["quest ready 21", "reviewing", [21]],
-		["quest skill plan; quest ready 21", "planning", [21]],
-		["quest start quest/m0/x.md", "implementing", []],
-		["quest review --base origin/main", "reviewing", []],
-		["quest iterate 21; quest review --base origin/main; quest ready 21", "iterating", [21]],
-		["quest skill review; quest iterate 21; quest ready 21", "reviewing", [21]],
-		["quest iterate https://github.com/else/proj/pull/21", "iterating", []],
-		["echo 'quest iterate 21'", "interactive", []],
-	] as const)("detached Codex command %s", (cmd, role, pulls) => {
-		const path = join(tempDir(), "rollout.jsonl");
-		writeFileSync(
-			path,
-			line({
-				type: "response_item",
-				payload: { type: "function_call", name: "exec_command", arguments: JSON.stringify({ cmd }) },
-			}),
-		);
-		const s = session("worker", { harness: "codex", files: [path] });
-		const build = () =>
-			sessionRecords({
-				repository: "acme/proj",
-				sessions: [s],
-				evidence: [s],
-				pulls: [pull(21, "quest/m0/x", "10:30:00")],
-				waits: [],
-				since: 0,
-				emit: new Set([s]),
-			}).get(s);
-		expect(build()).toMatchObject({ role, pulls });
-		s.repositories = ["other/project"];
-		expect(build()?.pulls).toEqual([]);
+		expect(Object.fromEntries([...records].map(([s, r]) => [s.id, r.role]))).toEqual({
+			spawner: "interactive",
+			idle: "interactive",
+			lead: "coordinating",
+			worker: "implementing",
+			wip: "implementing",
+			spike: "implementing",
+		});
 	});
 });

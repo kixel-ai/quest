@@ -73,7 +73,7 @@ const ESCAPES = `countIf(mature_7d) AS merged_7d, countIf(escaped_7d) AS escaped
 export const writers = (where: string) => `SELECT cell, size, harness, model, effort, count() AS prs, ${MERGED_COST},
 	if(countIf(reviewed) = 0, NULL, avgIf(first_round_findings, reviewed)) AS first_round_findings_per_pr,
 	if(countIf(reviewed) = 0, NULL, avgIf(rounds, reviewed)) AS rounds_per_pr,
-	100 * countIf(handed_back) / prs AS hand_back_pct, 100 * countIf(fell_through) / prs AS fall_through_pct, ${ESCAPES},
+	100 * countIf(fell_through) / prs AS fall_through_pct, ${ESCAPES},
 	(prs < ${THIN})::Bool AS thin
 	FROM ui_writer_pulls WHERE ${where} GROUP BY cell, size, harness, model, effort
 	ORDER BY size, harness, model, effort`;

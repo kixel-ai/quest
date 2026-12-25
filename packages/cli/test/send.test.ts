@@ -17,7 +17,6 @@ import { join } from "node:path";
 import {
 	type Heartbeat,
 	INGEST,
-	parseDecisions,
 	parseHeartbeat,
 	parseUpload,
 	REFERENCE_LINE,
@@ -26,7 +25,7 @@ import {
 } from "@kixel-ai/quest-core";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { agyHook, hook } from "../src/quest/hooks";
-import { ROUTING_AGE, saveRouting, saveStarted } from "../src/review/routing";
+import { ROUTING_AGE, reachBranch, readRole, saveRouting, saveStarted } from "../src/review/routing";
 import { diskResponseCache } from "../src/sys/response-cache";
 import { type FlushDependencies, flush, RECORDS_INTERVAL, schedule, startFlush } from "../src/telemetry/flush";
 import { catalogDigest } from "../src/telemetry/prices";
@@ -44,11 +43,9 @@ import {
 	writeFailure,
 } from "../src/telemetry/send";
 import type { Session } from "../src/telemetry/sessions";
-import { setupTelemetry } from "../src/telemetry/telemetry-config";
 import { ingestPath } from "../src/telemetry/tokens";
 import { run, tempDir } from "./fixture";
 import { configureIngest } from "./kixel-fakes";
-import { dialog, t3State } from "./t3";
 
 const URL_ = "https://kixel.example";
 const ENDPOINT = `${URL_}/ingest/records`;
@@ -259,40 +256,6 @@ const CULPRIT = {
 	body: "## Models\n\n- Size: M\n- Implementer: Claude Code, claude-opus-5-5, medium effort\n",
 };
 
-test.each(["t3/work", null])("a refused Codex iteration on %p still counts toward spend", async (branch) => {
-	const env = home();
-	const cwd = checkout();
-	const path = transcript();
-	const call = (payload: object) =>
-		`${JSON.stringify({ type: "response_item", timestamp: "2026-11-06T10:01:00Z", payload })}\n`;
-	appendFileSync(
-		path,
-		call({
-			type: "custom_tool_call",
-			name: "exec",
-			call_id: "a",
-			input:
-				'await tools.exec_command({cmd:"quest records route --size M --harness codex"}); await tools.exec_command({cmd:"quest iterate 3"})',
-		}) + call({ type: "custom_tool_call_output", call_id: "a", output: '{"exit_code":1,"output":"starter hold"}' }),
-	);
-	queue({ cwd, transcript: path, harness: "codex", session: "iter" }, env);
-	const iter = session("iter", branch ?? "", {
-		cwd,
-		harness: "codex",
-		files: [path],
-		cost: 61,
-		...(branch === null && { branches: [] }),
-	});
-	const { deps, uploads } = sender(env, 200, [iter]);
-	await sendPass(deps);
-	const { records } = parseUpload(uploads[0]!.body);
-	expect(records).toMatchObject([{ role: "iterating", pulls: [3], branch: "quest/m0/c" }]);
-	const spend = records
-		.filter((r) => r.role !== "coordinating" && r.pulls.includes(3))
-		.reduce((sum, r) => sum + r.cost, 0);
-	expect(spend).toBe(61);
-});
-
 const pending = (env: NodeJS.ProcessEnv) => readdirSync(join(env.XDG_STATE_HOME!, "quest", "records", "pending"));
 
 test.each([
@@ -421,9 +384,7 @@ test("the sender posts each queued session with its sub-agents, from its transcr
 		session("other", "quest/m0/a"),
 	];
 	const { deps, uploads, windows, selections } = sender(env, 200, sessions);
-	expect(await sendPass(deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 2, decisions: 0, refused: false },
-	]);
+	expect(await sendPass(deps)).toEqual([{ endpoint: ENDPOINT, repository: "acme/proj", records: 2, refused: false }]);
 	expect(windows).toEqual([new Date("2026-11-06T10:00:00Z")]);
 	expect(selections).toEqual([["s1"]]);
 	expect(uploads).toHaveLength(1);
@@ -509,16 +470,8 @@ test("a child in a deleted checkout borrows its repository from outside the targ
 	expect(parseUpload(pass.uploads[0]!.body).records.map((r) => r.session)).toEqual(["s1", "child"]);
 });
 
-/** A session's transcript file holding `text`. */
-function transcriptFile(text: string): string {
-	const path = join(tempDir(), "t.jsonl");
-	writeFileSync(path, text);
-	return path;
-}
-
-test("breaker outcomes survive an ingest flush without sharing evidence, even with decision consent", async () => {
+test("breaker outcomes survive an ingest flush", async () => {
 	const env = home();
-	await setupTelemetry({ decisions: true }, { env, say: () => {} });
 	const root = checkout();
 	const stopped = {
 		harness: "claude",
@@ -526,14 +479,13 @@ test("breaker outcomes survive an ingest flush without sharing evidence, even wi
 		start: Date.parse("2026-11-06T10:00:00Z"),
 		pull: "https://github.com/acme/proj/pull/3",
 		branch: "quest/m0/a",
-		privateEvidence: true as const,
 	};
 	queue({ ...stopped, session: "breaker", role: "breaking", breakerVerdict: "reproduced" }, env);
 	queue({ ...stopped, session: "ruling", role: "advising" }, env);
 	const { deps, uploads } = sender(
 		env,
 		200,
-		["breaker", "ruling"].map((id) => session(id, "quest/m0/a", { files: [askedTranscript()] })),
+		["breaker", "ruling"].map((id) => session(id, "quest/m0/a")),
 	);
 	await sendPass(deps);
 	const records = parseUpload(uploads[0]!.body).records;
@@ -689,14 +641,11 @@ test("a repository Kixel Quest serves is matched by the base its PRs open on, no
 	const env = home();
 	const root = checkout();
 	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
-	await setupTelemetry({ decisions: true }, { env, say: () => {} });
-	projectedDialog(env, root);
 	queue(stopped(root), env);
 	const pass = sender(env, 200, [session("s1", "quest/m0/a", { repositories: ["me/proj"] })]);
 	forkOfAcme(pass.deps);
-	decisionsAnswer(pass.deps, [{ refused: [] }]);
 	const [sent] = await sendPass(pass.deps);
-	expect(sent).toMatchObject({ repository: "acme/proj", records: 1, decisions: 2 });
+	expect(sent).toMatchObject({ repository: "acme/proj", records: 1 });
 });
 
 /** Make `me/proj` a fork of `acme/proj`, which keeps the quest tree, for `deps`' GitHub; returns the paths GitHub was asked. */
@@ -957,7 +906,7 @@ test("a token Kixel Quest refuses at GET /ingest/repositories drops the queue an
 			? new Response("", { status: 401 })
 			: fetch(input, init)) as typeof globalThis.fetch;
 	expect(await sendPass(refusing.deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 0, decisions: 0, refused: true },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 0, refused: true },
 	]);
 	expect(pending(env)).toEqual([]);
 	expect(queue(stopped(root), env)).toEqual({
@@ -1012,7 +961,7 @@ test("a failed upload stays queued and is said once; a refused token stops sendi
 
 	const refusing = sender(env, 403, [session("s1", "quest/m0/a")]);
 	expect(await sendPass(refusing.deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, decisions: 0, refused: true },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, refused: true },
 	]);
 	expect(pending(env)).toEqual([]);
 	expect(queue(stopped(root), env)).toEqual({
@@ -1097,9 +1046,7 @@ test("a session token-max no longer lists is dropped and said, without holding b
 	queue(stopped(root), env);
 	queue({ ...stopped(root), session: "gone" }, env);
 	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
-	expect(await sendPass(deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, decisions: 0, refused: false },
-	]);
+	expect(await sendPass(deps)).toEqual([{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, refused: false }]);
 	expect(parseUpload(uploads[0]!.body).records.map((r) => r.session)).toEqual(["s1"]);
 	expect(pending(env)).toEqual([]);
 	expect(queue(stopped(root), env).notices).toEqual([
@@ -1769,6 +1716,26 @@ test("a session whose checkout is deleted names the repository and PR it started
 	}
 });
 
+test("a session that took a fork's PR is recorded on it, never on a same-named branch's", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	saveStarted(env, "claude", "s1", {
+		origin: "acme/proj",
+		repositories: ["acme/proj"],
+		branch: "main",
+		transcript: transcript(),
+	});
+	const at = Date.parse("2026-11-06T10:10:00Z");
+	reachBranch(env, "claude", "s1", "patch-1", at, "https://github.com/Acme/proj/pull/40");
+	const own = opened(9, "patch-1", "2026-11-06T10:05:00Z");
+	const fork = opened(40, "patch-1", "2026-11-06T10:06:00Z");
+	fork.head.repo.full_name = "someone/proj";
+	const { deps, uploads } = sender(env, 200, [session("s1", "main", { files: [transcript()] })], () => {}, [fork, own]);
+	await sendPass(deps);
+	expect(parseUpload(uploads[0]!.body).records.map((r) => [r.session, r.pulls])).toEqual([["s1", [40]]]);
+});
+
 test("a session sent before a PR opened on the branch it started on is resent with that PR", async () => {
 	const env = home();
 	const root = checkout();
@@ -2214,400 +2181,6 @@ test("an agy agent's reported tokens outlast its own Stop hook's entry where tok
 	);
 });
 
-/** A transcript in which the session asked one question and the person took the recommendation a minute later. */
-function askedTranscript(): string {
-	const questions = [
-		{
-			question: "Which store?",
-			header: "Store",
-			multiSelect: false,
-			options: [{ label: "R2 (Recommended)" }, { label: "D1" }],
-		},
-	];
-	return transcriptFile(
-		`${[
-			{
-				type: "assistant",
-				timestamp: "2026-11-06T10:15:00Z",
-				message: { content: [{ type: "tool_use", id: "q", name: "AskUserQuestion", input: { questions } }] },
-			},
-			{
-				type: "user",
-				timestamp: "2026-11-06T10:16:00Z",
-				cwd: "/w",
-				message: { role: "user", content: [{ type: "tool_result", tool_use_id: "q", content: "answered" }] },
-				toolUseResult: { questions, answers: { "Which store?": "R2 (Recommended)" } },
-			},
-		]
-			.map((line) => JSON.stringify(line))
-			.join("\n")}\n`,
-	);
-}
-
-/** `deps` with Kixel Quest's `POST /decisions` answering each status of `answers` in turn, the last one repeating. */
-function decisionsAnswer(deps: SendDependencies, answers: (number | "malformed" | { refused: string[] })[]) {
-	const posts: { token: string; body: unknown }[] = [];
-	const fetch = deps.fetch;
-	deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-		if (String(input) !== `${URL_}/ingest/decisions`) return fetch(input, init);
-		expect(init?.redirect).toBe("error");
-		posts.push({
-			token: String((init!.headers as Record<string, string>).authorization),
-			body: parseDecisions(JSON.parse(String(init?.body))),
-		});
-		const answer = answers[Math.min(posts.length - 1, answers.length - 1)]!;
-		if (answer === "malformed") return new Response("{}", { status: 200 });
-		return typeof answer === "number"
-			? new Response("", { status: answer })
-			: new Response(JSON.stringify({ decisions: 1, refused: answer.refused }), { status: 200 });
-	}) as typeof globalThis.fetch;
-	return posts;
-}
-
-function projectedDialog(env: NodeJS.ProcessEnv, root: string) {
-	const state = join(env.T3CODE_HOME!, "userdata", "statev2.sqlite");
-	mkdirSync(join(env.T3CODE_HOME!, "userdata"));
-	t3State(state, root, [], undefined, "claudeAgent", "s1");
-	dialog(state, "d");
-	return state;
-}
-
-test("resuming a session preserves projected decision slots even during a T3 outage", async () => {
-	const env = home();
-	await setupTelemetry({ decisions: true }, { env, say: () => {} });
-	const root = checkout();
-	const state = projectedDialog(env, root);
-	const files: string[] = [];
-	const flush = async () => {
-		queue(stopped(root), env);
-		const { deps } = sender(env, 200, [session("s1", "wip/x", { files })]);
-		const posts = decisionsAnswer(deps, [{ refused: [] }]);
-		await sendPass(deps);
-		const rows = parseDecisions(posts[0]!.body).decisions;
-		return rows.map((d) => [d.dialogId, d.index, d.load.prompts]);
-	};
-	const projected = [
-		["d", 1, 1],
-		["d", 2, 2],
-	];
-	expect(await flush()).toEqual(projected);
-	files.push(askedTranscript());
-	expect(await flush()).toEqual([...projected, ["q", 3, 3]]);
-	writeFileSync(state, "unreadable");
-	expect(await flush()).toEqual([["q", 3, 3]]);
-	expect(queue(stopped(root), env).notices.join("\n")).toContain("T3");
-});
-
-test("the sender posts each session's asked decisions after its records, retrying a 5xx with the records", async () => {
-	const env = home();
-	await setupTelemetry({ decisions: true }, { env, say: () => {} });
-	queue(stopped(checkout()), env);
-	const { deps, uploads, clock } = sender(env, 200, [session("s1", "quest/m0/a", { files: [askedTranscript()] })]);
-	const posts = decisionsAnswer(deps, [503, { refused: [] }]);
-	await expect(sendPass(deps)).rejects.toThrow(`${URL_}/ingest/decisions answered 503`);
-	expect(pending(env)).toHaveLength(1);
-	clock.now += 60_000;
-	expect(await sendPass(deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, decisions: 1, refused: false },
-	]);
-	expect(uploads).toHaveLength(2);
-	expect(posts).toHaveLength(2);
-	expect(posts[1]).toEqual({
-		token: "Bearer secret",
-		body: {
-			decisions: [
-				expect.objectContaining({
-					repository: "acme/proj",
-					number: 7,
-					session: "s1",
-					index: 1,
-					title: "scope question",
-					actor: expect.objectContaining({
-						role: "implementing",
-						harness: "claude",
-						model: "m",
-						effort: "high",
-					}),
-					recommended: null,
-					picked: null,
-					answer: "agreed",
-					load: { prompts: 1, waiting: 0, answerMs: 60_000 },
-					// The quest that queued the stop names the rules.
-					rulesVersion: "dev",
-				}),
-			],
-		},
-	});
-	expect(pending(env)).toEqual([]);
-});
-
-test("the sender posts each Agent: entry its session introduced into a PR body it posted as one unasked decision", async () => {
-	const env = home();
-	await setupTelemetry({ decisions: true }, { env, say: () => {} });
-	queue(stopped(checkout()), env);
-	const lines = [
-		// The session read an entry another session already posted, which it carries without claiming.
-		{
-			type: "user",
-			timestamp: "2026-11-06T10:20:00Z",
-			message: {
-				role: "user",
-				content: [
-					{
-						type: "tool_result",
-						tool_use_id: "v",
-						content: "## Decisions\n\n- Agent: kept the old flag\n",
-					},
-				],
-			},
-		},
-		{
-			type: "assistant",
-			timestamp: "2026-11-06T10:21:00Z",
-			message: {
-				content: [
-					{
-						type: "tool_use",
-						id: "e",
-						name: "Bash",
-						input: {
-							command:
-								"gh pr edit 7 --body \"$(cat <<'EOF'\n## Decisions\n\n- Agent: kept the old flag\n- Agent: named the new one plainly\nEOF\n)\"",
-						},
-					},
-				],
-			},
-		},
-	];
-	const transcript = `${readFileSync(askedTranscript(), "utf8") + lines.map((line) => JSON.stringify(line)).join("\n")}\n`;
-	const { deps } = sender(env, 200, [session("s1", "quest/m0/a", { files: [transcriptFile(transcript)] })]);
-	const posts = decisionsAnswer(deps, [{ refused: [] }]);
-	expect(await sendPass(deps)).toEqual([expect.objectContaining({ records: 1, decisions: 2 })]);
-	expect((posts[0]!.body as { decisions: unknown[] }).decisions).toEqual([
-		expect.objectContaining({
-			number: 7,
-			index: 1,
-			surfaced: true,
-			category: "scope",
-		}),
-		// Indexed apart from the asked one, so neither replaces the other.
-		expect.objectContaining({
-			number: 7,
-			session: "s1",
-			index: 1,
-			at: "2026-11-06T10:21:00.000Z",
-			title: "local-choice entry",
-			category: "local-choice",
-			surfaced: false,
-			answer: null,
-			load: { prompts: 1, waiting: 0, answerMs: null },
-		}),
-	]);
-	expect(JSON.stringify(posts)).not.toContain("flag");
-	expect(JSON.stringify(posts)).not.toContain("plainly");
-});
-
-test("a failed read of the PRs' body history backs the group off before anything is sent, so nothing goes twice", async () => {
-	const env = home();
-	await setupTelemetry({ decisions: true }, { env, say: () => {} });
-	const root = checkout();
-	queue(stopped(root), env);
-	const { deps, uploads, clock } = sender(env, 200, [session("s1", "quest/m0/a", { files: [askedTranscript()] })]);
-	const github = deps.github;
-	let history = 422;
-	deps.github = () => {
-		const base = github();
-		return {
-			...base,
-			fetch: (async (input: string | URL | Request, init?: RequestInit) =>
-				new URL(String(input)).pathname === "/graphql" && history !== 200
-					? new Response("", { status: history })
-					: (base.fetch as typeof fetch)(input, init)) as typeof fetch,
-		};
-	};
-	const posts = decisionsAnswer(deps, [{ refused: [] }]);
-	await expect(sendPass(deps)).rejects.toThrow();
-	expect(uploads).toHaveLength(0);
-	expect(posts).toEqual([]);
-	expect(pending(env)).toHaveLength(1);
-	history = 200;
-	clock.now += 60_000;
-	expect(await sendPass(deps)).toEqual([expect.objectContaining({ records: 1, decisions: 1, refused: false })]);
-	expect(uploads).toHaveLength(1);
-	expect(posts).toHaveLength(1);
-	expect(pending(env)).toEqual([]);
-});
-
-test("a permanent decision refusal is reported once without holding records", async () => {
-	const env = home();
-	await setupTelemetry({ decisions: true }, { env, say: () => {} });
-	const root = checkout();
-	const pass = async (answer: number | { refused: string[] }, files = [askedTranscript()]) => {
-		queue(stopped(root), env);
-		const { deps } = sender(env, 200, [session("s1", "quest/m0/a", { files })]);
-		decisionsAnswer(deps, [answer]);
-		const sent = await sendPass(deps);
-		expect(sent).toEqual([expect.objectContaining({ records: 1, refused: false })]);
-		expect(pending(env)).toEqual([]);
-		return queue(stopped(root), env).notices.join("\n");
-	};
-	expect(await pass(404)).toContain("refused acme/proj's decisions (404)");
-	expect(await pass(404)).not.toContain("refused acme/proj's decisions");
-	expect(await pass({ refused: [] }, [transcriptFile('{"type":"user","human"\n')])).toContain(
-		"claude session s1 was sent without its decisions",
-	);
-	// The token still works.
-	expect(existsSync(join(env.XDG_STATE_HOME!, "quest", "records", "refused"))).toBe(false);
-});
-
-test("decisions are posted only while the host's decision consent is on, with no PR body history read without it", async () => {
-	const env = home();
-	const root = checkout();
-	const sent = async (stage: string) => {
-		queue(stopped(root), env);
-		const { deps } = sender(env, 200, [session("s1", "quest/m0/a", { files: [askedTranscript()] })]);
-		const github = deps.github;
-		let graphql = 0;
-		deps.github = () => {
-			const base = github();
-			return {
-				...base,
-				fetch: (async (input: string | URL | Request, init?: RequestInit) => {
-					if (new URL(String(input)).pathname === "/graphql") graphql++;
-					return (base.fetch as typeof fetch)(input, init);
-				}) as typeof fetch,
-			};
-		};
-		const posts = decisionsAnswer(deps, [{ refused: [] }]);
-		const [pass] = await sendPass(deps);
-		return { stage, records: pass!.records, decisions: pass!.decisions, posts: posts.length, graphql };
-	};
-	// No consent yet: records only.
-	expect(await sent("declined")).toEqual({ stage: "declined", records: 1, decisions: 0, posts: 0, graphql: 0 });
-	await setupTelemetry({ decisions: true }, { env, say: () => {} });
-	const agreed = await sent("agreed");
-	expect([agreed.records, agreed.decisions, agreed.posts]).toEqual([1, 1, 1]);
-	expect(agreed.graphql).toBeGreaterThan(0);
-	// Opting out stops the next pass's decisions.
-	await setupTelemetry({ decisions: false }, { env, say: () => {} });
-	expect(await sent("opted out")).toEqual({ stage: "opted out", records: 1, decisions: 0, posts: 0, graphql: 0 });
-});
-
-test("decisions stop when consent changes during an upload", async () => {
-	const env = home();
-	await setupTelemetry({ decisions: true }, { env, say: () => {} });
-	const root = checkout();
-	let graphql = 0;
-	let n = 0;
-	// A new session each pass, so no decision of the last is cached with its PR's history.
-	const pass = async () => {
-		const id = `s${++n}`;
-		queue({ ...stopped(root), session: id }, env);
-		const { deps } = sender(
-			env,
-			200,
-			[session(id, "quest/m0/a", { files: [askedTranscript()] })],
-			() => {},
-			[],
-			["acme/proj"],
-		);
-		const github = deps.github;
-		deps.github = () => {
-			const base = github();
-			return {
-				...base,
-				fetch: (async (input: string | URL | Request, init?: RequestInit) => {
-					if (new URL(String(input)).pathname === "/graphql") graphql++;
-					return (base.fetch as typeof fetch)(input, init);
-				}) as typeof fetch,
-			};
-		};
-		{
-			const upload = deps.fetch;
-			deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-				const response = await upload(input, init);
-				if (String(input) === ENDPOINT) await setupTelemetry({ decisions: false }, { env, say: () => {} });
-				return response;
-			}) as typeof globalThis.fetch;
-		}
-		const posts = decisionsAnswer(deps, [{ refused: [] }]);
-		const [sent] = await sendPass(deps);
-		expect(sent!.decisions).toBe(0);
-		return posts.length;
-	};
-	// The decisions were built before the consent went, but are not posted.
-	expect(await pass()).toBe(0);
-	expect(graphql).toBeGreaterThan(0);
-	graphql = 0;
-	expect(await pass()).toBe(0);
-	expect(graphql).toBe(0);
-});
-
-test.each([false, true])(
-	"a decision post over Kixel Quest's size limit is split (opt-out after the first: %p)",
-	async (optOut) => {
-		const env = home();
-		await setupTelemetry({ decisions: true }, { env, say: () => {} });
-		queue(stopped(checkout()), env);
-		const long = "x".repeat(150);
-		const many = Array.from({ length: 6000 }, (_, i) => ({
-			question: `${long} ${i}?`,
-			header: "H",
-			multiSelect: false,
-			options: [{ label: `${long} (Recommended)` }],
-		}));
-		const path = transcriptFile(
-			`${[
-				{
-					type: "assistant",
-					timestamp: "2026-11-06T10:05:00Z",
-					message: {
-						content: [{ type: "tool_use", id: "q", name: "AskUserQuestion", input: { questions: many } }],
-					},
-				},
-				{
-					type: "user",
-					timestamp: "2026-11-06T10:06:00Z",
-					cwd: "/w",
-					message: {
-						role: "user",
-						content: [{ type: "tool_result", tool_use_id: "q", content: "answered" }],
-					},
-					toolUseResult: {
-						questions: many,
-						answers: Object.fromEntries(many.map((q) => [q.question, `${long} (Recommended)`])),
-					},
-				},
-			]
-				.map((line) => JSON.stringify(line))
-				.join("\n")}\n`,
-		);
-		const { deps } = sender(env, 200, [session("s1", "quest/m0/a", { files: [path] })]);
-		// A malformed answer to one post is said, and the rest are still sent.
-		const posts = decisionsAnswer(deps, ["malformed", { refused: [] }]);
-		if (optOut) {
-			const post = deps.fetch;
-			deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-				const response = await post(input, init);
-				if (String(input) === `${URL_}/ingest/decisions`)
-					await setupTelemetry({ decisions: false }, { env, say: () => {} });
-				return response;
-			}) as typeof globalThis.fetch;
-		}
-		const [sent] = await sendPass(deps);
-		if (optOut) {
-			// Withdrawn while the first post was in flight: the rest are not sent, nor counted.
-			expect(posts).toHaveLength(1);
-			expect(sent!.decisions).toBeLessThan(6000);
-			return;
-		}
-		expect(posts.length).toBeGreaterThan(1);
-		const sizes = posts.map((p) => JSON.stringify(p.body).length);
-		expect(Math.max(...sizes)).toBeLessThan(1024 * 1024);
-		expect(posts.flatMap((p) => (p.body as { decisions: unknown[] }).decisions)).toHaveLength(6000);
-	},
-);
-
 test.each([
 	{
 		flags: ["--passed", "codex/gpt-6.2-sol/xhigh=logged-out", "--passed", "agy/gemini-4-neon/high=missing"],
@@ -2688,6 +2261,50 @@ test.each([
 	},
 );
 
+test("a session's recorded role, with or without a routing, is the one its record carries", async () => {
+	const env = home();
+	const cwd = checkout();
+	const route = (...flags: string[]) => run("--root", cwd, "records", "route", ...flags);
+	const routing = ["--size", "M", "--harness", "claude", "--model", "claude-opus-5-5", "--effort", "medium"];
+	stubEnv("XDG_STATE_HOME", env.XDG_STATE_HOME);
+	stubEnv("ANTIGRAVITY_CONVERSATION_ID", undefined);
+	stubEnv("CLAUDE_CODE_SESSION_ID", undefined);
+	stubEnv("CODEX_THREAD_ID", undefined);
+	try {
+		expect(route("--role", "planning").stderr).toContain("the environment names no agent session");
+		stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+		expect(route("--role", "planning").stderr).toContain("with the Quest hook installed");
+		// Its hook names a Claude Code session even where a Codex one started it.
+		stubEnv("CODEX_THREAD_ID", "outer");
+		expect(route("--role", "planning").stderr).toContain("sessions of claude and codex");
+		for (const flags of [
+			["--role", "coordinating", "--claude-session", "s1"],
+			[...routing, "--role", "iterating", "--claude-session", "sub"],
+			[...routing, "--claude-session", "plain"],
+		])
+			expect(route(...flags)).toEqual({ code: 0, stdout: "", stderr: "" });
+		for (const flags of [[], ["--size", "M"], ["--role", "planning", "--size", "M"], ["--role", "breaking"]])
+			expect(route(...flags, "--claude-session", "s1").code).toBe(2);
+		stubEnv("CLAUDE_CODE_SESSION_ID", undefined);
+		stubEnv("CODEX_THREAD_ID", undefined);
+		stubEnv("ANTIGRAVITY_CONVERSATION_ID", "c1");
+		expect(route("--role", "reviewing").code).toBe(0);
+		expect(readRole(env, "agy", "c1")).toBe("reviewing");
+	} finally {
+		unstubAllEnvs();
+	}
+	queue(stopped(cwd), env);
+	const tree = ["sub", "plain"].map((id) => session(id, "quest/m0/a", { parent: "s1" }));
+	const { deps, uploads } = sender(env, 200, [session("s1", "main"), ...tree]);
+	await sendPass(deps);
+	const records = parseUpload(uploads[0]!.body).records;
+	expect(Object.fromEntries(records.map((r) => [r.session, [r.role, r.routing?.size ?? null]]))).toEqual({
+		s1: ["coordinating", null],
+		sub: ["iterating", "M"],
+		plain: ["implementing", "M"],
+	});
+});
+
 test("invalid routing fails at its source, with a review seat still queued", () => {
 	const env = home();
 	const routing: Routing = {
@@ -2761,32 +2378,27 @@ test("the sender's hourly heartbeat names each session it saw end, once, and bea
 	expect(beats).toHaveLength(sent);
 });
 
-test("ingest posts records and opted-in decisions with the static token while transcripts stay local", async () => {
+test("ingest posts records with the static token while transcripts stay local", async () => {
 	const env = home();
 	env.QUEST_INGEST_URL = URL_;
 	env.QUEST_INGEST_TOKEN = "static";
 	const root = checkout();
-	for (const enabled of [undefined, true, false]) {
-		if (enabled !== undefined) await setupTelemetry({ decisions: enabled }, { env, say: () => {} });
-		queue(stopped(root), env);
-		const { deps, asked } = sender(env, 200, [session("s1", "quest/m0/a", { files: [askedTranscript()] })]);
-		const worker = deps.fetch;
-		const posted: string[] = [];
-		deps.fetch = (async (input, init) => {
-			if (String(input) === `${URL_}/ingest/repositories`) return worker(input, init);
-			expect(new Headers(init?.headers).get("authorization")).toBe("Bearer static");
-			expect(init?.method).toBe("POST");
-			posted.push(new URL(String(input)).pathname);
-			// Records carry the ID of the repository the sender resolved their name to.
-			if (String(input).endsWith("/ingest/records"))
-				expect(parseUpload(JSON.parse(String(init?.body))).repositoryId).toBe(1001);
-			return Response.json({ rows: {} });
-		}) as typeof fetch;
-		const [sent] = await sendPass(deps);
-		expect(sent?.decisions).toBe(enabled ? 1 : 0);
-		expect(posted).toEqual(enabled ? ["/ingest/records", "/ingest/decisions"] : ["/ingest/records"]);
-		expect(asked).toEqual(["Bearer static"]);
-	}
+	queue(stopped(root), env);
+	const { deps, asked } = sender(env, 200, [session("s1", "quest/m0/a", { files: [transcript()] })]);
+	const worker = deps.fetch;
+	const posted: string[] = [];
+	deps.fetch = (async (input, init) => {
+		if (String(input) === `${URL_}/ingest/repositories`) return worker(input, init);
+		expect(new Headers(init?.headers).get("authorization")).toBe("Bearer static");
+		expect(init?.method).toBe("POST");
+		posted.push(new URL(String(input)).pathname);
+		// Records carry the ID of the repository the sender resolved their name to.
+		expect(parseUpload(JSON.parse(String(init?.body))).repositoryId).toBe(1001);
+		return Response.json({ rows: {} });
+	}) as typeof fetch;
+	await sendPass(deps);
+	expect(posted).toEqual(["/ingest/records"]);
+	expect(asked).toEqual(["Bearer static"]);
 });
 
 test("records carry the quest version their stop queued, sub-agents their nearest ancestor's", async () => {
@@ -2993,20 +2605,19 @@ test("ingest record posts fill up to the size limit exactly, leave out only a re
 	expect(all.refused?.records.size).toBe(3);
 });
 
-test("a refused ingest post drops only its own sessions, and the stored ones still send their decisions", async () => {
-	const ingestEnv = async () => {
+test("a refused ingest post drops only its own sessions", async () => {
+	const ingestEnv = () => {
 		const env = home();
 		env.QUEST_INGEST_URL = URL_;
 		env.QUEST_INGEST_TOKEN = "static";
-		await setupTelemetry({ decisions: true }, { env, say: () => {} });
 		return env;
 	};
 	const sessions = [
-		session("s1", "quest/m0/a", { files: [askedTranscript()] }),
-		session("s2", "fix/sub", { parent: "s1", files: [askedTranscript()] }),
+		session("s1", "quest/m0/a", { files: [transcript()] }),
+		session("s2", "fix/sub", { parent: "s1", files: [transcript()] }),
 	];
 	// One session's post, sized first, sets a limit that fits one record and not two.
-	const probe = await ingestEnv();
+	const probe = ingestEnv();
 	queue(stopped(checkout()), probe);
 	const sized = sender(probe, 200, [sessions[0]!]);
 	let one = 0;
@@ -3018,20 +2629,15 @@ test("a refused ingest post drops only its own sessions, and the stored ones sti
 	await sendPass(sized.deps);
 	expect(one).toBeGreaterThan(0);
 
-	const env = await ingestEnv();
+	const env = ingestEnv();
 	const root = checkout();
 	queue(stopped(root), env);
 	const { deps } = sender(env, 200, sessions);
 	const worker = deps.fetch;
 	const posted: string[] = [];
-	const decided: string[] = [];
 	deps.fetch = (async (input, init) => {
 		if (String(input) === `${URL_}/ingest/repositories`) return worker(input, init);
 		const body = JSON.parse(String(init?.body));
-		if (String(input).endsWith("/decisions")) {
-			decided.push(...new Set<string>(body.decisions.map((d: { session: string }) => d.session)));
-			return Response.json({ rows: {} });
-		}
 		const sessions = body.records.map((r: { session: string }) => r.session);
 		posted.push(...sessions);
 		return sessions.includes("s1") ? new Response("bad record", { status: 400 }) : Response.json({ rows: {} });
@@ -3046,9 +2652,8 @@ test("a refused ingest post drops only its own sessions, and the stored ones sti
 		records.limit = limit;
 	}
 	expect(posted.sort()).toEqual(["s1", "s2"]);
-	expect(decided).toEqual(["s2"]);
 	expect(remembered(env)).toEqual(["s1"]);
-	expect(sent).toEqual([expect.objectContaining({ records: 1, decisions: 1, refused: false })]);
+	expect(sent).toEqual([expect.objectContaining({ records: 1, refused: false })]);
 	expect(pending(env)).toEqual([]);
 	expect(queue({ ...stopped(root), session: "s3" }, env).notices).toEqual([
 		expect.stringContaining(`${URL_}/ingest/records refused 1 session records (400); dropped: bad record`),

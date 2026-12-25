@@ -83,9 +83,8 @@ prints what it changed.
 
 Setup asks about host metrics on a terminal. Use `quest setup --reconfigure`
 to answer again, or pass `--host-metrics` or `--no-host-metrics`. Disabling
-metrics deletes their local queue and logs. Use `--decisions` or
-`--no-decisions` for decision records. Both preferences default off and
-survive `quest setup --remove`. Transcripts stay local.
+metrics deletes their local queue and logs. The preference defaults off and
+survives `quest setup --remove`. Transcripts stay local.
 
 For uploads, set `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` for hooks and
 flushes, or leave both unset and store `{"url":"https://…","token":"…"}`

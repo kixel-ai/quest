@@ -246,8 +246,6 @@ export interface Health {
 		escapeRate: EscapeRate;
 		/** Informational: the queue check alone degrades on queue snapshots. */
 		streams: { ok: true; streams: StreamReport[] } | { ok: true; error: string };
-		/** Informational per-model throughput degradation. */
-		modelThroughput: { ok: true; models: ModelThroughput[] } | { ok: true; error: string };
 		/** Informational: top-level target-role sessions reaching the shared 7-day cost p98 and, unless coordinating, their role's 28-day one. */
 		runawaySessions: RunawaySessions;
 		/** Informational: models whose last day's sessions cost $0 for want of a catalog price, hiding them from spend checks. */
@@ -368,16 +366,6 @@ export type RunawaySessions =
 			sessions: RunawaySession[];
 	  }
 	| { ok: true; error: string };
-
-export interface ModelThroughput {
-	model: string;
-	status: "ok" | "degraded" | "insufficient-data";
-	degradedSince: string | null;
-	recent: { sessions: number; throughput: number | null; p50DurationMs: number | null };
-	baseline: { sessions: number; throughput: number | null; p50DurationMs: number | null };
-	topHosts: string[];
-	freshness: string | null;
-}
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -1067,51 +1055,6 @@ export async function alertEscalations(
 	};
 }
 
-async function modelThroughput(
-	readonly: Connection,
-	signal: AbortSignal,
-): Promise<Health["checks"]["modelThroughput"]> {
-	type Row = {
-		model: string;
-		status: ModelThroughput["status"];
-		degraded_since: string | null;
-		recent_sessions: string;
-		baseline_sessions: string;
-		recent_throughput: number | null;
-		baseline_throughput: number | null;
-		recent_p50: number | null;
-		baseline_p50: number | null;
-		top_hosts: string[];
-		latest_at: string | null;
-	};
-	const rows = await select<Row>(
-		readonly,
-		`SELECT model,status,toUnixTimestamp(degraded_since) * 1000 degraded_since,recent_sessions,baseline_sessions,recent_throughput,baseline_throughput,recent_p50,baseline_p50,top_hosts,toUnixTimestamp64Milli(latest_at) latest_at FROM v_model_throughput ORDER BY model`,
-		{},
-		signal,
-	);
-	return {
-		ok: true,
-		models: rows.map((row) => ({
-			model: row.model,
-			status: row.status,
-			degradedSince: row.degraded_since === null ? null : new Date(Number(row.degraded_since)).toISOString(),
-			recent: {
-				sessions: Number(row.recent_sessions),
-				throughput: row.recent_throughput,
-				p50DurationMs: row.recent_p50,
-			},
-			baseline: {
-				sessions: Number(row.baseline_sessions),
-				throughput: row.baseline_throughput,
-				p50DurationMs: row.baseline_p50,
-			},
-			topHosts: row.top_hosts,
-			freshness: row.latest_at === null ? null : new Date(Number(row.latest_at)).toISOString(),
-		})),
-	};
-}
-
 function webhookRedelivery(state: RedeliveryState): Health["checks"]["webhookRedelivery"] {
 	switch (state.status) {
 		case "unconfigured":
@@ -1158,64 +1101,47 @@ export async function handleHealth(
 		error: message(error),
 	});
 	const policy = streamPolicy(config, at);
-	const [
-		clickhouse,
-		beats,
-		caches,
-		reviewed,
-		backlog,
-		streaks,
-		spend,
-		escapes,
-		reports,
-		speeds,
-		runaway,
-		unpriced,
-		escalated,
-	] = await Promise.all([
-		select(query.readonly, "SELECT 1", {}, signal).then(() => ({ ok: true as const }), failed),
-		heartbeats(query.readonly, config, threshold, at, signal).catch((error: unknown) => ({
-			...failed(error),
-			ok: config.expectedHosts.length === 0,
-		})),
-		cacheHitRate(query.readonly, signal).catch(failed),
-		reviewSessions(query.readonly, threshold, at, signal).catch(failed),
-		policy.disabled.includes("queue_snapshots")
-			? { ok: true as const, status: "disabled" as const }
-			: queue(query.readonly, config.queueStallMinutes, at, signal).catch(failed),
-		workflowRedStreaks(query.readonly, at, signal).catch((error: unknown) => ({
-			ok: true as const,
-			error: message(error),
-		})),
-		spendAnomaly(query.readonly, at, signal).catch((error: unknown) => ({
-			ok: true as const,
-			error: message(error),
-		})),
-		escapeRate(query.readonly, at, signal).catch((error: unknown) => ({
-			ok: true as const,
-			error: message(error),
-		})),
-		streams(query.readonly, policy, signal).then(
-			(list) => ({ ok: true as const, streams: list }),
-			(error: unknown) => ({ ok: true as const, error: message(error) }),
-		),
-		modelThroughput(query.readonly, signal).catch((error: unknown) => ({
-			ok: true as const,
-			error: message(error),
-		})),
-		runawaySessions(query.readonly, signal, at).catch((error: unknown) => ({
-			ok: true as const,
-			error: message(error),
-		})),
-		unpricedModels(query.readonly, at, signal).catch((error: unknown) => ({
-			ok: true as const,
-			error: message(error),
-		})),
-		alertEscalations(query.readonly, at, signal).catch((error: unknown) => ({
-			ok: true as const,
-			error: message(error),
-		})),
-	]);
+	const [clickhouse, beats, caches, reviewed, backlog, streaks, spend, escapes, reports, runaway, unpriced, escalated] =
+		await Promise.all([
+			select(query.readonly, "SELECT 1", {}, signal).then(() => ({ ok: true as const }), failed),
+			heartbeats(query.readonly, config, threshold, at, signal).catch((error: unknown) => ({
+				...failed(error),
+				ok: config.expectedHosts.length === 0,
+			})),
+			cacheHitRate(query.readonly, signal).catch(failed),
+			reviewSessions(query.readonly, threshold, at, signal).catch(failed),
+			policy.disabled.includes("queue_snapshots")
+				? { ok: true as const, status: "disabled" as const }
+				: queue(query.readonly, config.queueStallMinutes, at, signal).catch(failed),
+			workflowRedStreaks(query.readonly, at, signal).catch((error: unknown) => ({
+				ok: true as const,
+				error: message(error),
+			})),
+			spendAnomaly(query.readonly, at, signal).catch((error: unknown) => ({
+				ok: true as const,
+				error: message(error),
+			})),
+			escapeRate(query.readonly, at, signal).catch((error: unknown) => ({
+				ok: true as const,
+				error: message(error),
+			})),
+			streams(query.readonly, policy, signal).then(
+				(list) => ({ ok: true as const, streams: list }),
+				(error: unknown) => ({ ok: true as const, error: message(error) }),
+			),
+			runawaySessions(query.readonly, signal, at).catch((error: unknown) => ({
+				ok: true as const,
+				error: message(error),
+			})),
+			unpricedModels(query.readonly, at, signal).catch((error: unknown) => ({
+				ok: true as const,
+				error: message(error),
+			})),
+			alertEscalations(query.readonly, at, signal).catch((error: unknown) => ({
+				ok: true as const,
+				error: message(error),
+			})),
+		]);
 	const checks: Health["checks"] = {
 		clickhouse,
 		heartbeats: beats,
@@ -1227,7 +1153,6 @@ export async function handleHealth(
 		spendAnomaly: spend,
 		escapeRate: escapes,
 		streams: reports,
-		modelThroughput: speeds,
 		runawaySessions: runaway,
 		unpricedModels: unpriced,
 		alertEscalations: escalated,

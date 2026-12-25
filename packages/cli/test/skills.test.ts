@@ -227,7 +227,7 @@ test("yolo takes hosts from quest next, reserves only at dispatch, and pastes th
 	expect(body).toMatch(
 		/gate admit --try` there even when `ready` is false; dispatch only on admit, else start a waiter/,
 	);
-	expect(body).toContain("`quest models <size> --route`, adding `--passed <entry>=<reason>`");
+	expect(body).toContain("`quest models <size> --route`, adding its `--role`");
 	expect(body).toContain("1 active");
 	// The command owns the ranking.
 	expect(body).not.toMatch(/--probe|runningCpu|headroom|remainingPercent/);

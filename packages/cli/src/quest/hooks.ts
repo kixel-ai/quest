@@ -10,11 +10,11 @@ import { dirname, join } from "node:path";
 import { programName, questCommand, type Repository, shellScript, simpleCommands, unwrap } from "@kixel-ai/quest-core";
 import { readRemote, remoteRepository } from "../pr/github";
 import { compactedLoop, logCompaction, resumeCommand } from "../pr/loop";
-import { reachBranch, readStarted, saveRouting, saveStarted } from "../review/routing";
+import { reachBranch, readStarted, saveStarted } from "../review/routing";
 import { git } from "../sys/git";
 import { version } from "../sys/version";
 import { isCachedRunawaySession } from "../telemetry/health";
-import { type RouteOptions, routeCommand, routeOptions } from "../telemetry/route-command";
+import { type RouteOptions, routeCommand, routeOptions, saveRoute } from "../telemetry/route-command";
 import { queue } from "../telemetry/send";
 import { languageContext } from "./context";
 import { attended, broken, checkoutRoot, pinPush, questRoot, runningTasks, type StopInput } from "./rules";
@@ -755,9 +755,10 @@ function codexRoute(
 				.filter(Boolean),
 			{ from: "user" },
 		);
-		const routing = routeOptions(parser.opts<RouteOptions>());
-		if (routing.picked.harness !== "codex") throw new Error("a Codex routing call must give --harness codex");
-		saveRouting(env, "codex", session, routing);
+		const route = routeOptions(parser.opts<RouteOptions>());
+		if (route.routing !== null && route.routing.picked.harness !== "codex")
+			throw new Error("a Codex routing call must give --harness codex");
+		saveRoute(env, "codex", session, route);
 		return {
 			permissionDecision: "allow",
 			updatedInput: { ...input, command: "echo 'Quest recorded session routing.'" },

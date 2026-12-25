@@ -606,7 +606,8 @@ test("each entry carries the command its session records, with the arm on the fi
 	const listed = models.WRITERS.S;
 	expect(starts(docs)[0]!.models.map(({ routeCommand }) => routeCommand)).toEqual(
 		listed.map(
-			(each) => `quest records route --size S --harness ${each.harness} --model ${each.model} --effort ${each.effort}`,
+			(each) =>
+				`quest records route --size S --harness ${each.harness} --model ${each.model} --effort ${each.effort} --role implementing`,
 		),
 	);
 	spyOn(models, "questWriters").mockReturnValue({ role: "code", arm: "B", cohort: "s-try", models: listed });
@@ -621,10 +622,13 @@ test("a routing command parses back to the decision it names", () => {
 		{ ...first!, reason: "limited" as const },
 		{ ...second!, reason: "logged-out" as const },
 	];
-	const line = routeLine("M", third!, { passed });
+	const line = routeLine("M", third!, { role: "iterating", passed });
 	const command = routeCommand().action(() => {});
 	command.parse(line.split(" ").slice(3), { from: "user" });
-	expect(routeOptions(command.opts())).toEqual({ size: "M", picked: third!, arm: null, cohort: null, passed });
+	expect(routeOptions(command.opts())).toEqual({
+		routing: { size: "M", picked: third!, arm: null, cohort: null, passed },
+		role: "iterating",
+	});
 });
 
 const GiB = 2 ** 30;
@@ -738,7 +742,7 @@ test("a host runs the first entry it can, naming those passed over, and ranks be
 		["full", 0],
 	]);
 	expect(ranked[1]!.routeCommand).toBe(
-		`quest records route --size S --harness codex --model ${astra!.model} --effort ${astra!.effort} --passed claude/${opus!.model}/${opus!.effort}=limited`,
+		`quest records route --size S --harness codex --model ${astra!.model} --effort ${astra!.effort} --role implementing --passed claude/${opus!.model}/${opus!.effort}=limited`,
 	);
 	expect(excluded).toHaveLength(1);
 	// Antigravity's small quota spreads its work: the most left first, then unknown.

@@ -34,6 +34,7 @@ import { type WaitTarget, WaitTimeout, waitForActivity, waitForDecisions, waitFo
 import { logWait, pullWaitKind } from "../pr/waits";
 import { GitHubWrites } from "../pr/writes";
 import { queueMerge } from "../review/queue";
+import { dropTaken, noteBranch } from "../review/routing";
 import { interrupts } from "../sys/interrupt";
 import { version } from "../sys/version";
 import { runawaySessionSignal } from "../telemetry/health";
@@ -214,7 +215,7 @@ export function registerStatus(cli: Cli): void {
 
 /** Register `quest iterate`. */
 export function registerIterate(cli: Cli): void {
-	const { ends, located, print, program, record, settle } = cli;
+	const { ends, located, print, program, record, settle, warn } = cli;
 	program
 		.command("iterate")
 		.summary("Take a PR to work on it, such as to settle its decisions, fix CI and review findings, and push")
@@ -246,24 +247,29 @@ export function registerIterate(cli: Cli): void {
 				if (options.takeover && options.takeoverEnded)
 					throw new InputError("--takeover cannot be combined with --takeover-ended");
 				if (options.handOff && token === undefined) throw new InputError("--hand-off needs the hold token");
-				let repositoryId: number | null = null;
+				let held: { url: string; repositoryId: number; branch: string } | null = null;
 				const work = located(value).then(async ({ pull, writes }) => ({
 					pull,
 					hold: await writes.hold(pull, token ?? null, {
 						takeover: options.takeover,
 						ended: options.takeoverEnded ? ends : undefined,
 						interruptQueue: options.interruptQueue,
-						taken: (id) => (repositoryId = id),
+						taken: (taken) => (held = taken),
 					}),
 				}));
 				settle(work, async ({ pull, hold }) => {
+					// A detached checkout names no branch, so the hold does.
+					if (held !== null) {
+						if (options.handOff) dropTaken(held.url, warn);
+						else noteBranch({ branch: held.branch, pull: held.url }, warn);
+					}
 					if (hold === null) return;
 					print(hold.token);
-					if (repositoryId !== null)
+					if (held !== null)
 						await record(
 							{
 								repository: `${pull.owner}/${pull.repo}`,
-								repositoryId,
+								repositoryId: held.repositoryId,
 								number: pull.number,
 								key: hold.token,
 							},

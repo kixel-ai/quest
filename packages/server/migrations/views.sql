@@ -357,19 +357,24 @@ COMMENT 'Which repository ID each name resolves to from `since`; holders > 1 mar
 
 -- Claude Code can resume a session by rewriting its whole transcript under a new ID, unmarked, and removing the old
 -- file, so token-max prices the copied prefix again. Such top-level snapshots share a millisecond start and grow in end
--- and cost; only the last counts. token-max gives a marked fork its own requests and start, so forks never collapse.
+-- and cost; only the last counts. A role is kept by ID, so a last one with none takes its predecessor's. token-max gives a marked fork its own requests and start, so forks never collapse.
 -- Parallel agy advisors share whole-second starts without sharing requests.
 CREATE OR REPLACE VIEW v_sessions AS
 WITH source AS (
 	SELECT *, duration_ms, harness = 'claude' AND parent IS NULL AS resumable
 	FROM sessions FINAL
+), snapshot AS (
+	SELECT *, row_number() OVER (snapshots ORDER BY end DESC, cost DESC, session DESC) = 1 AS latest,
+		min(end) OVER snapshots = max(end) OVER snapshots
+			OR min(cost) OVER snapshots = max(cost) OVER snapshots
+			OR argMax(cost, end) OVER snapshots < max(cost) OVER snapshots AS unrelated,
+		argMaxIf(role, end, role != 'interactive') OVER snapshots AS known_role
+	FROM source WHERE resumable
+	WINDOW snapshots AS (PARTITION BY host, repository_id, repository, start)
 ), kept AS (
-	SELECT * FROM source WHERE resumable
-	WINDOW snapshots AS (PARTITION BY host, role, repository_id, repository, start)
-	QUALIFY row_number() OVER (snapshots ORDER BY end DESC, cost DESC, session DESC) = 1
-		OR min(end) OVER snapshots = max(end) OVER snapshots
-		OR min(cost) OVER snapshots = max(cost) OVER snapshots
-		OR argMax(cost, end) OVER snapshots < max(cost) OVER snapshots
+	SELECT * EXCEPT (latest, unrelated, known_role)
+		REPLACE (if(role = 'interactive' AND NOT unrelated AND known_role != '', known_role, role) AS role)
+	FROM snapshot WHERE latest OR unrelated
 	UNION ALL SELECT * FROM source WHERE NOT resumable
 )
 SELECT
@@ -379,7 +384,8 @@ SELECT
 	arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'gate-run'), waits) AS gate_run_ms,
 	arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'pull'), waits) AS pull_wait_ms,
 	arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'merge-queue'), waits) AS merge_queue_wait_ms,
-	arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'person'), waits) AS person_wait_ms,
+	-- Only an older `quest` sent person waits, so none is unknown, not zero.
+	if(arrayExists(w -> tupleElement(w, 'kind') = 'person', waits), arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'person'), waits), NULL) AS person_wait_ms,
 	models, waits, host,
 	if(notEmpty(experiments), experiments, if(cohort IS NOT NULL AND arm IS NOT NULL, map(assumeNotNull(cohort), assumeNotNull(arm)), map())) AS experiments
 FROM kept
@@ -1674,7 +1680,7 @@ worked AS (
 	SELECT id, unresolved, number,
 		minOrNullIf(start, NOT reviewing AND role = 'implementing') AS claimed_at,
 		sumOrNullIf(duration_ms, NOT reviewing AND role = 'iterating' AND NOT nested) AS iterate_ms,
-		sumOrNullIf(person, NOT reviewing AND measured) AS person_wait_ms,
+		sumOrNullIf(person, NOT reviewing AND asked) AS person_wait_ms,
 		sumOrNullIf(queue, NOT reviewing AND measured) AS queue_wait_ms,
 		minOrNullIf(start, reviewing) AS review_started_at, maxOrNullIf(greatest(start, end), reviewing) AS review_ended_at,
 		-- Union wall time across parallel seats, but count both seats in the compute total.
@@ -1684,6 +1690,8 @@ worked AS (
 		SELECT tupleElement(key, 1) AS reviewing, tupleElement(key, 2) AS id, tupleElement(key, 3) AS unresolved,
 			tupleElement(key, 4) AS number, start, end, duration_ms, role,
 			tupleElement(timing, 'wait_ms') IS NOT NULL AS measured,
+			-- Only an older `quest` sent person waits, so a session with none is unknown, not zero.
+			mapContains(tupleElement(timing, 'waits_by_kind_ms'), 'person') AS asked,
 			tupleElement(timing, 'waits_by_kind_ms')['person'] AS person,
 			tupleElement(timing, 'waits_by_kind_ms')['merge-queue'] AS queue,
 			-- A sub-agent with no skill of its own inherits its parent's role and PRs, and runs within the parent's time.
@@ -2569,7 +2577,7 @@ COMMENT 'Dashboard: each reviewer seat''s rounds, API list-price and $200 subscr
 
 -- when its first writing session started; the plan-advice draw (`plan_advice`, null where no writing session recorded one) of its first writing session to
 -- record one, at that session's routed size; whether any of its writing sessions fell past a routed entry; and its
--- lifetime cost, reviews, hand-back, and escapes. A PR is mature for a window once it landed that many days ago; it
+-- lifetime cost, reviews, and escapes. A PR is mature for a window once it landed that many days ago; it
 -- escaped within it when a breakage, as maintainer corrections leave it, names it in that many days after landing.
 CREATE OR REPLACE VIEW ui_writer_pulls AS
 WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
@@ -2629,14 +2637,6 @@ reviews AS (
 	SELECT id, unresolved, number, sum(rounds) AS rounds, sum(first_findings) AS first_round_findings
 	FROM seats GROUP BY id, unresolved, number
 ),
--- A PR its writer handed back: a writing session's decision on it while its body held `## Waiting` items, which
--- `quest ready` strips from the body once settled, so the decision keeps what the body loses; or waits in its body
--- now, which a writer that recorded no decision leaves.
-asked AS (
-	SELECT DISTINCT tupleElement(arrayLast(x -> tupleElement(x, 1) <= at, aliases[repository]), 2) AS id,
-		if(id = 0, repository, '') AS unresolved, assumeNotNull(number) AS number
-	FROM decisions FINAL WHERE role IN ('implementing', 'iterating') AND waiting > 0 AND number IS NOT NULL
-),
 landed AS (
 	SELECT repository_id AS id, if(id = 0, repository, '') AS unresolved, number, min(landed_at) AS landed_at
 	FROM v_landed GROUP BY id, unresolved, number
@@ -2650,8 +2650,7 @@ escapes AS (
 	GROUP BY id, number
 ),
 pulls AS (
-	SELECT repository_id AS id, if(id = 0, repository, '') AS unresolved, number, title, quest, size,
-		notEmpty(waits) AS waiting
+	SELECT repository_id AS id, if(id = 0, repository, '') AS unresolved, number, title, quest, size
 	FROM v_pulls
 ),
 costs AS (
@@ -2674,7 +2673,6 @@ SELECT multiIf(w.id = 0, w.unresolved, mapContains(names, w.id), names[w.id],
 	if(plan_advice IS NULL, NULL, f.draw.2) AS advice_size, f.any_fell::Bool AS fell_through,
 	f.started_at AS started_at, (r.rounds > 0)::Bool AS reviewed, r.rounds AS rounds,
 	r.first_round_findings AS first_round_findings,
-	((w.id, w.unresolved, w.number) IN (SELECT id, unresolved, number FROM asked) OR p.waiting)::Bool AS handed_back,
 	if(l.landed_at = toDateTime64(0, 3, 'UTC'), NULL, l.landed_at) AS landed_at,
 	c.total_cost AS total_cost, c.total_cost_complete AS total_cost_complete,
 	ifNull(landed_at <= now64(3) - INTERVAL 7 DAY, false)::Bool AS mature_7d, (mature_7d AND e.escaped_7d)::Bool AS escaped_7d,
@@ -2687,7 +2685,7 @@ LEFT JOIN pulls AS p ON (p.id, p.unresolved, p.number) = (w.id, w.unresolved, w.
 LEFT JOIN landed AS l ON (l.id, l.unresolved, l.number) = (w.id, w.unresolved, w.number)
 LEFT JOIN escapes AS e ON (e.id, e.number) = (w.id, w.number)
 LEFT JOIN costs AS c ON (c.id, c.unresolved, c.number) = (w.id, w.unresolved, w.number)
-COMMENT 'Dashboard: each written PR''s writer that ran (most writing spend), first arm, recorded plan-advice draw, fall-through, lifetime cost with later fixes, review rounds, first-round findings, hand-back, and mature 7- and 28-day escapes';
+COMMENT 'Dashboard: each written PR''s writer that ran (most writing spend), first arm, recorded plan-advice draw, fall-through, lifetime cost with later fixes, review rounds, first-round findings, and mature 7- and 28-day escapes';
 
 -- Fresh advisor-accepted rounds upload with `outcome = 'findings accepted'` and `accepted_by = 'advisor'`.
 -- Preserve the original ruling timestamp for closed dismissals in those rounds instead of `NULL`, taking the
@@ -2833,51 +2831,20 @@ WHERE sided_with IS NOT NULL
 GROUP BY seat, raising_model
 COMMENT 'Lifetime settled dispute rulings per raising seat and model: how often the ruling sided with the raising reviewer, with its 95% Wilson interval';
 
-CREATE OR REPLACE VIEW v_model_throughput AS
-WITH source AS (
- SELECT model,host,end,duration_ms,output_tokens,role,
-  tupleElement(timing, 'active_ms') AS active_ms,
-  toStartOfHour(end) AS hour,
-  end >= now64(3)-INTERVAL 2 HOUR AS recent
- FROM sessions FINAL
- WHERE model IS NOT NULL
-  AND end >= now64(3)-INTERVAL 7 DAY-INTERVAL 2 HOUR
-  AND end <= now64(3)
-), grouped AS (
- SELECT model,
-  countIf(recent AND active_ms > 0) AS recent_sessions,
-  countIf(NOT recent AND active_ms > 0) AS baseline_sessions,
-  sumIf(output_tokens,recent AND active_ms > 0) / nullIf(sumIf(assumeNotNull(active_ms),recent AND active_ms > 0) / 1000,0) AS recent_throughput,
-  sumIf(output_tokens,NOT recent AND active_ms > 0) / nullIf(sumIf(assumeNotNull(active_ms),NOT recent AND active_ms > 0) / 1000,0) AS baseline_throughput,
-  quantileExactInclusiveOrNullIf(0.5)(duration_ms,recent) AS recent_p50,
-  quantileExactInclusiveOrNullIf(0.9)(duration_ms,recent) AS recent_p90,
-  quantileExactInclusiveOrNullIf(0.5)(duration_ms,NOT recent) AS baseline_p50,
-  quantileExactInclusiveOrNullIf(0.9)(duration_ms,NOT recent) AS baseline_p90,
-  quantileExactInclusiveOrNullIf(0.5)(duration_ms,recent AND role='reviewing') AS recent_reviewing_p50,
-  quantileExactInclusiveOrNullIf(0.9)(duration_ms,recent AND role='reviewing') AS recent_reviewing_p90,
-  quantileExactInclusiveOrNullIf(0.5)(duration_ms,NOT recent AND role='reviewing') AS baseline_reviewing_p50,
-  quantileExactInclusiveOrNullIf(0.9)(duration_ms,NOT recent AND role='reviewing') AS baseline_reviewing_p90,
-  groupArrayIf(host,recent) AS hosts,
-  max(end) AS latest_at,
-  sumMapIf([hour],[toUInt64(output_tokens)],[toUInt64(ifNull(active_ms,0))],active_ms > 0) AS hourly
- FROM source GROUP BY model
-), projected AS (
- SELECT *,
-  if(recent_sessions < 10 OR baseline_sessions < 10,'insufficient-data',
-   if(recent_throughput < 0.35*baseline_throughput,'degraded','ok')) AS status,
-  arrayMap((h,t,a) -> (h,t/nullIf(a/1000,0)), hourly.1, hourly.2, hourly.3) AS hourly_values
- FROM grouped
+CREATE OR REPLACE VIEW v_model_durations AS
+SELECT model, countIf(recent) AS recent_sessions, countIf(NOT recent) AS baseline_sessions,
+	quantileExactInclusiveOrNullIf(0.5)(duration_ms, recent) AS recent_p50,
+	quantileExactInclusiveOrNullIf(0.9)(duration_ms, recent) AS recent_p90,
+	quantileExactInclusiveOrNullIf(0.5)(duration_ms, NOT recent) AS baseline_p50,
+	quantileExactInclusiveOrNullIf(0.9)(duration_ms, NOT recent) AS baseline_p90,
+	max(end) AS latest_at
+FROM (
+	SELECT model, end, duration_ms, end >= now64(3) - INTERVAL 2 HOUR AS recent
+	FROM sessions FINAL
+	WHERE model IS NOT NULL AND end >= now64(3) - INTERVAL 7 DAY - INTERVAL 2 HOUR AND end <= now64(3)
 )
-SELECT model,status,
- if(status='degraded' AND notEmpty(arrayFilter(x -> x.1 >= toStartOfHour(now64(3)-INTERVAL 2 HOUR) AND x.2 < 0.35*baseline_throughput,hourly_values)),tupleElement(arrayMin(arrayFilter(x -> x.1 >= toStartOfHour(now64(3)-INTERVAL 2 HOUR) AND x.2 < 0.35*baseline_throughput,hourly_values)),1),NULL) AS degraded_since,
- recent_sessions,baseline_sessions,recent_throughput,baseline_throughput,
- recent_p50,recent_p90,baseline_p50,baseline_p90,
- recent_reviewing_p50,recent_reviewing_p90,baseline_reviewing_p50,baseline_reviewing_p90,
- arrayMap(x -> x.2, arraySlice(arraySort(x -> (-x.1,x.2), arrayMap(host -> (countEqual(hosts,host),host), arrayDistinct(hosts))),1,5)) AS top_hosts,
- latest_at,
- arraySort(x -> x.1, arrayFilter(x -> x.1 >= toStartOfHour(now64(3))-INTERVAL 7 DAY AND x.1 <= toStartOfHour(now64(3)), hourly_values)) AS hourly_trend
-FROM projected
-COMMENT 'Single-pass per-model throughput and duration metrics';
+GROUP BY model
+COMMENT 'Each model''s session durations over the last 2 hours against the 7 days before them';
 
 CREATE OR REPLACE VIEW v_review_scores AS
 WITH landed AS (

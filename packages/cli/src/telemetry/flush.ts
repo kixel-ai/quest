@@ -188,7 +188,7 @@ async function pass(deps: FlushDependencies, log: (line: string) => void): Promi
 		(await sendPass(deps)).map((each) =>
 			each.refused
 				? `${each.endpoint} refused the token while sending ${each.records} records of ${each.repository}`
-				: `sent ${each.records} records and ${each.decisions} decisions of ${each.repository} to ${each.endpoint}`,
+				: `sent ${each.records} records of ${each.repository} to ${each.endpoint}`,
 		),
 	);
 	await step(async () =>

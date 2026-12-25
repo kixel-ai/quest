@@ -4,7 +4,7 @@
 
 Centralize calling-session detection across Claude Code, Codex, and Antigravity into one `packages/cli/src/sys/session.ts` module—fixing the silent no-op where `quest gate` and `quest wait` drop all Antigravity wait telemetry—and streamline `quest records route` to auto-infer `--harness` and accept compact `--entry` / `--json` input.
 
-Non-goals: changing Codex's trusted `PreToolUse` routing interception boundary or changing telemetry role precedence (handled in [drop-transcript-forensics.md](/quest/m0/drop-transcript-forensics.md)).
+Non-goals: changing Codex's trusted `PreToolUse` routing interception boundary or changing telemetry role precedence.
 
 ## Plan
 
@@ -25,4 +25,3 @@ Implementation:
 
 - [Consolidate PR lifecycle under quest pr with session-bound holds](/quest/m1/cli-redesign/pr-lifecycle-and-session-holds.md) - uses `sys/session.ts` to resolve session-bound hold tokens
 - [Extract quest admit and split wait, setup, and hook into clean subcommands](/quest/m1/cli-redesign/subcommand-cleanup-admit-wait-setup-hook.md) - uses `sys/session.ts` for `SessionStart` hold renewal
-- [Drop transcript forensics and decision attribution and route session roles explicitly](/quest/m0/drop-transcript-forensics.md) - adds `--role` to `routeCommand`

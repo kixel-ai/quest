@@ -20,11 +20,11 @@ Every week, group recurring agent mistakes in the quest repositories by the beha
 
 - Keep a row per repository where the fix landed or the message was recorded. A move alone does not establish that the importing PR introduced a defect. For cross-window comparisons, use the two media repositories as one group and the three tooling repositories (Quest, host configuration and the historical Worker) as the other. This keeps Worker work in the same group across its move.
 - Pass the **local calendar date containing the prior UTC cutoff** to each date-only command. For the next run that is December 19 in Pacific time. Then filter to the precise UTC interval, excluding the start and including the end.
-- Use `quest query` over ClickHouse `sessions`, `review_runs`, and `v_escaped_bugs` (plus `decisions` only for pre-[drop-transcript-forensics.md](/quest/m0/drop-transcript-forensics.md) historical windows). Inventory typing hosts with `every-host --list`. From the audit checkout, save this entrypoint as `.tmp/audit.ts` and bundle it once (importing from `../scripts/audit-messages` once [drop-transcript-forensics.md](/quest/m0/drop-transcript-forensics.md) moves `messages()` there, or `../packages/cli/src/telemetry/transcript-parse` beforehand). It reads only the executing host's logs and T3 SQLite state. Remote hosts need Bun and Git, with no Quest checkout.
+- Use `quest query` over ClickHouse `sessions`, `review_runs`, and `v_escaped_bugs` (plus `decisions` only for windows before hosts stopped posting them in [PR #2497](https://github.com/kixel-ai/quest/pull/2497)). Inventory typing hosts with `every-host --list`. From the audit checkout, save this entrypoint as `.tmp/audit.ts` and bundle it once. It reads only the executing host's logs and T3 SQLite state. Remote hosts need Bun and Git, with no Quest checkout.
 
   ```ts
   import { homedir } from "node:os";
-  import { messages } from "../scripts/audit-messages"; // pre-drop-transcript-forensics: ../packages/cli/src/telemetry/transcript-parse
+  import { messages } from "../scripts/audit-messages";
   const since = process.argv[2];
   if (!since || !/^\d{4}-\d{2}-\d{2}$/.test(since)) throw Error("Expected YYYY-MM-DD");
   console.log(JSON.stringify(messages({ since, repository: null }, { env: process.env, home: homedir(), warn: console.error })));

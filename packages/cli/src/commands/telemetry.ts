@@ -16,15 +16,14 @@ import {
 import { GitHub } from "@kixel-ai/quest-github/client";
 import { Argument, Option } from "commander";
 import { currentRepository } from "../pr/claims";
-import { readWaits } from "../pr/waits";
+import { envSessions, readWaits } from "../pr/waits";
 import { iterateEntry, iterateOutput, readPullWriters } from "../pr/writers";
-import { saveRouting } from "../review/routing";
 import { lockFile } from "../sys/lock";
 import { removeSender } from "../sys/service";
 import { type FlushDependencies, flush, RECORDS_INTERVAL, schedule } from "../telemetry/flush";
 import { implementerLine, invokingSession, sessionWriter } from "../telemetry/implementer";
 import { QUERY_TOKEN, query, SCHEMA_SQL, SERVER_URL } from "../telemetry/query";
-import { type RouteOptions, routeCommand, routeOptions } from "../telemetry/route-command";
+import { type RouteOptions, routeCommand, routeOptions, saveRoute } from "../telemetry/route-command";
 import { BACKOFF_START, background, parseInstant, reportIncident } from "../telemetry/send";
 import { pricingKey, runTokenMax } from "../telemetry/sessions";
 import { INGEST_TOKEN, INGEST_URL } from "../telemetry/tokens";
@@ -120,6 +119,22 @@ export function registerQuery(cli: Cli): void {
 		});
 }
 
+/**
+ * The harness of the session a call naming none runs in: Claude Code's when its hook named the session, else the only
+ * one the environment names, since a session one harness starts inherits the other's variable.
+ */
+function runningHarness(env: NodeJS.ProcessEnv, claudeSession: string | undefined): string {
+	if (claudeSession) return "claude";
+	const named = envSessions(env).map(({ harness }) => harness);
+	if (env.ANTIGRAVITY_CONVERSATION_ID) named.push("agy");
+	if (named.length === 1) return named[0]!;
+	throw new UsageError(
+		named.length === 0
+			? "the environment names no agent session"
+			: `the environment names sessions of ${named.join(" and ")}, so whose role this is cannot be told`,
+	);
+}
+
 /** Register `quest records`. */
 export function registerRecords(cli: Cli): void {
 	const { github, print, program, root, settle, warn } = cli;
@@ -127,17 +142,19 @@ export function registerRecords(cli: Cli): void {
 	routeCommand(recordsCommand.command("route"))
 		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
 		.action((options: RouteOptions & { claudeSession?: string }) => {
-			if (options.harness === "codex") {
+			const route = routeOptions(options);
+			const harness = route.routing?.picked.harness ?? runningHarness(process.env, options.claudeSession);
+			if (harness === "codex") {
 				// Quest's trusted Codex hook rewrites this call, so reaching here means Codex skipped or never ran it.
 				throw new InputError(
 					"Quest's Codex PreToolUse hook did not intercept this routing call; check it with `quest setup --status` " +
 						"and trust it with /hooks in Codex, then run the command alone in its own Bash call with literal arguments",
 				);
 			}
-			if (options.harness === "agy") {
+			if (harness === "agy") {
 				const conversation = process.env.ANTIGRAVITY_CONVERSATION_ID;
 				if (!conversation) throw new UsageError("the environment names no agy conversation");
-				saveRouting(process.env, "agy", conversation, routeOptions(options));
+				saveRoute(process.env, "agy", conversation, route);
 				return;
 			}
 			if (!process.env.CLAUDE_CODE_SESSION_ID) throw new UsageError("the environment names no claude session");
@@ -145,14 +162,14 @@ export function registerRecords(cli: Cli): void {
 				throw new UsageError(
 					"run the routing command in a Bash call, outside any `sh -c` script, with the Quest hook installed",
 				);
-			saveRouting(process.env, "claude", options.claudeSession, routeOptions(options));
+			saveRoute(process.env, "claude", options.claudeSession, route);
 		});
 	recordsCommand
 		.command("flush")
 		.summary("Send queued reviews, session records, heartbeats, and host metrics once, if a pass is due")
 		.description(
-			"Send queued session records, review runs, merge picks, heartbeats, and opted-in decisions " +
-				"and host metrics to the ingest server. Quest's hooks and quest review start one in " +
+			"Send queued session records, review runs, merge picks, heartbeats, and opted-in host metrics " +
+				"to the ingest server. Quest's hooks and quest review start one in " +
 				"the background, so run it by hand only to look into a failure, or from an hourly timer on a host " +
 				"that should report while no agent runs.\n\n" +
 				`Passes start at least ${RECORDS_INTERVAL / 60_000} minutes apart. This makes at most one: when one is ` +

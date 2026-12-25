@@ -38,8 +38,7 @@ const gaps = `SELECT stream s,status st,reason why,observed_at o
     FROM ui_ingestion_health
     WHERE days=1 AND stream IN (${STREAMS.map((s) => `'${s}'`).join(",")})
     ORDER BY stream`;
-const modelThroughput = `SELECT model m,status,toBool(status='degraded') degraded,degraded_since since,recent_sessions rn,baseline_sessions bn,recent_throughput rt,baseline_throughput bt,recent_p50 rp,recent_p90 r90,recent_reviewing_p50 rrp,recent_reviewing_p90 rrp90,baseline_reviewing_p50 brrp,baseline_reviewing_p90 brrp90,baseline_p50 bp,baseline_p90 b90,latest_at fresh,top_hosts hosts,hourly_trend trend FROM v_model_throughput ORDER BY status='degraded' DESC,model`;
-const modelThroughputAttention = `SELECT model m,toBool(status='degraded') degraded,degraded_since since,recent_throughput rt,baseline_throughput bt,recent_p50 rp,top_hosts hosts FROM v_model_throughput WHERE status='degraded' ORDER BY model`;
+const modelDurations = `SELECT model m,recent_sessions rn,baseline_sessions bn,recent_p50 rp,recent_p90 r90,baseline_p50 bp,baseline_p90 b90,latest_at fresh FROM v_model_durations ORDER BY model`;
 
 const prices = `SELECT repository r, day x,sum(spend) a, sumOrNull(sub_spend) c,
       sum(incomplete_count) i, round(sumIf(spend, sub_spend IS NULL), 2) un
@@ -209,7 +208,6 @@ const attention = {
 	queueBacklogs,
 	hosts: beats,
 	gaps,
-	modelThroughput: modelThroughputAttention,
 	repoSummary,
 };
 
@@ -297,7 +295,7 @@ export const pages = {
 		repositories: projectNames,
 	},
 	"models/health": {
-		throughput: modelThroughput,
+		durations: modelDurations,
 		designs: routing.designs,
 		experiments: `${routing.experiments("true")} LIMIT 200`,
 		models: `SELECT ifNull(model, 'Unattributed') m, ifNull(effort, '') e,

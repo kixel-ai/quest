@@ -52,8 +52,8 @@ export interface TakeOptions {
 	ended?: HoldEnds;
 	/** Take a PR its merge queue is testing, though working on it cancels that build. */
 	interruptQueue?: boolean;
-	/** Called with the PR's repository ID once it is held, or kept. */
-	taken?(repositoryId: number): void;
+	/** Called with the PR's URL, repository ID, and head branch once this session may work on it. */
+	taken?(pull: { url: string; repositoryId: number; branch: string }): void;
 }
 
 /** Take `pr`, keep the hold `token` names, or skip the label for a fork author who cannot set it. */
@@ -68,7 +68,7 @@ export async function take(
 	open(snapshot);
 	if (token !== null) {
 		const hold = keep(snapshot, token, deps.now());
-		taken?.(snapshot.repositoryId);
+		taken?.(snapshot);
 		return hold;
 	}
 	if (!interruptQueue) await untested(labels.github, pr, snapshot);
@@ -91,6 +91,7 @@ export async function take(
 	unheld(snapshot, undefined, deps.now(), takeover || ended !== undefined);
 	if (snapshot.forkAuthorWithoutLabels) {
 		deps.warn(`${snapshot.url}: you cannot label your fork PR upstream, so you are continuing without a hold`);
+		taken?.(snapshot);
 		return null;
 	}
 
@@ -98,7 +99,7 @@ export async function take(
 	const after = await labels.read();
 	const ours = latestHold(after.events, ACTIVE_LABEL);
 	if (!ours) throw new Error(`added ${ACTIVE_LABEL} to ${after.url}, but its timeline does not show it`);
-	taken?.(after.repositoryId);
+	taken?.(after);
 	return { label: ACTIVE_LABEL, token: ours.id };
 }
 

@@ -5,6 +5,8 @@ import { tempDir } from "./fixture";
 // `quest iterate`, `ready`, `merge`, and `release`, against a PR replayed in memory.
 
 import { describe, expect, mock, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { type HeldPull, type HoldEnds, Refusal, retirementBody, withoutHandBack } from "@kixel-ai/quest-core";
 import { commit, git, gitRoutes } from "@kixel-ai/quest-core/test/git-history";
 import type { BaseMergeReaches, GitHubDependencies, ObjectValue } from "@kixel-ai/quest-github/client";
@@ -17,6 +19,7 @@ import { baseMergeReaches } from "../src/pr/base-merge";
 import { finish, land, release, take } from "../src/pr/hold";
 import * as landedModule from "../src/pr/landed";
 import { GitHubWrites } from "../src/pr/writes";
+import { readStarted, saveStarted } from "../src/review/routing";
 import { repository } from "./quest-repository";
 
 const realCheck = landedModule.landingCheck;
@@ -486,6 +489,41 @@ describe("taking a PR", () => {
 		}
 	});
 
+	test("iterate names the PR's branch for a lone Codex session, which a detached checkout does not", async () => {
+		const pull = new FakePull();
+		const env = { XDG_STATE_HOME: tempDir() };
+		const transcript = join(env.XDG_STATE_HOME, "rollout.jsonl");
+		writeFileSync(transcript, "");
+		for (const session of ["taker", "coordinator"])
+			saveStarted(env, "codex", session, {
+				origin: "example/project",
+				repositories: ["example/project"],
+				branch: null,
+				transcript,
+			});
+		const reached = (session: string) => readStarted(env, "codex", session)?.branches?.map((b) => b.name);
+		stubEnv("GH_TOKEN", "token");
+		stubEnv("XDG_STATE_HOME", env.XDG_STATE_HOME);
+		stubEnv("QUEST_INGEST_URL", undefined);
+		for (const name of ["CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"]) stubEnv(name, undefined);
+		stubGlobal("fetch", pull.deps().fetch);
+		const out: Output = { stdout: () => {}, stderr: () => {} };
+		try {
+			stubEnv("CODEX_THREAD_ID", "taker");
+			expect(await main(["iterate", URL_], out)).toBe(0);
+			expect(reached("taker")).toEqual([pull.branch]);
+			// One handing the hold on works on nothing itself.
+			stubEnv("CODEX_THREAD_ID", "coordinator");
+			expect(await main(["iterate", URL_, "LabeledEvent_1"], out)).toBe(0);
+			expect(reached("coordinator")).toEqual([pull.branch]);
+			expect(await main(["iterate", URL_, "LabeledEvent_1", "--hand-off"], out)).toBe(0);
+			expect(reached("coordinator")).toBeUndefined();
+		} finally {
+			unstubAllEnvs();
+			unstubAllGlobals();
+		}
+	});
+
 	test("a fork author's no-label path still checks the PR state, starter, and supplied token", async () => {
 		const pull = new FakePull();
 		pull.fork = true;
@@ -556,17 +594,17 @@ describe("taking a PR", () => {
 		const first = await take(PR, null, pull.deps(), { takeover: true });
 		const asked: HeldPull[] = [];
 		const warnings: string[] = [];
-		const taken: number[] = [];
+		const taken: { repositoryId: number; branch: string }[] = [];
 		const second = await take(PR, null, pull.deps(warnings), {
 			ended: async (holds) => {
 				asked.push(...holds);
 				return holds.map(() => ({ ended: session }));
 			},
-			taken: (id) => void taken.push(id),
+			taken: ({ repositoryId, branch }) => void taken.push({ repositoryId, branch }),
 		});
 		expect(asked).toEqual([{ repositoryId: 123, number: 7, key: first!.token, login: "maintainer" }]);
 		expect(second!.token).not.toBe(first!.token);
-		expect(taken).toEqual([123]);
+		expect(taken).toEqual([{ repositoryId: 123, branch: pull.branch }]);
 		expect(warnings.join("")).toContain("claude session s1 on host laptop");
 		expect(await refused(take(PR, first!.token, pull.deps()))).toContain("another session holds it");
 		expect(await take(PR, second!.token, pull.deps())).toEqual(second);

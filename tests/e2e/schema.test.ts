@@ -298,10 +298,12 @@ test("v_sessions totals each wait kind", async () => {
 			repository,
 			waits: [wait("gate-queue", 1000), wait("gate-queue", 500), wait("person", 7000), wait("pull", 3000)],
 		}),
+		// Only an older quest sent person waits, so one with none is unknown, not zero.
+		session({ repository, session: "unasked", waits: [wait("pull", 3000)] }),
 	]);
 	expect(
 		await read(
-			`SELECT gate_queue_ms, gate_run_ms, pull_wait_ms, merge_queue_wait_ms, person_wait_ms, duration_ms FROM v_sessions WHERE repository = '${repository}'`,
+			`SELECT gate_queue_ms, gate_run_ms, pull_wait_ms, merge_queue_wait_ms, person_wait_ms, duration_ms FROM v_sessions WHERE repository = '${repository}' ORDER BY session`,
 		),
 	).toEqual([
 		{
@@ -310,6 +312,14 @@ test("v_sessions totals each wait kind", async () => {
 			pull_wait_ms: 3000,
 			merge_queue_wait_ms: 0,
 			person_wait_ms: 7000,
+			duration_ms: 60000,
+		},
+		{
+			gate_queue_ms: 0,
+			gate_run_ms: 0,
+			pull_wait_ms: 3000,
+			merge_queue_wait_ms: 0,
+			person_wait_ms: null,
 			duration_ms: 60000,
 		},
 	]);
@@ -1021,6 +1031,16 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 			start: at(8 * DAY - 3 * HOUR),
 			end: at(8 * DAY - 3 * HOUR - 30 * 60_000),
 		}),
+		// A sender that reads no person waits leaves PR 4's unknown beside the queue wait it did send.
+		session({
+			repository,
+			session: "life-queue",
+			role: "interactive",
+			pulls: [4],
+			start: at(2 * DAY),
+			end: at(2 * DAY - HOUR),
+			timing: measured({ "merge-queue": 10 * 60_000 }),
+		}),
 	]);
 	await insert(db, "review_rounds", [
 		round({ repository, number: 1, harness: "codex", session: "life-rev1" }),
@@ -1164,7 +1184,7 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 			iterate_ms: null,
 			decision_wait_ms: null,
 			person_wait_ms: null,
-			queue_wait_ms: null,
+			queue_wait_ms: 10 * 60_000,
 			unreviewed: true,
 			unmerged: true,
 		},

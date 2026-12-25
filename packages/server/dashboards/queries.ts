@@ -185,7 +185,7 @@ export const queries = {
 	},
 	writers: {
 		title: "Writer frontier",
-		description: `Lifetime, by the writer that ran each PR (the model with most of its implementing and iterating spend). Cost is API list price per merged PR with its later fixes, with a 95% normal interval and median; rates carry 95% Wilson intervals. Escape rates count only PRs landed at least 7 or 28 days ago. Hand-backs are PRs whose writing session recorded a decision while their body held waits, or whose body holds waits now; fall-throughs are PRs any writing session passed over a routed entry on. First-round findings take each seat's first review. Thin cells have under ${routing.THIN} PRs; cellPulls lists a cell's PRs.`,
+		description: `Lifetime, by the writer that ran each PR (the model with most of its implementing and iterating spend). Cost is API list price per merged PR with its later fixes, with a 95% normal interval and median; rates carry 95% Wilson intervals. Escape rates count only PRs landed at least 7 or 28 days ago. Fall-throughs are PRs any writing session passed over a routed entry on. First-round findings take each seat's first review. Thin cells have under ${routing.THIN} PRs; cellPulls lists a cell's PRs.`,
 		sql: routing.writers(REPO),
 	},
 	reviewers: {
@@ -327,7 +327,7 @@ export const queries = {
 	prBenchmark: {
 		title: "Lifetime measurements",
 		description:
-			"Session totals are shared equally over their PRs. Active time excludes timed waits, and idle time falls between turns. Wait kinds can overlap. CPU includes measured gated runs and unshared shell groups.",
+			"Session totals are shared equally over their PRs. Active time excludes timed waits, and idle time falls between turns, both only from an older quest that sent turns. Wait kinds can overlap. CPU includes measured gated runs and unshared shell groups.",
 		sql: `SELECT repository, number, title, risk_tier, risk_reason, review_outcome, sessions,
 			input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, active_ms, wait_ms, idle_ms, unknown_ms, observed_cpu_ms,
 			sessions_without_turns, sessions_without_waits, toJSONString(waits_by_kind_ms) AS waits_by_kind_ms, pr_url

@@ -58,13 +58,13 @@ const sessionWait = s.object({
 /** One timed wait. */
 export type SessionWait = Infer<typeof sessionWait>;
 
-/** Program names as `commandName` keeps them, so no record carries a command's arguments. */
+/** Program names as `isCommandName` checks, so no record carries a command's arguments. */
 const command = s.refine(s.text, (value, at) => {
 	if (!isCommandName(value)) at.fail("is not program names alone");
 });
 
 const gatedRun = s.object({
-	/** The programs it ran, as `commandName` keeps them: no arguments. */
+	/** The programs it ran, as `isCommandName` checks: no arguments. */
 	command,
 	/** When it asked to be admitted. */
 	start: s.instant,
@@ -79,7 +79,7 @@ const gatedRun = s.object({
 export type GatedRun = Infer<typeof gatedRun>;
 
 const shellCall = s.object({
-	/** The programs it ran, as `commandName` keeps them: no arguments. */
+	/** The programs it ran, as `isCommandName` checks: no arguments. */
 	command,
 	start: s.instant,
 	/** When it returned, or for one the harness ran in the background, when it was first seen finished. */

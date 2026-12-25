@@ -135,14 +135,14 @@ test("headless quest setup routes flags and arguments, and persists them without
 
 test("removing hooks writes no telemetry preferences even with flags", () => {
 	const env = user();
-	expect(setup(env, "--remove", "--host-metrics", "--decisions", "--reconfigure").out).not.toContain("stay off");
+	expect(setup(env, "--remove", "--host-metrics", "--reconfigure").out).not.toContain("stay off");
 	expect(existsSync(configPath(env))).toBe(false);
 });
 
 test("removing hooks leaves saved telemetry preferences untouched even with opposing flags", () => {
 	const env = user();
-	expect(setup(env, "--host-metrics", "--decisions").code).toBe(0);
-	const removed = setup(env, "--remove", "--no-host-metrics", "--no-decisions");
+	expect(setup(env, "--host-metrics").code).toBe(0);
+	const removed = setup(env, "--remove", "--no-host-metrics");
 	expect(removed.code).toBe(0);
 	expect(removed.out).toContain("removed Quest's hooks");
 	expect(hostMetricsEnabled(env)).toBe(true);
@@ -184,27 +184,20 @@ test("malformed telemetry config fails and changing consent preserves other sett
 	const env = user();
 	const path = configPath(env);
 	mkdirSync(dirname(path), { recursive: true });
-	for (const telemetry of [null, { hostMetrics: "true" }, { decisions: 1 }]) {
+	for (const telemetry of [null, { hostMetrics: "true" }]) {
 		const malformed = JSON.stringify({ telemetry });
 		writeFileSync(path, malformed);
 		expect(() => hostMetricsEnabled(env)).toThrow(path);
 		expect(readFileSync(path, "utf8")).toBe(malformed);
 	}
+	// A host set up before decision uploads were dropped still names them.
 	const telemetry = { decisions: true };
 	writeFileSync(path, JSON.stringify({ telemetry }));
 	await configure(env, { hostMetrics: true });
 	expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ telemetry: { ...telemetry, hostMetrics: true } });
 });
 
-test("setup flags persist host-wide decision consent", async () => {
-	const env = user();
-	await configure(env, { decisions: true });
-	expect(JSON.parse(readFileSync(configPath(env), "utf8")).telemetry.decisions).toBe(true);
-	await configure(env, { decisions: false });
-	expect(JSON.parse(readFileSync(configPath(env), "utf8")).telemetry.decisions).toBe(false);
-});
-
-test("repeating a decisions choice keeps a captured host-metrics consent, and a host-metrics opt-out voids it", async () => {
+test("rerunning setup keeps a captured host-metrics consent, and an opt-out voids it", async () => {
 	const env = user();
 	await configure(env, { hostMetrics: true });
 	/** Whether a consent captured now still lets its record through after `rerun`. */
@@ -217,14 +210,7 @@ test("repeating a decisions choice keeps a captured host-metrics consent, and a 
 		});
 		return wrote;
 	};
-	for (const decisions of [false, true]) {
-		// The first explicit choice is a change, an unset one included; only its repeat must leave the file alone.
-		await configure(env, { decisions });
-		expect(await survives(() => configure(env, { decisions }))).toBe(true);
-		expect(JSON.parse(readFileSync(configPath(env), "utf8"))).toEqual({
-			telemetry: { hostMetrics: true, decisions },
-		});
-	}
+	expect(await survives(() => configure(env, { hostMetrics: true }))).toBe(true);
 	expect(
 		await survives(async () => {
 			await configure(env, { hostMetrics: false });

@@ -47,12 +47,9 @@ settings for quest work, in every repository:
 quest setup
 ```
 
-Host metrics and decision uploads default off. On a terminal, setup asks
-about unset host metrics. Use `--reconfigure` to answer again.
+Host metrics default off. On a terminal, setup asks about unset host metrics. Use `--reconfigure` to answer again.
 Flags work with or without a terminal.
 
-- `--decisions` and `--no-decisions` set host-wide consent for decision records
-  sent to the visibility server. Transcripts stay local.
 - `--host-metrics` and `--no-host-metrics` set host-wide consent in
   `$XDG_CONFIG_HOME/quest/config.json` for uploading this host's gated command
   runs and agent admission waits. Disabling removes pending host
@@ -173,7 +170,7 @@ Claude Code's `PreToolUse` hook appends the calling agent's ID as a hidden
 `--claude-session` argument to each `quest records route`, `quest implementer`,
 or `quest review` call, in pipelines, lists, and multiline scripts too, and
 denies one inside an `sh -c` script.
-Codex's trusted `PreToolUse` hook checks the literal routing arguments, saves
+Codex's trusted `PreToolUse` hook checks the literal routing and role arguments, saves
 them under the session ID from the hook event, and replaces the command with
 a confirmation.
 

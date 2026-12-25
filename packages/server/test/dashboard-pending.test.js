@@ -113,7 +113,7 @@ test("a failed check reads as unavailable, never as healthy", async () => {
 	for (const [page, fixture, text] of [
 		["attention", { redStreaks: null }, "check unavailable"],
 		["system/ci", { redStreaks: null }, "check unavailable"],
-		["models/health", { throughput: null }, "Model throughput unavailable"],
+		["models/health", { durations: null }, "Session durations unavailable"],
 		["system/alerts", { escalations: null }, "Escalations unavailable"],
 	])
 		expect((await render(`#${page}`, { [page]: fixture })).html, page).toContain(text);

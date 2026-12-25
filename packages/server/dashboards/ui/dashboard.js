@@ -229,19 +229,7 @@ function alertsPanel() {
 		);
 	}
 
-	// 4. Model throughput degradation
-	if (D.modelThroughput === null)
-		alert("gold", "Throughput", navLink("#models/health", "Models"), "Model throughput check unavailable");
-	for (const x of D.modelThroughput ?? [])
-		if (x.degraded)
-			alert(
-				"red",
-				"Model slow",
-				navLink("#models/health", e(x.m)),
-				`${num(x.rt)} tok/s vs ${num(x.bt)} baseline · p50 ${x.rp == null ? "—" : duration(x.rp / 1000)}`,
-			);
-
-	// 5. CI regressions (failing ≥50% or sustained perf regression ≥25% of runs with ≥3 hits)
+	// 4. CI regressions (failing ≥50% or sustained perf regression ≥25% of runs with ≥3 hits)
 	const ciRows = D.ciFailing ?? [];
 	if (ciRows.length) {
 		const failingJobs = ciRows.filter((x) => x.n >= 3 && x.f > 0 && x.f * 2 >= x.n).length;
@@ -274,7 +262,7 @@ function alertsPanel() {
 				.join(", ")}${D.redStreaks.length > 3 ? "…" : ""}`,
 		);
 
-	// 6. Cache hit rate drop (from shared /api/health cacheHitRate check: 6h vs prior 7d, remote + host)
+	// 5. Cache hit rate drop (from shared /api/health cacheHitRate check: 6h vs prior 7d, remote + host)
 	const ch = anomalies.cacheHitRate;
 	if (ch?.error) alert("gold", "Cache", navLink("#system/caches", "Unavailable"), "Cache hit check unavailable");
 	else if (ch && ch.ok === false) {
@@ -292,7 +280,7 @@ function alertsPanel() {
 		);
 	}
 
-	// 7. Queue stalls / drops (consolidated with actionable PR names)
+	// 6. Queue stalls / drops (consolidated with actionable PR names)
 	const qRows = D.queueBacklogs ?? [];
 	if (qRows.length) {
 		const stale = qRows.filter((x) => !x.n && x.stale);
@@ -324,7 +312,7 @@ function alertsPanel() {
 		);
 	}
 
-	// 7. Expected hosts down/stale (ignore retired/informational hosts)
+	// 6. Expected hosts down/stale (ignore retired/informational hosts)
 	const expectedSet = new Set(D.expected ?? []);
 	for (const [i, h] of hosts.entries()) {
 		if (!expectedSet.has(h.h)) continue;
@@ -337,7 +325,7 @@ function alertsPanel() {
 			);
 	}
 
-	// 8. Telemetry gaps
+	// 7. Telemetry gaps
 	if (D.gaps === null) alert("gold", "Telemetry", navLink("#system/sources", "Sources"), "Stream health unavailable");
 	else if (D.gaps?.length)
 		alert(
@@ -979,49 +967,25 @@ function qualityTab() {
 }
 
 function modelHealthTab() {
-	const sparkline = (x) => {
-		const values = new Map(
-			(x.trend ?? []).map(([at, value]) => [Math.floor(utc(at) / (day / 24)), value == null ? null : Number(value)]),
-		);
-		const end = Math.floor(now / (day / 24));
-		return chart(
-			Array.from({ length: 168 }, (_, i) => values.get(end - 167 + i) ?? null),
-			"blue",
-		);
-	};
-	const tpRows = D.throughput ?? [];
-	const throughputPanel = panel(
-		"Model throughput & latency · 2h vs prior 7d",
-		D.throughput === null
-			? empty("Model throughput unavailable.")
-			: tpRows.length
+	const durations = D.durations ?? [];
+	const span = (p50, p90) => [p50, p90].map((ms) => duration(ms == null ? null : ms / 1000)).join(" / ");
+	const durationPanel = panel(
+		"Session duration · 2h vs prior 7d",
+		D.durations === null
+			? empty("Session durations unavailable.")
+			: durations.length
 				? table(
-						[
-							"Model",
-							'<span class="trend-label">7d hourly</span>',
-							"Status",
-							"Recent tok/s",
-							"Baseline",
-							"p50 / p90",
-							"Baseline p50 / p90",
-							"Freshness",
-						],
-						tpRows.map((x) => [
+						["Model", "Sessions", "p50 / p90", "Baseline sessions", "Baseline p50 / p90", "Freshness"],
+						durations.map((x) => [
 							e(x.m),
-							`<div class="mini">${sparkline(x)}</div>`,
-							x.degraded
-								? pill("Degraded", "red")
-								: x.status === "insufficient-data"
-									? pill("Low sample", "muted")
-									: pill("OK", "green"),
-							num(x.rt),
-							num(x.bt),
-							`${duration(x.rp == null ? null : x.rp / 1000)} / ${duration(x.r90 == null ? null : x.r90 / 1000)}`,
-							`${duration(x.bp == null ? null : x.bp / 1000)} / ${duration(x.b90 == null ? null : x.b90 / 1000)}`,
+							num(x.rn),
+							span(x.rp, x.r90),
+							num(x.bn),
+							span(x.bp, x.b90),
 							x.fresh ? age(x.fresh) : "—",
 						]),
 					)
-				: empty("No model throughput data."),
+				: empty("No session durations."),
 	);
 
 	// Compact A/B experiments table with sample targets & ETAs
@@ -1073,7 +1037,7 @@ function modelHealthTab() {
 		),
 	);
 
-	return stack(throughputPanel + expPanel + mixPanel);
+	return stack(durationPanel + expPanel + mixPanel);
 }
 
 function benchmarkTone(x) {

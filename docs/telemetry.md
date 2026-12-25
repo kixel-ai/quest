@@ -49,49 +49,38 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   it twice adds nothing. `--dry-run` prints the counts and queues nothing.
 - `role` is reviewing when `quest review` ran it as a reviewer, an earlier PR's
   `## Review` record names it so, or
-  Codex marks it a review, else the one the first role-bearing quest skill it ran gives: planning
-  (`/quest-plan`, `/quest-recurring`, `/quest-import`,
-  `/quest-grill`, `/quest-delete`, `/quest-export`), implementing
-  (`/quest-start`), iterating (`/quest-iterate`), reviewing (`/quest-review`),
-  merging (`/quest-merge`, `/quest-complete`), or coordinating (`/quest-run`,
-  `/quest-finish`, `/quest-yolo`, `/quest-back`, `/quest-spawn`). Without one, a sub-agent takes its parent's role unless that
-  is coordinating; a session on its sub-agents' PRs only, or a PR-less session
-  outside a `quest/` branch that delegates work via `delegate_task`, is
-  coordinating (Antigravity `transcript.jsonl` `tool_calls` are also scanned for
-  `quest skill <name>` commands and `delegate_task`); one
-  on a `quest-plan/`, `quest-recurring/`, or `quest-import/`
-  branch is planning; one that ran `/quest-brainstorm` without a later role-bearing skill is planning unless it opened a non-planning PR itself.
-  Of the remaining sessions, those with a PR are implementing if their first request
-  came before the PR opened, otherwise iterating. Those without a PR are implementing
-  on a `quest/` branch and interactive elsewhere.
+  Codex marks it a review, else the one the session recorded for itself with
+  [`quest records route --role`](routing.md#headless-agents): implementing,
+  iterating, reviewing, planning, or coordinating, so a writer that also runs
+  `/quest-review` keeps its own. Without one, a sub-agent takes its parent's role
+  unless that is coordinating; one on a `quest-plan/`, `quest-recurring/`, or
+  `quest-import/` branch is planning; one with a PR is implementing if its first
+  request came before the PR opened, otherwise iterating; and one without is
+  implementing on a `quest/` branch, coordinating when its sub-agents have PRs,
+  and interactive elsewhere.
 - `waits` holds each wait a tool timed: `gate-queue` and `gate-run` for an
   outermost `quest gate`, `pull` for `quest wait` with the first activity it
   printed as `until` (null on timeout), `merge-queue` for `quest wait --land`
   and any `quest wait` that ended on `merged`, `removed_from_merge_queue`,
-  `auto_merge_disabled`, or `auto-merge:moved`, and `person` from a blocking
-  question, such as `AskUserQuestion` or `request_user_input`, to its answer.
+  `auto_merge_disabled`, or `auto-merge:moved`. A `person` wait, on an answer to
+  a blocking question, appears only in records from an older `quest`.
   `quest gate` and `quest wait` log theirs under
   `$XDG_STATE_HOME/quest/waits` (`~/.local/state`), one file per day kept 90
   days, whenever `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID` names the
   session; a Claude sub-agent's commands carry its parent's ID, so a wait goes
   to the one sub-agent of it running then in the wait's directory. Waits may
-  overlap, as parallel gates do. `null` means they could not be read, as when
-  token-max could not read every transcript line. Like token costs, waits count only
+  overlap, as parallel gates do. `null` means they are unknown, as for a session
+  on another host or in Antigravity, whose waits name no session. Like token costs, waits count only
   those that ended since the window's start. A wait crossing the window's
   start counts from that instant.
-- `turns` lists each turn's start and end, from Codex task events, Claude Code
-  prompts and completed stop hooks, or Antigravity's steps. A turn with no
-  recorded completion, as in a Claude sub-agent, a headless run, or a killed
-  process, ends at its last recorded activity. ClickHouse measures active time within those intervals, excluding
-  timed waits, and counts overlapping waits once in the total. Time between turns
-  that no wait covers is `idle_ms`, and time before the first turn or after the
-  last is `unknown_ms`, as is the turns' own time when `waits` is null, as for
-  Antigravity, whose waits name no session. Rows from before `idle_ms` hold it null and count idle time as unknown.
-- `emptyPolls` counts the responses that only polled a background command and
-  saw nothing new, with their input tokens, cache reads included: a Codex
-  `write_stdin` of no characters, or a Claude Code `Read`, `cat`, `head`, or
-  `tail` of a running task's output file, slept before or not, that came back blank or
-  unchanged.
+- `turns`, each turn's start and end, and `emptyPolls`, the responses that only
+  polled a background command and saw nothing new with their input tokens, come
+  only from an older `quest`, which read them from the transcript. ClickHouse
+  measures active time within the turns, excluding timed waits, and counts
+  overlapping waits once in the total. Time between turns that no wait covers is
+  `idle_ms`, and time before the first turn or after the last is `unknown_ms`, as
+  is all of a session's time when it lists no turns, or the turns' own when
+  `waits` is null.
 - `gated` lists each outermost `quest gate` run: its `command`, when it
   asked to start, when it was `admitted` (null when it ended queued), when it
   ended, and `cpu`, null except in records from an older `quest`, which
@@ -103,23 +92,17 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   groups of overlapping calls with the session's cgroup CPU. `gated` is null
   for a session on another host and counts the runs that ended since the
   window's start.
-- A `command` keeps only the programs it ran, in order and each once, with
-  the subcommand of those that take one, such as `cd; cargo build; tail`:
-  never arguments, assignments, redirections, or here-document bodies, since
-  a command line can carry a secret and records leave the host. Programs
-  such as `git`, `cargo`, `just`, `nix`, and `npm` keep their subcommand
-  when it is one of a fixed list of common ones, such as `build`, `check`,
-  and `test`; any other's first argument is data and stays. A program counts
-  only as a shell builtin or one the host can run, on `PATH` or by its path,
-  so a variable, or a word Quest's reading of the script mistook for a
-  program, is `?`.
+- A `command` is the name of the program the gate ran, such as `cargo` or
+  `just`: never its path or arguments, since a command line can carry a secret
+  and records leave the host. A name that could itself be data is `?`. An older
+  `quest` also gave the subcommand, and each program a shell script ran, such as
+  `cd; cargo build; tail`.
 - `split` is always null.
 - `rulesVersion` is the version of the `quest` that queued the session's stop,
   whose rules it ran under; a sub-agent takes its nearest queued ancestor's,
   and a session no stop recorded one for reads `unknown`.
 
 Transcripts stay on this host. Session records omit prompt and reply text.
-Opted-in decision records omit the question text and option labels.
 Without an ingest token, hooks queue nothing. Each stop names its ingest
 destination. A flush with no token or another destination leaves it queued.
 
@@ -144,8 +127,7 @@ keeps records queued.
 
 With `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` both set, or `ingest.json`
 naming the server and token, a flush posts
-records, incidents, heartbeats, and decision records (only after
-`quest setup --decisions`) to that server's `/ingest/*`
+records, incidents, and heartbeats to that server's `/ingest/*`
 with the ingest token, and uploads no transcripts. It posts queued review
 runs to `/ingest/reviews`, and `quest-land` posts queue transitions and
 snapshots to `/ingest/queue` asynchronously. Each post carries the repository's
@@ -265,7 +247,7 @@ tries that group again:
 
 ```console
 $ quest records flush
-2026-12-11T10:00:01.000Z sent 3 records and 0 decisions of acme/app to https://kixel.quest/ingest/records
+2026-12-11T10:00:01.000Z sent 3 records of acme/app to https://kixel.quest/ingest/records
 2026-12-11T10:00:01.500Z sent a heartbeat naming 3 ended sessions to https://kixel.quest/ingest/heartbeats
 ```
 
@@ -326,43 +308,9 @@ Any other failure keeps them queued, and the next stop says so once. A failing
 repository retries on the first flush after its backoff, which starts
 at one minute and doubles up to six hours. A flush checks for a missing token-max again on the next pass.
 
-With `quest setup --decisions`, a flush posts decisions after the repository's records to
-`/ingest/decisions` as `{"decisions": [...]}`, each a `DecisionRecord` from `quest/core`, checked with `parseDecisions`
-first and split into posts under its 1 MB limit. Each answer to a blocking or asynchronous question in a local
-transcript is one decision. Its session and position identify it on resend. Questions asked together share the
-harness call ID in `dialogId` so their wait counts once. The decision sends the elapsed milliseconds when known.
-The call's start time stays local to the calculation. The decision also includes the asking session's role,
-harness, main model and effort, the question category (`DECISION_CATEGORIES` lists them; `v_decision_convergence`
-counts a dialog that resumed sessions repeat once), and how the answer compared with the recommendation.
-A typed "whatever you recommend" counts as agreement. Other answers distinguish another option from a typed reply.
-It names the one PR its question or header links by URL, if
-that PR is among those read; otherwise decisions from coordinating, merging, advising, auditing,
-or interactive sessions name no PR. Decisions from other roles name the PR the branch the session was on when the person answered heads from the session's own repositories, opened by the answer and open when the session reached that
-branch, so a follow-up after the merge still names it (the session's one PR where it ran detached, none on a branch
-heading no PR yet or where the session's repositories are unknown), and that PR's open
-`## Waiting` items as its body stood then, read from GitHub's record of the body's edits, a writing session's A/B arm
-and cohort from its routing, and the prompts the session had asked on that PR. Its `rulesVersion` is the
-version of the `quest` that queued the session, `unknown` for a session queued before quest recorded it.
-Each `Agent:` entry a session introduced into a PR body it posted itself is one unasked `local-choice` decision,
-numbered apart from the asked ones in the order it posted them, read from its own transcript as its answers are. A
-post is a `gh pr create` or `gh pr edit` (or `quest pr`) command with a body, a `gh api` pulls write with a body, or a
-forge tool's pull request create or update, that did not fail; it carries the entries of its inline body or of the
-tool calls that wrote its body file and that no later write removed. Where its output names the PR, as `gh pr create`
-prints its URL, that PR and repository count over the command's. An entry the session was given before it wrote it,
-in a tool's output or a prompt, is carried, not introduced, as is one rewording an entry it was given or wrote before
-(sharing 70% of its words or its first eight, or beginning it with at least three), so an entry counts once, for
-the session that first posted it, however many sessions rewrite the body, and one removed after it was posted still
-counts. Each has the same seat, arm, and rules as its session's asked decisions, the PR its post
-names (else the one its branch headed), that PR's `## Waiting` items as the post left them, and the prompts the
-session had asked on the PR by then. A session with no transcript, as an Antigravity writer, has none.
-These are kept under `$XDG_STATE_HOME/quest/records/decisions` as first sent, asked and unasked apart, so a resend
-after an upgrade rewrites none of them. No question's words, option labels, typed answer, or entry text leave the
-host: the title names only the category, and the recommended and picked labels are left empty. A pass reads GitHub's
-body history only for decisions not yet kept, before the group's records are posted, so a failed read backs the group
-off as any failed GitHub read does, with nothing sent twice. A forked Codex session
-leaves out the answers and posts it copied from its parent. A 5xx or 429 keeps the repository's sessions queued and backs off
-as a failed upload does, sending records and decisions again. Other refusals
-drop decisions with a notice. A 401 also stops uploads with that token.
+The server still takes `POST /ingest/decisions` from an older `quest`, which
+read each answered question and unasked `Agent:` choice from the transcript.
+This one posts none.
 
 A deploy or alert reports what it found with `quest records incident`, which
 posts one breakage at once to Kixel Quest and fails loud on any
@@ -444,7 +392,7 @@ their price is complete), `v_sized_sessions` (priced sessions with their routed
 size, else their quest's size when they started, else their only PR's size),
 and `v_session_pulls`. The dashboard's Models & Spend tab
 reads one row per PR from `ui_writer_pulls` (the writer that ran, its A/B
-assignments, lifetime cost with later fixes, hand-backs, and mature 7- and
+assignments, lifetime cost with later fixes, and mature 7- and
 28-day escapes), `ui_reviewer_pulls` (each reviewer seat's cost, finding
 outcomes, unique catches, and missed escapes), and `ui_pr_coverage` (each
 landed PR's sessions by host). A query may read the raw
@@ -461,10 +409,10 @@ The browser never needs a SQL token. Keep the Access policy separate from machin
 
 `GET /api/health` answers 503 while any of its checks degrades. `reviewSessions` lists the repositories whose review rounds of the last day name sessions the store lacks once the heartbeat staleness threshold has passed, and degrades when more than half of a repository's are missing, from more than one host. `workflowRedStreaks` never degrades: its `status` is `red` while it lists any streak. It lists each workflow of an admitted, unarchived repository whose latest completed `push` runs on the default branch, or `schedule` runs, concluded `failure`, `timed_out`, or `startup_failure` on GitHub, longest red first. A failed job its workflow tolerates does not count, and runs stored before their conclusion was recorded count by their jobs. Workflows are told apart by path. Two consecutive failures make a streak, or one for a workflow named for a release or deploy. Cancelled and skipped runs neither count nor end it, a green run or rerun does (of any event or branch for a failure that started no job, such as an invalid workflow file), and a workflow with no completed run in 30 days drops out. Each streak lists its repository's open `red/` quests, which may be about something else. `runawaySessions` never degrades: it lists the last hour's sessions costing at least both their role's p98 over the prior 28 days (`thresholds.roles`) and the p98 across roles over the prior 7 (`thresholds.costUsd`), whose higher is `thresholdUsd`. Coordinating sessions answer to the shared p98 alone, since their own is set by the runaway sessions it should catch. Below 50 sessions a `costUsd` is null and flags none: that role's (coordinating excepted), or every role's when it is the shared one. `unpricedModels` never degrades either: it counts the last 24 hours' sessions of each model the price catalog lacks, whose cost reads $0. Nor does `alertEscalations`: it counts the failures (`active`) whose alert was escalated to a person in the last 30 days and has not been resolved since, by that alert or a later one with its key, and whose PR (the one a `queue` alert names, else its fix) has not closed since, and lists the latest 50.
 
-Overview (`#attention`) surfaces active regressions and alerts (sharing `/api/health`'s spend spike, runaway session, escape-rate, cache hit, unpriced model, alert escalation, and red workflow detectors alongside model throughput, CI failures, queue stalls/drops, expected host outages, and telemetry gaps), a 6-panel Grafana-style trend grid (7D / 14D / 28D), and an actionable backlog strip/table of untriaged issues and open PRs.
+Overview (`#attention`) surfaces active regressions and alerts (sharing `/api/health`'s spend spike, runaway session, escape-rate, cache hit, unpriced model, alert escalation, and red workflow detectors alongside CI failures, queue stalls/drops, expected host outages, and telemetry gaps), a 6-panel Grafana-style trend grid (7D / 14D / 28D), and an actionable backlog strip/table of untriaged issues and open PRs.
 Backlog (`#projects`) lists repositories by actionable untriaged issue and PR counts (with `#projects/owner/repo` trend drill-downs and lagging upstream releases). Drafts count first; Merging includes GitHub auto-merge, GitHub's native queue, and candidates in a fresh Quest poll; Ready covers the remaining open PRs. After the initial GraphQL seed, signed enqueue and dequeue deliveries update native membership without API calls.
 
-Spend & Quality (`#models/spend`, `#models/quality`, `#models/health`; `#models/experiments` redirects to `#models/health`) tracks consolidated spend trends, active runaway sessions, highest-spend open PRs, escape-rate trends, model throughput, and A/B experiment readouts, ended ones included. System (`#system/ci`, `#system/alerts`, `#system/caches`, `#system/fleet`, `#system/sources`) tracks CI/queue trends and backlogs, red workflows, alert remediation and escalations, cache hit rates, host health and GitHub limits, and telemetry stream freshness.
+Spend & Quality (`#models/spend`, `#models/quality`, `#models/health`; `#models/experiments` redirects to `#models/health`) tracks consolidated spend trends, active runaway sessions, highest-spend open PRs, escape-rate trends, each model's session durations, and A/B experiment readouts, ended ones included. System (`#system/ci`, `#system/alerts`, `#system/caches`, `#system/fleet`, `#system/sources`) tracks CI/queue trends and backlogs, red workflows, alert remediation and escalations, cache hit rates, host health and GitHub limits, and telemetry stream freshness.
 
 While visible, the page refreshes every minute and pauses in an open detail drawer.
 The dashboard migration removes the old database account. Coordinate the package upgrade with removal

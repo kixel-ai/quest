@@ -1,5 +1,5 @@
-// Quest keeps separate files for each session's routing and where it started. The delegated session itself
-// or `quest review` writes its routing. The session-start and subagent-start hooks keep its start.
+// Quest keeps separate files for each session's routing, its role, and where it started. The session itself writes its
+// role, and it or `quest review` its routing. The session-start and subagent-start hooks keep its start.
 import { createHash } from "node:crypto";
 import {
 	existsSync,
@@ -14,11 +14,11 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-import { InputError, parseRouting, type Routing } from "@kixel-ai/quest-core";
+import { InputError, parseRouting, type Role, type Routing } from "@kixel-ai/quest-core";
 import { envSessions, logDirectory } from "../pr/waits";
 import { writeObject } from "../sys/user-config";
 
-/** How long a session's routing is kept: longer than any record waits for its PR to open and be resent. */
+/** How long a session's routing and role are kept: longer than any record waits for its PR to open and be resent. */
 export const ROUTING_AGE = 90 * 24 * 3_600_000;
 
 /** A branch a session had checked out as `HEAD`, with when it first and last saw it, epoch ms. */
@@ -26,6 +26,8 @@ export interface ReachedBranch {
 	name: string;
 	first: number;
 	last: number;
+	/** The PR `quest iterate` took on it, as a lowercase URL, which it then names alone. */
+	pull?: string;
 }
 
 /**
@@ -50,7 +52,17 @@ export interface KeptStart extends Started {
 /** How often a new start sweeps the starts whose transcripts are gone. */
 const SWEEP = 24 * 3_600_000;
 
-type Kind = "routing" | "started" | "private";
+type Kind = "routing" | "role" | "started";
+
+/** The roles a session can record as its own. `quest review` pins the others on the sessions it starts. */
+export const SESSION_ROLES = [
+	"implementing",
+	"iterating",
+	"reviewing",
+	"planning",
+	"coordinating",
+] as const satisfies readonly Role[];
+export type SessionRole = (typeof SESSION_ROLES)[number];
 
 const stateFile = (harness: string, session: string) =>
 	`${createHash("sha256").update(`${harness}\0${session}`).digest("hex").slice(0, 32)}.json`;
@@ -70,7 +82,29 @@ function read(env: NodeJS.ProcessEnv, kind: Kind, harness: string, session: stri
 	return JSON.parse(text);
 }
 
-/** Keep `routing` for the session, replacing any earlier one, and drop every session's older than {@link ROUTING_AGE}. */
+/** Keep `value` for the session, replacing any earlier one, and drop every session's older than {@link ROUTING_AGE}. */
+function keep(
+	env: NodeJS.ProcessEnv,
+	kind: "routing" | "role",
+	harness: string,
+	session: string,
+	value: object,
+	now: number,
+): void {
+	const dir = logDirectory(kind, env);
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	for (const name of readdirSync(dir)) {
+		const each = join(dir, name);
+		try {
+			if (now - statSync(each).mtimeMs > ROUTING_AGE) rmSync(each, { force: true });
+		} catch {
+			// Removed meanwhile by another writer's sweep.
+		}
+	}
+	writeObject(path(env, kind, harness, session), value);
+}
+
+/** Keep `routing` for the session, as {@link keep} does. */
 export function saveRouting(
 	env: NodeJS.ProcessEnv,
 	harness: string,
@@ -84,23 +118,33 @@ export function saveRouting(
 	} catch (error) {
 		throw new InputError((error as Error).message);
 	}
-	const dir = logDirectory("routing", env);
-	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	for (const name of readdirSync(dir)) {
-		const each = join(dir, name);
-		try {
-			if (now - statSync(each).mtimeMs > ROUTING_AGE) rmSync(each, { force: true });
-		} catch {
-			// Removed meanwhile by another writer's sweep.
-		}
-	}
-	writeObject(path(env, "routing", harness, session), routing);
+	keep(env, "routing", harness, session, routing, now);
 }
 
 /** The routing kept for the session, or null when `quest` kept none, as for a session a person opened. */
 export function readRouting(env: NodeJS.ProcessEnv, harness: string, session: string): Routing | null {
 	const value = read(env, "routing", harness, session);
 	return value === undefined ? null : parseRouting(value);
+}
+
+/** Keep the role the session says it plays, as {@link keep} does. */
+export function saveRole(
+	env: NodeJS.ProcessEnv,
+	harness: string,
+	session: string,
+	role: SessionRole,
+	now = Date.now(),
+): void {
+	keep(env, "role", harness, session, { role }, now);
+}
+
+/** The role the session recorded with `quest records route --role`, or null when it recorded none. */
+export function readRole(env: NodeJS.ProcessEnv, harness: string, session: string): SessionRole | null {
+	const value = read(env, "role", harness, session) as { role?: unknown } | undefined;
+	if (value === undefined) return null;
+	const role = SESSION_ROLES.find((each) => each === value.role);
+	if (role === undefined) throw new Error(`malformed session role: ${JSON.stringify(value)}`);
+	return role;
 }
 
 /**
@@ -162,6 +206,7 @@ export function reachBranch(
 	session: string,
 	branch: string,
 	now = Date.now(),
+	pull?: string,
 ): boolean {
 	if (branch === "") throw new Error("a reached branch needs a name");
 	let kept: KeptStart | null;
@@ -174,9 +219,10 @@ export function reachBranch(
 	if (kept === null) return false;
 	const reached = kept.branches ?? [];
 	const seen = reached.find((each) => each.name === branch);
+	const taken = pull === undefined ? {} : { pull: pull.toLowerCase() };
 	const branches = seen
-		? reached.map((each) => (each === seen ? { ...each, last: Math.max(each.last, now) } : each))
-		: [...reached, { name: branch, first: now, last: now }];
+		? reached.map((each) => (each === seen ? { ...each, last: Math.max(each.last, now), ...taken } : each))
+		: [...reached, { name: branch, first: now, last: now, ...taken }];
 	writeStart(env, harness, session, { ...kept, branches });
 	return true;
 }
@@ -227,7 +273,8 @@ function parseStarted(value: unknown): KeptStart | null {
 				b.name !== "" &&
 				Number.isSafeInteger(b.first) &&
 				Number.isSafeInteger(b.last) &&
-				b.first <= b.last,
+				b.first <= b.last &&
+				(b.pull === undefined || typeof b.pull === "string"),
 		) ||
 		new Set(branches.map((b) => b.name)).size !== branches.length
 	)
@@ -235,22 +282,52 @@ function parseStarted(value: unknown): KeptStart | null {
 	return { origin, repositories, branch, transcript, branches };
 }
 
-/**
- * Note a claimed branch for the Codex or Antigravity session running `quest start`, which neither transcript records
- * once the session works in the claim's worktree while its own checkout stays on another branch. A Claude Code
- * transcript names each branch itself, and where the environment names sessions of several harnesses, as when one
- * started another, which one claimed is unknown, so only a lone Codex or Antigravity session is noted. Returns whether
- * one was.
- */
-export function noteClaim(env: NodeJS.ProcessEnv, branch: string, now = Date.now()): boolean {
+/** The one Codex or Antigravity session the environment names, or null when it names another harness's or several. */
+function loneSession(env: NodeJS.ProcessEnv): { harness: string; session: string } | null {
 	const agy = env.ANTIGRAVITY_CONVERSATION_ID;
 	const named = [...envSessions(env), ...(agy ? [{ harness: "agy", session: agy }] : [])];
-	const [only] = named;
-	if (named.length !== 1 || only!.harness === "claude") return false;
-	return reachBranch(env, only!.harness, only!.session, branch, now);
+	return named.length === 1 && named[0]!.harness !== "claude" ? named[0]! : null;
 }
 
-/** Permanent across resends and login changes, including a later opt-in. */
-export function privateTranscript(env: NodeJS.ProcessEnv, harness: string, session: string): boolean {
-	return read(env, "private", harness, session) !== undefined;
+/**
+ * Drop the PR {@link noteBranch} noted when this session took it, since a session handing the hold on leaves the work
+ * to another. The command stands when this fails.
+ */
+export function dropTaken(pull: string, warn: (message: string) => void, env: NodeJS.ProcessEnv = process.env): void {
+	const only = loneSession(env);
+	if (only === null) return;
+	try {
+		const kept = parseStarted(read(env, "started", only.harness, only.session));
+		const branches = kept?.branches?.filter((each) => each.pull !== pull.toLowerCase());
+		if (kept !== null && branches?.length !== kept.branches?.length)
+			writeStart(env, only.harness, only.session, { ...kept, branches });
+	} catch (error) {
+		warn(`cannot drop ${pull} from this session's record: ${error instanceof Error ? error.message : String(error)}`);
+	}
+}
+
+/**
+ * Note the branch of the PR a lone Codex or Antigravity session claimed with `quest start` or took with
+ * `quest iterate`, which neither transcript records once the session works in another worktree or a detached
+ * checkout. A Claude Code transcript names each branch itself, and where the environment names sessions of several
+ * harnesses, as when one started another, which one ran the command is unknown, so neither is noted. Returns whether
+ * one was. The command stands when this fails, since only the session's record may then name no PR. A coordinator
+ * notes none, since its session is its delegates' PRs' and not the one it took. `pull` is the URL of a PR taken, whose
+ * branch may be a fork's or another repository's.
+ */
+export function noteBranch(
+	{ branch, pull }: { branch: string; pull?: string },
+	warn: (message: string) => void,
+	env: NodeJS.ProcessEnv = process.env,
+	now = Date.now(),
+): boolean {
+	const only = loneSession(env);
+	if (only === null) return false;
+	try {
+		if (readRole(env, only.harness, only.session) === "coordinating") return false;
+		return reachBranch(env, only.harness, only.session, branch, now, pull);
+	} catch (error) {
+		warn(`cannot note ${branch} for this session's record: ${error instanceof Error ? error.message : String(error)}`);
+		return false;
+	}
 }

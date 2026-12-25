@@ -6,7 +6,6 @@ import { configDirectory, isObject, readObject, writeObject } from "../sys/user-
 
 interface Config {
 	telemetry?: {
-		decisions?: boolean;
 		hostMetrics?: boolean;
 	};
 }
@@ -19,17 +18,10 @@ function readConfig(env: NodeJS.ProcessEnv, fd?: number): Config {
 	const telemetry = config.telemetry;
 	if (telemetry === undefined) return config;
 	if (!isObject(telemetry)) throw new Error(`${path}: telemetry must be an object`);
-	const { hostMetrics, decisions } = telemetry;
-	if (decisions !== undefined && typeof decisions !== "boolean")
-		throw new Error(`${path}: telemetry.decisions must be a boolean`);
+	const { hostMetrics } = telemetry;
 	if (hostMetrics !== undefined && typeof hostMetrics !== "boolean")
 		throw new Error(`${path}: telemetry.hostMetrics must be a boolean`);
 	return config as Config;
-}
-
-/** Whether this host opted in to ingest decision uploads. */
-export function decisionsEnabled(env: NodeJS.ProcessEnv): boolean {
-	return readConfig(env).telemetry?.decisions === true;
 }
 
 /** Whether this host opted in to host metrics: its gate runs, agent admission waits, and cache savings. */
@@ -84,7 +76,7 @@ async function holdingHostMetrics(env: NodeJS.ProcessEnv, action: () => void | P
 
 /** Apply any explicit or first-run telemetry choices made at setup. */
 export async function setupTelemetry(
-	options: { decisions?: boolean; hostMetrics?: boolean; reconfigure?: boolean },
+	options: { hostMetrics?: boolean; reconfigure?: boolean },
 	deps: {
 		env: NodeJS.ProcessEnv;
 		ask?: (question: string) => Promise<string | null>;
@@ -92,26 +84,8 @@ export async function setupTelemetry(
 	},
 ): Promise<void> {
 	const { env, ask, say } = deps;
-	const failures: string[] = [];
-	const attempt = async (step: () => unknown) => {
-		try {
-			await step();
-		} catch (error) {
-			failures.push(error instanceof Error ? error.message : String(error));
-		}
-	};
-	const { hostMetrics, decisions } = options;
-	if (decisions !== undefined)
-		await attempt(() =>
-			holdingHostMetrics(env, () => {
-				const config = readConfig(env);
-				// A rewrite replaces the file, which voids every host-metrics consent captured from it.
-				if (config.telemetry?.decisions === decisions) return;
-				writeObject(configPath(env), { ...config, telemetry: { ...config.telemetry, decisions } });
-			}),
-		);
-	if (hostMetrics !== undefined) await attempt(() => setHostMetrics(hostMetrics, env));
-	if (failures.length > 0) throw new Error(failures.join("; "));
+	const { hostMetrics } = options;
+	if (hostMetrics !== undefined) await setHostMetrics(hostMetrics, env);
 	if (hostMetrics === undefined) {
 		const savedHost = readConfig(env).telemetry?.hostMetrics;
 		if (savedHost === undefined || options.reconfigure) {

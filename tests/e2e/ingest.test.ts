@@ -1704,8 +1704,9 @@ test("Claude resumes that rewrite a transcript collapse, while forks with their 
 		repositoryId: QUEST_ID,
 		breakages: [],
 		records: [
-			row("rewrite-a", 94, 2, 8, 7),
-			row("rewrite-b", 94, 5, 8, 6),
+			// The role a session records does not follow it to its new ID.
+			{ ...row("rewrite-a", 94, 2, 8, 7), role: "coordinating" as const },
+			{ ...row("rewrite-b", 94, 5, 8, 6), role: "interactive" as const },
 			row("source", 95, 2, 9, 5),
 			row("fork", 95, 3, 5, 4),
 		],
@@ -1713,6 +1714,9 @@ test("Claude resumes that rewrite a transcript collapse, while forks with their 
 	expect(await select("SELECT number, cost FROM v_pr_cost WHERE number IN (94, 95) ORDER BY number")).toEqual([
 		{ number: 94, cost: 5 },
 		{ number: 95, cost: 5 },
+	]);
+	expect(await select("SELECT session, role FROM v_sessions WHERE session LIKE 'rewrite-%'")).toEqual([
+		{ session: "rewrite-b", role: "coordinating" },
 	]);
 });
 

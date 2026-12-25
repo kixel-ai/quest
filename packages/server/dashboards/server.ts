@@ -97,11 +97,8 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 						console.error("Dashboard stream health read failed", error);
 						return null;
 					}
-					if (
-						(page === "attention" && key === "modelThroughput") ||
-						(page === "models/health" && key === "throughput")
-					) {
-						console.error("Dashboard throughput read failed", error);
+					if (page === "models/health" && key === "durations") {
+						console.error("Dashboard session durations read failed", error);
 						return null;
 					}
 					throw error;

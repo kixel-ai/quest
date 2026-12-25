@@ -213,7 +213,7 @@ const gateRunFields = s.object({
 	context: s.enum(GATE_CONTEXTS),
 	/** `owner/repo` of the checkout's `origin`, or null. */
 	repository: s.nullable(repository),
-	/** The unwrapped program and subcommand names. */
+	/** The program and subcommand names, as `isCommandName` checks. */
 	command: s.refine(s.string(), (command, at) => {
 		if (!isCommandName(command)) at.fail("is not a program name");
 	}),

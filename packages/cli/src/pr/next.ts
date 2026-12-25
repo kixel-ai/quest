@@ -634,7 +634,7 @@ export function plan(facts: NextFacts): NextAction[] {
 			// Only the first entry runs the arm.
 			models: writers.models.map((entry, i) => ({
 				...entry,
-				routeCommand: routeLine(sized, entry, i === 0 ? writers : {}),
+				routeCommand: routeLine(sized, entry, { ...(i === 0 ? writers : {}), role: "implementing" }),
 			})),
 		};
 	};

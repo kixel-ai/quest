@@ -10,11 +10,9 @@ import { dirname, join, resolve } from "node:path";
 
 import {
 	type BreakageRecord,
-	type DecisionRecord,
 	type EndedSession,
 	type Finder,
 	INGEST,
-	parseDecisions,
 	parseHeartbeat,
 	parseUpload,
 	type RecordUpload,
@@ -27,33 +25,14 @@ import { destination, isolatedFrom } from "../pr/claims";
 import { readRemote, remoteRepository } from "../pr/github";
 import type { EnvSession, LoggedWait } from "../pr/waits";
 import { questRoot } from "../quest/rules";
-import {
-	privateTranscript,
-	ROUTING_AGE,
-	readRouting,
-	readStarted,
-	saveRouting,
-	transcriptStays,
-} from "../review/routing";
+import { ROUTING_AGE, readRole, readRouting, readStarted, saveRouting, transcriptStays } from "../review/routing";
 import { discoveryEnv } from "../sys/git";
 import { digest, readObject, type Target, writeObject } from "../sys/user-config";
 import { version } from "../sys/version";
 import { culpritOf } from "./breakage";
+import { priced } from "./records";
+import { eachLine } from "./session-logs";
 import {
-	type BodyVersion,
-	bodyHistory,
-	firstSent,
-	projectedAnswers,
-	pruneFirstSent,
-	sessionAnswers,
-	sessionDecisions,
-	sessionPosts,
-	unsent,
-} from "./decisions";
-import type { Posted } from "./posted";
-import { priced, sessionFacts } from "./records";
-import {
-	commandPull,
 	currentNamer,
 	currentNames,
 	currentStarts,
@@ -70,15 +49,11 @@ import {
 	type Reviewed,
 	readPull,
 	type Session,
-	type StartedOf,
 	sessionRecords,
-	startOf,
 	unheaded,
 	updatedPulls,
 } from "./sessions";
-import { decisionsEnabled } from "./telemetry-config";
 import { coverage, ingestTarget, Refused, requireIngest, telemetryRecovery, telemetryToken } from "./tokens";
-import { type Answer, eachLine } from "./transcript-parse";
 import { type Untracked, unlisted, untrackedSession } from "./untracked";
 
 /** One queued session. */
@@ -224,7 +199,6 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { 
 			branch: stopped.branch,
 			...(stopped.role && { role: stopped.role }),
 			...(stopped.breakerVerdict && { breakerVerdict: stopped.breakerVerdict }),
-			...(stopped.privateEvidence && { privateEvidence: true }),
 			...(stopped.base && { base: stopped.base }),
 		};
 	} else {
@@ -316,7 +290,6 @@ export interface Sent {
 	endpoint: string;
 	repository: string;
 	records: number;
-	decisions: number;
 	/** The endpoint refused the upload's token. */
 	refused: boolean;
 }
@@ -653,7 +626,7 @@ async function prepare(
 		notes.push(
 			`${url} refused this host's token (${status}), so it is sent no more session records until ${telemetryRecovery}`,
 		);
-		sent.push({ endpoint: `${url}/records`, repository, records, decisions: 0, refused: true });
+		sent.push({ endpoint: `${url}/records`, repository, records, refused: true });
 	};
 	const resolved: Prepared["groups"] = new Map();
 	for (const [id, group] of groups) {
@@ -928,21 +901,8 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 				}
 			}
 			if (emit.size === 0) continue;
-			// A refused hold need not update the PR. Look it up after routing excludes unrelated checkouts.
-			const factsOf = sessionFacts();
-			for (const s of emit) {
-				if (s.harness !== "codex" || pins.has(`${s.harness}\0${s.id}`)) continue;
-				const names = known(s);
-				if (names?.length !== 1 || names[0] !== key(repository)) continue;
-				const number = commandPull(key(repository), factsOf(s));
-				if (number === undefined || knownPulls.has(number)) continue;
-				knownPulls.add(number);
-				const found = await readPull(client, repository, number);
-				if (found) pulls.push(found);
-			}
 			const incomplete = incompleteTrees(emit, byId);
 			const records = sessionRecords({
-				factsOf,
 				repository: key(repository),
 				sessions: [...kept, ...untracked],
 				evidence: exported,
@@ -952,33 +912,12 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 				since,
 				pins,
 				routing: (s) => (s.host === null && s.id !== null ? readRouting(deps.env, s.harness, s.id) : null),
+				role: (s) => (s.host === null && s.id !== null ? readRole(deps.env, s.harness, s.id) : null),
 				rulesVersion: rulesOf(bySession(group), byId),
 				started,
 			});
 			// Kixel Quest derives breakages from each merged fix's indexed body, so the upload carries none.
 			const upload: RecordUpload = { repositoryId, records: [...records.values()], breakages: [] };
-			const consent = () => decisionsEnabled(deps.env);
-			const shareable = new Map(
-				[...records].filter(
-					([s, record]) =>
-						record.role !== "breaking" &&
-						!pins.get(`${s.harness}\0${s.id}`)?.privateEvidence &&
-						(s.id === null || !privateTranscript(deps.env, s.harness, s.id)),
-				),
-			);
-			const decisions = await groupDecisions({
-				consented: consent(),
-				repositories,
-				env: deps.env,
-				now: deps.now(),
-				repository,
-				client,
-				records: shareable,
-				pulls,
-				notes,
-				started,
-				known,
-			});
 			const due = await resendsDue(deps.env, id, pulls, group, current);
 			const endpoint = `${url}/records`;
 			const { response, oversized, refused } = await postIngest(
@@ -1023,15 +962,6 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 			}
 			// A later PR on any branch resends the tree, even if this pass refused its parent's record.
 			const dropped = new Set([...records].flatMap(([s, record]) => (refused?.records.has(record) ? [s] : [])));
-			const droppedIds = new Set([...dropped].map((s) => `${s.harness}\0${s.id}`));
-			const stored = decisions.filter((d) => !droppedIds.has(`${d.actor.harness}\0${d.session}`));
-			let posted = 0;
-			if (stored.length > 0) {
-				const sentDecisions = await sendDecisions(deps, `${url}/decisions`, token, key(repository), stored, consent);
-				if (sentDecisions.refusedToken) refuse(deps.env, url, token);
-				notes.push(...sentDecisions.notes);
-				posted = sentDecisions.posted;
-			}
 			clearBackoff(deps.env, id);
 			remember(deps.env, id, {
 				group,
@@ -1072,7 +1002,6 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 				endpoint,
 				repository: key(repository),
 				records: upload.records.length - (refused?.records.size ?? 0),
-				decisions: posted,
 				refused: false,
 			});
 		} catch (error) {
@@ -1269,141 +1198,6 @@ async function post(
 		// that settles records the endpoint never received.
 		redirect: "error",
 	});
-}
-
-/** What `groupDecisions` reads a group's decisions with. */
-interface GroupDecisions {
-	/** Whether this host opted in to decision records. */
-	consented: boolean;
-	repositories: ReadonlySet<string>;
-	env: NodeJS.ProcessEnv;
-	now: number;
-	repository: Repository;
-	client: GitHub;
-	records: Map<Session, SessionRecord>;
-	pulls: Pull[];
-	notes: string[];
-	/** Where each session started. */
-	started: StartedOf;
-	/** The repositories each session's checkout belongs to, as `owners` gives them. */
-	known: (session: Session) => string[] | null;
-}
-
-/**
- * The decisions the sessions of `records` made, asked and unasked, each with what it was first sent with, and its
- * PR's body as it stood then, read from GitHub. A session whose transcript quest cannot read for them is sent without
- * them and reported separately, so it never holds back its records. No question's words, option labels, or entry text
- * leave this host. Without decision consent there are none, and no PR body history is read for them.
- */
-async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
-	const { env, repository, records, pulls, notes, started, known } = read;
-	if (!read.consented) return [];
-	const name = key(repository);
-	const dir = join(stateDirectory(env), "decisions");
-	pruneFirstSent(dir, read.now);
-	const home = env.T3CODE_HOME || join(env[process.platform === "win32" ? "USERPROFILE" : "HOME"] || homedir(), ".t3");
-	const projected = projectedAnswers(join(home, "userdata", "statev2.sqlite"), read.repositories, notes);
-	const sessions: { session: Session; record: SessionRecord; answers: Answer[]; posts: Posted[] }[] = [];
-	for (const [session, record] of records) {
-		try {
-			const answers = sessionAnswers(session, name, projected) ?? [];
-			const posts = sessionPosts(session, name) ?? [];
-			if (answers.length + posts.length === 0) continue;
-			sessions.push({ session, record, answers, posts });
-		} catch (error) {
-			notes.push(
-				`${session.harness} session ${session.id} was sent without its decisions: ${error instanceof Error ? error.message : String(error)}`,
-			);
-		}
-	}
-	if (sessions.length === 0) return [];
-	const build = (history: Map<number, BodyVersion[]>) =>
-		sessions.map((each) => ({
-			answers: each.answers,
-			decisions: sessionDecisions({
-				repository: name,
-				...each,
-				pulls,
-				history,
-				start: startOf(each.session, started),
-				known: known(each.session),
-			}),
-		}));
-	// Only a decision not yet kept needs its PR's body history, so a resend of a kept session reads none.
-	const numbers = build(new Map()).flatMap(({ decisions, answers }) =>
-		unsent(decisions, dir, answers).flatMap((d) => (d.number === null ? [] : [d.number])),
-	);
-	// Read before the group's records are posted, so a failure backs the whole group off as any failed GitHub read
-	// does, with nothing sent yet to send again.
-	const history = numbers.length
-		? await bodyHistory(read.client, repository, numbers)
-		: new Map<number, BodyVersion[]>();
-	return build(history).flatMap(({ decisions, answers }) => firstSent(decisions, dir, true, answers));
-}
-
-/** The most a decision post carries, under Kixel Quest's 1 MB limit on one. */
-const DECISION_BYTES = 900_000;
-
-/**
- * POST `decisions` to `endpoint` with `token`, in posts under Kixel Quest's size limit, after checking its own
- * `parseDecisions` takes them, and return what to say and how many it posted; `allowed` is asked before each post, and
- * the rest are not sent once it is false. A failure that may pass, 5xx or 429, throws, so the group's
- * records and decisions are sent again after its backoff. Any other refusal drops them and is said once per
- * repository. A 401 also stops uploads with this token.
- */
-async function sendDecisions(
-	deps: Pick<SendDependencies, "env" | "fetch">,
-	endpoint: string,
-	token: string,
-	repository: string,
-	decisions: DecisionRecord[],
-	allowed: () => boolean,
-): Promise<{ notes: string[]; posted: number; refusedToken?: boolean }> {
-	try {
-		parseDecisions({ decisions });
-	} catch (error) {
-		throw new Error(`this quest built decisions its own parseDecisions refuses: ${(error as Error).message}`);
-	}
-	const posts: DecisionRecord[][] = [[]];
-	let size = 0;
-	for (const d of decisions) {
-		const bytes = Buffer.byteLength(JSON.stringify(d)) + 1;
-		if (size + bytes > DECISION_BYTES && posts.at(-1)!.length > 0) {
-			posts.push([]);
-			size = 0;
-		}
-		posts.at(-1)!.push(d);
-		size += bytes;
-	}
-	const said = (key: string, notice: string) => {
-		const text = once(deps.env, `${key}:${endpoint}:${repository}`, notice);
-		return text === null ? [] : [text];
-	};
-	const notes: string[] = [];
-	let posted = 0;
-	for (const post of posts) {
-		if (!allowed()) break;
-		posted += post.length;
-		const response = await deps.fetch(endpoint, {
-			method: "POST",
-			headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-			body: JSON.stringify({ decisions: post }),
-			redirect: "error",
-		});
-		const text = await response.text();
-		const shown = text.slice(0, 500);
-		if (response.status >= 500 || response.status === 429)
-			throw new Error(`${endpoint} answered ${response.status}: ${shown}`);
-		// A refusal of one post is a refusal of them all, as of a token or a repository, so the rest are not sent.
-		if (!response.ok) {
-			notes.push(
-				...said("decisions-refused", `${endpoint} refused ${repository}'s decisions (${response.status}): ${shown}`),
-			);
-			if (response.status === 401) return { notes, posted: posted - post.length, refusedToken: true };
-			break;
-		}
-	}
-	return { notes, posted };
 }
 
 /** The longest a failing group waits between tries. */
@@ -1717,7 +1511,8 @@ function readRemembered(path: string): Remembered {
 				typeof each?.name === "string" &&
 				typeof each.first === "number" &&
 				Array.isArray(each.repositories) &&
-				each.repositories.every((r) => typeof r === "string"),
+				each.repositories.every((r) => typeof r === "string") &&
+				(each.pull === undefined || typeof each.pull === "string"),
 		) &&
 		(value.incomplete === undefined || value.incomplete === null || typeof value.incomplete === "string")
 	)

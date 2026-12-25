@@ -69,15 +69,12 @@ export function registerSetup(cli: Cli): void {
 				"sessions, and Claude Code's Bash timeouts. Keeps every other setting and prints each change. Rerun " +
 				"it after upgrading, and trust Codex's hooks through /hooks when it asks. `quest` must be on the " +
 				"PATH the agent starts with.\n\n" +
-				"Decision uploads (--decisions) and host metrics (--host-metrics: gated runs, admission waits, and " +
-				"cache savings) are off until you enable them; on a terminal, setup asks about unset host metrics. " +
-				"The hooks send session records whenever an ingest server and token are configured, whatever these " +
-				"are set to.\n\n" +
+				"Host metrics (--host-metrics: gated runs, admission waits, and cache savings) are off until you " +
+				"enable them; on a terminal, setup asks when they are unset. The hooks send session records " +
+				"whenever an ingest server and token are configured, whatever this is set to.\n\n" +
 				"--status exits 1 unless every hook is current and, in Codex, trusted.\n\n" +
 				`${DOCS}/agents.md#configure-your-agent`,
 		)
-		.option("--decisions", "Enable decision record uploads to the ingest server on this host")
-		.option("--no-decisions", "Disable decision record uploads to the ingest server on this host")
 		.option("--host-metrics", "Enable host metrics on this host")
 		.option("--no-host-metrics", "Disable host metrics and delete their pending local data")
 		.option("--reconfigure", "On a terminal, ask about telemetry preferences again")

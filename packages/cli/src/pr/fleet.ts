@@ -213,7 +213,10 @@ function place(item: NextAction, { host, probe, error }: Candidate): { ranked: R
 			ready: probe.ready,
 			load: Math.round(load * 1000) / 1000,
 			entry: start && passed.length,
-			routeCommand: start && picked ? routeLine(start.size, picked, { ...(passed.length ? {} : start), passed }) : null,
+			routeCommand:
+				start && picked
+					? routeLine(start.size, picked, { ...(passed.length ? {} : start), role: "implementing", passed })
+					: null,
 			error: null,
 		},
 		// Only Antigravity's quota is small enough to spread work by.

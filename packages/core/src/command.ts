@@ -1,24 +1,14 @@
-// What a session record keeps of a command it ran: each program's name and, where it takes one, its subcommand, such
-// as `cd; cargo build; tail`. Arguments, assignments, redirections, and quoted text stay on the host, since a
-// command line can carry a secret, such as an inline token, and records leave it. That is still enough for the
-// mistake audit to tell a cheap command from a heavy one: `cargo check` from `cargo build`, `just check` from `just
-// test`. A shell script is no easy grammar, so the parse below is not what keeps a secret on the host: a program
-// counts only where it is a shell builtin or the host can run it, as the caller's `runs` decides, and a subcommand
-// only where it is one of the fixed `VERBS`. Any other word read as one, such as a password a misread
-// here-document or quote gave, becomes `?` or is left out, so a misreading costs the audit detail, never a secret.
+// The program names a record or host log may carry, such as `cargo` or an older sender's `cd; cargo build`, and the
+// shell reader Quest's hooks check commands with. A command line can carry a secret, such as an inline token, so a
+// name holds no argument: only a program and, from older senders, one of the fixed `VERBS`.
 
 import { COMMAND_LIMIT } from "@kixel-ai/quest-protocol/constants";
-import { programName, shellScript, unwrap } from "./wrappers";
 
 export { COMMAND_LIMIT } from "@kixel-ai/quest-protocol/constants";
 
 /** A program's name: a path's last part, short and of plain characters, or `?` for one written otherwise. */
 const PROGRAM = /^(?:[A-Za-z0-9._+][A-Za-z0-9._+-]{0,31}|\?)$/;
-/**
- * The subcommands a record keeps, a fixed list rather than any word's shape, so no data read as one leaves the host:
- * those of the build tools, package managers, and forge and service tools agents run, and the common names of
- * `just` and `make` recipes. Any other is left out, keeping only its program.
- */
+/** The subcommands older senders kept, a fixed list rather than any word's shape, so the store takes no data as one. */
 const VERBS = new Set(
 	`add all api apply audit auth bench blame branch build check checkout cherry-pick ci clean clippy clone commit
 	compose config coverage create daemon delete deploy describe dev develop diff disable doc enable env eval exec fetch
@@ -28,10 +18,7 @@ const VERBS = new Set(
 	watch workflow worktree x`.split(/\s+/),
 );
 
-/**
- * Programs whose first argument names what they do, kept as its subcommand. Any other program's first argument is
- * data, such as `cd`'s directory or `echo`'s text, and stays on the host.
- */
+/** The programs an older sender's name may give a subcommand. */
 const SUBCOMMANDS = new Set([
 	"apt",
 	"brew",
@@ -60,49 +47,10 @@ const SUBCOMMANDS = new Set([
 	"yarn",
 ]);
 
-/** Shell builtins, which name no file on PATH yet run as programs. */
-const BUILTINS = new Set([
-	".",
-	":",
-	"alias",
-	"cd",
-	"declare",
-	"echo",
-	"eval",
-	"exit",
-	"export",
-	"local",
-	"popd",
-	"printf",
-	"pushd",
-	"pwd",
-	"read",
-	"return",
-	"set",
-	"shift",
-	"source",
-	"test",
-	"trap",
-	"type",
-	"ulimit",
-	"umask",
-	"unset",
-	"wait",
-]);
-
-/**
- * Whether a command's program word, a name or a path, runs on the host that ran it, a relative path resolved from
- * the directories the script changed to before it, in order, from where it started.
- */
-export type Runs = (program: string, cd: string[]) => boolean;
-
-/** Words that open a construct naming no program, whose simple command is left out. */
-const SKIPPED = new Set(["for", "case", "select", "function", "done", "fi", "esac", "in", "[", "[["]);
-
-/** Verified wrappers whose inner command could not be verified. */
+/** Wrappers whose inner command an older sender could not verify. */
 const UNVERIFIED = new Set(["nix develop ?", "nix shell ?", "nix-shell ?"]);
 
-/** Whether `name` has the form `commandName` and `argvName` give, so a record can carry it. */
+/** Whether `name` is program names alone, as this and older senders give them, so a record can carry it. */
 export function isCommandName(name: string): boolean {
 	return (
 		name.length > 0 &&
@@ -117,70 +65,6 @@ export function isCommandName(name: string): boolean {
 			);
 		})
 	);
-}
-
-/** The programs a shell command line runs, in order and each once, as a record keeps them. */
-export function commandName(script: string, runs: Runs): string {
-	return join(scriptNames(script, runs, []));
-}
-
-/** The programs an argument vector runs. A gate passes the inner Nix resolver, or null if the shell never reported. */
-export function argvName(argv: string[], runs: Runs, shell?: Runs | null): string {
-	return join(argvNames(argv, runs, [], shell));
-}
-
-function scriptNames(script: string, runs: Runs, parent: string[]): (string | null)[] {
-	// Each literal cd applies to the rest of this script, starting from the caller's working directory.
-	const cd = [...parent];
-	return simpleCommands(script).flatMap(({ argv }) => {
-		if (argv[0] === "cd" && argv[1] !== undefined && argv[1] !== "-" && !argv[1].includes("$")) cd.push(argv[1]);
-		return argvNames(argv, runs, cd);
-	});
-}
-
-function argvNames(argv: string[], runs: Runs, cd: string[], shell?: Runs | null): (string | null)[] {
-	if (SKIPPED.has(argv[0] ?? "")) return [];
-	const { argv: command, nix } = unwrap(argv);
-	// A gate observes the cwd after entering the outer wrapper. Only changes inside it still apply.
-	const inner = nix && shell !== undefined;
-	const lookup = (inner && shell) || runs;
-	const directories = inner ? [] : cd;
-	const script = shellScript(command);
-	const names =
-		inner && shell === null
-			? ["?"]
-			: script === undefined
-				? [simple(command, (program) => lookup(program, directories))]
-				: scriptNames(script, lookup, directories);
-	if (nix && names.includes("?")) {
-		const fallback = simple(nix.argv, (program) => runs(program, cd));
-		if (fallback && fallback !== "?") return names.map((name) => (name === "?" ? `${fallback} ?` : name));
-	}
-	return names;
-}
-
-function join(names: (string | null)[]): string {
-	const seen: string[] = [];
-	let length = 0;
-	for (const name of names) {
-		if (name === null || seen.includes(name)) continue;
-		const added = (seen.length ? 2 : 0) + name.length;
-		if (length + added > COMMAND_LIMIT) break;
-		seen.push(name);
-		length += added;
-	}
-	return seen.length ? seen.join("; ") : "?";
-}
-
-/** One simple command's program and subcommand, or null for one that names no program. */
-function simple(command: string[], runs: (program: string) => boolean): string | null {
-	const first = command[0];
-	if (first === undefined || SKIPPED.has(first)) return null;
-	const base = programName(first);
-	const path = /[\\/]/.test(first);
-	const program = PROGRAM.test(base) && ((!path && BUILTINS.has(first)) || runs(first)) ? base : "?";
-	const sub = SUBCOMMANDS.has(program) ? command[1] : undefined;
-	return sub !== undefined && VERBS.has(sub) ? `${program} ${sub}` : program;
 }
 
 /** The characters a backslash escapes inside double quotes; before any other, the backslash stays. */
@@ -228,7 +112,7 @@ export interface SimpleCommand {
  * The simple commands of a shell script. Redirections and their targets, here-document bodies, and comments are
  * dropped; text inside `$(…)`, `<(…)`, `>(…)`, or backticks counts as commands of its own, listed before the command holding it, and
  * a substitution's output stands as a NUL character no real argument can contain. This reads common scripts, not
- * every shell grammar: what it misreads becomes a `?` or a word's own name.
+ * every shell grammar.
  */
 export function simpleCommands(script: string, offset = 0, nested = false): SimpleCommand[] {
 	const commands: SimpleCommand[] = [];

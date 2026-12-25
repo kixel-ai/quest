@@ -101,10 +101,11 @@ Claude Code and Codex need `quest setup` and a Quest with `records route` on the
 harness's hook `PATH`.
 
 Copy it rather than writing it: `quest next --json` gives each `dispatch_start`
-entry its `routeCommand`, with `--arm` and `--cohort` only on the first, and
-`quest models <size> --route` prints the same for an iterate or review. When
-entries are skipped, name each with `--passed`, which drops it and carries the
-flag, in rank order, to every entry below:
+entry its `routeCommand` with `--role implementing`, and `--arm` and `--cohort`
+on the first alone. `quest models <size> --route` prints the same for an iterate
+or review, without a role, so add its `--role`. When entries are skipped, name
+each with `--passed`, which drops it and carries the flag, in rank order, to
+every entry below:
 
 ```console
 $ quest models M --route --passed claude/claude-opus-5-6/medium=limited
@@ -124,3 +125,16 @@ Quest checkout or the path to a current installed Quest. In Antigravity
 (`--harness agy`), the command reads `ANTIGRAVITY_CONVERSATION_ID` with no
 hook. Repeat `--passed` in rank order. When a writer runs an A/B arm, give both
 `--arm` and `--cohort`.
+
+Add `--role` (`implementing`, `iterating`, `reviewing`, `planning`, or
+`coordinating`) to name what the session does, which its
+[record](telemetry.md#session-records) then carries over what its branch and PRs
+suggest. A session no one routed, such as a `/quest-run` a person started,
+records its role alone:
+
+```sh
+quest records route --role coordinating
+```
+
+A call with some of `--size`, `--harness`, `--model`, and `--effort` but not all
+fails.

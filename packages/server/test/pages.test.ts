@@ -505,3 +505,24 @@ test("System links keep their repository when another project takes its name", a
 		);
 	}
 });
+
+test("Model Health times sessions that report no turns, recent beside baseline", async () => {
+	const now = Date.now();
+	const ran = (name: string, ago: number, minutes: number) =>
+		session({
+			session: name,
+			model: "timed-model",
+			start: iso(now - ago - minutes * 60_000),
+			end: iso(now - ago),
+			timing: null,
+		});
+	await insert(db, "sessions", [
+		ran("timed-recent", 60_000, 10),
+		ran("timed-base-1", 3 * DAY, 20),
+		ran("timed-base-2", 4 * DAY, 40),
+	]);
+	const { data } = await get("/dashboard/models/health");
+	expect(data.durations).toContainEqual(
+		expect.objectContaining({ m: "timed-model", rn: 1, bn: 2, rp: 600_000, bp: 1_800_000 }),
+	);
+});

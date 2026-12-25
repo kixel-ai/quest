@@ -8,8 +8,8 @@ import type { EnvSession } from "../pr/waits";
 import type { HarnessName } from "../review/harness";
 import { HARNESSES } from "../review/record";
 import { readRouting } from "../review/routing";
+import { claudeLogs, eachLine, parseLine } from "./session-logs";
 import { type Session, TOKEN_MAX_SESSION_INSTALL } from "./sessions";
-import { claudeLogs, eachLine, parseLine } from "./transcript-parse";
 
 /** One model at one effort. */
 export interface Pair {

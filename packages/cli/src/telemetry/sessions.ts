@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import {
 	CATALOG_REVISION,
 	type Repository,
+	type Role,
 	type Routing,
 	type SessionRecord,
 	UNPRICED_CODE,
@@ -16,10 +17,9 @@ import {
 } from "@kixel-ai/quest-github/client";
 import { githubRepository } from "../pr/github";
 import type { LoggedWait } from "../pr/waits";
-import type { Started } from "../review/routing";
+import type { ReachedBranch, Started } from "../review/routing";
 import { catalogDigest, catalogFile } from "./prices";
-import { buildRecords, coordinates, reachedBranches, sessionFacts } from "./records";
-import type { TranscriptFacts } from "./transcript";
+import { buildRecords, reachedBranches } from "./records";
 
 /** A session's tokens, and their cost at the model's API list price, which subscriptions do not bill. */
 export interface Tokens {
@@ -506,15 +506,19 @@ export interface Reached {
 	name: string;
 	first: number;
 	repositories: string[];
+	/** The PR the session took on it, as a lowercase URL, which alone it can be. */
+	pull?: string;
 }
 
 /**
  * The PR `reached` heads: the oldest still open when the session reached the branch and headed from one of its
  * repositories, or null when none is, or when such PRs come from several repositories, since a checkout with remotes
- * for both a fork and its upstream cannot tell which one's branch it was on.
+ * for both a fork and its upstream cannot tell which one's branch it was on. A branch taken with its PR heads that one.
  */
 function headed(branches: Map<string, Pull[]>, reached: Reached): Pull | null {
-	const open = (branches.get(reached.name) ?? []).filter(
+	const named = branches.get(reached.name) ?? [];
+	if (reached.pull !== undefined) return named.find((each) => each.url.toLowerCase() === reached.pull) ?? null;
+	const open = named.filter(
 		(each) =>
 			(each.closed === null || each.closed >= reached.first) &&
 			each.repository !== null &&
@@ -551,8 +555,6 @@ export interface Reviewed {
 	branch: string;
 	role?: "reviewing" | "advising" | "breaking";
 	breakerVerdict?: SessionRecord["breakerVerdict"];
-	/** The breaker and its advisor keep all evidence local. */
-	privateEvidence?: true;
 }
 
 /** The sessions `quest review` started, by `harness\0id`, with the repository of the checkout that queued each. */
@@ -582,41 +584,6 @@ function inRepositories(
 }
 
 /**
- * The PR branch `name`, reached at `first`, headed for `session` at `at`, epoch ms, by the repositories and preference
- * {@link attribute} uses among the PRs opened by `at` and still open at `first`, so an answer after the PR merges
- * still names it; or null when none did or the session's repositories `known` are unknown, since a branch name alone
- * may be another fork's. A closed PR is skipped once another from its repository and branch opened after it closed
- * and by `at`, since a session reusing the branch for the rest of the work answers for the replacement.
- */
-export function headedAt(
-	pulls: Pull[],
-	session: Session,
-	known: string[] | null,
-	start: Started | null,
-	name: string,
-	first: number,
-	at: number,
-): Pull | null {
-	if (known === null) return null;
-	const opened = pulls.filter((each) => each.created <= at);
-	const replaced = (pull: Pull) =>
-		pull.closed !== null &&
-		opened.some(
-			(each) =>
-				each.branch === pull.branch &&
-				each.repository !== null &&
-				each.repository === pull.repository &&
-				each.created > (pull.closed ?? 0),
-		);
-	const branches = byBranch(opened.filter((each) => !replaced(each)));
-	for (const reached of inRepositories(session, known, start, name, first)) {
-		const found = headed(branches, reached);
-		if (found) return found;
-	}
-	return null;
-}
-
-/**
  * The branches a session reached, latest first, as matching it to a PR tries them, each as the repositories to try it
  * in, in order: for a review that recorded on no PR, its pinned branch in its checkout's repository, so a PR opening on
  * it later counts but a stranger fork's of the same name, which the review skipped, does not; then each its transcript
@@ -632,7 +599,9 @@ function reaches(session: Session, known: string[] | null, pins: Pins | undefine
 	const at = (name: string, first: number) => inRepositories(session, known, start, name, first);
 	const began = start?.branch == null ? [] : [at(start.branch, session.start)];
 	const seen = reachedBranches(session, start);
-	return [...pinned, ...seen.map((b) => at(b.name, b.first)), ...began];
+	const each = ({ name, first, pull }: ReachedBranch) =>
+		pull === undefined ? at(name, first) : [{ name, first, repositories: known, pull }];
+	return [...pinned, ...seen.map(each), ...began];
 }
 
 /**
@@ -705,24 +674,8 @@ export function unheaded(
 	return waiting;
 }
 
-/** A unique command target from a checkout known to belong to this repository alone. */
-export function commandPull(repository: string, facts: TranscriptFacts | null): number | undefined {
-	if (!facts || coordinates(facts)) return;
-	const refs = facts.prRefs;
-	const numbers = new Set<number>();
-	for (const ref of refs) {
-		const prefix = `https://github.com/${repository}/pull/`;
-		const number = Number(ref.startsWith(prefix) ? ref.slice(prefix.length) : ref);
-		if (!Number.isSafeInteger(number) || number <= 0) return;
-		numbers.add(number);
-	}
-	return numbers.size === 1 ? [...numbers][0] : undefined;
-}
-
 /** What `sessionRecords` builds from. */
 export interface RecordSources {
-	/** Transcript facts already read to fetch older PRs. */
-	factsOf?: ReturnType<typeof sessionFacts>;
 	/** The base repository as lowercase `owner/repo`. */
 	repository: string;
 	/** The sessions to attribute, each once. */
@@ -741,6 +694,8 @@ export interface RecordSources {
 	pins?: Pins;
 	/** What `quest` routed a session for, as the host that ran it kept it, or null. */
 	routing?: (session: Session) => Routing | null;
+	/** The role `quest records route --role` kept for a session, or null. */
+	role?: (session: Session) => Role | null;
 	/** The version of the `quest` whose rules a session ran under; by default, `unknown`. */
 	rulesVersion?: (session: Session) => string;
 	/** Where a session started on the host that exported it, or null. */
@@ -749,31 +704,20 @@ export interface RecordSources {
 
 /** Attribute sessions to PRs and build their records. */
 export function sessionRecords(sources: RecordSources): Map<Session, SessionRecord> {
-	const { repository, sessions, evidence, pulls, waits, emit, since, pins, routing, rulesVersion, started } = sources;
+	const { repository, sessions, evidence, pulls, waits, emit, since, pins, routing, role, rulesVersion, started } =
+		sources;
 	const { own, known } = attribute(sessions, evidence, pulls, pins, started);
-	const factsOf = sources.factsOf ?? sessionFacts();
-	const commandOwn = new Map<Session, Pull>();
-	for (const s of emit ?? sessions) {
-		if (s.harness !== "codex" || own.has(s) || pinOf(s, pins)) continue;
-		const names = known(s);
-		if (names?.length !== 1 || names[0] !== repository) continue;
-		const number = commandPull(repository, factsOf(s));
-		if (number === undefined) continue;
-		const found = pulls.find((p) => p.number === number);
-		if (found) commandOwn.set(s, found);
-	}
 	return buildRecords({
 		repository,
 		sessions,
 		own,
-		commandOwn,
 		known,
-		factsOf,
 		pins,
 		waits,
 		emit,
 		since,
 		routing,
+		role,
 		rulesVersion,
 		started: (s) => startOf(s, started),
 	});

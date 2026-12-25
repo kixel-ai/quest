@@ -4,7 +4,7 @@
 
 Cut wall-time bombs, sleep-heavy flake duplicates, retired-feature tests, and bloated telemetry/cache permutations in `packages/cli/test/` (`test.test.ts`, `gate.test.ts`, `admission.test.ts`, `send.test.ts`, `records.test.ts`, `task-cache.test.ts`, and related cache/telemetry files) while protecting every empirically verified gate, runner, `.env`/libc security, cache, dev-shell, and telemetry bug-catching test.
 
-Non-goals: deleting `packages/cli/test/service.test.ts` (owned by [drop-records-install-shim.md](/quest/m1/slim-quest/drop-records-install-shim.md)); deleting `packages/cli/test/transcript-parse.test.ts` (owned by [drop-transcript-forensics.md](/quest/m0/drop-transcript-forensics.md)); modifying `packages/cli/src/ci/gate.ts` admission policy (replaced by [#2495](https://github.com/kixel-ai/quest/pull/2495)); touching review, PR workflow, or git/merge tests owned by sibling quests.
+Non-goals: deleting `packages/cli/test/service.test.ts` (owned by [drop-records-install-shim.md](/quest/m1/slim-quest/drop-records-install-shim.md)); modifying `packages/cli/src/ci/gate.ts` admission policy (replaced by [#2495](https://github.com/kixel-ai/quest/pull/2495)); touching review, PR workflow, or git/merge tests owned by sibling quests.
 
 ## Plan
 
@@ -25,10 +25,9 @@ Implementation (every target named by test title paired with its surviving cover
   - `packages/cli/test/records.test.ts`: **protect** core record/wait/transcriptFacts/buildRecords tests (`1` `srcBug`) and keep `parseRecord` invariants exercised by `server-skew`; trim only redundant negative permutations in `test.each` tables.
   - `packages/cli/test/task-cache.test.ts`: delete the slow 2.7s live-probe duplicate test and trim redundant Cargo/unit-input boilerplate while keeping dev-shell env delta & memoization equivalence tests.
   - Trim moderate boilerplate/permutations across `cache-push.test.ts`, `cache-serve.test.ts` (~3.5s cut), `sessions.test.ts`, `host-logs.test.ts`, `provider-quota.test.ts` (~2.0s cut), `telemetry-config.test.ts` (~1.5s cut), and `signals.test.ts`.
-- **Keep untouched**: `service.test.ts` (owned by [drop-records-install-shim.md](/quest/m1/slim-quest/drop-records-install-shim.md)), `transcript-parse.test.ts` (fast 0ms unit tests covering active Codex 0.146/0.162/current parser branches), `bun-run.test.ts`, `cache-savings.test.ts`, `ci-post.test.ts`, `ci-run.test.ts`, `cpu-features.test.ts`, `disk-cache.test.ts`, `gate-runs.test.ts`, `host-runs.test.ts`, `ingest-config.test.ts`, `js-workspace.test.ts`, `lock.test.ts`, `lock-reach.test.ts`, `prices.test.ts`, `query.test.ts`.
+- **Keep untouched**: `service.test.ts` (owned by [drop-records-install-shim.md](/quest/m1/slim-quest/drop-records-install-shim.md)), `bun-run.test.ts`, `cache-savings.test.ts`, `ci-post.test.ts`, `ci-run.test.ts`, `cpu-features.test.ts`, `disk-cache.test.ts`, `gate-runs.test.ts`, `host-runs.test.ts`, `ingest-config.test.ts`, `js-workspace.test.ts`, `lock.test.ts`, `lock-reach.test.ts`, `prices.test.ts`, `query.test.ts`.
 - Verification: `just check`, `just test`, and `bun run --cwd packages/cli test` clean.
 
 ## Related
 
 - [Remove deprecated quest records install self-teardown shim](/quest/m1/slim-quest/drop-records-install-shim.md) - owns deleting `packages/cli/test/service.test.ts`
-- [Drop transcript-forensics parsers and role-guessing](/quest/m0/drop-transcript-forensics.md) - owns deleting `packages/cli/test/transcript-parse.test.ts`

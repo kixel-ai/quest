@@ -124,11 +124,8 @@ export {
 } from "./ci-reports";
 export { type ClosedPull, landed } from "./claim";
 export {
-	argvName,
 	COMMAND_LIMIT,
-	commandName,
 	isCommandName,
-	type Runs,
 	type SimpleCommand,
 	simpleCommands,
 } from "./command";

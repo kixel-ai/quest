@@ -35,7 +35,7 @@ import {
 import { CHECKED_CONTEXT, RULES, USER_ASKED } from "../src/quest/rules";
 import { init } from "../src/quest/setup";
 import { CONTEXT } from "../src/quest/skills";
-import { noteClaim, readRouting, readStarted, saveStarted } from "../src/review/routing";
+import { noteBranch, readRole, readRouting, readStarted, saveRole, saveStarted } from "../src/review/routing";
 import { cacheRunawaySessions } from "../src/telemetry/health";
 import { initRepository, run, tempDir } from "./fixture";
 
@@ -477,10 +477,12 @@ test("a Codex session notes each branch its turns end on and each quest it claim
 	hook({ ...base, hook_event_name: "SubagentStop", agent_id: "child", agent_transcript_path: transcript }, codex);
 	expect(readStarted(env, "codex", "child")).toBeNull();
 	// `quest start` notes the claim for a lone Codex session, but not where a Claude Code session is named too.
-	expect(noteClaim({ ...env, CODEX_THREAD_ID: "x1" }, "quest/m0/b", 1)).toBe(true);
-	expect(noteClaim({ ...env, CODEX_THREAD_ID: "x1", CLAUDE_CODE_SESSION_ID: "c1" }, "quest/m0/c")).toBe(false);
-	expect(noteClaim({ ...env, CLAUDE_CODE_SESSION_ID: "c1" }, "quest/m0/c")).toBe(false);
-	expect(noteClaim({ ...env, CODEX_THREAD_ID: "unknown" }, "quest/m0/c")).toBe(false);
+	expect(noteBranch({ branch: "quest/m0/b" }, unwarned, { ...env, CODEX_THREAD_ID: "x1" }, 1)).toBe(true);
+	expect(
+		noteBranch({ branch: "quest/m0/c" }, unwarned, { ...env, CODEX_THREAD_ID: "x1", CLAUDE_CODE_SESSION_ID: "c1" }),
+	).toBe(false);
+	expect(noteBranch({ branch: "quest/m0/c" }, unwarned, { ...env, CLAUDE_CODE_SESSION_ID: "c1" })).toBe(false);
+	expect(noteBranch({ branch: "quest/m0/c" }, unwarned, { ...env, CODEX_THREAD_ID: "unknown" })).toBe(false);
 	expect(reached()).toEqual(["t3code/start", "quest/m0/a", "quest/m0/b"]);
 	expect(readStarted(env, "codex", "x1")!.branches!.at(-1)).toEqual({ name: "quest/m0/b", first: 1, last: 1 });
 	// A start whose noted branches are malformed reads as none.
@@ -626,6 +628,11 @@ test("Claude's Bash hook names each session-naming quest call in place, denies o
 	}
 });
 
+/** Fails a test whose branch note could not be kept. */
+const unwarned = (message: string) => {
+	throw new Error(message);
+};
+
 test("Codex's trusted hook saves only a literal route for the calling session", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const deps = sampled();
@@ -666,6 +673,24 @@ test("Codex's trusted hook saves only a literal route for the calling session", 
 		passed: [{ harness: "claude", model: "claude-opus-5-5", effort: "high", reason: "logged-out" }],
 	});
 	expect(readRouting(env, "codex", "parent")).toBeNull();
+	// A role alone is recorded without a routing, and one beside a routing with it.
+	expect(readRole(env, "codex", "child")).toBeNull();
+	for (const [session, role] of [
+		["child", "coordinating"],
+		["lone", "planning"],
+	] as const) {
+		const input = { command: `quest records route --role ${role}` };
+		const answer = hook({ ...call, session_id: session, tool_input: input }, { ...deps, env, codex: true });
+		expect(JSON.parse(answer).hookSpecificOutput.permissionDecision).toBe("allow");
+		expect(readRole(env, "codex", session)).toBe(role);
+	}
+	expect(readRouting(env, "codex", "child")?.arm).toBe("B");
+	expect(readRouting(env, "codex", "lone")).toBeNull();
+	run(`${command} --role iterating`);
+	expect(readRole(env, "codex", "child")).toBe("iterating");
+	for (const invalid of ["--role boss", "--role planning --size M", ""])
+		expect(JSON.parse(run(`quest records route ${invalid}`)).hookSpecificOutput.permissionDecision).toBe("deny");
+	expect(readRole(env, "codex", "child")).toBe("iterating");
 });
 
 test("PreToolUse denies a call that breaks a checked rule, only where the repository uses Quest", () => {
@@ -1060,9 +1085,23 @@ test("an Antigravity conversation keeps where it started and notes each branch i
 	expect(event("Stop", { terminationReason: "NO_TOOL_CALL" })).toBe("");
 	expect(readStarted(env, "agy", "c1")!.branches!.map((b) => b.name)).toEqual(["quest/m0/a"]);
 	// `quest start` notes the claim, whose worktree the conversation's own checkout never switches to.
-	expect(noteClaim({ ...env, ANTIGRAVITY_CONVERSATION_ID: "c1" }, "quest/m0/b", 1)).toBe(true);
-	expect(noteClaim({ ...env, ANTIGRAVITY_CONVERSATION_ID: "c1", CODEX_THREAD_ID: "x1" }, "quest/m0/c")).toBe(false);
+	expect(noteBranch({ branch: "quest/m0/b" }, unwarned, { ...env, ANTIGRAVITY_CONVERSATION_ID: "c1" }, 1)).toBe(true);
+	expect(
+		noteBranch({ branch: "quest/m0/c" }, unwarned, {
+			...env,
+			ANTIGRAVITY_CONVERSATION_ID: "c1",
+			CODEX_THREAD_ID: "x1",
+		}),
+	).toBe(false);
 	expect(readStarted(env, "agy", "c1")!.branches!.map((b) => b.name)).toEqual(["quest/m0/a", "quest/m0/b"]);
+	// `quest iterate` keeps the PR it took, and a coordinator's is not its own.
+	const lone = { ...env, ANTIGRAVITY_CONVERSATION_ID: "c1" };
+	const pull = "https://github.com/Acme/Proj/pull/7";
+	expect(noteBranch({ branch: "patch-1", pull }, unwarned, lone, 1)).toBe(true);
+	const taken = { name: "patch-1", first: 1, last: 1, pull: pull.toLowerCase() };
+	expect(readStarted(env, "agy", "c1")!.branches!.at(-1)).toEqual(taken);
+	saveRole(env, "agy", "c1", "coordinating");
+	expect(noteBranch({ branch: "patch-2", pull }, unwarned, lone)).toBe(false);
 	// Outside Quest nothing is kept; an input naming no conversation fails for Antigravity to log, letting it stop.
 	expect(event("SessionStart", { cwd: checkout(null), conversationId: "c2" })).toBe("");
 	expect(readStarted(env, "agy", "c2")).toBeNull();

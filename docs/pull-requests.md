@@ -412,7 +412,7 @@ each 30 seconds, and adds a `fleet` to every `dispatch_*` action:
 {
   "ranked": [
     { "host": "builder", "ready": true, "load": 0.25, "entry": 1, "error": null,
-      "routeCommand": "quest records route --size M --harness codex --model gpt-6.3-astra --effort medium --passed claude/claude-opus-5-6/medium=limited" }
+      "routeCommand": "quest records route --size M --harness codex --model gpt-6.3-astra --effort medium --role implementing --passed claude/claude-opus-5-6/medium=limited" }
   ],
   "excluded": [{ "host": "mac", "why": "runs macos, not linux" }]
 }

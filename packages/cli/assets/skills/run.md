@@ -6,6 +6,8 @@ skills: grill, merge
 
 Orchestrate the repo in a loop until only user decisions remain: start ready quests, advance PRs, and settle waits. Optional arg `afk` / `afk soon` runs under `/quest-afk` from the start; `resume` runs `quest loop --take` and continues what it prints, under `/quest-afk` only if `afk` is set, reading each delegate's thread once for results the old session missed. Remaining args filter/order only which quests start (e.g. `m0`, or `prs` for none); PRs, picks, and waits cover all open PRs.
 
+At startup, run standalone `quest records route --role coordinating` to record this session's own role (the only routing a coordinator records for itself). Add `--role iterating` or `--role reviewing` to the command an iterate or review brief opens with; a `routeCommand` already names its role.
+
 Each round, run `quest next --json` (adding `--afk` under `/quest-afk`) and work its actions in order, never re-deriving them from `quest pr list`, `quest status`, or `quest waiting`. It sorts every open PR, ready quest, and wait, checks the gates a program can, and gives its `reasons`. Own every open writer PR it lists, whoever opened it. Settle each `judge` question from the PR, quest, or code before acting. Briefs give task, context, `reasons`, settled decisions vs recommendations, and expected result (never restate rules).
 
 - Without write access it advances only your own fork PRs: run `/quest-start`, `/quest-iterate`, and local `/quest-review` there, iterate on writer feedback left in comments too, leave the body untouched when handoffs settle, and skip takeovers, quest waits, `Maintainer` PR waits, and `/quest-merge`.
