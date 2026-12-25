@@ -7,8 +7,9 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { flush, schedule } from "../src/telemetry/flush";
+import { flushRequest, queue } from "../src/telemetry/queue";
 import * as staleness from "../src/telemetry/release";
-import { flushRequest, HEARTBEAT_INTERVAL, queue } from "../src/telemetry/send";
+import { HEARTBEAT_INTERVAL } from "../src/telemetry/send";
 import { RECORDS_INTERVAL, startFlush } from "../src/telemetry/start-flush";
 import { checkout, flushing, home, pending, sender, session, stopped, URL_ } from "./send-fixture";
 

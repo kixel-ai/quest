@@ -141,7 +141,7 @@ export function registerReview(cli: Cli): void {
 				const { review } = await import("../review/review");
 				const { postedLevel } = await import("../review/size");
 				const { reviewedPull } = await import("../telemetry/pr-state");
-				const { queue } = await import("../telemetry/send");
+				const { queue } = await import("../telemetry/queue");
 				const { claimDependencies } = await forge();
 				const accept = options.accept?.replace(/\s+/g, " ").trim();
 				if (accept === "") throw new UsageError("--accept needs the maintainer's reason");

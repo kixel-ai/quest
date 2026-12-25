@@ -8,7 +8,7 @@ import type { Routing } from "@kixel-ai/quest-core/record";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { agyHook, hook } from "../src/quest/hooks";
 import { readRole, readRouting, saveRouting } from "../src/review/routing";
-import { type Pending, queue, writeFailure } from "../src/telemetry/send";
+import { type Pending, queue, writeFailure } from "../src/telemetry/queue";
 import { ingestPath } from "../src/telemetry/tokens";
 import { run, tempDir } from "./fixture";
 import { checkout, home, pending, stopped, transcript } from "./send-fixture";

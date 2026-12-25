@@ -2,9 +2,8 @@
 // later PR naming the culprit under `## Caused by`, or from an incident a deploy or alert reports. Reverts and red
 // default-branch runs are left to the store, which reads them from the forge itself.
 
-import { FINDERS } from "@kixel-ai/quest-protocol/constants";
+import { FINDERS, SIZES } from "@kixel-ai/quest-protocol/constants";
 import { type Infer, parse, s } from "@kixel-ai/quest-protocol/schema";
-import { SIZES } from "./doc";
 import { SEVERITIES, TIERS } from "./reviews";
 
 export { FINDERS, type Finder } from "@kixel-ai/quest-protocol/constants";

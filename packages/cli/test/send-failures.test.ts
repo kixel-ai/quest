@@ -8,7 +8,8 @@ import type { RecordUpload } from "@kixel-ai/quest-core/record";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { ROUTING_AGE } from "../src/review/routing";
 import { digest } from "../src/sys/user-config";
-import { heartbeat, postIngest, queue, sendPass, writeFailure } from "../src/telemetry/send";
+import { queue, writeFailure } from "../src/telemetry/queue";
+import { heartbeat, postIngest, sendPass } from "../src/telemetry/send";
 import { configureIngest } from "./kixel-fakes";
 import {
 	checkout,

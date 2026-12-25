@@ -2,7 +2,8 @@
 
 import { expect, test } from "bun:test";
 import { rmSync, writeFileSync } from "node:fs";
-import { queue, sendPass } from "../src/telemetry/send";
+import { queue } from "../src/telemetry/queue";
+import { sendPass } from "../src/telemetry/send";
 import { ingestPath } from "../src/telemetry/tokens";
 import { checkout, home, pending, sender, session, stopped, URL_ } from "./send-fixture";
 

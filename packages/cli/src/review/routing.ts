@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { InputError } from "@kixel-ai/quest-core/forge";
+import { InputError } from "@kixel-ai/quest-core/errors";
 import { parseRouting, type Routing } from "@kixel-ai/quest-core/record";
 import { logDirectory } from "../pr/waits";
 import { envSessions } from "../sys/session";

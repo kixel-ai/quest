@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { ALLOWS, CONTEXTS, contexts, METHOD_NAMES } from "@kixel-ai/quest-cli/pr/land";
+import { isolated } from "@kixel-ai/quest-cli/quest/driver";
 import { fixEdits } from "@kixel-ai/quest-cli/quest/move";
-import { isolated } from "@kixel-ai/quest-cli/quest/resolve";
 import { committedSources } from "@kixel-ai/quest-cli/quest/tree";
 import { refused } from "@kixel-ai/quest-core/caused";
 import { isQuest, permanent } from "@kixel-ai/quest-core/doc";

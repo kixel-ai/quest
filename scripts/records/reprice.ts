@@ -8,8 +8,9 @@ import { parseRecord, type RecordUpload, type SessionRecord } from "@kixel-ai/qu
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 
 import { query, queryTarget } from "../../packages/cli/src/telemetry/query";
+import { refusal, refuse } from "../../packages/cli/src/telemetry/queue";
 import { priced, spendOf } from "../../packages/cli/src/telemetry/records";
-import { postIngest, refusal, refuse, type SendDependencies } from "../../packages/cli/src/telemetry/send";
+import { postIngest, type SendDependencies } from "../../packages/cli/src/telemetry/send";
 import { fold, type Session } from "../../packages/cli/src/telemetry/sessions";
 import { ingestTarget } from "../../packages/cli/src/telemetry/tokens";
 

@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 import { parse } from "@kixel-ai/quest-core/doc";
 import { render } from "@kixel-ai/quest-core/merge";
 import { check } from "@kixel-ai/quest-core/rules";
-import { BinaryFile, DRIVER, type ResolveOptions, resolveFile } from "../src/quest/resolve";
+import { DRIVER } from "../src/quest/driver";
+import { BinaryFile, type ResolveOptions, resolveFile } from "../src/quest/resolve";
 import { heal, init, uninstall } from "../src/quest/setup";
 import { run, tempDir } from "./fixture";
 

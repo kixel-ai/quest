@@ -8,7 +8,8 @@ import { parseUpload, type Routing } from "@kixel-ai/quest-core/record";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { agyHook } from "../src/quest/hooks";
 import { readRole, saveRouting, saveStarted } from "../src/review/routing";
-import { HEARTBEAT_INTERVAL, heartbeat, type Pending, queue, sendPass } from "../src/telemetry/send";
+import { type Pending, queue } from "../src/telemetry/queue";
+import { HEARTBEAT_INTERVAL, heartbeat, sendPass } from "../src/telemetry/send";
 import type { Session } from "../src/telemetry/sessions";
 import { run, tempDir } from "./fixture";
 import {

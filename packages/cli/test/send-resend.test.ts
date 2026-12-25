@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { parseUpload } from "@kixel-ai/quest-core/record";
 import { hook } from "../src/quest/hooks";
 import { reachBranch, saveStarted } from "../src/review/routing";
-import { queue, sendPass } from "../src/telemetry/send";
+import { queue } from "../src/telemetry/queue";
+import { sendPass } from "../src/telemetry/send";
 import type { Session } from "../src/telemetry/sessions";
 import { RECORDS_INTERVAL } from "../src/telemetry/start-flush";
 import {

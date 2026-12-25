@@ -9,16 +9,9 @@ import { flushHolds } from "../pr/hold-owners";
 import { flushReviews } from "../review/queue";
 import { runawaySessionSignal } from "./health";
 import { hostLogsPass } from "./host-logs";
+import { flushRequest, requestFlush, stateDirectory, writeFailure } from "./queue";
 import { staleRelease } from "./release";
-import {
-	flushRequest,
-	heartbeat,
-	requestFlush,
-	type SendDependencies,
-	sendPass,
-	stateDirectory,
-	writeFailure,
-} from "./send";
+import { heartbeat, type SendDependencies, sendPass } from "./send";
 import { RECORDS_INTERVAL } from "./start-flush";
 
 const flushDirectory = (env: NodeJS.ProcessEnv) => join(stateDirectory(env), "flush");

@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { parseUpload } from "@kixel-ai/quest-core/record";
 import { saveStarted } from "../src/review/routing";
 import { diskResponseCache } from "../src/sys/response-cache";
-import { HEARTBEAT_INTERVAL, heartbeat, queue, sendPass } from "../src/telemetry/send";
+import { queue } from "../src/telemetry/queue";
+import { HEARTBEAT_INTERVAL, heartbeat, sendPass } from "../src/telemetry/send";
 import { tempDir } from "./fixture";
 import { checkout, forkOfAcme, home, pending, sender, session, stopped, transcript, URL_ } from "./send-fixture";
 

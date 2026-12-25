@@ -13,7 +13,7 @@ import { type Calling, callingSession } from "../sys/session";
 import { startTime } from "../sys/supervise";
 import { digest, type Target, writeObject } from "../sys/user-config";
 import { type PrStateDependencies, prState } from "../telemetry/pr-state";
-import { refusal, stateDirectory } from "../telemetry/send";
+import { refusal, stateDirectory } from "../telemetry/queue";
 import { coverage, ingestTarget } from "../telemetry/tokens";
 
 /** Whether a process with this ID exists on the host. A reused ID reads as alive. */

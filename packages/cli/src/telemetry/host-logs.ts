@@ -18,7 +18,7 @@ import {
 } from "@kixel-ai/quest-core/host-metrics";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { logDays, logDirectory } from "../pr/waits";
-import { stateDirectory } from "./send";
+import { stateDirectory } from "./queue";
 import { hostMetricsConsent, hostMetricsEnabled } from "./telemetry-config";
 import { coverage, errorDetail, FLUSH_TIMEOUT, INGEST_TOKEN, INGEST_URL, ingestTarget } from "./tokens";
 
