@@ -64,9 +64,9 @@ beforeEach(() => {
 
 afterEach(() => {
 	try {
-		// Nothing reached the disk cache or the request log.
+		// Nothing reached the disk cache or Quest's state.
 		expect(existsSync(join(cache, "quest")) ? readdirSync(join(cache, "quest")) : []).toEqual([]);
-		expect(existsSync(join(state, "quest", "github-requests"))).toBe(false);
+		expect(existsSync(join(state, "quest"))).toBe(false);
 	} finally {
 		unstubAllEnvs();
 		unstubAllGlobals();

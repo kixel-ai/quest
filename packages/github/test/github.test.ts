@@ -1,14 +1,7 @@
 import { describe, expect, test, vi } from "bun:test";
 import { createHash } from "node:crypto";
 import { CHUNK, eachPull } from "../src/batch";
-import {
-	GitHub,
-	GitHubDeadline,
-	type GitHubDependencies,
-	GitHubGraphQLError,
-	GitHubReader,
-	uncharged,
-} from "../src/client";
+import { GitHub, GitHubDeadline, type GitHubDependencies, GitHubGraphQLError, GitHubReader } from "../src/client";
 import { reviewStatusesOf } from "../src/review-trust";
 
 const repo = "/repos/example/project";
@@ -397,7 +390,7 @@ describe("GraphQL", () => {
 		expect(warnings).toEqual(["GitHub rate limited this request; waiting 300 seconds"]);
 	});
 
-	test("an installation RATE_LIMIT / graphql_rate_limit 200 is waited out and treated as uncharged", async () => {
+	test("an installation RATE_LIMIT / graphql_rate_limit 200 is waited out", async () => {
 		const reset = Date.parse("2026-10-31T12:05:00Z") / 1000;
 		const headers = {
 			"x-ratelimit-resource": "graphql",
@@ -418,7 +411,6 @@ describe("GraphQL", () => {
 				200,
 				headers,
 			);
-		expect(await uncharged(installationLimit())).toBe(true);
 		const { github, calls, sleeps, warnings } = fixture([
 			installationLimit(),
 			json({ data: { viewer: { login: "bot" } } }),

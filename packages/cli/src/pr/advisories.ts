@@ -52,7 +52,7 @@ export class AdvisoriesUnavailable extends Error {
 
 /**
  * A reader on `token` with the global `fetch` itself and no response cache, so no advisory route, private-fork
- * slug, or body reaches the request log or the disk cache.
+ * slug, or body reaches the disk cache.
  */
 export function advisoryReader(token: string, warn: (message: string) => void): GitHubReader {
 	return new GitHubReader({ fetch, now: Date.now, sleep, readToken: token, warn, quota: "fail" });

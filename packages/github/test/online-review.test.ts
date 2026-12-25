@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { Repository } from "@kixel-ai/quest-core";
+import { points } from "@kixel-ai/quest-test-support/points";
 import { type GitHub, GitHubReader } from "../src/client";
 import { openPullFiles } from "../src/files";
 import { bodyFindings, readActivity } from "../src/online-review";
-import { points } from "../src/points";
 import { readSignals } from "../src/signals";
 import { pullRequestStatus, pullRequestStatuses } from "../src/status";
 

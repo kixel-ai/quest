@@ -1,18 +1,19 @@
 import { parser } from "@kixel-ai/quest-protocol/parse";
 
-// A quota post pairs GitHub account limits from `GET /rate_limit` with a host's own Quest request count.
+// A quota post pairs GitHub account limits from `GET /rate_limit` with a host's own Quest request count. Quest no longer
+// sends one; the server still takes those of older senders.
 
 const HOUR = 60 * 60;
 
 /** The GitHub limits a quota post samples, each kept as its own series. */
-export const QUOTA_RESOURCES = ["core", "graphql"] as const;
-export type QuotaResource = (typeof QUOTA_RESOURCES)[number];
+const QUOTA_RESOURCES = ["core", "graphql"] as const;
+type QuotaResource = (typeof QUOTA_RESOURCES)[number];
 
-/** How old a sample may be, in ms: the sender drops older ones, and Kixel Quest refuses them. */
+/** How old a sample may be, in ms; Kixel Quest refuses older ones. */
 export const QUOTA_AGE = 7 * 24 * HOUR * 1000;
 
 /** Upper bound of the unsigned 32-bit request count. */
-export const QUOTA_REQUEST_LIMIT = 2 ** 32 - 1;
+const QUOTA_REQUEST_LIMIT = 2 ** 32 - 1;
 
 /** How far, in seconds, the host's clock may disagree with the server's. */
 const SKEW = 5 * 60;

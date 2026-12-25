@@ -400,8 +400,8 @@ and skipped, never holding the queue.
 `quest advisories [--remote <name>] [--json]` lists the triage and draft
 security advisories of the GitHub repository a remote (default `origin`) names,
 with each temporary private fork's open PRs, read straight from GitHub on your
-token. It only reads, and caches, logs, counts, and sends nothing: no response
-cache, no request log, no Kixel Quest. It leaves out summaries and descriptions,
+token. It only reads, and caches, logs, and sends nothing: no response
+cache, no Kixel Quest. It leaves out summaries and descriptions,
 which minimizes accidental exposure when a listing is pasted, and never feeds
 private-fork PRs into `/quest-run` or `quest review`.
 

@@ -43,7 +43,7 @@ export interface GitHubReadDependencies {
 	quota: "wait" | "fail";
 	/** Where GET answers are kept to revalidate by ETag, so an unchanged read costs no quota; none when absent. */
 	cache?: ResponseCache;
-	/** Repository visibility shared with this token's request logger. */
+	/** Repository visibility shared by this token's clients. */
 	isolation?: Isolation;
 	/** Optional checkout reads, with GitHub as the authority on misses. */
 	localHistory?: (remote: History, base: string, baseSha?: string) => History;
@@ -230,8 +230,7 @@ export const METADATA_TTL = 15 * 60_000;
 
 /**
  * Whether each repository read is a private fork of a public parent, such as a security advisory's temporary fork,
- * keyed by lowercase `owner/repo` and by `#<id>`. An isolated repository's answers are never kept on disk nor named in
- * request logs.
+ * keyed by lowercase `owner/repo` and by `#<id>`. An isolated repository's answers are never kept on disk.
  */
 export type Isolation = Map<string, boolean>;
 
@@ -252,17 +251,12 @@ function pathRepository(pathname: string): { key: string; metadata: boolean } | 
 	return null;
 }
 
-/** Whether `url` reads a repository's own metadata, the answer {@link sensitive} classifies it by. */
-export function repositoryMetadata(url: URL): boolean {
-	return url.origin === API && pathRepository(url.pathname)?.metadata === true;
-}
-
 /**
- * Whether a GitHub answer at `url` must stay off disk and out of request logs: a security advisory read, or a read of a
+ * Whether a GitHub answer at `url` must stay off disk: a security advisory read, or a read of a
  * repository whose metadata has not established it is safe to cache. Given a successful metadata answer's `body`, it classifies that repository
  * there, under its path, its current name, and its ID.
  */
-export function sensitive(url: URL, isolation: Isolation, body?: string): boolean {
+function sensitive(url: URL, isolation: Isolation, body?: string): boolean {
 	if (url.origin !== API) return false;
 	if (url.pathname.split("/").includes("security-advisories")) return true;
 	const named = pathRepository(url.pathname);
@@ -323,7 +317,7 @@ export class GitHubReader {
 	private cache: ResponseCache | undefined;
 	/** A wait can revalidate even when the repository cannot be persisted. */
 	private readonly polling: ResponseCache | undefined;
-	/** Which repositories may be named and cached with this token. */
+	/** Which repositories may be cached with this token. */
 	private readonly isolation: Isolation;
 	#viewer: Promise<string> | undefined;
 
@@ -477,7 +471,7 @@ export class GitHubReader {
 		const initialToken = await currentToken();
 		const cacheOwner = this.deps.cacheIdentity ?? initialToken;
 		// Consult only fresh metadata already on disk. A cache miss never adds a GitHub request.
-		if (this.cache && !advisory && named && (!get || !named.metadata) && !this.isolation.has(named.key)) {
+		if (this.cache && !advisory && get && named && !named.metadata && !this.isolation.has(named.key)) {
 			const metadata = new URL(
 				url.pathname
 					.split("/")
@@ -500,7 +494,7 @@ export class GitHubReader {
 		const key = cache && (await cacheKey(cacheOwner, digest ? `${accept}; sha256` : accept, url.href));
 		const stored = key === undefined ? undefined : await this.cached(() => cache!.get(key));
 		// Metadata kept before its repository was known private with a public parent marks it, and is reread.
-		// A day-old rename hint must not grant permission to log or persist other routes.
+		// A day-old rename hint must not grant permission to persist other routes.
 		const age = stored && this.deps.now() - stored.cachedAt;
 		const visibility =
 			named?.metadata && age !== undefined && (age < 0 || age >= METADATA_TTL)
@@ -1048,21 +1042,6 @@ function settled(response: Response, url: URL, body: string): boolean {
 		return true;
 	}
 	return !Array.isArray(rows) || rows.length < Number(url.searchParams.get("per_page") ?? 30);
-}
-
-/** Whether GitHub charged nothing for `res`: a `304`, or a refusal for the limit, which GraphQL may answer with a `200`. */
-export async function uncharged(res: Response): Promise<boolean> {
-	if (res.status === 304) return true;
-	if (res.headers.get("x-ratelimit-remaining") !== "0") return false;
-	if (res.status === 403 || res.status === 429) return true;
-	if (res.status !== 200 || res.headers.get("x-ratelimit-resource") !== "graphql") return false;
-	// A query that spent the last point is answered too, so only the errors tell a refusal. A body that is not JSON
-	// is no refusal, and its reader fails on it.
-	const body = (await res
-		.clone()
-		.json()
-		.catch(() => null)) as { errors?: ObjectValue[] } | null;
-	return body?.errors?.some(isGraphQLRateLimit) ?? false;
 }
 
 /** Whether a GraphQL error reports a primary, secondary, or installation rate limit. */

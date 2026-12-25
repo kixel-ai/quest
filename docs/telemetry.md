@@ -147,8 +147,8 @@ keeps records queued.
 
 With `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` both set, or `ingest.json`
 naming the server and token, a flush posts
-records, incidents, heartbeats, quota samples (`POST` only), and decision
-records (only after `quest setup --decisions`) to that server's `/ingest/*`
+records, incidents, heartbeats, and decision records (only after
+`quest setup --decisions`) to that server's `/ingest/*`
 with the ingest token, and uploads no transcripts. It posts queued review
 runs to `/ingest/reviews`, and `quest-land` posts queue transitions and
 snapshots to `/ingest/queue` asynchronously. Each post carries the repository's
@@ -275,33 +275,6 @@ last heartbeat, even if a record upload failed. This lets the factory show when
 a host goes quiet or a named record is missing. A failed heartbeat keeps its
 sessions, stays due for the next flush, and is said by the next stop. A 401
 or 403 stops records and heartbeats until the ingest token changes.
-
-A flush uploads to Kixel Quest's `/ingest/quota` once per UTC clock hour. `POST`
-carries `{host, at, samples}` with the `core` and `graphql` account limits from
-`GET /rate_limit`. A separate `POST` carries `{host, at, samples: [], requests}`
-with a completed UTC hour's direct API attempts from Quest's account client, one
-for each hour since the last upload up to a week back, its `at` the next hour's start,
-including retries and conditional requests. The quota probe, Git operations,
-external tools, and the land daemon's App client
-are outside the count. A flush marks the first hour as partial if it started
-counting partway through and recorded any attempts. Each attempt also appends
-a `<command>\t<route>\t<charge>` line to `$XDG_STATE_HOME/quest/github-requests/<hour>.routes`
-(hours since the epoch) once answered, such as `wait	POST /graphql repository.pullRequest.author	200 graphql 2`
-or `pr view	GET /repos/kixel-ai/quest/pulls/:n	304 core`. The charge is the
-status and the rate limit GitHub charged it to, then a GraphQL query's points
-by GitHub's published formula, such as `200 graphql 3`, or ` refused` when GitHub
-refused it for that spent limit, or `error` when no answer came. A 304 and a
-refusal cost no quota. A named GraphQL operation's route is its name, and an
-unnamed one's its first three nested fields. Requests to security advisories, private forks of public repositories and
-unclassified repositories log only the method and `:private`. Reads and writes
-use visibility learned in this command or from metadata less than 15 minutes old.
-`cut -f1 ~/.local/state/quest/github-requests/<hour>.routes | sort | uniq -c`
-counts an hour's GitHub request attempts by command, and
-`awk -F'\t' '$3 !~ /^304 |refused$|^error$/ { split($3, c, " "); spent[c[2] "\t" $1 "\t" $2] += c[3] == "" ? 1 : c[3] } END { for (k in spent) print spent[k] "\t" k }' <hour>.routes | sort -rn`
-sums the points its charged ones spent by quota bucket, command, and route. Each upload is queued independently under
-`$XDG_STATE_HOME/quest/records/quota` until Kixel Quest takes it, through
-an outage or a 503, and dropped after a week. A 403 drops that upload, and a 401
-stops posting until the ingest token changes.
 
 With host metrics on (`quest setup --host-metrics`) and `QUEST_INGEST_URL` and
 `QUEST_INGEST_TOKEN`, or `ingest.json`, naming an ingest server and this host's token for it, each

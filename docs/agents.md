@@ -171,10 +171,9 @@ the hook leaves out, for agents without it.
 
 `quest` must be on the `PATH` the agent starts with. Codex asks you to trust the hooks once, and after each upgrade that
 changes them, through `/hooks`; until then it silently skips them. `quest
-setup --status` asks Codex which of Quest's hooks it trusts, and `--probe`
-also checks they run in a fresh turn. It exits 1 unless every agent's hooks are
-current, trusted, and, with `--probe`, ran. `quest review` runs Codex without your
-config, so its reviewers run none of them.
+setup --status` asks Codex which of Quest's hooks it trusts, and exits 1 unless
+every agent's hooks are current and, in Codex, trusted. `quest review` runs
+Codex without your config, so its reviewers run none of them.
 
 It edits `$CLAUDE_CONFIG_DIR/settings.json`, or `~/.claude/settings.json`,
 `$CODEX_HOME/hooks.json`, or `~/.codex/hooks.json`, when that directory exists,

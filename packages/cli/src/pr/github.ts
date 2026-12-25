@@ -5,7 +5,6 @@ import type { PullRequest, Repository } from "@kixel-ai/quest-core";
 import type { GitHubDependencies, GitHubReadDependencies } from "@kixel-ai/quest-github/client";
 import { GitError, git } from "../sys/git";
 import { diskResponseCache, responseCacheDirectory } from "../sys/response-cache";
-import { countGitHubRequests } from "./github-requests";
 
 /** The PR a GitHub PR URL names, or null for anything else. */
 export function parsePull(value: string): PullRequest | null {
@@ -130,7 +129,7 @@ export function gitHubDependencies(
 ): GitHubDependencies {
 	return {
 		isolation,
-		fetch: countGitHubRequests(fetch, process.env, Date.now, warn, isolation),
+		fetch,
 		now: Date.now,
 		sleep,
 		token: gitHubToken(),
@@ -142,7 +141,7 @@ export function gitHubDependencies(
 
 /**
  * Read-only GitHub client dependencies using an explicit read token (such as a GitHub App installation token),
- * sharing the CLI's request counter and on-disk ETag response cache without requiring a personal token.
+ * sharing the CLI's on-disk ETag response cache without requiring a personal token.
  */
 export function gitHubReadDependencies(
 	readToken: GitHubReadDependencies["readToken"],
@@ -153,7 +152,7 @@ export function gitHubReadDependencies(
 	const isolation = options.isolation ?? new Map<string, boolean>();
 	return {
 		isolation,
-		fetch: countGitHubRequests(fetch, process.env, Date.now, warn, isolation),
+		fetch,
 		now: Date.now,
 		sleep,
 		readToken,

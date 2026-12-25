@@ -48,9 +48,6 @@ export {
 export {
 	parseQuota,
 	QUOTA_AGE,
-	QUOTA_REQUEST_LIMIT,
-	QUOTA_RESOURCES,
-	type QuotaResource,
 	type QuotaUpload,
 } from "@kixel-ai/quest-protocol/quota";
 export {

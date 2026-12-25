@@ -1,18 +1,10 @@
 // Diagnosing why Codex skips Quest's hooks, from `hooks.json` and Codex's own `hooks/list`.
 
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/main";
-import {
-	codexHooks,
-	describe,
-	type HookRun,
-	type ListedHook,
-	observe,
-	probeOk,
-	unrouted,
-} from "../src/quest/codex-hooks";
+import { codexHooks, describe, type ListedHook } from "../src/quest/codex-hooks";
 import { CODEX_HOOK_COMMAND, CODEX_HOOKS, setup, type Target } from "../src/quest/hooks";
 import { tempDir } from "./fixture";
 
@@ -44,7 +36,6 @@ function listed(path: string): ListedHook[] {
 		command: "dev-shell-hook codex",
 		sourcePath: path,
 		source: "user",
-		displayOrder: 0,
 		enabled: true,
 		currentHash: "sha256:user",
 		trustStatus: "trusted",
@@ -60,7 +51,6 @@ function listed(path: string): ListedHook[] {
 				command: CODEX_HOOK_COMMAND,
 				sourcePath: path,
 				source: "user",
-				displayOrder: index + 1,
 				enabled: true,
 				currentHash: `sha256:${index}`,
 				trustStatus: "trusted",
@@ -166,60 +156,14 @@ test("trust is unknown, never trusted, when Codex cannot be asked or lists other
 	expect((await codexHooks(target, never)).kind).toBe("unknown");
 });
 
-test("an unintercepted Codex routing call names why the hook did not run", async () => {
-	const { env, target } = installed();
-	const hooks = listed(target.path);
-	expect(await unrouted(env, "/", async () => hooks)).toContain(
-		"installed and trusted, so run the routing command alone",
+test("quest records route --harness codex fails closed, pointing at setup --status and /hooks", async () => {
+	let stderr = "";
+	const code = await main(
+		["records", "route", "--size", "S", "--harness", "codex", "--model", "gpt-6.2-sol", "--effort", "high"],
+		{ stdout: () => {}, stderr: (text) => (stderr += text) },
 	);
-	hooks[2]!.trustStatus = "modified";
-	expect(await unrouted(env, "/", async () => hooks)).toContain("(modified); review and trust them with /hooks");
-	expect(await unrouted({ ...env, CODEX_HOME: join(tempDir(), "none") }, "/", never)).toContain("does not exist here");
-});
-
-test("quest records route --harness codex fails closed, naming the diagnosis", async () => {
-	const home = tempDir();
-	mkdirSync(home, { recursive: true });
-	const saved = process.env.CODEX_HOME;
-	process.env.CODEX_HOME = home;
-	try {
-		let stderr = "";
-		const code = await main(
-			["records", "route", "--size", "S", "--harness", "codex", "--model", "gpt-6.2-sol", "--effort", "high"],
-			{ stdout: () => {}, stderr: (text) => (stderr += text) },
-		);
-		expect(code).toBe(2);
-		expect(stderr).toContain("Quest's Codex PreToolUse hook did not intercept this routing call:");
-		expect(stderr).toContain(`${join(home, "hooks.json")} lacks Quest's Codex hooks`);
-	} finally {
-		if (saved === undefined) delete process.env.CODEX_HOME;
-		else process.env.CODEX_HOME = saved;
-	}
-});
-
-test("a probe counts only Quest's own SessionStart and PreToolUse runs in its turn", () => {
-	const path = "/codex/hooks.json";
-	const hooks = listed(path);
-	const run = (eventName: string, displayOrder: number, status = "completed"): HookRun => ({
-		eventName,
-		sourcePath: path,
-		displayOrder,
-		status,
-	});
-	// Only the user's own SessionStart ran, and the model ran no command.
-	const none = observe(hooks, path, [run("sessionStart", 0)], false);
-	expect(none).toEqual({ sessionStart: { kind: "skipped" }, preToolUse: { kind: "noTool" } });
-	expect(probeOk(none)).toBe(false);
-	// A shell command ran without Quest's PreToolUse.
-	expect(observe(hooks, path, [run("sessionStart", 1)], true)).toEqual({
-		sessionStart: { kind: "ran", status: "completed" },
-		preToolUse: { kind: "skipped" },
-	});
-	// A run from another hooks.json at the same position is not Quest's.
-	const other = { ...run("preToolUse", 2), sourcePath: "/repo/.codex/hooks.json" };
-	expect(observe(hooks, path, [run("sessionStart", 1), other], true).preToolUse).toEqual({ kind: "skipped" });
-	const both = observe(hooks, path, [run("sessionStart", 1), run("preToolUse", 2, "failed")], true);
-	expect(both.preToolUse).toEqual({ kind: "ran", status: "failed" });
-	expect(probeOk(both)).toBe(false);
-	expect(probeOk(observe(hooks, path, [run("sessionStart", 1), run("preToolUse", 2)], true))).toBe(true);
+	expect(code).toBe(2);
+	expect(stderr).toContain("Quest's Codex PreToolUse hook did not intercept this routing call");
+	expect(stderr).toContain("`quest setup --status`");
+	expect(stderr).toContain("/hooks in Codex");
 });

@@ -1,7 +1,7 @@
 // The `quest` command line: argument parsing and output around the core.
 
 import { InputError } from "@kixel-ai/quest-core";
-import { type Command, CommanderError } from "commander";
+import { CommanderError } from "commander";
 import { registerContext, registerGuide, registerHook, registerSkill } from "./commands/agent";
 import { argumentBoundary } from "./commands/arguments";
 import { registerCache, registerCi, registerFmt, registerGate, registerTest } from "./commands/ci";
@@ -35,7 +35,6 @@ import {
 	registerRecords,
 	registerWriter,
 } from "./commands/telemetry";
-import { attributeGitHubRequests } from "./pr/github-requests";
 import { heal } from "./quest/setup";
 
 /** Every command, in the order help lists them. */
@@ -87,9 +86,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	// Fresh clones and worktrees get the merge driver from whichever command runs first.
 	program.hook("preAction", (_program, action) => {
-		const names: string[] = [];
-		for (let c: Command | null = action; c && c !== program; c = c.parent) names.unshift(c.name());
-		attributeGitHubRequests(names.join(" "));
 		// `setup` and `hook` act on the user's settings, and every session waits on `hook`.
 		if (
 			action.parent !== program ||

@@ -108,11 +108,9 @@ harness's hook `PATH`.
 Keep the literal `quest records route` prefix in Codex briefs. Codex must trust
 the Quest hooks and support rewriting Bash input with `PreToolUse`, verified
 with Codex 0.172.0. Its hook saves the routing outside the shell sandbox.
-A Codex call the hook did not rewrite fails, naming why: Quest's hooks missing
-or drifted from `hooks.json`, untrusted or modified since trusted (re-trust
-them with `/hooks`), or trust Codex could not report. `quest setup --status`
-reports the same, and `quest setup --status --probe` runs one short Codex turn
-to check that `SessionStart` and `PreToolUse` actually ran.
+A Codex call the hook did not rewrite fails. `quest setup --status` names why:
+Quest's hooks missing or drifted from `hooks.json`, untrusted or modified since
+trusted (re-trust them with `/hooks`), or trust Codex could not report.
 In Claude Code, Quest's hook supplies the child ID to the command. Brief a
 routing-capable invocation such as `bun run --silent quest` in the trusted
 Quest checkout or the path to a current installed Quest. In Antigravity

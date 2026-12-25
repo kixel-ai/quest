@@ -1,6 +1,6 @@
 // The commands that install, configure, upgrade, and remove Quest.
 
-import { codexHooks, describe, describeObservation, listHooks, probe, probeOk } from "../quest/codex-hooks";
+import { codexHooks, describe, listHooks } from "../quest/codex-hooks";
 import { hookState, setup, targets } from "../quest/hooks";
 import { init, uninstall } from "../quest/setup";
 import { installation, upgrade } from "../sys/upgrade";
@@ -27,20 +27,15 @@ export function registerUpgrade(cli: Cli): void {
 type SetupOptions = Parameters<typeof setupTelemetry>[0] & {
 	remove?: boolean;
 	status?: boolean;
-	probe?: boolean;
 };
 
 /** Register `quest setup`. */
 export function registerSetup(cli: Cli): void {
 	const { print, program, settle, withQuestions } = cli;
-	// Report each agent's hooks; for Codex, whether it trusts them, and with `probe`, whether they ran in a fresh turn.
-	const setupStatus = async (wantProbe: boolean): Promise<boolean> => {
+	// Report each agent's hooks; for Codex, whether it trusts them.
+	const setupStatus = async (): Promise<boolean> => {
 		let ok = true;
-		const found = targets();
-		const codex = found.find((target) => target.kind === "codex");
-		if (wantProbe && codex === undefined)
-			throw new UsageError("--probe needs Codex's home directory ($CODEX_HOME, else ~/.codex)");
-		for (const target of found) {
+		for (const target of targets()) {
 			if (target.kind === "codex") {
 				const hooks = await codexHooks(target, () => listHooks(process.env, process.cwd()));
 				print(`${target.name}: ${describe(hooks)}`);
@@ -63,12 +58,6 @@ export function registerSetup(cli: Cli): void {
 				ok = false;
 			}
 		}
-		if (wantProbe && codex !== undefined) {
-			const observed = await probe(process.env, codex.path);
-			print(`Codex probe: ${describeObservation("SessionStart", observed.sessionStart)}`);
-			print(`Codex probe: ${describeObservation("PreToolUse", observed.preToolUse)}`);
-			if (!probeOk(observed)) ok = false;
-		}
 		return ok;
 	};
 	program
@@ -84,7 +73,7 @@ export function registerSetup(cli: Cli): void {
 				"cache savings) are off until you enable them; on a terminal, setup asks about unset host metrics. " +
 				"The hooks send session records whenever an ingest server and token are configured, whatever these " +
 				"are set to.\n\n" +
-				"--status exits 1 unless every hook is current, trusted, and, with --probe, ran.\n\n" +
+				"--status exits 1 unless every hook is current and, in Codex, trusted.\n\n" +
 				`${DOCS}/agents.md#configure-your-agent`,
 		)
 		.option("--decisions", "Enable decision record uploads to the ingest server on this host")
@@ -97,17 +86,12 @@ export function registerSetup(cli: Cli): void {
 			"--status",
 			"Change nothing; report whether each agent has Quest's current hooks, and whether Codex trusts them",
 		)
-		.option(
-			"--probe",
-			"With --status, run one short Codex turn and report whether its SessionStart and PreToolUse hooks ran",
-		)
 		.action((options: SetupOptions) => {
-			if (options.probe && !options.status) throw new UsageError("--probe needs --status");
 			if (options.status) {
-				const { status: _, probe: wantProbe, ...rest } = options;
+				const { status: _, ...rest } = options;
 				if (Object.values(rest).some((value) => value !== undefined))
-					throw new UsageError("--status changes nothing; give it no other option but --probe");
-				return settle(setupStatus(wantProbe === true), (ok) => (ok ? 0 : 1));
+					throw new UsageError("--status changes nothing; give it no other option");
+				return settle(setupStatus(), (ok) => (ok ? 0 : 1));
 			}
 			const hooks = () => {
 				for (const target of targets()) {

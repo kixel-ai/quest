@@ -18,7 +18,6 @@ import { Argument, InvalidArgumentError, Option } from "commander";
 import { currentRepository } from "../pr/claims";
 import { readWaits } from "../pr/waits";
 import { iterateEntry, readPullWriters } from "../pr/writers";
-import { unrouted } from "../quest/codex-hooks";
 import { saveRouting } from "../review/routing";
 import { lockFile } from "../sys/lock";
 import { removeSender } from "../sys/service";
@@ -155,13 +154,10 @@ export function registerRecords(cli: Cli): void {
 		.action((options: RouteOptions & { claudeSession?: string }) => {
 			if (options.harness === "codex") {
 				// Quest's trusted Codex hook rewrites this call, so reaching here means Codex skipped or never ran it.
-				settle(
-					unrouted(process.env, process.cwd()).then((reason) => {
-						throw new InputError(`Quest's Codex PreToolUse hook did not intercept this routing call: ${reason}`);
-					}),
-					() => {},
+				throw new InputError(
+					"Quest's Codex PreToolUse hook did not intercept this routing call; check it with `quest setup --status` " +
+						"and trust it with /hooks in Codex, then run the command alone in its own Bash call with literal arguments",
 				);
-				return;
 			}
 			if (options.harness === "agy") {
 				const conversation = process.env.ANTIGRAVITY_CONVERSATION_ID;
@@ -178,9 +174,9 @@ export function registerRecords(cli: Cli): void {
 		});
 	recordsCommand
 		.command("flush")
-		.summary("Send queued reviews, session records, heartbeats, quota, and host metrics once, if a pass is due")
+		.summary("Send queued reviews, session records, heartbeats, and host metrics once, if a pass is due")
 		.description(
-			"Send queued session records, review runs, merge picks, heartbeats, quota, and opted-in decisions " +
+			"Send queued session records, review runs, merge picks, heartbeats, and opted-in decisions " +
 				"and host metrics to the ingest server. Quest's hooks, quest review, and quest advise start one in " +
 				"the background, so run it by hand only to look into a failure, or from an hourly timer on a host " +
 				"that should report while no agent runs.\n\n" +

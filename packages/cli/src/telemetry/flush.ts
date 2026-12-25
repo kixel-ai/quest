@@ -12,7 +12,6 @@ import { flushReviews } from "../review/queue";
 import { questExecutable } from "../sys/program";
 import { runawaySessionSignal } from "./health";
 import { hostLogsPass } from "./host-logs";
-import { type QuotaDependencies, quotaPass } from "./quota";
 import { repriceIncomplete } from "./reprice";
 import { type Missing, resendLines, resendMissing } from "./resend";
 import {
@@ -45,7 +44,9 @@ export interface Backfill {
 }
 
 /** What a flush reads, posts, locks, and waits with. */
-export interface FlushDependencies extends SendDependencies, Omit<QuotaDependencies, keyof SendDependencies> {
+export interface FlushDependencies extends SendDependencies {
+	/** The name this host's series is filed under. */
+	host: string;
 	/** Lock `path` without waiting, returning its release, or null when another process holds it. */
 	lock(path: string): Promise<(() => Promise<void>) | null>;
 	sleep(ms: number): Promise<void>;
@@ -216,7 +217,6 @@ async function pass(deps: FlushDependencies, log: (line: string) => void, backfi
 	await step(async () =>
 		(await heartbeat(deps)).map((each) => `sent a heartbeat naming ${each.ended} ended sessions to ${each.endpoint}`),
 	);
-	await step(() => quotaPass(deps));
 	await step(() => hostLogsPass(deps));
 	// Refresh the local runaway-session snapshot for Stop-hook rotation notices without affecting flush status.
 	await runawaySessionSignal(deps.env, deps.fetch, deps.now()).catch(() => null);

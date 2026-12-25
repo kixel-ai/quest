@@ -3442,7 +3442,7 @@ function store(
 					);
 			return new Response(rows.join(""));
 		}
-		// A flush's heartbeat and quota steps, which these tests leave failing.
+		// A flush's heartbeat step, which these tests leave failing.
 		if (url !== `${URL_}/ingest/records`) return new Response("not here", { status: 404 });
 		expect(new Headers(init?.headers).get("authorization")).toBe("Bearer static");
 		const body = parseUpload(JSON.parse(String(init?.body)));
