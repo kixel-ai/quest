@@ -10,6 +10,17 @@ export interface Connection {
 	database?: string;
 	/** Optional lifetime of a batch, including reading the response. */
 	signal?: AbortSignal;
+	/** How long each statement without a `signal` may take, in ms; unset, it may take forever. */
+	timeout?: number;
+}
+
+/** How long the server lets a statement, or a request's statements together, take: under Bun's idle timeout (src/main.ts). */
+export const STATEMENT_TIMEOUT = 20_000;
+
+/** `connection` with its `timeout` covering every statement from now on together, so a request's writes share it. */
+export function budgeted(connection: Connection): Connection {
+	if (connection.timeout === undefined) return connection;
+	return { ...connection, signal: AbortSignal.timeout(connection.timeout) };
 }
 
 /** A statement ClickHouse refused, with its HTTP status and ClickHouse's own error text. */
@@ -36,7 +47,10 @@ export async function send(
 		method: "POST",
 		headers: { "X-ClickHouse-User": connection.user, "X-ClickHouse-Key": connection.password },
 		body: sql,
-		signal: signal ?? connection.signal,
+		signal:
+			signal ??
+			connection.signal ??
+			(connection.timeout === undefined ? undefined : AbortSignal.timeout(connection.timeout)),
 	});
 }
 

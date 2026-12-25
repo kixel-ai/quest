@@ -46,11 +46,12 @@ import { verifier } from "./oidc";
 import { handleQuery, type QueryConfig } from "./query";
 import { type Recovery, recovery } from "./redelivery";
 import { refEvents } from "./refs";
-import type { Connection } from "./shared/clickhouse";
+import { type Connection, STATEMENT_TIMEOUT } from "./shared/clickhouse";
 import { github } from "./shared/github";
 import { tracker } from "./shared/repositories";
 import { snapshot, syncTree } from "./shared/sync-tree";
 import { handleWebhook, WEBHOOK_LIMIT, type Webhook } from "./shared/webhook";
+import { shutdown } from "./shutdown";
 
 const required = (name: string): string => {
 	const value = process.env[name];
@@ -131,7 +132,7 @@ if (import.meta.main) {
 		process.env.CF_ACCESS_TEAM === undefined && process.env.CF_ACCESS_AUD === undefined
 			? undefined
 			: access(required("CF_ACCESS_TEAM"), required("CF_ACCESS_AUD"));
-	const db = { ...admin, database: DATABASE };
+	const db: Connection = { ...admin, database: DATABASE, timeout: STATEMENT_TIMEOUT };
 	// Optional as a whole, so the server deploys before the App's credentials are provisioned.
 	const app = ["GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY", "GITHUB_WEBHOOK_SECRET", "QUEST_INTERNAL_OWNERS"];
 	const missing = app.filter((name) => !process.env[name]);
@@ -196,10 +197,15 @@ if (import.meta.main) {
 			},
 		}),
 	});
-	if (redelivery && repositories && culprits) {
-		redelivery.start();
-		repositories.start();
-		culprits.start();
-	}
+	const loops = [redelivery, repositories, culprits].filter((loop) => loop !== null);
+	for (const loop of loops) loop.start();
+	const signals = ["SIGTERM", "SIGINT"] as const;
+	const exit = async () => {
+		// A second signal ends the process at once.
+		for (const signal of signals) process.off(signal, exit);
+		await shutdown(server, loops);
+		process.exit(0);
+	};
+	for (const signal of signals) process.on(signal, exit);
 	console.log(`listening on ${server.url}`);
 }

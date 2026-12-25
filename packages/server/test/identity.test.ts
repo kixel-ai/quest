@@ -57,8 +57,6 @@ beforeAll(async () => {
 	api = Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
-		// A delivery the server fails to apply answers 500, as GitHub sees it, rather than Bun's development page.
-		error: () => new Response(null, { status: 500 }),
 		...routes({
 			query: { readonly: db, tokens: [] },
 			ingest: {
@@ -1119,7 +1117,7 @@ test("a transfer whose former-name lookup fails still records its current name a
 				installation: { id: 1 },
 			},
 			undefined,
-			500,
+			502,
 		);
 	} finally {
 		unavailable.clear();

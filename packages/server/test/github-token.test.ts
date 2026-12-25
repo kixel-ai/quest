@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { GITHUB_READ_TOKEN, parseGitHubReadToken } from "@kixel-ai/quest-core";
 
@@ -8,6 +8,7 @@ import { type Connection, exec } from "../src/shared/clickhouse";
 import type { PushCheck } from "../src/shared/github";
 import { sharedClickHouse } from "./clickhouse";
 import { admit, repositoryId } from "./seed";
+import { CANONICAL } from "./wire";
 
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 const NOW = Date.parse("2030-03-04T12:00:00Z");
@@ -18,7 +19,7 @@ let server: ReturnType<typeof Bun.serve>;
 let allowPush: boolean | "throw" = true;
 let appEnabled = true;
 const pushChecks: PushCheck[] = [];
-const mints: { installation: number; repository: number }[] = [];
+const mints: { installation: number; repository: number; rejected?: string }[] = [];
 
 beforeAll(async () => {
 	({ db, reader } = await sharedClickHouse());
@@ -45,8 +46,8 @@ beforeAll(async () => {
 					if (allowPush === "throw") throw new Error("github down");
 					return allowPush;
 				},
-				readToken: async (installation, repository) => {
-					mints.push({ installation, repository });
+				readToken: async (installation, repository, _, rejected) => {
+					mints.push({ installation, repository, rejected });
 					return { token: `ghs_${installation}_${repository}`, expiresAt: new Date(NOW + 3_600_000).toISOString() };
 				},
 			},
@@ -101,6 +102,60 @@ test("GET /ingest/github-token rejects invalid methods, auth, repository names, 
 	expect(mints).toEqual([]);
 
 	allowPush = "throw";
-	expect((await get("?repository=kixel-ai/quest")).status).toBe(503);
+	const errors = spyOn(console, "error").mockImplementation(() => {});
+	try {
+		expect((await get("?repository=kixel-ai/quest")).status).toBe(503);
+		expect(errors.mock.calls).toEqual([
+			[
+				"Cannot confirm writer access",
+				{
+					repository_id: repositoryId("kixel-ai/quest"),
+					installation: 1,
+					sender: 432854,
+					error: new Error("github down"),
+				},
+			],
+		]);
+	} finally {
+		errors.mockRestore();
+	}
 	expect(mints).toEqual([]);
+});
+
+test("GET /ingest/github-token passes on the digest of a token GitHub rejected", async () => {
+	const rejected = digest("ghs_revoked");
+	expect((await get(`?repository=kixel-ai/quest&rejected=${rejected}`)).status).toBe(200);
+	expect(mints).toEqual([{ installation: 1, repository: repositoryId("kixel-ai/quest"), rejected }]);
+	expect((await get("?repository=kixel-ai/quest&rejected=ghs_revoked")).status).toBe(400);
+	expect(mints).toHaveLength(1);
+});
+
+test("a wedged ClickHouse write answers 502 within the statement budget", async () => {
+	const wedged = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Promise<Response>(() => {}) });
+	const errors = spyOn(console, "error").mockImplementation(() => {});
+	try {
+		const { fetch: handle } = routes({
+			query: { readonly: reader, tokens: tokenDigests(digest("reader")) },
+			ingest: {
+				db: { url: wedged.url.href, user: "default", password: "", timeout: 50 },
+				tokens: ingestTokens(`kixelated:432854@desktop=${digest("host-token")}`),
+				oidc: null,
+				now: () => NOW,
+			},
+		});
+		const response = await handle(
+			new Request("http://quest/ingest/decisions", {
+				method: "POST",
+				headers: { authorization: "Bearer host-token" },
+				body: JSON.stringify(CANONICAL.decisions[0]),
+			}),
+		);
+		expect({ status: response.status, retry: response.headers.get("retry-after") }).toEqual({
+			status: 502,
+			retry: "60",
+		});
+	} finally {
+		errors.mockRestore();
+		await wedged.stop(true);
+	}
 });

@@ -366,7 +366,7 @@ test("webhook redelivery degrades on a failed sweep or an unresolved failure unt
 	await sweeps.sweep();
 	expect(await check()).toMatchObject({
 		status: 200,
-		redelivery: { ok: true, status: "ok", unresolvedDeliveries: 0, unresolvedGuids: [] },
+		redelivery: { ok: true, status: "ok", unresolvedDeliveries: 0, unresolvedGuids: [], expiredCount: 0 },
 	});
 });
 

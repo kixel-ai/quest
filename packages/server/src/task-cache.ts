@@ -2,7 +2,7 @@ import { TASK_CACHE_EVENTS_LIMIT, type TaskCacheEvent } from "@kixel-ai/quest-co
 import { bounded, json } from "@kixel-ai/quest-protocol/http";
 import { bearer, match } from "./auth";
 import type { IngestConfig } from "./ingest";
-import { type Connection, insert, rows } from "./shared/clickhouse";
+import { budgeted, type Connection, insert, rows } from "./shared/clickhouse";
 import { PARSERS } from "./wire";
 
 /** A metrics bucket outside the accepted owner/repository name space. */
@@ -39,8 +39,9 @@ export async function taskCacheEvent(request: Request, config: IngestConfig): Pr
 		return json(400, { error: (error as Error).message });
 	}
 	const hour = Math.floor(now / 3_600_000) * 3600;
+	const db = budgeted(config.db);
 	try {
-		const known = event.authenticated ? undefined : await knownTasks(config.db, event);
+		const known = event.authenticated ? undefined : await knownTasks(db, event);
 		const tasks = new Map<string | null, { lookups: number; hits: number; saved_seconds: number }>();
 		for (const { task, seconds } of event.units) {
 			const bucket = known === undefined || known.has(task) ? task : null;
@@ -54,7 +55,7 @@ export async function taskCacheEvent(request: Request, config: IngestConfig): Pr
 		}
 		// Many small POSTs share a flush so each request does not add a ClickHouse part.
 		await insert(
-			config.db,
+			db,
 			"task_cache_events",
 			Array.from(tasks, ([task, counts]) => ({
 				hour,

@@ -84,7 +84,7 @@ test("a name resolves to the repository GitHub serves it as, by a moved reposito
 				return new Response(null, { status: 500 });
 		}
 	}) as typeof fetch);
-	const gh = await github(1, privateKey);
+	const gh = await github(1, privateKey, async () => {});
 	expect(await gh.resolve("old/moved", 5)).toBe(42);
 	expect(await gh.resolve("new/here", 5)).toBe(7);
 	expect(await gh.resolve("old/gone", 5)).toBeNull();
@@ -294,4 +294,65 @@ test("readToken mints a single-repository read-only token cached per installatio
 			},
 		},
 	]);
+});
+
+/** A client whose GitHub mints `t1`, `t2`, … on demand and answers every read with `answer`. */
+async function counting(answer: (path: string, token: string) => Response) {
+	const { privateKey } = generateKeyPairSync("rsa", {
+		modulusLength: 2048,
+		privateKeyEncoding: { type: "pkcs1", format: "pem" },
+		publicKeyEncoding: { type: "spki", format: "pem" },
+	});
+	const seen = { minted: 0, reads: [] as string[], slept: [] as number[] };
+	spyOn(globalThis, "fetch").mockImplementation((async (input: URL, init?: RequestInit) => {
+		const path = new URL(input).pathname;
+		if (path === "/app/installations/5/access_tokens")
+			return Response.json({ token: `t${++seen.minted}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() });
+		const token = new Headers(init?.headers).get("authorization")!.slice("Bearer ".length);
+		seen.reads.push(token);
+		return answer(path, token);
+	}) as typeof fetch);
+	const gh = await github(1, privateKey, async (ms) => void seen.slept.push(ms));
+	return { gh, seen };
+}
+
+test("concurrent readToken calls share one mint, and only the cached token's own digest replaces it", async () => {
+	const { gh, seen } = await counting(() => new Response(null, { status: 500 }));
+	const sha256 = (token: string) => new Bun.CryptoHasher("sha256").update(token).digest("hex");
+	const now = Date.now();
+	const tokens = async (rejected?: string) =>
+		(await Promise.all([1, 2, 3].map(() => gh.readToken(5, 7, now, rejected)))).map(({ token }) => token);
+	expect(await tokens()).toEqual(["t1", "t1", "t1"]);
+	expect(await tokens(sha256("t1"))).toEqual(["t2", "t2", "t2"]);
+	// Another host reporting the replaced token gets the replacement.
+	expect(await tokens(sha256("t1"))).toEqual(["t2", "t2", "t2"]);
+	expect(seen.minted).toBe(2);
+});
+
+test("reads GitHub answers 401 share one replacement of the cached installation token, and retry only once", async () => {
+	let revoked = ["t1"];
+	const { gh, seen } = await counting((_, token) =>
+		revoked.includes(token) ? new Response(null, { status: 401 }) : Response.json({ object: { sha: "a".repeat(40) } }),
+	);
+	const tips = () => Promise.all(["a", "b", "c"].map((branch) => gh.tip(7, branch, 5)));
+	expect(await tips()).toEqual(Array(3).fill("a".repeat(40)));
+	expect(seen.minted).toBe(2);
+	expect(seen.reads).toEqual(["t1", "t1", "t1", "t2", "t2", "t2"]);
+	revoked = ["t2", "t3"];
+	await expect(gh.tip(7, "a", 5)).rejects.toThrow("HTTP 401");
+	expect(seen.minted).toBe(3);
+});
+
+test("a read retries a transient failure twice, unless GitHub asks for a longer wait", async () => {
+	const answers: Response[] = [];
+	const { gh, seen } = await counting(() => answers.shift()!);
+	const tip = () => Response.json({ object: { sha: "a".repeat(40) } });
+	answers.push(new Response(null, { status: 502 }), new Response(null, { status: 429 }), tip());
+	expect(await gh.tip(7, "main", 5)).toBe("a".repeat(40));
+	expect(seen.slept).toEqual([250, 1_000]);
+	answers.push(...[500, 502, 503].map((status) => new Response(null, { status })));
+	await expect(gh.tip(7, "main", 5)).rejects.toThrow("HTTP 503");
+	answers.push(new Response(null, { status: 429, headers: { "retry-after": "60" } }));
+	await expect(gh.tip(7, "main", 5)).rejects.toThrow("HTTP 429");
+	expect(seen.slept).toHaveLength(4);
 });

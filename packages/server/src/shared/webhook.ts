@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { afkUnsure, branchQuest, causedBy, claimBranch, handBackWaits, recordedSize } from "@kixel-ai/quest-core";
 import { type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
 import { boundedBytes, text } from "@kixel-ai/quest-protocol/http";
-import { type Connection, insert } from "./clickhouse";
+import { budgeted, type Connection, insert } from "./clickhouse";
 import { issueEvent } from "./issues";
 import { releaseEvent } from "./releases";
 import { id, identity, observation, type Resolve, repositoryEvent } from "./repositories";
@@ -196,7 +196,7 @@ async function workflowEvent(
 	]);
 }
 
-/** Verify the original bytes, then apply this server's event filters; a failed write fails the delivery so GitHub retries it. */
+/** Verify the original bytes, then apply this server's event filters; a failed write answers 502, so the redelivery sweep retries it. */
 export async function handleWebhook(request: Request, config: Webhook) {
 	if (request.method !== "POST") return text(405, "POST required", { Allow: "POST" });
 	const bytes = await boundedBytes(request, WEBHOOK_LIMIT);
@@ -204,7 +204,17 @@ export async function handleWebhook(request: Request, config: Webhook) {
 	const hex = /^sha256=([a-f0-9]{64})$/.exec(request.headers.get("x-hub-signature-256") ?? "")?.[1];
 	if (!hex || !timingSafeEqual(Buffer.from(hex, "hex"), createHmac("sha256", config.secret).update(bytes).digest()))
 		return text(401, "invalid signature");
-	return (await apply(request.headers, bytes, config)) ?? new Response(null, { status: 204 });
+	try {
+		const refused = await apply(request.headers, bytes, { ...config, db: budgeted(config.db) });
+		return refused ?? new Response(null, { status: 204 });
+	} catch (error) {
+		console.error(
+			"applying a webhook delivery failed",
+			{ event: request.headers.get("x-github-event"), delivery: request.headers.get("x-github-delivery") },
+			error,
+		);
+		return text(502, "the delivery could not be applied; redeliver it");
+	}
 }
 
 /** This server's filtered handling of a verified delivery: an error response, or null once applied. */

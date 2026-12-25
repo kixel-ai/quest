@@ -32,8 +32,6 @@ beforeAll(async () => {
 	server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
-		// A delivery the server fails to apply answers 500, as GitHub sees it.
-		error: () => new Response(null, { status: 500 }),
 		...routes({
 			query: { readonly: db, tokens: [] },
 			ingest: {
@@ -141,7 +139,7 @@ test("a webhook delivery fails so GitHub redelivers it when a column its rows ca
 			"x-hub-signature-256": `sha256=${createHmac("sha256", SECRET).update(bytes).digest("hex")}`,
 		},
 	});
-	expect(response.status).toBe(500);
+	expect(response.status).toBe(502);
 	expect(await count("repository_names")).toBe(1);
 	expect(await count("pull_events")).toBe(0);
 });

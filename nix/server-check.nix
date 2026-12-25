@@ -122,7 +122,7 @@ runCommand "kixel-quest-server-check"
     expect 404 --data '{}' http://127.0.0.1:18080/webhooks/github
 
     kill $server
-    wait $server || true
+    wait $server || fail "SIGTERM did not stop the server cleanly: exit $?"
     start
     grep -q "^schema is current" $log || fail "the restart found the schema out of date"
     refused=$(kixel-quest-sync-tree --bogus 2>&1 || true)

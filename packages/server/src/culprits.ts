@@ -4,7 +4,7 @@
 
 import { recordedSize } from "@kixel-ai/quest-core";
 import type { ObjectValue } from "@kixel-ai/quest-github/client";
-import { singleFlight } from "./shared/background";
+import { type Loop, repeat, singleFlight } from "./shared/background";
 import { type Connection, insert, rows } from "./shared/clickhouse";
 
 /** PR `number` of the repository with ID `repository`, as its installation reads it, or null when it has none. */
@@ -27,7 +27,7 @@ function culpritRow(repository: number, number: number, pull: ObjectValue | null
 }
 
 /** Read and record every admitted merged fix's culprit that neither a merged pulls row nor an earlier read holds. */
-export async function lookup(db: Connection, read: ReadPull): Promise<void> {
+export async function lookup(db: Connection, read: ReadPull, stopping?: AbortSignal): Promise<void> {
 	const missing = await rows<{ repository_id: number; number: number; installation: number }>(
 		db,
 		`SELECT r.repository_id AS repository_id, r.culprit AS number, min(a.installation) AS installation
@@ -43,6 +43,7 @@ export async function lookup(db: Connection, read: ReadPull): Promise<void> {
 	);
 	let failed = 0;
 	for (const { repository_id, number, installation } of missing) {
+		if (stopping?.aborted) break;
 		// One culprit that keeps failing must not starve the culprits ordered after it.
 		try {
 			// ClickHouse reads each table of a query at its own moment, so the query above can hold a reference yet miss the
@@ -71,21 +72,27 @@ export async function lookup(db: Connection, read: ReadPull): Promise<void> {
 }
 
 /** Culprit lookups, one at a time. */
-export interface Lookups {
+export interface Lookups extends Loop {
 	/** Look up now, or again once the running lookup ends, logging a failure for the next to retry. */
 	schedule(): Promise<void>;
-	/** Look up now and each hour thereafter, so a reference a failed lookup or a quiet seed left is retried. */
-	start(): void;
 }
 
 /** {@link Lookups} recording into `db`. */
 export function lookups(db: Connection, read: ReadPull): Lookups {
-	const schedule = singleFlight(() => lookup(db, read), "looking up breakage culprits failed");
+	const { schedule, stop } = singleFlight(
+		(stopping) => lookup(db, read, stopping),
+		"looking up breakage culprits failed",
+	);
+	// Hourly, so a reference a failed lookup or a quiet seed left is retried.
+	const sweeps = repeat(async () => {
+		await schedule();
+		return 3_600_000;
+	});
 	return {
 		schedule,
-		start() {
-			const sweep = () => void schedule().finally(() => setTimeout(sweep, 3_600_000));
-			sweep();
+		start: sweeps.start,
+		async stop() {
+			await Promise.all([sweeps.stop(), stop()]);
 		},
 	};
 }

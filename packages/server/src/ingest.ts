@@ -12,6 +12,7 @@
 import {
 	type FindingOutcome,
 	GITHUB_READ_TOKEN,
+	GITHUB_READ_TOKEN_REJECTED,
 	type HoldUpload,
 	INGEST,
 	INGEST_REPOSITORIES,
@@ -33,7 +34,7 @@ import { hostMetrics } from "./host-metrics";
 import { type Claims, isJwt, Refused } from "./oidc";
 import { type DecisionLookupRef, prState, recordedDecisions } from "./pr-state";
 import * as rows from "./rows";
-import { type Connection, insert, rows as query } from "./shared/clickhouse";
+import { budgeted, type Connection, insert, rows as query } from "./shared/clickhouse";
 import type { PushCheck } from "./shared/github";
 import { taskCacheEvent } from "./task-cache";
 import { PARSERS } from "./wire";
@@ -49,7 +50,13 @@ export interface IngestConfig {
 	/** Absent until the GitHub App is provisioned. Reviews with runs must retry then. */
 	canPush?: (check: PushCheck) => Promise<boolean>;
 	/** Absent until the GitHub App is provisioned. Mints a read-only token scoped to one repository. */
-	readToken?: (installation: number, repository: number, now?: number) => Promise<{ token: string; expiresAt: string }>;
+	readToken?: (
+		installation: number,
+		repository: number,
+		now?: number,
+		/** The hex SHA-256 of a token GitHub answered 401, never handed out again. */
+		rejected?: string,
+	) => Promise<{ token: string; expiresAt: string }>;
 	/** Digests authorized for task cache events only. */
 	taskCacheTokens?: Buffer[];
 	/** The `person@host` identities trusted for queue snapshots and landing evidence. */
@@ -315,7 +322,13 @@ async function writerAccess(
 			fresh: true,
 		});
 		return verified ? null : refuse(403, "writer access required");
-	} catch {
+	} catch (error) {
+		console.error("Cannot confirm writer access", {
+			repository_id: admitted.repository_id,
+			installation: admitted.installation,
+			sender: poster.sender.githubId,
+			error,
+		});
 		return refuse(503, "GitHub could not confirm push access");
 	}
 }
@@ -380,7 +393,11 @@ async function answerPrState(body: unknown, poster: Poster, config: IngestConfig
 const REPOSITORY_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/([A-Za-z0-9._-]{1,100})$/;
 
 async function githubReadToken(request: Request, poster: Poster, config: IngestConfig) {
-	const name = new URL(request.url).searchParams.get("repository") ?? "";
+	const params = new URL(request.url).searchParams;
+	const name = params.get("repository") ?? "";
+	const rejected = params.get(GITHUB_READ_TOKEN_REJECTED) ?? undefined;
+	if (rejected !== undefined && !/^[a-f0-9]{64}$/.test(rejected))
+		return refuse(400, "expected `rejected` as a token's lowercase hex SHA-256");
 	const matched = REPOSITORY_NAME.exec(name);
 	if (!matched || matched[1] === "." || matched[1] === "..") return refuse(400, "expected a repository as owner/repo");
 	if (poster.kind !== "token" || !poster.sender.githubId) return refuse(403, "writer access required");
@@ -390,7 +407,7 @@ async function githubReadToken(request: Request, poster: Poster, config: IngestC
 	const refused = await writerAccess(poster, admitted, config);
 	if (refused) return refused;
 	try {
-		const minted = await config.readToken(admitted.installation, admitted.repository_id, config.now());
+		const minted = await config.readToken(admitted.installation, admitted.repository_id, config.now(), rejected);
 		return json(
 			200,
 			{ token: minted.token, expiresAt: minted.expiresAt, viewer: poster.sender.person },
@@ -423,6 +440,7 @@ export async function handleIngest(
 	const poster = await authorize(request, kind, config);
 	if (poster instanceof Response) return poster;
 	if (kind === "repositories") {
+		config = { ...config, db: budgeted(config.db) };
 		try {
 			if (path === GITHUB_READ_TOKEN) return await githubReadToken(request, poster, config);
 			if (path === REVIEW_DECISIONS) return await reviewDecisions(request, poster, config);
@@ -434,6 +452,7 @@ export async function handleIngest(
 	const { limit } = kind === "pr-state" ? PR_STATE : INGEST[kind];
 	const body = await boundedBytes(request, limit);
 	if (body === null) return refuse(413, `the body is over ${limit} bytes; post less at once`);
+	config = { ...config, db: budgeted(config.db) };
 	let parsed: Post | string;
 	try {
 		const value: unknown = JSON.parse(UTF8.decode(body));

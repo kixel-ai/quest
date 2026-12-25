@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { isQuest } from "@kixel-ai/quest-core";
@@ -8,6 +8,7 @@ import { array, link, type ObjectValue, object, string } from "@kixel-ai/quest-g
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
 import { githubApp } from "@kixel-ai/quest-protocol/github-app";
 import { id as githubId, identity } from "./repositories";
+import { scratch } from "./scratch";
 
 const run = promisify(execFile);
 
@@ -44,19 +45,66 @@ export interface PushCheck {
 /** The client {@link github} makes. */
 export type GitHub = Awaited<ReturnType<typeof github>>;
 
+/** Waits before each retry of a read GitHub answered 429 or 5xx, short enough for a caller awaiting the answer. */
+const RETRY_DELAYS = [250, 1_000];
+
+/** Share one run per key among the calls made while it is in flight. */
+function flights<K, T>() {
+	const running = new Map<K, Promise<T>>();
+	return (key: K, work: () => Promise<T>): Promise<T> => {
+		const joined = running.get(key);
+		if (joined) return joined;
+		const started = work().finally(() => running.delete(key));
+		running.set(key, started);
+		return started;
+	};
+}
+
 /** GitHub calls authenticated as the App or its installation, pinned to api.github.com. */
-export async function github(id: number, pem: string) {
+export async function github(id: number, pem: string, sleep: (ms: number) => Promise<void> = Bun.sleep) {
 	const client = await githubApp({ id, pem, userAgent: "quest-server" });
 	const request = (path: string, method: string, token: string, body?: object) =>
 		client.request(path, token, { method, body });
 	const app = async (path: string, method: string, body?: object) => request(path, method, await client.jwt(), body);
-	/** An installation token, cached until shortly before it expires unless `fresh`. */
-	const token = (installation: number, fresh = false) => client.token(installation, SCOPE, fresh);
-	async function get(path: string, credential: string) {
-		const response = await request(path, "GET", credential);
+	const cached = flights<number, string>();
+	const refreshed = flights<number, string>();
+	/**
+	 * An installation token, cached until shortly before it expires unless `fresh`. A fresh one must postdate its call, so
+	 * it never joins a mint already in flight.
+	 */
+	const token = (installation: number, fresh = false) =>
+		fresh ? client.token(installation, SCOPE, true) : cached(installation, () => client.token(installation, SCOPE));
+	/** Send a read, retrying a transient failure unless GitHub asks for a longer wait. */
+	async function read(path: string, credential: string, query?: object) {
+		for (const delay of RETRY_DELAYS) {
+			const response = await request(path, query ? "POST" : "GET", credential, query);
+			if (response.status !== 429 && response.status < 500) return response;
+			const wait = response.headers.get("retry-after");
+			if (wait !== null && !(Number(wait) * 1_000 <= delay)) return response;
+			await response.body?.cancel();
+			await sleep(delay);
+		}
+		return request(path, query ? "POST" : "GET", credential, query);
+	}
+	/** {@link read} with the installation's cached token, replacing it once if GitHub no longer takes it. */
+	async function readAs(installation: number, path: string) {
+		const credential = await token(installation);
+		const response = await read(path, credential);
+		if (response.status !== 401) return response;
+		await response.body?.cancel();
+		// Another read may have replaced it already.
+		const current = await token(installation);
+		return read(
+			path,
+			current === credential ? await refreshed(installation, () => token(installation, true)) : current,
+		);
+	}
+	async function body(path: string, response: Response) {
 		if (!response.ok) throw new Error(`GitHub GET ${path}: HTTP ${response.status}`);
 		return object(await response.json());
 	}
+	const get = async (path: string, credential: string) => body(path, await read(path, credential));
+	const getAs = async (installation: number, path: string) => body(path, await readAs(installation, path));
 	// Like the Worker's review grants, cache only positive answers for 15 minutes.
 	// Keys come from admitted installations and configured token holders, never posted names.
 	const grants = new Map<string, number>();
@@ -65,12 +113,14 @@ export async function github(id: number, pem: string) {
 		const at = grants.get(key);
 		if (!fresh && at !== undefined && at <= now && at > now - 15 * 60_000) return true;
 		grants.delete(key);
-		const credential = await token(installation);
 		// A login can change hands. Resolve the configured ID, then check it again on the grant.
-		const account = await get(`/user/${githubId(sender)}`, credential);
+		const account = await getAs(installation, `/user/${githubId(sender)}`);
 		if (account.id !== sender || !account.login) throw new Error("GitHub did not confirm the uploader's ID");
 		const login = encodeURIComponent(string(account.login));
-		const { permission, user } = await get(`/repositories/${repository}/collaborators/${login}/permission`, credential);
+		const { permission, user } = await getAs(
+			installation,
+			`/repositories/${repository}/collaborators/${login}/permission`,
+		);
 		if (user != null && object(user).id !== sender) throw new Error("GitHub returned another collaborator");
 		if (permission === "none" || permission === "read") return false;
 		if (user == null || (permission !== "write" && permission !== "maintain" && permission !== "admin"))
@@ -83,16 +133,16 @@ export async function github(id: number, pem: string) {
 	 * GitHub wraps it in one.
 	 */
 	async function pages(path: string, credential: string, key?: string) {
-		const read = [];
+		const found = [];
 		let next: string | undefined = path;
 		while (next) {
-			const response = await request(next, "GET", credential);
+			const response = await read(next, credential);
 			if (!response.ok) throw new Error(`GitHub GET ${path}: HTTP ${response.status}`);
 			const page: unknown = await response.json();
-			read.push({ at: Date.now(), rows: array(key === undefined ? page : object(page)[key]) });
+			found.push({ at: Date.now(), rows: array(key === undefined ? page : object(page)[key]) });
 			next = link(response, "next");
 		}
-		return read;
+		return found;
 	}
 	// The REST listing omits native membership. Seed the exact candidates by immutable node ID.
 	async function queued(pulls: ObjectValue[], credential: string) {
@@ -100,7 +150,7 @@ export async function github(id: number, pem: string) {
 		const eligible = pulls.filter((p) => p.state === "open" && !p.draft);
 		for (let i = 0; i < eligible.length; i += 100) {
 			const batch = eligible.slice(i, i + 100);
-			const response = await request("/graphql", "POST", credential, {
+			const response = await read("/graphql", credential, {
 				query:
 					"query($ids:[ID!]!){nodes(ids:$ids){... on PullRequest{number headRefOid baseRefName mergeQueueEntry{id}}}}",
 				variables: { ids: batch.map((p) => string(p.node_id)) },
@@ -129,10 +179,9 @@ export async function github(id: number, pem: string) {
 	}
 	/** The tip of `branch` in the repository with ID `repository`, by ID so a name another repository took never answers. */
 	async function tip(repository: number, branch: string, installation: number) {
-		const response = await request(
+		const response = await readAs(
+			installation,
 			`/repositories/${repository}/git/ref/heads/${branch.split("/").map(encodeURIComponent).join("/")}`,
-			"GET",
-			await token(installation),
 		);
 		if (response.status === 404) return null;
 		if (!response.ok) throw new Error(`read ref: HTTP ${response.status}`);
@@ -140,12 +189,11 @@ export async function github(id: number, pem: string) {
 	}
 	/** PR `number` of the repository with ID `repository`, by ID like {@link tip}, or null when the readable repository has none. */
 	async function pull(repository: number, number: number, installation: number) {
-		const credential = await token(installation);
-		const response = await request(`/repositories/${repository}/pulls/${number}`, "GET", credential);
+		const response = await readAs(installation, `/repositories/${repository}/pulls/${number}`);
 		if (response.status === 404) {
 			await response.body?.cancel();
 			// GitHub answers 404 for a repository the installation lost too; only a readable one proves the PR missing.
-			await get(`/repositories/${repository}`, credential);
+			await getAs(installation, `/repositories/${repository}`);
 			return null;
 		}
 		if (!response.ok) throw new Error(`read PR: HTTP ${response.status}`);
@@ -158,7 +206,7 @@ export async function github(id: number, pem: string) {
 	 * one would answer 404 for a private repository transferred in since.
 	 */
 	async function resolve(name: string, installation: number) {
-		const response = await request(`/repos/${name}`, "GET", await token(installation, true));
+		const response = await read(`/repos/${name}`, await token(installation, true));
 		if (response.status === 404) return null;
 		if (response.status === 301) {
 			await response.body?.cancel();
@@ -190,15 +238,24 @@ export async function github(id: number, pem: string) {
 		);
 	// Cached per `(installation, repository)` so parallel CLI hosts share one single-repo read token until ten minutes before expiry.
 	const readTokens = new Map<string, { token: string; expiresAt: string; expires: number }>();
-	async function readToken(installation: number, repository: number, now = Date.now()) {
+	const mints = flights<string, { token: string; expiresAt: string }>();
+	/** `rejected` is the hex SHA-256 of a token GitHub no longer takes, which is replaced if it is the cached one. */
+	async function readToken(installation: number, repository: number, now = Date.now(), rejected?: string) {
 		const key = `${installation}:${repository}`;
 		const cached = readTokens.get(key);
-		if (cached && cached.expires > now + CLI_READ_MARGIN) return { token: cached.token, expiresAt: cached.expiresAt };
+		if (
+			cached &&
+			cached.expires > now + CLI_READ_MARGIN &&
+			(rejected === undefined || createHash("sha256").update(cached.token).digest("hex") !== rejected)
+		)
+			return { token: cached.token, expiresAt: cached.expiresAt };
 		readTokens.delete(key);
 		for (const [k, entry] of readTokens) if (entry.expires <= now + CLI_READ_MARGIN) readTokens.delete(k);
-		const minted = await client.mint(installation, { repositories: [repository], ...CLI_READ_SCOPE });
-		readTokens.set(key, { ...minted, expires: Date.parse(minted.expiresAt) });
-		return minted;
+		return mints(key, async () => {
+			const minted = await client.mint(installation, { repositories: [repository], ...CLI_READ_SCOPE });
+			readTokens.set(key, { ...minted, expires: Date.parse(minted.expiresAt) });
+			return minted;
+		});
 	}
 	async function tagCommit(repository: number, tag: string, installation: number) {
 		const commit = await get(
@@ -208,7 +265,7 @@ export async function github(id: number, pem: string) {
 		return string(commit.sha);
 	}
 	async function latestRelease(repository: number, credential: string) {
-		const response = await request(`/repositories/${repository}/releases/latest`, "GET", credential);
+		const response = await read(`/repositories/${repository}/releases/latest`, credential);
 		if (response.status === 404) {
 			await response.body?.cancel();
 			return null;
@@ -239,18 +296,17 @@ export async function github(id: number, pem: string) {
 export async function fetchTree(repository: string, sha: string, token: string) {
 	if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || !/^[a-f0-9]{40}$/.test(sha))
 		throw new Error("invalid repository or SHA");
-	const cwd = await mkdtemp(join(tmpdir(), "quest-tree-"));
-	const remote = `https://github.com/${repository}.git`;
-	const env = {
-		PATH: process.env.PATH,
-		HOME: cwd,
-		GIT_CONFIG_NOSYSTEM: "1",
-		GIT_CONFIG_GLOBAL: "/dev/null",
-		GIT_TERMINAL_PROMPT: "0",
-		...gitAuthentication(token),
-	};
-	const git = (...args: string[]) => run("git", args, { cwd, env });
-	try {
+	return scratch(async (cwd) => {
+		const remote = `https://github.com/${repository}.git`;
+		const env = {
+			PATH: process.env.PATH,
+			HOME: cwd,
+			GIT_CONFIG_NOSYSTEM: "1",
+			GIT_CONFIG_GLOBAL: "/dev/null",
+			GIT_TERMINAL_PROMPT: "0",
+			...gitAuthentication(token),
+		};
+		const git = (...args: string[]) => run("git", args, { cwd, env });
 		await git("init", "-q");
 		await git("remote", "add", "origin", remote);
 		await git("config", "remote.origin.promisor", "true");
@@ -270,7 +326,5 @@ export async function fetchTree(repository: string, sha: string, token: string) 
 		}
 		await walk("");
 		return files;
-	} finally {
-		await rm(cwd, { recursive: true, force: true });
-	}
+	});
 }

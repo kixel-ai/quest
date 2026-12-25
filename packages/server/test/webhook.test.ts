@@ -12,7 +12,7 @@ import { pins } from "../src/shared/releases";
 import { identity, observation } from "../src/shared/repositories";
 import { snapshot as syncSnapshot } from "../src/shared/sync-tree";
 import { writeTree } from "../src/shared/tree";
-import { pullRow } from "../src/shared/webhook";
+import { handleWebhook, pullRow } from "../src/shared/webhook";
 import { sharedClickHouse } from "./clickhouse";
 import { admit, repositoryId, pull as seedPull, snapshot as seedSnapshot, session, sha } from "./seed";
 
@@ -42,8 +42,6 @@ beforeAll(async () => {
 	api = Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
-		// A delivery the server fails to apply answers 500, as GitHub sees it, rather than Bun's development page.
-		error: () => new Response(null, { status: 500 }),
 		...routes({
 			query: { readonly: db, tokens: [] },
 			ingest: { db, tokens, oidc: null, now: Date.now, queueSenders: new Set(["owner@queue"]) },
@@ -141,18 +139,56 @@ test.each(["installation", "installation_repositories"])(
 		expect(seeds - before).toBe(1);
 		seedFailure = new Error("GitHub GET /installation/repositories: HTTP 503");
 		try {
-			expect((await deliver(event, Buffer.from("{}"), `seed-fail-${event}`)).status).toBe(500);
+			expect((await deliver(event, Buffer.from("{}"), `seed-fail-${event}`)).status).toBe(502);
 		} finally {
 			seedFailure = undefined;
 		}
 	},
 );
 
+test("a wedged ClickHouse write answers 502 within the statement budget", async () => {
+	const wedged = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Promise<Response>(() => {}) });
+	const unexpected = () => {
+		throw new Error("unexpected call");
+	};
+	const bytes = Buffer.from(
+		JSON.stringify({
+			action: "edited",
+			repository: { id: 9002, full_name: "org/wedged", updated_at: "2026-12-01T00:00:00Z" },
+		}),
+	);
+	try {
+		const response = await handleWebhook(
+			new Request("http://quest/webhooks/github", {
+				method: "POST",
+				body: new Uint8Array(bytes),
+				headers: {
+					"x-github-delivery": "wedged",
+					"x-github-event": "repository",
+					"x-hub-signature-256": `sha256=${createHmac("sha256", "secret").update(bytes).digest("hex")}`,
+				},
+			}),
+			{
+				secret: "secret",
+				db: { url: wedged.url.href, user: "default", password: "", timeout: 50 },
+				seed: unexpected,
+				resolve: unexpected,
+				tagCommit: unexpected,
+				onRef: unexpected,
+				culprits: unexpected,
+			},
+		);
+		expect(response.status).toBe(502);
+	} finally {
+		await wedged.stop(true);
+	}
+});
+
 test("a failed local write fails the delivery so GitHub redelivers it", async () => {
 	refWrite = Promise.reject(new Error("local ref write failed"));
 	refWrite.catch(() => {});
 	try {
-		expect((await deliver("push", Buffer.from("{}"), "failed-ref")).status).toBe(500);
+		expect((await deliver("push", Buffer.from("{}"), "failed-ref")).status).toBe(502);
 	} finally {
 		refWrite = undefined;
 	}
@@ -939,7 +975,7 @@ test("recovery groups all pages by GUID and retries only outstanding failures", 
 		});
 	}, 0);
 	expect(calls).toEqual(["GET /app/hook/deliveries?per_page=100", "GET page2", "POST /app/hook/deliveries/4/attempts"]);
-	expect(sweep).toEqual({ failed: ["broken"], succeeded: ["recovered"], refused: [] });
+	expect(sweep).toEqual({ failed: new Map([["broken", Date.parse(old)]]), succeeded: ["recovered"], refused: [] });
 });
 
 test("signed issue deliveries update seeded repositories through label changes and transfers", async () => {

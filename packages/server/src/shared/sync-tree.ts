@@ -6,6 +6,7 @@ import { fetchTree, type GitHub, github } from "./github";
 import { seedIssues } from "./issues";
 import { releaseEvent, writePins } from "./releases";
 import { type Identity, id, identity, observation } from "./repositories";
+import { removeScratch } from "./scratch";
 import { writeTree } from "./tree";
 import { pullRow } from "./webhook";
 
@@ -142,7 +143,11 @@ async function main(name: string) {
 	const installation = id(object(await response.json()).id);
 	const resolved = await gh.resolve(repository, installation);
 	if (resolved === null) throw new Error(`${repository} is not readable by its installation`);
-	await syncTree(db, gh, resolved, installation);
+	try {
+		await syncTree(db, gh, resolved, installation);
+	} finally {
+		await removeScratch();
+	}
 }
 
 if (import.meta.main) {

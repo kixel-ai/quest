@@ -226,6 +226,8 @@ export interface Health {
 					error?: string;
 					unresolvedDeliveries: number;
 					unresolvedGuids: string[];
+					/** Deliveries lately given up as lost, which never degrade. */
+					expiredCount: number;
 			  };
 		cacheHitRate: { ok: boolean; remote: CacheRate; host: CacheRate } | { ok: false; error: string };
 		/**
@@ -1070,6 +1072,7 @@ function webhookRedelivery(state: RedeliveryState): Health["checks"]["webhookRed
 				}),
 				unresolvedDeliveries: state.unresolved.length,
 				unresolvedGuids: state.unresolved.slice(0, GUID_LIMIT),
+				expiredCount: state.expiredCount,
 			};
 	}
 }

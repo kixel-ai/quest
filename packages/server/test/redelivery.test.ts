@@ -19,7 +19,7 @@ test("redeliver preserves exact 64-bit delivery IDs larger than MAX_SAFE_INTEGER
 	}, 0);
 
 	expect(calls).toEqual(["GET /app/hook/deliveries?per_page=100", `POST /app/hook/deliveries/${unsafeId}/attempts`]);
-	expect(sweep).toEqual({ failed: ["broken"], succeeded: ["recovered"], refused: [] });
+	expect(sweep).toEqual({ failed: new Map([["broken", Date.parse(AT)]]), succeeded: ["recovered"], refused: [] });
 });
 
 test("redeliver rejects non-integer, string, zero, and negative delivery IDs", async () => {
@@ -96,5 +96,77 @@ test("start follows up an unresolved or failed sweep in 30 s, doubling to hourly
 		expect(await waits(1)).toEqual([3600]);
 	} finally {
 		timers.mockRestore();
+	}
+});
+
+test("a delivery failing past GitHub's three-day window expires for good, though its last retry's failure is listed later", async () => {
+	const HOUR = 3_600_000;
+	let clock = Date.parse(AT);
+	let retries = 0;
+	let attempts = [{ guid: "lost", id: 1, status: "Failed", delivered_at: AT }];
+	const errors = spyOn(console, "error").mockImplementation(() => {});
+	const sweeps = recovery(
+		async (_, method) => {
+			if (method === "GET") return Response.json(attempts);
+			retries++;
+			return new Response(null, { status: 202 });
+		},
+		() => clock,
+	);
+	const fail = (id: number) => {
+		attempts = [{ guid: "lost", id, status: "Failed", delivered_at: new Date(clock).toISOString() }];
+	};
+	try {
+		await sweeps.sweep();
+		clock += 71 * HOUR;
+		fail(2);
+		await sweeps.sweep();
+		expect(sweeps.state()).toMatchObject({ unresolved: ["lost"], expiredCount: 0 });
+		expect(retries).toBe(2);
+
+		clock += HOUR;
+		fail(3);
+		await sweeps.sweep();
+		expect(sweeps.state()).toMatchObject({ status: "ok", unresolved: [], expiredCount: 1 });
+		// The retry of the sweep before last lands, and fails, only now.
+		clock += HOUR;
+		fail(4);
+		await sweeps.sweep();
+		expect(sweeps.state()).toMatchObject({ status: "ok", unresolved: [], expiredCount: 1 });
+		expect(retries).toBe(2);
+
+		// Nothing can list it any more, so it is forgotten.
+		attempts = [];
+		clock += 72 * HOUR;
+		await sweeps.sweep();
+		expect(sweeps.state()).toMatchObject({ status: "ok", unresolved: [], expiredCount: 0 });
+	} finally {
+		errors.mockRestore();
+	}
+});
+
+test("a restart does not revive a delivery whose original attempt GitHub no longer lists", async () => {
+	const clock = Date.parse(AT);
+	const attempts = [
+		{ guid: "lost", id: 3, status: "Failed", redelivery: true, delivered_at: AT },
+		{ guid: "recent", id: 2, status: "Failed", redelivery: true, delivered_at: AT },
+		{ guid: "recent", id: 1, status: "Failed", redelivery: false, delivered_at: AT },
+	];
+	const retried: string[] = [];
+	const errors = spyOn(console, "error").mockImplementation(() => {});
+	const sweeps = recovery(
+		async (path, method) => {
+			if (method === "GET") return Response.json(attempts);
+			retried.push(path);
+			return new Response(null, { status: 202 });
+		},
+		() => clock,
+	);
+	try {
+		await sweeps.sweep();
+		expect(sweeps.state()).toMatchObject({ status: "ok", unresolved: ["recent"], expiredCount: 1 });
+		expect(retried).toEqual(["/app/hook/deliveries/2/attempts"]);
+	} finally {
+		errors.mockRestore();
 	}
 });

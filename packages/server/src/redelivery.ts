@@ -1,4 +1,5 @@
 import { array, link, string } from "@kixel-ai/quest-github/client";
+import { type Loop, repeat } from "./shared/background";
 
 /** How much of a sweep's error `/api/health` reports. */
 const ERROR_LIMIT = 500;
@@ -6,11 +7,19 @@ const ERROR_LIMIT = 500;
 const RETRY_CHECK_MS = 30_000;
 /** The wait between sweeps once nothing is unresolved, and the longest one while something is. */
 const SWEEP_INTERVAL_MS = 3_600_000;
+/**
+ * How long GitHub lists a delivery and lets it be redelivered: three days.
+ * https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks
+ */
+const RETENTION_MS = 3 * 24 * 3_600_000;
 
 /** What one sweep saw in its window and which retries GitHub refused. */
 interface Sweep {
-	/** GUIDs with a failed attempt and no `OK` one, each queued for one new attempt. */
-	failed: string[];
+	/**
+	 * GUIDs with a failed attempt and no `OK` one, each with when its earliest listed attempt was made (epoch ms), or
+	 * -Infinity once GitHub lists only retries of it, its original attempt having left the retained history.
+	 */
+	failed: Map<string, number>;
 	/** GUIDs with an `OK` attempt. */
 	succeeded: string[];
 	refused: unknown[];
@@ -38,36 +47,51 @@ function parseDeliveries(text: string): unknown {
 /**
  * Queue one new attempt per unsuccessful GUID since the last sweep, including failed retries. A queued retry only
  * enqueues, so the caller keeps its GUID unresolved until a later sweep sees it succeed. Fails only when the listing
- * does; refused retries are returned.
+ * does; refused retries are returned. A GUID that `expired`, given its earliest listed attempt, says is lost is not retried.
  */
 export async function redeliver(
 	request: (path: string, method: string) => Promise<Response>,
 	since: number,
+	expired: (guid: string, at: number) => boolean = () => false,
 ): Promise<Sweep> {
-	const failed = new Map<string, bigint>();
+	const attempts = new Map<string, { id: bigint; at: number; original: boolean }>();
 	const succeeded = new Set<string>();
+	let complete = true;
 	let path: string | undefined = "/app/hook/deliveries?per_page=100";
 	while (path) {
 		const response = await request(path, "GET");
 		if (!response.ok) throw new Error(`list deliveries: HTTP ${response.status}`);
 		let older = false;
 		for (const attempt of array(parseDeliveries(await response.text()))) {
-			if (Date.parse(string(attempt.delivered_at)) < since) {
+			const at = Date.parse(string(attempt.delivered_at));
+			if (Number.isNaN(at)) throw new Error("invalid delivery time");
+			if (at < since) {
 				older = true;
+				complete = false;
 				continue;
 			}
 			const guid = string(attempt.guid);
 			if (attempt.status === "OK") succeeded.add(guid);
-			else if (!failed.has(guid)) {
+			else {
 				if (typeof attempt.id !== "bigint") throw new Error("invalid delivery id");
-				failed.set(guid, attempt.id);
+				// Listed latest first: retry the latest attempt, dated by the earliest.
+				const latest = attempts.get(guid);
+				attempts.set(guid, {
+					id: latest?.id ?? attempt.id,
+					at: Math.min(latest?.at ?? at, at),
+					original: latest?.original || attempt.redelivery !== true,
+				});
 			}
 		}
 		path = older ? undefined : link(response, "next");
 	}
-	const outstanding = [...failed].filter(([guid]) => !succeeded.has(guid));
+	const failed = new Map<string, number>();
 	const refused: unknown[] = [];
-	for (const [guid, id] of outstanding) {
+	for (const [guid, { id, at: earliest, original }] of attempts) {
+		if (succeeded.has(guid)) continue;
+		const at = complete && !original ? Number.NEGATIVE_INFINITY : earliest;
+		failed.set(guid, at);
+		if (expired(guid, at)) continue;
 		try {
 			const response = await request(`/app/hook/deliveries/${id}/attempts`, "POST");
 			await response.body?.cancel();
@@ -76,7 +100,7 @@ export async function redeliver(
 			refused.push(error);
 		}
 	}
-	return { failed: outstanding.map(([guid]) => guid), succeeded: [...succeeded], refused };
+	return { failed, succeeded: [...succeeded], refused };
 }
 
 /** The redelivery sweeps' latest outcome, as `/api/health` reports it. */
@@ -85,7 +109,13 @@ export type RedeliveryState =
 	| { status: "unconfigured" }
 	/** The boot sweep has not finished. */
 	| { status: "pending" }
-	| { status: "ok"; sweptAt: string; unresolved: string[] }
+	| {
+			status: "ok";
+			sweptAt: string;
+			unresolved: string[];
+			/** GUIDs that failed for GitHub's whole retention window and so are given up as lost. */
+			expiredCount: number;
+	  }
 	| {
 			status: "error";
 			sweptAt: string;
@@ -94,18 +124,19 @@ export type RedeliveryState =
 			error: string;
 			/** The unresolved GUIDs as of the last sweep whose listing succeeded. */
 			unresolved: string[];
+			/** As when `ok`. */
+			expiredCount: number;
 	  };
 
-/** The sweeps and their latest outcome. */
-export interface Recovery {
+/**
+ * The sweeps and their latest outcome. Once started, they sweep the retained history and the elapsed window each hour
+ * thereafter. A sweep that fails or leaves a GUID unresolved is followed up after 30 s, doubling up to the hour while
+ * that lasts.
+ */
+export interface Recovery extends Loop {
 	state(): RedeliveryState;
 	/** Run one sweep now, recording its outcome. */
 	sweep(): Promise<void>;
-	/**
-	 * Sweep the retained history now and the elapsed window each hour thereafter. A sweep that fails or leaves a GUID
-	 * unresolved is followed up after 30 s, doubling up to the hour while that lasts.
-	 */
-	start(): void;
 }
 
 const summary = (error: unknown): string => {
@@ -121,44 +152,67 @@ export function recovery(
 ): Recovery {
 	let since = 0;
 	let state: RedeliveryState = { status: "pending" };
-	// Carried across sweeps: a GUID leaves only once a sweep sees it succeed, even if its failures fall out of the window.
-	const unresolved = new Set<string>();
+	// Each GUID's earliest attempt, carried across sweeps: one leaves only once a sweep sees it succeed or it expires,
+	// even if its failures fall out of the window.
+	const unresolved = new Map<string, number>();
+	// Each expired GUID's last sighting. A failed retry made just before a GUID expired is listed after it, so the GUID is
+	// remembered until GitHub can no longer list any attempt, which also bounds the map.
+	const expired = new Map<string, number>();
 	let failures = 0;
 	async function sweep() {
 		const start = now();
 		const sweptAt = new Date(start).toISOString();
 		try {
-			const { failed, succeeded, refused } = await redeliver(request, since);
-			for (const guid of succeeded) unresolved.delete(guid);
-			for (const guid of failed) unresolved.add(guid);
+			const cutoff = start - RETENTION_MS;
+			const first = (guid: string, at: number) => Math.min(unresolved.get(guid) ?? at, at);
+			const { failed, succeeded, refused } = await redeliver(
+				request,
+				since,
+				(guid, at) => expired.has(guid) || first(guid, at) <= cutoff,
+			);
+			for (const guid of succeeded) {
+				unresolved.delete(guid);
+				expired.delete(guid);
+			}
+			for (const [guid, at] of failed)
+				if (expired.has(guid)) expired.set(guid, start);
+				else unresolved.set(guid, first(guid, at));
+			for (const [guid, at] of unresolved) {
+				if (at > cutoff) continue;
+				unresolved.delete(guid);
+				expired.set(guid, start);
+				console.error(`giving up webhook delivery ${guid}, which failed until GitHub's redelivery window closed`);
+			}
+			for (const [guid, seen] of expired) if (seen <= cutoff) expired.delete(guid);
 			// A refused retry keeps the window open, so the next sweep lists and retries it again.
 			if (refused.length) throw new AggregateError(refused, "GitHub refused redelivery attempts");
 			// Overlap the next window past GitHub's 10 s delivery timeout and clock skew, so an attempt still in flight
 			// when this sweep listed is seen next time; a GUID that since succeeded is skipped.
 			since = start - 300_000;
 			failures = 0;
-			state = { status: "ok", sweptAt, unresolved: [...unresolved] };
+			state = { status: "ok", sweptAt, unresolved: [...unresolved.keys()], expiredCount: expired.size };
 		} catch (error) {
 			console.error("GitHub redelivery sweep failed", error);
 			failures++;
-			state = { status: "error", sweptAt, failures, error: summary(error), unresolved: [...unresolved] };
+			state = {
+				status: "error",
+				sweptAt,
+				failures,
+				error: summary(error),
+				unresolved: [...unresolved.keys()],
+				expiredCount: expired.size,
+			};
 		}
 	}
-	return {
-		state: () => state,
-		sweep,
-		start() {
-			let delay = SWEEP_INTERVAL_MS;
-			const loop = async () => {
-				const before = [...unresolved];
-				await sweep();
-				// Each follow-up retries every failed GUID again, and after a refused retry relists the same window.
-				const stuck = failures > 1 || before.some((guid) => unresolved.has(guid));
-				if (failures === 0 && unresolved.size === 0) delay = SWEEP_INTERVAL_MS;
-				else delay = stuck ? Math.min(delay * 2, SWEEP_INTERVAL_MS) : RETRY_CHECK_MS;
-				setTimeout(loop, delay);
-			};
-			void loop();
-		},
-	};
+	let delay = SWEEP_INTERVAL_MS;
+	const sweeps = repeat(async () => {
+		const before = [...unresolved.keys()];
+		await sweep();
+		// Each follow-up retries every failed GUID again, and after a refused retry relists the same window.
+		const stuck = failures > 1 || before.some((guid) => unresolved.has(guid));
+		if (failures === 0 && unresolved.size === 0) delay = SWEEP_INTERVAL_MS;
+		else delay = stuck ? Math.min(delay * 2, SWEEP_INTERVAL_MS) : RETRY_CHECK_MS;
+		return delay;
+	});
+	return { state: () => state, sweep, ...sweeps };
 }
