@@ -31,7 +31,8 @@ import { requireRemote } from "./github";
 import { landingCheck } from "./landed";
 import { GitHubWrites } from "./writes";
 
-export interface Started {
+/** A claim as it stands on the remote, before any checkout is on it. */
+export interface Claimed {
 	branch: string;
 	/** The claim commit, also the local branch's tip when that branch was free. */
 	sha: string;
@@ -40,6 +41,9 @@ export interface Started {
 	/** The draft PR; `null` off GitHub, as is `repositoryId`, the GitHub ID of the repository it is in. */
 	url: string | null;
 	repositoryId: number | null;
+}
+
+export interface Started extends Claimed {
 	/**
 	 * The directory in a worktree on `branch` that matches the one `quest start` ran in, to work in, when that
 	 * checkout stayed on the default branch, or another worktree already had the branch checked out; `null` when
@@ -61,6 +65,7 @@ function conflicts(branch: string, name: string): boolean {
  * Claim `path`, a quest ready in the target's upstream tree. Throws `Refusal`
  * when someone else holds it or the upstream tree lacks it. A branch left by
  * a merged PR holds nothing, so the claim replaces it with a lease on its tip.
+ * `claimed` runs once the claim stands, before a checkout that may fail, so its owner is on record either way.
  */
 export async function startQuest(
 	root: string,
@@ -68,6 +73,7 @@ export async function startQuest(
 	path: string,
 	title: string,
 	deps: ClaimDependencies,
+	claimed: (claim: Claimed) => Promise<void> = async () => undefined,
 ): Promise<Started> {
 	const { remote, up, base, branches, tree, onto } = target;
 	const branch = questBranch(path);
@@ -138,6 +144,10 @@ export async function startQuest(
 		deps.warn(`${remote} is not on GitHub, so the claim branch was pushed without a PR`);
 	} else {
 		url = await openDraft(root, up.github, remote, path, title, branch, sha, into, parked, deps);
+	}
+	const standing = { branch, sha, first, url, repositoryId: up.github?.repositoryId ?? null };
+	await claimed(standing);
+	if (up.github !== null) {
 		// The claim now keeps the work. A fork leaves the upstream's branch, which a release then finds in place.
 		if (parked !== null && same(up.github.head, up.github.repository)) {
 			try {
@@ -159,9 +169,13 @@ export async function startQuest(
 		worktree = top === null ? null : join(top, git(root, ["rev-parse", "--show-prefix"]).replace(/\/$/, ""));
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
-		throw new Error(`claimed ${path}${url === null ? "" : ` at ${url}`}, but no checkout is on ${branch}: ${message}`);
+		throw new Error(
+			`claimed ${path}${url === null ? "" : ` at ${url}`}, but no checkout is on ${branch}: ${message}\n` +
+				`The claim is this session's. Fix that, then continue with git fetch ${remote} ${branch} and git worktree add <directory> ${branch}, ` +
+				`or give it up with ${releasing(path, remote, into)}${url === null ? "" : `. Once this session ends, another takes it with quest iterate ${url} --takeover-ended`}`,
+		);
 	}
-	return { branch, sha, first, url, repositoryId: up.github?.repositoryId ?? null, worktree };
+	return { ...standing, worktree };
 }
 
 /** The trailer of a claim commit that resumes parked work, naming the branch and commit to restore on release. */
@@ -447,6 +461,11 @@ function checkout(root: string, branch: string, sha: string, warn: (message: str
 	return null;
 }
 
+/** The command that releases the claim on `path` from where it was made. */
+function releasing(path: string, remote: string, into: string | null): string {
+	return `quest start --release ${path}${remote === "origin" ? "" : ` --remote ${remote}`}${into === null ? "" : ` --base ${into}`}`;
+}
+
 /** Open the draft PR, then keep it only if it is the earliest open PR on the branch. */
 async function openDraft(
 	root: string,
@@ -465,6 +484,30 @@ async function openDraft(
 		parked === null ? "" : `\n\nResumes ${parked.pull ?? `\`${parked.branch}\``}, parked at ${parked.sha}.`;
 	const body = `Claims [${path}](${hosting.link(path)}).${resumes}`;
 	const writes = new GitHubWrites(deps.github(), landingCheck(root));
+	/** Take the claim back, each step whatever became of the other, and say what is left of it for the user to undo. */
+	const takeBack = async (created: OpenPull | null): Promise<string> => {
+		const failed: string[] = [];
+		const step = async (what: string, work: () => unknown) => {
+			try {
+				await work();
+			} catch (error) {
+				failed.push(`${what}: ${error instanceof Error ? error.message : String(error)}`);
+			}
+		};
+		await step(`${branch} was not deleted from ${remote}`, () => deleteBranch(root, remote, branch, sha));
+		if (created !== null)
+			await step(`${created.url} was not closed`, () => writes.close({ ...repository, number: created.number }));
+		return failed.length === 0
+			? ""
+			: `; taking back the claim then failed: ${failed.join("; ")}. Run ${releasing(path, remote, into)} to finish`;
+	};
+	/** `error`, with what taking the claim back left behind. */
+	const undone = async (error: unknown, created: OpenPull | null): Promise<unknown> => {
+		const left = await takeBack(created);
+		if (left === "") return error;
+		const message = `${error instanceof Error ? error.message : String(error)}${left}`;
+		return error instanceof Refusal ? new Refusal(message) : new Error(message, { cause: error });
+	};
 	let created: OpenPull;
 	let reader: GitHubReader;
 	try {
@@ -481,8 +524,7 @@ async function openDraft(
 		});
 	} catch (error) {
 		// Without its PR the claim is invisible on the forge, so take the branch back.
-		deleteBranch(root, remote, branch, sha);
-		throw error;
+		throw await undone(error, null);
 	}
 
 	// Two claimers on different repositories, such as forks, both push; the earliest PR wins. The list may predate
@@ -492,24 +534,15 @@ async function openDraft(
 		listed = await openPullRequests(reader, repository);
 	} catch (error) {
 		// Unchecked, the claim may be a later one's, so take it back whole, as a refused open does.
-		try {
-			deleteBranch(root, remote, branch, sha);
-			await writes.close({ ...repository, number: created.number });
-		} catch (cleanup) {
-			// Both matter: why the check failed, such as when to retry, and what was left behind.
-			throw new Error(
-				`${(error as Error).message}; taking back the claim on ${created.url} then failed: ${(cleanup as Error).message}`,
-				{ cause: error },
-			);
-		}
-		throw error;
+		throw await undone(error, created);
 	}
 	const open = pullsFrom(listed, branch);
 	const first = pullsFrom([...open.filter((pull) => pull.number !== created.number), created], branch)[0];
 	if (first.number !== created.number) {
-		deleteBranch(root, remote, branch, sha);
-		await writes.close({ ...repository, number: created.number });
-		throw new Refusal(`${first.url} claimed ${path} first; closed ${created.url}`);
+		const left = await takeBack(created);
+		throw new Refusal(
+			`${first.url} claimed ${path} first; ${left === "" ? "closed" : "gave up"} ${created.url}${left}`,
+		);
 	}
 	return created.url;
 }
@@ -543,7 +576,8 @@ interface Released {
 /**
  * Release the claim on `path`: delete its branch on `remote` with a lease on
  * the claim commit, then close its open PR. Refuses once the branch has work on it. A claim that resumed parked work
- * first puts that work back on its `parked/*` branch.
+ * first puts that work back on its `parked/*` branch. A branch already gone, as when an earlier release stopped
+ * halfway, leaves only the PR to close.
  */
 export async function releaseQuest(
 	root: string,
@@ -554,9 +588,7 @@ export async function releaseQuest(
 ): Promise<Released> {
 	const branch = questBranch(path);
 	const up = await upstream(root, requireRemote(root, remote), deps);
-	const tip = remoteBranches(root, up.push).get(branch);
-	if (!tip) throw new Error(`${remote} has no branch ${branch} to release`);
-	ensure(root, up.push, tip);
+	const pushed = remoteBranches(root, up.push).get(branch);
 	const pulls: OpenPull[] = [];
 	const hosting = up.github;
 	if (hosting) {
@@ -564,6 +596,11 @@ export async function releaseQuest(
 		const open = await openPullRequests(await deps.reader(hosting.repository), hosting.repository);
 		pulls.push(...pullsFrom(open, branch).filter((pull) => pull.head?.toLowerCase() === head));
 	}
+	const tip = pushed ?? pulls.find((pull) => pull.draft)?.sha;
+	if (tip === undefined) throw new Error(`${remote} has no branch ${branch} to release`);
+	const closing = pushed === undefined ? pulls.filter((pull) => pull.draft && pull.sha === tip) : pulls;
+	// GitHub keeps a PR's head after its branch is gone.
+	ensure(root, pushed === undefined ? up.git : up.push, tip);
 	// Without --base, the claim's open PR names the branch it builds on.
 	const into = onto ?? pulls[0]?.base ?? null;
 	const base = into === null ? upstreamRefs(root, up.git).base : upstreamTip(root, up.git, into);
@@ -578,12 +615,12 @@ export async function releaseQuest(
 	if (resumed !== null && (hosting === null || same(hosting.head, hosting.repository)))
 		keepParked(root, remote, resumed.branch, resumed.sha);
 	// Deleting first means the lease decides: a push since the check keeps both the branch and its PR.
-	deleteBranch(root, remote, branch, tip);
+	if (pushed !== undefined) deleteBranch(root, remote, branch, tip);
 	if (hosting) {
 		const writes = new GitHubWrites(deps.github(), landingCheck(root));
-		for (const pull of pulls) await writes.close({ ...hosting.repository, number: pull.number });
+		for (const pull of closing) await writes.close({ ...hosting.repository, number: pull.number });
 	}
-	return { branch, closed: pulls.map((pull) => pull.url) };
+	return { branch, closed: closing.map((pull) => pull.url) };
 }
 
 /** A claim for a person deciding whether to wait, take it over, or pick other work. */

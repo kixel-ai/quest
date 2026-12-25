@@ -334,7 +334,7 @@ export function setup(
 				);
 				const read = { ...row, timelineItems: { nodes: events }, ...options.holdFields };
 				return Response.json({
-					data: { repository: holds ? { p1: read } : { id: "R", label: null, pullRequest: read } },
+					data: { repository: holds ? { p1: read } : { id: "R", active: null, awaitingPick: null, pullRequest: read } },
 				});
 			}
 			queries.push(request.variables);

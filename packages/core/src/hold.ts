@@ -3,6 +3,8 @@
 export const HOLD_PREFIX = "quest:";
 /** The label a local session adds while its agent works on a PR. */
 export const ACTIVE_LABEL = `${HOLD_PREFIX}active`;
+/** The label `quest ready` adds before it drops a `## Waiting` section, so only a person's pick lands the PR. No hold. */
+export const AWAITING_PICK_LABEL = `${HOLD_PREFIX}awaiting-pick`;
 
 interface HoldEvent {
 	id: string;

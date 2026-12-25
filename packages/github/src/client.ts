@@ -1002,10 +1002,11 @@ export class GitHub extends GitHubReader {
 		if (query === WRITE.updatePullRequest) {
 			return this.confirmPull(
 				string(variables.id, "pull request ID"),
-				"title body",
+				`title body ${BODY_EDITS}`,
 				(pull) =>
 					(variables.title === undefined || pull.title === variables.title) &&
 					(variables.body === undefined || pull.body === variables.body),
+				(pull) => ({ updatePullRequest: { pullRequest: pull } }),
 			);
 		}
 		const call = /^\s*mutation\b[^{]*\{\s*(\w+)\s*\(\s*input:\s*\{\s*pullRequestId:\s*\$(\w+)\b/.exec(query);
@@ -1058,15 +1059,22 @@ export class GitHub extends GitHubReader {
 		};
 	}
 
-	private confirmPull(id: string, fields: string, landed: (pull: ObjectValue) => boolean): Repeat {
+	private confirmPull(
+		id: string,
+		fields: string,
+		landed: (pull: ObjectValue) => boolean,
+		payload: (pull: ObjectValue) => ObjectValue = () => ({}),
+	): Repeat {
 		const read = `query($id: ID!) { node(id: $id) { ... on PullRequest { headRefOid ${fields} } } }`;
 		return async () => {
 			const pull = object((await this.graphql(read, { id })).node, `pull request ${id}`);
-			return landed(pull) ? Response.json({ data: {} }) : undefined;
+			return landed(pull) ? Response.json({ data: payload(pull) }) : undefined;
 		};
 	}
 }
 
+/** The newest body edits, newest first. Despite its name, `diff` is the whole body as that edit left it. */
+const BODY_EDITS = "userContentEdits(first: 20) { nodes { diff } }";
 /** Exact mutation documents whose variable and result shapes the retry checks rely on. */
 export const WRITE = {
 	createLabel: `mutation($repository: ID!, $name: String!) {
@@ -1091,17 +1099,31 @@ export const WRITE = {
 		dequeuePullRequest(input: { id: $id }) { clientMutationId }
 	}`,
 	updatePullRequest: `mutation($id: ID!, $title: String, $body: String) {
-		updatePullRequest(input: { pullRequestId: $id, title: $title, body: $body }) { clientMutationId }
+		updatePullRequest(input: { pullRequestId: $id, title: $title, body: $body }) { pullRequest { ${BODY_EDITS} } }
 	}`,
 };
 
-/** Update only the supplied fields, leaving omitted fields unchanged. */
+/**
+ * Update only the supplied fields, leaving omitted fields unchanged. Returns the body a new `body` replaced and the one
+ * now live, which a later edit may already have changed, or null when GitHub does not say.
+ */
 export async function updatePull(
 	github: GitHub,
 	id: string,
 	{ title, body }: { title: string | null; body: string | null },
-): Promise<void> {
-	await github.graphql(WRITE.updatePullRequest, { id, title: title ?? undefined, body: body ?? undefined });
+): Promise<{ replaced: string; live: string } | null> {
+	const data = await github.graphql(WRITE.updatePullRequest, {
+		id,
+		title: title ?? undefined,
+		body: body ?? undefined,
+	});
+	const pull = data.updatePullRequest == null ? null : object(data.updatePullRequest, "updatePullRequest").pullRequest;
+	const edits = pull == null ? null : object(pull, "updatePullRequest.pullRequest").userContentEdits;
+	if (body === null || edits == null) return null;
+	const bodies = array(object(edits, "userContentEdits").nodes, "userContentEdits.nodes").map(({ diff }) => diff);
+	const ours = bodies.indexOf(body);
+	const [live, replaced] = [bodies[0], bodies[ours + 1]];
+	return ours >= 0 && typeof live === "string" && typeof replaced === "string" ? { replaced, live } : null;
 }
 
 /** The head and method of a landing mutation, with a custom commit body for a Quest queue signal. */

@@ -21,6 +21,7 @@ import {
 	updatePull,
 	WRITE,
 } from "@kixel-ai/quest-github/client";
+import { patchBody } from "./body";
 import { type EnqueueOptions, enqueue } from "./enqueue";
 import { finish, type LandRequest, land, release, type TakeOptions, take } from "./hold";
 import type { LandingCheck } from "./landed";
@@ -80,18 +81,7 @@ export class GitHubWrites {
 
 	/** Apply `ops` to the PR's body as it is now, so an edit made since the caller read it stays, and return the result. */
 	async patch(pull: PullRequest, ops: readonly PrBodyOp[]): Promise<string> {
-		const data = await this.#github.graphql(
-			`query BodyTarget($owner: String!, $repo: String!, $number: Int!) {
-				repository(owner: $owner, name: $repo) { pullRequest(number: $number) { id body } }
-			}`,
-			{ owner: pull.owner, repo: pull.repo, number: pull.number },
-		);
-		const { id, body } = object(object(data.repository).pullRequest);
-		// An empty body is a string too, which `string` refuses.
-		if (typeof body !== "string") throw new Error("GitHub returned a pull request without a body");
-		const patched = patchPrBody(body, ops);
-		if (patched !== body) await updatePull(this.#github, string(id), { title: null, body: patched });
-		return patched;
+		return patchBody(this.#github, pull, (body) => patchPrBody(body, ops));
 	}
 
 	/** Comment on a PR, or reply in the review thread `thread` names; returns the comment's URL. */
@@ -121,9 +111,9 @@ export class GitHubWrites {
 	}
 
 	/**
-	 * Mark a draft ready for review. With `token`, as the session holding it: also drop its body's `## Waiting`
-	 * section, which `cleared` reports, keeping the hold it returns. Without one, it refuses while any session holds the
-	 * PR.
+	 * Mark a draft ready for review. A PR with a `## Waiting` section is labeled `quest:awaiting-pick`, so only a pick
+	 * lands it. With `token`, as the session holding it: also drop that section, which `cleared` reports, keeping the
+	 * hold it returns. Without one, it refuses while any session holds the PR.
 	 */
 	ready(pull: PullRequest, token: string | null): Promise<{ hold: Hold | null; cleared: boolean }> {
 		return finish(pull, token, this.deps, this.check);
@@ -135,8 +125,12 @@ export class GitHubWrites {
 	}
 
 	/** Land the PR's head or request its landing, returning the observed disposition. */
-	pick(pull: PullRequest, { head, method, direct }: Pick, picked?: LandRequest["picked"]): Promise<LandingReceipt> {
-		return land(pull, { sha: head, method: method ?? undefined, direct, check: this.check, picked }, this.deps);
+	pick(
+		pull: PullRequest,
+		{ head, method, direct }: Pick,
+		options: { picked?: LandRequest["picked"]; unpicked?: boolean } = {},
+	): Promise<LandingReceipt> {
+		return land(pull, { sha: head, method: method ?? undefined, direct, check: this.check, ...options }, this.deps);
 	}
 
 	/** Land the PR `ready` left unheld with nobody picking it, or say why it needs a pick. */

@@ -21,7 +21,7 @@ import { ago } from "@kixel-ai/quest-github/hold";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { claims, openDrafts, resolvePulls } from "../src/pr/claims";
 import { githubRepository, readRemote, remoteRepository } from "../src/pr/github";
-import { releaseQuest } from "../src/pr/start";
+import { type Claimed, releaseQuest } from "../src/pr/start";
 import {
 	BRANCH,
 	cli,
@@ -185,9 +185,15 @@ describe("start on GitHub", () => {
 		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
 		const path = worktreeOf(work);
 		git(work, "worktree", "add", "-q", "-b", "other", path);
-		await expect(start(work, new FakeGitHub())).rejects.toThrow(
+		const claims: Claimed[] = [];
+		const failed = start(work, new FakeGitHub(), [], ONE, null, async (claim) => void claims.push(claim));
+		await expect(failed).rejects.toThrow(
 			/^claimed quest\/m0\/epic\/one\.md at https:\/\/github\.com\/example\/project\/pull\/1, but no checkout is on quest\/m0\/epic\/one: .*refusing to adopt/,
 		);
+		await expect(failed).rejects.toThrow("quest start --release quest/m0/epic/one.md");
+		// Its owner was recorded before the checkout, so the claim can be taken over once this session ends.
+		const url = "https://github.com/example/project/pull/1";
+		expect(claims).toEqual([{ branch: BRANCH, sha: tip(bare), first: tip(bare), url, repositoryId: 1 }]);
 		expect(tip(bare)).not.toBe("");
 		// Another branch's checkout at the expected path is left alone.
 		expect(git(path, "symbolic-ref", "HEAD")).toBe("refs/heads/other");
@@ -555,6 +561,67 @@ describe("start on GitHub", () => {
 		);
 		expect(github.open_("example/project").map((pull) => pull.number)).toEqual([2]);
 		expect(tip(bare)).toBe("");
+	});
+
+	/** Refuse deletions on `bare`, as a remote that fails partway through a rollback. */
+	const keepBranches = (bare: string) => configure(bare, { "receive.denyDeletes": "true" });
+
+	test("a lost race closes the later PR even when its branch cannot be deleted", async () => {
+		const bare = upstream();
+		const github = new FakeGitHub();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		keepBranches(bare);
+		github.onCreate = () => {
+			github.onCreate = undefined;
+			github.open("example/project", BRANCH, "someone/project", {
+				created_at: new Date(Date.now() - 3_600_000).toISOString(),
+			});
+		};
+		const lost = start(work, github);
+		await expect(lost).rejects.toThrow(Refusal);
+		await expect(lost).rejects.toThrow(
+			/pull\/2 claimed .* first; .*was not deleted from origin.*quest start --release/s,
+		);
+		expect(github.open_("example/project").map((pull) => pull.number)).toEqual([2]);
+	});
+
+	test("a failed race check or open reports its own error first, whatever the rollback did", async () => {
+		const bare = upstream();
+		const github = new FakeGitHub();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		keepBranches(bare);
+		github.onCreate = () => {
+			github.unlisted = true;
+		};
+		await expect(start(work, github)).rejects.toThrow(/^GitHub HTTP 403 .*was not deleted from origin/s);
+		expect(github.pulls.map((pull) => pull.state)).toEqual(["closed"]);
+
+		const refusing = new FakeGitHub();
+		refusing.refusing = true;
+		const other = upstream();
+		keepBranches(other);
+		await expect(start(clone(UPSTREAM, { [UPSTREAM]: other }), refusing)).rejects.toThrow(
+			/^GitHub HTTP 422 .*was not deleted from origin/s,
+		);
+	});
+
+	test("release closes the draft an interrupted release left without a branch, only while it holds no work", async () => {
+		const bare = upstream();
+		const github = new FakeGitHub();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		const { sha, worktree } = await start(work, github);
+		const [pull] = github.pulls;
+		git(bare, "update-ref", "-d", `refs/heads/${BRANCH}`);
+		appendFileSync(join(worktree!, ONE), "\nWork in progress.\n");
+		git(worktree!, "commit", "-q", "-m", "work", "--", ONE);
+		pull!.head.sha = git(worktree!, "rev-parse", "HEAD");
+		await expect(releaseQuest(work, ONE, "origin", deps(github))).rejects.toThrow("has work beyond");
+		expect(pull!.state).toBe("open");
+
+		pull!.head.sha = sha;
+		expect(await releaseQuest(work, ONE, "origin", deps(github))).toEqual({ branch: BRANCH, closed: [pull!.html_url] });
+		expect(pull!.state).toBe("closed");
+		await expect(releaseQuest(work, ONE, "origin", deps(github))).rejects.toThrow("no branch");
 	});
 
 	test("a fork pushes to itself and opens the PR on its parent", async () => {

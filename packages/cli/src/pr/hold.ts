@@ -5,6 +5,7 @@
 
 import {
 	ACTIVE_LABEL,
+	AWAITING_PICK_LABEL,
 	afkUnsure,
 	refused as causedByRefused,
 	type EndedHold,
@@ -31,15 +32,15 @@ import {
 	repositoryPath,
 	requirements,
 	string,
-	updatePull,
 	WRITE,
 } from "@kixel-ai/quest-github/client";
-import { ago, readSnapshot, type Snapshot, starterHeld } from "@kixel-ai/quest-github/hold";
+import { ago, type LabelIds, readSnapshot, type Snapshot, starterHeld } from "@kixel-ai/quest-github/hold";
 import { LAND_CHECK, QUEUE_CHECK } from "@kixel-ai/quest-github/land";
 import { cleanAutoMergeRefusal, immediateMerge, queueHead } from "@kixel-ai/quest-github/merge";
 import { contributorClearance, REVIEW_CONTEXT, unreviewedProtected } from "@kixel-ai/quest-github/review-trust";
 import { describe, readSignals } from "@kixel-ai/quest-github/signals";
 import { classifyCheck } from "@kixel-ai/quest-github/status";
+import { patchBody } from "./body";
 import { ALLOWS, contexts, enqueue, METHOD_NAMES } from "./land";
 import type { LandingCheck, LandingHead } from "./landed";
 import { retire } from "./retire";
@@ -80,7 +81,7 @@ export async function take(
 		open(snapshot);
 		if (snapshot.held?.key !== key) throw new Refusal(`${snapshot.url} changed hands just now; stop and report it`);
 		if (snapshot.labels.length > 0) {
-			await labels.remove(snapshot);
+			await labels.remove(snapshot, ACTIVE_LABEL);
 			snapshot = await labels.read();
 		}
 		deps.warn(
@@ -95,7 +96,7 @@ export async function take(
 		return null;
 	}
 
-	await labels.add(snapshot);
+	await labels.add(snapshot, ACTIVE_LABEL);
 	const after = await labels.read();
 	const ours = latestHold(after.events, ACTIVE_LABEL);
 	if (!ours) throw new Error(`added ${ACTIVE_LABEL} to ${after.url}, but its timeline does not show it`);
@@ -199,15 +200,18 @@ export async function finish(
 			throw new Refusal(
 				`${snapshot.url} head, base, or issue closing keywords changed during quest check. Refresh the PR and run quest ready again`,
 			);
-		if (hold && handedBack(fresh.body)) {
-			await updatePull(labels.github, fresh.id, { title: null, body: withoutHandBack(fresh.body) });
-			cleared = true;
-		}
+		// Each step leaves ## Waiting or the label on a ready PR, so a retry after a failure never lands it unpicked.
 		if (fresh.draft)
 			await labels.github.graphql(
 				`mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { clientMutationId } }`,
 				{ id: fresh.id },
 			);
+		if (!handedBack(fresh.body)) return;
+		// A fork author who cannot label cannot land it either.
+		if (!fresh.awaitingPick && !fresh.forkAuthorWithoutLabels) await labels.add(fresh, AWAITING_PICK_LABEL);
+		if (!hold) return;
+		await patchBody(labels.github, pr, withoutHandBack);
+		cleared = true;
 	};
 	if (hold) await holding(hold, ready);
 	else await ready();
@@ -275,6 +279,8 @@ export interface LandRequest {
 	method?: Method;
 	/** Merge at once on an ungated base with auto-merge disabled. */
 	direct?: boolean;
+	/** No person picked it, so refuse a PR that carries {@link AWAITING_PICK_LABEL}; a person's pick removes that label. */
+	unpicked?: boolean;
 	check: LandingCheck;
 	picked?(repositoryId: number, repository: string, head: string): void;
 }
@@ -292,9 +298,15 @@ export interface LandRequest {
  * PR to merge ({@link retire}).
  */
 export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDependencies): Promise<LandingReceipt> {
-	const { sha, method: named, direct = false } = request;
+	const { sha, method: named, direct = false, unpicked = false } = request;
 	const labels = new Labels(pr, deps);
-	const current = (snapshot: Snapshot) => headAt(snapshot, sha);
+	const current = (snapshot: Snapshot) => {
+		headAt(snapshot, sha);
+		if (unpicked && snapshot.awaitingPick)
+			throw new Refusal(
+				`${snapshot.url} is labeled ${AWAITING_PICK_LABEL} since quest ready dropped its ## Waiting section, so a person picks it with quest merge, without --auto, or removes the label`,
+			);
+	};
 	const snapshot = await labels.read();
 	open(snapshot);
 	current(snapshot);
@@ -356,9 +368,14 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		);
 	const repository = object(await (await labels.github.request(repositoryPath(pr))).json());
 	const trunk = string(repository.default_branch);
-	const picked = (receipt: LandingReceipt) => {
+	const picked = async (receipt: LandingReceipt) => {
 		if (typeof repository.id === "number" && typeof repository.full_name === "string")
 			request.picked?.(repository.id, repository.full_name.toLowerCase(), receipt.head);
+		if (snapshot.awaitingPick)
+			await labels.remove(snapshot, AWAITING_PICK_LABEL).catch((error: unknown) => {
+				const why = error instanceof Error ? error.message : String(error);
+				deps.warn(`${snapshot.url} was picked, but ${AWAITING_PICK_LABEL} is still on it: ${why}`);
+			});
 		return receipt;
 	};
 	const needs = await requirements(labels.github, pr, snapshot.base);
@@ -558,7 +575,7 @@ export async function release(pr: PullRequest, token: string, deps: GitHubDepend
 		return { label: event.label, token };
 	}
 	held(snapshot, token);
-	await labels.remove(snapshot);
+	await labels.remove(snapshot, ACTIVE_LABEL);
 	return { label: event.label, token };
 }
 
@@ -664,20 +681,18 @@ class Labels {
 		return readSnapshot(this.github, this.pr);
 	}
 
-	async add(snapshot: Awaited<ReturnType<typeof readSnapshot>>): Promise<void> {
-		let label = snapshot.labelId;
+	async add(snapshot: Awaited<ReturnType<typeof readSnapshot>>, name: keyof LabelIds): Promise<void> {
+		let label = snapshot.labelIds[name];
 		if (label === null) {
-			const data = await this.github.graphql(WRITE.createLabel, {
-				repository: snapshot.repositoryNode,
-				name: ACTIVE_LABEL,
-			});
+			const data = await this.github.graphql(WRITE.createLabel, { repository: snapshot.repositoryNode, name });
 			label = string(object(object(data.createLabel).label).id);
 		}
 		await this.github.graphql(WRITE.addLabelsToLabelable, { id: snapshot.id, label });
 	}
 
-	async remove(snapshot: Awaited<ReturnType<typeof readSnapshot>>): Promise<void> {
-		if (snapshot.labelId === null) throw new Error("held label missing from repository");
-		await this.github.graphql(WRITE.removeLabelsFromLabelable, { id: snapshot.id, label: snapshot.labelId });
+	async remove(snapshot: Awaited<ReturnType<typeof readSnapshot>>, name: keyof LabelIds): Promise<void> {
+		const label = snapshot.labelIds[name];
+		if (label === null) throw new Error(`label ${name} missing from repository`);
+		await this.github.graphql(WRITE.removeLabelsFromLabelable, { id: snapshot.id, label });
 	}
 }

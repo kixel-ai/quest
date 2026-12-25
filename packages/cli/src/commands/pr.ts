@@ -358,7 +358,8 @@ export function registerReady(cli: Cli): void {
 				"parked quest, never one the base's [repo] auto_merge = false in quest.toml, its review, or its paths " +
 				"leave to a person. --no-land instead keeps the hold and prints its token.\n\n" +
 				"Refuses a head whose quest/* branch leaves its quest untouched, and an incomplete ## Caused by line. " +
-				"Dropping a Waiting section leaves the PR for a pick, which still exits 0.\n\n" +
+				"Dropping a Waiting section leaves the PR for a pick, which still exits 0, and labels it quest:awaiting-pick: no " +
+				"later quest ready or quest merge --auto lands it until a person picks it with quest merge or removes the label.\n\n" +
 				`${OWNERSHIP}`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
@@ -408,7 +409,10 @@ export function registerMerge(cli: Cli): void {
 		.requiredOption("--land <sha>", "Land this full 40-character head SHA")
 		.addOption(new Option("--squash", "Squash and merge").conflicts("rebase"))
 		.option("--rebase", "Rebase and merge")
-		.option("--auto", "Record a coordinator auto-merge pick (default: manual). Does not change landing behavior")
+		.option(
+			"--auto",
+			"Record a coordinator auto-merge pick (default: manual). Refuses a PR labeled quest:awaiting-pick",
+		)
 		.option("--direct", "Merge at once when repository auto-merge is disabled; wait for checks to pass first")
 		.action(
 			(
@@ -425,7 +429,7 @@ export function registerMerge(cli: Cli): void {
 						writes.pick(
 							pull,
 							{ head: options.land, method, direct: options.direct ?? false },
-							recordPick(cli, pull, options.auto ? "auto_merge" : "manual"),
+							{ picked: recordPick(cli, pull, options.auto ? "auto_merge" : "manual"), unpicked: options.auto },
 						),
 					),
 					({ outcome, head }) => out.stdout(`${outcome} ${head}\n`),

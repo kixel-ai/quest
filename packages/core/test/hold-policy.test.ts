@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ACTIVE_LABEL, HOLD_PREFIX, heldToken, isHoldLabel, latestHold } from "../src";
+import { ACTIVE_LABEL, AWAITING_PICK_LABEL, HOLD_PREFIX, heldToken, isHoldLabel, latestHold } from "../src";
 
 const added = { id: "first", label: ACTIVE_LABEL, time: 1 };
 
@@ -14,6 +14,7 @@ describe("shared hold policy", () => {
 			"quest:kix",
 			"bug",
 			"other:quest:active",
+			AWAITING_PICK_LABEL,
 			"quest:merge",
 			"quest:iterate",
 			"quest:ready",

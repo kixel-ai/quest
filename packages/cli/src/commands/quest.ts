@@ -564,22 +564,22 @@ export function registerStart(cli: Cli): void {
 							throw new Refusal(
 								`${doc.path} cannot start here: this host ${mismatch}; start it on a host that does, or pass --force`,
 							);
-						return startQuest(root(), at, doc.path, doc.title?.text ?? doc.path, deps);
-					})(),
-					async (started) => {
-						if (typeof started === "number") return started;
-						noteBranch({ branch: started.branch }, warn);
-						print(started.url ?? started.branch);
-						if (started.worktree !== null) print(started.worktree);
-						if (started.repositoryId !== null && started.url !== null) {
-							const { owner, repo, number } = parsePull(started.url)!;
+						return startQuest(root(), at, doc.path, doc.title?.text ?? doc.path, deps, async (claim) => {
+							noteBranch({ branch: claim.branch }, warn);
+							if (claim.repositoryId === null || claim.url === null) return;
+							const { owner, repo, number } = parsePull(claim.url)!;
 							await record({
 								repository: `${owner}/${repo}`,
-								repositoryId: started.repositoryId,
+								repositoryId: claim.repositoryId,
 								number,
-								key: started.first,
+								key: claim.first,
 							});
-						}
+						});
+					})(),
+					(started) => {
+						if (typeof started === "number") return started;
+						print(started.url ?? started.branch);
+						if (started.worktree !== null) print(started.worktree);
 					},
 				);
 			},

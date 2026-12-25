@@ -682,6 +682,13 @@ delete or edit its quest if it existed at the merge base. Local edits do not
 count. It also refuses a PR whose `## Caused by` section names a culprit
 without an allowed finder. Landing repeats the checks.
 
+A PR with a `## Waiting` section is first marked ready, then labeled
+`quest:awaiting-pick`, and only then loses the section. Rerun it after a failure
+at any step: the section or the label is still there, so the rerun does not land
+the PR either. The label is no hold, and pushes keep it. `quest merge` removes it
+when a person picks the PR, or they remove it on GitHub; `quest merge --auto`
+refuses the PR while it is on.
+
 ### Land without a pick
 
 Once the PR is ready and its hold released, `quest ready` lands the head as
@@ -712,7 +719,7 @@ the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
 - A `quest review` of this exact head passed, attesting that no
   [`Ask first` gate](review.md) was tripped, with no decision flagged there or
   listed in the PR's `## Review`. A `quest-park/*` PR skips only this.
-- Nothing is open on it: no `## Waiting` (even one this call just dropped), `AFK (unsure)`, review lock, requested
+- Nothing is open on it: no `## Waiting` (even one this call just dropped), `quest:awaiting-pick`, `AFK (unsure)`, review lock, requested
   change, signal, or review thread the base requires resolved.
 - It changes no `.github/workflows/`, `.github/actions/`, `CODEOWNERS`, or
   `quest.toml`, its title marks no breaking change (`feat!:`), and no migration

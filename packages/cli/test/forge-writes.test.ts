@@ -177,9 +177,10 @@ describe("quest pr decide and caused-by", () => {
 	const URL_ = "https://github.com/example/project/pull/3";
 
 	/** Run `quest pr <args>` on PR 3 with `body`, returning what it printed, the body it left, and its comments. */
-	async function run(body: string, args: string[], { commentFails = false } = {}) {
+	async function run(body: string, args: string[], { commentFails = false, races = [] as string[] } = {}) {
 		const comments: string[] = [];
 		let writes = 0;
+		const edits = [body];
 		stubEnv("GH_TOKEN", "token");
 		stubGlobal("fetch", (async (_: unknown, init?: RequestInit) => {
 			const { query, variables } = JSON.parse(String(init?.body));
@@ -188,8 +189,13 @@ describe("quest pr decide and caused-by", () => {
 			if (query.includes("WriteTarget")) return Response.json({ data: { repository: { pullRequest: { id: "PR" } } } });
 			if (query.includes("updatePullRequest")) {
 				writes++;
+				// Each race is another session's edit of the body as it stands, just before this write.
+				const race = races.shift();
+				if (race !== undefined) edits.unshift(body + race);
 				body = variables.body;
-				return Response.json({ data: { updatePullRequest: { clientMutationId: null } } });
+				edits.unshift(body);
+				const userContentEdits = { nodes: edits.map((diff) => ({ diff })) };
+				return Response.json({ data: { updatePullRequest: { pullRequest: { userContentEdits } } } });
 			}
 			if (query.includes("addComment(")) {
 				if (commentFails) return Response.json({ errors: [{ type: "FORBIDDEN", message: "locked" }] });
@@ -234,6 +240,26 @@ describe("quest pr decide and caused-by", () => {
 		const said = await run("", ["decide", "--by", "maintainer", "--text", "do z", "--comment"]);
 		expect(said.stdout).toBe(`- Maintainer: do z\n${URL_}#c\n`);
 		expect(said.comments).toEqual(["Maintainer decision: do z"]);
+	});
+
+	test("keeps an edit another session made between the read and the write", async () => {
+		const decide = ["decide", "--by", "agent", "--text", "kept x"];
+		const once = await run("Hi.\n", decide, { races: ["\nTheirs.\n"] });
+		expect(once).toMatchObject({
+			code: 0,
+			writes: 2,
+			body: "Hi.\n\nTheirs.\n\n## Decisions\n\n- Agent: kept x\n",
+		});
+		const settle = ["decide", "--settle-afk", "--by", "maintainer", "--index", "1"];
+		const settled = await run("## Decisions\n\n- AFK (unsure): b\n", settle, { races: ["- Agent: c\n"] });
+		expect(settled).toMatchObject({ code: 0, body: "## Decisions\n\n- Maintainer: b\n- Agent: c\n" });
+	});
+
+	test("fails when a second overlapping edit leaves one it cannot keep", async () => {
+		const decide = ["decide", "--by", "agent", "--text", "x"];
+		const raced = await run("Hi.\n", decide, { races: ["1\n", "2\n"] });
+		expect(raced).toMatchObject({ code: 1, writes: 2, stdout: "" });
+		expect(raced.stderr).toContain("compare it with the PR's edit history");
 	});
 
 	test("settles one AFK (unsure) decision, listing them when none is named", async () => {

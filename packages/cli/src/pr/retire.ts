@@ -114,14 +114,16 @@ async function prepare(
 		return;
 	}
 	const ref = await github.request(`${path}/git/ref/heads/${head}`, { allow: [404] });
-	if (ref.ok) {
-		// A branch left by an earlier attempt is reused only while it still just deletes the quest.
+	// A branch left by an earlier attempt, or pushed by another one since, is reused only while it just deletes the quest.
+	const reuse = async () => {
 		if (!(await deletesOnly(github, path, trunk, head, quest)))
 			throw new Refusal(
 				`${url} lands only once ${head} retires ${quest} on ${trunk}, but that branch changes more than deleting it; ` +
 					`delete or fix the branch, then land it again`,
 			);
-	} else {
+	};
+	if (ref.ok) await reuse();
+	else {
 		const tree = object(
 			await (
 				await github.request(`${path}/git/trees`, {
@@ -139,7 +141,16 @@ async function prepare(
 				})
 			).json(),
 		);
-		await github.request(`${path}/git/refs`, { body: { ref: `refs/heads/${head}`, sha: string(commit.sha) } });
+		const created = await github.request(`${path}/git/refs`, {
+			body: { ref: `refs/heads/${head}`, sha: string(commit.sha) },
+			allow: [422],
+		});
+		if (!created.ok) {
+			const { message } = object(await created.json());
+			if (message !== "Reference already exists")
+				throw new Error(`GitHub refused to create ${head}: ${String(message ?? "HTTP 422")}`);
+			await reuse();
+		}
 	}
 	await github.request(`${path}/pulls`, {
 		body: { title: `chore(quest): retire ${quest}`, head, base: trunk, body, draft: false },

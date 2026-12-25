@@ -92,6 +92,12 @@ class FakePull {
 	pushes: ObjectValue[] = [];
 	queueEntry: ObjectValue | null = null;
 	labelId: string | null = "L";
+	/** The `quest:awaiting-pick` label's ID, null until the repository has it. */
+	pickLabelId: string | null = null;
+	/** The body as each edit left it, newest first, as `userContentEdits` lists it. */
+	edits: string[] = [];
+	/** Runs before a mutation takes effect, by name: another writer's change, or a failure when it throws. */
+	before: Record<string, () => void> = {};
 	labels: string[] = [];
 	/** The account that adds each label. */
 	labeler = "maintainer";
@@ -140,6 +146,13 @@ class FakePull {
 		if (this.labels.includes(name)) return undefined;
 		this.labels.push(name);
 		return this.event("LabeledEvent", { label: { name }, actor: { login: this.labeler } });
+	}
+
+	/** Edit the body as GitHub does, whoever does it: the first edit also lists the original. */
+	edit(body: string): void {
+		if (this.edits.length === 0) this.edits = [this.body];
+		this.body = body;
+		this.edits.unshift(body);
 	}
 
 	event(type: Event["__typename"], extra: Partial<Event> = {}): string {
@@ -257,25 +270,34 @@ class FakePull {
 	private graphql(query: string, variables: ObjectValue): ObjectValue {
 		if (query.startsWith("mutation")) {
 			const name = /\{\s*(\w+)\(/.exec(query)![1];
+			try {
+				this.before[name!]?.();
+			} catch (error) {
+				return { errors: [{ message: (error as Error).message }] };
+			}
 			if (name === "createLabel") {
 				expect(variables.repository).toBe("R");
-				expect(variables.name).toBe("quest:active");
-				this.labelId = "created";
-				return { data: { createLabel: { label: { id: this.labelId } } } };
+				expect(["quest:active", "quest:awaiting-pick"]).toContain(String(variables.name));
+				const id = variables.name === "quest:active" ? "created" : "P";
+				if (variables.name === "quest:active") this.labelId = id;
+				else this.pickLabelId = id;
+				return { data: { createLabel: { label: { id } } } };
 			}
 			if (variables.id !== "PR_7") throw new Error("mutation on the wrong PR");
 			if (name === "updatePullRequest") {
-				this.body = String(variables.body);
+				this.edit(String(variables.body));
 				this.writes.push("edit body");
-				return { data: {} };
+				const nodes = this.edits.map((diff) => ({ diff }));
+				return { data: { updatePullRequest: { pullRequest: { userContentEdits: { nodes } } } } };
 			}
 			if (name === "addLabelsToLabelable" || name === "removeLabelsFromLabelable") {
 				if (!this.viewerCanLabel) return { errors: [{ type: "FORBIDDEN", message: "Must have triage access" }] };
-				expect(variables.label).toBe(this.labelId);
+				expect([this.labelId, this.pickLabelId]).toContain(variables.label as string);
+				const label = variables.label === this.labelId ? "quest:active" : "quest:awaiting-pick";
 				const add = name === "addLabelsToLabelable";
-				if (add) this.label("quest:active");
-				else this.labels = this.labels.filter((label) => label !== "quest:active");
-				this.writes.push(`${add ? "add" : "remove"} quest:active`);
+				if (add) this.label(label);
+				else this.labels = this.labels.filter((each) => each !== label);
+				this.writes.push(`${add ? "add" : "remove"} ${label}`);
 				return { data: {} };
 			}
 			const method = variables.method ?? /mergeMethod: (\w+)/.exec(query)?.[1];
@@ -301,6 +323,8 @@ class FakePull {
 			}
 			return { data: { [name]: { pullRequest: this.landing(), mergeQueueEntry: this.queueEntry } } };
 		}
+		if (query.includes("query BodyTarget"))
+			return { data: { repository: { pullRequest: { id: "PR_7", body: this.body } } } };
 		if (query.includes("query Backport") || query.includes("query LandingComments")) {
 			expect(variables.number).toBe(this.backport.number);
 			const comments = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
@@ -385,7 +409,8 @@ class FakePull {
 				repository: {
 					id: "R",
 					databaseId: 123,
-					label: this.labelId ? { id: this.labelId } : null,
+					active: this.labelId ? { id: this.labelId } : null,
+					awaitingPick: this.pickLabelId ? { id: this.pickLabelId } : null,
 					pullRequest: {
 						id: "PR_7",
 						number: 7,
@@ -526,7 +551,7 @@ describe("taking a PR", () => {
 			pull.body = "## Waiting\n\n- Maintainer: keep x?";
 			expect(await main(["ready", URL_, pull.label("quest:active")!], out)).toBe(0);
 			expect(stdout).toStartWith("not landed: it had a ## Waiting section");
-			expect(pull.labels).toEqual([]);
+			expect(pull.labels).toEqual(["quest:awaiting-pick"]);
 		} finally {
 			unstubAllEnvs();
 			unstubAllGlobals();
@@ -978,7 +1003,7 @@ describe("ready", () => {
 			return [];
 		});
 		expect(pull.body.trim()).toBe("Updated.");
-		expect(pull.writes).toEqual(["edit body"]);
+		expect(pull.writes).toEqual(["add quest:awaiting-pick", "edit body"]);
 	});
 
 	test("drops the Waiting section and marks the draft ready, keeping the hold", async () => {
@@ -989,8 +1014,84 @@ describe("ready", () => {
 		expect(await finish(PR, hold!.token, pull.deps(), clean)).toEqual({ hold, cleared: true });
 		expect(pull.body).toBe("Summary.\n\n## Validation\n\nTests pass.");
 		expect(pull.draft).toBe(false);
-		expect(pull.labels).toEqual(["quest:active"]);
-		expect(pull.writes.slice(-2)).toEqual(["edit body", "markPullRequestReadyForReview"]);
+		expect(pull.labels).toEqual(["quest:active", "quest:awaiting-pick"]);
+		expect(pull.writes.slice(-3)).toEqual(["markPullRequestReadyForReview", "add quest:awaiting-pick", "edit body"]);
+	});
+
+	test.each(["markPullRequestReadyForReview", "createLabel", "addLabelsToLabelable", "updatePullRequest"])(
+		"a failure at %s, then a retry, still leaves the PR for a pick",
+		async (step) => {
+			const pull = new FakePull();
+			pull.draft = true;
+			pull.body = "Summary.\n\n## Waiting\n\n- Pick one.";
+			const { token } = (await take(PR, null, pull.deps()))!;
+			const unpicked = () => land(PR, { sha: pull.head, unpicked: true, check: clean }, pull.deps());
+			pull.before[step] = () => {
+				throw new Error("GitHub fell over");
+			};
+			await expect(finish(PR, token, pull.deps(), clean)).rejects.toThrow("GitHub fell over");
+			// Whatever landed, the section or the label still says a person picks it.
+			expect(pull.body).toContain("## Waiting");
+			pull.before = {};
+			await finish(PR, token, pull.deps(), clean);
+			// The session stopped before it released its hold, so it runs quest ready once more.
+			expect(await finish(PR, token, pull.deps(), clean)).toMatchObject({ cleared: false });
+			await release(PR, token, pull.deps());
+			expect(pull.body).toBe("Summary.");
+			expect(await refused(unpicked())).toContain("quest:awaiting-pick");
+
+			// A push, such as a conflict's merge, confirms nothing.
+			pull.head = "9".repeat(40);
+			expect(await refused(unpicked())).toContain("quest:awaiting-pick");
+			// Nor does a coordinator's pick, which `quest merge --auto` makes.
+			const pick = { head: pull.head, method: null, direct: false };
+			const auto = new GitHubWrites(pull.deps(), clean).pick(PR, pick, { unpicked: true });
+			expect(await refused(auto)).toContain("without --auto");
+			expect(pull.autoMerge).toBeNull();
+			pull.labels = [];
+			expect(await unpicked()).toMatchObject({ outcome: "armed" });
+		},
+	);
+
+	test("quest merge removes quest:awaiting-pick once it lands the PR, and only warns when it cannot", async () => {
+		for (const fails of [false, true]) {
+			const pull = new FakePull();
+			pull.pickLabelId = "P";
+			pull.label("quest:awaiting-pick");
+			if (fails)
+				pull.before.removeLabelsFromLabelable = () => {
+					throw new Error("no");
+				};
+			const warnings: string[] = [];
+			const receipt = await land(PR, { sha: HEAD, check: clean }, pull.deps(warnings));
+			expect(receipt).toEqual({ head: HEAD, outcome: "armed" });
+			expect(pull.labels).toEqual(fails ? ["quest:awaiting-pick"] : []);
+			expect(warnings).toEqual(
+				fails ? [`${URL_} was picked, but quest:awaiting-pick is still on it: GitHub GraphQL error: no`] : [],
+			);
+		}
+	});
+
+	test("quest:awaiting-pick stays when the landing is refused, and is no hold", async () => {
+		const pull = new FakePull();
+		pull.pickLabelId = "P";
+		pull.label("quest:awaiting-pick");
+		expect(await refused(land(PR, { sha: FORK, check: clean }, pull.deps()))).toContain("head moved");
+		expect(pull.labels).toEqual(["quest:awaiting-pick"]);
+		const hold = await take(PR, null, pull.deps());
+		await release(PR, hold!.token, pull.deps());
+		expect(pull.labels).toEqual(["quest:awaiting-pick"]);
+	});
+
+	test("dropping Waiting keeps an edit another session made just before the write", async () => {
+		const pull = new FakePull();
+		pull.body = "Summary.\n\n## Waiting\n\n- Pick one.";
+		pull.before.updatePullRequest = () => {
+			pull.before = {};
+			pull.edit(`${pull.body}\n\n## Decisions\n\n- Agent: kept x`);
+		};
+		await finish(PR, pull.label("quest:active")!, pull.deps(), clean);
+		expect(pull.body).toBe("Summary.\n\n## Decisions\n\n- Agent: kept x");
 	});
 
 	test("without a token, marks a draft ready and leaves its body, while no session holds it", async () => {
@@ -1000,7 +1101,7 @@ describe("ready", () => {
 		expect(await finish(PR, null, pull.deps(), clean)).toEqual({ hold: null, cleared: false });
 		expect(pull.draft).toBe(false);
 		expect(pull.body).toBe("Summary.\n\n## Waiting\n\n1. Pick one.");
-		expect(pull.writes).toEqual(["markPullRequestReadyForReview"]);
+		expect(pull.writes).toEqual(["markPullRequestReadyForReview", "add quest:awaiting-pick"]);
 	});
 
 	test("without a token, refuses while a session holds it", async () => {
@@ -1888,6 +1989,8 @@ class Retirements {
 	others = ["quest/README.md", "src/a.ts"];
 	/** The files `main...retire/quest/m0/example`, and so its open PR, changes. */
 	files: ObjectValue[] = [{ filename: Retirements.QUEST, status: "removed" }];
+	/** Another run's commit, which takes the branch between this one's read and its write. */
+	racer?: string;
 	/** Whether GitHub lists open PRs yet; it may not right after one opens. */
 	listed = true;
 
@@ -1946,6 +2049,9 @@ class Retirements {
 			return Response.json({ sha: "4".repeat(40) }, { status: 201 });
 		}
 		if (path === "/git/refs") {
+			if (this.racer !== undefined) this.refs.set(Retirements.BRANCH, this.racer);
+			if (this.refs.has(Retirements.BRANCH))
+				return Response.json({ message: "Reference already exists" }, { status: 422 });
 			writes.push(`ref ${String(body.ref)} ${String(body.sha)}`);
 			this.refs.set(String(body.ref).replace("refs/heads/", ""), String(body.sha));
 			return Response.json({}, { status: 201 });
@@ -2081,6 +2187,24 @@ describe("merge --land of a --base claim", () => {
 		github.files = github.files.slice(0, 1);
 		await merge(pull);
 		expect(pull.writes).toEqual([`open ${Retirements.BRANCH} into main`, ARM]);
+	});
+
+	test("a release PR reuses a retirement branch another run pushed first, only while it just deletes the quest", async () => {
+		const pull = new FakePull();
+		pull.baseRef = "release";
+		const github = new Retirements(pull);
+		github.racer = "5".repeat(40);
+		await merge(pull);
+		expect(pull.writes.slice(-2)).toEqual([`open ${Retirements.BRANCH} into main`, ARM]);
+		expect(github.refs.get(Retirements.BRANCH)).toBe(github.racer);
+
+		const other = new FakePull();
+		other.baseRef = "release";
+		const diverged = new Retirements(other);
+		diverged.racer = github.racer;
+		diverged.files = [...diverged.files, { filename: "src/release.ts", status: "modified" }];
+		expect(await refused(merge(other))).toContain("changes more than deleting it");
+		expect(other.writes).not.toContain(ARM);
 	});
 
 	test("a release PR waits until its retirement PR is listed open", async () => {

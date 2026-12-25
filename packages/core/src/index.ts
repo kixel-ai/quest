@@ -182,6 +182,7 @@ export {
 } from "./forge";
 export {
 	ACTIVE_LABEL,
+	AWAITING_PICK_LABEL,
 	type EndedHold,
 	type HeldPull,
 	HOLD_PREFIX,

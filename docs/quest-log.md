@@ -292,7 +292,11 @@ quest start --base stable quest/m2/port-fix.md
 only while the tip is still an empty commit on the branch its open PR targets
 (the `--base` branch when given, else the default branch), or on the parked commit it resumed. Once work is on the branch, hand
 the draft back instead: a `## Waiting` section in its body marks it as
-waiting on the maintainer.
+waiting on the maintainer. After a release that stopped partway, run it again:
+with the branch already gone, it closes the claim's draft PR.
+
+When the checkout fails, the claim stands and is still recorded as the
+session's. The error names the PR and how to continue or release it.
 
 `quest start` uses Git worktrees and initializes submodules recursively in a
 new checkout. At the expected path, it reuses a detached checkout of the

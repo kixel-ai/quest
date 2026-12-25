@@ -85,6 +85,8 @@ export class FakeGitHub {
 	rules: ObjectValue[] = [];
 	/** Whether GitHub refuses to open PRs. */
 	refusing = false;
+	/** Whether GitHub refuses to list open PRs. */
+	unlisted = false;
 	/** Labels on each PR, by number. */
 	readonly labels = new Map<number, string[]>();
 	private clock = Date.now();
@@ -246,6 +248,7 @@ export class FakeGitHub {
 					nameWithOwner: name,
 					pullRequest: this.pulls.find((p) => p.base === name && p.number === number),
 				});
+			if (query.includes("OpenPulls") && this.unlisted) return json(403, { message: "Forbidden" });
 			if (query.includes("OpenPulls") || query.includes("ClosedPulls")) {
 				const pulls = this.pulls.filter(
 					(p) =>
@@ -330,7 +333,8 @@ export class FakeGitHub {
 					repository: {
 						id: "R",
 						databaseId: 1,
-						label: null,
+						active: null,
+						awaitingPick: null,
 						pullRequest: {
 							number,
 							id: String(this.pulls.indexOf(pull)),
@@ -406,9 +410,10 @@ export async function start(
 	warnings: string[] = [],
 	path = ONE,
 	onto: string | null = null,
+	claimed?: Parameters<typeof startQuest>[5],
 ) {
 	const dependencies = deps(github, warnings);
-	return startQuest(work, await target(work, "origin", dependencies, onto), path, "[S] One", dependencies);
+	return startQuest(work, await target(work, "origin", dependencies, onto), path, "[S] One", dependencies, claimed);
 }
 
 /** The branch tip on a bare repository, or "" when it is missing. */

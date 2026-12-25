@@ -157,7 +157,7 @@ export async function enqueue(
 	const refusal = enqueueRefusal(facts);
 	if (refusal !== null) return { skipped: refusal };
 	try {
-		return await land(pr, { sha: head, check, picked }, deps);
+		return await land(pr, { sha: head, unpicked: true, check, picked }, deps);
 	} catch (error) {
 		if (error instanceof Refusal) return { skipped: error.message };
 		throw error;

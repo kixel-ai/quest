@@ -179,6 +179,7 @@ async function landing({
 	asks = "none",
 	files = ["src/a.ts"],
 	findings = [] as { path: string; line: number; message: string }[],
+	labels = [] as string[],
 } = {}) {
 	const mutations: string[] = [];
 	const state = () =>
@@ -193,6 +194,7 @@ async function landing({
 			viewerCanLabel: true,
 			viewerDidAuthor: false,
 			isCrossRepository: false,
+			labels: { nodes: labels.map((name) => ({ name })) },
 		});
 	const repository = {
 		id: 1,
@@ -280,6 +282,7 @@ test.each([
 		"more files than GitHub lists",
 	],
 	["a tripped gate", { asks: "pivot" }, "pivot"],
+	["one whose ## Waiting nobody confirmed", { labels: ["quest:awaiting-pick"] }, "quest:awaiting-pick"],
 	["a failing quest check", { findings: [{ path: "quest/a.md", line: 1, message: "broken" }] }, "fails quest check"],
 ])("writes nothing for %s", async (_, given, why) => {
 	const { result, mutations, picks } = await landing(given);

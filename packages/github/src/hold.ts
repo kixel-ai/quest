@@ -2,6 +2,7 @@
 // Taking and releasing holds stays in the CLI.
 import {
 	ACTIVE_LABEL,
+	AWAITING_PICK_LABEL,
 	type HeldPull,
 	type HoldEnds,
 	type HoldFact,
@@ -40,7 +41,7 @@ const FIELDS = `{
 }`;
 
 const READ = `query HoldOwnership($owner: String!, $repo: String!, $number: Int!) {
-	repository(owner: $owner, name: $repo) { id databaseId label(name: "${ACTIVE_LABEL}") { id } pullRequest(number: $number) ${FIELDS} }
+	repository(owner: $owner, name: $repo) { id databaseId active: label(name: "${ACTIVE_LABEL}") { id } awaitingPick: label(name: "${AWAITING_PICK_LABEL}") { id } pullRequest(number: $number) ${FIELDS} }
 }`;
 
 /** A timeline event on a PR, as the hold reader reads it: when, and the label it added. */
@@ -82,6 +83,8 @@ export interface Snapshot {
 	forkAuthorWithoutLabels: boolean;
 	/** The hold labels on the PR. */
 	labels: string[];
+	/** Whether it carries {@link AWAITING_PICK_LABEL}, so nothing lands it without a pick. */
+	awaitingPick: boolean;
 	/** Oldest first. */
 	events: LabelEvent[];
 	/** The hold on it, or null when it has none whose taking was read. */
@@ -97,11 +100,14 @@ interface HoldReport {
 	held: HeldPull | null;
 }
 
+/** The repository's node ID for each label quest adds, null for one it has not created. */
+export type LabelIds = Record<typeof ACTIVE_LABEL | typeof AWAITING_PICK_LABEL, string | null>;
+
 /** Read `pr` and its hold labels. */
 export async function readSnapshot(
 	github: GitHubReader,
 	pr: PullRequest,
-): Promise<Snapshot & { repositoryId: number; repositoryNode: string; labelId: string | null }> {
+): Promise<Snapshot & { repositoryId: number; repositoryNode: string; labelIds: LabelIds }> {
 	const data = await github.graphql(READ, {
 		owner: pr.owner,
 		repo: pr.repo,
@@ -113,12 +119,13 @@ export async function readSnapshot(
 	}
 	const pull = object(repository).pullRequest;
 	if (pull === null) throw new Error(`${pr.owner}/${pr.repo}#${pr.number} is not a pull request`);
-	const { id, databaseId, label } = object(repository);
+	const { id, databaseId, active, awaitingPick } = object(repository);
+	const labelId = (label: unknown) => (label === null ? null : string(object(label).id));
 	return {
 		...snapshotOf(object(pull)),
 		repositoryId: Number(databaseId),
 		repositoryNode: string(id),
-		labelId: label === null ? null : string(object(label).id),
+		labelIds: { [ACTIVE_LABEL]: labelId(active), [AWAITING_PICK_LABEL]: labelId(awaitingPick) },
 	};
 }
 
@@ -128,6 +135,7 @@ export async function readSnapshots(github: GitHubReader, pulls: PullRequest[]):
 }
 
 function snapshotOf(row: ObjectValue): Snapshot {
+	const labels = array(object(row.labels).nodes).map((label) => string(label.name));
 	return {
 		id: string(row.id),
 		url: string(row.url),
@@ -147,9 +155,8 @@ function snapshotOf(row: ObjectValue): Snapshot {
 		autoMerge: row.autoMergeRequest != null,
 		forkAuthorWithoutLabels:
 			row.isCrossRepository === true && row.viewerDidAuthor === true && row.viewerCanLabel === false,
-		labels: array(object(row.labels).nodes)
-			.map((label) => string(label.name))
-			.filter(isHoldLabel),
+		labels: labels.filter(isHoldLabel),
+		awaitingPick: labels.includes(AWAITING_PICK_LABEL),
 		events: array(object(row.timelineItems).nodes).map(event),
 		held: heldPull(row),
 	};
