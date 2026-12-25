@@ -63,14 +63,15 @@ Each gate holds a ticket, a file under `$XDG_STATE_HOME/quest/gate/commands`
 (`~/.local/state` by default) in a directory named for the host. A gate judges
 whether another still runs by its process ID, so on Linux each PID namespace,
 such as a sandbox's, has a line of its own that does not count the host's.
-Callers that cannot write there share one under the temporary directory
-instead. A ticket frees its place once its gate exits, however it died; on macOS
+Callers whose sandbox forbids writing there share one under the temporary
+directory instead, and warn that it does not count the host's; any other error,
+such as a full disk, fails the gate. A ticket frees its place once its gate exits, however it died; on macOS
 and Windows, which offer no cheap way to tell a reused process ID, within a
 minute.
 
 With `QUEST_GATE_PRIORITY=1`, set where a check that lands PRs starts, such as a
 merge queue build's workflow, a gate passes the line and the slots, waiting only
-for memory beside the commands running. Its command gets
+for memory beside the commands running and the priority gates ahead of it. Its command gets
 `MBX_SCHEDULER_PRIORITY=normal` unless it sets its own, so
 [mbx](https://github.com/jdx/mr-boxington), where installed, schedules its
 compiles ahead of lower-priority builds.

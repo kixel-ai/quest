@@ -117,9 +117,9 @@ const UNIT = "QUEST_GATE_UNIT";
 export const scopeUnit = (env: NodeJS.ProcessEnv = process.env) =>
 	env[UNIT] || userManager() ? `quest-gate-${randomUUID()}.scope` : undefined;
 
-/** SIGKILL whatever scope `unit` still holds (see its `KillSignal`), returning once it is empty. */
-export function stopScope(unit: string): void {
-	const { error, status, stderr } = spawnSync("systemctl", ["--user", "stop", unit], { encoding: "utf8" });
+/** SIGKILL whatever scope `unit` still holds (see its `KillSignal`), returning once it is empty, or throwing when a broken user bus never answers. */
+export function stopScope(unit: string, timeout = SYSTEMD.timeout): void {
+	const { error, status, stderr } = spawnSync("systemctl", ["--user", "stop", unit], { encoding: "utf8", timeout });
 	// 5: systemd already collected the scope, whose last process exited.
 	if (status !== 0 && status !== 5)
 		throw new Error(`cannot confirm that ${unit} stopped: ${error?.message ?? stderr.trim()}`);

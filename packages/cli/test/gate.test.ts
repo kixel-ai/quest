@@ -2,7 +2,17 @@ import { afterEach, describe, expect, mock, test, vi } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import * as fs from "node:fs";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { constants, hostname } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -31,7 +41,16 @@ import { main } from "../src/main";
 import { processStart } from "../src/pr/hold-owners";
 import { readWaits } from "../src/pr/waits";
 import { type Cancellation, type GroupProbe, signalGroup, statProcess } from "../src/sys/interrupt";
-import { alive, currentOwner, job, reap, type SuperviseOptions, scopeUnit, supervise } from "../src/sys/supervise";
+import {
+	alive,
+	currentOwner,
+	job,
+	reap,
+	type SuperviseOptions,
+	scopeUnit,
+	stopScope,
+	supervise,
+} from "../src/sys/supervise";
 import { created, INTERRUPTS, onTerminal, onTestEnd, pipeReceipt, run, signalled, tempDir } from "./fixture";
 
 const GiB = 2 ** 30;
@@ -51,6 +70,17 @@ function testHost({ slots = 2, available = Infinity, idleFloor = true } = {}) {
 /** A line in a state directory of its own, with the clock given. */
 const testLine = (now?: () => number, state = tempDir()) =>
 	new Line("commands", { env: { XDG_STATE_HOME: state }, now });
+
+/** Whether this host's file modes bind the user running the tests, which root ignores. */
+const REFUSES = process.platform === "linux" && process.getuid?.() !== 0;
+
+/** A state directory that refuses writes, as a sandbox's does. */
+function unwritable(): string {
+	const state = tempDir();
+	chmodSync(state, 0o500);
+	onTestEnd(async () => chmodSync(state, 0o700));
+	return state;
+}
 
 const numbers = (line: Line) => line.tickets().map(({ number }) => number);
 
@@ -118,6 +148,72 @@ test("a priority caller passes the line and the slots, waiting only for memory b
 	expect(blocked(host, passed, 2, 0)).toEqual({ reason: "queue", ahead: 0, running: 1 });
 });
 
+test("waiting priority tickets keep their memory from each other, in order", () => {
+	const host = testHost({ slots: 8, available: COMMAND_MEMORY });
+	const tickets: Ticket[] = [{ number: 1 }, { number: 2, priority: true }, { number: 3, priority: true }];
+	const starts = () =>
+		tickets
+			.slice(1)
+			.filter(({ number, priority }) => blocked(host, tickets, number, 0, priority) === undefined)
+			.map(({ number }) => number);
+	expect(starts()).toEqual([2]);
+	host.available = 2 * COMMAND_MEMORY;
+	expect(starts()).toEqual([2, 3]);
+	expect(blocked(testHost({ available: 0, idleFloor: false }), tickets, 3, 0, true)?.reason).toBe("memory");
+});
+
+test("concurrent priority callers never start on the same free memory", async () => {
+	const line = testLine();
+	const host = testHost({ slots: 1, available: COMMAND_MEMORY });
+	const cancel = new AbortController();
+	/** Queues a priority caller, returning its admission and what it first waits for. */
+	const caller = () => {
+		let admission!: Promise<number>;
+		const waits = new Promise<Wait>((notice) => {
+			admission = admit(line, host, cancel.signal, { priority: true, waited: unwaited(), notice });
+		});
+		return { admission, waits };
+	};
+	const first = await caller().admission;
+	const second = caller();
+	expect(await second.waits).toEqual({ reason: "memory", ahead: 0, running: 1 });
+	// The one behind it counts both the command still growing and the one waiting ahead.
+	const third = caller();
+	expect(await third.waits).toEqual({ reason: "memory", ahead: 1, running: 1 });
+	cancel.abort();
+	await Promise.allSettled([second.admission, third.admission]);
+	expect(numbers(line)).toEqual([first]);
+});
+
+// A read that failed would count the ticket as released, so the reader tolerates no error, on Windows either.
+test("a ticket is admitted whole while other gates read it", async () => {
+	const line = testLine();
+	const own = line.take();
+	const file = join(line.directory, String(own));
+	const reader = `
+		const { readFileSync } = require("node:fs");
+		let torn = 0;
+		process.stdout.write("ready");
+		process.stdin.on("end", () => { process.stdout.write(" torn " + torn); process.exit(); }).resume();
+		(function read() {
+			for (let i = 0; i < 50; i++) {
+				const text = readFileSync(process.argv[1], "utf8");
+				try { JSON.parse(text); } catch { torn++; }
+			}
+			setImmediate(read);
+		})();`;
+	const child = spawn(process.execPath, ["-e", reader, file], { stdio: ["pipe", "pipe", "inherit"] });
+	let output = "";
+	child.stdout.on("data", (chunk) => (output += chunk));
+	await once(child.stdout, "data");
+	for (let i = 0; i < 200; i++) line.admit(own);
+	child.stdin.end();
+	await once(child, "close");
+	expect(output).toBe("ready torn 0");
+	expect(line.tickets()).toMatchObject([{ number: own, admitted: expect.any(Number) }]);
+	expect(readdirSync(line.directory)).toEqual([String(own)]);
+}, 30_000);
+
 test("where the host has no idle floor, as on macOS, a command starts beside nothing whatever memory reads", () => {
 	const host = testHost({ available: 0, idleFloor: false });
 	expect(blocked(host, [{ number: 1 }, { number: 2 }], 1, 0)).toBeUndefined();
@@ -171,19 +267,32 @@ test("an owner without a start time to identify it keeps its ticket only while i
 	expect(numbers(line)).toEqual([]);
 });
 
-test.if(process.platform === "linux")(
-	"a line in a state directory that cannot be written is shared under TMPDIR",
-	() => {
-		const scratch = tempDir();
-		const state = join(tempDir(), "file");
-		writeFileSync(state, "");
-		stubEnv("TMPDIR", scratch);
-		const line = testLine(undefined, state);
-		expect(line.directory.startsWith(`${scratch}/quest-gate-`)).toBe(true);
-		expect(testLine(undefined, state).directory).toBe(line.directory);
-		expect(statSync(line.directory).mode & 0o777).toBe(0o700);
-	},
-);
+test("a state directory broken for another reason than a sandbox fails the gate", () => {
+	const state = join(tempDir(), "file");
+	writeFileSync(state, "");
+	expect(() => testLine(undefined, state)).toThrow();
+});
+
+test.skipIf(process.platform === "win32")("a user manager that never answers cannot hang the stop of a scope", () => {
+	const bin = tempDir();
+	writeFileSync(join(bin, "systemctl"), "#!/bin/sh\nexec sleep 600\n");
+	chmodSync(join(bin, "systemctl"), 0o755);
+	stubEnv("PATH", `${bin}:${process.env.PATH}`);
+	expect(() => stopScope("quest-gate-x.scope", 100)).toThrow("cannot confirm that quest-gate-x.scope stopped");
+});
+
+test.if(REFUSES)("a line in a state directory that cannot be written is shared under TMPDIR, saying so once", () => {
+	const scratch = tempDir();
+	const state = unwritable();
+	stubEnv("TMPDIR", scratch);
+	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+	onTestEnd(async () => void stderr.mockRestore());
+	const line = testLine(undefined, state);
+	expect(line.directory.startsWith(`${scratch}/quest-gate-`)).toBe(true);
+	expect(testLine(undefined, state).directory).toBe(line.directory);
+	expect(statSync(line.directory).mode & 0o777).toBe(0o700);
+	expect(stderr.mock.calls.map(([text]) => text)).toEqual([expect.stringContaining("do not count the host's")]);
+});
 
 test("concurrent processes never exceed the slots, and every one runs", async () => {
 	const dir = tempDir();
@@ -1176,11 +1285,9 @@ describe("a command that keeps failing", () => {
 		expect(log).not.toContain("secret");
 	});
 
-	test.if(process.platform === "linux")("counts under TMPDIR where the state directory cannot be written", async () => {
-		const state = join(tempDir(), "file");
-		writeFileSync(state, "");
+	test.if(REFUSES)("counts under TMPDIR where the state directory cannot be written", async () => {
 		stubEnv("TMPDIR", tempDir());
-		stubEnv("XDG_STATE_HOME", state);
+		stubEnv("XDG_STATE_HOME", unwritable());
 		expect(await repeated(["x"], "/w", "A", 1)).toBeUndefined();
 		expect(await repeated(["x"], "/w", "A", 1)).toContain("failed 2 times");
 	});

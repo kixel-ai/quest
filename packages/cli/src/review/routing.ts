@@ -1,22 +1,13 @@
 // Quest keeps separate files for each session's routing, its role, and where it started. The session itself writes its
 // role, and it or `quest review` its routing. The session-start and subagent-start hooks keep its start.
 import { createHash } from "node:crypto";
-import {
-	existsSync,
-	mkdirSync,
-	readdirSync,
-	readFileSync,
-	renameSync,
-	rmSync,
-	statSync,
-	utimesSync,
-	writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { InputError, parseRouting, type Role, type Routing } from "@kixel-ai/quest-core";
 import { logDirectory } from "../pr/waits";
 import { envSessions } from "../sys/session";
+import { lockedSync, saveText } from "../sys/state-io";
 import { writeObject } from "../sys/user-config";
 
 /** How long a session's routing and role are kept: longer than any record waits for its PR to open and be resent. */
@@ -189,11 +180,30 @@ export function saveStarted(
 }
 
 function writeStart(env: NodeJS.ProcessEnv, harness: string, session: string, start: KeptStart): void {
-	const file = path(env, "started", harness, session);
 	// Absent when it reached none, so a start that never moved keeps its first form.
 	const { branches = [], ...rest } = start;
-	writeFileSync(`${file}.new`, JSON.stringify(branches.length > 0 ? { ...rest, branches } : rest), { mode: 0o600 });
-	renameSync(`${file}.new`, file);
+	saveText(path(env, "started", harness, session), JSON.stringify(branches.length > 0 ? { ...rest, branches } : rest));
+}
+
+/**
+ * Replace the branches of the session's kept start as one step, so concurrent hooks and commands each keep theirs.
+ * Returns false, keeping nothing, for a session with no kept start.
+ */
+function changeBranches(
+	env: NodeJS.ProcessEnv,
+	harness: string,
+	session: string,
+	change: (branches: ReachedBranch[]) => ReachedBranch[],
+): boolean {
+	const kept = () => parseStarted(read(env, "started", harness, session));
+	// Without a start there may be no directory to hold the lock.
+	if (kept() === null) return false;
+	return lockedSync(`${path(env, "started", harness, session)}.lock`, "the session's start", () => {
+		const start = kept();
+		if (start === null) return false;
+		writeStart(env, harness, session, { ...start, branches: change(start.branches ?? []) });
+		return true;
+	});
 }
 
 /**
@@ -210,22 +220,18 @@ export function reachBranch(
 	pull?: string,
 ): boolean {
 	if (branch === "") throw new Error("a reached branch needs a name");
-	let kept: KeptStart | null;
+	const taken = pull === undefined ? {} : { pull: pull.toLowerCase() };
 	try {
-		kept = parseStarted(read(env, "started", harness, session));
+		return changeBranches(env, harness, session, (reached) => {
+			const seen = reached.find((each) => each.name === branch);
+			return seen
+				? reached.map((each) => (each === seen ? { ...each, last: Math.max(each.last, now), ...taken } : each))
+				: [...reached, { name: branch, first: now, last: now, ...taken }];
+		});
 	} catch (error) {
 		if (error instanceof SyntaxError) return false;
 		throw error;
 	}
-	if (kept === null) return false;
-	const reached = kept.branches ?? [];
-	const seen = reached.find((each) => each.name === branch);
-	const taken = pull === undefined ? {} : { pull: pull.toLowerCase() };
-	const branches = seen
-		? reached.map((each) => (each === seen ? { ...each, last: Math.max(each.last, now), ...taken } : each))
-		: [...reached, { name: branch, first: now, last: now, ...taken }];
-	writeStart(env, harness, session, { ...kept, branches });
-	return true;
 }
 
 /**
@@ -297,10 +303,9 @@ export function dropTaken(pull: string, warn: (message: string) => void, env: No
 	const only = loneSession(env);
 	if (only === null) return;
 	try {
-		const kept = parseStarted(read(env, "started", only.harness, only.session));
-		const branches = kept?.branches?.filter((each) => each.pull !== pull.toLowerCase());
-		if (kept !== null && branches?.length !== kept.branches?.length)
-			writeStart(env, only.harness, only.session, { ...kept, branches });
+		changeBranches(env, only.harness, only.session, (reached) =>
+			reached.filter((each) => each.pull !== pull.toLowerCase()),
+		);
 	} catch (error) {
 		warn(`cannot drop ${pull} from this session's record: ${error instanceof Error ? error.message : String(error)}`);
 	}

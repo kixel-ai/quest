@@ -33,4 +33,3 @@ Implementation:
 
 - [Extract quest admit and split wait, setup, and hook into clean subcommands](/quest/m1/cli-redesign/subcommand-cleanup-admit-wait-setup-hook.md) - hosts reviewer readiness under `quest admit --probe`
 - [Drop the server's GET /ingest/review-decisions route](/quest/m1/cli-redesign/cli-pr-state-client.md) - what remains of moving `postedLevel` and the other operational reads to `packages/cli/src/telemetry/pr-state.ts`
-- [Harden local locks, atomic state writes, and gate supervision](/quest/m0/reliability/local-locks-and-gate-hardening.md) - self-healing `acquire()`/`waiting()` locks used by review target locking

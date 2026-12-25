@@ -19,6 +19,7 @@ import { type GateWaited, isCommandName, programName, UNMEASURED, unwrap, type W
 import { logWait } from "../pr/waits";
 import { cancelled, type Interrupts, interrupts } from "../sys/interrupt";
 import { envSessions } from "../sys/session";
+import { saveText } from "../sys/state-io";
 import { alive, CANCEL_GRACE, currentOwner, type Owner, scopeUnit, stopScope, supervise } from "../sys/supervise";
 import { gateContext, gateSource, isoTime, logHostRun } from "../telemetry/host-runs";
 import { hostMetricsConsent, warnHostMetrics } from "../telemetry/telemetry-config";
@@ -61,6 +62,8 @@ export interface Ticket {
 	admitted?: number;
 	/** The systemd scope that holds its command. */
 	unit?: string;
+	/** Whether it passes the line, waiting only for memory. */
+	priority?: boolean;
 }
 
 /**
@@ -122,7 +125,8 @@ export class Line {
 					: ticket?.owner === undefined
 						? age < WRITE_MS
 						: alive(ticket.owner) && (ticket.owner.start !== undefined || age < 3 * REFRESH_MS);
-			if (live) return { number, ...ticket };
+			// One still being written may prove to be a priority ticket, so its memory is kept for it until it is read whole.
+			if (live) return { number, ...(ticket ?? { priority: true }) };
 			try {
 				if (ticket?.unit) stopScope(ticket.unit);
 			} catch (error) {
@@ -137,7 +141,7 @@ export class Line {
 	 * Take the last place in the line. A ticket created out of order, below one that may already have counted the
 	 * tickets ahead of it, is given up for a later one, so every ticket sees all of those ahead of it.
 	 */
-	take(fields: Pick<Ticket, "unit"> = {}): number {
+	take(fields: Pick<Ticket, "unit" | "priority"> = {}): number {
 		for (;;) {
 			const number = Math.max((this.#numbers().at(-1) ?? 0) + 1, this.now());
 			const owner = currentOwner();
@@ -154,9 +158,9 @@ export class Line {
 		}
 	}
 
-	/** Record that a ticket's command starts now, with its owner refreshed. */
+	/** Record that a ticket's command starts now, with its owner refreshed. Readers see the old ticket or the new one. */
 	admit(number: number, fields: Pick<Ticket, "unit"> = {}): void {
-		writeFileSync(this.#file(number), JSON.stringify({ owner: currentOwner(), admitted: this.now(), ...fields }));
+		saveText(this.#file(number), JSON.stringify({ owner: currentOwner(), admitted: this.now(), ...fields }));
 	}
 
 	/** Give up a ticket, if it still exists. */
@@ -300,11 +304,13 @@ export interface Wait {
 
 /**
  * Why the holder of ticket `own` cannot start yet, or undefined once it can. With `priority`, it passes the line and
- * the slots, waiting only for memory.
+ * the slots, waiting only for memory behind the priority tickets taken before it.
  */
 export function blocked(host: Host, tickets: Ticket[], own: number, now: number, priority = false): Wait | undefined {
 	const others = tickets.filter(({ number }) => number !== own);
-	const waiting = priority ? 0 : others.filter(({ number, admitted }) => number < own && admitted === undefined).length;
+	const waiting = others.filter(
+		(each) => each.number < own && each.admitted === undefined && (!priority || each.priority),
+	).length;
 	const running = others.filter(({ admitted }) => admitted !== undefined);
 	const wait = (reason: WaitReason): Wait => ({ reason, ahead: waiting, running: running.length });
 	if (!priority && waiting + running.length >= host.slots) return wait("queue");
@@ -322,9 +328,7 @@ const NOTICES: Record<WaitReason, string> = {
 };
 
 /** How `admit` waits, and what it reports. */
-interface Admission extends Pick<Ticket, "unit"> {
-	/** Whether to pass the line, waiting only for memory. */
-	priority?: boolean;
+interface Admission extends Pick<Ticket, "unit" | "priority"> {
 	waited: GateWaited;
 	notice(wait: Wait): void;
 }
@@ -336,7 +340,7 @@ export async function admit(
 	signal: AbortSignal,
 	{ unit, priority, waited, notice }: Admission,
 ): Promise<number> {
-	const own = line.take({ unit });
+	const own = line.take({ unit, priority });
 	try {
 		for (;;) {
 			signal.throwIfAborted();

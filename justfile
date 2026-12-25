@@ -40,7 +40,8 @@ _test tag *args:
         export QUEST_DEV_SHELL=$PWD
         # Only the package-* tasks need the Nix evaluator. Leave setup steps to their dependents.
         picked=$(quest test --query "${args[@]}")
-        names=$(jq -r '.include[] | select(.tier != null and (.task | startswith("package-") | not)) | .task' <<<"$picked")
+        # jq ends its lines with CRLF on Windows.
+        names=$(jq -r '.include[] | select(.tier != null and (.task | startswith("package-") | not)) | .task' <<<"$picked" | tr -d "\r")
         if [[ -z $names ]]; then echo "quest: no affected tests without Nix"; exit 0; fi
         while read -r task; do args+=(--only "$task"); done <<<"$names"
         args+=(--no-cache)

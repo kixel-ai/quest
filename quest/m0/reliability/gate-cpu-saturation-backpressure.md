@@ -32,4 +32,3 @@ Implementation:
 ## Related
 
 - [kixel-ai/quest#2578](https://github.com/kixel-ai/quest/issues/2578) - ordinary vs priority gate memory race in `blocked()` (`packages/cli/src/ci/gate.ts`)
-- [Harden local locks, atomic state writes, and gate supervision](/quest/m0/reliability/local-locks-and-gate-hardening.md) - also touches `packages/cli/src/ci/gate.ts`

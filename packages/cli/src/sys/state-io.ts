@@ -9,6 +9,7 @@ import {
 	renameSync,
 	rmdirSync,
 	rmSync,
+	statSync,
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
@@ -20,15 +21,85 @@ import { alive, currentOwner, type Owner } from "./supervise";
 /** Another live process holds the directory lock. */
 class Busy extends Error {}
 
+/** How often a waiter tries the lock again. */
+const LOCK_POLL_MS = 100;
+
+/** How long a wait stays silent, since holders usually release within milliseconds. */
+const LOCK_NOTICE_MS = 1_000;
+
+/** How long a waiter gives a live holder, which only reads and writes small local files, before calling it stuck. */
+const LOCK_TIMEOUT_MS = 30_000;
+
+/** How old an owner file nobody can parse must be before its lock is reclaimed. */
+const CORRUPT_MS = 2_000;
+
+/** How long `saveText` waits for Windows readers to close the file it replaces; each holds it for microseconds. */
+const REPLACE_MS = 2_000;
+
+/** Block this thread for `ms`. */
+const pause = (ms: number) => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** How long to wait for a lock, and where to say so. */
+export interface Patience {
+	timeoutMs?: number;
+	/** Told once, when the wait is no longer brief; stderr when omitted. */
+	notice?(text: string): void;
+}
+
+/** Judge each failed try: returns to try again, or throws once the error is not a held lock or its time is up. */
+function patience({
+	timeoutMs = LOCK_TIMEOUT_MS,
+	notice = (text) => process.stderr.write(`quest: ${text}\n`),
+}: Patience): (error: unknown) => void {
+	const since = performance.now();
+	let told = false;
+	return (error) => {
+		if (!(error instanceof Busy)) throw error;
+		const waited = performance.now() - since;
+		if (waited >= timeoutMs)
+			throw new Error(`${error.message}; gave up after ${timeoutMs / 1000}s, so stop that process if it is stuck`);
+		if (told || waited < LOCK_NOTICE_MS) return;
+		told = true;
+		notice(`waiting: ${error.message}`);
+	};
+}
+
 /** Run an operation, waiting out the short critical sections of concurrent hooks and commands. */
-export async function waiting<T>(action: () => T | Promise<T>): Promise<T> {
+export async function waiting<T>(
+	action: () => T | Promise<T>,
+	{ signal, ...options }: Patience & { signal?: AbortSignal } = {},
+): Promise<T> {
+	const retry = patience(options);
 	for (;;) {
+		signal?.throwIfAborted();
 		try {
 			return await action();
 		} catch (error) {
-			if (!(error instanceof Busy)) throw error;
+			retry(error);
+			await sleep(LOCK_POLL_MS, undefined, { signal }).catch(() => {
+				throw new Error(`cancelled while ${(error as Busy).message}`, { cause: signal?.reason });
+			});
 		}
-		await sleep(100);
+	}
+}
+
+/** Run a synchronous operation holding `lock`, blocking this thread while another process holds it. */
+export function lockedSync<T>(lock: string, resource: string, action: () => T, options: Patience = {}): T {
+	const retry = patience(options);
+	for (;;) {
+		let token: string;
+		try {
+			token = acquire(lock, resource);
+		} catch (error) {
+			retry(error);
+			pause(LOCK_POLL_MS);
+			continue;
+		}
+		try {
+			return action();
+		} finally {
+			unlock(lock, token);
+		}
 	}
 }
 
@@ -40,8 +111,31 @@ export function save(path: string, value: unknown): void {
 /** Write text, user-only, replacing `path` atomically. */
 export function saveText(path: string, text: string): void {
 	const temporary = `${path}.${randomUUID()}.tmp`;
-	writeFileSync(temporary, text, { mode: 0o600 });
-	renameSync(temporary, path);
+	try {
+		writeFileSync(temporary, text, { mode: 0o600 });
+		replace(temporary, path);
+	} catch (error) {
+		rmSync(temporary, { force: true });
+		throw error;
+	}
+}
+
+/** Whether Windows refused a file or directory another process has open, or is only now done deleting. */
+const shared = (error: unknown) =>
+	process.platform === "win32" && ["EPERM", "EACCES", "EBUSY"].includes(code(error) ?? "");
+
+/** Rename `from` over `to`, which Windows refuses while any process has `to` open, even to read it. */
+function replace(from: string, to: string): void {
+	const since = performance.now();
+	for (;;) {
+		try {
+			renameSync(from, to);
+			return;
+		} catch (error) {
+			if (!shared(error) || performance.now() - since > REPLACE_MS) throw error;
+		}
+		pause(1);
+	}
 }
 
 /**
@@ -59,16 +153,35 @@ function code(error: unknown): string | undefined {
 	return (error as NodeJS.ErrnoException).code;
 }
 
+/** The owner `text` names, or undefined when it is not one Quest wrote whole. */
+function parseOwner(text: string): Owner | undefined {
+	try {
+		const owner = JSON.parse(text) as Partial<Owner> | null;
+		// `alive()` calls a PID below 1 live, so such an owner would hold its lock forever.
+		return owner?.host && typeof owner.host === "string" && Number.isSafeInteger(owner.pid) && Number(owner.pid) > 0
+			? (owner as Owner)
+			: undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /**
  * This directory lock holds one file named for its owner. It is created whole by a
  * rename, which fails while a non-empty lock exists. A dead owner's lock is reclaimed by unlinking
  * that exact owner file, so a reclaimer can never remove a lock some later owner took. A lock held
  * from another host, such as on a shared config volume, fails at once: this host cannot tell whether
- * that owner is gone, so waiting on it could hang forever.
+ * that owner is gone, so waiting on it could hang forever. An owner file that names no process, as a crash of the host
+ * can leave, is reclaimed too once it is older than any writer could still be finishing.
  */
 export function acquire(lock: string, resource: string): string {
 	const token = randomUUID();
 	const staging = `${lock}.${token}`;
+	/** Throws `error`, as a held lock where a holder releasing on Windows caused it, so a waiter tries again. */
+	const refuse = (error: unknown): never => {
+		if (shared(error)) throw new Busy(`${resource} is locked by a process releasing ${lock} (${code(error)})`);
+		throw error;
+	};
 	mkdirSync(staging, { mode: 0o700 });
 	try {
 		writeFileSync(join(staging, `${token}.json`), JSON.stringify(currentOwner()), { mode: 0o600 });
@@ -90,33 +203,37 @@ export function acquire(lock: string, resource: string): string {
 				holders = readdirSync(lock);
 			} catch (error) {
 				if (code(error) === "ENOENT") continue;
-				throw error;
+				return refuse(error);
 			}
 			const holder = holders[0];
 			if (holder !== undefined) {
-				let owner: Owner;
+				let owner: Owner | undefined;
+				let age: number;
 				try {
-					owner = JSON.parse(readFileSync(join(lock, holder), "utf8"));
+					owner = parseOwner(readFileSync(join(lock, holder), "utf8"));
+					age = Math.abs(Date.now() - statSync(join(lock, holder)).mtimeMs);
 				} catch (error) {
 					if (code(error) === "ENOENT") continue;
-					throw error;
+					return refuse(error);
 				}
-				if (owner.host !== hostname())
+				if (owner === undefined) {
+					if (age < CORRUPT_MS) throw new Busy(`${resource} is locked by an unreadable owner: ${join(lock, holder)}`);
+				} else if (owner.host !== hostname())
 					throw new Error(
 						`${resource} is locked by process ${owner.pid} on another host (${owner.host ?? "unknown"}); remove ${lock} once that process is gone`,
 					);
-				if (alive(owner)) throw new Busy(`${resource} is locked by process ${owner.pid}: ${lock}`);
+				else if (alive(owner)) throw new Busy(`${resource} is locked by process ${owner.pid}: ${lock}`);
 				try {
 					unlinkSync(join(lock, holder));
 				} catch (error) {
-					if (code(error) !== "ENOENT") throw error;
+					if (code(error) !== "ENOENT") refuse(error);
 				}
 			}
 			// An empty lock is mid-release or reclaimed; a later owner's file makes this fail instead.
 			try {
 				rmdirSync(lock);
 			} catch (error) {
-				if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(code(error) ?? "")) throw error;
+				if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(code(error) ?? "")) refuse(error);
 			}
 		}
 	} finally {
@@ -130,7 +247,8 @@ export function unlock(lock: string, token: string): void {
 	try {
 		rmdirSync(lock);
 	} catch (error) {
-		if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(code(error) ?? "")) throw error;
+		// Whoever takes the lock next removes an empty one that a waiter's look kept here.
+		if (!shared(error) && !["ENOENT", "ENOTEMPTY", "EEXIST"].includes(code(error) ?? "")) throw error;
 	}
 }
 
