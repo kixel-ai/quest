@@ -2,13 +2,13 @@
 
 ## Goal
 
-Retire unused hardware `spec`, `rollups`, `cacheScrapes`, and (once [drop-ci-stage-and-savings-telemetry.md](/quest/m1/slim-quest/drop-ci-stage-and-savings-telemetry.md) rolls out) `cacheSavings` from `POST /ingest/host-metrics` once all senders have upgraded. Keep durable gate-run and admission-wait facts. Live OS and host resource monitoring stays on `prometheus-node-exporter` + `grafana-alloy` (the unpromoted MoQ publisher is retired by [drop-host-metrics-moq.md](/quest/m1/slim-quest/drop-host-metrics-moq.md)).
+Retire unused hardware `spec`, `rollups`, `cacheScrapes`, and (once [drop-ci-stage-and-savings-telemetry.md](/quest/m1/slim-quest/drop-ci-stage-and-savings-telemetry.md) rolls out) `cacheSavings` from `POST /ingest/host-metrics` once all senders have upgraded. Keep durable gate-run and admission-wait facts. Live OS and host resource monitoring stays on `prometheus-node-exporter` + `grafana-alloy`.
 
 Non-goals: changing the retained gate-run or admission-wait entries, or `packages/cache`'s `/tasks/*` telemetry.
 
 ## Plan
 
-Decided 2026-12-10 (maintainer, `/quest-plan` feature audit): ✅ move OS host and local cache metrics to `prometheus-node-exporter` + `grafana-alloy` in host config, and ✅ replace the resident sender with one-shot `quest records flush`. The CLI side shipped in [kixel-ai/quest#1824](https://github.com/kixel-ai/quest/pull/1824); the `server-skew` check (expand before contract) kept the wire whole there, since a server refusing `spec`, `rollups`, or `cacheScrapes` would refuse every older sender's upload. Amended 2026-12-24 (maintainer, `/quest-plan` CLI deletion diet): ✅ also contract `cacheSavings` off `POST /ingest/host-metrics` once [drop-ci-stage-and-savings-telemetry.md](/quest/m1/slim-quest/drop-ci-stage-and-savings-telemetry.md) stops sending it, and retire the MoQ live-host publisher ([drop-host-metrics-moq.md](/quest/m1/slim-quest/drop-host-metrics-moq.md)).
+Decided 2026-12-10 (maintainer, `/quest-plan` feature audit): ✅ move OS host and local cache metrics to `prometheus-node-exporter` + `grafana-alloy` in host config, and ✅ replace the resident sender with one-shot `quest records flush`. The CLI side shipped in [kixel-ai/quest#1824](https://github.com/kixel-ai/quest/pull/1824); the `server-skew` check (expand before contract) kept the wire whole there, since a server refusing `spec`, `rollups`, or `cacheScrapes` would refuse every older sender's upload. Amended 2026-12-24 (maintainer, `/quest-plan` CLI deletion diet): ✅ also contract `cacheSavings` off `POST /ingest/host-metrics` once [drop-ci-stage-and-savings-telemetry.md](/quest/m1/slim-quest/drop-ci-stage-and-savings-telemetry.md) stops sending it.
 
 - ✅ Contract the old periodic POST cleanly. Keep `quest records flush` for individual facts. Remove the dashboard's legacy hourly queries before dropping their views.
 - Expand first: let the server take an upload without `spec`, `rollups`, `cacheScrapes`, and `cacheSavings` (carrying `os` and `arch` only if still needed while older `cache_savings` senders drain), and list the dropped fields under `Unsent` in `packages/server/test/wire.ts`.
@@ -28,4 +28,3 @@ Decided 2026-12-10 (maintainer, `/quest-plan` feature audit): ✅ move OS host a
 - [kixel-ai/dotfiles#878](https://github.com/kixel-ai/dotfiles/issues/878) - hourly OS timer running `quest records flush` on always-on hosts
 - [Remove deprecated quest records install self-teardown shim](/quest/m1/slim-quest/drop-records-install-shim.md) - removes the transition teardown `quest records install` once hosts upgrade
 - [Delete quest ci run, queue stage-timing uploads, nix-log, and cache-savings telemetry](/quest/m1/slim-quest/drop-ci-stage-and-savings-telemetry.md) - stops CLI from populating `cacheSavings`
-- [Delete quest host-metrics MoQ publisher, server live-host subscriber, and @moq CLI deps](/quest/m1/slim-quest/drop-host-metrics-moq.md) - retires the MoQ live-host publisher

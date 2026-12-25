@@ -6,8 +6,6 @@
 	"dependencies": {
 		"@kixel-ai/quest-core": "workspace:*",
 		"@kixel-ai/quest-protocol": "workspace:*",
-		"@moq/json": "0.22.1",
-		"@moq/net": "0.22.1",
 		"commander": "15.1.0",
 		"smol-toml": "1.9.1",
 		"@kixel-ai/quest-github": "workspace:*"

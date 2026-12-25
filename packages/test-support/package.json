@@ -8,9 +8,5 @@
 	},
 	"scripts": {
 		"test": "cd ../.. && bun test --timeout 300000 packages/test-support/"
-	},
-	"dependencies": {
-		"@moq/net": "0.22.1",
-		"@moq/qmux": "0.4.0"
 	}
 }

@@ -4,7 +4,6 @@
 	"type": "module",
 	"exports": {
 		".": "./src/index.ts",
-		"./host-grant": "./src/host-grant.ts",
 		"./test/*": "./test/*.ts",
 		"./*": "./src/*.ts"
 	},

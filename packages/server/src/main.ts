@@ -24,9 +24,6 @@
 //   host_gate_runs, cache_savings, workflow_jobs, workflow_runs) this deployment never receives; `/api/health` and
 //   the dashboard report them disabled, and a disabled queue_snapshots never degrades it. queue_snapshots is
 //   disabled without a QUEST_QUEUE_SENDER, since only a queue sender may post one
-// - QUEST_HOST_DASHBOARD: optional JSON with relay, owner-only signing key path and Access viewers (see README).
-// - QUEST_HOST_HISTORY: optional JSON {"relay":"https://relay.example/project","hosts":["build"],
-//   "grant":"/run/secrets/subscribe.jwt","cadenceMs":60000}. Rotate the owner-only JWT before exp.
 // - HOST, PORT: where to listen (default 127.0.0.1:8080)
 
 import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core";
@@ -43,7 +40,6 @@ import {
 	STALE_MINUTES,
 	staleMinutes,
 } from "./health";
-import { recordHosts } from "./host-subscription";
 import { handleIngest, type IngestConfig, isIngest } from "./ingest";
 import { DATABASE, migrate, READONLY_USER } from "./migrate";
 import { verifier } from "./oidc";
@@ -71,7 +67,6 @@ export interface Config {
 	ingest: IngestConfig;
 	/** Cloudflare Access verifier. Without it there is no dashboard. */
 	verifyAccess?: Verify;
-	hostDashboard?: string;
 }
 
 const notFound = () => new Response("not found\n", { status: 404 });
@@ -83,9 +78,7 @@ export function routes(config: Config) {
 		staleMinutes: STALE_MINUTES,
 		redelivery: () => ({ status: "unconfigured" }),
 	};
-	const site =
-		config.verifyAccess &&
-		dashboard(config.verifyAccess, config.query.readonly, health, Date.now, config.hostDashboard);
+	const site = config.verifyAccess && dashboard(config.verifyAccess, config.query.readonly, health);
 	return {
 		fetch: async (request: Request): Promise<Response> => {
 			const path = new URL(request.url).pathname;
@@ -178,7 +171,6 @@ if (import.meta.main) {
 		// Each handler bounds its own body; this only stops Bun buffering more than the largest takes.
 		maxRequestBodySize: Math.max(WEBHOOK_LIMIT, ...Object.values(INGEST).map((e) => e.limit)),
 		...routes({
-			hostDashboard: process.env.QUEST_HOST_DASHBOARD,
 			verifyAccess,
 			webhook,
 			health: {
@@ -208,19 +200,6 @@ if (import.meta.main) {
 		redelivery.start();
 		repositories.start();
 		culprits.start();
-	}
-	if (process.env.QUEST_HOST_HISTORY) {
-		const shutdown = new AbortController();
-		const recording = recordHosts(db, process.env.QUEST_HOST_HISTORY, shutdown.signal).catch(() => {
-			console.warn("Host history disabled. Check QUEST_HOST_HISTORY.");
-		});
-		async function stop() {
-			shutdown.abort();
-			await Promise.all([server.stop(), recording]);
-			process.exit(0);
-		}
-		process.once("SIGINT", () => void stop());
-		process.once("SIGTERM", () => void stop());
 	}
 	console.log(`listening on ${server.url}`);
 }

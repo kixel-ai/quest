@@ -45,136 +45,7 @@ let range = 14,
 
 const age = (x) => (x ? duration((now - utc(x)) / 1000) : "—");
 const fresh = (x, minutes) => x != null && now - utc(x) <= minutes * 60000 && utc(x) <= now;
-const hardware = (h) => (fleet.has(h.h) ? h.latest : D.work?.findLast((x) => x.h === h.h));
-const freshHardware = (h) => h.state === "Live";
-const fleet = new Map();
-let watching, tick, live;
-
-function observationAge(at) {
-	return at == null ? "—" : `<span data-observed="${at}">${duration((Date.now() - at) / 1000)}</span>`;
-}
-function hostLabel(h) {
-	return e(h.label) + (h.latest?.at != null ? ` · ${observationAge(h.latest.at)} ago` : "");
-}
-function gaps(points, key) {
-	return points.flatMap((point, i) => {
-		const previous = points[i - 1];
-		const at = point.observed[key],
-			before = previous?.observed[key];
-		if (!at || at === before) return [null];
-		return before && (at - before > 3 * previous.frame.cadence_ms || at < before) ? [null, point] : [point];
-	});
-}
-function updateFleet() {
-	for (const h of hosts) {
-		const entry = fleet.get(h.h);
-		if (!entry) {
-			const record = hardware(h);
-			h.label = record ? `Hourly · ${age(record.x)} ago` : "Heartbeat only";
-			continue;
-		}
-		if (!live) {
-			h.label = entry.status;
-			continue;
-		}
-		const points = live.measurements(entry.history, entry.live, D.interval, Date.now());
-		const last = points.at(-1);
-		if (entry.status === "Renewing" && Date.now() - entry.renewed > 3 * D.interval) entry.status = "Disconnected";
-		h.points = points;
-		h.series = gaps(points, "c");
-		h.latest = last;
-		h.state =
-			entry.status === "Connected" && entry.live.includes(last?.frame)
-				? last.state
-				: entry.status === "Connected"
-					? "Stale"
-					: entry.status;
-		h.label = h.state + (entry.historyFailed ? " · History unavailable" : "");
-		h.alerts = [...(last?.alerts ?? [])];
-		if (last) {
-			const prior = points.at(-2);
-			if (prior)
-				for (const k of ["c", "m"]) {
-					const elapsed = last.observed[k] - prior.observed[k];
-					if (!(elapsed > 0 && elapsed <= 3 * prior.frame.cadence_ms)) continue;
-					const jump = last[k] - prior[k];
-					if (Math.abs(jump) >= 30) h.alerts.push(`${k === "c" ? "CPU" : "RAM"} ${jump > 0 ? "+" : ""}${num(jump)} pp`);
-				}
-		}
-		if (["Missing", "Disconnected", "Unsupported", "Stale"].includes(h.state)) h.alerts.push(h.state);
-	}
-}
-let dirty = false;
-function repaint() {
-	for (const el of document.querySelectorAll("[data-observed]"))
-		el.textContent = duration((Date.now() - Number(el.dataset.observed)) / 1000);
-	for (const h of hosts) {
-		if (
-			(h.state === "Renewing" && Date.now() - fleet.get(h.h).renewed > 3 * D.interval) ||
-			(h.latest?.at != null &&
-				h.state !== "Stale" &&
-				fleet.get(h.h).status === "Connected" &&
-				Date.now() - h.latest.at > 3 * D.interval)
-		)
-			dirty = true;
-	}
-	if (!dirty) return;
-	dirty = false;
-	const focus = document.activeElement?.dataset.do;
-	updateFleet();
-	const alertsEl = $("alerts");
-	if (alertsEl) alertsEl.innerHTML = alertsPanel();
-	const cards = $("cards");
-	if (cards) cards.innerHTML = liveHostCards();
-	if (focus && !document.activeElement?.dataset.do)
-		document.querySelector(`[data-do="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
-	if ($("hostDetails")) $("hostDetails").innerHTML = details(hosts[+$("hostDetails").dataset.index]);
-}
-function stopFleet() {
-	watching?.abort();
-	watching = null;
-	clearInterval(tick);
-	for (const entry of fleet.values()) entry.status = "Paused";
-}
-async function watchFleet() {
-	const view = route();
-	if (document.hidden || !D || !D.live.length || !(view.page === "attention" || view.tab === "fleet"))
-		return stopFleet();
-	if (watching) return;
-	const controller = new AbortController();
-	watching = controller;
-	try {
-		live ??= await import("/live.js");
-	} catch (error) {
-		if (controller.signal.aborted) return;
-		console.error("Live dashboard failed to load", error);
-		for (const entry of fleet.values()) entry.status = "Live unavailable · Reload to retry";
-		dirty = true;
-		repaint();
-		return;
-	}
-	if (controller.signal.aborted) return;
-	dirty = true;
-	tick = setInterval(repaint, 1000);
-	void live.subscribe(
-		D.live,
-		D.interval,
-		(name, status, frame) => {
-			const entry = fleet.get(name);
-			if (status === "Missing" && entry.status === "Renewing") return;
-			if (status === "Renewing") {
-				if (entry.status !== "Connected") return;
-				entry.renewed = Date.now();
-			}
-			dirty = true;
-			entry.status = status === "Missing" && entry.live.length ? "Disconnected" : status;
-			if (frame) entry.live = live.mergeFrames(entry.live, [frame]).slice(-3);
-		},
-		controller.signal,
-	);
-}
-window.addEventListener("pagehide", stopFleet);
-window.addEventListener("pageshow", watchFleet);
+const hardware = (h) => D.work?.findLast((x) => x.h === h.h);
 
 const totalOrUnknown = (items, fn = (x) => x) => (items.some((x) => fn(x) != null) ? sum(items, fn) : null);
 const time = (x) => String(x ?? "").slice(0, 10);
@@ -238,10 +109,10 @@ function ppDelta(cur, prev, bad = false) {
 let hosts = [];
 function index() {
 	const beats = D.hosts ?? D.beats ?? [];
-	hosts = uniq([...(D.expected ?? []), ...D.live, ...beats.map((x) => x.h), ...(D.work ?? []).map((x) => x.h)]).map(
-		(h) => ({ ...beats.find((x) => x.h === h), h }),
-	);
-	updateFleet();
+	hosts = uniq([...(D.expected ?? []), ...beats.map((x) => x.h), ...(D.work ?? []).map((x) => x.h)]).map((h) => ({
+		...beats.find((x) => x.h === h),
+		h,
+	}));
 }
 
 const STREAM_TONES = {
@@ -458,10 +329,13 @@ function alertsPanel() {
 	const expectedSet = new Set(D.expected ?? []);
 	for (const [i, h] of hosts.entries()) {
 		if (!expectedSet.has(h.h)) continue;
-		const alerts = [...(h.alerts ?? [])];
 		if (h.s === "missing" || h.s === "stale" || h.s === "no heartbeat")
-			alerts.unshift(h.x ? `Last heartbeat ${age(h.x)} ago` : "Missing heartbeat");
-		if (alerts.length) alert("red", "Host", button(`host:${i}`, e(h.h), "blue"), e(alerts.join(" · ")));
+			alert(
+				"red",
+				"Host",
+				button(`host:${i}`, e(h.h), "blue"),
+				h.x ? `Last heartbeat ${age(h.x)} ago` : "Missing heartbeat",
+			);
 	}
 
 	// 8. Telemetry gaps
@@ -711,7 +585,7 @@ function attention() {
 	const rangeNote = range <= 14 ? `Complete UTC days · vs prior ${range}d` : `Complete UTC days · ${range}d window`;
 	const controls = `<div class="split flow"><div class="line flow">${rangeSwitch()}${priceSwitch()}</div><small>${rangeNote}</small></div>`;
 	return stack(
-		`<div id="alerts">${alertsPanel()}</div>` +
+		alertsPanel() +
 			controls +
 			overviewTrendGrid(D.pulse ?? [], D.ciTrend ?? [], D.cacheTrend ?? []) +
 			backlogStrip(activeRepos) +
@@ -1442,14 +1316,14 @@ function cachesTab() {
 	);
 }
 
-function liveHostCards() {
+function hostCards() {
 	const withHw = hosts.filter((h) => hardware(h) != null);
 	if (!withHw.length) return "";
 	return join(withHw, (h) => {
 		const i = hosts.indexOf(h);
 		const history = (D.work ?? []).filter((x) => x.h === h.h);
 		const last = hardware(h);
-		return `<div class="surface host"><div class="split flow"><h3 class="title">${icon("host", 16)}${e(h.h)}</h3>${pill(freshHardware(h) ? "Live" : "Hourly", freshHardware(h) ? "blue" : "gold")}</div>
+		return `<div class="surface host"><div class="split flow"><h3 class="title">${icon("host", 16)}${e(h.h)}</h3>${pill("Hourly", "gold")}</div>
 			<small>Heartbeat ${age(h.x)} · ${num(h.n ?? 0)} sessions · ${num(h.r ?? 0)} reviews</small>
 			${join(
 				[
@@ -1460,7 +1334,10 @@ function liveHostCards() {
 				([k, t, c]) =>
 					`<div class="row"><small>${t}</small>${meter(k === "d" ? last?.f : last?.[k], c)}<span class="mono right">${k !== "d" ? pct(last?.[k]) : last?.d == null ? "—" : `${Math.round(last.d)} GiB`}</span></div>`,
 			)}
-			<div class="split"><div class="tinyplot">${chart(h.series?.map((p) => p?.c) ?? history.map((a) => a.c), "blue")}</div>${button(`host:${i}`, `History ${icon("right", 13)}`, "small blue")}</div></div>`;
+			<div class="split"><div class="tinyplot">${chart(
+				history.map((a) => a.c),
+				"blue",
+			)}</div>${button(`host:${i}`, `History ${icon("right", 13)}`, "small blue")}</div></div>`;
 	});
 }
 
@@ -1474,9 +1351,9 @@ function fleetTab() {
 		if (x < row.x) row.x = x;
 		quotaByHost.set(h, row);
 	}
-	const cards = liveHostCards();
+	const cards = hostCards();
 	return stack(
-		(cards ? `<div id="cards" class="cards">${cards}</div>` : "") +
+		(cards ? `<div class="cards">${cards}</div>` : "") +
 			panel(
 				"Fleet health & GitHub rate limits",
 				table(
@@ -1556,44 +1433,14 @@ function sourcesTab() {
 	);
 }
 
-function details(h) {
-	const last = h.latest;
-	if (!last) return note(hostLabel(h));
-	return (
-		note(`${hostLabel(h)} · ${e(last.frame.incarnation)} · sample ${num(last.frame.sample)}`) +
-		join(
-			[
-				["c", "CPU", "blue"],
-				["m", "RAM", "violet"],
-				["d", "Least free · GiB", "green"],
-			],
-			([k, t, color]) => {
-				const series = k === "c" ? h.series : gaps(h.points, k);
-				const format = k === "d" ? num : pct;
-				return panel(
-					t,
-					`<div class="pad"><div style="height:105px">${chart(
-						series.map((p) => p?.[k]),
-						color,
-						true,
-						series.map((p) => (p?.observed[k] ? new Date(p.observed[k]).toLocaleString() : "")),
-						format,
-					)}</div></div>`,
-					format(last[k]),
-				);
-			},
-		)
-	);
-}
 function hostSheet(i) {
 	const h = hosts[i];
 	const a = (D.work ?? []).filter((x) => x.h === h.h),
 		last = a.at(-1);
 	openSheet(
 		`<b>${e(h.h)}</b>`,
-		`<div id="hostDetails" data-index="${i}">${details(h)}</div>` +
-			(last
-				? `<div class="split"><small>${last.k} cores · last sample ${age(last.x)} ago</small>${pill("Hourly record", "muted")}</div>` +
+		last
+			? `<div class="split"><small>${last.k} cores · last sample ${age(last.x)} ago</small>${pill("Hourly record", "muted")}</div>` +
 					join(
 						[
 							["c", "CPU used", "blue"],
@@ -1615,14 +1462,14 @@ function hostSheet(i) {
 							);
 						},
 					)
-				: note(
-						(h.x ? `Heartbeat ${age(h.x)} ago` : "No heartbeat") +
-							" · " +
-							num(h.n ?? 0) +
-							" sessions · " +
-							num(h.r ?? 0) +
-							" reviews in 24h",
-					)),
+			: note(
+					(h.x ? `Heartbeat ${age(h.x)} ago` : "No heartbeat") +
+						" · " +
+						num(h.n ?? 0) +
+						" sessions · " +
+						num(h.r ?? 0) +
+						" reviews in 24h",
+				),
 	);
 }
 
@@ -1682,32 +1529,18 @@ function schedule() {
 	clearTimeout(timer);
 	if (!document.hidden) timer = setTimeout(() => refresh(), 60000);
 }
-function display([base, detail], recorded) {
-	const names = base.hosts ?? [];
-	if (JSON.stringify([...fleet.keys()]) !== JSON.stringify(names)) {
-		stopFleet();
-		fleet.clear();
-	}
+function display([base, detail]) {
 	D = {
 		...base.data,
 		...detail?.data,
 		...(detail ? { allRepos: base.data.repoSummary } : {}),
-		live: names,
-		interval: base.interval,
 	};
-	for (const name of names) {
-		const entry = fleet.get(name) ?? { history: [], live: [], status: "Connecting" };
-		if (recorded !== undefined) entry.historyFailed = !recorded;
-		if (recorded) entry.history = recorded.filter((r) => r.host === name);
-		fleet.set(name, entry);
-	}
 	asOf = Math.min(base.at, detail?.at ?? Infinity);
 	now = Date.now();
 	today = stamp(now);
 	dates = Array.from({ length: 30 }, (_, i) => stamp(now - (30 - i) * day));
 	index();
 	render();
-	void watchFleet();
 }
 async function refresh(navigate = false) {
 	request?.abort();
@@ -1732,13 +1565,9 @@ async function refresh(navigate = false) {
 			}
 		}
 		$("app").setAttribute("aria-busy", "true");
-		const loadHosts = view.page === "attention" || view.tab === "fleet";
-		const [results, recorded] = await Promise.all([
-			Promise.all(keys.map((key) => fetchData(`/dashboard/${key}`, controller.signal))),
-			loadHosts ? fetchData("/dashboard/hosts", controller.signal).catch(() => null) : undefined,
-		]);
+		const results = await Promise.all(keys.map((key) => fetchData(`/dashboard/${key}`, controller.signal)));
 		if (controller.signal.aborted || location.hash !== hash || $("drawer").classList.contains("open")) return;
-		display(results, recorded);
+		display(results);
 		keys.forEach((key, i) => {
 			cache.set(key, results[i]);
 		});
@@ -1768,7 +1597,6 @@ async function refresh(navigate = false) {
 }
 function navigate() {
 	closeSheet();
-	stopFleet();
 	$("tooltip").hidden = true;
 	scope = "";
 	filter = "active";
@@ -1777,13 +1605,8 @@ function navigate() {
 }
 window.addEventListener("hashchange", navigate);
 document.addEventListener("visibilitychange", () => {
-	if (document.hidden) {
-		clearTimeout(timer);
-		stopFleet();
-	} else {
-		void watchFleet();
-		void refresh();
-	}
+	if (document.hidden) clearTimeout(timer);
+	else void refresh();
 });
 function render(unavailable) {
 	const view = route(),

@@ -151,7 +151,6 @@ The result is a commit status on the exact head it judged.
 | [Nix](docs/nix.md) | `quest.lib.mkFlake` and `fmt` |
 | [Merge queue](docs/merge-queue.md) | Running `quest-land` |
 | [Telemetry](docs/telemetry.md) | Session records, `query`, and the self-hosted server |
-| [Host metrics](docs/host-metrics.md) | Publishing live host snapshots |
 | [Windows](docs/windows.md) | Native installation and removal |
 
 ## Contributing

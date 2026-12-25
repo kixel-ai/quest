@@ -28,13 +28,7 @@ import {
 	registerWaiting,
 } from "./commands/quest";
 import { registerAdvise, registerModels, registerReview } from "./commands/review";
-import {
-	registerHostMetrics,
-	registerImplementer,
-	registerQuery,
-	registerRecords,
-	registerWriter,
-} from "./commands/telemetry";
+import { registerImplementer, registerQuery, registerRecords, registerWriter } from "./commands/telemetry";
 import { heal } from "./quest/setup";
 
 /** Every command, in the order help lists them. */
@@ -60,7 +54,6 @@ const COMMANDS: ((cli: Cli) => void)[] = [
 	registerModels,
 	registerImplementer,
 	registerWriter,
-	registerHostMetrics,
 	registerQuery,
 	registerCi,
 	registerRecords,
@@ -87,10 +80,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	// Fresh clones and worktrees get the merge driver from whichever command runs first.
 	program.hook("preAction", (_program, action) => {
 		// `setup` and `hook` act on the user's settings, and every session waits on `hook`.
-		if (
-			action.parent !== program ||
-			!["init", "uninstall", "setup", "hook", "host-metrics", "upgrade"].includes(action.name())
-		)
+		if (action.parent !== program || !["init", "uninstall", "setup", "hook", "upgrade"].includes(action.name()))
 			heal(root());
 	});
 

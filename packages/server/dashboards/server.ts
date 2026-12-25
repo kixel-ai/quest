@@ -18,7 +18,6 @@ import {
 	workflowRedStreaks,
 } from "../src/health";
 import { type Connection, send } from "../src/shared/clickhouse";
-import { dashboardHosts, historySQL } from "./hosts";
 import { type Page, pages } from "./pages";
 import { defaults, parameters, type QueryId, queries } from "./queries";
 
@@ -37,12 +36,7 @@ const assets = new Map(
 const bootstrap = assets.get("/")?.body.match(/<script>([\s\S]*?)<\/script>/)?.[1];
 if (!bootstrap) throw new Error("missing dashboard bootstrap");
 const hash = createHash("sha256").update(bootstrap.replaceAll("\r\n", "\n")).digest("base64");
-async function browser() {
-	const build = await Bun.build({ entrypoints: [`${import.meta.dir}/ui/live.ts`], target: "browser", minify: true });
-	if (!build.success) throw new Error("dashboard bundle failed");
-	return build.outputs[0].text();
-}
-const defaultsHeaders = {
+const headers = {
 	"Cache-Control": "private, no-store",
 	"Content-Security-Policy": `default-src 'none'; script-src 'self' 'sha256-${hash}'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
 	"X-Content-Type-Options": "nosniff",
@@ -66,16 +60,7 @@ async function read(db: Connection, sql: string, params: Record<string, string> 
 }
 
 /** Serve only Access-authenticated GETs. Share even in-flight reads between open dashboards. */
-export function dashboard(verify: Verify, db: Connection, health: HealthConfig, now = Date.now, setting?: string) {
-	let bundle: Promise<string> | undefined;
-	const live = setting ? dashboardHosts(setting) : null;
-	const headers = {
-		...defaultsHeaders,
-		"Content-Security-Policy": defaultsHeaders["Content-Security-Policy"].replace(
-			"connect-src 'self'",
-			live ? `connect-src 'self' ${live.origin}` : "connect-src 'self'",
-		),
-	};
+export function dashboard(verify: Verify, db: Connection, health: HealthConfig, now = Date.now) {
 	const stall = health.queueStallMinutes ?? QUEUE_STALL_MINUTES;
 	type Entry = { expires: number; result: ReturnType<typeof load> };
 	const cache = new Map<string, Entry>();
@@ -214,22 +199,10 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 		const page = pathname.slice("/dashboard/".length) as Page;
 		const report = pathname.slice("/reports/".length) as QueryId;
 		const dataset = pathname.startsWith("/dashboard/") && Object.hasOwn(pages, page);
-		const grant = pathname === "/dashboard/grant";
-		const script = pathname === "/live.js";
-		const history = pathname === "/dashboard/hosts";
-		if (
-			!grant &&
-			!script &&
-			!history &&
-			!asset &&
-			!dataset &&
-			!(pathname.startsWith("/reports/") && Object.hasOwn(queries, report))
-		)
+		if (!asset && !dataset && !(pathname.startsWith("/reports/") && Object.hasOwn(queries, report)))
 			return text(404, "not found");
-		let email: Awaited<ReturnType<Verify>>;
 		try {
-			email = await verify(request);
-			if (!email) return text(401, "sign in through Cloudflare Access", headers);
+			if (!(await verify(request))) return text(401, "sign in through Cloudflare Access", headers);
 		} catch {
 			return text(503, "Access verification unavailable", headers);
 		}
@@ -239,43 +212,6 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 				headers: { ...headers, "Content-Type": `${asset.mime}; charset=utf-8` },
 			});
 		try {
-			if (script) {
-				bundle ??= browser().catch((error: unknown) => {
-					bundle = undefined;
-					throw error;
-				});
-				return new Response(await bundle, {
-					headers: {
-						...headers,
-						"Content-Type": "text/javascript; charset=utf-8",
-					},
-				});
-			}
-			const hosts = live?.viewers.get(email) ?? [];
-			if (grant) {
-				const requested = searchParams.getAll("host");
-				if (
-					!live ||
-					!requested.length ||
-					new Set(requested).size !== requested.length ||
-					!requested.every((h) => hosts.includes(h))
-				)
-					return text(403, "not authorized", headers);
-				try {
-					return json(200, await live.issue(requested, now()), headers);
-				} catch {
-					return text(503, "grant unavailable", headers);
-				}
-			}
-			if (history) {
-				const frames = hosts.length
-					? await read(db, historySQL, {
-							param_hosts: `[${hosts.map((h) => `'${h}'`).join(",")}]`,
-							output_format_json_quote_64bit_integers: "0",
-						})
-					: [];
-				return json(200, frames, headers);
-			}
 			if (dataset) {
 				const repo = page === "project" ? searchParams.get("repo") : "";
 				if (
@@ -310,11 +246,7 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 				}
 				const result = await item.result;
 				if (!result) return text(404, "unknown repository", headers);
-				return json(
-					200,
-					page === "attention" || page === "system/fleet" ? { ...result, hosts, interval: live?.interval } : result,
-					headers,
-				);
+				return json(200, result, headers);
 			}
 			if (!["1", "7", "30"].includes(searchParams.get("days") ?? defaults.days)) return text(400, "invalid window");
 			// Bound the visible slice even for high-cardinality reports. Keep the selected filters out of the cache.

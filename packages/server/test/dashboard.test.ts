@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { runInNewContext, SyntheticModule } from "node:vm";
 import { exportJWK, generateKeyPair, type JWTPayload, SignJWT } from "jose";
@@ -191,35 +191,6 @@ test("the CSP admits the bootstrap and failed or stalled imports show recovery a
 	}
 });
 
-test("a failed live build can be retried without restarting the dashboard", async () => {
-	const build = spyOn(Bun, "build").mockRejectedValueOnce(new Error("build failed"));
-	try {
-		expect((await get("/live.js")).status).toBe(503);
-		const retry = await get("/live.js");
-		expect(retry.status).toBe(200);
-		expect(retry.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
-		await retry.body?.cancel();
-	} finally {
-		build.mockRestore();
-	}
-});
-
-test("the dashboard module graph defers the live bundle", async () => {
-	const parser = new Bun.Transpiler({ loader: "js" });
-	const paths = new Set(["/dashboard.js"]);
-	const lazy = [];
-	for (const path of paths) {
-		const response = await get(path);
-		expect(response.status).toBe(200);
-		for (const dependency of parser.scanImports(await response.text())) {
-			if (dependency.kind === "dynamic-import") lazy.push(dependency.path);
-			else paths.add(dependency.path);
-		}
-	}
-	expect(paths.has("/live.js")).toBe(false);
-	expect(lazy).toContain("/live.js");
-});
-
 test("split views require Access and GET, and reject invalid selectors", async () => {
 	for (const page of [
 		"attention",
@@ -257,5 +228,4 @@ test("split views require Access and GET, and reject invalid selectors", async (
 		"system/constructor",
 	])
 		expect((await get(`/dashboard/${path}`)).status).toBe(404);
-	expect((await get("/dashboard/grant?host=unknown")).status).toBe(403);
 });

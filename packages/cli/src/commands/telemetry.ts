@@ -92,20 +92,6 @@ export function registerWriter(cli: Cli): void {
 		});
 }
 
-/** Register `quest host-metrics`. */
-export function registerHostMetrics(cli: Cli): void {
-	const { program, settle } = cli;
-	program
-		.command("host-metrics <config>")
-		.description("Publish live host snapshots over MoQ until interrupted, using a host JSON config")
-		.action((config: string) => {
-			settle(
-				import("../telemetry/host/publish").then(({ publish }) => publish(config)),
-				() => {},
-			);
-		});
-}
-
 /** Register `quest query`. */
 export function registerQuery(cli: Cli): void {
 	const { out, program, settle } = cli;

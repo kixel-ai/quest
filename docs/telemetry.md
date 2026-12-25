@@ -291,7 +291,7 @@ time and SHA-256 key (which hashes keyed variables by value) and, for units
 that ran, the batch finish time and whether they passed. Skipped units, units
 without a lookup, and passes with malformed reports or changed inputs carry
 no key. `quest records flush` samples no OS or cache-server metrics.
-Run [`quest host-metrics`](host-metrics.md) separately for live snapshots. A gate run's line also keeps
+A gate run's line also keeps
 `peakWorkingSetBytes`, the most a 500 ms sample saw its Linux scope hold less
 clean file-backed page cache (`active_file + inactive_file - file_dirty - file_writeback`;
 null for a run shorter than one sample or without a

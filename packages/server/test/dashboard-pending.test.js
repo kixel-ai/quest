@@ -15,40 +15,42 @@ async function render(hash, fixtures = {}) {
 		tooltip: {},
 	};
 	const reads = [];
-	await runInNewContext(
-		source.slice(source.indexOf("const art =")),
-		{
-			...display,
-			AbortController,
-			AbortSignal,
-			URLSearchParams,
-			location: { hash },
-			window: { ...events, scrollTo: noop },
-			document: { addEventListener: noop, body: { style: {} } },
-			$: (id) => elements[id],
-			setTimeout: noop,
-			clearTimeout: noop,
-			setInterval: noop,
-			clearInterval: noop,
-			fetch: async (path) => {
-				if (path === "/dashboard/hosts") return Response.json([]);
-				reads.push(path);
-				const page = path.slice("/dashboard/".length).split("?")[0];
-				const data = Object.fromEntries(Object.keys(pages[page]).map((key) => [key, []]));
-				return Response.json({
-					at: Date.now(),
-					hosts: ["build"],
-					interval: 5000,
-					data: { ...data, ...fixtures[page] },
-				});
-			},
+	await runInNewContext(source.slice(source.indexOf("const art =")), {
+		...display,
+		AbortController,
+		AbortSignal,
+		URLSearchParams,
+		location: { hash },
+		window: { ...events, scrollTo: noop },
+		document: { addEventListener: noop, body: { style: {} } },
+		$: (id) => elements[id],
+		setTimeout: noop,
+		clearTimeout: noop,
+		setInterval: noop,
+		clearInterval: noop,
+		fetch: async (path) => {
+			reads.push(path);
+			const page = path.slice("/dashboard/".length).split("?")[0];
+			const data = Object.fromEntries(Object.keys(pages[page]).map((key) => [key, []]));
+			return Response.json({
+				at: Date.now(),
+				data: { ...data, ...fixtures[page] },
+			});
 		},
-		{ importModuleDynamically: () => new Promise(() => {}) },
-	);
+	});
 	expect(elements.status.innerHTML).toBeUndefined();
 	expect(elements.app.innerHTML.includes("Loading…")).toBe(false);
 	return { html: elements.app.innerHTML, reads };
 }
+
+test("Fleet draws host cards from hourly hardware samples", async () => {
+	const { html } = await render("#system/fleet", {
+		"system/fleet": { work: [{ h: "build", x: new Date().toISOString(), c: 40, m: 75, d: 12, f: 30, k: 8 }] },
+	});
+	expect(html).toContain("Hourly");
+	expect(html).toContain("75%");
+	expect(html).toContain("12 GiB");
+});
 
 test("every tab renders on empty data from its own reads", async () => {
 	const tabs = Object.entries(display.sections).flatMap(([page, sections]) =>
