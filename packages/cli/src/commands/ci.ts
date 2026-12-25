@@ -93,6 +93,23 @@ export function registerGate(cli: Cli): void {
 		});
 }
 
+/** Add `--unit`'s `<name>` or `<task>:<name>` to `previous`, by task, a bare name under null. */
+function unitOption(value: string, previous: Map<string | null, Set<string>> = new Map()) {
+	const colon = value.indexOf(":");
+	const [task, unit] = colon < 0 ? [null, value] : [value.slice(0, colon), value.slice(colon + 1)];
+	if (task === "" || unit === "") throw new InvalidArgumentError("expected <name> or <task>:<name>");
+	return previous.set(task, (previous.get(task) ?? new Set()).add(unit));
+}
+
+/** Add `--env`'s `<task>:<NAME>=<VALUE>` to `previous`, by task and name. Its errors never print the value. */
+function envOption(value: string, previous: Map<string, Map<string, string>> = new Map()) {
+	const [, task, name, text] = /^([A-Za-z0-9][\w-]*):([A-Za-z_]\w*)=(.*)$/s.exec(value) ?? [];
+	if (task === undefined) throw new UsageError("--env expects <task>:<NAME>=<VALUE>");
+	const scoped = previous.get(task) ?? new Map<string, string>();
+	if (scoped.has(name!)) throw new UsageError(`--env sets ${task}:${name} twice`);
+	return previous.set(task, scoped.set(name!, text!));
+}
+
 /** Register `quest test`. */
 export function registerTest(cli: Cli): void {
 	const { out, outcome, program, root, warn } = cli;
@@ -116,9 +133,12 @@ export function registerTest(cli: Cli): void {
 		.addOption(new Option("--tier <tier>", "The tier to run").choices(TASK_TIERS).default("pr"))
 		.addOption(new Option("--all", "Run every test of the tier, whatever changed").conflicts("base"))
 		.addOption(
-			new Option("--unit <name>", "Run exactly this crate or package instead of diffing (repeatable)")
-				.argParser((value: string, previous: string[] = []) => [...previous, nonEmpty(value)])
-				.conflicts(["all", "base", "query", "unitsEmpty"]),
+			new Option(
+				"--unit <name>",
+				"Run exactly this crate or package instead of diffing; <task>:<name> narrows that task alone (repeatable)",
+			)
+				.argParser(unitOption)
+				.conflicts(["query", "unitsEmpty"]),
 		)
 		.addOption(
 			new Option("--units-empty", "Select no workspace units and run nothing").conflicts(["all", "base", "query"]),
@@ -128,6 +148,17 @@ export function registerTest(cli: Cli): void {
 			"Run this test or setup step whatever its tier or the change, which still picks a workspace task's units (repeatable)",
 			(value: string, previous: string[]) => [...previous, value],
 			[],
+		)
+		.option(
+			"--skip <task>",
+			"Leave out this test or setup step, which no other picked task may run after (repeatable)",
+			(value: string, previous: string[]) => [...previous, value],
+			[],
+		)
+		.addOption(
+			new Option("--env <task:NAME=VALUE>", "Set this variable in one task's process and cache key alone (repeatable)")
+				.argParser(envOption)
+				.conflicts("query"),
 		)
 		.option(
 			"--tag <tag>",
@@ -152,7 +183,7 @@ export function registerTest(cli: Cli): void {
 			new Option(
 				"--explain-key <task>",
 				"Print a hash of each part of this task's cache key instead of running it",
-			).conflicts(["query", "only", "tag", "unitsEmpty", "report", "cache"]),
+			).conflicts(["query", "only", "skip", "tag", "unitsEmpty", "report", "cache"]),
 		)
 		.option("--report <dir>", "Copy each task's JUnit XML and metrics into <dir>/<task>/")
 		.option("--no-cache", "Run every task, taking and recording no cached pass")
@@ -162,9 +193,11 @@ export function registerTest(cli: Cli): void {
 			(options: {
 				tier: TaskTier;
 				all?: boolean;
-				unit?: string[];
+				unit?: Map<string | null, Set<string>>;
 				unitsEmpty?: boolean;
 				only: string[];
+				skip: string[];
+				env?: Map<string, Map<string, string>>;
 				tag: string[];
 				base?: string;
 				os: Host[];
@@ -177,13 +210,27 @@ export function registerTest(cli: Cli): void {
 				localCache: boolean;
 				remoteCache: boolean;
 			}) => {
+				const { unit, unitsEmpty } = options;
+				const units = unitsEmpty ? new Set<string>() : unit?.get(null);
+				const taskUnits = new Map([...(unit ?? [])].flatMap(([task, names]) => (task === null ? [] : [[task, names]])));
+				if (unit?.has(null)) {
+					// Only a bare name replaces the whole run's selection.
+					if (taskUnits.size > 0)
+						throw new UsageError("--unit <name> cannot be used with --unit <task>:<name>; give each its task");
+					for (const flag of ["all", "base"] as const)
+						if (options[flag] !== undefined)
+							throw new UsageError(`--unit <name> cannot be used with --${flag}; --unit <task>:<name> can`);
+				}
 				outcome.pending = runTests(
 					{
 						root: root(),
 						tier: options.tier,
 						all: options.all ?? false,
-						units: options.unitsEmpty || options.unit ? new Set(options.unit) : undefined,
+						units,
+						taskUnits,
+						environment: options.env,
 						only: options.only.length === 0 ? null : options.only,
+						skip: options.skip,
 						tags: options.tag.length === 0 ? null : [...new Set(options.tag)],
 						base: options.base,
 						os: options.os.length === 0 ? [nativeOs()] : [...new Set(options.os)],

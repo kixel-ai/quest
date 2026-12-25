@@ -32,6 +32,7 @@ import {
 	taskNamesFit,
 	unitMatches,
 	unitNameSegment,
+	variableProblem,
 } from "@kixel-ai/quest-core";
 import { GitError, git } from "../sys/git";
 import { cancelled, follow, interrupts, requested, signalGroup } from "../sys/interrupt";
@@ -88,8 +89,14 @@ export interface TestOptions {
 	all: boolean;
 	/** Exact workspace members, even an empty set, in place of diff selection. */
 	units?: ReadonlySet<string>;
+	/** Exact members of these workspace tasks alone, by task, leaving every other task's selection as it is. */
+	taskUnits?: ReadonlyMap<string, ReadonlySet<string>>;
+	/** Variables set over these tasks' `environment`, by task and name, reaching no other task's process or digest. */
+	environment?: ReadonlyMap<string, ReadonlyMap<string, string>>;
 	/** Run these tasks whatever their tier or the change, or null to pick by tier. */
 	only: string[] | null;
+	/** Leave these tasks out, failing when another selected task runs after one. */
+	skip?: string[];
 	/** Keep only the picked tests carrying any of these tags, or null for all. */
 	tags: string[] | null;
 	/** The ref to diff against, or undefined for the one `resolveBase` finds offline. */
@@ -501,6 +508,8 @@ function explainKey(name: string, key: { digest: string; material: KeyMaterial }
 		lines.push([part, value === undefined ? "unset" : digest(value)]);
 		if (part === "variables")
 			for (const [variable, text] of key.material.variables) lines.push([`${part}:${variable}`, digest(text)]);
+		if (part === "environment")
+			for (const [variable, text] of key.material.environment) lines.push([`${part}:${variable}`, digest(text)]);
 		if (part === "cargoConfig")
 			for (const [origin, ...config] of key.material.cargoConfig) lines.push([`${part}:${origin}`, digest(config)]);
 	}
@@ -521,6 +530,14 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	}
 	const top = git(options.root, ["rev-parse", "--show-toplevel"]);
 	const manifest = readManifest(top);
+	for (const [name, scoped] of options.environment ?? []) {
+		const task = manifest.tasks.find((each) => each.name === name);
+		if (task === undefined) throw new Error(`--env ${name}: ${MANIFEST_FILE} declares no such test or setup step`);
+		for (const variable of scoped.keys()) {
+			const problem = variableProblem(task, variable);
+			if (problem !== null) throw new Error(`--env ${name}:${variable}: ${problem}`);
+		}
+	}
 	let base: string | null = null;
 	let changed: string[] | null = null;
 	if (!options.all && options.units === undefined) {
@@ -542,9 +559,24 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const baseParsed = baseText === null ? null : parseQuestManifest(baseText);
 	const baseManifest = baseParsed?.ok ? baseParsed.manifest : null;
 	const pick = (os: Host[], only: string[] | null) =>
-		pickTasks(manifest, { tier: options.tier, only, tags: options.tags, changed, base: baseManifest, os });
+		pickTasks(manifest, {
+			tier: options.tier,
+			only,
+			skip: options.skip,
+			tags: options.tags,
+			changed,
+			base: baseManifest,
+			os,
+		});
 	// Checks --only against every requested operating system at once.
-	const tasks = pick(options.os, options.only);
+	const picked = pick(options.os, options.only);
+	// Set only now, since a variable given for this run is no change to the task's declaration.
+	const tasks = picked.map((task): ManifestTask => {
+		const scoped = options.environment?.get(task.name);
+		return scoped === undefined
+			? task
+			: { ...task, environment: { ...task.environment, ...Object.fromEntries(scoped) } };
+	});
 	const prerequisites = new Set(tasks.flatMap((task) => task.after));
 	if (options.units !== undefined) {
 		if (tasks.length === 0) throw new Error("explicit units need a workspace task");
@@ -558,6 +590,15 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			io.stderr("quest: no unit to run\n");
 			return 0;
 		}
+	}
+	for (const name of options.taskUnits?.keys() ?? []) {
+		const refuse = (why: string) => new Error(`cannot select units of ${name}: ${why}`);
+		if (!manifest.tasks.some((task) => task.name === name))
+			throw refuse(`${MANIFEST_FILE} declares no test or setup step of that name`);
+		const task = tasks.find((each) => each.name === name);
+		if (task === undefined) throw refuse("this run does not select it; name it with --only");
+		if (task.workspace === null) throw refuse("it has no workspace");
+		if (prerequisites.has(name)) throw refuse("another selected task needs it in full");
 	}
 	if (options.query) {
 		// Each operating system picks its own tasks, and what they run after.
@@ -661,7 +702,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 
 	// Cargo's crate graph belongs to the toolchain that reported it. The host has its own graph too.
 	const workspaces = new Map<string | null, CargoWorkspace>();
-	for (const cargo of tasks) {
+	// Read as declared, without this run's --env, since every Cargo task in the shell shares it.
+	for (const cargo of picked) {
 		if (cargo.workspace !== "cargo" || workspaces.has(cargo.devShell)) continue;
 		const metadata = ["cargo", "metadata", "--locked", "--all-features", "--format-version", "1"];
 		// The cache's digests read it, so it comes from the shell they name, in the environment a Cargo task gets: its
@@ -741,7 +783,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			if (!all.some((member) => member.name === name))
 				throw new Error(`${MANIFEST_FILE}: ${task.name} unit_inputs names unknown unit ${name}`);
 		const members = all.filter((member) => !task.excludeUnits.some((pattern) => unitMatches(pattern, member.name)));
-		const explicit = prerequisites.has(task.name) ? undefined : options.units;
+		const explicit = prerequisites.has(task.name) ? undefined : (options.units ?? options.taskUnits?.get(task.name));
 		let selected: WorkspaceMember[] = members;
 		if (explicit !== undefined) {
 			for (const name of explicit)

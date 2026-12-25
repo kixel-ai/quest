@@ -86,7 +86,7 @@ the run uses the cache, runs directly in that merged environment, without
 entering the shell again, so it gets the toolchain its digest names even inside
 a stale entered shell. A keyed task gets:
 
-- its `environment`, `QUEST_TIER`, `QUEST_BASE`, and, for a workspace task,
+- its `environment` and `--env` variables, `QUEST_TIER`, `QUEST_BASE`, and, for a workspace task,
   `QUEST_UNITS` and `QUEST_CARGO_PACKAGES` or `QUEST_BUN_FILTERS`
 - the caller's `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `CI` (unless `ci = false`), `RUSTFLAGS`,
   `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`,
@@ -127,7 +127,7 @@ runs every task and records nothing.
 The digest a pass is recorded under covers:
 
 - the derivation of the task's `dev_shell`, from `nix path-info --derivation`
-- the task's `run`, `environment`, and report paths, and the host's OS and CPU
+- the task's `run`, `environment` with its `--env` variables, and report paths, and the host's OS and CPU
 - the caller's keyed variables above
 - the name and text of each Cargo configuration file, keyed by its origin at
   the repository root, its distance above the root, or its place in Cargo
@@ -161,10 +161,11 @@ after it.
 When two hosts miss each other's passes, run `quest test --explain-key <task>`
 on each and `diff` the output. Without running a task or reading a pass, it
 prints `<unit> <part> <hash>` for the digest and each part of it, with a line
-for each keyed variable (`variables:RUSTFLAGS`) and Cargo configuration file
+for each keyed variable (`variables:RUSTFLAGS`), `environment` or `--env`
+variable (`environment:NEXTEST_PROFILE`), and Cargo configuration file
 (`cargoConfig:home:config.toml`), and `<unit> uncached <reason>` for each reason
 it is not cached. When `after` differs, explain the tasks it runs after. Pass `--all`
-or the same `--unit`s on both, since a Cargo batch's digest covers its
+or the same `--unit`s, and the same `--env`s, on both, since a Cargo batch's digest covers its
 selection. It prints no value, but a short one can be guessed from its hash.
 
 The digest leaves out `QUEST_TIER` and `QUEST_BASE`, so a pass holds across

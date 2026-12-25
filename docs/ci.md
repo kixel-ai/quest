@@ -74,6 +74,9 @@ quest test --tier nightly --all            # every nightly test for this host
 quest test --only test                     # one test, whatever its tier
 quest test --only test --all               # every unit of a workspace test
 quest test --only test --unit parser --unit cli  # exactly these two crates
+quest test --all --unit test:parser        # every pr test, with one of them narrowed to one crate
+quest test --only test --env test:NEXTEST_PROFILE=ci   # a variable for one task alone
+quest test --tier gate --skip e2e          # the affected gate tests but one
 quest test --only test --units-empty       # an empty selection from a change router
 quest test --tier gate --tag check         # the affected gate tests tagged check
 quest test --no-cache                      # run every test, taking no cached pass
@@ -98,7 +101,9 @@ can declare `tags`, a non-empty list of distinct labels. Setup steps cannot.
 `--tag` filters the selection (including `--only`) to tests matching any
 requested tag, then adds their prerequisites even if untagged. Repeat
 `--tag` to match more labels. Each tag must appear on at least one test in
-`quest.toml` or the command fails. A change to `quest.toml`'s
+`quest.toml` or the command fails. `--skip` leaves a named test or setup step
+out, with `--query` too. The command fails if `--only` also names it, or if
+another selected task runs after it. A change to `quest.toml`'s
 `[repo]` table, or to a path `invalidate_all` matches, selects every test of the
 tier, as does any change to `quest.toml` when the base has no valid one. A change to a `[tests.<name>]`
 or `[setup.<name>]` table selects that task and those that run after it, whatever their
@@ -125,6 +130,27 @@ so don't also name them with `--only`. For an empty set, pass `--units-empty`
 with the same workspace targets. Quest validates the targets, then exits
 successfully with `no unit to run`, skipping prerequisites too.
 Neither form combines with `--all`, `--base` or `--query`.
+
+To narrow some tasks of a larger run, repeat `--unit <task>:<name>`. Each named
+task runs exactly its units, and every other task keeps its usual selection by
+diff or `--all`, so one invocation can own every setup step:
+
+```sh
+quest test --only rs --only app --unit rs:ops --env rs:NEXTEST_PROFILE=ops
+```
+
+The run must already select the task, so name it with `--only` when the change
+may not reach it. It must be a workspace task that no other selected task runs
+after. This form combines with `--base` and `--all`, but not with a bare
+`--unit <name>`, `--units-empty`, or `--query`.
+
+`--env <task>:<NAME>=<VALUE>` sets a variable over that task's `environment`
+for this run, following the same rules. Only that task's process and cache key
+see it, plus the keys of tasks that run after it, while a variable
+exported to `quest test` can reach every task. A task the run doesn't select
+ignores its variables. `cargo metadata`, which tasks share, doesn't see them
+either. The value is visible in the host's process list, so pass credentials
+through `pass` instead.
 
 On a workspace task, `unit_inputs` maps exact member names to extra
 repository-relative patterns. A matching file selects that unit and its

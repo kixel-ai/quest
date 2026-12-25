@@ -253,6 +253,7 @@ export {
 	type TaskPick,
 	type TaskTier,
 	unitMatches,
+	variableProblem,
 	WORKSPACE_LOCKS,
 	WORKSPACE_SHARED,
 	type WorkspaceKind,

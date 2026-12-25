@@ -699,6 +699,50 @@ run = "e2e"
 	expect(() => picked({ tags: ["chek"] })).toThrow("quest.toml: no test is tagged chek");
 });
 
+test("skip drops a task and what only it needed, failing on a name it cannot honor", () => {
+	const skippable = manifest(`
+[setup.gen]
+run = "gen"
+
+[tests.build]
+tier = "pr"
+run = "build"
+after = ["gen"]
+
+[tests.unit]
+tier = "pr"
+run = "unit"
+after = ["build"]
+
+[tests.lint]
+tier = "pr"
+run = "lint"
+paths = ["src/"]
+`);
+	const picked = (skip: string[], over: Partial<TaskPick> = {}) =>
+		pickTasks(skippable, {
+			tier: "pr",
+			only: null,
+			skip,
+			tags: null,
+			changed: null,
+			base: null,
+			os: ["linux"],
+			...over,
+		}).map((task) => task.name);
+	expect(picked([])).toEqual(["gen", "build", "unit", "lint"]);
+	expect(picked(["lint"])).toEqual(["gen", "build", "unit"]);
+	expect(picked(["unit"])).toEqual(["gen", "build", "lint"]);
+	expect(picked(["gen", "build", "unit"])).toEqual(["lint"]);
+	expect(picked(["lint"], { changed: ["src/a"] })).toEqual(["gen", "build", "unit"]);
+	expect(picked(["gen"], { only: ["lint"] })).toEqual(["lint"]);
+	expect(() => picked(["build"])).toThrow("cannot skip build: unit runs after it");
+	// Through a test between them too.
+	expect(() => picked(["gen"], { only: ["unit"] })).toThrow("cannot skip gen: build runs after it");
+	expect(() => picked(["lint"], { only: ["lint"] })).toThrow("cannot both request and skip lint");
+	expect(() => picked(["lnt"])).toThrow("quest.toml declares no test or setup step named lnt");
+});
+
 test("tags are a non-empty list of distinct labels on a test, never a setup step", () => {
 	expect(
 		problems(`

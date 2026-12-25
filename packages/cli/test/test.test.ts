@@ -2200,7 +2200,7 @@ test.if(posix)(
 		expect(existsSync(join(base.XDG_CACHE_HOME!, "quest", "tasks"))).toBe(false);
 		expect(Object.keys(first)).toEqual(
 			[
-				...["digest", "version", "system", "cpu", "shell", "run", "environment"],
+				...["digest", "version", "system", "cpu", "shell", "run", "environment", "environment:MODE"],
 				...["variables", "variables:NEXTEST_PROFILE", "variables:RUSTFLAGS"],
 				...["cargoConfig", "cargoConfig:home:config.toml", "junit", "metrics", "unit", "files", "after"],
 			].map((part) => `test ${part}`),
@@ -2730,14 +2730,150 @@ test.if(posix)("explicit units skip the diff and run only the named packages wit
 			expect(bad.stdout).toBe("");
 		}
 		expect((await cli("--unit", "c")).stderr).toContain("lint");
-		for (const flag of ["--all", "--units-empty", "--query"]) {
-			const conflict = await js("--unit", "c", flag);
+		for (const flags of [["--all"], ["--base", "main"], ["--units-empty"], ["--query"], ["--unit", "js:c"]]) {
+			const conflict = await js("--unit", "c", ...flags);
+			const flag = flags[0]!;
 			expect(conflict.code).not.toBe(0);
 			expect(conflict.stderr).toContain(flag);
 		}
 	} finally {
 		process.env.PATH = previous;
 	}
+});
+
+/** A Cargo workspace test over crates `a` and `b`, a setup step before it, and two tests outside the workspace. */
+function scopedRepository(): string {
+	const dir = repository({
+		"flake.nix": "{}",
+		"Cargo.toml": "",
+		"Cargo.lock": "",
+		"a/Cargo.toml": "",
+		"b/Cargo.toml": "",
+		"quest.toml": `[setup.prep]\nrun = "echo prep"\n
+[tests.rs]\ntier = "pr"\nworkspace = "cargo"\nafter = ["prep"]\nenvironment = { MODE = "declared" }
+run = 'echo $QUEST_UNITS $MODE $FILTER'\n
+[tests.app]\ntier = "pr"\nafter = ["prep"]\nrun = 'echo app $MODE $FILTER'\n
+[tests.lint]\ntier = "pr"\nrun = "echo lint"\nci = false\n`,
+	});
+	writeFileSync(join(dir, ".git", "stub-metadata.json"), metadata(dir, { a: {}, b: {} }));
+	return dir;
+}
+
+/** Runs the CLI in `dir` with stub programs and a cache of its own. */
+function scopedCli(dir: string) {
+	const { bin, log } = stubs();
+	const cache = tempDir();
+	return async (...args: string[]) => {
+		const previous = { PATH: process.env.PATH, XDG_CACHE_HOME: process.env.XDG_CACHE_HOME };
+		Object.assign(process.env, { PATH: `${bin}:${previous.PATH}`, XDG_CACHE_HOME: cache });
+		let stdout = "";
+		let stderr = "";
+		try {
+			const code = await main(["--root", dir, "test", ...args], {
+				stdout: (text) => {
+					stdout += text;
+				},
+				stderr: (text) => {
+					stderr += text;
+				},
+			});
+			return { code, stdout, stderr, log };
+		} finally {
+			process.env.PATH = previous.PATH;
+			if (previous.XDG_CACHE_HOME === undefined) delete process.env.XDG_CACHE_HOME;
+			else process.env.XDG_CACHE_HOME = previous.XDG_CACHE_HOME;
+		}
+	};
+}
+
+test.if(posix)("scoped units narrow one task while the rest of the run keeps its selection", async () => {
+	const dir = scopedRepository();
+	const cli = scopedCli(dir);
+	const all = await cli("--no-cache", "--all", "--unit", "rs:b");
+	expect(all.code, all.stderr).toBe(0);
+	expect(ran(all)).toEqual(["app  | app", "lint | lint", "prep | prep", "rs   | b declared"]);
+	const only = await cli("--no-cache", "--only", "rs", "--only", "app", "--unit", "rs:b", "--base", "main");
+	expect(ran(only), only.stderr).toEqual(["app  | app", "prep | prep", "rs   | b declared"]);
+
+	for (const [args, message] of [
+		[["--unit", "nope:a"], "cannot select units of nope: quest.toml declares no test"],
+		[["--unit", "rs:nope"], "--unit nope: unknown or excluded unit of rs"],
+		[["--unit", "app:a"], "cannot select units of app: it has no workspace"],
+		[["--only", "app", "--unit", "rs:a"], "cannot select units of rs: this run does not select it"],
+		[["--unit", "rs:"], "expected <name> or <task>:<name>"],
+		[["--unit", ":a"], "expected <name> or <task>:<name>"],
+	] as const) {
+		const bad = await cli("--no-cache", ...(args[0] === "--only" ? [] : ["--all"]), ...args);
+		expect(bad.code, message).not.toBe(0);
+		expect(bad.stderr).toContain(message);
+		expect(bad.stdout).toBe("");
+	}
+	const manifest = readFileSync(join(dir, "quest.toml"), "utf8");
+	write(dir, { "quest.toml": `${manifest}\n[tests.e2e]\ntier = "pr"\nrun = "echo e2e"\nafter = ["rs"]\n` });
+	expect((await cli("--no-cache", "--all", "--unit", "rs:a")).stderr).toContain(
+		"cannot select units of rs: another selected task needs it in full",
+	);
+});
+
+test.if(posix)("a scoped variable reaches one task's process and digest, never a sibling's", async () => {
+	const dir = scopedRepository();
+	const cli = scopedCli(dir);
+	const go = (...args: string[]) => cli("--no-remote-cache", "--all", "--unit", "rs:a", ...args);
+	expect(ran(await go())).toEqual(["app  | app", "lint | lint", "prep | prep", "rs   | a declared"]);
+	const scoped = ["--env", "rs:FILTER=x:y=z", "--env", "rs:MODE=given"];
+	const changed = await go(...scoped);
+	expect(ran(changed), changed.stderr).toEqual(["prep | prep", "rs   | a given x:y=z"]);
+	expect(changed.stderr).toContain("quest: cached (hit) app\n");
+	expect(ran(await go(...scoped))).toEqual([]);
+	expect(ran(await go())).toEqual([]);
+
+	const explain = async (task: string, ...args: string[]) => {
+		const out = await cli("--explain-key", task, "--all", ...args);
+		expect(out.code, out.stderr).toBe(0);
+		expect(out.stdout + out.stderr).not.toContain("hidden");
+		return explained(out);
+	};
+	const hidden = ["--env", "rs:FILTER=hidden"];
+	const [before, after] = [await explain("rs"), await explain("rs", ...hidden)];
+	const parts = Object.keys(after).filter((part) => before[part] !== after[part]);
+	expect(parts).toEqual(["rs digest", "rs environment", "rs environment:FILTER", "rs:a digest", "rs:b digest"]);
+	expect(await explain("app", ...hidden)).toEqual(await explain("app"));
+
+	for (const [args, message] of [
+		[["--env", "nope:A=hidden"], "--env nope: quest.toml declares no such test or setup step"],
+		[["--env", "rs:QUEST_UNITS=hidden"], "quest test sets `QUEST_UNITS` itself"],
+		[["--env", "lint:CI=hidden"], "`ci = false` strips `CI`"],
+		[["--env", "A=hidden"], "--env expects <task>:<NAME>=<VALUE>"],
+		[["--env", ":A=hidden"], "--env expects <task>:<NAME>=<VALUE>"],
+		[["--env", "rs:1A=hidden"], "--env expects <task>:<NAME>=<VALUE>"],
+		[["--env", "rs:A=hidden", "--env", "rs:A=hidden"], "--env sets rs:A twice"],
+		[["--env", "rs:A=1", "--query"], "cannot be used with"],
+	] as const) {
+		const bad = await cli("--all", ...args);
+		expect(bad.code, message).not.toBe(0);
+		expect(bad.stderr).toContain(message);
+		expect(bad.stderr).not.toContain("hidden");
+	}
+});
+
+test.if(posix)("skip leaves a task out of a run and of a query", async () => {
+	const cli = scopedCli(scopedRepository());
+	const run = await cli("--no-cache", "--all", "--skip", "rs", "--skip", "lint");
+	expect(ran(run), run.stderr).toEqual(["app  | app", "prep | prep"]);
+	const query = await cli("--all", "--skip", "rs", "--query", "--os", "linux", "--os", "macos");
+	const names = JSON.parse(query.stdout).include.map(({ task, os }: { task: string; os: string }) => `${os} ${task}`);
+	expect(names).toEqual(["linux", "macos"].flatMap((os) => ["prep", "app", "lint"].map((task) => `${os} ${task}`)));
+	for (const [args, message] of [
+		[["--skip", "nope"], "declares no test or setup step named nope"],
+		[["--skip", "prep"], "cannot skip prep: rs runs after it"],
+		[["--skip", "rs", "--only", "rs"], "cannot both request and skip rs"],
+	] as const)
+		for (const mode of [[], ["--query"]]) {
+			const bad = await cli("--all", ...mode, ...args);
+			expect(bad.code).toBe(1);
+			expect(bad.stderr).toContain(message);
+			expect(bad.stdout).toBe("");
+		}
 });
 
 test.if(posix)("unit_inputs selects and invalidates just the JS package and its dependents", async () => {

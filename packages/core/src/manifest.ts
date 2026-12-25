@@ -467,6 +467,19 @@ export function autoMergeOptOut(text: string | null): string | null {
 	return parsed.manifest.repo.autoMerge ? null : `the base's ${MANIFEST_FILE} sets [repo] auto_merge = false`;
 }
 
+/** Why a command cannot set the variable `name` in its environment, or null when it can. */
+const nameProblem = (name: string, reserved: readonly string[]): string | null =>
+	!VARIABLE.test(name)
+		? `\`${name}\` is not a variable name`
+		: reserved.includes(name)
+			? `quest test sets \`${name}\` itself`
+			: null;
+
+/** Why `task` cannot take the variable `name` over its `environment`, or null when it can. */
+export function variableProblem(task: ManifestTask, name: string): string | null {
+	return nameProblem(name, RESERVED) ?? (!task.ci && name.toUpperCase() === "CI" ? "`ci = false` strips `CI`" : null);
+}
+
 /** The keys a task and `[fmt]` share: its script, whether it runs in Nix, where, and with what variables. */
 function readCommand(
 	read: Reader,
@@ -496,8 +509,8 @@ function readCommand(
 		if (!isTable(table.environment)) read.problem(field("environment"), "expected a table of strings");
 		else
 			for (const [key, value] of Object.entries(table.environment)) {
-				if (!VARIABLE.test(key)) read.problem(field("environment"), `\`${key}\` is not a variable name`);
-				else if (reserved.includes(key)) read.problem(field("environment"), `quest test sets \`${key}\` itself`);
+				const problem = nameProblem(key, reserved);
+				if (problem !== null) read.problem(field("environment"), problem);
 				if (typeof value !== "string") read.problem(field("environment"), `\`${key}\` is not a string`);
 				else environment[key] = value;
 			}
@@ -884,6 +897,8 @@ export interface TaskPick {
 	tier: TaskTier;
 	/** The tests and setup steps to run whatever their tier or the change, or null to pick tests by tier. */
 	only: readonly string[] | null;
+	/** The tests and setup steps to leave out, which no picked task may run after. */
+	skip?: readonly string[];
 	/** Keep only the picked tasks carrying any of these tags, before adding what they run after, or null for all. */
 	tags: readonly string[] | null;
 	/** The paths the change touched, both sides of a rename included, or null to pick every task of the tier. */
@@ -986,16 +1001,23 @@ export function reachedPaths(
  * A setup step is never picked on its own: its inputs reach only the tests that run after it. A change to the
  * manifest's `[repo]` table or an `invalidate_all` path picks every test of the tier, one to a task's declaration picks
  * that task and its consumers, and one to `flake.nix`, `flake.lock`, or a `[repo] shell` path picks every Nix task.
- * Throws when `only` names a missing or unsupported task or a requested tag matches no test in the manifest.
+ * Throws when `only` or `skip` names a missing task, `only` an unsupported or skipped one, a picked task runs after a
+ * skipped one, or a requested tag matches no test in the manifest.
  */
 export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 	const byName = new Map(manifest.tasks.map((task) => [task.name, task]));
 	const runsHere = (task: ManifestTask) => task.os.some((host) => pick.os.includes(host));
+	const declared = (name: string): ManifestTask => {
+		const task = byName.get(name);
+		if (task === undefined) throw new Error(`${MANIFEST_FILE} declares no test or setup step named ${name}`);
+		return task;
+	};
+	const skipped = new Set((pick.skip ?? []).map((name) => declared(name).name));
 	let chosen: ManifestTask[];
 	if (pick.only !== null) {
 		chosen = pick.only.map((name) => {
-			const task = byName.get(name);
-			if (task === undefined) throw new Error(`${MANIFEST_FILE} declares no test or setup step named ${name}`);
+			const task = declared(name);
+			if (skipped.has(name)) throw new Error(`cannot both request and skip ${name}`);
 			if (!runsHere(task)) throw new Error(`task ${name} runs only on ${task.os.join(", ")}`);
 			return task;
 		});
@@ -1019,12 +1041,16 @@ export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 		if (unknown.length > 0) throw new Error(`${MANIFEST_FILE}: no test is tagged ${unknown.join(", ")}`);
 		chosen = chosen.filter((task) => task.tags.some((tag) => tags.includes(tag)));
 	}
+	chosen = chosen.filter((task) => !skipped.has(task.name));
 	// Add prerequisites after picking affected tasks so one consumer's prerequisites cannot select its siblings.
 	const wanted = new Set<string>();
 	const add = (task: ManifestTask) => {
 		if (wanted.has(task.name)) return;
 		wanted.add(task.name);
-		for (const name of task.after) add(byName.get(name)!);
+		for (const name of task.after) {
+			if (skipped.has(name)) throw new Error(`cannot skip ${name}: ${task.name} runs after it`);
+			add(byName.get(name)!);
+		}
 	};
 	for (const task of chosen) add(task);
 	const ordered: ManifestTask[] = [];
