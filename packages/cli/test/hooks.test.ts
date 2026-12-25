@@ -582,6 +582,7 @@ test("Claude's Bash hook names each session-naming quest call in place, denies o
 		`${USER_ASKED} quest review@; echo done`,
 		"echo $(quest implementer@)",
 		'echo "$(quest implementer@)" && quest review@ | tail',
+		"quest review --responses <(printf 'F1: fixed')@ 2> >(tee log) | tail",
 		"cd repo\nquest implementer@\nquest review \\\n  --new@ 2>&1 | tail\n",
 		"bun run --silent quest records route --size S@ | cat",
 		"~/.nix-profile/bin/quest review@ 2>&1 | tail -5",

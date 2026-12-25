@@ -237,7 +237,7 @@ function skipBodies(script: string, at: number, heredocs: Heredoc[]): number {
 export interface SimpleCommand {
 	argv: string[];
 	end: number;
-	/** Whether it runs inside a command substitution rather than at the script's top level. */
+	/** Whether it runs inside a command or process substitution rather than at the script's top level. */
 	nested: boolean;
 	/** Its last stdin redirection: a file `<` names, or text a here-document or here-string gives; none when inherited. */
 	stdin?: { file: string } | "text";
@@ -245,7 +245,7 @@ export interface SimpleCommand {
 
 /**
  * The simple commands of a shell script. Redirections and their targets, here-document bodies, and comments are
- * dropped; text inside `$(…)` or backticks counts as commands of its own, listed before the command holding it, and
+ * dropped; text inside `$(…)`, `<(…)`, `>(…)`, or backticks counts as commands of its own, listed before the command holding it, and
  * a substitution's output stands as a NUL character no real argument can contain. This reads common scripts, not
  * every shell grammar: what it misreads becomes a `?` or a word's own name.
  */
@@ -353,6 +353,9 @@ export function simpleCommands(script: string, offset = 0, nested = false): Simp
 				}
 			}
 			i++;
+		} else if ((c === "<" || c === ">") && script[i + 1] === "(") {
+			// A process substitution stands as a file name in its word.
+			substitute(i + 2, closing(script, i + 2));
 		} else if (c === "<" || c === ">" || (c === "&" && script[i + 1] === ">")) {
 			// A redirection: a file descriptor before it, its operator, and its target are no part of the command.
 			let fd = 0;
@@ -374,6 +377,11 @@ export function simpleCommands(script: string, offset = 0, nested = false): Simp
 			} else {
 				const file = target();
 				if (op === "<" && fd === 0) stdin = { file };
+				if (file === "" && /[<>]/.test(script[i] ?? "") && script[i + 1] === "(") {
+					// A process substitution as the target runs commands but is no argument.
+					substitute(i + 2, closing(script, i + 2));
+					word = null;
+				}
 			}
 		} else if (c === "$" && script.startsWith("((", i + 1)) {
 			// Arithmetic runs no program.
