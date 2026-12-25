@@ -22,7 +22,7 @@ the base's rules, reads open PRs and their merge queue removals since its last
 pass, and comments once on each PR the queue dropped, naming GitHub's
 reason. For a failed or timed-out `merge_group` build, it finds the PR's last
 merge group's runs (branch `gh-readonly-queue/<base>/pr-<n>-<base-sha>`) and
-quotes each failing job, its failed step, and its log's tail; at build
+quotes each failing job, its failed step, and the tail of that step's log; at build
 concurrency 1 a group holds only that PR, so the failure is its own. A merge,
 and the App's own removals, get no comment.
 
@@ -30,7 +30,8 @@ The watcher records each drop and the build log in its state directory.
 A writer's push, a hold or a manual removal ends the pick. For a conflict
 or a dangling quest link, the watcher tries a base merge with `quest resolve`
 and `quest check --fix`. It retries an unchanged head once per pick for a
-recognized runner setup failure, a runner shutdown mid-step, or a timeout
+recognized runner setup failure, a runner shutdown mid-step, a
+[transient infrastructure failure](#transient-infrastructure-failures), or a timeout
 where every job was still waiting for a runner. If a job started and ran out
 of time, the watcher hands the PR back. When the same runner has setup
 failures on two different PRs within 30 minutes, the watcher pauses taking new
@@ -42,6 +43,30 @@ by `timeout-minutes` concludes `cancelled` instead, so it is handed back, as is
 a build where any job has a failed step. The log is not trusted for this, since
 the PR's code writes to it. A PR can also kill its own runner, so a mid-step
 shutdown never pauses recovery, and a second failure hands the PR back.
+
+### Transient infrastructure failures
+
+A workflow vouches that infrastructure, not the code, failed a step by having that
+step print this line, alone and unindented, before it exits nonzero:
+
+```text
+QUEST_TRANSIENT_INFRA: <reason>
+```
+
+Without it, the watcher recognizes these errors at the start of a line of the
+failing step's log, after any `quest test` unit prefix:
+
+- Nix's `error: unable to download` for a binary cache's `.narinfo`, `.nar` or
+  `nix-cache-info`, on HTTP 401, 502, 503 or 504 or a failed connection. Its
+  `warning:` lines are requests it retries, so they never count.
+- Nix losing its connection to its daemon or remote store.
+- A fatal `mbx[error]` with one of those statuses or a dropped connection.
+- `mkdir` finding a directory an earlier job left in the runner's `_temp`.
+
+Every failing job must report one. Where `quest test` names failed units, so must
+each unit, unless the step prints the marker itself, outside any unit's output. The unchanged head is retried once per pick, at least a
+minute after the drop, keeping its review; a second failure hands the PR back.
+These failures never count against the runner.
 
 Other failures and unresolved conflicts go back to the author
 for `/quest-iterate`. A running `/quest-run`, `/quest-afk` or `/quest-yolo`
@@ -414,14 +439,14 @@ minutes (60), is bisected at no cost to its picks: they become suspects, its
 first half builds next, later picks wait so picks land in order, and a passing
 half lands while the rest, implied to hold the failure, go straight to their
 own first half. A runner that failed before any of the candidate's code ran,
-or shut down mid-step, gets one intact retry first. A pick is dropped only once a candidate of it
+or shut down mid-step, or a transient infrastructure failure, gets one intact retry first. A pick is dropped only once a candidate of it
 alone fails, which is also the flake check: after a flaky failure every
 suspect lands. A failed or timed-out candidate of one pick, or a pick that
 conflicts with the base, drops it as GitHub's queue removes a PR: the watcher
 records the drop and failing jobs, disarms auto-merge and comments with the
 log tails. Both queues use the same recovery rules. Only a promotion's refresh
 job writes to `quest-sync/main-to-stable`, so the watcher retries that branch
-unchanged after a runner fault and otherwise hands it back.
+unchanged after a runner fault or a transient infrastructure failure and otherwise hands it back.
 A re-enqueue arms auto-merge again, pinned to the head, which
 puts the PR at the back. A writer's push, a person disarming auto-merge, or a
 hold ends a candidate in progress. The drop is recorded before any of its

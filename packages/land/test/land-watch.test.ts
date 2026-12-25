@@ -13,7 +13,17 @@ import { failedUnits, parseRedQuest, readRed, redQuest, redSuites, updateRedQues
 
 import { beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	closeSync,
+	existsSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -48,7 +58,7 @@ import {
 	watchPass,
 	watchPermissions,
 } from "../src/land-watch";
-import { clip, runnerFailure } from "../src/land-watch-flaky";
+import { clip, failingStepLog, runnerFailure, transientInfraFailure } from "../src/land-watch-flaky";
 import { REPOSITORY as FORGE_REPOSITORY, queued, queueSetup, report } from "./land-shared";
 
 const REPOSITORY = { owner: "upstream", repo: "project" };
@@ -1634,6 +1644,130 @@ test("a job-completed hook at the end of a setup-failed job is not a workflow st
 	expect(runnerFailure([job(`${brokenRunner("ci-1")}\n##[group]Run just test\nFAIL\n${completed}`)])).toBeUndefined();
 });
 
+/** One step's log: its header, then `output`. */
+const stepLog = (script: string, ...output: string[]) => [
+	`##[group]Run ${script}`,
+	script,
+	"shell: bash",
+	"##[endgroup]",
+	...output,
+];
+const EXIT = "##[error]Process completed with exit code 1.";
+const TELEMETRY = stepLog("upload-timings", "uploaded 3 files");
+const CLEANUP = ["Post job cleanup.", "Cleaning up orphan processes"];
+
+test("a failing step's log leaves out the steps around it", () => {
+	const failing = stepLog("just test", "FAIL queue.test.ts", EXIT);
+	const slice = (lines: string[], failures = 1) => failingStepLog({ failures, log: lines.join("\n") });
+	const only = { log: failing.join("\n"), found: true };
+	expect(slice([...stepLog("setup", "ok"), ...failing, ...TELEMETRY, ...CLEANUP])).toEqual(only);
+	// An error annotation a passing step printed does not end it.
+	expect(slice([...stepLog("lint", "##[error]annotated", "ok"), ...failing, "", ...TELEMETRY])).toEqual(only);
+	// As the job's last step, its log ends where the runner's cleanup or completed hook starts.
+	expect(slice([...failing, ...CLEANUP, "##[error]cleanup failed"])).toEqual(only);
+	expect(
+		slice([
+			...failing,
+			"A job completed hook has been configured by the self-hosted runner administrator",
+			...stepLog("'/hooks/completed.sh'", "[WARN ] cleanup skipped"),
+		]),
+	).toEqual(only);
+	// An action's error may span lines, of which only the first is marked.
+	const action = stepLog("some/action@v1", "##[error]Unhandled error:", "  at main");
+	const whole = { log: action.join("\n"), found: true };
+	expect(slice([...action, ...TELEMETRY])).toEqual(whole);
+	expect(slice([...action, ...stepLog("upload", EXIT)], 2)).toEqual(whole);
+	// A cleanup step that failed in its wake is left out too.
+	expect(slice([...failing, ...stepLog("upload", EXIT), ...CLEANUP], 2)).toEqual(only);
+});
+
+test("a log that does not show which step failed ends at its last error, or is kept whole", () => {
+	// Two steps erred and one failed, so the other was a `continue-on-error` step.
+	const both = [...stepLog("lint", EXIT), ...stepLog("just test", EXIT)];
+	expect(failingStepLog({ failures: 1, log: [...both, ...TELEMETRY].join("\n") })).toEqual({
+		log: both.join("\n"),
+		found: false,
+	});
+	expect(failingStepLog({ log: `FAIL queue.test.ts\n${EXIT}\ntrailing` }).log).toBe(
+		`FAIL queue.test.ts\n${EXIT}\ntrailing`,
+	);
+	expect(failingStepLog({ log: "running\nFAIL queue.test.ts\n" })).toEqual({
+		log: "running\nFAIL queue.test.ts\n",
+		found: false,
+	});
+});
+
+const CACHE = "https://cache.test/private/752c2s8wcx7wib2nw610lkv7ysk416f4.narinfo";
+const NIX_503 = `error: unable to download '${CACHE}': HTTP error 503`;
+const infraJob = (lines: string[], conclusion = "failure") => ({
+	workflow: "Check",
+	name: "test",
+	url: "https://ci.test/job",
+	conclusion,
+	step: "Check",
+	log: lines.join("\n"),
+});
+
+test.each([
+	"QUEST_TRANSIENT_INFRA: the device farm is offline",
+	NIX_503,
+	`       error: unable to download '${CACHE}': HTTP error 401`,
+	`\x1b[31;1merror:\x1b[0m unable to download '${CACHE}': Could not resolve hostname (6) Could not resolve host: cache.test`,
+	"error: unable to download 'https://cache.test/nar/0abc.nar.zst': HTTP error 502",
+	"error: cannot open connection to remote store 'daemon': error: read of 32768 bytes: Connection reset by peer",
+	"error: Nix daemon disconnected unexpectedly (maybe it crashed?)",
+	"mbx[error]: HTTP status server error (502 Bad Gateway) for url (http://127.0.0.1:8339/v1/blobs)",
+	"mkdir: cannot create directory '/runner/_work/_temp/home': File exists",
+])("a job failing on %s is a transient infrastructure failure", (line) => {
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI color codes
+	const reason = line.replace(/\x1b\[[0-9;]*m/g, "").trim();
+	expect(transientInfraFailure([infraJob([...stepLog("just check", line, EXIT), ...TELEMETRY])])).toBe(
+		`Check / test: ${reason}`,
+	);
+});
+
+test.each([
+	["a request Nix retried", [`warning: unable to download '${CACHE}': HTTP error 503; retrying in 300 ms`]],
+	["a path the cache lacks", [`error: unable to download '${CACHE}': HTTP error 404`]],
+	["a source that is not a cache's", ["error: unable to download 'https://example.com/x.tar.gz': HTTP error 503"]],
+	["an upload mbx did without", ["[WARN ] upload failed: HTTP status server error (502 Bad Gateway) for url (x)"]],
+	["a directory of the code's own", ["mkdir: cannot create directory 'dist': File exists"]],
+	["a test about an outage", ["(fail) HTTP error 503", "expected: error: Connection reset by peer", `+ ${NIX_503}`]],
+	["a marker without a reason", ["QUEST_TRANSIENT_INFRA:"]],
+	["a marker inside a line", ["echo QUEST_TRANSIENT_INFRA: x"]],
+])("a job failing on %s is not a transient infrastructure failure", (_, output) => {
+	expect(transientInfraFailure([infraJob(stepLog("just check", ...output, EXIT))])).toBeUndefined();
+});
+
+test("a transient infrastructure failure must be the failing step's, and every failed job's and unit's", () => {
+	const infra = infraJob(stepLog("just check", NIX_503, EXIT));
+	const code = infraJob(stepLog("just test", "FAIL queue.test.ts", EXIT));
+	expect(transientInfraFailure([infra, infra])).toBeDefined();
+	expect(transientInfraFailure([infra, code])).toBeUndefined();
+	expect(transientInfraFailure([])).toBeUndefined();
+	// Another step's outage, a hung job's, and one the log ties to no step.
+	expect(transientInfraFailure([infraJob([...stepLog("warm", NIX_503), ...code.log.split("\n")])])).toBeUndefined();
+	expect(transientInfraFailure([infraJob(infra.log.split("\n"), "timed_out")])).toBeUndefined();
+	expect(transientInfraFailure([infraJob([NIX_503])])).toBeUndefined();
+	// The script a step's header echoes prints nothing.
+	expect(
+		transientInfraFailure([
+			infraJob(["##[group]Run cat <<EOF", "QUEST_TRANSIENT_INFRA: outage", "##[endgroup]", "FAIL queue.test.ts", EXIT]),
+		]),
+	).toBeUndefined();
+	// A unit that failed on its own beside one the cache failed.
+	const units = (...output: string[]) => transientInfraFailure([infraJob(stepLog("quest test", ...output, EXIT))]);
+	const image = [`nix-image | ${NIX_503}`, "quest: nix-image failed in 8.5s: exit 1"];
+	expect(units(...image)).toBe(`Check / test: ${NIX_503}`);
+	const app = ["app | (fail) renders", "quest: app failed in 2.0s: exit 1"];
+	expect(units(...image, ...app)).toBeUndefined();
+	// The marker vouches for the unit that prints it, or for the whole step when the step does.
+	const marker = "QUEST_TRANSIENT_INFRA: outage";
+	expect(units(`nix-image | ${marker}`, image[1]!)).toBe(`Check / test: ${marker}`);
+	expect(units(`nix-image | ${marker}`, image[1]!, ...app)).toBeUndefined();
+	expect(units(...image, ...app, marker)).toBe(`Check / test: ${marker}`);
+});
+
 test("failing jobs that do not fit the comment are counted instead", () => {
 	expect(jobsSection(["a".repeat(50), "b".repeat(50)], 1000)).toBe("a".repeat(50) + "b".repeat(50));
 	const cut = jobsSection(["a".repeat(500), "b".repeat(500), "c"], 800);
@@ -2604,6 +2738,55 @@ describe("the watcher's recovery", () => {
 		github.pulls[0].removals.push(removal(20, heads[0]));
 		github.runs.push(cutOff(5, 20, base, [SHUTDOWN]));
 		github.now = Date.parse(at(21));
+		expect(await watch()).toEqual(["removed 5 failed_checks fix", "handback 5"]);
+		expect(github.comments[5].at(-1)!.body).toContain("unchanged retry also failed");
+		expect(warnings).toEqual([]);
+	});
+
+	test("a transient infrastructure failure requeues each PR unfixed once after a minute, and never pauses recovery", async () => {
+		const { repo, state, context } = setup();
+		const base = repo.main();
+		const heads = [5, 6].map((number) => repo.pull(number, { [`feature-${number}.txt`]: "new\n" }));
+		const removal = (minute: number, before: string) => ({
+			id: `R${minute}`,
+			createdAt: at(minute),
+			reason: "failed_checks",
+			actor: "github-merge-queue",
+			before,
+		});
+		const failed = (number: number, minute: number): Run => {
+			const run = cutOff(number, minute, base, [["failure", "failure"]]);
+			run.jobs[0]!.log = ["Runner name: 'ci-1'", ...stepLog("just check", NIX_503, EXIT), ...TELEMETRY].join("\n");
+			return run;
+		};
+		const github = {
+			...world(
+				[5, 6].map((number, index) => ({
+					number,
+					head: heads[index],
+					enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+					removals: [removal(10, heads[index]!)],
+				})),
+				[failed(5, 10), { ...failed(6, 10), id: 11 }],
+			),
+			origin: repo.origin,
+		};
+		const warnings: string[] = [];
+		const watch = () =>
+			watchPass(REPOSITORY, { state }, { ...deps(github), warn: (line) => warnings.push(line) }, context);
+		github.now = Date.parse(at(10));
+		expect((await watch()).sort()).toEqual(["removed 5 failed_checks fix", "removed 6 failed_checks fix"]);
+		const comment = github.comments[5].at(-1)!.body;
+		expect(comment).toContain("HTTP error 503");
+		expect(comment).not.toContain("uploaded 3 files");
+		github.now = Date.parse(at(11));
+		expect((await watch()).sort()).toEqual([`requeued 5 ${heads[0]}`, `requeued 6 ${heads[1]}`]);
+		expect(github.comments[5].at(-1)!.body).toContain("HTTP error 503");
+		expect(existsSync(join(state, "runner-health.json"))).toBe(false);
+		github.pulls[0].queued = undefined;
+		github.pulls[0].removals.push(removal(20, heads[0]!));
+		github.runs.push(failed(5, 20));
+		github.now = Date.parse(at(20));
 		expect(await watch()).toEqual(["removed 5 failed_checks fix", "handback 5"]);
 		expect(github.comments[5].at(-1)!.body).toContain("unchanged retry also failed");
 		expect(warnings).toEqual([]);

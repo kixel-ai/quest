@@ -206,6 +206,7 @@ async function repair(
 	removal: Removal,
 	current: Base,
 	record: History,
+	now: number,
 ): Promise<Repair | undefined> {
 	const { root, read, generator } = context;
 	const { head, number, runner } = removal;
@@ -222,9 +223,11 @@ async function repair(
 		removal.reason === "checks_timed_out" &&
 		removal.jobs.length > 0 &&
 		removal.jobs.every((job) => NOT_STARTED.includes(job.conclusion));
-	const fault = runner?.failure ?? runnerShutdown(removal.jobs);
+	const fault = runner?.failure ?? runnerShutdown(removal.jobs) ?? removal.transient;
 	if (!conflict && (fault || timeout)) {
 		if (record.retried) throw new Handback("the unchanged retry also failed");
+		// Give an outage a pass's time to clear before spending the one retry on it.
+		if (fault && fault === removal.transient && now - Date.parse(removal.at) < IDLE_DELAY) return;
 		return { kind: "retry", head, reason: fault ?? "queue checks timed out" };
 	}
 	if (entry.branch === PROMOTION && entry.repository?.toLowerCase() === repository.toLowerCase())
@@ -472,7 +475,7 @@ export async function advanceRemovals(
 						lines.push(`paused ${paused.runner} ${paused.until}`);
 						return;
 					}
-					removal.repair = await repair(github, context, state, removal, current, record);
+					removal.repair = await repair(github, context, state, removal, current, record, deps.now());
 					if (!removal.repair) return;
 				}
 				save(path, removal);

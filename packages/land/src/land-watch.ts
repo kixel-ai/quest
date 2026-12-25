@@ -61,7 +61,7 @@ import {
 	requeuedHeads,
 } from "./land-recovery";
 import { closeSuperseded, type Superseding } from "./land-supersede";
-import { type RunnerFailure, runnerFailure } from "./land-watch-flaky";
+import { failingStepLog, type RunnerFailure, runnerFailure, transientInfraFailure } from "./land-watch-flaky";
 import { failedUnits } from "./land-watch-red";
 
 export interface WatchOptions {
@@ -102,6 +102,8 @@ export interface FailedJob {
 	conclusion: string;
 	/** The first step that failed, if one did. */
 	step?: string;
+	/** How many of its steps failed, if any did. */
+	failures?: number;
 	/**
 	 * Whether it was cut off mid-step: it concluded `failure` with a `cancelled` step and none that failed, as GitHub
 	 * reports a runner's shutdown. A job past its `timeout-minutes`, or cancelled by anyone, concludes `cancelled`.
@@ -146,6 +148,8 @@ export interface Removal {
 	repair?: Repair;
 	requeuing?: boolean;
 	runner?: RunnerFailure;
+	/** The transient infrastructure failure that failed its build, which is no evidence against the runner. */
+	transient?: string;
 }
 
 /** A dropped PR's failure for the watcher. The merge queue applies its own method, so its plan names none. */
@@ -795,7 +799,8 @@ export async function failingJobs(
 	for (const { run, job } of failed.length > 0 ? failed : cancelled) {
 		const conclusion = typeof job.conclusion === "string" ? job.conclusion : null;
 		const steps = array(job.steps ?? []);
-		const failing = steps.find((item) => typeof item.conclusion === "string" && FAILED.includes(item.conclusion));
+		const failures = steps.filter((item) => typeof item.conclusion === "string" && FAILED.includes(item.conclusion));
+		const [failing] = failures;
 		const stopped = steps.find((item) => item.conclusion === "cancelled");
 		const step = failing ?? stopped;
 		const log =
@@ -808,6 +813,7 @@ export async function failingJobs(
 			url: string(job.html_url),
 			conclusion: conclusion ?? string(job.status),
 			...(step ? { step: string(step.name) } : {}),
+			...(failures.length ? { failures: failures.length } : {}),
 			...(conclusion === "failure" && stopped && !failing ? { cutOff: true as const } : {}),
 			...(units.length ? { units } : {}),
 			log,
@@ -852,19 +858,19 @@ export function removalLog(
 	return path;
 }
 
-/** Each failing job's block for a removal's comment, its log's tail sharing the excerpt's room with the others. */
+/** Each failing job's block for a removal's comment, its failing step's log tail sharing the excerpt's room with the others. */
 export function jobBlocks(jobs: (FailedJob & { log: string })[]): string[] {
 	const share = Math.floor(EXCERPT / Math.max(1, jobs.length));
 	return jobs.map(
 		(job) =>
-			`\n\n${quoted(`${job.workflow} / ${job.name}`)} ([job](${job.url})) ${job.conclusion}${job.step ? ` at step ${quoted(job.step)}` : ""}${job.log ? `:\n\n<pre>${excerpt(job.log.trimEnd(), share)}</pre>` : "."}`,
+			`\n\n${quoted(`${job.workflow} / ${job.name}`)} ([job](${job.url})) ${job.conclusion}${job.step ? ` at step ${quoted(job.step)}` : ""}${job.log ? `:\n\n<pre>${excerpt(failingStepLog(job).log.trimEnd(), share)}</pre>` : "."}`,
 	);
 }
 
 /** What happens to the dropped pick. */
 export const AFTER: Record<Verdict, (current: string) => string> = {
 	fix: () =>
-		"\n\nThe watcher checks for a deterministic repair or a transient runner failure. Otherwise the author must resolve the failure and request another merge.",
+		"\n\nThe watcher checks for a deterministic repair or a transient infrastructure failure. Otherwise the author must resolve the failure and request another merge.",
 	pushed: (current) =>
 		`\n\nIts head has moved to ${current} since, and a push ends the pick: the watcher leaves this pull request alone until a maintainer enqueues it again.`,
 	removed: () =>
@@ -956,6 +962,7 @@ async function handle(
 	);
 	const blocks = jobBlocks(build.jobs);
 	const runner = verdict === "fix" ? runnerFailure(build.jobs) : undefined;
+	const transient = verdict === "fix" ? transientInfraFailure(build.jobs) : undefined;
 	const missing =
 		build.jobs.length === 0 && reason !== "merge_conflict" && FIXABLE.includes(reason)
 			? `\n\nThe watcher found no failing \`merge_group\` job for it before ${at}.`
@@ -986,6 +993,7 @@ async function handle(
 		jobs: build.jobs.map(({ log: _, ...job }) => job),
 		log,
 		...(runner ? { runner } : {}),
+		...(transient ? { transient } : {}),
 		...(verdict === "fix"
 			? {
 					failure: {

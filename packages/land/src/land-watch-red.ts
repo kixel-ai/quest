@@ -29,8 +29,8 @@ const TEST_FAILURES = [
 	/^[×✕]\s+(.+?)(?:\s+\d+\s*m?s)?$/, // vitest
 ];
 
-/** `quest test`'s `<unit> | ` prefix on a task's output line, capturing the unit. */
-const UNIT_PREFIX = /^\s*([a-zA-Z0-9._:@/-]+)\s+\|\s+/;
+/** The unit whose output a `quest test` log line is, before its `|`. */
+export const UNIT_PREFIX = /^\s*([a-zA-Z0-9._:@/-]+)\s+\|\s+/;
 
 /** The failing test a log line names, by its runner's failure line, with `quest test`'s `<unit> | ` prefix stripped. */
 function failedTest(line: string): string | undefined {

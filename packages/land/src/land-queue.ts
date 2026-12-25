@@ -70,7 +70,7 @@ import {
 	type Removal,
 	removalLog,
 } from "./land-watch";
-import { runnerFailure, runnerShutdown } from "./land-watch-flaky";
+import { runnerFailure, runnerShutdown, transientInfraFailure } from "./land-watch-flaky";
 import { repoBranches } from "./land-watch-red";
 
 /** Whether a pick is a release-plz release PR, which lands alone so GitHub ties its release commit to it alone. */
@@ -161,7 +161,7 @@ interface Candidate {
 	 * once it stopped retrying and reported the stall.
 	 */
 	lost?: { pushes: number; stalled: boolean };
-	/** Whether it was already pushed again, intact, after a runner failed before its code ran or shut down mid-step. */
+	/** Whether it was already pushed again, intact, after its runner or other infrastructure failed it. */
 	infraRetried?: true;
 	/** Record progress before the fast-forward, so a restart can finish the landing. */
 	landing?: Landing;
@@ -865,6 +865,7 @@ class Queue {
 		);
 		const fixed: Entry = { ...entry, enabledAt: pick.at, approved: head };
 		const runner = reason === "merge_conflict" ? undefined : runnerFailure(jobs);
+		const transient = transientInfraFailure(jobs);
 		const removal: Removal = {
 			event: `queue ${number} ${at}`,
 			at,
@@ -879,6 +880,7 @@ class Queue {
 			jobs: jobs.map(({ log: _, ...job }) => job),
 			log,
 			...(runner ? { runner } : {}),
+			...(transient ? { transient } : {}),
 			failure: {
 				plan: { repository: this.name, base: { ref: this.base, sha: base }, queue: [fixed], eject: [] },
 				reason: reason === "merge_conflict" ? "merge_conflict" : "failed_checks",
@@ -934,8 +936,8 @@ class Queue {
 
 	/**
 	 * Settle a failed or timed-out candidate. One pick alone is the culprit, dropped for the watcher. A larger one is
-	 * pushed again intact, once, when its runner failed before its code ran or shut down mid-step, and is otherwise
-	 * bisected: its members become the suspects, whose first half builds next, at no cost to any of them.
+	 * pushed again intact, once, when its runner failed before its code ran or shut down mid-step, or infrastructure such
+	 * as a binary cache failed it, and is otherwise bisected: its members become the suspects, whose first half builds next, at no cost to any of them.
 	 */
 	async fail(
 		reason: Exclude<DropReason, "merge_conflict">,
@@ -949,7 +951,11 @@ class Queue {
 			const [{ entry, pick }] = active.members;
 			return this.drop(entry, pick, active.base, reason, jobs, detail);
 		}
-		if (reason === "failed_checks" && !active.infraRetried && (runnerFailure(jobs) || runnerShutdown(jobs))) {
+		if (
+			reason === "failed_checks" &&
+			!active.infraRetried &&
+			(runnerFailure(jobs) || runnerShutdown(jobs) || transientInfraFailure(jobs))
+		) {
 			await this.clear(candidateBranch(this.base));
 			this.lines.push(`retrying ${numbers(active.members)}`);
 			return this.publish({ ...this.recommit(active), infraRetried: true, lost: undefined });
