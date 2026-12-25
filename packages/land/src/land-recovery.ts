@@ -240,15 +240,13 @@ async function repair(
 				reason: `merged ${base.ref} at ${base.sha} with the quest merge driver`,
 			};
 	}
-	if (!generatedBy(state, number, head) || !contains(root, base.sha, head)) {
+	// Without a generator, only a conflict is the generator's to blame: failed checks keep their own diagnosis.
+	if ((generator || conflict) && (!generatedBy(state, number, head) || !contains(root, base.sha, head))) {
 		const pass = generation(root, head, base.sha);
 		if ("merge" in pass) {
 			// Settling a generated-file conflict lets the merge prune, which the conflicted merge above never reached.
 			if (pass.emptied.length > 0 && !repaired(root, base.sha, pass.merge)) throw new Handback(unrepaired(base));
-			if (!generator) {
-				if (conflict) throw new Handback("[land.generated] needs a configured generator sandbox");
-				return undefined;
-			}
+			if (!generator) throw new Handback("[land.generated] needs a configured generator sandbox");
 			if (context.running) return;
 			await checkRepair(github, repository, entry, base.ref, "generate");
 			const job: Running = {

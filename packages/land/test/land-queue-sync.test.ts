@@ -306,6 +306,16 @@ describe("recovery of a dropped sync pull request", () => {
 		});
 	}
 
+	test("failed checks blame no missing generator", async () => {
+		const { forge, pass } = queueSetup();
+		forge.advance({ "quest.toml": GENERATED, "nix/hash": "1\n" });
+		forge.pull("Broken", { "one.txt": "1\n" });
+		await pass();
+		report(forge, "FAILURE", "error: stale lockfile\n");
+		expect(await pass()).toEqual(["removed 1", "handback 1"]);
+		expect(forge.comment(1)).toContain("the build failed without a deterministic repair");
+	});
+
 	test("a fork deleted since hands back instead of pushing to the base repository", async () => {
 		const context = queueSetup();
 		const { forge, queue, pass } = context;
