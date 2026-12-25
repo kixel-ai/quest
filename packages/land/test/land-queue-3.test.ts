@@ -112,6 +112,16 @@ describe("the watcher's own batch-and-bisect queue", () => {
 		expect(await pass(2)).toEqual(["bisecting 1,2", "building 1"]);
 	});
 
+	test("a runner that shuts down mid-step gets the batch one intact retry, then a bisection", async () => {
+		const { forge, pass } = queueSetup({ batch: 2 });
+		picks(forge, 2);
+		await pass();
+		report(forge, "FAILURE", "", "cancelled");
+		expect(await pass(1)).toEqual(["retrying 1,2", "building 1,2"]);
+		report(forge, "FAILURE", "", "cancelled");
+		expect(await pass(2)).toEqual(["bisecting 1,2", "building 1"]);
+	});
+
 	test("a timed-out batch is bisected, and a timed-out pick alone is dropped", async () => {
 		const { forge, queue, pass } = queueSetup({ batch: 2, timeout: 30 });
 		picks(forge, 2);

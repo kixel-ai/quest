@@ -30,11 +30,18 @@ The watcher records each drop and the build log in its state directory.
 A writer's push, a hold or a manual removal ends the pick. For a conflict
 or a dangling quest link, the watcher tries a base merge with `quest resolve`
 and `quest check --fix`. It retries an unchanged head once per pick for a
-recognized runner setup failure or a timeout where every job was still
-waiting for a runner. If a job started and ran out of time, the watcher
-hands the PR back. When the same runner has setup failures on two different
-PRs within 30 minutes, the watcher pauses taking new dropped PRs for 30
-minutes. Requeues already in progress continue.
+recognized runner setup failure, a runner shutdown mid-step, or a timeout
+where every job was still waiting for a runner. If a job started and ran out
+of time, the watcher hands the PR back. When the same runner has setup
+failures on two different PRs within 30 minutes, the watcher pauses taking new
+dropped PRs for 30 minutes. Requeues already in progress continue.
+
+A shutdown counts only when GitHub's jobs API shows every failing job
+concluded `failure` with a `cancelled` step and no failed step. A job stopped
+by `timeout-minutes` concludes `cancelled` instead, so it is handed back, as is
+a build where any job has a failed step. The log is not trusted for this, since
+the PR's code writes to it. A PR can also kill its own runner, so a mid-step
+shutdown never pauses recovery, and a second failure hands the PR back.
 
 Other failures and unresolved conflicts go back to the author
 for `/quest-iterate`. A running `/quest-run`, `/quest-afk` or `/quest-yolo`
@@ -379,8 +386,8 @@ A candidate of several picks that fails, or still runs after `--timeout`
 minutes (60), is bisected at no cost to its picks: they become suspects, its
 first half builds next, later picks wait so picks land in order, and a passing
 half lands while the rest, implied to hold the failure, go straight to their
-own first half. A runner that failed before any of the candidate's code ran
-gets one intact retry first. A pick is dropped only once a candidate of it
+own first half. A runner that failed before any of the candidate's code ran,
+or shut down mid-step, gets one intact retry first. A pick is dropped only once a candidate of it
 alone fails, which is also the flake check: after a flaky failure every
 suspect lands. A failed or timed-out candidate of one pick, or a pick that
 conflicts with the base, drops it as GitHub's queue removes a PR: the watcher

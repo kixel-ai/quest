@@ -99,6 +99,11 @@ export interface FailedJob {
 	conclusion: string;
 	/** The first step that failed, if one did. */
 	step?: string;
+	/**
+	 * Whether it was cut off mid-step: it concluded `failure` with a `cancelled` step and none that failed, as GitHub
+	 * reports a runner's shutdown. A job past its `timeout-minutes`, or cancelled by anyone, concludes `cancelled`.
+	 */
+	cutOff?: true;
 	/** The units its log reports failed, as `quest: <unit> failed` lines name them, if any. */
 	units?: string[];
 }
@@ -786,9 +791,9 @@ export async function failingJobs(
 	for (const { run, job } of failed.length > 0 ? failed : cancelled) {
 		const conclusion = typeof job.conclusion === "string" ? job.conclusion : null;
 		const steps = array(job.steps ?? []);
-		const step =
-			steps.find((item) => typeof item.conclusion === "string" && FAILED.includes(item.conclusion)) ??
-			steps.find((item) => item.conclusion === "cancelled");
+		const failing = steps.find((item) => typeof item.conclusion === "string" && FAILED.includes(item.conclusion));
+		const stopped = steps.find((item) => item.conclusion === "cancelled");
+		const step = failing ?? stopped;
 		const log =
 			conclusion === null && job.status !== "completed" ? "" : await jobLog(github, repository, Number(job.id));
 		const units = failedUnits(log);
@@ -799,6 +804,7 @@ export async function failingJobs(
 			url: string(job.html_url),
 			conclusion: conclusion ?? string(job.status),
 			...(step ? { step: string(step.name) } : {}),
+			...(conclusion === "failure" && stopped && !failing ? { cutOff: true as const } : {}),
 			...(units.length ? { units } : {}),
 			log,
 		});

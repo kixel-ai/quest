@@ -36,6 +36,7 @@ import {
 } from "./land-publish";
 import { regeneratedFrom } from "./land-regenerate";
 import type { Removal } from "./land-watch";
+import { runnerShutdown } from "./land-watch-flaky";
 import { type LandingFiling, readLanding, saveLanding, scanLanding } from "./land-watch-landing";
 import { type Filing, type RedFiling, readRed, saveRed, scanRed, suiteName } from "./land-watch-red";
 
@@ -217,9 +218,10 @@ async function repair(
 		removal.reason === "checks_timed_out" &&
 		removal.jobs.length > 0 &&
 		removal.jobs.every((job) => NOT_STARTED.includes(job.conclusion));
-	if (!conflict && (runner || timeout)) {
+	const fault = runner?.failure ?? runnerShutdown(removal.jobs);
+	if (!conflict && (fault || timeout)) {
 		if (record.retried) throw new Handback("the unchanged retry also failed");
-		return { kind: "retry", head, reason: runner?.failure ?? "queue checks timed out" };
+		return { kind: "retry", head, reason: fault ?? "queue checks timed out" };
 	}
 	if (entry.branch === PROMOTION && entry.repository?.toLowerCase() === repository.toLowerCase())
 		throw new Handback(

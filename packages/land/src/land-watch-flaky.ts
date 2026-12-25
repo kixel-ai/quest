@@ -1,3 +1,5 @@
+import type { FailedJob } from "./land-watch";
+
 /** `text` within `max` characters, cut at a word and ending in `…` when it was cut, or in `end` when it was not. */
 export function clip(text: string, max: number, end = ""): string {
 	if (text.length <= max) return end && !text.endsWith(end) ? text + end : text;
@@ -58,4 +60,15 @@ export function runnerFailure(jobs: { workflow: string; name: string; log: strin
 			: undefined;
 	});
 	return failures.length > 0 && failures.every(Boolean) ? failures[0] : undefined;
+}
+
+/**
+ * What cut `jobs` off, if a runner shutdown stopped every one mid-step. A PR's code may kill its own runner, so this
+ * earns the one unchanged retry but is no evidence against the runner.
+ */
+export function runnerShutdown(jobs: FailedJob[]): string | undefined {
+	const [first] = jobs;
+	return first && jobs.every((job) => job.cutOff)
+		? `${first.workflow} / ${first.name}: its runner shut down during ${first.step}`
+		: undefined;
 }

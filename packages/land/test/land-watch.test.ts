@@ -2513,6 +2513,100 @@ describe("the watcher's recovery", () => {
 		expect((await watch()).sort()).toEqual([`requeued 6 ${heads[1]}`, `requeued 7 ${heads[2]}`]);
 		expect(warnings).toHaveLength(1);
 	});
+
+	/** A build of `number` dropped at `minute`, whose jobs ended as `[job conclusion, last step's conclusion]`. */
+	const cutOff = (number: number, minute: number, base: string, ends: [string, string][]): Run => ({
+		...failedRun(number, at(minute - 2), base),
+		id: minute,
+		jobs: ends.map(([conclusion, step], index) => ({
+			id: minute * 10 + index,
+			name: `job ${index}`,
+			status: "completed",
+			conclusion,
+			steps: [
+				{ name: "Set up job", conclusion: "success" },
+				{ name: "Check and test", conclusion: step },
+				{ name: "Complete job", conclusion: "success" },
+			],
+			// The setup names the same runner every time, which must not count against it.
+			log: "Runner name: 'ci-1'\n##[group]Run just test\n##[error]The runner has received a shutdown signal.",
+		})),
+	});
+	const SHUTDOWN: [string, string] = ["failure", "cancelled"];
+
+	test("a runner shut down mid-step requeues each PR unfixed once, hands back a second failure, and never pauses recovery", async () => {
+		const { repo, state, context } = setup();
+		const base = repo.main();
+		const heads = [5, 6].map((number) => repo.pull(number, { [`feature-${number}.txt`]: "new\n" }));
+		const removal = (minute: number, before: string) => ({
+			id: `R${minute}`,
+			createdAt: at(minute),
+			reason: "failed_checks",
+			actor: "github-merge-queue",
+			before,
+		});
+		const github = {
+			...world(
+				[5, 6].map((number, index) => ({
+					number,
+					head: heads[index],
+					enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+					removals: [removal(10 + index, heads[index])],
+				})),
+				[cutOff(5, 10, base, [SHUTDOWN, SHUTDOWN]), cutOff(6, 11, base, [SHUTDOWN])],
+			),
+			origin: repo.origin,
+		};
+		const warnings: string[] = [];
+		const watch = () =>
+			watchPass(REPOSITORY, { state }, { ...deps(github), warn: (line) => warnings.push(line) }, context);
+		github.now = Date.parse(at(12));
+		expect((await watch()).sort()).toEqual([
+			"removed 5 failed_checks fix",
+			"removed 6 failed_checks fix",
+			`requeued 5 ${heads[0]}`,
+			`requeued 6 ${heads[1]}`,
+		]);
+		expect(github.comments[5].at(-1)!.body).toContain("its runner shut down during Check and test");
+		github.pulls[0].queued = undefined;
+		github.pulls[0].removals.push(removal(20, heads[0]));
+		github.runs.push(cutOff(5, 20, base, [SHUTDOWN]));
+		github.now = Date.parse(at(21));
+		expect(await watch()).toEqual(["removed 5 failed_checks fix", "handback 5"]);
+		expect(github.comments[5].at(-1)!.body).toContain("unchanged retry also failed");
+		expect(warnings).toEqual([]);
+	});
+
+	test.each<[string, [string, string][]]>([
+		["a failed step", [["failure", "failure"]]],
+		["a job past its timeout-minutes", [["cancelled", "cancelled"]]],
+		["a shutdown beside a failed step", [SHUTDOWN, ["failure", "failure"]]],
+	])("%s is handed back without a retry", async (_, ends) => {
+		const { repo, state, context } = setup();
+		const head = repo.pull(5, { "feature.txt": "new\n" });
+		const github = {
+			...world(
+				[
+					{
+						number: 5,
+						head,
+						enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+						removals: [
+							{ id: "R", createdAt: at(10), reason: "failed_checks", actor: "github-merge-queue", before: head },
+						],
+					},
+				],
+				[cutOff(5, 10, repo.main(), ends)],
+			),
+			origin: repo.origin,
+		};
+		github.now = Date.parse(at(11));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			"removed 5 failed_checks fix",
+			"handback 5",
+		]);
+	});
+
 	/** A base whose `nix/hash` its `[land.generated]` command derives from `lock`. */
 	const GENERATED = {
 		"quest.toml": '[land.generated]\npaths = ["nix"]\ncommand = ["sh", "-c", "cat lock > nix/hash"]\n',

@@ -526,7 +526,12 @@ export function members(forge: Forge): number[] {
 }
 
 /** The queue workflow's run on the candidate branch, reporting the required `test` check on its tip. */
-export function report(forge: Forge, conclusion: "SUCCESS" | "FAILURE" | "SKIPPED" | "NEUTRAL" | null, log = "") {
+export function report(
+	forge: Forge,
+	conclusion: "SUCCESS" | "FAILURE" | "SKIPPED" | "NEUTRAL" | null,
+	log = "",
+	step = conclusion?.toLowerCase() ?? null,
+) {
 	const sha = queued(forge)!;
 	if (conclusion)
 		forge.repo.commitRuns = {
@@ -551,7 +556,7 @@ export function report(forge: Forge, conclusion: "SUCCESS" | "FAILURE" | "SKIPPE
 				status: conclusion ? "completed" : "in_progress",
 				conclusion: conclusion?.toLowerCase() ?? null,
 				html_url: `https://github.com/upstream/project/actions/runs/${id}/job/${id * 10}`,
-				steps: [{ name: "Test", conclusion: conclusion?.toLowerCase() ?? null }],
+				steps: [{ name: "Test", conclusion: step }],
 				log,
 			},
 		],
