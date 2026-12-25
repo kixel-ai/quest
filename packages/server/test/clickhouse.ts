@@ -3,7 +3,6 @@
 
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -40,23 +39,12 @@ async function phase<T>(name: string, log: () => string, work: () => Promise<T>)
 	}
 }
 
-/** A port nothing listens on now. */
-async function freePort(): Promise<number> {
-	const server = createServer();
-	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-	const address = server.address();
-	await new Promise((resolve) => server.close(resolve));
-	if (address === null || typeof address === "string") throw new Error("no port was assigned");
-	return address.port;
-}
-
 /** Start a server, resolving once it logs that it accepts connections. */
 export async function startClickHouse(): Promise<TestServer> {
 	// The server, which inherits this environment, resolves the local time zone against TZDIR, falling back to
 	// /usr/share/zoneinfo, which NixOS lacks.
 	if (!process.env.TZDIR) throw new Error("TZDIR is not set (the dev shell sets it to its tzdata)");
 	const dir = mkdtempSync(join(tmpdir(), "quest-clickhouse-"));
-	const port = await freePort();
 	writeFileSync(
 		join(dir, "config.yaml"),
 		[
@@ -67,7 +55,8 @@ export async function startClickHouse(): Promise<TestServer> {
 			`tmp_path: ${dir}/tmp/`,
 			`user_files_path: ${dir}/files/`,
 			"listen_host: 127.0.0.1",
-			`http_port: ${port}`,
+			// The server picks its own port and logs it: one probed here could be taken before the server binds it.
+			"http_port: 0",
 			"mark_cache_size: 67108864",
 			"user_directories:",
 			"  users_xml:",
@@ -124,11 +113,11 @@ export async function startClickHouse(): Promise<TestServer> {
 	);
 	let log = "";
 	const tail = () => log;
-	await phase(
+	const url = await phase(
 		"start",
 		tail,
 		() =>
-			new Promise<void>((resolve, reject) => {
+			new Promise<string>((resolve, reject) => {
 				child.once("error", (error) => {
 					remove();
 					reject(new Error(`clickhouse did not start (the dev shell provides it): ${error.message}`));
@@ -138,7 +127,11 @@ export async function startClickHouse(): Promise<TestServer> {
 				// The console log goes to stderr. Both streams are read to the end, so a full pipe never blocks the server.
 				const read = (chunk: Buffer) => {
 					log += chunk.toString();
-					if (log.includes("Ready for connections")) resolve();
+					if (log.includes("Ready for connections")) {
+						const listening = /Listening for (http:\/\/127\.0\.0\.1:\d+)/.exec(log)?.[1];
+						if (listening) resolve(listening);
+						else reject(new Error(`clickhouse logged no HTTP address:\n${log}`));
+					}
 					if (log.length > 1_000_000) log = log.slice(-100_000);
 				};
 				child.stderr.on("data", read);
@@ -147,7 +140,7 @@ export async function startClickHouse(): Promise<TestServer> {
 	);
 	let stopped: Promise<void> | undefined;
 	return {
-		admin: { url: `http://127.0.0.1:${port}`, user: "default", password: "" },
+		admin: { url, user: "default", password: "" },
 		phase: (name, work) => phase(name, tail, work),
 		stop: () =>
 			(stopped ??= (async () => {
