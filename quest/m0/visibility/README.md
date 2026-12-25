@@ -24,14 +24,12 @@ Decided 2026-12-01 (maintainer, `/quest-plan` after auditing `packages/web`, 2.9
 
 Collapsed 2026-12-25 (maintainer, `/quest-plan`): ✅ merged `verify.md` back into this README now that all engineering children, legacy Worker retirement ([#2239](https://github.com/kixel-ai/quest/pull/2239)), and host deployment/Grafana retirement ([kixel-ai/dotfiles#1010](https://github.com/kixel-ai/dotfiles/issues/1010), 2026-12-23) have landed (rejected: signing off and deleting `m0/visibility/` now; keeping both `[XS]` files split).
 
+Decided 2026-12-25 (maintainer, `/quest-run`): the maintainer tried the deployed [dashboard](https://kixel.quest) on desktop and mobile and reported no friction, which settles this quest's only wait. Promotion between milestones stays the maintainer's call.
+
 End-to-end verification before closing:
 
 - Check that the page, assets, and named reads require Cloudflare Access while machine routes retain their own authentication. Verify imports against GitHub, actionable PR backlog counts, queue progress, and a cross-repository fix traced to its culprit. Compare a complete UTC window against `quest query`, including a mature PR with seven days of follow-up in `v_escaped_bugs`. Compare actual and missing host readings. Dispute verification stays with the [sender](https://github.com/kixel-ai/quest/pull/2028).
-- After the maintainer trial clears, record evidence and any usability issues in the completion PR and close [#1264](https://github.com/kixel-ai/quest/issues/1264).
-
-## Waiting
-
-- Maintainer (action): try the deployed [dashboard](https://kixel.quest) on desktop and mobile. Confirm you can find the next repository needing attention, inspect the backlog and queue, and spot a cost or quality change. Only the daily operator can judge the workflow. File any friction or confirm none remains. Promotion stays your call.
+- Record evidence and any usability issues in the completion PR and close [#1264](https://github.com/kixel-ai/quest/issues/1264).
 
 ## Closes
 
