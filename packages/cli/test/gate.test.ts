@@ -1009,10 +1009,23 @@ test("runaway OOM, SIGKILL, and expired runs record capped memory while revoking
 			expect(recent.at(-1)?.ok).toBe(false);
 			expect(recent.at(-1)!.memory).toBeLessThanOrEqual(Math.floor(hostLimits().memory / RUNAWAY_MEMORY_SHARE));
 		}
-		const timedOut = [process.execPath, "-e", "setTimeout(() => {}, 60_000)"];
+		const started = join(tempDir(), "started");
+		const child = `require("node:fs").writeFileSync(${JSON.stringify(started)}, ""); setInterval(() => {}, 1000);`;
+		const timedOut = [process.execPath, "-e", child];
 		const work = { command: timedOut, cwd: process.cwd(), units: process.env.QUEST_UNITS };
 		for (let i = 0; i < RECENT_RUNS; i++) runs.record(work, short);
-		expect(await gate(timedOut, { host, runs, timeout: 100 })).toBe(124);
+		// Expire only once the command runs: a deadline that beats its scope's start has no use to record.
+		const timeout = 60 * 60_000;
+		const timers = vi.spyOn(globalThis, "setTimeout");
+		try {
+			const result = gate(timedOut, { host, runs, timeout });
+			await until(() => existsSync(started));
+			const expire = timers.mock.calls.find(([, ms]) => ms === timeout)![0] as () => void;
+			expire();
+			expect(await result).toBe(124);
+		} finally {
+			timers.mockRestore();
+		}
 		const recent = runs.read(work);
 		expect(light(recent)).toBe(false);
 		expect(recent.at(-1)?.ok).toBe(false);
