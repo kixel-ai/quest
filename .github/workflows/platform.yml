@@ -180,9 +180,16 @@ jobs:
           persist-credentials: false
           # Both the merge base and a writer's previous Cargo.lock revisions need full history.
           fetch-depth: ${{ inputs.suite == '' && inputs.base == '' && !inputs.mbx-write && 1 || 0 }}
+      # Testing quest at this workflow's own commit needs no second copy: `quest` runs from the tested tree.
+      - name: Choose quest's checkout
+        id: quest
+        env:
+          DIR: ${{ github.repository == job.workflow_repository && (inputs.head || github.sha) == job.workflow_sha && 'repo' || 'quest' }}
+        run: echo "dir=$DIR" >> "$GITHUB_OUTPUT"
       # This workflow's own commit, so the quest that runs the tasks is the
       # version the caller pinned, outside the tree it diffs.
       - name: Check out quest
+        if: steps.quest.outputs.dir == 'quest'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}
@@ -203,10 +210,10 @@ jobs:
           mbx-access-key-id: ${{ secrets.MBX_ACCESS_KEY_ID }}
           mbx-secret-access-key: ${{ secrets.MBX_SECRET_ACCESS_KEY }}
           mbx-write: ${{ inputs.mbx-write }}
-      # Nix doesn't run on Windows, so both build quest with the Bun its package.json pins.
+      # Nix doesn't run on Windows, so both run quest with the Bun its package.json pins.
       - uses: $/.github/actions/setup-bun
         with:
-          package-json: quest/package.json
+          package-json: ${{ steps.quest.outputs.dir }}/package.json
       - name: Recheck the suite checkpoint
         id: select
         if: inputs.suite != '' || inputs.head != '' || inputs.only != ''
@@ -221,23 +228,24 @@ jobs:
           TIER: ${{ inputs.tier }}
           BASE: ${{ inputs.base }}
           SYSTEMS: ${{ inputs.os }}
-        run: bun --no-env-file ../quest/scripts/nightly/batch.ts suite
-      - name: Build quest
+          QUEST: ${{ steps.quest.outputs.dir }}
+        run: bun --no-env-file "../$QUEST/scripts/nightly/batch.ts" suite
+      - name: Set up quest
         if: steps.select.outputs.pending != '[]'
-        working-directory: quest
+        working-directory: ${{ steps.quest.outputs.dir }}
         run: |
           bun install --frozen-lockfile
-          # Windows PATH lookup needs a compiled quest.exe; Linux and macOS run the source entry directly without compiling.
+          # Pass Quest's own bunfig so downstream repos' bunfig.toml cannot override loaders or preload code.
+          root=$PWD bin=$RUNNER_TEMP/quest-bin
+          mkdir -p "$bin"
           if [ "$RUNNER_OS" = Windows ]; then
-            bun run compile
-            cygpath -w "$PWD/dist" >> "$GITHUB_PATH"
-          else
-            mkdir -p "$RUNNER_TEMP/quest-bin"
-            # Pass Quest's own bunfig so downstream repos' bunfig.toml cannot override loaders or preload code.
-            printf '#!/bin/sh\nexec bun --no-env-file --config="%s/packages/cli/bunfig.toml" "%s/packages/cli/src/bin.ts" "$@"\n' "$PWD" "$PWD" > "$RUNNER_TEMP/quest-bin/quest"
-            chmod +x "$RUNNER_TEMP/quest-bin/quest"
-            echo "$RUNNER_TEMP/quest-bin" >> "$GITHUB_PATH"
+            root=$(cygpath -m "$root") bin=$(cygpath -w "$bin")
+            # cmd and PowerShell find quest.cmd, and Git Bash the script below.
+            printf '@bun --no-env-file --config="%s/packages/cli/bunfig.toml" "%s/packages/cli/src/bin.ts" %%*\r\n' "$root" "$root" > "$bin/quest.cmd"
           fi
+          printf '#!/bin/sh\nexec bun --no-env-file --config="%s/packages/cli/bunfig.toml" "%s/packages/cli/src/bin.ts" "$@"\n' "$root" "$root" > "$bin/quest"
+          chmod +x "$bin/quest"
+          echo "$bin" >> "$GITHUB_PATH"
       - name: Note the start
         id: start
         run: echo "at=$(bun -e 'console.log(new Date().toISOString())')" >> "$GITHUB_OUTPUT"
@@ -343,7 +351,14 @@ jobs:
           ref: ${{ inputs.head || github.sha }}
           persist-credentials: false
           fetch-depth: ${{ inputs.suite == '' && inputs.base == '' && !inputs.mbx-write && 1 || 0 }}
+      # Testing quest at this workflow's own commit needs no second copy: `quest` runs from the tested tree.
+      - name: Choose quest's checkout
+        id: quest
+        env:
+          DIR: ${{ github.repository == job.workflow_repository && (inputs.head || github.sha) == job.workflow_sha && 'repo' || 'quest' }}
+        run: echo "dir=$DIR" >> "$GITHUB_OUTPUT"
       - name: Check out quest
+        if: steps.quest.outputs.dir == 'quest'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}
@@ -370,7 +385,7 @@ jobs:
           mbx-write: ${{ inputs.mbx-write }}
       - uses: $/.github/actions/setup-bun
         with:
-          package-json: quest/package.json
+          package-json: ${{ steps.quest.outputs.dir }}/package.json
       - name: Recheck the suite checkpoint
         id: select
         if: inputs.suite != '' || inputs.head != '' || inputs.only != ''
@@ -385,10 +400,11 @@ jobs:
           TIER: ${{ inputs.tier }}
           BASE: ${{ inputs.base }}
           SYSTEMS: ${{ inputs.os }}
-        run: bun --no-env-file ../quest/scripts/nightly/batch.ts suite
-      - name: Build quest
+          QUEST: ${{ steps.quest.outputs.dir }}
+        run: bun --no-env-file "../$QUEST/scripts/nightly/batch.ts" suite
+      - name: Set up quest
         if: steps.select.outputs.pending != '[]'
-        working-directory: quest
+        working-directory: ${{ steps.quest.outputs.dir }}
         run: |
           bun install --frozen-lockfile
           mkdir -p "$RUNNER_TEMP/quest-bin"

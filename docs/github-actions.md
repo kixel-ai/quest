@@ -131,7 +131,7 @@ Pin shared actions and reusable workflows to a release tag's commit.
   transient HTTP failures with jitter. The action refuses self-hosted runners,
   which keep their own cache.
 - `.github/workflows/platform.yml` runs a tier's macOS and Windows tasks and Linux nightly batches on
-  GitHub's runners, one job per operating system, with `quest` built from the
+  GitHub's runners, one job per operating system, with `quest` run from the
   workflow's own commit. Each job uploads its `--report` directory as is, even
   when a task failed, as `kixel-metrics-<os>-<arch>`. A small `post` job per
   operating system then posts that job's result and reports with
