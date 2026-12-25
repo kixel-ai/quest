@@ -346,6 +346,8 @@ when they fail or skip. In this example the suite matrix job is `tests`.
     with:
       suites: ${{ needs.batch.outputs.suites }}
       pending: ${{ needs.batch.outputs.pending }}
+    secrets:
+      PROMOTION_TOKEN: ${{ secrets.PROMOTION_TOKEN }}
 ```
 
 Restrict the `promotion` environment to protected main and give it
