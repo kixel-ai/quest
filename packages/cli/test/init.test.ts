@@ -16,7 +16,7 @@ import {
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
 
-import { CONTEXT_LIMIT, hook } from "../src/quest/hooks";
+import { CONTEXT_LIMIT, hook, LOADED_NOTE } from "../src/quest/hooks";
 import { init, REFERENCE_LINE, stubFindings, uninstall } from "../src/quest/setup";
 import { CONTEXT, SKILLS } from "../src/quest/skills";
 import { tempDir } from "./fixture";
@@ -499,7 +499,7 @@ test("the session hooks load the rules when the stub check cannot read the check
 	symlinkSync(".gitattributes", join(dir, ".gitattributes"));
 	const context = JSON.parse(hook({ hook_event_name: "SessionStart", cwd: dir })).hookSpecificOutput
 		.additionalContext as string;
-	expect(context.startsWith(CONTEXT)).toBe(true);
+	expect(context.startsWith(LOADED_NOTE + CONTEXT)).toBe(true);
 	expect(context).toContain("Quest could not compare the stubs here");
 });
 
