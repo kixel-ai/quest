@@ -584,7 +584,10 @@ export function fakeGitHub(world: World) {
 		user: { login: pull.author, type: actor(pull.author).__typename },
 		author_association: pull.association ?? (pull.contributor ? "NONE" : "OWNER"),
 		created_at: new Date(pull.createdAt ?? Date.parse(updatedAt)).toISOString(),
-		base: { ref: pull.base ?? defaultOf(repo), repo: headRepo(repo, { ...pull, contributor: undefined }) },
+		base: {
+			ref: pull.base ?? defaultOf(repo),
+			repo: { ...headRepo(repo, { ...pull, contributor: undefined }), default_branch: defaultOf(repo) },
+		},
 		head: { ref: pull.branch, sha: headOf(repo, pull), repo: pull.headDeleted ? null : headRepo(repo, pull) },
 	});
 
@@ -1123,6 +1126,7 @@ export function fakeGitHub(world: World) {
 					pull.landing = pull.queued = false;
 					pull.autoMerge = undefined;
 				}
+				if (body.state === "open") pull.closed = false;
 			}
 			return json(restPull(repo, pull));
 		}

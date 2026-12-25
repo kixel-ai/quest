@@ -47,3 +47,17 @@ export async function remoteHead(root: string, remote: string, ref: string, read
 			?.split("\t")[0] ?? null
 	);
 }
+
+/** Delete `ref` from `remote`, leased on `sha` so a push since is never lost. */
+export async function deleteRef(
+	root: string,
+	remote: string,
+	ref: string,
+	sha: string,
+	token: Push["token"],
+): Promise<void> {
+	const deleted = tryGit(root, ["push", "--quiet", remote, `:${ref}`, `--force-with-lease=${ref}:${sha}`], {
+		env: gitAuthentication(await token(false)),
+	});
+	if (deleted.status !== 0) throw new Error(`deleting ${ref} failed: ${deleted.stderr.trim()}`);
+}

@@ -202,6 +202,17 @@ export class Forge {
 		return head;
 	}
 
+	/** A writer's push of one more commit to an upstream PR's branch, which GitHub shows on the next request. */
+	push(pull: Pull, files: Record<string, string | null>): string {
+		git(this.work, "checkout", "--quiet", "--detach", pull.head!);
+		this.write(files);
+		git(this.work, "add", "--all");
+		git(this.work, "commit", "--quiet", "-m", "more");
+		const head = git(this.work, "rev-parse", "HEAD");
+		git(this.work, "push", "--quiet", "origin", `${head}:refs/heads/${pull.branch}`);
+		return head;
+	}
+
 	main(): string {
 		const main = readRefs(this.origin).get("refs/heads/main");
 		if (main === undefined) throw new Error("the upstream has no main");

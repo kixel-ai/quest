@@ -523,30 +523,32 @@ function deps(world: World): GitHubDependencies {
 									},
 								},
 								pullRequests: {
-									nodes: world.pulls.map((pull) => ({
-										id: `PR_${pull.number}`,
-										number: pull.number,
-										url: `https://github.com/upstream/project/pull/${pull.number}`,
-										title: `PR ${pull.number}`,
-										body: pull.body ?? "",
-										...(pull.updatedAt ? { updatedAt: pull.updatedAt } : {}),
-										headRefOid: headOf(world, pull),
-										headRefName: branchOf(pull),
-										maintainerCanModify: false,
-										headRepository: { nameWithOwner: pull.fork ?? "upstream/project" },
-										mergeStateStatus: pull.mergeState ?? "CLEAN",
-										reviewDecision: pull.reviewDecision ?? null,
-										mergeQueueEntry: pull.queued
-											? {
-													id: `MQE_${pull.number}`,
-													state: pull.queueState ?? "QUEUED",
-													enqueuedAt: pull.queued,
-												}
-											: null,
-										autoMergeRequest: pull.armed ? { enabledAt: pull.armed, commitBody: "" } : null,
-										labels: labelsOf(pull),
-										removals: removalPage(pull, variables.since, null),
-									})),
+									nodes: world.pulls
+										.filter((pull) => pull.state !== "MERGED")
+										.map((pull) => ({
+											id: `PR_${pull.number}`,
+											number: pull.number,
+											url: `https://github.com/upstream/project/pull/${pull.number}`,
+											title: `PR ${pull.number}`,
+											body: pull.body ?? "",
+											...(pull.updatedAt ? { updatedAt: pull.updatedAt } : {}),
+											headRefOid: headOf(world, pull),
+											headRefName: branchOf(pull),
+											maintainerCanModify: false,
+											headRepository: { nameWithOwner: pull.fork ?? "upstream/project" },
+											mergeStateStatus: pull.mergeState ?? "CLEAN",
+											reviewDecision: pull.reviewDecision ?? null,
+											mergeQueueEntry: pull.queued
+												? {
+														id: `MQE_${pull.number}`,
+														state: pull.queueState ?? "QUEUED",
+														enqueuedAt: pull.queued,
+													}
+												: null,
+											autoMergeRequest: pull.armed ? { enabledAt: pull.armed, commitBody: "" } : null,
+											labels: labelsOf(pull),
+											removals: removalPage(pull, variables.since, null),
+										})),
 									pageInfo: { hasNextPage: false, endCursor: null },
 								},
 							},
@@ -645,12 +647,24 @@ function deps(world: World): GitHubDependencies {
 			}
 			const pullPath = /^\/repos\/upstream\/project\/pulls\/(\d+)$/.exec(path);
 			if (pullPath) {
-				const pull = world.pulls.find((item) => item.number === Number(pullPath[1]))!;
-				if (init?.method === "PATCH") pull.body = JSON.parse(String(init.body)).body;
+				const pull = world.pulls.find((item) => item.number === Number(pullPath[1]));
+				if (pull === undefined) return Response.json({ message: "Not Found" }, { status: 404 });
+				if (init?.method === "PATCH") {
+					const patch = JSON.parse(String(init.body));
+					if (patch.body !== undefined) pull.body = patch.body;
+					if (patch.state !== undefined) pull.state = patch.state.toUpperCase();
+				}
 				return Response.json({
 					number: pull.number,
-					base: { repo: { id: 1 } },
-					head: { sha: headOf(world, pull), repo: { id: pull.fork === undefined ? 1 : 2 } },
+					state: (pull.state ?? "OPEN") === "OPEN" ? "open" : "closed",
+					merged: pull.state === "MERGED",
+					merge_commit_sha: pull.state === "MERGED" ? GROUP : null,
+					base: { ref: pull.base ?? "main", repo: { id: 1, default_branch: "main" } },
+					head: {
+						ref: branchOf(pull),
+						sha: headOf(world, pull),
+						repo: { id: pull.fork === undefined ? 1 : 2, full_name: pull.fork ?? "upstream/project" },
+					},
 					body: pull.body ?? "",
 					user: { login: pull.author?.login ?? "maintainer", type: pull.author?.bot ? "Bot" : "User" },
 					author_association: pull.author?.association ?? "OWNER",
@@ -1354,6 +1368,59 @@ test("a signaled pick leaves the queue even when GitHub refuses its comment, whi
 	github.pulls[0].state = undefined;
 	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
 	expect(github.comments[30] ?? []).toHaveLength(0);
+});
+
+test("a writer's PR GitHub's queue merged closes what it supersedes, across a restart and once", async () => {
+	const state = tempDir();
+	const plain = { head: HEAD, enqueues: [], removals: [] };
+	const github = world([
+		{ ...plain, number: 40, body: "Supersedes: #41\nSupersedes: #999", queued: at(2) },
+		{ ...plain, number: 41, fork: "friend/project", author: { login: "friend", association: "NONE" } },
+		{
+			...plain,
+			number: 42,
+			body: "Supersedes: #43",
+			queued: at(2),
+			fork: "friend/project",
+			author: { login: "friend", association: "NONE" },
+		},
+		// A description nested too deeply to parse must not fail the pass.
+		{ ...plain, number: 43, body: ">".repeat(65_000) },
+		{ ...plain, number: 44, body: "Supersedes: #43" },
+	]);
+	const context: Recovery = { root: state, read: readRemote, token: async () => "token" };
+	// The context's repository-less root fails the later quest scans alone.
+	const pass = async () =>
+		(await watchPass(REPOSITORY, { state }, deps(github), context)).filter((line) => /ersede/.test(line));
+	expect(await pass()).toEqual([]);
+	expect(github.comments).toEqual({});
+
+	for (const pull of github.pulls) if (pull.queued) Object.assign(pull, { state: "MERGED", queued: undefined });
+	expect(await pass()).toEqual([
+		"superseded 41 by 40",
+		"skipped superseded 999: not a pull request",
+		"ignored Supersedes of 42: friend cannot push",
+	]);
+	expect(github.pulls.map(({ number, state }) => [number, state ?? "OPEN"])).toEqual([
+		[40, "MERGED"],
+		[41, "CLOSED"],
+		[42, "MERGED"],
+		[43, "OPEN"],
+		[44, "OPEN"],
+	]);
+	expect(github.comments[41]).toHaveLength(1);
+	expect(github.comments[41]![0]!.body).toContain(
+		`Superseded by https://github.com/upstream/project/pull/40, which landed on main as [${GROUP.slice(0, 7)}](https://github.com/upstream/project/commit/${GROUP}). Thanks to @friend`,
+	);
+
+	// A crash before the pass forgot the PR repeats the cleanup without a second comment.
+	const path = join(state, "watch.json");
+	const progress = JSON.parse(readFileSync(path, "utf8"));
+	expect(progress.superseding).toEqual([44]);
+	writeFileSync(path, JSON.stringify({ ...progress, superseding: [44, 40] }));
+	github.pulls.find(({ number }) => number === 41)!.state = "OPEN";
+	expect(await pass()).toEqual(["superseded 41 by 40", "skipped superseded 999: not a pull request"]);
+	expect(github.comments[41]).toHaveLength(1);
 });
 
 test("a refused enqueue of an armed pick is reported once and retried, and says nothing when GitHub queued it first", async () => {

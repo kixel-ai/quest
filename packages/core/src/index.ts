@@ -419,6 +419,7 @@ export {
 	type SubscriptionQuotaUpload,
 	type SubscriptionSeat,
 } from "./subscription-quota";
+export { type Superseded, supersededPulls } from "./supersedes";
 export {
 	type CheckedWait,
 	type Draft,

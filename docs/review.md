@@ -479,8 +479,8 @@ and removes the worktree after review. Use Git object reads such as
 live `quest status <pr>` shows as `security-pass clear` or
 `exempt`. A new head or body needs a fresh check. Open a writer-owned replacement
 PR from that SHA, copy flagged decisions and their reviewer seats into its
-`## Review`, and link it from the original. Leave the contributor's branch
-untouched.
+`## Review`, add a [`Supersedes: #<original>`](pull-requests.md#supersede-a-pull-request)
+line, and link it from the original. Leave the contributor's branch untouched.
 
 `--pr` excludes `--branch`. With `--accept` it verifies the PR
 and uses its saved rounds without creating a worktree.

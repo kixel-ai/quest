@@ -17,9 +17,11 @@ export function issueOwners(doc: Doc): { issue: string; line: number }[] {
 	});
 }
 
-/** Issue references in Markdown, optionally limited to GitHub closing keywords. */
-export function issueReferences(text: string, repository: string, closing = false): Set<string> {
-	const found = new Set<string>();
+/**
+ * The rendered prose of Markdown `text`, with code, HTML, and other opaque nodes as NUL and blocks on lines of their
+ * own. A link shows its URL when `shown` matches it, else NUL.
+ */
+export function visibleText(text: string, shown: RegExp): string {
 	const tree = markdown(text);
 	const definitions = collectDefinitions(tree, text);
 	const visible = (node: Nodes): string => {
@@ -29,10 +31,10 @@ export function issueReferences(text: string, repository: string, closing = fals
 			case "break":
 				return "\n";
 			case "link":
-				return ISSUE_URL.test(node.url) ? node.url : "\0";
+				return shown.test(node.url) ? node.url : "\0";
 			case "linkReference": {
 				const url = definitions.get(node.identifier)?.url;
-				return url !== undefined && ISSUE_URL.test(url) ? url : "\0";
+				return url !== undefined && shown.test(url) ? url : "\0";
 			}
 			case "strong":
 			case "emphasis":
@@ -42,11 +44,17 @@ export function issueReferences(text: string, repository: string, closing = fals
 			case "tableCell":
 				return node.children.map(visible).join("");
 			default:
-				return "children" in node ? node.children.map(visible).join("\0") : "\0";
+				return "children" in node ? node.children.map(visible).join("\n\0\n") : "\0";
 		}
 	};
+	return visible(tree);
+}
+
+/** Issue references in Markdown, optionally limited to GitHub closing keywords. */
+export function issueReferences(text: string, repository: string, closing = false): Set<string> {
+	const found = new Set<string>();
 	const references = new RegExp(`${closing ? KEYWORD : "(?<![\\w/#])"}${REF}`, "gi");
-	for (const [, urlRepo, urlNumber, shortRepo, shortNumber] of visible(tree).matchAll(references)) {
+	for (const [, urlRepo, urlNumber, shortRepo, shortNumber] of visibleText(text, ISSUE_URL).matchAll(references)) {
 		found.add(`${(urlRepo ?? shortRepo ?? repository).toLowerCase()}#${urlNumber ?? shortNumber}`);
 	}
 	return found;

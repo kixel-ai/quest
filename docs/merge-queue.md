@@ -74,6 +74,9 @@ the pass loudly; a revision whose `quest.toml` does not parse, a job log
 GitHub no longer keeps, or a failed job that reports no unit, such as one
 failing in its setup, is said once and files nothing for it.
 
+On either queue, once a writer's PR lands on the default branch, the watcher
+closes the PRs its description [supersedes](pull-requests.md#supersede-a-pull-request).
+
 ## Alerts
 
 `--alert-url <url>` posts a JSON alert for each failure an agent should pick

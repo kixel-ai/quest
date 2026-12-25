@@ -92,7 +92,7 @@ test("contributor takeover moves work to a writer PR only from the live cleared 
 		expect(instructions).toContain("Maintainer decision: takeover");
 		expect(instructions).toMatch(/quest status <pr-url>.*security-pass clear.*exempt.*exact head and body/);
 		expect(instructions).toMatch(/verified SHA.*writer-owned replacement PR.*commits and attribution/);
-		expect(instructions).toContain("leave the original open with a comment linking the replacement");
+		expect(instructions).toMatch(/`Supersedes: #<original>`.*closes the original once it lands/);
 		expect(instructions).toContain("Never push to the contributor's branch");
 		expect(instructions).toContain("normal writer review");
 	}

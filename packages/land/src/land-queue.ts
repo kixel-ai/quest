@@ -19,7 +19,6 @@ import {
 	requirements,
 	string,
 } from "@kixel-ai/quest-github/client";
-import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
 import { LAND_CHECK, QUEUE_CHECK, type Reason } from "@kixel-ai/quest-github/land";
 import {
 	BACK_SYNC,
@@ -44,7 +43,7 @@ import {
 	type Waiting,
 } from "./land";
 import { type PassState, save } from "./land-daemon";
-import { push, remoteHead } from "./land-head";
+import { deleteRef, push, remoteHead } from "./land-head";
 import { carriedBy } from "./land-publish";
 import {
 	advanceRemovals,
@@ -55,6 +54,7 @@ import {
 	removalPath,
 	requeuedHeads,
 } from "./land-recovery";
+import { closeSuperseded } from "./land-supersede";
 import {
 	AFTER,
 	account,
@@ -544,14 +544,7 @@ class Queue {
 	async delete(ref: string): Promise<void> {
 		const sha = await remoteHead(this.queue.root, this.remote, ref, this.queue.read);
 		if (sha === null) return;
-		const deleted = tryGit(
-			this.queue.root,
-			["push", "--quiet", this.remote, `:${ref}`, `--force-with-lease=${ref}:${sha}`],
-			{
-				env: gitAuthentication(await this.queue.token(false)),
-			},
-		);
-		if (deleted.status !== 0) throw new Error(`deleting ${ref} failed: ${deleted.stderr.trim()}`);
+		await deleteRef(this.queue.root, this.remote, ref, sha, this.queue.token);
 	}
 
 	/** Give up the active candidate at no cost to its members: its runs and branch go, and the queue forgets it. */
@@ -1165,6 +1158,11 @@ class Queue {
 
 		const landed = new Set(active.members.map(({ entry }) => entry.number));
 		this.data.suspects = this.data.suspects.filter((suspect) => !landed.has(suspect.number));
+		// Every member is recorded settled, so a restart in here only repeats this cleanup, which never throws.
+		for (const { entry, commit } of active.members)
+			this.lines.push(
+				...((await closeSuperseded(this.github, this.repository, this.queue, entry.number, commit)) ?? []),
+			);
 		this.settled = true;
 		await this.abandon();
 	}

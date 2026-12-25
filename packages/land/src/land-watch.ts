@@ -55,6 +55,7 @@ import {
 	removalPath,
 	requeuedHeads,
 } from "./land-recovery";
+import { closeSuperseded } from "./land-supersede";
 import { type RunnerFailure, runnerFailure } from "./land-watch-flaky";
 import { failedUnits } from "./land-watch-red";
 
@@ -171,6 +172,8 @@ interface Progress {
 			failedAt?: number;
 		}
 	>;
+	/** Open PRs whose description may supersede others, which their landing closes. */
+	superseding?: number[];
 }
 
 /** How far back of the last pass each pass reads again, for an event GitHub shows late. */
@@ -1035,10 +1038,17 @@ export async function watchPass(
 
 	const failed = observe?.(pulls, github);
 	const output: string[] = [];
-	const open = new Set<number>();
+	const open = new Set<number>(pulls.map((pull) => Number(pull.number)));
+	// Remembered while open, since a merged PR leaves the list this pass reads. Anyone can write these descriptions, so
+	// none is parsed here, where a hostile one would fail every pass.
+	const superseding = pulls
+		.filter((pull) => typeof pull.body === "string" && /supersedes/i.test(pull.body))
+		.map((pull) => Number(pull.number));
+	const gone = (progress.superseding ?? []).filter((number) => !open.has(number));
+	progress.superseding = [...superseding, ...gone];
+	if (superseding.length > 0) save(path, progress);
 	for (const pull of pulls) {
 		const number = Number(pull.number);
-		open.add(number);
 		for (const event of await removalsOf(github, pull, since)) {
 			const at = string(event.createdAt);
 			const id = string(event.id);
@@ -1089,6 +1099,14 @@ export async function watchPass(
 	}
 	progress.since = started;
 	save(path, progress);
+	if (recovery)
+		for (const number of gone) {
+			const lines = await closeSuperseded(github, repository, recovery, number);
+			if (lines === null) continue;
+			output.push(...lines);
+			progress.superseding = progress.superseding.filter((other) => other !== number);
+			save(path, progress);
+		}
 	if (recovery)
 		output.push(
 			...(await advanceRemovals(name, { ref, sha: sha! }, options.state, recovery, deps, { kind: "github" })),
