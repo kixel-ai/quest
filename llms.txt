@@ -5,7 +5,7 @@
 Quest has two parts, and most repositories need only the first:
 
 - **Standalone CLI**: the quest tree, the GitHub pull request workflow, and local reviews by Claude Code and Codex. It needs no Nix, server, or Quest account.
-- **Optional infrastructure**: `quest.toml` CI tasks and Nix dev shells, the `quest-land` merge queue, and Kixel Quest's telemetry and caches. `quest check` requires a root `flake.nix` that lists the `nix.kixel.quest` cache as soon as a `quest.toml` exists, so leave `quest.toml` out of a repository without Nix.
+- **Optional infrastructure**: `quest.toml` CI tasks and Nix dev shells, the `quest-land` merge queue, and Kixel Quest's telemetry and caches. A `quest.toml` needs no Nix by itself: `quest check` requires a root `flake.nix` only for a task or `[fmt]` without `nix = false`, `[repo] shell`, or `[repo] cache`, and requires that flake to list the `nix.kixel.quest` cache only for `[repo] cache`, or for `[repo] task_cache` beside any of those.
 
 **Install**: `curl -LsSf https://github.com/kixel-ai/quest/releases/latest/download/quest-installer.sh | sh` (macOS on Apple Silicon, or Linux), `mise use -g github:kixel-ai/quest@latest`, or `nix profile add github:kixel-ai/quest`. Then run `quest init` in the repository, and `quest setup` once per host to add the agent hooks.
 

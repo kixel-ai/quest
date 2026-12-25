@@ -96,6 +96,10 @@ normal dependency schedule. The shells leave `quest` on the host PATH, so
 remove explicit Quest packages from existing shells and local mise configs.
 Hosted runners without Quest can use `nix run github:kixel-ai/quest -- check`.
 
+`quest.toml` does not itself require a flake. `quest check` asks for `flake.nix`
+and Kixel Quest's binary cache only when a feature it declares uses them, as
+[the CI guide](ci.md#run-ci-tests-from-questtoml) lists.
+
 `devShells.default` and `formatter` are always these; `perSystem` adds other
 shells and outputs. A flake that does not use `mkFlake` runs the same mbx
 hook last:

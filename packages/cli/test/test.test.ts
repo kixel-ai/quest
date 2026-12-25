@@ -821,22 +821,62 @@ test.if(posix)("a scoped quest test fails when a producer changes the input a do
 /** The public key of Kixel Quest's cache. */
 const KEY = "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=";
 
-test("a repository with quest.toml and flake.nix substitutes from Kixel Quest's cache in nixConfig", () => {
-	const problems = (flake: string | null) =>
-		manifestProblems((path) => {
-			if (path === "quest.toml") return { kind: "file", text: task("a", "true") };
-			return path === "flake.nix" && flake !== null ? { kind: "file", text: flake } : null;
-		});
+/** What `quest check` reports for this quest.toml beside this flake.nix, or none. */
+const manifestProblemsOf = (manifest: string, flake: string | null) =>
+	manifestProblems((path) => {
+		if (path === "quest.toml") return { kind: "file", text: manifest };
+		return path === "flake.nix" && flake !== null ? { kind: "file", text: flake } : null;
+	});
+
+test("quest.toml needs flake.nix and Kixel Quest's cache only for the features it declares", () => {
+	const nixTask = '[tests.a]\ntier = "pr"\nrun = "x"\n';
+	const nixFmt = '[fmt]\nrun = "x"\n';
+	const shell = '[repo]\nshell = ["nix/"]\n';
+	const cache = '[repo]\ncache = ["packages.default"]\n';
+	const taskCache = '[repo]\ntask_cache = "public"\n';
+	for (const manifest of [
+		"[repo]\nauto_merge = false\n",
+		`${nixFmt}nix = false\n`,
+		task("a", "true"),
+		`${taskCache}${task("a", "true")}`,
+	])
+		expect(manifestProblemsOf(manifest, null), manifest).toEqual([]);
+
+	const off = (names: string) => `; set nix = false on ${names} to run without Nix`;
+	for (const [manifest, features, fix] of [
+		[nixTask, "a", off("a")],
+		[nixFmt, "[fmt]", off("[fmt]")],
+		[shell, "[repo] shell", ""],
+		[cache, "[repo] cache", ""],
+		[`${shell}${nixTask}${task("b", "true")}${nixFmt}`, "a, [fmt], [repo] shell", off("a, [fmt]")],
+	] as const)
+		expect(manifestProblemsOf(manifest, null), manifest).toEqual([
+			`quest.toml: Nix is needed by ${features}, but there is no flake.nix at its root${fix}`,
+		]);
+
+	for (const manifest of [nixTask, nixFmt, shell, task("a", "true")])
+		expect(manifestProblemsOf(manifest, "{ }"), manifest).toEqual([]);
+	for (const [manifest, feature] of [
+		[cache, "[repo] cache"],
+		[`${taskCache}${nixTask}`, "[repo] task_cache"],
+		[`${taskCache}${nixFmt}`, "[repo] task_cache"],
+		[`${taskCache}shell = ["nix/"]\n`, "[repo] task_cache"],
+	] as const) {
+		expect(manifestProblemsOf(manifest, "{ }"), manifest).toEqual([
+			`quest.toml: ${feature} uses Kixel Quest's Nix cache, so flake.nix's nixConfig must list https://nix.kixel.quest in extra-substituters`,
+		]);
+		expect(manifestProblemsOf(manifest, CACHED_FLAKE), manifest).toEqual([]);
+	}
+});
+
+test("a repository with [repo] cache substitutes from Kixel Quest's cache in nixConfig", () => {
+	const problems = (flake: string) => manifestProblemsOf('[repo]\ncache = ["packages.default"]\n', flake);
 	const missing = [
-		"quest.toml: the repository opts into Kixel Quest, so flake.nix's nixConfig must list https://nix.kixel.quest in extra-substituters",
+		"quest.toml: [repo] cache uses Kixel Quest's Nix cache, so flake.nix's nixConfig must list https://nix.kixel.quest in extra-substituters",
 	];
 	const untrusted = [
-		`quest.toml: the repository opts into Kixel Quest, so flake.nix's nixConfig must list ${KEY} in extra-trusted-public-keys`,
+		`quest.toml: [repo] cache uses Kixel Quest's Nix cache, so flake.nix's nixConfig must list ${KEY} in extra-trusted-public-keys`,
 	];
-	// Even a manifest whose every task sets nix = false opts into Kixel Quest, which needs Nix.
-	expect(problems(null)).toEqual([
-		"quest.toml: the repository opts into Kixel Quest, which needs Nix, but there is no flake.nix at its root",
-	]);
 	expect(problems(CACHED_FLAKE)).toEqual([]);
 	// Each lists the cache, and none trusts its key.
 	for (const flake of [
@@ -877,14 +917,14 @@ test("a repository with quest.toml and flake.nix substitutes from Kixel Quest's 
 			`{ ${listed} nixConfig.extra-trusted-public-keys = [ "${KEY}" ]; nixConfig.trusted-public-keys = [ "cache.nixos.org-1:x" ]; }`,
 		),
 	).toEqual([
-		`quest.toml: the repository opts into Kixel Quest, so flake.nix's nixConfig must list ${KEY} in trusted-public-keys`,
+		`quest.toml: [repo] cache uses Kixel Quest's Nix cache, so flake.nix's nixConfig must list ${KEY} in trusted-public-keys`,
 	]);
 	expect(
 		problems(
 			'{ nixConfig = { substituters = [ "https://cache.nixos.org" ]; extra-substituters = [ "https://nix.kixel.quest" ]; }; }',
 		),
 	).toEqual([
-		"quest.toml: the repository opts into Kixel Quest, so flake.nix's nixConfig must list https://nix.kixel.quest in substituters",
+		"quest.toml: [repo] cache uses Kixel Quest's Nix cache, so flake.nix's nixConfig must list https://nix.kixel.quest in substituters",
 	]);
 	for (const flake of [
 		"{ outputs = _: { }; }",
@@ -927,25 +967,25 @@ test.if(posix)("quest check reports a malformed quest.toml, and Nix tasks withou
 	expect(await check()).toEqual({ code: 1, stderr: "quest: quest.toml: [tests.a]: missing `run`\n" });
 	// A binary built from the merge queue's base passes --no-stubs, and may predate the PR's quest.toml format.
 	expect(await check(dir, "--no-stubs")).toMatchObject({ code: 0, stderr: "" });
-	write(dir, { "quest.toml": '[tests.a]\ntier = "pr"\nrun = "x"\n' });
+	write(dir, { "quest.toml": '[repo]\ntask_cache = "public"\n[tests.a]\ntier = "pr"\nrun = "x"\n' });
 	expect(await check()).toEqual({
 		code: 1,
 		stderr:
-			"quest: quest.toml: the repository opts into Kixel Quest, which needs Nix, but there is no flake.nix at its root\n",
+			"quest: quest.toml: Nix is needed by a, but there is no flake.nix at its root; set nix = false on a to run without Nix\n",
 	});
 	// A dangling flake symlink is no flake, and a commit holds any symlink only as its target's path.
 	symlinkSync("missing.nix", join(dir, "flake.nix"));
 	expect(await check()).toEqual({
 		code: 1,
 		stderr:
-			"quest: quest.toml: the repository opts into Kixel Quest, which needs Nix, but flake.nix is a symlink, not a regular file at its root\n",
+			"quest: quest.toml: Nix is needed by a, but flake.nix is a symlink, not a regular file at its root; set nix = false on a to run without Nix\n",
 	});
 	rmSync(join(dir, "flake.nix"));
 	write(dir, { "flake.nix": "{}" });
 	expect(await check()).toEqual({
 		code: 1,
 		stderr:
-			"quest: quest.toml: the repository opts into Kixel Quest, so flake.nix's nixConfig must list https://nix.kixel.quest in extra-substituters\n",
+			"quest: quest.toml: [repo] task_cache uses Kixel Quest's Nix cache, so flake.nix's nixConfig must list https://nix.kixel.quest in extra-substituters\n",
 	});
 	write(dir, { "flake.nix": CACHED_FLAKE });
 	expect((await check()).code).toBe(0);
@@ -959,13 +999,17 @@ test.if(posix)("quest check reports a malformed quest.toml, and Nix tasks withou
 	});
 	// quest merge checks quest.toml at a checkout's root without Quest's marker in AGENTS.md, and so does quest check.
 	rmSync(join(dir, "quest.toml"));
-	write(dir, { "quest.toml": '[tests.a]\ntier = "pr"\nrun = "x"\n', "flake.nix": "{}", "AGENTS.md": "# Agents\n" });
+	write(dir, {
+		"quest.toml": '[repo]\ntask_cache = "public"\n[tests.a]\ntier = "pr"\nrun = "x"\n',
+		"flake.nix": "{}",
+		"AGENTS.md": "# Agents\n",
+	});
 	expect((await check()).stderr).toContain("flake.nix's nixConfig must list https://nix.kixel.quest");
 	// A tree nested in a checkout, such as an example, has no quest.toml of its own.
 	const nested = join(dir, "example");
 	write(nested, {
 		"quest/README.md": "# Quests\n\n## Goal\n\nWork.\n",
-		"quest.toml": '[tests.a]\ntier = "pr"\nrun = "x"\n',
+		"quest.toml": '[repo]\ntask_cache = "public"\n[tests.a]\ntier = "pr"\nrun = "x"\n',
 		"flake.nix": "{}",
 	});
 	expect(await check(nested)).toMatchObject({ code: 0, stderr: "" });

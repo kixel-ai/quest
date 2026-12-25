@@ -200,10 +200,10 @@ function flakeProblem(read: (path: string) => RootFile, tasks: ManifestTask[]): 
 	return `${MANIFEST_FILE}: ${nix.join(", ")} run in the Nix dev shell, but ${missing}; set nix = false on a task that runs without Nix`;
 }
 
-/** The Nix binary cache Kixel Quest serves, which a repository opting in with quest.toml substitutes from. */
+/** The Nix binary cache Kixel Quest serves, which a repository using its caches substitutes from. */
 export const NIX_CACHE = "https://nix.kixel.quest";
 
-/** The public key Kixel Quest signs the public cache's paths with, which a repository opting in trusts. */
+/** The public key Kixel Quest signs the public cache's paths with, which a repository using its caches trusts. */
 export const NIX_CACHE_KEY = "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=";
 
 /** A Nix token: a name, a string's literal text (interpolations left out), a path, or one punctuation character. */
@@ -359,33 +359,42 @@ function nixSetting(flake: string, setting: string): { key: string; values: stri
 	return effective();
 }
 
-/** Why `flake` does not substitute from Kixel Quest's cache, or null when its `nixConfig` lists it and trusts its key. */
-function cacheProblem(flake: string): string | null {
+/** Why `flake` does not substitute from the cache `feature` uses, or null when its `nixConfig` lists it and trusts its key. */
+function cacheProblem(flake: string, feature: string): string | null {
+	const missing = (value: string, key: string) =>
+		`${MANIFEST_FILE}: ${feature} uses Kixel Quest's Nix cache, so flake.nix's nixConfig must list ${value} in ${key}`;
 	const substituters = nixSetting(flake, "substituters");
 	if (!substituters.values.some((url) => url.replace(/\/$/, "") === NIX_CACHE))
-		return `${MANIFEST_FILE}: the repository opts into Kixel Quest, so flake.nix's nixConfig must list ${NIX_CACHE} in ${substituters.key}`;
+		return missing(NIX_CACHE, substituters.key);
 	const keys = nixSetting(flake, "trusted-public-keys");
-	if (!keys.values.includes(NIX_CACHE_KEY))
-		return `${MANIFEST_FILE}: the repository opts into Kixel Quest, so flake.nix's nixConfig must list ${NIX_CACHE_KEY} in ${keys.key}`;
-	return null;
+	return keys.values.includes(NIX_CACHE_KEY) ? null : missing(NIX_CACHE_KEY, keys.key);
 }
 
 /**
- * What `quest check` and `quest merge` report about a repository's quest.toml, if it has one, read with `read`. A
- * quest.toml opts the repository into Kixel Quest, which needs Nix: a regular root flake.nix substituting from its
- * cache, even when every task sets `nix = false`.
+ * What `quest check` and `quest merge` report about a repository's quest.toml, if it has one, read with `read`. Only
+ * the features it declares need anything of Nix: a Nix command, `[repo] shell`, or `[repo] cache` a regular root
+ * flake.nix, and `[repo] cache`, or `[repo] task_cache` beside any of those, one substituting from Kixel Quest's cache.
  */
 export function manifestProblems(read: (path: string) => RootFile): string[] {
 	const parsed = parseRoot(read);
 	if (parsed === null) return [];
 	if (parsed.manifest === null) return parsed.problems;
+	const { repo, fmt, tasks } = parsed.manifest;
+	const nix = tasks.filter((task) => task.nix).map((task) => task.name);
+	if (fmt?.nix) nix.push("[fmt]");
+	const features = [...nix];
+	if (repo.shell.length > 0) features.push("[repo] shell");
+	if (repo.cache.length > 0) features.push("[repo] cache");
+	if (features.length === 0) return [];
 	const flake = read("flake.nix");
 	if (flake?.kind !== "file") {
 		const missing = flake === null ? "there is no flake.nix" : "flake.nix is a symlink, not a regular file";
-		return [`${MANIFEST_FILE}: the repository opts into Kixel Quest, which needs Nix, but ${missing} at its root`];
+		const fix = nix.length > 0 ? `; set nix = false on ${nix.join(", ")} to run without Nix` : "";
+		return [`${MANIFEST_FILE}: Nix is needed by ${features.join(", ")}, but ${missing} at its root${fix}`];
 	}
-	const cache = cacheProblem(flake.text);
-	return cache === null ? [] : [cache];
+	const cached = repo.cache.length > 0 ? "[repo] cache" : repo.taskCache !== null ? "[repo] task_cache" : null;
+	const problem = cached === null ? null : cacheProblem(flake.text, cached);
+	return problem === null ? [] : [problem];
 }
 
 /**

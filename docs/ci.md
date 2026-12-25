@@ -267,15 +267,23 @@ null for a setup step), under
 value, that each `after` names a test a run of the task's tier includes (the
 same or an earlier tier, or for a weekly test another weekly one) or a setup
 step that runs on every OS the task does, without a cycle, that no
-release-gating test runs after a `release_gate = false` one, and the root `flake.nix` below.
+release-gating test runs after a `release_gate = false` one, and any root `flake.nix` it needs, as below.
 `@kixel-ai/quest-core` exports the parser, `parseQuestManifest`, with no
 Node or Nix dependency, so a service such as Kixel Quest can validate a
 manifest straight from a git tree. `quest check --no-stubs` skips this check.
 
-A `quest.toml` opts the repository into Kixel Quest, which needs Nix, so
-`quest check` also requires a regular root `flake.nix`, even when every task
-sets `nix = false`, whose `nixConfig` substitutes from Kixel Quest's binary
-cache and trusts the key that signs it. Nix reads `nixConfig` only from the
+`quest check` and `quest merge` ask for Nix only where `quest.toml` declares a
+feature that uses it:
+
+| `quest.toml` declares | Root `flake.nix` | Kixel Quest's binary cache in `nixConfig` |
+| --- | --- | --- |
+| Only `nix = false` tasks and `[fmt]`, or settings such as `[repo] auto_merge` | Not needed | Not needed |
+| A task or `[fmt]` without `nix = false`, or `[repo] shell` | Required | Only with `[repo] task_cache` |
+| `[repo] cache` | Required | Required |
+
+A required `flake.nix` must be a regular file. Where the binary cache is
+required, `nixConfig` must substitute from it and trust the key that signs it,
+as below. Nix reads `nixConfig` only from the
 top of `flake.nix`, and asks before using it unless the user trusts flake
 configuration (`accept-flake-config = true`). A `substituters` or
 `trusted-public-keys` setting replaces what its `extra-` form adds, so when
