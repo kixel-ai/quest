@@ -352,8 +352,9 @@ test("a question dialog recommends an option in each question offering two or mo
 	expect(ask("AskUserQuestion", labeled("A (Recommended)", "B"), labeled("Yes"))).toEqual([]);
 	expect(ask("AskUserQuestion", labeled("A (Recommended)", "B"), labeled("C", "D"))).toEqual([RULES.recommend]);
 	expect(ask("AskUserQuestion", labeled("A", "b (recommended)  "))).toEqual([]);
-	// The marker ends the label: one naming it elsewhere recommends nothing.
-	expect(ask("AskUserQuestion", labeled("(Recommended) A", "B"))).toEqual([RULES.recommend]);
+	// The marker starts or ends the label: one naming it elsewhere recommends nothing.
+	expect(ask("AskUserQuestion", labeled("(Recommended) A", "B"))).toEqual([]);
+	expect(ask("AskUserQuestion", labeled("A (Recommended) for now", "B"))).toEqual([RULES.recommend]);
 	// Codex's options may be absent, null, or empty for a free-form question, or plain strings.
 	for (const tool of ["request_user_input", "request_user_input_async"]) {
 		expect(ask(tool, { question: "Why?" }, { question: "How?", options: null }, { options: [] })).toEqual([]);
@@ -364,6 +365,23 @@ test("a question dialog recommends an option in each question offering two or mo
 	expect(broken({ tool: "AskUserQuestion", input: {} })).toEqual([]);
 	expect(ask("AskUserQuestion", null, { options: [null, 1] })).toEqual([RULES.recommend]);
 	expect(ask("Agent", labeled("A", "B"))).toEqual([]);
+});
+
+test.each<[string, string[], boolean]>([
+	["I restarted the display. Is the screen on?", ["Yes", "No, still blank", "Not sure"], true],
+	["Did the installer finish?", ["No", "Yes, it printed done"], true],
+	["Do you see the prompt?", ["Yes", "No", "I don't know"], true],
+	// Asking for approval or a preference is a decision, however it is answered.
+	["Is it OK to merge?", ["Yes", "No"], false],
+	["Should I merge it?", ["Yes", "No"], false],
+	["Is the screen on? Merge it now?", ["Yes", "No"], false],
+	// So is offering anything but what was seen.
+	["Is the screen on?", ["Yes", "Skip"], false],
+	["Is the screen on?", ["Yes", "Yes, dimly"], false],
+	["Which screen is on?", ["Yes", "No"], false],
+])("a yes/no question of fact needs no recommendation: %s %j", (question, labels, passes) => {
+	const input = { questions: [{ question, options: labels.map((label) => ({ label })) }] };
+	expect(broken({ tool: "AskUserQuestion", input })).toEqual(passes ? [] : [RULES.recommend]);
 });
 
 test("pkill and killall are blocked, while --help and pid-based kill pass", () => {

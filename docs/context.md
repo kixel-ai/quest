@@ -35,7 +35,7 @@ Hooks inject this context and the repository's primary language packs; `quest co
 
 - A decision is consequential (ask, never take, unless the running skill hands it to the advisor) when it changes or chooses a public API, wire format, or schema beyond what the task specifies, changes scope, drops or defers a requirement, accepts a review finding (`--accept`), deletes or deprioritizes a quest, or picks between competing designs. Carrying the assigned change everywhere an explicit repository rule requires (such as mirroring it across packages for parity or updating API snapshots) is part of the task, not a new choice or scope change. Ask each separately with context and a recommendation in the harness's question tool, not a reply's prose (`quest guide questions`); if unable to prompt (a delegated or away session, or no such tool), list it in your report and PR `## Waiting`.
 - Minor local choices need no ask, with no count cap: record each in PR `## Decisions` as `Agent: ...`.
-- Challenge plans and settled decisions when reality clashes or a simpler option exists; on conflicts, follow the newest and note it in PR. Confirm PR closes and comment why.
+- Challenge plans and settled decisions when reality clashes or a simpler option exists; on conflicts, follow the newest and note it in PR. Confirm PR closes (except those `quest guide deletion` settles) and comment why.
 - Link every issue, PR, and commit shown to the user by full URL, never bare `#123`.
 
 ## Pull requests & Quests
@@ -55,4 +55,4 @@ Hooks inject this context and the repository's primary language packs; `quest co
 - `gh` reads `--body-file <path>` from that file and ignores stdin, so a here-document or `<` beside it is lost and whatever the file held is posted. Pass `--body-file -` to post stdin, or drop the redirection to post the file.
 - Never install packages globally with `apt`, `dnf`, `brew`, `npm -g`, `pip --user`, or `nix profile`. Use the repository's Nix dev shell, adding tools its builds need to the flake, or `nix shell nixpkgs#<tool>` for a one-off.
 - Never clone into a system temp directory such as `/tmp` or `$TMPDIR`; put a throwaway clone under your checkout's `.tmp/`.
-- In a question dialog, end each option you recommend with `(Recommended)`, and recommend one in every question with two or more options.
+- In a question dialog, start or end each option you recommend with `(Recommended)`, and recommend one in every question with two or more options, except a yes/no question of fact such as "Is the screen on?".

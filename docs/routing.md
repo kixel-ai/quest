@@ -78,29 +78,6 @@ and `--json` prints one `{harness, model, effort, arm, cohort}` object.
 in `quest models`' format, refusing an ended cohort. `quest review` still reviews the whole
 branch at the PR's size.
 
-`quest implementer` prints the running session's writer as an `Implementer:`
-line, reading its transcript on this host and naming the model and effort with
-the most spend so far, as token-max prices it:
-
-```console
-$ quest implementer
-Implementer: Claude Code, claude-opus-5-6, medium
-```
-
-In Claude Code, quest's PreToolUse hook names the session or sub-agent running
-a `quest implementer` call outside any `sh -c` script, since a sub-agent's commands carry its
-parent's `CLAUDE_CODE_SESSION_ID`; elsewhere `CODEX_THREAD_ID` names the Codex
-thread, and in Antigravity it prints the
-entry `quest records route` saved for `ANTIGRAVITY_CONVERSATION_ID`. It takes the effort from the
-transcript rather than `CLAUDE_EFFORT`, which keeps its startup value after
-`/effort`. It fails outside an agent session, in a Claude Code session the
-hook did not name (which a Codex thread a Claude Code session started, or a
-Claude Code worker a Codex thread started, cannot be told from, as each
-inherits the other's variable), without token-max, and when the session's spend records no
-model or effort; the
-agent then writes the line itself, with `unknown` for what the session does not
-report.
-
 ## Headless agents
 
 Coordinators dispatch entries from `quest`'s ranked lists through async

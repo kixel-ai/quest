@@ -124,8 +124,7 @@ recommends a change; show the user the recommendations and apply none unasked.
 On a terminal, it walks the user through each change and writes settings only
 after a final yes.
 Installing `token-max` is optional: only `quest records flush`, which uploads to a
-Kixel Quest server, and `quest implementer` need it on the `PATH`.
-`quest implementer` needs token-max 0.2.0 or newer for `sessions --session`.
+Kixel Quest server, needs it on the `PATH`.
 Ask before installing it globally with `cargo install --locked token-max`.
 
 ## Adapt the instructions
@@ -177,7 +176,7 @@ work or `/quest-import` to bring in open GitHub issues.
 Releases before `quest records flush` ran a resident session-record sender. On
 a host where `quest records install` set one up, remove it before or after
 upgrading: run `quest records install` with the new release, which now only removes it,
-`quest records uninstall` with the old one, or remove the systemd user unit
+the retired `quest records uninstall` with the old one, or remove the systemd user unit
 `quest-records.service`, the launchd agent `dev.moq.quest.records`, or the
 Windows scheduled task `Quest Records <SID>` by hand.
 

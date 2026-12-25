@@ -444,7 +444,10 @@ other quests ahead of every other ask:
 
 `reasons` says why, each a `code` and a `detail`. `judge` names each gate the
 command cannot decide, as a `gate` and a `question`: settle them all before
-acting. A `merge_candidate` always carries `plan_override`, `pivot`,
+acting. `flagged_decisions` is left out once every `## Review` item cites a
+`path:line` that its own `Maintainer:` entry in `## Decisions` names, and `untracked_feature`
+for a PR that changes only `docs/` and the root `README.md`, but not agent
+instructions. A `merge_candidate` always carries `plan_override`, `pivot`,
 `trust_boundary`, and `irreversible`, so it is never an approval to merge.
 `quest merge --land` still runs its own checks, including `quest check` on the
 head, which `quest next` does not.

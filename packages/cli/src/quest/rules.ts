@@ -35,7 +35,7 @@ export const RULES = {
 	tempClone:
 		"Never clone into a system temp directory such as `/tmp` or `$TMPDIR`; put a throwaway clone under your checkout's `.tmp/`.",
 	recommend:
-		"In a question dialog, end each option you recommend with `(Recommended)`, and recommend one in every question with two or more options.",
+		'In a question dialog, start or end each option you recommend with `(Recommended)`, and recommend one in every question with two or more options, except a yes/no question of fact such as "Is the screen on?".',
 } as const;
 
 /**
@@ -157,22 +157,41 @@ function questCalls(line: string): string[][] {
 	return calls;
 }
 
-/** Options an agent marks recommended end with this, as `RULES.recommend` asks. */
-const RECOMMENDED = /\(recommended\)\s*$/i;
+/** The mark on an option an agent recommends, at either end: Antigravity's own tool description puts it first. */
+export const RECOMMENDED = /^\s*\(recommended\)|\(recommended\)\s*$/i;
 
-/** The mark at either end, as Antigravity's own tool description has the model put `(Recommended)` first. */
-export const RECOMMENDED_EITHER = /^\s*\(recommended\)|\(recommended\)\s*$/i;
+/** An answer that reports what someone saw, not a choice. */
+const OBSERVED = /^\s*(?:(yes|no)|not sure|unsure|(?:i )?don['’]?t know|can['’]?t tell)\b/i;
+/** How a question of fact opens. */
+const FACT = /^(?:did|does|is|are|was|were|has|have|do you (?:see|hear)|can you (?:see|hear))\b/i;
+/** Words that make a yes/no question ask for approval or a preference, as in "Is it OK to merge?". */
+const APPROVAL =
+	/\b(?:ok|okay|fine|good|acceptable|worth|better|best|should|want|prefer|like|approved?|ready to|safe to|allowed)\b/i;
 
-/** Whether a question tool's input asks a question of two or more options without marking one recommended. */
-function unrecommended(input: Record<string, unknown>, recommended: RegExp): boolean {
+/** Whether a question only asks what is so, with yes and no among its answers, so recommending one would be nonsense. */
+function factual(question: unknown, labels: readonly unknown[]): boolean {
+	if (typeof question !== "string") return false;
+	const answers = labels.map((label) => (typeof label === "string" ? OBSERVED.exec(label) : null));
+	if (answers.includes(null)) return false;
+	const said = new Set(answers.map((answer) => answer![1]?.toLowerCase()));
+	// Context may come first, so only the last sentence is the question.
+	const asked = question
+		.trim()
+		.split(/(?<=[.!?:])\s+/)
+		.at(-1)!;
+	return said.has("yes") && said.has("no") && FACT.test(asked) && !APPROVAL.test(asked);
+}
+
+/** Whether a question tool's input asks for a choice between two or more options without marking one recommended. */
+function unrecommended(input: Record<string, unknown>): boolean {
 	if (!Array.isArray(input.questions)) return false;
-	return input.questions.some((question: unknown) => {
-		const options = (question as { options?: unknown } | null)?.options;
+	return input.questions.some((asked: unknown) => {
+		const { question, options } = (asked ?? {}) as { question?: unknown; options?: unknown };
 		if (!Array.isArray(options) || options.length < 2) return false;
-		return !options.some((option: unknown) => {
-			const label = typeof option === "string" ? option : (option as { label?: unknown } | null)?.label;
-			return typeof label === "string" && recommended.test(label);
-		});
+		const labels = options.map((option: unknown) =>
+			typeof option === "string" ? option : (option as { label?: unknown } | null)?.label,
+		);
+		return !labels.some((label) => typeof label === "string" && RECOMMENDED.test(label)) && !factual(question, labels);
 	});
 }
 
@@ -205,10 +224,8 @@ export function broken(call: ToolCall, cwd: string): string[] {
 		case "AskUserQuestion":
 		case "request_user_input":
 		case "request_user_input_async":
-			if (unrecommended(call.input, RECOMMENDED)) found.add("recommend");
-			break;
 		case "ask_question":
-			if (unrecommended(call.input, RECOMMENDED_EITHER)) found.add("recommend");
+			if (unrecommended(call.input)) found.add("recommend");
 			break;
 	}
 	return (Object.keys(RULES) as Rule[])

@@ -111,7 +111,7 @@ background, so no service or scheduled task runs. Run `quest records flush`
 yourself to send the queue, at most once every 15 minutes. A release before `quest records flush` ran a
 scheduled task named `Quest Records <SID>`; after upgrading such a host, run
 `quest records install`, which now only removes that task, or before
-upgrading run `quest records uninstall` with that release, or delete the task with
+upgrading run the retired `quest records uninstall` with that release, or delete the task with
 `Unregister-ScheduledTask -TaskName 'Quest Records <SID>'`, giving the user's
 SID.
 

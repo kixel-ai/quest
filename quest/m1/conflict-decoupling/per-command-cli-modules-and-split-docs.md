@@ -29,4 +29,3 @@ Implementation:
 
 - [CLI and internal API simplification](/quest/m1/cli-redesign/README.md) - orthogonal command renames and consolidations
 - [Cut shipped agent prose by about two thirds and encode its rules in the CLI](/quest/m1/cut-shipped-agent-prose.md) - owns shipped `packages/cli/assets/` prose trims
-- [Retire quest implementer, relax question hooks, and guard CLI/doc and issue drift](/quest/m1/cli-hooks-drift-and-orphan-guards.md) - coordinates CLI/doc drift test against the live Commander tree

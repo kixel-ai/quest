@@ -55,4 +55,3 @@ Re-measure the size cut after the trims and update the PR body. The 66% is a res
 - [Promote quest admit and split wait and setup](/quest/m1/cli-redesign/subcommand-cleanup-admit-wait-setup-hook.md) - moves `--rank` to `quest admit` and derives `GATE_VALUES`, which `--tail` joins
 - [Consolidate PR lifecycle under quest pr](/quest/m1/cli-redesign/pr-lifecycle-and-session-holds.md) - renames `quest iterate`, which gains `--checkpoint`
 - [Delete implementer.ts](/quest/m1/slim-quest/drop-dead-outranking-and-legacy-review-parsers.md) - deletes the `implementer.ts` helpers left after the command goes
-- [Guard CLI hooks, docs, and issue drift](/quest/m1/cli-hooks-drift-and-orphan-guards.md) - also plans retiring `quest implementer`, and skips what lands here first

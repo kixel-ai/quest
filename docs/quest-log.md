@@ -374,7 +374,25 @@ still judge whether a rewrite matches what remains.
 and rejects the section on an unsized epic README, which no PR finishes. For
 split work, use the sized epic README or the final quest and cite the issue
 under `## Related` elsewhere. `quest merge` refuses a PR body with closing
-keywords for an issue whose quest would survive the merge, including a move.
+keywords for an issue whose quest would survive the merge, including a move. It
+also refuses a `quest/*` PR that finishes its quest without closing each issue
+the quest owned, unless a remaining quest takes the issue over or the PR changes
+only quests, as one abandoning its quest does.
+
+`quest check --issues` also lists the upstream's open issues labeled `quest`
+that no quest in the checkout mentions, oldest first, for you to close, plan, or
+unlabel. It reads GitHub and changes nothing, and what it lists fails no check:
+
+```console
+$ quest check --issues
+quest: 214 documents ok
+https://github.com/kixel-ai/quest/issues/1264	pr-merged https://github.com/kixel-ai/quest/pull/1263	Try the dashboards
+```
+
+The second column is what the issue links: `pr-merged`, `pr-closed` (unmerged),
+or `pr-open` with the PR, `reopened` with when, `transferred` with where from,
+or `unverified` when it links no PR or GitHub does not show the link. A merged PR
+may only mention the issue, so read it before closing anything.
 
 `quest check` reports missing or invalid skill stubs, and root instructions
 that lost Quest's reference line while its stubs remain, since hooks and

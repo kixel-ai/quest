@@ -71,6 +71,8 @@ export interface Pull {
 
 /** GitHub's repositories and pull requests, in memory. */
 export class FakeGitHub {
+	/** The open issues labeled `quest`, as `QuestIssues` lists them. */
+	questIssues: ObjectValue[] = [];
 	readonly repos = new Map<string, ObjectValue>();
 	readonly pulls: Pull[] = [];
 	/** The status of each `owner/repo/path` contents lookup on a default branch; any other path is a 404. */
@@ -293,6 +295,10 @@ export class FakeGitHub {
 			const repo = this.repos.get(`${owner}/${name}`)!;
 			return json(200, { data: { repository: { owner: repo.owner, name, databaseId: repo.id, ref: null } } });
 		}
+		if (url.pathname === "/graphql" && /^query QuestIssues\b/.test(String(body.query)))
+			return json(200, {
+				data: { repository: { issues: { pageInfo: { hasNextPage: false }, nodes: this.questIssues } } },
+			});
 		if (url.pathname === "/graphql" && /^query WaitReferences\b/.test(String(body.query))) {
 			const { owner, repo } = body.variables as { owner: string; repo: string };
 			const repository: ObjectValue = {};

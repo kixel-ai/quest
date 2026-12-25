@@ -135,8 +135,8 @@ hook denies the following calls and explains why:
   ignores. Pass `--body-file -` to post stdin.
 - a question dialog, Claude Code's `AskUserQuestion`, Codex's
   `request_user_input`, or Antigravity's `ask_question`, with a question of two
-  or more options none of which ends with `(Recommended)` (for `ask_question`,
-  whose own tool description puts the mark first, starts or ends with it).
+  or more options none of which starts or ends with `(Recommended)`. A yes/no
+  question of fact, such as "Is the screen on?", needs no mark.
 
 Antigravity gets this `PreToolUse` check, running `quest hook --agy` on
 its `run_command`, `ask_question`, and `call_mcp_tool` calls. Only T3 delegation
@@ -168,7 +168,7 @@ only while it runs, so the refusal ends with the command. When a turn,
 subagent, or session ends, Claude Code's, Codex's, and Antigravity's hooks
 queue the session's [record](telemetry.md#session-records) and start a flush.
 Claude Code's `PreToolUse` hook appends the calling agent's ID as a hidden
-`--claude-session` argument to each `quest records route` or `quest implementer`
+`--claude-session` argument to each `quest records route`
 call, in pipelines, lists, and multiline scripts too, and
 denies one inside an `sh -c` script.
 Codex's trusted `PreToolUse` hook checks the literal routing and role arguments, saves

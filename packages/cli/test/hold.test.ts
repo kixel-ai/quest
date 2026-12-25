@@ -54,6 +54,8 @@ class FakePull {
 	state = "OPEN";
 	draft = false;
 	body = "Summary.";
+	/** The claimed quest on the default branch. */
+	questText = "# [S] Example\n\n## Goal\n\nShip.\n";
 	/** The PR's author as GitHub's REST API shows it. */
 	author = { login: "maintainer", association: "OWNER" };
 	fork = false;
@@ -205,6 +207,8 @@ class FakePull {
 						},
 					},
 				});
+			if (query.includes("query FileTexts("))
+				return json(200, { data: { repository: { f0: { text: this.questText, isTruncated: false } } } });
 			const result = this.graphql(query, body.variables as ObjectValue);
 			if (
 				(this.dropLabelReply && query.includes("LabelsFromLabelable")) ||
@@ -2211,6 +2215,15 @@ describe("merge --land of a --base claim", () => {
 		await merge(pull);
 		expect(pull.writes).toEqual(["edit #8", ARM]);
 		expect(github.open[0]!.body).toBe(retirementBody(link, Retirements.QUEST, URL_, "stable"));
+	});
+
+	test("a retirement PR closes the issues its quest owned, since the release PR cannot", async () => {
+		const pull = new FakePull();
+		pull.baseRef = "release";
+		pull.questText += "\n## Closes\n\n- [#3](https://github.com/example/project/issues/3)\n";
+		const github = new Retirements(pull);
+		await merge(pull);
+		expect(github.open[0]!.body).toBe(retirementBody(link, Retirements.QUEST, URL_, "release", ["example/project#3"]));
 	});
 
 	test("a release PR reuses an open retirement PR only while it just deletes the quest", async () => {
