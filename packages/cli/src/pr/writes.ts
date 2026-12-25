@@ -7,7 +7,9 @@ import {
 	type Opening,
 	type OpenPull,
 	type Pick,
+	type PrBodyOp,
 	type PullRequest,
+	patchPrBody,
 	Refusal,
 } from "@kixel-ai/quest-core";
 import {
@@ -73,6 +75,22 @@ export class GitHubWrites {
 	/** Replace a PR's title, body, or both; null keeps one. */
 	async edit(pull: PullRequest, { title, body }: { title: string | null; body: string | null }): Promise<void> {
 		await updatePull(this.#github, await this.#id(pull), { title, body });
+	}
+
+	/** Apply `ops` to the PR's body as it is now, so an edit made since the caller read it stays, and return the result. */
+	async patch(pull: PullRequest, ops: readonly PrBodyOp[]): Promise<string> {
+		const data = await this.#github.graphql(
+			`query BodyTarget($owner: String!, $repo: String!, $number: Int!) {
+				repository(owner: $owner, name: $repo) { pullRequest(number: $number) { id body } }
+			}`,
+			{ owner: pull.owner, repo: pull.repo, number: pull.number },
+		);
+		const { id, body } = object(object(data.repository).pullRequest);
+		// An empty body is a string too, which `string` refuses.
+		if (typeof body !== "string") throw new Error("GitHub returned a pull request without a body");
+		const patched = patchPrBody(body, ops);
+		if (patched !== body) await updatePull(this.#github, string(id), { title: null, body: patched });
+		return patched;
 	}
 
 	/** Comment on a PR, or reply in the review thread `thread` names; returns the comment's URL. */

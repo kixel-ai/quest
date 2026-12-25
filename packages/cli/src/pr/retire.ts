@@ -1,23 +1,17 @@
 // The deletion-only PR that retires a quest claimed with `quest start --base`: `quest merge` opens it into the default
 // branch before that claim's PR lands on its base, so its open PR holds the quest once GitHub deletes the claim
 // branch, and lands it only after that PR merged there.
-import { branchQuest, type PullRequest, Refusal, retireBranch, retirement } from "@kixel-ai/quest-core";
+import {
+	branchQuest,
+	type PullRequest,
+	Refusal,
+	retireBranch,
+	retirement,
+	retirementBody,
+	retires,
+} from "@kixel-ai/quest-core";
 import { landedHeads } from "@kixel-ai/quest-github/claims";
 import { type GitHub, type ObjectValue, object, repositoryPath, string } from "@kixel-ai/quest-github/client";
-
-/** The retirement PR's body for the quest at `path`, naming the PR at `url` that must first merge into `base`. */
-export const retirementBody = (link: string, path: string, url: string, base: string) =>
-	`Retires [${path}](${link}) once ${url} merges into \`${base}\`; until then this PR holds the quest's claim.`;
-
-/** The PR in `repository` and the base it must merge into that a retirement PR's body names, or `null`. */
-function retires(
-	body: string,
-	{ owner, repo }: { owner: string; repo: string },
-): { number: number; base: string } | null {
-	const match = / once https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+) merges into `([^`]+)`/.exec(body);
-	if (match === null || `${match[1]}/${match[2]}`.toLowerCase() !== `${owner}/${repo}`.toLowerCase()) return null;
-	return { number: Number(match[3]), base: match[4]! };
-}
 
 /** Whether `head` changes nothing on `trunk` but deleting `quest`, as its diff from their merge base shows. */
 async function deletesOnly(github: GitHub, path: string, trunk: string, head: string, quest: string): Promise<boolean> {

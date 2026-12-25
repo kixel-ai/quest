@@ -1,25 +1,18 @@
-import { type Culprit, type Seat, SIZES, type Size } from "@kixel-ai/quest-core";
-import { parseReview } from "../review/record";
+import { type Culprit, recordedSize, type Seat } from "@kixel-ai/quest-core";
 import { canonicalModel, recorded } from "./models-record";
 import type { Pull } from "./sessions";
 
-/** Read the culprit’s seats from its PR body, tolerating malformed review records. */
+/** Read the culprit’s seats from its PR body. */
 export function culpritOf(pull: Pull): Culprit {
-	const own = recorded(pull.body);
-	let reviewers: Seat[] = [];
-	try {
-		reviewers = parseReview(pull.body);
-	} catch {
-		// Malformed: no reviewers.
-	}
 	return {
 		number: pull.number,
 		merged: pull.state === "merged" && pull.closed !== null ? new Date(pull.closed).toISOString() : null,
 		// The field carries older senders' tiers; quest sets none.
 		tier: null,
-		size: (own.sizes.find((s) => (SIZES as readonly string[]).includes(s)) as Size | undefined) ?? null,
-		writers: distinct(own.implementers.flatMap(({ fields }) => (fields ? [fields] : []))),
-		reviewers: distinct(reviewers),
+		size: recordedSize(pull.body),
+		writers: distinct(recorded(pull.body).implementers.flatMap(({ fields }) => (fields ? [fields] : []))),
+		// Kixel Quest has them from the rounds `quest review` posted.
+		reviewers: [],
 	};
 }
 

@@ -16,7 +16,6 @@ import {
 } from "@kixel-ai/quest-github/client";
 import { githubRepository } from "../pr/github";
 import type { LoggedWait } from "../pr/waits";
-import { reviewSessions } from "../review/record";
 import type { Started } from "../review/routing";
 import { catalogDigest, catalogFile } from "./prices";
 import { buildRecords, coordinates, reachedBranches, sessionFacts } from "./records";
@@ -748,12 +747,9 @@ export interface RecordSources {
 	started?: StartedOf;
 }
 
-/** Attribute sessions to PRs and identify reviewers from their review records. */
+/** Attribute sessions to PRs and build their records. */
 export function sessionRecords(sources: RecordSources): Map<Session, SessionRecord> {
 	const { repository, sessions, evidence, pulls, waits, emit, since, pins, routing, rulesVersion, started } = sources;
-	// Only a body's reviewer sessions are read, so no PR author can stop every session's record with a body this
-	// version cannot parse.
-	const reviewers = new Set(pulls.flatMap((pull) => reviewSessions(pull.body)));
 	const { own, known } = attribute(sessions, evidence, pulls, pins, started);
 	const factsOf = sources.factsOf ?? sessionFacts();
 	const commandOwn = new Map<Session, Pull>();
@@ -774,7 +770,6 @@ export function sessionRecords(sources: RecordSources): Map<Session, SessionReco
 		known,
 		factsOf,
 		pins,
-		reviewers,
 		waits,
 		emit,
 		since,

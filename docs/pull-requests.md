@@ -196,7 +196,7 @@ comes last, and a missing value prints as `-`:
 | `signal` | `finding` or `decision`, its URL, who posted it, and its text, for each [signal](merge-queue.md#signals-that-hold-a-head) holding the head. |
 | `fleet-runaway-sessions` | Plain output only, after the PR records: how many sessions of any agent, ended or updated in the last hour, cost at least the p98 across the coordinating, planning, implementing, and interactive roles over the prior 7 days and, except for coordinating, the p98 of their own role over the prior 28. A baseline with fewer than 50 sessions flags none. Only printed when nonzero. |
 | `this-session-runaway` | Plain output only, after `fleet-runaway-sessions`: `rotate` when the invoking session is one of them, asking it to hand off to a fresh session. |
-| `afk-unsure` | How many `AFK (unsure):` items `/quest-afk` left in the body's `## Decisions` (outside code fences), which `quest merge --land` refuses, the queues hold, and the native-queue watcher dequeues and disarms (as `afk_unsure`) until `/quest-back` rewrites each to `Maintainer:`. Only printed when nonzero, and never through a Kixel Quest older than this line. |
+| `afk-unsure` | How many `AFK (unsure):` items `/quest-afk` left in the body's `## Decisions` (whatever markup the label wears, outside code fences), which `quest merge --land` refuses, the queues hold, and the native-queue watcher dequeues and disarms (as `afk_unsure`) until `/quest-back` rewrites each to `Maintainer:`. Only printed when nonzero, and never through a Kixel Quest older than this line. |
 | `hold` | Label, acquisition token, acquisition time, verified GitHub event API URL, and age; `hold -` when no label holds it. Unknown acquisition facts print as `-` and `unknown age`. |
 | `idle` | Only on an open PR: what it waits on, when work last happened, and how long ago, as [`quest pr list`](#work-on-pull-requests-with-quest-pr) gives them. |
 | `starter-hold` | A draft its starter owns: last activity time, PR URL, and `last active` age. Last activity is not when ownership began. |
@@ -275,6 +275,8 @@ quest pr create --title "Plan the forge" --body-file .tmp/body.md --draft
 quest pr edit 12 --body-file .tmp/body.md
 quest pr comment 12 --thread <thread-id> --body "Fixed in the head."
 quest pr resolve 12 <thread-id>
+quest pr decide 12 --by agent --text "Kept the flag, since dotfiles passes it."
+quest pr caused-by 12 owner/repo#9 --found check --severity medium --why "Dropped the retry."
 ```
 
 `quest pr view` prints `url`, `state`, `draft`, `author`, and `title` lines, then
@@ -289,6 +291,25 @@ branch unless `--base` names another. The remote's upstream holds it, as
 `quest start` finds it, so a fork's PR opens on the repository it came from,
 unless the fork is private and that repository public. `--thread` takes the ID
 `quest status` prints.
+
+`quest pr decide` adds a line to the body's `## Decisions`, and `quest pr caused-by`
+one to its `## Caused by`, creating a missing section. Each reads the body just
+before writing it, changes nothing else in it, prints the line, and adds a line
+already there only once. GitHub has no conditional body edit, so two edits in the
+same moment can still lose one. `--by` takes `maintainer`, `afk`,
+`afk-unsure`, `agent`, or `triage`.
+
+`quest pr decide 12 --settle-afk --index 2 --by maintainer` relabels the second
+`## Decisions` item from `AFK (unsure):` to `Maintainer:`, and `--text` replaces
+what it says. Items count from 1, nested ones included, and settling one shifts
+no other; without `--index` it exits 3 and lists the unsettled ones. `--comment`
+also posts a maintainer's decision as a `Maintainer decision:` comment, which
+[holds the head](merge-queue.md#signals-that-hold-a-head) until answered.
+
+`--found` takes `check`, `reviewer` (with `--reviewer <name>`), `queue`,
+`canary`, `person`, or `customer`. `--replaces <pr-url>` names a closed,
+unmerged fix this PR redoes, and `--incident <id>` an incident it closes. Naming
+a culprit again for the same incident replaces its line.
 
 `quest pr list` prints a `file <url> <path>` line for each path each open PR
 changes, so a search for a path names the PRs changing it. `--json` prints each

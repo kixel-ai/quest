@@ -1,7 +1,6 @@
 // Rank ready work without mistaking epic membership for downstream work.
 
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
-import { handBackItems } from "./claim";
 import {
 	ancestors,
 	branchQuest,
@@ -17,6 +16,7 @@ import {
 } from "./doc";
 import type { Repository } from "./forge";
 import { type Evidence, evidenceFound, type Ref, references } from "./liveness";
+import { handBackItems } from "./pr-body";
 import { ready, treeOrder } from "./ready";
 import { check, formatFinding, ROOT } from "./rules";
 import {

@@ -1,0 +1,489 @@
+// A PR body: every section `quest` reads or writes in one, parsed from the Markdown AST so an example inside a code
+// fence, a quote, or raw HTML is text, and edited so all prose outside the targeted section stays byte for byte.
+
+import type { ListItem, Nodes, Paragraph, Root, RootContent } from "mdast";
+
+import { FINDERS, type Finder } from "./breakage";
+import { collectDefinitions, itemParts, markdown, rendered, SIZES, type Size } from "./doc";
+import { InputError, Refusal } from "./forge";
+import { SEVERITIES, type Severity } from "./reviews";
+import { type ItemLink, MAINTAINER, question, readDraftWait, WAITING, type Wait, type WaitItem } from "./waiting";
+
+/** A level-2 section of a PR body that `quest` reads or writes. */
+export type PrSection = "Waiting" | "Decisions" | "Caused by" | "Models" | "Review" | "Validation";
+
+/** One section of a PR body, as source offsets. */
+interface Section {
+	/** The start of its heading's line. */
+	heading: number;
+	/** The end of its heading's line, where its content starts. */
+	start: number;
+	/** The next level-1 or level-2 heading's line, or the body's end. */
+	end: number;
+	/** The top-level nodes after its heading. */
+	nodes: RootContent[];
+}
+
+/** Where a node parsed from text starts and ends. */
+const span = (node: Nodes): [number, number] => [node.position?.start.offset ?? 0, node.position?.end.offset ?? 0];
+
+/**
+ * Each section titled `title`, whatever its case or markup. Only top-level headings count, as Markdown parses them, so
+ * one inside a code fence, a list, or a quote is text.
+ */
+function sections(body: string, title: PrSection, tree: Root = markdown(body)): Section[] {
+	const found: Section[] = [];
+	let open: Omit<Section, "end"> | undefined;
+	for (const node of tree.children) {
+		if (node.type !== "heading" || node.depth > 2) {
+			open?.nodes.push(node);
+			continue;
+		}
+		const [from, to] = span(node);
+		const heading = body.lastIndexOf("\n", from - 1) + 1;
+		if (open !== undefined) found.push({ ...open, end: heading });
+		const named = node.depth === 2 && rendered(node).trim().toLowerCase() === title.toLowerCase();
+		open = named ? { heading, start: to, nodes: [] } : undefined;
+	}
+	if (open !== undefined) found.push({ ...open, end: body.length });
+	return found;
+}
+
+/** The source under `body`'s `## <title>` headings, or null without one. */
+export function sectionText(body: string, title: PrSection): string | null {
+	const found = sections(body, title);
+	return found.length === 0 ? null : found.map(({ start, end }) => body.slice(start, end)).join("\n");
+}
+
+/** One list item, nested ones included. */
+interface Item {
+	/** Its 1-based source line. */
+	line: number;
+	/** Its own source, without its marker, nested lists, or code blocks, on one line. */
+	text: string;
+	node: ListItem;
+}
+
+/** Every list item in `body`'s `## <title>` sections, in source order. */
+function items(body: string, title: PrSection): Item[] {
+	const found: Item[] = [];
+	const visit = (nodes: readonly Nodes[]) => {
+		for (const list of nodes) {
+			if (list.type !== "list") continue;
+			for (const node of list.children) {
+				const own = node.children.filter((child) => child.type !== "list" && child.type !== "code");
+				const text = own.map((child) => oneLine(body.slice(...span(child)))).join(" ");
+				found.push({ line: node.position?.start.line ?? 1, text, node });
+				visit(node.children);
+			}
+		}
+	};
+	for (const { nodes } of sections(body, title)) visit(nodes);
+	return found;
+}
+
+/** `text` with each line break and the indentation around it as one space. */
+const oneLine = (text: string) => text.trim().replace(/\s*\n\s*/g, " ");
+
+// The checkbox GitHub renders at the start of a task-list item.
+const TASK = /^\[[ xX]\] /;
+
+/** Whether a PR body hands its draft back to the maintainer; only the `## Waiting` heading's presence matters. */
+export function handedBack(body: string): boolean {
+	return sections(body, WAITING).length > 0;
+}
+
+/**
+ * Each item a PR body hands back, as `handBackWaits` reads it, with its rendered text, the destinations of the links
+ * it holds, and any choice list problem that made it prose.
+ */
+export function handBackItems(body: string): WaitItem[] {
+	const found: WaitItem[] = [];
+	const collapse = (value: string) => value.replace(/\s+/g, " ").trim();
+	const tree = markdown(body);
+	const definitions = collectDefinitions(tree, body);
+	const links = (nodes: Nodes[]): ItemLink[] =>
+		nodes.flatMap((node) => {
+			const url =
+				node.type === "link"
+					? node.url
+					: node.type === "linkReference"
+						? definitions.get(node.identifier)?.url
+						: undefined;
+			const own = url === undefined ? [] : [{ url, text: collapse(rendered(node)) }];
+			return [...own, ...("children" in node ? links(node.children) : [])];
+		});
+	for (const { heading, nodes } of sections(body, WAITING, tree)) {
+		const items = nodes
+			.filter((node) => node.type === "list")
+			.flatMap((list) => list.children)
+			.map((item): WaitItem => {
+				// GitHub renders a leading `[ ]` or `[x]` as a task-list checkbox, so the item's text follows it.
+				const parts = itemParts(item);
+				if (typeof parts[0] === "string") parts[0] = parts[0].replace(TASK, "");
+				const { wait, problems } = readDraftWait({ line: item.position?.start.line ?? 1, parts });
+				return question(wait, collapse(rendered(item)), links([item]), problems);
+			});
+		if (items.length === 0) {
+			const source = collapse(nodes.map(rendered).join(" "));
+			items.push({
+				wait: {
+					line: body.slice(0, heading).split("\n").length,
+					party: MAINTAINER,
+					kind: "prose",
+					text: source || "the draft hands back without saying what it waits on",
+				},
+				problems: [],
+				source,
+				links: links(nodes),
+			});
+		}
+		found.push(...items);
+	}
+	return found;
+}
+
+/**
+ * What a PR body hands back: one wait per item of each hand-back section's
+ * top-level lists, with lines counted in `body`. A draft hands back to the
+ * maintainer, so an item that names no party is theirs. A section without
+ * items still hands the draft back, so it reads as one maintainer item
+ * holding its prose. An item with a malformed choice list reads as prose,
+ * since nothing checks a PR body; `handBackItems` names what broke it.
+ */
+export function handBackWaits(body: string): Wait[] {
+	return handBackItems(body).map((item) => item.wait);
+}
+
+/** `body` without its hand-back sections, which `quest ready` drops as it marks a draft ready. */
+export function withoutHandBack(body: string): string {
+	return patchPrBody(body, [{ op: "drop", section: WAITING }]).trimEnd();
+}
+
+/**
+ * Who made a decision, by the label its `## Decisions` item opens with. `afk-unsure` is one `/quest-afk` flagged for
+ * `/quest-back`, which holds its PR until settled. Nothing writes `advisor` now, but older PRs hold it.
+ */
+export const DECIDERS = {
+	maintainer: "Maintainer",
+	advisor: "Advisor",
+	afk: "AFK",
+	"afk-unsure": "AFK (unsure)",
+	agent: "Agent",
+	triage: "Triage",
+} as const;
+export type Decider = keyof typeof DECIDERS;
+
+/** One `## Decisions` item. */
+export interface DecisionItem {
+	/** Its place among the body's decisions, from 1, which settling one never shifts. */
+	index: number;
+	/** Null for an item that names nobody known, or opens struck through. */
+	by: Decider | null;
+	/** What was decided, as written after the label. */
+	text: string;
+}
+
+const LABEL = /^[*_`\s]*(?:(AFK\s*\(unsure\))|(Maintainer|Advisor|AFK|Agent|Triage)\b)/i;
+/** A label as written, with any markup around it, up to what was decided. */
+const WRITTEN = /^(?:\[[ xX]\] )?([*_`]*)(?:AFK[\s*_`]*\([*_`]*unsure[*_`]*\)|[a-z]+)[*_`]*\s*:?\1?\s*/i;
+
+/** Every `## Decisions` item. Case, spacing, and markup are loose, so a near-miss `AFK (unsure)` still holds its PR. */
+export function decisions(body: string): DecisionItem[] {
+	return items(body, "Decisions").map(({ text, node }, at) => {
+		const by = decider(node);
+		return { index: at + 1, by, text: by === null ? text : text.replace(WRITTEN, "") };
+	});
+}
+
+function decider(item: ListItem): Decider | null {
+	const [lead] = item.children;
+	if (lead === undefined || (lead.type === "paragraph" && lead.children[0]?.type === "delete")) return null;
+	const label = LABEL.exec(rendered(lead).trim().replace(TASK, ""));
+	if (label === null) return null;
+	return label[1] !== undefined ? "afk-unsure" : (label[2]!.toLowerCase() as Decider);
+}
+
+/** How many unsettled `AFK (unsure):` items `body`'s `## Decisions` holds; any keeps its PR from landing. */
+export const afkUnsure = (body: string): number => decisions(body).filter(({ by }) => by === "afk-unsure").length;
+
+/** What `body`'s `## Models` records: each `Size:` line's value, even a blank one, and each `Implementer:` line whole. */
+export function models(body: string): { sizes: string[]; implementers: string[] } {
+	const lines: string[] = [];
+	const visit = (nodes: readonly Nodes[]) => {
+		for (const node of nodes) {
+			if (node.type === "paragraph") lines.push(...body.slice(...span(node)).split("\n"));
+			else if (node.type === "list" || node.type === "listItem") visit(node.children);
+		}
+	};
+	for (const { nodes } of sections(body, "Models")) visit(nodes);
+	const named = (label: string) => lines.map((line) => line.trim()).filter((line) => line.startsWith(label));
+	return {
+		sizes: named("Size:").map((line) => line.slice("Size:".length).trim()),
+		implementers: named("Implementer:"),
+	};
+}
+
+/** The first size `body`'s `## Models` records that Quest knows, or null. */
+export const recordedSize = (body: string): Size | null =>
+	(models(body).sizes.find((size) => (SIZES as readonly string[]).includes(size)) as Size | undefined) ?? null;
+
+// `## Caused by` lines, as the guide writes them:
+// `- [owner/repo#N](url) - what it got wrong (found by check|reviewer <name>|queue|canary|person|customer; severity
+// low|medium|high; replaces <PR URL>; incident <id>)`.
+// A line that does not start with its culprit explains why no single PR caused the fix, and needs no finder.
+
+/** One `## Caused by` line that names a culprit. */
+export interface Caused {
+	/** The culprit's repository as lowercase `owner/repo`. */
+	repository: string;
+	culprit: number;
+	/** Null when the line names none, or one outside {@link FINDERS}. */
+	found: Finder | null;
+	/** The reviewer a `reviewer` finder names, or null. */
+	reviewer: string | null;
+	/** The incident ID the line names, if any. */
+	incident: string | null;
+	/** How far the regression reached, when the line says. */
+	severity: Severity | null;
+	/** The earlier fix, closed unmerged, that this line's fix redoes, as its URL or a link to it names it. */
+	replaces: { repository: string; number: number } | null;
+	/** The line's number in the body, from 1. */
+	at: number;
+}
+
+/** The culprit a line starts with, as the guide's link or a bare reference, with the ` - ` that opens what it got wrong. */
+const CULPRIT = /^\[?([\w.-]+\/[\w.-]+)#(\d+)\]?(?:\([^)]*\))?(\s+[-\u2013\u2014:]\s)?/;
+/** The parenthesized group that ends a line, where a Markdown link's parentheses may stand. */
+const GROUP = /\(((?:[^()]|\([^()]*\))*)\)\s*\.?\s*$/;
+/** A group's first field naming its finder, `found by [a|an|the] <finder> …`, and what follows the finder. */
+const FOUND = /^\s*found by\s+(?:(?:an?|the)\s+)?([A-Za-z]+)(?![\w-])([^()]*)$/i;
+/** An incident runs to the next valid field, with spaces and semicolons allowed in its ID. */
+const INCIDENT = /^\s*incident\s+(.*?)\s*$/i;
+const SEVERITY = new RegExp(`^\\s*severity\\s+(${SEVERITIES.join("|")})\\s*$`, "i");
+const REPLACES = /^\s*replaces\s+(\S+)\s*$/i;
+/** A pull request as its URL or a Markdown link to it names it. */
+const PULL_URL = /^(?:\[[^\]]*\]\()?https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)\)?$/i;
+/** The longest reviewer name a line keeps; anything longer is prose, not a name. */
+const NAME_LIMIT = 100;
+
+function replacedFix(field: string): Caused["replaces"] {
+	const match = PULL_URL.exec(REPLACES.exec(field)?.[1] ?? "");
+	const number = Number(match?.[2]);
+	if (match === null || !Number.isSafeInteger(number) || number < 1) return null;
+	return { repository: (match[1] as string).toLowerCase(), number };
+}
+
+/** Every line of `body`'s `## Caused by` that starts with a culprit. */
+export function causedBy(body: string): Caused[] {
+	return items(body, "Caused by").flatMap(({ line, text }) => {
+		const culprit = CULPRIT.exec(text);
+		const fields = GROUP.exec(text)?.[1]?.split(";") ?? [];
+		const said = FOUND.exec(fields[0] ?? "");
+		// A reference opening the line with neither the dash nor a finder after it is context, not the culprit.
+		if (culprit === null || (culprit[3] === undefined && said === null)) return [];
+		const number = Number(culprit[2]);
+		// No pull request is numbered 0 or past what a record holds.
+		if (!Number.isSafeInteger(number) || number < 1) return [];
+		const word = said?.[1]?.toLowerCase();
+		const found = (FINDERS as readonly string[]).includes(word ?? "") ? (word as Finder) : null;
+		const name = found === "reviewer" ? (said?.[2]?.trim() ?? "") : "";
+		const metadata = fields.map((field) => ({
+			severity: (SEVERITY.exec(field)?.[1]?.toLowerCase() as Severity | undefined) ?? null,
+			replaces: replacedFix(field),
+		}));
+		const start = fields.findIndex((field) => INCIDENT.test(field));
+		const end = metadata.findIndex(({ severity, replaces }, index) => index > start && (severity || replaces));
+		const incident = start < 0 ? null : INCIDENT.exec(fields.slice(start, end < 0 ? undefined : end).join(";"))?.[1];
+		return [
+			{
+				repository: (culprit[1] as string).toLowerCase(),
+				culprit: number,
+				found,
+				reviewer: name.length <= NAME_LIMIT && /[\p{L}\p{N}]/u.test(name) ? name : null,
+				incident: incident || null,
+				severity: metadata.find(({ severity }) => severity !== null)?.severity ?? null,
+				replaces: metadata.find(({ replaces }) => replaces !== null)?.replaces ?? null,
+				at: line,
+			},
+		];
+	});
+}
+
+/** What a `## Caused by` line says beside its culprit's URL. */
+export type NewCaused = Omit<Caused, "at" | "found" | "severity"> & { found: Finder; severity: Severity; why: string };
+
+/** Whether a line reads back as `caused`. */
+const readsAs = (read: Caused | undefined, caused: Omit<NewCaused, "why">): boolean =>
+	read !== undefined &&
+	(["repository", "culprit", "found", "reviewer", "severity", "replaces", "incident"] as const).every(
+		(key) => JSON.stringify(read[key]) === JSON.stringify(caused[key]),
+	);
+
+/** The `## Caused by` item for `caused`, refusing one `causedBy` would not read back as given. */
+export function causedByItem({ why, ...caused }: NewCaused): string {
+	const { repository, culprit, found, reviewer, severity, replaces, incident } = caused;
+	if ((found === "reviewer") !== (reviewer !== null))
+		throw new InputError("a culprit names a reviewer exactly when a reviewer found it");
+	const fields = [
+		`found by ${found}${reviewer === null ? "" : ` ${reviewer}`}`,
+		`severity ${severity}`,
+		...(replaces === null ? [] : [`replaces https://github.com/${replaces.repository}/pull/${replaces.number}`]),
+		...(incident === null ? [] : [`incident ${incident}`]),
+	];
+	const item = `[${repository}#${culprit}](https://github.com/${repository}/pull/${culprit}) - ${why.trim()} (${fields.join("; ")})`;
+	const [read, ...rest] = causedBy(`## Caused by\n\n- ${item}\n`);
+	if (why.trim() === "" || rest.length > 0 || !readsAs(read, caused))
+		throw new InputError(`the ## Caused by line would not read back as given: ${item}`);
+	return item;
+}
+
+/** The body of the PR that retires the quest at `path`, naming the PR at `url` that must first merge into `base`. */
+export const retirementBody = (link: string, path: string, url: string, base: string) =>
+	`Retires [${path}](${link}) once ${url} merges into \`${base}\`; until then this PR holds the quest's claim.`;
+
+/** The PR in `owner/repo` a retirement PR's body names, and the base it must merge into, or null. */
+export function retires(
+	body: string,
+	{ owner, repo }: { owner: string; repo: string },
+): { number: number; base: string } | null {
+	for (const node of markdown(body).children) {
+		if (node.type !== "paragraph") continue;
+		const named =
+			/^Retires \S+ once https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+) merges into ([^\s;]+);/.exec(
+				rendered(node),
+			);
+		if (named !== null && named[1]!.toLowerCase() === `${owner}/${repo}`.toLowerCase())
+			return { number: Number(named[2]), base: named[3]! };
+	}
+	return null;
+}
+
+/** One edit of a PR body. */
+export type PrBodyOp =
+	/** Add a list item, one line without its marker, unless the section already holds it. */
+	| { op: "append"; section: PrSection; item: string }
+	/** Record a culprit, replacing the line that already names it for the same incident. */
+	| { op: "cause"; caused: NewCaused }
+	/** Add a paragraph at the section's start. */
+	| { op: "prepend"; section: PrSection; text: string }
+	/** Relabel the `AFK (unsure)` decision at `index` as the maintainer's, saying `text` instead when given. */
+	| { op: "settle"; index: number; text: string | null }
+	/** Remove every section of that title, heading included. */
+	| { op: "drop"; section: PrSection };
+
+/** `body` with each of `ops` applied in order, adding a missing section at the end and leaving all other bytes alone. */
+export const patchPrBody = (body: string, ops: readonly PrBodyOp[]): string => ops.reduce(patch, body);
+
+function patch(body: string, op: PrBodyOp): string {
+	switch (op.op) {
+		case "append":
+			return append(body, op.section, op.item.trim());
+		case "cause":
+			return cause(body, op.caused);
+		case "prepend":
+			return insert(body, op.section, op.text, ({ start }) => start);
+		case "settle":
+			return settle(body, op.index, op.text?.trim() ?? null);
+		case "drop":
+			return sections(body, op.section).reduceRight(
+				(kept, { heading, end }) => kept.slice(0, heading) + kept.slice(end),
+				body,
+			);
+	}
+}
+
+/** `body` with `block` after a blank line where `at` says in its first `title` section, or in a new one at the end. */
+function insert(body: string, title: PrSection, block: string, at: (section: Section) => number): string {
+	const eol = body.includes("\r\n") ? "\r\n" : "\n";
+	const [section] = sections(body, title);
+	if (section !== undefined) {
+		const offset = at(section);
+		return `${body.slice(0, offset)}${eol}${eol}${block}${body.slice(offset)}`;
+	}
+	const gap = body === "" || /\n\r?\n$/.test(body) ? "" : body.endsWith("\n") ? eol : eol + eol;
+	return `${body}${gap}## ${title}${eol}${eol}${block}${eol}`;
+}
+
+function append(body: string, title: PrSection, item: string): string {
+	if (item === "" || /[\r\n]/.test(item)) throw new InputError(`a ## ${title} item must be one nonempty line`);
+	const before = items(body, title);
+	if (before.some(({ text }) => text === item)) return body;
+	const list = sections(body, title)[0]
+		?.nodes.filter((node) => node.type === "list")
+		.at(-1);
+	let patched: string;
+	if (list === undefined)
+		patched = insert(body, title, `- ${item}`, ({ start, nodes }) =>
+			nodes.length === 0 ? start : span(nodes.at(-1)!)[1],
+		);
+	else {
+		const [, end] = span(list);
+		// The list's own marker and indentation, since another would start a new list.
+		const marker = /[-*+]/.exec(body[span(list.children[0]!)[0]]!)?.[0] ?? "-";
+		const indent = " ".repeat((list.position?.start.column ?? 1) - 1);
+		const eol = body.includes("\r\n") ? "\r\n" : "\n";
+		patched = `${body.slice(0, end)}${eol}${indent}${marker} ${item}${body.slice(end)}`;
+	}
+	// An unclosed fence or comment above would swallow the item.
+	const after = items(patched, title);
+	if (after.length !== before.length + 1 || !after.some(({ text }) => text === item))
+		throw new Refusal(`cannot add an item to ## ${title}: the Markdown around it hides it, so fix the PR body first`);
+	return patched;
+}
+
+function cause(body: string, caused: NewCaused): string {
+	const item = causedByItem(caused);
+	const { repository, culprit, incident } = caused;
+	// Records keep the first line per culprit and incident, so a correction beside it would count for nothing.
+	const named = causedBy(body).find(
+		(each) => each.repository === repository && each.culprit === culprit && each.incident === incident,
+	);
+	if (named === undefined) return append(body, "Caused by", item);
+	const [from, to] = span(items(body, "Caused by").find(({ line }) => line === named.at)!.node.children[0]!);
+	const patched = body.slice(0, from) + item + body.slice(to);
+	// A further paragraph in the item still counts as its text.
+	if (
+		!readsAs(
+			causedBy(patched).find(({ at }) => at === named.at),
+			caused,
+		)
+	)
+		throw new Refusal(
+			`cannot correct the ## Caused by line for ${repository}#${culprit}: other paragraphs in its item change how it reads, so remove them from the PR body first`,
+		);
+	return patched;
+}
+
+function settle(body: string, index: number, text: string | null): string {
+	const before = decisions(body);
+	const unsure = before.filter(({ by }) => by === "afk-unsure");
+	if (!unsure.some((decision) => decision.index === index))
+		throw new Refusal(
+			unsure.length === 0
+				? "the PR has no AFK (unsure) decision left to settle"
+				: `decision ${index} is not an unsettled AFK (unsure) one; pick the --index of one of these:\n${unsure.map((each) => `${each.index}: ${each.text}`).join("\n")}`,
+		);
+	if (text !== null && (text === "" || /[\r\n]/.test(text)))
+		throw new InputError("a decision must be one nonempty line");
+	const lead = items(body, "Decisions")[index - 1]!.node.children[0] as Paragraph;
+	const [from, to] = span(lead);
+	const source = body.slice(from, to);
+	const written =
+		text !== null
+			? `${DECIDERS.maintainer}: ${text}`
+			: source.replace(
+					/^((?:\[[ xX]\] )?[*_`]*)AFK([*_`]*)\s*(?:\(unsure\))/i,
+					(_, open: string, close: string) => `${open}${DECIDERS.maintainer}${close}`,
+				);
+	const patched = body.slice(0, from) + written + body.slice(to);
+	const after = decisions(patched);
+	const settled = after[index - 1];
+	if (
+		after.length !== before.length ||
+		settled?.by !== "maintainer" ||
+		after.some((each, i) => i !== index - 1 && each.by !== before[i]!.by)
+	)
+		throw new Refusal(`cannot relabel decision ${index} as written; settle it with --text`);
+	return patched;
+}

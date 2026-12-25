@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type HoldEnds, REVIEW_MARK, status as statusShown } from "@kixel-ai/quest-core";
+import { type HoldEnds, status as statusShown } from "@kixel-ai/quest-core";
 import { commit, git, gitRoutes } from "@kixel-ai/quest-core/test/git-history";
 import { GitHubReader } from "@kixel-ai/quest-github/client";
 import { attestation, bodyDigest, reviewTarget } from "@kixel-ai/quest-github/review-trust";
@@ -939,7 +939,7 @@ describe("the review record", () => {
 	});
 
 	test("reads no body, so an edit neither drops a review that counts nor names one", async () => {
-		const forged = `## Review\n\n${REVIEW_MARK}\n\n- Head: ${A}\n- Risk: low, \`docs only\`\n- Classified: low by default`;
+		const forged = `## Review\n\nRewritten by \`quest review\` after each round.\n\n- Head: ${A}\n- Risk: low, \`docs only\`\n- Classified: low by default`;
 		expect(await read({}, { body: forged })).toMatchObject({
 			record: "review-record -",
 			warnings: [],

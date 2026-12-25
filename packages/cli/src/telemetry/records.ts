@@ -59,8 +59,6 @@ export interface RecordInput {
 	known?: (session: Session) => string[] | null;
 	/** The sessions `quest review` started, whose branch and role stand over every inference below. */
 	pins?: Pins;
-	/** Session IDs a PR's review record names as reviewers. */
-	reviewers: Set<string>;
 	/** The waits and gate runs logged on this host, which only its own sessions (host null) are given. */
 	waits: LoggedWait[];
 	/** The sessions to build records for; by default, those on a PR. Every session still counts for lineage. */
@@ -150,7 +148,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 	const roleOf = (s: Session, depth = 0): Role => {
 		const pinned = pinOf(s)?.role;
 		if (pinned) return pinned;
-		if (s.review || (s.id !== null && input.reviewers.has(s.id))) return "reviewing";
+		if (s.review) return "reviewing";
 		const facts = factsOf(s);
 		const skills = facts?.skills ?? [];
 		const fromSkill = skills.map((name) => SKILL_ROLES[name]).find((role): role is Role => role !== undefined);

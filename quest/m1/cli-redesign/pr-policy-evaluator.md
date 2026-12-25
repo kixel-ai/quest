@@ -27,6 +27,5 @@ Implementation:
 
 ## Related
 
-- [Replace PR-body regex scrapers with a typed codec and atomic quest pr mutators](/quest/m1/cli-redesign/pr-body-codec-and-mutators.md) - supplies typed `PrBody` facts
 - [Consolidate PR lifecycle under quest pr with session-bound holds](/quest/m1/cli-redesign/pr-lifecycle-and-session-holds.md) - exposes `quest pr land --auto`
 - [Add single-PR quest next, retire quest writer, and unify JSON and exit codes](/quest/m1/cli-redesign/next-single-pr-json-and-exit-codes.md) - calls `evaluatePr` on single-PR triage

@@ -1,18 +1,7 @@
 // A pull request body's `## Models` record, which names the PR's size and each session that implemented it.
 
-import { SIZES } from "@kixel-ai/quest-core";
+import { models, SIZES } from "@kixel-ai/quest-core";
 import { ARM_NAMES, type Arm, REVIEWS, WRITER_MODELS, WRITERS } from "../review/models";
-
-const SECTION = /^## Models[ \t]*\r?$/m;
-
-/** Where `body`'s `## Models` section runs, after its heading, or null without one. */
-function section(body: string): { start: number; end: number } | null {
-	const heading = SECTION.exec(body);
-	if (!heading) return null;
-	const start = heading.index + heading[0].length;
-	const next = /^## /m.exec(body.slice(start));
-	return { start, end: next ? start + next.index : body.length };
-}
 
 /** The fields an `Implementer:` item names, with its model as an ID and `unknown` for what it leaves out. */
 export interface Implementer {
@@ -38,18 +27,8 @@ export function recorded(body: string): {
 	sizes: string[];
 	implementers: { item: string; fields: Implementer | null }[];
 } {
-	const found = section(body);
-	if (!found) return { sizes: [], implementers: [] };
-	const items = body
-		.slice(found.start, found.end)
-		.split(/\r?\n/)
-		.map((line) => line.replace(/^\s*[-*]\s+/, "").trim());
-	return {
-		sizes: items.filter((item) => item.startsWith("Size:")).map((item) => item.slice("Size:".length).trim()),
-		implementers: items
-			.filter((item) => item.startsWith("Implementer:"))
-			.map((item) => ({ item, fields: implementer(item) })),
-	};
+	const { sizes, implementers } = models(body);
+	return { sizes, implementers: implementers.map((item) => ({ item, fields: implementer(item) })) };
 }
 
 // Display names and IDs compare alike: `Opus 5.5`, `Claude Opus 5.5`, and `claude-opus-5-5` share a key, as do

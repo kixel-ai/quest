@@ -3,10 +3,17 @@
 import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
+	causedByItem,
+	DECIDERS,
+	decisions,
+	FINDERS,
+	type Finder,
 	type Hold,
 	InputError,
 	pullFiles,
 	pullView as pullViewed,
+	SEVERITIES,
+	type Severity,
 	type Status,
 	status as statusShown,
 } from "@kixel-ai/quest-core";
@@ -18,7 +25,7 @@ import { s } from "@kixel-ai/quest-protocol/schema";
 import { type Command, Option } from "commander";
 import { OWN_MERGE, runsFromCheckout, runsFromHead } from "../ci/own-build";
 import { resolvePulls, same, upstream } from "../pr/claims";
-import { requireRemote } from "../pr/github";
+import { parsePull, requireRemote } from "../pr/github";
 import { forgetHold } from "../pr/hold-owners";
 import { currentBranch, landingCheck } from "../pr/landed";
 import { currentSession } from "../pr/loop";
@@ -30,7 +37,7 @@ import { queueMerge } from "../review/queue";
 import { interrupts } from "../sys/interrupt";
 import { version } from "../sys/version";
 import { runawaySessionSignal } from "../telemetry/health";
-import { positiveSeconds } from "./arguments";
+import { oneLine, positiveInteger, positiveSeconds } from "./arguments";
 import { type Cli, DOCS, FORGE_WRITES, JsonOption, PR_ARGUMENT, UsageError } from "./cli";
 
 const OWNERSHIP =
@@ -379,6 +386,9 @@ export function registerRelease(cli: Cli): void {
 		});
 }
 
+/** Who `quest pr decide` records: everyone with a current workflow, which leaves out the retired advisor. */
+const RECORDED = ["maintainer", "afk", "afk-unsure", "agent", "triage"] as const;
+
 /** Register `quest pr`. */
 export function registerPr(cli: Cli): void {
 	const { claimDependencies, located, print, printJson, program, pulls, readDeps, root, settle } = cli;
@@ -513,6 +523,124 @@ export function registerPr(cli: Cli): void {
 			(url) => print(url),
 		);
 	});
+	pr.command("decide")
+		.description(
+			"Add a decision to a PR body's ## Decisions, or with --settle-afk relabel an AFK (unsure) one as the " +
+				"maintainer's, and print the line. It edits the live body and leaves the rest of it alone.\n\n" +
+				"--comment also posts it as a `Maintainer decision:` comment and prints its URL. That comment holds the " +
+				"PR from landing until a new head or a reply answers it, so leave it off for a choice the head already " +
+				"implements.",
+		)
+		.argument("<pr>", PR_ARGUMENT)
+		.addOption(new Option("--by <who>", "Who decided").choices(RECORDED).makeOptionMandatory())
+		.option("--text <text>", "The decision, on one line; with --settle-afk, what replaces the AFK choice", oneLine)
+		.option("--settle-afk", "Settle the AFK (unsure) decision --index names")
+		.option(
+			"--index <n>",
+			"Its place in ## Decisions, from 1; leave it out to list the unsettled ones",
+			positiveInteger("index"),
+		)
+		.option("--comment", "Also post a maintainer's decision as a comment")
+		.action(
+			(
+				value: string,
+				options: {
+					by: (typeof RECORDED)[number];
+					text?: string;
+					settleAfk?: boolean;
+					index?: number;
+					comment?: boolean;
+				},
+			) => {
+				const { by, text, index } = options;
+				if (options.comment && by !== "maintainer") throw new UsageError("--comment needs --by maintainer");
+				if (options.settleAfk && by !== "maintainer") throw new UsageError("--settle-afk needs --by maintainer");
+				if (!options.settleAfk && index !== undefined) throw new UsageError("--index needs --settle-afk");
+				if (!options.settleAfk && text === undefined) throw new UsageError("pass --text");
+				settle(
+					(async () => {
+						const { pull, writes } = await located(value);
+						const item = `${DECIDERS[by]}: ${text}`;
+						const body = await writes.patch(pull, [
+							options.settleAfk
+								? // No item is numbered 0, so the refusal lists the unsettled ones.
+									{ op: "settle", index: index ?? 0, text: text ?? null }
+								: { op: "append", section: "Decisions", item },
+						]);
+						const said = text ?? decisions(body)[index! - 1]!.text;
+						print(`- ${DECIDERS[by]}: ${said}`);
+						if (!options.comment) return;
+						const comment = { body: `Maintainer decision: ${said}`, thread: null };
+						print(
+							await writes.comment(pull, comment).catch((error: unknown) => {
+								throw new Error(
+									`the PR body has the decision, but its comment failed, so post only that with quest pr comment: ${error instanceof Error ? error.message : String(error)}`,
+								);
+							}),
+						);
+					})(),
+					() => undefined,
+				);
+			},
+		);
+	pr.command("caused-by")
+		.description(
+			"Add the PR whose regression this one fixes or redoes to its body's ## Caused by, replacing any line that " +
+				"names it for the same incident, and print the line. It " +
+				"edits the live body and leaves the rest of it alone.",
+		)
+		.argument("<pr>", PR_ARGUMENT)
+		.argument("<culprit>", "The PR at fault, as owner/repo#N")
+		.addOption(new Option("--found <finder>", "What found it").choices(FINDERS).makeOptionMandatory())
+		.option("--reviewer <name>", "The reviewer that found it, with --found reviewer")
+		.addOption(new Option("--severity <level>", "Who it reached").choices(SEVERITIES).makeOptionMandatory())
+		.requiredOption("--why <text>", "What it got wrong, on one line", oneLine)
+		.option("--replaces <url>", "The closed, unmerged fix this one redoes, as its PR URL")
+		.option("--incident <id>", "The incident it closes, as quest records incident named it")
+		.action(
+			(
+				value: string,
+				culprit: string,
+				options: {
+					found: Finder;
+					reviewer?: string;
+					severity: Severity;
+					why: string;
+					replaces?: string;
+					incident?: string;
+				},
+			) => {
+				const { found, reviewer, severity, why, incident } = options;
+				const named = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(culprit);
+				if (named === null) throw new UsageError("name the culprit as owner/repo#N");
+				const replaces = options.replaces === undefined ? null : parsePull(options.replaces);
+				if (options.replaces !== undefined && replaces === null)
+					throw new UsageError("--replaces needs a GitHub pull request URL");
+				const caused = {
+					repository: named[1]!.toLowerCase(),
+					culprit: Number(named[2]),
+					found,
+					reviewer: reviewer ?? null,
+					severity,
+					why,
+					replaces: replaces && {
+						repository: `${replaces.owner}/${replaces.repo}`.toLowerCase(),
+						number: replaces.number,
+					},
+					incident: incident ?? null,
+				};
+				const item = causedByItem(caused);
+				settle(
+					(async () => {
+						const { pull, writes } = await located(value);
+						if (`${pull.owner}/${pull.repo}#${pull.number}`.toLowerCase() === `${caused.repository}#${caused.culprit}`)
+							throw new InputError("a PR cannot be its own culprit");
+						await writes.patch(pull, [{ op: "cause", caused }]);
+					})(),
+					() => print(`- ${item}`),
+				);
+			},
+		);
 	pr.command("resolve")
 		.description("Resolve review threads, each named by its ID as quest status prints it.")
 		.argument("<pr>", PR_ARGUMENT)

@@ -112,7 +112,7 @@ export {
 	parseBreakage,
 	type Seat,
 } from "./breakage";
-export { breakagesOf, type Caused, causedBy, type Fix, refused } from "./caused";
+export { breakagesOf, type Fix, refused } from "./caused";
 export {
 	type MetricsPoint,
 	type ReportDir,
@@ -122,7 +122,7 @@ export {
 	splitJunit,
 	type Testcase,
 } from "./ci-reports";
-export { type ClosedPull, handBackItems, handBackWaits, handedBack, landed, withoutHandBack } from "./claim";
+export { type ClosedPull, landed } from "./claim";
 export {
 	argvName,
 	COMMAND_LIMIT,
@@ -133,7 +133,6 @@ export {
 	simpleCommands,
 } from "./command";
 export {
-	afkUnsure,
 	type DecisionAnswer,
 	type DecisionCategory,
 	type DecisionRecord,
@@ -346,6 +345,29 @@ export {
 	protectedHits,
 	protectedReason,
 } from "./paths";
+export {
+	afkUnsure,
+	type Caused,
+	causedBy,
+	causedByItem,
+	DECIDERS,
+	type Decider,
+	type DecisionItem,
+	decisions,
+	handBackItems,
+	handBackWaits,
+	handedBack,
+	models,
+	type NewCaused,
+	type PrBodyOp,
+	type PrSection,
+	patchPrBody,
+	recordedSize,
+	retirementBody,
+	retires,
+	sectionText,
+	withoutHandBack,
+} from "./pr-body";
 export { type Blocker, blockers, label, lookup, ready, renderBlocker } from "./ready";
 export {
 	ARMS,
@@ -378,7 +400,6 @@ export {
 	WAIT_KINDS,
 	type WaitKind,
 } from "./record";
-export { REVIEW_MARK, recordedSize, reviewSection, section, sectionItems } from "./review";
 export {
 	ACCEPTED_BY,
 	type AcceptedBy,

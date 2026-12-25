@@ -9,7 +9,9 @@ import {
 	type CheckedWait,
 	refused as causedByRefused,
 	checkedWait,
+	type Decider,
 	type Doc,
+	decisions,
 	gate,
 	handedBack,
 	hosts,
@@ -24,8 +26,7 @@ import {
 	reviewerOutage,
 	SIZES,
 	type Status,
-	section,
-	sectionItems,
+	sectionText,
 	size,
 	standingWaits,
 	unblocked,
@@ -237,10 +238,10 @@ export interface NextFacts {
 
 /**
  * The `## Decisions` labels that leave a choice on a `quest-plan/*` or `quest-import/*` PR unpicked, so it asks. Whether
- * an unflagged `Triage:` pick counts as settled is the maintainer's open question; it does today, and adding `Triage`
+ * an unflagged `Triage:` pick counts as settled is the maintainer's open question; it does today, and adding `triage`
  * here makes those PRs ask.
  */
-const UNPICKED = ["Agent", "AFK"];
+const UNPICKED: Decider[] = ["agent", "afk", "afk-unsure"];
 
 const PLANNING = /^quest-(?:plan|import)\//;
 /** Branches quest's own skills and commands open, which their skill or quest already covers. */
@@ -274,11 +275,9 @@ const REPAIRS = [
 
 const reason = (code: ReasonCode, detail: string | null = null): Reason => ({ code, detail });
 
-/** Whether `body`'s `## Decisions` has an item opening with one of `labels`. */
-function decided(body: string, labels: readonly string[]): boolean {
-	const label = new RegExp(`^[*_\`]*(?:${labels.join("|")})\\b`, "i");
-	return sectionItems(body, "Decisions").some(({ text }) => label.test(text));
-}
+/** Whether `body`'s `## Decisions` has an item by one of `deciders`. */
+const decided = (body: string, deciders: readonly Decider[]): boolean =>
+	decisions(body).some(({ by }) => by !== null && deciders.includes(by));
 
 /** An event's filters, and the branches it names, if any. */
 function filtered(filter: unknown): { filters: Record<string, unknown>; branches: string[] | undefined } {
@@ -488,8 +487,7 @@ function classify(state: PullState, facts: NextFacts, tracked: boolean): Verdict
 
 	if (own) {
 		// The author records the head a local review passed, since they cannot attest it upstream.
-		const range = section(body, "Validation");
-		return range !== null && body.slice(range.start, range.end).includes(status.head)
+		return sectionText(body, "Validation")?.includes(status.head)
 			? { action: "wait", reasons: [reason("writer_steps")] }
 			: { action: "dispatch_review", reasons: [reason("missing_review")] };
 	}
@@ -500,11 +498,10 @@ function classify(state: PullState, facts: NextFacts, tracked: boolean): Verdict
 		return { action: "dispatch_review", reasons: [reason("stale_review", record!.head)], judge: untracked };
 
 	if (unsure > 0) return { action: "ask_human", reasons: [reason("afk_unsure", String(unsure))] };
-	const review = writer ? section(body, "Review") : null;
-	const listed = review !== null && body.slice(review.start, review.end).trim() !== "";
+	const listed = writer && (sectionText(body, "Review") ?? "").trim() !== "";
 	// A pass from another clone does not know what this PR's earlier rounds flagged, so `## Review` counts too.
 	const flagged = status.decisions !== "clear" || listed;
-	if (planning && ((flagged && !decided(body, ["Maintainer"])) || decided(body, UNPICKED)))
+	if (planning && ((flagged && !decided(body, ["maintainer"])) || decided(body, UNPICKED)))
 		return { action: "ask_human", reasons: [reason("unsettled_choices")] };
 	if (flagged && !writer) return { action: "ask_human", reasons: [reason("decisions_pending")] };
 	if (flagged) {
@@ -514,7 +511,7 @@ function classify(state: PullState, facts: NextFacts, tracked: boolean): Verdict
 				reasons: [reason("decisions_pending", "## Review names none")],
 				judge: untracked,
 			};
-		if (!decided(body, ["Maintainer"])) return { action: "ask_human", reasons: [reason("decisions_pending")] };
+		if (!decided(body, ["maintainer"])) return { action: "ask_human", reasons: [reason("decisions_pending")] };
 	}
 	const culprit = causedByRefused(body);
 	if (culprit !== null)

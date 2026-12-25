@@ -4,7 +4,7 @@
 
 Consolidate PR lifecycle commands (`iterate`, `ready`, `release`, `merge`, `status`) under `quest pr <verb>`, resolve hold tokens automatically from local session state, and make `ready` and `land` atomic so agents stop juggling opaque GraphQL tokens, leaking `## Waiting` sections on starter-held drafts, or hitting self-hold refusals.
 
-Non-goals: changing `quest gate <cmd>`, changing PR-body mutators (handled in [pr-body-codec-and-mutators.md](/quest/m1/cli-redesign/pr-body-codec-and-mutators.md)), or adding single-PR `quest next` filtering (handled in [next-single-pr-json-and-exit-codes.md](/quest/m1/cli-redesign/next-single-pr-json-and-exit-codes.md)).
+Non-goals: changing `quest gate <cmd>`, changing PR-body mutators, or adding single-PR `quest next` filtering (handled in [next-single-pr-json-and-exit-codes.md](/quest/m1/cli-redesign/next-single-pr-json-and-exit-codes.md)).
 
 ## Plan
 
@@ -29,7 +29,6 @@ Implementation:
 
 ## Related
 
-- [Replace PR-body regex scrapers with a typed codec and atomic quest pr mutators](/quest/m1/cli-redesign/pr-body-codec-and-mutators.md) - adds `quest pr decide` and `quest pr caused-by`
 - [Add single-PR quest next, retire quest writer, and unify JSON and exit codes](/quest/m1/cli-redesign/next-single-pr-json-and-exit-codes.md) - standardizes `quest pr status --json` and exit codes
 - [Unify session identity across harnesses and simplify routing](/quest/m1/cli-redesign/session-identity-and-routing.md) - shared session lookup for auto-tokens
 - [Drop transcript forensics and decision attribution and route session roles explicitly](/quest/m0/drop-transcript-forensics.md) - replaces transcript command recognition with explicit `--role` and branch-prefix attribution

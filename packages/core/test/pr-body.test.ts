@@ -1,0 +1,220 @@
+import { describe, expect, test } from "bun:test";
+
+import {
+	afkUnsure,
+	causedBy,
+	causedByItem,
+	decisions,
+	InputError,
+	models,
+	type NewCaused,
+	patchPrBody,
+	Refusal,
+	recordedSize,
+	refused,
+	retirementBody,
+	retires,
+	withoutHandBack,
+} from "../src";
+
+const deciders = (...items: string[]) =>
+	decisions(`## Decisions\n\n${items.map((item) => `- ${item}`).join("\n")}\n`).map(({ by, text }) => [by, text]);
+
+describe("decisions", () => {
+	test("reads every decider, whatever emphasis, code span, case, or checkbox its label wears", () => {
+		expect(
+			deciders(
+				"AFK (unsure): a",
+				"`AFK (unsure):` b",
+				"**AFK (unsure):** c",
+				"**`AFK (unsure)`**: d",
+				"_AFK_ (unsure): e",
+				"afk(unsure) f",
+				"[ ] AFK (unsure): g",
+				"<b>AFK (unsure)</b>: h",
+			).map(([by]) => by),
+		).toEqual(Array(8).fill("afk-unsure"));
+		expect(
+			deciders("AFK: a", "`Maintainer:` b", "**Advisor**: c", "*Agent:* d", "Triage: **e** f", "Agents: g", "Kept x"),
+		).toEqual([
+			["afk", "a"],
+			["maintainer", "b"],
+			["advisor", "c"],
+			["agent", "d"],
+			["triage", "**e** f"],
+			[null, "Agents: g"],
+			[null, "Kept x"],
+		]);
+	});
+
+	test("an item struck through, in a fence, a comment, a quote, or another section holds nothing", () => {
+		const item = "- AFK (unsure): x";
+		for (const body of [
+			"## Decisions\n\n- ~~AFK (unsure): x~~\n",
+			`## Decisions\n\n\`\`\`\n${item}\n\`\`\`\n`,
+			`## Decisions\n\n- Agent: like\n  ~~~\n  ${item}\n  ~~~\n`,
+			`## Decisions\n\n<!--\n${item}\n-->\n`,
+			`## Decisions\n\n> ${item}\n`,
+			`## Notes\n\n${item}\n`,
+			`\`\`\`\n## Decisions\n\n${item}\n\`\`\`\n`,
+		])
+			expect(afkUnsure(body)).toBe(0);
+		// A nested item, another section of the same title, and a wrapped line all count.
+		expect(afkUnsure(`## Decisions\n\n- Group\n  ${item}\n\n## Models\n\n## decisions\n\n- AFK\n  (unsure): y\n`)).toBe(
+			2,
+		);
+	});
+});
+
+test("## Models reads bare lines and items alike, never a fenced example", () => {
+	const example = "```\n## Models\n\nSize: XL\nImplementer: x\n```\n";
+	const body = `${example}\n## Models\n\n${example}\nSize: M\nImplementer: a\n\n- Implementer: b\n- Size:\n\n## Other\n\nSize: S\n`;
+	expect(models(body)).toEqual({ sizes: ["M", ""], implementers: ["Implementer: a", "Implementer: b"] });
+	expect(recordedSize(body)).toBe("M");
+	expect(recordedSize(example)).toBeNull();
+	expect(recordedSize("## Models\r\n\r\nSize: huge\r\n- Size: L\r\n")).toBe("L");
+});
+
+test("a retirement body names its PR and base only to its own repository, and never from a fence", () => {
+	const body = retirementBody(
+		"https://x/q.md",
+		"quest/m0/a_b.md",
+		"https://github.com/Acme/my_proj/pull/7",
+		"release/1_x",
+	);
+	const acme = { owner: "acme", repo: "my_proj" };
+	expect(retires(`Hi.\n\n${body}\n`, acme)).toEqual({ number: 7, base: "release/1_x" });
+	expect(retires(body, { ...acme, repo: "other" })).toBeNull();
+	expect(retires(`\`\`\`\n${body}\n\`\`\``, acme)).toBeNull();
+});
+
+describe("## Caused by", () => {
+	const caused: NewCaused = {
+		repository: "acme/proj",
+		culprit: 12,
+		found: "check",
+		reviewer: null,
+		severity: "low",
+		replaces: null,
+		incident: null,
+		why: "dropped (some) rows",
+	};
+
+	test("a written item reads back as given and passes the landing check", () => {
+		for (const given of [
+			caused,
+			{ ...caused, found: "reviewer" as const, reviewer: "Codex GPT 6" },
+			{ ...caused, replaces: { repository: "acme/proj", number: 9 }, incident: "https://alerts.example/1; two" },
+		]) {
+			const body = patchPrBody("Fix.", [{ op: "cause", caused: given }]);
+			const { why: _, ...fields } = given;
+			expect(causedBy(body)).toEqual([{ ...fields, at: 5 }]);
+			expect(refused(body)).toBeNull();
+		}
+	});
+
+	test("naming a culprit again corrects its line, malformed or not, and leaves another incident's", () => {
+		const body =
+			"## Caused by\n\n- acme/proj#12 - broke it\n- Acme/Proj#12 - x (found by check; severity low; incident i1)\n";
+		const corrected = patchPrBody(body, [{ op: "cause", caused }]);
+		expect(corrected).toBe(body.replace("acme/proj#12 - broke it", causedByItem(caused)));
+		expect(refused(corrected)).toBeNull();
+		const again = patchPrBody(corrected, [{ op: "cause", caused: { ...caused, severity: "high" } }]);
+		expect(causedBy(again).map(({ severity, incident }) => [severity, incident])).toEqual([
+			["high", null],
+			["low", "i1"],
+		]);
+	});
+
+	test("refuses a correction that another paragraph in the item would undo", () => {
+		for (const more of ["More context.", "(found by check; severity low)"]) {
+			const body = `## Caused by\n\n- acme/proj#12 - broke it\n\n  ${more}\n`;
+			expect(() => patchPrBody(body, [{ op: "cause", caused: { ...caused, severity: "high" } }])).toThrow(Refusal);
+		}
+	});
+
+	test("refuses what would read back as something else", () => {
+		for (const bad of [
+			{ why: " " },
+			{ culprit: 0 },
+			{ why: "one\n\ntwo" },
+			{ incident: "a) b" },
+			{ incident: "a; severity high" },
+			{ found: "reviewer" as const },
+			{ found: "reviewer" as const, reviewer: "a; b" },
+		])
+			expect(() => causedByItem({ ...caused, ...bad })).toThrow(InputError);
+	});
+});
+
+describe("patchPrBody", () => {
+	const add = (body: string, item = "Agent: new") => patchPrBody(body, [{ op: "append", section: "Decisions", item }]);
+
+	test("appends to the section's list, keeping its marker, line endings, and what follows", () => {
+		expect(add("Hi.")).toBe("Hi.\n\n## Decisions\n\n- Agent: new\n");
+		expect(add("## Decisions")).toBe("## Decisions\n\n- Agent: new");
+		expect(add("## Decisions\n\nNone.\n\n## Models\n")).toBe("## Decisions\n\nNone.\n\n- Agent: new\n\n## Models\n");
+		expect(add("## Decisions\r\n\r\n* Agent: a\r\n\r\nBot line\r\n")).toBe(
+			"## Decisions\r\n\r\n* Agent: a\r\n* Agent: new\r\n\r\nBot line\r\n",
+		);
+		expect(add("## Decisions\n\n 1. Agent: a\n    - why\n")).toBe(
+			"## Decisions\n\n 1. Agent: a\n    - why\n - Agent: new\n",
+		);
+		// A retry adds nothing twice.
+		expect(add(add("Hi."))).toBe(add("Hi."));
+	});
+
+	test("every other byte stays, whatever surrounds the section", () => {
+		const chunks = [
+			"Prose  with trailing spaces  \n\n",
+			"```md\n## Decisions\n\n- AFK (unsure): example\n```\n\n",
+			"<!-- ## Decisions -->\n\n",
+			"## Validation\n\n- ran\n\n\n",
+			"> ## Decisions\n> - Agent: quoted\n\n",
+			"| a | b |\n| - | - |\n| 1 | 2 |\n\n",
+			"## Models\n\nSize: M\n\n🤖 Generated\n\n",
+		];
+		const section = "## Decisions\n\n- Agent: a\n- `AFK (unsure):` b — c\n\n";
+		for (const eol of ["\n", "\r\n"])
+			for (const before of ["", ...chunks])
+				for (const after of ["", ...chunks]) {
+					const wrap = (middle: string) => (before + middle + after).replaceAll("\n", eol);
+					const body = wrap(section);
+					expect(add(body)).toBe(wrap(section.replace("— c\n", "— c\n- Agent: new\n")));
+					expect(patchPrBody(body, [{ op: "settle", index: 2, text: null }])).toBe(
+						wrap(section.replace("AFK (unsure)", "Maintainer")),
+					);
+					// Prose after the list belongs to the section, so only what a heading starts outlives it.
+					if (after === "" || after.startsWith("## "))
+						expect(patchPrBody(body, [{ op: "drop", section: "Decisions" }])).toBe(wrap(""));
+				}
+	});
+
+	test("refuses an item the body would hide, or one that is not a single line", () => {
+		expect(() => add("```\nunclosed")).toThrow(Refusal);
+		expect(() => add("## Decisions\n\n<!-- unclosed")).toThrow(Refusal);
+		for (const item of ["", "a\nb"]) expect(() => add("Hi.", item)).toThrow(InputError);
+	});
+
+	test("settles only the AFK (unsure) item named, keeping its markup, or replaces what it says", () => {
+		const settle = (body: string, index: number, text: string | null = null) =>
+			patchPrBody(body, [{ op: "settle", index, text }]);
+		const body = "## Decisions\n\n- **AFK (unsure): x** — why\n  - nested\n- Agent: y\n- **AFK** (unsure): z\n";
+		expect(settle(body, 1)).toBe(body.replace("AFK (unsure): x", "Maintainer: x"));
+		// The nested item counts, so the last one is the fourth.
+		expect(settle(body, 4)).toBe(body.replace("**AFK** (unsure)", "**Maintainer**"));
+		expect(settle(body, 1, "w instead")).toBe(body.replace("**AFK (unsure): x** — why", "Maintainer: w instead"));
+		expect(() => settle(body, 3)).toThrow("pick the --index of one of these:\n1: x** — why\n4: z");
+		expect(() => settle("## Decisions\n\n- Agent: y\n", 1)).toThrow("no AFK (unsure) decision left");
+		const odd = "## Decisions\n\n- <b>AFK (unsure)</b>: x\n";
+		expect(() => settle(odd, 1)).toThrow("settle it with --text");
+		expect(settle(odd, 1, "x")).toBe("## Decisions\n\n- Maintainer: x\n");
+	});
+
+	test("prepends to a section, and drops every ## Waiting", () => {
+		const note = { op: "prepend", section: "Review", text: "fixed" } as const;
+		expect(patchPrBody("A\n\n## Review\n\nold", [note])).toBe("A\n\n## Review\n\nfixed\n\nold");
+		expect(patchPrBody("A", [note])).toBe("A\n\n## Review\n\nfixed\n");
+		expect(withoutHandBack("A\n\n## Waiting\n\n- x\n\n## B\n\nb\n\n## waiting\n")).toBe("A\n\n## B\n\nb");
+	});
+});

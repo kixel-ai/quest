@@ -5,7 +5,7 @@ import { tempDir } from "./fixture";
 // `quest iterate`, `ready`, `merge`, and `release`, against a PR replayed in memory.
 
 import { describe, expect, mock, test } from "bun:test";
-import { type HeldPull, type HoldEnds, Refusal, withoutHandBack } from "@kixel-ai/quest-core";
+import { type HeldPull, type HoldEnds, Refusal, retirementBody, withoutHandBack } from "@kixel-ai/quest-core";
 import { commit, git, gitRoutes } from "@kixel-ai/quest-core/test/git-history";
 import type { BaseMergeReaches, GitHubDependencies, ObjectValue } from "@kixel-ai/quest-github/client";
 import { object } from "@kixel-ai/quest-github/client";
@@ -16,7 +16,6 @@ import { main } from "../src/main";
 import { baseMergeReaches } from "../src/pr/base-merge";
 import { finish, land, release, take } from "../src/pr/hold";
 import * as landedModule from "../src/pr/landed";
-import { retirementBody } from "../src/pr/retire";
 import { GitHubWrites } from "../src/pr/writes";
 import { repository } from "./quest-repository";
 

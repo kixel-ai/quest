@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { reviewSection } from "@kixel-ai/quest-core";
+import { patchPrBody } from "@kixel-ai/quest-core";
 import { type GitHub, type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
 import type { Reason } from "@kixel-ai/quest-github/land";
 import type { Carried } from "@kixel-ai/quest-github/signals";
@@ -106,9 +106,7 @@ export function quoted(text: string, max = 500): string {
 function review(body: string, head: string, reason: string, attribution: string): string {
 	const line = `mechanical fix by ${attribution}: ${quoted(reason)} (head ${head})`;
 	if (body.includes(line)) return body;
-	const section = reviewSection(body);
-	if (!section) return `${body}\n\n## Review\n\n${line}`;
-	return `${body.slice(0, section.start)}\n\n${line}${body.slice(section.start)}`;
+	return patchPrBody(body, [{ op: "prepend", section: "Review", text: line }]);
 }
 export async function publishHead(
 	github: GitHub,

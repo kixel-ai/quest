@@ -34,6 +34,13 @@ export function withinRoot(root: string, path: string): string | null {
 	}
 }
 
+/** Text that must stay one Markdown list item. */
+export function oneLine(value: string): string {
+	const text = value.trim();
+	if (text === "" || /[\r\n]/.test(text)) throw new InvalidArgumentError("one nonempty line is required");
+	return text;
+}
+
 /** A deadline must be finite, positive, and safe for the platform's timer. */
 export function positiveSeconds(value: string): number {
 	const seconds = Number(value);

@@ -1,16 +1,13 @@
 // `quest review` posts each run to Kixel Quest and attests it with a `quest review` commit status on GitHub, on its
-// branch's open PR. The readers below parse the PR body's `## Review` record earlier versions wrote.
+// branch's open PR.
 import {
 	changesCodeowners,
 	INSTRUCTIONS,
 	matches,
-	REVIEW_MARK,
 	type Repository,
 	type ReviewedRun,
 	type ReviewUpload,
 	type RunOutcome,
-	reviewSection,
-	type SeatRole,
 } from "@kixel-ai/quest-core";
 import { landedHeads, openPullRequests, pullsFrom } from "@kixel-ai/quest-github/claims";
 import {
@@ -52,167 +49,15 @@ import {
 	type PullModels,
 	type Reviewed,
 	type Round,
-	SEVERITIES,
-	type Tally,
 	type Unneeded,
 } from "./types";
 
-/** The name a PR body's review record gives each reviewer's CLI. */
+/** The name an `Implementer:` line gives each harness. */
 export const HARNESSES: Record<Round["reviewer"], string> = {
 	claude: "Claude Code",
 	codex: "Codex",
 	agy: "Antigravity",
 };
-
-/** A tally's counts, as the record's `Rounds:` line writes them. */
-export interface Counts {
-	rounds: number;
-	/** The first round's findings, null when the tally began before rounds kept them. */
-	first: Tally["findings"] | null;
-	findings: Tally["findings"];
-	fixed: number;
-	refuted: number;
-	/** Findings the maintainer accepted, or open ones of a merged PR's last all-low round, which the review rule once settled before merge. */
-	settled: number;
-	open: number;
-}
-
-/** Findings as their total, then each severity found, such as `3 (high 1, low 2)`. */
-export function severityText(findings: Tally["findings"]): string {
-	const total = SEVERITIES.reduce((sum, severity) => sum + findings[severity], 0);
-	const severities = SEVERITIES.filter((severity) => findings[severity] > 0)
-		.map((severity) => `${severity} ${findings[severity]}`)
-		.join(", ");
-	return `${total}${severities && ` (${severities})`}`;
-}
-
-/** The counts as the record's `Rounds:` line ends, after the rounds. */
-export function findingsText(counts: Omit<Counts, "rounds">): string {
-	return `${counts.first === null ? "" : `first round ${severityText(counts.first)}; `}findings ${severityText(counts.findings)}: fixed ${counts.fixed}, refuted ${counts.refuted}${counts.settled > 0 ? `, settled ${counts.settled}` : ""}, open ${counts.open}`;
-}
-
-/** What a PR body's `## Review` record says of one reviewer, as `reviewRecord` writes it. */
-export interface ReviewSummary {
-	/** The reviewer's harness as the record names it, such as `Codex`. */
-	harness: string;
-	model: string;
-	effort: string;
-	/** Its seat: the pick, the shadow one effort away that gates nothing, or a multi-seat level's second or third. */
-	seat: SeatRole;
-	/** Its sessions the record names, which a body names only its latest of; its round, null when the latest run left it out. */
-	sessions: string[];
-	round: number | null;
-	/** Null when the latest run left it out, or on a record written before rounds were scored. */
-	score: number | null;
-	/** Its findings across every round on the branch, null on a record written before tallies. */
-	tally: Counts | null;
-	/** The severity of each finding its latest round left open. */
-	open: Tally["findings"];
-}
-
-/**
- * The reviewer sessions `body`'s `## Review` record names, read from its `Session:` lines alone, so a record whose
- * other lines this version cannot parse, as one a newer `quest review` wrote, still names them.
- */
-export function reviewSessions(body: string): string[] {
-	const section = reviewSection(body);
-	if (!section) return [];
-	const all = body.slice(section.start, section.end);
-	const at = all.indexOf(REVIEW_MARK);
-	if (at < 0) return [];
-	return [...all.slice(at).matchAll(/^- Session: (`+) ?(.*?) ?\1(?:, round \d+)?\r?$/gm)].map((found) => found[2]!);
-}
-
-/**
- * Each reviewer's latest round `body`'s `## Review` section records, or none when `quest review` wrote none
- * there, as for an older low head's record or a section with only the land fixer's fixes.
- */
-export function parseReview(body: string): ReviewSummary[] {
-	const section = reviewSection(body);
-	if (!section) return [];
-	const all = body.slice(section.start, section.end);
-	const at = all.indexOf(REVIEW_MARK);
-	if (at < 0) return [];
-	// Findings the maintainer accepted are settled, not open.
-	const accepted = /^- Accepted by the maintainer: /m.test(all);
-	// Each reviewer's block starts at its Reviewer line.
-	const blocks = all
-		.slice(at)
-		.split(/^(?=- Reviewer: )/m)
-		.slice(1);
-	return blocks.map((text) => {
-		const match = (pattern: RegExp) => {
-			const found = pattern.exec(text);
-			if (!found) throw new Error(`the ## Review record has no line matching ${pattern.source}`);
-			return found;
-		};
-		const reviewer = match(/^- Reviewer: (.+?), (\S+), (\S+) effort(?:(, shadow)|(, second))?\r?$/m);
-		const counts = parseCounts(text);
-		const tally = accepted && counts !== null ? { ...counts, settled: counts.settled + counts.open, open: 0 } : counts;
-		// A reviewer the latest run left out has its tally, and its session with no round once tallies name it.
-		const session =
-			tally !== null && !/^- Session: /m.test(text)
-				? null
-				: match(
-						tally === null
-							? /^- Session: (`+) ?(.*?) ?\1, round (\d+)\r?$/m
-							: /^- Session: (`+) ?(.*?) ?\1(?:, round (\d+))?\r?$/m,
-					);
-		const score = /^- Score: (\d+)\/10,/m.exec(text);
-		const open = { high: 0, medium: 0, low: 0 };
-		if (!accepted)
-			for (const [, severity] of text.matchAll(/^ {2}- (High|Medium|Low), /gm))
-				open[severity!.toLowerCase() as keyof typeof open]++;
-		return {
-			harness: reviewer[1]!,
-			model: reviewer[2]!,
-			effort: reviewer[3]!,
-			seat: reviewer[4] !== undefined ? "shadow" : reviewer[5] !== undefined ? "second" : "pick",
-			sessions: session ? [session[2]!] : [],
-			round: session?.[3] === undefined ? null : Number(session[3]),
-			score: score ? Number(score[1]) : null,
-			tally,
-			open,
-		};
-	});
-}
-
-/** A block's `Rounds:` line, or null without one; malformed or inconsistent counts fail. */
-function parseCounts(text: string): Counts | null {
-	const line = /^- Rounds: (.*?)\r?$/m.exec(text);
-	if (!line) return null;
-	const found =
-		/^(\d+); (?:first round (\d+)(?: \(([^)]*)\))?; )?findings (\d+)(?: \(([^)]*)\))?: fixed (\d+), refuted (\d+)(?:, settled (\d+))?, open (\d+)$/.exec(
-			line[1]!,
-		);
-	const malformed = () => new Error(`the ## Review record's Rounds line is malformed: ${line[1]}`);
-	if (!found) throw malformed();
-	// Each severity's count, checked against the total the line states.
-	const severities = (total: string, list: string | undefined) => {
-		const findings = { high: 0, medium: 0, low: 0 };
-		for (const part of list?.split(", ") ?? []) {
-			const [severity, count] = part.split(" ");
-			if (!SEVERITIES.includes(severity as keyof typeof findings) || !/^\d+$/.test(count ?? "")) throw malformed();
-			findings[severity as keyof typeof findings] = Number(count);
-		}
-		if (SEVERITIES.reduce((sum, severity) => sum + findings[severity], 0) !== Number(total))
-			throw new Error(`the ## Review record's Rounds line does not add up: ${line[1]}`);
-		return findings;
-	};
-	const findings = severities(found[4]!, found[5]);
-	const counts = {
-		rounds: Number(found[1]),
-		first: found[2] === undefined ? null : severities(found[2], found[3]),
-		findings,
-		fixed: Number(found[6]),
-		refuted: Number(found[7]),
-		settled: Number(found[8] ?? 0),
-		open: Number(found[9]),
-	};
-	if (counts.fixed + counts.refuted + counts.settled + counts.open !== Number(found[4]))
-		throw new Error(`the ## Review record's Rounds line does not add up: ${line[1]}`);
-	return counts;
-}
 
 /**
  * Whether a run passed its head: no finding open, including a reviewer's the run left out, or the findings were accepted.

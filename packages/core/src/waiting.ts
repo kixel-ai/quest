@@ -3,7 +3,7 @@
 // `Maintainer (PC):`, or an outside party such as `moq-dev/moq:`. A plain
 // `Maintainer:` item with a nested choice list, one bullet marked
 // `(Recommended)`, is a decision a client can render as buttons. The same
-// heading hands a draft PR back (claim.ts).
+// heading hands a draft PR back (pr-body.ts).
 
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import type { Bullet, Doc, Entry, NestedList, Part } from "./doc";
