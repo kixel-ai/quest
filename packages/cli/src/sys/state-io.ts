@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
+	chmodSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	readdirSync,
 	readFileSync,
@@ -118,4 +120,20 @@ export function unlock(lock: string, token: string): void {
 	} catch (error) {
 		if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(code(error) ?? "")) throw error;
 	}
+}
+
+/**
+ * Create `dir` readable only by this user, refusing a symlink or a directory
+ * someone else owns, either of which another user could control.
+ */
+export function privateDirectory(dir: string): string {
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const stat = lstatSync(dir);
+	if (!stat.isDirectory()) throw new Error(`${dir} is a symlink or not a directory`);
+	const uid = process.getuid?.();
+	if (uid !== undefined) {
+		if (stat.uid !== uid) throw new Error(`${dir} belongs to another user`);
+		if ((stat.mode & 0o077) !== 0) chmodSync(dir, 0o700);
+	}
+	return dir;
 }

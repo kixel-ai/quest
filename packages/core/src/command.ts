@@ -159,25 +159,6 @@ function argvNames(argv: string[], runs: Runs, cd: string[], shell?: Runs | null
 	return names;
 }
 
-/** The first word passed to a single Just invocation, before validating it against its justfile. */
-export function recipeWord(argv: string[]): string | null {
-	let command = unwrap(argv);
-
-	for (let script = shellScript(command.argv); script !== undefined; script = shellScript(command.argv)) {
-		const commands = simpleCommands(script);
-		if (commands.length !== 1) return null;
-		command = unwrap(commands[0]!.argv);
-	}
-	const [program, recipe] = command.argv;
-	return program !== undefined &&
-		programName(program) === "just" &&
-		recipe !== undefined &&
-		recipe !== "?" &&
-		PROGRAM.test(recipe)
-		? recipe
-		: null;
-}
-
 function join(names: (string | null)[]): string {
 	const seen: string[] = [];
 	let length = 0;

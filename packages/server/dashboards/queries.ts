@@ -406,7 +406,7 @@ export const queries = {
 	ciResources: {
 		title: "Job-scope resources and Nix builds",
 		description:
-			"CPU, peak RAM, disk I/O and pressure stalls cover the job cgroup. Nix counts also include work by the daemon. Blank cells mean the metric was not reported. " +
+			"CPU and peak RAM cover the wrapped commands. Only an older quest measured disk I/O and pressure stalls. Nix counts also include work by the daemon. Blank cells mean the metric was not reported. " +
 			REGRESSION_NOTE,
 		sql: `SELECT repository, workflow, job, regressions, cpu_hours, peak_memory_bytes, nix_built_paths, nix_substituted_paths,
 			nix_downloaded_bytes, io_read_bytes, io_write_bytes, psi_cpu_ms, psi_memory_ms, psi_io_ms

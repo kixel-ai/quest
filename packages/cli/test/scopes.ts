@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 
-import { alive, kill, members, startTime, systemdScopes } from "../src/sys/supervise";
+import { alive, startTime, stopScope } from "../src/sys/supervise";
 
 /** Names the test run a process belongs to, as its main process's `<pid>:<start time>`. */
 export const RUN = "QUEST_TEST_RUN";
@@ -35,11 +35,21 @@ function runOf(pid: number): string | undefined {
 	}
 }
 
+/** The processes in cgroup `group`, or none once it is gone. */
+function members(group: string): number[] {
+	try {
+		return readFileSync(join(group, "cgroup.procs"), "utf8").trim().split("\n").filter(Boolean).map(Number);
+	} catch (error) {
+		if (["ENOENT", "ENODEV"].includes((error as NodeJS.ErrnoException).code ?? "")) return [];
+		throw error;
+	}
+}
+
 /**
- * The cgroups of the Quest scopes holding a process of run `own` or of a run that has exited, but
+ * The names of the Quest scopes holding a process of run `own` or of a run that has exited, but
  * never one holding this process, such as the gate's scope around `just test`.
  */
-function strays(own?: string): Map<string, string> {
+function strays(own?: string): string[] {
 	const self = readFileSync("/proc/self/cgroup", "utf8")
 		.split("\n")
 		.find((line) => line.startsWith("0::"))!
@@ -48,23 +58,27 @@ function strays(own?: string): Map<string, string> {
 		encoding: "utf8",
 		stdio: ["ignore", "pipe", "pipe"],
 	});
-	const found = new Map<string, string>();
+	const found: string[] = [];
 	for (const entry of show.split("\n\n")) {
 		const unit = /^Id=(.+)$/m.exec(entry)?.[1];
 		const group = /^ControlGroup=(.+)$/m.exec(entry)?.[1];
 		if (!unit || !group || self === group || self.startsWith(`${group}/`)) continue;
-		const path = join("/sys/fs/cgroup", group);
-		const runs = members(path).map(runOf);
-		if (runs.some((run) => run !== undefined && (run === own || dead(run)))) found.set(unit, path);
+		const runs = members(join("/sys/fs/cgroup", group)).map(runOf);
+		if (runs.some((run) => run !== undefined && (run === own || dead(run)))) found.push(unit);
 	}
 	return found;
 }
 
-/** Stop every scope a run that exited left running, and those of run `own`; resolves once each is empty. */
-export async function sweep(own?: string): Promise<void> {
-	const stops = await Promise.allSettled([...strays(own).keys()].map((unit) => systemdScopes.stop(unit)));
-	const failed = stops.flatMap((stop) => (stop.status === "rejected" ? [stop.reason] : []));
-	if (failed.length) throw new AggregateError(failed, `cannot stop ${failed.length} test scopes`);
+/** Stop every scope a run that exited left running, and those of run `own`; one that cannot be stopped spares no other. */
+export function sweep(own?: string): void {
+	const failed: unknown[] = [];
+	for (const unit of strays(own))
+		try {
+			stopScope(unit);
+		} catch (error) {
+			failed.push(error);
+		}
+	if (failed.length) throw new AggregateError(failed, `cannot stop ${failed.length} test scopes: ${failed.join("; ")}`);
 }
 
 /** Whether a user manager answers; without one, no test can start a scope, and none was left. */
@@ -78,7 +92,7 @@ function managed(): boolean {
 }
 
 /** The runner's setup (scripts/test.ts): marks the run, clears what dead runs left, and stops this run's scopes when it ends. */
-export default async function setup(): Promise<(() => Promise<void>) | undefined> {
+export default async function setup(): Promise<(() => void) | undefined> {
 	if (process.platform !== "linux") return undefined;
 	const own = `${process.pid}:${startTime(process.pid)}`;
 	// Set before the workers start, so they and everything they spawn inherit it.
@@ -86,20 +100,14 @@ export default async function setup(): Promise<(() => Promise<void>) | undefined
 	// Such as in a container: the tests that start scopes fail there on their own, and the rest still run.
 	if (!managed()) return undefined;
 	// A run killed outright, such as by SIGKILL, never reached its teardown.
-	await sweep();
+	sweep();
 	// A signalled run never reaches its teardown either.
 	for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"] as const) {
 		process.once(signal, () => {
-			// One scope that cannot be killed must not spare the rest, nor keep the run alive.
 			try {
-				for (const [unit, group] of strays(own))
-					try {
-						kill(group);
-					} catch (error) {
-						process.stderr.write(`cannot kill test scope ${unit}: ${error}\n`);
-					}
+				sweep(own);
 			} catch (error) {
-				process.stderr.write(`cannot find the test scopes: ${error}\n`);
+				process.stderr.write(`${error}\n`);
 			}
 			// Raised again once this listener is gone, the signal ends the run as it would have without it.
 			setImmediate(() => process.kill(process.pid, signal));

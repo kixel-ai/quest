@@ -6,12 +6,46 @@ import { existsSync, readdirSync, readFileSync, readlinkSync, rmSync } from "nod
 import { hostname } from "node:os";
 import { basename, join } from "node:path";
 import { type HeldPull, type HoldEnd, type HoldEnds, type HoldOwner, INGEST, parseHolds } from "@kixel-ai/quest-core";
-import { alive, processStart } from "../ci/gate";
+import { startTime } from "../sys/supervise";
 import { digest, type Target, writeObject } from "../sys/user-config";
 import { type QueryDependencies, query, queryConfigured } from "../telemetry/query";
 import { refusal, stateDirectory } from "../telemetry/send";
 import { coverage, ingestTarget } from "../telemetry/tokens";
 import { type EnvSession, envSessions } from "./waits";
+
+/** Whether a process with this ID exists on the host. A reused ID reads as alive. */
+function alive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		// EPERM: it exists, but belongs to another user.
+		return (error as NodeJS.ErrnoException).code === "EPERM";
+	}
+}
+
+/**
+ * When a process started, so that a reused process ID never passes for the one recorded: on Linux
+ * the boot's ID and the start time in clock ticks since boot, on macOS the start date `ps` reports
+ * in UTC, whatever the caller's time zone and locale. Undefined once the process is gone, and on
+ * Windows, which offers neither cheaply.
+ */
+export function processStart(pid: number): string | undefined {
+	if (process.platform === "linux") {
+		try {
+			return `${readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim()} ${startTime(pid)}`;
+		} catch (error) {
+			if (["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
+			throw error;
+		}
+	}
+	if (process.platform !== "darwin") return undefined;
+	const ps = spawnSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], {
+		encoding: "utf8",
+		env: { TZ: "UTC", LC_ALL: "C" },
+	});
+	return (ps.status === 0 && ps.stdout.trim()) || undefined;
+}
 
 /** A session's own process, identified so that neither a reused process ID nor a reboot passes for it. */
 export interface SessionProcess {

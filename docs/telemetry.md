@@ -94,12 +94,10 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   unchanged.
 - `gated` lists each outermost `quest gate` run: its `command`, when it
   asked to start, when it was `admitted` (null when it ended queued), when it
-  ended, and the CPU milliseconds its command used, read from its systemd
-  scope once it exits, or null where the gate owns no scope, as on macOS or
-  Windows. The gate logs
+  ended, and `cpu`, null except in records from an older `quest`, which
+  measured the command's. The gate logs
   each run as one line among the waits, and the record takes its
-  `gate-queue` and `gate-run` waits from it. `nix build` counts little here,
-  since `nix-daemon` builds outside the scope.
+  `gate-queue` and `gate-run` waits from it.
 - `shell` is null, as Quest samples no shell calls; records from an older
   `quest` list each call's `command` in
   groups of overlapping calls with the session's cgroup CPU. `gated` is null
@@ -297,12 +295,7 @@ cache savings, which only an older `quest` sent. Each entry's `repository` is ke
 ingest server's `GET /ingest/repositories` lists it, read as each pass posts,
 and nulled otherwise, or for every entry when that list cannot be read.
 `quest records flush` samples no OS or cache-server metrics.
-A gate run's line also keeps
-`peakWorkingSetBytes`, the most a 500 ms sample saw its Linux scope hold less
-clean file-backed page cache (`active_file + inactive_file - file_dirty - file_writeback`;
-null for a run shorter than one sample or without a
-scope), and `lane`, how the run was or waited to be admitted (`queue`, `quick`, `light`, or
-`priority`; null when it failed before waiting), which stay on this host. Uploads stay queued under
+Gate runs leave every resource null, since the gate measures none. Uploads stay queued under
 `$XDG_STATE_HOME/quest/records/host-metrics` through an outage, a 404, or a 5xx,
 backing off from a minute to six hours, and entries older than a week are
 dropped. A 401 drops the queue until the token changes.

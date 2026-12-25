@@ -34,15 +34,13 @@ import {
 	unitNameSegment,
 } from "@kixel-ai/quest-core";
 import { GitError, git } from "../sys/git";
-import { cancelled, follow, GROUP, interrupts, requested, signalGroup } from "../sys/interrupt";
+import { cancelled, follow, interrupts, requested, signalGroup } from "../sys/interrupt";
 import { programCommand, questExecutable, requireProgram, which } from "../sys/program";
-import { missedOwner, questScope } from "../sys/supervise";
+import { CANCEL_GRACE } from "../sys/supervise";
 import { gateContext } from "../telemetry/host-runs";
 import { decode, junitReport, reportProblem } from "../telemetry/reports";
 import { hostMetricsConsent } from "../telemetry/telemetry-config";
 import { hostCpuFeatures } from "./cpu-features";
-import { GROUP_TREE } from "./gate";
-import { CANCEL_GRACE } from "./gate-lifetime";
 import { bunLockBase, type JsPackage, type JsWorkspace, jsWorkspace } from "./js-workspace";
 import {
 	applyShellEnvironmentDelta,
@@ -650,9 +648,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		if (!entered.has(name)) entered.set(name, inDevShell(taskEnv, top, { name, drv: shells.get(name)?.drv }));
 		return entered.get(name)!;
 	};
-	// Task gates follow this run's signalling, which another Quest on PATH, such as a dev shell's pinned one, may not.
-	// Windows finds only a `quest.exe` on PATH, never the shim a run from source puts there.
-	const [gateExe, ...gatePrefix] = io.entry ? questExecutable(io.entry) : [requireProgram("quest", io.env)];
+	// Task gates run this Quest, not another on PATH, such as a dev shell's pinned one. Windows finds only a `quest.exe`
+	// on PATH, never the shim a run from source puts there.
+	const [gateExe, ...gatePrefix] =
+		io.entry === undefined ? [requireProgram("quest", io.env)] : questExecutable(io.entry);
 	const bash = requireProgram("bash", io.env);
 	// `nix develop` puts the dev shell's tools first on PATH, so mbx's Cargo shim goes back in front there too.
 	const inShell = (name: string, argv: string[]): string[] => [
@@ -1029,14 +1028,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const quest: NodeJS.ProcessEnv = { QUEST_TIER: options.tier };
 	if (attributed) quest.QUEST_GATE_CONTEXT = gateContext(io.env);
 	if (base !== null) quest.QUEST_BASE = base;
-	const nested = io.env.QUEST_GATE_ADMITTED === "1";
-	// Inside an enclosing process group, keep the supervisors in that group so they receive its first
-	// signal. Task gates register their separate command groups with it. In an enclosing cgroup, each
-	// task can use its own process group and its gate signals the command's child cgroup.
-	const sharedGroup = nested && Boolean(io.env[GROUP_TREE]);
-	const sharedScope = nested && process.platform === "linux" && questScope() !== undefined;
-	const detached = process.platform !== "win32" && !sharedGroup;
-	if (detached) quest[GROUP] = "1";
+	// Each task's gate leads a group of its own, so it hears a signal once, from this run, whoever sent it.
+	const detached = process.platform !== "win32";
 	// A batch runs keyed when any of its units is, so every pass it records ran in the environment its digest names.
 	const runtimeOf = (batch: Unit[]): Runtime => {
 		const { task } = batch[0]!;
@@ -1095,29 +1088,20 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	let stopping = false;
 	const cancel = interrupts();
 	let failFastKill: ReturnType<typeof setTimeout> | undefined;
-	/** Signal each task's gate, or its whole group when this run owns the group. */
+	/** Signal each task's gate, which passes a first signal on to its command and stops everything on a second. */
 	const signalAll = (signal: NodeJS.Signals) => {
 		for (const child of new Set(running.values())) {
-			if (sharedScope || !detached || child.pid === undefined) child.kill(signal);
+			if (!detached || child.pid === undefined) child.kill(signal);
 			else signalGroup(child.pid, signal);
 		}
 	};
-	// A Linux cgroup owner signals the detached task gates, interrupting them itself when Ctrl-C reaches only
-	// the terminal's foreground group. A second Ctrl-C reaches the owner, which kills the whole tree. When a
-	// job-control shell gave this run a foreground group of its own, Ctrl-C misses the owner, so this run
-	// relays each one to the gates, whose second one kills their own cgroups.
-	let relay = false;
 	const unfollow = follow(
 		cancel,
 		() => {
 			stopping = true;
-			relay = sharedScope && cancel.signal.reason === "SIGINT" && missedOwner(io.env);
-			if (detached && (!sharedScope || relay)) signalAll(requested(cancel.signal));
+			signalAll(requested(cancel.signal));
 		},
-		() => {
-			if (relay) signalAll(requested(cancel.signal));
-			else if (detached && !sharedScope) signalAll(nested ? "SIGKILL" : requested(cancel.signal));
-		},
+		() => signalAll(requested(cancel.signal)),
 	);
 	try {
 		await new Promise<void>((done) => {
@@ -1166,8 +1150,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				if (outcome === "failed" && options.failFast && !stopping) {
 					stopping = true;
 					signalAll("SIGTERM");
-					// A nested gate can still be draining its task's cgroup or token holders after its wrapper exits.
-					if (sharedScope || sharedGroup) failFastKill = setTimeout(() => signalAll("SIGTERM"), CANCEL_GRACE);
+					failFastKill = setTimeout(() => signalAll("SIGTERM"), CANCEL_GRACE);
 				}
 			};
 			/**

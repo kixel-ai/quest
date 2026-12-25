@@ -1,6 +1,6 @@
 // Cancellation and signal forwarding for commands that Quest owns.
-import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 import { constants } from "node:os";
 import { basename } from "node:path";
 
@@ -72,21 +72,62 @@ export function cancelled(signal: AbortSignal): number {
 	return 128 + constants.signals[requested(signal)];
 }
 
-/** How `signalGroup` reaches process groups and lists their members; tests inject their own. */
+/** A running process, by the fields that say who started it and which signals reach it. */
+export interface Process {
+	pid: number;
+	parent: number;
+	group: number;
+	/** 0 on macOS, whose ps does not tell. */
+	session: number;
+	name: string;
+}
+
+/** A process from its /proc/<pid>/stat line, or undefined for a zombie. The name in parentheses may hold spaces. */
+export function statProcess(stat: string): Process | undefined {
+	const end = stat.lastIndexOf(")");
+	const [state, parent, group, session] = stat.slice(end + 2).split(" ");
+	if (state === "Z" || state === "X") return undefined;
+	const name = stat.slice(stat.indexOf("(") + 1, end);
+	return {
+		pid: Number.parseInt(stat, 10),
+		parent: Number(parent),
+		group: Number(group),
+		session: Number(session),
+		name,
+	};
+}
+
+/** Every running process on a POSIX host. Zombies, and the exiting processes macOS reports, run no code, so none count. */
+export function processes(): Process[] {
+	if (process.platform === "linux")
+		return readdirSync("/proc").flatMap((pid) => {
+			if (!/^\d+$/.test(pid)) return [];
+			try {
+				return statProcess(readFileSync(`/proc/${pid}/stat`, "utf8")) ?? [];
+			} catch {
+				return []; // Gone since the listing.
+			}
+		});
+	const ps = spawnSync("/bin/ps", ["-A", "-o", "pid=,ppid=,pgid=,stat=,comm="], { encoding: "utf8" });
+	if (ps.status !== 0) throw new Error(`cannot list processes: ${ps.error?.message ?? ps.stderr.trim()}`);
+	return ps.stdout.split("\n").flatMap((line) => {
+		const [, pid, parent, group, state, name] = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line) ?? [];
+		if (pid === undefined || /^Z|E/.test(state!)) return [];
+		return { pid: Number(pid), parent: Number(parent), group: Number(group), session: 0, name: basename(name!) };
+	});
+}
+
+/** How `signalGroup` reaches process groups and lists the running processes; tests inject their own. */
 export interface GroupProbe {
 	platform: NodeJS.Platform;
 	kill(pid: number, signal: NodeJS.Signals | 0): void;
-	/** `ps -A -o pgid=,stat=` output, or undefined if ps failed. */
-	members(): string | undefined;
+	processes(): Process[];
 }
 
 const system: GroupProbe = {
 	platform: process.platform,
 	kill: (pid, signal) => process.kill(pid, signal),
-	members() {
-		const ps = spawnSync("/bin/ps", ["-A", "-o", "pgid=,stat="], { encoding: "utf8" });
-		return ps.status === 0 ? ps.stdout : undefined;
-	},
+	processes,
 };
 
 /**
@@ -100,72 +141,11 @@ export function signalGroup(group: number, name: NodeJS.Signals | 0, probe = sys
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
 		if (code === "ESRCH") return false;
-		// macOS can return EPERM while the last members are exiting (E),
-		// before ps reports them as zombies (Z).
+		// macOS can return EPERM while the last members are exiting.
 		if (code !== "EPERM" || probe.platform !== "darwin") throw error;
-		const members = probe.members();
-		if (members === undefined) throw error;
-		const live = members.split("\n").some((line) => {
-			const [pgid, stat] = line.trim().split(/\s+/);
-			return Number(pgid) === group && !stat?.startsWith("Z") && !stat?.includes("E");
-		});
-		if (live) throw error;
+		if (probe.processes().some((member) => member.group === group)) throw error;
 		return false;
 	}
-}
-
-/** Whether /proc/<pid>/stat's process group (field 5) is its terminal's foreground group (field 8). */
-export function foregroundStat(stat: string): boolean {
-	// The command name in parentheses may hold spaces.
-	const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-	return fields[2] === fields[5];
-}
-
-/** Whether this process is in its controlling terminal's foreground process group. */
-function foreground(): boolean {
-	if (process.platform === "linux") return foregroundStat(readFileSync("/proc/self/stat", "utf8"));
-	try {
-		const [terminal, group] = execFileSync("ps", ["-o", "tpgid=,pgid=", "-p", String(process.pid)], {
-			encoding: "utf8",
-			stdio: ["ignore", "pipe", "ignore"],
-		})
-			.trim()
-			.split(/\s+/);
-		return terminal === group;
-	} catch {
-		return false; // Forward, as for a process without a terminal.
-	}
-}
-
-/** The command name and process group in a /proc/<pid>/stat line. */
-export function statProcess(stat: string): { name: string; group: string } {
-	// The command name in parentheses may hold spaces.
-	const end = stat.lastIndexOf(")");
-	return { name: stat.slice(stat.indexOf("(") + 1, end), group: stat.slice(end + 2).split(" ")[2] };
-}
-
-/** The command name and process group of each running process in `pids`, by PID. */
-function processes(pids: number[]): Map<number, { name: string; group: string }> {
-	const found = new Map<number, { name: string; group: string }>();
-	if (process.platform === "linux") {
-		for (const pid of pids) {
-			try {
-				found.set(pid, statProcess(readFileSync(`/proc/${pid}/stat`, "utf8")));
-			} catch {} // Gone.
-		}
-		return found;
-	}
-	try {
-		const ps = execFileSync("ps", ["-o", "pid=,pgid=,comm=", "-p", pids.join(",")], {
-			encoding: "utf8",
-			stdio: ["ignore", "pipe", "ignore"],
-		});
-		for (const line of ps.trim().split("\n")) {
-			const [pid, group, ...command] = line.trim().split(/\s+/);
-			found.set(Number(pid), { name: basename(command.join(" ")), group });
-		}
-	} catch {} // None of them run.
-	return found;
 }
 
 /**
@@ -175,45 +155,7 @@ function processes(pids: number[]): Map<number, { name: string; group: string }>
  */
 function relayedByJust(): boolean {
 	if (process.platform === "win32") return false;
-	const found = processes([process.pid, process.ppid]);
-	const self = found.get(process.pid);
-	const parent = found.get(process.ppid);
-	return parent?.name === "just" && parent.group === self?.group;
-}
-
-/**
- * Set for a command whose session Quest's group owner leads. The owner stands in for the session's
- * terminal and delivers every SIGINT, SIGTERM, and SIGHUP to the whole group, so it already reaches
- * the child.
- */
-export const GROUP = "QUEST_GATE_GROUP";
-
-/** Whether an aborted `Cancellation.signal` names a signal Quest received, not a caller's own abort. */
-export function received(signal: AbortSignal): boolean {
-	const name = signal.reason;
-	return typeof name === "string" && name in constants.signals;
-}
-
-/**
- * Whether to pass on the signal an aborted `Cancellation.signal` asks for. An abort without a
- * signal's name came from the caller, not a signal the child may also have received, so it always
- * passes. Otherwise the signal is held back wherever it already reached the child, since a nested
- * Quest that receives it twice treats the second as a kill:
- *
- * - `held`: an enclosing owner that signals everything it holds also holds the child. Quest's group
- *   owner (see `GROUP`) delivers SIGINT, SIGTERM, and SIGHUP to its whole process group, and a
- *   Quest scope's owner to every process in the scope.
- * - SIGINT while Quest is in its terminal's foreground process group, since a terminal's Ctrl-C
- *   reaches that whole group.
- *
- * SIGTERM and SIGHUP, and SIGINT while Quest is in the background, may otherwise have been sent to
- * Quest alone, so they pass. The trade-off: a signal sent with `kill` to a Quest whose child it is
- * held back from is not forwarded, so that child stops only once the enclosing owner, or the
- * terminal, is signalled. Windows delivers Ctrl-C to every process on the console and has no
- * signal to forward: `child.kill()` terminates the child outright.
- */
-export function forwards(signal: AbortSignal, held = process.env[GROUP] === "1"): boolean {
-	if (!received(signal)) return true;
-	if (process.platform === "win32" || held) return false;
-	return signal.reason !== "SIGINT" || !foreground();
+	const all = processes();
+	const parent = all.find(({ pid }) => pid === process.ppid);
+	return parent?.name === "just" && parent.group === all.find(({ pid }) => pid === process.pid)?.group;
 }

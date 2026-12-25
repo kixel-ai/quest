@@ -1,9 +1,6 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join, posix } from "node:path";
+import { posix } from "node:path";
 import { argvName, COMMAND_LIMIT, commandName, isCommandName, SHIM_FIRST } from "@kixel-ai/quest-core";
-import { runs } from "../src/sys/program";
-import { tempDir } from "./fixture";
 
 /** The programs a host in these tests can run, by name or path. */
 const installed = new Set(
@@ -116,26 +113,6 @@ test("lake keeps fixed verbs and drops arbitrary arguments", () => {
 	expect(commandName("lake env lean x", all)).toBe("lake env");
 	expect(commandName("lake password", all)).toBe("lake");
 });
-
-// Windows finds a program by its extension rather than a mode bit.
-test.skipIf(process.platform === "win32")(
-	"a host runs a name on PATH or a path to a launchable file, from its directory",
-	() => {
-		const root = tempDir();
-		mkdirSync(join(root, "bin"));
-		writeFileSync(join(root, "bin", "tool"), "#!/bin/sh\n", { mode: 0o755 });
-		writeFileSync(join(root, "bin", "data"), "x\n", { mode: 0o644 });
-		const run = runs({ PATH: join(root, "bin") }, root);
-		const on = (program: string, cd: string[] = []) => run(program, cd);
-		expect(on("tool")).toBe(true);
-		expect(on("bin/tool")).toBe(true);
-		expect(on("hunter2")).toBe(false);
-		expect(on("./hunter2")).toBe(false);
-		expect(on("bin/data")).toBe(false);
-		expect(on("./tool", ["bin"])).toBe(true);
-		expect(on("./tool", ["."])).toBe(false);
-	},
-);
 
 test("a Windows path names its program by its last part, without its extension", () => {
 	const ran: string[] = [];

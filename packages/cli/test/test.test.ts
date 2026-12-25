@@ -1,9 +1,8 @@
 // quest test: picking tasks from a change, running them in their order through the gate and the Nix dev shell,
 // and collecting their reports.
 
-import { expect, test, vi } from "bun:test";
+import { expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import {
 	chmodSync,
 	existsSync,
@@ -29,13 +28,11 @@ import {
 	unitNameSegment,
 } from "@kixel-ai/quest-core";
 import { waitFor } from "@kixel-ai/quest-test-support/stubs";
-import { group, scope } from "../src/ci/gate";
-import { gateLifetime } from "../src/ci/gate-lifetime";
 import { DEV_SHELL_ENV_SCHEMA_VERSION, nixSystem } from "../src/ci/task-cache";
 import { manifestProblems, nativeOs, test as questTest, type TestOptions } from "../src/ci/test";
 import { main } from "../src/main";
-import { interrupts } from "../src/sys/interrupt";
 import { pathExecutable } from "../src/sys/program";
+import { scopeUnit, supervise } from "../src/sys/supervise";
 import { writeObject } from "../src/sys/user-config";
 import { hostLogsPass } from "../src/telemetry/host-logs";
 import { reportProblem } from "../src/telemetry/reports";
@@ -355,8 +352,7 @@ test.if(posix)(
 	},
 );
 
-// Under an enclosing gate, whose group owner signals its whole process group, a task's own gate passes on no
-// signal it receives: fail-fast must still reach the command. The real gate, admitted at once.
+// The real gate, admitted at once, passes fail-fast's signal on to its command.
 test.if(posix)("fail-fast stops a task's command under an enclosing gate", async () => {
 	// broken fails only once slow's gate runs its command, which the gate's signal handling then covers.
 	const fifo = join(tempDir(), "started");
@@ -370,7 +366,7 @@ test.if(posix)("fail-fast stops a task's command under an enclosing gate", async
 	const out = await runIn(
 		dir,
 		{ all: true, failFast: true },
-		{ PATH: `${realQuest()}:${process.env.PATH}`, QUEST_GATE_ADMITTED: "1", QUEST_GATE_GROUP: "1" },
+		{ PATH: `${realQuest()}:${process.env.PATH}`, QUEST_GATE_ADMITTED: "1" },
 	);
 	expect(out.code).toBe(1);
 	expect(out.stderr).toContain("quest: slow cancelled in 0.0s: exit 143\n");
@@ -385,7 +381,8 @@ test.if(process.platform === "linux")("fail-fast stops a detached descendant in 
 			task("broken", `read -r _ < ${quote(fifo)}; exit 1`),
 		].join(""),
 		"leaf.js": `const fs = require('node:fs');
-			process.on('SIGTERM', () => fs.writeFileSync('.git/received', String(process.pid)));
+			process.on('SIGTERM', () => {});
+			fs.writeFileSync('.git/leaf', String(process.pid));
 			fs.writeFileSync(${JSON.stringify(fifo)}, 'ready\\n');
 			setInterval(() => {}, 1000);`,
 	});
@@ -394,13 +391,10 @@ test.if(process.platform === "linux")("fail-fast stops a detached descendant in 
 	// The suite's timeout catches a hang; a fixed abort here races the nested gate's startup and cancel grace.
 	const cancel = { signal: new AbortController().signal, kill: new AbortController().signal };
 	const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, QUEST_GATE_ADMITTED: "1" };
-	const status = await scope(`quest-gate-${randomUUID()}.scope`)(command, env, cancel);
-	expect(status).toBe(1);
-	await terminated(readFileSync(join(dir, ".git/received"), "utf8"));
+	expect(await supervise(command, env, cancel, { unit: scopeUnit() })).toBe(1);
+	await terminated(readFileSync(join(dir, ".git/leaf"), "utf8"));
 });
 
-// The task's shell and its child keep the nested gate's token open, so only the follow-up signal stops them. Run
-// inside a Linux Quest scope, the run also takes the scope's path, which arms the same follow-up.
 test.if(posix)("fail-fast stops a task that ignores SIGTERM under a process-group gate", async () => {
 	const fifo = join(tempDir(), "started");
 	execFileSync("mkfifo", [fifo]);
@@ -414,11 +408,11 @@ test.if(posix)("fail-fast stops a task that ignores SIGTERM under a process-grou
 	const command = [join(bin, "quest"), "--root", dir, "test", "--tier", "pr", "--all", "--no-cache", "--fail-fast"];
 	const cancel = { signal: new AbortController().signal, kill: new AbortController().signal };
 	const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, QUEST_GATE_ADMITTED: "1" };
-	expect(await group(command, env, cancel)).toBe(1);
+	expect(await supervise(command, env, cancel)).toBe(1);
 });
 
-// The outer gate's scope owner interrupts the detached task gates, since the terminal reaches only its foreground
-// group. Under a job-control shell, which gives `quest test` a foreground group of its own, `quest test` relays it.
+// The terminal interrupts only the outer gate, which passes it to its command's session, and so does each gate below.
+// A job-control shell gives `quest test` a group of its own in that session.
 for (const [via, shell] of [
 	["", []],
 	[" through a job-control shell", ["bash", "-c", 'set -m; "$@"; exit $?', "bash"]],
@@ -436,16 +430,14 @@ for (const [via, shell] of [
 		const source = (path: string) => JSON.stringify(fileURLToPath(new URL(path, import.meta.url)));
 		writeFileSync(
 			owner,
-			`import { scope } from ${source("../src/ci/gate.ts")};
-			import { interrupts } from ${source("../src/sys/interrupt.ts")};
-			const [unit, ...command] = process.argv.slice(2);
-			process.exit(await scope(unit)(command, process.env, interrupts()));`,
+			`import { interrupts } from ${source("../src/sys/interrupt.ts")};
+			import { scopeUnit, supervise } from ${source("../src/sys/supervise.ts")};
+			process.exit(await supervise(process.argv.slice(2), process.env, interrupts(), { unit: scopeUnit() }));`,
 		);
 		const command = [
 			process.execPath,
 			`--config=${fileURLToPath(new URL("../../../bunfig.toml", import.meta.url))}`,
 			owner,
-			`quest-gate-${randomUUID()}.scope`,
 			...shell,
 			join(bin, "quest"),
 			"--root",
@@ -463,33 +455,22 @@ for (const [via, shell] of [
 	});
 }
 
-test.if(posix)("expiry of an enclosing process group gate kills a stubborn quest test task", async () => {
+test.if(posix)("killing an enclosing process group gate kills a stubborn quest test task", async () => {
 	const ready = join(tempDir(), "pid");
 	const receipt = pipeReceipt(ready);
 	const dir = repository({
 		"quest.toml": task("stubborn", `trap '' TERM; echo "$$" > ${quote(ready)}; exec sleep 300`),
 	});
 	const quest = join(realQuest(), "quest");
-	const cancel = interrupts();
-	vi.useFakeTimers();
-	const lifetime = gateLifetime(cancel, { alive: () => true, close() {} });
+	const [stop, kill] = [new AbortController(), new AbortController()];
 	const env = { ...process.env, QUEST_GATE_ADMITTED: "1" };
-	const result = group([quest, "--root", dir, "test", "--tier", "pr", "--all", "--no-cache"], env, cancel);
-	try {
-		lifetime.start(1_000);
-		const pid = (await receipt).trim();
-		vi.advanceTimersByTime(3_000);
-		await result;
-		// The wait needs real timers.
-		vi.useRealTimers();
-		await terminated(pid);
-	} finally {
-		cancel.force();
-		await result;
-		lifetime.close();
-		cancel.close();
-		vi.useRealTimers();
-	}
+	const command = [quest, "--root", dir, "test", "--tier", "pr", "--all", "--no-cache"];
+	const result = supervise(command, env, { signal: stop.signal, kill: kill.signal });
+	const pid = (await receipt).trim();
+	stop.abort();
+	kill.abort();
+	await result;
+	await terminated(pid);
 });
 
 test.if(posix)("tasks get the tier, the merge base, and their environment inside the shell", async () => {
@@ -2772,7 +2753,7 @@ test.if(process.platform === "win32")(
 			},
 		);
 		expect(result.status, result.stderr).toBe(0);
-		expect(readdirSync(join(state, "ledger"))).not.toEqual([]);
+		expect(readdirSync(join(state, "quest", "gate"))).toEqual(["commands"]);
 		const posted: unknown[] = [];
 		await hostLogsPass({
 			env: {
@@ -2823,14 +2804,14 @@ test.if(posix)("an opted-in run attributes its task through its own gate even wi
 		},
 	);
 	expect(result.status, result.stderr).toBe(0);
-	// The task's gate admitted it through the entry's ledger, not the host's.
-	expect(readdirSync(join(state, "ledger"))).not.toEqual([]);
+	// The task's gate queued in the run's own line, not the host's.
+	expect(readdirSync(join(state, "quest", "gate"))).toEqual(["commands"]);
 	const logs = join(state, "quest", "host-runs");
 	const records = readdirSync(logs).flatMap((file) => readFileSync(join(logs, file), "utf8").trim().split("\n"));
 	expect(records.map((line) => JSON.parse(line))).toEqual([
 		expect.objectContaining({
 			kind: "gate",
-			command: "echo",
+			command: "bash",
 			task: "lint-app",
 			crate: null,
 			exit: 0,

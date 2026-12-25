@@ -4,7 +4,7 @@
 
 Promote host admission to a top-level `quest admit` command (eliminating the `admit` positional sentinel and manual `GATE_VALUES` mirror while leaving `quest gate <cmd>` untouched), split `quest wait` and `quest setup` into real subcommands, unify `quest hook --harness claude|codex|agy` with safe upgrade migration for existing host hooks, and share one duration parser across all `--timeout` flags.
 
-Non-goals: changing `quest gate <cmd>` invocation syntax or admission heuristics (replaced by [collapse-gate.md](/quest/m0/collapse-gate.md)).
+Non-goals: changing `quest gate <cmd>` invocation syntax or admission heuristics (replaced by [#2495](https://github.com/kixel-ai/quest/pull/2495)).
 
 ## Plan
 

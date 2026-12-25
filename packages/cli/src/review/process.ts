@@ -3,8 +3,9 @@
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { directProgram, programEnvironment, requireProgram, signalProcess, spawnPiped } from "../sys/program";
+import { privateDirectory } from "../sys/state-io";
 import { ReviewerUnavailableError, ReviewInputError } from "./errors";
-import { agentDirectory, boundedLines, type HarnessName, LINE_LIMIT, privateDirectory } from "./harness";
+import { agentDirectory, boundedLines, type HarnessName, LINE_LIMIT } from "./harness";
 import type { Reader } from "./harnesses/types";
 import { confined } from "./seatbelt";
 

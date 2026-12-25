@@ -1,4 +1,3 @@
-import { chmodSync, lstatSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -54,7 +53,7 @@ const STRIPPED = [
 	/^ANTIGRAVITY_/,
 	/^AGY_/,
 	/^OP_/,
-	/^QUEST_GATE_(ADMITTED|PRIORITY|STAGE)$/,
+	/^QUEST_GATE_(ADMITTED|PRIORITY|UNIT)$/,
 ];
 
 /**
@@ -86,22 +85,6 @@ export function agentDirectory(env = process.env): string {
 	if (env.XDG_RUNTIME_DIR) return join(env.XDG_RUNTIME_DIR, "quest", "agent");
 	const uid = process.getuid?.();
 	return join(tmpdir(), uid === undefined ? "quest-agent" : `quest-agent-${uid}`);
-}
-
-/**
- * Create `dir` readable only by this user, refusing a symlink or a directory
- * someone else owns, either of which another user could control.
- */
-export function privateDirectory(dir: string): string {
-	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	const stat = lstatSync(dir);
-	if (!stat.isDirectory()) throw new Error(`${dir} is a symlink or not a directory`);
-	const uid = process.getuid?.();
-	if (uid !== undefined) {
-		if (stat.uid !== uid) throw new Error(`${dir} belongs to another user`);
-		if ((stat.mode & 0o077) !== 0) chmodSync(dir, 0o700);
-	}
-	return dir;
 }
 
 /** The longest line of agent output read; a longer one is dropped rather than held. */

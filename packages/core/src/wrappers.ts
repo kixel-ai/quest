@@ -132,7 +132,7 @@ function nixCommand(args: string[], legacy: boolean): number {
 }
 
 /** The options of `quest gate` (and the global `--root`) that take a value. */
-const GATE_VALUES = ["--root", "--timeout", "--tmpfs"];
+const GATE_VALUES = ["--root", "--timeout"];
 
 /** The first argument owned by the executable in `quest gate`, or null for coordinator admission. */
 export function gateBoundary(args: string[], index: number): number | null {

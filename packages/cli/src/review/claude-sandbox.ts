@@ -5,8 +5,8 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { git } from "../sys/git";
+import { privateDirectory } from "../sys/state-io";
 import { ReviewerUnavailableError } from "./errors";
-import { privateDirectory } from "./harness";
 
 /** The variables a reviewer's commands keep; every other is withheld, since any may hold a credential. */
 const KEPT =

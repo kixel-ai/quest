@@ -4,7 +4,6 @@ import { realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
 import { gateBoundary } from "@kixel-ai/quest-core";
 import { InvalidArgumentError } from "commander";
-import { tmpfsSize } from "../ci/gate-tmpfs";
 
 /**
  * An agent's effort: any level but `max`, which costs as much as a stronger
@@ -66,15 +65,6 @@ export function argumentBoundary(argv: string[]): string[] {
 	const command = gateBoundary(argv, index + 1);
 	if (command === null || !argv[command] || argv[command].startsWith("-")) return argv;
 	return [...argv.slice(0, command), "--", ...argv.slice(command)];
-}
-
-/** A `--tmpfs` size in bytes. */
-export function gateTmpfs(value: string): number {
-	try {
-		return tmpfsSize(value);
-	} catch (error) {
-		throw new InvalidArgumentError((error as Error).message);
-	}
 }
 
 /** A `--timeout` duration in milliseconds. */

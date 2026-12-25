@@ -23,7 +23,7 @@ import { cancelled, interrupts } from "../sys/interrupt";
 import { which } from "../sys/program";
 import { SERVER_URL } from "../telemetry/query";
 import { INGEST_TOKEN } from "../telemetry/tokens";
-import { gateTimeout, gateTmpfs, nonEmpty, positiveInteger } from "./arguments";
+import { gateTimeout, nonEmpty, positiveInteger } from "./arguments";
 import { type Cli, DOCS, UsageError } from "./cli";
 
 /** Register `quest gate`. */
@@ -33,75 +33,67 @@ export function registerGate(cli: Cli): void {
 		.command("gate")
 		.summary("Run a CPU-heavy command or admit an agent")
 		.description(
-			"Run a CPU-heavy command once this host has CPU and memory room beside every other gated command, " +
-				"passing through its streams and exit status. Room is sized from the host and the command's recent " +
-				"runs, with nothing to configure. Gate by CPU, not run time: leave model calls such as quest review, " +
-				"servers, and formatters out. A nested gate runs at once.\n\n" +
+			"Run a CPU-heavy command once this host has a free slot and enough available memory, passing through " +
+				"its streams and exit status, then stop everything it left running. The host's CPUs and memory set " +
+				"the slots and the memory floor, with nothing to configure. Gate by CPU, not run time: leave model " +
+				"calls such as quest review, servers, and formatters out. A nested gate runs at once.\n\n" +
 				"`quest gate admit` waits for room to dispatch one subagent; --try exits 3 when busy instead, and " +
 				"--probe prints host capacity as JSON without reserving. `quest gate -- admit` runs an executable " +
 				"named admit.\n\n" +
 				"Over SSH, gate the remote command last on its own non-pty connection: `ssh -S none host 'cd <dir> " +
 				"&& exec quest gate <command>'`, without exec in cmd.exe or PowerShell.\n\n" +
-				"QUEST_GATE_STAGE=finish starts work on an open PR ahead of new work, and QUEST_GATE_PRIORITY=1 puts " +
-				"a check that lands PRs past the queue. QUEST_GATE_TMPFS holds the --tmpfs directory.\n\n" +
+				"QUEST_GATE_PRIORITY=1 puts a check that lands PRs past the queue, waiting only for memory.\n\n" +
 				"Exits with the command's status, 124 at the deadline, or 128 plus the signal's number once " +
 				"cancelled.\n\n" +
 				`${DOCS}/gate.md`,
 		)
 		.option(
 			"--timeout <duration>",
-			"Time from admission, such as 90m, 2h, or 250ms (default: 55m, or longer as learned from recent successes up to 4h; none for a nested gate)",
+			"Time from admission, such as 90m, 2h, or 250ms (default: 55m; none for a nested gate)",
 			gateTimeout,
 		)
-		.option("--tmpfs <size>", "Linux only: run on a private tmpfs of this cap, such as 512M or 8G", gateTmpfs)
 		.option("--try", "With admit, exit 3 when busy instead of waiting")
 		.addOption(new Option("--probe", "With admit, print capacity JSON without reserving").conflicts("try"))
 		.argument("<command>", "Executable to run, or admit to wait for room for a subagent")
 		.argument("[args...]", "Arguments forwarded verbatim")
-		.action(
-			(
-				command: string,
-				args: string[],
-				options: { timeout?: number; tmpfs?: number; try?: boolean; probe?: boolean },
-			) => {
-				if (gateBoundary(questCommand(argv), 1) === null) {
-					if (args.length || options.tmpfs !== undefined || options.timeout !== undefined)
-						throw new UsageError("gate admit accepts only --try or --probe");
-					const deps = processAdmission(process.env, warn);
-					if (options.probe) {
-						const arch = process.arch === "x64" ? "x86_64" : process.arch === "arm64" ? "aarch64" : process.arch;
-						print(
-							JSON.stringify({
-								os: nativeOs(),
-								arch,
-								nix: process.platform !== "win32" && which("nix", process.env) !== undefined,
-								...probeAdmission(deps),
-							}),
-						);
-						return;
-					}
-					const cancel = interrupts();
-					outcome.pending = admission
-						.admit(deps, cancel.signal, { tryOnly: options.try })
-						.then(
-							(admitted) => (admitted ? 0 : 3),
-							(error: unknown) => {
-								if (cancel.signal.aborted) return cancelled(cancel.signal);
-								warn(error instanceof Error ? error.message : String(error));
-								return 1;
-							},
-						)
-						.finally(cancel.close);
+		.action((command: string, args: string[], options: { timeout?: number; try?: boolean; probe?: boolean }) => {
+			if (gateBoundary(questCommand(argv), 1) === null) {
+				if (args.length || options.timeout !== undefined)
+					throw new UsageError("gate admit accepts only --try or --probe");
+				const deps = processAdmission(process.env, warn);
+				if (options.probe) {
+					const arch = process.arch === "x64" ? "x86_64" : process.arch === "arm64" ? "aarch64" : process.arch;
+					print(
+						JSON.stringify({
+							os: nativeOs(),
+							arch,
+							nix: process.platform !== "win32" && which("nix", process.env) !== undefined,
+							...probeAdmission(deps),
+						}),
+					);
 					return;
 				}
-				if (options.probe) throw new UsageError("--probe requires gate admit");
-				if (options.try) throw new UsageError("--try requires gate admit");
-				outcome.pending = gate([command, ...args], options).catch((error: unknown) => {
-					warn(error instanceof Error ? error.message : String(error));
-					return 1;
-				});
-			},
-		);
+				const cancel = interrupts();
+				outcome.pending = admission
+					.admit(deps, cancel.signal, { tryOnly: options.try })
+					.then(
+						(admitted) => (admitted ? 0 : 3),
+						(error: unknown) => {
+							if (cancel.signal.aborted) return cancelled(cancel.signal);
+							warn(error instanceof Error ? error.message : String(error));
+							return 1;
+						},
+					)
+					.finally(cancel.close);
+				return;
+			}
+			if (options.probe) throw new UsageError("--probe requires gate admit");
+			if (options.try) throw new UsageError("--try requires gate admit");
+			outcome.pending = gate([command, ...args], options).catch((error: unknown) => {
+				warn(error instanceof Error ? error.message : String(error));
+				return 1;
+			});
+		});
 }
 
 /** Register `quest test`. */

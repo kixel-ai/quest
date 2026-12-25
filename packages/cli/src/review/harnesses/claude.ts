@@ -3,10 +3,10 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { saveText } from "../../sys/state-io";
+import { privateDirectory, saveText } from "../../sys/state-io";
 import { claudeSandbox, confinable, nameable, requiredSandbox } from "../claude-sandbox";
 import { ReviewerUnavailableError } from "../errors";
-import { LOGINS, privateDirectory } from "../harness";
+import { LOGINS } from "../harness";
 import { LIMIT } from "../limit";
 import { reviewerCommand } from "../process";
 import { count, digest, enabled, json, record, set, text } from "../values";
