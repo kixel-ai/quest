@@ -1,12 +1,21 @@
 // `quest check`: every structural mistake in the tree.
 
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { type Cli, DOCS, UsageError } from "./cli";
 
+interface CheckOptions {
+	base?: string;
+	branch?: string;
+	fix?: boolean;
+	issues?: boolean;
+	remote?: string;
+	stubs: boolean;
+}
+
 /** Register `quest check`. */
 export function registerCheck(cli: Cli): void {
-	const { outcome, print, program, root, warn } = cli;
+	const { forge, outcome, print, program, root, settle, warn } = cli;
 	program
 		.command("check")
 		.summary("Report every structural mistake in the tree; exit non-zero if any")
@@ -17,6 +26,9 @@ export function registerCheck(cli: Cli): void {
 				"fetch <ref> first, since a stale base misjudges them all. --fix first drops links to finished quests, as " +
 				"after merging the base, and repairs misleveled section headings, printing M for each document it " +
 				"edits and leaving the edits unstaged.\n\n" +
+				"--issues also reads GitHub for open issues labeled quest that no quest here mentions, and prints each one's " +
+				"URL, the PRs it links with their state, and title, tab-separated. It changes nothing, and what it lists fails " +
+				"no check. Fast-forward the checkout first.\n\n" +
 				"Prints the document count when nothing fails, and each finding on stderr. Exits 0 when the tree is " +
 				"sound or --base finds only older mistakes, 1 on any other finding or failure, and 2 for invalid " +
 				"arguments.\n\n" +
@@ -32,15 +44,18 @@ export function registerCheck(cli: Cli): void {
 			"--fix",
 			"First drop links to finished quests and repair misleveled section headings, leaving the edits unstaged",
 		)
-		.action(async (options: { base?: string; branch?: string; fix?: boolean; stubs: boolean }) => {
+		.option("--issues", "Also list the upstream's open issues labeled quest that no quest mentions")
+		.option("--remote <name>", "Remote whose upstream holds the issues (needs --issues)")
+		.action(async (options: CheckOptions) => {
 			if (options.branch !== undefined && options.base === undefined) {
 				throw new UsageError("--branch requires --base");
 			}
+			if (options.remote !== undefined && !options.issues) throw new UsageError("--remote requires --issues");
 			const { manifestProblems } = await import("../ci/manifest");
 			const { checkTree, PREEXISTING } = await import("../pr/landed");
 			const { checkoutRoot } = await import("../quest/rules");
 			const { referenced, referenceFindings, stubFindings } = await import("../quest/setup");
-			const { collect } = await import("../quest/tree");
+			const { collect, under } = await import("../quest/tree");
 			if (options.fix) {
 				const { fixQuests } = await import("../quest/move");
 				for (const line of fixQuests(root())) print(line);
@@ -68,5 +83,17 @@ export function registerCheck(cli: Cli): void {
 				const count = collect(root()).length;
 				print(`quest: ${count} documents ${existing.length > 0 ? `add no findings since ${options.base}` : "ok"}`);
 			}
+			if (!options.issues) return;
+			const { orphanIssues } = await import("../pr/liveness");
+			const { claimDependencies } = await forge();
+			const { code } = outcome;
+			const quests = collect(root()).map((path) => readFileSync(under(root(), path), "utf8"));
+			settle(orphanIssues(root(), options.remote ?? "origin", quests, claimDependencies()), (orphans) => {
+				for (const { url, links, title } of orphans) {
+					const shown = links.map(({ kind, detail }) => `${kind} ${detail}`).join(", ");
+					print(`${url}\t${shown}\t${title.replace(/\p{Cc}/gu, " ")}`);
+				}
+				return code;
+			});
 		});
 }

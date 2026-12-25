@@ -196,6 +196,14 @@ const cases: [string, Given, string][] = [
 		{ decisions: "pending", body: "## Review\n\n- pick: a\n\n## Decisions\n\n- Maintainer: keep — fine\n" },
 		"merge_candidate: gates_passed [flagged_decisions]",
 	],
+	[
+		"flagged with a settling entry for each cited place",
+		{
+			decisions: "pending",
+			body: "## Review\n\n- `pick` `docs/a.md:3`: a\n- `pick` `b.ts:9`: b\n\n## Decisions\n\n- Maintainer: (`docs/a.md:3`) keep\n- Maintainer: b.ts:9 stays\n",
+		},
+		"merge_candidate: gates_passed",
+	],
 	["listed, then passed by another clone", { body: "## Review\n\n- pick: a\n" }, "ask_human: decisions_pending"],
 	["flagged on a bot's PR", { ...bot, decisions: "pending" }, "ask_human: decisions_pending"],
 	// Untracked work
@@ -204,6 +212,16 @@ const cases: [string, Given, string][] = [
 		"no quest and a conflict",
 		{ branch: "feat/x", mergeable: "conflicting" },
 		"dispatch_iterate: conflict [untracked_feature]",
+	],
+	[
+		"documentation no quest covers",
+		{ branch: "fix/x", files: ["docs/a.md", "README.md"] },
+		"merge_candidate: gates_passed",
+	],
+	[
+		"instructions no quest covers",
+		{ branch: "fix/x", files: ["docs/a.md", "docs/AGENTS.md"] },
+		"merge_candidate: gates_passed [untracked_feature]",
 	],
 	["a skill's branch", { branch: "quest-run/x" }, "merge_candidate: gates_passed"],
 	[

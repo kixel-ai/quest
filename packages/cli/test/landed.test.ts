@@ -576,6 +576,59 @@ describe("quest merge's landing check", () => {
 		});
 	});
 
+	describe("a quest's own branch that finishes its quest", () => {
+		const owner = "quest/m0/epic/one.md";
+		const sibling = "quest/m0/epic/two.md";
+		const issue = "example/project#7";
+		const closes = "\n## Closes\n\n- [issue](https://github.com/Example/Project/issues/7)\n";
+		const owed = [{ path: owner, line: null, message: expect.stringContaining(`Add \`Closes ${issue}\``) }];
+
+		/** A claim of the quest owning the issue, its branch deleting that quest beside `work`. */
+		function finished(branch = "quest/m0/epic/one", work = true) {
+			const tree = Tree.committed().append(owner, closes);
+			commit(tree, "track issue");
+			git(tree, "switch", "--quiet", "-c", branch);
+			tree.remove(owner).write(sibling, TWO.replace(/\n## Required[\s\S]*/, ""));
+			if (work) tree.write("src.ts", "done\n");
+			return tree;
+		}
+
+		test("must close the issue the quest owned", async () => {
+			const tree = finished();
+			commit(tree, "finish");
+			const branch = "quest/m0/epic/one";
+			expect(await inspect(tree, branch)).toEqual(owed);
+			expect(await inspect(tree, branch, tempDir(), new Set(["example/project#8"]))).toEqual(owed);
+			expect(await inspect(tree, branch, tempDir(), new Set([issue]))).toEqual([]);
+		});
+
+		test("owes nothing when a remaining quest takes the issue over", async () => {
+			const tree = finished();
+			tree.append(sibling, closes);
+			commit(tree, "hand over");
+			expect(await inspect(tree, "quest/m0/epic/one")).toEqual([]);
+		});
+
+		test("owes nothing when it only moves the quest", async () => {
+			const tree = finished();
+			tree.write("quest/m0/one.md", "# [M] Reworked\n\n## Goal\n\nAnother goal.\n");
+			commit(tree, "move");
+			expect(await inspect(tree, "quest/m0/epic/one")).toEqual([]);
+		});
+
+		test("owes nothing when it changes only quests, abandoning the quest", async () => {
+			const tree = finished(undefined, false);
+			commit(tree, "abandon");
+			expect(await inspect(tree, "quest/m0/epic/one")).toEqual([]);
+		});
+
+		test.each(["retire/quest/m0/epic/one", "fix/one"])("asks nothing of %s", async (branch) => {
+			const tree = finished(branch);
+			commit(tree, "delete");
+			expect(await inspect(tree, branch)).toEqual([]);
+		});
+	});
+
 	test("reports both an untouched quest and an added quest", async () => {
 		const tree = repo("quest/m0/epic/one");
 		tree.write("quest/m0/new.md", "# [S] New\n\n## Goal\n\nNew.\n");

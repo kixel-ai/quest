@@ -238,9 +238,9 @@ export function landingCheck(root: string): LandingCheck {
 			try {
 				fork = forkPoint(dir, base, tip);
 				accurate = landed(dir, base, { branch: head.branch, head: tip });
-				if (head.closing.size > 0) {
+				if (head.closing.size > 0 || head.branch.startsWith("quest/")) {
 					const candidate = landingTree(dir, base, tip, fork);
-					accurate.push(...closingFindings(dir, base, candidate, head));
+					accurate.push(...closingFindings(dir, base, candidate, fork, head));
 				}
 			} catch (error) {
 				throw new Error(tidy(error instanceof Error ? error.message : String(error)), { cause: error });
@@ -289,7 +289,11 @@ function landingTree(dir: string, base: string, tip: string, fork: string): stri
 
 type QuestSource = { doc: Doc; source: CommittedSource };
 
-function closingFindings(dir: string, base: string, candidate: string, head: LandingHead): Finding[] {
+/**
+ * Findings when the PR body closes an issue whose quest survives the merge, or when a quest's own branch finishes that
+ * quest without closing an issue it owned, which would leave the issue open with no quest.
+ */
+function closingFindings(dir: string, base: string, candidate: string, fork: string, head: LandingHead): Finding[] {
 	const load = (ref: string) =>
 		new Map<string, QuestSource>(
 			hasQuests(dir, ref)
@@ -316,11 +320,12 @@ function closingFindings(dir: string, base: string, candidate: string, head: Lan
 		}
 	}
 
+	const owed = owedIssues(dir, before, after, fork, head);
 	const removed = new Map<QuestSource, string[]>();
 	for (const [path, quest] of before) {
 		const issues = issueOwners(quest.doc)
 			.map(({ issue }) => issue)
-			.filter((issue) => head.closing.has(issue) && !findings.has(issue));
+			.filter((issue) => (head.closing.has(issue) && !findings.has(issue)) || owed.has(issue));
 		if (!issues.length) continue;
 		if (after.has(path)) {
 			for (const issue of issues) blocks(issue, path, null);
@@ -342,7 +347,7 @@ function closingFindings(dir: string, base: string, candidate: string, head: Lan
 			continue;
 		}
 		for (const issue of issueReferences(quest.source.text, head.repository)) {
-			if (head.closing.has(issue)) references.set(issue, path);
+			if (head.closing.has(issue) || owed.has(issue)) references.set(issue, path);
 		}
 		for (const key of questIdentity(quest)) identity.set(key, path);
 	}
@@ -354,10 +359,42 @@ function closingFindings(dir: string, base: string, candidate: string, head: Lan
 				.find(Boolean);
 		for (const issue of issues) {
 			const path = replacement ?? references.get(issue);
-			if (path !== undefined) blocks(issue, path, null);
+			if (!owed.has(issue)) {
+				if (path !== undefined) blocks(issue, path, null);
+			} else if (path === undefined)
+				findings.set(issue, {
+					path: quest.doc.path,
+					line: null,
+					message: `the PR finishes this quest but leaves its issue open. Add \`Closes ${issue}\` to the PR body, or move the issue to the \`## Closes\` of a quest that remains`,
+				});
 		}
 	}
 	return [...findings.values()];
+}
+
+/**
+ * The issues of the quest `head`'s branch claims that its body must close: those it owns when the merge deletes it and
+ * no quest left owns them. A PR that changes only quests abandons the quest instead, so it owes nothing.
+ */
+function owedIssues(
+	dir: string,
+	before: Map<string, QuestSource>,
+	after: Map<string, QuestSource>,
+	fork: string,
+	head: LandingHead,
+): Set<string> {
+	const path = branchQuest(head.branch);
+	const claimed = head.branch.startsWith("quest/") && !after.has(path) ? before.get(path) : undefined;
+	if (claimed === undefined) return new Set();
+	const owed = new Set(issueOwners(claimed.doc).map(({ issue }) => issue));
+	for (const issue of head.closing) owed.delete(issue);
+	for (const { doc } of after.values()) for (const { issue } of issueOwners(doc)) owed.delete(issue);
+	if (owed.size === 0) return owed;
+	const work = git(dir, ["diff", "--quiet", "--no-ext-diff", fork, head.sha, "--", ".", ":(exclude)quest/"], {
+		allowFailure: true,
+	});
+	if (work.status !== 0 && work.status !== 1) throw new Error(`git diff ${fork} ${head.sha}: ${work.stderr.trim()}`);
+	return work.status === 0 ? new Set() : owed;
 }
 
 /** A title or goal can survive a rewrite that shares too few lines for Git's rename detection. */

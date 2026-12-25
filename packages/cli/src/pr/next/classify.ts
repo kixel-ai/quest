@@ -4,7 +4,7 @@ import { refused as causedByRefused } from "@kixel-ai/quest-core/caused";
 import { branchQuest } from "@kixel-ai/quest-core/doc";
 import { AWAITING_PICK_LABEL } from "@kixel-ai/quest-core/hold";
 import { reviewerOutage } from "@kixel-ai/quest-core/idle";
-import { type Decider, decisions, sectionText } from "@kixel-ai/quest-core/pr-body";
+import { type Decider, decisions, sectionText, settlesReview } from "@kixel-ai/quest-core/pr-body";
 import type { CheckedWait } from "@kixel-ai/quest-core/unblocked";
 import { onMaintainer } from "@kixel-ai/quest-core/waiting";
 import { QUEUE_CHECK } from "@kixel-ai/quest-github/land";
@@ -30,6 +30,8 @@ export const unpicked = (body: string): boolean => decided(body, UNPICKED);
  * earlier rounds flagged, so this counts beside its status.
  */
 export const flagsReview = (body: string): boolean => (sectionText(body, "Review") ?? "").trim() !== "";
+/** Documentation no quest needs to plan, unlike instructions agents load. */
+const DOCUMENT = /^(?:docs\/(?!(?:.*\/)?(?:AGENTS|CLAUDE|GEMINI|SKILL)\.md$).+|README)\.md$/;
 const RELEASE_BRANCH = /^release-plz-/;
 /** Paths whose every edit takes a new review, trivial or not. */
 const WORKFLOWS = /^\.github\/(?:workflows|actions)\//;
@@ -122,7 +124,8 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 	const counted = reviewed(status);
 	// A review may count that this read could not check, so a new one could be a needless round.
 	const unread = counted ? null : (status.reviewUnread ?? null);
-	const untracked: JudgeGate[] = tracked || status.securityPassExempt ? [] : ["untracked_feature"];
+	const documents = sweep.files.length > 0 && sweep.files.every((path) => DOCUMENT.test(path));
+	const untracked: JudgeGate[] = tracked || documents || status.securityPassExempt ? [] : ["untracked_feature"];
 
 	// `idleReason` names a wait or an ended hold ahead of a lock.
 	const locked = status.locked === true || status.idleReason === "locked";
@@ -280,7 +283,7 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 			"irreversible",
 			...untracked,
 			...(planning && routine !== "plan" ? (["plan_choices"] as const) : []),
-			...(flagged ? (["flagged_decisions"] as const) : []),
+			...(flagged && !settlesReview(body) ? (["flagged_decisions"] as const) : []),
 			...(edits ? (["trivial_edits"] as const) : []),
 			...(expected.some((check) => check.runs === "unknown") ? (["queue_only_checks"] as const) : []),
 			...unanswered,

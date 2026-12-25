@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
+import { gunzipSync } from "node:zlib";
 
 // The version the build embeds: a release's tag without its `v`, a flake build's commit, or `dev`.
 const [binary, expectedVersion] = process.argv.slice(2);
@@ -67,25 +68,18 @@ try {
 	const development = bundled.match(/node_modules\/(?:micromark[^/\s]*\/dev|debug)\/[\w./-]*/)?.[0];
 	assert.equal(development, undefined, "the build bundles a development-only module");
 	assert(/node_modules\/micromark\/lib\//.test(bundled), "the build names no micromark module to check");
-	// The build carries its price catalog, which any token-max run writes to the cache, even one that finds no token-max.
-	const cache = join(work, "cache");
-	write(work, "codex/sessions/rollout-lifecycle.jsonl", '{"timestamp":"2026-12-01T00:00:00.000Z"}\n');
-	const priced = await spawn(command, [...prefix, "implementer"], {
-		cwd: work,
-		env: {
-			...process.env,
-			CLAUDE_CODE_SESSION_ID: "",
-			XDG_CACHE_HOME: cache,
-			PATH: work,
-			CODEX_HOME: join(work, "codex"),
-			CODEX_THREAD_ID: "lifecycle",
-		},
+	// The build carries its price catalog, gzipped in base64.
+	const catalogs = (bundled.match(/H4sI[A-Za-z0-9+/]{1000,}={0,2}/g) ?? []).map((gzip) => {
+		try {
+			return JSON.parse(gunzipSync(Buffer.from(gzip, "base64")).toString());
+		} catch {
+			return null;
+		}
 	});
-	assert.match(priced.stderr, /token-max is not installed/);
-	assert(existsSync(join(cache, "quest", "prices")));
-	const [catalog, ...rest] = readdirSync(join(cache, "quest", "prices"));
-	assert.deepEqual(rest, []);
-	assert(JSON.parse(read(cache, `quest/prices/${catalog}`)).anthropic.models["claude-opus-5-6"].cost.input > 0);
+	assert(
+		catalogs.some((catalog) => catalog?.anthropic?.models["claude-opus-5-6"].cost.input > 0),
+		"the build carries no price catalog",
+	);
 	const checkLayout = async (layout: string) => {
 		const repository = join(work, `${layout} repository`);
 		mkdirSync(repository);

@@ -14,7 +14,6 @@ import { registerFmt } from "./commands/fmt";
 import { registerGate } from "./commands/gate";
 import { registerGuide } from "./commands/guide";
 import { registerHook } from "./commands/hook";
-import { registerImplementer } from "./commands/implementer";
 import { registerInit } from "./commands/init";
 import { registerIterate } from "./commands/iterate";
 import { registerLoop } from "./commands/loop";
@@ -71,7 +70,6 @@ const GROUPS: Record<string, ((cli: Cli) => void)[]> = {
 	"Telemetry & plumbing:": [
 		registerQuery,
 		registerRecords,
-		registerImplementer,
 		registerWriter,
 		registerLoop,
 		registerHook,

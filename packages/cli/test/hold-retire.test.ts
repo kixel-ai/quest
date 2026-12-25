@@ -192,6 +192,15 @@ describe("merge --land of a --base claim", () => {
 		expect(github.open[0]!.body).toBe(retirementBody(link, Retirements.QUEST, URL_, "stable"));
 	});
 
+	test("a retirement PR closes the issues its quest owned, since the release PR cannot", async () => {
+		const pull = new FakePull();
+		pull.baseRef = "release";
+		pull.questText += "\n## Closes\n\n- [#3](https://github.com/example/project/issues/3)\n";
+		const github = new Retirements(pull);
+		await merge(pull);
+		expect(github.open[0]!.body).toBe(retirementBody(link, Retirements.QUEST, URL_, "release", ["example/project#3"]));
+	});
+
 	test("a release PR reuses an open retirement PR only while it just deletes the quest", async () => {
 		const pull = new FakePull();
 		pull.baseRef = "release";

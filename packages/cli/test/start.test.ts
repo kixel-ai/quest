@@ -1140,6 +1140,56 @@ test("waiting --check adds evidence from GitHub, the upstream tree, and dates, a
 	}
 });
 
+test("check --issues lists the labeled issues no quest mentions, and fails only for the tree's own findings", async () => {
+	const github = new FakeGitHub();
+	const work = clone(UPSTREAM, { [UPSTREAM]: upstream() });
+	const issue = (number: number, title = "Orphan") => ({
+		number,
+		url: `https://github.com/example/project/issues/${number}`,
+		title,
+		timelineItems: {
+			pageInfo: { hasPreviousPage: false },
+			nodes: [
+				{
+					__typename: "CrossReferencedEvent",
+					source: { __typename: "PullRequest", url: "https://github.com/example/project/pull/9", state: "MERGED" },
+				},
+				{ __typename: "ReopenedEvent", createdAt: "2026-12-01T00:00:00Z" },
+			],
+		},
+	});
+	github.questIssues = [issue(3), issue(4), issue(5, "Tab\there")];
+	appendFileSync(
+		join(work, ONE),
+		"\n## Closes\n\n- [#3](https://github.com/example/project/issues/3)\n\n## Related\n\n- [#4](https://github.com/Example/Project/issues/4)\n",
+	);
+	stubEnv("GH_TOKEN", "token");
+	stubGlobal("fetch", github.deps().fetch);
+	const listed =
+		"https://github.com/example/project/issues/5\tpr-merged https://github.com/example/project/pull/9, reopened 2026-12-01T00:00:00Z\tTab here\n";
+	try {
+		const sound = await cli("--root", work, "check", "--issues");
+		expect(sound).toEqual({ code: 0, stdout: expect.stringMatching(/^quest: \d+ documents ok\n/), stderr: "" });
+		expect(sound.stdout).toEndWith(` ok\n${listed}`);
+		appendFileSync(join(work, ONE), "- [gone](/quest/gone.md)\n");
+		expect(await cli("--root", work, "check", "--issues")).toEqual({
+			code: 1,
+			stdout: listed,
+			stderr: expect.stringContaining("/quest/gone.md"),
+		});
+	} finally {
+		unstubAllEnvs();
+		unstubAllGlobals();
+	}
+	expect((await cli("--root", work, "check", "--remote", "origin")).code).toBe(2);
+});
+
+test("check --issues fails off GitHub", async () => {
+	const work = clone(upstream());
+	const { code, stderr } = await cli("--root", work, "check", "--issues");
+	expect([code, stderr]).toEqual([1, "quest: --issues reads GitHub, and origin is not on GitHub\n"]);
+});
+
 test("waiting --check fails rather than skipping drafts off GitHub", async () => {
 	const work = clone(upstream());
 	expect(await cli("--root", work, "waiting", "--check")).toEqual({

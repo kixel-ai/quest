@@ -3,10 +3,12 @@
 import { basename } from "node:path";
 import type { Doc } from "@kixel-ai/quest-core/doc";
 import type { Repository } from "@kixel-ai/quest-core/forge";
+import { issueReferences } from "@kixel-ai/quest-core/issues";
 import { type Evidence, evidence, type GitHubFact, type GitHubRef, type Ref } from "@kixel-ai/quest-core/liveness";
 import { type Draft, type WaitingQuest, waiting } from "@kixel-ai/quest-core/unblocked";
 import { openPullRequests } from "@kixel-ai/quest-github/claims";
 import type { GitHub, GitHubReader } from "@kixel-ai/quest-github/client";
+import { type QuestIssue, questIssues } from "@kixel-ai/quest-github/quest-issues";
 import { lookupReferences } from "@kixel-ai/quest-github/references";
 import { git } from "../sys/git";
 import { type ClaimDependencies, upstream, upstreamRefs } from "./claims";
@@ -98,6 +100,22 @@ export async function checkWaits(
 	const paths = [...new Set(wanted.flatMap((ref) => (ref.kind === "quest" ? [ref.path] : [])))];
 	const finished = paths.length === 0 ? new Set<string>() : deleted(root, base(), paths);
 	return listed((refs) => evidence(refs, { today, now, github: facts, finished }));
+}
+
+/** The upstream's open issues labeled `quest` that none of `quests`, each quest's text, mentions, whether to own it or only to cite it. */
+export async function orphanIssues(
+	root: string,
+	remote: string,
+	quests: readonly string[],
+	deps: ClaimDependencies,
+): Promise<QuestIssue[]> {
+	const up = await upstream(root, requireRemote(root, remote), deps);
+	if (up.github === null) throw new Error(`--issues reads GitHub, and ${remote} is not on GitHub`);
+	const { repository } = up.github;
+	const name = `${repository.owner}/${repository.repo}`;
+	const tracked = new Set(quests.flatMap((text) => [...issueReferences(text, name)]));
+	const labeled = await questIssues(await deps.reader(repository), repository);
+	return labeled.filter(({ number }) => !tracked.has(`${name.toLowerCase()}#${number}`));
 }
 
 /**

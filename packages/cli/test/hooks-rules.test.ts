@@ -53,8 +53,8 @@ test("PreToolUse gives a leading push its refspec in Claude Code and Codex, and 
 	// Claude Code keeps asking its own permission; Codex refuses a rewrite without an allow.
 	expect(run("git push")).toEqual({ hookEventName: "PreToolUse", updatedInput });
 	expect(run("git push", true)).toEqual({ hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput });
-	expect(run("git push && quest implementer").updatedInput.command).toBe(
-		`${pushed} && quest implementer --claude-session 's1'`,
+	expect(run("git push && quest records route").updatedInput.command).toBe(
+		`${pushed} && quest records route --claude-session 's1'`,
 	);
 	expect(agyHook(agyInput(root, "run_command", { CommandLine: "git push" }))).toBe("");
 	// On the default branch, every harness denies it until the user asks.
@@ -99,6 +99,7 @@ test("PreToolUse denies a question dialog that recommends no option, in Claude C
 			permissionDecisionReason: RULES.recommend,
 		});
 		expect(ask(tool, ["Keep it (Recommended)", "Drop it"], extra)).toBe("");
+		expect(ask(tool, ["(Recommended) Keep it", "Drop it"], extra)).toBe("");
 	}
 });
 

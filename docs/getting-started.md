@@ -30,7 +30,7 @@ auto-merge allowed):
   commit when several are; `--squash` or `--rebase` picks another.
 
 Nix, `quest.toml`, a Kixel Quest server, and token-max are optional.
-Only `quest records flush` and `quest implementer` need token-max.
+Only `quest records flush` needs token-max.
 
 ## Set it up
 

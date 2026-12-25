@@ -57,7 +57,8 @@ async function authored(
 	return rows;
 }
 
-async function* pages(read: (after: string | null) => Promise<unknown>) {
+/** Every node of a paginated GraphQL connection `read` reads from a cursor. */
+export async function* pages(read: (after: string | null) => Promise<unknown>) {
 	let after: string | null = null;
 	for (;;) {
 		const page = object(await read(after));

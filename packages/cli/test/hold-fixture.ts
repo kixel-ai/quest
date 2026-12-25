@@ -37,6 +37,8 @@ export class FakePull {
 	state = "OPEN";
 	draft = false;
 	body = "Summary.";
+	/** The claimed quest on the default branch. */
+	questText = "# [S] Example\n\n## Goal\n\nShip.\n";
 	/** The PR's author as GitHub's REST API shows it. */
 	author = { login: "maintainer", association: "OWNER" };
 	fork = false;
@@ -188,6 +190,8 @@ export class FakePull {
 						},
 					},
 				});
+			if (query.includes("query FileTexts("))
+				return json(200, { data: { repository: { f0: { text: this.questText, isTruncated: false } } } });
 			const result = this.graphql(query, body.variables as ObjectValue);
 			if (
 				(this.dropLabelReply && query.includes("LabelsFromLabelable")) ||

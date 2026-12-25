@@ -1,11 +1,13 @@
 // The deletion-only PR that retires a quest claimed with `quest start --base`: `quest merge` opens it into the default
 // branch before that claim's PR lands on its base, so its open PR holds the quest once GitHub deletes the claim
 // branch, and lands it only after that PR merged there.
-import { branchQuest, retireBranch, retirement } from "@kixel-ai/quest-core/doc";
+import { branchQuest, parse, retireBranch, retirement } from "@kixel-ai/quest-core/doc";
 import { type PullRequest, Refusal } from "@kixel-ai/quest-core/forge";
+import { issueOwners } from "@kixel-ai/quest-core/issues";
 import { retirementBody, retires } from "@kixel-ai/quest-core/pr-body";
 import { landedHeads } from "@kixel-ai/quest-github/claims";
 import { type GitHub, type ObjectValue, object, repositoryPath, string } from "@kixel-ai/quest-github/client";
+import { fileTexts } from "@kixel-ai/quest-github/files";
 
 /** Whether `head` changes nothing on `trunk` but deleting `quest`, as its diff from their merge base shows. */
 async function deletesOnly(github: GitHub, path: string, trunk: string, head: string, quest: string): Promise<boolean> {
@@ -81,7 +83,11 @@ async function prepare(
 	if (quest === null) return;
 	const head = retireBranch(branch);
 	await checkDeletion(branch, sha, quest);
-	const body = retirementBody(`https://github.com/${pull.owner}/${pull.repo}/blob/${trunk}/${quest}`, quest, url, base);
+	const text = (await fileTexts(github, pull, sha, [quest])).get(quest);
+	if (text == null) throw new Refusal(`${url}: GitHub shows no text for ${quest} at ${sha}; land it again`);
+	const issues = issueOwners(parse(quest, text)).map(({ issue }) => issue);
+	const link = `https://github.com/${pull.owner}/${pull.repo}/blob/${trunk}/${quest}`;
+	const body = retirementBody(link, quest, url, base, issues);
 	const open = async () => {
 		const query = new URLSearchParams({
 			state: "open",

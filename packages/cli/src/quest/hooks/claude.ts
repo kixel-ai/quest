@@ -58,8 +58,7 @@ export function settingsPath(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 /**
- * Claude Bash inherits the parent ID. Give the hook's identity to each call of a command that names its own session
- * (routing, and the writer `quest implementer` prints) as an appended
+ * Claude Bash inherits the parent ID. Give the hook's identity to each `quest records route` as an appended
  * `--claude-session`, so a Bash permission rule matching the command's prefix still matches it. A call inside a quoted
  * `sh -c` script has no offset in the command to append at, so it is denied.
  */
@@ -68,37 +67,34 @@ export function claudeRoute(value: Partial<HookInput>) {
 	const command = input?.command;
 	const session = value.agent_id || value.session_id;
 	if (value.tool_name !== "Bash" || !session || typeof command !== "string") return undefined;
-	const calls = sessionCalls(command);
-	if (!calls.length) return undefined;
-	const script = calls.find((call) => call.end === undefined);
-	if (script)
+	const ends = routeCalls(command);
+	if (!ends.length) return undefined;
+	if (ends.includes(null))
 		return {
 			permissionDecision: "deny",
-			permissionDecisionReason: `quest's hook cannot name this session to a \`quest ${script.name}\` inside an \`sh -c\` script. Run \`quest ${script.name} ...\` outside that script; pipelines, lists, and multiline commands are fine.`,
+			permissionDecisionReason: `quest's hook cannot name this session to a \`quest records route\` inside an \`sh -c\` script. Run \`quest records route ...\` outside that script; pipelines, lists, and multiline commands are fine.`,
 		};
 	const argument = ` --claude-session '${session.replaceAll("'", "'\\''")}'`;
 	// Last first, so each insertion leaves the earlier offsets valid.
-	const rewritten = calls
-		.map((call) => call.end!)
+	const rewritten = (ends as number[])
 		.sort((a, b) => b - a)
 		.reduce((line, end) => line.slice(0, end) + argument + line.slice(end), command);
 	return { updatedInput: { ...input, command: rewritten } };
 }
 
-/** The commands `line` runs that read the session, and where each one's arguments end, or no end in an `sh -c` script. */
-function sessionCalls(line: string): { name: string; end?: number }[] {
-	const found: { name: string; end?: number }[] = [];
+/** Where the arguments of each `quest records route` that `line` runs end, null for one in an `sh -c` script. */
+function routeCalls(line: string): (number | null)[] {
+	const found: (number | null)[] = [];
 	for (const simple of simpleCommands(line)) {
 		const { argv } = unwrap(simple.argv);
 		const script = shellScript(argv);
-		if (script !== undefined) found.push(...sessionCalls(script).map(({ name }) => ({ name })));
+		if (script !== undefined) found.push(...routeCalls(script).map(() => null));
 		if (programName(argv[0] ?? "") !== "quest") continue;
 		const end = argv.indexOf("--");
 		const options = end === -1 ? argv : argv.slice(0, end);
 		if (options.some((arg) => arg === "--help" || arg === "-h")) continue;
 		const [group, action] = questCommand(argv.slice(1));
-		const name = group === "records" ? `records ${action}` : group;
-		if (name === "records route" || name === "implementer") found.push({ name, end: simple.end });
+		if (group === "records" && action === "route") found.push(simple.end);
 	}
 	return found;
 }

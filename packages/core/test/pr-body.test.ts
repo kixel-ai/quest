@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { refused } from "../src/caused";
 import { InputError, Refusal } from "../src/forge";
+import { issueReferences } from "../src/issues";
 import {
 	afkUnsure,
 	causedBy,
@@ -12,6 +13,7 @@ import {
 	recordedSize,
 	retirementBody,
 	retires,
+	settlesReview,
 	withoutHandBack,
 } from "../src/pr-body";
 
@@ -84,6 +86,35 @@ test("a retirement body names its PR and base only to its own repository, and ne
 	expect(retires(`Hi.\n\n${body}\n`, acme)).toEqual({ number: 7, base: "release/1_x" });
 	expect(retires(body, { ...acme, repo: "other" })).toBeNull();
 	expect(retires(`\`\`\`\n${body}\n\`\`\``, acme)).toBeNull();
+});
+
+test("a retirement body closes the retired quest's issues and still names its PR", () => {
+	const body = retirementBody("https://x/q.md", "quest/m0/a.md", "https://github.com/acme/p/pull/7", "stable", [
+		"acme/p#3",
+	]);
+	expect(body).toEndWith("\n\nCloses acme/p#3");
+	expect(retires(body, { owner: "acme", repo: "p" })).toEqual({ number: 7, base: "stable" });
+	expect(issueReferences(body, "acme/p", true)).toEqual(new Set(["acme/p#3"]));
+});
+
+test.each<[string, string, string, boolean]>([
+	["each cited place named", "- `pick` `a/b.md:1`: x\n- c.ts:2 y", "- Maintainer: `a/b.md:1` and c.ts:2, as is", true],
+	["items nested under a lead-in", "- Flagged:\n  - `a.ts:1`: x", "- Maintainer: a.ts:1 stays", true],
+	["an older entry about the same file", "- a.ts:40 x", "- Maintainer: keep the retry in a.ts", false],
+	["another line of the file", "- a.ts:4 x", "- Maintainer: a.ts:40 stays", false],
+	["two choices in a place, one answered", "- a.ts:1 x\n- a.ts:1 y", "- Maintainer: a.ts:1 stays", false],
+	[
+		"two choices in a place, both answered",
+		"- a.ts:1 x\n- a.ts:1 y",
+		"- Maintainer: a.ts:1 x\n- Maintainer: a.ts:1 y",
+		true,
+	],
+	["another file named", "- a.ts:1 x", "- Maintainer: lib/a.ts:1 stays", false],
+	["an agent's entry", "- a.ts:1 x", "- Agent: a.ts:1 stays", false],
+	["an item citing nothing", "- a.ts:1 x\n- the new flag", "- Maintainer: a.ts:1 and the new flag", false],
+	["no items", "Prose about a.ts:1.", "- Maintainer: a.ts:1 stays", false],
+])("settlesReview: %s", (_, review, decided, expected) => {
+	expect(settlesReview(`## Review\n\n${review}\n\n## Decisions\n\n${decided}\n`)).toBe(expected);
 });
 
 describe("## Caused by", () => {
