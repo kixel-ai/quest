@@ -1,13 +1,14 @@
-// A throwaway ClickHouse server for one test file: its own directory and port, the `clickhouse` on PATH (the dev
-// shell's), stopped and removed afterwards.
+// A throwaway ClickHouse server: its own directory and port, the `clickhouse` on PATH (the dev shell's), stopped and
+// removed afterwards. Under test/run.ts, the run's files share one, each leasing a database of its own; a file run
+// directly with `bun test` starts a private one.
 
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { onProcessEnd } from "@kixel-ai/quest-test-support/teardown";
-import { DATABASE, migrate, READONLY_USER } from "../src/migrate";
+import { DATABASE, migrate, migrations, readonlyUser } from "../src/migrate";
 import { type Connection, exec } from "../src/shared/clickhouse";
 
 /** A running server, and how to stop it. */
@@ -151,31 +152,82 @@ export async function startClickHouse(): Promise<TestServer> {
 	};
 }
 
-/** Connections to the process-wide migrated ClickHouse server shared by non-DDL-mutating test files. */
+/** Connections to a migrated database, on a server other databases may share, for test files that alter no schema. */
 export interface SharedClickHouse {
 	admin: Omit<Connection, "database">;
-	db: Connection;
+	db: Connection & { database: string };
 	reader: Connection;
 }
 
 const SHARED_READER_PASSWORD = "reader-secret";
 
+const connect = (admin: Omit<Connection, "database">, database: string): SharedClickHouse => ({
+	admin,
+	db: { ...admin, database },
+	reader: { ...admin, database, user: readonlyUser(database), password: SHARED_READER_PASSWORD },
+});
+
+async function migrateShared({ admin, db }: SharedClickHouse): Promise<void> {
+	const { database } = db;
+	await migrate(admin, SHARED_READER_PASSWORD, migrations(), { database });
+	// These suites check results, and a busy host can stretch any query past production's wall-clock limit, which
+	// tests/e2e/schema.test.ts asserts on its own server.
+	await exec(db, `ALTER SETTINGS PROFILE ${database}_reader MODIFY SETTINGS max_execution_time = 0 CONST`);
+}
+
+async function clear({ db }: SharedClickHouse): Promise<void> {
+	await exec(db, `TRUNCATE ALL TABLES FROM ${db.database}`);
+	await exec(db, "SYSTEM DROP QUERY CACHE");
+}
+
+/** The environment variables through which test/run.ts names its server, and the directory its databases are leased in. */
+export const POOL_URL = "QUEST_TEST_CLICKHOUSE_URL";
+export const POOL_SLOTS = "QUEST_TEST_CLICKHOUSE_SLOTS";
+
+/**
+ * Lease the first free database on the server at `url`, migrated by its first holder and emptied for each later one.
+ * `slots` holds a directory per lease. A holder that fails or dies keeps its slot, so nothing half-migrated or still
+ * being written is reused; the next one takes a new slot rather than waiting.
+ */
+export async function lease(url: string, slots: string): Promise<{ shared: SharedClickHouse; release: () => void }> {
+	let slot = 0;
+	for (; ; slot++) {
+		try {
+			mkdirSync(join(slots, `${slot}`));
+			break;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+		}
+	}
+	const shared = connect({ url, user: "default", password: "" }, `quest_slot_${slot}`);
+	const ready = join(slots, `${slot}.ready`);
+	await phase(
+		`prepare ${shared.db.database}`,
+		() => "(held by the parent run)",
+		async () => {
+			if (existsSync(ready)) return clear(shared);
+			await migrateShared(shared);
+			writeFileSync(ready, "");
+		},
+	);
+	return { shared, release: () => rmdirSync(join(slots, `${slot}`)) };
+}
+
 async function startShared(): Promise<SharedClickHouse> {
+	const url = process.env[POOL_URL];
+	if (url) {
+		const slots = process.env[POOL_SLOTS];
+		if (!slots) throw new Error(`${POOL_URL} is set without ${POOL_SLOTS}`);
+		const { shared, release } = await lease(url, slots);
+		onProcessEnd(async () => release());
+		return shared;
+	}
 	const server = await startClickHouse();
 	try {
-		const db: Connection = { ...server.admin, database: DATABASE };
-		await server.phase("migrate", async () => {
-			await migrate(server.admin, SHARED_READER_PASSWORD);
-			// These suites check results, and a busy host can stretch any query past production's wall-clock limit, which
-			// tests/e2e/schema.test.ts asserts on its own server.
-			await exec(db, "ALTER SETTINGS PROFILE quest_reader MODIFY SETTINGS max_execution_time = 0 CONST");
-		});
+		const shared = connect(server.admin, DATABASE);
+		await server.phase("migrate", () => migrateShared(shared));
 		onProcessEnd(server.stop);
-		return {
-			admin: server.admin,
-			db,
-			reader: { ...db, user: READONLY_USER, password: SHARED_READER_PASSWORD },
-		};
+		return shared;
 	} catch (error) {
 		await server.stop();
 		throw error;
@@ -191,13 +243,12 @@ export function sharedFixture() {
 			return shared;
 		}
 		const connections = await shared;
-		await exec(connections.db, `TRUNCATE ALL TABLES FROM ${DATABASE}`);
-		await exec(connections.db, "SYSTEM DROP QUERY CACHE");
+		await clear(connections);
 		return connections;
 	};
 }
 
-/** One migrated server per process, with clean tables and query cache for each subsequent file. */
+/** One migrated database per process, with clean tables and query cache for each subsequent file. */
 export const sharedClickHouse = sharedFixture();
 
 /** Run `work` over `items` with at most `limit` in flight at once, keeping each response under the dashboard's 20s budget on loaded hosts. */

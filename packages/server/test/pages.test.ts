@@ -50,7 +50,7 @@ test("no read plans more than one breakage fold of its own", async () => {
 	const folds = new Map<string, number>();
 	await concurrent(reads, 3, async ({ name, sql, params }) => {
 		const plan = await exec(db, `EXPLAIN ${sql}`, { ...params, final: "1" });
-		folds.set(name, plan.split("quest.breakage_reports").length - 1);
+		folds.set(name, plan.split(`${db.database}.breakage_reports`).length - 1);
 	});
 	// The bugs report shows each breakage's own fields, so it folds them itself.
 	expect(folds.get("bugs")).toBe(1);

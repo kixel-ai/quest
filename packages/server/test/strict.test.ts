@@ -6,7 +6,6 @@ import { createHash, createHmac } from "node:crypto";
 
 import { ingestTokens, tokenDigests } from "../src/auth";
 import { routes } from "../src/main";
-import { DATABASE } from "../src/migrate";
 import { ClickHouseError, type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { PATHS } from "../src/wire";
 import { sharedClickHouse } from "./clickhouse";
@@ -19,16 +18,17 @@ const SECRET = "webhook-secret";
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 
 let admin: Omit<Connection, "database">;
-let db: Connection;
+let db: Connection & { database: string };
 let server: ReturnType<typeof Bun.serve>;
 
 beforeAll(async () => {
-	({ admin } = await sharedClickHouse());
+	const shared = await sharedClickHouse();
+	admin = shared.admin;
 	// Copy the migrated definitions so dropping columns cannot change another file's schema.
-	await exec(admin, "CREATE DATABASE strict");
-	db = { ...admin, database: "strict" };
+	db = { ...admin, database: `${shared.db.database}_strict` };
+	await exec(admin, `CREATE DATABASE ${db.database}`);
 	for (const table of ["pulls", "decisions", "task_cache_events", "repository_names", "pull_events", "quota_requests"])
-		await exec(db, `CREATE TABLE ${table} AS ${DATABASE}.${table}`);
+		await exec(db, `CREATE TABLE ${table} AS ${shared.db.database}.${table}`);
 	server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
@@ -60,7 +60,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	await server?.stop(true);
-	if (admin) await exec(admin, "DROP DATABASE IF EXISTS strict");
+	if (db) await exec(admin, `DROP DATABASE IF EXISTS ${db.database}`);
 });
 
 const count = async (table: string) =>

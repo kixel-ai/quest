@@ -15,11 +15,14 @@ import { fileURLToPath } from "node:url";
 
 import { type Connection, exec, rows } from "./shared/clickhouse";
 
-/** The one database the schema lives in; the read-only role's grants name it. */
+/** The database production's schema lives in, which the baseline's materialized views name. */
 export const DATABASE = "quest";
 
-/** The read-only user `/api/query` connects as, which `migrate()` recreates on every run. */
-export const READONLY_USER = "quest_ro";
+/** The read-only user `migrate()` recreates for `database` on every run. */
+export const readonlyUser = (database: string): string => `${database}_ro`;
+
+/** The read-only user `/api/query` connects as. */
+export const READONLY_USER = readonlyUser(DATABASE);
 
 // A file URL rather than Bun's `import.meta.dir`, so the CLI suite, which runs on every host, can load the real migrations.
 const DIRECTORY = fileURLToPath(new URL("../migrations", import.meta.url));
@@ -88,9 +91,12 @@ const stripComments = (sql: string): string => sql.replace(/^\s*--.*$/gm, "").tr
  * hash table per join keeps the views' joins under the memory bound, which a read-only user cannot change. Compiling
  * expressions stays off: these queries spend their time planning, and LLVM added up to 0.4 s to a 0.5 s one.
  */
-function readerStatements(passwordHash: string): string[] {
+function readerStatements(database: string, passwordHash: string): string[] {
+	// The role and its settings profile share a name.
+	const role = `${database}_reader`;
+	const user = readonlyUser(database);
 	return [
-		`CREATE SETTINGS PROFILE OR REPLACE quest_reader SETTINGS
+		`CREATE SETTINGS PROFILE OR REPLACE ${role} SETTINGS
 			readonly = 1 CONST,
 			max_execution_time = 10 CONST,
 			max_memory_usage = 1000000000 CONST,
@@ -102,14 +108,14 @@ function readerStatements(passwordHash: string): string[] {
 			compile_expressions = 0 CONST,
 			compile_aggregate_expressions = 0 CONST,
 			compile_sort_description = 0 CONST`,
-		"CREATE ROLE OR REPLACE quest_reader",
-		`GRANT SELECT ON ${DATABASE}.* TO quest_reader`,
-		`CREATE USER OR REPLACE ${READONLY_USER}
+		`CREATE ROLE OR REPLACE ${role}`,
+		`GRANT SELECT ON ${database}.* TO ${role}`,
+		`CREATE USER OR REPLACE ${user}
 			IDENTIFIED WITH sha256_hash BY '${passwordHash}'
-			DEFAULT DATABASE ${DATABASE}
-			SETTINGS PROFILE quest_reader`,
-		`GRANT quest_reader TO ${READONLY_USER}`,
-		`ALTER USER ${READONLY_USER} DEFAULT ROLE quest_reader`,
+			DEFAULT DATABASE ${database}
+			SETTINGS PROFILE ${role}`,
+		`GRANT ${role} TO ${user}`,
+		`ALTER USER ${user} DEFAULT ROLE ${role}`,
 	];
 }
 
@@ -120,16 +126,19 @@ export interface Applied {
 
 /**
  * Create the database, apply each pending migration, and recreate the read-only role and user with `readonlyPassword`,
- * as `admin`'s user, which needs DDL and access-management rights.
+ * as `admin`'s user, which needs DDL and access-management rights. Tests pass a `database` of their own, whose role and
+ * user are named after it, to share one server.
  */
 export async function migrate(
 	admin: Omit<Connection, "database">,
 	readonlyPassword: string,
 	list = migrations(),
+	{ database = DATABASE }: { database?: string } = {},
 ): Promise<Applied> {
+	if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(database)) throw new Error(`not a database name: ${database}`);
 	if (readonlyPassword === "") throw new Error("the read-only user needs a password");
-	await exec(admin, `CREATE DATABASE IF NOT EXISTS ${DATABASE}`);
-	const db: Connection = { ...admin, database: DATABASE };
+	await exec(admin, `CREATE DATABASE IF NOT EXISTS ${database}`);
+	const db: Connection = { ...admin, database };
 	await exec(
 		db,
 		`CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -173,7 +182,9 @@ export async function migrate(
 	}
 	for (const migration of list) {
 		if (done.has(migration.version)) continue;
-		for (const statement of statements(migration.sql)) await exec(db, statement);
+		// The baseline's materialized views read `quest.` tables by name. Its checksum still covers the file's own bytes.
+		for (const statement of statements(migration.sql))
+			await exec(db, database === DATABASE ? statement : statement.replace(/\bFROM quest\./g, `FROM ${database}.`));
 		await exec(
 			db,
 			`INSERT INTO schema_migrations (version, name, checksum) VALUES (${migration.version}, '${migration.name}', '${migration.checksum}')`,
@@ -183,6 +194,6 @@ export async function migrate(
 	for (const statement of views()) await exec(db, statement);
 	// Keep the password out of both the statement and ClickHouse's query log.
 	const hash = createHash("sha256").update(readonlyPassword).digest("hex");
-	for (const statement of readerStatements(hash)) await exec(db, statement);
+	for (const statement of readerStatements(database, hash)) await exec(db, statement);
 	return { applied };
 }

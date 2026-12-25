@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -27,6 +27,7 @@ import {
 	sha,
 	snapshot,
 } from "@kixel-ai/quest-server/test/seed";
+import { tempDir } from "@kixel-ai/quest-test-support/teardown";
 
 // One relative literal, so `workspace = "js"` reads the server's migrations into this package's digest.
 const MIGRATIONS = join(import.meta.dir, "../../packages/server/migrations");
@@ -421,7 +422,7 @@ test("the consolidated schema migration can run twice", async () => {
 });
 
 test("migration files are numbered from 1 without gaps and split into statements", () => {
-	const dir = mkdtempSync(join(tmpdir(), "quest-migrations-"));
+	const dir = tempDir();
 	writeFileSync(join(dir, "0001_a.sql"), "SELECT 1;\n");
 	writeFileSync(join(dir, "0003_c.sql"), "SELECT 3;\n");
 	expect(() => migrations(dir)).toThrow(/migration 2 is missing/);

@@ -1013,7 +1013,9 @@ test("a run's calibration fields and disputes read back through /api/query, its 
 		{ finding: 1, outcome: "refuted", reason: dispute.ruling.reason },
 	]);
 	expect(
-		await select("SELECT name FROM system.columns WHERE table = 'review_runs' AND name LIKE 'escalation%'"),
+		await select(
+			"SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 'review_runs' AND name LIKE 'escalation%'",
+		),
 	).toEqual([]);
 });
 
@@ -1156,7 +1158,7 @@ test("decisions, quota, heartbeats, and queue events land", async () => {
 	}
 	expect(
 		await select(
-			"SELECT name FROM system.columns WHERE database = 'quest' AND table = 'decisions' AND name = 'disputes'",
+			"SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 'decisions' AND name = 'disputes'",
 		),
 	).toEqual([]);
 

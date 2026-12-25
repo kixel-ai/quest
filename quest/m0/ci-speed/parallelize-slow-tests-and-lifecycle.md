@@ -6,7 +6,7 @@ Eliminate single-file wall-time stragglers across `packages/land`, `packages/cli
 
 Local per-file profiling on `origin/main` showed a small set of 15–33 s test files dominating multi-core wall time (`land-queue-4` 33.1 s, `cli/test/test` 30.9 s, `e2e/schema` 26.8 s, `land-queue-1` 23.1 s, `land-queue-sync` 22.2 s, `server/pages` 21.4 s, `cli/review-rounds-2` 21.0 s, `land-watch` 19.6 s, `server/ui` 17.6 s, `e2e/routing` 15.5 s, `server/identity` 13.5 s), while `scripts/release/lifecycle-check.ts:65-145` runs 3 layout fixtures, 33 `quest skill` spawns (11 repeated × 3 layouts), and 2 conflict fixtures sequentially via `execFileSync`/`spawnSync` (10.7–15.3 s Linux, 16.4 s Windows x64, 23–26 s Windows ARM64).
 
-Non-goals: sharing a ClickHouse daemon across workers (owned by [shared-clickhouse-test-pool.md](/quest/m0/ci-speed/shared-clickhouse-test-pool.md)), splitting `packages/cli/test/gate.test.ts` (left untouched while active gate quests modify it to avoid merge churn), or dropping assertions from any test or lifecycle check.
+Non-goals: splitting `packages/cli/test/gate.test.ts` (left untouched while active gate quests modify it to avoid merge churn), or dropping assertions from any test or lifecycle check.
 
 ## Plan
 
@@ -25,5 +25,4 @@ Non-goals: sharing a ClickHouse daemon across workers (owned by [shared-clickhou
 
 ## Related
 
-- [Share one parent-managed ClickHouse daemon across server and e2e test workers](/quest/m0/ci-speed/shared-clickhouse-test-pool.md) - sibling test runtime quest
 - [Collapse quest gate and supervise into a slot semaphore and scope wrapper](/quest/m0/collapse-gate.md) - replaces `packages/cli/test/gate.test.ts`
