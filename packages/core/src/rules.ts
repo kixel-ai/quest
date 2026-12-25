@@ -157,13 +157,22 @@ function collisions(found: Finding[], known: Set<string>, docs: Doc[]) {
 }
 
 function headings(found: Finding[], docs: Doc[], doc: Doc) {
-	if (!isEpic(docs, doc)) {
-		if (size(doc) === null) found.push({ path: doc.path, line: null, message: UNSIZED });
-	}
+	const unsized = size(doc) === null;
+	const epic = isEpic(docs, doc);
+	if (unsized && !epic) found.push({ path: doc.path, line: null, message: UNSIZED });
 
 	if (!has(doc, "Goal")) found.push({ path: doc.path, line: null, message: "missing '## Goal'" });
 
 	for (const heading of doc.headings) {
+		// No PR finishes an unsized epic, so nothing would ever close its issues.
+		if (unsized && epic && heading.text === "Closes") {
+			found.push({
+				path: doc.path,
+				line: heading.line,
+				message:
+					"'## Closes' on an unsized epic README.md never closes; keep it on a sized epic README.md or the final quest",
+			});
+		}
 		// A setext underline and a decorated ``## `Required` `` both render as the
 		// same heading, and this validator would treat the quest as blocked.
 		// Readiness greps `^## Required$` literally and would call it READY.

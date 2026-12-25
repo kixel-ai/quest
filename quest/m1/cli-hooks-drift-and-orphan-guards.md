@@ -38,4 +38,3 @@ Implementation:
 ## Related
 
 - [Eliminate quest hook session-injection and git-push self-blocks](/quest/m0/hook-self-blocks.md) - sibling hook ergonomics quest
-- [Reject ## Closes on unsized epic READMEs](/quest/m1/reject-unsized-epic-closes.md) - sibling issue-ownership guard in `quest check`

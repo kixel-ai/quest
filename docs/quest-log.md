@@ -333,8 +333,9 @@ checkout is detached, so pass the PR's head branch, as this repository's
 The check is a floor, not a review: any edit to the quest passes, so reviewers
 still judge whether a rewrite matches what remains.
 
-`quest check` also allows each GitHub issue under `## Closes` in only one quest.
-For split work, use the sized epic README or the final quest and cite the issue
+`quest check` also allows each GitHub issue under `## Closes` in only one quest,
+and rejects the section on an unsized epic README, which no PR finishes. For
+split work, use the sized epic README or the final quest and cite the issue
 under `## Related` elsewhere. `quest merge` refuses a PR body with closing
 keywords for an issue whose quest would survive the merge, including a move.
 
