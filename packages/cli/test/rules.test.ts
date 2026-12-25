@@ -7,7 +7,9 @@ import { join } from "node:path";
 import { broken, CHECKED_CONTEXT, RULES, USER_ASKED } from "../src/quest/rules";
 import { CONTEXT } from "../src/quest/skills";
 
-const DENIED_REWRITE = `${RULES.rewrite} If the user asked for this in their own words, prefix the command with \`${USER_ASKED}\`.`;
+const askable = (rule: string) =>
+	`${rule} If the user asked for this in their own words, prefix the command with \`${USER_ASKED}\`.`;
+const DENIED_REWRITE = askable(RULES.rewrite);
 const bash = (command: string) => broken({ tool: "Bash", input: { command } });
 
 test.each([
@@ -63,6 +65,124 @@ test("a rebase is blocked unless the user asked, or it ends one", () => {
 	expect(bash("git rebase --interactive -h")).toEqual([]);
 	expect(bash("git pull --no-rebase origin main")).toEqual([]);
 	expect(bash("gh pr merge 5 --rebase")).toEqual([]);
+});
+
+const denies = (rule: string, command: string) => {
+	expect(bash(command)).toEqual([askable(rule)]);
+	expect(broken({ tool: "run_command", input: { CommandLine: command } })).toEqual([askable(rule)]);
+	expect(bash(`${USER_ASKED} ${command}`)).toEqual([]);
+};
+
+test("a push past its hook is blocked unless the user asked, while -n is a dry run", () => {
+	denies(RULES.noVerify, "git push --no-verify origin HEAD:refs/heads/a");
+	denies(RULES.noVerify, "git push origin HEAD:refs/heads/a --no-verify");
+	expect(bash("git push -n origin HEAD:refs/heads/a")).toEqual([]);
+	expect(bash("git push --dry-run origin HEAD:refs/heads/a")).toEqual([]);
+	expect(bash("git push -o --no-verify origin HEAD:refs/heads/a")).toEqual([]);
+	expect(bash("git push --no-verify --help")).toEqual([]);
+});
+
+test.each([
+	"apt install jq",
+	"apt-get -y -o Dpkg::Use-Pty=0 install jq",
+	"apt-get dist-upgrade",
+	"apt full-upgrade",
+	"dnf install -y jq",
+	"dnf upgrade",
+	"brew install jq",
+	"brew reinstall jq",
+	"brew upgrade",
+	"npm install -g typescript",
+	"npm -g i typescript",
+	"npm add --global typescript",
+	"npm install --location=global typescript",
+	"npm --location global install typescript",
+	"npm.cmd i -g typescript",
+	"pip install --user ruff",
+	"pip3 install ruff --user",
+	"python3 -m pip install --user ruff",
+	"nix profile install nixpkgs#jq",
+	"nix --extra-experimental-features 'nix-command flakes' profile add nixpkgs#jq",
+	"nix profile upgrade --all",
+	"nix --option experimental-features 'nix-command flakes' profile install nixpkgs#jq",
+])("a global package install is blocked unless the user asked: %s", (command) => {
+	denies(RULES.globalInstall, command);
+	expect(bash(`${command} --help`)).toEqual([]);
+	expect(bash(`sudo ${command}`)).toEqual([askable(RULES.globalInstall)]);
+});
+
+test.each([
+	"apt list --installed",
+	"apt-get update",
+	"apt search install",
+	"dnf info jq",
+	"brew list",
+	"npm install",
+	"npm install typescript",
+	"npm ls -g",
+	"npm run install -- -g",
+	"pip install ruff",
+	"pip list --user",
+	"python3 -m venv --user",
+	"nix profile list",
+	"nix shell nixpkgs#jq",
+	"nix build .#install",
+	"echo npm install -g typescript",
+])("a read-only or local package command passes: %s", (command) => {
+	expect(bash(command)).toEqual([]);
+});
+
+test.each([
+	"git clone https://example.com/a.git /tmp/a",
+	"git clone https://example.com/a.git /tmp",
+	"git clone --depth 1 -b main https://example.com/a.git /var/tmp/a",
+	"git clone https://example.com/a.git /private/tmp/a",
+	'git clone https://example.com/a.git "$TMPDIR/a"',
+	`git clone https://example.com/a.git \${TMPDIR}/a`,
+	`git clone https://example.com/a.git \${TMPDIR:-/tmp}/a`,
+	"git clone https://example.com/a.git $TEMP/a",
+	"git clone https://example.com/a.git $TMP",
+	"git clone https://example.com/a.git %TEMP%\\a",
+	"git clone https://example.com/a.git %TMP%/a",
+	'git clone https://example.com/a.git "$env:TEMP\\a"',
+	"git clone https://example.com/a.git $Env:Tmp\\a",
+	"git -C $env:TEMP clone https://example.com/a.git",
+	"git clone https://example.com/a.git /home/../tmp/a",
+	"git -C /tmp clone https://example.com/a.git",
+	"git -C /tmp clone https://example.com/a.git a",
+	"git -C / -C tmp clone https://example.com/a.git",
+	"gh repo clone owner/a /tmp/a -- --depth 1",
+])("a clone into a system temp directory is blocked unless the user asked: %s", (command) => {
+	denies(RULES.tempClone, command);
+});
+
+test("a clone right after a cd into a system temp directory is blocked", () => {
+	const url = "https://example.com/a.git";
+	expect(bash(`cd /tmp && git clone ${url}`)).toEqual([askable(RULES.tempClone)]);
+	expect(bash(`cd /tmp && bash -c 'git clone ${url} a'`)).toEqual([askable(RULES.tempClone)]);
+	expect(bash(`cd /tmp && ${USER_ASKED} git clone ${url}`)).toEqual([]);
+	expect(bash(`cd /tmp && git clone ${url} ~/work/a`)).toEqual([]);
+	expect(bash(`cd /tmp && cd /srv && git clone ${url}`)).toEqual([]);
+	expect(bash(`x=$(cd /tmp && ls); git clone ${url}`)).toEqual([]);
+	expect(bash(`(cd /tmp && ls); git clone ${url} .tmp/a`)).toEqual([]);
+	expect(bash(`cd /tmp && ls && cd - && git clone ${url} .tmp/a`)).toEqual([]);
+	expect(bash(`cd /tmp; cd "$(git rev-parse --show-toplevel)" && git clone ${url} .tmp/a`)).toEqual([]);
+});
+
+test.each([
+	"git clone https://example.com/a.git",
+	"git clone https://example.com/a.git .tmp/a",
+	"git clone https://example.com/a.git tmp/a",
+	"git clone https://example.com/a.git /srv/tmp/a",
+	"git clone https://example.com/a.git $TMPL/a",
+	"git clone /tmp/a.git",
+	"git clone --reference /tmp/a https://example.com/a.git .tmp/a",
+	"git -C /tmp clone https://example.com/a.git /srv/a",
+	"git -C /tmp status",
+	"git clone --help /tmp/a /tmp/b",
+	"gh repo clone owner/a",
+])("a clone elsewhere passes: %s", (command) => {
+	expect(bash(command)).toEqual([]);
 });
 
 test("a question dialog recommends an option in each question offering two or more", () => {

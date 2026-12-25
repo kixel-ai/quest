@@ -103,9 +103,17 @@ hook denies the following calls and explains why:
   when `target.environmentId` or `ANTIGRAVITY_CONVERSATION_ID` is set. This
   check applies wherever the checkout has `quest/README.md`, independently of
   the `Quests: ` line.
+- a T3 `delegate_task` call whose `target.options` set `effort`,
+  `reasoningEffort`, or `thought_level` to `max`, in a checkout with either
+  `quest/README.md` or the `Quests: ` line. Nothing overrides it; use a stronger
+  model.
 - a `git push` whose refspecs lack a `:`;
 - a force-push, `git rebase`, or `git pull --rebase`, unless the command
   starts with `QUEST_USER_ASKED=1` because the user asked for it;
+- `git push --no-verify`, a global package install (`apt`, `dnf`, `brew`,
+  `npm -g`, `pip --user`, or `nix profile`), or a `git clone` or `gh repo clone`
+  into a system temp directory such as `/tmp` or `$TMPDIR`, with the same
+  `QUEST_USER_ASKED=1` way through;
 - killing processes by name with `pkill` or `killall`, which can hit sibling agents;
 - loading the CPU with `stress` or `stress-ng`, which starves sibling agents;
 - `gh run view --job` (or `-j`) with `--log` or `--log-failed`, which can drain

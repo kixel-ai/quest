@@ -790,6 +790,58 @@ test("T3 delegation requires an explicit route remotely or from Antigravity in r
 	).toBe("");
 });
 
+test("no harness delegates at max effort, locally or remotely, in a repository using Quest", () => {
+	const cwd = checkout(REFERENCE_LINE);
+	const root = dirname(dirname(cwd));
+	const reason = "Never delegate at `max` effort; use a stronger model instead.";
+	const route = { providerInstanceId: "p", model: "m" };
+	const reasons = (target: Record<string, unknown>, at = cwd) => {
+		const args = { target };
+		const results = [
+			hook({ hook_event_name: "PreToolUse", cwd: at, tool_name: "mcp__t3-code__delegate_task", tool_input: args }),
+			hook(
+				{ hook_event_name: "PreToolUse", cwd: at, tool_name: "mcp__t3_code__delegate_task", tool_input: args },
+				{ env: {}, codex: true },
+			),
+		].map((result) =>
+			result === "" ? null : (JSON.parse(result).hookSpecificOutput.permissionDecisionReason as string),
+		);
+		const agy = agyHook(
+			agyInput(at, "call_mcp_tool", { ServerName: "t3-code", ToolName: "delegate_task", Arguments: args }),
+			{ ANTIGRAVITY_CONVERSATION_ID: "c1" },
+		);
+		return [...results, agy === "" ? null : agyDenial(agy)];
+	};
+	const all = (value: string | null) => [value, value, value];
+	const check = () => {
+		for (const id of ["effort", "reasoningEffort", "thought_level"]) {
+			for (const options of [
+				{ [id]: "max" },
+				[
+					{ id: "fast", value: true },
+					{ id, value: "max" },
+				],
+			]) {
+				expect(reasons({ ...route, options })).toEqual(all(reason));
+				expect(reasons({ ...route, environmentId: "remote", options })).toEqual(all(reason));
+			}
+			expect(reasons({ ...route, options: { [id]: "xhigh" } })).toEqual(all(null));
+			expect(reasons({ ...route, options: [{ id, value: "xhigh" }] })).toEqual(all(null));
+		}
+		for (const options of [undefined, null, "max", [null, "max"], { label: "max" }])
+			expect(reasons({ ...route, options })).toEqual(all(null));
+	};
+	check();
+	// Either the reference line or a quest tree is enough; with neither, the call is left alone.
+	rmSync(join(root, "quest"), { recursive: true });
+	check();
+	rmSync(join(root, "AGENTS.md"));
+	expect(reasons({ ...route, options: { effort: "max" } })).toEqual(all(null));
+	mkdirSync(join(root, "quest"));
+	writeFileSync(join(root, "quest", "README.md"), "# Quests");
+	check();
+});
+
 test("all PreToolUse hooks block per-job gh log downloads in Quest checkouts", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const deps = sampled();

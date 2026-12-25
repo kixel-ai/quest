@@ -3,7 +3,7 @@
 // Each check judges only what the call or stop itself shows.
 
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 
 import {
 	gateBoundary,
@@ -17,8 +17,8 @@ import {
 } from "@kixel-ai/quest-core";
 
 /**
- * The prefix with which an agent attests that the user asked, in their own words, for a force-push, rebase, or single job log, or picked
- * a `quest review --accept` or a review past a locked `next decide` checkpoint.
+ * The prefix with which an agent attests that the user asked, in their own words, for a force-push, rebase, single job log,
+ * push past its hook, global install, or clone into a temp directory, or picked a `quest review --accept` or a review past a locked `next decide` checkpoint.
  */
 export const USER_ASKED = "QUEST_USER_ASKED=1";
 
@@ -28,6 +28,7 @@ export const RULES = {
 		"Push with an explicit refspec, `git push <remote> refs/heads/<branch>:refs/heads/<branch>`: a bare branch name can push to the base instead, as under `push.default=upstream` when the branch tracks it.",
 	rewrite:
 		"Never rebase or force-push, even a branch only you hold; merge the base instead, when the branch conflicts with it or a landing step refuses the head.",
+	noVerify: "Push without `--no-verify`, and fix what the pre-push hook reports instead.",
 	pkill:
 		"Stop a process you started by its PID or process group, never by name with `pkill` or `killall`: other agents share the host.",
 	load: "Never load the host's CPU to reproduce a flake, as with `stress-ng` or `stress`: other agents share it. Slow only the code under test instead, such as by pinning it to one core with `taskset` or injecting delays.",
@@ -35,6 +36,10 @@ export const RULES = {
 		"Fetching logs per job with `gh run view --job` (`-j`) and `--log` or `--log-failed` drains the shared GitHub REST quota. Download once with `gh api repos/<owner>/<repo>/actions/runs/<id>/logs > run.zip` and search locally, or use `gh run view <run-id> --log-failed`. Prefix with `QUEST_USER_ASKED=1` only if the user explicitly requested one job's log.",
 	ghBodyFile:
 		"`gh` reads `--body-file <path>` from that file and ignores stdin, so a here-document or `<` beside it is lost and whatever the file held is posted. Pass `--body-file -` to post stdin, or drop the redirection to post the file.",
+	globalInstall:
+		"Never install packages globally with `apt`, `dnf`, `brew`, `npm -g`, `pip --user`, or `nix profile`. Use the repository's Nix dev shell, adding tools its builds need to the flake, or `nix shell nixpkgs#<tool>` for a one-off.",
+	tempClone:
+		"Never clone into a system temp directory such as `/tmp` or `$TMPDIR`; put a throwaway clone under your checkout's `.tmp/`.",
 	recommend:
 		"In a question dialog, end each option you recommend with `(Recommended)`, and recommend one in every question with two or more options.",
 } as const;
@@ -177,7 +182,10 @@ function unrecommended(input: Record<string, unknown>, recommended: RegExp): boo
 	});
 }
 
-/** What a denial adds to `rewrite`: the way through for a rebase or force-push the user asked for. */
+/** The rules whose denial adds `ASKED`. */
+const ASKABLE: ReadonlySet<Rule> = new Set<Rule>(["rewrite", "noVerify", "globalInstall", "tempClone"]);
+
+/** The way through a denial, for a command the user asked for. */
 const ASKED = ` If the user asked for this in their own words, prefix the command with \`${USER_ASKED}\`.`;
 
 /** A tool call as Claude Code, Codex, and Antigravity hand it to a `PreToolUse` hook. */
@@ -210,7 +218,7 @@ export function broken(call: ToolCall): string[] {
 	}
 	return (Object.keys(RULES) as Rule[])
 		.filter((key) => found.has(key))
-		.map((key) => (key === "rewrite" ? RULES[key] + ASKED : RULES[key]));
+		.map((key) => (ASKABLE.has(key) ? RULES[key] + ASKED : RULES[key]));
 }
 
 type Rule = keyof typeof RULES;
@@ -223,20 +231,27 @@ export function checkoutRoot(cwd: string): string {
 	}
 }
 
-/** Check each simple command in a shell command line, following `sh -c` into its script, which inherits `inherited`. */
-function shell(line: string, found: Set<Rule>, inherited: ReadonlySet<string> = new Set()) {
+/**
+ * Check each simple command in a shell command line, following `sh -c` into its script, which inherits `inherited`
+ * and follows a `cd` to `entered`, if any. Only a `cd` right before a command tells where it runs: following one any
+ * further would take subshells, `cd -`, and `popd` too.
+ */
+function shell(line: string, found: Set<Rule>, inherited: ReadonlySet<string> = new Set(), entered = "") {
 	for (const simple of simpleCommands(line)) {
 		const env = new Set(inherited);
 		const wrappers = new Set<string>();
 		const { argv } = unwrap(simple.argv, { env, wrappers });
+		const cwd = entered;
+		entered = programName(argv[0] ?? "") === "cd" ? (argv[1] ?? "") : "";
 		const script = shellScript(argv);
 		if (script !== undefined) {
-			shell(script, found, env);
+			shell(script, found, env, cwd);
 			continue;
 		}
 		const [name, ...args] = argv;
 		if (name === undefined) continue;
 		const program = programName(name);
+		const asked = env.has(USER_ASKED);
 		const help = (...flags: string[]) => args.some((arg) => ["--help", "-h", ...flags].includes(arg));
 		if (["pkill", "killall"].includes(program)) {
 			if (!help()) found.add("pkill");
@@ -244,11 +259,91 @@ function shell(line: string, found: Set<Rule>, inherited: ReadonlySet<string> = 
 			if (!help("--version", "-V")) found.add("load");
 		} else if (program === "gh") {
 			if (help()) continue;
-			if (!env.has(USER_ASKED) && ghJobLogs(args)) found.add("ghJobLogs");
+			if (!asked && ghJobLogs(args)) found.add("ghJobLogs");
 			// `xargs` reads the redirected stdin itself, for arguments.
 			if (!wrappers.has("xargs") && ghIgnoresStdin(args, simple.stdin)) found.add("ghBodyFile");
-		} else if (program === "git") git(args, env.has(USER_ASKED), found);
+			if (!asked && args[0] === "repo" && args[1] === "clone" && clonesToTemp(args.slice(2), cwd))
+				found.add("tempClone");
+		} else if (program === "git") git(args, asked, found, cwd);
+		else if (!asked && !help() && installsGlobally(program, args)) found.add("globalInstall");
 	}
+}
+
+/** Options of the package managers below that take the next word and can precede a subcommand. */
+const INSTALL_VALUE_OPTIONS = new Set(
+	`-c -C -j -o -t -w -x --cache --config --config-file --disablerepo --enablerepo --experimental-features
+	--extra-experimental-features --location --max-jobs --prefix --profile --registry --repo --setopt
+	--target-release --workspace`.split(/\s+/),
+);
+
+/** A package manager's `args` from its first word that is neither an option nor an option's value. */
+function pastOptions(program: string, args: string[]): string[] {
+	let i = 0;
+	while (args[i]?.startsWith("-")) {
+		// Nix's `--option` takes a name and a value, and apt's one word.
+		if (args[i] === "--option") i += program === "nix" ? 3 : 2;
+		else i += INSTALL_VALUE_OPTIONS.has(args[i]!) ? 2 : 1;
+	}
+	return args.slice(i);
+}
+
+/** Whether a package manager's command installs or upgrades packages outside any repository. */
+function installsGlobally(program: string, args: string[]): boolean {
+	if (/^python[\d.]*$/.test(program) && args[0] === "-m" && args[1] === "pip")
+		return installsGlobally("pip", args.slice(2));
+	const [sub = "", ...rest] = pastOptions(program, args);
+	switch (program) {
+		case "apt":
+		case "apt-get":
+			return ["install", "upgrade", "dist-upgrade", "full-upgrade"].includes(sub);
+		case "dnf":
+			return ["install", "upgrade"].includes(sub);
+		case "brew":
+			return ["install", "reinstall", "upgrade"].includes(sub);
+		case "npm": {
+			const global = args.some(
+				(arg, i) =>
+					["-g", "--global", "--location=global"].includes(arg) || (arg === "--location" && args[i + 1] === "global"),
+			);
+			return global && ["install", "i", "add"].includes(sub);
+		}
+		case "pip":
+		case "pip3":
+			return sub === "install" && rest.includes("--user");
+		case "nix":
+			return sub === "profile" && ["install", "add", "upgrade"].includes(pastOptions(program, rest)[0] ?? "");
+	}
+	return false;
+}
+
+/**
+ * A system temp directory, or a path in one, by its usual paths or the variables naming it. PowerShell's may be
+ * followed by anything, since the parser drops an unquoted backslash.
+ */
+const TEMP =
+	/^(\/(private\/|var\/)?tmp(\/|$)|\$(TMPDIR|TEMP|TMP)(\/|$)|\$\{(TMPDIR|TEMP|TMP)(:?-[^}]*)?\}|%(TEMP|TMP)%|(?i:\$env:(TEMP|TMP)))/;
+
+/** `path` as a shell in `cwd` reads it, where an absolute path, a variable, `~`, or a drive starts afresh. */
+function within(cwd: string, path: string): string {
+	return posix.normalize(cwd === "" || /^([/$%~]|[A-Za-z]:)/.test(path) ? path : `${cwd}/${path}`);
+}
+
+/** `git clone` and `gh repo clone` options that take the next word. */
+const CLONE_VALUE_OPTIONS = new Set(
+	`-b -c -j -o -u --branch --bundle-uri --config --depth --filter --jobs --origin --ref-format --reference
+	--reference-if-able --revision --separate-git-dir --server-option --shallow-exclude --shallow-since --template
+	--upload-pack --upstream-remote-name`.split(/\s+/),
+);
+
+/** Whether the clone `args` describe, run from `cwd`, lands in a system temp directory. */
+function clonesToTemp(args: string[], cwd: string): boolean {
+	const positionals: string[] = [];
+	for (let i = 0; i < args.length; i++) {
+		if (CLONE_VALUE_OPTIONS.has(args[i]!)) i++;
+		else if (!args[i]!.startsWith("-")) positionals.push(args[i]!);
+	}
+	const [source, destination = "."] = positionals;
+	return source !== undefined && TEMP.test(within(cwd, destination));
 }
 
 function ghJobLogs(args: string[]): boolean {
@@ -291,14 +386,19 @@ function ghIgnoresStdin(args: string[], stdin: SimpleCommand["stdin"]): boolean 
 /** Options of `git` itself that take the next word. */
 const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]);
 
-function git(argv: string[], asked: boolean, found: Set<Rule>) {
+function git(argv: string[], asked: boolean, found: Set<Rule>, cwd: string) {
 	let i = 0;
-	while (i < argv.length && argv[i]!.startsWith("-")) i += GIT_VALUE_OPTIONS.has(argv[i]!) ? 2 : 1;
+	while (i < argv.length && argv[i]!.startsWith("-")) {
+		if (argv[i] === "-C" && argv[i + 1] !== undefined) cwd = within(cwd, argv[i + 1]!);
+		i += GIT_VALUE_OPTIONS.has(argv[i]!) ? 2 : 1;
+	}
 	const [sub, ...args] = argv.slice(i);
 	// A help flag anywhere passes, even as an option's value: a missed nudge is cheaper than per-subcommand grammars.
 	if (argv.some((arg) => arg === "--help" || arg === "-h")) return;
 	if (sub === "push") push(args, asked, found);
-	else if (sub === "rebase") {
+	else if (sub === "clone") {
+		if (!asked && clonesToTemp(args, cwd)) found.add("tempClone");
+	} else if (sub === "rebase") {
 		if (!asked && !args.some((arg) => ["--abort", "--quit", "--show-current-patch"].includes(arg)))
 			found.add("rewrite");
 	} else if (sub === "pull") {
@@ -329,6 +429,8 @@ function push(args: string[], asked: boolean, found: Set<Rule>) {
 		refspecs.some((spec) => spec.startsWith("+")) ||
 		flags.some((flag) => /^(--force|--force-with-lease(=.*)?|--mirror|-[a-zA-Z]*f[a-zA-Z]*)$/.test(flag));
 	if (forced && !asked) found.add("rewrite");
+	// `-n` is `--dry-run` here, unlike `git commit`'s.
+	if (flags.includes("--no-verify") && !asked) found.add("noVerify");
 	const deleting = flags.some((flag) => flag === "--delete" || /^-[a-zA-Z]*d[a-zA-Z]*$/.test(flag));
 	const whole = flags.some((flag) => ["--all", "--branches", "--mirror"].includes(flag));
 	// `--tags` pushes every tag beside any refspecs given, which still need a `:`.

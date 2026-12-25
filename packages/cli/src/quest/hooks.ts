@@ -198,17 +198,29 @@ export function settingsPath(env: NodeJS.ProcessEnv = process.env): string {
 
 type Json = Record<string, unknown>;
 
-// Delegation follows the quest tree even when the checkout lacks the instruction stub used by other rules.
-function delegationDenied(cwd: string, input: unknown, env: NodeJS.ProcessEnv): boolean {
-	const target = isObject(input) && isObject(input.target) ? input.target : {};
-	if (!target.environmentId && !env.ANTIGRAVITY_CONVERSATION_ID) return false;
-	if ([target.providerInstanceId, target.model].every((field) => typeof field === "string" && field.trim() !== ""))
-		return false;
-	return existsSync(join(checkoutRoot(cwd), "quest", "README.md"));
+/** The option ids T3's providers name a model's effort by: Claude's, Codex's, and Antigravity's. */
+const EFFORT_OPTIONS = new Set(["effort", "reasoningEffort", "thought_level"]);
+
+/** Whether T3 target options, an object or a list of `{ id, value }`, run the child at `max`. */
+function maxEffort(options: unknown): boolean {
+	const entries = Array.isArray(options)
+		? options.filter(isObject).map(({ id, value }) => [id, value])
+		: Object.entries(isObject(options) ? options : {});
+	return entries.some(([id, value]) => EFFORT_OPTIONS.has(id as string) && value === "max");
 }
 
-const DELEGATION_REASON =
-	"Set both target.providerInstanceId and target.model when delegating remotely or from Antigravity.";
+/** Why a T3 `delegate_task` call is denied, or null to let it through. */
+function delegationDenied(cwd: string, input: unknown, env: NodeJS.ProcessEnv): string | null {
+	const target = isObject(input) && isObject(input.target) ? input.target : {};
+	// Delegation follows the quest tree even when the checkout lacks the instruction stub used by other rules.
+	const tree = existsSync(join(checkoutRoot(cwd), "quest", "README.md"));
+	if (maxEffort(target.options) && (tree || questRoot(cwd) !== null))
+		return "Never delegate at `max` effort; use a stronger model instead.";
+	if (!tree || (!target.environmentId && !env.ANTIGRAVITY_CONVERSATION_ID)) return null;
+	if ([target.providerInstanceId, target.model].every((field) => typeof field === "string" && field.trim() !== ""))
+		return null;
+	return "Set both target.providerInstanceId and target.model when delegating remotely or from Antigravity.";
+}
 
 /**
  * Set Quest's settings in `target`'s file: its hooks (in Antigravity's, its
@@ -520,8 +532,10 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				JSON.stringify({
 					hookSpecificOutput: { hookEventName: event, permissionDecision: "deny", permissionDecisionReason },
 				});
-			if (value.tool_name === (deps.codex ? CODEX_DELEGATE : CLAUDE_DELEGATE))
-				return delegationDenied(value.cwd, value.tool_input, deps.env) ? deny(DELEGATION_REASON) : "";
+			if (value.tool_name === (deps.codex ? CODEX_DELEGATE : CLAUDE_DELEGATE)) {
+				const reason = delegationDenied(value.cwd, value.tool_input, deps.env);
+				return reason === null ? "" : deny(reason);
+			}
 			const respond = (result: object | undefined) => {
 				const harness = deps.codex ? "codex" : "claude";
 				if (typeof value.session_id === "string" && isCachedRunawaySession(deps.env, harness, value.session_id))
@@ -609,9 +623,8 @@ export function agyHook(text: string, env: NodeJS.ProcessEnv = process.env, flus
 	if (value.hookEventName === "PreToolUse" && value.toolCall?.name === "call_mcp_tool") {
 		const args = value.toolCall.args;
 		if (!isObject(args) || args.ServerName !== "t3-code" || args.ToolName !== "delegate_task") return "";
-		return delegationDenied(value.cwd, args.Arguments, env)
-			? JSON.stringify({ decision: "deny", reason: DELEGATION_REASON })
-			: "";
+		const reason = delegationDenied(value.cwd, args.Arguments, env);
+		return reason === null ? "" : JSON.stringify({ decision: "deny", reason });
 	}
 	// Only a repository that uses Quest has its calls checked, or denied when they cannot be, and its sessions kept.
 	const root = questRoot(value.cwd);
