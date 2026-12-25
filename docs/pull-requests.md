@@ -454,6 +454,7 @@ the PR and usually take a hold:
 quest iterate 128            # add quest:active, printing a hold token
 quest iterate --takeover 128 # take a starter-held draft without editing its body
 quest iterate --takeover-ended 128 # take your own hold once its session is proven ended
+quest iterate --interrupt-queue 128 # take a PR the merge queue is testing, once the user asks to cancel its build
 quest iterate 128 <token> --hand-off # before giving the token to another session
 quest ready 128 <token>      # drop "Waiting" and mark it ready
 quest release 128 <token>    # hand it back
@@ -479,7 +480,9 @@ Sessions often share a GitHub account, so taking it prints a hold token: the
 ID of the timeline event that added the label. Every command refuses while a
 `quest:active` label it holds no token for is on the PR; a draft its starter still holds, one without a
 `## Waiting` section (unless `quest iterate --takeover` is passed); and a merged or closed PR, since a push after
-the merge brings the branch back. `quest release` alone works on a merged or
+the merge brings the branch back. `quest iterate` also refuses a PR its merge queue, GitHub's or `quest land`'s, is
+testing, since working on it cancels the build, unless a check on its head failed or, when the user asks to cancel
+the build, `--interrupt-queue` is passed. `quest release` alone works on a merged or
 closed PR, and counts a label already off the PR as released, with a warning. The refusal names the holder's label and
 age, never its token, so a refused session is not handed the means to carry
 on. That is a prompt to stop, not a lock: `quest status` still shows the token,

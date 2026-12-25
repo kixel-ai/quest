@@ -50,6 +50,8 @@ export interface TakeOptions {
 	takeover?: boolean;
 	/** Take only a hold whose session these prove ended. */
 	ended?: HoldEnds;
+	/** Take a PR its merge queue is testing, though working on it cancels that build. */
+	interruptQueue?: boolean;
 	/** Called with the PR's repository ID once it is held, or kept. */
 	taken?(repositoryId: number): void;
 }
@@ -59,7 +61,7 @@ export async function take(
 	pr: PullRequest,
 	token: string | null,
 	deps: GitHubDependencies,
-	{ takeover, ended, taken }: TakeOptions = {},
+	{ takeover, ended, interruptQueue, taken }: TakeOptions = {},
 ): Promise<Hold | null> {
 	const labels = new Labels(pr, deps);
 	let snapshot = await labels.read();
@@ -69,6 +71,7 @@ export async function take(
 		taken?.(snapshot.repositoryId);
 		return hold;
 	}
+	if (!interruptQueue) await untested(labels.github, pr, snapshot);
 	if (ended) {
 		const previous = await endedHold(snapshot, ended);
 		// Reread, since the lookup took time in which another session may have taken it.
@@ -99,10 +102,35 @@ export async function take(
 	return { label: ACTIVE_LABEL, token: ours.id };
 }
 
+/** Merge queue entry states in which GitHub is building or merging the PR, which removing it would throw away. */
+const TESTING = ["AWAITING_CHECKS", "MERGEABLE", "LOCKED"];
+
+/**
+ * Refuse a PR its queue is testing, whether the base's merge queue or `quest land`'s, since the push or disabled
+ * auto-merge that follows a hold cancels the build. One whose head already failed a check needs the fix instead.
+ */
+async function untested(github: GitHub, pr: PullRequest, snapshot: Snapshot): Promise<void> {
+	const { url, head, queueState, autoMerge } = snapshot;
+	const native = queueState !== null && TESTING.includes(queueState);
+	if (!native && !autoMerge) return;
+	const { checks } = await currentChecks(github, pr, head, await contexts(github, pr, head));
+	const own = (check: ObjectValue) => check.name === QUEUE_CHECK;
+	// `quest land` shows a pick it is building as this check in progress on the picked head.
+	if (!native && !checks.some((check) => own(check) && check.status === "IN_PROGRESS")) return;
+	if (checks.some((check) => !own(check) && classifyCheck(check).outcome === "failing")) return;
+	throw new Refusal(
+		`${url} head ${head} is testing in ${native ? `the merge queue (${queueState})` : "quest land's queue"}, and working on it now would cancel that build; ` +
+			`leave auto-merge on, push nothing, and run quest wait --land ${url}, then quest iterate ${url} if the queue drops it. ` +
+			`Only when the user explicitly asks to cancel the build, run quest iterate ${url} --interrupt-queue`,
+	);
+}
+
 /** The ended session behind the hold on `snapshot`, or a refusal saying why it cannot be proven ended. */
 async function endedHold(snapshot: Snapshot, ends: HoldEnds): Promise<EndedHold> {
 	const refuse = (why: string) =>
-		new Refusal(`${snapshot.url} was not taken over: ${why}, so taking over its hold is the user's choice`);
+		new Refusal(
+			`${snapshot.url} was not taken over: ${why}, so taking over its hold is the user's choice. Once they approve, run ${snapshot.labels.length > 0 ? `quest release ${snapshot.url} <token>, with the token quest status shows, then quest iterate ${snapshot.url}` : `quest iterate ${snapshot.url} --takeover`}`,
+		);
 	if (snapshot.held === null) throw refuse("no hold whose taking GitHub still lists is on it");
 	const [end] = await ends([snapshot.held]);
 	if (!("ended" in end!)) throw refuse(end!.unknown);
@@ -550,10 +578,13 @@ function open(snapshot: Snapshot): void {
 	}
 }
 
-/** Refuse a PR whose `## Caused by` description names a culprit without an allowed finder or reviewer name. */
+/** Refuse a PR whose `## Caused by` names a culprit in a form the records cannot read, giving the form to write. */
 function validCausedBy(snapshot: Snapshot): void {
 	const problem = causedByRefused(snapshot.body);
-	if (problem !== null) throw new Refusal(`${snapshot.url}: ${problem}`);
+	if (problem !== null)
+		throw new Refusal(
+			`${snapshot.url}: ${problem}. Write each culprit as "- [owner/repo#N](https://github.com/owner/repo/pull/N) - what it got wrong (found by check; severity medium)" with quest pr edit, then rerun this command`,
+		);
 }
 
 /** Refuse a PR whose `## Decisions` still holds an `AFK (unsure):` item, which waits on the maintainer. */
@@ -574,7 +605,7 @@ function unheld(snapshot: Snapshot, mine: string | undefined, now: number, takeo
 	if (other !== undefined) throw new Refusal(holder(snapshot, other, now));
 	if (mine === undefined && !takeover && starterHeld(snapshot)) {
 		throw new Refusal(
-			`${snapshot.url} is a draft its starter still holds: its body has no ## Waiting section, so taking it over is the user's choice`,
+			`${snapshot.url} is a draft its starter still holds: its body has no ## Waiting section, so taking it over is the user's choice. If its session ended, run quest iterate ${snapshot.url} --takeover-ended; once the user approves or your own delegate finished, run quest iterate ${snapshot.url} --takeover`,
 		);
 	}
 }
@@ -585,17 +616,19 @@ function held(snapshot: Snapshot, token: string): string {
 	if (!event?.label) throw new Refusal(unknown(snapshot, token));
 	if (!snapshot.labels.includes(event.label)) {
 		throw new Refusal(
-			`${event.label} is off ${snapshot.url} since ${token} added it, so this session no longer holds it`,
+			`${event.label} is off ${snapshot.url} since ${token} added it, so this session no longer holds it; run quest iterate ${snapshot.url} to take it again`,
 		);
 	}
 	if (heldToken(snapshot, event.label) !== token) {
-		throw new Refusal(`${event.label} was added to ${snapshot.url} again after ${token}, so another session holds it`);
+		throw new Refusal(
+			`${event.label} was added to ${snapshot.url} again after ${token}, so another session holds it; stop and report it. If that session ended, run quest iterate ${snapshot.url} --takeover-ended`,
+		);
 	}
 	return event.label;
 }
 
 function unknown(snapshot: Snapshot, token: string): string {
-	return `${token} is not an event that added a label to ${snapshot.url} among its last 100`;
+	return `${token} is not an event that added a label to ${snapshot.url} among its last 100; pass the token quest iterate printed, or run quest iterate ${snapshot.url} without one to take it`;
 }
 
 /**
@@ -606,7 +639,7 @@ function unknown(snapshot: Snapshot, token: string): string {
 function holder(snapshot: Snapshot, label: string, now: number): string {
 	const added = latestHold(snapshot.events, label);
 	const since = added ? `, added ${ago(now, added.time)}` : "";
-	return `${snapshot.url} is held by ${label}${since}, so stop and report it; taking over a stale hold is the user's choice`;
+	return `${snapshot.url} is held by ${label}${since}, so stop and report it; taking over a stale hold is the user's choice. If its session ended, run quest iterate ${snapshot.url} --takeover-ended`;
 }
 
 /** One PR's labels on GitHub. */

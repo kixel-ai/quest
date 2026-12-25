@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { parseHostLogEntry } from "@kixel-ai/quest-core";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { admission } from "../src/ci/admission";
+import { repeated, worktree } from "../src/ci/failures";
 import {
 	admit,
 	blocked,
@@ -1131,6 +1132,122 @@ test("automatic metrics errors preserve the command's outcome", async () => {
 	} finally {
 		stderr.mockRestore();
 	}
+});
+
+describe("a command that keeps failing", () => {
+	/** A checkout with one commit, and state of its own. */
+	function checkout() {
+		outermost();
+		for (const name of ["CI", "GITHUB_ACTIONS", "GITHUB_EVENT_NAME", "QUEST_LAND_BASE", "QUEST_GATE_CONTEXT"])
+			stubEnv(name, undefined);
+		const dir = tempDir();
+		const git = (...args: string[]) => {
+			const config = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+			const { status, stdout } = spawnSync("git", ["-C", dir, ...config, ...args], { encoding: "utf8" });
+			expect(status).toBe(0);
+			return stdout.trim();
+		};
+		git("init", "-q");
+		writeFileSync(join(dir, "a"), "1");
+		git("add", "a");
+		git("commit", "-qm", "a");
+		return { dir, git };
+	}
+
+	test("identifies the checkout's content, whether or not it is committed, without touching it", () => {
+		const { dir, git } = checkout();
+		expect(worktree(dir)).toBe(git("rev-parse", "HEAD^{tree}"));
+		writeFileSync(join(dir, "a"), "2");
+		writeFileSync(join(dir, "new"), "1");
+		const [before, objects] = [git("status", "--porcelain"), git("count-objects")];
+		const changed = worktree(dir);
+		expect(git("status", "--porcelain")).toBe(before);
+		expect(git("count-objects")).toBe(objects);
+		git("add", "-A");
+		git("commit", "-qm", "b");
+		expect(changed).toBe(git("rev-parse", "HEAD^{tree}"));
+		expect(worktree(dir)).toBe(changed);
+		expect(worktree(tempDir())).toBeNull();
+	});
+
+	test("sees an edit that keeps the size and time the index recorded", () => {
+		const { dir, git } = checkout();
+		// Git compares the change time too, which a test cannot set.
+		git("config", "core.trustctime", "false");
+		const write = (text: string) => {
+			writeFileSync(join(dir, "a"), text);
+			utimesSync(join(dir, "a"), 1000, 1000);
+		};
+		write("2");
+		git("add", "a");
+		utimesSync(join(dir, ".git", "index"), 1000, 1000);
+		const before = worktree(dir);
+		write("3");
+		expect(worktree(dir)).not.toBe(before);
+	});
+
+	test("notes each unchanged retry, every third same exit, and nothing after a success", async () => {
+		stubEnv("XDG_STATE_HOME", tempDir());
+		const command = ["cargo", "test", "secret"];
+		const fail = (tree: string | null, exit = 1, directory = "/w", argv = command) =>
+			repeated(argv, directory, tree, exit);
+		expect(await fail("A")).toBeUndefined();
+		// Another directory or command counts on its own.
+		expect(await fail("A", 1, "/other")).toBeUndefined();
+		expect(await fail("A", 1, "/w", ["cargo", "test"])).toBeUndefined();
+		expect(await fail("A", 2)).toContain("failed 2 times in a row with no change");
+		expect(await fail("B", 2)).toBeUndefined();
+		expect(await fail("C", 2)).toContain("failed 3 times in a row with exit status 2");
+		expect(await fail("D", 2)).toBeUndefined();
+		expect(await fail("D", 0)).toBeUndefined();
+		expect(await fail("D", 2)).toBeUndefined();
+		// `quest test` tells a task's units apart by their environment alone.
+		for (const unit of ["one", "two"]) {
+			stubEnv("QUEST_UNITS", unit);
+			expect(await fail("D", 2)).toBeUndefined();
+		}
+		stubEnv("QUEST_UNITS", undefined);
+		// Outside a checkout nothing shows whether anything changed.
+		for (const notice of [undefined, undefined, expect.stringContaining("exit status")])
+			expect(await fail(null, 1, "/plain")).toEqual(notice);
+		const log = readFileSync(join(process.env.XDG_STATE_HOME!, "quest", "gate", "failures.json"), "utf8");
+		expect(log).not.toContain("secret");
+	});
+
+	test.if(process.platform === "linux")("counts under TMPDIR where the state directory cannot be written", async () => {
+		const state = join(tempDir(), "file");
+		writeFileSync(state, "");
+		stubEnv("TMPDIR", tempDir());
+		stubEnv("XDG_STATE_HOME", state);
+		expect(await repeated(["x"], "/w", "A", 1)).toBeUndefined();
+		expect(await repeated(["x"], "/w", "A", 1)).toContain("failed 2 times");
+	});
+
+	test("concurrent failures all count", async () => {
+		stubEnv("XDG_STATE_HOME", tempDir());
+		await Promise.all(Array.from({ length: 8 }, () => repeated(["x"], "/w", "A", 1)));
+		expect(await repeated(["x"], "/w", "A", 1)).toContain("failed 9 times");
+	});
+
+	test("the gate prints the notice across processes, keeps the exit status, and stays quiet in CI", () => {
+		const { dir } = checkout();
+		const attempt = (env: NodeJS.ProcessEnv = {}) =>
+			spawnSync(process.execPath, [config, bin, "gate", process.execPath, "-e", "process.exit(7)"], {
+				cwd: dir,
+				encoding: "utf8",
+				env: { ...process.env, ...env },
+			});
+		const [first, ci, second] = [attempt(), attempt({ CI: "true" }), attempt()];
+		expect([first.status, ci.status, second.status]).toEqual([7, 7, 7]);
+		expect(first.stderr + ci.stderr).not.toContain("in a row");
+		expect(second.stderr).toContain("quest gate: this command has failed 2 times in a row with no change");
+		writeFileSync(join(dir, "a"), "2");
+		expect(attempt().stderr).toContain("failed 3 times in a row with exit status 7");
+		writeFileSync(join(process.env.XDG_STATE_HOME!, "quest", "gate", "failures.json"), "{");
+		const broken = attempt();
+		expect(broken.status).toBe(7);
+		expect(broken.stderr).toContain("cannot track repeated failures");
+	});
 });
 
 test("gate admit waits for coordinator admission without launching a process", async () => {

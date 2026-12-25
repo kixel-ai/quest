@@ -35,6 +35,7 @@ claim: commits(first: 1) { nodes { commit { oid } } }`;
 const FIELDS = `{
 	${HOLD_FIELDS}
 	id url state updatedAt baseRefName baseRefOid headRefName headRefOid mergeStateStatus reviewDecision isMergeQueueEnabled isInMergeQueue
+	mergeQueueEntry { state } autoMergeRequest { enabledAt }
 	isCrossRepository viewerDidAuthor viewerCanLabel
 }`;
 
@@ -73,6 +74,10 @@ export interface Snapshot {
 	queue: boolean;
 	/** Whether the PR is in its base's merge queue. */
 	queued: boolean;
+	/** Its merge queue entry's state, such as `AWAITING_CHECKS`, or null outside a merge queue. */
+	queueState: string | null;
+	/** Whether auto-merge is on, which also queues it for `quest land`. */
+	autoMerge: boolean;
 	/** The viewer authored this fork PR and cannot edit its labels. */
 	forkAuthorWithoutLabels: boolean;
 	/** The hold labels on the PR. */
@@ -138,6 +143,8 @@ function snapshotOf(row: ObjectValue): Snapshot {
 		unapproved: lacksApproval(row.reviewDecision),
 		queue: row.isMergeQueueEnabled === true,
 		queued: row.isInMergeQueue === true,
+		queueState: row.mergeQueueEntry == null ? null : string(object(row.mergeQueueEntry).state),
+		autoMerge: row.autoMergeRequest != null,
 		forkAuthorWithoutLabels:
 			row.isCrossRepository === true && row.viewerDidAuthor === true && row.viewerCanLabel === false,
 		labels: array(object(row.labels).nodes)

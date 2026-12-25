@@ -3,10 +3,7 @@
 // owns the command's descendants until they stop (see sys/supervise.ts).
 import { spawnSync } from "node:child_process";
 import {
-	accessSync,
-	constants,
 	existsSync,
-	mkdirSync,
 	readdirSync,
 	readFileSync,
 	readlinkSync,
@@ -15,16 +12,17 @@ import {
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
-import { availableParallelism, cpus, freemem, hostname, tmpdir, totalmem } from "node:os";
+import { availableParallelism, cpus, freemem, hostname, totalmem } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type GateWaited, isCommandName, programName, UNMEASURED, unwrap, type WaitReason } from "@kixel-ai/quest-core";
-import { envSessions, logDirectory, logWait } from "../pr/waits";
+import { envSessions, logWait } from "../pr/waits";
 import { cancelled, type Interrupts, interrupts } from "../sys/interrupt";
-import { privateDirectory } from "../sys/state-io";
 import { alive, CANCEL_GRACE, currentOwner, type Owner, scopeUnit, stopScope, supervise } from "../sys/supervise";
-import { gateSource, isoTime, logHostRun } from "../telemetry/host-runs";
+import { gateContext, gateSource, isoTime, logHostRun } from "../telemetry/host-runs";
 import { hostMetricsConsent, warnHostMetrics } from "../telemetry/telemetry-config";
+import { repeated, worktree } from "./failures";
+import { gateDirectory } from "./gate-directory";
 
 /** How often a waiting gate checks its place and the host's memory. */
 export const POLL_MS = 250;
@@ -80,8 +78,7 @@ function pidNamespace(): string | undefined {
 
 /**
  * A line of tickets, one file each, shared by one user's processes on one host. It is named for the host, since a home
- * directory may be shared between machines, and for the PID namespace (see `pidNamespace`). A sandbox that cannot write
- * the user's state directory shares a line under the temporary directory instead.
+ * directory may be shared between machines, and for the PID namespace (see `pidNamespace`).
  */
 export class Line {
 	readonly directory: string;
@@ -102,15 +99,7 @@ export class Line {
 		this.#lifetime = lifetime;
 		const namespace = pidNamespace();
 		const host = namespace === undefined ? hostname() : `${hostname()}-pid${namespace}`;
-		const directory = join(logDirectory("gate", env), name, host);
-		try {
-			mkdirSync(directory, { recursive: true, mode: 0o700 });
-			accessSync(directory, constants.W_OK | constants.X_OK);
-			this.directory = directory;
-		} catch {
-			const root = privateDirectory(join(tmpdir(), `quest-gate-${process.getuid?.() ?? "user"}`));
-			this.directory = privateDirectory(join(root, `${name}-${host}`));
-		}
+		this.directory = gateDirectory([name, host], env);
 	}
 
 	/** Every live ticket, in order, after clearing the others and stopping what their dead owners left running. */
@@ -390,6 +379,8 @@ interface Observed {
 	admitted?: number;
 	waitReason?: WaitReason;
 	waited: GateWaited;
+	/** The checkout the command started on, unless repeated failures go untracked. */
+	tree?: string | null;
 }
 
 /** Run from the CLI. A cancelled command reports its cancellation, and an expired one exits 124. */
@@ -448,6 +439,15 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 		await consent(() => logHostRun(logged, now, process.env)).catch(warnHostMetrics);
 	}
 	if (failure !== undefined) throw failure;
+	// A command cancelled for another reason than its deadline neither passed nor failed.
+	if (observed.tree !== undefined && (!cancel.signal.aborted || cancel.signal.reason === EXPIRED)) {
+		try {
+			const notice = await repeated(command, directory, observed.tree, status);
+			if (notice !== undefined) process.stderr.write(`quest gate: ${notice}\n`);
+		} catch (error) {
+			process.stderr.write(`quest gate: cannot track repeated failures: ${message(error)}\n`);
+		}
+	}
 	return status;
 }
 
@@ -485,6 +485,8 @@ async function gated(
 			release = () => line.release(ticket);
 			observed.admitted = Date.now();
 			timeout ??= DEFAULT_TIMEOUT;
+			// CI runs each command once, with nobody to advise.
+			if (gateContext(process.env) === undefined) observed.tree = worktree(process.cwd());
 		}
 		if (timeout !== undefined) deadline = setTimeout(() => stop(EXPIRED), timeout);
 		const env: NodeJS.ProcessEnv = { ...process.env, [ADMITTED]: "1" };

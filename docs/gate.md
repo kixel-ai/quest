@@ -83,6 +83,18 @@ also passes through a 124 the command returns. At expiry, or when the gate's
 parent exits, the gate asks the command to stop and kills what remains two
 seconds later. Windows ends the job at once.
 
+## Repeated failures
+
+When the same command fails again in the same directory, an outermost gate may
+print a notice on stderr advising to rethink the approach: on every repeat
+with no change to the Git checkout, untracked files included, and otherwise on
+every third failure in a row with the same exit status. A success or CI prints
+none, and the notice never changes the exit status or blocks a run. The
+counts live in `$XDG_STATE_HOME/quest/gate/failures.json`, keyed by a hash of
+the directory, command, and `quest test` unit, so they outlast a session's
+compaction. A caller that cannot write there uses the temporary directory, as
+for tickets.
+
 ## Cancellation and descendants
 
 Once the command exits, the gate kills any descendant still running, so a build

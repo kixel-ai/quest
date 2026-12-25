@@ -428,7 +428,7 @@ class FakePull {
 	}
 
 	entry(): ObjectValue {
-		return { headCommit: { oid: MERGE_GROUP }, pullRequest: { headRefOid: this.head } };
+		return { state: "QUEUED", headCommit: { oid: MERGE_GROUP }, pullRequest: { headRefOid: this.head } };
 	}
 }
 
@@ -601,6 +601,84 @@ describe("taking a PR", () => {
 		expect(pull.writes).toEqual([]);
 	});
 
+	const failed = { __typename: "CheckRun", name: "Lint", status: "COMPLETED", conclusion: "FAILURE" };
+	const landing = (status: string) => ({ __typename: "CheckRun", name: "quest queue", status, conclusion: null });
+
+	test("refuses a PR its merge queue is testing until a check on its head fails or the user cancels the build", async () => {
+		for (const state of ["AWAITING_CHECKS", "MERGEABLE", "LOCKED"]) {
+			const pull = new FakePull();
+			pull.queueEntry = { state };
+			const message = await refused(take(PR, null, pull.deps()));
+			expect(message).toContain(`testing in the merge queue (${state})`);
+			expect(message).toContain(`quest wait --land ${URL_}`);
+			expect(message).toContain(`quest iterate ${URL_} --interrupt-queue`);
+			expect(pull.writes).toEqual([]);
+			pull.checks = [failed];
+			expect(await take(PR, null, pull.deps())).not.toBeNull();
+		}
+		const pull = new FakePull();
+		pull.queueEntry = { state: "AWAITING_CHECKS" };
+		expect(await take(PR, null, pull.deps(), { interruptQueue: true })).not.toBeNull();
+		for (const state of ["QUEUED", "UNMERGEABLE"]) {
+			const waiting = new FakePull();
+			waiting.queueEntry = { state };
+			expect(await take(PR, null, waiting.deps())).not.toBeNull();
+		}
+	});
+
+	test("refuses a PR quest land is testing, not one merely armed, waiting, or dropped", async () => {
+		const armed = (checks: ObjectValue[]) =>
+			Object.assign(new FakePull(), { autoMerge: { enabledAt: "2026-10-21T12:00:00Z" } as ObjectValue | null, checks });
+		const testing = armed([landing("IN_PROGRESS")]);
+		expect(await refused(take(PR, null, testing.deps()))).toContain("testing in quest land's queue");
+		expect(testing.writes).toEqual([]);
+		const dropped = { ...landing("COMPLETED"), conclusion: "FAILURE" };
+		for (const checks of [[], [landing("QUEUED")], [dropped], [landing("IN_PROGRESS"), failed]])
+			expect(await take(PR, null, armed(checks).deps())).not.toBeNull();
+		// Its check outlives a pick someone disarmed until the watcher's next pass.
+		testing.autoMerge = null;
+		expect(await take(PR, null, testing.deps())).not.toBeNull();
+	});
+
+	test("CLI refuses a PR under test with exit 3, and takes it with --interrupt-queue", async () => {
+		const pull = new FakePull();
+		pull.queueEntry = { state: "AWAITING_CHECKS" };
+		stubEnv("GH_TOKEN", "token");
+		stubGlobal("fetch", pull.deps().fetch);
+		const out: Output = { stdout: () => {}, stderr: () => {} };
+		try {
+			expect(await main(["iterate", URL_], out)).toBe(3);
+			expect(await main(["iterate", URL_, "token", "--interrupt-queue"], out)).toBe(2);
+			expect(pull.writes).toEqual([]);
+			expect(await main(["iterate", URL_, "--interrupt-queue"], out)).toBe(0);
+			expect(pull.writes).toEqual(["add quest:active"]);
+		} finally {
+			unstubAllEnvs();
+			unstubAllGlobals();
+		}
+	});
+
+	test("refusals name the command that recovers", async () => {
+		const draft = Object.assign(new FakePull(), { draft: true });
+		const starter = await refused(take(PR, null, draft.deps()));
+		expect(starter).toContain(`quest iterate ${URL_} --takeover-ended`);
+		expect(starter).toMatch(/--takeover$/);
+		const unproven = { ended: async () => [{ unknown: "nobody knows" }] };
+		expect(await refused(take(PR, null, draft.deps(), unproven))).toContain(`quest iterate ${URL_} --takeover`);
+		const held = new FakePull();
+		const token = held.label("quest:active")!;
+		expect(await refused(take(PR, null, held.deps()))).toContain(`quest iterate ${URL_} --takeover-ended`);
+		expect(await refused(take(PR, null, held.deps(), unproven))).toContain(`quest release ${URL_} <token>`);
+		held.labels = [];
+		expect(await refused(take(PR, token, held.deps()))).toContain(`run quest iterate ${URL_} to take it again`);
+		const uncaused = new FakePull();
+		uncaused.body = "## Caused by\n\n- [o/r#1](https://github.com/o/r/pull/1) - broke it";
+		const message = await refused(finish(PR, null, uncaused.deps(), clean));
+		const template = /"(- \[owner[^"]*)"/.exec(message)![1]!;
+		uncaused.body = `## Caused by\n\n${template.replaceAll("#N", "#1")}`;
+		expect(await finish(PR, null, uncaused.deps(), clean)).toBeNull();
+	});
+
 	test("refuses a merged or closed PR", async () => {
 		for (const state of ["MERGED", "CLOSED"]) {
 			const pull = new FakePull();
@@ -658,6 +736,9 @@ describe("taking a PR", () => {
 			stubEnv("QUEST_INGEST_URL", "https://kixel.example");
 			stubEnv("QUEST_INGEST_TOKEN", "secret");
 			stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+			// The developer's own configuration may hold a query token.
+			stubEnv("XDG_CONFIG_HOME", tempDir());
+			stubEnv("QUEST_QUERY_TOKEN", undefined);
 			stubGlobal("fetch", (async (input: string | URL | Request, init?: RequestInit) => {
 				const url = String(input);
 				if (!url.startsWith("https://kixel.example")) return github(input, init);

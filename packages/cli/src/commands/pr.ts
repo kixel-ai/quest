@@ -207,7 +207,8 @@ export function registerIterate(cli: Cli): void {
 			"Take a PR before pushing to it, such as to settle its decisions or fix CI and review findings, and " +
 				"print a hold token to pass to quest ready and quest release. Given the token of a hold this session " +
 				"has, it keeps that hold. --takeover-ended prints the previous session and host, or refuses with why " +
-				"it cannot prove that session ended. The author of a fork PR who cannot set labels proceeds without " +
+				"it cannot prove that session ended. Refuses a PR its merge queue is testing, unless a check on its head " +
+				"failed or --interrupt-queue is given. The author of a fork PR who cannot set labels proceeds without " +
 				"a token, as a notice on stderr says.\n\n" +
 				`${OWNERSHIP}`,
 		)
@@ -215,15 +216,18 @@ export function registerIterate(cli: Cli): void {
 		.argument("[token]", "Hold token this session already has")
 		.option("--takeover", "Take a starter-held draft (no ## Waiting) without editing its body")
 		.option("--takeover-ended", "Take a hold of yours only if its session is proven to have ended")
+		.option("--interrupt-queue", "Take a PR its merge queue is testing; only when the user asks to cancel that build")
 		.option("--hand-off", "Keep the hold for the session you are about to give its token to")
 		.action(
 			(
 				value: string,
 				token: string | undefined,
-				options: { takeover?: boolean; takeoverEnded?: boolean; handOff?: boolean },
+				options: { takeover?: boolean; takeoverEnded?: boolean; interruptQueue?: boolean; handOff?: boolean },
 			) => {
 				if ((options.takeover || options.takeoverEnded) && token !== undefined)
 					throw new InputError("--takeover cannot be combined with a hold token");
+				if (options.interruptQueue && token !== undefined)
+					throw new InputError("--interrupt-queue cannot be combined with a hold token");
 				if (options.takeover && options.takeoverEnded)
 					throw new InputError("--takeover cannot be combined with --takeover-ended");
 				if (options.handOff && token === undefined) throw new InputError("--hand-off needs the hold token");
@@ -233,6 +237,7 @@ export function registerIterate(cli: Cli): void {
 					hold: await writes.hold(pull, token ?? null, {
 						takeover: options.takeover,
 						ended: options.takeoverEnded ? ends : undefined,
+						interruptQueue: options.interruptQueue,
 						taken: (id) => (repositoryId = id),
 					}),
 				}));
