@@ -1,27 +1,32 @@
 // The rules `quest hook` checks on a shell call or question dialog.
 
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { broken, CHECKED_CONTEXT, RULES, USER_ASKED } from "../src/quest/rules";
+import { broken as brokenIn, CHECKED_CONTEXT, pinPush, RULES, type ToolCall, USER_ASKED } from "../src/quest/rules";
 import { CONTEXT } from "../src/quest/skills";
+import { initRepository, tempDir } from "./fixture";
 
 const askable = (rule: string) =>
 	`${rule} If the user asked for this in their own words, prefix the command with \`${USER_ASKED}\`.`;
 const DENIED_REWRITE = askable(RULES.rewrite);
+/** Outside any repository, where the default branch falls back to `main`. */
+const outside = tempDir();
+const broken = (call: ToolCall) => brokenIn(call, outside);
 const bash = (command: string) => broken({ tool: "Bash", input: { command } });
 
 test.each([
 	"git push",
 	"git push origin",
-	"git push origin main",
+	"git push origin feature",
 	"git push -u origin feature",
 	"git -C repo push origin refs/heads/a:refs/heads/a feature",
-	"direnv exec . git push origin main",
-	"bash -c 'git push origin main'",
+	"direnv exec . git push origin feature",
+	"bash -c 'git push origin feature'",
 	"git push --tags origin feature",
-	"git push --repo origin main refs/heads/a:refs/heads/a",
+	"git push --repo origin feature refs/heads/a:refs/heads/a",
 ])("a push without an explicit refspec is blocked: %s", (command) => {
 	expect(bash(command)).toEqual([RULES.refspec]);
 });
@@ -52,6 +57,161 @@ test.each([
 ])("a force-push is blocked unless the user asked: %s", (command) => {
 	expect(bash(command)).toEqual([DENIED_REWRITE]);
 	expect(bash(`${USER_ASKED} ${command}`)).toEqual([]);
+});
+
+/** A repository on `branch` whose `origin` has `base` as its default branch, if any. */
+function repository(branch: string, base?: string): { dir: string; git: (...args: string[]) => string } {
+	const dir = initRepository();
+	const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" });
+	git("remote", "add", "origin", "https://example.com/a.git");
+	git("symbolic-ref", "HEAD", `refs/heads/${branch}`);
+	if (base !== undefined) git("symbolic-ref", "refs/remotes/origin/HEAD", `refs/remotes/origin/${base}`);
+	return { dir, git };
+}
+
+test.each([
+	"git push origin HEAD:trunk",
+	"git push origin HEAD:refs/heads/trunk",
+	"git push origin a:heads/trunk",
+	"git push origin refs/heads/trunk:refs/heads/trunk",
+	"git push origin refs/heads/a:refs/heads/a HEAD:trunk",
+	"git push --repo=origin HEAD:trunk",
+	"git push origin 'refs/heads/*:refs/heads/*'",
+	"git push origin 'refs/*:refs/*'",
+	"git push origin :",
+	"git push origin :trunk",
+	"git push origin --delete trunk",
+	"git push --all",
+	"git push --branches origin",
+	"git -C . push origin HEAD:trunk",
+	'git -C "$repo" push origin HEAD:trunk',
+	"bash -c 'git push origin HEAD:trunk'",
+	"git push",
+	"git push -u origin HEAD",
+	"git push origin trunk",
+])("a push to the repository's own default branch is blocked unless the user asked: %s", (command) => {
+	const { dir } = repository("trunk", "trunk");
+	const check = (command: string) => brokenIn({ tool: "Bash", input: { command } }, dir);
+	expect(check(command)).toEqual([askable(RULES.base)]);
+	expect(brokenIn({ tool: "run_command", input: { CommandLine: command, Cwd: dir } }, outside)).toEqual([
+		askable(RULES.base),
+	]);
+	expect(check(`${USER_ASKED} ${command}`)).toEqual([]);
+});
+
+test("a push to a branch that is not the default passes, judged by the repository the push runs in", () => {
+	const { dir } = repository("a", "trunk");
+	const other = repository("a", "develop").dir;
+	const check = (command: string) => brokenIn({ tool: "Bash", input: { command } }, dir);
+	for (const command of [
+		"git push origin HEAD:main",
+		"git push origin trunk:a",
+		"git push origin HEAD:refs/tags/trunk",
+		"git push origin 'refs/heads/quest/*:refs/heads/quest/*'",
+		"git push --tags",
+		`git -C '${other}' push origin HEAD:trunk`,
+	])
+		expect([command, check(command)]).toEqual([command, []]);
+	expect(check(`git -C '${other}' push origin HEAD:develop`)).toEqual([askable(RULES.base)]);
+	expect(check(`cd '${other}' && git push origin HEAD:develop`)).toEqual([askable(RULES.base)]);
+	// `main` is the default only where origin names none.
+	expect(bash("git push origin HEAD:main")).toEqual([askable(RULES.base)]);
+	expect(bash("git push --mirror")).toEqual([askable(RULES.base), DENIED_REWRITE]);
+	// An implicit push of the default from elsewhere is told both, so its explicit form is not tried next.
+	expect(check("cd src && git push origin trunk")).toEqual([RULES.refspec, askable(RULES.base)]);
+});
+
+test.each([
+	["git push", "git push origin @"],
+	["git push origin", "git push origin @"],
+	["git push -u origin HEAD", "git push -u origin @"],
+	["git push origin HEAD -u", "git push -u origin @"],
+	["git push origin quest/a", "git push origin @"],
+	["git push fork HEAD", "git push fork @"],
+	["git push 2>&1 | tail -5", "git push origin @ 2>&1 | tail -5"],
+	["git push && gh pr view", "git push origin @ && gh pr view"],
+	["  QUEST_DRAFT_CHECKPOINT=1 git push\n", "  QUEST_DRAFT_CHECKPOINT=1 git push origin @\n"],
+	["git push && git switch b", "git push origin @ && git switch b"],
+])("a leading push of the current branch passes and gets its refspec: %s", (command, pinned) => {
+	const { dir } = repository("quest/a");
+	expect(brokenIn({ tool: "Bash", input: { command } }, dir)).toEqual([]);
+	expect(pinPush(command, dir)).toEqual({
+		branch: "quest/a",
+		command: pinned.replace("@", "refs/heads/quest/a:refs/heads/quest/a"),
+	});
+});
+
+test.each([
+	"git -C . push",
+	"git --git-dir=.git push",
+	"git -c push.default=upstream push",
+	"GIT_DIR=../b/.git git push",
+	"cd ../b && git push",
+	"git switch b && git push",
+	"git checkout b; git push origin HEAD",
+	"git push && git switch b && git push",
+	"git push origin b",
+	"git push origin HEAD b",
+	'git push origin "HEAD"',
+	"git push $remote",
+	"git push origin $(git switch b)",
+	"git push -o ci.skip",
+	"(git push)",
+	"bash -c 'git push'",
+])("a push that could be of another branch still needs its refspec: %s", (command) => {
+	const { dir } = repository("a");
+	expect(brokenIn({ tool: "Bash", input: { command } }, dir)).toEqual([RULES.refspec]);
+	expect(brokenIn({ tool: "run_command", input: { CommandLine: command } }, dir)).toEqual([RULES.refspec]);
+});
+
+const tracks = (branch: string) => `[branch "a"]\nremote = origin\nmerge = refs/heads/${branch}\n`;
+const mode = (mode: string) => `[push]\ndefault = ${mode}\n`;
+test.each<[command: string, config: string, pinned: string | null]>([
+	["git push", tracks("a"), "git push origin"],
+	["git push", mode("simple") + tracks("a"), "git push origin"],
+	["git push", mode("current") + tracks("a"), "git push origin"],
+	["git push origin HEAD", mode("upstream") + tracks("a"), "git push origin"],
+	["git push", "[push]\nautoSetupRemote = true\n", "git push -u origin"],
+	["git push", tracks("main"), null],
+	["git push", mode("current") + tracks("main"), null],
+	["git push origin HEAD", mode("upstream") + tracks("main"), null],
+	["git push origin HEAD", tracks("contributor-head"), null],
+	["git push", mode("nothing"), null],
+	["git push", mode("matching"), null],
+	["git push origin HEAD", '[remote "origin"]\npush = refs/heads/*:refs/heads/x/*\n', null],
+	["git push", '[remote "origin"]\nmirror = true\n', null],
+	["git push", '[branch "a"]\nremote = up\n', "git push up"],
+	["git push", '[branch "a"]\nremote = up\n[remote]\npushDefault = fork\n', "git push fork"],
+	["git push", '[branch "a"]\npushRemote = mine\n[remote]\npushDefault = fork\n', "git push mine"],
+	["git push", '[branch "a"]\nremote = .\n', null],
+])(
+	"%s follows git's configuration, and needs a refspec where that changes the target: %j",
+	(command, config, pinned) => {
+		const { dir } = repository("a");
+		appendFileSync(join(dir, ".git", "config"), config);
+		expect(pinPush(command, dir)?.command ?? null).toBe(pinned && `${pinned} refs/heads/a:refs/heads/a`);
+		expect(brokenIn({ tool: "Bash", input: { command } }, dir)).toEqual(pinned === null ? [RULES.refspec] : []);
+	},
+);
+
+test("a push on a detached HEAD names no branch", () => {
+	const { dir, git } = repository("a");
+	git("commit", "-q", "--allow-empty", "-m", "a");
+	git("checkout", "-q", "--detach");
+	expect(pinPush("git push origin HEAD", dir)).toBeNull();
+});
+
+test("a pinned push reaches the branch's own name on a real remote", () => {
+	const { dir, git } = repository("a");
+	const remote = tempDir();
+	execFileSync("git", ["init", "-q", "--bare", remote]);
+	git("remote", "set-url", "origin", remote);
+	git("commit", "-q", "--allow-empty", "-m", "a");
+	const { command } = pinPush("git push -q -u origin HEAD", dir)!;
+	git(...command.split(" ").slice(1));
+	const refs = execFileSync("git", ["-C", remote, "for-each-ref", "--format=%(refname)"], { encoding: "utf8" });
+	expect(refs.trim()).toBe("refs/heads/a");
+	expect(git("config", "branch.a.merge").trim()).toBe("refs/heads/a");
 });
 
 test("a rebase is blocked unless the user asked, or it ends one", () => {
@@ -242,14 +402,14 @@ test("a command substitution's commands are checked, and quoted text runs nothin
 	expect(bash("x=`pkill vite`")).toEqual([RULES.pkill]);
 	expect(bash("echo 'git rebase origin/main' # git rebase")).toEqual([]);
 	expect(bash("cat <<'EOF'\ngit rebase origin/main\nEOF")).toEqual([]);
-	expect(bash("git commit -m 'pkill'; git push origin main")).toEqual([RULES.refspec]);
+	expect(bash("git commit -m 'pkill'; git push origin a")).toEqual([RULES.refspec]);
 	// ANSI-C quoting escapes its quote, so a later command is still read as one.
 	expect(bash("git commit -m $'don\\'t' && git push --force origin a:a")).toEqual([DENIED_REWRITE]);
 	// Double quotes keep a backslash before a single quote, which the inner script then escapes.
 	expect(bash(`bash -c "echo can\\'t build && git push --force origin a:a"`)).toEqual([DENIED_REWRITE]);
 	// A here-string's escaped quote ends no word early.
 	expect(bash("git commit -F - <<< $'don\\'t' && git push --force origin a:a")).toEqual([DENIED_REWRITE]);
-	expect(bash('git commit -F - <<< "say \\"hi\\"" && git push origin main')).toEqual([RULES.refspec]);
+	expect(bash('git commit -F - <<< "say \\"hi\\"" && git push origin a')).toEqual([RULES.refspec]);
 	// A continuation inside a quoted script joins its line.
 	expect(bash('bash -c "git push origin \\\nrefs/heads/a:refs/heads/a"')).toEqual([]);
 });

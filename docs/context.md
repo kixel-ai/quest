@@ -45,7 +45,8 @@ Hooks inject this context and the repository's primary language packs; `quest co
 
 ## Checked
 
-- Push with an explicit refspec, `git push <remote> refs/heads/<branch>:refs/heads/<branch>`: a bare branch name can push to the base instead, as under `push.default=upstream` when the branch tracks it.
+- Push with an explicit refspec, `git push <remote> refs/heads/<branch>:refs/heads/<branch>`: a bare branch name can push to the base instead, as under `push.default=upstream` when the branch tracks it. Only a `git push` that starts the command line may leave it out, to push the current branch to its own name when it tracks no other.
+- Never push to the repository's default branch, by name or with `--all` or `--mirror`; push a feature branch and open a pull request instead.
 - Never rebase or force-push, even a branch only you hold; merge the base instead, when the branch conflicts with it or a landing step refuses the head.
 - Push without `--no-verify`, and fix what the pre-push hook reports instead.
 - Stop a process you started by its PID or process group, never by name with `pkill` or `killall`: other agents share the host.

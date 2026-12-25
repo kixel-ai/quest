@@ -685,6 +685,34 @@ test("PreToolUse denies a call that breaks a checked rule, only where the reposi
 	expect(() => hook({ hook_event_name: "PreToolUse", cwd }, deps)).toThrow("tool_name");
 });
 
+test("PreToolUse gives a leading push its refspec in Claude Code and Codex, and Antigravity runs it as is", () => {
+	const root = initRepository();
+	writeFileSync(join(root, "AGENTS.md"), `${REFERENCE_LINE}\n`);
+	execFileSync("git", ["-C", root, "symbolic-ref", "HEAD", "refs/heads/a"]);
+	const deps = sampled();
+	const pushed = "git push origin refs/heads/a:refs/heads/a";
+	const run = (command: string, codex = false) => {
+		const tool_input = { command, description: "Push" };
+		const call = { hook_event_name: "PreToolUse", cwd: root, session_id: "s1", tool_name: "Bash", tool_input };
+		return JSON.parse(hook(call, { ...deps, codex })).hookSpecificOutput;
+	};
+	const updatedInput = { command: pushed, description: "Push" };
+	// Claude Code keeps asking its own permission; Codex refuses a rewrite without an allow.
+	expect(run("git push")).toEqual({ hookEventName: "PreToolUse", updatedInput });
+	expect(run("git push", true)).toEqual({ hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput });
+	expect(run("git push && quest review").updatedInput.command).toBe(`${pushed} && quest review --claude-session 's1'`);
+	expect(agyHook(agyInput(root, "run_command", { CommandLine: "git push" }))).toBe("");
+	// On the default branch, every harness denies it until the user asks.
+	execFileSync("git", ["-C", root, "symbolic-ref", "HEAD", "refs/heads/main"]);
+	const reason = run("git push").permissionDecisionReason;
+	expect(reason).toStartWith(RULES.base);
+	expect(run("git push", true).permissionDecisionReason).toBe(reason);
+	expect(agyDenial(agyHook(agyInput(root, "run_command", { CommandLine: "git push" })))).toBe(reason);
+	expect(run(`${USER_ASKED} git push`).updatedInput.command).toBe(
+		`${USER_ASKED} git push origin refs/heads/main:refs/heads/main`,
+	);
+});
+
 test("PreToolUse denies a question dialog that recommends no option, in Claude Code and Codex", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const deps = sampled();

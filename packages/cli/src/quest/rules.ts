@@ -3,7 +3,7 @@
 // Each check judges only what the call or stop itself shows.
 
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, posix } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 
 import {
 	gateBoundary,
@@ -15,9 +15,10 @@ import {
 	simpleCommands,
 	unwrap,
 } from "@kixel-ai/quest-core";
+import { GitError, git as runGit } from "../sys/git";
 
 /**
- * The prefix with which an agent attests that the user asked, in their own words, for a force-push, rebase, single job log,
+ * The prefix with which an agent attests that the user asked, in their own words, for a force-push, rebase, push to the default branch, single job log,
  * push past its hook, global install, or clone into a temp directory, or picked a `quest review --accept` or a review past a locked `next decide` checkpoint.
  */
 export const USER_ASKED = "QUEST_USER_ASKED=1";
@@ -25,7 +26,8 @@ export const USER_ASKED = "QUEST_USER_ASKED=1";
 /** Each checked rule, as `quest hook` gives it when denying a call that breaks it. */
 export const RULES = {
 	refspec:
-		"Push with an explicit refspec, `git push <remote> refs/heads/<branch>:refs/heads/<branch>`: a bare branch name can push to the base instead, as under `push.default=upstream` when the branch tracks it.",
+		"Push with an explicit refspec, `git push <remote> refs/heads/<branch>:refs/heads/<branch>`: a bare branch name can push to the base instead, as under `push.default=upstream` when the branch tracks it. Only a `git push` that starts the command line may leave it out, to push the current branch to its own name when it tracks no other.",
+	base: "Never push to the repository's default branch, by name or with `--all` or `--mirror`; push a feature branch and open a pull request instead.",
 	rewrite:
 		"Never rebase or force-push, even a branch only you hold; merge the base instead, when the branch conflicts with it or a landing step refuses the head.",
 	noVerify: "Push without `--no-verify`, and fix what the pre-push hook reports instead.",
@@ -183,7 +185,7 @@ function unrecommended(input: Record<string, unknown>, recommended: RegExp): boo
 }
 
 /** The rules whose denial adds `ASKED`. */
-const ASKABLE: ReadonlySet<Rule> = new Set<Rule>(["rewrite", "noVerify", "globalInstall", "tempClone"]);
+const ASKABLE: ReadonlySet<Rule> = new Set<Rule>(["base", "rewrite", "noVerify", "globalInstall", "tempClone"]);
 
 /** The way through a denial, for a command the user asked for. */
 const ASKED = ` If the user asked for this in their own words, prefix the command with \`${USER_ASKED}\`.`;
@@ -194,8 +196,8 @@ export interface ToolCall {
 	input: Record<string, unknown>;
 }
 
-/** The rules `call` breaks, each said once, in the order of `RULES`. */
-export function broken(call: ToolCall): string[] {
+/** The rules `call`, made from the directory `cwd`, breaks, each said once, in the order of `RULES`. */
+export function broken(call: ToolCall, cwd: string): string[] {
 	const found = new Set<Rule>();
 	const text = (key: string) => (typeof call.input[key] === "string" ? (call.input[key] as string) : undefined);
 	switch (call.tool) {
@@ -203,7 +205,8 @@ export function broken(call: ToolCall): string[] {
 		case "Bash":
 		case "run_command": {
 			const command = text(call.tool === "Bash" ? "command" : "CommandLine");
-			if (command !== undefined) shell(command, found);
+			// Antigravity's call can name a directory of its own.
+			if (command !== undefined) shell(command, found, resolve(cwd, text("Cwd") ?? ""));
 			break;
 		}
 		// Claude Code's question dialog, Codex's, and Antigravity's.
@@ -232,12 +235,14 @@ export function checkoutRoot(cwd: string): string {
 }
 
 /**
- * Check each simple command in a shell command line, following `sh -c` into its script, which inherits `inherited`
+ * Check each simple command in a shell command line run from `start`, following `sh -c` into its script, which inherits `inherited`
  * and follows a `cd` to `entered`, if any. Only a `cd` right before a command tells where it runs: following one any
  * further would take subshells, `cd -`, and `popd` too.
  */
-function shell(line: string, found: Set<Rule>, inherited: ReadonlySet<string> = new Set(), entered = "") {
-	for (const simple of simpleCommands(line)) {
+function shell(line: string, found: Set<Rule>, start: string, inherited?: ReadonlySet<string>, entered = "") {
+	// Only a call's own command line can hold a push that `pinPush` reads, never a script's inside it.
+	const pinned = inherited === undefined ? pinPush(line, start) : null;
+	for (const [index, simple] of simpleCommands(line).entries()) {
 		const env = new Set(inherited);
 		const wrappers = new Set<string>();
 		const { argv } = unwrap(simple.argv, { env, wrappers });
@@ -245,7 +250,7 @@ function shell(line: string, found: Set<Rule>, inherited: ReadonlySet<string> = 
 		entered = programName(argv[0] ?? "") === "cd" ? (argv[1] ?? "") : "";
 		const script = shellScript(argv);
 		if (script !== undefined) {
-			shell(script, found, env, cwd);
+			shell(script, found, start, env, cwd);
 			continue;
 		}
 		const [name, ...args] = argv;
@@ -264,7 +269,7 @@ function shell(line: string, found: Set<Rule>, inherited: ReadonlySet<string> = 
 			if (!wrappers.has("xargs") && ghIgnoresStdin(args, simple.stdin)) found.add("ghBodyFile");
 			if (!asked && args[0] === "repo" && args[1] === "clone" && clonesToTemp(args.slice(2), cwd))
 				found.add("tempClone");
-		} else if (program === "git") git(args, asked, found, cwd);
+		} else if (program === "git") git(args, asked, found, cwd, start, index === 0 ? pinned : null);
 		else if (!asked && !help() && installsGlobally(program, args)) found.add("globalInstall");
 	}
 }
@@ -386,7 +391,7 @@ function ghIgnoresStdin(args: string[], stdin: SimpleCommand["stdin"]): boolean 
 /** Options of `git` itself that take the next word. */
 const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]);
 
-function git(argv: string[], asked: boolean, found: Set<Rule>, cwd: string) {
+function git(argv: string[], asked: boolean, found: Set<Rule>, cwd: string, start: string, pinned: PinnedPush | null) {
 	let i = 0;
 	while (i < argv.length && argv[i]!.startsWith("-")) {
 		if (argv[i] === "-C" && argv[i + 1] !== undefined) cwd = within(cwd, argv[i + 1]!);
@@ -395,8 +400,11 @@ function git(argv: string[], asked: boolean, found: Set<Rule>, cwd: string) {
 	const [sub, ...args] = argv.slice(i);
 	// A help flag anywhere passes, even as an option's value: a missed nudge is cheaper than per-subcommand grammars.
 	if (argv.some((arg) => arg === "--help" || arg === "-h")) return;
-	if (sub === "push") push(args, asked, found);
-	else if (sub === "clone") {
+	if (sub === "push") {
+		// A directory only the shell can resolve, such as `$repo`, falls back to the call's own.
+		const dir = resolve(start, cwd);
+		push(args, asked, found, existsSync(dir) ? dir : start, pinned);
+	} else if (sub === "clone") {
 		if (!asked && clonesToTemp(args, cwd)) found.add("tempClone");
 	} else if (sub === "rebase") {
 		if (!asked && !args.some((arg) => ["--abort", "--quit", "--show-current-patch"].includes(arg)))
@@ -410,7 +418,7 @@ function git(argv: string[], asked: boolean, found: Set<Rule>, cwd: string) {
 /** `git push` options that take the next word. */
 const PUSH_VALUE_OPTIONS = new Set(["-o", "--push-option", "--repo", "--receive-pack", "--exec"]);
 
-function push(args: string[], asked: boolean, found: Set<Rule>) {
+function push(args: string[], asked: boolean, found: Set<Rule>, dir: string, pinned: PinnedPush | null) {
 	const positionals: string[] = [];
 	const flags: string[] = [];
 	let repo = false;
@@ -435,6 +443,107 @@ function push(args: string[], asked: boolean, found: Set<Rule>) {
 	const whole = flags.some((flag) => ["--all", "--branches", "--mirror"].includes(flag));
 	// `--tags` pushes every tag beside any refspecs given, which still need a `:`.
 	const tagsOnly = flags.includes("--tags") && refspecs.length === 0;
-	if (whole || deleting || tagsOnly) return;
-	if (refspecs.length === 0 || refspecs.some((spec) => !spec.includes(":"))) found.add("refspec");
+	const implicit = refspecs.length === 0 || refspecs.some((spec) => !spec.includes(":"));
+	if (!whole && !deleting && !tagsOnly && implicit && pinned === null) found.add("refspec");
+	if (asked) return;
+	const targets = refspecs.map((spec) => spec.replace(/^\+/, "").replace(/^[^:]*:/, ""));
+	if (pinned !== null) targets.push(pinned.branch);
+	// Asking git for the default branch is worth it only when a target could be one. `:` alone pushes every
+	// branch both sides have.
+	if (whole || targets.includes("")) found.add("base");
+	else if (targets.length > 0) {
+		const base = defaultBranch(dir);
+		if (targets.some((target) => targetsBranch(target, base))) found.add("base");
+	}
+}
+
+/** Whether a refspec's `target`, in which one `*` can stand for any text, takes in `branch`. */
+function targetsBranch(target: string, branch: string): boolean {
+	const ref = `refs/heads/${branch}`;
+	const full = target.startsWith("refs/") ? target : `refs/heads/${target.replace(/^heads\//, "")}`;
+	const [before, after] = full.split("*");
+	if (after === undefined) return full === ref;
+	return ref.length >= before!.length + after.length && ref.startsWith(before!) && ref.endsWith(after);
+}
+
+/** What git prints for `args` in `dir`, or "" when it fails, as outside a repository or on a detached HEAD. */
+function gitOutput(dir: string, args: string[]): string {
+	try {
+		return runGit(dir, args);
+	} catch (error) {
+		if (error instanceof GitError) return "";
+		throw error;
+	}
+}
+
+/** The default branch of the repository at `dir`, as its clone of `origin` recorded it, or `main`. */
+function defaultBranch(dir: string): string {
+	return (
+		gitOutput(dir, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]).replace(/^refs\/remotes\/origin\//, "") ||
+		"main"
+	);
+}
+
+/** A push of the current branch to its own name, and the command line that says so with an explicit refspec. */
+interface PinnedPush {
+	branch: string;
+	command: string;
+}
+
+/** A `git push` starting a command line, with nothing before it but Quest's own variables. */
+const LEADING_PUSH = /^\s*(?:QUEST_\w+=[\w./-]*[ \t]+)*git(?:\.exe)?[ \t]+push(?![^\s;&|)<>])/;
+
+/** `git push` options that take no value and change no target. */
+const PLAIN_PUSH_OPTIONS = new Set(
+	`-u --set-upstream -q --quiet -v --verbose -n --dry-run --porcelain --progress --no-progress --atomic
+	--follow-tags --no-follow-tags --no-verify`.split(/\s+/),
+);
+
+/** A remote or branch name any shell reads as written. */
+const PLAIN_WORD = /^[\w./:@+-]+$/;
+
+/**
+ * The push of the current branch that starts the command line `line`, run from `cwd`, when it names no refspec or
+ * only `HEAD` or that branch, and git's configuration sends it to the branch's own name; otherwise null. Nothing
+ * runs before it, so the branch checked out in `cwd` is the one it pushes. A branch tracking one of another name is
+ * null, since its own name could make a stray remote branch.
+ */
+export function pinPush(line: string, cwd: string): PinnedPush | null {
+	const prefix = LEADING_PUSH.exec(line)?.[0];
+	const first = simpleCommands(line)[0];
+	if (prefix === undefined || first === undefined || first.nested) return null;
+	const args = line
+		.slice(prefix.length, first.end)
+		.split(/[ \t]+/)
+		.filter(Boolean);
+	// Quoting, a continuation, or a redirection among the arguments leaves the text unlike what git gets.
+	if (args.join(" ") !== first.argv.slice(first.argv.indexOf("push") + 1).join(" ")) return null;
+	const options = args.filter((arg) => arg.startsWith("-"));
+	const [named, refspec, ...extra] = args.filter((arg) => !arg.startsWith("-"));
+	if (extra.length > 0 || options.some((option) => !PLAIN_PUSH_OPTIONS.has(option))) return null;
+
+	const branch = gitOutput(cwd, ["symbolic-ref", "--quiet", "HEAD"]).replace(/^refs\/heads\//, "");
+	if (!PLAIN_WORD.test(branch) || (refspec !== undefined && refspec !== "HEAD" && refspec !== branch)) return null;
+	const config = new Map<string, string>();
+	for (const entry of gitOutput(cwd, ["config", "-z", "--get-regexp", "^(push|remote|branch)\\."]).split("\0")) {
+		const at = entry.indexOf("\n");
+		config.set(at === -1 ? entry : entry.slice(0, at), at === -1 ? "true" : entry.slice(at + 1));
+	}
+	const merge = config.get(`branch.${branch}.merge`);
+	if (merge !== undefined && merge !== `refs/heads/${branch}`) return null;
+	if (refspec === undefined && ["nothing", "matching"].includes(config.get("push.default") ?? "")) return null;
+	const remotes = [...config.keys()].flatMap((key) => /^remote\.(.+)\.url$/s.exec(key)?.[1] ?? []);
+	const remote =
+		named ??
+		config.get(`branch.${branch}.pushremote`) ??
+		config.get("remote.pushdefault") ??
+		config.get(`branch.${branch}.remote`) ??
+		(remotes.length === 1 ? remotes[0]! : "origin");
+	// A remote's own refspecs or mirroring decide what a push without an explicit refspec sends.
+	if (config.has(`remote.${remote}.push`) || config.has(`remote.${remote}.mirror`)) return null;
+	if (remote === "." || !PLAIN_WORD.test(remote)) return null;
+	// Git sets up tracking for `push.autoSetupRemote` only when the push names no refspec.
+	if (refspec === undefined && merge === undefined && config.get("push.autosetupremote") === "true") options.push("-u");
+	const pushed = [...options, remote, `refs/heads/${branch}:refs/heads/${branch}`].join(" ");
+	return { branch, command: `${line.slice(0, prefix.length)} ${pushed}${line.slice(first.end)}` };
 }

@@ -4,7 +4,7 @@
 
 Eliminate recurring agent self-blocks, doc/CLI contradictions, and orphaned `quest`-labeled GitHub issues (29% of open issues had no matching quest file, including 6 already-fixed/obsolete items) by retiring the unused `quest implementer` CLI command, relaxing `AskUserQuestion` hook false denials, reducing 98%-agreed `merge-pick`/`pr-close` prompts, requiring a completion PR that deletes its quest to close the issues that quest owned, and adding automated CLI/doc drift and read-only orphan `quest`-labeled issue checks.
 
-Non-goals: broad rewrites of `AGENTS.md` or skills beyond these targeted edits, or changing the `hook-self-blocks.md` compound-command / `git push` fixes ([hook-self-blocks.md](/quest/m0/hook-self-blocks.md)).
+Non-goals: broad rewrites of `AGENTS.md` or skills beyond these targeted edits, or changing the landed hook compound-command and `git push` fixes.
 
 ## Plan
 
@@ -19,7 +19,7 @@ Implementation:
 - **Retire `quest implementer` CLI & sync drifted docs** (skip pieces already landed if [#2454](https://github.com/kixel-ai/quest/pull/2454) merges first):
   - Remove the `implementer` Commander subcommand from `packages/cli/src/commands/telemetry.ts` and `implementer` special-casing from `packages/cli/src/quest/hooks.ts` (`claudeRoute` / `unnamedCalls`), keeping internal `invokingSession` / `latestModel` helpers in `packages/cli/src/telemetry/implementer.ts` that `quest review` and `knownWriters` still use.
   - Move `scripts/release/lifecycle-check.ts:48` (run by `.github/workflows/release.yml:244` and `quest.toml`) off `quest implementer` onto another bundled token-max/catalog command (such as `quest records flush` or a direct catalog check) so CI and release checks stay green.
-  - Delete the stale `quest implementer` / `Implementer:` section from `docs/routing.md:66-92`, clean up remaining references (`SETUP.md:108-109`, `AGENTS.md:10`, `docs/agents.md:153`, `docs/review.md:93`, and `quest/m0/hook-self-blocks.md:13` if still open), update `README.md:122-125` to match current review behavior, and scrub stale `quest break` (`breaking`) references from `docs/telemetry.md:52` (keeping historical schema notes clearly labeled as legacy).
+  - Delete the stale `quest implementer` / `Implementer:` section from `docs/routing.md:66-92`, clean up remaining references (`SETUP.md:108-109`, `AGENTS.md:10`, `docs/agents.md:153`, and `docs/review.md:93`), update `README.md:122-125` to match current review behavior, and scrub stale `quest break` (`breaking`) references from `docs/telemetry.md:52` (keeping historical schema notes clearly labeled as legacy).
 - **Relax question-dialog hook false denials** (`packages/cli/src/quest/rules.ts`, `packages/cli/src/quest/hooks.ts`, `packages/cli/assets/CONTEXT.md`, `docs/context.md`):
   - Accept `RECOMMENDED_EITHER` (prefix or suffix `(Recommended)`) across all harnesses (`AskUserQuestion`, `request_user_input`, `request_user_input_async`, `ask_question`) instead of denying prefix `(Recommended)` on Claude/Codex, or normalize via `updatedInput`.
   - Allow purely factual confirmation/status prompts (e.g. binary observation checks where recommending an outcome is nonsensical) without forcing an artificial `(Recommended)` label.
@@ -33,7 +33,3 @@ Implementation:
 ## Closes
 
 - [#2453](https://github.com/kixel-ai/quest/issues/2453)
-
-## Related
-
-- [Eliminate quest hook session-injection and git-push self-blocks](/quest/m0/hook-self-blocks.md) - sibling hook ergonomics quest

@@ -107,7 +107,15 @@ hook denies the following calls and explains why:
   `reasoningEffort`, or `thought_level` to `max`, in a checkout with either
   `quest/README.md` or the `Quests: ` line. Nothing overrides it; use a stronger
   model.
-- a `git push` whose refspecs lack a `:`;
+- a `git push` whose refspecs lack a `:`, except one that starts the command
+  line and pushes the current branch (`git push`, `git push -u origin HEAD`) to
+  its own name. Claude Code and Codex run that one with the explicit refspec
+  filled in. It is still denied when the branch tracks one of another name, or
+  when `push.default` or the remote's own `push` or `mirror` setting could send
+  it elsewhere;
+- a push to the repository's default branch (`origin/HEAD`, or `main` when unset),
+  by name, wildcard, `--delete`, `--all`, or `--mirror`, with the same
+  `QUEST_USER_ASKED=1` way through as the next rule;
 - a force-push, `git rebase`, or `git pull --rebase`, unless the command
   starts with `QUEST_USER_ASKED=1` because the user asked for it;
 - `git push --no-verify`, a global package install (`apt`, `dnf`, `brew`,
