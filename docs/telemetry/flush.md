@@ -1,20 +1,5 @@
 # Send records
 
-A timer reads its own environment, so give it
-both variables too, or set neither anywhere and keep the server and token in
-`$XDG_CONFIG_HOME/quest/ingest.json` (`{"url": "https://...", "token":
-"..."}`), which every hook, `quest records flush`, `quest review`, `quest-land`, and
-`quest ci post` read when the environment sets neither variable, with no
-service-specific environment. A token in `QUEST_INGEST_TOKEN` needs
-`QUEST_INGEST_URL`, and `QUEST_INGEST_URL` alone means no ingest token (as for
-`quest ci post` with the job's OIDC token, or a host that only queries), never
-the file's. On Linux and macOS the file must be the user's own and readable by
-no one else (`chmod 600`), or every reader fails; on Windows, where nothing
-checks its access, it relies on the user profile's default owner-only ACL, so a
-custom `XDG_CONFIG_HOME` there must be a directory only the user can read.
-Records that wait because of a destination mismatch are reported once at the
-next stop.
-
 `quest setup` installs `Stop`, `SubagentStop`, and `SessionEnd` hooks for Claude
 Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
 `SubagentStop` queues the parent in Claude Code so a flush also reads its
@@ -48,6 +33,21 @@ its current pass, which the next one repeats without waiting out the interval. E
 request to Kixel Quest or GitHub is given up on after 30 seconds at most, so a stalled one never holds the
 lock. A queued file that is not JSON, or a session stop missing its fields, moves to `corrupt/` beside it, which the next stop says. A flush that fails outside a pass,
 as when it cannot take its lock, leaves the failure for the next stop to say.
+
+A timer reads its own environment, so give it
+`QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` too, or set neither anywhere and keep the server and token in
+`$XDG_CONFIG_HOME/quest/ingest.json` (`{"url": "https://...", "token":
+"..."}`), which every hook, `quest records flush`, `quest review`, `quest-land`, and
+`quest ci post` read when the environment sets neither variable, with no
+service-specific environment. A token in `QUEST_INGEST_TOKEN` needs
+`QUEST_INGEST_URL`, and `QUEST_INGEST_URL` alone means no ingest token (as for
+`quest ci post` with the job's OIDC token, or a host that only queries), never
+the file's. On Linux and macOS the file must be the user's own and readable by
+no one else (`chmod 600`), or every reader fails; on Windows, where nothing
+checks its access, it relies on the user profile's default owner-only ACL, so a
+custom `XDG_CONFIG_HOME` there must be a directory only the user can read.
+Records that wait because of a destination mismatch are reported once at the
+next stop.
 
 A session whose routing was saved by `quest records route` or `quest review` is sent with its `routing`.
 Other sessions carry `null`. A flush at least 45 minutes after the last
