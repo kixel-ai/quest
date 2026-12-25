@@ -152,8 +152,10 @@ export {
 	type Heading,
 	HOST,
 	type Host,
+	type HostFacts,
 	has,
 	holds,
+	hostMismatch,
 	hosts,
 	hostsNamed,
 	isEpic,
@@ -182,7 +184,9 @@ export {
 	SIZES,
 	type Size,
 	size,
+	standingHosts,
 	storedSize,
+	unmetHosts,
 } from "./doc";
 export { emptiedEpics, type Move, type Moved, move, promote, relocate, relocateAll, remove, type Source } from "./edit";
 export {
@@ -331,6 +335,7 @@ export {
 	workspaceRoot,
 } from "./manifest";
 export { type Chunk, type Clean, type Conflict, isLinkOnlyQuestEdit, LABELS, render, resolveConflicts } from "./merge";
+export { isParkedLine, type Parked, park, parkedAt, parkedBranch, parkedLine } from "./parked";
 export { comparePaths, normalize } from "./path";
 export {
 	changesCodeowners,
@@ -360,6 +365,7 @@ export {
 	type PrBodyOp,
 	type PrSection,
 	patchPrBody,
+	questItems,
 	recordedSize,
 	retirementBody,
 	retires,

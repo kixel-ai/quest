@@ -86,6 +86,10 @@ test.each<[string, Given]>([
 		"a parked quest without a review",
 		{ ...untracked, routine: "park", status: { reviewRecord: null, decisions: undefined } },
 	],
+	[
+		"a parked quest on an ungated base before anything reported",
+		{ ...untracked, routine: "park", gated: false, status: { reviewRecord: null }, checks: { passed: 0 } },
+	],
 	["threads the base ignores", { status: { threads: [{} as never] } }],
 	["a migration that only adds", { files: [file("db/migrations/2.sql", "ALTER TABLE a ADD COLUMN b Int8;")] }],
 	["code that names a drop", { files: [file("src/a.ts", 'const x = "DROP TABLE a";')] }],

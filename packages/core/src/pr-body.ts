@@ -7,10 +7,19 @@ import { FINDERS, type Finder } from "./breakage";
 import { collectDefinitions, itemParts, markdown, rendered, SIZES, type Size } from "./doc";
 import { InputError, Refusal } from "./forge";
 import { SEVERITIES, type Severity } from "./reviews";
-import { type ItemLink, MAINTAINER, question, readDraftWait, WAITING, type Wait, type WaitItem } from "./waiting";
+import {
+	type ItemLink,
+	MAINTAINER,
+	question,
+	readDraftWait,
+	readWait,
+	WAITING,
+	type Wait,
+	type WaitItem,
+} from "./waiting";
 
 /** A level-2 section of a PR body that `quest` reads or writes. */
-export type PrSection = "Waiting" | "Decisions" | "Caused by" | "Models" | "Review" | "Validation";
+export type PrSection = "Waiting" | "Scheduled" | "Decisions" | "Caused by" | "Models" | "Review" | "Validation";
 
 /** One section of a PR body, as source offsets. */
 interface Section {
@@ -153,6 +162,38 @@ export function handBackItems(body: string): WaitItem[] {
  */
 export function handBackWaits(body: string): Wait[] {
 	return handBackItems(body).map((item) => item.wait);
+}
+
+/**
+ * The items of `body`'s `## <title>` sections as a quest's section of that name takes them: their source, less any
+ * checkbox, with `Maintainer:` before one that names no party. `problems` says what no quest could hold as written.
+ */
+export function questItems(body: string, title: "Waiting" | "Scheduled"): { items: string[]; problems: string[] } {
+	const items: string[] = [];
+	const problems: string[] = [];
+	for (const { nodes } of sections(body, title)) {
+		const found = nodes.filter((node) => node.type === "list").flatMap((list) => list.children);
+		if (found.length === 0) {
+			const text = nodes.map(rendered).join(" ").replace(/\s+/g, " ").trim();
+			if (text === "") problems.push(`## ${title} has no items`);
+			else items.push(title === "Waiting" ? `- ${MAINTAINER}: ${text}` : `- ${text}`);
+		}
+		for (const item of found) {
+			const [, marker, source] =
+				/^([-*+]|\d+[.)])[ \t]+(?:\[[ xX]\] )?([\s\S]*)$/.exec(body.slice(...span(item)))! ?? [];
+			if (marker === undefined || source === undefined) {
+				problems.push(`## ${title} has an item with no text`);
+				continue;
+			}
+			const parts = itemParts(item);
+			if (typeof parts[0] === "string") parts[0] = parts[0].replace(TASK, "");
+			const entry = { line: item.position?.start.line ?? 1, parts };
+			if (title === "Waiting") problems.push(...readDraftWait(entry).problems.map(({ message }) => message));
+			const party = title === "Waiting" && readWait(entry).wait === null ? `${MAINTAINER}: ` : "";
+			items.push(`${marker} ${party}${source}`);
+		}
+	}
+	return { items, problems };
 }
 
 /** `body` without its hand-back sections, which `quest ready` drops as it marks a draft ready. */

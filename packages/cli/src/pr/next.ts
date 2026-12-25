@@ -15,8 +15,9 @@ import {
 	type Doc,
 	decisions,
 	gate,
+	type HostFacts,
 	handedBack,
-	hosts,
+	hostMismatch,
 	hostsNamed,
 	issueReferences,
 	MANIFEST_FILE,
@@ -32,6 +33,7 @@ import {
 	type Status,
 	sectionText,
 	size,
+	standingHosts,
 	standingWaits,
 	unblocked,
 	type WaitingQuest,
@@ -52,7 +54,7 @@ import { fleet } from "./fleet";
 import { landingCheck } from "./landed";
 import { checkWaits } from "./liveness";
 import { compactions, currentSession } from "./loop";
-import { PLANNING, type Routine, routine } from "./routine";
+import { PARKING, PLANNING, parkedLanding, type Routine, routine, supersededDraft } from "./routine";
 
 /** The parts of the `Bun` global used here; Bun's own types clash with Node's. */
 declare const Bun: {
@@ -117,6 +119,7 @@ const REASON_CODES = [
 	"no_write_access",
 	"open_findings",
 	"outside_wait",
+	"parking",
 	"queued",
 	"ready_quest",
 	"release",
@@ -127,6 +130,7 @@ const REASON_CODES = [
 	"security_pass",
 	"security_pass_failed",
 	"signal",
+	"stale_blocked_draft",
 	"stale_review",
 	"unresolved_threads",
 	"unsettled_choices",
@@ -156,7 +160,7 @@ const common = {
 	judge: s.array(s.object({ gate: s.enum(Object.keys(JUDGE) as JudgeGate[]), question: s.string() })),
 	/** The `## Waiting` items behind it, with any evidence that a reference went stale. */
 	waits: s.array(checkedWait),
-	/** The base quest's `## Hosts`, or null without one. */
+	/** The `## Hosts` of the base quest and the epics above it, or null without one. */
 	hosts: s.nullable(hostsNamed),
 	/** With `--hosts`, where a `dispatch_*` action may run, best first. */
 	fleet: s.optional(fleet),
@@ -191,6 +195,8 @@ export const nextAction = s.union(
 		cleared: s.boolean,
 		/** The open PRs that change the quest's file. */
 		overlaps: s.array(s.string()),
+		/** Why the host running `quest next` cannot start it, by its `## Hosts`; another host still may. */
+		localHostMismatch: s.nullable(s.string()),
 		dependents: s.number(),
 		size: s.enum(SIZES),
 		role: s.enum(QUEST_ROLES),
@@ -220,6 +226,8 @@ export interface PullState {
 	optOut: string | null;
 	/** Whether it is a planning PR that needs no pick of its own. */
 	routine: Routine | null;
+	/** Whether `quest pr park` can retire a draft into its base. */
+	parkable: boolean;
 }
 
 /** Everything `plan` decides from. */
@@ -239,6 +247,10 @@ export interface NextFacts {
 	claims: { branch: string; url: string | null }[];
 	/** The local date, `YYYY-MM-DD`. */
 	today: string;
+	/** Epoch milliseconds. */
+	now: number;
+	/** The host asking. */
+	host: HostFacts;
 	afk: boolean;
 	/** Why the session asking should hand its loop to a fresh one, if it should. */
 	rotation: Reason[];
@@ -288,6 +300,9 @@ const REPAIRS = [
 	"changes_requested",
 	"unresolved_conversations",
 ];
+
+/** How long a draft blocked on a person or an outside party stays open before its quest takes it back, by maintainer decision. */
+const PARK_AFTER_MS = 7 * 86_400_000;
 
 const reason = (code: ReasonCode, detail: string | null = null): Reason => ({ code, detail });
 
@@ -461,6 +476,8 @@ function classify(state: PullState, facts: NextFacts, tracked: boolean): Verdict
 
 	if (waits.length > 0) {
 		const others = waits.filter((wait) => !reviewerOutage(wait));
+		const parked = writer && others.length > 0 ? parking(state, others, facts) : null;
+		if (parked !== null) return { ...parked, reasons: [...parked.reasons, ...faults], waits };
 		const maintainer = others.filter(onMaintainer);
 		if (maintainer.length > 0)
 			return {
@@ -579,6 +596,32 @@ function classify(state: PullState, facts: NextFacts, tracked: boolean): Verdict
 	};
 }
 
+/**
+ * What to do with a writer's draft on a base quest that `waits`, none a decision, have blocked for over a week: park it,
+ * or wait for the PR already parking it. A rerun finishes that PR when it is a draft, which an interrupted park leaves,
+ * or pins an older head. Null for any other.
+ */
+function parking({ sweep, pull, status, parkable }: PullState, waits: CheckedWait[], facts: NextFacts): Verdict | null {
+	const inBase = (head: string | null) => head?.toLowerCase() === facts.repository.toLowerCase();
+	const claims = inBase(pull.head) && facts.docs.some(({ path }) => path === branchQuest(pull.branch));
+	if (!status!.draft || !claims || !pull.branch.startsWith("quest/")) return null;
+	const by = facts.pulls.find(
+		(other) =>
+			PARKING.test(other.pull.branch) &&
+			inBase(other.pull.head) &&
+			supersededDraft(other.pull.body)?.number === sweep.number,
+	);
+	if (stale(waits) || waits.some((wait) => wait.kind !== "action" && onMaintainer(wait))) return null;
+	if (by !== undefined && !by.sweep.draft && supersededDraft(by.pull.body)!.head === status!.head)
+		return { action: "wait", reasons: [reason("parking", by.sweep.url)] };
+	const idle = facts.now - Date.parse(status!.idleSince!);
+	if (!parkable || (by === undefined && idle <= PARK_AFTER_MS)) return null;
+	return {
+		action: "dispatch_iterate",
+		reasons: [reason("stale_blocked_draft", `quest pr park ${sweep.url}`)],
+	};
+}
+
 /** Whether every one of `waits` names a reference that went stale: a sign to verify it, never proof that it cleared. */
 const stale = (waits: readonly CheckedWait[]) => waits.every((wait) => (wait.evidence ?? []).length > 0);
 
@@ -600,7 +643,7 @@ export function plan(facts: NextFacts): NextAction[] {
 		idleSince: null,
 		judge: [],
 		waits: [],
-		hosts: path === null ? null : hosts(byPath.get(path)!),
+		hosts: path === null ? null : standingHosts(docs, byPath.get(path)!),
 	});
 	const claims = new Map(facts.claims.map((claim) => [claim.branch, claim]));
 
@@ -648,6 +691,7 @@ export function plan(facts: NextFacts): NextAction[] {
 			waits: cleared,
 			cleared: cleared.length > 0,
 			overlaps,
+			localHostMismatch: hostMismatch(docs, doc, facts.host),
 			dependents,
 			size: sized,
 			...writers,
@@ -713,8 +757,10 @@ export function nextLine(item: NextAction): string {
 	const reasons = item.reasons.map(({ code, detail }) => (detail === null ? code : `${code} (${detail})`)).join(", ");
 	const afk = item.action === "ask_human" && item.afk !== null ? `; afk ${item.afk}` : "";
 	const judge = item.judge.length ? `judge ${item.judge.map(({ gate }) => gate).join(", ")}` : "-";
+	const elsewhere =
+		item.action === "dispatch_start" && item.localHostMismatch !== null ? `; not here: ${item.localHostMismatch}` : "";
 	const fleet = item.fleet ? [`hosts ${item.fleet.ranked.map(({ host }) => host).join(", ") || "none"}`] : [];
-	return [item.action, item.pr ?? item.quest ?? "-", `${reasons}${afk}`, judge, ...fleet]
+	return [item.action, item.pr ?? item.quest ?? "-", `${reasons}${afk}${elsewhere}`, judge, ...fleet]
 		.join("\t")
 		.replace(/\r\n|\r|\n/g, "\\n");
 }
@@ -735,7 +781,7 @@ export async function gather(
 	root: string,
 	up: Upstream,
 	tree: { base: string; branches: Map<string, string>; docs: Doc[] },
-	options: { afk: boolean; today: string; now: number; rotation: Reason[] },
+	options: Pick<NextFacts, "afk" | "today" | "now" | "rotation" | "host">,
 	deps: ClaimDependencies,
 ): Promise<NextFacts> {
 	if (up.github === null) throw new Error("quest next reads GitHub, and the remote is not on GitHub");
@@ -769,14 +815,16 @@ export async function gather(
 		),
 		Promise.all(
 			bases.map(async (branch) => {
-				const { rules } = await requirements(reader, repository, branch);
+				const needs = await requirements(reader, repository, branch);
+				const { rules } = needs;
+				const parkable = branch === defaultBranch && parkedLanding(needs) !== null;
 				const resolvesThreads = rules.some(
 					(rule) => rule.type === "pull_request" && object(rule.parameters).required_review_thread_resolution === true,
 				);
 				const tip = branch === defaultBranch ? base : upstreamTip(root, up.git, branch);
 				const manifest = git(root, ["ls-tree", "--full-tree", "--name-only", tip, MANIFEST_FILE]);
 				const optOut = autoMergeOptOut(manifest === "" ? null : git(root, ["show", `${tip}:${MANIFEST_FILE}`]));
-				return [branch, { resolvesThreads, workflows: workflowsAt(root, tip), optOut }] as const;
+				return [branch, { resolvesThreads, workflows: workflowsAt(root, tip), optOut, parkable }] as const;
 			}),
 		),
 	]);
@@ -829,14 +877,12 @@ export async function gather(
 			pull: byNumber.get(sweep.number)!,
 			status: status.get(sweep.number) ?? null,
 			waits: handed.get(sweep.url)?.waits ?? [],
-			...(required.get(sweep.base!) ?? { resolvesThreads: false, workflows: [], optOut: null }),
+			...(required.get(sweep.base!) ?? { resolvesThreads: false, workflows: [], optOut: null, parkable: false }),
 			routine: routines.get(sweep.number) ?? null,
 		})),
 		waiting: waiting.filter(({ pr }) => pr === null),
 		claims,
-		today: options.today,
-		afk: options.afk,
-		rotation: options.rotation,
+		...options,
 	};
 }
 

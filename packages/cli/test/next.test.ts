@@ -75,13 +75,14 @@ type Given = Partial<Omit<Status, "checks">> & {
 	workflows?: string[];
 	optOut?: string;
 	routine?: Routine | null;
+	parkable?: boolean;
 };
 
 /** A writer's ready PR that passes every mechanical gate, changed by `given`. */
 function pull(given: Given = {}, number = 1): PullState {
 	const { branch = "quest/m0/a", from = "o/r", body = "", files = ["src/a.ts"], sweep, checks, ...rest } = given;
 	const { waits = handBackWaits(body), resolvesThreads = false, workflows = [QUEUE_WORKFLOW], ...others } = rest;
-	const { optOut = null, routine = null, ...status } = others;
+	const { optOut = null, routine = null, parkable = true, ...status } = others;
 	const url = `https://github.com/o/r/pull/${number}`;
 	return {
 		sweep: { number, url, files, changes: {}, headSha: HEAD, base: "main", idleSince: LATER, ...sweep },
@@ -91,6 +92,7 @@ function pull(given: Given = {}, number = 1): PullState {
 		workflows,
 		optOut,
 		routine,
+		parkable,
 		status: {
 			url,
 			author: { login: "writer", access: "write" },
@@ -136,6 +138,8 @@ function facts(given: Partial<NextFacts> = {}): NextFacts {
 		waiting: [],
 		claims: [{ branch: "quest/m0/a", url: "https://github.com/o/r/pull/1" }],
 		today: TODAY,
+		now: Date.parse(LATER),
+		host: { os: "linux", arch: "x86_64", nix: true },
 		afk: false,
 		rotation: [],
 		...given,
@@ -451,6 +455,8 @@ test("an unflagged Triage: pick settles an import, as it does today", () => {
 });
 
 const quest = (body = "", title = "[S] New") => `# ${title}\n\n## Goal\n\nWork.\n${body}`;
+const PARKED = (sha: string) =>
+	quest(`\n## Plan\n\nParked: parked/m0/a @ ${sha}\n\n## Waiting\n\n- moq-dev/moq: a release\n`);
 const PICKED = "## Decisions\n\n- Maintainer: Plan [new](/quest/m0/new.md) as settled\n";
 const GATED = quest(`\n## Waiting\n\n${DECISION}\n`);
 
@@ -495,6 +501,11 @@ test.each<[string, { head?: string; base?: string; draft?: object | null } & Par
 		{ base: quest("\nRestore `parked/m0/a`.\n"), head: `${quest("\nDrop `parked/m0/a`.\n")}\n## Waiting\n\n- x: y\n` },
 		null,
 	],
+	["adds a Plan that pins the draft's head", { head: PARKED(OLD) }, "park"],
+	["parks again at a new head", { base: PARKED(HEAD), head: PARKED(OLD) }, "park"],
+	["pins another head than it supersedes", { head: PARKED(HEAD) }, null],
+	["drops where the work is kept", { base: PARKED(OLD) }, null],
+	["adds a Plan of its own", { head: PARKED(OLD).replace("Parked:", "Rewrite it.\n\nParked:") }, null],
 	["drops a maintainer's decision", { base: GATED }, null],
 	[
 		"keeps a maintainer's decision",
@@ -967,6 +978,64 @@ const listed = (docs: Doc[], cleared: string[] = []): WaitingQuest[] =>
 		waits: quest.waits.map((wait) => ({ ...wait, evidence: cleared.includes(quest.path!) ? stale.evidence : [] })),
 	}));
 
+test("a draft blocked for over a week is parked, unless it waits on a decision or its wait cleared", () => {
+	const week = 7 * 86_400_000;
+	const now = Date.parse(LATER) + week + 1;
+	const ACTION = "- Maintainer (action): plug it in";
+	const parks = "dispatch_iterate: stale_blocked_draft";
+	expect(decide(waits(ACTION), { now })).toBe(parks);
+	expect(decide(waits(ACTION), { now: now - 1 })).toBe("ask_human: maintainer_wait");
+	expect(decide(waits("- Maintainer (PC): log in\n- moq-dev/moq: a release"), { now })).toBe(parks);
+	expect(decide(waits("- moq-dev/moq: a release"), { now })).toBe(parks);
+	expect(decide(waits(`${ACTION}\n${DECISION}`), { now })).toBe("ask_human: maintainer_wait");
+	expect(decide(waits("- Maintainer: a question"), { now })).toBe("ask_human: maintainer_wait");
+	expect(decide({ ...waits("- x: y"), waits: [stale] }, { now })).toBe("dispatch_iterate: cleared_wait [wait_cleared]");
+	expect(decide({ ...waits(ACTION), draft: false }, { now })).toBe("ask_human: maintainer_wait");
+	expect(decide({ ...waits(ACTION), from: "me/r" }, { now })).toBe("ask_human: maintainer_wait");
+	expect(decide({ ...waits(ACTION), branch: "feat/x" }, { now })).toBe("ask_human: maintainer_wait");
+	expect(decide({ ...waits(ACTION), parkable: false }, { now })).toBe("ask_human: maintainer_wait");
+	expect(decide({ ...waits(ACTION), holds: [hold], idleReason: "held" }, { now })).toBe("wait: held [stale_hold]");
+
+	const parking = pull({ branch: "quest-park/m0-a-1", body: `Supersedes: #1 (head ${HEAD})`, routine: "park" }, 2);
+	const actions = plan(facts({ now, pulls: [pull(waits(ACTION)), parking] }));
+	expect(actions.map(({ action, pr }) => [action, pr!.at(-1)])).toEqual([
+		["merge_candidate", "2"],
+		["wait", "1"],
+	]);
+	expect(actions[1]!.reasons).toEqual([{ code: "parking", detail: parking.sweep.url }]);
+	// A decision added since still asks, a wait that cleared since is verified, and a push since needs the park run again.
+	const first = (draft: object) =>
+		plan(facts({ now: now - 1, pulls: [pull({ ...waits(ACTION), ...draft }), parking] })).find(({ pr }) =>
+			pr?.endsWith("/1"),
+		)!.reasons[0]!.code;
+	expect(first(waits(`${ACTION}\n${DECISION}`))).toBe("maintainer_wait");
+	expect(first({ ...waits("- x: y"), waits: [stale] })).toBe("cleared_wait");
+	const { body } = parking.pull;
+	parking.pull.body = body.replace(HEAD, OLD);
+	expect(first({})).toBe("stale_blocked_draft");
+	parking.pull.body = body;
+	// A park cut short leaves its own PR a draft, which only a rerun finishes. The sweep reads it as held, with no status.
+	parking.sweep.draft = true;
+	parking.status = null;
+	expect(first({})).toBe("stale_blocked_draft");
+});
+
+test("a start this host cannot take stays a start, naming the mismatch an epic's Hosts makes too", () => {
+	const docs = [
+		...tree({ "mac.md": "\n## Hosts\n\n- macos\n", "any.md": "" }),
+		parse("quest/m0/epic/README.md", "# Epic\n\n## Goal\n\nX.\n\n## Hosts\n\n- windows\n"),
+		parse("quest/m0/epic/one.md", "# [S] One\n\n## Goal\n\nX.\n\n## Hosts\n\n- windows\n- linux\n"),
+	];
+	const starts = plan(facts({ docs, claims: [] })).filter((item) => item.action === "dispatch_start");
+	expect(starts.map(({ quest, localHostMismatch }) => [quest, localHostMismatch])).toEqual([
+		["quest/m0/any.md", null],
+		["quest/m0/epic/one.md", "runs linux, not windows, as ## Hosts of quest/m0/epic/README.md requires"],
+		["quest/m0/mac.md", "runs linux, not macos, as ## Hosts of quest/m0/mac.md requires"],
+	]);
+	expect(starts[1]!.hosts).toEqual({ os: ["windows"], arch: [], nix: false });
+	expect(nextLine(starts[2]!)).toContain("; not here: runs linux, not macos");
+});
+
 test("base waits ask, wait, or start once every reference on the quest and its epics went stale", () => {
 	const wait = (item: string) => `\n## Waiting\n\n${item}\n`;
 	const docs = [
@@ -1143,7 +1212,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 		repo.path,
 		up,
 		{ base, branches: new Map(), docs },
-		{ afk: false, today: TODAY, now: Date.parse(LATER), rotation: [] },
+		{ afk: false, today: TODAY, now: Date.parse(LATER), rotation: [], host: facts().host },
 		{ reader: async () => client } as unknown as ClaimDependencies,
 	);
 	expect(asked).toEqual([1, 4]);
@@ -1167,7 +1236,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 			repo.path,
 			{ ...up, github: null },
 			{ base, branches: new Map(), docs },
-			{ afk: false, today: TODAY, now: 0, rotation: [] },
+			{ afk: false, today: TODAY, now: 0, rotation: [], host: facts().host },
 			{} as never,
 		),
 	).rejects.toThrow("not on GitHub");

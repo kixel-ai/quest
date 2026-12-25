@@ -91,8 +91,8 @@ requires a positive integer.
 In `## Hosts`, put one token per bullet with an optional reason, such as
 `- linux - needs namespaces`. Match any listed OS (`linux`, `macos`, `windows`)
 and any listed architecture (`x86_64`, `aarch64`). Empty arrays allow any.
-Add `- nix` to require Nix. Duplicate tokens and Windows-only with Nix are
-invalid. Omit the section for portable work.
+Add `- nix` to require Nix. Duplicate tokens, Windows-only with Nix, and a
+list that shares no host with those of the epics above are invalid. Omit the section for portable work.
 Invalid trees fail with diagnostics and no ranking.
 `quest-run` uses the ranking unless you explicitly select work in another order.
 
@@ -264,6 +264,18 @@ deletes them; the claim's PR deletes them instead. It still refuses while any
 `Maintainer` item remains, decision, action, PC step, or prose: only the
 maintainer settles those, by deleting them on the default branch.
 
+It also refuses a host that does not meet the `## Hosts` of the quest or of an
+epic above it, unless `--force` is passed.
+
+A quest [parked](pull-requests.md#park-a-blocked-draft) by `quest pr park` names
+its kept commits in a `Parked:` line of its `## Plan`. The claim then builds on
+that commit instead of the base, which may have moved on, so merge the base
+before continuing. Its PR links the parked one, and the `parked/*` branch is
+deleted once the PR is open. It refuses when the branch is not at the commit the
+line names, and starts from the base with a warning when the branch is gone.
+`--release` puts the branch back first. Deleting a parked quest leaves its
+branch for you to delete.
+
 `--base <branch>` builds the claim commit on that upstream branch instead, such
 as a release or `stable` branch, and opens the draft PR against it, failing when
 the upstream has no such branch. Readiness, the claim's branch, and the claim
@@ -278,7 +290,7 @@ quest start --base stable quest/m2/port-fix.md
 
 `--release` deletes the branch, with a lease on its tip, and closes its PR, but
 only while the tip is still an empty commit on the branch its open PR targets
-(the `--base` branch when given, else the default branch). Once work is on the branch, hand
+(the `--base` branch when given, else the default branch), or on the parked commit it resumed. Once work is on the branch, hand
 the draft back instead: a `## Waiting` section in its body marks it as
 waiting on the maintainer.
 
@@ -291,8 +303,8 @@ ignored ones. Keep their parents even when Git reports a clean tree. Quest does 
 or their build artifacts. Older Quest checkouts may be locked. Verify that no
 session still uses one before running `git worktree unlock <path>`.
 
-`quest start` exits 0 when done, 3 when it refuses (blocked, waiting, held, a
-branch in the way, or work on the branch), 2 for invalid arguments, and 1 for other
+`quest start` exits 0 when done, 3 when it refuses (blocked, waiting, held, on
+the wrong host, a branch in the way, or work on the branch), 2 for invalid arguments, and 1 for other
 failures. On GitHub it
 uses `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`.
 

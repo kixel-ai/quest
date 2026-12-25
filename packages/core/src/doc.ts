@@ -253,6 +253,45 @@ export function hosts(doc: Doc): { os: Host[]; arch: Arch[]; nix: boolean } {
 	return { os: HOST.filter((h) => named.has(h)), arch: ARCH.filter((a) => named.has(a)), nix: named.has("nix") };
 }
 
+/** What a host is, as `## Hosts` constrains it. */
+export interface HostFacts {
+	os: Host;
+	/** One of {@link ARCH}, or Node's name for another. */
+	arch: string;
+	nix: boolean;
+}
+
+/** Why `host` does not meet `needs`, as {@link hosts} reads them, or null when it does. */
+export function unmetHosts(needs: ReturnType<typeof hosts>, host: HostFacts): string | null {
+	const { os, arch, nix } = needs;
+	if (os.length > 0 && !os.includes(host.os)) return `runs ${host.os}, not ${os.join(" or ")}`;
+	if (arch.length > 0 && !(arch as string[]).includes(host.arch)) return `is ${host.arch}, not ${arch.join(" or ")}`;
+	return nix && !host.nix ? "has no nix" : null;
+}
+
+/** Why `host` cannot take `doc`, by its own `## Hosts` or that of an epic above it, or null when it can. */
+export function hostMismatch(docs: readonly Doc[], doc: Doc, host: HostFacts): string | null {
+	for (const each of [doc, ...ancestors(docs, doc.path)]) {
+		const why = unmetHosts(hosts(each), host);
+		if (why !== null) return `${why}, as ## Hosts of ${each.path} requires`;
+	}
+	return null;
+}
+
+/**
+ * The hosts `doc` and every epic above it allow. `quest check` refuses a quest and an epic that share none, which narrow
+ * nothing here since an empty list allows any.
+ */
+export function standingHosts(docs: readonly Doc[], doc: Doc): ReturnType<typeof hosts> {
+	const both = <T>(a: T[], b: T[]) => {
+		const shared = a.length === 0 ? b : a.filter((each) => b.includes(each));
+		return b.length === 0 || shared.length === 0 ? a : shared;
+	};
+	return ancestors(docs, doc.path)
+		.map(hosts)
+		.reduce((a, b) => ({ os: both(a.os, b.os), arch: both(a.arch, b.arch), nix: a.nix || b.nix }), hosts(doc));
+}
+
 /** The section naming the model role a quest uses. */
 export const ROLE = "Role";
 

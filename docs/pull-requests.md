@@ -362,7 +362,7 @@ other quests ahead of every other ask:
 | --- | --- |
 | `rotate` | First, with no PR or quest, when the agent session running it has compacted (`compacted`, with how often) or its spend is flagged as [runaway](telemetry.md#engineering-dashboard) (`runaway`): [hand the loop to a fresh session](#hand-a-loop-to-a-fresh-session). |
 | `merge_candidate` | Every gate a program can check passed: a counting local review, no failed or running required check, no conflict, signal, open wait, or unsettled `AFK (unsure)`, and an author who can push or a bot exempt from the security pass. |
-| `dispatch_iterate` | Work an agent can do: a conflict, failed check, open finding, stale outside wait, or a hold whose session is proven ended. |
+| `dispatch_iterate` | Work an agent can do: a conflict, failed check, open finding, stale outside wait, a hold whose session is proven ended, or a draft [to park](#park-a-blocked-draft) (`stale_blocked_draft`). |
 | `dispatch_review` | A review is missing: a contributor's security pass, or a review that counts for the head. |
 | `ask_human` | Only the maintainer can settle it: their wait, a decision the review flagged, an online reviewer's lock, an unsettled `quest-plan/*` or `quest-import/*` choice, a contributor's PR, a release, a manual dequeue, or a base that opts out of auto-merge (`auto_merge_off`). |
 | `dispatch_start` | A ready quest nobody holds, with the `models` that run it. `cleared` means its outside waits all look stale, so it starts with `quest start --cleared`. |
@@ -382,6 +382,13 @@ a `quest-park/*` head, since no review read it. When the base's `quest.toml` set
 `[repo] auto_merge = false`, or cannot be read, what would be a
 `merge_candidate` is `ask_human` with `auto_merge_off`.
 
+A writer's `quest/*` draft idle for over 7 days is `stale_blocked_draft`, whose
+`detail` is the `quest pr park` command to run, when only `Maintainer (action)`,
+`Maintainer (PC)`, or outside waits block it, and not every one looks stale. A
+draft waiting on a decision still asks. While a ready parking PR pins its head, it
+is `wait` with `parking`; once the command stopped partway or the draft moved, it
+is `stale_blocked_draft` again.
+
 A hold counts as over only when its session is proven ended. Any other is
 `wait` with its age and `stale_hold`, since how old is too old is the user's
 choice. A required check nothing reported passes when the base's workflow
@@ -400,7 +407,9 @@ repairs the tree can still land.
 prints them. `ask_human` adds `gates` (the quests a base wait stalls) and `afk`,
 null unless `--afk` marks it `decide` (`/quest-afk` takes the recommended option)
 or `hold` (it waits for `/quest-back`). `dispatch_start` adds `cleared`, `overlaps`
-(open PRs that change the quest's file), `dependents`, `size`, `role`, `arm`,
+(open PRs that change the quest's file), `localHostMismatch` (why the host running
+it does not meet the `## Hosts` of the quest or an epic above it, or null;
+another host still may), `dependents`, `size`, `role`, `arm`,
 `cohort`, and `models`, each entry with the `routeCommand` its session runs before
 any work ([Headless agents](routing.md#headless-agents)).
 
@@ -522,6 +531,47 @@ repository, the pinned PR's `quest/*` branch is deleted too, if it is still at
 that commit, even when the PR was already closed unmerged. A failure is logged
 and skipped, never holding the queue.
 
+## Park a blocked draft
+
+A draft that only a person, a machine, or an outside party can move goes stale
+while it stays open. Park it to put its waits back in the quest tree without
+losing its commits:
+
+```console
+$ quest pr park 128
+kept parked/m0/export 0123456789abcdef0123456789abcdef01234567
+https://github.com/OWNER/REPO/pull/131
+queued 89abcdef0123456789abcdef0123456789abcdef
+```
+
+It keeps the draft's head on `parked/<quest path>` and opens a `quest-park/*` PR
+that changes only the quest: it adds the `## Waiting` and `## Scheduled` items
+in the draft's body and those the draft added to its copy of the quest (whose
+date replaces the quest's), drops the outside waits the draft had removed as
+cleared, and names the commits in `## Plan`:
+
+```markdown
+Parked: parked/m0/export @ 0123456789abcdef0123456789abcdef01234567 (https://github.com/OWNER/REPO/pull/128)
+```
+
+Anything else the draft changed in the quest, such as a narrower Goal, stays
+with the commits. The PR lands as [`quest ready` lands
+one](#land-without-a-pick), or prints `not landed:` and why. The draft and its
+`quest/*` branch stay until it lands, so nobody claims the quest meanwhile. Then
+`quest-land` closes the draft and deletes the branch, or `quest pr park` does
+where the base merges at once. Either leaves a head that moved since. Run it
+again on the same draft to finish a run that stopped, to clean up after a PR
+that landed later with no `quest-land` watching, or to park newer commits.
+
+It refuses, before writing anything, a PR that is ready, held, from a fork, or
+into a branch other than the default one; a draft without `## Waiting`; waits
+`quest check` rejects; and a base that GitHub's auto-merge lands later with no
+`quest-land` or merge queue. `--quest <path>` names the quest for a draft whose
+branch does not; that PR needs a pick.
+
+Once the waits are settled, [`quest start`](quest-log.md#claim-a-quest) resumes
+the commits.
+
 ## Own a pull request
 
 Before pushing to an existing PR, a session runs `quest iterate` to check
@@ -570,7 +620,8 @@ the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
     the PR's `## Decisions`, or carrying a `Maintainer:` decision in its own
     `## Waiting`, and whose `## Decisions` has no `Agent:` or `AFK:` entry;
   - a `quest-park/*` branch that changes one quest, only to add `## Waiting` or
-    `## Scheduled` and name its `parked/<path>` ref, keeping every `Maintainer:`
+    `## Scheduled` and name its `parked/<path>` ref (a `Parked:` line must pin the
+    draft's head), keeping every `Maintainer:`
     wait it had, with one
     `Supersedes: #<draft> (head <sha>)` line in its body naming an open draft on
     that quest's branch, still at that head.
@@ -578,7 +629,8 @@ the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
   queue, or turned off its auto-merge, even an agent: who meant to stop it
   cannot be told apart. No check failed. Any may still run when the base has a
   merge queue or `quest land`, and otherwise only those it requires, since
-  landing waits for no other. A base that requires none also needs one reported.
+  landing waits for no other. A base that requires none also needs one reported,
+  except for a `quest-park/*` PR.
 - A `quest review` of this exact head passed, attesting that no
   [`Ask first` gate](review.md) was tripped, with no decision flagged there or
   listed in the PR's `## Review`. A `quest-park/*` PR skips only this.

@@ -7,7 +7,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpat
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 
-import { type Claim, type OpenPull, questBranch, Refusal } from "@kixel-ai/quest-core";
+import { type Claim, type OpenPull, type Parked, parkedAt, questBranch, Refusal } from "@kixel-ai/quest-core";
 import { mergedPull, mergedPulls, openPullRequests, pullsFrom, reaches } from "@kixel-ai/quest-github/claims";
 import type { GitHubReader } from "@kixel-ai/quest-github/client";
 import { ago } from "@kixel-ai/quest-github/hold";
@@ -19,6 +19,8 @@ import {
 	type Hosting,
 	held,
 	remoteBranches,
+	remoteTip,
+	same,
 	type Target,
 	type Upstream,
 	upstream,
@@ -33,6 +35,8 @@ export interface Started {
 	branch: string;
 	/** The claim commit, also the local branch's tip when that branch was free. */
 	sha: string;
+	/** The PR's first commit, which names its starter's hold: `sha`, unless the claim resumes parked work. */
+	first: string;
 	/** The draft PR; `null` off GitHub, as is `repositoryId`, the GitHub ID of the repository it is in. */
 	url: string | null;
 	repositoryId: number | null;
@@ -67,12 +71,14 @@ export async function startQuest(
 ): Promise<Started> {
 	const { remote, up, base, branches, tree, onto } = target;
 	const branch = questBranch(path);
-	if (!tree.docs.some((doc) => doc.path === path)) throw notUpstream(path);
+	const doc = tree.docs.find((each) => each.path === path);
+	if (doc === undefined) throw notUpstream(path);
 	const { claims, landed } = await held(root, up, [branch], deps, branches);
 	const [claim] = claims;
 	if (claim) throw new Refusal(`${path} is held by ${describe(claim.branch, claim.pull, Date.now())}`);
+	const parked = resumable(root, target, path, parkedAt(doc), deps);
 	// The claim builds on the chosen branch, such as a release, while readiness and the claim ref stay the default branch's.
-	const parent = onto?.tip ?? base;
+	const parent = parked?.sha ?? onto?.tip ?? base;
 	const into = onto?.branch ?? null;
 	// Decided before the push, so a refusal leaves no claim behind.
 	const conflict = git(root, ["for-each-ref", "--format=%(refname:strip=2)", "refs/heads/quest"])
@@ -82,7 +88,7 @@ export async function startQuest(
 		throw new Refusal(
 			`local branch ${conflict} conflicts with ${branch}; stop and report this without deleting or renaming it`,
 		);
-	const stale = await staleLocal(root, target, branch);
+	const stale = await staleLocal(root, target, branch, parked);
 	const holder = checkedOut(root).get(`refs/heads/${branch}`);
 	if (holder !== undefined && !existsSync(holder))
 		throw new Refusal(
@@ -98,8 +104,10 @@ export async function startQuest(
 		"-m",
 		`chore(quest): claim ${path}`,
 		"-m",
-		`Quest-Claim: ${nonce}`,
+		`Quest-Claim: ${nonce}${parked === null ? "" : `\n${PARKED}: ${parked.branch} @ ${parked.sha}`}`,
 	]);
+	const first =
+		parked === null ? sha : git(root, ["rev-list", "--reverse", "--topo-order", `${base}..${sha}`]).split("\n")[0]!;
 	// Before the push, so a local edit the restart would overwrite leaves no claim behind.
 	if (stale !== null && holder !== undefined) {
 		const module = movedSubmodule(holder, stale, sha);
@@ -129,7 +137,17 @@ export async function startQuest(
 	if (up.github === null) {
 		deps.warn(`${remote} is not on GitHub, so the claim branch was pushed without a PR`);
 	} else {
-		url = await openDraft(root, up.github, remote, path, title, branch, sha, into, deps);
+		url = await openDraft(root, up.github, remote, path, title, branch, sha, into, parked, deps);
+		// The claim now keeps the work. A fork leaves the upstream's branch, which a release then finds in place.
+		if (parked !== null && same(up.github.head, up.github.repository)) {
+			try {
+				deleteBranch(root, remote, parked.branch, parked.sha);
+			} catch (error) {
+				deps.warn(
+					`claimed, but ${parked.branch} was not deleted: ${error instanceof Error ? error.message : String(error)}`,
+				);
+			}
+		}
 	}
 
 	let worktree: string | null;
@@ -143,16 +161,56 @@ export async function startQuest(
 		const message = error instanceof Error ? error.message : String(error);
 		throw new Error(`claimed ${path}${url === null ? "" : ` at ${url}`}, but no checkout is on ${branch}: ${message}`);
 	}
-	return { branch, sha, url, repositoryId: up.github?.repositoryId ?? null, worktree };
+	return { branch, sha, first, url, repositoryId: up.github?.repositoryId ?? null, worktree };
+}
+
+/** The trailer of a claim commit that resumes parked work, naming the branch and commit to restore on release. */
+const PARKED = "Quest-Parked";
+
+/** The parked work a claim on `path` starts from, fetched, or null when its quest names none that is still there. */
+function resumable(
+	root: string,
+	{ up, onto }: Target,
+	path: string,
+	parked: Parked | null,
+	deps: ClaimDependencies,
+): Parked | null {
+	if (parked === null) return null;
+	const tip = remoteTip(root, up.git, parked.branch);
+	if (tip === null) {
+		// As after a claim that resumed it landed part of the quest.
+		deps.warn(`${path} names ${parked.branch}, which is gone, so the claim starts without that work`);
+		return null;
+	}
+	if (tip !== parked.sha)
+		throw new Refusal(
+			`${path} was parked at ${parked.sha}, but ${parked.branch} is at ${tip}; make its Parked: line and that branch agree, then start again`,
+		);
+	if (onto !== null)
+		throw new Refusal(
+			`${path} resumes ${parked.branch}, built on the default branch, so it cannot start on ${onto.branch}`,
+		);
+	ensure(root, up.git, tip);
+	deps.warn(
+		`resuming ${parked.branch} at ${tip}${parked.pull === null ? "" : ` from ${parked.pull}`}; merge the base before continuing`,
+	);
+	return parked;
 }
 
 /** A tip landed on either the default or selected branch can restart. Squash merges need forge evidence. */
-async function staleLocal(root: string, { up, base, onto }: Target, branch: string): Promise<string | null> {
+async function staleLocal(
+	root: string,
+	{ up, base, onto }: Target,
+	branch: string,
+	parked: Parked | null,
+): Promise<string | null> {
 	const ref = `refs/heads/${branch}`;
 	if (!succeeds(root, ["rev-parse", "--verify", "--quiet", ref])) return null;
 	const tip = git(root, ["rev-parse", ref]);
 	if (succeeds(root, ["merge-base", "--is-ancestor", tip, base])) return tip;
 	if (onto && succeeds(root, ["merge-base", "--is-ancestor", tip, onto.tip])) return tip;
+	// The claim carries all of it, as in the clone that parked it.
+	if (parked && succeeds(root, ["merge-base", "--is-ancestor", tip, parked.sha])) return tip;
 	// A released empty claim built on another branch, as when a claim on the default branch is retried with --base,
 	// holds nothing, and resuming it would carry that branch's commits into the PR.
 	const parents = git(root, ["rev-list", "--parents", "-n", "1", tip]).split(" ").slice(1);
@@ -399,10 +457,13 @@ async function openDraft(
 	branch: string,
 	sha: string,
 	into: string | null,
+	parked: Parked | null,
 	deps: ClaimDependencies,
 ): Promise<string> {
 	const { repository, head, defaultBranch } = hosting;
-	const body = `Claims [${path}](${hosting.link(path)}).`;
+	const resumes =
+		parked === null ? "" : `\n\nResumes ${parked.pull ?? `\`${parked.branch}\``}, parked at ${parked.sha}.`;
+	const body = `Claims [${path}](${hosting.link(path)}).${resumes}`;
 	const writes = new GitHubWrites(deps.github(), landingCheck(root));
 	let created: OpenPull;
 	let reader: GitHubReader;
@@ -463,6 +524,16 @@ function emptyClaim(root: string, tip: string, base: string): boolean {
 	);
 }
 
+/** The parked work a claim at `tip` resumed, when nothing was added to it since. */
+function untouchedResume(root: string, tip: string): { branch: string; sha: string } | null {
+	const match = new RegExp(`^${PARKED}: (parked/\\S+) @ ([0-9a-f]{40})$`, "m").exec(
+		git(root, ["log", "-1", "--format=%B", tip]),
+	);
+	return match !== null && emptyClaim(root, tip, match[2]!) && git(root, ["rev-parse", `${tip}^`]) === match[2]
+		? { branch: match[1]!, sha: match[2]! }
+		: null;
+}
+
 export interface Released {
 	branch: string;
 	/** The PRs closed with it. */
@@ -471,7 +542,8 @@ export interface Released {
 
 /**
  * Release the claim on `path`: delete its branch on `remote` with a lease on
- * the claim commit, then close its open PR. Refuses once the branch has work on it.
+ * the claim commit, then close its open PR. Refuses once the branch has work on it. A claim that resumed parked work
+ * first puts that work back on its `parked/*` branch.
  */
 export async function releaseQuest(
 	root: string,
@@ -496,11 +568,15 @@ export async function releaseQuest(
 	const into = onto ?? pulls[0]?.base ?? null;
 	const base = into === null ? upstreamRefs(root, up.git).base : upstreamTip(root, up.git, into);
 	// Only the claim itself: one empty commit straight on the branch it builds on, not one following pushed work.
-	if (!emptyClaim(root, tip, base)) {
+	const resumed = untouchedResume(root, tip);
+	if (resumed === null && !emptyClaim(root, tip, base)) {
 		throw new Refusal(
 			`${branch} on ${remote} has work beyond its empty claim commit; close its PR yourself to abandon that work`,
 		);
 	}
+	// Before the claim goes, so the work is never without a branch. A fork's claim never took the upstream's.
+	if (resumed !== null && (hosting === null || same(hosting.head, hosting.repository)))
+		keepParked(root, remote, resumed.branch, resumed.sha);
 	// Deleting first means the lease decides: a push since the check keeps both the branch and its PR.
 	deleteBranch(root, remote, branch, tip);
 	if (hosting) {
@@ -549,8 +625,28 @@ export function skipped(paths: string[], claims: Claim[], now: number): string[]
 	return lines;
 }
 
+/**
+ * Keep commit `sha`, which `remote` has, on its branch `branch`. Refuses to replace a tip that `sha` does not contain,
+ * whose work would be lost.
+ */
+export function keepParked(root: string, remote: string, branch: string, sha: string): void {
+	const tip = remoteTip(root, remote, branch);
+	if (tip === sha) return;
+	if (tip !== null) {
+		ensure(root, remote, tip);
+		if (!succeeds(root, ["merge-base", "--is-ancestor", tip, sha]))
+			throw new Refusal(`${branch} on ${remote} already keeps other work at ${tip}; move it elsewhere, then try again`);
+	}
+	push(
+		root,
+		remote,
+		[`--force-with-lease=refs/heads/${branch}:${tip ?? ""}`, `${sha}:refs/heads/${branch}`],
+		`${branch} moved on ${remote}, so it was kept`,
+	);
+}
+
 /** Delete `branch` on `remote` only while its tip is still `sha`. */
-function deleteBranch(root: string, remote: string, branch: string, sha: string): void {
+export function deleteBranch(root: string, remote: string, branch: string, sha: string): void {
 	push(
 		root,
 		remote,
@@ -563,7 +659,7 @@ function deleteBranch(root: string, remote: string, branch: string, sha: string)
  * Push, forcing only where a lease in `args` allows. A rejection, which means the remote ref is not what
  * this push expects, is a `Refusal` with `rejected`; anything else fails.
  */
-function push(root: string, remote: string, args: string[], rejected: string): void {
+export function push(root: string, remote: string, args: string[], rejected: string): void {
 	try {
 		git(root, ["push", "--porcelain", remote, ...args]);
 	} catch (error) {

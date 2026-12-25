@@ -484,10 +484,15 @@ export async function target(
 	};
 }
 
+/** The tip of `branch` on `remote` (a name or URL), or null when it has none. */
+export function remoteTip(root: string, remote: string, branch: string): string | null {
+	return listRemote(root, remote, [`refs/heads/${branch}`]).get(`refs/heads/${branch}`) ?? null;
+}
+
 /** The tip of `branch` on `remote` (a name or URL), fetched so it can be built on; fails when there is no such branch. */
 export function upstreamTip(root: string, remote: string, branch: string): string {
-	const tip = listRemote(root, remote, [`refs/heads/${branch}`]).get(`refs/heads/${branch}`);
-	if (tip === undefined) throw new Error(`${remote} has no branch ${branch}`);
+	const tip = remoteTip(root, remote, branch);
+	if (tip === null) throw new Error(`${remote} has no branch ${branch}`);
 	ensure(root, remote, tip);
 	return tip;
 }

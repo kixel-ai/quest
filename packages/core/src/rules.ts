@@ -12,16 +12,19 @@
 // all.
 
 import {
+	ARCH,
 	children,
 	type Doc,
 	dateOf,
 	type Entry,
 	entries,
 	gates,
+	HOST,
 	HOST_TOKENS,
 	HOSTS,
 	has,
 	holds,
+	hostMismatch,
 	hostOf,
 	isEpic,
 	owner,
@@ -231,6 +234,13 @@ function headings(found: Finding[], docs: Doc[], doc: Doc) {
 	const nix = constraints.get("nix");
 	if (nix !== undefined && constraints.has("windows") && !constraints.has("linux") && !constraints.has("macos")) {
 		found.push({ path: doc.path, line: nix, message: `'## ${HOSTS}' cannot require nix on windows alone` });
+	} else if (constraints.size > 0) {
+		const fits = HOST.some((os) =>
+			ARCH.some((arch) => hostMismatch(docs, doc, { os, arch, nix: os !== "windows" }) === null),
+		);
+		const [line] = constraints.values();
+		if (!fits)
+			found.push({ path: doc.path, line: line!, message: `'## ${HOSTS}' and those of the epics above allow no host` });
 	}
 
 	// A dispatcher picks a model list by role, so a typo would route to the wrong ladder.

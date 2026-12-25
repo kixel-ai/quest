@@ -10,6 +10,7 @@ import {
 	FINDERS,
 	type Finder,
 	InputError,
+	lookup,
 	type PullRequest,
 	pullFiles,
 	pullView as pullViewed,
@@ -25,11 +26,12 @@ import { pullView } from "@kixel-ai/quest-github/view";
 import { s } from "@kixel-ai/quest-protocol/schema";
 import { type Command, Option } from "commander";
 import { OWN_MERGE, runsFromCheckout, runsFromHead } from "../ci/own-build";
-import { resolvePulls, same, upstream } from "../pr/claims";
+import { resolvePulls, same, target, upstream } from "../pr/claims";
 import { parsePull, requireRemote } from "../pr/github";
 import { forgetHold } from "../pr/hold-owners";
 import { currentBranch, landingCheck } from "../pr/landed";
 import { currentSession } from "../pr/loop";
+import { parkPull } from "../pr/park";
 import { pullFileLines, runawayRotationLine, runawayStatusLine, statusLines, viewLines } from "../pr/status";
 import { type WaitTarget, WaitTimeout, waitForActivity, waitForDecisions, waitForLanding } from "../pr/wait";
 import { logWait, pullWaitKind } from "../pr/waits";
@@ -325,9 +327,23 @@ function treePrefix(root: string): string {
 	}
 }
 
+/** Land the ready, unheld `pull` when no gate needs a pick, or say why it waits for one. */
+async function landUnpicked(cli: Cli, pull: PullRequest, writes: GitHubWrites) {
+	try {
+		return await writes.enqueue(pull, {
+			prefix: treePrefix(cli.root()),
+			own: (head) => runsFromCheckout(cli.root(), cli.out.entry) || runsFromHead(head, cli.out.entry),
+			picked: recordPick(cli, pull, "auto_merge"),
+		});
+	} catch (error) {
+		cli.warn("the PR is ready and unheld; rerun quest ready without the token to try landing it again");
+		throw error;
+	}
+}
+
 /** Register `quest ready`. */
 export function registerReady(cli: Cli): void {
-	const { located, out, print, program, root, settle } = cli;
+	const { located, print, program, settle } = cli;
 	program
 		.command("ready")
 		.summary("Hand a PR this session holds to reviewers, landing it when nobody needs to pick it")
@@ -357,17 +373,7 @@ export function registerReady(cli: Cli): void {
 				}
 				// Only the session says those items are settled, so a person confirms it.
 				if (cleared) return "not landed: it had a ## Waiting section, now dropped, so a person picks it";
-				let landed: Awaited<ReturnType<typeof writes.enqueue>>;
-				try {
-					landed = await writes.enqueue(pull, {
-						prefix: treePrefix(root()),
-						own: (head) => runsFromCheckout(root(), out.entry) || runsFromHead(head, out.entry),
-						picked: recordPick(cli, pull, "auto_merge"),
-					});
-				} catch (error) {
-					cli.warn("the PR is ready and unheld; rerun quest ready without the token to try landing it again");
-					throw error;
-				}
+				const landed = await landUnpicked(cli, pull, writes);
 				if ("skipped" in landed) return `not landed: ${landed.skipped.replace(/\s*\n\s*/g, "; ")}`;
 				return `${landed.outcome} ${landed.head}`;
 			};
@@ -645,6 +651,42 @@ export function registerPr(cli: Cli): void {
 				);
 			},
 		);
+	pr.command("park")
+		.description(
+			"Fold a blocked draft back into its quest. It keeps the draft's commits on parked/<quest>, opens a " +
+				"quest-park/* PR adding the draft's ## Waiting and ## Scheduled items to the quest, and lands that as quest " +
+				"ready does. The draft closes and its quest/* branch goes once it lands, and quest start resumes the work.\n\n" +
+				"Prints the kept branch, the PR's URL, and queued, armed, merged, or not landed: and why. Run it again on " +
+				"the same draft to finish a run that stopped, or to park a head pushed since.\n\n" +
+				"Refuses a PR that is ready, held, from a fork, or into another base, a draft without a ## Waiting " +
+				"section, and a base whose auto-merge no quest-land watches.\n\n" +
+				`${DOCS}/pull-requests.md#park-a-blocked-draft`,
+		)
+		.argument("<pr>", PR_ARGUMENT)
+		.option("--quest <path>", "The quest to park it on, when its branch names none on the default branch")
+		.action((value: string, options: { quest?: string }) => {
+			settle(
+				(async () => {
+					const { pull, writes } = await located(value);
+					const deps = claimDependencies();
+					const at = await target(root(), "origin", deps);
+					const quest = options.quest === undefined ? null : lookup(at.tree.docs, options.quest);
+					if (options.quest !== undefined && quest === null)
+						throw new InputError(`${options.quest} is not a quest on the default branch`);
+					return parkPull(root(), at, pull, quest?.path ?? null, {
+						...deps,
+						sleep,
+						land: async (parking) => {
+							await writes.ready(parking, null);
+							return landUnpicked(cli, parking, writes);
+						},
+					});
+				})(),
+				(lines) => {
+					for (const line of lines) print(line);
+				},
+			);
+		});
 	pr.command("caused-by")
 		.description(
 			"Add the PR whose regression this one fixes or redoes to its body's ## Caused by, replacing any line that " +

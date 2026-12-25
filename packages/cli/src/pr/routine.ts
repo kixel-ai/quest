@@ -5,20 +5,43 @@ import {
 	branchQuest,
 	decisions,
 	type FileChange,
+	isParkedLine,
 	isQuest,
 	markdown,
 	onMaintainer,
+	parkedAt,
+	parkedBranch,
 	parse,
 	size,
 	waits,
 } from "@kixel-ai/quest-core";
+import { object, type requirements } from "@kixel-ai/quest-github/client";
+import { LAND_CHECK } from "@kixel-ai/quest-github/land";
 
 /** `plan` for a settled add-only `quest-plan/*` or `quest-import/*` PR, `park` for a `quest-park/*` one. */
 export type Routine = "plan" | "park";
 
 /** Branches that plan quests rather than implement one. */
 export const PLANNING = /^quest-(?:plan|import)\//;
-const PARKING = /^quest-park\//;
+/** The branch a parked quest's PR comes from. */
+export const PARKING = /^quest-park\//;
+
+const PLAN = "## Plan";
+
+/**
+ * How a parked draft's claim is retired once its parking PR lands on a base with these `needs`: by the `quest-land`
+ * watching its queue, or by `quest pr park` right after a merge nothing holds up. Null when GitHub's auto-merge would
+ * land it later with nobody watching, which leaks the claim.
+ */
+export function parkedLanding(needs: Awaited<ReturnType<typeof requirements>>): "watched" | "immediate" | null {
+	// GitHub does not say who watches its own merge queue, so one counts; `quest pr park` run again cleans up without one.
+	if (needs.checks.some(({ name }) => name === LAND_CHECK) || needs.rules.some(({ type }) => type === "merge_queue"))
+		return "watched";
+	const reviewed = needs.rules.some(
+		({ type, parameters }) => type === "pull_request" && Number(object(parameters).required_approving_review_count) > 0,
+	);
+	return reviewed || needs.classic || needs.checks.length > 0 || needs.workflows.length > 0 ? null : "immediate";
+}
 
 /** A same-repository PR as {@link routine} reads it. */
 export interface RoutinePull {
@@ -61,7 +84,7 @@ export async function routine(pull: RoutinePull, source: RoutineSource): Promise
 	if (draft === null || branchQuest(draft.branch) !== local(path) || draft.sha.toLowerCase() !== parks.head)
 		return null;
 	const [head, base] = await Promise.all([source.texts("head", [path]), source.texts("base", [path])]);
-	return parked(local(path), base.get(path) ?? null, head.get(path) ?? null) ? "park" : null;
+	return parked(local(path), base.get(path) ?? null, head.get(path) ?? null, parks.head) ? "park" : null;
 }
 
 /** Whether the quest a plan adds at `path` was picked in the PR's `body`, or waits on the maintainer's decision. */
@@ -77,32 +100,43 @@ function settledQuest(path: string, text: string, body: string): boolean {
 }
 
 /** The one draft a parking PR's `body` replaces, and the head it was parked at. */
-function supersededDraft(body: string): { number: number; head: string } | null {
+export function supersededDraft(body: string): { number: number; head: string } | null {
 	const found = [...body.matchAll(/^(?:[-*] )?Supersedes: #([1-9]\d*) \(head ([\da-f]{40})\)[ \t]*\r?$/gim)];
 	return found.length === 1 ? { number: Number(found[0]![1]), head: found[0]![2]!.toLowerCase() } : null;
 }
 
 /**
  * Whether `head` only parks the quest `base` holds: it waits, or is scheduled, names the `parked/` ref keeping the
- * work, keeps each wait on the maintainer, and changes nothing else.
+ * work, keeps each wait on the maintainer, pins `sha` in any `Parked:` line, and changes nothing else.
  */
-function parked(path: string, base: string | null, head: string | null): boolean {
+function parked(path: string, base: string | null, head: string | null, sha: string): boolean {
 	if (base === null || head === null || base === head) return false;
-	const ref = `parked/${path.replace(/^quest\//, "").replace(/\.md$/, "")}`;
+	const ref = parkedBranch(path);
+	const [was, now] = [base, head].map((text) => parkedAt(parse(path, text)));
+	if ((was || now) && (now?.branch !== ref || now.sha !== sha)) return false;
 	const asks = (text: string) =>
 		waits(parse(path, text))
 			.filter(onMaintainer)
 			.map(({ line: _, ...wait }) => JSON.stringify(wait));
 	const kept = asks(head);
 	if (!asks(base).every((ask) => kept.includes(ask))) return false;
-	const [before, after] = [holding(base), holding(head)];
+	// Parking again renames where the work is kept, and the first time may add the `## Plan` that says so.
+	const unparked = (text: string) =>
+		text
+			.split(/\r?\n/)
+			.filter((line) => !isParkedLine(line))
+			.join("\n");
+	const [before, after] = [holding(unparked(base)), holding(unparked(head))];
+	const plans = before.rest.some((line) => line.trimEnd() === PLAN);
 	const text = (lines: string[]) =>
 		lines
 			.map((line) => line.trimEnd())
 			.filter((line) => line !== "")
 			.join("\n");
 	// Only a line the head adds may name the ref, so no line the base has changes unseen.
-	const rest = after.rest.filter((line) => !line.includes(ref) || before.rest.includes(line));
+	const rest = after.rest.filter(
+		(line) => (!line.includes(ref) || before.rest.includes(line)) && (plans || line.trimEnd() !== PLAN),
+	);
 	return text(after.holds) !== "" && head.includes(ref) && text(before.rest) === text(rest);
 }
 

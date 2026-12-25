@@ -283,6 +283,20 @@ test("check rejects an unknown host and an empty hosts section", () => {
 	]);
 });
 
+test("check rejects a quest no host can take under the epics above it", () => {
+	const quest = (hosts: string) => `# [S] X\n\n## Goal\n\nX.\n\n## Hosts\n\n${hosts}`;
+	const docs = [
+		parse("quest/README.md", "# Q\n\n## Goal\n\nX.\n"),
+		parse("quest/m0/README.md", "# M\n\n## Goal\n\nX.\n"),
+		parse("quest/m0/epic/README.md", quest("- linux\n- windows\n").replace("[S] ", "")),
+		parse("quest/m0/epic/disjoint.md", quest("- macos\n")),
+		parse("quest/m0/epic/fits.md", quest("- windows\n- macos\n")),
+	];
+	expect(check(docs, () => true).map((f) => `${f.path}:${f.line}: ${f.message}`)).toEqual([
+		"quest/m0/epic/disjoint.md:9: '## Hosts' and those of the epics above allow no host",
+	]);
+});
+
 test("check rejects a wait without a party and an empty section", () => {
 	const docs = tree({
 		"a.md": "\n## Waiting\n\n- pick a name\n- Maintainer (local): log in.\n  - A (Recommended)\n  - B\n",

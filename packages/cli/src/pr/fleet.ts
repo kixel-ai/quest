@@ -1,7 +1,7 @@
 // `quest next --hosts`: which hosts can take each dispatch, best first. The caller supplies every host, by a name `ssh`
 // reaches, so placement rules stay with it.
 import { execFile } from "node:child_process";
-import type { PassedReason, Routing, Size } from "@kixel-ai/quest-core";
+import { type PassedReason, type Routing, type Size, unmetHosts } from "@kixel-ai/quest-core";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { InvalidArgumentError } from "commander";
 import { COMMAND_CPUS } from "../ci/gate";
@@ -191,9 +191,8 @@ function place(item: NextAction, { host, probe, error }: Candidate): { ranked: R
 			quota: 0,
 		};
 	}
-	if (os.length && !os.includes(probe.os)) return `runs ${probe.os}, not ${os.join(" or ")}`;
-	if (arch.length && !(arch as string[]).includes(probe.arch)) return `is ${probe.arch}, not ${arch.join(" or ")}`;
-	if (nix && !probe.nix) return "has no nix";
+	const unmet = unmetHosts({ os, arch, nix }, probe);
+	if (unmet !== null) return unmet;
 	const broken = unreviewable({ host, probe }, start?.size ?? DEFAULT_SIZE);
 	if (broken !== null) return broken;
 	const passed: Routing["passed"] = [];

@@ -93,7 +93,8 @@ export function enqueueRefusal(facts: EnqueueFacts): string | null {
 	if (optional.length > 0)
 		return `checks its base does not require are still running, and landing would not wait for them: ${optional.map(({ name }) => name).join(", ")}`;
 	// Its own review status is a check too, and CI that has not started yet lists none.
-	if (!facts.gated && status.checks.passed <= (record === null ? 0 : 1))
+	// A parked quest changes no code, and quest check alone judges it.
+	if (facts.routine !== "park" && !facts.gated && status.checks.passed <= (record === null ? 0 : 1))
 		return "its base requires no check and none has reported, so landing would not wait for one still to start";
 	if (facts.ambiguousMethod) return "its repository allows several merge methods, so quest merge must name one";
 	if (status.landingStopped !== null && MANUAL.includes(status.landingStopped.reason))
