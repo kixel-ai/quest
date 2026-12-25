@@ -2,6 +2,7 @@
 
 import type { Size } from "@kixel-ai/quest-core/doc";
 import type { Status } from "@kixel-ai/quest-core/forge";
+import { reviewCounts } from "@kixel-ai/quest-core/pr-policy";
 import type { Arm } from "@kixel-ai/quest-core/record";
 import { DEFAULT_SIZE, higher, type Model } from "../../review/models";
 import type { PullState as RecordedPull } from "../../telemetry/pr-state";
@@ -9,10 +10,6 @@ import { routeLine } from "../../telemetry/route-command";
 import { ROUTED_ROLES } from "../fleet";
 import type { Reason, ReasonCode, RoutedModel } from "./action";
 import { brokenChecks } from "./checks";
-
-/** Whether a local review counts for the head. */
-export const reviewed = ({ reviewRecord }: Status): boolean =>
-	reviewRecord?.localReview === true && (reviewRecord.state === "current" || reviewRecord.state === "diff-identical");
 
 /** A check whose failure a formatter run fixes. */
 const FORMATTING = /\b(?:fmt|treefmt|format(?:ting)?|prettier)\b/i;
@@ -29,7 +26,7 @@ export function iterateSize(
 	const has = (code: ReasonCode) => reasons.some((each) => each.code === code);
 	const rework = higher("M", quest === "XL" ? "L" : (quest ?? "M"));
 	if (has("stale_blocked_draft")) return "XS";
-	if ((has("abandoned_hold") || has("cleared_wait")) && !reviewed(status)) return rework;
+	if ((has("abandoned_hold") || has("cleared_wait")) && !reviewCounts(status)) return rework;
 	const seats = has("open_findings") ? (recorded?.progress.attempts.at(-1)?.seats ?? []) : [];
 	const findings = seats.flatMap((seat) => seat.findings).filter(({ open }) => open);
 	if (findings.some(({ severity }) => severity === "high")) return rework;

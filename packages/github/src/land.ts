@@ -3,8 +3,7 @@
 /** The check a gated base requires. Nothing reports it on a PR head, so GitHub's auto-merge only waits. */
 export const LAND_CHECK = "quest land";
 
-/** The check run each pick in the watcher's own queue carries, showing its place; informational, never a required context. */
-export const QUEUE_CHECK = "quest queue";
+export { QUEUE_CHECK } from "@kixel-ai/quest-core/pr-policy";
 
 /** The auto-merge commit body trailer that pins the head `quest merge --land` approved. */
 const PIN = "Quest-Land-Head";

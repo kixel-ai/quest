@@ -11,13 +11,14 @@ import {
 	size,
 	standingHosts,
 } from "@kixel-ai/quest-core/doc";
+import { staleWaits } from "@kixel-ai/quest-core/pr-policy";
 import { ready } from "@kixel-ai/quest-core/ready";
 import { type CheckedWait, unblocked } from "@kixel-ai/quest-core/unblocked";
 import { onMaintainer, standingWaits } from "@kixel-ai/quest-core/waiting";
 import { questWriters, WRITERS } from "../../review/models";
 import { iterateWriters } from "../writers";
 import { ACTIONS, JUDGE, type JudgeGate, type NextAction, reason } from "./action";
-import { classify, stale } from "./classify";
+import { classify } from "./classify";
 import type { NextFacts } from "./gather";
 import { iterateSize, withRoutes } from "./route";
 
@@ -53,7 +54,7 @@ export function plan(facts: NextFacts): NextAction[] {
 		// Editing a quest's file proves nothing, since any PR may fix a link in one, so only the branch names what it carries.
 		const verdict = classify(state, facts, byPath.has(named) || (inBase && SKILL_BRANCH.test(pull.branch)));
 		if (verdict === null) return [];
-		const { action, reasons, judge = [], waits = [], decidable = false } = verdict;
+		const { action, reasons, judge, waits, decidable } = verdict;
 		const item = {
 			...common(byPath.has(named) ? named : null),
 			pr: sweep.url,
@@ -61,7 +62,7 @@ export function plan(facts: NextFacts): NextAction[] {
 			idleSince: status?.idleSince ?? sweep.idleSince ?? null,
 			reasons,
 			judge: judging(judge),
-			waits,
+			waits: [...waits],
 		};
 		if (action === "dispatch_iterate") {
 			const doc = byPath.get(named);
@@ -117,7 +118,7 @@ export function plan(facts: NextFacts): NextAction[] {
 		const doc = byPath.get(path)!;
 		// The base's own reading of the waits decides, so a wait the check lost never reads as cleared.
 		const checked = [doc, ...ancestors(docs, path)].flatMap((each) => waitsOf.get(each.path) ?? []);
-		if (standingWaits(docs, doc).length === checked.length && !checked.some(onMaintainer) && stale(checked))
+		if (standingWaits(docs, doc).length === checked.length && !checked.some(onMaintainer) && staleWaits(checked))
 			starts.push(start(path, dependents.get(path) ?? 0, checked));
 	}
 	const starting = new Set(starts.map(({ quest }) => quest));

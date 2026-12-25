@@ -6,7 +6,6 @@ import { join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { baseMergeReaches } from "@kixel-ai/quest-cli/pr/base-merge";
 import type { Repository, Signal } from "@kixel-ai/quest-core/forge";
-import { afkUnsure } from "@kixel-ai/quest-core/pr-body";
 import { enabledHead, headBefore } from "@kixel-ai/quest-github/activity";
 import {
 	array,
@@ -23,7 +22,16 @@ import {
 import type { Reason } from "@kixel-ai/quest-github/land";
 import { lacksApproval } from "@kixel-ai/quest-github/merge";
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
-import { baseRemote, type CandidateCheck, type Entry, isHeld, type LandMethod, type Plan, readPull } from "./land";
+import {
+	baseRemote,
+	type CandidateCheck,
+	type Entry,
+	isHeld,
+	type LandMethod,
+	type Plan,
+	pickBlockers,
+	readPull,
+} from "./land";
 import { Alerts, alertTarget, BODY, type JobExcerpt, type QueueAlertCheck } from "./land-alerts";
 import { jobLog, redactTokens } from "./land-checks";
 import {
@@ -385,8 +393,9 @@ async function enqueueArmed(
 	return output;
 }
 
-/** Whether `pull`'s description holds an unsettled `AFK (unsure)` decision, which waits on /quest-back. */
-const unsettledAfk = (pull: ObjectValue): boolean => typeof pull.body === "string" && afkUnsure(pull.body) > 0;
+/** Whether a pick of `pull` ends for `signals` on its head, or for an unsettled `AFK (unsure)` decision that waits on /quest-back. */
+const pickEnds = (pull: ObjectValue, signals: Signal[]): boolean =>
+	pickBlockers(pull, { signals }).some(({ code }) => code === "signal" || code === "afk_unsure");
 
 /** Cached clean signal check for one deep queued PR in GitHub's merge queue. */
 interface CleanSignalEntry {
@@ -567,11 +576,11 @@ async function dequeueSignaled(
 		const head = string(pull.headRefOid);
 		const found = read.get(number);
 		const signals = found !== undefined && found.head === head ? found.signals : [];
-		if (signals.length === 0 && !unsettledAfk(pull)) continue;
+		if (!pickEnds(pull, signals)) continue;
 		const now = await readPull(github, string(pull.id));
 		if (now.state !== "OPEN" || string(now.baseRefName) !== base || string(now.headRefOid) !== head) continue;
 		// A description settled since the list was read no longer holds it.
-		if (signals.length === 0 && !unsettledAfk(now)) continue;
+		if (!pickEnds(now, signals)) continue;
 		const pick = pickedAt(now);
 		if (pick === null) continue;
 		const why =

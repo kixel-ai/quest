@@ -17,7 +17,7 @@ Implementation:
 
 - **Opt-in (`packages/land/src/options.ts`, `WatchOptions` in `land-watch.ts`)**: add `--dependabot`, off by default, and a repeatable `--deny <pattern>`. Reject an invalid pattern (`patternError`) and `--deny` without `--dependabot` as usage errors.
 - **One landing step for both queues**: on each full pass, visit the base's open, non-draft Dependabot PRs from the repository itself.
-  - Call `classifyBot` (`packages/cli/src/pr/bot.ts`), which already refuses a PR whose head or base changes while it reads. Then request landing through `land()` (`packages/cli/src/pr/hold.ts`) with `unpicked`, which keeps the hold, signal, failed-check, review, and `quest check` gates and picks the right request for GitHub's merge queue or Quest's own.
+  - Call `classifyBot` (`packages/cli/src/pr/bot.ts`), which already refuses a PR whose head or base changes while it reads. Then request landing through `land()` (`packages/cli/src/pr/hold.ts`) with `auto`, which keeps the hold, signal, failed-check, review, flagged-decision, and `quest check` gates and picks the right request for GitHub's merge queue or Quest's own.
   - Run it before `resolveQueue` on the own queue, so a stale request is replaced before the queue ejects it as `head_moved` and comments. `pickOf` in `land-queue.ts` already treats an App arm as a new pick. Run it before `enqueueArmed` on GitHub's queue. `watchPermissions` already grants what both requests need.
   - A handoff, a refusal, or a PR that changed mid-read affects only that PR: log it once per head and reason, and continue with the rest. Reuse a handoff while the head, base, and rules are unchanged, so idle passes do not reread files and commits.
 - **Bind to the classified base**: give `land()` the base `classifyBot` judged and refuse any other, both at its first read and in its reread just before the request, as `enqueueArmed` does. This closes the gap raised in [#2488's review](https://github.com/kixel-ai/quest/pull/2488#discussion_r5056206230).
@@ -42,5 +42,4 @@ Implementation:
 
 ## Related
 
-- [Unify PR landability evaluation into one pure policy in core](/quest/m1/cli-redesign/pr-policy-evaluator.md) - moves the gates `land()` applies
 - [Split packages/manifest from core and decouple packages/land from cli](/quest/m1/conflict-decoupling/split-core-and-decouple-land-from-cli.md) - `classifyBot` and `land()` join the helpers `quest-land` shares with the CLI

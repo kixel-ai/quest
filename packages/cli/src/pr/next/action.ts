@@ -1,6 +1,7 @@
 // What `quest next` prints: its actions, their reasons, and the gates it leaves to the coordinator.
 
 import { hostsNamed, QUEST_ROLES, SIZES } from "@kixel-ai/quest-core/doc";
+import { TRIAGE_BLOCKERS } from "@kixel-ai/quest-core/pr-policy";
 import { ARMS } from "@kixel-ai/quest-core/record";
 import { ASK_FIRST } from "@kixel-ai/quest-core/reviews";
 import { checkedWait, gate } from "@kixel-ai/quest-core/unblocked";
@@ -18,7 +19,6 @@ export const ACTIONS = [
 	"dispatch_start",
 	"wait",
 ] as const;
-export type ActionKind = (typeof ACTIONS)[number];
 
 /** Each gate `quest next` cannot decide, as the question the coordinator settles before acting. */
 export const JUDGE = {
@@ -38,52 +38,15 @@ export const JUDGE = {
 } as const;
 export type JudgeGate = keyof typeof JUDGE;
 
-/** Why an item got its action. */
+/** Why an item got its action: what blocks a PR, or what the loop itself found. */
 const REASON_CODES = [
-	"abandoned_hold",
-	"afk_unsure",
-	"auto_merge_off",
-	"awaiting_pick",
-	"caused_by",
-	"changes_requested",
-	"checks_pending",
-	"checks_unreported",
+	...TRIAGE_BLOCKERS,
 	"claim_without_pr",
-	"cleared_wait",
 	"compacted",
-	"conflict",
-	"contributor_pick",
-	"decisions_pending",
-	"failed_checks",
 	"gates_passed",
-	"head_moved",
-	"held",
-	"landing_stopped",
 	"loop_budget",
-	"maintainer_wait",
-	"manual_dequeue",
-	"mergeability_unknown",
-	"missing_review",
-	"no_write_access",
-	"open_findings",
-	"outside_wait",
-	"parking",
-	"queued",
 	"ready_quest",
-	"release",
-	"review_lock",
-	"review_stall",
-	"review_unverified",
-	"reviewer_outage",
 	"runaway",
-	"security_pass",
-	"security_pass_failed",
-	"signal",
-	"stale_blocked_draft",
-	"stale_review",
-	"unresolved_threads",
-	"unsettled_choices",
-	"writer_steps",
 ] as const;
 export type ReasonCode = (typeof REASON_CODES)[number];
 

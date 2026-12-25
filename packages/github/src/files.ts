@@ -1,10 +1,9 @@
 // Every open PR's changed files and triage state, as GitHub lists them: what `gh pr list --json files` gives, without
 // its cap, in one paginated sweep.
-
 import type { FileChange, PullFiles, PullTriage, Repository } from "@kixel-ai/quest-core/forge";
 import { type HoldEnds, isHoldLabel } from "@kixel-ai/quest-core/hold";
-import { idleReason } from "@kixel-ai/quest-core/idle";
 import { afkUnsure, handBackWaits, handedBack } from "@kixel-ai/quest-core/pr-body";
+import { type IdleFacts, idleReason } from "@kixel-ai/quest-core/pr-policy";
 import { appOf, contextOutcome, latestContexts } from "./checks";
 import { array, type GitHubReader, type ObjectValue, object, repositoryPath, string } from "./client";
 import { history, recursiveTree } from "./history";
@@ -62,11 +61,11 @@ const OPEN = `query OpenFiles($owner: String!, $repo: String!, $after: String) {
 }`;
 
 /**
- * The head's outcomes in checks the base requires, without those nothing has reported yet. `isRequired` needs each PR's number, which a sweep does not
+ * The head's failed and running checks the base requires, without those nothing has reported yet. `isRequired` needs each PR's number, which a sweep does not
  * know yet, so the base's own rules say which checks are required.
  */
-function requiredOutcomes(node: ObjectValue, commit: ObjectValue): ReturnType<typeof contextOutcome>[] {
-	if (node.baseRef == null || commit.statusCheckRollup == null) return [];
+function requiredChecks(node: ObjectValue, commit: ObjectValue): IdleFacts["checks"] {
+	if (node.baseRef == null || commit.statusCheckRollup == null) return { failing: [], pending: [] };
 	const base = object(node.baseRef);
 	const classic = base.refUpdateRule == null ? [] : object(base.refUpdateRule).requiredStatusCheckContexts;
 	const required = (Array.isArray(classic) ? classic : []).map((name) => ({
@@ -96,7 +95,14 @@ function requiredOutcomes(node: ObjectValue, commit: ObjectValue): ReturnType<ty
 				required.some((check) => check.name === name && (check.app === null || check.app === appOf(context))))
 		);
 	});
-	return counted.map(contextOutcome);
+	const of = (outcome: ReturnType<typeof contextOutcome>) =>
+		counted
+			.filter((context) => contextOutcome(context) === outcome)
+			.map((context) => ({
+				name: string(context.__typename === "CheckRun" ? context.name : context.context),
+				required: true,
+			}));
+	return { failing: of("failing"), pending: of("pending") };
 }
 
 /** A change as GitHub names it, in GraphQL's `changeType` or REST's `status`. */
@@ -136,7 +142,6 @@ function triage(node: ObjectValue, ended: boolean): PullTriage {
 	const autoMerge = node.autoMergeRequest != null;
 	const inMergeQueue = node.mergeQueueEntry != null;
 	const mergeable = string(node.mergeable).toLowerCase();
-	const outcomes = commit === undefined ? [] : requiredOutcomes(node, commit);
 	return {
 		draft,
 		base: string(node.baseRefName),
@@ -146,14 +151,16 @@ function triage(node: ObjectValue, ended: boolean): PullTriage {
 		updatedAt: string(node.updatedAt),
 		idleSince: idleSince(node),
 		idleReason: idleReason({
-			held: hold !== null || (draft && !back),
+			holds: hold === null ? [] : [{ label: hold }],
+			starterHold: draft && !back ? {} : null,
 			abandoned: ended,
-			queued: inMergeQueue,
-			autoMerge,
-			stuck: mergeable === "conflicting" || outcomes.includes("failing"),
+			mergeQueue: node.mergeQueueEntry == null ? null : object(node.mergeQueueEntry),
+			// This read does not say which head it was enabled on.
+			autoMerge: autoMerge ? { head: null } : null,
+			mergeable,
+			head: headSha,
+			checks: commit === undefined ? { failing: [], pending: [] } : requiredChecks(node, commit),
 			waits: handBackWaits(body),
-			locked: false,
-			checking: outcomes.includes("pending"),
 		}),
 		mergeable,
 		handedBack: back,

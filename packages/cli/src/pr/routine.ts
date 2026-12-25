@@ -2,18 +2,25 @@
 // maintainer, and one parking a claimed quest. `quest next` and `quest ready` both classify them here.
 
 import { branchQuest, isQuest, markdown, parse, size } from "@kixel-ai/quest-core/doc";
-import type { FileChange } from "@kixel-ai/quest-core/forge";
+import type { FileChange, PullRequest } from "@kixel-ai/quest-core/forge";
 import { isParkedLine, parkedAt, parkedBranch } from "@kixel-ai/quest-core/parked";
 import { decisions } from "@kixel-ai/quest-core/pr-body";
+import { PLANNING } from "@kixel-ai/quest-core/pr-policy";
 import { onMaintainer, waits } from "@kixel-ai/quest-core/waiting";
-import { object, type requirements } from "@kixel-ai/quest-github/client";
+import {
+	type GitHubReader,
+	type ObjectValue,
+	object,
+	repositoryPath,
+	type requirements,
+	string,
+} from "@kixel-ai/quest-github/client";
+import { fileTexts } from "@kixel-ai/quest-github/files";
 import { LAND_CHECK } from "@kixel-ai/quest-github/land";
 
 /** `plan` for a settled add-only `quest-plan/*` or `quest-import/*` PR, `park` for a `quest-park/*` one. */
 export type Routine = "plan" | "park";
 
-/** Branches that plan quests rather than implement one. */
-export const PLANNING = /^quest-(?:plan|import)\//;
 /** The branch a parked quest's PR comes from. */
 export const PARKING = /^quest-park\//;
 
@@ -76,6 +83,36 @@ export async function routine(pull: RoutinePull, source: RoutineSource): Promise
 		return null;
 	const [head, base] = await Promise.all([source.texts("head", [path]), source.texts("base", [path])]);
 	return parked(local(path), base.get(path) ?? null, head.get(path) ?? null, parks.head) ? "park" : null;
+}
+
+/** {@link routine} of `pr` read live, given GitHub's own `pull` object and the files its head changes; null for a fork's. */
+export async function readRoutine(
+	github: GitHubReader,
+	pr: PullRequest,
+	pull: ObjectValue,
+	files: readonly { path: string; change: FileChange }[],
+	prefix: string,
+): Promise<Routine | null> {
+	const [base, head] = [object(pull.base), object(pull.head)];
+	const inBase = (from: ObjectValue) => from.repo != null && object(from.repo).id === object(base.repo).id;
+	if (!inBase(head)) return null;
+	const changes = Object.fromEntries(files.map(({ path, change }) => [path, change]));
+	const body = typeof pull.body === "string" ? pull.body : "";
+	return routine(
+		{ branch: string(head.ref), body, prefix, changes },
+		{
+			texts: (at, paths) => fileTexts(github, pr, string(at === "head" ? head.sha : base.ref), paths),
+			draft: async (number) => {
+				const response = await github.request(`${repositoryPath(pr)}/pulls/${number}`, { allow: [404] });
+				if (!response.ok) return null;
+				const other = object(await response.json());
+				const from = object(other.head);
+				return inBase(from) && other.state === "open" && other.draft === true
+					? { branch: string(from.ref), sha: string(from.sha) }
+					: null;
+			},
+		},
+	);
 }
 
 /** Whether the quest a plan adds at `path` was picked in the PR's `body`, or waits on the maintainer's decision. */

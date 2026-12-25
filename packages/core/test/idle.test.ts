@@ -1,26 +1,39 @@
 import { expect, test } from "bun:test";
-import { IDLE_REASONS, type IdleFacts, idleReason } from "../src/idle";
+import { IDLE_REASONS } from "../src/idle";
 import { handBackWaits } from "../src/pr-body";
+import { type IdleFacts, idleReason, QUEUE_CHECK } from "../src/pr-policy";
 
 const body = (...items: string[]) => `Summary.\n\n## Waiting\n\n${items.map((item) => `- ${item}\n`).join("")}`;
 const DECISION = "Maintainer: Keep the flag?\n  - Yes (Recommended) - fewer flags\n  - No";
 const OUTSIDE = "moq-dev/moq: release 0.23 ships";
 const OUTAGE = "Maintainer (PC): `quest review` exited 3: codex hit its usage limit, resets 21:52Z";
 
-const facts = (fields: Partial<Omit<IdleFacts, "waits">> & { items?: string[] } = {}): IdleFacts => {
-	const { items = [], ...rest } = fields;
-	return {
-		held: false,
-		abandoned: false,
-		queued: false,
-		autoMerge: false,
-		stuck: false,
-		locked: false,
-		checking: false,
-		...rest,
-		waits: items.length ? handBackWaits(body(...items)) : [],
-	};
-};
+/** Facts by what each comes to, rather than how GitHub shows it. */
+interface Given {
+	held?: boolean;
+	abandoned?: boolean;
+	queued?: boolean;
+	autoMerge?: string | null;
+	conflicting?: boolean;
+	failing?: string[];
+	locked?: boolean;
+	checking?: boolean;
+	items?: string[];
+}
+const HEAD = "a".repeat(40);
+const required = (name: string) => ({ name, required: true });
+const facts = ({ items = [], failing = [], autoMerge, ...given }: Given = {}): IdleFacts => ({
+	holds: given.held ? [{ label: "quest:active" }] : [],
+	starterHold: null,
+	abandoned: given.abandoned ?? false,
+	mergeQueue: given.queued ? {} : null,
+	autoMerge: autoMerge === undefined ? null : { head: autoMerge },
+	mergeable: given.conflicting ? "conflicting" : "mergeable",
+	head: HEAD,
+	checks: { failing: failing.map(required), pending: given.checking ? [required("CI")] : [] },
+	locked: given.locked ?? false,
+	waits: items.length ? handBackWaits(body(...items)) : [],
+});
 const all = { held: true, queued: true, locked: true, checking: true };
 
 test("a hold is abandoned only once its session is proven ended", () => {
@@ -63,9 +76,14 @@ test.each([
 });
 
 test("auto-merge queues a PR only while it can still land", () => {
-	expect(idleReason(facts({ autoMerge: true }))).toBe("queued");
-	expect(idleReason(facts({ autoMerge: true, stuck: true }))).toBe("actionable");
-	expect(idleReason(facts({ queued: true, stuck: true }))).toBe("queued");
+	expect(idleReason(facts({ autoMerge: null }))).toBe("queued");
+	expect(idleReason(facts({ autoMerge: HEAD }))).toBe("queued");
+	expect(idleReason(facts({ autoMerge: HEAD, failing: [QUEUE_CHECK] }))).toBe("queued");
+	expect(idleReason(facts({ autoMerge: HEAD, conflicting: true }))).toBe("actionable");
+	expect(idleReason(facts({ autoMerge: HEAD, failing: ["CI"] }))).toBe("actionable");
+	// A push since keeps auto-merge on a head it no longer lands.
+	expect(idleReason(facts({ autoMerge: "b".repeat(40) }))).toBe("actionable");
+	expect(idleReason(facts({ queued: true, conflicting: true }))).toBe("queued");
 });
 
 test("a hand-back without items waits on the maintainer", () => {

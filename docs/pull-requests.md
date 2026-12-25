@@ -182,7 +182,7 @@ comes last, and a missing value prints as `-`:
 | `author` | The PR author's login, then `write` when they can push to the base (an owner, or a collaborator whose permission allows it) or `read` otherwise, a bot included, which marks a contributor's PR. `-` when unavailable. A permission GitHub fails to answer fails the command. |
 | `mergeable`, `merge-state`, `review-decision` | GitHub's values, lowercased. |
 | `review-record` | Whether the review that counts still covers the head, and the head it reviewed: `current` when it is the head, `diff-identical` when `git diff <base>...<head>` prints the same as for it, or when the head only merged the base since, each merge the clean merge of its parents with quest conflicts resolved as `quest resolve` does and, when the PR's author can push, any change to files the merged base commit's [`[land.generated]`](merge-queue.md#regenerated-files) covers, `stale` otherwise, or `unknown` when they cannot be compared, such as a diff too large for the forge or a clone that cannot check the head's merges; then `local-review`, or `no-local-review` for an older run that passed a low-risk head with none. `-` when none counts. The review that counts is the newest passing [`quest review`](review.md) commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only cleanly merged the base since, the walk the land gate reads, so no edit of the PR body drops it: `current` when the status is on the head, `diff-identical` on another such commit, `stale` when only an older diff passed, and `unknown` when GitHub cannot compare the diffs or the clone at `--root` cannot check the head's merges of the base, fetching the commits it lacks from GitHub, which `--json` gives as `reviewUnread` and a warning explains. A later failing status on the head's diff, a non-writer's status, one bound to another base, or one on a commit a force-push dropped from the PR counts for none, each with a warning saying why when the walk reaches it. |
-| `decisions` | Only with a review that counts: `pending` when the counted pass ends in `, decisions`, otherwise `clear`. `pending` holds automatic merge selection under `/quest-run` only while flagged choices remain unsettled; a maintainer's pick still lands it. A Kixel Quest older than this line prints none, which reads as unknown. |
+| `decisions` | Only with a review that counts: `pending` when the counted pass ends in `, decisions`, otherwise `clear`. `pending` holds automatic merge selection under `/quest-run` and `quest merge --auto` only while flagged choices remain unsettled; a maintainer's pick still lands it. A Kixel Quest older than this line prints none, which reads as unknown. |
 | `security-pass` | Only on a PR whose author cannot be shown to push (not `author <login> write`): `clear` or `failed` as a writer's `quest review` status on the head itself attests the security pass for the PR's current body, `stale-body` once the body changed since, `missing` when no such status names one, as one on another commit with the head's diff, or one set before statuses named the pass, or `exempt` for a bot's head in the base repository, which needs no pass (a bot's fork head does). `quest merge --land` and `quest-land` read it live from GitHub and refuse all but `clear` or `exempt`. |
 | `auto-merge` | Method, who enabled it, when, and the head it was enabled on. |
 | `merge-queue` | Queue state, position, and when it was enqueued. |
@@ -346,7 +346,7 @@ a rename. It fails if it cannot establish the complete list.
 date), hold change, `quest review` status, or comment by a person with a role in
 the repository. `idleReason` is the first that applies: `abandoned` (your own hold, whose session is
 proven ended), `held`, `queued` (or
-auto-merge on, unless it conflicts or a required check failed), `maintainer` or `outside` (`## Waiting`), `locked` (a review
+auto-merge on, unless it conflicts, a required check failed, or, as `quest status` alone can tell, it was enabled on an older head), `maintainer` or `outside` (`## Waiting`), `locked` (a review
 checkpoint), `outage` (`## Waiting` records only a reviewer outage), `checks`
 (a required check is running), or `actionable`. `quest status` prints both, and
 the age, as `idle <reason> <time> <age>`, and reads more locks: `quest pr list`
@@ -677,7 +677,12 @@ quest merge 128 --land <sha> # prints queued, armed, or merged and the head SHA
 
 Pass `--auto` to `quest merge` for a coordinator auto-merge pick. A user pick
 defaults to manual. This records how the PR was picked, independently of how
-GitHub lands it. With ingest configured, successful picks queue for
+GitHub lands it. A coordinator's pick is also refused while the review that
+counts flagged decisions (`decisions pending`) that `## Review` does not list
+or no `Maintainer:` entry in `## Decisions` settles, and always when the PR's
+author cannot push; a user pick still lands it. A PR that only parks a quest
+(`quest-park/*`) skips this. One `Maintainer:` entry is enough here; `quest next`
+still asks `flagged_decisions` until an entry names each item's `path:line`. With ingest configured, successful picks queue for
 `quest records flush` at `/ingest/merges`. Upload failures never block landing.
 
 `quest ready 128` without a token refuses while any session holds the PR, for a
