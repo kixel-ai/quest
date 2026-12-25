@@ -187,3 +187,31 @@ test("no workspace package imports a relative path outside its own directory, an
 	expect(Object.keys(CASES).filter((path) => path in suspects)).toEqual([]);
 	expect(await escapes({ ...CASES, ...suspects })).toEqual(FOUND);
 });
+
+/** The packages each of these may depend on, through any chain and for its tests too, but those every suite loads. */
+const REACHES: Record<string, string[]> = {
+	manifest: ["core", "protocol"],
+	local: ["core", "github", "manifest", "protocol"],
+	land: ["core", "github", "local", "manifest", "protocol"],
+	server: ["core", "github", "protocol"],
+};
+
+test("a quest.toml parser edit cannot reach the server, nor a CLI edit the merge queue", () => {
+	const PREFIX = "@kixel-ai/quest-";
+	const direct = (name: string) => {
+		const manifest = JSON.parse(readFileSync(resolve(ROOT, "packages", name, "package.json"), "utf8")) as Record<
+			"dependencies" | "devDependencies",
+			Record<string, string> | undefined
+		>;
+		return Object.keys({ ...manifest.dependencies, ...manifest.devDependencies })
+			.filter((dependency) => dependency.startsWith(PREFIX))
+			.map((dependency) => dependency.slice(PREFIX.length));
+	};
+	for (const [name, allowed] of Object.entries(REACHES)) {
+		const reached = new Set<string>([name]);
+		for (const each of reached) for (const dependency of direct(each)) reached.add(dependency);
+		reached.delete(name);
+		reached.delete("test-support");
+		expect([...reached].sort(), name).toEqual(allowed);
+	}
+});

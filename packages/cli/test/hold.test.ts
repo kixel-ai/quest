@@ -26,7 +26,7 @@ import { readStarted, saveStarted } from "../src/review/routing";
 
 const realCheck = landedModule.landingCheck;
 // `quest merge` and `quest ready` through main would fetch the PR from GitHub to check it; these PRs exist only in memory.
-mock.module("../src/pr/landed", () => ({
+mock.module("@kixel-ai/quest-local/pr/landed", () => ({
 	...landedModule,
 	landingCheck: () => async () => [],
 }));
