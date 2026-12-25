@@ -1,23 +1,57 @@
 -- Claude Code can resume a session by rewriting its whole transcript under a new ID, unmarked, and removing the old
 -- file, so token-max prices the copied prefix again. Such top-level snapshots share a millisecond start and grow in end
--- and cost; only the last counts. A role is kept by ID, so a last one with none takes its predecessor's. token-max gives a marked fork its own requests and start, so forks never collapse.
+-- and in every token count; only the last counts. Judge by tokens, never cost, which falls when a catalog reprices the
+-- prefix or cannot price it. A group that shrinks anywhere holds parallel sessions, which all count. token-max gives a
+-- marked fork its own requests and start, so forks never collapse.
 -- Parallel agy advisors share whole-second starts without sharing requests.
+-- Quest keeps routing and roles by ID, so the last snapshot takes what it lacks from those before it: the latest role,
+-- route and rules version, the earliest experiment draws, and every PR. `snapshots` and `roles` keep every ID and role
+-- the session had, for joins on an earlier ID and for work done before its role changed.
 CREATE OR REPLACE VIEW v_sessions AS
 WITH source AS (
-	SELECT *, duration_ms, harness = 'claude' AND parent IS NULL AS resumable
+	SELECT * REPLACE (if(notEmpty(experiments), experiments,
+			if(cohort IS NOT NULL AND arm IS NOT NULL, map(assumeNotNull(cohort), assumeNotNull(arm)), map())) AS experiments),
+		duration_ms, harness = 'claude' AND parent IS NULL AS resumable, [session] AS snapshots, [role] AS roles,
+		(JSONExtract(raw, 'routing', 'planAdvice', 'Nullable(Bool)'), size, rules_version) AS plan_advice,
+		(JSONLength(raw, 'routing', 'passed') > 0)::Bool AS fell_through
 	FROM sessions FINAL
-), snapshot AS (
-	SELECT *, row_number() OVER (snapshots ORDER BY end DESC, cost DESC, session DESC) = 1 AS latest,
-		min(end) OVER snapshots = max(end) OVER snapshots
-			OR min(cost) OVER snapshots = max(cost) OVER snapshots
-			OR argMax(cost, end) OVER snapshots < max(cost) OVER snapshots AS unrelated,
-		argMaxIf(role, end, role != 'interactive') OVER snapshots AS known_role
+), grouped AS (
+	SELECT *,
+		arraySort(groupArray((end, [input_tokens, cache_write_tokens, cache_read_tokens, output_tokens])) OVER starts) AS history,
+		min(end) OVER starts = max(end) OVER starts
+			OR arrayExists((later, earlier) -> arrayExists((a, b) -> a < b, tupleElement(later, 2), tupleElement(earlier, 2)),
+				arrayPopFront(history), arrayPopBack(history)) AS unrelated,
+		if(unrelated, session, '') AS alone
 	FROM source WHERE resumable
-	WINDOW snapshots AS (PARTITION BY host, repository_id, repository, start)
+	WINDOW starts AS (PARTITION BY host, repository_id, repository, start)
+), collapsed AS (
+	SELECT *, row_number() OVER (resumes ORDER BY end DESC, output_tokens DESC, session DESC) = 1 AS latest,
+		argMaxIf(role, end, role != 'interactive') OVER resumes AS known_role,
+		argMaxIf((size, model, effort), end, size IS NOT NULL OR model IS NOT NULL) OVER resumes AS route,
+		argMinIf((arm, cohort), (end, session), arm IS NOT NULL) OVER resumes AS draw,
+		minMap(mapApply((k, v) -> (k, (end, session, v)), experiments)) OVER resumes AS draws,
+		argMaxIf(rules_version, end, rules_version NOT IN ('', 'unknown')) OVER resumes AS known_rules,
+		argMin(plan_advice, (tupleElement(plan_advice, 1) IS NULL, end, session)) OVER resumes AS first_advice,
+		max(fell_through) OVER resumes AS ever_fell,
+		max(cost) OVER resumes AS known_cost,
+		groupUniqArrayArray(pulls) OVER resumes AS all_pulls,
+		groupArray(session) OVER resumes AS all_snapshots,
+		groupUniqArray(role) OVER resumes AS all_roles
+	FROM grouped
+	WINDOW resumes AS (PARTITION BY host, repository_id, repository, start, alone)
 ), kept AS (
-	SELECT * EXCEPT (latest, unrelated, known_role)
-		REPLACE (if(role = 'interactive' AND NOT unrelated AND known_role != '', known_role, role) AS role)
-	FROM snapshot WHERE latest OR unrelated
+	SELECT * EXCEPT (history, unrelated, alone, latest, known_role, route, draw, draws, known_rules, first_advice, ever_fell,
+			known_cost, all_pulls, all_snapshots, all_roles)
+		REPLACE (if(role = 'interactive' AND known_role != '', known_role, role) AS role,
+			tupleElement(route, 1) AS size, tupleElement(route, 2) AS model, tupleElement(route, 3) AS effort,
+			tupleElement(draw, 1) AS arm, tupleElement(draw, 2) AS cohort,
+			mapApply((k, v) -> (k, tupleElement(v, 3)), draws) AS experiments,
+			if(known_rules = '', rules_version, known_rules) AS rules_version,
+			first_advice AS plan_advice, ever_fell AS fell_through,
+			-- A lower bound never falls below what an earlier snapshot of the same requests already priced.
+			if(complete, cost, known_cost) AS cost,
+			arraySort(all_pulls) AS pulls, arraySort(all_snapshots) AS snapshots, arraySort(all_roles) AS roles)
+	FROM collapsed WHERE latest
 	UNION ALL SELECT * FROM source WHERE NOT resumable
 )
 SELECT
@@ -29,8 +63,7 @@ SELECT
 	arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'merge-queue'), waits) AS merge_queue_wait_ms,
 	-- Only an older `quest` sent person waits, so none is unknown, not zero.
 	if(arrayExists(w -> tupleElement(w, 'kind') = 'person', waits), arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'person'), waits), NULL) AS person_wait_ms,
-	models, waits, host,
-	if(notEmpty(experiments), experiments, if(cohort IS NOT NULL AND arm IS NOT NULL, map(assumeNotNull(cohort), assumeNotNull(arm)), map())) AS experiments
+	models, waits, host, experiments, raw, timing, idle_ms, snapshots, roles, plan_advice, fell_through
 FROM kept
 COMMENT 'One row per agent session, collapsing cumulative Claude resume snapshots';
 
@@ -53,17 +86,23 @@ FROM v_priced_sessions AS s
 WHERE notEmpty(s.pulls)
 COMMENT 'One row per (session, PR), cost = the session''s share on that PR; repository_id is 0 for a name no evidence resolves';
 
--- 0023's ui_prompt_cache adding gpt-6.3-astra at GPT-6.2 Astra's $7.6/1M cache-read delta.
+-- Each model's list price for input less its price for a cache read, per million tokens (https://models.dev), whichever
+-- harness ran it.
 CREATE OR REPLACE VIEW ui_prompt_cache AS
 WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
 	(SELECT names FROM v_repository_lookup) AS names,
 	map('gpt-6.3-astra', 7.6, 'gpt-6.2-astra', 7.6, 'gpt-6.2-sol', 1.9, 'gpt-6.1-sol', 1.9, 'gpt-6.1-terra', 0.95,
 		'gpt-6-astra', 9., 'gpt-6-sol', 1.8, 'gpt-6-luna', 0.09, 'gpt-5.6-sol', 4.5, 'gpt-5.6-terra', 1.8,
-		'gpt-5.6-luna', 0.18, 'gpt-5.5', 4.5, 'gpt-5.4', 2.25, 'gpt-5.3-codex', 1.575, 'gpt-5.2', 1.575) AS codex,
-	map('claude-opus-5-6', 3.8, 'claude-sonnet-5-6', 1.9, 'claude-opus-5-5', 3.8, 'claude-sonnet-5-5', 1.9, 'claude-haiku-5-5', 0.09, 'claude-fable-5-2', 7.8,
-		'claude-opus-4-8', 4.5, 'claude-opus-4-7', 4.5, 'claude-opus-4-6', 4.5,
-		'claude-opus-4-5', 4.5, 'claude-opus-4-5-20251101', 4.5, 'claude-sonnet-4-6', 2.7,
-		'claude-haiku-4-5', 0.9, 'claude-haiku-4-5-20251001', 0.9) AS claude
+		'gpt-5.6-luna', 0.18, 'gpt-5.5', 4.5, 'gpt-5.4', 2.25, 'gpt-5.3-codex', 1.575, 'gpt-5.2', 1.575,
+		'claude-opus-5-6', 3.8, 'claude-sonnet-5-6', 1.9, 'claude-opus-5-5', 3.8, 'claude-sonnet-5-5', 1.9,
+		'claude-haiku-5-5', 0.09, 'claude-fable-5-2', 7.8, 'claude-fable-5-1', 9.75, 'claude-fable-5', 9.,
+		'claude-opus-5', 4.5, 'claude-sonnet-5', 1.8, 'claude-opus-4-8', 4.5, 'claude-opus-4-7', 4.5,
+		'claude-opus-4-6', 4.5, 'claude-opus-4-5', 4.5, 'claude-opus-4-5-20251101', 4.5, 'claude-sonnet-4-6', 2.7,
+		'claude-haiku-4-5', 0.9, 'claude-haiku-4-5-20251001', 0.9,
+		'gemini-4-neon', 2.85, 'gemini-4-carbon', 3.8, 'gemini-4-hydrogen', 1.425) AS rates,
+	-- Google halves both Flash models' prices through 2026 (https://ai.google.dev/gemini-api/docs/pricing).
+	(model, at) -> if(model IN ('gemini-3.8-flash', 'gemini-3.6-flash'),
+		if(at < toDateTime64('2027-01-01', 3, 'UTC'), 0.675, 1.35), rates[model]) AS saved
 SELECT days, host, id AS repository_id,
 	multiIf(id = 0, unresolved, mapContains(names, id), names[id], concat(argMax(posted, end), ' (id ', toString(id), ')'))
 		AS repository,
@@ -75,8 +114,8 @@ FROM (
 	SELECT end, host, repository AS posted,
 		if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
 		if(id = 0, posted, '') AS unresolved, harness, m.model AS model, m.cache_read AS read_tokens,
-		multiIf(harness = 'codex', codex[ifNull(m.model, '')], harness = 'claude', claude[ifNull(m.model, '')], 0) AS rate
-	FROM sessions FINAL ARRAY JOIN models AS m WHERE m.cache_read > 0 AND end >= now64(3) - INTERVAL 30 DAY AND end <= now64(3)
+		saved(ifNull(m.model, ''), end) AS rate
+	FROM v_sessions ARRAY JOIN models AS m WHERE m.cache_read > 0 AND end >= now64(3) - INTERVAL 30 DAY AND end <= now64(3)
 ) ARRAY JOIN [1, 7, 30] AS days
 WHERE end >= now64(3) - toIntervalDay(days)
 GROUP BY days, host, id, unresolved, harness, model
@@ -153,7 +192,7 @@ SELECT model, countIf(recent) AS recent_sessions, countIf(NOT recent) AS baselin
 	max(end) AS latest_at
 FROM (
 	SELECT model, end, duration_ms, end >= now64(3) - INTERVAL 2 HOUR AS recent
-	FROM sessions FINAL
+	FROM v_sessions
 	WHERE model IS NOT NULL AND end >= now64(3) - INTERVAL 7 DAY - INTERVAL 2 HOUR AND end <= now64(3)
 )
 GROUP BY model

@@ -140,7 +140,15 @@ beforeAll(async () => {
 		}),
 		writer("w7i", 7, 0.5, { role: "iterating", start: iso(NOW - 39 * DAY), raw: routed({ planAdvice: true }) }),
 		writer("w9", 9, 1, { rules_version: "2885eff", start: iso(NOW) }),
-		session({ repository: REPOSITORY, session: "rv1", harness: "codex", role: "reviewing", pulls: [1], cost: 3 }),
+		session({
+			repository: REPOSITORY,
+			session: "rv1",
+			harness: "codex",
+			role: "reviewing",
+			pulls: [1],
+			cost: 3,
+			models: [spend(SOL.model, SOL.effort, 3)],
+		}),
 		session({ repository: REPOSITORY, session: "rv2", role: "reviewing", pulls: [1], cost: 5 }),
 		session({
 			repository: REPOSITORY,
@@ -151,6 +159,7 @@ beforeAll(async () => {
 			role: "reviewing",
 			pulls: [3],
 			cost: 1,
+			models: [spend(SOL.model, SOL.effort, 1)],
 		}),
 		// The pick restarted on PR 3 in a fresh session, whose rounds number from 1 again.
 		session({
@@ -379,8 +388,8 @@ test("A/B arms count PRs by their assigned arm, unknown apart, with one design's
 	const design = targets(syntheticWriter);
 	// Arm A holds PRs 1 and 4, its target from the cohort's one design.
 	expect(arm(WRITER_COHORT, "A")).toMatchObject({ prs: 2, merged_prs: 2, target_prs: design.A, share: 64 });
-	// The writer also pays for PR 2's fix. Reviews without model breakdowns leave the estimate partial.
-	expect(arm(WRITER_COHORT, "A")!.sub_mean_usd).toBeCloseTo(((6 + 4 + 2) / 66.07 + 2 / 19.42) / 2, 9);
+	// PR 1 also pays for its first review and PR 2's fix. Reviews without model breakdowns leave the estimate partial.
+	expect(arm(WRITER_COHORT, "A")!.sub_mean_usd).toBeCloseTo(((6 + 4 + 2) / 66.07 + (2 + 3) / 19.42) / 2, 9);
 	expect(arm(WRITER_COHORT, "A")!.sub_usd_complete).toBeFalsy();
 	expect((await data("cellPulls", { cell: `arm:${ENDED_WRITER}:B` })).map((x) => x.number)).toEqual([4]);
 	// Its rate counts the landings in its recent window, the last 14 days or since the cohort started if later, as at

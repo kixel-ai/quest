@@ -31,7 +31,7 @@ rounds AS (
 			r.reviewed_keys AS reviewed_keys, r.summaries AS summaries,
 			if(s.repository_id != 0, s.repository_id, resolve(s.repository, s.named_at)) AS own,
 			arrayDistinct(arrayConcat(arrayMap(n -> (own, if(own = 0, s.repository, ''), n), s.pulls), r.reviewed_keys)) AS keys
-		FROM sessions AS s FINAL LEFT JOIN reviewed AS r ON s.harness = r.harness AND s.session = r.session
+		FROM v_sessions AS s LEFT JOIN reviewed AS r ON s.harness = r.harness AND s.session = r.session
 	) ARRAY JOIN keys AS k
 	UNION ALL
 	SELECT if(s.repository_id != 0, s.repository_id, resolve(s.repository, s.named_at)), s.repository, n,
@@ -39,7 +39,8 @@ rounds AS (
 		if(g.cancelled, 'cancelled', concat('exit ', toString(g.exit))),
 		concat(g.command, ' · admission ', toString(greatest(0, dateDiff('millisecond', g.start, ifNull(g.admitted, g.end)))), ' ms')
 	FROM host_gate_runs AS g FINAL
-	INNER JOIN (SELECT harness, session, repository_id, repository, named_at, arrayJoin(arrayDistinct(pulls)) AS n FROM sessions FINAL) AS s
+	-- A gate names the ID its session had then, which a resume may since have replaced.
+	INNER JOIN (SELECT harness, arrayJoin(snapshots) AS session, repository_id, repository, named_at, arrayJoin(arrayDistinct(pulls)) AS n FROM v_sessions) AS s
 		ON g.harness = s.harness AND g.session = s.session
 	WHERE g.repository IS NULL OR g.repository = s.repository
 	UNION ALL
@@ -150,7 +151,7 @@ session_shares AS (
 	SELECT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
 		if(id = 0, repository, '') AS unresolved, repository, arrayJoin(pulls) AS number, length(pulls) AS share,
 		input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, timing, idle_ms
-	FROM sessions FINAL WHERE notEmpty(pulls)
+	FROM v_sessions WHERE notEmpty(pulls)
 ), measured AS (
 	SELECT id, unresolved, number, count() AS sessions, any(repository) AS seen,
 		sum(input_tokens / share) AS input_tokens, sum(cache_read_tokens / share) AS cache_read_tokens,
@@ -237,8 +238,8 @@ reviewed AS (
 -- Each session once, under each PR it worked on and each PR its rounds reviewed, `reviewing` marking the latter.
 worked AS (
 	SELECT id, unresolved, number,
-		minOrNullIf(start, NOT reviewing AND role = 'implementing') AS claimed_at,
-		sumOrNullIf(duration_ms, NOT reviewing AND role = 'iterating' AND NOT nested) AS iterate_ms,
+		minOrNullIf(start, NOT reviewing AND has(roles, 'implementing')) AS claimed_at,
+		sumOrNullIf(duration_ms, NOT reviewing AND has(roles, 'iterating') AND NOT nested) AS iterate_ms,
 		sumOrNullIf(person, NOT reviewing AND asked) AS person_wait_ms,
 		sumOrNullIf(queue, NOT reviewing AND measured) AS queue_wait_ms,
 		minOrNullIf(start, reviewing) AS review_started_at, maxOrNullIf(greatest(start, end), reviewing) AS review_ended_at,
@@ -247,22 +248,23 @@ worked AS (
 		sumOrNullIf(duration_ms, reviewing) AS review_session_ms
 	FROM (
 		SELECT tupleElement(key, 1) AS reviewing, tupleElement(key, 2) AS id, tupleElement(key, 3) AS unresolved,
-			tupleElement(key, 4) AS number, start, end, duration_ms, role,
+			tupleElement(key, 4) AS number, start, end, duration_ms, roles,
 			tupleElement(timing, 'wait_ms') IS NOT NULL AS measured,
 			-- Only an older `quest` sent person waits, so a session with none is unknown, not zero.
 			mapContains(tupleElement(timing, 'waits_by_kind_ms'), 'person') AS asked,
 			tupleElement(timing, 'waits_by_kind_ms')['person'] AS person,
 			tupleElement(timing, 'waits_by_kind_ms')['merge-queue'] AS queue,
-			-- A sub-agent with no skill of its own inherits its parent's role and PRs, and runs within the parent's time.
-			has(groupArrayIf((harness, session), NOT reviewing AND role = 'iterating')
+			-- A sub-agent with no skill of its own inherits its parent's role and PRs, and runs within the parent's time. It
+			-- names the ID its parent had then.
+			has(groupArrayArrayIf(arrayMap(x -> (harness, x), snapshots), NOT reviewing AND has(roles, 'iterating'))
 				OVER (PARTITION BY id, unresolved, number), (harness, ifNull(parent, ''))) AS nested
 		FROM (
 			SELECT s.harness AS harness, s.session AS session, s.parent AS parent, s.start AS start, s.end AS end,
-				s.duration_ms AS duration_ms, s.role AS role, s.timing AS timing,
+				s.duration_ms AS duration_ms, s.roles AS roles, s.snapshots AS snapshots, s.timing AS timing,
 				if(s.repository_id != 0, s.repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= s.named_at, aliases[s.repository]), 2)) AS own,
 				arrayConcat(arrayMap(n -> (false, own, if(own = 0, s.repository, ''), n), s.pulls),
 					arrayMap(k -> (true, tupleElement(k, 1), tupleElement(k, 2), tupleElement(k, 3)), r.keys)) AS keys
-			FROM sessions AS s FINAL
+			FROM v_sessions AS s
 			LEFT JOIN reviewed AS r ON r.harness = s.harness AND r.session = s.session
 		) ARRAY JOIN keys AS key
 	)

@@ -88,7 +88,8 @@ export const reviewers = (where: string) => `SELECT cell, size, harness, model, 
 	sum(superseded) AS superseded_findings, countIf(wrong_approach) AS wrong_approach_prs, sum(unique_fixed) AS unique_catches,
 	countIf(shared) AS shared_prs, unique_catches / nullIf(shared_prs, 0) AS unique_per_pr, sum(missed_bugs) AS missed_bugs, missed_bugs / prs AS missed_per_pr,
 	spend_usd / nullIf(fixed_findings, 0) AS per_fix_usd, sub_spend_usd / nullIf(fixed_findings, 0) AS sub_per_fix_usd,
-	(sum(incomplete_rounds) = 0)::Bool AS spend_usd_complete, (prs < ${THIN})::Bool AS thin
+	(sum(incomplete_rounds) = 0)::Bool AS spend_usd_complete,
+	min(sub_cost_complete)::Bool AS sub_spend_usd_complete, (prs < ${THIN})::Bool AS thin
 	FROM ui_reviewer_pulls WHERE ${where} GROUP BY cell, size, harness, model, effort, seat
 	ORDER BY size, harness, model, effort, seat`;
 
@@ -121,7 +122,7 @@ const reviewed = `WITH
 	(SELECT multipliers FROM v_subscription_multipliers) AS multipliers,
 	reviews AS (
 		SELECT repository_id, repository, number, any(size) AS review_size, maxMap(experiments) AS draws, sum(cost) AS usd,
-			sumOrNull(sub_cost) AS sub, sum(incomplete_rounds)=0 AS priced, priced AND countIf(sub_cost IS NULL)=0 AS sub_complete,
+			sumOrNull(sub_cost) AS sub, sum(incomplete_rounds)=0 AS priced, min(sub_cost_complete)::Bool AS sub_complete,
 			sum(rounds) AS n, sum(findings) AS found, sum(fixed) AS fixes, sum(refuted) AS rejected,
 			sum(fixed+refuted+deferred) AS settled, sum(unique_fixed) AS catches, max(shared) AS shared_head,
 			max(wrong_approach) AS wrong, max(missed_bugs) AS missed

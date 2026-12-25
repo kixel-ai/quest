@@ -27,4 +27,3 @@ Decided 2026-12-25 (maintainer, `/quest-plan` after Dark Matter accounting audit
 
 - [Read out the Opus 5.6 writer effort-down experiment](/quest/m1/experiments/writer-opus-effort-down-readout.md) - primary consumer of writer ITT readouts
 - [Read out the M single-seat Opus review experiment](/quest/m1/experiments/m-single-opus-readout.md) - primary consumer of reviewer readouts
-- [Preserve Claude resume metadata in v_sessions and fix ClickHouse cost and review views](/quest/m0/accounting-accuracy/session-resume-and-view-dedup.md) - feeds `v_sessions`, `ui_writer_pulls`, and `ui_reviewer_pulls`

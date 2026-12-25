@@ -156,9 +156,10 @@ test("per-PR query shares session measurements and keeps historical time unknown
 		session: "benchmark-old",
 		repository: "acme/benchmark",
 		pulls: [42],
-		...interval(0, 100),
+		// Its own start, since Claude sessions sharing one read as snapshots of a single resumed session.
+		...interval(1, 101),
 		// Turns whose waits are unknown, as Antigravity's, cannot be called active.
-		turns: [interval(0, 40), interval(60, 100)],
+		turns: [interval(1, 41), interval(61, 101)],
 		waits: null,
 	});
 	await admit(server.db, "acme/benchmark");

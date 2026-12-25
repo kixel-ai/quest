@@ -62,7 +62,7 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	await insert(db, "sessions", [
 		session({ pulls: [1], quest, cost: 3, start: at, model: "writer" }),
 		session({ session: "fix", repository: "kixel-ai/other", pulls: [2], cost: 2, start: at }),
-		session({ session: "unclaimed", cost: 1, start: at }),
+		session({ session: "unclaimed", cost: 1, start: iso(Date.parse(at) + 1) }),
 		session({ session: "review", harness: "codex", role: "reviewing", cost: 1, pulls: [1], start: at }),
 	]);
 	await insert(db, "pulls", [

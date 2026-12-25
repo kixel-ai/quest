@@ -396,7 +396,11 @@ for the current PR head), `v_pr_review_rounds` (individual reviewer rounds),
 `v_review_scores` (weekly scores by seat, model and effort with distinct mature PRs
 and 7-day escapes per score), `v_model_cells` (cost, review rounds, first-round findings, and 7-day
 escaped-bug rate by size, role, model, and effort), `v_escaped_bugs`,
-`v_host_health`, `v_sessions`, `v_priced_sessions` (sessions with whether
+`v_host_health`, `v_sessions` (each session once: a resumed Claude Code session keeps
+its latest snapshot, with the routing, experiments, and PRs of the earlier ones, whose
+IDs and roles it lists in `snapshots` and `roles`), `v_pr_writers` (the one harness,
+model, and effort that wrote most of each PR), `v_pr_rounds` (each PR's gating rounds and
+first-round findings), `v_priced_sessions` (sessions with whether
 their price is complete), `v_sized_sessions` (priced sessions with their routed
 size, else their quest's size when they started, else their only PR's size),
 and `v_session_pulls`. The dashboard's Models & Spend tab

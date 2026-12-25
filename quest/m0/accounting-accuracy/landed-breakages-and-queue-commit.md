@@ -22,5 +22,4 @@ Decided 2026-12-25 (maintainer, `/quest-plan` after Dark Matter accounting audit
 
 ## Related
 
-- [Preserve Claude resume metadata in v_sessions and fix ClickHouse cost and review views](/quest/m0/accounting-accuracy/session-resume-and-view-dedup.md) - also edits `packages/server/migrations/views/{breakages,models,reviews}.sql`
 - [Enforce writer A/B ITT attribution and fix routing dashboard bias](/quest/m0/accounting-accuracy/experiment-itt-and-dashboard-bias.md) - consumes mature escape rates from `ui_writer_pulls` and `v_merge_outcomes`
