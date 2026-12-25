@@ -207,6 +207,23 @@ test("a body keeps its text and the end of its log within the receiver's room, w
 	expect(body).toEndWith("[redacted token] end");
 });
 
+test("a body gives each job an equal share of its room, keeping every title and error", () => {
+	const jobs = [1, 2, 3].map((id) => ({
+		title: `== job ${id} ${"n".repeat(id === 3 ? 20_000 : 0)}`,
+		log: `${"a".repeat(20_000)}\nerror ${id}`,
+	}));
+	const body = alertBody("Handed back.", jobs);
+	expect(body.length).toBeLessThanOrEqual(16 * 1024);
+	expect(body.length).toBeGreaterThan(16 * 1024 - 10);
+	expect(body).toStartWith("Handed back.\n\n== job 1 \na");
+	for (const { title, log } of jobs) {
+		expect(body).toContain(title.slice(0, 9));
+		expect(body).toContain(log.slice(-7));
+	}
+	expect(alertBody("Handed back.", [{ title: "== job", log: "" }])).toBe("Handed back.\n\n== job");
+	expect(alertBody("t".repeat(20_000), jobs)).toBe("t".repeat(16 * 1024));
+});
+
 test("the target needs a secure URL and a token from the environment or the systemd credential", () => {
 	const url = "https://alerts.example/alerts";
 	expect(alertTarget(url, { QUEST_ALERT_TOKEN: " env " })).toEqual({ url, token: "env" });

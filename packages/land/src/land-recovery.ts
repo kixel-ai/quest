@@ -432,7 +432,7 @@ export async function advanceRemovals(
 			},
 			reason === failure.reason ? removal.reason : reason,
 			[text, ...(jobs.length ? [`Failing jobs:\n${jobs.join("\n")}`] : [])].join("\n\n"),
-			existsSync(removal.log) ? readFileSync(removal.log, "utf8") : "",
+			removal.excerpts ?? (existsSync(removal.log) ? readFileSync(removal.log, "utf8") : ""),
 		);
 	}
 

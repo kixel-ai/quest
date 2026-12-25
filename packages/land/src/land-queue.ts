@@ -64,6 +64,7 @@ import {
 	type FailedJob,
 	failingJobs,
 	jobBlocks,
+	jobExcerpts,
 	listed,
 	login,
 	type QueuePick,
@@ -879,6 +880,7 @@ class Queue {
 			verdict: "fix",
 			jobs: jobs.map(({ log: _, ...job }) => job),
 			log,
+			...jobExcerpts(jobs),
 			...(runner ? { runner } : {}),
 			...(transient ? { transient } : {}),
 			failure: {

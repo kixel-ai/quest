@@ -926,6 +926,8 @@ test("a push since the removal ends the pick, and merges and the App's own remov
 
 test("a removal whose enqueued head GitHub has not listed waits, then ends the pick unfixed", async () => {
 	const state = tempDir();
+	const run = failedRun(6, at(3));
+	run.jobs.at(-1)!.log = [...stepLog("just test", "FAIL queue.test.ts", EXIT), ...LONG_TELEMETRY].join("\n");
 	const github = world(
 		[
 			{
@@ -935,7 +937,7 @@ test("a removal whose enqueued head GitHub has not listed waits, then ends the p
 				removals: [{ id: "R1", createdAt: at(5), reason: "failed_checks", actor: "github-merge-queue" }],
 			},
 		],
-		[failedRun(6, at(3))],
+		[run],
 	);
 	github.unlisted = [6];
 	github.now = Date.parse(at(6));
@@ -953,6 +955,7 @@ test("a removal whose enqueued head GitHub has not listed waits, then ends the p
 	await grace();
 	expect(posted.map(({ key, event }) => [key, event])).toEqual([["queue:upstream/project:6", "failed_checks"]]);
 	expect(posted[0]!.body).toContain("FAIL queue.test.ts");
+	expect(posted[0]!.body).not.toContain("uploaded");
 	expect(github.comments[6][0].body).toContain("cannot tell which head entered the queue");
 	expect(readRemoval(state, 6)!.failure).toBeUndefined();
 });
@@ -1654,6 +1657,8 @@ const stepLog = (script: string, ...output: string[]) => [
 ];
 const EXIT = "##[error]Process completed with exit code 1.";
 const TELEMETRY = stepLog("upload-timings", "uploaded 3 files");
+/** An `always()` step that alone overflows an alert's body. */
+const LONG_TELEMETRY = stepLog("upload-timings", ...Array(2_000).fill("uploaded a file"));
 const CLEANUP = ["Post job cleanup.", "Cleaning up orphan processes"];
 
 test("a failing step's log leaves out the steps around it", () => {
@@ -2790,6 +2795,35 @@ describe("the watcher's recovery", () => {
 		expect(await watch()).toEqual(["removed 5 failed_checks fix", "handback 5"]);
 		expect(github.comments[5].at(-1)!.body).toContain("unchanged retry also failed");
 		expect(warnings).toEqual([]);
+	});
+
+	test.each([1, 3])("a restarted watcher's alert quotes the failing step of each of %d failed jobs", async (count) => {
+		const { repo, state, context } = setup();
+		const head = repo.pull(5, { feature: "new" });
+		const run = cutOff(5, 5, repo.main(), Array(count).fill(["failure", "failure"]));
+		for (const job of run.jobs)
+			job.log = [
+				...stepLog("just check", ...Array(count > 1 ? 2_000 : 1).fill("compiling"), `FAIL ${job.name}`, EXIT),
+				...LONG_TELEMETRY,
+			].join("\n");
+		const github = { ...world([dropped(5, head, "failed_checks")], [run]), origin: repo.origin };
+		// The refused drop comment holds the handback until the next pass.
+		github.refuse = ["#5 quest land watch: the merge queue removed"];
+		github.now = Date.parse(at(6));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), { ...context })).toEqual([
+			expect.stringContaining("will retry drop comment on PR 5"),
+			"removed 5 failed_checks fix",
+		]);
+		const { alerts, posted, grace } = recordAlerts(state, github);
+		github.now += IDLE_DELAY;
+		expect(await watchPass(REPOSITORY, { state }, deps(github), { ...context, alerts })).toEqual(["handback 5"]);
+		await grace();
+		expect(posted).toHaveLength(1);
+		for (const job of run.jobs) {
+			expect(posted[0]!.body).toContain(`== Check / ${job.name}: failure at step Check and test (`);
+			expect(posted[0]!.body).toContain(`FAIL ${job.name}\n${EXIT}`);
+		}
+		expect(posted[0]!.body).not.toContain("uploaded");
 	});
 
 	test.each<[string, [string, string][]]>([

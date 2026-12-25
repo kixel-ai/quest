@@ -156,7 +156,7 @@ credential:
   "key": "queue:owner/repo:12",
   "title": "owner/repo#12 dropped from the merge queue: failed_checks",
   "repo": "owner/repo",
-  "body": "why, the failing jobs, steps and units, and the end of the log",
+  "body": "why, the failing jobs, steps and units, and the end of each failing step's log",
   "url": "https://github.com/owner/repo/pull/12",
   "ref": "main",
   "event": "failed_checks"

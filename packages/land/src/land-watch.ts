@@ -23,8 +23,8 @@ import type { Reason } from "@kixel-ai/quest-github/land";
 import { lacksApproval } from "@kixel-ai/quest-github/merge";
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
 import { baseRemote, type CandidateCheck, type Entry, isHeld, type LandMethod, type Plan, readPull } from "./land";
-import { Alerts, alertTarget, type QueueAlertCheck } from "./land-alerts";
-import { jobLog } from "./land-checks";
+import { Alerts, alertTarget, BODY, type JobExcerpt, type QueueAlertCheck } from "./land-alerts";
+import { jobLog, redactTokens } from "./land-checks";
 import {
 	activePollDelay,
 	apiDependencies,
@@ -138,6 +138,8 @@ export interface Removal {
 	jobs: FailedJob[];
 	/** The full log the comment quotes the tail of. */
 	log: string;
+	/** Each failing job's excerpt for its alert, unless it has none, as in a merge conflict. */
+	excerpts?: JobExcerpt[];
 	/** For a `fix` verdict: the watcher's input, the dropped head as the pick's one entry on the base it was built on. */
 	failure?: QueueFailure;
 	taken?: "queued" | "armed" | "merged" | "handback" | "ended";
@@ -838,6 +840,22 @@ export function because(reason: string, actor: string, base: string, build = "`m
 	}
 }
 
+const jobTitle = (job: FailedJob) =>
+	`== ${job.workflow} / ${job.name}: ${job.conclusion}${job.step ? ` at step ${job.step}` : ""} (${job.url}) ==`;
+
+/** Each failing job's excerpt for an alert: its failing step's log, cut to the most an equal share of a body can hold. */
+export function jobExcerpts(jobs: (FailedJob & { log: string })[]): Pick<Removal, "excerpts"> {
+	if (jobs.length === 0) return {};
+	const share = Math.ceil(BODY / jobs.length);
+	return {
+		excerpts: jobs.map((job) => ({
+			title: jobTitle(job),
+			// Redacted before the cut, which could leave half a token.
+			log: redactTokens(failingStepLog(job).log).trimEnd().slice(-share),
+		})),
+	};
+}
+
 /**
  * Write a removal's full log, `removal-<number>-<at>.log` in `state`: `summary`, then each failing job's
  * log, which the watcher reads. Returns its path.
@@ -850,10 +868,7 @@ export function removalLog(
 	jobs: (FailedJob & { log: string })[],
 ): string {
 	const path = join(state, `removal-${number}-${at.replace(/[^0-9TZ]/g, "")}.log`);
-	const sections = jobs.map(
-		(job) =>
-			`\n== ${job.workflow} / ${job.name}: ${job.conclusion}${job.step ? ` at step ${job.step}` : ""} (${job.url}) ==\n${job.log}`,
-	);
+	const sections = jobs.map((job) => `\n${jobTitle(job)}\n${job.log}`);
 	writeFileSync(path, [summary, ...sections, ""].join("\n"), { mode: 0o600 });
 	return path;
 }
@@ -992,6 +1007,7 @@ async function handle(
 		verdict,
 		jobs: build.jobs.map(({ log: _, ...job }) => job),
 		log,
+		...jobExcerpts(build.jobs),
 		...(runner ? { runner } : {}),
 		...(transient ? { transient } : {}),
 		...(verdict === "fix"
@@ -1021,7 +1037,7 @@ async function handle(
 			{ repository, base: base.ref, number, url: entry.url, id: entry.id, head, since: at },
 			reason,
 			removal.notice.text,
-			readFileSync(log, "utf8"),
+			removal.excerpts ?? readFileSync(log, "utf8"),
 		);
 	await announceDrop(github, repository, latest ? state : undefined, removal, now, note);
 	return `removed ${number} ${reason} ${verdict}`;

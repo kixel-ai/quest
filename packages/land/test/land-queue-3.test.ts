@@ -3,12 +3,29 @@
 
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { CACHED_FLAKE, run } from "@kixel-ai/quest-cli/test/fixture";
+import { type Alert, Alerts } from "../src/land-alerts";
+import { IDLE_DELAY } from "../src/land-daemon";
 import { readRemoval } from "../src/land-recovery";
 import { BROKEN_RUNNER, drain, picks } from "./land-queue-helpers";
 import { git, members, questOnPath, queued, queueSetup, report, shown } from "./land-shared";
 
 questOnPath();
+
+/** Alerts a daemon started on `state` raises, which wait there for their grace. */
+const startAlerts = (state: string) =>
+	new Alerts({ url: "https://alerts.example/alerts", token: "secret" }, state, {
+		fetch,
+		now: () => 0,
+		warn: () => {},
+		stillDue: async () => true,
+	});
+/** The bodies of the alerts waiting in `state`. */
+const alertBodies = (state: string) =>
+	Object.values(
+		JSON.parse(readFileSync(join(state, "alerts.json"), "utf8")) as Record<string, { pending: { alert: Alert } }>,
+	).map(({ pending }) => pending.alert.body);
 
 describe("the watcher's own batch-and-bisect queue", () => {
 	test("a clean batch lands in one build and one fast-forward, as the tested tree", async () => {
@@ -133,6 +150,38 @@ describe("the watcher's own batch-and-bisect queue", () => {
 		expect(await pass(2)).toEqual(["bisecting 1,2", "building 1"]);
 	});
 
+	test.each([1, 3])("a restarted watcher's alert quotes the failing step of each of %d failed jobs", async (count) => {
+		const { forge, queue, pass, refuse } = queueSetup();
+		picks(forge, 1);
+		await pass();
+		const exit = "##[error]Process completed with exit code 1.";
+		const log = (name: string) =>
+			[
+				"##[group]Run just check",
+				...Array(count > 1 ? 2_000 : 1).fill("compiling"),
+				`FAIL ${name}`,
+				exit,
+				"##[group]Run upload-timings",
+				...Array(2_000).fill("uploaded a file"),
+			].join("\n");
+		report(forge, "FAILURE");
+		const run = forge.repo.actionRuns!.at(-1)!;
+		const names = Array.from({ length: count }, (_, index) => `Build ${index}`);
+		run.jobs = names.map((name, index) => ({ ...run.jobs![0]!, id: 100 + index, name, log: log(name) }));
+		// The refused drop comment holds the handback until the next pass.
+		refuse.push((url, init) => url.endsWith("/issues/1/comments") && init?.method === "POST");
+		expect(await pass()).toEqual(["removed 1"]);
+		queue.alerts = startAlerts(queue.state);
+		expect(await pass(IDLE_DELAY / 60_000)).toEqual(["handback 1"]);
+		const [body, ...rest] = alertBodies(queue.state);
+		expect(rest).toEqual([]);
+		for (const name of names) {
+			expect(body).toContain(`== Queue / ${name}: failure at step Test (`);
+			expect(body).toContain(`FAIL ${name}\n${exit}`);
+		}
+		expect(body).not.toContain("uploaded");
+	});
+
 	test("a timed-out batch is bisected, and a timed-out pick alone is dropped", async () => {
 		const { forge, queue, pass } = queueSetup({ batch: 2, timeout: 30 });
 		picks(forge, 2);
@@ -182,6 +231,7 @@ describe("the watcher's own batch-and-bisect queue", () => {
 
 	test("a pick conflicting with the base is dropped, and one conflicting only with an earlier pick waits", async () => {
 		const { forge, queue, pass } = queueSetup({ batch: 4 });
+		queue.alerts = startAlerts(queue.state);
 		forge.pull("Clash", { "code.txt": "one\nII\nthree\n" });
 		forge.advance({ "code.txt": "one\n2\nthree\n" });
 		forge.pull("Ours", { "code.txt": "one\n2\n3\n" });
@@ -189,6 +239,7 @@ describe("the watcher's own batch-and-bisect queue", () => {
 		forge.pull("After", { "after.txt": "a\n" });
 		expect(await pass()).toEqual(["removed 1", "building 2", "handback 1"]);
 		expect(readRemoval(queue.state, 1)!.reason).toBe("merge_conflict");
+		expect(alertBodies(queue.state)).toEqual([expect.stringContaining("code.txt")]);
 		// #3 conflicts with #2 only, so the candidate ends before it with no blame.
 		expect(members(forge)).toEqual([2]);
 		report(forge, "SUCCESS");

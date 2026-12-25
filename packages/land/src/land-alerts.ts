@@ -51,13 +51,28 @@ export function alertTarget(url: string, env: NodeJS.ProcessEnv): AlertTarget {
 }
 
 /** The receiver keeps a body's last 16 Ki characters. */
-const BODY = 16 * 1024;
+export const BODY = 16 * 1024;
 
-/** `text`, then the end of `log` in the room left. */
-export function alertBody(text: string, log = ""): string {
+/** One failing job in an alert: what failed, and the end of its failing step's log. */
+export interface JobExcerpt {
+	title: string;
+	log: string;
+}
+
+/** `text`, then in the room left the end of `log`, or each job's title and the end of its log in an equal share. */
+export function alertBody(text: string, log: string | JobExcerpt[] = ""): string {
 	const head = redactTokens(text).slice(0, BODY);
 	const room = BODY - head.length - 2;
-	return log && room > 0 ? `${head}\n\n${redactTokens(log).trimEnd().slice(-room)}` : head;
+	if (typeof log === "string") return log && room > 0 ? `${head}\n\n${redactTokens(log).trimEnd().slice(-room)}` : head;
+	// Each job's share pays for the blank line before the next.
+	const share = Math.floor((room + 2) / log.length) - 2;
+	if (log.length === 0 || share < 4) return head;
+	const blocks = log.map((job) => {
+		// A long name never takes the error's room.
+		const title = redactTokens(job.title).slice(0, share / 2);
+		return `${title}\n${redactTokens(job.log).slice(-(share - title.length - 1))}`.trimEnd();
+	});
+	return [head, ...blocks].join("\n\n");
 }
 
 /** How long a sent alert is remembered: the watcher rereads no drop or run older than this. */
@@ -118,7 +133,7 @@ export class Alerts {
 		pull: { repository: string; base: string; number: number; url: string } & QueueAlertCheck,
 		reason: string,
 		text: string,
-		log?: string,
+		log?: string | JobExcerpt[],
 	): void {
 		if (!ALERT_REASONS.includes(reason)) return;
 		const { repository, base, number, url, id, head, repairHead, since } = pull;
