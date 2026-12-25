@@ -513,41 +513,60 @@ export async function workflowRedStreaks(
 	}>(
 		readonly,
 		// A run counts by its latest completed attempt, so a rerun can clear it but one in progress cannot. GitHub's run
-		// IDs ascend, so rerunning an old run never reorders it past newer ones.
-		`WITH runs AS (
-			SELECT repository_id, any(repository) AS repository, run_id, run_attempt, any(workflow_name) AS workflow,
-				any(workflow_path) AS path, any(event) AS trigger, any(head_branch) AS branch,
-				max(completed_at) AS finished, extract(any(html_url), '^(.*/actions/runs/[0-9]+)') AS url,
-				countIf(conclusion IN ('failure', 'timed_out')) > 0 AS red,
-				NOT red AND countIf(conclusion = 'cancelled') = 0 AND countIf(conclusion = 'success') > 0 AS green
-			FROM v_workflow_jobs
-			WHERE workflow_name IS NOT NULL AND (repository_id, run_id, run_attempt) IN (
-				SELECT repository_id, run_id, run_attempt FROM workflow_runs FINAL
-				WHERE status = 'completed' AND event IN ('push', 'schedule')
+		// IDs ascend, so rerunning an old run never reorders it past newer ones. Attempts stored without a conclusion
+		// predate its recording and take one from their jobs. GitHub blames an invalid workflow file on a push whatever
+		// the workflow's own triggers, so any later green run of that file clears a failure without jobs.
+		`WITH completed AS (
+			SELECT * FROM workflow_runs FINAL WHERE status = 'completed' AND event IN ('push', 'schedule')
+		), runs AS (
+			SELECT * FROM (
+				SELECT repository_id, run_id, run_attempt, name, workflow_path AS path, event AS trigger,
+					head_branch AS branch, coalesce(updated_at, created_at) AS finished, url,
+					conclusion IN ('failure', 'timed_out', 'startup_failure') AS red, conclusion = 'success' AS green
+				FROM completed WHERE conclusion IS NOT NULL
+				UNION ALL
+				SELECT repository_id, run_id, run_attempt, any(workflow_name) AS name, any(workflow_path) AS path,
+					any(event) AS trigger, any(head_branch) AS branch, max(completed_at) AS finished,
+					extract(any(html_url), '^(.*/actions/runs/[0-9]+)') AS url,
+					countIf(conclusion IN ('failure', 'timed_out')) > 0 AS red,
+					NOT red AND countIf(conclusion = 'cancelled') = 0 AND countIf(conclusion = 'success') > 0 AS green
+				FROM v_workflow_jobs
+				WHERE workflow_name IS NOT NULL AND (repository_id, run_id, run_attempt) IN (
+					SELECT repository_id, run_id, run_attempt FROM completed WHERE conclusion IS NULL
+				)
+				GROUP BY repository_id, run_id, run_attempt
 			)
-			GROUP BY repository_id, run_id, run_attempt
 			ORDER BY run_attempt DESC
 			LIMIT 1 BY repository_id, run_id
 		), settled AS (
-			SELECT r.*, maxIf(run_id, green) OVER (PARTITION BY repository_id, workflow, trigger) AS last_green
+			SELECT r.repository_id AS repository_id, r.run_id AS run_id, r.name AS name, r.trigger AS trigger,
+				r.finished AS finished, r.url AS url, r.red AS red, r.green AS green, t.repository AS repository,
+				coalesce(r.path, r.name, '') AS key,
+				greatest(maxIf(run_id, green) OVER (PARTITION BY repository_id, key, trigger),
+					if((repository_id, run_id, run_attempt) IN (SELECT repository_id, run_id, run_attempt FROM workflow_jobs),
+						0, g.last)) AS last_green
 			FROM runs AS r
+			LEFT JOIN (
+				SELECT repository_id, workflow_path AS path, max(run_id) AS last FROM workflow_runs FINAL
+				WHERE status = 'completed' AND conclusion = 'success' GROUP BY repository_id, path
+			) AS g ON r.repository_id = g.repository_id AND r.path = g.path
 			INNER JOIN (
-				SELECT repository_id, argMax(default_branch, at) AS trunk FROM repository_names FINAL
-				WHERE default_branch IS NOT NULL GROUP BY repository_id
-			) AS t USING (repository_id)
-			WHERE (red OR green) AND (trigger = 'schedule' OR branch = trunk) AND repository_id IN (
-				SELECT repository_id FROM app_repositories FINAL WHERE admitted
-				GROUP BY repository_id HAVING NOT argMax(archived, at)
-			)
+				SELECT n.repository_id AS repository_id, any(v.shown) AS repository, argMax(n.default_branch, n.at) AS trunk
+				FROM repository_names AS n FINAL
+				INNER JOIN v_repositories AS v ON n.repository_id = v.repository_id
+				WHERE n.default_branch IS NOT NULL AND v.admitted AND NOT v.archived
+				GROUP BY n.repository_id
+			) AS t ON r.repository_id = t.repository_id
+			WHERE (red OR green) AND (trigger = 'schedule' OR branch = trunk)
 		)
 		SELECT s.repository AS repository, s.workflow AS workflow, s.trigger AS event, s.failures AS failures,
 			toUnixTimestamp64Milli(s.since) AS red_since, s.url AS url, q.quests AS quests
 		FROM (
-			SELECT repository_id, any(repository) AS repository, workflow, trigger, count() AS failures,
-				argMin(finished, run_id) AS since, argMax(url, run_id) AS url, max(finished) AS latest,
-				match(concat(workflow, ' ', ifNull(argMax(path, run_id), '')), '(?i)release|deploy') AS ships
+			SELECT repository_id, any(repository) AS repository, ifNull(argMax(name, run_id), key) AS workflow, trigger,
+				count() AS failures, argMin(finished, run_id) AS since, argMax(url, run_id) AS url, max(finished) AS latest,
+				match(concat(workflow, ' ', key), '(?i)release|deploy') AS ships
 			FROM settled WHERE red AND run_id > last_green
-			GROUP BY repository_id, workflow, trigger
+			GROUP BY repository_id, key, trigger
 			HAVING (failures >= {runs:UInt32} OR ships)
 				AND latest >= fromUnixTimestamp64Milli({at:Int64}) - toIntervalDay({days:UInt32})
 		) AS s

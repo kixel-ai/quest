@@ -169,6 +169,9 @@ async function workflowEvent(
 					optionalString(data.path) ??
 					(payload.workflow == null ? null : optionalString(object(payload.workflow).path)),
 				event: optionalString(data.event),
+				conclusion: optionalString(data.conclusion),
+				name: optionalString(data.name),
+				url: string(data.html_url),
 				updated_at: optionalString(data.updated_at),
 			},
 		]);

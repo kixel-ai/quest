@@ -207,6 +207,9 @@ test("workflow deliveries fold sparse states across merges and join only the exa
 		run_attempt: 2,
 		event: "merge_group",
 		status: "completed",
+		conclusion: "failure",
+		name: "Deploy",
+		html_url: "https://github.com/org/actions/actions/runs/42",
 		created_at,
 		updated_at: completed_at,
 	};
@@ -245,10 +248,26 @@ test("workflow deliveries fold sparse states across merges and join only the exa
 	await post(
 		"workflow_run",
 		"requested",
-		{ workflow_run: { ...run, run_attempt: 1, status: "queued", updated_at: created_at } },
+		{ workflow_run: { ...run, run_attempt: 1, status: "queued", conclusion: null, updated_at: created_at } },
 		"late",
 	);
-	await post("workflow_run", "in_progress", { workflow_run: { ...run, run_attempt: 1, status: "in_progress" } }, "tie");
+	const progress = { ...run, status: "in_progress", conclusion: null };
+	await post("workflow_run", "in_progress", { workflow_run: { ...progress, run_attempt: 1 } }, "tie");
+	// A rerun in progress is its own row, so it clears no earlier attempt's conclusion.
+	await post(
+		"workflow_run",
+		"in_progress",
+		{ workflow_run: { ...progress, run_attempt: 3, updated_at: "2020-01-01T00:03:00Z" } },
+		"third",
+	);
+	const stored = { name: run.name, url: run.html_url };
+	expect(
+		await rows(db, "SELECT run_attempt, status, conclusion, name, url FROM workflow_runs FINAL ORDER BY run_attempt"),
+	).toEqual([
+		{ run_attempt: 1, status: "completed", conclusion: "failure", ...stored },
+		{ run_attempt: 2, status: "completed", conclusion: "failure", ...stored },
+		{ run_attempt: 3, status: "in_progress", conclusion: null, ...stored },
+	]);
 	expect(await rows(reader, "SELECT repository_id FROM repository_names WHERE source LIKE 'workflow%'")).toEqual([]);
 	await insert(db, "repository_names", [
 		{ repository_id: repository.id, name: "org/new", at: completed_at, source: "seed" },
@@ -279,7 +298,7 @@ test("workflow deliveries fold sparse states across merges and join only the exa
 			status: "quiet",
 			delayed: 1,
 			seconds: 0,
-			minutes: 2,
+			minutes: stream === "workflow_runs" ? 3 : 2,
 		})),
 	);
 });

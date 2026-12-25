@@ -858,7 +858,10 @@ test("a default-branch or scheduled workflow stays red until a green run, whatev
 	const [ACTIVE, ARCHIVED, STRANGER] = [8101, 8102, 8103];
 	let id = 9000;
 	const tables = ["workflow_jobs", "workflow_runs", "repository_names", "app_repositories", "quest_trees"];
-	/** Store one attempt of a run and its jobs' conclusions, and return its run ID. */
+	/**
+	 * Store one attempt of a run and its jobs' conclusions, and return its run ID. Without its own `conclusion`, it is a
+	 * row from before those were recorded.
+	 */
 	const run = async (
 		workflow: string,
 		conclusions: string[],
@@ -870,11 +873,25 @@ test("a default-branch or scheduled workflow stays red until a green run, whatev
 			status = "completed",
 			attempt = 1,
 			run_id = ++id,
+			conclusion = null as string | null,
+			path = `.github/workflows/${workflow}.yml`,
 		} = {},
 	) => {
 		const common = { repository_id: repository, run_id, run_attempt: attempt, head_branch: branch, delivery: "d" };
 		await insert(db, "workflow_runs", [
-			{ ...common, workflow_path: `.github/workflows/${workflow}.yml`, event, status, created_at: ago(hours) },
+			{
+				...common,
+				workflow_path: path,
+				event,
+				status,
+				created_at: ago(hours),
+				...(conclusion && {
+					conclusion,
+					name: workflow,
+					url: `https://github.com/red/active/actions/runs/${run_id}`,
+					updated_at: ago(hours),
+				}),
+			},
 		]);
 		await insert(
 			db,
@@ -1001,6 +1018,42 @@ test("a default-branch or scheduled workflow stays red until a green run, whatev
 		expect(await names()).toEqual(["Release npm"]);
 		await run("Release npm", ["success", "skipped"], { event: "push" });
 		expect(await read()).toEqual({ http: 200, status: "ok", streaks: [] });
+
+		// A recorded conclusion decides over the jobs: a tolerated failure is green, and a run needs no job to be red.
+		await run("tolerant", ["success", "failure"], { conclusion: "success" });
+		await run("tolerant", ["success", "failure"], { conclusion: "success" });
+		await run("invalid", [], { conclusion: "startup_failure", hours: 9 });
+		await run("invalid", [], { conclusion: "cancelled" });
+		await run("invalid", [], { conclusion: "skipped" });
+		const invalid = await run("invalid", [], { conclusion: "failure", hours: 8 });
+		expect((await read()).streaks).toMatchObject([
+			{ workflow: "invalid", failures: 2, url: `https://github.com/red/active/actions/runs/${invalid}` },
+		]);
+		// Only a completed rerun replaces the conclusion, even when the attempt it reran is delivered last.
+		await run("invalid", ["success"], { run_id: invalid, attempt: 2, status: "in_progress" });
+		expect(await names()).toEqual(["invalid"]);
+		await run("invalid", ["success"], { run_id: invalid, attempt: 2, conclusion: "success" });
+		await run("invalid", [], { run_id: invalid, conclusion: "failure" });
+		expect(await names()).toEqual([]);
+
+		// An invalid file fails on pushes its workflow never runs on, so a green run of any event clears it, but only it.
+		for (const conclusions of [[], ["failure"]]) {
+			const workflow = conclusions.length ? "Release tests" : "Release tag";
+			await run(workflow, conclusions, { event: "push", conclusion: "failure", hours: 5 });
+			expect(await names()).toEqual([workflow]);
+			await run(workflow, ["success"], { event: "push", branch: "v1.0.0", conclusion: "success" });
+			expect(await names()).toEqual(conclusions.length ? [workflow] : []);
+		}
+		await run("Release tests", ["success"], { event: "push", conclusion: "success" });
+
+		// A streak follows the workflow's path across a rename and from rows without conclusions to rows with them.
+		const path = ".github/workflows/moved.yml";
+		await run("before", ["failure"], { path, hours: 7 });
+		await run("after", ["failure"], { path, hours: 6, conclusion: "timed_out" });
+		// Workflows sharing a name are apart, so neither one's single failure makes a streak.
+		await run("shared", ["failure"], { path: ".github/workflows/a.yml", conclusion: "failure" });
+		await run("shared", ["failure"], { path: ".github/workflows/b.yml", conclusion: "failure" });
+		expect((await read()).streaks).toMatchObject([{ workflow: "after", failures: 2 }]);
 	} finally {
 		for (const table of [...tables, "quest_snapshots"]) await exec(db, `TRUNCATE TABLE ${table}`);
 	}
