@@ -76,9 +76,9 @@ const reviewRecord = s.object({
 /**
  * The commit holding the review that counts, which a passing `quest review` status of a user who can push attests.
  * `current` is the PR's head; `diff-identical` an earlier commit whose diff from the base (`git diff <base>...<sha>`)
- * matches the head's, or that the head only merged the base since, each merge the clean merge of its parents; `stale`
- * one whose diff differs otherwise; `unknown` one that cannot be compared, such as a
- * diff too large to render.
+ * matches the head's, or that the head only merged the base since, each merge the clean merge of its parents, but for
+ * the base's `[land.generated]` files on a writer's PR; `stale` one whose diff differs otherwise; `unknown` one that
+ * cannot be compared, such as a diff too large to render.
  */
 export type ReviewRecord = Infer<typeof reviewRecord>;
 

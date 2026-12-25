@@ -18,8 +18,7 @@ review rules (`packages/cli/assets/REVIEW.md`), the base's `REVIEW.md`, if any
 (which adds to them and takes precedence), and any earlier findings and responses up front. It
 also asks the reviewer to name each contract the change alters and search past
 the diff for the dependents left on the old one. `codex exec --output-schema`
-reads the change and reports the verdict in the same turn. Claude Code does
-the same on an independent quarter of PRs. Otherwise it runs
+reads the change and reports the verdict in the same turn. Claude Code runs
 `/code-review <effort> <merge-base>...HEAD`, then reports in the same session
 without reading the change again. Both must confirm they reviewed this head.
 Quest rejects empty output and JSON verdicts with missing, invalid or negative

@@ -23,7 +23,7 @@ afterEach(() => {
 
 fakes("accepting a round whose post failed defers its findings on the PR the acceptance posts it to", async () => {
 	const s = setup();
-	const pulls = [{ number: 7, body: "" }];
+	const pulls = [{ number: 11, body: "" }];
 	const writes = onGitHub(s.repo, pulls);
 	const github = globalThis.fetch;
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
@@ -36,19 +36,19 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 		await expect(flushReviews({ env: process.env, fetch, now: Date.now })).rejects.toThrow("HTTP 503");
 		stubGlobal("fetch", github);
 		// The PR was replaced since, so the acceptance posts the round, and defers its finding, on the new one.
-		pulls[0]!.number = 8;
+		pulls[0]!.number = 12;
 		const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 		expect(accepted.code, accepted.stderr).toBe(0);
 		expect(writes.posts).toHaveLength(2);
-		expect(writes.posts[0]!.runs[0]?.number).toBe(7);
+		expect(writes.posts[0]!.runs[0]?.number).toBe(11);
 		expect(writes.posts[1]!.runs[0]).toMatchObject({
-			number: 8,
+			number: 12,
 			outcome: "findings accepted",
 			acceptedBy: "maintainer",
 			status: "SC_2",
 		});
 		expect(writes.posts[1]!.runs[0]).not.toHaveProperty("order");
-		expect(writes.posts[1]!.outcomes.map((o) => o.number).sort()).toEqual([7, 7, 8, 8]);
+		expect(writes.posts[1]!.outcomes.map((o) => o.number).sort()).toEqual([11, 11, 12, 12]);
 		expect(writes.posts[1]!.outcomes.every((o) => o.outcome === "deferred" && o.reason === "Fine.")).toBe(true);
 	} finally {
 		unstubAllGlobals();
@@ -58,7 +58,7 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 for (const scenario of ["instructions", "Waiting edit", "missing author", "contributor", "diff"] as const) {
 	fakes(`--accept after merging the base with ${scenario} context`, async () => {
 		const s = setup();
-		const pull: FakePull = { number: 7, body: "" };
+		const pull: FakePull = { number: 11, body: "" };
 		if (scenario === "contributor") pull.author = { login: "stranger", association: "NONE" };
 		const pulls = [pull];
 		const writes = onGitHub(s.repo, pulls);
@@ -92,7 +92,7 @@ for (const scenario of ["instructions", "Waiting edit", "missing author", "contr
 				});
 				expect(writes.posts.at(-1)!.runs).toMatchObject([
 					{
-						number: 7,
+						number: 11,
 						head,
 						outcome: "findings accepted",
 						acceptedBy: "maintainer",
@@ -100,7 +100,7 @@ for (const scenario of ["instructions", "Waiting edit", "missing author", "contr
 						carried: { from: reviewed, reason: "Fine." },
 					},
 					{
-						number: 7,
+						number: 11,
 						head: reviewed,
 						outcome: "findings accepted",
 						acceptedBy: "maintainer",
@@ -145,7 +145,7 @@ fakes("a repository Kixel Quest does not serve can still run a review", async ()
 		expect(local.code, local.stderr).toBe(0);
 		expect(local.stdout).toContain("record skipped: no open PR from feature into main");
 		const calls = s.calls().length;
-		pulls.push({ number: 7, body: "" });
+		pulls.push({ number: 11, body: "" });
 		const result = await quest("--root", s.repo, "review", "--new");
 		expect(result.code, result.stderr).toBe(0);
 		expect(s.calls().length).toBeGreaterThan(calls);
@@ -770,7 +770,7 @@ test("quest merge from the checkout's own source refuses before any write", asyn
 		"--root",
 		s.repo,
 		"merge",
-		"https://github.com/example/project/pull/7",
+		"https://github.com/example/project/pull/11",
 		"--land",
 		"a".repeat(40),
 	);
@@ -783,7 +783,7 @@ test("quest merge refuses from any directory when the running source holds the P
 	const other = tempDir();
 	git(other, "init", "-q");
 	const head = git(s.repo, "rev-parse", "HEAD");
-	const url = "https://github.com/example/project/pull/7";
+	const url = "https://github.com/example/project/pull/11";
 	// --root names another checkout, but the source that runs holds the pinned head.
 	const own = await questFrom([join(s.repo, "src/lib.ts")], "--root", other, "merge", url, "--land", head);
 	expect(own.stderr).toContain("rerun with an installed quest");

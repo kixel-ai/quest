@@ -53,12 +53,13 @@ test("ready quests start with their models, leaving out claims and naming open P
 });
 
 test("each entry carries the command its session records, with the arm on the first alone", () => {
-	const docs = tree({ "a.md": "" });
+	// A path the writer A/B draws into its control arm.
+	const docs = tree({ "c.md": "" });
 	const listed = models.WRITERS.S;
 	expect(starts(docs)[0]!.models.map(({ routeCommand }) => routeCommand)).toEqual(
 		listed.map(
-			(each) =>
-				`quest records route --size S --harness ${each.harness} --model ${each.model} --effort ${each.effort} --role implementing`,
+			(each, i) =>
+				`quest records route --size S --harness ${each.harness} --model ${each.model} --effort ${each.effort} --role implementing${i === 0 ? " --arm A --cohort s-opus-effort-down" : ""}`,
 		),
 	);
 	spyOn(models, "questWriters").mockReturnValue({ role: "code", arm: "B", cohort: "s-try", models: listed });

@@ -37,7 +37,7 @@ function probed(host: string, given: Partial<HostProbe> & { load?: number; headr
 
 /** The first quest's fleet, ranked hosts by name and excluded ones with why. */
 function fleetOf(probes: ProbedHost[], body = "", size: Size = "S") {
-	const [item] = rankFleet(starts(tree({ "a.md": body }, size)), probes);
+	const [item] = rankFleet(starts(tree({ "c.md": body }, size)), probes);
 	const { ranked, excluded } = item!.fleet!;
 	return {
 		ranked,

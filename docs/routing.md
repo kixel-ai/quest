@@ -22,10 +22,18 @@ its usage limit: it releases a claim with no work and starts again, or records
 the handoff under the draft's `## Waiting` and continues it as an iterate in
 the same worktree.
 
-No writer A/B is running, so every code quest starts on Opus 5.6. PRs in ended
-cohorts, such as `m-opus-astra`, `l-opus-astra`, and `xl-opus-astra`, retain
-their recorded arms for attribution. Iterates on those PRs use the current
-size's ladder.
+One writer A/B is running: does Opus 5.6 write as well one effort lower? A hash
+of the quest's path draws a quarter of each size's code quests into arm B:
+
+| Cohort | A (75%) | B (25%) |
+|---|---|---|
+| `s-opus-effort-down` | `claude-opus-5-6` medium | `claude-opus-5-6` low |
+| `m-opus-effort-down` | `claude-opus-5-6` medium | `claude-opus-5-6` low |
+| `l-opus-effort-down` | `claude-opus-5-6` high | `claude-opus-5-6` medium |
+| `xl-opus-effort-down` | `claude-opus-5-6` xhigh | `claude-opus-5-6` high |
+
+PRs in ended cohorts, such as `m-opus-astra`, retain their recorded arms for
+attribution. Iterates on those PRs use the current size's ladder.
 
 ### Size an iterate
 

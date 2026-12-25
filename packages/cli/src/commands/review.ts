@@ -31,8 +31,8 @@ export function registerReview(cli: Cli): void {
 		.summary("Have the models its size seats review the committed branch, read-only")
 		.description(
 			"Review the committed, pushed branch, or --pr, against its base, read-only, and set the result as " +
-				"the head's quest review commit status. An XS or S PR, or one that changes only quests or Markdown but no agent instructions, " +
-				"seats one reviewer. A larger one, a contributor's, " +
+				"the head's quest review commit status. An XS or S PR, one that changes only quests or Markdown but no agent instructions, " +
+				"or a drawn quarter of M PRs seats one reviewer. A larger one, a contributor's, " +
 				"or one that changes workflows, actions, or CODEOWNERS seats two of different families; " +
 				"`quest models <size> --role review` prints them. Run an installed quest: a PR's own build reviews " +
 				"but records nothing.\n\n" +
@@ -140,7 +140,7 @@ export function registerReview(cli: Cli): void {
 				);
 				const { nextStep, roundLines } = await import("../review/report");
 				const { review } = await import("../review/review");
-				const { postedLevel } = await import("../review/size");
+				const { postedFloor } = await import("../review/size");
 				const { reviewedPull } = await import("../telemetry/pr-state");
 				const { queue } = await import("../telemetry/queue");
 				const { claimDependencies } = await forge();
@@ -202,7 +202,7 @@ export function registerReview(cli: Cli): void {
 						{
 							env: process.env,
 							models: (dir, base, branch) => pullModels(dir, base, branch, github),
-							level: async (pull) => postedLevel(await reviewedPull(pull, { env: process.env, fetch, warn })),
+							floor: async (pull) => postedFloor(await reviewedPull(pull, { env: process.env, fetch, warn })),
 							posting,
 							// Keep checkout-only runs possible without a forge login.
 							merged: own ? undefined : (pull) => pullMerged(pull, github),

@@ -6,12 +6,17 @@
 // A merge is clean when its tree is the one `git merge-tree` writes, with the conflicts `quest resolve` settles in
 // files whose `merge` attribute is `quest` settled as it does, or, as on GitHub, which runs no driver, when git merges
 // those files without conflict too. The attributes are the merged base commit's: the PR's own never choose a merge.
+//
+// Where the caller allows it, a merge may also regenerate files: its tree may differ from the clean one, and git's
+// merge conflict, only at paths the merged base commit's `[land.generated]` covers.
 import { isUtf8 } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Repository } from "@kixel-ai/quest-core/forge";
+import { isGenerated, MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core/manifest";
+import { changesCodeowners, protectedReason } from "@kixel-ai/quest-core/paths";
 import type { BaseMergeReaches, GitHubReadDependencies } from "@kixel-ai/quest-github/client";
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
 import { resolveFile } from "../quest/resolve";
@@ -39,9 +44,9 @@ type Fetch = (repository: Repository, shas: string[]) => void | Promise<void>;
  * where the clone cannot tell.
  */
 export function baseMergeReaches(root: string, fetch: Fetch): BaseMergeReaches {
-	/** Whether each merge commit is clean, which never changes. */
+	/** Whether each merge commit is clean, which never changes, by commit and whether it may regenerate files. */
 	const merges = new Map<string, boolean>();
-	return async ({ repository, head, base, reviewed }) => {
+	return async ({ repository, head, base, reviewed, allowGenerated = false }) => {
 		const clone = new Clone(root);
 		const ensure = async (sha: string) => {
 			if (!clone.has(sha)) await fetch(repository, [sha]);
@@ -60,8 +65,9 @@ export function baseMergeReaches(root: string, fetch: Fetch): BaseMergeReaches {
 		if (!chain.some(([, parent]) => parent === reviewed)) return false;
 		for (const [sha, ours, theirs, ...more] of chain) {
 			if (theirs === undefined || more.length > 0 || !clone.ancestor(theirs, base)) return false;
-			const clean = merges.get(sha!) ?? clone.clean(sha!, ours!, theirs);
-			merges.set(sha!, clean);
+			const key = `${sha} ${allowGenerated}`;
+			const clean = merges.get(key) ?? clone.clean(sha!, ours!, theirs, allowGenerated);
+			merges.set(key, clean);
 			if (!clean) return false;
 			if (ours === reviewed) return true;
 		}
@@ -120,26 +126,43 @@ class Clone {
 		return this.#run(["merge-base", "--is-ancestor", sha, of], [0, 1]).status === 0;
 	}
 
-	/** Whether commit `sha` holds the clean merge of its parents. */
-	clean(sha: string, ours: string, theirs: string): boolean {
+	/** Whether commit `sha` holds the clean merge of its parents, but for regenerated files when `allowGenerated`. */
+	clean(sha: string, ours: string, theirs: string, allowGenerated: boolean): boolean {
 		// Git merges several merge bases into one of its own making, through conflicts it does not report.
 		const bases = this.#run(["merge-base", "--all", ours, theirs], [0, 1]).stdout.toString().trim();
 		if (bases === "" || bases.includes("\n")) return false;
 		const tree = this.read(["rev-parse", `${sha}^{tree}`]);
-		const merged = this.#merge(theirs, ours, theirs);
-		if (merged.conflicts.size === 0) return merged.clean && merged.tree === tree;
+		const free = allowGenerated ? this.#regenerable(theirs) : () => false;
+		const merged = this.#merge(theirs, ours, theirs, free);
 		if (!merged.clean) return false;
-		if (this.#settled(tree, merged)) return true;
-		const plain = this.#merge(this.read(["hash-object", "-t", "tree", "--stdin"]), ours, theirs);
-		return plain.clean && plain.conflicts.size === 0 && plain.tree === tree;
+		if (this.#settled(tree, merged, free)) return true;
+		if (merged.conflicts.size === 0) return false;
+		const plain = this.#merge(this.read(["hash-object", "-t", "tree", "--stdin"]), ours, theirs, free);
+		return plain.clean && plain.conflicts.size === 0 && this.#settled(tree, plain, free);
+	}
+
+	/**
+	 * Which paths a merge of the base commit `theirs` may regenerate: those its own `[land.generated]` covers, never the
+	 * PR's, but for workflows, actions, and code owners. None when it declares none or its manifest is invalid.
+	 */
+	#regenerable(theirs: string): Free {
+		const entry = this.read(["ls-tree", "--full-tree", theirs, "--", MANIFEST_FILE]);
+		const oid = /^100\d+ blob (\w+)\t/.exec(entry)?.[1];
+		const parsed = oid === undefined ? undefined : parseQuestManifest(this.read(["cat-file", "blob", oid]));
+		const generated = parsed?.ok ? parsed.manifest.land.generated : null;
+		return (path) =>
+			generated !== null &&
+			isGenerated(generated, path) &&
+			protectedReason([path]) === null &&
+			!changesCodeowners([path]);
 	}
 
 	/**
 	 * Merges two commits with the attributes of the tree `attributes`. It is not `clean` when anything but the contents
-	 * of a file with the quest driver conflicts, or a driver of the user's merged a file; `conflicts` holds each
-	 * conflicted file's blobs: base, ours, and theirs.
+	 * of a file with the quest driver or a `free` file conflicts, or a driver of the user's merged a file not `free`;
+	 * `conflicts` holds the blobs of each conflicted file not `free`: base, ours, and theirs.
 	 */
-	#merge(attributes: string, ours: string, theirs: string): Merged {
+	#merge(attributes: string, ours: string, theirs: string, free: Free): Merged {
 		const source = `--attr-source=${attributes}`;
 		const { stdout } = this.#run([source, "merge-tree", "--write-tree", "--messages", "-z", ours, theirs], [0, 1]);
 		// `<tree>`, each `<mode> <oid> <stage>\t<path>`, an empty field, and each message's path count, paths, type, and text.
@@ -148,7 +171,11 @@ class Clone {
 		const conflicts: Merged["conflicts"] = new Map();
 		let at = 1;
 		for (; fields[at]; at++) {
-			const [, oid, stage, path] = /^\d+ (\w+) ([123])\t(.*)$/s.exec(fields[at]!)!;
+			const [, mode, oid, stage, path] = /^(\d+) (\w+) ([123])\t(.*)$/s.exec(fields[at]!)!;
+			if (free(path!)) {
+				if (mode === SUBMODULE) return { tree, conflicts, clean: false };
+				continue;
+			}
 			const blobs = conflicts.get(path!) ?? [];
 			blobs[Number(stage) - 1] = oid;
 			conflicts.set(path!, blobs);
@@ -156,10 +183,14 @@ class Clone {
 		// Git names each file whose contents it merged.
 		const merged = new Set(conflicts.keys());
 		for (at++; fields[at]; ) {
-			const type = fields[at + 1 + Number(fields[at])]!;
-			if (type === "Auto-merging") merged.add(fields[at + 1]!);
-			if (type.startsWith("CONFLICT") && type !== "CONFLICT (contents)") return { tree, conflicts, clean: false };
-			at += 3 + Number(fields[at]);
+			const count = Number(fields[at]);
+			const paths = fields.slice(at + 1, at + 1 + count);
+			const type = fields[at + 1 + count]!;
+			if (type === "Auto-merging" && !free(paths[0]!)) merged.add(paths[0]!);
+			if (type.startsWith("CONFLICT") && type !== "CONFLICT (contents)") {
+				if (!FREE_CONFLICTS.includes(type) || !paths.every(free)) return { tree, conflicts, clean: false };
+			}
+			at += 3 + count;
 		}
 		if (merged.size === 0) return { tree, conflicts, clean: true };
 		// `<path>`, `merge`, and its value, for each.
@@ -175,14 +206,28 @@ class Clone {
 		return { tree, conflicts, clean };
 	}
 
-	/** Whether `tree` is `merged` with each conflict settled as `quest resolve` does. */
-	#settled(tree: string, merged: Merged): boolean {
+	/** Whether `tree` is `merged` with each conflict settled as `quest resolve` does, and any `free` file changed. */
+	#settled(tree: string, merged: Merged, free: Free): boolean {
+		if (merged.conflicts.size === 0 && merged.tree === tree) return true;
 		// `:<mode> <mode> <oid> <oid> <status>`, then the path.
-		const changes = this.#run(["diff-tree", "-r", "-z", "--no-renames", merged.tree, tree])
+		const changes = this.#run([
+			"diff-tree",
+			"-r",
+			"-z",
+			"--no-renames",
+			// Whatever `.gitmodules` or the clone's settings hide.
+			"--ignore-submodules=none",
+			merged.tree,
+			tree,
+		])
 			.stdout.toString()
 			.split("\0");
 		for (let i = 0; changes[i]; i += 2) {
 			const [before, after] = changes[i]!.slice(1).split(" ");
+			if (free(changes[i + 1]!)) {
+				if (before === SUBMODULE || after === SUBMODULE) return false;
+				continue;
+			}
 			if (before !== after || !merged.conflicts.has(changes[i + 1]!)) return false;
 		}
 		const blob = (name: string) => this.#run(["cat-file", "blob", name]).stdout;
@@ -200,6 +245,15 @@ class Clone {
 		);
 	}
 }
+
+/** The mode of a submodule's entry in a tree. */
+const SUBMODULE = "160000";
+
+/** The conflicts, besides one in a file's contents, that regenerating the one file each names settles. */
+const FREE_CONFLICTS = ["CONFLICT (binary)", "CONFLICT (modify/delete)"];
+
+/** Whether a merge may hold anything but a submodule at a path. */
+type Free = (path: string) => boolean;
 
 interface Merged {
 	tree: string;

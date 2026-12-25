@@ -22,9 +22,14 @@ either one failing that way is an outage until it can run again:
 |---|---|---|---|
 | `XS` | 1, or 2 guarded | Claude Code `claude-opus-5-6` medium | Codex `gpt-6.3-astra` medium |
 | `S` | 1, or 2 guarded | Claude Code `claude-opus-5-6` medium | Codex `gpt-6.3-astra` medium |
-| `M` | 2, or 1 docs-only | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` medium |
+| `M` | 2, or 1 docs-only or drawn | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` medium |
 | `L` | 2, or 1 docs-only | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` medium |
 | `XL` | 2, or 1 docs-only | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` high |
+
+The `review-m-single-opus` A/B asks whether an `M` PR needs its second reviewer. A hash of the PR's
+repository and number draws a quarter of writers' `M` PRs, never a guarded or docs-only one, to seat Opus `high`
+alone, with Astra `medium` as its fallback. A PR two seats already reviewed keeps both. Every round of an
+enrolled PR records its arm.
 
 A model may review its own work, in a session of its own, so the writer's model
 is never skipped for that alone.

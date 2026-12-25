@@ -28,7 +28,7 @@ test("models --route prints each entry's routing command, dropping and naming th
 	for (const args of [
 		passed(0, "limited"),
 		["--route", ...passed(0, "tired")],
-		["--route", "--passed", "claude/claude-opus-5-6/low=limited"],
+		["--route", "--passed", "codex/gpt-6.3-astra/low=limited"],
 	])
 		expect((await tree.run("models", "M", ...args)).code).toBe(2);
 });
@@ -76,6 +76,7 @@ test("models ranks each role's list and rejects ended writer cohorts", async () 
 		code: 2,
 		stderr: expect.stringContaining("cohort l-backup-writer has ended"),
 	});
+	expect((await arm("L", "B", "l-opus-effort-down")).stdout).toBe("claude\tclaude-opus-5-6\tmedium\n");
 	expect(await tree.run("models", "S", "--arm", "B")).toMatchObject({
 		code: 2,
 		stderr: expect.stringContaining("together"),
