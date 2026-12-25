@@ -2,11 +2,20 @@ import { beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 
 import { tokenDigests } from "../src/auth";
-import { type Health, type HealthConfig, handleHealth, MIN_LOOKUPS } from "../src/health";
+import {
+	escapeRate,
+	type Health,
+	type HealthConfig,
+	handleHealth,
+	MIN_LOOKUPS,
+	runawaySessions,
+	workflowRedStreaks,
+} from "../src/health";
 import { routes } from "../src/main";
 import { recovery } from "../src/redelivery";
 import { type Connection, exec, insert } from "../src/shared/clickhouse";
 import { sharedClickHouse } from "./clickhouse";
+import { admit, breakage, pull } from "./seed";
 
 const TOKEN = "query-token";
 const tokens = tokenDigests(createHash("sha256").update(TOKEN).digest("hex"));
@@ -192,11 +201,6 @@ test("runaway sessions must reach the shared 7-day p98 and, unless coordinating,
 		);
 	const spread = (day: number, minutes: number) =>
 		`now64(3) - INTERVAL ${day} DAY - toIntervalMinute(number * ${minutes})`;
-	const read = async () => {
-		const check = ((await (await get(app(), "/api/health")).json()) as Health).checks.runawaySessions;
-		if ("error" in check) throw new Error("runaway session query failed");
-		return check;
-	};
 	try {
 		await insert("coordinating", 60, 50, spread(8, 400));
 		await insert("implementing", 60, 2, spread(1, 600));
@@ -204,14 +208,20 @@ test("runaway sessions must reach the shared 7-day p98 and, unless coordinating,
 		await insert("planning", 1, 3, "now64(3) - INTERVAL 29 DAY");
 		await insert("coordinating", 1, 70, "now64(3) - INTERVAL 5 MINUTE");
 		// Under 50 sessions of any role in the last 7 days: no shared p98, so nothing is flagged.
-		expect(await read()).toMatchObject({ thresholds: { costUsd: null }, sessions: [] });
+		expect(await runawaySessions(readonly, signal(), Date.now())).toMatchObject({
+			thresholds: { costUsd: null },
+			sessions: [],
+		});
 
 		await insert("interactive", 60, 20, spread(1, 100));
 		await insert("coordinating", 1, 40, "now64(3)"); // Above the shared p98, below its own, which its runaways set.
 		await insert("implementing", 1, 10, "now64(3)"); // Above its own p98, below the shared one.
 		await insert("implementing", 1, 25, "now64(3) - INTERVAL 5 MINUTE");
 		await insert("planning", 1, 500, "now64(3)");
-		const check = await read();
+		const response = await get(app(), "/api/health");
+		expect(response.status).toBe(200);
+		const check = ((await response.json()) as Health).checks.runawaySessions;
+		if ("error" in check) throw new Error(check.error);
 		expect(check.thresholds).toEqual({
 			costUsd: 20,
 			roles: {
@@ -703,6 +713,70 @@ test("spendAnomaly detects 24h spend spikes against the 7d baseline and surfaces
 	}
 });
 
+test("escapeRate totals every repository per window and ranks the five with the most recent escapes", async () => {
+	const now = Date.now();
+	// Noon UTC, so each row sits well inside its day, and today's rows, which never count, are not in the future.
+	const midnight = Math.floor(now / (24 * HOUR)) * 24 * HOUR;
+	const on = (day: number) => new Date(day === 0 ? midnight : midnight - (day - 0.5) * 24 * HOUR).toISOString();
+	// Per repository, how many days ago each PR merged and each escape was found.
+	const seeds: Record<string, { merged: number[]; escaped: number[] }> = {
+		"escape/quiet": { merged: [...Array(15).fill(7), ...Array(38).fill(8), 28, 29, 0], escaped: [] },
+		"escape/base": { merged: [3], escaped: [8, 28, 29, 0] },
+		"escape/f": { merged: [2, 2, 2], escaped: [1] },
+		"escape/e": { merged: [2], escaped: [1, 9] },
+		"escape/d": { merged: [], escaped: [7] },
+		"escape/c": { merged: [], escaped: [1] },
+		"escape/b": { merged: [], escaped: [1, 2] },
+		"escape/a": { merged: [], escaped: [1] },
+		"escape/z": { merged: [2, 2, 2], escaped: [1, 2, 7] },
+	};
+	const read = () => escapeRate(readonly, now, signal());
+	try {
+		await admit(db, ...Object.keys(seeds));
+		expect(await read()).toEqual({
+			ok: true,
+			status: "insufficient-data",
+			recent7d: { merged: 0, escaped: 0, rate: null },
+			baseline21d: { merged: 0, escaped: 0, rate: null },
+			topRepos: [],
+		});
+		const all = Object.entries(seeds);
+		await insert(
+			db,
+			"pulls",
+			all.flatMap(([repository, { merged }]) =>
+				merged.map((day, i) => pull({ repository, number: i + 1, state: "merged", merged_at: on(day) })),
+			),
+		);
+		await insert(
+			db,
+			"breakage_reports",
+			all.flatMap(([repository, { escaped }]) =>
+				escaped.map((day, i) =>
+					breakage({ repository, culprit: 1000 + i, fix_repository: repository, fix: 2000 + i, at: on(day) }),
+				),
+			),
+		);
+		expect(await read()).toEqual({
+			ok: true,
+			status: "degraded",
+			recent7d: { merged: 23, escaped: 10, rate: 0.4348 },
+			baseline21d: { merged: 39, escaped: 3, rate: 0.0769 },
+			// Ties rank by name, so escape/e and escape/f are left out.
+			topRepos: [
+				{ repository: "escape/z", merged: 3, escaped: 3, rate: 1 },
+				{ repository: "escape/b", merged: 0, escaped: 2, rate: null },
+				{ repository: "escape/a", merged: 0, escaped: 1, rate: null },
+				{ repository: "escape/c", merged: 0, escaped: 1, rate: null },
+				{ repository: "escape/d", merged: 0, escaped: 1, rate: null },
+			],
+		});
+	} finally {
+		for (const table of ["pulls", "breakage_reports", "repository_names", "app_repositories"])
+			await exec(db, `TRUNCATE TABLE ${table}`);
+	}
+});
+
 test("review rounds whose sessions never arrived degrade once most of a repository's are missing", async () => {
 	const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
 	const round = (repository: string, session: string, hours: number) => ({
@@ -851,12 +925,7 @@ test("a default-branch or scheduled workflow stays red until a green run, whatev
 		);
 		return run_id;
 	};
-	const read = async () => {
-		const response = await get(app(), "/api/health");
-		const check = ((await response.json()) as Health).checks.workflowRedStreaks;
-		if (!("streaks" in check)) throw new Error(check.error);
-		return { http: response.status, status: check.status, streaks: check.streaks };
-	};
+	const read = () => workflowRedStreaks(readonly, Date.now(), signal());
 	const names = async () => (await read()).streaks.map((streak) => streak.workflow);
 	try {
 		const repositories = { active: ACTIVE, archived: ARCHIVED, stranger: STRANGER };
@@ -904,8 +973,12 @@ test("a default-branch or scheduled workflow stays red until a green run, whatev
 			await run("archived", ["failure"], { repository: ARCHIVED });
 			await run("stranger", ["failure"], { repository: STRANGER });
 		}
-		const found = await read();
-		expect(found).toMatchObject({ http: 200, status: "red" });
+		// A streak is reported without degrading health.
+		const response = await get(app(), "/api/health");
+		expect(response.status).toBe(200);
+		const found = ((await response.json()) as Health).checks.workflowRedStreaks;
+		if (!("streaks" in found)) throw new Error(found.error);
+		expect(found.status).toBe("red");
 		expect(found.streaks).toMatchObject([
 			{
 				repository: "red/active",
@@ -957,7 +1030,7 @@ test("a default-branch or scheduled workflow stays red until a green run, whatev
 		await run("nightly", ["success"], rerun);
 		expect(await names()).toEqual(["Release npm"]);
 		await run("Release npm", ["success", "skipped"], { event: "push" });
-		expect(await read()).toEqual({ http: 200, status: "ok", streaks: [] });
+		expect(await read()).toEqual({ ok: true, status: "ok", streaks: [] });
 
 		// A recorded conclusion decides over the jobs: a tolerated failure is green, and a run needs no job to be red.
 		await run("tolerant", ["success", "failure"], { conclusion: "success" });

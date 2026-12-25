@@ -819,52 +819,43 @@ export async function spendAnomaly(readonly: Connection, at: number, signal: Abo
 }
 
 export async function escapeRate(readonly: Connection, at: number, signal: AbortSignal): Promise<EscapeRate> {
-	type WindowRow = {
+	type Row = {
+		repository: string;
 		recent_merged: string | number;
 		recent_escaped: string | number;
 		base_merged: string | number;
 		base_escaped: string | number;
 	};
-	type RepoRow = { repository: string; merged: string | number; escaped: string | number };
-	const todayIso = new Date(at).toISOString().slice(0, 10);
-	const [[summary], repoRows] = await Promise.all([
-		select<WindowRow>(
-			readonly,
-			`WITH toDate({today:String}) AS d
-			SELECT
-				sumIf(merged, day >= d - 7) AS recent_merged,
-				sumIf(escaped, day >= d - 7) AS recent_escaped,
-				sumIf(merged, day < d - 7) AS base_merged,
-				sumIf(escaped, day < d - 7) AS base_escaped
-			FROM (
-				SELECT day, merged, toUInt64(0) AS escaped FROM ui_merges WHERE days = 30 AND day >= d - 28 AND day < d
-				UNION ALL
-				SELECT toDate(found_at), toUInt64(0), toUInt64(1) FROM ui_bugs WHERE days = 30 AND toDate(found_at) >= d - 28 AND toDate(found_at) < d
-			)`,
-			{ param_today: todayIso },
-			signal,
-		),
-		select<RepoRow>(
-			readonly,
-			`WITH toDate({today:String}) AS d
-			SELECT repository, sum(merged) AS merged, sum(escaped) AS escaped
-			FROM (
-				SELECT repository, merged, toUInt64(0) AS escaped FROM ui_merges WHERE days = 30 AND day >= d - 7 AND day < d
-				UNION ALL
-				SELECT repository, toUInt64(0), toUInt64(1) FROM ui_bugs WHERE days = 30 AND toDate(found_at) >= d - 7 AND toDate(found_at) < d
-			)
-			GROUP BY repository
-			HAVING escaped > 0
-			ORDER BY escaped DESC, repository
-			LIMIT 5`,
-			{ param_today: todayIso },
-			signal,
-		),
-	]);
-	const rm = Number(summary?.recent_merged ?? 0);
-	const re = Number(summary?.recent_escaped ?? 0);
-	const bm = Number(summary?.base_merged ?? 0);
-	const be = Number(summary?.base_escaped ?? 0);
+	// One read serves the totals and the top repositories: ui_merges and ui_bugs are costly to plan and scan.
+	const rows = await select<Row>(
+		readonly,
+		`WITH toDate({today:String}) AS d
+		SELECT
+			repository,
+			sumIf(merged, day >= d - 7) AS recent_merged,
+			sumIf(escaped, day >= d - 7) AS recent_escaped,
+			sumIf(merged, day < d - 7) AS base_merged,
+			sumIf(escaped, day < d - 7) AS base_escaped
+		FROM (
+			SELECT repository, day, merged, toUInt64(0) AS escaped FROM ui_merges WHERE days = 30 AND day >= d - 28 AND day < d
+			UNION ALL
+			SELECT repository, toDate(found_at), toUInt64(0), toUInt64(1) FROM ui_bugs WHERE days = 30 AND toDate(found_at) >= d - 28 AND toDate(found_at) < d
+		)
+		GROUP BY repository
+		ORDER BY recent_escaped DESC, repository`,
+		{ param_today: new Date(at).toISOString().slice(0, 10) },
+		signal,
+	);
+	const repositories = rows.map((row) => ({
+		repository: row.repository,
+		merged: Number(row.recent_merged),
+		escaped: Number(row.recent_escaped),
+		baseMerged: Number(row.base_merged),
+		baseEscaped: Number(row.base_escaped),
+	}));
+	const total = (key: "merged" | "escaped" | "baseMerged" | "baseEscaped") =>
+		repositories.reduce((sum, each) => sum + each[key], 0);
+	const [rm, re, bm, be] = [total("merged"), total("escaped"), total("baseMerged"), total("baseEscaped")];
 	const recentRate = rm > 0 ? re / rm : null;
 	const baseRate = bm > 0 ? be / bm : null;
 	const status: "ok" | "degraded" | "insufficient-data" =
@@ -882,16 +873,15 @@ export async function escapeRate(readonly: Connection, at: number, signal: Abort
 			rate: recentRate === null ? null : Math.round(recentRate * 10000) / 10000,
 		},
 		baseline21d: { merged: bm, escaped: be, rate: baseRate === null ? null : Math.round(baseRate * 10000) / 10000 },
-		topRepos: repoRows.map((row) => {
-			const merged = Number(row.merged);
-			const escaped = Number(row.escaped);
-			return {
-				repository: row.repository,
+		topRepos: repositories
+			.filter(({ escaped }) => escaped > 0)
+			.slice(0, 5)
+			.map(({ repository, merged, escaped }) => ({
+				repository,
 				merged,
 				escaped,
 				rate: merged > 0 ? Math.round((escaped / merged) * 10000) / 10000 : null,
-			};
-		}),
+			})),
 	};
 }
 
