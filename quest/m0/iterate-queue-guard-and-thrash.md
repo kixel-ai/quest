@@ -15,6 +15,11 @@ Implementation:
 - **Guard active queue picks in `quest iterate`** (`packages/cli/src/pr/hold.ts` / `packages/cli/src/commands/pr.ts`, `packages/cli/assets/skills/iterate.md`):
   - Before taking a hold in `quest iterate <pr>`, inspect the PR's live merge-queue / auto-merge state; refuse (exit 3) when the PR is currently `testing` in the merge queue with no failed check on its current head, naming the active queue state so agents do not disable auto-merge or push mid-build and cancel the candidate.
   - Add a clear escape hatch (e.g. only when the user explicitly requests cancelling or after the queue drops it) and ensure exit-3 refusals in `quest iterate` and `quest ready` print the exact actionable recovery command (such as `--takeover`, `--takeover-ended`, or the valid `## Caused by` template).
-- **Compaction-proof repeated-failure notice in `quest gate`** (`packages/cli/src/ci/gate-runs.ts`, `packages/cli/src/ci/gate.ts`):
-  - Track the last failing `git diff` tree/patch digest per `(workContext, exact command)` in local gate state; when the same command fails consecutively with an identical tree digest (no code change between retries) or repeats the exact same failure signature without progress, print a concise stderr notice reminding the agent to stop varying blindly and either run `quest advise` or checkpoint per `AGENTS.md` (advisory notice only, never a hard gate blocking execution).
+- **Compaction-proof repeated-failure notice in `quest gate`** (`packages/cli/src/ci/gate.ts`):
+  - Track the last failing `git diff` tree/patch digest per `(workContext, exact command)` in a small standalone state file under `$XDG_STATE_HOME/quest/gate/failures.json` (decoupled from `gate-runs.ts`, which [collapse-gate.md](/quest/m0/collapse-gate.md) deletes); when the same command fails consecutively with an identical tree digest (no code change between retries) or repeats the exact same failure signature without progress, print a concise stderr notice reminding the agent to stop varying blindly and either attack the premise, checkpoint, or ask the user per `AGENTS.md` (advisory notice only, never a hard gate blocking execution, and never referring to retired `quest advise`).
 - **Tests**: add unit tests in `packages/cli/test/iterate.test.ts` (or `packages/cli/test/cli.test.ts`) and `packages/cli/test/gate.test.ts` covering active-queue refusal in `quest iterate` and repeated unchanged-diff failure notices in `quest gate`.
+
+## Related
+
+- [Collapse quest gate and supervise into a slot semaphore and scope wrapper](/quest/m0/collapse-gate.md) - removes `gate-runs.ts`
+- [Blow up review courtroom, tiebreaker, checkpoint locks, and quest advise](/quest/m0/drop-review-courtroom-and-advise.md) - retires `quest advise`

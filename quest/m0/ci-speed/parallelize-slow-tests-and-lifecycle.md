@@ -12,7 +12,7 @@ Non-goals: sharing a ClickHouse daemon across workers (owned by [shared-clickhou
 
 - **Split profiled single-file test stragglers into balanced ~10–12 s peer files (preserving 100% of test cases):**
   - `packages/land/test/`: split `land-queue-4.test.ts`, `land-queue-1.test.ts`, `land-queue-sync.test.ts`, and `land-watch.test.ts`, reusing `land-queue-helpers.ts` and `land-shared.ts`.
-  - `packages/cli/test/`: split `test.test.ts` and `review-rounds-2.test.ts`. Leave `gate.test.ts` untouched to avoid conflicts with active gate quests ([gate-bounded-backfill.md](/quest/m0/gate-bounded-backfill.md), [gate-short-job-memory.md](/quest/m0/gate-short-job-memory.md), [#2462](https://github.com/kixel-ai/quest/pull/2462)).
+  - `packages/cli/test/`: split `test.test.ts` and `review-rounds-2.test.ts`. Leave `gate.test.ts` untouched to avoid conflicts with [collapse-gate.md](/quest/m0/collapse-gate.md) and [#2462](https://github.com/kixel-ai/quest/pull/2462).
   - `tests/e2e/`: split `schema.test.ts` and `routing.test.ts` (reconciling [#2425](https://github.com/kixel-ai/quest/pull/2425) if already merged), and update `tests/e2e/package.json:6` from `--parallel=7` to `--parallel`.
   - `packages/server/test/`: split `pages.test.ts`, `ui.test.ts`, and `identity.test.ts`, and parallelize `pages.test.ts:61`'s sequential check loop using `concurrent()` from `packages/server/test/clickhouse.ts`.
 - **Parallelize `scripts/release/lifecycle-check.ts` (`:65-145`):**
@@ -26,5 +26,4 @@ Non-goals: sharing a ClickHouse daemon across workers (owned by [shared-clickhou
 ## Related
 
 - [Share one parent-managed ClickHouse daemon across server and e2e test workers](/quest/m0/ci-speed/shared-clickhouse-test-pool.md) - sibling test runtime quest
-- [Add bounded backfill around blocked heavy gate heads](/quest/m0/gate-bounded-backfill.md) - edits `packages/cli/test/gate.test.ts`
-- [Normalize gate command families and stop short jobs from waiting on memory](/quest/m0/gate-short-job-memory.md) - edits `packages/cli/test/gate.test.ts`
+- [Collapse quest gate and supervise into a slot semaphore and scope wrapper](/quest/m0/collapse-gate.md) - replaces `packages/cli/test/gate.test.ts`

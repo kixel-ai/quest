@@ -6,7 +6,7 @@ Eliminate CPU-pressure serialization and redundant dev-shell entry on `queue-bui
 
 A 30-day audit on `origin/main` showed 52.6% of `queue.yml` `ci_runs` (220/418; 6/10 recent multi-task runs) serialized on `quest gate: waiting for CPU pressure to ease` (200 s vs 129 s median; 235 s vs 42 s on identical 12-task runs), `queue-build.yml` enters `.#default` twice (pulling ClickHouse on non-server candidates and running `bun install` twice), and `task_cache_events` had 0 remote hits across ~107 h/30 d of workstation test compute because `quest.toml` omits `task_cache = "public"`.
 
-Non-goals: modifying `quest gate` admission rules (tracked in [gate-bounded-backfill.md](/quest/m0/gate-bounded-backfill.md), [gate-short-job-memory.md](/quest/m0/gate-short-job-memory.md), and [#2462](https://github.com/kixel-ai/quest/pull/2462)), generalizing `queue-build.yml` for `stable` (owned by [release-check-target.md](/quest/m0/ci/release-check-target.md)), or isolating JS test entry digests (tracked in [#2461](https://github.com/kixel-ai/quest/pull/2461)).
+Non-goals: modifying `quest gate` admission rules (replaced by [collapse-gate.md](/quest/m0/collapse-gate.md); see also [#2462](https://github.com/kixel-ai/quest/pull/2462)), generalizing `queue-build.yml` for `stable` (owned by [release-check-target.md](/quest/m0/ci/release-check-target.md)), or isolating JS test entry digests (tracked in [#2461](https://github.com/kixel-ai/quest/pull/2461)).
 
 ## Plan
 
@@ -36,5 +36,4 @@ Implementation:
 
 - [Unified Nix-backed CI runner, flake helper, and shared workflows](/quest/m0/ci/README.md) - shared `queue-build.yml` and remote task-cache contract
 - [Uniform main/stable promotion, release-gate queue, and back-sync contract](/quest/m0/ci/release-check-target.md) - generalizes `queue-build.yml` for `stable`
-- [Add bounded backfill around blocked heavy gate heads](/quest/m0/gate-bounded-backfill.md) - sibling gate scheduling quest
-- [Normalize gate command families and stop short jobs from waiting on memory](/quest/m0/gate-short-job-memory.md) - sibling gate charge quest
+- [Collapse quest gate and supervise into a slot semaphore and scope wrapper](/quest/m0/collapse-gate.md) - replaces gate admission heuristics

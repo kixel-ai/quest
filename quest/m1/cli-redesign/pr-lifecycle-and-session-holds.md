@@ -21,8 +21,7 @@ Implementation:
   - Rename `quest start --release <quest>` to `quest start --abort <quest>` so "release" has only one meaning across the CLI.
   - Fix the silent no-op in `packages/cli/src/pr/hold.ts:169` (`if (hold && handedBack(fresh.body))`) so `quest pr ready` always drops settled `## Waiting` (failing loud if an open `Maintainer:` wait remains unless cleared), whether starter-held or label-held, and releases the session's hold unless `--keep-hold` is passed.
   - Make `quest pr land` automatically release a hold owned by the calling session before landing, refusing only when *another* session holds the PR.
-- **Telemetry & transcript parity (`packages/cli/src/telemetry/transcript.ts`)**:
-  - Update `addQuestCommand()` to recognize `quest pr hold`, `quest pr ready`, `quest pr release`, and `quest pr land` so role attribution matches [telemetry-role-attribution.md](/quest/m0/telemetry-role-attribution.md).
+- **Telemetry role attribution**: [drop-transcript-forensics.md](/quest/m0/drop-transcript-forensics.md) (`m0`) deletes `packages/cli/src/telemetry/transcript.ts` and `addQuestCommand()` in favor of explicit `quest records route --role`, review pins, and branch prefixes (no transcript parser updates needed once it lands).
 - **Skills, docs & cross-repo follow-up**:
   - Update `packages/cli/assets/AGENTS.md`, `packages/cli/assets/skills/{start,iterate,review,merge,run,yolo,afk,back,import,finish}.md`, `CONTRIBUTING.md`, `README.md`, and `docs/pull-requests.md`, removing manual hold-token threading prose.
   - **Downstream rollout (`moq-dev/moq`)**: verified both `.github/workflows/dependabot.yml` (`nix build .#quest`) and `.github/workflows/release-remeasure.yml` (`nix build "github:kixel-ai/quest/$rev"` from `flake.lock`) pin `quest` via `moq-dev/moq`'s `flake.lock` rather than floating `main`, so landing here will not break them before their next `quest` flake pin bump. File a follow-up issue in `moq-dev/moq` immediately on merge to migrate both workflows from `quest merge "$PR_URL" --land "$PR_HEAD"` to `quest pr land` alongside that pin bump (and update downstream `CONTRIBUTING.md` references).
@@ -34,4 +33,4 @@ Implementation:
 - [Add single-PR quest next, retire quest writer, and unify JSON and exit codes](/quest/m1/cli-redesign/next-single-pr-json-and-exit-codes.md) - standardizes `quest pr status --json` and exit codes
 - [Unify session identity across harnesses and simplify routing](/quest/m1/cli-redesign/session-identity-and-routing.md) - shared session lookup for auto-tokens
 - [Guard active merge-queue picks in quest iterate and stop writer thrash loops](/quest/m0/iterate-queue-guard-and-thrash.md) - queue guard applies to `quest pr hold`
-- [Fix writer sessions misclassified as reviewing in telemetry records](/quest/m0/telemetry-role-attribution.md) - transcript command recognition for PR holds
+- [Drop transcript forensics and decision attribution and route session roles explicitly](/quest/m0/drop-transcript-forensics.md) - replaces transcript command recognition with explicit `--role` and branch-prefix attribution

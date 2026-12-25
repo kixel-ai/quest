@@ -4,7 +4,7 @@
 
 Split `quest review`'s five overloaded flag modes into disjoint subcommands with typed JSON dispositions, explicit unlock/accept flags, and consistent exit codes, and decouple the pure review engine from GitHub attestation and two-phase state persistence so the mutable `reviewed.recorded` closure disappears.
 
-Non-goals: changing review model ladders, tiebreaker rules, or sandbox isolation (handled in [claude-reviewer-sandbox.md](/quest/m0/claude-reviewer-sandbox.md) and [review-precision-and-tiebreaker.md](/quest/m0/review-precision-and-tiebreaker.md)).
+Non-goals: changing review model ladders, removing tiebreaker/checkpoint/advise machinery, or sandbox isolation (handled in [claude-reviewer-sandbox.md](/quest/m0/claude-reviewer-sandbox.md), [review-precision-and-tiebreaker.md](/quest/m0/review-precision-and-tiebreaker.md), and [drop-review-courtroom-and-advise.md](/quest/m0/drop-review-courtroom-and-advise.md); omit `--unlock`, checkpoint locks, and `revise`/`decide` dispositions once `drop-review-courtroom-and-advise.md` lands in `m0`).
 
 ## Plan
 
