@@ -3,7 +3,8 @@
 import { readFileSync } from "node:fs";
 import { resumeHolds } from "../pr/hold-owners";
 import { CONTEXT_PACKS, contextPacks } from "../quest/context";
-import { agyHook, hook as handleHook } from "../quest/hooks";
+import { agyHook } from "../quest/hooks/agy";
+import { hook as handleHook } from "../quest/hooks/dispatch";
 import { CHECKED_CONTEXT, USER_ASKED } from "../quest/rules";
 import { CONTEXT, GUIDE, GUIDE_SECTIONS, guideSections, SKILLS, sectionHeading, skill } from "../quest/skills";
 import { callingSession } from "../sys/session";

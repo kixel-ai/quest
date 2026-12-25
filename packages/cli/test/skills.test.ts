@@ -4,9 +4,9 @@ import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SKILL_DIRS } from "@kixel-ai/quest-core/init";
-import { ACTIONS } from "../src/pr/next";
+import { ACTIONS } from "../src/pr/next/action";
 import { CONTEXT_PACKS, contextPack, contextPacks } from "../src/quest/context";
-import { CONTEXT_LIMIT } from "../src/quest/hooks";
+import { CONTEXT_LIMIT } from "../src/quest/hooks/shared";
 import { CONTEXT, GUIDE_SECTIONS, guideSections, INLINE_LIMIT, SKILLS, skill } from "../src/quest/skills";
 
 test.each(SKILLS.map((skill) => [skill.name, skill] as const))("%s frontmatter is complete", (_, skill) => {

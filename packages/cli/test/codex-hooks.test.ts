@@ -5,7 +5,9 @@ import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/main";
 import { codexHooks, describe, type ListedHook } from "../src/quest/codex-hooks";
-import { CODEX_HOOK_COMMAND, CODEX_HOOKS, setup, type Target } from "../src/quest/hooks";
+import { CODEX_HOOK_COMMAND, CODEX_HOOKS } from "../src/quest/hooks/codex";
+import { setup } from "../src/quest/hooks/settings";
+import type { Target } from "../src/quest/hooks/types";
 import { tempDir } from "./fixture";
 
 const EVENTS: Record<string, string> = {

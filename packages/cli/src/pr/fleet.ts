@@ -10,7 +10,7 @@ import { type HostProbe, hostProbe } from "../ci/probe";
 import { DEFAULT_SIZE, type Model, REVIEWS } from "../review/models";
 import { programEnvironment, requireProgram } from "../sys/program";
 import { routeLine } from "../telemetry/route-command";
-import type { NextAction } from "./next";
+import type { NextAction } from "./next/action";
 
 /** The session role each routed action records. */
 export const ROUTED_ROLES = { dispatch_start: "implementing", dispatch_iterate: "iterating" } as const;

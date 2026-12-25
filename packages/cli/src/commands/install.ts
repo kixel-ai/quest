@@ -1,7 +1,7 @@
 // The commands that install, configure, upgrade, and remove Quest.
 
 import { codexHooks, describe, listHooks } from "../quest/codex-hooks";
-import { hookState, setup, targets } from "../quest/hooks";
+import { hookState, setup, targets } from "../quest/hooks/settings";
 import { init, uninstall } from "../quest/setup";
 import { installation, upgrade } from "../sys/upgrade";
 import { version } from "../sys/version";

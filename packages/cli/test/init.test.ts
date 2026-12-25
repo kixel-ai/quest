@@ -13,8 +13,8 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
-
-import { CONTEXT_LIMIT, hook, LOADED_NOTE } from "../src/quest/hooks";
+import { hook, LOADED_NOTE } from "../src/quest/hooks/dispatch";
+import { CONTEXT_LIMIT } from "../src/quest/hooks/shared";
 import { init, REFERENCE_LINE, stubFindings, uninstall } from "../src/quest/setup";
 import { CONTEXT, SKILLS } from "../src/quest/skills";
 import { run, tempDir } from "./fixture";

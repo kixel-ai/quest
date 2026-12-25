@@ -1,0 +1,94 @@
+// What more than one harness's hooks use.
+
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import type { Repository } from "@kixel-ai/quest-core/forge";
+import { readRemote, remoteRepository } from "../../pr/github";
+import { readStarted, saveStarted } from "../../review/routing";
+import { git } from "../../sys/git";
+import { envSession } from "../../sys/session";
+import { checkoutRoot, questRoot } from "../rules";
+import type { Json } from "./types";
+
+/** The command Claude Code's rule hooks run. */
+export const HOOK_COMMAND = "quest hook";
+
+/** The command Claude Code's language-pack hooks run, since it caps each hook's context at `CONTEXT_LIMIT`. */
+export const PACKS_HOOK_COMMAND = "quest hook --packs";
+
+/** Claude Code truncates longer hook context to a preview and a file path it never asks Claude to read. */
+export const CONTEXT_LIMIT = 10_000;
+
+/** When a session starts, resumes, or clears, and after compaction, which summarizes earlier output away; a fork already holds the rules. */
+export const SESSION = "startup|resume|clear|compact";
+
+/**
+ * The home directory as `env` names it, where Go programs such as agy look: `USERPROFILE` on Windows, even where Git
+ * Bash sets `HOME`, else `HOME`. Never Bun's `os.homedir()`, which keeps the `HOME` the process started with and, with
+ * none, falls back to the account's own home, so a caller that cleared or replaced `HOME` would get the real one.
+ */
+export function home(env: NodeJS.ProcessEnv): string {
+	const name = process.platform === "win32" ? "USERPROFILE" : "HOME";
+	const dir = env[name];
+	if (!dir) throw new Error(`${name} is unset, so quest cannot find the agents' settings`);
+	return dir;
+}
+
+/** The option ids T3's providers name a model's effort by: Claude's, Codex's, and Antigravity's. */
+const EFFORT_OPTIONS = new Set(["effort", "reasoningEffort", "thought_level"]);
+
+/** Whether T3 target options, an object or a list of `{ id, value }`, run the child at `max`. */
+function maxEffort(options: unknown): boolean {
+	const entries = Array.isArray(options)
+		? options.filter(isObject).map(({ id, value }) => [id, value])
+		: Object.entries(isObject(options) ? options : {});
+	return entries.some(([id, value]) => EFFORT_OPTIONS.has(id as string) && value === "max");
+}
+
+/** Why a T3 `delegate_task` call is denied, or null to let it through. */
+export function delegationDenied(cwd: string, input: unknown, env: NodeJS.ProcessEnv): string | null {
+	const target = isObject(input) && isObject(input.target) ? input.target : {};
+	// Delegation follows the quest tree even when the checkout lacks the instruction stub used by other rules.
+	const tree = existsSync(join(checkoutRoot(cwd), "quest", "README.md"));
+	if (maxEffort(target.options) && (tree || questRoot(cwd) !== null))
+		return "Never delegate at `max` effort; use a stronger model instead.";
+	if (!tree || (!target.environmentId && !envSession(env, "agy"))) return null;
+	if ([target.providerInstanceId, target.model].every((field) => typeof field === "string" && field.trim() !== ""))
+		return null;
+	return "Set both target.providerInstanceId and target.model when delegating remotely or from Antigravity.";
+}
+
+export function isObject(value: unknown): value is Json {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Keep the GitHub repositories the checkout's origin fetches from and pushes to, as Quest resolves them, and its
+ * branch for the session, so its record still names them once the checkout is deleted, for as long as its transcript
+ * stays. A checkout whose origin neither fetches from nor pushes to GitHub has no PR for a record to name, so nothing
+ * is kept.
+ */
+export function keepStart(
+	root: string,
+	harness: string,
+	session: string,
+	transcript: string,
+	env: NodeJS.ProcessEnv,
+): void {
+	// A resumed Claude Code subagent starts again under its agent ID, and its first start is the one its record names.
+	if (readStarted(env, harness, session) !== null) return;
+	const remote = readRemote(root, "origin");
+	if (remote === null) return;
+	const name = (named: Repository | null) => (named ? `${named.owner}/${named.repo}`.toLowerCase() : null);
+	const origin = name(remoteRepository(remote).repository);
+	const push = name(remoteRepository(remote, true).repository);
+	const repositories = [...new Set([origin, push].filter((r) => r !== null))];
+	if (repositories.length === 0) return;
+	const branch = git(root, ["branch", "--show-current"]);
+	saveStarted(env, harness, session, {
+		origin,
+		repositories,
+		branch: branch === "" ? null : branch,
+		transcript,
+	});
+}

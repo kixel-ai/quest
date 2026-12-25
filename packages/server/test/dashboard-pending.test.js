@@ -1,29 +1,50 @@
 import { expect, test } from "bun:test";
-import { runInNewContext } from "node:vm";
+import { createContext, SourceTextModule } from "node:vm";
 import { pages } from "../dashboards/pages";
 import * as display from "../dashboards/ui/display.js";
 
+const UI = new URL("../dashboards/ui/", import.meta.url);
+
+/** Run the dashboard's modules afresh over `globals`, as a page load does. */
+async function load(globals) {
+	const context = createContext(globals);
+	const modules = new Map();
+	const read = (href) => {
+		if (!modules.has(href))
+			modules.set(
+				href,
+				Bun.file(new URL(href))
+					.text()
+					.then((source) => new SourceTextModule(source, { context, identifier: href })),
+			);
+		return modules.get(href);
+	};
+	const entry = await read(new URL("dashboard.js", UI).href);
+	await entry.link((specifier, from) => read(new URL(specifier, from.identifier).href));
+	await entry.evaluate();
+}
+
 /** Load the dashboard at `hash`, each read answering its page's fixtures over empty data. */
 async function render(hash, fixtures = {}) {
-	const source = await Bun.file(new URL("../dashboards/ui/dashboard.js", import.meta.url)).text();
 	const noop = () => {};
 	const events = { addEventListener: noop };
 	const elements = {
-		app: { setAttribute: noop, removeAttribute: noop },
+		app: { setAttribute: noop },
 		status: { replaceChildren: noop },
 		drawer: { classList: { contains: () => false }, querySelector: () => ({ focus: noop }) },
 		tooltip: {},
 	};
 	const reads = [];
-	await runInNewContext(source.slice(source.indexOf("const art =")), {
-		...display,
+	const idle = Promise.withResolvers();
+	elements.app.removeAttribute = (name) => name === "aria-busy" && idle.resolve();
+	await load({
 		AbortController,
 		AbortSignal,
 		URLSearchParams,
+		console,
 		location: { hash },
 		window: { ...events, scrollTo: noop },
-		document: { addEventListener: noop, body: { style: {} } },
-		$: (id) => elements[id],
+		document: { addEventListener: noop, body: { style: {} }, getElementById: (id) => elements[id] },
 		setTimeout: noop,
 		clearTimeout: noop,
 		setInterval: noop,
@@ -38,6 +59,7 @@ async function render(hash, fixtures = {}) {
 			});
 		},
 	});
+	await idle.promise;
 	expect(elements.status.innerHTML).toBeUndefined();
 	expect(elements.app.innerHTML.includes("Loading…")).toBe(false);
 	return { html: elements.app.innerHTML, reads };

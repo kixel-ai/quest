@@ -7,31 +7,13 @@ import { dirname, join } from "node:path";
 import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 import { clearLoop, saveLoop, takeLoop } from "../src/pr/loop";
 import { CONTEXT_PACKS, contextPacks } from "../src/quest/context";
-import {
-	AGY_HOOK_COMMAND,
-	AGY_HOOK_NAME,
-	AGY_HOOKS,
-	agyHook,
-	BASH_MAX_TIMEOUT_MS,
-	CLAUDE_ENV,
-	CLAUDE_HOOKS,
-	CODEX_HOOK_COMMAND,
-	CODEX_HOOKS,
-	CODEX_POLL_RULE,
-	CONTEXT_LIMIT,
-	compactedNotice,
-	HOOK_COMMAND,
-	hook,
-	hookState,
-	LOADED_NOTE,
-	PACKS_HOOK_COMMAND,
-	RUNAWAY_ROTATION_NOTICE,
-	resumeNotice,
-	settingsPath,
-	setup,
-	type Target,
-	targets,
-} from "../src/quest/hooks";
+import { AGY_HOOK_COMMAND, AGY_HOOK_NAME, AGY_HOOKS, agyHook } from "../src/quest/hooks/agy";
+import { BASH_MAX_TIMEOUT_MS, CLAUDE_ENV, CLAUDE_HOOKS, settingsPath } from "../src/quest/hooks/claude";
+import { CODEX_HOOK_COMMAND, CODEX_HOOKS, CODEX_POLL_RULE } from "../src/quest/hooks/codex";
+import { compactedNotice, hook, LOADED_NOTE, RUNAWAY_ROTATION_NOTICE, resumeNotice } from "../src/quest/hooks/dispatch";
+import { hookState, setup, targets } from "../src/quest/hooks/settings";
+import { CONTEXT_LIMIT, HOOK_COMMAND, PACKS_HOOK_COMMAND } from "../src/quest/hooks/shared";
+import type { Target } from "../src/quest/hooks/types";
 import { CHECKED_CONTEXT, RULES, USER_ASKED } from "../src/quest/rules";
 import { init } from "../src/quest/setup";
 import { CONTEXT } from "../src/quest/skills";

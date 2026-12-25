@@ -146,6 +146,20 @@ test("only packaged assets and named reads are exposed", async () => {
 	expect((await get("/reports/pulse?days=-1")).status).toBe(400);
 });
 
+test("every module the dashboard imports is served, behind Access", async () => {
+	const seen = new Set(["/dashboard.js"]);
+	for (const path of seen) {
+		const response = await get(path);
+		expect(response.status, path).toBe(200);
+		expect(response.headers.get("Content-Type"), path).toStartWith("text/javascript");
+		expect((await get(path, null)).status, path).toBe(401);
+		for (const { path: specifier } of new Bun.Transpiler({ loader: "js" }).scanImports(await response.text()))
+			seen.add(new URL(specifier, new URL(path, "http://dashboard")).pathname);
+	}
+	expect(seen).toContain("/display.js");
+	expect(seen).toContain("/system-fleet.js");
+});
+
 test("the CSP admits the bootstrap and failed or stalled imports show recovery actions", async () => {
 	const response = await get("/");
 	const html = await response.text();
