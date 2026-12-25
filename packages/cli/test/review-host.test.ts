@@ -38,6 +38,8 @@ fakes("Codex is ready only once its sandbox starts a command and denies it a wri
 		return JSON.parse(run.stdout).harnesses.find((each: { harness: string }) => each.harness === "codex");
 	};
 	expect(await codex()).toEqual({ harness: "codex", state: "ready" });
+	// One start and one denied write, not a second pair of its own.
+	expect(s.probes().map((call) => call.argv.at(-1))).toEqual(["exit 0", "echo written>probe"]);
 	for (const [sandbox, error] of [
 		["broken", "could not start a command (exit 3)"],
 		["open", "let a read-only command write"],

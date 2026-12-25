@@ -10,7 +10,6 @@ import { logDirectory } from "../pr/waits";
 import { save } from "../sys/state-io";
 import { ReviewerUnavailableError, ReviewLimitError } from "./errors";
 import { REVIEW_HARNESSES, type ReviewHarness } from "./harness";
-import { codexSandbox } from "./harnesses/codex";
 import { model, REVIEWS, type ReviewModel } from "./models";
 import { workspace } from "./process";
 import { prepare } from "./runner";
@@ -75,14 +74,12 @@ function unavailable(error: ReviewerUnavailableError): Unavailable {
 	return { harness, state, error: error.message };
 }
 
-/** Whether `harness` can run here, prepared as a round prepares it, and for Codex with its sandbox started. */
+/** Whether `harness` can run here, prepared as a round prepares it. */
 async function check(harness: ReviewHarness, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<Readiness> {
 	let dir: string | undefined;
 	try {
 		dir = workspace({}, env, harness);
 		await prepare(harness, dir, env, signal);
-		// `prepare` starts the sandbox on Windows alone.
-		if (harness === "codex" && process.platform !== "win32") await codexSandbox(env, signal);
 		return { harness, state: "ready" };
 	} catch (error) {
 		if (error instanceof ReviewerUnavailableError) return unavailable(error);

@@ -396,8 +396,10 @@ export function write(dir: string, path: string, text: string) {
 export interface Setup {
 	repo: string;
 	bin: string;
-	/** Every logged invocation of the fake Codex and Claude Code. */
+	/** Every logged invocation of the fake Codex and Claude Code, less `probes`. */
 	calls(): Call[];
+	/** The fake Codex's sandbox checks, which run each time a review or readiness check prepares it. */
+	probes(): Call[];
 }
 
 export interface Call {
@@ -542,12 +544,18 @@ export function setup(
 	if (host === "CLAUDECODE") stubEnv("CLAUDECODE", "1");
 	if (host === "CODEX_THREAD_ID") stubEnv("CODEX_THREAD_ID", "parent");
 	// Only whole calls: a fake's unfinished write stays a .tmp file.
-	const read = (path: string) =>
-		readdirSync(path)
+	const read = (): Call[] =>
+		readdirSync(log)
 			.filter((name) => name.endsWith(".json"))
 			.sort()
-			.map((name) => JSON.parse(readFileSync(join(path, name), "utf8")));
-	return { repo, bin, calls: () => read(log) };
+			.map((name) => JSON.parse(readFileSync(join(log, name), "utf8")));
+	const probe = (call: Call) => call.argv[0] === "sandbox";
+	return {
+		repo,
+		bin,
+		calls: () => read().filter((call) => !probe(call)),
+		probes: () => read().filter(probe),
+	};
 }
 
 /** Put only the non-agent tools and the named fake CLIs on `PATH`, so no other agent CLI is found. */

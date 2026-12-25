@@ -262,8 +262,9 @@ quest cannot read.
 rounds continue that branch's session.
 
 The reviewer is read-only: Codex in its `read-only` sandbox, ignoring
-execpolicy rules, and Claude Code with only read tools and [Bash in a
-sandbox](#claude-codes-sandbox). Its instructions say the base's files and
+execpolicy rules (where that sandbox cannot start a command or deny it a write,
+Codex counts as unavailable before any turn), and Claude Code with only read
+tools and [Bash in a sandbox](#claude-codes-sandbox). Its instructions say the base's files and
 `REVIEW.md` are all it needs, and that it runs no builds, tests, or `quest`
 commands. Codex leaves out its skills catalog; it still loads the user's
 `$CODEX_HOME/AGENTS.md`, which no setting skips and a separate home would

@@ -77,7 +77,7 @@ export async function prepare(
 	const reviewer = REVIEWERS[harness];
 	// A CLI that is not installed passes the seat on as missing, whatever route or sandbox it would take.
 	installed(reviewer.status[0]!, userEnv);
-	if (process.platform === "win32" && harness === "codex") await codexSandbox(userEnv, signal);
+	if (harness === "codex") await codexSandbox(userEnv, signal);
 	// A host-managed provider's route and credentials bill the review through the host, so it runs on the stored login.
 	const managed = reviewer.managed?.(userEnv) ?? false;
 	const env = managed ? strippedEnvironment(userEnv) : userEnv;

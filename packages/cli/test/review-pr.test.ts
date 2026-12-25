@@ -165,7 +165,8 @@ fakes("--pr reviews a fork's main in isolation, using the exact upstream head an
 			"const argv =",
 			`
 		for (const name of ["BASH_ENV","ENV","ZDOTDIR","DIRENV_DIR"]) if (process.env[name]) throw Error(name);
-		if (fs.readFileSync("flake.nix","utf8") !== "PR flake\\n" || fs.lstatSync("link").isSymbolicLink()) throw Error("wrong tree");
+		// The sandbox check runs in an empty directory, not the PR's tree.
+		if (process.argv[2] !== "sandbox" && (fs.readFileSync("flake.nix","utf8") !== "PR flake\\n" || fs.lstatSync("link").isSymbolicLink())) throw Error("wrong tree");
 		const argv =`,
 		),
 	);

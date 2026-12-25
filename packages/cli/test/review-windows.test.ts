@@ -111,8 +111,7 @@ windows("review runs Codex in its MXC sandbox once the sandbox starts and denies
 	const s = shimmed();
 	const result = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", "codex");
 	expect(result.code, result.stderr).toBe(0);
-	const calls = s.calls();
-	const probes = calls.filter((call) => call.argv[0] === "sandbox");
+	const probes = s.probes();
 	expect(probes.map((call) => call.argv.at(-1))).toEqual(["exit 0", "echo written>probe"]);
 	for (const probe of probes) {
 		expect(probe.argv).toContain('windows.sandbox="mxc"');
@@ -120,7 +119,7 @@ windows("review runs Codex in its MXC sandbox once the sandbox starts and denies
 		// An empty home, so no user config of Codex's reaches the check.
 		expect(probe.env.CODEX_HOME).toBe(join(probe.cwd, "home"));
 	}
-	const turns = calls.filter((call) => call.argv[0] === "exec");
+	const turns = s.calls().filter((call) => call.argv[0] === "exec");
 	expect(turns.length).toBeGreaterThan(0);
 	for (const turn of turns) {
 		expect(turn.argv).toContain('windows.sandbox="mxc"');

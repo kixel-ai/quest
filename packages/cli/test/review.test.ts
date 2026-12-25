@@ -352,6 +352,25 @@ fakes("a seat cancelled by its sibling's usage limit queues no session but its o
 });
 
 fakes.each([
+	["broken", "Codex's sandbox could not start a command (exit 3)"],
+	["open", "Codex's sandbox let a read-only command write"],
+])("a Codex whose sandbox is %s gives up its seat before any turn", async (sandbox, error) => {
+	const s = setup(null);
+	stubEnv("FAKE_SANDBOX", sandbox);
+	const run = (size: "S" | "M") => review({ root: s.repo, size }, { env: process.env, queue: () => {} });
+	// Two seats need both families, so the review is an outage that names why.
+	const failed = await run("M").catch((error: unknown) => error);
+	expect(failed).toBeInstanceOf(ReviewOutageError);
+	expect((failed as ReviewOutageError).message).toContain(error);
+	expect((failed as ReviewOutageError).skipped).toEqual([
+		expect.objectContaining({ harness: "codex", reason: "not supported" }),
+	]);
+	// One seat goes to Claude.
+	expect((await run("S")).rounds.map((round) => round.reviewer)).toEqual(["claude"]);
+	expect(s.calls().filter((call) => call.argv[0] === "exec")).toEqual([]);
+});
+
+fakes.each([
 	["--harness", "codex"],
 	["--model", "gpt-6.3-astra"],
 	["--effort", "high"],
