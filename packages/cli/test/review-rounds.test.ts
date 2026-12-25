@@ -8,7 +8,7 @@ import { passed } from "../src/review/record";
 import { review } from "../src/review/review";
 import { sessionFile } from "../src/review/state";
 import type { Round, Started } from "../src/review/types";
-import { agyFakes, asked, FINDING, fakes, git, quest, setup, without, write } from "./review-fakes";
+import { asked, FINDING, fakes, git, quest, setup, write } from "./review-fakes";
 import { codexReset, moveBase, onGitHub, reviewersOf } from "./review-shared";
 
 afterEach(() => {
@@ -67,27 +67,26 @@ fakes("an unread seat cannot complete a review or save a round", async () => {
 	}
 });
 
-agyFakes("an explicit decline seats Neon and reports the skip in text and JSON", async () => {
+fakes("an explicit decline seats Astra on a single seat and reports the skip in text and JSON", async () => {
 	const s = setup(null);
-	stubEnv("FAKE_CODEX_REPLY", JSON.stringify({ reviewed: false, rationale: "Cannot\n review." }));
-	stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Ready.", findings: [] }));
-	const run = (...args: string[]) => quest("--root", s.repo, "review", "--new", ...args);
+	stubEnv("FAKE_REPLY", JSON.stringify({ reviewed: false, rationale: "Cannot\n review." }));
+	stubEnv("FAKE_CODEX_REPLY", JSON.stringify({ reviewed: true, score: 9, rationale: "Ready.", findings: [] }));
+	const run = (...args: string[]) => quest("--root", s.repo, "review", "--size", "S", "--new", ...args);
 	const result = await run("--json");
 	expect(result.code, result.stderr).toBe(0);
 	const { rounds, skipped } = JSON.parse(result.stdout);
-	expect(rounds.map((round: Round) => round.model)).toEqual(["gemini-4-neon", "claude-opus-5-6"]);
-	expect(rounds.map((round: Round) => round.seat)).toEqual([undefined, "second"]);
+	expect(rounds.map((round: Round) => round.model)).toEqual(["gpt-6.3-astra"]);
 	expect(skipped).toEqual([
 		expect.objectContaining({
-			harness: "codex",
-			model: "gpt-6.3-astra",
+			harness: "claude",
+			model: "claude-opus-5-6",
 			reason: "reviewed=false",
 			detail: "Cannot review.",
 		}),
 	]);
 	const text = await run();
-	expect(text.stdout).toContain("skipped codex gpt-6.3-astra medium reviewed=false (Cannot review.)");
-	stubEnv("FAKE_AGY_REPLY", JSON.stringify({ reviewed: false, rationale: "Backup declined." }));
+	expect(text.stdout).toContain("skipped claude claude-opus-5-6 medium reviewed=false (Cannot review.)");
+	stubEnv("FAKE_CODEX_REPLY", JSON.stringify({ reviewed: false, rationale: "Backup declined." }));
 	const failed = await run();
 	expect(failed.code, failed.stderr).toBe(3);
 	expect(failed.stderr).toContain("Cannot review.");
@@ -116,7 +115,7 @@ fakes("Codex attests in the turn that sees the diff and an unread replacement ca
 		write(s.repo, "src/lib.ts", "export const x = 4;\n");
 		git(s.repo, "commit", "-qam", "new head");
 		stubEnv("FAKE_CODEX_REPLY", JSON.stringify({ ...clean, reviewed: false, rationale: "Private reply." }));
-		const failed = await quest("--root", s.repo, "review", "--new", "--exclude-model", "gemini-4-neon");
+		const failed = await quest("--root", s.repo, "review", "--new");
 		expect(failed.code, failed.stderr).toBe(3);
 		expect(failed.stderr).toContain(
 			"codex gpt-6.3-astra findings turn: no completed verdict (reviewed=false): Private reply.",
@@ -554,9 +553,8 @@ fakes(
 	},
 );
 
-fakes("a level L seat that cannot run, without the backup, is an outage that stops the other seat", async () => {
+fakes("a level L seat that cannot run is an outage that stops the other seat", async () => {
 	const s = setup();
-	without(s, "agy");
 	try {
 		stubEnv("FAKE_FAILS", "gpt-6.3-astra");
 		stubEnv("FAKE_LIMITED", "reset");
@@ -911,8 +909,7 @@ fakes(
 
 fakes("too few models left to fill level XL's seats is an outage, which --harness runs past", async () => {
 	const s = setup();
-	without(s, "agy");
-	// Without Codex or Neon, Opus alone cannot fill two seats.
+	// Without Codex, Opus alone cannot fill two seats.
 	stubEnv("FAKE_FAILS", "codex");
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	const out = await quest("--root", s.repo, "review", "--size", "XL");
@@ -1179,81 +1176,71 @@ function commit(repo: string, text: string) {
 	git(repo, "commit", "-qam", "edit");
 }
 
-agyFakes(
-	"a later round passes a writer PR's head without a clean second seat until a new session needs it",
-	async () => {
-		const s = setup();
-		const { repo } = s;
-		const { posts, statuses } = onGitHub(repo, [{ number: 7, body: "" }]);
-		const run = async (...args: string[]) => {
-			const result = await quest("--root", repo, "review", "--json", ...args);
-			expect(result.code, result.stderr).toBe(0);
-			return JSON.parse(result.stdout) as { rounds: Round[]; unneeded: unknown };
-		};
-		const ran = ({ rounds }: { rounds: Round[] }) => rounds.map((each) => [each.reviewer, each.unchanged]);
-		const both = [
-			["codex", false],
-			["claude", false],
-		];
-		const opus = { harness: "claude", model: "claude-opus-5-6", effort: "high" };
-		const claudeCalls = () => s.calls().filter((call) => call.argv.includes("claude-opus-5-6")).length;
-		const change = () => commit(repo, `// edit ${s.calls().length}\n`);
-		stubEnv("FAKE_REPLY", PASSING);
-		try {
-			expect(await run()).toMatchObject({ rounds: [{ reviewer: "codex" }, { reviewer: "claude" }], unneeded: null });
-			for (const size of ["M", "XS", "S"]) {
-				change();
-				const before = claudeCalls();
-				const later = await run("--size", size);
-				expect(ran(later)).toEqual([["codex", false]]);
-				expect(later.unneeded).toEqual({ ...opus, seat: "second" });
-				expect(claudeCalls()).toBe(before);
-				const head = git(repo, "rev-parse", "HEAD");
-				expect(statuses.at(-1)).toMatchObject({ sha: head, state: "success" });
-				const post = posts.at(-1)!;
-				expect(() => parseReviews(post)).not.toThrow();
-				expect(post.runs[0]).toMatchObject({ head, outcome: "passed", unneeded: opus, rounds: [{ harness: "codex" }] });
-			}
-			const plain = await quest("--root", repo, "review", "--size", "S");
-			expect(plain.stdout).toContain(
-				"\nnot needed claude claude-opus-5-6 high second (its last round was clean, and the change has touched no new file since)\n",
-			);
-
-			// Codex alone holds the head on its own finding, then passes the fix.
+fakes("a later round passes a writer PR's head without a clean second seat until a new session needs it", async () => {
+	const s = setup();
+	const { repo } = s;
+	const { posts, statuses } = onGitHub(repo, [{ number: 7, body: "" }]);
+	const run = async (...args: string[]) => {
+		const result = await quest("--root", repo, "review", "--json", ...args);
+		expect(result.code, result.stderr).toBe(0);
+		return JSON.parse(result.stdout) as { rounds: Round[]; unneeded: unknown };
+	};
+	const ran = ({ rounds }: { rounds: Round[] }) => rounds.map((each) => [each.reviewer, each.unchanged]);
+	const both = [
+		["codex", false],
+		["claude", false],
+	];
+	const opus = { harness: "claude", model: "claude-opus-5-6", effort: "high" };
+	const claudeCalls = () => s.calls().filter((call) => call.argv.includes("claude-opus-5-6")).length;
+	const change = () => commit(repo, `// edit ${s.calls().length}\n`);
+	stubEnv("FAKE_REPLY", PASSING);
+	try {
+		expect(await run()).toMatchObject({ rounds: [{ reviewer: "codex" }, { reviewer: "claude" }], unneeded: null });
+		for (const size of ["M", "XS", "S"]) {
 			change();
-			stubEnv(
-				"FAKE_CODEX_REPLY",
-				JSON.stringify({ reviewed: true, score: 6, rationale: "Needs work.", findings: [FINDING] }),
-			);
-			expect(ran(await run())).toEqual([["codex", false]]);
-			expect(statuses.at(-1)?.state).toBe("failure");
-			stubEnv("FAKE_CODEX_REPLY", undefined);
-			change();
-			write(repo, ".tmp/responses.md", "1. Fixed.\n");
-			expect(ran(await run("--responses", join(repo, ".tmp/responses.md")))).toEqual([["codex", false]]);
-			expect(statuses.at(-1)?.state).toBe("success");
-
-			// A backup in Codex's place, never Claude itself, reads the change beside Claude's standing round.
-			change();
-			stubEnv("FAKE_CODEX_REPLY", JSON.stringify({ reviewed: false, rationale: "Cannot review." }));
-			expect(ran(await run())).toEqual([["agy", false]]);
-			stubEnv("FAKE_CODEX_REPLY", undefined);
-			// So does a new Codex session, as at XL's other effort, but --new drops Claude's round.
-			change();
-			expect(ran(await run("--size", "XL"))).toEqual([["codex", false]]);
-			change();
-			expect(ran(await run("--new"))).toEqual(both);
-		} finally {
-			unstubAllGlobals();
+			const before = claudeCalls();
+			const later = await run("--size", size);
+			expect(ran(later)).toEqual([["codex", false]]);
+			expect(later.unneeded).toEqual({ ...opus, seat: "second" });
+			expect(claudeCalls()).toBe(before);
+			const head = git(repo, "rev-parse", "HEAD");
+			expect(statuses.at(-1)).toMatchObject({ sha: head, state: "success" });
+			const post = posts.at(-1)!;
+			expect(() => parseReviews(post)).not.toThrow();
+			expect(post.runs[0]).toMatchObject({ head, outcome: "passed", unneeded: opus, rounds: [{ harness: "codex" }] });
 		}
-	},
-);
+		const plain = await quest("--root", repo, "review", "--size", "S");
+		expect(plain.stdout).toContain(
+			"\nnot needed claude claude-opus-5-6 high second (its last round was clean, and the change has touched no new file since)\n",
+		);
 
-agyFakes("a backup beside a new Codex session repeats its clean round without holding Codex up", async () => {
+		// Codex alone holds the head on its own finding, then passes the fix.
+		change();
+		stubEnv(
+			"FAKE_CODEX_REPLY",
+			JSON.stringify({ reviewed: true, score: 6, rationale: "Needs work.", findings: [FINDING] }),
+		);
+		expect(ran(await run())).toEqual([["codex", false]]);
+		expect(statuses.at(-1)?.state).toBe("failure");
+		stubEnv("FAKE_CODEX_REPLY", undefined);
+		change();
+		write(repo, ".tmp/responses.md", "1. Fixed.\n");
+		expect(ran(await run("--responses", join(repo, ".tmp/responses.md")))).toEqual([["codex", false]]);
+		expect(statuses.at(-1)?.state).toBe("success");
+
+		// So does a new Codex session, as at XL's other effort, but --new drops Claude's round.
+		change();
+		expect(ran(await run("--size", "XL"))).toEqual([["codex", false]]);
+		change();
+		expect(ran(await run("--new"))).toEqual(both);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("Claude beside a new Codex session repeats its clean round without holding Codex up", async () => {
 	const s = setup();
 	stubEnv("FAKE_REPLY", PASSING);
-	stubEnv("FAKE_FAILS", "claude");
-	stubEnv("FAKE_LOGGED_OUT", "1");
 	const run = async (size: string) => {
 		const result = await quest("--root", s.repo, "review", "--json", "--size", size);
 		expect(result.code, result.stderr).toBe(0);
@@ -1262,67 +1249,12 @@ agyFakes("a backup beside a new Codex session repeats its clean round without ho
 	};
 	expect(await run("M")).toEqual([
 		["codex", false],
-		["agy", false],
+		["claude", false],
 	]);
-	// XL runs Codex at another effort, and Neon at the same one.
+	// XL runs Codex at another effort, and Opus at the same one.
 	expect(await run("XL")).toEqual([
 		["codex", false],
-		["agy", true],
-	]);
-});
-
-agyFakes("a later round passes without the clean backup that last filled Claude's seat", async () => {
-	const s = setup();
-	const { repo } = s;
-	stubEnv("FAKE_REPLY", PASSING);
-	stubEnv("FAKE_FAILS", "claude");
-	stubEnv("FAKE_LOGGED_OUT", "1");
-	const run = async (...args: string[]) => {
-		const result = await quest("--root", repo, "review", "--json", "--size", "M", ...args);
-		expect(result.code, result.stderr).toBe(0);
-		const { rounds, unneeded } = JSON.parse(result.stdout) as { rounds: Round[]; unneeded: unknown };
-		return { ran: rounds.map((each) => [each.reviewer, each.unchanged]), unneeded };
-	};
-	const rebase = (text: string) => {
-		moveBase(repo, (dir) => write(dir, "unrelated.txt", text));
-		git(repo, "rebase", "-q", "origin/main");
-	};
-	const neon = { harness: "agy", model: "gemini-4-neon", effort: "medium", seat: "second" };
-	expect((await run()).ran).toEqual([
-		["codex", false],
-		["agy", false],
-	]);
-	// The head Neon did review replays its round, on the same diff too.
-	const replay = {
-		ran: [
-			["codex", true],
-			["agy", true],
-		],
-		unneeded: null,
-	};
-	expect(await run()).toEqual(replay);
-	rebase("one\n");
-	expect(await run()).toEqual(replay);
-	commit(repo, "// edit\n");
-	const before = s.calls().length;
-	expect(await run()).toEqual({ ran: [["codex", false]], unneeded: neon });
-	expect(
-		s
-			.calls()
-			.slice(before)
-			.some((call) => call.argv.includes("claude-opus-5-6")),
-	).toBe(false);
-	expect(await run()).toEqual({ ran: [["codex", true]], unneeded: neon });
-	rebase("two\n");
-	expect(await run()).toEqual({ ran: [["codex", true]], unneeded: neon });
-	// A new file brings the second seat back, Claude first.
-	write(repo, "src/new.ts", "// new\n");
-	git(repo, "add", "-A");
-	commit(repo, "// another\n");
-	stubEnv("FAKE_LOGGED_OUT", undefined);
-	expect((await run()).ran).toEqual([
-		["codex", false],
-		["claude", false],
+		["claude", true],
 	]);
 });
 

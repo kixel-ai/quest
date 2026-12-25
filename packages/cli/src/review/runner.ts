@@ -3,8 +3,7 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { save } from "../sys/state-io";
-import { localQuotaLimit, recordObservedLimit } from "../telemetry/provider-quota";
-import type { Captured } from "../telemetry/sessions";
+import { withoutHooks } from "./base";
 import type { CodexRoute } from "./codex-route";
 import {
 	ProviderRefusal,
@@ -14,15 +13,12 @@ import {
 	STATUS_TIMEOUT_MS,
 	StatusTimeoutError,
 	TransientReviewFailure,
-	UnreviewedError,
 } from "./errors";
-import { unreadDiffs, withoutHooks } from "./export";
-import { type HarnessName, strippedEnvironment } from "./harness";
-import { CLIS } from "./harnesses";
-import { agyEnvironment } from "./harnesses/agy";
+import { type ReviewHarness, strippedEnvironment } from "./harness";
+import { REVIEWERS } from "./harnesses";
 import { codexSandbox } from "./harnesses/codex";
-import type { Asker, Reader, Reply, Turn } from "./harnesses/types";
-import { ended, installed, run, TAIL, workspace } from "./process";
+import type { Asker, Reply, Turn } from "./harnesses/types";
+import { ended, installed, run } from "./process";
 import type { Usage } from "./types";
 import { digest, names, set } from "./values";
 
@@ -32,7 +28,7 @@ export const reported = (usage: Omit<Usage, "turn"> | undefined): usage is Omit<
 
 /** The reviewer CLI with the environment it runs in and the error for a login the API rejects. */
 export interface Cli {
-	harness: HarnessName;
+	harness: ReviewHarness;
 	reviewer: Asker;
 	env: NodeJS.ProcessEnv;
 	/** Thrown when a turn fails on authentication, as a logged-out status check fails. */
@@ -41,13 +37,10 @@ export interface Cli {
 	codexRoute?: CodexRoute;
 	/** Stops the review's CLI turns. */
 	signal?: AbortSignal;
-	/** Clock used for local quota checks and observed-limit timestamps. */
-	now?: () => number;
 	/** The session a failed or cancelled turn had already opened, which spent tokens before it ended. */
 	failed?: string;
 	/** What that failed turn reported spending before it ended, where its CLI reports it. */
 	failedUsage?: Reply["usage"];
-	failedCaptured?: Captured;
 }
 
 /** The stored login the status check read, so a session running with another profile can tell. */
@@ -75,22 +68,15 @@ const pick = (env: NodeJS.ProcessEnv, names: string[]) =>
  * variables and skips the status check when it never sends the stored login.
  */
 export async function prepare(
-	harness: HarnessName,
+	harness: ReviewHarness,
 	cwd: string,
 	userEnv: NodeJS.ProcessEnv,
 	signal?: AbortSignal,
-	model?: string,
-	now: () => number = Date.now,
 ): Promise<Cli> {
 	userEnv = withoutHooks(userEnv);
-	const reviewer = CLIS[harness];
+	const reviewer = REVIEWERS[harness];
 	// A CLI that is not installed passes the seat on as missing, whatever route or sandbox it would take.
 	installed(reviewer.status[0]!, userEnv);
-	// Skip an exhausted local agy account before spawning status checks or sandboxed turns.
-	if (harness === "agy" && model !== undefined) {
-		const limited = localQuotaLimit(harness, model, userEnv, now());
-		if (limited !== null) throw new ReviewLimitError(harness, limited.until, model);
-	}
 	if (process.platform === "win32" && harness === "codex") await codexSandbox(userEnv, signal);
 	// A host-managed provider's route and credentials bill the review through the host, so it runs on the stored login.
 	const managed = reviewer.managed?.(userEnv) ?? false;
@@ -106,59 +92,29 @@ export async function prepare(
 			"logged out",
 			`${harness}'s ${provider.name} reads its key from ${provider.key}, which is unset`,
 		);
-	const baseConnected = {
+	const connected = {
 		...strippedEnvironment(env),
 		...pick(env, reviewer.connection),
 		...pick(env, provider?.credentials ?? []),
 	};
-	const connected = harness === "agy" ? agyEnvironment(baseConnected) : baseConnected;
 	const through = routes.length > 0 ? ` through ${names(routes)}` : provider ? ` through ${provider.name}` : "";
 	const host = managed ? ", ignoring the host-managed provider's route" : "";
 	const loggedOut = `${harness} is not logged in${profile(reviewer, env)}${through}${host}; run \`${reviewer.login}\``;
 	const loggedIn = async (env: NodeJS.ProcessEnv) => {
-		const dir = reviewer.isolated ? workspace({}, env, harness) : cwd;
-		let printed = "";
-		const reader: Reader = {
-			line: (line) => {
-				printed = `${printed}${line}\n`.slice(-TAIL);
-			},
-			reply: () => ({}),
-		};
+		// A check that never answers, as one whose CLI waits on a stalled server, passes the question on, while the
+		// caller's own abort still stops the run.
+		const probe = new AbortController();
+		const timer = setTimeout(
+			() => probe.abort(new StatusTimeoutError(harness, reviewer.status, STATUS_TIMEOUT_MS)),
+			STATUS_TIMEOUT_MS,
+		);
+		const bounded = signal === undefined ? probe.signal : AbortSignal.any([signal, probe.signal]);
 		try {
-			// A check that never answers, as one whose CLI waits on a stalled server, passes the question on, while the
-			// caller's own abort still stops the run.
-			const probe = new AbortController();
-			const timer = setTimeout(
-				() => probe.abort(new StatusTimeoutError(harness, reviewer.status, STATUS_TIMEOUT_MS)),
-				STATUS_TIMEOUT_MS,
-			);
-			const bounded = signal === undefined ? probe.signal : AbortSignal.any([signal, probe.signal]);
-			let exit: Awaited<ReturnType<typeof run>>;
-			try {
-				// A host that cannot run the CLI is that, whatever its login.
-				await reviewer.supported?.(dir, env, bounded);
-				const sandbox = reviewer.sandbox?.(dir, env);
-				exit = await run(reviewer.status, dir, { ...env, ...sandbox?.env }, "", {
-					reader,
-					signal: bounded,
-					sandbox: sandbox?.profile,
-				});
-			} finally {
-				clearTimeout(timer);
-			}
-			const { code, stderr } = exit;
-			const output = `${printed}${stderr}`.trim();
-			// A remote check that failed for another reason than the login, as on a network error, is no logout, but
-			// still leaves this CLI unable to answer, so the question passes on.
-			if (code !== 0 && reviewer.remoteStatus && !reviewer.unauthorized.test(output))
-				throw new ReviewerUnavailableError(
-					harness,
-					"unavailable",
-					`\`${reviewer.status.join(" ")}\` failed: ${output || ended(exit)}`,
-				);
-			return code === 0;
+			// A host that cannot run the CLI is that, whatever its login.
+			await reviewer.supported?.(cwd, env, bounded);
+			return (await run(reviewer.status, cwd, env, "", { signal: bounded })).code === 0;
 		} finally {
-			if (dir !== cwd) rmSync(dir, { recursive: true, force: true });
+			clearTimeout(timer);
 		}
 	};
 	const credentials = [...reviewer.credentials, ...(routes.length > 0 ? reviewer.routeCredentials : [])].filter(
@@ -166,7 +122,7 @@ export async function prepare(
 	);
 	const withCredentials = { ...connected, ...pick(env, credentials) };
 	const rejected = `${harness} rejected ${names(credentials)}${through}; replace it, or run \`${reviewer.login}\``;
-	const carried = { ...(codexRoute && { codexRoute }), now };
+	const carried = codexRoute && { codexRoute };
 	if (provider && !provider.login)
 		return {
 			harness,
@@ -203,7 +159,7 @@ export async function prepare(
  * any resolved gateway or custom provider, since its credentials are scoped to that route.
  */
 export async function reviewerEnvironment(
-	harness: HarnessName,
+	harness: ReviewHarness,
 	cwd: string,
 	env: NodeJS.ProcessEnv,
 ): Promise<NodeJS.ProcessEnv> {
@@ -213,21 +169,6 @@ export async function reviewerEnvironment(
 /** Run one reviewer turn on `model`, failing on any error it reports, and as logged out on an authentication error. */
 export async function turn(cli: Cli, call: Turn, cwd: string, model: string, phase: string): Promise<Reply> {
 	const reader = cli.reviewer.reader(cli.codexRoute);
-	const capture = async (session: string | undefined): Promise<Captured | undefined> => {
-		if (cli.harness !== "agy" || call.antigravityDir === undefined || session === undefined) return undefined;
-		try {
-			const { priceOf, runTokenMax } = await import("../telemetry/sessions");
-			const found = runTokenMax(
-				new Date((cli.now ?? Date.now)() - 24 * 60 * 60 * 1000),
-				{ harness: "agy", session },
-				{ antigravityDir: call.antigravityDir },
-			)?.filter((each) => each.id !== null);
-			const root = found?.find((each) => each.id === session);
-			return root && priceOf(root);
-		} catch {
-			return undefined;
-		}
-	};
 	// Stderr diagnostics are not progress. Even a chatty CLI must eventually finish.
 	const deadline = new AbortController();
 	const signal = cli.signal ? AbortSignal.any([cli.signal, deadline.signal]) : deadline.signal;
@@ -248,7 +189,6 @@ export async function turn(cli: Cli, call: Turn, cwd: string, model: string, pha
 					},
 				},
 				signal,
-				sandbox: call.sandbox,
 			});
 		} catch (error) {
 			// A cancelled or timed-out turn may have spent tokens in the session it opened.
@@ -256,7 +196,6 @@ export async function turn(cli: Cli, call: Turn, cwd: string, model: string, pha
 				const cut = reader.reply(1, "");
 				cli.failed = cut.session;
 				cli.failedUsage = cut.usage;
-				cli.failedCaptured = await capture(cut.session);
 			}
 			throw error;
 		} finally {
@@ -271,40 +210,22 @@ export async function turn(cli: Cli, call: Turn, cwd: string, model: string, pha
 		// A CLI ended by a signal has no exit code, and fails.
 		const code = ran.code ?? 1;
 		const reply = reader.reply(code, stderr);
-		reply.captured = await capture(reply.session);
 		// Some CLIs report provider failures as ordinary messages on successful exits.
 		const message = reply.text?.trim() ?? "";
 		if (API_ERROR.test(message) || LOGIN_ERROR.test(message) || POLICY.test(message)) reply.error ??= message;
 		if (code !== 0 || reply.error !== undefined || reply.unsupported !== undefined) {
 			const error = failure(cli, call, model, reply, stderr, ran, phase);
-			if (error instanceof ReviewLimitError && cli.harness === "agy" && error.until !== null) {
-				try {
-					recordObservedLimit(cli.harness, model, error.until, cli.env, (cli.now ?? Date.now)());
-				} catch {
-					// Best-effort cache: never mask the limit error that drives failover.
-				}
-			}
 			// A rejected login spent nothing; a limit or any other failure may have.
 			const rejected = error instanceof ReviewerUnavailableError && error.reason === "login rejected";
 			if (reply.session !== undefined && !rejected) {
 				cli.failed = reply.session;
 				cli.failedUsage = reply.usage;
-				cli.failedCaptured = reply.captured;
 			}
 			throw error;
 		}
-		const missed = unreadDiffs(call, reply);
-		if (missed.length > 0) {
-			if (reply.session !== undefined) {
-				cli.failed = reply.session;
-				cli.failedUsage = reply.usage;
-				cli.failedCaptured = reply.captured;
-			}
-			throw new UnreviewedError("reviewed=false", `${model} could not read ${missed.join(", ")}`);
-		}
 		return reply;
 	} finally {
-		if (call.workspace && !call.workspace.keep) rmSync(call.workspace.dir, { recursive: true, force: true });
+		if (call.workspace) rmSync(call.workspace.dir, { recursive: true, force: true });
 	}
 }
 
@@ -317,7 +238,7 @@ const POLICY =
 	/^(?:(?:API Error:|Error|HTTP|unexpected status)\s*403\b|403 Forbidden|permission_denied|content[_ -]policy[_ -]violation|(?:request|prompt) (?:was )?blocked by (?:the )?content policy)/i;
 const PROCESS_CRASH = /\b(?:panic(?:ked)?|segmentation fault|uncaught exception|fatal error)\b/i;
 
-const limitError = (harness: HarnessName, model: string, limited: NonNullable<Reply["limited"]>) =>
+const limitError = (harness: ReviewHarness, model: string, limited: NonNullable<Reply["limited"]>) =>
 	new ReviewLimitError(harness, limited.until, model, limited.retry ?? null, limited.kind);
 
 /** Why a turn failed: a policy refusal, logged out, at its usage limit, or the CLI's own error. */

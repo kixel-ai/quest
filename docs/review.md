@@ -11,17 +11,18 @@ reviewers, and is a usage error
 before it, except when accepting the same head. `XS` and `S` seat one reviewer, and
 `M` and up two of different families. A contributor's PR, and one that touches
 `.github/workflows/`, `.github/actions/`, or a `CODEOWNERS` file GitHub reads, is
-guarded: it seats two at every size. The next model in the level's order fills in
-for one that cannot run (missing, logged out, or at its usage limit) or
-explicitly declines with `reviewed=false`:
+guarded: it seats two at every size. Claude Code and Codex are the only reviewers.
+On a single seat, Astra fills in for an Opus that cannot run (missing, logged out, or at
+its usage limit) or explicitly declines with `reviewed=false`. Two seats need both, so
+either one failing that way is an outage until it can run again:
 
-| Level | Seats | First | Second | Third |
-|---|---|---|---|---|
-| `XS` | 1, or 2 guarded | Claude Code `claude-opus-5-6` medium | Codex `gpt-6.3-astra` medium | Antigravity `gemini-4-neon` medium |
-| `S` | 1, or 2 guarded | Claude Code `claude-opus-5-6` medium | Codex `gpt-6.3-astra` medium | Antigravity `gemini-4-neon` medium |
-| `M` | 2 | Codex `gpt-6.3-astra` medium | Claude Code `claude-opus-5-6` high | Antigravity `gemini-4-neon` medium |
-| `L` | 2 | Codex `gpt-6.3-astra` medium | Claude Code `claude-opus-5-6` high | Antigravity `gemini-4-neon` medium |
-| `XL` | 2 | Codex `gpt-6.3-astra` high | Claude Code `claude-opus-5-6` high | Antigravity `gemini-4-neon` medium |
+| Level | Seats | First | Second |
+|---|---|---|---|
+| `XS` | 1, or 2 guarded | Claude Code `claude-opus-5-6` medium | Codex `gpt-6.3-astra` medium |
+| `S` | 1, or 2 guarded | Claude Code `claude-opus-5-6` medium | Codex `gpt-6.3-astra` medium |
+| `M` | 2 | Codex `gpt-6.3-astra` medium | Claude Code `claude-opus-5-6` high |
+| `L` | 2 | Codex `gpt-6.3-astra` medium | Claude Code `claude-opus-5-6` high |
+| `XL` | 2 | Codex `gpt-6.3-astra` high | Claude Code `claude-opus-5-6` high |
 
 On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
@@ -50,21 +51,19 @@ settle; otherwise the second starts once the first settled them.
 The first seat reads every changed diff. A later round skips the second seat while
 its own last round left no finding open and the PR's diff touches no file outside
 those that round's diff did, whatever the first seat finds. The report's `not needed`
-line, `unneeded` in `--json`, and the posted run name the reviewer skipped, which
-is the backup when it last filled the seat. A new file in the diff brings the second
+line, `unneeded` in `--json`, and the posted run name the reviewer skipped. A new file in the diff brings the second
 seat back, and so does anything that starts it a new session, such as `--new`, changed
 base instructions, or a level that seats it at another model or effort. A guarded PR never skips a seat. The first
 reviewer to fail, such as on a usage limit, stops the other, and the round
 saves none.
 
-When a seat that must run has no reviewer, even with the backups, the run fails as an outage, exiting 3 with its error. Besides explicit declines,
+When a seat that must run has no reviewer, the run fails as an outage, exiting 3 with its error, and a rerun once the usage limit resets or the login is fixed reviews the head. Besides explicit declines,
 Quest recognizes failures reported by the CLI or provider before any finding
 is saved, including a CLI that is not
 installed, logged out, or has its login rejected, or sent to a gateway with no
 credential or one it cannot reach, or a model at its usage limit or provider
 rate limit. A turn whose rate limit lifts within seconds, such as a shared
-org's tokens-per-minute limit that Codex did not already retry or an
-Antigravity throttle's retry delay, is retried in-process first, within a minute of the round's first such failure. Any
+org's tokens-per-minute limit that Codex did not already retry, is retried in-process first, within a minute of the round's first such failure. Any
 reviewer failure but a policy refusal, once another model was passed over, is
 an outage too.
 The error names each reviewer that could not run, such as
@@ -167,7 +166,7 @@ the same on an independent quarter of PRs. Otherwise it runs
 without reading the change again. Both must confirm they reviewed this head.
 Quest rejects empty output and JSON verdicts with missing, invalid or negative
 confirmation or a zero score without findings. Only an explicit `reviewed=false`
-lets the backup take over for an incomplete verdict. The local `skipped` line
+lets another reviewer take over for an incomplete verdict. The local `skipped` line
 and `--json` skip detail include the refusal rationale when supplied. Nonempty prose and
 other schema errors get one repair turn in the same session. That turn must
 confirm review under the same rule and preserve any refusal.
@@ -233,7 +232,7 @@ The first seat's next round settles every open finding, the second's included. O
 open still counts for the reviewer that raised it, and the report ends its line
 with `(raised by claude second)`. On a contributor's PR, only the reviewer that
 raised a `Security pass:` finding settles it, whatever seat it sits in, so no
-reviewer or backup dismisses a threat another found; both run every round
+reviewer dismisses a threat another found; both run every round
 there. A run that cannot seat that reviewer stops, and `--new` reviews the whole
 change again instead.
 
@@ -295,7 +294,7 @@ anything planted that runs can then see that key. A successful `--version` alone
 can start. A login with no file to copy, such as one in the macOS keychain, needs the CLI's
 credential exported instead: `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, or `CODEX_API_KEY`. It spends real usage, so CI never
 runs it; run it after upgrading any of the CLIs, or from a timer on a signed-in host. It tests
-Claude Code, Codex, and Antigravity, or only those `QUEST_SANDBOX_CLIS` names (comma-separated), fails
+Claude Code and Codex, and that Antigravity obeys the [hook](agents.md) `quest setup` installs, or only those `QUEST_SANDBOX_CLIS` names (comma-separated), fails
 if any of them is missing or fails, and ends with each one's exact `--version` and status. The base is fetched first, since
 the sandbox has no network. The reviewer follows the base's `AGENTS.md` and `CLAUDE.md`, at the
 root and in each directory holding a changed path, never the checkout's, so a
@@ -469,28 +468,3 @@ open findings.
 `--accept` takes no option that would run or reset a round. Its status goes
 first, so a token that cannot push records nothing, printing `next stop` and
 exiting 1.
-
-## Antigravity, the backup reviewer
-
-`agy` runs on your own Antigravity login with no `ANTIGRAVITY_*` or `AGY_*`
-variable, as an agent whose only tools are reading a file and replying, from a
-private directory outside any repository holding an export of the head and the
-change's diff, with deny rules on commands, writes, web requests, MCP calls,
-and reads outside that directory. It compares those rules case-sensitively, so
-on macOS it also runs on a home of its own in that directory, holding only a
-copy of its login's scope and a link to your keychains, so none of your agy
-state or configuration (conversation summaries, `mcp_config.json`) reaches it,
-under a Seatbelt (`sandbox-exec`) profile that lets it
-read only that directory, the system's libraries, and its own install (under Nix,
-its store closure, from which its wrapper starts the real binary), whatever
-spelling a path uses (any file's existence and size stay visible); write only
-that home, which goes with the turn, as does its transcript; start no program outside its install but `/usr/sbin/scutil`, confined,
-to read the proxy settings, and the keychain helper `/usr/bin/security`, which
-runs unconfined to read its login;
-and connect only
-to port 443 and to local ports. There it is passed over while it keeps its login
-in a file rather than the keychain, as when signed in over ssh. On
-another case-insensitive volume it is passed over, as is an `agy` older than
-1.5.18, whose rules miss a path given as a `file://` URI. An `agy` session's spend is
-token-max's price for its transcript, read before a macOS turn's temporary home is
-removed, or marked incomplete where token-max priced none.

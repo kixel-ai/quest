@@ -6,8 +6,7 @@ import { type FindingOutcome, findingOutcomes, outcomeKey, postedCopy, type Size
 import { type ObjectSchema, parse, SchemaError, type Shape, s } from "@kixel-ai/quest-protocol/schema";
 import { save } from "../sys/state-io";
 import { ReviewInputError } from "./errors";
-import type { HarnessName } from "./harness";
-import { REVIEWERS } from "./harnesses";
+import { REVIEW_HARNESSES, type ReviewHarness } from "./harness";
 import { descends } from "./history";
 import type { Copy } from "./outcomes";
 import {
@@ -99,7 +98,7 @@ export interface State {
 
 /** One reviewer's session on a branch. */
 export interface Session {
-	reviewer: HarnessName;
+	reviewer: ReviewHarness;
 	/** The seat's session, absent for the pick's; the branch keeps at most one per seat. */
 	seat?: ExtraSeat;
 	session: string;
@@ -203,7 +202,7 @@ function load(path: string): unknown {
 const saved = <P extends Shape>(shape: P): ObjectSchema<P> => s.object(shape, { passthrough: true });
 
 const seat = s.optional(s.enum(EXTRA_SEATS));
-const reviewer = s.enum(Object.keys(REVIEWERS) as HarnessName[]);
+const reviewer = s.enum(REVIEW_HARNESSES);
 const bySeverity = saved({ high: s.number(), medium: s.number(), low: s.number() });
 const postedOn = saved({ repository: s.string(), number: s.integer() });
 

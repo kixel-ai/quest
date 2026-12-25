@@ -1,15 +1,13 @@
-// `quest review --reviewers`, as a reviewer host reads it, and the head Antigravity's rounds export.
+// `quest review --reviewers`, as a reviewer host reads it.
 
 import { afterEach, expect } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { SIZES } from "@kixel-ai/quest-core";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
-import { exportHead } from "../src/review/export";
 import { REVIEW_HARNESSES } from "../src/review/harness";
 import { cachedReadiness, READINESS_TTL_MS } from "../src/review/host";
 import { REVIEWS } from "../src/review/models";
-import { fakes, git, only, quest, type Setup, setup, write } from "./review-fakes";
+import { fakes, only, quest, type Setup, setup } from "./review-fakes";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -55,30 +53,29 @@ fakes("a probe reuses one readiness check for its environment until it ages out,
 	let failing = true;
 	const check: Parameters<typeof cachedReadiness>[2] = async (harness) => {
 		checks.push(harness);
-		if (harness === "agy" && failing) throw new Error("disk full");
+		if (harness === "claude" && failing) throw new Error("disk full");
 		return harness === "codex" ? { harness, state: "unsupported", error: "no\n sandbox" } : { harness, state: "ready" };
 	};
 	const found = {
-		claude: { state: "ready" },
+		claude: { state: "unavailable", error: "disk full" },
 		codex: { state: "unsupported", error: "no sandbox" },
-		agy: { state: "unavailable", error: "disk full" },
 	};
 	const read = (over: NodeJS.ProcessEnv, now: number) => cachedReadiness({ ...env, ...over }, now, check);
 	expect(await read({}, 0)).toEqual(found);
 	// A failure may be over by the next probe, so it is not kept.
 	failing = false;
 	checks.length = 0;
-	const sound = { ...found, agy: { state: "ready" } };
+	const sound = { ...found, claude: { state: "ready" } };
 	expect(await read({}, 0)).toEqual(sound);
 	expect(await read({ CLAUDE_CODE_SESSION_ID: "s" }, READINESS_TTL_MS - 1)).toEqual(sound);
-	expect(checks).toHaveLength(3);
+	expect(checks).toHaveLength(2);
 	await read({}, READINESS_TTL_MS);
-	expect(checks).toHaveLength(6);
+	expect(checks).toHaveLength(4);
 	// An SSH session may find other CLIs and logins, whatever its ports.
 	await read({ SSH_CONNECTION: "a 1 b 22" }, READINESS_TTL_MS);
-	expect(checks).toHaveLength(9);
+	expect(checks).toHaveLength(6);
 	await read({ SSH_CONNECTION: "a 2 b 22" }, READINESS_TTL_MS);
-	expect(checks).toHaveLength(9);
+	expect(checks).toHaveLength(6);
 });
 
 fakes("--reviewers lists every level's reviewers and whether each harness can run, with no model call", async () => {
@@ -98,7 +95,6 @@ fakes("--reviewers lists every level's reviewers and whether each harness can ru
 	expect(harnesses).toEqual([
 		{ harness: "claude", state: "ready" },
 		{ harness: "codex", state: "missing", error: expect.stringContaining("codex") },
-		{ harness: "agy", state: "missing", error: expect.stringContaining("agy") },
 	]);
 	// Only the login check ran.
 	expect(s.calls().map((call) => call.argv.slice(0, 2))).toEqual([["auth", "status"]]);
@@ -128,31 +124,4 @@ fakes("--reviewers accepts the session quest's own Claude Code hook appends", as
 	);
 	expect(listed.stderr).toBe("");
 	expect(listed.code).toBe(0);
-});
-
-fakes("an exported head runs no hook or filter the repository's or user's Git configuration names", () => {
-	const { s, home } = offline();
-	const ran = join(home, "ran");
-	const script = `#!/bin/sh\necho "$0" >> ${ran}\ncat\n`;
-	git(s.repo, "checkout", "-q", "feature");
-	write(s.repo, "hooks/post-index-change", script);
-	write(s.repo, "hooks/post-checkout", script);
-	chmodSync(join(s.repo, "hooks/post-index-change"), 0o755);
-	chmodSync(join(s.repo, "hooks/post-checkout"), 0o755);
-	write(s.repo, ".gitattributes", "*.ts filter=planted\n");
-	git(s.repo, "add", "-A");
-	git(s.repo, "commit", "-qm", "plant");
-	const filter = join(home, "filter");
-	writeFileSync(filter, script);
-	chmodSync(filter, 0o755);
-	const global = join(home, "gitconfig");
-	writeFileSync(global, `[core]\n\thooksPath = ${join(s.repo, "hooks")}\n[filter "planted"]\n\tsmudge = ${filter}\n`);
-	stubEnv("GIT_CONFIG_GLOBAL", global);
-	git(s.repo, "config", "core.hooksPath", "hooks");
-	git(s.repo, "config", "filter.planted.smudge", filter);
-	const dir = join(home, "export");
-	mkdirSync(dir);
-	exportHead(s.repo, "feature", join(dir, "head"));
-	expect(existsSync(ran)).toBe(false);
-	expect(readFileSync(join(dir, "head", "src", "lib.ts"), "utf8")).toBe("export const x = 2;\n");
 });

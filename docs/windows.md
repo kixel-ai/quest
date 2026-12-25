@@ -100,10 +100,8 @@ Code in a file, including instructions with percent signs or multiple lines.
 Quest runs Codex reviewers in Codex's MXC sandbox, read-only and offline with
 user configuration disabled. Before a review, it checks that the sandbox starts
 a command and denies it a write. Where it cannot, as in a non-interactive
-session such as one over SSH, the review passes over Codex. Antigravity
-requires case-sensitive paths, so it is no backup reviewer on
-Windows. A review reports an
-outage if the remaining models cannot fill its required seats. The merge
+session such as one over SSH, the review passes over Codex. A review reports
+an outage if the remaining models cannot fill its required seats. The merge
 queue's land daemon still runs on Linux or macOS.
 
 ## Update or remove

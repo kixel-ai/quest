@@ -645,7 +645,7 @@ function probed(host: string, given: Partial<HostProbe> & { load?: number; headr
 		cpu: { budget: 40, running: 0, runningCpu: load, queued: 0, queuedCpu: 0, backlog: false, pressure: null },
 		ready: true,
 		reason: null,
-		reviewers: { claude: { state: "ready" }, codex: { state: "ready" }, agy: { state: "ready" } },
+		reviewers: { claude: { state: "ready" }, codex: { state: "ready" } },
 		...rest,
 	};
 	return { host, probe, error: null };
@@ -664,7 +664,7 @@ function fleetOf(probes: ProbedHost[], body = "", size: Size = "S") {
 
 const percent = (remainingPercent: number) => ({ remainingPercent, updatedAt: AT });
 const bad = (state: "missing" | "logged-out" | "unsupported" | "unavailable") => ({ state, error: "why" });
-const all = { claude: { state: "ready" }, codex: { state: "ready" }, agy: { state: "ready" } } as const;
+const all = { claude: { state: "ready" }, codex: { state: "ready" } } as const;
 
 test("hosts rank by room, then load, then memory, and one that cannot be probed comes last", () => {
 	const { ranked, names } = fleetOf([
@@ -684,25 +684,23 @@ test("a host is excluded when its review sandbox is broken or too few reviewers 
 	const { names, excluded } = fleetOf(
 		[
 			probed("broken", { reviewers: { ...all, codex: bad("unsupported") } }),
-			probed("alone", { reviewers: { ...all, codex: bad("missing"), agy: bad("logged-out") } }),
-			probed("spent", { quota: { agy: percent(0) }, reviewers: { ...all, codex: bad("unavailable") } }),
-			// The backup fills a seat a missing CLI leaves, and one the backup leaves needs no filling.
-			probed("backup", { reviewers: { ...all, codex: bad("missing") } }),
-			probed("primary", { reviewers: { ...all, agy: bad("unsupported") } }),
+			probed("alone", { reviewers: { ...all, codex: bad("missing") } }),
+			probed("spent", { quota: { claude: percent(0) } }),
+			probed("sound"),
 			// A quest there that reports no reviewers says nothing against it.
 			probed("older", { reviewers: undefined as never }),
 		],
 		"",
 		"M",
 	);
-	expect(names).toEqual(["backup", "primary", "older"]);
+	expect(names).toEqual(["sound", "older"]);
 	expect(excluded).toEqual([
 		"broken: codex cannot review there: why",
-		"alone: too few reviewers can run: codex missing, agy logged-out",
-		"spent: too few reviewers can run: codex unavailable, agy limited",
+		"alone: too few reviewers can run: codex missing",
+		"spent: too few reviewers can run: claude limited",
 	]);
 	// S seats Claude alone, so only a host where no reviewer runs, or Claude's sandbox is broken, is out.
-	const codexless = { ...all, codex: bad("missing"), agy: bad("logged-out") };
+	const codexless = { ...all, codex: bad("missing") };
 	const small = fleetOf([
 		probed("alone", { reviewers: codexless }),
 		probed("broken", { reviewers: { ...all, claude: bad("unsupported") } }),
@@ -711,12 +709,12 @@ test("a host is excluded when its review sandbox is broken or too few reviewers 
 	expect(small.names).toEqual(["alone"]);
 	expect(small.excluded).toEqual([
 		"broken: claude cannot review there: why",
-		"none: too few reviewers can run: claude logged-out, codex missing, agy logged-out",
+		"none: too few reviewers can run: claude logged-out, codex missing",
 	]);
 });
 
 test("SSH hides a macOS login and Codex's Windows sandbox, so neither excludes a remote host", () => {
-	const mac = { os: "macos" as const, reviewers: { ...all, claude: bad("logged-out"), agy: bad("logged-out") } };
+	const mac = { os: "macos" as const, reviewers: { ...all, claude: bad("logged-out") } };
 	const windows = { os: "windows" as const, reviewers: { ...all, codex: bad("unsupported") } };
 	expect(fleetOf([probed("mac", mac), probed("win", windows)], "", "M")).toMatchObject({
 		names: ["mac", "win"],
@@ -734,7 +732,7 @@ test("a host runs the first entry it can, naming those passed over, and ranks be
 		probed("full", { ready: false, reason: "queue" }),
 		// Its model has quota left, whatever the provider's total says.
 		probed("model", { load: 35, quota: { claude: { ...percent(0), models: { [opus!.model]: percent(5) } } } }),
-		probed("none", { quota: { ...spent, codex: percent(0), agy: percent(0) } }),
+		probed("none", { quota: { ...spent, codex: percent(0) } }),
 	]);
 	expect(ranked.map(({ host, entry }) => [host, entry])).toEqual([
 		["model", 0],
@@ -746,16 +744,6 @@ test("a host runs the first entry it can, naming those passed over, and ranks be
 	);
 	expect(excluded).toHaveLength(1);
 	// Antigravity's small quota spreads its work: the most left first, then unknown.
-	const neons = { ...all, codex: bad("missing") };
-	const agy = (host: string, load: number, left?: number) =>
-		probed(host, {
-			load,
-			reviewers: neons,
-			quota: { claude: { ...percent(0), models: {} }, ...(left !== undefined && { agy: percent(left) }) },
-		});
-	expect(fleetOf([agy("a", 0), agy("b", 1, 40)]).names).toEqual(["b", "a"]);
-	// M's review needs two seats, so with Opus spent and Codex missing neither host can take the work.
-	expect(fleetOf([agy("a", 0), agy("b", 1, 40)], "", "M").names).toEqual([]);
 	spyOn(models, "questWriters").mockReturnValue({ role: "advice", arm: null, cohort: null, models: [neon!] });
 	const left = (host: string, load: number, quota?: number) =>
 		probed(host, { load, ...(quota !== undefined && { quota: { agy: percent(quota) } }) });

@@ -40,6 +40,7 @@ import { version } from "../sys/version";
 import { recorded } from "../telemetry/models-record";
 import { parseBase } from "./base";
 import { ReviewFailure, ReviewInputError } from "./errors";
+import type { HarnessName } from "./harness";
 import {
 	type Contributor,
 	type Finding,
@@ -48,12 +49,11 @@ import {
 	type PostedOn,
 	type PullModels,
 	type Reviewed,
-	type Round,
 	type Unneeded,
 } from "./types";
 
 /** The name an `Implementer:` line gives each harness. */
-export const HARNESSES: Record<Round["reviewer"], string> = {
+export const HARNESSES: Record<HarnessName, string> = {
 	claude: "Claude Code",
 	codex: "Codex",
 	agy: "Antigravity",

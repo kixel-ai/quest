@@ -4,9 +4,8 @@ import { type FindingOutcome, type Routing, SEATS, SIZES, type Size } from "@kix
 import type { WriterComment } from "@kixel-ai/quest-github/review-trust";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import type { recorded } from "../telemetry/models-record";
-import type { Untracked } from "../telemetry/untracked";
 import type { Skip } from "./errors";
-import { HARNESSES, type ReviewHarness } from "./harness";
+import { REVIEW_HARNESSES, type ReviewHarness } from "./harness";
 
 export const SEVERITIES = ["high", "medium", "low"] as const;
 
@@ -20,7 +19,7 @@ export type ExtraSeat = "second" | "third";
 /** Every seat past the first, in order. */
 export const EXTRA_SEATS: readonly ExtraSeat[] = ["second", "third"];
 
-const seatId = s.object({ reviewer: s.enum(HARNESSES), seat: s.optional(s.enum(EXTRA_SEATS)) });
+const seatId = s.object({ reviewer: s.enum(REVIEW_HARNESSES), seat: s.optional(s.enum(EXTRA_SEATS)) });
 
 /** A reviewer's seat on a branch: its harness, and its seat beside the pick, if any. */
 export type SeatId = Infer<typeof seatId>;
@@ -92,7 +91,7 @@ const usage = s.object({
 export type Usage = Infer<typeof usage>;
 
 export const round = s.object({
-	reviewer: s.enum(HARNESSES),
+	reviewer: s.enum(REVIEW_HARNESSES),
 	/** The seat the round is in, absent for the pick's. */
 	seat: s.optional(s.enum(EXTRA_SEATS)),
 	model: s.string(),
@@ -235,8 +234,6 @@ export interface Started {
 	role: "reviewing";
 	/** What a reviewer's seat was routed for. */
 	routing?: Routing;
-	/** What an agy session spent, counted only where token-max lists no transcript for it. */
-	untracked?: Untracked;
 }
 
 /** A session a round started, before the run adds the caller’s checkout and the branch reviewed. */
@@ -245,7 +242,7 @@ export type Spent = Omit<Started, "branch" | "cwd">;
 const bySeverity = s.object({ high: s.number(), medium: s.number(), low: s.number() });
 
 export const tally = s.object({
-	reviewer: s.enum(HARNESSES),
+	reviewer: s.enum(REVIEW_HARNESSES),
 	/** The seat's tally, kept apart from the pick's; absent for the pick's. */
 	seat: s.optional(s.enum(EXTRA_SEATS)),
 	/** Its latest round's model, effort, and session, which the record names even once a run leaves it out. */

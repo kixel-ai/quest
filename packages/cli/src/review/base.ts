@@ -4,9 +4,13 @@ import { randomUUID } from "node:crypto";
 import { discoveryEnv, git } from "../sys/git";
 import { signalProcess, spawnPiped } from "../sys/program";
 import { ReviewFailure, ReviewInputError } from "./errors";
-import { exportEnvironment, withoutHooks } from "./export";
 import { ABORT_GRACE_MS } from "./process";
 import type { ReviewOptions } from "./types";
+
+/** `env` for the review directory, where no shell launched should source a hook from the calling shell. */
+export function withoutHooks(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+	return Object.fromEntries(Object.entries(env).filter(([key]) => !/^(BASH_ENV$|ENV$|ZDOTDIR$|DIRENV_)/i.test(key)));
+}
 
 /** `<remote>/<branch>` split at the longest remote name it starts with. */
 export function parseBase(root: string, base: string): { remote: string; branch: string } {
@@ -154,7 +158,14 @@ export async function fetchPull(root: string, pull: NonNullable<ReviewOptions["s
 /** A linked worktree still reads local config and info/attributes even with an empty attribute source.
  * Disable those filters for both the export and Git commands a reviewer launches. */
 export function worktreeEnvironment(root: string, env: NodeJS.ProcessEnv) {
-	const clean = exportEnvironment(env);
+	// Git reads no configuration or attributes but the repository's own, nor any the caller's variables carry.
+	const clean: NodeJS.ProcessEnv = {
+		...Object.fromEntries(Object.entries(withoutHooks(env)).filter(([key]) => !/^GIT_/i.test(key))),
+		GIT_CONFIG_NOSYSTEM: "1",
+		GIT_CONFIG_GLOBAL: "/dev/null",
+		GIT_ATTR_NOSYSTEM: "1",
+		GIT_TERMINAL_PROMPT: "0",
+	};
 	const keys = git(
 		root,
 		["config", "-z", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|smudge|process|required)$"],

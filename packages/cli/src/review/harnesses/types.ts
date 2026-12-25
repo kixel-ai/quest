@@ -1,6 +1,5 @@
 // What a review needs of an agent CLI, which each harness here provides.
 
-import type { Captured } from "../../telemetry/sessions";
 import type { CodexRoute } from "../codex-route";
 import type { LimitKind } from "../errors";
 import type { Usage } from "../types";
@@ -32,22 +31,6 @@ export interface Context {
 	 * as for a contributor's PR or an author nobody looked up, it runs only those Claude Code judges read-only.
 	 */
 	trusted?: boolean;
-	/** The head whose tracked files a CLI with no shell, as agy, reads from an export; none for a question about data. */
-	head?: string;
-	/** Each `git diff` range the prompt names, as it names it, which a CLI with no shell is handed as a file. */
-	ranges?: string[];
-	/**
-	 * Shared turn directory kept across turns of one isolated review round (e.g. an initial turn and its verdict
-	 * repair) so the resumed turn sees the same exported head/diffs and, on macOS, the same isolated HOME. The caller
-	 * removes `path` once the round ends.
-	 */
-	isolatedDir?: { path?: string; diffs?: string[] };
-}
-
-/** A Seatbelt profile and what it adds to the environment of the CLI it confines. */
-export interface Sandbox {
-	profile: string;
-	env: NodeJS.ProcessEnv;
 }
 
 /** One command line of a CLI, and what it runs with. */
@@ -56,14 +39,10 @@ export interface Turn {
 	stdin: string;
 	env: NodeJS.ProcessEnv;
 	/**
-	 * A private directory outside any repository, removed once the turn ends, the directory in it the turn runs in
-	 * instead of the checkout, and any diff files exported into it, by their paths inside it.
+	 * A private directory outside any repository, removed once the turn ends, and the directory the turn runs in
+	 * instead of the checkout.
 	 */
-	workspace?: { dir: string; cwd: string; keep?: true; diffs?: string[] };
-	/** The Seatbelt profile the CLI runs under, where its own rules cannot confine it. */
-	sandbox?: string;
-	/** Isolated Antigravity state to export before the workspace is removed. */
-	antigravityDir?: string;
+	workspace?: { dir: string; cwd: string };
 }
 
 /** What a turn's output says once its CLI exits. */
@@ -87,10 +66,6 @@ export interface Reply {
 	 * wins over a credential error's pattern elsewhere in the output; any other limit, as a bare retried 429, does not.
 	 */
 	limited?: { until: number | null; outranksLogin: boolean; retry?: number; kind?: LimitKind };
-	/** Each file read the turn finished, by the path as the CLI gave it, where the CLI reports its reads, as agy does. */
-	reads?: { path: string; read: boolean }[];
-	/** token-max's priced export captured before an isolated Antigravity home is removed. */
-	captured?: Captured;
 }
 
 /** Reads one turn's output as it streams. */
@@ -105,17 +80,8 @@ export interface Reader {
 export interface Asker {
 	/** Exits non-zero when the CLI is logged out. */
 	status: string[];
-	/** Whether the status check runs in an empty workspace, as a CLI that loads the checkout's configuration needs. */
-	isolated?: true;
-	/**
-	 * Whether the status check asks the service, so a failure is a missing login only when its output matches
-	 * `unauthorized`, and any other, as of the network, fails as it is.
-	 */
-	remoteStatus?: true;
-	/** Throws when this host or install cannot run the CLI as quest confines it, given the status check's empty workspace. */
-	supported?(workspace: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void>;
-	/** The Seatbelt profile that keeps the CLI's run in `dir`, and the environment it runs in, where this host needs one. */
-	sandbox?(dir: string, env: NodeJS.ProcessEnv): Sandbox | undefined;
+	/** Throws when this host or install cannot run the CLI as quest confines it, given the directory its status check runs in. */
+	supported?(dir: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void>;
 	/** How the user logs in. */
 	login: string;
 	/** The variable naming the configuration directory, and so the stored login, the status check reads, if any. */

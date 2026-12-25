@@ -1,11 +1,9 @@
-// Local per-host provider quota snapshot and observed-429 cache, shared by `quest gate admit --probe`
-// and local failover in `quest review`.
-import { mkdirSync, readFileSync } from "node:fs";
+// The local per-host provider quota snapshot, as `quest gate admit --probe` reports it.
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
 import { HARNESSES, type HarnessName } from "../review/harness";
-import { save } from "../sys/state-io";
 import { canonicalModel } from "./models-record";
 
 /** Environment variable overriding the local provider quota snapshot file path. */
@@ -46,21 +44,6 @@ interface ParsedSnapshot {
 	providers: Partial<Record<HarnessName, ParsedProviderSnapshot>>;
 }
 
-interface ParsedObserved {
-	harness: HarnessName;
-	model: string;
-	resetsAtMs: number;
-	observedAtMs: number;
-}
-
-interface ResolvedProvider {
-	quota: ProviderQuota;
-	models: Map<string, ParsedReading>;
-	hasFreshProviderSnap: boolean;
-	snapProviderRemainingPercent: number;
-	snapProviderResetsAtMs: number | null;
-}
-
 const iso = (ms: number) => new Date(ms).toISOString();
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
@@ -94,11 +77,6 @@ function stateDirectory(env: NodeJS.ProcessEnv): string {
 export function providerQuotaPath(env: NodeJS.ProcessEnv = process.env): string {
 	const override = env[PROVIDER_QUOTA_PATH_ENV]?.trim();
 	return override || join(stateDirectory(env), "provider-quota.json");
-}
-
-/** Where Quest persists live `ReviewLimitError` observations with explicit reset timestamps. */
-export function observedQuotaPath(env: NodeJS.ProcessEnv = process.env): string {
-	return join(stateDirectory(env), "provider-quota-observed.json");
 }
 
 function readJson(path: string): unknown {
@@ -156,169 +134,39 @@ function readSnapshot(env: NodeJS.ProcessEnv, now: number): ParsedSnapshot | nul
 	return { updatedAtMs, providers };
 }
 
-function readObserved(env: NodeJS.ProcessEnv, now: number): ParsedObserved[] {
-	const raw = readJson(observedQuotaPath(env));
-	if (!isPlainObject(raw) || !Array.isArray(raw.limits)) return [];
-	const active = new Map<string, ParsedObserved>();
-	for (const entry of raw.limits) {
-		if (!isPlainObject(entry) || !isHarness(entry.harness)) continue;
-		if (typeof entry.model !== "string" || entry.model.trim() === "") continue;
-		const resetsAtMs = parseRequiredTime(entry.resetsAt);
-		const observedAtMs = parseRequiredTime(entry.observedAt);
-		if (resetsAtMs === null || observedAtMs === null || resetsAtMs <= now) continue;
-		const model = canonicalModel(entry.model.trim());
-		const key = `${entry.harness}\0${model}`;
-		const prev = active.get(key);
-		if (
-			prev === undefined ||
-			observedAtMs > prev.observedAtMs ||
-			(observedAtMs === prev.observedAtMs && resetsAtMs > prev.resetsAtMs)
-		) {
-			active.set(key, { harness: entry.harness, model, resetsAtMs, observedAtMs });
-		}
-	}
-	return [...active.values()];
-}
-
-/**
- * Persist a live `ReviewLimitError` with an explicit future reset timestamp so subsequent calls and `--probe`
- * see it without blocking on unknown-reset throttles. Returns true when written.
- */
-export function recordObservedLimit(
-	harness: HarnessName,
-	model: string,
-	resetsAtMs: number,
-	env: NodeJS.ProcessEnv = process.env,
-	now = Date.now(),
-): boolean {
-	const trimmed = model.trim();
-	if (trimmed === "" || !Number.isFinite(resetsAtMs) || resetsAtMs <= now) return false;
-	const id = canonicalModel(trimmed);
-	const remaining = readObserved(env, now).filter((entry) => !(entry.harness === harness && entry.model === id));
-	remaining.push({ harness, model: id, resetsAtMs, observedAtMs: now });
-	remaining.sort((a, b) => a.harness.localeCompare(b.harness) || a.model.localeCompare(b.model));
-	const path = observedQuotaPath(env);
-	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-	save(path, {
-		limits: remaining.map((entry) => ({
-			harness: entry.harness,
-			model: entry.model,
-			resetsAt: iso(entry.resetsAtMs),
-			observedAt: iso(entry.observedAtMs),
-		})),
-	});
-	return true;
-}
-
-function resolveAll(env: NodeJS.ProcessEnv, now: number): Partial<Record<HarnessName, ResolvedProvider>> {
-	const snapshot = readSnapshot(env, now);
-	const observed = readObserved(env, now);
-	const harnesses = new Set<HarnessName>([
-		...(snapshot ? (Object.keys(snapshot.providers) as HarnessName[]) : []),
-		...observed.map((entry) => entry.harness),
-	]);
-
-	const resolved: Partial<Record<HarnessName, ResolvedProvider>> = {};
-	for (const harness of harnesses) {
-		const snap = snapshot?.providers[harness];
-		const snapUpdatedAtMs = snapshot?.updatedAtMs;
-		const models = new Map<string, ParsedReading>(snap?.models ?? []);
-		const appliedObs: ParsedObserved[] = [];
-
-		const hasFreshProviderSnap = snap !== undefined && !snap.providerExpired;
-		for (const obs of observed) {
-			if (obs.harness !== harness) continue;
-			const snapModel = snap?.models.get(obs.model);
-			const newerSnapshot = snapUpdatedAtMs !== undefined && snapUpdatedAtMs > obs.observedAtMs;
-			// A snapshot polled after the 429 that reports headroom > 0 for this model (or provider-wide with no model breakdown) supersedes it.
-			if (
-				newerSnapshot &&
-				((snapModel !== undefined && snapModel.remainingPercent > 0) ||
-					(snapModel === undefined && hasFreshProviderSnap && snap.models.size === 0 && snap.remainingPercent > 0))
-			) {
-				continue;
-			}
-			const resetsAtMs =
-				snapModel !== undefined && snapModel.remainingPercent === 0 && newerSnapshot && snapModel.resetsAtMs !== null
-					? snapModel.resetsAtMs
-					: obs.resetsAtMs;
-			models.set(obs.model, { remainingPercent: 0, resetsAtMs });
-			appliedObs.push(obs);
-		}
-
-		const allModels = [...models.values()];
-		if (!hasFreshProviderSnap && allModels.length === 0) continue;
-
-		const latestObsAt = appliedObs.reduce((max, entry) => Math.max(max, entry.observedAtMs), -Infinity);
-		const updatedAtMs = Math.max(snapUpdatedAtMs ?? -Infinity, latestObsAt);
-
-		let remainingPercent: number;
-		let resetsAtMs: number | null;
-		if (hasFreshProviderSnap) {
-			remainingPercent = snap.remainingPercent;
-			resetsAtMs = snap.resetsAtMs;
-		} else {
-			remainingPercent = Math.max(...allModels.map((m) => m.remainingPercent));
-			const modelResets = allModels.map((m) => m.resetsAtMs).filter((ms): ms is number => ms !== null);
-			resetsAtMs = remainingPercent === 0 && modelResets.length > 0 ? Math.min(...modelResets) : null;
-		}
-
-		const modelsOut: Record<string, QuotaReading> = {};
-		for (const [id, reading] of [...models.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-			modelsOut[id] = {
-				remainingPercent: reading.remainingPercent,
-				...(reading.resetsAtMs !== null && { resetsAt: iso(reading.resetsAtMs) }),
-			};
-		}
-
-		resolved[harness] = {
-			quota: {
-				remainingPercent,
-				...(resetsAtMs !== null && { resetsAt: iso(resetsAtMs) }),
-				...(models.size > 0 && { models: modelsOut }),
-				updatedAt: iso(updatedAtMs),
-			},
-			models,
-			hasFreshProviderSnap,
-			snapProviderRemainingPercent: snap?.remainingPercent ?? 0,
-			snapProviderResetsAtMs: snap?.resetsAtMs ?? null,
-		};
-	}
-
-	return resolved;
-}
-
-/** Combined fresh provider quota readings from the local snapshot and active observed 429s. */
+/** Combined fresh provider quota readings from the local snapshot. */
 export function readProviderQuota(env: NodeJS.ProcessEnv = process.env, now = Date.now()): ProviderQuotaMap {
-	const resolved = resolveAll(env, now);
+	const snapshot = readSnapshot(env, now);
 	const out: ProviderQuotaMap = {};
 	for (const harness of HARNESSES) {
-		const entry = resolved[harness];
-		if (entry !== undefined) out[harness] = entry.quota;
+		const provider = snapshot?.providers[harness];
+		if (provider === undefined) continue;
+		const readings = [...provider.models.values()];
+		let { remainingPercent, resetsAtMs } = provider;
+		// Past the provider's own reset, only its models' readings still hold.
+		if (provider.providerExpired) {
+			remainingPercent = Math.max(...readings.map((reading) => reading.remainingPercent));
+			const resets = readings.flatMap(({ resetsAtMs }) => resetsAtMs ?? []);
+			resetsAtMs = remainingPercent === 0 && resets.length > 0 ? Math.min(...resets) : null;
+		}
+		out[harness] = {
+			remainingPercent,
+			...(resetsAtMs !== null && { resetsAt: iso(resetsAtMs) }),
+			...(readings.length > 0 && {
+				models: Object.fromEntries(
+					[...provider.models]
+						.sort(([a], [b]) => a.localeCompare(b))
+						.map(([id, reading]) => [
+							id,
+							{
+								remainingPercent: reading.remainingPercent,
+								...(reading.resetsAtMs !== null && { resetsAt: iso(reading.resetsAtMs) }),
+							},
+						]),
+				),
+			}),
+			updatedAt: iso(snapshot!.updatedAtMs),
+		};
 	}
 	return out;
-}
-
-/**
- * When local fresh quota state says `harness`/`model` is exhausted (`0%`), returns its reset timestamp in epoch ms
- * (or null when a fresh snapshot omitted `resetsAt`); returns null when headroom is positive or unknown.
- */
-export function localQuotaLimit(
-	harness: HarnessName,
-	model: string,
-	env: NodeJS.ProcessEnv = process.env,
-	now = Date.now(),
-): { until: number | null } | null {
-	const entry = resolveAll(env, now)[harness];
-	if (entry === undefined) return null;
-	const id = canonicalModel(model.trim());
-	const specific = entry.models.get(id);
-	if (specific !== undefined) {
-		if (specific.remainingPercent > 0) return null;
-		return { until: specific.resetsAtMs ?? (entry.hasFreshProviderSnap ? entry.snapProviderResetsAtMs : null) };
-	}
-	if (entry.hasFreshProviderSnap && entry.snapProviderRemainingPercent <= 0) {
-		return { until: entry.snapProviderResetsAtMs };
-	}
-	return null;
 }

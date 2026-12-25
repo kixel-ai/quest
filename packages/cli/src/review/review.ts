@@ -32,12 +32,11 @@ import {
 	type Skip,
 	skipFor,
 } from "./errors";
-import { ESCAPES } from "./export";
-import type { HarnessName } from "./harness";
+import type { ReviewHarness } from "./harness";
 import { DIFF_FLAGS, emptyTree, present, rawDiff, requireAttrSource } from "./history";
 import { baseRules, questOf } from "./instructions";
 import { authored, seating } from "./lineup";
-import { fill, higher, type Model, outrankable, REVIEWS, type ReviewModel, reviewLadder } from "./models";
+import { fill, higher, outrankable, REVIEWS, type ReviewModel, reviewLadder } from "./models";
 import {
 	type Copy,
 	copyOf,
@@ -231,7 +230,7 @@ async function reviewHead(
 		.flatMap((session) => session.rounds.at(-1)!.findings.map((finding, index) => ({ finding, session, index })))
 		.map((each, i) => ({ ...each, number: i + 1 }));
 	// A login or a missing CLI rules out its harness's every model; a usage limit only the model that hit it.
-	const down = new Map<HarnessName, ReviewerUnavailableError>();
+	const down = new Map<ReviewHarness, ReviewerUnavailableError>();
 	// Models passed over this run, which no later seat falls to.
 	// Keyed by canonical ID, so a saved session's other spelling of a model is the same model.
 	const passedOver = new Map<string, ReviewerUnavailableError>();
@@ -274,7 +273,6 @@ async function reviewHead(
 				REVIEW,
 				rules?.text ?? null,
 				DIFF_FLAGS,
-				ESCAPES,
 				// The body is shown afresh each round, so editing it restarts no session.
 				contributor === null ? null : contributorPrompt({ login: contributor.login, body: "" }),
 			]),
@@ -494,7 +492,7 @@ async function reviewHead(
 	const required = reviewLadder(level, both).seats;
 	const skipped: Skip[] = [];
 	const messages: string[] = [];
-	const failed = (entry: Model) => down.get(entry.harness) ?? passedOver.get(canonicalModel(entry.model));
+	const failed = (entry: ReviewModel) => down.get(entry.harness) ?? passedOver.get(canonicalModel(entry.model));
 	const order = lineup.ladder.models.filter((entry) => !avoided(entry));
 	// The ladder's models that can run fill its seats; each that cannot is named once in the report, in the ladder's
 	// order whichever failed first, wherever it ranks, since a CLI that cannot run rules out its models ranked after the

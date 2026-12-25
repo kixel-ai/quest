@@ -72,7 +72,7 @@ test *args:
     @just _test test "$@"
 
 # Check that `quest review` runs nothing a reviewed head plants, with the real
-# Codex, Claude Code, and Antigravity CLIs. Uses each CLI's login and spends its
+# Codex and Claude Code CLIs, and that Antigravity obeys Quest's hook. Uses each CLI's login and spends its
 # usage; run it after upgrading any of them. Arguments go to `bun test`, such as
 # `-t codex`. Installs first, since it runs `bun test` directly, without the
 # setup steps `just test` runs.

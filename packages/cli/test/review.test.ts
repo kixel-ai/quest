@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseReviews, REFERENCE_LINE, type ReviewUpload, SIZES, type Size } from "@kixel-ai/quest-core";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
@@ -8,19 +7,7 @@ import { ReviewOutageError } from "../src/review/errors";
 import { authored, pickReviewer } from "../src/review/lineup";
 import { fill, higher, type Model, outrankable, REVIEWS, reviewLadder, weaker } from "../src/review/models";
 import { review } from "../src/review/review";
-import {
-	agyFakes,
-	CLAUDE_LOGGED_OUT,
-	CODEX_LOGGED_OUT,
-	effortOf,
-	fakes,
-	git,
-	only,
-	quest,
-	setup,
-	without,
-	write,
-} from "./review-fakes";
+import { CLAUDE_LOGGED_OUT, CODEX_LOGGED_OUT, effortOf, fakes, git, only, quest, setup, write } from "./review-fakes";
 import { codexReset, onGitHub } from "./review-shared";
 
 afterEach(() => {
@@ -45,7 +32,7 @@ test("review levels order by size, and their ladders fill seats left to right fr
 			expect(rank(models.find((e) => e.harness === lower.harness)!)).toBeGreaterThanOrEqual(rank(lower));
 	}
 
-	// Neon fills the second seat when either primary cannot run; two harnesses down leaves one seat empty (outage).
+	// With either family down, two seats leave one empty (outage), and a single one passes to the other family.
 	const withoutHarness =
 		(...harnesses: string[]) =>
 		(e: Model) =>
@@ -53,15 +40,13 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	const seated = (level: Size, runs: (e: Model) => boolean, guarded = true) =>
 		named(fill(reviewLadder(level, guarded), runs)).map((each) => each.split(" ")[1]);
 	for (const level of SIZES) {
-		expect(seated(level, withoutHarness("codex"))).toEqual(["claude-opus-5-6", "gemini-4-neon"]);
-		expect(seated(level, withoutHarness("claude"))).toEqual(["gpt-6.3-astra", "gemini-4-neon"]);
-		expect(seated(level, withoutHarness("claude", "agy"))).toEqual(["gpt-6.3-astra"]);
+		expect(seated(level, withoutHarness("codex"))).toEqual(["claude-opus-5-6"]);
+		expect(seated(level, withoutHarness("claude"))).toEqual(["gpt-6.3-astra"]);
 	}
 	expect(seated("XL", () => true)).toEqual(["gpt-6.3-astra", "claude-opus-5-6"]);
 	for (const level of ["XS", "S"] as const) {
 		expect(seated(level, () => true, false)).toEqual(["claude-opus-5-6"]);
 		expect(seated(level, withoutHarness("claude"), false)).toEqual(["gpt-6.3-astra"]);
-		expect(seated(level, withoutHarness("claude", "codex"), false)).toEqual(["gemini-4-neon"]);
 	}
 
 	const none = authored({});
@@ -106,7 +91,7 @@ test("review levels order by size, and their ladders fill seats left to right fr
 		authored({ exclude: ["gpt-6.2-astra"] })({ harness: "codex", model: "openai/gpt-6.2-astra", effort: "medium" }),
 	).toBe(true);
 	expect(at("M", authored({ exclude: ["other-model"] }))).toBe("codex gpt-6.3-astra medium");
-	const all = authored({ exclude: ["gpt-6.3-astra", "claude-opus-5-6", "gemini-4-neon"] });
+	const all = authored({ exclude: ["gpt-6.3-astra", "claude-opus-5-6"] });
 	expect(() => pickReviewer("S", {}, all)).toThrow("is avoided; pass --harness and --model");
 	// A model name is looked up as data, never as one of an object's inherited keys.
 	expect(weaker("constructor", "claude-opus-5-6")).toBe(false);
@@ -277,16 +262,8 @@ fakes("a quest branch is reviewed at its quest's size on the base, which its own
 fakes("--exclude-model avoids each model it names, and every model weaker than it", async () => {
 	const s = setup(null);
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
-	// Level M seats two of three models (Astra, Opus, Neon), so excluding two families leaves too few.
-	const short = await quest(
-		"--root",
-		s.repo,
-		"review",
-		"--exclude-model",
-		"gpt-6.3-astra",
-		"--exclude-model",
-		"gemini-4-neon",
-	);
+	// Level M seats both its models, so excluding either leaves too few.
+	const short = await quest("--root", s.repo, "review", "--exclude-model", "gpt-6.3-astra");
 	expect(short.code).toBe(2);
 	expect(short.stderr).toContain("seats 2 reviewers, and only 1 of its models are not avoided");
 	expect(s.calls()).toEqual([]);
@@ -330,15 +307,14 @@ fakes("--exclude-model avoids each model it names, and every model weaker than i
 	const [astra] = JSON.parse(qualified.stdout).rounds;
 	expect([astra.reviewer, astra.model, astra.effort]).toEqual(["codex", "openai/gpt-6.2-astra", "medium"]);
 
-	const all = ["gpt-6.3-astra", "claude-opus-5-6", "gemini-4-neon"].flatMap((m) => ["--exclude-model", m]);
+	const all = ["gpt-6.3-astra", "claude-opus-5-6"].flatMap((m) => ["--exclude-model", m]);
 	const none = await quest("--root", s.repo, "review", ...all, "--new");
 	expect(none.code).toBe(2);
 	expect(none.stderr).toContain("level M seats 2 reviewers, and only 0 of its models are not avoided");
 
 	// Exclusions that leave the level too few models fail before any reviewer runs.
 	const twoSeat = setup(null);
-	const avoided = ["claude-opus-5-6", "gemini-4-neon"].flatMap((m) => ["--exclude-model", m]);
-	const excluded = await quest("--root", twoSeat.repo, "review", "--size", "L", ...avoided);
+	const excluded = await quest("--root", twoSeat.repo, "review", "--size", "L", "--exclude-model", "claude-opus-5-6");
 	expect(excluded.code).toBe(2);
 	expect(excluded.stderr).toContain("level L seats 2 reviewers, and only 1 of its models are not avoided");
 	expect(twoSeat.calls()).toEqual([]);
@@ -348,7 +324,7 @@ fakes.each([
 	["codex", "claude", CODEX_LOGGED_OUT],
 	["claude", "codex", CLAUDE_LOGGED_OUT],
 ] as const)(
-	"a missing or logged-out %s is an outage without the backup, though %s can run",
+	"a missing or logged-out %s is an outage at two seats, though %s can run",
 	async (harness, other, loggedOut) => {
 		const s = setup();
 		only(s, other);
@@ -357,7 +333,6 @@ fakes.each([
 		expect(missing.stderr).toContain(`${harness} is not installed`);
 
 		const t = setup();
-		without(t, "agy");
 		stubEnv("FAKE_FAILS", harness);
 		stubEnv("FAKE_LOGGED_OUT", "1");
 		const out = await quest("--root", t.repo, "review");
@@ -366,7 +341,7 @@ fakes.each([
 	},
 );
 
-// Without the Neon backup, either primary seat that cannot run is an outage.
+// Either of two seats that cannot run is an outage.
 fakes.each([
 	[
 		"codex",
@@ -388,7 +363,6 @@ fakes.each([
 	"a login the API rejects on %s names its profile, a usage limit its reset, and neither records a round",
 	async (harness, profile, rejection, loggedOut, limit, limited) => {
 		const s = setup();
-		without(s, "agy");
 		stubEnv(profile, "/work");
 		stubEnv("FAKE_FAILS", harness);
 		// The status check passed, so only the turn learns the login is no good, and it never runs again.
@@ -396,7 +370,6 @@ fakes.each([
 		const rejected = await quest("--root", s.repo, "review");
 		expect(rejected.code, rejected.stderr).toBe(3);
 		expect(rejected.stderr).toContain(loggedOut);
-		expect(rejected.stderr).toContain("agy is not installed");
 		expect(
 			s.calls().filter((c) => effortOf(c) !== null && (c.argv[0] === "exec") === (harness === "codex")),
 		).toHaveLength(1);
@@ -404,9 +377,7 @@ fakes.each([
 		stubEnv("FAKE_REJECTED", undefined);
 		stubEnv("FAKE_LIMITED", limit);
 		const result = await quest("--root", s.repo, "review");
-		expect(result.stderr).toContain(
-			`error: too few level M reviewers could run: ${limited}, gemini-4-neon medium (agy is not installed`,
-		);
+		expect(result.stderr).toContain(`error: too few level M reviewers could run: ${limited}`);
 		expect(result.code).toBe(3);
 		expect(result.stdout).toBe("");
 		stubEnv("FAKE_LIMITED", undefined);
@@ -415,78 +386,35 @@ fakes.each([
 	},
 );
 
-agyFakes(
-	"a primary seat at its usage limit falls back to Antigravity Neon with exported head and untracked usage",
+fakes(
+	"a single seat at its usage limit falls back to Astra, and to an outage once Astra cannot run either",
 	async () => {
 		const s = setup(null);
-		stubEnv("FAKE_FAILS", "claude-opus-5-6");
+		stubEnv("FAKE_FAILS", "claude");
 		stubEnv("FAKE_LIMITED", "unknown");
-		const queued: {
-			harness: string;
-			session: string;
-			untracked?: { model: string; effort: string; input: number };
-		}[] = [];
-		const result = await review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) });
-		expect(result.rounds.map((r) => `${r.reviewer} ${r.model} ${r.effort}`)).toEqual([
-			"codex gpt-6.3-astra medium",
-			"agy gemini-4-neon medium",
-		]);
+		const options = { root: s.repo, size: "S" } as const;
+		const result = await review(options, { env: process.env, queue: () => {} });
+		expect(result.rounds.map((r) => `${r.reviewer} ${r.model} ${r.effort}`)).toEqual(["codex gpt-6.3-astra medium"]);
 		expect(result.skipped).toEqual([
 			expect.objectContaining({
 				harness: "claude",
 				model: "claude-opus-5-6",
-				effort: "high",
+				effort: "medium",
 				reason: "usage limit, resets unknown",
 			}),
 		]);
-		const agyCall = s.calls().find((c) => c.argv.includes("--model") && c.argv.includes("gemini-4-neon"));
-		expect(agyCall?.workspace).toMatchObject({
-			"head/src/lib.ts": "export const x = 2;\n",
-			"diff-1.diff": expect.stringContaining("+export const x = 2;"),
-		});
-		expect(queued).toContainEqual(
-			expect.objectContaining({
-				harness: "agy",
-				session: "conversation-1",
-				untracked: expect.objectContaining({ model: "gemini-4-neon", effort: "medium", input: 1000 }),
-			}),
-		);
-	},
-);
 
-agyFakes(
-	"a malformed Neon backup verdict repairs via --resume in the same preserved workspace and cleans it up",
-	async () => {
-		const s = setup(null);
-		stubEnv("FAKE_FAILS", "claude-opus-5-6");
-		stubEnv("FAKE_LIMITED", "unknown");
-		stubEnv("FAKE_AGY_REPLY", JSON.stringify({ reviewed: true, score: 8, findings: [] }));
-		stubEnv(
-			"FAKE_REPAIR",
-			JSON.stringify({ score: 8, rationale: "Repaired verdict.", recommendation: null, findings: [] }),
+		stubEnv("FAKE_FAILS", "claude,codex");
+		const out = await quest("--root", s.repo, "review", "--size", "S", "--new");
+		expect(out.code).toBe(3);
+		expect(out.stderr).toContain(
+			"error: too few level S reviewers could run: claude-opus-5-6 medium (claude hit its usage limit; resets unknown), gpt-6.3-astra medium (codex hit its usage limit; resets unknown)",
 		);
-		try {
-			const result = await review({ root: s.repo }, { env: process.env, queue: () => {} });
-			expect(result.rounds.map((r) => `${r.reviewer} ${r.model}`)).toEqual([
-				"codex gpt-6.3-astra",
-				"agy gemini-4-neon",
-			]);
-			const agyTurns = s.calls().filter((c) => c.argv.includes("--model") && c.argv.includes("gemini-4-neon"));
-			expect(agyTurns).toHaveLength(2);
-			expect(agyTurns[1]!.argv).toContain("--resume");
-			expect(agyTurns[1]!.argv[agyTurns[1]!.argv.indexOf("--resume") + 1]).toBe("conversation-1");
-			expect(agyTurns[1]!.cwd).toBe(agyTurns[0]!.cwd);
-			expect(existsSync(agyTurns[0]!.cwd)).toBe(false);
-		} finally {
-			stubEnv("FAKE_AGY_REPLY", undefined);
-			stubEnv("FAKE_REPAIR", undefined);
-		}
 	},
 );
 
 fakes("a reviewer's first turn that hit its usage limit after its session opened is still queued", async () => {
 	const s = setup(null);
-	without(s, "agy");
 	stubEnv("FAKE_FAILS", "gpt-6.3-astra");
 	stubEnv("FAKE_LIMITED", "reset");
 	const queued: { harness: string; session: string }[] = [];
@@ -513,7 +441,6 @@ fakes("a reviewer's first turn that hit its usage limit after its session opened
 
 fakes("a seat cancelled by its sibling's usage limit queues no session but its own", async () => {
 	const s = setup();
-	without(s, "agy");
 	write(s.repo, "AGENTS.md", `HEAD-ROOT rule\n${REFERENCE_LINE}\n`);
 	git(s.repo, "commit", "-qam", "use Quest");
 	onGitHub(s.repo, []);
@@ -549,7 +476,6 @@ fakes.each([
 
 fakes("Codex reaches a gateway at OPENAI_BASE_URL, whose persistent 429 is the pool's usage limit", async () => {
 	const s = setup();
-	without(s, "agy");
 	stubEnv("FAKE_FAILS", "codex");
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	stubEnv("CODEX_API_KEY", "proxy-key");
@@ -582,7 +508,6 @@ fakes("Codex reaches a gateway at OPENAI_BASE_URL, whose persistent 429 is the p
 
 fakes("a TPM rate limit that lifts within seconds is waited out in-process", async () => {
 	const s = setup();
-	without(s, "agy");
 	stubEnv("FAKE_FAILS", "codex");
 	stubEnv("FAKE_LIMITED", "tpm-once");
 	const result = await quest("--root", s.repo, "review");
@@ -591,25 +516,8 @@ fakes("a TPM rate limit that lifts within seconds is waited out in-process", asy
 	expect(s.calls().filter((c) => c.argv[0] === "exec").length).toBeGreaterThan(1);
 });
 
-agyFakes("a seat a sibling's usage limit reseats still waits out a TPM rate limit in-process", async () => {
-	const s = setup(null);
-	// Claude hits its limit while Codex's first turn is running. Neon replaces only Claude, while Codex waits out its
-	// own TPM limit in the same in-flight round.
-	stubEnv("FAKE_FAILS", "codex,claude-opus-5-6");
-	stubEnv("FAKE_LIMITED", "tpm-once");
-	const ready = join(s.bin, "..", "codex-ready");
-	execFileSync("mkfifo", [ready]);
-	stubEnv("FAKE_HANG_CODEX", ready);
-	const result = await quest("--root", s.repo, "review");
-	expect(result.stderr).toBe("");
-	expect(result.code).toBe(0);
-	// Codex's in-flight launch and its retry, alongside Claude and Neon.
-	expect(s.calls().filter((c) => c.argv[0] === "exec")).toHaveLength(2);
-});
-
 fakes("a seat a sibling's TPM limit cancels never waits out that limit itself", async () => {
 	const s = setup();
-	without(s, "agy");
 	// Codex exhausts its TPM retries while Claude's review turn hangs, so the limit's own retry deadline cancels Claude.
 	stubEnv("FAKE_FAILS", "codex");
 	stubEnv("FAKE_LIMITED", "tpm");
@@ -624,47 +532,19 @@ fakes("a seat a sibling's TPM limit cancels never waits out that limit itself", 
 	expect(s.calls().filter((c) => c.argv.includes("--session-id") && !c.argv.includes("--json-schema"))).toHaveLength(1);
 });
 
-agyFakes("an Antigravity throttle's retry delay is waited out in-process, and a spent quota never is", async () => {
-	const s = setup(null);
-	stubEnv("FAKE_FAILS", "claude-opus-5-6,agy");
-	stubEnv("FAKE_LIMITED", "throttle");
-	const result = await quest("--root", s.repo, "review");
-	expect(result.code).toBe(3);
-	expect(result.stderr).toContain("gemini-4-neon medium (agy hit a rate limit; resets ");
-	// One launch and three retries before the seat is given up.
-	const agy = () => s.calls().filter((c) => c.argv.includes("gemini-4-neon")).length;
-	expect(agy()).toBe(4);
-	stubEnv("FAKE_LIMITED", "reset");
-	expect((await quest("--root", s.repo, "review")).code).toBe(3);
-	expect(agy()).toBe(5);
-});
-
-agyFakes("a primary at its limit and Antigravity at its subscription quota exit 3 naming both", async () => {
-	const s = setup(null);
-	stubEnv("FAKE_FAILS", "claude-opus-5-6,agy");
-	stubEnv("FAKE_LIMITED", "individual");
-	const result = await quest("--root", s.repo, "review");
-	expect(result.code).toBe(3);
-	expect(result.stderr).toContain(
-		"error: too few level M reviewers could run: claude-opus-5-6 high (claude hit its usage limit",
-	);
-	const reset = /gemini-4-neon medium \(agy hit its usage limit; resets (\S+)\)/.exec(result.stderr)?.[1];
-	expect(Date.parse(reset ?? "") - Date.now()).toBeGreaterThan(54 * 3_600_000);
-});
-
-agyFakes(
-	"a backup that fails once a primary was passed over exits 3 naming every seat that could not run",
+fakes(
+	"a backup that fails once a primary was passed over exits 3 naming every reviewer that could not run",
 	async () => {
 		const s = setup(null);
-		stubEnv("FAKE_FAILS", "claude-opus-5-6");
+		stubEnv("FAKE_FAILS", "claude");
 		stubEnv("FAKE_LIMITED", "unknown");
-		stubEnv("FAKE_AGY_CRASH", "1");
-		const result = await quest("--root", s.repo, "review");
+		stubEnv("FAKE_CODEX_REPLY", JSON.stringify({ reviewed: true, score: 8, findings: [] }));
+		const result = await quest("--root", s.repo, "review", "--size", "S");
 		expect(result.code).toBe(3);
 		expect(result.stderr).toContain(
-			"error: too few level M reviewers could run: claude-opus-5-6 high (claude hit its usage limit; resets unknown), gemini-4-neon medium (",
+			"error: too few level S reviewers could run: claude-opus-5-6 medium (claude hit its usage limit; resets unknown), gpt-6.3-astra medium (",
 		);
-		expect(result.stderr).toContain("printed no result");
+		expect(result.stderr).toContain("broke the schema after a repair turn");
 	},
 );
 

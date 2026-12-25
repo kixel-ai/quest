@@ -44,7 +44,6 @@ import {
 	ownRepositories,
 	type Pins,
 	type Pull,
-	priceOf,
 	type Reached,
 	type Reviewed,
 	readPull,
@@ -54,7 +53,6 @@ import {
 	updatedPulls,
 } from "./sessions";
 import { coverage, ingestTarget, Refused, requireIngest, telemetryRecovery, telemetryToken } from "./tokens";
-import { type Untracked, unlisted, untrackedSession } from "./untracked";
 
 /** One queued session. */
 export interface Pending {
@@ -79,8 +77,6 @@ export interface Pending {
 	reviewed?: Reviewed;
 	/** The version of the `quest` that queued it, whose rules its session ran under; absent from an older stop. */
 	rules?: string;
-	/** What an agy session spent, sent only where token-max lists no transcript for it. */
-	untracked?: Untracked;
 	/**
 	 * On a resend, the instant, epoch ms, its earlier upload read PRs from, so the resend reads at least as far back and
 	 * names every PR that upload did.
@@ -141,7 +137,7 @@ export function transcriptStart(harness: string, path: string): number | null {
  */
 export type Stopped = { harness: string; session: string; cwd: string } & (
 	| { transcript: string }
-	| ({ start: number; untracked?: Untracked; routing?: Routing } & Reviewed)
+	| ({ start: number; routing?: Routing } & Reviewed)
 );
 
 /** What `queue` did, for the hook to say. */
@@ -190,10 +186,8 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { 
 	}
 	let start: number;
 	let reviewed: Reviewed | undefined;
-	let untracked: Untracked | undefined;
 	if ("start" in stopped) {
 		start = stopped.start;
-		untracked = stopped.untracked;
 		reviewed = {
 			pull: stopped.pull,
 			branch: stopped.branch,
@@ -225,7 +219,6 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { 
 		rules: version,
 		prefix: run(["rev-parse", "--show-prefix"]).stdout.trim(),
 		...(reviewed && { reviewed }),
-		...(untracked && { untracked }),
 	});
 	return { notices, queued: true };
 }
@@ -806,18 +799,6 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 			const pulls: Pull[] = await updatedPulls(client, repository, from);
 			const emit = new Set<Session>();
 			const missing: typeof group = [];
-			// Sessions token-max does not list, built from the tokens their queue entries carry.
-			// Sorted by start, then session, since the queue's files are named at random and list in no set order.
-			const untracked = unlisted(
-				[...bySession(group).values()].flatMap((pending) =>
-					pending.untracked ? [untrackedSession({ ...pending, cwd: pending.root, untracked: pending.untracked })] : [],
-				),
-				kept,
-			).sort((a, b) => {
-				const [x, y] = [`${a.harness}\0${a.id}`, `${b.harness}\0${b.id}`];
-				return a.start - b.start || (x < y ? -1 : x > y ? 1 : 0);
-			});
-			for (const s of untracked) byId.set(`${s.harness}\0${s.id}`, s);
 			for (const q of group) {
 				const session = byId.get(`${q.pending.harness}\0${q.pending.session}`);
 				if (session) emit.add(session);
@@ -904,7 +885,7 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 			const incomplete = incompleteTrees(emit, byId);
 			const records = sessionRecords({
 				repository: key(repository),
-				sessions: [...kept, ...untracked],
+				sessions: kept,
 				evidence: exported,
 				pulls,
 				waits,
@@ -1280,16 +1261,6 @@ const rememberedPath = (env: NodeJS.ProcessEnv, id: string, pending: Pending) =>
 /** Whether `pending` is a review stop that recorded the PR it reviewed on. */
 const recorded = (pending: Pending | undefined) => (pending?.reviewed?.pull ?? null) !== null;
 
-/** Whether `a` carries a later untracked snapshot of the same session than `b`, regardless of queue file order. */
-const fresherUntracked = (a: Pending | undefined, b: Pending): boolean => {
-	if (!a?.untracked || !b.untracked) return false;
-	return (
-		a.untracked.end > b.untracked.end ||
-		(a.untracked.end === b.untracked.end &&
-			a.untracked.input + a.untracked.output > b.untracked.input + b.untracked.output)
-	);
-};
-
 /**
  * The version of the `quest` whose rules each session ran under: its own queued stop's, else its nearest queued
  * ancestor's, as a sub-agent queues none of its own; `unknown` when that stop recorded none or none is queued. `byId` holds the sessions by `harness\0id`.
@@ -1313,21 +1284,14 @@ function rulesOf(stops: Map<string, Pending>, byId: Map<string, Session>): (sess
 /**
  * Each queued session's pending file, by `harness\0session`. A session that stopped twice is queued twice and either
  * copy stands for it, except that a resumed reviewer's copy naming the PR its round recorded on outlasts one from a
- * round before that PR opened, a later untracked snapshot outlasts an earlier one, and one carrying untracked tokens
- * outlasts one carrying none, whichever is read last.
+ * round before that PR opened, whichever is read last.
  */
 function bySession(group: { pending: Pending }[]): Map<string, Pending> {
 	const sessions = new Map<string, Pending>();
 	for (const { pending } of group) {
 		const name = `${pending.harness}\0${pending.session}`;
 		const kept = sessions.get(name);
-		// An agent's stop carrying the tokens it reported outlasts its harness's own stop of the same session, which
-		// carries none, so the fallback survives where token-max lists no transcript.
-		const untrackedOnly = kept?.untracked !== undefined && pending.untracked === undefined;
-		sessions.set(
-			name,
-			(recorded(kept) && !recorded(pending)) || fresherUntracked(kept, pending) || untrackedOnly ? kept! : pending,
-		);
+		sessions.set(name, recorded(kept) && !recorded(pending) ? kept! : pending);
 	}
 	return sessions;
 }
@@ -1381,10 +1345,8 @@ function remember(
 			rmSync(path, { force: true });
 			continue;
 		}
-		// Only a listed session has files. Its price outlasts the transcript, which a resend may no longer find.
-		const untracked = pending.untracked && root.files.length > 0 && { ...pending.untracked, captured: priceOf(root) };
 		writeObject(path, {
-			pending: { ...pending, read: sent.from, ...(untracked && { untracked }) },
+			pending: { ...pending, read: sent.from },
 			files: root.files,
 			waiting,
 			...(incomplete && { incomplete: sent.pricing }),
@@ -1422,8 +1384,7 @@ async function resendsDue(
 		const path = join(dir, name);
 		if (!name.endsWith(".json") || fresh.has(path)) continue;
 		const kept = readRemembered(path);
-		// A session with no transcript, as an agy reviewer's, carries its own tokens, so it waits for its PR.
-		if (kept.pending.untracked === undefined && !kept.files.some(transcriptStays)) due.forget.push(path);
+		if (!kept.files.some(transcriptStays)) due.forget.push(path);
 		else {
 			// A branch remembered before its repository moved names the old one, which GitHub's PRs no longer do.
 			const waiting = await Promise.all(
@@ -1474,7 +1435,7 @@ function requeueRepriced(deps: SendDependencies, out: Pass): void {
 	function requeue(path: string) {
 		const kept = readRemembered(path);
 		if (kept.incomplete === undefined) return;
-		if (kept.pending.untracked === undefined && !kept.files.some(transcriptStays)) {
+		if (!kept.files.some(transcriptStays)) {
 			rmSync(path, { force: true });
 			return;
 		}

@@ -160,7 +160,7 @@ held to, `backlog` (no slot is free), and `pressure`, always null. A busy probe
 still exits zero with `ready: false` and `reason` of `memory` or `queue` (null
 when ready). `quest gate status` prints the same snapshot.
 
-`reviewers` says whether each reviewing CLI (`claude`, `codex`, `agy`) can run
+`reviewers` says whether each reviewing CLI (`claude`, `codex`) can run
 there, by the checks behind `quest review --reviewers`, with no model call: a
 `state` of `ready`, `missing`, `logged-out`, `unsupported` (this host cannot
 confine it, such as when Codex's sandbox starts no command), or `unavailable`,
@@ -181,13 +181,6 @@ accepts Codex and Claude tasks. External host tooling writes
 `{ "updatedAt": "<ISO>", "providers": { "<harness>": { "remainingPercent": <0-100>, "resetsAt"?: "<ISO>", "models"?: { "<model>": { "remainingPercent": <0-100>, "resetsAt"?: "<ISO>" } } } } }`.
 Missing, unreadable, malformed, stale (`updatedAt` older than 30 minutes), or
 expired (`resetsAt` in the past) snapshots are treated as unknown and omitted.
-Live `agy` `ReviewLimitError` responses naming an explicit `resetsAt` are also
-cached in `$XDG_STATE_HOME/quest/provider-quota-observed.json` until `resetsAt`
-(unknown-reset throttles are never cached). Before spawning an `agy` backup
-reviewer, `quest review` checks
-this combined fresh quota state and short-circuits with `ReviewLimitError` when
-the target model or harness is at `0%`, failing over immediately instead of
-paying a 429 round-trip.
 
 Before dispatch, run `quest gate admit --try` on the target host. On busy
 (exit 3), leave one `quest gate admit` waiting in the background there while

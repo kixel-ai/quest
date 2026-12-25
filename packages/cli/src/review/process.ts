@@ -5,16 +5,14 @@ import { dirname, join } from "node:path";
 import { directProgram, programEnvironment, requireProgram, signalProcess, spawnPiped } from "../sys/program";
 import { privateDirectory } from "../sys/state-io";
 import { ReviewerUnavailableError, ReviewInputError } from "./errors";
-import { agentDirectory, boundedLines, type HarnessName, LINE_LIMIT } from "./harness";
+import { agentDirectory, boundedLines, LINE_LIMIT, type ReviewHarness } from "./harness";
 import type { Reader } from "./harnesses/types";
-import { confined } from "./seatbelt";
 
 /**
  * A new private directory holding `files`, for `harness`'s CLI to run in: under the user's agent directory, which no
- * other user can write, and outside any repository, since Antigravity loads the agent configuration of every
- * directory from its working directory, symlinks resolved, up to the one holding `.git`.
+ * other user can write, and outside any repository, whose agent configuration a CLI run there would load.
  */
-export function workspace(files: Record<string, string>, env: NodeJS.ProcessEnv, harness?: HarnessName): string {
+export function workspace(files: Record<string, string>, env: NodeJS.ProcessEnv, harness?: ReviewHarness): string {
 	const dir = realpathSync(mkdtempSync(join(privateDirectory(agentDirectory(env)), "review-")));
 	try {
 		for (let up = dir; up !== dirname(up); up = dirname(up))
@@ -44,7 +42,7 @@ export function installed(harness: string, env: NodeJS.ProcessEnv): string {
 	try {
 		return requireProgram(harness, env);
 	} catch (error) {
-		throw new ReviewerUnavailableError(harness as HarnessName, "not installed", (error as Error).message);
+		throw new ReviewerUnavailableError(harness as ReviewHarness, "not installed", (error as Error).message);
 	}
 }
 
@@ -54,7 +52,7 @@ export function reviewerCommand(harness: string, args: string[], env: NodeJS.Pro
 	try {
 		return directProgram(program, args, programEnvironment(env));
 	} catch (error) {
-		throw new ReviewerUnavailableError(harness as HarnessName, "not supported", (error as Error).message);
+		throw new ReviewerUnavailableError(harness as ReviewHarness, "not supported", (error as Error).message);
 	}
 }
 
@@ -69,11 +67,10 @@ export async function run(
 	cwd: string,
 	env: NodeJS.ProcessEnv,
 	stdin: string,
-	{ reader, signal, sandbox }: { reader?: Reader; signal?: AbortSignal; sandbox?: string } = {},
+	{ reader, signal }: { reader?: Reader; signal?: AbortSignal } = {},
 ): Promise<{ code: number | null; signal: NodeJS.Signals | number | null; stderr: string; forwarded: boolean }> {
 	signal?.throwIfAborted();
-	let command = reviewerCommand(argv[0]!, argv.slice(1), env);
-	if (sandbox !== undefined) command = { ...command, ...confined(sandbox, command.file, command.args) };
+	const command = reviewerCommand(argv[0]!, argv.slice(1), env);
 	const windows = process.platform === "win32";
 	// A CLI that cannot start passes its seat on: not installed, or handed more arguments than the system takes,
 	// which Bun reports as one or the other depending on the platform.
@@ -81,7 +78,7 @@ export async function run(
 	try {
 		// Bun's exit promise, since a fast CLI can exit inside node:child_process.spawn() before a close listener is
 		// attached, leaving the turn waiting forever. On Unix the CLI leads its own process group, so stopping it also
-		// stops what it started, such as agy's language server; Windows stops the tree with taskkill instead.
+		// stops what it started; Windows stops the tree with taskkill instead.
 		child = spawnPiped([command.file, ...command.args], {
 			cwd,
 			env: command.env,
@@ -91,11 +88,11 @@ export async function run(
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
 		if (code === "ENOENT") {
-			throw new ReviewerUnavailableError(argv[0] as HarnessName, "not installed", `${argv[0]} is not installed`);
+			throw new ReviewerUnavailableError(argv[0] as ReviewHarness, "not installed", `${argv[0]} is not installed`);
 		}
 		if (code === "E2BIG" || code === "ENAMETOOLONG") {
 			throw new ReviewerUnavailableError(
-				argv[0] as HarnessName,
+				argv[0] as ReviewHarness,
 				"not supported",
 				`${argv[0]}'s command line is longer than this system takes`,
 			);

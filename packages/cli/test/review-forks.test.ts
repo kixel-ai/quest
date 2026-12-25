@@ -1805,14 +1805,13 @@ fakes(
 
 			const excluded = await run(...responses, "--exclude-model", "claude-opus-5-6");
 			expect(excluded.code).toBe(2);
-			expect(excluded.stderr).toContain("claude raised a Security pass: finding only it settles");
+			expect(excluded.stderr).toContain("seats 2 reviewers, and only 1 of its models are not avoided");
 			expect(excluded.prompts).toEqual([]);
 
-			// Claude's limit stops the run, which seats no backup in its place.
+			// Claude's limit stops the run, since no other reviewer can take its seat.
 			stubEnv("FAKE_LIMITED", "claude");
 			const limited = await run(...responses);
 			expect(limited.code, limited.stderr).toBe(3);
-			expect(s.calls().filter((call) => call.argv.includes("--agent"))).toEqual([]);
 			stubEnv("FAKE_LIMITED", "");
 
 			// Codex in the first seat still settles its own finding alone.

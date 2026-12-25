@@ -2,12 +2,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 /** The CLIs that review PRs. */
-export const REVIEW_HARNESSES = ["claude", "codex", "agy"] as const;
+export const REVIEW_HARNESSES = ["claude", "codex"] as const;
 export type ReviewHarness = (typeof REVIEW_HARNESSES)[number];
 
-/** The CLIs on Quest's ranked lists. */
-export const HARNESSES = REVIEW_HARNESSES;
-export type HarnessName = ReviewHarness;
+/** The CLIs that run interactive sessions, which adds one that writes but never reviews. */
+export const HARNESSES = [...REVIEW_HARNESSES, "agy"] as const;
+export type HarnessName = (typeof HARNESSES)[number];
 
 /** How a CLI's login is restored, and the errors it fails a turn with once the login is gone. */
 export interface Login {
@@ -27,12 +27,7 @@ export const LOGINS = {
 	// Such as "unexpected status 401 Unauthorized: ..." or "Your access token could not be refreshed
 	// because your refresh token was revoked. Please log out and sign in again."
 	codex: { command: "codex login", unauthorized: /\b401 Unauthorized\b|sign in again/ },
-	// Such as "authentication failed or timed out", once a sign-in it cannot open times out.
-	agy: {
-		command: "agy",
-		unauthorized: /authentication failed or timed out|not logged into Antigravity|Please sign in/,
-	},
-} as const satisfies Record<HarnessName, Login>;
+} as const satisfies Record<ReviewHarness, Login>;
 
 /**
  * Variables an agent must not inherit: the coordinating session's harness

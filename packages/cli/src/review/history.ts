@@ -11,7 +11,7 @@ export const emptyTree = (root: string) => git(root, ["hash-object", "-t", "tree
 
 /**
  * Refuse a Git older than 2.41, whose missing `--attr-source` would let a head's `.gitattributes` hide its hunks from
- * reviewers and agy, and its files from agy's export.
+ * reviewers.
  */
 export function requireAttrSource(): void {
 	const printed = spawnSync("git", ["version"], { encoding: "utf8" }).stdout?.trim() ?? "";
@@ -82,12 +82,8 @@ export const DIFF_FLAGS = ["--text", "--no-ext-diff", "--no-textconv", "--no-col
 export const modelDiff = (root: string, empty: string, args: string[]) =>
 	git(root, [`--attr-source=${empty}`, "diff", ...DIFF_FLAGS, ...args]);
 
-/** A CLI with no shell reads each diff beside its export of the head. Others read the patch directly. */
+/** Write `range`'s diff as `name` in the round's readable directory, and return its path as a prompt names it. */
 export function roundDiff(context: Context, empty: string, name: string, range: string): string {
-	if (context.ranges) {
-		context.ranges.push(range);
-		return `the file named above that holds \`git diff ${range}\``;
-	}
 	const file = join(context.readable!, name);
 	modelDiff(context.root, empty, ["--patch", `--output=${file}`, ...range.split(" ")]);
 	return `\`${file}\``;

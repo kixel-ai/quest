@@ -6,7 +6,6 @@ import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { InvalidArgumentError } from "commander";
 import { COMMAND_CPUS } from "../ci/gate";
 import { type HostProbe, hostProbe } from "../ci/probe";
-import type { ReviewerReadiness } from "../review/host";
 import { DEFAULT_SIZE, type Model, REVIEWS } from "../review/models";
 import { programEnvironment, requireProgram } from "../sys/program";
 import { routeLine } from "../telemetry/route-command";
@@ -145,7 +144,8 @@ function remaining(probe: HostProbe, entry: Model): number | null {
  * keychain that holds a login, nor start Codex's Windows sandbox, either of which may work in the worker's session.
  */
 function obstacle({ host, probe }: { host: string; probe: HostProbe }, { harness }: Model) {
-	const found: ReviewerReadiness[Model["harness"]] = probe.reviewers?.[harness];
+	// No check covers a CLI that only writes.
+	const found = harness === "agy" ? undefined : probe.reviewers?.[harness];
 	if (found === undefined || found.state === "ready") return undefined;
 	const sessionBound =
 		host !== LOCAL &&

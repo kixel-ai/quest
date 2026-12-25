@@ -299,27 +299,13 @@ test.each([
 	expect(pending(env)).toEqual([]);
 });
 
-test("the sender settles a fully read session and a transcript-free advisor with unknown pricing", async () => {
+test("the sender settles a fully read session with unknown pricing", async () => {
 	const env = home();
 	const root = checkout();
 	const stop = stopped(root);
 	queue(stop, env);
 	const read = session("s1", "quest/m0/a", { cost: 0, complete: false, files: [stop.transcript] });
 	read.models = [{ ...read.models[0]!, model: "unknown-model", cost: 0, complete: false }];
-	const { start, end } = read;
-	queue(
-		{
-			harness: "agy",
-			session: "advisor",
-			cwd: root,
-			start,
-			pull: "https://github.com/acme/proj/pull/7",
-			branch: "quest/m0/a",
-			role: "advising",
-			untracked: { model: "unknown-model", effort: "high", end, input: 9, output: 2, cached: 0 },
-		},
-		env,
-	);
 	const { deps, uploads, clock } = sender(env, 200, [read]);
 	// A complete line may have arrived while the scan ran. Its mtime cannot tell us whether
 	// token-max reported a partial read or simply could not price the model.
@@ -336,10 +322,7 @@ test("the sender settles a fully read session and a transcript-free advisor with
 			complete,
 			input: models[0]?.input,
 		})),
-	).toEqual([
-		{ session: "s1", complete: false, input: 1 },
-		{ session: "advisor", complete: false, input: 9 },
-	]);
+	).toEqual([{ session: "s1", complete: false, input: 1 }]);
 	expect(pending(env)).toEqual([]);
 });
 
@@ -1963,96 +1946,7 @@ test("a remembered session is forgotten once its transcript is gone or unlisted,
 	expect(queue(stopped(root), env).notices).toEqual([]);
 });
 
-test("an agy advisor's session, which token-max cannot read, is sent at its captured price and kept for its PR", async () => {
-	const env = home();
-	const root = checkout();
-	const start = Date.parse("2026-11-06T10:00:00Z");
-	const untracked = {
-		model: "gemini-4-neon",
-		effort: "high",
-		input: 1000,
-		cached: 400,
-		output: 90,
-		end: start + 60_000,
-		captured: {
-			start,
-			end: start + 60_000,
-			models: [
-				{
-					model: "gemini-4-neon",
-					effort: "high",
-					input: 600,
-					cacheWrite: 0,
-					cacheRead: 400,
-					output: 90,
-					cost: 3,
-					complete: true,
-				},
-			],
-			cost: 3,
-			complete: true,
-		},
-	};
-	const advising = (session: string, pull: string | null, branch: string) =>
-		queue({ harness: "agy", session, cwd: root, start, pull, branch, role: "advising", untracked }, env);
-	advising("on-pr", "https://github.com/acme/proj/pull/7", "quest/m0/a");
-	// Queued twice, as a resend does, it is still one record.
-	advising("early", null, "fix/x");
-	advising("early", null, "fix/x");
-	const first = sender(env, 200, []);
-	await sendPass(first.deps);
-	const records = parseUpload(first.uploads[0]!.body).records;
-	// The queue lists its files in no set order, so sessions that start together go by their IDs.
-	expect(records.map((r) => [r.harness, r.session, r.pulls, r.role, r.models[0]!.cacheRead])).toEqual([
-		["agy", "early", [], "advising", 400],
-		["agy", "on-pr", [7], "advising", 400],
-	]);
-	expect(records[1]!.cost).toBe(3);
-	expect(records[1]!.complete).toBe(true);
-	// With no transcript to prune, it waits for a PR on its branch through later passes.
-	expect(remembered(env)).toEqual(["early"]);
-	const s2 = later(env, root, "s2");
-	await sendPass(sender(env, 200, [s2]).deps);
-	expect(remembered(env)).toEqual(["early", "s2"]);
-	const pr = opened(9, "fix/x", "2026-11-06T13:30:00Z");
-	const s3 = later(env, root, "s3");
-	await sendPass(sender(env, 200, [s2, s3], () => {}, [pr]).deps);
-	const resend = sender(env, 200, [s2, s3], () => {}, [pr]);
-	await sendPass(resend.deps);
-	expect(parseUpload(resend.uploads[0]!.body).records.map((r) => [r.session, r.pulls, r.role])).toEqual([
-		["early", [9], "advising"],
-	]);
-});
-
-test("an agy advisor's token-max price outlasts its transcript when its PR opens later", async () => {
-	const env = home();
-	const root = checkout();
-	const start = Date.parse("2026-11-06T10:00:00Z");
-	const untracked = {
-		model: "gemini-4-neon",
-		effort: "high",
-		input: 1000,
-		cached: 400,
-		output: 90,
-		end: start + 60_000,
-	};
-	queue(
-		{ harness: "agy", session: "c1", cwd: root, start, pull: null, branch: "fix/x", role: "advising", untracked },
-		env,
-	);
-	const listed = session("c1", "fix/x", { harness: "agy", cwd: root, cost: 7, files: [join(root, "pruned.jsonl")] });
-	await sendPass(sender(env, 200, [listed]).deps);
-	// Its transcript is pruned before its PR opens, so token-max lists it no more.
-	const s2 = later(env, root, "s2");
-	const pr = opened(9, "fix/x", "2026-11-06T13:30:00Z");
-	await sendPass(sender(env, 200, [s2], () => {}, [pr]).deps);
-	const resend = sender(env, 200, [s2], () => {}, [pr]);
-	await sendPass(resend.deps);
-	const records = parseUpload(resend.uploads[0]!.body).records;
-	expect(records.map((r) => [r.session, r.pulls, r.cost, r.complete])).toEqual([["c1", [9], 7, true]]);
-});
-
-test("an Antigravity conversation its hooks kept is sent on its PR from token-max's record, never its captured price too", async () => {
+test("an Antigravity conversation its hooks kept is sent on its PR from token-max's record", async () => {
 	const env = home();
 	const root = checkout();
 	execFileSync("git", [
@@ -2096,33 +1990,6 @@ test("an Antigravity conversation its hooks kept is sent on its PR from token-ma
 		passed: [],
 	};
 	saveRouting(env, "agy", "c1", routing);
-	// `quest advise` queued the same conversation with the price captured from its own home, which token-max's record outranks.
-	queue(
-		{
-			harness: "agy",
-			session: "c1",
-			cwd: root,
-			start: Date.parse("2026-11-06T10:00:00Z"),
-			pull: null,
-			branch: "quest/m0/a",
-			untracked: {
-				model: "gemini-4-neon",
-				effort: "high",
-				input: 5,
-				cached: 0,
-				output: 1,
-				end: Date.parse("2026-11-06T10:05:00Z"),
-				captured: {
-					start: Date.parse("2026-11-06T10:00:00Z"),
-					end: Date.parse("2026-11-06T10:05:00Z"),
-					models: [],
-					cost: 5,
-					complete: true,
-				},
-			},
-		},
-		env,
-	);
 	// token-max 0.1.1 names no branch or repository for an Antigravity conversation, so its kept start places it.
 	const agy = (id: string, extra: Partial<Session> = {}) =>
 		session(id, "unused", { harness: "agy", repositories: null, branches: [], cwd: root, files: [path], ...extra });
@@ -2150,35 +2017,6 @@ test("an Antigravity conversation its hooks kept is sent on its PR from token-ma
 		// A model token-max cannot price leaves the child's cost a lower bound.
 		["agy", "child", [7], "quest/m0/a", 0, false, null],
 	]);
-});
-
-test("an agy agent's reported tokens outlast its own Stop hook's entry where token-max lists no transcript", async () => {
-	const env = home();
-	const root = checkout();
-	const path = join(tempDir(), "transcript.jsonl");
-	writeFileSync(path, `{"step_index":0,"created_at":"2026-11-06T10:00:00Z"}\n`);
-	const start = Date.parse("2026-11-06T10:00:00Z");
-	const untracked = {
-		model: "gemini-4-neon",
-		effort: "high",
-		input: 100,
-		cached: 0,
-		output: 10,
-		end: start + 60_000,
-	};
-	// Queue files list in no set order, so several sessions make either order of the two entries show.
-	const ids = ["w1", "w2", "w3", "w4", "w5", "w6"];
-	for (const session of ids) {
-		queue({ harness: "agy", session, transcript: path, cwd: root }, env);
-		queue({ harness: "agy", session, cwd: root, start, pull: null, branch: "quest/m0/a", untracked }, env);
-		queue({ harness: "agy", session, transcript: path, cwd: root }, env);
-	}
-	const { deps, uploads } = sender(env, 200, []);
-	await sendPass(deps);
-	const records = parseUpload(uploads[0]!.body).records;
-	expect(records.map((r) => [r.session, r.branch, r.models[0]!.output])).toEqual(
-		ids.map((id) => [id, "quest/m0/a", 10]),
-	);
 });
 
 test.each([
@@ -2767,7 +2605,7 @@ const repriced = (s: Session): Session => {
 	};
 };
 
-test("a session priced incompletely is sent again once per new token-max, keeping its stop's review, rules, and tokens", async () => {
+test("a session priced incompletely is sent again once per new token-max, keeping its stop's review and rules", async () => {
 	const env = home();
 	const root = checkout();
 	const start = Date.parse("2026-11-06T10:00:00Z");
@@ -2781,20 +2619,6 @@ test("a session priced incompletely is sent again once per new token-max, keepin
 	};
 	queue({ ...review, pull: "https://github.com/acme/proj/pull/7" }, env);
 	queue({ ...stopped(root), session: "stuck" }, env);
-	const end = Date.parse("2026-11-06T11:00:00Z");
-	queue(
-		{
-			harness: "agy",
-			session: "advisor",
-			cwd: root,
-			start,
-			pull: "https://github.com/acme/proj/pull/7",
-			branch: "quest/m0/a",
-			role: "advising",
-			untracked: { model: "unknown-model", effort: "high", end, input: 9, output: 2, cached: 0 },
-		},
-		env,
-	);
 	queue({ ...stopped(root), session: "exact" }, env);
 	const files = { rev: [transcript()], stuck: [transcript()], exact: [transcript()] };
 	const at = (id: keyof typeof files, tail = "kix-review/1") => session(id, tail, { files: files[id] });
@@ -2814,19 +2638,17 @@ test("a session priced incompletely is sent again once per new token-max, keepin
 			.map((r) => [r.session, r.catalogRevision, r.models.map((m) => m.unpricedCodes)])
 			.sort(),
 	).toEqual([
-		["advisor", undefined, [undefined]],
 		["exact", undefined, [undefined]],
 		["rev", OLD_CATALOG, [["missing_catalog_rate"]]],
 		["stuck", OLD_CATALOG, [["missing_catalog_rate"]]],
 	]);
 	// The exact session needs nothing; every incomplete one keeps its whole stop and the token-max that priced it.
 	const kept = rememberedFiles(env);
-	expect([...kept.keys()].sort()).toEqual(["advisor", "rev", "stuck"]);
+	expect([...kept.keys()].sort()).toEqual(["rev", "stuck"]);
 	expect(kept.get("rev")).toMatchObject({
 		incomplete: "0.1.0",
 		pending: { reviewed: { pull: "https://github.com/acme/proj/pull/7", branch: "quest/m0/a", role: "reviewing" } },
 	});
-	expect(kept.get("advisor")!.pending.untracked).toMatchObject({ model: "unknown-model", input: 9 });
 	for (const each of kept.values()) {
 		expect(each.pending.rules).toBeString();
 		expect(each.pending.read).toBeNumber();
@@ -2843,16 +2665,14 @@ test("a session priced incompletely is sent again once per new token-max, keepin
 	upgraded.deps.pricingKey = () => "0.2.0";
 	await sendPass(upgraded.deps);
 	expect(sent(upgraded).sort()).toEqual([
-		["advisor", "advising", [7], expect.any(Number), false],
 		["rev", "reviewing", [7], 3, true],
 		["stuck", "implementing", [7], 0, false],
 	]);
 	expect(upgraded.windows).toEqual([new Date(start)]);
 	expect(pending(env)).toEqual([]);
 	const after = rememberedFiles(env);
-	expect([...after.keys()].sort()).toEqual(["advisor", "stuck"]);
+	expect([...after.keys()].sort()).toEqual(["stuck"]);
 	expect(after.get("stuck")).toMatchObject({ incomplete: "0.2.0" });
-	expect({ ...after.get("advisor")!.pending, queued: "" }).toEqual({ ...kept.get("advisor")!.pending, queued: "" });
 
 	// Still incomplete under it, they are not retried on every pass.
 	const again = sender(env, 200, fresh);

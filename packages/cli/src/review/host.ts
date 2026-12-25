@@ -57,7 +57,7 @@ export const reviewersOutput = s.object({ reviewers: s.array(model), harnesses: 
 
 /** `error` as the state a reviewer host reads. */
 function unavailable(error: ReviewerUnavailableError): Unavailable {
-	const harness = error.harness as ReviewHarness;
+	const { harness } = error;
 	if (error instanceof ReviewLimitError) {
 		const resets = error.until === null ? null : new Date(error.until).toISOString().replace(/\.\d{3}Z$/, "Z");
 		return { harness, state: "limited", model: error.model, resets, error: error.message };

@@ -115,12 +115,6 @@ flush takes over what it infers, so a session from the runner's review checkout 
 fork's included, and sent on the fork itself for a fork's own PR, as is a sub-agent it starts anywhere in that checkout. A round that recorded on no PR is sent on a PR its branch heads in the checkout's own repository, never
 on a stranger fork's of the same name.
 
-A verified 0-token `agy` quota rejection is not queued. On macOS an `agy` turn's transcript goes with its temporary home, so its
-queue entry carries token-max's price, read before that home is removed. A flush sends it only where token-max lists no
-transcript for the session, so none counts twice. The price token-max gave a session waiting for its PR is kept the same way,
-so a later resend holds it once the transcript is pruned. With neither, the record holds the tokens the turn reported at zero cost,
-marked incomplete, since only token-max prices a session. The flush keeps such a session until a PR opens on its branch.
-
 A flush checks `GET /ingest/repositories` before pricing sessions with token-max.
 It drops uncovered groups and reports each once. A transient lookup failure
 keeps records queued.

@@ -3,17 +3,7 @@ import { expect, test } from "bun:test";
 import { ReviewLimitError } from "../src/review/errors";
 import { claude } from "../src/review/harnesses/claude";
 import { codex } from "../src/review/harnesses/codex";
-import {
-	AGY_LIMIT,
-	agyReset,
-	agyRetry,
-	CAPACITY,
-	codexReset,
-	EXHAUSTED,
-	LIMIT,
-	RATE_LIMITED,
-	retryAfter,
-} from "../src/review/limit";
+import { CAPACITY, codexReset, EXHAUSTED, LIMIT, RATE_LIMITED, retryAfter } from "../src/review/limit";
 
 test("usage limits and spent balances match, and other limits do not", () => {
 	for (const message of [
@@ -100,39 +90,6 @@ test("a CLIProxyAPI cooldown's reset_time is read as a delay from now, quoted or
 	expect(codexReset('Try again at 3:15 PM. {"reset_time":"65h14m10s"}', now)).toBe(
 		codexReset("Try again at 3:15 PM.", now),
 	);
-});
-
-test("Antigravity's quota reads from its API error: the reset's timestamp, else its delay from now", () => {
-	const now = new Date(Date.UTC(2026, 10, 3, 9, 0));
-	const quota = (metadata: string) =>
-		"Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/" +
-		`google.rpc.ErrorInfo domain:cloudcode-pa.googleapis.com metadata:map[${metadata}] reason:QUOTA_EXHAUSTED]]`;
-	expect(AGY_LIMIT.test(quota(""))).toBe(true);
-	expect(AGY_LIMIT.test("Error 400, Message: Request contains an invalid argument., Status: INVALID_ARGUMENT")).toBe(
-		false,
-	);
-	expect(agyReset(quota("quotaResetDelay:3600s quotaResetTimeStamp:2026-11-04T00:00:00Z"), now)).toBe(
-		Date.UTC(2026, 10, 4),
-	);
-	expect(agyReset(quota("quotaResetDelay:1h30m0.5s"), now)).toBe(now.getTime() + 5_400_500);
-	// A throttle names a retry delay instead.
-	expect(agyReset("Status: RESOURCE_EXHAUSTED, Details: [map[retryDelay:42s]]", now)).toBe(now.getTime() + 42_000);
-	// Only a throttle's delay is a retry; a spent quota waits for its reset.
-	expect(agyRetry("Status: RESOURCE_EXHAUSTED, Details: [map[retryDelay:1.5s]]", now)).toBe(now.getTime() + 1_500);
-	expect(agyRetry(quota("retryDelay:1s quotaResetDelay:3600s"), now)).toBeNull();
-	expect(agyRetry(quota("retryDelay:1s"), now)).toBeNull();
-	expect(agyRetry("Individual quota reached. retryDelay:1s Resets in 1h.", now)).toBeNull();
-	expect(agyRetry("Status: RESOURCE_EXHAUSTED", now)).toBeNull();
-	expect(agyReset(quota("quotaResetTimeStamp:soon"), now)).toBeNull();
-	expect(agyReset(quota(""), now)).toBeNull();
-});
-
-test("Antigravity's subscription quota is a limit, which resets its delay from now", () => {
-	const now = new Date(Date.UTC(2026, 10, 3, 9, 0));
-	const message =
-		"Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 54h23m13s.";
-	expect(AGY_LIMIT.test(message)).toBe(true);
-	expect(agyReset(message, now)).toBe(now.getTime() + (54 * 3600 + 23 * 60 + 13) * 1000);
 });
 
 test("an OpenAI-style rate limit matches with its retry-after, and a bare retried 429 does not", () => {

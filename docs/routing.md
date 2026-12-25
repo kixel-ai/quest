@@ -2,7 +2,9 @@
 
 `quest` ranks the harnesses, models, and efforts that write work of each size,
 the same for every repository unless its `AGENTS.md` names others. Claude Opus
-5.6 leads every code size, followed by Codex Astra and then Antigravity's Neon.
+5.6 leads every code size, followed by Codex Astra and then Antigravity's Neon,
+which only writes: Claude Code and Codex alone run [`quest review`](review.md), so while
+either is at its usage limit a PR that needs two reviewers waits for the reset.
 
 | Size | Writers, in order |
 |---|---|

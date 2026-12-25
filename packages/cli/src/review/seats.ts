@@ -407,7 +407,7 @@ async function reviewWith(
 		};
 	}
 
-	const cli = await prepare(harness, root, shared.env, shared.signal, picked.model);
+	const cli = await prepare(harness, root, shared.env, shared.signal);
 	await shared.ready();
 
 	const replySchema = schema(earlier.length, shared.contributor !== null);
@@ -426,11 +426,6 @@ async function reviewWith(
 		...(cli.codexRoute && { codexRoute: cli.codexRoute }),
 		readable,
 		trusted: shared.trusted,
-		...(cli.reviewer.isolated && {
-			head: change.head,
-			ranges: [],
-			isolatedDir: {},
-		}),
 	};
 
 	// Every round runs in a fresh CLI session, queued for a records flush whatever its turns end in, since each spent
@@ -488,23 +483,12 @@ async function reviewWith(
 			opening,
 			earlier,
 			contributor: shared.contributor !== null,
-			opened: (id, tokens, captured) =>
+			opened: (id) =>
 				shared.queued({
 					harness,
 					session: id,
 					start: started,
 					role: "reviewing",
-					...(harness === "agy" && {
-						untracked: {
-							model: picked.model,
-							effort: picked.effort,
-							input: tokens.reduce((sum, u) => sum + u.input, 0),
-							cached: tokens.reduce((sum, u) => sum + u.cached, 0),
-							output: tokens.reduce((sum, u) => sum + u.output, 0),
-							end: Math.max(started, Date.now()),
-							...(captured && { captured }),
-						},
-					}),
 					...(routing && { routing }),
 				}),
 			retryBudget,

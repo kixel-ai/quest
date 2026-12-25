@@ -108,41 +108,9 @@ function proxyReset(message: string, now: Date): number | null {
 	return ms === null ? null : now.getTime() + ms;
 }
 
-/**
- * Antigravity's failure for a spent quota or a throttled account, as its Go harness renders a Google API error:
- * `Error 429, Message: ..., Status: RESOURCE_EXHAUSTED, Details: [... reason:QUOTA_EXHAUSTED]`, or as a subscription's
- * `Individual quota reached. ... Resets in 54h23m13s.`
- */
-export const AGY_LIMIT =
-	/\breason:QUOTA_EXHAUSTED\b|\bStatus: RESOURCE_EXHAUSTED\b|\bError 429,|\bIndividual quota reached\b/;
-
 /** A Go duration such as `1h2m3.5s`, as the error's details print one. */
 const GO_DURATION = new RegExp(`^${GO_DURATION_PART}+$`);
 const GO_UNITS: Record<string, number> = { ns: 1e-6, us: 1e-3, µs: 1e-3, ms: 1, s: 1_000, m: 60_000, h: 3_600_000 };
-
-/**
- * When an Antigravity quota resets, in epoch milliseconds: the error's `quotaResetTimeStamp`, else `now` plus its
- * `quotaResetDelay`, a throttle's `retryDelay`, or a subscription quota's `Resets in`, or null when it names none.
- */
-export function agyReset(message: string, now: Date): number | null {
-	const stamp = Date.parse(/\bquotaResetTimeStamp:([^\s\]]+)/.exec(message)?.[1] ?? "");
-	if (!Number.isNaN(stamp)) return stamp;
-	const delay = new RegExp(`\\b(?:quotaResetDelay:|retryDelay:|Resets in )(${GO_DURATION_PART}+)`).exec(message)?.[1];
-	const ms = delay === undefined ? null : goDuration(delay);
-	return ms === null ? null : now.getTime() + ms;
-}
-
-/**
- * When an Antigravity throttle lets the same turn run again, in epoch milliseconds: `now` plus a `retryDelay` that comes
- * with no spent quota (`QUOTA_EXHAUSTED`, a quota reset, or a subscription's `Individual quota reached`), or null.
- */
-export function agyRetry(message: string, now: Date): number | null {
-	if (/\breason:QUOTA_EXHAUSTED\b|\bquotaReset(?:Delay|TimeStamp):|\bIndividual quota reached\b/.test(message))
-		return null;
-	const delay = new RegExp(`\\bretryDelay:(${GO_DURATION_PART}+)`).exec(message)?.[1];
-	const ms = delay === undefined ? null : goDuration(delay);
-	return ms === null ? null : now.getTime() + ms;
-}
 
 /** A Go duration in milliseconds, or null when `delay` is not one. */
 function goDuration(delay: string): number | null {

@@ -9,7 +9,7 @@ import { ReviewerUnavailableError } from "../src/review/errors";
 import { review } from "../src/review/review";
 import { sessionFile } from "../src/review/state";
 import { onTestEnd, pipeReceipt, tempDir } from "./fixture";
-import { at, CLAUDE_LOGGED_OUT, effortOf, fakes, git, quest, setup, without, write } from "./review-fakes";
+import { at, CLAUDE_LOGGED_OUT, effortOf, fakes, git, quest, setup, write } from "./review-fakes";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -139,8 +139,7 @@ fakes(
 		const s = setup();
 		write(dirname(s.repo), ".codex/config.toml", GATEWAY_CONFIG);
 		stubEnv("FAKE_UNREACHABLE", "1");
-		stubEnv("FAKE_FAILS", "codex,agy");
-		stubEnv("FAKE_OFFLINE", "1");
+		stubEnv("FAKE_FAILS", "codex");
 		const queued: { harness: string; session: string }[] = [];
 		// No other Codex model can take the seat, so the level's two seats cannot be filled.
 		await expect(
@@ -205,7 +204,6 @@ fakes(
 
 fakes("a carried Codex provider whose key variable is unset fails its seat before Codex runs", async () => {
 	const s = setup();
-	without(s, "agy");
 	write(
 		dirname(s.repo),
 		".codex/config.toml",
@@ -331,7 +329,6 @@ test.each([
 
 fakes("a gateway that rejects Codex's key names the key and the gateway", async () => {
 	const s = setup();
-	without(s, "agy");
 	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
 	stubEnv("CODEX_API_KEY", "gateway-key");
 	stubEnv("FAKE_REJECTED", "turn");
@@ -339,7 +336,6 @@ fakes("a gateway that rejects Codex's key names the key and the gateway", async 
 	stubEnv("FAKE_FAILS", "codex");
 	const result = await quest("--root", s.repo, "review");
 	expect(result.code).toBe(3);
-	expect(result.stderr).toContain("gemini-4-neon medium (agy is not installed");
 	expect(result.stderr).toContain(
 		"codex rejected CODEX_API_KEY through OPENAI_BASE_URL; replace it, or run `codex login`",
 	);

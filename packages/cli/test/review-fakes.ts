@@ -1,18 +1,7 @@
 import { test } from "bun:test";
 // The fake Codex and Claude Code CLIs and the fixture clone the review tests run them in.
 import { execFileSync } from "node:child_process";
-import {
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	readdirSync,
-	readFileSync,
-	realpathSync,
-	rmSync,
-	symlinkSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
 import type { Output } from "../src/commands/cli";
@@ -26,15 +15,6 @@ export const KIXEL = "https://kixel.example";
 
 /** The fake CLIs are shebang scripts found on a POSIX PATH, which Windows cannot run. */
 export const fakes = test.skipIf(process.platform === "win32");
-
-/** Whether the temporary directory matches names case-insensitively, as macOS's default volume does. */
-export const caseInsensitive = existsSync(realpathSync(tmpdir()).toUpperCase());
-
-/**
- * A fake-CLI test that runs agy, which quest refuses where names match case-insensitively, and on macOS runs under
- * Seatbelt, which starts no fake script.
- */
-export const agyFakes = test.skipIf(process.platform === "win32" || process.platform === "darwin" || caseInsensitive);
 
 export const FINDING = {
 	file: "src/lib.ts",
@@ -116,7 +96,7 @@ const logged = (call) => {
  * names. FAKE_LIMITED fails a turn on the account's usage limit with the real
  * CLI's error, naming its reset unless set to `unknown`; Codex's `retried`
  * gives up on a 429, then sleeps through a routed pool's Retry-After, and `retried-reset` names its UTC reset;
- * its `tpm` fails each turn on a TPM rate limit that lifts in 0.05s, `tpm-once` only the first. Antigravity's `individual` fails on a subscription's quota, and `throttle` on a throttle lifting in 0.05s. FAKE_UNREACHABLE has Codex's provider refuse
+ * its `tpm` fails each turn on a TPM rate limit that lifts in 0.05s, `tpm-once` only the first. FAKE_UNREACHABLE has Codex's provider refuse
  * connections, failing the turn once its retries are bounded. FAKE_FAILS limits FAKE_LOGGED_OUT, FAKE_REJECTED, and
  * FAKE_LIMITED to the harnesses and models it lists, comma-separated, so one
  * reviewer fails while the next runs. FAKE_REPLY replaces the
@@ -395,97 +375,6 @@ if (argv[1] === "review") {
 	event({ type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 80, output_tokens: 7 } });
 }
 `,
-	// Antigravity's print mode, which quest runs as the backup reviewer: the prompt is one stream-json line on stdin,
-	// and the turn's directory is logged as it stood, since quest removes it after the turn.
-	agy: `
-const fs = require("node:fs");
-const path = require("node:path");
-const { pathToFileURL } = require("node:url");${LOG}
-const argv = process.argv.slice(2);
-// FAKE_AGY_VERSION stands for an install too old for quest to confine.
-if (argv[0] === "--version") {
-	console.log(process.env.FAKE_AGY_VERSION ?? "1.5.18");
-	process.exit(0);
-}
-const raw = fs.readFileSync(0, "utf8");
-const stdin = raw ? JSON.parse(raw).message.content : "";
-const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(CLAUDE|CODEX|ANTHROPIC|ANTIGRAVITY|AGY|SSH_|FAKE_HOST|PATH$)/.test(k)));
-const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
-	entry.isDirectory() ? walk(path.join(dir, entry.name)).map((name) => entry.name + "/" + name) : [entry.name]);
-const workspace = argv[0] === "models" ? null : Object.fromEntries(walk("..").map((name) => [name, fs.readFileSync(path.join("..", name), "utf8")]));
-logged({ argv, stdin, env, cwd: process.cwd(), workspace });
-const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : undefined;
-const only = process.env.FAKE_FAILS?.split(",");
-const fake = (name) => (!only || only.includes("agy") || only.includes(model) ? process.env[name] : undefined);
-if (argv[0] === "models") {
-	if (fake("FAKE_OFFLINE")) {
-		console.log("Error: dial tcp: connection refused");
-		process.exit(1);
-	}
-	if (fake("FAKE_LOGGED_OUT")) {
-		console.log("Error: Please sign in to view available models. Launch the CLI without arguments to sign in.");
-		process.exit(1);
-	}
-	console.log("gemini-4-neon-high\tGemini 4 Neon (High)");
-	process.exit(0);
-}
-const resumeAt = argv.indexOf("--resume");
-const conversation = resumeAt >= 0 ? process.env.FAKE_REPAIR_SESSION ?? argv[resumeAt + 1] : "conversation-1";
-const event = (value) => console.log(JSON.stringify(value));
-const result = (fields, ...steps) => {
-	const dir = path.dirname(process.cwd());
-	const reads = process.env.FAKE_AGY_READS ? JSON.parse(process.env.FAKE_AGY_READS) : [];
-	let stepIndex = 1;
-	for (const read of reads) {
-		const target = path.isAbsolute(read.path) ? read.path : path.join(dir, read.path);
-		event({
-			event: "step_update",
-			step_update: {
-				conversation_id: conversation,
-				step_index: stepIndex++,
-				tool_name: "read_file",
-				state: read.state,
-				tool_info: { parameters: { Path: read.uri ? pathToFileURL(target).href : target } },
-			},
-		});
-	}
-	for (const step of steps)
-		event({ event: "step_update", step_update: { conversation_id: conversation, step_index: stepIndex++, state: "DONE", usage: step } });
-	event({ event: "result", result: { conversation_id: conversation, status: "SUCCESS", response: "", ...fields } });
-};
-const fail = (error) => {
-	result({ status: "ERROR", error });
-	console.error("error: " + error);
-	process.exit(1);
-};
-event({ event: "init", conversation_id: conversation });
-if (fake("FAKE_REJECTED")) fail("authentication failed or timed out");
-// Antigravity alone crashes before its result, whatever FAKE_FAILS names.
-if (process.env.FAKE_AGY_CRASH) process.exit(1);
-if (fake("FAKE_LIMITED") === "throttle") fail("Error 429, Message: Resource has been exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[retryDelay:0.05s]]");
-if (fake("FAKE_LIMITED") === "individual") fail("Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 54h23m13s.");
-if (fake("FAKE_LIMITED")) fail("Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[metadata:map[quotaResetTimeStamp:2030-03-17T17:46:40Z] reason:QUOTA_EXHAUSTED]]");
-// A turn that prints an event and ends with no result: FAKE_NO_RESULT is an exit status, or a signal's name.
-const endsWithoutResult = () => {
-	const how = fake("FAKE_NO_RESULT");
-	if (how === undefined) return;
-	if (/^SIG/.test(how)) process.kill(process.pid, how);
-	else process.exit(Number(how));
-};
-const noResultOnce = fake("FAKE_NO_RESULT_ONCE");
-if (fake("FAKE_NO_RESULT") && (!noResultOnce || !fs.existsSync(noResultOnce))) {
-	if (noResultOnce) fs.writeFileSync(noResultOnce, "failed");
-	endsWithoutResult();
-}
-// A turn cut off after one model step, as by a dropped connection.
-if (fake("FAKE_CUT")) {
-	event({ event: "step_update", step_update: { conversation_id: conversation, step_index: 1, state: "DONE", usage: { input_tokens: 300, output_tokens: 20, cache_read_tokens: 0 } } });
-	process.exit(1);
-}
-${REPLY}
-const out = stdin.includes("<validation-error>") ? reply : (process.env.FAKE_AGY_REPLY ?? reply);
-result({ response: out + "\\n", structured_output: JSON.parse(out) }, { input_tokens: 600, output_tokens: 90, cache_read_tokens: 400 });
-`,
 };
 
 /** Without Git's background maintenance, whose lock file comes and goes while a test lists files. */
@@ -522,8 +411,6 @@ export interface Call {
 	readable?: Record<string, string> | undefined;
 	/** The checkout's `src/lib.ts` as a Claude Code turn read it, if any. */
 	lib?: string;
-	/** The files of an Antigravity turn's directory, beside and in its working directory, as it ran. */
-	workspace?: Record<string, string> | null;
 }
 
 /** Credentials and routes the running session may hold, cleared so each test sets its own. */
@@ -642,12 +529,7 @@ export function setup(
 		"FAKE_HANG_READY",
 		"FAKE_CONFIG_WARNING",
 		"FAKE_DISPOSITION",
-		"FAKE_OFFLINE",
-		"FAKE_CUT",
 		"FAKE_NO_RESULT_ONCE",
-		"FAKE_AGY_CRASH",
-		"ANTIGRAVITY_CONVERSATION_ID",
-		"QUEST_PROVIDER_QUOTA_PATH",
 	]) {
 		stubEnv(name, undefined);
 	}

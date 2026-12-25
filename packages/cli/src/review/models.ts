@@ -38,7 +38,7 @@ export interface ReviewModel extends Model {
 export const DEFAULT_SIZE: Size = "M";
 
 const opus = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-opus-5-6", effort });
-const neon = (effort: string): ReviewModel => ({ harness: "agy", model: "gemini-4-neon", effort });
+const neon = (effort: string): Model => ({ harness: "agy", model: "gemini-4-neon", effort });
 const astra = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-6.3-astra", effort });
 
 /**
@@ -88,18 +88,18 @@ export interface Ladder<T extends Model = Model> {
 /**
  * The review ladder. A writer's XS or S PR seats Opus alone, since Astra there cost 8× as much per fix and most of its
  * findings were refuted; {@link reviewLadder} seats two on a guarded one. M and up seat two reviewers of different
- * families, Codex and Claude. The models past the seats are backups for one that cannot run (missing, logged out, or at
- * its usage limit); fewer runnable models than seats is an outage. M upgrades the cheaper Opus seat to `high` (`xhigh`
- * `/code-review` runs burned disproportionate quota), Astra stays one rung leaner on L/XL where `high`/`xhigh` reviews
- * cost 5–10× Opus per subscription dollar without cutting escapes, and Neon backup stays at `medium` where `high` burned
- * 10–15× Opus with ~20% escapes. Most of Sonnet's findings were refuted, so it never reviews.
+ * families, Codex and Claude. A model past the seats backs up one that cannot run (missing, logged out, or at its
+ * usage limit), so Astra covers for Opus on a single seat; fewer runnable models than seats is an outage, so two seats
+ * wait until both families can run. M upgrades the cheaper Opus seat to `high` (`xhigh` `/code-review` runs burned
+ * disproportionate quota), and Astra stays one rung leaner on L/XL where `high`/`xhigh` reviews cost 5–10× Opus per
+ * subscription dollar without cutting escapes. Most of Sonnet's findings were refuted, so it never reviews.
  */
 export const REVIEWS: Record<Size, Ladder<ReviewModel>> = {
-	XS: { seats: 1, models: [opus("medium"), astra("medium"), neon("medium")] },
-	S: { seats: 1, models: [opus("medium"), astra("medium"), neon("medium")] },
-	M: { seats: 2, models: [astra("medium"), opus("high"), neon("medium")] },
-	L: { seats: 2, models: [astra("medium"), opus("high"), neon("medium")] },
-	XL: { seats: 2, models: [astra("high"), opus("high"), neon("medium")] },
+	XS: { seats: 1, models: [opus("medium"), astra("medium")] },
+	S: { seats: 1, models: [opus("medium"), astra("medium")] },
+	M: { seats: 2, models: [astra("medium"), opus("high")] },
+	L: { seats: 2, models: [astra("medium"), opus("high")] },
+	XL: { seats: 2, models: [astra("high"), opus("high")] },
 };
 
 /** `level`'s ladder, seating two when `guarded`: a contributor's PR, or a change to a protected path or the code owners. */

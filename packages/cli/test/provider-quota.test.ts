@@ -1,29 +1,17 @@
-import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
-import { ReviewLimitError, ReviewOutageError } from "../src/review/errors";
-import { review } from "../src/review/review";
 import {
-	localQuotaLimit,
-	observedQuotaPath,
 	PROVIDER_QUOTA_PATH_ENV,
 	providerQuotaPath,
 	readProviderQuota,
-	recordObservedLimit,
 	SNAPSHOT_TTL_MS,
 } from "../src/telemetry/provider-quota";
 import { tempDir } from "./fixture";
-import { agyFakes, fakes, setup } from "./review-fakes";
-
-afterEach(() => {
-	unstubAllEnvs();
-});
 
 const NOW = Date.parse("2026-12-17T12:00:00.000Z");
 const FUTURE = "2026-12-18T00:00:00.000Z";
-const LATER = "2026-12-19T00:00:00.000Z";
 const PAST = "2026-12-17T11:59:59.000Z";
 
 function writeSnapshot(path: string, value: unknown): void {
@@ -39,9 +27,6 @@ test("providerQuotaPath defaults under XDG_STATE_HOME or homedir and honors QUES
 			[PROVIDER_QUOTA_PATH_ENV]: " /tmp/custom/quota.json ",
 		}),
 	).toBe("/tmp/custom/quota.json");
-	expect(observedQuotaPath({ XDG_STATE_HOME: "/tmp/state" })).toBe(
-		join("/tmp/state", "quest", "provider-quota-observed.json"),
-	);
 });
 
 test("missing, unreadable, malformed, or stale snapshots are treated as unknown", () => {
@@ -52,7 +37,6 @@ test("missing, unreadable, malformed, or stale snapshots are treated as unknown"
 
 	// Missing
 	expect(readProviderQuota(env, NOW)).toEqual({});
-	expect(localQuotaLimit("agy", "gemini-4-neon", env, NOW)).toBeNull();
 
 	// Unreadable (path is a directory)
 	const dirPath = join(dir, "not-a-file");
@@ -75,7 +59,6 @@ test("missing, unreadable, malformed, or stale snapshots are treated as unknown"
 		providers: { agy: { remainingPercent: 0, resetsAt: FUTURE } },
 	});
 	expect(readProviderQuota(env, NOW)).toEqual({});
-	expect(localQuotaLimit("agy", "gemini-4-neon", env, NOW)).toBeNull();
 
 	// Boundary (exactly at TTL) is still fresh
 	writeSnapshot(file, {
@@ -156,225 +139,4 @@ test("snapshot parsing drops invalid entries, canonicalizes models, and omits ex
 			updatedAt: new Date(NOW - 60_000).toISOString(),
 		},
 	});
-	expect(localQuotaLimit("agy", "gemini-4-neon", env, NOW)).toEqual({ until: Date.parse(FUTURE) });
-	expect(localQuotaLimit("agy", "other-model", env, NOW)).toBeNull();
-});
-
-test("observed-429 cache persists explicit future resets, ignores past/invalid ones, and merges with snapshots", () => {
-	const dir = tempDir();
-	const env = { XDG_STATE_HOME: dir };
-	const snapFile = providerQuotaPath(env);
-
-	// Past or equal resetsAt is ignored and writes nothing.
-	expect(recordObservedLimit("agy", "gemini-4-neon", NOW, env, NOW)).toBe(false);
-	expect(recordObservedLimit("agy", "gemini-4-neon", Date.parse(PAST), env, NOW)).toBe(false);
-	expect(recordObservedLimit("agy", "gemini-4-neon", Number.NaN, env, NOW)).toBe(false);
-	expect(existsSync(observedQuotaPath(env))).toBe(false);
-
-	// Explicit future resetsAt is persisted (mode 0600 on Unix) and surfaces in readProviderQuota + localQuotaLimit.
-	expect(recordObservedLimit("agy", "Gemini 4 Neon", Date.parse(FUTURE), env, NOW)).toBe(true);
-	if (process.platform !== "win32") {
-		expect(statSync(observedQuotaPath(env)).mode & 0o777).toBe(0o600);
-	}
-	expect(JSON.parse(readFileSync(observedQuotaPath(env), "utf8"))).toEqual({
-		limits: [
-			{
-				harness: "agy",
-				model: "gemini-4-neon",
-				resetsAt: FUTURE,
-				observedAt: new Date(NOW).toISOString(),
-			},
-		],
-	});
-	expect(readProviderQuota(env, NOW)).toEqual({
-		agy: {
-			remainingPercent: 0,
-			resetsAt: FUTURE,
-			models: {
-				"gemini-4-neon": { remainingPercent: 0, resetsAt: FUTURE },
-			},
-			updatedAt: new Date(NOW).toISOString(),
-		},
-	});
-	expect(localQuotaLimit("agy", "gemini-4-neon", env, NOW)).toEqual({ until: Date.parse(FUTURE) });
-	// An observed 429 on one model does not block a different unlisted model.
-	expect(localQuotaLimit("agy", "gemini-4-other", env, NOW)).toBeNull();
-
-	// Once resetsAt arrives, the observed entry expires automatically.
-	expect(readProviderQuota(env, Date.parse(FUTURE))).toEqual({});
-	expect(localQuotaLimit("agy", "gemini-4-neon", env, Date.parse(FUTURE))).toBeNull();
-
-	// A newer observed 429 overrides the model entry while preserving the snapshot's provider-level reading.
-	writeSnapshot(snapFile, {
-		updatedAt: new Date(NOW - 5 * 60_000).toISOString(),
-		providers: {
-			agy: {
-				remainingPercent: 60,
-				resetsAt: LATER,
-				models: {
-					"gemini-4-neon": { remainingPercent: 60, resetsAt: LATER },
-				},
-			},
-		},
-	});
-	expect(readProviderQuota(env, NOW)).toEqual({
-		agy: {
-			remainingPercent: 60,
-			resetsAt: LATER,
-			models: {
-				"gemini-4-neon": { remainingPercent: 0, resetsAt: FUTURE },
-			},
-			updatedAt: new Date(NOW).toISOString(),
-		},
-	});
-	expect(localQuotaLimit("agy", "gemini-4-neon", env, NOW)).toEqual({ until: Date.parse(FUTURE) });
-
-	// A newer snapshot polled AFTER the 429 reporting positive headroom for that model supersedes it.
-	writeSnapshot(snapFile, {
-		updatedAt: new Date(NOW + 60_000).toISOString(),
-		providers: {
-			agy: {
-				remainingPercent: 85,
-				resetsAt: LATER,
-				models: {
-					"gemini-4-neon": { remainingPercent: 85, resetsAt: LATER },
-				},
-			},
-		},
-	});
-	expect(readProviderQuota(env, NOW + 2 * 60_000)).toEqual({
-		agy: {
-			remainingPercent: 85,
-			resetsAt: LATER,
-			models: {
-				"gemini-4-neon": { remainingPercent: 85, resetsAt: LATER },
-			},
-			updatedAt: new Date(NOW + 60_000).toISOString(),
-		},
-	});
-	expect(localQuotaLimit("agy", "gemini-4-neon", env, NOW + 2 * 60_000)).toBeNull();
-
-	// A newer provider-only snapshot (no models map) reporting positive headroom also clears an older observed 429.
-	writeSnapshot(snapFile, {
-		updatedAt: new Date(NOW + 60_000).toISOString(),
-		providers: {
-			agy: { remainingPercent: 90, resetsAt: LATER },
-		},
-	});
-	expect(readProviderQuota(env, NOW + 2 * 60_000)).toEqual({
-		agy: {
-			remainingPercent: 90,
-			resetsAt: LATER,
-			updatedAt: new Date(NOW + 60_000).toISOString(),
-		},
-	});
-	expect(localQuotaLimit("agy", "gemini-4-neon", env, NOW + 2 * 60_000)).toBeNull();
-});
-
-test("localQuotaLimit handles fresh 0% snapshots without resetsAt and model overrides", () => {
-	const dir = tempDir();
-	const env = { XDG_STATE_HOME: dir };
-	const file = providerQuotaPath(env);
-	mkdirSync(join(dir, "quest"), { recursive: true });
-
-	// Fresh snapshot at 0% without resetsAt still short-circuits within TTL.
-	writeSnapshot(file, {
-		updatedAt: new Date(NOW - 5 * 60_000).toISOString(),
-		providers: {
-			agy: { remainingPercent: 0 },
-		},
-	});
-	expect(localQuotaLimit("agy", "gemini-4-neon", env, NOW)).toEqual({ until: null });
-
-	// Positive model entry overrides provider-level 0%.
-	writeSnapshot(file, {
-		updatedAt: new Date(NOW - 5 * 60_000).toISOString(),
-		providers: {
-			agy: {
-				remainingPercent: 0,
-				resetsAt: FUTURE,
-				models: {
-					"gemini-4-neon": { remainingPercent: 25, resetsAt: FUTURE },
-				},
-			},
-		},
-	});
-	expect(localQuotaLimit("agy", "gemini-4-neon", env, NOW)).toBeNull();
-	expect(localQuotaLimit("agy", "unlisted-model", env, NOW)).toEqual({ until: Date.parse(FUTURE) });
-});
-
-fakes("quest review skips exhausted local agy backup reviewer without spawning agy", async () => {
-	const s = setup(null);
-	const resets = "2030-03-17T17:46:40Z";
-	const snapshot = join(s.bin, "..", "provider-quota.json");
-	writeSnapshot(snapshot, {
-		updatedAt: new Date().toISOString(),
-		providers: {
-			agy: {
-				remainingPercent: 0,
-				resetsAt: resets,
-				models: {
-					"gemini-4-neon": { remainingPercent: 0, resetsAt: resets },
-				},
-			},
-		},
-	});
-	stubEnv(PROVIDER_QUOTA_PATH_ENV, snapshot);
-
-	// Direct --harness agy short-circuits immediately with ReviewLimitError preserving resetsAt.
-	const direct = await review({ root: s.repo, harness: "agy" }, { env: process.env, queue: () => {} }).catch(
-		(error: unknown) => error,
-	);
-	expect(direct).toBeInstanceOf(ReviewLimitError);
-	expect((direct as ReviewLimitError).until).toBe(Date.parse(resets));
-	expect(s.calls()).toEqual([]);
-
-	// When Claude is limited, backup Neon short-circuits immediately into ReviewOutageError without running agy.
-	stubEnv("FAKE_FAILS", "claude-opus-5-6");
-	stubEnv("FAKE_LIMITED", "unknown");
-	const outage = await review({ root: s.repo }, { env: process.env, queue: () => {} }).catch((error: unknown) => error);
-	expect(outage).toBeInstanceOf(ReviewOutageError);
-	expect((outage as ReviewOutageError).skipped).toContainEqual(
-		expect.objectContaining({
-			harness: "agy",
-			model: "gemini-4-neon",
-			reason: `usage limit, resets ${resets}`,
-		}),
-	);
-	expect(s.calls().some((call) => call.argv.includes("models") || call.argv.includes("--agent"))).toBe(false);
-});
-
-agyFakes("a live agy backup review 429 persists observed quota so the next run skips agy instantly", async () => {
-	const s = setup(null);
-	stubEnv("FAKE_FAILS", "claude-opus-5-6,gemini-4-neon");
-	stubEnv("FAKE_LIMITED", "1");
-
-	// First run hits live agy 429 (with explicit quotaResetTimeStamp: 2030-03-17T17:46:40Z) and caches it.
-	const first = await review({ root: s.repo }, { env: process.env, queue: () => {} }).catch((error: unknown) => error);
-	expect(first).toBeInstanceOf(ReviewOutageError);
-	const agyCallsAfterFirst = s
-		.calls()
-		.filter((call) => call.argv[0] === "models" || call.argv.includes("--agent")).length;
-	expect(agyCallsAfterFirst).toBeGreaterThan(0);
-
-	expect(readProviderQuota(process.env)).toMatchObject({
-		agy: {
-			remainingPercent: 0,
-			resetsAt: "2030-03-17T17:46:40.000Z",
-			models: {
-				"gemini-4-neon": { remainingPercent: 0, resetsAt: "2030-03-17T17:46:40.000Z" },
-			},
-		},
-	});
-
-	// Second run short-circuits immediately without spawning agy again.
-	const second = await review({ root: s.repo, harness: "agy" }, { env: process.env, queue: () => {} }).catch(
-		(error: unknown) => error,
-	);
-	expect(second).toBeInstanceOf(ReviewLimitError);
-	expect((second as ReviewLimitError).until).toBe(Date.parse("2030-03-17T17:46:40Z"));
-	const agyCallsAfterSecond = s
-		.calls()
-		.filter((call) => call.argv[0] === "models" || call.argv.includes("--agent")).length;
-	expect(agyCallsAfterSecond).toBe(agyCallsAfterFirst);
 });

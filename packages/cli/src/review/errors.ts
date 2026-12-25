@@ -2,7 +2,7 @@
 
 import type { PassedReason, Size } from "@kixel-ai/quest-core";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
-import type { HarnessName } from "./harness";
+import type { ReviewHarness } from "./harness";
 import { type Model, model } from "./models";
 import { flat } from "./types";
 
@@ -32,7 +32,7 @@ export class ProviderRefusal extends ReviewFailure {}
  */
 export class ReviewerUnavailableError extends Error {
 	constructor(
-		readonly harness: HarnessName,
+		readonly harness: ReviewHarness,
 		readonly reason: string,
 		message: string,
 	) {
@@ -43,7 +43,7 @@ export class ReviewerUnavailableError extends Error {
 /** Only the model that explicitly declined is out for this run. */
 export class ReviewDeclinedError extends ReviewerUnavailableError {
 	constructor(
-		harness: HarnessName,
+		harness: ReviewHarness,
 		message: string,
 		readonly detail: string,
 	) {
@@ -53,7 +53,7 @@ export class ReviewDeclinedError extends ReviewerUnavailableError {
 
 /** A reviewer's login status check ran past {@link STATUS_TIMEOUT_MS}, so its CLI counts as unavailable. */
 export class StatusTimeoutError extends ReviewerUnavailableError {
-	constructor(harness: HarnessName, status: string[], ms: number) {
+	constructor(harness: ReviewHarness, status: string[], ms: number) {
 		super(harness, "unavailable", `\`${status.join(" ")}\` did not finish within ${ms / 1000}s`);
 	}
 }
@@ -67,12 +67,12 @@ export type LimitKind = "usage" | "rate" | "capacity" | "retried";
 
 /**
  * The reviewer could not run `model` for a {@link LimitKind} reason until `until` (epoch milliseconds), if the CLI
- * named it. `retry` is when a transient rate limit, as a shared org's TPM the CLI did not already retry or Antigravity's
- * throttle, lets the same turn run again; null for any other limit.
+ * named it. `retry` is when a transient rate limit, as a shared org's TPM the CLI did not already retry,
+ * lets the same turn run again; null for any other limit.
  */
 export class ReviewLimitError extends ReviewerUnavailableError {
 	constructor(
-		harness: HarnessName,
+		harness: ReviewHarness,
 		readonly until: number | null,
 		readonly model: string,
 		readonly retry: number | null = null,

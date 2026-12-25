@@ -74,19 +74,6 @@ export interface Session {
 	files: string[];
 }
 
-/** token-max's price of a session, kept past its transcript. */
-export type Captured = Pick<Session, "start" | "end" | "models" | "cost" | "complete" | "catalogRevision">;
-
-/** The price token-max gave `session`, to keep once its transcript is gone. */
-export const priceOf = ({ start, end, models, cost, complete, catalogRevision }: Session): Captured => ({
-	start,
-	end,
-	models,
-	cost,
-	complete,
-	...(catalogRevision !== undefined && { catalogRevision }),
-});
-
 type SessionStart = Started & { copied?: true };
 
 /** Where a session started, looked up for the given host, defaulting to this host. */
@@ -196,7 +183,7 @@ export const TOKEN_MAX_SESSION_INSTALL = "token-max 0.2.0 or newer with `cargo i
 export function runTokenMax(
 	since: Date,
 	only?: { harness: string; session: string } | { roots: readonly string[] },
-	options?: { antigravityDir?: string; descendants?: boolean },
+	options?: { descendants?: boolean },
 ): Session[] | null {
 	const args = ["sessions", "--prices-file", catalogFile(process.env), "--since", since.toISOString()];
 	if (only && "roots" in only) {
@@ -207,7 +194,6 @@ export function runTokenMax(
 		args.push("--harness", harness, "--session", only.session);
 	}
 	if ((only && "roots" in only) || options?.descendants) args.push("--descendants");
-	if (options?.antigravityDir) args.push("--antigravity-dir", options.antigravityDir);
 	const result = spawnSync("token-max", args, { encoding: "utf8", maxBuffer: 1 << 30 });
 	if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return null;
 	if (result.error) throw result.error;
