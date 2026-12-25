@@ -1,19 +1,33 @@
-// queue-build.yml's first step, run in a real shell against a mocked `gh`.
+// The queue-run action's steps, run in real shells: pick discovery against a mocked `gh`, the rest against mocked tools.
 
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { scratchDir } from "../packages/test-support/src/state";
 import { mock, run } from "./shell";
 
 // Importing all of Bun's types would change the Node suite's global fetch signature.
 const { YAML } = (globalThis as unknown as { Bun: { YAML: { parse(text: string): unknown } } }).Bun;
-const [step] = (
-	YAML.parse(readFileSync(new URL("../.github/workflows/queue-build.yml", import.meta.url), "utf8")) as {
-		jobs: { build: { steps: { name: string; run: string }[] } };
+const ACTION = new URL("../.github/actions/queue-run/", import.meta.url);
+const { steps } = (
+	YAML.parse(readFileSync(new URL("action.yml", ACTION), "utf8")) as {
+		runs: { steps: { name: string; run?: string }[] };
 	}
-).jobs.build.steps;
+).runs;
+
+/** Run the action's step `name` as GitHub runs `shell: bash`. */
+function step(name: string, env: Record<string, string>, cwd = scratchDir("queue-run-")) {
+	const script = steps.find((each) => each.name === name)?.run;
+	if (script === undefined) throw new Error(`queue-run has no step named ${name}`);
+	return run(
+		"bash",
+		["--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+		{ PATH: process.env.PATH, ...env },
+		{ cwd },
+	);
+}
 
 const REPO = "kixel-ai/quest";
 const sha = (digit: string) => digit.repeat(40);
@@ -31,8 +45,8 @@ interface Pull {
 	repo?: string | null;
 }
 
-/** The step's outcome on a candidate at `tip`, with GitHub answering for `commits` and `pulls` alone. */
-function discover(tip: string, commits: Record<string, Commit>, pulls: Record<number, Pull>) {
+/** The picks.sh outcome on a candidate for `branch` at `tip`, with GitHub answering for `commits` and `pulls` alone. */
+function discover(tip: string, commits: Record<string, Commit>, pulls: Record<number, Pull>, branch = "main") {
 	const work = scratchDir("queue-build-");
 	const bin = join(work, "bin");
 	const api = join(work, "api");
@@ -41,7 +55,7 @@ function discover(tip: string, commits: Record<string, Commit>, pulls: Record<nu
 	const answer = (path: string, body: unknown) =>
 		writeFileSync(join(api, `repos/${REPO}/${path}`.replaceAll("/", "_")), JSON.stringify(body));
 	// A back-sync brings in more commits than GitHub lists, so only the merge base may be read from here.
-	answer(`compare/main...${tip}?per_page=1`, {
+	answer(`compare/${branch}...${tip}?per_page=1`, {
 		total_commits: 400,
 		commits: [{ sha: sha("9") }],
 		merge_base_commit: { sha: BASE },
@@ -64,18 +78,12 @@ function discover(tip: string, commits: Record<string, Commit>, pulls: Record<nu
 	);
 	const output = join(work, "output");
 	writeFileSync(output, "");
-	// GitHub runs a step that names no shell with `bash -e`.
-	const ran = run("bash", ["-e", "-c", step!.run], {
+	const ran = run("bash", [fileURLToPath(new URL("picks.sh", ACTION))], {
 		PATH: `${bin}:${process.env.PATH}`,
 		REPO,
 		SHA: tip,
-		GITHUB_EVENT_NAME: "push",
-		GITHUB_REF: "refs/heads/quest-queue/main/candidate",
-		GITHUB_ENV: join(work, "env"),
+		BASE_BRANCH: branch,
 		GITHUB_OUTPUT: output,
-		RUNNER_TEMP: work,
-		GITHUB_RUN_ID: "1",
-		GITHUB_RUN_ATTEMPT: "1",
 	});
 	const lines = readFileSync(output, "utf8").split("\n").filter(Boolean);
 	return { status: ran.status, stderr: ran.stderr, base: lines[0], picks: lines.slice(2, -1) };
@@ -142,4 +150,141 @@ test.each<[string, string, Record<string, Commit>, Record<number, Pull>, string]
 
 test("fails when GitHub does not answer", () => {
 	expect(discover(one, {}, {}).status).not.toBe(0);
+});
+
+const PROMOTION: Pull = { ref: "quest-sync/main-to-stable", base: "stable" };
+
+test("lists a promotion's merge commit into stable", () => {
+	const found = discover(one, { [one]: merge(BASE) }, { 7: PROMOTION }, "stable");
+	expect(found).toEqual({
+		status: 0,
+		stderr: "",
+		base: `base=${BASE}`,
+		picks: [`${one} ${BASE} quest-sync/main-to-stable`],
+	});
+});
+
+test("lists a squashed pick on nightly", () => {
+	const found = discover(one, { [one]: squash(BASE, 1) }, { 1: { ref: "a", base: "nightly" } }, "nightly");
+	expect(found.picks).toEqual([`${one} ${BASE} a`]);
+});
+
+test.each<[string, string, Pull, string]>([
+	["a back-sync's merge into stable", "stable", { ...SYNC, base: "stable" }, "does not merge"],
+	["a promotion based on main", "stable", { ...PROMOTION, base: "main" }, "does not merge"],
+	["a back-sync's merge into nightly", "nightly", { ...SYNC, base: "nightly" }, "takes no sync"],
+	["a promotion's merge into nightly", "nightly", { ...PROMOTION, base: "nightly" }, "takes no sync"],
+	["another base", "release", SYNC, "base must be"],
+	["an empty base", "", SYNC, "base must be"],
+])("refuses %s", (_, branch, pull, why) => {
+	const found = discover(one, { [one]: merge(BASE) }, { 7: pull }, branch);
+	expect(found.status).toBe(1);
+	expect(found.stderr).toContain(why);
+	expect(found.base).toBeUndefined();
+});
+
+const PUSH = {
+	BASE_BRANCH: "main",
+	MBX: "true",
+	CHECK_PICKS: "false",
+	GITHUB_EVENT_NAME: "push",
+	GITHUB_REF: "refs/heads/quest-queue/main/candidate",
+};
+
+test("checks the ref before anything else, and checks out before running the candidate", () => {
+	expect(steps.map(({ name }) => name)).toEqual([
+		"Check the inputs and the candidate ref",
+		"Find the base and the picks",
+		"Check out the candidate",
+		"Check that each pick leaves its quest accurate",
+		"Set up mbx",
+		"Build the candidate",
+	]);
+});
+
+test.each(["main", "nightly", "stable"])("admits a push to %s's candidate", (branch) => {
+	const env = { ...PUSH, BASE_BRANCH: branch, GITHUB_REF: `refs/heads/quest-queue/${branch}/candidate` };
+	expect(step("Check the inputs and the candidate ref", env)).toEqual({ status: 0, stdout: "", stderr: "" });
+});
+
+test.each<[string, Partial<typeof PUSH>, string]>([
+	["a pull request", { GITHUB_EVENT_NAME: "pull_request" }, "requires a push"],
+	["another branch", { GITHUB_REF: "refs/heads/main" }, "requires a push"],
+	["another base's candidate", { GITHUB_REF: "refs/heads/quest-queue/stable/candidate" }, "requires a push"],
+	["a ref in another case", { GITHUB_REF: "refs/heads/Quest-Queue/main/candidate" }, "requires a push"],
+	["an unknown base", { BASE_BRANCH: "topic", GITHUB_REF: "refs/heads/quest-queue/topic/candidate" }, "base must be"],
+	["a base in another case", { BASE_BRANCH: "Main" }, "base must be"],
+	["a pattern as base", { BASE_BRANCH: "*" }, "base must be"],
+	["a mistyped mbx", { MBX: "no" }, "mbx must be"],
+	["a mistyped check-picks", { CHECK_PICKS: "True" }, "check-picks must be"],
+])("the guard refuses %s", (_, env, why) => {
+	const ran = step("Check the inputs and the candidate ref", { ...PUSH, ...env });
+	expect(ran.status).toBe(1);
+	expect(ran.stderr).toContain(why);
+});
+
+/** Check two picks in a real repository with a quest that logs its run and exits as `quest` says. */
+function check(quest: string) {
+	const work = scratchDir("queue-run-");
+	const tree = join(work, "tree");
+	const log = join(work, "log");
+	mkdirSync(tree);
+	const git = (...args: string[]) => {
+		const ran = run("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], process.env, {
+			cwd: tree,
+		});
+		if (ran.status !== 0) throw new Error(ran.stderr);
+		return ran.stdout.trim();
+	};
+	git("init", "--quiet");
+	const [base, first, second] = ["base", "first", "second"].map((subject) => {
+		git("commit", "--quiet", "--allow-empty", "-m", subject);
+		return git("rev-parse", "HEAD");
+	}) as [string, string, string];
+	writeFileSync(log, "");
+	mock(work, "a-quest", `#!/usr/bin/env bash\necho "$(git -C "$2" rev-parse HEAD) $*" >>"${log}"\n${quest}\n`);
+	const env = {
+		GITHUB_WORKSPACE: tree,
+		QUEST_BIN: join(work, "a-quest"),
+		PICKS: `${first} ${base} quest/a\n${second} ${first} topic`,
+		SHA: second,
+	};
+	const { status } = step("Check that each pick leaves its quest accurate", env, work);
+	const flags = `--root ${tree} check --no-stubs`;
+	return {
+		status,
+		tip: git("rev-parse", "HEAD") === second,
+		log: readFileSync(log, "utf8").split("\n").filter(Boolean),
+		expected: [
+			`${first} ${flags} --base ${base} --branch quest/a`,
+			`${second} ${flags} --base ${first} --branch topic`,
+		],
+	};
+}
+
+test("checks each pick at its own commit, then returns to the tip", () => {
+	const { status, tip, log, expected } = check("exit 0");
+	expect({ status, tip, log }).toEqual({ status: 0, tip: true, log: expected });
+});
+
+test("fails on the first pick quest refuses", () => {
+	const { status, log, expected } = check("exit 3");
+	expect({ status, log }).toEqual({ status: 3, log: expected.slice(0, 1) });
+});
+
+test.each<[string, Record<string, string>, string]>([
+	["the picks' base", { PICKS_BASE: BASE, BASE: "job" }, BASE],
+	["the job's own BASE without picks", { PICKS_BASE: "", BASE: "job" }, "job"],
+	["no BASE without either", { PICKS_BASE: "" }, "unset"],
+])("builds with %s", (_, env, base) => {
+	const COMMAND = `echo "\${BASE-unset} '\${COMMAND-unset}' \${PICKS_BASE-unset} \${QUEST_LAND_BASE-unset}"`;
+	expect(step("Build the candidate", { COMMAND, ...env })).toEqual({
+		status: 0,
+		stdout: `${base} 'unset' unset ${env.PICKS_BASE || "unset"}\n`,
+		stderr: "",
+	});
+});
+
+test.each(["exit 7", "false; true", "false | true"])("fails when the command does: %s", (COMMAND) => {
+	expect(step("Build the candidate", { COMMAND, PICKS_BASE: "" }).status).not.toBe(0);
 });

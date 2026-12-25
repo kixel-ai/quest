@@ -1,0 +1,98 @@
+name: Run a queue candidate
+description: >-
+  Check out and build a Kixel Quest queue candidate on `quest-queue/<base>/candidate`, refusing any other event or ref
+  first. For the steps of a repository's own `queue-build.yml`, which keeps the job's `if:`, runner, and permissions.
+  Post the result from a separate job, since this one runs the candidate's code.
+
+inputs:
+  base:
+    description: The branch the candidate lands on, `main`, `nightly`, or `stable`.
+    default: main
+  command:
+    description: >-
+      The Bash command that builds the candidate, run at the root of its checkout. With `check-picks`, `BASE` and
+      `QUEST_LAND_BASE`, which `quest test` reads, hold the commit to diff against.
+    default: nix develop --command just ci
+  mbx:
+    description: Whether to run `mbx setup --yes` with the host's mbx first. A repository without Rust passes `false`.
+    default: "true"
+  submodules:
+    description: As actions/checkout's.
+    default: "false"
+  fetch-depth:
+    description: As actions/checkout's. `check-picks` fetches full history whatever this is.
+    default: "1"
+  check-picks:
+    description: >-
+      Whether to run `quest check` on each pick at its own commit against the one before it. The job needs
+      `contents: read` and `pull-requests: read`.
+    default: "false"
+  quest-bin:
+    description: The quest `check-picks` runs, as an absolute path or a name on `PATH`. Never build it from the candidate.
+    default: quest
+
+runs:
+  using: composite
+  steps:
+    # Expressions compare strings ignoring case, but Git ref names do not, so a caller's `if:` is not exact.
+    - name: Check the inputs and the candidate ref
+      shell: bash
+      env:
+        BASE_BRANCH: ${{ inputs.base }}
+        MBX: ${{ inputs.mbx }}
+        CHECK_PICKS: ${{ inputs.check-picks }}
+      run: |
+        refuse() { echo "::error::$1" >&2; exit 1; }
+        case "$BASE_BRANCH" in main | nightly | stable) ;; *) refuse "base must be main, nightly, or stable, got '$BASE_BRANCH'" ;; esac
+        case "$MBX" in true | false) ;; *) refuse "mbx must be true or false, got '$MBX'" ;; esac
+        case "$CHECK_PICKS" in true | false) ;; *) refuse "check-picks must be true or false, got '$CHECK_PICKS'" ;; esac
+        ref="refs/heads/quest-queue/$BASE_BRANCH/candidate"
+        [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == "$ref" ]] ||
+          refuse "queue-run requires a push to $ref, got event '$GITHUB_EVENT_NAME' ref '$GITHUB_REF'"
+    - name: Find the base and the picks
+      id: picks
+      if: inputs.check-picks == 'true'
+      shell: bash
+      env:
+        BASE_BRANCH: ${{ inputs.base }}
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        SHA: ${{ github.sha }}
+      run: bash "$GITHUB_ACTION_PATH/picks.sh"
+    - name: Check out the candidate
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+        submodules: ${{ inputs.submodules }}
+        fetch-depth: ${{ inputs.check-picks == 'true' && '0' || inputs.fetch-depth }}
+    # Outside the checkout, whose files could configure the tools this runs.
+    - name: Check that each pick leaves its quest accurate
+      if: inputs.check-picks == 'true'
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        PICKS: ${{ steps.picks.outputs.picks }}
+        QUEST_BIN: ${{ inputs.quest-bin }}
+        SHA: ${{ github.sha }}
+      run: |
+        # Each pick at its own commit against the one before it, so a later pick's edit to an earlier one's quest cannot
+        # pass it. This binary would flag a skill stub the pick removes as missing, so the pick's own build checks stubs.
+        while read -r commit parent head_ref; do
+          git -C "$GITHUB_WORKSPACE" checkout --quiet --detach "$commit"
+          "$QUEST_BIN" --root "$GITHUB_WORKSPACE" check --no-stubs --base "$parent" --branch "$head_ref"
+        done <<<"$PICKS"
+        git -C "$GITHUB_WORKSPACE" checkout --quiet --detach "$SHA"
+    - name: Set up mbx
+      if: inputs.mbx == 'true'
+      shell: bash
+      run: mbx setup --yes
+    # A cancel signals only the step's own process, so exec makes that the command's shell.
+    - name: Build the candidate
+      shell: bash
+      env:
+        COMMAND: ${{ inputs.command }}
+        PICKS_BASE: ${{ steps.picks.outputs.base }}
+      run: |
+        # `quest test` diffs against QUEST_LAND_BASE when passed no --base.
+        if [[ -n "$PICKS_BASE" ]]; then export BASE=$PICKS_BASE QUEST_LAND_BASE=$PICKS_BASE; fi
+        exec env -u COMMAND -u PICKS_BASE bash -eo pipefail -c "$COMMAND"

@@ -28,3 +28,7 @@ paths:
   .github/workflows/release.yml:
     ignore:
       - 'specifying action "\$/\.github/actions/setup-bun" in invalid format'
+  .github/workflows/queue-build.yml:
+    ignore:
+      - 'property "workflow_sha" is not defined in object type'
+      - 'specifying action "\$/\.github/actions/queue-run" in invalid format'

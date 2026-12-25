@@ -10,7 +10,8 @@ updates:
       bun:
         patterns: ["*"]
   - package-ecosystem: github-actions
-    directory: /
+    # `/` reaches only the workflows.
+    directories: ["/", "/.github/actions/*"]
     schedule:
       interval: weekly
     cooldown:

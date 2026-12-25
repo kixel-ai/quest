@@ -337,8 +337,8 @@ quest check --base origin/main --branch quest/m0/export
 Fetch the PR base first. A stale ref can predate the claimed quest or make
 quests already merged upstream look like additions. `quest merge`
 runs this on the head it lands. A merge queue's build can run it too; its
-checkout is detached, so pass the PR's head branch, as this repository's
-[`queue-build.yml`](../.github/workflows/queue-build.yml) does:
+checkout is detached, so pass the PR's head branch, as the
+[`queue-run`](github-actions.md#build-a-queue-candidate) action's `check-picks` does:
 `quest check --base "$BASE" --branch "$head_ref"`.
 
 The check is a floor, not a review: any edit to the quest passes, so reviewers

@@ -43,6 +43,62 @@ only trusted code posts itself:
     quest ci post "${args[@]}"
 ```
 
+## Build a queue candidate
+
+`.github/actions/queue-run` holds the steps of a repository's queue build, on
+runners with Nix. It fails before any checkout unless the run is a push to
+exactly `refs/heads/quest-queue/<base>/candidate`, then checks out the
+candidate without keeping credentials, runs `mbx setup --yes`, and runs
+`command`.
+
+Keep the job in your own repository's `queue-build.yml`, since a runner group's
+allowlist admits only workflows of its own organization, and call it at `main`
+so a PR's edit runs only after it lands:
+
+```yaml
+name: Queue build
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  build:
+    name: Build
+    # Checked before the job takes a runner. The action checks the ref's exact case.
+    if: >-
+      github.repository == 'OWNER/REPO' && github.event_name == 'push' &&
+      !github.event.deleted && github.ref_protected &&
+      github.ref == 'refs/heads/quest-queue/main/candidate'
+    runs-on: [self-hosted, public]
+    timeout-minutes: 60
+    steps:
+      - uses: kixel-ai/quest/.github/actions/queue-run@<sha> # vX.Y.Z
+```
+
+| Input | Default | |
+| --- | --- | --- |
+| `base` | `main` | The branch the candidate lands on: `main`, `nightly`, or `stable`. |
+| `command` | `nix develop --command just ci` | The Bash command that builds the candidate. |
+| `mbx` | `true` | Whether to run `mbx setup --yes` with the host's mbx. Pass `false` without Rust. |
+| `submodules`, `fetch-depth` | `false`, `1` | As `actions/checkout`'s. |
+| `check-picks` | `false` | Whether to run [`quest check --base`](quest-log.md#check-a-quests-pr) on each pick. |
+| `quest-bin` | `quest` | The quest `check-picks` runs: an absolute path, or a name on the host's `PATH`. |
+
+`check-picks` also needs `pull-requests: read`, always fetches full history, and
+sets `BASE` and `QUEST_LAND_BASE` to the commit the candidate builds on, for
+`command` to diff against. `quest test` reads `QUEST_LAND_BASE` when passed no
+`--base`. Without `check-picks`, a `quest test` that diffs needs
+`fetch-depth: "0"`, and its own `--base` when `base` is not the repository's
+`[repo] merge` branch.
+
+`check-picks` refuses a candidate that is not a run of squashed picks or one
+sync's merge commit: `quest-sync/stable-to-main` onto `main`, or
+`quest-sync/main-to-stable` onto `stable`. Never build `quest-bin` from the
+candidate, which could then weaken its own check.
+
+The job runs the candidate's code, so give it no secrets and post its result
+from the separate job below.
+
 ## Report the queue's build
 
 `quest ci post --stages <path>` adds stages another tool measured, as a JSON array,
@@ -78,8 +134,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      # Check out the candidate first.
-      - run: nix flake check
+      - uses: kixel-ai/quest/.github/actions/queue-run@<sha> # vX.Y.Z
   post:
     needs: build
     if: always()
@@ -130,6 +185,8 @@ Pin shared actions and reusable workflows to a release tag's commit.
   checkouts. Only the setup probe uses `probe-retries` (0–6, default 6) for
   transient HTTP failures with jitter. The action refuses self-hosted runners,
   which keep their own cache.
+- `.github/actions/queue-run` checks out and builds a queue candidate. See
+  [Build a queue candidate](#build-a-queue-candidate).
 - `.github/workflows/platform.yml` runs a tier's macOS and Windows tasks and Linux nightly batches on
   GitHub's runners, one job per operating system, with `quest` run from the
   workflow's own commit. Each job uploads its `--report` directory as is, even

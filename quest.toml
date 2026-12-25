@@ -91,8 +91,8 @@ phase = "fast"
 paths = ["scripts/*/*.sh", ".github/actions/*/*.sh", "nix/*.sh", "examples/*/*.sh"]
 run = "shellcheck scripts/*/*.sh .github/actions/*/*.sh nix/*.sh examples/*/*.sh"
 
-# The release scripts, the export example's demo, `just fast`'s plan, setup-mbx's configure step, the queue build's pick
-# discovery, and nix-cache's shell check, run in real shells, all but the demo against mocked commands, apart from the
+# The release scripts, the export example's demo, `just fast`'s plan, setup-mbx's configure step, queue-run's steps,
+# and nix-cache's shell check, run in real shells, all but the demo against mocked commands, apart from the
 # root suite so an edit to any runs only these.
 # As in scripts/test.ts, the CPU budget bounds a test and the wall timeout only catches a hang. The nightly tests also
 # run the CLI from source, which imports its assets.
@@ -100,7 +100,7 @@ run = "shellcheck scripts/*/*.sh .github/actions/*/*.sh nix/*.sh examples/*/*.sh
 tags = ["test"]
 dev_shell = "test"
 tier = "gate"
-paths = ["scripts/nightly/", "scripts/records/", ".github/workflows/", "packages/cli/src/", "packages/cli/assets/", "packages/cli/package.json", "packages/cli/test/fixture.ts", "packages/core/src/", "packages/core/package.json", "packages/github/src/", "packages/github/package.json", "packages/protocol/src/", "packages/protocol/package.json", "scripts/release/", "scripts/shell.ts", "scripts/ci-alert.ts", "scripts/ci-alert.test.ts", "scripts/fast.ts", "scripts/fast.test.ts", "scripts/demo-svg.ts", "scripts/demo.test.ts", "design/demo.svg", "examples/export/", "packages/land/src/land-checks.ts", "scripts/nix-cache.test.ts", "scripts/queue-build.test.ts", "scripts/setup-mbx.test.ts", ".github/actions/setup-mbx/"]
+paths = ["scripts/nightly/", "scripts/records/", ".github/workflows/", "packages/cli/src/", "packages/cli/assets/", "packages/cli/package.json", "packages/cli/test/fixture.ts", "packages/core/src/", "packages/core/package.json", "packages/github/src/", "packages/github/package.json", "packages/protocol/src/", "packages/protocol/package.json", "scripts/release/", "scripts/shell.ts", "scripts/ci-alert.ts", "scripts/ci-alert.test.ts", "scripts/fast.ts", "scripts/fast.test.ts", "scripts/demo-svg.ts", "scripts/demo.test.ts", "design/demo.svg", "examples/export/", "packages/land/src/land-checks.ts", "scripts/nix-cache.test.ts", "scripts/queue-build.test.ts", "scripts/setup-mbx.test.ts", ".github/actions/queue-run/", ".github/actions/setup-mbx/"]
 inputs = ["package.json", "bun.lock", "packages/test-support/src/"]
 run = "bun test --timeout 300000 --path-ignore-patterns 'scripts/{boundaries,bun-run,docs}.test.ts' ./scripts/"
 

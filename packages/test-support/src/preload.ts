@@ -27,6 +27,10 @@ for (const name of [
 // `quest test` names the package it runs, which the gates and runs under test would record as their own unit.
 delete process.env.QUEST_UNITS;
 delete process.env.QUEST_BUN_FILTERS;
+// The queue build sets the commit its own `quest test` diffs against, which no fixture repository has, and
+// `quest test` marks its tasks as that build's.
+delete process.env.QUEST_LAND_BASE;
+delete process.env.QUEST_GATE_CONTEXT;
 process.env.CLAUDE_CODE_SESSION_ID = "";
 process.env.CODEX_THREAD_ID = "";
 process.env.ANTIGRAVITY_CONVERSATION_ID = "";
