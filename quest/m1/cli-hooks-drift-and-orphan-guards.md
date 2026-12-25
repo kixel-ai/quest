@@ -22,7 +22,7 @@ Implementation:
   - Accept `RECOMMENDED_EITHER` (prefix or suffix `(Recommended)`) across all harnesses (`AskUserQuestion`, `request_user_input`, `request_user_input_async`, `ask_question`) instead of denying prefix `(Recommended)` on Claude/Codex, or normalize via `updatedInput`.
   - Allow purely factual confirmation/status prompts (e.g. binary observation checks where recommending an outcome is nonsensical) without forcing an artificial `(Recommended)` label.
 - **Trim rubber-stamp `merge-pick` & `pr-close` prompts** (`packages/cli/src/pr/next.ts`, `packages/cli/assets/AGENTS.md`):
-  - Compute remaining mechanical `judge` checks (`plan_choices`, `flagged_decisions`, routine docs/design-only PRs) directly inside `quest next` so already-settled PRs land as `merge_candidate` instead of escalating to 98%-agreed `merge-pick` prompts.
+  - Compute remaining mechanical `judge` checks (`flagged_decisions`, routine docs/design-only PRs) directly inside `quest next` so already-settled PRs land as `merge_candidate` instead of escalating to 98%-agreed `merge-pick` prompts (add-only `quest-plan/*`/`quest-import/*` `plan_choices` handling is owned by [auto-land-clean-and-plan-prs.md](/quest/m0/pr-flow/auto-land-clean-and-plan-prs.md)).
 - **Fix transient exit-3 review crash handling ([#2204](https://github.com/kixel-ai/quest/issues/2204))**:
   - Update `packages/cli/assets/skills/review.md` step 4 so an exit-3 `quest review` outage naming only crashed/unanswered seats (no usage-limit reset time and no login command) retries once before parking under `## Waiting`.
 - **Automated drift & orphan-issue checks**:
