@@ -16,6 +16,7 @@ export {
 } from "@kixel-ai/quest-protocol/ci";
 export {
 	GITHUB_READ_TOKEN,
+	GITHUB_READ_TOKEN_REJECTED,
 	type HoldOwner,
 	type HoldUpload,
 	INGEST,

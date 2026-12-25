@@ -17,6 +17,7 @@ import {
 	type ObjectValue,
 	object,
 	string,
+	WRITE,
 } from "@kixel-ai/quest-github/client";
 import type { Reason } from "@kixel-ai/quest-github/land";
 import { lacksApproval } from "@kixel-ai/quest-github/merge";
@@ -587,9 +588,7 @@ async function dequeueSignaled(
 		let taken = false;
 		try {
 			if (now.mergeQueueEntry != null) {
-				await github.graphql("mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { clientMutationId } }", {
-					id: pull.id,
-				});
+				await github.graphql(WRITE.dequeuePullRequest, { id: pull.id });
 				taken = true;
 			}
 			// Only the request this pass read is disarmed: a writer's push or new arming since is a newer pick.

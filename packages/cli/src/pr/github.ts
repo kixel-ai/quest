@@ -2,7 +2,12 @@
 import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { PullRequest, Repository } from "@kixel-ai/quest-core";
-import type { GitHubDependencies, GitHubReadDependencies } from "@kixel-ai/quest-github/client";
+import type {
+	CredentialSource,
+	GitHubDependencies,
+	GitHubReadDependencies,
+	ResponseCache,
+} from "@kixel-ai/quest-github/client";
 import { GitError, git } from "../sys/git";
 import { diskResponseCache, responseCacheDirectory } from "../sys/response-cache";
 
@@ -118,6 +123,14 @@ export function githubRepository(url: string): Repository | null {
 	return match ? { owner: match[1], repo: match[2] } : null;
 }
 
+let shared: { directory: string; cache: ResponseCache } | undefined;
+/** This process's one response cache, so its clients share a running size instead of each summing the directory. */
+function responseCache(): ResponseCache {
+	const directory = responseCacheDirectory();
+	if (shared?.directory !== directory) shared = { directory, cache: diskResponseCache(directory) };
+	return shared.cache;
+}
+
 /**
  * The CLI's client dependencies: global `fetch`, a token from `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`,
  * `warn`, `quota`, which only a command whose job is to wait sets to `wait`, and the on-disk response cache.
@@ -132,10 +145,10 @@ export function gitHubDependencies(
 		fetch,
 		now: Date.now,
 		sleep,
-		token: gitHubToken(),
+		...gitHubToken(),
 		warn,
 		quota,
-		cache: diskResponseCache(responseCacheDirectory()),
+		cache: responseCache(),
 	};
 }
 
@@ -147,35 +160,47 @@ export function gitHubReadDependencies(
 	readToken: GitHubReadDependencies["readToken"],
 	warn: (message: string) => void,
 	quota: GitHubReadDependencies["quota"] = "fail",
-	options: { isolation?: Map<string, boolean>; cacheIdentity?: string } = {},
+	options: Pick<GitHubReadDependencies, "isolation" | "cacheIdentity" | "credentialSource" | "invalidateToken"> = {},
 ): GitHubReadDependencies {
-	const isolation = options.isolation ?? new Map<string, boolean>();
 	return {
-		isolation,
+		isolation: new Map(),
 		fetch,
 		now: Date.now,
 		sleep,
 		readToken,
-		...(options.cacheIdentity !== undefined && { cacheIdentity: options.cacheIdentity }),
+		...options,
 		warn,
 		quota,
-		cache: diskResponseCache(responseCacheDirectory()),
+		cache: responseCache(),
 	};
 }
 
-/** The caller's GitHub token: `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`. */
-function gitHubToken(): string {
-	let token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
-	if (!token) {
-		try {
-			token = execFileSync("gh", ["auth", "token", "--hostname", "github.com"], {
-				encoding: "utf8",
-				stdio: ["ignore", "pipe", "pipe"],
-			}).trim();
-		} catch {
-			throw new Error("set GH_TOKEN or GITHUB_TOKEN, or sign in with gh auth login");
-		}
+/** The caller's GitHub token, from `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`, and which of them held it. */
+function gitHubToken(): { token: string; credentialSource: CredentialSource } {
+	if (process.env.GH_TOKEN) return { token: process.env.GH_TOKEN, credentialSource: "env:GH_TOKEN" };
+	if (process.env.GITHUB_TOKEN) return { token: process.env.GITHUB_TOKEN, credentialSource: "env:GITHUB_TOKEN" };
+	let token: string;
+	try {
+		token = execFileSync("gh", ["auth", "token", "--hostname", "github.com"], {
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "pipe"],
+		}).trim();
+	} catch (error) {
+		throw new Error(`set GH_TOKEN or GITHUB_TOKEN, or sign in with gh auth login (${ghFailure(error)})`, {
+			cause: error,
+		});
 	}
 	if (!token) throw new Error("GitHub authentication returned an empty token");
-	return token;
+	return { token, credentialSource: "gh_cli" };
+}
+
+/** Why `gh auth token` failed: that `gh` is missing, or the first line it wrote to stderr. */
+function ghFailure(error: unknown): string {
+	const { code, status, stderr } = error as { code?: unknown; status?: unknown; stderr?: unknown };
+	if (code === "ENOENT") return "gh is not on PATH: ENOENT";
+	const line = String(stderr ?? "")
+		.split(/[\r\n]+/)
+		.map((text) => text.replace(/\p{Cc}+/gu, " ").trim())
+		.find((text) => text !== "");
+	return `gh auth token: ${line?.slice(0, 200) ?? (typeof code === "string" ? code : `exit ${String(status)}`)}`;
 }

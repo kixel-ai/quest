@@ -116,6 +116,19 @@ fakes("--pr selects the repository, permission, PR and base tip in one GraphQL r
 	expect(await pullMerged({ repository: "upstream/widget", number: 7 }, deps)).toBe(true);
 	await expect((await select()).verify(undefined)).rejects.toThrow("different PR");
 
+	// A finished review outlasts one secondary limit on its status rather than losing the verdict.
+	let refused = 0;
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		if (init?.method !== "POST" || !String(input).includes("/statuses/")) return fetch(input, init);
+		if (refused++ === 0)
+			return Response.json({ message: "secondary rate limit" }, { status: 403, headers: { "retry-after": "60" } });
+		return Response.json({ id: 1, node_id: "S_1" }, { status: 201 });
+	});
+	const status = { head, from: git(repo, "rev-parse", "main"), state: "success" as const, description: "passed" };
+	expect(await (await select()).attest(status)).toEqual({ id: 1, node: "S_1" });
+	expect(refused).toBe(2);
+	stubGlobal("fetch", fetch);
+
 	// A private push target cannot change the repository an explicit --pr fetches from.
 	git(repo, "remote", "set-url", "--push", "upstream", "https://github.com/acme/widget.git");
 	writes.privateFork = true;

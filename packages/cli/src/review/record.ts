@@ -14,6 +14,7 @@ import {
 	CLOCK_SKEW,
 	GitHub,
 	GitHubGraphQLError,
+	GitHubRateLimitError,
 	type GitHubReader,
 	type ObjectValue,
 	object,
@@ -433,18 +434,26 @@ function reviewPull(
 		attest: async ({ head: sha, from, state, description }) => {
 			const { client } = github;
 			const target = reviewTarget(repository, from, sha);
-			const response = await client.request(`${repositoryPath(repository)}/statuses/${sha}`, {
-				body: { state, context: REVIEW_CONTEXT, description, target_url: target },
-				allow: [403, 404, 422],
-				// A lost response can hide a successful write. A prior failure can still be within clock skew.
-				repeat: async (started) => {
-					const { rows } = await client.list(`${repositoryPath(repository)}/commits/${sha}/statuses?per_page=100`);
-					const latest = rows.find((row) => row.context === REVIEW_CONTEXT);
-					if (!latest || Date.parse(string(latest.created_at)) < started - CLOCK_SKEW) return undefined;
-					if (latest.state === state && latest.description === description && latest.target_url === target)
-						return Response.json(latest, { status: 201 });
-					return undefined;
-				},
+			const post = () =>
+				client.request(`${repositoryPath(repository)}/statuses/${sha}`, {
+					body: { state, context: REVIEW_CONTEXT, description, target_url: target },
+					allow: [403, 404, 422],
+					// A lost response can hide a successful write. A prior failure can still be within clock skew.
+					repeat: async (started) => {
+						const { rows } = await client.list(`${repositoryPath(repository)}/commits/${sha}/statuses?per_page=100`);
+						const latest = rows.find((row) => row.context === REVIEW_CONTEXT);
+						if (!latest || Date.parse(string(latest.created_at)) < started - CLOCK_SKEW) return undefined;
+						if (latest.state === state && latest.description === description && latest.target_url === target)
+							return Response.json(latest, { status: 201 });
+						return undefined;
+					},
+				});
+			const response = await post().catch(async (error: unknown) => {
+				// The reviewers already ran, so outlast one secondary limit rather than lose their verdict.
+				if (!(error instanceof GitHubRateLimitError) || error.limitKind === "primary") throw error;
+				client.deps.warn(`${error.message}; waiting to record the review`);
+				await client.pause(error.retryAfterSeconds * 1000);
+				return post();
 			});
 			if (response.ok) {
 				const result = object(await response.json());

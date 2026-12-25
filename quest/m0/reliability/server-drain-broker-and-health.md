@@ -19,12 +19,8 @@ Implementation:
   - Attach a bounded `AbortSignal.timeout` (within Bun's `idleTimeout` budget) to ClickHouse write `insert()` calls in ingest and webhook handlers so a wedged DB connection fails cleanly with 502 instead of hanging past `idleTimeout`.
   - Log the caught error with structured context (`repository_id`, `installation`, `sender`, `error`) in `writerAccess()` (`packages/server/src/ingest.ts:314`) instead of swallowing it in a bare `catch {}`.
 - **Single-flight broker & 401 token refresh (`packages/server/src/shared/github.ts`, `packages/server/src/ingest.ts`)**:
-  - Deduplicate concurrent in-flight `readToken(installation, repository)` and `token(installation)` mints with an in-flight `Map<string, Promise<...>>` (cleared in `finally`) so parallel CLI hosts do not mint redundant installation tokens on expiry; let `GET /ingest/github-read-token` accept an optional rejected-token digest so a CLI reporting a 401 forces a fresh mint instead of receiving the same cached token.
+  - Deduplicate concurrent in-flight `readToken(installation, repository)` and `token(installation)` mints with an in-flight `Map<string, Promise<...>>` (cleared in `finally`) so parallel CLI hosts do not mint redundant installation tokens on expiry; let `GET /ingest/github-token` accept the optional rejected-token digest the CLI sends (`GITHUB_READ_TOKEN_REJECTED`, the hex SHA-256 of the token) so a CLI reporting a 401 forces a fresh mint instead of receiving the same cached token.
   - Retry once with `fresh: true` on unexpected HTTP 401 from GitHub using a cached installation token, and add bounded retry on transient 5xx/429 in server GitHub reads.
 - **Expire unrecoverable webhook GUIDs (`packages/server/src/redelivery.ts`, `packages/server/src/health.ts`)**:
   - Track first-seen timestamps on `unresolved` GUIDs, move GUIDs past GitHub's webhook delivery retention window into a bounded remembered `expired` set (exposing `expiredCount`), and make subsequent sweeps skip both retrying and re-adding remembered expired GUIDs so a recent failed retry attempt never flips `/api/health` back to 503.
 - **Tests**: unit tests in `packages/server/test/` covering `readToken` single-flight concurrency + rejected-digest fresh mint + 401 refresh, `writerAccess` error logging, ClickHouse insert timeout returning 502, `redelivery` GUID expiry remaining clear across a subsequent sweep with a fresh failed attempt, and clean `SIGTERM` shutdown draining background loops without touching sibling temp clones.
-
-## Related
-
-- [Evict stale GitHub read tokens on 401, fail fast on secondary rate limits, and clarify forge errors](/quest/m0/reliability/github-token-401-and-rate-limit-failfast.md) - client-side cached-token 401 recovery

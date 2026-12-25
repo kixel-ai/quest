@@ -32,4 +32,3 @@ Implementation:
 
 - [Consolidate PR lifecycle under quest pr with session-bound holds](/quest/m1/cli-redesign/pr-lifecycle-and-session-holds.md) - moves `status` under `quest pr status`
 - [Unify PR landability evaluation into one pure policy in core](/quest/m1/cli-redesign/pr-policy-evaluator.md) - powers `quest next` classification
-- [Evict stale GitHub read tokens on 401, fail fast on secondary rate limits, and clarify forge errors](/quest/m0/reliability/github-token-401-and-rate-limit-failfast.md) - supplies typed rate-limit and `credentialSource` error fields

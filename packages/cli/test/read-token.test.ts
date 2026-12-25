@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { generateKeyPairSync } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { createHash, generateKeyPairSync } from "node:crypto";
+import { readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { GITHUB_READ_TOKEN } from "@kixel-ai/quest-core";
+import { GITHUB_READ_TOKEN, GITHUB_READ_TOKEN_REJECTED } from "@kixel-ai/quest-core";
 import { GitHubReader, memoryResponseCache } from "@kixel-ai/quest-github/client";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
+import { gitHubDependencies } from "../src/pr/github";
 import {
 	GITHUB_APP_ID_ENV,
 	GITHUB_APP_KEY_ENV,
@@ -14,6 +15,7 @@ import {
 	GITHUB_VIEWER_ENV,
 	readTokenResolver,
 } from "../src/pr/read-token";
+import { coverage } from "../src/telemetry/tokens";
 import { tempDir } from "./fixture";
 
 const NOW = Date.parse("2030-03-04T12:00:00Z");
@@ -48,7 +50,11 @@ describe("readTokenResolver", () => {
 			now: () => NOW,
 			warn: () => {},
 		});
-		expect(await resolver(repo)).toEqual({ token: "ghs_direct", viewer: "kixelated" });
+		expect(await resolver.resolve(repo)).toEqual({
+			token: "ghs_direct",
+			source: "direct_read_token",
+			viewer: "kixelated",
+		});
 	});
 
 	test("scopes owner/repo=token entries in QUEST_GITHUB_READ_TOKEN to matching repositories", async () => {
@@ -64,9 +70,17 @@ describe("readTokenResolver", () => {
 			now: () => NOW,
 			warn: () => {},
 		});
-		expect(await resolver(repo)).toEqual({ token: "ghs_quest", viewer: undefined });
-		expect(await resolver({ owner: "moq-dev", repo: "moq" })).toEqual({ token: "ghs_moq", viewer: undefined });
-		expect(await resolver({ owner: "other", repo: "private" })).toBeNull();
+		expect(await resolver.resolve(repo)).toEqual({
+			token: "ghs_quest",
+			source: "direct_read_token",
+			viewer: undefined,
+		});
+		expect(await resolver.resolve({ owner: "moq-dev", repo: "moq" })).toEqual({
+			token: "ghs_moq",
+			source: "direct_read_token",
+			viewer: undefined,
+		});
+		expect(await resolver.resolve({ owner: "other", repo: "private" })).toBeNull();
 	});
 
 	test("mints single-repo read-only token from local App key, caches on disk, and refreshes five minutes before expiry", async () => {
@@ -99,7 +113,7 @@ describe("readTokenResolver", () => {
 			XDG_CONFIG_HOME: dir,
 		};
 		const first = readTokenResolver({ env, fetch: fakeFetch, now: () => clock, warn: () => {} });
-		const cred1 = await first(repo);
+		const cred1 = await first.resolve(repo);
 		expect(cred1).toMatchObject({ token: "ghs_app_1", viewer: undefined });
 		expect(cred1?.expiresAt).toBe(new Date(clock + 60 * 60_000).toISOString());
 		expect(cred1?.cacheIdentity).toBe("app\x001039466\x00kixel-ai/quest");
@@ -124,7 +138,7 @@ describe("readTokenResolver", () => {
 		// A fresh process reuses the disk cache until five minutes before expiry.
 		const second = readTokenResolver({ env, fetch: fakeFetch, now: () => clock, warn: () => {} });
 		clock += 54 * 60_000;
-		expect(await second(repo)).toMatchObject({
+		expect(await second.resolve(repo)).toMatchObject({
 			token: "ghs_app_1",
 			viewer: undefined,
 			cacheIdentity: cred1?.cacheIdentity,
@@ -133,7 +147,7 @@ describe("readTokenResolver", () => {
 
 		// Within five minutes of expiry, it mints anew while preserving the stable cacheIdentity.
 		clock += 2 * 60_000;
-		expect(await second(repo)).toMatchObject({
+		expect(await second.resolve(repo)).toMatchObject({
 			token: "ghs_app_2",
 			viewer: undefined,
 			cacheIdentity: cred1?.cacheIdentity,
@@ -141,7 +155,7 @@ describe("readTokenResolver", () => {
 		expect(mints).toBe(2);
 
 		// A repository without the App installed returns null (falls back to personal token).
-		expect(await second({ owner: "other", repo: "uninstalled" })).toBeNull();
+		expect(await second.resolve({ owner: "other", repo: "uninstalled" })).toBeNull();
 	});
 
 	test("falls back with a single warning when local App lookup or mint fails transiently", async () => {
@@ -180,12 +194,12 @@ describe("readTokenResolver", () => {
 			now: () => clock,
 			warn: (m) => warnings.push(m),
 		});
-		expect(await resolver(repo)).toMatchObject({ token: "ghs_broker_fallback", viewer: "kixelated" });
+		expect(await resolver.resolve(repo)).toMatchObject({ token: "ghs_broker_fallback", viewer: "kixelated" });
 		expect(warnings).toHaveLength(1);
 		expect(lookupCalls).toBe(1);
 		// Second call within retry backoff skips local App lookup.
 		clock += 10_000;
-		expect(await resolver(repo)).toMatchObject({ token: "ghs_broker_fallback", viewer: "kixelated" });
+		expect(await resolver.resolve(repo)).toMatchObject({ token: "ghs_broker_fallback", viewer: "kixelated" });
 		expect(lookupCalls).toBe(1);
 	});
 
@@ -195,7 +209,7 @@ describe("readTokenResolver", () => {
 			now: () => NOW,
 			warn: () => {},
 		});
-		await expect(resolver(repo)).rejects.toThrow(GITHUB_APP_KEY_ENV);
+		await expect(resolver.resolve(repo)).rejects.toThrow(GITHUB_APP_KEY_ENV);
 	});
 
 	test("brokers per-repository read tokens from kixel.quest, caches on disk, rotates with ingest token, and falls back cleanly", async () => {
@@ -225,14 +239,14 @@ describe("readTokenResolver", () => {
 			XDG_CONFIG_HOME: dir,
 		};
 		const r1 = readTokenResolver({ env: env1, fetch: fakeFetch, now: () => clock, warn: (m) => warnings.push(m) });
-		const b1 = await r1(repo);
+		const b1 = await r1.resolve(repo);
 		expect(b1).toMatchObject({ token: "ghs_broker_1_1", viewer: "kixelated" });
 		expect(b1?.cacheIdentity).toBeDefined();
 		expect(calls).toBe(1);
 
 		// Fresh process hits disk cache without calling kixel.quest.
 		const r2 = readTokenResolver({ env: env1, fetch: fakeFetch, now: () => clock, warn: (m) => warnings.push(m) });
-		expect(await r2(repo)).toMatchObject({
+		expect(await r2.resolve(repo)).toMatchObject({
 			token: "ghs_broker_1_1",
 			viewer: "kixelated",
 			cacheIdentity: b1?.cacheIdentity,
@@ -242,16 +256,96 @@ describe("readTokenResolver", () => {
 		// Rotating the ingest token invalidates the cached key and changes cacheIdentity.
 		const env2 = { ...env1, QUEST_INGEST_TOKEN: "ing-2" };
 		const r3 = readTokenResolver({ env: env2, fetch: fakeFetch, now: () => clock, warn: (m) => warnings.push(m) });
-		const b2 = await r3(repo);
+		const b2 = await r3.resolve(repo);
 		expect(b2).toMatchObject({ token: "ghs_broker_2_rot", viewer: "kixelated" });
 		expect(b2?.cacheIdentity).not.toBe(b1?.cacheIdentity);
 		expect(calls).toBe(2);
 
 		// 404 (unadmitted repo) falls back silently without warning; 503 warns once and falls back.
-		expect(await r3({ owner: "external", repo: "fork" })).toBeNull();
+		expect(await r3.resolve({ owner: "external", repo: "fork" })).toBeNull();
 		expect(warnings).toEqual([]);
-		expect(await r3({ owner: "broken", repo: "repo" })).toBeNull();
-		expect(warnings).toHaveLength(1);
+		expect(await r3.resolve({ owner: "broken", repo: "repo" })).toBeNull();
+		expect(warnings).toEqual([
+			"could not read GitHub App token from https://kixel.quest (HTTP 503: down); using personal GitHub token",
+		]);
+	});
+
+	/** A broker serving `tokens` in turn, its last one repeatedly, recording each request's rejected-token digest. */
+	function broker(tokens: string[]) {
+		const dir = tempDir();
+		const state = { clock: NOW };
+		const rejected: (string | null)[] = [];
+		const warnings: string[] = [];
+		const open = () =>
+			readTokenResolver({
+				env: {
+					QUEST_INGEST_URL: "https://kixel.quest",
+					QUEST_INGEST_TOKEN: "ing-1",
+					XDG_CACHE_HOME: dir,
+					XDG_CONFIG_HOME: dir,
+				},
+				fetch: (async (input: string | URL | Request) => {
+					rejected.push(new URL(String(input)).searchParams.get(GITHUB_READ_TOKEN_REJECTED));
+					const token = tokens.length > 1 ? tokens.shift()! : tokens[0]!;
+					if (token === "") return Response.json({ error: "not admitted" }, { status: 404 });
+					const expiresAt = new Date(state.clock + 60 * 60_000).toISOString();
+					return Response.json({ token, expiresAt, viewer: "kixelated" });
+				}) as unknown as typeof fetch,
+				now: () => state.clock,
+				warn: (message) => warnings.push(message),
+			});
+		const files = () => readdirSync(join(dir, "quest", "github-read-tokens"));
+		return { state, rejected, warnings, open, files };
+	}
+	const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+
+	test("a rejected token is evicted from memory and disk, and the broker is told its digest", async () => {
+		const { rejected, open, files } = broker(["dead", "live"]);
+		const first = open();
+		expect(await first.resolve(repo)).toMatchObject({ token: "dead", source: "broker_app_fresh" });
+		const second = open();
+		expect(await second.resolve(repo)).toMatchObject({ token: "dead", source: "broker_app_cached" });
+
+		second.invalidate(repo, "dead");
+		expect(files()).toEqual([]);
+		// Concurrent reads that all saw the 401 share one new token.
+		const found = await Promise.all([second.resolve(repo), second.resolve(repo)]);
+		expect(found.map((credential) => credential?.token)).toEqual(["live", "live"]);
+		second.invalidate(repo, "dead");
+		expect(await second.resolve(repo)).toMatchObject({ token: "live" });
+		expect(rejected).toEqual([null, sha256("dead")]);
+
+		// The first process takes the replacement from disk rather than evicting it.
+		first.invalidate(repo, "dead");
+		expect(await first.resolve(repo)).toMatchObject({ token: "live", source: "broker_app_cached" });
+		expect(rejected).toHaveLength(2);
+	});
+
+	test("a broker that returns the rejected token again is not believed, nor its answer cached", async () => {
+		const { state, rejected, warnings, open, files } = broker(["dead"]);
+		const tokens = open();
+		await tokens.resolve(repo);
+		tokens.invalidate(repo, "dead");
+		expect(await tokens.resolve(repo)).toBeNull();
+		expect(await tokens.resolve(repo)).toBeNull();
+		expect(files()).toEqual([]);
+		expect(rejected).toHaveLength(2);
+		expect(warnings).toEqual([
+			"https://kixel.quest returned the read token GitHub rejected with 401; using personal GitHub token",
+		]);
+		state.clock += 60_000;
+		await tokens.resolve(repo);
+		expect(rejected).toHaveLength(3);
+	});
+
+	test("a repository the broker does not cover is asked about again after five minutes", async () => {
+		const { state, open } = broker(["", "admitted"]);
+		const tokens = open();
+		expect(await tokens.resolve(repo)).toBeNull();
+		state.clock += 5 * 60_000 - 1;
+		expect(await tokens.resolve(repo)).toBeNull();
+		state.clock += 1;
+		expect(await tokens.resolve(repo)).toMatchObject({ token: "admitted" });
 	});
 
 	test("GitHubReader preserves ETag 304 cache hits across rotating App tokens via stable cacheIdentity", async () => {
@@ -349,4 +443,81 @@ describe("readTokenResolver", () => {
 		expect(seenTokens.length).toBeGreaterThan(0);
 		expect(seenTokens.every((t) => t === "Bearer ghs_scoped_read")).toBe(true);
 	});
+
+	/** Run `quest pr view` against a GitHub that accepts only `accepted`, with `broker` answering for read tokens. */
+	async function view(accepted: string, broker: () => Response) {
+		const seen: string[] = [];
+		stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+			const url = new URL(String(input));
+			if (url.origin === "https://kixel.quest") return broker();
+			const token = new Headers(init?.headers).get("authorization")!.slice("Bearer ".length);
+			seen.push(token);
+			if (token !== accepted) return Response.json({ message: "Bad credentials" }, { status: 401 });
+			return Response.json({ data: { repository: { pullRequest: null } } });
+		});
+		let stderr = "";
+		const out: Output = {
+			stdout: () => {},
+			stderr: (text) => {
+				stderr += text;
+			},
+		};
+		await main(["pr", "view", "https://github.com/kixel-ai/quest/pull/1"], out);
+		return { seen, stderr };
+	}
+
+	test("a revoked brokered token gives way to the personal one, and an explicit read token fails by name", async () => {
+		const dir = tempDir();
+		stubEnv("QUEST_INGEST_URL", "https://kixel.quest");
+		stubEnv("QUEST_INGEST_TOKEN", "ing-1");
+		stubEnv("XDG_CACHE_HOME", dir);
+		stubEnv("XDG_CONFIG_HOME", dir);
+		stubEnv("GH_TOKEN", "personal");
+		const dead = () =>
+			Response.json({
+				token: "dead",
+				expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+				viewer: "kixelated",
+			});
+		const fallback = await view("personal", dead);
+		expect(fallback.seen.slice(0, 2)).toEqual(["dead", "personal"]);
+		expect(fallback.seen.slice(1).every((token) => token === "personal")).toBe(true);
+		expect(fallback.stderr).not.toContain("HTTP 401");
+
+		const neither = await view("none", dead);
+		expect(neither.stderr).toContain("Bad credentials (credential: env:GH_TOKEN)");
+
+		stubEnv(GITHUB_READ_TOKEN_ENV, "explicit");
+		const direct = await view("personal", dead);
+		expect(direct.seen).toEqual(["explicit"]);
+		expect(direct.stderr).toContain("(credential: direct_read_token)");
+	});
+});
+
+test("a missing or failing gh says why it gave no token", async () => {
+	const bin = tempDir();
+	stubEnv("PATH", bin);
+	expect(() => gitHubDependencies(() => {})).toThrow("or sign in with gh auth login (gh is not on PATH: ENOENT)");
+	if (process.platform === "win32") return;
+	const script = "#!/bin/sh\nprintf '\\n\\033no oauth token\\nmore\\n' >&2\nexit 1\n";
+	writeFileSync(join(bin, "gh"), script, { mode: 0o755 });
+	expect(() => gitHubDependencies(() => {})).toThrow("(gh auth token: no oauth token)");
+	stubEnv("GITHUB_TOKEN", "token");
+	expect(gitHubDependencies(() => {})).toMatchObject({ token: "token", credentialSource: "env:GITHUB_TOKEN" });
+});
+
+test("an ingest lookup's error shows a bounded, one-line reason from its body", async () => {
+	const failing = (body: string | null) =>
+		coverage(
+			{ url: "https://kixel.quest", token: "t" },
+			(async () => new Response(body, { status: 503 })) as unknown as typeof fetch,
+		)().then(
+			() => "",
+			(error: Error) => error.message,
+		);
+	const plain = "https://kixel.quest/ingest/repositories answered HTTP 503";
+	expect(await failing(JSON.stringify({ error: "database down" }))).toBe(`${plain}: database down`);
+	expect(await failing("<p>bad\n\u001b gateway</p>")).toBe(`${plain}: <p>bad gateway</p>`);
+	expect(await failing(null)).toBe(plain);
+	expect(await failing("x".repeat(1_000_000))).toBe(`${plain}: ${"x".repeat(500)}`);
 });

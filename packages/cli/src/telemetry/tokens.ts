@@ -54,6 +54,44 @@ export class Refused extends Error {
 	}
 }
 
+/** The most of an error body read, and shown, since the server may not be the one expected. */
+const DETAIL_BYTES = 4096;
+const DETAIL_CHARACTERS = 500;
+
+/**
+ * What a refused response says went wrong, as `: <reason>` to follow its status: a JSON body's `error` or `message`,
+ * else the text on one line. Empty when the body is, or cannot be read.
+ */
+export async function errorDetail(response: Response): Promise<string> {
+	const decoder = new TextDecoder();
+	let text = "";
+	try {
+		const reader = response.body?.getReader();
+		for (let read = 0; reader && read < DETAIL_BYTES; ) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			const chunk = value.subarray(0, DETAIL_BYTES - read);
+			read += chunk.length;
+			text += decoder.decode(chunk, { stream: true });
+			if (read >= DETAIL_BYTES) await reader.cancel();
+		}
+	} catch {
+		// The status still says what happened when the body was cut off.
+	}
+	try {
+		const { error, message } = JSON.parse(text) as { error?: unknown; message?: unknown };
+		const reason = error ?? message;
+		if (typeof reason === "string") text = reason;
+	} catch {
+		// Not JSON, such as a proxy's page, so show it as it is.
+	}
+	const line = text
+		.replace(/[\p{Cc}\s]+/gu, " ")
+		.trim()
+		.slice(0, DETAIL_CHARACTERS);
+	return line && `: ${line}`;
+}
+
 /** Read from the configured ingest origin without forwarding the host token on redirects. */
 async function ingestGet(target: Target, path: string, fetch: typeof globalThis.fetch, timeout?: number) {
 	const endpoint = target.url + path;
@@ -64,8 +102,7 @@ async function ingestGet(target: Target, path: string, fetch: typeof globalThis.
 		signal: timeout === undefined ? undefined : AbortSignal.timeout(timeout),
 	});
 	if (!response.ok) {
-		const message = `${endpoint} answered HTTP ${response.status}`;
-		await response.body?.cancel();
+		const message = `${endpoint} answered HTTP ${response.status}${await errorDetail(response)}`;
 		if (response.status === 401 || response.status === 403) throw new Refused(message, response.status);
 		throw new Error(message);
 	}

@@ -101,22 +101,14 @@ export class GitHubWrites {
 			return string(object(object(object(data.addComment).commentEdge).node).url);
 		}
 		await this.#thread(pull, thread);
-		const data = await this.#github.graphql(
-			`mutation($id: ID!, $body: String!) {
-				addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $id, body: $body }) { comment { url } }
-			}`,
-			{ id: thread, body },
-		);
+		const data = await this.#github.graphql(WRITE.addPullRequestReviewThreadReply, { id: thread, body });
 		return string(object(object(data.addPullRequestReviewThreadReply).comment).url);
 	}
 
 	/** Resolve the review thread `thread` names, as `quest status` lists its ID. */
 	async resolve(pull: PullRequest, thread: string): Promise<void> {
 		await this.#thread(pull, thread);
-		await this.#github.graphql(
-			"mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { id } } }",
-			{ id: thread },
-		);
+		await this.#github.graphql(WRITE.resolveReviewThread, { id: thread });
 	}
 
 	/**

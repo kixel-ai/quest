@@ -6,8 +6,11 @@ import {
 	GitHubDeadline,
 	type GitHubDependencies,
 	GitHubGraphQLError,
+	GitHubRateLimitError,
 	GitHubReader,
 	mutates,
+	string,
+	WRITE,
 } from "../src/client";
 import { reviewStatusesOf } from "../src/review-trust";
 
@@ -470,23 +473,48 @@ describe("GraphQL", () => {
 		expect(graphql.sleeps).toEqual([]);
 	});
 
-	test("a secondary limit is still waited out when the client may not wait on a spent quota", async () => {
-		const { github, sleeps } = fixture(
-			[
-				json({ message: "secondary rate limit" }, 403, { "retry-after": "60", "x-ratelimit-remaining": "0" }),
-				json({ ok: true }),
-			],
-			Infinity,
-			"fail",
-		);
-		await github.request(`${repo}/pulls`);
-		expect(sleeps).toEqual([60_000]);
+	test("a long secondary limit fails at once, with its kind and wait, when the client may not wait", async () => {
+		const secondary = (headers: Record<string, string>) => json({ message: "secondary rate limit" }, 403, headers);
+		const read = (github: GitHub) => github.request(`${repo}/pulls`);
+		const query = (github: GitHub) => github.graphql("query { viewer { login } }", {});
+		for (const [reply, run, limitKind, retryAfterSeconds] of [
+			[secondary({ "retry-after": "60", "x-ratelimit-remaining": "0" }), read, "secondary", 60],
+			[secondary({ "retry-after": "16" }), read, "secondary", 16],
+			[secondary({}), read, "secondary", 60],
+			[limited({ "retry-after": "3780" }), query, "graphql", 3780],
+			[limited(), query, "graphql", 60],
+		] as const) {
+			const { github, calls, sleeps } = fixture([reply], Infinity, "fail");
+			const error = await run(github).catch((caught: unknown) => caught);
+			expect(error).toBeInstanceOf(GitHubRateLimitError);
+			expect(error).toMatchObject({ limitKind, retryAfterSeconds });
+			expect(calls).toHaveLength(1);
+			expect(sleeps).toEqual([]);
+		}
+	});
+
+	test("a short secondary limit is waited out once, then fails, when the client may not wait", async () => {
+		const short = () => json({ message: "secondary rate limit" }, 429, { "retry-after": "15" });
+		const recovered = fixture([short(), json({ ok: true })], Infinity, "fail");
+		await recovered.github.request(`${repo}/pulls`);
+		expect(recovered.sleeps).toEqual([15_000]);
+
+		const persistent = fixture([short(), short()], Infinity, "fail");
+		await expect(persistent.github.request(`${repo}/pulls`)).rejects.toBeInstanceOf(GitHubRateLimitError);
+		expect(persistent.sleeps).toEqual([15_000]);
+
+		const graphql = fixture([limited({ "retry-after": "1" }), limited({ "retry-after": "1" })], Infinity, "fail");
+		await expect(graphql.github.graphql("query { viewer { login } }", {})).rejects.toMatchObject({
+			limitKind: "graphql",
+			retryAfterSeconds: 1,
+		});
+		expect(graphql.sleeps).toEqual([1000]);
 	});
 
 	test("a persistent RATE_LIMITED fails loudly, and the deadline cuts its wait", async () => {
 		const persistent = fixture(Array.from({ length: 7 }, () => limited()));
 		await expect(persistent.github.graphql("query { viewer { login } }", {})).rejects.toThrow(
-			"GitHub GraphQL rate limit persisted",
+			"GitHub GraphQL query viewer; rate limit persisted",
 		);
 		expect(persistent.sleeps).toEqual([60_000, 120_000, 240_000, 480_000, 960_000, 1_920_000]);
 
@@ -525,6 +553,203 @@ describe("GraphQL", () => {
 		).rejects.toThrow("GitHub HTTP 502");
 		expect(calls).toHaveLength(1);
 	});
+});
+
+describe("confirmed thread and queue mutations", () => {
+	const thread = (node: unknown) => json({ data: { node } });
+
+	test("a resolved thread is confirmed, and an unresolved one is resolved again", async () => {
+		const done = fixture([bad(502), thread({ isResolved: true })]);
+		expect(await done.github.graphql(WRITE.resolveReviewThread, { id: "T" })).toEqual({
+			resolveReviewThread: { thread: { id: "T" } },
+		});
+		expect(done.calls).toHaveLength(2);
+
+		const again = fixture([dropped(), thread({ isResolved: false }), json({ data: {} })]);
+		await again.github.graphql(WRITE.resolveReviewThread, { id: "T" });
+		expect(again.calls.map(({ body }) => body?.query?.split("(")[0])).toEqual(["mutation", "query", "mutation"]);
+	});
+
+	test("a dequeue is confirmed only when the pull request left the queue unmerged", async () => {
+		const done = fixture([bad(502), thread({ merged: false, mergeQueueEntry: null })]);
+		await done.github.graphql(WRITE.dequeuePullRequest, { id: "PR_1" });
+		expect(done.calls).toHaveLength(2);
+
+		for (const node of [
+			{ merged: false, mergeQueueEntry: { state: "QUEUED" } },
+			{ merged: true, mergeQueueEntry: null },
+		]) {
+			const again = fixture([bad(502), thread(node), json({ data: {} })]);
+			await again.github.graphql(WRITE.dequeuePullRequest, { id: "PR_1" });
+			expect(again.calls).toHaveLength(3);
+		}
+	});
+
+	test("a thread reply is confirmed by its body among comments posted since", async () => {
+		const variables = { id: "T", body: "Fixed" };
+		const anchor = () => thread({ comments: { pageInfo: { endCursor: "c1" } } });
+		const since = (nodes: unknown[]) => thread({ comments: { nodes, pageInfo: { hasNextPage: false } } });
+		const posted = { body: "Fixed", url: "https://github.com/c/2" };
+		const done = fixture([anchor(), bad(502), since([posted])]);
+		expect(await done.github.graphql(WRITE.addPullRequestReviewThreadReply, variables)).toEqual({
+			addPullRequestReviewThreadReply: { comment: posted },
+		});
+		expect(done.calls[2].body?.variables).toEqual({ id: "T", after: "c1" });
+
+		const again = fixture([anchor(), dropped(), since([]), json({ data: {} })]);
+		await again.github.graphql(WRITE.addPullRequestReviewThreadReply, variables);
+		expect(again.calls).toHaveLength(4);
+	});
+});
+
+describe("storage downloads", () => {
+	const path = `${repo}/actions/artifacts/1/zip`;
+	const pointer = () => new Response(null, { status: 302, headers: { location: "https://storage.test/1" } });
+
+	test("a 5xx, a dropped connection, and a body cut off each retry with a fresh URL", async () => {
+		const { github, calls, sleeps } = fixture([
+			pointer(),
+			bad(503),
+			pointer(),
+			dropped(),
+			pointer(),
+			cut(),
+			pointer(),
+			new Response("zip"),
+		]);
+		expect(new TextDecoder().decode((await github.download(path, 100))!)).toBe("zip");
+		expect(sleeps).toEqual([1000, 2000, 4000]);
+		expect(calls).toHaveLength(8);
+	});
+
+	test("a persistent outage fails after bounded retries, and a refusal or an oversized body at once", async () => {
+		const down = fixture(Array.from({ length: 5 }, () => [pointer(), bad(503)]).flat());
+		await expect(down.github.download(path, 100)).rejects.toThrow(`storage HTTP 503 for ${path}`);
+		expect(down.sleeps).toEqual([1000, 2000, 4000, 8000]);
+
+		const refused = fixture([pointer(), bad(400)]);
+		await expect(refused.github.download(path, 100)).rejects.toThrow("storage HTTP 400");
+		const large = fixture([pointer(), new Response("zip")]);
+		await expect(large.github.download(path, 2)).rejects.toThrow("serves over 2 bytes");
+		expect([refused.sleeps, large.sleeps]).toEqual([[], []]);
+	});
+
+	test("a storage read carries a timeout, and one that passes the deadline ends the download", async () => {
+		const { github } = fixture([]);
+		let now = 0;
+		const signals: (AbortSignal | null | undefined)[] = [];
+		const read = (deadline?: number) =>
+			new GitHub(
+				{
+					...github.deps,
+					token: "token",
+					credentialSource: undefined,
+					now: () => now,
+					fetch: (async (input, init) => {
+						if (!String(input).startsWith("https://storage.test")) return pointer();
+						signals.push(init?.signal);
+						if (deadline === undefined) return new Response("zip");
+						now = deadline;
+						throw new DOMException("timed out", "TimeoutError");
+					}) as typeof fetch,
+				},
+				deadline,
+			).download(path, 100);
+		await read();
+		await expect(read(5000)).rejects.toBeInstanceOf(GitHubDeadline);
+		expect(signals.every((signal) => signal instanceof AbortSignal)).toBe(true);
+		expect(signals).toHaveLength(2);
+	});
+});
+
+describe("credentials", () => {
+	/** A reader on a token that rotates to `next` once invalidated, whose GitHub accepts only `accepted`. */
+	function rotating(next: () => string, accepted: string) {
+		const seen: string[] = [];
+		const invalidated: string[] = [];
+		let token = "stale";
+		const reader = new GitHubReader({
+			readToken: async () => token,
+			invalidateToken: (rejected) => {
+				invalidated.push(rejected);
+				token = "";
+			},
+			credentialSource: (value) => (value === "stale" ? "broker_app_cached" : "gh_cli"),
+			quota: "fail",
+			now: () => 0,
+			sleep: async () => {},
+			warn: () => {},
+			fetch: (async (_input, init) => {
+				const bearer = new Headers(init?.headers).get("authorization")!.slice("Bearer ".length);
+				seen.push(bearer);
+				return bearer === accepted ? json({ data: { ok: true } }) : json({ message: "Bad credentials" }, 401);
+			}) as typeof fetch,
+		});
+		(reader.deps as { readToken: () => Promise<string> }).readToken = async () => (token ||= next());
+		return { reader, seen, invalidated };
+	}
+
+	test("a 401 drops the token and sends a GET or a query once more with the next one", async () => {
+		const rest = rotating(() => "fresh", "fresh");
+		await rest.reader.request(`${repo}/pulls/1`);
+		expect(rest.seen).toEqual(["stale", "fresh"]);
+		expect(rest.invalidated).toEqual(["stale"]);
+
+		const graphql = rotating(() => "fresh", "fresh");
+		expect(await graphql.reader.graphql("query { ok }", {})).toEqual({ ok: true });
+		expect(graphql.seen).toEqual(["stale", "fresh"]);
+	});
+
+	test("a second 401, the same token again, or no other token fails naming the credential it was sent with", async () => {
+		const second = rotating(() => "other", "none");
+		await expect(second.reader.request(`${repo}/pulls/1`)).rejects.toThrow(
+			`GitHub HTTP 401 for ${repo}/pulls/1; Bad credentials (credential: gh_cli)`,
+		);
+		expect(second.seen).toEqual(["stale", "other"]);
+
+		const same = rotating(() => "stale", "none");
+		await expect(same.reader.request(`${repo}/pulls/1`)).rejects.toThrow("(credential: broker_app_cached)");
+		expect(same.seen).toEqual(["stale"]);
+
+		const none = rotating(() => {
+			throw new Error("set GH_TOKEN");
+		}, "none");
+		await expect(none.reader.request(`${repo}/pulls/1`)).rejects.toThrow(
+			"Bad credentials (credential: broker_app_cached); no other credential: set GH_TOKEN",
+		);
+	});
+
+	test("access errors name the credential over REST and GraphQL, and others do not", async () => {
+		const run = async (reply: Response, graphql = false) => {
+			const { github } = fixture([]);
+			const client = new GitHub({
+				...github.deps,
+				token: "token",
+				credentialSource: "env:GH_TOKEN",
+				fetch: (async () => reply) as unknown as typeof fetch,
+			});
+			const request = graphql ? client.graphql("query { ok }", {}) : client.request(`${repo}/pulls/1`);
+			return String(await request.catch((error: unknown) => error));
+		};
+		const named = "(credential: env:GH_TOKEN)";
+		for (const status of [401, 403, 404]) expect(await run(json({ message: "no" }, status))).toContain(named);
+		expect(await run(json({ message: "no" }, 422))).not.toContain(named);
+		const error = (type: string) => json({ errors: [{ type, message: "no" }] });
+		expect(await run(error("FORBIDDEN"), true)).toContain(named);
+		expect(await run(error("UNPROCESSABLE"), true)).not.toContain(named);
+	});
+});
+
+test("an answer of the wrong shape names the operation and field, and what came instead", async () => {
+	const { github } = fixture([json({ data: null }), json({ data: { viewer: null } }), json({ rows: [] })]);
+	await expect(github.graphql("query Probe { viewer { login } }", {})).rejects.toThrow(
+		"invalid GitHub response for GraphQL query Probe data: expected an object, got null",
+	);
+	await expect(github.viewer()).rejects.toThrow("for viewer: expected an object, got null");
+	await expect(github.all(`${repo}/labels?per_page=100`)).rejects.toThrow(
+		`for ${repo}/labels: expected an array, got object`,
+	);
+	expect(() => string("", "title")).toThrow("for title: expected a nonempty string, got an empty string");
 });
 
 describe("batched PR reads", () => {

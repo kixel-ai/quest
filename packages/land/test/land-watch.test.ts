@@ -3417,7 +3417,7 @@ Landing evidence:
 			pushed(20, sha("b"), report(sha("b"), "regression")),
 			pushed(21, sha("c"), report(sha("c"), "regression")),
 		);
-		github.storage = [503];
+		github.storage = [503, 503, 503, 503, 503];
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
 			"landing unread kuic: Error: storage HTTP 503 for /repos/upstream/project/actions/artifacts/201/zip",
 		]);

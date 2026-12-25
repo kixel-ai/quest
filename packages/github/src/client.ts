@@ -12,6 +12,20 @@ const API = "https://api.github.com";
 const MAX_SLEEP = 2_147_483_647;
 
 /**
+ * Where a client's credential came from, which 401, 403, and 404 errors name. `cached` is an App token read from disk
+ * and `fresh` one this process obtained.
+ */
+export type CredentialSource =
+	| "env:GH_TOKEN"
+	| "env:GITHUB_TOKEN"
+	| "gh_cli"
+	| "direct_read_token"
+	| "local_app_cached"
+	| "local_app_fresh"
+	| "broker_app_cached"
+	| "broker_app_fresh";
+
+/**
  * Whether `head` only merged the base branch, whose tip is `base`, since the commit `reviewed`: whether that is one of
  * its first parents back across clean merges of the base. It throws when it cannot tell.
  */
@@ -34,6 +48,13 @@ export interface GitHubReadDependencies {
 	/** Static token or async getter (e.g. a refreshing GitHub App installation token). */
 	readToken: string | (() => Promise<string>);
 	/**
+	 * Drop a token GitHub answered with 401, so the next `readToken` call returns another. The request is then sent once
+	 * more. Without it, or when `readToken` returns the rejected token again, the 401 fails.
+	 */
+	invalidateToken?(rejected: string): void;
+	/** Where the token came from, or how to look that up for one of several `readToken` returns. */
+	credentialSource?: CredentialSource | ((token: string) => CredentialSource | undefined);
+	/**
 	 * Stable identity for on-disk ETag cache keys when `readToken` rotates (e.g. hourly App installation tokens).
 	 * Defaults to the resolved token string.
 	 */
@@ -41,7 +62,8 @@ export interface GitHubReadDependencies {
 	warn(message: string): void;
 	/**
 	 * `wait` sleeps until a spent quota resets, up to an hour, for a daemon or a waiter whose job is to
-	 * outlast it; `fail` fails at once, naming the reset, so a one-shot command never stalls on it.
+	 * outlast it; `fail` fails at once, naming the reset, so a one-shot command never stalls on it. On a secondary
+	 * limit `fail` waits at most once, and only for {@link SHORT_LIMIT} or less.
 	 */
 	quota: "wait" | "fail";
 	/** Where GET answers are kept to revalidate by ETag, so an unchanged read costs no quota; none when absent. */
@@ -60,8 +82,11 @@ export interface GitHubReadDependencies {
  * What a client that writes needs: the same, with the person's own token, so what it writes is in their
  * name. It has no `readToken`, so it never stands in for read dependencies built on another token.
  */
-export interface GitHubDependencies extends Omit<GitHubReadDependencies, "readToken"> {
+export interface GitHubDependencies
+	extends Omit<GitHubReadDependencies, "readToken" | "invalidateToken" | "credentialSource"> {
 	token: string;
+	/** Where `token` came from. */
+	credentialSource?: CredentialSource;
 }
 
 /**
@@ -76,6 +101,7 @@ export function reading(deps: GitHubDependencies): GitHubReadDependencies {
 		sleep: (milliseconds) => deps.sleep(milliseconds),
 		warn: (message) => deps.warn(message),
 		readToken: deps.token,
+		credentialSource: deps.credentialSource,
 		isolation: deps.isolation,
 		baseMergeReaches: deps.baseMergeReaches,
 		holdEnds: deps.holdEnds,
@@ -167,19 +193,50 @@ export class GitHubDeadline extends Error {
 	}
 }
 
+/** GitHub refused a request for a rate limit that the client did not wait out. */
+export class GitHubRateLimitError extends Error {
+	constructor(
+		message: string,
+		/** The spent hourly quota, a REST secondary limit, or a GraphQL limit that reports no spent quota. */
+		readonly limitKind: "primary" | "secondary" | "graphql",
+		/** How long GitHub, or the client's own backoff when GitHub names no time, says to wait. */
+		readonly retryAfterSeconds: number,
+	) {
+		super(message);
+	}
+}
+
 /** GitHub answered a GraphQL operation with errors; `types` are their types, `undefined` for an untyped one. */
 export class GitHubGraphQLError extends Error {
 	constructor(
 		readonly types: (string | undefined)[],
 		messages: string[],
+		source?: CredentialSource,
 	) {
-		super(`GitHub GraphQL error: ${messages.join("; ")}`);
+		super(
+			`GitHub GraphQL error: ${messages.join("; ")}${types.some((type) => type && ACCESS_ERRORS.has(type)) ? using(source) : ""}`,
+		);
 	}
 }
 
 /** A JSON object from a GitHub response. */
 export type ObjectValue = Record<string, unknown>;
 
+/** GraphQL error types that can fault the credential, as a 401, 403, or 404 does over REST. */
+const ACCESS_ERRORS = new Set(["FORBIDDEN", "NOT_FOUND", "INSUFFICIENT_SCOPES"]);
+/** The credential that each response {@link GitHubReader} returned was read with, for errors raised from it later. */
+const sources = new WeakMap<Response, CredentialSource>();
+const using = (source: CredentialSource | undefined) => (source === undefined ? "" : ` (credential: ${source})`);
+
+/** The error for a request GitHub refused with a 4xx. */
+function refusal(status: number, path: string, reason: string | undefined, source: CredentialSource | undefined) {
+	return `GitHub HTTP ${status} for ${path}; ${reason ?? "check repository access and token permissions"}${[401, 403, 404].includes(status) ? using(source) : ""}`;
+}
+
+/** The longest a client that may not wait on a quota pauses for a secondary rate limit, a maintainer's choice. */
+const SHORT_LIMIT = 15_000;
+/** How long one read from artifact storage may take, about the life of the signed URL it reads. */
+const STORAGE_TIMEOUT = 60_000;
 /** Retries of a 5xx or a dropped connection, waiting 1, 2, 4, then 8 seconds unless GitHub says how long. */
 const TRANSIENT_RETRIES = 4;
 const backoff = (failures: number) => 1000 * 2 ** failures;
@@ -341,7 +398,9 @@ export class GitHubReader {
 	viewer(): Promise<string> {
 		this.#viewer ??=
 			this.deps.viewer?.() ??
-			this.graphql("query { viewer { login } }", {}).then((data) => string(object(data.viewer).login));
+			this.graphql("query { viewer { login } }", {}).then((data) =>
+				string(object(data.viewer, "viewer").login, "viewer.login"),
+			);
 		const read = this.#viewer;
 		read.catch(() => {
 			if (this.#viewer === read) this.#viewer = undefined;
@@ -352,7 +411,9 @@ export class GitHubReader {
 	/** The `owner/name` of the repository with `id`, or null when the read token cannot see it. */
 	async repositoryName(id: number): Promise<string | null> {
 		const response = await this.request(`/repositories/${id}`, { allow: [404] });
-		return response.ok ? string(object(await response.json()).full_name) : null;
+		return response.ok
+			? string(object(await response.json(), `/repositories/${id}`).full_name, `/repositories/${id} full_name`)
+			: null;
 	}
 
 	/**
@@ -362,8 +423,9 @@ export class GitHubReader {
 	async currentName(repository: Repository): Promise<string | null> {
 		const response = await this.request(repositoryPath(repository), { allow: [403, 404, 451], ttl: RENAME_TTL });
 		if (!response.ok) return null;
-		const body = object(await response.json());
-		return `${string(object(body.owner).login)}/${string(body.name)}`.toLowerCase();
+		const path = repositoryPath(repository);
+		const body = object(await response.json(), path);
+		return `${string(object(body.owner, `${path} owner`).login, `${path} owner.login`)}/${string(body.name, `${path} name`)}`.toLowerCase();
 	}
 
 	/**
@@ -402,57 +464,57 @@ export class GitHubReader {
 	/**
 	 * The bytes GitHub's storage redirect for `path` serves, such as an Actions artifact's zip, or null when GitHub
 	 * answers 404 or 410, as for a deleted or expired artifact. The token goes to GitHub only, never to storage. A body
-	 * past `limit` bytes is refused as {@link Unreadable}; a storage outage fails plainly, so a later read may succeed.
+	 * past `limit` bytes is refused as {@link Unreadable}; a storage outage is retried like GitHub's own, then fails
+	 * plainly, so a later read may succeed.
 	 */
 	async download(path: string, limit: number): Promise<Uint8Array<ArrayBuffer> | null> {
-		for (let attempt = 0; ; attempt++) {
+		let reissued = false;
+		for (let failures = 0; ; ) {
 			const pointer = await this.send(path, {
 				redirect: "manual",
 				allow: [302, ...Array.from({ length: 100 }, (_, i) => 400 + i)],
 			});
 			if (pointer.status === 404 || pointer.status === 410) return null;
 			if (pointer.status >= 400 && pointer.status < 500 && pointer.status !== 408 && pointer.status !== 429)
-				throw new Unreadable(`GitHub HTTP ${pointer.status} for ${path}`);
+				throw new Unreadable(refusal(pointer.status, path, explanation(await pointer.text()), sources.get(pointer)));
 			const location = pointer.status === 302 ? pointer.headers.get("location") : null;
 			if (location === null || !location.startsWith("https://"))
 				throw new Error(`GitHub HTTP ${pointer.status} for ${path} without a storage redirect`);
-			const response = await this.deps.fetch(location, { headers: { "User-Agent": "quest" } });
-			// A signed storage URL lasts about a minute, so a refusal may only be its expiry: ask for a fresh one once.
-			if (response.status === 403 && attempt === 0) {
+			const remaining = this.deadline - this.deps.now();
+			if (remaining <= 0) throw new GitHubDeadline();
+			let failure: Error;
+			try {
+				const response = await this.deps.fetch(location, {
+					headers: { "User-Agent": "quest" },
+					signal: AbortSignal.timeout(Math.ceil(Math.min(remaining, STORAGE_TIMEOUT))),
+				});
+				if (response.ok) return await bounded(response, path, limit);
 				await response.body?.cancel();
-				continue;
-			}
-			if (!response.ok) {
-				await response.body?.cancel();
-				throw new Error(`storage HTTP ${response.status} for ${path}`);
-			}
-			const chunks: Uint8Array[] = [];
-			let length = 0;
-			const reader = (response.body ?? new Blob([]).stream()).getReader();
-			for (;;) {
-				const { done, value } = await reader.read();
-				if (done) break;
-				length += value.length;
-				if (length > limit) {
-					await reader.cancel();
-					throw new Unreadable(`${path} serves over ${limit} bytes`);
+				// A signed storage URL lasts about a minute, so a refusal may only be its expiry: ask for a fresh one once.
+				if (response.status === 403 && !reissued) {
+					reissued = true;
+					continue;
 				}
-				chunks.push(value);
+				failure = new Error(`storage HTTP ${response.status} for ${path}`);
+				if (response.status < 500 && response.status !== 408 && response.status !== 429) failures = TRANSIENT_RETRIES;
+			} catch (error) {
+				if (error instanceof Unreadable) throw error;
+				if (this.deps.now() >= this.deadline) throw new GitHubDeadline();
+				failure = new Error(`cannot read storage for ${path}: ${message(error)}`, { cause: error });
 			}
-			const bytes = new Uint8Array(length);
-			let at = 0;
-			for (const chunk of chunks) {
-				bytes.set(chunk, at);
-				at += chunk.length;
-			}
-			return bytes;
+			if (failures >= TRANSIENT_RETRIES) throw failure;
+			const delay = backoff(failures++);
+			this.deps.warn(`${failure.message}; retrying in ${delay / 1000} seconds`);
+			// Each retry asks GitHub for a new URL, since the last one may expire during the pause.
+			await this.pause(delay);
 		}
 	}
 
 	/**
 	 * A 2xx response, its body already read; anything else fails, with GitHub's reason when it gives
 	 * one, unless `allow` lists its status. A GET revalidates the cached answer by its ETag and serves
-	 * it on a 304, under the 304's own headers. Rate limits are waited out. A 5xx or a
+	 * it on a 304, under the 304's own headers. Rate limits are waited out as `quota` allows, and a 401 is
+	 * sent once more when `invalidateToken` leads to another token. A 5xx or a
 	 * connection dropped before the body is in, after which GitHub may or may not have acted, is
 	 * retried with bounded backoff as `repeat` allows, then fails with the last error. `body` makes
 	 * it a POST unless `method` says otherwise.
@@ -471,8 +533,12 @@ export class GitHubReader {
 		const advisory = url.pathname.split("/").includes("security-advisories");
 		const currentToken = () =>
 			typeof this.deps.readToken === "function" ? this.deps.readToken() : Promise.resolve(this.deps.readToken);
-		const initialToken = await currentToken();
-		const cacheOwner = this.deps.cacheIdentity ?? initialToken;
+		let token = await currentToken();
+		const sourceOf = () => {
+			const { credentialSource } = this.deps;
+			return typeof credentialSource === "function" ? credentialSource(token) : credentialSource;
+		};
+		const cacheOwner = this.deps.cacheIdentity ?? token;
 		// Consult only fresh metadata already on disk. A cache miss never adds a GitHub request.
 		if (this.cache && !advisory && get && named && !named.metadata && !this.isolation.has(named.key)) {
 			const metadata = new URL(
@@ -514,13 +580,13 @@ export class GitHubReader {
 		}
 		let limits = 0;
 		let failures = 0;
+		let invalidated = false;
 		for (;;) {
 			const remaining = this.deadline - this.deps.now();
 			if (remaining <= 0) throw new GitHubDeadline();
 			let response: Response | undefined;
 			let failure: unknown;
 			try {
-				const token = limits === 0 && failures === 0 ? initialToken : await currentToken();
 				response = await this.deps.fetch(url, {
 					...(options.redirect && { redirect: options.redirect }),
 					...(options.body === undefined
@@ -547,6 +613,22 @@ export class GitHubReader {
 					(text) => ({ text }),
 					(error: unknown) => ({ error }),
 				);
+				const source = sourceOf();
+				// GitHub turned the request away unprocessed, so any request repeats.
+				if (response.status === 401 && this.deps.invalidateToken && !invalidated) {
+					invalidated = true;
+					const rejected = token;
+					this.deps.invalidateToken(rejected);
+					try {
+						token = await currentToken();
+					} catch (error) {
+						const reason = explanation("text" in read ? read.text : "");
+						throw new Error(`${refusal(401, url.pathname, reason, source)}; no other credential: ${message(error)}`, {
+							cause: error,
+						});
+					}
+					if (token !== rejected) continue;
+				}
 				if (response.status === 304) {
 					if (!cached) throw new Error(`unexpected GitHub 304 for ${url.pathname} without a cached response`);
 					if (named?.metadata) sensitive(url, this.isolation, cached.body);
@@ -589,12 +671,15 @@ export class GitHubReader {
 								body: read.text,
 							}),
 						);
-					if ("text" in read)
-						return new Response(NULL_BODY.includes(status) ? null : read.text, {
+					if ("text" in read) {
+						const answer = new Response(NULL_BODY.includes(status) ? null : read.text, {
 							status,
 							statusText,
 							headers,
 						});
+						if (source !== undefined) sources.set(answer, source);
+						return answer;
+					}
 					if (this.deps.now() >= this.deadline) throw new GitHubDeadline();
 					failure = read.error;
 				} else {
@@ -605,16 +690,15 @@ export class GitHubReader {
 						await this.waitOut(
 							response.headers,
 							limits++,
-							`GitHub HTTP ${response.status} for ${url.pathname}; rate limit persisted`,
+							`GitHub HTTP ${response.status} for ${url.pathname}`,
+							"secondary",
 						);
 						await options.resend?.();
+						token = await currentToken();
 						continue;
 					}
 					const reason = explanation(body);
-					if (response.status < 500)
-						throw new Error(
-							`GitHub HTTP ${response.status} for ${url.pathname}; ${reason ?? "check repository access and token permissions"}`,
-						);
+					if (response.status < 500) throw new Error(refusal(response.status, url.pathname, reason, source));
 					failure = new Error(`GitHub HTTP ${response.status} for ${url.pathname}; ${reason ?? "GitHub server error"}`);
 					retry = seconds(response.headers.get("retry-after"));
 				}
@@ -629,6 +713,7 @@ export class GitHubReader {
 				if (landed) return landed;
 			}
 			await options.resend?.();
+			token = await currentToken();
 		}
 	}
 
@@ -648,23 +733,38 @@ export class GitHubReader {
 	}
 
 	/**
-	 * Wait out a rate limit, the `limits`th in a row, as its headers say: Retry-After, else the
-	 * primary limit's reset, else a minute doubling each time. Fails with `persisted` after six, and
-	 * at once on a spent quota unless `quota` says to wait.
+	 * Wait out a rate limit, the `limits`th in a row, as its headers say: Retry-After, else the primary limit's reset,
+	 * else a minute doubling each time. Fails after six. Unless `quota` says to wait, it fails at once on a spent quota,
+	 * and on any other limit, of `kind`, that asks for over {@link SHORT_LIMIT} or outlasts one wait. `request` names
+	 * what was refused.
 	 */
-	private async waitOut(headers: Headers, limits: number, persisted: string): Promise<void> {
-		if (limits >= 6) throw new Error(persisted);
+	private async waitOut(
+		headers: Headers,
+		limits: number,
+		request: string,
+		kind: "secondary" | "graphql",
+	): Promise<void> {
 		const retry = seconds(headers.get("retry-after"));
 		const reset = headers.get("x-ratelimit-remaining") === "0" ? seconds(headers.get("x-ratelimit-reset")) : undefined;
-		if (retry === undefined && reset !== undefined && this.deps.quota === "fail") {
-			const minutes = Math.max(1, Math.ceil((reset - this.deps.now()) / 60_000));
-			const resource = headers.get("x-ratelimit-resource") ?? "API";
-			throw new Error(
-				`GitHub's ${resource} rate limit for this token is spent until ${new Date(reset).toISOString()}, ${minutes} minute${minutes === 1 ? "" : "s"} from now`,
-			);
-		}
+		const spent = retry === undefined && reset !== undefined;
 		const delay = retry ?? (reset === undefined ? 60_000 * 2 ** limits : Math.max(1000, reset - this.deps.now()));
-		this.deps.warn(`GitHub rate limited this request; waiting ${Math.ceil(delay / 1000)} seconds`);
+		const wait = Math.ceil(delay / 1000);
+		const fail = (text: string) => new GitHubRateLimitError(text, spent ? "primary" : kind, wait);
+		if (limits >= 6) throw fail(`${request}; rate limit persisted`);
+		if (this.deps.quota === "fail") {
+			if (spent) {
+				const minutes = Math.max(1, Math.ceil((reset - this.deps.now()) / 60_000));
+				const resource = headers.get("x-ratelimit-resource") ?? "API";
+				throw fail(
+					`GitHub's ${resource} rate limit for this token is spent until ${new Date(reset).toISOString()}, ${minutes} minute${minutes === 1 ? "" : "s"} from now`,
+				);
+			}
+			if (limits > 0 || delay > SHORT_LIMIT)
+				throw fail(
+					`${request}; GitHub's ${kind === "graphql" ? "GraphQL" : "secondary"} rate limit applies; retry in ${wait} seconds`,
+				);
+		}
+		this.deps.warn(`GitHub rate limited this request; waiting ${wait} seconds`);
 		await this.pause(delay);
 	}
 
@@ -680,10 +780,10 @@ export class GitHubReader {
 		const merge = /^(\/repos\/[^/]+\/[^/]+\/pulls\/\d+)\/merge$/.exec(url.pathname);
 		if (method === "PUT" && merge) {
 			return async () => {
-				const pull = object(await (await this.request(merge[1])).json());
+				const pull = object(await (await this.request(merge[1])).json(), merge[1]);
 				// Merged at another head is not this merge; repeating it gets GitHub's refusal for the caller.
 				if (pull.merged !== true || typeof pull.merge_commit_sha !== "string") return;
-				if (body.sha !== undefined && object(pull.head).sha !== body.sha) return;
+				if (body.sha !== undefined && object(pull.head, `${merge[1]} head`).sha !== body.sha) return;
 				return Response.json({
 					merged: true,
 					sha: pull.merge_commit_sha,
@@ -722,7 +822,7 @@ export class GitHubReader {
 	/** One page of a REST listing, and its response for the next link. */
 	async list(path: string): Promise<{ rows: ObjectValue[]; response: Response }> {
 		const response = await this.request(path);
-		return { rows: array(await response.json()), response };
+		return { rows: array(await response.json(), new URL(path, API).pathname), response };
 	}
 
 	/** Every page of a REST listing. */
@@ -748,18 +848,20 @@ export class GitHubReader {
 
 	/** Run a GraphQL operation that repeats as `repeat` says. */
 	protected async operate(query: string, variables: ObjectValue, repeat: Repeat): Promise<ObjectValue> {
+		const operation = `GraphQL ${operationName(query)}`;
 		for (let limits = 0; ; limits++) {
 			const response = await this.send("/graphql", { body: { query, variables }, repeat });
-			const body = object(await response.json());
-			if (body.errors === undefined) return object(body.data);
-			const errors = array(body.errors);
+			const body = object(await response.json(), operation);
+			if (body.errors === undefined) return object(body.data, `${operation} data`);
+			const errors = array(body.errors, `${operation} errors`);
 			if (!errors.some(isGraphQLRateLimit))
 				throw new GitHubGraphQLError(
 					errors.map((error) => (typeof error.type === "string" ? error.type : undefined)),
 					errors.map((error) => String(error.message)),
+					sources.get(response),
 				);
 			// GitHub turned the operation away unprocessed, so any operation repeats.
-			await this.waitOut(response.headers, limits, "GitHub GraphQL rate limit persisted");
+			await this.waitOut(response.headers, limits, `GitHub ${operation}`, "graphql");
 		}
 	}
 }
@@ -788,8 +890,9 @@ export class GitHub extends GitHubReader {
 		const action = pick.action;
 		const { mutation, query, fields } = LAND_MUTATIONS[action];
 		const body = action === "arm" ? pick.body : undefined;
-		const pull = object((await this.graphql(LANDING_STATE, { id })).node);
-		if (pull.headRefOid !== head) throw new Refusal(`GitHub pull request head moved to ${string(pull.headRefOid)}`);
+		const pull = object((await this.graphql(LANDING_STATE, { id })).node, `pull request ${id}`);
+		if (pull.headRefOid !== head)
+			throw new Refusal(`GitHub pull request head moved to ${string(pull.headRefOid, "headRefOid")}`);
 		if (pull.merged === true) return { head, outcome: "merged" };
 		if (action !== "merge" && pull.mergeQueueEntry != null) return { head, outcome: "queued" };
 		if (pull.autoMergeRequest != null) {
@@ -798,7 +901,7 @@ export class GitHub extends GitHubReader {
 			const hint = "disarm auto-merge and land it again";
 			if (armed === null) throw new Refusal(`cannot verify which head has auto-merge enabled; ${hint}`);
 			if (armed !== head) throw new Refusal(`auto-merge was enabled on ${armed}, but the pick is for ${head}; ${hint}`);
-			const commitBody = object(pull.autoMergeRequest).commitBody;
+			const commitBody = object(pull.autoMergeRequest, "autoMergeRequest").commitBody;
 			if (body !== undefined && (typeof commitBody !== "string" || pinned(commitBody) !== head))
 				throw new Refusal(`the existing auto-merge request lacks the Quest queue pin for ${head}; ${hint}`);
 			if (action === "arm") return { head, outcome: "armed" };
@@ -815,10 +918,13 @@ export class GitHub extends GitHubReader {
 		const result = data[mutation];
 		let outcome = confirmed;
 		if (outcome === undefined && result != null) {
-			const payload = object(result);
+			const payload = object(result, mutation);
 			if (action === "enqueue") {
 				// A queue entry's headCommit is the synthetic merge-group commit.
-				const pull = payload.mergeQueueEntry == null ? null : object(payload.mergeQueueEntry).pullRequest;
+				const pull =
+					payload.mergeQueueEntry == null
+						? null
+						: object(payload.mergeQueueEntry, `${mutation} mergeQueueEntry`).pullRequest;
 				if (pull != null && object(pull).headRefOid === head) outcome = "queued";
 			} else if (payload.pullRequest != null) outcome = observe(object(payload.pullRequest));
 		}
@@ -839,49 +945,52 @@ export class GitHub extends GitHubReader {
 					`query($repository: ID!, $name: String!) { node(id: $repository) { ... on Repository { label(name: $name) { id } } } }`,
 					variables,
 				);
-				const label = object(data.node).label;
+				const label = object(data.node, "repository").label;
 				if (label !== null) return Response.json({ data: { createLabel: { label } } });
 			};
 		}
-		if (query === WRITE.addComment) {
-			// Anchor the read before posting so an older identical comment never confirms this write.
-			const id = string(variables.id);
-			const before = await this.graphql(
-				`query($id: ID!) { node(id: $id) { ... on PullRequest { comments(last: 1) { pageInfo { endCursor } } } } }`,
-				{ id },
-			);
-			const cursor = object(object(object(before.node).comments).pageInfo).endCursor;
+		if (query === WRITE.addComment)
+			return this.confirmComment("PullRequest", variables, (node) => ({ addComment: { commentEdge: { node } } }));
+		if (query === WRITE.addPullRequestReviewThreadReply)
+			return this.confirmComment("PullRequestReviewThread", variables, (comment) => ({
+				addPullRequestReviewThreadReply: { comment },
+			}));
+		if (query === WRITE.resolveReviewThread) {
+			const id = string(variables.id, "review thread ID");
 			return async () => {
-				let after = cursor === null ? null : string(cursor);
-				for (;;) {
-					const data = await this.graphql(
-						`query($id: ID!, $after: String) { node(id: $id) { ... on PullRequest {
-									comments(first: 100, after: $after) { nodes { body url } pageInfo { hasNextPage endCursor } }
-						} } }`,
-						{ id, after },
-					);
-					const comments = object(object(data.node).comments);
-					const node = array(comments.nodes).find((comment) => comment.body === variables.body);
-					if (node) return Response.json({ data: { addComment: { commentEdge: { node } } } });
-					const page = object(comments.pageInfo);
-					if (page.hasNextPage === false) return;
-					after = string(page.endCursor);
-				}
+				const data = await this.graphql(
+					"query($id: ID!) { node(id: $id) { ... on PullRequestReviewThread { isResolved } } }",
+					{ id },
+				);
+				if (object(data.node, `review thread ${id}`).isResolved === true)
+					return Response.json({ data: { resolveReviewThread: { thread: { id } } } });
 			};
 		}
+		if (query === WRITE.dequeuePullRequest) {
+			// A merge leaves the queue too, so it is no dequeue: the repeat gets GitHub's refusal.
+			return this.confirmPull(
+				string(variables.id, "pull request ID"),
+				"merged mergeQueueEntry { state }",
+				(pull) => pull.merged === false && pull.mergeQueueEntry === null,
+			);
+		}
 		if (query === WRITE.addLabelsToLabelable || query === WRITE.removeLabelsFromLabelable) {
-			const label = string(variables.label);
-			return this.confirmPull(string(variables.id), "labels(first:100){nodes{id} pageInfo{hasNextPage}}", (pull) => {
-				const labels = object(pull.labels);
-				const present = array(labels.nodes).some((node) => node.id === label);
-				if (!present && object(labels.pageInfo).hasNextPage !== false)
-					throw new Error("cannot confirm label change from a partial label list");
-				return present === (query === WRITE.addLabelsToLabelable);
-			});
+			const label = string(variables.label, "label ID");
+			return this.confirmPull(
+				string(variables.id, "labelable ID"),
+				"labels(first:100){nodes{id} pageInfo{hasNextPage}}",
+				(pull) => {
+					const labels = object(pull.labels, "labels");
+					const present = array(labels.nodes, "labels.nodes").some((node) => node.id === label);
+					if (!present && object(labels.pageInfo, "labels.pageInfo").hasNextPage !== false)
+						throw new Error("cannot confirm label change from a partial label list");
+					return present === (query === WRITE.addLabelsToLabelable);
+				},
+			);
 		}
 		if (query === WRITE.updatePullRequest) {
 			return this.confirmPull(
-				string(variables.id),
+				string(variables.id, "pull request ID"),
 				"title body",
 				(pull) =>
 					(variables.title === undefined || pull.title === variables.title) &&
@@ -901,10 +1010,47 @@ export class GitHub extends GitHubReader {
 		);
 	}
 
+	/**
+	 * Confirm a comment posted on `variables.id`, a node of `type`, by its body, and answer with the `payload` of the one
+	 * found. It anchors the search before posting, so an older identical comment never confirms this write.
+	 */
+	private async confirmComment(
+		type: "PullRequest" | "PullRequestReviewThread",
+		variables: ObjectValue,
+		payload: (comment: ObjectValue) => ObjectValue,
+	): Promise<Repeat> {
+		const id = string(variables.id, `${type} ID`);
+		const before = await this.graphql(
+			`query($id: ID!) { node(id: $id) { ... on ${type} { comments(last: 1) { pageInfo { endCursor } } } } }`,
+			{ id },
+		);
+		const cursor = object(
+			object(object(before.node, `${type} ${id}`).comments, "comments").pageInfo,
+			"comments.pageInfo",
+		).endCursor;
+		return async () => {
+			let after = cursor === null ? null : string(cursor, "comments.pageInfo.endCursor");
+			for (;;) {
+				const data = await this.graphql(
+					`query($id: ID!, $after: String) { node(id: $id) { ... on ${type} {
+						comments(first: 100, after: $after) { nodes { body url } pageInfo { hasNextPage endCursor } }
+					} } }`,
+					{ id, after },
+				);
+				const comments = object(object(data.node, `${type} ${id}`).comments, "comments");
+				const found = array(comments.nodes, "comments.nodes").find((comment) => comment.body === variables.body);
+				if (found) return Response.json({ data: payload(found) });
+				const page = object(comments.pageInfo, "comments.pageInfo");
+				if (page.hasNextPage === false) return;
+				after = string(page.endCursor, "comments.pageInfo.endCursor");
+			}
+		};
+	}
+
 	private confirmPull(id: string, fields: string, landed: (pull: ObjectValue) => boolean): Repeat {
 		const read = `query($id: ID!) { node(id: $id) { ... on PullRequest { headRefOid ${fields} } } }`;
 		return async () => {
-			const pull = object((await this.graphql(read, { id })).node);
+			const pull = object((await this.graphql(read, { id })).node, `pull request ${id}`);
 			return landed(pull) ? Response.json({ data: {} }) : undefined;
 		};
 	}
@@ -923,6 +1069,15 @@ export const WRITE = {
 	}`,
 	addComment: `mutation($id: ID!, $body: String!) {
 		addComment(input: { subjectId: $id, body: $body }) { commentEdge { node { url } } }
+	}`,
+	addPullRequestReviewThreadReply: `mutation($id: ID!, $body: String!) {
+		addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $id, body: $body }) { comment { url } }
+	}`,
+	resolveReviewThread: `mutation($id: ID!) {
+		resolveReviewThread(input: { threadId: $id }) { thread { id } }
+	}`,
+	dequeuePullRequest: `mutation($id: ID!) {
+		dequeuePullRequest(input: { id: $id }) { clientMutationId }
 	}`,
 	updatePullRequest: `mutation($id: ID!, $title: String, $body: String) {
 		updatePullRequest(input: { pullRequestId: $id, title: $title, body: $body }) { clientMutationId }
@@ -1015,6 +1170,30 @@ const PULL_MUTATIONS: Record<string, { fields: string; landed(pull: ObjectValue)
 	markPullRequestReadyForReview: { fields: "isDraft", landed: (pull) => pull.isDraft === false },
 };
 
+/** A response's body, refused as {@link Unreadable} once it passes `limit` bytes. */
+async function bounded(response: Response, path: string, limit: number): Promise<Uint8Array<ArrayBuffer>> {
+	const chunks: Uint8Array[] = [];
+	let length = 0;
+	const reader = (response.body ?? new Blob([]).stream()).getReader();
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		length += value.length;
+		if (length > limit) {
+			await reader.cancel();
+			throw new Unreadable(`${path} serves over ${limit} bytes`);
+		}
+		chunks.push(value);
+	}
+	const bytes = new Uint8Array(length);
+	let at = 0;
+	for (const chunk of chunks) {
+		bytes.set(chunk, at);
+		at += chunk.length;
+	}
+	return bytes;
+}
+
 /** `body`'s hex SHA-256, hashed a chunk at a time as it arrives. */
 async function sha256Hex(body: ReadableStream<Uint8Array> | null): Promise<string> {
 	const hash = createHash("sha256");
@@ -1082,13 +1261,11 @@ async function branchRules(github: GitHubReader, path: string): Promise<ObjectVa
 	const first = await github.request(path, { allow: [403] });
 	if (first.status !== 403) {
 		const next = link(first, "next");
-		return [...array(await first.json()), ...(next ? await github.all(next) : [])];
+		return [...array(await first.json(), new URL(path, API).pathname), ...(next ? await github.all(next) : [])];
 	}
 	const reason = explanation(await first.text());
 	if (reason?.startsWith("Upgrade to GitHub Pro")) return [];
-	throw new Error(
-		`GitHub HTTP 403 for ${new URL(path, API).pathname}; ${reason ?? "check repository access and token permissions"}`,
-	);
+	throw new Error(refusal(403, new URL(path, API).pathname, reason, sources.get(first)));
 }
 
 /**
@@ -1105,13 +1282,15 @@ async function requiredWorkflows(github: GitHubReader, rules: ObjectValue[]): Pr
 	const keys: string[] = [];
 	for (const row of rules
 		.filter((rule) => rule.type === "workflows")
-		.flatMap((rule) => array(object(rule.parameters).workflows))) {
+		.flatMap((rule) =>
+			array(object(rule.parameters, "workflows rule parameters").workflows, "workflows rule parameters.workflows"),
+		)) {
 		const id = Number(row.repository_id);
 		if (!names.has(id)) {
 			// A repository no token can see is still required; nothing on the head can match its name.
 			names.set(id, (await github.repositoryName(id)) ?? `repository ${id}`);
 		}
-		keys.push(workflowKey(names.get(id)!, string(row.path)));
+		keys.push(workflowKey(names.get(id)!, string(row.path, "workflows rule path")));
 	}
 	return [...new Set(keys)];
 }
@@ -1124,9 +1303,9 @@ export async function requirements(
 ): Promise<Requirements> {
 	const base = `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}`;
 	const ref = encodeURIComponent(branch);
-	const found = object(await (await github.request(`${base}/branches/${ref}`)).json());
-	const protection = object(found.protection ?? {});
-	const legacy = object(protection.required_status_checks ?? {});
+	const found = object(await (await github.request(`${base}/branches/${ref}`)).json(), `${base}/branches/${ref}`);
+	const protection = object(found.protection ?? {}, "branch protection");
+	const legacy = object(protection.required_status_checks ?? {}, "protection.required_status_checks");
 	const source = (app: unknown) => (typeof app === "number" && app > 0 ? app : null);
 	// Classic protection may list only `contexts`, without the newer `checks`.
 	const classic: RequiredCheck[] =
@@ -1134,17 +1313,25 @@ export async function requirements(
 			? []
 			: legacy.checks === undefined
 				? (Array.isArray(legacy.contexts) ? legacy.contexts : []).map((name) => ({
-						name: string(name),
+						name: string(name, "required_status_checks.contexts"),
 						app: null,
 					}))
-				: array(legacy.checks).map((row) => ({ name: string(row.context), app: source(row.app_id) }));
+				: array(legacy.checks, "required_status_checks.checks").map((row) => ({
+						name: string(row.context, "required check context"),
+						app: source(row.app_id),
+					}));
 	const rules = await branchRules(github, `${base}/rules/branches/${ref}?per_page=100`);
 	const checks = [
 		...classic,
 		...rules
 			.filter((rule) => rule.type === "required_status_checks")
-			.flatMap((rule) => array(object(rule.parameters).required_status_checks))
-			.map((row) => ({ name: string(row.context), app: source(row.integration_id) })),
+			.flatMap((rule) =>
+				array(
+					object(rule.parameters, "required_status_checks rule parameters").required_status_checks,
+					"required_status_checks rule checks",
+				),
+			)
+			.map((row) => ({ name: string(row.context, "required check context"), app: source(row.integration_id) })),
 	];
 	return {
 		checks: checks.filter(
@@ -1165,14 +1352,14 @@ async function workflowRuns(github: GitHubReader, repository: Repository, head: 
 		`/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/actions/runs?head_sha=${head}&per_page=100`;
 	while (path) {
 		const response: Response = await github.request(path);
-		for (const row of array(object(await response.json()).workflow_runs))
+		for (const row of array(object(await response.json(), "actions/runs").workflow_runs, "actions/runs workflow_runs"))
 			runs.push({
 				...row,
 				id: Number(row.id),
 				workflow_id: Number(row.workflow_id),
 				check_suite_id: Number(row.check_suite_id),
 				// A run not yet started, such as one awaiting approval, has no start time, so its creation stands in.
-				run_started_at: string(row.run_started_at ?? row.created_at),
+				run_started_at: string(row.run_started_at ?? row.created_at, "workflow run start time"),
 			});
 		path = link(response, "next");
 	}
@@ -1207,22 +1394,30 @@ export function actor(value: unknown): string {
 			: "-";
 }
 
-/** `value` as a JSON object, or a thrown invalid-response error. */
-export function object(value: unknown): ObjectValue {
-	if (typeof value !== "object" || value === null || Array.isArray(value))
-		throw new Error("invalid GitHub response: expected an object");
+/** The error for a GitHub value of the wrong shape, naming it by `context` when the caller says what it read. */
+function invalid(expected: string, value: unknown, context: string | undefined): Error {
+	const found =
+		value === null ? "null" : value === "" ? "an empty string" : Array.isArray(value) ? "array" : typeof value;
+	return new Error(
+		`invalid GitHub response${context === undefined ? "" : ` for ${context}`}: expected ${expected}, got ${found}`,
+	);
+}
+
+/** `value` as a JSON object, or a thrown invalid-response error naming `context`, the operation or field read. */
+export function object(value: unknown, context?: string): ObjectValue {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) throw invalid("an object", value, context);
 	return value as ObjectValue;
 }
 
-/** `value` as an array of JSON objects, or a thrown invalid-response error. */
-export function array(value: unknown): ObjectValue[] {
-	if (!Array.isArray(value)) throw new Error("invalid GitHub response: expected an array");
-	return value.map(object);
+/** `value` as an array of JSON objects, or a thrown invalid-response error naming `context`. */
+export function array(value: unknown, context?: string): ObjectValue[] {
+	if (!Array.isArray(value)) throw invalid("an array", value, context);
+	return value.map((row, index) => object(row, `${context ?? "array"}[${index}]`));
 }
 
-/** `value` as a nonempty string, or a thrown invalid-response error. */
-export function string(value: unknown): string {
-	if (typeof value !== "string" || !value) throw new Error("invalid GitHub response: expected a nonempty string");
+/** `value` as a nonempty string, or a thrown invalid-response error naming `context`. */
+export function string(value: unknown, context?: string): string {
+	if (typeof value !== "string" || !value) throw invalid("a nonempty string", value, context);
 	return value;
 }
 
@@ -1233,6 +1428,14 @@ export function link(response: Response, relation: string): string | undefined {
 		?.split(",")
 		.map((entry) => /<([^>]+)>;\s*rel="([^"]+)"/.exec(entry.trim()))
 		.find((match) => match?.[2] === relation)?.[1];
+}
+
+/** A GraphQL document's operation as errors name it: its own name, else its first field. */
+function operationName(query: string): string {
+	const named = /^\s*(query|mutation)\s+(\w+)/.exec(query);
+	if (named) return `${named[1]} ${named[2]}`;
+	const field = /^\s*(query|mutation)?[^{]*\{\s*(\w+)/.exec(query);
+	return field ? `${field[1] ?? "query"} ${field[2]}` : "operation";
 }
 
 /** GitHub's reason in an error body, such as why it refused to create a pull request. */

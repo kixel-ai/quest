@@ -55,6 +55,6 @@ export function idleSince(pull: ObjectValue): string {
 		...array(object(pull.work).nodes).map(workedAt),
 	]
 		.filter((at) => at != null)
-		.map(string)
+		.map((at) => string(at, "pull request activity time"))
 		.reduce((latest, at) => (Date.parse(at) > Date.parse(latest) ? at : latest));
 }

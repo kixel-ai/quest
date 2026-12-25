@@ -190,7 +190,7 @@ async function workflowEvent(
 			completed_at: optionalString(data.completed_at),
 			runner_group_name: optionalString(data.runner_group_name),
 			runner_name: optionalString(data.runner_name),
-			labels: data.labels.map(string),
+			labels: data.labels.map((value) => string(value)),
 			html_url: string(data.html_url),
 		},
 	]);

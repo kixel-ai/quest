@@ -45,6 +45,12 @@ export const REVIEW_DECISIONS = "/ingest/review-decisions";
 /** Writer-only short-lived read-only GitHub App installation token for one admitted repository. */
 export const GITHUB_READ_TOKEN = "/ingest/github-token";
 
+/**
+ * The optional {@link GITHUB_READ_TOKEN} query parameter holding the hex SHA-256 of a token GitHub answered with 401,
+ * so the server can mint anew rather than serve that token again.
+ */
+export const GITHUB_READ_TOKEN_REJECTED = "rejected";
+
 const readToken = s.object({ token: s.text, expiresAt: s.instant, viewer: s.text });
 
 /** A short-lived single-repository GitHub App read token returned by {@link GITHUB_READ_TOKEN}. */

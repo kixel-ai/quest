@@ -105,7 +105,7 @@ export function createCli(argv: string[], out: Output) {
 		return { ...shared, quota };
 	};
 	const postingDeps = { env: process.env, fetch: globalThis.fetch, now: Date.now };
-	const resolveReadToken = readTokenResolver({ ...postingDeps, warn });
+	const readTokens = readTokenResolver({ ...postingDeps, warn });
 	let knownViewer: string | undefined;
 	let personalViewerPromise: Promise<string> | undefined;
 	const personalViewer = (quota: GitHubDependencies["quota"] = "fail", signal?: AbortSignal) => {
@@ -136,29 +136,40 @@ export function createCli(argv: string[], out: Output) {
 		quota: GitHubDependencies["quota"] = "fail",
 		signal?: AbortSignal,
 	): GitHubReadDependencies => {
-		let current = {
-			token: initial.token,
-			expiresAt: initial.expiresAt ? Date.parse(initial.expiresAt) : undefined,
-		};
+		let current: ReadCredential = initial;
+		let rejected: string | undefined;
+		// A request may fail after a later one moved to another token, so each token keeps its source.
+		const sources = new Map([[initial.token, initial.source]]);
 		const readToken = async () => {
-			const refreshed = await resolveReadToken(repository);
+			const refreshed = await readTokens.resolve(repository);
 			if (refreshed !== null) {
 				if (refreshed.viewer !== undefined) knownViewer = refreshed.viewer;
-				current = {
-					token: refreshed.token,
-					expiresAt: refreshed.expiresAt ? Date.parse(refreshed.expiresAt) : undefined,
-				};
+				current = refreshed;
+				sources.set(current.token, current.source);
 				return current.token;
 			}
-			// Keep an unexpired App token during a brief outage; once near or past expiry, fall back to the personal token.
-			if (current.expiresAt === undefined || Date.now() < current.expiresAt - 60_000) return current.token;
+			// Keep an unexpired App token during a brief outage; once rejected or near expiry, use the personal token.
+			if (
+				current.token !== rejected &&
+				(current.expiresAt === undefined || Date.now() < Date.parse(current.expiresAt) - 60_000)
+			)
+				return current.token;
 			return github(quota).token;
+		};
+		const invalidateToken = (token: string) => {
+			// The personal token has no cached copy to evict.
+			if (!sources.has(token)) return;
+			rejected = token;
+			readTokens.invalidate(repository, token);
 		};
 		return cancellable(
 			{
 				...gitHubReadDependencies(readToken, warn, quota, {
 					isolation,
 					cacheIdentity: initial.cacheIdentity,
+					credentialSource: (token) => sources.get(token) ?? shared?.credentialSource,
+					// A token the user set explicitly fails by name rather than giving way to another.
+					...(initial.source !== "direct_read_token" && { invalidateToken }),
 				}),
 				baseMergeReaches: mergesRead(readToken),
 				holdEnds: ends,
@@ -173,7 +184,7 @@ export function createCli(argv: string[], out: Output) {
 		quota?: GitHubDependencies["quota"],
 		signal?: AbortSignal,
 	): Promise<GitHubReadDependencies> => {
-		const credential = repository === undefined ? null : await resolveReadToken(repository);
+		const credential = repository === undefined ? null : await readTokens.resolve(repository);
 		if (repository === undefined || credential === null) return reading(personal(quota, signal));
 		if (credential.viewer !== undefined) knownViewer = credential.viewer;
 		return scoped(repository, credential, quota, signal);

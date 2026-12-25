@@ -12,6 +12,7 @@ import {
 	type ObjectValue,
 	object,
 	string,
+	WRITE,
 } from "@kixel-ai/quest-github/client";
 import type { Reason } from "@kixel-ai/quest-github/land";
 import { lacksApproval, queueHead } from "@kixel-ai/quest-github/merge";
@@ -592,9 +593,7 @@ async function requeue(
 		if (pull.state !== "OPEN" || string(pull.baseRefName) !== base)
 			throw new Handback(`retargeted from ${base}, or closed, before it was re-enqueued`);
 		if (pull.mergeQueueEntry != null) {
-			await github.graphql("mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { clientMutationId } }", {
-				id,
-			});
+			await github.graphql(WRITE.dequeuePullRequest, { id });
 			// Dequeuing can disarm auto-merge too, and GitHub refuses to disable a request that is gone.
 			pull = await readPull(github, id);
 		}

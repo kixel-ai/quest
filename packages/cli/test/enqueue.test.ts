@@ -258,7 +258,7 @@ async function landing({
 		check: async () => findings as never,
 		picked: (_id: number, repo: string, head: string) => picks.push(`${repo} ${head}`),
 	};
-	const result = await enqueue(pr, options, { ...deps, token: "token" });
+	const result = await enqueue(pr, options, { ...deps, token: "token", credentialSource: undefined });
 	return { result, mutations, picks };
 }
 

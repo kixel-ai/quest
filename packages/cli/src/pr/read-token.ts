@@ -1,13 +1,20 @@
 // Per-repository read-only GitHub credentials for CLI reads: direct override, local GitHub App key (e.g. moq-bot),
 // or a short-lived installation read token brokered by the visibility server (kixel-quest) via ingest.json.
 
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { GITHUB_READ_TOKEN, parseGitHubReadToken, type Repository } from "@kixel-ai/quest-core";
+import {
+	GITHUB_READ_TOKEN,
+	GITHUB_READ_TOKEN_REJECTED,
+	parseGitHubReadToken,
+	type Repository,
+} from "@kixel-ai/quest-core";
+import type { CredentialSource } from "@kixel-ai/quest-github/client";
 import { githubApp } from "@kixel-ai/quest-protocol/github-app";
 import { digest, readObject, writeObject } from "../sys/user-config";
-import { ingestTarget } from "../telemetry/tokens";
+import { errorDetail, ingestTarget } from "../telemetry/tokens";
 
 /** Explicit read-only GitHub token override (for a minted moq-bot token or secondary account). */
 export const GITHUB_READ_TOKEN_ENV = "QUEST_GITHUB_READ_TOKEN";
@@ -32,10 +39,13 @@ const APP_READ_PERMISSIONS = {
 const REFRESH_MARGIN = 5 * 60_000;
 const BROKER_TIMEOUT = 5_000;
 const RETRY_BACKOFF = 60_000;
+/** How long a repository no App covers is taken to stay so, so a long wait notices one installed meanwhile. */
+const MISS_TTL = 5 * 60_000;
 
 /** A resolved read-only GitHub credential, optionally carrying expiry, viewer login, and stable ETag cache identity. */
 export interface ReadCredential {
 	token: string;
+	source: CredentialSource;
 	viewer?: string;
 	expiresAt?: string;
 	cacheIdentity?: string;
@@ -47,7 +57,16 @@ interface CachedToken {
 	viewer?: string;
 }
 
-type MemoryEntry = CachedToken | { retryAt: number } | null;
+/** A token this process holds and whether it was read from disk, or when to ask again after a miss or a failure. */
+type MemoryEntry = (CachedToken & { from: "cached" | "fresh" }) | { retryAt: number };
+
+/** Resolves repositories' read credentials, and drops one GitHub rejected. */
+export interface ReadTokens {
+	/** The credential that reads `repository`, or null when only the personal token does. */
+	resolve(repository: Repository): Promise<ReadCredential | null>;
+	/** Evict `rejected`, which GitHub answered with 401, from memory and disk, so it is never resolved again. */
+	invalidate(repository: Repository, rejected: string): void;
+}
 
 /** Parse `QUEST_GITHUB_READ_TOKEN` as comma-separated `owner/repo=token` entries and/or an unscoped token. */
 function parseDirectReadToken(raw: string, repoKey: string): string | null {
@@ -97,14 +116,14 @@ function writeCached(path: string, entry: CachedToken): void {
  * 2. `QUEST_GITHUB_APP_ID` + `QUEST_GITHUB_APP_KEY` (local App key, e.g. moq-bot)
  * 3. `kixel.quest` broker (`GET /ingest/github-token?repository=<owner>/<repo>` using `ingest.json`)
  *
- * Returns `null` when no App/override token covers the repository so the caller uses its personal GitHub token.
+ * `resolve` returns `null` when no App/override token covers the repository so the caller uses its personal GitHub token.
  */
 export function readTokenResolver(options: {
 	env?: NodeJS.ProcessEnv;
 	fetch?: typeof globalThis.fetch;
 	now?: () => number;
 	warn: (message: string) => void;
-}): (repository: Repository) => Promise<ReadCredential | null> {
+}): ReadTokens {
 	const env = options.env ?? process.env;
 	const fetchFn = options.fetch ?? globalThis.fetch;
 	const now = options.now ?? Date.now;
@@ -112,6 +131,10 @@ export function readTokenResolver(options: {
 
 	const localMemory = new Map<string, MemoryEntry>();
 	const brokerMemory = new Map<string, MemoryEntry>();
+	/** The last token GitHub rejected for each repository, which a cache or the broker may still hold. */
+	const rejections = new Map<string, string>();
+	/** Resolutions under way, which concurrent reads share so they mint once. */
+	const pending = new Map<string, Promise<ReadCredential | null>>();
 	let appClient: Promise<Awaited<ReturnType<typeof githubApp>>> | undefined;
 	let warned = false;
 	const warnOnce = (message: string) => {
@@ -120,19 +143,26 @@ export function readTokenResolver(options: {
 		warn(message);
 	};
 
-	const checkMemory = (store: Map<string, MemoryEntry>, repoKey: string): CachedToken | "skip" | "miss" => {
-		if (!store.has(repoKey)) return "miss";
+	/** The usable token in memory or on disk, "skip" while a miss or failure stands, or "miss" to ask for one. */
+	const recall = (store: Map<string, MemoryEntry>, repoKey: string, path: string) => {
 		const hit = store.get(repoKey);
-		if (hit === null || hit === undefined) return "skip";
-		if ("retryAt" in hit) {
-			if (now() < hit.retryAt) return "skip";
+		if (hit !== undefined) {
+			if ("retryAt" in hit) {
+				if (now() < hit.retryAt) return "skip";
+			} else if (Date.parse(hit.expiresAt) > now() + REFRESH_MARGIN) return hit;
 			store.delete(repoKey);
-			return "miss";
 		}
-		if (Date.parse(hit.expiresAt) > now() + REFRESH_MARGIN) return hit;
-		store.delete(repoKey);
-		return "miss";
+		const cached = readCached(path, now());
+		if (cached === null || cached.token === rejections.get(repoKey)) return "miss";
+		const entry = { ...cached, from: "cached" as const };
+		store.set(repoKey, entry);
+		return entry;
 	};
+	const appIdentity = (id: number, repoKey: string) => `app\0${id}\0${repoKey}`;
+	const brokerIdentity = (target: { url: string; token: string }, repoKey: string) =>
+		`ingest\0${target.url}\0${digest(target.token)}\0${repoKey}`;
+	const cacheDir = readTokenCacheDirectory(env);
+	const pathOf = (cacheIdentity: string) => join(cacheDir, `${digest(cacheIdentity)}.json`);
 
 	const loadLocalApp = () => {
 		const idText = env[GITHUB_APP_ID_ENV]?.trim() ?? "";
@@ -146,23 +176,16 @@ export function readTokenResolver(options: {
 		return { id, client: appClient };
 	};
 
-	async function mintLocalApp(
-		repository: Repository,
-		repoKey: string,
-		cacheDir: string,
-	): Promise<ReadCredential | null> {
+	async function mintLocalApp(repository: Repository, repoKey: string): Promise<ReadCredential | null> {
 		const local = loadLocalApp();
 		if (local === null) return null;
-		const cacheIdentity = `app\0${local.id}\0${repoKey}`;
-		const memo = checkMemory(localMemory, repoKey);
-		if (memo === "skip") return null;
-		if (memo !== "miss") return { token: memo.token, viewer: memo.viewer, expiresAt: memo.expiresAt, cacheIdentity };
-		const cachePath = join(cacheDir, `${digest(cacheIdentity)}.json`);
-		const cached = readCached(cachePath, now());
-		if (cached) {
-			localMemory.set(repoKey, cached);
-			return { token: cached.token, viewer: cached.viewer, expiresAt: cached.expiresAt, cacheIdentity };
-		}
+		const cacheIdentity = appIdentity(local.id, repoKey);
+		const cachePath = pathOf(cacheIdentity);
+		const credential = ({ from, token, viewer, expiresAt }: CachedToken & { from: "cached" | "fresh" }) =>
+			({ token, source: `local_app_${from}`, viewer, expiresAt, cacheIdentity }) as const;
+		const known = recall(localMemory, repoKey, cachePath);
+		if (known === "skip") return null;
+		if (known !== "miss") return credential(known);
 		// Keep key import outside the network catch so a corrupt PEM still surfaces as misconfiguration.
 		const app = await local.client;
 		try {
@@ -172,13 +195,13 @@ export function readTokenResolver(options: {
 			);
 			if (lookup.status === 404) {
 				await lookup.body?.cancel();
-				localMemory.set(repoKey, null);
+				localMemory.set(repoKey, { retryAt: now() + MISS_TTL });
 				return null;
 			}
 			if (!lookup.ok) {
-				await lookup.body?.cancel();
+				const why = await errorDetail(lookup);
 				warnOnce(
-					`could not look up GitHub App installation for ${repository.owner}/${repository.repo} (HTTP ${lookup.status}); falling back`,
+					`could not look up GitHub App installation for ${repository.owner}/${repository.repo} (HTTP ${lookup.status}${why}); falling back`,
 				);
 				localMemory.set(repoKey, { retryAt: now() + RETRY_BACKOFF });
 				return null;
@@ -196,8 +219,9 @@ export function readTokenResolver(options: {
 			const viewer = env[GITHUB_VIEWER_ENV]?.trim() || undefined;
 			const entry: CachedToken = { ...minted, ...(viewer ? { viewer } : {}) };
 			writeCached(cachePath, entry);
-			localMemory.set(repoKey, entry);
-			return { token: entry.token, viewer: entry.viewer, expiresAt: entry.expiresAt, cacheIdentity };
+			const fresh = { ...entry, from: "fresh" as const };
+			localMemory.set(repoKey, fresh);
+			return credential(fresh);
 		} catch (error) {
 			warnOnce(
 				`could not mint local GitHub App read token (${error instanceof Error ? error.message : String(error)}); falling back`,
@@ -207,11 +231,7 @@ export function readTokenResolver(options: {
 		}
 	}
 
-	async function fetchBroker(
-		repository: Repository,
-		repoKey: string,
-		cacheDir: string,
-	): Promise<ReadCredential | null> {
+	async function fetchBroker(repository: Repository, repoKey: string): Promise<ReadCredential | null> {
 		let target: ReturnType<typeof ingestTarget>;
 		try {
 			target = ingestTarget(env);
@@ -222,17 +242,17 @@ export function readTokenResolver(options: {
 			return null;
 		}
 		if (target === null) return null;
-		const cacheIdentity = `ingest\0${target.url}\0${digest(target.token)}\0${repoKey}`;
-		const memo = checkMemory(brokerMemory, repoKey);
-		if (memo === "skip") return null;
-		if (memo !== "miss") return { token: memo.token, viewer: memo.viewer, expiresAt: memo.expiresAt, cacheIdentity };
-		const cachePath = join(cacheDir, `${digest(cacheIdentity)}.json`);
-		const cached = readCached(cachePath, now());
-		if (cached) {
-			brokerMemory.set(repoKey, cached);
-			return { token: cached.token, viewer: cached.viewer, expiresAt: cached.expiresAt, cacheIdentity };
-		}
+		const cacheIdentity = brokerIdentity(target, repoKey);
+		const cachePath = pathOf(cacheIdentity);
+		const credential = ({ from, token, viewer, expiresAt }: CachedToken & { from: "cached" | "fresh" }) =>
+			({ token, source: `broker_app_${from}`, viewer, expiresAt, cacheIdentity }) as const;
+		const known = recall(brokerMemory, repoKey, cachePath);
+		if (known === "skip") return null;
+		if (known !== "miss") return credential(known);
 		const params = new URLSearchParams({ repository: `${repository.owner}/${repository.repo}` });
+		const rejected = rejections.get(repoKey);
+		if (rejected !== undefined)
+			params.set(GITHUB_READ_TOKEN_REJECTED, createHash("sha256").update(rejected).digest("hex"));
 		const endpoint = `${target.url}${GITHUB_READ_TOKEN}?${params}`;
 		try {
 			const response = await fetchFn(endpoint, {
@@ -243,13 +263,13 @@ export function readTokenResolver(options: {
 			});
 			if (response.status === 404) {
 				await response.body?.cancel();
-				brokerMemory.set(repoKey, null);
+				brokerMemory.set(repoKey, { retryAt: now() + MISS_TTL });
 				return null;
 			}
 			if (!response.ok) {
-				await response.body?.cancel();
+				const why = await errorDetail(response);
 				warnOnce(
-					`could not read GitHub App token from ${target.url} (HTTP ${response.status}); using personal GitHub token`,
+					`could not read GitHub App token from ${target.url} (HTTP ${response.status}${why}); using personal GitHub token`,
 				);
 				brokerMemory.set(repoKey, { retryAt: now() + RETRY_BACKOFF });
 				return null;
@@ -261,9 +281,16 @@ export function readTokenResolver(options: {
 				brokerMemory.set(repoKey, { retryAt: now() + RETRY_BACKOFF });
 				return null;
 			}
+			// A server that keeps its own cache may not yet know that GitHub revoked the token.
+			if (minted.token === rejections.get(repoKey)) {
+				warnOnce(`${target.url} returned the read token GitHub rejected with 401; using personal GitHub token`);
+				brokerMemory.set(repoKey, { retryAt: now() + RETRY_BACKOFF });
+				return null;
+			}
 			writeCached(cachePath, minted);
-			brokerMemory.set(repoKey, minted);
-			return { token: minted.token, viewer: minted.viewer, expiresAt: minted.expiresAt, cacheIdentity };
+			const fresh = { ...minted, from: "fresh" as const };
+			brokerMemory.set(repoKey, fresh);
+			return credential(fresh);
 		} catch (error) {
 			warnOnce(
 				`could not reach ${target.url} for GitHub App read token (${error instanceof Error ? error.message : String(error)}); using personal GitHub token`,
@@ -273,16 +300,54 @@ export function readTokenResolver(options: {
 		}
 	}
 
-	return async (repository: Repository): Promise<ReadCredential | null> => {
-		const repoKey = `${repository.owner}/${repository.repo}`.toLowerCase();
-		const direct = env[GITHUB_READ_TOKEN_ENV]?.trim() ?? "";
-		if (direct) {
-			const matched = parseDirectReadToken(direct, repoKey);
-			if (matched !== null) return { token: matched, viewer: env[GITHUB_VIEWER_ENV]?.trim() || undefined };
-		}
-		const cacheDir = readTokenCacheDirectory(env);
-		const local = await mintLocalApp(repository, repoKey, cacheDir);
-		if (local !== null) return local;
-		return fetchBroker(repository, repoKey, cacheDir);
+	const keyOf = ({ owner, repo }: Repository) => `${owner}/${repo}`.toLowerCase();
+	return {
+		async resolve(repository) {
+			const repoKey = keyOf(repository);
+			const direct = env[GITHUB_READ_TOKEN_ENV]?.trim() ?? "";
+			if (direct) {
+				const token = parseDirectReadToken(direct, repoKey);
+				if (token !== null)
+					return { token, source: "direct_read_token", viewer: env[GITHUB_VIEWER_ENV]?.trim() || undefined };
+			}
+			const underway = pending.get(repoKey);
+			if (underway) return underway;
+			const resolving = (async () =>
+				(await mintLocalApp(repository, repoKey)) ?? (await fetchBroker(repository, repoKey)))();
+			pending.set(repoKey, resolving);
+			try {
+				return await resolving;
+			} finally {
+				if (pending.get(repoKey) === resolving) pending.delete(repoKey);
+			}
+		},
+		invalidate(repository, rejected) {
+			const repoKey = keyOf(repository);
+			// Concurrent reads report the same token; only the first may drop what is under way or resolved since.
+			if (rejections.get(repoKey) === rejected) return;
+			rejections.set(repoKey, rejected);
+			pending.delete(repoKey);
+			const id = Number(env[GITHUB_APP_ID_ENV]?.trim());
+			let target: ReturnType<typeof ingestTarget> = null;
+			try {
+				target = ingestTarget(env);
+			} catch {
+				// `resolve` warns about an unreadable ingest config.
+			}
+			for (const [store, identity] of [
+				[localMemory, appIdentity(id, repoKey)],
+				[brokerMemory, target && brokerIdentity(target, repoKey)],
+			] as const) {
+				const held = store.get(repoKey);
+				if (held && "token" in held && held.token === rejected) store.delete(repoKey);
+				// Another process may have replaced the entry already.
+				if (identity === null || readCached(pathOf(identity), now())?.token !== rejected) continue;
+				try {
+					rmSync(pathOf(identity), { force: true });
+				} catch {
+					// A read-only cache keeps the entry, which `recall` skips in this process.
+				}
+			}
+		},
 	};
 }
