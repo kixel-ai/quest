@@ -559,7 +559,7 @@ test("Claude's Bash hook names each concurrent child to quest implementer and qu
 	expect(hook({ ...outside, tool_input: { command: "quest status 7" } }, deps)).toBe("");
 });
 
-test("Claude's Bash hook denies a session-naming quest call it cannot name, and never allows one", () => {
+test("Claude's Bash hook names each session-naming quest call in place, denies one in sh -c, and never allows one", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const deps = sampled();
 	const call = { hook_event_name: "PreToolUse", cwd, session_id: "parent", agent_id: "child", tool_name: "Bash" };
@@ -574,20 +574,22 @@ test("Claude's Bash hook denies a session-naming quest call it cannot name, and 
 		// Denied from outside any checkout too, where no repository rule runs.
 		expect(JSON.parse(output(command, tempDir())).hookSpecificOutput.permissionDecision).toBe("deny");
 	}
-	// Pipelines and chains rewrite in place.
-	for (const command of [
-		"quest implementer | head -5",
-		"quest implementer 2>&1 | tail -1",
-		"cd repo && quest review --base origin/main",
-		`${USER_ASKED} quest review; echo done`,
-		"echo $(quest implementer)",
-		"bun run --silent quest records route --size S | cat",
-		"quest review -- --help | cat",
-		"~/.nix-profile/bin/quest review 2>&1 | tail -5",
-		'"$HOME/.nix-profile/bin/quest" implementer | cat',
+	// Each `@` is where the session's argument lands in a pipeline, list, substitution, or multiline script.
+	for (const marked of [
+		"quest implementer@ | head -5",
+		"quest implementer@ 2>&1 | tail -1",
+		"cd repo && quest review --base origin/main@",
+		`${USER_ASKED} quest review@; echo done`,
+		"echo $(quest implementer@)",
+		'echo "$(quest implementer@)" && quest review@ | tail',
+		"cd repo\nquest implementer@\nquest review \\\n  --new@ 2>&1 | tail\n",
+		"bun run --silent quest records route --size S@ | cat",
+		"~/.nix-profile/bin/quest review@ 2>&1 | tail -5",
+		'"$HOME/.nix-profile/bin/quest" implementer@ | cat',
 	]) {
-		const { updatedInput } = JSON.parse(output(command)).hookSpecificOutput;
-		expect(updatedInput.command).toContain("--claude-session 'child'");
+		const { hookSpecificOutput } = JSON.parse(output(marked.replaceAll("@", "")));
+		expect(hookSpecificOutput.updatedInput.command).toBe(marked.replaceAll("@", " --claude-session 'child'"));
+		expect(hookSpecificOutput).not.toHaveProperty("permissionDecision");
 	}
 	// Help, other quest commands, and mere mentions run as before.
 	for (const command of [

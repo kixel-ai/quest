@@ -223,16 +223,6 @@ export function checkoutRoot(cwd: string): string {
 	}
 }
 
-/** A single top-level command, and where its arguments end. */
-export function standaloneCommand(line: string): { argv: string[]; end: number } | undefined {
-	// A command substitution's commands run inside the one command, so they leave it standalone.
-	const [simple, other] = simpleCommands(line).filter((command) => !command.nested);
-	if (simple === undefined || other) return undefined;
-	const { argv } = unwrap(simple.argv);
-	if (!argv.length) return;
-	return { argv, end: simple.end };
-}
-
 /** Check each simple command in a shell command line, following `sh -c` into its script, which inherits `inherited`. */
 function shell(line: string, found: Set<Rule>, inherited: ReadonlySet<string> = new Set()) {
 	for (const simple of simpleCommands(line)) {

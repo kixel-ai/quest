@@ -40,7 +40,7 @@ export function registerImplementer(cli: Cli): void {
 		.summary("Print the running agent session's Implementer line, read from its transcript")
 		.description(
 			"Print the `Implementer: <harness>, <model>, <effort>` line of the running agent session, naming the " +
-				"model and effort with the most spend in its transcript, or in Antigravity its routed entry. In Claude Code, run it as a standalone call " +
+				"model and effort with the most spend in its transcript, or in Antigravity its routed entry. In Claude Code, run it outside any `sh -c` script " +
 				"with quest setup's hook installed. Fails outside an agent session, without token-max, or when the " +
 				"session cannot be told apart.\n\n" +
 				`${DOCS}/routing.md`,
@@ -173,7 +173,9 @@ export function registerRecords(cli: Cli): void {
 			}
 			if (!process.env.CLAUDE_CODE_SESSION_ID) throw new UsageError("the environment names no claude session");
 			if (!options.claudeSession)
-				throw new UsageError("run the routing command as a standalone Bash call with the Quest hook installed");
+				throw new UsageError(
+					"run the routing command in a Bash call, outside any `sh -c` script, with the Quest hook installed",
+				);
 			saveRouting(process.env, "claude", options.claudeSession, routeOptions(options));
 		});
 	recordsCommand
