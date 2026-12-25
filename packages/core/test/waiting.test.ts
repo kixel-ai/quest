@@ -349,14 +349,9 @@ test("unblocked leaves out a quest whose own or an epic's ## Waiting holds an it
 	expect(unblocked(nested, TODAY).map((quest) => quest.path)).toEqual(["quest/m0/b.md", "quest/m0/c.md"]);
 });
 
-test("a draft hands back with Waiting, not the retired Decisions needed heading", () => {
-	expect(handedBack("Work.\n\n## Waiting\n\n- Maintainer: pick one.\n")).toBe(true);
-	expect(handedBack("Work.\r\n\r\n## Decisions needed\r\n\r\n1. Pick one.\r\n")).toBe(false);
-	expect(handedBack("Work.\n\n### Waiting\n\nNot a hand-back.\n")).toBe(false);
-	expect(handedBack("Waiting on CI.\n")).toBe(false);
-});
-
 test("a hand-back heading inside a fence, list, or quote is an example, not a hand-back", () => {
+	expect(handedBack("Work.\n\n## Waiting\n\n- Maintainer: pick one.\n")).toBe(true);
+	expect(handedBack("Work.\n\n### Waiting\n\nNot a hand-back.\n")).toBe(false);
 	expect(handedBack("Docs.\n\n````markdown\n## Waiting\n\n- Maintainer: pick.\n````\n")).toBe(false);
 	expect(handedBack("Docs.\n\n~~~\n## Waiting\n~~~\n")).toBe(false);
 	expect(handedBack("- ## Waiting\n\n> ## Waiting\n")).toBe(false);

@@ -1,5 +1,3 @@
-import { spawnSync } from "node:child_process";
-
 // `quest init` and `quest uninstall` in temporary repositories.
 
 import { expect, test } from "bun:test";
@@ -19,7 +17,7 @@ import { dirname, join, relative } from "node:path";
 import { CONTEXT_LIMIT, hook, LOADED_NOTE } from "../src/quest/hooks";
 import { init, REFERENCE_LINE, stubFindings, uninstall } from "../src/quest/setup";
 import { CONTEXT, SKILLS } from "../src/quest/skills";
-import { tempDir } from "./fixture";
+import { run, tempDir } from "./fixture";
 
 const read = (dir: string, path: string) => readFileSync(join(dir, path), "utf8");
 const isFile = (dir: string, path: string) => existsSync(join(dir, path)) && lstatSync(join(dir, path)).isFile();
@@ -509,31 +507,27 @@ test("stub check adds nothing in a repository that does not use Quest", () => {
 	expect(hook({ hook_event_name: "SessionStart", cwd: dir })).toBe("");
 });
 
-// Runs the CLI entry point directly: `bun run` through WinGet's launcher warns on stderr, which would mask Quest's own.
-const cli = (args: string[]) =>
-	spawnSync(process.execPath, ["--no-env-file", "packages/cli/src/bin.ts", ...args], { encoding: "utf8" });
-
 test("quest check reports stubs from a relative root", () => {
 	const dir = tempDir();
 	mkdirSync(join(dir, ".git"));
 	write(dir, "AGENTS.md", `${REFERENCE_LINE}\n`);
 	write(dir, "quest/README.md", "# Quests\n\n## Goal\n\nx\n");
-	const run = (cwd: string) => cli(["--root", relative(process.cwd(), cwd), "check"]);
-	const missing = run(dir);
-	expect(missing.status).toBe(1);
+	const checked = (...args: string[]) => run("--root", relative(process.cwd(), dir), "check", ...args);
+	const missing = checked();
+	expect(missing.code).toBe(1);
 	expect(missing.stderr).toContain("is missing");
-	const skipped = cli(["--root", relative(process.cwd(), dir), "check", "--no-stubs"]);
-	expect(skipped.status).toBe(0);
+	const skipped = checked("--no-stubs");
+	expect(skipped.code).toBe(0);
 	expect(skipped.stderr).toBe("");
 	init(dir);
-	expect(run(dir).status).toBe(0);
+	expect(checked().code).toBe(0);
 
 	// Losing the reference silences every hook and session record, so the check says so, unless a line still names it. An uninstalled repository, with no stubs, passes.
 	write(dir, "AGENTS.md", "Load `quest context` first.\n");
-	expect(run(dir).status).toBe(0);
+	expect(checked().code).toBe(0);
 	write(dir, "AGENTS.md", "Follow the rules in quest/README.md.\n");
-	const lost = run(dir);
-	expect(lost.status).toBe(1);
+	const lost = checked();
+	expect(lost.code).toBe(1);
 	expect(lost.stderr).toContain("so Quest's hooks and session records skip this repository");
-	expect(cli(["--root", relative(process.cwd(), dir), "check", "--no-stubs"]).status).toBe(0);
+	expect(checked("--no-stubs").code).toBe(0);
 });

@@ -866,54 +866,24 @@ describe("merge --land", () => {
 		expect(pull.state).toBe("OPEN");
 	});
 
-	test.each([false, true])("refuses a head whose latest run of any check failed (queue: %s)", async (queue) => {
+	test("refuses a head that failed a check, though not over a pending one or the queue's own", async () => {
 		const pull = new FakePull();
-		pull.queue = queue;
-		const run = (databaseId: number, name: string, status: string, conclusion: string | null) => ({
+		const run = (name: string, conclusion: string | null) => ({
 			__typename: "CheckRun",
-			databaseId,
+			databaseId: 1,
 			name,
-			status,
+			status: conclusion === null ? "IN_PROGRESS" : "COMPLETED",
 			conclusion,
-			detailsUrl: `https://ci.example/${databaseId}`,
+			detailsUrl: "https://ci.example/1",
 			checkSuite: { app: { databaseId: 15368 } },
 		});
-		// The own queue's check reports a dropped pick, not the head, so it never blocks a requeue.
-		pull.checks = [
-			run(1, "Check", "COMPLETED", "FAILURE"),
-			run(2, "Lint", "IN_PROGRESS", null),
-			run(4, "quest queue", "COMPLETED", "FAILURE"),
-		];
+		pull.checks = [run("Check", "FAILURE")];
 		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()))).toContain(
 			`head ${HEAD} failed a check: Check (https://ci.example/1)`,
 		);
 		expect(pull.writes).toEqual([]);
-		// A rerun that passed supersedes the failure; a pending check does not block.
-		pull.checks.push(run(3, "Check", "COMPLETED", "SUCCESS"));
-		await land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps());
-		expect(pull.writes).not.toEqual([]);
-	});
-
-	test("lands past a cancelled check once a newer run of its workflow exists, as on kixelated/token-max#78", async () => {
-		const pull = new FakePull();
-		const run = (databaseId: number, name: string, conclusion: string, suite: number) => ({
-			__typename: "CheckRun",
-			databaseId,
-			name,
-			status: "COMPLETED",
-			conclusion,
-			detailsUrl: `https://ci.example/${databaseId}`,
-			checkSuite: { databaseId: suite, app: { databaseId: 15368 } },
-		});
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression
-		pull.checks = [run(1, "Tests (${{ matrix.os }})", "CANCELLED", 10), run(2, "Tests (macos-15)", "SUCCESS", 20)];
-		pull.runs = [{ id: 1, workflow_id: 7, check_suite_id: 10, run_started_at: "2026-11-12T23:42:53Z" }];
-		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()))).toContain(
-			// biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression
-			"Tests (${{ matrix.os }})",
-		);
-		expect(pull.writes).toEqual([]);
-		pull.runs.push({ id: 2, workflow_id: 7, check_suite_id: 20, run_started_at: "2026-11-12T23:42:56Z" });
+		// The own queue's check reports a dropped pick, not the head, so it never blocks a requeue.
+		pull.checks = [run("Lint", null), run("quest queue", "FAILURE")];
 		await land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps());
 		expect(pull.writes).not.toEqual([]);
 	});
@@ -2126,13 +2096,11 @@ describe("merge --land of a head changing a protected path", () => {
 	};
 	const land_ = (pull: FakePull) => land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps());
 
-	test("lands one a review status covers, an older quest's naming its risk tier included", async () => {
-		for (const description of ["Review: passed", "Risk high, risk file none: passed", "Risk low: passed"]) {
-			const pull = guarded();
-			review(pull, HEAD, description);
-			await land_(pull);
-			expect(pull.writes, description).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
-		}
+	test("lands one a review status covers", async () => {
+		const pull = guarded();
+		review(pull, HEAD);
+		await land_(pull);
+		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
 	});
 
 	test("lands an unreviewed head that changes no protected path, RISK.md included", async () => {

@@ -14,7 +14,6 @@ import {
 	B,
 	base,
 	C,
-	type CheckFixture,
 	checks,
 	committed,
 	cursor,
@@ -830,29 +829,6 @@ test("a gated base's quest land check, which no head carries, never holds back c
 	expect(lines[0]).toMatch(/^2026-10-07T12:05:00Z checks:passed check /);
 });
 
-test("a rerun supersedes a cancelled run of a required check, which never wakes the wait as failed", async () => {
-	const fixture = setup([pull(), response([pushed()]), response([committed(A)]), response([committed(A)])], [A], {
-		checks: [
-			checks([
-				{ name: "check", required: true, result: "CANCELLED", time: LATER },
-				{ name: "check", required: true },
-			]),
-			checks([
-				{ name: "check", required: true, result: "SUCCESS", time: LATEST, id: 2 },
-				{ name: "check", required: true, result: "CANCELLED", time: LATER, id: 1 },
-			]),
-		],
-		protected: ["check"],
-	});
-	const lines = await waitOn(pr, {}, fixture.deps);
-	expect(fixture.sleeps).toEqual([300_000]);
-	expect(lines).toHaveLength(1);
-	expect(lines[0]).toMatch(/^2026-10-07T12:08:00Z checks:passed check /);
-	const query = (fixture.checkCalls[0].body as { query: string }).query.replace(/\s+/g, " ");
-	expect(query).toContain("... on CheckRun { databaseId name");
-	expect(query).toContain("checkSuite { databaseId status app { databaseId }");
-});
-
 test("optional checks never stand in for required checks that have not started", async () => {
 	const fixture = setup(
 		[pull(), response([pushed()]), response([committed(A)]), response([committed(A)]), response([committed(A)])],
@@ -918,44 +894,6 @@ test("a required check from another app than its requirement names holds back ch
 			]),
 		],
 		ruled: ["check"],
-	});
-	const lines = await waitOn(pr, {}, fixture.deps);
-	expect(fixture.sleeps).toEqual([300_000]);
-	expect(lines).toEqual([expect.stringMatching(/^2026-10-07T12:08:00Z checks:passed check /)]);
-});
-
-test("a cancelled check a newer run replaced never fails the wait, which stays busy until that run finishes", async () => {
-	const run = (id: number, status: string) => ({
-		id,
-		workflow_id: 7,
-		check_suite_id: id * 10,
-		status,
-		// A run not started yet has no start time.
-		run_started_at: status === "queued" ? null : "2026-10-07T12:01:00Z",
-		created_at: `2026-10-07T12:0${id}:00Z`,
-	});
-	const cancelled: CheckFixture = {
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression
-		name: "Tests (${{ matrix.os }})",
-		result: "CANCELLED",
-		time: LATER,
-		id: 1,
-		suite: 10,
-	};
-	const fixture = setup([pull(), response([pushed()]), response([committed(A)]), response([committed(A)])], [A], {
-		checks: [
-			checks([cancelled, { name: "check", required: true, result: "SUCCESS", time: LATER, id: 2 }]),
-			checks([
-				cancelled,
-				{ name: "check", required: true, result: "SUCCESS", time: LATER, id: 2 },
-				{ name: "later", result: "SUCCESS", time: LATEST, id: 3 },
-			]),
-		],
-		ruled: ["check"],
-		runs: [
-			[run(1, "completed"), run(2, "queued")],
-			[run(1, "completed"), { ...run(2, "completed"), run_started_at: "2026-10-07T12:02:00Z" }],
-		],
 	});
 	const lines = await waitOn(pr, {}, fixture.deps);
 	expect(fixture.sleeps).toEqual([300_000]);

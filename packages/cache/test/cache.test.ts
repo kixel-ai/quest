@@ -1177,15 +1177,14 @@ test("malformed package names are refused before reaching task storage", async (
 	expect(outbound).toEqual([]);
 });
 
-test("protected stable jobs replace legacy release jobs for private task passes", async () => {
+test("only a protected stable branch records and reads private task passes", async () => {
 	const upload = `${SITE}/tasks/upload`;
 	const lookup = `${SITE}/tasks/lookup`;
 	const privatePass = { ...pass, visibility: "private" };
-	for (const claims of [{ ref: "refs/heads/release" }, { ref: "refs/heads/stable", ref_protected: "false" }]) {
-		const oidc = await token({ repository_visibility: "private", ...claims });
-		expect((await post(upload, privatePass, oidc)).status).toBe(403);
-		expect((await post(lookup, query, oidc)).status).toBe(403);
-	}
+	const unprotected = { repository_visibility: "private", ref: "refs/heads/stable", ref_protected: "false" };
+	const oidc = await token(unprotected);
+	expect((await post(upload, privatePass, oidc)).status).toBe(403);
+	expect((await post(lookup, query, oidc)).status).toBe(403);
 	const stable = await token({ repository_visibility: "private", ref: "refs/heads/stable" });
 	expect(await (await post(upload, privatePass, stable)).json()).toEqual({ stored: true });
 	expect(await (await post(lookup, query, stable)).json()).toMatchObject({

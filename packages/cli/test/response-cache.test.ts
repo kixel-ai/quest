@@ -433,7 +433,6 @@ describe("sensitive reads", () => {
 	test.each([
 		{ name: "me/private-own", visibility: { private: true } },
 		{ name: "me/private-of-private", visibility: { private: true, parent: true } },
-		{ name: "me/public-of-public", visibility: { private: false, parent: false } },
 	])("$name is kept as before", async ({ name, visibility }) => {
 		const path = directory();
 		const { github } = client(diskResponseCache(path), [

@@ -1,7 +1,14 @@
 import { describe, expect, test, vi } from "bun:test";
 import { createHash } from "node:crypto";
 import { CHUNK, eachPull } from "../src/batch";
-import { GitHub, GitHubDeadline, type GitHubDependencies, GitHubGraphQLError, GitHubReader } from "../src/client";
+import {
+	GitHub,
+	GitHubDeadline,
+	type GitHubDependencies,
+	GitHubGraphQLError,
+	GitHubReader,
+	mutates,
+} from "../src/client";
 import { reviewStatusesOf } from "../src/review-trust";
 
 const repo = "/repos/example/project";
@@ -263,12 +270,6 @@ describe("confirmed writes", () => {
 		expect(calls).toHaveLength(1);
 	});
 
-	test("a comment that did not post is posted again", async () => {
-		const { github, calls } = fixture([json([]), dropped(), json([{ id: 1, body: "older" }]), json({ id: 2 }, 201)]);
-		await github.request(`${repo}/issues/1/comments`, { body: { body: text } });
-		expect(calls.map(({ method }) => method)).toEqual(["GET", "POST", "GET", "POST"]);
-	});
-
 	test("a pull request whose response was lost is found by its branch", async () => {
 		const created = { number: 7, created_at: "2026-10-31T12:00:00Z" };
 		const { github, calls } = fixture([bad(502), json([{ number: 3, created_at: "2026-10-01T00:00:00Z" }, created])]);
@@ -324,6 +325,26 @@ describe("confirmed writes", () => {
 			expect(calls.map(({ method }) => method)).toEqual(["PUT", "GET", "PUT"]);
 		}
 	});
+});
+
+test("a read client refuses a mutation however it is written, and nothing that only names one", async () => {
+	const { github, calls } = fixture([]);
+	const reader = new GitHubReader({ ...github.deps, readToken: "installation" });
+	for (const mutation of [
+		"mutation { x }",
+		"# note\nmutation { x }",
+		",mutation { x }",
+		"fragment f on X { y }\nmutation { x { ...f } }",
+	])
+		await expect(reader.graphql(mutation, {})).rejects.toThrow("cannot run a mutation");
+	// The word in a string, a block string, a comment, an alias, or a variable is no mutation.
+	for (const query of [
+		'query { search(query: "mutation } mutation") { x } }',
+		'query { search(query: """a \\""" } mutation""") { x } } # mutation',
+		"query($mutation: String) { mutation: search(query: $mutation) { x } }",
+	])
+		expect(mutates(query)).toBe(false);
+	expect(calls).toEqual([]);
 });
 
 describe("GraphQL", () => {

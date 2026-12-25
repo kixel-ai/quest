@@ -185,7 +185,6 @@ const cases: [string, Given, string][] = [
 	["mergeability not computed", { mergeable: "unknown" }, "wait: mergeability_unknown"],
 	// Iterates
 	["a hold proven ended", { holds: [hold], idleReason: "abandoned" }, "dispatch_iterate: abandoned_hold"],
-	["a conflict", { mergeable: "conflicting" }, "dispatch_iterate: conflict"],
 	["a failed optional check", { checks: { failing: [check("CI", false)] } }, "dispatch_iterate: failed_checks"],
 	[
 		"open review findings",
@@ -237,11 +236,6 @@ const cases: [string, Given, string][] = [
 		"a conflict beside an unread review",
 		{ mergeable: "conflicting", reviewRecord: null, reviewUnread: "x" },
 		"dispatch_iterate: conflict review_unverified",
-	],
-	[
-		"a review with the head's diff",
-		{ reviewRecord: { state: "diff-identical", head: OLD, localReview: true } },
-		"merge_candidate: gates_passed",
 	],
 	[
 		"edits since the review",

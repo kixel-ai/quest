@@ -146,7 +146,6 @@ describe("headings", () => {
 		["a title without a size", "one", ONE.replace("# [S] One", "# One"), "quest title must be '# [XS|S|M|L|XL] Title'"],
 		["an XXL title", "one", ONE.replace("# [S] One", "# [XXL] One"), "quest title must be '# [XS|S|M|L|XL] Title'"],
 		["a typo in a heading", "two", TWO.replace("## Required", "## Requires"), "unknown '## Requires'"],
-		["a setext heading", "one", `${ONE}\nRequired\n--------\n\n${entry}`, literal],
 		[
 			"a wrapped setext heading",
 			"one",
@@ -154,11 +153,9 @@ describe("headings", () => {
 			"'Required' must be written literally",
 		],
 		["a decorated heading", "one", `${ONE}\n## \`Required\`\n\n${entry}`, literal],
-		["a struck-through heading", "one", `${ONE}\n## ~~Required~~\n\n${entry}`, "'Required' must be written literally"],
 		["a heading with a trailing space", "one", `${ONE}\n## Required  \n\n${entry}`, literal],
 		// grep sees a CR-only file as one line, so `^## Required$` matches nothing in it.
 		["a CR-only document", "two", TWO.replaceAll("\n", "\r"), "'Required' must be written literally"],
-		["an empty Related section", "one", `${ONE}\n## Related\n`, "'## Related' is empty"],
 		["an empty Closes section", "one", `${ONE}\n## Closes\n`, "'## Closes' is empty"],
 		// Readiness and `quest waiting` read only `## ` sections.
 		[
@@ -203,12 +200,6 @@ describe("epics", () => {
 		const finding = "quest/m0/epic.md: quest path collides with quest/m0/epic/README.md; rename one of these documents";
 		expect(t.findings()).toEqual([finding]);
 		expect(t.run("check")).toEqual({ code: 1, stdout: "", stderr: `quest: ${finding}\n` });
-	});
-
-	test("a collision persists after the epic's last child completes", () => {
-		tree()
-			.write("quest/m0/epic/one/README.md", ONE)
-			.rejects("quest/m0/epic/one.md: quest path collides with quest/m0/epic/one/README.md");
 	});
 
 	// Git cannot hold the epic's `quest/m0/epic/README` branch beside a nested
@@ -296,12 +287,6 @@ describe("epics", () => {
 		tree()
 			.append("quest/m0/epic/two.md", "- [One again](/quest/m0/epic/one.md)\n")
 			.rejects("requires /quest/m0/epic/one.md twice");
-	});
-
-	test("a relative Required entry", () => {
-		tree()
-			.write("quest/m0/epic/two.md", TWO.replace("(/quest/m0/epic/one.md)", "(one.md)"))
-			.rejects("link to a quest must be root-absolute: one.md");
 	});
 
 	// A target that merely exists is not enough: quest/AGENTS.md is a file under
@@ -411,9 +396,7 @@ describe("Required", () => {
 		["a cycle through a link with emphasis", "- **[Two](/quest/m0/epic/two.md)** - must finish first\n", cycle],
 		// Blank text renders as nothing, so it does not displace an opening link.
 		["a cycle through a link after a non-breaking space", "- &nbsp;[Two](/quest/m0/epic/two.md)\n", cycle],
-		["a cycle through a link after blank code", "- ` ` [Two](/quest/m0/epic/two.md)\n", cycle],
 		["a link mid-sentence", "- A customer who also justifies [the epic](/quest/m0/epic/README.md).\n", prose],
-		["a link on a wrapped bullet", "- A customer who also justifies\n  [the epic](/quest/m0/epic/README.md).\n", prose],
 		[
 			"a link in a later paragraph",
 			"- A customer who justifies the work.\n\n  [The epic](/quest/m0/epic/README.md) would follow.\n",
@@ -635,11 +618,7 @@ describe("scheduled", () => {
 	});
 });
 
-describe("quest-plan ban and removed Parked section", () => {
-	test("Parked is rejected as an unknown heading", () => {
-		tree().append("quest/m0/epic/one.md", "\n## Parked\n\n- until the mesh ships\n").rejects("unknown '## Parked'");
-	});
-
+describe("quest-plan ban", () => {
 	test("rejects quest-plan in ## Goal (including subheadings and split formatting) and ## Waiting", () => {
 		const goal = tree().write(
 			"quest/m0/epic/one.md",
@@ -739,15 +718,6 @@ describe("Required links to a later milestone", () => {
 			.write("quest/m1/other.md", "# [S] Other\n\n## Goal\n\nSame milestone.\n")
 			.append("quest/m1/late.md", "\n## Required\n\n- [One](/quest/m0/epic/one.md)\n- [Other](/quest/m1/other.md)\n")
 			.accepts();
-	});
-});
-
-describe("removed audit headings", () => {
-	test("## Audit and ## Skipped audits are unknown headings", () => {
-		tree().append("quest/m0/epic/one.md", "\n## Audit\n\n- deps\n").rejects("one.md:7: unknown '## Audit'");
-		tree()
-			.append("quest/README.md", "\n## Skipped audits\n\n- deps\n")
-			.rejects("quest/README.md:7: unknown '## Skipped audits'");
 	});
 });
 

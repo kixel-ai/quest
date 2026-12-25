@@ -251,7 +251,10 @@ export async function upstream(root: string, remote: Remote, deps: ClaimDependen
 			isolated: up.isolated,
 			defaultBranch: up.defaultBranch,
 			prefix,
-			link: (path) => `https://github.com/${owner}/${repo}/blob/${up.defaultBranch}/${encodeURI(prefix + path)}`,
+			link: (path) => {
+				const encoded = (prefix + path).split("/").map(encodeURIComponent).join("/");
+				return `https://github.com/${owner}/${repo}/blob/${up.defaultBranch}/${encoded}`;
+			},
 		},
 	};
 }

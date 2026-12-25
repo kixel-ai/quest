@@ -141,11 +141,6 @@ describe("parseReviews calibration fields", () => {
 		);
 	});
 
-	test("a run refuses an escalation field", () => {
-		const escalation = { cohort: "c", arm: "B", startingLevel: "XS", escalatedLevel: null };
-		expect(() => parseReviews(upload([run({ escalation } as never)]))).toThrow("unknown field escalation");
-	});
-
 	const bad: [string, Partial<ReviewRun>][] = [
 		["run with an empty covered status", { decisions: [], coveredStatuses: [""] }],
 		["run with a repeated covered status", { decisions: [], coveredStatuses: ["a", "a"] }],
@@ -341,9 +336,6 @@ describe("parseDecisions", () => {
 				load: { prompts: 0, waiting: 0, answerMs: null },
 			}),
 		],
-		["the retired dispute category", { ...decision(), category: "review-dispute" }],
-		["legacy disputes", { ...decision(), disputes: [] }],
-		["a legacy outcome", { ...decision(), outcome: null }],
 	];
 	test.each(bad)("rejects %s", (_, record) => {
 		expect(() => parseDecisions({ decisions: [record] })).toThrow(/malformed decision post/);

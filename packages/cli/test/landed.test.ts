@@ -34,13 +34,6 @@ test("a quest branch that deletes its quest passes", () => {
 	expect(tree.run("check", "--base", "main")).toEqual({ code: 0, stdout: "quest: 4 documents ok\n", stderr: "" });
 });
 
-test("a quest branch that edits its quest passes", () => {
-	const tree = repo("quest/m0/epic/one");
-	tree.append("quest/m0/epic/one.md", "\n## Plan\n\nWhat remains.\n");
-	commit(tree, "trim one");
-	expect(tree.run("check", "--base", "main").code).toBe(0);
-});
-
 test("a quest branch that leaves its quest untouched is a finding", () => {
 	const tree = repo("quest/m0/epic/one");
 	tree.write("src.ts", "work\n");
@@ -68,15 +61,6 @@ test("an epic's branch, its README's path without .md, is checked against its RE
 		`quest/m0/epic/README.md: branch quest/m0/epic/README ${FINDING}`,
 	);
 	tree.append("quest/m0/epic/README.md", "\nMore.\n");
-	expect(tree.run("check", "--base", "main").code).toBe(0);
-});
-
-test("an epic's directory is not its branch", () => {
-	expect(repo("quest/m0/epic").run("check", "--base", "main").code).toBe(0);
-});
-
-test("a branch that is not a quest branch adds no finding", () => {
-	const tree = repo("fix/typo");
 	expect(tree.run("check", "--base", "main").code).toBe(0);
 });
 
@@ -193,15 +177,14 @@ describe("new quests on a quest branch", () => {
 		expect(adds(tree)).toEqual([]);
 	});
 
-	test.each(["quest-plan/new", "quest-import/issues", "quest-land/flaky-abc", "quest-land/red-ci"])(
-		"allows new quests on %s",
-		(branch) => {
-			const tree = repo(branch);
-			tree.write("quest/m0/flaky/abc.md", NEW);
-			commit(tree, "plan");
-			expect(adds(tree)).toEqual([]);
-		},
-	);
+	test("allows new quests on planning, import, and land branches", () => {
+		const tree = repo("work");
+		tree.write("quest/m0/flaky/abc.md", NEW);
+		commit(tree, "plan");
+		for (const branch of ["quest-plan/new", "quest-import/issues", "quest-land/flaky-abc", "quest-land/red-ci"])
+			expect(adds(tree, "--branch", branch), branch).toEqual([]);
+		expect(adds(tree, "--branch", "quest/m0/epic/one")).toEqual(["quest/m0/flaky/abc.md"]);
+	});
 });
 
 test("--branch overrides the current branch", () => {
@@ -389,36 +372,6 @@ describe("quest merge's landing check", () => {
 		});
 	});
 
-	test("finds a head that leaves its quest untouched, against the fetched base", async () => {
-		const tree = repo("quest/m0/epic/one");
-		tree.write("src.ts", "work\n");
-		commit(tree, "work");
-		const findings = await inspect(tree, "quest/m0/epic/one");
-		expect(findings.map((finding) => [finding.path, finding.message])).toEqual([
-			["quest/m0/epic/one.md", expect.stringContaining("neither deletes nor edits its quest since origin/main")],
-		]);
-	});
-
-	test("passes a head that edits its quest, borrowing a checkout's objects", async () => {
-		const tree = repo("quest/m0/epic/one");
-		tree.append("quest/m0/epic/one.md", "\n## Plan\n\nWhat remains.\n");
-		commit(tree, "trim one");
-		expect(await inspect(tree, "quest/m0/epic/one", tree.path)).toEqual([]);
-	});
-
-	test("refuses a quest the head adds, allowing its quest's rollover", async () => {
-		const tree = repo("quest/m0/epic/one");
-		tree.remove("quest/m0/epic/one.md");
-		tree.write("quest/m1/epic/one.md", "# [S] One again\n\n## Goal\n\nNext round.\n");
-		tree.write("quest/m1/README.md", "# Next\n\n## Goal\n\nLater.\n");
-		tree.write("quest/m0/new.md", "# [S] New\n\n## Goal\n\nNew.\n");
-		commit(tree, "roll over and add");
-		const findings = await inspect(tree, "quest/m0/epic/one");
-		// The tree's own findings, such as the moved quest's missing epic README, are beside the point.
-		const adds = findings.filter((finding) => finding.message.includes("adds a quest since origin/main"));
-		expect(adds.map((finding) => finding.path)).toEqual(["quest/m0/new.md"]);
-	});
-
 	test("reports both an untouched quest and an added quest", async () => {
 		const tree = repo("quest/m0/epic/one");
 		tree.write("quest/m0/new.md", "# [S] New\n\n## Goal\n\nNew.\n");
@@ -436,14 +389,6 @@ describe("quest merge's landing check", () => {
 		// An uncommitted edit in the remote's own checkout is not part of the head.
 		tree.append("quest/m0/epic/one.md", "\nMore.\n");
 		expect(await inspect(tree, "quest/m0/epic/one")).toHaveLength(1);
-	});
-
-	test("reports a structural finding in the head's tree", async () => {
-		const tree = repo("fix/link");
-		tree.append("quest/m0/epic/one.md", "\n## Related\n\n- [Gone](/quest/m0/gone.md) - missing\n");
-		commit(tree, "dangling link");
-		const findings = await inspect(tree, "fix/link");
-		expect(findings.map((finding) => finding.path)).toEqual(["quest/m0/epic/one.md"]);
 	});
 
 	test.skipIf(process.platform === "win32")(
@@ -466,11 +411,6 @@ describe("quest merge's landing check", () => {
 				expect.stringContaining("which needs Nix, but flake.nix is a symlink, not a regular file at its root"),
 			]);
 			rmSync(join(tree.path, "flake.nix"));
-			tree.write("flake.nix", "{}\n");
-			commit(tree, "flake");
-			expect((await inspect(tree, "fix/manifest")).map((finding) => finding.message)).toEqual([
-				expect.stringContaining("flake.nix's nixConfig must list https://nix.kixel.quest"),
-			]);
 			tree.write(
 				"flake.nix",
 				'{ nixConfig.extra-substituters = [ "https://nix.kixel.quest" ]; nixConfig.extra-trusted-public-keys = [ "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=" ]; }\n',

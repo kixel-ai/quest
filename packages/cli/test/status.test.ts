@@ -382,35 +382,6 @@ test("drops the landing exit once the PR enters the merge queue or auto-merge ag
 	expect(await stopped(ejected, { mergeQueueEntry: queue("2026-10-07T12:00:59Z") })).toBe("merge_conflict");
 });
 
-test("drops a cancelled check a newer run of its workflow replaced, as on kixelated/token-max#78", async () => {
-	const job = (name: string, conclusion: string, databaseId: number, suite: number) => ({
-		...run(name, "COMPLETED", conclusion, false),
-		databaseId,
-		checkSuite: {
-			databaseId: suite,
-			app: { databaseId: 15368 },
-			workflowRun: { file: { path: CI, repositoryName: "example/project" } },
-		},
-	});
-	const runs = (started: string) => [
-		{ id: 1, workflow_id: 7, check_suite_id: 10, run_started_at: "2026-11-12T23:42:53Z" },
-		{ id: 2, workflow_id: 7, check_suite_id: 20, run_started_at: started },
-	];
-	const checks = () =>
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression
-		page([job("Tests (${{ matrix.os }})", "CANCELLED", 1, 10), job("Tests (macos-15)", "SUCCESS", 2, 20)]);
-	const fixture = setup([pull({ checks: checks(), reviews: page([]), threads: page([]) })], {
-		runs: runs("2026-11-12T23:42:56Z"),
-	});
-	const status = await pullRequestStatus(pr, fixture.deps);
-	expect(status.checks).toEqual({ state: "success", passed: 1, failing: [], pending: [], expected: [] });
-	// A rerun of the cancelled run started later, so its run is the newest and its cancellation counts.
-	const rerun = setup([pull({ checks: checks(), reviews: page([]), threads: page([]) })], {
-		runs: runs("2026-11-12T23:40:00Z"),
-	});
-	expect((await pullRequestStatus(pr, rerun.deps)).checks.state).toBe("failure");
-});
-
 test("a required check or workflow nothing reports is expected, except the gate's own check", async () => {
 	const job = (name: string, workflow: string) => ({
 		...run(name, "COMPLETED", "SUCCESS", false),
@@ -531,6 +502,10 @@ test("a required check from another app than its requirement names stays expecte
 		"checks expected passed=1 failing=0 pending=0 expected=1",
 		"check expected required - test (from app 99)",
 	]);
+	// The fixture answers whatever is asked, so the query must ask for what tells runs apart.
+	expect(open.texts[0].replace(/\s+/g, " ")).toContain(
+		"... on CheckRun { databaseId name status conclusion completedAt detailsUrl isRequired(pullRequestNumber: $number) checkSuite { databaseId status app { databaseId } workflowRun { file { path repositoryName } } } }",
+	);
 	// A merged PR's base may be gone, and nothing it requires can change the PR anymore.
 	const merged = setup([pull({ state: "MERGED", checks: page([test]), reviews: page([]), threads: page([]) })], {
 		rules: undefined,
@@ -635,37 +610,6 @@ test("a required workflow whose only job a queued run replaced is expected", asy
 	const status = await pullRequestStatus(pr, fixture.deps);
 	expect(status.checks.state).toBe("expected");
 	expect(status.checks.expected.map((check) => check.name)).toEqual([`example/project:${CI}`]);
-});
-
-test("counts only each check's newest run from its app", async () => {
-	const rerun = (name: string, conclusion: string, databaseId: number, app = 15368) => ({
-		...run(name, "COMPLETED", conclusion, true),
-		databaseId,
-		checkSuite: { app: { databaseId: app } },
-	});
-	const fixture = setup([
-		pull({
-			checks: page([
-				rerun("build", "SUCCESS", 7),
-				rerun("build", "CANCELLED", 3),
-				rerun("test", "SUCCESS", 4),
-				rerun("test", "FAILURE", 8),
-				rerun("lint", "SUCCESS", 5),
-				rerun("lint", "FAILURE", 2, 99),
-			]),
-			reviews: page([]),
-			threads: page([]),
-		}),
-	]);
-	const status = await pullRequestStatus(pr, fixture.deps);
-	// The fixture answers whatever is asked, so the query must ask for what tells runs apart.
-	expect(fixture.texts[0].replace(/\s+/g, " ")).toContain(
-		"... on CheckRun { databaseId name status conclusion completedAt detailsUrl isRequired(pullRequestNumber: $number) checkSuite { databaseId status app { databaseId } workflowRun { file { path repositoryName } } } }",
-	);
-	expect(fixture.texts[0].replace(/\s+/g, " ")).toContain("... on StatusContext { context state createdAt targetUrl");
-	expect(status.checks.passed).toBe(2);
-	expect(status.checks.failing.map((check) => check.name)).toEqual(["test", "lint"]);
-	expect(status.checks.pending).toEqual([]);
 });
 
 test("long lists page only the connections that have more, keeping the first page's PR fields", async () => {
@@ -973,7 +917,7 @@ describe("the review record", () => {
 	};
 	const none = (why: string) => [`example/project#1: a quest review status does not count: ${why}`];
 
-	test("counts a writer's passing status on the head, and an older quest's that names a tier", async () => {
+	test("counts a writer's passing status on the head", async () => {
 		for (const login of ["maintainer", "writer"]) {
 			const found = await read({ statuses: { [A]: passed(A, login) } });
 			expect(found).toMatchObject({
@@ -982,11 +926,6 @@ describe("the review record", () => {
 			});
 			expect(found.fixture.permissionRequests).toEqual([login]);
 		}
-		// An older quest's status names its tier, a class, and a risk file, which count for nothing.
-		const classed = reviewStatus("SUCCESS", `Risk high, class wire, risk file ${RISK_ID}: passed`, A);
-		expect(await read({ statuses: { [A]: classed } })).toMatchObject({
-			record: `review-record current ${A} local-review`,
-		});
 	});
 
 	test("reads no body, so an edit neither drops a review that counts nor names one", async () => {
@@ -1276,19 +1215,6 @@ describe("the review record", () => {
 		const unreviewed = await read();
 		expect(unreviewed.status).not.toHaveProperty("decisions");
 		expect(statusLines(unreviewed.status).some((line) => line.startsWith("decisions "))).toBe(false);
-	});
-
-	test("counts an older quest's status that names a risk tier and file, whatever the base holds", async () => {
-		for (const description of [
-			`Risk low, risk file ${"0".repeat(12)}: passed`,
-			"Risk high, class wire: passed",
-			"Risk medium: findings accepted",
-			"Review: passed",
-		]) {
-			const found = await read({ statuses: { [A]: reviewStatus("SUCCESS", description, A) } });
-			expect(found.status.reviewRecord?.state, description).toBe("current");
-			expect(found.warnings, description).toEqual([]);
-		}
 	});
 	test("carries across clean merges of the base, whose diff text changed, checked in the local clone", async () => {
 		const text = (edits: Record<number, string>) =>

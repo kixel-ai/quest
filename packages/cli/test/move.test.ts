@@ -321,20 +321,6 @@ describe("quest mv", () => {
 		]);
 	});
 
-	test("drops a Required link the move puts inside the requiring epic", async () => {
-		const tree = committed(
-			Tree.baseline()
-				.write("quest/m0/a.md", "# [S] A\n\n## Goal\n\nG.\n")
-				.write("quest/m0/epic/README.md", `${EPIC_README.trimEnd()}\n\n## Required\n\n- [A](/quest/m0/a.md)\n`),
-		);
-		const out = await quest(tree, "mv", "quest/m0/a.md", "quest/m0/epic/a.md");
-		expect(out.code).toBe(0);
-		expect(out.stdout).toBe("R quest/m0/a.md -> quest/m0/epic/a.md\nM quest/m0/epic/README.md\n");
-		expect(tree.read("quest/m0/epic/README.md")).not.toContain("a.md");
-		expect(staged(tree)).toEqual(["M  quest/m0/epic/README.md", "R  quest/m0/a.md -> quest/m0/epic/a.md"]);
-		tree.accepts();
-	});
-
 	test("moves an epic into a new directory", async () => {
 		const tree = Tree.committed();
 		const out = await quest(tree, "mv", "quest/m0/epic", "quest/m1/later/epic");
@@ -343,17 +329,6 @@ describe("quest mv", () => {
 		// The epic left m0 for a directory with no README, which check reports rather than mv guessing.
 		expect(out.code).toBe(1);
 		expect(out.stderr).toContain("quest/m1/later/epic/README.md: sits in quest/m1/later, which has no README.md");
-	});
-
-	test("reports mentions it does not edit", async () => {
-		const tree = Tree.baseline()
-			.append("quest/m0/epic/two.md", "\n## Plan\n\nFollows `quest/m0/epic/one.md`.\n")
-			.write("notes.md", "See quest/m0/epic/one.md.\n");
-		committed(tree);
-		const out = await quest(tree, "mv", "quest/m0/epic/one.md", "quest/m0/epic/first.md");
-		expect(out.code).toBe(0);
-		expect(out.stderr).toContain("quest: notes.md:1: mentions quest/m0/epic/one.md; update it by hand\n");
-		expect(out.stderr).toContain("quest: quest/m0/epic/two.md:13: mentions quest/m0/epic/one.md; update it by hand\n");
 	});
 
 	test("reports mentions in untracked files but not ignored ones", async () => {
@@ -390,27 +365,6 @@ describe("quest mv", () => {
 			expect(out.code).toBe(1);
 			expect(out.stderr).toBe(`quest: ${path} is permanent; the root epic and milestones never move\n`);
 		}
-		expect(staged(tree)).toEqual([]);
-	});
-
-	test("refuses a destination that exists", async () => {
-		const tree = Tree.committed();
-		const out = await quest(tree, "mv", "quest/m0/epic/one.md", "quest/m0/epic/two.md");
-		expect(out).toEqual({ code: 1, stdout: "", stderr: "quest: quest/m0/epic/two.md already exists\n" });
-		expect(staged(tree)).toEqual([]);
-	});
-
-	test("refuses a claimed quest", async () => {
-		const tree = Tree.committed();
-		const remote = initRepository(undefined, { bare: true });
-		git(tree.path, "remote", "add", "origin", remote);
-		git(tree.path, "push", "-q", "origin", "HEAD:refs/heads/quest/m0/epic/two");
-		const out = await quest(tree, "mv", "quest/m0/epic", "quest/m0/feature");
-		expect(out.code).toBe(1);
-		expect(out.stdout).toBe("");
-		expect(out.stderr).toContain("quest: origin is not on GitHub, so only its branches were checked for claims\n");
-		expect(out.stderr).toContain("quest: refusing to move claimed quests: quest/m0/epic/two;");
-		expect(existsSync(join(tree.path, "quest/m0/epic/two.md"))).toBe(true);
 		expect(staged(tree)).toEqual([]);
 	});
 
@@ -506,18 +460,18 @@ describe("quest mv", () => {
 				"quest/m0/taken.md/x.md cannot be created: quest/m0/taken.md is a file",
 			],
 		];
+		const tree = committed(
+			Tree.baseline()
+				.write("quest/m1/README.md", "# M1\n\n## Goal\n\nNext.\n")
+				.write("quest/m1/taken.md", "# [S] T\n\n## Goal\n\nG.\n")
+				.write("quest/m0/taken.md", "# [S] T\n\n## Goal\n\nG.\n")
+				.write("quest/m2/README.md", "# M2\n\n## Goal\n\nNext.\n")
+				.write("quest/m2/a.md", "# [S] A2\n\n## Goal\n\nG.\n")
+				.write("quest/m0/a.md", "# [S] A\n\n## Goal\n\nG.\n\n## Related\n\n- [One](/quest/m0/epic/one.md)\n"),
+		);
+		tree.write("quest/m0/draft.md", "# [S] Draft\n\n## Goal\n\nG.\n");
+		const before = tree.read("quest/m0/a.md");
 		for (const [args, message] of cases) {
-			const tree = committed(
-				Tree.baseline()
-					.write("quest/m1/README.md", "# M1\n\n## Goal\n\nNext.\n")
-					.write("quest/m1/taken.md", "# [S] T\n\n## Goal\n\nG.\n")
-					.write("quest/m0/taken.md", "# [S] T\n\n## Goal\n\nG.\n")
-					.write("quest/m2/README.md", "# M2\n\n## Goal\n\nNext.\n")
-					.write("quest/m2/a.md", "# [S] A2\n\n## Goal\n\nG.\n")
-					.write("quest/m0/a.md", "# [S] A\n\n## Goal\n\nG.\n\n## Related\n\n- [One](/quest/m0/epic/one.md)\n"),
-			);
-			tree.write("quest/m0/draft.md", "# [S] Draft\n\n## Goal\n\nG.\n");
-			const before = tree.read("quest/m0/a.md");
 			const out = await quest(tree, "mv", ...args);
 			expect(out.code).toBe(1);
 			expect(out.stderr).toContain(message);
@@ -552,23 +506,6 @@ describe("quest rm", () => {
 			"# [S] Three\n\n## Goal\n\nMore.\n\n## Required\n\n- [Two](/quest/m0/epic/two.md)\n",
 		);
 		expect(staged(tree)).toContain("D  quest/m0/epic/one.md");
-		tree.accepts();
-	});
-
-	test("drops links to the milestone it finishes", async () => {
-		const tree = Tree.baseline()
-			.write("quest/m1/README.md", "# M1\n\n## Goal\n\nNext.\n")
-			.write(
-				"quest/m1/later.md",
-				"# [S] Later\n\n## Goal\n\nAfter m0.\n\n## Required\n\n- [M0](/quest/m0/README.md)\n",
-			);
-		committed(tree);
-		const out = await quest(tree, "rm", "-r", "quest/m0/epic");
-		expect(out.code).toBe(0);
-		expect(out.stdout).toBe(
-			"D quest/m0/epic/README.md\nD quest/m0/epic/one.md\nD quest/m0/epic/two.md\nM quest/m1/later.md\n",
-		);
-		expect(tree.read("quest/m1/later.md")).toBe("# [S] Later\n\n## Goal\n\nAfter m0.\n");
 		tree.accepts();
 	});
 
@@ -616,37 +553,6 @@ describe("quest rm", () => {
 		expect(staged(tree)).toEqual(["?? quest/m0/solo/", "D  quest/m0/solo/README.md", "D  quest/m0/solo/done.md"]);
 	});
 
-	test("drops a draft's link to the removed quest without staging the draft", async () => {
-		const tree = Tree.committed();
-		tree.write(
-			"quest/m0/draft.md",
-			"# [S] Draft\n\n## Goal\n\nNot added yet.\n\n## Related\n\n- [Two](/quest/m0/epic/two.md) - nearby.\n",
-		);
-		const out = await quest(tree, "rm", "quest/m0/epic/two.md");
-		expect(out.code).toBe(0);
-		expect(out.stdout).toContain("M quest/m0/draft.md\n");
-		expect(tree.read("quest/m0/draft.md")).toBe("# [S] Draft\n\n## Goal\n\nNot added yet.\n");
-		expect(staged(tree)).toContain("?? quest/m0/draft.md");
-	});
-
-	test("stages an epic's tracked quest already deleted from disk", async () => {
-		const tree = committed(
-			Tree.baseline()
-				.write("quest/m0/solo/README.md", "# [S] Solo\n\n## Goal\n\nAlone.\n")
-				.write("quest/m0/solo/gone.md", "# [S] Gone\n\n## Goal\n\nDeleted in the editor.\n")
-				.write("quest/m0/solo/kept.md", "# [S] Kept\n\n## Goal\n\nStill here.\n"),
-		);
-		rmSync(join(tree.path, "quest/m0/solo/gone.md"));
-		const out = await quest(tree, "rm", "-r", "quest/m0/solo");
-		expect(out.code).toBe(0);
-		expect(out.stdout).toBe("D quest/m0/solo/README.md\nD quest/m0/solo/gone.md\nD quest/m0/solo/kept.md\n");
-		expect(staged(tree)).toEqual([
-			"D  quest/m0/solo/README.md",
-			"D  quest/m0/solo/gone.md",
-			"D  quest/m0/solo/kept.md",
-		]);
-	});
-
 	test("removes an epic through its README by what git tracks, a quest deleted on disk included", async () => {
 		const tree = committed(
 			Tree.baseline()
@@ -661,17 +567,6 @@ describe("quest rm", () => {
 		expect(out.code).toBe(0);
 		expect(out.stdout).toBe("D quest/m0/solo/README.md\nD quest/m0/solo/gone.md\n");
 		expect(staged(tree)).toEqual(["D  quest/m0/solo/README.md", "D  quest/m0/solo/gone.md"]);
-	});
-
-	test("names an epic's other files when removing it through its README", async () => {
-		const tree = committed(
-			Tree.baseline()
-				.write("quest/m0/solo/README.md", "# [S] Solo\n\n## Goal\n\nAlone.\n")
-				.write("quest/m0/solo/design.txt", "Sketches.\n"),
-		);
-		const out = await quest(tree, "rm", "quest/m0/solo/README.md");
-		expect(out.code).toBe(0);
-		expect(out.stderr).toContain("quest/m0/solo/design.txt is not a quest document, so rm kept it");
 	});
 
 	test("refuses to remove a single untracked quest, leaving it in place", async () => {

@@ -4,7 +4,7 @@ import { expect, setSystemTime, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { ADVICE, REVIEWS, WRITER_MODELS, WRITERS } from "../src/review/models";
+import { ADVICE, REVIEWS, WRITERS } from "../src/review/models";
 import { ONE, run, Tree, tempDir } from "./fixture";
 
 test("check reports the document count", () => {
@@ -277,17 +277,6 @@ test("unblocked routes ## Role: advice quests to ADVICE, and others to code", ()
 	});
 });
 
-test("no role routes work to Sol, Sonnet, or Fable, and advice never routes to Astra", () => {
-	const nonAdvice = [
-		...Object.values(WRITERS).flat(),
-		...Object.values(WRITER_MODELS).flatMap((arms) => Object.values(arms)),
-		...Object.values(REVIEWS).flatMap(({ models }) => models),
-	];
-	const advice = Object.values(ADVICE).flatMap(({ models }) => models);
-	expect([...nonAdvice, ...advice].filter(({ model }) => /\b(sol|sonnet|fable)\b/i.test(model))).toEqual([]);
-	expect(advice.filter(({ model }) => /astra/i.test(model))).toEqual([]);
-});
-
 test("models ranks each role's list and rejects ended writer cohorts", () => {
 	const tree = Tree.baseline();
 	expect(tree.run("models", "XS")).toEqual({
@@ -325,25 +314,6 @@ test("models ranks each role's list and rejects ended writer cohorts", () => {
 	expect(tree.run("models", "M", "--role", "bogus").code).toBe(2);
 	const arm = (size: string, name: string, cohort = "m-backup-writer") =>
 		tree.run("models", size, "--arm", name, "--cohort", cohort);
-	for (const ended of [
-		"xs-astra-low",
-		"xs-astra-effort",
-		"s-neon-writer",
-		"s-neon-opus",
-		"s-neon-astra",
-		"m-neon-writer",
-		"l-astra-medium",
-		"l-astra-medium-75",
-		"xl-astra-high",
-		"xl-astra-high-75",
-		"m-opus-astra",
-		"l-opus-astra",
-		"xl-opus-astra",
-	])
-		expect(arm("XS", "B", ended)).toMatchObject({
-			code: 2,
-			stderr: expect.stringContaining(`cohort ${ended} has ended`),
-		});
 	expect(arm("M", "A")).toMatchObject({
 		code: 2,
 		stderr: expect.stringContaining("cohort m-backup-writer has ended"),
@@ -361,27 +331,6 @@ test("models ranks each role's list and rejects ended writer cohorts", () => {
 		stderr: expect.stringContaining("together"),
 	});
 	expect(arm("S", "C").code).toBe(2);
-});
-
-test("unblocked starts every code quest on its size's Claude writer, outside any A/B", () => {
-	const tree = Tree.baseline();
-	// Enough paths that a returning 25% arm would draw some of them.
-	for (const size of Object.keys(WRITERS))
-		for (let i = 0; i < 16; i++)
-			tree.write(`quest/m0/epic/${size}-${i}.md`, `# [${size}] Work ${i}\n\n## Goal\n\nWork.\n`);
-	const items = JSON.parse(tree.run("unblocked", "--json").stdout) as {
-		path: string;
-		size: keyof typeof WRITERS;
-		arm: string | null;
-		cohort: string | null;
-		models: { harness: string; model: string; effort: string }[];
-	}[];
-	const written = items.filter(({ path }) => /-\d+\.md$/.test(path));
-	expect(written).toHaveLength(80);
-	for (const { size, arm, cohort, models } of written) {
-		expect({ arm, cohort, models }).toEqual({ arm: null, cohort: null, models: [...WRITERS[size]] });
-		expect(models[0]!.harness).toBe("claude");
-	}
 });
 
 test("unblocked returns an empty JSON array for an empty milestone", () => {

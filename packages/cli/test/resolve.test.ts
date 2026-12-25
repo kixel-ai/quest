@@ -411,58 +411,54 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 		git(dir, "add", "big");
 		git(dir, "commit", "-q", "--amend", "--no-edit");
 		// Bun marks the descriptors it inherits non-blocking, so a shared pipe would fail git's next write with EAGAIN.
-		const log = spawnSync("sh", ["-c", "git log -p --remerge-diff -1 | { sleep 1; wc -c; }"], {
-			cwd: dir,
-			encoding: "utf8",
-			env: { ...process.env, PATH: path },
-		});
+		const log = spawnSync(
+			"sh",
+			["-c", "git log -p --remerge-diff -1 | { head -c 65536 >/dev/null; sleep 0.2; wc -c; }"],
+			{
+				cwd: dir,
+				encoding: "utf8",
+				env: { ...process.env, PATH: path },
+			},
+		);
 		expect(log.stderr).toBe("");
 		expect(Number(log.stdout.trim())).toBeGreaterThan(1 << 20);
 	});
 
-	for (const mode of ["quest", "missing", "older"] as const) {
-		test(`matches native diff3 labels and custom marker size with ${mode} quest`, () => {
-			const dir = diverged(true);
-			init(dir);
-			writeFileSync(join(dir, ".gitattributes"), "quest/** merge=quest conflict-marker-size=13\n");
-			git(dir, "config", "merge.conflictStyle", "diff3");
-			git(dir, "add", "-A");
-			git(dir, "commit", "-q", "-m", "init");
-			git(dir, "branch", "-m", "main", "their'branch");
-			// Capture git's built-in output for exactly these commits, then replay with our driver.
-			const attributes = join(dir, ".git/info/attributes");
-			writeFileSync(attributes, "quest/** merge=text\n");
-			expect(mergeMain(dir, process.env.PATH!, "their'branch").status).toBe(1);
-			const expected = readFileSync(join(dir, "quest/README.md"), "utf8");
-			git(dir, "merge", "--abort");
-			writeFileSync(attributes, "");
-			const tools = tempDir();
-			for (const tool of ["git", "sh"]) {
-				const found = execFileSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).trim();
-				writeFileSync(join(tools, tool), `#!/bin/sh\nexec '${found}' "$@"\n`);
-				chmodSync(join(tools, tool), 0o755);
-			}
-			if (mode !== "missing") {
-				writeFileSync(
-					join(tools, "quest"),
-					mode === "older"
-						? '#!/bin/sh\nif [ "$1" = help ]; then exit 0; fi\necho resolver-out; echo resolver-err >&2; exit 2\n'
-						: `#!/bin/sh\nexec '${process.execPath}' --config='${bunfig}' '${bin}' "$@"\n`,
-				);
-				chmodSync(join(tools, "quest"), 0o755);
-			}
-			const result = mergeMain(dir, mode === "quest" ? `${tools}:${process.env.PATH}` : tools, "their'branch");
-			expect(result.status, result.stderr).toBe(1);
-			expect(readFileSync(join(dir, "quest/README.md"), "utf8")).toBe(expected);
-			const reason = { quest: null, missing: "no quest resolve on PATH", older: "quest resolve failed" }[mode];
-			const warning = "so link lists in quest/README.md were not auto-resolved";
-			if (reason === null) expect(result.stderr).not.toContain(warning);
-			else expect(result.stderr).toContain(`quest: ${reason}, ${warning}\n`);
-			// The driver relays the resolver's diagnostics but never its stdout.
-			if (mode === "older") expect(result.stderr).toContain("resolver-err\n");
-			expect(result.stdout).not.toContain("resolver-out");
-		});
-	}
+	// The quest here fails, so git's own merge writes the conflict; what `quest resolve` writes is tested above.
+	test("matches native diff3 labels and custom marker size when quest resolve fails, saying why", () => {
+		const dir = diverged(true);
+		init(dir);
+		writeFileSync(join(dir, ".gitattributes"), "quest/** merge=quest conflict-marker-size=13\n");
+		git(dir, "config", "merge.conflictStyle", "diff3");
+		git(dir, "add", "-A");
+		git(dir, "commit", "-q", "-m", "init");
+		git(dir, "branch", "-m", "main", "their'branch");
+		// Capture git's built-in output for exactly these commits, then replay with our driver.
+		const attributes = join(dir, ".git/info/attributes");
+		writeFileSync(attributes, "quest/** merge=text\n");
+		expect(mergeMain(dir, process.env.PATH!, "their'branch").status).toBe(1);
+		const expected = readFileSync(join(dir, "quest/README.md"), "utf8");
+		git(dir, "merge", "--abort");
+		writeFileSync(attributes, "");
+		const tools = tempDir();
+		writeFileSync(
+			join(tools, "quest"),
+			'#!/bin/sh\nif [ "$1" = help ]; then exit 0; fi\necho resolver-out; printf "%s\\n" "$@" >&2; exit 2\n',
+		);
+		chmodSync(join(tools, "quest"), 0o755);
+		const result = mergeMain(dir, `${tools}:${process.env.PATH}`, "their'branch");
+		expect(result.status, result.stderr).toBe(1);
+		expect(readFileSync(join(dir, "quest/README.md"), "utf8")).toBe(expected);
+		expect(result.stderr).toContain(
+			"quest: quest resolve failed, so link lists in quest/README.md were not auto-resolved\n",
+		);
+		// The driver relays the resolver's diagnostics, here the options it was given, but never its stdout.
+		const base = /^\|{13} (.*)$/m.exec(expected)![1];
+		expect(result.stderr).toContain(
+			`--marker-size=13\n--ours-label=HEAD\n--base-label=${base}\n--theirs-label=their'branch\n`,
+		);
+		expect(result.stdout).not.toContain("resolver-out");
+	});
 
 	test("any command registers a driver .gitattributes names, and uninstall removes only Quest's", () => {
 		const dir = diverged();
