@@ -452,6 +452,31 @@ test.if(posix)("the base is --base, else QUEST_LAND_BASE, else origin and [repo]
 	await expect(missing).rejects.toThrow("cannot find the merge base of nowhere and HEAD");
 });
 
+test.if(posix)(
+	"a quest.toml change runs only the tasks it declares anew, or every one without a valid base",
+	async () => {
+		const a = task("a", "echo a", 'paths = ["a/"]');
+		const b = task("b", "echo b", 'paths = ["b/"]');
+		const c = task("c", "echo c", 'paths = ["c/"]\nafter = ["b"]');
+		const dir = repository({ "quest.toml": a + b + c });
+		write(dir, { "quest.toml": a + b.replace("echo b", "echo new") + c });
+		expect(ran(await runIn(dir))).toEqual(["b | new", "c | c"]);
+		write(dir, { "quest.toml": `${a}${b}${c}${task("d", "echo d", 'paths = ["d/"]')}` });
+		expect(ran(await runIn(dir))).toEqual(["d | d"]);
+		write(dir, { "quest.toml": a + b });
+		expect((await runIn(dir)).stderr).toContain("quest: no task to run\n");
+		// A base manifest that no longer parses, like one the base lacks, leaves nothing to compare with.
+		for (const base of ["[tests.a]\n", null]) {
+			if (base === null) rmSync(join(dir, "quest.toml"));
+			else write(dir, { "quest.toml": base });
+			execFileSync("git", ["-C", dir, "commit", "-qam", "broken"], { stdio: "ignore" });
+			write(dir, { "quest.toml": a + b });
+			expect(ran(await runIn(dir, { base: "HEAD" }))).toEqual(["a | a", "b | b"]);
+			execFileSync("git", ["-C", dir, "add", "-A"], { stdio: "ignore" });
+		}
+	},
+);
+
 test.if(posix)("query prints one matrix entry per task and operating system and runs nothing", async () => {
 	const dir = repository({
 		"flake.nix": "{}",
@@ -1388,10 +1413,18 @@ test.if(posix)(
 		execFileSync("git", ["-C", dir, "checkout", "--", "."], { stdio: "ignore" });
 		write(dir, { "README.md": "docs" });
 		expect((await runIn(dir, {}, env)).stderr).toContain("quest: test selects 0 of 3 crates\nquest: no unit to run\n");
-		// A change to the manifest reaches every crate, still less the excluded ones.
+		// A change to the test's own declaration or to [repo] reaches every crate, still less the excluded ones, and one to
+		// another test's or a comment reaches none.
 		execFileSync("git", ["-C", dir, "checkout", "--", "."], { stdio: "ignore" });
-		write(dir, { "quest.toml": `${readFileSync(join(dir, "quest.toml"), "utf8")}\n` });
-		expect(ran(await runIn(dir, {}, env))).toEqual([`test | a b c ${id("a")} ${id("b")} ${id("c")}`]);
+		const declared = readFileSync(join(dir, "quest.toml"), "utf8");
+		for (const text of [`${declared}environment = { A = "1" }\n`, `[repo]\nmerge = "main"\nci = false\n${declared}`]) {
+			write(dir, { "quest.toml": text });
+			expect(ran(await runIn(dir, {}, env))).toEqual([`test | a b c ${id("a")} ${id("b")} ${id("c")}`]);
+		}
+		for (const text of [`# A comment.\n${declared}`, `${declared}[tests.other]\ntier = "gate"\nrun = "true"\n`]) {
+			write(dir, { "quest.toml": text });
+			expect((await runIn(dir, {}, env)).stderr).toContain("quest: test selects 0 of 3 crates\n");
+		}
 		// So does a change to the dev shell, whose tools build every crate.
 		execFileSync("git", ["-C", dir, "checkout", "--", "."], { stdio: "ignore" });
 		write(dir, { "flake.nix": "{ }" });

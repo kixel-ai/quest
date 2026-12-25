@@ -180,7 +180,7 @@ A change selects the crates it reaches: those whose files it touches, and the
 crates that depend on them. A crate's own `benches/`, and examples, tests, or
 binaries whose source lies outside its directory (such as
 `test/interop/clients/rust/`), reach that crate alone, under `--only` too.
-`--all` and a change to `quest.toml`, an `invalidate_all` path, the dev shell (`flake.nix`,
+`--all` and a change to the task's own table or `[repo]` in `quest.toml`, an `invalidate_all` path, the dev shell (`flake.nix`,
 `flake.lock`, or a `[repo] shell` path), or the root `Cargo.toml` take every
 crate. A `Cargo.lock` change selects the crates whose resolved packages it
 adds, removes, or changes, with their dependents, and every crate when the base

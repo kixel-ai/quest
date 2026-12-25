@@ -98,8 +98,12 @@ can declare `tags`, a non-empty list of distinct labels. Setup steps cannot.
 `--tag` filters the selection (including `--only`) to tests matching any
 requested tag, then adds their prerequisites even if untagged. Repeat
 `--tag` to match more labels. Each tag must appear on at least one test in
-`quest.toml` or the command fails. A change to `quest.toml` itself, or to a path `invalidate_all`
-matches, selects every test of the tier. A change to `flake.nix`, `flake.lock`, or
+`quest.toml` or the command fails. A change to `quest.toml`'s
+`[repo]` table, or to a path `invalidate_all` matches, selects every test of the
+tier, as does any change to `quest.toml` when the base has no valid one. A change to a `[tests.<name>]`
+or `[setup.<name>]` table selects that task and those that run after it, whatever their
+exclusions, and a comment or `[fmt]` or `[land]` edit only the tests whose paths match
+`quest.toml`. A change to `flake.nix`, `flake.lock`, or
 a path `[repo] shell` matches selects every Nix test and tests that depend
 on Nix tasks. Only tasks whose own paths or inputs match the change read its
 bytes. The rest name the dev shell by its derivation, so a change that leaves

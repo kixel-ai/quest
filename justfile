@@ -71,6 +71,12 @@ check *args:
 test *args:
     @just _test test "$@"
 
+# Check the files named, or those changed since HEAD, in about a second: Biome, `tsc -b`, and the test named after each.
+# For the inner loop only; run `just check` and `just test` before handing off.
+[positional-arguments]
+fast *paths:
+    @bun --no-env-file scripts/fast.ts "$@"
+
 # Check that `quest review` runs nothing a reviewed head plants, with the real
 # Codex and Claude Code CLIs, and that Antigravity obeys Quest's hook. Uses each CLI's login and spends its
 # usage; run it after upgrading any of them. Arguments go to `bun test`, such as

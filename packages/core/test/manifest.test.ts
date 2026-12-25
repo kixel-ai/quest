@@ -202,7 +202,9 @@ paths = []
 `,
 	);
 	const picked = (path: string) =>
-		pickTasks(parsed, { tier: "pr", only: null, tags: null, changed: [path], os: ["linux"] }).map(({ name }) => name);
+		pickTasks(parsed, { tier: "pr", only: null, tags: null, changed: [path], base: null, os: ["linux"] }).map(
+			({ name }) => name,
+		);
 	expect(picked("schemas/a.json")).toEqual(["t", "consumer"]);
 	expect(picked("schemas/old/a.json")).toEqual([]);
 	expect(picked("schemas/a.txt")).toEqual([]);
@@ -241,7 +243,7 @@ test("a workspace test runs its selected units at once, so per-unit metrics are 
 	// The lockfile and root manifest pick a JS workspace task though its paths leave them out; its units' digests
 	// then tell which changed.
 	const picked = (changed: string[]) =>
-		pickTasks(js, { tier: "pr", only: null, tags: null, changed, os: ["linux"] }).map(({ name }) => name);
+		pickTasks(js, { tier: "pr", only: null, tags: null, changed, base: null, os: ["linux"] }).map(({ name }) => name);
 	expect(picked(["bun.lock"])).toEqual(["t"]);
 	expect(picked(["package.json"])).toEqual(["t"]);
 	expect(picked(["Cargo.lock"])).toEqual([]);
@@ -463,9 +465,15 @@ run = "bench"
 `;
 
 const pick = (overrides: Partial<TaskPick>): string[] =>
-	pickTasks(manifest(tasks), { tier: "pr", only: null, tags: null, changed: [], os: ["linux"], ...overrides }).map(
-		(task) => task.name,
-	);
+	pickTasks(manifest(tasks), {
+		tier: "pr",
+		only: null,
+		tags: null,
+		changed: [],
+		base: null,
+		os: ["linux"],
+		...overrides,
+	}).map((task) => task.name);
 
 test("a change picks the tasks whose paths or inputs it touches and none it only excludes", () => {
 	expect(pick({ changed: [] })).toEqual([]);
@@ -508,7 +516,9 @@ after = ["build"]
 paths = ["sibling/"]
 `);
 	const selected = (changed: string[]) =>
-		pickTasks(chain, { tier: "gate", only: null, tags: null, changed, os: ["linux"] }).map((task) => task.name);
+		pickTasks(chain, { tier: "gate", only: null, tags: null, changed, base: null, os: ["linux"] }).map(
+			(task) => task.name,
+		);
 	expect(selected(["schema/config.json"])).toEqual(["build", "bundle", "verify", "sibling"]);
 	expect(selected(["README.md"])).toEqual([]);
 	expect(selected(["test/verify.ts"])).toEqual(["build", "bundle", "verify"]);
@@ -529,9 +539,72 @@ test("an unknown tier or table is refused", () => {
 	expect(problems('[tasks.a]\ntier = "pr"\nrun = "x"\n')).toEqual(["quest.toml: top level: unknown key `tasks`"]);
 });
 
-test("a change to quest.toml or an invalidate_all path picks every task of the tier", () => {
-	expect(pick({ changed: ["quest.toml"] })).toEqual(["build", "test", "lint", "docs"]);
-	expect(pick({ changed: ["flake.lock"] })).toEqual(["build", "test", "lint", "docs"]);
+test("a change to [repo], to a manifest with no valid base, or to an invalidate_all path picks every task", () => {
+	const every = ["build", "test", "lint", "docs"];
+	expect(pick({ changed: ["quest.toml"] })).toEqual(every);
+	expect(pick({ changed: ["flake.lock"], base: manifest(tasks) })).toEqual(every);
+	const other = manifest(tasks);
+	other.repo.merge = "trunk";
+	expect(pick({ changed: ["quest.toml"], base: other })).toEqual(every);
+});
+
+const graph = `
+[tests.verify]
+tier = "pr"
+run = "verify"
+after = ["bundle"]
+paths = ["test/"]
+exclude = ["quest.toml"]
+
+[tests.bundle]
+tier = "pr"
+run = "bundle"
+after = ["install"]
+paths = ["src/"]
+
+[tests.lint]
+tier = "pr"
+run = "lint"
+paths = ["src/"]
+environment = { A = "1", B = "2" }
+
+[tests.tree]
+tier = "pr"
+run = "tree"
+paths = ["quest.toml"]
+
+[setup.install]
+run = "install"
+inputs = ["bun.lock"]
+`;
+
+test.each<[string, (base: string) => string, string[]]>([
+	["a comment", (text) => `# A comment.\n${text}`, []],
+	["the order of a table's keys", (text) => text.replace('A = "1", B = "2"', 'B = "2", A = "1"'), []],
+	["the [land] table", (text) => `${text}[land]\nprune_empty_epics = false\n`, []],
+	["one test", (text) => text.replace('run = "lint"', 'run = "lint --all"'), ["lint"]],
+	["one test's paths", (text) => text.replace('paths = ["test/"]', "paths = []"), ["install", "bundle", "verify"]],
+	["a producer", (text) => text.replace('run = "bundle"', 'run = "x"'), ["install", "bundle", "verify"]],
+	["a setup step", (text) => text.replace('run = "install"', 'run = "x"'), ["install", "bundle", "verify"]],
+	["a new test", (text) => text.replace(/\[tests\.lint\][^{]*\{.*\}\n/, ""), ["lint"]],
+	["a deleted test", (text) => `${text}[tests.gone]\ntier = "pr"\nrun = "gone"\npaths = []\n`, []],
+	["a renamed test", (text) => text.replace("[tests.lint]", "[tests.format]"), ["lint"]],
+	[
+		"a deleted producer",
+		(text) => text.replace('"install"]', '"install", "gen"]').concat('[setup.gen]\nrun = "gen"\n'),
+		["install", "bundle", "verify"],
+	],
+])("a manifest that differs from its base by %s picks only the tasks that reaches", (_, edit, expected) => {
+	const picked = pickTasks(manifest(graph), {
+		tier: "pr",
+		only: null,
+		tags: null,
+		changed: ["quest.toml"],
+		base: manifest(edit(graph)),
+		os: ["linux"],
+	}).map((task) => task.name);
+	// tree reads the manifest, so any change to it picks it.
+	expect(picked.sort()).toEqual([...expected, "tree"].sort());
 });
 
 test("a change to the flake or a [repo] shell path picks every Nix task and what runs after it", () => {
@@ -564,7 +637,7 @@ run = "gen"
 inputs = ["schema/"]
 `;
 	const selected = (changed: string[]) =>
-		pickTasks(manifest(shelled), { tier: "pr", only: null, tags: null, changed, os: ["linux"] }).map(
+		pickTasks(manifest(shelled), { tier: "pr", only: null, tags: null, changed, base: null, os: ["linux"] }).map(
 			(task) => task.name,
 		);
 	// A Nix task's exclusions never hide the shell it runs in; a task without Nix reads it only through a Nix step.
@@ -607,9 +680,15 @@ tags = ["test"]
 run = "e2e"
 `);
 	const picked = (over: Partial<TaskPick>) =>
-		pickTasks(tagged, { tier: "pr", only: null, tags: null, changed: ["src/a"], os: ["linux"], ...over }).map(
-			(task) => task.name,
-		);
+		pickTasks(tagged, {
+			tier: "pr",
+			only: null,
+			tags: null,
+			changed: ["src/a"],
+			base: null,
+			os: ["linux"],
+			...over,
+		}).map((task) => task.name);
 	expect(picked({})).toEqual(["lint", "build", "unit"]);
 	expect(picked({ tags: ["check"] })).toEqual(["lint"]);
 	// The untagged build still runs, as unit's prerequisite.
@@ -716,7 +795,9 @@ test("tests and setup steps share one name space, and a setup step runs after on
 
 test("a setup step runs only for the tests after it, and its inputs select only them", () => {
 	const selected = (changed: string[] | null, tier: TaskPick["tier"] = "pr") =>
-		pickTasks(manifest(setups), { tier, only: null, tags: null, changed, os: ["linux"] }).map((task) => task.name);
+		pickTasks(manifest(setups), { tier, only: null, tags: null, changed, base: null, os: ["linux"] }).map(
+			(task) => task.name,
+		);
 	// types runs after assets, so check, which runs after types, inherits both steps' inputs; unit is a gate test.
 	expect(selected(["assets/logo.svg"])).toEqual(["assets", "types", "check"]);
 	expect(selected(["assets/logo.svg"], "gate")).toEqual(["assets", "types", "check", "unit"]);
@@ -732,9 +813,14 @@ test("a setup step runs only for the tests after it, and its inputs select only 
 	expect(selected(["lint/a.ts"])).toEqual(["lint"]);
 	// --only may name a step.
 	expect(
-		pickTasks(manifest(setups), { tier: "pr", only: ["types"], tags: null, changed: [], os: ["linux"] }).map(
-			(task) => task.name,
-		),
+		pickTasks(manifest(setups), {
+			tier: "pr",
+			only: ["types"],
+			tags: null,
+			changed: [],
+			base: null,
+			os: ["linux"],
+		}).map((task) => task.name),
 	).toEqual(["assets", "types"]);
 });
 
@@ -807,7 +893,7 @@ after = ["corpus"]
 `);
 
 const byTier = (tier: TaskPick["tier"]) =>
-	pickTasks(tiers, { tier, only: null, tags: null, changed: null, os: ["linux"] }).map((task) => task.name);
+	pickTasks(tiers, { tier, only: null, tags: null, changed: null, base: null, os: ["linux"] }).map((task) => task.name);
 
 test("a weekly run runs only weekly tests, with what they run after, and no other tier's run includes them", () => {
 	expect(byTier("pr")).toEqual(["lint"]);

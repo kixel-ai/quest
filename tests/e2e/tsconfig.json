@@ -21,6 +21,9 @@
 			"path": "../../packages/server"
 		},
 		{
+			"path": "../../packages/server/test"
+		},
+		{
 			"path": "../../packages/test-support"
 		}
 	]

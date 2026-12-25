@@ -19,10 +19,10 @@ import {
 	MANIFEST_FILE,
 	type Manifest,
 	type ManifestTask,
-	matches,
 	parseQuestManifest,
 	pickTasks,
 	reachedPaths,
+	redeclaredTasks,
 	SHIM_FIRST,
 	shellPatterns,
 	splitJunit,
@@ -545,8 +545,21 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		({ base, changed } = changes(top, ref));
 		io.stderr(`quest: base ${ref} (${base.slice(0, 12)}), ${changed.length} changed paths\n`);
 	}
+	/** A root file's text at the base, or null where it has none. */
+	const atBase = (path: string): string | null => {
+		try {
+			return git(top, ["show", `${base!}:${path}`]);
+		} catch (error) {
+			if (error instanceof GitError) return null;
+			throw error;
+		}
+	};
+	// An invalid base manifest, like a missing one, leaves nothing to compare declarations with.
+	const baseText = changed?.includes(MANIFEST_FILE) ? atBase(MANIFEST_FILE) : null;
+	const baseParsed = baseText === null ? null : parseQuestManifest(baseText);
+	const baseManifest = baseParsed?.ok ? baseParsed.manifest : null;
 	const pick = (os: Host[], only: string[] | null) =>
-		pickTasks(manifest, { tier: options.tier, only, tags: options.tags, changed, os });
+		pickTasks(manifest, { tier: options.tier, only, tags: options.tags, changed, base: baseManifest, os });
 	// Checks --only against every requested operating system at once.
 	const tasks = pick(options.os, options.only);
 	const prerequisites = new Set(tasks.flatMap((task) => task.after));
@@ -708,26 +721,17 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		dirs: task.workspace === "js" ? js!.dirs : workspaces.get(task.devShell)!.dirs,
 	});
 	// A change selects the crates it reaches, --only included, unless the run takes every unit: with --all, or after a
-	// change to the manifest or an invalidate_all path, which reaches every task.
-	const wide =
-		changed === null ||
-		changed.some(
-			(path) => path === MANIFEST_FILE || manifest.repo.invalidateAll.some((pattern) => matches(pattern, path)),
-		);
+	// change to the manifest's [repo] table or an invalidate_all path, which reaches every task.
+	const redeclared = changed === null ? null : redeclaredTasks(manifest, changed, baseManifest);
 	// A task also takes every crate when another task runs after it, which needs all its work, or when a change reached
-	// it through the dev shell, whose tools build every crate, or through a task it runs after, such as generated code
-	// no crate's files hold.
+	// it through its declaration, through the dev shell, whose tools build every crate, or through a task it runs after,
+	// such as generated code no crate's files hold.
 	const reached = changed === null ? null : reachedPaths(manifest.tasks, changed, shellPatterns(manifest.repo));
-	const reachedWhole = (task: ManifestTask) => reached!.viaShell(task).size > 0 || reached!.viaProducers(task).size > 0;
-	/** A lockfile's text at the base, or null where it has none. */
-	const atBase = (path: string): string | null => {
-		try {
-			return git(top, ["show", `${base!}:${path}`]);
-		} catch (error) {
-			if (error instanceof GitError) return null;
-			throw error;
-		}
-	};
+	const reachedWhole = (task: ManifestTask) =>
+		redeclared === null ||
+		redeclared.has(task.name) ||
+		reached!.viaShell(task).size > 0 ||
+		reached!.viaProducers(task).size > 0;
 	const atHead = (path: string): string | null =>
 		existsSync(join(top, path)) ? readFileSync(join(top, path), "utf8") : null;
 	// A changed lockfile selects only the units whose locked packages it changes, read once for each workspace.
@@ -762,7 +766,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					throw new Error(`--unit ${name}: unknown or excluded unit of ${task.name}`);
 			// Keep workspace order, since a Cargo selection has one batch key whatever order the caller used.
 			selected = members.filter((member) => explicit.has(member.name));
-		} else if (!wide && !prerequisites.has(task.name) && !reachedWhole(task)) {
+		} else if (!prerequisites.has(task.name) && !reachedWhole(task)) {
 			const lock = lockFor(task, members);
 			selected = members.filter((member) =>
 				unitSelected(task, manifest.repo.invalidateAll, workspaceUnit(task, member), changed!, lock),

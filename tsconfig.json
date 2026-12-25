@@ -43,10 +43,19 @@
 			"path": "packages/cli"
 		},
 		{
+			"path": "packages/cli/test"
+		},
+		{
 			"path": "packages/land"
 		},
 		{
+			"path": "packages/land/test"
+		},
+		{
 			"path": "packages/server"
+		},
+		{
+			"path": "packages/server/test"
 		},
 		{
 			"path": "tests/e2e"

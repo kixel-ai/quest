@@ -1,0 +1,27 @@
+{
+	"extends": "../../../tsconfig.json",
+	"compilerOptions": {
+		"types": ["bun"]
+	},
+	"include": ["."],
+	"references": [
+		{
+			"path": ".."
+		},
+		{
+			"path": "../../core"
+		},
+		{
+			"path": "../../github"
+		},
+		{
+			"path": "../../protocol"
+		},
+		{
+			"path": "../../protocol/test"
+		},
+		{
+			"path": "../../test-support"
+		}
+	]
+}

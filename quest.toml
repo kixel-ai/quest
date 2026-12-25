@@ -8,7 +8,8 @@
 # branches on CI, so none gets it, which would key their passes apart.
 task_cache = "public"
 ci = false
-# What every test reads without a path of its own: the runtime's config. A change to this manifest runs every test too.
+# What every test reads without a path of its own: the runtime's config. A change to this table runs every test too, and
+# one to a task's own table runs that task and those after it.
 # The root package.json and bun.lock are each root-level task's inputs, so test-packages caches each package
 # against only the locked packages it resolves to.
 invalidate_all = ["bunfig.toml"]
@@ -46,6 +47,7 @@ dev_shell = "js"
 tier = "gate"
 phase = "fast"
 paths = ["packages/", "tests/", "test/live/", "scripts/", "tsconfig.json"]
+exclude = ["packages/cli/assets/**/*.md"]
 inputs = ["package.json", "bun.lock"]
 run = "bun run tsc -b"
 
@@ -89,15 +91,15 @@ phase = "fast"
 paths = ["scripts/*/*.sh", ".github/actions/*/*.sh", "nix/*.sh"]
 run = "shellcheck scripts/*/*.sh .github/actions/*/*.sh nix/*.sh"
 
-# The release scripts, setup-mbx's configure step, the queue build's pick discovery, and nix-cache's shell check, run in real shells against
-# mocked commands, apart from the root suite so an edit to any runs only these. As in scripts/test.ts, the CPU budget
-# bounds a test and the wall timeout only catches a hang.
+# The release scripts, `just fast`'s plan, setup-mbx's configure step, the queue build's pick discovery, and nix-cache's
+# shell check, run in real shells against mocked commands, apart from the root suite so an edit to any runs only these.
+# As in scripts/test.ts, the CPU budget bounds a test and the wall timeout only catches a hang. The nightly tests also
+# run the CLI from source, which imports its assets.
 [tests.test-scripts]
 tags = ["test"]
 dev_shell = "test"
 tier = "gate"
-paths = ["scripts/nightly/", "scripts/records/", ".github/workflows/", "packages/cli/", "packages/core/", "packages/github/", "scripts/release/", "scripts/shell.ts", "scripts/ci-alert.ts", "scripts/ci-alert.test.ts", "packages/land/src/land-checks.ts", "scripts/nix-cache.test.ts", "scripts/queue-build.test.ts", "scripts/setup-mbx.test.ts", ".github/actions/setup-mbx/"]
-exclude = ["packages/*/test/"]
+paths = ["scripts/nightly/", "scripts/records/", ".github/workflows/", "packages/cli/src/", "packages/cli/assets/", "packages/cli/package.json", "packages/cli/test/fixture.ts", "packages/core/src/", "packages/core/package.json", "packages/github/src/", "packages/github/package.json", "packages/protocol/src/", "packages/protocol/package.json", "scripts/release/", "scripts/shell.ts", "scripts/ci-alert.ts", "scripts/ci-alert.test.ts", "scripts/fast.ts", "scripts/fast.test.ts", "packages/land/src/land-checks.ts", "scripts/nix-cache.test.ts", "scripts/queue-build.test.ts", "scripts/setup-mbx.test.ts", ".github/actions/setup-mbx/"]
 inputs = ["package.json", "bun.lock", "packages/test-support/src/"]
 run = "bun test --timeout 300000 --path-ignore-patterns 'scripts/{boundaries,bun-run}.test.ts' ./scripts/"
 
@@ -109,6 +111,7 @@ dev_shell = "js"
 tier = "gate"
 phase = "fast"
 paths = ["packages/", "tests/", "scripts/boundaries.test.ts"]
+exclude = ["packages/cli/assets/**/*.md"]
 inputs = ["package.json", "bun.lock"]
 run = "bun test --timeout 300000 ./scripts/boundaries.test.ts"
 
@@ -146,12 +149,21 @@ bash scripts/release/lifecycle-check.sh "$PWD/dist/quest" dev
 tags = ["test"]
 dev_shell = "js"
 tier = "gate"
-paths = ["packages/protocol/", "packages/land/", "packages/cli/", "packages/core/", "packages/github/", "quest/", "nix/mk-flake.nix", "nix/package.nix", "nix/land.nix", "nix/lock.nix", "tsconfig.json", "flake.nix", "flake.lock", "package.json", "bun.lock", "quest.toml"]
+paths = ["packages/protocol/", "packages/land/", "packages/cli/", "packages/core/", "packages/github/", "nix/mk-flake.nix", "nix/package.nix", "nix/land.nix", "nix/lock.nix", "tsconfig.json", "flake.nix", "flake.lock", "package.json", "bun.lock"]
 exclude = ["packages/*/test/"]
 run = """
 checks=".#checks.$(nix config show system)"
-nix build --no-link --print-build-logs .#quest-land "$checks.package" "$checks.quest" "$checks.bun-version"
+nix build --no-link --print-build-logs .#quest-land "$checks.package" "$checks.bun-version"
 """
+
+# The flake's tree check, which runs the packaged CLI on the quest tree and this manifest.
+[tests.package-quest]
+tags = ["test"]
+dev_shell = "js"
+tier = "gate"
+paths = ["packages/protocol/", "packages/cli/", "packages/core/", "packages/github/", "quest/", "nix/mk-flake.nix", "nix/package.nix", "nix/lock.nix", "tsconfig.json", "flake.nix", "flake.lock", "package.json", "bun.lock", "quest.toml"]
+exclude = ["packages/*/test/"]
+run = 'nix build --no-link --print-build-logs ".#checks.$(nix config show system).quest"'
 
 # Linux, where the server is deployed and the sandbox runs ClickHouse.
 [tests.package-server]

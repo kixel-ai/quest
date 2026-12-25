@@ -140,7 +140,7 @@ interface ManifestRepo {
 	taskCache: TaskVisibility | null;
 	/**
 	 * Path patterns whose change selects every task and whose files every task's digest reads; a change to the
-	 * manifest itself always selects every task.
+	 * manifest's own `[repo]` table also selects every task.
 	 */
 	invalidateAll: string[];
 	/**
@@ -888,8 +888,38 @@ export interface TaskPick {
 	tags: readonly string[] | null;
 	/** The paths the change touched, both sides of a rename included, or null to pick every task of the tier. */
 	changed: readonly string[] | null;
+	/** The manifest at the change's base, or null when the base has no valid one, as for `redeclaredTasks`. */
+	base: Manifest | null;
 	/** The operating systems to run on; a task runs where it lists one of them. */
 	os: readonly Host[];
+}
+
+/** `value` as JSON that ignores the order of its tables' keys, which TOML gives no meaning. */
+const canonical = (value: unknown): string =>
+	JSON.stringify(value, (_, each: unknown) =>
+		isTable(each) ? Object.fromEntries(Object.entries(each).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : each,
+	);
+
+/**
+ * The tasks a change to `changed` reaches through the manifest itself: each whose declaration differs from the one in
+ * `base`, the manifest at the change's base, and each that runs after one, directly or not, whatever its exclusions.
+ * Null when the change reaches every task: it touches an `invalidate_all` path, or changes the manifest's `[repo]` table
+ * or one with no valid base.
+ */
+export function redeclaredTasks(
+	manifest: Manifest,
+	changed: readonly string[],
+	base: Manifest | null,
+): ReadonlySet<string> | null {
+	if (changed.some((path) => manifest.repo.invalidateAll.some((pattern) => matches(pattern, path)))) return null;
+	const names = new Set<string>();
+	if (!changed.includes(MANIFEST_FILE)) return names;
+	if (base === null || canonical(base.repo) !== canonical(manifest.repo)) return null;
+	const before = new Map(base.tasks.map((task) => [task.name, canonical(task)]));
+	for (const task of manifest.tasks) if (before.get(task.name) !== canonical(task)) names.add(task.name);
+	// A set visits the names added to it as it goes, so this walks on to indirect consumers.
+	for (const name of names) for (const task of manifest.tasks) if (task.after.includes(name)) names.add(task.name);
+	return names;
 }
 
 /**
@@ -952,19 +982,10 @@ export function reachedPaths(
 }
 
 /**
- * Find tasks affected by their own inputs, by a change to the dev shell when they run in it, or by changes that reached
- * a producer.
- */
-function affectedTasks(tasks: ManifestTask[], changed: readonly string[], shell: readonly string[]): ManifestTask[] {
-	const { all } = reachedPaths(tasks, changed, shell);
-	return tasks.filter((task) => all(task).size > 0);
-}
-
-/**
  * Pick tests affected by a change and their consumers, then add prerequisites and order them before their consumers.
  * A setup step is never picked on its own: its inputs reach only the tests that run after it. A change to the
- * manifest or an `invalidate_all` path picks every test of the tier, and one to `flake.nix`, `flake.lock`, or a
- * `[repo] shell` path picks every Nix task.
+ * manifest's `[repo]` table or an `invalidate_all` path picks every test of the tier, one to a task's declaration picks
+ * that task and its consumers, and one to `flake.nix`, `flake.lock`, or a `[repo] shell` path picks every Nix task.
  * Throws when `only` names a missing or unsupported task or a requested tag matches no test in the manifest.
  */
 export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
@@ -980,16 +1001,16 @@ export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 		});
 	} else {
 		const changed = pick.changed;
-		const everything =
-			changed === null ||
-			changed.some(
-				(path) => path === MANIFEST_FILE || manifest.repo.invalidateAll.some((pattern) => matches(pattern, path)),
-			);
-		// Setup steps stay in for `affectedTasks` to carry their inputs to their consumers, then drop out.
+		const redeclared = changed === null ? null : redeclaredTasks(manifest, changed, pick.base);
+		// Setup steps stay in for `reachedPaths` to carry their inputs to their consumers, then drop out.
 		const tested = (task: ManifestTask) =>
 			task.tier !== null && includes(pick.tier, task.tier) && (pick.tier !== "release-gate" || task.releaseGate);
 		const eligible = manifest.tasks.filter((task) => (task.tier === null || tested(task)) && runsHere(task));
-		chosen = (everything ? eligible : affectedTasks(eligible, changed, shellPatterns(manifest.repo))).filter(tested);
+		if (changed === null || redeclared === null) chosen = eligible.filter(tested);
+		else {
+			const reached = reachedPaths(eligible, changed, shellPatterns(manifest.repo));
+			chosen = eligible.filter((task) => tested(task) && (redeclared.has(task.name) || reached.all(task).size > 0));
+		}
 	}
 	const tags = pick.tags;
 	if (tags !== null) {

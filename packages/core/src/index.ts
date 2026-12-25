@@ -246,6 +246,7 @@ export {
 	parseQuestManifest,
 	pickTasks,
 	reachedPaths,
+	redeclaredTasks,
 	shellPatterns,
 	TASK_TIERS,
 	type TaskPick,
