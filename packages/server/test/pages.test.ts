@@ -58,7 +58,7 @@ test("no read plans more than one breakage fold of its own", async () => {
 });
 const pathFor = (name: string) => `/dashboard/${name}${name === "project" ? `?repo=${repository}` : ""}`;
 test("every tab reads a populated store as the restricted reader", async () => {
-	for (const name of Object.keys(pages)) {
+	await concurrent(Object.keys(pages), 3, async (name) => {
 		const { data } = await get(pathFor(name));
 		for (const key of Object.keys(pages[name as keyof typeof pages])) expect(Array.isArray(data[key]), key).toBe(true);
 		if (name === "attention" || name === "projects") {
@@ -105,7 +105,7 @@ test("every tab reads a populated store as the restricted reader", async () => {
 			]);
 			expect(data.repoSummary.every((r) => r.seeded === null)).toBe(true);
 		}
-	}
+	});
 });
 test("a repository's page needs an admitted one, which may have no telemetry", async () => {
 	expect((await site(new Request("http://dashboard/dashboard/project?repo=unknown/repo"))).status).toBe(404);
