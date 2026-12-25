@@ -3,7 +3,6 @@
 import { execFile } from "node:child_process";
 import { type PassedReason, type Routing, type Size, unmetHosts } from "@kixel-ai/quest-core";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
-import { InvalidArgumentError } from "commander";
 import { COMMAND_CPUS } from "../ci/gate";
 import { type HostProbe, hostProbe } from "../ci/probe";
 import { DEFAULT_SIZE, type Model, REVIEWS } from "../review/models";
@@ -47,16 +46,6 @@ export const fleet = s.object({
 
 /** Where one action may run. */
 type Fleet = Infer<typeof fleet>;
-
-/** The hosts `--hosts` lists. */
-export function hostList(value: string): string[] {
-	const found = value.split(",").map((host) => host.trim());
-	// A leading dash would reach ssh as an option.
-	if (found.some((host) => !/^[^\s-]\S*$/.test(host)))
-		throw new InvalidArgumentError("give local or SSH destinations, separated by commas");
-	if (new Set(found).size !== found.length) throw new InvalidArgumentError("give each host once");
-	return found;
-}
 
 /** How a command on a host ended; `code` is null when it was stopped or never started. */
 interface Ran {

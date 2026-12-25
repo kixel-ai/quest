@@ -157,11 +157,11 @@ export function questBranch(path: string): string {
 	return path.replace(/\.md$/, "");
 }
 
-import { SIZES, type Size } from "@kixel-ai/quest-protocol/constants";
+import { HOST, type Host, SIZES, type Size } from "@kixel-ai/quest-protocol/constants";
 import { s } from "@kixel-ai/quest-protocol/schema";
 
 /** The t-shirt sizes a quest's title gives it, smallest first. */
-export { SIZES, type Size, storedSize } from "@kixel-ai/quest-protocol/constants";
+export { HOST, type Host, SIZES, type Size, storedSize } from "@kixel-ai/quest-protocol/constants";
 
 /**
  * A quest's size from its literal title, `# [XS|S|M|L|XL] Title`, or null when
@@ -226,10 +226,6 @@ export function entries(doc: Doc, section: string): Entry[] {
 
 /** The section naming the operating systems a quest must run on. */
 export const HOSTS = "Hosts";
-
-/** The operating systems a `## Hosts` item may name. */
-export const HOST = ["linux", "macos", "windows"] as const;
-export type Host = (typeof HOST)[number];
 
 /** Architectures recognized in `## Hosts`. */
 export const ARCH = ["x86_64", "aarch64"] as const;

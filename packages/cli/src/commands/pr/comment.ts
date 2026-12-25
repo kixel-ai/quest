@@ -1,0 +1,25 @@
+// `quest pr comment`: comment on a PR, or reply in a thread.
+
+import type { Command } from "commander";
+import { type Cli, PR_ARGUMENT, UsageError } from "../cli";
+import { bodyOptions, bodyText } from "./body";
+
+/** Register `quest pr comment` on `parent`. */
+export function registerComment(cli: Cli, parent: Command): void {
+	const { forge, print, settle } = cli;
+	bodyOptions(
+		parent
+			.command("comment")
+			.description("Comment on a PR, or reply in a review thread, and print the comment's URL.")
+			.argument("<pr>", PR_ARGUMENT)
+			.option("--thread <id>", "Reply in this review thread"),
+	).action(async (value: string, options: { thread?: string; body?: string; bodyFile?: string }) => {
+		const text = bodyText(options);
+		if (text === null) throw new UsageError("pass --body or --body-file");
+		const { located } = await forge();
+		settle(
+			located(value).then(({ pull, writes }) => writes.comment(pull, { body: text, thread: options.thread ?? null })),
+			(url) => print(url),
+		);
+	});
+}

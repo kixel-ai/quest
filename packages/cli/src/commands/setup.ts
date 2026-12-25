@@ -1,28 +1,7 @@
-// The commands that install, configure, upgrade, and remove Quest.
+// `quest setup`: the user's own agent settings.
 
-import { codexHooks, describe, listHooks } from "../quest/codex-hooks";
-import { hookState, setup, targets } from "../quest/hooks";
-import { init, uninstall } from "../quest/setup";
-import { installation, upgrade } from "../sys/upgrade";
-import { version } from "../sys/version";
-import { setupTelemetry } from "../telemetry/telemetry-config";
-import { skipRoot } from "./arguments";
+import type { setupTelemetry } from "../telemetry/telemetry-config";
 import { type Cli, DOCS, UsageError } from "./cli";
-
-/** Register `quest upgrade`. */
-export function registerUpgrade(cli: Cli): void {
-	const { argv, out, print, program, settle } = cli;
-	// Let upgrade own --version <tag> without changing global option parsing for other commands.
-	if (argv[skipRoot(argv, 0)] === "upgrade") program.enablePositionalOptions();
-	program
-		.command("upgrade")
-		.description("Update a standalone Quest installation from verified GitHub Releases")
-		.option("--version <tag>", "Select a release tag (default: latest)")
-		.option("--check", "Report the target version and flag downgrades without installing")
-		.action((options: { version?: string; check?: boolean }) => {
-			settle(upgrade(options, installation(out.entry ?? [process.argv[1], process.execPath])), print);
-		});
-}
 
 type SetupOptions = Parameters<typeof setupTelemetry>[0] & {
 	remove?: boolean;
@@ -34,6 +13,9 @@ export function registerSetup(cli: Cli): void {
 	const { print, program, settle, withQuestions } = cli;
 	// Report each agent's hooks; for Codex, whether it trusts them.
 	const setupStatus = async (): Promise<boolean> => {
+		const { codexHooks, describe, listHooks } = await import("../quest/codex-hooks");
+		const { hookState, targets } = await import("../quest/hooks");
+		const { version } = await import("../sys/version");
 		let ok = true;
 		for (const target of targets()) {
 			if (target.kind === "codex") {
@@ -83,13 +65,14 @@ export function registerSetup(cli: Cli): void {
 			"--status",
 			"Change nothing; report whether each agent has Quest's current hooks, and whether Codex trusts them",
 		)
-		.action((options: SetupOptions) => {
+		.action(async (options: SetupOptions) => {
 			if (options.status) {
 				const { status: _, ...rest } = options;
 				if (Object.values(rest).some((value) => value !== undefined))
 					throw new UsageError("--status changes nothing; give it no other option");
 				return settle(setupStatus(), (ok) => (ok ? 0 : 1));
 			}
+			const { setup, targets } = await import("../quest/hooks");
 			const hooks = () => {
 				for (const target of targets()) {
 					const changes = setup(target, options);
@@ -99,6 +82,7 @@ export function registerSetup(cli: Cli): void {
 				}
 			};
 			if (options.remove) return hooks();
+			const { setupTelemetry } = await import("../telemetry/telemetry-config");
 			// Telemetry goes first, so a malformed settings file cannot keep an opt-out from taking effect.
 			settle(
 				withQuestions((ask) =>
@@ -110,27 +94,5 @@ export function registerSetup(cli: Cli): void {
 				).then(hooks),
 				() => {},
 			);
-		});
-}
-
-/** Register `quest init`. */
-export function registerInit(cli: Cli): void {
-	const { print, program, root } = cli;
-	program
-		.command("init")
-		.description("Install skill stubs, a quest root, agent pointers, and the merge driver")
-		.action(() => {
-			for (const line of init(root())) print(line);
-		});
-}
-
-/** Register `quest uninstall`. */
-export function registerUninstall(cli: Cli): void {
-	const { print, program, root } = cli;
-	program
-		.command("uninstall")
-		.description("Remove Quest stubs, markers, and the merge driver installed by `quest init`")
-		.action(() => {
-			for (const line of uninstall(root())) print(line);
 		});
 }

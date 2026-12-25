@@ -1,12 +1,12 @@
 // `quest schema`: what each read command's `--json` prints, from the schemas the commands themselves declare.
 
-import { type Schema, toJsonSchema } from "@kixel-ai/quest-protocol/schema";
+import { toJsonSchema } from "@kixel-ai/quest-protocol/schema";
 import type { Command } from "commander";
 import { type Cli, JsonOption, UsageError } from "./cli";
 
-/** Every command under `parent` that takes `--json`, by its name after `quest`, with the schema of its output. */
-function outputs(parent: Command, prefix = ""): Map<string, Schema<unknown>> {
-	const found = new Map<string, Schema<unknown>>();
+/** Every command under `parent` that takes `--json`, by its name after `quest`, with what loads the schema of its output. */
+function outputs(parent: Command, prefix = ""): Map<string, JsonOption<unknown>["output"]> {
+	const found = new Map<string, JsonOption<unknown>["output"]>();
 	for (const command of parent.commands) {
 		const name = `${prefix}${command.name()}`;
 		const json = command.options.find((option) => option instanceof JsonOption);
@@ -28,7 +28,7 @@ export function registerSchema(cli: Cli): void {
 				"Exits 0 when done and 2 for a command that takes no --json.",
 		)
 		.argument("[command...]", "Command whose output to describe, such as unblocked or pr view")
-		.action((words: string[]) => {
+		.action(async (words: string[]) => {
 			const all = outputs(program);
 			if (words.length === 0) {
 				for (const name of all.keys()) print(name);
@@ -38,6 +38,6 @@ export function registerSchema(cli: Cli): void {
 			const output = all.get(name);
 			if (output === undefined)
 				throw new UsageError(`quest ${name} has no --json output; these do: ${[...all.keys()].join(", ")}`);
-			print(JSON.stringify(toJsonSchema(output), null, 2));
+			print(JSON.stringify(toJsonSchema(await output()), null, 2));
 		});
 }

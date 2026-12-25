@@ -2,7 +2,7 @@
 
 import { realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
-import { gateBoundary } from "@kixel-ai/quest-core";
+import { gateBoundary } from "@kixel-ai/quest-core/wrappers";
 import { InvalidArgumentError } from "commander";
 
 /**
@@ -93,4 +93,14 @@ export function positiveInteger(name: string): (value: string) => number {
 		}
 		return count;
 	};
+}
+
+/** The hosts `--hosts` lists. */
+export function hostList(value: string): string[] {
+	const found = value.split(",").map((host) => host.trim());
+	// A leading dash would reach ssh as an option.
+	if (found.some((host) => !/^[^\s-]\S*$/.test(host)))
+		throw new InvalidArgumentError("give local or SSH destinations, separated by commas");
+	if (new Set(found).size !== found.length) throw new InvalidArgumentError("give each host once");
+	return found;
 }
