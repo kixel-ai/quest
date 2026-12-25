@@ -21,6 +21,7 @@ import {
 	HOOK_COMMAND,
 	hook,
 	hookState,
+	LOADED_NOTE,
 	PACKS_HOOK_COMMAND,
 	RUNAWAY_ROTATION_NOTICE,
 	settingsPath,
@@ -306,7 +307,7 @@ function checkout(instructions: string | null): string {
 test.each(["SessionStart", "SubagentStart"])("%s adds the rules in a repository that uses Quest", (event) => {
 	const cwd = checkout(`# Agents\n\n${REFERENCE_LINE}\n`);
 	expect(JSON.parse(hook({ hook_event_name: event, cwd, source: "compact" }))).toEqual({
-		hookSpecificOutput: { hookEventName: event, additionalContext: CONTEXT },
+		hookSpecificOutput: { hookEventName: event, additionalContext: LOADED_NOTE + CONTEXT },
 	});
 	// No root manifest names a language, so the packs hook adds nothing.
 	expect(hook({ hook_event_name: event, cwd, source: "compact" }, { env: {}, packs: true })).toBe("");
@@ -327,9 +328,9 @@ test.each(["SessionStart", "SubagentStart"])(
 		expect(JSON.parse(hook(input, { env: {}, packs: true }))).toEqual({
 			hookSpecificOutput: { hookEventName: event, additionalContext: packs },
 		});
-		expect(JSON.parse(hook(input)).hookSpecificOutput.additionalContext).toBe(CONTEXT);
+		expect(JSON.parse(hook(input)).hookSpecificOutput.additionalContext).toBe(LOADED_NOTE + CONTEXT);
 		expect(JSON.parse(hook(input, { env: {}, codex: true })).hookSpecificOutput.additionalContext).toBe(
-			`${CONTEXT}\n${CODEX_POLL_RULE}\n${packs}`,
+			`${LOADED_NOTE}${CONTEXT}\n${CODEX_POLL_RULE}\n${packs}`,
 		);
 		expect(hook({ ...input, cwd: checkout(null) }, { env: {}, packs: true })).toBe("");
 	},
@@ -338,7 +339,7 @@ test.each(["SessionStart", "SubagentStart"])(
 test("the rules and every primary language pack each fit Claude Code's per-hook context cap", () => {
 	// The stub note's longest form, as a checkout with drifted stubs adds it.
 	const note = 450;
-	expect(CONTEXT.length + note).toBeLessThan(CONTEXT_LIMIT);
+	expect(LOADED_NOTE.length + CONTEXT.length + note).toBeLessThan(CONTEXT_LIMIT);
 	const languages = CONTEXT_PACKS.filter((pack) => pack.manifests).map((pack) => pack.name);
 	expect(languages).toEqual(["nix", "python", "rust", "ts"]);
 	expect(contextPacks(languages).length).toBeLessThan(CONTEXT_LIMIT);
@@ -360,7 +361,7 @@ test("a new session or subagent keeps its origin's GitHub repositories and branc
 	const start = (input: object, deps: Parameters<typeof hook>[1] = { env }) =>
 		JSON.parse(hook({ hook_event_name: "SessionStart", cwd: root, transcript_path: transcript, ...input }, deps));
 	expect(start({ session_id: "s1", source: "startup" })).toEqual({
-		hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: CONTEXT },
+		hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: LOADED_NOTE + CONTEXT },
 	});
 	const first = { origin: "up/proj", repositories: ["up/proj", "me/proj"], branch: "quest/m0/a" };
 	expect(readStarted(env, "claude", "s1")).toEqual(first);
@@ -427,7 +428,7 @@ test("a new session or subagent keeps its origin's GitHub repositories and branc
 	mkdirSync(join(unwritable.XDG_STATE_HOME, "quest"));
 	writeFileSync(join(unwritable.XDG_STATE_HOME, "quest", "started"), "");
 	expect(start({ session_id: "s5", source: "startup", transcript_path: later }, { env: unwritable })).toEqual({
-		hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: CONTEXT },
+		hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: LOADED_NOTE + CONTEXT },
 		systemMessage: expect.stringContaining("quest: cannot keep where this session started"),
 	});
 });

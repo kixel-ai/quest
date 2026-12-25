@@ -427,6 +427,10 @@ export interface HookDependencies {
 	flush?: () => void;
 }
 
+/** Heads the injected rules, so agents do not run `quest context` for them again. */
+export const LOADED_NOTE =
+	"(`quest context` is already loaded for this session; do not run it again except to print a topic pack.)\n\n";
+
 /** Codex-only exec guidance keeping long builds/tests from burning model turns on 1s empty write_stdin polls. */
 export const CODEX_POLL_RULE =
 	"Codex shell waits: for long-running commands (`quest gate`, builds, tests, `quest review`, `quest wait`), pass a long `yield_time_ms` (e.g. `60000`–`300000`) to `exec_command` and `write_stdin`, or loop `write_stdin` inside one `exec` script until the command outputs or exits; never burn separate model turns polling with `yield_time_ms: 1000`.";
@@ -483,7 +487,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				typeof value.session_id === "string" &&
 				isCachedRunawaySession(deps.env, harness, value.session_id);
 			const parts = [
-				`${CONTEXT}${note}`,
+				`${LOADED_NOTE}${CONTEXT}${note}`,
 				...(deps.codex ? [CODEX_POLL_RULE] : []),
 				...(languages === "" ? [] : [languages]),
 				...(runaway ? [RUNAWAY_ROTATION_NOTICE] : []),
