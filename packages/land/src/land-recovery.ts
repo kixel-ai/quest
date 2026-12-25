@@ -160,7 +160,7 @@ export const HELD =
  * Whether the PR is in the merge queue, or armed since `since` to join it once its required checks
  * pass. An older request is not a pick of the head the queue dropped.
  */
-const queued = (pull: ObjectValue, since = "") =>
+export const queued = (pull: ObjectValue, since = "") =>
 	pull.mergeQueueEntry != null ||
 	(pull.autoMergeRequest != null && string(object(pull.autoMergeRequest).enabledAt) > since);
 /** The retired fixer left removal-*.json behind even after handing back a pick. */
@@ -412,7 +412,16 @@ export async function advanceRemovals(
 				`- ${workflow} / ${name}${step ? ` at step ${step}` : ""}${units ? `, failing ${units.join(", ")}` : ""}: ${url}`,
 		);
 		context.alerts.drop(
-			{ repository, base: current.ref, number: removal.number, url: removal.url, head: removal.head },
+			{
+				repository,
+				base: current.ref,
+				number: removal.number,
+				url: removal.url,
+				id: failure.plan.queue[0].id,
+				head: removal.head,
+				repairHead: removal.repair?.head,
+				since: removal.at,
+			},
 			reason === failure.reason ? removal.reason : reason,
 			[text, ...(jobs.length ? [`Failing jobs:\n${jobs.join("\n")}`] : [])].join("\n\n"),
 			existsSync(removal.log) ? readFileSync(removal.log, "utf8") : "",

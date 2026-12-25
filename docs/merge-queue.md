@@ -85,9 +85,13 @@ credential:
 
 - A PR left the queue and no repair resolved it: `merge_conflict`,
   `failed_checks`, `checks_timed_out`, `caused_by` or `unanswered_signal`. A
-  requeue, a person's removal, a hold or a missing review sends none.
+  requeue, a person's removal, a hold or a missing review sends none. The
+  alert waits 5 minutes, and before every send or retry the watcher reads the
+  PR again: one merged, closed, pushed, queued or armed again, or held since
+  cancels it, and a failed read counts as a failed attempt.
 - The watcher opened a quest for a red suite or a landing `regression`, or
-  found one landed that it had not alerted on. New failures on it alert again.
+  found one landed that it had not alerted on. It alerts at once, and new
+  failures on it alert again.
 
 ```json
 {
@@ -113,7 +117,7 @@ and PR text, so treat it as untrusted. The receiver acknowledges with `200` or
 `201` and a JSON `{action, threadId}`. The queue never waits for it: anything
 else is logged and retried for about an hour, then dropped. `alerts.json` in
 the state directory remembers each alert for two weeks, so a restart repeats
-none.
+none, and forgets a cancelled one, so a later drop at the same head alerts.
 
 ## Regenerated files
 

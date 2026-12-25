@@ -4,7 +4,7 @@ import { parseQuestManifest } from "@kixel-ai/quest-core/manifest";
 import { EJECTED } from "@kixel-ai/quest-github/land";
 import { bodyDigest, reviewTarget } from "@kixel-ai/quest-github/review-trust";
 import { zip } from "@kixel-ai/quest-test-support/zip";
-import { type Alert, Alerts } from "../src/land-alerts";
+import { type Alert, Alerts, QUEUE_GRACE } from "../src/land-alerts";
 import { carriedBy, jobsSection } from "../src/land-publish";
 import { parseLandingReport, readLanding } from "../src/land-watch-landing";
 import { failedUnits, parseRedQuest, readRed, redQuest, redSuites, updateRedQuest } from "../src/land-watch-red";
@@ -42,6 +42,7 @@ import { type Recovery, readRemoval } from "../src/land-recovery";
 import {
 	createWatchIteration,
 	observeQueue,
+	queueAlertDue,
 	SETTLE,
 	SIGNAL_CACHE_TTL,
 	watchPass,
@@ -52,18 +53,25 @@ import { REPOSITORY as FORGE_REPOSITORY, queued, queueSetup, report } from "./la
 
 const REPOSITORY = { owner: "upstream", repo: "project" };
 
-/** The watcher's alerts kept in `state`, and each one a receiver acknowledged. */
-function recordAlerts(state: string): { alerts: Alerts; posted: Alert[] } {
+/** The watcher's alerts kept in `state`, each one a receiver acknowledged, and a wait for the drops' grace. */
+function recordAlerts(state: string, github: World) {
 	const posted: Alert[] = [];
+	let clock = 0;
 	const alerts = new Alerts({ url: "https://alerts.example/alerts", token: "secret" }, state, {
-		now: () => 0,
+		now: () => clock,
 		warn: () => {},
 		fetch: (async (_input, init) => {
 			posted.push(JSON.parse(String(init?.body)));
 			return Response.json({ action: "started", threadId: "t" });
 		}) as typeof fetch,
+		stillDue: (check) => queueAlertDue(new GitHub(deps(github)), check),
 	});
-	return { alerts, posted };
+	const grace = async () => {
+		clock += QUEUE_GRACE;
+		alerts.flush();
+		await alerts.settled();
+	};
+	return { alerts, posted, grace };
 }
 
 const BASE = "b".repeat(40);
@@ -926,15 +934,34 @@ test("a removal whose enqueued head GitHub has not listed waits, then ends the p
 	expect(github.comments[6]).toBeUndefined();
 	expect(readRemoval(state, 6)).toBeUndefined();
 	github.now = Date.parse(at(14));
-	const { alerts, posted } = recordAlerts(state);
+	const { alerts, posted, grace } = recordAlerts(state, github);
 	const context: Recovery = { root: state, read: readRemote, token: async () => "token", alerts };
 	// The context's repository-less root fails the later quest scans alone.
 	expect((await watchPass(REPOSITORY, { state }, deps(github), context))[0]).toBe("removed 6 failed_checks unknown");
-	// No repair is tried, so it alerts at once.
+	// No repair is tried, so it alerts from this pass.
+	expect(posted).toEqual([]);
+	await grace();
 	expect(posted.map(({ key, event }) => [key, event])).toEqual([["queue:upstream/project:6", "failed_checks"]]);
 	expect(posted[0]!.body).toContain("FAIL queue.test.ts");
 	expect(github.comments[6][0].body).toContain("cannot tell which head entered the queue");
 	expect(readRemoval(state, 6)!.failure).toBeUndefined();
+});
+
+test.each<[string, Partial<Pull>, boolean]>([
+	["left alone", {}, true],
+	["still showing the request from before its drop", { armed: at(4) }, true],
+	["at the watcher's repair", { head: PUSHED }, true],
+	["merged", { state: "MERGED" }, false],
+	["closed", { state: "CLOSED" }, false],
+	["pushed", { head: BASE }, false],
+	["queued again", { queued: at(6) }, false],
+	["armed again", { armed: at(6) }, false],
+	["held", { labels: ["quest:active"] }, false],
+	["waiting on an unsettled decision", { body: "## Decisions\n\n- AFK (unsure): kept it.\n" }, false],
+])("a dropped pull request %s", async (_name, change, due) => {
+	const github = world([{ number: 6, head: HEAD, enqueues: [], removals: [], ...change }]);
+	const check = { id: "PR_6", head: HEAD, repairHead: PUSHED, since: at(5) };
+	expect(await queueAlertDue(new GitHub(deps(github)), check)).toBe(due);
 });
 
 test("a GitHub queue drop posts again with its failing jobs once a later pass reads them", async () => {
@@ -1261,13 +1288,14 @@ test("a queued or armed pick that draws a required reviewer's finding leaves the
 		},
 	]);
 	github.now = Date.parse(at(4));
-	const { alerts, posted } = recordAlerts(state);
+	const { alerts, posted, grace } = recordAlerts(state, github);
 	const context: Recovery = { root: state, read: readRemote, token: async () => "token", alerts };
 	// The context's repository-less root fails the later quest scans alone.
 	expect((await watchPass(REPOSITORY, { state }, deps(github), context)).slice(0, 2)).toEqual([
 		`dequeued 30 ${HEAD} 1 signals`,
 		`disarmed 31 ${HEAD} 1 signals`,
 	]);
+	await grace();
 	expect(posted.map(({ key, event }) => [key, event])).toEqual([
 		["queue:upstream/project:30", "unanswered_signal"],
 		["queue:upstream/project:31", "unanswered_signal"],
@@ -2335,6 +2363,23 @@ describe("the watcher's recovery", () => {
 		]);
 	});
 
+	test("a repair GitHub refuses to re-enqueue still alerts at the watcher's own pushed head", async () => {
+		const { repo, state, context } = setup();
+		const head = repo.pull(3, {
+			"quest/m0/launch.md": LAUNCH(["a", "c"]),
+			"quest/m0/c.md": "# [S] C\n\n## Goal\n\nC.\n",
+		});
+		repo.advance({ "quest/m0/launch.md": LAUNCH(["a", "b"]), "quest/m0/b.md": "# [S] B\n\n## Goal\n\nB.\n" });
+		const github = { ...world([dropped(3, head, "merge_conflict")]), origin: repo.origin, now: Date.parse(at(7)) };
+		github.refuseEnqueue = () => "Pull request is not mergeable";
+		const { alerts, posted, grace } = recordAlerts(state, github);
+		context.alerts = alerts;
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toContain("handback 3");
+		expect(git(repo.origin, "rev-parse", "refs/heads/branch-3")).not.toBe(head);
+		await grace();
+		expect(posted.map(({ key, event }) => [key, event])).toEqual([["queue:upstream/project:3", "merge_conflict"]]);
+	});
+
 	test("a required finding and an uncovered protected head keep distinct landing-stopped reasons", async () => {
 		const { repo, state, context } = setup();
 		const signal = dropped(5, repo.pull(5, { feature: "new" }));
@@ -2788,7 +2833,7 @@ describe("the watcher's red suites", () => {
 			}),
 			{ ...scheduled(11, base, {}), conclusion: "cancelled" },
 		);
-		const { alerts, posted } = recordAlerts(state);
+		const { alerts, posted } = recordAlerts(state, github);
 		context.alerts = alerts;
 		const first = await watchPass(REPOSITORY, { state }, deps(github), context);
 		github.runs.pop();
@@ -2851,7 +2896,7 @@ describe("the watcher's red suites", () => {
 		]);
 		// It lands, after a restart: its opening was already said.
 		git(repo.origin, "update-ref", "refs/heads/main", next);
-		const restarted = recordAlerts(state);
+		const restarted = recordAlerts(state, github);
 		context.alerts = restarted.alerts;
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
 		expect(readRed(state).filings).toEqual([]);
@@ -3062,7 +3107,7 @@ describe("the watcher's landing checks", () => {
 			// Another workflow's push run is not the check's.
 			{ ...pushed(15, sha("f"), report(sha("f"), "regression")), path: ".github/workflows/other.yml" },
 		);
-		const { alerts, posted } = recordAlerts(state);
+		const { alerts, posted } = recordAlerts(state, github);
 		context.alerts = alerts;
 		const first = await watchPass(REPOSITORY, { state }, deps(github), context);
 		// Only a regression alerts: a landing nothing measured may be fine.

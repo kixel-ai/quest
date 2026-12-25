@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "@kixel-ai/quest-cli/test/fixture";
-import { type Alert, Alerts, alertBody, alertTarget } from "../src/land-alerts";
+import { type Alert, Alerts, alertBody, alertTarget, QUEUE_GRACE, type QueueAlertCheck } from "../src/land-alerts";
 
 const TARGET = { url: "https://alerts.example/alerts", token: "secret" };
 const PULL = {
@@ -11,7 +11,9 @@ const PULL = {
 	base: "main",
 	number: 7,
 	url: "https://github.com/Acme/Proj/pull/7",
+	id: "PR_7",
 	head: "a".repeat(40),
+	since: "2026-11-01T12:00:00Z",
 };
 const ack = () => Response.json({ action: "started", threadId: "t1" });
 
@@ -19,7 +21,9 @@ const ack = () => Response.json({ action: "started", threadId: "t1" });
 function setup(state = tempDir(), answers: (() => Response | Promise<Response>)[] = []) {
 	const posted: Alert[] = [];
 	const warnings: string[] = [];
+	const checks: QueueAlertCheck[] = [];
 	const clock = { now: 0 };
+	const live = { due: async () => true };
 	const alerts = new Alerts(TARGET, state, {
 		now: () => clock.now,
 		warn: (line) => warnings.push(line),
@@ -27,15 +31,25 @@ function setup(state = tempDir(), answers: (() => Response | Promise<Response>)[
 			posted.push(JSON.parse(String(init?.body)));
 			return (answers.shift() ?? ack)();
 		}) as typeof fetch,
+		stillDue: (check) => {
+			checks.push(check);
+			return live.due();
+		},
 	});
-	return { alerts, posted, warnings, clock, state };
+	/** Pass `ms`, then make each delivery that is due. */
+	const pass = async (ms: number) => {
+		clock.now += ms;
+		alerts.flush();
+		await alerts.settled();
+	};
+	return { alerts, posted, warnings, checks, clock, live, pass, state };
 }
 
 test("a drop is posted once per head and reason, across restarts, in the receiver's shape", async () => {
-	const { alerts, posted, state } = setup();
+	const { alerts, posted, pass, state } = setup();
 	alerts.drop(PULL, "failed_checks", "Handed back.", "log tail");
 	alerts.drop(PULL, "failed_checks", "Handed back again.");
-	await alerts.settled();
+	await pass(QUEUE_GRACE);
 	expect(posted).toEqual([
 		{
 			source: "queue",
@@ -50,34 +64,28 @@ test("a drop is posted once per head and reason, across restarts, in the receive
 	]);
 	const restarted = setup(state);
 	restarted.alerts.drop(PULL, "failed_checks", "Handed back.");
-	restarted.alerts.flush();
-	await restarted.alerts.settled();
+	await restarted.pass(QUEUE_GRACE);
 	expect(restarted.posted).toEqual([]);
 	// Another reason, or a new head, is another failure; a person's removal or a missing review is none to fix.
 	restarted.alerts.drop(PULL, "merge_conflict", "Conflicts.");
 	restarted.alerts.drop({ ...PULL, head: "b".repeat(40) }, "failed_checks", "Again.");
 	restarted.alerts.drop(PULL, "manual", "Removed.");
 	restarted.alerts.drop(PULL, "unreviewed", "Unreviewed.");
-	await restarted.alerts.settled();
+	await restarted.pass(QUEUE_GRACE);
 	expect(restarted.posted.map(({ event }) => event)).toEqual(["merge_conflict", "failed_checks"]);
 });
 
 test("a refused, failed, or unacknowledged delivery is retried with backoff, after a restart too, then given up", async () => {
 	const unreachable = () => Promise.reject(new Error("connection refused"));
-	const { alerts, posted, warnings, clock, state } = setup(undefined, [
+	const { alerts, posted, warnings, clock, pass, state } = setup(undefined, [
 		() => new Response(null, { status: 503 }),
 		() => new Response("<html>Sign in</html>"),
 	]);
-	const tick = async (minutes: number) => {
-		clock.now += minutes * 60_000;
-		alerts.flush();
-		await alerts.settled();
-	};
 	alerts.drop(PULL, "caused_by", "Malformed.");
-	await alerts.settled();
-	await tick(0.5);
+	await pass(QUEUE_GRACE);
+	await pass(30_000);
 	expect(posted).toHaveLength(1);
-	await tick(0.5);
+	await pass(30_000);
 	expect(posted).toHaveLength(2);
 	expect(warnings[0]).toContain("will retry the alert queue:acme/proj:7 after attempt 1: HTTP 503");
 	expect(warnings[1]).toContain("no {action, threadId} acknowledgement");
@@ -93,16 +101,102 @@ test("a refused, failed, or unacknowledged delivery is retried with backoff, aft
 });
 
 test("a settled alert is forgotten after the watcher's reread window", async () => {
-	const { alerts, clock, state } = setup();
+	const { alerts, pass, state } = setup();
 	alerts.drop(PULL, "caused_by", "Malformed.");
-	await alerts.settled();
-	clock.now = 15 * 24 * 60 * 60_000;
-	alerts.flush();
+	await pass(QUEUE_GRACE);
+	await pass(15 * 24 * 60 * 60_000);
 	alerts.drop({ ...PULL, number: 8 }, "caused_by", "Malformed.");
-	await alerts.settled();
+	await pass(QUEUE_GRACE);
 	expect(Object.keys(JSON.parse(readFileSync(join(state, "alerts.json"), "utf8")))).toEqual([
 		JSON.stringify(["Acme/Proj", 8, PULL.head, "caused_by"]),
 	]);
+});
+
+test("a drop waits out its grace, while a red suite and a landing check send at once and unguarded", async () => {
+	const { alerts, posted, checks, pass } = setup();
+	const alert = { key: "k", title: "t", repo: "Acme/Proj", body: "b", url: PULL.url, ref: "main", event: "push" };
+	alerts.drop(PULL, "failed_checks", "Handed back.");
+	alerts.raise(["red"], { ...alert, source: "red_suite" });
+	alerts.raise(["landing"], { ...alert, source: "landing_check" });
+	await alerts.settled();
+	expect(posted.map(({ source }) => source)).toEqual(["red_suite", "landing_check"]);
+	await pass(QUEUE_GRACE - 1);
+	expect(posted).toHaveLength(2);
+	expect(checks).toEqual([]);
+	await pass(1);
+	expect(posted.map(({ source }) => source)).toEqual(["red_suite", "landing_check", "queue"]);
+	expect(checks).toEqual([{ id: PULL.id, head: PULL.head, since: PULL.since }]);
+});
+
+test("a drop resolved during its grace is cancelled after a restart too, and a later drop at its head alerts", async () => {
+	const first = setup();
+	const repairHead = "b".repeat(40);
+	first.alerts.drop({ ...PULL, repairHead }, "failed_checks", "Handed back.");
+	const { alerts, posted, warnings, checks, live, pass, state } = setup(first.state);
+	live.due = async () => false;
+	await pass(QUEUE_GRACE);
+	expect(checks).toEqual([{ id: PULL.id, head: PULL.head, repairHead, since: PULL.since }]);
+	expect(posted).toEqual([]);
+	expect(warnings).toEqual([expect.stringContaining("cancelled the alert queue:acme/proj:7 (failed_checks)")]);
+	expect(JSON.parse(readFileSync(join(state, "alerts.json"), "utf8"))).toEqual({});
+	live.due = async () => true;
+	alerts.drop(PULL, "failed_checks", "Handed back again.");
+	await pass(QUEUE_GRACE);
+	expect(posted).toHaveLength(1);
+});
+
+test("a second drop at the same head replaces the one still waiting, even while that one is being cancelled", async () => {
+	const { alerts, posted, checks, live, pass } = setup();
+	alerts.drop(PULL, "failed_checks", "First.");
+	const again = { ...PULL, since: "2026-11-01T12:04:00Z" };
+	await pass(QUEUE_GRACE - 1);
+	alerts.drop(again, "failed_checks", "Second.");
+	await pass(1);
+	expect(checks).toEqual([]);
+	const third = { ...PULL, since: "2026-11-01T12:09:00Z" };
+	live.due = async () => {
+		alerts.drop(third, "failed_checks", "Third.");
+		return false;
+	};
+	await pass(QUEUE_GRACE - 1);
+	expect(posted).toEqual([]);
+	live.due = async () => true;
+	await pass(QUEUE_GRACE);
+	expect(checks.map(({ since }) => since)).toEqual([again.since, third.since]);
+	expect(posted.map(({ body }) => body.split("\n\n")[1])).toEqual(["Third."]);
+});
+
+test("a retry is cancelled once its pull request resolves", async () => {
+	const { alerts, posted, live, pass } = setup(undefined, [() => new Response(null, { status: 429 })]);
+	alerts.drop(PULL, "merge_conflict", "Conflicts.");
+	await pass(QUEUE_GRACE);
+	expect(posted).toHaveLength(1);
+	live.due = async () => false;
+	for (let minutes = 0; minutes < 120; minutes++) await pass(60_000);
+	expect(posted).toHaveLength(1);
+});
+
+test("a drop whose pull request cannot be read is retried with backoff, never sent unchecked, then given up", async () => {
+	const failing = async () => {
+		throw new Error("HTTP 502");
+	};
+	const { alerts, posted, warnings, checks, live, pass } = setup();
+	live.due = failing;
+	alerts.drop(PULL, "failed_checks", "Handed back.");
+	await pass(QUEUE_GRACE);
+	await pass(30_000);
+	expect(checks).toHaveLength(1);
+	expect(warnings).toEqual([
+		expect.stringContaining("will retry the alert queue:acme/proj:7 after attempt 1: HTTP 502"),
+	]);
+	live.due = async () => true;
+	await pass(30_000);
+	expect(posted).toHaveLength(1);
+	live.due = failing;
+	alerts.drop({ ...PULL, number: 8 }, "failed_checks", "Handed back.");
+	for (let minutes = 0; minutes < 300; minutes++) await pass(60_000);
+	expect(posted).toHaveLength(1);
+	expect(warnings.at(-1)).toContain("gave up on the alert queue:acme/proj:8 after attempt 7");
 });
 
 test("a body keeps its text and the end of its log within the receiver's room, with no token", () => {

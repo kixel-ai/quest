@@ -22,7 +22,7 @@ import type { Reason } from "@kixel-ai/quest-github/land";
 import { lacksApproval } from "@kixel-ai/quest-github/merge";
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
 import { baseRemote, type CandidateCheck, type Entry, isHeld, type LandMethod, type Plan, readPull } from "./land";
-import { Alerts, alertTarget } from "./land-alerts";
+import { Alerts, alertTarget, type QueueAlertCheck } from "./land-alerts";
 import { jobLog } from "./land-checks";
 import {
 	activePollDelay,
@@ -50,6 +50,7 @@ import {
 	announceDrop,
 	endPick,
 	HELD,
+	queued,
 	type Recovery,
 	type Repair,
 	readRemoval,
@@ -656,7 +657,15 @@ async function sayUnsaid(
 		}
 		if (pick !== null) continue;
 		alerts?.drop(
-			{ repository: name, base, number, url: `https://github.com/${name}/pull/${number}`, head: entry.head },
+			{
+				repository: name,
+				base,
+				number,
+				url: `https://github.com/${name}/pull/${number}`,
+				id: entry.id,
+				head: entry.head,
+				since: entry.pick,
+			},
 			entry.reason,
 			entry.text,
 		);
@@ -685,6 +694,20 @@ async function sayUnsaid(
 		drop();
 	}
 	return output;
+}
+
+/** Whether a dropped pull request is still open at the head its drop left, neither picked again nor held. */
+export async function queueAlertDue(
+	github: GitHub,
+	{ id, head, repairHead, since }: QueueAlertCheck,
+): Promise<boolean> {
+	const pull = await readPull(github, id);
+	return (
+		pull.state === "OPEN" &&
+		(pull.headRefOid === head || pull.headRefOid === repairHead) &&
+		!queued(pull, since) &&
+		!isHeld(pull)
+	);
 }
 
 /** Every page of an Actions listing, whose rows are the response's `field`. */
@@ -977,7 +1000,7 @@ async function handle(
 	// Recovery never takes a head it cannot tell, so nothing later alerts for this failure.
 	if (verdict === "unknown")
 		alerts?.drop(
-			{ repository, base: base.ref, number, url: entry.url, head },
+			{ repository, base: base.ref, number, url: entry.url, id: entry.id, head, since: at },
 			reason,
 			removal.notice.text,
 			readFileSync(log, "utf8"),
@@ -1368,6 +1391,9 @@ export async function watch(
 			{ ...now, warn },
 		);
 		const observe = report && observeQueue(report, warn);
+		// Each queue reads pull requests with its own grants, and the rules can switch queues while an alert waits.
+		const stillDue = async (check: QueueAlertCheck) =>
+			queueAlertDue(new GitHub((await ownQueue(new GitHub(probe), repository, base)) ? ownDeps : deps), check);
 		const queue: OwnQueue = {
 			report,
 			root: trusted,
@@ -1378,7 +1404,7 @@ export async function watch(
 			timeout: options.timeout,
 			refuseForks: options.refuseForks === true,
 			...(options.candidateChecks?.length ? { candidateChecks: options.candidateChecks } : {}),
-			...(target ? { alerts: new Alerts(target, options.state, { ...now, warn }) } : {}),
+			...(target ? { alerts: new Alerts(target, options.state, { ...now, warn, stillDue }) } : {}),
 			token,
 			read,
 		};

@@ -65,10 +65,28 @@ const REMEMBER = 14 * 24 * 60 * 60_000;
 /** Deliveries tried a doubling minute apart, over an hour in all, to outlast the receiver's hourly storm cap. */
 const ATTEMPTS = 7;
 
+/**
+ * How long a `queue` alert waits before its first send. Authors, retries, and workers were seen taking a dropped pull
+ * request back within 0.5 to 4 minutes (https://github.com/kixel-ai/quest/pull/2508).
+ */
+export const QUEUE_GRACE = 5 * 60_000;
+
+/** The drop a `queue` alert is about, kept with it so each send can check that nobody took the pull request back. */
+export interface QueueAlertCheck {
+	/** The pull request's node ID. */
+	id: string;
+	/** The head the queue dropped. */
+	head: string;
+	/** The watcher's own repair of `head`, which it may have pushed before handing back. */
+	repairHead?: string;
+	/** When the pick ended, or when it was armed: a request enabled later is a new pick. */
+	since: string;
+}
+
 /** One alert in `alerts.json`: what is left to deliver, or only when it was raised once it is settled. */
 interface Raised {
 	at: number;
-	pending?: { alert: Alert; attempts: number; next: number };
+	pending?: { alert: Alert; attempts: number; next: number; check?: QueueAlertCheck };
 }
 
 /** The alerts one daemon raises, each at most once, kept in its state so a restart neither repeats nor loses one. */
@@ -80,22 +98,35 @@ export class Alerts {
 	constructor(
 		private readonly target: AlertTarget,
 		state: string,
-		private readonly deps: { fetch: typeof fetch; now(): number; warn(line: string): void },
+		private readonly deps: {
+			fetch: typeof fetch;
+			now(): number;
+			warn(line: string): void;
+			/** Whether a dropped pull request still waits for someone to pick it up, read before every send. */
+			stillDue(check: QueueAlertCheck): Promise<boolean>;
+		},
 	) {
 		this.path = join(state, "alerts.json");
 		this.records = existsSync(this.path) ? JSON.parse(readFileSync(this.path, "utf8")) : {};
 	}
 
-	/** Raise a dropped pull request's alert, once per head and reason, when its reason is one of {@link ALERT_REASONS}. */
+	/**
+	 * Raise a dropped pull request's alert, once per head and reason, when its reason is one of {@link ALERT_REASONS}.
+	 * It waits {@link QUEUE_GRACE}, and is cancelled once the pull request no longer needs it.
+	 */
 	drop(
-		pull: { repository: string; base: string; number: number; url: string; head: string },
+		pull: { repository: string; base: string; number: number; url: string } & QueueAlertCheck,
 		reason: string,
 		text: string,
 		log?: string,
 	): void {
 		if (!ALERT_REASONS.includes(reason)) return;
-		const { repository, base, number, url, head } = pull;
-		this.raise([repository, number, head, reason], {
+		const { repository, base, number, url, id, head, repairHead, since } = pull;
+		const identity = JSON.stringify([repository, number, head, reason]);
+		const prior = this.records[identity];
+		// Dropped again while its alert waits: the older drop's check would read the pick between them as a requeue.
+		if (prior && !(prior.pending?.check && prior.pending.check.since < since)) return;
+		const alert: Alert = {
 			source: "queue",
 			key: `queue:${repository.toLowerCase()}:${number}`,
 			title: `${repository}#${number} dropped from the merge queue: ${reason}`,
@@ -104,10 +135,14 @@ export class Alerts {
 			url,
 			ref: base,
 			event: reason,
-		});
+		};
+		const now = this.deps.now();
+		const check = { id, head, ...(repairHead === undefined ? {} : { repairHead }), since };
+		this.records[identity] = { at: now, pending: { alert, attempts: 0, next: now + QUEUE_GRACE, check } };
+		save(this.path, this.records);
 	}
 
-	/** Record `alert` and start delivering it, unless one with the same `identity` was raised before. */
+	/** Record `alert` and start delivering it at once, unless one with the same `identity` was raised before. */
 	raise(identity: (string | number)[], alert: Alert): void {
 		const id = JSON.stringify(identity);
 		if (id in this.records) return;
@@ -137,13 +172,22 @@ export class Alerts {
 	}
 
 	private async deliver(id: string, pending: NonNullable<Raised["pending"]>): Promise<void> {
+		const record = this.records[id]!;
 		try {
-			await this.post(pending.alert);
-			delete this.records[id]!.pending;
+			if (pending.check && !(await this.deps.stillDue(pending.check))) {
+				// Forgotten rather than settled, so a later drop at this head alerts. One raised meanwhile stays.
+				if (this.records[id] === record) delete this.records[id];
+				this.deps.warn(
+					`quest land: cancelled the alert ${pending.alert.key} (${pending.alert.event}): its pull request was closed, pushed, picked again, or held`,
+				);
+			} else {
+				await this.post(pending.alert);
+				delete this.records[id]!.pending;
+			}
 		} catch (error) {
 			const last = ++pending.attempts >= ATTEMPTS;
 			pending.next = this.deps.now() + IDLE_DELAY * 2 ** (pending.attempts - 1);
-			if (last) delete this.records[id]!.pending;
+			if (last) delete record.pending;
 			this.deps.warn(
 				`quest land: ${last ? "gave up on" : "will retry"} the alert ${pending.alert.key} after attempt ${pending.attempts}: ${error instanceof Error ? error.message : String(error)}`,
 			);

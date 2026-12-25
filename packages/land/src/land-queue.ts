@@ -698,8 +698,12 @@ class Queue {
 		if (paused?.paused) endPick(this.queue.state, item.number, paused.pick);
 		if (!(await eject(this.github, plan, item))) return;
 		this.lines.push(`ejected ${item.number} ${item.reason}`);
-		const { number, url, head } = item;
-		this.queue.alerts?.drop({ repository: this.name, base: this.base, number, url, head }, item.reason, item.detail);
+		const { id, number, url, head, enabledAt: since } = item;
+		this.queue.alerts?.drop(
+			{ repository: this.name, base: this.base, number, url, id, head, since },
+			item.reason,
+			item.detail,
+		);
 	}
 
 	/** Eject `entry` for `reason` and show `summary` on its queue check. */

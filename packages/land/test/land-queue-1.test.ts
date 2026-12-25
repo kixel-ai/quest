@@ -14,11 +14,12 @@ import { pin, QUEUE_CHECK } from "@kixel-ai/quest-github/land";
 import { databaseId, type Pull } from "@kixel-ai/quest-test-support/github";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { MergeWorktree } from "../src/land";
-import { type Alert, Alerts } from "../src/land-alerts";
+import { type Alert, Alerts, QUEUE_GRACE } from "../src/land-alerts";
 import { queueReporter } from "../src/land-events";
 import { authenticatedRead } from "../src/land-git";
 import { activeBuildChanged, LOST_PUSH_GRACE, LOST_PUSH_RETRIES, ownPass } from "../src/land-queue";
 import { readRemoval } from "../src/land-recovery";
+import { queueAlertDue, watchPermissions } from "../src/land-watch";
 import {
 	Forge,
 	git,
@@ -733,21 +734,34 @@ describe("the watcher's own queue", () => {
 	test("alerts once for each drop no repair resolves, never holding up the queue", async () => {
 		const posts: { headers: Headers; alert: Alert }[] = [];
 		const { forge, queue, pass } = setup();
-		const alerts = (fetch: (init?: RequestInit) => Promise<Response>) =>
-			new Alerts({ url: "https://alerts.example/alerts", token: "secret" }, queue.state, {
-				fetch: ((_: unknown, init?: RequestInit) => fetch(init)) as typeof globalThis.fetch,
-				now: () => 0,
-				warn: () => {},
-			});
+		let clock = 0;
 		// A receiver that never answers holds nothing up.
 		let answer = () => {};
-		queue.alerts = alerts(async (init) => {
-			posts.push({ headers: new Headers(init?.headers), alert: JSON.parse(String(init?.body)) });
-			await new Promise<void>((resolve) => {
-				answer = resolve;
-			});
-			return Response.json({ action: "started", threadId: "t" }, { status: 201 });
+		const answered = new Promise<void>((resolve) => {
+			answer = resolve;
 		});
+		let reached = () => {};
+		const alerts = new Alerts({ url: "https://alerts.example/alerts", token: "secret" }, queue.state, {
+			fetch: (async (_, init) => {
+				posts.push({ headers: new Headers(init?.headers), alert: JSON.parse(String(init?.body)) });
+				reached();
+				await answered;
+				return Response.json({ action: "started", threadId: "t" }, { status: 201 });
+			}) as typeof fetch,
+			now: () => clock,
+			warn: () => {},
+			stillDue: async (check) => queueAlertDue(new GitHub(await forge.deps(watchPermissions(true).api, true)), check),
+		});
+		queue.alerts = alerts;
+		/** Pass the grace, until the one drop then due reaches the receiver. */
+		const grace = async () => {
+			const sent = new Promise<void>((resolve) => {
+				reached = resolve;
+			});
+			clock += QUEUE_GRACE;
+			alerts.flush();
+			await sent;
+		};
 		const one = forge.pull("One", { "one.txt": "1\n" });
 		forge.pull(
 			"Two",
@@ -756,8 +770,11 @@ describe("the watcher's own queue", () => {
 		);
 		forge.pull("Three", { "three.txt": "3\n" });
 		expect(await pass()).toEqual(["ejected 2", "building 1"]);
+		await grace();
 		report(forge, "FAILURE", "quest: test:packages/land failed\n");
 		expect(await pass()).toEqual(["removed 1", "building 3", "handback 1"]);
+		expect(posts).toHaveLength(1);
+		await grace();
 		expect(posts.map(({ alert }) => [alert.key, alert.event])).toEqual([
 			["queue:upstream/project:2", "caused_by"],
 			["queue:upstream/project:1", "failed_checks"],
@@ -769,11 +786,14 @@ describe("the watcher's own queue", () => {
 		expect(alert.url).toEndWith("/pull/1");
 		expect(alert.body).toContain(one.head!);
 		expect(alert.body).toContain("- Queue / Build at step Test, failing test:packages/land: https://");
-		answer();
 		// A person's withdrawal is no failure to fix.
 		forge.repo.pulls[2]!.landing = false;
 		delete forge.repo.pulls[2]!.autoMerge;
 		expect(await pass()).toEqual(["left 3"]);
+		answer();
+		clock += QUEUE_GRACE;
+		alerts.flush();
+		await alerts.settled();
 		expect(posts).toHaveLength(2);
 	});
 
