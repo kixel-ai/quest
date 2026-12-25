@@ -1,21 +1,10 @@
 import { expect, test } from "bun:test";
 import { TODAY } from "@kixel-ai/quest-test-support/today";
-import {
-	check,
-	type Doc,
-	gating,
-	handBackItems,
-	handBackWaits,
-	handedBack,
-	onMaintainer,
-	parse,
-	readWait,
-	standingWaits,
-	unblocked,
-	waiting,
-	waitLine,
-	withoutHandBack,
-} from "../src";
+import { type Doc, parse } from "../src/doc";
+import { handBackItems, handBackWaits, handedBack, withoutHandBack } from "../src/pr-body";
+import { check } from "../src/rules";
+import { gating, unblocked, waiting } from "../src/unblocked";
+import { onMaintainer, readWait, standingWaits, waitLine } from "../src/waiting";
 
 const handBackProblems = (body: string) => handBackItems(body).flatMap((item) => item.problems);
 

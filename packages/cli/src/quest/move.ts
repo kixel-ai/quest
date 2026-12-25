@@ -3,24 +3,10 @@
 // `quest check --fix` makes `rm`'s link edit for quests the history deleted.
 import { mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join, posix, relative, resolve, sep } from "node:path";
-
-import {
-	check,
-	comparePaths,
-	formatFinding,
-	isMilestone,
-	isQuest,
-	type Move,
-	move,
-	normalize,
-	permanent,
-	promote,
-	questBranch,
-	relocate,
-	relocateAll,
-	remove,
-	type Source,
-} from "@kixel-ai/quest-core";
+import { isMilestone, isQuest, permanent, questBranch } from "@kixel-ai/quest-core/doc";
+import { type Move, move, promote, relocate, relocateAll, remove, type Source } from "@kixel-ai/quest-core/edit";
+import { comparePaths, normalize } from "@kixel-ai/quest-core/path";
+import { check, formatFinding } from "@kixel-ai/quest-core/rules";
 import { type ClaimDependencies, claims } from "../pr/claims";
 import { GitError, git } from "../sys/git";
 import { checkout, exists, sources, under } from "./tree";

@@ -1,18 +1,10 @@
 // `quest waiting --check`: the waits `quest waiting` lists, each with the evidence its references give, read from the
 // remote's upstream on GitHub: the PRs and issues they name, and the quest paths on the upstream default branch.
 import { basename } from "node:path";
-import {
-	type Doc,
-	type Draft,
-	type Evidence,
-	evidence,
-	type GitHubFact,
-	type GitHubRef,
-	type Ref,
-	type Repository,
-	type WaitingQuest,
-	waiting,
-} from "@kixel-ai/quest-core";
+import type { Doc } from "@kixel-ai/quest-core/doc";
+import type { Repository } from "@kixel-ai/quest-core/forge";
+import { type Evidence, evidence, type GitHubFact, type GitHubRef, type Ref } from "@kixel-ai/quest-core/liveness";
+import { type Draft, type WaitingQuest, waiting } from "@kixel-ai/quest-core/unblocked";
 import { openPullRequests } from "@kixel-ai/quest-github/claims";
 import type { GitHub, GitHubReader } from "@kixel-ai/quest-github/client";
 import { lookupReferences } from "@kixel-ai/quest-github/references";

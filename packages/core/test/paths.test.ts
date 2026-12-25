@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { changesCodeowners, matches, patternError, protectedHits, protectedReason } from "../src";
+import { changesCodeowners, matches, patternError, protectedHits, protectedReason } from "../src/paths";
 
 test("a pattern is a path from the root whose * stays in a segment and whose ** spans segments", () => {
 	const cases: [string, string, boolean][] = [

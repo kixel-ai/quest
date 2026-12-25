@@ -1,6 +1,7 @@
 // Why a reviewer, or a whole run, gave no verdict, and the models a run passed over.
 
-import type { PassedReason, Size } from "@kixel-ai/quest-core";
+import type { Size } from "@kixel-ai/quest-core/doc";
+import type { PassedReason } from "@kixel-ai/quest-core/record";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import type { ReviewHarness } from "./harness";
 import { type Model, model } from "./models";

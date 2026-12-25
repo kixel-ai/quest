@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { resolve, rooted } from "@kixel-ai/quest-core";
+import { resolve, rooted } from "@kixel-ai/quest-core/doc";
 import { ONE, Tree } from "./fixture";
 
 function linked(name: string, target: string): Tree {

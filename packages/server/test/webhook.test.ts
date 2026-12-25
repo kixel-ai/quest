@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
-import { afkUnsure, handBackWaits, onMaintainer, parse, waits } from "@kixel-ai/quest-core";
+import { parse } from "@kixel-ai/quest-core/doc";
+import { afkUnsure, handBackWaits } from "@kixel-ai/quest-core/pr-body";
+import { onMaintainer, waits } from "@kixel-ai/quest-core/waiting";
 import { ingestTokens } from "../src/auth";
 import { type Lookups, lookups } from "../src/culprits";
 import { routes } from "../src/main";

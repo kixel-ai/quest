@@ -3,9 +3,8 @@
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
-
-import { INGEST } from "@kixel-ai/quest-core";
 import type { ObjectValue } from "@kixel-ai/quest-github/client";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { parameters, queries } from "../dashboards/queries";
 import { ingestTokens } from "../src/auth";
 import { override } from "../src/breakage-override";

@@ -1,7 +1,7 @@
 // The CLI's side of the GitHub client: PR arguments, git remotes, and the token, which need a checkout or Node.
 import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { PullRequest, Repository } from "@kixel-ai/quest-core";
+import type { PullRequest, Repository } from "@kixel-ai/quest-core/forge";
 import type {
 	CredentialSource,
 	GitHubDependencies,

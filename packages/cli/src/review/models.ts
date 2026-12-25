@@ -2,17 +2,9 @@
 // every repository; a repository's AGENTS.md may override them in prose, which
 // the session following it passes as flags. The model check
 // (quest/m1/model-check.md) audits these lists each milestone.
-import {
-	type Doc,
-	drawExperiment,
-	type QuestRole,
-	questRole,
-	type Routing,
-	SIZES,
-	type Size,
-	size,
-	WRITER_EXPERIMENTS,
-} from "@kixel-ai/quest-core";
+import { type Doc, type QuestRole, questRole, SIZES, type Size, size } from "@kixel-ai/quest-core/doc";
+import { drawExperiment, WRITER_EXPERIMENTS } from "@kixel-ai/quest-core/experiments";
+import type { Routing } from "@kixel-ai/quest-core/record";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { HARNESSES, type ReviewHarness } from "./harness";
 

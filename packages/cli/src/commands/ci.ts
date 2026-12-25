@@ -1,16 +1,10 @@
 // `quest gate`, `quest test`, and the other commands CI and local checks run.
 
 import { setTimeout as sleep } from "node:timers/promises";
-import {
-	CI_STATUSES,
-	type CiStatus,
-	gateBoundary,
-	HOST,
-	type Host,
-	questCommand,
-	TASK_TIERS,
-	type TaskTier,
-} from "@kixel-ai/quest-core";
+import { HOST, type Host } from "@kixel-ai/quest-core/doc";
+import { TASK_TIERS, type TaskTier } from "@kixel-ai/quest-core/manifest";
+import { gateBoundary, questCommand } from "@kixel-ai/quest-core/wrappers";
+import { CI_STATUSES, type CiStatus } from "@kixel-ai/quest-protocol/ci";
 import { InvalidArgumentError, Option } from "commander";
 import { admission, processAdmission } from "../ci/admission";
 import { push as cachePush, realNix } from "../ci/cache-push";

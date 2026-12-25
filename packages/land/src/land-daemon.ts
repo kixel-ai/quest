@@ -15,7 +15,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { lockFile } from "@kixel-ai/quest-cli/sys/lock";
-import type { Repository } from "@kixel-ai/quest-core";
+import type { Repository } from "@kixel-ai/quest-core/forge";
 import {
 	type GitHub,
 	type GitHubDependencies,

@@ -4,17 +4,9 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
-
-import {
-	gateBoundary,
-	isReference,
-	lines,
-	programName,
-	type SimpleCommand,
-	shellScript,
-	simpleCommands,
-	unwrap,
-} from "@kixel-ai/quest-core";
+import { type SimpleCommand, simpleCommands } from "@kixel-ai/quest-core/command";
+import { isReference, lines } from "@kixel-ai/quest-core/init";
+import { gateBoundary, programName, shellScript, unwrap } from "@kixel-ai/quest-core/wrappers";
 import { GitError, git as runGit } from "../sys/git";
 
 /**

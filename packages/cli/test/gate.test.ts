@@ -17,7 +17,7 @@ import { constants, hostname } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { parseHostLogEntry } from "@kixel-ai/quest-core";
+import { parseHostLogEntry } from "@kixel-ai/quest-core/host-metrics";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { admission } from "../src/ci/admission";
 import { repeated, worktree } from "../src/ci/failures";

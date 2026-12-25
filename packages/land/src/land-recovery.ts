@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { UNREFUSED } from "@kixel-ai/quest-cli/pr/hold";
 import { contains, enqueue, type RemoteRead } from "@kixel-ai/quest-cli/pr/land";
 import { treeCheck } from "@kixel-ai/quest-cli/pr/landed";
-import { DANGLING, type LandingReceipt, Refusal, UNSIZED } from "@kixel-ai/quest-core";
+import { type LandingReceipt, Refusal } from "@kixel-ai/quest-core/forge";
+import { DANGLING, UNSIZED } from "@kixel-ai/quest-core/rules";
 import {
 	GitHub,
 	type GitHubDependencies,

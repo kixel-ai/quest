@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { contains } from "@kixel-ai/quest-cli/pr/land";
 import { commandEnvironment, signalProcess, spawnPiped } from "@kixel-ai/quest-cli/sys/program";
-import { isGenerated, type LandGenerated, MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core";
+import { isGenerated, type LandGenerated, MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core/manifest";
 import type { Regeneration } from "@kixel-ai/quest-github/review-trust";
 import { BOT, mergeBase } from "./land";
 import { save } from "./land-daemon";

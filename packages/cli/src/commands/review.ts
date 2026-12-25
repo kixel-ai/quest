@@ -1,7 +1,10 @@
 // `quest review`, and the models it and a quest's writers run.
 
 import { readFileSync } from "node:fs";
-import { ASK_FIRST_GATES, InputError, type Routing, SIZES, type Size } from "@kixel-ai/quest-core";
+import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
+import { InputError } from "@kixel-ai/quest-core/forge";
+import type { Routing } from "@kixel-ai/quest-core/record";
+import { ASK_FIRST_GATES } from "@kixel-ai/quest-core/reviews";
 import { s } from "@kixel-ai/quest-protocol/schema";
 import { Argument, Option } from "commander";
 import { OWN_REVIEW, runsFromCheckout, runsFromHead } from "../ci/own-build";

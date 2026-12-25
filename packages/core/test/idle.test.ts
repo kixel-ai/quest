@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-
-import { handBackWaits, IDLE_REASONS, type IdleFacts, idleReason } from "../src";
+import { IDLE_REASONS, type IdleFacts, idleReason } from "../src/idle";
+import { handBackWaits } from "../src/pr-body";
 
 const body = (...items: string[]) => `Summary.\n\n## Waiting\n\n${items.map((item) => `- ${item}\n`).join("")}`;
 const DECISION = "Maintainer: Keep the flag?\n  - Yes (Recommended) - fewer flags\n  - No";

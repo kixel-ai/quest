@@ -11,7 +11,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Repository } from "@kixel-ai/quest-core";
+import type { Repository } from "@kixel-ai/quest-core/forge";
 import type { BaseMergeReaches, GitHubReadDependencies } from "@kixel-ai/quest-github/client";
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
 import { resolveFile } from "../quest/resolve";

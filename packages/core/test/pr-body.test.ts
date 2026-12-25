@@ -1,21 +1,19 @@
 import { describe, expect, test } from "bun:test";
-
+import { refused } from "../src/caused";
+import { InputError, Refusal } from "../src/forge";
 import {
 	afkUnsure,
 	causedBy,
 	causedByItem,
 	decisions,
-	InputError,
 	models,
 	type NewCaused,
 	patchPrBody,
-	Refusal,
 	recordedSize,
-	refused,
 	retirementBody,
 	retires,
 	withoutHandBack,
-} from "../src";
+} from "../src/pr-body";
 
 const deciders = (...items: string[]) =>
 	decisions(`## Decisions\n\n${items.map((item) => `- ${item}`).join("\n")}\n`).map(({ by, text }) => [by, text]);

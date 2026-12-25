@@ -1,16 +1,9 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
-import {
-	type CheckedWait,
-	type Doc,
-	handBackWaits,
-	type PullFiles,
-	parse,
-	type Size,
-	type Status,
-	type WaitingQuest,
-	waiting,
-} from "@kixel-ai/quest-core";
+import { type Doc, parse, type Size } from "@kixel-ai/quest-core/doc";
+import type { PullFiles, Status } from "@kixel-ai/quest-core/forge";
+import { handBackWaits } from "@kixel-ai/quest-core/pr-body";
 import { commit } from "@kixel-ai/quest-core/test/git-history";
+import { type CheckedWait, type WaitingQuest, waiting } from "@kixel-ai/quest-core/unblocked";
 import * as github from "@kixel-ai/quest-github/claims";
 import * as files from "@kixel-ai/quest-github/files";
 import * as status from "@kixel-ai/quest-github/status";

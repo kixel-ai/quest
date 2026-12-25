@@ -1,5 +1,5 @@
 // Editing part of a PR's body while other sessions edit the rest of it.
-import type { PullRequest } from "@kixel-ai/quest-core";
+import type { PullRequest } from "@kixel-ai/quest-core/forge";
 import { type GitHub, object, string, updatePull } from "@kixel-ai/quest-github/client";
 
 /**

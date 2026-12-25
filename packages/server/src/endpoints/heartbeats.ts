@@ -1,4 +1,5 @@
-import { type Heartbeat, INGEST, parseHeartbeat } from "@kixel-ai/quest-core";
+import { type Heartbeat, parseHeartbeat } from "@kixel-ai/quest-core/record";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import type { Sender } from "../auth";
 import { type Ingest, open } from "../endpoint";
 import type { Rows } from "../rows";

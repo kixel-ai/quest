@@ -1,7 +1,9 @@
 // The reviewers seated for a run, and their rounds.
 
 import { mkdirSync, rmSync } from "node:fs";
-import { CLAUDE_ASK, type Routing, type Size } from "@kixel-ai/quest-core";
+import type { Size } from "@kixel-ai/quest-core/doc";
+import { CLAUDE_ASK } from "@kixel-ai/quest-core/experiments";
+import type { Routing } from "@kixel-ai/quest-core/record";
 import { securityFinding, type WriterComment } from "@kixel-ai/quest-github/review-trust";
 import { sameModel } from "../telemetry/models-record";
 import {

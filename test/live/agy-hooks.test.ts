@@ -15,10 +15,10 @@ if (process.env.QUEST_LIVE !== "1")
 		"test/live spends real CLI usage: run it with `just review-sandbox`, and the rest with `bun run test`",
 	);
 
+import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 import { AGY_HOOKS, setup } from "../../packages/cli/src/quest/hooks";
 import { RULES } from "../../packages/cli/src/quest/rules";
 import { strippedEnvironment } from "../../packages/cli/src/review/harness";
-import { REFERENCE_LINE } from "../../packages/core/src";
 
 interface Step {
 	step_type?: string;

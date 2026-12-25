@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { ASK_FIRST_GATES, type HoldEnds, status as statusShown } from "@kixel-ai/quest-core";
+import { status as statusShown } from "@kixel-ai/quest-core/forge";
+import type { HoldEnds } from "@kixel-ai/quest-core/hold";
+import { ASK_FIRST_GATES } from "@kixel-ai/quest-core/reviews";
 import { commit, git, gitRoutes } from "@kixel-ai/quest-core/test/git-history";
 import { GitHubReader } from "@kixel-ai/quest-github/client";
 import { attestation, bodyDigest, reviewTarget } from "@kixel-ai/quest-github/review-trust";

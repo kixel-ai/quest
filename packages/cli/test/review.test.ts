@@ -1,7 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
-import { parseReviews, REFERENCE_LINE, type ReviewUpload, SIZES, type Size } from "@kixel-ai/quest-core";
+import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
+import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
+import { parseReviews, type ReviewUpload } from "@kixel-ai/quest-core/reviews";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { ReviewOutageError } from "../src/review/errors";
 import { pickReviewer } from "../src/review/lineup";

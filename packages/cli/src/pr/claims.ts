@@ -9,7 +9,7 @@ import {
 	type OpenPull,
 	type PullRequest,
 	type Repository,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/forge";
 import { held as heldOn, openPullRequests, questBranches } from "@kixel-ai/quest-github/claims";
 import {
 	GitHub,

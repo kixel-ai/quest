@@ -3,23 +3,19 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { FINDERS, type Finder } from "@kixel-ai/quest-core/breakage";
 import {
-	causedByItem,
-	DECIDERS,
-	decisions,
-	FINDERS,
-	type Finder,
 	InputError,
-	lookup,
 	type PullRequest,
-	patternError,
 	pullFiles,
 	pullView as pullViewed,
-	SEVERITIES,
-	type Severity,
 	type Status,
 	status as statusShown,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/forge";
+import { patternError } from "@kixel-ai/quest-core/paths";
+import { causedByItem, DECIDERS, decisions } from "@kixel-ai/quest-core/pr-body";
+import { lookup } from "@kixel-ai/quest-core/ready";
+import { SEVERITIES, type Severity } from "@kixel-ai/quest-core/reviews";
 import { GitHubReader, reading } from "@kixel-ai/quest-github/client";
 import { openPullFiles } from "@kixel-ai/quest-github/files";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";

@@ -1,6 +1,6 @@
 // `cli_auto_enqueue`: what `quest ready` lands with nobody picking it.
 import { expect, test } from "bun:test";
-import type { Status } from "@kixel-ai/quest-core";
+import type { Status } from "@kixel-ai/quest-core/forge";
 import { A, B, page, pr, pull, reviewStatus, setup } from "@kixel-ai/quest-github/test/status-fakes";
 import { type ChangedFile, type EnqueueFacts, enqueue, enqueueRefusal } from "../src/pr/enqueue";
 

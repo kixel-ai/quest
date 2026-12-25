@@ -13,9 +13,9 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
-
+import { splitJunit } from "@kixel-ai/quest-core/ci-reports";
+import type { Host } from "@kixel-ai/quest-core/doc";
 import {
-	type Host,
 	MANIFEST_FILE,
 	type Manifest,
 	type ManifestTask,
@@ -23,17 +23,14 @@ import {
 	pickTasks,
 	reachedPaths,
 	redeclaredTasks,
-	SHIM_FIRST,
 	shellPatterns,
-	splitJunit,
-	type TaskResult,
 	type TaskTier,
-	type TaskUnit,
-	taskNamesFit,
 	unitMatches,
-	unitNameSegment,
 	variableProblem,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/manifest";
+import { SHIM_FIRST } from "@kixel-ai/quest-core/wrappers";
+import { type TaskResult, type TaskUnit, taskNamesFit } from "@kixel-ai/quest-protocol/task-cache";
+import { unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
 import { GitError, git } from "../sys/git";
 import { cancelled, follow, interrupts, requested, signalGroup } from "../sys/interrupt";
 import { programCommand, questExecutable, requireProgram, which } from "../sys/program";

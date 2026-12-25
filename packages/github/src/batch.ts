@@ -1,5 +1,5 @@
 // One GraphQL fragment read across many PRs, a query per repository and chunk instead of a query per PR.
-import type { PullRequest } from "@kixel-ai/quest-core";
+import type { PullRequest } from "@kixel-ai/quest-core/forge";
 import { type GitHubReader, type ObjectValue, object } from "./client";
 
 /**

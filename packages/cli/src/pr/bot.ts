@@ -1,7 +1,8 @@
 // `quest pr classify-bot`: whether a bot's PR may request its own landing, judged from GitHub alone and never from the
 // PR's code. Anything unexpected throws, so a caller lands only what this names.
 import { posix } from "node:path";
-import { matches, type PullRequest, protectedHits } from "@kixel-ai/quest-core";
+import type { PullRequest } from "@kixel-ai/quest-core/forge";
+import { matches, protectedHits } from "@kixel-ai/quest-core/paths";
 import {
 	type GitHubReader,
 	type ObjectValue,

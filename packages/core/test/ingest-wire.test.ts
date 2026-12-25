@@ -1,14 +1,13 @@
 import { expect, test } from "bun:test";
 
+import { CI_BENCHMARK_LIMIT, parseCi } from "@kixel-ai/quest-protocol/ci";
 import {
-	CI_BENCHMARK_LIMIT,
-	parseCi,
 	parseQueue,
 	QUEUE_EVENT_LIMIT,
 	QUEUE_FAILURE_LIMIT,
 	QUEUE_NAME_LIMIT,
 	QUEUE_REASON_LIMIT,
-} from "../src";
+} from "@kixel-ai/quest-protocol/queue";
 
 const sha = "a".repeat(40);
 

@@ -2,7 +2,7 @@
 
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { PR_STATE, type PrStateRequest, parsePrStateResponse } from "@kixel-ai/quest-core";
+import { PR_STATE, type PrStateRequest, parsePrStateResponse } from "@kixel-ai/quest-protocol/pr-state";
 
 import { ingestTokens, tokenDigests } from "../src/auth";
 import { routes } from "../src/main";

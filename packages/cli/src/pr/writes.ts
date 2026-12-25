@@ -2,16 +2,14 @@
 // label holds and landing `quest iterate`, `ready`, `release`, and `merge` already make.
 import {
 	type Hold,
-	handedBack,
 	type LandingReceipt,
 	type Opening,
 	type OpenPull,
 	type Pick,
-	type PrBodyOp,
 	type PullRequest,
-	patchPrBody,
 	Refusal,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/forge";
+import { handedBack, type PrBodyOp, patchPrBody } from "@kixel-ai/quest-core/pr-body";
 import {
 	GitHub,
 	type GitHubDependencies,

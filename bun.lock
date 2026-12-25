@@ -56,6 +56,7 @@
         "@kixel-ai/quest-cli": "workspace:*",
         "@kixel-ai/quest-core": "workspace:*",
         "@kixel-ai/quest-github": "workspace:*",
+        "@kixel-ai/quest-protocol": "workspace:*",
       },
       "devDependencies": {
         "@kixel-ai/quest-test-support": "workspace:*",

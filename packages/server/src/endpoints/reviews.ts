@@ -1,4 +1,5 @@
-import { type FindingOutcome, INGEST, parseReviews, type WorkerReviewUpload } from "@kixel-ai/quest-core";
+import { type FindingOutcome, parseReviews, type WorkerReviewUpload } from "@kixel-ai/quest-core/reviews";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import type { Sender } from "../auth";
 import type { Ingest } from "../endpoint";
 import { type Rows, u16, u32, u64 } from "../rows";

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { INGEST } from "@kixel-ai/quest-core";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { admit, repositoryId } from "@kixel-ai/quest-server/test/seed";
 import { ingestServer, iso, NOW, QUEST_ID, record } from "./server";
 

@@ -1,4 +1,5 @@
-import { type HoldUpload, INGEST, parseHolds } from "@kixel-ai/quest-core";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
+import { type HoldUpload, parseHolds } from "@kixel-ai/quest-protocol/ingest/holds";
 import type { Sender } from "../auth";
 import { CLOCK_SKEW, type Ingest } from "../endpoint";
 import { instant, type Rows } from "../rows";

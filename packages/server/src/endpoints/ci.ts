@@ -1,4 +1,5 @@
-import { type CiUpload, INGEST, parseCi } from "@kixel-ai/quest-core";
+import { type CiUpload, parseCi } from "@kixel-ai/quest-protocol/ci";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { type Ingest, open, type Poster } from "../endpoint";
 import { instant, type Rows, u16, u32, u64 } from "../rows";
 

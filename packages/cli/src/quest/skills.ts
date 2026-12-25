@@ -8,7 +8,7 @@
 // Running `quest init` refreshes the stubs themselves, when they changed and nobody
 // edited them.
 
-import { PREFIX, type SkillDir } from "@kixel-ai/quest-core";
+import { PREFIX, type SkillDir } from "@kixel-ai/quest-core/init";
 import guide from "../../assets/AGENTS.md";
 import context from "../../assets/CONTEXT.md";
 import afk from "../../assets/skills/afk.md";

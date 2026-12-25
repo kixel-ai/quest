@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { afkUnsure } from "@kixel-ai/quest-core";
+import { afkUnsure } from "../src/pr-body";
 
 describe("afkUnsure", () => {
 	const unsure = "- AFK (unsure): kept the cache — cheaper (alternatives: drop it)";

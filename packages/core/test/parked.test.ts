@@ -1,6 +1,9 @@
 // Parking a quest: the text it leaves, which `quest check` must accept and `quest start` must read back.
 import { expect, test } from "bun:test";
-import { entries, handBackWaits, type Parked, park, parkedAt, parse, questItems, waits } from "@kixel-ai/quest-core";
+import { entries, parse } from "../src/doc";
+import { type Parked, park, parkedAt } from "../src/parked";
+import { handBackWaits, questItems } from "../src/pr-body";
+import { waits } from "../src/waiting";
 
 const SHA = "a".repeat(40);
 const AT: Parked = { branch: "parked/m0/a", sha: SHA, pull: "https://github.com/o/r/pull/9" };

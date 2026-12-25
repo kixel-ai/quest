@@ -15,18 +15,10 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { delimiter, join } from "node:path";
-import {
-	type ManifestTask,
-	matches,
-	parseTaskLookup,
-	parseTaskLookupAnswer,
-	parseTaskUpload,
-	readJunit,
-	splitJunit,
-	WORKSPACE_LOCKS,
-	WORKSPACE_SHARED,
-	workspaceRoot,
-} from "@kixel-ai/quest-core";
+import { readJunit, splitJunit } from "@kixel-ai/quest-core/ci-reports";
+import { type ManifestTask, WORKSPACE_LOCKS, WORKSPACE_SHARED, workspaceRoot } from "@kixel-ai/quest-core/manifest";
+import { matches } from "@kixel-ai/quest-core/paths";
+import { parseTaskLookup, parseTaskLookupAnswer, parseTaskUpload } from "@kixel-ai/quest-protocol/task-cache";
 import {
 	applyShellEnvironmentDelta,
 	type CargoCrate,

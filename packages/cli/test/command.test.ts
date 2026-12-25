@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isCommandName, simpleCommands } from "@kixel-ai/quest-core";
+import { isCommandName, simpleCommands } from "@kixel-ai/quest-core/command";
 
 // Each program the hooks see a script run; what they misread as one could deny or miss a call.
 test.each([

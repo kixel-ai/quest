@@ -1,17 +1,6 @@
-import {
-	ancestors,
-	dateOf,
-	entries,
-	gates,
-	isEpic,
-	isQuest,
-	parse,
-	ready,
-	size,
-	standingWaits,
-	type Wait,
-	waits,
-} from "@kixel-ai/quest-core";
+import { ancestors, dateOf, entries, gates, isEpic, isQuest, parse, size } from "@kixel-ai/quest-core/doc";
+import { ready } from "@kixel-ai/quest-core/ready";
+import { standingWaits, type Wait, waits } from "@kixel-ai/quest-core/waiting";
 import { type Connection, insert } from "./clickhouse";
 import type { Identity } from "./repositories";
 

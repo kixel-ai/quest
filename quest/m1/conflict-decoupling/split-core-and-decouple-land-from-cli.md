@@ -32,7 +32,3 @@ Implementation:
 - **Verification**:
   - Verify `bun run --silent quest test --query --tag test` for (a) an edit to `packages/manifest/src/manifest.ts` does NOT select `server-skew`, `package-server`, or `@kixel-ai/quest-server`, and (b) an edit to `packages/cli/src/commands/*` or `packages/cli/src/review/*` does NOT select `@kixel-ai/quest-land`.
   - Verify `scripts/boundaries.test.ts`, `nix build .#quest-land .#quest .#server`, `server-skew`, and `just check && just test` all pass.
-
-## Required
-
-- [Delete the packages/core root barrel and switch callers to subpath imports](/quest/m0/inner-loop/delete-core-barrel.md) - subpath imports make moving modules out of `packages/core` mechanical and conflict-free

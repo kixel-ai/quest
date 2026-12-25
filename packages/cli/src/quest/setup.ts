@@ -29,13 +29,13 @@ import {
 	newline,
 	planInit,
 	SKILL_DIRS,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/init";
 import { git } from "../sys/git";
 import { DRIVER } from "./resolve";
 import { referencesQuest } from "./rules";
 import { SKILLS } from "./skills";
 
-export { ATTRIBUTES_LINE, REFERENCE_LINE } from "@kixel-ai/quest-core";
+export { ATTRIBUTES_LINE, REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 
 /**
  * Install Quest stubs and markers under `root`.

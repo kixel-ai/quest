@@ -1,4 +1,6 @@
-import { InputError, PASSED_REASONS, type Routing, SIZES } from "@kixel-ai/quest-core";
+import { SIZES } from "@kixel-ai/quest-core/doc";
+import { InputError } from "@kixel-ai/quest-core/forge";
+import { PASSED_REASONS, type Routing } from "@kixel-ai/quest-core/record";
 import { parse, s } from "@kixel-ai/quest-protocol/schema";
 import { Command, InvalidArgumentError, Option } from "commander";
 import { HARNESSES } from "../review/harness";

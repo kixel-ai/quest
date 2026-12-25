@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { type Claim, type OpenPull, retirement } from "@kixel-ai/quest-core";
-import { GitHub, type GitHubDependencies, held } from "@kixel-ai/quest-github";
-import { landedComment, landedHeads, landedMarker, QUEUE_APP } from "@kixel-ai/quest-github/claims";
-import type { ObjectValue } from "@kixel-ai/quest-github/client";
+import { retirement } from "@kixel-ai/quest-core/doc";
+import type { Claim, OpenPull } from "@kixel-ai/quest-core/forge";
+import { held, landedComment, landedHeads, landedMarker, QUEUE_APP } from "@kixel-ai/quest-github/claims";
+import { GitHub, type GitHubDependencies, type ObjectValue } from "@kixel-ai/quest-github/client";
 import { QUEUE_CHECK } from "@kixel-ai/quest-github/land";
 import { permission } from "@kixel-ai/quest-github/permission";
 import { collaboratorPermission } from "@kixel-ai/quest-test-support/collaborator";

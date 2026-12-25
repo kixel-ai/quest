@@ -5,22 +5,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import {
-	branchQuest,
-	check,
-	entries,
-	formatFinding,
-	type LandingReceipt,
-	type PullRequest,
-	parkedBranch,
-	park as parkText,
-	parse,
-	questBranch,
-	questItems,
-	Refusal,
-	type Repository,
-	supersededPulls,
-} from "@kixel-ai/quest-core";
+import { branchQuest, entries, parse, questBranch } from "@kixel-ai/quest-core/doc";
+import { type LandingReceipt, type PullRequest, Refusal, type Repository } from "@kixel-ai/quest-core/forge";
+import { parkedBranch, park as parkText } from "@kixel-ai/quest-core/parked";
+import { questItems } from "@kixel-ai/quest-core/pr-body";
+import { check, formatFinding } from "@kixel-ai/quest-core/rules";
+import { supersededPulls } from "@kixel-ai/quest-core/supersedes";
 import { mergedPull } from "@kixel-ai/quest-github/claims";
 import { GitHub, type ObjectValue, object, repositoryPath, requirements, string } from "@kixel-ai/quest-github/client";
 import { readSnapshot, starterHeld } from "@kixel-ai/quest-github/hold";

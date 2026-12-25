@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { ManifestTask } from "@kixel-ai/quest-core";
+import type { ManifestTask } from "@kixel-ai/quest-core/manifest";
 import { bunLockBase, jsWorkspace } from "../src/ci/js-workspace";
 import {
 	type CargoWorkspace,

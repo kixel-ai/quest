@@ -2,7 +2,7 @@
 
 import { join } from "node:path";
 
-import { QUERY_LIMIT, QUERY_PATH, type QueryFormat } from "@kixel-ai/quest-core";
+import { QUERY_LIMIT, QUERY_PATH, type QueryFormat } from "@kixel-ai/quest-protocol/query";
 
 import { configDirectory, httpsOrigin, readTarget, type Target } from "../sys/user-config";
 

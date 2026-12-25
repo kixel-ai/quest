@@ -3,7 +3,9 @@
 // server deploy separately, so the `server-skew` check (scripts/check-skew.ts) runs a merge base's endpoints against this
 // tree's payloads and back.
 
-import type { INGEST, IngestKind, PR_STATE, TASK_CACHE_EVENTS_PATH } from "@kixel-ai/quest-core";
+import type { INGEST, IngestKind } from "@kixel-ai/quest-protocol/ingest";
+import type { PR_STATE } from "@kixel-ai/quest-protocol/pr-state";
+import type { TASK_CACHE_EVENTS_PATH } from "@kixel-ai/quest-protocol/task-cache";
 import type { EndpointSpec, IngestSpec, Poster, TokenPoster } from "./endpoint";
 import * as registry from "./registry";
 

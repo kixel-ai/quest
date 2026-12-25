@@ -1,6 +1,6 @@
 // Which models the size's ranked list seats for a run.
 
-import type { Size } from "@kixel-ai/quest-core";
+import type { Size } from "@kixel-ai/quest-core/doc";
 import { sameModel } from "../telemetry/models-record";
 import { ReviewInputError } from "./errors";
 import type { ReviewHarness } from "./harness";

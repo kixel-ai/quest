@@ -4,8 +4,8 @@
 import { closeSync, constants, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-
-import { type GatedRun, type GateWaited, type SessionWait, WAIT_KINDS } from "@kixel-ai/quest-core";
+import type { GateWaited } from "@kixel-ai/quest-core/host-metrics";
+import { type GatedRun, type SessionWait, WAIT_KINDS } from "@kixel-ai/quest-core/record";
 import { type EnvSession, envSessions } from "../sys/session";
 
 /**

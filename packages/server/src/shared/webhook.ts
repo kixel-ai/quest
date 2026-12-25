@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { afkUnsure, branchQuest, causedBy, claimBranch, handBackWaits, recordedSize } from "@kixel-ai/quest-core";
+import { branchQuest, claimBranch } from "@kixel-ai/quest-core/doc";
+import { afkUnsure, causedBy, handBackWaits, recordedSize } from "@kixel-ai/quest-core/pr-body";
 import { type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
 import { boundedBytes, text } from "@kixel-ai/quest-protocol/http";
 import { budgeted, type Connection, insert } from "./clickhouse";

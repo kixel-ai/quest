@@ -4,8 +4,8 @@
 // runs under the flush's pass lock, so no pass posts a newer record of a session between its read and its resend.
 import { existsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-
-import { INGEST, parseRecord, type RecordUpload, type SessionRecord } from "@kixel-ai/quest-core";
+import { parseRecord, type RecordUpload, type SessionRecord } from "@kixel-ai/quest-core/record";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 
 import { query, queryTarget } from "../../packages/cli/src/telemetry/query";
 import { priced, spendOf } from "../../packages/cli/src/telemetry/records";

@@ -3,14 +3,14 @@ import {
 	branchQuest,
 	type Doc,
 	isQuest,
-	matches,
-	type PullProgress,
 	parse,
 	permanent,
 	size as questSize,
 	SIZES,
 	type Size,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/doc";
+import { matches } from "@kixel-ai/quest-core/paths";
+import type { PullProgress } from "@kixel-ai/quest-protocol/pr-state";
 import { ReviewInputError } from "./errors";
 import { exists, modelDiff, show } from "./history";
 import { DEFAULT_SIZE } from "./models";

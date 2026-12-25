@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Chunk, isLinkOnlyQuestEdit, resolveConflicts } from "@kixel-ai/quest-core";
+import { type Chunk, isLinkOnlyQuestEdit, resolveConflicts } from "@kixel-ai/quest-core/merge";
 import { resolveFile } from "../src/quest/resolve";
 import { tempDir } from "./fixture";
 

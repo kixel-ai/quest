@@ -4,19 +4,14 @@ import { ALLOWS, CONTEXTS, contexts, METHOD_NAMES } from "@kixel-ai/quest-cli/pr
 import { fixEdits } from "@kixel-ai/quest-cli/quest/move";
 import { isolated } from "@kixel-ai/quest-cli/quest/resolve";
 import { committedSources } from "@kixel-ai/quest-cli/quest/tree";
-import {
-	afkUnsure,
-	emptiedEpics,
-	isHoldLabel,
-	isLinkOnlyQuestEdit,
-	isQuest,
-	MANIFEST_FILE,
-	parseQuestManifest,
-	permanent,
-	type Repository,
-	refused,
-	remove,
-} from "@kixel-ai/quest-core";
+import { refused } from "@kixel-ai/quest-core/caused";
+import { isQuest, permanent } from "@kixel-ai/quest-core/doc";
+import { emptiedEpics, remove } from "@kixel-ai/quest-core/edit";
+import type { Repository } from "@kixel-ai/quest-core/forge";
+import { isHoldLabel } from "@kixel-ai/quest-core/hold";
+import { MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core/manifest";
+import { isLinkOnlyQuestEdit } from "@kixel-ai/quest-core/merge";
+import { afkUnsure } from "@kixel-ai/quest-core/pr-body";
 import type { WorkflowRun } from "@kixel-ai/quest-github/checks";
 import { appOf } from "@kixel-ai/quest-github/checks";
 import {

@@ -14,7 +14,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { basename, join } from "node:path";
-import { Refusal, type Repository } from "@kixel-ai/quest-core";
+import { Refusal, type Repository } from "@kixel-ai/quest-core/forge";
 import { landedComment, QUEUE_APP } from "@kixel-ai/quest-github/claims";
 import { GitHub } from "@kixel-ai/quest-github/client";
 import { ago } from "@kixel-ai/quest-github/hold";

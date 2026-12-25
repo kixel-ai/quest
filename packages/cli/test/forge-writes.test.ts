@@ -2,7 +2,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { InputError } from "@kixel-ai/quest-core";
+import { InputError } from "@kixel-ai/quest-core/forge";
 import type { GitHubDependencies } from "@kixel-ai/quest-github/client";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { main } from "../src/main";

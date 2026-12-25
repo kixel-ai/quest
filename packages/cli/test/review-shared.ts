@@ -7,7 +7,7 @@ import { expect } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
-import { parseReviews, type ReviewUpload } from "@kixel-ai/quest-core";
+import { parseReviews, type ReviewUpload } from "@kixel-ai/quest-core/reviews";
 import { gitRoutes } from "@kixel-ai/quest-core/test/git-history";
 import { stubEnv, stubGlobal } from "@kixel-ai/quest-test-support/stubs";
 import { git, KIXEL } from "./review-fakes";

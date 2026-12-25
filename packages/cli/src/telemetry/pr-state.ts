@@ -9,7 +9,7 @@ import {
 	type PullRef,
 	type PullWriterState,
 	parsePrStateResponse,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-protocol/pr-state";
 import { INGEST_URL, ingestTarget, requireIngest } from "./tokens";
 
 const TIMEOUT = 30_000;

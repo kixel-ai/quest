@@ -1,7 +1,8 @@
 // The base's agent instructions, review rules, and quest, which the head under review cannot change.
 
 import { posix } from "node:path";
-import { branchQuest, changesCodeowners, INSTRUCTIONS, matches, protectedReason } from "@kixel-ai/quest-core";
+import { branchQuest } from "@kixel-ai/quest-core/doc";
+import { changesCodeowners, INSTRUCTIONS, matches, protectedReason } from "@kixel-ai/quest-core/paths";
 import { git } from "../sys/git";
 import { exists, show } from "./history";
 import type { Rules } from "./types";

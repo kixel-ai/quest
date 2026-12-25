@@ -13,10 +13,10 @@ import {
 	type HostLogEntry,
 	type HostMetricsUpload,
 	type HostSpec,
-	INGEST,
 	parseHostLogEntry,
 	parseHostMetrics,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/host-metrics";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { logDays, logDirectory } from "../pr/waits";
 import { stateDirectory } from "./send";
 import { hostMetricsConsent, hostMetricsEnabled } from "./telemetry-config";

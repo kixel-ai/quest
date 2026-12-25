@@ -1,18 +1,16 @@
 import { describe, expect, test } from "bun:test";
 
+import { type DecisionRecord, decisionKey, parseDecisions } from "../src/decisions";
+import { ROLES } from "../src/record";
 import {
-	type DecisionRecord,
-	decisionKey,
 	type FindingOutcome,
 	type PostedDispute,
 	type PostedFinding,
-	parseDecisions,
 	parseReviews,
 	parseWorkerReviews,
 	type ReviewRun,
 	type ReviewUpload,
-	ROLES,
-} from "../src";
+} from "../src/reviews";
 
 const A = "a".repeat(40);
 

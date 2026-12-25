@@ -2,7 +2,7 @@
 
 import { expect, test } from "bun:test";
 import { query } from "@kixel-ai/quest-cli/telemetry/query";
-import { type PostedRuling, parseReviews } from "@kixel-ai/quest-core";
+import { type PostedRuling, parseReviews } from "@kixel-ai/quest-core/reviews";
 import { reviews } from "@kixel-ai/quest-server/endpoints/reviews";
 import { exec, insert } from "@kixel-ai/quest-server/shared/clickhouse";
 import {

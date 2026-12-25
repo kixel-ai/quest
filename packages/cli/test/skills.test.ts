@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { SKILL_DIRS } from "@kixel-ai/quest-core";
+import { SKILL_DIRS } from "@kixel-ai/quest-core/init";
 import { ACTIONS } from "../src/pr/next";
 import { CONTEXT_PACKS, contextPack, contextPacks } from "../src/quest/context";
 import { CONTEXT_LIMIT } from "../src/quest/hooks";

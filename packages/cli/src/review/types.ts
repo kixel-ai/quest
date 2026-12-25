@@ -1,14 +1,8 @@
 // The records a review keeps and reports, shared by every module that runs, saves, or prints one.
 
-import {
-	ASK_FIRST_GATES,
-	type AskFirst,
-	type FindingOutcome,
-	type Routing,
-	SEATS,
-	SIZES,
-	type Size,
-} from "@kixel-ai/quest-core";
+import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
+import type { Routing } from "@kixel-ai/quest-core/record";
+import { ASK_FIRST_GATES, type AskFirst, type FindingOutcome, SEATS } from "@kixel-ai/quest-core/reviews";
 import type { WriterComment } from "@kixel-ai/quest-github/review-trust";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import type { recorded } from "../telemetry/models-record";

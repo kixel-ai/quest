@@ -22,15 +22,14 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import {
 	type ManifestTask,
-	matches,
-	parseTaskResult,
-	parseToml,
-	type TaskResult,
 	WORKSPACE_LOCKS,
 	WORKSPACE_SHARED,
 	type WorkspaceKind,
 	workspaceRoot,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/manifest";
+import { matches } from "@kixel-ai/quest-core/paths";
+import { parseToml } from "@kixel-ai/quest-core/toml";
+import { parseTaskResult, type TaskResult } from "@kixel-ai/quest-protocol/task-cache";
 import { type DiskCache, diskCache } from "../sys/disk-cache";
 import { GitError, git } from "../sys/git";
 import { pathExecutable } from "../sys/program";

@@ -1,7 +1,7 @@
 // Defer new agents while memory is tight or every gate slot is taken.
 // Agents already running are never paused or stopped.
 import { setTimeout as sleep } from "node:timers/promises";
-import type { GateWaited, WaitReason } from "@kixel-ai/quest-core";
+import type { GateWaited, WaitReason } from "@kixel-ai/quest-core/host-metrics";
 import { hostCaller, isoTime, logHostRun } from "../telemetry/host-runs";
 import { type ProviderQuotaMap, readProviderQuota } from "../telemetry/provider-quota";
 import { hostMetricsConsent, warnHostMetrics } from "../telemetry/telemetry-config";

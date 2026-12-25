@@ -6,7 +6,8 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { contains } from "@kixel-ai/quest-cli/pr/land";
-import { holds, isQuest, type Repository } from "@kixel-ai/quest-core";
+import { holds, isQuest } from "@kixel-ai/quest-core/doc";
+import type { Repository } from "@kixel-ai/quest-core/forge";
 import { landedComment } from "@kixel-ai/quest-github/claims";
 import {
 	array,

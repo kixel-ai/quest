@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import type { HeldPull, HoldEnds, PullFiles } from "@kixel-ai/quest-core";
+import type { PullFiles } from "@kixel-ai/quest-core/forge";
+import type { HeldPull, HoldEnds } from "@kixel-ai/quest-core/hold";
 import type { GitHub } from "@kixel-ai/quest-github/client";
 import { fileTexts, openPullFiles } from "@kixel-ai/quest-github/files";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";

@@ -1,4 +1,5 @@
-import { type AlertUpload, INGEST, parseAlertEvents } from "@kixel-ai/quest-core";
+import { type AlertUpload, parseAlertEvents } from "@kixel-ai/quest-core/alerts";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import type { Sender } from "../auth";
 import { type Ingest, open } from "../endpoint";
 import { instant, type Rows } from "../rows";

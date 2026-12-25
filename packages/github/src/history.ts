@@ -1,5 +1,5 @@
 // A repository's commits and trees read from GitHub's REST API, for the files of a PR too large for its file lists.
-import type { Repository } from "@kixel-ai/quest-core";
+import type { Repository } from "@kixel-ai/quest-core/forge";
 import { array, type GitHubReader, object, repositoryPath, string } from "./client";
 
 const SHA = /^[a-f0-9]{40}$/i;

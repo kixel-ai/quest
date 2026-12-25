@@ -1,7 +1,14 @@
 // quest.toml: its schema, the problems a malformed one reports, and the tests and setup steps a run picks from it.
 import { expect, test } from "bun:test";
 
-import { autoMergeOptOut, type Manifest, parseQuestManifest, pickTasks, type TaskPick, unitMatches } from "../src";
+import {
+	autoMergeOptOut,
+	type Manifest,
+	parseQuestManifest,
+	pickTasks,
+	type TaskPick,
+	unitMatches,
+} from "../src/manifest";
 
 const manifest = (text: string): Manifest => {
 	const parsed = parseQuestManifest(text);

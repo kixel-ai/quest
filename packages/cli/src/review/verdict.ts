@@ -1,6 +1,6 @@
 // The reply schema a reviewer fills in, and the checks its verdict passes.
 
-import { ASK_FIRST_GATES, type AskFirst } from "@kixel-ai/quest-core";
+import { ASK_FIRST_GATES, type AskFirst } from "@kixel-ai/quest-core/reviews";
 import { type Security, securityFinding } from "@kixel-ai/quest-github/review-trust";
 import { type Infer, parse, type Schema, s, toJsonSchema } from "@kixel-ai/quest-protocol/schema";
 import { ReviewFailure, UnreviewedError } from "./errors";

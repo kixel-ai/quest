@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { pullView as pullViewed, schema } from "@kixel-ai/quest-core";
+import { pullView as pullViewed } from "@kixel-ai/quest-core/forge";
+import * as schema from "@kixel-ai/quest-protocol/schema";
 
 import type { GitHub } from "../src/client";
 import { pullView } from "../src/view";

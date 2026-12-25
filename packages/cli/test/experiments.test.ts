@@ -1,16 +1,15 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { parse, SIZES } from "@kixel-ai/quest-core/doc";
 import {
 	CLAUDE_ASK,
 	drawExperiment,
 	ENDED_EXPERIMENTS,
 	EXPERIMENTS,
 	type Experiment,
-	parse,
-	parseRouting,
-	SIZES,
 	WRITER_EXPERIMENTS,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/experiments";
+import { parseRouting } from "@kixel-ai/quest-core/record";
 import { HARNESSES } from "../src/review/harness";
 import { questWriters, WRITER_MODELS } from "../src/review/models";
 

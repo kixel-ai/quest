@@ -3,17 +3,11 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
-import {
-	FINDERS,
-	type Finder,
-	InputError,
-	type PullRequest,
-	QUERY_FORMATS,
-	type QueryFormat,
-	SIZES,
-	type Size,
-} from "@kixel-ai/quest-core";
+import { FINDERS, type Finder } from "@kixel-ai/quest-core/breakage";
+import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
+import { InputError, type PullRequest } from "@kixel-ai/quest-core/forge";
 import { GitHub } from "@kixel-ai/quest-github/client";
+import { QUERY_FORMATS, type QueryFormat } from "@kixel-ai/quest-protocol/query";
 import { Argument, Option } from "commander";
 import { currentRepository } from "../pr/claims";
 import { readWaits } from "../pr/waits";

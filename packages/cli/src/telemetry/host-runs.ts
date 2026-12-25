@@ -1,5 +1,6 @@
 // This host's log of gated runs and agent admission waits, for host metrics uploads.
-import { HOST_HARNESSES, type HostAdmitWait, type HostGateRun, isPackageUnitName } from "@kixel-ai/quest-core";
+import { HOST_HARNESSES, type HostAdmitWait, type HostGateRun } from "@kixel-ai/quest-core/host-metrics";
+import { isPackageUnitName } from "@kixel-ai/quest-protocol/unit-name";
 import { appendLog, logDirectory } from "../pr/waits";
 import { GitError, git } from "../sys/git";
 import { callingSession, envSessions } from "../sys/session";

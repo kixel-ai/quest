@@ -17,16 +17,16 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readJunit } from "@kixel-ai/quest-core/ci-reports";
+import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 import {
 	parseTaskLookup,
 	parseTaskUpload,
-	REFERENCE_LINE,
-	readJunit,
 	type TaskResult,
 	type TaskUnit,
 	type TaskVisibility,
-	unitNameSegment,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-protocol/task-cache";
+import { unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
 import { waitFor } from "@kixel-ai/quest-test-support/stubs";
 import { resolveBase } from "../src/ci/changed";
 import { DEV_SHELL_ENV_SCHEMA_VERSION, nixSystem } from "../src/ci/task-cache";

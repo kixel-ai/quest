@@ -2,7 +2,8 @@
 // It reads no files, environment, or processes; the caller supplies `fetch`, the token, and the clock.
 
 import { createHash } from "node:crypto";
-import { type HoldEnds, type LandingReceipt, type Method, Refusal, type Repository } from "@kixel-ai/quest-core";
+import { type LandingReceipt, type Method, Refusal, type Repository } from "@kixel-ai/quest-core/forge";
+import type { HoldEnds } from "@kixel-ai/quest-core/hold";
 import { enabledHead } from "./activity";
 import { Unreadable } from "./artifact";
 import { cancelled, currentContexts, latestContexts, type RollupContext, type WorkflowRun } from "./checks";

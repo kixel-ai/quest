@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseRouting } from "@kixel-ai/quest-core";
+import { parseRouting } from "@kixel-ai/quest-core/record";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { runsFromCheckout, runsFromHead } from "../src/ci/own-build";
 import { baseInstructions } from "../src/review/instructions";

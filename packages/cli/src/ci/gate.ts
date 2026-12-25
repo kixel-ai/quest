@@ -15,7 +15,9 @@ import {
 import { availableParallelism, cpus, freemem, hostname, totalmem } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { type GateWaited, isCommandName, programName, UNMEASURED, unwrap, type WaitReason } from "@kixel-ai/quest-core";
+import { isCommandName } from "@kixel-ai/quest-core/command";
+import { type GateWaited, UNMEASURED, type WaitReason } from "@kixel-ai/quest-core/host-metrics";
+import { programName, unwrap } from "@kixel-ai/quest-core/wrappers";
 import { logWait } from "../pr/waits";
 import { cancelled, type Interrupts, interrupts } from "../sys/interrupt";
 import { envSessions } from "../sys/session";

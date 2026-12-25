@@ -1,17 +1,16 @@
 // Reading who holds a PR: its `quest:*` labels, the events that added them, and a draft its starter still holds.
 // Taking and releasing holds stays in the CLI.
+
+import type { HoldFact, PullRequest, StarterHold } from "@kixel-ai/quest-core/forge";
 import {
 	ACTIVE_LABEL,
 	AWAITING_PICK_LABEL,
 	type HeldPull,
 	type HoldEnds,
-	type HoldFact,
-	handedBack,
 	isHoldLabel,
 	latestHold,
-	type PullRequest,
-	type StarterHold,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/hold";
+import { handedBack } from "@kixel-ai/quest-core/pr-body";
 import { eachPull } from "./batch";
 import {
 	array,
