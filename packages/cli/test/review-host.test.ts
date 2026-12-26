@@ -1,13 +1,10 @@
-// `quest review --reviewers`, as a reviewer host reads it.
+// Which reviewers a host can run, as `quest admit --probe` reads it.
 
 import { afterEach, expect } from "bun:test";
 import { dirname, join } from "node:path";
-import { SIZES } from "@kixel-ai/quest-core/doc";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
-import { REVIEW_HARNESSES } from "../src/review/harness";
 import { cachedReadiness, READINESS_TTL_MS } from "../src/review/host";
-import { REVIEWS } from "../src/review/models";
-import { fakes, only, quest, type Setup, setup } from "./review-fakes";
+import { fakes, inProcess, only, type Setup, setup } from "./review-fakes";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -33,11 +30,12 @@ function offline(...names: string[]): { s: Setup; home: string; fetched: string[
 
 fakes("Codex is ready only once its sandbox starts a command and denies it a write, on every OS", async () => {
 	const { s } = offline("codex");
+	let now = 0;
 	const codex = async () => {
-		const run = await quest("--root", s.repo, "review", "--reviewers", "--json");
-		return JSON.parse(run.stdout).harnesses.find((each: { harness: string }) => each.harness === "codex");
+		now += READINESS_TTL_MS;
+		return (await cachedReadiness(process.env, { now, transport: inProcess })).codex;
 	};
-	expect(await codex()).toEqual({ harness: "codex", state: "ready" });
+	expect(await codex()).toEqual({ state: "ready" });
 	// One start and one denied write, not a second pair of its own.
 	expect(s.probes().map((call) => call.argv.at(-1))).toEqual(["exit 0", "echo written>probe"]);
 	for (const [sandbox, error] of [
@@ -45,7 +43,7 @@ fakes("Codex is ready only once its sandbox starts a command and denies it a wri
 		["open", "let a read-only command write"],
 	] as const) {
 		stubEnv("FAKE_SANDBOX", sandbox);
-		expect(await codex()).toEqual({ harness: "codex", state: "unsupported", error: expect.stringContaining(error) });
+		expect(await codex()).toEqual({ state: "unsupported", error: expect.stringContaining(error) });
 	}
 });
 
@@ -53,7 +51,7 @@ fakes("a probe reuses one readiness check for its environment until it ages out,
 	const env = { XDG_STATE_HOME: join(dirname(setup().repo), "state"), PATH: "/bin" };
 	const checks: string[] = [];
 	let failing = true;
-	const check: Parameters<typeof cachedReadiness>[2] = async (harness) => {
+	const check: NonNullable<Parameters<typeof cachedReadiness>[1]>["checked"] = async (harness) => {
 		checks.push(harness);
 		if (harness === "claude" && failing) throw new Error("disk full");
 		return harness === "codex" ? { harness, state: "unsupported", error: "no\n sandbox" } : { harness, state: "ready" };
@@ -62,7 +60,7 @@ fakes("a probe reuses one readiness check for its environment until it ages out,
 		claude: { state: "unavailable", error: "disk full" },
 		codex: { state: "unsupported", error: "no sandbox" },
 	};
-	const read = (over: NodeJS.ProcessEnv, now: number) => cachedReadiness({ ...env, ...over }, now, check);
+	const read = (over: NodeJS.ProcessEnv, now: number) => cachedReadiness({ ...env, ...over }, { now, checked: check });
 	expect(await read({}, 0)).toEqual(found);
 	// A failure may be over by the next probe, so it is not kept.
 	failing = false;
@@ -80,36 +78,22 @@ fakes("a probe reuses one readiness check for its environment until it ages out,
 	expect(checks).toHaveLength(6);
 });
 
-fakes("--reviewers lists every level's reviewers and whether each harness can run, with no model call", async () => {
+fakes("readiness tells a missing CLI from a logged-out one, with no model call", async () => {
 	const { s, fetched } = offline("claude");
 	// A gateway's credential stands in for a login, not for the CLI.
 	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
 	stubEnv("CODEX_API_KEY", "gateway-key");
-	const run = await quest("--root", s.repo, "review", "--reviewers", "--json");
-	expect(run.stderr).toBe("");
-	expect(run.code).toBe(0);
-	const { reviewers, harnesses } = JSON.parse(run.stdout);
-	const named = SIZES.flatMap((level) => REVIEWS[level].models.map((e) => `${e.harness} ${e.model} ${e.effort}`));
-	expect(
-		reviewers.map((e: { harness: string; model: string; effort: string }) => `${e.harness} ${e.model} ${e.effort}`),
-	).toEqual([...new Set(named)]);
-	expect(harnesses.map((h: { harness: string }) => h.harness)).toEqual([...REVIEW_HARNESSES]);
-	expect(harnesses).toEqual([
-		{ harness: "claude", state: "ready" },
-		{ harness: "codex", state: "missing", error: expect.stringContaining("codex") },
-	]);
+	expect(await cachedReadiness(process.env, { now: 0, transport: inProcess })).toEqual({
+		claude: { state: "ready" },
+		codex: { state: "missing", error: expect.stringContaining("codex") },
+	});
 	// Only the login check ran.
 	expect(s.calls().map((call) => call.argv.slice(0, 2))).toEqual([["auth", "status"]]);
 	expect(fetched).toEqual([]);
 
 	stubEnv("FAKE_LOGGED_OUT", "1");
-	const out = await quest("--root", s.repo, "review", "--reviewers");
-	expect(out.code).toBe(0);
-	expect(out.stdout).toContain(
-		"harness claude logged-out claude is not logged in to its default profile (CLAUDE_CONFIG_DIR is unset); run `claude auth login`\n",
-	);
-
-	const extra = await quest("--root", s.repo, "review", "--reviewers", "--harness", "claude");
-	expect(extra.code).toBe(2);
-	expect(extra.stderr).toBe("error: --reviewers runs no reviewer, so it takes only --json\n");
+	expect((await cachedReadiness(process.env, { now: READINESS_TTL_MS, transport: inProcess })).claude).toEqual({
+		state: "logged-out",
+		error: "claude is not logged in to its default profile (CLAUDE_CONFIG_DIR is unset); run `claude auth login`",
+	});
 });

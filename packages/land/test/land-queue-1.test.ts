@@ -13,7 +13,8 @@ import { parseQueue, type QueueEvent } from "@kixel-ai/quest-protocol/queue";
 import { databaseId, type Pull } from "@kixel-ai/quest-test-support/github";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { queueReporter } from "../src/land-events";
-import { authenticatedRead } from "../src/land-git";
+import { authenticatedRead, cachedToken, pinBase, pushTokens } from "../src/land-git";
+import { deleteRef, push } from "../src/land-head";
 import { Forge, git, members, questOnPath, queued, queueSetup, report, shown } from "./land-shared";
 
 questOnPath();
@@ -32,7 +33,7 @@ function privateGit(expected?: string): { seen: string; reject: string } {
 		`#!/bin/sh
 kind=; remote=
 for arg do
- case "$arg" in fetch|ls-remote) kind=$arg;; https://github.com/*) remote=$arg;; esac
+ case "$arg" in fetch|ls-remote|push) kind=$arg;; https://github.com/*) remote=$arg;; esac
 done
 if [ -n "$kind" ]; then
  if [ -n "$remote" ]; then
@@ -42,7 +43,7 @@ if [ -n "$kind" ]; then
   hash=$(printf '%s' "$GIT_CONFIG_VALUE_2" | sha256sum); hash=\${hash%% *}
   printf '%s %s\\n' "$kind" "$hash" >> '${seen}'
   if { [ -n '${expectedHash}' ] && [ "$hash" != '${expectedHash}' ]; } || [ -e '${reject}' ]; then
-   rm -f '${reject}'; printf 'fatal: requested URL returned error: 401\\n' >&2; exit 128
+   rm -f '${reject}'; printf "fatal: could not read Username for 'https://github.com': terminal prompts disabled\\n" >&2; exit 128
   fi
  else
   [ -z "\${GIT_CONFIG_VALUE_2-}" ] || { printf 'credential leaked into a local fetch' >&2; exit 128; }
@@ -81,6 +82,74 @@ describe("private repository reads", () => {
 		);
 		expect(minted).toBe(3);
 		await expect(read(root, ["fetch", "file:///local/repository", "main"])).rejects.toThrow("GitHub HTTPS");
+	});
+
+	test("pushes share one token per grant, and replace one that expired or that GitHub refused", async () => {
+		const forge = new Forge();
+		const root = forge.clone();
+		const transport = privateGit();
+		let clock = 0;
+		const minted: string[] = [];
+		const token = pushTokens(
+			async (workflows) => {
+				minted.push(`${workflows ? "workflow" : "push"}-${minted.length + 1}`);
+				return minted.at(-1)!;
+			},
+			() => clock,
+		);
+		const github = new GitHub(await forge.deps());
+		const remote = "https://github.com/upstream/project.git";
+		const main = forge.main();
+		const send = (ref: string, workflows = false) =>
+			push(github, root, { remote, from: main, to: main, ref: `refs/heads/${ref}`, lease: "", workflows, token });
+		const sent = await Promise.all([send("a"), send("b"), send("c", true), send("d", true)]);
+		expect(sent.map(({ status }) => status)).toEqual([0, 0, 0, 0]);
+		expect(minted).toEqual(["push-1", "workflow-2"]);
+		// A refused deletion and a refused push each go again at once, on a new token.
+		writeFileSync(transport.reject, "reject once");
+		await deleteRef(root, remote, "refs/heads/a", main, token);
+		expect(minted.slice(2)).toEqual(["push-3"]);
+		writeFileSync(transport.reject, "reject once");
+		expect((await send("a", true)).status).toBe(0);
+		expect(minted.slice(3)).toEqual(["workflow-4"]);
+		await deleteRef(root, remote, "refs/heads/b", main, token);
+		expect(minted).toHaveLength(4);
+		clock += 50 * 60_000;
+		await deleteRef(root, remote, "refs/heads/c", main, token);
+		expect(minted.slice(4)).toEqual(["push-5"]);
+	});
+
+	test("a late refusal of a replaced token keeps the new one, and a failed mint is tried again", async () => {
+		let mints = 0;
+		const cached = cachedToken(async () => {
+			if (++mints === 1) throw new Error("GitHub is down");
+			return `token-${mints}`;
+		});
+		await expect(cached.token()).rejects.toThrow("GitHub is down");
+		const old = await cached.token();
+		cached.invalidate(old);
+		const next = await cached.token();
+		cached.invalidate(old);
+		expect([old, next, await cached.token()]).toEqual(["token-2", "token-3", "token-3"]);
+	});
+
+	test("a pinned base makes the next fetch of a bare commit download only what changed", () => {
+		const forge = new Forge();
+		for (let index = 0; index < 5; index++) forge.advance({ [`old-${index}.txt`]: `${index}\n` });
+		const root = tempDir();
+		git(root, "init", "--quiet", "--bare");
+		forge.configure(root);
+		const fetch = () => {
+			git(root, "fetch", "--quiet", "--no-tags", "https://github.com/upstream/project.git", forge.main());
+			const counts = git(root, "count-objects", "-v");
+			return Number(/^count: (\d+)$/m.exec(counts)![1]) + Number(/^in-pack: (\d+)$/m.exec(counts)![1]);
+		};
+		const first = fetch();
+		pinBase(root, "release/1.x", forge.main());
+		expect(git(root, "rev-parse", "refs/quest/base/release/1.x")).toBe(forge.main());
+		forge.advance({ "new.txt": "new\n" });
+		// One commit, its root tree, and its file.
+		expect(fetch() - first).toBe(3);
 	});
 });
 

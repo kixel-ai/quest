@@ -1,7 +1,14 @@
 import { expect, test } from "bun:test";
 import { TODAY } from "@kixel-ai/quest-test-support/today";
 import { type Doc, parse } from "../src/doc";
-import { handBackItems, handBackWaits, handedBack, withoutHandBack } from "../src/pr-body";
+import {
+	handBackItems,
+	handBackWaits,
+	handedBack,
+	openMaintainerWaits,
+	questItems,
+	withoutHandBack,
+} from "../src/pr-body";
 import { check } from "../src/rules";
 import { gating, unblocked, waiting } from "../src/unblocked";
 import { onMaintainer, readWait, standingWaits, waitLine } from "../src/waiting";
@@ -368,7 +375,7 @@ test("withoutHandBack keeps fenced examples and drops fenced text inside a hand-
 	);
 });
 
-test("a draft's hand-back items are the maintainer's unless a Waiting item names its party, after any task checkbox", () => {
+test("a draft's hand-back items are the maintainer's unless a Waiting item names its party, and one checked off is settled", () => {
 	expect(
 		handBackWaits(
 			"Work.\n\n## Waiting\n\n- Codex: out of quota until 15:00 UTC.\n- pick a name,\n  either one.\n" +
@@ -379,9 +386,12 @@ test("a draft's hand-back items are the maintainer's unless a Waiting item names
 		{ line: 5, party: "Codex", kind: "prose", text: "out of quota until 15:00 UTC." },
 		{ line: 6, party: "Maintainer", kind: "prose", text: "pick a name, either one." },
 		{ line: 8, party: "Maintainer", kind: "prose", text: "approve the account." },
-		{ line: 9, party: "moq-dev/moq", kind: "prose", text: "a release." },
 		{ line: 17, party: "Maintainer", kind: "prose", text: "Pick foo or bar." },
 	]);
+	const settled = "## Waiting\n\n- [x] Maintainer: keep x?\n- [ ] acme/vendor: releases 2.0.\n";
+	expect(openMaintainerWaits(settled)).toEqual([]);
+	expect(questItems(settled, "Waiting")).toEqual({ items: ["- acme/vendor: releases 2.0."], problems: [] });
+	expect(handBackWaits("## Waiting\n\n- [x] Maintainer: keep x?\n")).toEqual([]);
 });
 
 test("a draft's hand-back item keeps nested headings and the body's reference definitions, and drops raw HTML", () => {

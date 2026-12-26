@@ -1,4 +1,4 @@
-// `cli_auto_enqueue`: what `quest ready` lands with nobody picking it.
+// `cli_auto_enqueue`: what `quest pr ready` lands with nobody picking it.
 import { expect, test } from "bun:test";
 import type { Status } from "@kixel-ai/quest-core/forge";
 import type { ChangedFile, EnqueueFacts } from "@kixel-ai/quest-core/pr-policy";
@@ -78,7 +78,7 @@ test.each<[string, Given]>([
 	["one whose last pick failed in the queue", { checks: { failing: [check("quest queue", false)] } }],
 	[
 		"one the queue dropped for a cause since fixed",
-		{ status: { landingStopped: { reason: "failed_checks", actor: "queue", at: AT } } },
+		{ status: { landingStopped: { reason: "failed_checks", actor: "queue", at: AT, answered: false } } },
 	],
 	["a settled add-only plan", { ...untracked, routine: "plan" }],
 	[
@@ -125,7 +125,11 @@ test.each<[string, Given, string]>([
 	["a conflict", { status: { mergeable: "conflicting" } }, "conflicting"],
 	["mergeability not computed", { status: { mergeable: "unknown" } }, "unknown"],
 	["a failed optional check", { checks: { failing: [check("CI", false)] } }, "checks failed: CI"],
-	["a manual dequeue", { status: { landingStopped: { reason: "manual", actor: "writer", at: AT } } }, "took it out"],
+	[
+		"a manual dequeue",
+		{ status: { landingStopped: { reason: "manual", actor: "writer", at: AT, answered: false } } },
+		"took it out",
+	],
 	["no review", { status: { reviewRecord: null } }, "no passing quest review"],
 	[
 		"a review of another commit",
@@ -222,15 +226,18 @@ async function landing({
 			return Response.json({
 				data: { repository: { object: { statusCheckRollup: { contexts: page([]) } } } },
 			});
-		if (query.includes("query FileTexts("))
+		if (query.includes("query FileTexts(")) {
+			const texts: Record<string, string | null> = {
+				"main:quest.toml": manifest,
+				"main:ci/quest.toml": '[tests.a]\ntier = "pr"\nrun = "a"\n',
+				"main:quest/m0/example.md": "# [S] Example\n",
+			};
+			const blob = (at: string) => (texts[at] == null ? null : { text: texts[at], isTruncated: false });
+			const { owner: _owner, repo: _repo, ...files } = variables as Record<string, string>;
 			return Response.json({
-				data: {
-					repository: {
-						f0: manifest === null ? null : { text: manifest, isTruncated: false },
-						f1: { text: "# [S] Example\n", isTruncated: false },
-					},
-				},
+				data: { repository: Object.fromEntries(Object.entries(files).map(([name, at]) => [name, blob(at)])) },
 			});
+		}
 		if (query.includes("query LandingState("))
 			return Response.json({
 				data: { node: { headRefOid: A, merged: false, mergeQueueEntry: null, autoMergeRequest: null } },
@@ -270,7 +277,13 @@ test("lands a clean quest PR through the base's merge queue, recording the pick"
 	expect(picks).toEqual([`example/project ${A}`]);
 });
 
+test("lands on a base whose manifest includes another, read too", async () => {
+	const { result } = await landing({ manifest: '[repo]\ninclude = ["ci/quest.toml"]\n' });
+	expect(result).toMatchObject({ outcome: "queued" });
+});
+
 test.each([
+	["a base that includes a manifest it lacks", { manifest: '[repo]\ninclude = ["gone/quest.toml"]\n' }, "no such file"],
 	["a reader", { push: false }, "cannot push"],
 	["the PR's own build", { own: true }, "installed quest"],
 	["a base that opts out", { manifest: "[repo]\nauto_merge = false\n" }, "auto_merge = false"],

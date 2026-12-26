@@ -1,22 +1,21 @@
 ---
 description: Use to orchestrate a repository's quest work in a loop, starting ready quests, advancing open PRs, and settling waits. Not for a single quest or PR.
-guide: Deletion, Coordination, Rotation, Merge picks, Contributors, Questions, Summaries
+guide: Deletion, Coordination, Merge picks, Contributors, Questions, Summaries
 skills: grill, merge
 ---
 
 Orchestrate ready quests, open PRs, and waits in a loop until only user decisions remain. `afk` or `afk soon` runs under `/quest-afk`; `resume` runs `quest loop --take` and continues what it prints (under `/quest-afk` only if `afk` is set), reading each delegate's thread once; other args filter only which quests start (`prs` starts none). Never triage GitHub issues (`/quest-import`).
 
-At startup run standalone `quest records route --role coordinating`, the only routing you record for yourself. Coordinate at `medium` effort, preferably on Claude.
+At startup run standalone `quest records route --role coordinating`, the only routing you record for yourself.
 
-Each round, fast-forward a clean default branch (reloading changed rules or skills), run `quest next --json` (`--afk` under `/quest-afk`), and work its actions in order, never re-deriving them from `quest pr list`, `quest status`, or `quest waiting`. Own every writer PR it lists, whoever opened it. Settle each `judge` question before acting. Without write access, advance only your own fork PRs. Dispatch code reviews and checks in the background, and never delegate `/quest-merge` or PR watching.
+Each round, fast-forward a clean default branch (reloading changed rules or skills), run `quest next --json` (`--afk` under `/quest-afk`), and work its actions in order, never re-deriving them from `quest pr list`, `quest pr status`, or `quest waiting`. Own every writer PR it lists, whoever opened it. Settle each `judge` question before acting. Without write access, advance only your own fork PRs. Dispatch code reviews and checks in the background, and never delegate `/quest-merge` or PR watching.
 
-- **`rotate`**: follow Rotation, starting the fresh session at `medium` effort.
 - **`merge_candidate`**: auto-merge per Merge picks.
 - **`dispatch_iterate`**: `/quest-iterate`, unasked, on `models[0]`. On `stale_blocked_draft`, run `quest pr park <pr>` instead, treating a refusal as `ask_human`. On `caused_by` and `landing_stopped`, follow Merge picks.
 - **`dispatch_review`**: `/quest-review`, unasked, read-only on a contributor's PR.
 - **`ask_human`**: read current comments (`quest pr view <pr>`), then ask and dispatch the answer. Grill on `quest-plan/*` and `quest-import/*` PRs. On `review_stall`, ask whether to change approach, accept the findings, or drop the PR, and post the answer as a PR comment before dispatching. On `decisions_pending`, ask each `## Review` item lacking a `Maintainer:` entry, and record a kept one there without a dispatch. Skip an original that an open replacement `Supersedes:`.
-- **`dispatch_start`**: `/quest-start` on the first runnable `models` entry (`--cleared` when `cleared`), naming overlapping PRs in the brief. Skip a `localHostMismatch` unless a linked host runs it. Open the brief with the entry's own `routeCommand`, adding `--passed <entry>=<reason>` for each entry skipped. If every entry fails before any work, run `quest start --release <quest>` and report once.
-- **`wait`**: only settle its `judge`. Continue a starter-held draft your own finished delegate left, briefing `--takeover`, and ask before you take over another's stale hold or claim.
+- **`dispatch_start`**: `/quest-start` on the first runnable `models` entry (`--cleared` when `cleared`), naming overlapping PRs in the brief. Skip a `localHostMismatch` unless a linked host runs it. Open the brief with the entry's own `routeCommand`, adding `--passed <entry>=<reason>` for each entry skipped. If every entry fails before any work, run `quest start --abort <quest>` and report once.
+- **`wait`**: only settle its `judge`. Continue a starter-held draft your own finished delegate left, briefing `--takeover=starter`, and ask before you take over another's stale hold or claim.
 
 Judge questions:
 
@@ -25,4 +24,4 @@ Judge questions:
 
 Apply quest-wait answers (`Decided <date> (maintainer, /quest-run): ...` in the Plan) in one `quest-run/<slug>` PR, and delegate nontrivial scoping on `quest models M` in a `quest-plan/<slug>` PR.
 
-End each round with `quest loop --save`, and the loop with `--clear`. On harnesses that wake you, end the turn while tasks or answers are pending. When idle except for held questions, run one `quest wait --land <pr...>` for queued and armed PRs, and `quest wait` for pending checks. Stop only when nothing is actionable or landing. The user can say `"decisions"` (ask now), `"finish up"` (`/quest-finish`), `"afk"`, or `"back"`.
+End each round with `quest loop --save`, and the loop with `--clear` (reread `quest loop` after a compaction; a refused save means another session owns the loop: stop, or ask whether to `--take` it if this one never owned it). On harnesses that wake you, end the turn while tasks or answers are pending. When idle except for held questions, run one `quest wait land <pr...>` for queued and armed PRs, and `quest wait pr <pr>` for pending checks. Stop only when nothing is actionable or landing. The user can say `"decisions"` (ask now), `"finish up"` (`/quest-finish`), `"afk"`, or `"back"`.

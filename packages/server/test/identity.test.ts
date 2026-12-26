@@ -47,6 +47,7 @@ const resolve = async (name: string, installation: number) => {
 /** The culprit PRs the server read from GitHub, as `repositoryId#number`; each reads as closed unmerged. */
 const culpritReads: string[] = [];
 let culprits: ReturnType<typeof lookups>;
+let repositories: ReturnType<typeof tracker>;
 let breakages: Breakages;
 
 beforeAll(async () => {
@@ -55,6 +56,13 @@ beforeAll(async () => {
 		culpritReads.push(`${repository}#${number}`);
 		return { number, merged_at: null, body: "" };
 	});
+	repositories = tracker(
+		db,
+		listing,
+		["kq"],
+		() => clock,
+		async () => {},
+	);
 	breakages = breakageSync(db, () => void culprits.schedule());
 	api = Bun.serve({
 		port: 0,
@@ -64,19 +72,16 @@ beforeAll(async () => {
 			ingest: {
 				db,
 				tokens: ingestTokens(`host:42@laptop=${createHash("sha256").update("host").digest("hex")}`),
+				canPush: async () => true,
 				oidc: null,
 				now: () => clock,
 			},
 			webhook: {
 				db,
 				secret: "secret",
-				seed: tracker(
-					db,
-					listing,
-					["kq"],
-					() => clock,
-					async () => {},
-				).seed,
+				owners: ["kq"],
+				admitted: repositories.admitted,
+				seed: repositories.seed,
 				resolve,
 				tagCommit: async () => {
 					throw new Error("unexpected release");
@@ -802,6 +807,27 @@ test("a reference waits for its repository's evidence, then is admitted once; an
 		"pull_request",
 		merged([ID.outsideFix, "outside/fix"], 22, "- kq/b#9 - wrong (found by check)", now - DAY, now),
 	);
+	expect(await rows(db, `SELECT number FROM pulls WHERE repository_id = ${ID.outsideFix}`)).toEqual([]);
+	expect(await rows(db, "SELECT state FROM v_breakage_references WHERE fix = 22")).toEqual([]);
+	// Nor does one stored before its delivery was dropped.
+	await insert(db, "repository_names", [
+		{ repository_id: ID.outsideFix, name: "outside/fix", at: iso(now - 2 * DAY), source: "seed", created_at: null },
+	]);
+	await insert(db, "breakage_reports", [
+		{
+			repository: "kq/b",
+			repository_id: 0,
+			incident: "",
+			sender: 0,
+			fix_repository: "outside/fix",
+			fix_repository_id: ID.outsideFix,
+			fix: 22,
+			culprit: 9,
+			found: "check",
+			at: iso(now - DAY),
+			named_at: iso(now),
+		},
+	]);
 	expect(await rows(db, "SELECT state FROM v_breakage_references WHERE fix = 22")).toEqual([{ state: "excluded" }]);
 	expect(await rows(db, "SELECT count() AS n FROM v_breakages WHERE fix = 22")).toEqual([{ n: 0 }]);
 	expect(await rows(db, "SELECT count() AS n FROM v_pr_cost WHERE fix_cost > 0 AND number = 9")).toEqual([{ n: 0 }]);

@@ -18,8 +18,8 @@ it barely uses.
 Arguments, working directory, environment, terminal streams, and the exit
 status pass through. Quest never loads the working directory's `.env` files, as
 Bun otherwise would, so a repository's `.env.development` cannot override the
-variables a gated build was given. This repository's `just check` and
-`just test` run through the gate.
+variables a gated build was given. [`quest test`](ci.md) gates each of its tasks
+itself, so `just check` and `just test` need no gate around them.
 
 A nested gate, inside an already admitted command, runs at once.
 
@@ -49,7 +49,9 @@ come, first served, once all hold:
 - **Memory is available** for one command, 4 GiB or a quarter of a smaller
   host's memory, on top of as much for each command waiting ahead and a share for
   each admitted in the last minute, whose memory may not show yet, shrinking to
-  nothing over that minute. On macOS, a command
+  nothing over that minute. A `phase = "fast"` test or a small JavaScript suite with
+  at most 16 test files in [`quest test`](ci.md) counts for 1 GiB instead. Cargo
+  workspace tasks and tasks using the `mbx` cache keep the full reservation. On macOS, a command
   starts beside nothing else whatever memory reads, since macOS keeps little
   free and compresses or swaps instead.
 - **The CPUs are not saturated**, whatever saturates them, such as builds inside
@@ -166,7 +168,7 @@ pressure to ease (`load`). With host metrics enabled, the gate also uploads the 
 
 ## Admit agents
 
-`quest gate admit --probe` prints a read-only JSON snapshot without reserving a
+`quest admit --probe` prints a read-only JSON snapshot without reserving a
 slot or waiting. It reports `os`, `arch`, `nix` (on PATH outside Windows),
 `pending` agents and `memory` in bytes (`total` usable, `available`, per-agent
 `need`, and `headroom`, which is `available` minus what pending agents still
@@ -180,13 +182,13 @@ ready). `quest gate status` prints the same snapshot, whose fields
 `quest schema gate status` prints.
 
 `reviewers` says whether each reviewing CLI (`claude`, `codex`) can run
-there, by the checks behind `quest review --reviewers`, with no model call: a
+there, by the checks a round makes before its first turn, with no model call: a
 `state` of `ready`, `missing`, `logged-out`, `unsupported` (this host cannot
 confine it, such as when Codex's sandbox starts no command), or `unavailable`,
 with an `error` for all but `ready`. A check is reused for five minutes, kept
 under `$XDG_STATE_HOME/quest/readiness` by the environment that decides it, so an
 SSH session and a desktop one never answer for each other. A CLI that does not
-answer within 15 seconds is `unavailable`, which is never kept. Run `quest review --reviewers` to
+answer within 15 seconds is `unavailable`, which is never kept. Delete that directory to
 check again at once.
 
 When fresh local provider quota readings exist, `--probe` also includes an
@@ -201,7 +203,7 @@ accepts Codex and Claude tasks. External host tooling writes
 Missing, unreadable, malformed, stale (`updatedAt` older than 30 minutes), or
 expired (`resetsAt` in the past) snapshots are treated as unknown and omitted.
 
-`quest gate admit --rank <file>`, or `-` for stdin, ranks probes you gathered as
+`quest admit --rank <file>`, or `-` for stdin, ranks probes you gathered as
 [`quest next --hosts`](pull-requests.md#choose-a-host) does, for a dispatch that
 command did not list. It reads this JSON and prints that `fleet`:
 
@@ -217,12 +219,12 @@ command did not list. It reads this JSON and prints that `fleet`:
 `quest unblocked --json` prints it, and `action` is `dispatch_start` or
 `dispatch_iterate`. Only `hosts`, `arm`, and `cohort` may be left out.
 
-Before dispatch, run `quest gate admit --try` on the target host. On busy
-(exit 3), leave one `quest gate admit` waiting in the background there while
+Before dispatch, run `quest admit --try` on the target host. On busy
+(exit 3), leave one `quest admit` waiting in the background there while
 other work continues. Each success admits one dispatch, which stays `pending` for
 five minutes, about as long as an agent takes to start its first build, and
 reserves one command's memory that shrinks linearly to nothing over them.
 Admission waits for the CPUs not to be saturated, a free gate slot, and one
 command's memory on top of those reservations; on macOS, with no agent pending,
 it skips the memory check. Running agents continue and their builds queue independently. Use
-`quest gate -- admit` to run an executable named `admit`, and likewise `status`.
+`quest gate -- status` to run an executable named `status`.

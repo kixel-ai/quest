@@ -5,10 +5,74 @@ import { landed } from "@kixel-ai/quest-core/claim";
 import { retireBranch } from "@kixel-ai/quest-core/doc";
 import type { Claim, ClaimSource, ClaimSources, Holdings, OpenPull, Repository } from "@kixel-ai/quest-core/forge";
 import { handedBack } from "@kixel-ai/quest-core/pr-body";
+import { eachPull } from "./batch";
 import { array, type GitHubReader, METADATA_TTL, type ObjectValue, object, repositoryPath, string } from "./client";
 import { QUEUE_CHECK } from "./land";
 import { login } from "./online-review";
 import { permission } from "./permission";
+
+/** What {@link openPull} reads of a PR, and its author. */
+const OPEN_FIELDS = `number url headRefName baseRefName headRefOid headRepository { nameWithOwner }
+isDraft createdAt updatedAt body author { __typename login }`;
+
+/** A PR node of {@link OPEN_FIELDS}. */
+function openPull(row: ObjectValue): OpenPull {
+	const body = row.body === "" ? "" : string(row.body);
+	return {
+		number: Number(row.number),
+		url: string(row.url),
+		branch: string(row.headRefName),
+		base: string(row.baseRefName),
+		head: row.headRepository === null ? null : string(object(row.headRepository).nameWithOwner),
+		sha: string(row.headRefOid),
+		draft: row.isDraft === true,
+		created: Date.parse(string(row.createdAt)),
+		updated: Date.parse(string(row.updatedAt)),
+		handedBack: handedBack(body),
+		body,
+	};
+}
+
+/** The PRs `numbers` name in `repository` that are open. */
+export async function namedPullRequests(
+	github: GitHubReader,
+	repository: Repository,
+	numbers: readonly number[],
+): Promise<OpenPull[]> {
+	const rows = await eachPull(
+		github,
+		numbers.map((number) => ({ ...repository, number })),
+		{ operation: "NamedPulls", select: () => `{ state ${OPEN_FIELDS} }` },
+	);
+	return rows.filter((row) => row.state === "OPEN").map(openPull);
+}
+
+/** The numbers of the open PRs from a branch of `repository` that starts with `prefix` and ends with `suffix`. */
+export async function pullsBetween(
+	github: GitHubReader,
+	repository: Repository,
+	prefix: string,
+	suffix: string,
+): Promise<number[]> {
+	const found: number[] = [];
+	for await (const ref of pages(async (after) => {
+		const data = await github.graphql(
+			`query BranchPulls($owner:String!, $repo:String!, $prefix:String!, $suffix:String!, $after:String) {
+			repository(owner:$owner, name:$repo) {
+				refs(refPrefix:$prefix, query:$suffix, first:100, after:$after) {
+					pageInfo { hasNextPage endCursor }
+					nodes { name associatedPullRequests(states:OPEN, first:10) { nodes { number } } }
+				}
+			}
+		}`,
+			{ ...repository, prefix: `refs/heads/${prefix}`, suffix, after },
+		);
+		return object(data.repository).refs;
+	}))
+		if (string(ref.name).endsWith(suffix))
+			found.push(...array(object(ref.associatedPullRequests).nodes).map(({ number }) => Number(number)));
+	return found;
+}
 
 /** Every open PR in `repository`, from any head repository. */
 export async function openPullRequests(github: GitHubReader, repository: Repository): Promise<OpenPull[]> {
@@ -27,10 +91,7 @@ async function authored(
 			repository(owner:$owner, name:$repo) {
 				pullRequests(states:OPEN, first:100, after:$after) {
 					pageInfo { hasNextPage endCursor }
-					nodes {
-						number url headRefName baseRefName headRefOid headRepository { nameWithOwner }
-						isDraft createdAt updatedAt body author { __typename login }
-					}
+					nodes { ${OPEN_FIELDS} }
 				}
 			}
 		}`,
@@ -38,21 +99,7 @@ async function authored(
 		);
 		return object(data.repository).pullRequests;
 	})) {
-		const body = row.body === "" ? "" : string(row.body);
-		const pull = {
-			number: Number(row.number),
-			url: string(row.url),
-			branch: string(row.headRefName),
-			base: string(row.baseRefName),
-			head: row.headRepository === null ? null : string(object(row.headRepository).nameWithOwner),
-			sha: string(row.headRefOid),
-			draft: row.isDraft === true,
-			created: Date.parse(string(row.createdAt)),
-			updated: Date.parse(string(row.updatedAt)),
-			handedBack: handedBack(body),
-			body,
-		};
-		rows.push({ pull, author: login(row.author) });
+		rows.push({ pull: openPull(row), author: login(row.author) });
 	}
 	return rows;
 }

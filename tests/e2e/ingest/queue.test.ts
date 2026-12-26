@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
-import { ingestServer, iso, NOW, QUEUE_TOKEN, sha } from "./server";
+import { ingestServer, iso, NOW, QUEST_ID, QUEUE_TOKEN, sha } from "./server";
 
 const { post, postTwice, select } = ingestServer();
 
@@ -19,11 +19,11 @@ test("queue events land", async () => {
 			{ workflow: "Queue build", job: "Lint", step: null, units: [] },
 		],
 	};
-	expect(await postTwice(INGEST.queue.path, { repositoryId: 41, events: [event] }, QUEUE_TOKEN)).toEqual({
+	expect(await postTwice(INGEST.queue.path, { repositoryId: QUEST_ID, events: [event] }, QUEUE_TOKEN)).toEqual({
 		rows: { queue_events: 1 },
 	});
 	expect(await select("SELECT repository_id, state, duration_ms, reason, host FROM queue_events FINAL")).toEqual([
-		{ repository_id: 41, state: "dropped", duration_ms: 90000, reason: "checks failed", host: "land" },
+		{ repository_id: QUEST_ID, state: "dropped", duration_ms: 90000, reason: "checks failed", host: "land" },
 	]);
 	// Why queue builds fail, counted by unit.
 	expect(
@@ -36,6 +36,7 @@ test("queue events land", async () => {
 		{ job: "Lint", step: null, unit: "" },
 	]);
 	expect(
-		(await post(INGEST.queue.path, { repositoryId: 41, events: [{ ...event, commit: sha(77) }] }, QUEUE_TOKEN)).status,
+		(await post(INGEST.queue.path, { repositoryId: QUEST_ID, events: [{ ...event, commit: sha(77) }] }, QUEUE_TOKEN))
+			.status,
 	).toBe(400);
 });

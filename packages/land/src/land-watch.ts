@@ -5,6 +5,7 @@ import { accessSync, constants, existsSync, readFileSync, writeFileSync } from "
 import { join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { baseMergeReaches } from "@kixel-ai/quest-cli/pr/base-merge";
+import { landingCheck } from "@kixel-ai/quest-cli/pr/landed";
 import type { Repository, Signal } from "@kixel-ai/quest-core/forge";
 import { enabledHead, headBefore } from "@kixel-ai/quest-github/activity";
 import {
@@ -52,8 +53,9 @@ import {
 	startDaemon,
 	transient,
 } from "./land-daemon";
+import { Dependabot } from "./land-dependabot";
 import { type QueueReporter, queueReporter } from "./land-events";
-import { authenticatedRead } from "./land-git";
+import { authenticatedRead, pushTokens } from "./land-git";
 import { pruneLogs, pruneRecords, reapTransient } from "./land-prune";
 import { COLLECTION_ATTEMPTS, carriedOf, post, quoted } from "./land-publish";
 import { type ActiveBuild, activeBuildChanged, leaveOwnQueue, type OwnQueue, ownPass } from "./land-queue";
@@ -91,6 +93,8 @@ export interface WatchOptions {
 	candidateChecks?: readonly CandidateCheck[];
 	/** Where to post an alert for each drop and each red or regressed landing's quest. */
 	alertUrl?: string;
+	/** Request landing for Dependabot's PRs, but for those changing a path a `deny` pattern matches. */
+	dependabot?: { deny: readonly string[] };
 }
 
 /**
@@ -172,7 +176,7 @@ interface QueueFailure {
 
 /** The watcher's progress, in `watch.json`. */
 interface Progress {
-	/** The start of the last complete pass; each pass reads the removals since `SETTLE` before it. */
+	/** When the last complete pass started, by GitHub's clock; each pass reads the removals since `SETTLE` before it. */
 	since: string;
 	/**
 	 * Per open PR, each removal handled that a pass may still read, by event ID to its time. GitHub can
@@ -954,7 +958,7 @@ async function handle(
 	const enqueued = first.queued ?? first.pick.at;
 	const known = await headBefore(github, pull, Date.parse(enqueued), `the head ${number} was enqueued at`, note);
 	// An unknown head never authorizes the watcher: wait for GitHub to list the push, then end the pick.
-	if (known === null && now - Date.parse(at) < UNLISTED) return null;
+	if (known === null && github.serverNow() - Date.parse(at) < UNLISTED) return null;
 	const head = known ?? current;
 	// A hold recorded for this removal, as before a crash, ends the pick even once it clears.
 	const prior = readRemoval(state, number);
@@ -1066,7 +1070,8 @@ async function handle(
  * One pass over the base's open PRs: handle each removal from the merge queue since the last pass,
  * oldest first, and remember each one handled, so a restart neither misses nor repeats one. The
  * first pass starts `SETTLE` before it. A PR closed before a pass reads its removal is not read.
- * Then it enqueues each armed pick GitHub left out of the queue. Finally process pending drops.
+ * Then it requests landing for Dependabot's PRs, when the base opts in, and enqueues each armed pick GitHub left out of
+ * the queue. Finally process pending drops.
  */
 export async function watchPass(
 	repository: Repository,
@@ -1080,15 +1085,16 @@ export async function watchPass(
 	const github = new GitHub(deps);
 	const name = `${repository.owner}/${repository.repo}`;
 	const path = join(options.state, "watch.json");
-	const started = new Date(deps.now()).toISOString();
-	const progress: Progress = existsSync(path)
-		? (JSON.parse(readFileSync(path, "utf8")) as Progress)
-		: { since: started, handled: {} };
-	const since = new Date(Date.parse(progress.since) - SETTLE).toISOString();
+	const before = deps.now();
+	const saved = existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Progress) : undefined;
 	const ref = options.base ?? (await defaultBranch(github, repository));
+	// A first pass always asks, since GitHub's answer also tells its time, which the removals are read by.
 	const app =
-		cache?.app ?? account(string(object((await github.graphql("query { viewer { login } }", {})).viewer).login));
+		(saved && cache?.app) ??
+		account(string(object((await github.graphql("query { viewer { login } }", {})).viewer).login));
 	if (cache) cache.app = app;
+	const progress = saved ?? { since: new Date(github.serverNow(before)).toISOString(), handled: {} };
+	const since = new Date(Date.parse(progress.since) - SETTLE).toISOString();
 
 	const pulls: ObjectValue[] = [];
 	let sha: string | undefined;
@@ -1113,6 +1119,7 @@ export async function watchPass(
 		after = string(object(page.pageInfo).endCursor);
 	}
 
+	const started = new Date(github.serverNow(before)).toISOString();
 	const failed = observe?.(pulls, github);
 	const output: string[] = [];
 	const open = new Set<number>(pulls.map((pull) => Number(pull.number)));
@@ -1167,6 +1174,7 @@ export async function watchPass(
 			recovery?.alerts,
 		)),
 	);
+	if (recovery?.dependabot) output.push(...(await recovery.dependabot.pass(deps)));
 	output.push(...(await enqueueArmed(github, ref, pulls, progress, (text) => output.push(text))));
 	// The next pass reads from SETTLE before this one's start; nothing older can come back.
 	const kept = new Date(Date.parse(started) - SETTLE).toISOString();
@@ -1444,7 +1452,7 @@ export async function watch(
 		reapTransient(options.state);
 		const github = watchPermissions();
 		const own = watchPermissions(true);
-		const token = (workflows: boolean) => mint(workflows ? own.pushWorkflows : own.push);
+		const token = pushTokens((workflows) => mint(workflows ? own.pushWorkflows : own.push));
 		const read = authenticatedRead(() => mint(own.read));
 		const trusted = privateRepository(options.state);
 		const reaches = baseMergeReaches(trusted, async ({ owner, repo }, shas) => {
@@ -1472,6 +1480,7 @@ export async function watch(
 		// Each queue reads pull requests with its own grants, and the rules can switch queues while an alert waits.
 		const stillDue = async (check: QueueAlertCheck) =>
 			queueAlertDue(new GitHub((await ownQueue(new GitHub(probe), repository, base)) ? ownDeps : deps), check);
+		const check = landingCheck(trusted);
 		const queue: OwnQueue = {
 			report,
 			root: trusted,
@@ -1483,6 +1492,18 @@ export async function watch(
 			refuseForks: options.refuseForks === true,
 			...(options.candidateChecks?.length ? { candidateChecks: options.candidateChecks } : {}),
 			...(target ? { alerts: new Alerts(target, options.state, { ...now, warn, stillDue }) } : {}),
+			...(options.dependabot
+				? {
+						dependabot: new Dependabot({
+							repository,
+							base,
+							state: options.state,
+							deny: options.dependabot.deny,
+							// The API token is a placeholder only `apiDependencies` replaces, so its Git reads take a minted one.
+							check: async (head) => check({ ...head, token: await mint(own.read) }),
+						}),
+					}
+				: {}),
 			token,
 			read,
 			stop,

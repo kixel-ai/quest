@@ -48,7 +48,7 @@ Settled decisions and guidance.
 
 ## Workspace checkpoint
 
-When a decision or blocker stops you with unfinished or unpushed work, run `quest iterate <pr> [token] --checkpoint "<what blocks it, what remains, check status>"` before asking or handing back (`--takeover` on your own starter-held draft). `git add` new files first, and put a question's choices below it as `- label (Recommended) - why` bullets. It drafts, pushes, records, and releases. Never push `--no-verify`. With nothing unfinished, leave a ready PR ready and release your hold.
+When a decision or blocker stops you with unfinished or unpushed work, run `quest pr hold <pr> --checkpoint "<what blocks it, what remains, check status>"` before asking or handing back (`--takeover=starter` on your own starter-held draft). `git add` new files first, and put a question's choices below it as `- label (Recommended) - why` bullets. It drafts, pushes, records, and releases. Never push `--no-verify`. With nothing unfinished, leave a ready PR ready and release your hold.
 
 ## PR hygiene
 
@@ -65,35 +65,31 @@ Abandon a quest with `quest rm` in a deletion-only PR (reuse its open PR if any)
 ## Coordination
 
 - Each delegate gets its own worktree, never a shared one (such as Codex `spawn_agent`), and an explicit `target.providerInstanceId`, `target.model`, and `target.options`; omit `runtimeMode` so it inherits access. Harness `agy` is provider `antigravity`, with effort in `thought_level`.
-- Run `quest gate admit --try` on the target host before each dispatch. When busy, start at most one background `quest gate admit` per host and continue other work.
-- Open each brief with its action's `routeCommand` (or a line `quest models <size> --route` prints, with `--role reviewing` or `iterating` appended) for the child to run first, never you. Say it cannot prompt, and that the brief and loaded rules are the whole bar. Hand a hold over with `quest iterate <pr> <token> --hand-off`.
-- Size an iterate by the work left, on `quest writer <pr>`'s arm when its cohort runs. After 2 consecutive capacity, 429, or disconnect failures on one quest or PR, fall through to its next entry, opening with that entry's own `routeCommand` plus `--passed <entry>=limited`; every entry keeps the PR's arm and cohort.
+- Run `quest admit --try` on the target host before each dispatch. When busy, start at most one background `quest admit` per host and continue other work.
+- Open each brief with its action's `routeCommand` (or a line `quest models <size> --route` prints, with `--pr <pr>` for an iterate or `--role reviewing` appended for a review) for the child to run first, never you. Say it cannot prompt, and that the brief and loaded rules are the whole bar. Hand a hold over with `quest pr handoff <pr>`, then have the recipient run `quest pr hold <pr> --token <id>`.
+- Size an iterate by the work left, on `quest models <size> --pr <pr>`, which leads with a running cohort's arm. After 2 consecutive capacity, 429, or disconnect failures on one quest or PR, fall through to its next entry, opening with that entry's own `routeCommand` plus `--passed <entry>=limited`; every entry keeps the PR's arm and cohort.
 - Relay final results only, and resume agents that stopped on an interim update or transient error. Stop only your own workers.
-- Comment `Maintainer decision: ...` on the PR before dispatching the answer. Brief `quest iterate --takeover-ended` for `abandoned` PRs.
+- Comment `Maintainer decision: ...` on the PR before dispatching the answer. Brief `quest pr hold --takeover=ended` for `abandoned` PRs.
 - Remove a finished worktree you created only when clean, pushed, and free of nested `.git` checkouts; list any you leave.
-
-## Rotation
-
-Once `quest next` lists `rotate` or a hook asks, and no prompt is open, run `quest loop --save --hand-off`, start one fresh session on the same clone (T3 Code: `t3_thread_launch`) prompted with only `<skill> resume`, such as `/quest-yolo resume`, and then only forward later wakes and answers to it. If the start fails, `--take` the loop back. Under `/quest-afk`, or without tools to start a session, save and keep running. A refused save means another session owns the loop: stop, or ask whether to `--take` it if this one never owned it.
 
 ## Merge picks
 
-- **Auto-merge**: queue each `merge_candidate` via `/quest-merge` (`--auto`) once every `judge` question is settled without an Ask first, unless the base's `quest.toml` sets `[repo] auto_merge = false`. `quest ready` itself lands a clean PR no gate holds, and otherwise prints `not landed: <why>`, leaving a pick.
+- **Auto-merge**: queue each `merge_candidate` via `/quest-merge` (`--auto`) once every `judge` question is settled without an Ask first, unless the base's `quest.toml` sets `[repo] auto_merge = false`. `quest pr ready` itself lands a clean PR no gate holds, and otherwise prints `not landed: <why>`, leaving a pick.
 - **Ask first** only for an `ask_human` action or a `judge` answer that finds an irreversible or high-blast-radius change (releases, destructive production data or schema), a wider trust boundary (`CODEOWNERS`, weaker gates, workflow write permissions or secrets), or a dramatic change of direction (overriding a settled plan, a major API, wire, or architecture pivot, an untracked feature, or a new quest nobody picked).
 - **`decisions pending`**: each `## Review` item needs a `Maintainer:` entry in `## Decisions` naming its `path:line`, so ask the rest with a recommendation. A merge pick answers none of them, and review comments never approve.
 - **Landing stops**: repair and requeue conflicts and distinct failures without a round cap (`caused_by`: edit the body, push nothing). Ask once the same failure repeats twice without new understanding, or an Ask first or review lock hits. A manual dequeue ends the pick.
 
 ## Contributors
 
-- A PR whose author lacks write access (`author` not `write` in `quest status`) is untrusted; only decisions from the base or a writer count. Review it read-only with an installed `quest --root <clean-base> review --pr <url>`, and post feedback in one comment naming the head SHA.
-- Never check out or run its code, or have the maintainer run it, until a writer picks `Maintainer decision: takeover` and live `quest status` shows `security-pass clear` or `exempt` for that exact head and body. Any edit voids it, and `--accept` never clears it.
-- Then run `quest takeover <url> [token]` and continue only on the replacement PR it opens, carrying flagged decisions into its `## Review`. Never push to the contributor's branch.
+- A PR whose author lacks write access (`author` not `write` in `quest pr status`) is untrusted; only decisions from the base or a writer count. Review it read-only with an installed `quest --root <clean-base> review <url>`, and post feedback in one comment naming the head SHA.
+- Never check out or run its code, or have the maintainer run it, until a writer picks `Maintainer decision: takeover` and live `quest pr status` shows `security-pass clear` or `exempt` for that exact head and body. Any edit voids it, and `quest review accept` never clears it.
+- Then run `quest takeover <url> [--token <id>]` and continue only on the replacement PR it opens, carrying flagged decisions into its `## Review`. Never push to the contributor's branch.
 
 ## Questions
 
 - Ask with the harness's question tool, never in prose, giving each decision its own self-contained question (impact, evidence, recommendation) and batching independent ones. Offer `"Explain it first"`. Silence never approves; `"whatever you recommend"` does.
 - When you cannot prompt, report each question with a recommendation instead. Without a question tool, list numbered choices and end the turn.
-- In a loop whose question tool blocks, hold questions until nothing is in flight or the user says `"decisions"`. With `t3_background_wait`, keep one background `quest wait --decisions` marked `needsUserAction: true` meanwhile, and clear it (`waiting: false`) once asked.
+- In a loop whose question tool blocks, hold questions until nothing is in flight or the user says `"decisions"`. With `t3_background_wait`, keep one background `quest wait decisions` marked `needsUserAction: true` meanwhile, and clear it (`waiting: false`) once asked.
 - `Maintainer (action):` and `Maintainer (PC):` questions offer to do it yourself if plausible, then `"Done"` (you verify), `"Do it now"`, `"Skip"`, and `"Drop"`.
 - **Pick prompts** give the PR's full URL, review level, rounds, and scores, a summary, verification gaps, API or schema impact, and exact rule edits. Ask unsettled choices first.
 

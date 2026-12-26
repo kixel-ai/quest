@@ -1,5 +1,5 @@
 // Every write quest makes to a GitHub PR: REST and GraphQL for opening, editing, commenting, and threads, and the
-// label holds and landing `quest iterate`, `ready`, `release`, and `merge` already make.
+// label holds and landing `quest pr hold`, `ready`, `release`, and `land` make.
 import {
 	type Hold,
 	type LandingReceipt,
@@ -93,7 +93,7 @@ export class GitHubWrites {
 		return string(object(object(data.addPullRequestReviewThreadReply).comment).url);
 	}
 
-	/** Resolve the review thread `thread` names, as `quest status` lists its ID. */
+	/** Resolve the review thread `thread` names, as `quest pr status` lists its ID. */
 	async resolve(pull: PullRequest, thread: string): Promise<void> {
 		await this.#thread(pull, thread);
 		await this.#github.graphql(WRITE.resolveReviewThread, { id: thread });
@@ -110,7 +110,7 @@ export class GitHubWrites {
 
 	/**
 	 * Mark a draft ready for review. A PR with a `## Waiting` section is labeled `quest:awaiting-pick`, so only a pick
-	 * lands it. With `token`, as the session holding it: also drop that section, which `cleared` reports, keeping the
+	 * lands it, and loses the section, which `cleared` reports. With `token`, as the session holding it, it keeps the
 	 * hold it returns. Without one, it refuses while any session holds the PR.
 	 */
 	ready(pull: PullRequest, token: string | null): Promise<{ hold: Hold | null; cleared: boolean }> {

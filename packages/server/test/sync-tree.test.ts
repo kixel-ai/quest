@@ -41,6 +41,7 @@ const unexpected = async () => {
 
 /** GitHub serving `admitted` with one commit and no PRs, releases or claims, overridden per test. */
 const gitHub = (overrides: Partial<GitHub> = {}): GitHub => ({
+	fetchTree: unexpected,
 	app: unexpected,
 	canPush: unexpected,
 	pull: unexpected,
@@ -150,7 +151,7 @@ test("a membership delivery answers while the sync it starts still runs, and one
 		} else second.resolve();
 	});
 	const deliver = async () => {
-		const body = "{}";
+		const body = JSON.stringify({ installation: { account: { login: "kq" } } });
 		const signature = createHmac("sha256", "secret").update(body).digest("hex");
 		const response = await handleWebhook(
 			new Request("http://localhost/webhooks/github", {
@@ -161,6 +162,8 @@ test("a membership delivery answers while the sync it starts still runs, and one
 			{
 				db,
 				secret: "secret",
+				owners: ["kq"],
+				admitted: repositories.admitted,
 				seed: repositories.seed,
 				resolve: unexpected,
 				tagCommit: unexpected,
@@ -180,6 +183,43 @@ test("a membership delivery answers while the sync it starts still runs, and one
 	release.resolve();
 	await second.promise;
 	expect(started).toEqual([4, 5]);
+});
+
+test("seeds asked for while one runs share a single run after it, and each updates which repositories are admitted", async () => {
+	const release = Promise.withResolvers<void>();
+	const listed = Promise.withResolvers<void>();
+	let listings = 0;
+	const slow: Listing = {
+		installations: listing.installations,
+		repositories: async () => {
+			listings++;
+			const shown = [...admitted.values()];
+			if (listings === 1) {
+				listed.resolve();
+				await release.promise;
+			}
+			return [{ at: Date.now(), rows: shown }];
+		},
+	};
+	const repositories = tracker(db, slow, ["kq"], Date.now, async () => {});
+	admitted.set(7, repository(7));
+	const first = repositories.seed();
+	await listed.promise;
+	admitted.clear();
+	admitted.set(8, repository(8));
+	const rest = Array.from({ length: 50 }, () => repositories.seed());
+	expect(repositories.admitted(7)).toBe(false);
+	release.resolve();
+	await first;
+	expect([7, 8].map(repositories.admitted)).toEqual([true, false]);
+	await Promise.all(rest);
+	expect(listings).toBe(2);
+	expect([7, 8].map(repositories.admitted)).toEqual([false, true]);
+	// A restarted server knows them before its first seed.
+	const restarted = tracker(db, slow, ["kq"], Date.now, async () => {});
+	await restarted.load();
+	expect([7, 8].map(restarted.admitted)).toEqual([false, true]);
+	await repositories.stop();
 });
 
 test("an issue changed while the listing is read keeps its delivery's state", async () => {

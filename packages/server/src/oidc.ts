@@ -10,6 +10,8 @@ export interface Claims {
 	repository: string;
 	/** The owning account's lowercase login. */
 	owner: string;
+	/** The owning account's ID, which another account taking its login does not share. */
+	ownerId: number;
 	runId: number;
 	attempt: number;
 	/** The commit the job ran on: for a `pull_request` event, the test merge commit. */
@@ -21,11 +23,12 @@ export interface Claims {
 }
 
 function claims(payload: Record<string, unknown>): Claims {
-	const { repository, repository_owner, run_id, run_attempt, event_name, ref, sha } = payload;
+	const { repository, repository_owner, repository_owner_id, run_id, run_attempt, event_name, ref, sha } = payload;
 	const id = (value: unknown) => typeof value === "string" && /^[1-9][0-9]{0,14}$/.test(value);
 	if (
 		typeof repository !== "string" ||
 		typeof repository_owner !== "string" ||
+		!id(repository_owner_id) ||
 		!id(run_id) ||
 		!id(run_attempt) ||
 		typeof event_name !== "string" ||
@@ -37,6 +40,7 @@ function claims(payload: Record<string, unknown>): Claims {
 	return {
 		repository: repository.toLowerCase(),
 		owner: repository_owner.toLowerCase(),
+		ownerId: Number(repository_owner_id),
 		runId: Number(run_id),
 		attempt: Number(run_attempt),
 		sha,

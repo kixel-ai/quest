@@ -29,7 +29,8 @@ async function serveSite(request: Request, env: Env, ctx: ExecutionContext, path
 		} catch {
 			return json({ error: "Not UTF-8." }, 400);
 		}
-		return await route.handle(env, request.headers.get("Authorization") ?? undefined, body, Date.now(), ctx);
+		const ip = request.headers.get("cf-connecting-ip") ?? "";
+		return await route.handle(env, request.headers.get("Authorization") ?? undefined, body, Date.now(), ctx, ip);
 	} catch (error) {
 		logError(
 			`Cache request failed: ${request.method} ${pathname} (ray ${request.headers.get("cf-ray") ?? "none"})`,

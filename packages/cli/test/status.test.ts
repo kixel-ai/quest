@@ -43,7 +43,7 @@ import type { Round } from "../src/review/types";
 import { described } from "./fixture";
 import { repository } from "./quest-repository";
 
-/** `pullRequestStatus`, whose reading `quest schema status` describes. */
+/** `pullRequestStatus`, whose reading `quest schema pr status` describes. */
 const pullRequestStatus = async (...given: Parameters<typeof readStatus>) =>
 	described(statusShown, await readStatus(...given));
 
@@ -389,7 +389,7 @@ test("reports quest land's ejection after the auto-merge it disabled, trusting o
 			comment("chatty", "MEMBER", "Hi"),
 			...forged,
 		]),
-	).toEqual({ stopped: "merge_conflict gate", permissionRequests: ["drive-by"], commentRequests: ["2", "6"] });
+	).toEqual({ stopped: "merge_conflict gate", permissionRequests: ["drive-by"], commentRequests: ["6", "2"] });
 
 	const untrusted = "manually_disabled gate";
 	const stopped = async (node: Node, rules?: Node[]) => (await read([disabled, node], rules)).stopped;
@@ -409,6 +409,131 @@ test("reports quest land's ejection after the auto-merge it disabled, trusting o
 	expect(await stopped(bot("other"), unpinned)).toBe(untrusted);
 	const own = { author: { __typename: "Bot", login: "gate" }, authorAssociation: "NONE" };
 	expect((await read([disabled, bot("gate")], unpinned, own)).stopped).toBe(untrusted);
+});
+
+describe("a landing exit on a busy PR", () => {
+	const exit = (createdAt: string) => ({
+		__typename: "RemovedFromMergeQueueEvent",
+		createdAt,
+		reason: "MANUAL",
+		actor: { login: "kixelated" },
+	});
+	const chatter = (createdAt: string) =>
+		Array.from({ length: 100 }, () => ({
+			__typename: "IssueComment",
+			createdAt,
+			body: "noise",
+			authorAssociation: "NONE",
+			author: { __typename: "Bot", login: "noise" },
+		}));
+	const ejection = {
+		...chatter("2026-10-07T12:01:00Z")[0]!,
+		fullDatabaseId: "1",
+		body: "quest land removed this pull request from the queue.\n\n<!-- quest land: failed_checks -->",
+		author: { __typename: "Bot", login: "gate" },
+	};
+	const comments = (nodes: Node[], startCursor?: string) => ({
+		landingComments: {
+			pageInfo: { hasPreviousPage: startCursor !== undefined, startCursor: startCursor ?? null },
+			nodes,
+		},
+	});
+	const read = async (fields: Node, earlier: Node[] = []) => {
+		const body = pull({ checks: null, reviews: page([]), threads: page([]), ...fields });
+		return (await pullRequestStatus(pr, setup([body], { earlier, rules: LAND_RULES, commentApps: { 1: 7 } }).deps))
+			.landingStopped;
+	};
+
+	test("keeps a manual dequeue that over 100 comments followed, reading none of the older ones", async () => {
+		const exits = { exits: { nodes: [exit("2026-10-07T12:00:00Z")] } };
+		// Comments reach past the exit, so no older one can matter.
+		const nodes = [...chatter("2026-10-07T11:59:00Z").slice(0, 1), ...chatter("2026-10-07T12:05:00Z")];
+		expect((await read({ ...exits, ...comments(nodes, "c") }))?.reason).toBe("manual");
+	});
+
+	test("reads comments back to an ejection beyond the newest 100", async () => {
+		const newest = comments(chatter("2026-10-07T12:05:00Z"), "c2");
+		const earlier = [comments(chatter("2026-10-07T12:04:00Z"), "c1"), comments([ejection])];
+		expect((await read(newest, earlier))?.reason).toBe("failed_checks");
+		expect(earlier).toEqual([]);
+	});
+
+	test("stops at the start of the timeline, or once the PR was queued after what is left", async () => {
+		const newest = comments(chatter("2026-10-07T12:05:00Z"), "c2");
+		expect(await read(newest, [comments(chatter("2026-10-07T12:04:00Z"))])).toBeNull();
+		const queued = { mergeQueueEntry: { state: "QUEUED", position: 1, enqueuedAt: "2026-10-07T12:06:00Z" } };
+		expect(await read({ ...newest, ...queued })).toBeNull();
+	});
+});
+
+describe("whether a landing exit was answered", () => {
+	const at = "2026-10-07T12:00:00Z";
+	const later = "2026-10-07T12:10:00Z";
+	const fork = { headRepository: { id: "R_fork", nameWithOwner: "fork/project" } };
+	const push = (after: string, timestamp: string) => ({ activity_type: "push", after, timestamp });
+	const answered = async (fields: Node, rows: Node[] = [push(A, "2026-10-07T11:00:00Z")]) => {
+		const nodes = [{ __typename: "RemovedFromMergeQueueEvent", createdAt: at, reason: "MANUAL", actor: null }];
+		const body = pull({
+			checks: null,
+			reviews: page([]),
+			threads: page([]),
+			timelineItems: { nodes },
+			updatedAt: later,
+			...fork,
+			...fields,
+		});
+		return (await pullRequestStatus(pr, setup([body], { activity: [{ rows }] }).deps)).landingStopped?.answered;
+	};
+	const commit = (extra: Node) => ({
+		commits: {
+			nodes: [{ commit: { oid: A, committedDate: "2026-10-07T11:30:00Z", statusCheckRollup: null, ...extra } }],
+		},
+	});
+
+	test("never by a commit date its author set past the exit", async () => {
+		expect(await answered(commit({ committedDate: "2030-01-01T00:00:00Z" }))).toBe(false);
+	});
+
+	test("by a push GitHub dates after it, however old the commit", async () => {
+		expect(await answered({}, [push(A, later), push(B, "2026-10-07T11:00:00Z")])).toBe(true);
+		// A push GitHub has not listed yet is not known to be one.
+		expect(await answered({}, [push(B, "2026-10-07T11:00:00Z")])).toBe(false);
+	});
+
+	test("by a review of the head or a maintainer's comment since", async () => {
+		expect(await answered(commit({ status: { context: { createdAt: later } } }))).toBe(true);
+		const comment = (createdAt: string) => ({
+			work: {
+				nodes: [{ __typename: "IssueComment", createdAt, authorAssociation: "OWNER", author: { __typename: "User" } }],
+			},
+		});
+		expect(await answered(comment(later))).toBe(true);
+		expect(await answered(comment(at))).toBe(false);
+	});
+});
+
+test("finds a hold's taking behind over 100 later label events", async () => {
+	const fixture = setup(
+		[pull({ checks: null, reviews: page([]), threads: page([]), labels: { nodes: [{ name: "quest:active" }] } })],
+		{
+			holdFields: {
+				timelineItems: {
+					pageInfo: { hasPreviousPage: true, startCursor: "c" },
+					nodes: Array.from({ length: 100 }, (_, i) => holdEvent(`bug${i}`, "bug")),
+				},
+			},
+			earlier: [
+				{
+					timelineItems: {
+						pageInfo: { hasPreviousPage: true, startCursor: "b" },
+						nodes: [holdEvent("taken", "quest:active")],
+					},
+				},
+			],
+			eventPages: [{ rows: [] }],
+		},
+	);
+	expect((await pullRequestStatus(pr, fixture.deps)).holds.map(({ token }) => token)).toEqual(["taken"]);
 });
 
 test("drops the landing exit once the PR enters the merge queue or auto-merge again", async () => {
@@ -445,7 +570,7 @@ test("drops the landing exit once the PR enters the merge queue or auto-merge ag
 		const { deps } = setup([body], { rules: LAND_RULES, commentApps: { 1: 7 } });
 		return (await pullRequestStatus(pr, deps)).landingStopped?.reason ?? null;
 	};
-	// `quest merge --land` disables auto-merge and enables it again, often within the same second.
+	// `quest pr land` disables auto-merge and enables it again, often within the same second.
 	expect(await stopped(disabled, { autoMergeRequest: autoMerge("2026-10-07T12:01:00Z") })).toBeNull();
 	expect(await stopped(ejected, { autoMergeRequest: autoMerge("2026-10-07T12:05:00Z") })).toBeNull();
 	expect(await stopped(removed, { mergeQueueEntry: queue("2026-10-07T12:05:00Z") })).toBeNull();
@@ -739,7 +864,7 @@ test("a push between pages, a GraphQL error, or a missing PR fails instead of mi
 test("an invalid PR argument is a usage error before authentication", async () => {
 	const errors: string[] = [];
 	const output = { stdout: () => {}, stderr: (text: string) => errors.push(text) };
-	expect(await main(["status", "https://evil.example/example/project/pull/1"], output)).toBe(2);
+	expect(await main(["pr", "status", "https://evil.example/example/project/pull/1"], output)).toBe(2);
 	expect(errors.join("")).toContain("GitHub pull request URL");
 });
 

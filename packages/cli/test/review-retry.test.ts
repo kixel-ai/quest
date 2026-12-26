@@ -176,15 +176,14 @@ fakes("a flagged acceptance drains the open round first, even inside the schedul
 	const run = (...args: string[]) => questFrom(undefined, "--root", repo, "review", ...args);
 	expect((await run()).code).toBe(0);
 	expect(writes.posts).toHaveLength(0);
-	stubEnv("QUEST_USER_ASKED", "1");
-	const accepted = await run("--accept", "Fine.");
+	const accepted = await run("accept", "--reason", "Fine.", "--user-asked");
 	expect(accepted.code, accepted.stderr).toBe(0);
 	expect(writes.posts.map((post) => post.runs[0]?.outcome)).toEqual(["findings open", "findings accepted"]);
 	await flush();
 	expect(writes.posts).toHaveLength(2);
 });
 
-fakes("--accept retries a 502 despite a recent failing status on the same head", async () => {
+fakes("accept retries a 502 despite a recent failing status on the same head", async () => {
 	const { repo } = setup();
 	const writes = onGitHub(repo, [{ number: 11, body: "" }]);
 	const run = (...args: string[]) => questFrom(undefined, "--root", repo, "review", ...args);
@@ -195,8 +194,7 @@ fakes("--accept retries a 502 despite a recent failing status on the same head",
 		if (new URL(input).pathname.includes("/statuses/") && init?.method === "POST" && ++attempts === 1) return busy(502);
 		return github(input, init);
 	});
-	stubEnv("QUEST_USER_ASKED", "1");
-	const accepted = await run("--accept", "Fine.");
+	const accepted = await run("accept", "--reason", "Fine.", "--user-asked");
 	expect(accepted.code, accepted.stderr).toBe(0);
 	expect(attempts).toBe(2);
 	expect(writes.statuses.map((row) => row.state)).toEqual(["failure", "success"]);

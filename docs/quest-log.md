@@ -220,7 +220,7 @@ on your token and fails instead of skipping drafts.
 
 ```sh
 quest start quest/m0/export.md
-quest start --release quest/m0/export.md
+quest start --abort quest/m0/export.md
 ```
 
 It pushes an empty claim commit, built on the upstream default branch, to the
@@ -273,14 +273,14 @@ that commit instead of the base, which may have moved on, so merge the base
 before continuing. Its PR links the parked one, and the `parked/*` branch is
 deleted once the PR is open. It refuses when the branch is not at the commit the
 line names, and starts from the base with a warning when the branch is gone.
-`--release` puts the branch back first. Deleting a parked quest leaves its
+`--abort` puts the branch back first. Deleting a parked quest leaves its
 branch for you to delete.
 
 `--base <branch>` builds the claim commit on that upstream branch instead, such
 as a release or `stable` branch, and opens the draft PR against it, failing when
 the upstream has no such branch. Readiness, the claim's branch, and the claim
 check still come from the default branch, so a quest is claimed once whichever
-branch it targets. Before that PR lands, `quest merge` opens the deletion-only
+branch it targets. Before that PR lands, `quest pr land` opens the deletion-only
 PR retiring the quest on the default branch, whose open PR holds the claim once
 GitHub deletes the quest's branch, and lands it only after that PR merges.
 
@@ -288,15 +288,15 @@ GitHub deletes the quest's branch, and lands it only after that PR merges.
 quest start --base stable quest/m2/port-fix.md
 ```
 
-`--release` deletes the branch, with a lease on its tip, and closes its PR, but
+`--abort` deletes the branch, with a lease on its tip, and closes its PR, but
 only while the tip is still an empty commit on the branch its open PR targets
 (the `--base` branch when given, else the default branch), or on the parked commit it resumed. Once work is on the branch, hand
 the draft back instead: a `## Waiting` section in its body marks it as
-waiting on the maintainer. After a release that stopped partway, run it again:
+waiting on the maintainer. After an abort that stopped partway, run it again:
 with the branch already gone, it closes the claim's draft PR.
 
 When the checkout fails, the claim stands and is still recorded as the
-session's. The error names the PR and how to continue or release it.
+session's. The error names the PR and how to continue or abort it.
 
 `quest start` uses Git worktrees and initializes submodules recursively in a
 new checkout. At the expected path, it reuses a detached checkout of the
@@ -342,7 +342,7 @@ quest check --base origin/main --branch quest/m0/export
 ```
 
 Fetch the PR base first. A stale ref can predate the claimed quest or make
-quests already merged upstream look like additions. `quest merge`
+quests already merged upstream look like additions. `quest pr land`
 runs this on the head it lands. A merge queue's build can run it too; its
 checkout is detached, so pass the PR's head branch, as the
 [`queue-run`](github-actions.md#build-a-queue-candidate) action's `check-picks` does:
@@ -373,7 +373,7 @@ still judge whether a rewrite matches what remains.
 `quest check` also allows each GitHub issue under `## Closes` in only one quest,
 and rejects the section on an unsized epic README, which no PR finishes. For
 split work, use the sized epic README or the final quest and cite the issue
-under `## Related` elsewhere. `quest merge` refuses a PR body with closing
+under `## Related` elsewhere. `quest pr land` refuses a PR body with closing
 keywords for an issue whose quest would survive the merge, including a move. It
 also refuses a `quest/*` PR that finishes its quest without closing each issue
 the quest owned, unless a remaining quest takes the issue over or the PR changes
@@ -402,7 +402,7 @@ A job that checks a PR with a binary
 built from the base passes `--no-stubs`, since that binary's skills would
 reject a PR that removes a skill, and its manifest parser a `quest.toml` in a
 format it predates; with it, `quest.toml` goes unchecked,
-and the PR's own binary checks them in its own `quest check`. This repository's merge queue and `quest merge` do so, though `quest merge` still
+and the PR's own binary checks them in its own `quest check`. This repository's merge queue and `quest pr land` do so, though `quest pr land` still
 checks `quest.toml` itself, as [Own a pull request](pull-requests.md#own-a-pull-request) describes.
 
 A link into a submodule that is not checked out, as in a fresh worktree or
@@ -437,7 +437,8 @@ Both stage the change, except edits to untracked drafts, print one line per
 file (`R from -> to`, `D path`, or `M path`), and report on stderr any other
 mention of the path, such as plain text or files outside `quest/`, without editing
 it. They run `quest check` on the result and exit 1 if it fails, for example
-when a quest moved into a folder with no README.
+when a quest moved into a folder with no README, 2 on a path or name they cannot
+use, and 3 when they refuse, as for a claimed quest or a milestone still in use.
 
 An epic is its directory or README; removing one that holds other tracked
 quests needs `-r`. The root is never moved or removed, and milestones are

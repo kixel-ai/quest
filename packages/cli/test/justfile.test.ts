@@ -31,7 +31,7 @@ test("without Nix, `just _test` hands `quest test` each selected task's exact na
 	writeFileSync(
 		join(src, "bin.ts"),
 		`const args = process.argv.slice(2);
-if (args.includes("--query")) console.log(${JSON.stringify(JSON.stringify(query))});
+if (args.includes("--json")) console.log(${JSON.stringify(JSON.stringify(query))});
 else await Bun.write(${JSON.stringify(log)}, JSON.stringify(args));
 `,
 	);

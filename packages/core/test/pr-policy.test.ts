@@ -49,7 +49,6 @@ const clean = {
 	securityPassExempt: false,
 	decisions: "clear",
 	landingStopped: null,
-	idleSince: AT,
 	optOut: null,
 	routine: null,
 	tracked: true,
@@ -86,7 +85,16 @@ test("a clean PR passes every mode", () => {
 		expect(land(mode)).toEqual({ action: "land", blockers: [], judge: [], idleReason: "actionable" });
 });
 
-// What triage says of each gate, and whether each landing mode stops on it: manual, auto, the queue, `quest ready`.
+test("a checked-off draft goes back to its writer before its first review", () => {
+	const body = "## Waiting\n\n- [x] Maintainer: which?\n";
+	expect(triage({ draft: true, body, reviewRecord: null })).toMatchObject({
+		action: "dispatch_iterate",
+		blockers: [{ code: "cleared_wait" }],
+	});
+	expect(triage({ draft: true, body })).toMatchObject({ action: "dispatch_review" });
+});
+
+// What triage says of each gate, and whether each landing mode stops on it: manual, auto, the queue, `quest pr ready`.
 test.each<[string, Changes, string, [string | null, string | null, string | null, string | null]]>([
 	["a hold", { holds: [{ label: "quest:active" }] }, "wait held", ["held", "held", "held", "held"]],
 	["a starter's draft", { draft: true, starterHold: {} }, "wait held", ["held", "held", "held", "not_open"]],
@@ -99,6 +107,12 @@ test.each<[string, Changes, string, [string | null, string | null, string | null
 	],
 	["a moved head", { picked: OLD }, "wait head_moved", ["head_moved", "head_moved", null, null]],
 	["a PR nobody picked", { awaitingPick: true }, "ask_human awaiting_pick", [null, "awaiting_pick", null, null]],
+	[
+		"a settled ## Waiting section",
+		{ body: "## Waiting\n\n- [x] Maintainer: which?\n" },
+		"dispatch_review cleared_wait",
+		[null, "maintainer_wait", null, "maintainer_wait"],
+	],
 	[
 		"an AFK (unsure) decision",
 		{ afkUnsure: 1 },
@@ -238,6 +252,7 @@ const MIXES = product([
 		{ body: LISTED },
 		{ body: SETTLED },
 		{ body: "## Waiting\n\n- Maintainer: which?\n", waits: handBackWaits("## Waiting\n\n- Maintainer: which?\n") },
+		{ body: "## Waiting\n\n- [x] Maintainer: which?\n" },
 	],
 	[{}, { locked: true }],
 	[{}, { autoMerge: { enabledAt: AT, head: HEAD } }, { autoMerge: { enabledAt: AT, head: OLD } }, { mergeQueue: {} }],
@@ -256,14 +271,14 @@ test("the modes nest: whatever a stricter one lands, every looser one does", () 
 		const candidate = triaged.action === "merge_candidate";
 		// Triage's candidates are what a coordinator picks with --auto, so its pick never refuses one.
 		if (candidate) expect(auto).toBe(true);
-		// `quest ready` also arms one whose required checks still run, and `land` reads the label itself.
+		// `quest pr ready` also arms one whose required checks still run, and `land` reads the label itself.
 		if (ready && !given.awaitingPick)
 			expect([auto, candidate || codes(triaged)[0] === "checks_pending"]).toEqual([true, true]);
 		if (auto) expect(manual).toBe(true);
 		if (manual) expect(queue).toBe(true);
-		// What --auto adds is exactly the label and the unsettled decisions.
+		// What --auto adds is exactly the label, the ## Waiting section, and the unsettled decisions.
 		const unsettled = given.decisions === "pending" && given.body !== SETTLED;
-		expect(auto).toBe(manual && !given.awaitingPick && !unsettled);
+		expect(auto).toBe(manual && !given.awaitingPick && !given.body?.includes("## Waiting") && !unsettled);
 		if (candidate) landed++;
 	}
 	expect(landed).toBeGreaterThan(0);
@@ -288,7 +303,7 @@ test("blockers come in one order, most pressing first", () => {
 		picked: OLD,
 		awaitingPick: true,
 		holds: [{ label: "quest:active" }],
-		body: "## Caused by\n\n- [o/r#3](https://github.com/o/r/pull/3) - broke it\n",
+		body: "## Caused by\n\n- [o/r#3](https://github.com/o/r/pull/3) - broke it\n\n## Waiting\n\n- x\n",
 		afkUnsure: 1,
 		checks: { ...clean.checks, failing: [check("CI")] },
 		signals: [signal],
@@ -301,6 +316,7 @@ test("blockers come in one order, most pressing first", () => {
 		"not_open",
 		"head_moved",
 		"awaiting_pick",
+		"maintainer_wait",
 		"held",
 		"caused_by",
 		"afk_unsure",
@@ -311,7 +327,7 @@ test("blockers come in one order, most pressing first", () => {
 		"decisions_pending",
 	]);
 	expect(codes(land("manual_land", all))).toEqual(
-		auto.filter((code) => code !== "awaiting_pick" && code !== "decisions_pending"),
+		auto.filter((code) => !["awaiting_pick", "maintainer_wait", "decisions_pending"].includes(code)),
 	);
 });
 

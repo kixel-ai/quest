@@ -15,8 +15,12 @@ const packed = () => (require("./prices-packed") as typeof import("./prices-pack
 /** The dated rates in force at `now`, which the catalog's own undated rates replace once they end. */
 const active = (now: number) => dated.filter(({ until }) => now < Date.parse(until));
 
-/** Digest of the prices Quest ships as of `now`, which changes with the catalog and when a dated rate ends. */
-export const catalogDigest = (now = Date.now()): string => digest(JSON.stringify([packed().digest, active(now)]));
+// Antigravity ACP reports this label for the model that `agy models` calls gemini-4-hydrogen.
+const aliases = [{ provider: "google", alias: "gemini-4-hydrogen-tiered", model: "gemini-4-hydrogen" }];
+
+/** Both the cached file and the key for repricing incomplete sessions depend on every rate and alias. */
+export const catalogDigest = (now = Date.now()): string =>
+	digest(JSON.stringify([packed().digest, active(now), aliases]));
 
 /** The path of the catalog as of `now`, under `$XDG_CACHE_HOME/quest/prices`, written there when missing. */
 export function catalogFile(env: NodeJS.ProcessEnv, now = Date.now()): string {
@@ -29,6 +33,13 @@ export function catalogFile(env: NodeJS.ProcessEnv, now = Date.now()): string {
 		if (row === undefined)
 			throw new Error(`packages/cli/assets/prices/dated.json prices ${provider}/${model}, which models.json lacks`);
 		row.cost = cost;
+	}
+	for (const { provider, alias, model } of aliases) {
+		const models = catalog[provider]?.models;
+		if (models?.[alias] !== undefined) continue;
+		const row = models?.[model];
+		if (!models || !row) throw new Error(`Price alias ${provider}/${alias} targets missing model ${model}`);
+		models[alias] = row;
 	}
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const draft = `${path}.${randomUUID()}.new`;

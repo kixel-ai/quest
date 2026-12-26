@@ -15,7 +15,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Repository } from "@kixel-ai/quest-core/forge";
-import { isGenerated, MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core/manifest";
+import { commitReader, isGenerated, loadQuestManifest } from "@kixel-ai/quest-core/manifest";
 import { changesCodeowners, protectedReason } from "@kixel-ai/quest-core/paths";
 import type { BaseMergeReaches, GitHubReadDependencies } from "@kixel-ai/quest-github/client";
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
@@ -146,10 +146,8 @@ class Clone {
 	 * PR's, but for workflows, actions, and code owners. None when it declares none or its manifest is invalid.
 	 */
 	#regenerable(theirs: string): Free {
-		const entry = this.read(["ls-tree", "--full-tree", theirs, "--", MANIFEST_FILE]);
-		const oid = /^100\d+ blob (\w+)\t/.exec(entry)?.[1];
-		const parsed = oid === undefined ? undefined : parseQuestManifest(this.read(["cat-file", "blob", oid]));
-		const generated = parsed?.ok ? parsed.manifest.land.generated : null;
+		const parsed = loadQuestManifest(commitReader((args) => this.read(args), theirs));
+		const generated = parsed.ok ? parsed.manifest.land.generated : null;
 		return (path) =>
 			generated !== null &&
 			isGenerated(generated, path) &&

@@ -38,10 +38,10 @@ import { checkTree, PREEXISTING } from "../pr/landed";
 import { checkedWaiting, evidenceColumn, orphanIssues } from "../pr/liveness";
 import { clearLoop, currentSession, loopOutput, parseLoop, readLoop, saveLoop, takeLoop } from "../pr/loop";
 import { nextAction } from "../pr/next/action";
-import { gather, rotation } from "../pr/next/gather";
+import { gather } from "../pr/next/gather";
 import { plan } from "../pr/next/plan";
 import { nextLine } from "../pr/next/render";
-import { notUpstream, releaseQuest, skipped, startQuest } from "../pr/start";
+import { abortQuest, notUpstream, skipped, startQuest } from "../pr/start";
 import { fixQuests, moveQuests, type Report, removeQuest } from "../quest/move";
 import { type ResolveOptions, resolveStatus } from "../quest/resolve";
 import { checkoutRoot } from "../quest/rules";
@@ -51,7 +51,8 @@ import { model, questWriters } from "../review/models";
 import { noteBranch } from "../review/routing";
 import { staleRelease } from "../telemetry/release";
 import { instant, positiveInteger, withinRoot } from "./arguments";
-import { type Cli, DOCS, JsonOption, UsageError } from "./cli";
+import { type Cli, DOCS, JsonOption, PR_ARGUMENT, UsageError } from "./cli";
+import { InvalidTree } from "./failure";
 
 /** The local calendar date as `## Scheduled` writes it, `YYYY-MM-DD`. */
 const today = () => {
@@ -82,7 +83,7 @@ const report =
 
 /** What the quest commands read of the tree. */
 function treeHelpers(cli: Cli) {
-	const { outcome, print, root, warn } = cli;
+	const { print, root, warn } = cli;
 	/** The quest document `path` names, as the tree writes it, as the shell completes it, or as a filesystem path. */
 	const locate = (docs: Doc[], path: string): Doc | null => {
 		const inside = withinRoot(root(), path);
@@ -92,16 +93,14 @@ function treeHelpers(cli: Cli) {
 	/** Like `locate`, failing when `path` names no quest. */
 	const find = (docs: Doc[], path: string): Doc => {
 		const doc = locate(docs, path);
-		if (doc === null) throw new Error(`${path} is not a quest document under ${under(root(), "quest")}`);
+		if (doc === null) throw new InputError(`${path} is not a quest document under ${under(root(), "quest")}`);
 		return doc;
 	};
 
-	/** Whether the tree passes `quest check`; otherwise report its findings and fail. */
-	const valid = ({ docs, exists }: Snapshot): boolean => {
+	/** Fail with what `quest check` finds in the tree, if anything. */
+	const validate = ({ docs, exists }: Snapshot): void => {
 		const findings = check(docs, exists);
-		for (const finding of findings) warn(formatFinding(finding));
-		if (findings.length > 0) outcome.code = 1;
-		return findings.length === 0;
+		if (findings.length > 0) throw new InvalidTree(findings.map(formatFinding));
 	};
 
 	/** Print what blocks `doc`, its `## Waiting` items and its epics' included, with advice on stderr. */
@@ -128,7 +127,7 @@ function treeHelpers(cli: Cli) {
 		}
 	};
 
-	return { locate, find, valid, explain };
+	return { locate, find, validate, explain };
 }
 
 interface CheckOptions {
@@ -182,7 +181,7 @@ export function registerCheck(cli: Cli): void {
 				for (const line of fixQuests(root())) print(line);
 			}
 			// A tree nested in another checkout, such as an example, has no stubs or quest.toml of its own.
-			// quest.toml applies at any checkout's root, as quest merge checks it, and outside any checkout, such as a
+			// quest.toml applies at any checkout's root, as quest pr land checks it, and outside any checkout, such as a
 			// flake's source in the Nix store.
 			const own = existsSync(join(resolve(root()), ".git"));
 			const manifest = checkoutRoot(resolve(root())) === resolve(root());
@@ -238,7 +237,7 @@ const nextOutput = s.union(s.array(nextAction), backOutput);
 /** Register `quest unblocked`. */
 export function registerUnblocked(cli: Cli): void {
 	const { claimDependencies, print, printJson, program, root, settle, warn } = cli;
-	const { explain, find, valid } = treeHelpers(cli);
+	const { explain, find, validate } = treeHelpers(cli);
 	program
 		.command("unblocked")
 		.summary("Rank ready quests, or print what blocks one quest")
@@ -251,8 +250,8 @@ export function registerUnblocked(cli: Cli): void {
 				"quests.\n\n" +
 				"--unclaimed reads the upstream's default branch instead of the checkout and drops quests with a " +
 				"claim branch or open PR, listing each on stderr with how long ago its PR was active.\n\n" +
-				"Exits 0 whether or not a quest is blocked, 2 for invalid arguments, such as --json, --limit, or --unclaimed " +
-				"with a path, and 1 for other failures.\n\n" +
+				"Exits 0 whether or not a quest is blocked, 2 for a path that is no quest or other invalid arguments, such as " +
+				"--json, --limit, or --unclaimed with a path, and 1 when quest check fails or for other failures.\n\n" +
 				`${DOCS}/quest-log.md#prioritize-ready-work`,
 		)
 		.argument("[path]", "Quest to explain instead of ranking every ready quest")
@@ -294,7 +293,8 @@ export function registerUnblocked(cli: Cli): void {
 				};
 				if (!options.unclaimed) {
 					const tree = checkout(root(), warn);
-					if (valid(tree)) show(unblocked(tree.docs, today()), tree.docs);
+					validate(tree);
+					show(unblocked(tree.docs, today()), tree.docs);
 					return;
 				}
 				// Readiness comes from the upstream default branch, so a stale checkout cannot offer
@@ -305,7 +305,7 @@ export function registerUnblocked(cli: Cli): void {
 						const up = await reach(root(), options.remote, deps);
 						const refs = up === null ? null : upstreamRefs(root(), up.git);
 						const tree = refs === null ? checkout(root(), warn) : snapshot(root(), refs.base, warn);
-						if (!valid(tree)) return null;
+						validate(tree);
 						const ranked = unblocked(tree.docs, today());
 						// A `--cleared` claim leaves its waits on the base until it lands, so claims on ready
 						// waiting quests are read too, to offer a stale one for takeover.
@@ -315,7 +315,6 @@ export function registerUnblocked(cli: Cli): void {
 						return { ranked, paths, holdings, docs: tree.docs };
 					})(),
 					(result) => {
-						if (result === null) return 1;
 						const byBranch = new Map(result.holdings.map((claim) => [claim.branch, claim]));
 						for (const line of skipped(result.paths, result.holdings, Date.now())) warn(line);
 						show(
@@ -331,7 +330,7 @@ export function registerUnblocked(cli: Cli): void {
 /** Register `quest waiting`. */
 export function registerWaiting(cli: Cli): void {
 	const { claimDependencies, print, printJson, program, root, settle, warn } = cli;
-	const { valid } = treeHelpers(cli);
+	const { validate } = treeHelpers(cli);
 	program
 		.command("waiting")
 		.summary("List quests and draft PRs waiting on the maintainer or an outside party")
@@ -363,7 +362,7 @@ export function registerWaiting(cli: Cli): void {
 				check?: boolean;
 			}) => {
 				const tree = checkout(root(), warn);
-				if (!valid(tree)) return;
+				validate(tree);
 				const deps = claimDependencies();
 				const kept = { maintainer: options.maintainer, pc: options.pc, limit: options.limit };
 				const listed = options.check
@@ -400,16 +399,17 @@ export function registerWaiting(cli: Cli): void {
 
 /** Register `quest next`. */
 export function registerNext(cli: Cli): void {
-	const { claimDependencies, print, printJson, program, root, settle, warn } = cli;
-	const { valid } = treeHelpers(cli);
+	const { claimDependencies, fail, print, printJson, program, pulls, root, settle, warn } = cli;
+	const { validate } = treeHelpers(cli);
 	program
 		.command("next")
-		.summary("Sort every open PR, ready quest, and wait into ranked next actions")
+		.summary("Sort every open PR, ready quest, and wait, or the PRs given, into ranked next actions")
 		.description(
 			"Sort the upstream's open PRs, ready quests, and waits into one action each: merge_candidate, " +
 				"dispatch_iterate, dispatch_review, ask_human, dispatch_start, or wait, in that order, PRs longest idle " +
-				"first. It reads live state and changes nothing. A rotate leads them, with no PR or quest, once this agent " +
-				"session has compacted, its spend is runaway, or it has run the loop for 60 minutes or 25 rounds: hand the loop to a fresh session, with quest loop.\n\n" +
+				"first. It reads live state and changes nothing.\n\n" +
+				"Given PRs of the upstream, it reads those alone, against the same quests, and lists only their actions, each " +
+				"with the PR's full quest pr status in --json. A PR no longer open gets none, as stderr says.\n\n" +
 				"Every action gives its reasons, and under judge each gate the command cannot decide, which you settle " +
 				"before acting: a merge_candidate passed only the mechanical gates.\n\n" +
 				"Prints action, PR or quest, reasons, and judge per line, tab-separated. --json adds to each " +
@@ -423,12 +423,15 @@ export function registerNext(cli: Cli): void {
 				"--back prints what /quest-back goes over instead: the PRs an AFK (unsure) decision holds, those that wait " +
 				"only for a merge pick, every other question for the user, and the merged PRs that record AFK: " +
 				"decisions, each line led by afk-unsure, held-ready, blocker, or merged-afk.\n\n" +
+				"Starts past the default branch's caps on unfinished work, quest.toml's [repo] max_waiting_prs (5 unless " +
+				"set) and max_open_drafts (15 unless set), print as wait with wip_capped; --no-wip-cap lists them all.\n\n" +
 				"Stderr also says when this quest is older than the latest release.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 whatever it finds, 2 for invalid arguments, " +
 				"and 1 for other failures. When the default branch's quests are invalid, it reports why on stderr, prints the " +
-				"PRs alone, and exits 1.\n\n" +
+				"PRs alone, and exits 1; with --json stderr gives them as an error of category domain_finding.\n\n" +
 				`${DOCS}/pull-requests.md#plan-the-next-actions`,
 		)
+		.argument("[pr...]", `Sort only these: ${PR_ARGUMENT}`)
 		.addOption(new JsonOption(nextOutput, "Print a deterministic JSON array, or with --back an object"))
 		.option("--afk", "Mark each ask_human as one /quest-afk may decide or must hold for /quest-back")
 		.addOption(
@@ -437,6 +440,7 @@ export function registerNext(cli: Cli): void {
 				"Rank these hosts for each dispatch, preferred first: local, or SSH destinations",
 			).argParser(hostList),
 		)
+		.option("--no-wip-cap", "List every ready start, however many PRs wait on the maintainer or are drafts")
 		.addOption(new Option("--back", "Print only what /quest-back goes over").conflicts("hosts"))
 		.option(
 			"--since <time>",
@@ -445,33 +449,45 @@ export function registerNext(cli: Cli): void {
 		)
 		.option("--remote <name>", "Remote whose upstream to read", "origin")
 		.action(
-			(options: {
-				json?: boolean;
-				afk?: boolean;
-				hosts?: string[];
-				back?: boolean;
-				since?: number;
-				remote: string;
-			}) => {
+			(
+				values: string[],
+				options: {
+					json?: boolean;
+					afk?: boolean;
+					hosts?: string[];
+					back?: boolean;
+					since?: number;
+					wipCap: boolean;
+					remote: string;
+				},
+			) => {
 				if (options.since !== undefined && !options.back) throw new UsageError("--since needs --back");
+				if (options.back && values.length > 0) throw new UsageError("--back goes over every PR, so it takes none");
 				const deps = claimDependencies();
 				settle(
 					(async () => {
 						const release = staleRelease(process.env, fetch);
 						const probing = options.hosts && probeFleet(options.hosts, process.env);
-						const at = await target(root(), options.remote, deps);
-						// An invalid tree starts nothing, but the PR that repairs it still has to land.
-						const sound = valid(at.tree);
+						const [at, only] = await Promise.all([target(root(), options.remote, deps), pulls(values)]);
+						// An invalid tree starts nothing, but the PR that repairs it still has to land, and a named PR keeps its quest.
+						let invalid: InvalidTree | null = null;
+						try {
+							validate(at.tree);
+						} catch (error) {
+							if (!(error instanceof InvalidTree)) throw error;
+							invalid = error;
+						}
 						const facts = await gather(
 							root(),
 							at.up,
-							{ base: at.base, branches: at.branches, docs: sound ? at.tree.docs : [] },
+							{ base: at.base, branches: at.branches, docs: invalid === null || values.length > 0 ? at.tree.docs : [] },
 							{
 								afk: options.afk ?? false,
+								wipCap: options.wipCap,
 								today: today(),
 								now: Date.now(),
-								rotation: rotation(process.env, root()),
 								host: localHost(process.env),
+								only: values.length > 0 ? only : null,
 							},
 							{ ...deps, env: process.env, fetch },
 						);
@@ -484,14 +500,14 @@ export function registerNext(cli: Cli): void {
 							const undecided = facts.pulls
 								.filter(({ sweep, status }) => (status?.afkUnsure ?? sweep.afkUnsure ?? 0) > 0)
 								.map(({ sweep }) => sweep.url);
-							return { sound, actions: back(actions, new Set(undecided), merged) };
+							return { invalid, actions: back(actions, new Set(undecided), merged) };
 						}
-						if (probing === undefined) return { sound, actions };
+						if (probing === undefined) return { invalid, actions };
 						const probes = await probing;
 						for (const { host, error } of probes) if (error !== null) warn(`${host}: ${error}`);
-						return { sound, actions: rankFleet(actions, probes) };
+						return { invalid, actions: rankFleet(actions, probes) };
 					})(),
-					({ sound, actions }) => {
+					({ invalid, actions }) => {
 						if (options.json) printJson(nextOutput, actions);
 						else if (Array.isArray(actions)) for (const item of actions) print(nextLine(item));
 						else {
@@ -500,7 +516,13 @@ export function registerNext(cli: Cli): void {
 							for (const item of actions.blockers) print(`blocker\t${nextLine(item)}`);
 							for (const { pr, decisions } of actions.mergedAfk) print(`merged-afk\t${pr}\t${decisions.join(" | ")}`);
 						}
-						return sound ? 0 : 1;
+						if (invalid !== null)
+							return fail(
+								invalid,
+								options.back
+									? "stdout lists what the PRs hold, without the quests'"
+									: "stdout lists the PRs' actions, without the quests'",
+							);
 					},
 				);
 			},
@@ -556,10 +578,10 @@ export function registerLoop(cli: Cli): void {
 /** Register `quest start`. */
 export function registerStart(cli: Cli): void {
 	const { claimDependencies, print, program, record, root, settle, warn } = cli;
-	const { explain, find, locate, valid } = treeHelpers(cli);
+	const { explain, find, locate, validate } = treeHelpers(cli);
 	program
 		.command("start")
-		.summary("Claim a ready quest with a draft PR, or release that claim")
+		.summary("Claim a ready quest with a draft PR, or abort that claim")
 		.description(
 			"Claim a ready quest: push an empty commit on the upstream default branch to the quest's branch (its " +
 				"path without .md), open a draft PR from it, and print the PR's URL. Off GitHub it only pushes, and " +
@@ -578,7 +600,7 @@ export function registerStart(cli: Cli): void {
 				`${DOCS}/quest-log.md#claim-a-quest`,
 		)
 		.argument("<quest>", "Quest to claim, as /quest/..., quest/..., or a filesystem path")
-		.option("--release", "Release the claim instead: delete the branch and close its PR, only while no work is on it")
+		.option("--abort", "Give up the claim instead: delete the branch and close its PR, only while no work is on it")
 		.option(
 			"--cleared",
 			"Claim a waiting quest once you verified every outside wait on it and its epics cleared; Maintainer items still refuse",
@@ -592,17 +614,17 @@ export function registerStart(cli: Cli): void {
 		.action(
 			(
 				path: string,
-				options: { release?: boolean; cleared?: boolean; force?: boolean; remote: string; base?: string },
+				options: { abort?: boolean; cleared?: boolean; force?: boolean; remote: string; base?: string },
 			) => {
 				const onto = options.base ?? null;
 				const deps = claimDependencies();
-				if (options.release) {
+				if (options.abort) {
 					settle(
 						(async () => {
 							// A backport quest may be missing from a checkout on the release branch; the default branch names it.
 							const at = await target(root(), options.remote, deps);
 							const doc = locate(at.tree.docs, path) ?? find(load(root()), path);
-							return releaseQuest(root(), doc.path, options.remote, deps, onto);
+							return abortQuest(root(), doc.path, options.remote, deps, onto);
 						})(),
 						(released) => {
 							print(`deleted ${released.branch}`);
@@ -618,7 +640,7 @@ export function registerStart(cli: Cli): void {
 						const doc = locate(at.tree.docs, path);
 						if (doc === null) throw notUpstream(find(load(root()), path).path);
 						// A malformed tree can hide a blocker, as a misspelled `## Required` does.
-						if (!valid(at.tree)) return 1;
+						validate(at.tree);
 						if (blockers(at.tree.docs, doc, today()).length > 0) {
 							explain(at.tree.docs, doc, path);
 							return 3;
@@ -658,7 +680,7 @@ export function registerStart(cli: Cli): void {
 
 /** Register `quest mv`. */
 export function registerMv(cli: Cli): void {
-	const { claimDependencies, outcome, program, root, warn } = cli;
+	const { claimDependencies, program, root, settle } = cli;
 	program
 		.command("mv")
 		.summary("Move quests or epics and rewrite the links to them")
@@ -668,7 +690,8 @@ export function registerMv(cli: Cli): void {
 				"checks every move first and changes nothing if one is refused, such as a milestone or a quest with " +
 				"a claim branch or open PR.\n\n" +
 				"Prints R for each move and M for each edited document, reports other mentions of the old paths on " +
-				"stderr, and exits 1 if quest check fails on the staged result.\n\n" +
+				"stderr. Exits 0 when done, 1 if quest check fails on the staged result, 2 for a path it cannot move, and " +
+				"3 for a claimed quest, a milestone, or the root.\n\n" +
 				`${DOCS}/quest-log.md#move-and-delete-quests`,
 		)
 		.argument(
@@ -676,16 +699,13 @@ export function registerMv(cli: Cli): void {
 			"Quest files or epic directories, then the destination, as /quest/..., quest/..., or filesystem paths",
 		)
 		.action((paths: string[]) => {
-			outcome.pending = moveQuests(root(), paths, claimDependencies()).then(report(cli), (error: unknown) => {
-				warn(error instanceof Error ? error.message : String(error));
-				return 1;
-			});
+			settle(moveQuests(root(), paths, claimDependencies()), report(cli));
 		});
 }
 
 /** Register `quest rm`. */
 export function registerRm(cli: Cli): void {
-	const { claimDependencies, outcome, program, root, warn } = cli;
+	const { claimDependencies, program, root, settle } = cli;
 	program
 		.command("rm")
 		.summary("Delete a quest or epic and drop the links to it")
@@ -694,19 +714,14 @@ export function registerRm(cli: Cli): void {
 				"turning other links into plain text. A milestone goes only once it is empty and unclaimed. Files " +
 				"that are not tracked quests stay, named on stderr.\n\n" +
 				"Prints D for each deleted quest and M for each edited document, reports other mentions on stderr, " +
-				"and exits 1 if quest check fails on the staged result.\n\n" +
+				"and exits 0 when done, 1 if quest check fails on the staged result, 2 for a path it cannot delete, and 3 " +
+				"for the root or a milestone that is claimed or holds quests.\n\n" +
 				`${DOCS}/quest-log.md#move-and-delete-quests`,
 		)
 		.argument("<path>", "Quest file, or epic directory or README")
 		.option("-r, --recursive", "Remove an epic with the quests under it")
 		.action((path: string, options: { recursive?: boolean }) => {
-			outcome.pending = removeQuest(root(), path, options.recursive ?? false, claimDependencies()).then(
-				report(cli),
-				(error: unknown) => {
-					warn(error instanceof Error ? error.message : String(error));
-					return 1;
-				},
-			);
+			settle(removeQuest(root(), path, options.recursive ?? false, claimDependencies()), report(cli));
 		});
 }
 

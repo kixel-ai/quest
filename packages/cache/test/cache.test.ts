@@ -5,6 +5,7 @@ import {
 	parseTaskCacheEvent,
 	parseTaskLookupAnswer,
 	parseTaskPass,
+	TASK_ANONYMOUS_LOOKUP_LIMIT,
 	TASK_CACHE_EVENTS_PATH,
 } from "@kixel-ai/quest-protocol/task-cache";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
@@ -1165,6 +1166,39 @@ test("a mixed lookup returns while its hit and miss event is still pending", asy
 			],
 		},
 	]);
+});
+
+test("lookups without a credential are capped by batch size, address, and events, unlike those with one", async () => {
+	const lookup = `${SITE}/tasks/lookup`;
+	const units = Array.from({ length: TASK_ANONYMOUS_LOOKUP_LIMIT + 1 }, (_, i) => ({ ...unit, task: `t${i}` }));
+	expect((await post(lookup, { ...query, units })).status).toBe(429);
+	expect(outbound).toEqual([]);
+	expect((await post(lookup, { ...query, units }, "moq-reader")).status).toBe(200);
+
+	const from = async (ip: string) =>
+		(
+			await route(lookup, {
+				method: "POST",
+				body: JSON.stringify(query),
+				headers: { "cf-connecting-ip": ip },
+			})
+		).status;
+	cacheEvents.length = 0;
+	const statuses = [];
+	// Every address of one /64 is one caller.
+	for (let i = 0; i < 130; i++) statuses.push(await from(`2001:db8:1:2:${(i + 1).toString(16)}::1`));
+	expect(statuses.slice(0, 60)).toEqual(Array(60).fill(200));
+	// The limiter's fixed minute may turn over once.
+	expect(statuses).toContain(429);
+	for (let i = 0; i < 130; i++) expect(await from(`192.0.2.${i}`)).toBe(200);
+	expect(cacheEvents.length).toBeLessThanOrEqual(120);
+	// `::` hides zero groups: these are 130 networks, then one network spelled three ways.
+	for (let i = 1; i <= 130; i++) expect(await from(`2001::${i.toString(16)}:a:b:c:d`)).toBe(200);
+	const spelled = [];
+	for (let i = 0; i < 180; i++)
+		spelled.push(await from(["2001:db9::1", "2001:db9:0::1", "2001:db9:0:0:1:2:3:4"][i % 3]!));
+	expect(spelled).toContain(429);
+	expect((await post(lookup, query, "moq-reader")).status).toBe(200);
 });
 
 test("failed lookups emit nothing and an ingest failure leaves the answer intact", async () => {

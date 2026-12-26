@@ -1,10 +1,10 @@
 // `quest land watch` against a fake of the GitHub records it reads: merge queue removals, comments, and enqueues.
 
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readRemote, tempDir } from "@kixel-ai/quest-cli/test/fixture";
-import { GitHub } from "@kixel-ai/quest-github/client";
+import { GitHub, type GitHubDependencies } from "@kixel-ai/quest-github/client";
 import { parseQueue, type QueueEvent } from "@kixel-ai/quest-protocol/queue";
 import { IDLE_DELAY } from "../src/land-daemon";
 import { queueReporter } from "../src/land-events";
@@ -26,6 +26,7 @@ import {
 	REPOSITORY,
 	recordAlerts,
 	stepLog,
+	type World,
 	world,
 } from "./land-watch-shared";
 
@@ -212,6 +213,51 @@ test("a push since the removal ends the pick, and merges and the App's own remov
 	expect(readRemoval(state, 7)).toBeUndefined();
 	expect(github.comments[8][0].body).toContain("because of `queue_cleared`");
 	expect(github.comments[8][0].body).toContain("does not recognize this reason");
+});
+
+describe.each([-15, 15, 120])("on a host whose clock is %i minutes off", (minutes) => {
+	/** `github` as that host reaches it: GitHub's own time is only in its answers. */
+	const skewed = (github: World): GitHubDependencies => {
+		const inner = deps(github);
+		return {
+			...inner,
+			now: () => github.now + minutes * 60_000,
+			fetch: (async (input, init) => {
+				const response = await inner.fetch(input, init);
+				const headers = new Headers(response.headers);
+				headers.set("date", new Date(github.now).toUTCString());
+				return new Response(response.body, { status: response.status, headers });
+			}) as typeof fetch,
+		};
+	};
+	const dropped = (number: number, minute: number): Pull => ({
+		number,
+		head: HEAD,
+		enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+		removals: [{ id: `R${number}`, createdAt: at(minute), reason: "merge_conflict", actor: "github-merge-queue" }],
+	});
+
+	test("each pass reads the removals since the last by GitHub's clock", async () => {
+		const state = tempDir();
+		const github = world([]);
+		github.now = Date.parse(at(20));
+		// A daemon that served the own queue before may already know its login.
+		await watchPass(REPOSITORY, { state }, skewed(github), undefined, undefined, { app: APP });
+		expect(JSON.parse(readFileSync(join(state, "watch.json"), "utf8")).since).toBe(new Date(github.now).toISOString());
+		github.pulls.push(dropped(3, 21));
+		github.now = Date.parse(at(22));
+		expect(await watchPass(REPOSITORY, { state }, skewed(github))).toEqual(["removed 3 merge_conflict fix"]);
+	});
+
+	test("an unlisted push gets its whole grace, and no more", async () => {
+		const state = tempDir();
+		const github = world([dropped(6, 5)]);
+		github.unlisted = [6];
+		github.now = Date.parse(at(12));
+		expect(await watchPass(REPOSITORY, { state }, skewed(github))).toEqual([]);
+		github.now = Date.parse(at(14));
+		expect(await watchPass(REPOSITORY, { state }, skewed(github))).toEqual(["removed 6 merge_conflict unknown"]);
+	});
 });
 
 test("a removal whose enqueued head GitHub has not listed waits, then ends the pick unfixed", async () => {
@@ -782,6 +828,22 @@ test("a refused enqueue of an armed pick is reported once and retried, and says 
 	refusing = false;
 	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([`enqueued 30 ${HEAD}`]);
 	expect(JSON.parse(readFileSync(join(state, "watch.json"), "utf8")).refused).toEqual({});
+});
+
+test("the Dependabot step runs before armed picks are enqueued, so a request it turned off never lands", async () => {
+	const state = tempDir();
+	const pull: Pull = { number: 5, head: HEAD, enqueues: [], removals: [], armed: at(2) };
+	const github = world([pull]);
+	github.now = Date.parse(at(4));
+	const dependabot = {
+		pass: async () => {
+			pull.armed = undefined;
+			return ["dependabot 5"];
+		},
+	};
+	const context: Recovery = { root: state, read: readRemote, token: async () => "token", dependabot };
+	expect((await watchPass(REPOSITORY, { state }, deps(github), context))[0]).toBe("dependabot 5");
+	expect(github.mutations).toEqual([]);
 });
 
 test("an armed pick withdrawn, retargeted, or held while the pass reads it is not enqueued", async () => {
