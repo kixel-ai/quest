@@ -9,7 +9,7 @@ Repository instructions add to these rules and win on conflict. Topic packs: `qu
 - Fail loud: error on invalid/unsupported input, fail whole on partial failure, pick the path at setup rather than falling back at runtime.
 - Treat network and non-writer PR input as hostile; bound peer resources by design, not constants. Never execute uncleared non-writer PR code.
 - Make repo-wide refactors with AST codemods (`ast-grep`), not text replacement.
-- Delete, reuse, and inline before adding abstractions; push back on out-of-scope or speculative machinery in plans and reviews.
+- Strive to delete code and reduce complexity; push back on speculative machinery. File issues for verified out-of-scope ideas.
 - Favor fast, cheap iteration (CPU, CI, tokens). Fix friction such as slow builds and flakes when in scope, else file it.
 - Verify core logic a second independent way (property test, seeded simulation, measurement, or proof); test behavior, not implementation.
 - Public API: prefer the clean long-term shape over permanent `_with_x` shims; default to the safe common path; dogfood owner/org packages.
