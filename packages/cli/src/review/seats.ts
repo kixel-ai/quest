@@ -4,6 +4,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import type { Size } from "@kixel-ai/quest-core/doc";
 import type { Routing } from "@kixel-ai/quest-core/record";
 import { securityFinding, type WriterComment } from "@kixel-ai/quest-github/review-trust";
+import { version } from "../sys/version";
 import { sameModel } from "../telemetry/models-record";
 import {
 	ProviderRefusal,
@@ -23,7 +24,7 @@ import type { Transport } from "./process";
 import { laterPrompt, systemPrompt } from "./prompt";
 import { type Fresh, freshRound, type Opening, type RetryBudget } from "./round";
 import { prepare, saveSchema } from "./runner";
-import type { Session } from "./state";
+import type { Checkpoints, Session } from "./state";
 import {
 	type Change,
 	type Contributor,
@@ -41,6 +42,7 @@ import {
 	seatKey,
 	unread,
 } from "./types";
+import { digest } from "./values";
 import { schema } from "./verdict";
 
 /** An open finding the last run left, by the number its report gave it. */
@@ -264,7 +266,7 @@ async function seatTogether(
 interface Shared {
 	root: string;
 	branch: string;
-	/** The level the run seats from, which `--accept` later checks each round against. */
+	/** The level the run seats from, which an acceptance later checks each round against. */
 	level: Size;
 	alone: boolean;
 	base: Round["base"];
@@ -294,6 +296,10 @@ interface Shared {
 	/** Runs the reviewers' CLIs, as child processes by default. */
 	transport?: Transport;
 	queued: (session: Spent) => void;
+	/** Whether `--new` asked for new sessions, whose rounds never stand for a resumed one's. */
+	fresh: boolean;
+	/** The rounds a run that never finished left, for a seat whose every input still matches. */
+	checkpoints?: Checkpoints;
 	/** What a seat running `entry` was routed for. */
 	routing?: (entry: ReviewModel) => Routing;
 	signal: AbortSignal;
@@ -406,7 +412,7 @@ async function reviewWith(
 		shared.ready().catch(() => {});
 		const { size, from: sizeFrom } = shared.sized;
 		// The same model and effort reviewed this head, so the repeat covers it at this run's level, which a resize
-		// may have raised; `--accept` checks each round's level.
+		// may have raised; an acceptance checks each round's level.
 		const { alone: _, ...kept } = stored!.rounds.at(-1)!;
 		const stamped = {
 			...kept,
@@ -425,6 +431,29 @@ async function reviewWith(
 			round: replayed,
 			session: { ...stored!, given, last: replayed, rounds: [...stored!.rounds.slice(0, -1), stamped] },
 		};
+	}
+
+	// What this round depends on: a run stopped by another seat already paid for the same one.
+	const key = digest(
+		JSON.stringify([
+			version,
+			picked,
+			role ?? null,
+			[change.mergeBase, change.head, shared.base.ref],
+			[shared.level, shared.sized, shared.alone, shared.fresh, shared.trusted, shared.contributor !== null],
+			given,
+			shared.quest,
+			shared.writers,
+			previous === undefined ? null : [stored!.session, previous.head],
+			settles.map(({ number, finding, holder, copy }) => [number, finding, holder, copy]),
+			answered ?? null,
+			own,
+		]),
+	);
+	const finished = shared.checkpoints?.find(key);
+	if (finished !== undefined) {
+		shared.ready().catch(() => {});
+		return finished;
 	}
 
 	const cli = await prepare(harness, root, shared.env, shared);
@@ -595,7 +624,7 @@ async function reviewWith(
 					},
 		unchanged: false,
 	};
-	return {
+	const seated: Seated = {
 		round,
 		session: {
 			reviewer: harness,
@@ -608,4 +637,6 @@ async function reviewWith(
 			given,
 		},
 	};
+	shared.checkpoints?.keep(key, seated);
+	return seated;
 }

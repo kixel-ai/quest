@@ -1,5 +1,5 @@
-// `quest pr classify-bot`: whether a bot's PR may request its own landing, judged from GitHub alone and never from the
-// PR's code. Anything unexpected throws, so a caller lands only what this names.
+// Whether `quest-land --dependabot` may request a bot PR's landing, judged from GitHub alone and never from the PR's
+// code. Anything unexpected throws, so a caller lands only what this names.
 import { posix } from "node:path";
 import type { PullRequest } from "@kixel-ai/quest-core/forge";
 import { matches, protectedHits } from "@kixel-ai/quest-core/paths";
@@ -11,21 +11,13 @@ import {
 	requirements,
 	string,
 } from "@kixel-ai/quest-github/client";
-import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
-
-/** GitHub's changed-file listing stops at this many entries without saying so. */
-const MAX_FILES = 3000;
+import { headFiles } from "@kixel-ai/quest-github/files";
 
 /** The one bot whose PRs may land unattended. */
-const DEPENDABOT = "dependabot[bot]";
+export const DEPENDABOT = "dependabot[bot]";
 
-/** What to do with a bot's PR: request its landing, or leave it to a maintainer and why. */
-export const botAction = s.union(
-	s.object({ action: s.literal("request_landing") }),
-	s.object({ action: s.literal("writer_handoff"), reason: s.string() }),
-);
-
-export type BotAction = Infer<typeof botAction>;
+/** What to do with a bot's PR: request its landing on the base it was judged for, or leave it to a maintainer and why. */
+export type BotAction = { action: "request_landing"; base: string } | { action: "writer_handoff"; reason: string };
 
 /** What a classification rests on, which must not change while the files are read. */
 interface Metadata {
@@ -49,8 +41,6 @@ async function metadata(github: GitHubReader, pr: PullRequest, head: string): Pr
 	const files = pull.changed_files;
 	if (typeof files !== "number" || !Number.isInteger(files) || files < 1)
 		throw new Error(`PR #${pr.number} reports no changed files`);
-	if (files >= MAX_FILES)
-		throw new Error(`PR #${pr.number} changes ${files} files, at or above the ${MAX_FILES} GitHub lists`);
 	return {
 		author: string(object(pull.user).login),
 		base: string(object(pull.base).ref),
@@ -60,8 +50,15 @@ async function metadata(github: GitHubReader, pr: PullRequest, head: string): Pr
 }
 
 /** Every path the PR changes, both sides of a rename included, or a thrown error if the listing is incomplete. */
-async function changedPaths(github: GitHubReader, pr: PullRequest, expected: number): Promise<string[]> {
-	const files = await github.all(`${repositoryPath(pr)}/pulls/${pr.number}/files?per_page=100`);
+async function changedPaths(
+	github: GitHubReader,
+	pr: PullRequest,
+	base: string,
+	head: string,
+	expected: number,
+): Promise<string[]> {
+	const files = await headFiles(github, pr, base, head);
+	if (files === null) throw new Error(`PR #${pr.number} changes too many files for GitHub to compare at ${head}`);
 	if (files.length !== expected)
 		throw new Error(`PR #${pr.number} changes ${expected} files, but GitHub listed ${files.length}`);
 	return files.flatMap((file) => [
@@ -81,10 +78,16 @@ function botCommit(commit: ObjectValue): boolean {
 }
 
 /** Why the PR holds a commit its bot did not make, or null; a listing GitHub cut short throws. */
-async function foreignCommit(github: GitHubReader, pr: PullRequest, expected: number): Promise<string | null> {
+async function foreignCommit(
+	github: GitHubReader,
+	pr: PullRequest,
+	expected: number,
+	head: string,
+): Promise<string | null> {
 	const commits = await github.all(`${repositoryPath(pr)}/pulls/${pr.number}/commits?per_page=100`);
 	if (commits.length !== expected)
 		throw new Error(`PR #${pr.number} has ${expected} commits, but GitHub listed ${commits.length}`);
+	if (string(commits.at(-1)?.sha) !== head) throw new Error(`PR #${pr.number} commit listing does not end at ${head}`);
 	const foreign = commits.find((commit) => !botCommit(commit));
 	return foreign === undefined ? null : `${DEPENDABOT} did not make its commit ${string(foreign.sha)}`;
 }
@@ -113,8 +116,8 @@ export async function classifyBot(
 ): Promise<BotAction> {
 	const before = await metadata(github, pr, head);
 	if (before.author !== DEPENDABOT) throw new Error(`PR #${pr.number} is by ${before.author}, not ${DEPENDABOT}`);
-	const paths = await changedPaths(github, pr, before.files);
-	const foreign = await foreignCommit(github, pr, before.commits);
+	const paths = await changedPaths(github, pr, before.base, head, before.files);
+	const foreign = await foreignCommit(github, pr, before.commits, head);
 	const needs = await requirements(github, pr, before.base);
 	const after = await metadata(github, pr, head);
 	for (const key of Object.keys(before) as (keyof Metadata)[])
@@ -128,5 +131,5 @@ export async function classifyBot(
 			: null) ??
 		foreign ??
 		guarded(paths, deny);
-	return reason === null ? { action: "request_landing" } : { action: "writer_handoff", reason };
+	return reason === null ? { action: "request_landing", base: before.base } : { action: "writer_handoff", reason };
 }

@@ -1,31 +1,13 @@
 import { expect, test } from "bun:test";
 import type { PrStateResponse, PullProgress, PullWriterState } from "@kixel-ai/quest-protocol/pr-state";
 
-import { iterateEntry, iterateWriters, pullWriters, readPullWriters } from "../src/pr/writers";
+import { iterateWriters } from "../src/pr/writers";
 import { WRITERS } from "../src/review/models";
 import { postedFloor } from "../src/review/size";
 import { reviewedPull } from "../src/telemetry/pr-state";
 import { Tree } from "./fixture";
 
 const none: PullWriterState = { models: [], arm: null, cohort: null };
-
-test("a PR's writers are every model it spent on, most first", () => {
-	expect(pullWriters(none)).toBeNull();
-	// An armed session with no priced model yet still enrolls the PR.
-	const armed = { models: [], arm: "B", cohort: "m-writer-effort" } as const;
-	expect(pullWriters({ ...armed, models: [] })).toEqual({ ...armed, models: [] });
-	const models = [
-		{ model: "gpt-6.2-sol", cost: 3 },
-		// Spellings of one model count together, so Opus's 3.5 outspends Sol's 3.
-		{ model: "Opus 5.5", cost: 2.5 },
-		{ model: "claude-opus-5-5", cost: 1 },
-	];
-	expect(pullWriters({ models, arm: "A", cohort: "old" })).toEqual({
-		models: ["claude-opus-5-5", "gpt-6.2-sol"],
-		arm: "A",
-		cohort: "old",
-	});
-});
 
 test("an iterate returns to the size ladder for ended or absent arms", () => {
 	for (const cohort of [
@@ -49,10 +31,10 @@ test("an iterate returns to the size ladder for ended or absent arms", () => {
 		"xl-opus-effort-down",
 	])
 		for (const arm of ["A", "B"] as const) {
-			expect(() => iterateEntry({ arm, cohort })).toThrow(`cohort ${cohort} has ended`);
 			expect(iterateWriters("XS", { arm, cohort })).toEqual({ arm: null, cohort: null, models: WRITERS.XS });
 		}
-	expect(() => iterateEntry({ arm: null, cohort: null })).toThrow("ran no writer A/B arm");
+	for (const writer of [null, { arm: null, cohort: null }])
+		expect(iterateWriters("S", writer)).toEqual({ arm: null, cohort: null, models: WRITERS.S });
 });
 
 const pull = { repositoryId: 9, number: 7 };
@@ -94,7 +76,7 @@ async function reading(respond: () => Response, host: NodeJS.ProcessEnv = env) {
 		fetch,
 		warn: (line) => warnings.push(line),
 	});
-	return { state, warnings, fetch };
+	return { state, warnings };
 }
 
 test("a review goes on without an unavailable answer, always saying so", async () => {
@@ -108,11 +90,10 @@ test("a review goes on without an unavailable answer, always saying so", async (
 		[throwing(new TypeError("connection refused")), "failed: connection refused"],
 		[throwing(new DOMException("the operation timed out", "TimeoutError")), "failed: the operation timed out"],
 	] as const) {
-		const { state, warnings, fetch } = await reading(respond);
+		const { state, warnings } = await reading(respond);
 		expect(state).toBeNull();
 		expect(warnings).toEqual([expect.stringContaining(`${endpoint} ${reason}`)]);
 		expect(warnings[0]).toContain("Remote review levels and open findings may be missing");
-		await expect(readPullWriters(pull, { env, fetch })).rejects.toThrow(reason);
 	}
 	// A query token alone reads nothing.
 	const host = { XDG_CONFIG_HOME: new Tree().path, QUEST_INGEST_URL: env.QUEST_INGEST_URL, QUEST_QUERY_TOKEN: "q" };

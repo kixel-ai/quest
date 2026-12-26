@@ -7,6 +7,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { contains } from "@kixel-ai/quest-cli/pr/land";
 import { treeCheck } from "@kixel-ai/quest-cli/pr/landed";
+import { unreachable } from "@kixel-ai/quest-cli/sys/git";
 import { alive, spawnPiped } from "@kixel-ai/quest-cli/sys/program";
 import { tempDir } from "@kixel-ai/quest-cli/test/fixture";
 import { repository } from "@kixel-ai/quest-cli/test/quest-repository";
@@ -15,7 +16,7 @@ import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
 import { Alerts, QUEUE_GRACE } from "../src/land-alerts";
 import { daemonLoop, recoverState, save, transient } from "../src/land-daemon";
 import { regenerate } from "../src/land-generated";
-import { tryGit, unreachable } from "../src/land-git";
+import { tryGit } from "../src/land-git";
 import { pushForbidden } from "../src/land-head";
 import { regeneratedFrom } from "../src/land-regenerate";
 import { drain } from "../src/land-watch";
@@ -40,28 +41,32 @@ describe("saved state", () => {
 		expect([read(path), readdirSync(state).sort()]).toEqual([{ at: 3 }, ["queue.json", "queue.json.prev"]]);
 	});
 
-	test("restores an unreadable queue from its backup and starts unreadable caches afresh", () => {
+	test("restores unreadable durable state and starts unreadable caches afresh", () => {
 		const state = tempDir();
 		const path = (name: string) => join(state, name);
 		save(path("queue.json"), { suspects: [1] }, true);
 		save(path("queue.json"), { suspects: [2] }, true);
+		save(path("dependabot.json"), { 7: ["a"] }, true);
+		save(path("dependabot.json"), { 7: ["b"] }, true);
 		// What a power loss leaves of an unflushed file: nothing, zeros, or its start.
 		writeFileSync(path("queue.json"), "");
 		writeFileSync(path("watch.json"), "\0\0\0");
 		writeFileSync(path("red.json"), '{"handled":');
 		writeFileSync(path("queue-checks.json"), "null");
+		writeFileSync(path("dependabot.json"), "{");
 		save(path("runner-health.json"), { seen: {} });
 		const warnings: string[] = [];
 		recoverState(state, (line) => warnings.push(line));
 		expect(read(path("queue.json"))).toEqual({ suspects: [1] });
+		expect(read(path("dependabot.json"))).toEqual({ 7: ["a"] });
 		expect(read(path("runner-health.json"))).toEqual({ seen: {} });
 		for (const name of ["watch.json", "red.json", "queue-checks.json"]) {
 			expect(existsSync(path(name))).toBe(false);
 			expect(existsSync(path(`${name}.corrupt`))).toBe(true);
 		}
-		expect(warnings).toHaveLength(4);
+		expect(warnings).toHaveLength(5);
 		recoverState(state, (line) => warnings.push(line));
-		expect(warnings).toHaveLength(4);
+		expect(warnings).toHaveLength(5);
 	});
 
 	test("refuses to start on a queue whose backup is unreadable too", () => {

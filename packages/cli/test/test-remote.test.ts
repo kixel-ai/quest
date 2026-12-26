@@ -208,15 +208,17 @@ test.if(posix)(
 
 		// An unavailable lookup runs the task locally, and the writer then skips uploading to it.
 		setUploadStatus(null);
-		setLookupStatus(503);
-		const lookupBefore = calls.length;
-		const downHost = { ...host(), ...producer };
-		const down = await runIn(dir, { all: true, cache: true }, downHost, fetch);
-		expect(down.code, down.stderr).toBe(0);
-		expect(down.stdout).toContain("ran");
-		expect(down.stderr.split(warning)).toHaveLength(2);
-		expect(calls.slice(lookupBefore).map((c) => c.op)).toEqual(["lookup"]);
-		expect(cachedPasses(downHost)).toHaveLength(1);
+		for (const status of [503, 429]) {
+			setLookupStatus(status);
+			const lookupBefore = calls.length;
+			const downHost = { ...host(), ...producer };
+			const down = await runIn(dir, { all: true, cache: true }, downHost, fetch);
+			expect(down.code, down.stderr).toBe(0);
+			expect(down.stdout).toContain("ran");
+			expect(down.stderr.split(warning)).toHaveLength(2);
+			expect(calls.slice(lookupBefore).map((c) => c.op)).toEqual(["lookup"]);
+			expect(cachedPasses(downHost)).toHaveLength(1);
+		}
 
 		// A download transport failure misses, and its warning hides the signed URL.
 		setLookupStatus(null);

@@ -60,7 +60,7 @@ describe("where a PR lives", () => {
 		expect(await main(["--root", work, "pr", "list"], out)).toBe(2);
 		expect(stderr).toContain("origin does not name a github.com repository");
 		stderr = "";
-		expect(await main(["status", `${KIXEL}/example/project/pull/12`], out)).toBe(2);
+		expect(await main(["pr", "status", `${KIXEL}/example/project/pull/12`], out)).toBe(2);
 		expect(stderr).toContain("expected a GitHub pull request URL");
 	});
 });

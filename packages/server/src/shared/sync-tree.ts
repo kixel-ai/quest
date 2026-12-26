@@ -2,13 +2,16 @@ import { mergedPull } from "@kixel-ai/quest-github/claims";
 import { GitHubReader, type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
 import { DATABASE } from "../migrate";
 import { type Connection, exec, insert, rows } from "./clickhouse";
-import { fetchTree, type GitHub, github } from "./github";
+import { type GitHub, github } from "./github";
 import { seedIssues } from "./issues";
 import { releaseEvent, writePins } from "./releases";
 import { type Identity, id, identity, observation } from "./repositories";
 import { removeScratch } from "./scratch";
 import { writeTree } from "./tree";
 import { pullRow } from "./webhook";
+
+/** Reads a commit's quest documents and lockfile, as {@link GitHub.fetchTree} does. */
+type ReadTree = GitHub["fetchTree"];
 
 /** Snapshot a pushed SHA, preserving the first delivery unless a seed refreshes the tree. */
 export async function snapshot(
@@ -17,7 +20,7 @@ export async function snapshot(
 	sha: string,
 	at: string,
 	credential: string,
-	{ read = fetchTree, force = false }: { read?: typeof fetchTree; force?: boolean } = {},
+	{ read, force = false }: { read: ReadTree; force?: boolean },
 ) {
 	const stored = (
 		await rows<{ tree: number; pins: number }>(
@@ -32,7 +35,7 @@ export async function snapshot(
 	)[0]!;
 	const refresh = force || !stored.tree;
 	if (!refresh && stored.pins) return;
-	const files = await read(repository.name, sha, credential);
+	const files = await read(repository, sha, credential);
 	if (!stored.pins) await writePins(db, repository, sha, at, files.get("flake.lock"));
 	if (!refresh) return;
 	const result = await exec(
@@ -58,7 +61,7 @@ export async function syncTree(
 	gh: GitHub,
 	repository: number,
 	installation: number,
-	read: typeof fetchTree = fetchTree,
+	read: ReadTree = gh.fetchTree,
 ) {
 	// A cached token reads only the repositories the installation held when it was minted.
 	const token = await gh.token(installation, true);
@@ -84,7 +87,7 @@ async function syncCode(
 	meta: ObjectValue,
 	installation: number,
 	token: string,
-	read: typeof fetchTree,
+	read: ReadTree,
 ) {
 	const path = `/repositories/${self.id}`;
 	const latest = await gh.latestRelease(self.id, token);

@@ -57,6 +57,13 @@ export function observation(repository: Identity, at: string, source: string) {
 /** The ID of the repository GitHub serves `name` as to an installation, or null where it serves none. */
 export type Resolve = (name: string, installation: number) => Promise<number | null>;
 
+/** The login of the owner a `repository` delivery's transfer names as its former one, or null for any other. */
+export function formerOwner(payload: ObjectValue): string | null {
+	if (payload.action !== "transferred" || payload.changes == null) return null;
+	const from = object(object(object(payload.changes).owner).from);
+	return string(object(from.organization ?? from.user).login).toLowerCase();
+}
+
 /** Record the names a `repository` delivery shows, at the instant its payload dates them. */
 export async function repositoryEvent(db: Connection, payload: ObjectValue, resolve: Resolve) {
 	const repository = identity(payload.repository);
@@ -77,9 +84,9 @@ export async function repositoryEvent(db: Connection, payload: ObjectValue, reso
 	await insert(db, "repository_names", names);
 	// A transfer names only the old owner and may rename too, so the old owner with the current name is the old name
 	// only while GitHub still serves it as this repository.
-	if (payload.action === "transferred" && payload.changes != null) {
-		const from = object(object(object(payload.changes).owner).from);
-		const name = `${string(object(from.organization ?? from.user).login)}/${current}`.toLowerCase();
+	const previous = formerOwner(payload);
+	if (previous !== null) {
+		const name = `${previous}/${current}`;
 		if ((await resolve(name, id(object(payload.installation).id))) === repository.id)
 			await insert(db, "repository_names", [former(name)]);
 	}
@@ -95,9 +102,15 @@ export interface Listing {
 /**
  * Record every repository the App holds under an internal owner, each as of when the page listing it returned, and
  * withdraw every admission recorded before the seed began that the listing no longer shows, such as one whose
- * removal GitHub never redelivered. An admission a later seed recorded while this one listed stays.
+ * removal GitHub never redelivered. An admission a later seed recorded while this one listed stays. Returns the IDs of
+ * the repositories recorded.
  */
-export async function seed(db: Connection, listing: Listing, owners: string[], now: () => number) {
+export async function seed(
+	db: Connection,
+	listing: Listing,
+	owners: string[],
+	now: () => number,
+): Promise<ReadonlySet<number>> {
 	const began = new Date(now()).toISOString();
 	const names = [];
 	const members = [];
@@ -123,6 +136,7 @@ export async function seed(db: Connection, listing: Listing, owners: string[], n
 			}
 		}
 	}
+	const recorded = new Set(members.map((m) => m.repository_id));
 	const held = new Set(members.map((m) => `${m.repository_id}/${m.installation}`));
 	const admitted = await rows<{ repository_id: number; installation: number; archived: boolean }>(
 		db,
@@ -145,6 +159,7 @@ export async function seed(db: Connection, listing: Listing, owners: string[], n
 			});
 	if (names.length > 0) await insert(db, "repository_names", names);
 	if (members.length > 0) await insert(db, "app_repositories", members);
+	return recorded;
 }
 
 /** Seed the contents of the repository with ID `repository`, as `installation` reads it, writing its `issue_seeds` row last. */
@@ -172,8 +187,15 @@ async function syncUnseeded(db: Connection, sync: Sync, stopping: AbortSignal) {
 
 /** Seeds of the App's repositories, one at a time, each then syncing newly admitted repositories in the background. */
 interface Tracker extends Loop {
-	/** Seed now, after any seed already running, failing as it fails. Never waits for a sync. */
+	/**
+	 * Seed after any seed already running, failing as it fails, in one run shared by every call made before it starts.
+	 * Never waits for a sync.
+	 */
 	seed(): Promise<void>;
+	/** Read which repositories earlier seeds admitted, for {@link admitted} to answer before this process's first. */
+	load(): Promise<void>;
+	/** Whether the last seed, or {@link load}, found the repository with this ID admitted. */
+	admitted(repository: number): boolean;
 }
 
 /** A {@link Tracker} recording into `db`. */
@@ -182,16 +204,19 @@ export function tracker(db: Connection, listing: Listing, owners: string[], now:
 		(stopping) => syncUnseeded(db, sync, stopping),
 		"finding repositories to seed failed",
 	);
+	let admitted: ReadonlySet<number> = new Set();
 	let last: Promise<void> = Promise.resolve();
+	/** The run not yet started, which reads the listing after every call that joins it. */
+	let waiting: Promise<void> | null = null;
 	const run = () => {
-		const next = last
+		waiting ??= last = last
 			.catch(() => {})
 			.then(async () => {
-				await seed(db, listing, owners, now);
+				waiting = null;
+				admitted = await seed(db, listing, owners, now);
 				void schedule();
 			});
-		last = next;
-		return next;
+		return waiting;
 	};
 	// Hourly, so the next sweep retries a failed one.
 	const sweeps = repeat(async () => {
@@ -204,6 +229,15 @@ export function tracker(db: Connection, listing: Listing, owners: string[], now:
 	});
 	return {
 		seed: run,
+		async load() {
+			const found = await rows<{ repository_id: number }>(
+				db,
+				"SELECT DISTINCT repository_id FROM app_repositories FINAL WHERE admitted",
+				{ output_format_json_quote_64bit_integers: "0" },
+			);
+			admitted = new Set(found.map((row) => row.repository_id));
+		},
+		admitted: (repository) => admitted.has(repository),
 		start: sweeps.start,
 		async stop() {
 			await Promise.all([sweeps.stop(), stop()]);

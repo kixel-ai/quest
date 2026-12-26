@@ -35,9 +35,11 @@ import { GitError, git } from "../sys/git";
 import { version } from "../sys/version";
 import { recorded } from "../telemetry/models-record";
 import { parseBase } from "./base";
-import { ReviewFailure, ReviewInputError } from "./errors";
+import { ReviewFailure, ReviewInputError, ReviewRefusal } from "./errors";
 import type { HarnessName } from "./harness";
 import { changesRules } from "./instructions";
+import { postedOutcomes } from "./outcomes";
+import type { ReviewStore } from "./state";
 import {
 	type Contributor,
 	type Finding,
@@ -45,7 +47,7 @@ import {
 	openCount,
 	type PostedOn,
 	type PullModels,
-	type Reviewed,
+	type ReviewResult,
 	type Unneeded,
 } from "./types";
 
@@ -64,7 +66,7 @@ export const passed = ({
 	tallies,
 	accepted,
 	partial,
-}: Pick<Reviewed, "partial" | "rounds" | "tallies" | "accepted">) =>
+}: Pick<ReviewResult, "partial" | "rounds" | "tallies" | "accepted">) =>
 	!partial &&
 	(accepted !== undefined ||
 		(rounds.every((round) => round.findings.length === 0) && tallies.every((tally) => openCount(tally) === 0)));
@@ -246,19 +248,18 @@ async function snapshotAuthor(client: GitHubReader, repository: Repository, data
 	return { login: access?.login ?? "ghost", writer: access?.access === "write", body: bodyOf(data) };
 }
 
-/** Resolve --pr from one GitHub snapshot, without looking for a branch the checkout holds. */
+/** Resolve a named PR from one GitHub snapshot, without looking for a branch the checkout holds. */
 export async function selectPull(root: string, value: string, baseRef: string | undefined, deps: ClaimDependencies) {
 	const top = git(root, ["rev-parse", "--show-toplevel"]);
 	const base = baseRef === undefined ? undefined : parseBase(top, baseRef);
 	const numeric = /^[1-9]\d*$/.test(value);
 	const named = parsePull(value) ?? undefined;
-	if (!numeric && named === undefined)
-		throw new ReviewInputError("--pr takes a GitHub pull request URL or a PR number");
+	if (!numeric && named === undefined) throw new ReviewInputError("name the PR by its GitHub URL or number");
 	const number = named?.number ?? Number(value);
-	if (!Number.isSafeInteger(number)) throw new ReviewInputError("invalid --pr number");
+	if (!Number.isSafeInteger(number)) throw new ReviewInputError("invalid PR number");
 	const host = async (name: string) => {
 		const github = await reviewRemote(top, name, deps, number);
-		if (!github) throw new ReviewInputError(`${name} is not on GitHub`);
+		if (!github) throw new ReviewRefusal(`${name} is not on GitHub`);
 		return github;
 	};
 	const initial = named === undefined ? await host(base?.remote ?? "origin") : undefined;
@@ -274,11 +275,12 @@ export async function selectPull(root: string, value: string, baseRef: string | 
 	if (fork && !same(github.head.repository, repository)) throw new ReviewInputError(`--base does not target ${name}`);
 	const url = `https://github.com/${name}/pull/${number}`;
 	const data = (fork ? github.head : github.up).pr;
-	if (data?.state !== "OPEN") throw new ReviewInputError(`${url} is not open`);
+	if (data?.state !== "OPEN") throw new ReviewRefusal(`${url} is not open`);
 	if (data.number !== number) throw new Error(`GitHub returned a different PR for ${url}`);
 	const pullReader = await deps.reader(repository);
 	const author = await snapshotAuthor(pullReader, repository, data);
-	if (!remote || !matches(remote)) throw new ReviewInputError(`--pr needs a --base remote fetching from ${name}`);
+	if (!remote || !matches(remote))
+		throw new ReviewInputError(`no remote in this checkout fetches from ${name}; add one, or name it with --base`);
 	const selected = {
 		head: string(data.headRefOid),
 		branch: string(data.headRefName),
@@ -299,7 +301,7 @@ export async function selectPull(root: string, value: string, baseRef: string | 
 			const now = await snapshot(pullReader, repository, number);
 			if (string(now.nameWithOwner).toLowerCase() !== name)
 				throw new Error(`GitHub returned a different PR for ${url}`);
-			if (now.state !== "OPEN") throw new ReviewInputError(`${url} is not open`);
+			if (now.state !== "OPEN") throw new ReviewRefusal(`${url} is not open`);
 			if (now.headRefOid !== selected.head || now.baseRefName !== selected.base)
 				throw new ReviewFailure(
 					"head or base changed, rerun",
@@ -352,7 +354,7 @@ async function openPull(
 	const held = candidates.filter((each) => each.sha !== undefined && contains(top, each.sha, "HEAD"));
 	let pull = own ?? (held.length === 1 ? held[0] : undefined);
 	// A fork that works on itself opens its PRs there, never upstream: with none upstream, the head repository's own
-	// PR from the branch into the same base takes the record, as `quest merge` on that fork reads it.
+	// PR from the branch into the same base takes the record, as `quest pr land` on that fork reads it.
 	let fork = false;
 	let pullReader: GitHubReader = upReader;
 	// The base must be the fork's own branch, which the remote fetches only when it fetches from the fork itself.
@@ -551,10 +553,14 @@ export async function requirePosting(
 	return { repository: pull.repository, repositoryId: pull.repositoryId, number: pull.number };
 }
 
-/** Publish the final GitHub verdict once, then hand the telemetry to the records queue. */
-export async function recordRounds(
+/**
+ * Publish the final GitHub verdict once, hand the telemetry to the records queue, then mark the run committed in `store`,
+ * which already holds its rounds. An acceptance is saved only here, once GitHub attests it.
+ */
+export async function commitReview(
 	root: string,
-	reviewed: Reviewed,
+	reviewed: ReviewResult,
+	store: Pick<ReviewStore, "markCommitted">,
 	deps: ReviewSource & { env: NodeJS.ProcessEnv; fetch: typeof fetch } & {
 		enqueue(upload: ReviewUpload, hold: boolean): Promise<string | null>;
 	},
@@ -564,7 +570,7 @@ export async function recordRounds(
 		reviewed.partial &&
 		(reviewed.accepted !== undefined || reviewed.rounds.every((round) => round.findings.length === 0))
 	)
-		return { skipped: "complete the review without --harness to record it" };
+		return { skipped: "this head needs every reviewer its level seats; run quest review without --harness" };
 	const pull = await openPull(root, reviewed.base.ref, reviewed.branch, deps);
 	if ("skipped" in pull) return { skipped: pull.skipped };
 	// A PR that replaced the one the run was sized and seated for, as one opened upstream during the round, may need more
@@ -616,10 +622,10 @@ export async function recordRounds(
 	};
 	const accepted = reviewed.accepted !== undefined;
 	const attested = "id" in verdict;
-	// Explicit --accept and moved-head carries have no review order. A new head's status cannot order source rounds.
+	// Acceptances and moved-head carries have no review order. A new head's status cannot order source rounds.
 	const order = attested && !accepted && !moved ? verdict.id : undefined;
 	const result = attested ? on : { ...on, status: verdict };
-	// Explicit `--accept` ran no new reviewer rounds, so if GitHub did not attest it, upload nothing.
+	// An acceptance ran no new reviewer rounds, so if GitHub did not attest it, upload nothing.
 	if (!attested && accepted) return result;
 	// Reposting a session and round replaces its stored row. Keep it on the commit the reviewer actually read.
 	const run = {
@@ -664,10 +670,10 @@ export async function recordRounds(
 					{ ...run, ...recorded },
 				]
 			: [{ ...run, ...recorded }],
-		outcomes: reviewed.outcomes(at),
+		outcomes: postedOutcomes(reviewed, at),
 	};
 	const skipped = await deps.enqueue(upload, hold);
-	if (skipped === null || accepted || hold) reviewed.recorded?.(skipped === null ? at : null);
+	if (skipped === null || accepted) store.markCommitted({ result: reviewed, at: skipped === null ? at : null });
 	return skipped === null ? result : { ...result, post: { skipped } };
 }
 
@@ -678,7 +684,7 @@ export async function recordRounds(
  * fixed and reviewed again.
  */
 export async function securityOf(
-	reviewed: Pick<Reviewed, "partial" | "body" | "head" | "rounds">,
+	reviewed: Pick<ReviewResult, "partial" | "body" | "head" | "rounds">,
 ): Promise<Security | undefined> {
 	if (reviewed.body === undefined) return undefined;
 	const clear = reviewed.rounds.every(
@@ -694,7 +700,7 @@ export async function securityOf(
 }
 
 /** How a run left its head, as its status and post name it. */
-function runOutcome(reviewed: Reviewed): RunOutcome {
+function runOutcome(reviewed: ReviewResult): RunOutcome {
 	if (!passed(reviewed)) return "findings open";
 	if (reviewed.accepted !== undefined) return "findings accepted";
 	return "passed";
@@ -709,7 +715,7 @@ function postedFinding({ file, line, severity, title, body }: Finding) {
 	return { path: file, start: line, end: line, severity, title, body };
 }
 
-function reviewMetadata(root: string, reviewed: Reviewed, base: string, head: string) {
+function reviewMetadata(root: string, reviewed: ReviewResult, base: string, head: string) {
 	// A rename out of a guarded path counts as much as a rename into one.
 	const paths = git(root, ["diff", "--no-renames", "--name-only", "-z", base, head, "--"]).split("\0");
 	return {
@@ -726,7 +732,7 @@ function reviewMetadata(root: string, reviewed: Reviewed, base: string, head: st
  */
 function reviewRun(
 	root: string,
-	reviewed: Reviewed,
+	reviewed: ReviewResult,
 	pull: { repository: string; number: number; base: string; mergeBase: string; order?: number },
 ): ReviewedRun {
 	// Ingest keys a run by its first turn. Leave the CLI's finding order alone.

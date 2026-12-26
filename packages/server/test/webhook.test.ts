@@ -22,6 +22,9 @@ import { admit, repositoryId, pull as seedPull, snapshot as seedSnapshot, sessio
 let db: Connection;
 let reader: Connection;
 let api: ReturnType<typeof Bun.serve>;
+/** An admitted repository, which no internal owner holds any longer. */
+const LEFT = 8001;
+const MEMBERSHIP = Buffer.from(JSON.stringify({ installation: { id: 1, account: { login: "Org" } } }));
 let refWrite: Promise<void> | undefined;
 let tagReads = 0;
 let seeds = 0;
@@ -49,10 +52,19 @@ beforeAll(async () => {
 		hostname: "127.0.0.1",
 		...routes({
 			query: { readonly: db, tokens: [] },
-			ingest: { db, tokens, oidc: null, now: Date.now, queueSenders: new Set(["owner@queue"]) },
+			ingest: {
+				db,
+				tokens,
+				canPush: async () => true,
+				oidc: null,
+				now: Date.now,
+				queueSenders: new Set(["owner@queue"]),
+			},
 			webhook: {
 				db,
 				secret: "secret",
+				owners: ["org", "other", "third"],
+				admitted: (id) => id === LEFT,
 				seed: async () => {
 					seeds++;
 					if (seedFailure) throw seedFailure;
@@ -147,16 +159,53 @@ test.each(["installation", "installation_repositories"])(
 	"%s seeds the App's repositories, failing the delivery when the refresh fails",
 	async (event) => {
 		const before = seeds;
-		expect((await deliver(event, Buffer.from("{}"), `seed-${event}`)).status).toBe(204);
+		expect((await deliver(event, MEMBERSHIP, `seed-${event}`)).status).toBe(204);
 		expect(seeds - before).toBe(1);
 		seedFailure = new Error("GitHub GET /installation/repositories: HTTP 503");
 		try {
-			expect((await deliver(event, Buffer.from("{}"), `seed-fail-${event}`)).status).toBe(502);
+			expect((await deliver(event, MEMBERSHIP, `seed-fail-${event}`)).status).toBe(502);
 		} finally {
 			seedFailure = undefined;
 		}
 	},
 );
+
+test("a delivery about no internal owner's repository or installation answers 204 without a write, read, or seed", async () => {
+	const before = seeds;
+	const body = (payload: object) => Buffer.from(JSON.stringify(payload));
+	const about = (id: number, name: string, fields: object = {}) =>
+		body({
+			repository: { id, full_name: name, updated_at: "2026-12-01T00:00:00Z" },
+			installation: { id: 7 },
+			...fields,
+		});
+	const refused = async (event: string, bytes: Buffer) =>
+		expect((await deliver(event, bytes, `outside-${event}`)).status).toBe(204);
+	// Payloads the handlers would fail on, and an onRef that throws, so a 204 means neither ran.
+	for (const event of ["pull_request", "pull_request_review", "push", "delete", "release", "issues"])
+		await refused(event, about(8002, "stranger/repo"));
+	for (const event of ["workflow_job", "workflow_run"]) await refused(event, about(8002, "org-evil/repo"));
+	for (let i = 0; i < 20; i++) {
+		await refused("installation", body({ installation: { id: 7, account: { login: "stranger" } } }));
+		await refused("installation_repositories", body({ installation: { id: 7, account: { login: "stranger" } } }));
+		await refused("repository", about(8002, "stranger/repo", { action: "created" }));
+	}
+	const transferred = (from: string) => ({
+		action: "transferred",
+		changes: { owner: { from: { user: { login: from } } } },
+	});
+	await refused("repository", about(8002, "stranger/repo", transferred("another")));
+	expect(seeds).toBe(before);
+	expect(await rows(db, "SELECT name FROM repository_names WHERE repository_id = 8002")).toEqual([]);
+
+	// A repository that left an internal owner is still cleaned up, by its former owner or its admission.
+	await refused("repository", about(8003, "stranger/left", transferred("Org")));
+	await refused("repository", about(LEFT, "stranger/also-left", { action: "deleted" }));
+	expect(seeds).toBe(before + 2);
+	expect(await rows(db, `SELECT name FROM repository_names WHERE repository_id = ${LEFT}`)).toEqual([
+		{ name: "stranger/also-left" },
+	]);
+});
 
 test("a wedged ClickHouse write answers 502 within the statement budget", async () => {
 	const wedged = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Promise<Response>(() => {}) });
@@ -182,6 +231,8 @@ test("a wedged ClickHouse write answers 502 within the statement budget", async 
 			}),
 			{
 				secret: "secret",
+				owners: ["org"],
+				admitted: () => false,
 				db: { url: wedged.url.href, user: "default", password: "", timeout: 50 },
 				seed: unexpected,
 				resolve: unexpected,
@@ -200,8 +251,9 @@ test("a wedged ClickHouse write answers 502 within the statement budget", async 
 test("a failed local write fails the delivery so GitHub redelivers it", async () => {
 	refWrite = Promise.reject(new Error("local ref write failed"));
 	refWrite.catch(() => {});
+	const push = Buffer.from(JSON.stringify({ repository: { id: repositoryId("org/a"), full_name: "org/a" } }));
 	try {
-		expect((await deliver("push", Buffer.from("{}"), "failed-ref")).status).toBe(502);
+		expect((await deliver("push", push, "failed-ref")).status).toBe(502);
 	} finally {
 		refWrite = undefined;
 	}
@@ -576,10 +628,10 @@ test("a reference admitted after its fix merged has its culprit read once, as th
 	// Neither the name nor its repository is known yet, so the reference is pending and nothing is read.
 	expect(read()).toEqual([]);
 	await admit(db, culprit);
-	expect((await deliver("installation_repositories", Buffer.from("{}"), "deferred-seed")).status).toBe(204);
+	expect((await deliver("installation_repositories", MEMBERSHIP, "deferred-seed")).status).toBe(204);
 	await synced();
 	expect((await deliver("pull_request", merged, "deferred")).status).toBe(204);
-	expect((await deliver("installation_repositories", Buffer.from("{}"), "deferred-seed-again")).status).toBe(204);
+	expect((await deliver("installation_repositories", MEMBERSHIP, "deferred-seed-again")).status).toBe(204);
 	await synced();
 	expect(read()).toEqual([`${id}#4`]);
 	expect(
@@ -741,6 +793,7 @@ test("a frozen tree reflects PR and ref transitions, trusted queue landings and 
 	const closed = { ...pr, state: "closed", closed_at: newer, updated_at: newer };
 	await post(closed, "closed");
 	expect((await observed())[0]?.claim_url).toBe("quest/m0/a");
+	await admit(db, repository);
 	const land = (host: string) =>
 		fetch(new URL("/ingest/queue", api.url), {
 			method: "POST",

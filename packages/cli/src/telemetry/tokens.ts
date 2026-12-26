@@ -28,6 +28,11 @@ export function ingestTarget(env: NodeJS.ProcessEnv): Target | null {
 	return named === "" ? readTarget(ingestPath(env)) : null;
 }
 
+/** Where this host's GitHub broker server and token live. */
+export function brokerPath(env: NodeJS.ProcessEnv): string {
+	return join(configDirectory(env), "github-broker.json");
+}
+
 /** Require a configured destination before starting work that must be recorded. */
 export function requireIngest(env: NodeJS.ProcessEnv): Target {
 	const target = ingestTarget(env);
@@ -112,16 +117,36 @@ async function ingestGet(target: Target, path: string, fetch: typeof globalThis.
 	return response;
 }
 
+/** The repositories a server takes this host's records for. */
+export interface Coverage {
+	/** Their lowercase names. */
+	names: ReadonlySet<string>;
+	/** Whether every other repository is refused, rather than unknown while GitHub cannot say. */
+	complete: boolean;
+	/** Whether `name` is covered, throwing when unknown so its records stay queued. */
+	has(name: string): boolean;
+}
+
 /** Lazily read coverage once per pass, including a failed lookup. */
 export function coverage(target: Target, fetch: typeof globalThis.fetch, timeout = FLUSH_TIMEOUT) {
-	let cached: Promise<Set<string>> | undefined;
-	async function read() {
+	let cached: Promise<Coverage> | undefined;
+	async function read(): Promise<Coverage> {
 		const response = await ingestGet(target, INGEST_REPOSITORIES, fetch, timeout);
-		const body = (await response.json()) as { repositories?: unknown } | null;
-		const names = body?.repositories;
-		if (!Array.isArray(names) || !names.every((name) => typeof name === "string" && /^[^/\s]+\/[^/\s]+$/.test(name)))
+		const body = (await response.json()) as { repositories?: unknown; incomplete?: unknown } | null;
+		const listed = body?.repositories;
+		if (!Array.isArray(listed) || !listed.every((name) => typeof name === "string" && /^[^/\s]+\/[^/\s]+$/.test(name)))
 			throw new Error(`${target.url + INGEST_REPOSITORIES} returned invalid repositories`);
-		return new Set(names.map((name: string) => name.toLowerCase()));
+		const names = new Set(listed.map((name: string) => name.toLowerCase()));
+		const complete = body?.incomplete !== true;
+		return {
+			names,
+			complete,
+			has(name) {
+				if (!names.has(name) && !complete)
+					throw new Error(`${target.url} could not confirm with GitHub whether this host can post for ${name}`);
+				return names.has(name);
+			},
+		};
 	}
 	return () => (cached ??= read());
 }

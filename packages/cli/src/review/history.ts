@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { git } from "../sys/git";
-import { ReviewInputError } from "./errors";
+import { ReviewRefusal } from "./errors";
 import type { Context } from "./harnesses/types";
 
 /** The empty tree in `root`'s object format, whose attributes are none. */
@@ -18,7 +18,7 @@ export function requireAttrSource(): void {
 	const [major, minor] = (/(\d+)\.(\d+)/.exec(printed) ?? []).slice(1).map(Number);
 	// A Git that prints no version fails on the first command that needs it.
 	if (major === undefined || minor === undefined || major > 2 || (major === 2 && minor >= 41)) return;
-	throw new ReviewInputError(
+	throw new ReviewRefusal(
 		`quest needs Git 2.41 or later, but ${printed} is installed; upgrade Git, whose --attr-source keeps the head's .gitattributes from hiding its hunks from reviewers`,
 	);
 }

@@ -1,4 +1,4 @@
-// A pull request's current state on GitHub, as facts for an agent to judge: what `quest status` prints.
+// A pull request's current state on GitHub, as facts for an agent to judge: what `quest pr status` prints.
 
 import type {
 	Check,
@@ -12,13 +12,14 @@ import type {
 } from "@kixel-ai/quest-core/forge";
 import { afkUnsure, handBackWaits } from "@kixel-ai/quest-core/pr-body";
 import { idleReason } from "@kixel-ai/quest-core/pr-policy";
-import { reportedHead } from "./activity";
+import { headBefore, reportedHead } from "./activity";
 import { eachPull } from "./batch";
 import { appOf, contextOutcome } from "./checks";
 import { QUEUE_APP } from "./claims";
 import {
 	actor,
 	array,
+	ChangedWhileReading,
 	currentChecks,
 	type GitHubReadDependencies,
 	GitHubReader,
@@ -27,10 +28,11 @@ import {
 	repositoryPath,
 	requirements,
 	string,
+	unanswered,
 	workflowKey,
 } from "./client";
 import { abandoned, ago, readHoldStatus, readSnapshots, type Snapshot } from "./hold";
-import { IDLE_COMMIT, IDLE_WORK, idleSince } from "./idle";
+import { IDLE_COMMIT, IDLE_WORK, idleSince, workedSince } from "./idle";
 import { EJECTED, LAND_CHECK } from "./land";
 import { isBot, login } from "./online-review";
 import {
@@ -42,14 +44,26 @@ import {
 	securityPass,
 } from "./review-trust";
 import { type Author, authorAccess, canPush, readSignals, requiredApps, requiredPosters } from "./signals";
+import { readBack } from "./timeline";
 
-/** Timeline items that end landing: merge-queue removals, disabled auto-merge, and `quest-land` ejection comments. */
-const LANDING_TIMELINE = `timelineItems(last: 100, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT, AUTO_MERGE_DISABLED_EVENT, ISSUE_COMMENT]) { nodes {
+/** The newest comments up to the cursor `before` places, among them `quest-land`'s ejections. */
+const landingComments = (
+	before = "",
+) => `landingComments: timelineItems(last: 100${before}, itemTypes: [ISSUE_COMMENT]) {
+		pageInfo { hasPreviousPage startCursor }
+		nodes { __typename ... on IssueComment { fullDatabaseId createdAt body authorAssociation author { __typename login } } }
+	}`;
+
+/**
+ * Timeline items that end landing: merge-queue removals and disabled auto-merge, apart from the comments that would
+ * push them out of a shared page, and `quest-land`'s ejection comments.
+ */
+const LANDING_TIMELINE = `exits: timelineItems(last: 100, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT, AUTO_MERGE_DISABLED_EVENT]) { nodes {
 		__typename
 		... on RemovedFromMergeQueueEvent { createdAt reason actor { login } }
 		... on AutoMergeDisabledEvent { createdAt reasonCode actor { __typename login } }
-		... on IssueComment { fullDatabaseId createdAt body authorAssociation author { __typename login } }
-	} }`;
+	} }
+	${landingComments()}`;
 
 /**
  * A PR's state, `number` a variable or a literal. Paged, each connection reads from its own cursor, and one already
@@ -188,9 +202,10 @@ export async function pullRequestStatus(
 		const current = object(pull);
 		if (first === undefined) first = current;
 		else if (current.headRefOid !== first.headRefOid)
-			throw new Error("the PR head changed while reading its pages; rerun quest status");
+			throw new ChangedWhileReading("the PR head changed while reading its pages; rerun quest pr status");
 		const commit = object(object(array(object(current.commits).nodes)[0]).commit);
-		if (commit.oid !== current.headRefOid) throw new Error("the PR head changed during the query; rerun quest status");
+		if (commit.oid !== current.headRefOid)
+			throw new ChangedWhileReading("the PR head changed during the query; rerun quest pr status");
 		rollup = commit.statusCheckRollup === null ? null : object(commit.statusCheckRollup);
 		if (cursors.checks !== undefined) {
 			if (rollup === null) cursors.checks = undefined;
@@ -208,7 +223,7 @@ export async function pullRequestStatus(
 	const fresh = known.snapshot !== undefined && known.snapshot.head === first!.headRefOid;
 	const ownership = await readHoldStatus(pr, deps, fresh ? known.snapshot : undefined);
 	if (ownership.head !== first!.headRefOid)
-		throw new Error("the PR head changed while reading its holds; rerun quest status");
+		throw new ChangedWhileReading("the PR head changed while reading its holds; rerun quest pr status");
 	const head = string(first!.headRefOid);
 	const { checks: current } = await currentChecks(github, pr, head, contexts);
 	// Only an open PR can still merge, and a closed one's base may be gone.
@@ -216,6 +231,7 @@ export async function pullRequestStatus(
 		first!.state !== "OPEN"
 			? { checks: [], workflows: [], landApps: [] }
 			: (base?.needs ?? (await sharedRequirements(github, pr, baseRef, known.required)));
+	if (first!.state === "OPEN") await readEjections(github, pr, first!, needs.landApps);
 	const status = summarize(first!, rollup, current, needs, reviewNodes, threadNodes);
 	status.landingStopped = await landingStoppedOf(github, pr, first!, needs.landApps);
 	// Read once per author for many PRs: they are read at the same moment, so none outlives a revocation.
@@ -267,7 +283,7 @@ export async function pullRequestStatus(
 			? known.signals
 			: (await readSignals(github, pr, [pr.number], undefined, { unreadable: "contributor" })).get(pr.number)!;
 	if (signaled.head !== first!.headRefOid)
-		throw new Error("the PR head changed while reading its signals; rerun quest status");
+		throw new ChangedWhileReading("the PR head changed while reading its signals; rerun quest pr status");
 	status.signals = signaled.signals;
 	// An optional reviewer's findings are suggestions, so only a reviewer the base requires stops iteration.
 	if (status.checkpoints.length > 0) {
@@ -280,6 +296,11 @@ export async function pullRequestStatus(
 	if (status.state === "open") {
 		const [ended] =
 			fresh && known.abandoned !== undefined ? [known.abandoned] : await abandoned([ownership.held], deps.holdEnds);
+		const stopped = status.landingStopped;
+		if (stopped !== null) {
+			const at = Date.parse(stopped.at);
+			stopped.answered = workedSince(first!, at) || (await pushedSince(github, first!, at, deps.warn));
+		}
 		status.idleSince = idleSince(first!);
 		status.idleAge = ago(deps.now(), Date.parse(status.idleSince));
 		status.locked = status.checkpoints.length > 0;
@@ -543,7 +564,7 @@ function summarize(
 
 /**
  * The design checkpoint an online reviewer puts on the head every third round: a bot that
- * approves or requests changes, which `quest status` keeps only when the base requires it as it does a finding's
+ * approves or requests changes, which `quest pr status` keeps only when the base requires it as it does a finding's
  * reviewer, whose latest review is of the head
  * and whose latest verdict on the head, ignoring plain comments, is not an approval or a dismissal, in its third,
  * sixth, ... round. A dismissed review was an approval or a change
@@ -575,6 +596,70 @@ function checkpoints(head: string, submitted: ObjectValue[]): Status["checkpoint
 	return due;
 }
 
+/** When `pull` last entered auto-merge and the merge queue, for each it is in. */
+function enteredAt(pull: ObjectValue): number[] {
+	const autoMerge = pull.autoMergeRequest === null ? null : object(pull.autoMergeRequest);
+	const queue = pull.mergeQueueEntry === null ? null : object(pull.mergeQueueEntry);
+	return [autoMerge?.enabledAt, queue?.enqueuedAt].flatMap((at) => (at == null ? [] : [Date.parse(string(at))]));
+}
+
+/**
+ * Read `pull`'s comments back to its latest ejection, or to where one could no longer be the exit that stands: before
+ * another exit, or before the PR entered the queue or auto-merge.
+ */
+async function readEjections(
+	github: GitHubReader,
+	pr: PullRequest,
+	pull: ObjectValue,
+	landApps: GatedNeeds["landApps"],
+): Promise<void> {
+	const exit = array(object(pull.exits).nodes).at(-1);
+	const settled = Math.max(...enteredAt(pull), exit === undefined ? -Infinity : Date.parse(string(exit.createdAt)));
+	await readBack(github, pr, pull, "landingComments", landingComments, async (comments) => {
+		for (const comment of comments) {
+			if (Date.parse(string(comment.createdAt)) < settled) return true;
+			const reason = ejection(comment);
+			if (reason === null) continue;
+			const name = login(comment.author);
+			const id = String(comment.fullDatabaseId ?? `${comment.createdAt}:${name}`);
+			const decisions = (pull.ejectionTrust as Map<string, boolean> | undefined) ?? new Map();
+			let trust = decisions.get(id);
+			if (trust === undefined && name !== null) {
+				trust = await speaksForGate(github, pr, pull, comment, name, landApps);
+				decisions.set(id, trust);
+				pull.ejectionTrust = decisions;
+			}
+			if (trust === true) {
+				return true;
+			}
+		}
+		return false;
+	});
+}
+
+/** The reason in a `quest land` ejection comment, without trusting its author. */
+function ejection(node: ObjectValue): string | null {
+	return node.__typename === "IssueComment" ? (EJECTED.exec(String(node.body ?? ""))?.[1] ?? null) : null;
+}
+
+/** Whether `pull`'s head changed after `time`, as GitHub dates pushes; false while it cannot tell. */
+async function pushedSince(
+	github: GitHubReader,
+	pull: ObjectValue,
+	time: number,
+	warn: (message: string) => void,
+): Promise<boolean> {
+	const what = "the head its landing stopped at";
+	try {
+		const before = await headBefore(github, pull, time, what, warn);
+		return before !== null && before !== pull.headRefOid;
+	} catch (error) {
+		if (!unanswered(error)) throw error;
+		warn(`cannot read the push activity, so ${what} is unknown: ${(error as Error).message}`);
+		return false;
+	}
+}
+
 /**
  * The latest exit from the merge queue, auto-merge, or `quest land`'s queue on `pull` (selecting {@link LANDING_TIMELINE}),
  * or null while the PR has entered the queue or auto-merge at or after it. Only a comment carrying the ejection marker
@@ -586,38 +671,48 @@ async function landingStoppedOf(
 	pull: ObjectValue,
 	landApps: GatedNeeds["landApps"],
 ): Promise<Status["landingStopped"]> {
-	const autoMerge = pull.autoMergeRequest === null ? null : object(pull.autoMergeRequest);
-	const queue = pull.mergeQueueEntry === null ? null : object(pull.mergeQueueEntry);
-	// Entering the merge queue or auto-merge at or after the latest exit supersedes it. `quest land`'s
-	// enqueue disables auto-merge just before enabling it again, often within the same second.
-	const entered = [autoMerge?.enabledAt, queue?.enqueuedAt].flatMap((at) =>
-		at == null ? [] : [Date.parse(string(at))],
-	);
+	const entered = enteredAt(pull);
+	const exits = array(object(pull.exits).nodes);
+	const comments = array(object(pull.landingComments).nodes)
+		.map((node) => ({ node, reason: EJECTED.exec(String(node.body ?? ""))?.[1] }))
+		.filter(({ reason }) => reason !== undefined) as { node: ObjectValue; reason: string }[];
+	const candidates = [
+		...exits.map((node, order) => ({ node, reason: node.reason ?? node.reasonCode, order })),
+		...comments.map((candidate, order) => ({ ...candidate, order: exits.length + order })),
+	].sort((a, b) => Date.parse(string(b.node.createdAt)) - Date.parse(string(a.node.createdAt)) || b.order - a.order);
 	const trusted = new Map<string, boolean>();
-	for (const node of [...array(object(pull.timelineItems).nodes)].reverse()) {
-		const comment = node.__typename === "IssueComment";
-		const ejected = comment ? EJECTED.exec(String(node.body ?? ""))?.[1] : undefined;
-		if (comment && ejected === undefined) continue;
-		if (entered.some((at) => at >= Date.parse(string(node.createdAt)))) return null;
-		if (comment) {
-			const name = login(node.author);
+	let latest: (typeof candidates)[number] | undefined;
+	for (const candidate of candidates) {
+		if (candidate.reason === null || candidate.reason === undefined) continue;
+		if (entered.some((at) => at >= Date.parse(string(candidate.node.createdAt)))) return null;
+		if (candidate.node.__typename === "IssueComment") {
+			const name = login(candidate.node.author);
 			if (name === null) continue;
+			const id = String(candidate.node.fullDatabaseId ?? `${candidate.node.createdAt}:${name}`);
+			const decision = (pull.ejectionTrust as Map<string, boolean> | undefined)?.get(id);
+			if (decision === true) {
+				latest = candidate;
+				break;
+			}
+			if (decision === false) continue;
 			let speaks = trusted.get(name);
 			if (speaks === undefined) {
-				speaks = await speaksForGate(github, repository, pull, node, name, landApps);
+				speaks = await speaksForGate(github, repository, pull, candidate.node, name, landApps);
 				trusted.set(name, speaks);
 			}
 			if (!speaks) continue;
 		}
-		return {
-			reason: ejected ?? lower(node.reason ?? node.reasonCode),
-			actor: actor(node.actor ?? node.author),
-			at: string(node.createdAt),
-		};
+		latest = candidate;
+		break;
 	}
-	return null;
+	if (latest === undefined || entered.some((at) => at >= Date.parse(string(latest.node.createdAt)))) return null;
+	return {
+		reason: lower(latest.reason),
+		actor: actor(latest.node.actor ?? latest.node.author),
+		at: string(latest.node.createdAt),
+		answered: false,
+	};
 }
-
 /**
  * Whether the ejection comment `node` by `name` speaks for the gate: a person's who can push, Kixel Quest's queue's, or
  * one posted by an App in `landApps`. GraphQL names no App ID on a comment, so a bot's is read from REST. A base that
@@ -638,7 +733,7 @@ async function speaksForGate(
 	if (
 		landApps.includes(null) &&
 		name !== login(pull.author) &&
-		array(object(pull.timelineItems).nodes).some(
+		array(object(pull.exits).nodes).some(
 			(event) => event.__typename === "AutoMergeDisabledEvent" && login(event.actor) === name,
 		)
 	)

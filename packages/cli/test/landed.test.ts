@@ -421,8 +421,8 @@ test("--branch without --base is a usage error", () => {
 	expect(Tree.baseline().run("check", "--branch", "quest/m0/epic/one").code).toBe(2);
 });
 
-describe("quest merge's landing check", () => {
-	/** Check `branch`'s tip in `tree` as `quest merge` would, fetching from `tree` into `root`. */
+describe("quest pr land's landing check", () => {
+	/** Check `branch`'s tip in `tree` as `quest pr land` would, fetching from `tree` into `root`. */
 	function inspect(tree: Tree, branch: string, root = tempDir(), closing = new Set<string>()) {
 		const sha = git(tree, "rev-parse", branch).trim();
 		return landingCheck(root)({

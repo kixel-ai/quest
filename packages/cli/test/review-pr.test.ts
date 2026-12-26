@@ -9,7 +9,7 @@ import { covered } from "../src/review/covered";
 import { flushReviews } from "../src/review/queue";
 import { pullMerged, selectPull } from "../src/review/record";
 import type { Started } from "../src/review/types";
-import { asked, FINDING, fakes, git, quest, questFrom, review, setup, write } from "./review-fakes";
+import { accept, FINDING, fakes, git, quest, questFrom, review, setup, UNRECORDED, write } from "./review-fakes";
 import { type FakePull, onGitHub } from "./review-shared";
 
 afterEach(() => {
@@ -117,7 +117,7 @@ fakes("--if-needed skips a round only for a head a counting review covers", asyn
 	expect(await why({ ...writer, ...stale }, true)).toBeNull();
 });
 
-fakes("--pr selects the repository, permission, PR and base tip in one GraphQL request", async () => {
+fakes("a named PR selects the repository, permission, PR and base tip in one GraphQL request", async () => {
 	const { repo, writes, head, pull } = fixture();
 	writes.pushAccess["upstream/widget"] = true;
 	const requests: string[] = [];
@@ -201,7 +201,7 @@ fakes("--pr selects the repository, permission, PR and base tip in one GraphQL r
 	expect(await select()).toMatchObject({ repository: "upstream/widget", head });
 });
 
-fakes("--pr reviews a fork's main in isolation, using the exact upstream head and body", async () => {
+fakes("a named PR reviews a fork's main in isolation, using the exact upstream head and body", async () => {
 	const { repo, bin, args, writes, head, pull, calls } = fixture();
 	write(repo, "src/lib.ts", "dirty\n");
 	git(repo, "add", "src/lib.ts");
@@ -237,7 +237,7 @@ fakes("--pr reviews a fork's main in isolation, using the exact upstream head an
 		),
 	);
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Good.", findings: [] }));
-	const result = await quest(...args, "--pr", "7");
+	const result = await quest(...args, "7");
 	expect(result.code, result.stderr).toBe(0);
 	expect(writes.upstreamLists).toBe(0);
 	expect(git(repo, "for-each-ref", "refs/quest/fetch")).toBe("");
@@ -262,7 +262,7 @@ fakes("--pr reviews a fork's main in isolation, using the exact upstream head an
 	expect(before()).toEqual(initial);
 	expect(existsSync(marker)).toBe(false);
 	stubEnv("FAKE_REPLY", "invalid");
-	const failed = await quest(...args, "--pr", url, "--new");
+	const failed = await quest(...args, url, "--new");
 	expect(failed.code).toBe(1);
 	expect(failed.stderr).toContain("not JSON");
 	expect(before()).toEqual(initial);
@@ -270,25 +270,25 @@ fakes("--pr reviews a fork's main in isolation, using the exact upstream head an
 	expect(existsSync(marker)).toBe(false);
 });
 
-fakes("--pr rejects conflicting flags, closed PRs, wrong bases and raced pull refs before review", async () => {
+fakes("a named PR rejects conflicting flags, closed PRs, wrong bases and raced pull refs before review", async () => {
 	const { repo, args, pull, writes, calls } = fixture();
-	for (const flag of ["--branch", "--carry", "--reason"])
-		expect((await quest(...args, "--pr", "7", flag, "main")).code).toBe(2);
-	expect((await quest(...args, "--pr", "8")).stderr).toContain("not open");
+	for (const flag of ["--branch", "--carry", "--reason", "--reviewers"])
+		expect((await quest(...args, "7", flag, "main")).code).toBe(2);
+	expect((await quest(...args, "8")).stderr).toContain("not open");
 	for (const base of ["origin/main", "upstream/other"])
-		expect((await quest(...args, "--pr", url, "--base", base)).stderr).toContain("--base");
+		expect((await quest(...args, url, "--base", base)).stderr).toContain("--base");
 	git(repo, "update-ref", "refs/quest/pr/7", "main");
 	pull.sha = "a".repeat(40);
-	const result = await quest(...args, "--pr", "7");
+	const result = await quest(...args, "7");
 	expect(result.stderr).toContain(pull.sha);
 	expect(git(repo, "rev-parse", "refs/quest/pr/7")).toBe(git(repo, "rev-parse", "main"));
 	expect(calls()).toEqual([]);
 	expect(writes.statuses).toEqual([]);
 });
 
-fakes("--pr rounds and refutations follow the PR through takeover", async () => {
+fakes("a named PR rounds and refutations follow the PR through takeover", async () => {
 	const { repo, args, head, writes, calls } = fixture();
-	const run = [...args, "--pr", "7", "--harness", "codex"];
+	const run = [...args, "7", "--harness", "codex"];
 	stubEnv(
 		"FAKE_REPLY",
 		JSON.stringify({
@@ -315,9 +315,9 @@ fakes("--pr rounds and refutations follow the PR through takeover", async () => 
 	expect(writes.posts.map((post) => post.runs[0]!.rounds[0]!.round)).toEqual([1, 2, 3]);
 });
 
-fakes("--pr checks the selected PR on acceptance and accepts without a worktree", async () => {
+fakes("a named PR checks the selected PR on acceptance and accepts without a worktree", async () => {
 	const { repo, args, pull, writes, calls } = fixture();
-	const run = [...args, "--pr", url];
+	const run = [...args, url];
 	const github = globalThis.fetch;
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 		if (new URL(input).pathname === "/ingest/reviews") {
@@ -331,27 +331,27 @@ fakes("--pr checks the selected PR on acceptance and accepts without a worktree"
 	await expect(flushReviews({ env: process.env, fetch, now: Date.now })).rejects.toThrow("HTTP 429");
 	expect(writes.upstreamLists).toBe(0);
 	stubGlobal("fetch", github);
-	expect((await asked(...run, "--accept", "Fine.")).stderr).toContain("body changed");
+	expect((await accept(repo, "Fine.", url)).stderr).toContain("body changed");
 	pull.body = "PR body for security review";
 	const count = calls().length;
 	stubEnv("XDG_RUNTIME_DIR", join(repo, ".tmp"));
-	const accepted = await asked(...run, "--accept", "Fine.");
+	const accepted = await accept(repo, "Fine.", url);
 	expect(accepted.code, accepted.stderr).toBe(0);
 	expect(calls()).toHaveLength(count);
 	expect(writes.posts.at(-1)?.runs[0]?.outcome).toBe("findings accepted");
 });
 
-fakes("--pr never records from a build containing the head in another checkout", async () => {
+fakes("a named PR never records from a build containing the head in another checkout", async () => {
 	const { repo, args, writes, head } = fixture();
 	const other = join(repo, "..", "other");
 	git(repo, "worktree", "add", "-q", "--detach", other, head);
-	const result = await questFrom([join(other, "flake.nix")], ...args, "--pr", "7");
-	expect(result.code, result.stderr).toBe(0);
+	const result = await questFrom([join(other, "flake.nix")], ...args, "7");
+	expect(result.code, result.stderr).toBe(UNRECORDED);
 	expect(result.stdout).toContain("record skipped: this quest runs from the source");
 	expect(writes.statuses).toEqual([]);
 });
 
-fakes("--pr keeps seat records in the caller's checkout", async () => {
+fakes("a named PR keeps seat records in the caller's checkout", async () => {
 	const { repo, head } = fixture();
 	const sessions: Started[] = [];
 	await review(
@@ -386,7 +386,7 @@ fakes("a checkout round between PRs survives a reopening and a replacement", asy
 	const responses = ["--responses", join(repo, ".tmp/response")];
 	pulls.length = 0;
 	const second = await quest(...args, ...responses);
-	expect(second.code, second.stderr).toBe(0);
+	expect(second.code, second.stderr).toBe(UNRECORDED);
 	pulls.push({ number: 7, body: "" });
 	const third = await quest(...args, ...responses);
 	expect(third.code, third.stderr).toBe(0);

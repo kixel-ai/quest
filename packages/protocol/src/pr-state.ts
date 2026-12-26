@@ -11,6 +11,9 @@ export const PR_STATE = { path: "/ingest/pr-state", limit: 2 * 1024 * 1024 } as 
 /** The most refs each list of one request may hold: a page of GitHub's PRs. */
 export const PR_STATE_REFS = 100;
 
+/** The most repositories one request may name, since the server asks GitHub about the asker's access to each. */
+const PR_STATE_REPOSITORIES = 25;
+
 /** A GitHub node ID or commit SHA. */
 const nodeId = s.string({ pattern: /^[A-Za-z0-9_+/=-]{1,128}$/, expected: "a GitHub node ID" });
 
@@ -39,6 +42,8 @@ export type PrStateRequest = Infer<typeof requestFields>;
 
 const request = s.refine(requestFields, ({ holds, pulls }, at) => {
 	if (!holds?.length && !pulls?.length) at.fail("names no PR");
+	if (new Set([...(holds ?? []), ...(pulls ?? [])].map((ref) => ref.repositoryId)).size > PR_STATE_REPOSITORIES)
+		at.fail(`names over ${PR_STATE_REPOSITORIES} repositories`);
 });
 
 const owner = s.object({ harness: s.text, session: s.text, person: s.text, host: s.text });

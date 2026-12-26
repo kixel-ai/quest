@@ -206,13 +206,14 @@ async function originUpstream(root: string, reader: ReaderOf): Promise<Repositor
 
 /**
  * The upstream of `remote`, as {@link resolveRepo} finds it. An ancestor is reached with the same URL scheme as the
- * remote. Off GitHub, the remote is its own upstream. Repository metadata may be up to {@link METADATA_TTL} old.
+ * remote. Off GitHub, the remote is its own upstream. It is read live, since it says who may push, unless a caller that
+ * only finds the repository allows metadata up to `ttl` old, such as {@link METADATA_TTL}.
  */
-export async function upstream(root: string, remote: Remote, deps: ClaimDependencies): Promise<Upstream> {
+export async function upstream(root: string, remote: Remote, deps: ClaimDependencies, ttl?: number): Promise<Upstream> {
 	// Read with the person's own token, whose push permission this reports.
 	let client: GitHub | undefined;
 	const own = async () => (client ??= new GitHub(deps.github()));
-	const context = await resolveRepo(root, remote, restSource(own, METADATA_TTL));
+	const context = await resolveRepo(root, remote, restSource(own, ttl));
 	if (context === null) {
 		return {
 			git: remote.name,
@@ -390,7 +391,7 @@ export async function reach(root: string, name: string, deps: ClaimDependencies)
 		deps.warn(`no ${name} remote, so claims were not checked`);
 		return null;
 	}
-	const up = await upstream(root, remote, deps);
+	const up = await upstream(root, remote, deps, METADATA_TTL);
 	if (up.github === null) deps.warn(`${name} is not on GitHub, so only its branches were checked for claims`);
 	return up;
 }
@@ -436,7 +437,7 @@ export async function openDrafts(root: string, name: string, deps: ClaimDependen
 		return [];
 	}
 	try {
-		const up = await upstream(root, remote, deps);
+		const up = await upstream(root, remote, deps, METADATA_TTL);
 		if (up.github === null) {
 			deps.warn(`${name} is not on GitHub, so draft PRs were skipped`);
 			return [];

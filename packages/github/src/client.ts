@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import { type LandingReceipt, type Method, Refusal, type Repository } from "@kixel-ai/quest-core/forge";
 import type { HoldEnds } from "@kixel-ai/quest-core/hold";
+import { clockOffset } from "@kixel-ai/quest-protocol/clock";
 import { enabledHead } from "./activity";
 import { Unreadable } from "./artifact";
 import { cancelled, currentContexts, latestContexts, type RollupContext, type WorkflowRun } from "./checks";
@@ -203,6 +204,9 @@ export class GitHubDeadline extends Error {
  */
 export class GitHubOutage extends Error {}
 
+/** A PR changed between the requests of one read, so what they returned does not belong together; reading again may work. */
+export class ChangedWhileReading extends Error {}
+
 /** GitHub refused a request for a rate limit that the client did not wait out. */
 export class GitHubRateLimitError extends GitHubOutage {
 	constructor(
@@ -216,16 +220,35 @@ export class GitHubRateLimitError extends GitHubOutage {
 	}
 }
 
+/** GitHub refused a request with a 4xx that no wait or other credential cures. */
+export class GitHubHttpError extends Error {
+	constructor(
+		readonly status: number,
+		message: string,
+		/** Where the refused credential came from. */
+		readonly source?: CredentialSource,
+		options?: ErrorOptions,
+	) {
+		super(message, options);
+	}
+}
+
 /** GitHub answered a GraphQL operation with errors; `types` are their types, `undefined` for an untyped one. */
 export class GitHubGraphQLError extends Error {
 	constructor(
 		readonly types: (string | undefined)[],
 		messages: string[],
-		source?: CredentialSource,
+		/** Where the credential it ran with came from. */
+		readonly source?: CredentialSource,
 	) {
 		super(
 			`GitHub GraphQL error: ${messages.join("; ")}${types.some((type) => type && ACCESS_ERRORS.has(type)) ? using(source) : ""}`,
 		);
+	}
+
+	/** Whether GitHub itself failed to run the operation, which it answers with a 200 and one of these. */
+	get outage(): boolean {
+		return this.types.includes("INTERNAL") || /something went wrong while executing your query/i.test(this.message);
 	}
 }
 
@@ -361,7 +384,10 @@ function sensitive(url: URL, isolation: Isolation, body?: string): boolean {
 	return isolated;
 }
 
-/** Advisory rename lookups tolerate a day of staleness even when pushes change the repository ETag. */
+/**
+ * Advisory rename lookups tolerate a day of staleness even when pushes change the repository ETag. A caller that finds
+ * the name refused or unserved reads it live instead.
+ */
 export const RENAME_TTL = 24 * 60 * 60_000;
 
 /** Whether GitHub turned a request away for a rate limit, which any request may wait out and repeat. */
@@ -394,6 +420,8 @@ export class GitHubReader {
 	/** Which repositories may be cached with this token. */
 	private readonly isolation: Isolation;
 	#viewer: Promise<string> | undefined;
+	/** How far GitHub's clock runs ahead of this host's, as its last answer said. */
+	#clockOffset = 0;
 
 	constructor(
 		readonly deps: GitHubReadDependencies,
@@ -422,6 +450,14 @@ export class GitHubReader {
 		return read;
 	}
 
+	/**
+	 * GitHub's time when this host's clock reads `at`, now by default, to compare with times GitHub assigns. Before the
+	 * first answer it is the host's own.
+	 */
+	serverNow(at = this.deps.now()): number {
+		return at + this.#clockOffset;
+	}
+
 	/** The `owner/name` of the repository with `id`, or null when the read token cannot see it. */
 	async repositoryName(id: number): Promise<string | null> {
 		const response = await this.request(`/repositories/${id}`, { allow: [404] });
@@ -433,9 +469,13 @@ export class GitHubReader {
 	/**
 	 * The lowercase `owner/name` that `repository` is served under now, as GitHub's redirect from a transferred or
 	 * renamed repository's former name answers; null when it serves none there, or the read token cannot see it.
+	 * It may be {@link RENAME_TTL} old unless `live`.
 	 */
-	async currentName(repository: Repository): Promise<string | null> {
-		const response = await this.request(repositoryPath(repository), { allow: [403, 404, 451], ttl: RENAME_TTL });
+	async currentName(repository: Repository, { live = false } = {}): Promise<string | null> {
+		const response = await this.request(repositoryPath(repository), {
+			allow: [403, 404, 451],
+			ttl: live ? undefined : RENAME_TTL,
+		});
 		if (!response.ok) return null;
 		const path = repositoryPath(repository);
 		const body = object(await response.json(), path);
@@ -537,7 +577,7 @@ export class GitHubReader {
 		// Follow only same-origin pagination links; never send a token to another host.
 		const url = new URL(path, API);
 		if (url.origin !== API || url.username || url.password) throw new Error("invalid GitHub pagination URL");
-		const started = this.deps.now();
+		const started = this.serverNow();
 		const repeat = options.repeat ?? (await this.repeatable(url, options, started));
 		const json = "application/vnd.github+json";
 		const accept = options.accept ?? json;
@@ -621,6 +661,7 @@ export class GitHubReader {
 			}
 			let retry: number | undefined;
 			if (response) {
+				this.#clockOffset = clockOffset(response, this.deps.now()) ?? this.#clockOffset;
 				this.pollInterval = Math.max(this.pollInterval, seconds(response.headers.get("x-poll-interval")) ?? 0);
 				// Read the body here, so a connection that drops mid-body is retried like one that drops before it.
 				const read = await (digest && response.ok ? sha256Hex(response.body) : response.text()).then(
@@ -637,9 +678,12 @@ export class GitHubReader {
 						token = await currentToken();
 					} catch (error) {
 						const reason = explanation("text" in read ? read.text : "");
-						throw new Error(`${refusal(401, url.pathname, reason, source)}; no other credential: ${message(error)}`, {
-							cause: error,
-						});
+						throw new GitHubHttpError(
+							401,
+							`${refusal(401, url.pathname, reason, source)}; no other credential: ${message(error)}`,
+							source,
+							{ cause: error },
+						);
 					}
 					if (token !== rejected) continue;
 				}
@@ -712,7 +756,8 @@ export class GitHubReader {
 						continue;
 					}
 					const reason = explanation(body);
-					if (response.status < 500) throw new Error(refusal(response.status, url.pathname, reason, source));
+					if (response.status < 500)
+						throw new GitHubHttpError(response.status, refusal(response.status, url.pathname, reason, source), source);
 					failure = new Error(`GitHub HTTP ${response.status} for ${url.pathname}; ${reason ?? "GitHub server error"}`);
 					retry = seconds(response.headers.get("retry-after"));
 				}
@@ -762,13 +807,13 @@ export class GitHubReader {
 		const retry = seconds(headers.get("retry-after"));
 		const reset = headers.get("x-ratelimit-remaining") === "0" ? seconds(headers.get("x-ratelimit-reset")) : undefined;
 		const spent = retry === undefined && reset !== undefined;
-		const delay = retry ?? (reset === undefined ? 60_000 * 2 ** limits : Math.max(1000, reset - this.deps.now()));
+		const delay = retry ?? (reset === undefined ? 60_000 * 2 ** limits : Math.max(1000, reset - this.serverNow()));
 		const wait = Math.ceil(delay / 1000);
 		const fail = (text: string) => new GitHubRateLimitError(text, spent ? "primary" : kind, wait);
 		if (limits >= 6) throw fail(`${request}; rate limit persisted`);
 		if (this.deps.quota === "fail") {
 			if (spent) {
-				const minutes = Math.max(1, Math.ceil((reset - this.deps.now()) / 60_000));
+				const minutes = Math.max(1, Math.ceil((reset - this.serverNow()) / 60_000));
 				const resource = headers.get("x-ratelimit-resource") ?? "API";
 				throw fail(
 					`GitHub's ${resource} rate limit for this token is spent until ${new Date(reset).toISOString()}, ${minutes} minute${minutes === 1 ? "" : "s"} from now`,
@@ -862,10 +907,15 @@ export class GitHubReader {
 	}
 
 	/** Run a GraphQL operation that repeats as `repeat` says. */
-	protected async operate(query: string, variables: ObjectValue, repeat: Repeat): Promise<ObjectValue> {
+	protected async operate(
+		query: string,
+		variables: ObjectValue,
+		repeat: Repeat,
+		resend?: RequestOptions["resend"],
+	): Promise<ObjectValue> {
 		const operation = `GraphQL ${operationName(query)}`;
 		for (let limits = 0; ; limits++) {
-			const response = await this.send("/graphql", { body: { query, variables }, repeat });
+			const response = await this.send("/graphql", { body: { query, variables }, repeat, resend });
 			const body = object(await response.json(), operation);
 			if (body.errors === undefined) return object(body.data, `${operation} data`);
 			const errors = array(body.errors, `${operation} errors`);
@@ -877,13 +927,18 @@ export class GitHubReader {
 				);
 			// GitHub turned the operation away unprocessed, so any operation repeats.
 			await this.waitOut(response.headers, limits, `GitHub ${operation}`, "graphql");
+			await resend?.();
 		}
 	}
 }
 
 /** A client that reads and writes on the person's own token, so what it writes is in their name. */
 export class GitHub extends GitHubReader {
-	constructor(deps: GitHubDependencies, deadline = Infinity) {
+	constructor(
+		deps: GitHubDependencies,
+		deadline = Infinity,
+		private readonly retryMutations = true,
+	) {
 		super(reading(deps), deadline);
 	}
 
@@ -896,8 +951,12 @@ export class GitHub extends GitHubReader {
 	 * Run a GraphQL query, or a mutation: it repeats only once its effect is confirmed missing, and one
 	 * confirmed to have taken effect returns the payload its caller needs.
 	 */
-	override async graphql(query: string, variables: ObjectValue): Promise<ObjectValue> {
-		return this.operate(query, variables, await this.mutationRepeat(query, variables));
+	override async graphql(
+		query: string,
+		variables: ObjectValue,
+		resend?: RequestOptions["resend"],
+	): Promise<ObjectValue> {
+		return this.operate(query, variables, await this.mutationRepeat(query, variables), resend);
 	}
 
 	/** Verify any existing auto-merge request, then report the pinned landing outcome. */
@@ -929,7 +988,7 @@ export class GitHub extends GitHubReader {
 			confirmed = observe(pull);
 			return confirmed !== undefined;
 		});
-		const data = await this.operate(query, variables, repeat);
+		const data = await this.operate(query, variables, this.retryMutations ? repeat : false);
 		const result = data[mutation];
 		let outcome = confirmed;
 		if (outcome === undefined && result != null) {
@@ -954,6 +1013,7 @@ export class GitHub extends GitHubReader {
 	 */
 	private async mutationRepeat(query: string, variables: ObjectValue): Promise<Repeat> {
 		if (!mutates(query)) return true;
+		if (!this.retryMutations) return false;
 		if (query === WRITE.createLabel) {
 			return async () => {
 				const data = await this.graphql(
@@ -1080,10 +1140,12 @@ export class GitHub extends GitHubReader {
 
 /** The newest body edits, newest first. Despite its name, `diff` is the whole body as that edit left it. */
 const BODY_EDITS = "userContentEdits(first: 20) { nodes { diff } }";
-/** The newest events that added a label to a `PullRequest`, oldest first. */
-export const LABEL_EVENTS = `timelineItems(last: 100, itemTypes: [LABELED_EVENT]) {
+/** The newest events that added a label to a `PullRequest`, oldest first, up to the cursor `before` places. */
+export const labelEventsPage = (before = "") => `timelineItems(last: 100${before}, itemTypes: [LABELED_EVENT]) {
+	pageInfo { hasPreviousPage startCursor }
 	nodes { __typename ... on LabeledEvent { id createdAt label { name } actor { login } } }
 }`;
+export const LABEL_EVENTS = labelEventsPage();
 /** Exact mutation documents whose variable and result shapes the retry checks rely on. */
 export const WRITE = {
 	createLabel: `mutation($repository: ID!, $name: String!) {
@@ -1258,7 +1320,8 @@ async function cacheKey(token: string, accept: string, url: string): Promise<str
 /**
  * Whether a 304 can show that an answer is still whole. A 304 carries no Link header and its ETag
  * covers only the body, so a full last page of a listing, whose next page may since have appeared
- * without changing it, is reread whole instead; a page not full changes when anything joins it.
+ * without changing it, is reread whole instead; a page not full changes when anything joins it. A listing is an
+ * array, or an object holding its rows beside their `total_count`, as Actions and check runs are listed.
  */
 function settled(response: Response, url: URL, body: string): boolean {
 	if (link(response, "next")) return true;
@@ -1268,7 +1331,12 @@ function settled(response: Response, url: URL, body: string): boolean {
 	} catch {
 		return true;
 	}
-	return !Array.isArray(rows) || rows.length < Number(url.searchParams.get("per_page") ?? 30);
+	const lists =
+		typeof rows === "object" && rows !== null && !Array.isArray(rows) && "total_count" in rows
+			? Object.values(rows)
+			: [rows];
+	const full = Number(url.searchParams.get("per_page") ?? 30);
+	return !lists.some((list) => Array.isArray(list) && list.length >= full);
 }
 
 /** Whether a GraphQL error reports a primary, secondary, or installation rate limit. */

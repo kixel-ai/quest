@@ -11,7 +11,7 @@ import {
 } from "@kixel-ai/quest-core/doc";
 import { matches } from "@kixel-ai/quest-core/paths";
 import type { PullProgress } from "@kixel-ai/quest-protocol/pr-state";
-import { ReviewInputError } from "./errors";
+import { ReviewRefusal } from "./errors";
 import { exists, modelDiff, show } from "./history";
 import { DEFAULT_SIZE } from "./models";
 import type { Change, ModelsRecord, ReviewFloor } from "./types";
@@ -126,11 +126,11 @@ export function floorPlanned(root: string, sized: Sized, change: Pick<Change, "m
 export function recordedSize(record: ModelsRecord, given: Size | undefined): Size | null {
 	if (record == null || given !== undefined) return null;
 	const [size, ...more] = record.sizes;
-	if (more.length > 0) throw new ReviewInputError(`the PR's ## Models record names ${record.sizes.length} sizes`);
+	if (more.length > 0) throw new ReviewRefusal(`the PR's ## Models record names ${record.sizes.length} sizes`);
 	if (size === undefined) return null;
-	if (size === "") throw new ReviewInputError("the PR's ## Models record has a Size: line that names no size");
+	if (size === "") throw new ReviewRefusal("the PR's ## Models record has a Size: line that names no size");
 	if (!SIZES.includes(size as Size)) {
-		throw new ReviewInputError(`the PR's ## Models record names size ${size}, not one of ${SIZES.join(", ")}`);
+		throw new ReviewRefusal(`the PR's ## Models record names size ${size}, not one of ${SIZES.join(", ")}`);
 	}
 	return size as Size;
 }

@@ -35,7 +35,10 @@ export const INGEST = {
 /** The kind of post an `/ingest/*` endpoint takes. */
 export type IngestKind = keyof typeof INGEST;
 
-/** The ingest endpoint answering `GET` with `{"repositories": ["owner/repo", ...]}`, the lowercase names it covers. */
+/**
+ * The ingest endpoint answering `GET` with `{"repositories": ["owner/repo", ...]}`, the lowercase names it covers that the
+ * caller can push to. `"incomplete": true` joins them when GitHub could not say for others, which it never names.
+ */
 export const INGEST_REPOSITORIES = "/ingest/repositories";
 
 /** Writer-only verified decision lists for one repository ID and PR number, plus any review statuses named. */

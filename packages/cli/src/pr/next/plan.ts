@@ -11,6 +11,7 @@ import {
 	size,
 	standingHosts,
 } from "@kixel-ai/quest-core/doc";
+import { reviewerOutage } from "@kixel-ai/quest-core/idle";
 import { staleWaits } from "@kixel-ai/quest-core/pr-policy";
 import { ready } from "@kixel-ai/quest-core/ready";
 import { type CheckedWait, unblocked } from "@kixel-ai/quest-core/unblocked";
@@ -19,7 +20,7 @@ import { questWriters, WRITERS } from "../../review/models";
 import { iterateWriters } from "../writers";
 import { ACTIONS, JUDGE, type JudgeGate, type NextAction, reason } from "./action";
 import { classify } from "./classify";
-import type { NextFacts } from "./gather";
+import type { NextFacts, PullState } from "./gather";
 import { iterateSize, withRoutes } from "./route";
 
 /** Branches quest's own skills and commands open, which their skill or quest already covers. */
@@ -28,10 +29,37 @@ const SKILL_BRANCH = /^(?:quest-[a-z]+|retire)\//;
 const judging = (gates: readonly JudgeGate[]) => gates.map((gate) => ({ gate, question: JUDGE[gate] }));
 
 /**
- * A `rotate` when the session should hand off, then one action per open PR, ready quest, and waiting quest, in
+ * How many `dispatch_start` the caps on unfinished work leave room for, and why no more. Only PRs a writer opened count,
+ * so no contributor's draft or PR body can stop the repository's own starts.
+ */
+function startRoom({ pulls, repository, wip, heldWriters }: NextFacts): { room: number; why: string } {
+	if (wip === null) return { room: Number.POSITIVE_INFINITY, why: "" };
+	const { maxWaitingPrs, maxOpenDrafts } = wip;
+	const open = pulls.filter(
+		({ sweep, pull, status }) =>
+			sweep.inMergeQueue !== true &&
+			(status === null || status.state === "open") &&
+			(pull.head?.toLowerCase() === repository.toLowerCase() ||
+				(status === null ? heldWriters.has(sweep.author ?? "") : status.author?.access === "write")),
+	);
+	const onPerson = ({ sweep, status, waits }: PullState) =>
+		(status?.afkUnsure ?? sweep.afkUnsure ?? 0) > 0 ||
+		waits.some((wait) => onMaintainer(wait) && !reviewerOutage(wait));
+	const waiting = open.filter(onPerson).length;
+	if (maxWaitingPrs > 0 && waiting >= maxWaitingPrs)
+		return { room: 0, why: `${waiting} waiting PRs >= cap ${maxWaitingPrs}` };
+	if (maxOpenDrafts === 0) return { room: Number.POSITIVE_INFINITY, why: "" };
+	const drafts = open.filter(({ sweep }) => sweep.draft === true).length;
+	const room = Math.max(0, maxOpenDrafts - drafts);
+	const started = room > 0 ? ` + ${room} listed to start` : "";
+	return { room, why: `${drafts} open drafts${started} >= cap ${maxOpenDrafts}` };
+}
+
+/**
+ * One action per open PR, ready quest, and waiting quest, in
  * {@link ACTIONS} order. PRs come longest idle first, asks
  * open with the base waits that stall other quests, and starts and waits keep `quest unblocked`'s and
- * `quest waiting`'s order.
+ * `quest waiting`'s order. Starts past the caps on unfinished work become waits.
  */
 export function plan(facts: NextFacts): NextAction[] {
 	const { docs, today } = facts;
@@ -49,6 +77,7 @@ export function plan(facts: NextFacts): NextAction[] {
 
 	const pulls = facts.pulls.flatMap((state): NextAction[] => {
 		const { sweep, pull, status } = state;
+		if (facts.only !== null && !facts.only.includes(sweep.number)) return [];
 		const inBase = pull.head?.toLowerCase() === facts.repository.toLowerCase();
 		const named = branchQuest(pull.branch);
 		// Editing a quest's file proves nothing, since any PR may fix a link in one, so only the branch names what it carries.
@@ -63,6 +92,7 @@ export function plan(facts: NextFacts): NextAction[] {
 			reasons,
 			judge: judging(judge),
 			waits: [...waits],
+			...(state.shown && { status: state.shown }),
 		};
 		if (action === "dispatch_iterate") {
 			const doc = byPath.get(named);
@@ -77,6 +107,7 @@ export function plan(facts: NextFacts): NextAction[] {
 		return [{ ...item, action, afk: facts.afk ? (decidable ? "decide" : "hold") : null, gates: null }];
 	});
 	pulls.sort((a, b) => Date.parse(a.idleSince ?? "") - Date.parse(b.idleSince ?? ""));
+	if (facts.only !== null) return ranked(pulls);
 
 	const waitsOf = new Map(facts.waiting.map((quest) => [quest.path, quest.waits]));
 	const start = (path: string, dependents: number, cleared: CheckedWait[]): NextAction => {
@@ -123,6 +154,17 @@ export function plan(facts: NextFacts): NextAction[] {
 	}
 	const starting = new Set(starts.map(({ quest }) => quest));
 
+	const { room, why } = startRoom(facts);
+	const capped = starts.splice(room).map(
+		// Its gates come back with its start, so nobody verifies or starts it from the wait.
+		({ quest, waits }): NextAction => ({
+			...common(quest),
+			action: "wait",
+			reasons: [reason("wip_capped", why)],
+			waits,
+		}),
+	);
+
 	const quests = facts.waiting
 		.filter(({ path }) => path !== null && !starting.has(path) && free(path))
 		.map(({ path, waits, gates }): NextAction => {
@@ -147,12 +189,16 @@ export function plan(facts: NextFacts): NextAction[] {
 			return { ...common(branchQuest(branch)), action: "wait", reasons: [reason("claim_without_pr", branch)] };
 		});
 	const all: NextAction[] = [
-		...(facts.rotation.length ? [{ ...common(null), action: "rotate" as const, reasons: facts.rotation }] : []),
 		...quests.filter(stalling),
 		...pulls,
 		...starts,
+		...capped,
 		...quests.filter((item) => !stalling(item)),
 		...claimed,
 	];
-	return ACTIONS.flatMap((action) => all.filter((item) => item.action === action));
+	return ranked(all);
 }
+
+/** `items` in {@link ACTIONS} order. */
+const ranked = (items: readonly NextAction[]) =>
+	ACTIONS.flatMap((action) => items.filter((item) => item.action === action));

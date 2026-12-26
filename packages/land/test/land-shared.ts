@@ -246,7 +246,7 @@ export class Forge {
 
 	/**
 	 * Open a PR whose branch writes `files` on the current
-	 * base, and queue it as `quest merge --land` does. A `contributor` opens it
+	 * base, and queue it as `quest pr land` does. A `contributor` opens it
 	 * from their own fork, and `body` goes in its commit's message.
 	 */
 	pull(
@@ -299,7 +299,7 @@ export class Forge {
 			autoMerge: { enabledAt: `2026-10-26T00:00:0${number}Z`, commitBody: pin(head) },
 			contributor: options.contributor,
 			maintainerCanModify: options.edits,
-			// A contributor's pick reached the queue through `quest merge --land`, which a security pass cleared.
+			// A contributor's pick reached the queue through `quest pr land`, which a security pass cleared.
 			...(options.contributor && { security: { pass: "clear" as const } }),
 			...options.pull,
 		};

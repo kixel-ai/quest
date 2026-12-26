@@ -362,7 +362,7 @@ describe("quest mv", () => {
 		committed(tree);
 		for (const path of ["quest", "quest/README.md", "quest/m0", "quest/m0/README.md"]) {
 			const out = await quest(tree, "mv", path, "quest/m1/old");
-			expect(out.code).toBe(1);
+			expect(out.code).toBe(3);
 			expect(out.stderr).toBe(`quest: ${path} is permanent; the root epic and milestones never move\n`);
 		}
 		expect(staged(tree)).toEqual([]);
@@ -438,7 +438,7 @@ describe("quest mv", () => {
 		git(tree.path, "remote", "add", "origin", remote);
 		git(tree.path, "push", "-q", "origin", "HEAD:refs/heads/quest/m0/epic/two");
 		const out = await quest(tree, "mv", "quest/m0/a.md", "quest/m0/epic", "quest/m1");
-		expect(out.code).toBe(1);
+		expect(out.code).toBe(3);
 		expect(out.stderr.split("only its branches were checked").length).toBe(2);
 		expect(out.stderr).toContain("quest: refusing to move claimed quests: quest/m0/epic/two;");
 		// The claimed descendant comes last, yet the earlier quest stays put too.
@@ -473,7 +473,7 @@ describe("quest mv", () => {
 		const before = tree.read("quest/m0/a.md");
 		for (const [args, message] of cases) {
 			const out = await quest(tree, "mv", ...args);
-			expect(out.code).toBe(1);
+			expect(out.code).toBe(2);
 			expect(out.stderr).toContain(message);
 			expect(staged(tree)).toEqual(["?? quest/m0/draft.md"]);
 			expect(tree.read("quest/m0/a.md")).toBe(before);
@@ -482,7 +482,7 @@ describe("quest mv", () => {
 
 	test("fails outside a git work tree", async () => {
 		const out = await quest(Tree.baseline(), "mv", "quest/m0/epic/one.md", "quest/m0/epic/first.md");
-		expect(out.code).toBe(1);
+		expect(out.code).toBe(2);
 		expect(out.stderr).toContain("is not in a git work tree");
 	});
 });
@@ -513,7 +513,7 @@ describe("quest rm", () => {
 		const tree = Tree.committed();
 		for (const path of ["quest/m0/epic", "quest/m0/epic/README.md"]) {
 			const out = await quest(tree, "rm", path);
-			expect(out.code).toBe(1);
+			expect(out.code).toBe(2);
 			expect(out.stderr).toBe(`quest: ${path} is an epic holding 3 quest documents; pass -r to remove them all\n`);
 		}
 		expect(staged(tree)).toEqual([]);
@@ -561,7 +561,7 @@ describe("quest rm", () => {
 		);
 		rmSync(join(tree.path, "quest/m0/solo/gone.md"));
 		const refused = await quest(tree, "rm", "quest/m0/solo/README.md");
-		expect(refused.code).toBe(1);
+		expect(refused.code).toBe(2);
 		expect(refused.stderr).toContain("is an epic holding 2 quest documents; pass -r");
 		const out = await quest(tree, "rm", "-r", "quest/m0/solo/README.md");
 		expect(out.code).toBe(0);
@@ -573,7 +573,7 @@ describe("quest rm", () => {
 		const tree = Tree.committed();
 		tree.write("quest/m0/draft.md", "# [S] Draft\n\n## Goal\n\nNot added yet.\n");
 		const out = await quest(tree, "rm", "quest/m0/draft.md");
-		expect(out.code).toBe(1);
+		expect(out.code).toBe(2);
 		expect(out.stderr).toBe("quest: quest/m0/draft.md is an untracked draft; delete it by hand if it should go\n");
 		expect(existsSync(join(tree.path, "quest/m0/draft.md"))).toBe(true);
 	});
@@ -606,7 +606,7 @@ describe("quest rm", () => {
 		for (const args of [["quest/m0"], ["-r", "quest/m0"], ["quest/m0/README.md"], ["-r", "quest/m0/README.md"]]) {
 			const path = args.at(-1)!;
 			expect(await quest(tree, "rm", ...args)).toEqual({
-				code: 1,
+				code: 3,
 				stdout: "",
 				stderr: `quest: ${path} is a milestone holding 3 other quest documents; move or remove them before removing it\n`,
 			});
@@ -661,7 +661,7 @@ describe("quest rm", () => {
 		git(tree.path, "remote", "add", "origin", remote);
 		git(tree.path, "push", "-q", "origin", "HEAD:refs/heads/quest/backlog/README");
 		const out = await quest(tree, "rm", "quest/backlog");
-		expect(out.code).toBe(1);
+		expect(out.code).toBe(3);
 		expect(out.stderr).toContain("quest: refusing to remove claimed milestone: quest/backlog/README;");
 		expect(existsSync(join(tree.path, "quest/backlog/README.md"))).toBe(true);
 		expect(staged(tree)).toEqual([]);
@@ -670,7 +670,7 @@ describe("quest rm", () => {
 	test("refuses a directory that holds no quest documents", async () => {
 		const tree = committed(Tree.baseline().write("quest/m0/research/AGENTS.md", "Notes.\n"));
 		const out = await quest(tree, "rm", "-r", "quest/m0/research");
-		expect(out).toEqual({ code: 1, stdout: "", stderr: "quest: quest/m0/research holds no quest documents\n" });
+		expect(out).toEqual({ code: 2, stdout: "", stderr: "quest: quest/m0/research holds no quest documents\n" });
 		expect(existsSync(join(tree.path, "quest/m0/research/AGENTS.md"))).toBe(true);
 		expect(staged(tree)).toEqual([]);
 	});
@@ -842,7 +842,7 @@ describe("quest check --fix", () => {
 
 	test("fails outside a git work tree", async () => {
 		const out = await quest(Tree.baseline(), "check", "--fix");
-		expect(out.code).toBe(1);
+		expect(out.code).toBe(2);
 		expect(out.stderr).toContain(
 			"is not in a git work tree; quest check --fix reads the deleted quests from git history",
 		);

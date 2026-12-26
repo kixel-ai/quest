@@ -37,5 +37,4 @@ Implementation guidance:
 
 ## Related
 
-- [Add multi-arch platforms, composable includes, artifact handoff, and static platform planning to quest.toml](/quest/m0/ci/multi-arch-manifest-and-artifacts.md) - multi-platform targeting that pairs with Windows `mise` tasks
 - [Replace just with quest run and built-in language recipes](/quest/m0/ci/quest-run-and-language-recipes.md) - built-in recipes emit `mise`-backed Windows tasks

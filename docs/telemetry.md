@@ -59,9 +59,9 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   implementing on a `quest/` branch, coordinating when its sub-agents have PRs,
   and interactive elsewhere.
 - `waits` holds each wait a tool timed: `gate-queue` and `gate-run` for an
-  outermost `quest gate`, `pull` for `quest wait` with the first activity it
-  printed as `until` (null on timeout), `merge-queue` for `quest wait --land`
-  and any `quest wait` that ended on `merged`, `removed_from_merge_queue`,
+  outermost `quest gate`, `pull` for `quest wait pr` with the first activity it
+  printed as `until` (null on timeout), `merge-queue` for `quest wait land`
+  and any `quest wait pr` that ended on `merged`, `removed_from_merge_queue`,
   `auto_merge_disabled`, or `auto-merge:moved`. A `person` wait, on an answer to
   a blocking question, appears only in records from an older `quest`.
   `quest gate` and `quest wait` log theirs under
@@ -116,7 +116,7 @@ fork's included, and sent on the fork itself for a fork's own PR, as is a sub-ag
 on a stranger fork's of the same name.
 
 A flush checks `GET /ingest/repositories` before pricing sessions with token-max.
-It drops uncovered groups and reports each once. A transient lookup failure
+It drops groups that list leaves out and reports each once. A transient lookup failure
 keeps records queued.
 
 With `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` both set, or `ingest.json`
@@ -131,7 +131,7 @@ The watcher refreshes unchanged and empty queues on its minute cadence so a
 stalled queue can be distinguished from a missing watcher.
 
 The server also takes the session behind each PR hold at `POST /ingest/holds`,
-which `quest start`, `quest iterate`, the session-start hook, and
+which `quest start`, `quest pr hold`, the session-start hook, and
 `quest records flush` post, for repositories it serves. `v_hold_owners` reads each hold's newest
 owner. Its `gone_at` is when that session's own host found its process gone;
 null means unknown, not alive.
@@ -139,14 +139,15 @@ null means unknown, not alive.
 `POST /ingest/pr-state` answers, with the same ingest token, what Kixel Quest
 knows of a batch of PRs. `packages/protocol/src/pr-state.ts` holds both parsers.
 The body has up to 100 refs in each of `holds` (`{repositoryId, number, key}`) and
-`pulls` (`{repositoryId, number}`), and names at least one. The answer's
+`pulls` (`{repositoryId, number}`), and names at least one PR and at most 25
+repositories. The answer's
 `holds`, and `writers` and `progress` (both for `pulls`), each match their refs
 in order. A hold reads `ended` only when its recorded session is gone
 and was posted by the asking token's own person. The server first asks GitHub
 whether that person can push to every repository named. One it does not serve, or
 they cannot push to, refuses the whole batch with HTTP 403, and an unanswered
-check with 503. `quest status` and the commands that take a PR read whether its
-hold ended there, `quest writer` its writers, and `quest review` its
+check with 503. `quest pr status` and the commands that take a PR read whether its
+hold ended there, `quest models --pr` its writers, and `quest review` its
 review level and open findings. They need only the ingest token, never the query token.
 
 Each `progress` entry's `attempts` are its runs, oldest first. One whose `ordered` is
@@ -209,16 +210,21 @@ resolution after any escalation.
 
 With the same ingest bearer token, `GET /ingest/repositories` returns
 `{"repositories":["owner/repo", ...]}` with the current lowercase names
-covered by the Kixel Quest App. On every record or review upload, including
-retries, the server checks the repository ID and name and every review
-outcome's round. It stores no rows of a post it refuses, and answers HTTP 422,
+covered by the Kixel Quest App that the token's holder can push to. On every
+post to `/ingest/records`, `reviews`, `holds`, `merges` and, unless its sender is in
+`QUEST_QUEUE_SENDER`, `queue`, including retries, the server checks the repository
+ID and name, every review outcome's round, and that the holder can push to each
+repository named. It stores no rows of a post it refuses, and answers HTTP 422,
 which senders, unlike a 403, do not retry. When the post's
-own repository is outside that coverage or its name and ID disagree, the 422
+own repository is uncovered, closed to the holder, or its name and ID disagree, the 422
 refuses it whole. The sender drops the refused group, reports it once, and
 continues with other repositories. When only some review outcomes are on rounds of
-uncovered repositories, the 422 lists them as `{"error", "outcomes": [...]}`,
-and `quest records flush` keeps them queued for retry and posts the run
-again without them.
+such repositories, the 422 lists them as `{"error", "outcomes": [...]}`,
+and `quest records flush` posts the run again without them and drops them.
+The server keeps GitHub's answer for 15 minutes when the holder can push and one
+minute when not. When GitHub does not answer, a post gets a 503, and the list
+adds `"incomplete": true`, never naming what is missing. Either keeps the
+records of those repositories queued and holds back no other's.
 
 A timer reads its own environment, so give it
 both variables too, or set neither anywhere and keep the server and token in
@@ -373,6 +379,12 @@ change:
   session, not with each request, so a session priced after the date gets the new
   rates even for earlier requests
   ([kixel-ai/token-max#520](https://github.com/kixel-ai/token-max/issues/520)).
+- The written catalog adds a known provider alias for Antigravity's
+  `gemini-4-hydrogen-tiered` label, sharing the Google catalog row for
+  `gemini-4-hydrogen`. ACP advertises the tiered label while `agy models` names
+  the untiered model, so without the alias the same billable run prices to 0 as
+  `missing_catalog_rate`. An explicit catalog row is left as written, and
+  unknown tiered labels remain unpriced.
 
 ## Querying telemetry
 

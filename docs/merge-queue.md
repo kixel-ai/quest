@@ -112,6 +112,39 @@ closes the PRs its description [supersedes](pull-requests.md#supersede-a-pull-re
 It keeps those it could not close in its state and tries again each minute, up
 to three times unless GitHub was down.
 
+## Dependabot pull requests
+
+`--dependabot` requests landing for the base's
+[eligible Dependabot PRs](pull-requests.md#land-dependabot-pull-requests) on
+each full pass of either queue. It is off by default, and needs no App key or
+workflow in the watched repository. Leave it off where a dependency bump
+deploys a live service.
+
+```sh
+quest-land --app-id 1039466 --dependabot --deny '**/flake.lock'
+```
+
+`--deny <pattern>` (repeatable) leaves a PR changing a matching path to a
+maintainer, as for a lockfile that must change together with something else.
+
+- It requests each head at most once, and never one anybody already queued or
+  armed. A head that failed or was dequeued stays out until a maintainer lands
+  it, even after a restart, a reopen, or a push back to it.
+- A base whose `quest.toml` sets `[repo] auto_merge = false` gets no request.
+- A refusal, such as a hold or a failed check, spends nothing. The watcher
+  tries again once the PR changes, or within 15 minutes, as after a check's
+  rerun.
+- GitHub can keep auto-merge on across a push. The watcher turns off a
+  Dependabot PR's request made for an earlier head, a person's included, and
+  judges the new head. If GitHub already queued a head the watcher refuses for
+  the watcher's own earlier request, it takes that head out of the queue. It
+  never touches a request made on the current head.
+
+It logs each reason it leaves a head once. `dependabot.json` in the state
+directory holds each PR's requested heads until the PR merges. A stale queue
+entry the watcher successfully removes after a refusal is recorded separately,
+so that head can be requested again when the refusal clears.
+
 ## Stop and restart
 
 On `SIGTERM` or `SIGINT` the watcher ends every wait, finishes the step under
@@ -123,11 +156,12 @@ that directory, so watchers never touch each other's.
 
 Each state file is replaced atomically and flushed to disk. If one is still
 unreadable at startup, the watcher moves it to `<name>.corrupt` and warns.
-`queue.json` then goes back to its backup, `queue.json.prev`. A cache
-(`watch.json`, `queue-checks.json`, `runner-health.json`, `red.json`,
-`landing.json` or `alerts.json`) starts afresh, which can repeat a comment,
-filing or alert. The watcher refuses to start when `queue.json` and its backup
-are both unreadable.
+`queue.json` or `dependabot.json` then goes back to its backup, respectively
+`queue.json.prev` or `dependabot.json.prev`. A cache (`watch.json`,
+`queue-checks.json`, `runner-health.json`, `red.json`, `landing.json` or
+`alerts.json`) starts afresh, which can repeat a comment, filing or alert. The
+watcher refuses to start when either durable state file and its backup are both
+unreadable.
 
 Removal logs, and the records of closed PRs, are deleted a week after their
 last write.
@@ -255,7 +289,9 @@ settling a conflict in `[land.generated]` files.
 
 That base merge also settles a quest one side deleted while the other changed
 only its `## Required` and `## Related` links: the deletion wins, and links to
-the quest are dropped. The repair must introduce no new findings, as above. Any
+the quest are dropped. The repair must introduce no new findings, as above. The
+watcher's own queue settles the same conflict while it builds a batch, treating
+the pick as conflicting when the settled tree has a new finding. Any
 other edit to the quest, a move, or a conflict elsewhere hands the PR back.
 
 ## Landing checks
@@ -345,7 +381,7 @@ The base keeps requiring the `quest land` context nobody reports, with the App
 as the ruleset's bypass actor, so GitHub never merges a pick itself and the
 watcher is the base's only writer outside an admin's emergency bypass.
 
-Its picks are the open PRs whose auto-merge `quest merge --land` armed, pinned
+Its picks are the open PRs whose auto-merge `quest pr land` armed, pinned
 to their head, in the order they were armed. It ejects, with a comment, a pick
 whose head moved since its pin, that lacks a pin, that has a requested change
 or unresolved conversations, or whose required check failed. It ejects as
@@ -356,7 +392,7 @@ checks, reviews, conversations, and rulesets stay enforced, and ruleset rules
 it cannot uphold refuse the queue, as does, every pass, classic branch
 protection or a ruleset that refuses a direct push without letting the App
 bypass it (`current_user_can_bypass` of `always` or `exempt`), since the queue
-lands by pushing to the base. The auto-merge `quest merge --land` enables only
+lands by pushing to the base. The auto-merge `quest pr land` enables only
 signals the queue, so its method never decides how the watcher lands;
 `--method` does, and both the repository's merge settings and a ruleset's
 allowed merge methods must include it, and merge commits are refused on a base
@@ -400,8 +436,10 @@ chain's merge base with the base; the header of this repository's
 `.github/workflows/queue.yml` shows the trigger. A workflow that lists the
 picks must follow first parents from the tip to that merge base, since a sync
 PR's second parent brings in commits that are no picks. A pick that conflicts
-with the base itself is dropped, and one that conflicts only with picks ahead of it ends
-the candidate before it and builds in a later one. Every push names new
+with the base itself is dropped, and one that conflicts only with picks ahead of it is
+skipped: later picks fill the candidate up to the batch size, and the skipped
+one leads a later candidate, or is dropped once it conflicts with the base
+itself. Every push names new
 commits, with fresh dates, so GitHub fires a new run for it.
 
 The base's required checks other than `quest land`, reported on the
@@ -416,7 +454,7 @@ head, to its landed commit (leased on that head, so a writer's push is never
 replaced), and fast-forwards the base to the tip in one push leased on the
 tested base, so every pick lands as exactly the tested tree or none does.
 GitHub marks a PR merged only when a base push brings in the head it already
-shows, so the heads move first. Just before the base push it checks each pick live once
+shows, so the heads move first, all at once. Just before the base push it checks each pick live once
 more, carrying the review of the tested head to the commit its branch moved to. It never moves the default branch, or one with
 classic protection or rules guarding its history, such as `main` as the head
 of a PR into `release`. If the base push fails, or a pick was closed in the
@@ -424,6 +462,9 @@ meantime, it puts each moved branch back on its tested head before giving up.
 When a branch rule or missing permission refuses that three times, at least a
 minute apart, the watcher alerts, comments with the command that restores the
 branch, ejects that PR alone (`head_moved`), and builds the others again.
+Once a pick from a `quest/` branch in the repository has landed, it deletes that
+branch if GitHub has not, leased on the landed commit, or on the tested head
+when the branch never moved, so a branch pushed to since stays.
 It comments on each PR with the commit that landed and the head it tested. A PR
 GitHub does not mark merged within about 15 seconds, as a fork's, is closed,
 unless it was pushed to since. On the default branch, each squash commit names
@@ -491,7 +532,7 @@ to arm and disarm auto-merge and comment, `actions: write` to read logs and
 cancel runs, `checks: write` for its check runs, `statuses: read`, and
 `issues: read` for the issues each pick links as closing. Its
 pushes ask for `contents: write`, and `workflows: write` for one that carries a
-workflow change.
+workflow change. Pushes share each token for 50 minutes, or until GitHub refuses it.
 
 Upgrading a daemon from the per-PR queue switches it to the candidate and the
 fast-forward at once, even at `--batch-size 1`: first make its base's queue
@@ -521,8 +562,8 @@ release's `SHA256SUMS`. The watcher never updates other repositories.
 ## Signals that hold a head
 
 A signal holds a PR's head from landing until it is fixed or answered, since
-the review its pick relied on predates it. `quest merge --land` refuses while
-one holds, `quest status` lists each as a `signal` line, and a queue takes a
+the review its pick relied on predates it. `quest pr land` refuses while
+one holds, `quest pr status` lists each as a `signal` line, and a queue takes a
 PR that draws one out, ejecting it as `unanswered_signal`, even while it waits
 to merge. Nothing waits for a reviewer: a signal the queue reads before the
 merge ends the pick. There are two kinds:

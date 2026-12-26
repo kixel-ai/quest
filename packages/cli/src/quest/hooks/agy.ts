@@ -1,4 +1,4 @@
-// Antigravity's hooks: `quest hook --agy`, and its named hook in `hooks.json`.
+// Antigravity's hooks: `quest hook --harness agy`, and its named hook in `hooks.json`.
 
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -10,7 +10,8 @@ import { delegationDenied, HOOK_COMMAND, home, isObject, keepStart } from "./sha
 import type { HookDependencies, HookEntry, Json } from "./types";
 
 /** The command Antigravity's rule hook runs, since its input differs from Claude Code's and Codex's. */
-export const AGY_HOOK_COMMAND = "quest hook --agy";
+export const AGY_HOOK_COMMAND = "quest hook --harness agy";
+const LEGACY_AGY_HOOK_COMMAND = "quest hook --agy";
 
 /**
  * The same for Antigravity, whose shell and question tools are `run_command`
@@ -57,7 +58,12 @@ export function withNamedHook(settings: Json, entries: readonly HookEntry[], pat
 		.filter(Array.isArray)
 		.flat()
 		.flatMap((item: unknown) => (isObject(item) && Array.isArray(item.hooks) ? item.hooks : [item]));
-	if (handlers.some((handler) => !isObject(handler) || handler.command !== AGY_HOOK_COMMAND))
+	if (
+		handlers.some(
+			(handler) =>
+				!isObject(handler) || (handler.command !== AGY_HOOK_COMMAND && handler.command !== LEGACY_AGY_HOOK_COMMAND),
+		)
+	)
 		throw new Error(
 			`${path}: the hook named ${AGY_HOOK_NAME} runs commands other than \`${AGY_HOOK_COMMAND}\`; rename it`,
 		);
@@ -92,7 +98,7 @@ interface AgyHookInput {
 }
 
 /**
- * What `quest hook --agy` prints for the Antigravity hook input in `text`, in a repository that uses Quest or for
+ * What `quest hook --harness agy` prints for the Antigravity hook input in `text`, in a repository that uses Quest or for
  * a call reaching into one (see `reachedRoot`), and otherwise nothing. PreToolUse gets a deny naming each rule the call breaks, as `hook` gives Claude Code and Codex.
  * Antigravity runs a call whose hook fails, exits nonzero, or prints something other than JSON, so a PreToolUse
  * failure denies the call instead, naming why, as does any input that names no cwd. It also denies on an empty object
@@ -130,7 +136,7 @@ export function agyHook(text: string, env: NodeJS.ProcessEnv = process.env, flus
 	try {
 		if (value.hookEventName !== "PreToolUse")
 			throw new Error(
-				`quest hook --agy handles only SessionStart, PreToolUse, and Stop, not ${String(value.hookEventName)}; run \`quest setup\` again to update your hooks`,
+				`${AGY_HOOK_COMMAND} handles only SessionStart, PreToolUse, and Stop, not ${String(value.hookEventName)}; run \`quest setup\` again to update your hooks`,
 			);
 		if (typeof call?.name !== "string" || !isObject(call.args))
 			throw new Error("expected an Antigravity PreToolUse hook's JSON input with toolCall.name and toolCall.args");
@@ -148,7 +154,7 @@ export function agyHook(text: string, env: NodeJS.ProcessEnv = process.env, flus
 const agyDeny = (error: unknown) =>
 	JSON.stringify({
 		decision: "deny",
-		reason: `quest hook --agy failed, so it denies this call: ${error instanceof Error ? error.message : String(error)}`,
+		reason: `${AGY_HOOK_COMMAND} failed, so it denies this call: ${error instanceof Error ? error.message : String(error)}`,
 	});
 
 /**

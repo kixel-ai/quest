@@ -46,12 +46,15 @@ const ignored = [
 	...(windows ? ["packages/land"] : []),
 ];
 
+/** The worker count `quest test` gives each of its tasks, sharing the CPUs among those running, or undefined outside one. */
+const budget = process.env.QUEST_WORKERS ? Number(process.env.QUEST_WORKERS) : undefined;
+
 const LIVE = ["--timeout", String(30 * 60_000), "test/live/"];
 const UNIT = [
-	// One worker per CPU by default. On Windows, where process starts are slow and contended, ten workers
+	// One worker per CPU by default, or what `quest test` gives this suite. On Windows, where process starts are slow and contended, ten workers
 	// finish as fast as more with half the concurrent spawns (measured in kixel-ai/quest#1771); a later
 	// `--parallel=<n>` argument overrides it.
-	windows ? `--parallel=${Math.min(10, availableParallelism())}` : "--parallel",
+	`--parallel=${Math.min(windows ? 10 : Infinity, budget ?? availableParallelism())}`,
 	// A test's CPU budget (packages/test-support/src/budget.ts) bounds how slow it may be; this wall-clock
 	// limit only catches a test awaiting what never comes, so a loaded host never reaches it.
 	"--timeout",
