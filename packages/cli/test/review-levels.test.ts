@@ -170,7 +170,7 @@ fakes("a writer's XS or S PR passes on Claude alone, every round, until it touch
 		expect(await run("S")).toEqual([alone]);
 		for (const path of [".github/workflows/a.yml", ".github/CODEOWNERS"]) {
 			commit(path);
-			expect(await run("S"), path).toEqual([alone, ["codex", "medium", "second", false]]);
+			expect(await run("S"), path).toEqual([alone, ["codex", "high", "second", false]]);
 			git(s.repo, "rm", "-q", path);
 			git(s.repo, "commit", "-qm", "drop");
 		}
@@ -180,7 +180,7 @@ fakes("a writer's XS or S PR passes on Claude alone, every round, until it touch
 		commit("src/lib.ts");
 		stubEnv("FAKE_FAILS", "claude");
 		stubEnv("FAKE_LOGGED_OUT", "1");
-		expect(await run("S")).toEqual([["codex", "medium", undefined, false]]);
+		expect(await run("S")).toEqual([["codex", "high", undefined, false]]);
 	} finally {
 		unstubAllGlobals();
 	}
@@ -274,7 +274,7 @@ fakes("a second seat's open findings send a --harness run back to a run of the l
 	expect(first.code, first.stderr).toBe(UNRECORDED);
 	expect(reviewersOf(first.stdout)).toEqual([
 		"reviewer claude claude-opus-5-6 high",
-		"reviewer codex gpt-6.3-astra medium second",
+		"reviewer codex gpt-6.3-astra high second",
 	]);
 	write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n");
 	const responses = join(s.repo, ".tmp", "responses.md");
@@ -296,7 +296,7 @@ fakes(
 			expect(first.code, first.stderr).toBe(0);
 			expect(reviewersOf(first.stdout)).toEqual([
 				"reviewer claude claude-opus-5-6 high",
-				"reviewer codex gpt-6.3-astra high second",
+				"reviewer codex gpt-6.3-astra xhigh second",
 			]);
 			// Each seat's finding numbers after the seats before it.
 			for (const n of [1, 2]) expect(first.stdout).toContain(`\n${n}. high src/lib.ts:2 Off by one\n`);
@@ -322,7 +322,7 @@ fakes(
 			expect(settled.stdout).toContain("\nlevel XL held\n");
 			// Astra raised a finding, yet Opus settles it, so Astra does not read the fix.
 			expect(reviewersOf(settled.stdout)).toEqual(["reviewer claude claude-opus-5-6 high"]);
-			expect(settled.stdout).toContain("\nnot needed codex gpt-6.3-astra high second (");
+			expect(settled.stdout).toContain("\nnot needed codex gpt-6.3-astra xhigh second (");
 			expect(settled.stdout).toContain("\n2. fixed high src/lib.ts:2 Off by one (raised by codex second)\n");
 		} finally {
 			unstubAllGlobals();
@@ -337,14 +337,14 @@ fakes("too few models left to fill level XL's seats is an outage, which --harnes
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	const out = await quest("--root", s.repo, "review", "--size", "XL");
 	expect(out.stderr).toContain(
-		"error: too few level XL reviewers could run: gpt-6.3-astra high (codex is not logged in",
+		"error: too few level XL reviewers could run: gpt-6.3-astra xhigh (codex is not logged in",
 	);
 	expect(out.code).toBe(3);
 	// --harness runs one reviewer alone, which cannot certify the head.
 	stubEnv("FAKE_FAILS", "claude");
 	const alone = await quest("--root", s.repo, "review", "--size", "XL", "--harness", "codex", "--new");
 	expect(alone.code, alone.stderr).toBe(UNRECORDED);
-	expect(reviewersOf(alone.stdout)).toEqual(["reviewer codex gpt-6.3-astra high"]);
+	expect(reviewersOf(alone.stdout)).toEqual(["reviewer codex gpt-6.3-astra xhigh"]);
 });
 
 fakes("every PR reviews at its size, the same every round, under the level's floor", async () => {

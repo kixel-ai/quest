@@ -34,15 +34,16 @@ const neon = (effort: string): Model => ({ harness: "agy", model: "gemini-4-neon
 const astra = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-6.3-astra", effort });
 
 /**
- * Temporary 24-hour switch (through the 2026-12-26 16:00 PST Codex quota reset): GPT-6.3 Astra leads every code size
- * one effort rung higher (capped at xhigh, since max is never run) to burn freshly reset Codex subscriptions and spare
- * Claude quota. Opus 5.6 and then Neon cover outages and usage limits.
+ * Temporary break routing through the 2026-12-26 16:00 PST Codex quota reset: GPT-6.3 Astra leads every code size
+ * bumped up to `xhigh` (`XS` stays `high`, since `max` is never run) while the 75/25 `astra-opus` split sends a
+ * quarter of `S`–`XL` quests to bumped Opus 5.6 (`S`/`M` high, `L`/`XL` xhigh) so upcoming Claude resets burn too.
+ * Opus 5.6 and then Neon cover outages and usage limits.
  */
 export const WRITERS: Record<Size, readonly Model[]> = {
 	XS: [astra("high"), opus("low"), neon("medium")],
-	S: [astra("high"), opus("medium"), neon("medium")],
-	M: [astra("high"), opus("medium"), neon("high")],
-	L: [astra("xhigh"), opus("high"), neon("high")],
+	S: [astra("xhigh"), opus("high"), neon("medium")],
+	M: [astra("xhigh"), opus("high"), neon("high")],
+	L: [astra("xhigh"), opus("xhigh"), neon("high")],
 	XL: [astra("xhigh"), opus("xhigh"), neon("high")],
 };
 
@@ -80,15 +81,15 @@ export interface Ladder<T extends Model = Model> {
  * Astra, which later rounds mostly skip. A model past the seats backs up one that cannot run (missing, logged out, or at its
  * usage limit), so Astra covers for Opus on a single seat; fewer runnable models than seats is an outage, so two seats
  * wait until both families can run. M upgrades the cheaper Opus seat to `high` (`xhigh` `/code-review` runs burned
- * disproportionate quota), and Astra stays one rung leaner on L/XL where `high`/`xhigh` reviews cost 5–10× Opus per
- * subscription dollar without cutting escapes. Most of Sonnet's findings were refuted, so it never reviews.
+ * disproportionate quota), and Astra is bumped to `high` on S/M and `xhigh` on L/XL (standard tier, not fast mode) while
+ * Codex quota is abundant, which cuts refutation noise and raises unique catches. Most of Sonnet's findings were refuted, so it never reviews.
  */
 export const REVIEWS: Record<Size, Ladder<ReviewModel>> = {
 	XS: { seats: 1, models: [opus("medium"), astra("medium")] },
-	S: { seats: 1, models: [opus("medium"), astra("medium")] },
-	M: { seats: 2, models: [opus("high"), astra("medium")] },
-	L: { seats: 2, models: [opus("high"), astra("medium")] },
-	XL: { seats: 2, models: [opus("high"), astra("high")] },
+	S: { seats: 1, models: [opus("medium"), astra("high")] },
+	M: { seats: 2, models: [opus("high"), astra("high")] },
+	L: { seats: 2, models: [opus("high"), astra("xhigh")] },
+	XL: { seats: 2, models: [opus("high"), astra("xhigh")] },
 };
 
 /**
@@ -110,7 +111,12 @@ export type Arm = "A" | "B";
 export const ARM_NAMES: readonly Arm[] = ["A", "B"];
 
 /** The CLI entries for each enrolled arm, independent of the current iterate size. */
-export const WRITER_MODELS: Readonly<Record<string, Record<Arm, Model>>> = {};
+export const WRITER_MODELS: Readonly<Record<string, Record<Arm, Model>>> = {
+	"s-astra-opus": { A: astra("xhigh"), B: opus("high") },
+	"m-astra-opus": { A: astra("xhigh"), B: opus("high") },
+	"l-astra-opus": { A: astra("xhigh"), B: opus("xhigh") },
+	"xl-astra-opus": { A: astra("xhigh"), B: opus("xhigh") },
+};
 
 /**
  * Writer A/B `arm`'s entry in `cohort`, at the cohort's enrollment size whatever size an iterate runs at, or why it

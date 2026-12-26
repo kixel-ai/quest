@@ -231,7 +231,7 @@ fakes("a later round passes a writer PR's head without the second seat until a n
 		["claude", false],
 		["codex", false],
 	];
-	const astra = { harness: "codex", model: "gpt-6.3-astra", effort: "medium" };
+	const astra = { harness: "codex", model: "gpt-6.3-astra", effort: "high" };
 	const codexCalls = () => s.calls().filter((call) => call.argv[0] === "exec").length;
 	const change = () => commit(repo, `// edit ${s.calls().length}\n`);
 	stubEnv("FAKE_REPLY", PASSING);
@@ -252,7 +252,7 @@ fakes("a later round passes a writer PR's head without the second seat until a n
 		}
 		const plain = await quest("--root", repo, "review", "--size", "S");
 		expect(plain.stdout).toContain(
-			"\nnot needed codex gpt-6.3-astra medium second (it reviewed these files in an earlier round, the change has touched no new file since, and the first reviewer settles any finding it left open)\n",
+			"\nnot needed codex gpt-6.3-astra high second (it reviewed these files in an earlier round, the change has touched no new file since, and the first reviewer settles any finding it left open)\n",
 		);
 
 		// Claude alone holds the head on its own finding, then passes the fix.
@@ -520,7 +520,7 @@ fakes("a PR of quests or Markdown alone seats Opus at its level's effort, unless
 	const { repo } = setup();
 	const { posts } = onGitHub(repo, [{ number: 11, body: "" }]);
 	const opus = "reviewer claude claude-opus-5-6 high";
-	const both = [opus, "reviewer codex gpt-6.3-astra medium second"];
+	const both = [opus, "reviewer codex gpt-6.3-astra high second"];
 	const run = async (path: string, ...args: string[]) => {
 		git(repo, "reset", "-q", "--hard", "origin/main");
 		for (const each of ["docs/guide.md", path]) write(repo, each, "# [L] New\n\n## Goal\n\nNew.\n");
@@ -544,7 +544,7 @@ fakes("a PR of quests or Markdown alone seats Opus at its level's effort, unless
 		expect(posts.at(-1)!.runs[0]).toMatchObject({ level: "L", outcome: "passed", rounds: [{ seat: "pick" }] });
 		stubEnv("FAKE_FAILS", "claude");
 		stubEnv("FAKE_LOGGED_OUT", "1");
-		expect(await run("docs/more.md")).toEqual(["reviewer codex gpt-6.3-astra medium"]);
+		expect(await run("docs/more.md")).toEqual(["reviewer codex gpt-6.3-astra xhigh"]);
 	} finally {
 		unstubAllGlobals();
 	}

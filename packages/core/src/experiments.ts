@@ -40,12 +40,18 @@ const writer = <const Id extends string>(
 	}) as const satisfies Experiment;
 
 const START = "2026-12-25";
+const SPLIT_START = "2026-12-26";
 
 /** The assignment a session records for an experiment it was kept out of on purpose, which no arm may be named. */
 export const EXCLUDED = "excluded";
 
 /** Each writer pilot enrolls one size, retaining that assignment on smaller iterates. */
-export const WRITER_EXPERIMENTS: readonly Experiment<"A" | "B">[] = [];
+export const WRITER_EXPERIMENTS: readonly Experiment<"A" | "B">[] = [
+	writer("s-astra-opus", "astra-opus", "S", "Astra xhigh", "Opus 5.6 high", SPLIT_START),
+	writer("m-astra-opus", "astra-opus", "M", "Astra xhigh", "Opus 5.6 high", SPLIT_START),
+	writer("l-astra-opus", "astra-opus", "L", "Astra xhigh", "Opus 5.6 xhigh", SPLIT_START),
+	writer("xl-astra-opus", "astra-opus", "XL", "Astra xhigh", "Opus 5.6 xhigh", SPLIT_START),
+];
 
 const reviewer = <const Id extends string>(
 	id: Id,

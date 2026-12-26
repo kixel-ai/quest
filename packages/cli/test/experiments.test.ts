@@ -94,11 +94,38 @@ test("registry partitions each byte exactly once and every writer arm resolves t
 	expect(Object.keys(WRITER_MODELS).sort()).toEqual(WRITER_EXPERIMENTS.map((e) => e.id).sort());
 });
 
-test("no writer pilot runs while Astra temporarily leads coding", () => {
-	expect(WRITER_EXPERIMENTS).toEqual([]);
-	for (const size of SIZES) {
-		const path = `quest/m1/${size.toLowerCase()}.md`;
-		expect(questWriters(parse(path, `# [${size}] Test\n`))).toMatchObject({ arm: null, cohort: null });
+test("astra-opus enrolls S-XL in a 75/25 Astra/Opus split and leaves XS and advice out", () => {
+	expect(WRITER_EXPERIMENTS.map(({ id }) => id)).toEqual([
+		"s-astra-opus",
+		"m-astra-opus",
+		"l-astra-opus",
+		"xl-astra-opus",
+	]);
+	expect(questWriters(parse("quest/m1/xs.md", "# [XS] Test\n"))).toMatchObject({ arm: null, cohort: null });
+	expect(questWriters(parse("quest/m1/adv.md", "# [M] Test\n\n## Role\n\n- advice\n"))).toMatchObject({
+		role: "advice",
+		arm: null,
+		cohort: null,
+	});
+	// Find one path for each arm at M and verify its leading writer and fallback order.
+	let seenA = false;
+	let seenB = false;
+	for (let i = 0; !(seenA && seenB); i++) {
+		const drawn = questWriters(parse(`quest/m1/m-${i}.md`, "# [M] Test\n"));
+		expect(drawn.cohort).toBe("m-astra-opus");
+		if (drawn.arm === "A") {
+			seenA = true;
+			expect(drawn.models.slice(0, 2)).toEqual([
+				{ harness: "codex", model: "gpt-6.3-astra", effort: "xhigh" },
+				{ harness: "claude", model: "claude-opus-5-6", effort: "high" },
+			]);
+		} else {
+			seenB = true;
+			expect(drawn.models.slice(0, 2)).toEqual([
+				{ harness: "claude", model: "claude-opus-5-6", effort: "high" },
+				{ harness: "codex", model: "gpt-6.3-astra", effort: "xhigh" },
+			]);
+		}
 	}
 });
 
