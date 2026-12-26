@@ -148,29 +148,44 @@ export function createCli(argv: string[], out: Output) {
 	): GitHubReadDependencies => {
 		let current: ReadCredential = initial;
 		let rejected: string | undefined;
+		const unavailable = new Set<string>();
 		// A request may fail after a later one moved to another token, so each token keeps its source.
 		const sources = new Map([[initial.token, initial.source]]);
 		const readToken = async () => {
 			const refreshed = await readTokens.resolve(repository);
-			if (refreshed !== null) {
+			if (refreshed !== null && !unavailable.has(refreshed.token)) {
 				if (refreshed.viewer !== undefined) knownViewer = refreshed.viewer;
 				current = refreshed;
 				sources.set(current.token, current.source);
 				return current.token;
 			}
-			// Keep an unexpired App token during a brief outage; once rejected or near expiry, use the personal token.
+			// Keep an unexpired App token during a brief outage; once rejected, exhausted, or near expiry, fall back.
 			if (
-				current.token !== rejected &&
+				!unavailable.has(current.token) &&
 				(current.expiresAt === undefined || Date.now() < Date.parse(current.expiresAt) - 60_000)
 			)
 				return current.token;
-			return github(quota).token;
+			if (initial.source === "direct_read_token") return current.token;
+			try {
+				const fallback = github(quota).token;
+				if (!unavailable.has(fallback)) return fallback;
+			} catch (error) {
+				// Preserve CredentialError on 401 rotation; let a rate-limit error stand if no personal token exists.
+				if (rejected !== undefined) throw error;
+			}
+			return current.token;
 		};
 		const invalidateToken = (token: string) => {
+			unavailable.add(token);
 			// The personal token has no cached copy to evict.
 			if (!sources.has(token)) return;
 			rejected = token;
 			readTokens.invalidate(repository, token);
+		};
+		const exhaustToken = (token: string, info: { resource: string; resetAt: number | undefined }) => {
+			unavailable.add(token);
+			if (!sources.has(token)) return;
+			readTokens.exhaust(repository, token, info.resetAt);
 		};
 		return cancellable(
 			{
@@ -178,8 +193,9 @@ export function createCli(argv: string[], out: Output) {
 					isolation,
 					cacheIdentity: initial.cacheIdentity,
 					credentialSource: (token) => sources.get(token) ?? shared?.credentialSource,
-					// A token the user set explicitly fails by name rather than giving way to another.
+					// A token the user set explicitly fails by name rather than giving way to another on 401.
 					...(initial.source !== "direct_read_token" && { invalidateToken }),
+					exhaustToken,
 				}),
 				baseMergeReaches: mergesRead(readToken),
 				holdEnds: ends,

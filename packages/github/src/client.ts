@@ -57,6 +57,12 @@ export interface GitHubReadDependencies {
 	 * more. Without it, or when `readToken` returns the rejected token again, the 401 fails.
 	 */
 	invalidateToken?(rejected: string): void;
+	/**
+	 * Mark a token whose primary GitHub rate limit is spent (until `resetAt`, epoch ms on the host's clock, when known),
+	 * so the next `readToken` call can return another credential from a pool or fallback. When `readToken` returns a
+	 * different token, the request is retried at once; otherwise the client waits or fails as `quota` says.
+	 */
+	exhaustToken?(exhausted: string, info: { resource: string; resetAt: number | undefined }): void;
 	/** Where the token came from, or how to look that up for one of several `readToken` returns. */
 	credentialSource?: CredentialSource | ((token: string) => CredentialSource | undefined);
 	/**
@@ -88,7 +94,7 @@ export interface GitHubReadDependencies {
  * name. It has no `readToken`, so it never stands in for read dependencies built on another token.
  */
 export interface GitHubDependencies
-	extends Omit<GitHubReadDependencies, "readToken" | "invalidateToken" | "credentialSource"> {
+	extends Omit<GitHubReadDependencies, "readToken" | "invalidateToken" | "exhaustToken" | "credentialSource"> {
 	token: string;
 	/** Where `token` came from. */
 	credentialSource?: CredentialSource;
@@ -263,6 +269,8 @@ export type ObjectValue = Record<string, unknown>;
 const ACCESS_ERRORS = new Set(["FORBIDDEN", "NOT_FOUND", "INSUFFICIENT_SCOPES"]);
 /** The credential that each response {@link GitHubReader} returned was read with, for errors raised from it later. */
 const sources = new WeakMap<Response, CredentialSource>();
+/** The raw token each response was read with, kept private to rotate on GraphQL rate limits. */
+const usedTokens = new WeakMap<Response, string>();
 const using = (source: CredentialSource | undefined) => (source === undefined ? "" : ` (credential: ${source})`);
 
 /** The error for a request GitHub refused with a 4xx. */
@@ -276,6 +284,8 @@ const SHORT_LIMIT = 15_000;
 const STORAGE_TIMEOUT = 60_000;
 /** Retries of a 5xx or a dropped connection, waiting 1, 2, 4, then 8 seconds unless GitHub says how long. */
 const TRANSIENT_RETRIES = 4;
+/** Most distinct credentials one request rotates through on primary rate limits before failing or waiting. */
+const MAX_TOKEN_ROTATIONS = 8;
 const backoff = (failures: number) => 1000 * 2 ** failures;
 /** How far GitHub's clock may run behind ours, as when looking for what a lost request created. */
 export const CLOCK_SKEW = 60_000;
@@ -315,6 +325,8 @@ interface RequestOptions {
 	 * {@link METADATA_TTL}'s, never for one that authorizes, which must see a revocation at once.
 	 */
 	ttl?: number;
+	/** A token already resolved for this attempt, so rotating in {@link GitHubReader.operate} never asks `readToken` twice. */
+	token?: string;
 }
 
 /**
@@ -389,6 +401,15 @@ function sensitive(url: URL, isolation: Isolation, body?: string): boolean {
  * the name refused or unserved reads it live instead.
  */
 export const RENAME_TTL = 24 * 60 * 60_000;
+
+/** Whether a response's headers report a spent primary quota, and when it resets on GitHub's clock. */
+function primaryLimit(headers: Headers): { spent: boolean; reset: number | undefined; resource: string } {
+	const retry = seconds(headers.get("retry-after"));
+	const remaining = headers.get("x-ratelimit-remaining");
+	const reset = remaining === "0" ? seconds(headers.get("x-ratelimit-reset")) : undefined;
+	const spent = retry === undefined && (reset !== undefined || remaining === "0");
+	return { spent, reset, resource: headers.get("x-ratelimit-resource") ?? "API" };
+}
 
 /** Whether GitHub turned a request away for a rate limit, which any request may wait out and repeat. */
 function limited(response: Response, body: string): boolean {
@@ -573,6 +594,10 @@ export class GitHubReader {
 	 * retried with bounded backoff as `repeat` allows, then fails with the last error. `body` makes
 	 * it a POST unless `method` says otherwise.
 	 */
+	private currentToken(): Promise<string> {
+		return typeof this.deps.readToken === "function" ? this.deps.readToken() : Promise.resolve(this.deps.readToken);
+	}
+
 	protected async send(path: string, options: RequestOptions = {}): Promise<Response> {
 		// Follow only same-origin pagination links; never send a token to another host.
 		const url = new URL(path, API);
@@ -585,9 +610,7 @@ export class GitHubReader {
 		const digest = options.read === "digest";
 		const named = this.cache?.memoryOnly ? null : pathRepository(url.pathname);
 		const advisory = url.pathname.split("/").includes("security-advisories");
-		const currentToken = () =>
-			typeof this.deps.readToken === "function" ? this.deps.readToken() : Promise.resolve(this.deps.readToken);
-		let token = await currentToken();
+		let token = options.token ?? (await this.currentToken());
 		const sourceOf = () => {
 			const { credentialSource } = this.deps;
 			return typeof credentialSource === "function" ? credentialSource(token) : credentialSource;
@@ -635,6 +658,8 @@ export class GitHubReader {
 		let limits = 0;
 		let failures = 0;
 		let invalidated = false;
+		let rotations = 0;
+		const exhaustedTokens = new Set<string>();
 		for (;;) {
 			const remaining = this.deadline - this.deps.now();
 			if (remaining <= 0) throw new GitHubDeadline();
@@ -675,7 +700,7 @@ export class GitHubReader {
 					const rejected = token;
 					this.deps.invalidateToken(rejected);
 					try {
-						token = await currentToken();
+						token = await this.currentToken();
 					} catch (error) {
 						const reason = explanation("text" in read ? read.text : "");
 						throw new GitHubHttpError(
@@ -736,6 +761,7 @@ export class GitHubReader {
 							headers,
 						});
 						if (source !== undefined) sources.set(answer, source);
+						usedTokens.set(answer, token);
 						return answer;
 					}
 					if (this.deps.now() >= this.deadline) throw new GitHubDeadline();
@@ -744,6 +770,29 @@ export class GitHubReader {
 					// A refusal's status still says what to do when its body was cut off.
 					const body = "text" in read ? read.text : "";
 					if (limited(response, body)) {
+						const limit = primaryLimit(response.headers);
+						if (
+							limit.spent &&
+							this.deps.exhaustToken &&
+							rotations < MAX_TOKEN_ROTATIONS &&
+							!exhaustedTokens.has(token)
+						) {
+							exhaustedTokens.add(token);
+							const resetAt = limit.reset === undefined ? undefined : limit.reset - this.#clockOffset;
+							this.deps.exhaustToken(token, { resource: limit.resource, resetAt });
+							let next: string | undefined;
+							try {
+								next = await this.currentToken();
+							} catch {
+								// Fall through so waitOut reports the rate limit instead of masking it.
+							}
+							if (next !== undefined && next !== token && !exhaustedTokens.has(next)) {
+								token = next;
+								rotations++;
+								await options.resend?.();
+								continue;
+							}
+						}
 						// GitHub turned the request away unprocessed, so any request repeats.
 						await this.waitOut(
 							response.headers,
@@ -752,7 +801,7 @@ export class GitHubReader {
 							"secondary",
 						);
 						await options.resend?.();
-						token = await currentToken();
+						token = await this.currentToken();
 						continue;
 					}
 					const reason = explanation(body);
@@ -773,7 +822,7 @@ export class GitHubReader {
 				if (landed) return landed;
 			}
 			await options.resend?.();
-			token = await currentToken();
+			token = await this.currentToken();
 		}
 	}
 
@@ -914,8 +963,12 @@ export class GitHubReader {
 		resend?: RequestOptions["resend"],
 	): Promise<ObjectValue> {
 		const operation = `GraphQL ${operationName(query)}`;
+		let rotations = 0;
+		const exhaustedTokens = new Set<string>();
+		let nextToken: string | undefined;
 		for (let limits = 0; ; limits++) {
-			const response = await this.send("/graphql", { body: { query, variables }, repeat, resend });
+			const response = await this.send("/graphql", { body: { query, variables }, repeat, resend, token: nextToken });
+			nextToken = undefined;
 			const body = object(await response.json(), operation);
 			if (body.errors === undefined) return object(body.data, `${operation} data`);
 			const errors = array(body.errors, `${operation} errors`);
@@ -925,6 +978,40 @@ export class GitHubReader {
 					errors.map((error) => String(error.message)),
 					sources.get(response),
 				);
+			const limit = primaryLimit(response.headers);
+			const secondary =
+				seconds(response.headers.get("retry-after")) !== undefined ||
+				errors.some(
+					(error) => typeof error.message === "string" && /secondary rate limit|abuse detection/i.test(error.message),
+				);
+			const used = usedTokens.get(response);
+			if (
+				!secondary &&
+				used !== undefined &&
+				this.deps.exhaustToken &&
+				rotations < MAX_TOKEN_ROTATIONS &&
+				!exhaustedTokens.has(used)
+			) {
+				exhaustedTokens.add(used);
+				const resetAt = limit.reset === undefined ? undefined : limit.reset - this.#clockOffset;
+				this.deps.exhaustToken(used, {
+					resource: limit.resource === "API" ? "graphql" : limit.resource,
+					resetAt,
+				});
+				let next: string | undefined;
+				try {
+					next = await this.currentToken();
+				} catch {
+					// Fall through so waitOut reports the rate limit instead of masking it.
+				}
+				if (next !== undefined && next !== used && !exhaustedTokens.has(next)) {
+					nextToken = next;
+					rotations++;
+					limits--;
+					await resend?.();
+					continue;
+				}
+			}
 			// GitHub turned the operation away unprocessed, so any operation repeats.
 			await this.waitOut(response.headers, limits, `GitHub ${operation}`, "graphql");
 			await resend?.();

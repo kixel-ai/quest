@@ -1,11 +1,16 @@
 import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { GITHUB_READ_TOKEN, parseGitHubReadToken } from "@kixel-ai/quest-protocol/ingest/github-token";
-
+import {
+	GITHUB_READ_TOKEN,
+	GITHUB_READ_TOKEN_EXHAUSTED,
+	GITHUB_READ_TOKEN_RESET_AT,
+	parseGitHubReadToken,
+} from "@kixel-ai/quest-protocol/ingest/github-token";
 import { brokerTokens, ingestTokens, tokenDigests } from "../src/auth";
 import { routes } from "../src/main";
 import { type Connection, exec } from "../src/shared/clickhouse";
 import type { PushCheck } from "../src/shared/github";
+import { AllAppsExhaustedError, type ReadTokenOptions } from "../src/shared/read-token-pool";
 import { sharedClickHouse } from "./clickhouse";
 import { admit, repositoryId } from "./seed";
 import { canonical as decisions } from "./wire/decisions";
@@ -20,8 +25,9 @@ let reader: Connection;
 let server: ReturnType<typeof Bun.serve>;
 let allowPush: boolean | "throw" = true;
 let appEnabled = true;
+let exhaustedResetAt: number | null = null;
 const pushChecks: PushCheck[] = [];
-const mints: { installation: number; repository: number; rejected?: string }[] = [];
+const mints: { installation: number; repository: number; rejected?: string; options?: ReadTokenOptions }[] = [];
 
 beforeAll(async () => {
 	({ db, reader } = await sharedClickHouse());
@@ -52,8 +58,9 @@ beforeAll(async () => {
 					if (allowPush === "throw") throw new Error("github down");
 					return allowPush;
 				},
-				readToken: async (installation, repository, _, rejected) => {
-					mints.push({ installation, repository, rejected });
+				readToken: async (installation, repository, _, rejected, options) => {
+					mints.push({ installation, repository, rejected, options });
+					if (exhaustedResetAt !== null) throw new AllAppsExhaustedError(exhaustedResetAt);
 					return { token: `ghs_${installation}_${repository}`, expiresAt: new Date(NOW + 3_600_000).toISOString() };
 				},
 			},
@@ -66,6 +73,7 @@ afterAll(async () => {
 beforeEach(async () => {
 	allowPush = true;
 	appEnabled = true;
+	exhaustedResetAt = null;
 	pushChecks.length = 0;
 	mints.length = 0;
 	await exec(db, "TRUNCATE TABLE app_repositories");
@@ -91,7 +99,7 @@ test("GET /ingest/github-token mints a single-repository read token for verified
 		viewer: "kixelated",
 	});
 	expect(pushChecks).toEqual([{ installation: 1, repository: expectedId, sender: 432854, now: NOW, fresh: true }]);
-	expect(mints).toEqual([{ installation: 1, repository: expectedId }]);
+	expect(mints).toEqual([{ installation: 1, repository: expectedId, options: { repositoryName: "kixel-ai/quest" } }]);
 });
 
 test("GET /ingest/github-token rejects invalid methods, auth, repository names, unadmitted repos, and non-writers", async () => {
@@ -173,9 +181,59 @@ test("broker token lists parse scopes strictly and share no digest with an inges
 test("GET /ingest/github-token passes on the digest of a token GitHub rejected", async () => {
 	const rejected = digest("ghs_revoked");
 	expect((await get(`?repository=kixel-ai/quest&rejected=${rejected}`)).status).toBe(200);
-	expect(mints).toEqual([{ installation: 1, repository: repositoryId("kixel-ai/quest"), rejected }]);
+	expect(mints).toEqual([
+		{
+			installation: 1,
+			repository: repositoryId("kixel-ai/quest"),
+			rejected,
+			options: { repositoryName: "kixel-ai/quest" },
+		},
+	]);
 	expect((await get("?repository=kixel-ai/quest&rejected=ghs_revoked")).status).toBe(400);
 	expect(mints).toHaveLength(1);
+});
+
+test("GET /ingest/github-token validates exhausted digests and resetAt and answers 429 when all Apps are spent", async () => {
+	const [d1, d2] = [digest("ghs_1"), digest("ghs_2")];
+	const resetIso = new Date(NOW + 12 * 60_000).toISOString();
+	expect(
+		(
+			await get(
+				`?repository=kixel-ai/quest&${GITHUB_READ_TOKEN_EXHAUSTED}=${d1},${d2}&${GITHUB_READ_TOKEN_RESET_AT}=${encodeURIComponent(resetIso)}`,
+			)
+		).status,
+	).toBe(200);
+	expect(mints).toEqual([
+		{
+			installation: 1,
+			repository: repositoryId("kixel-ai/quest"),
+			rejected: undefined,
+			options: { repositoryName: "kixel-ai/quest", exhausted: [d1, d2], resetAt: NOW + 12 * 60_000 },
+		},
+	]);
+	// Validation errors reject malformed exhausted/resetAt inputs.
+	expect((await get(`?repository=kixel-ai/quest&${GITHUB_READ_TOKEN_EXHAUSTED}=not-hex`)).status).toBe(400);
+	expect(
+		(await get(`?repository=kixel-ai/quest&${GITHUB_READ_TOKEN_RESET_AT}=${encodeURIComponent(resetIso)}`)).status,
+	).toBe(400);
+	expect(
+		(
+			await get(
+				`?repository=kixel-ai/quest&${GITHUB_READ_TOKEN_EXHAUSTED}=${d1}&${GITHUB_READ_TOKEN_RESET_AT}=not-a-date`,
+			)
+		).status,
+	).toBe(400);
+	expect(
+		(await get(`?repository=kixel-ai/quest&${GITHUB_READ_TOKEN_EXHAUSTED}=${Array(17).fill(d1).join(",")}`)).status,
+	).toBe(400);
+
+	// When every covering App is exhausted, answer 429 with Retry-After and resetAt.
+	exhaustedResetAt = NOW + 180_000;
+	const limited = await get(`?repository=kixel-ai/quest&${GITHUB_READ_TOKEN_EXHAUSTED}=${d1}`);
+	expect(limited.status).toBe(429);
+	expect(limited.headers.get("retry-after")).toBe("180");
+	expect(limited.headers.get("cache-control")).toBe("no-store");
+	expect(await limited.json()).toMatchObject({ resetAt: new Date(NOW + 180_000).toISOString() });
 });
 
 test("a wedged ClickHouse write answers 502 within the statement budget", async () => {

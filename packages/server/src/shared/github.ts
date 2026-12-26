@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -8,6 +7,7 @@ import { array, link, type ObjectValue, object, string } from "@kixel-ai/quest-g
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
 import { githubApp } from "@kixel-ai/quest-protocol/github-app";
 import { pool } from "./limits";
+import { type ReadTokenApp, readTokenPool } from "./read-token-pool";
 import { id as githubId, type Identity, identity } from "./repositories";
 import { scratch } from "./scratch";
 
@@ -17,24 +17,6 @@ const run = promisify(execFile);
 const SCOPE = {
 	permissions: { contents: "read", pull_requests: "read" },
 } as const;
-
-/** Read-only permissions minted for CLI forge reads on one admitted repository. */
-const CLI_READ_SCOPE = {
-	permissions: {
-		actions: "read",
-		checks: "read",
-		contents: "read",
-		issues: "read",
-		pull_requests: "read",
-		statuses: "read",
-	},
-} as const;
-
-/** Server-side refresh margin so handed-out CLI read tokens always have at least ten minutes left. */
-const CLI_READ_MARGIN = 10 * 60_000;
-
-/** How long a read token that replaced a rejected one stands before another rejection may replace it. */
-const REJECTION_COOLDOWN = 30_000;
 
 /** The largest file, and total, {@link GitHub.fetchTree} takes: far over any quest tree written by hand. */
 const TREE_FILE_LIMIT = 1024 * 1024;
@@ -80,8 +62,20 @@ function flights<K, T>() {
 }
 
 /** GitHub calls authenticated as the App or its installation, pinned to api.github.com. */
-export async function github(id: number, pem: string, sleep: (ms: number) => Promise<void> = Bun.sleep) {
+export async function github(
+	id: number,
+	pem: string,
+	sleep: (ms: number) => Promise<void> = Bun.sleep,
+	options: { readApps?: readonly { id: number; pem: string }[] } = {},
+) {
 	const client = await githubApp({ id, pem, userAgent: "quest-server" });
+	const extraReadApps: ReadTokenApp[] = await Promise.all(
+		(options.readApps ?? []).map(async (extra) => ({
+			id: extra.id,
+			client: await githubApp({ id: extra.id, pem: extra.pem, userAgent: "quest-server" }),
+		})),
+	);
+	const { readToken } = readTokenPool([{ id, client, primary: true }, ...extraReadApps]);
 	const request = (path: string, method: string, token: string, body?: object) =>
 		client.request(path, token, { method, body });
 	/** Send a request as the App itself, retrying a GET as {@link read} does. */
@@ -279,42 +273,6 @@ export async function github(id: number, pem: string, sleep: (ms: number) => Pro
 			`/repositories/${repository}/issues?state=open&per_page=100`,
 			await client.token(installation, { permissions: { issues: "read" } }, true),
 		);
-	// Cached per `(installation, repository)` so parallel CLI hosts share one single-repo read token until ten minutes before expiry.
-	const readTokens = new Map<
-		string,
-		{ token: string; expiresAt: string; expires: number /** When it replaced a rejected one. */; replaced?: number }
-	>();
-	const mints = flights<string, { token: string; expiresAt: string }>();
-	/**
-	 * `rejected` is the hex SHA-256 of a token GitHub no longer takes, which is replaced if it is the cached one, unless
-	 * that itself replaced a rejected one within {@link REJECTION_COOLDOWN}, so a caller cannot mint at will. The CLI
-	 * then uses its personal token.
-	 */
-	async function readToken(installation: number, repository: number, now = Date.now(), rejected?: string) {
-		const key = `${installation}:${repository}`;
-		const cached = readTokens.get(key);
-		const evicts =
-			cached !== undefined &&
-			rejected !== undefined &&
-			createHash("sha256").update(cached.token).digest("hex") === rejected;
-		if (
-			cached &&
-			cached.expires > now + CLI_READ_MARGIN &&
-			(!evicts || (cached.replaced !== undefined && now - cached.replaced < REJECTION_COOLDOWN))
-		)
-			return { token: cached.token, expiresAt: cached.expiresAt };
-		readTokens.delete(key);
-		for (const [k, entry] of readTokens) if (entry.expires <= now + CLI_READ_MARGIN) readTokens.delete(k);
-		return mints(key, async () => {
-			const minted = await client.mint(installation, { repositories: [repository], ...CLI_READ_SCOPE });
-			readTokens.set(key, {
-				...minted,
-				expires: Date.parse(minted.expiresAt),
-				replaced: evicts ? now : undefined,
-			});
-			return minted;
-		});
-	}
 	async function tagCommit(repository: number, tag: string, installation: number) {
 		const commit = await get(
 			`/repositories/${repository}/commits/${encodeURIComponent(`refs/tags/${tag}`)}`,

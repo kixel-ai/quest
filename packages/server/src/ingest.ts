@@ -19,7 +19,13 @@ import {
 	REVIEW_DECISION_STATUSES,
 	REVIEW_DECISIONS,
 } from "@kixel-ai/quest-protocol/ingest";
-import { GITHUB_READ_TOKEN, GITHUB_READ_TOKEN_REJECTED } from "@kixel-ai/quest-protocol/ingest/github-token";
+import {
+	GITHUB_READ_TOKEN,
+	GITHUB_READ_TOKEN_EXHAUSTED,
+	GITHUB_READ_TOKEN_EXHAUSTED_MAX,
+	GITHUB_READ_TOKEN_REJECTED,
+	GITHUB_READ_TOKEN_RESET_AT,
+} from "@kixel-ai/quest-protocol/ingest/github-token";
 import type { HoldUpload } from "@kixel-ai/quest-protocol/ingest/holds";
 import { PR_STATE, parsePrStateRequest } from "@kixel-ai/quest-protocol/pr-state";
 import { TASK_CACHE_EVENTS_PATH } from "@kixel-ai/quest-protocol/task-cache";
@@ -42,6 +48,7 @@ import { type Claims, isJwt, Refused } from "./oidc";
 import { Unfit } from "./rows";
 import { budgeted, type Connection, insert, rows as query } from "./shared/clickhouse";
 import type { Limiter } from "./shared/limits";
+import { AllAppsExhaustedError } from "./shared/read-token-pool";
 import { ENDPOINTS } from "./wire";
 
 /**
@@ -257,6 +264,30 @@ async function githubReadToken(request: Request, config: IngestConfig) {
 	const rejected = params.get(GITHUB_READ_TOKEN_REJECTED) ?? undefined;
 	if (rejected !== undefined && !/^[a-f0-9]{64}$/.test(rejected))
 		return refuse(400, "expected `rejected` as a token's lowercase hex SHA-256");
+	const exhaustedParam = params.get(GITHUB_READ_TOKEN_EXHAUSTED);
+	let exhausted: string[] | undefined;
+	if (exhaustedParam !== null) {
+		exhausted = exhaustedParam.split(",").map((digest) => digest.trim());
+		if (
+			exhausted.length === 0 ||
+			exhausted.length > GITHUB_READ_TOKEN_EXHAUSTED_MAX ||
+			!exhausted.every((digest) => /^[a-f0-9]{64}$/.test(digest))
+		)
+			return refuse(
+				400,
+				`expected \`exhausted\` as 1 to ${GITHUB_READ_TOKEN_EXHAUSTED_MAX} comma-separated lowercase hex SHA-256 digests`,
+			);
+	}
+	const resetAtParam = params.get(GITHUB_READ_TOKEN_RESET_AT);
+	let resetAt: number | undefined;
+	if (resetAtParam !== null) {
+		if (exhausted === undefined) return refuse(400, "`resetAt` requires `exhausted`");
+		const parsedReset = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(resetAtParam)
+			? Date.parse(resetAtParam)
+			: Number.NaN;
+		if (!Number.isFinite(parsedReset)) return refuse(400, "expected `resetAt` as an ISO-8601 timestamp");
+		resetAt = parsedReset;
+	}
 	if (!REPOSITORY_NAME.test(name)) return refuse(400, "expected a repository as owner/repo");
 	const uncovered = () => refuse(404, `repository ${name} is not one this token reads`);
 	if (scope && !scope.has(name.toLowerCase())) return uncovered();
@@ -266,13 +297,28 @@ async function githubReadToken(request: Request, config: IngestConfig) {
 	const refused = await writerAccess(poster, admitted, config);
 	if (refused) return refused.status === 403 ? uncovered() : refused;
 	try {
-		const minted = await config.readToken(admitted.installation, admitted.repository_id, config.now(), rejected);
+		const minted = await config.readToken(admitted.installation, admitted.repository_id, config.now(), rejected, {
+			repositoryName: name.toLowerCase(),
+			...(exhausted === undefined ? {} : { exhausted }),
+			...(resetAt === undefined ? {} : { resetAt }),
+		});
 		return json(
 			200,
 			{ token: minted.token, expiresAt: minted.expiresAt, viewer: sender.person },
 			{ "Cache-Control": "no-store" },
 		);
 	} catch (error) {
+		if (error instanceof AllAppsExhaustedError) {
+			const retryAfter = Math.max(1, Math.ceil((error.resetAt - config.now()) / 1000));
+			return json(
+				429,
+				{
+					error: `all GitHub App read tokens for ${name} are rate-limited until ${new Date(error.resetAt).toISOString()}`,
+					resetAt: new Date(error.resetAt).toISOString(),
+				},
+				{ "Retry-After": String(retryAfter), "Cache-Control": "no-store" },
+			);
+		}
 		console.error("Cannot mint a GitHub App read token", error);
 		return refuse(503, "GitHub could not mint a read token; retry later", { "Retry-After": "60" });
 	}

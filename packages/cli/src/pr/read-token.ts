@@ -11,7 +11,10 @@ import { clockOffset } from "@kixel-ai/quest-protocol/clock";
 import { githubApp } from "@kixel-ai/quest-protocol/github-app";
 import {
 	GITHUB_READ_TOKEN,
+	GITHUB_READ_TOKEN_EXHAUSTED,
+	GITHUB_READ_TOKEN_EXHAUSTED_MAX,
 	GITHUB_READ_TOKEN_REJECTED,
+	GITHUB_READ_TOKEN_RESET_AT,
 	parseGitHubReadToken,
 } from "@kixel-ai/quest-protocol/ingest/github-token";
 import { digest, readObject, readTarget, type Target, writeObject } from "../sys/user-config";
@@ -42,6 +45,10 @@ const BROKER_TIMEOUT = 5_000;
 const RETRY_BACKOFF = 60_000;
 /** How long a repository no App covers is taken to stay so, so a long wait notices one installed meanwhile. */
 const MISS_TTL = 5 * 60_000;
+/** Bounds on how long a rate-limited token stays cooled down locally. */
+const MIN_EXHAUST_COOLDOWN = 60_000;
+const DEFAULT_EXHAUST_COOLDOWN = 5 * 60_000;
+const MAX_EXHAUST_COOLDOWN = 65 * 60_000;
 
 /** A resolved read-only GitHub credential, optionally carrying expiry, viewer login, and stable ETag cache identity. */
 export interface ReadCredential {
@@ -72,28 +79,37 @@ const onHostClock = <Minted extends { expiresAt: string }>(minted: Minted, offse
 /** A token this process holds and whether it was read from disk, or when to ask again after a miss or a failure. */
 type MemoryEntry = (CachedToken & { from: "cached" | "fresh" }) | { retryAt: number };
 
-/** Resolves repositories' read credentials, and drops one GitHub rejected. */
+/** Resolves repositories' read credentials, and drops one GitHub rejected or rate-limited. */
 export interface ReadTokens {
 	/** The credential that reads `repository`, or null when only the personal token does. */
 	resolve(repository: Repository): Promise<ReadCredential | null>;
 	/** Evict `rejected`, which GitHub answered with 401, from memory and disk, so it is never resolved again. */
 	invalidate(repository: Repository, rejected: string): void;
+	/**
+	 * Evict `token`, whose primary GitHub rate limit is spent until `resetAt` (epoch ms on this host's clock), from
+	 * memory and disk and report it on the next broker request so another App in the pool can answer.
+	 */
+	exhaust(repository: Repository, token: string, resetAt?: number): void;
 }
 
-/** Parse `QUEST_GITHUB_READ_TOKEN` as comma-separated `owner/repo=token` entries and/or an unscoped token. */
-function parseDirectReadToken(raw: string, repoKey: string): string | null {
-	let unscoped: string | null = null;
+/** Parse `QUEST_GITHUB_READ_TOKEN` as comma-separated `owner/repo=token` entries and/or unscoped tokens. */
+function parseDirectReadTokens(raw: string, repoKey: string): string[] {
+	const scopedTokens: string[] = [];
+	const unscoped: string[] = [];
 	for (const part of raw.split(",")) {
 		const entry = part.trim();
 		if (!entry) continue;
 		const scoped = /^([\w.-]+\/[\w.-]+)=(.+)$/.exec(entry);
 		if (scoped) {
-			if (scoped[1].toLowerCase() === repoKey) return scoped[2].trim() || null;
+			if (scoped[1]!.toLowerCase() === repoKey) {
+				const value = scoped[2]!.trim();
+				if (value) scopedTokens.push(value);
+			}
 			continue;
 		}
-		unscoped ??= entry;
+		unscoped.push(entry);
 	}
-	return unscoped;
+	return scopedTokens.length > 0 ? scopedTokens : unscoped;
 }
 
 /** Where cached per-repository read tokens live: `$XDG_CACHE_HOME/quest/github-read-tokens`. */
@@ -145,6 +161,10 @@ export function readTokenResolver(options: {
 	const brokerMemory = new Map<string, MemoryEntry>();
 	/** The last token GitHub rejected for each repository, which a cache or the broker may still hold. */
 	const rejections = new Map<string, string>();
+	/** Tokens whose primary GitHub rate limit is spent for each repository, mapped to their reset time (host clock). */
+	const exhausted = new Map<string, Map<string, number>>();
+	/** Most recently exhausted token and reset time per repository, sent with `resetAt` on the next broker request. */
+	const latestExhausted = new Map<string, { token: string; resetAt: number }>();
 	/** Resolutions under way, which concurrent reads share so they mint once. */
 	const pending = new Map<string, Promise<ReadCredential | null>>();
 	let appClient: Promise<Awaited<ReturnType<typeof githubApp>>> | undefined;
@@ -155,17 +175,32 @@ export function readTokenResolver(options: {
 		warn(message);
 	};
 
+	const activeExhausted = (repoKey: string): Map<string, number> => {
+		const map = exhausted.get(repoKey);
+		if (map === undefined) return new Map();
+		const current = now();
+		for (const [token, until] of map) if (until <= current) map.delete(token);
+		if (map.size === 0) {
+			exhausted.delete(repoKey);
+			latestExhausted.delete(repoKey);
+		}
+		return map;
+	};
+
+	const isExhausted = (repoKey: string, token: string): boolean => activeExhausted(repoKey).has(token);
+
 	/** The usable token in memory or on disk, "skip" while a miss or failure stands, or "miss" to ask for one. */
 	const recall = (store: Map<string, MemoryEntry>, repoKey: string, path: string) => {
 		const hit = store.get(repoKey);
 		if (hit !== undefined) {
 			if ("retryAt" in hit) {
 				if (now() < hit.retryAt) return "skip";
-			} else if (Date.parse(hit.expiresAt) > now() + REFRESH_MARGIN) return hit;
+			} else if (Date.parse(hit.expiresAt) > now() + REFRESH_MARGIN && !isExhausted(repoKey, hit.token)) return hit;
 			store.delete(repoKey);
 		}
 		const cached = readCached(path, now());
-		if (cached === null || cached.token === rejections.get(repoKey)) return "miss";
+		if (cached === null || cached.token === rejections.get(repoKey) || isExhausted(repoKey, cached.token))
+			return "miss";
 		const entry = { ...cached, from: "cached" as const };
 		store.set(repoKey, entry);
 		return entry;
@@ -265,6 +300,19 @@ export function readTokenResolver(options: {
 		const rejected = rejections.get(repoKey);
 		if (rejected !== undefined)
 			params.set(GITHUB_READ_TOKEN_REJECTED, createHash("sha256").update(rejected).digest("hex"));
+		const spent = activeExhausted(repoKey);
+		if (spent.size > 0) {
+			const latest = latestExhausted.get(repoKey);
+			const ordered = [...spent.keys()].filter((t) => t !== latest?.token);
+			if (latest && spent.has(latest.token)) ordered.push(latest.token);
+			const limited = ordered.slice(-GITHUB_READ_TOKEN_EXHAUSTED_MAX);
+			params.set(
+				GITHUB_READ_TOKEN_EXHAUSTED,
+				limited.map((t) => createHash("sha256").update(t).digest("hex")).join(","),
+			);
+			if (latest && spent.has(latest.token))
+				params.set(GITHUB_READ_TOKEN_RESET_AT, new Date(latest.resetAt).toISOString());
+		}
 		const endpoint = `${target.url}${GITHUB_READ_TOKEN}?${params}`;
 		try {
 			const response = await fetchFn(endpoint, {
@@ -276,6 +324,19 @@ export function readTokenResolver(options: {
 			if (response.status === 404) {
 				await response.body?.cancel();
 				brokerMemory.set(repoKey, { retryAt: now() + MISS_TTL });
+				return null;
+			}
+			if (response.status === 429) {
+				const retryAfterHeader = response.headers.get("retry-after");
+				const retrySeconds =
+					retryAfterHeader !== null && /^\d+(?:\.\d+)?$/.test(retryAfterHeader) ? Number(retryAfterHeader) : undefined;
+				const backoffMs =
+					retrySeconds !== undefined && Number.isFinite(retrySeconds)
+						? Math.min(Math.max(retrySeconds * 1000, RETRY_BACKOFF), MAX_EXHAUST_COOLDOWN)
+						: RETRY_BACKOFF;
+				const why = await errorDetail(response);
+				warnOnce(`GitHub App read tokens from ${target.url} are rate-limited${why}; using personal GitHub token`);
+				brokerMemory.set(repoKey, { retryAt: now() + backoffMs });
 				return null;
 			}
 			if (!response.ok) {
@@ -299,6 +360,11 @@ export function readTokenResolver(options: {
 				brokerMemory.set(repoKey, { retryAt: now() + RETRY_BACKOFF });
 				return null;
 			}
+			if (isExhausted(repoKey, minted.token)) {
+				warnOnce(`${target.url} returned a rate-limited GitHub App read token; using personal GitHub token`);
+				brokerMemory.set(repoKey, { retryAt: now() + RETRY_BACKOFF });
+				return null;
+			}
 			writeCached(cachePath, minted);
 			const fresh = { ...minted, from: "fresh" as const };
 			brokerMemory.set(repoKey, fresh);
@@ -312,15 +378,45 @@ export function readTokenResolver(options: {
 		}
 	}
 
+	const evictFromDisk = (repoKey: string, evicted: string, localRetryAt?: number) => {
+		const id = Number(env[GITHUB_APP_ID_ENV]?.trim());
+		let target: Target | null = null;
+		try {
+			target = readTarget(brokerPath(env));
+		} catch {
+			// `resolve` warns about an unreadable broker config.
+		}
+		for (const [store, identity, isLocal] of [
+			[localMemory, Number.isSafeInteger(id) && id > 0 ? appIdentity(id, repoKey) : null, true],
+			[brokerMemory, target && brokerIdentity(target, repoKey), false],
+		] as const) {
+			const held = store.get(repoKey);
+			if (held && "token" in held && held.token === evicted) {
+				if (isLocal && localRetryAt !== undefined) store.set(repoKey, { retryAt: localRetryAt });
+				else store.delete(repoKey);
+			}
+			// Another process may have replaced the entry already.
+			if (identity === null || readCached(pathOf(identity), now())?.token !== evicted) continue;
+			try {
+				rmSync(pathOf(identity), { force: true });
+			} catch {
+				// A read-only cache keeps the entry, which `recall` skips in this process.
+			}
+		}
+	};
+
 	const keyOf = ({ owner, repo }: Repository) => `${owner}/${repo}`.toLowerCase();
 	return {
 		async resolve(repository) {
 			const repoKey = keyOf(repository);
 			const direct = env[GITHUB_READ_TOKEN_ENV]?.trim() ?? "";
 			if (direct) {
-				const token = parseDirectReadToken(direct, repoKey);
-				if (token !== null)
+				const candidates = parseDirectReadTokens(direct, repoKey);
+				if (candidates.length > 0) {
+					const token = candidates.find((candidate) => !isExhausted(repoKey, candidate));
+					if (token === undefined) return null;
 					return { token, source: "direct_read_token", viewer: env[GITHUB_VIEWER_ENV]?.trim() || undefined };
+				}
 			}
 			const underway = pending.get(repoKey);
 			if (underway) return underway;
@@ -339,27 +435,26 @@ export function readTokenResolver(options: {
 			if (rejections.get(repoKey) === rejected) return;
 			rejections.set(repoKey, rejected);
 			pending.delete(repoKey);
-			const id = Number(env[GITHUB_APP_ID_ENV]?.trim());
-			let target: Target | null = null;
-			try {
-				target = readTarget(brokerPath(env));
-			} catch {
-				// `resolve` warns about an unreadable broker config.
+			evictFromDisk(repoKey, rejected);
+		},
+		exhaust(repository, token, resetAt) {
+			const repoKey = keyOf(repository);
+			const current = now();
+			const until =
+				resetAt !== undefined && Number.isFinite(resetAt)
+					? Math.min(Math.max(resetAt, current + MIN_EXHAUST_COOLDOWN), current + MAX_EXHAUST_COOLDOWN)
+					: current + DEFAULT_EXHAUST_COOLDOWN;
+			let map = exhausted.get(repoKey);
+			if (map === undefined) {
+				map = new Map();
+				exhausted.set(repoKey, map);
 			}
-			for (const [store, identity] of [
-				[localMemory, appIdentity(id, repoKey)],
-				[brokerMemory, target && brokerIdentity(target, repoKey)],
-			] as const) {
-				const held = store.get(repoKey);
-				if (held && "token" in held && held.token === rejected) store.delete(repoKey);
-				// Another process may have replaced the entry already.
-				if (identity === null || readCached(pathOf(identity), now())?.token !== rejected) continue;
-				try {
-					rmSync(pathOf(identity), { force: true });
-				} catch {
-					// A read-only cache keeps the entry, which `recall` skips in this process.
-				}
-			}
+			const previous = map.get(token);
+			if (previous !== undefined && previous >= until) return;
+			map.set(token, until);
+			latestExhausted.set(repoKey, { token, resetAt: until });
+			pending.delete(repoKey);
+			evictFromDisk(repoKey, token, until);
 		},
 	};
 }

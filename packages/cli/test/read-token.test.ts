@@ -3,7 +3,12 @@ import { createHash, generateKeyPairSync } from "node:crypto";
 import { chmodSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { GitHubReader, memoryResponseCache } from "@kixel-ai/quest-github/client";
-import { GITHUB_READ_TOKEN, GITHUB_READ_TOKEN_REJECTED } from "@kixel-ai/quest-protocol/ingest/github-token";
+import {
+	GITHUB_READ_TOKEN,
+	GITHUB_READ_TOKEN_EXHAUSTED,
+	GITHUB_READ_TOKEN_REJECTED,
+	GITHUB_READ_TOKEN_RESET_AT,
+} from "@kixel-ai/quest-protocol/ingest/github-token";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
@@ -567,6 +572,132 @@ describe("readTokenResolver", () => {
 		const direct = await view("personal", dead);
 		expect(direct.seen).toEqual(["explicit"]);
 		expect(direct.stderr).toContain("(credential: direct_read_token)");
+	});
+
+	test("an exhausted brokered token evicts disk cache, reports exhausted+resetAt, rotates across Apps, and falls back to personal on 429", async () => {
+		const dir = tempDir();
+		stubEnv("XDG_CACHE_HOME", dir);
+		stubEnv("XDG_CONFIG_HOME", brokerConfig("broker-1"));
+		stubEnv("GH_TOKEN", "personal");
+		const resetSeconds = Math.floor((Date.now() + 20 * 60_000) / 1000);
+		const brokerTokens = ["app1", "app2"];
+		const brokerQueries: { exhausted: string | null; resetAt: string | null }[] = [];
+		const seen: string[] = [];
+
+		stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+			const url = new URL(String(input));
+			if (url.origin === "https://kixel.quest" && url.pathname === GITHUB_READ_TOKEN) {
+				brokerQueries.push({
+					exhausted: url.searchParams.get(GITHUB_READ_TOKEN_EXHAUSTED),
+					resetAt: url.searchParams.get(GITHUB_READ_TOKEN_RESET_AT),
+				});
+				const next = brokerTokens.shift();
+				if (next === undefined)
+					return Response.json(
+						{ error: "all apps spent", resetAt: new Date(resetSeconds * 1000).toISOString() },
+						{ status: 429, headers: { "retry-after": "1200" } },
+					);
+				return Response.json({
+					token: next,
+					expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+					viewer: "kixelated",
+				});
+			}
+			const token = new Headers(init?.headers).get("authorization")!.slice("Bearer ".length);
+			seen.push(token);
+			if (token === "app1" || token === "app2")
+				return Response.json(
+					{ errors: [{ type: "RATE_LIMIT", code: "graphql_rate_limit", message: "API rate limit exceeded" }] },
+					{
+						status: 200,
+						headers: {
+							"x-ratelimit-remaining": "0",
+							"x-ratelimit-reset": String(resetSeconds),
+							"x-ratelimit-resource": "graphql",
+						},
+					},
+				);
+			return Response.json({ data: { repository: { pullRequest: null } } });
+		});
+
+		let stderr = "";
+		const out: Output = {
+			stdout: () => {},
+			stderr: (text) => {
+				stderr += text;
+			},
+		};
+		await main(["pr", "view", "https://github.com/kixel-ai/quest/pull/1"], out);
+		expect(seen).toEqual(["app1", "app2", "personal"]);
+		expect(brokerQueries).toEqual([
+			{ exhausted: null, resetAt: null },
+			{ exhausted: sha256("app1"), resetAt: expect.any(String) },
+			{ exhausted: `${sha256("app1")},${sha256("app2")}`, resetAt: expect.any(String) },
+		]);
+		expect(stderr).toContain("are rate-limited");
+		expect(stderr).not.toContain("API rate limit exceeded");
+	});
+
+	test("comma-separated QUEST_GITHUB_READ_TOKEN rotates across explicit tokens without falling back to personal", async () => {
+		const dir = tempDir();
+		stubEnv("XDG_CACHE_HOME", dir);
+		stubEnv("XDG_CONFIG_HOME", dir);
+		stubEnv("GH_TOKEN", "personal");
+		stubEnv(GITHUB_READ_TOKEN_ENV, "direct1, direct2");
+		const resetSeconds = Math.floor((Date.now() + 20 * 60_000) / 1000);
+		const seen: string[] = [];
+
+		stubGlobal("fetch", async (_input: string | URL | Request, init?: RequestInit) => {
+			const token = new Headers(init?.headers).get("authorization")!.slice("Bearer ".length);
+			seen.push(token);
+			if (token === "direct1")
+				return Response.json(
+					{ errors: [{ type: "RATE_LIMIT", code: "graphql_rate_limit", message: "API rate limit exceeded" }] },
+					{
+						status: 200,
+						headers: {
+							"x-ratelimit-remaining": "0",
+							"x-ratelimit-reset": String(resetSeconds),
+							"x-ratelimit-resource": "graphql",
+						},
+					},
+				);
+			return Response.json({ data: { repository: { pullRequest: null } } });
+		});
+
+		let stderr = "";
+		const out: Output = {
+			stdout: () => {},
+			stderr: (text) => {
+				stderr += text;
+			},
+		};
+		await main(["pr", "view", "https://github.com/kixel-ai/quest/pull/1"], out);
+		expect(seen).toEqual(["direct1", "direct2"]);
+		expect(stderr).not.toContain("rate limit");
+
+		// If every direct token is spent, it fails cleanly without leaking to personal.
+		seen.length = 0;
+		stderr = "";
+		stubGlobal("fetch", async (_input: string | URL | Request, init?: RequestInit) => {
+			const token = new Headers(init?.headers).get("authorization")!.slice("Bearer ".length);
+			seen.push(token);
+			return Response.json(
+				{ errors: [{ type: "RATE_LIMIT", code: "graphql_rate_limit", message: "API rate limit exceeded" }] },
+				{
+					status: 200,
+					headers: {
+						"x-ratelimit-remaining": "0",
+						"x-ratelimit-reset": String(resetSeconds),
+						"x-ratelimit-resource": "graphql",
+					},
+				},
+			);
+		});
+		const code = await main(["pr", "view", "https://github.com/kixel-ai/quest/pull/1"], out);
+		expect(code).toBe(1);
+		expect(seen).toEqual(["direct1", "direct2"]);
+		expect(stderr).toContain("rate limit");
 	});
 });
 
