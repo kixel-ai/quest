@@ -496,8 +496,13 @@ half lands while the rest, implied to hold the failure, go straight to their
 own first half. A queue workflow that literally names
 `quest-queue/<base>/candidate-b` in `on.push.branches` opts into building both
 halves concurrently. The repository must protect that branch for the queue App
-and admins first, update the calling job's `if:` guard to admit that exact ref,
-and use the updated `queue-run` action. Wildcard triggers stay serial, and
+and admins first. Before enabling this mode, `quest-land` verifies that an
+active repository or organization ruleset guards `quest-queue/<base>/candidate-b`
+through GitHub's `/rules/branches/<ref>` endpoint, which works before the
+ephemeral branch exists. An unprotected branch stays serial and logs a warning
+until a guarding rule appears. Update the calling job's `if:` guard to admit
+that exact ref and use the updated `queue-run` action. Wildcard triggers stay
+serial, and
 `candidate-b` remains untrusted by the private task cache. A runner that failed before any of the candidate's code ran,
 or shut down mid-step, or a transient infrastructure failure, gets one intact retry first. A pick is dropped only once a candidate of it
 alone fails, which is also the flake check: after a flaky failure every

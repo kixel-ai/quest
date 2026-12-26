@@ -11,6 +11,7 @@ import type { Repository } from "@kixel-ai/quest-core/forge";
 import { landedComment } from "@kixel-ai/quest-github/claims";
 import {
 	array,
+	branchProtectionRules,
 	GitHub,
 	type GitHubDependencies,
 	link,
@@ -145,6 +146,9 @@ export const LOST_PUSH_GRACE = 5;
 /** Times the queue pushes a candidate again after GitHub Actions lost its push, before reporting a stall. */
 export const LOST_PUSH_RETRIES = 2;
 
+/** How long an unchanged candidate-b ruleset verdict may serve before the queue revalidates it. */
+export const CANDIDATE_B_PROTECTION_TTL = 15 * 60_000;
+
 /**
  * Times GitHub may refuse to put a moved head branch back, each at least {@link IDLE_DELAY} after the last counted one,
  * before the queue ejects its PR and lands the others.
@@ -176,6 +180,10 @@ export interface OwnQueue extends Recovery {
 	reviewed?: Map<number, { key: string; protects: boolean; covered: boolean }>;
 	/** Unresolved candidate-check warnings emitted on the last pass, so unchanged misconfigurations log once. */
 	warnedChecks?: Set<string>;
+	/** The active ruleset verdict for candidate-b, retained across idle passes. */
+	candidateBProtection?: { branch: string; base: string; checkedAt: number; protected: boolean };
+	/** Candidate-b branches warned as unprotected in this process. */
+	candidateBProtectionWarnings?: Set<string>;
 }
 
 type DropReason = "failed_checks" | "checks_timed_out" | "merge_conflict";
@@ -1739,7 +1747,46 @@ export async function ownPass(
 		);
 	if (tryGit(queue.root, ["cat-file", "-e", `${plan.base.sha}^{commit}`]).status !== 0)
 		await queue.read(queue.root, ["fetch", "--quiet", "--no-tags", own.remote, plan.base.sha]);
-	const parallelBisection = supportsParallelBisection(queue.root, plan.base.sha, base);
+	const parallelOptIn = supportsParallelBisection(queue.root, plan.base.sha, base);
+	let parallelBisection = false;
+	const existingParallelBisection = own.data.secondary !== undefined;
+	if (parallelOptIn) {
+		const branch = candidateBBranch(base);
+		const now = deps.now();
+		const cached = queue.candidateBProtection;
+		const fresh =
+			cached?.branch === branch &&
+			cached.base === plan.base.sha &&
+			now >= cached.checkedAt &&
+			now - cached.checkedAt < CANDIDATE_B_PROTECTION_TTL;
+		let protectedBranch: boolean;
+		if (fresh) protectedBranch = cached.protected;
+		else {
+			const rules = await branchProtectionRules(github, repository, branch);
+			protectedBranch = rules.some((rule) => string(rule.type) === "creation" || GUARDED_RULES.has(string(rule.type)));
+			queue.candidateBProtection = { branch, base: plan.base.sha, checkedAt: now, protected: protectedBranch };
+		}
+		parallelBisection = protectedBranch;
+		if (!protectedBranch) {
+			queue.candidateBProtectionWarnings ??= new Set();
+			if (!queue.candidateBProtectionWarnings.has(branch)) {
+				queue.candidateBProtectionWarnings.add(branch);
+				deps.warn(
+					`quest land: ${branch} has no active ruleset protection; staying serial until a guarding rule is added`,
+				);
+			}
+		}
+	}
+	if (existingParallelBisection && !parallelBisection) {
+		// A ruleset can disappear while both halves are in flight. Give up both refs before the
+		// next build so an unprotected candidate-b is never republished.
+		const members = [...(own.data.active?.members ?? []), ...(own.data.secondary?.members ?? [])];
+		const suspects = new Map(own.data.suspects.map((suspect) => [suspect.number, suspect]));
+		for (const { entry } of members) suspects.set(entry.number, { number: entry.number, enabledAt: entry.enabledAt });
+		own.data.suspects = [...suspects.values()];
+		if (own.data.active) await own.inSlot("active", () => own.abandon());
+		if (own.data.secondary) await own.inSlot("secondary", () => own.abandon());
+	}
 	for (const item of plan.eject) await own.disarm(plan, item);
 	for (const number of queue.reviewed?.keys() ?? [])
 		if (!plan.queue.some((entry) => entry.number === number)) queue.reviewed!.delete(number);

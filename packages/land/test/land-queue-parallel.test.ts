@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { candidateBBranch, candidateBranch, supportsParallelBisection } from "../src/land-queue";
+import {
+	CANDIDATE_B_PROTECTION_TTL,
+	candidateBBranch,
+	candidateBranch,
+	supportsParallelBisection,
+} from "../src/land-queue";
 import { picks } from "./land-queue-helpers";
 import { git, members, questOnPath, queued, queueSetup, report } from "./land-shared";
 
@@ -7,8 +12,17 @@ questOnPath();
 
 const optIn = `on:\n  push:\n    branches:\n      - quest-queue/main/candidate\n      - quest-queue/main/candidate-b\n`;
 
-async function enableParallel(context: ReturnType<typeof queueSetup>, workflow = optIn): Promise<void> {
+async function enableParallel(
+	context: ReturnType<typeof queueSetup>,
+	workflow = optIn,
+	protectedCandidateB = true,
+): Promise<void> {
 	context.forge.advance({ ".github/workflows/queue.yml": workflow });
+	if (protectedCandidateB)
+		context.forge.repo.branchRules = {
+			...context.forge.repo.branchRules,
+			[candidateBBranch("main")]: [{ type: "update", ruleset_id: 7 }],
+		};
 	git(context.queue.root, "fetch", "--quiet", "--no-tags", "origin", "main");
 }
 
@@ -48,6 +62,88 @@ describe("parallel own-queue bisection", () => {
 		const wildcard = queueSetup();
 		await enableParallel(wildcard, "on:\n  push:\n    branches: [quest-queue/**]\n");
 		expect(supportsParallelBisection(wildcard.queue.root, wildcard.forge.main(), "main")).toBe(false);
+	});
+
+	test("checks ruleset protection for an absent candidate-b ref and never reads classic branch protection", async () => {
+		const context = queueSetup({ batch: 4 });
+		picks(context.forge, 4);
+		await enableParallel(context);
+		const requests: string[] = [];
+		context.intercept.push(async (url, real) => {
+			requests.push(url);
+			return real();
+		});
+		await context.pass();
+		expect(
+			requests.some((url) => url.includes(`/rules/branches/${encodeURIComponent(candidateBBranch("main"))}`)),
+		).toBe(true);
+		expect(
+			requests.some((url) =>
+				url.includes(`/repos/upstream/project/branches/${encodeURIComponent(candidateBBranch("main"))}`),
+			),
+		).toBe(false);
+		expect(context.warnings).toEqual([]);
+		await context.pass();
+		report(context.forge, "FAILURE", "FAIL gate\n");
+		const lines = await context.pass();
+		expect(lines).toContain("building 1,2");
+		expect(lines).toContain("building 3,4");
+		expect(queued(context.forge, candidateBBranch("main"))).not.toBeNull();
+	});
+
+	test("stays serial and warns once when candidate-b is unprotected, then enables parallel bisection after protection appears", async () => {
+		const context = queueSetup({ batch: 4 });
+		picks(context.forge, 4);
+		await enableParallel(context, optIn, false);
+		expect(await context.pass()).toEqual(["building 1,2,3,4"]);
+		expect(context.warnings).toEqual([
+			"quest land: quest-queue/main/candidate-b has no active ruleset protection; staying serial until a guarding rule is added",
+		]);
+		expect(await context.pass()).toEqual([]);
+		expect(context.warnings).toHaveLength(1);
+
+		context.forge.repo.branchRules = {
+			[candidateBBranch("main")]: [{ type: "required_status_checks", ruleset_id: 7 }],
+		};
+		// The protection verdict has a bounded TTL, so a later idle pass revalidates the ruleset.
+		context.queue.candidateBProtection!.checkedAt -= CANDIDATE_B_PROTECTION_TTL;
+		expect(await context.pass()).toEqual([]);
+		report(context.forge, "FAILURE", "FAIL gate\n");
+		expect(await context.pass()).toEqual(["bisecting 1,2,3,4", "building 1,2", "building 3,4"]);
+		expect(queued(context.forge, candidateBBranch("main"))).not.toBeNull();
+	});
+
+	test("abandons a persisted candidate-b and rebuilds serially when protection is removed", async () => {
+		const context = queueSetup({ batch: 4 });
+		picks(context.forge, 4);
+		await enableParallel(context);
+		await context.pass();
+		report(context.forge, "FAILURE", "FAIL gate\n");
+		await context.pass();
+		context.forge.repo.commitRuns ??= {};
+		context.forge.repo.commitRuns[queued(context.forge, candidateBBranch("main"))!] = [];
+		expect(queued(context.forge, candidateBBranch("main"))).not.toBeNull();
+
+		context.forge.repo.branchRules = {};
+		context.queue.candidateBProtection!.checkedAt -= CANDIDATE_B_PROTECTION_TTL;
+		expect(await context.pass()).toEqual(["building 1,2"]);
+		expect(queued(context.forge, candidateBBranch("main"))).toBeNull();
+		expect(queued(context.forge, candidateBranch("main"))).not.toBeNull();
+		expect(context.warnings).toHaveLength(1);
+	});
+
+	test("abandons a persisted candidate-b when its workflow trigger is removed", async () => {
+		const context = queueSetup({ batch: 4 });
+		picks(context.forge, 4);
+		await enableParallel(context);
+		await context.pass();
+		report(context.forge, "FAILURE", "FAIL gate\n");
+		await context.pass();
+		expect(queued(context.forge, candidateBBranch("main"))).not.toBeNull();
+
+		await enableParallel(context, "on:\n  push:\n    branches: [quest-queue/main/candidate]\n");
+		expect(await context.pass()).toEqual(["building 1,2"]);
+		expect(queued(context.forge, candidateBBranch("main"))).toBeNull();
 	});
 
 	test.each([

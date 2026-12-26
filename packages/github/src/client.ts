@@ -1473,6 +1473,16 @@ async function branchRules(github: GitHubReader, path: string): Promise<ObjectVa
 	throw new Error(refusal(403, new URL(path, API).pathname, reason, sources.get(first)));
 }
 
+/** Every active ruleset rule that applies to `branch`, including when the branch ref does not exist yet. */
+export async function branchProtectionRules(
+	github: GitHubReader,
+	repository: Repository,
+	branch: string,
+): Promise<ObjectValue[]> {
+	const base = repositoryPath(repository);
+	return branchRules(github, `${base}/rules/branches/${encodeURIComponent(branch)}?per_page=100`);
+}
+
 /**
  * A workflow file as requirements name it: its repository's `owner/name` and its path, since a ruleset may
  * require a workflow from another repository at the same path as a local one.
