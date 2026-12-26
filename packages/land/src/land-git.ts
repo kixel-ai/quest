@@ -2,7 +2,7 @@
 // configuration or child trees.
 
 import type { RemoteRead } from "@kixel-ai/quest-cli/pr/land";
-import { type GitOptions, type GitResult, git as run } from "@kixel-ai/quest-cli/sys/git";
+import { type GitOptions, type GitResult, gitAsync, git as run, unreachable } from "@kixel-ai/quest-cli/sys/git";
 import { GitHubOutage } from "@kixel-ai/quest-github/client";
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
 
@@ -17,14 +17,6 @@ export function git(root: string, args: string[], options: TrustedOptions = {}):
 export function tryGit(root: string, args: string[], options: TrustedOptions = {}): GitResult {
 	return run(root, args, { ...options, trusted: true, allowFailure: true });
 }
-
-/**
- * Whether Git failed to reach GitHub, or was failed by it, rather than being refused.
- */
-export const unreachable = ({ stderr }: GitResult): boolean =>
-	/Internal Server Error|returned error: (?:429|5\d\d)|HTTP (?:429|5\d\d)|Could not resolve host|Failed to connect|Couldn't connect|Connection (?:reset|refused|timed out|was reset)|Operation timed out|unexpected disconnect|early EOF|RPC failed|remote end hung up/i.test(
-		stderr,
-	);
 
 /** An error saying `text`, a {@link GitHubOutage} when `result` failed for GitHub or the network. */
 export const gitFailure = (text: string, result: GitResult): Error =>
@@ -74,27 +66,102 @@ export function mergeConflicts(root: string, ours: string, theirs: string): Merg
 	return conflicts;
 }
 
+/** Mints an installation token, with `workflows: write` when asked. A caching one forgets a token GitHub refused. */
+export type PushToken = ((workflows: boolean) => Promise<string>) & { invalidate?: (rejected: string) => void };
+
+/**
+ * Whether GitHub refused the credential itself, which another token may pass. Git answers a 401 by asking for a
+ * username, which it cannot without a prompt.
+ */
+const refusedToken = ({ status, stderr }: GitResult): boolean =>
+	status !== 0 &&
+	/authentication failed|could not read (?:username|password)|HTTP (?:401|403)|requested URL returned error: (?:401|403)|invalid username or (?:password|token)/i.test(
+		stderr,
+	);
+
+/** One installation token, minted when first needed and again ten minutes before GitHub's hour ends. */
+export function cachedToken(mint: () => Promise<string>, now = Date.now) {
+	let cached: { token: Promise<string>; value?: string; until: number } | undefined;
+	return {
+		/** The current token; callers asking at once share one mint, and a failed mint is not kept. */
+		token(): Promise<string> {
+			if (cached && now() < cached.until) return cached.token;
+			const minting: NonNullable<typeof cached> = { token: mint(), until: now() + 50 * 60_000 };
+			cached = minting;
+			minting.token.then(
+				(value) => {
+					minting.value = value;
+				},
+				() => {
+					if (cached === minting) cached = undefined;
+				},
+			);
+			return minting.token;
+		},
+		/** Forget `rejected`, unless another caller has already replaced it. */
+		invalidate(rejected: string): void {
+			if (cached?.value === rejected) cached = undefined;
+		},
+	};
+}
+
+/** The tokens every push shares, one for each `workflows` grant. */
+export function pushTokens(mint: (workflows: boolean) => Promise<string>, now = Date.now): PushToken {
+	const plain = cachedToken(() => mint(false), now);
+	const workflow = cachedToken(() => mint(true), now);
+	return Object.assign((workflows: boolean) => (workflows ? workflow : plain).token(), {
+		invalidate: (rejected: string) => {
+			plain.invalidate(rejected);
+			workflow.invalidate(rejected);
+		},
+	});
+}
+
+/** Run `git push` with `args` under `token`, once more with a new token when GitHub refuses a cached one. */
+export async function authenticatedPush(
+	root: string,
+	args: string[],
+	token: PushToken,
+	workflows: boolean,
+): Promise<GitResult> {
+	for (let attempt = 0; ; attempt++) {
+		const credential = await token(workflows);
+		const result = await gitAsync(root, ["push", "--quiet", ...args], {
+			env: gitAuthentication(credential),
+			trusted: true,
+		});
+		if (attempt > 0 || !token.invalidate || !refusedToken(result)) return result;
+		token.invalidate(credential);
+	}
+}
+
 /** Refresh before expiry, and retry an authentication refusal once with a newly minted token. */
 export function authenticatedRead(mint: () => Promise<string>, now = Date.now): RemoteRead {
-	let cached: { token: string; until: number } | undefined;
+	const cached = cachedToken(mint, now);
 	return async (root, args) => {
 		if (!(["fetch", "ls-remote"].includes(args[0]) && args.some((arg) => arg.startsWith("https://github.com/"))))
 			throw new Error("authenticated reads require a GitHub HTTPS fetch or ls-remote");
 		for (let attempt = 0; ; attempt++) {
-			if (!cached || now() >= cached.until) cached = { token: await mint(), until: now() + 50 * 60_000 };
-			const result = tryGit(root, args, { env: gitAuthentication(cached.token) });
+			const token = await cached.token();
+			const result = tryGit(root, args, { env: gitAuthentication(token) });
 			if (result.status === 0) return result.stdout.trim();
-			if (
-				attempt === 0 &&
-				/authentication failed|HTTP (?:401|403)|requested URL returned error: (?:401|403)|invalid username or (?:password|token)/i.test(
-					result.stderr,
-				)
-			) {
-				cached = undefined;
+			if (attempt === 0 && refusedToken(result)) {
+				cached.invalidate(token);
 				continue;
 			}
 			// Git errors can include the remote URL, but the token exists only in the environment above.
 			throw gitFailure(`git ${args.join(" ")} failed: ${result.stderr.trim()}`, result);
 		}
 	};
+}
+
+/**
+ * Keep the fetched `sha` of `base` under a local ref, so the next fetch of a bare SHA offers GitHub what this repository
+ * already holds and downloads only what changed, then let Git collect what no ref reaches.
+ */
+export function pinBase(root: string, base: string, sha: string): void {
+	const ref = `refs/quest/base/${base}`;
+	if (tryGit(root, ["rev-parse", "--verify", "--quiet", ref]).stdout.trim() === sha) return;
+	git(root, ["update-ref", ref, sha]);
+	git(root, ["gc", "--auto", "--quiet"]);
 }

@@ -5,6 +5,7 @@ import { lstatSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join, posix, relative, resolve, sep } from "node:path";
 import { isMilestone, isQuest, permanent, questBranch } from "@kixel-ai/quest-core/doc";
 import { type Move, move, promote, relocate, relocateAll, remove, type Source } from "@kixel-ai/quest-core/edit";
+import { InputError, Refusal } from "@kixel-ai/quest-core/forge";
 import { comparePaths, normalize } from "@kixel-ai/quest-core/path";
 import { check, formatFinding } from "@kixel-ai/quest-core/rules";
 import { type ClaimDependencies, claims } from "../pr/claims";
@@ -32,7 +33,7 @@ export interface Report {
  */
 export async function moveQuests(root: string, args: readonly string[], deps: ClaimDependencies): Promise<Report> {
 	workTree(root);
-	if (args.length < 2) throw new Error("quest mv needs a source and a destination");
+	if (args.length < 2) throw new InputError("quest mv needs a source and a destination");
 	const docs = sources(root);
 	const moves = plan(root, args, docs);
 	const moving = docs.filter((doc) => relocateAll(doc.path, moves) !== null);
@@ -44,7 +45,7 @@ export async function moveQuests(root: string, args: readonly string[], deps: Cl
 	);
 	if (held.length > 0) {
 		const list = held.map((claim) => (claim.url ? `${claim.branch} (${claim.url})` : claim.branch)).join(", ");
-		throw new Error(
+		throw new Refusal(
 			`refusing to move claimed quests: ${list}; their branches would no longer name them, so move them once the work merges or the claim is released`,
 		);
 	}
@@ -89,49 +90,50 @@ function plan(root: string, args: readonly string[], docs: readonly Source[]): M
 	const destArg = args[args.length - 1];
 	const dest = treePath(root, destArg);
 	const into = exists(root, dest) && statSync(join(root, dest)).isDirectory();
-	if (args.length > 2 && !into) throw new Error(`${destArg} must be an existing directory to move several paths into`);
+	if (args.length > 2 && !into)
+		throw new InputError(`${destArg} must be an existing directory to move several paths into`);
 	const tracked = git(root, ["ls-files", "-z", "--", "quest"]).split("\0").filter(Boolean);
 	const moves: (Move & { fromArg: string; toArg: string })[] = args.slice(0, -1).map((fromArg) => {
 		const from = treePath(root, fromArg);
 		const to = into ? `${dest}/${posix.basename(from)}` : dest;
 		const toArg = into ? to : destArg;
-		if (!exists(root, from)) throw new Error(`${fromArg} does not exist`);
+		if (!exists(root, from)) throw new InputError(`${fromArg} does not exist`);
 		const directory = statSync(join(root, from)).isDirectory();
 		if (from === "quest" || permanent(directory ? `${from}/README.md` : from)) {
-			throw new Error(`${fromArg} is permanent; the root epic and milestones never move`);
+			throw new Refusal(`${fromArg} is permanent; the root epic and milestones never move`);
 		}
-		if (!directory && !isQuest(from)) throw new Error(`${fromArg} is not a quest document`);
-		if (!directory && !isQuest(to)) throw new Error(`${toArg} must name a Markdown quest document`);
-		if (relocate(to, from, from) !== null) throw new Error(`cannot move ${fromArg} inside itself`);
-		if (exists(root, to)) throw new Error(`${toArg} already exists`);
+		if (!directory && !isQuest(from)) throw new InputError(`${fromArg} is not a quest document`);
+		if (!directory && !isQuest(to)) throw new InputError(`${toArg} must name a Markdown quest document`);
+		if (relocate(to, from, from) !== null) throw new InputError(`cannot move ${fromArg} inside itself`);
+		if (exists(root, to)) throw new InputError(`${toArg} already exists`);
 		for (let parent = posix.dirname(to); parent !== "."; parent = posix.dirname(parent)) {
 			if (!exists(root, parent)) continue;
 			if (!statSync(join(root, parent)).isDirectory()) {
-				throw new Error(`${toArg} cannot be created: ${parent} is a file`);
+				throw new InputError(`${toArg} cannot be created: ${parent} is a file`);
 			}
 			assertInside(root, parent);
 		}
 		// git mv refuses an untracked source only once earlier moves have run, so refuse it first.
 		if (!tracked.some((path) => relocate(path, from, from) !== null)) {
-			throw new Error(`${fromArg} is not tracked by git; add it or move it by hand`);
+			throw new InputError(`${fromArg} is not tracked by git; add it or move it by hand`);
 		}
 		if (!docs.some((doc) => relocate(doc.path, from, to) !== null))
-			throw new Error(`${fromArg} holds no quest documents`);
+			throw new InputError(`${fromArg} holds no quest documents`);
 		return { from, to, fromArg, toArg };
 	});
 	// Each moved path must be apart from every other entry's, or the moves' order would decide the result.
 	const nested = (a: string, b: string) => relocate(a, b, b) !== null || relocate(b, a, a) !== null;
 	for (const [i, a] of moves.entries()) {
 		for (const b of moves.slice(i + 1)) {
-			if (nested(a.from, b.from)) throw new Error(`${a.fromArg} and ${b.fromArg} overlap; move each path once`);
+			if (nested(a.from, b.from)) throw new InputError(`${a.fromArg} and ${b.fromArg} overlap; move each path once`);
 			if (nested(a.to, b.to))
-				throw new Error(
+				throw new InputError(
 					`${a.fromArg} and ${b.fromArg} would both move to ${a.to === b.to ? a.toArg : `overlapping paths ${a.toArg} and ${b.toArg}`}`,
 				);
 		}
 		for (const b of moves) {
 			if (b !== a && relocate(a.to, b.from, b.from) !== null) {
-				throw new Error(`cannot move ${a.fromArg} into ${b.fromArg}, which moves too`);
+				throw new InputError(`cannot move ${a.fromArg} into ${b.fromArg}, which moves too`);
 			}
 		}
 	}
@@ -160,15 +162,15 @@ export async function removeQuest(
 ): Promise<Report> {
 	workTree(root);
 	const target = treePath(root, arg);
-	if (!exists(root, target)) throw new Error(`${arg} does not exist`);
+	if (!exists(root, target)) throw new InputError(`${arg} does not exist`);
 	if (lstatSync(join(root, target)).isSymbolicLink())
-		throw new Error(`${arg} is a symbolic link, not a quest document; delete it by hand`);
+		throw new InputError(`${arg} is a symbolic link, not a quest document; delete it by hand`);
 	const directory = statSync(join(root, target)).isDirectory();
 	const readme = directory ? `${target}/README.md` : target;
 	if (target === "quest" || (permanent(readme) && !isMilestone(readme))) {
-		throw new Error(`${arg} is permanent; the root epic is never removed`);
+		throw new Refusal(`${arg} is permanent; the root epic is never removed`);
 	}
-	if (!directory && !isQuest(target)) throw new Error(`${arg} is not a quest document`);
+	if (!directory && !isQuest(target)) throw new InputError(`${arg} is not a quest document`);
 
 	// An epic is its directory, or its README while it still holds other quests.
 	const epic = directory ? target : posix.basename(target) === "README.md" ? posix.dirname(target) : null;
@@ -185,29 +187,29 @@ export async function removeQuest(
 	const milestone = isMilestone(readme) && (exists(root, readme) || tracked.has(readme)) ? posix.dirname(readme) : null;
 	const others = [...holding].filter((path) => path !== readme).length;
 	if (milestone !== null && others > 0)
-		throw new Error(
+		throw new Refusal(
 			`${arg} is a milestone holding ${others} other quest documents; move or remove them before removing it`,
 		);
 	const whole = epic !== null && (directory || holding.size > 1);
 	const doomed = whole ? inside : docs.filter((doc) => doc.path === target);
 	const removed = whole ? trackedInside : tracked.has(target) ? [target] : [];
-	if (doomed.length === 0 && removed.length === 0) throw new Error(`${arg} holds no quest documents`);
+	if (doomed.length === 0 && removed.length === 0) throw new InputError(`${arg} holds no quest documents`);
 	const drafts = doomed.filter((doc) => !tracked.has(doc.path));
 	if (removed.length === 0) {
-		throw new Error(
+		throw new InputError(
 			whole
 				? `${arg} holds only untracked drafts; delete them by hand if they should go`
 				: `${arg} is an untracked draft; delete it by hand if it should go`,
 		);
 	}
 	if (whole && removed.length > 1 && !recursive) {
-		throw new Error(`${arg} is an epic holding ${removed.length} quest documents; pass -r to remove them all`);
+		throw new InputError(`${arg} is an epic holding ${removed.length} quest documents; pass -r to remove them all`);
 	}
 	if (milestone !== null) {
 		const held = await claims(root, "origin", [questBranch(readme)], deps);
 		if (held.length > 0) {
 			const list = held.map((claim) => (claim.url ? `${claim.branch} (${claim.url})` : claim.branch)).join(", ");
-			throw new Error(`refusing to remove claimed milestone: ${list}; remove it once the claim is released`);
+			throw new Refusal(`refusing to remove claimed milestone: ${list}; remove it once the claim is released`);
 		}
 	}
 
@@ -313,7 +315,8 @@ function treePath(root: string, arg: string): string {
 	const tree = normalize(arg.replace(/^\/(?=quest(\/|$))/, ""));
 	const path =
 		tree === "quest" || tree.startsWith("quest/") ? tree : relative(resolve(root), resolve(arg)).split(sep).join("/");
-	if (path !== "quest" && !path.startsWith("quest/")) throw new Error(`${arg} is not under ${under(root, "quest")}`);
+	if (path !== "quest" && !path.startsWith("quest/"))
+		throw new InputError(`${arg} is not under ${under(root, "quest")}`);
 	return path;
 }
 
@@ -322,7 +325,7 @@ function workTree(root: string, why = "quest mv and rm stage their change with g
 	try {
 		git(root, ["rev-parse", "--is-inside-work-tree"]);
 	} catch {
-		throw new Error(`${root} is not in a git work tree; ${why}`);
+		throw new InputError(`${root} is not in a git work tree; ${why}`);
 	}
 }
 

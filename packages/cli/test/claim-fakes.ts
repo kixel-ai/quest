@@ -355,7 +355,7 @@ export class FakeGitHub {
 							headRefOid: pull.head.sha,
 							mergeStateStatus: "CLEAN",
 							labels: { nodes: labels },
-							timelineItems: { nodes: [] },
+							timelineItems: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: [] },
 							claim: { nodes: [] },
 							baseRepository: { databaseId: 1 },
 							author: { __typename: "User", login: "writer" },

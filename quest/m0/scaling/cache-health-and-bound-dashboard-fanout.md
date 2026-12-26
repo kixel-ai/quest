@@ -2,7 +2,7 @@
 
 ## Goal
 
-Stop every plain `quest status` and `quest records flush` across 50+ hosts from firing 16 uncached parallel ClickHouse queries against `GET /api/health`, eliminate `/dashboard/attention`'s semaphore bypass, and remove the 16-repository cap that returns `503 dashboard busy` on `/dashboard/project`.
+Stop every plain `quest pr status` and `quest records flush` across 50+ hosts from firing 16 uncached parallel ClickHouse queries against `GET /api/health`, eliminate `/dashboard/attention`'s semaphore bypass, and remove the 16-repository cap that returns `503 dashboard busy` on `/dashboard/project`.
 
 Non-goals: redesigning dashboard UI tabs or changing `/api/health`'s JSON contract or 503 degradation semantics.
 

@@ -2,7 +2,7 @@
 // whether GitHub says a poster can push to one.
 
 import { json } from "@kixel-ai/quest-protocol/http";
-import type { IngestToken } from "./auth";
+import type { BrokerToken, IngestToken } from "./auth";
 import type { Poster } from "./endpoint";
 import type { Claims } from "./oidc";
 import { type Connection, rows as query } from "./shared/clickhouse";
@@ -13,14 +13,16 @@ export interface IngestConfig {
 	/** ClickHouse as a user that may insert. */
 	db: Connection;
 	tokens: IngestToken[];
-	/** Absent until the GitHub App is provisioned. Reviews with runs must retry then. */
+	/** The only tokens {@link readToken} answers. Absent for none. */
+	brokerTokens?: BrokerToken[];
+	/** Absent until the GitHub App is provisioned. Every post naming a repository must retry then. */
 	canPush?: (check: PushCheck) => Promise<boolean>;
 	/** Absent until the GitHub App is provisioned. Mints a read-only token scoped to one repository. */
 	readToken?: (
 		installation: number,
 		repository: number,
 		now?: number,
-		/** The hex SHA-256 of a token GitHub answered 401, never handed out again. */
+		/** The hex SHA-256 of a token GitHub answered 401, to replace unless it was itself just minted for that reason. */
 		rejected?: string,
 	) => Promise<{ token: string; expiresAt: string }>;
 	/** Digests authorized for task cache events only. */
@@ -32,8 +34,8 @@ export interface IngestConfig {
 	/** GitHub Actions OIDC, or null to accept static tokens alone. */
 	oidc: {
 		verify(token: string): Promise<Claims>;
-		/** The lowercase owners whose repositories' jobs may post. */
-		owners: string[];
+		/** The account ID of each lowercase owner whose repositories' jobs may post. */
+		owners: ReadonlyMap<string, number>;
 	} | null;
 	now(): number;
 }
@@ -57,13 +59,59 @@ export async function repositories(db: Connection) {
 	return new Map(eligible.map((row) => [row.name, row]));
 }
 
+/** The repositories of {@link repositories}' rows a check names. */
+export interface Admitted {
+	repository_id: number;
+	installation: number;
+}
+
+/**
+ * The IDs of the repositories in `asked` that `poster` can push to, by answers GitHub may have given minutes ago, and
+ * the failures of the checks it could not answer.
+ */
+export async function pushAccess(poster: Poster, asked: Admitted[], config: IngestConfig) {
+	const { canPush } = config;
+	const now = config.now();
+	const checked = await Promise.allSettled(
+		[...new Map(asked.map((each) => [each.repository_id, each])).values()].map(async (each) => {
+			if (!canPush || poster.kind !== "token") throw new Unconfirmed("no GitHub App or uploader ID");
+			const { repository_id: repository, installation } = each;
+			const sender = poster.sender.githubId;
+			const allowed = await canPush({ installation, repository, sender, now }).catch((cause: unknown) => {
+				throw new Unconfirmed(`repository ${repository}, installation ${installation}, sender ${sender}`, { cause });
+			});
+			return allowed ? [repository] : [];
+		}),
+	);
+	return {
+		allowed: new Set(checked.flatMap((check) => (check.status === "fulfilled" ? check.value : []))),
+		failures: checked.flatMap((check) => (check.status === "rejected" ? [check.reason as Unconfirmed] : [])),
+	};
+}
+
+/** {@link pushAccess}'s repositories, failing when GitHub cannot say for one, as {@link unconfirmed} answers. */
+export async function writable(poster: Poster, asked: Admitted[], config: IngestConfig): Promise<Set<number>> {
+	const { allowed, failures } = await pushAccess(poster, asked, config);
+	if (failures[0]) throw failures[0];
+	return allowed;
+}
+
+/** GitHub could not say whether a poster can push to a repository. */
+export class Unconfirmed extends Error {}
+
+/** Answer an {@link Unconfirmed} check, which the sender retries. */
+export function unconfirmed(error: Unconfirmed): Response {
+	console.error("Cannot confirm the uploader's push access", error);
+	return refuse(503, "GitHub could not confirm push access; retry later", { "Retry-After": "60" });
+}
+
 /** Refuse `poster` unless GitHub says now that they can push to `admitted`, a repository of {@link repositories}. */
 export async function writerAccess(
 	poster: Poster,
-	admitted: { repository_id: number; installation: number } | undefined,
+	admitted: Admitted | undefined,
 	config: IngestConfig,
 ): Promise<Response | null> {
-	if (!admitted || poster.kind !== "token" || !poster.sender.githubId) return refuse(403, "writer access required");
+	if (!admitted || poster.kind !== "token") return refuse(403, "writer access required");
 	if (!config.canPush) return refuse(503, "GitHub App unavailable");
 	try {
 		const verified = await config.canPush({

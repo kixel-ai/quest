@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { save } from "../sys/state-io";
 import { withoutHooks } from "./base";
 import type { CodexRoute } from "./codex-route";
+import { brief, edges, redacted } from "./diagnostic";
 import {
+	ModelForbiddenError,
 	ProviderRefusal,
 	ReviewerUnavailableError,
 	ReviewFailure,
@@ -204,7 +206,8 @@ export async function turn(cli: Cli, call: Turn, cwd: string, model: string, pha
 		const reply = reader.reply(code, stderr);
 		// Some CLIs report provider failures as ordinary messages on successful exits.
 		const message = reply.text?.trim() ?? "";
-		if (API_ERROR.test(message) || LOGIN_ERROR.test(message) || POLICY.test(message)) reply.error ??= message;
+		if (API_ERROR.test(message) || LOGIN_ERROR.test(message) || POLICY.test(message) || FORBIDDEN.test(message))
+			reply.error ??= message;
 		if (code !== 0 || reply.error !== undefined || reply.unsupported !== undefined) {
 			const error = failure(cli, call, model, reply, stderr, ran, phase);
 			// A rejected login spent nothing; a limit or any other failure may have.
@@ -226,8 +229,10 @@ const API_ERROR =
 	/^(?:API Error:|Unknown (?:slash )?command:|Error (?:running|executing) (?:slash command|\/code-review))/i;
 const LOGIN_ERROR =
 	/^(?:Failed to authenticate|Invalid API key|Not logged in|Please run \/login|OAuth token revoked|Login expired|401 Unauthorized|Authentication failed|Please sign in)/i;
-const POLICY =
-	/^(?:(?:API Error:|Error|HTTP|unexpected status)\s*403\b|403 Forbidden|permission_denied|content[_ -]policy[_ -]violation|(?:request|prompt) (?:was )?blocked by (?:the )?content policy)/i;
+const POLICY = /^(?:content[_ -]policy[_ -]violation|(?:request|prompt) (?:was )?blocked by (?:the )?content policy)/i;
+const FORBIDDEN = /^(?:(?:API Error:|Error|HTTP|unexpected status)\s*403\b|403 Forbidden|permission_denied)/i;
+/** What tells a provider's own refusal from the 403 of a proxy, a gateway, or an account without the model. */
+const POLICY_BODY = /content[_ -]?(?:policy|filter)|(?:usage|safety|acceptable use) polic/i;
 const PROCESS_CRASH = /\b(?:panic(?:ked)?|segmentation fault|uncaught exception|fatal error)\b/i;
 
 const limitError = (harness: ReviewHarness, model: string, limited: NonNullable<Reply["limited"]>) =>
@@ -248,9 +253,13 @@ function failure(
 	// A revoked login can also return 403. Only the current error can distinguish it from a refusal.
 	if (LOGIN_ERROR.test(reply.error ?? ""))
 		return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
-	if (reply.status === 403 || POLICY.test(reply.error?.trim() ?? ""))
+	const own = reply.error?.trim() ?? "";
+	const forbidden = reply.status === 403 || FORBIDDEN.test(own);
+	const quoted = brief(redacted(own, cli.env));
+	if (POLICY.test(own) || (forbidden && POLICY_BODY.test(own)))
 		return new ProviderRefusal(
-			`${cli.harness} failed: provider refused the request${reply.status === 403 || reply.error?.includes("403") ? " (403)" : ""}`,
+			`${cli.harness} failed: provider refused the request${forbidden ? " (403)" : ""}`,
+			`${cli.harness} failed: provider refused the request${forbidden ? " (403)" : ""}: ${quoted}`,
 		);
 	// A login can expire or be revoked while the status check still passes. A CLI may report it
 	// only on stderr, behind a reader's fallback error such as "claude printed no result".
@@ -258,6 +267,7 @@ function failure(
 	// cooldown whose output also carries an earlier "401 Unauthorized".
 	if (reply.status === 401) return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
 	if (reply.limited?.outranksLogin) return limitError(cli.harness, model, reply.limited);
+	if (forbidden && !reply.limited) return new ModelForbiddenError(cli.harness, model, quoted);
 	if (cli.reviewer.unauthorized.test(`${reply.error ?? ""}\n${stderr}`))
 		return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
 	if (reply.limited) return limitError(cli.harness, model, reply.limited);
@@ -266,13 +276,15 @@ function failure(
 		(typeof exit.signal === "string" && ["SIGINT", "SIGTERM", "SIGHUP", "SIGKILL"].includes(exit.signal));
 	// A sibling may have cancelled this process while its output was being collected. Keep that failure out of retries.
 	if (cli.signal?.aborted) return new ReviewFailure(`${cli.harness} cancelled during the ${phase} phase`);
-	// Neither stderr nor model output, which may hold credentials, only how the CLI ended and where.
+	const said = redacted(edges(stderr), cli.env);
+	// The summary is shared, so it says only how the CLI ended and where.
 	if (reply.noResult) {
-		const message = `${call.argv[0]} printed no result in the ${phase} phase (${ended(exit)})`;
-		return interrupted ? new ReviewFailure(message) : new TransientReviewFailure(message);
+		const summary = `${call.argv[0]} printed no result in the ${phase} phase (${ended(exit)})`;
+		const message = said ? `${summary}: ${said}` : summary;
+		return interrupted ? new ReviewFailure(summary, message) : new TransientReviewFailure(summary, message);
 	}
 	if (interrupted) return new ReviewFailure(`${cli.harness} was interrupted during the ${phase} phase`);
-	const detail = reply.error ?? stderr.trim().split("\n").slice(-5).join("\n");
+	const detail = reply.error === undefined ? said : redacted(reply.error, cli.env);
 	const message = `${call.argv[0]} failed${detail ? `: ${detail}` : ` with ${ended(exit)}`}`;
 	if (reply.error !== undefined && cli.reviewer.unreachable?.test(reply.error))
 		return new ReviewerUnavailableError(cli.harness, "unreachable", message);

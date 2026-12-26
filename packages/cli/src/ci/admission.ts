@@ -126,7 +126,7 @@ export async function admit(
 	}
 }
 
-/** The admission `quest gate admit` runs with: this host's memory and lines. */
+/** The admission `quest admit` runs with: this host's memory and lines. */
 export function processAdmission(env: NodeJS.ProcessEnv, notice: (text: string) => void): AdmissionDependencies {
 	const consent = hostMetricsConsent(env);
 	return {

@@ -1,14 +1,18 @@
 // Why a reviewer, or a whole run, gave no verdict, and the models a run passed over.
 
 import type { Size } from "@kixel-ai/quest-core/doc";
+import { Refusal } from "@kixel-ai/quest-core/forge";
 import type { PassedReason } from "@kixel-ai/quest-core/record";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import type { ReviewHarness } from "./harness";
 import { type Model, model } from "./models";
 import { flat } from "./types";
 
-/** A mistake in the arguments, checkout, or environment, reported as a usage error. */
+/** A mistake another command line fixes, reported as a usage error. */
 export class ReviewInputError extends Error {}
+
+/** A checkout, PR, or host no command line makes reviewable as it stands, such as one with uncommitted changes. */
+export class ReviewRefusal extends Refusal {}
 
 /** A short diagnostic safe to share even when the full error quotes private output. */
 export class ReviewFailure extends Error {
@@ -41,14 +45,31 @@ export class ReviewerUnavailableError extends Error {
 	}
 }
 
-/** Only the model that explicitly declined is out for this run. */
-export class ReviewDeclinedError extends ReviewerUnavailableError {
+/** Only this model is out for the run, leaving its harness's others. */
+export abstract class ModelUnavailableError extends ReviewerUnavailableError {}
+
+/** The model explicitly declined the review. */
+export class ReviewDeclinedError extends ModelUnavailableError {
 	constructor(
 		harness: ReviewHarness,
 		message: string,
 		readonly detail: string,
 	) {
 		super(harness, "reviewed=false", message);
+	}
+}
+
+/**
+ * An HTTP 403 that names no content policy, as from a proxy, a gateway, or an account without the model, so another model
+ * may still run. `detail` is the sanitized response.
+ */
+export class ModelForbiddenError extends ModelUnavailableError {
+	constructor(
+		harness: ReviewHarness,
+		model: string,
+		readonly detail: string,
+	) {
+		super(harness, "forbidden (403)", `${harness} was refused ${model} with HTTP 403${detail ? `: ${detail}` : ""}`);
 	}
 }
 
@@ -71,7 +92,7 @@ export type LimitKind = "usage" | "rate" | "capacity" | "retried";
  * named it. `retry` is when a transient rate limit, as a shared org's TPM the CLI did not already retry,
  * lets the same turn run again; null for any other limit.
  */
-export class ReviewLimitError extends ReviewerUnavailableError {
+export class ReviewLimitError extends ModelUnavailableError {
 	constructor(
 		harness: ReviewHarness,
 		readonly until: number | null,
@@ -108,7 +129,7 @@ export function passedReason(error: ReviewerUnavailableError | undefined): Passe
 export const skip = s.object({
 	...model.shape,
 	reason: s.string(),
-	/** The status timeout or the declining reviewer’s rationale. */
+	/** The status timeout, the declining reviewer’s rationale, or the sanitized 403. */
 	detail: s.optional(s.string()),
 });
 
@@ -124,7 +145,8 @@ export const skipFor = (entry: Model, error: ReviewerUnavailableError): Skip => 
 	...entry,
 	reason: error.reason,
 	...(error instanceof StatusTimeoutError && { detail: error.message }),
-	...(error instanceof ReviewDeclinedError && error.detail && { detail: error.detail }),
+	...((error instanceof ReviewDeclinedError || error instanceof ModelForbiddenError) &&
+		error.detail && { detail: error.detail }),
 });
 
 /** Too few of a level's eligible reviewers could run to fill its seats, each out for the reason `skipped` names. */

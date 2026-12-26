@@ -7,6 +7,7 @@ import {
 	parseTaskLookupAnswer,
 	parseTaskPass,
 	parseTaskUpload,
+	TASK_ANONYMOUS_LOOKUP_LIMIT,
 	TASK_LOOKUP_LIMIT,
 	TASK_STORAGE,
 	TASK_UPLOAD_LIMIT,
@@ -181,7 +182,7 @@ type Operation = "OIDC request" | "lookup" | "download" | "upload";
 type Send = (label: string, operation: Operation, url: string | URL, init: RequestInit) => Promise<Response>;
 
 /**
- * A cache endpoint that did not answer (transport error, timeout, or HTTP 5xx): the run warns, stops asking it, and
+ * A cache endpoint that did not answer (transport error, timeout, or HTTP 429 or 5xx): the run warns, stops asking it, and
  * misses (or falls back) instead of failing. Auth, configuration, and storage-URL errors stay plain `Error`s.
  */
 class Unavailable extends Error {}
@@ -323,7 +324,7 @@ const discard = (response: Response) => response.body?.cancel().catch(() => {});
 
 function refused(label: string, operation: string, status: number): Error {
 	const message = `${label} ${operation} failed (HTTP ${status})`;
-	return status >= 500 ? new Unavailable(message) : new Error(message + HINT);
+	return status === 429 || status >= 500 ? new Unavailable(message) : new Error(message + HINT);
 }
 
 /**
@@ -416,8 +417,9 @@ async function server(
 		return [...all, ...units.slice(all.length).map(() => null)];
 	};
 	const batches = async (units: TaskUnit[], all: (TaskResult | null)[]) => {
-		for (let i = 0; i < units.length && served; i += TASK_LOOKUP_LIMIT) {
-			const batch = units.slice(i, i + TASK_LOOKUP_LIMIT);
+		const size = auth === null ? TASK_ANONYMOUS_LOOKUP_LIMIT : TASK_LOOKUP_LIMIT;
+		for (let i = 0; i < units.length && served; i += size) {
+			const batch = units.slice(i, i + size);
 			const body: TaskLookup = parseTaskLookup({ ...scope, visibility, units: batch });
 			const response = await post("lookup", JSON.stringify(body));
 			const text = await receive(at.label, "lookup", response, CONTROL_LIMIT);

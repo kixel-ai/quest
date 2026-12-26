@@ -29,22 +29,20 @@ test("a fresh session in another worktree takes the loop, and the one it replace
 
 	await saveLoop(root, old, state, { now: 0 });
 	const epoch = "1970-01-01T00:00:00.000Z";
-	const kept = { ...state, owner: owner(old), savedAt: epoch, startedAt: epoch, rounds: 1 };
+	const kept = { ...state, owner: owner(old), savedAt: epoch };
 	expect(described(loopOutput, readLoop(linked))).toEqual(kept);
 	await expect(saveLoop(linked, fresh, state)).rejects.toThrow("belongs to claude session old");
 	await expect(clearLoop(linked, fresh)).rejects.toThrow("belongs to claude session old");
 	expect(readLoop(root)).toEqual(kept);
 
 	await saveLoop(root, old, state, { now: 1000 });
-	const saved = { ...kept, savedAt: "1970-01-01T00:00:01.000Z", rounds: 2 };
+	const saved = { ...kept, savedAt: "1970-01-01T00:00:01.000Z" };
 	expect(readLoop(root)).toEqual(saved);
 
-	// The budget is the session's, so a fresh one starts its own.
-	const startedAt = "1970-01-01T00:00:02.000Z";
-	expect(await takeLoop(linked, fresh, 2000)).toEqual({ ...saved, owner: owner(fresh), startedAt, rounds: 0 });
+	expect(await takeLoop(linked, fresh)).toEqual({ ...saved, owner: owner(fresh) });
 	await expect(saveLoop(root, old, state)).rejects.toThrow("belongs to codex session fresh");
 	await saveLoop(linked, fresh, { ...state, picks: [] });
-	expect(readLoop(root)).toMatchObject({ owner: owner(fresh), picks: [], startedAt, rounds: 1 });
+	expect(readLoop(root)).toMatchObject({ owner: owner(fresh), picks: [] });
 	await clearLoop(linked, fresh);
 	expect(readLoop(root)).toBeNull();
 });

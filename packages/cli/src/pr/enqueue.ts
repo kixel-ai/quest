@@ -1,9 +1,9 @@
-// `cli_auto_enqueue`: whether `quest ready` may land the PR it just readied with nobody picking it. It is stricter than
+// `cli_auto_enqueue`: whether `quest pr ready` may land the PR it just readied with nobody picking it. It is stricter than
 // a coordinator's auto-merge pick, which settles by judgment what this refuses. Each gate fails closed.
 
 import { branchQuest } from "@kixel-ai/quest-core/doc";
 import { type LandingReceipt, type PullRequest, Refusal } from "@kixel-ai/quest-core/forge";
-import { autoMergeOptOut } from "@kixel-ai/quest-core/manifest";
+import { autoMergeOptOut, MANIFEST_FILE, manifestIncludes } from "@kixel-ai/quest-core/manifest";
 import { type ChangedFile, type EnqueueFacts, evaluatePr } from "@kixel-ai/quest-core/pr-policy";
 import {
 	GitHub,
@@ -22,7 +22,7 @@ import { OWN_MERGE } from "../ci/own-build";
 import { type LandRequest, land } from "./hold";
 import { readRoutine } from "./routine";
 
-/** Why `quest ready` leaves the PR for a pick, or null when it lands it. */
+/** Why `quest pr ready` leaves the PR for a pick, or null when it lands it. */
 export const enqueueRefusal = (facts: EnqueueFacts): string | null =>
 	evaluatePr(facts, "cli_auto_enqueue").blockers[0]?.detail ?? null;
 
@@ -74,7 +74,8 @@ async function enqueueFacts(
 		requirements(github, pr, target),
 		headFiles(github, pr, target, sha),
 	]);
-	if (status.head !== sha) throw new Error(`the head of ${status.url} moved while it was read; run quest ready again`);
+	if (status.head !== sha)
+		throw new Error(`the head of ${status.url} moved while it was read; run quest pr ready again`);
 	const files = rows?.map(changedFile) ?? null;
 	const inBase = head.repo != null && object(head.repo).id === object(base.repo).id;
 	const body = typeof pull.body === "string" ? pull.body : "";
@@ -82,14 +83,22 @@ async function enqueueFacts(
 	const queue = needs.rules.some((rule) => rule.type === "merge_queue");
 	const landed = needs.checks.some(({ name }) => name === LAND_CHECK);
 	const methods = ["allow_merge_commit", "allow_squash_merge", "allow_rebase_merge"];
-	const read = await fileTexts(github, pr, target, ["quest.toml", quest]);
+	const read = await fileTexts(github, pr, target, [MANIFEST_FILE, quest]);
+	const root = read.get(MANIFEST_FILE) ?? null;
+	const manifests = new Map([
+		[MANIFEST_FILE, root],
+		...(await fileTexts(github, pr, target, root === null ? [] : manifestIncludes(root))),
+	]);
 	return {
 		...status,
 		title: string(pull.title),
 		body,
 		branch,
 		inBase,
-		optOut: autoMergeOptOut(read.get("quest.toml") ?? null),
+		optOut: autoMergeOptOut((path) => {
+			const text = manifests.get(path) ?? null;
+			return text === null ? null : { kind: "file", text };
+		}),
 		tracked: branch.startsWith("quest/") && read.get(quest) != null,
 		routine: files === null ? null : await readRoutine(github, pr, pull, files, prefix),
 		files,

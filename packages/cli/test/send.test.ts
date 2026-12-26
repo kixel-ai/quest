@@ -2550,6 +2550,46 @@ test("an ingest 422 for one repository's coverage drops only its group and keeps
 	});
 });
 
+test("a repository renamed behind a cached name keeps its records, sent under the new name on the next pass", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	const { deps } = sender(env, 200, [session("s1", "quest/m0/a")], undefined, [], ["acme/proj", "acme/moved"]);
+	let name = "proj";
+	const github = deps.github;
+	deps.github = () => {
+		const inner = github();
+		return {
+			...inner,
+			fetch: (async (input, init) => {
+				const url = new URL(String(input));
+				if (url.pathname === "/repos/acme/moved/pulls") return Response.json([]);
+				const response = await inner.fetch(input, init);
+				if (url.pathname !== "/repos/acme/proj") return response;
+				return Response.json({ ...((await response.json()) as object), name });
+			}) as typeof fetch,
+		};
+	};
+	const worker = deps.fetch;
+	const sent: string[] = [];
+	deps.fetch = (async (input, init) => {
+		if (!String(input).endsWith("/ingest/records")) return worker(input, init);
+		const { records } = JSON.parse(String(init?.body)) as RecordUpload;
+		sent.push(records[0]!.repository);
+		if (records[0]!.repository === "acme/moved") return Response.json({ rows: {} });
+		// GitHub renamed it after this pass read its name, as a cached read would have.
+		name = "moved";
+		return Response.json({ error: "not admitted here" }, { status: 422 });
+	}) as typeof fetch;
+	rmSync(flushRequest(env));
+	await sendPass(deps);
+	expect(pending(env)).toHaveLength(1);
+	expect(existsSync(flushRequest(env))).toBe(true);
+	await sendPass(deps);
+	expect(sent).toEqual(["acme/proj", "acme/moved"]);
+	expect(pending(env)).toHaveLength(0);
+});
+
 test.each([
 	["distinct ingest origins", "https://staging.example", "https://ingest.example"],
 	["missing ingest settings", URL_, undefined],

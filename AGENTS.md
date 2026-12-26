@@ -12,7 +12,7 @@ Quest is the public CLI for the quest-tree contract, PR workflow, and skills; te
 
 ## Development
 
-- In this checkout, `quest` means `bun run --silent quest`. Run `quest review` and `quest merge` with an installed `quest` outside the checkout (`--root` as needed).
+- In this checkout, `quest` means `bun run --silent quest`. Run `quest review` and `quest pr land` with an installed `quest` outside the checkout (`--root` as needed).
 - Pre-production: change formats, schemas, flags, and on-disk state directly (no migrations or shims).
 - Keep `README.md` a short pitch, `--help` to usage, and reference detail in `docs/`.
 - Import other packages by name (`scripts/boundaries.test.ts`); run `just check` and `just test` before handing off (a missing tool is a failure). PRs land as squash merges.

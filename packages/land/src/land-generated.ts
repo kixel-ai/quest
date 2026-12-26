@@ -4,7 +4,13 @@ import { join } from "node:path";
 import { contains } from "@kixel-ai/quest-cli/pr/land";
 import { signalGroup } from "@kixel-ai/quest-cli/sys/interrupt";
 import { commandEnvironment, signalProcess, spawnPiped } from "@kixel-ai/quest-cli/sys/program";
-import { isGenerated, type LandGenerated, MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core/manifest";
+import {
+	commitReader,
+	isGenerated,
+	type LandGenerated,
+	loadQuestManifest,
+	MANIFEST_FILE,
+} from "@kixel-ai/quest-core/manifest";
 import type { Regeneration } from "@kixel-ai/quest-github/review-trust";
 import { BOT, mergeBase } from "./land";
 import { save } from "./land-daemon";
@@ -27,7 +33,7 @@ export interface Generation {
 /** `[land.generated]` as the base commit `commit` declares it, or null; throws on an invalid manifest. */
 function declaredGenerated(root: string, commit: string): LandGenerated | null {
 	if (tryGit(root, ["cat-file", "-e", `${commit}:${MANIFEST_FILE}`]).status !== 0) return null;
-	const parsed = parseQuestManifest(git(root, ["show", `${commit}:${MANIFEST_FILE}`]));
+	const parsed = loadQuestManifest(commitReader((args) => git(root, args), commit));
 	if (!parsed.ok) throw new GenerateRefusal(`${MANIFEST_FILE} at ${commit} is invalid: ${parsed.problems.join("; ")}`);
 	return parsed.manifest.land.generated;
 }

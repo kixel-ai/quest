@@ -92,7 +92,7 @@ export async function resendMissing(
 	const exported = deps.sessions(new Date(missing.since));
 	if (exported === null) throw new Error("token-max is not installed, so no record can be priced");
 	// A clone may still name a repository from before its rename, as the flush that sends these resolves.
-	const current = currentNamer(new GitHub(deps.github()), []);
+	const current = currentNamer(new GitHub(deps.github()), [], async () => served);
 	const listed = await currentNames(current, exported);
 
 	const local = fold(listed).kept.filter((s): s is Session & { id: string } => s.host === null && s.id !== null);

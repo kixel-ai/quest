@@ -7,10 +7,13 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFile
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { parseHostLogEntry } from "@kixel-ai/quest-core/host-metrics";
+import { GATE_OPTIONS } from "@kixel-ai/quest-core/wrappers";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { repeated, worktree } from "../src/ci/failures";
 import { gate, Line } from "../src/ci/gate";
 import { argumentBoundary } from "../src/commands/arguments";
+import { registerGate } from "../src/commands/ci";
+import { createCli } from "../src/commands/cli";
 import { main } from "../src/main";
 import { processStart } from "../src/pr/hold-owners";
 import { readWaits } from "../src/pr/waits";
@@ -323,6 +326,18 @@ test("the gated command keeps its own flags, even ones Quest also parses", () =>
 	expect(argumentBoundary(["gate", "--version"])).toEqual(["gate", "--version"]);
 	// A flag after the executable is the command's.
 	expect(argumentBoundary(["gate", "ls", "--host"])).toEqual(["gate", "--", "ls", "--host"]);
+});
+
+test("every option gate registers is read past to find its command, which may be named admit", () => {
+	const cli = createCli([], { stdout: () => {}, stderr: () => {} });
+	registerGate(cli);
+	const { options } = cli.program.commands[0]!;
+	expect(options.map((option) => option.long)).toEqual(Object.keys(GATE_OPTIONS).map((name) => `--${name}`));
+	for (const { long, required } of options) {
+		expect(required).toBe(true);
+		for (const given of [[long!, "1"], [`${long}=1`]])
+			expect(argumentBoundary(["gate", ...given, "admit", long!])).toEqual(["gate", ...given, "--", "admit", long!]);
+	}
 });
 
 test("global options after gate keep working", async () => {

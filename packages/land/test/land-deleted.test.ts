@@ -96,7 +96,27 @@ describe("a quest one side deleted and the other relinked", () => {
 		expect(mergeBase(root, head, base)).toMatchObject({ reason: "merge_conflict" });
 	});
 
-	test("stays a conflict in a queue batch, which nothing checks before its push", () => {
+	test("settles in a queue batch only when the tree it leaves adds no finding", () => {
+		const { root, head, base } = history({ [X]: RELINKED, "feature.txt": "new\n" }, { [X]: null });
+		git(root, "switch", "-q", "--detach", head);
+		const broken = commit(root, { "quest/m0/new.md": "# [S] New\n\nNo goal.\n" }, "broken");
+		const worktree = new MergeWorktree(root, base);
+		try {
+			const merged = worktree.merge(head, base, "batch");
+			if ("reason" in merged) throw new Error(merged.detail);
+			expect(merged).toMatchObject({ settledDeleted: [X], pruned: [Y] });
+			expect(paths(root, merged.tree)).not.toContain(X);
+			expect(worktree.merge(broken, base, "batch")).toEqual({
+				reason: "merge_conflict",
+				detail: `keeping the deletion of ${X} breaks the quest tree`,
+			});
+			expect(worktree.merge(head, base, "batch")).toMatchObject({ settledDeleted: [X] });
+		} finally {
+			worktree.close();
+		}
+	});
+
+	test("stays a conflict in a plain merge", () => {
 		const { root, head, base } = history({ [X]: RELINKED }, { [X]: null });
 		const worktree = new MergeWorktree(root, base);
 		try {

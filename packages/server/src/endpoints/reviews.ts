@@ -12,27 +12,21 @@ export const ingest: Ingest = (body, { poster, now }) => {
 	const upload = parse(body);
 	const ids = Object.fromEntries(upload.runs.map((run) => [run.repository, upload.repositoryId]));
 	return {
-		rows: (writers) => reviews(upload, poster.sender, new Date(now).toISOString(), { repositories: ids, writers }),
+		rows: reviews(upload, poster.sender, new Date(now).toISOString(), ids),
 		admit: upload,
 	};
 };
 
 /**
  * A review post's runs, rounds, findings, and outcomes, each run's repository by its ID in `ids` when the post carried
- * one, else resolved by name as of `namedAt`, when the post read it.
+ * one, else resolved by name as of `namedAt`, when the post read it. Only a sender who can push to every repository named
+ * has their post stored (src/ingest.ts), so its rows are verified.
  */
 export function reviews(
 	upload: WorkerReviewUpload,
 	sender: Sender,
 	namedAt: string,
-	{
-		repositories: ids,
-		writers,
-	}: {
-		repositories: Readonly<Record<string, number>>;
-		/** Absent for legacy posts, empty for verified non-writers. */
-		writers?: ReadonlySet<number>;
-	},
+	ids: Readonly<Record<string, number>>,
 ): Rows {
 	const rows: Rows = {
 		review_runs: [],
@@ -41,6 +35,8 @@ export function reviews(
 		review_round_orders: [],
 		finding_outcomes: [],
 		finding_supersessions: [],
+		// Last, so a retried post never gates on facts whose text is missing.
+		verified_review_runs: [],
 	};
 	// A moved acceptance puts the status on the carry. Only pair it with the unique reviewed
 	// run in that two-run upload. A sibling reviewed run never lends its status.
@@ -67,13 +63,6 @@ export function reviews(
 		const classifier = r.risk?.classifier ?? null;
 		const named = { repository_id: u64(ids[r.repository] ?? 0, "the repository ID"), named_at: namedAt };
 		const [reviewed, carried] = "carried" in r ? [null, r.carried] : [r, null];
-		const verified =
-			named.repository_id > 0 &&
-			sender.githubId !== null &&
-			Number.isSafeInteger(sender.githubId) &&
-			sender.githubId > 0
-				? (writers?.has(named.repository_id) ?? null)
-				: null;
 		const attempt = {
 			repository: r.repository,
 			...named,
@@ -96,12 +85,12 @@ export function reviews(
 			carried_from: carried?.from ?? null,
 		};
 		// Older senders omit `acceptedBy`; until they drain, advisor acceptances are the ones with a review order, even on replay.
-		// Explicit --accept sends no order, regardless of the maintainer's reason.
+		// An acceptance sends no order, regardless of the maintainer's reason.
 		const runAcceptedBy = r.acceptedBy ?? (r.status !== undefined && r.order !== undefined ? "advisor" : "maintainer");
 		rows.review_runs!.push({
 			...attempt,
 			accepted_by: r.outcome === "findings accepted" ? runAcceptedBy : null,
-			push_verified: verified,
+			push_verified: true,
 			// A run with no tier leaves these empty, which the views read as null.
 			tier: r.risk?.tier ?? "",
 			classified: r.risk?.classified ?? "",
@@ -118,38 +107,35 @@ export function reviews(
 		// A later upload may replace any telemetry row, including a seat, finding or order.
 		// Capture the gating facts together while they still belong to this verified attempt.
 		const ordered = r.outcome !== "findings accepted" || runAcceptedBy === "advisor";
-		if (verified) {
-			const seats = r.rounds
-				.filter((round) => round.seat !== "shadow")
-				.map(({ seat, harness, session, round, score, findings }) => {
-					const turn = roundKey({ repository: r.repository, number, harness, session, round });
-					const open = findings.flatMap((f, i) =>
-						f.severity === "low" || refuted.has(`${turn}:${i + 1}`) ? [] : [i + 1],
-					);
-					return {
-						seat,
-						harness,
-						session,
-						round,
-						score,
-						open_findings: open,
-						open_high_findings: open.filter((n) => findings[n - 1]!.severity === "high"),
-					};
-				});
-			rows.verified_review_runs ??= [];
-			rows.verified_review_runs.push({
-				...attempt,
-				propagated: r.decisions?.length === 0,
-				covered_statuses: r.coveredStatuses ?? [],
-				// `ask_first` cannot tell unjudged gates from none tripped, so a run that judged none is stored as unreplayable.
-				diff_digest: (reviewed?.askFirst && reviewed.diffDigest) ?? null,
-				rules_digest: (reviewed?.askFirst && reviewed.rulesDigest) ?? null,
-				ask_first: reviewed?.askFirst ?? [],
-				sender: sender.githubId,
-				seats,
-				review_order: ordered ? (r.order ?? null) : null,
+		const seats = r.rounds
+			.filter((round) => round.seat !== "shadow")
+			.map(({ seat, harness, session, round, score, findings }) => {
+				const turn = roundKey({ repository: r.repository, number, harness, session, round });
+				const open = findings.flatMap((f, i) =>
+					f.severity === "low" || refuted.has(`${turn}:${i + 1}`) ? [] : [i + 1],
+				);
+				return {
+					seat,
+					harness,
+					session,
+					round,
+					score,
+					open_findings: open,
+					open_high_findings: open.filter((n) => findings[n - 1]!.severity === "high"),
+				};
 			});
-		}
+		rows.verified_review_runs!.push({
+			...attempt,
+			propagated: r.decisions?.length === 0,
+			covered_statuses: r.coveredStatuses ?? [],
+			// `ask_first` cannot tell unjudged gates from none tripped, so a run that judged none is stored as unreplayable.
+			diff_digest: (reviewed?.askFirst && reviewed.diffDigest) ?? null,
+			rules_digest: (reviewed?.askFirst && reviewed.rulesDigest) ?? null,
+			ask_first: reviewed?.askFirst ?? [],
+			sender: sender.githubId,
+			seats,
+			review_order: ordered ? (r.order ?? null) : null,
+		});
 		for (const round of r.rounds) {
 			const key = {
 				repository: r.repository,
@@ -184,7 +170,7 @@ export function reviews(
 			});
 			// Only an advisor acceptance preserves the original review's order.
 			// Keyed by GitHub user ID, as the Worker's posts name their sender, so one round never has two owners.
-			if (r.order !== undefined && ordered && sender.githubId !== null)
+			if (r.order !== undefined && ordered)
 				rows.review_round_orders!.push({
 					...key,
 					seat: round.seat,
@@ -206,6 +192,7 @@ export function reviews(
 						severity: f.severity,
 						title: f.title,
 						body: f.body ?? null,
+						push_verified: true,
 					});
 				});
 		}
@@ -238,6 +225,7 @@ export function reviews(
 				// Named as a dispute's `roundId` names its round, which v_dispute_rulings follows it by.
 				carried_round: to ? `${to.harness}:${to.session}:${u16(to.round, "a carrier's round")}` : null,
 				carried_finding: to ? u16(to.finding, "a carrier's finding") : null,
+				push_verified: true,
 			});
 		} else
 			rows.finding_outcomes!.push({
@@ -246,6 +234,7 @@ export function reviews(
 				named_at: namedAt,
 				outcome: o.outcome,
 				reason: o.reason,
+				push_verified: true,
 			});
 	}
 	return rows;

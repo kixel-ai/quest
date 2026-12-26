@@ -44,6 +44,7 @@ beforeAll(async () => {
 				db: clickhouse.db,
 				tokens: ingestTokens(["one", "two", "other"].map((host) => `dev:1@${host}=${digest(host)}`).join(",")),
 				queueSenders: queueSenders("dev@one, dev@two"),
+				canPush: async () => true,
 				oidc: null,
 				now: () => now,
 			},

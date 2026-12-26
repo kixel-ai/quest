@@ -173,7 +173,7 @@ export async function startQuest(
 		throw new Error(
 			`claimed ${path}${url === null ? "" : ` at ${url}`}, but no checkout is on ${branch}: ${message}\n` +
 				`The claim is this session's. Fix that, then continue with git fetch ${remote} ${branch} and git worktree add <directory> ${branch}, ` +
-				`or give it up with ${releasing(path, remote, into)}${url === null ? "" : `. Once this session ends, another takes it with quest iterate ${url} --takeover-ended`}`,
+				`or give it up with ${releasing(path, remote, into)}${url === null ? "" : `. Once this session ends, another takes it with quest pr hold ${url} --takeover=ended`}`,
 		);
 	}
 	return { ...standing, worktree };
@@ -464,7 +464,7 @@ function checkout(root: string, branch: string, sha: string, warn: (message: str
 
 /** The command that releases the claim on `path` from where it was made. */
 function releasing(path: string, remote: string, into: string | null): string {
-	return `quest start --release ${path}${remote === "origin" ? "" : ` --remote ${remote}`}${into === null ? "" : ` --base ${into}`}`;
+	return `quest start --abort ${path}${remote === "origin" ? "" : ` --remote ${remote}`}${into === null ? "" : ` --base ${into}`}`;
 }
 
 /** Open the draft PR, then keep it only if it is the earliest open PR on the branch. */
@@ -582,7 +582,7 @@ interface Released {
  * first puts that work back on its `parked/*` branch. A branch already gone, as when an earlier release stopped
  * halfway, leaves only the PR to close.
  */
-export async function releaseQuest(
+export async function abortQuest(
 	root: string,
 	path: string,
 	remote: string,
