@@ -1,12 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import dated from "../assets/prices/dated.json";
 import type { HarnessName } from "../src/review/harness";
 import { type Model, REVIEWS, WRITERS } from "../src/review/models";
+import { digest } from "../src/sys/user-config";
 import { catalogDigest, catalogFile } from "../src/telemetry/prices";
+import { packed } from "../src/telemetry/prices-packed";
 import { tempDir } from "./fixture";
 
 /** The parts of the catalog that price a model, by provider and then model. */
@@ -54,8 +56,22 @@ test("a dated rate holds until it ends, then the catalog's own does, under anoth
 		[0.75, 1.5],
 	]);
 	expect(catalogDigest(end - 1)).not.toBe(catalogDigest(end));
-	// Past every dated rate, the file holds exactly the shipped catalog.
-	expect(read(catalogFile(env, Math.max(...dated.map(({ until }) => Date.parse(until)))))).toEqual(shipped());
+	// Past every dated rate, only the observed ACP label may differ from the shipped catalog.
+	const expected = shipped();
+	const google = expected.google!.models;
+	google["gemini-4-hydrogen-tiered"] ??= google["gemini-4-hydrogen"]!;
+	expect(read(catalogFile(env, Math.max(...dated.map(({ until }) => Date.parse(until)))))).toEqual(expected);
+});
+
+test("a pre-alias cache cannot hide Antigravity's Hydrogen rate or suppress repricing", () => {
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const dir = join(env.XDG_CACHE_HOME, "quest", "prices");
+	mkdirSync(dir, { recursive: true });
+	const oldDigest = digest(JSON.stringify([packed.digest, dated]));
+	writeFileSync(join(dir, `${oldDigest}.json`), JSON.stringify(shipped()));
+	expect(catalogDigest(0)).not.toBe(oldDigest);
+	const models = read(catalogFile(env, 0)).google!.models;
+	expect(models["gemini-4-hydrogen-tiered"]!.cost).toEqual(models["gemini-4-hydrogen"]!.cost);
 });
 
 test("the catalog is written once and leaves no draft", () => {
