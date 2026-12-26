@@ -7,7 +7,8 @@ export const GITHUB_READ_TOKEN = "/ingest/github-token";
 
 /**
  * The optional {@link GITHUB_READ_TOKEN} query parameter holding the hex SHA-256 of a token GitHub answered with 401,
- * so the server mints anew rather than serve that token again.
+ * so the server mints anew rather than serve that token again. It serves a token minted for that reason again until 30
+ * seconds later, when another rejection may replace it.
  */
 export const GITHUB_READ_TOKEN_REJECTED = "rejected";
 
