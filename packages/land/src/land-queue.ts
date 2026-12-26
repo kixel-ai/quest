@@ -1070,18 +1070,23 @@ class Queue {
 		reason: Exclude<DropReason, "merge_conflict">,
 		jobs: (FailedJob & { log: string })[],
 		detail = "",
+		preserve: Member[] = [],
 	): Promise<void> {
 		const active = this.candidate()!;
-		const suspects = new Map(this.data.suspects.map((suspect) => [suspect.number, suspect]));
-		for (const { entry } of active.members)
-			suspects.set(entry.number, { number: entry.number, enabledAt: entry.enabledAt });
-		this.data.suspects = [...suspects.values()];
 		if (active.members.length === 1) {
+			const suspects = new Map(this.data.suspects.map((suspect) => [suspect.number, suspect]));
+			for (const { entry } of preserve)
+				suspects.set(entry.number, { number: entry.number, enabledAt: entry.enabledAt });
+			this.data.suspects = [...suspects.values()];
 			await this.clear(this.branch);
 			this.data[this.slot] = undefined;
 			const [{ entry, pick }] = active.members;
 			return this.drop(entry, pick, active.base, reason, jobs, detail);
 		}
+		this.data.suspects = [...active.members, ...preserve].map(({ entry }) => ({
+			number: entry.number,
+			enabledAt: entry.enabledAt,
+		}));
 		if (
 			reason === "failed_checks" &&
 			!active.infraRetried &&
@@ -1826,7 +1831,8 @@ export async function ownPass(
 		}
 		if (!silent && elapsed >= queue.timeout * 60_000) {
 			const jobs = await failingJobs(github, own.name, status.runs, true);
-			await own.inSlot(slot, async () => own.fail("checks_timed_out", jobs));
+			const preserve = slot === "active" ? (own.data.secondary?.members ?? []) : (own.data.active?.members ?? []);
+			await own.inSlot(slot, async () => own.fail("checks_timed_out", jobs, "", preserve));
 			return "failed";
 		}
 		const waits = `, waiting on ${status.pending.map((name) => `\`${name}\``).join(", ")}`;
@@ -1903,6 +1909,12 @@ export async function ownPass(
 							{ slot: "active" as const, candidate: active, status: primaryStatus },
 							{ slot: "secondary" as const, candidate: secondary, status: secondaryStatus },
 						];
+						own.data.suspects = failed
+							.flatMap(({ candidate }) => candidate.members)
+							.map(({ entry }) => ({
+								number: entry.number,
+								enabledAt: entry.enabledAt,
+							}));
 						const jobs = new Map<"active" | "secondary", (FailedJob & { log: string })[]>();
 						for (const { slot, status } of failed)
 							jobs.set(slot, await failingJobs(github, own.name, status.runs, false));
@@ -1913,14 +1925,26 @@ export async function ownPass(
 								!candidate.infraRetried &&
 								(runnerFailure(failedJobs) || runnerShutdown(failedJobs) || transientInfraFailure(failedJobs))
 							) {
-								await own.inSlot(slot, async () => own.fail("failed_checks", failedJobs));
+								await own.inSlot(slot, async () =>
+									own.fail(
+										"failed_checks",
+										failedJobs,
+										"",
+										failed.find(({ slot: other }) => other !== slot)!.candidate.members,
+									),
+								);
 								retried.add(slot);
 							}
 						}
 						for (const { slot } of failed.filter(({ candidate }) => candidate.members.length === 1)) {
 							const failedJobs = jobs.get(slot)!;
 							await own.inSlot(slot, async () =>
-								own.fail("failed_checks", failedJobs, "Failing required checks on a one-pick candidate."),
+								own.fail(
+									"failed_checks",
+									failedJobs,
+									"Failing required checks on a one-pick candidate.",
+									failed.find(({ slot: other }) => other !== slot)!.candidate.members,
+								),
 							);
 						}
 						const split = failed.filter(({ slot, candidate }) => candidate.members.length > 1 && !retried.has(slot));
@@ -1946,7 +1970,12 @@ export async function ownPass(
 						const failedStatus = primaryFailed ? primaryStatus : secondaryStatus;
 						const jobs = await failingJobs(github, own.name, failedStatus.runs, false);
 						await own.inSlot(failedSlot, async () =>
-							own.fail("failed_checks", jobs, `Failing required checks: ${failedStatus.failing.join(", ")}.`),
+							own.fail(
+								"failed_checks",
+								jobs,
+								`Failing required checks: ${failedStatus.failing.join(", ")}.`,
+								(primaryFailed ? secondary : active).members,
+							),
 						);
 						again = true;
 					} else if (primaryFailed !== secondaryFailed && primaryDone && secondaryDone) {
