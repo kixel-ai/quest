@@ -1,7 +1,6 @@
 // `quest review`: have the models a size seats review the committed branch.
 
 import { readFileSync } from "node:fs";
-import { InputError } from "@kixel-ai/quest-core/errors";
 import { SIZES, type Size } from "@kixel-ai/quest-protocol/constants";
 import { Option } from "commander";
 import { REVIEW_HARNESSES, type ReviewHarness } from "../review/harness";
@@ -11,21 +10,9 @@ import type { Fork } from "../telemetry/sessions";
 import { effortLevel } from "./arguments";
 import { type Cli, DOCS, JsonOption, UsageError } from "./cli";
 
-/** quest review's exit code for `error`: 2 for a usage error, 3 when no reviewer could run, else 1. */
-async function reviewFailure({ out, warn }: Cli, error: unknown): Promise<number> {
-	const { ReviewerUnavailableError, ReviewInputError, ReviewOutageError } = await import("../review/errors");
-	const outage = error instanceof ReviewerUnavailableError || error instanceof ReviewOutageError;
-	if (error instanceof ReviewInputError || error instanceof InputError || outage) {
-		out.stderr(`error: ${error.message}\n`);
-		return outage ? 3 : 2;
-	}
-	warn(error instanceof Error ? error.message : String(error));
-	return 1;
-}
-
 /** Register `quest review`. */
 export function registerReview(cli: Cli): void {
-	const { flushRecords, forge, out, outcome, postingDeps, print, printJson, program, root, warn } = cli;
+	const { asJson, fail, flushRecords, forge, out, postingDeps, print, printJson, program, root, settle, warn } = cli;
 	program
 		.command("review")
 		.summary("Have the models its size seats review the committed branch, read-only")
@@ -125,21 +112,15 @@ export function registerReview(cli: Cli): void {
 					if (Object.entries(options).some(([name, value]) => value !== undefined && !read.includes(name)))
 						throw new UsageError("--reviewers runs no reviewer, so it takes only --json");
 					const { readiness, reviewerEntries, reviewersOutput } = await import("../review/host");
-					outcome.pending = readiness(process.env, out.transport).then(
-						(harnesses) => {
-							const reviewers = reviewerEntries();
-							if (options.json) printJson(reviewersOutput, { reviewers, harnesses });
-							else {
-								for (const e of reviewers) print(`reviewer ${e.harness} ${e.model} ${e.effort}`);
-								for (const h of harnesses)
-									print(
-										`harness ${h.harness} ${h.state}${h.state === "ready" ? "" : ` ${h.error.replace(/\s+/g, " ").trim()}`}`,
-									);
-							}
-							return 0;
-						},
-						(error) => reviewFailure(cli, error),
-					);
+					settle(readiness(process.env, out.transport), (harnesses) => {
+						const reviewers = reviewerEntries();
+						if (options.json) return printJson(reviewersOutput, { reviewers, harnesses });
+						for (const e of reviewers) print(`reviewer ${e.harness} ${e.model} ${e.effort}`);
+						for (const h of harnesses)
+							print(
+								`harness ${h.harness} ${h.state}${h.state === "ready" ? "" : ` ${h.error.replace(/\s+/g, " ").trim()}`}`,
+							);
+					});
 					return;
 				}
 				const { OWN_REVIEW, runsFromCheckout, runsFromHead } = await import("../ci/own-build");
@@ -246,7 +227,11 @@ export function registerReview(cli: Cli): void {
 					);
 					return { reviewed, own, github };
 				};
-				outcome.pending = run().then(
+				settle(
+					run().catch((error: unknown) => {
+						queueStarted(null);
+						throw error;
+					}),
 					async (ran) => {
 						if ("covered" in ran) {
 							const next = `next done: no round ran, since ${ran.covered}`;
@@ -327,16 +312,23 @@ export function registerReview(cli: Cli): void {
 								);
 							print(next);
 						}
-						if (failure === undefined)
-							return (status !== undefined && "refused" in status) || (accepted && !attested) ? 1 : 0;
-						warn(
-							`the round finished, but recording it failed: ${failure instanceof Error ? failure.message : String(failure)}`,
-						);
+						if (failure !== undefined)
+							return fail(
+								new Error(
+									`the round finished, but recording it failed: ${failure instanceof Error ? failure.message : String(failure)}`,
+									{ cause: failure },
+								),
+								"stdout has the finished round, which is saved but not recorded on the PR",
+							);
+						const refused = status !== undefined && "refused" in status ? status.refused : undefined;
+						if (refused === undefined && (!accepted || attested)) return 0;
+						// Plain output's record line already says so.
+						if (asJson())
+							await fail(
+								new Error(refused === undefined ? next : `the review status was refused: ${refused}`),
+								"stdout has the finished round",
+							);
 						return 1;
-					},
-					(error) => {
-						queueStarted(null);
-						return reviewFailure(cli, error);
 					},
 				);
 			},

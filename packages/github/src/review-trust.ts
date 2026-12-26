@@ -9,6 +9,7 @@ import { ASK_FIRST_GATES, type AskFirst } from "@kixel-ai/quest-core/reviews";
 import { eachPull } from "./batch";
 import {
 	array,
+	ChangedWhileReading,
 	GitHubDeadline,
 	type GitHubReader,
 	type ObjectValue,
@@ -129,7 +130,7 @@ export function boundComments(comments: WriterComment[], budget = WRITER_COMMENT
  */
 export async function writerComments(github: GitHubReader, pr: PullRequest): Promise<WriterComment[]> {
 	const activity = (await readActivity(github, pr, [pr.number])).get(pr.number)!;
-	if (activity.moved) throw new Error(`the head of PR #${pr.number} changed while it was read; retry`);
+	if (activity.moved) throw new ChangedWhileReading(`the head of PR #${pr.number} changed while it was read; retry`);
 	const actors = [
 		...activity.comments.map((row) => ({ actor: row.author, association: row.authorAssociation })),
 		...activity.reviews.map((row) => ({ actor: row.author, association: row.authorAssociation })),

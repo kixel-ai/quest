@@ -61,7 +61,7 @@ async function run(dir: string, env: NodeJS.ProcessEnv = {}, options: Partial<Te
 			os: [nativeOs()],
 			failFast: false,
 			phases: false,
-			query: false,
+			json: false,
 			report: undefined,
 			cache: false,
 			...options,

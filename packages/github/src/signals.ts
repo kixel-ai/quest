@@ -3,7 +3,16 @@
 // nothing has answered. An optional reviewer's findings, such as CodeRabbit's on a base that requires none of its
 // checks, are suggestions and hold nothing.
 import type { Repository, Signal } from "@kixel-ai/quest-core/forge";
-import { array, type GitHubReader, type ObjectValue, object, type Requirements, requirements, string } from "./client";
+import {
+	array,
+	ChangedWhileReading,
+	type GitHubReader,
+	type ObjectValue,
+	object,
+	type Requirements,
+	requirements,
+	string,
+} from "./client";
 import { type Activity, bodyFindings, isBot, login, readActivity, reviewerOf } from "./online-review";
 import { permission } from "./permission";
 
@@ -435,7 +444,7 @@ export async function readSignals(
 ): Promise<Map<number, { head: string; signals: Signal[] }>> {
 	const pulls = await readActivity(client, repository, numbers);
 	for (const [number, pull] of pulls)
-		if (pull.moved) throw new Error(`the head of PR #${number} changed while it was read; retry`);
+		if (pull.moved) throw new ChangedWhileReading(`the head of PR #${number} changed while it was read; retry`);
 	const actors = [...pulls.values()].flatMap((pull) => [
 		...pull.reviews.map((review) => ({ actor: review.author, association: review.authorAssociation })),
 		...pull.comments.map((comment) => ({ actor: comment.author, association: comment.authorAssociation })),

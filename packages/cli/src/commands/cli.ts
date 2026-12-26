@@ -2,14 +2,14 @@
 // command's module, so they import statically only what help and argument parsing need; an action imports the rest.
 
 import { createInterface } from "node:readline";
-import { InputError, Refusal } from "@kixel-ai/quest-core/errors";
-import type { Schema } from "@kixel-ai/quest-protocol/schema";
+import type { Infer, Schema } from "@kixel-ai/quest-protocol/schema";
 import { Command, Option } from "commander";
 import { description } from "../../package.json";
 import type { Transport } from "../review/process";
 import { version } from "../sys/version";
 import { startFlush } from "../telemetry/start-flush";
-import { nonEmpty } from "./arguments";
+import { argumentBoundary, nonEmpty } from "./arguments";
+import type { errorOutput } from "./failure";
 import type { Forge } from "./forge";
 
 /** Where the command writes; the process streams, or a buffer under test. */
@@ -87,8 +87,10 @@ export function createCli(argv: string[], out: Output) {
 	const printJson = <T>(_output: Schema<T>, value: Immutable<T>): void => print(JSON.stringify(value));
 	/** What each invocation that prints JSON without a `--json` prints, by its words after `quest`, for `quest schema` to load. */
 	const outputs = new Map<string, JsonOption<unknown>["output"]>();
+	/** Whether the JSON error object is out: it is stderr's last line, so reads still running warn no more. */
+	let reported = false;
 	const warn = (line: string): void => {
-		out.stderr(`quest: ${line}\n`);
+		if (!reported) out.stderr(`quest: ${line}\n`);
 	};
 	// Only the installed CLI starts a flush of itself; under test nothing runs one.
 	const flushRecords = (): void => {
@@ -124,7 +126,44 @@ export function createCli(argv: string[], out: Output) {
 		.configureOutput({ writeOut: out.stdout, writeErr: out.stderr })
 		.configureHelp({ showGlobalOptions: true })
 		.addHelpText("after", "\nReference: https://github.com/kixel-ai/quest#reference")
+		.configureOutput({
+			// A `--json` command reports it as the error object instead.
+			outputError: (text, write) => {
+				if (!asJson()) write(text);
+			},
+		})
 		.exitOverride();
+	let running: Command | undefined;
+	program.hook("preAction", (_program, action) => {
+		running = action;
+	});
+	/** Whether the command prints JSON: as it parsed, or as `argv` asks when it did not parse. */
+	const asJson = (): boolean => {
+		if (running !== undefined) return running.opts<{ json?: boolean }>().json === true;
+		const given = argumentBoundary(argv);
+		const end = given.indexOf("--");
+		const words = end < 0 ? given : given.slice(0, end);
+		let named: Command = program;
+		for (const word of words) named = named.commands.find((command) => command.name() === word) ?? named;
+		// `quest records route --json <entry>` reads an entry rather than printing one.
+		return words.includes("--json") && !named.options.some((option) => option.long === "--json" && option.required);
+	};
+	/**
+	 * Report `error` on stderr, as one JSON line under `--json`, and return the exit code it leaves: 2 for bad usage or
+	 * input, 3 for a refusal or a wait that ran out, and 1 for any other failure. `partial` says what stands despite it.
+	 */
+	const fail = async (error: unknown, partial?: string): Promise<number> => {
+		const { describeFailure, failureLines } = await import("./failure");
+		const { exit, failure } = describeFailure(error);
+		if (asJson()) {
+			const envelope: Infer<typeof errorOutput> = {
+				error: { ...failure, ...(partial !== undefined && { partialState: partial }) },
+			};
+			out.stderr(`${JSON.stringify(envelope)}\n`);
+			reported = true;
+		} else for (const line of failureLines(error)) out.stderr(`${line}\n`);
+		return exit;
+	};
 	const root = () => program.opts<{ root: string }>().root;
 
 	let clients: Promise<Forge> | undefined;
@@ -132,16 +171,10 @@ export function createCli(argv: string[], out: Output) {
 	const forge = (): Promise<Forge> =>
 		(clients ??= import("./forge").then(({ createForge }) => createForge({ postingDeps, root, warn })));
 
-	/** A claim command's outcome: 0 when done, 3 when refused, and 1 for any other failure. */
+	/** Leave the code `done` returns, 0 by default, or the one {@link fail} gives for what `work` or `done` throws. */
 	// biome-ignore lint/suspicious/noConfusingVoidType: callers may pass a callback that returns nothing
 	const settle = <T>(work: Promise<T>, done: (result: T) => number | void | Promise<number | void>) => {
-		outcome.pending = work.then(
-			async (result) => (await done(result)) ?? 0,
-			(error: unknown) => {
-				warn(error instanceof Error ? error.message : String(error));
-				return error instanceof Refusal ? 3 : error instanceof InputError ? 2 : 1;
-			},
-		);
+		outcome.pending = work.then(async (result) => (await done(result)) ?? 0).catch((error: unknown) => fail(error));
 	};
 
 	return {
@@ -154,6 +187,8 @@ export function createCli(argv: string[], out: Output) {
 		printJson,
 		outputs,
 		warn,
+		fail,
+		asJson,
 		settle,
 		flushRecords,
 		withQuestions,

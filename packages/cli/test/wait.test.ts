@@ -1,14 +1,17 @@
-import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InputError } from "@kixel-ai/quest-core/forge";
 import { reading } from "@kixel-ai/quest-github/client";
 import { pin } from "@kixel-ai/quest-github/land";
+import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { main } from "../src/main";
 import { resolvePulls } from "../src/pr/claims";
 import { parsePull } from "../src/pr/github";
+import * as waiting from "../src/pr/wait";
 import { LAND_POLL, WaitTimeout, waitForDecisions, waitForLanding } from "../src/pr/wait";
+import { tempDir } from "./fixture";
 import {
 	A,
 	B,
@@ -31,6 +34,11 @@ import {
 	timeline,
 	waitOn,
 } from "./wait-fakes";
+
+afterEach(() => {
+	mock.restore();
+	unstubAllEnvs();
+});
 
 test("default point includes reviews already submitted on the current head and uses the fork's push time", async () => {
 	const fixture = setup([pull(), response([pushed()]), response([committed(A), reviewed()])]);
@@ -511,7 +519,9 @@ test("a merge into the branch after the point is reported as its new commit, not
 
 test("a branch update that is not a move never resolves the point", async () => {
 	const fixture = setup([pull(), response([pushed(), pushed(B, POINT, "branch_deletion")])]);
-	await expect(waitOn(pr, { since: B }, fixture.deps)).rejects.toThrow("cannot resolve push time");
+	await expect(waitOn(pr, { since: B }, fixture.deps)).rejects.toThrow(
+		new InputError(`cannot resolve push time for ${B}; pass a timestamp with --since`),
+	);
 });
 
 test("SHA lookup paginates repository activity", async () => {
@@ -1401,6 +1411,33 @@ test("quest wait rejects multiple PRs without --land and --since with --land", a
 	const withSince = await run(["wait", "--decisions", "--since", POINT]);
 	expect(withSince.code).toBe(2);
 	expect(withSince.err).toContain("--since");
+});
+
+test("quest wait keeps its exit code, warning, when its log cannot be written", async () => {
+	const state = join(tempDir(), "file");
+	writeFileSync(state, "");
+	stubEnv("XDG_STATE_HOME", state);
+	stubEnv("CLAUDE_CODE_SESSION_ID", "session");
+	stubEnv("GH_TOKEN", "token");
+	const run = async (watch: () => Promise<string[]>) => {
+		spyOn(waiting, "waitForActivity").mockImplementation(watch);
+		let [stdout, stderr] = ["", ""];
+		const code = await main(["wait", "https://github.com/example/project/pull/1"], {
+			stdout: (text) => (stdout += text),
+			stderr: (text) => (stderr += text),
+		});
+		return { code, stdout, stderr };
+	};
+	const line = `${POINT} merged me https://github.com/example/project/pull/1 q1.x`;
+	const done = await run(async () => [line]);
+	expect(done).toMatchObject({ code: 0, stdout: `${line}\n` });
+	expect(done.stderr).toContain("quest: cannot log the wait in");
+	const timeout = await run(async () => {
+		throw new WaitTimeout("q1.y");
+	});
+	expect(timeout).toMatchObject({ code: 3, stdout: "q1.y\n" });
+	expect(timeout.stderr).toContain("quest: cannot log the wait in");
+	expect(timeout.stderr).toContain("quest: timed out waiting for pull request activity\n");
 });
 
 test("waitForDecisions resolves on abort and times out cleanly with no cursor", async () => {

@@ -7,7 +7,7 @@ import { type Cli, DOCS } from "./cli";
 
 /** Register `quest cache`. */
 export function registerCache(cli: Cli): void {
-	const { out, outcome, print, program, root, settle, warn } = cli;
+	const { out, print, program, root, settle, warn } = cli;
 	const cache = program.command("cache").summary("Serve task results or publish to Kixel Quest's Nix binary cache");
 	cache
 		.command("serve")
@@ -48,25 +48,21 @@ export function registerCache(cli: Cli): void {
 		)
 		.action(async (paths: string[]) => {
 			const { push, realNix } = await import("../ci/cache-push");
-			outcome.pending = push(
-				root(),
-				{
-					env: process.env,
-					stderr: out.stderr,
-					fetch: (url, init) => fetch(url, init),
-					sleep: async (ms, signal) => void (await sleep(ms, undefined, { signal })),
-					now: Date.now,
-					nix: realNix,
-				},
-				paths,
-			).then(
+			settle(
+				push(
+					root(),
+					{
+						env: process.env,
+						stderr: out.stderr,
+						fetch: (url, init) => fetch(url, init),
+						sleep: async (ms, signal) => void (await sleep(ms, undefined, { signal })),
+						now: Date.now,
+						nix: realNix,
+					},
+					paths,
+				),
 				(roots) => {
 					for (const path of roots) print(path);
-					return 0;
-				},
-				(error: unknown) => {
-					warn(error instanceof Error ? error.message : String(error));
-					return 1;
 				},
 			);
 		});

@@ -52,9 +52,9 @@ export function registerWaiting(cli: Cli): void {
 				const { checkedWaiting, evidenceColumn } = await import("../pr/liveness");
 				const { checkout } = await import("../quest/tree");
 				const { today, treeHelpers } = await import("./tree");
-				const { valid } = treeHelpers(cli);
+				const { validate } = treeHelpers(cli);
 				const tree = checkout(root(), warn);
-				if (!valid(tree)) return;
+				validate(tree);
 				const { claimDependencies } = await forge();
 				const deps = claimDependencies();
 				const output = await waitingOutput();

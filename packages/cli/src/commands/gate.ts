@@ -8,7 +8,7 @@ import { type Cli, DOCS, UsageError } from "./cli";
 
 /** Register `quest gate`. */
 export function registerGate(cli: Cli): void {
-	const { argv, outcome, outputs, printJson, program, settle, warn } = cli;
+	const { argv, outputs, printJson, program, settle, warn } = cli;
 	const probeOutput = async () => (await import("../ci/probe")).hostProbeOutput;
 	outputs.set("gate status", probeOutput);
 	outputs.set("gate admit --probe", probeOutput);
@@ -78,27 +78,26 @@ export function registerGate(cli: Cli): void {
 					const { cancelled, interrupts } = await import("../sys/interrupt");
 					const deps = processAdmission(process.env, warn);
 					const cancel = interrupts();
-					outcome.pending = admission
-						.admit(deps, cancel.signal, { tryOnly: options.try })
-						.then(
-							(admitted) => (admitted ? 0 : 3),
-							(error: unknown) => {
-								if (cancel.signal.aborted) return cancelled(cancel.signal);
-								warn(error instanceof Error ? error.message : String(error));
-								return 1;
-							},
-						)
-						.finally(cancel.close);
+					settle(
+						admission
+							.admit(deps, cancel.signal, { tryOnly: options.try })
+							.then(
+								(admitted) => (admitted ? 0 : 3),
+								(error: unknown) => {
+									if (cancel.signal.aborted) return cancelled(cancel.signal);
+									throw error;
+								},
+							)
+							.finally(cancel.close),
+						(code) => code,
+					);
 					return;
 				}
 				if (options.probe) throw new UsageError("--probe requires gate admit");
 				if (options.try) throw new UsageError("--try requires gate admit");
 				if (options.rank !== undefined) throw new UsageError("--rank requires gate admit");
 				const { gate } = await import("../ci/gate");
-				outcome.pending = gate([command, ...args], options).catch((error: unknown) => {
-					warn(error instanceof Error ? error.message : String(error));
-					return 1;
-				});
+				settle(gate([command, ...args], options), (code) => code);
 			},
 		);
 }

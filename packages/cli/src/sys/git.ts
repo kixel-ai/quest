@@ -68,6 +68,14 @@ export interface GitResult {
 }
 
 /**
+ * Whether Git failed to reach GitHub, or was failed by it, rather than being refused.
+ */
+export const unreachable = ({ stderr }: Pick<GitResult, "stderr">): boolean =>
+	/Internal Server Error|returned error: (?:429|5\d\d)|HTTP (?:429|5\d\d)|Could not resolve host|Failed to connect|Couldn't connect|Connection (?:reset|refused|timed out|was reset)|Operation timed out|unexpected disconnect|early EOF|RPC failed|remote end hung up/i.test(
+		stderr,
+	);
+
+/**
  * Git run in the repository at `root`, without prompting, returning its output without trailing newlines, or with
  * `allowFailure` its {@link GitResult}. A `config --get` lookup that matches nothing is empty rather than an error.
  */

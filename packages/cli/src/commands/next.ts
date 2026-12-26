@@ -3,7 +3,7 @@
 import { s } from "@kixel-ai/quest-protocol/schema";
 import { Option } from "commander";
 import { hostList, instant } from "./arguments";
-import { type Cli, DOCS, JsonOption, UsageError } from "./cli";
+import { type Cli, DOCS, JsonOption, PR_ARGUMENT, UsageError } from "./cli";
 
 /** What `quest next --json` prints: each action, ranked. */
 const nextOutput = async () =>
@@ -11,14 +11,16 @@ const nextOutput = async () =>
 
 /** Register `quest next`. */
 export function registerNext(cli: Cli): void {
-	const { forge, print, printJson, program, root, settle, warn } = cli;
+	const { fail, forge, print, printJson, program, root, settle, warn } = cli;
 	program
 		.command("next")
-		.summary("Sort every open PR, ready quest, and wait into ranked next actions")
+		.summary("Sort every open PR, ready quest, and wait, or the PRs given, into ranked next actions")
 		.description(
 			"Sort the upstream's open PRs, ready quests, and waits into one action each: merge_candidate, " +
 				"dispatch_iterate, dispatch_review, ask_human, dispatch_start, or wait, in that order, PRs longest idle " +
 				"first. It reads live state and changes nothing.\n\n" +
+				"Given PRs of the upstream, it reads those alone, against the same quests, and lists only their actions, each " +
+				"with the PR's full quest status in --json. A PR no longer open gets none, as stderr says.\n\n" +
 				"Every action gives its reasons, and under judge each gate the command cannot decide, which you settle " +
 				"before acting: a merge_candidate passed only the mechanical gates.\n\n" +
 				"Prints action, PR or quest, reasons, and judge per line, tab-separated. --json adds to each " +
@@ -35,9 +37,10 @@ export function registerNext(cli: Cli): void {
 				"Stderr also says when this quest is older than the latest release.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 whatever it finds, 2 for invalid arguments, " +
 				"and 1 for other failures. When the default branch's quests are invalid, it reports why on stderr, prints the " +
-				"PRs alone, and exits 1.\n\n" +
+				"PRs alone, and exits 1; with --json stderr gives them as an error of category domain_finding.\n\n" +
 				`${DOCS}/pull-requests/next.md`,
 		)
+		.argument("[pr...]", `Sort only these: ${PR_ARGUMENT}`)
 		.addOption(new JsonOption(nextOutput, "Print a deterministic JSON array, or with --back an object"))
 		.option("--afk", "Mark each ask_human as one /quest-afk may decide or must hold for /quest-back")
 		.addOption(
@@ -54,15 +57,19 @@ export function registerNext(cli: Cli): void {
 		)
 		.option("--remote <name>", "Remote whose upstream to read", "origin")
 		.action(
-			async (options: {
-				json?: boolean;
-				afk?: boolean;
-				hosts?: string[];
-				back?: boolean;
-				since?: number;
-				remote: string;
-			}) => {
+			async (
+				values: string[],
+				options: {
+					json?: boolean;
+					afk?: boolean;
+					hosts?: string[];
+					back?: boolean;
+					since?: number;
+					remote: string;
+				},
+			) => {
 				if (options.since !== undefined && !options.back) throw new UsageError("--since needs --back");
+				if (options.back && values.length > 0) throw new UsageError("--back goes over every PR, so it takes none");
 				const { localHost } = await import("../ci/probe");
 				const { target } = await import("../pr/claims");
 				const { probeFleet, rankFleet } = await import("../pr/fleet");
@@ -70,9 +77,9 @@ export function registerNext(cli: Cli): void {
 				const { plan } = await import("../pr/next/plan");
 				const { nextLine } = await import("../pr/next/render");
 				const { staleRelease } = await import("../telemetry/release");
-				const { today, treeHelpers } = await import("./tree");
-				const { valid } = treeHelpers(cli);
-				const { claimDependencies } = await forge();
+				const { InvalidTree, today, treeHelpers } = await import("./tree");
+				const { validate } = treeHelpers(cli);
+				const { claimDependencies, pulls } = await forge();
 				const output = await nextOutput();
 				const { back, mergedAfk } = await import("../pr/back");
 				const deps = claimDependencies();
@@ -80,18 +87,25 @@ export function registerNext(cli: Cli): void {
 					(async () => {
 						const release = staleRelease(process.env, fetch);
 						const probing = options.hosts && probeFleet(options.hosts, process.env);
-						const at = await target(root(), options.remote, deps);
-						// An invalid tree starts nothing, but the PR that repairs it still has to land.
-						const sound = valid(at.tree);
+						const [at, only] = await Promise.all([target(root(), options.remote, deps), pulls(values)]);
+						// An invalid tree starts nothing, but the PR that repairs it still has to land, and a named PR keeps its quest.
+						let invalid: InstanceType<typeof InvalidTree> | null = null;
+						try {
+							validate(at.tree);
+						} catch (error) {
+							if (!(error instanceof InvalidTree)) throw error;
+							invalid = error;
+						}
 						const facts = await gather(
 							root(),
 							at.up,
-							{ base: at.base, branches: at.branches, docs: sound ? at.tree.docs : [] },
+							{ base: at.base, branches: at.branches, docs: invalid === null || values.length > 0 ? at.tree.docs : [] },
 							{
 								afk: options.afk ?? false,
 								today: today(),
 								now: Date.now(),
 								host: localHost(process.env),
+								only: values.length > 0 ? only : null,
 							},
 							{ ...deps, env: process.env, fetch },
 						);
@@ -104,14 +118,14 @@ export function registerNext(cli: Cli): void {
 							const undecided = facts.pulls
 								.filter(({ sweep, status }) => (status?.afkUnsure ?? sweep.afkUnsure ?? 0) > 0)
 								.map(({ sweep }) => sweep.url);
-							return { sound, actions: back(actions, new Set(undecided), merged) };
+							return { invalid, actions: back(actions, new Set(undecided), merged) };
 						}
-						if (probing === undefined) return { sound, actions };
+						if (probing === undefined) return { invalid, actions };
 						const probes = await probing;
 						for (const { host, error } of probes) if (error !== null) warn(`${host}: ${error}`);
-						return { sound, actions: rankFleet(actions, probes) };
+						return { invalid, actions: rankFleet(actions, probes) };
 					})(),
-					({ sound, actions }) => {
+					({ invalid, actions }) => {
 						if (options.json) printJson(output, actions);
 						else if (Array.isArray(actions)) for (const item of actions) print(nextLine(item));
 						else {
@@ -120,7 +134,13 @@ export function registerNext(cli: Cli): void {
 							for (const item of actions.blockers) print(`blocker\t${nextLine(item)}`);
 							for (const { pr, decisions } of actions.mergedAfk) print(`merged-afk\t${pr}\t${decisions.join(" | ")}`);
 						}
-						return sound ? 0 : 1;
+						if (invalid !== null)
+							return fail(
+								invalid,
+								options.back
+									? "stdout lists what the PRs hold, without the quests'"
+									: "stdout lists the PRs' actions, without the quests'",
+							);
 					},
 				);
 			},

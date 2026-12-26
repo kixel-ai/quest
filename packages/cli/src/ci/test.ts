@@ -17,6 +17,7 @@ import { availableParallelism } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { splitJunit } from "@kixel-ai/quest-core/ci-reports";
 import { HOST, type Host } from "@kixel-ai/quest-core/doc";
+import { InputError } from "@kixel-ai/quest-core/forge";
 import {
 	MANIFEST_FILE,
 	type ManifestTask,
@@ -117,7 +118,7 @@ export interface TestOptions {
 	 */
 	phases: boolean;
 	/** Print the picked tasks as JSON instead of running them. */
-	query: boolean;
+	json: boolean;
 	/** Print the hash of each part of this task's cache key instead of running anything; stands in for `only`. */
 	explainKey?: string;
 	/** The directory to copy each task's JUnit XML and metrics into, or undefined. */
@@ -317,8 +318,8 @@ function explainKey(name: string, key: { digest: string; material: KeyMaterial }
 	return lines.map((line) => `${name} ${line.join(" ")}\n`).join("");
 }
 
-/** What `quest test --query` prints: a GitHub Actions matrix with an entry per picked task and operating system. */
-export const queryOutput = s.object({
+/** What `quest test --json` prints: a GitHub Actions matrix with an entry per picked task and operating system. */
+export const testOutput = s.object({
 	include: s.array(
 		s.object({
 			task: s.string(),
@@ -334,26 +335,26 @@ export const queryOutput = s.object({
 	),
 });
 
-/** Run, or with `query` or `explainKey` print about, the tasks `options` picks, returning the exit status. */
+/** Run, or with `json` or `explainKey` print about, the tasks `options` picks, returning the exit status. */
 export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const explained = options.explainKey;
 	if (explained !== undefined) options = { ...options, only: [explained] };
-	if (!options.query) {
+	if (!options.json) {
 		const host = nativeOs();
 		const foreign = options.os.filter((os) => os !== host);
 		if (foreign.length > 0)
-			throw new Error(
-				`quest test executes only this host's (${host}) tasks, not ${foreign.map((os) => `${os}'s`).join(" or ")}; --query lists any operating system's`,
+			throw new InputError(
+				`quest test executes only this host's (${host}) tasks, not ${foreign.map((os) => `${os}'s`).join(" or ")}; --json lists any operating system's`,
 			);
 	}
 	const top = git(options.root, ["rev-parse", "--show-toplevel"]);
 	const manifest = readManifest(top);
 	for (const [name, scoped] of options.environment ?? []) {
 		const task = manifest.tasks.find((each) => each.name === name);
-		if (task === undefined) throw new Error(`--env ${name}: ${MANIFEST_FILE} declares no such test or setup step`);
+		if (task === undefined) throw new InputError(`--env ${name}: ${MANIFEST_FILE} declares no such test or setup step`);
 		for (const variable of scoped.keys()) {
 			const problem = variableProblem(task, variable);
-			if (problem !== null) throw new Error(`--env ${name}:${variable}: ${problem}`);
+			if (problem !== null) throw new InputError(`--env ${name}:${variable}: ${problem}`);
 		}
 	}
 	let base: string | null = null;
@@ -397,12 +398,13 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	});
 	const prerequisites = new Set(tasks.flatMap((task) => task.after));
 	if (options.units !== undefined) {
-		if (tasks.length === 0) throw new Error("explicit units need a workspace task");
+		if (tasks.length === 0) throw new InputError("explicit units need a workspace task");
 		for (const task of tasks) {
 			if (prerequisites.has(task.name)) {
 				if (options.only?.includes(task.name))
-					throw new Error(`cannot select units of ${task.name}: another requested task needs it in full`);
-			} else if (task.workspace === null) throw new Error(`cannot select units of ${task.name}: it has no workspace`);
+					throw new InputError(`cannot select units of ${task.name}: another requested task needs it in full`);
+			} else if (task.workspace === null)
+				throw new InputError(`cannot select units of ${task.name}: it has no workspace`);
 		}
 		if (options.units.size === 0) {
 			io.stderr("quest: no unit to run\n");
@@ -410,7 +412,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		}
 	}
 	for (const name of options.taskUnits?.keys() ?? []) {
-		const refuse = (why: string) => new Error(`cannot select units of ${name}: ${why}`);
+		const refuse = (why: string) => new InputError(`cannot select units of ${name}: ${why}`);
 		if (!manifest.tasks.some((task) => task.name === name))
 			throw refuse(`${MANIFEST_FILE} declares no test or setup step of that name`);
 		const task = tasks.find((each) => each.name === name);
@@ -418,9 +420,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		if (task.workspace === null) throw refuse("it has no workspace");
 		if (prerequisites.has(name)) throw refuse("another selected task needs it in full");
 	}
-	if (options.query) {
+	if (options.json) {
 		// Each operating system picks its own tasks, and what they run after.
-		const include = options.os.flatMap((os) => {
+		const include: Infer<typeof testOutput>["include"] = options.os.flatMap((os) => {
 			const here = (name: string) => manifest.tasks.some((task) => task.name === name && task.os.includes(os));
 			return pick([os], options.only?.filter(here) ?? null).map((task) => ({
 				task: task.name,
@@ -433,7 +435,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				caches: task.caches,
 			}));
 		});
-		io.stdout(`${JSON.stringify({ include } satisfies Infer<typeof queryOutput>)}\n`);
+		io.stdout(`${JSON.stringify({ include })}\n`);
 		return 0;
 	}
 	// An opted-in host's gate log names each run's task and context.
@@ -618,7 +620,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		if (explicit !== undefined) {
 			for (const name of explicit)
 				if (!members.some((member) => member.name === name))
-					throw new Error(`--unit ${name}: unknown or excluded unit of ${task.name}`);
+					throw new InputError(`--unit ${name}: unknown or excluded unit of ${task.name}`);
 			// Keep workspace order, since a Cargo selection has one batch key whatever order the caller used.
 			selected = members.filter((member) => explicit.has(member.name));
 		} else if (!prerequisites.has(task.name) && !reachedWhole(task)) {
@@ -879,7 +881,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			mkdirSync(report);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-			throw new Error(`--report ${options.report} already exists; name a new directory`);
+			throw new InputError(`--report ${options.report} already exists; name a new directory`);
 		}
 	}
 	// Each unit's environment: the caller's, or for a keyed unit only the variables its digest names or that carry

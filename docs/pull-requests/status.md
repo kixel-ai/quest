@@ -28,7 +28,7 @@ hold quest:active LE_example 2026-10-16T17:57:16.000Z https://api.github.com/rep
 ```
 
 Given several PRs, `quest status 128 131 140` prints each in order, each
-starting at its `url` line (`--json` prints one object per line), and reads
+starting at its `url` line (`--json` prints one array), and reads
 their holds, review statuses, signals, and base requirements in shared queries
 per repository, so it costs far less quota than a call per PR. Any failed read
 fails the whole call.
@@ -78,7 +78,7 @@ workflow a ruleset requires. Like `quest wait`, it reads an open PR's
 requirements from the base, matches a required check by name and, when the
 requirement names one, its app, as GitHub and `quest land` do, and leaves out
 `quest land`'s check, which no head carries. `--json` prints the
-same facts as one object, whose fields `quest schema status` prints. `reviewUnread` says why the clone could not check
+same facts as one array with an object per PR, whose fields `quest schema status` prints. `reviewUnread` says why the clone could not check
 the head's merges of the base, when that leaves the review `unknown`; `idleReason` is null and `locked` (a review
 checkpoint waits for the user) absent once closed; and `duplicates` is always empty, since quest v0.32.1 and older
 require it. Ownership uses the state commands' shared reader without changing labels, and event links match the opaque acquisition token against GitHub's event listing. Long lists are paged; reactions are the newest 100 per PR or review,

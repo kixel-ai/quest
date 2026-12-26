@@ -1,6 +1,7 @@
 // What the commands that read or edit the quest tree share. An action loads it, since it brings the tree's parser.
 
 import { ancestors, type Doc } from "@kixel-ai/quest-core/doc";
+import { InputError } from "@kixel-ai/quest-core/errors";
 import { type Blocker, blockers, label, lookup, renderBlocker } from "@kixel-ai/quest-core/ready";
 import { check, formatFinding } from "@kixel-ai/quest-core/rules";
 import { onMaintainer, standingWaits, waitLine, waits } from "@kixel-ai/quest-core/waiting";
@@ -8,6 +9,16 @@ import type { Report } from "../quest/move";
 import { type Snapshot, under } from "../quest/tree";
 import { withinRoot } from "./arguments";
 import type { Cli } from "./cli";
+
+/** `quest check` rejects the tree a command reads. */
+export class InvalidTree extends Error {
+	constructor(
+		/** Each finding, as `quest check` prints it. */
+		readonly findings: readonly string[],
+	) {
+		super(`quest check rejects the quest tree:\n${findings.join("\n")}`);
+	}
+}
 
 /** The local calendar date as `## Scheduled` writes it, `YYYY-MM-DD`. */
 export const today = () => {
@@ -38,7 +49,7 @@ export const report =
 
 /** What the quest commands read of the tree. */
 export function treeHelpers(cli: Cli) {
-	const { outcome, print, root, warn } = cli;
+	const { print, root, warn } = cli;
 	/** The quest document `path` names, as the tree writes it, as the shell completes it, or as a filesystem path. */
 	const locate = (docs: Doc[], path: string): Doc | null => {
 		const inside = withinRoot(root(), path);
@@ -48,16 +59,14 @@ export function treeHelpers(cli: Cli) {
 	/** Like `locate`, failing when `path` names no quest. */
 	const find = (docs: Doc[], path: string): Doc => {
 		const doc = locate(docs, path);
-		if (doc === null) throw new Error(`${path} is not a quest document under ${under(root(), "quest")}`);
+		if (doc === null) throw new InputError(`${path} is not a quest document under ${under(root(), "quest")}`);
 		return doc;
 	};
 
-	/** Whether the tree passes `quest check`; otherwise report its findings and fail. */
-	const valid = ({ docs, exists }: Snapshot): boolean => {
+	/** Fail with what `quest check` finds in the tree, if anything. */
+	const validate = ({ docs, exists }: Snapshot): void => {
 		const findings = check(docs, exists);
-		for (const finding of findings) warn(formatFinding(finding));
-		if (findings.length > 0) outcome.code = 1;
-		return findings.length === 0;
+		if (findings.length > 0) throw new InvalidTree(findings.map(formatFinding));
 	};
 
 	/** Print what blocks `doc`, its `## Waiting` items and its epics' included, with advice on stderr. */
@@ -84,5 +93,5 @@ export function treeHelpers(cli: Cli) {
 		}
 	};
 
-	return { locate, find, valid, explain };
+	return { locate, find, validate, explain };
 }

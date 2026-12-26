@@ -79,7 +79,7 @@ test("waiting lists the maintainer's items first, one per line, and says drafts 
 
 test("unblocked rejects a path that is not a quest", async () => {
 	const out = await Tree.baseline().run("unblocked", "nope.md");
-	expect(out.code).toBe(1);
+	expect(out.code).toBe(2);
 	expect(out.stderr).toMatch(/^quest: nope.md is not a quest document under .*\/quest\n$/);
 });
 

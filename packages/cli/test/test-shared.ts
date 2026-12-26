@@ -177,7 +177,7 @@ export async function runIn(
 			os: [nativeOs()],
 			failFast: false,
 			phases: true,
-			query: false,
+			json: false,
 			report: undefined,
 			// The cache's own tests turn it on, with a cache directory of their own.
 			cache: false,

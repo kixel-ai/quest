@@ -72,7 +72,21 @@ still names the stop, with `landing_stopped` or `manual_dequeue` to judge.
 
 When `quest check` fails on the default branch, `quest next` prints the findings
 to stderr, plans the PRs alone without their quests, and exits 1, so the PR that
-repairs the tree can still land.
+repairs the tree can still land. With `--json`, stdout still holds the array and
+stderr the findings as an [error object](failure.md) of category
+`domain_finding`.
+
+Name PRs to sort those alone, as `/quest-merge` does:
+
+```sh
+quest next 128 --json
+```
+
+Each gets the action the full run gives it, judged against the same default-branch
+quests, but nothing reads the other PRs, claims, or quests' waits, so it costs a few
+requests. `--json` adds each PR's `status`, the object `quest status --json` prints.
+A PR no longer open gets no action, as stderr says, and one outside the upstream is
+refused.
 
 `--json` prints an array of actions, whose fields `quest schema next` prints. `waits` holds the items as `quest waiting --check --json`
 prints them. `ask_human` adds `gates` (the quests a base wait stalls) and `afk`,

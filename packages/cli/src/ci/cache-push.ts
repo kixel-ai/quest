@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createZstdCompress } from "node:zlib";
-
+import { InputError } from "@kixel-ai/quest-core/forge";
 import { OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
 import { git } from "../sys/git";
 import { actionsToken, noTokenRequest, tokenRequest } from "../telemetry/actions-token";
@@ -457,7 +457,7 @@ function manifestOutputs(root: string): { top: string; outputs: string[] } {
 	const top = git(root, ["rev-parse", "--show-toplevel"]);
 	const outputs = rootManifest(top)?.repo.cache ?? [];
 	if (outputs.length === 0)
-		throw new Error(
+		throw new InputError(
 			"quest.toml's [repo] cache lists no flake outputs to publish, such as devShells.default or packages.default",
 		);
 	return { top, outputs };
@@ -499,7 +499,7 @@ async function buildOutputs(io: PushIO, top: string, outputs: string[], work: st
 export async function push(root: string, io: PushIO, paths: string[] = []): Promise<string[]> {
 	const bad = paths.filter((path) => !/^\/nix\/store\/[0-9a-z]{32}-[^/]+$/.test(path));
 	if (bad.length > 0)
-		throw new Error(`quest cache push takes only store paths, such as /nix/store/<hash>-<name>: ${bad.join(" ")}`);
+		throw new InputError(`quest cache push takes only store paths, such as /nix/store/<hash>-<name>: ${bad.join(" ")}`);
 	const manifest = paths.length > 0 ? null : manifestOutputs(root);
 	const token = await Token.open(io);
 	const cache = targetCache(token.claims);

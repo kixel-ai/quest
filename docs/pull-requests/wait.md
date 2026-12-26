@@ -131,5 +131,5 @@ reported. The wait polls once more 30 seconds before the timeout.
 
 In an agent session, where `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, or
 `ANTIGRAVITY_CONVERSATION_ID` is set, the wait is logged under `$XDG_STATE_HOME/quest/waits` for the session's
-[record](../telemetry/session-records.md). A log it cannot write exits 1 after
-printing the activity.
+[record](../telemetry/session-records.md). A log it cannot write only
+warns, keeping the exit code.

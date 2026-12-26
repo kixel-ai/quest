@@ -40,8 +40,8 @@ export function registerUnblocked(cli: Cli): void {
 				"quests.\n\n" +
 				"--unclaimed reads the upstream's default branch instead of the checkout and drops quests with a " +
 				"claim branch or open PR, listing each on stderr with how long ago its PR was active.\n\n" +
-				"Exits 0 whether or not a quest is blocked, 2 for invalid arguments, such as --json, --limit, or --unclaimed " +
-				"with a path, and 1 for other failures.\n\n" +
+				"Exits 0 whether or not a quest is blocked, 2 for a path that is no quest or other invalid arguments, such as " +
+				"--json, --limit, or --unclaimed with a path, and 1 when quest check fails or for other failures.\n\n" +
 				`${DOCS}/quest-log.md#prioritize-ready-work`,
 		)
 		.argument("[path]", "Quest to explain instead of ranking every ready quest")
@@ -62,7 +62,7 @@ export function registerUnblocked(cli: Cli): void {
 				const { gating, unblocked } = await import("@kixel-ai/quest-core/unblocked");
 				const { checkout, load, snapshot } = await import("../quest/tree");
 				const { today, treeHelpers } = await import("./tree");
-				const { explain, find, valid } = treeHelpers(cli);
+				const { explain, find, validate } = treeHelpers(cli);
 				if (path !== undefined) {
 					if (options.json || options.limit !== undefined || options.unclaimed) {
 						throw new UsageError("--json, --limit, and --unclaimed apply to the ranking; omit the path");
@@ -94,7 +94,8 @@ export function registerUnblocked(cli: Cli): void {
 				};
 				if (!options.unclaimed) {
 					const tree = checkout(root(), warn);
-					if (valid(tree)) show(unblocked(tree.docs, today()), tree.docs);
+					validate(tree);
+					show(unblocked(tree.docs, today()), tree.docs);
 					return;
 				}
 				// Readiness comes from the upstream default branch, so a stale checkout cannot offer
@@ -108,7 +109,7 @@ export function registerUnblocked(cli: Cli): void {
 						const up = await reach(root(), options.remote, deps);
 						const refs = up === null ? null : upstreamRefs(root(), up.git);
 						const tree = refs === null ? checkout(root(), warn) : snapshot(root(), refs.base, warn);
-						if (!valid(tree)) return null;
+						validate(tree);
 						const ranked = unblocked(tree.docs, today());
 						// A `--cleared` claim leaves its waits on the base until it lands, so claims on ready
 						// waiting quests are read too, to offer a stale one for takeover.
@@ -118,7 +119,6 @@ export function registerUnblocked(cli: Cli): void {
 						return { ranked, paths, holdings, docs: tree.docs };
 					})(),
 					(result) => {
-						if (result === null) return 1;
 						const byBranch = new Map(result.holdings.map((claim) => [claim.branch, claim]));
 						for (const line of skipped(result.paths, result.holdings, Date.now())) warn(line);
 						show(

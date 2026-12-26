@@ -33,5 +33,4 @@ Implementation:
 ## Related
 
 - [Spike T3 Code durable workflow as deterministic orchestrator](/quest/m1/orchestrator/spike-t3-workflow-orchestrator.md) - relies on `quest next` WIP caps so automated dispatch never builds draft piles
-- [Add single-PR quest next, retire quest writer, and unify JSON and exit codes](/quest/m1/cli-redesign/next-single-pr-json-and-exit-codes.md) - touches `packages/cli/src/pr/next/`
 - [Parallelize pullRequestStatuses, deduplicate quest next sweeps, and batch abandoned hold lookups](/quest/m0/scaling/parallel-pr-status-and-batched-next.md) - touches `gather.ts`

@@ -1,14 +1,13 @@
 // `quest wait`: wait for pull request activity, landing, or held decisions.
 
 import { setTimeout as sleep } from "node:timers/promises";
-import { InputError } from "@kixel-ai/quest-core/errors";
 import type { WaitTarget } from "../pr/wait";
 import { positiveSeconds } from "./arguments";
 import { type Cli, DOCS, PR_ARGUMENT, UsageError } from "./cli";
 
 /** Register `quest wait`. */
 export function registerWait(cli: Cli): void {
-	const { forge, outcome, print, program, root, warn } = cli;
+	const { forge, print, program, root, settle, warn } = cli;
 	program
 		.command("wait")
 		.summary("Wait for pull request activity, landing, or held decisions")
@@ -38,22 +37,17 @@ export function registerWait(cli: Cli): void {
 					if (values.length > 0) throw new UsageError("--decisions takes no pull requests");
 					if (options.land) throw new UsageError("--decisions cannot be combined with --land");
 					if (options.since !== undefined) throw new UsageError("--decisions cannot be combined with --since");
-					const { WaitTimeout, waitForDecisions } = await import("../pr/wait");
+					const { waitForDecisions } = await import("../pr/wait");
 					const { interrupts } = await import("../sys/interrupt");
 					const stop = interrupts();
-					outcome.pending = waitForDecisions(
-						options,
-						{ now: Date.now, sleep: (ms) => sleep(ms, undefined, { signal: stop.signal }) },
-						stop.signal,
-					)
-						.then(
-							() => 0,
-							(error: unknown) => {
-								warn(error instanceof Error ? error.message : String(error));
-								return error instanceof WaitTimeout ? 3 : 1;
-							},
-						)
-						.finally(() => stop.close());
+					settle(
+						waitForDecisions(
+							options,
+							{ now: Date.now, sleep: (ms) => sleep(ms, undefined, { signal: stop.signal }) },
+							stop.signal,
+						).finally(() => stop.close()),
+						() => undefined,
+					);
 					return;
 				}
 				if (values.length === 0) throw new UsageError("pass a pull request, or --decisions");
@@ -65,8 +59,9 @@ export function registerWait(cli: Cli): void {
 				const { logWait, pullWaitKind } = await import("../pr/waits");
 				const { readDeps } = await forge();
 				const started = new Date().toISOString();
-				// An agent session's wait is logged for its record, named by the first activity, or by none on timeout.
-				const logged = (until: string | null): boolean => {
+				// An agent session's wait is logged for its record, named by the first activity, or by none on timeout. The wait
+				// is over whether or not the log can be written.
+				const log = (until: string | null): void => {
 					try {
 						logWait({
 							kind: options.land ? "merge-queue" : pullWaitKind(until),
@@ -74,10 +69,8 @@ export function registerWait(cli: Cli): void {
 							end: new Date().toISOString(),
 							until,
 						});
-						return true;
 					} catch (error) {
 						warn(error instanceof Error ? error.message : String(error));
-						return false;
 					}
 				};
 				const target: WaitTarget = async (deadline) => {
@@ -90,16 +83,17 @@ export function registerWait(cli: Cli): void {
 					return { pulls, deps: await readDeps(pulls.every((pull) => same(pull, first!)) ? first : undefined, "wait") };
 				};
 				const work = (options.land ? waitForLanding : waitForActivity)(target, options, { now: Date.now, sleep });
-				outcome.pending = work.then(
+				settle(
+					work.catch((error: unknown) => {
+						if (error instanceof WaitTimeout) {
+							if (error.cursor) print(error.cursor);
+							log(null);
+						}
+						throw error;
+					}),
 					(lines) => {
 						for (const line of lines) print(line);
-						return logged(lines[0]?.split(" ")[1] ?? null) ? 0 : 1;
-					},
-					(error: unknown) => {
-						if (error instanceof WaitTimeout && error.cursor) print(error.cursor);
-						warn(error instanceof Error ? error.message : String(error));
-						if (error instanceof WaitTimeout) return logged(null) ? 3 : 1;
-						return error instanceof InputError ? 2 : 1;
+						log(lines[0]?.split(" ")[1] ?? null);
 					},
 				);
 			},

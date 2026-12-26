@@ -1,12 +1,15 @@
 // `quest status`: pull requests' current state on GitHub.
 
-import { InputError } from "@kixel-ai/quest-core/errors";
 import type { Status } from "@kixel-ai/quest-core/forge";
+import { s } from "@kixel-ai/quest-protocol/schema";
 import { type Cli, DOCS, JsonOption, PR_ARGUMENT } from "./cli";
+
+/** What `quest status --json` prints. */
+const statusesOutput = async () => s.array((await import("@kixel-ai/quest-core/forge")).status);
 
 /** Register `quest status`. */
 export function registerStatus(cli: Cli): void {
-	const { forge, outcome, print, printJson, program, warn } = cli;
+	const { forge, print, printJson, program, settle } = cli;
 	program
 		.command("status")
 		.summary("Print pull requests' current state on GitHub")
@@ -15,7 +18,7 @@ export function registerStatus(cli: Cli): void {
 				"keeps it from landing, in one call. It reports facts and does not decide whether the PR is ready. " +
 				"Pass several PRs at once: they share reads and cost less quota than a call each.\n\n" +
 				"Prints a record per line, its type first and any free text last, with - for a missing value; each " +
-				"PR starts at its url line, and an open one ends with how long and why it is idle. --json prints one object per PR, one per line. " +
+				"PR starts at its url line, and an open one ends with how long and why it is idle. --json prints them as one array. " +
 				"After the PRs, plain output may add fleet-runaway-sessions, how many recent sessions of any agent reached " +
 				"the shared 7-day p98 cost and, unless coordinating, their role's 28-day one, and this-session-runaway rotate, which asks this one to hand off to a fresh session.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 for any PR state, 2 for invalid arguments, " +
@@ -23,14 +26,9 @@ export function registerStatus(cli: Cli): void {
 				`${DOCS}/pull-requests/status.md`,
 		)
 		.argument("<pr...>", PR_ARGUMENT)
-		.addOption(
-			new JsonOption(
-				async () => (await import("@kixel-ai/quest-core/forge")).status,
-				"Print a deterministic JSON object per PR",
-			),
-		)
+		.addOption(new JsonOption(statusesOutput, "Print a deterministic JSON array, an object per PR"))
 		.action(async (values: string[], options: { json?: boolean }) => {
-			const { status: statusShown } = await import("@kixel-ai/quest-core/forge");
+			const statusesShown = await statusesOutput();
 			const { pullRequestStatuses } = await import("@kixel-ai/quest-github/status");
 			const { currentSession } = await import("../pr/loop");
 			const { runawayRotationLine, runawayStatusLine, statusLines } = await import("../pr/status");
@@ -61,16 +59,12 @@ export function registerStatus(cli: Cli): void {
 				);
 				return ordered;
 			};
-			outcome.pending = Promise.all([
-				readStatuses(),
-				!options.json ? runawaySessionSignal(process.env) : Promise.resolve(null),
-			]).then(
+			settle(
+				Promise.all([readStatuses(), !options.json ? runawaySessionSignal(process.env) : Promise.resolve(null)]),
 				([found, runaway]) => {
-					for (const status of found) {
-						if (options.json) printJson(statusShown, status);
-						else for (const line of statusLines(status)) print(line);
-					}
-					if (!options.json && runaway !== null && runaway.count > 0) {
+					if (options.json) return printJson(statusesShown, found);
+					for (const status of found) for (const line of statusLines(status)) print(line);
+					if (runaway !== null && runaway.count > 0) {
 						print(runawayStatusLine(runaway.count));
 						if (
 							current !== null &&
@@ -78,11 +72,6 @@ export function registerStatus(cli: Cli): void {
 						)
 							print(runawayRotationLine());
 					}
-					return 0;
-				},
-				(error: unknown) => {
-					warn(error instanceof Error ? error.message : String(error));
-					return error instanceof InputError ? 2 : 1;
 				},
 			);
 		});

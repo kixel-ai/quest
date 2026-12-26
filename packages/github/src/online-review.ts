@@ -1,5 +1,5 @@
 import type { Repository } from "@kixel-ai/quest-core/forge";
-import { array, type GitHubReader, type ObjectValue, object, string } from "./client";
+import { array, ChangedWhileReading, type GitHubReader, type ObjectValue, object, string } from "./client";
 
 /**
  * The finding lines of a review body, `[P1] ...` or `P1 — ...` with a dash after the bare marker, in a list item or
@@ -78,7 +78,8 @@ export async function readActivity(
 				throw new Error(`GitHub has no PR #${number} in ${repository.owner}/${repository.repo} for this token`);
 			const pull = object(value);
 			const commit = object(object(array(object(pull.commits).nodes)[0] ?? {}).commit ?? {});
-			if (commit.oid !== pull.headRefOid) throw new Error(`the head of PR #${number} changed while it was read; retry`);
+			if (commit.oid !== pull.headRefOid)
+				throw new ChangedWhileReading(`the head of PR #${number} changed while it was read; retry`);
 			const nodes = { head: String(pull.headRefOid), committed: String(commit.committedDate) } as Activity;
 			if (pull.state === "OPEN") nodes.base = string(pull.baseRefName);
 			const cursors: Partial<Record<Connection, string>> = {};

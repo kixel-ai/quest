@@ -1,6 +1,7 @@
 // What `quest next` prints: its actions, their reasons, and the gates it leaves to the coordinator.
 
 import { hostsNamed, QUEST_ROLES, SIZES } from "@kixel-ai/quest-core/doc";
+import { status as shownStatus } from "@kixel-ai/quest-core/forge";
 import { TRIAGE_BLOCKERS } from "@kixel-ai/quest-core/pr-policy";
 import { ARMS } from "@kixel-ai/quest-core/record";
 import { ASK_FIRST } from "@kixel-ai/quest-core/reviews";
@@ -65,6 +66,8 @@ const common = {
 	hosts: s.nullable(hostsNamed),
 	/** With `--hosts`, where a `dispatch_*` action may run, best first. */
 	fleet: s.optional(fleet),
+	/** What `quest status` reads of the PR, for one named to `quest next`. */
+	status: s.optional(shownStatus),
 };
 
 const routedModel = s.object({ ...model.shape, routeCommand: s.string() });

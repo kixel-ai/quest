@@ -1,7 +1,7 @@
 // `quest iterate`: take a PR to work on it.
 
 import { InputError } from "@kixel-ai/quest-core/errors";
-import { type Cli, OWNERSHIP, PR_ARGUMENT } from "./cli";
+import { type Cli, OWNERSHIP, PR_ARGUMENT, UsageError } from "./cli";
 
 /** Register `quest iterate`. */
 export function registerIterate(cli: Cli): void {
@@ -70,10 +70,10 @@ export function registerIterate(cli: Cli): void {
 					return;
 				}
 				if ((options.takeover || options.takeoverEnded) && token !== undefined)
-					throw new InputError("--takeover cannot be combined with a hold token");
+					throw new UsageError("--takeover cannot be combined with a hold token");
 				if (options.takeover && options.takeoverEnded)
-					throw new InputError("--takeover cannot be combined with --takeover-ended");
-				if (options.handOff && token === undefined) throw new InputError("--hand-off needs the hold token");
+					throw new UsageError("--takeover cannot be combined with --takeover-ended");
+				if (options.handOff && token === undefined) throw new UsageError("--hand-off needs the hold token");
 				const { dropTaken, noteBranch } = await import("../review/routing");
 				let held: { url: string; repositoryId: number; branch: string } | null = null;
 				const work = located(value).then(async ({ pull, writes }) => ({

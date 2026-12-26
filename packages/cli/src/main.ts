@@ -1,14 +1,13 @@
 // The `quest` command line: argument parsing and output around the core. Each command's module registers its help and
 // arguments, and its action imports what runs it, so a command never loads another's implementation.
 
-import { InputError } from "@kixel-ai/quest-core/errors";
 import { CommanderError } from "commander";
 import { argumentBoundary } from "./commands/arguments";
 import { registerCache } from "./commands/cache";
 import { registerChanged } from "./commands/changed";
 import { registerCheck } from "./commands/check";
 import { registerCi } from "./commands/ci";
-import { type Cli, createCli, HELP_COMMAND, type Output, UsageError } from "./commands/cli";
+import { type Cli, createCli, HELP_COMMAND, type Output } from "./commands/cli";
 import { registerContext } from "./commands/context";
 import { registerFmt } from "./commands/fmt";
 import { registerGate } from "./commands/gate";
@@ -41,7 +40,6 @@ import { registerUninstall } from "./commands/uninstall";
 import { registerUpgrade } from "./commands/upgrade";
 import { registerWait } from "./commands/wait";
 import { registerWaiting } from "./commands/waiting";
-import { registerWriter } from "./commands/writer";
 
 /** Every command by the workflow it serves, in the order help lists them: a newcomer's first, Quest's own plumbing last. */
 const GROUPS: Record<string, ((cli: Cli) => void)[]> = {
@@ -72,7 +70,6 @@ const GROUPS: Record<string, ((cli: Cli) => void)[]> = {
 	"Telemetry & plumbing:": [
 		registerQuery,
 		registerRecords,
-		registerWriter,
 		registerLoop,
 		registerHook,
 		registerResolve,
@@ -94,7 +91,7 @@ export function registerCommands(cli: Cli): void {
 /** Run the CLI with `argv` (arguments only, no executable). Returns the exit code. */
 export async function main(argv: string[], out: Output): Promise<number> {
 	const cli = createCli(argv, out);
-	const { outcome, program, root, warn } = cli;
+	const { asJson, fail, outcome, program, root } = cli;
 	registerCommands(cli);
 
 	// Fresh clones and worktrees get the merge driver from whichever command runs first.
@@ -112,13 +109,10 @@ export async function main(argv: string[], out: Output): Promise<number> {
 	} catch (error) {
 		if (error instanceof CommanderError) {
 			// Help and version exit 0; any other parse failure is a usage error.
-			return error.exitCode === 0 ? 0 : 2;
+			if (error.exitCode === 0) return 0;
+			// Commander already printed it in words.
+			return asJson() ? fail(error) : 2;
 		}
-		if (error instanceof UsageError || error instanceof InputError) {
-			out.stderr(`error: ${error.message}\n`);
-			return 2;
-		}
-		warn(error instanceof Error ? error.message : String(error));
-		return 1;
+		return fail(error);
 	}
 }

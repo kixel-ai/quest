@@ -54,7 +54,7 @@ export function registerStart(cli: Cli): void {
 				const { load } = await import("../quest/tree");
 				const { noteBranch } = await import("../review/routing");
 				const { today, treeHelpers } = await import("./tree");
-				const { explain, find, locate, valid } = treeHelpers(cli);
+				const { explain, find, locate, validate } = treeHelpers(cli);
 				const { claimDependencies, record } = await forge();
 				const onto = options.base ?? null;
 				const deps = claimDependencies();
@@ -80,7 +80,7 @@ export function registerStart(cli: Cli): void {
 						const doc = locate(at.tree.docs, path);
 						if (doc === null) throw notUpstream(find(load(root()), path).path);
 						// A malformed tree can hide a blocker, as a misspelled `## Required` does.
-						if (!valid(at.tree)) return 1;
+						validate(at.tree);
 						if (blockers(at.tree.docs, doc, today()).length > 0) {
 							explain(at.tree.docs, doc, path);
 							return 3;

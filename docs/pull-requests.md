@@ -34,6 +34,10 @@ The commands that wait on, read, plan, own, and land pull requests on GitHub, a 
 
 [`quest next --back`](pull-requests/next.md#come-back-from-afk) lists the decisions and PRs to revisit.
 
+## Read a failure
+
+[Exit codes and JSON errors](pull-requests/failure.md) explain what failed and whether to retry.
+
 ## Hand a loop to a fresh session
 
 [`quest loop`](pull-requests/loop.md) keeps a coordinator's state for a compacted or fresh session.
