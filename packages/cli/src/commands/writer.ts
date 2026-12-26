@@ -3,7 +3,7 @@
 import type { PullRequest } from "@kixel-ai/quest-core/forge";
 import { SIZES, type Size } from "@kixel-ai/quest-protocol/constants";
 import { Argument } from "commander";
-import { INGEST_TOKEN, INGEST_URL } from "../telemetry/tokens";
+import { INGEST_TOKEN, INGEST_URL } from "../telemetry/variables";
 import { type Cli, DOCS, JsonOption, PR_ARGUMENT } from "./cli";
 
 /** Register `quest writer`. */

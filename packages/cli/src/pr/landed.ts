@@ -26,7 +26,7 @@ import {
 	type Note,
 } from "../quest/tree";
 import { GitInterrupted, git } from "../sys/git";
-import { conflicted } from "./land";
+import { conflicted } from "./conflicted";
 
 /**
  * Findings when `branch` (default: the current branch) is a quest's branch and

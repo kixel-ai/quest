@@ -2,8 +2,7 @@
 
 import { CI_STATUSES, type CiStatus } from "@kixel-ai/quest-protocol/ci";
 import { Option } from "commander";
-import { SERVER_URL } from "../telemetry/query";
-import { INGEST_TOKEN } from "../telemetry/tokens";
+import { INGEST_TOKEN, SERVER_URL } from "../telemetry/variables";
 import { type Cli, DOCS } from "./cli";
 
 /** Register `quest ci`. */

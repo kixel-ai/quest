@@ -5,11 +5,7 @@ import { join } from "node:path";
 import { QUERY_LIMIT, QUERY_PATH, type QueryFormat } from "@kixel-ai/quest-protocol/query";
 
 import { configDirectory, httpsOrigin, readTarget, type Target } from "../sys/user-config";
-
-/** The variable naming the visibility server's origin, which ingest posts share. */
-export const SERVER_URL = "QUEST_INGEST_URL";
-/** The variable holding the read-only query token. */
-export const QUERY_TOKEN = "QUEST_QUERY_TOKEN";
+import { QUERY_TOKEN, SERVER_URL } from "./variables";
 
 const TIMEOUT = 30_000;
 

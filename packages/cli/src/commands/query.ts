@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { QUERY_FORMATS, type QueryFormat } from "@kixel-ai/quest-protocol/query";
 import { Option } from "commander";
-import { QUERY_TOKEN, SERVER_URL } from "../telemetry/query";
+import { QUERY_TOKEN, SERVER_URL } from "../telemetry/variables";
 import { type Cli, DOCS, UsageError } from "./cli";
 
 /** Register `quest query`. */

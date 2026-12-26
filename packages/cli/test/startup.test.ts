@@ -33,9 +33,21 @@ test("starting the CLI loads no command's implementation", () => {
 	const modules = loaded("cli/src/bin.ts");
 	expect(modules).toContain("cli/src/commands/check.ts");
 	// The review engine, CI and gate code, GitHub's client, and the quest parser load inside the actions that use them.
-	const heavy = /^(github|land)\/|^cli\/src\/(ci|pr)\/|^cli\/src\/review\/review\.ts$|^core\/src\/(doc|rules)\.ts$/;
+	// Of telemetry, only the variables' names, the route options, and what starts a flush in the background.
+	const heavy =
+		/^(github|land)\/|^cli\/src\/(ci|pr)\/|^cli\/src\/telemetry\/(?!(variables|route-command|start-flush)\.ts$)|^cli\/src\/review\/review\.ts$|^core\/src\/(doc|rules)\.ts$/;
 	expect(modules.filter((path) => heavy.test(path))).toEqual([]);
 });
+
+// What `quest check` without --fix or --issues, and `quest resolve`, import inside their actions.
+test.each(["ci/manifest", "pr/landed", "quest/rules", "quest/setup", "quest/tree", "quest/resolve"])(
+	"checking or merging quests through %s loads neither telemetry, a review, nor GitHub's client",
+	(entry) => {
+		const modules = loaded(`cli/src/${entry}.ts`);
+		expect(modules).toContain(`cli/src/${entry}.ts`);
+		expect(modules.filter((path) => /^(github|land)\/|^cli\/src\/(telemetry|review)\//.test(path))).toEqual([]);
+	},
+);
 
 test.each(["dispatch", "agy"])(
 	"handling a hook through %s loads neither the sender, a review, GitHub's client, nor the quest parser",
