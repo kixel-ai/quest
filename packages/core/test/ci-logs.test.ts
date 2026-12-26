@@ -28,6 +28,7 @@ test.each([
 	"token: b'first\nPRIVATE'",
 	"Authorization: custom PRIVATE",
 	'Rejected bearer "PRIVATE"',
+	'{"msg":"rejected bearer \\"PRIVATE\\""}',
 	"Set-Cookie: theme=dark, session=PRIVATE",
 	'Cookie: prefs={"dark":true}; session=PRIVATE',
 	'Authorization: Digest username="u", response="PRIVATE"',
@@ -54,8 +55,13 @@ test.each([
 	"tokens: { github: 'PRIVATE' }",
 	'"tokens": [\n  "one",\n  "PRIVATE"\n]',
 	'"tokens":\n  ["PRIVATE"]',
+	'token:\n"PRIVATE"',
+	'tokens =\n["PRIVATE"]',
 	"api_keys:\n- PRIVATE",
 	'[\n  "--token",\n  "PRIVATE"\n]',
+	"tokens=('one', 'PRIVATE')",
+	'API_KEYS=("one" "PRIVATE")',
+	'tokens: vec!["one", "PRIVATE"]',
 	'moq_token_cli: auth.tokens=[\n  {"nested": ["escaped \\" ]", "PRIVATE"]}\n]',
 	"token=[prefix]PRIVATE",
 	"token=PRIVATE_SECRET==",
@@ -124,6 +130,7 @@ test("leaves repeated token prefixes in plain output and masks an incomplete key
 	expect(redactCiText("tokens: [\n  'PRIVATE'", false)).toBe("tokens: [redacted]");
 	expect(redactCiText("tokens: [\nPRIVATE\nerror: connection refused", false)).toBe("tokens: [redacted]");
 	expect(redactCiText("moq_token_cli: tokens: [\nINFO PRIVATE", false)).toBe("moq_token_cli: [redacted]");
+	expect(redactCiText('ERROR tokens: [\nERROR   "PRIVATE"\nERROR ]', false)).toBe("ERROR tokens: [redacted]");
 	expect(redactCiText("-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nmaterial", false)).toBe("[private key]");
 });
 test.each([
@@ -139,8 +146,13 @@ test.each([
 		"…\\a.cpp(12): error C1083: Cannot open include file",
 	],
 	["C:/work/a.ts:3:7 - error", "…\\a.ts:3:7 - error"],
+	[
+		'NPM_TOKEN=\n{"level":"error","msg":"connection refused"}',
+		'NPM_TOKEN=\n{"level":"error","msg":"connection refused"}',
+	],
+	["error: invalid token: couldn't parse header\nstack: here", "error: invalid token: [redacted]\nstack: here"],
 	['tokens: ["Bearer PRIVATE"]\nerror: connection refused', "tokens: [redacted]\nerror: connection refused"],
-	['tokens: [\n  "PRIVATE"\nerror: connection refused', "tokens: [redacted]\nerror: connection refused"],
+	['tokens: [\n  "PRIVATE"\nerror: connection refused', "tokens: [redacted]"],
 	["password: |\n  PRIVATE\nerror: connection refused", "password: [redacted]\nerror: connection refused"],
 	["password:\n  PRIVATE\nerror: connection refused", "password:[redacted]\nerror: connection refused"],
 ])("keeps the explanation in %s", (raw, shown) => {

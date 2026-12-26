@@ -33,42 +33,42 @@ export const SGR = /\x1b\[([0-9;]*)m/g;
 // Scan each hyphenated identifier once for a sensitive name, including scoped suffixes like SIGNING_KEY_PRIVATE.
 // A separate lookahead keeps repeated keywords in a long identifier from rescanning all possible suffixes.
 const FIELD = String.raw`(?=[\w-]*(?:token|password|passwd|pwd|passphrase|secret|[_-]key|(?:api|access|private|secret|signing)key|access[_-]?signature|x-amz-(?:credential|signature))s?(?:[_-]|(?![\w-])))[\w-]+`;
-const ASSIGNMENT = String.raw`${FIELD}(?:\\?["'])?[ \t]*(?::=|=>|==|:(?!:)|=)[ \t]*`;
+const ASSIGNMENT = String.raw`${FIELD}(?:\\?["'])?[ \t]*(?::=|=>|==|:(?!:)|=)[ \t]*(?:(?:(?:\r?\n)[ \t]*)+(?=[\["'])|(?:(?:\r?\n)[ \t]+)+(?=\{))?`;
 // Only a flag's value may follow a bare space: prose such as "unexpected token '}'" explains a failure.
 const OPTION = String.raw`--?${FIELD}(?:\\?["'][ \t]*,[ \t]*(?:\r?\n[ \t]*)?|(?:\\?["'])?[ \t]+)`;
 
 // A comma introducing another field ends a bare value, including [redacted] on the Worker's second pass.
 // A quote after any other prefix (byte strings, debug wrappers) can still contain the secret.
-const BARE = String.raw`[^\s"']+?(?=,[ \t]*["'][\w.-]+["'][ \t]*:|[\s"']|$)(?:[ \t]*(?:"(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?))?`;
-const VALUE = String.raw`\\"(?:(?!\\")[\s\S])*|"(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|${BARE}`;
+const BARE = String.raw`[^\s"']+?(?=,[ \t]*["'][\w.-]+["'][ \t]*:|[\s"']|$)(?:(?:[ \t]+|(?<=[([=:b]))(?:"(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?))?`;
+const VALUE = String.raw`\\"(?:(?!\\")[^\n])*|"(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|${BARE}`;
 
 // A credential can be an entire pretty-printed object or list. Ignore brackets inside
-// strings and bound an incomplete value before the next same-level failure line.
+// strings and withhold the rest of a task when a value is truncated.
 function containerEnd(text: string, start: number): number {
 	let depth = 0;
 	let quote = "";
-	const lineStart = text.lastIndexOf("\n", start - 1) + 1;
-	const baseIndent = /^[ \t]*/.exec(text.slice(lineStart, start))?.[0].length ?? 0;
 	for (let i = start; i < text.length; i++) {
 		const char = text[i]!;
-		if (i > start && !quote && (i === 0 || text[i - 1] === "\n") && depth > 0) {
-			const lineEnd = text.indexOf("\n", i);
-			const line = text.slice(i, lineEnd < 0 ? text.length : lineEnd);
-			const indent = /^[ \t]*/.exec(line)?.[0].length ?? 0;
-			const content = line.slice(indent);
-			if (indent <= baseIndent && !/^[\]}]/.test(content)) {
-				// A same-level error is the boundary of the failed task output. An
-				// unindented credential continuation is fail-closed through the task.
-				if (/^(?:error|fatal|failed|failure|stack|traceback)\b/i.test(content)) return i - 1;
-				return text.length;
-			}
-		}
 		if (quote) {
 			if (char === "\\") i++;
 			else if (char === quote) quote = "";
 		} else if (char === '"' || char === "'") quote = char;
 		else if (char === "[" || char === "{") depth++;
 		else if ((char === "]" || char === "}") && --depth === 0) return i + 1;
+	}
+	return text.length;
+}
+
+function multilineQuotedEnd(text: string, start: number): number | undefined {
+	const lineEnd = text.indexOf("\n", start);
+	const first = text.slice(start, lineEnd < 0 ? text.length : lineEnd);
+	const wrapper = /^(?:b|[A-Za-z][\w]*\([^\n]*?)(["'])/.exec(first);
+	const quoteStart = text[start] === '"' || text[start] === "'" ? start : wrapper ? start + wrapper[0].length - 1 : -1;
+	if (quoteStart < 0) return undefined;
+	const quote = text[quoteStart]!;
+	for (let i = quoteStart + 1; i < text.length; i++) {
+		if (text[i] === "\\") i++;
+		else if (text[i] === quote) return i + 1;
 	}
 	return text.length;
 }
@@ -117,7 +117,11 @@ function redactFields(text: string): string {
 	for (let field = fields.exec(text); field; field = fields.exec(text)) {
 		const start = fields.lastIndex;
 		let next: number;
-		if (text[start] === "[" || text[start] === "{") {
+		if (text[start] === "(" || text.startsWith("vec![", start)) {
+			next = text.indexOf("\n", start);
+			if (next < 0) next = text.length;
+			fields.lastIndex = next;
+		} else if (text[start] === "[" || text[start] === "{") {
 			// Even when the opener was masked as part of a bare value (auth.tokens=[),
 			// the container can extend onto subsequent lines.
 			next = containerEnd(text, start);
@@ -143,9 +147,29 @@ function redactFields(text: string): string {
 			fields.lastIndex = next;
 		} else {
 			if (start < end) continue;
+			if (/^["'][\w.-]+["'][ \t]*:/.test(text.slice(start))) {
+				next = text.indexOf("\n", start);
+				if (next < 0) next = text.length;
+				fields.lastIndex = next;
+				if (field.index >= end) clean += `${text.slice(end, start)}[redacted]`;
+				end = Math.max(end, next);
+				continue;
+			}
+			const multiline = multilineQuotedEnd(text, start);
+			if (multiline !== undefined && text.indexOf("\n", start) < multiline) {
+				next = multiline;
+				fields.lastIndex = next;
+				if (field.index >= end) clean += `${text.slice(end, start)}[redacted]`;
+				end = Math.max(end, next);
+				continue;
+			}
 			value.lastIndex = start;
 			if (!value.test(text)) continue;
 			next = value.lastIndex;
+			if (text[next] === "'" && /[\p{L}\p{N}_]/u.test(text[next + 1] ?? "")) {
+				const lineEnd = text.indexOf("\n", next);
+				next = lineEnd < 0 ? text.length : lineEnd;
+			}
 		}
 		// Overlapping fields share a single replacement.
 		if (field.index >= end) clean += `${text.slice(end, start)}[redacted]`;
@@ -163,7 +187,10 @@ function redactCredentials(text: string): string {
 				/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|$)/g,
 				"[private key]",
 			)
-			.replace(/\b((?:bearer|basic)[ \t]+)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^ \t\r\n"'`,\]}>)]+)/gi, "$1[redacted]")
+			.replace(
+				/\b((?:bearer|basic)[ \t]+)(?:\\?"[^"\r\n]*\\?"|\\?'[^'\r\n]*\\?'|[^ \t\r\n"'`,\]}>)]+)/gi,
+				"$1[redacted]",
+			)
 			.replace(/\b((?:authorization|cookie|set-cookie)["']?[ \t]*[:=])[^\n]*/gi, "$1 [redacted]")
 			// A netrc entry, whose tokens may have no recognizable prefix.
 			.replace(/\b(login\s+\S+\s+password\s+)\S+/gi, "$1[redacted]"),
