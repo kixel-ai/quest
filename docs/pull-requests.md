@@ -417,7 +417,7 @@ other quests ahead of every other ask:
 | `dispatch_review` | A review is missing: a contributor's security pass, or a review that counts for the head. |
 | `ask_human` | Only the maintainer can settle it: their wait, a decision the review flagged, an online reviewer's lock, an unsettled `quest-plan/*` or `quest-import/*` choice, a contributor's PR, a release, a manual dequeue, a review that [stopped converging](review.md#review-locally) (`review_stall`), a base that opts out of auto-merge (`auto_merge_off`), or a PR labeled `quest:awaiting-pick` that passed every other gate (`awaiting_pick`). |
 | `dispatch_start` | A ready quest nobody holds, with the `models` that run it. `cleared` means its outside waits all look stale, so it starts with `quest start --cleared`. |
-| `wait` | Someone or something else moves it: a queue, running checks, a held PR, or an outside party. |
+| `wait` | Someone or something else moves it: a queue, running checks, a held PR, an outside party, or, for a ready quest, [the cap on unfinished work](#limit-work-in-progress) (`wip_capped`). |
 
 `reasons` says why, each a `code` and a `detail`. `judge` names each gate the
 command cannot decide, as a `gate` and a `question`: settle them all before
@@ -492,6 +492,28 @@ another host still may), `dependents`, `size`, `role`, `arm`,
 any work ([Headless agents](routing.md#headless-agents)). `dispatch_iterate` adds
 the last four too, sized by [the work left on the PR](routing.md#size-an-iterate).
 When the `quest` running it is older than the latest release, stderr says so.
+
+### Limit work in progress
+
+`quest next` stops starting quests while too much is unfinished, so open work
+drains first. Two caps under `[repo]` in the default branch's `quest.toml` decide,
+and `0` turns either off:
+
+| Cap | Default | Counts |
+| --- | --- | --- |
+| `max_waiting_prs` | 5 | Open PRs with a maintainer's `## Waiting` item or an unsettled `AFK (unsure)`. A wait that only reports a reviewer outage is excluded. At the cap nothing starts. |
+| `max_open_drafts` | 15 | Open drafts, held ones included. Only as many starts are listed as fit under the cap, in rank order. |
+
+Every other start prints as `wait` with `wip_capped`, whose `detail` gives the count
+and the cap, such as `7 waiting PRs >= cap 5`. No other action changes. Neither cap
+counts a PR in the merge queue. A fork PR counts only when Quest can verify
+that its author can push to the base repository. An invalid `quest.toml` keeps
+the defaults. `--no-wip-cap` lists every start for one run.
+
+The draft budget applies to the whole repository before a coordinator filters
+starts by scope or host. If the coordinator skips a listed start, its slot stays
+unused for that round. For example, a run limited to `m1` can have no starts
+when higher-ranked `m0` quests fill the list.
 
 ### Choose a host
 

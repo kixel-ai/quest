@@ -144,6 +144,8 @@ function facts(given: Partial<NextFacts> = {}): NextFacts {
 		now: Date.parse(LATER),
 		host: { os: "linux", arch: "x86_64", nix: true },
 		afk: false,
+		wip: { maxWaitingPrs: 5, maxOpenDrafts: 15 },
+		heldWriters: new Set(),
 		only: null,
 		...given,
 	};
@@ -849,6 +851,94 @@ test("ready quests start with their models, leaving out claims and naming open P
 	expect(plan(facts({ docs, prefix: "app/", pulls: [nested] })).at(-1)).toMatchObject({ overlaps: [nested.sweep.url] });
 });
 
+/** What each of three ready quests gets beside `pulls`, and why one does not start. */
+function capped(pulls: PullState[], wip: NextFacts["wip"] = facts().wip) {
+	const docs = tree({ "x.md": "", "y.md": "", "z.md": "" });
+	const found = plan(facts({ docs, pulls, wip, claims: [] })).filter(({ pr }) => pr === null);
+	expect(found.map(({ quest }) => quest)).toEqual(["quest/m0/x.md", "quest/m0/y.md", "quest/m0/z.md"]);
+	const waits = found.filter(({ action }) => action === "wait");
+	for (const { reasons, judge } of waits) {
+		expect(reasons.map(({ code }) => code)).toEqual(["wip_capped"]);
+		expect(judge).toEqual([]);
+	}
+	return {
+		starts: found.filter(({ action }) => action === "dispatch_start").length,
+		why: waits[0]?.reasons[0]?.detail ?? null,
+	};
+}
+
+const many = (count: number, given: Given, from = 1) =>
+	Array.from({ length: count }, (_, index) => pull({ branch: "feat/x", ...given }, from + index));
+/** A draft a session holds, for which `gather` reads no status. */
+const heldDraft = (given: Given, number: number): PullState => ({
+	...pull({ branch: "feat/x", ...given, sweep: { draft: true, idleReason: "held", ...given.sweep } }, number),
+	status: null,
+});
+const DRAFT = { draft: true, sweep: { draft: true } };
+
+test("PRs waiting on the maintainer stop every start at the cap", () => {
+	const asking = waits(DECISION);
+	expect(capped(many(4, asking))).toEqual({ starts: 3, why: null });
+	expect(capped(many(5, asking))).toEqual({ starts: 0, why: "5 waiting PRs >= cap 5" });
+	const mixed = [...many(3, asking), ...many(2, { afkUnsure: 1 }, 4), heldDraft(asking, 6)];
+	expect(capped([...mixed, heldDraft({ sweep: { afkUnsure: 2 } }, 7)])).toEqual({
+		starts: 0,
+		why: "7 waiting PRs >= cap 5",
+	});
+	expect(capped(many(2, asking), { maxWaitingPrs: 2, maxOpenDrafts: 0 }).starts).toBe(0);
+	expect(capped(many(9, asking), { maxWaitingPrs: 0, maxOpenDrafts: 15 }).starts).toBe(3);
+	expect(capped(many(9, asking), null).starts).toBe(3);
+	// An outside wait, a reviewer outage, a queued PR, and one closed since the sweep need nothing from the maintainer.
+	expect(capped(many(9, waits("- o/r: #1 lands"))).starts).toBe(3);
+	expect(capped(many(9, waits("- Maintainer: `quest review` exited 3, a usage limit"))).starts).toBe(3);
+	expect(capped(many(9, { ...asking, sweep: { inMergeQueue: true } })).starts).toBe(3);
+	expect(capped(many(9, { ...asking, state: "closed" })).starts).toBe(3);
+});
+
+test("open drafts leave room only for the starts that fit under the cap", () => {
+	expect(capped(many(12, DRAFT))).toEqual({ starts: 3, why: null });
+	expect(capped(many(13, DRAFT))).toEqual({ starts: 2, why: "13 open drafts + 2 listed to start >= cap 15" });
+	expect(capped([...many(14, DRAFT), heldDraft({}, 15)])).toEqual({ starts: 0, why: "15 open drafts >= cap 15" });
+	expect(capped(many(20, DRAFT))).toEqual({ starts: 0, why: "20 open drafts >= cap 15" });
+	expect(capped(many(1, DRAFT), { maxWaitingPrs: 0, maxOpenDrafts: 2 }).starts).toBe(1);
+	expect(capped(many(20, DRAFT), { maxWaitingPrs: 5, maxOpenDrafts: 0 }).starts).toBe(3);
+	expect(capped(many(20, DRAFT), null).starts).toBe(3);
+	expect(capped(many(20, { sweep: { draft: true, inMergeQueue: true } })).starts).toBe(3);
+});
+
+test("a contributor's PRs never use up a cap, while a writer's from a fork do", () => {
+	const given = { ...waits(DECISION), afkUnsure: 1, sweep: { draft: true, afkUnsure: 1 }, from: "stranger/r" };
+	expect(capped(many(20, { ...given, ...reader })).starts).toBe(3);
+	expect(capped(Array.from({ length: 20 }, (_, index) => heldDraft(given, index + 1))).starts).toBe(3);
+	expect(capped(many(5, { ...given, from: "writer/r" })).starts).toBe(0);
+});
+
+test("the caps change only starts", () => {
+	const docs = tree({
+		"x.md": "",
+		"ask.md": "\n## Waiting\n\n- Maintainer (action): log in\n",
+		"out.md": "\n## Waiting\n\n- moq-dev/moq: a release\n",
+	});
+	const pulls = [
+		...many(6, waits(DECISION)),
+		pull({ mergeable: "conflicting" }, 7),
+		pull({}, 8),
+		pull({ reviewRecord: null }, 9),
+	];
+	const given = { docs, pulls, claims: [], waiting: listed(docs, ["quest/m0/out.md"]) };
+	const free = plan(facts({ ...given, wip: null }));
+	const held = plan(facts(given));
+	expect(new Set(free.map(({ action }) => action))).toEqual(
+		new Set(["merge_candidate", "dispatch_iterate", "dispatch_review", "ask_human", "dispatch_start"]),
+	);
+	const rest = free.filter(({ action }) => action !== "dispatch_start");
+	expect(held.slice(0, rest.length)).toEqual(rest);
+	expect(held.slice(rest.length).map(({ action, quest, judge }) => [action, quest, judge])).toEqual(
+		free.filter(({ action }) => action === "dispatch_start").map(({ quest }) => ["wait", quest, []]),
+	);
+	expect(nextLine(held.at(-1)!)).toEndWith("\twip_capped (6 waiting PRs >= cap 5)\t-");
+});
+
 const starts = (docs: Doc[]) =>
 	plan(facts({ docs, claims: [] })).flatMap((item) => (item.action === "dispatch_start" ? [item] : []));
 
@@ -1439,6 +1529,61 @@ test("plain output keeps one line per action", () => {
 	expect(nextLine(item!)).toBe("dispatch_iterate\thttps://github.com/o/r/pull/1\tfailed_checks (a\\nb)\t-");
 });
 
+test("held forks count toward both caps only for verified writers, without reading full statuses", async () => {
+	const repo = Tree.committed();
+	const base = commit(repo.path, { "quest.toml": "[repo]\nmax_open_drafts = 3\n" });
+	const sweeps = ["writer", "writer", "reader", "unknown", "queued", "bot[bot]", null].map(
+		(author, i) => heldDraft({ sweep: { author, afkUnsure: 1, inMergeQueue: author === "queued" } }, i + 1).sweep,
+	);
+	spyOn(files, "openPullFiles").mockResolvedValue(sweeps);
+	spyOn(github, "openPullRequests").mockResolvedValue(
+		sweeps.map(({ number, url }) => ({
+			number,
+			url,
+			branch: `feat/${number}`,
+			base: "main",
+			head: "fork/r",
+			draft: true,
+			created: 0,
+			updated: 0,
+			handedBack: false,
+			body: "",
+		})),
+	);
+	spyOn(github, "held").mockResolvedValue({ claims: [], landed: new Map() });
+	const permissions: string[] = [];
+	const client = {
+		deps: {},
+		viewer: async () => "writer",
+		request: async (path: string) => {
+			permissions.push(path);
+			if (path.includes("/unknown/")) return Response.json({ message: "forbidden" }, { status: 403 });
+			return Response.json({ permission: path.includes("/writer/") ? "write" : "read" });
+		},
+	};
+	const repository = { owner: "o", repo: "r" };
+	const read = (wipCap: boolean) =>
+		gather(
+			repo.path,
+			{ github: { repository, head: repository, client } } as unknown as Upstream,
+			{ base, branches: new Map(), docs: tree({ "x.md": "", "y.md": "", "z.md": "" }) },
+			{ afk: false, wipCap, today: TODAY, now: Date.parse(LATER), host: facts().host, only: null },
+			{ reader: async () => client } as unknown as ClaimDependencies & PrStateDependencies,
+		);
+	const found = await read(true);
+	const starts = (input: NextFacts) => plan(input).filter(({ action }) => action === "dispatch_start").length;
+	expect(starts(found)).toBe(1);
+	expect(starts({ ...found, wip: { maxWaitingPrs: 2, maxOpenDrafts: 0 } })).toBe(0);
+	expect(starts({ ...found, wip: { maxWaitingPrs: 3, maxOpenDrafts: 0 } })).toBe(3);
+	expect(found.pulls.every(({ status }) => status === null)).toBe(true);
+	expect(starts(await read(false))).toBe(3);
+	expect(permissions.sort()).toEqual([
+		"/repos/o/r/collaborators/reader/permission",
+		"/repos/o/r/collaborators/unknown/permission",
+		"/repos/o/r/collaborators/writer/permission",
+	]);
+});
+
 test("PRs asked for by name get the same actions, with their status, and nothing else", () => {
 	const states = [
 		pull({ branch: "quest/m0/a", mergeable: "conflicting" }, 1),
@@ -1466,7 +1611,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 	const base = commit(repo.path, {
 		".github/workflows/queue.yml": QUEUE_WORKFLOW,
 		".github/workflows/notes.md": "not a workflow",
-		"quest.toml": "[repo]\nauto_merge = false\n",
+		"quest.toml": "[repo]\nauto_merge = false\nmax_open_drafts = 3\n",
 	});
 	// An uncommitted workflow never decides.
 	repo.write(".github/workflows/pull.yml", PULL_WORKFLOW);
@@ -1531,12 +1676,12 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 	const docs = tree({ "out.md": "\n## Waiting\n\n- o/r: #9 lands\n" });
 	const refs: unknown[] = [];
 	const warnings: string[] = [];
-	const gathered = (respond: () => Response, env: NodeJS.ProcessEnv) =>
+	const gathered = (respond: () => Response, env: NodeJS.ProcessEnv, wipCap = true) =>
 		gather(
 			repo.path,
 			up,
 			{ base, branches: new Map(), docs },
-			{ afk: false, today: TODAY, now: Date.parse(LATER), host: facts().host, only: null },
+			{ afk: false, wipCap, today: TODAY, now: Date.parse(LATER), host: facts().host, only: null },
 			{
 				reader: async () => client,
 				warn: (line: string) => warnings.push(line),
@@ -1560,6 +1705,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 	expect(refs).toEqual([{ pulls: [1, 4].map((number) => ({ repositoryId: 9, number })) }]);
 	expect(found.pulls.map(({ recorded }) => recorded)).toEqual([known, null, null, known]);
 	expect(warnings).toEqual([]);
+	expect(found.wip).toEqual({ maxWaitingPrs: 5, maxOpenDrafts: 3 });
 	// Without an answer or a token, the plan goes on without records.
 	const down = await gathered(() => new Response("maintenance", { status: 503 }), ingest);
 	expect(down.pulls.every(({ recorded }) => recorded === null)).toBe(true);
@@ -1569,7 +1715,8 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 		expect.stringContaining("HTTP 503: maintenance"),
 		expect.stringContaining("HTTP 401: unauthorized"),
 	]);
-	await gathered(() => Response.json(answer), { XDG_CONFIG_HOME: tempDir() });
+	const uncapped = await gathered(() => Response.json(answer), { XDG_CONFIG_HOME: tempDir() }, false);
+	expect(uncapped.wip).toBeNull();
 	expect(refs).toHaveLength(3);
 	asked.splice(2);
 	expect(asked).toEqual([1, 4]);
@@ -1658,6 +1805,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 			{ base, branches: new Map(), docs },
 			{
 				afk: false,
+				wipCap: true,
 				today: TODAY,
 				now: Date.parse(LATER),
 				host: facts().host,
@@ -1701,7 +1849,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 			repo.path,
 			up,
 			{ base, branches: new Map(), docs },
-			{ only: [{ owner: "x", repo: "r", number: 1 }] } as never,
+			{ afk: false, wipCap: true, only: [{ owner: "x", repo: "r", number: 1 }] } as never,
 			{
 				reader: async () => client,
 			} as never,
@@ -1712,7 +1860,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 			repo.path,
 			{ ...up, github: null },
 			{ base, branches: new Map(), docs },
-			{ afk: false, today: TODAY, now: 0, host: facts().host, only: null },
+			{ afk: false, wipCap: true, today: TODAY, now: 0, host: facts().host, only: null },
 			{} as never,
 		),
 	).rejects.toThrow("not on GitHub");

@@ -423,6 +423,8 @@ export function registerNext(cli: Cli): void {
 				"--back prints what /quest-back goes over instead: the PRs an AFK (unsure) decision holds, those that wait " +
 				"only for a merge pick, every other question for the user, and the merged PRs that record AFK: " +
 				"decisions, each line led by afk-unsure, held-ready, blocker, or merged-afk.\n\n" +
+				"Starts past the default branch's caps on unfinished work, quest.toml's [repo] max_waiting_prs (5 unless " +
+				"set) and max_open_drafts (15 unless set), print as wait with wip_capped; --no-wip-cap lists them all.\n\n" +
 				"Stderr also says when this quest is older than the latest release.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 whatever it finds, 2 for invalid arguments, " +
 				"and 1 for other failures. When the default branch's quests are invalid, it reports why on stderr, prints the " +
@@ -438,6 +440,7 @@ export function registerNext(cli: Cli): void {
 				"Rank these hosts for each dispatch, preferred first: local, or SSH destinations",
 			).argParser(hostList),
 		)
+		.option("--no-wip-cap", "List every ready start, however many PRs wait on the maintainer or are drafts")
 		.addOption(new Option("--back", "Print only what /quest-back goes over").conflicts("hosts"))
 		.option(
 			"--since <time>",
@@ -454,6 +457,7 @@ export function registerNext(cli: Cli): void {
 					hosts?: string[];
 					back?: boolean;
 					since?: number;
+					wipCap: boolean;
 					remote: string;
 				},
 			) => {
@@ -479,6 +483,7 @@ export function registerNext(cli: Cli): void {
 							{ base: at.base, branches: at.branches, docs: invalid === null || values.length > 0 ? at.tree.docs : [] },
 							{
 								afk: options.afk ?? false,
+								wipCap: options.wipCap,
 								today: today(),
 								now: Date.now(),
 								host: localHost(process.env),

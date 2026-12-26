@@ -30,5 +30,4 @@ Implementation guidance:
 ## Related
 
 - [Honor review askFirst and close remaining mechanical judge gates in quest next](/quest/m1/orchestrator/deterministic-next-gates.md) - removes the remaining LLM `judge` gates so the workflow needs zero coordinator LLM calls on routine merges
-- [Add per-repo WIP caps for dispatch_start in quest next](/quest/m1/orchestrator/wip-cap-in-next.md) - prevents automated dispatch from accumulating unreviewed draft piles
 - [Replace quest wait --decisions with T3's async question MCP tool](/quest/m1/t3-async-questions-upstream.md) - retired if `T3.ask` proves out for coordinator decisions
