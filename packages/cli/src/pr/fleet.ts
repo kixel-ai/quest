@@ -5,7 +5,6 @@ import { hostsNamed, SIZES, type Size, unmetHosts } from "@kixel-ai/quest-core/d
 import { InputError } from "@kixel-ai/quest-core/forge";
 import { ARMS, type Arm, type PassedReason, type Routing } from "@kixel-ai/quest-core/record";
 import { type Infer, parse, s } from "@kixel-ai/quest-protocol/schema";
-import { InvalidArgumentError } from "commander";
 import { COMMAND_CPUS } from "../ci/gate";
 import { type HostProbe, hostProbe } from "../ci/probe";
 import { DEFAULT_SIZE, type Model, model, REVIEWS } from "../review/models";
@@ -59,16 +58,6 @@ export const fleet = s.object({
 /** Where one action may run. */
 type Fleet = Infer<typeof fleet>;
 
-/** The hosts `--hosts` lists. */
-export function hostList(value: string): string[] {
-	const found = value.split(",").map((host) => host.trim());
-	// A leading dash would reach ssh as an option.
-	if (found.some((host) => !/^[^\s-]\S*$/.test(host)))
-		throw new InvalidArgumentError("give local or SSH destinations, separated by commas");
-	if (new Set(found).size !== found.length) throw new InvalidArgumentError("give each host once");
-	return found;
-}
-
 /** How a command on a host ended; `code` is null when it was stopped or never started. */
 interface Ran {
 	code: number | null;
@@ -91,7 +80,7 @@ const overSsh = (host: string, command: string, env: NodeJS.ProcessEnv, timeout:
 		);
 	});
 
-const PROBE = "quest admit --probe";
+const PROBE = "quest gate admit --probe";
 /**
  * The remote commands to try: a login shell first, since the CLIs a worker runs are often only on its PATH, then the
  * plain command, for a server whose shell is cmd.exe or PowerShell.
@@ -134,7 +123,7 @@ export function probeFleet(
 	);
 }
 
-/** What `quest admit --rank` reads: probes the caller took, and one dispatch as `quest next --json` prints it. */
+/** What `quest gate admit --rank` reads: probes the caller took, and one dispatch as `quest next --json` prints it. */
 const rankInput = s.object({
 	hosts: s.array(
 		s.object({ host: s.string(), probe: s.nullable(s.unknown), error: s.optional(s.nullable(s.string())) }),

@@ -41,8 +41,7 @@ const writer = <const Id extends string>(
 
 const START = "2026-12-25";
 
-/** The assignment a session records for an experiment it was kept out of on purpose, which no arm may be named. */
-export const EXCLUDED = "excluded";
+export { EXCLUDED } from "@kixel-ai/quest-protocol/constants";
 
 /** Each writer pilot enrolls one size, retaining that assignment on smaller iterates. */
 export const WRITER_EXPERIMENTS: readonly Experiment<"A" | "B">[] = [];

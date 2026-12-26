@@ -1,0 +1,119 @@
+// `quest start`: claim a ready quest, or release the claim.
+
+import { Refusal } from "@kixel-ai/quest-core/errors";
+import { type Cli, DOCS } from "./cli";
+
+/** Register `quest start`. */
+export function registerStart(cli: Cli): void {
+	const { forge, print, program, root, settle, warn } = cli;
+	program
+		.command("start")
+		.summary("Claim a ready quest with a draft PR, or release that claim")
+		.description(
+			"Claim a ready quest: push an empty commit on the upstream default branch to the quest's branch (its " +
+				"path without .md), open a draft PR from it, and print the PR's URL. Off GitHub it only pushes, and " +
+				"prints the branch.\n\n" +
+				"A checkout on the default branch stays there, and a second line prints the worktree to work in, new " +
+				"under .worktrees/ unless one has the branch. Any other checkout switches to the claim, keeping " +
+				"uncommitted changes and leaving unlanded commits in place; when another worktree has the branch, " +
+				"the second line prints that one.\n\n" +
+				"Readiness comes from the upstream default branch, not the checkout. It refuses a quest that is " +
+				"blocked, waiting, or held by a branch or open PR, and a branch name git cannot create beside " +
+				"another; the refusal names what is in the way. It also refuses a quest whose ## Hosts, or an epic's above " +
+				"it, this host does not meet. A quest quest pr park parked starts from its kept commits. A fork claims on the project it forked when that " +
+				"keeps quests, pushing to itself and opening the PR upstream.\n\n" +
+				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 when done, 3 when refused, 2 for invalid " +
+				"arguments, and 1 for other failures.\n\n" +
+				`${DOCS}/quest-log.md#claim-a-quest`,
+		)
+		.argument("<quest>", "Quest to claim, as /quest/..., quest/..., or a filesystem path")
+		.option("--release", "Release the claim instead: delete the branch and close its PR, only while no work is on it")
+		.option(
+			"--cleared",
+			"Claim a waiting quest once you verified every outside wait on it and its epics cleared; Maintainer items still refuse",
+		)
+		.option("--force", "Claim it even though this host does not meet its ## Hosts")
+		.option("--remote <name>", "Remote to push the claim to", "origin")
+		.option(
+			"--base <branch>",
+			"Upstream branch to build the claim on and open its PR against, instead of the default branch",
+		)
+		.action(
+			async (
+				path: string,
+
+				options: { release?: boolean; cleared?: boolean; force?: boolean; remote: string; base?: string },
+			) => {
+				const { hostMismatch } = await import("@kixel-ai/quest-core/doc");
+				const { blockers } = await import("@kixel-ai/quest-core/ready");
+				const { onMaintainer, standingWaits } = await import("@kixel-ai/quest-core/waiting");
+				const { localHost } = await import("../ci/probe");
+				const { target } = await import("../pr/claims");
+				const { parsePull } = await import("../pr/github");
+				const { notUpstream, releaseQuest, startQuest } = await import("../pr/start");
+				const { load } = await import("../quest/tree");
+				const { noteBranch } = await import("../review/routing");
+				const { today, treeHelpers } = await import("./tree");
+				const { explain, find, locate, validate } = treeHelpers(cli);
+				const { claimDependencies, record } = await forge();
+				const onto = options.base ?? null;
+				const deps = claimDependencies();
+				if (options.release) {
+					settle(
+						(async () => {
+							// A backport quest may be missing from a checkout on the release branch; the default branch names it.
+							const at = await target(root(), options.remote, deps);
+							const doc = locate(at.tree.docs, path) ?? find(load(root()), path);
+							return releaseQuest(root(), doc.path, options.remote, deps, onto);
+						})(),
+						(released) => {
+							print(`deleted ${released.branch}`);
+							for (const url of released.closed) print(`closed ${url}`);
+						},
+					);
+					return;
+				}
+				settle(
+					(async () => {
+						// Readiness comes from the upstream default branch the claim builds on, not the checkout.
+						const at = await target(root(), options.remote, deps, onto);
+						const doc = locate(at.tree.docs, path);
+						if (doc === null) throw notUpstream(find(load(root()), path).path);
+						// A malformed tree can hide a blocker, as a misspelled `## Required` does.
+						validate(at.tree);
+						if (blockers(at.tree.docs, doc, today()).length > 0) {
+							explain(at.tree.docs, doc, path);
+							return 3;
+						}
+						// `--cleared` vouches only for outside parties' waits; a Maintainer item is settled on the default branch.
+						const held = standingWaits(at.tree.docs, doc);
+						if (held.length > 0 && !(options.cleared && held.every((wait) => !onMaintainer(wait)))) {
+							explain(at.tree.docs, doc, path);
+							return 3;
+						}
+						const mismatch = options.force ? null : hostMismatch(at.tree.docs, doc, localHost(process.env));
+						if (mismatch !== null)
+							throw new Refusal(
+								`${doc.path} cannot start here: this host ${mismatch}; start it on a host that does, or pass --force`,
+							);
+						return startQuest(root(), at, doc.path, doc.title?.text ?? doc.path, deps, async (claim) => {
+							noteBranch({ branch: claim.branch }, warn);
+							if (claim.repositoryId === null || claim.url === null) return;
+							const { owner, repo, number } = parsePull(claim.url)!;
+							await record({
+								repository: `${owner}/${repo}`,
+								repositoryId: claim.repositoryId,
+								number,
+								key: claim.first,
+							});
+						});
+					})(),
+					(started) => {
+						if (typeof started === "number") return started;
+						print(started.url ?? started.branch);
+						if (started.worktree !== null) print(started.worktree);
+					},
+				);
+			},
+		);
+}

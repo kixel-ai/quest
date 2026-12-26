@@ -16,9 +16,9 @@ arrives with the guide sections and other skills it builds on, in one call:
 | `quest-review` | Review a PR's branch locally with the models its size seats, then mark it ready for review. |
 | `quest-merge` | Queue a PR to land (maintainers only), running `quest-iterate` first when it needs work. |
 | `quest-run` | Orchestrate a project from one session: start ready quests, auto-merge clean write-access and reviewed `security-pass exempt` bot PRs (pausing only for irreversible/high-blast-radius changes, dramatic changes in direction, external human PRs, open/disputed decisions including `AFK (unsure)`, or review locks), and settle what quests and drafts wait on you, in a loop until only your decisions remain. Pass `afk` / `afk soon` to run under `quest-afk` from the start; remaining args such as `m0`, or `prs` to start none, narrow only which quests start; PR work always covers every open PR. |
-| `quest-yolo` | Run `quest-run` with `/quest-start`, `/quest-iterate`, and `/quest-review` workers spread across this machine and reachable T3 linked environments, placing each with [`quest next --hosts`](pull-requests.md#choose-a-host) over the hosts placement rules allow, preferred first. Each remote host needs a version of Quest that supports `quest admit --probe` and `quest admit --try`. Workers start only after admission, with at most one task per host where SSH cannot probe. Questions and merges stay local. Arguments matching a linked environment's label limit which remote hosts join alongside local, `afk` / `afk soon` runs under `quest-afk` from the start, and remaining arguments act as `quest-run`'s quest filter. |
+| `quest-yolo` | Run `quest-run` with `/quest-start`, `/quest-iterate`, and `/quest-review` workers spread across this machine and reachable T3 linked environments, placing each with [`quest next --hosts`](pull-requests/next.md#choose-a-host) over the hosts placement rules allow, preferred first, and remote `quest gate admit --try` (falling back to 1 task/host where SSH cannot probe) while keeping questions and merges local. Arguments matching a linked environment's label limit which remote hosts join alongside local, `afk` / `afk soon` runs under `quest-afk` from the start, and remaining arguments act as `quest-run`'s quest filter. |
 | `quest-finish` | Wind down a `quest-run`: start no quests, let running agents finish, and still take ready PRs to merge. |
-| `quest-afk` | Keep a session such as `quest-run`, `quest-yolo`, or `quest-import` going while you are away: makes decisions automatically and records each in the PR's `## Decisions`, auto-merges confident reversible PRs within the `Merge picks` rules, settles an online reviewer's lock once, and holds ready any PR carrying `AFK (unsure)` decisions (which `quest merge --land` refuses) for `quest-back`. It waits for you on decisions a review flagged, `quest review accept`, PR closes, issue closes it would ask about, external comments, untrusted PRs lacking a security pass, teammates' stale claims, releases, and human-only actions; `afk soon` asks pending questions in one batch before you leave. |
+| `quest-afk` | Keep a session such as `quest-run`, `quest-yolo`, or `quest-import` going while you are away: makes decisions automatically and records each in the PR's `## Decisions`, auto-merges confident reversible PRs within the `Merge picks` rules, settles an online reviewer's lock once, and holds ready any PR carrying `AFK (unsure)` decisions (which `quest merge --land` refuses) for `quest-back`. It waits for you on decisions a review flagged, `--accept`, PR closes, issue closes it would ask about, external comments, untrusted PRs lacking a security pass, teammates' stale claims, releases, and human-only actions; `afk soon` asks pending questions in one batch before you leave. |
 | `quest-back` | End `quest-afk`, relitigate `AFK (unsure)` decisions on held ready PRs, list confident `AFK:` merges for spot-checks, settle queued blockers, and resume interactive mode, from [`quest next --back`](pull-requests.md#come-back-from-afk). |
 
 Use `/quest-plan` in Claude Code or `$quest-plan` in Codex. Skills coordinate
@@ -66,7 +66,7 @@ It also loads the rules once. The repository's `Quests: ` line has agents run
 `quest context` before any work, which costs a turn and is summarized away
 when the session compacts. Instead, `quest setup` installs a `SessionStart`
 hook (startup, resume, clear, and compact), and for Claude Code a
-`SubagentStart` hook, each running `quest hook` (`quest hook --harness codex` for Codex), which adds `quest context` to
+`SubagentStart` hook, each running `quest hook` (`quest hook --codex` for Codex), which adds `quest context` to
 the session in a repository whose root `AGENTS.md` or `CLAUDE.md` has the
 `Quests: ` line, or one naming `` `quest context` ``, and nothing elsewhere. They also add the primary language
 packs for the manifests at the checkout's root (`rust` for `Cargo.toml`, `ts`
@@ -79,7 +79,7 @@ overrides) from the project root down to the directory it starts in. A new sessi
 `SubagentStart` also keep the GitHub repositories the checkout's origin
 fetches from and pushes to, and its branch, under
 `$XDG_STATE_HOME/quest/started` for as long as its transcript stays, so its
-[record](telemetry.md#session-records) still names its repository and PR once the checkout
+[record](telemetry/session-records.md) still names its repository and PR once the checkout
 is deleted. Codex transcripts name only the branch a session started on, and
 token-max names no branch for an Antigravity conversation, so Codex's `Stop` and
 `SubagentStop` hooks and Antigravity's `Stop` hook also note there each branch a
@@ -133,12 +133,12 @@ or `quest --root`:
   or more options none of which starts or ends with `(Recommended)`. A yes/no
   question of fact, such as "Is the screen on?", needs no mark.
 
-Antigravity gets this `PreToolUse` check, running `quest hook --harness agy` on
+Antigravity gets this `PreToolUse` check, running `quest hook --agy` on
 its `run_command`, `ask_question`, and `call_mcp_tool` calls. Only T3 delegation
 is checked inside `call_mcp_tool`. Antigravity's
 hook output can only allow, deny, or ask. It blocks in every writable
 mode, `--dangerously-skip-permissions` included. Antigravity runs a call whose
-hook fails, so `quest hook --harness agy` denies the call instead, naming why; only a
+hook fails, so `quest hook --agy` denies the call instead, naming why; only a
 `quest` missing from its `PATH` lets calls through unchecked. Its `SessionStart`
 and `Stop` hooks keep where each conversation started and the branch it
 reached, and queue its record, which `token-max` prices from the
@@ -161,7 +161,7 @@ subagent Claude Code keeps no transcript for is held by every running gate,
 since losing one loses a whole build, but never by another agent's wait. Claude Code lists a command
 only while it runs, so the refusal ends with the command. When a turn,
 subagent, or session ends, Claude Code's, Codex's, and Antigravity's hooks
-queue the session's [record](telemetry.md#session-records) and start a flush.
+queue the session's [record](telemetry/session-records.md) and start a flush.
 Claude Code's `PreToolUse` hook appends the calling agent's ID as a hidden
 `--claude-session` argument to each `quest records route` call, in pipelines, lists, and multiline scripts too, and
 denies one inside an `sh -c` script.
@@ -174,7 +174,7 @@ the hook leaves out, for agents without it.
 
 `quest` must be on the `PATH` the agent starts with. Codex asks you to trust the hooks once, and after each upgrade that
 changes them, through `/hooks`; until then it silently skips them. `quest
-setup status` asks Codex which of Quest's hooks it trusts, and exits 1 unless
+setup --status` asks Codex which of Quest's hooks it trusts, and exits 1 unless
 every agent's hooks are current and, in Codex, trusted. `quest review` runs
 Codex without your config, so its reviewers run none of them.
 
@@ -186,6 +186,6 @@ Antigravity profile's `config/hooks.json` (under
 that directory exists. `~` is `$HOME`, or `%USERPROFILE%` on Windows, and setup
 fails when it is unset.
 It keeps your other settings, refuses a malformed file unchanged, writes each
-once, and prints each change. Rerun it after upgrading. `quest setup remove`
+once, and prints each change. Rerun it after upgrading. `quest setup --remove`
 takes the hooks out, and each timeout while it still holds Quest's value. It
 keeps the telemetry preferences.

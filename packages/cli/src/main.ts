@@ -1,44 +1,45 @@
-// The `quest` command line: argument parsing and output around the core.
+// The `quest` command line: argument parsing and output around the core. Each command's module registers its help and
+// arguments, and its action imports what runs it, so a command never loads another's implementation.
 
 import { CommanderError } from "commander";
-import { registerContext, registerGuide, registerHook, registerSkill } from "./commands/agent";
 import { argumentBoundary } from "./commands/arguments";
-import {
-	registerAdmit,
-	registerCache,
-	registerChanged,
-	registerCi,
-	registerFmt,
-	registerGate,
-	registerTest,
-} from "./commands/ci";
+import { registerCache } from "./commands/cache";
+import { registerChanged } from "./commands/changed";
+import { registerCheck } from "./commands/check";
+import { registerCi } from "./commands/ci";
 import { type Cli, createCli, HELP_COMMAND, type Output } from "./commands/cli";
-import { registerInit, registerSetup, registerUninstall, registerUpgrade } from "./commands/install";
-import {
-	registerIterate,
-	registerMerge,
-	registerPr,
-	registerReady,
-	registerRelease,
-	registerStatus,
-	registerTakeover,
-	registerWait,
-} from "./commands/pr";
-import {
-	registerCheck,
-	registerLoop,
-	registerMv,
-	registerNext,
-	registerResolve,
-	registerRm,
-	registerStart,
-	registerUnblocked,
-	registerWaiting,
-} from "./commands/quest";
-import { registerModels, registerReview } from "./commands/review";
+import { registerContext } from "./commands/context";
+import { registerFmt } from "./commands/fmt";
+import { registerGate } from "./commands/gate";
+import { registerGuide } from "./commands/guide";
+import { registerHook } from "./commands/hook";
+import { registerInit } from "./commands/init";
+import { registerIterate } from "./commands/iterate";
+import { registerLoop } from "./commands/loop";
+import { registerMerge } from "./commands/merge";
+import { registerModels } from "./commands/models";
+import { registerMv } from "./commands/mv";
+import { registerNext } from "./commands/next";
+import { registerPr } from "./commands/pr";
+import { registerQuery } from "./commands/query";
+import { registerReady } from "./commands/ready";
+import { registerRecords } from "./commands/records";
+import { registerRelease } from "./commands/release";
+import { registerResolve } from "./commands/resolve";
+import { registerReview } from "./commands/review";
+import { registerRm } from "./commands/rm";
 import { registerSchema } from "./commands/schema";
-import { registerQuery, registerRecords } from "./commands/telemetry";
-import { heal } from "./quest/setup";
+import { registerSetup } from "./commands/setup";
+import { registerSkill } from "./commands/skill";
+import { registerStart } from "./commands/start";
+import { registerStatus } from "./commands/status";
+import { registerTakeover } from "./commands/takeover";
+import { registerTest } from "./commands/test";
+import { registerUnblocked } from "./commands/unblocked";
+import { registerUninstall } from "./commands/uninstall";
+import { registerUpgrade } from "./commands/upgrade";
+import { registerWait } from "./commands/wait";
+import { registerWaiting } from "./commands/waiting";
 
 /** Every command by the workflow it serves, in the order help lists them: a newcomer's first, Quest's own plumbing last. */
 const GROUPS: Record<string, ((cli: Cli) => void)[]> = {
@@ -64,7 +65,7 @@ const GROUPS: Record<string, ((cli: Cli) => void)[]> = {
 		registerPr,
 		registerModels,
 	],
-	"CI & gate:": [registerAdmit, registerGate, registerTest, registerChanged, registerFmt],
+	"CI & gate:": [registerGate, registerTest, registerChanged, registerFmt],
 	"Reference:": [registerGuide, registerContext, registerSkill, registerSchema],
 	"Telemetry & plumbing:": [
 		registerQuery,
@@ -88,22 +89,23 @@ export function registerCommands(cli: Cli): void {
 }
 
 /** Run the CLI with `argv` (arguments only, no executable). Returns the exit code. */
-export function main(argv: string[], out: Output): number | Promise<number> {
+export async function main(argv: string[], out: Output): Promise<number> {
 	const cli = createCli(argv, out);
 	const { asJson, fail, outcome, program, root } = cli;
 	registerCommands(cli);
 
 	// Fresh clones and worktrees get the merge driver from whichever command runs first.
-	program.hook("preAction", (_program, action) => {
-		let command = action;
-		while (command.parent && command.parent !== program) command = command.parent;
+	program.hook("preAction", async (_program, action) => {
 		// `setup` and `hook` act on the user's settings, and every session waits on `hook`.
-		if (!["init", "uninstall", "setup", "hook", "upgrade"].includes(command.name())) heal(root());
+		if (action.parent !== program || !["init", "uninstall", "setup", "hook", "upgrade"].includes(action.name())) {
+			const { heal } = await import("./quest/setup");
+			heal(root());
+		}
 	});
 
 	try {
-		program.parse(argumentBoundary(argv), { from: "user" });
-		return outcome.pending ?? outcome.code;
+		await program.parseAsync(argumentBoundary(argv), { from: "user" });
+		return (await outcome.pending) ?? outcome.code;
 	} catch (error) {
 		if (error instanceof CommanderError) {
 			// Help and version exit 0; any other parse failure is a usage error.

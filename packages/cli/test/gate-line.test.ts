@@ -498,26 +498,26 @@ test("logs name a gated command by its program and known subcommand alone", () =
 	expect(commandName([])).toBe("?");
 });
 
-test("admit waits for coordinator admission without launching a process", async () => {
+test("gate admit waits for coordinator admission without launching a process", async () => {
 	const admit = vi.spyOn(admission, "admit").mockResolvedValue(true);
 	try {
 		const output: string[] = [];
 		const write = (text: string) => {
 			output.push(text);
 		};
-		expect(await main(["--root", tempDir(), "admit"], { stdout: write, stderr: write })).toBe(0);
+		expect(await main(["--root", tempDir(), "gate", "admit"], { stdout: write, stderr: write })).toBe(0);
 		expect(output).toEqual([]);
 		expect(admit).toHaveBeenCalledTimes(1);
 		expect(admit.mock.calls[0][2]?.tryOnly).toBeFalsy();
 		admit.mockResolvedValueOnce(false);
-		expect(await main(["admit", "--try"], { stdout: write, stderr: write })).toBe(3);
+		expect(await main(["gate", "admit", "--try"], { stdout: write, stderr: write })).toBe(3);
 		expect(admit.mock.calls[1][2]?.tryOnly).toBe(true);
 	} finally {
 		admit.mockRestore();
 	}
 });
 
-test("admit --probe prints capacity without reserving, and excludes --try", async () => {
+test("gate admit --probe prints capacity without reserving, and excludes --try", async () => {
 	const state = tempDir();
 	const quotaFile = join(state, "provider-quota.json");
 	stubEnv("XDG_STATE_HOME", state);
@@ -526,13 +526,13 @@ test("admit --probe prints capacity without reserving, and excludes --try", asyn
 	stubEnv("PATH", state);
 	const runProbe = async (...args: string[]) => {
 		const output: string[] = [];
-		const code = await main(args, {
+		const code = await main(["gate", ...(args.length ? args : ["admit", "--probe"])], {
 			stdout: (line) => output.push(line),
 			stderr: () => {},
 		});
 		return { code, json: described(hostProbeOutput, JSON.parse(output.join(""))) };
 	};
-	const plain = await runProbe("admit", "--probe");
+	const plain = await runProbe();
 	expect(plain.code).toBe(0);
 	expect(plain.json).toMatchObject({
 		os: expect.any(String),
@@ -546,7 +546,7 @@ test("admit --probe prints capacity without reserving, and excludes --try", asyn
 	const missing = { state: "missing", error: expect.stringContaining("is not installed") };
 	expect(plain.json.reviewers).toEqual({ claude: missing, codex: missing });
 	// Agents guess this name for it.
-	const status = await runProbe("gate", "status");
+	const status = await runProbe("status");
 	expect(status.code).toBe(0);
 	expect(Object.keys(status.json)).toEqual(Object.keys(plain.json));
 
@@ -566,7 +566,7 @@ test("admit --probe prints capacity without reserving, and excludes --try", asyn
 		}),
 	);
 	stubEnv("QUEST_PROVIDER_QUOTA_PATH", quotaFile);
-	const withQuota = await runProbe("admit", "--probe");
+	const withQuota = await runProbe();
 	expect(withQuota.code).toBe(0);
 	expect(withQuota.json.quota).toEqual({
 		agy: {
@@ -579,12 +579,8 @@ test("admit --probe prints capacity without reserving, and excludes --try", asyn
 
 	for (const args of [
 		["admit", "--probe", "--try"],
-		["admit", "--rank", "-", "--probe"],
-		["admit", "--rank", "-", "--try"],
-		["admit", "--timeout", "1"],
-		["gate", "status", "--try"],
-		["gate", "status", "now"],
-		["gate", "--try", "ls"],
+		["status", "--try"],
+		["status", "now"],
 	])
-		expect(await main(args, { stdout: () => {}, stderr: () => {} })).toBe(2);
+		expect(await main(["gate", ...args], { stdout: () => {}, stderr: () => {} })).toBe(2);
 });

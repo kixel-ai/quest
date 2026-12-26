@@ -1,6 +1,6 @@
 // The review sessions a clone keeps for a branch or PR between runs.
 
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Size } from "@kixel-ai/quest-core/doc";
 import {
@@ -12,12 +12,11 @@ import {
 	postedCopy,
 } from "@kixel-ai/quest-core/reviews";
 import { type ObjectSchema, parse, SchemaError, type Shape, s } from "@kixel-ai/quest-protocol/schema";
-import { acquire, save, unlock, waiting } from "../sys/state-io";
+import { save } from "../sys/state-io";
 import { ReviewInputError } from "./errors";
 import { REVIEW_HARNESSES, type ReviewHarness } from "./harness";
 import { descends } from "./history";
-import { type Copy, storedOn } from "./outcomes";
-import type { Seated } from "./seats";
+import type { Copy } from "./outcomes";
 import {
 	EXTRA_SEATS,
 	type ExtraSeat,
@@ -26,14 +25,15 @@ import {
 	type Past,
 	type PostedOn,
 	type ReviewDependencies,
-	type ReviewResult,
 	type Round,
-	samePull,
 	sameSeat,
 	type Tally,
 	type Unneeded,
 } from "./types";
 import { digest } from "./values";
+
+/** Whether two places are the same PR. */
+export const samePull = (a: PostedOn, b: PostedOn) => a.repository === b.repository && a.number === b.number;
 
 /** Whether `head` continues the head `floor` last reviewed, while the base does not yet hold that, as it does once the PR landed. */
 export const continued = (root: string, floor: State["floor"], head: string, baseSha: string): boolean =>
@@ -169,115 +169,30 @@ export function sessionFile(common: string, branch: string, own = false) {
 	return typeof last === "string" ? sessionPath(common, last, own) : path;
 }
 
-/** What {@link ReviewStore.markCommitted} needs of a run whose record went out: the PR that holds it, or null for none. */
-export interface Receipt {
-	result: ReviewResult;
-	at: PostedOn | null;
-}
-
-/** The rounds an unfinished run's seats finished, by a digest of everything that shaped each. */
-export interface Checkpoints {
-	/** The round `key` names, if an unfinished run left it. */
-	find(key: string): Seated | undefined;
-	/** Keep `seated` until a run finishes, dropping what earlier heads left. */
-	keep(key: string, seated: Seated): void;
-}
-
-/** The saved reviews of one branch or PR, locked to this process until released. */
-export interface ReviewStore {
-	/** What the last finished run left. */
-	readonly saved: State | undefined;
-	/** The prefix of this target's own files, such as its seats' diff directories. */
-	readonly prefix: string;
-	readonly checkpoints: Checkpoints;
-	/**
-	 * Save a finished run before anything reaches GitHub, so an interrupted recording never loses its rounds. An
-	 * acceptance waits for {@link markCommitted}, since one GitHub does not attest has not happened.
-	 */
-	savePending(result: ReviewResult): void;
-	/** Save an attested run as recorded. */
-	markCommitted(receipt: Receipt): void;
-	release(): void;
-}
-
-/** Hold every lock in `paths`, in order, waiting for whoever holds one, however long its review runs. */
-async function lockAll(
-	paths: string[],
-	resource: string,
-	{ signal, warn }: { signal?: AbortSignal; warn?(text: string): void },
-): Promise<() => void> {
-	const held: (() => void)[] = [];
-	const release = () => {
-		for (const each of held.splice(0).reverse()) each();
-	};
-	try {
-		for (const path of new Set(paths)) {
-			const lock = `${path}.lock`;
-			// A reviewer's own deadlines bound its holder, and a dead one's lock is reclaimed.
-			const token = await waiting(() => acquire(lock, resource), {
-				timeoutMs: Number.POSITIVE_INFINITY,
-				signal,
-				...(warn && { notice: warn }),
-			});
-			held.push(() => unlock(lock, token));
-		}
-		return release;
-	} catch (error) {
-		release();
-		throw error;
-	}
-}
-
-/** Lock a directory of a review's scratch files that no branch or PR names, by the `key` its contents depend on. */
-export async function lockScratch(
-	common: string,
-	key: string,
-	options: { signal?: AbortSignal; warn?(text: string): void },
-): Promise<{ prefix: string; release(): void }> {
-	const dir = join(common, "quest", "review");
-	mkdirSync(dir, { recursive: true });
-	const prefix = join(dir, digest(key));
-	return { prefix, release: await lockAll([prefix], "this review", options) };
-}
-
-/**
- * Lock and read a branch's or PR's saved reviews. Direct PR reviews never consult or claim the local branch. A checkout
- * can also continue a previous PR's work, subject to the ancestry and merge checks in holds and landedFor.
- */
-export async function openStore(
+/** Direct PR reviews never consult or claim the local branch. A checkout can also continue a
+ * previous PR's work, subject to the ancestry and merge checks in holds and landedFor. */
+export function reviewState(
 	common: string,
 	branch: string,
 	pull: PostedOn | undefined,
-	{
-		own,
-		fresh,
-		isolated,
-		...waits
-	}: { own?: boolean; fresh?: boolean; isolated: boolean; signal?: AbortSignal; warn?(text: string): void },
-): Promise<ReviewStore> {
-	mkdirSync(join(common, "quest", "review"), { recursive: true });
+	{ own, fresh, isolated }: { own?: boolean; fresh?: boolean; isolated: boolean },
+) {
 	const local = sessionPath(common, branch, own);
 	const path = pull ? sessionPath(common, pullKey(pull), own) : local;
-	// The branch before the PR, in every process, so no two wait on each other.
-	const resource = `the review of ${pull ? `${pull.repository}#${pull.number}` : branch}`;
-	const locks = [await lockAll(isolated && pull ? [path] : [local, path], resource, waits)];
-	const release = () => {
-		for (const unlockEach of locks.splice(0).reverse()) unlockEach();
-	};
-	try {
-		const last = isolated ? local : sessionFile(common, branch, own);
-		// Between a PR's closing and its replacement's opening, a checkout's rounds still belong to the closed one.
-		if (!pull && last !== local) locks.push(await lockAll([last], resource, waits));
-		const exact = loadState(path, fresh);
-		let saved = exact;
-		if (!isolated && last !== path && (!exact || last !== local)) {
-			const candidate = loadState(last, fresh);
-			// Only adopt a branch file from before the PR opened or from this same PR.
-			if (last === local) {
-				if (!candidate?.floor.pull || (pull && samePull(candidate.floor.pull, pull))) saved = candidate;
-			} else if (!exact || candidate?.continuedFrom === digest(JSON.stringify(exact))) saved = candidate;
-		}
-		const store = (state: State) => {
+	const exact = loadState(path, fresh);
+	const last = isolated ? local : sessionFile(common, branch, own);
+	let saved = exact;
+	if (!isolated && last !== path && (!exact || last !== local)) {
+		const candidate = loadState(last, fresh);
+		// Only adopt a branch file from before the PR opened or from this same PR.
+		if (last === local) {
+			if (!candidate?.floor.pull || (pull && samePull(candidate.floor.pull, pull))) saved = candidate;
+		} else if (!exact || candidate?.continuedFrom === digest(JSON.stringify(exact))) saved = candidate;
+	}
+	return {
+		path,
+		saved,
+		store(state: State) {
 			// A checkout may still continue a PR between closing it and opening its replacement.
 			// Write the continued state where the next PR lookup will find it, even during that gap.
 			const owner = state.floor.pull;
@@ -287,53 +202,6 @@ export async function openStore(
 				save(`${local}.last`, pullKey(owner));
 				if (last === local && saved && saved !== exact) rmSync(local, { force: true });
 			} else rmSync(`${local}.last`, { force: true });
-		};
-		const prefix = path.replace(/\.json$/, "");
-		const unfinished = `${prefix}.seats.json`;
-		return {
-			saved,
-			prefix,
-			checkpoints: checkpoints(unfinished),
-			savePending({ accepted, state }) {
-				if (accepted !== undefined) return;
-				store(state);
-				rmSync(unfinished, { force: true });
-			},
-			markCommitted({ result: { state, posts }, at }) {
-				if (at === null) return store(state);
-				const { pending: _, ...rest } = state;
-				store({
-					...rest,
-					sessions: state.sessions.map((each) => (posts.includes(each.session) ? storedOn(each, at) : each)),
-				});
-			},
-			release,
-		};
-	} catch (error) {
-		release();
-		throw error;
-	}
-}
-
-/**
- * The checkpoints at `path`, beside the saved state rather than in it, since an unfinished run has no level or head for
- * a later one to be held to.
- */
-function checkpoints(path: string): Checkpoints {
-	type Kept = Record<string, Seated>;
-	const read = (): Kept => {
-		try {
-			return JSON.parse(readFileSync(path, "utf8")) as Kept;
-		} catch {
-			// None, or one cut short: its seat only runs again.
-			return {};
-		}
-	};
-	return {
-		find: (key) => read()[key],
-		keep(key, seated) {
-			const kept = Object.entries(read()).filter(([, each]) => each.round.head === seated.round.head);
-			save(path, { ...Object.fromEntries(kept), [key]: seated });
 		},
 	};
 }

@@ -1,13 +1,12 @@
 // `quest schema`: what each command that prints JSON prints, from the schemas the commands themselves declare.
 
-import { type Schema, toJsonSchema } from "@kixel-ai/quest-protocol/schema";
+import { toJsonSchema } from "@kixel-ai/quest-protocol/schema";
 import type { Command } from "commander";
 import { type Cli, JsonOption, UsageError } from "./cli";
-import { errorOutput } from "./failure";
 
-/** Every command under `parent` that takes `--json`, by its name after `quest`, with the schema of its output. */
-function jsonOptions(parent: Command, prefix = ""): Map<string, Schema<unknown>> {
-	const found = new Map<string, Schema<unknown>>();
+/** Every command under `parent` that takes `--json`, by its name after `quest`, with what loads the schema of its output. */
+function jsonOptions(parent: Command, prefix = ""): Map<string, JsonOption<unknown>["output"]> {
+	const found = new Map<string, JsonOption<unknown>["output"]>();
 	for (const command of parent.commands) {
 		const name = `${prefix}${command.name()}`;
 		const json = command.options.find((option) => option instanceof JsonOption);
@@ -31,10 +30,13 @@ export function registerSchema(cli: Cli): void {
 				"Exits 0 when done and 2 for a command that prints no JSON.",
 		)
 		.argument("[command...]", "Command whose output to describe, such as unblocked, pr view, or gate status")
-		// A listed command may hold its own flag, as `admit --probe` does.
+		// A listed command may hold its own flag, as `gate admit --probe` does.
 		.allowUnknownOption()
-		.action((words: string[]) => {
-			const all = new Map([...jsonOptions(program), ...outputs]).set("error", errorOutput);
+		.action(async (words: string[]) => {
+			const all = new Map([...jsonOptions(program), ...outputs]).set(
+				"error",
+				async () => (await import("./failure")).errorOutput,
+			);
 			if (words.length === 0) {
 				for (const name of all.keys()) print(name);
 				return;
@@ -43,6 +45,6 @@ export function registerSchema(cli: Cli): void {
 			const output = all.get(name);
 			if (output === undefined)
 				throw new UsageError(`quest ${name} prints no JSON; these do: ${[...all.keys()].join(", ")}`);
-			print(JSON.stringify(toJsonSchema(output), null, 2));
+			print(JSON.stringify(toJsonSchema(await output()), null, 2));
 		});
 }

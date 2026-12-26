@@ -4,12 +4,14 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { InputError } from "@kixel-ai/quest-core/forge";
-import { parseRouting, type Role, type Routing } from "@kixel-ai/quest-core/record";
+import { InputError } from "@kixel-ai/quest-core/errors";
+import { parseRouting, type Routing } from "@kixel-ai/quest-core/record";
 import { logDirectory } from "../pr/waits";
 import { envSessions } from "../sys/session";
 import { lockedSync, saveText } from "../sys/state-io";
 import { writeObject } from "../sys/user-config";
+import type { routeOptions } from "../telemetry/route-command";
+import { SESSION_ROLES, type SessionRole } from "./roles";
 
 /** How long a session's routing and role are kept: longer than any record waits for its PR to open and be resent. */
 export const ROUTING_AGE = 90 * 24 * 3_600_000;
@@ -46,16 +48,6 @@ interface KeptStart extends Started {
 const SWEEP = 24 * 3_600_000;
 
 type Kind = "routing" | "role" | "started";
-
-/** The roles a session can record as its own. `quest review` pins the others on the sessions it starts. */
-export const SESSION_ROLES = [
-	"implementing",
-	"iterating",
-	"reviewing",
-	"planning",
-	"coordinating",
-] as const satisfies readonly Role[];
-export type SessionRole = (typeof SESSION_ROLES)[number];
 
 const stateFile = (harness: string, session: string) =>
 	`${createHash("sha256").update(`${harness}\0${session}`).digest("hex").slice(0, 32)}.json`;
@@ -336,4 +328,15 @@ export function noteBranch(
 		warn(`cannot note ${branch} for this session's record: ${error instanceof Error ? error.message : String(error)}`);
 		return false;
 	}
+}
+
+/** Keep what `routeOptions` read for the session, its routing first since only that can be refused. */
+export function saveRoute(
+	env: NodeJS.ProcessEnv,
+	harness: string,
+	session: string,
+	{ routing, role }: ReturnType<typeof routeOptions>,
+): void {
+	if (routing !== null) saveRouting(env, harness, session, routing);
+	if (role !== null) saveRole(env, harness, session, role);
 }

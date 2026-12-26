@@ -103,7 +103,7 @@ export function describe(hooks: CodexHooks): string {
 	}
 }
 
-/** Quest's own hooks among Codex's listed ones: those from `path` running `quest hook --harness codex`. */
+/** Quest's own hooks among Codex's listed ones: those from `path` running `quest hook --codex`. */
 function questHooks(listed: ListedHook[], path: string): ListedHook[] {
 	return listed.filter((h) => h.command === CODEX_HOOK_COMMAND && samePath(h.sourcePath, path));
 }

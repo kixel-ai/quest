@@ -3,7 +3,7 @@
 
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { InputError, Refusal } from "@kixel-ai/quest-core/forge";
+import { InputError, Refusal } from "@kixel-ai/quest-core/errors";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { git } from "../sys/git";
 import { type Calling, callingSession, type EnvSession } from "../sys/session";

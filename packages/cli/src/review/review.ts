@@ -14,6 +14,7 @@
 // seat reviews there on its own, and later rounds of a writer's
 // unguarded PR skip it until the change touches a new file.
 
+import { mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
 import { drawExperiment, REVIEW_M_SINGLE_OPUS } from "@kixel-ai/quest-core/experiments";
@@ -23,14 +24,14 @@ import { securityFinding } from "@kixel-ai/quest-github/review-trust";
 import { REVIEW } from "../quest/context";
 import { git } from "../sys/git";
 import { canonicalModel, sameModel } from "../telemetry/models-record";
-import { fetchBase, fetchPull, parseBase, sessionBranch, trackedBase } from "./base";
+import { fetchBase, fetchPull, parseBase, sessionBranch, trackedBase, worktreeEnvironment } from "./base";
 import {
-	ModelUnavailableError,
 	passedReason,
+	ReviewDeclinedError,
 	type ReviewerUnavailableError,
 	ReviewInputError,
+	ReviewLimitError,
 	ReviewOutageError,
-	ReviewRefusal,
 	type Skip,
 	skipFor,
 } from "./errors";
@@ -40,7 +41,20 @@ import { merged, recordedTurns, recounted, requireAnswers, turnOf } from "./hydr
 import { baseRules, questOf } from "./instructions";
 import { seating } from "./lineup";
 import { fill, higher, type ReviewModel, reviewLadder } from "./models";
-import { copyOf, dropped, findingRef, mergeOutcomes, remembered, same, settledOutcomes, tallied } from "./outcomes";
+import {
+	type Copy,
+	copyOf,
+	dropped,
+	findingRef,
+	mergeOutcomes,
+	remembered,
+	same,
+	sameFinding,
+	settledOutcomes,
+	storedOn,
+	tallied,
+} from "./outcomes";
+import { workspace } from "./process";
 import { BODY_LIMIT, contributorPrompt } from "./prompt";
 import {
 	matchesSeat,
@@ -57,16 +71,7 @@ import {
 } from "./seats";
 import { floorPlanned, postedFloor, recordedSize, reviewSize, type Sized } from "./size";
 import { sessionStall } from "./stall";
-import {
-	type Checkpoints,
-	continued,
-	holds,
-	landedFor,
-	openStore,
-	type ReviewStore,
-	type Session,
-	type State,
-} from "./state";
+import { continued, holds, landedFor, reviewState, type Session, type State, samePull } from "./state";
 import {
 	type Change,
 	EXTRA_SEATS,
@@ -75,11 +80,10 @@ import {
 	type Past,
 	type PostedOn,
 	type ReviewDependencies,
+	type Reviewed,
 	type ReviewOptions,
-	type ReviewResult,
 	type Round,
 	type Spent,
-	samePull,
 	sameSeat,
 	type Tally,
 	type Unneeded,
@@ -87,115 +91,78 @@ import {
 } from "./types";
 import { digest } from "./values";
 import { flaggedUnion, trippedGates } from "./verdict";
-import { detachedReview, reapAbandoned } from "./worktree";
 
-/** What a run reviews and where its state lives, resolved before its engine starts. */
-export interface ReviewTarget {
-	/** The caller's checkout, whose sessions the run's are recorded under. */
-	checkout: string;
-	/** The tree the reviewers read, the checkout itself or a private one at the head. */
-	root: string;
-	branch: string;
-	base: { ref: string; sha: string };
-	/** The open PR the run was asked to record on or name, or none. */
-	pull?: IdentifiedPull;
-	/** What the last finished run on the branch or PR left. */
-	saved: State | undefined;
-	/** The prefix of the target's own scratch files, whose directory every review shares. */
-	prefix: string;
-}
-
-/** What the engine reads of the world, none of which it changes. */
-export type EngineDependencies = Omit<ReviewDependencies, "posting" | "identify" | "warn"> & {
-	checkpoints?: Checkpoints;
-};
-
-/** What to do with a finished run while its target is still locked, once its rounds are saved. */
-type Commit<T> = (result: ReviewResult, store: ReviewStore) => T | Promise<T>;
-
-/**
- * Review the checkout's committed branch, or the selected PR, holding its saved state from the read its rounds resume to
- * whatever `commit` does with the result, so a concurrent review of the same target waits rather than overwriting it.
- */
-export async function review(options: ReviewOptions, deps: ReviewDependencies): Promise<ReviewResult>;
-export async function review<T>(options: ReviewOptions, deps: ReviewDependencies, commit: Commit<T>): Promise<T>;
-export async function review(
-	options: ReviewOptions,
-	deps: ReviewDependencies,
-	commit: Commit<unknown> = (result) => result,
-): Promise<unknown> {
-	const { selected, signal, accept } = options;
-	const checkout = git(options.root, ["rev-parse", "--show-toplevel"]);
-	const requireCommitted = () => {
-		if (!selected && git(checkout, ["status", "--porcelain"]) !== "")
-			throw new ReviewRefusal(
-				"the checkout has uncommitted changes; commit them, since only the committed branch is reviewed",
-			);
-	};
-	requireCommitted();
-
-	// A moved acceptance checks the Git version below, once the reviewed head is known.
-	if (accept === undefined) requireAttrSource();
-	reapAbandoned(checkout);
-
-	// The reviewer's sandbox has no network, so the base is fetched first, and the size is read from it.
-	// A fetched base's commit is the one the fetch returned; a caller's own fetch left only the tracking ref.
-	const base = selected
-		? await fetchPull(checkout, selected, signal)
-		: options.fetched
-			? { ref: options.base, sha: trackedBase(checkout, options.base) }
-			: await fetchBase(checkout, options.base, signal);
-	const { branch: baseBranch } = parseBase(checkout, base.ref);
-	const branch = selected?.branch ?? sessionBranch(checkout, options.branch, baseBranch);
-	const pull = (await (deps.posting ?? deps.identify)?.(checkout, base.ref, branch, base.sha)) ?? undefined;
-	const common = git(checkout, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-	const checkoutHead = selected ? undefined : git(checkout, ["rev-parse", "HEAD"]);
-	const store = await openStore(common, branch, pull && { repository: pull.repository, number: pull.number }, {
-		own: options.own,
-		fresh: options.fresh,
-		isolated: selected !== undefined || branch === baseBranch,
-		signal,
-		warn: deps.warn,
-	});
+/** Populate only a detached, private checkout, without applying attributes from the reviewed tree. */
+async function detachedReview(
+	root: string,
+	head: string,
+	env: NodeJS.ProcessEnv,
+	run: (dir: string, env: NodeJS.ProcessEnv) => Promise<Reviewed>,
+) {
+	const isolated = worktreeEnvironment(root, env);
+	const local = (cwd: string, ...args: string[]) => git(cwd, args, { base: isolated });
+	const dir = workspace({}, env);
 	try {
-		// The target may have changed while another review held it, which no reviewer should be paid to learn.
-		requireCommitted();
-		if (checkoutHead !== undefined && git(checkout, ["rev-parse", "HEAD"]) !== checkoutHead)
-			throw new ReviewRefusal(
-				"the checkout HEAD changed while waiting for its review lock; rerun from the intended branch",
-			);
-		if (accept === undefined) await selected?.verify?.(undefined);
-		const { saved, prefix, checkpoints } = store;
-		const run = (root: string, env = deps.env) =>
-			runReviewEngine(
-				{ ...options, target: { checkout, root, branch, base, ...(pull && { pull }), saved, prefix } },
-				{ ...deps, env, checkpoints },
-			);
-		const result =
-			selected && accept === undefined
-				? await detachedReview(checkout, selected.head, deps.env, run)
-				: await run(checkout);
-		store.savePending(result);
-		return await commit(result, store);
+		local(root, "worktree", "add", "--detach", "--no-checkout", dir, head);
+		local(dir, `--attr-source=${emptyTree(root)}`, "reset", "--hard", head);
+		return await run(dir, isolated);
 	} finally {
-		store.release();
+		try {
+			local(root, "worktree", "remove", "--force", dir);
+		} catch {
+			rmSync(dir, { recursive: true, force: true });
+			local(root, "worktree", "prune");
+		}
 	}
 }
 
 /**
- * Judge a target's head: a round of each of its level's seats ({@link runSeats}), less a second one its earlier round
- * spares ({@link sparable}), or only `--harness`'s, each resuming its session on the branch unless `fresh`. The first
- * failure stops the run. An unavailable or declining reviewer gives way to the next eligible model. The caller saves and
- * records what it returns.
+ * Review the checkout's committed branch: a round of each of its level's seats ({@link runSeats}), less a second one
+ * its earlier round spares ({@link sparable}), or only `--harness`'s, each resuming its session on the branch unless
+ * `fresh`. The first failure stops the run, saving no round. An unavailable or declining reviewer gives way to the next
+ * eligible model.
  *
  * The level is the head's size, and never lower than the branch's earlier runs reviewed at.
  */
-export async function runReviewEngine(
-	options: ReviewOptions & { target: ReviewTarget },
-	deps: EngineDependencies,
-): Promise<ReviewResult> {
-	const { checkout, root, branch, base, pull: checked, saved, prefix } = options.target;
-	const { ref: baseRef, sha: baseSha } = base;
+export async function review(options: ReviewOptions, deps: ReviewDependencies): Promise<Reviewed> {
+	const root = git(options.root, ["rev-parse", "--show-toplevel"]);
+	if (options.accept !== undefined && deps.env.QUEST_USER_ASKED !== "1")
+		throw new ReviewInputError(
+			"--accept needs the user's explicit pick to accept these findings; if they asked for it in their own words, prefix the command with QUEST_USER_ASKED=1",
+		);
+
+	if (!options.selected && git(root, ["status", "--porcelain"]) !== "") {
+		throw new ReviewInputError(
+			"the checkout has uncommitted changes; commit them, since only the committed branch is reviewed",
+		);
+	}
+
+	// A moved acceptance checks the Git version below, once the reviewed head is known.
+	if (options.accept === undefined) requireAttrSource();
+
+	// The reviewer's sandbox has no network, so the base is fetched first, and the size is read from it.
+	// A fetched base's commit is the one the fetch returned; a caller's own fetch left only the tracking ref.
+	const target = options.selected;
+	const base = target
+		? await fetchPull(root, target)
+		: options.fetched
+			? { ref: options.base, sha: trackedBase(root, options.base) }
+			: await fetchBase(root, options.base);
+	const run = (worktreeRoot: string, env = deps.env) => reviewHead(options, { ...deps, env }, root, worktreeRoot, base);
+	return target && options.accept === undefined ? detachedReview(root, target.head, deps.env, run) : run(root);
+}
+
+async function reviewHead(
+	options: ReviewOptions,
+	deps: ReviewDependencies,
+	checkoutRoot: string,
+	root: string,
+	{ ref: baseRef, sha: baseSha }: { ref: string; sha: string },
+): Promise<Reviewed> {
+	const { branch: baseBranch } = parseBase(root, baseRef);
+	const branch = options.selected?.branch ?? sessionBranch(root, options.branch, baseBranch);
+	const checked: IdentifiedPull | undefined =
+		(await (deps.posting ?? deps.identify)?.(root, baseRef, branch, baseSha)) ?? undefined;
 	const pull: PostedOn | undefined =
 		checked === undefined ? undefined : { repository: checked.repository, number: checked.number };
 	// Read once, before any reviewer spends a round.
@@ -205,7 +172,7 @@ export async function runReviewEngine(
 	// A body no reviewer could read whole would fail every security pass, so it is refused before any round is spent,
 	// and before an acceptance, whose rounds read an earlier body, could publish a status for it.
 	if (contributor !== null && contributor.body.length > BODY_LIMIT)
-		throw new ReviewRefusal(
+		throw new ReviewInputError(
 			`${contributor.login}'s PR body is ${contributor.body.length} characters, over the security pass's limit of ${BODY_LIMIT}, so no reviewer ran; shorten it to at most ${BODY_LIMIT} (the author, or a maintainer taking the PR over) and review again`,
 		);
 	// The PR's own record names its size, so the author passes no flag for it.
@@ -216,6 +183,18 @@ export async function runReviewEngine(
 	// Drawn from the PR, so every host reviews it the same way; a branch with no PR yet draws none.
 	const drawKey = pull && `${pull.repository}#${pull.number}`;
 
+	const common = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+	const {
+		path: statePath,
+		saved,
+		store: saveState,
+	} = reviewState(common, branch, pull, {
+		own: options.own,
+		fresh: options.fresh,
+		isolated: options.selected !== undefined || branch === baseBranch,
+	});
+	const dir = dirname(statePath);
+	mkdirSync(dir, { recursive: true });
 	const head = options.selected?.head ?? git(root, ["rev-parse", "HEAD"]);
 	// The saved state this run continues: the branch's until a run names its PR, then that PR's, or a PR's that replaced
 	// it, whose head descends from the last one reviewed while the base does not yet hold that, as it does once the PR
@@ -263,7 +242,7 @@ export async function runReviewEngine(
 			: merged(progress, pull, own, turns, contributor !== null);
 	const { opens } = elsewhere;
 	if (opens.length > 0 && (elsewhere.settled.length > 0 || elsewhere.added.length > 0))
-		requireAnswers(opens, options.responses, `${prefix}.shown`);
+		requireAnswers(opens, options.responses, `${statePath}.shown`);
 	for (const { copy } of elsewhere.added) turns.add(turnOf(copy!));
 	// A session whose every finding another host settled leaves none for its seat.
 	const sessions = saves.map((session) => {
@@ -285,7 +264,7 @@ export async function runReviewEngine(
 	try {
 		mergeBase = git(root, ["merge-base", baseSha, head]);
 	} catch {
-		throw new ReviewRefusal(`HEAD shares no history with ${baseRef}`);
+		throw new ReviewInputError(`HEAD shares no history with ${baseRef}`);
 	}
 	const change: Change = { base: baseRef, mergeBase, head, empty: emptyTree(root) };
 	// An exact repeat already holds the planned floor. A moved head must meet today's full sizing rules.
@@ -307,7 +286,7 @@ export async function runReviewEngine(
 	const twoSeats = posted.twoSeats || (prior?.sessions.some(({ seat }) => seat !== undefined) ?? false);
 	const single = (at: Size) => docsOnly || (!twoSeats && drawn(at) === "B");
 
-	let level = levelAt(sized.size);
+	const level = levelAt(sized.size);
 	const arm = drawn(level);
 
 	// Accepting runs no reviewer, so it picks none. Otherwise the flags and missing `--responses` are
@@ -330,7 +309,7 @@ export async function runReviewEngine(
 			]),
 		),
 	};
-	const queued = (session: Spent) => deps.queue({ ...session, branch, cwd: checkout });
+	const queued = (session: Spent) => deps.queue({ ...session, branch, cwd: checkoutRoot });
 
 	// Every decision the branch flagged, which `--new` keeps too, since only the maintainer's pick settles one.
 	const decided = prior?.decisions ?? [];
@@ -344,7 +323,7 @@ export async function runReviewEngine(
 		root,
 		branch,
 		alone: !auto,
-		base,
+		base: { ref: baseRef, sha: baseSha },
 		sized,
 		change,
 		files,
@@ -358,14 +337,13 @@ export async function runReviewEngine(
 		contributor,
 		// An author nobody could look up, as with no PR, is not taken for one who can push.
 		trusted: author?.writer === true,
-		dir: dirname(prefix),
-		diffs: prefix,
+		dir,
+		diffs: statePath.replace(/\.json$/, ""),
 		env: deps.env,
 		transport: deps.transport,
 		queued,
-		fresh: options.fresh === true,
-		...(deps.checkpoints && { checkpoints: deps.checkpoints }),
 	};
+	const base = { ref: baseRef, sha: baseSha };
 	// Sessions `--new` drops take their open findings out of the tallies, since none can settle them.
 	const reset = options.fresh ? dropped(prior) : undefined;
 	const tallies = recounted(reset?.tallies ?? prior?.tallies ?? [], elsewhere);
@@ -378,8 +356,7 @@ export async function runReviewEngine(
 		prior?.floor.pull && pull && !samePull(prior.floor.pull, pull)
 			? digest(JSON.stringify(prior))
 			: prior?.continuedFrom;
-	let replay: ReviewResult["moved"];
-	// An acceptance takes its rounds' size instead.
+	let replay: Reviewed["moved"];
 	const state = (
 		kept: Session[],
 		tallies: Tally[],
@@ -404,7 +381,7 @@ export async function runReviewEngine(
 		...(runSeat && { runSeat }),
 		...(acceptedAt !== undefined && { acceptedAt }),
 		floor: {
-			level,
+			level: levelAt(sized.size),
 			head: replay?.head ?? reviewedHead,
 			...(floorPull !== undefined && { pull: floorPull }),
 		},
@@ -413,11 +390,7 @@ export async function runReviewEngine(
 	if (options.accept !== undefined) {
 		// Only the last reviewed head can supply a moved acceptance. Never mix seats from different diffs, nor bring back
 		// the seat that head passed without.
-		// Two remotes may fetch from one repository, so the base is matched by its branch, not by this clone's name for it.
-		const baseBranch = parseBase(root, baseRef).branch;
-		const read = sessions.filter(
-			({ last }) => last.head === reviewedHead && parseBase(root, last.base.ref).branch === baseBranch,
-		);
+		const read = sessions.filter((session) => session.last.head === reviewedHead && session.last.base.ref === baseRef);
 		const unneeded = read.find((session) => session.unneeded)?.unneeded;
 		const accepting = read.filter((session) => session.seat === undefined || session.seat !== unneeded?.seat);
 		const from = accepting[0]?.rounds.at(-1)?.mergeBase;
@@ -426,58 +399,62 @@ export async function runReviewEngine(
 			accepting.some((session) => session.rounds.at(-1)!.mergeBase !== from) ||
 			(!moved && from !== mergeBase)
 		)
-			throw new ReviewRefusal(
-				`no round reviewed ${head} against ${baseRef} from ${mergeBase}; review it before accepting its findings, or name the PR if it merges into another branch`,
+			throw new ReviewInputError(
+				`no round reviewed ${head} against ${baseRef} from ${mergeBase}; review it before accepting its findings`,
 			);
 		if (accepting.some((session) => session.given.body !== given.body))
-			throw new ReviewRefusal(
+			throw new ReviewInputError(
 				`the PR body changed since ${reviewedHead} was last reviewed; review it again before accepting its findings`,
 			);
 		const retry =
-			"review the same target again only if the user picks another round" +
-			(opens.length > 0 ? ", with --responses <file> answering each open finding" : "");
-		let original: ReviewResult["moved"];
+			"review the same target again only if the user picks another round. Keep QUEST_USER_ASKED=1 only for that pick and " +
+			(opens.length > 0
+				? "replace --accept <reason> with --responses <file> answering each open finding"
+				: "omit --accept <reason>");
+		let original: Reviewed["moved"];
 		if (moved) {
-			if (!author) throw new ReviewRefusal(`cannot verify writer access for the PR author; ${retry}`);
-			if (!author.writer) throw new ReviewRefusal(`a contributor's new head needs its own security pass; ${retry}`);
+			if (!author) throw new ReviewInputError(`cannot verify writer access for the PR author; ${retry}`);
+			if (!author.writer) throw new ReviewInputError(`a contributor's new head needs its own security pass; ${retry}`);
 			if (accepting.some(({ given: old }) => old.instructions !== given.instructions || old.rules !== given.rules))
-				throw new ReviewRefusal(`the review rules, diff settings, base instructions or REVIEW.md changed; ${retry}`);
+				throw new ReviewInputError(`the review rules, diff settings, base instructions or REVIEW.md changed; ${retry}`);
 			if (
 				!present(root, reviewedHead) ||
 				!present(root, from) ||
 				rawDiff(root, from, reviewedHead) !== rawDiff(root, mergeBase, head)
 			)
-				throw new ReviewRefusal(`the change differs from the last reviewed head; ${retry}`);
+				throw new ReviewInputError(`the change differs from the last reviewed head; ${retry}`);
 			original = { head: reviewedHead, mergeBase: from };
 		}
 		const last = accepting.map((session) => session.last);
-		if (last.some(unread)) throw new ReviewRefusal("an unread round cannot be accepted; review the head again");
+		if (last.some(unread)) throw new ReviewInputError("an unread round cannot be accepted; review the head again");
 		// Use the largest size among the current sizing and the rounds being accepted, so a `--size L` run cannot be
-		// accepted with a smaller default size that skips a seat it requires. Rounds that all ran at `--size` keep it, as
-		// it overrides the current sizing and an acceptance takes no flag to repeat it.
+		// accepted with a smaller default size that skips a seat it requires.
 		// Reported too, since the rounds were reviewed at it, as at a planned size this run does not read.
-		const reviewedAt = last.map<Sized>((round) => ({ size: round.size, from: round.sizeFrom }));
-		const acceptSized = [...(reviewedAt.every(({ from }) => from === "--size") ? [] : [sized]), ...reviewedAt].reduce(
-			(max, each) => (SIZES.indexOf(each.size) > SIZES.indexOf(max.size) ? each : max),
+		const acceptSized = last.reduce<Sized>(
+			(max, round) =>
+				SIZES.indexOf(round.size) > SIZES.indexOf(max.size) ? { size: round.size, from: round.sizeFrom } : max,
+			sized,
 		);
-		level = levelAt(acceptSized.size);
-		const required = reviewLadder(level, both, single(level)).seats;
+		const needed = levelAt(acceptSized.size);
+		const required = reviewLadder(needed, both, single(needed)).seats;
 		// Levels can seat as many, so only the level each round ran at shows a higher rung, as after a resize or a lone
 		// run that raised the floor, never reviewed the head with that seat.
 		const below = accepting
 			.map((session) => session.rounds.at(-1)!)
-			.find((round) => round.alone !== true && SIZES.indexOf(round.level) < SIZES.indexOf(level));
+			.find((round) => round.alone !== true && SIZES.indexOf(round.level) < SIZES.indexOf(needed));
 		if (below !== undefined)
-			throw new ReviewRefusal(`a head at level ${level} was last reviewed at level ${below.level}; ${retry}`);
+			throw new ReviewInputError(`a head at level ${needed} was last reviewed at level ${below.level}; ${retry}`);
 		const missing = EXTRA_SEATS.slice(0, required - 1).find(
 			(seat) => seat !== unneeded?.seat && !last.some((round) => round.seat === seat),
 		);
 		if (missing !== undefined)
-			throw new ReviewRefusal(
-				`a head at level ${level} needs its ${missing} reviewer's round before its findings are accepted; ${retry}`,
+			throw new ReviewInputError(
+				`a head at level ${needed} needs its ${missing} reviewer's round before its findings are accepted; ${retry}`,
 			);
 		if (required > 1 && !accepting.some((session) => session.seat === undefined && !session.rounds.at(-1)!.alone))
-			throw new ReviewRefusal("the level's first reviewer must review this head without --harness before acceptance");
+			throw new ReviewInputError(
+				"the level's first reviewer must review this head without --harness before acceptance",
+			);
 		const outstanding = accepting.flatMap((session) =>
 			session.last.findings.map((finding, index) => ({
 				finding,
@@ -487,7 +464,7 @@ export async function runReviewEngine(
 			})),
 		);
 		if (outstanding.length === 0)
-			throw new ReviewRefusal(`no finding is open on ${head}, so there is nothing to accept`);
+			throw new ReviewInputError(`no finding is open on ${head}, so there is nothing to accept`);
 		// An accepted security failure stays out of the history later reviewers are told to skip, so a new review of
 		// the same head reports it again rather than attesting a clear pass.
 		const accepted = outstanding
@@ -497,15 +474,40 @@ export async function runReviewEngine(
 				disposition: "accepted" as const,
 				reason: options.accept!,
 			}));
+		// An acceptance GitHub does not attest has not happened, so the caller saves it only once it is.
 		const once = accepted.filter((each, i) => accepted.findIndex(same(each)) === i);
 		const kept = [...past, ...once.filter((each) => !past.some(same(each)))];
-		// Until a post carries them, each posted copy's own deferral waits for the next run's.
-		const unsent = mergeOutcomes(
-			carried,
-			outstanding.flatMap(({ copy }) =>
-				copy === null ? [] : [{ ...copy, outcome: "deferred" as const, reason: options.accept! }],
-			),
-		);
+		// Kixel Quest stores no outcome of an accepted finding, so it keeps one left to later work: on the PR this run
+		// posts the rounds to, which holds them even when an earlier post failed, and on a since-replaced PR that
+		// holds them too.
+		const deferral = (copy: Copy): FindingOutcome => ({ ...copy, outcome: "deferred", reason: options.accept! });
+		const outcomes = (at: PostedOn) => {
+			const deferred = outstanding.flatMap(({ round, copy, index }) => {
+				const carriedTo = findingRef(round, index + 1);
+				const own = { ...at, ...carriedTo };
+				if (copy === null || sameFinding(copy, own)) return [deferral(own)];
+				// The same round posted on a replaced PR is deferred there too; a carried predecessor is replaced by the
+				// round this acceptance stores.
+				return copy.session === own.session && copy.round === own.round
+					? [deferral(own), deferral(copy)]
+					: [
+							deferral(own),
+							{
+								...copy,
+								outcome: "superseded" as const,
+								carriedTo,
+								reason: "The accepted round carries it.",
+							},
+						];
+			});
+			// A deferral an earlier unposted acceptance left goes once, as this one's.
+			return mergeOutcomes(carried, deferred);
+		};
+		const unsent = () =>
+			mergeOutcomes(
+				carried,
+				outstanding.flatMap(({ copy }) => (copy === null ? [] : [deferral(copy)])),
+			);
 		return {
 			rounds: last.map((round) => ({ ...round, usage: [], unchanged: true })),
 			...(unneeded && { unneeded }),
@@ -523,10 +525,12 @@ export async function runReviewEngine(
 			...(original && { moved: original }),
 			...(prior?.runSeat && { runSeat: prior.runSeat }),
 			...(contributor && { body: contributor.body }),
-			outcomes: carried,
-			deferred: outstanding.map(({ round, index, copy }) => ({ finding: findingRef(round, index + 1), copy })),
-			state: state(sessions, tallies, kept, unsent, Date.now()),
-			posts: accepting.map((session) => session.session),
+			outcomes,
+			recorded: (at) => {
+				const stored =
+					at === null ? sessions : sessions.map((each) => (last.includes(each.last) ? storedOn(each, at) : each));
+				saveState(state(stored, tallies, kept, at === null ? unsent() : [], Date.now()));
+			},
 		};
 	}
 
@@ -548,7 +552,11 @@ export async function runReviewEngine(
 		skipped.splice(0, skipped.length, ...passed.map((each) => each.skip));
 		messages.splice(0, messages.length, ...passed.map((each) => each.message));
 		// A run that names its reviewer never measures another in its place.
-		if (lineup.named !== undefined && seated[0] !== lineup.named) throw failed(lineup.named)!;
+		if (lineup.named !== undefined && seated[0] !== lineup.named) {
+			const error = failed(lineup.named)!;
+			if (error instanceof ReviewDeclinedError) throw new Error(error.message);
+			throw error;
+		}
 		if (seated.length < lineup.ladder.seats) throw new ReviewOutageError(level, skipped, messages);
 		return seated;
 	};
@@ -619,7 +627,8 @@ export async function runReviewEngine(
 				options.responses,
 				options.signal,
 				(failedSeat, error) => {
-					if (!(error instanceof ModelUnavailableError)) down.set(error.harness, error);
+					if (!(error instanceof ReviewLimitError || error instanceof ReviewDeclinedError))
+						down.set(error.harness, error);
 					passedOver.set(canonicalModel(failedSeat.reviewer.model), error);
 					const reviewer = seat().find(
 						(each) => !seats.some((current) => current !== failedSeat && sameModel(current.reviewer.model, each.model)),
@@ -682,6 +691,18 @@ export async function runReviewEngine(
 	const answered = Math.max(prior?.acceptedAt ?? -Infinity, ...shared.writers.map(({ at }) => Date.parse(at)));
 	const stallReason = sessionStall(done, opens, answered);
 	const runSeat = fresh.length > 0 ? fresh[0]!.seat : prior?.runSeat;
+	// Until a post carries them, the branch keeps the outcomes, for the next run to post.
+	const store = (at: PostedOn | null) => {
+		const stored = done.map(({ session }) => (at === null ? session : storedOn(session, at)));
+		saveState(
+			state([...stored, ...kept], after, history, at === null ? outcomes : [], prior?.acceptedAt, {
+				decisions,
+				askFirst,
+				runSeat,
+			}),
+		);
+	};
+	store(null);
 	return {
 		rounds,
 		...(unneeded ? { unneeded } : rounds.length < required && { partial: true }),
@@ -699,13 +720,7 @@ export async function runReviewEngine(
 		...attestedGates(rounds),
 		...(pull && { pull }),
 		...(contributor && { body: contributor.body }),
-		outcomes: posting,
-		// Until a post carries them, the branch keeps the outcomes, for the next run to post.
-		state: state([...done.map(({ session }) => session), ...kept], after, history, outcomes, prior?.acceptedAt, {
-			decisions,
-			askFirst,
-			runSeat,
-		}),
-		posts: done.map(({ session }) => session.session),
+		outcomes: () => posting,
+		recorded: store,
 	};
 }

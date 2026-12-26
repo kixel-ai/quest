@@ -28,49 +28,49 @@ function commit(tree: Tree, message: string) {
 	git(tree, "commit", "--quiet", "--allow-empty", "-m", message);
 }
 
-test("a quest branch that deletes its quest passes", () => {
+test("a quest branch that deletes its quest passes", async () => {
 	const tree = repo("quest/m0/epic/one");
 	// Finishing a quest edits only what it blocked, never its epic's README.
 	tree.remove("quest/m0/epic/one.md").write("quest/m0/epic/two.md", "# [S] Two\n\n## Goal\n\nAnother quest.\n");
 	commit(tree, "finish one");
-	expect(tree.run("check", "--base", "main")).toEqual({ code: 0, stdout: "quest: 4 documents ok\n", stderr: "" });
+	expect(await tree.run("check", "--base", "main")).toEqual({ code: 0, stdout: "quest: 4 documents ok\n", stderr: "" });
 });
 
-test("a quest branch that leaves its quest untouched is a finding", () => {
+test("a quest branch that leaves its quest untouched is a finding", async () => {
 	const tree = repo("quest/m0/epic/one");
 	tree.write("src.ts", "work\n");
 	commit(tree, "work");
-	const out = tree.run("check", "--base", "main");
+	const out = await tree.run("check", "--base", "main");
 	expect(out.code).toBe(1);
 	expect(out.stderr).toBe(
 		`quest: quest/m0/epic/one.md: branch quest/m0/epic/one ${FINDING}; a PR that finishes a quest deletes it and ` +
 			"every link to it, and one that leaves work rewrites it to what remains (`quest guide`, Execution)\n",
 	);
 	// A plain check is unchanged.
-	expect(tree.run("check").code).toBe(0);
+	expect((await tree.run("check")).code).toBe(0);
 });
 
-test("the working tree counts, before it is committed", () => {
+test("the working tree counts, before it is committed", async () => {
 	const tree = repo("quest/m0/epic/one");
-	expect(tree.run("check", "--base", "main").stderr).toContain(FINDING);
+	expect((await tree.run("check", "--base", "main")).stderr).toContain(FINDING);
 	tree.append("quest/m0/epic/one.md", "\nMore.\n");
-	expect(tree.run("check", "--base", "main").code).toBe(0);
+	expect((await tree.run("check", "--base", "main")).code).toBe(0);
 });
 
-test("an epic's branch, its README's path without .md, is checked against its README", () => {
+test("an epic's branch, its README's path without .md, is checked against its README", async () => {
 	const tree = repo("quest/m0/epic/README");
-	expect(tree.run("check", "--base", "main").stderr).toContain(
+	expect((await tree.run("check", "--base", "main")).stderr).toContain(
 		`quest/m0/epic/README.md: branch quest/m0/epic/README ${FINDING}`,
 	);
 	tree.append("quest/m0/epic/README.md", "\nMore.\n");
-	expect(tree.run("check", "--base", "main").code).toBe(0);
+	expect((await tree.run("check", "--base", "main")).code).toBe(0);
 });
 
-test("a branch naming no quest at the merge base needs no edit", () => {
+test("a branch naming no quest at the merge base needs no edit", async () => {
 	const tree = repo("quest/m0/epic/three");
 	tree.write("src.ts", "work\n");
 	commit(tree, "work");
-	expect(tree.run("check", "--base", "main").code).toBe(0);
+	expect((await tree.run("check", "--base", "main")).code).toBe(0);
 });
 
 describe("new quests on a quest branch", () => {
@@ -78,15 +78,15 @@ describe("new quests on a quest branch", () => {
 	const NEW = "# [S] New\n\n## Goal\n\nNew.\n";
 
 	/** The paths of `check --base main`'s findings that a quest was added. */
-	function adds(tree: Tree, ...args: string[]): string[] {
-		const out = tree.run("check", "--base", "main", ...args);
+	async function adds(tree: Tree, ...args: string[]): Promise<string[]> {
+		const out = await tree.run("check", "--base", "main", ...args);
 		return out.stderr
 			.split("\n")
 			.filter((line) => line.includes(ADDS))
 			.map((line) => line.split(": ")[1]!);
 	}
 
-	test("refuses a committed, staged, or untracked new quest, pointing to the fix", () => {
+	test("refuses a committed, staged, or untracked new quest, pointing to the fix", async () => {
 		const tree = repo("quest/m0/epic/one");
 		tree.append("quest/m0/epic/one.md", "\nMore.\n");
 		tree.write("quest/m0/epic/committed.md", NEW);
@@ -94,35 +94,35 @@ describe("new quests on a quest branch", () => {
 		tree.write("quest/m0/staged.md", NEW);
 		git(tree, "add", "quest/m0/staged.md");
 		tree.write("quest/m0/epic/untracked.md", NEW);
-		const out = tree.run("check", "--base", "main");
+		const out = await tree.run("check", "--base", "main");
 		expect(out.code).toBe(1);
 		expect(out.stderr).toContain(
 			`quest: quest/m0/epic/committed.md: branch quest/m0/epic/one ${ADDS}; fetch the latest PR base first, ` +
 				"then do the work in this PR or file a GitHub issue for it; add quests only on quest-plan/* or quest-import/* branches\n",
 		);
-		expect(adds(tree).sort()).toEqual([
+		expect((await adds(tree)).sort()).toEqual([
 			"quest/m0/epic/committed.md",
 			"quest/m0/epic/untracked.md",
 			"quest/m0/staged.md",
 		]);
 	});
 
-	test("refuses a new quest on a branch whose quest is not at the merge base", () => {
+	test("refuses a new quest on a branch whose quest is not at the merge base", async () => {
 		const tree = repo("quest/m0/epic/three");
 		tree.write("quest/m0/epic/three.md", NEW);
 		commit(tree, "plan three");
-		expect(adds(tree)).toEqual(["quest/m0/epic/three.md"]);
+		expect(await adds(tree)).toEqual(["quest/m0/epic/three.md"]);
 	});
 
-	test("allows non-quest files under quest/ and edits to other quests' links", () => {
+	test("allows non-quest files under quest/ and edits to other quests' links", async () => {
 		const tree = repo("quest/m0/epic/one");
 		tree.remove("quest/m0/epic/one.md");
 		tree.write("quest/m0/epic/two.md", tree.read("quest/m0/epic/two.md").replace(/\n## Required[\s\S]*$/, "\n"));
 		tree.write("quest/AGENTS.md", "rules\n").write("quest/notes.txt", "notes\n");
-		expect(adds(tree)).toEqual([]);
+		expect(await adds(tree)).toEqual([]);
 	});
 
-	test("allows rolling the claimed quest over to another milestone, with the READMEs it needs", () => {
+	test("allows rolling the claimed quest over to another milestone, with the READMEs it needs", async () => {
 		const tree = repo("quest/m0/epic/one");
 		// As a recurring quest does: rm and recreate with a rewritten body, unlike the original.
 		tree.remove("quest/m0/epic/one.md");
@@ -130,22 +130,22 @@ describe("new quests on a quest branch", () => {
 		tree.write("quest/m1/README.md", "# Next\n\n## Goal\n\nLater.\n");
 		tree.write("quest/m1/epic/README.md", "# Epic\n\n## Goal\n\nLater.\n");
 		tree.write("quest/m1/extra.md", NEW);
-		expect(adds(tree)).toEqual(["quest/m1/extra.md"]);
+		expect(await adds(tree)).toEqual(["quest/m1/extra.md"]);
 		commit(tree, "roll over");
-		expect(adds(tree)).toEqual(["quest/m1/extra.md"]);
+		expect(await adds(tree)).toEqual(["quest/m1/extra.md"]);
 		// One deletion moves one quest, not several copies.
 		tree.remove("quest/m1/extra.md").write("quest/m2/epic/one.md", NEW);
-		expect(adds(tree)).toEqual(["quest/m2/epic/one.md"]);
+		expect(await adds(tree)).toEqual(["quest/m2/epic/one.md"]);
 	});
 
-	test("allows moving another quest, as quest mv does", () => {
+	test("allows moving another quest, as quest mv does", async () => {
 		const tree = repo("quest/m0/epic/one");
 		tree.append("quest/m0/epic/one.md", "\nMore.\n");
 		tree.remove("quest/m0/epic/two.md").write("quest/m0/two.md", TWO);
-		expect(adds(tree)).toEqual([]);
+		expect(await adds(tree)).toEqual([]);
 	});
 
-	test("skips a quest the base already has, as from a squash-landed plan the branch was stacked on", () => {
+	test("skips a quest the base already has, as from a squash-landed plan the branch was stacked on", async () => {
 		const tree = Tree.committed();
 		git(tree, "switch", "--quiet", "-c", "quest-plan/three");
 		tree.write("quest/m0/epic/three.md", NEW);
@@ -157,16 +157,16 @@ describe("new quests on a quest branch", () => {
 		git(tree, "merge", "--quiet", "--squash", "quest-plan/three");
 		commit(tree, "squash-land the plan");
 		git(tree, "switch", "--quiet", "quest/m0/epic/one");
-		expect(adds(tree)).toEqual([]);
+		expect(await adds(tree)).toEqual([]);
 	});
 
-	test("refuses a milestone README unrelated to the rollover, and a rollover that keeps the original", () => {
+	test("refuses a milestone README unrelated to the rollover, and a rollover that keeps the original", async () => {
 		const tree = repo("quest/m0/epic/one");
 		tree.write("quest/m1/epic/one.md", NEW).write("quest/m2/README.md", "# M2\n\n## Goal\n\nLater.\n");
-		expect(adds(tree).sort()).toEqual(["quest/m1/epic/one.md", "quest/m2/README.md"]);
+		expect((await adds(tree)).sort()).toEqual(["quest/m1/epic/one.md", "quest/m2/README.md"]);
 	});
 
-	test("allows a committed move to another milestone, which git would see as a rename", () => {
+	test("allows a committed move to another milestone, which git would see as a rename", async () => {
 		const tree = repo("quest/m0/epic/one");
 		tree.write("quest/m1/README.md", "# Next\n\n## Goal\n\nLater.\n");
 		commit(tree, "m1 on main");
@@ -176,35 +176,35 @@ describe("new quests on a quest branch", () => {
 		git(tree, "branch", "--quiet", "-f", "main");
 		git(tree, "mv", "quest/m0/epic/one.md", "quest/m1/epic/one.md");
 		commit(tree, "move one");
-		expect(adds(tree)).toEqual([]);
+		expect(await adds(tree)).toEqual([]);
 	});
 
-	test("allows new quests on planning, import, and land branches", () => {
+	test("allows new quests on planning, import, and land branches", async () => {
 		const tree = repo("work");
 		tree.write("quest/m0/flaky/abc.md", NEW);
 		commit(tree, "plan");
 		for (const branch of ["quest-plan/new", "quest-import/issues", "quest-land/flaky-abc", "quest-land/red-ci"])
-			expect(adds(tree, "--branch", branch), branch).toEqual([]);
-		expect(adds(tree, "--branch", "quest/m0/epic/one")).toEqual(["quest/m0/flaky/abc.md"]);
+			expect(await adds(tree, "--branch", branch), branch).toEqual([]);
+		expect(await adds(tree, "--branch", "quest/m0/epic/one")).toEqual(["quest/m0/flaky/abc.md"]);
 	});
 });
 
-test("--branch overrides the current branch", () => {
+test("--branch overrides the current branch", async () => {
 	const tree = repo("local-name");
-	expect(tree.run("check", "--base", "main").code).toBe(0);
-	expect(tree.run("check", "--base", "main", "--branch", "quest/m0/epic/two").stderr).toContain(
+	expect((await tree.run("check", "--base", "main")).code).toBe(0);
+	expect((await tree.run("check", "--base", "main", "--branch", "quest/m0/epic/two")).stderr).toContain(
 		`quest/m0/epic/two.md: branch quest/m0/epic/two ${FINDING}`,
 	);
 });
 
-test("the base is compared from its merge base, not its tip", () => {
+test("the base is compared from its merge base, not its tip", async () => {
 	const tree = repo("quest/m0/epic/two");
 	// main moves on and edits the quest; the branch itself never touched it.
 	git(tree, "switch", "--quiet", "main");
 	tree.append("quest/m0/epic/two.md", "\nUpstream.\n");
 	commit(tree, "upstream");
 	git(tree, "switch", "--quiet", "quest/m0/epic/two");
-	expect(tree.run("check", "--base", "main").stderr).toContain(FINDING);
+	expect((await tree.run("check", "--base", "main")).stderr).toContain(FINDING);
 });
 
 describe("findings the merge base already had", () => {
@@ -223,51 +223,51 @@ describe("findings the merge base already had", () => {
 	}
 	const check = (tree: Tree, ...args: string[]) => tree.run("check", "--base", "release", ...args);
 
-	test("warn with --base and still fail without it", () => {
+	test("warn with --base and still fail without it", async () => {
 		const tree = release();
 		tree.write("src.ts", "work\n");
 		commit(tree, "unrelated");
-		const out = check(tree);
+		const out = await check(tree);
 		expect(out.stderr.split("\n").filter(Boolean)).toEqual([expect.stringContaining(WARNING)]);
 		expect(out).toMatchObject({ code: 0, stdout: "quest: 5 documents add no findings since release\n" });
-		expect(tree.run("check").code).toBe(1);
+		expect((await tree.run("check")).code).toBe(1);
 	});
 
-	test("still match once lines shift or change endings", () => {
+	test("still match once lines shift or change endings", async () => {
 		const tree = release();
 		tree.write(EPIC, tree.read(EPIC).replace("## Goal\n", "## Goal\n\nOne more line.\n").replaceAll("\n", "\r\n"));
-		expect(check(tree)).toMatchObject({ code: 0, stderr: expect.stringContaining(WARNING) });
+		expect(await check(tree)).toMatchObject({ code: 0, stderr: expect.stringContaining(WARNING) });
 	});
 
-	test("do not hide a finding the branch introduces, committed or not", () => {
+	test("do not hide a finding the branch introduces, committed or not", async () => {
 		const tree = release();
 		tree.append("quest/m0/epic/two.md", "\nSee [gone](/quest/m0/gone.md).\n");
-		const out = check(tree);
+		const out = await check(tree);
 		expect(out.code).toBe(1);
 		expect(out.stdout).toBe("");
 		expect(out.stderr).toContain(WARNING);
 		expect(out.stderr).toMatch(/^quest: quest\/m0\/epic\/two\.md:\d+: link does not resolve/m);
 		commit(tree, "dangle");
-		expect(check(tree).code).toBe(1);
+		expect((await check(tree)).code).toBe(1);
 	});
 
-	test("resolve links through the merge base's symbolic links, as on disk", () => {
+	test("resolve links through the merge base's symbolic links, as on disk", async () => {
 		const tree = release();
 		tree.write("real/a.md", "a\n").append("quest/m0/epic/two.md", "\nSee [a](/docs/a.md) and [gone](/dangling).\n");
 		symlinkSync("real", join(tree.path, "docs"), "dir");
 		symlinkSync("nowhere", join(tree.path, "dangling"));
 		commit(tree, "links");
 		git(tree, "branch", "--force", "release");
-		const old = check(tree);
+		const old = await check(tree);
 		expect(old).toMatchObject({ code: 0, stderr: expect.stringContaining("link does not resolve: /dangling") });
 		tree.remove("real/a.md");
-		const out = check(tree);
+		const out = await check(tree);
 		expect(out.code).toBe(1);
 		expect(out.stderr).toMatch(/^quest: quest\/m0\/epic\/two\.md:\d+: link does not resolve: \/docs\/a\.md/m);
 		expect(out.stderr).not.toMatch(/^quest: quest\S+ link does not resolve: \/dangling/m);
 	});
 
-	test("still match once an edit elsewhere renames another quest in their message", () => {
+	test("still match once an edit elsewhere renames another quest in their message", async () => {
 		const quest = (title: string, rest: string) => `# [S] ${title}\n\n## Goal\n\nWork on ${title}.\n${rest}`;
 		const requires = (name: string) => `\n## Required\n\n- [${name}](/quest/${name}.md) - first\n`;
 		const tree = release();
@@ -276,34 +276,34 @@ describe("findings the merge base already had", () => {
 		commit(tree, "duplicates and a cycle");
 		git(tree, "branch", "--force", "release");
 		tree.remove("quest/a.md").write("quest/d.md", quest("d", requires("y")));
-		const { stderr } = check(tree);
+		const { stderr } = await check(tree);
 		const failing = stderr.split("\n").filter((line) => !line.startsWith("quest: warning:"));
 		expect(failing.filter((line) => /also lists|Required cycle/.test(line))).toEqual([]);
 		expect(stderr).toContain("Required cycle: quest/x.md -> quest/y.md -> quest/x.md");
 	});
 
-	test("still match a path collision once the quest it names is finished", () => {
+	test("still match a path collision once the quest it names is finished", async () => {
 		const quest = "# [S] Quest\n\n## Goal\n\nWork.\n";
 		const tree = release();
 		for (const name of ["foo", "foo/a", "foo/b"]) tree.write(`quest/${name}.md`, quest);
 		commit(tree, "collision");
 		git(tree, "branch", "--force", "release");
 		tree.remove("quest/foo/a.md");
-		const { stderr } = check(tree);
+		const { stderr } = await check(tree);
 		expect(stderr).toContain(
 			"quest: warning: already at the merge base with release: quest/foo.md: quest path collides",
 		);
 		expect(stderr).not.toContain("quest: quest/foo.md: quest path collides");
 	});
 
-	test("do not excuse a quest branch that leaves its quest untouched", () => {
-		const out = check(release("quest/m0/epic/one"));
+	test("do not excuse a quest branch that leaves its quest untouched", async () => {
+		const out = await check(release("quest/m0/epic/one"));
 		expect(out.code).toBe(1);
 		expect(out.stderr).toContain(WARNING);
 		expect(out.stderr).toContain("quest: quest/m0/epic/one.md: branch quest/m0/epic/one neither deletes");
 	});
 
-	test("are read in a tree below the repository's top level", () => {
+	test("are read in a tree below the repository's top level", async () => {
 		const outer = new Tree();
 		const tree = new Tree(join(outer.path, "example"));
 		release().copy(tree.path);
@@ -312,7 +312,7 @@ describe("findings the merge base already had", () => {
 		initRepository(outer.path);
 		commit(outer, "nested");
 		git(outer, "branch", "release");
-		expect(check(tree)).toMatchObject({ code: 0, stderr: expect.stringContaining(WARNING) });
+		expect(await check(tree)).toMatchObject({ code: 0, stderr: expect.stringContaining(WARNING) });
 	});
 
 	describe("in the repository's own files", () => {
@@ -320,9 +320,9 @@ describe("findings the merge base already had", () => {
 		const OTHER = ".claude/skills/quest-merge";
 
 		/** An initialized `release` after `change`, on another branch. */
-		function installed(change: (tree: Tree) => void): Tree {
+		async function installed(change: (tree: Tree) => void): Promise<Tree> {
 			const tree = Tree.committed();
-			expect(tree.run("init").code).toBe(0);
+			expect((await tree.run("init")).code).toBe(0);
 			change(tree);
 			commit(tree, "release");
 			git(tree, "branch", "release");
@@ -330,95 +330,101 @@ describe("findings the merge base already had", () => {
 			return tree;
 		}
 
-		test("a missing or edited stub warns, and another one fails", () => {
-			const tree = installed((tree) => tree.write(STUB, "my own\n").remove(OTHER));
-			const out = check(tree);
+		test("a missing or edited stub warns, and another one fails", async () => {
+			const tree = await installed((tree) => tree.write(STUB, "my own\n").remove(OTHER));
+			const out = await check(tree);
 			expect(out.code).toBe(0);
 			expect(out.stderr).toContain(`${STUB} is not a Quest stub`);
 			expect(out.stderr).toContain(`${OTHER}/SKILL.md: is missing`);
 			const edited = ".agents/skills/quest-import/SKILL.md";
 			tree.write(edited, "mine too\n");
-			const worse = check(tree);
+			const worse = await check(tree);
 			expect(worse.code).toBe(1);
 			expect(worse.stderr).toContain(`quest: ${edited} is not a Quest stub`);
 			expect(worse.stderr).not.toContain(`quest: ${STUB}`);
 		});
 
-		test("adopting Quest without its stubs fails, as a bare check does", () => {
-			const tree = installed((tree) => {
+		test("adopting Quest without its stubs fails, as a bare check does", async () => {
+			const tree = await installed((tree) => {
 				tree.write("AGENTS.md", "# Agents\n").remove(".claude").remove(".agents");
 			});
 			tree.write("AGENTS.md", `${REFERENCE_LINE}\n`);
-			expect(check(tree)).toMatchObject({ code: 1, stderr: expect.stringMatching(/^quest: \S+SKILL\.md: is missing/) });
+			expect(await check(tree)).toMatchObject({
+				code: 1,
+				stderr: expect.stringMatching(/^quest: \S+SKILL\.md: is missing/),
+			});
 		});
 
-		test("root files that are not UTF-8 are read as on disk", () => {
-			const tree = installed((tree) => {
+		test("root files that are not UTF-8 are read as on disk", async () => {
+			const tree = await installed((tree) => {
 				tree.remove(OTHER);
 				writeFileSync(join(tree.path, "CLAUDE.md"), Buffer.from([0xe9, 0x0a]));
 			});
-			expect(check(tree)).toMatchObject({ code: 0, stderr: expect.stringContaining("is missing") });
+			expect(await check(tree)).toMatchObject({ code: 0, stderr: expect.stringContaining("is missing") });
 		});
 
-		test("a lost reference line warns, and losing it fails", () => {
+		test("a lost reference line warns, and losing it fails", async () => {
 			const lose = (tree: Tree) => tree.write("AGENTS.md", "# Agents\n");
-			expect(check(installed(lose))).toMatchObject({ code: 0, stderr: expect.stringContaining("no line starts with") });
-			expect(check(lose(installed(() => {}))).code).toBe(1);
+			expect(await check(await installed(lose))).toMatchObject({
+				code: 0,
+				stderr: expect.stringContaining("no line starts with"),
+			});
+			expect((await check(lose(await installed(() => {})))).code).toBe(1);
 		});
 
-		test("a manifest problem warns wherever its line moves, and another one fails", () => {
+		test("a manifest problem warns wherever its line moves, and another one fails", async () => {
 			const bad = '[tests.a]\ntier = "pr"\n';
-			const tree = installed((tree) => tree.write("quest.toml", bad));
+			const tree = await installed((tree) => tree.write("quest.toml", bad));
 			tree.write("quest.toml", `# Moved.\n${bad}`);
-			expect(check(tree)).toMatchObject({ code: 0, stderr: expect.stringContaining("missing `run`") });
+			expect(await check(tree)).toMatchObject({ code: 0, stderr: expect.stringContaining("missing `run`") });
 			tree.write("quest.toml", `${bad}[tests.b]\ntier = "pr"\n`);
-			const out = check(tree);
+			const out = await check(tree);
 			expect(out.code).toBe(1);
 			expect(out.stderr).toContain("quest: quest.toml: [tests.b]: missing `run`");
 			expect(out.stderr).not.toContain("quest: quest.toml: [tests.a]");
 		});
 
-		test("a missing flake warns though fewer tasks need it, and a linked one fails", () => {
+		test("a missing flake warns though fewer tasks need it, and a linked one fails", async () => {
 			const task = (name: string) => `[tests.${name}]\ntier = "pr"\nrun = "x"\n`;
-			const tree = installed((tree) => tree.write("quest.toml", task("a") + task("b")));
+			const tree = await installed((tree) => tree.write("quest.toml", task("a") + task("b")));
 			tree.write("quest.toml", task("a"));
-			expect(check(tree)).toMatchObject({ code: 0, stderr: expect.stringContaining("Nix is needed by a, but") });
+			expect(await check(tree)).toMatchObject({ code: 0, stderr: expect.stringContaining("Nix is needed by a, but") });
 			symlinkSync("missing.nix", join(tree.path, "flake.nix"));
-			expect(check(tree).code).toBe(1);
+			expect((await check(tree)).code).toBe(1);
 		});
 
-		test("the merge base's stubs are read through its links", () => {
-			const tree = installed((tree) => {
+		test("the merge base's stubs are read through its links", async () => {
+			const tree = await installed((tree) => {
 				tree.remove(".claude/skills").remove(".agents/skills/quest-merge");
 				symlinkSync("../.agents/skills", join(tree.path, ".claude/skills"), "dir");
 			});
 			expect(committedCheckout(tree.path, "release").real(".claude/skills")).toBe(".agents/skills");
 			expect(stubFindings(committedCheckout(tree.path, "release"))).toEqual(stubFindings(checkout(tree.path)));
-			expect(check(tree).code).toBe(0);
+			expect((await check(tree)).code).toBe(0);
 		});
 	});
 
-	test("a base that is no commit fails even off a quest branch", () => {
-		expect(release().run("check", "--base", "nope").stderr).toContain("no merge base between nope and HEAD");
+	test("a base that is no commit fails even off a quest branch", async () => {
+		expect((await release().run("check", "--base", "nope")).stderr).toContain("no merge base between nope and HEAD");
 	});
 });
 
-test("a detached HEAD needs --branch", () => {
+test("a detached HEAD needs --branch", async () => {
 	const tree = repo("quest/m0/epic/one");
 	git(tree, "switch", "--quiet", "--detach");
-	const out = tree.run("check", "--base", "main");
+	const out = await tree.run("check", "--base", "main");
 	expect(out.code).toBe(1);
 	expect(out.stderr).toContain("HEAD is not on a branch; pass --branch");
 });
 
-test("an unknown base fails", () => {
-	const out = repo("quest/m0/epic/one").run("check", "--base", "nope");
+test("an unknown base fails", async () => {
+	const out = await repo("quest/m0/epic/one").run("check", "--base", "nope");
 	expect(out.code).toBe(1);
 	expect(out.stderr).toContain("no merge base between nope and HEAD");
 });
 
-test("--branch without --base is a usage error", () => {
-	expect(Tree.baseline().run("check", "--branch", "quest/m0/epic/one").code).toBe(2);
+test("--branch without --base is a usage error", async () => {
+	expect((await Tree.baseline().run("check", "--branch", "quest/m0/epic/one")).code).toBe(2);
 });
 
 describe("quest merge's landing check", () => {

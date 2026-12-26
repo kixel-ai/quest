@@ -20,8 +20,9 @@ import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 import { waitFor } from "@kixel-ai/quest-test-support/stubs";
 import { resolveBase } from "../src/ci/changed";
 import { gate } from "../src/ci/gate";
+import { manifestProblems, nativeOs } from "../src/ci/manifest";
 import { nixSystem } from "../src/ci/task-cache";
-import { manifestProblems, nativeOs, test as questTest, type TestOptions, testOutput } from "../src/ci/test";
+import { test as questTest, type TestOptions, testOutput } from "../src/ci/test";
 import { main } from "../src/main";
 import { hostLogsPass } from "../src/telemetry/host-logs";
 import { reportProblem } from "../src/telemetry/reports";
@@ -956,7 +957,7 @@ test.if(posix)(
 		const explain = async (env = base, name = "test") => {
 			const out = await runIn(dir, { all: true, explainKey: name }, env);
 			expect(out.code, out.stderr).toBe(0);
-			expect(out.stderr).not.toContain(" started\n");
+			expect(out.log.filter((line) => line.startsWith("quest gate"))).toEqual([]);
 			expect(out.stdout + out.stderr).not.toMatch(/hidden|retry|echo/);
 			return explained(out);
 		};
@@ -1063,7 +1064,7 @@ test.if(posix)("explain-key says why a task is uncached, and refuses an unknown 
 	] as const) {
 		const out = await runIn(dir, { all: true, explainKey: name }, env);
 		expect(out.code, out.stderr).toBe(0);
-		expect(out.stderr).not.toContain(" started\n");
+		expect(out.log.filter((line) => line.startsWith("quest gate"))).toEqual([]);
 		const lines = explained(out);
 		expect(lines[`${name} uncached`]).toBe(reason);
 		// Its digest still enters those of the tasks after it.

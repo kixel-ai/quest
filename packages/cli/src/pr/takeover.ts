@@ -68,7 +68,7 @@ export async function takeover(
 	const clearance = await contributorClearance(github, { ...pr, base }, head);
 	const uncleared = clearance.trusted ? null : clearance.uncleared;
 	if (uncleared !== null)
-		throw new Refusal(`${url} head ${uncleared}; run quest --root <clean-base> review ${url} first`);
+		throw new Refusal(`${url} head ${uncleared}; run quest --root <clean-base> review --pr ${url} first`);
 
 	const row = object(await (await github.request(`${repositoryPath(pr)}/pulls/${pr.number}`)).json());
 	const author = string(object(row.user).login);

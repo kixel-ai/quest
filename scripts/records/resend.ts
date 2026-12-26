@@ -4,7 +4,8 @@
 import { randomUUID } from "node:crypto";
 import { GitHub } from "@kixel-ai/quest-github/client";
 import { readStarted } from "../../packages/cli/src/review/routing";
-import { enqueue, queuedSessions, type SendDependencies, transcriptStart } from "../../packages/cli/src/telemetry/send";
+import { enqueue, transcriptStart } from "../../packages/cli/src/telemetry/queue";
+import { queuedSessions, type SendDependencies } from "../../packages/cli/src/telemetry/send";
 import { eachLine } from "../../packages/cli/src/telemetry/session-logs";
 import {
 	currentNamer,

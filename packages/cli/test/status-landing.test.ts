@@ -1,0 +1,236 @@
+// How `quest status` reports auto-merge and why a landing stopped.
+
+import { describe, expect, test } from "bun:test";
+import { A, B, type Node, page, pr, pull, setup } from "@kixel-ai/quest-github/test/status-fakes";
+import { statusLines } from "../src/pr/status";
+import { pullRequestStatus } from "./status-fixture";
+
+describe("the head auto-merge was enabled on", () => {
+	const ENABLED = "2026-10-07T12:00:00Z";
+	const push = (after: string, timestamp: string, activity_type = "push") => ({ after, timestamp, activity_type });
+	const enabled = async (
+		request: Node,
+		activity: { rows: Node[]; next?: string; status?: number }[] = [],
+		head = B,
+		warnings?: string[],
+	): Promise<{ line: string | undefined; requests: string[] }> => {
+		const body = pull({
+			head,
+			checks: null,
+			reviews: page([]),
+			threads: page([]),
+			headRefName: "feature/x",
+			headRepository: { id: "R_fork", nameWithOwner: "fork/project" },
+			autoMergeRequest: {
+				enabledAt: ENABLED,
+				mergeMethod: "MERGE",
+				enabledBy: { login: "kixelated" },
+				...request,
+			},
+		});
+		const fixture = setup([body], { activity, warnings });
+		const status = await pullRequestStatus(pr, fixture.deps);
+		return {
+			line: statusLines(status).find((line) => line.startsWith("auto-merge ")),
+			requests: fixture.activityRequests,
+		};
+	};
+
+	test("is the head a quest land pin names, without reading activity", async () => {
+		const result = await enabled({ commitBody: `Quest-Land-Head: ${A}` });
+		expect(result.line).toBe(`auto-merge merge kixelated ${ENABLED} ${A}`);
+		expect(result.requests).toEqual([]);
+	});
+
+	test("is otherwise the last push before it was enabled, paging the head branch's activity", async () => {
+		const result = await enabled({ commitBody: null }, [
+			{
+				rows: [push(B, "2026-10-07T12:05:00Z")],
+				next: "https://api.github.com/repos/fork/project/activity?page=2",
+			},
+			{ rows: [push(A, "2026-10-07T11:59:00Z", "force_push"), push("c".repeat(40), "2026-10-07T11:00:00Z")] },
+		]);
+		expect(result.line).toBe(`auto-merge merge kixelated ${ENABLED} ${A}`);
+		expect(result.requests).toEqual([
+			"/repos/fork/project/activity?ref=feature%2Fx&per_page=100",
+			"/repos/fork/project/activity?page=2",
+		]);
+	});
+
+	test("counts a merge into the head branch as moving its head", async () => {
+		const result = await enabled({}, [
+			{
+				rows: [push(B, "2026-10-07T12:05:00Z", "pr_merge"), push(A, "2026-10-07T11:59:00Z", "merge_queue_merge")],
+			},
+		]);
+		expect(result.line).toBe(`auto-merge merge kixelated ${ENABLED} ${A}`);
+	});
+
+	test("matches the head when no push followed", async () => {
+		const result = await enabled({ commitBody: "" }, [{ rows: [push(B, "2026-10-07T11:59:59Z")] }]);
+		expect(result.line).toBe(`auto-merge merge kixelated ${ENABLED} ${B}`);
+	});
+
+	test("is unknown until GitHub lists the current head's push, or when a push shares the second", async () => {
+		expect((await enabled({}, [{ rows: [push(A, "2026-10-07T11:59:00Z")] }])).line).toBe(
+			`auto-merge merge kixelated ${ENABLED} -`,
+		);
+		expect((await enabled({}, [{ rows: [push(B, ENABLED), push(A, "2026-10-07T11:59:00Z")] }])).line).toBe(
+			`auto-merge merge kixelated ${ENABLED} -`,
+		);
+		// A head repository the token cannot see.
+		expect((await enabled({}, [])).line).toBe(`auto-merge merge kixelated ${ENABLED} -`);
+	});
+
+	test("is unknown, with a warning, when the token may not read the activity, and status still prints", async () => {
+		const warnings: string[] = [];
+		const result = await enabled({}, [{ rows: [], status: 403 }], B, warnings);
+		expect(result.line).toBe(`auto-merge merge kixelated ${ENABLED} -`);
+		expect(warnings).toEqual([
+			"cannot read fork/project's push activity, so the head auto-merge was enabled on is unknown: GitHub HTTP 403 for /repos/fork/project/activity; Resource not accessible by integration",
+		]);
+	});
+});
+
+test("reports why the latest landing stopped, from a merge queue or auto-merge", async () => {
+	const stopped = async (node: Node) => {
+		const body = pull({ checks: null, reviews: page([]), threads: page([]), timelineItems: { nodes: [node] } });
+		return statusLines(await pullRequestStatus(pr, setup([body]).deps)).find((line) =>
+			line.startsWith("landing-stopped "),
+		);
+	};
+	expect(
+		await stopped({
+			createdAt: "2026-10-07T12:00:00Z",
+			reason: "MERGE_CONFLICT",
+			actor: { login: "github-merge-queue" },
+		}),
+	).toBe("landing-stopped merge_conflict github-merge-queue 2026-10-07T12:00:00Z");
+	expect(
+		await stopped({
+			createdAt: "2026-10-07T12:01:00Z",
+			reasonCode: "manually_disabled",
+			actor: { login: "kixelated" },
+		}),
+	).toBe("landing-stopped manually_disabled kixelated 2026-10-07T12:01:00Z");
+});
+
+/** The base's requirement of the gate's own check, from the App `quest-land` runs as. */
+const LAND_RULES = [
+	{
+		type: "required_status_checks",
+		parameters: { required_status_checks: [{ context: "quest land", integration_id: 7 }] },
+	},
+];
+const EJECTION =
+	"quest land removed this pull request from the queue: it conflicts.\n\n<!-- quest land: merge_conflict -->";
+
+test("reports quest land's ejection after the auto-merge it disabled, trusting only its App and verified writers", async () => {
+	const disabled = {
+		__typename: "AutoMergeDisabledEvent",
+		createdAt: "2026-10-07T12:01:00Z",
+		reasonCode: "manually_disabled",
+		actor: { __typename: "Bot", login: "gate" },
+	};
+	let id = 0;
+	const comment = (login: string, authorAssociation = "NONE", body = EJECTION, __typename = "User") => ({
+		__typename: "IssueComment",
+		fullDatabaseId: String(++id),
+		createdAt: "2026-10-07T12:02:00Z",
+		body,
+		authorAssociation,
+		author: { __typename, login },
+	});
+	const bot = (login: string) => comment(login, "CONTRIBUTOR", EJECTION, "Bot");
+	const read = async (nodes: Node[], rules: Node[] = LAND_RULES, fields: Node = {}) => {
+		const body = pull({ checks: null, reviews: page([]), threads: page([]), timelineItems: { nodes }, ...fields });
+		const fixture = setup([body], {
+			rules,
+			permissions: { writer: "write", member: "read", collaborator: "read", "drive-by": "read" },
+			commentApps: Object.fromEntries(
+				nodes.map((node) => [node.fullDatabaseId, (node.author as Node)?.login === "gate" ? 7 : 8]),
+			),
+		});
+		const { landingStopped } = await pullRequestStatus(pr, fixture.deps);
+		const { permissionRequests, commentRequests } = fixture;
+		return {
+			stopped: landingStopped && `${landingStopped.reason} ${landingStopped.actor}`,
+			permissionRequests,
+			commentRequests,
+		};
+	};
+
+	// Nothing but a marker costs a lookup, and each author costs one.
+	const forged = [bot("other"), bot("other"), comment("drive-by"), comment("drive-by"), comment("drive-by")];
+	expect(
+		await read([
+			disabled,
+			bot("gate"),
+			comment("kixelated", "OWNER", "Thanks!"),
+			comment("chatty", "MEMBER", "Hi"),
+			...forged,
+		]),
+	).toEqual({ stopped: "merge_conflict gate", permissionRequests: ["drive-by"], commentRequests: ["6", "2"] });
+
+	const untrusted = "manually_disabled gate";
+	const stopped = async (node: Node, rules?: Node[]) => (await read([disabled, node], rules)).stopped;
+	expect(await stopped(bot("other"))).toBe(untrusted);
+	expect(await stopped(comment("member", "MEMBER"))).toBe(untrusted);
+	expect(await stopped(comment("collaborator", "COLLABORATOR"))).toBe(untrusted);
+	expect(await stopped(comment("writer", "MEMBER"))).toBe("merge_conflict writer");
+	expect(await stopped(comment("kixelated", "OWNER"))).toBe("merge_conflict kixelated");
+	// Without a base naming the App, only Kixel Quest's own queue is known.
+	expect(await stopped(bot("gate"), [])).toBe(untrusted);
+	expect(await stopped(bot("kixel-quest"), [])).toBe("merge_conflict kixel-quest");
+	// A base taking the check from any App trusts the bot shown to have write access, unless it is the PR's author.
+	const unpinned = [
+		{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "quest land" }] } },
+	];
+	expect(await stopped(bot("gate"), unpinned)).toBe("merge_conflict gate");
+	expect(await stopped(bot("other"), unpinned)).toBe(untrusted);
+	const own = { author: { __typename: "Bot", login: "gate" }, authorAssociation: "NONE" };
+	expect((await read([disabled, bot("gate")], unpinned, own)).stopped).toBe(untrusted);
+});
+
+test("drops the landing exit once the PR enters the merge queue or auto-merge again", async () => {
+	const disabled = {
+		__typename: "AutoMergeDisabledEvent",
+		createdAt: "2026-10-07T12:01:00Z",
+		reasonCode: "manually_disabled",
+		actor: { login: "kixelated" },
+	};
+	const removed = {
+		__typename: "RemovedFromMergeQueueEvent",
+		createdAt: "2026-10-07T12:01:00Z",
+		reason: "MERGE_CONFLICT",
+		actor: { login: "github-merge-queue" },
+	};
+	const ejected = {
+		__typename: "IssueComment",
+		fullDatabaseId: "1",
+		createdAt: "2026-10-07T12:01:00Z",
+		body: EJECTION,
+		authorAssociation: "NONE",
+		author: { __typename: "Bot", login: "gate" },
+	};
+	const autoMerge = (enabledAt: string) => ({ enabledAt, mergeMethod: "SQUASH", enabledBy: { login: "kixelated" } });
+	const queue = (enqueuedAt: string) => ({ state: "QUEUED", position: 1, enqueuedAt });
+	const stopped = async (node: Node, fields: Node) => {
+		const body = pull({
+			checks: null,
+			reviews: page([]),
+			threads: page([]),
+			timelineItems: { nodes: [node] },
+			...fields,
+		});
+		const { deps } = setup([body], { rules: LAND_RULES, commentApps: { 1: 7 } });
+		return (await pullRequestStatus(pr, deps)).landingStopped?.reason ?? null;
+	};
+	// `quest merge --land` disables auto-merge and enables it again, often within the same second.
+	expect(await stopped(disabled, { autoMergeRequest: autoMerge("2026-10-07T12:01:00Z") })).toBeNull();
+	expect(await stopped(ejected, { autoMergeRequest: autoMerge("2026-10-07T12:05:00Z") })).toBeNull();
+	expect(await stopped(removed, { mergeQueueEntry: queue("2026-10-07T12:05:00Z") })).toBeNull();
+	// An entry that began before the exit is not a new one.
+	expect(await stopped(removed, { autoMergeRequest: autoMerge("2026-10-07T12:00:00Z") })).toBe("merge_conflict");
+	expect(await stopped(ejected, { mergeQueueEntry: queue("2026-10-07T12:00:59Z") })).toBe("merge_conflict");
+});

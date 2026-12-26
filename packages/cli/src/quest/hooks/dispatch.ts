@@ -2,8 +2,8 @@
 
 import { version } from "../../sys/version";
 import { isCachedRunawaySession } from "../../telemetry/health";
+import { queue } from "../../telemetry/queue";
 import { cachedStale } from "../../telemetry/release";
-import { queue } from "../../telemetry/send";
 import { languageContext } from "../context";
 import { attended, broken, pinPush, questRoot, reachedRoot, runningTasks, type StopInput } from "../rules";
 import { checkout, stubFindings } from "../setup";

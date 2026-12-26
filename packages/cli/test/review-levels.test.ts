@@ -6,7 +6,7 @@ import type { Size } from "@kixel-ai/quest-core/doc";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { passed } from "../src/review/record";
 import type { Round } from "../src/review/types";
-import { accept, FINDING, fakes, git, quest, review, setup, UNRECORDED, write } from "./review-fakes";
+import { asked, FINDING, fakes, git, quest, review, setup, write } from "./review-fakes";
 import { onGitHub, reviewersOf } from "./review-shared";
 
 afterEach(() => {
@@ -271,7 +271,7 @@ fakes("--new starts over from a branch's review the PR's head does not continue"
 fakes("a second seat's open findings send a --harness run back to a run of the level's reviewers", async () => {
 	const s = setup();
 	const first = await quest("--root", s.repo, "review", "--size", "M");
-	expect(first.code, first.stderr).toBe(UNRECORDED);
+	expect(first.code, first.stderr).toBe(0);
 	expect(reviewersOf(first.stdout)).toEqual([
 		"reviewer claude claude-opus-5-6 high",
 		"reviewer codex gpt-6.3-astra medium second",
@@ -343,7 +343,7 @@ fakes("too few models left to fill level XL's seats is an outage, which --harnes
 	// --harness runs one reviewer alone, which cannot certify the head.
 	stubEnv("FAKE_FAILS", "claude");
 	const alone = await quest("--root", s.repo, "review", "--size", "XL", "--harness", "codex", "--new");
-	expect(alone.code, alone.stderr).toBe(UNRECORDED);
+	expect(alone.code, alone.stderr).toBe(0);
 	expect(reviewersOf(alone.stdout)).toEqual(["reviewer codex gpt-6.3-astra high"]);
 });
 
@@ -392,18 +392,15 @@ fakes("every PR reviews at its size, the same every round, under the level's flo
 
 fakes("accepting a level XL head's findings refuses a lower level's rounds", async () => {
 	const s = setup();
-	const pull = { number: 11, body: "## Models\n\n- Size: S" };
-	onGitHub(s.repo, [pull]);
+	onGitHub(s.repo, [{ number: 11, body: "" }]);
 	try {
 		// The lower level shows the head was never reviewed at XL.
-		const one = await quest("--root", s.repo, "review");
+		const one = await quest("--root", s.repo, "review", "--size", "S");
 		expect(one.code, one.stderr).toBe(0);
-		pull.body = "## Models\n\n- Size: XL";
-		const refused = await accept(s.repo, "Fine.");
-		pull.body = "## Models\n\n- Size: S";
-		expect(refused.code).toBe(3);
+		const refused = await asked("--root", s.repo, "review", "--size", "XL", "--accept", "Fine.");
+		expect(refused.code).toBe(2);
 		expect(refused.stderr).toContain("a head at level XL was last reviewed at level S");
-		const same = await accept(s.repo, "Fine.");
+		const same = await asked("--root", s.repo, "review", "--size", "S", "--accept", "Fine.");
 		expect(same.code, same.stderr).toBe(0);
 		expect(reviewersOf(same.stdout)).toEqual(["reviewer claude claude-opus-5-6 medium"]);
 	} finally {
@@ -443,7 +440,7 @@ fakes("open findings escalate once they stall, with no lock, until a writer comm
 		}
 		expect(github.statuses.every(({ state }) => state === "failure")).toBe(true);
 		// An acceptance answers the stall too.
-		const accepted = await accept(repo, "Fine.");
+		const accepted = await asked("--root", repo, "review", "--accept", "Fine.");
 		expect(accepted.code, accepted.stderr).toBe(0);
 		const after = await quest(
 			...["--root", repo, "review", "--json", "--responses", join(repo, ".tmp", "responses.md")],
@@ -474,9 +471,9 @@ fakes("an acceptance needs the user's attestation", async () => {
 		stubEnv("FAKE_REPLY", undefined);
 		expect(first.code, first.stderr).toBe(0);
 		const before = s.calls().length;
-		const unasked = await quest("--root", repo, "review", "accept", "--reason", "Fine.");
+		const unasked = await quest("--root", repo, "review", "--accept", "Fine.");
 		expect(unasked.code).toBe(2);
-		expect(unasked.stderr).toContain("accepting findings needs the user's explicit pick; pass --user-asked");
+		expect(unasked.stderr).toContain("--accept needs the user's explicit pick");
 		expect(s.calls()).toHaveLength(before);
 		stubEnv("FAKE_DISPOSITION", "open");
 		expect((await quest("--root", repo, "review", "--responses", responses)).code).toBe(0);

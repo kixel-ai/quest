@@ -13,3 +13,7 @@ Remove `GET /ingest/review-decisions` from `packages/server` once no installed `
 ## Waiting
 
 - kixel-ai/quest: a release containing https://github.com/kixel-ai/quest/pull/2496, then every host and pinning repository upgraded to it (compare `rules_version` of recent rows in `v_review_runs`)
+
+## Related
+
+- [Split quest review subcommands, fix exit codes, and decouple engine from recorder](/quest/m1/cli-redesign/review-subcommands-and-engine-split.md) - reads `postedFloor`

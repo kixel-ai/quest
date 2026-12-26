@@ -1,5 +1,7 @@
 // `quest status`, `quest pr view`, and `quest pr list`: a pull request's state, discussion, and files, as stable plain lines.
+
 import type { Check, Comment, PullFiles, PullView, Status } from "@kixel-ai/quest-core/forge";
+import { NON_WRITER_POST_LIMIT } from "../commands/cli";
 
 /** Every line break a reader may honor, so no text can start a line of its own. */
 const LINE_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/g;
@@ -82,9 +84,6 @@ function statusRecords(status: Status): string[] {
 		...(status.idleReason === null ? [] : [`idle ${status.idleReason} ${status.idleSince} ${status.idleAge}`]),
 	];
 }
-
-/** The most characters of one non-writer's post {@link viewLines} prints; `--json` has the rest. */
-export const NON_WRITER_POST_LIMIT = 10_000;
 
 /**
  * A PR's title, body, and discussion as plain text: `field value` lines, then the body, then each comment and review

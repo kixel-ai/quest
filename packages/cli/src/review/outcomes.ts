@@ -3,15 +3,13 @@
 import type { FindingOutcome, FindingRef } from "@kixel-ai/quest-core/reviews";
 import { securityFinding } from "@kixel-ai/quest-github/review-trust";
 import type { Open } from "./seats";
-import type { Session, State } from "./state";
+import { type Session, type State, samePull } from "./state";
 import {
 	type Finding,
 	type Past,
 	type PostedOn,
-	type ReviewResult,
 	type Round,
 	type Settled,
-	samePull,
 	sameSeat,
 	seatKey,
 	type Tally,
@@ -79,28 +77,6 @@ export function copyOf(session: Session, index: number): Copy | null {
 	const { posted, last } = session;
 	if (posted === undefined) return session.held?.[index] ?? null;
 	return { ...posted, ...findingRef(last, index + 1) };
-}
-
-/**
- * The outcomes a run posts to PR `at`: those it settled or a failed post left, and an accepted finding's deferral, since
- * Kixel Quest stores no outcome of an accepted finding and so keeps it as left to later work, on every PR holding it.
- */
-export function postedOutcomes({ outcomes, deferred, accepted }: ReviewResult, at: PostedOn): FindingOutcome[] {
-	if (accepted === undefined) return outcomes;
-	const deferral = (copy: Copy): FindingOutcome => ({ ...copy, outcome: "deferred", reason: accepted });
-	const posted = (deferred ?? []).flatMap(({ finding, copy }): FindingOutcome[] => {
-		const own = { ...at, ...finding };
-		if (copy === null || sameFinding(copy, own)) return [deferral(own)];
-		// The same round posted on a replaced PR is deferred there too; a carried predecessor is replaced by the round
-		// this acceptance stores.
-		if (copy.session === own.session && copy.round === own.round) return [deferral(own), deferral(copy)];
-		return [
-			deferral(own),
-			{ ...copy, outcome: "superseded", carriedTo: finding, reason: "The accepted round carries it." },
-		];
-	});
-	// A deferral an earlier unposted acceptance left goes once, as this one's.
-	return mergeOutcomes(outcomes, posted);
 }
 
 /** `session` once its last round is stored on `at`, where its findings stand for themselves. */

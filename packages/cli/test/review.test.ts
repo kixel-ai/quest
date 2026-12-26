@@ -17,7 +17,6 @@ import {
 	review,
 	reviewed,
 	setup,
-	UNRECORDED,
 	write,
 } from "./review-fakes";
 import { codexReset, reviewersOf } from "./review-shared";
@@ -295,7 +294,7 @@ fakes.each([
 		expect(result.stdout).toBe("");
 		stubEnv("FAKE_LIMITED", undefined);
 		// No round was recorded, so the next one needs no responses.
-		expect((await quest("--root", s.repo, "review")).code).toBe(UNRECORDED);
+		expect((await quest("--root", s.repo, "review")).code).toBe(0);
 	},
 );
 
@@ -412,7 +411,7 @@ fakes("Codex reaches a gateway at OPENAI_BASE_URL, whose persistent 429 is the p
 	);
 	stubEnv("FAKE_STDERR_401", undefined);
 	stubEnv("FAKE_LIMITED", undefined);
-	expect((await quest("--root", s.repo, "review")).code).toBe(UNRECORDED);
+	expect((await quest("--root", s.repo, "review")).code).toBe(0);
 	// Codex reads no OPENAI_BASE_URL itself, so the review sets its openai_base_url.
 	for (const call of s
 		.calls()
@@ -427,7 +426,7 @@ fakes("a TPM rate limit that lifts within seconds is waited out in-process", asy
 	stubEnv("FAKE_LIMITED", "tpm-once");
 	const result = await quest("--root", s.repo, "review");
 	expect(result.stderr).toBe("");
-	expect(result.code).toBe(UNRECORDED);
+	expect(result.code).toBe(0);
 	expect(s.calls().filter((c) => c.argv[0] === "exec").length).toBeGreaterThan(1);
 });
 
@@ -471,7 +470,7 @@ fakes("a transient Claude crash retries the same seat once in-process", async ()
 	stubEnv("FAKE_NO_RESULT", "1");
 	stubEnv("FAKE_NO_RESULT_ONCE", join(s.bin, "retry-once"));
 	const result = await quest("--root", s.repo, "review", "--harness", "claude");
-	expect(result.code, result.stderr).toBe(UNRECORDED);
+	expect(result.code, result.stderr).toBe(0);
 	expect(s.calls().filter(({ argv }) => argv[0] === "-p")).toHaveLength(3);
 });
 

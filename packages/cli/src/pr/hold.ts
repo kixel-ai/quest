@@ -112,20 +112,11 @@ export async function take(
 	await disarm(labels.github, snapshot, deps.warn);
 	// An event read before labeling belongs to an earlier hold, so it never names this one.
 	const before = new Set(snapshot.events.map(({ id }) => id));
-	const newestBefore = Math.max(...snapshot.events.map(({ time }) => time), -Infinity);
-	const added = (events: LabelEvent[]) => {
-		// GitHub timestamps timeline events to whole seconds. When a new label shares that
-		// second with the last event we saw, the timeline's order and event IDs distinguish it.
-		let lastBefore = -1;
-		for (const [index, event] of events.entries()) if (before.has(event.id)) lastBefore = index;
-		return latestHold(
-			events.filter(
-				(event, index) =>
-					!before.has(event.id) && (event.time > newestBefore || (event.time === newestBefore && index > lastBefore)),
-			),
+	const added = (events: LabelEvent[]) =>
+		latestHold(
+			events.filter(({ id }) => !before.has(id)),
 			ACTIVE_LABEL,
 		);
-	};
 	let ours = added(await labels.add(snapshot, ACTIVE_LABEL));
 	if (!ours) {
 		const after = await labels.read().catch((error: unknown) => {
@@ -169,7 +160,7 @@ export async function untested(github: GitHub, pr: PullRequest, snapshot: Snapsh
 	if (checks.some((check) => !own(check) && classifyCheck(check).outcome === "failing")) return;
 	throw new Refusal(
 		`${url} head ${head} is testing in ${native ? `the merge queue (${queueState})` : "quest land's queue"}, and working on it now would cancel that build; ` +
-			`leave auto-merge on, push nothing, and run quest wait land ${url}, then quest iterate ${url} if the queue drops it. ` +
+			`leave auto-merge on, push nothing, and run quest wait --land ${url}, then quest iterate ${url} if the queue drops it. ` +
 			`Only when the user explicitly asks to cancel the build, run quest iterate ${url}${token} --interrupt-queue`,
 	);
 }
@@ -588,7 +579,7 @@ function refusal(snapshot: Snapshot, facts: Partial<LandFacts>, { code, detail }
 			const names = failed.map((check) => (check.url === null ? check.name : `${check.name} (${check.url})`));
 			// A commit status cannot be rerun: a failing review needs another round or the maintainer's acceptance.
 			const reviewed = failed.some(({ name }) => name === REVIEW_CONTEXT)
-				? "; a failing quest review needs another quest review round or the user's own pick to run quest review accept"
+				? "; a failing quest review needs another quest review round or the user's QUEST_USER_ASKED=1 quest review --accept"
 				: "";
 			return new Refusal(
 				`${head} failed ${names.length === 1 ? "a check" : "checks"}: ${names.sort().join(", ")}; fix the PR or rerun the check, then land it again${reviewed}`,

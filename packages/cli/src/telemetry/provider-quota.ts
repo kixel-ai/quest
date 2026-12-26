@@ -1,4 +1,4 @@
-// The local per-host provider quota snapshot, as `quest admit --probe` reports it.
+// The local per-host provider quota snapshot, as `quest gate admit --probe` reports it.
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -17,7 +17,7 @@ export const SNAPSHOT_TTL_MS = 30 * 60_000;
 /** One model's or provider's remaining quota reading. */
 const quotaReading = { remainingPercent: s.number({ min: 0, max: 100 }), resetsAt: s.optional(s.instant) };
 
-/** One provider's combined quota reading exposed by `quest admit --probe`. */
+/** One provider's combined quota reading exposed by `quest gate admit --probe`. */
 const providerQuota = s.object({
 	...quotaReading,
 	models: s.optional(s.record(s.string(), s.object(quotaReading))),

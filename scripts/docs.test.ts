@@ -16,7 +16,7 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const REPOSITORY = "https://github.com/kixel-ai/quest";
 
 /** The pages whose links are checked. */
-const PAGE = /^(?:(?:README|SETUP|CONTRIBUTING|AGENTS)\.md|llms\.txt|docs\/[^/]+\.md)$/;
+const PAGE = /^(?:(?:README|SETUP|CONTRIBUTING|AGENTS)\.md|llms\.txt|docs\/.+\.md)$/;
 
 /** Repository files by path, with their text read on demand. */
 interface Files {
@@ -142,7 +142,7 @@ test("a link to a missing file or heading is found, and one in code or to anothe
 			"[ref]: gone-reference.md",
 		].join("\n"),
 		"docs/a.md": "## Two `words` & *more*\n\n## Two words & more\n\n[up](../README.md) [root](/README.md#fenced)\n",
-		"docs/nested/ignored.md": "[a](gone.md)\n",
+		"docs/nested/page.md": "[a](gone.md) [b](../a.md)\n",
 		"packages/cli/src/a.ts": `"\${DOCS}/a.md\\n" + "\${DOCS}/a.md#gone" + "See \${DOCS}/gone.md."\n`,
 	});
 	expect(brokenLinks(files)).toEqual([
@@ -156,6 +156,7 @@ test("a link to a missing file or heading is found, and one in code or to anothe
 		"README.md:6: gone.svg: no gone.svg",
 		"README.md:13: gone-reference.md: no gone-reference.md",
 		"docs/a.md:5: /README.md#fenced: no #fenced in README.md",
+		"docs/nested/page.md:1: gone.md: no docs/nested/gone.md",
 		`packages/cli/src/a.ts:1: ${REPOSITORY}/blob/main/docs/a.md#gone: no #gone in docs/a.md`,
 		`packages/cli/src/a.ts:1: ${REPOSITORY}/blob/main/docs/gone.md: no docs/gone.md`,
 	]);

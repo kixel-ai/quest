@@ -108,7 +108,7 @@ GitHub no longer keeps, or a failed job that reports no unit, such as one
 failing in its setup, is said once and files nothing for it.
 
 On either queue, once a writer's PR lands on the default branch, the watcher
-closes the PRs its description [supersedes](pull-requests.md#supersede-a-pull-request).
+closes the PRs its description [supersedes](pull-requests/supersede.md).
 It keeps those it could not close in its state and tries again each minute, up
 to three times unless GitHub was down.
 

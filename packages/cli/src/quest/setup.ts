@@ -31,7 +31,7 @@ import {
 	SKILL_DIRS,
 } from "@kixel-ai/quest-core/init";
 import { git } from "../sys/git";
-import { DRIVER } from "./resolve";
+import { DRIVER } from "./driver";
 import { SKILLS } from "./skills";
 
 export { ATTRIBUTES_LINE, REFERENCE_LINE } from "@kixel-ai/quest-core/init";

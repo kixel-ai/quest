@@ -12,8 +12,10 @@ const FILES = [
 	"README.md",
 	"SETUP.md",
 	"llms.txt",
-	...readdirSync(join(ROOT, "docs"))
-		.filter((name) => name.endsWith(".md"))
+	...readdirSync(join(ROOT, "docs"), { recursive: true, encoding: "utf8" })
+		.map((name) => name.replaceAll("\\", "/"))
+		// Decisions and spikes record the commands of their day.
+		.filter((name) => name.endsWith(".md") && !/^(?:decisions|spikes)\//.test(name))
 		.map((name) => `docs/${name}`),
 	...readdirSync(join(ROOT, "packages/cli/assets"), { recursive: true, encoding: "utf8" })
 		.filter((name) => name.endsWith(".md"))

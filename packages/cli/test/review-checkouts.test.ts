@@ -7,20 +7,7 @@ import { bodyDigest } from "@kixel-ai/quest-github/review-trust";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { laterPrompt, reportPrompt, reviewPrompt, systemPrompt } from "../src/review/prompt";
 import type { Started, Tally } from "../src/review/types";
-import {
-	accept,
-	at,
-	effortOf,
-	FINDING,
-	fakes,
-	git,
-	quest,
-	review,
-	reviewed,
-	setup,
-	UNRECORDED,
-	write,
-} from "./review-fakes";
+import { asked, at, effortOf, FINDING, fakes, git, quest, review, reviewed, setup, write } from "./review-fakes";
 import { moveBase, onGitHub } from "./review-shared";
 
 afterEach(() => {
@@ -31,7 +18,7 @@ fakes("Codex keeps CODEX_CA_CERTIFICATE always, and CODEX_ACCESS_TOKEN without a
 	const s = setup();
 	stubEnv("CODEX_CA_CERTIFICATE", "/etc/gateway-ca.pem");
 	stubEnv("CODEX_ACCESS_TOKEN", "agent-identity");
-	expect((await quest("--root", s.repo, "review", "--harness", "codex")).code).toBe(UNRECORDED);
+	expect((await quest("--root", s.repo, "review", "--harness", "codex")).code).toBe(0);
 	for (const call of s.calls()) {
 		expect(call.env.CODEX_CA_CERTIFICATE).toBe("/etc/gateway-ca.pem");
 		expect(call.env.CODEX_ACCESS_TOKEN).toBeUndefined();
@@ -43,7 +30,7 @@ fakes("Codex keeps CODEX_CA_CERTIFICATE always, and CODEX_ACCESS_TOKEN without a
 	stubEnv("CODEX_ACCESS_TOKEN", "agent-identity");
 	stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
 	const result = await quest("--root", t.repo, "review", "--harness", "codex");
-	expect(result.code, result.stderr).toBe(UNRECORDED);
+	expect(result.code, result.stderr).toBe(0);
 	expect(t.calls().length).toBeGreaterThan(1);
 	for (const call of t.calls().filter((c) => effortOf(c) !== null)) {
 		expect(call.env.CODEX_CA_CERTIFICATE).toBe("/etc/gateway-ca.pem");
@@ -147,7 +134,7 @@ fakes("codex reviews read-only with the base's instructions and reports in the s
 	git(s.repo, "commit", "-qam", "instruct");
 	const result = await quest("--root", s.repo, "review");
 	expect(result.stderr).toBe("");
-	expect(result.code).toBe(UNRECORDED);
+	expect(result.code).toBe(0);
 	const head = git(s.repo, "rev-parse", "HEAD");
 	const base = git(s.repo, "rev-parse", "origin/main");
 	expect(result.stdout).toStartWith(`size M default\nbase ${base} origin/main\nhead ${head}\nlevel M\n`);
@@ -163,9 +150,7 @@ fakes("codex reviews read-only with the base's instructions and reports in the s
 		"record skipped: origin is not on GitHub",
 	])
 		expect(result.stdout).toContain(`\n${line}\n`);
-	expect(result.stdout).toEndWith(
-		"\nnext stop: nothing was recorded, since origin is not on GitHub; it left 2 finding(s) open, which the next round takes --responses for\n",
-	);
+	expect(result.stdout).toMatch(/\nnext respond: .*\n$/);
 
 	const [call] = at(s.calls(), "medium", "codex");
 	expect(call.argv.at(-1)).toBe("-");
@@ -224,7 +209,7 @@ fakes("--base reviews against another branch, fetched first, with that branch's 
 	git(s.repo, "commit", "-qam", "backport");
 
 	const result = await quest("--root", s.repo, "review", "--base", "origin/release");
-	expect(result.code).toBe(UNRECORDED);
+	expect(result.code).toBe(0);
 	expect(result.stdout).toContain(`base ${base} origin/release\n`);
 	const [first] = at(s.calls(), "medium", "codex");
 	expect(first.stdin).toContain(`\`${base}..`);
@@ -261,14 +246,14 @@ fakes("the base is the commit the round's fetch returned, whatever moves the tra
 	const moved = advance("moved");
 	git(s.repo, "update-ref", "refs/remotes/origin/main", old);
 	const first = await quest("--root", s.repo, "review");
-	expect(first.code).toBe(UNRECORDED);
+	expect(first.code).toBe(0);
 	expect(first.stdout).toContain(`base ${moved} origin/main\n`);
 	expect(git(s.repo, "rev-parse", "refs/remotes/origin/main")).toBe(old);
 
 	// The tracking ref is already current, so the fetch writes only the private ref, and the writer still sets it back.
 	git(s.repo, "update-ref", "refs/remotes/origin/main", moved);
 	const second = await quest("--root", s.repo, "review", "--new");
-	expect(second.code).toBe(UNRECORDED);
+	expect(second.code).toBe(0);
 	expect(second.stdout).toContain(`base ${moved} origin/main\n`);
 
 	expect(git(s.repo, "for-each-ref", "refs/quest")).toBe("");
@@ -352,7 +337,7 @@ fakes(
 		const writes = onGitHub(s.repo, [pull]);
 		try {
 			const over = await quest("--root", s.repo, "review");
-			expect(over.code).toBe(3);
+			expect(over.code).toBe(2);
 			expect(over.stderr).toContain(
 				"stranger's PR body is 100001 characters, over the security pass's limit of 100000, so no reviewer ran",
 			);
@@ -361,8 +346,8 @@ fakes(
 			expect(writes.statuses).toEqual([]);
 			expect(writes.posts).toEqual([]);
 			// An acceptance's rounds read an earlier body, so it is refused too rather than attesting this one.
-			const accepted = await accept(s.repo, "Reviewed.");
-			expect(accepted.code).toBe(3);
+			const accepted = await asked("--root", s.repo, "review", "--accept", "Reviewed.");
+			expect(accepted.code).toBe(2);
 			expect(accepted.stderr).toContain("stranger's PR body is 100001 characters");
 			expect(writes.statuses).toEqual([]);
 
@@ -408,7 +393,7 @@ fakes(
 			expect(failed.code, failed.stderr).toBe(0);
 			expect(writes.statuses.at(-1)!.description).toContain(`, body ${body}, security failed: findings open`);
 
-			const accepted = await accept(s.repo, "Fine.");
+			const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 			expect(accepted.code, accepted.stderr).toBe(0);
 			expect(writes.statuses.at(-1)!.description).toContain(`, body ${body}, security failed: findings accepted`);
 
@@ -437,8 +422,8 @@ fakes("a contributor's edited PR body is reviewed again before its findings are 
 		expect(first.code, first.stderr).toBe(0);
 		const statuses = writes.statuses.length;
 		pull.body = "Swapped after review.";
-		const accepted = await accept(s.repo, "Fine.");
-		expect(accepted.code).toBe(3);
+		const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
+		expect(accepted.code).toBe(2);
 		expect(accepted.stderr).toContain("the PR body changed since");
 		expect(writes.statuses).toHaveLength(statuses);
 	} finally {
@@ -455,7 +440,7 @@ fakes("claude reviews read-only with the base's instructions, then reports in th
 	git(s.repo, "commit", "-qam", "instruct");
 	const args = ["--harness", "claude", "--model", "opus", "--effort", "low", "--size", "XS", "--json"];
 	const result = await quest("--root", s.repo, "review", ...args);
-	expect(result.code).toBe(UNRECORDED);
+	expect(result.code).toBe(0);
 	const [round] = JSON.parse(result.stdout).rounds;
 	expect(round.reviewer).toBe("claude");
 	expect(round.model).toBe("opus");
@@ -501,7 +486,7 @@ fakes("claude reviews read-only with the base's instructions, then reports in th
 	}
 });
 
-fakes("a review is refused with a Git older than 2.41, which has no --attr-source", async () => {
+fakes("a review is a usage error with a Git older than 2.41, which has no --attr-source", async () => {
 	const s = setup("CLAUDECODE");
 	const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
 	write(
@@ -511,7 +496,7 @@ fakes("a review is refused with a Git older than 2.41, which has no --attr-sourc
 	);
 	chmodSync(join(s.bin, "git"), 0o755);
 	const result = await quest("--root", s.repo, "review");
-	expect(result.code, result.stderr).toBe(3);
+	expect(result.code, result.stderr).toBe(2);
 	expect(result.stderr).toContain("quest needs Git 2.41 or later");
 	expect(result.stderr).toContain("git version 2.40.1 is installed; upgrade Git");
 	expect(s.calls()).toEqual([]);
@@ -521,7 +506,7 @@ fakes(
 	"a later round starts a fresh CLI session with the new head, rules, finding details, and the author's responses",
 	async () => {
 		const s = setup();
-		expect((await quest("--root", s.repo, "review")).code).toBe(UNRECORDED);
+		expect((await quest("--root", s.repo, "review")).code).toBe(0);
 		const missing = await quest("--root", s.repo, "review");
 		expect(missing.code).toBe(2);
 		expect(missing.stderr).toContain("pass --responses");
@@ -532,10 +517,10 @@ fakes(
 		write(s.repo, ".tmp/responses.md", "Fixed at src/lib.ts:1.\n");
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		const later = await quest("--root", s.repo, "review", "--responses", responses);
-		expect(later.code, later.stderr).toBe(UNRECORDED);
+		expect(later.code, later.stderr).toBe(0);
 		expect(later.stdout).toContain("round 2\n");
 		expect(later.stdout).toContain("findings 0\n");
-		expect(later.stdout).toEndWith("\nnext stop: nothing was recorded, since origin is not on GitHub\n");
+		expect(later.stdout).toMatch(/\nnext done: no findings remain on this head\n$/);
 		// The round settles the last round's findings, Astra's included, by their numbers in the prompt.
 		const first = git(s.repo, "rev-parse", "HEAD~1");
 		expect(later.stdout).toContain(
@@ -574,7 +559,7 @@ fakes(
 
 fakes("--new starts over, and a first round takes no responses", async () => {
 	const s = setup();
-	expect((await quest("--root", s.repo, "review")).code).toBe(UNRECORDED);
+	expect((await quest("--root", s.repo, "review")).code).toBe(0);
 	write(s.repo, ".tmp/responses.md", "Fixed at src/lib.ts:1.\n");
 	const responses = join(s.repo, ".tmp", "responses.md");
 	const fresh = await quest("--root", s.repo, "review", "--new", "--responses", responses);
@@ -620,11 +605,11 @@ fakes.each([
 		git(s.repo, "checkout", "-q", "feature");
 		git(s.repo, "merge", "-q", "--no-edit", "next");
 		const first = await quest("--root", s.repo, "review", "--base", "origin/next");
-		expect(first.code, first.stderr).toBe(UNRECORDED);
+		expect(first.code, first.stderr).toBe(0);
 		const flags = change(s.repo);
 		const base = flags.includes("--base") ? [] : ["--base", "origin/next"];
 		const round = await quest("--root", s.repo, "review", ...base, ...flags);
-		expect(round.code, round.stderr).toBe(UNRECORDED);
+		expect(round.code, round.stderr).toBe(0);
 		expect(round.stdout).toContain("round 1\n");
 		// --effort moves only the first seat's reviewer, so only its session starts over.
 		const changed = flags.includes("--effort") ? round.stdout.split("\nreviewer codex")[0]! : round.stdout;

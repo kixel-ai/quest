@@ -7,7 +7,7 @@ import type { PostedRound } from "@kixel-ai/quest-core/reviews";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { sessionFile } from "../src/review/state";
 import type { Round } from "../src/review/types";
-import { accept, FINDING, fakes, git, quest, reviewed, setup, UNRECORDED, write } from "./review-fakes";
+import { asked, FINDING, fakes, git, quest, reviewed, setup, write } from "./review-fakes";
 import { moveBase, onGitHub } from "./review-shared";
 
 afterEach(() => {
@@ -19,17 +19,16 @@ fakes("an unread seat cannot complete a review or save a round", async () => {
 	const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
 	const run = () => quest("--root", s.repo, "review", "--harness", "claude");
 	try {
-		for (const [result, code, diagnostic] of [
-			[{ api_error_status: 403, result: "Permission denied" }, 3, "HTTP 403: Permission denied"],
-			[{ result: "API Error: 403 permission_denied" }, 3, "HTTP 403"],
-			[{ result: "Content policy violation" }, 3, "provider refused"],
-			[{ result: "Unknown slash command: /code-review" }, 1, "slash command"],
-			[{ result: "  " }, 1, "no review output"],
+		for (const [result, diagnostic] of [
+			[{ api_error_status: 403, result: "Permission denied" }, "403"],
+			[{ result: "API Error: 403 permission_denied" }, "403"],
+			[{ result: "Content policy violation" }, "provider refused"],
+			[{ result: "Unknown slash command: /code-review" }, "slash command"],
+			[{ result: "  " }, "no review output"],
 		] as const) {
 			stubEnv("FAKE_REVIEW_RESULT", JSON.stringify(result));
 			const failed = await run();
-			// A provider that refuses the model or the content gave no verdict; a reply that is no review is a failure.
-			expect(failed.code, failed.stderr).toBe(code);
+			expect(failed.code, failed.stderr).toBe(1);
 			expect(failed.stderr).toContain(diagnostic);
 		}
 		for (const [api_error_status, result] of [
@@ -43,13 +42,13 @@ fakes("an unread seat cannot complete a review or save a round", async () => {
 		}
 		expect(s.calls().some(({ argv }) => argv.includes("--resume"))).toBe(false);
 		stubEnv("FAKE_REVIEW_RESULT", undefined);
-		for (const [verdict, code, reason] of [
-			[{ reviewed: false, score: 9 }, 3, "reviewed=false"],
-			[{ reviewed: true, score: 0 }, 1, "score=0 with no findings"],
+		for (const [verdict, reason] of [
+			[{ reviewed: false, score: 9 }, "reviewed=false"],
+			[{ reviewed: true, score: 0 }, "score=0 with no findings"],
 		] as const) {
 			stubEnv("FAKE_REPLY", JSON.stringify({ ...verdict, rationale: "Unread.", findings: [] }));
 			const failed = await run();
-			expect(failed.code, failed.stderr).toBe(code);
+			expect(failed.code, failed.stderr).toBe(1);
 			expect(failed.stderr).toContain("claude claude-opus-5-6 findings turn");
 			expect(failed.stderr).toContain(reason);
 			expect(failed.stdout).not.toContain("next done");
@@ -73,7 +72,7 @@ fakes("an explicit decline seats Astra on a single seat and reports the skip in 
 	stubEnv("FAKE_CODEX_REPLY", JSON.stringify({ reviewed: true, score: 9, rationale: "Ready.", findings: [] }));
 	const run = (...args: string[]) => quest("--root", s.repo, "review", "--size", "S", "--new", ...args);
 	const result = await run("--json");
-	expect(result.code, result.stderr).toBe(UNRECORDED);
+	expect(result.code, result.stderr).toBe(0);
 	const { rounds, skipped } = JSON.parse(result.stdout);
 	expect(rounds.map((round: Round) => round.model)).toEqual(["gpt-6.3-astra"]);
 	expect(skipped).toEqual([
@@ -162,14 +161,14 @@ fakes("a clean lone seat cannot certify a contributor's head", async () => {
 	try {
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Looks good.", findings: [] }));
 		const lone = await quest("--root", repo, "review", "--size", "M", "--harness", "claude");
-		expect(lone.code, lone.stderr).toBe(UNRECORDED);
+		expect(lone.code, lone.stderr).toBe(0);
 		expect(writes.statuses).toEqual([]);
 		expect(writes.posts).toEqual([]);
 		expect(lone.stdout).toContain("without --harness");
 		const full = await quest("--root", repo, "review", "--size", "M");
 		expect(full.code, full.stderr).toBe(0);
 		const retry = await quest("--root", repo, "review", "--size", "M", "--harness", "claude");
-		expect(retry.code, retry.stderr).toBe(UNRECORDED);
+		expect(retry.code, retry.stderr).toBe(0);
 		expect(writes.statuses.map(({ state }) => state)).toEqual(["success"]);
 		expect(writes.statuses.at(-1)?.description).toContain("security clear");
 	} finally {
@@ -234,7 +233,7 @@ fakes("--new with a lone clean seat defers superseding both posted seats until a
 		expect(first.code, first.stderr).toBe(0);
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		const fresh = await quest("--root", repo, "review", "--new", "--harness", "codex", "--json");
-		expect(fresh.code, fresh.stderr).toBe(UNRECORDED);
+		expect(fresh.code, fresh.stderr).toBe(0);
 		expect(posts).toHaveLength(1);
 		const full = await quest("--root", repo, "review", "--size", "M");
 		expect(full.code, full.stderr).toBe(0);
@@ -280,7 +279,7 @@ fakes("--new with a lone clean seat defers superseding both posted seats until a
 fakes("a base that moved on keeps the review track, which checks only what changed in a fresh turn", async () => {
 	const s = setup();
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-	expect((await quest("--root", s.repo, "review")).code).toBe(UNRECORDED);
+	expect((await quest("--root", s.repo, "review")).code).toBe(0);
 	moveBase(s.repo, (dir) => write(dir, "notes.md", "new\n"));
 	git(s.repo, "merge", "-q", "--no-edit", "origin/main");
 	write(s.repo, "src/lib.ts", "export const average = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;\n");
@@ -296,13 +295,13 @@ fakes("a base that moved on keeps the review track, which checks only what chang
 
 fakes("a change to the applicable instructions starts a new session that weighs the responses", async () => {
 	const s = setup();
-	expect((await quest("--root", s.repo, "review")).code).toBe(UNRECORDED);
+	expect((await quest("--root", s.repo, "review")).code).toBe(0);
 	moveBase(s.repo, (dir) => write(dir, "src/AGENTS.md", "BASE-SRC new rule\n"));
 
 	const responses = join(s.repo, ".tmp", "responses.md");
 	write(s.repo, ".tmp/responses.md", "Refuted: see src/lib.ts:1.\n");
 	const round = await quest("--root", s.repo, "review", "--responses", responses);
-	expect(round.code).toBe(UNRECORDED);
+	expect(round.code).toBe(0);
 	expect(round.stdout).toContain("round 1\n");
 	const review = reviewed(s.calls(), "claude").at(-1)!;
 	expect(review.stdin).toContain("BASE-SRC new rule");
@@ -466,8 +465,15 @@ fakes(
 			});
 
 			// The maintainer accepts the finding the reviewer keeps: no reviewer runs, and the head passes.
-			const responses = join(s.repo, ".tmp", "responses.md");
-			const refused = await accept(s.repo, "Kept.", "--responses", responses);
+			const refused = await asked(
+				"--root",
+				s.repo,
+				"review",
+				"--accept",
+				"Kept.",
+				"--responses",
+				join(s.repo, ".tmp", "responses.md"),
+			);
 			expect(refused.code).toBe(2);
 			const calls = s.calls().length;
 			// A token that cannot push records no acceptance, so nothing is posted and the run fails.
@@ -478,7 +484,7 @@ fakes(
 				if (path.includes("/statuses/")) return new Response('{"message":"Not Found"}', { status: 404 });
 				return github(input, init);
 			});
-			const unpushed = await accept(s.repo, "Fine.");
+			const unpushed = await asked("--root", s.repo, "review", "--accept", "Fine.");
 			expect(unpushed.code).toBe(1);
 			expect(unpushed.stdout).toContain("\nnext stop: an acceptance counts only once a maintainer's token sets");
 			expect(writes.posts).toHaveLength(2);
@@ -486,7 +492,7 @@ fakes(
 			expect(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")).not.toContain('"accepted"');
 			writes.pushAccess["acme/widget"] = true;
 			stubGlobal("fetch", github);
-			const accepted = await accept(s.repo, "  It pings  no one. ");
+			const accepted = await asked("--root", s.repo, "review", "--accept", "  It pings  no one. ");
 			expect(accepted.code, accepted.stderr).toBe(0);
 			expect(s.calls()).toHaveLength(calls);
 			expect(accepted.stdout).toContain(

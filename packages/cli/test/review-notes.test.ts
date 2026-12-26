@@ -7,7 +7,7 @@ import { boundComments, WRITER_COMMENT_BUDGET } from "@kixel-ai/quest-github/rev
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import type { Round } from "../src/review/types";
 import { implementer, recorded, sameModel } from "../src/telemetry/models-record";
-import { accept, FINDING, fakes, git, KIXEL, quest, reviewed, setup, UNRECORDED, write } from "./review-fakes";
+import { asked, FINDING, fakes, git, KIXEL, quest, reviewed, setup, write } from "./review-fakes";
 import { codex, type FakePull, onGitHub } from "./review-shared";
 
 afterEach(() => {
@@ -18,10 +18,10 @@ fakes("a round on the head the last round passed runs no reviewer and repeats th
 	const s = setup();
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	const first = await quest("--root", s.repo, "review", "--json", "--size", "M");
-	expect(first.code, first.stderr).toBe(UNRECORDED);
+	expect(first.code, first.stderr).toBe(0);
 	const calls = s.calls().length;
 	const again = await quest("--root", s.repo, "review", "--json", "--size", "M");
-	expect(again.code, again.stderr).toBe(UNRECORDED);
+	expect(again.code, again.stderr).toBe(0);
 	expect(s.calls()).toHaveLength(calls);
 	const rounds: Round[] = JSON.parse(first.stdout).rounds;
 	expect(rounds.map((round) => round.effort)).toEqual(["high", "medium"]);
@@ -31,7 +31,7 @@ fakes("a round on the head the last round passed runs no reviewer and repeats th
 	// XL keeps Opus high, whose passing round on this head stands, and seats Astra at high in a session of its own,
 	// since its effort changed, which reviews the head.
 	const resized = await quest("--root", s.repo, "review", "--json", "--size", "XL");
-	expect(resized.code, resized.stderr).toBe(UNRECORDED);
+	expect(resized.code, resized.stderr).toBe(0);
 	const grown: Round[] = JSON.parse(resized.stdout).rounds;
 	expect(grown.map((round) => [round.model, round.seat ?? "pick", round.unchanged ?? false])).toEqual([
 		["claude-opus-5-6", "pick", true],
@@ -46,10 +46,10 @@ fakes("a round on the head the last round passed runs no reviewer and repeats th
 	// A round with findings to settle runs on the same head, since a refutation needs no new commit.
 	stubEnv("FAKE_REPLY", undefined);
 	const t = setup();
-	expect((await quest("--root", t.repo, "review")).code).toBe(UNRECORDED);
+	expect((await quest("--root", t.repo, "review")).code).toBe(0);
 	write(t.repo, ".tmp/responses.md", "1. Refuted: src/lib.ts:1 sets it.\n");
 	const refuted = await quest("--root", t.repo, "review", "--responses", join(t.repo, ".tmp", "responses.md"));
-	expect(refuted.code, refuted.stderr).toBe(UNRECORDED);
+	expect(refuted.code, refuted.stderr).toBe(0);
 	expect(refuted.stdout).toMatch(/\nround 2\n/);
 	expect(refuted.stdout).not.toContain("unchanged");
 	expect(reviewed(t.calls(), "claude").at(-1)!.stdin).toContain("Refuted: src/lib.ts:1 sets it.");
@@ -57,14 +57,12 @@ fakes("a round on the head the last round passed runs no reviewer and repeats th
 
 fakes("a later round checks only what changed since the reviewed head, and the open findings", async () => {
 	const s = setup();
-	expect((await quest("--root", s.repo, "review")).code).toBe(UNRECORDED);
+	expect((await quest("--root", s.repo, "review")).code).toBe(0);
 	const previous = git(s.repo, "rev-parse", "HEAD");
 	write(s.repo, "src/lib.ts", "export const x = 4;\n");
 	git(s.repo, "commit", "-qam", "fix");
 	write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
-	expect((await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"))).code).toBe(
-		UNRECORDED,
-	);
+	expect((await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"))).code).toBe(0);
 	const prompt = reviewed(s.calls(), "claude").at(-1)!.stdin;
 	const head = git(s.repo, "rev-parse", "HEAD");
 	expect(prompt).toContain(`Check only what changed since ${previous} and the findings below`);
@@ -393,7 +391,7 @@ fakes("what the branch settled without a fix reaches every later prompt, even af
 		expect(later.stdin).toContain(`<settled-findings>\n${refuted}\n</settled-findings>`);
 
 		// The maintainer accepts the open finding, and --new keeps both for the new session's review turn.
-		expect((await accept(s.repo, "It pings no one.")).code).toBe(0);
+		expect((await asked("--root", s.repo, "review", "--accept", "It pings no one.")).code).toBe(0);
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands.", findings: [] }));
 		expect((await quest("--root", s.repo, "review", "--new")).code).toBe(0);
 		for (const harness of ["claude", "codex"] as const) {
@@ -473,7 +471,7 @@ fakes("the PR's Models record sizes the review", async () => {
 		// A malformed field fails the round, unless the flag that replaces it is given.
 		pull.body = body("- Size: XXL", "- Implementer: Codex");
 		const invalid = await quest("--root", s.repo, "review", "--new");
-		expect(invalid.code).toBe(3);
+		expect(invalid.code).toBe(2);
 		expect(invalid.stderr).toContain("the PR's ## Models record names size XXL, not one of XS, S, M, L, XL");
 		// An Implementer line no longer names a writer, so one this version cannot read stops nothing.
 		expect((await quest("--root", s.repo, "review", "--new", "--size", "S")).code).toBe(0);
@@ -487,11 +485,11 @@ fakes("the PR's Models record sizes the review", async () => {
 		// A blank or multi-token Size line fails too, rather than falling back to M.
 		pull.body = body("- Size:");
 		const blank = await quest("--root", s.repo, "review", "--new");
-		expect(blank.code).toBe(3);
+		expect(blank.code).toBe(2);
 		expect(blank.stderr).toContain("has a Size: line that names no size");
 		pull.body = body("- Size: L extra");
 		const extra = await quest("--root", s.repo, "review", "--new");
-		expect(extra.code).toBe(3);
+		expect(extra.code).toBe(2);
 		expect(extra.stderr).toContain("names size L extra, not one of");
 	} finally {
 		unstubAllGlobals();

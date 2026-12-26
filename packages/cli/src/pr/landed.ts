@@ -15,7 +15,7 @@ import type { Checkout } from "@kixel-ai/quest-core/init";
 import { issueOwners, issueReferences } from "@kixel-ai/quest-core/issues";
 import { MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
 import { check, type Finding, formatFinding } from "@kixel-ai/quest-core/rules";
-import { manifestProblems, type RootFile, workingTree } from "../ci/test";
+import { manifestProblems, type RootFile, workingTree } from "../ci/manifest";
 import { checkout as installed } from "../quest/setup";
 import {
 	type CommittedSource,
@@ -26,7 +26,7 @@ import {
 	type Note,
 } from "../quest/tree";
 import { GitInterrupted, git } from "../sys/git";
-import { conflicted } from "./land";
+import { conflicted } from "./conflicted";
 
 /**
  * Findings when `branch` (default: the current branch) is a quest's branch and

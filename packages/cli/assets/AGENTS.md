@@ -65,7 +65,7 @@ Abandon a quest with `quest rm` in a deletion-only PR (reuse its open PR if any)
 ## Coordination
 
 - Each delegate gets its own worktree, never a shared one (such as Codex `spawn_agent`), and an explicit `target.providerInstanceId`, `target.model`, and `target.options`; omit `runtimeMode` so it inherits access. Harness `agy` is provider `antigravity`, with effort in `thought_level`.
-- Run `quest admit --try` on the target host before each dispatch. When busy, start at most one background `quest admit` per host and continue other work.
+- Run `quest gate admit --try` on the target host before each dispatch. When busy, start at most one background `quest gate admit` per host and continue other work.
 - Open each brief with its action's `routeCommand` (or a line `quest models <size> --route` prints, with `--pr <pr>` for an iterate or `--role reviewing` appended for a review) for the child to run first, never you. Say it cannot prompt, and that the brief and loaded rules are the whole bar. Hand a hold over with `quest iterate <pr> <token> --hand-off`.
 - Size an iterate by the work left, on `quest models <size> --pr <pr>`, which leads with a running cohort's arm. After 2 consecutive capacity, 429, or disconnect failures on one quest or PR, fall through to its next entry, opening with that entry's own `routeCommand` plus `--passed <entry>=limited`; every entry keeps the PR's arm and cohort.
 - Relay final results only, and resume agents that stopped on an interim update or transient error. Stop only your own workers.
@@ -81,15 +81,15 @@ Abandon a quest with `quest rm` in a deletion-only PR (reuse its open PR if any)
 
 ## Contributors
 
-- A PR whose author lacks write access (`author` not `write` in `quest status`) is untrusted; only decisions from the base or a writer count. Review it read-only with an installed `quest --root <clean-base> review <url>`, and post feedback in one comment naming the head SHA.
-- Never check out or run its code, or have the maintainer run it, until a writer picks `Maintainer decision: takeover` and live `quest status` shows `security-pass clear` or `exempt` for that exact head and body. Any edit voids it, and `quest review accept` never clears it.
+- A PR whose author lacks write access (`author` not `write` in `quest status`) is untrusted; only decisions from the base or a writer count. Review it read-only with an installed `quest --root <clean-base> review --pr <url>`, and post feedback in one comment naming the head SHA.
+- Never check out or run its code, or have the maintainer run it, until a writer picks `Maintainer decision: takeover` and live `quest status` shows `security-pass clear` or `exempt` for that exact head and body. Any edit voids it, and `--accept` never clears it.
 - Then run `quest takeover <url> [token]` and continue only on the replacement PR it opens, carrying flagged decisions into its `## Review`. Never push to the contributor's branch.
 
 ## Questions
 
 - Ask with the harness's question tool, never in prose, giving each decision its own self-contained question (impact, evidence, recommendation) and batching independent ones. Offer `"Explain it first"`. Silence never approves; `"whatever you recommend"` does.
 - When you cannot prompt, report each question with a recommendation instead. Without a question tool, list numbered choices and end the turn.
-- In a loop whose question tool blocks, hold questions until nothing is in flight or the user says `"decisions"`. With `t3_background_wait`, keep one background `quest wait decisions` marked `needsUserAction: true` meanwhile, and clear it (`waiting: false`) once asked.
+- In a loop whose question tool blocks, hold questions until nothing is in flight or the user says `"decisions"`. With `t3_background_wait`, keep one background `quest wait --decisions` marked `needsUserAction: true` meanwhile, and clear it (`waiting: false`) once asked.
 - `Maintainer (action):` and `Maintainer (PC):` questions offer to do it yourself if plausible, then `"Done"` (you verify), `"Do it now"`, `"Skip"`, and `"Drop"`.
 - **Pick prompts** give the PR's full URL, review level, rounds, and scores, a summary, verification gaps, API or schema impact, and exact rule edits. Ask unsettled choices first.
 

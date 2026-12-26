@@ -13,17 +13,8 @@ import { type MergeUpload, parseMerges } from "@kixel-ai/quest-protocol/ingest/m
 import { lockFile } from "../sys/lock";
 import { quarantine } from "../sys/state-io";
 import { digest, MalformedJson, readPrivateJson, type Target, writeObject } from "../sys/user-config";
-import {
-	BACKOFF_START,
-	backOff,
-	clearBackoff,
-	readBackoff,
-	refusal,
-	refuse,
-	requestFlush,
-	stateDirectory,
-	writeFailure,
-} from "../telemetry/send";
+import { refusal, refuse, requestFlush, stateDirectory, writeFailure } from "../telemetry/queue";
+import { BACKOFF_START, backOff, clearBackoff, readBackoff } from "../telemetry/send";
 import { type Coverage, coverage, ingestTarget, Refused, telemetryRecovery, telemetryToken } from "../telemetry/tokens";
 
 type PostingDependencies = {

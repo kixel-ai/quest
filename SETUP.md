@@ -103,7 +103,7 @@ prints what it changed.
 Setup asks about host metrics on a terminal. Use `quest setup --reconfigure`
 to answer again, or pass `--host-metrics` or `--no-host-metrics`. Disabling
 metrics deletes their local queue and logs. The preference defaults off and
-survives `quest setup remove`. Transcripts stay local.
+survives `quest setup --remove`. Transcripts stay local.
 
 For uploads, set `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` for hooks and
 flushes, or leave both unset and store `{"url":"https://…","token":"…"}`
@@ -186,7 +186,7 @@ Windows scheduled task `Quest Records <SID>` by hand.
    lines starting with `Quests: ` or naming `` `quest context` ``, and the merge
    driver, and never deletes the quest tree.
 2. Keep the host install if any other repository uses it. Otherwise ask
-   before changing the host. With consent, run `quest setup remove` first
+   before changing the host. With consent, run `quest setup --remove` first
    so agent hooks can still find Quest during removal. Remove the profile
    entry with `nix profile remove <name>` (see `nix profile list`), run
    `mise unuse -g github:kixel-ai/quest`, or delete the standalone binary

@@ -7,7 +7,8 @@ import { ReviewInputError } from "./errors";
 import { REVIEW_HARNESSES } from "./harness";
 import type { Copy } from "./outcomes";
 import type { Open } from "./seats";
-import { located, type PostedOn, type SeatId, samePull, sameSeat, seatKey, type Tally } from "./types";
+import { samePull } from "./state";
+import { located, type PostedOn, type SeatId, sameSeat, seatKey, type Tally } from "./types";
 import { digest } from "./values";
 
 /** A recorded turn's `harness:session:round` ID in parts; only the session can hold a colon. */

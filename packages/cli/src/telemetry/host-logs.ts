@@ -1,4 +1,4 @@
-// Uploading an opted-in host's gate runs and agent admission waits, which `quest gate` and `quest admit` log under
+// Uploading an opted-in host's gate runs and agent admission waits, which `quest gate` and `quest gate admit` log under
 // `$XDG_STATE_HOME/quest/host-runs/`, to the ingest server's `POST /ingest/host-metrics`. Each `quest records flush`
 // queues what was logged since and posts the queue, which keeps through an outage until a week old.
 import { createHash } from "node:crypto";
@@ -18,18 +18,10 @@ import {
 } from "@kixel-ai/quest-core/host-metrics";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { logDays, logDirectory } from "../pr/waits";
-import { stateDirectory } from "./send";
+import { stateDirectory } from "./queue";
 import { hostMetricsConsent, hostMetricsEnabled } from "./telemetry-config";
-import {
-	type Coverage,
-	coverage,
-	errorDetail,
-	FLUSH_TIMEOUT,
-	INGEST_TOKEN,
-	INGEST_URL,
-	ingestTarget,
-	Refused,
-} from "./tokens";
+import { type Coverage, coverage, errorDetail, FLUSH_TIMEOUT, ingestTarget, Refused } from "./tokens";
+import { INGEST_TOKEN, INGEST_URL } from "./variables";
 
 const HOUR = 3_600_000;
 const MIN_BACKOFF = 60_000;

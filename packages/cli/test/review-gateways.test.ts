@@ -5,7 +5,7 @@ import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { codexRoute } from "../src/review/codex-route";
 import { ReviewerUnavailableError } from "../src/review/errors";
 import { tempDir } from "./fixture";
-import { at, CLAUDE_LOGGED_OUT, effortOf, fakes, git, quest, review, setup, UNRECORDED, write } from "./review-fakes";
+import { at, CLAUDE_LOGGED_OUT, effortOf, fakes, git, quest, review, setup, write } from "./review-fakes";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -16,7 +16,7 @@ fakes("a gateway's credential wins over Codex's stored login, which its status c
 	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
 	stubEnv("CODEX_API_KEY", "gateway-key");
 	const result = await quest("--root", s.repo, "review", "--harness", "codex");
-	expect(result.code, result.stderr).toBe(UNRECORDED);
+	expect(result.code, result.stderr).toBe(0);
 	const calls = s.calls();
 	expect(calls).toHaveLength(1);
 	expect(calls[0]!.argv[0]).toBe("exec");
@@ -39,7 +39,7 @@ fakes("Codex carries its profile's gateway to review and resume", async () => {
 	stubEnv("FAKE_REPAIR", JSON.stringify({ score: 9, rationale: "Ready.", findings: [] }));
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	const result = await quest("--root", s.repo, "review", "--harness", "codex");
-	expect(result.code, result.stderr).toBe(UNRECORDED);
+	expect(result.code, result.stderr).toBe(0);
 	const calls = s.calls();
 	expect(calls.map((call) => call.argv.slice(0, 2).join(" "))).toEqual(["exec --json", "exec resume"]);
 	for (const call of calls) {
@@ -57,7 +57,7 @@ fakes("OPENAI_BASE_URL takes precedence over the URL in Codex's config", async (
 	stubEnv("OPENAI_BASE_URL", "https://env.invalid/v1");
 	stubEnv("CODEX_API_KEY", "gateway-key");
 	const result = await quest("--root", s.repo, "review", "--harness", "codex");
-	expect(result.code, result.stderr).toBe(UNRECORDED);
+	expect(result.code, result.stderr).toBe(0);
 	for (const call of s.calls()) {
 		expect(call.argv.join(" ")).toContain('-c openai_base_url="https://env.invalid/v1"');
 		expect(call.argv.join(" ")).not.toContain(CONFIG_GATEWAY);
@@ -166,7 +166,7 @@ fakes(
 		stubEnv("CODEX_GATEWAY_ORG", "org");
 		stubEnv("CODEX_API_KEY", "stray-key");
 		const result = await quest("--root", s.repo, "review", "--harness", "codex");
-		expect(result.code, result.stderr).toBe(UNRECORDED);
+		expect(result.code, result.stderr).toBe(0);
 		const calls = s.calls();
 		expect(calls.map((call) => call.argv[0])).not.toContain("login");
 		const turns = calls.filter((call) => call.argv[0] === "exec");
@@ -188,7 +188,7 @@ fakes(
 		stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
 		stubEnv("CODEX_API_KEY", "gateway-key");
 		const routed = await quest("--root", t.repo, "review", "--harness", "codex");
-		expect(routed.code, routed.stderr).toBe(UNRECORDED);
+		expect(routed.code, routed.stderr).toBe(0);
 		const routedTurns = t.calls().filter((call) => call.argv[0] === "exec");
 		expect(routedTurns.length).toBeGreaterThan(0);
 		for (const call of routedTurns) {
@@ -345,7 +345,7 @@ fakes("a reviewer with no stored login reviews with the credential its CLI reads
 	stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "session-token");
 	const codex = await quest("--root", s.repo, "review", "--harness", "codex");
 	expect(codex.stderr).toBe("");
-	expect(codex.code).toBe(UNRECORDED);
+	expect(codex.code).toBe(0);
 	for (const call of s.calls().filter((c) => effortOf(c) !== null)) {
 		expect(call.env.CODEX_API_KEY).toBe("codex-key");
 		// The other harness's credentials and the session's own variables still never reach it.
@@ -360,7 +360,7 @@ fakes("a reviewer with no stored login reviews with the credential its CLI reads
 	stubEnv("CLAUDE_CODE_ENTRYPOINT", "sdk-ts");
 	const claude = await quest("--root", t.repo, "review", "--harness", "claude");
 	expect(claude.stderr).toBe("");
-	expect(claude.code).toBe(UNRECORDED);
+	expect(claude.code).toBe(0);
 	for (const call of t.calls().filter((c) => effortOf(c) !== null)) {
 		expect(call.env.ANTHROPIC_API_KEY).toBe("anthropic-key");
 		expect(call.env.CLAUDE_CODE_ENTRYPOINT).toBeUndefined();
@@ -373,7 +373,7 @@ fakes("skipping untrusted config neither fails a verdict nor explains a failed l
 	const s = setup();
 	stubEnv("FAKE_CONFIG_WARNING", "warn");
 	const good = await quest("--root", s.repo, "review", "--harness", "codex");
-	expect(good.code, good.stderr).toBe(UNRECORDED);
+	expect(good.code, good.stderr).toBe(0);
 	expect(s.calls().find((call) => call.argv[0] === "exec")!.argv).not.toContain("--trust");
 	stubEnv("FAKE_CONFIG_WARNING", "exit");
 	const result = await quest("--root", s.repo, "review", "--new");
@@ -400,7 +400,7 @@ fakes("a stored login wins over an environment credential, so a shell's key neve
 	const s = setup();
 	const keys = ["ANTHROPIC_API_KEY", ...PROVIDER_KEYS];
 	for (const key of keys) stubEnv(key, "shell-key");
-	expect((await quest("--root", s.repo, "review", "--harness", "claude")).code).toBe(UNRECORDED);
+	expect((await quest("--root", s.repo, "review", "--harness", "claude")).code).toBe(0);
 	expect(s.calls().length).toBeGreaterThan(1);
 	for (const call of s.calls()) for (const key of keys) expect(call.env[key], key).toBeUndefined();
 });
@@ -441,11 +441,11 @@ fakes("Claude keeps a gateway's URL, token, and headers over a stored login, in 
 	stubEnv("OP_SERVICE_ACCOUNT_TOKEN", "secret-manager-token");
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	const first = await quest("--root", s.repo, "review", "--harness", "claude", "--json");
-	expect(first.code, first.stderr).toBe(UNRECORDED);
+	expect(first.code, first.stderr).toBe(0);
 	write(s.repo, "src/lib.ts", "export const x = 4;\n");
 	git(s.repo, "commit", "-qam", "more");
 	const later = await quest("--root", s.repo, "review", "--harness", "claude", "--json");
-	expect(later.code, later.stderr).toBe(UNRECORDED);
+	expect(later.code, later.stderr).toBe(0);
 	const secondRound = JSON.parse(later.stdout).rounds[0];
 	expect(secondRound.round).toBe(2);
 	expect(secondRound.session).not.toBe(JSON.parse(first.stdout).rounds[0].session);
@@ -496,7 +496,7 @@ fakes("an Authorization header in ANTHROPIC_CUSTOM_HEADERS is the gateway's cred
 	stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
 	stubEnv("ANTHROPIC_CUSTOM_HEADERS", "X-Gateway-Tenant: review\r\n  authorization :  Bearer gateway");
 	const result = await quest("--root", s.repo, "review", "--harness", "claude");
-	expect(result.code, result.stderr).toBe(UNRECORDED);
+	expect(result.code, result.stderr).toBe(0);
 	expect(s.calls().length).toBeGreaterThan(1);
 	for (const call of s.calls()) {
 		expect(call.env.ANTHROPIC_BASE_URL).toBe("https://gateway.example");
@@ -510,7 +510,7 @@ fakes("a cloud provider ignores ANTHROPIC_BASE_URL, so it needs no gateway crede
 	stubEnv("CLAUDE_CODE_USE_FOUNDRY", "1");
 	for (const key of PROVIDER_KEYS) stubEnv(key, "provider-key");
 	const result = await quest("--root", s.repo, "review", "--harness", "claude");
-	expect(result.code, result.stderr).toBe(UNRECORDED);
+	expect(result.code, result.stderr).toBe(0);
 	expect(s.calls().length).toBeGreaterThan(1);
 	for (const call of s.calls()) {
 		expect(call.env.CLAUDE_CODE_USE_FOUNDRY).toBe("1");
@@ -526,7 +526,7 @@ fakes("a host-managed provider is dropped, and the review runs on the stored log
 	stubEnv("ANTHROPIC_AUTH_TOKEN", "host-token");
 	stubEnv("CLAUDE_CODE_USE_BEDROCK", "1");
 	const result = await quest("--root", s.repo, "review", "--harness", "claude");
-	expect(result.code, result.stderr).toBe(UNRECORDED);
+	expect(result.code, result.stderr).toBe(0);
 	expect(s.calls().length).toBeGreaterThan(1);
 	for (const call of s.calls()) {
 		for (const name of [
@@ -575,7 +575,7 @@ fakes("a disabled provider switch routes nothing", async () => {
 	stubEnv("CLAUDE_CODE_USE_BEDROCK", "0");
 	stubEnv("CLAUDE_CODE_USE_VERTEX", "false");
 	const result = await quest("--root", s.repo, "review", "--harness", "claude");
-	expect(result.code, result.stderr).toBe(UNRECORDED);
+	expect(result.code, result.stderr).toBe(0);
 	expect(s.calls().length).toBeGreaterThan(1);
 	for (const call of s.calls()) {
 		// The stored login still wins over the key, and the switch reaches the CLI as set.
@@ -593,7 +593,7 @@ fakes("Claude keeps a cloud provider switch with its endpoint and skip-auth sett
 	stubEnv("ANTHROPIC_BEDROCK_BASE_URL", "https://provider.example");
 	stubEnv("ANTHROPIC_MODEL", "parent-model");
 	const result = await quest("--root", s.repo, "review", "--harness", "claude");
-	expect(result.code, result.stderr).toBe(UNRECORDED);
+	expect(result.code, result.stderr).toBe(0);
 	expect(s.calls().length).toBeGreaterThan(1);
 	for (const call of s.calls()) {
 		expect(call.env.CLAUDE_CODE_USE_BEDROCK).toBe("1");

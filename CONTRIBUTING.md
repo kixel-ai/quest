@@ -75,7 +75,7 @@ Use conventional commit subjects. Keep PR descriptions concise: explain the
 problem, resulting behavior, validation, and any limitations.
 
 A PR lands once a maintainer's local `quest review` passes its head, or the
-maintainer accepts its open findings with `quest review accept`, as
+maintainer accepts its open findings with `quest review --accept`, as
 `/quest-merge` counts it.
 
 PRs land on `main` through Kixel Quest's queue (`quest-queue/main/candidate`), as squash commits, except sync PRs, which land as two-parent merge commits.

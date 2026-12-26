@@ -1,0 +1,34 @@
+// The merge driver command `quest setup` and `quest init` configure for quest files, which runs `quest resolve`.
+
+/**
+ * Run `command` from a merge driver's shell with no stdin, its stdout discarded, and its stderr relayed on exit,
+ * setting `quest_merge_status` to its exit status. Bun sets `O_NONBLOCK` on the stdout and
+ * stderr it inherits, a flag that would land on the pipes git shares with a reader such as
+ * `git log --remerge-diff | less`, so git's next write to a lagging reader fails with EAGAIN.
+ * The command substitution gives `command` a pipe of its own instead.
+ */
+export function isolated(command: string): string {
+	return (
+		`quest_merge_errors=$(${command} </dev/null 2>&1 >/dev/null); quest_merge_status=$?; ` +
+		`[ -z "$quest_merge_errors" ] || printf '%s\\n' "$quest_merge_errors" >&2; `
+	);
+}
+
+/**
+ * The command `merge.quest.driver` runs. Git substitutes its temporary file
+ * names for `%A`, `%O`, and `%B` and runs it with a shell. A `quest` missing
+ * from the merge's PATH, or one without `resolve`, falls back to git's own
+ * merge with conflict markers: `quest help <unknown>` exits non-zero, while
+ * `quest <unknown> --help` prints the top-level help and exits zero. A
+ * fallback that leaves conflicts says why on stderr, naming the file (`%P`),
+ * since those markers may be link-list edits `quest resolve` would have
+ * merged. Git keeps a placeholder it does not know, such as printf's `%s`.
+ */
+export const DRIVER =
+	"if quest help resolve </dev/null >/dev/null 2>&1; then " +
+	isolated("quest resolve %A %O %B --marker-size=%L --ours-label=%X --base-label=%S --theirs-label=%Y") +
+	'if [ "$quest_merge_status" -le 1 ]; then exit "$quest_merge_status"; fi; ' +
+	"quest_merge_reason='quest resolve failed'; else quest_merge_reason='no quest resolve on PATH'; fi; " +
+	"git merge-file --marker-size=%L -L %X -L %S -L %Y %A %O %B && exit 0; quest_merge_status=$?; " +
+	"printf 'quest: %s, so link lists in %s were not auto-resolved\\n' \"$quest_merge_reason\" %P >&2; " +
+	'exit "$quest_merge_status"';

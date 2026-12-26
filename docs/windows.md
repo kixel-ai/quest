@@ -128,7 +128,7 @@ Before removing the executable, follow [SETUP.md's removal workflow](../SETUP.md
 to export active quests if requested and run `quest uninstall`. It removes
 unmodified Quest stubs and its reference line, while retaining edited stubs,
 custom skills, extra files, and all quest plans. Keep Quest while other repositories
-use it. Otherwise run `quest setup remove`, then `mise unuse -g github:kixel-ai/quest`
+use it. Otherwise run `quest setup --remove`, then `mise unuse -g github:kixel-ai/quest`
 or delete your ZIP installation’s `quest.exe` and any PATH entry you added.
 Delete `quest/` only when you
 explicitly choose to discard it.

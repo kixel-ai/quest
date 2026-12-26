@@ -16,7 +16,7 @@ const MAX_SLEEP = 2_147_483_647;
 
 export interface WaitOptions {
 	since?: string;
-	/** Milliseconds; omitted means no deadline. */
+	/** Seconds; omitted means no deadline. */
 	timeout?: number;
 }
 
@@ -68,7 +68,7 @@ export async function waitForDecisions(
 	clock: Clock,
 	signal?: AbortSignal,
 ): Promise<void> {
-	const deadline = options.timeout === undefined ? Infinity : clock.now() + options.timeout;
+	const deadline = options.timeout === undefined ? Infinity : clock.now() + options.timeout * 1000;
 	for (;;) {
 		if (signal?.aborted) return;
 		const remaining = deadline - clock.now();
@@ -93,7 +93,7 @@ async function pollUntil(
 	appendCursor: boolean,
 ): Promise<string[]> {
 	const started = clock.now();
-	const deadline = options.timeout === undefined ? Infinity : started + options.timeout;
+	const deadline = options.timeout === undefined ? Infinity : started + options.timeout * 1000;
 	let watch: Watch | undefined;
 	const timedOut = () => new WaitTimeout(watch ? watch.resume : options.since);
 	const pause = async (milliseconds: number) => {
@@ -120,7 +120,7 @@ async function pollUntil(
 		}
 	} catch (error) {
 		// This also covers a deadline expiring inside a read, such as while a response body is read.
-		if (options.timeout !== undefined && clock.now() - started >= options.timeout) throw timedOut();
+		if (options.timeout !== undefined && clock.now() - started >= options.timeout * 1000) throw timedOut();
 		throw error;
 	}
 }

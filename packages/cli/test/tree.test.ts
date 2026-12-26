@@ -205,11 +205,11 @@ describe("headings", () => {
 });
 
 describe("epics", () => {
-	test("a quest and an epic cannot share a page and branch path", () => {
+	test("a quest and an epic cannot share a page and branch path", async () => {
 		const t = tree().write("quest/m0/epic.md", ONE);
 		const finding = "quest/m0/epic.md: quest path collides with quest/m0/epic/README.md; rename one of these documents";
 		expect(t.findings()).toEqual([finding]);
-		expect(t.run("check")).toEqual({ code: 1, stdout: "", stderr: `quest: ${finding}\n` });
+		expect(await t.run("check")).toEqual({ code: 1, stdout: "", stderr: `quest: ${finding}\n` });
 	});
 
 	// Git cannot hold the epic's `quest/m0/epic/README` branch beside a nested

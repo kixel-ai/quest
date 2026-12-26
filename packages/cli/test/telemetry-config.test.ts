@@ -126,34 +126,21 @@ test("setup without a terminal leaves the choice for the first terminal setup, a
 	for (const path of queues) expect(existsSync(path)).toBe(false);
 });
 
-test("headless quest setup persists its flags, which removing hooks leaves untouched", () => {
+test("headless quest setup persists its flags, which removing hooks leaves untouched even with opposing ones", () => {
 	const env = user();
 	const result = setup(env, "--host-metrics");
 	expect(result.failure === "" ? result.code : result.failure).toBe(0);
 	expect(JSON.parse(readFileSync(configPath(env), "utf8"))).toEqual({ telemetry: { hostMetrics: true } });
-	const removed = setup(env, "remove");
+	const removed = setup(env, "--remove", "--no-host-metrics");
 	expect(removed.code).toBe(0);
 	expect(removed.out).toContain("removed Quest's hooks");
 	expect(hostMetricsEnabled(env)).toBe(true);
 });
 
-test("removing hooks writes no telemetry preferences, and neither it nor status takes install's flags", () => {
+test("removing hooks writes no telemetry preferences even with flags", () => {
 	const env = user();
-	expect(setup(env, "remove").out).not.toContain("stay off");
-	for (const command of ["remove", "status"]) expect(setup(env, command, "--host-metrics").code).toBe(2);
-	for (const flag of ["--remove", "--status"]) expect(setup(env, flag).code).toBe(2);
+	expect(setup(env, "--remove", "--host-metrics", "--reconfigure").out).not.toContain("stay off");
 	expect(existsSync(configPath(env))).toBe(false);
-});
-
-test("quest setup status changes nothing and exits 1 until setup installs the hooks", () => {
-	const env = user();
-	const before = setup(env, "status");
-	expect(before.code).toBe(1);
-	expect(before.out).toContain("lacks Quest's hooks");
-	expect(setup(env, "install", "--no-host-metrics").code).toBe(0);
-	const after = setup(env, "status");
-	expect(after.out).toContain("holds Quest's hooks");
-	expect(after.code).toBe(0);
 });
 
 function pendingMetrics(env: ReturnType<typeof user>): string[] {
@@ -184,9 +171,7 @@ test("an explicit opt-out takes effect before a malformed hooks file fails setup
 	await configure(env, { hostMetrics: true });
 	mkdirSync(env.CODEX_HOME, { recursive: true });
 	writeFileSync(join(env.CODEX_HOME, "hooks.json"), "not json");
-	const result = setup(env, "--no-host-metrics");
-	expect(result.code).toBe(1);
-	expect(result.err).toMatch(/^quest: .*hooks\.json is not valid JSON: .*\n$/);
+	expect(setup(env, "--no-host-metrics").code).toBe(1);
 	expect(hostMetricsEnabled(env)).toBe(false);
 });
 

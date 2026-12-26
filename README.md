@@ -84,7 +84,7 @@ Follow https://github.com/kixel-ai/quest/blob/main/SETUP.md to set up Quest here
 instructions; the binary carries the skills themselves. `quest setup`
 configures your own Claude Code, Codex, and Antigravity settings once per host.
 `quest uninstall` takes the repository changes back out and keeps your plans,
-and `quest setup remove` undoes your own settings. The
+and `quest setup --remove` undoes your own settings. The
 [getting started guide](docs/getting-started.md) covers what happens next.
 
 ## Work through the log

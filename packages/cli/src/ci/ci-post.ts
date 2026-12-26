@@ -17,7 +17,8 @@ import { CI_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
 import { actionsToken, tokenRequest } from "../telemetry/actions-token";
 import { serverUrl } from "../telemetry/query";
 import { decode } from "../telemetry/reports";
-import { INGEST_TOKEN, INGEST_URL, ingestTarget } from "../telemetry/tokens";
+import { ingestTarget } from "../telemetry/tokens";
+import { INGEST_TOKEN, INGEST_URL } from "../telemetry/variables";
 
 /** What a post says beyond what the job's environment does. */
 export interface CiPostOptions {

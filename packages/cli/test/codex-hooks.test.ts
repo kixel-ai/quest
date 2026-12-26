@@ -158,7 +158,7 @@ test("trust is unknown, never trusted, when Codex cannot be asked or lists other
 	expect((await codexHooks(target, never)).kind).toBe("unknown");
 });
 
-test("quest records route --harness codex fails closed, pointing at setup status and /hooks", async () => {
+test("quest records route --harness codex fails closed, pointing at setup --status and /hooks", async () => {
 	let stderr = "";
 	const code = await main(
 		["records", "route", "--size", "S", "--harness", "codex", "--model", "gpt-6.2-sol", "--effort", "high"],
@@ -166,6 +166,6 @@ test("quest records route --harness codex fails closed, pointing at setup status
 	);
 	expect(code).toBe(2);
 	expect(stderr).toContain("Quest's Codex PreToolUse hook did not intercept this routing call");
-	expect(stderr).toContain("`quest setup status`");
+	expect(stderr).toContain("`quest setup --status`");
 	expect(stderr).toContain("/hooks in Codex");
 });

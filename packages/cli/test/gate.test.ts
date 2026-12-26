@@ -7,13 +7,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFile
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { parseHostLogEntry } from "@kixel-ai/quest-core/host-metrics";
-import { GATE_OPTIONS } from "@kixel-ai/quest-core/wrappers";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { repeated, worktree } from "../src/ci/failures";
 import { gate, Line } from "../src/ci/gate";
 import { argumentBoundary } from "../src/commands/arguments";
-import { registerGate } from "../src/commands/ci";
-import { createCli } from "../src/commands/cli";
 import { main } from "../src/main";
 import { processStart } from "../src/pr/hold-owners";
 import { readWaits } from "../src/pr/waits";
@@ -328,28 +325,16 @@ test("the gated command keeps its own flags, even ones Quest also parses", () =>
 	expect(argumentBoundary(["gate", "ls", "--host"])).toEqual(["gate", "--", "ls", "--host"]);
 });
 
-test("every option gate registers is read past to find its command, which may be named admit", () => {
-	const cli = createCli([], { stdout: () => {}, stderr: () => {} });
-	registerGate(cli);
-	const { options } = cli.program.commands[0]!;
-	expect(options.map((option) => option.long)).toEqual(Object.keys(GATE_OPTIONS).map((name) => `--${name}`));
-	for (const { long, required } of options) {
-		expect(required).toBe(true);
-		for (const given of [[long!, "1"], [`${long}=1`]])
-			expect(argumentBoundary(["gate", ...given, "admit", long!])).toEqual(["gate", ...given, "--", "admit", long!]);
-	}
-});
-
 test("global options after gate keep working", async () => {
-	expect(run("gate", "--version").stdout).toMatch(/^quest /);
+	expect((await run("gate", "--version")).stdout).toMatch(/^quest /);
 	stubEnv("QUEST_GATE_ADMITTED", "1");
 	const out = { stdout: () => {}, stderr: () => {} };
 	expect(await main(["gate", "--root", ".", process.execPath, "-e", "process.exit(5)"], out)).toBe(5);
 });
 
-test("gate has command help and requires an executable", () => {
-	expect(run("gate", "--help").stdout).toContain("Arguments forwarded verbatim");
-	expect(run("gate").code).toBe(2);
+test("gate has command help and requires an executable", async () => {
+	expect((await run("gate", "--help")).stdout).toContain("Arguments forwarded verbatim");
+	expect((await run("gate")).code).toBe(2);
 });
 
 test("gate accepts a deadline before the command and passes its own 124 through", async () => {
@@ -379,14 +364,14 @@ test("gate accepts a deadline before the command and passes its own 124 through"
 		"push",
 		"--force",
 	]);
-	expect(run("gate", "--timeout=0s", "echo").code).toBe(2);
+	expect((await run("gate", "--timeout=0s", "echo")).code).toBe(2);
 	stubEnv("QUEST_GATE_ADMITTED", "1");
 	expect(await gate([process.execPath, "-e", "process.exit(124)"])).toBe(124);
 	expect(await gate([process.execPath, "-e", "setInterval(() => {}, 1000)"], { timeout: 20 })).toBe(124);
 });
 
-test("gate rejects unknown options before the executable and forwards flags after it", () => {
-	const result = run("gate", "--host", process.execPath, "-e", "process.exit(0)");
+test("gate rejects unknown options before the executable and forwards flags after it", async () => {
+	const result = await run("gate", "--host", process.execPath, "-e", "process.exit(0)");
 	expect(result.code).toBe(2);
 	expect(result.stderr).toContain("unknown option '--host'");
 	expect(argumentBoundary(["gate", "--unknown", "ls"])).toEqual(["gate", "--unknown", "ls"]);

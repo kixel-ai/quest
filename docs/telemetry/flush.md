@@ -1,0 +1,112 @@
+# Send records
+
+`quest setup` installs `Stop`, `SubagentStop`, and `SessionEnd` hooks for Claude
+Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
+`SubagentStop` queues the parent in Claude Code so a flush also reads its
+children. In Codex it queues the child. Each hook that queues a record,
+and `quest review` start `quest records flush`
+in the background at low priority. Passes start at least 15 minutes apart, since
+a pass runs token-max and reads GitHub. The background flush is the scheduler: one per user takes requests
+from the others and waits out the interval. Run by hand or from a timer,
+`quest records flush` makes at most one pass and never waits for the next: when one is
+running or started less than 15 minutes ago, it says so, leaves its request for a later flush, and
+exits 0. After a pass that failed, or left a repository backing off, it doesn't wait out the 15 minutes. Queued sending scans transcripts at most once per destination,
+from its earliest eligible session start. A separate OS lock keeps passes from overlapping,
+which a [backfill](session-records.md) also waits for and holds. The scheduler exits once no stop queued since its
+last pass, resend, or partly read transcript asks for another pass, so a queued
+record waits at most 15 minutes with no other trigger. A resend or partly read
+transcript from a pass run by hand or a timer waits for the next flush. The scheduler never stays to wait
+out a failing group's backoff: the first flush a stop or timer starts after it
+tries that group again:
+
+```console
+$ quest records flush
+2026-12-11T10:00:01.000Z sent 3 records of acme/app to https://kixel.quest/ingest/records
+2026-12-11T10:00:01.500Z sent a heartbeat naming 3 ended sessions to https://kixel.quest/ingest/heartbeats
+```
+
+No service runs: a host with no agent running sends nothing until the next
+session stops. Hosts that should report while idle, such as always-on servers,
+run `quest records flush` from an hourly OS timer, in the foreground. It starts no
+background process, which systemd would kill with the timer's service. A killed flush abandons only
+its current pass, which the next one repeats without waiting out the interval. Each
+request to Kixel Quest or GitHub is given up on after 30 seconds at most, so a stalled one never holds the
+lock. A queued file that is not JSON, or a session stop missing its fields, moves to `corrupt/` beside it, which the next stop says. A flush that fails outside a pass,
+as when it cannot take its lock, leaves the failure for the next stop to say.
+
+A timer reads its own environment, so give it
+`QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` too, or set neither anywhere and keep the server and token in
+`$XDG_CONFIG_HOME/quest/ingest.json` (`{"url": "https://...", "token":
+"..."}`), which every hook, `quest records flush`, `quest review`, `quest-land`, and
+`quest ci post` read when the environment sets neither variable, with no
+service-specific environment. A token in `QUEST_INGEST_TOKEN` needs
+`QUEST_INGEST_URL`, and `QUEST_INGEST_URL` alone means no ingest token (as for
+`quest ci post` with the job's OIDC token, or a host that only queries), never
+the file's. On Linux and macOS the file must be the user's own and readable by
+no one else (`chmod 600`), or every reader fails; on Windows, where nothing
+checks its access, it relies on the user profile's default owner-only ACL, so a
+custom `XDG_CONFIG_HOME` there must be a directory only the user can read.
+Records that wait because of a destination mismatch are reported once at the
+next stop.
+
+A session whose routing was saved by `quest records route` or `quest review` is sent with its `routing`.
+Other sessions carry `null`. A flush at least 45 minutes after the last
+heartbeat posts `{"ended": [...]}` to Kixel Quest's `/ingest/heartbeats`, after its
+records pass. The heartbeat names the sessions a flush found served since the
+last heartbeat, even if a record upload failed. This lets the factory show when
+a host goes quiet or a named record is missing. A failed heartbeat keeps its
+sessions, stays due for the next flush, and is said by the next stop. A 401
+stops records, reviews, and heartbeats until the ingest token changes.
+
+With host metrics on (`quest setup --host-metrics`) and `QUEST_INGEST_URL` and
+`QUEST_INGEST_TOKEN`, or `ingest.json`, naming an ingest server and this host's token for it, each
+flush also posts the `host-runs/` entries (gated command runs and agent admission
+waits) logged since the last to `/ingest/host-metrics`, as
+`HostMetricsUpload` in `packages/core/src/host-metrics.ts` defines, with
+only the `spec` fields Node reports on every OS and no rollups, cache scrapes, or
+cache savings, which only an older `quest` sent. Each entry's `repository` is kept only when the
+ingest server's `GET /ingest/repositories` lists it, read as each pass posts,
+and nulled otherwise. While that list cannot be read, nothing is posted. The flush says how many malformed or
+expired log lines it skipped.
+`quest records flush` samples no OS or cache-server metrics.
+Gate runs leave every resource null, since the gate measures none. Uploads stay queued under
+`$XDG_STATE_HOME/quest/records/host-metrics` through an outage, an unreadable repository list, a 403, a 404, or a 5xx,
+backing off from a minute to six hours, and entries older than a week are
+dropped. A 401 stops uploads until the token changes, which sends what stayed queued.
+
+Each pass runs token-max on this host from the earliest queued session's first
+instant, reads the PRs updated since then, or since its last upload for that
+repository read them, if earlier, so a PR opened since on a sent session's
+branch is seen, and posts `{"repositoryId": <id>, "records": [...], "breakages": []}`
+with `Authorization: Bearer <token>`, one upload per repository, each
+queued session with its sub-agents. `repositoryId` is the repository's GitHub ID
+as a flush resolved its name, or for a review on a fork's own PR as `quest
+review` found it, so a name another repository takes before the upload arrives
+never moves its sessions. A fork review reads its PRs under the name
+GitHub gives that ID when it is sent, so a fork renamed while it waits keeps its
+own PRs; one whose fork GitHub no longer shows is dropped, and the next stop
+says so once.
+Breakages are left to Kixel Quest, which reads each landed PR's `## Caused by`
+from its body as it closed, whether GitHub merged it or the merge queue landed
+and closed it. An edit after the landing changes nothing.
+Each record is checked with the server's own parser before it is posted. A 2xx clears the
+stops it sent. A session token-max does not list yet gets one more pass before its stop is dropped and said. If token-max skipped lines or reported deferred bytes (a line it had not yet
+read when it scanned) in a session or its sub-agents, it keeps the stop for one more
+pass so the next upload can replace the partial record. A fully read transcript with unknown
+model pricing clears on the first successful upload. Hooks that fire during a
+pass leave their own entries for the next pass. A 401 stops uploads
+using that credential until it changes, which sends the stops still queued; until then a flush
+drops only those older than 90 days. A 403, which a proxy before the server may answer, is retried
+as any other failure is. A batch refused with 400 or 413
+is split until each refused record is alone, so the rest are stored. A record refused alone, or
+by the check before posting, moves to `$XDG_STATE_HOME/quest/records/quarantine/`
+with the reason. The flush and the next stop say so. PR holds refused with 400, 413, or 422
+are split and set aside the same way. Nothing sends or deletes a quarantined file, so remove it once read.
+A 422 drops the repository's group of records.
+Any other failure keeps them queued, and the next stop says so once. A failing
+repository retries on the first flush after its backoff, which starts
+at one minute and doubles up to six hours. A flush checks for a missing token-max again on the next pass.
+
+The server still takes `POST /ingest/decisions` from an older `quest`, which
+read each answered question and unasked `Agent:` choice from the transcript.
+This one posts none.

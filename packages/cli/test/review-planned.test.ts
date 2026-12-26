@@ -5,7 +5,7 @@ import { unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/st
 import { emptyTree } from "../src/review/history";
 import { floorPlanned, plannedSize } from "../src/review/size";
 import { initRepository } from "./fixture";
-import { accept, fakes, git, quest, setup, write } from "./review-fakes";
+import { asked, fakes, git, quest, setup, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
 
 afterEach(() => {
@@ -138,7 +138,7 @@ fakes("a review floors its size at the largest quest the change plans, unless --
 	expect(result.stdout).toMatch(/^size L planned \(quest\/m0\/follow.md\)\n/);
 	expect(result.stdout).toContain("\nreviewer claude claude-opus-5-6 high\n");
 	// Accepting reports the size its rounds were reviewed at, reading no diff.
-	const accepted = await accept(s.repo, "Fine.");
+	const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 	expect(accepted.code, accepted.stderr).toBe(0);
 	expect(accepted.stdout).toMatch(/^size L planned \(quest\/m0\/follow.md\)\n[\s\S]*\nlevel L\n/);
 	const sized = await quest("--root", s.repo, "review", "--size", "S", "--new");

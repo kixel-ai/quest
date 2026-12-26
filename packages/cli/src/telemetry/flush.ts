@@ -3,32 +3,16 @@
 // lock: a hook's scheduler that found the scheduler lock held would leave it a request it never takes up. It starts no
 // scheduler either, since systemd kills whatever a oneshot service leaves in its cgroup. A failed group waits for
 // another trigger after its backoff.
-import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { flushHolds } from "../pr/hold-owners";
 import { flushReviews } from "../review/queue";
-import { questExecutable } from "../sys/program";
 import { runawaySessionSignal } from "./health";
 import { hostLogsPass } from "./host-logs";
+import { flushRequest, requestFlush, stateDirectory, writeFailure } from "./queue";
 import { staleRelease } from "./release";
-import {
-	flushRequest,
-	heartbeat,
-	nextRetry,
-	requestFlush,
-	type SendDependencies,
-	sendPass,
-	stateDirectory,
-	writeFailure,
-} from "./send";
-
-/**
- * The least time between the starts of scheduled passes, since each costs a token-max run and GitHub reads: at most four an
- * hour, and a queued record waits no longer than this for its pass.
- */
-export const RECORDS_INTERVAL = 15 * 60_000;
+import { heartbeat, nextRetry, type SendDependencies, sendPass } from "./send";
+import { RECORDS_INTERVAL } from "./start-flush";
 
 const flushDirectory = (env: NodeJS.ProcessEnv) => join(stateDirectory(env), "flush");
 const passLock = (env: NodeJS.ProcessEnv) => join(flushDirectory(env), "lock");
@@ -231,20 +215,4 @@ async function pass(deps: FlushDependencies, log: (line: string) => void): Promi
 	writeFileSync(passedPath(deps.env), String(started));
 	rmSync(passingPath(deps.env), { force: true });
 	return ok;
-}
-
-/** Start the scheduler, from the executable `entry` names, in a process of its own, and return at once. */
-export function startFlush(env: NodeJS.ProcessEnv, entry: string[]): void {
-	const self = questExecutable(entry);
-	const child = spawn(self[0], [...self.slice(1), "records", "flush", "--schedule"], {
-		// Away from the session's checkout, so a long flush never holds a worktree being removed.
-		cwd: homedir(),
-		env,
-		detached: true,
-		stdio: "ignore",
-		windowsHide: true,
-	});
-	// A flush that cannot start leaves its request for the next trigger.
-	child.once("error", () => {});
-	child.unref();
 }

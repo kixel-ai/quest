@@ -13,7 +13,7 @@ import { parse, type Schema } from "@kixel-ai/quest-protocol/schema";
 import { jsonSchemaErrors } from "@kixel-ai/quest-test-support/json-schema";
 import { onTestEnd, tempDir, template } from "@kixel-ai/quest-test-support/teardown";
 import { TODAY } from "@kixel-ai/quest-test-support/today";
-import { NIX_CACHE, NIX_CACHE_KEY } from "../src/ci/test";
+import { NIX_CACHE, NIX_CACHE_KEY } from "../src/ci/manifest";
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
 import type { RemoteRead } from "../src/pr/land";
@@ -189,25 +189,8 @@ export class Tree {
 	}
 
 	/** Run the CLI against this tree. */
-	run(...args: string[]): { code: number; stdout: string; stderr: string } {
+	run(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
 		return run("--root", this.path, ...args);
-	}
-
-	/** Run an asynchronous CLI command against this tree and wait for it. */
-	async exec(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-		let stdout = "";
-		let stderr = "";
-		const out: Output = {
-			stdout: (text) => {
-				stdout += text;
-			},
-			stderr: (text) => {
-				stderr += text;
-			},
-		};
-		const code = await main(["--root", this.path, ...args], out);
-		describedOutput(args, stdout);
-		return { code, stdout, stderr };
 	}
 
 	accepts() {
@@ -232,16 +215,13 @@ export class Tree {
 }
 
 /** Fail unless what a call given `--json` printed is what `quest schema` says its command prints. */
-export function describedOutput(args: readonly string[], stdout: string): void {
+export async function describedOutput(args: readonly string[], stdout: string): Promise<void> {
 	if (!args.includes("--json") || stdout === "") return;
 	const command = args.slice(args[0] === "--root" ? 2 : 0);
-	const names = run("schema").stdout.trimEnd().split("\n");
-	// The longest name, as `review accept` is not `review`.
-	const name = names
-		.filter((each) => each.split(" ").every((word, index) => word === command[index]))
-		.sort((a, b) => b.length - a.length)[0];
+	const names = (await run("schema")).stdout.trimEnd().split("\n");
+	const name = names.find((each) => each.split(" ").every((word, index) => word === command[index]));
 	if (name === undefined) throw new Error(`quest schema does not list ${command.join(" ")}`);
-	const schema = JSON.parse(run("schema", ...name.split(" ")).stdout);
+	const schema = JSON.parse((await run("schema", ...name.split(" "))).stdout);
 	for (const line of stdout.trimEnd().split("\n")) expect(jsonSchemaErrors(JSON.parse(line), schema)).toEqual([]);
 }
 
@@ -252,7 +232,7 @@ export function described<T>(schema: Schema<unknown>, value: T): T {
 }
 
 /** Run the CLI in-process with stdout piped, capturing its output. */
-export function run(...args: string[]): { code: number; stdout: string; stderr: string } {
+export async function run(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
 	let stdout = "";
 	let stderr = "";
 	const out: Output = {
@@ -263,9 +243,8 @@ export function run(...args: string[]): { code: number; stdout: string; stderr: 
 			stderr += text;
 		},
 	};
-	const code = main(args, out);
-	if (typeof code !== "number") throw new Error("use await main for asynchronous CLI commands");
-	describedOutput(args, stdout);
+	const code = await main(args, out);
+	await describedOutput(args, stdout);
 	return { code, stdout, stderr };
 }
 
