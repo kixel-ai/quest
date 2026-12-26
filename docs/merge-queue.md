@@ -220,6 +220,7 @@ regenerates them with no agent instead of handing a conflict in them back:
 [land.generated]
 paths = ["nix/Cargo.nix", "nix/hashes.json"] # the exact generated files, never patterns
 command = ["nix", "run", ".#regenerate"]     # argv, run from the root of the merged tree
+on_failure_units = ["check-hashes"]          # optional, defaults to []
 ```
 
 Declare the exact files the command writes. A directory is allowed, but only
@@ -233,9 +234,19 @@ commit's `quest.toml` names the paths. Nothing reruns the command, so such a
 merge can hold any content in a declared file. Workflows, actions, code owners
 files, submodules, and contributors' PRs always need a new review.
 
-Only the base defines the command and paths. On a conflict confined to
-these paths the watcher takes the base's side before regeneration. On a
-failed build it publishes only changed output. The host must provide
+Only the base commit defines the command, paths, and failure triggers. When
+a merge conflicts only in the declared paths, the watcher takes the base's
+side and regenerates those files regardless of `on_failure_units`.
+
+For `failed_checks`, list the exact names of units that detect stale output
+in `on_failure_units`. The watcher runs the command only if it finds at least
+one failing unit across all jobs and every reported failing unit is listed.
+With the configuration above, a failed `check-hashes` triggers regeneration
+unless another unit such as `lint` also fails. Omit the list or set it to
+`[]` to regenerate only on conflicts. After failed checks the watcher
+publishes only changed output.
+
+The host must provide
 `--generator /absolute/path/to/sandbox` for repositories using this feature.
 The executable receives the command as separate arguments and runs it in a
 disposable checkout of the merge. It must isolate that directory from host

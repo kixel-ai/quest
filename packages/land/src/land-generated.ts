@@ -39,13 +39,23 @@ function declaredGenerated(root: string, commit: string): LandGenerated | null {
 }
 
 /**
- * The generate pass for PR head `head` on `base`, or why there is none: the base declares no `[land.generated]`, or the
- * merge conflicts outside its paths. A conflict only in them takes the base's side, which the command then replaces.
- * The manifest is read from `base`, never from the head, so no PR chooses the command or the paths it may change.
+ * Prepare the merge only for triggers declared by the base. Omit `failedUnits` for a merge conflict, where
+ * the base's side of each conflicting generated file is taken and then replaced by the command.
+ * The PR cannot choose the command, its triggers or the paths it may change.
  */
-export function generation(root: string, head: string, base: string): Generation | { not: string } {
+export function generation(
+	root: string,
+	head: string,
+	base: string,
+	failedUnits?: readonly string[],
+): Generation | { not: string } {
 	const generated = declaredGenerated(root, base);
 	if (generated === null) return { not: `${base} declares no [land.generated]` };
+	if (
+		failedUnits !== undefined &&
+		(failedUnits.length === 0 || failedUnits.some((unit) => !generated.onFailureUnits.includes(unit)))
+	)
+		return { not: "the reported failures do not match [land.generated] on_failure_units" };
 	if (contains(root, base, head)) return { generated, merge: head, parents: [head], emptied: [], settledDeleted: [] };
 	// A conflict Git names no file for, such as a directory rename split, may fall anywhere.
 	const unlisted = mergeConflicts(root, head, base).find((conflict) => !conflict.listed);

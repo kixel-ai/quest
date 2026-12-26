@@ -43,7 +43,7 @@ describe("generation", () => {
 	test("merges the base, taking its side of a conflict only in declared paths, with the base's command", () => {
 		const { root, head, base } = history();
 		const pass = generation(root, head, base) as Generation;
-		expect(pass.generated).toEqual({ paths: ["nix"], command: ["sh", "-c", REGENERATE] });
+		expect(pass.generated).toEqual({ paths: ["nix"], command: ["sh", "-c", REGENERATE], onFailureUnits: [] });
 		expect(pass.parents).toEqual([head, base]);
 		expect(git(root, "rev-parse", `${pass.merge}^1`, `${pass.merge}^2`).split("\n")).toEqual([head, base]);
 		expect(git(root, "show", `${pass.merge}:nix/hash`)).toBe("base");

@@ -34,6 +34,14 @@ const GENERATED = {
 	"nix/hash": "1\n",
 };
 
+const ON_FAILURE = { ...GENERATED, "quest.toml": `${GENERATED["quest.toml"]}on_failure_units = ["check-hashes"]\n` };
+
+function generatedFailureRun(built: string) {
+	const run = failedRun(5, at(3), built);
+	run.jobs[3].log = "quest: check-hashes failed\n";
+	return run;
+}
+
 /** PR 5's passing `quest review` status on `head`, as a writer sets it. */
 function reviewed(repo: ReturnType<typeof upstream>, head: string) {
 	const target = reviewTarget(
@@ -107,7 +115,7 @@ describe("the watcher's recovery of a quest conflict", () => {
 			repo.advance({
 				[path]: text,
 				"flake.nix": CACHED_FLAKE,
-				...(generates ? GENERATED : {}),
+				...(generates ? ON_FAILURE : {}),
 			});
 			if (generates) {
 				context.generator = join(state, "generator");
@@ -123,7 +131,7 @@ describe("the watcher's recovery of a quest conflict", () => {
 			const github = {
 				...world(
 					[dropped(5, head, generates ? "failed_checks" : "merge_conflict")],
-					generates ? [failedRun(5, at(3), built)] : [],
+					generates ? [generatedFailureRun(built)] : [],
 				),
 				origin: repo.origin,
 			};
@@ -303,10 +311,10 @@ describe("the watcher's recovery of a [land.generated] conflict", () => {
 
 	test("a running generator leaves other picks live and cannot publish after a hold", async () => {
 		const { repo, state, context } = recoverySetup();
-		repo.advance(GENERATED);
+		repo.advance(ON_FAILURE);
 		const head = repo.pull(5, { lock: "2\n" });
 		const pull = dropped(5, head, "failed_checks");
-		const github = world([pull]);
+		const github = world([pull], [generatedFailureRun(repo.main())]);
 		github.origin = repo.origin;
 		github.now = Date.parse(at(6));
 		context.generator = join(state, "generator");
@@ -347,9 +355,13 @@ exec "$@"
 
 	test("a generator's refusal says why in the handback and the log, as plain text", async () => {
 		const { repo, state, context } = recoverySetup();
-		repo.advance(GENERATED);
+		repo.advance(ON_FAILURE);
 		const head = repo.pull(5, { lock: "2\n" });
-		const github = { ...world([dropped(5, head, "failed_checks")]), origin: repo.origin, now: Date.parse(at(6)) };
+		const github = {
+			...world([dropped(5, head, "failed_checks")], [generatedFailureRun(repo.main())]),
+			origin: repo.origin,
+			now: Date.parse(at(6)),
+		};
 		context.generator = join(state, "generator");
 		writeFileSync(
 			context.generator,

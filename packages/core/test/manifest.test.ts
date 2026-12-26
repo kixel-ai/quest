@@ -1101,7 +1101,7 @@ test("[land.generated] names exact paths and an argv, and every malformed one is
 	expect(
 		manifest('[land.generated]\npaths = ["nix", "src/gen.rs"]\ncommand = ["nix", "run", ".#regen"]\n').land,
 	).toEqual({
-		generated: { paths: ["nix", "src/gen.rs"], command: ["nix", "run", ".#regen"] },
+		generated: { paths: ["nix", "src/gen.rs"], command: ["nix", "run", ".#regen"], onFailureUnits: [] },
 		pruneEmptyEpics: true,
 		landingChecks: [],
 	});
@@ -1109,6 +1109,10 @@ test("[land.generated] names exact paths and an argv, and every malformed one is
 	expect(
 		manifest('[land.generated]\npaths = ["nix"]\ncommand = ["sh", "-c", "x", ""]\n').land.generated?.command,
 	).toEqual(["sh", "-c", "x", ""]);
+	expect(
+		manifest('[land.generated]\npaths = ["nix"]\ncommand = ["sh"]\non_failure_units = ["test:packages/land", "tsc"]\n')
+			.land.generated?.onFailureUnits,
+	).toEqual(["test:packages/land", "tsc"]);
 	expect(
 		problems(
 			'[land.generated]\npaths = ["nix/", "*.lock", "../x", "/abs", "a/.git/b", "nix", "nix/hashes", ""]\ncommand = []\nextra = 1\n',
@@ -1123,6 +1127,12 @@ test("[land.generated] names exact paths and an argv, and every malformed one is
 		"quest.toml: [land.generated] paths: ``: it is empty",
 		"quest.toml: [land.generated] paths: `nix/hashes` lies under another listed path",
 		"quest.toml: [land.generated] command: expected a non-empty list of strings, the command's argv",
+	]);
+	expect(
+		problems('[land.generated]\npaths = ["nix"]\ncommand = ["sh"]\non_failure_units = ["", "tsc", "tsc"]\n'),
+	).toEqual([
+		"quest.toml: [land.generated] on_failure_units: ``: expected a non-empty string",
+		"quest.toml: [land.generated] on_failure_units: `tsc` is listed twice",
 	]);
 	expect(problems("[land.generated]\n")).toEqual([
 		"quest.toml: [land.generated]: missing `paths`",

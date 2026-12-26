@@ -128,14 +128,16 @@ export interface LandingCheck {
 
 /**
  * `[land.generated]`: files a command regenerates from the rest of the tree, such as Nix hashes from lockfiles, which
- * `quest-land` regenerates with no agent when a PR's merge with the base conflicts only in them or leaves them
- * stale. Only the base's copy counts, never a PR's.
+ * `quest-land` regenerates when a merge conflicts only in them or the declared checks report stale output.
+ * Only the base's copy counts, never a PR's.
  */
 export interface LandGenerated {
 	/** The generated files and directories, each a path from the repository root that also covers what it holds. */
 	paths: string[];
 	/** The command, as argv, run from the repository root of the merged tree. */
 	command: string[];
+	/** Exact unit names eligible for regeneration after failed checks. Empty means conflicts only. */
+	onFailureUnits: string[];
 }
 
 /** Whether `path` is one of `generated`'s paths or lies under one. */
@@ -356,7 +358,7 @@ const SETUP_KEYS = [
 ];
 const TEST_KEYS = [...SETUP_KEYS, "tier", "phase", "tags", "paths", "cache", "release_gate"];
 const FMT_KEYS = ["run", "nix", "toolchain", "os", "environment"];
-const GENERATED_KEYS = ["paths", "command"];
+const GENERATED_KEYS = ["paths", "command", "on_failure_units"];
 const LANDING_CHECK_KEYS = ["workflow", "artifact", "file"];
 /** A landing check's name, which its quests' file names and branches carry. */
 const LANDING_CHECK = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -851,7 +853,12 @@ function readGenerated(read: Reader, generated: unknown): LandGenerated | null {
 		command = generated.command as string[];
 		if (command[0]!.trim() === "") read.problem(where("command"), "names no program");
 	}
-	return { paths, command };
+	let onFailureUnits: string[] = [];
+	if (generated.on_failure_units !== undefined)
+		onFailureUnits = read.list(where("on_failure_units"), generated.on_failure_units, (unit) =>
+			unit.trim() === "" ? "expected a non-empty string" : null,
+		);
+	return { paths, command, onFailureUnits };
 }
 
 function readFmt(read: Reader, table: unknown, otherwise: Toolchain): ManifestFmt | null {

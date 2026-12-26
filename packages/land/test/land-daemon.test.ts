@@ -154,7 +154,7 @@ describe("a stop", () => {
 			{ mode: 0o755 },
 		);
 		const stop = new AbortController();
-		const generated = { paths: ["a.txt"], command: ["true"] };
+		const generated = { paths: ["a.txt"], command: ["true"], onFailureUnits: [] };
 		const pass = { generated, merge, parents: [merge], emptied: [], settledDeleted: [] };
 		const done = regenerate(root, state, 1, pass, sandbox, false, stop.signal).then(
 			() => "finished",

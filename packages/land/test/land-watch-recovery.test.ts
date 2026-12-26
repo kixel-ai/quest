@@ -1,7 +1,7 @@
 // What the watcher does with a pick whose build failed: retry it unchanged, or hand it back.
 
 import { describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { GitHubOutage } from "@kixel-ai/quest-github/client";
 import { EJECTED } from "@kixel-ai/quest-github/land";
@@ -32,6 +32,59 @@ import {
 
 describe("the watcher's recovery of a failed build", () => {
 	questOnPath();
+
+	for (const { scenario, triggers, logs, regenerate } of [
+		{ scenario: "only the PR opts in", triggers: undefined, logs: ["hash"], regenerate: false },
+		{ scenario: "no unit was parsed", triggers: ["hash"], logs: [""], regenerate: false },
+		{
+			scenario: "a second job reports an unrelated failure",
+			triggers: ["hash"],
+			logs: ["hash", "lint"],
+			regenerate: false,
+		},
+		{ scenario: "all reported units match", triggers: ["hash", "lock"], logs: ["hash", "lock"], regenerate: true },
+	]) {
+		test(`generated files after failed checks when ${scenario}`, async () => {
+			const { repo, state, context } = recoverySetup();
+			const manifest = '[land.generated]\npaths = ["hash"]\ncommand = ["cp", "lock", "hash"]\n';
+			const built = repo.advance({
+				"quest.toml": manifest + (triggers ? `on_failure_units = ${JSON.stringify(triggers)}\n` : ""),
+				lock: "1",
+				hash: "1",
+			});
+			const head = repo.pull(5, {
+				lock: "2",
+				...(!triggers ? { "quest.toml": `${manifest}on_failure_units = ["hash"]\n` } : {}),
+			});
+			const run = failedRun(5, at(3), built);
+			run.jobs = logs.map((unit, id) => ({
+				...run.jobs[3],
+				id: 71 + id,
+				name: `job-${id}`,
+				log: unit ? `quest: ${unit} failed\n` : "build failed\n",
+			}));
+			const github = {
+				...world([dropped(5, head, "failed_checks")], [run]),
+				origin: repo.origin,
+				now: Date.parse(at(6)),
+			};
+			context.generator = join(state, "generator");
+			writeFileSync(context.generator, '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
+			const watch = () => watchPass(REPOSITORY, { state }, deps(github), context);
+			const out = await watch();
+			if (!regenerate) {
+				expect(out).toContain("handback 5");
+				expect(context.running).toBeUndefined();
+				expect(git(repo.origin, "rev-parse", "refs/heads/branch-5")).toBe(head);
+				return;
+			}
+			await context.running!.done;
+			const result = await watch();
+			const fixed = git(repo.origin, "rev-parse", "refs/heads/branch-5");
+			expect(result).toContain(`requeued 5 ${fixed}`);
+			expect(git(repo.origin, "show", `${fixed}:hash`)).toBe("2");
+		});
+	}
 
 	test.each(["failure", "startup_failure", "cancelled", "in_progress"])(
 		"expired checks cannot hide a %s job",

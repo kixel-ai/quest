@@ -251,6 +251,14 @@ Cargo shim, not the shell's Cargo, builds.
 A failed task skips the tasks that run after it, while independent ones finish;
 `--fail-fast` stops them too.
 
+For [generated-file recovery](merge-queue.md#regenerated-files), the base
+commit's `[land.generated]` can set `on_failure_units = ["check-hashes"]`.
+Use distinct, non-empty names as reported in `quest: <unit> failed`, including
+the full `task:member` name for workspace units. Failed checks trigger
+regeneration only if the queue finds at least one failing unit and every
+reported unit is listed. An omitted or empty list allows regeneration only
+for conflicts confined to the declared paths.
+
 A `pr` or `gate` run runs in two phases: the tests that set `phase = "fast"`,
 such as format, lint, and type checks, and the setup steps they run after,
 finish before any other task starts, and once one of them fails, the run starts

@@ -262,8 +262,12 @@ async function repair(
 			};
 	}
 	// Without a generator, only a conflict is the generator's to blame: failed checks keep their own diagnosis.
-	if ((generator || conflict) && (!generatedBy(state, number, head) || !contains(root, base.sha, head))) {
-		const pass = generation(root, head, base.sha);
+	if (
+		(conflict || (generator && removal.reason === "failed_checks")) &&
+		(!generatedBy(state, number, head) || !contains(root, base.sha, head))
+	) {
+		const failedUnits = conflict ? undefined : removal.jobs.flatMap(({ units }) => units ?? []);
+		const pass = generation(root, head, base.sha, failedUnits);
 		if ("merge" in pass) {
 			// Settling a generated-file conflict lets the merge prune, which the conflicted merge above never reached.
 			const edited = pass.emptied.length + pass.settledDeleted.length > 0;
