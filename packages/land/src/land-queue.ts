@@ -103,6 +103,78 @@ const queuePrefix = (base: string) => `quest-queue/${base}/`;
 
 /** The one branch every candidate on `base` is pushed to. */
 export const candidateBranch = (base: string) => `${queuePrefix(base)}candidate`;
+/** The optional second branch used by parallel bisection. */
+export const candidateBBranch = (base: string) => `${queuePrefix(base)}candidate-b`;
+
+/**
+ * Whether a workflow in `commit` literally opts into the second bisection branch.
+ * Wildcards are deliberately ignored because older queue runners reject `candidate-b`.
+ */
+export function supportsParallelBisection(root: string, commit: string, base: string): boolean {
+	const wanted = `quest-queue/${base}/candidate-b`;
+	const files = git(root, ["ls-tree", "-r", "--name-only", commit, "--", ".github/workflows"])
+		.split("\n")
+		.filter((path) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(path));
+	for (const path of files) {
+		const shown = tryGit(root, ["show", `${commit}:${path}`]);
+		if (shown.status !== 0) continue;
+		if (workflowPushBranches(shown.stdout).includes(wanted)) return true;
+	}
+	return false;
+}
+
+/** Read only `on.push.branches` from a workflow, keeping wildcard branches out of the opt-in. */
+function workflowPushBranches(source: string): string[] {
+	const lines = source.split("\n").map((line) => line.replace(/\s+#.*$/, ""));
+	const indent = (line: string) => line.length - line.trimStart().length;
+	const scalar = (value: string) => value.replace(/^['"]|['"]$/g, "").trim();
+	for (let index = 0; index < lines.length; index++) {
+		const on = /^\s*(?:['"]on['"]|on)\s*:\s*(.*)$/.exec(lines[index]!);
+		if (!on) continue;
+		const onIndent = indent(lines[index]!);
+		if (on[1]!.trim() !== "") continue;
+		let pushIndent = -1;
+		for (let next = index + 1; next < lines.length; next++) {
+			const line = lines[next]!;
+			if (line.trim() === "") continue;
+			const level = indent(line);
+			if (level <= onIndent) break;
+			if (/^\s*push\s*:/.test(line)) {
+				pushIndent = level;
+				break;
+			}
+		}
+		if (pushIndent < 0) continue;
+		for (let next = index + 1; next < lines.length; next++) {
+			const line = lines[next]!;
+			if (line.trim() === "") continue;
+			const level = indent(line);
+			if (level < pushIndent || (level === pushIndent && !/^\s*push\s*:/.test(line))) break;
+			if (level === pushIndent) continue;
+			const branches = /^\s*branches\s*:\s*(.*)$/.exec(line);
+			if (!branches) continue;
+			const value = branches[1]!.trim();
+			if (value.startsWith("["))
+				return value
+					.slice(1, value.endsWith("]") ? -1 : undefined)
+					.split(",")
+					.map(scalar)
+					.filter(Boolean);
+			const branchIndent = indent(line);
+			const found: string[] = [];
+			for (let item = next + 1; item < lines.length; item++) {
+				const itemLine = lines[item]!;
+				if (itemLine.trim() === "") continue;
+				const itemLevel = indent(itemLine);
+				if (itemLevel <= branchIndent) break;
+				const entry = /^\s*-\s*(.+)$/.exec(itemLine);
+				if (entry) found.push(scalar(entry[1]!));
+			}
+			return found;
+		}
+	}
+	return [];
+}
 
 /** Minutes a pushed candidate may show no workflow run before the queue counts its push as lost. */
 export const LOST_PUSH_GRACE = 5;
@@ -225,6 +297,8 @@ interface Suspect {
 /** Everything the own queue keeps across passes. */
 interface QueueState {
 	active?: Candidate;
+	/** The optional `candidate-b` half while a failed batch is bisected in parallel. */
+	secondary?: Candidate;
 	/**
 	 * In pick order, those not yet landed or dropped. The bisection's tree stays implicit: the next candidate is their
 	 * first half, less any pick that conflicts with those ahead of it.
@@ -271,13 +345,17 @@ function readState(state: string): QueueState {
 	if (!existsSync(path)) return { suspects: [] };
 	const data = JSON.parse(readFileSync(path, "utf8")) as QueueState;
 	if (!Array.isArray(data.suspects)) throw older(path);
-	const active = data.active;
+	const candidates = [data.active, data.secondary].filter(
+		(candidate): candidate is Candidate => candidate !== undefined,
+	);
 	if (
-		active &&
-		(!active.members.every(
-			({ closes, method }) => Array.isArray(closes) && (method === "squash" || method === "merge"),
-		) ||
-			(active.landing && !Array.isArray(active.landing.heads)))
+		candidates.some(
+			(active) =>
+				!active.members.every(
+					({ closes, method }) => Array.isArray(closes) && (method === "squash" || method === "merge"),
+				) ||
+				(active.landing && !Array.isArray(active.landing.heads)),
+		)
 	)
 		throw older(path);
 	return data;
@@ -334,6 +412,8 @@ const numbers = (members: { entry: Entry }[]) => members.map((member) => member.
 export interface ActiveBuild {
 	/** The candidate's tip, which its checks report on. */
 	commit: string;
+	/** The tips of all candidates in a parallel bisection, including {@link commit}. */
+	commits?: readonly string[];
 	/** Whether any required check accepts commit statuses (no pinned app), so `/commits/:sha/status` is polled too. */
 	checkStatuses: boolean;
 	/** SHA-256 digest of the commit's REST check-runs (and optional status) response from the last full pass. */
@@ -384,8 +464,24 @@ export async function activeBuildChanged(
 	deps: GitHubDependencies,
 ): Promise<boolean> {
 	const current = readState(queue.state);
-	if (current.drop || current.active?.tip !== active.commit || current.active.landing) return true;
-	const digest = await commitChecksDigest(new GitHub(deps), repository, active.commit, active.checkStatuses);
+	const commits = active.commits ?? [active.commit];
+	if (
+		current.drop ||
+		current.active?.tip !== active.commit ||
+		current.active.landing ||
+		(commits.length > 1 && current.secondary?.tip !== commits[1]) ||
+		(commits.length === 1 && current.secondary !== undefined) ||
+		current.secondary?.landing
+	)
+		return true;
+	const hash = createHash("sha256");
+	for (const commit of commits) {
+		hash.update(commit);
+		hash.update("\0");
+		hash.update(await commitChecksDigest(new GitHub(deps), repository, commit, active.checkStatuses));
+		hash.update("\0");
+	}
+	const digest = hash.digest("hex");
 	return digest !== active.digest;
 }
 
@@ -416,6 +512,10 @@ class Queue {
 	settled = false;
 	data: QueueState;
 	private shown: Record<number, Shown>;
+	/** The slot whose candidate landing helpers are currently operating on. */
+	private slot: "active" | "secondary" = "active";
+	/** The branch for {@link slot}; secondary is the only slot that uses `candidate-b`. */
+	private branch: string;
 	/** The repository's default branch, read once a landing needs it. */
 	private defaultBranch?: string;
 
@@ -429,6 +529,7 @@ class Queue {
 		this.github = new GitHub(deps);
 		this.name = `${repository.owner}/${repository.repo}`;
 		this.remote = baseRemote({ repository: this.name });
+		this.branch = candidateBranch(base);
 		const path = shownPath(queue.state);
 		this.shown = existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Record<number, Shown>) : {};
 		this.data = readState(queue.state);
@@ -437,6 +538,27 @@ class Queue {
 	/** How `entry` lands: as the queue does, except that a sync PR lands as a merge commit. */
 	methodOf(entry: Entry): LandMethod {
 		return this.syncs.has(entry.number) ? "merge" : this.queue.method;
+	}
+
+	private candidate(): Candidate | undefined {
+		return this.data[this.slot];
+	}
+
+	private branchOf(slot: "active" | "secondary"): string {
+		return slot === "active" ? candidateBranch(this.base) : candidateBBranch(this.base);
+	}
+
+	async inSlot<T>(slot: "active" | "secondary", work: () => Promise<T>): Promise<T> {
+		const previousSlot = this.slot;
+		const previousBranch = this.branch;
+		this.slot = slot;
+		this.branch = this.branchOf(slot);
+		try {
+			return await work();
+		} finally {
+			this.slot = previousSlot;
+			this.branch = previousBranch;
+		}
 	}
 
 	/**
@@ -460,9 +582,9 @@ class Queue {
 	}
 
 	save(): void {
-		const { active, drop, suspects, superseding = [], unreported = [] } = this.data;
+		const { active, secondary, drop, suspects, superseding = [], unreported = [] } = this.data;
 		const path = statePath(this.queue.state);
-		if (active || drop || suspects.length > 0 || superseding.length > 0 || unreported.length > 0)
+		if (active || secondary || drop || suspects.length > 0 || superseding.length > 0 || unreported.length > 0)
 			save(path, this.data, true);
 		else for (const file of [path, `${path}.prev`]) rmSync(file, { force: true });
 	}
@@ -580,10 +702,10 @@ class Queue {
 		await deleteRef(this.queue.root, this.remote, ref, sha, this.queue.token);
 	}
 
-	/** Give up the active candidate at no cost to its members: its runs and branch go, and the queue forgets it. */
+	/** Give up the selected candidate at no cost to its members: its runs and branch go, and the queue forgets it. */
 	async abandon(): Promise<void> {
-		await this.clear(candidateBranch(this.base));
-		this.data.active = undefined;
+		await this.clear(this.branch);
+		this.data[this.slot] = undefined;
 		this.save();
 	}
 
@@ -591,12 +713,14 @@ class Queue {
 	 * Clear the queue branches of this base that no candidate holds, as a daemon that crashed between a push and its
 	 * record, or an older daemon's per-PR builds, leave them, cancelling their runs so none holds the queue runner.
 	 */
-	async prune(keep?: string): Promise<void> {
+	async prune(keep?: string | readonly string[]): Promise<void> {
 		const prefix = `refs/heads/${queuePrefix(this.base)}`;
 		const listing = await this.queue.read(this.queue.root, ["ls-remote", this.remote, `${prefix}*`]);
+		const keeps = new Set(typeof keep === "string" ? [keep] : (keep ?? []));
 		for (const line of listing.split("\n").filter(Boolean)) {
 			const ref = line.split("\t")[1];
-			if (ref.startsWith(prefix) && ref !== `refs/heads/${keep}`) await this.clear(ref.slice("refs/heads/".length));
+			if (ref.startsWith(prefix) && !keeps.has(ref.slice("refs/heads/".length)))
+				await this.clear(ref.slice("refs/heads/".length));
 		}
 	}
 
@@ -844,10 +968,10 @@ class Queue {
 		return { ...candidate, members, tip };
 	}
 
-	/** Push `candidate` to the candidate branch for the queue workflow, and record it as the active one. */
-	async publish(candidate: Candidate): Promise<void> {
+	/** Push `candidate` to a queue branch for its workflow, and record it in the selected slot. */
+	async publish(candidate: Candidate, slot: "active" | "secondary" = "active"): Promise<void> {
 		const { root, read, token } = this.queue;
-		const branch = candidateBranch(this.base);
+		const branch = this.branchOf(slot);
 		const ref = `refs/heads/${branch}`;
 		// A branch an earlier candidate left behind, as before a crash, is replaced.
 		const lease = (await remoteHead(root, this.remote, ref, read)) ?? "";
@@ -869,9 +993,14 @@ class Queue {
 		if (pushed.status !== 0) throw new Error(`pushing ${branch} failed: ${pushed.stderr.trim()}`);
 		// The timeout and the lost-push grace count from the push, not from a slow fetch and merge.
 		candidate.started = new Date(this.deps.now()).toISOString();
-		this.data.active = candidate;
+		this.data[slot] = candidate;
 		this.save();
 		this.lines.push(`building ${numbers(candidate.members)} ${candidate.tip}`);
+	}
+
+	/** Publish both halves of a parallel bisection together, so neither waits for the other branch's push. */
+	async publishPair(primary: Candidate, secondary: Candidate): Promise<void> {
+		await Promise.all([this.publish(primary, "active"), this.publish(secondary, "secondary")]);
 	}
 
 	/**
@@ -978,10 +1107,10 @@ class Queue {
 		jobs: (FailedJob & { log: string })[],
 		detail = "",
 	): Promise<void> {
-		const active = this.data.active!;
+		const active = this.candidate()!;
 		if (active.members.length === 1) {
-			await this.clear(candidateBranch(this.base));
-			this.data.active = undefined;
+			await this.clear(this.branch);
+			this.data[this.slot] = undefined;
 			const [{ entry, pick }] = active.members;
 			return this.drop(entry, pick, active.base, reason, jobs, detail);
 		}
@@ -990,9 +1119,9 @@ class Queue {
 			!active.infraRetried &&
 			(runnerFailure(jobs) || runnerShutdown(jobs) || transientInfraFailure(jobs))
 		) {
-			await this.clear(candidateBranch(this.base));
+			await this.clear(this.branch);
 			this.lines.push(`retrying ${numbers(active.members)}`);
-			return this.publish({ ...this.recommit(active), infraRetried: true, lost: undefined });
+			return this.publish({ ...this.recommit(active), infraRetried: true, lost: undefined }, this.slot);
 		}
 		this.data.suspects = active.members.map(({ entry }) => ({ number: entry.number, enabledAt: entry.enabledAt }));
 		await this.abandon();
@@ -1005,7 +1134,7 @@ class Queue {
 	 * none does. A member that no longer stands gives the candidate up at no cost to the rest.
 	 */
 	async land(resolvesThreads: boolean): Promise<void> {
-		const active = this.data.active!;
+		const active = this.candidate()!;
 		// Actions may wait for quota. Revalidate the picks after that wait, before moving any head, their reviews included:
 		// the commit a head moves to has none, so the verdict on the tested head carries to it.
 		for (const member of active.members) {
@@ -1122,7 +1251,7 @@ class Queue {
 	 * the next pass's checks eject a pick that no longer qualifies, and rebuild the rest.
 	 */
 	async giveUp(entry: Entry): Promise<void> {
-		const active = this.data.active!;
+		const active = this.candidate()!;
 		if (active.landing) {
 			await this.restoreHeads();
 			active.landing = undefined;
@@ -1148,7 +1277,7 @@ class Queue {
 		if (string(object(pull.head).sha) !== entry.approved) return true;
 		const ref = string(object(pull.head).ref);
 		if (await this.longLived(ref)) return true;
-		const landing = this.data.active!.landing!;
+		const landing = this.candidate()!.landing!;
 		const head: Head = { number: entry.number, ref, from: entry.approved, to: commit };
 		// Recorded first, so a restart before the base moves restores a branch whose push's answer was lost.
 		landing.heads.push(head);
@@ -1188,7 +1317,7 @@ class Queue {
 	 * loud, keeping the landing for the next pass to restore, until GitHub has refused it {@link RESTORE_ATTEMPTS} times.
 	 */
 	async restoreHeads(): Promise<void> {
-		const landing = this.data.active!.landing!;
+		const landing = this.candidate()!.landing!;
 		let failure: Error | undefined;
 		for (const head of [...landing.heads]) {
 			const at = () => remoteHead(this.queue.root, this.remote, `refs/heads/${head.ref}`, this.queue.read);
@@ -1225,7 +1354,7 @@ class Queue {
 		// Kept until GitHub shows each open PR off the unlanded commit, which the next pass's checks would take for a
 		// writer's push.
 		for (const head of landing.heads) {
-			const id = this.data.active!.members.find(({ entry }) => entry.number === head.number)!.entry.id;
+			const id = this.candidate()!.members.find(({ entry }) => entry.number === head.number)!.entry.id;
 			const stale = async () => {
 				const pull = await readPull(this.github, id);
 				return pull.state === "OPEN" && string(pull.headRefOid) === head.to;
@@ -1246,7 +1375,7 @@ class Queue {
 	 */
 	private async quarantine(head: Head, refusal: string): Promise<void> {
 		const { number, ref, from, to } = head;
-		const { entry } = this.data.active!.members.find((member) => member.entry.number === number)!;
+		const { entry } = this.candidate()!.members.find((member) => member.entry.number === number)!;
 		const detail = `the queue moved \`${ref}\` to its unlanded commit ${to} ahead of a landing that did not happen, and GitHub refused ${RESTORE_ATTEMPTS} times to let it put the branch back at the tested head ${from}`;
 		const text = `quest land watch: removed this pull request from the queue: ${detail}. Restore the branch with \`git push --force-with-lease=${ref}:${to} origin ${from}:refs/heads/${ref}\`, let the App push to it, then land it again.\n\n${quoted(refusal)}`;
 		this.queue.alerts?.raise([this.name, number, to, "restore_refused"], {
@@ -1296,7 +1425,7 @@ class Queue {
 			entry.head,
 		);
 		this.ended.add(number);
-		const landing = this.data.active!.landing!;
+		const landing = this.candidate()!.landing!;
 		landing.heads = landing.heads.filter((other) => other !== head);
 		this.save();
 		this.lines.push(`ejected ${number} head_moved`);
@@ -1308,7 +1437,7 @@ class Queue {
 		await read(root, ["fetch", "--quiet", "--no-tags", this.remote, this.base]);
 		const base = git(root, ["rev-parse", "FETCH_HEAD"]);
 		pinBase(root, this.base, base);
-		return contains(root, this.data.active!.tip, base);
+		return contains(root, this.candidate()!.tip, base);
 	}
 
 	/**
@@ -1319,13 +1448,13 @@ class Queue {
 	async resume(): Promise<void> {
 		if (await this.reached()) return this.settle();
 		await this.restoreHeads();
-		this.data.active!.landing = undefined;
+		this.candidate()!.landing = undefined;
 		this.save();
 	}
 
 	/** Tell GitHub each member of the landed candidate landed, then forget the candidate and clear its branch. */
 	async settle(): Promise<void> {
-		const active = this.data.active!;
+		const active = this.candidate()!;
 		const landing = active.landing!;
 		for (const member of active.members) {
 			const number = member.entry.number;
@@ -1526,13 +1655,14 @@ class Queue {
 		return why;
 	}
 
-	/** Where the active candidate's required checks stand on its tip, and the runs on the candidate branch. */
-	async status(required: RequiredCheck[]) {
-		const commit = this.data.active!.tip;
+	/** Where a candidate's required checks stand on its tip, and the runs on its queue branch. */
+	async status(required: RequiredCheck[], candidate = this.candidate(), branch = this.branch) {
+		if (!candidate) throw new Error("cannot read status without an active candidate");
+		const commit = candidate.tip;
 		const checks = await requiredChecks(this.github, this.repository, commit, required);
 		const runs = (
 			await listed(this.github, `/repos/${this.name}/actions/runs?head_sha=${commit}&per_page=100`, "workflow_runs")
-		).filter((run) => run.head_branch === candidateBranch(this.base));
+		).filter((run) => run.head_branch === branch);
 		return { ...checks, runs };
 	}
 }
@@ -1592,11 +1722,18 @@ export async function ownPass(
 		again = true;
 	}
 	if (!queue.pruned) {
-		await own.prune(own.data.active ? candidateBranch(base) : undefined);
+		await own.prune([
+			...(own.data.active ? [candidateBranch(base)] : []),
+			...(own.data.secondary ? [candidateBBranch(base)] : []),
+		]);
 		queue.pruned = true;
 	}
 	if (own.data.active?.landing) {
 		await own.resume();
+		again = true;
+	}
+	if (own.data.secondary?.landing) {
+		await own.inSlot("secondary", async () => own.resume());
 		again = true;
 	}
 	await own.closeSuperseded();
@@ -1628,6 +1765,9 @@ export async function ownPass(
 		throw new Error(
 			`${own.name}'s ${base} requires no check besides ${LAND_CHECK}, so the queue has no build result to wait for`,
 		);
+	if (tryGit(queue.root, ["cat-file", "-e", `${plan.base.sha}^{commit}`]).status !== 0)
+		await queue.read(queue.root, ["fetch", "--quiet", "--no-tags", own.remote, plan.base.sha]);
+	const parallelBisection = supportsParallelBisection(queue.root, plan.base.sha, base);
 	for (const item of plan.eject) await own.disarm(plan, item);
 	for (const number of queue.reviewed?.keys() ?? [])
 		if (!plan.queue.some((entry) => entry.number === number)) queue.reviewed!.delete(number);
@@ -1678,7 +1818,108 @@ export async function ownPass(
 		own.data.suspects.some((suspect) => suspect.number === entry.number && suspect.enabledAt === entry.enabledAt);
 
 	const active = own.data.active;
-	if (active) {
+	const secondary = own.data.secondary;
+	if (active && secondary) {
+		const gone = [...active.members, ...secondary.members].filter((member) => !standing(member));
+		if (gone.length > 0) {
+			await own.inSlot("active", () => own.abandon());
+			await own.inSlot("secondary", () => own.abandon());
+			for (const { entry } of gone) {
+				if (own.ended.has(entry.number)) continue;
+				own.lines.push(`left ${entry.number}`);
+				await own.show(entry.number, entry.head, {
+					status: "completed",
+					conclusion: "neutral",
+					title: "Left the queue",
+					summary: held.has(entry.number)
+						? "A hold keeps this pull request: another session's hold label, or an unsettled `AFK (unsure)` decision that /quest-back settles."
+						: "The pick ended while it was building.",
+				});
+			}
+			again = true;
+		} else {
+			const [primaryStatus, secondaryStatus] = await Promise.all([
+				own.status(required, active, candidateBranch(base)),
+				own.status(required, secondary, candidateBBranch(base)),
+			]);
+			const primaryFailed = primaryStatus.failing.length > 0;
+			const secondaryFailed = secondaryStatus.failing.length > 0;
+			const primaryDone = primaryFailed || primaryStatus.pending.length === 0;
+			const secondaryDone = secondaryFailed || secondaryStatus.pending.length === 0;
+			if (primaryFailed && secondaryFailed) {
+				const failed = [
+					{ slot: "active" as const, candidate: active, status: primaryStatus },
+					{ slot: "secondary" as const, candidate: secondary, status: secondaryStatus },
+				];
+				const split = failed.filter(({ candidate }) => candidate.members.length > 1);
+				for (const { slot, status } of failed.filter(({ candidate }) => candidate.members.length === 1)) {
+					const jobs = await failingJobs(github, own.name, status.runs, false);
+					await own.inSlot(slot, async () =>
+						own.fail("failed_checks", jobs, `Failing required checks: ${status.failing.join(", ")}.`),
+					);
+				}
+				const halves = split.map(({ slot, candidate }) => {
+					const midpoint = Math.ceil(candidate.members.length / 2);
+					return { slot, picks: candidate.members.slice(0, midpoint).map(({ entry }) => entry) };
+				});
+				for (const { slot } of split) await own.inSlot(slot, () => own.abandon());
+				own.lines.push(`bisecting ${numbers(active.members)} and ${numbers(secondary.members)}`);
+				const candidates = [];
+				for (const { picks } of halves) {
+					if (picks.length === 0) continue;
+					const candidate = await own.assemble(plan, picks);
+					if (candidate) candidates.push(candidate);
+				}
+				if (candidates.length === 2) await own.publishPair(candidates[0]!, candidates[1]!);
+				else if (candidates.length === 1) await own.publish(candidates[0]!);
+				else again = true;
+			} else if (primaryFailed !== secondaryFailed && primaryDone && secondaryDone) {
+				const failedSlot = primaryFailed ? "active" : "secondary";
+				const passingSlot = primaryFailed ? "secondary" : "active";
+				const failedStatus = primaryFailed ? primaryStatus : secondaryStatus;
+				const jobs = await failingJobs(github, own.name, failedStatus.runs, false);
+				await own.inSlot(failedSlot, async () =>
+					own.fail("failed_checks", jobs, `Failing required checks: ${failedStatus.failing.join(", ")}.`),
+				);
+				await own.inSlot(passingSlot, () => own.land(plan.resolvesThreads));
+				again = true;
+			} else if (!primaryFailed && !secondaryFailed && primaryDone && secondaryDone) {
+				// The two halves passed independently. Land the primary, then rebuild the other half on the new base.
+				const remaining = secondary.members.map(({ entry }) => ({ number: entry.number, enabledAt: entry.enabledAt }));
+				await own.inSlot("secondary", () => own.abandon());
+				own.data.suspects = remaining;
+				await own.land(plan.resolvesThreads);
+				again = true;
+			} else {
+				const primaryUrl = primaryStatus.runs.map((run) => string(run.html_url)).at(0);
+				const secondaryUrl = secondaryStatus.runs.map((run) => string(run.html_url)).at(0);
+				for (const { entry } of active.members)
+					await own.show(
+						entry.number,
+						entry.head,
+						building(
+							base,
+							active,
+							true,
+							`, waiting on ${primaryStatus.pending.map((name) => `\`${name}\``).join(", ")}`,
+							primaryUrl,
+						),
+					);
+				for (const { entry } of secondary.members)
+					await own.show(
+						entry.number,
+						entry.head,
+						building(
+							base,
+							secondary,
+							true,
+							`, waiting on ${secondaryStatus.pending.map((name) => `\`${name}\``).join(", ")}`,
+							secondaryUrl,
+						),
+					);
+			}
+		}
+	} else if (active) {
 		const gone = active.members.filter((member) => !standing(member));
 		if (gone.length > 0) {
 			// A member ended: a person disarmed it, a writer pushed, it closed, it was ejected, or another session holds
@@ -1788,7 +2029,16 @@ export async function ownPass(
 			suspects.length > 0 ? suspects.slice(0, Math.ceil(suspects.length / 2)) : eligible,
 			(entry) => isRelease(entry) || own.syncs.has(entry.number),
 		);
-		if (picks.length > 0) {
+		if (parallelBisection && suspects.length > 1) {
+			const midpoint = Math.ceil(suspects.length / 2);
+			const [left, right] = [suspects.slice(0, midpoint), suspects.slice(midpoint)];
+			const primary = await own.assemble(plan, left);
+			const secondary = await own.assemble(plan, right);
+			if (primary && secondary) await own.publishPair(primary, secondary);
+			else if (primary) await own.publish(primary);
+			else if (secondary) await own.publish(secondary);
+			else again = true;
+		} else if (picks.length > 0) {
 			const candidate = await own.assemble(plan, picks);
 			if (candidate) await own.publish(candidate);
 			else again = true;
@@ -1809,7 +2059,11 @@ export async function ownPass(
 
 	const open = new Set<number>();
 	const current = own.data.active;
-	const members = new Set(current?.members.map(({ entry }) => entry.number));
+	const secondaryCurrent = own.data.secondary;
+	const currentCandidates = [current, secondaryCurrent].filter(
+		(candidate): candidate is Candidate => candidate !== undefined,
+	);
+	const members = new Set(currentCandidates.flatMap((candidate) => candidate.members.map(({ entry }) => entry.number)));
 	queue.report?.snapshot(
 		plan.queue
 			.filter((entry) => !held.has(entry.number) && !own.ended.has(entry.number))
@@ -1817,7 +2071,8 @@ export async function ownPass(
 				number,
 				pick: enabledAt,
 				testing: members.has(number),
-				started: members.has(number) ? current?.started : undefined,
+				started: currentCandidates.find((candidate) => candidate.members.some(({ entry }) => entry.number === number))
+					?.started,
 			})),
 	);
 	const waiting = plan.queue.filter(
@@ -1827,14 +2082,17 @@ export async function ownPass(
 		if (own.ended.has(entry.number)) continue;
 		open.add(entry.number);
 		if (members.has(entry.number)) {
-			if (own.lines.some((line) => line.startsWith("building ")))
+			const candidate = currentCandidates.find((item) =>
+				item.members.some(({ entry: member }) => member.number === entry.number),
+			);
+			if (candidate && own.lines.some((line) => line.startsWith("building ")))
 				await own.show(
 					entry.number,
 					entry.head,
 					building(
 						base,
-						current!,
-						current!.members.every((member) => suspected(member.entry)),
+						candidate,
+						candidate.members.every((member) => suspected(member.entry)),
 						"",
 					),
 				);
@@ -1887,14 +2145,27 @@ export async function ownPass(
 	await own.leave(open, "The pick ended: its auto-merge was disabled, or it closed.");
 	if (!current && !own.settled && fixedLines.some((line) => line.startsWith("requeued "))) again = true;
 	const checkStatuses = required.some((need) => need.app === null);
-	const activeBuild: ActiveBuild | undefined =
-		!again && current && !current.lost?.stalled
-			? {
-					commit: current.tip,
-					checkStatuses,
-					digest: probeDigest ?? (await commitChecksDigest(github, repository, current.tip, checkStatuses)),
-				}
-			: undefined;
+	let activeBuild: ActiveBuild | undefined;
+	if (!again && current && !current.lost?.stalled && !secondaryCurrent?.lost?.stalled) {
+		const commits = currentCandidates.map((candidate) => candidate.tip);
+		const hash = createHash("sha256");
+		for (const [index, commit] of commits.entries()) {
+			hash.update(commit);
+			hash.update("\0");
+			hash.update(
+				index === 0 && probeDigest !== undefined
+					? probeDigest
+					: await commitChecksDigest(github, repository, commit, checkStatuses),
+			);
+			hash.update("\0");
+		}
+		activeBuild = {
+			commit: current.tip,
+			...(commits.length > 1 ? { commits } : {}),
+			checkStatuses,
+			digest: hash.digest("hex"),
+		};
+	}
 	const passState: PassState = again ? "immediate" : activeBuild !== undefined ? "active" : "idle";
 	return { lines: own.lines, state: passState, ...(activeBuild ? { activeBuild } : {}) };
 }
@@ -1917,6 +2188,8 @@ export async function leaveOwnQueue(
 	if (own.data.drop) await own.finishDrop();
 	if (own.data.active?.landing) await own.resume();
 	if (own.data.active) await own.abandon();
+	if (own.data.secondary?.landing) await own.inSlot("secondary", async () => own.resume());
+	if (own.data.secondary) await own.inSlot("secondary", async () => own.abandon());
 	await own.closeSuperseded();
 	own.data.suspects = [];
 	own.save();
