@@ -35,12 +35,6 @@ Implementation guidance:
 3. **Deliverable:**
    - Commit the measured report and protocol spec adjustments into [fleet-ci-scheduler-and-workers.md](/quest/m0/ci/fleet-ci-scheduler-and-workers.md) (deleting the spike quest once merged, keeping any reusable protocol types only if clean and tested, never merging half-baked daemon code).
 
-## Related
-
-- [Add multi-arch platforms, composable includes, artifact handoff, and static platform planning to quest.toml](/quest/m0/ci/multi-arch-manifest-and-artifacts.md) - defines the manifest fields the production scheduler consumes
-- [Ship central fleet CI scheduler and pull-based workers](/quest/m0/ci/fleet-ci-scheduler-and-workers.md) - gated on this spike's measurements and protocol refinements
-- [Add R2 CI log storage, redaction, and kixel.quest log viewer](/quest/m0/ci/ci-log-storage-and-viewer.md) - builds production log storage in parallel
-
 ### Remaining proofs before closing
 
 - [ ] Obtain a scoped GitHub App credential with `checks:write`, publish a
@@ -52,15 +46,22 @@ Implementation guidance:
   below 10 ms.
 - [ ] Repeat the macOS worker run with a sandbox that permits Quest cleanup.
 - [ ] Measure dispatch, checkout, warm execution, and worker cache-hit latency
-  against the current GitHub Actions baseline.
-- [ ] Complete a real native `linux/x86_64` worker run in the five-platform
-  matrix.
+  for `kixel-ai/quest` and one multi-arch Rust consumer against the current
+  GitHub Actions baseline.
+- [ ] Complete real native `linux/x86_64` and `windows/x86_64` worker runs in
+  the five-platform matrix.
 - [ ] Prove a worker crash and clean lease re-lease, including temp-directory
   teardown.
 - [ ] Run the credential-leak probe and inspect a real redacted Check Run
   excerpt under GitHub's size limit.
 - [ ] Measure native ARMv7 compile time against the cross-compiled artifact
   handoff.
+
+## Related
+
+- [Add multi-arch platforms, composable includes, artifact handoff, and static platform planning to quest.toml](/quest/m0/ci/multi-arch-manifest-and-artifacts.md) - defines the manifest fields the production scheduler consumes
+- [Ship central fleet CI scheduler and pull-based workers](/quest/m0/ci/fleet-ci-scheduler-and-workers.md) - gated on this spike's measurements and protocol refinements
+- [Add R2 CI log storage, redaction, and kixel.quest log viewer](/quest/m0/ci/ci-log-storage-and-viewer.md) - builds production log storage in parallel
 
 ## Waiting
 
