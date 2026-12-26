@@ -23,4 +23,4 @@ Remaining once `moq-dev/moq` clears `## Waiting`:
 
 ## Waiting
 
-- moq-dev/moq: push through the exchange with `quest cache push` (planned in its `quest/m3/ci/retire-infra-nix.md`) and trust `nix.kixel.quest-2` in `flake.nix`. Check that `moq-dev/moq` has consolidated publishing into `.github/workflows/nix-cache.yml`, that `cache.yml`, `cache-warm.yml`, and `release-nix.yml` no longer read `NIX_SIGNING_KEY` or `NIX_B2_*` and its `flake.nix` lists `nix.kixel.quest-2` in `extra-trusted-public-keys`.
+- moq-dev/moq: push through the exchange with `quest cache push` (planned in its `quest/0.24/retire-infra-nix.md`) and trust `nix.kixel.quest-2` in `flake.nix`. Check that `moq-dev/moq` has consolidated publishing into `.github/workflows/nix-cache.yml`, that `cache.yml`, `cache-warm.yml`, and `release-nix.yml` no longer read `NIX_SIGNING_KEY` or `NIX_B2_*` and its `flake.nix` lists `nix.kixel.quest-2` in `extra-trusted-public-keys`.
