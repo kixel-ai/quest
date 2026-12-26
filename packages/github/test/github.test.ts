@@ -826,6 +826,24 @@ describe("credentials", () => {
 		await expect(secondary.graphql("query { ok }", {})).rejects.toBeInstanceOf(GitHubRateLimitError);
 		expect(exhausted).toEqual([]);
 
+		// Spending a small per-minute bucket like `search` does not exhaust the whole App installation.
+		const search = new GitHubReader({
+			readToken: async () => "app1",
+			exhaustToken: (token) => exhausted.push(token),
+			quota: "fail",
+			now: () => now,
+			sleep: async () => {},
+			warn: () => {},
+			fetch: (async () =>
+				json({ message: "API rate limit exceeded" }, 403, {
+					"x-ratelimit-remaining": "0",
+					"x-ratelimit-reset": String(resetSeconds),
+					"x-ratelimit-resource": "search",
+				})) as typeof fetch,
+		});
+		await expect(search.request("/search/issues?q=test")).rejects.toBeInstanceOf(GitHubRateLimitError);
+		expect(exhausted).toEqual([]);
+
 		const spent = new GitHubReader({
 			readToken: async () => "only",
 			exhaustToken: (token) => exhausted.push(token),

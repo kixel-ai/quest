@@ -113,6 +113,7 @@ export async function writerAccess(
 	poster: Poster,
 	admitted: Admitted | undefined,
 	config: IngestConfig,
+	repositoryName?: string,
 ): Promise<Response | null> {
 	if (!admitted || poster.kind !== "token") return refuse(403, "writer access required");
 	if (!config.canPush) return refuse(503, "GitHub App unavailable");
@@ -120,6 +121,7 @@ export async function writerAccess(
 		const verified = await config.canPush({
 			installation: admitted.installation,
 			repository: admitted.repository_id,
+			...(repositoryName === undefined ? {} : { repositoryName }),
 			sender: poster.sender.githubId,
 			now: config.now(),
 			fresh: true,

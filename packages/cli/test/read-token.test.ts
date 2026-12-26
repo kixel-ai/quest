@@ -7,10 +7,9 @@ import {
 	GITHUB_READ_TOKEN,
 	GITHUB_READ_TOKEN_EXHAUSTED,
 	GITHUB_READ_TOKEN_REJECTED,
-	GITHUB_READ_TOKEN_RESET_AT,
 } from "@kixel-ai/quest-protocol/ingest/github-token";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
-import type { Output } from "../src/commands/cli";
+import { createCli, type Output } from "../src/commands/cli";
 import { main } from "../src/main";
 import { gitHubDependencies } from "../src/pr/github";
 import {
@@ -574,23 +573,20 @@ describe("readTokenResolver", () => {
 		expect(direct.stderr).toContain("(credential: direct_read_token)");
 	});
 
-	test("an exhausted brokered token evicts disk cache, reports exhausted+resetAt, rotates across Apps, and falls back to personal on 429", async () => {
+	test("an exhausted brokered token evicts disk cache, reports exhausted, rotates across Apps, and falls back to personal on 429", async () => {
 		const dir = tempDir();
 		stubEnv("XDG_CACHE_HOME", dir);
 		stubEnv("XDG_CONFIG_HOME", brokerConfig("broker-1"));
 		stubEnv("GH_TOKEN", "personal");
 		const resetSeconds = Math.floor((Date.now() + 20 * 60_000) / 1000);
 		const brokerTokens = ["app1", "app2"];
-		const brokerQueries: { exhausted: string | null; resetAt: string | null }[] = [];
+		const brokerQueries: (string | null)[] = [];
 		const seen: string[] = [];
 
 		stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
 			const url = new URL(String(input));
 			if (url.origin === "https://kixel.quest" && url.pathname === GITHUB_READ_TOKEN) {
-				brokerQueries.push({
-					exhausted: url.searchParams.get(GITHUB_READ_TOKEN_EXHAUSTED),
-					resetAt: url.searchParams.get(GITHUB_READ_TOKEN_RESET_AT),
-				});
+				brokerQueries.push(url.searchParams.get(GITHUB_READ_TOKEN_EXHAUSTED));
 				const next = brokerTokens.shift();
 				if (next === undefined)
 					return Response.json(
@@ -629,13 +625,78 @@ describe("readTokenResolver", () => {
 		};
 		await main(["pr", "view", "https://github.com/kixel-ai/quest/pull/1"], out);
 		expect(seen).toEqual(["app1", "app2", "personal"]);
-		expect(brokerQueries).toEqual([
-			{ exhausted: null, resetAt: null },
-			{ exhausted: sha256("app1"), resetAt: expect.any(String) },
-			{ exhausted: `${sha256("app1")},${sha256("app2")}`, resetAt: expect.any(String) },
-		]);
+		expect(brokerQueries).toEqual([null, sha256("app1"), `${sha256("app1")},${sha256("app2")}`]);
 		expect(stderr).toContain("are rate-limited");
 		expect(stderr).not.toContain("API rate limit exceeded");
+	});
+
+	test("explicit QUEST_GITHUB_READ_TOKEN never falls back to personal even across multiple resolves after all are exhausted", async () => {
+		let clock = NOW;
+		const resolver = readTokenResolver({
+			env: {
+				[GITHUB_READ_TOKEN_ENV]: "direct1, direct2",
+				XDG_CACHE_HOME: tempDir(),
+				XDG_CONFIG_HOME: tempDir(),
+			},
+			fetch: (async () => {
+				throw new Error("should not call fetch");
+			}) as unknown as typeof fetch,
+			now: () => clock,
+			warn: () => {},
+		});
+		expect((await resolver.resolve(repo))?.token).toBe("direct1");
+		resolver.exhaust(repo, "direct1", clock + 20 * 60_000);
+		expect((await resolver.resolve(repo))?.token).toBe("direct2");
+		resolver.exhaust(repo, "direct2", clock + 10 * 60_000);
+		// All direct tokens are exhausted: returns the soonest-resetting explicit token instead of null.
+		expect(await resolver.resolve(repo)).toMatchObject({ token: "direct2", source: "direct_read_token" });
+		// After direct2's reset passes, it is cleanly healthy again.
+		clock += 10 * 60_000;
+		expect((await resolver.resolve(repo))?.token).toBe("direct2");
+	});
+
+	test("readDeps for quota=wait upgrades back to the broker after an initial 429 and clears expired exhaustion", async () => {
+		const dir = tempDir();
+		stubEnv("XDG_CACHE_HOME", dir);
+		stubEnv("XDG_CONFIG_HOME", brokerConfig("broker-wait"));
+		stubEnv("GH_TOKEN", "personal");
+		let broker429 = true;
+		let now = NOW;
+		const realNow = Date.now;
+		Date.now = () => now;
+		try {
+			stubGlobal("fetch", async (input: string | URL | Request) => {
+				const url = new URL(String(input));
+				if (url.origin === "https://kixel.quest" && url.pathname === GITHUB_READ_TOKEN) {
+					if (broker429)
+						return Response.json(
+							{ error: "spent", resetAt: new Date(now + 60_000).toISOString() },
+							{ status: 429, headers: { "retry-after": "60" } },
+						);
+					return Response.json({
+						token: "app_recovered",
+						expiresAt: new Date(now + 60 * 60_000).toISOString(),
+						viewer: "kixelated",
+					});
+				}
+				throw new Error(`unexpected ${url.href}`);
+			});
+			const cli = createCli([], { stdout: () => {}, stderr: () => {} });
+			const deps = await cli.readDeps(repo, "wait");
+			const getToken = deps.readToken as () => Promise<string>;
+			// Initially broker is 429 -> uses personal token.
+			expect(await getToken()).toBe("personal");
+			// Personal token exhausted until +30s, then resets; must become usable again after +30s.
+			deps.exhaustToken?.("personal", { resource: "graphql", resetAt: now + 30_000 });
+			now += 30_000;
+			expect(await getToken()).toBe("personal");
+			// Once broker backoff (60s) clears and broker recovers, readToken upgrades to the App token.
+			broker429 = false;
+			now += 35_000;
+			expect(await getToken()).toBe("app_recovered");
+		} finally {
+			Date.now = realNow;
+		}
 	});
 
 	test("comma-separated QUEST_GITHUB_READ_TOKEN rotates across explicit tokens without falling back to personal", async () => {

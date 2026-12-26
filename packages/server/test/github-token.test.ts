@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import {
 	GITHUB_READ_TOKEN,
 	GITHUB_READ_TOKEN_EXHAUSTED,
-	GITHUB_READ_TOKEN_RESET_AT,
 	parseGitHubReadToken,
 } from "@kixel-ai/quest-protocol/ingest/github-token";
 import { brokerTokens, ingestTokens, tokenDigests } from "../src/auth";
@@ -98,7 +97,16 @@ test("GET /ingest/github-token mints a single-repository read token for verified
 		expiresAt: new Date(NOW + 3_600_000).toISOString(),
 		viewer: "kixelated",
 	});
-	expect(pushChecks).toEqual([{ installation: 1, repository: expectedId, sender: 432854, now: NOW, fresh: true }]);
+	expect(pushChecks).toEqual([
+		{
+			installation: 1,
+			repository: expectedId,
+			repositoryName: "kixel-ai/quest",
+			sender: 432854,
+			now: NOW,
+			fresh: true,
+		},
+	]);
 	expect(mints).toEqual([{ installation: 1, repository: expectedId, options: { repositoryName: "kixel-ai/quest" } }]);
 });
 
@@ -193,36 +201,19 @@ test("GET /ingest/github-token passes on the digest of a token GitHub rejected",
 	expect(mints).toHaveLength(1);
 });
 
-test("GET /ingest/github-token validates exhausted digests and resetAt and answers 429 when all Apps are spent", async () => {
+test("GET /ingest/github-token validates exhausted digests and answers 429 when all Apps are spent", async () => {
 	const [d1, d2] = [digest("ghs_1"), digest("ghs_2")];
-	const resetIso = new Date(NOW + 12 * 60_000).toISOString();
-	expect(
-		(
-			await get(
-				`?repository=kixel-ai/quest&${GITHUB_READ_TOKEN_EXHAUSTED}=${d1},${d2}&${GITHUB_READ_TOKEN_RESET_AT}=${encodeURIComponent(resetIso)}`,
-			)
-		).status,
-	).toBe(200);
+	expect((await get(`?repository=kixel-ai/quest&${GITHUB_READ_TOKEN_EXHAUSTED}=${d1},${d2}`)).status).toBe(200);
 	expect(mints).toEqual([
 		{
 			installation: 1,
 			repository: repositoryId("kixel-ai/quest"),
 			rejected: undefined,
-			options: { repositoryName: "kixel-ai/quest", exhausted: [d1, d2], resetAt: NOW + 12 * 60_000 },
+			options: { repositoryName: "kixel-ai/quest", exhausted: [d1, d2] },
 		},
 	]);
-	// Validation errors reject malformed exhausted/resetAt inputs.
+	// Validation errors reject malformed exhausted inputs.
 	expect((await get(`?repository=kixel-ai/quest&${GITHUB_READ_TOKEN_EXHAUSTED}=not-hex`)).status).toBe(400);
-	expect(
-		(await get(`?repository=kixel-ai/quest&${GITHUB_READ_TOKEN_RESET_AT}=${encodeURIComponent(resetIso)}`)).status,
-	).toBe(400);
-	expect(
-		(
-			await get(
-				`?repository=kixel-ai/quest&${GITHUB_READ_TOKEN_EXHAUSTED}=${d1}&${GITHUB_READ_TOKEN_RESET_AT}=not-a-date`,
-			)
-		).status,
-	).toBe(400);
 	expect(
 		(await get(`?repository=kixel-ai/quest&${GITHUB_READ_TOKEN_EXHAUSTED}=${Array(17).fill(d1).join(",")}`)).status,
 	).toBe(400);

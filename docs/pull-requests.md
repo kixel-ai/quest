@@ -261,14 +261,15 @@ covering each repository.
 When GitHub answers an App token with 401, Quest drops it from the cache and
 sends the read once more with a new one, telling the endpoint the old token's
 SHA-256 as `rejected`, or with the personal token when it gets none. When
-GitHub reports a spent primary REST or GraphQL rate limit on a read token,
-Quest evicts it, reports its SHA-256 and `resetAt` to the broker (`exhausted`
-and `resetAt`) so the server cools down that App installation and returns a
-token from another healthy App (or answers 429 once all covering Apps are
-spent), and retries immediately — failing over to the personal token if no
-healthy App remains. Comma-separated entries in `QUEST_GITHUB_READ_TOKEN`
-rotate on primary rate limits in order without falling back to the personal
-token; a `QUEST_GITHUB_READ_TOKEN` that fails with 401 is not replaced.
+GitHub reports a spent primary REST (`core`) or GraphQL rate limit on a read
+token, Quest evicts it, reports its SHA-256 to the broker (`exhausted`) so the
+server confirms the limit via GitHub's zero-cost `/rate_limit` endpoint, cools
+down that App installation until GitHub's reset time, and returns a token from
+another healthy App (or answers 429 once all covering Apps are spent), and
+retries immediately — failing over to the personal token if no healthy App
+remains. Comma-separated entries in `QUEST_GITHUB_READ_TOKEN` rotate on primary
+rate limits in order without falling back to the personal token; a
+`QUEST_GITHUB_READ_TOKEN` that fails with 401 is not replaced.
 GitHub's 401, 403, and 404 errors name the credential used, such as
 `(credential: broker_app_cached)`: `env:GH_TOKEN`, `env:GITHUB_TOKEN`,
 `gh_cli`, `direct_read_token`, or a `local_app` or `broker_app` token,

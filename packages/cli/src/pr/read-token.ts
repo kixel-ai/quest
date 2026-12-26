@@ -14,7 +14,6 @@ import {
 	GITHUB_READ_TOKEN_EXHAUSTED,
 	GITHUB_READ_TOKEN_EXHAUSTED_MAX,
 	GITHUB_READ_TOKEN_REJECTED,
-	GITHUB_READ_TOKEN_RESET_AT,
 	parseGitHubReadToken,
 } from "@kixel-ai/quest-protocol/ingest/github-token";
 import { digest, readObject, readTarget, type Target, writeObject } from "../sys/user-config";
@@ -46,7 +45,6 @@ const RETRY_BACKOFF = 60_000;
 /** How long a repository no App covers is taken to stay so, so a long wait notices one installed meanwhile. */
 const MISS_TTL = 5 * 60_000;
 /** Bounds on how long a rate-limited token stays cooled down locally. */
-const MIN_EXHAUST_COOLDOWN = 60_000;
 const DEFAULT_EXHAUST_COOLDOWN = 5 * 60_000;
 const MAX_EXHAUST_COOLDOWN = 65 * 60_000;
 
@@ -163,8 +161,6 @@ export function readTokenResolver(options: {
 	const rejections = new Map<string, string>();
 	/** Tokens whose primary GitHub rate limit is spent for each repository, mapped to their reset time (host clock). */
 	const exhausted = new Map<string, Map<string, number>>();
-	/** Most recently exhausted token and reset time per repository, sent with `resetAt` on the next broker request. */
-	const latestExhausted = new Map<string, { token: string; resetAt: number }>();
 	/** Resolutions under way, which concurrent reads share so they mint once. */
 	const pending = new Map<string, Promise<ReadCredential | null>>();
 	let appClient: Promise<Awaited<ReturnType<typeof githubApp>>> | undefined;
@@ -180,10 +176,7 @@ export function readTokenResolver(options: {
 		if (map === undefined) return new Map();
 		const current = now();
 		for (const [token, until] of map) if (until <= current) map.delete(token);
-		if (map.size === 0) {
-			exhausted.delete(repoKey);
-			latestExhausted.delete(repoKey);
-		}
+		if (map.size === 0) exhausted.delete(repoKey);
 		return map;
 	};
 
@@ -302,16 +295,11 @@ export function readTokenResolver(options: {
 			params.set(GITHUB_READ_TOKEN_REJECTED, createHash("sha256").update(rejected).digest("hex"));
 		const spent = activeExhausted(repoKey);
 		if (spent.size > 0) {
-			const latest = latestExhausted.get(repoKey);
-			const ordered = [...spent.keys()].filter((t) => t !== latest?.token);
-			if (latest && spent.has(latest.token)) ordered.push(latest.token);
-			const limited = ordered.slice(-GITHUB_READ_TOKEN_EXHAUSTED_MAX);
+			const limited = [...spent.keys()].slice(-GITHUB_READ_TOKEN_EXHAUSTED_MAX);
 			params.set(
 				GITHUB_READ_TOKEN_EXHAUSTED,
 				limited.map((t) => createHash("sha256").update(t).digest("hex")).join(","),
 			);
-			if (latest && spent.has(latest.token))
-				params.set(GITHUB_READ_TOKEN_RESET_AT, new Date(latest.resetAt).toISOString());
 		}
 		const endpoint = `${target.url}${GITHUB_READ_TOKEN}?${params}`;
 		try {
@@ -413,8 +401,12 @@ export function readTokenResolver(options: {
 			if (direct) {
 				const candidates = parseDirectReadTokens(direct, repoKey);
 				if (candidates.length > 0) {
-					const token = candidates.find((candidate) => !isExhausted(repoKey, candidate));
-					if (token === undefined) return null;
+					const spent = activeExhausted(repoKey);
+					const token =
+						candidates.find((candidate) => !spent.has(candidate)) ??
+						candidates.reduce((soonest, candidate) =>
+							(spent.get(candidate) ?? 0) < (spent.get(soonest) ?? 0) ? candidate : soonest,
+						);
 					return { token, source: "direct_read_token", viewer: env[GITHUB_VIEWER_ENV]?.trim() || undefined };
 				}
 			}
@@ -441,8 +433,8 @@ export function readTokenResolver(options: {
 			const repoKey = keyOf(repository);
 			const current = now();
 			const until =
-				resetAt !== undefined && Number.isFinite(resetAt)
-					? Math.min(Math.max(resetAt, current + MIN_EXHAUST_COOLDOWN), current + MAX_EXHAUST_COOLDOWN)
+				resetAt !== undefined && Number.isFinite(resetAt) && resetAt > current
+					? Math.min(resetAt, current + MAX_EXHAUST_COOLDOWN)
 					: current + DEFAULT_EXHAUST_COOLDOWN;
 			let map = exhausted.get(repoKey);
 			if (map === undefined) {
@@ -452,7 +444,6 @@ export function readTokenResolver(options: {
 			const previous = map.get(token);
 			if (previous !== undefined && previous >= until) return;
 			map.set(token, until);
-			latestExhausted.set(repoKey, { token, resetAt: until });
 			pending.delete(repoKey);
 			evictFromDisk(repoKey, token, until);
 		},

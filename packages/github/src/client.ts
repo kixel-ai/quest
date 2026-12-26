@@ -402,13 +402,16 @@ function sensitive(url: URL, isolation: Isolation, body?: string): boolean {
  */
 export const RENAME_TTL = 24 * 60 * 60_000;
 
+/** GitHub rate-limit resources worth rotating a whole App installation for (excludes small per-minute buckets like `search`). */
+const ROTATABLE_RESOURCES = new Set(["core", "graphql"]);
+
 /** Whether a response's headers report a spent primary quota, and when it resets on GitHub's clock. */
 function primaryLimit(headers: Headers): { spent: boolean; reset: number | undefined; resource: string } {
 	const retry = seconds(headers.get("retry-after"));
 	const remaining = headers.get("x-ratelimit-remaining");
 	const reset = remaining === "0" ? seconds(headers.get("x-ratelimit-reset")) : undefined;
 	const spent = retry === undefined && (reset !== undefined || remaining === "0");
-	return { spent, reset, resource: headers.get("x-ratelimit-resource") ?? "API" };
+	return { spent, reset, resource: headers.get("x-ratelimit-resource") ?? "core" };
 }
 
 /** Whether GitHub turned a request away for a rate limit, which any request may wait out and repeat. */
@@ -585,19 +588,20 @@ export class GitHubReader {
 		}
 	}
 
-	/**
-	 * A 2xx response, its body already read; anything else fails, with GitHub's reason when it gives
-	 * one, unless `allow` lists its status. A GET revalidates the cached answer by its ETag and serves
-	 * it on a 304, under the 304's own headers. Rate limits are waited out as `quota` allows, and a 401 is
-	 * sent once more when `invalidateToken` leads to another token. A 5xx or a
-	 * connection dropped before the body is in, after which GitHub may or may not have acted, is
-	 * retried with bounded backoff as `repeat` allows, then fails with the last error. `body` makes
-	 * it a POST unless `method` says otherwise.
-	 */
 	private currentToken(): Promise<string> {
 		return typeof this.deps.readToken === "function" ? this.deps.readToken() : Promise.resolve(this.deps.readToken);
 	}
 
+	/**
+	 * A 2xx response, its body already read; anything else fails, with GitHub's reason when it gives
+	 * one, unless `allow` lists its status. A GET revalidates the cached answer by its ETag and serves
+	 * it on a 304, under the 304's own headers. A spent primary `core` or `graphql` rate limit rotates
+	 * through `exhaustToken` when another credential is available; otherwise rate limits are waited out
+	 * as `quota` allows. A 401 is sent once more when `invalidateToken` leads to another token. A 5xx or a
+	 * connection dropped before the body is in, after which GitHub may or may not have acted, is
+	 * retried with bounded backoff as `repeat` allows, then fails with the last error. `body` makes
+	 * it a POST unless `method` says otherwise.
+	 */
 	protected async send(path: string, options: RequestOptions = {}): Promise<Response> {
 		// Follow only same-origin pagination links; never send a token to another host.
 		const url = new URL(path, API);
@@ -773,6 +777,7 @@ export class GitHubReader {
 						const limit = primaryLimit(response.headers);
 						if (
 							limit.spent &&
+							ROTATABLE_RESOURCES.has(limit.resource) &&
 							this.deps.exhaustToken &&
 							rotations < MAX_TOKEN_ROTATIONS &&
 							!exhaustedTokens.has(token)
@@ -995,7 +1000,7 @@ export class GitHubReader {
 				exhaustedTokens.add(used);
 				const resetAt = limit.reset === undefined ? undefined : limit.reset - this.#clockOffset;
 				this.deps.exhaustToken(used, {
-					resource: limit.resource === "API" ? "graphql" : limit.resource,
+					resource: "graphql",
 					resetAt,
 				});
 				let next: string | undefined;

@@ -1,6 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { githubApp } from "@kixel-ai/quest-protocol/github-app";
+import { github } from "../src/shared/github";
 import { AllAppsExhaustedError, parseReadApps, readTokenPool } from "../src/shared/read-token-pool";
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -50,13 +51,30 @@ describe("readTokenPool", () => {
 		};
 	}
 
-	test("round-robins across healthy Apps, discovers extra installations, and fails over per installation on exhaustion", async () => {
+	test("round-robins across healthy Apps, confirms exhaustion via /rate_limit, and fails over per installation", async () => {
 		let clock = NOW;
-		const counts = { app1: 0, app2: 0, app3: 0, lookups2: 0, lookups3: 0 };
+		const counts = { app1: 0, app2: 0, app3: 0, lookups2: 0, rateLimitProbes: 0 };
+		const spentTokens = new Map<string, { coreRemaining: number; graphqlRemaining: number; resetSec: number }>();
+
+		const rateLimitAnswer = (init?: RequestInit) => {
+			counts.rateLimitProbes++;
+			const bearer = new Headers(init?.headers).get("authorization")!.slice("Bearer ".length);
+			const state = spentTokens.get(bearer);
+			return Response.json({
+				resources: {
+					core: { remaining: state?.coreRemaining ?? 5000, reset: state?.resetSec ?? Math.floor(clock / 1000) + 3600 },
+					graphql: {
+						remaining: state?.graphqlRemaining ?? 5000,
+						reset: state?.resetSec ?? Math.floor(clock / 1000) + 3600,
+					},
+				},
+			});
+		};
 
 		const app1 = await makeApp(
 			100,
-			(path) => {
+			(path, init) => {
+				if (path === "/rate_limit") return rateLimitAnswer(init);
 				if (path === "/app/installations/10/access_tokens") {
 					counts.app1++;
 					return Response.json({
@@ -76,10 +94,10 @@ describe("readTokenPool", () => {
 			() => clock,
 		);
 
-		// App 2 covers all moq-dev repos via repository_selection: "all", and selected repos on kixel-ai.
 		const app2 = await makeApp(
 			200,
-			(path) => {
+			(path, init) => {
+				if (path === "/rate_limit") return rateLimitAnswer(init);
 				if (path === "/app/installations") {
 					counts.lookups2++;
 					return Response.json([
@@ -110,14 +128,10 @@ describe("readTokenPool", () => {
 			() => clock,
 		);
 
-		// App 3 is not installed on moq-dev at all (skipped cleanly).
 		const app3 = await makeApp(
 			300,
 			(path) => {
-				if (path === "/app/installations") {
-					counts.lookups3++;
-					return Response.json([]);
-				}
+				if (path === "/app/installations") return Response.json([]);
 				throw new Error(`unexpected app3 ${path}`);
 			},
 			() => clock,
@@ -125,7 +139,7 @@ describe("readTokenPool", () => {
 
 		const pool = readTokenPool([{ ...app1, primary: true }, app2, app3]);
 
-		// Round-robin alternates between App 1 and App 2 (skipping App 3 which does not cover moq-dev).
+		// Round-robin alternates evenly between App 1 and App 2 even when App 3 does not cover moq-dev.
 		const first = await pool.readToken(10, 1, clock, undefined, { repositoryName: "moq-dev/moq" });
 		const second = await pool.readToken(10, 1, clock, undefined, { repositoryName: "moq-dev/moq" });
 		const third = await pool.readToken(10, 1, clock, undefined, { repositoryName: "moq-dev/moq" });
@@ -136,90 +150,166 @@ describe("readTokenPool", () => {
 			"a1_moq_1",
 			"a2_moq_1",
 		]);
-		// Each App minted once and cached its token.
 		expect(counts.app1).toBe(1);
 		expect(counts.app2).toBe(1);
-		// App 2 resolved moq-dev via /app/installations (all) with zero per-repo lookups.
 		expect(counts.lookups2).toBe(1);
 
-		// A forged digest (never minted by this pool) does not cool down any installation.
-		const afterForge = await pool.readToken(10, 1, clock, undefined, {
+		// A false/spoofed exhaustion claim for a healthy minted token does NOT cool down the installation or waste a mint.
+		const spoofed = await pool.readToken(10, 1, clock, undefined, {
 			repositoryName: "moq-dev/moq",
-			exhausted: [sha256("forged")],
-			resetAt: clock + 30 * 60_000,
+			exhausted: [sha256("a1_moq_1")],
 		});
-		expect(afterForge.token).toBe("a1_moq_1");
+		expect(spoofed.token).toBe("a1_moq_1");
+		expect(counts.rateLimitProbes).toBe(1);
+		expect(counts.app1).toBe(1);
+		// Round-robin continues cleanly across both healthy Apps.
+		const nextTwo = [
+			(await pool.readToken(10, 1, clock, undefined, { repositoryName: "moq-dev/moq" })).token,
+			(await pool.readToken(10, 1, clock, undefined, { repositoryName: "moq-dev/moq" })).token,
+		];
+		expect(nextTwo).toEqual(["a2_moq_1", "a1_moq_1"]);
 
-		// Exhausting App 1 on moq-dev/moq cools down App 1 across ALL moq-dev repos (same installation 10),
-		// routing both moq-dev/moq and moq-dev/hang.live to App 2, while leaving App 1 active on kixel-ai (installation 11).
+		// When GitHub's /rate_limit confirms App 1's moq-dev graphql bucket is 0, a digest from another repository is
+		// ignored, while the matching repository confirms exhaustion and cools App 1 down across all moq-dev repos,
+		// keeping App 1 active on kixel-ai (installation 11).
 		const reset1 = clock + 20 * 60_000;
+		spentTokens.set("a1_moq_1", { coreRemaining: 4800, graphqlRemaining: 0, resetSec: Math.floor(reset1 / 1000) });
+		await pool.readToken(10, 2, clock, undefined, {
+			repositoryName: "moq-dev/hang.live",
+			exhausted: [sha256("a1_moq_1")],
+		});
+		expect(counts.rateLimitProbes).toBe(1);
 		const failover = await pool.readToken(10, 1, clock, undefined, {
 			repositoryName: "moq-dev/moq",
 			exhausted: [sha256("a1_moq_1")],
-			resetAt: reset1,
 		});
 		expect(failover.token).toBe("a2_moq_1");
 		const otherMoqRepo = await pool.readToken(10, 2, clock, undefined, { repositoryName: "moq-dev/hang.live" });
 		expect(otherMoqRepo.token).toBe("a2_moq_2");
 		const kixelRepo = await pool.readToken(11, 3, clock, undefined, { repositoryName: "kixel-ai/quest" });
-		expect(kixelRepo.token).toBe("a1_kix_2");
+		expect(kixelRepo.token).toBe("a1_kix_3");
 
-		// Exhausting App 2 on moq-dev as well throws AllAppsExhaustedError with the earliest reset time (reset1).
+		// Once App 2's moq-dev bucket is also confirmed spent, AllAppsExhaustedError carries the earliest reset (reset1).
 		const reset2 = clock + 35 * 60_000;
+		spentTokens.set("a2_moq_1", { coreRemaining: 0, graphqlRemaining: 5000, resetSec: Math.floor(reset2 / 1000) });
 		await expect(
 			pool.readToken(10, 1, clock, undefined, {
 				repositoryName: "moq-dev/moq",
 				exhausted: [sha256("a1_moq_1"), sha256("a2_moq_1")],
-				resetAt: reset2,
 			}),
 		).rejects.toMatchObject({ resetAt: reset1 });
 
-		// Once reset1 passes, App 1 becomes eligible again and mints a fresh token (its old cached one was evicted).
+		// Once reset1 passes, App 1 recovers and mints a fresh token.
 		clock = reset1;
 		const recovered = await pool.readToken(10, 1, clock, undefined, { repositoryName: "moq-dev/moq" });
-		expect(recovered.token).toBe("a1_moq_3");
+		expect(recovered.token).toBe("a1_moq_4");
 	});
 
-	test("falls back to next App if an extra App returns 422 on mint for a selected repository", async () => {
+	test("prefers transient mint errors over AllAppsExhaustedError and logs misconfigured extra Apps", async () => {
 		const clock = NOW;
-		const app1 = await makeApp(
-			100,
-			() => Response.json({ token: "primary_ok", expires_at: new Date(clock + 3_600_000).toISOString() }),
-			() => clock,
-		);
-		const app2 = await makeApp(
-			200,
-			(path) => {
-				if (path === "/app/installations")
-					return Response.json([{ id: 20, account: { login: "moq-dev" }, repository_selection: "all" }]);
-				return Response.json({ message: "not installed" }, { status: 422 });
-			},
-			() => clock,
-		);
-		const pool = readTokenPool([{ ...app1, primary: true }, app2]);
-		// First request hits app1, second starts at app2 -> 422 -> falls through to app1 seamlessly.
-		expect((await pool.readToken(10, 1, clock, undefined, { repositoryName: "moq-dev/moq" })).token).toBe("primary_ok");
-		expect((await pool.readToken(10, 1, clock, undefined, { repositoryName: "moq-dev/moq" })).token).toBe("primary_ok");
+		const errors = spyOn(console, "error").mockImplementation(() => {});
+		try {
+			const resetSec = Math.floor((clock + 40 * 60_000) / 1000);
+			let app1Fail = false;
+			const app1 = await makeApp(
+				100,
+				(path) => {
+					if (path === "/rate_limit")
+						return Response.json({
+							resources: { core: { remaining: 5000, reset: resetSec }, graphql: { remaining: 5000, reset: resetSec } },
+						});
+					if (app1Fail) return new Response("bad gateway", { status: 502 });
+					return Response.json({ token: "a1_ok", expires_at: new Date(clock + 3_600_000).toISOString() });
+				},
+				() => clock,
+			);
+			const app2 = await makeApp(
+				200,
+				(path) => {
+					if (path === "/app/installations")
+						return Response.json([{ id: 20, account: { login: "moq-dev" }, repository_selection: "all" }]);
+					if (path === "/rate_limit")
+						return Response.json({
+							resources: { core: { remaining: 0, reset: resetSec }, graphql: { remaining: 5000, reset: resetSec } },
+						});
+					return Response.json({ token: "a2_spent", expires_at: new Date(clock + 3_600_000).toISOString() });
+				},
+				() => clock,
+			);
+
+			const pool = readTokenPool([{ ...app1, primary: true }, app2]);
+			expect((await pool.readToken(10, 1, clock, undefined, { repositoryName: "moq-dev/moq" })).token).toBe("a1_ok");
+			expect((await pool.readToken(10, 1, clock, undefined, { repositoryName: "moq-dev/moq" })).token).toBe("a2_spent");
+
+			// Confirm App 2 is spent while App 1 hits a transient 502: must throw 502 (not AllAppsExhaustedError).
+			app1Fail = true;
+			const err = await pool
+				.readToken(10, 1, clock, sha256("a1_ok"), {
+					repositoryName: "moq-dev/moq",
+					exhausted: [sha256("a2_spent")],
+				})
+				.catch((e: unknown) => e);
+			expect(err).not.toBeInstanceOf(AllAppsExhaustedError);
+			expect(String(err)).toContain("HTTP 502");
+			expect(errors).toHaveBeenCalled();
+		} finally {
+			errors.mockRestore();
+		}
 	});
 
-	test("clamps excessive client-reported resetAt to 65 minutes", async () => {
-		let clock = NOW;
-		const app1 = await makeApp(
-			100,
-			() => Response.json({ token: "a1", expires_at: new Date(clock + 3_600_000).toISOString() }),
-			() => clock,
-		);
-		const pool = readTokenPool([{ ...app1, primary: true }]);
-		await pool.readToken(10, 1, clock);
-		const error = await pool
-			.readToken(10, 1, clock, undefined, {
-				exhausted: [sha256("a1")],
-				resetAt: clock + 24 * 60 * 60_000,
-			})
-			.catch((e: unknown) => e);
-		expect(error).toBeInstanceOf(AllAppsExhaustedError);
-		expect((error as AllAppsExhaustedError).resetAt).toBe(clock + 65 * 60_000);
-		clock += 65 * 60_000;
-		expect((await pool.readToken(10, 1, clock)).token).toBe("a1");
+	test("canPush fails over to an extra covering App when the primary App's core REST quota is exhausted", async () => {
+		const now = NOW;
+		const resetSec = Math.floor((now + 25 * 60_000) / 1000);
+		const seenPushTokens: string[] = [];
+		const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (
+			input: string | URL | Request,
+			init?: RequestInit,
+		) => {
+			const path = new URL(String(input)).pathname;
+			const auth = new Headers(init?.headers).get("authorization") ?? "";
+			if (path === "/app/installations") {
+				return Response.json([{ id: 20, account: { login: "moq-dev" }, repository_selection: "all" }]);
+			}
+			if (path === "/app/installations/10/access_tokens") {
+				return Response.json({ token: "ghs_primary", expires_at: new Date(now + 3_600_000).toISOString() });
+			}
+			if (path === "/app/installations/20/access_tokens") {
+				return Response.json({ token: "ghs_backup", expires_at: new Date(now + 3_600_000).toISOString() });
+			}
+			if (path === "/user/432854") {
+				seenPushTokens.push(auth);
+				if (auth === "Bearer ghs_primary") {
+					return Response.json(
+						{ message: "API rate limit exceeded" },
+						{ status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(resetSec) } },
+					);
+				}
+				return Response.json({ id: 432854, login: "kixelated" });
+			}
+			if (path === "/repositories/7/collaborators/kixelated/permission") {
+				seenPushTokens.push(auth);
+				return Response.json({ permission: "admin", user: { id: 432854 } });
+			}
+			throw new Error(`unexpected ${path}`);
+		}) as typeof fetch);
+
+		try {
+			const gh = await github(100, pem(), async () => {}, { readApps: [{ id: 200, pem: pem() }] });
+			const allowed = await gh.canPush({
+				installation: 10,
+				repository: 7,
+				repositoryName: "moq-dev/moq",
+				sender: 432854,
+				fresh: true,
+				now,
+			});
+			expect(allowed).toBe(true);
+			expect(seenPushTokens).toEqual(["Bearer ghs_primary", "Bearer ghs_backup", "Bearer ghs_backup"]);
+			// Primary installation was marked exhausted by the 403, so readToken now hands out backup directly.
+			const minted = await gh.readToken(10, 7, now, undefined, { repositoryName: "moq-dev/moq" });
+			expect(minted.token).toBe("ghs_backup");
+		} finally {
+			fetchSpy.mockRestore();
+		}
 	});
 });

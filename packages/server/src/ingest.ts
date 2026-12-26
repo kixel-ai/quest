@@ -24,7 +24,6 @@ import {
 	GITHUB_READ_TOKEN_EXHAUSTED,
 	GITHUB_READ_TOKEN_EXHAUSTED_MAX,
 	GITHUB_READ_TOKEN_REJECTED,
-	GITHUB_READ_TOKEN_RESET_AT,
 } from "@kixel-ai/quest-protocol/ingest/github-token";
 import type { HoldUpload } from "@kixel-ai/quest-protocol/ingest/holds";
 import { PR_STATE, parsePrStateRequest } from "@kixel-ai/quest-protocol/pr-state";
@@ -278,29 +277,19 @@ async function githubReadToken(request: Request, config: IngestConfig) {
 				`expected \`exhausted\` as 1 to ${GITHUB_READ_TOKEN_EXHAUSTED_MAX} comma-separated lowercase hex SHA-256 digests`,
 			);
 	}
-	const resetAtParam = params.get(GITHUB_READ_TOKEN_RESET_AT);
-	let resetAt: number | undefined;
-	if (resetAtParam !== null) {
-		if (exhausted === undefined) return refuse(400, "`resetAt` requires `exhausted`");
-		const parsedReset = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(resetAtParam)
-			? Date.parse(resetAtParam)
-			: Number.NaN;
-		if (!Number.isFinite(parsedReset)) return refuse(400, "expected `resetAt` as an ISO-8601 timestamp");
-		resetAt = parsedReset;
-	}
 	if (!REPOSITORY_NAME.test(name)) return refuse(400, "expected a repository as owner/repo");
+	const lowerName = name.toLowerCase();
 	const uncovered = () => refuse(404, `repository ${name} is not one this token reads`);
-	if (scope && !scope.has(name.toLowerCase())) return uncovered();
-	const admitted = (await repositories(config.db)).get(name.toLowerCase());
+	if (scope && !scope.has(lowerName)) return uncovered();
+	const admitted = (await repositories(config.db)).get(lowerName);
 	if (!admitted) return uncovered();
 	if (!config.readToken) return refuse(503, "GitHub App unavailable");
-	const refused = await writerAccess(poster, admitted, config);
+	const refused = await writerAccess(poster, admitted, config, lowerName);
 	if (refused) return refused.status === 403 ? uncovered() : refused;
 	try {
 		const minted = await config.readToken(admitted.installation, admitted.repository_id, config.now(), rejected, {
-			repositoryName: name.toLowerCase(),
+			repositoryName: lowerName,
 			...(exhausted === undefined ? {} : { exhausted }),
-			...(resetAt === undefined ? {} : { resetAt }),
 		});
 		return json(
 			200,
