@@ -46,6 +46,7 @@ test.each([
 	'moq_token_cli: "token": "PRIVATE"',
 	"tokens: { github: 'PRIVATE' }",
 	'"tokens": [\n  "one",\n  "PRIVATE"\n]',
+	'"tokens":\n  ["PRIVATE"]',
 	'moq_token_cli: auth.tokens=[\n  {"nested": ["escaped \\" ]", "PRIVATE"]}\n]',
 	"token=[prefix]PRIVATE",
 	"token=PRIVATE_SECRET==",
@@ -70,6 +71,7 @@ test.each([
 	"BWS_ACCESS_TOKEN=PRIVATE",
 	"CLOUDFLARE_API_TOKEN=PRIVATE",
 	"ghp_PRIVATE",
+	"ghs_123_eyJabc.abc.PRIVATE",
 	"github_pat_PRIVATE",
 	"g\x1b[31mhs_PRIVATE",
 	"bws_PRIVATE",
@@ -126,6 +128,10 @@ test.each([
 		"…\\a.cpp(12): error C1083: Cannot open include file",
 	],
 	["C:/work/a.ts:3:7 - error", "…\\a.ts:3:7 - error"],
+	['tokens: ["Bearer PRIVATE"]\nerror: connection refused', "tokens: [redacted]\nerror: connection refused"],
+	['tokens: [\n  "PRIVATE"\nerror: connection refused', "tokens: [redacted]\nerror: connection refused"],
+	["password: |\n  PRIVATE\nerror: connection refused", "password: [redacted]\nerror: connection refused"],
+	["password:\n  PRIVATE\nerror: connection refused", "password:[redacted]\nerror: connection refused"],
 ])("keeps the explanation in %s", (raw, shown) => {
 	expect(redactCiText(raw, false)).toBe(shown);
 	expect(redactCiText(shown, false)).toBe(shown);

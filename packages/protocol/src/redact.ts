@@ -1,7 +1,7 @@
 // biome-ignore-all lint/suspicious/noControlCharactersInRegex: handle ANSI terminal control sequences
 /** GitHub tokens in generator, queue and fleet output. */
 export function redactTokens(text: string): string {
-	return text.replace(/(?:gh[oprsu]_|github_pat_)[A-Za-z0-9_]+/g, "[redacted token]");
+	return text.replace(/(?:gh[oprsu]_|github_pat_)[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*/g, "[redacted token]");
 }
 
 /** An absolute path, also as a file URL or after a flag, but no part of a URL or relative path. */
@@ -33,7 +33,7 @@ export const SGR = /\x1b\[([0-9;]*)m/g;
 // Scan each hyphenated identifier once for a sensitive name, including scoped suffixes like SIGNING_KEY_PRIVATE.
 // A separate lookahead keeps repeated keywords in a long identifier from rescanning all possible suffixes.
 const FIELD = String.raw`(?=[\w-]*(?:token|password|passwd|pwd|passphrase|secret|[_-]key|(?:api|access|private|secret|signing)key|access[_-]?signature|x-amz-(?:credential|signature))s?(?:[_-]|(?![\w-])))[\w-]+`;
-const ASSIGNMENT = String.raw`${FIELD}(?:\\?["'])?[ \t]*(?::=|=>|==|:(?!:)|=)[ \t]*`;
+const ASSIGNMENT = String.raw`${FIELD}(?:\\?["'])?[ \t]*(?::=|=>|==|:(?!:)|=)[ \t]*(?:(?:(?:\r?\n)[ \t]*)+(?=[\[{"']))?`;
 // Only a flag's value may follow a bare space: prose such as "unexpected token '}'" explains a failure.
 const OPTION = String.raw`--?${FIELD}(?:\\?["'][ \t]*,[ \t]*|(?:\\?["'])?[ \t]+)`;
 
@@ -56,7 +56,37 @@ function containerEnd(text: string, start: number): number {
 		else if (char === "[" || char === "{") depth++;
 		else if ((char === "]" || char === "}") && --depth === 0) return i + 1;
 	}
-	return text.length;
+	return indentedBlockEnd(text, start);
+}
+
+/** Bound an incomplete multiline value to its line and any continuation lines. */
+function indentedBlockEnd(text: string, start: number): number {
+	const lineStart = text.lastIndexOf("\n", start - 1) + 1;
+	const prefix = text.slice(lineStart, start);
+	const baseIndent = /^[ \t]*/.exec(prefix)?.[0].length ?? 0;
+	const firstEnd = text.indexOf("\n", start);
+	if (firstEnd < 0) return text.length;
+	let cursor = firstEnd + 1;
+	let end = firstEnd;
+	let included = false;
+	while (cursor < text.length) {
+		const lineEnd = text.indexOf("\n", cursor);
+		const next = lineEnd < 0 ? text.length : lineEnd;
+		const line = text.slice(cursor, next);
+		if (!line.trim()) {
+			if (included) end = next;
+			if (lineEnd < 0) break;
+			cursor = lineEnd + 1;
+			continue;
+		}
+		const indent = /^[ \t]*/.exec(line)?.[0].length ?? 0;
+		if (indent <= baseIndent) break;
+		included = true;
+		end = next;
+		if (lineEnd < 0) break;
+		cursor = lineEnd + 1;
+	}
+	return included ? end : firstEnd;
 }
 
 function redactFields(text: string): string {
@@ -79,6 +109,13 @@ function redactFields(text: string): string {
 				value.lastIndex = next;
 				if (value.test(text)) next = value.lastIndex;
 			}
+		} else if ((text[start] === "|" || text[start] === ">") && /^[|>][+-]?(?:\r?\n|$)/.test(text.slice(start))) {
+			next = indentedBlockEnd(text, start);
+			fields.lastIndex = next;
+		} else if (text[start] === "\r" || text[start] === "\n") {
+			next = indentedBlockEnd(text, start);
+			if (next === start) continue;
+			fields.lastIndex = next;
 		} else {
 			if (start < end) continue;
 			value.lastIndex = start;
@@ -101,8 +138,11 @@ function redactCredentials(text: string): string {
 				/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|$)/g,
 				"[private key]",
 			)
-			.replace(/\b((?:bearer|basic)[ \t]+)\S+/gi, "$1[redacted]")
-			.replace(/\b((?:authorization|cookie|set-cookie)["']?[ \t]*[:=])[^\n]*/gi, "$1 [redacted]")
+			.replace(/\b((?:bearer|basic)[ \t]+)[^ \t\r\n"'`,\]}>)]+/gi, "$1[redacted]")
+			.replace(
+				/\b((?:authorization|cookie|set-cookie)["']?[ \t]*[:=][ \t]*)(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[^\n,\]}]+)/gi,
+				"$1[redacted]",
+			)
 			// A netrc entry, whose tokens may have no recognizable prefix.
 			.replace(/\b(login\s+\S+\s+password\s+)\S+/gi, "$1[redacted]"),
 	);
