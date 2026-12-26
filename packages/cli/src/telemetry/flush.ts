@@ -10,7 +10,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { flushHolds } from "../pr/hold-owners";
 import { flushReviews } from "../review/queue";
 import { discoveryEnv } from "../sys/git";
-import { questExecutable } from "../sys/program";
+import { commandEnvironment, questExecutable } from "../sys/program";
 import { saveText } from "../sys/state-io";
 import { runawaySessionSignal } from "./health";
 import { hostLogsPass } from "./host-logs";
@@ -204,10 +204,15 @@ function pendingRoots(env: NodeJS.ProcessEnv): string[] {
 	return [...roots];
 }
 
+function maintenanceEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+	const hasPath = Object.entries(env).some(([name, value]) => name.toUpperCase() === "PATH" && value !== undefined);
+	return discoveryEnv(hasPath ? env : { ...commandEnvironment(), ...env });
+}
+
 function repositoryMain(root: string, env: NodeJS.ProcessEnv): string {
 	const result = spawnSync("git", ["-C", root, "rev-parse", "--git-common-dir"], {
 		encoding: "utf8",
-		env: discoveryEnv(env),
+		env: maintenanceEnv(env),
 	});
 	if (result.error || result.status !== 0)
 		throw new Error(
@@ -218,7 +223,7 @@ function repositoryMain(root: string, env: NodeJS.ProcessEnv): string {
 }
 
 function maintain(main: string, baseEnv: NodeJS.ProcessEnv): boolean {
-	const env = discoveryEnv(baseEnv);
+	const env = maintenanceEnv(baseEnv);
 	const prune = spawnSync("git", ["-C", main, "worktree", "prune", "--expire", "3.months.ago"], {
 		encoding: "utf8",
 		env,

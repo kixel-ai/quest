@@ -1392,6 +1392,32 @@ test("repository maintenance runs once daily and keeps the shared checkout", () 
 	expect(existsSync(linked)).toBe(true);
 });
 
+test("repository maintenance inherits PATH when omitted and respects an explicit PATH", () => {
+	const env = home();
+	const root = checkout();
+	const seen: Array<string | undefined> = [];
+	const spawn = spyOn(childProcess, "spawnSync").mockImplementation(((
+		_command: string,
+		_args?: readonly string[],
+		options?: { env?: NodeJS.ProcessEnv },
+	) => {
+		seen.push(options?.env?.PATH);
+		return { pid: 0, output: [null, ".git\n", ""], stdout: ".git\n", stderr: "", status: 0, signal: null };
+	}) as unknown as typeof childProcess.spawnSync);
+	try {
+		maintainRepositories(env, [root], Date.parse("2026-11-06T12:00:00Z"));
+		expect(seen.length).toBeGreaterThan(0);
+		expect(seen.every((path) => typeof path === "string" && path.length > 0)).toBe(true);
+
+		seen.length = 0;
+		maintainRepositories({ ...env, PATH: "" }, [root], Date.parse("2026-11-07T12:00:00Z"));
+		expect(seen.length).toBeGreaterThan(0);
+		expect(seen.every((path) => path === "")).toBe(true);
+	} finally {
+		spawn.mockRestore();
+	}
+});
+
 test("a failing group never keeps the flush alive: the next trigger after its backoff retries it", async () => {
 	const env = home();
 	const root = checkout();
