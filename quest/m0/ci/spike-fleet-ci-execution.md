@@ -35,7 +35,42 @@ Implementation guidance:
 3. **Deliverable:**
    - Commit the measured report and protocol spec adjustments into [fleet-ci-scheduler-and-workers.md](/quest/m0/ci/fleet-ci-scheduler-and-workers.md) (deleting the spike quest once merged, keeping any reusable protocol types only if clean and tested, never merging half-baked daemon code).
 
+### Remaining proofs before closing
+
+- [ ] Obtain a scoped GitHub App credential with `checks:write`, publish a
+  Check Run on the pushed `head_sha`, and verify candidate-ref ordering and
+  required-check behavior.
+- [ ] Repair producer-before-consumer artifact publication, then verify ARMv7
+  lease expiry requeues the same immutable job after a worker crash.
+- [ ] Profile the production-shaped planner until the `moq` path-filter p95 is
+  below 10 ms.
+- [ ] Repeat the macOS worker run with a sandbox that permits Quest cleanup.
+- [ ] Measure dispatch, checkout, warm execution, and worker cache-hit latency
+  for `kixel-ai/quest` and one multi-arch Rust consumer against the current
+  GitHub Actions baseline.
+- [ ] Complete real native `linux/x86_64` and `windows/x86_64` worker runs in
+  the five-platform matrix.
+- [ ] Prove a worker crash and clean lease re-lease, including temp-directory
+  teardown.
+- [ ] Run the credential-leak probe and inspect a real redacted Check Run
+  excerpt under GitHub's size limit.
+- [ ] Measure native ARMv7 compile time against the cross-compiled artifact
+  handoff.
+
 ## Related
 
 - [Ship central fleet CI scheduler and pull-based workers](/quest/m0/ci/fleet-ci-scheduler-and-workers.md) - gated on this spike's measurements and protocol refinements
 - [Add R2 CI log storage, redaction, and kixel.quest log viewer](/quest/m0/ci/ci-log-storage-and-viewer.md) - builds production log storage in parallel
+
+## Waiting
+
+- Maintainer (action): Provide a scoped GitHub App credential with `checks:write`
+  and rerun the candidate Check Run on the pushed `head_sha`. The current
+  informational publication was rejected with HTTP 403, so Check Run ordering
+  and required-check behavior remain unproven.
+- Maintainer (action): Provide a macOS worker sandbox that permits Quest's
+  cleanup process probe or an equivalent supported cleanup path. The current
+  run failed at `/bin/ps` with `EPERM` after the tests started.
+
+The spike quest stays open until every remaining proof above is complete and
+the report records a production go/no-go decision.
