@@ -8,7 +8,9 @@ import { join } from "node:path";
 import {
 	broken as brokenIn,
 	CHECKED_CONTEXT,
+	callSyntax,
 	GLOBAL_INSTALL,
+	POWERSHELL_USER_ASKED,
 	pinPush,
 	RULES,
 	type ToolCall,
@@ -490,4 +492,110 @@ test("a command substitution's commands are checked, and quoted text runs nothin
 
 test("Antigravity's shell is checked as Claude Code's", () => {
 	expect(broken({ tool: "run_command", input: { CommandLine: "git rebase main" } })).toEqual([DENIED_REWRITE]);
+});
+
+/** What `command` breaks in PowerShell, its override hints as a POSIX shell's, so one expectation serves both. */
+const powershell = (command: string, cwd = outside) =>
+	brokenIn({ tool: "PowerShell", input: { command } }, cwd).map((rule) =>
+		rule.replace(POWERSHELL_USER_ASKED, USER_ASKED),
+	);
+
+test("PowerShell is Claude Code's tool of that name and Codex's shell on native Windows alone", () => {
+	expect(callSyntax("PowerShell", false, "linux")).toBe("powershell");
+	expect(callSyntax("Bash", false, "win32")).toBe("posix");
+	expect(callSyntax("run_command", false, "win32")).toBe("posix");
+	expect(callSyntax("Bash", true, "win32")).toBe("powershell");
+	expect(callSyntax("Bash", true, "darwin")).toBe("posix");
+});
+
+test.each<[string, string]>([
+	["git push origin feature", RULES.refspec],
+	["git push --no-verify origin a:a\r\nls\r\n", askable(RULES.noVerify)],
+	["GIT.EXE rebase main", DENIED_REWRITE],
+	["Git rebase main", DENIED_REWRITE],
+	["& 'C:\\Program Files\\Git\\cmd\\git.exe' push -f origin a:a", DENIED_REWRITE],
+	["$out = git push -f origin a:a 2>&1", DENIED_REWRITE],
+	["if ($?) {git rebase main}", DENIED_REWRITE],
+	["git commit -m @'\ndon't\n'@; git rebase main", DENIED_REWRITE],
+	["bash -c 'git rebase main'", DENIED_REWRITE],
+	["git push origin HEAD:main", askable(RULES.base)],
+	["git clone https://example.com/a.git $env:TEMP\\a", askable(RULES.tempClone)],
+	[`git clone https://example.com/a.git \${env:TEMP}\\a`, askable(RULES.tempClone)],
+	["cd $env:TEMP; git clone https://example.com/a.git", askable(RULES.tempClone)],
+	["Set-Location -Path $env:TEMP\r\ngit clone https://example.com/a.git", askable(RULES.tempClone)],
+	["npm.cmd i -g typescript", askable(GLOBAL_INSTALL.other)],
+])("PowerShell breaks the rule Bash would, unless the user asked: %j", (command, rule) => {
+	expect(powershell(command)).toEqual([rule]);
+});
+
+test.each([
+	"git push origin refs/heads/a:refs/heads/a",
+	"git commit -m 'don''t git rebase' ; git status",
+	"git commit -m @'\ngit rebase main; git push\n'@",
+	"<# git rebase main #> git status # git rebase main",
+	"$tool = 'pkill'",
+])("PowerShell runs nothing a rule covers: %j", (command) => {
+	expect(powershell(command)).toEqual([]);
+});
+
+test("PowerShell attests that the user asked for the one command right after the statement", () => {
+	const rebase = "git rebase main";
+	for (const command of [
+		`${POWERSHELL_USER_ASKED} ${rebase}`,
+		`$env:QUEST_USER_ASKED='1'; ${rebase}`,
+		`$env:QUEST_USER_ASKED = "1"\r\n${rebase}\r\n`,
+		`$Env:quest_user_asked=1;${rebase}`,
+		`cd C:\\a; ${POWERSHELL_USER_ASKED} ${rebase}`,
+		`${POWERSHELL_USER_ASKED} bash -c '${rebase}'`,
+		// The substitution runs first, but the statement is for the push.
+		`${POWERSHELL_USER_ASKED} git push -f origin "$(git branch --show-current):a"`,
+	])
+		expect([command, powershell(command)]).toEqual([command, []]);
+	for (const command of [
+		`${POWERSHELL_USER_ASKED} ${rebase}; ${rebase}`,
+		`${POWERSHELL_USER_ASKED} git fetch; ${rebase}`,
+		`${POWERSHELL_USER_ASKED} $env:OTHER = '1'; ${rebase}`,
+		`${POWERSHELL_USER_ASKED} git push origin "$(${rebase}):refs/heads/a"`,
+		`$env:QUEST_USER_ASKED = '0'; ${rebase}`,
+		`$env:QUEST_USER_ASKED = '1' + ''; ${rebase}`,
+		`Write-Output "${POWERSHELL_USER_ASKED}"; ${rebase}`,
+		// PowerShell runs a POSIX assignment prefix as a program.
+		`${USER_ASKED} ${rebase}`,
+	])
+		expect([command, powershell(command)]).toEqual([command, [DENIED_REWRITE]]);
+	expect(bash(`${POWERSHELL_USER_ASKED} ${rebase}`)).toEqual([DENIED_REWRITE]);
+});
+
+test("an assignment between a cd and its push keeps the directory the push runs in", () => {
+	const { dir } = repository("a", "trunk");
+	const command = (branch: string) => `cd '${dir}'; $env:GIT_TRACE = '0'; git push origin HEAD:${branch}`;
+	expect(powershell(command("trunk"))).toEqual([askable(RULES.base)]);
+	expect(powershell(command("main"))).toEqual([]);
+});
+
+test.each<[command: string, pinned: string | null]>([
+	["git push", "git push origin @"],
+	["Git.exe push -u origin HEAD\r\nls", "Git.exe push -u origin @\r\nls"],
+	["git push 2>&1 | Select-Object -Last 5", "git push origin @ 2>&1 | Select-Object -Last 5"],
+	["$env:QUEST_USER_ASKED='1'; git push; ls", "$env:QUEST_USER_ASKED='1'; git push origin @; ls"],
+	["$env:GIT_DIR='C:\\b'; git push", null],
+	["cd C:\\b; git push", null],
+	["$out = git push", null],
+	["git push `\r\n origin", null],
+])("PowerShell's leading push of the current branch gets its refspec: %j", (command, pinned) => {
+	const { dir } = repository("quest/a");
+	expect(pinPush(command, dir, "powershell")?.command ?? null).toBe(
+		pinned?.replace("@", "refs/heads/quest/a:refs/heads/quest/a") ?? null,
+	);
+	expect(powershell(command, dir)).toEqual(pinned === null ? [RULES.refspec] : []);
+});
+
+test("Bash reads a CRLF script's rules, pins its push in place, and follows quoted Windows paths", () => {
+	const { dir } = repository("a", "trunk");
+	const command = "git push -u origin HEAD\r\ngh pr view\r\n";
+	expect(pinPush(command, dir)?.command).toBe("git push -u origin refs/heads/a:refs/heads/a\r\ngh pr view\r\n");
+	expect(bash("git rebase\r\n")).toEqual([DENIED_REWRITE]);
+	expect(bash("git push origin a:a --no-verify\r\nls")).toEqual([askable(RULES.noVerify)]);
+	expect(bash("cat <<'EOF'\r\ngit rebase main\r\nEOF\r\ngit status\r\n")).toEqual([]);
+	expect(bash("git -C '\\tmp' clone https://example.com/a.git")).toEqual([askable(RULES.tempClone)]);
 });

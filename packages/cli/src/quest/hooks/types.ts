@@ -49,6 +49,8 @@ export interface HookDependencies {
 	env: NodeJS.ProcessEnv;
 	/** Whether Codex runs the hook (`quest hook --harness codex`). */
 	codex?: boolean;
+	/** The platform the harness runs on; this one when absent. */
+	platform?: NodeJS.Platform;
 	/** Start a records flush in the background once a stop queued a record; absent under test. */
 	flush?: () => void;
 }

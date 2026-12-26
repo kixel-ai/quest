@@ -1,13 +1,14 @@
 // Diagnosing why Codex skips Quest's hooks, from `hooks.json` and Codex's own `hooks/list`.
 
 import { expect, test } from "bun:test";
-import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
 import { main } from "../src/main";
-import { codexHooks, describe, type ListedHook } from "../src/quest/codex-hooks";
+import { codexHooks, describe, type ListedHook, listHooks } from "../src/quest/codex-hooks";
 import { CODEX_HOOK_COMMAND, CODEX_HOOKS } from "../src/quest/hooks/codex";
 import { setup } from "../src/quest/hooks/settings";
 import type { Target } from "../src/quest/hooks/types";
+import { which } from "../src/sys/program";
 import { tempDir } from "./fixture";
 
 const EVENTS: Record<string, string> = {
@@ -136,6 +137,83 @@ test("matching trusted or managed hashes are trusted, through a linked hooks.jso
 	const link = join(tempDir(), "hooks.json");
 	symlinkSync(target.path, link);
 	expect(await codexHooks({ ...target, path: link }, async () => hooks)).toEqual({ kind: "trusted", path: link });
+});
+
+test.if(process.platform === "win32")(
+	"a Windows path matches in another case, or with the prefix Rust's canonicalize adds",
+	async () => {
+		const { target } = installed();
+		for (const sourcePath of [`\\\\?\\${target.path}`, target.path.toUpperCase(), target.path.replaceAll("\\", "/")]) {
+			const hooks = listed(target.path).map((hook) => ({ ...hook, sourcePath }));
+			expect(await codexHooks(target, async () => hooks)).toEqual({ kind: "trusted", path: target.path });
+		}
+		const other = listed(`\\\\?\\${join(tempDir(), "hooks.json")}`);
+		expect((await codexHooks(target, async () => other)).kind).toBe("unknown");
+	},
+);
+
+/** A Codex whose `app-server` lists one hook, naming the arguments it got as its command. */
+const SERVER = `require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+	const { id, method, params } = JSON.parse(line);
+	if (id === undefined) return;
+	const hooks = [{ key: params.cwds?.[0], command: process.argv.slice(2).join(" ") }];
+	console.log(JSON.stringify({ id, result: method === "hooks/list" ? { data: [{ hooks }] } : {} }));
+});
+`;
+
+/** npm's cmd-shim output for a Node script. */
+const NPM_SHIM = String.raw`@ECHO off
+GOTO start
+:find_dp0
+SET dp0=%~dp0
+EXIT /b
+:start
+SETLOCAL
+CALL :find_dp0
+
+IF EXIST "%dp0%\node.exe" (
+  SET "_prog=%dp0%\node.exe"
+) ELSE (
+  SET "_prog=node"
+)
+
+endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & set PATHEXT=%PATHEXT:;.JS;=;% & "%_prog%"  "%dp0%\codex.cjs" %*
+`;
+
+test.if(process.platform === "win32").each([
+	["npm's shim", NPM_SHIM],
+	["another batch file", '@echo off\n"%NODE%" "%~dp0codex.cjs" %*\n'],
+])("Codex's hooks are listed through %s in a directory with a space", async (_, shim) => {
+	const bin = join(tempDir(), "a b");
+	mkdirSync(bin);
+	writeFileSync(join(bin, "codex.cjs"), SERVER);
+	writeFileSync(join(bin, "codex.cmd"), shim.replaceAll("\n", "\r\n"));
+	const node = which("node", process.env)!;
+	const env = { SystemRoot: process.env.SystemRoot, Path: [bin, dirname(node)].join(delimiter), NODE: node };
+	expect(await listHooks(env, "C:\\repo")).toEqual([{ key: "C:\\repo", command: "app-server" } as ListedHook]);
+});
+
+test("Codex's hooks are listed through a link to a shim that picks its tool by the name it runs under", async () => {
+	const [bin, shims] = [tempDir(), tempDir()];
+	const windows = process.platform === "win32";
+	writeFileSync(join(bin, "codex.cjs"), SERVER);
+	const shim = join(shims, windows ? "shim.cmd" : "shim");
+	const dispatch = windows
+		? '@if "%~n0"=="codex" "%NODE%" "%SERVER%" %*\r\n'
+		: '#!/bin/sh\ncase "$0" in */codex) exec "$NODE" "$SERVER" "$@" ;; esac\nexit 1\n';
+	writeFileSync(shim, dispatch, { mode: 0o755 });
+	symlinkSync(shim, join(bin, windows ? "codex.cmd" : "codex"));
+	const env = {
+		SystemRoot: process.env.SystemRoot,
+		PATH: bin,
+		NODE: which("node", process.env)!,
+		SERVER: join(bin, "codex.cjs"),
+	};
+	expect(await listHooks(env, "/repo")).toEqual([{ key: "/repo", command: "app-server" } as ListedHook]);
+});
+
+test("listing Codex's hooks without Codex on PATH says so", async () => {
+	await expect(listHooks({ PATH: tempDir() }, tempDir())).rejects.toThrow("codex is not on PATH");
 });
 
 test("trust is unknown, never trusted, when Codex cannot be asked or lists other hooks", async () => {

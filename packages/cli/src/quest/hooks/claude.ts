@@ -1,8 +1,9 @@
 // Claude Code's hooks and settings.
 
 import { join } from "node:path";
-import { simpleCommands } from "@kixel-ai/quest-core/command";
+import { type ShellSyntax, simpleCommands } from "@kixel-ai/quest-core/command";
 import { programName, questCommand, shellScript, unwrap } from "@kixel-ai/quest-core/wrappers";
+import { callSyntax } from "../rules";
 import { home, SESSION } from "./shared";
 import type { HookEntry, HookInput } from "./types";
 
@@ -26,7 +27,7 @@ export const CLAUDE_DELEGATE = "mcp__t3-code__delegate_task";
 export const CLAUDE_HOOKS: readonly HookEntry[] = [
 	{ event: "SessionStart", matcher: SESSION },
 	{ event: "SubagentStart" },
-	{ event: "PreToolUse", matcher: `Bash|AskUserQuestion|${CLAUDE_DELEGATE}` },
+	{ event: "PreToolUse", matcher: `Bash|PowerShell|AskUserQuestion|${CLAUDE_DELEGATE}` },
 	{ event: "Stop" },
 	{ event: "SubagentStop" },
 	{ event: "SessionEnd", settings: { timeout: SESSION_END_TIMEOUT } },
@@ -55,23 +56,25 @@ export function settingsPath(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 /**
- * Claude Bash inherits the parent ID. Give the hook's identity to each `quest records route` as an appended
- * `--claude-session`, so a Bash permission rule matching the command's prefix still matches it. A call inside a quoted
+ * Claude's shells inherit the parent ID. Give the hook's identity to each `quest records route` as an appended
+ * `--claude-session`, so a permission rule matching the command's prefix still matches it. A call inside a quoted
  * `sh -c` script has no offset in the command to append at, so it is denied.
  */
 export function claudeRoute(value: Partial<HookInput>) {
 	const input = value.tool_input;
 	const command = input?.command;
 	const session = value.agent_id || value.session_id;
-	if (value.tool_name !== "Bash" || !session || typeof command !== "string") return undefined;
-	const ends = routeCalls(command);
+	if (value.tool_name !== "Bash" && value.tool_name !== "PowerShell") return undefined;
+	if (!session || typeof command !== "string") return undefined;
+	const syntax = callSyntax(value.tool_name);
+	const ends = routeCalls(command, syntax);
 	if (!ends.length) return undefined;
 	if (ends.includes(null))
 		return {
 			permissionDecision: "deny",
 			permissionDecisionReason: `quest's hook cannot name this session to a \`quest records route\` inside an \`sh -c\` script. Run \`quest records route ...\` outside that script; pipelines, lists, and multiline commands are fine.`,
 		};
-	const argument = ` --claude-session '${session.replaceAll("'", "'\\''")}'`;
+	const argument = ` --claude-session '${session.replaceAll("'", syntax === "powershell" ? "''" : "'\\''")}'`;
 	// Last first, so each insertion leaves the earlier offsets valid.
 	const rewritten = (ends as number[])
 		.sort((a, b) => b - a)
@@ -80,12 +83,12 @@ export function claudeRoute(value: Partial<HookInput>) {
 }
 
 /** Where the arguments of each `quest records route` that `line` runs end, null for one in an `sh -c` script. */
-function routeCalls(line: string): (number | null)[] {
+function routeCalls(line: string, syntax: ShellSyntax): (number | null)[] {
 	const found: (number | null)[] = [];
-	for (const simple of simpleCommands(line)) {
+	for (const simple of simpleCommands(line, syntax)) {
 		const { argv } = unwrap(simple.argv);
 		const script = shellScript(argv);
-		if (script !== undefined) found.push(...routeCalls(script).map(() => null));
+		if (script !== undefined) found.push(...routeCalls(script, "posix").map(() => null));
 		if (programName(argv[0] ?? "") !== "quest") continue;
 		const end = argv.indexOf("--");
 		const options = end === -1 ? argv : argv.slice(0, end);

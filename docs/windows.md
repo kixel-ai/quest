@@ -86,6 +86,11 @@ Quest does not bundle or start an agent. Install the native tools separately:
   native PowerShell and Windows sandboxing. Follow its current device and
   enterprise-policy requirements.
 
+[Quest's hooks](agents.md#configure-your-agent) check PowerShell commands from
+both, as they do Bash's. They do not look inside `cmd /c`, `pwsh -Command`, or
+`Invoke-Expression`. Rerun `quest setup` after upgrading to cover Claude Code's
+`PowerShell` tool.
+
 The skills remain the same workflows. Claims and PR work need Git for Windows
 and the appropriate GitHub credentials, and repository builds need that project's
 own native toolchain, which its `quest.toml` can

@@ -4,7 +4,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
-import { type SimpleCommand, simpleCommands } from "@kixel-ai/quest-core/command";
+import { type ShellSyntax, type SimpleCommand, simpleCommands } from "@kixel-ai/quest-core/command";
 import { isReference, lines } from "@kixel-ai/quest-core/init";
 import { gateBoundary, programName, questCommand, shellScript, unwrap } from "@kixel-ai/quest-core/wrappers";
 import { GitError, git as runGit } from "../sys/git";
@@ -14,6 +14,16 @@ import { GitError, git as runGit } from "../sys/git";
  * push past its hook, global install, or clone into a temp directory.
  */
 export const USER_ASKED = "QUEST_USER_ASKED=1";
+
+/** The statement that attests the same in PowerShell, which has no assignment prefix, for the command right after it. */
+export const POWERSHELL_USER_ASKED = "$env:QUEST_USER_ASKED = '1';";
+
+/** How a command written in `syntax` attests that the user asked for it, as a denial tells the agent. */
+const askedPrefix = (syntax: ShellSyntax) => `\`${syntax === "powershell" ? POWERSHELL_USER_ASKED : USER_ASKED}\``;
+
+/** `RULES.ghJobLogs`, for a command written in `syntax`. */
+const ghJobLogsRule = (syntax: ShellSyntax) =>
+	`Fetching logs per job with \`gh run view --job\` (\`-j\`) and \`--log\` or \`--log-failed\` drains the shared GitHub REST quota. Download once with \`gh api repos/<owner>/<repo>/actions/runs/<id>/logs > run.zip\` and search locally, or use \`gh run view <run-id> --log-failed\`. Prefix with ${askedPrefix(syntax)} only if the user explicitly requested one job's log.`;
 
 const NO_GLOBAL_INSTALL =
 	"Never install packages globally with `apt`, `dnf`, `brew`, `npm -g`, `pip --user`, or `nix profile`.";
@@ -35,8 +45,7 @@ export const RULES = {
 	pkill:
 		"Stop a process you started by its PID or process group, never by name with `pkill` or `killall`: other agents share the host.",
 	load: "Never load the host's CPU to reproduce a flake, as with `stress-ng` or `stress`: other agents share it. Slow only the code under test instead, such as by pinning it to one core with `taskset` or injecting delays.",
-	ghJobLogs:
-		"Fetching logs per job with `gh run view --job` (`-j`) and `--log` or `--log-failed` drains the shared GitHub REST quota. Download once with `gh api repos/<owner>/<repo>/actions/runs/<id>/logs > run.zip` and search locally, or use `gh run view <run-id> --log-failed`. Prefix with `QUEST_USER_ASKED=1` only if the user explicitly requested one job's log.",
+	ghJobLogs: ghJobLogsRule("posix"),
 	ghBodyFile:
 		"`gh` reads `--body-file <path>` from that file and ignores stdin, so a here-document or `<` beside it is lost and whatever the file held is posted. Pass `--body-file -` to post stdin, or drop the redirection to post the file.",
 	globalInstall: `${NO_GLOBAL_INSTALL} With a \`flake.nix\`, use its dev shell, adding tools builds need, or \`nix shell nixpkgs#<tool>\` for a one-off; otherwise use the repository's local toolchain, or ask the user first.`,
@@ -202,26 +211,51 @@ function unrecommended(input: Record<string, unknown>): boolean {
 	});
 }
 
-/** The rules whose denial adds `ASKED`. */
+/** The rules whose denial adds `asked`. */
 const ASKABLE: ReadonlySet<Rule> = new Set<Rule>(["base", "rewrite", "noVerify", "globalInstall", "tempClone"]);
 
-/** The way through a denial, for a command the user asked for. */
-const ASKED = ` If the user asked for this in their own words, prefix the command with \`${USER_ASKED}\`.`;
+/** The way through a denial, for a command written in `syntax` that the user asked for. */
+const asked = (syntax: ShellSyntax) =>
+	` If the user asked for this in their own words, prefix the command with ${askedPrefix(syntax)}.`;
 
 /** A tool call as Claude Code, Codex, and Antigravity hand it to a `PreToolUse` hook. */
 export interface ToolCall {
 	tool: string;
 	input: Record<string, unknown>;
+	/** The shell its command line is written for, as `callSyntax` tells; the tool's own when absent. */
+	syntax?: ShellSyntax;
 }
 
-/** The command line a shell tool's `call` runs, and the directory it starts in, or null for any other call. */
-function shellCall({ tool, input }: ToolCall, cwd: string): { line: string; start: string } | null {
-	// Claude Code's and Codex's shell, and Antigravity's, whose arguments are capitalized.
-	const line = tool === "Bash" ? input.command : tool === "run_command" ? input.CommandLine : undefined;
+/**
+ * The shell a call of `tool` writes its command line for. Codex names its shell `Bash` on every platform, but runs
+ * PowerShell on native Windows.
+ */
+export function callSyntax(tool: string, codex = false, platform: NodeJS.Platform = process.platform): ShellSyntax {
+	return tool === "PowerShell" || (codex && platform === "win32") ? "powershell" : "posix";
+}
+
+/** A shell tool's command line, the shell it is written for, and the directory it starts in. */
+interface ShellCall {
+	line: string;
+	syntax: ShellSyntax;
+	start: string;
+}
+
+/** What a shell tool's `call` runs, or null for any other call. */
+function shellCall({ tool, input, syntax = callSyntax(tool) }: ToolCall, cwd: string): ShellCall | null {
+	// Claude Code's and Codex's shells, and Antigravity's, whose arguments are capitalized.
+	const line =
+		tool === "Bash" || tool === "PowerShell" ? input.command : tool === "run_command" ? input.CommandLine : undefined;
 	if (typeof line !== "string") return null;
 	// Antigravity's call can name a directory of its own.
-	return { line, start: resolve(cwd, typeof input.Cwd === "string" ? input.Cwd : "") };
+	return { line, syntax, start: resolve(cwd, typeof input.Cwd === "string" ? input.Cwd : "") };
 }
+
+/** The programs that change directory in each shell. */
+const CHANGES_DIRECTORY: Record<ShellSyntax, readonly string[]> = {
+	posix: ["cd"],
+	powershell: ["cd", "chdir", "sl", "set-location"],
+};
 
 /**
  * The root of the first checkout using Quest that `call`, made from a directory `cwd` outside any, enters or names with
@@ -232,7 +266,7 @@ export function reachedRoot(call: ToolCall, cwd: string): string | null {
 	const run = shellCall(call, cwd);
 	if (run === null || !/git|gh|quest/i.test(run.line)) return null;
 	const targets = { dirs: new Set([""]), runs: false };
-	collectTargets(run.line, "", targets);
+	collectTargets(run.line, run.syntax, "", targets);
 	if (!targets.runs) return null;
 	for (const dir of targets.dirs) {
 		const root = questRoot(locate(run.start, dir));
@@ -245,8 +279,8 @@ export function reachedRoot(call: ToolCall, cwd: string): string | null {
  * Add each directory `line`, run from `cwd`, enters or names to `targets`, and whether it runs `git`, `gh`, or `quest`.
  * A `cd` in a subshell also moves the commands after it, but every directory entered counts, so none is lost.
  */
-function collectTargets(line: string, cwd: string, targets: { dirs: Set<string>; runs: boolean }) {
-	for (const simple of simpleCommands(line)) {
+function collectTargets(line: string, syntax: ShellSyntax, cwd: string, targets: { dirs: Set<string>; runs: boolean }) {
+	for (const simple of simpleCommands(line, syntax)) {
 		const { argv } = unwrap(simple.argv, {
 			quest: (_, all) => {
 				targets.runs = true;
@@ -259,12 +293,12 @@ function collectTargets(line: string, cwd: string, targets: { dirs: Set<string>;
 		});
 		const script = shellScript(argv);
 		if (script !== undefined) {
-			collectTargets(script, cwd, targets);
+			collectTargets(script, "posix", cwd, targets);
 			continue;
 		}
 		const [name = "", ...args] = argv;
 		const program = programName(name);
-		if (program === "cd") {
+		if (CHANGES_DIRECTORY[syntax].includes(program)) {
 			// `cd -` and other options name no directory; a bare `cd` goes home.
 			cwd = within(cwd, args.find((arg) => !arg.startsWith("-")) ?? (args.length > 0 ? "." : "~"));
 			targets.dirs.add(cwd);
@@ -284,7 +318,7 @@ export function broken(call: ToolCall, cwd: string, reached?: string | null): st
 	const globalInstallDirs: string[] = [];
 	const run = shellCall(call, cwd);
 	const repo = reached ?? run?.start ?? cwd;
-	if (run !== null) shell(run.line, found, run.start, repo, undefined, "", globalInstallDirs);
+	if (run !== null) shell(run.line, run.syntax, found, run.start, repo, undefined, "", globalInstallDirs);
 	switch (call.tool) {
 		// Claude Code's question dialog, Codex's, and Antigravity's.
 		case "AskUserQuestion":
@@ -297,8 +331,10 @@ export function broken(call: ToolCall, cwd: string, reached?: string | null): st
 	return (Object.keys(RULES) as Rule[])
 		.filter((key) => found.has(key))
 		.map((key) => {
+			const syntax = run?.syntax ?? "posix";
+			if (key === "ghJobLogs") return ghJobLogsRule(syntax);
 			const rule = key === "globalInstall" ? globalInstall(globalInstallDirs) : RULES[key];
-			return ASKABLE.has(key) ? rule + ASKED : rule;
+			return ASKABLE.has(key) ? rule + asked(syntax) : rule;
 		});
 }
 
@@ -326,6 +362,7 @@ export function checkoutRoot(cwd: string): string {
  */
 function shell(
 	line: string,
+	syntax: ShellSyntax,
 	found: Set<Rule>,
 	start: string,
 	repo: string,
@@ -334,18 +371,33 @@ function shell(
 	globalInstallDirs: string[] = [],
 ) {
 	// Only a call's own command line can hold a push that `pinPush` reads, never a script's inside it.
-	const pinned = inherited === undefined ? pinPush(line, start) : null;
-	for (const [index, simple] of simpleCommands(line).entries()) {
+	let pinned = inherited === undefined ? pinPush(line, start, syntax) : null;
+	// PowerShell's statement attesting that the user asked for the command right after it.
+	let attested: SimpleCommand | null = null;
+	for (const simple of simpleCommands(line, syntax)) {
 		const env = new Set(inherited);
+		// A substitution's commands are listed before the command holding it, which the statement is for.
+		const substituted = attested !== null && simple.nested && !attested.nested;
+		if (attested !== null && attested.nested === simple.nested) env.add(USER_ASKED);
+		if (!substituted) attested = null;
+		if (syntax === "powershell" && assignsValue(simple.argv)) {
+			if (!substituted && attests(simple.argv)) attested = simple;
+			// An assignment moves no later command.
+			continue;
+		}
 		const wrappers = new Set<string>();
-		const { argv } = unwrap(simple.argv, { env, wrappers });
+		const { argv } = unwrap(simple.argv, {
+			wrappers,
+			// PowerShell runs `NAME=value` as a program, so it attests nothing there.
+			...(syntax === "posix" && { env }),
+		});
 		const cwd = entered;
-		entered = programName(argv[0] ?? "") === "cd" ? (argv[1] ?? "") : "";
+		entered = CHANGES_DIRECTORY[syntax].includes(programName(argv[0] ?? "")) ? enteredDirectory(argv, syntax) : "";
 		const script = shellScript(argv);
 		if (script !== undefined) {
 			const nestedDir = cwd === "" ? start : locate(start, cwd);
 			const known = cwd !== "" && existsSync(nestedDir);
-			shell(script, found, known ? nestedDir : start, repo, env, known ? nestedDir : cwd, globalInstallDirs);
+			shell(script, "posix", found, known ? nestedDir : start, repo, env, known ? nestedDir : cwd, globalInstallDirs);
 			continue;
 		}
 		const [name, ...args] = argv;
@@ -364,13 +416,31 @@ function shell(
 			if (!wrappers.has("xargs") && ghIgnoresStdin(args, simple.stdin)) found.add("ghBodyFile");
 			if (!asked && args[0] === "repo" && args[1] === "clone" && clonesToTemp(args.slice(2), cwd))
 				found.add("tempClone");
-		} else if (program === "git") git(args, asked, found, cwd, { start, repo }, index === 0 ? pinned : null);
-		else if (!asked && !help() && installsGlobally(program, args)) {
+		} else if (program === "git") {
+			git(args, asked, found, cwd, { start, repo }, pinned);
+			// Nothing but assignments comes before a push `pinPush` reads, so it is the line's first `git`.
+			pinned = null;
+		} else if (!asked && !help() && installsGlobally(program, args)) {
 			found.add("globalInstall");
 			const dir = cwd === "" ? repo : locate(start, cwd);
 			globalInstallDirs.push(existsSync(dir) ? dir : repo);
 		}
 	}
+}
+
+/** Whether a PowerShell statement only assigns one word, running nothing, such as `$env:NAME = 'value'`. */
+function assignsValue(argv: string[]): boolean {
+	return argv[0]!.startsWith("$") && argv[1] === "=" && argv.length <= 3;
+}
+
+/** Whether a PowerShell assignment is `POWERSHELL_USER_ASKED`; Windows ignores a variable's case. */
+function attests([variable, , value]: string[]): boolean {
+	return /^\$env:QUEST_USER_ASKED$/i.test(variable!) && value === "1";
+}
+
+/** The directory a `cd` names, or "" for none. PowerShell may name its parameter first, as in `-LiteralPath C:\a`. */
+function enteredDirectory(argv: string[], syntax: ShellSyntax): string {
+	return (syntax === "posix" ? argv[1] : argv.slice(1).find((arg) => !arg.startsWith("-"))) ?? "";
 }
 
 /** Options of the package managers below that take the next word and can precede a subcommand. */
@@ -422,20 +492,27 @@ function installsGlobally(program: string, args: string[]): boolean {
 
 /**
  * A system temp directory, or a path in one, by its usual paths or the variables naming it. PowerShell's may be
- * followed by anything, since the parser drops an unquoted backslash.
+ * followed by anything, since a POSIX shell drops an unquoted backslash.
  */
 const TEMP =
-	/^(\/(private\/|var\/)?tmp(\/|$)|\$(TMPDIR|TEMP|TMP)(\/|$)|\$\{(TMPDIR|TEMP|TMP)(:?-[^}]*)?\}|%(TEMP|TMP)%|(?i:\$env:(TEMP|TMP)))/;
+	/^(\/(private\/|var\/)?tmp(\/|$)|\$(TMPDIR|TEMP|TMP)(\/|$)|\$\{(TMPDIR|TEMP|TMP)(:?-[^}]*)?\}|%(TEMP|TMP)%|(?i:\$\{?env:(TEMP|TMP)))/;
 
-/** `path` as a shell in `cwd` reads it, where an absolute path, a variable, `~`, or a drive starts afresh. */
+/**
+ * `path` as a shell in `cwd` reads it, with `/` separators, where an absolute path, a variable, `~`, or a drive starts
+ * afresh.
+ */
 function within(cwd: string, path: string): string {
-	return posix.normalize(cwd === "" || /^([/$%~]|[A-Za-z]:)/.test(path) ? path : `${cwd}/${path}`);
+	const [from, to] = [cwd, path].map((dir) => dir.replaceAll("\\", "/")) as [string, string];
+	const joined = from === "" || /^([/$%~]|[A-Za-z]:)/.test(to) ? to : `${from}/${to}`;
+	// Normalizing would make a Windows share's `\\server` a directory on the current drive.
+	const share = joined === to ? path.startsWith("\\\\") : from.startsWith("//");
+	return (share ? "/" : "") + posix.normalize(joined);
 }
 
 /** The directory a shell in `start` reads `path` as, with a leading home directory, or Git Bash's `/c/` drive on Windows, resolved. */
 function locate(start: string, path: string): string {
 	const expanded = path.replace(
-		/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/,
+		/^(?:~|\$HOME|\$\{HOME\}|\$env:USERPROFILE)(?=[\\/]|$)/i,
 		(tilde) => process.env.HOME ?? process.env.USERPROFILE ?? tilde,
 	);
 	return resolve(start, process.platform === "win32" ? expanded.replace(/^\/([a-z])(?=\/|$)/i, "$1:/") : expanded);
@@ -611,8 +688,12 @@ interface PinnedPush {
 	command: string;
 }
 
-/** A `git push` starting a command line, with nothing before it but Quest's own variables. */
-const LEADING_PUSH = /^\s*(?:QUEST_\w+=[\w./-]*[ \t]+)*git(?:\.exe)?[ \t]+push(?![^\s;&|)<>])/;
+/** A `git push` starting a command line in each shell, with nothing before it but Quest's own variables. */
+const LEADING_PUSH: Record<ShellSyntax, RegExp> = {
+	posix: /^\s*(?:QUEST_\w+=[\w./-]*[ \t]+)*(?i:git(?:\.exe)?)[ \t]+push(?![^\s;&|)<>])/,
+	powershell:
+		/^\s*(?:(?i:\$env:QUEST_\w+)[ \t]*=[ \t]*(['"]?)[\w./-]+\1[ \t]*(?:;|\r?\n)\s*)*(?i:git(?:\.exe)?)[ \t]+push(?![^\s;&|)<>])/,
+};
 
 /** `git push` options that take no value and change no target. */
 const PLAIN_PUSH_OPTIONS = new Set(
@@ -624,15 +705,17 @@ const PLAIN_PUSH_OPTIONS = new Set(
 const PLAIN_WORD = /^[\w./:@+-]+$/;
 
 /**
- * The push of the current branch that starts the command line `line`, run from `cwd`, when it names no refspec or
+ * The push of the current branch that starts the command line `line`, written in `syntax` and run from `cwd`, when it names no refspec or
  * only `HEAD` or that branch, and git's configuration sends it to the branch's own name; otherwise null. Nothing
  * runs before it, so the branch checked out in `cwd` is the one it pushes. A branch tracking one of another name is
  * null, since its own name could make a stray remote branch.
  */
-export function pinPush(line: string, cwd: string): PinnedPush | null {
-	const prefix = LEADING_PUSH.exec(line)?.[0];
-	const first = simpleCommands(line)[0];
-	if (prefix === undefined || first === undefined || first.nested) return null;
+export function pinPush(line: string, cwd: string, syntax: ShellSyntax = "posix"): PinnedPush | null {
+	const prefix = LEADING_PUSH[syntax].exec(line)?.[0];
+	if (prefix === undefined) return null;
+	// PowerShell's assignments are statements of their own.
+	const first = simpleCommands(line, syntax).find((simple) => simple.end >= prefix.length);
+	if (first === undefined || first.nested) return null;
 	const args = line
 		.slice(prefix.length, first.end)
 		.split(/[ \t]+/)

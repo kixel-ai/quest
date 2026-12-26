@@ -6,6 +6,7 @@
 import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { directProgram, pathProgram, programCommand, programEnvironment, signalProcess } from "../sys/program";
 import { version } from "../sys/version";
 import { CODEX_HOOK_COMMAND } from "./hooks/codex";
 import { hookState } from "./hooks/settings";
@@ -112,22 +113,53 @@ function questHooks(listed: ListedHook[], path: string): ListedHook[] {
 function samePath(a: string, b: string): boolean {
 	if (a === b) return true;
 	try {
-		return realpathSync(a) === realpathSync(b);
+		return canonical(a) === canonical(b);
 	} catch {
 		return false;
 	}
 }
 
+/** `path` with links resolved and, on Windows, neither case nor the `\\?\` that Rust's `canonicalize` adds. */
+function canonical(path: string): string {
+	if (process.platform !== "win32") return realpathSync(path);
+	const plain = withoutPrefix(path);
+	let real: string;
+	try {
+		real = realpathSync.native(plain);
+	} catch {
+		// Windows cannot name the final path on some mounted volumes, where Node's own walk of the links still can.
+		real = realpathSync(plain);
+	}
+	return withoutPrefix(real).toLowerCase();
+}
+
+/** A Windows path without its extended-length prefix. */
+const withoutPrefix = (path: string) => path.replace(/^\\\\\?\\(?:(UNC)\\)?/i, (_, unc) => (unc ? "\\\\" : ""));
+
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 const LIST_TIMEOUT = 20_000;
+
+/** How to start `codex` with `args`: past npm's or pnpm's `.cmd` shim to its target, or through cmd.exe for another. */
+function codexProgram(env: NodeJS.ProcessEnv, args: string[]) {
+	const safe = programEnvironment(env);
+	// Through its link, since a mise or Volta shim picks its tool by the name it runs under.
+	const program = pathProgram("codex", safe);
+	if (program === undefined) throw new Error("codex is not on PATH");
+	try {
+		return { ...directProgram(program, args, safe), windowsVerbatimArguments: false };
+	} catch {
+		return { ...programCommand(program, args, safe), env: safe };
+	}
+}
 
 /**
  * Codex's `hooks/list` for `cwd`, from a short-lived `codex app-server` speaking JSON-RPC on stdio. It drops replies
  * once its input closes, so input stays open until the list arrives, the timeout passes, or the server exits.
  */
 export async function listHooks(env: NodeJS.ProcessEnv, cwd: string): Promise<ListedHook[]> {
-	const child = spawn("codex", ["app-server"], { env, stdio: ["pipe", "pipe", "ignore"] });
+	const { file, args, ...launch } = codexProgram(env, ["app-server"]);
+	const child = spawn(file, args, { ...launch, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
 	const pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
 	let failure: Error | null = null;
 	const fail = (error: Error) => {
@@ -136,9 +168,7 @@ export async function listHooks(env: NodeJS.ProcessEnv, cwd: string): Promise<Li
 		for (const waiter of pending.values()) waiter.reject(error);
 		pending.clear();
 	};
-	child.on("error", (error) =>
-		fail((error as NodeJS.ErrnoException).code === "ENOENT" ? new Error("codex is not on PATH") : error),
-	);
+	child.on("error", fail);
 	child.on("exit", (code, signal) => fail(new Error(`codex app-server exited (${signal ?? code})`)));
 	child.stdin.on("error", () => {});
 	const timer = setTimeout(
@@ -180,6 +210,8 @@ export async function listHooks(env: NodeJS.ProcessEnv, cwd: string): Promise<Li
 		clearTimeout(timer);
 		fail(new Error("codex app-server stopped"));
 		lines.close();
-		child.kill();
+		// On Windows a shim's Node or cmd.exe would leave the server it started behind.
+		if (child.pid !== undefined && child.exitCode === null && child.signalCode === null)
+			signalProcess(child.pid, "SIGTERM", env);
 	}
 }

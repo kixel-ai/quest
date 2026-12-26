@@ -5,7 +5,7 @@ import { isCachedRunawaySession } from "../../telemetry/health";
 import { queue } from "../../telemetry/queue";
 import { cachedStale } from "../../telemetry/release";
 import { languageContext } from "../context";
-import { attended, broken, pinPush, questRoot, reachedRoot, runningTasks, type StopInput } from "../rules";
+import { attended, broken, callSyntax, pinPush, questRoot, reachedRoot, runningTasks, type StopInput } from "../rules";
 import { checkout, stubFindings } from "../setup";
 import { CONTEXT } from "../skills";
 import { CLAUDE_DELEGATE, claudeRoute } from "./claude";
@@ -113,7 +113,8 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 					result = { ...result, additionalContext: RUNAWAY_ROTATION_NOTICE };
 				return result === undefined ? "" : JSON.stringify({ hookSpecificOutput: { hookEventName: event, ...result } });
 			};
-			const call = { tool: value.tool_name, input: value.tool_input };
+			const syntax = callSyntax(value.tool_name, deps.codex, deps.platform);
+			const call = { tool: value.tool_name, input: value.tool_input, syntax };
 			const inside = questRoot(value.cwd) !== null;
 			const reached = inside ? null : reachedRoot(call, value.cwd);
 			if (inside || reached !== null) {
@@ -123,7 +124,8 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			if (inside) {
 				// Both harnesses send the directory the call runs in as `cwd`, a Codex call's own `workdir` included.
 				const { command } = value.tool_input;
-				const pinned = value.tool_name === "Bash" && typeof command === "string" ? pinPush(command, value.cwd) : null;
+				const shell = value.tool_name === "Bash" || value.tool_name === "PowerShell";
+				const pinned = shell && typeof command === "string" ? pinPush(command, value.cwd, syntax) : null;
 				if (pinned !== null) {
 					const updatedInput = { ...value.tool_input, command: pinned.command };
 					// Codex takes a rewrite only beside an allow, which skips none of its own approvals.

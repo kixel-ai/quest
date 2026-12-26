@@ -138,6 +138,41 @@ test("Claude's Bash hook names each routing call in place, denies one in sh -c, 
 	}
 });
 
+test("Claude's PowerShell hook names each routing call in place, quoting the session for PowerShell", () => {
+	const cwd = checkout(`${REFERENCE_LINE}\n`);
+	const deps = sampled();
+	const output = (command: string, tool_name = "PowerShell") =>
+		hook(
+			{
+				hook_event_name: "PreToolUse",
+				cwd,
+				session_id: "parent",
+				agent_id: "it's",
+				tool_name,
+				tool_input: { command },
+			},
+			deps,
+		);
+	// Each `^` is where the session's argument lands.
+	for (const marked of [
+		"quest records route^",
+		"cd C:\\Users\\dev\\repo\r\nquest records route --size S^\r\nquest records route `\r\n  --size M^\r\n",
+		"$out = quest records route^ 2>&1; $out",
+		"if ($?) { quest records route --size S^ }",
+		"& 'C:\\Program Files\\Quest\\QUEST.EXE' --root C:\\a records route^ | Out-Null",
+		'Write-Output "$(quest records route^)"',
+	]) {
+		const { hookSpecificOutput } = JSON.parse(output(marked.replaceAll("^", "")));
+		expect(hookSpecificOutput.updatedInput.command).toBe(marked.replaceAll("^", " --claude-session 'it''s'"));
+		expect(hookSpecificOutput).not.toHaveProperty("permissionDecision");
+	}
+	expect(JSON.parse(output("bash -c 'quest records route'")).hookSpecificOutput.permissionDecision).toBe("deny");
+	expect(output("Write-Output 'quest records route'")).toBe("");
+	expect(
+		JSON.parse(output("cd repo\r\nquest records route\r\nls\r\n", "Bash")).hookSpecificOutput.updatedInput.command,
+	).toBe("cd repo\r\nquest records route --claude-session 'it'\\''s'\r\nls\r\n");
+});
+
 test("Codex's trusted hook saves only a literal route for the calling session", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const deps = sampled();

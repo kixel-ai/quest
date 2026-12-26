@@ -93,7 +93,9 @@ The rules a program can check are enforced instead of read. A `PreToolUse`
 hook denies the following calls and explains why. It checks calls made in a
 checkout with the `Quests: ` line, and shell commands made elsewhere that run
 `git`, `gh`, or `quest` and enter or name such a checkout with `cd`, `git -C`,
-or `quest --root`:
+or `quest --root`. On native Windows it reads Claude Code's `PowerShell` tool
+and Codex's shell as PowerShell, where `$env:QUEST_USER_ASKED = '1';` right
+before one command replaces the `QUEST_USER_ASKED=1` prefix below:
 
 - a T3 `delegate_task` call missing `target.providerInstanceId` or `target.model`
   when `target.environmentId` or `ANTIGRAVITY_CONVERSATION_ID` is set. This

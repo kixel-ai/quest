@@ -1,12 +1,13 @@
 /** Quest's dev-shell shim forwards its positional arguments without shifting them. */
 export const SHIM_FIRST = 'export PATH="$MBX_CARGO_SHIM_DIR:$PATH"; exec "$@"';
 
-/** The executable name, independent of path syntax and Windows launch extensions. */
+/** The executable name, independent of path syntax, Windows launch extensions, and case, which Windows ignores. */
 export function programName(path: string): string {
 	return path
 		.split(/[\\/]/)
 		.at(-1)!
-		.replace(/\.(?:exe|cmd|bat|com)$/i, "");
+		.replace(/\.(?:exe|cmd|bat|com)$/i, "")
+		.toLowerCase();
 }
 
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
@@ -54,6 +55,11 @@ export function unwrap(
 		if (ASSIGNMENT.test(path)) {
 			options.env?.add(path);
 			rest = args;
+			continue;
+		}
+		// PowerShell keeps a command's output with `$out = <command>`.
+		if (path.startsWith("$") && args[0] === "=") {
+			rest = args.slice(1);
 			continue;
 		}
 		if (KEYWORDS.has(path)) rest = args;

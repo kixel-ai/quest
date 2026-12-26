@@ -9,9 +9,9 @@ import { agyHook } from "../src/quest/hooks/agy";
 import { CLAUDE_HOOKS } from "../src/quest/hooks/claude";
 import { CODEX_HOOKS } from "../src/quest/hooks/codex";
 import { hook } from "../src/quest/hooks/dispatch";
-import { RULES, USER_ASKED } from "../src/quest/rules";
+import { POWERSHELL_USER_ASKED, RULES, USER_ASKED } from "../src/quest/rules";
 import * as sysGit from "../src/sys/git";
-import { initRepository, onTestEnd } from "./fixture";
+import { initRepository, onTestEnd, tempDir } from "./fixture";
 import { agyInput, checkout, sampled } from "./hooks-fixture";
 
 afterEach(() => {
@@ -48,7 +48,7 @@ test("PreToolUse gives a leading push its refspec in Claude Code and Codex, and 
 	const run = (command: string, codex = false) => {
 		const tool_input = { command, description: "Push" };
 		const call = { hook_event_name: "PreToolUse", cwd: root, session_id: "s1", tool_name: "Bash", tool_input };
-		return JSON.parse(hook(call, { ...deps, codex })).hookSpecificOutput;
+		return JSON.parse(hook(call, { ...deps, codex, platform: "linux" })).hookSpecificOutput;
 	};
 	const updatedInput = { command: pushed, description: "Push" };
 	// Claude Code keeps asking its own permission; Codex refuses a rewrite without an allow.
@@ -68,6 +68,50 @@ test("PreToolUse gives a leading push its refspec in Claude Code and Codex, and 
 		`${USER_ASKED} git push origin refs/heads/main:refs/heads/main`,
 	);
 });
+
+test.each([
+	["Claude Code's PowerShell tool", "PowerShell", {}],
+	["Codex on native Windows", "Bash", { codex: true, platform: "win32" }],
+] as const)(
+	"PreToolUse reads PowerShell from %s: rules, override, and the leading push's refspec",
+	(_, tool_name, at) => {
+		const root = initRepository();
+		writeFileSync(join(root, "AGENTS.md"), `${REFERENCE_LINE}\n`);
+		const head = (branch: string) =>
+			execFileSync("git", ["-C", root, "symbolic-ref", "HEAD", `refs/heads/${branch}`], { stdio: "pipe" });
+		head("a");
+		const deps = { ...sampled(), ...at };
+		const run = (command: string, cwd = root) => {
+			const call = { hook_event_name: "PreToolUse", cwd, session_id: "s1", tool_name, tool_input: { command } };
+			const output = hook(call, deps);
+			return output === "" ? null : JSON.parse(output).hookSpecificOutput;
+		};
+		const allow = "codex" in at ? { permissionDecision: "allow" } : {};
+		const pushed = "push origin refs/heads/a:refs/heads/a";
+		for (const [command, pinned] of [
+			["git push\r\ngh pr view\r\n", `git ${pushed}\r\ngh pr view\r\n`],
+			["GIT.EXE push -u origin HEAD; ls", "GIT.EXE push -u origin refs/heads/a:refs/heads/a; ls"],
+			["$env:QUEST_DRAFT_CHECKPOINT = '1'\r\ngit push\r\n", `$env:QUEST_DRAFT_CHECKPOINT = '1'\r\ngit ${pushed}\r\n`],
+		] as const)
+			expect(run(command)).toEqual({ hookEventName: "PreToolUse", ...allow, updatedInput: { command: pinned } });
+		const denied = run("git rebase main\r\n");
+		expect(denied.permissionDecision).toBe("deny");
+		expect(denied.permissionDecisionReason).toBe(
+			`${RULES.rewrite} If the user asked for this in their own words, prefix the command with \`${POWERSHELL_USER_ASKED}\`.`,
+		);
+		expect(run(`${POWERSHELL_USER_ASKED} git rebase main`)).toBeNull();
+		const logs = run("gh run view --job 123 --log").permissionDecisionReason;
+		expect(logs).toBe(RULES.ghJobLogs.replace(USER_ASKED, POWERSHELL_USER_ASKED));
+		expect(logs).toContain(POWERSHELL_USER_ASKED);
+		expect(run(`${POWERSHELL_USER_ASKED} gh run view --job 123 --log`)).toBeNull();
+		// A call from outside any checkout is judged by the one its Windows path enters.
+		const path = root.replaceAll("/", "\\");
+		for (const enter of [`cd ${path}`, `Set-Location -LiteralPath '${path}'`])
+			expect(run(`${enter}; git rebase main`, tempDir()).permissionDecision).toBe("deny");
+		expect(run(`git -C ${path} rebase main`, tempDir()).permissionDecision).toBe("deny");
+		expect(run("git rebase main", tempDir())).toBeNull();
+	},
+);
 
 test("PreToolUse denies a question dialog that recommends no option, in Claude Code and Codex", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
@@ -238,7 +282,7 @@ test("all PreToolUse hooks block per-job gh log downloads in Quest checkouts", (
 			tool_input: { command },
 		};
 		for (const codex of [false, true]) {
-			const result = hook(call, { ...deps, codex });
+			const result = hook(call, { ...deps, codex, platform: "linux" });
 			expect(result && JSON.parse(result).hookSpecificOutput.permissionDecisionReason, command).toBe(expected);
 		}
 		const agy = agyHook(agyInput(cwd, "run_command", { CommandLine: command }));
@@ -281,7 +325,7 @@ test("PreToolUse denies a gh body file that ignores redirected stdin, across hos
 		const expected = blocked.includes(command) ? RULES.ghBodyFile : "";
 		const call = { hook_event_name: "PreToolUse", cwd, tool_name: "Bash", tool_input: { command } };
 		for (const codex of [false, true]) {
-			const result = hook(call, { ...deps, codex });
+			const result = hook(call, { ...deps, codex, platform: "linux" });
 			expect(result && JSON.parse(result).hookSpecificOutput.permissionDecisionReason, command).toBe(expected);
 		}
 		const agy = agyHook(agyInput(cwd, "run_command", { CommandLine: command }));
