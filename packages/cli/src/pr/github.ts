@@ -124,7 +124,7 @@ export function githubRepository(url: string): Repository | null {
 }
 
 let shared: { directory: string; cache: ResponseCache } | undefined;
-/** This process's one response cache, so its clients share a running size instead of each summing the directory. */
+/** This process's one response cache, so its clients share one SQLite connection and indexed size counter. */
 function responseCache(): ResponseCache {
 	const directory = responseCacheDirectory();
 	if (shared?.directory !== directory) shared = { directory, cache: diskResponseCache(directory) };

@@ -1,21 +1,23 @@
 // GitHub GET answers kept on disk, so quest's one-process-per-command runs revalidate by ETag across runs.
+
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 import type { CachedResponse, ResponseCache } from "@kixel-ai/quest-github/client";
-import { diskCache } from "./disk-cache";
+import { sqliteCache } from "./disk-cache";
 
 /** The cache's size bound; past it, the least recently used entries go first. */
-const LIMIT = 64 * 1024 * 1024;
+const LIMIT = 256 * 1024 * 1024;
 
-/** Where the cache lives: `$XDG_CACHE_HOME/quest/github`, else `~/.cache/quest/github`. */
+/** Where the cache lives: `$XDG_CACHE_HOME/quest/github.sqlite`, else `~/.cache/quest/github.sqlite`. */
 export function responseCacheDirectory(env: NodeJS.ProcessEnv = process.env): string {
-	return join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "quest", "github");
+	return join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "quest", "github.sqlite");
 }
 
-/** A {@link ResponseCache} on disk, private to its user and bounded by `limit` bytes (see {@link diskCache}). */
-export function diskResponseCache(directory: string, limit = LIMIT): ResponseCache {
-	return diskCache(directory, parse, limit);
+/** A {@link ResponseCache} in SQLite, private to its user and bounded by `limit` bytes. */
+export function diskResponseCache(databasePath: string, limit = LIMIT): ResponseCache {
+	const legacy = databasePath.endsWith(".sqlite") ? databasePath.slice(0, -".sqlite".length) : undefined;
+	return sqliteCache(databasePath, parse, limit, legacy);
 }
 
 function parse(value: unknown): CachedResponse | undefined {

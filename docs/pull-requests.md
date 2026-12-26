@@ -35,7 +35,7 @@ A number uses the repository's `origin`, so it needs a checkout or `--root`
 naming one; a URL works from any directory.
 Authentication comes from `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token`.
 Quest revalidates cached REST answers by ETag. It keeps them per token
-under `$XDG_CACHE_HOME/quest/github` (`~/.cache`, about 64 MiB), so an
+under `$XDG_CACHE_HOME/quest/github.sqlite` (`~/.cache/quest/github.sqlite`, 256 MiB), so an
 unchanged read costs none of the token's GitHub quota. A repository's own
 metadata (`GET /repos/:owner/:repo`), where a command only reads it to find
 its upstream, serves from that cache without asking GitHub for 15 minutes after

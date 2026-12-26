@@ -258,13 +258,19 @@ last pass, resend, or partly read transcript asks for another pass, so a queued
 record waits at most 15 minutes with no other trigger. A resend or partly read
 transcript from a pass run by hand or a timer waits for the next flush. The scheduler never stays to wait
 out a failing group's backoff: the first flush a stop or timer starts after it
-tries that group again:
+tries that group again.
 
 ```console
 $ quest records flush
 2026-12-11T10:00:01.000Z sent 3 records of acme/app to https://kixel.quest/ingest/records
 2026-12-11T10:00:01.500Z sent a heartbeat naming 3 ended sessions to https://kixel.quest/ingest/heartbeats
 ```
+
+When queued sessions name a repository, each pass also prunes stale Git
+worktree metadata and runs `git maintenance run --auto` on its shared main
+repository at most once per day. The three-month expiry preserves recently
+moved or temporarily unavailable worktrees. Live worktree directories are
+never removed. Maintenance failures are logged and do not fail the flush.
 
 No service runs: a host with no agent running sends nothing until the next
 session stops. Hosts that should report while idle, such as always-on servers,

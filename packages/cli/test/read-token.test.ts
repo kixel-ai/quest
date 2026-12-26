@@ -15,6 +15,7 @@ import {
 	GITHUB_VIEWER_ENV,
 	readTokenResolver,
 } from "../src/pr/read-token";
+import { closeSqliteCaches } from "../src/sys/disk-cache";
 import { brokerPath, coverage, ingestPath } from "../src/telemetry/tokens";
 import { tempDir } from "./fixture";
 
@@ -41,6 +42,7 @@ beforeEach(() => {
 	stubEnv("GITHUB_TOKEN", "");
 });
 afterEach(() => {
+	closeSqliteCaches();
 	unstubAllEnvs();
 	unstubAllGlobals();
 });
