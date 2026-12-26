@@ -15,8 +15,9 @@ const identified = (row: Record<string, unknown>): Record<string, unknown> => ({
 });
 
 export function session(fields: Record<string, unknown>): Record<string, unknown> {
-	// One clock read, so `end - start` is exactly the minute tests expect.
-	const start = Date.now() - DAY;
+	// One clock read, so `end - start` is exactly the minute tests expect. When a
+	// test supplies a start, keep the default end tied to that same session.
+	const start = fields.start === undefined ? Date.now() - DAY : Date.parse(String(fields.start));
 	return identified({
 		harness: "claude",
 		session: "s",

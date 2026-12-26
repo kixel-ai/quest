@@ -85,7 +85,7 @@ type Efficiency = Record<string, number> & { x: string; has_meta: boolean };
 test("efficiency splits every day's spend into disjoint buckets that sum to its total", async () => {
 	const repository = "efficiency/product";
 	await admit(db, repository, META_REPO);
-	const start = iso(Date.now() - 2 * DAY);
+	const start = iso(Date.parse(iso(Date.now() - 2 * DAY).slice(0, 10)));
 	const at = start.slice(0, 10);
 	const read = async () => {
 		clock.at += 60_000;
@@ -112,11 +112,12 @@ test("efficiency splits every day's spend into disjoint buckets that sum to its 
 		complete: true,
 	});
 	// claude-opus-5-6 is worth $66.07 of API value per subscription dollar.
+	let sessionOffset = 0;
 	const spent = (name: string, cost: number, fields: object) =>
 		session({
 			repository,
 			session: `efficiency-${name}`,
-			start,
+			start: iso(Date.parse(start) + sessionOffset++ * 1_000),
 			cost,
 			models: [model("claude-opus-5-6", cost)],
 			...fields,
