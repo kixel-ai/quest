@@ -83,6 +83,9 @@ import {
 import { runnerFailure, runnerShutdown, transientInfraFailure } from "./land-watch-flaky";
 import { repoBranches } from "./land-watch-red";
 
+/** The part of Bun used to inspect GitHub workflow YAML. */
+declare const Bun: { YAML: { parse(text: string): unknown } };
+
 /** Whether a pick is a release-plz release PR, which lands alone so GitHub ties its release commit to it alone. */
 const isRelease = ({ branch }: Entry) => branch.startsWith("release-plz-") || branch.startsWith("release-plz/");
 
@@ -125,55 +128,16 @@ export function supportsParallelBisection(root: string, commit: string, base: st
 
 /** Read only `on.push.branches` from a workflow, keeping wildcard branches out of the opt-in. */
 function workflowPushBranches(source: string): string[] {
-	const lines = source.split("\n").map((line) => line.replace(/\s+#.*$/, ""));
-	const indent = (line: string) => line.length - line.trimStart().length;
-	const scalar = (value: string) => value.replace(/^['"]|['"]$/g, "").trim();
-	for (let index = 0; index < lines.length; index++) {
-		const on = /^\s*(?:['"]on['"]|on)\s*:\s*(.*)$/.exec(lines[index]!);
-		if (!on) continue;
-		const onIndent = indent(lines[index]!);
-		if (on[1]!.trim() !== "") continue;
-		let pushIndent = -1;
-		for (let next = index + 1; next < lines.length; next++) {
-			const line = lines[next]!;
-			if (line.trim() === "") continue;
-			const level = indent(line);
-			if (level <= onIndent) break;
-			if (/^\s*push\s*:/.test(line)) {
-				pushIndent = level;
-				break;
-			}
-		}
-		if (pushIndent < 0) continue;
-		for (let next = index + 1; next < lines.length; next++) {
-			const line = lines[next]!;
-			if (line.trim() === "") continue;
-			const level = indent(line);
-			if (level < pushIndent || (level === pushIndent && !/^\s*push\s*:/.test(line))) break;
-			if (level === pushIndent) continue;
-			const branches = /^\s*branches\s*:\s*(.*)$/.exec(line);
-			if (!branches) continue;
-			const value = branches[1]!.trim();
-			if (value.startsWith("["))
-				return value
-					.slice(1, value.endsWith("]") ? -1 : undefined)
-					.split(",")
-					.map(scalar)
-					.filter(Boolean);
-			const branchIndent = indent(line);
-			const found: string[] = [];
-			for (let item = next + 1; item < lines.length; item++) {
-				const itemLine = lines[item]!;
-				if (itemLine.trim() === "") continue;
-				const itemLevel = indent(itemLine);
-				if (itemLevel <= branchIndent) break;
-				const entry = /^\s*-\s*(.+)$/.exec(itemLine);
-				if (entry) found.push(scalar(entry[1]!));
-			}
-			return found;
-		}
+	try {
+		const root = Bun.YAML.parse(source) as Record<string, unknown>;
+		const on = root.on ?? root.true;
+		const push = on && typeof on === "object" && !Array.isArray(on) ? (on as Record<string, unknown>).push : undefined;
+		const branches =
+			push && typeof push === "object" && !Array.isArray(push) ? (push as Record<string, unknown>).branches : undefined;
+		return branches === undefined ? [] : [branches].flat().map(String);
+	} catch {
+		return [];
 	}
-	return [];
 }
 
 /** Minutes a pushed candidate may show no workflow run before the queue counts its push as lost. */
@@ -1000,7 +964,7 @@ class Queue {
 
 	/** Publish both halves of a parallel bisection together, so neither waits for the other branch's push. */
 	async publishPair(primary: Candidate, secondary: Candidate): Promise<void> {
-		await Promise.all([this.publish(primary, "active"), this.publish(secondary, "secondary")]);
+		await settled([this.publish(primary, "active"), this.publish(secondary, "secondary")]);
 	}
 
 	/**
@@ -1816,107 +1780,207 @@ export async function ownPass(
 		);
 	const suspected = (entry: Entry) =>
 		own.data.suspects.some((suspect) => suspect.number === entry.number && suspect.enabledAt === entry.enabledAt);
+	/** Apply the serial queue's lost-push and timeout policy to one parallel slot. */
+	const pendingSlot = async (
+		slot: "active" | "secondary",
+		candidate: Candidate,
+		status: Awaited<ReturnType<Queue["status"]>>,
+	): Promise<"wait" | "failed"> => {
+		const pushes = candidate.lost?.pushes ?? 0;
+		const silent = status.runs.length === 0 && !status.reported;
+		if (!silent && candidate.lost?.stalled) {
+			candidate.started = new Date(deps.now()).toISOString();
+			candidate.lost = { pushes, stalled: false };
+			own.save();
+			own.lines.push(`recovered ${numbers(candidate.members)}`);
+		}
+		const elapsed = deps.now() - Date.parse(candidate.started);
+		const lost = silent && elapsed >= LOST_PUSH_GRACE * 60_000;
+		if (lost && pushes < LOST_PUSH_RETRIES) {
+			await own.inSlot(slot, async () => {
+				await own.abandon();
+				own.lines.push(`repushing ${numbers(candidate.members)} ${pushes + 1}`);
+				await own.publish({ ...own.recommit(candidate), lost: { pushes: pushes + 1, stalled: false } }, slot);
+			});
+			return "wait";
+		}
+		if (lost) {
+			const branch = slot === "active" ? candidateBranch(base) : candidateBBranch(base);
+			const detail = `GitHub Actions created no workflow run for \`${branch}\` at ${candidate.tip} after ${pushes + 1} pushes, each given ${LOST_PUSH_GRACE} minutes.`;
+			if (!candidate.lost?.stalled) {
+				deps.warn(`queue stalled on ${numbers(candidate.members)}: ${detail}`);
+				candidate.lost = { pushes, stalled: true };
+				own.save();
+				own.lines.push(`stalled ${numbers(candidate.members)}`);
+			}
+			for (const { entry } of candidate.members)
+				await own.show(entry.number, entry.head, {
+					status: "in_progress",
+					title: "Stalled: no workflow run",
+					summary: `${detail} The queue holds this pull request until a run starts or the pick ends; check GitHub Actions' status and the queue workflow's triggers.`,
+				});
+			return "wait";
+		}
+		if (!silent && elapsed >= queue.timeout * 60_000) {
+			const jobs = await failingJobs(github, own.name, status.runs, true);
+			await own.inSlot(slot, async () => own.fail("checks_timed_out", jobs));
+			return "failed";
+		}
+		const waits = `, waiting on ${status.pending.map((name) => `\`${name}\``).join(", ")}`;
+		for (const { entry } of candidate.members)
+			await own.show(
+				entry.number,
+				entry.head,
+				building(base, candidate, true, waits, status.runs.map((run) => string(run.html_url)).at(0)),
+			);
+		return "wait";
+	};
 
 	const active = own.data.active;
 	const secondary = own.data.secondary;
 	if (active && secondary) {
-		const gone = [...active.members, ...secondary.members].filter((member) => !standing(member));
-		if (gone.length > 0) {
+		const allMembers = [...active.members, ...secondary.members];
+		if (active.base !== plan.base.sha || secondary.base !== plan.base.sha) {
+			own.data.suspects = allMembers.map(({ entry }) => ({ number: entry.number, enabledAt: entry.enabledAt }));
 			await own.inSlot("active", () => own.abandon());
 			await own.inSlot("secondary", () => own.abandon());
-			for (const { entry } of gone) {
-				if (own.ended.has(entry.number)) continue;
-				own.lines.push(`left ${entry.number}`);
-				await own.show(entry.number, entry.head, {
-					status: "completed",
-					conclusion: "neutral",
-					title: "Left the queue",
-					summary: held.has(entry.number)
-						? "A hold keeps this pull request: another session's hold label, or an unsettled `AFK (unsure)` decision that /quest-back settles."
-						: "The pick ended while it was building.",
-				});
-			}
+			own.lines.push(`rebuilding ${numbers(allMembers)} on ${plan.base.sha}`);
 			again = true;
 		} else {
-			const [primaryStatus, secondaryStatus] = await Promise.all([
-				own.status(required, active, candidateBranch(base)),
-				own.status(required, secondary, candidateBBranch(base)),
-			]);
-			const primaryFailed = primaryStatus.failing.length > 0;
-			const secondaryFailed = secondaryStatus.failing.length > 0;
-			const primaryDone = primaryFailed || primaryStatus.pending.length === 0;
-			const secondaryDone = secondaryFailed || secondaryStatus.pending.length === 0;
-			if (primaryFailed && secondaryFailed) {
-				const failed = [
-					{ slot: "active" as const, candidate: active, status: primaryStatus },
-					{ slot: "secondary" as const, candidate: secondary, status: secondaryStatus },
-				];
-				const split = failed.filter(({ candidate }) => candidate.members.length > 1);
-				for (const { slot, status } of failed.filter(({ candidate }) => candidate.members.length === 1)) {
-					const jobs = await failingJobs(github, own.name, status.runs, false);
-					await own.inSlot(slot, async () =>
-						own.fail("failed_checks", jobs, `Failing required checks: ${status.failing.join(", ")}.`),
-					);
-				}
-				const halves = split.map(({ slot, candidate }) => {
-					const midpoint = Math.ceil(candidate.members.length / 2);
-					return { slot, picks: candidate.members.slice(0, midpoint).map(({ entry }) => entry) };
-				});
-				for (const { slot } of split) await own.inSlot(slot, () => own.abandon());
-				own.lines.push(`bisecting ${numbers(active.members)} and ${numbers(secondary.members)}`);
-				const candidates = [];
-				for (const { picks } of halves) {
-					if (picks.length === 0) continue;
-					const candidate = await own.assemble(plan, picks);
-					if (candidate) candidates.push(candidate);
-				}
-				if (candidates.length === 2) await own.publishPair(candidates[0]!, candidates[1]!);
-				else if (candidates.length === 1) await own.publish(candidates[0]!);
-				else again = true;
-			} else if (primaryFailed !== secondaryFailed && primaryDone && secondaryDone) {
-				const failedSlot = primaryFailed ? "active" : "secondary";
-				const passingSlot = primaryFailed ? "secondary" : "active";
-				const failedStatus = primaryFailed ? primaryStatus : secondaryStatus;
-				const jobs = await failingJobs(github, own.name, failedStatus.runs, false);
-				await own.inSlot(failedSlot, async () =>
-					own.fail("failed_checks", jobs, `Failing required checks: ${failedStatus.failing.join(", ")}.`),
-				);
-				await own.inSlot(passingSlot, () => own.land(plan.resolvesThreads));
-				again = true;
-			} else if (!primaryFailed && !secondaryFailed && primaryDone && secondaryDone) {
-				// The two halves passed independently. Land the primary, then rebuild the other half on the new base.
-				const remaining = secondary.members.map(({ entry }) => ({ number: entry.number, enabledAt: entry.enabledAt }));
+			const gone = allMembers.filter((member) => !standing(member));
+			if (gone.length > 0) {
+				await own.inSlot("active", () => own.abandon());
 				await own.inSlot("secondary", () => own.abandon());
-				own.data.suspects = remaining;
-				await own.land(plan.resolvesThreads);
+				for (const { entry } of gone) {
+					if (own.ended.has(entry.number)) continue;
+					own.lines.push(`left ${entry.number}`);
+					await own.show(entry.number, entry.head, {
+						status: "completed",
+						conclusion: "neutral",
+						title: "Left the queue",
+						summary: held.has(entry.number)
+							? "A hold keeps this pull request: another session's hold label, or an unsettled `AFK (unsure)` decision that /quest-back settles."
+							: "The pick ended while it was building.",
+					});
+				}
 				again = true;
 			} else {
-				const primaryUrl = primaryStatus.runs.map((run) => string(run.html_url)).at(0);
-				const secondaryUrl = secondaryStatus.runs.map((run) => string(run.html_url)).at(0);
-				for (const { entry } of active.members)
-					await own.show(
-						entry.number,
-						entry.head,
-						building(
-							base,
-							active,
-							true,
-							`, waiting on ${primaryStatus.pending.map((name) => `\`${name}\``).join(", ")}`,
-							primaryUrl,
-						),
-					);
-				for (const { entry } of secondary.members)
-					await own.show(
-						entry.number,
-						entry.head,
-						building(
-							base,
-							secondary,
-							true,
-							`, waiting on ${secondaryStatus.pending.map((name) => `\`${name}\``).join(", ")}`,
-							secondaryUrl,
-						),
-					);
+				const [primaryStatus, secondaryStatus] = await Promise.all([
+					own.status(required, active, candidateBranch(base)),
+					own.status(required, secondary, candidateBBranch(base)),
+				]);
+				const primaryWait =
+					primaryStatus.pending.length > 0 ? await pendingSlot("active", active, primaryStatus) : undefined;
+				const secondaryWait =
+					secondaryStatus.pending.length > 0 ? await pendingSlot("secondary", secondary, secondaryStatus) : undefined;
+				if (
+					primaryWait === "wait" ||
+					secondaryWait === "wait" ||
+					primaryWait === "failed" ||
+					secondaryWait === "failed"
+				) {
+					// A lost push, a stalled run, or an ordinary pending check keeps both halves in place.
+					if (primaryWait === "failed" || secondaryWait === "failed") again = true;
+				} else {
+					const primaryFailed = primaryStatus.failing.length > 0 || primaryWait === "failed";
+					const secondaryFailed = secondaryStatus.failing.length > 0 || secondaryWait === "failed";
+					const primaryDone = primaryFailed || primaryStatus.pending.length === 0;
+					const secondaryDone = secondaryFailed || secondaryStatus.pending.length === 0;
+					if (primaryFailed && secondaryFailed) {
+						const failed = [
+							{ slot: "active" as const, candidate: active, status: primaryStatus },
+							{ slot: "secondary" as const, candidate: secondary, status: secondaryStatus },
+						];
+						own.data.suspects = failed
+							.flatMap(({ candidate }) => candidate.members)
+							.map(({ entry }) => ({ number: entry.number, enabledAt: entry.enabledAt }));
+						const jobs = new Map<"active" | "secondary", (FailedJob & { log: string })[]>();
+						for (const { slot, status } of failed)
+							jobs.set(slot, await failingJobs(github, own.name, status.runs, false));
+						const retried = new Set<"active" | "secondary">();
+						for (const { slot, candidate } of failed.filter(({ candidate }) => candidate.members.length > 1)) {
+							const failedJobs = jobs.get(slot)!;
+							if (
+								!candidate.infraRetried &&
+								(runnerFailure(failedJobs) || runnerShutdown(failedJobs) || transientInfraFailure(failedJobs))
+							) {
+								await own.inSlot(slot, async () => own.fail("failed_checks", failedJobs));
+								retried.add(slot);
+							}
+						}
+						for (const { slot } of failed.filter(({ candidate }) => candidate.members.length === 1)) {
+							const failedJobs = jobs.get(slot)!;
+							await own.inSlot(slot, async () =>
+								own.fail("failed_checks", failedJobs, "Failing required checks on a one-pick candidate."),
+							);
+						}
+						const split = failed.filter(({ slot, candidate }) => candidate.members.length > 1 && !retried.has(slot));
+						const halves = split.map(({ slot, candidate }) => {
+							const midpoint = Math.ceil(candidate.members.length / 2);
+							return { slot, picks: candidate.members.slice(0, midpoint).map(({ entry }) => entry) };
+						});
+						for (const { slot } of split) await own.inSlot(slot, () => own.abandon());
+						if (split.length > 0)
+							own.lines.push(`bisecting ${numbers(active.members)} and ${numbers(secondary.members)}`);
+						const candidates: { slot: "active" | "secondary"; candidate: Candidate }[] = [];
+						for (const { slot, picks } of halves) {
+							if (picks.length === 0) continue;
+							const candidate = await own.assemble(plan, picks);
+							if (candidate) candidates.push({ slot, candidate });
+						}
+						if (candidates.length === 2)
+							await settled(candidates.map(({ slot, candidate }) => own.publish(candidate, slot)));
+						else if (candidates.length === 1) await own.publish(candidates[0]!.candidate, candidates[0]!.slot);
+						else if (split.length > 0) again = true;
+					} else if (primaryFailed !== secondaryFailed && primaryDone && secondaryDone) {
+						const failedSlot = primaryFailed ? "active" : "secondary";
+						const passingSlot = primaryFailed ? "secondary" : "active";
+						const failedStatus = primaryFailed ? primaryStatus : secondaryStatus;
+						const jobs = await failingJobs(github, own.name, failedStatus.runs, false);
+						await own.inSlot(failedSlot, async () =>
+							own.fail("failed_checks", jobs, `Failing required checks: ${failedStatus.failing.join(", ")}.`),
+						);
+						await own.inSlot(passingSlot, () => own.land(plan.resolvesThreads));
+						again = true;
+					} else if (!primaryFailed && !secondaryFailed && primaryDone && secondaryDone) {
+						// The two halves passed independently. Land the primary, then rebuild the other half on the new base.
+						const remaining = secondary.members.map(({ entry }) => ({
+							number: entry.number,
+							enabledAt: entry.enabledAt,
+						}));
+						await own.inSlot("secondary", () => own.abandon());
+						own.data.suspects = remaining;
+						await own.land(plan.resolvesThreads);
+						again = true;
+					} else {
+						const primaryUrl = primaryStatus.runs.map((run) => string(run.html_url)).at(0);
+						const secondaryUrl = secondaryStatus.runs.map((run) => string(run.html_url)).at(0);
+						for (const { entry } of active.members)
+							await own.show(
+								entry.number,
+								entry.head,
+								building(
+									base,
+									active,
+									true,
+									`, waiting on ${primaryStatus.pending.map((name) => `\`${name}\``).join(", ")}`,
+									primaryUrl,
+								),
+							);
+						for (const { entry } of secondary.members)
+							await own.show(
+								entry.number,
+								entry.head,
+								building(
+									base,
+									secondary,
+									true,
+									`, waiting on ${secondaryStatus.pending.map((name) => `\`${name}\``).join(", ")}`,
+									secondaryUrl,
+								),
+							);
+					}
+				}
 			}
 		}
 	} else if (active) {
@@ -2011,6 +2075,46 @@ export async function ownPass(
 				}
 			} else {
 				await own.land(plan.resolvesThreads);
+				again = true;
+			}
+		}
+	} else if (secondary) {
+		const gone = secondary.members.filter((member) => !standing(member));
+		if (gone.length > 0) {
+			await own.inSlot("secondary", () => own.abandon());
+			for (const { entry } of gone) {
+				if (own.ended.has(entry.number)) continue;
+				own.lines.push(`left ${entry.number}`);
+				await own.show(entry.number, entry.head, {
+					status: "completed",
+					conclusion: "neutral",
+					title: "Left the queue",
+					summary: held.has(entry.number)
+						? "A hold keeps this pull request: another session's hold label, or an unsettled `AFK (unsure)` decision that /quest-back settles."
+						: "The pick ended while it was building.",
+				});
+			}
+			again = true;
+		} else if (plan.base.sha !== secondary.base) {
+			own.data.suspects = secondary.members.map(({ entry }) => ({ number: entry.number, enabledAt: entry.enabledAt }));
+			await own.inSlot("secondary", () => own.abandon());
+			own.lines.push(`rebuilding ${numbers(secondary.members)} on ${plan.base.sha}`);
+			again = true;
+		} else {
+			const status = await own.status(required, secondary, candidateBBranch(base));
+			if (status.failing.length > 0) {
+				await own.inSlot("secondary", async () =>
+					own.fail(
+						"failed_checks",
+						await failingJobs(github, own.name, status.runs, false),
+						`Failing required checks: ${status.failing.join(", ")}.`,
+					),
+				);
+				again ||= own.data.secondary === undefined;
+			} else if (status.pending.length > 0) {
+				again ||= (await pendingSlot("secondary", secondary, status)) === "failed";
+			} else {
+				await own.inSlot("secondary", () => own.land(plan.resolvesThreads));
 				again = true;
 			}
 		}

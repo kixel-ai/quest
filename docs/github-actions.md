@@ -102,7 +102,8 @@ Parallel failed-batch bisection is an explicit opt-in. First extend the
 repository's branch ruleset so `quest-queue/<base>/candidate-b` is protected and
 only the queue App and admins can create or update it. Then add the literal
 `quest-queue/<base>/candidate-b` branch to the queue workflow's `on.push.branches`
-and use this action version. Wildcard triggers such as `quest-queue/**` do not
+and update every calling job's `if:` guard to admit the same exact protected ref,
+then use this action version. Wildcard triggers such as `quest-queue/**` do not
 enable parallel bisection. `candidate-b` remains outside the private task-cache
 trust set, so this opt-in needs no cache Worker allowlist change.
 

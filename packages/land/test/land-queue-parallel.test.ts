@@ -38,6 +38,13 @@ describe("parallel own-queue bisection", () => {
 		await enableParallel(literal);
 		expect(supportsParallelBisection(literal.queue.root, literal.forge.main(), "main")).toBe(true);
 
+		const inline = queueSetup();
+		await enableParallel(
+			inline,
+			"on:\n  workflow_dispatch:\n  push:\n    branches: [quest-queue/main/candidate, quest-queue/main/candidate-b]\n",
+		);
+		expect(supportsParallelBisection(inline.queue.root, inline.forge.main(), "main")).toBe(true);
+
 		const wildcard = queueSetup();
 		await enableParallel(wildcard, "on:\n  push:\n    branches: [quest-queue/**]\n");
 		expect(supportsParallelBisection(wildcard.queue.root, wildcard.forge.main(), "main")).toBe(false);
@@ -48,6 +55,7 @@ describe("parallel own-queue bisection", () => {
 		["left passes and right fails", new Set([3, 4])],
 		["left fails and right passes", new Set([1, 2])],
 		["both fail", new Set([1, 3])],
+		["both fail with trailing culprits", new Set([2, 4])],
 	])("converges and cleans both candidate refs when %s", async (_name, failures) => {
 		const context = queueSetup({ batch: 4 });
 		const pulls = picks(context.forge, 4);
