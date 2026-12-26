@@ -556,6 +556,16 @@ test("models --pr ranks what an iterate runs, a running arm first, every entry k
 	const passed = `${entry.harness}/${entry.model}/${entry.effort}=limited`;
 	const [next] = (await run2("models", "S", "--pr", url, "--route", "--passed", passed)).stdout.split("\n");
 	expect(next).toEndWith(`--role iterating --arm B --cohort m-try --passed ${passed}`);
+	// An advice PR iterate uses the advice ladder with no arm, never Codex/Astra.
+	const adviceIterate = JSON.parse(
+		(await run2("models", "M", "--role", "advice", "--pr", url, "--route", "--json")).stdout,
+	);
+	expect(adviceIterate).toEqual(
+		ADVICE.M.map((each) => ({
+			...each,
+			routeCommand: `quest records route --size M --harness ${each.harness} --model ${each.model} --effort ${each.effort} --role iterating`,
+		})),
+	);
 	for (const flags of [
 		["--arm", "A", "--cohort", "x"],
 		["--role", "review"],

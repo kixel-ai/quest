@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { PrStateResponse, PullProgress, PullWriterState } from "@kixel-ai/quest-protocol/pr-state";
 
 import { iterateWriters } from "../src/pr/writers";
-import { WRITERS } from "../src/review/models";
+import { ADVICE, WRITERS } from "../src/review/models";
 import { postedFloor } from "../src/review/size";
 import { reviewedPull } from "../src/telemetry/pr-state";
 import { Tree } from "./fixture";
@@ -35,6 +35,11 @@ test("an iterate returns to the size ladder for ended or absent arms", () => {
 		}
 	for (const writer of [null, { arm: null, cohort: null }])
 		expect(iterateWriters("S", writer)).toEqual({ arm: null, cohort: null, models: WRITERS.S });
+	expect(iterateWriters("M", { arm: "B", cohort: "m-opus-astra" }, "advice")).toEqual({
+		arm: null,
+		cohort: null,
+		models: ADVICE.M,
+	});
 });
 
 const pull = { repositoryId: 9, number: 7 };

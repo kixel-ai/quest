@@ -132,12 +132,13 @@ export function registerModels(cli: Cli): void {
 		.summary("Print the harnesses, models, and efforts for a role and size, ranked")
 		.description(
 			"Print the ranked entries for a role and size, the same for every repository unless its AGENTS.md " +
-				"names others. A quest runs on the first code entry that can run. Review entries fill the " +
+				"names others. A code quest runs on the first code entry that can run, and an advice quest runs on the " +
+				"first advice entry (Neon then Opus, never Codex/Astra). Review entries fill the " +
 				"seats of a PR in order; `quest review --help` says how many it has. --arm with --cohort prints a writer A/B arm's entry at the " +
 				"size its cohort enrolls, and refuses an ended cohort.\n\n" +
 				"--pr prints what an iterate of that PR runs: the size's code entries, after the entry of the writer A/B " +
-				"arm Kixel Quest records for the PR while its cohort runs. Every line then ends in the arm and cohort, which the PR keeps whichever runs. It needs a " +
-				"GitHub token, and warns and leaves the arm out when the PR's record cannot be read.\n\n" +
+				"arm Kixel Quest records for the PR while its cohort runs (or the advice list with --role advice, never armed). Every line then ends in the arm and cohort, which the PR keeps whichever runs. It needs a " +
+				"GitHub token for --role code, and warns and leaves the arm out when the PR's record cannot be read.\n\n" +
 				"Prints harness, model, and effort per line, tab-separated; `quest schema models` " +
 				"prints the fields of --json. --route prints each entry's `quest records route` command instead, for the " +
 				"brief of the session that runs it, or adds it to the JSON as routeCommand. Name each entry you skip " +
@@ -168,7 +169,8 @@ export function registerModels(cli: Cli): void {
 				throw new UsageError("give --arm and --cohort together");
 			if (options.arm !== undefined && options.role !== "code")
 				throw new UsageError("--arm and --cohort apply only to --role code");
-			if (options.pr !== undefined && options.role !== "code") throw new UsageError("--pr applies only to --role code");
+			if (options.pr !== undefined && options.role === "review")
+				throw new UsageError("--pr does not apply to --role review");
 			const show = (ranked: readonly Model[], led: { arm: Arm; cohort: string } | null) => {
 				const on = (list: readonly Routing["picked"][], entry: Routing["picked"]) =>
 					list.some((each) => sameEntry(each, entry));
@@ -201,10 +203,12 @@ export function registerModels(cli: Cli): void {
 				for (const { harness, model, effort, arm, cohort, routeCommand } of entries as Infer<typeof modelsOutput>)
 					print(routeCommand ?? [harness, model, effort, ...(arm && cohort ? [arm, cohort] : [])].join("\t"));
 			};
-			if (options.pr !== undefined)
+			if (options.pr !== undefined) {
+				if (options.role === "advice") return show(ADVICE[size], null);
 				return settle(iterating(options.pr, size), ({ arm, cohort, models }) =>
 					show(models, arm !== null && cohort !== null ? { arm, cohort } : null),
 				);
+			}
 			if (arm === undefined)
 				return show(
 					options.role === "review" ? REVIEWS[size].models : options.role === "advice" ? ADVICE[size] : WRITERS[size],

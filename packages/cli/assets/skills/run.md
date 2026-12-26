@@ -19,9 +19,9 @@ Each round, fast-forward a clean default branch (reloading changed rules or skil
 
 Judge questions:
 
-- `untracked_feature`: clear bug, test, and docs fixes proceed. Anything else without a maintainer's `Kept:` gets a delegated read-only `/quest-import` triage on `quest models M`, then ask `Accept` (post `Kept:` and plan a covering quest), `Issue`, or `Close`.
+- `untracked_feature`: clear bug, test, and docs fixes proceed. Anything else without a maintainer's `Kept:` gets a delegated read-only `/quest-import` triage on `quest models M --role advice`, then ask `Accept` (post `Kept:` and plan a covering quest), `Issue`, or `Close`.
 - `wait_cleared`: verify outside waits with a read-only subagent, then dispatch, or start with `--cleared` when the quest's and its epics' waits all cleared.
 
-Apply quest-wait answers (`Decided <date> (maintainer, /quest-run): ...` in the Plan) in one `quest-run/<slug>` PR, and delegate nontrivial scoping on `quest models M` in a `quest-plan/<slug>` PR.
+Apply quest-wait answers (`Decided <date> (maintainer, /quest-run): ...` in the Plan) in one `quest-run/<slug>` PR, and delegate nontrivial scoping on `quest models M --role advice` in a `quest-plan/<slug>` PR.
 
 End each round with `quest loop --save`, and the loop with `--clear` (reread `quest loop` after a compaction; a refused save means another session owns the loop: stop, or ask whether to `--take` it if this one never owned it). On harnesses that wake you, end the turn while tasks or answers are pending. When idle except for held questions, run one `quest wait land <pr...>` for queued and armed PRs, and `quest wait pr <pr>` for pending checks. Stop only when nothing is actionable or landing. The user can say `"decisions"` (ask now), `"finish up"` (`/quest-finish`), `"afk"`, or `"back"`.

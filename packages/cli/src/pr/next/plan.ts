@@ -98,7 +98,11 @@ export function plan(facts: NextFacts): NextAction[] {
 			const doc = byPath.get(named);
 			// `classify` sends only a PR whose status was read to an iterate.
 			const sized = iterateSize(reasons, { status: status!, recorded: state.recorded }, doc ? size(doc) : null);
-			const { arm, cohort, models } = iterateWriters(sized, state.recorded?.writers ?? null);
+			const { arm, cohort, models } = iterateWriters(
+				sized,
+				state.recorded?.writers ?? null,
+				doc ? questRole(doc) : "code",
+			);
 			return [
 				{ ...item, action, size: sized, arm, cohort, models: withRoutes(action, sized, { arm, cohort, models }) },
 			];

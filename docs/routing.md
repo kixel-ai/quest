@@ -32,7 +32,8 @@ PRs use the current size's ladder.
 
 ### Size an iterate
 
-A `/quest-iterate` runs on its size's first entry that can run,
+A `/quest-iterate` runs on its size's first entry that can run (on the `advice`
+ladder for `## Role: advice` quests, never Codex/Astra),
 whichever model wrote the PR, skipping a writer at its usage limit rather than
 waiting. `quest next` sizes the work left on the PR, not the quest, and gives each
 `dispatch_iterate` its `size`, `arm`, `cohort`, and `models`:
