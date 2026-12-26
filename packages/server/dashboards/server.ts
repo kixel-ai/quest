@@ -2,22 +2,10 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { json, text } from "@kixel-ai/quest-protocol/http";
 import type { Verify } from "../src/access";
-import {
-	alertEscalations,
-	cacheHitRate,
-	classify,
-	escapeRate,
-	GAPS,
-	type HealthConfig,
-	QUEUE_STALL_MINUTES,
-	runawaySessions,
-	STREAM_STATUSES,
-	spendAnomaly,
-	streamPolicy,
-	unpricedModels,
-	workflowRedStreaks,
-} from "../src/health";
+import { classify, GAPS, QUEUE_STALL_MINUTES, type SharedHealth, STREAM_STATUSES, streamPolicy } from "../src/health";
 import { type Connection, send } from "../src/shared/clickhouse";
+import { memo } from "../src/shared/coalesce";
+import { pool } from "../src/shared/limits";
 import { type Page, pages } from "./pages";
 import { defaults, parameters, type QueryId, queries } from "./queries";
 
@@ -44,6 +32,11 @@ const headers = {
 	"Referrer-Policy": "no-referrer",
 };
 
+/** How long open dashboards share a page's or report's reads. */
+const SHARED_MS = 60_000;
+/** How many repositories' pages, and how many filtered reports, are kept: well past the active repositories. */
+const SHARED_KEYS = 256;
+
 async function read(db: Connection, sql: string, params: Record<string, string> = {}) {
 	const response = await send(
 		db,
@@ -63,7 +56,7 @@ async function read(db: Connection, sql: string, params: Record<string, string> 
 /** What the dashboard reads and how it reports it. */
 export interface DashboardConfig {
 	db: Connection;
-	health: HealthConfig;
+	health: SharedHealth;
 	/** Lowercase `owner/repo` names whose spend counts as tooling meta-work, none by default. */
 	metaRepos?: string[];
 	now?: () => number;
@@ -71,27 +64,18 @@ export interface DashboardConfig {
 
 /** Serve only Access-authenticated GETs. Share even in-flight reads between open dashboards. */
 export function dashboard(verify: Verify, { db, health, metaRepos = [], now = Date.now }: DashboardConfig) {
-	const stall = health.queueStallMinutes ?? QUEUE_STALL_MINUTES;
+	const { config: healthConfig } = health;
+	const stall = healthConfig.queueStallMinutes ?? QUEUE_STALL_MINUTES;
 	// Validated names hold no quote to escape.
 	const meta = `[${metaRepos.map((name) => `'${name}'`).join(",")}]`;
-	type Entry = { expires: number; result: ReturnType<typeof load> };
-	const cache = new Map<string, Entry>();
-	const projects = new Map<string, Entry>();
-	// Transfer each freed slot directly to the next waiting query. A slow
-	// query cannot strand work behind it while another slot sits idle.
-	let available = 3;
-	const waiting: (() => void)[] = [];
-	async function query(sql: string, params: Record<string, string>) {
-		if (available) available--;
-		else await new Promise<void>((resolve) => waiting.push(resolve));
-		try {
-			return await read(db, sql, params);
-		} finally {
-			const next = waiting.shift();
-			if (next) next();
-			else available++;
-		}
-	}
+	type Loaded = Awaited<ReturnType<typeof load>>;
+	const shared = { ttl: SHARED_MS, now };
+	const cache = memo<Loaded>({ ...shared, max: Object.keys(pages).length });
+	// An unknown repository may be admitted at any moment, so only known ones are kept.
+	const projects = memo<Loaded>({ ...shared, max: SHARED_KEYS, keep: (loaded) => loaded !== null });
+	const reports = memo<Record<string, unknown>[]>({ ...shared, max: SHARED_KEYS });
+	const slot = pool(3);
+	const query = (sql: string, params: Record<string, string>) => slot(() => read(db, sql, params));
 	async function load(page: Page, at: number, repo: string) {
 		const params = { param_stall: String(stall), param_repo: repo, param_meta_repos: meta };
 		if (
@@ -117,51 +101,27 @@ export function dashboard(verify: Verify, { db, health, metaRepos = [], now = Da
 				});
 			}),
 		);
-		// Share `/api/health` anomaly detectors so dashboard alerts never drift from automated alerts.
-		if (page === "attention") {
-			const signal = AbortSignal.timeout(20_000);
-			const soft = (label: string) => (error: unknown) => {
-				console.error(`Dashboard ${label} read failed`, error);
-				return { ok: true as const, error: error instanceof Error ? error.message : String(error) };
-			};
-			const [spend, escapes, caches, runaways, unpriced, escalated] = await Promise.all([
-				spendAnomaly(db, at, signal).catch(soft("spendAnomaly")),
-				escapeRate(db, at, signal).catch(soft("escapeRate")),
-				cacheHitRate(db, signal).catch(soft("cacheHitRate")),
-				runawaySessions(db, signal, at).catch(soft("runawaySessions")),
-				unpricedModels(db, at, signal).catch(soft("unpricedModels")),
-				alertEscalations(db, at, signal).catch(soft("alertEscalations")),
-			]);
-			data.anomalies = {
-				spend,
-				escapeRate: escapes,
-				cacheHitRate: caches,
-				runawaySessions: runaways,
-				unpricedModels: unpriced,
-				alertEscalations: escalated,
-			};
+		// Read `/api/health`'s own evaluation, so dashboard alerts cost no more queries and never drift from automated ones.
+		if (page === "attention" || page === "system/ci" || page === "system/alerts") {
+			const { checks } = await health.evaluation();
+			if (page === "attention")
+				data.anomalies = {
+					spend: checks.spendAnomaly,
+					escapeRate: checks.escapeRate,
+					cacheHitRate: checks.cacheHitRate,
+					runawaySessions: checks.runawaySessions,
+					unpricedModels: checks.unpricedModels,
+					alertEscalations: checks.alertEscalations,
+				};
+			if (page === "system/alerts")
+				data.escalations = "error" in checks.alertEscalations ? null : checks.alertEscalations;
+			else data.redStreaks = "error" in checks.workflowRedStreaks ? null : checks.workflowRedStreaks.streaks;
 		}
-		if (page === "attention" || page === "system/ci")
-			data.redStreaks = await workflowRedStreaks(db, at, AbortSignal.timeout(20_000)).then(
-				({ streaks }) => streaks,
-				(error: unknown) => {
-					console.error("Dashboard workflowRedStreaks read failed", error);
-					return null;
-				},
-			);
-		if (page === "system/alerts")
-			data.escalations = await alertEscalations(db, at, AbortSignal.timeout(20_000)).catch((error: unknown) => {
-				console.error("Dashboard alertEscalations read failed", error);
-				return null;
-			});
 		if (page === "models/spend") {
-			const signal = AbortSignal.timeout(20_000);
-			data.runaways = await runawaySessions(db, signal, at).catch((error: unknown) => {
-				console.error("Dashboard runawaySessions read failed", error);
-				return null;
-			});
+			const runaways = await health.runaways();
+			data.runaways = "error" in runaways ? null : runaways;
 		}
-		const policy = streamPolicy(health, at);
+		const policy = streamPolicy(healthConfig, at);
 		const classified = (rows: Record<string, unknown>[]) =>
 			rows.map((row) => {
 				const o = row.o as string | null;
@@ -186,18 +146,18 @@ export function dashboard(verify: Verify, { db, health, metaRepos = [], now = Da
 				x: string | null;
 				s: string;
 			}[];
-			for (const h of health.expectedHosts)
+			for (const h of healthConfig.expectedHosts)
 				if (!rows.some((row) => row.h === h)) rows.push({ h, x: null, s: "missing" });
 			for (const row of rows)
 				if (row.x) {
 					const age = at - Date.parse(`${row.x.replace(" ", "T")}Z`);
-					row.s = age >= 0 && age <= health.staleMinutes * 60000 ? "active" : "stale";
+					row.s = age >= 0 && age <= healthConfig.staleMinutes * 60000 ? "active" : "stale";
 				}
 		}
 		if (page === "attention" || page === "system/fleet" || page === "project")
 			Object.assign(data, {
-				expected: health.expectedHosts,
-				stale: health.staleMinutes,
+				expected: healthConfig.expectedHosts,
+				stale: healthConfig.staleMinutes,
 				stall,
 			});
 		return { at, data };
@@ -230,39 +190,17 @@ export function dashboard(verify: Verify, { db, health, metaRepos = [], now = Da
 				)
 					return text(400, "invalid repository", headers);
 				const at = now();
-				const store = repo ? projects : cache;
-				const key = repo || page;
-				let item = store.get(key);
-				if (!item || at >= item.expires) {
-					if (!item && repo && projects.size >= 16) {
-						const oldest = Array.from(projects).find(([, entry]) => Number.isFinite(entry.expires));
-						if (!oldest) return text(503, "dashboard busy", headers);
-						projects.delete(oldest[0]);
-					}
-					const entry: Entry = {
-						expires: Infinity,
-						result: load(page, at, repo),
-					};
-					store.set(key, entry);
-					item = entry;
-					try {
-						if (await entry.result) entry.expires = now() + 60_000;
-						else store.delete(key);
-					} catch (error) {
-						store.delete(key);
-						throw error;
-					}
-				}
-				const result = await item.result;
+				const result = await (repo ? projects : cache).get(repo || page, () => load(page, at, repo));
 				if (!result) return text(404, "unknown repository", headers);
 				return json(200, result, headers);
 			}
 			if (!["1", "7", "30"].includes(searchParams.get("days") ?? defaults.days)) return text(400, "invalid window");
-			// Bound the visible slice even for high-cardinality reports. Keep the selected filters out of the cache.
+			// Bound the visible slice even for high-cardinality reports.
 			const offset = searchParams.get("offset") ?? "0";
 			if (!/^\d{1,6}$/.test(offset)) return text(400, "invalid offset");
 			const sql = `SELECT * FROM (${queries[report].sql}) LIMIT 101 OFFSET {offset:UInt32}`;
-			const rows = await read(db, sql, { ...parameters(searchParams), param_offset: offset });
+			const params = { ...parameters(searchParams), param_offset: offset };
+			const rows = await reports.get(JSON.stringify([report, params]), () => query(sql, params));
 			return json(200, { rows: rows.slice(0, 100), more: rows.length > 100 }, headers);
 		} catch (error) {
 			console.error("Dashboard read failed", pathname, error);

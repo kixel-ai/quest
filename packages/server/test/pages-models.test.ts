@@ -2,6 +2,7 @@
 
 import { expect, test } from "bun:test";
 import { dashboard } from "../dashboards/server";
+import { sharedHealth } from "../src/health";
 import { insert, rows } from "../src/shared/clickhouse";
 import { admit, breakage, DAY, iso, pull, session } from "./seed";
 import { clock, db, get, META_REPO, servePages } from "./site";
@@ -176,7 +177,7 @@ test("efficiency splits every day's spend into disjoint buckets that sum to its 
 	// Without configured repositories, the same spend falls to the other buckets.
 	const plain = dashboard(async () => "user", {
 		db,
-		health: { expectedHosts: [], staleMinutes: 120, redelivery: () => ({ status: "unconfigured" }) },
+		health: sharedHealth(db, { expectedHosts: [], staleMinutes: 120, redelivery: () => ({ status: "unconfigured" }) }),
 	});
 	const response = await plain(new Request("http://dashboard/dashboard/models/spend"));
 	const unset = on(((await response.json()) as { data: { efficiency: Efficiency[] } }).data.efficiency);

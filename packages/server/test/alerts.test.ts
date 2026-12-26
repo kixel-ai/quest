@@ -23,13 +23,12 @@ const CI = "ci:org/app:Nightly:main";
 let db: Connection;
 let reader: Connection;
 let server: ReturnType<typeof Bun.serve>;
+let handlers: () => ReturnType<typeof routes>;
 
 beforeAll(async () => {
 	({ db, reader } = await sharedClickHouse());
-	server = Bun.serve({
-		hostname: "127.0.0.1",
-		port: 0,
-		...routes({
+	handlers = () =>
+		routes({
 			query: { readonly: reader, tokens: tokenDigests(digest("reader")) },
 			health: {
 				expectedHosts: [],
@@ -39,8 +38,8 @@ beforeAll(async () => {
 				signal: () => new AbortController().signal,
 			},
 			ingest: { db, tokens: ingestTokens(`dev:1@receiver=${digest("receiver")}`), oidc: null, now: () => NOW },
-		}),
-	});
+		});
+	server = Bun.serve({ hostname: "127.0.0.1", port: 0, ...handlers() });
 });
 afterAll(async () => {
 	await server?.stop(true);
@@ -78,7 +77,10 @@ const read = <T = Record<string, unknown>>(sql: string) =>
 	rows<T>(reader, sql, { output_format_json_quote_64bit_integers: "0" });
 
 async function escalations() {
-	const response = await fetch(`${server.url.origin}/api/health`, { headers: { Authorization: "Bearer reader" } });
+	// New handlers share no earlier evaluation.
+	const response = await handlers().fetch(
+		new Request("http://server/api/health", { headers: { Authorization: "Bearer reader" } }),
+	);
 	expect(response.status).toBe(200);
 	const check = ((await response.json()) as Health).checks.alertEscalations;
 	if ("error" in check) throw new Error(check.error);

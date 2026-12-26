@@ -110,10 +110,14 @@ runCommand "kixel-quest-server-check"
     expect 401 --data 'SELECT 1' http://127.0.0.1:18080/api/query
     [ "$(curl -sf http://127.0.0.1:18080/healthz)" = ok ] || fail "/healthz is not ok"
     expect 401 http://127.0.0.1:18080/api/health
+    expect 401 http://127.0.0.1:18080/api/runaways
     # No expected hosts, App, or cache traffic, so every check passes.
     health=$(curl -sf -H 'Authorization: Bearer query-token' http://127.0.0.1:18080/api/health) ||
       fail "the authenticated health check failed"
     [[ $health == '{"ok":true,'* ]] || fail "the health check answered $health"
+    runaways=$(curl -sf -H 'Authorization: Bearer query-token' http://127.0.0.1:18080/api/runaways) ||
+      fail "the authenticated runaway sessions read failed"
+    [ "$runaways" = '{"count":0,"sessions":[]}' ] || fail "the runaway sessions read answered $runaways"
     expect 401 http://127.0.0.1:18080/
     expect 401 http://127.0.0.1:18080/dashboard.js
     expect 401 http://127.0.0.1:18080/dashboard/attention

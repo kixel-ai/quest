@@ -32,6 +32,5 @@ Implementation:
 ## Related
 
 - [Buffer ClickHouse writes, deduplicate repository_names, cache pr-state push checks, and move webhook tree sync off-thread](/quest/m0/scaling/server-ingest-batching-and-auth-cache.md) - write-path buffering, per-repo `pushed_at`-ordered tree sync, and `repository_names` dedup
-- [Cache /api/health, decouple CLI runaway signal, and bound dashboard fan-out](/quest/m0/scaling/cache-health-and-bound-dashboard-fanout.md) - read-path caching for health and dashboards
 - [Match unattributed session branches server-side in ClickHouse and drop host updatedPulls()](/quest/m1/scaling/server-side-session-pull-attribution.md) - updates `v_sessions`
 - [Contract the host-metrics wire to gate runs and admission waits once every sender has upgraded](/quest/m1/slim-quest/slim-host-metrics-and-sender.md) - drops `ui_writer_pulls`'s `plan_advice` and `advice_size`

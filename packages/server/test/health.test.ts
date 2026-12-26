@@ -9,6 +9,7 @@ import {
 	handleHealth,
 	MIN_LOOKUPS,
 	runawaySessions,
+	sharedHealth,
 	workflowRedStreaks,
 } from "../src/health";
 import { routes } from "../src/main";
@@ -104,6 +105,30 @@ test("/api/health reports a query still pending at the deadline, degrading only 
 	expect(checks.alertEscalations).toEqual({ ok: true, error });
 });
 
+test("/api/health stops waiting for its informational checks once ClickHouse does not answer", async () => {
+	let ping = true;
+	using unanswering = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch: async (request) => {
+			const sql = await request.text();
+			if (sql === "SELECT 1") return new Response(null, { status: ping ? 200 : 500 });
+			if (!sql.includes("ui_merges")) return new Response("");
+			// Unanswered once ClickHouse is down, and no deadline here ever passes.
+			return ping ? new Response("") : new Promise<Response>(() => {});
+		},
+	});
+	const read = async () => {
+		const response = await get(app({}, { ...readonly, url: `http://127.0.0.1:${unanswering.port}` }), "/api/health");
+		return ((await response.json()) as Health).checks;
+	};
+	expect((await read()).escapeRate).toMatchObject({ ok: true, status: "insufficient-data" });
+	ping = false;
+	const checks = await read();
+	expect(checks.clickhouse).toMatchObject({ ok: false });
+	expect(checks.escapeRate).toEqual({ ok: true, error: expect.stringContaining("HTTP 500") });
+});
+
 test("/api/health needs a query token", async () => {
 	for (const token of [null, "wrong"]) {
 		const response = await get(app(), "/api/health", token);
@@ -112,6 +137,123 @@ test("/api/health needs a query token", async () => {
 	}
 	expect((await get(app(), "/api/health?stale=0")).status).toBe(400);
 	expect((await get(app(), "/api/health?stale=99999")).status).toBe(400);
+});
+
+/** ClickHouse behind a proxy that records each query, and answers 500 while `down`. */
+function recorded() {
+	const queries: string[] = [];
+	const state = { down: false, pings: 0, mostPings: 0 };
+	const server = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		idleTimeout: 0,
+		fetch: async (request) => {
+			const { pathname, search } = new URL(request.url);
+			const sql = await request.text();
+			queries.push(sql);
+			if (state.down) return new Response("down", { status: 500 });
+			const headers = new Headers(request.headers);
+			headers.delete("host");
+			if (sql === "SELECT 1") state.mostPings = Math.max(state.mostPings, ++state.pings);
+			const answer = await fetch(new URL(pathname + search, readonly.url), { method: "POST", headers, body: sql });
+			// The body arrives decompressed, so its original headers no longer describe it.
+			const body = await answer.text();
+			if (sql === "SELECT 1") state.pings--;
+			return new Response(body, { status: answer.status });
+		},
+	});
+	return {
+		queries,
+		state,
+		connection: { ...readonly, url: `http://127.0.0.1:${server.port}` },
+		[Symbol.dispose]: () => void server.stop(true),
+	};
+}
+
+test("simultaneous health and runaway requests share one evaluation, and each threshold has its own", async () => {
+	using clickhouse = recorded();
+	const { queries, connection } = clickhouse;
+	const expected = { expectedHosts: ["stale"] };
+	await get(app(expected, connection), "/api/health");
+	const single = [...queries].sort();
+	queries.length = 0;
+
+	const handler = app(expected, connection);
+	const many = (path: string) => Promise.all(Array.from({ length: 20 }, () => get(handler, path)));
+	const [health, runaways] = await Promise.all([many("/api/health"), many("/api/runaways")]);
+	expect([...queries].sort()).toEqual(single);
+	expect(new Set(health.map((response) => response.status))).toEqual(new Set([503]));
+	for (const response of runaways) expect(await response.json()).toEqual({ count: 0, sessions: [] });
+	await many("/api/health?stale=120");
+	expect(queries).toHaveLength(single.length);
+
+	// A looser threshold is judged by its own evaluation, whatever the default one found.
+	const loose = await many("/api/health?stale=240");
+	expect(new Set(loose.map((response) => response.status))).toEqual(new Set([200]));
+	expect(queries).toHaveLength(2 * single.length);
+	expect((await get(handler, "/api/health")).status).toBe(503);
+	expect(queries).toHaveLength(2 * single.length);
+});
+
+test("different staleness overrides are evaluated one at a time", async () => {
+	using clickhouse = recorded();
+	const handler = app({}, clickhouse.connection);
+	await Promise.all([30, 60, 90].map((stale) => get(handler, `/api/health?stale=${stale}`)));
+	// Each evaluation pings ClickHouse once.
+	expect(clickhouse.queries.filter((sql) => sql === "SELECT 1")).toHaveLength(3);
+	expect(clickhouse.state.mostPings).toBe(1);
+});
+
+test("more overrides than cached thresholds cannot start a second default evaluation", async () => {
+	using clickhouse = recorded();
+	const handler = app({}, clickhouse.connection);
+	const overrides = Array.from({ length: 9 }, (_, i) => `/api/health?stale=${i + 1}`);
+	await Promise.all(["/api/health", ...overrides, "/api/health"].map((path) => get(handler, path)));
+	expect(clickhouse.queries.filter((sql) => sql === "SELECT 1")).toHaveLength(1 + overrides.length);
+});
+
+test("/api/runaways needs a query token and reads nothing but the runaway sessions", async () => {
+	using clickhouse = recorded();
+	const { queries, state, connection } = clickhouse;
+	const handler = app({}, connection);
+	expect((await get(handler, "/api/runaways", null)).status).toBe(401);
+	expect((await get(handler, "/api/runaways", "wrong")).status).toBe(401);
+	expect(queries).toEqual([]);
+	expect(await (await get(handler, "/api/runaways")).json()).toEqual({ count: 0, sessions: [] });
+	expect(queries).toHaveLength(1);
+	state.down = true;
+	const recovering = app({}, connection);
+	const down = await get(recovering, "/api/runaways");
+	expect(down.status).toBe(503);
+	expect(await down.text()).toContain("HTTP 500");
+	// One failed read is not remembered.
+	state.down = false;
+	expect((await get(recovering, "/api/runaways")).status).toBe(200);
+});
+
+test("an evaluation is shared for a minute, but never one that could not read an alerting check", async () => {
+	using clickhouse = recorded();
+	const { queries, state, connection } = clickhouse;
+	let at = Date.now();
+	const health = sharedHealth(
+		connection,
+		{ expectedHosts: [], staleMinutes: 120, redelivery: unconfigured, signal },
+		() => at,
+	);
+	// The background loop evaluates before anyone asks.
+	health.loop.start();
+	await health.loop.stop();
+	const single = queries.length;
+	expect(single).toBeGreaterThan(0);
+	const first = await health.evaluation();
+	at += 59_999;
+	expect(await health.evaluation()).toBe(first);
+	expect(queries).toHaveLength(single);
+	at += 1;
+	state.down = true;
+	expect((await health.evaluation()).checks.clickhouse.ok).toBe(false);
+	state.down = false;
+	expect((await health.evaluation()).checks.clickhouse.ok).toBe(true);
 });
 
 test("unpriced models names each model without a catalog price in the last day, without degrading health", async () => {
@@ -409,8 +551,11 @@ test("the queue threshold applies to time in state, independently of the heartbe
 				headers: { Authorization: `Bearer ${TOKEN}` },
 			}),
 			{ readonly, tokens },
-			{ expectedHosts: [], staleMinutes: 120, queueStallMinutes: 15, redelivery: unconfigured, signal },
-			() => at,
+			sharedHealth(
+				readonly,
+				{ expectedHosts: [], staleMinutes: 120, queueStallMinutes: 15, redelivery: unconfigured, signal },
+				() => at,
+			),
 		);
 	expect((await check(now)).status).toBe(200);
 	expect((await check(now + 1)).status).toBe(503);
@@ -650,14 +795,17 @@ test("spendAnomaly detects 24h spend spikes against the 7d baseline and surfaces
 					headers: { Authorization: `Bearer ${TOKEN}` },
 				}),
 				{ readonly, tokens },
-				{
-					expectedHosts: [],
-					staleMinutes: 120,
-					disabledStreams: ["queue_snapshots"],
-					redelivery: unconfigured,
-					signal,
-				},
-				() => at,
+				sharedHealth(
+					readonly,
+					{
+						expectedHosts: [],
+						staleMinutes: 120,
+						disabledStreams: ["queue_snapshots"],
+						redelivery: unconfigured,
+						signal,
+					},
+					() => at,
+				),
 			);
 		const active = await check(now);
 		expect(active.status).toBe(200);

@@ -3,6 +3,7 @@
 
 import { pages } from "../dashboards/pages";
 import { dashboard } from "../dashboards/server";
+import { sharedHealth } from "../src/health";
 import { DATABASE, migrate, READONLY_USER } from "../src/migrate";
 import { startClickHouse } from "./clickhouse";
 import { populate } from "./fixture";
@@ -13,11 +14,14 @@ try {
 	await migrate(clickhouse.admin, "reader");
 	await populate(db, Number(process.argv[2] ?? 1));
 	let at = Date.now();
-	const serve = dashboard(async () => "user", {
-		db: { ...db, user: READONLY_USER, password: "reader" },
-		health: { expectedHosts: [], staleMinutes: 120, redelivery: () => ({ status: "unconfigured" }) },
-		now: () => at,
-	});
+	const reader = { ...db, user: READONLY_USER, password: "reader" };
+	const now = () => at;
+	const health = sharedHealth(
+		reader,
+		{ expectedHosts: [], staleMinutes: 120, redelivery: () => ({ status: "unconfigured" }) },
+		now,
+	);
+	const serve = dashboard(async () => "user", { db: reader, health, now });
 	for (const page of Object.keys(pages)) {
 		const load = async () => {
 			const start = performance.now();

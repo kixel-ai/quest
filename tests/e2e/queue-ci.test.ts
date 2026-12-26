@@ -24,14 +24,13 @@ const digest = (token: string) => createHash("sha256").update(token).digest("hex
 
 let reader: Connection;
 let server: ReturnType<typeof Bun.serve>;
+let handlers: () => ReturnType<typeof routes>;
 beforeAll(async () => {
 	const clickhouse = await sharedClickHouse();
 	reader = clickhouse.reader;
 	await admit(clickhouse.db, repository);
-	server = Bun.serve({
-		hostname: "127.0.0.1",
-		port: 0,
-		...routes({
+	handlers = () =>
+		routes({
 			query: { readonly: clickhouse.reader, tokens: tokenDigests(digest("read")) },
 			// The signal never expires, so a busy host cannot fail a check by outlasting the real deadline.
 			health: {
@@ -48,8 +47,8 @@ beforeAll(async () => {
 				oidc: null,
 				now: () => now,
 			},
-		}),
-	});
+		});
+	server = Bun.serve({ hostname: "127.0.0.1", port: 0, ...handlers() });
 });
 afterAll(async () => {
 	await server?.stop(true);
@@ -65,7 +64,10 @@ const post = async (kind: "queue" | "ci", body: unknown, token = "one", expected
 	expect(response.status, await response.text()).toBe(expected);
 };
 const health = async (status: number) => {
-	const response = await fetch(new URL("/api/health", server.url), { headers: { Authorization: "Bearer read" } });
+	// New handlers share no earlier evaluation.
+	const response = await handlers().fetch(
+		new Request("http://server/api/health", { headers: { Authorization: "Bearer read" } }),
+	);
 	const result = (await response.json()) as Health;
 	expect(response.status, JSON.stringify(result)).toBe(status);
 	return result.checks.queue;

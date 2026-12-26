@@ -1,7 +1,10 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { runInNewContext, SyntheticModule } from "node:vm";
+import { pages } from "../dashboards/pages";
+import { dashboard } from "../dashboards/server";
 import { access } from "../src/access";
+import { sharedHealth } from "../src/health";
 import { routes } from "../src/main";
 
 const issuer = "https://test-team.cloudflareaccess.com";
@@ -245,4 +248,84 @@ test("split views require Access and GET, and reject invalid selectors", async (
 		"system/constructor",
 	])
 		expect((await get(`/dashboard/${path}`)).status).toBe(404);
+});
+
+/** A dashboard over a ClickHouse that is empty but for every repository, counting the queries it takes at once. */
+function counted() {
+	const queries: string[] = [];
+	const load = { running: 0, most: 0 };
+	const clickhouse = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch: async (request) => {
+			const sql = await request.text();
+			queries.push(sql);
+			load.most = Math.max(load.most, ++load.running);
+			// Let every query already sent arrive before this one ends.
+			await new Promise((resolve) => setImmediate(resolve));
+			load.running--;
+			if (sql.includes("FROM v_repositories WHERE admitted AND shown")) return new Response('{"1":1}\n');
+			if (sql.includes("AS recent_lookups"))
+				return Response.json({ recent_lookups: "0", recent_hits: "0", base_lookups: "0", base_hits: "0" });
+			return new Response("");
+		},
+	});
+	const db = { url: `http://127.0.0.1:${clickhouse.port}`, user: "reader", password: "" };
+	const health = sharedHealth(db, {
+		expectedHosts: [],
+		staleMinutes: 120,
+		redelivery: () => ({ status: "unconfigured" }),
+		signal: () => new AbortController().signal,
+	});
+	const site = dashboard(async () => EMAIL, { db, health });
+	return {
+		queries,
+		load,
+		health,
+		/** Request every path at once, expecting each to succeed. */
+		all: async (paths: string[]) => {
+			const responses = await Promise.all(paths.map((path) => site(new Request(`http://dashboard${path}`))));
+			expect(responses.map((response) => response.status)).toEqual(paths.map(() => 200));
+		},
+		[Symbol.dispose]: () => void clickhouse.stop(true),
+	};
+}
+
+const times = (count: number, path: (index: number) => string) => Array.from({ length: count }, (_, i) => path(i));
+
+test("simultaneous overviews share one load, whose anomalies are the health endpoint's evaluation", async () => {
+	using site = counted();
+	await site.health.evaluation();
+	const evaluation = site.queries.length;
+	await site.all(["/dashboard/attention"]);
+	const page = site.queries.length - evaluation;
+	expect(page).toBe(Object.keys(pages.attention).length);
+
+	using cold = counted();
+	await Promise.all([cold.all(times(20, () => "/dashboard/attention")), cold.health.evaluation()]);
+	expect(cold.queries).toHaveLength(evaluation + page);
+});
+
+test("far more than 16 repositories load at once, each a single time", async () => {
+	using site = counted();
+	await site.all(["/dashboard/project?repo=org/first"]);
+	const single = site.queries.length;
+	const paths = times(100, (i) => `/dashboard/project?repo=org/repo-${i % 50}`);
+	await site.all(paths);
+	expect(site.queries).toHaveLength(51 * single);
+	expect(site.load.most).toBeLessThanOrEqual(3);
+	await site.all(paths);
+	expect(site.queries).toHaveLength(51 * single);
+});
+
+test("reports share a query per selection and wait for the dashboard's slots", async () => {
+	using site = counted();
+	await site.all(times(20, () => "/reports/pulse?days=7"));
+	expect(site.queries).toHaveLength(1);
+	// The selection a report defaults to is the same one named outright, and an unknown parameter changes nothing.
+	await site.all(["/reports/pulse?days=7&offset=0", "/reports/pulse?days=7&other=1"]);
+	expect(site.queries).toHaveLength(1);
+	await site.all(times(20, (i) => `/reports/pulse?days=7&offset=${100 * (i + 1)}`));
+	expect(site.queries).toHaveLength(21);
+	expect(site.load.most).toBeLessThanOrEqual(3);
 });
