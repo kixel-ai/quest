@@ -21,7 +21,7 @@ const MISE = `#!/usr/bin/env bash
 set -euo pipefail
 case "$1" in
   use)
-    [[ $2 == --pin && $3 == "github:$RELEASE_REPOSITORY@v0.1.0" ]]
+    [[ $2 == --pin && $3 == "github:$RELEASE_REPOSITORY@0.1.0" ]]
     [[ ! -e $MISE_DATA_DIR && ! -e $MISE_CACHE_DIR && ! -e $MISE_CONFIG_DIR ]]
     [[ $PWD == "$RUNNER_TEMP"/quest-install.*/project ]]
     printf '%s\\n' "mise $3" >> "$INSTALL_TEST_LOG"
@@ -130,9 +130,13 @@ describe.skipIf(process.platform === "win32")("install-check", () => {
 		passes("mise", "x86_64-unknown-linux-gnu", { RELEASE_REPOSITORY: repository });
 		passes("shell", "x86_64-unknown-linux-gnu", { RELEASE_REPOSITORY: repository });
 		expect(logged()).toEqual([
-			`mise github:${repository}@v0.1.0`,
+			`mise github:${repository}@0.1.0`,
 			`shell https://github.com/${repository}/releases/download/v0.1.0/quest-installer.sh`,
 		]);
+	});
+
+	test("preserves an already bare mise version", () => {
+		passes("mise", "x86_64-unknown-linux-gnu", { RELEASE_TAG: "0.1.0" });
 	});
 
 	test("fails on a wrong or missing version, a stale install, or a failed download", () => {

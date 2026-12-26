@@ -10,6 +10,8 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($Repository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw "Invalid release repository: $Repository" }
 if ($Tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$') { throw "Invalid release tag: $Tag" }
+# mise treats only the bare version as an exact pin exempt from minimum_release_age.
+$version = $Tag.Substring(1)
 $architecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
 $expectedArchitecture = if ($Target -eq 'aarch64-pc-windows-msvc') { 'Arm64' } else { 'X64' }
 if ($architecture -ne $expectedArchitecture) { throw "Expected native $expectedArchitecture runner; got $architecture" }
@@ -28,7 +30,7 @@ try {
         $env:MISE_CACHE_DIR = Join-Path $work 'cache'
         $project = New-Item -ItemType Directory -Path (Join-Path $work 'project')
         Set-Location $project.FullName
-        mise use --pin "github:$Repository@$Tag"
+        mise use --pin "github:$Repository@$version"
         if ($LASTEXITCODE -ne 0) { throw 'mise installation failed' }
         $binary = mise which quest
         if ($LASTEXITCODE -ne 0) { throw 'mise could not find the installed Quest' }
@@ -62,9 +64,9 @@ try {
     if ($pe + 6 -gt $bytes.Length -or [System.BitConverter]::ToUInt32($bytes, [int]$pe) -ne 0x00004550) { throw 'Expected a PE header' }
     $machine = [System.BitConverter]::ToUInt16($bytes, [int]($pe + 4))
     if ($machine -ne $expectedMachine) { throw "Wrong Windows binary architecture for $Target" }
-    $expectedVersion = "quest $($Tag.Substring(1))"
+    $expectedVersion = "quest $version"
     if ($ReleaseDirectory) {
-        bun (Join-Path $PSScriptRoot 'lifecycle-check.ts') $binary ($Tag.Substring(1))
+        bun (Join-Path $PSScriptRoot 'lifecycle-check.ts') $binary $version
         if ($LASTEXITCODE -ne 0) { throw 'Native Windows lifecycle failed' }
     } else {
         # Pre-publish release check already ran lifecycle-check.ts on this exact binary; mirror install-check.sh.

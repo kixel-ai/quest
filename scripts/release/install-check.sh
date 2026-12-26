@@ -16,6 +16,8 @@ if [[ ! $tag =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[
     printf 'Invalid release tag: %s\n' "$tag" >&2
     exit 1
 fi
+# mise treats only the bare version as an exact pin exempt from minimum_release_age.
+version=${tag#v}
 case "$method" in mise | shell) ;; *)
     echo "Unknown installer: $method" >&2
     exit 1
@@ -45,7 +47,7 @@ case "$method" in
         export MISE_CACHE_DIR="$work/cache"
         mkdir -p "$work/project"
         cd "$work/project"
-        mise use --pin "github:$repository@$tag"
+        mise use --pin "github:$repository@$version"
         binary=$(mise which quest)
         case "$binary" in
             "$MISE_DATA_DIR"/*) ;;
@@ -65,7 +67,7 @@ case "$method" in
 esac
 bash "$script_dir/arch-check.sh" "$binary" "$target"
 actual=$("$binary" --version)
-expected="quest ${tag#v}"
+expected="quest $version"
 if [[ $actual != "$expected" ]]; then
     printf '%s installed %s; expected %s\n' "$method" "$actual" "$expected" >&2
     exit 1
