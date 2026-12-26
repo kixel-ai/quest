@@ -34,6 +34,12 @@ test.each([
 	"{'token': b'space PRIVATE'}",
 	'api_key: ApiKey("space PRIVATE")',
 	'INFO moq_token_cli: token="PRIVATE"',
+	"INFO moq_token_cli: token: PRIVATE",
+	'INFO moq_token_cli: token = "space PRIVATE"',
+	'moq_token_cli: api_key: ApiKey("PRIVATE")',
+	"moq_token_cli: --token PRIVATE",
+	"token=PRIVATE_SECRET==",
+	'api_key: ApiKey(0, "PRIVATE")',
 	"Generated:\\neyJabc.abc.PRIVATE",
 	"Bearer%20eyJabc.abc.PRIVATE",
 	"SECRET_KEY_BASE=PRIVATE",
@@ -97,6 +103,8 @@ test("leaves repeated token prefixes in plain output and masks an incomplete key
 	expect(redactCiText("-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nmaterial", false)).toBe("[private key]");
 });
 test.each([
+	['{"token":"PRIVATE","error":"connection refused"}', '{"token":[redacted],"error":"connection refused"}'],
+	['{"max_tokens":4096, "error":"connection refused"}', '{"max_tokens":[redacted], "error":"connection refused"}'],
 	["SyntaxError: Unexpected token '}'", "SyntaxError: Unexpected token '}'"],
 	["no rules expected the token `foo`", "no rules expected the token `foo`"],
 	["secret scanning", "secret scanning"],

@@ -45,6 +45,7 @@ test("anonymous readers get escaped collapsible HTML and raw text from immutable
 	const records = [
 		...ciLogRecords(log),
 		"Authorization: Bearer PRIVATE",
+		"INFO moq_token_cli: token: PRIVATE",
 		'{"secretAccessKey":"PRIVATE"}',
 		"https://store.example/object?X-Amz-Signature=PRIVATE",
 	];

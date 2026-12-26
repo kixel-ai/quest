@@ -30,18 +30,21 @@ export function redactPaths(text: string): string {
 
 export const SGR = /\x1b\[([0-9;]*)m/g;
 
-// Keep simple quoted and bare values local. For a list or a prefixed quote (debug wrappers, byte strings,
-// nested assignments), mask the rest of the line to avoid guessing where the secret ends.
-const VALUE = String.raw`(?:\[(?=[ \t]*["'])[^\n]*|\\"(?:(?!\\")[^\n])*|"(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|[^\s"']+(?:[ \t]*["'][^\n]*)?)`;
 // Scan each hyphenated identifier once for a sensitive name, including scoped suffixes like SIGNING_KEY_PRIVATE.
 // A separate lookahead keeps repeated keywords in a long identifier from rescanning all possible suffixes.
 const FIELD = String.raw`(?=[\w-]*(?:token|password|passwd|pwd|passphrase|secret|[_-]key|(?:api|access|private|secret|signing)key|access[_-]?signature|x-amz-(?:credential|signature))s?(?:[_-]|(?![\w-])))[\w-]+`;
-const ASSIGNED = new RegExp(
-	String.raw`((?<![\w-])${FIELD}(?:\\?["'])?[ \t]*(?::=|=>|==|:(?!:)|=)[ \t]*)${VALUE}`,
-	"gi",
-);
+const ASSIGNMENT = String.raw`${FIELD}(?:\\?["'])?[ \t]*(?::=|=>|==|:(?!:)|=)[ \t]*`;
 // Only a flag's value may follow a bare space: prose such as "unexpected token '}'" explains a failure.
-const FLAG = new RegExp(String.raw`((?<![\w-])--?${FIELD}(?:\\?["'][ \t]*,[ \t]*|(?:\\?["'])?[ \t]+))${VALUE}`, "gi");
+const OPTION = String.raw`--?${FIELD}(?:\\?["'][ \t]*,[ \t]*|(?:\\?["'])?[ \t]+)`;
+
+// A comma introducing another field ends a bare value, including [redacted] on the Worker's second pass.
+// A quote after any other prefix (byte strings, debug wrappers) can still contain the secret.
+const BARE = String.raw`[^\s"']+?(?=,[ \t]*["'][\w.-]+["'][ \t]*:|[\s"']|$)(?:[ \t]*["'][^\n]*)?`;
+// Mask the rest of the line for lists and nested credentials. A logger like "moq_token_cli:"
+// can consume the next field's name as its value, and a secret can itself look like an assignment.
+const VALUE = String.raw`(?:(?:\[(?=[ \t]*["'])|${ASSIGNMENT}|${OPTION})[^\n]*|\\"(?:(?!\\")[^\n])*|"(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|${BARE})`;
+const ASSIGNED = new RegExp(String.raw`((?<![\w-])${ASSIGNMENT})${VALUE}`, "gi");
+const FLAG = new RegExp(String.raw`((?<![\w-])${OPTION})${VALUE}`, "gi");
 
 function redactCredentials(text: string): string {
 	return (
