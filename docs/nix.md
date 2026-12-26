@@ -128,8 +128,8 @@ root itself and reads paths from the current directory: directly inside the dev 
 one cached Nix evaluation confirms its toolchain, and through `nix develop --command` outside it. A
 `[fmt]` table in `quest.toml` replaces it: `quest fmt` runs its `run` script
 from the repository root, with its `environment`, the arguments as `$1`
-onward, and the dev shell unless it sets `nix = false`, on the `os` it lists
-(Linux and macOS by default, or all three with `nix = false`):
+onward, and the dev shell unless it sets `nix = false` or `toolchain`, on the `os` it lists
+(Linux and macOS by default, or all three without Nix):
 
 ```toml
 [fmt]

@@ -48,7 +48,8 @@ _test tag *args:
             task=${task%$'\r'}
             args+=(--only "$task")
         done <<<"$names"
-        args+=(--no-cache)
+        # Host tools stand in for Nix's here, so no pass counts. On Windows, mise pins them.
+        if [[ ${OS:-} != Windows_NT ]]; then args+=(--no-cache); fi
     fi
     quest test "${args[@]}"
 

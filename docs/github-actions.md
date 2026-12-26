@@ -185,6 +185,8 @@ Pin shared actions and reusable workflows to a release tag's commit.
   checkouts. Only the setup probe uses `probe-retries` (0–6, default 6) for
   transient HTTP failures with jitter. The action refuses self-hosted runners,
   which keep their own cache.
+- `.github/actions/setup-mise` puts a pinned mise on `PATH` and installs no tool,
+  for tasks with [`toolchain = "mise"`](ci.md#pin-tools-with-mise).
 - `.github/actions/queue-run` checks out and builds a queue candidate. See
   [Build a queue candidate](#build-a-queue-candidate).
 - `.github/workflows/platform.yml` runs a tier's macOS and Windows tasks and Linux nightly batches on
@@ -200,7 +202,7 @@ Pin shared actions and reusable workflows to a release tag's commit.
   jobs can mint OIDC tokens. This includes manual batch dispatches on main.
   `quest test` strips OIDC from task environments, but code with access to
   its parent process can still mint a token. Pass `no-cache: false` to use
-  the task cache. When the tested SHA differs from the authenticated
+  the task cache, which a Windows job only reads, and only a public one. When the tested SHA differs from the authenticated
   workflow SHA, post only run status and omit the metrics artifact. A
   `post` job never fails the run, and re-running one alone posts nothing, since
   its token covers only its own attempt. Without `base` it runs every task

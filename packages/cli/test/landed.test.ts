@@ -387,6 +387,18 @@ describe("findings the merge base already had", () => {
 			expect(check(tree).code).toBe(1);
 		});
 
+		test("a missing mise.lock warns though more tasks need it, and another problem fails", () => {
+			const task = (name: string) => `[tests.${name}]\ntier = "pr"\nrun = "x"\ntoolchain = "mise"\n`;
+			const tree = installed((tree) => {
+				tree.write("quest.toml", task("a"));
+				tree.write("mise.toml", "[tools]\n");
+			});
+			tree.write("quest.toml", task("a") + task("b"));
+			expect(check(tree)).toMatchObject({ code: 0, stderr: expect.stringContaining("mise is needed by a, b, but") });
+			tree.write("mise.toml", "[env]\n");
+			expect(check(tree).code).toBe(1);
+		});
+
 		test("the merge base's stubs are read through its links", () => {
 			const tree = installed((tree) => {
 				tree.remove(".claude/skills").remove(".agents/skills/quest-merge");

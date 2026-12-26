@@ -15,7 +15,7 @@ let
     let
       name = task.dev_shell or "default";
     in
-    !(task.nix or true)
+    (task.toolchain or (if task.nix or true then ci.repo.toolchain or "nix" else "host")) != "nix"
     || (
       assert self.devShells.${system} ? ${name} || throw "Missing devShells.${name} export";
       builtins.elem "devShells.${name}" ci.repo.cache || throw "Missing devShells.${name} in repo.cache"

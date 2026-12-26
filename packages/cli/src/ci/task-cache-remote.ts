@@ -24,7 +24,6 @@ import {
 import { originRepository } from "../pr/github";
 import { git } from "../sys/git";
 import { configDirectory, isObject, readPrivateJson } from "../sys/user-config";
-import { nixSystem } from "./task-cache";
 
 const ORIGIN = "https://kixel.quest";
 const RESPONSE_TIMEOUT = 30_000;
@@ -484,6 +483,18 @@ async function server(
 	return { lookup, upload };
 }
 
+/** The system the remote cache keys this host's passes by. */
+export function taskSystem(
+	platform: NodeJS.Platform = process.platform,
+	arch: string = process.arch,
+): Pick<TaskScope, "os" | "arch"> {
+	const os = platform === "win32" ? "windows" : platform === "linux" || platform === "darwin" ? platform : null;
+	const cpu = arch === "x64" ? "x86_64" : arch === "arm64" ? "aarch64" : null;
+	if (os === null || cpu === null)
+		throw new Error(`the remote task cache supports x64 and arm64 Linux, macOS, and Windows, not ${arch} ${platform}`);
+	return { os, arch: cpu };
+}
+
 /**
  * Set up the remote cache for a GitHub checkout opted in via `quest.toml`'s `[repo] task_cache`: `QUEST_TASK_CACHE_URL`
  * or `task-cache.json`'s `url` (Kixel Quest by default) for lookups and uploads, then its fallback, if set, for lookups
@@ -498,8 +509,7 @@ export async function remoteTaskCache(
 	const origin = originRepository(top);
 	if (origin === null) return null;
 	const repository = `${origin.owner}/${origin.repo}`.toLowerCase();
-	const [arch, os] = nixSystem().split("-") as [TaskScope["arch"], TaskScope["os"]];
-	const scope: TaskScope = { repository, os, arch };
+	const scope: TaskScope = { repository, ...taskSystem() };
 	const host = hostSettings(io.env);
 	const first = host.url === null ? endpoint(PRIMARY_URL, ORIGIN) : endpoint(host.url.name, host.url.value);
 	const second = host.fallback === null ? null : endpoint(host.fallback.name, host.fallback.value);

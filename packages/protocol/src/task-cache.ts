@@ -5,8 +5,8 @@ import { isPackageUnitName, unitNameSegment } from "./unit-name";
 // recorded pass for, answering each hit with a URL to download it from, and `POST /tasks/upload` records one pass. A
 // pass is keyed by repository, OS, CPU, task, crate, and the digest `quest test` computes over everything the task reads.
 
-/** The operating systems the cache keys a pass by, as Nix's systems name them. */
-const TASK_OSES = ["linux", "darwin"] as const;
+/** The operating systems the cache keys a pass by, as Nix's systems name the ones it runs on. */
+const TASK_OSES = ["linux", "darwin", "windows"] as const;
 
 /** The CPUs the cache keys a pass by, as Nix's systems name them. */
 const TASK_ARCHES = ["x86_64", "aarch64"] as const;

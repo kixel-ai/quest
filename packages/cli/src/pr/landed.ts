@@ -527,12 +527,13 @@ interface Line {
 
 const line = ({ finding, key }: Keyed): Line => ({ text: formatFinding(finding), key });
 
-/** A repository problem, keyed without the position a TOML error opens with or the tasks a missing flake names. */
+/** A repository problem, keyed without the position a TOML error opens with or the tasks a missing toolchain file names. */
 const problemLine = (text: string): Line => ({
 	text,
 	key: text
 		.replace(/^([^:\s]+):\d+:\d+: /, "$1: ")
-		.replace(/^([^:\s]+: Nix is needed) by .*(, but .* at its root).*$/s, "$1$2"),
+		.replace(/^([^:\s]+: Nix is needed) by .*(, but .* at its root).*$/s, "$1$2")
+		.replace(/^([^:\s]+: mise is needed) by .*?(, but )/s, "$1$2"),
 });
 
 /** `quest check`'s findings on `commit`, failing on a tree it cannot read, such as one with no quests. */

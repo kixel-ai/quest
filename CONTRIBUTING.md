@@ -23,7 +23,8 @@ dependencies. `packageManager` in `package.json` names the same Bun for CI
 runners without Nix, and `nix flake check` fails when the two disagree. Without
 Nix, install Git, that Bun, and the developer tools the dev shell in
 `flake.nix` names yourself, then run `bun install --frozen-lockfile`,
-`bun run check`, and `bun run test`.
+`bun run check`, and `bun run test`. A Bun bump also updates `mise.toml` and
+reruns `mise lock`.
 
 `packages/cache` is outside the root workspace: it keeps its own `bun.lock`, so
 the root install skips the Cloudflare toolchain. `just check` and `just test`

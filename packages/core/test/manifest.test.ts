@@ -75,6 +75,7 @@ nix = false
 		shellEnvCache: true,
 		ci: true,
 		autoMerge: true,
+		toolchain: "nix",
 		wip: { maxWaitingPrs: 5, maxOpenDrafts: 15 },
 	});
 	expect(parsed.tasks.map((task) => task.name)).toEqual(["lint", "test", "windows"]);
@@ -97,7 +98,7 @@ nix = false
 		// Nix runs on Linux and macOS only.
 		os: ["linux", "macos"],
 		capabilities: [],
-		nix: true,
+		toolchain: "nix",
 		devShell: "default",
 		workspace: null,
 		excludeUnits: [],
@@ -202,7 +203,7 @@ metrics = "out/bench.json"
 		problems('[tests.a]\ntier = "pr"\nrun = "x"\nnix = false\ncache = true\nenvironment = { QUEST_UNITS = "a" }\n'),
 	).toEqual([
 		"quest.toml: [tests.a] environment: quest test sets `QUEST_UNITS` itself",
-		"quest.toml: [tests.a] cache: nothing pins the toolchain of a task without Nix, so its result cannot be reused",
+		"quest.toml: [tests.a] cache: nothing pins the host's own tools, so its result cannot be reused; pin them with Nix or mise",
 	]);
 });
 
@@ -328,6 +329,7 @@ test("an empty manifest has the default repo and no tasks", () => {
 			shellEnvCache: true,
 			ci: true,
 			autoMerge: true,
+			toolchain: "nix",
 			wip: { maxWaitingPrs: 5, maxOpenDrafts: 15 },
 		},
 		tasks: [],
@@ -909,13 +911,13 @@ test("a setup step runs only for the tests after it, and its inputs select only 
 test("[fmt] replaces treefmt with a script, its Nix, operating systems, and environment", () => {
 	expect(manifest('[fmt]\nrun = "prettier --write ."\n').fmt).toEqual({
 		run: "prettier --write .",
-		nix: true,
+		toolchain: "nix",
 		os: ["linux", "macos"],
 		environment: {},
 	});
 	expect(manifest('[fmt]\nrun = "x"\nnix = false\nos = ["windows"]\nenvironment = { A = "1" }\n').fmt).toEqual({
 		run: "x",
-		nix: false,
+		toolchain: "host",
 		os: ["windows"],
 		environment: { A: "1" },
 	});
@@ -1219,7 +1221,7 @@ test("cpu_features opts a Nix task into keying on the host's CPU, and a task wit
 		{ name: "b", cpuFeatures: false },
 	]);
 	expect(problems('[tests.a]\ntier = "pr"\nrun = "x"\nnix = false\ncpu_features = true\n')).toEqual([
-		"quest.toml: [tests.a] cpu_features: a task without Nix has no digest to name the host's CPU features in",
+		"quest.toml: [tests.a] cpu_features: a host task has no digest to name the host's CPU features in",
 	]);
 	expect(problems('[tests.a]\ntier = "pr"\nrun = "x"\ncpu_features = "yes"\n')).toEqual([
 		"quest.toml: [tests.a] cpu_features: expected true or false",
@@ -1253,6 +1255,95 @@ test("[repo] auto_merge = false opts a base out of landing without a pick, as do
 	expect(optOut("[repo]\nauto_merge = false\n")).toContain("auto_merge = false");
 	expect(optOut("[repo\n")).not.toBeNull();
 	expect(problems('[repo]\nauto_merge = "no"\n')).toHaveLength(1);
+});
+
+test("toolchain names what pins a task's tools, with nix as its shorthand and [repo] as its default", () => {
+	const toolchains = (text: string) =>
+		Object.fromEntries(manifest(text).tasks.map(({ name, toolchain }) => [name, toolchain]));
+	const table = (name: string, extra: string) => `[tests.${name}]\ntier = "pr"\nrun = "x"\n${extra}\n`;
+	const each = [
+		table("unset", ""),
+		table("mise", 'toolchain = "mise"'),
+		table("both", 'toolchain = "mise"\nnix = false'),
+		table("off", "nix = false"),
+		table("on", "nix = true"),
+	].join("");
+	expect(toolchains(each)).toEqual({ unset: "nix", mise: "mise", both: "mise", off: "host", on: "nix" });
+	expect(toolchains(`[repo]\ntoolchain = "mise"\n${each}`)).toEqual({
+		unset: "mise",
+		mise: "mise",
+		both: "mise",
+		off: "host",
+		on: "nix",
+	});
+	expect(manifest('[repo]\ntoolchain = "mise"\n[fmt]\nrun = "x"\n').fmt?.toolchain).toBe("mise");
+	expect(manifest('[setup.a]\nrun = "x"\ntoolchain = "mise"\n').tasks[0]).toMatchObject({
+		toolchain: "mise",
+		devShell: null,
+		cache: false,
+	});
+	expect(problems(table("a", 'toolchain = "mise"\nnix = true'))).toEqual([
+		'quest.toml: [tests.a] nix: `nix = true` conflicts with `toolchain = "mise"`',
+	]);
+	expect(problems(table("a", 'toolchain = "nix"\nnix = false'))).toEqual([
+		'quest.toml: [tests.a] nix: `nix = false` conflicts with `toolchain = "nix"`',
+	]);
+	expect(problems(table("a", 'toolchain = "brew"'))).toEqual([
+		'quest.toml: [tests.a] toolchain: expected "nix", "mise", or "host"',
+	]);
+	expect(problems(table("a", 'toolchain = "mise"\ndev_shell = "rust"'))).toEqual([
+		"quest.toml: [tests.a] dev_shell: applies only to a task that runs in Nix",
+	]);
+});
+
+test("a mise task runs on every OS and caches as a Nix one does, and a host task never caches", () => {
+	const only = (extra: string, tier = "pr") => manifest(`[tests.a]\ntier = "${tier}"\nrun = "x"\n${extra}\n`).tasks[0]!;
+	expect(only('toolchain = "mise"')).toMatchObject({ os: ["linux", "macos", "windows"], cache: true });
+	expect(only('toolchain = "mise"', "nightly").cache).toBe(false);
+	expect(only('toolchain = "mise"\ncache = true\ncpu_features = true', "nightly")).toMatchObject({
+		cache: true,
+		cpuFeatures: true,
+	});
+	expect(only('toolchain = "host"').cache).toBe(false);
+	expect(problems('[tests.a]\ntier = "pr"\nrun = "x"\ntoolchain = "host"\ncache = true\n')).toEqual([
+		"quest.toml: [tests.a] cache: nothing pins the host's own tools, so its result cannot be reused; pin them with Nix or mise",
+	]);
+});
+
+test("mise.toml and mise.lock select every mise task and its consumers, whatever their paths, and no other", () => {
+	const parsed = manifest(`
+[setup.install]
+toolchain = "mise"
+run = "x"
+[tests.consumer]
+tier = "pr"
+toolchain = "host"
+after = ["install"]
+paths = ["src/"]
+run = "x"
+[tests.mise]
+tier = "pr"
+toolchain = "mise"
+paths = ["src/"]
+exclude = ["mise.lock"]
+run = "x"
+[tests.nix]
+tier = "pr"
+paths = ["src/"]
+run = "x"
+[tests.host]
+tier = "pr"
+toolchain = "host"
+paths = ["src/"]
+run = "x"
+`);
+	const picked = (changed: string[]) =>
+		pickTasks(parsed, { tier: "pr", only: null, tags: null, changed, base: null, platform: "linux/aarch64" }).map(
+			({ name }) => name,
+		);
+	for (const file of ["mise.toml", "mise.lock"]) expect(picked([file]), file).toEqual(["install", "consumer", "mise"]);
+	expect(picked(["flake.lock"])).toEqual(["nix"]);
+	expect(picked(["sub/mise.lock"])).toEqual([]);
 });
 
 test("platforms normalize, reject mixed targets, and permit output handoff", () => {

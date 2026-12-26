@@ -11,7 +11,7 @@ count says how many passes were cached. A hit writes the reports it recorded
 to the task's `junit` and `metrics` paths and under `--report`. A pass with a
 terminal JUnit failure or error is a cache miss.
 
-`cache` is on by default for a Nix test, with these exceptions:
+`cache` is on by default for a Nix or mise test, with these exceptions:
 
 - a test that others run `after`, since a cached pass restores none of the
   files it wrote
@@ -33,13 +33,17 @@ true` so its digest also names the host's instruction-set features: from
 `/proc/cpuinfo` on Linux, and `sysctl hw.optional` and `machdep.cpu` on
 macOS, less the kernel, hypervisor, and mitigation flags that vary across hosts
 taking the same paths. Its pass then replays only on such hosts, and `quest
-test` fails when it cannot read them. A task without Nix cannot set it.
+test` fails when it cannot read them. A host task cannot set it. Mise tasks may
+set it because their pinned tools are part of the cache key.
 
-A task without Nix is never cached, since nothing pins the host's toolchain.
+A host task is never cached, since nothing pins the host's toolchain. Mise tasks
+are cached with the versions in `mise.toml` and `mise.lock`.
+A mise task's cache key includes the resolved mise version and both of those
+root files.
 A cached task, and every task its digest covers through `after`, is keyed: it
 runs with only the variables its digest names or the dev shell sets, so nothing
-outside the digest reaches it, such as a `SECRET` the caller sets. A task
-without Nix has no digest, so a task after one is not cached.
+outside the digest reaches it, such as a `SECRET` the caller sets. A host task
+has no digest, so a task after one is not cached.
 
 List files the dev shells read in `[repo] shell`. Quest already includes
 `flake.nix`, `flake.lock`, and for derivation lookup, the root files

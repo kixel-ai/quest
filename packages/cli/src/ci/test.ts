@@ -25,6 +25,7 @@ import {
 	MANIFEST_FILE,
 	type Manifest,
 	type ManifestTask,
+	MISE_FILES,
 	type Platform,
 	patternPaths,
 	pickTasks,
@@ -39,6 +40,7 @@ import {
 	TASK_TIERS,
 	type TaskArch,
 	type TaskTier,
+	TOOLCHAINS,
 	unitMatches,
 	variableProblem,
 } from "@kixel-ai/quest-core/manifest";
@@ -58,6 +60,7 @@ import { hostCpuFeatures } from "./cpu-features";
 import { worktree } from "./failures";
 import { COMMAND_CPUS, gate, LIGHT_MEMORY } from "./gate";
 import { bunLockBase, type JsPackage, type JsWorkspace, jsWorkspace } from "./js-workspace";
+import { miseEnvironment, miseProblem } from "./mise";
 import {
 	applyShellEnvironmentDelta,
 	type CargoConfigs,
@@ -95,6 +98,9 @@ import {
 	type WorkspaceUnit,
 } from "./task-cache";
 import { remoteTaskCache, taskCacheEnvironment } from "./task-cache-remote";
+
+/** A root file's text, symlink marker, or absence. */
+export type RootFile = { kind: "file"; text: string } | { kind: "link" } | null;
 
 /** What `quest test` was asked for. */
 export interface TestOptions {
@@ -267,8 +273,13 @@ function readManifest(top: string): Manifest {
  * Why `tasks` cannot run with the root flake.nix `read` finds: Nix tasks need one, as a regular file, since a commit
  * holds a symlink only as its target's path and a dangling one is no flake.
  */
-function flakeProblem(read: ReadFile, tasks: ManifestTask[]): string | null {
-	const nix = tasks.filter((task) => task.nix).map((task) => task.name);
+const using = (tasks: ManifestTask[], toolchain: ManifestTask["toolchain"]) =>
+	tasks.filter((task) => task.toolchain === toolchain).map((task) => task.name);
+
+function toolchainProblem(read: ReadFile, tasks: ManifestTask[]): string | null {
+	const mise = miseProblem(read, using(tasks, "mise"));
+	if (mise !== null) return mise;
+	const nix = using(tasks, "nix");
 	if (nix.length === 0) return null;
 	const flake = read("flake.nix");
 	if (flake?.kind === "file") return null;
@@ -456,21 +467,26 @@ export function manifestProblems(read: ReadFile): string[] {
 	if (parsed === null) return [];
 	if (parsed.manifest === null) return parsed.problems;
 	const { repo, fmt, tasks } = parsed.manifest;
-	const nix = tasks.filter((task) => task.nix).map((task) => task.name);
-	if (fmt?.nix) nix.push("[fmt]");
+	const users = (toolchain: ManifestTask["toolchain"]) => [
+		...using(tasks, toolchain),
+		...(fmt?.toolchain === toolchain ? ["[fmt]"] : []),
+	];
+	const mise = miseProblem(read, users("mise"));
+	const problems = mise === null ? [] : [mise];
+	const nix = users("nix");
 	const features = [...nix];
 	if (repo.shell.length > 0) features.push("[repo] shell");
 	if (repo.cache.length > 0) features.push("[repo] cache");
-	if (features.length === 0) return [];
+	if (features.length === 0) return problems;
 	const flake = read("flake.nix");
 	if (flake?.kind !== "file") {
 		const missing = flake === null ? "there is no flake.nix" : "flake.nix is a symlink, not a regular file";
 		const fix = nix.length > 0 ? `; set nix = false on ${nix.join(", ")} to run without Nix` : "";
-		return [`${MANIFEST_FILE}: Nix is needed by ${features.join(", ")}, but ${missing} at its root${fix}`];
+		return [...problems, `${MANIFEST_FILE}: Nix is needed by ${features.join(", ")}, but ${missing} at its root${fix}`];
 	}
 	const cached = repo.cache.length > 0 ? "[repo] cache" : repo.taskCache !== null ? "[repo] task_cache" : null;
 	const problem = cached === null ? null : cacheProblem(flake.text, cached);
-	return problem === null ? [] : [problem];
+	return problem === null ? problems : [...problems, problem];
 }
 
 /**
@@ -505,8 +521,14 @@ const KEYED_PREFIXES = ["CARGO_PROFILE_", "CARGO_BUILD_", "CARGO_TARGET_", "CARG
  */
 const CARRIED_VARIABLES = [...SHELL_STABLE_VARIABLES, ...SHELL_LIVE_VARIABLES];
 
-/** Why a task outside Nix is uncached: nothing pins the host's tools. */
-const WITHOUT_NIX = "it runs without Nix, which pins none of its tools";
+/** Why a host task is uncached. */
+const UNPINNED = "it runs on the host's own tools, which nothing pins";
+
+/** The name mise's tools go by among the dev shells, which no flake attribute can take. */
+const MISE_SHELL = "mise.toml";
+
+/** What names the tools `task` runs with. */
+const shellOf = (task: ManifestTask) => (task.toolchain === "mise" ? MISE_SHELL : task.devShell);
 
 /** Whether `name` is `CI`, which a task with `ci = false` never gets; Windows ignores case. */
 const isCi = (name: string) => (process.platform === "win32" ? name.toUpperCase() : name) === "CI";
@@ -622,7 +644,7 @@ interface KeyMaterial {
 /** Why quest.toml leaves `task` out of the cache, given the manifest's other `tasks`. */
 function uncachedTask(task: ManifestTask, tasks: ManifestTask[]): string {
 	if (task.kind === "setup") return "it is a setup step, which is never cached";
-	if (!task.nix) return WITHOUT_NIX;
+	if (task.toolchain === "host") return UNPINNED;
 	if (task.tier === "weekly") return "it is a weekly test, which is never cached";
 	if (task.tier === "nightly") return "it is a nightly test that does not set cache = true";
 	if (task.metrics !== null) return "it declares metrics and does not set cache = true";
@@ -664,7 +686,7 @@ export const testOutput = s.object({
 			tier: s.nullable(s.enum(TASK_TIERS)),
 			tags: s.array(s.string()),
 			after: s.array(s.string()),
-			nix: s.boolean,
+			toolchain: s.enum(TOOLCHAINS),
 			capabilities: s.array(s.string()),
 			caches: s.array(s.string()),
 			/** What it hands to the tasks after it, which may run on another platform. */
@@ -736,7 +758,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				tier: task.tier,
 				tags: task.tags,
 				after: task.after,
-				nix: task.nix,
+				toolchain: task.toolchain,
 				capabilities: task.capabilities,
 				caches: task.caches,
 				outputs: task.outputs,
@@ -788,7 +810,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	}
 
 	// Every program is found before any task starts, so a missing one fails the run rather than one task.
-	const problem = flakeProblem(workingTree(top), tasks);
+	const problem = toolchainProblem(workingTree(top), tasks);
 	if (problem !== null) throw new Error(problem);
 	// What another platform's host hands over must already be here, except to explain a key, which runs nothing.
 	const missing = new Set(
@@ -849,12 +871,30 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		return { drv, env, variables: keyedVariables(env), delta, bash: requireProgram("bash", env) };
 	};
 	const shellNames = (wanted: (task: ManifestTask) => boolean) => [
-		...new Set(tasks.flatMap((task) => (task.nix && task.devShell !== null && wanted(task) ? [task.devShell] : []))),
+		...new Set(
+			tasks.flatMap((task) =>
+				task.toolchain === "nix" && task.devShell !== null && wanted(task) ? [task.devShell] : [],
+			),
+		),
 	];
 	const capturedShells = await Promise.all(
 		shellNames((task) => fingerprint.has(task.name)).map(async (name) => [name, await captureShell(name)] as const),
 	);
 	const shells = new Map<string, Awaited<ReturnType<typeof captureShell>>>(capturedShells);
+	let miseCallers: NodeJS.ProcessEnv | null = null;
+	if (tasks.some((task) => task.toolchain === "mise")) {
+		const { version, delta } = miseEnvironment(top, taskEnv);
+		const over = (env: NodeJS.ProcessEnv) => shimFirst(applyShellEnvironmentDelta(unshimmed(env), delta, top));
+		miseCallers = over(callers);
+		const env = { ...over(carried), ...overrides };
+		shells.set(MISE_SHELL, {
+			drv: `mise ${version}`,
+			env,
+			variables: keyedVariables(env),
+			delta,
+			bash: requireProgram("bash", env),
+		});
+	}
 	// An entered shell may hold only some of the selected toolchains.
 	const entered = new Map<string, boolean>();
 	const direct = (name: string, drv = shells.get(name)?.drv) => {
@@ -865,7 +905,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const deltas = new Map([...shells].map(([name, { delta }]) => [name, delta]));
 	if (useCache && explained === undefined && which("nix", taskEnv) !== undefined)
 		await Promise.all(
-			shellNames((task) => !shells.has(task.devShell!)).map(async (name) => {
+			shellNames((task) => !shells.has(shellOf(task)!)).map(async (name) => {
 				try {
 					const drvPath = await shellDrv(name);
 					if (direct(name, drvPath)) return;
@@ -892,7 +932,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const workspaces = new Map<string | null, CargoWorkspace>();
 	// Read as declared, without this run's --env, since every Cargo task in the shell shares it.
 	for (const cargo of picked) {
-		if (cargo.workspace !== "cargo" || workspaces.has(cargo.devShell)) continue;
+		if (cargo.workspace !== "cargo" || workspaces.has(shellOf(cargo))) continue;
 		const metadata = ["cargo", "metadata", "--locked", "--all-features", "--format-version", "1"];
 		// The cache's digests read it, so it comes from the shell they name, in the environment a Cargo task gets: its
 		// `environment`, and the registry credentials Cargo tasks in this shell pass. Inside `nix develop`, the task's
@@ -900,15 +940,19 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		const passed = Object.fromEntries(
 			variables(
 				taskEnv,
-				tasks.flatMap((task) => (task.workspace === "cargo" && task.devShell === cargo.devShell ? task.pass : [])),
+				tasks.flatMap((task) => (task.workspace === "cargo" && shellOf(task) === shellOf(cargo) ? task.pass : [])),
 			),
 		);
-		const keyedEnv = cargo.nix ? shells.get(cargo.devShell)?.env : undefined;
-		const shelled = cargo.nix && !keyedEnv && !direct(cargo.devShell);
-		const env = shelled ? taskEnv : { ...(keyedEnv ? { ...keyedEnv, ...passed } : taskEnv), ...cargo.environment };
+		const unkeyedEnv = cargo.toolchain === "mise" ? miseCallers! : taskEnv;
+		const keyedEnv =
+			cargo.toolchain === "nix" || (cargo.toolchain === "mise" && fingerprint.has(cargo.name))
+				? shells.get(shellOf(cargo)!)?.env
+				: undefined;
+		const shelled = cargo.toolchain === "nix" && !keyedEnv && !direct(cargo.devShell);
+		const env = shelled ? taskEnv : { ...(keyedEnv ? { ...keyedEnv, ...passed } : unkeyedEnv), ...cargo.environment };
 		const assigned = Object.entries(cargo.environment).map(([name, value]) => `${name}=${value}`);
 		const argv = shelled
-			? inShell(cargo.devShell, [...(assigned.length === 0 ? [] : ["env", ...assigned]), ...metadata])
+			? inShell(cargo.devShell!, [...(assigned.length === 0 ? [] : ["env", ...assigned]), ...metadata])
 			: [requireProgram("cargo", env), ...metadata.slice(1)];
 		const result = spawnSync(argv[0]!, argv.slice(1), {
 			cwd: top,
@@ -920,7 +964,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		if (result.error) throw result.error;
 		if (result.status !== 0) throw new Error(`cargo metadata --locked failed:\n${result.stderr.trim()}`);
 		// A dev shell's hook may print before Cargo's one line of JSON.
-		workspaces.set(cargo.devShell, cargoWorkspace(result.stdout.trim().split("\n").pop()!, top));
+		workspaces.set(shellOf(cargo), cargoWorkspace(result.stdout.trim().split("\n").pop()!, top));
 	}
 	// A JS workspace task's units are the packages the root package.json's workspaces list, read from the files Git
 	// lists, as the cache's digests are.
@@ -931,7 +975,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const workspaceUnit = (task: ManifestTask, member: WorkspaceMember): WorkspaceUnit => ({
 		kind: task.workspace!,
 		member,
-		dirs: task.workspace === "js" ? js!.dirs : workspaces.get(task.devShell)!.dirs,
+		dirs: task.workspace === "js" ? js!.dirs : workspaces.get(shellOf(task))!.dirs,
 	});
 	// A change selects the crates it reaches, --only included, unless the run takes every unit: with --all, or after a
 	// change to the manifest's [repo] table or an invalidate_all path, which reaches every task.
@@ -954,10 +998,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const lockFor = (task: ManifestTask, members: readonly WorkspaceMember[]): LockReach => {
 		if (task.workspace === "cargo") {
 			if (!changed!.includes("Cargo.lock")) return EVERY_UNIT;
-			let reach = cargoReach.get(task.devShell);
+			let reach = cargoReach.get(shellOf(task));
 			if (reach === undefined) {
-				reach = cargoLockReach(atBase("Cargo.lock"), atHead("Cargo.lock"), workspaces.get(task.devShell)!);
-				cargoReach.set(task.devShell, reach);
+				reach = cargoLockReach(atBase("Cargo.lock"), atHead("Cargo.lock"), workspaces.get(shellOf(task))!);
+				cargoReach.set(shellOf(task), reach);
 			}
 			return reach;
 		}
@@ -967,7 +1011,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	};
 	const selections = tasks.flatMap<Unit[]>((task) => {
 		if (task.workspace === null) return [[{ task, member: null, name: task.name, digest: null }]];
-		const all = task.workspace === "js" ? js!.forTask(task) : workspaces.get(task.devShell)!.crates;
+		const all = task.workspace === "js" ? js!.forTask(task) : workspaces.get(shellOf(task))!.crates;
 		for (const name of Object.keys(task.unitInputs))
 			if (!all.some((member) => member.name === name))
 				throw new Error(`${MANIFEST_FILE}: ${task.name} unit_inputs names unknown unit ${name}`);
@@ -1061,13 +1105,19 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					uncached: `cargo metadata lists no crate at ${[...new Set(unlisted)].join(", ")}, a path dependency it may build`,
 				};
 			// Nothing pins the host's tools, which is also why the manifest refuses `cache` on such a task.
-			if (!task.nix) return { uncached: WITHOUT_NIX };
+			if (task.toolchain === "host") return { uncached: UNPINNED };
+			if (task.toolchain === "mise")
+				for (const path of MISE_FILES) {
+					const file = files.find((each) => each.path === path);
+					if (file === undefined || file.untracked) return { uncached: `Git does not track ${path}` };
+					read.add(file);
+				}
 			const [foreign] = handedOver(manifest, task, target);
 			if (foreign !== undefined)
 				return { uncached: `it reads what ${foreign.name} wrote on another platform, which no digest names` };
 			// Cargo reads its configuration from the Cargo home the task runs with: the keyed environment's, then its
 			// pass list's, then its environment table's.
-			const shell = shells.get(task.devShell)!;
+			const shell = shells.get(shellOf(task)!)!;
 			const effective: NodeJS.ProcessEnv = {
 				...shell.env,
 				...Object.fromEntries(variables(taskEnv, task.pass)),
@@ -1080,12 +1130,12 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				return { uncached: `it runs after ${uncachedBefore.name}, whose inputs no digest names` };
 			// Manifests outside the selection can still contribute features (e.g. workspace-wide unification).
 			// Read them and the lockfile even if Git ignores them or the task's paths exclude them.
-			let cargoGraph = isCargo ? cargoInputs.get(files)?.get(task.devShell) : undefined;
+			let cargoGraph = isCargo ? cargoInputs.get(files)?.get(shellOf(task)!) : undefined;
 			if (isCargo && cargoGraph === undefined) {
-				const cargoFiles = ["Cargo.lock", ...workspaces.get(task.devShell)!.manifests];
+				const cargoFiles = ["Cargo.lock", ...workspaces.get(shellOf(task)!)!.manifests];
 				cargoGraph = digest(cargoFiles.map((path) => [path, readFileSync(join(top, path), "utf8")]));
 				if (!cargoInputs.has(files)) cargoInputs.set(files, new Map());
-				cargoInputs.get(files)!.set(task.devShell, cargoGraph);
+				cargoInputs.get(files)!.set(shellOf(task)!, cargoGraph);
 			}
 			if (task.cpuFeatures) cpuFeatures ??= (io.cpuFeatures ?? hostCpuFeatures)();
 			const material: KeyMaterial = {
@@ -1215,22 +1265,24 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// when available, otherwise let Nix enter this particular shell. Resolve programs before starting tasks.
 	type Runtime = { env: NodeJS.ProcessEnv } & ({ bash: string } | { develop: string });
 	const unkeyed = new Map<string | null, Runtime>([[null, { env: callers, bash }]]);
+	if (miseCallers !== null) unkeyed.set(MISE_SHELL, { env: miseCallers, bash: requireProgram("bash", miseCallers) });
 	for (const unit of units) {
 		if (omitSetup(unit)) continue;
-		const { devShell, environment } = unit.task;
-		if (!keyed.has(unit) && devShell !== null && !unkeyed.has(devShell)) {
-			const delta = deltas.get(devShell);
-			if (direct(devShell)) unkeyed.set(devShell, { env: callers, bash });
+		const { environment } = unit.task;
+		const shell = shellOf(unit.task);
+		if (!keyed.has(unit) && shell !== null && !unkeyed.has(shell)) {
+			const delta = deltas.get(shell);
+			if (direct(shell)) unkeyed.set(shell, { env: callers, bash });
 			else if (delta) {
 				const env = shimFirst(applyShellEnvironmentDelta(unshimmed(callers), delta, top));
-				unkeyed.set(devShell, { env, bash: requireProgram("bash", env) });
+				unkeyed.set(shell, { env, bash: requireProgram("bash", env) });
 			} else {
 				nixProgram();
-				unkeyed.set(devShell, { env: callers, develop: devShell });
+				unkeyed.set(shell, { env: callers, develop: shell });
 			}
 		}
 		if (Object.keys(environment).length > 0) {
-			const runtime = keyed.has(unit) ? shells.get(devShell!)! : unkeyed.get(devShell)!;
+			const runtime = keyed.has(unit) ? shells.get(shell!)! : unkeyed.get(shell)!;
 			if ("bash" in runtime) requireProgram("env", runtime.env);
 		}
 	}
@@ -1254,8 +1306,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// A batch runs keyed when any of its units is, so every pass it records ran in the environment its digest names.
 	const runtimeOf = (batch: Unit[]): Runtime => {
 		const { task } = batch[0]!;
-		if (!batch.some((unit) => keyed.has(unit))) return unkeyed.get(task.devShell)!;
-		const { env, bash } = shells.get(task.devShell!)!;
+		if (!batch.some((unit) => keyed.has(unit))) return unkeyed.get(shellOf(task))!;
+		const { env, bash } = shells.get(shellOf(task)!)!;
 		return { env: { ...env, ...Object.fromEntries(variables(taskEnv, task.pass)) }, bash };
 	};
 	const envOf = (batch: Unit[], runtime: Runtime): NodeJS.ProcessEnv => {

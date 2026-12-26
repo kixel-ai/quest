@@ -88,7 +88,8 @@ Quest does not bundle or start an agent. Install the native tools separately:
 
 The skills remain the same workflows. Claims and PR work need Git for Windows
 and the appropriate GitHub credentials, and repository builds need that project's
-own native toolchain. A repository requiring Nix or Linux-only checks still needs
+own native toolchain, which its `quest.toml` can
+[pin with mise](ci.md#pin-tools-with-mise). A repository requiring Nix or Linux-only checks still needs
 its supported environment; installing Quest does not port the repository.
 Parallel spawn depends on the foreground agent's subagent support.
 
@@ -136,11 +137,15 @@ explicitly choose to discard it.
 ## Build and verify from source
 
 A source build needs [Bun](https://bun.sh), and the checks also need
-[just](https://just.systems), [jq](https://jqlang.org), and Git for Windows' Bash.
+[just](https://just.systems), [jq](https://jqlang.org), [mise](https://mise.jdx.dev)
+2026.12.0 or later, and Git for Windows' Bash.
 From the checkout, run `just install` first, then `just check`, which type-checks
 every package but the cache Worker, and `just test`, which also runs `bun run test`, `bun run build`, and
 `bun scripts/release/lifecycle-check.ts dist/quest.js dev`: the native suite's tests in
-`quest.toml`, which stand in for the Nix gate on Windows. Each runs only when the
+`quest.toml`, which stand in for the Nix gate on Windows. They run on the Bun
+`mise.lock` pins and reuse passes for the same inputs, shared only between
+hosts on the same mise version, which CI's
+[setup-mise](../.github/actions/setup-mise/action.yml) pins. Each runs only when the
 branch changed something; `just gate --all` runs the whole suite on a fresh checkout. The shared lifecycle checks
 paths containing spaces, actual Git worktrees, CRLF plans/instructions, existing
 custom skills, conflicts, and repeated setup/removal without remote writes.

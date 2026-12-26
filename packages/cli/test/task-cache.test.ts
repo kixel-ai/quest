@@ -654,7 +654,8 @@ test("the Cargo home config keys alike for checkouts at any depth under it or ou
 	const deep = join(home, "worktrees", "repo", "t3-x");
 	const outside = join(tempDir(), "repo");
 	for (const top of [shallow, deep, outside]) mkdirSync(top, { recursive: true });
-	const keys = [shallow, deep, outside].map((top) => cargoConfigs(top, { HOME: home }));
+	const user = { [process.platform === "win32" ? "USERPROFILE" : "HOME"]: home };
+	const keys = [shallow, deep, outside].map((top) => cargoConfigs(top, user));
 	expect(keys[0]).toEqual([["home:config.toml", "[net]\nretry = 2\n", null]]);
 	expect(keys[1]).toEqual(keys[0]);
 	expect(keys[2]).toEqual(keys[0]);
@@ -668,7 +669,7 @@ test("the Cargo home config keys alike for checkouts at any depth under it or ou
 	// An ancestor config between the checkout and the home keeps its own place ahead of the home.
 	mkdirSync(join(home, "worktrees", ".cargo"));
 	writeFileSync(join(home, "worktrees", ".cargo", "config.toml"), "[net]\nretry = 3\n");
-	expect(cargoConfigs(deep, { HOME: home })).toEqual([
+	expect(cargoConfigs(deep, user)).toEqual([
 		["parent:2:config.toml", "[net]\nretry = 3\n", null],
 		["home:config.toml", "[net]\nretry = 2\n", null],
 	]);

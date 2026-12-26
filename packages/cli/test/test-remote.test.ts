@@ -5,11 +5,23 @@ import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from "node:path";
 import { parseTaskLookup, parseTaskUpload, type TaskResult, type TaskUnit } from "@kixel-ai/quest-protocol/task-cache";
 import { unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
+import { taskSystem } from "../src/ci/task-cache-remote";
 import type { TestOptions } from "../src/ci/test";
 import { writeObject } from "../src/sys/user-config";
 import { tempDir } from "./fixture";
 import { jsFiles } from "./js-fixture";
 import { cachedPasses, posix, remoteFixture, runIn, stubs, TASK_STORAGE } from "./test-shared";
+
+test("the remote cache takes a pass from every system a toolchain can pin tasks on", () => {
+	expect(taskSystem("win32", "x64")).toEqual({ os: "windows", arch: "x86_64" });
+	expect(taskSystem("darwin", "arm64")).toEqual({ os: "darwin", arch: "aarch64" });
+	expect(() => taskSystem("linux", "arm")).toThrow("not arm linux");
+	const units = [{ task: "check", crate: null, digest: "a".repeat(64) }];
+	for (const platform of ["linux", "darwin", "win32"] as const) {
+		const lookup = { repository: "o/r", ...taskSystem(platform, "arm64"), units };
+		expect(parseTaskLookup(lookup)).toEqual(lookup);
+	}
+});
 
 test.if(posix)("a queue candidate's OIDC token reads and records private passes only on a protected push", async () => {
 	const { dir, producer, calls, claims, fetch, passes } = remoteFixture("private");

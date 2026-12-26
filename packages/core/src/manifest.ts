@@ -91,6 +91,13 @@ export interface Manifest {
 	land: ManifestLand;
 }
 
+/** What pins a task's tools: the repository's Nix shell, mise's lockfiles, or the host's own tools. */
+export const TOOLCHAINS = ["nix", "mise", "host"] as const;
+export type Toolchain = (typeof TOOLCHAINS)[number];
+
+/** Root files that pin mise tasks. */
+export const MISE_FILES = ["mise.toml", "mise.lock"] as const;
+
 /** The manifest's `[land]` table. */
 interface ManifestLand {
 	/** The `[land.generated]` table, or null. */
@@ -139,8 +146,8 @@ export const isGenerated = (generated: Pick<LandGenerated, "paths">, path: strin
 interface ManifestFmt {
 	/** The Bash script it runs from the repository root, with `quest fmt`'s arguments as `$1` onward. */
 	run: string;
-	/** Whether it runs in the repository's Nix dev shell. */
-	nix: boolean;
+	/** What pins its tools. */
+	toolchain: Toolchain;
 	/** The operating systems it runs on. */
 	os: Host[];
 	/** Variables set for it. */
@@ -185,6 +192,8 @@ interface ManifestRepo {
 	primary: Platform;
 	/** Other manifests whose tests and setup steps join these, by path from the repository root. */
 	include: string[];
+	/** What pins tasks that do not override their toolchain. */
+	toolchain: Toolchain;
 	/** How much unfinished work stops `quest next` from starting more. */
 	wip: WipCaps;
 }
@@ -250,16 +259,15 @@ export type ManifestTask = {
 	/** Extra input patterns by workspace member, also read by its dependents. */
 	unitInputs: Record<string, string[]>;
 	/**
-	 * Whether a passing result may be reused for the same inputs: by default a Nix test's that no task runs after,
+	 * Whether a passing result may be reused for the same inputs: by default a Nix or mise test's that no task runs after,
 	 * since a reused result restores no files another task could read, that declares no metrics and is outside the
-	 * nightly and weekly tiers, and never a weekly test's, a setup step's, or a task's without Nix, whose host toolchain
-	 * nothing pins.
+	 * nightly and weekly tiers, and never a weekly test's, a setup step's, or a host task, whose tools nothing pins.
 	 */
 	cache: boolean;
 	/**
 	 * Whether the task's digest also names this host's CPU instruction-set features, so a pass replays only on hosts
 	 * taking the same runtime-dispatched code paths, not on every host of the same architecture and OS; never set on a
-	 * task without Nix, which has no digest.
+	 * host task, which has no digest.
 	 */
 	cpuFeatures: boolean;
 	/**
@@ -283,7 +291,7 @@ export type ManifestTask = {
 	junit: string | null;
 	/** The `metrics.json` the task writes, from the repository root, or null. */
 	metrics: string | null;
-} & ({ nix: true; devShell: string } | { nix: false; devShell: null });
+} & ({ toolchain: "nix"; devShell: string } | { toolchain: "mise" | "host"; devShell: null });
 
 /** A manifest, or every reason it cannot be read. */
 type ParsedManifest = { ok: true; manifest: Manifest } | { ok: false; problems: string[] };
@@ -318,6 +326,7 @@ const REPO_KEYS = [
 	"platforms",
 	"primary",
 	"include",
+	"toolchain",
 	"max_waiting_prs",
 	"max_open_drafts",
 ];
@@ -332,6 +341,7 @@ const SETUP_KEYS = [
 	"platforms",
 	"capabilities",
 	"nix",
+	"toolchain",
 	"dev_shell",
 	"workspace",
 	"exclude_units",
@@ -345,7 +355,7 @@ const SETUP_KEYS = [
 	"cpu_features",
 ];
 const TEST_KEYS = [...SETUP_KEYS, "tier", "phase", "tags", "paths", "cache", "release_gate"];
-const FMT_KEYS = ["run", "nix", "os", "environment"];
+const FMT_KEYS = ["run", "nix", "toolchain", "os", "environment"];
 const GENERATED_KEYS = ["paths", "command"];
 const LANDING_CHECK_KEYS = ["workflow", "artifact", "file"];
 /** A landing check's name, which its quests' file names and branches carry. */
@@ -487,7 +497,7 @@ export function loadQuestManifest(readFile: ReadFile): ParsedManifest {
 	const root = document(read, readFile(MANIFEST_FILE));
 	read.keys("top level", root, ["repo", "tests", "setup", "fmt", "land"]);
 	const repo = readRepo(read, root.repo ?? {});
-	const fmt = root.fmt === undefined ? null : readFmt(read, root.fmt);
+	const fmt = root.fmt === undefined ? null : readFmt(read, root.fmt, repo.toolchain);
 	const land = readLand(read, root.land ?? {});
 	const tasks: ManifestTask[] = [];
 	/** The tests whose `cache` is the default, which depends on whether another task runs after them. */
@@ -508,7 +518,7 @@ export function loadQuestManifest(readFile: ReadFile): ParsedManifest {
 				continue;
 			}
 			for (const [name, table] of Object.entries(tables)) {
-				const task = readTask(read, kind, name, table, repo.ci, repo.platforms, source);
+				const task = readTask(read, kind, name, table, repo, source);
 				if (task === null) continue;
 				// One name space, so an `after` entry names one task.
 				const previous = tasks.find((other) => other.name === name);
@@ -522,15 +532,12 @@ export function loadQuestManifest(readFile: ReadFile): ParsedManifest {
 					continue;
 				}
 				tasks.push(task);
-				if (task.cpuFeatures && !task.nix)
-					read.problem(
-						`${header(task)} cpu_features`,
-						"a task without Nix has no digest to name the host's CPU features in",
-					);
-				if (task.cache && !task.nix)
+				if (task.cpuFeatures && task.toolchain === "host")
+					read.problem(`${header(task)} cpu_features`, "a host task has no digest to name the host's CPU features in");
+				if (task.cache && task.toolchain === "host")
 					read.problem(
 						`${header(task)} cache`,
-						"nothing pins the toolchain of a task without Nix, so its result cannot be reused",
+						"nothing pins the host's own tools, so its result cannot be reused; pin them with Nix or mise",
 					);
 				else if (task.cache && task.tier === "weekly")
 					read.problem(
@@ -617,6 +624,7 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 		platforms: [...DEFAULT_PLATFORMS],
 		primary: "linux/aarch64",
 		include: [],
+		toolchain: "nix",
 		// The maintainer's defaults: docs/pull-requests.md#limit-work-in-progress.
 		wip: { maxWaitingPrs: 5, maxOpenDrafts: 15 },
 	};
@@ -641,6 +649,7 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 	if (table.ci !== undefined) repo.ci = read.boolean("[repo] ci", table.ci) ?? repo.ci;
 	if (table.auto_merge !== undefined)
 		repo.autoMerge = read.boolean("[repo] auto_merge", table.auto_merge) ?? repo.autoMerge;
+	repo.toolchain = readToolchain(read, "[repo]", table, repo.toolchain);
 	if (table.include !== undefined) {
 		const validate = (path: string) =>
 			artifactPath(path) ??
@@ -702,7 +711,19 @@ export function variableProblem(task: ManifestTask, name: string): string | null
 	return nameProblem(name, RESERVED) ?? (!task.ci && name.toUpperCase() === "CI" ? "`ci = false` strips `CI`" : null);
 }
 
-/** The keys a task and `[fmt]` share: its script, whether it runs in Nix, where, and with what variables. */
+/** A table's `toolchain`, or its `nix` shorthand. */
+function readToolchain(read: Reader, where: string, table: Table, otherwise: Toolchain): Toolchain {
+	const nix = table.nix === undefined ? undefined : read.boolean(`${where} nix`, table.nix);
+	const short = nix === undefined ? undefined : nix ? "nix" : "host";
+	if (table.toolchain === undefined) return short ?? otherwise;
+	const toolchain = TOOLCHAINS.find((each) => each === table.toolchain);
+	if (toolchain === undefined) read.problem(`${where} toolchain`, 'expected "nix", "mise", or "host"');
+	else if (nix !== undefined && nix !== (toolchain === "nix"))
+		read.problem(`${where} nix`, `\`nix = ${nix}\` conflicts with \`toolchain = "${toolchain}"\``);
+	return toolchain ?? short ?? otherwise;
+}
+
+/** The keys a task and `[fmt]` share: its script, toolchain, where, and variables. */
 function readCommand(
 	read: Reader,
 	where: string,
@@ -710,13 +731,15 @@ function readCommand(
 	/** The variables the caller sets itself, which `environment` cannot replace. */
 	reserved: readonly string[],
 	defaults: Platform[] = DEFAULT_PLATFORMS,
-): { run: string; nix: boolean; os: Host[]; platforms: Platform[]; environment: Record<string, string> } {
+	otherwise: Toolchain = "nix",
+): { run: string; toolchain: Toolchain; os: Host[]; platforms: Platform[]; environment: Record<string, string> } {
 	const field = (key: string) => `${where} ${key}`;
 	let run: string | undefined;
 	if (table.run === undefined) read.problem(where, "missing `run`");
 	else run = read.string(field("run"), table.run);
 
-	const nix = table.nix === undefined ? true : (read.boolean(field("nix"), table.nix) ?? true);
+	const toolchain = readToolchain(read, where, table, otherwise);
+	const nix = toolchain === "nix";
 	const platforms = readPlatforms(read, where, table, nix, defaults);
 	const os = HOST.filter((host) => platforms.some((p) => platformParts(p)[0] === host));
 	const environment: Record<string, string> = {};
@@ -730,7 +753,7 @@ function readCommand(
 				else environment[key] = value;
 			}
 	}
-	return { run: run ?? "", nix, os, platforms, environment };
+	return { run: run ?? "", toolchain, os, platforms, environment };
 }
 
 function readLand(read: Reader, table: unknown): ManifestLand {
@@ -831,15 +854,15 @@ function readGenerated(read: Reader, generated: unknown): LandGenerated | null {
 	return { paths, command };
 }
 
-function readFmt(read: Reader, table: unknown): ManifestFmt | null {
+function readFmt(read: Reader, table: unknown, otherwise: Toolchain): ManifestFmt | null {
 	if (!isTable(table)) {
 		read.problem("[fmt]", "expected a table");
 		return null;
 	}
 	read.keys("[fmt]", table, FMT_KEYS);
 	// A formatter without an explicit target keeps the pre-platform behavior: every native Nix host.
-	const { run, nix, os, environment } = readCommand(read, "[fmt]", table, []);
-	return { run, nix, os, environment };
+	const { run, toolchain, os, environment } = readCommand(read, "[fmt]", table, [], DEFAULT_PLATFORMS, otherwise);
+	return { run, toolchain, os, environment };
 }
 
 function readTask(
@@ -847,9 +870,8 @@ function readTask(
 	kind: ManifestTask["kind"],
 	name: string,
 	table: unknown,
-	/** `[repo] ci`, which a task's own `ci` overrides. */
-	ci: boolean,
-	defaults: Platform[],
+	/** `[repo]`, whose `ci` and toolchain a task's own table overrides. */
+	repo: Pick<ManifestRepo, "ci" | "platforms" | "toolchain">,
 	sourceFile: string,
 ): ManifestTask | null {
 	const where = header({ kind, name });
@@ -873,10 +895,17 @@ function readTask(
 		if (value !== undefined) phase = value;
 		else read.problem(field("phase"), `expected one of ${TASK_PHASES.join(", ")}`);
 	}
-	const { run, nix, os, platforms, environment } = readCommand(read, where, table, RESERVED, defaults);
+	const { run, toolchain, os, platforms, environment } = readCommand(
+		read,
+		where,
+		table,
+		RESERVED,
+		repo.platforms,
+		repo.toolchain,
+	);
 	let devShell = "default";
 	if (table.dev_shell !== undefined) {
-		if (!nix) read.problem(field("dev_shell"), "cannot select a dev shell with `nix = false`");
+		if (toolchain !== "nix") read.problem(field("dev_shell"), "applies only to a task that runs in Nix");
 		else if (typeof table.dev_shell !== "string" || !/^[A-Za-z_][A-Za-z0-9_-]*$/.test(table.dev_shell))
 			read.problem(field("dev_shell"), "expected a single Nix attribute name, such as `rust`");
 		else devShell = table.dev_shell;
@@ -907,7 +936,7 @@ function readTask(
 		outputs: list("outputs", (where, value) => read.list(where, value, artifactPath)),
 		sourceFile,
 		capabilities: list("capabilities", (where, value) => read.labels(where, value)),
-		...(nix ? { nix, devShell } : { nix, devShell: null }),
+		...(toolchain === "nix" ? { toolchain, devShell } : { toolchain, devShell: null }),
 		workspace: null,
 		excludeUnits: [],
 		unitInputs: Object.create(null),
@@ -919,7 +948,7 @@ function readTask(
 			kind === "setup"
 				? false
 				: table.cache === undefined
-					? nix &&
+					? toolchain !== "host" &&
 						tier !== "nightly" &&
 						tier !== "weekly" &&
 						table.metrics === undefined &&
@@ -938,7 +967,7 @@ function readTask(
 						: null,
 			),
 		),
-		ci: table.ci === undefined ? ci : (read.boolean(field("ci"), table.ci) ?? ci),
+		ci: table.ci === undefined ? repo.ci : (read.boolean(field("ci"), table.ci) ?? repo.ci),
 		junit: table.junit === undefined ? null : read.file(field("junit"), table.junit),
 		metrics: table.metrics === undefined ? null : read.file(field("metrics"), table.metrics),
 	};
@@ -1219,9 +1248,11 @@ export function reachedPaths(
 } {
 	const byName = new Map(tasks.map((task) => [task.name, task]));
 	const known = new Map<string, Set<string>>();
-	// The shell's own files reach a Nix task whatever its exclusions, since its tools change with them.
+	// Toolchain files reach the tasks that use them whatever their exclusions, since their tools change with them.
 	const shellChanged = changed.filter((path) => shell.some((pattern) => matches(pattern, path)));
-	const viaShell = (task: ManifestTask): Set<string> => new Set(task.nix ? shellChanged : []);
+	const miseChanged = changed.filter((path) => (MISE_FILES as readonly string[]).includes(path));
+	const viaShell = (task: ManifestTask): Set<string> =>
+		new Set(task.toolchain === "mise" ? miseChanged : task.toolchain === "nix" ? shellChanged : []);
 	const viaProducers = (task: ManifestTask): Set<string> => {
 		const files = new Set<string>();
 		for (const name of task.after) {
@@ -1246,7 +1277,8 @@ export function reachedPaths(
  * The tests affected by a change and their consumers, before what they run after. A setup step is never picked on its
  * own: its inputs reach only the tests that run after it. A change to the manifest's `[repo]` table or an
  * `invalidate_all` path picks every test of the tier, one to a task's declaration picks that task and its consumers, and
- * one to `flake.nix`, `flake.lock`, or a `[repo] shell` path picks every Nix task. Throws when `only` or `skip` names a
+ * one to `flake.nix`, `flake.lock`, or a `[repo] shell` path picks every Nix task, and one to `mise.toml` or `mise.lock`
+ * every mise task. Throws when `only` or `skip` names a
  * missing task, `only` an unsupported or skipped one, or a requested tag matches no test in the manifest.
  */
 function selectTasks(manifest: Manifest, pick: TaskSelection, platforms: readonly Platform[]) {

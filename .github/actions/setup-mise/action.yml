@@ -1,0 +1,64 @@
+name: Set up mise
+description: >-
+  Put a pinned mise on PATH without installing any tool, for `quest test`'s `toolchain = "mise"` tasks, which install
+  what the repository's mise.lock locks themselves.
+
+runs:
+  using: composite
+  steps:
+    # An older mise cannot read the lockfile format a newer one writes, so raise this with the `lockfile_version` of
+    # mise.lock. Bump the version and both Windows checksums together.
+    - name: Name the pinned mise and the workspace drive
+      id: pin
+      shell: bash
+      run: |
+        echo "version=2026.12.0" >> "$GITHUB_OUTPUT"
+        case "$RUNNER_ARCH" in
+          X64) echo "arch=x64 sha256=d944e6a35c05c52426b4461621acc181a97c92e48630d4e15f6c8364d1e85eb5" ;;
+          ARM64) echo "arch=arm64 sha256=adcd753083d74a19019818c288c4728b6e4d98224717acfbd908b2bad91bfa5d" ;;
+          *) echo "::error::no pinned mise for $RUNNER_ARCH" >&2; exit 1 ;;
+        esac | tr ' ' '\n' >> "$GITHUB_OUTPUT"
+        # The cache key names the workspace's drive as .github/actions/setup-bun does, and for its reason.
+        case "$GITHUB_WORKSPACE" in [A-Za-z]:*) drive=${GITHUB_WORKSPACE:0:1} ;; *) drive=posix ;; esac
+        echo "drive=$drive" >> "$GITHUB_OUTPUT"
+    - if: runner.os != 'Windows'
+      uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      with:
+        version: ${{ steps.pin.outputs.version }}
+        install: false
+        cache: false
+        add_shims_to_path: false
+        env: false
+    # jdx/mise-action unpacks with Expand-Archive, which takes most of a minute on windows-11-arm.
+    - name: Restore mise
+      if: runner.os == 'Windows'
+      id: cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.mise-bin
+        key: mise-${{ runner.environment }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.drive }}-${{ steps.pin.outputs.version }}
+    - name: Download mise
+      if: runner.os == 'Windows' && steps.cache.outputs.cache-hit != 'true'
+      shell: pwsh
+      env:
+        # Not MISE_*, which mise reads as its settings.
+        PINNED_MISE: ${{ steps.pin.outputs.version }}
+        ARCH: ${{ steps.pin.outputs.arch }}
+        SHA256: ${{ steps.pin.outputs.sha256 }}
+      run: |
+        $archive = Join-Path $env:RUNNER_TEMP 'mise.zip'
+        curl.exe --proto '=https' --tlsv1.2 -fLsS -o $archive "https://github.com/jdx/mise/releases/download/v$env:PINNED_MISE/mise-v$env:PINNED_MISE-windows-$env:ARCH.zip"
+        if ($LASTEXITCODE -ne 0) { throw 'Could not download mise' }
+        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $env:SHA256) { throw 'Checksum mismatch for mise' }
+        $directory = New-Item -ItemType Directory -Path (Join-Path $HOME '.mise-bin')
+        # Windows' own tar reads zip archives; Git's does not.
+        & "$env:SystemRoot\System32\tar.exe" -xf $archive -C $directory.FullName --strip-components 2 mise/bin
+        if ($LASTEXITCODE -ne 0) { throw 'Could not extract mise' }
+    - name: Put mise on PATH
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: | # zizmor: ignore[github-env] a fixed path under HOME; nothing from the event reaches it.
+        $directory = Join-Path $HOME '.mise-bin'
+        # A restored entry that lacks mise fails here, not in a later step.
+        if (-not (Test-Path -LiteralPath (Join-Path $directory 'mise.exe') -PathType Leaf)) { throw "mise.exe is missing from $directory" }
+        $directory >> $env:GITHUB_PATH

@@ -29,8 +29,9 @@ name: Platform
 #
 # A nightly runs every test (`--all`). A release gate, such as a `release`
 # branch's merge group, passes `base: ${{ github.event.merge_group.base_sha }}`
-# to run only the tests the change affects. A Windows test (`nix = false`)
-# installs its own tools, such as through a setup step it runs after.
+# to run only the tests the change affects. A Windows test takes its tools from
+# the repository's mise.lock (`toolchain = "mise"`), or with `nix = false`
+# installs its own, such as through a setup step it runs after.
 on:
   workflow_call:
     inputs:
@@ -210,6 +211,9 @@ jobs:
           mbx-access-key-id: ${{ secrets.MBX_ACCESS_KEY_ID }}
           mbx-secret-access-key: ${{ secrets.MBX_SECRET_ACCESS_KEY }}
           mbx-write: ${{ inputs.mbx-write }}
+      # For the repository's `toolchain = "mise"` tasks. A self-hosted runner brings its own.
+      - if: runner.environment == 'github-hosted' && hashFiles('repo/mise.lock') != ''
+        uses: $/.github/actions/setup-mise
       # Nix doesn't run on Windows, so both run quest with the Bun its package.json pins.
       - uses: $/.github/actions/setup-bun
         with:
@@ -383,6 +387,8 @@ jobs:
           mbx-access-key-id: ${{ secrets.MBX_ACCESS_KEY_ID }}
           mbx-secret-access-key: ${{ secrets.MBX_SECRET_ACCESS_KEY }}
           mbx-write: ${{ inputs.mbx-write }}
+      - if: runner.environment == 'github-hosted' && hashFiles('repo/mise.lock') != ''
+        uses: $/.github/actions/setup-mise
       - uses: $/.github/actions/setup-bun
         with:
           package-json: ${{ steps.quest.outputs.dir }}/package.json

@@ -19,6 +19,7 @@ auto_merge = true                 # set false so every PR into this branch waits
 platforms = ["linux/aarch64", "linux/x86_64", "macos/aarch64"]  # what a task that names none targets
 primary = "linux/aarch64"         # the platform the portable gate runs on; this unless set
 include = ["rs/quest.toml"]       # more tests and setup steps, from the repository root
+toolchain = "nix"                 # what pins the tools of a task that does not say: nix, mise, or host; nix unless set
 max_waiting_prs = 5               # PRs waiting on the maintainer that stop `quest next` from starting quests; 0 for no cap
 max_open_drafts = 15              # the same for open drafts
 
@@ -221,10 +222,11 @@ test files, and any other task counts as four. Pass it to the test runner, such 
 worker per CPU. It never enters a digest. A caller's own `QUEST_WORKERS` replaces
 the CPU count for the whole run, and a task's `environment` can pin its own.
 
-A task that sets
-`nix = false` runs on the host's own tools; every other task needs the
-repository's `flake.nix`, a regular file, and runs in the task's selected
-shell. An uncached task runs directly when `quest test` is already inside
+The effective toolchain determines the task's tools. A task with
+`toolchain = "host"` (or `nix = false`) runs on the host's own tools. A task
+with `toolchain = "mise"` runs with the versions in the repository's
+`mise.toml` and `mise.lock`. A Nix task needs the repository's `flake.nix`, a
+regular file, and runs in the task's selected shell. An uncached task runs directly when `quest test` is already inside
 that shell, or inside one that holds all of it, such as a default shell with every
 task's tools. Otherwise it uses the environment [the cache](caching.md#cached-passes)
 captured for that shell over the caller's whole environment, even when no
@@ -277,6 +279,12 @@ passes, so the tasks after it run; that pass is not cached.
 A terminal JUnit failure or error fails the task even if it exits 0. The run
 names the failed testcases and keeps the valid report under `--report`.
 Failures from retries that eventually passed do not fail the task.
+
+## Pin tools with mise
+
+Set `[repo] toolchain = "mise"` or `toolchain = "mise"` on a task to run it with the versions in the repository's
+`mise.toml` and `mise.lock`. Use `toolchain = "host"` (or `nix = false`) only for tasks that intentionally use the
+host's own tools. Mise tasks run on every supported operating system and can reuse cache passes keyed by the lockfiles.
 
 ## Platforms
 
@@ -338,7 +346,7 @@ doesn't run there, on the primary platform, or else on its first, even when
 the query didn't ask for that platform:
 
 ```json
-{"include":[{"task":"build-armv7","os":"linux","arch":"aarch64","platform":"linux/aarch64","primary":true,"scoped":true,"tier":"gate","tags":[],"after":[],"nix":true,"capabilities":[],"caches":[],"outputs":["target/armv7-unknown-linux-gnueabihf/debug/deps/"]},{"task":"armv7","os":"linux","arch":"armv7","platform":"linux/armv7","primary":false,"scoped":true,"tier":"gate","tags":[],"after":["build-armv7"],"nix":true,"capabilities":[],"caches":[],"outputs":[]}]}
+{"include":[{"task":"build-armv7","os":"linux","arch":"aarch64","platform":"linux/aarch64","primary":true,"scoped":true,"tier":"gate","tags":[],"after":[],"toolchain":"nix","capabilities":[],"caches":[],"outputs":["target/armv7-unknown-linux-gnueabihf/debug/deps/"]},{"task":"armv7","os":"linux","arch":"armv7","platform":"linux/armv7","primary":false,"scoped":true,"tier":"gate","tags":[],"after":["build-armv7"],"toolchain":"nix","capabilities":[],"caches":[],"outputs":[]}]}
 ```
 
 ## Included manifests
@@ -367,8 +375,8 @@ feature that uses it:
 
 | `quest.toml` declares | Root `flake.nix` | Kixel Quest's binary cache in `nixConfig` |
 | --- | --- | --- |
-| Only `nix = false` tasks and `[fmt]`, or settings such as `[repo] auto_merge` | Not needed | Not needed |
-| A task or `[fmt]` without `nix = false`, or `[repo] shell` | Required | Only with `[repo] task_cache` |
+| Only host or mise tasks, or settings such as `[repo] auto_merge` | Not needed | Not needed |
+| A Nix task or a `[fmt]` using Nix, or `[repo] shell` | Required | Only with `[repo] task_cache` |
 | `[repo] cache` | Required | Required |
 
 A required `flake.nix` must be a regular file. Where the binary cache is

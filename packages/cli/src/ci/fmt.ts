@@ -1,6 +1,6 @@
 // `quest fmt`: format the repository with its quest.toml's `[fmt]`, or else with the treefmt that
 // `quest.lib.mkFlake` puts in its dev shell, run directly inside that shell, which costs one cached Nix evaluation to
-// confirm the entered shell's toolchain, rather than entering it again.
+// confirm the entered shell's toolchain, rather than entering it again. A `[fmt]` may take its tools from mise instead.
 import { spawnSync } from "node:child_process";
 import { lstatSync } from "node:fs";
 import { constants } from "node:os";
@@ -9,7 +9,9 @@ import { InputError } from "@kixel-ai/quest-core/forge";
 import { MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
 import { git } from "../sys/git";
 import { requireProgram, which } from "../sys/program";
-import { inDevShell, nativeOs, rootManifest } from "./test";
+import { miseEnvironment, miseProblem } from "./mise";
+import { applyShellEnvironmentDelta, unshimmed } from "./task-cache";
+import { inDevShell, nativeOs, rootManifest, workingTree } from "./test";
 
 /** Format the repository holding `root`, passing `args` on, and return the formatter's exit status. */
 export function fmt(root: string, args: string[], env: NodeJS.ProcessEnv): number {
@@ -23,7 +25,8 @@ export function fmt(root: string, args: string[], env: NodeJS.ProcessEnv): numbe
 	const variables = Object.entries(task?.environment ?? {});
 	let argv: string[];
 	let childEnv = env;
-	if ((task?.nix ?? true) && !inDevShell(env, top)) {
+	const toolchain = task?.toolchain ?? "nix";
+	if (toolchain === "nix" && !inDevShell(env, top)) {
 		if (!lstatSync(join(top, "flake.nix"), { throwIfNoEntry: false })?.isFile())
 			throw new InputError(
 				task === null
@@ -38,8 +41,13 @@ export function fmt(root: string, args: string[], env: NodeJS.ProcessEnv): numbe
 			throw new InputError(
 				`no treefmt on PATH in this repository's dev shell; build it with quest.lib.mkFlake, or declare [fmt] in ${MANIFEST_FILE}`,
 			);
-		argv = [requireProgram(program!, env), ...rest];
-		childEnv = { ...env, ...Object.fromEntries(variables) };
+		if (toolchain === "mise") {
+			const problem = miseProblem(workingTree(top), ["[fmt]"]);
+			if (problem !== null) throw new InputError(problem);
+			childEnv = applyShellEnvironmentDelta(unshimmed(env), miseEnvironment(top, env).delta, top);
+		}
+		argv = [requireProgram(program!, childEnv), ...rest];
+		childEnv = { ...childEnv, ...Object.fromEntries(variables) };
 	}
 	// treefmt finds the root itself and resolves paths from where it runs; [fmt] runs from the root, as a task does in quest test.
 	const cwd = task === null ? resolve(root) : top;

@@ -14,7 +14,7 @@ paths:
   .github/workflows/platform.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'
-      - 'specifying action "\$/\.github/actions/setup-(nix|bun|mbx)" in invalid format'
+      - 'specifying action "\$/\.github/actions/setup-(nix|bun|mbx|mise)" in invalid format'
   .github/workflows/npm-publish.yml:
     ignore:
       - 'specifying action "\$/\.github/actions/setup-nix" in invalid format'
@@ -23,7 +23,7 @@ paths:
       - 'specifying action "\$/\.github/actions/setup-(nix|bun)" in invalid format'
   .github/workflows/install-check.yml:
     ignore:
-      - 'specifying action "\$/\.github/actions/setup-bun" in invalid format'
+      - 'specifying action "\$/\.github/actions/setup-mise" in invalid format'
   .github/workflows/release.yml:
     ignore:
       - 'specifying action "\$/\.github/actions/setup-bun" in invalid format'
