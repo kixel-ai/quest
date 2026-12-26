@@ -282,9 +282,10 @@ function collectTargets(line: string, cwd: string, targets: { dirs: Set<string>;
  */
 export function broken(call: ToolCall, cwd: string, reached?: string | null): string[] {
 	const found = new Set<Rule>();
+	const globalInstallDirs: string[] = [];
 	const run = shellCall(call, cwd);
 	const repo = reached ?? run?.start ?? cwd;
-	if (run !== null) shell(run.line, found, run.start, repo);
+	if (run !== null) shell(run.line, found, run.start, repo, undefined, "", globalInstallDirs);
 	switch (call.tool) {
 		// Claude Code's question dialog, Codex's, and Antigravity's.
 		case "AskUserQuestion":
@@ -297,16 +298,18 @@ export function broken(call: ToolCall, cwd: string, reached?: string | null): st
 	return (Object.keys(RULES) as Rule[])
 		.filter((key) => found.has(key))
 		.map((key) => {
-			const rule = key === "globalInstall" ? globalInstall(repo) : RULES[key];
+			const rule = key === "globalInstall" ? globalInstall(globalInstallDirs) : RULES[key];
 			return ASKABLE.has(key) ? rule + ASKED : rule;
 		});
 }
 
 type Rule = keyof typeof RULES;
 
-/** The global-install denial for the checkout holding `cwd`. */
-function globalInstall(cwd: string): string {
-	return existsSync(join(checkoutRoot(cwd), "flake.nix")) ? GLOBAL_INSTALL.flake : GLOBAL_INSTALL.other;
+/** The global-install denial for `dirs`, pointing at Nix only when every checkout has a `flake.nix`. */
+function globalInstall(dirs: readonly string[]): string {
+	return dirs.every((dir) => existsSync(join(checkoutRoot(dir), "flake.nix")))
+		? GLOBAL_INSTALL.flake
+		: GLOBAL_INSTALL.other;
 }
 
 /** The checkout holding `cwd`, found without running git, or `cwd` outside any. */
@@ -329,6 +332,7 @@ function shell(
 	repo: string,
 	inherited?: ReadonlySet<string>,
 	entered = "",
+	globalInstallDirs: string[] = [],
 ) {
 	// Only a call's own command line can hold a push that `pinPush` reads, never a script's inside it.
 	const pinned = inherited === undefined ? pinPush(line, start) : null;
@@ -340,7 +344,9 @@ function shell(
 		entered = programName(argv[0] ?? "") === "cd" ? (argv[1] ?? "") : "";
 		const script = shellScript(argv);
 		if (script !== undefined) {
-			shell(script, found, start, repo, env, cwd);
+			const nestedDir = cwd === "" ? start : locate(start, cwd);
+			const known = cwd !== "" && existsSync(nestedDir);
+			shell(script, found, known ? nestedDir : start, repo, env, known ? nestedDir : cwd, globalInstallDirs);
 			continue;
 		}
 		const [name, ...args] = argv;
@@ -360,7 +366,11 @@ function shell(
 			if (!asked && args[0] === "repo" && args[1] === "clone" && clonesToTemp(args.slice(2), cwd))
 				found.add("tempClone");
 		} else if (program === "git") git(args, asked, found, cwd, { start, repo }, index === 0 ? pinned : null);
-		else if (!asked && !help() && installsGlobally(program, args)) found.add("globalInstall");
+		else if (!asked && !help() && installsGlobally(program, args)) {
+			found.add("globalInstall");
+			const dir = cwd === "" ? repo : locate(start, cwd);
+			globalInstallDirs.push(existsSync(dir) ? dir : repo);
+		}
 	}
 }
 
