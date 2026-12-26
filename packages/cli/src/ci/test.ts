@@ -19,15 +19,25 @@ import { splitJunit } from "@kixel-ai/quest-core/ci-reports";
 import { HOST, type Host } from "@kixel-ai/quest-core/doc";
 import { InputError } from "@kixel-ai/quest-core/forge";
 import {
+	commitReader,
+	handedOver,
+	loadQuestManifest,
 	MANIFEST_FILE,
 	type Manifest,
 	type ManifestTask,
-	parseQuestManifest,
+	type Platform,
+	patternPaths,
 	pickTasks,
+	planTasks,
+	platformParts,
+	type ReadFile,
 	reachedPaths,
 	redeclaredTasks,
 	shellPatterns,
+	TASK_ARCHES,
+	TASK_PLATFORMS,
 	TASK_TIERS,
+	type TaskArch,
 	type TaskTier,
 	unitMatches,
 	variableProblem,
@@ -107,7 +117,12 @@ export interface TestOptions {
 	tags: string[] | null;
 	/** The ref to diff against, or undefined for the one `resolveBase` finds offline. */
 	base: string | undefined;
-	os: Host[];
+	/** Keep the platforms of these operating systems, or of every one when unset. */
+	os?: Host[];
+	/** Keep the platforms of these architectures, or of every one when unset. */
+	arch?: TaskArch[];
+	/** Exactly these platforms, in place of `os` and `arch`. */
+	platforms?: Platform[];
 	/** Stop every task at the first failure. */
 	failFast: boolean;
 	/** How many milliseconds a task fail-fast stopped has before it is killed, `CANCEL_GRACE` by default. */
@@ -153,30 +168,83 @@ export function nativeOs(platform: NodeJS.Platform = process.platform): Host {
 	throw new Error(`quest test supports linux, macos, and windows, not ${platform}`);
 }
 
-/**
- * A file at a repository's root as the checks read it, from a working tree or a commit alike: its text, a symlink,
- * or null when there is none.
- */
-export type RootFile = { kind: "file"; text: string } | { kind: "link" } | null;
+/** The architecture `arch` names, as a manifest's `arch` writes it. */
+export function nativeArch(arch: string = process.arch): "aarch64" | "x86_64" {
+	if (arch === "arm64") return "aarch64";
+	if (arch === "x64") return "x86_64";
+	throw new Error(`quest test supports x86_64 and aarch64, not ${arch}`);
+}
 
-/** How to read a file at the root of the working tree at `top`, without following a symlink. */
-export function workingTree(top: string): (path: string) => RootFile {
+/** A host as {@link targetPlatforms} reads it. */
+interface TargetHost {
+	platform: NodeJS.Platform;
+	arch: string;
+	env: NodeJS.ProcessEnv;
+}
+
+/**
+ * The platforms `options` names, or this host's when it names none. A run gets exactly one, which this host must
+ * execute: its own, or `linux/armv7` on 64-bit Arm Linux whose CPU and kernel run AArch32 programs. A query gets any.
+ */
+export function targetPlatforms(
+	{ os, arch, platforms, json }: Pick<TestOptions, "os" | "arch" | "platforms" | "json">,
+	host: TargetHost,
+): Platform[] {
+	const native = () => {
+		const name = `${nativeOs(host.platform)}/${nativeArch(host.arch)}`;
+		const found = TASK_PLATFORMS.find((each) => each === name);
+		if (found === undefined) throw new Error(`quest test does not support ${name}`);
+		return found;
+	};
+	if (platforms === undefined && os === undefined && arch === undefined) return [native()];
+	const named =
+		platforms ??
+		TASK_PLATFORMS.filter((each) => {
+			const [system, cpu] = platformParts(each);
+			return (os?.includes(system) ?? true) && (arch?.includes(cpu) ?? true);
+		});
+	if (named.length === 0) throw new InputError(`no supported platform is ${os!.join(" or ")} on ${arch!.join(" or ")}`);
+	if (json) return [...new Set(named)];
+	const here = native();
+	// An operating system or architecture alone names this host when it is this host's.
+	const [system, cpu] = platformParts(here);
+	const foreign = platforms?.filter((each) => each !== here) ?? [
+		...(os ?? []).filter((each) => each !== system),
+		...(arch ?? []).filter((each) => each !== cpu),
+	];
+	if (foreign.length === 0) return [here];
+	if (here === "linux/aarch64" && named.every((each) => each === "linux/armv7")) {
+		const setarch = requireProgram("setarch", host.env);
+		const probe = spawnSync(setarch, ["linux32", "true"], { env: host.env, encoding: "utf8" });
+		if (probe.error) throw probe.error;
+		if (probe.status !== 0)
+			throw new Error(`this host cannot execute linux/armv7: \`setarch linux32 true\` failed: ${probe.stderr.trim()}`);
+		return ["linux/armv7"];
+	}
+	throw new InputError(
+		`quest test executes only this host's (${here}) tasks, not ${foreign.map((each) => `${each}'s`).join(" or ")}; --json lists any platform's`,
+	);
+}
+
+/** How to read a file of the working tree at `top` by its path from there, without following a symlink. */
+export function workingTree(top: string): ReadFile {
 	return (path) => {
-		const file = join(top, path);
-		const stat = lstatSync(file, { throwIfNoEntry: false });
-		if (stat === undefined) return null;
-		if (stat.isSymbolicLink()) return { kind: "link" };
+		let file = top;
+		const parts = path.split("/");
+		for (const [index, part] of parts.entries()) {
+			file = join(file, part);
+			const stat = lstatSync(file, { throwIfNoEntry: false });
+			if (stat === undefined) return null;
+			if (index < parts.length - 1 ? !stat.isDirectory() : !stat.isFile()) return { kind: "link" };
+		}
 		return { kind: "file", text: readFileSync(file, "utf8") };
 	};
 }
 
-/** The manifest `read` finds, and every problem with it; a symlinked one, which a commit holds only as its target's path, is one. */
-function parseRoot(read: (path: string) => RootFile): { manifest: Manifest | null; problems: string[] } | null {
-	const file = read(MANIFEST_FILE);
-	if (file === null) return null;
-	if (file.kind === "link")
-		return { manifest: null, problems: [`${MANIFEST_FILE}: must be a regular file, not a symlink`] };
-	const parsed = parseQuestManifest(file.text);
+/** The manifest `read` finds, and every problem with it, or null when there is none. */
+function parseRoot(read: ReadFile): { manifest: Manifest | null; problems: string[] } | null {
+	if (read(MANIFEST_FILE) === null) return null;
+	const parsed = loadQuestManifest(read);
 	return parsed.ok ? { manifest: parsed.manifest, problems: [] } : { manifest: null, problems: parsed.problems };
 }
 
@@ -199,7 +267,7 @@ function readManifest(top: string): Manifest {
  * Why `tasks` cannot run with the root flake.nix `read` finds: Nix tasks need one, as a regular file, since a commit
  * holds a symlink only as its target's path and a dangling one is no flake.
  */
-function flakeProblem(read: (path: string) => RootFile, tasks: ManifestTask[]): string | null {
+function flakeProblem(read: ReadFile, tasks: ManifestTask[]): string | null {
 	const nix = tasks.filter((task) => task.nix).map((task) => task.name);
 	if (nix.length === 0) return null;
 	const flake = read("flake.nix");
@@ -383,7 +451,7 @@ function cacheProblem(flake: string, feature: string): string | null {
  * the features it declares need anything of Nix: a Nix command, `[repo] shell`, or `[repo] cache` a regular root
  * flake.nix, and `[repo] cache`, or `[repo] task_cache` beside any of those, one substituting from Kixel Quest's cache.
  */
-export function manifestProblems(read: (path: string) => RootFile): string[] {
+export function manifestProblems(read: ReadFile): string[] {
 	const parsed = parseRoot(read);
 	if (parsed === null) return [];
 	if (parsed.manifest === null) return parsed.problems;
@@ -558,6 +626,7 @@ function uncachedTask(task: ManifestTask, tasks: ManifestTask[]): string {
 	if (task.tier === "weekly") return "it is a weekly test, which is never cached";
 	if (task.tier === "nightly") return "it is a nightly test that does not set cache = true";
 	if (task.metrics !== null) return "it declares metrics and does not set cache = true";
+	if (task.outputs.length > 0) return "it declares outputs, which a reused pass would not write";
 	const later = tasks.find((each) => each.after.includes(task.name));
 	if (later !== undefined) return `${later.name} runs after it and it does not set cache = true`;
 	return "it sets cache = false";
@@ -578,12 +647,19 @@ function explainKey(name: string, key: { digest: string; material: KeyMaterial }
 	return lines.map((line) => `${name} ${line.join(" ")}\n`).join("");
 }
 
-/** What `quest test --json` prints: a GitHub Actions matrix with an entry per picked task and operating system. */
+/** What `quest test --json` prints: a GitHub Actions matrix with an entry per picked task and platform. */
 export const testOutput = s.object({
 	include: s.array(
 		s.object({
 			task: s.string(),
 			os: s.enum(HOST),
+			arch: s.enum(TASK_ARCHES),
+			/** `<os>/<arch>`. */
+			platform: s.enum(TASK_PLATFORMS),
+			/** Whether that is `[repo] primary`. */
+			primary: s.boolean,
+			/** Whether the task names its platforms itself, rather than taking the default a portable one does. */
+			scoped: s.boolean,
 			/** Null for a setup step. */
 			tier: s.nullable(s.enum(TASK_TIERS)),
 			tags: s.array(s.string()),
@@ -591,22 +667,24 @@ export const testOutput = s.object({
 			nix: s.boolean,
 			capabilities: s.array(s.string()),
 			caches: s.array(s.string()),
+			/** What it hands to the tasks after it, which may run on another platform. */
+			outputs: s.array(s.string()),
 		}),
 	),
 });
+
+/** Whether anything under `top` matches `output`, a path pattern. */
+function present(top: string, output: string): boolean {
+	if (!/[*?]/.test(output)) return existsSync(join(top, output));
+	const found = new Bun.Glob(output.replace(/\/$/, "")).scanSync({ cwd: top, dot: true, onlyFiles: false });
+	return found.next().done !== true;
+}
 
 /** Run, or with `json` or `explainKey` print about, the tasks `options` picks, returning the exit status. */
 export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const explained = options.explainKey;
 	if (explained !== undefined) options = { ...options, only: [explained] };
-	if (!options.json) {
-		const host = nativeOs();
-		const foreign = options.os.filter((os) => os !== host);
-		if (foreign.length > 0)
-			throw new InputError(
-				`quest test executes only this host's (${host}) tasks, not ${foreign.map((os) => `${os}'s`).join(" or ")}; --json lists any operating system's`,
-			);
-	}
+	const targets = targetPlatforms(options, { platform: process.platform, arch: process.arch, env: io.env });
 	const top = git(options.root, ["rev-parse", "--show-toplevel"]);
 	const manifest = readManifest(top);
 	for (const [name, scoped] of options.environment ?? []) {
@@ -634,21 +712,41 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		}
 	};
 	// An invalid base manifest, like a missing one, leaves nothing to compare declarations with.
-	const baseText = changed?.includes(MANIFEST_FILE) ? atBase(MANIFEST_FILE) : null;
-	const baseParsed = baseText === null ? null : parseQuestManifest(baseText);
-	const baseManifest = baseParsed?.ok ? baseParsed.manifest : null;
-	const pick = (os: Host[], only: string[] | null) =>
-		pickTasks(manifest, {
-			tier: options.tier,
-			only,
-			skip: options.skip,
-			tags: options.tags,
-			changed,
-			base: baseManifest,
-			os,
+	const baseManifest = changed?.includes(MANIFEST_FILE)
+		? (parseRoot(commitReader((args) => git(top, args), base!))?.manifest ?? null)
+		: null;
+	const selection = {
+		tier: options.tier,
+		only: options.only,
+		skip: options.skip,
+		tags: options.tags,
+		changed,
+		base: baseManifest,
+	};
+	if (options.json) {
+		const include = planTasks(manifest, selection, targets).map(({ task, platform }) => {
+			const [os, arch] = platformParts(platform);
+			return {
+				task: task.name,
+				os,
+				arch,
+				platform,
+				primary: manifest.repo.primary === platform,
+				scoped: task.scoped,
+				tier: task.tier,
+				tags: task.tags,
+				after: task.after,
+				nix: task.nix,
+				capabilities: task.capabilities,
+				caches: task.caches,
+				outputs: task.outputs,
+			};
 		});
-	// Checks --only against every requested operating system at once.
-	const picked = pick(options.os, options.only);
+		io.stdout(`${JSON.stringify({ include } satisfies Infer<typeof testOutput>)}\n`);
+		return 0;
+	}
+	const target = targets[0]!;
+	const picked = pickTasks(manifest, { ...selection, platform: target });
 	// Set only now, since a variable given for this run is no change to the task's declaration.
 	const tasks = picked.map((task): ManifestTask => {
 		const scoped = options.environment?.get(task.name);
@@ -680,24 +778,6 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		if (task.workspace === null) throw refuse("it has no workspace");
 		if (prerequisites.has(name)) throw refuse("another selected task needs it in full");
 	}
-	if (options.json) {
-		// Each operating system picks its own tasks, and what they run after.
-		const include: Infer<typeof testOutput>["include"] = options.os.flatMap((os) => {
-			const here = (name: string) => manifest.tasks.some((task) => task.name === name && task.os.includes(os));
-			return pick([os], options.only?.filter(here) ?? null).map((task) => ({
-				task: task.name,
-				os,
-				tier: task.tier,
-				tags: task.tags,
-				after: task.after,
-				nix: task.nix,
-				capabilities: task.capabilities,
-				caches: task.caches,
-			}));
-		});
-		io.stdout(`${JSON.stringify({ include })}\n`);
-		return 0;
-	}
 	// An opted-in host's gate log names each run's task and context.
 	const attributed = hostMetricsConsent(io.env) !== undefined;
 	const nightly = io.env.QUEST_NIGHTLY_CHECKPOINT;
@@ -710,6 +790,22 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// Every program is found before any task starts, so a missing one fails the run rather than one task.
 	const problem = flakeProblem(workingTree(top), tasks);
 	if (problem !== null) throw new Error(problem);
+	// What another platform's host hands over must already be here, except to explain a key, which runs nothing.
+	const missing = new Set(
+		explained !== undefined
+			? []
+			: tasks.flatMap((task) =>
+					handedOver(manifest, task, target).flatMap((producer) =>
+						producer.outputs
+							.filter((output) => !present(top, output))
+							.map(
+								(output) =>
+									`${task.name} runs after ${producer.name}, which runs only on ${producer.platforms.join(", ")}: copy its output ${output} here from there first`,
+							),
+					),
+				),
+	);
+	if (missing.size > 0) throw new Error([...missing].join("\n"));
 	const local = options.cache && options.localCache !== false;
 	const remote = options.cache && options.remoteCache !== false && manifest.repo.taskCache !== null;
 	const caching = explained !== undefined || ((local || remote) && tasks.some((task) => task.cache));
@@ -843,7 +939,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// A task also takes every crate when another task runs after it, which needs all its work, or when a change reached
 	// it through its declaration, through the dev shell, whose tools build every crate, or through a task it runs after,
 	// such as generated code no crate's files hold.
-	const reached = changed === null ? null : reachedPaths(manifest.tasks, changed, shellPatterns(manifest.repo));
+	const paths = changed === null ? null : patternPaths(manifest, changed);
+	const reached = paths === null ? null : reachedPaths(manifest.tasks, paths, shellPatterns(manifest.repo));
 	const reachedWhole = (task: ManifestTask) =>
 		redeclared === null ||
 		redeclared.has(task.name) ||
@@ -883,10 +980,11 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					throw new InputError(`--unit ${name}: unknown or excluded unit of ${task.name}`);
 			// Keep workspace order, since a Cargo selection has one batch key whatever order the caller used.
 			selected = members.filter((member) => explicit.has(member.name));
-		} else if (!prerequisites.has(task.name) && !reachedWhole(task)) {
+		} else if (!prerequisites.has(task.name) && task.outputs.length === 0 && !reachedWhole(task)) {
+			// A task with outputs may supply another host's run, which needs all its work.
 			const lock = lockFor(task, members);
 			selected = members.filter((member) =>
-				unitSelected(task, manifest.repo.invalidateAll, workspaceUnit(task, member), changed!, lock),
+				unitSelected(task, manifest.repo.invalidateAll, workspaceUnit(task, member), paths!, lock),
 			);
 		}
 		if (selected.length < members.length) {
@@ -964,6 +1062,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				};
 			// Nothing pins the host's tools, which is also why the manifest refuses `cache` on such a task.
 			if (!task.nix) return { uncached: WITHOUT_NIX };
+			const [foreign] = handedOver(manifest, task, target);
+			if (foreign !== undefined)
+				return { uncached: `it reads what ${foreign.name} wrote on another platform, which no digest names` };
 			// Cargo reads its configuration from the Cargo home the task runs with: the keyed environment's, then its
 			// pass list's, then its environment table's.
 			const shell = shells.get(task.devShell)!;
@@ -990,7 +1091,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			const material: KeyMaterial = {
 				// The Cargo batch key supersedes the per-crate key without invalidating other task caches.
 				version: isCargo ? 8 : 7,
-				system: `${process.arch}-${process.platform}`,
+				// A pass of the 64-bit host's own never stands in for one of the 32-bit platform it also runs.
+				system: target === "linux/armv7" ? "armv7-linux" : `${process.arch}-${process.platform}`,
 				// Undefined, which JSON leaves out, keeps the keys of tasks that do not opt in.
 				cpu: task.cpuFeatures ? cpuFeatures : undefined,
 				shell: shell.drv,
@@ -1146,7 +1248,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	}
 	// Each unit's environment: the caller's, or for a keyed unit only the variables its digest names or that carry
 	// no result, so a flag such as RUSTFLAGS never reaches a task whose pass is replayed without it.
-	const quest: NodeJS.ProcessEnv = { QUEST_TIER: options.tier };
+	const quest: NodeJS.ProcessEnv = { QUEST_TIER: options.tier, QUEST_PLATFORM: target };
 	if (attributed) quest.QUEST_GATE_CONTEXT = gateContext(io.env);
 	if (base !== null) quest.QUEST_BASE = base;
 	// A batch runs keyed when any of its units is, so every pass it records ran in the environment its digest names.

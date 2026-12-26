@@ -3,7 +3,13 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import { isMilestone } from "@kixel-ai/quest-core/doc";
-import { MANIFEST_FILE, type Manifest, parseQuestManifest } from "@kixel-ai/quest-core/manifest";
+import {
+	commitReader,
+	loadQuestManifest,
+	MANIFEST_FILE,
+	type Manifest,
+	parseQuestManifest,
+} from "@kixel-ai/quest-core/manifest";
 import { comparePaths } from "@kixel-ai/quest-core/path";
 import { parseToml, TomlError } from "@kixel-ai/quest-core/toml";
 import { array, type GitHub, link, type ObjectValue, string } from "@kixel-ai/quest-github/client";
@@ -394,7 +400,7 @@ async function failingSuites(
 	await fetched(context, repository, sha);
 	const shown = tryGit(context.root, ["show", `${sha}:${MANIFEST_FILE}`]);
 	if (shown.status !== 0) throw new Unfiled(`${sha} has no ${MANIFEST_FILE}`);
-	const parsed = parseQuestManifest(shown.stdout);
+	const parsed = loadQuestManifest(commitReader((args) => git(context.root, args), sha));
 	if (!parsed.ok) throw new Unfiled(`${sha}'s ${MANIFEST_FILE} does not parse: ${parsed.problems.join("; ")}`);
 	const jobs: ObjectValue[] = [];
 	for (

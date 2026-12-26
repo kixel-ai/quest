@@ -129,6 +129,7 @@ describe("emptied grouping epics", () => {
 
 	test.each([
 		["opts out", OPT_OUT, null],
+		["includes a manifest it lacks", '[repo]\ninclude = ["ci/quest.toml"]\n', null],
 		["has a quest.toml that does not parse", `${OPT_OUT}unknown = 1\n`, "[land]\nprune_empty_epics = true\n"],
 	])("a base that %s keeps the README, whatever a PR's own quest.toml says", (_, manifest, own) => {
 		const { root, base, heads } = history(

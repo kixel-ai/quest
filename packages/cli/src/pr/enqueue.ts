@@ -3,7 +3,7 @@
 
 import { branchQuest } from "@kixel-ai/quest-core/doc";
 import { type LandingReceipt, type PullRequest, Refusal } from "@kixel-ai/quest-core/forge";
-import { autoMergeOptOut } from "@kixel-ai/quest-core/manifest";
+import { autoMergeOptOut, MANIFEST_FILE, manifestIncludes } from "@kixel-ai/quest-core/manifest";
 import { type ChangedFile, type EnqueueFacts, evaluatePr } from "@kixel-ai/quest-core/pr-policy";
 import {
 	GitHub,
@@ -82,14 +82,22 @@ async function enqueueFacts(
 	const queue = needs.rules.some((rule) => rule.type === "merge_queue");
 	const landed = needs.checks.some(({ name }) => name === LAND_CHECK);
 	const methods = ["allow_merge_commit", "allow_squash_merge", "allow_rebase_merge"];
-	const read = await fileTexts(github, pr, target, ["quest.toml", quest]);
+	const read = await fileTexts(github, pr, target, [MANIFEST_FILE, quest]);
+	const root = read.get(MANIFEST_FILE) ?? null;
+	const manifests = new Map([
+		[MANIFEST_FILE, root],
+		...(await fileTexts(github, pr, target, root === null ? [] : manifestIncludes(root))),
+	]);
 	return {
 		...status,
 		title: string(pull.title),
 		body,
 		branch,
 		inBase,
-		optOut: autoMergeOptOut(read.get("quest.toml") ?? null),
+		optOut: autoMergeOptOut((path) => {
+			const text = manifests.get(path) ?? null;
+			return text === null ? null : { kind: "file", text };
+		}),
 		tracked: branch.startsWith("quest/") && read.get(quest) != null,
 		routine: files === null ? null : await readRoutine(github, pr, pull, files, prefix),
 		files,

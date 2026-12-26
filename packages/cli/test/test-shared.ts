@@ -15,7 +15,7 @@ import {
 } from "@kixel-ai/quest-protocol/task-cache";
 import { unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
 import type { gate } from "../src/ci/gate";
-import { nativeOs, test as questTest, type TestOptions } from "../src/ci/test";
+import { test as questTest, type TestOptions } from "../src/ci/test";
 import { follow, requested, signalGroup } from "../src/sys/interrupt";
 import { pathExecutable } from "../src/sys/program";
 import { initRepository, tempDir } from "./fixture";
@@ -173,7 +173,6 @@ export async function runIn(
 			only: null,
 			tags: null,
 			base: undefined,
-			os: [nativeOs()],
 			failFast: false,
 			phases: true,
 			json: false,

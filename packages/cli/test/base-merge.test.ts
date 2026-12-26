@@ -442,6 +442,19 @@ describe("a merge that regenerates files", () => {
 		expect(await regenerates(dir, head)).toBe(false);
 	});
 
+	test("carries where the base's manifest includes another, and never where that one is missing", async () => {
+		const root = `[repo]\ninclude = ["ci/quest.toml"]\n${manifest("gen.lock")}`;
+		const included = '[tests.a]\ntier = "pr"\nrun = "a"\n';
+		for (const [ci, carried] of [
+			[included, true],
+			[null, false],
+		] as const) {
+			const files = { ...DECLARED, "quest.toml": root, ...(ci === null ? {} : { "ci/quest.toml": ci }) };
+			const { dir, head } = regenerated(files, {}, {}, { "gen.lock": "both\n" });
+			expect(await regenerates(dir, head)).toBe(carried);
+		}
+	});
+
 	test("does not carry a workflow, an action, or a code owners file, changed or in conflict", async () => {
 		for (const path of [".github/workflows/ci.yml", ".github/actions/a/action.yml", ".github/CODEOWNERS"]) {
 			const files = { "quest.toml": manifest(".github"), [path]: "base\n", ".github/other.txt": "base\n" };

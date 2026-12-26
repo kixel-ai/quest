@@ -16,6 +16,9 @@ shell = ["nix/", "bun.lock"]      # files the dev shell reads; a change here sel
 shell_env_cache = true            # set false if a custom shellHook reads untracked local files outside drvPath
 ci = true                         # set false to strip CI from every task that sets no ci of its own
 auto_merge = true                 # set false so every PR into this branch waits for a person to pick it
+platforms = ["linux/aarch64", "linux/x86_64", "macos/aarch64"]  # what a task that names none targets
+primary = "linux/aarch64"         # the platform the portable gate runs on; this unless set
+include = ["rs/quest.toml"]       # more tests and setup steps, from the repository root
 max_waiting_prs = 5               # PRs waiting on the maintainer that stop `quest next` from starting quests; 0 for no cap
 max_open_drafts = 15              # the same for open drafts
 
@@ -35,7 +38,7 @@ paths = ["rs/", "Cargo.*"]
 exclude = ["rs/**/*.md"]          # never selects the task
 inputs = ["test/vectors/"]        # read outside paths, so selects it too
 caches = ["mbx"]                  # shared build caches a runner provisions
-os = ["linux", "macos"]           # default: linux and macos, or all three with nix = false
+os = ["linux", "macos"]           # see Platforms; or arch = [...], or platforms = [...]
 capabilities = ["kvm"]            # what a dispatcher routes the task's host on
 environment = { RUST_BACKTRACE = "1" }
 pass = ["GITHUB_STEP_SUMMARY"]    # the caller's, which a cached task also gets
@@ -84,7 +87,8 @@ quest test --tier gate --tag check         # the affected gate tests tagged chec
 quest test --no-cache                      # run every test, taking no cached pass
 quest test --no-remote-cache               # use only this user's disk cache
 quest test --no-local-cache                # use only remote cache reads
-quest test --tier gate --json --os linux --os macos   # a runner's matrix
+quest test --tier gate --json --os linux --os macos   # a runner's matrix, on every architecture
+quest test --json --platform linux/armv7  # what one platform runs, and what it needs from others
 quest test --explain-key test --all        # a hash of each part of its cache key
 ```
 
@@ -106,11 +110,13 @@ requested tag, then adds their prerequisites even if untagged. Repeat
 `quest.toml` or the command fails. `--skip` leaves a named test or setup step
 out, with `--json` too. The command fails if `--only` also names it, or if
 another selected task runs after it. A change to `quest.toml`'s
-`[repo]` table, or to a path `invalidate_all` matches, selects every test of the
+`[repo]` table, other than its `include`, or to a path `invalidate_all` matches, selects every test of the
 tier, as does any change to `quest.toml` when the base has no valid one. A change to a `[tests.<name>]`
 or `[setup.<name>]` table selects that task and those that run after it, whatever their
 exclusions, and a comment or `[fmt]` or `[land]` edit only the tests whose paths match
-`quest.toml`. A change to `flake.nix`, `flake.lock`, or
+`quest.toml`. An edit to an included manifest selects only the tasks it declares
+and those that run after them. Included manifests never match task input or
+workspace patterns, even an explicit `**/quest.toml`. A change to `flake.nix`, `flake.lock`, or
 a path `[repo] shell` matches selects every Nix test and tests that depend
 on Nix tasks. Only tasks whose own paths or inputs match the change read its
 bytes. The rest name the dev shell by its derivation, so a change that leaves
@@ -233,7 +239,7 @@ entered shell's own packages. Other `PATH` entries are not compared. It reuses
 `PATH`, the variable alone counts, as the `justfile` sets it to run host tools. A shell without
 `QUEST_DEV_SHELL`, or another flake's, such as `nix develop ../other` run from
 the repository, or one entered before a toolchain change, is not inside it either. A task [the cache](caching.md#cached-passes) keys runs in the dev shell's captured
-environment instead. Each task gets `QUEST_TIER`, `QUEST_BASE` (the merge base,
+environment instead. Each task gets `QUEST_TIER`, `QUEST_PLATFORM` (the `<os>/<arch>` it runs as), `QUEST_BASE` (the merge base,
 only when diffing), and its `environment`, exported inside the dev shell, and every line
 it prints is prefixed with its name. When `MBX_CARGO_SHIM_DIR` is set, as
 [Quest's setup-mbx action](github-actions.md#shared-github-actions) sets it, a task in the dev
@@ -254,8 +260,8 @@ fast pass starts the rest at once. `--no-phases` starts every task together, as
 costs a nightly or release its other signal. A task that passes must write each `junit` and
 `metrics` file it declares; a file left from an earlier run is deleted before
 the task starts, and two tasks may declare the same file, compared without
-case, only when one runs after the other. `quest.toml` must be a regular file,
-not a symlink. `--report <dir>` copies them to `<dir>/<task>/junit.xml` and
+case, only when one runs after the other. `quest.toml` and each manifest it
+includes must be a regular file, not a symlink. `--report <dir>` copies them to `<dir>/<task>/junit.xml` and
 `<dir>/<task>/metrics.json` for [`quest ci post`](github-actions.md#post-ci-results); `<dir>`
 must not exist yet.
 
@@ -272,24 +278,88 @@ A terminal JUnit failure or error fails the task even if it exits 0. The run
 names the failed testcases and keeps the valid report under `--report`.
 Failures from retries that eventually passed do not fail the task.
 
-`quest test` executes only the host operating system's tasks. `--json`
-accepts any supported operating system and prints the picked tasks without
-running them, so a CI runner can plan its legs before installing a
-toolchain. Its JSON is one entry per task and operating system (`tier` is
-null for a setup step), under
-`include` for a GitHub Actions matrix, whose fields `quest schema test` prints:
+## Platforms
+
+A task targets each platform, an `<os>/<arch>` pair, that `platforms` lists:
+`linux/aarch64`, `linux/x86_64`, `linux/armv7`, `macos/aarch64`,
+`windows/x86_64`, or `windows/aarch64`. Or it sets `os`, `arch` (`aarch64`,
+`x86_64`, or `armv7`), or both, for every supported pair they form. A table
+can't mix the two forms, and naming both `os` and `arch` fails on a pair that is
+not supported, such as `macos/armv7`. Setting even one of `os` or `arch`
+replaces the repository's platform list. A task that sets none takes
+`[repo]`'s, and without those every platform but `linux/armv7`, which few hosts
+execute, so nothing targets it unasked. A task that runs in Nix leaves out the
+Windows platforms it inherits.
+
+`[repo] primary` must be one of the repository's platforms. If you exclude
+the default `linux/aarch64`, set `primary` to a platform you include.
+
+`quest test` runs the tasks of one platform, this host's. `--platform
+linux/armv7` runs that one's instead, on 64-bit Arm Linux whose CPU and kernel
+execute 32-bit programs, which `setarch linux32 true` must confirm. Those
+tasks still use the 64-bit `quest` and the `aarch64-linux` dev shell, so a task
+that builds for more than one platform picks its target from `QUEST_PLATFORM`.
+Their passes are cached apart from the host's own.
+
+A task can run after one on another platform when that one declares `outputs`,
+the files and directories it leaves, as path patterns:
+
+```toml
+[tests.build-armv7]
+tier = "gate"
+platforms = ["linux/aarch64"]     # a fast cross-compile
+run = "cargo test --no-run --target armv7-unknown-linux-gnueabihf"
+outputs = ["target/armv7-unknown-linux-gnueabihf/debug/deps/"]
+
+[tests.armv7]
+tier = "gate"
+platforms = ["linux/armv7"]       # run natively
+run = "ci/run-armv7.sh"
+after = ["build-armv7"]
+```
+
+`quest test` never runs the other platform's task or copies its files. Each
+output must already be in the working tree, or the run fails before starting
+anything, so whoever dispatches the tasks carries them over. No digest names
+such files, so the task that reads them is never cached, nor is one that
+declares `outputs`, since a reused pass would not write them. A workspace task
+that declares `outputs` runs every unit unless `--unit` narrows it.
+
+`--json` prints the picked tasks without running them, evaluating Nix, or
+asking Cargo, so a CI runner can plan its legs from the diff and the manifest
+alone before installing a toolchain. It accepts any platform: repeat
+`--platform`, or `--os` and `--arch`, which keep every platform matching both.
+Its JSON is one entry per task and platform (`tier` is null for a setup step),
+under `include` for a GitHub Actions matrix, whose fields
+`quest schema test` prints. `primary` marks the entries on `[repo]
+primary`, and `scoped` those of a task whose own table names its platforms, so
+a dispatcher can run portable tasks on the primary platform alone. What a task runs after is planned on the same platform, or if it
+doesn't run there, on the primary platform, or else on its first, even when
+the query didn't ask for that platform:
 
 ```json
-{"include":[{"task":"codegen","os":"linux","tier":null,"tags":[],"after":[],"nix":true,"capabilities":[],"caches":[]},{"task":"test","os":"linux","tier":"gate","tags":[],"after":["codegen"],"nix":true,"capabilities":["kvm"],"caches":["mbx"]}]}
+{"include":[{"task":"build-armv7","os":"linux","arch":"aarch64","platform":"linux/aarch64","primary":true,"scoped":true,"tier":"gate","tags":[],"after":[],"nix":true,"capabilities":[],"caches":[],"outputs":["target/armv7-unknown-linux-gnueabihf/debug/deps/"]},{"task":"armv7","os":"linux","arch":"armv7","platform":"linux/armv7","primary":false,"scoped":true,"tier":"gate","tags":[],"after":["build-armv7"],"nix":true,"capabilities":[],"caches":[],"outputs":[]}]}
 ```
+
+## Included manifests
+
+`[repo] include` lists other files named `quest.toml`, by path from the repository root, whose
+`[tests.<name>]` and `[setup.<name>]` tables join the root's, so a monorepo's
+teams don't all edit one file. An included manifest holds only those tables, so
+it can't include another. Paths and commands in it are still from the
+repository root, names are unique across every file, and `after` may name a
+task in any of them.
+
+## Validation
 
 `quest check` validates `quest.toml` beside the quest tree: every key and
 value, that each `after` names a test a run of the task's tier includes (the
 same or an earlier tier, or for a weekly test another weekly one) or a setup
-step that runs on every OS the task does, without a cycle, that no
+step that runs on every platform the task does or declares `outputs`, without a cycle, that no
 release-gating test runs after a `release_gate = false` one, and any root `flake.nix` it needs, as below.
-`@kixel-ai/quest-core/manifest` exports the parser, `parseQuestManifest`, with no
-Node or Nix dependency, so a service such as Kixel Quest can validate a
+`@kixel-ai/quest-core/manifest` exports the parsers, `loadQuestManifest`, which
+reads included manifests through a callback, and `parseQuestManifest`, for one
+file's text, with no Node or Nix dependency, so a service such as Kixel Quest can validate a
 manifest straight from a git tree. `quest check --no-stubs` skips this check.
 
 `quest check` and `quest merge` ask for Nix only where `quest.toml` declares a

@@ -4,12 +4,12 @@
 // evidence keep batch counters able to identify it after the quest is deleted.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type LandingCheck, MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core/manifest";
+import { commitReader, type LandingCheck, loadQuestManifest, MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
 import { Unreadable, unzip } from "@kixel-ai/quest-github/artifact";
 import { array, type GitHub, link, type ObjectValue, string } from "@kixel-ai/quest-github/client";
 import * as schema from "@kixel-ai/quest-protocol/schema";
 import { save } from "./land-daemon";
-import { pinBase, tryGit } from "./land-git";
+import { git, pinBase, tryGit } from "./land-git";
 import { type Filing, fetched, fileCommit, firstMilestone, mergeBranch, type RedContext } from "./land-watch-red";
 
 /** What a landing check's artifact says of the landing it ran on. */
@@ -192,7 +192,7 @@ export async function scanLanding(
 	pinBase(context.root, base.ref, base.sha);
 	const shown = tryGit(context.root, ["show", `${base.sha}:${MANIFEST_FILE}`]);
 	if (shown.status !== 0) return [];
-	const parsed = parseQuestManifest(shown.stdout);
+	const parsed = loadQuestManifest(commitReader((args) => git(context.root, args), base.sha));
 	// A base manifest that does not parse, which `quest check` reports, declares no check, as for `prune_empty_epics`.
 	const checks = parsed.ok ? parsed.manifest.land.landingChecks : [];
 	if (checks.length === 0 || mergeBranch(context.root, base.sha) !== base.ref) return [];

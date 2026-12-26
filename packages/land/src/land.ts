@@ -9,7 +9,7 @@ import { isQuest, permanent } from "@kixel-ai/quest-core/doc";
 import { emptiedEpics, remove } from "@kixel-ai/quest-core/edit";
 import type { Repository } from "@kixel-ai/quest-core/forge";
 import { isHoldLabel } from "@kixel-ai/quest-core/hold";
-import { MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core/manifest";
+import { commitReader, loadQuestManifest, MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
 import { isLinkOnlyQuestEdit } from "@kixel-ai/quest-core/merge";
 import { afkUnsure } from "@kixel-ai/quest-core/pr-body";
 import { evaluatePr, type LandFacts, type PrBlocker } from "@kixel-ai/quest-core/pr-policy";
@@ -735,7 +735,7 @@ function prunesEmptyEpics(root: string, commit: string): boolean {
 	if (shown.status !== 0) return true;
 	// The queue build's own `quest check` reports an invalid manifest; failing here would stall every pick on it. It
 	// may hold an opt-out that cannot be read, so it prunes nothing.
-	const parsed = parseQuestManifest(shown.stdout);
+	const parsed = loadQuestManifest(commitReader((args) => git(root, args), commit));
 	return parsed.ok && parsed.manifest.land.pruneEmptyEpics;
 }
 
