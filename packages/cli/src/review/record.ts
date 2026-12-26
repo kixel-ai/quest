@@ -649,21 +649,7 @@ export async function commitReview(
 					}),
 					...(accepted && { acceptedBy: "maintainer" as const }),
 				}
-			: {
-					...at,
-					...recorded,
-					head: reviewed.head,
-					...reviewMetadata(root, reviewed, mergeBase, reviewed.head),
-					base: { ref: pull.base, sha: mergeBase },
-					outcome: "passed" as const,
-					rulesVersion: version,
-					level: reviewed.level,
-					...(reviewed.decisions && { decisions: postedDecisions(reviewed.decisions) }),
-					...(reviewed.diffDigest && { diffDigest: reviewed.diffDigest }),
-					...(reviewed.rulesDigest && { rulesDigest: reviewed.rulesDigest }),
-					...(reviewed.askFirst && { askFirst: reviewed.askFirst }),
-					rounds: [],
-				};
+			: undefined;
 	const hold = attested && outcome !== "findings open" && decisions;
 	const upload: ReviewUpload = {
 		repositoryId: pull.repositoryId,
@@ -684,9 +670,11 @@ export async function commitReview(
 							reason: reviewed.accepted ?? "Identical diff from the merge base.",
 						},
 					},
-					{ ...run, ...recorded },
+					...(run === undefined ? [] : [{ ...run, ...recorded }]),
 				]
-			: [{ ...run, ...recorded }],
+			: run === undefined
+				? []
+				: [{ ...run, ...recorded }],
 		outcomes: postedOutcomes(reviewed, at),
 	};
 	const skipped = await deps.enqueue(upload, hold);

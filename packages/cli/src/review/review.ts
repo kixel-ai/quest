@@ -350,6 +350,7 @@ export async function runReviewEngine(
 		opens.length === 0
 			? remoteReplay
 			: undefined;
+	if (crossHostReplay !== undefined) level = crossHostReplay.level;
 	const replayDecisions = crossHostReplay?.decisions.map(({ path, start, end, title, body, seats }) => ({
 		file: path,
 		line: start === end ? start : null,

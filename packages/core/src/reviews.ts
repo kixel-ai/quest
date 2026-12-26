@@ -238,8 +238,6 @@ function checkRun(run: ReviewRun, at: At): void {
 const reviewed = s.refine(reviewedFields, (run, at) => {
 	checkRun(run, at);
 	const { checkpoint: after, outcome, rounds } = run;
-	const replay =
-		outcome === "passed" && rounds.length === 0 && run.diffDigest !== undefined && run.rulesDigest !== undefined;
 	if (after) {
 		if (outcome === "findings accepted" && !run.status) at.fail("needs its acceptance's status", "checkpoint");
 		if (outcome === "passed with no local reviewer") at.fail("is set on a run without reviewers", "checkpoint");
@@ -249,7 +247,7 @@ const reviewed = s.refine(reviewedFields, (run, at) => {
 	}
 	if (run.unneeded && rounds.some((each) => each.seat === "second"))
 		at.fail("is set though the second seat ran", "unneeded");
-	if (!replay && (outcome === "passed with no local reviewer") !== rounds.every((each) => each.seat === "shadow"))
+	if ((outcome === "passed with no local reviewer") !== rounds.every((each) => each.seat === "shadow"))
 		at.fail("must pass with no local reviewer exactly when no gating seat ran");
 });
 

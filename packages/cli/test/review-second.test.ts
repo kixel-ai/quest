@@ -140,7 +140,6 @@ fakes("a passing writer review replays from pr-state on a clone without local se
 			],
 		});
 		expect(posts[1]?.runs[0]).not.toHaveProperty("askFirst");
-		expect(posts[1]?.runs[1]).toMatchObject({ askFirst: [] });
 	} finally {
 		unstubAllGlobals();
 	}
