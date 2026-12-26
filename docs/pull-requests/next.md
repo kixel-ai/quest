@@ -60,6 +60,8 @@ is `stale_blocked_draft` again.
 without one, or without an answer, open findings stay `dispatch_iterate`. A PR
 comment by an account with write access or an acceptance clears it, and `--afk` always marks it `hold`.
 
+Starts past the default branch's caps on unfinished work, `quest.toml`'s `[repo] max_waiting_prs` (5 unless set) and `max_open_drafts` (15 unless set) print as `wait` with `wip_capped`. `--no-wip-cap` lists them all.
+
 A hold counts as over only when its session is proven ended. Any other is
 `wait` with its age and `stale_hold`, since how old is too old is the user's
 choice. A required check nothing reported passes when the base's workflow

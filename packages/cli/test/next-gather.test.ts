@@ -7,14 +7,16 @@ import * as files from "@kixel-ai/quest-github/files";
 import * as trust from "@kixel-ai/quest-github/review-trust";
 import * as status from "@kixel-ai/quest-github/status";
 import type { ClaimDependencies, Upstream } from "../src/pr/claims";
-import { gather } from "../src/pr/next/gather";
+import { gather, type NextFacts, type PullState } from "../src/pr/next/gather";
 import { nextLine } from "../src/pr/next/render";
 import type { PrStateDependencies, PullState as RecordedPull } from "../src/telemetry/pr-state";
 import { TODAY, Tree, tempDir } from "./fixture";
 import {
 	AT,
 	check,
+	DECISION,
 	facts,
+	type Given,
 	HEAD,
 	LATER,
 	listed,
@@ -24,6 +26,7 @@ import {
 	QUEUE_WORKFLOW,
 	recorded,
 	tree,
+	waits,
 } from "./next-fixture";
 
 afterEach(() => {
@@ -96,6 +99,93 @@ test("PRs asked for by name get the same actions, with their status, and nothing
 		expect(status).toEqual(states.find(({ sweep }) => sweep.url === item.pr)!.shown);
 		expect(all.find(({ pr }) => pr === item.pr)).toMatchObject(item);
 	}
+});
+
+/** WIP-cap planning cases from the coordinator contract. */
+function capped(pulls: PullState[], wip: NextFacts["wip"] = facts().wip) {
+	const docs = tree({ "x.md": "", "y.md": "", "z.md": "" });
+	const found = plan(facts({ docs, pulls, wip, claims: [] })).filter(({ pr }) => pr === null);
+	expect(found.map(({ quest }) => quest)).toEqual(["quest/m0/x.md", "quest/m0/y.md", "quest/m0/z.md"]);
+	const waitsFound = found.filter(({ action }) => action === "wait");
+	for (const { reasons, judge } of waitsFound) {
+		expect(reasons.map(({ code }) => code)).toEqual(["wip_capped"]);
+		expect(judge).toEqual([]);
+	}
+	return {
+		starts: found.filter(({ action }) => action === "dispatch_start").length,
+		why: waitsFound[0]?.reasons[0]?.detail ?? null,
+	};
+}
+
+const many = (count: number, given: Given, from = 1) =>
+	Array.from({ length: count }, (_, index) => pull({ branch: "feat/x", ...given }, from + index));
+const heldDraft = (given: Given, number: number): PullState => ({
+	...pull({ branch: "feat/x", ...given, sweep: { draft: true, idleReason: "held", ...given.sweep } }, number),
+	status: null,
+});
+const DRAFT = { draft: true, sweep: { draft: true } };
+const reader = { author: { login: "stranger", access: "read" as const } };
+
+test("PRs waiting on the maintainer stop every start at the cap", () => {
+	const asking = waits(DECISION);
+	expect(capped(many(4, asking))).toEqual({ starts: 3, why: null });
+	expect(capped(many(5, asking))).toEqual({ starts: 0, why: "5 waiting PRs >= cap 5" });
+	const mixed = [...many(3, asking), ...many(2, { afkUnsure: 1 }, 4), heldDraft(asking, 6)];
+	expect(capped([...mixed, heldDraft({ sweep: { afkUnsure: 2 } }, 7)])).toEqual({
+		starts: 0,
+		why: "7 waiting PRs >= cap 5",
+	});
+	expect(capped(many(2, asking), { maxWaitingPrs: 2, maxOpenDrafts: 0 }).starts).toBe(0);
+	expect(capped(many(9, asking), { maxWaitingPrs: 0, maxOpenDrafts: 15 }).starts).toBe(3);
+	expect(capped(many(9, asking), null).starts).toBe(3);
+	expect(capped(many(9, waits("- o/r: #1 lands"))).starts).toBe(3);
+	expect(capped(many(9, waits("- Maintainer: `quest review` exited 3, a usage limit"))).starts).toBe(3);
+	expect(capped(many(9, { ...asking, sweep: { inMergeQueue: true } })).starts).toBe(3);
+	expect(capped(many(9, { ...asking, state: "closed" })).starts).toBe(3);
+});
+
+test("open drafts leave room only for the starts that fit under the cap", () => {
+	expect(capped(many(12, DRAFT))).toEqual({ starts: 3, why: null });
+	expect(capped(many(13, DRAFT))).toEqual({ starts: 2, why: "13 open drafts + 2 listed to start >= cap 15" });
+	expect(capped([...many(14, DRAFT), heldDraft({}, 15)])).toEqual({ starts: 0, why: "15 open drafts >= cap 15" });
+	expect(capped(many(20, DRAFT))).toEqual({ starts: 0, why: "20 open drafts >= cap 15" });
+	expect(capped(many(1, DRAFT), { maxWaitingPrs: 0, maxOpenDrafts: 2 }).starts).toBe(1);
+	expect(capped(many(20, DRAFT), { maxWaitingPrs: 5, maxOpenDrafts: 0 }).starts).toBe(3);
+	expect(capped(many(20, DRAFT), null).starts).toBe(3);
+	expect(capped(many(20, { sweep: { draft: true, inMergeQueue: true } })).starts).toBe(3);
+});
+
+test("a contributor's PRs never use up a cap, while a writer's from a fork do", () => {
+	const given = { ...waits(DECISION), afkUnsure: 1, sweep: { draft: true, afkUnsure: 1 }, from: "stranger/r" };
+	expect(capped(many(20, { ...given, ...reader })).starts).toBe(3);
+	expect(capped(Array.from({ length: 20 }, (_, index) => heldDraft(given, index + 1))).starts).toBe(3);
+	expect(capped(many(5, { ...given, from: "writer/r" })).starts).toBe(0);
+});
+
+test("the caps change only starts", () => {
+	const docs = tree({
+		"x.md": "",
+		"ask.md": "\n## Waiting\n\n- Maintainer (action): log in\n",
+		"out.md": "\n## Waiting\n\n- moq-dev/moq: a release\n",
+	});
+	const pulls = [
+		...many(6, waits(DECISION)),
+		pull({ mergeable: "conflicting" }, 7),
+		pull({}, 8),
+		pull({ reviewRecord: null }, 9),
+	];
+	const given = { docs, pulls, claims: [], waiting: listed(docs, ["quest/m0/out.md"]) };
+	const free = plan(facts({ ...given, wip: null }));
+	const held = plan(facts(given));
+	expect(new Set(free.map(({ action }) => action))).toEqual(
+		new Set(["merge_candidate", "dispatch_iterate", "dispatch_review", "ask_human", "dispatch_start"]),
+	);
+	const rest = free.filter(({ action }) => action !== "dispatch_start");
+	expect(held.slice(0, rest.length)).toEqual(rest);
+	expect(held.slice(rest.length).map(({ action, quest, judge }) => [action, quest, judge])).toEqual(
+		free.filter(({ action }) => action === "dispatch_start").map(({ quest }) => ["wait", quest, []]),
+	);
+	expect(nextLine(held.at(-1)!)).toEndWith("\twip_capped (6 waiting PRs >= cap 5)\t-");
 });
 
 test("gather reads a status only for PRs the sweep leaves open, and the base's own workflows and rules", async () => {
@@ -173,7 +263,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 			repo.path,
 			up,
 			{ base, branches: new Map(), docs },
-			{ afk: false, today: TODAY, now: Date.parse(LATER), host: facts().host, only: null },
+			{ afk: false, wipCap: true, today: TODAY, now: Date.parse(LATER), host: facts().host, only: null },
 			{
 				reader: async () => client,
 				warn: (line: string) => warnings.push(line),
@@ -295,6 +385,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 			{ base, branches: new Map(), docs },
 			{
 				afk: false,
+				wipCap: true,
 				today: TODAY,
 				now: Date.parse(LATER),
 				host: facts().host,
@@ -349,7 +440,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 			repo.path,
 			{ ...up, github: null },
 			{ base, branches: new Map(), docs },
-			{ afk: false, today: TODAY, now: 0, host: facts().host, only: null },
+			{ afk: false, wipCap: true, today: TODAY, now: 0, host: facts().host, only: null },
 			{} as never,
 		),
 	).rejects.toThrow("not on GitHub");

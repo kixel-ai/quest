@@ -129,6 +129,8 @@ export function facts(given: Partial<NextFacts> = {}): NextFacts {
 		now: Date.parse(LATER),
 		host: { os: "linux", arch: "x86_64", nix: true },
 		afk: false,
+		wip: { maxWaitingPrs: 5, maxOpenDrafts: 15 },
+		heldWriters: new Set(),
 		only: null,
 		...given,
 	};

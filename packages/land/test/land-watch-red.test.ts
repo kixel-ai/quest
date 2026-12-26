@@ -401,6 +401,8 @@ describe("the watcher's landing checks", () => {
 		const { alerts, posted } = recordAlerts(state, github);
 		context.alerts = alerts;
 		const first = await watchPass(REPOSITORY, { state }, deps(github), context);
+		// The base stays reachable, so fetching the next one downloads only what changed.
+		expect(git(context.root, "rev-parse", "refs/quest/base/main")).toBe(base);
 		// Only a regression alerts: a landing nothing measured may be fine.
 		expect(posted.map(({ source, key, url, event }) => [source, key, url, event])).toEqual([
 			[

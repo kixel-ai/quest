@@ -37,7 +37,7 @@ export const JUDGE = {
 export type JudgeGate = keyof typeof JUDGE;
 
 /** Why an item got its action: what blocks a PR, or what the loop itself found. */
-const REASON_CODES = [...TRIAGE_BLOCKERS, "claim_without_pr", "gates_passed", "ready_quest"] as const;
+const REASON_CODES = [...TRIAGE_BLOCKERS, "claim_without_pr", "gates_passed", "ready_quest", "wip_capped"] as const;
 export type ReasonCode = (typeof REASON_CODES)[number];
 
 const reasonGiven = s.object({

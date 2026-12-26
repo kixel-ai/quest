@@ -10,7 +10,7 @@ import { array, type GitHub, link, type ObjectValue, string } from "@kixel-ai/qu
 import { BOT } from "./land";
 import { cleanLog } from "./land-checks";
 import { save } from "./land-daemon";
-import { git, tryGit } from "./land-git";
+import { git, pinBase, tryGit } from "./land-git";
 
 const signature = (failure: string) => failure.replace(/[`'"]/g, "").replace(/\s+/g, " ").trim();
 
@@ -327,6 +327,7 @@ export async function scanRed(
 		return [];
 	}
 	await fetched(context, repository, base.sha);
+	pinBase(context.root, base.ref, base.sha);
 	if (mergeBranch(context.root, base.sha) !== base.ref) return [];
 	const milestone = firstMilestone(context.root, base.sha);
 	const output: string[] = [];

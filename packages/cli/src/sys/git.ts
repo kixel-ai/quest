@@ -1,7 +1,7 @@
 // Git run on an explicit path. Quest may itself run from a Git hook or `git submodule foreach`, whose
 // repository-local variables would otherwise point every such call at the repository that started it.
 import { execFileSync, spawnSync } from "node:child_process";
-import { commandEnvironment } from "./program";
+import { commandEnvironment, spawnPiped } from "./program";
 
 let located: string[] | undefined;
 /**
@@ -36,7 +36,7 @@ export class GitError extends Error {
  */
 export class GitInterrupted extends Error {
 	override readonly name = "AbortError";
-	constructor(command: string, signal: NodeJS.Signals) {
+	constructor(command: string, signal: NodeJS.Signals | number) {
 		super(`git ${command} ended by ${signal}`);
 	}
 }
@@ -82,11 +82,11 @@ export const unreachable = ({ stderr }: Pick<GitResult, "stderr">): boolean =>
 export function git(root: string, args: string[], options: GitOptions & { allowFailure: true }): GitResult;
 export function git(root: string, args: string[], options?: GitOptions & { allowFailure?: false }): string;
 export function git(root: string, args: string[], options: GitOptions = {}): string | GitResult {
-	const { input, env, base, trusted = false, hooks = true, allowFailure = false } = options;
-	const hookless = trusted || !hooks ? ["-c", "core.hooksPath=/dev/null"] : [];
-	const { error, signal, status, stdout, stderr } = spawnSync("git", ["-C", root, ...hookless, ...args], {
+	const { input, allowFailure = false } = options;
+	const command = invocation(root, args, options);
+	const { error, signal, status, stdout, stderr } = spawnSync("git", command.args, {
 		encoding: "utf8",
-		env: { ...(trusted ? trustedEnv() : (base ?? discoveryEnv())), GIT_TERMINAL_PROMPT: "0", ...env },
+		env: command.env,
 		input,
 		maxBuffer: 1 << 30,
 		stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
@@ -97,6 +97,26 @@ export function git(root: string, args: string[], options: GitOptions = {}): str
 	if (status === 0) return stdout.replace(/\n+$/, "");
 	if (status === 1 && args[0] === "config" && args.some((arg) => arg.startsWith("--get"))) return "";
 	throw new GitError(args[0], status, stdout, stderr);
+}
+
+/**
+ * {@link git} with `allowFailure`, without blocking the event loop, so several can run at once. It takes no input.
+ */
+export async function gitAsync(root: string, args: string[], options: Omit<GitOptions, "input" | "allowFailure"> = {}) {
+	const command = invocation(root, args, options);
+	const child = spawnPiped(["git", ...command.args], { env: command.env, stdin: "ignore", detached: false });
+	const [status, stdout, stderr] = await Promise.all([child.exited, child.stdout.text(), child.stderr.text()]);
+	if (child.signalCode !== null) throw new GitInterrupted(args[0]!, child.signalCode);
+	return { status, stdout, stderr } satisfies GitResult;
+}
+
+/** The arguments and environment that run Git as `options` say. */
+function invocation(root: string, args: string[], { env, base, trusted = false, hooks = true }: GitOptions) {
+	const hookless = trusted || !hooks ? ["-c", "core.hooksPath=/dev/null"] : [];
+	return {
+		args: ["-C", root, ...hookless, ...args],
+		env: { ...(trusted ? trustedEnv() : (base ?? discoveryEnv())), GIT_TERMINAL_PROMPT: "0", ...env },
+	};
 }
 
 /** Git's environment for trusted work: no system or global configuration. */
