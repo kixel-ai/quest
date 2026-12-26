@@ -300,7 +300,7 @@ const refusal = s.object({ error: s.text, outcomes: s.array(outcome, { min: 1 })
 
 /**
  * An ingest server's HTTP 422 refusal of a review post for some of its outcomes alone: those on rounds of repositories
- * its Kixel Quest App does not cover. The sender keeps them for a later post and posts the rest again without them.
+ * its Kixel Quest App does not cover. The sender drops refused outcomes and posts the rest again without them.
  */
 export type OutcomesRefused = Infer<typeof refusal>;
 

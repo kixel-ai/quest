@@ -157,6 +157,7 @@ export function finding(fields: Record<string, unknown>): Record<string, unknown
 		severity: "medium",
 		title: "A finding",
 		body: null,
+		push_verified: true,
 		...fields,
 	};
 }

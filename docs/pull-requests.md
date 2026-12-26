@@ -241,12 +241,21 @@ reads — resolved in order from `QUEST_GITHUB_READ_TOKEN` (`owner/repo=token`,
 comma-separated for multiple repositories, or a plain unscoped read token, with
 optional `QUEST_GITHUB_VIEWER`), a local GitHub App key (`QUEST_GITHUB_APP_ID`
 + `QUEST_GITHUB_APP_KEY`), or the visibility server's `GET /ingest/github-token`
-endpoint using `ingest.json` (minting a short-lived single-repository token for
-verified writers, cached under `$XDG_CACHE_HOME/quest/github-read-tokens`) — so
+endpoint using this host's broker token (minting a short-lived single-repository
+token for verified writers, cached under `$XDG_CACHE_HOME/quest/github-read-tokens`) — so
 fleet reads draw from each installation's own 5,000-point/hour GraphQL bucket
 instead of sharing one personal account's quota. Writes (review statuses,
 comments, PR edits, merges) and repositories without an App read token use
 `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`.
+
+The broker token lives in `$XDG_CONFIG_HOME/quest/github-broker.json`, as
+`{"url": "https://...", "token": "..."}` readable by its owner alone
+(`chmod 600`). No ingest token mints a read token, and a broker token does
+nothing else. The server takes those in `QUEST_GITHUB_BROKER_TOKENS`,
+comma-separated `login:githubId@host[;repos=owner/repo,...]=<sha256>` entries.
+`repos` limits a token to the repositories it names. One outside
+them, one the App does not cover, and one the holder cannot push to all answer
+404, and quest reads it with the personal token.
 
 When GitHub answers an App token with 401, Quest drops it from the cache and
 sends the read once more with a new one, telling the endpoint the old token's

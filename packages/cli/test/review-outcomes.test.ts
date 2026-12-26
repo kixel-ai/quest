@@ -326,7 +326,7 @@ fakes("a carry on a fork's unposted PR holds the posted copy until an upstream a
 	}
 });
 
-fakes("an acceptance on a fork PR Kixel Quest no longer serves keeps its deferrals for that PR", async () => {
+fakes("an acceptance on a fork PR Kixel Quest no longer serves never blocks an upstream post", async () => {
 	const s = setup();
 	const own: FakePull[] = [{ number: 5, body: "" }];
 	const up: FakePull[] = [];
@@ -341,9 +341,8 @@ fakes("an acceptance on a fork PR Kixel Quest no longer serves keeps its deferra
 		const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 		expect(accepted.code, accepted.stderr).toBe(0);
 		expect(writes.posts).toHaveLength(1);
-		// Once the branch's PR is upstream's, a post there leaves out the deferrals kept for the unserved fork, which
-		// Kixel Quest would refuse the whole upload for, and keeps the outcome its fix settles for a post once the fork is
-		// served again.
+		// Once the branch's PR is upstream's, a post there leaves out the outcomes on the unserved fork, which Kixel Quest
+		// would refuse the whole upload for, and drops them as it does the fork's own rounds.
 		up.push({ number: 11, body: "" });
 		write(s.repo, "src/lib.ts", "export const x = 4;\n");
 		git(s.repo, "commit", "-qam", "fix");
@@ -355,16 +354,14 @@ fakes("an acceptance on a fork PR Kixel Quest no longer serves keeps its deferra
 		expect(writes.posts).toHaveLength(2);
 		expect(writes.posts[1]!.outcomes.filter((each) => each.repository === "acme/widget")).toEqual([]);
 		writes.served.push("acme/widget");
-		await flushReviews({ env: process.env, fetch, now: Date.now });
-		expect(writes.posts.slice(2).flatMap((p) => p.outcomes)).toContainEqual(
-			expect.objectContaining({ repository: "acme/widget", number: 5, outcome: "fixed" }),
-		);
+		expect(await flushReviews({ env: process.env, fetch, now: Date.now })).toEqual([]);
+		expect(writes.posts).toHaveLength(2);
 	} finally {
 		unstubAllGlobals();
 	}
 });
 
-fakes("outcomes ingest refuses alone wait for a later post while the run posts again without them", async () => {
+fakes("outcomes ingest refuses alone are dropped while the run posts again without them", async () => {
 	const s = setup();
 	const own: FakePull[] = [{ number: 5, body: "" }];
 	const up: FakePull[] = [];
@@ -403,9 +400,52 @@ fakes("outcomes ingest refuses alone wait for a later post while the run posts a
 		const refused = posts[0]!.outcomes;
 		expect(refused.length).toBeGreaterThan(0);
 		expect(posts[1]!.outcomes).toEqual([]);
-		const attempts = posts.length;
-		await flushReviews({ env: process.env, fetch, now: Date.now });
-		expect(posts[attempts]?.outcomes).toEqual(refused);
+		expect(await flushReviews({ env: process.env, fetch, now: Date.now })).toEqual([]);
+		expect(posts).toHaveLength(2);
+	} finally {
+		unstubAllGlobals();
+		unstubAllEnvs();
+	}
+});
+
+fakes("incomplete coverage keeps unknown outcomes queued while the known run posts", async () => {
+	const s = setup();
+	const own: FakePull[] = [{ number: 5, body: "" }];
+	const up: FakePull[] = [];
+	const writes = onGitHub(s.repo, up, true, own);
+	writes.served.push("acme/widget");
+	try {
+		expect((await quest("--root", s.repo, "review")).code).toBe(0);
+		up.push({ number: 11, body: "" });
+		write(s.repo, "src/lib.ts", "export const x = 4;\n");
+		git(s.repo, "commit", "-qam", "fix");
+		write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Fixed.", recommendation: null, findings: [] }));
+		stubEnv("QUEST_INGEST_URL", "https://visibility.example");
+		stubEnv("QUEST_INGEST_TOKEN", "host-token");
+		const worker = globalThis.fetch;
+		const posts: { runs: unknown[]; outcomes: { repository: string }[] }[] = [];
+		let incomplete = true;
+		stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+			if (String(input) === "https://visibility.example/ingest/repositories")
+				return incomplete
+					? Response.json({ repositories: ["upstream/widget"], incomplete: true })
+					: Response.json({ repositories: writes.served });
+			if (String(input) !== "https://visibility.example/ingest/reviews") return worker(input, init);
+			posts.push(JSON.parse(String(init?.body)) as (typeof posts)[number]);
+			return Response.json({ rows: {} });
+		});
+		const upstream = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
+		expect(upstream.code, upstream.stderr).toBe(0);
+		expect(posts).toHaveLength(1);
+		expect(posts[0]!.runs).not.toEqual([]);
+		expect(posts[0]!.outcomes).toEqual([]);
+		writes.served.push("acme/widget");
+		incomplete = false;
+		expect(await flushReviews({ env: process.env, fetch, now: Date.now })).toEqual([]);
+		expect(posts).toHaveLength(2);
+		expect(posts[1]!.outcomes).toHaveLength(2);
+		expect(posts[1]!.outcomes.every((outcome) => outcome.repository === "acme/widget")).toBe(true);
 	} finally {
 		unstubAllGlobals();
 		unstubAllEnvs();

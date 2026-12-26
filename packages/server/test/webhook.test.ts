@@ -49,7 +49,14 @@ beforeAll(async () => {
 		hostname: "127.0.0.1",
 		...routes({
 			query: { readonly: db, tokens: [] },
-			ingest: { db, tokens, oidc: null, now: Date.now, queueSenders: new Set(["owner@queue"]) },
+			ingest: {
+				db,
+				tokens,
+				canPush: async () => true,
+				oidc: null,
+				now: Date.now,
+				queueSenders: new Set(["owner@queue"]),
+			},
 			webhook: {
 				db,
 				secret: "secret",
@@ -741,6 +748,7 @@ test("a frozen tree reflects PR and ref transitions, trusted queue landings and 
 	const closed = { ...pr, state: "closed", closed_at: newer, updated_at: newer };
 	await post(closed, "closed");
 	expect((await observed())[0]?.claim_url).toBe("quest/m0/a");
+	await admit(db, repository);
 	const land = (host: string) =>
 		fetch(new URL("/ingest/queue", api.url), {
 			method: "POST",

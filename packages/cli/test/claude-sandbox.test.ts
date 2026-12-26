@@ -57,6 +57,34 @@ test.skipIf(process.platform === "win32")(
 	},
 );
 
+test.skipIf(process.platform === "win32")(
+	"commands read no Quest token, nor what a broker minted, wherever they lie",
+	() => {
+		const { home, root } = layout();
+		const outside = realpathSync(tempDir());
+		const [secrets, cache] = [join(outside, "secrets"), join(outside, "cache")];
+		const config = join(home, ".config", "quest");
+		for (const dir of [secrets, cache, config]) mkdirSync(dir, { recursive: true });
+		for (const name of ["ingest.json", "github-broker.json", "query.json", "app.pem"]) {
+			writeFileSync(join(secrets, name), "{}");
+			symlinkSync(join(secrets, name), join(config, name));
+		}
+		const env = {
+			HOME: home,
+			XDG_CONFIG_HOME: join(home, ".config"),
+			XDG_CACHE_HOME: cache,
+			QUEST_GITHUB_APP_KEY: join(config, "app.pem"),
+		};
+		expect(confine(root, env).sandbox.filesystem.denyRead).toEqual(
+			expect.arrayContaining([
+				home,
+				cache,
+				...["ingest.json", "github-broker.json", "query.json", "app.pem"].map((name) => join(secrets, name)),
+			]),
+		);
+	},
+);
+
 test.skipIf(process.platform === "win32")("a checkout's commands read the objects it borrows", () => {
 	const { home, main } = layout();
 	const checkout = join(home, "checkout");

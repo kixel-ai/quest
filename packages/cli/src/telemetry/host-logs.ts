@@ -20,7 +20,16 @@ import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { logDays, logDirectory } from "../pr/waits";
 import { stateDirectory } from "./send";
 import { hostMetricsConsent, hostMetricsEnabled } from "./telemetry-config";
-import { coverage, errorDetail, FLUSH_TIMEOUT, INGEST_TOKEN, INGEST_URL, ingestTarget, Refused } from "./tokens";
+import {
+	type Coverage,
+	coverage,
+	errorDetail,
+	FLUSH_TIMEOUT,
+	INGEST_TOKEN,
+	INGEST_URL,
+	ingestTarget,
+	Refused,
+} from "./tokens";
 
 const HOUR = 3_600_000;
 const MIN_BACKOFF = 60_000;
@@ -200,7 +209,7 @@ async function post(
 	return { outcome: "retry", retryAfter: Number.isFinite(after) && after > 0 ? after * 1000 : undefined };
 }
 
-/** What a coverage list that cannot be read does to the queue: nothing is posted, since every run would go unnamed. */
+/** What a coverage list that cannot be read, or cannot answer for a repository named, does to the queue: nothing is posted, since its runs would go unnamed. */
 function uncovered(error: Error, lines: string[]): { outcome: Posted } {
 	if (error instanceof Refused && error.status === 401) return { outcome: "refused" };
 	lines.push(`cannot read which repositories may be named, so host metrics stay queued: ${error.message}`);
@@ -209,9 +218,10 @@ function uncovered(error: Error, lines: string[]): { outcome: Posted } {
 
 /**
  * `upload` with each repository not in `covered`, the lowercase `owner/repo` names the ingest server covers, nulled: only
- * those may be named in host metrics others can read, so an unserved one, such as a private fork's, never leaks.
+ * those may be named in host metrics others can read, so an unserved one, such as a private fork's, never leaks. Throws
+ * where that is unknown.
  */
-function coveredOnly(upload: HostMetricsUpload, covered: Set<string>): HostMetricsUpload {
+function coveredOnly(upload: HostMetricsUpload, covered: Coverage): HostMetricsUpload {
 	const name = (repository: string | null) =>
 		repository !== null && covered.has(repository.toLowerCase()) ? repository : null;
 	return {
@@ -257,13 +267,15 @@ async function drainQueue(deps: HostLogsDependencies, target: { url: string; tok
 			lines.push(`dropped the queued host metrics ${name}, older than a week`);
 			continue;
 		}
-		const served = await covered().catch((error: unknown) => error as Error);
+		let body: string | Error;
+		try {
+			body = JSON.stringify(coveredOnly(upload, await covered()));
+		} catch (error) {
+			body = error as Error;
+		}
 		let pending: ReturnType<typeof post> | undefined;
 		await consent(() => {
-			pending =
-				served instanceof Error
-					? Promise.resolve(uncovered(served, lines))
-					: post(deps, target, JSON.stringify(coveredOnly(upload, served)), lines);
+			pending = body instanceof Error ? Promise.resolve(uncovered(body, lines)) : post(deps, target, body, lines);
 			void pending.catch(() => {});
 		});
 		if (!pending) return lines;

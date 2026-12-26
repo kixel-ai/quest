@@ -309,7 +309,7 @@ test("a replay is the latest pass on a writer's PR that no later run left findin
 
 test("a turn claimed in one repository never reads another's findings", async () => {
 	const key = { number: 30, session: "secret" };
-	const told = { ...key, harness: "codex", round: 1, finding: 1 };
+	const told = { ...key, harness: "codex", round: 1, finding: 1, push_verified: true };
 	const stolen = { ...verified(30, 1), run: "codex:secret:1", seats: [seat("secret")] };
 	await insert(db, "verified_review_runs", [stolen]);
 	await insert(db, "review_rounds", [round({ ...key, repository: LOCKED })]);
@@ -353,5 +353,15 @@ test("a turn claimed in one repository never reads another's findings", async ()
 	await insert(db, "finding_outcomes", [
 		{ ...told, repository: OPEN, repository_id: open, outcome: "refuted", reason: "Guarded.", ingested_at: iso(1) },
 	]);
-	expect(await read()).toEqual([{ ...found, outcome: "refuted", reason: "Guarded." }]);
+	const settled = [{ ...found, outcome: "refuted" as const, reason: "Guarded." }];
+	expect(await read()).toEqual(settled);
+
+	// Later rows no writer is proven to have posted shadow neither the text nor the verdict.
+	const unproven = { repository: "acme/former", push_verified: false, ingested_at: "2100-01-01T00:00:00Z" };
+	await insert(db, "review_findings", [
+		finding({ ...key, ...unproven, repository: OPEN, title: "Fake" }),
+		finding({ ...key, ...unproven, repository: OPEN, finding: 9, title: "Invented" }),
+	]);
+	await insert(db, "finding_outcomes", [{ ...told, ...unproven, outcome: "fixed", reason: "Fake." }]);
+	expect(await read()).toEqual(settled);
 });

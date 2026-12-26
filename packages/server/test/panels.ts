@@ -91,6 +91,7 @@ export function servePanels(): void {
 						].join(","),
 					),
 					taskCacheTokens: [createHash("sha256").update(cacheToken).digest()],
+					canPush: async () => true,
 					oidc: null,
 					now: () => clock.at ?? Date.now(),
 				},

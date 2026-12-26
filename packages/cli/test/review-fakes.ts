@@ -259,6 +259,8 @@ export function setup(
 	stubEnv("FAKE_LOG", log);
 	// A home of its own, so the host's CLI configs, such as Codex's default provider, never reach a review.
 	stubEnv("HOME", dir);
+	// The sandbox denies the cache directory only where it exists, and a child process may create it partway through.
+	mkdirSync(process.env.XDG_CACHE_HOME!, { recursive: true });
 	// The session's own profile would change the logged-out errors.
 	const unset = [
 		...HOST_CREDENTIALS,
