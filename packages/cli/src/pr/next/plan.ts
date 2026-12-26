@@ -49,6 +49,7 @@ export function plan(facts: NextFacts): NextAction[] {
 
 	const pulls = facts.pulls.flatMap((state): NextAction[] => {
 		const { sweep, pull, status } = state;
+		if (facts.only !== null && !facts.only.includes(sweep.number)) return [];
 		const inBase = pull.head?.toLowerCase() === facts.repository.toLowerCase();
 		const named = branchQuest(pull.branch);
 		// Editing a quest's file proves nothing, since any PR may fix a link in one, so only the branch names what it carries.
@@ -63,6 +64,7 @@ export function plan(facts: NextFacts): NextAction[] {
 			reasons,
 			judge: judging(judge),
 			waits: [...waits],
+			...(state.shown && { status: state.shown }),
 		};
 		if (action === "dispatch_iterate") {
 			const doc = byPath.get(named);
@@ -77,6 +79,7 @@ export function plan(facts: NextFacts): NextAction[] {
 		return [{ ...item, action, afk: facts.afk ? (decidable ? "decide" : "hold") : null, gates: null }];
 	});
 	pulls.sort((a, b) => Date.parse(a.idleSince ?? "") - Date.parse(b.idleSince ?? ""));
+	if (facts.only !== null) return ranked(pulls);
 
 	const waitsOf = new Map(facts.waiting.map((quest) => [quest.path, quest.waits]));
 	const start = (path: string, dependents: number, cleared: CheckedWait[]): NextAction => {
@@ -153,5 +156,9 @@ export function plan(facts: NextFacts): NextAction[] {
 		...quests.filter((item) => !stalling(item)),
 		...claimed,
 	];
-	return ACTIONS.flatMap((action) => all.filter((item) => item.action === action));
+	return ranked(all);
 }
+
+/** `items` in {@link ACTIONS} order. */
+const ranked = (items: readonly NextAction[]) =>
+	ACTIONS.flatMap((action) => items.filter((item) => item.action === action));

@@ -1,10 +1,10 @@
 // Trusted publication. Generators never receive this repository or state.
 
 import type { RemoteRead } from "@kixel-ai/quest-cli/pr/land";
-import type { GitResult } from "@kixel-ai/quest-cli/sys/git";
+import { type GitResult, unreachable } from "@kixel-ai/quest-cli/sys/git";
 import type { GitHub } from "@kixel-ai/quest-github/client";
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
-import { git, gitFailure, tryGit, unreachable } from "./land-git";
+import { git, gitFailure, tryGit } from "./land-git";
 
 /** What `push` sends where, and the credential it sends it with. */
 export interface Push {

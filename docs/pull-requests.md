@@ -135,8 +135,8 @@ reported. The wait polls once more 30 seconds before the timeout.
 
 In an agent session, where `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, or
 `ANTIGRAVITY_CONVERSATION_ID` is set, the wait is logged under `$XDG_STATE_HOME/quest/waits` for the session's
-[record](telemetry.md#session-records). A log it cannot write exits 1 after
-printing the activity.
+[record](telemetry.md#session-records). A log it cannot write only
+warns, keeping the exit code.
 
 ## Read a pull request's state
 
@@ -168,7 +168,7 @@ hold quest:active LE_example 2026-10-16T17:57:16.000Z https://api.github.com/rep
 ```
 
 Given several PRs, `quest status 128 131 140` prints each in order, each
-starting at its `url` line (`--json` prints one object per line), and reads
+starting at its `url` line (`--json` prints one array), and reads
 their holds, review statuses, signals, and base requirements in shared queries
 per repository, so it costs far less quota than a call per PR. Any failed read
 fails the whole call.
@@ -218,7 +218,7 @@ workflow a ruleset requires. Like `quest wait`, it reads an open PR's
 requirements from the base, matches a required check by name and, when the
 requirement names one, its app, as GitHub and `quest land` do, and leaves out
 `quest land`'s check, which no head carries. `--json` prints the
-same facts as one object, whose fields `quest schema status` prints. `reviewUnread` says why the clone could not check
+same facts as one array with an object per PR, whose fields `quest schema status` prints. `reviewUnread` says why the clone could not check
 the head's merges of the base, when that leaves the review `unknown`; `idleReason` is null and `locked` (a review
 checkpoint waits for the user) absent once closed; and `duplicates` is always empty, since quest v0.32.1 and older
 require it. Ownership uses the state commands' shared reader without changing labels, and event links match the opaque acquisition token against GitHub's event listing. Long lists are paged; reactions are the newest 100 per PR or review,
@@ -465,7 +465,21 @@ still names the stop, with `landing_stopped` or `manual_dequeue` to judge.
 
 When `quest check` fails on the default branch, `quest next` prints the findings
 to stderr, plans the PRs alone without their quests, and exits 1, so the PR that
-repairs the tree can still land.
+repairs the tree can still land. With `--json`, stdout still holds the array and
+stderr the findings as an [error object](#read-a-failure) of category
+`domain_finding`.
+
+Name PRs to sort those alone, as `/quest-merge` does:
+
+```sh
+quest next 128 --json
+```
+
+Each gets the action the full run gives it, judged against the same default-branch
+quests, but nothing reads the other PRs, claims, or quests' waits, so it costs a few
+requests. `--json` adds each PR's `status`, the object `quest status --json` prints.
+A PR no longer open gets no action, as stderr says, and one outside the upstream is
+refused.
 
 `--json` prints an array of actions, whose fields `quest schema next` prints. `waits` holds the items as `quest waiting --check --json`
 prints them. `ask_human` adds `gates` (the quests a base wait stalls) and `afk`,
@@ -535,6 +549,31 @@ pick), `blockers` (every other question), and `mergedAfk` (merged PRs with the
 `AFK:` decisions they record). `--since <time>` lists every PR merged from then,
 and without it, those among the 100 last updated. `quest schema next` prints the
 fields `--json` holds.
+
+## Read a failure
+
+Exit codes mean the same for every command but those that pass on another
+program's status (`quest gate` and `quest fmt`) or answer git (`quest resolve`):
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Done |
+| 1 | It failed, or found a problem, as `quest check` does |
+| 2 | Invalid arguments or input |
+| 3 | Refused, such as a claimed quest or held PR, or a wait timed out |
+
+A failed `--json` command prints one more line on stderr, its last, after any
+warnings, and keeps stdout to what `quest schema <command>` describes:
+
+```json
+{"error":{"code":"rate_limited","category":"outage","retryable":true,"message":"...","retryAfterSeconds":90}}
+```
+
+`category` is `usage`, `refusal`, `domain_finding` (what quest judged is at fault,
+such as an invalid tree), `auth`, `outage`, `timeout`, or `failure`. `retryable` says the
+same command may succeed later unchanged. `credentialSource` names the credential
+GitHub refused, `partialState` what the command did or printed before it failed,
+and `recovery` what to do. `quest schema error` prints the fields.
 
 ## Hand a loop to a fresh session
 

@@ -52,7 +52,7 @@ export function routeCommand(command = new Command("route")): Command {
 		.addOption(
 			new Option(
 				"--json <entry>",
-				"The selected entry as quest models <size> --json or quest next --json prints it; its routeCommand is ignored, so give --size, --role, --arm, --cohort, --excluded, and --passed as flags",
+				"The selected entry as quest models <size> --json or quest next --json prints it; its routeCommand, arm, and cohort are ignored, so give --size, --role, --arm, --cohort, --excluded, and --passed as flags",
 			)
 				.argParser(jsonEntry)
 				.conflicts(["entry", "harness", "model", "effort"]),
@@ -163,7 +163,7 @@ function entryArgument(value: string): Model {
 	return { harness, model: match[2]!, effort: match[3]! };
 }
 
-const printedEntry = s.object({ ...model.shape, routeCommand: s.ignored() });
+const printedEntry = s.object({ ...model.shape, routeCommand: s.ignored(), arm: s.ignored(), cohort: s.ignored() });
 
 /** An entry given as the JSON object Quest prints for it. */
 function jsonEntry(value: string): Model {

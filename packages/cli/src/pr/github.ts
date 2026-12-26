@@ -175,6 +175,9 @@ export function gitHubReadDependencies(
 	};
 }
 
+/** This host has no GitHub token to use. */
+export class CredentialError extends Error {}
+
 /** The caller's GitHub token, from `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`, and which of them held it. */
 function gitHubToken(): { token: string; credentialSource: CredentialSource } {
 	if (process.env.GH_TOKEN) return { token: process.env.GH_TOKEN, credentialSource: "env:GH_TOKEN" };
@@ -186,11 +189,11 @@ function gitHubToken(): { token: string; credentialSource: CredentialSource } {
 			stdio: ["ignore", "pipe", "pipe"],
 		}).trim();
 	} catch (error) {
-		throw new Error(`set GH_TOKEN or GITHUB_TOKEN, or sign in with gh auth login (${ghFailure(error)})`, {
+		throw new CredentialError(`set GH_TOKEN or GITHUB_TOKEN, or sign in with gh auth login (${ghFailure(error)})`, {
 			cause: error,
 		});
 	}
-	if (!token) throw new Error("GitHub authentication returned an empty token");
+	if (!token) throw new CredentialError("GitHub authentication returned an empty token");
 	return { token, credentialSource: "gh_cli" };
 }
 

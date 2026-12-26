@@ -437,7 +437,8 @@ Both stage the change, except edits to untracked drafts, print one line per
 file (`R from -> to`, `D path`, or `M path`), and report on stderr any other
 mention of the path, such as plain text or files outside `quest/`, without editing
 it. They run `quest check` on the result and exit 1 if it fails, for example
-when a quest moved into a folder with no README.
+when a quest moved into a folder with no README, 2 on a path or name they cannot
+use, and 3 when they refuse, as for a claimed quest or a milestone still in use.
 
 An epic is its directory or README; removing one that holds other tracked
 quests needs `-r`. The root is never moved or removed, and milestones are

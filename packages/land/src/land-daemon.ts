@@ -86,10 +86,7 @@ export const interrupted = (error: unknown): boolean => error instanceof Error &
  * for, so it never counts toward giving up on one.
  */
 export const transient = (error: unknown): boolean =>
-	unanswered(error) ||
-	(error instanceof GitHubGraphQLError &&
-		// GitHub answers its own failure to run an operation with a 200 and one of these.
-		(error.types.includes("INTERNAL") || /something went wrong while executing your query/i.test(error.message)));
+	unanswered(error) || (error instanceof GitHubGraphQLError && error.outage);
 
 /** What a file being replaced is written as first, after the file's own name. */
 export const DRAFT = /\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.new$/;

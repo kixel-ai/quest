@@ -376,7 +376,8 @@ async function start(
 		}
 		const pushed = activities.filter((row) => PUSHES.includes(string(row.activity_type)));
 		const match = shaPoint ? activities.find(isPoint) : undefined;
-		if (shaPoint && !match) throw new Error(`cannot resolve push time for ${point}; pass a timestamp with --since`);
+		if (shaPoint && !match)
+			throw new InputError(`cannot resolve push time for ${point}; pass a timestamp with --since`);
 		const since = time ?? timestamp(string(match!.timestamp));
 		// An explicit timestamp includes its own instant; a SHA point excludes its own push.
 		const after = (row: ObjectValue) => {

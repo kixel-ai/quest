@@ -203,6 +203,9 @@ export class GitHubDeadline extends Error {
  */
 export class GitHubOutage extends Error {}
 
+/** A PR changed between the requests of one read, so what they returned does not belong together; reading again may work. */
+export class ChangedWhileReading extends Error {}
+
 /** GitHub refused a request for a rate limit that the client did not wait out. */
 export class GitHubRateLimitError extends GitHubOutage {
 	constructor(
@@ -216,16 +219,35 @@ export class GitHubRateLimitError extends GitHubOutage {
 	}
 }
 
+/** GitHub refused a request with a 4xx that no wait or other credential cures. */
+export class GitHubHttpError extends Error {
+	constructor(
+		readonly status: number,
+		message: string,
+		/** Where the refused credential came from. */
+		readonly source?: CredentialSource,
+		options?: ErrorOptions,
+	) {
+		super(message, options);
+	}
+}
+
 /** GitHub answered a GraphQL operation with errors; `types` are their types, `undefined` for an untyped one. */
 export class GitHubGraphQLError extends Error {
 	constructor(
 		readonly types: (string | undefined)[],
 		messages: string[],
-		source?: CredentialSource,
+		/** Where the credential it ran with came from. */
+		readonly source?: CredentialSource,
 	) {
 		super(
 			`GitHub GraphQL error: ${messages.join("; ")}${types.some((type) => type && ACCESS_ERRORS.has(type)) ? using(source) : ""}`,
 		);
+	}
+
+	/** Whether GitHub itself failed to run the operation, which it answers with a 200 and one of these. */
+	get outage(): boolean {
+		return this.types.includes("INTERNAL") || /something went wrong while executing your query/i.test(this.message);
 	}
 }
 
@@ -637,9 +659,12 @@ export class GitHubReader {
 						token = await currentToken();
 					} catch (error) {
 						const reason = explanation("text" in read ? read.text : "");
-						throw new Error(`${refusal(401, url.pathname, reason, source)}; no other credential: ${message(error)}`, {
-							cause: error,
-						});
+						throw new GitHubHttpError(
+							401,
+							`${refusal(401, url.pathname, reason, source)}; no other credential: ${message(error)}`,
+							source,
+							{ cause: error },
+						);
 					}
 					if (token !== rejected) continue;
 				}
@@ -712,7 +737,8 @@ export class GitHubReader {
 						continue;
 					}
 					const reason = explanation(body);
-					if (response.status < 500) throw new Error(refusal(response.status, url.pathname, reason, source));
+					if (response.status < 500)
+						throw new GitHubHttpError(response.status, refusal(response.status, url.pathname, reason, source), source);
 					failure = new Error(`GitHub HTTP ${response.status} for ${url.pathname}; ${reason ?? "GitHub server error"}`);
 					retry = seconds(response.headers.get("retry-after"));
 				}

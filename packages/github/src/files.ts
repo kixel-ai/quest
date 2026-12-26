@@ -4,8 +4,17 @@ import type { FileChange, PullFiles, PullTriage, Repository } from "@kixel-ai/qu
 import { type HoldEnds, isHoldLabel } from "@kixel-ai/quest-core/hold";
 import { afkUnsure, handBackWaits, handedBack } from "@kixel-ai/quest-core/pr-body";
 import { type IdleFacts, idleReason } from "@kixel-ai/quest-core/pr-policy";
+import { eachPull } from "./batch";
 import { appOf, contextOutcome, latestContexts } from "./checks";
-import { array, type GitHubReader, type ObjectValue, object, repositoryPath, string } from "./client";
+import {
+	array,
+	ChangedWhileReading,
+	type GitHubReader,
+	type ObjectValue,
+	object,
+	repositoryPath,
+	string,
+} from "./client";
 import { history, recursiveTree } from "./history";
 import { abandoned, HOLD_FIELDS, heldPull } from "./hold";
 import { IDLE_WORK, idleSince } from "./idle";
@@ -271,7 +280,7 @@ async function pullFiles(
 		node = object(object(live.repository).pullRequest);
 		[ended] = (await abandoned([heldPull(node)], ends)) as [boolean];
 		if (node.headRefOid === state.headSha && node.baseRefOid === baseSha) return { ...pull, ...changed(found) };
-		if (attempt > 0) throw new Error("changed while listing files");
+		if (attempt > 0) throw new ChangedWhileReading("changed while listing files");
 	}
 }
 
@@ -328,25 +337,51 @@ export async function fileTexts(
 	return texts;
 }
 
+/** The PRs `numbers` name in `repository` that are open, with their triage state and changed files, by number. */
+export async function namedPullFiles(
+	github: GitHubReader,
+	repository: Repository,
+	numbers: readonly number[],
+): Promise<PullFiles[]> {
+	const nodes = await eachPull(
+		github,
+		numbers.map((number) => ({ ...repository, number })),
+		// As many as a sweep's page.
+		{ operation: "NamedFiles", select: () => `{ state ${FIELDS} }`, chunk: 12 },
+	);
+	const pulls = await filesOf(
+		github,
+		repository,
+		nodes.filter((node) => node.state === "OPEN"),
+	);
+	return pulls.sort((a, b) => a.number - b.number);
+}
+
+/** Each of `nodes`, {@link FIELDS} of a PR, with its triage state and changed files. */
+async function filesOf(github: GitHubReader, repository: Repository, nodes: ObjectValue[]): Promise<PullFiles[]> {
+	const ends = github.deps.holdEnds;
+	const ended = await abandoned(nodes.map(heldPull), ends);
+	const pulls: PullFiles[] = [];
+	for (const [index, node] of nodes.entries()) {
+		const number = Number(node.number);
+		try {
+			pulls.push(await pullFiles(github, repository, node, number, ended[index]!, ends));
+		} catch (cause) {
+			throw new Error(`PR #${number} ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+		}
+	}
+	return pulls;
+}
+
 /** Every open PR in `repository` with its triage state and changed files. */
 export async function openPullFiles(github: GitHubReader, repository: Repository): Promise<PullFiles[]> {
-	const ends = github.deps.holdEnds;
 	const pulls: PullFiles[] = [];
 	for (let after: string | null = null, more = true; more; ) {
 		const data = await github.graphql(OPEN, { owner: repository.owner, repo: repository.repo, after });
 		if (data.repository === null)
 			throw new Error(`cannot read ${repository.owner}/${repository.repo}; check the repository and token`);
 		const list = object(object(data.repository).pullRequests);
-		const nodes = array(list.nodes);
-		const ended = await abandoned(nodes.map(heldPull), ends);
-		for (const [index, node] of nodes.entries()) {
-			const number = Number(node.number);
-			try {
-				pulls.push(await pullFiles(github, repository, node, number, ended[index]!, ends));
-			} catch (cause) {
-				throw new Error(`PR #${number} ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
-			}
-		}
+		pulls.push(...(await filesOf(github, repository, array(list.nodes))));
 		const info = object(list.pageInfo);
 		more = info.hasNextPage === true;
 		after = more ? string(info.endCursor) : null;

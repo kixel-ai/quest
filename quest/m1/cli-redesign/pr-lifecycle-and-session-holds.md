@@ -4,7 +4,7 @@
 
 Consolidate PR lifecycle commands (`iterate`, `ready`, `release`, `merge`, `status`) under `quest pr <verb>`, resolve hold tokens automatically from local session state, and make `ready` and `land` atomic so agents stop juggling opaque GraphQL tokens, leaking `## Waiting` sections on starter-held drafts, or hitting self-hold refusals.
 
-Non-goals: changing `quest gate <cmd>`, changing PR-body mutators, or adding single-PR `quest next` filtering (handled in [next-single-pr-json-and-exit-codes.md](/quest/m1/cli-redesign/next-single-pr-json-and-exit-codes.md)).
+Non-goals: changing `quest gate <cmd>`, changing PR-body mutators, or adding single-PR `quest next` filtering (handled in next-single-pr-json-and-exit-codes.md).
 
 ## Plan
 
@@ -27,7 +27,3 @@ Implementation:
   - Update `packages/cli/assets/AGENTS.md`, `packages/cli/assets/skills/{start,iterate,review,merge,run,yolo,afk,back,import,finish}.md`, `CONTRIBUTING.md`, `README.md`, and `docs/pull-requests.md`, removing manual hold-token threading prose.
   - **Downstream rollout (`moq-dev/moq`)**: verified both `.github/workflows/dependabot.yml` (`nix build .#quest`) and `.github/workflows/release-remeasure.yml` (`nix build "github:kixel-ai/quest/$rev"` from `flake.lock`) pin `quest` via `moq-dev/moq`'s `flake.lock` rather than floating `main`, so landing here will not break them before their next `quest` flake pin bump. File a follow-up issue in `moq-dev/moq` immediately on merge to migrate both workflows from `quest merge "$PR_URL" --land "$PR_HEAD"` to `quest pr land` alongside that pin bump (and update downstream `CONTRIBUTING.md` references).
 - **Tests**: update and add tests in `packages/cli/test/` and `packages/github/test/` covering durable session-to-token persistence without telemetry configured and for `process: null` sessions (Antigravity / Codex app-server), auto-token resolution, concurrent shared-account hold fencing (earliest nonce wins, loser cleans up and refuses, winner's claim comment deleted on release/land, `quest wait` ignores `<!-- quest:hold` comments, `--takeover=ended` does not steal a live 3rd session's hold), starter-held `quest pr ready` clearing `## Waiting` with `quest:awaiting-pick`, `quest pr ready` releasing by default, `quest pr land` auto-releasing caller's own hold while refusing another session's, and `quest start --abort`.
-
-## Related
-
-- [Add single-PR quest next, retire quest writer, and unify JSON and exit codes](/quest/m1/cli-redesign/next-single-pr-json-and-exit-codes.md) - standardizes `quest pr status --json` and exit codes

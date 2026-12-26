@@ -66,7 +66,7 @@ const OWNERSHIP =
 
 /** Register `quest wait`. */
 export function registerWait(cli: Cli): void {
-	const { outcome, print, program, readDeps, root, warn } = cli;
+	const { print, program, readDeps, root, settle, warn } = cli;
 	program
 		.command("wait")
 		.summary("Wait for pull request activity, landing, or held decisions")
@@ -96,27 +96,23 @@ export function registerWait(cli: Cli): void {
 				if (options.land) throw new UsageError("--decisions cannot be combined with --land");
 				if (options.since !== undefined) throw new UsageError("--decisions cannot be combined with --since");
 				const stop = interrupts();
-				outcome.pending = waitForDecisions(
-					options,
-					{ now: Date.now, sleep: (ms) => sleep(ms, undefined, { signal: stop.signal }) },
-					stop.signal,
-				)
-					.then(
-						() => 0,
-						(error: unknown) => {
-							warn(error instanceof Error ? error.message : String(error));
-							return error instanceof WaitTimeout ? 3 : 1;
-						},
-					)
-					.finally(() => stop.close());
+				settle(
+					waitForDecisions(
+						options,
+						{ now: Date.now, sleep: (ms) => sleep(ms, undefined, { signal: stop.signal }) },
+						stop.signal,
+					).finally(() => stop.close()),
+					() => undefined,
+				);
 				return;
 			}
 			if (values.length === 0) throw new UsageError("pass a pull request, or --decisions");
 			if (!options.land && values.length > 1) throw new UsageError("pass --land to wait on multiple pull requests");
 			if (options.land && options.since !== undefined) throw new UsageError("--since cannot be combined with --land");
 			const started = new Date().toISOString();
-			// An agent session's wait is logged for its record, named by the first activity, or by none on timeout.
-			const logged = (until: string | null): boolean => {
+			// An agent session's wait is logged for its record, named by the first activity, or by none on timeout. The wait
+			// is over whether or not the log can be written.
+			const log = (until: string | null): void => {
 				try {
 					logWait({
 						kind: options.land ? "merge-queue" : pullWaitKind(until),
@@ -124,10 +120,8 @@ export function registerWait(cli: Cli): void {
 						end: new Date().toISOString(),
 						until,
 					});
-					return true;
 				} catch (error) {
 					warn(error instanceof Error ? error.message : String(error));
-					return false;
 				}
 			};
 			const target: WaitTarget = async (deadline) => {
@@ -140,24 +134,28 @@ export function registerWait(cli: Cli): void {
 				return { pulls, deps: await readDeps(pulls.every((pull) => same(pull, first!)) ? first : undefined, "wait") };
 			};
 			const work = (options.land ? waitForLanding : waitForActivity)(target, options, { now: Date.now, sleep });
-			outcome.pending = work.then(
+			settle(
+				work.catch((error: unknown) => {
+					if (error instanceof WaitTimeout) {
+						if (error.cursor) print(error.cursor);
+						log(null);
+					}
+					throw error;
+				}),
 				(lines) => {
 					for (const line of lines) print(line);
-					return logged(lines[0]?.split(" ")[1] ?? null) ? 0 : 1;
-				},
-				(error: unknown) => {
-					if (error instanceof WaitTimeout && error.cursor) print(error.cursor);
-					warn(error instanceof Error ? error.message : String(error));
-					if (error instanceof WaitTimeout) return logged(null) ? 3 : 1;
-					return error instanceof InputError ? 2 : 1;
+					log(lines[0]?.split(" ")[1] ?? null);
 				},
 			);
 		});
 }
 
+/** What `quest status --json` prints. */
+const statusesShown = s.array(statusShown);
+
 /** Register `quest status`. */
 export function registerStatus(cli: Cli): void {
-	const { outcome, print, printJson, program, pulls, readDeps, warn } = cli;
+	const { print, printJson, program, pulls, readDeps, settle } = cli;
 	program
 		.command("status")
 		.summary("Print pull requests' current state on GitHub")
@@ -166,7 +164,7 @@ export function registerStatus(cli: Cli): void {
 				"keeps it from landing, in one call. It reports facts and does not decide whether the PR is ready. " +
 				"Pass several PRs at once: they share reads and cost less quota than a call each.\n\n" +
 				"Prints a record per line, its type first and any free text last, with - for a missing value; each " +
-				"PR starts at its url line, and an open one ends with how long and why it is idle. --json prints one object per PR, one per line. " +
+				"PR starts at its url line, and an open one ends with how long and why it is idle. --json prints them as one array. " +
 				"After the PRs, plain output may add fleet-runaway-sessions, how many recent sessions of any agent reached " +
 				"the shared 7-day p98 cost and, unless coordinating, their role's 28-day one, and this-session-runaway rotate, which asks this one to hand off to a fresh session.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 for any PR state, 2 for invalid arguments, " +
@@ -174,7 +172,7 @@ export function registerStatus(cli: Cli): void {
 				`${DOCS}/pull-requests.md#read-a-pull-requests-state`,
 		)
 		.argument("<pr...>", PR_ARGUMENT)
-		.addOption(new JsonOption(statusShown, "Print a deterministic JSON object per PR"))
+		.addOption(new JsonOption(statusesShown, "Print a deterministic JSON array, an object per PR"))
 		.action((values: string[], options: { json?: boolean }) => {
 			const current = currentSession();
 			const readStatuses = async () => {
@@ -201,16 +199,12 @@ export function registerStatus(cli: Cli): void {
 				);
 				return ordered;
 			};
-			outcome.pending = Promise.all([
-				readStatuses(),
-				!options.json ? runawaySessionSignal(process.env) : Promise.resolve(null),
-			]).then(
+			settle(
+				Promise.all([readStatuses(), !options.json ? runawaySessionSignal(process.env) : Promise.resolve(null)]),
 				([found, runaway]) => {
-					for (const status of found) {
-						if (options.json) printJson(statusShown, status);
-						else for (const line of statusLines(status)) print(line);
-					}
-					if (!options.json && runaway !== null && runaway.count > 0) {
+					if (options.json) return printJson(statusesShown, found);
+					for (const status of found) for (const line of statusLines(status)) print(line);
+					if (runaway !== null && runaway.count > 0) {
 						print(runawayStatusLine(runaway.count));
 						if (
 							current !== null &&
@@ -218,11 +212,6 @@ export function registerStatus(cli: Cli): void {
 						)
 							print(runawayRotationLine());
 					}
-					return 0;
-				},
-				(error: unknown) => {
-					warn(error instanceof Error ? error.message : String(error));
-					return error instanceof InputError ? 2 : 1;
 				},
 			);
 		});
@@ -292,10 +281,10 @@ export function registerIterate(cli: Cli): void {
 					return;
 				}
 				if ((options.takeover || options.takeoverEnded) && token !== undefined)
-					throw new InputError("--takeover cannot be combined with a hold token");
+					throw new UsageError("--takeover cannot be combined with a hold token");
 				if (options.takeover && options.takeoverEnded)
-					throw new InputError("--takeover cannot be combined with --takeover-ended");
-				if (options.handOff && token === undefined) throw new InputError("--hand-off needs the hold token");
+					throw new UsageError("--takeover cannot be combined with --takeover-ended");
+				if (options.handOff && token === undefined) throw new UsageError("--hand-off needs the hold token");
 				let held: { url: string; repositoryId: number; branch: string } | null = null;
 				const work = located(value).then(async ({ pull, writes }) => ({
 					pull,

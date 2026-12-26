@@ -1,8 +1,9 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import type { PullFiles } from "@kixel-ai/quest-core/forge";
 import type { HeldPull, HoldEnds } from "@kixel-ai/quest-core/hold";
+import { namedPullRequests, pullsBetween } from "@kixel-ai/quest-github/claims";
 import type { GitHub } from "@kixel-ai/quest-github/client";
-import { fileTexts, openPullFiles } from "@kixel-ai/quest-github/files";
+import { fileTexts, namedPullFiles, openPullFiles } from "@kixel-ai/quest-github/files";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
@@ -279,6 +280,52 @@ describe("GitHub's files", () => {
 			deps: {},
 			graphql: async () => ({ repository: { pullRequests: { pageInfo: { hasNextPage: false }, nodes } } }),
 		}) as unknown as GitHub;
+
+	test("reads named PRs as a sweep would, and drops those no longer open", async () => {
+		const nodes = [node(9, [["src/z.ts", "MODIFIED"]]), node(2, [["quest/m0/a.md", "ADDED"]])];
+		const github = {
+			deps: {},
+			graphql: async (query: string) => {
+				expect(query.match(/pullRequest\(number: \d+\)/g)).toHaveLength(3);
+				const [nine, two] = nodes.map((pull) => ({ ...pull, state: "OPEN" }));
+				return { repository: { p9: nine, p4: { ...node(4, []), state: "MERGED" }, p2: two } };
+			},
+		} as unknown as GitHub;
+		const repository = { owner: "acme", repo: "proj" };
+		expect(await namedPullFiles(github, repository, [9, 4, 2])).toEqual(await openPullFiles(one(...nodes), repository));
+		const headRepository = { nameWithOwner: "acme/proj" };
+		for (const pull of nodes) Object.assign(pull, { headRepository });
+		expect(
+			(await namedPullRequests(github, repository, [9, 4, 2])).map(({ number, branch }) => [number, branch]),
+		).toEqual([
+			[9, "quest/m0/9"],
+			[2, "quest/m0/2"],
+		]);
+	});
+
+	test("finds open PRs by the ends of their branch, across pages", async () => {
+		const ref = (name: string, ...numbers: number[]) => ({
+			name,
+			associatedPullRequests: { nodes: numbers.map((number) => ({ number })) },
+		});
+		const github = {
+			deps: {},
+			graphql: async (_query: string, { prefix, after }: Record<string, unknown>) => {
+				expect(prefix).toBe("refs/heads/quest-park/");
+				const first = after === null;
+				return {
+					repository: {
+						refs: {
+							pageInfo: { hasNextPage: first, endCursor: first ? "next" : null },
+							// GitHub matches the query anywhere in the name.
+							nodes: first ? [ref("a-7", 1), ref("a-7-b", 2)] : [ref("b-7", 3, 4), ref("c-7")],
+						},
+					},
+				};
+			},
+		} as unknown as GitHub;
+		expect(await pullsBetween(github, { owner: "acme", repo: "proj" }, "quest-park/", "-7")).toEqual([1, 3, 4]);
+	});
 
 	test("lists every open PR's paths by number, past GraphQL's 100 files through REST, and across pages", async () => {
 		const requests: string[] = [];
