@@ -112,9 +112,10 @@ not a claim about end-to-end merge-queue latency.
   disposable harness. The run did not prove a real GitHub Check Run excerpt,
   crash re-lease, or credential-leak probe.
 
-Production fleet CI remains **no-go**. The planner budget is missed on `moq`,
-the Check Run permission is unavailable, the producer/consumer ordering needs a
-protocol repair, and the macOS sandbox run needs to be repeated successfully.
+Production fleet CI remains **no-go** until every item in the spike's remaining
+proof checklist is complete. The planner budget is missed on `moq`, the Check
+Run permission is unavailable, the producer/consumer ordering needs a protocol
+repair, and the macOS sandbox run needs to be repeated successfully.
 
 ## Required
 
