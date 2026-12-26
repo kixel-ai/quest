@@ -16,14 +16,11 @@ import type { ReviewAttempt } from "@kixel-ai/quest-protocol/pr-state";
 import { attemptStall } from "../../review/stall";
 import { trivialEdits } from "../../review/trivial";
 import { GitError, git } from "../../sys/git";
-import { isCachedRunawaySession } from "../../telemetry/health";
 import { type PrStateDependencies, pullStates, type PullState as RecordedPull } from "../../telemetry/pr-state";
 import { type ClaimDependencies, ensure, held, type Upstream, upstreamTip } from "../claims";
 import { landingCheck } from "../landed";
 import { checkWaits } from "../liveness";
-import { compactions, currentSession, spentLoop } from "../loop";
 import { parkedLanding, type Routine, routine } from "../routine";
-import { type Reason, reason } from "./action";
 
 /** One open PR as `plan` reads it. */
 export interface PullState {
@@ -74,21 +71,6 @@ export interface NextFacts {
 	/** The host asking. */
 	host: HostFacts;
 	afk: boolean;
-	/** Why the session asking should hand its loop to a fresh one, if it should. */
-	rotation: Reason[];
-}
-
-/** Why the session `env` names should hand the loop at `root` to a fresh one: it compacted, its spend is flagged as runaway, or it ran the loop past its budget. */
-export function rotation(env: NodeJS.ProcessEnv, root: string, now = Date.now()): Reason[] {
-	const session = currentSession(env);
-	if (session === null) return [];
-	const count = compactions(env, session);
-	const spent = spentLoop(root, session, now);
-	return [
-		...(count > 0 ? [reason("compacted", String(count))] : []),
-		...(isCachedRunawaySession(env, session.harness, session.session) ? [reason("runaway")] : []),
-		...(spent !== null ? [reason("loop_budget", spent.spent)] : []),
-	];
 }
 
 /** Read what `plan` decides from: `docs` at the upstream default branch's tip `base`, and everything else live. */
@@ -96,7 +78,7 @@ export async function gather(
 	root: string,
 	up: Upstream,
 	tree: { base: string; branches: Map<string, string>; docs: Doc[] },
-	options: Pick<NextFacts, "afk" | "today" | "now" | "rotation" | "host">,
+	options: Pick<NextFacts, "afk" | "today" | "now" | "host">,
 	deps: ClaimDependencies & PrStateDependencies,
 ): Promise<NextFacts> {
 	if (up.github === null) throw new Error("quest next reads GitHub, and the remote is not on GitHub");
