@@ -5,6 +5,7 @@ import { acquire, unlock, waiting } from "../sys/state-io";
 import { configDirectory, isObject, readObject, writeObject } from "../sys/user-config";
 
 interface Config {
+	worktreesDir?: string;
 	telemetry?: {
 		hostMetrics?: boolean;
 	};
@@ -15,6 +16,11 @@ const configPath = (env: NodeJS.ProcessEnv) => join(configDirectory(env), "confi
 function readConfig(env: NodeJS.ProcessEnv, fd?: number): Config {
 	const path = configPath(env);
 	const config = readObject(path, fd);
+	if (
+		config.worktreesDir !== undefined &&
+		(typeof config.worktreesDir !== "string" || config.worktreesDir.trim() === "")
+	)
+		throw new Error(`${path}: worktreesDir must be a non-empty string`);
 	const telemetry = config.telemetry;
 	if (telemetry === undefined) return config;
 	if (!isObject(telemetry)) throw new Error(`${path}: telemetry must be an object`);

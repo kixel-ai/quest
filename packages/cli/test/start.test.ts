@@ -88,6 +88,40 @@ describe("start on GitHub", () => {
 		expect(existsSync(join(work, ".worktrees"))).toBe(false);
 	});
 
+	test("uses an external configured root without changing the main checkout's exclude", async () => {
+		const bare = upstream();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		const external = tempDir();
+		const exclude = join(work, ".git", "info", "exclude");
+		const before = readFileSync(exclude, "utf8");
+		stubEnv("QUEST_WORKTREES_DIR", external);
+		try {
+			const started = await start(work, new FakeGitHub());
+			expect(started.worktree).not.toBeNull();
+			expect(realpathSync.native(started.worktree!)).toContain(realpathSync.native(external));
+			expect(readFileSync(exclude, "utf8")).toBe(before);
+			expect(existsSync(join(work, ".worktrees"))).toBe(false);
+		} finally {
+			unstubAllEnvs();
+		}
+	});
+
+	test("rejects a missing external root before publishing a claim", async () => {
+		const bare = upstream();
+		const github = new FakeGitHub();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		const missing = join(tempDir(), "not-mounted");
+		stubEnv("QUEST_WORKTREES_DIR", missing);
+		try {
+			await expect(start(work, github)).rejects.toThrow(/worktree root does not exist/);
+			expect(tip(bare)).toBe("");
+			expect(github.pulls).toEqual([]);
+			expect(existsSync(join(work, ".worktrees"))).toBe(false);
+		} finally {
+			unstubAllEnvs();
+		}
+	});
+
 	test("a local branch from an earlier attempt gets a worktree, with a warning to replay only intended work", async () => {
 		const bare = upstream();
 		const work = clone(UPSTREAM, { [UPSTREAM]: bare });

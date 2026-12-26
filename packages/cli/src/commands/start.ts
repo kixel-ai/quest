@@ -13,7 +13,8 @@ export function registerStart(cli: Cli): void {
 				"path without .md), open a draft PR from it, and print the PR's URL. Off GitHub it only pushes, and " +
 				"prints the branch.\n\n" +
 				"A checkout on the default branch stays there, and a second line prints the worktree to work in, new " +
-				"under .worktrees/ unless one has the branch. Any other checkout switches to the claim, keeping " +
+				"under .worktrees/ unless one has the branch. Set QUEST_WORKTREES_DIR, or worktreesDir in " +
+				"$XDG_CONFIG_HOME/quest/config.json, to use a validated external root instead. Any other checkout switches to the claim, keeping " +
 				"uncommitted changes and leaving unlanded commits in place; when another worktree has the branch, " +
 				"the second line prints that one.\n\n" +
 				"Readiness comes from the upstream default branch, not the checkout. It refuses a quest that is " +

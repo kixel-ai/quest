@@ -1,6 +1,6 @@
 // `quest takeover`: continue a contributor's PR on a branch of the writer's own, from the exact head that was cleared.
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { dirname } from "node:path";
 import { type PullRequest, Refusal } from "@kixel-ai/quest-core/forge";
 import type { HeldPull } from "@kixel-ai/quest-core/hold";
 import { patchPrBody } from "@kixel-ai/quest-core/pr-body";
@@ -14,6 +14,7 @@ import { pushDraft } from "./checkpoint";
 import { parsePull, remoteRepository, requireRemote } from "./github";
 import { disarm, keep, release, unheld, untested } from "./hold";
 import { exclude, mainCheckout } from "./start";
+import { worktreeLocation } from "./worktree-root";
 import type { GitHubWrites } from "./writes";
 
 /**
@@ -82,7 +83,8 @@ export async function takeover(
 
 	const push = remoteRepository(requireRemote(root, remote), true).repository;
 	const main = mainCheckout(root);
-	const path = join(main, ".worktrees", branch.replaceAll("/", "-"));
+	const location = worktreeLocation(main, branch);
+	const path = location.path;
 	if (existsSync(path)) throw new Refusal(`${path} already exists`);
 	const ref = `refs/heads/${branch}`;
 	if (git(main, ["ls-remote", remote, ref]) !== "")
@@ -100,7 +102,7 @@ export async function takeover(
 			`${url} ${now.state === "OPEN" ? `moved to ${now.head}` : `became ${now.state.toLowerCase()}`} while this checked it`,
 		);
 	if (token === null) await untested(github, pr, now);
-	exclude(main);
+	if (location.insideMain) exclude(main, dirname(path));
 	git(main, ["worktree", "add", "--quiet", "-b", branch, path, head]);
 	let pushed = false;
 	let opened: string;

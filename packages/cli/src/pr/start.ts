@@ -2,9 +2,9 @@
 // branch and opening a draft PR from it right away, and release that claim
 // while nothing but the claim commit is on the branch.
 import { execFile } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
 import { questBranch, type Size, size as sizeOf } from "@kixel-ai/quest-core/doc";
 import { type Claim, type OpenPull, Refusal } from "@kixel-ai/quest-core/forge";
@@ -30,6 +30,7 @@ import {
 } from "./claims";
 import { requireRemote } from "./github";
 import { landingCheck } from "./landed";
+import { worktreeLocation } from "./worktree-root";
 import { GitHubWrites } from "./writes";
 
 /** A claim as it stands on the remote, before any checkout is on it. */
@@ -101,6 +102,10 @@ export async function startQuest(
 		throw new Refusal(
 			`local branch ${branch} is checked out in ${holder}, which no longer exists; run git worktree prune, or move it back, then start again`,
 		);
+	// Validate a new linked worktree before publishing the claim. Keep the later resolution in `place` too, since a
+	// configured mount may disappear between this check and `git worktree add`.
+	if (holder === undefined && head(root) === `refs/heads/${defaultBranch(root, up.push)}`)
+		worktreeLocation(mainCheckout(root), branch);
 	// A nonce keeps two claimers on the same base, identity, and second from building the same commit.
 	const nonce = randomBytes(8).toString("hex");
 	const sha = git(root, [
@@ -360,7 +365,8 @@ async function place(
 		return held;
 	}
 	const main = mainCheckout(root);
-	const path = join(main, ".worktrees", branchCheckout(branch));
+	const location = worktreeLocation(main, branch);
+	const path = location.path;
 	const ref = `refs/heads/${branch}`;
 	const resumable = succeeds(main, ["rev-parse", "--verify", "--quiet", ref]);
 	const target = resumable ? ref : sha;
@@ -379,7 +385,7 @@ async function place(
 			throw new Error(`refusing to adopt an existing checkout: ${path}`);
 		git(path, ["switch", "--detach", "--quiet", "--no-overwrite-ignore", target]);
 	} else {
-		exclude(main);
+		if (location.insideMain) exclude(main, dirname(path));
 		git(main, ["worktree", "add", "--detach", path, target]);
 	}
 	// Attach the branch only after every clone succeeds. A retry must not mistake a partial checkout for a ready one.
@@ -739,10 +745,13 @@ const SUBMODULE_UPDATE: [string[], NodeJS.ProcessEnv] =
 /** One spelling per path: Git prints `C:/...`, Node `C:\...`, and Windows may use 8.3 names. */
 const canonical = realpathSync.native;
 
-/** Keep `.worktrees/` out of the main checkout's status via the clone-local exclude, unless something already ignores it. */
-export function exclude(repository: string): void {
+/** Keep the linked worktree directory out of the main checkout's status via the clone-local exclude. */
+export function exclude(repository: string, directory?: string): void {
+	const ignored = `/${(directory === undefined ? ".worktrees" : relative(canonical(repository), directory)).replaceAll("\\", "/")}/`;
+	if (ignored === "//" || ignored.startsWith("/../") || ignored.includes("/../"))
+		throw new Error(`cannot exclude a path outside the repository: ${directory ?? ".worktrees"}`);
 	try {
-		git(repository, ["check-ignore", "-q", ".worktrees/"]);
+		git(repository, ["check-ignore", "-q", ignored.slice(1)]);
 		return;
 	} catch (error) {
 		if (!(error instanceof GitError && error.status === 1)) throw error;
@@ -750,7 +759,7 @@ export function exclude(repository: string): void {
 	const file = `${canonical(git(repository, ["rev-parse", "--path-format=absolute", "--git-common-dir"]))}/info/exclude`;
 	mkdirSync(dirname(file), { recursive: true });
 	const old = existsSync(file) ? readFileSync(file, "utf8") : "";
-	appendFileSync(file, `${old && !old.endsWith("\n") ? "\n" : ""}/.worktrees/\n`);
+	appendFileSync(file, `${old && !old.endsWith("\n") ? "\n" : ""}${ignored}\n`);
 }
 
 /** The repository's main checkout, which every linked worktree of it shares, from any path inside one. */
@@ -764,12 +773,4 @@ export function mainCheckout(path: string): string {
 	if (canonical(found) === canonical(git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"])))
 		return canonical(git(path, ["--git-dir", found, "rev-parse", "--show-toplevel"]));
 	return canonical(found);
-}
-
-/** The `.worktrees/` name of the checkout for a branch, such as a quest's claim. */
-function branchCheckout(branch: string): string {
-	// The hash tells apart branches that differ only where the name keeps nothing, such as `a/b-c` and `a-b/c`,
-	// or past its cut: a filename holds 255 bytes, which a long branch would overflow.
-	const readable = branch.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 100);
-	return `${readable}-${createHash("sha256").update(branch).digest("hex").slice(0, 8)}`;
 }

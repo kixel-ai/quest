@@ -2,6 +2,12 @@
 
 The commands that wait on, read, plan, own, and land pull requests on GitHub, a page each.
 
+`quest start` and `quest takeover` put linked checkouts under the main checkout's
+`.worktrees/` directory by default. Set `QUEST_WORKTREES_DIR`, or `worktreesDir`
+in `$XDG_CONFIG_HOME/quest/config.json`, to use an existing writable external
+directory. Quest namespaces that directory per repository before adding a branch
+worktree.
+
 ## Wait for pull request activity
 
 [`quest wait pr`](pull-requests/wait.md) blocks until a PR has a review, comment, push, merge, CI result, or stopped landing.

@@ -75,7 +75,7 @@ refuses keeps the changes in the worktree. Either says so in `## Waiting` and ex
 `quest takeover <pr> [--token <id>]` continues a contributor's PR once a writer commented
 `Maintainer decision: takeover` and the [security pass](../review.md#review-a-contributors-pr)
 is clear on that exact head and body. It checks the head out in a worktree under
-`.worktrees/`, pushes it to a branch of yours (retrying past failed checks as a checkpoint does), opens a draft PR whose body credits the
+`.worktrees/` or the configured worktree root, pushes it to a branch of yours (retrying past failed checks as a checkpoint does), opens a draft PR whose body credits the
 author and carries a [`Supersedes:`](../pull-requests.md#supersede-a-pull-request) line, links it on
 the original, turns the original's auto-merge off, and releases its hold. It refuses an original that lands or moves meanwhile. The contributor's `## Waiting`,
 `## Decisions`, and `## Models` are left out, so give the replacement its own `Size:`.

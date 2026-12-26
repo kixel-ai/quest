@@ -7,7 +7,8 @@ export function registerTakeover(cli: Cli): void {
 		.command("takeover")
 		.summary("Continue a contributor's cleared PR in a draft PR of your own")
 		.description(
-			"Open a draft PR from a contributor's head on a branch of yours, in a new worktree under .worktrees/, and " +
+			"Open a draft PR from a contributor's head on a branch of yours, in a new worktree under .worktrees/ by default. " +
+				"Set QUEST_WORKTREES_DIR, or worktreesDir in $XDG_CONFIG_HOME/quest/config.json, to use a validated external root, and " +
 				"print its URL and the worktree's path. It keeps their commits and description, but not their ## Waiting, " +
 				"## Decisions, ## Models, or Supersedes: lines, so add your own Size: line. It adds a Supersedes: line so " +
 				"landing it closes the original, which it links there and leaves open.\n\n" +

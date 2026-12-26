@@ -229,7 +229,11 @@ from it right away and prints the PR's URL. A checkout on the default branch,
 such as the main clone, stays there: a second line prints the directory to
 work in, the one matching where it ran, in a worktree on the claim's branch:
 the one that already has the branch checked out, else a new one under
-`.worktrees/`. The default branch is the one of the
+`.worktrees/` by default. Set `QUEST_WORKTREES_DIR`, or `worktreesDir` in
+`$XDG_CONFIG_HOME/quest/config.json`, to use an existing
+writable directory outside the main checkout. Quest creates a repository-specific
+namespace beneath that directory so checkouts from different repositories do not
+collide. The default branch is the one of the
 repository the claim was pushed to, a fork's own. Any
 other checkout switches to the claim on a new local branch, or fast-forwards
 that branch if it is already checked out; when another worktree has the branch

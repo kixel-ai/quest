@@ -1,16 +1,19 @@
 // `quest merge --land` where a protected path or the base requires an approval.
 
 import { describe, expect, spyOn, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { commit, git, gitRoutes } from "@kixel-ai/quest-core/test/git-history";
 import { attestation, bodyDigest, reviewTarget } from "@kixel-ai/quest-github/review-trust";
+import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { baseMergeReaches } from "../src/pr/base-merge";
 import { land } from "../src/pr/hold";
 import * as routines from "../src/pr/routine";
 import { takeover } from "../src/pr/takeover";
+import { branchCheckout } from "../src/pr/worktree-root";
 import type { GitHubWrites } from "../src/pr/writes";
 import { clone, tip, UPSTREAM, upstream } from "./claim-fakes";
+import { tempDir } from "./fixture";
 import { clean, FakePull, FORK, HEAD, PR, refused, URL_ } from "./hold-fixture";
 import { repository } from "./quest-repository";
 
@@ -239,10 +242,23 @@ describe("merge --land of a head changing a protected path", () => {
 			const token = pull.label("quest:active")!;
 			expect(await refused(run())).toContain("quest:active");
 			pull.autoMerge = { enabledAt: "2026-10-21T12:00:00Z" };
-			const { url, path } = await run(token);
+			const external = tempDir();
+			const exclude = join(dir, ".git", "info", "exclude");
+			const ignored = readFileSync(exclude, "utf8");
+			stubEnv("QUEST_WORKTREES_DIR", external);
+			let result: { url: string; path: string };
+			try {
+				result = await run(token);
+			} finally {
+				unstubAllEnvs();
+			}
+			const { url, path } = result!;
 			expect(pull.autoMerge).toBeNull();
 			expect(url).toBe("https://github.com/example/project/pull/8");
 			expect(git(path, "rev-parse", "HEAD")).toBe(pull.head);
+			expect(realpathSync.native(path)).toContain(realpathSync.native(external));
+			expect(path.endsWith(branchCheckout(branch))).toBe(true);
+			expect(readFileSync(exclude, "utf8")).toBe(ignored);
 			expect(tip(bare, branch)).toBe(pull.head);
 			expect(opened).toMatchObject([{ branch, base: "main", draft: true }]);
 			const body = String(opened[0]!.body);
