@@ -2,6 +2,103 @@
 
 ## Goal
 
+### Spike evidence (2026-12-25)
+
+This spike is blocked before a production go/no-go. The claimed worktree contains
+the scheduler and worker protocol requirements described below, but no central scheduler,
+`quest worker` daemon, protected candidate-ref run, or GitHub Check Run harness
+exists to exercise. I did not turn this report into a throwaway implementation,
+and no claim about end-to-end fleet behavior is made from the measurements below.
+
+### Host inventory
+
+The following probes were run from the claimed worktree over the configured SSH
+and Tailscale paths. They establish which hosts are available for a follow-up
+run, but they are not scheduler measurements.
+
+| Target | Observed platform | Result relevant to the spike |
+| --- | --- | --- |
+| `desktop` | `linux/x86_64` | Local implementation host, available for pure planning work |
+| `azure-arm` | `linux/aarch64` | `setarch linux32 true` fails with `Invalid argument`; this host cannot prove the required AArch32 leg |
+| `kixtop` | `macos/aarch64` | Reachable over Tailscale, with the native arm64 Quest installation |
+| `mini` | `macos/aarch64` | Reachable over Tailscale, with the native arm64 Quest installation |
+| `windows` | `windows/x86_64` | Reachable over Tailscale, with the native x86_64 Quest installation |
+
+No reachable AArch32-capable ARM host was found. The five-platform matrix is
+therefore incomplete even before the scheduler and worker protocol are run.
+
+### Disposable harness measurements
+
+I also ran a disposable Python HTTP harness from `.tmp/fleet-spike` and removed
+it before handoff. It implemented only bearer-authenticated registration,
+priority leasing, SHA-256 artifact upload/download, and a pure TOML/path
+selection loop. It did not run a candidate command, evaluate a flake, create a
+GitHub Check Run, or stand in for the production scheduler.
+
+The in-process portions were run through `quest gate`. The remote rows were
+exploratory runs from the desktop to reachable hosts over SSH and Tailscale.
+The gate sandbox correctly refused remote networking, so these rows are not
+evidence that a gated worker can reach the scheduler yet.
+
+| Measurement | Samples | Median | p95 | Notes |
+| --- | ---: | ---: | ---: | --- |
+| Pure manifest/path planning | 1,000 | 0.0055 ms | 0.0058 ms | seven tasks selected, no candidate execution |
+| Local register + priority lease | 5 | 0.99 ms | 1.54 ms | loopback HTTP, bearer auth |
+| `linux/aarch64` register + lease | 5 | 448.6 ms | 498.7 ms | SSH startup dominates, no AArch32 claim |
+| `macos/aarch64` register + lease | 5 | 267.2 ms | 326.0 ms | SSH startup dominates |
+| `windows/x86_64` register + lease | 5 | 416.9 ms | 448.7 ms | SSH startup dominates |
+| 128 KiB artifact upload + download + digest | 1 | 0.68 ms | — | loopback HTTP, SHA-256 verified |
+
+These lease rows are transport smoke tests, not CI dispatch latency. They omit
+git mirror checkout, task-cache lookup, `quest test`, Check Run publication,
+heartbeat expiry, and worker sandbox setup. The artifact row exercises digest
+verification only, not a cross-host transfer.
+
+### Reference planning measurement
+
+As a baseline for the eventual scheduler's pure planning budget, I ran the
+existing read-only query 21 times in the claimed worktree:
+
+```text
+quest test --query --tier gate --base main --os linux --os macos --os windows
+```
+
+The process-level wall-time median was **164.164 ms** and p95 was **167.921 ms**
+with zero selected tasks. This command is the current CLI query, not the planned
+`quest.toml` plus `git diff` scheduler endpoint, so it does not satisfy the
+spike's `<10 ms` scheduler criterion. It does provide a reproducible baseline
+that the scheduler must beat without evaluating a candidate flake, shell hook,
+`mise`, or `cargo metadata`.
+
+### Required follow-up measurements
+
+The next run must execute on all five native targets after the missing AArch32
+host and a disposable scheduler/worker harness are provisioned. It must capture
+the scheduler path-filter p50/p95, lease-to-cache-hit p50/p95, protected-ref to
+Check Run ordering, artifact SHA-256 transfer and native execution, crash
+re-lease time, redacted excerpt size, and a credential leak probe. Until those
+records exist, the production scheduler remains **no-go**. The recommended
+sequence is to provision the AArch32-capable host first, then run the harness
+against synthetic jobs before any `quest-land` integration or required-check
+cutover.
+
+### Protocol refinements from the blocked run
+
+- Reject worker registration when an advertised `linux/armv7` platform does not
+  pass `setarch linux32 true` at startup. A plain `linux/aarch64` worker must not
+  silently claim the AArch32 leg.
+- Keep the scheduler's planning input to an allow-listed manifest projection and
+  `git diff --name-only`. The scheduler must emit the selected task set and an
+  explicit skip reason before creating a lease.
+- Bind every lease and GitHub Check Run to the pushed candidate `head_sha`, and
+  refuse completion for a different SHA. A worker crash must expire the lease
+  and requeue the same immutable job rather than creating a second candidate.
+- Make artifact handoff content-addressed with a declared size limit and SHA-256
+  verification before extraction. Corruption must fail the consumer loudly.
+- Redact logs before persistence and cap the Check Run summary below GitHub's
+  65 KiB limit. The full log link must not be required to understand the failing
+  task and must never expose worker credentials.
+
 Replace self-hosted GitHub Actions runners for merge-queue execution with a central fleet CI scheduler and outbound pull-based `quest worker` daemons over Tailscale (`packages/land`, `packages/cli`, `packages/protocol`), driving all five native platforms (`linux/aarch64`, `linux/x86_64`, `linux/armv7`, `macos/aarch64`, `windows/x86_64`) plus GPU capabilities directly from `quest.toml`:
 
 - **Central fleet CI scheduler:**
