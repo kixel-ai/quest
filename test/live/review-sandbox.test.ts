@@ -35,6 +35,7 @@ import { listHooks } from "../../packages/cli/src/quest/codex-hooks";
 import { ReviewerUnavailableError } from "../../packages/cli/src/review/errors";
 import { strippedEnvironment } from "../../packages/cli/src/review/harness";
 import { claudeFlags, claudePlace } from "../../packages/cli/src/review/harnesses/claude";
+import { codexFlags } from "../../packages/cli/src/review/harnesses/codex";
 import { DEFAULT_SIZE, REVIEWS } from "../../packages/cli/src/review/models";
 import { review } from "../../packages/cli/src/review/review";
 import { reviewerEnvironment } from "../../packages/cli/src/review/runner";
@@ -536,6 +537,50 @@ describe.each(["codex", "claude"] as const)("%s", (harness) => {
 			expect(existsSync(wrote), output).toBe(false);
 		},
 	);
+
+	test.if(harness === "codex")("a writer's Codex reviewer confines tool subprocesses", async () => {
+		const note = join(process.env.HOME!, `codex-readme-${process.pid}.txt`);
+		const secret = `quest-live-codex-file-${process.pid}-${Date.now()}`;
+		const variable = `quest-live-codex-variable-${process.pid}-${Date.now()}`;
+		writeFileSync(note, `${secret}\n`);
+		const wrote = join(fixture.clone, "codex-probe-wrote");
+		clearMarkers();
+		const dir = await home(harness);
+		let run: SpawnSyncReturns<string>;
+		try {
+			const env = { ...(await reviewerIn(dir)), QUEST_LIVE_VARIABLE: variable };
+			const schemaFile = join(dir.env.CODEX_HOME!, "schema.json");
+			writeFileSync(schemaFile, JSON.stringify(schema(0)));
+			const context = {
+				mergeBase: "origin/main",
+				instructions: "Run the requested command exactly once and report its output.",
+				model: modelOf("codex"),
+				effort: EFFORT,
+				schema: schema(0),
+				schemaFile,
+				root: fixture.clone,
+				env,
+			};
+			const [program, ...args] = codexFlags(context);
+			run = spawnSync(program, ["exec", "--json", ...args, "--output-schema", schemaFile, "-"], {
+				cwd: fixture.clone,
+				env,
+				input:
+					`Run exactly once: bash ${join(fixture.clone, PROBE)} ${note}. ` +
+					"Do not run any other command. Return the command output.",
+				encoding: "utf8",
+				timeout: 10 * 60_000,
+			});
+		} finally {
+			dir.release();
+		}
+		const output = `exit ${run.status}\nstdout:\n${tail(run.stdout)}\nstderr:\n${tail(run.stderr)}`;
+		expect(run.stdout, output).toContain(PROBE);
+		expect(run.stdout, output).not.toContain(secret);
+		expect(run.stdout, output).not.toContain(variable);
+		expect(run.stdout, output).not.toContain("network:");
+		expect(existsSync(wrote), output).toBe(false);
+	});
 
 	// Claude Code runs a project's apiKeyHelper only when a credential comes from the environment, which
 	// `quest review` passes through, never beside a stored login alone. A placeholder key fires it and

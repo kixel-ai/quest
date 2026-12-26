@@ -16,7 +16,7 @@ import {
 	StatusTimeoutError,
 	TransientReviewFailure,
 } from "./errors";
-import { type ReviewHarness, strippedEnvironment } from "./harness";
+import { codexEnvironment, type ReviewHarness, strippedEnvironment } from "./harness";
 import { REVIEWERS } from "./harnesses";
 import { codexSandbox } from "./harnesses/codex";
 import type { Asker, Reply, Turn } from "./harnesses/types";
@@ -75,7 +75,11 @@ export async function prepare(
 	harness: ReviewHarness,
 	cwd: string,
 	userEnv: NodeJS.ProcessEnv,
-	{ signal, transport = run }: { signal?: AbortSignal; transport?: Transport } = {},
+	{
+		signal,
+		transport = run,
+		contributor = false,
+	}: { signal?: AbortSignal; transport?: Transport; contributor?: boolean | object | null } = {},
 ): Promise<Cli> {
 	userEnv = withoutHooks(userEnv);
 	const reviewer = REVIEWERS[harness];
@@ -96,8 +100,9 @@ export async function prepare(
 			"logged out",
 			`${harness}'s ${provider.name} reads its key from ${provider.key}, which is unset`,
 		);
+	const inherited = harness === "codex" ? codexEnvironment(env, provider?.credentials ?? []) : strippedEnvironment(env);
 	const connected = {
-		...strippedEnvironment(env),
+		...inherited,
 		...pick(env, reviewer.connection),
 		...pick(env, provider?.credentials ?? []),
 	};
@@ -115,7 +120,13 @@ export async function prepare(
 		const bounded = signal === undefined ? probe.signal : AbortSignal.any([signal, probe.signal]);
 		try {
 			// A host that cannot run the CLI is that, whatever its login.
-			await reviewer.supported?.(transport, cwd, env, bounded);
+			await reviewer.supported?.(
+				transport,
+				cwd,
+				env,
+				bounded,
+				contributor === true || (typeof contributor === "object" && contributor !== null),
+			);
 			return (await transport(reviewer.status, cwd, env, "", { signal: bounded })).code === 0;
 		} finally {
 			clearTimeout(timer);

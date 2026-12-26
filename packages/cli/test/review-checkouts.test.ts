@@ -34,7 +34,7 @@ fakes("Codex keeps CODEX_CA_CERTIFICATE always, and CODEX_ACCESS_TOKEN without a
 	expect((await quest("--root", s.repo, "review", "--harness", "codex")).code).toBe(UNRECORDED);
 	for (const call of s.calls()) {
 		expect(call.env.CODEX_CA_CERTIFICATE).toBe("/etc/gateway-ca.pem");
-		expect(call.env.CODEX_ACCESS_TOKEN).toBeUndefined();
+		expect(call.env.CODEX_ACCESS_TOKEN).toBe("agent-identity");
 	}
 
 	const t = setup();
@@ -174,7 +174,9 @@ fakes("codex reviews read-only with the base's instructions and reports in the s
 	expect(call.instructions).toContain("Rate findings `high`, `medium`, or `low`");
 	expect(call.stdin).toContain("then the fix you recommend");
 	expect(call.stdin).not.toContain("Read no files and run no commands");
-	expect(call.argv).toContain('sandbox_mode="read-only"');
+	expect(call.argv).toContain('default_permissions="quest_review"');
+	expect(call.argv).toContain("permissions.quest_review.network.enabled=false");
+	expect(call.argv).toContain('shell_environment_policy.inherit="core"');
 	expect(call.argv).toContain("project_doc_max_bytes=0");
 	expect(call.argv).toContain("--ignore-rules");
 	expect(call.argv).toContain("--ignore-user-config");

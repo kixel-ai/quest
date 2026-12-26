@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { boundedLines, strippedEnvironment } from "../src/review/harness";
+import { boundedLines, codexEnvironment, strippedEnvironment } from "../src/review/harness";
 import { batchArgument, programCommand, programEnvironment, signalProcess, which } from "../src/sys/program";
 import { tempDir } from "./fixture";
 
@@ -59,6 +59,32 @@ test("on Windows, the agent environment drops credentials whatever their case", 
 	expect(env).toEqual({ Path: "C:\\bin", Claude_Config_Dir: "C:\\claude", Codex_Home: "C:\\codex" });
 	// POSIX names are case-sensitive, so only the exact names are credentials there.
 	expect(strippedEnvironment({ op_token: "t" }, "linux")).toEqual({ op_token: "t" });
+});
+
+test("Codex gets the Claude core environment and only its route credentials", () => {
+	expect(
+		codexEnvironment({
+			PATH: "/bin",
+			HOME: "/home/me",
+			LANG: "C",
+			CODEX_HOME: "/home/me/.codex",
+			CODEX_API_KEY: "key",
+			OPENAI_BASE_URL: "https://gateway",
+			CODEX_CA_CERTIFICATE: "/etc/ca.pem",
+			HTTP_PROXY: "http://proxy",
+			DATABASE_URL: "secret",
+			OTHER_TOKEN: "secret",
+		}),
+	).toEqual({
+		PATH: "/bin",
+		HOME: "/home/me",
+		LANG: "C",
+		CODEX_HOME: "/home/me/.codex",
+		CODEX_API_KEY: "key",
+		OPENAI_BASE_URL: "https://gateway",
+		CODEX_CA_CERTIFICATE: "/etc/ca.pem",
+		HTTP_PROXY: "http://proxy",
+	});
 });
 
 test("lines longer than the limit are dropped, not held", () => {

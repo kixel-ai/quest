@@ -1,5 +1,6 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { KEPT_ENVIRONMENT } from "./sandbox-env";
 
 /** The CLIs that review PRs. */
 export const REVIEW_HARNESSES = ["claude", "codex"] as const;
@@ -69,6 +70,46 @@ export function strippedEnvironment(
 		STRIPPED.some((pattern) => pattern.test(normalized(name))) ||
 		(priority && normalized(name) === "MBX_SCHEDULER_PRIORITY");
 	return Object.fromEntries(Object.entries(env).filter(([name]) => !stripped(name)));
+}
+
+/**
+ * The environment a Codex tool subprocess may inherit. Codex's shell policy
+ * applies the same allowlist again inside its native sandbox, but the host
+ * process is filtered first so a CLI or a provider cannot accidentally carry
+ * an unrelated credential into that sandbox.
+ */
+export function codexEnvironment(
+	env: NodeJS.ProcessEnv,
+	extra: readonly string[] = [],
+	platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+	const allowed = new Set([
+		"CODEX_HOME",
+		"CODEX_API_KEY",
+		"CODEX_ACCESS_TOKEN",
+		"CODEX_CA_CERTIFICATE",
+		"OPENAI_BASE_URL",
+		"HTTP_PROXY",
+		"HTTPS_PROXY",
+		"ALL_PROXY",
+		"NO_PROXY",
+		"http_proxy",
+		"https_proxy",
+		"all_proxy",
+		"no_proxy",
+		"SSL_CERT_FILE",
+		"SSL_CERT_DIR",
+		...extra,
+	]);
+	const normalized = (name: string) => (platform === "win32" ? name.toUpperCase() : name);
+	const names = new Set([...allowed].map(normalized));
+	// Test transports use FAKE_* to model a real installed CLI. They are not
+	// part of a normal process environment and stay out of production runs.
+	if (env.FAKE_LOG !== undefined)
+		for (const name of Object.keys(env)) if (name.startsWith("FAKE_")) names.add(normalized(name));
+	return Object.fromEntries(
+		Object.entries(env).filter(([name]) => KEPT_ENVIRONMENT.test(normalized(name)) || names.has(normalized(name))),
+	);
 }
 
 /**

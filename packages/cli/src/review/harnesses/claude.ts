@@ -44,8 +44,17 @@ const authorizes = (headers: string | undefined) =>
  */
 export const claude: Reviewer = {
 	status: ["claude", "auth", "status"],
-	supported: async (transport, dir, env, signal) => {
-		if (confinable()) await startsSandbox(transport, dir, env, signal);
+	supported: async (transport, dir, env, signal, contributor) => {
+		if (!confinable()) {
+			if (contributor)
+				throw new ReviewerUnavailableError(
+					"claude",
+					"not supported",
+					"Claude Code has no native sandbox on this host for a contributor PR",
+				);
+			return;
+		}
+		await startsSandbox(transport, dir, env, signal);
 	},
 	login: LOGINS.claude.command,
 	profile: "CLAUDE_CONFIG_DIR",
