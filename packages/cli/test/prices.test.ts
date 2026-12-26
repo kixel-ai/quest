@@ -6,7 +6,7 @@ import { join } from "node:path";
 import dated from "../assets/prices/dated.json";
 import type { HarnessName } from "../src/review/harness";
 import { type Model, REVIEWS, WRITERS } from "../src/review/models";
-import { catalogDigest, catalogFile } from "../src/telemetry/prices";
+import { catalogDigest, catalogFile, tieredAliases } from "../src/telemetry/prices";
 import { tempDir } from "./fixture";
 
 /** The parts of the catalog that price a model, by provider and then model. */
@@ -54,8 +54,35 @@ test("a dated rate holds until it ends, then the catalog's own does, under anoth
 		[0.75, 1.5],
 	]);
 	expect(catalogDigest(end - 1)).not.toBe(catalogDigest(end));
-	// Past every dated rate, the file holds exactly the shipped catalog.
-	expect(read(catalogFile(env, Math.max(...dated.map(({ until }) => Date.parse(until)))))).toEqual(shipped());
+	// Past every dated rate, the file holds exactly the shipped catalog, plus the
+	// `-tiered` aliases that only the written file carries.
+	const shippedLast = shipped();
+	for (const { models } of Object.values(shippedLast)) tieredAliases(models);
+	expect(read(catalogFile(env, Math.max(...dated.map(({ until }) => Date.parse(until)))))).toEqual(shippedLast);
+});
+
+test("a tiered model label prices as the model it names", () => {
+	// ACP advertises `gemini-4-hydrogen-tiered` while `agy models` says `gemini-4-hydrogen`; the
+	// catalog only has the latter, so the tiered spelling used to price to 0 (issue #2692).
+	const models: Record<string, { cost: { input: number; output: number } }> = {
+		"gemini-4-hydrogen": { cost: { input: 1.5, output: 7.5 } },
+	};
+	tieredAliases(models);
+	expect(models["gemini-4-hydrogen-tiered"]).toEqual(models["gemini-4-hydrogen"]);
+
+	// A row the tiered label already has is kept as it is, and no label grows twice.
+	models["gemini-4-hydrogen-tiered"] = { cost: { input: 9, output: 9 } };
+	tieredAliases(models);
+	expect(Object.keys(models).sort()).toEqual(["gemini-4-hydrogen", "gemini-4-hydrogen-tiered"]);
+	expect(models["gemini-4-hydrogen-tiered"]!.cost.input).toBe(9);
+});
+
+test("the tiered alias reaches a written catalog for every provider", () => {
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const catalog = read(catalogFile(env, 0));
+	expect(catalog.google!.models["gemini-4-hydrogen-tiered"]!.cost).toEqual(
+		catalog.google!.models["gemini-4-hydrogen"]!.cost,
+	);
 });
 
 test("the catalog is written once and leaves no draft", () => {

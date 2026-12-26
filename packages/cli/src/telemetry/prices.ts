@@ -18,6 +18,24 @@ const active = (now: number) => dated.filter(({ until }) => now < Date.parse(unt
 /** Digest of the prices Quest ships as of `now`, which changes with the catalog and when a dated rate ends. */
 export const catalogDigest = (now = Date.now()): string => digest(JSON.stringify([packed().digest, active(now)]));
 
+/**
+ * The suffix a harness puts on a model to mark it sold by tiers, as `gemini-4-hydrogen-tiered`, which no upstream
+ * catalog has a rate for. ACP advertises the label and `agy models` does not, so the same billable model arrives
+ * spelled both ways and the tiered spelling priced to 0.
+ */
+const TIERED = "-tiered";
+
+/**
+ * Add a `<model>-tiered` row for every model that has none, sharing the base model's row, so the tiered spelling
+ * prices instead of reporting a missing catalog rate. Runs in place and skips a name that is itself a base.
+ */
+export function tieredAliases(models: Record<string, unknown>): void {
+	for (const name of Object.keys(models)) {
+		if (name.endsWith(TIERED) || `${name}${TIERED}` in models) continue;
+		models[`${name}${TIERED}`] = models[name];
+	}
+}
+
 /** The path of the catalog as of `now`, under `$XDG_CACHE_HOME/quest/prices`, written there when missing. */
 export function catalogFile(env: NodeJS.ProcessEnv, now = Date.now()): string {
 	const dir = join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "quest", "prices");
@@ -30,6 +48,7 @@ export function catalogFile(env: NodeJS.ProcessEnv, now = Date.now()): string {
 			throw new Error(`packages/cli/assets/prices/dated.json prices ${provider}/${model}, which models.json lacks`);
 		row.cost = cost;
 	}
+	for (const { models } of Object.values(catalog)) tieredAliases(models);
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const draft = `${path}.${randomUUID()}.new`;
 	try {

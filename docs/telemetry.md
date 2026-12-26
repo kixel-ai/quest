@@ -373,6 +373,11 @@ change:
   session, not with each request, so a session priced after the date gets the new
   rates even for earlier requests
   ([kixel-ai/token-max#520](https://github.com/kixel-ai/token-max/issues/520)).
+- The written catalog adds a `<model>-tiered` row for every model, sharing that
+  model's rates. ACP advertises some models with a `-tiered` suffix while
+  `agy models` names the untiered model, so without the alias the same billable
+  run prices to 0 as `missing_catalog_rate`. A row that already ends in `-tiered`
+  is left as written.
 
 ## Querying telemetry
 
