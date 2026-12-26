@@ -1,6 +1,6 @@
 // How signals reach a gated command's processes, whoever owns them, and what stops with it.
 
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -9,6 +9,7 @@ import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
+import * as interrupt from "../src/sys/interrupt";
 import { reap, type SuperviseOptions, scopeUnit, supervise } from "../src/sys/supervise";
 import { INTERRUPTS, onTerminal, onTestEnd, pipeReceipt, signalled, tempDir } from "./fixture";
 import {
@@ -23,7 +24,6 @@ import {
 	type Run,
 	stopped,
 	testLine,
-	until,
 } from "./gate-shared";
 
 afterEach(() => unstubAllEnvs());
@@ -44,11 +44,57 @@ const owners: [string, Run][] =
 					: []),
 			];
 
+// Match the descendant check in scripts/release/gate-check.sh, well before the suite's wall limit.
+const TEARDOWN = 10_000;
+
+function state(pid: number): string {
+	const ps = spawnSync("ps", ["-o", "pid,ppid,pgid,stat,comm", "-p", String(pid)], { encoding: "utf8" });
+	return `PID ${pid}\n${ps.error?.message ?? (ps.stdout.trim() || "gone")}`;
+}
+
+async function expectStopped(pid: number) {
+	const deadline = performance.now() + TEARDOWN;
+	while (!stopped(pid)) {
+		if (performance.now() >= deadline) throw new Error(`stopped() still sees ${state(pid)}`);
+		await new Promise((resolve) => setTimeout(resolve, 25));
+	}
+}
+
+/** Bound both waits separately. A surviving sleep can keep supervise itself waiting for pipe EOF. */
+async function expectReaped(run: Run) {
+	const { command, pid } = descendant(tempDir(), "exit 7");
+	const { cancel, kill } = cancellation();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		const status = await new Promise<number>((resolve, reject) => {
+			timer = setTimeout(() => {
+				try {
+					reject(new Error(`supervise did not finish with descendant ${state(pid())}`));
+				} catch {
+					reject(new Error("supervise did not finish or report a descendant PID"));
+				}
+			}, TEARDOWN);
+			run(command, process.env, cancel).then(resolve, reject);
+		});
+		clearTimeout(timer);
+		expect(status).toBe(7);
+		await expectStopped(pid());
+	} catch (error) {
+		kill.abort();
+		// The supervisor may have stopped following cancellation before waiting for EOF.
+		try {
+			const child = pid();
+			if (child > 1 && !stopped(child)) process.kill(child, "SIGKILL");
+		} catch {} // Missing PID file or already gone.
+		throw error;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 describe.each(owners)("an owner using %s", (_name, run) => {
 	test("keeps the exact exit status and stops descendants left behind", async () => {
-		const { command, pid } = descendant(tempDir(), "exit 7");
-		expect(await run(command, process.env, cancellation().cancel)).toBe(7);
-		await until(() => stopped(pid()));
+		await expectReaped(run);
 	});
 
 	test("hands the command its environment and arguments, and reports a missing one as a shell would", async () => {
@@ -74,7 +120,7 @@ describe.each(owners)("an owner using %s", (_name, run) => {
 		await started;
 		stop.abort("SIGTERM");
 		expect(await result).toBe(128 + constants.signals.SIGTERM);
-		await until(() => stopped(pid()));
+		await expectStopped(pid());
 	});
 
 	for (const name of ["SIGTERM", "SIGHUP"] as const)
@@ -90,7 +136,7 @@ describe.each(owners)("an owner using %s", (_name, run) => {
 			expect(leaf.log()).toEqual([name]);
 			// It finished its cleanup, though its wrappers exited at once.
 			expect(existsSync(leaf.done)).toBe(true);
-			await until(() => stopped(pid));
+			await expectStopped(pid);
 		});
 
 	test("a second signal kills a phase still cleaning up", async () => {
@@ -105,7 +151,7 @@ describe.each(owners)("an owner using %s", (_name, run) => {
 		kill.abort();
 		// Signalled, whether Just exited on the first signal or the second killed it.
 		expect(await result).toBeGreaterThan(128);
-		await until(() => stopped(pid));
+		await expectStopped(pid);
 	});
 
 	for (const name of ["SIGTERM", "SIGHUP"] as const)
@@ -139,8 +185,29 @@ describe.each(owners)("an owner using %s", (_name, run) => {
 		kill.abort();
 		expect(await result).not.toBe(0);
 		const descendantPid = Number(readFileSync(pid, "utf8"));
-		await until(() => stopped(descendantPid));
+		await expectStopped(descendantPid);
 	});
+});
+
+test.if(process.platform === "darwin")("reaps a pipe holder missed by ps and the first group kill", async () => {
+	// Model a fork racing both the snapshot and signal delivery. All later signals reach the real group.
+	const snapshot = spyOn(interrupt, "processes").mockReturnValue([]);
+	const signal = spyOn(interrupt, "signalGroup").mockReturnValueOnce(true);
+	try {
+		await expectReaped(
+			supervised(() => ({
+				output(stdout, stderr) {
+					stdout.resume();
+					stderr.resume();
+				},
+			})),
+		);
+		expect(snapshot).toHaveBeenCalled();
+		expect(signal.mock.calls.filter(([, name]) => name === "SIGKILL").length).toBeGreaterThanOrEqual(2);
+	} finally {
+		signal.mockRestore();
+		snapshot.mockRestore();
+	}
 });
 
 /**
@@ -218,7 +285,7 @@ describe.skipIf(process.platform === "win32")("an outermost gate owning a proces
 		await run.handled(2);
 		run.gate("SIGTERM");
 		await run.exited;
-		await until(() => stopped(pid));
+		await expectStopped(pid);
 	});
 
 	test("a repeated SIGINT, which Just does not forward, kills a command still cleaning up", async () => {
@@ -230,7 +297,7 @@ describe.skipIf(process.platform === "win32")("an outermost gate owning a proces
 		await run.handled(1);
 		run.group("SIGINT");
 		await run.exited;
-		await until(() => stopped(pid));
+		await expectStopped(pid);
 	});
 });
 
@@ -307,7 +374,7 @@ test.skipIf(process.platform === "win32")(
 		const pid = Number(await leaf.ready);
 		kill.abort();
 		expect(await result).toBe(128 + constants.signals.SIGKILL);
-		await until(() => stopped(pid));
+		await expectStopped(pid);
 		expect(leaf.log()).toEqual([]);
 		reap(pid); // Already gone, which is fine.
 	},
@@ -358,5 +425,5 @@ test.skipIf(process.platform === "win32")("a Ctrl-C lets the group finish, but n
 	const pid = Number(await started);
 	stop.abort("SIGINT");
 	expect(await result).toBe(5);
-	await until(() => stopped(pid));
+	await expectStopped(pid);
 });

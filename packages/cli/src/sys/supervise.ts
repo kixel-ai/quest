@@ -66,6 +66,9 @@ const ORPHAN_GRACE = 60_000;
 /** How often a cancelled run checks whether the processes it signalled are gone. */
 const DRAIN_MS = 50;
 
+/** The gate allows the same ten seconds to confirm teardown of a scope or a macOS process group. */
+const STOP_TIMEOUT = 10_000;
+
 /** Signal a process group, if it still runs. One this user may not signal, such as sudo's, only warns. */
 function send(group: number, name: NodeJS.Signals): void {
 	try {
@@ -86,7 +89,7 @@ const session = (leader: number, all = processes()) =>
  * SIGKILL the session `leader` started and the group of every process its members started, such as a nested gate's
  * command. A process whose parents already exited is no longer linked to them; only a systemd scope holds it.
  */
-export function reap(leader: number): void {
+export function reap(leader: number, groups = new Set<number>()): void {
 	const all = processes();
 	const found = session(leader, all);
 	const held = new Set(found);
@@ -97,7 +100,38 @@ export function reap(leader: number): void {
 			held.add(child);
 			found.push(child);
 		}
-	for (const group of new Set(found.map(({ group }) => group))) send(group, "SIGKILL");
+	// A ps snapshot can miss a fork. Always target the command's own group, even after its leader exits.
+	for (const group of new Set([leader, ...found.map(({ group }) => group)])) {
+		groups.add(group);
+		send(group, "SIGKILL");
+	}
+}
+
+/**
+ * A fork can race the group signal. Probe the known groups directly, even if their parents have
+ * exited and ps can no longer link them. Retire each empty group before its ID can be reused.
+ */
+async function drain(groups: Set<number>): Promise<void> {
+	const deadline = performance.now() + STOP_TIMEOUT;
+	for (;;) {
+		// Linux kill(-pgid, 0) counts zombies. On macOS a ps snapshot can miss a live fork,
+		// so trust the kernel's group probe there, including its exiting-group EPERM handling.
+		const live = process.platform === "linux" ? processes() : undefined;
+		for (const group of groups) {
+			if (live && !live.some((member) => member.group === group)) {
+				groups.delete(group);
+				continue;
+			}
+			try {
+				if (!signalGroup(group, 0) || !signalGroup(group, "SIGKILL")) groups.delete(group);
+			} catch (error) {
+				throw new Error(`cannot confirm that process group ${group} stopped: ${(error as Error).message}`);
+			}
+		}
+		if (!groups.size) return;
+		if (performance.now() >= deadline) throw new Error(`process groups still running after SIGKILL: ${[...groups]}`);
+		await sleep(DRAIN_MS);
+	}
 }
 
 /** Captured, silent, and bounded, since a broken user bus can hang. */
@@ -168,7 +202,7 @@ function kill(group: string): void {
  * SIGKILL whatever the scope with cgroup directory `unit` and those nested in it still hold, returning once all are
  * empty. It asks the kernel, not the user bus, which may be too busy to answer. Throws when it cannot confirm that.
  */
-export function stopScope(unit: string, timeout = 10_000): void {
+export function stopScope(unit: string, timeout = STOP_TIMEOUT): void {
 	const deadline = performance.now() + timeout;
 	const slice = dirname(unit);
 	const nested = `${basename(unit, ".scope")}-`;
@@ -283,13 +317,15 @@ export async function supervise(
 	});
 	const { pid } = child;
 	if (pid === undefined) return exit; // It never started.
+	// Preserve nested groups discovered on a forced kill before their parents exit.
+	const groups = new Set<number>();
 	const unfollow = follow(
 		cancel,
 		() => {
 			for (const group of new Set([pid, ...session(pid).map(({ group }) => group)]))
 				send(group, requested(cancel.signal));
 		},
-		() => reap(pid),
+		() => reap(pid, groups),
 	);
 	try {
 		const status = await exit;
@@ -301,14 +337,19 @@ export async function supervise(
 		return status;
 	} finally {
 		unfollow();
-		if (unit)
-			try {
-				stopScope(unit);
-			} catch (error) {
-				// biome-ignore lint/correctness/noUnsafeFinally: a command whose descendants may still run did not finish.
-				throw new Error(`${(error as Error).message}; the command itself ${ended}`);
+		try {
+			if (unit) stopScope(unit);
+			else {
+				reap(pid, groups);
+				await drain(groups);
 			}
-		else reap(pid);
+		} catch (error) {
+			// A surviving process may still hold the write ends.
+			child.stdout?.destroy();
+			child.stderr?.destroy();
+			// biome-ignore lint/correctness/noUnsafeFinally: a command whose descendants may still run did not finish.
+			throw new Error(`${(error as Error).message}; the command itself ${ended}`);
+		}
 		await read();
 	}
 }
