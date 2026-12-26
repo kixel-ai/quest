@@ -349,6 +349,9 @@ export interface ReviewFields {
 	body?: string;
 	/** The original diff of a pass or acceptance applied to a new head. */
 	moved?: { head: string; mergeBase: string };
+	/** Digests sent with the recorded run so another host can verify an identical-diff replay. */
+	diffDigest?: string;
+	rulesDigest?: string;
 	/**
 	 * The outcomes the run posts wherever it is recorded: those of earlier posted rounds it settled, each for the PR its
 	 * round was posted on, settled or carried forward by a round, and those a failed post left for a later one.

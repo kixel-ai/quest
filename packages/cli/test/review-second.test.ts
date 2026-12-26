@@ -1,7 +1,7 @@
 // When a level's second seat runs again, and when the first alone keeps a head passing.
 
 import { afterEach, expect } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Size } from "@kixel-ai/quest-core/doc";
 import { parseReviews } from "@kixel-ai/quest-core/reviews";
@@ -83,14 +83,182 @@ fakes(
 	},
 );
 
-fakes("a contributor PR does not replay across a diff-identical rebase", async () => {
+fakes("a passing writer review replays from pr-state on a clone without local sessions", async () => {
 	const s = setup();
 	const { repo } = s;
-	onGitHub(repo, [{ number: 11, body: "Contributor fix.", author: { login: "stranger", association: "NONE" } }]);
+	const writes = onGitHub(repo, [{ number: 11, body: "" }]);
+	const { posts, statuses } = writes;
+	stubEnv(
+		"FAKE_REPLY",
+		JSON.stringify({
+			score: 10,
+			rationale: "Lands as is.",
+			findings: [],
+			decisions: [{ file: "src/lib.ts", line: 1, title: "Choice", body: "Keep it." }],
+			askFirst: [],
+		}),
+	);
+	try {
+		const first = await quest("--root", repo, "review", "--json");
+		expect(first.code, first.stderr).toBe(0);
+		const source = posts[0]!.runs[0]!;
+		if (
+			"carried" in source ||
+			source.level === undefined ||
+			source.diffDigest === undefined ||
+			source.rulesDigest === undefined
+		)
+			throw new Error("the first review did not record replay metadata");
+		writes.replay = {
+			head: source.head,
+			mergeBase: source.base.sha,
+			baseRef: source.base.ref,
+			level: source.level,
+			diffDigest: source.diffDigest,
+			rulesDigest: source.rulesDigest,
+			decisions: source.decisions ?? [],
+			askFirst: source.askFirst ?? [],
+		};
+		rmSync(sessionFile(join(repo, ".git"), "feature"), { force: true });
+		moveBase(repo, (dir) => write(dir, "unrelated.txt", "main moved\n"));
+		git(repo, "fetch", "origin");
+		git(repo, "rebase", "origin/main");
+		const calls = s.calls().length;
+		const replayed = await quest("--root", repo, "review", "--json");
+		expect(replayed.code, replayed.stderr).toBe(0);
+		expect(s.calls()).toHaveLength(calls);
+		expect(JSON.parse(replayed.stdout)).toMatchObject({
+			rounds: [],
+			decisions: [{ file: "src/lib.ts", line: 1, title: "Choice", body: "Keep it.", seats: ["pick", "second"] }],
+			askFirst: [],
+		});
+		expect(statuses.at(-1)).toMatchObject({ sha: git(repo, "rev-parse", "HEAD"), state: "success" });
+		expect(posts[1]?.runs[0]).toMatchObject({
+			carried: { from: source.head },
+			decisions: [
+				{ path: "src/lib.ts", start: 1, end: 1, title: "Choice", body: "Keep it.", seats: ["pick", "second"] },
+			],
+		});
+		expect(posts[1]?.runs[0]).not.toHaveProperty("askFirst");
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("cross-host replay does not need the source commit in the local clone", async () => {
+	const s = setup();
+	const { repo } = s;
+	const writes = onGitHub(repo, [{ number: 11, body: "" }]);
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	try {
 		const first = await quest("--root", repo, "review", "--json");
 		expect(first.code, first.stderr).toBe(0);
+		const source = writes.posts[0]!.runs[0]!;
+		if (
+			"carried" in source ||
+			source.level === undefined ||
+			source.diffDigest === undefined ||
+			source.rulesDigest === undefined
+		)
+			throw new Error("the first review did not record replay metadata");
+		writes.replay = {
+			head: "f".repeat(40),
+			mergeBase: source.base.sha,
+			baseRef: source.base.ref,
+			level: source.level,
+			diffDigest: source.diffDigest,
+			rulesDigest: source.rulesDigest,
+			decisions: source.decisions ?? [],
+			askFirst: source.askFirst ?? [],
+		};
+		rmSync(sessionFile(join(repo, ".git"), "feature"), { force: true });
+		moveBase(repo, (dir) => write(dir, "unrelated.txt", "main moved\n"));
+		git(repo, "fetch", "origin");
+		git(repo, "rebase", "origin/main");
+		const calls = s.calls().length;
+		const replayed = await quest("--root", repo, "review", "--json");
+		expect(replayed.code, replayed.stderr).toBe(0);
+		expect(s.calls()).toHaveLength(calls);
+		expect(writes.posts[1]?.runs[0]).toMatchObject({ carried: { from: "f".repeat(40) } });
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("cross-host replay rejects changed digests and a lower remote level", async () => {
+	const run = async (mutate: (replay: NonNullable<ReturnType<typeof onGitHub>["replay"]>) => void) => {
+		const s = setup();
+		const { repo } = s;
+		const writes = onGitHub(repo, [{ number: 11, body: "" }]);
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [], askFirst: [] }));
+		const first = await quest("--root", repo, "review", "--json");
+		expect(first.code, first.stderr).toBe(0);
+		const source = writes.posts[0]!.runs[0]!;
+		if (
+			"carried" in source ||
+			source.level === undefined ||
+			source.diffDigest === undefined ||
+			source.rulesDigest === undefined
+		)
+			throw new Error("the first review did not record replay metadata");
+		writes.replay = {
+			head: source.head,
+			mergeBase: source.base.sha,
+			baseRef: source.base.ref,
+			level: source.level,
+			diffDigest: source.diffDigest,
+			rulesDigest: source.rulesDigest,
+			decisions: source.decisions ?? [],
+			askFirst: source.askFirst ?? [],
+		};
+		mutate(writes.replay);
+		rmSync(sessionFile(join(repo, ".git"), "feature"), { force: true });
+		moveBase(repo, (dir) => write(dir, "unrelated.txt", "main moved\n"));
+		git(repo, "fetch", "origin");
+		git(repo, "rebase", "origin/main");
+		const calls = s.calls().length;
+		const second = await quest("--root", repo, "review", "--json");
+		expect(second.code, second.stderr).toBe(0);
+		return s.calls().length > calls;
+	};
+	try {
+		expect(await run((replay) => (replay.diffDigest = "0".repeat(64)))).toBe(true);
+		expect(await run((replay) => (replay.rulesDigest = "0".repeat(64)))).toBe(true);
+		expect(await run((replay) => (replay.level = "XS"))).toBe(true);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("a contributor PR does not replay across a diff-identical rebase", async () => {
+	const s = setup();
+	const { repo } = s;
+	const writes = onGitHub(repo, [
+		{ number: 11, body: "Contributor fix.", author: { login: "stranger", association: "NONE" } },
+	]);
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	try {
+		const first = await quest("--root", repo, "review", "--json");
+		expect(first.code, first.stderr).toBe(0);
+		const source = writes.posts[0]!.runs[0]!;
+		if (
+			"carried" in source ||
+			source.level === undefined ||
+			source.diffDigest === undefined ||
+			source.rulesDigest === undefined
+		)
+			throw new Error("the contributor review did not record replay metadata");
+		writes.replay = {
+			head: source.head,
+			mergeBase: source.base.sha,
+			baseRef: source.base.ref,
+			level: source.level,
+			diffDigest: source.diffDigest,
+			rulesDigest: source.rulesDigest,
+			decisions: source.decisions ?? [],
+			askFirst: source.askFirst ?? [],
+		};
+		rmSync(sessionFile(join(repo, ".git"), "feature"), { force: true });
 		const callsAfterFirst = s.calls().length;
 		expect(callsAfterFirst).toBeGreaterThan(0);
 
