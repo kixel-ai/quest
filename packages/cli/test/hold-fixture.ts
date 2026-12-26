@@ -102,6 +102,8 @@ export class FakePull {
 	failRead?: () => ObjectValue | undefined;
 	dropLandingReply = false;
 	confirmations = 0;
+	/** Runs once `disablePullRequestAutoMerge` has turned auto-merge off. */
+	onDisarm?: () => void;
 	/** The error GitHub answers `enqueuePullRequest` with, if any. */
 	beforeEnqueue?: () => { message: string; type?: string } | undefined;
 	reads = 0;
@@ -252,6 +254,7 @@ export class FakePull {
 		if (url.pathname === "/repos/example/project/pulls/7" && method === "GET")
 			return json(200, {
 				number: 7,
+				title: "fix: it",
 				body: this.body,
 				user: { login: this.author.login, type: this.author.login.endsWith("[bot]") ? "Bot" : "User" },
 				author_association: this.author.association,
@@ -303,6 +306,7 @@ export class FakePull {
 			if (variables.sha !== undefined && variables.sha !== this.head)
 				return { errors: [{ message: "Head ref has moved" }] };
 			if (name === "markPullRequestReadyForReview") this.draft = false;
+			if (name === "convertPullRequestToDraft") this.draft = true;
 			if (name === "mergePullRequest") this.state = "MERGED";
 			if (name === "enablePullRequestAutoMerge") {
 				const reason = this.beforeAutoMerge?.();
@@ -312,7 +316,10 @@ export class FakePull {
 				this.event("AutoMergeEnabledEvent");
 				this.afterAutoMerge?.();
 			}
-			if (name === "disablePullRequestAutoMerge") this.autoMerge = null;
+			if (name === "disablePullRequestAutoMerge") {
+				this.autoMerge = null;
+				this.onDisarm?.();
+			}
 			if (name === "enqueuePullRequest") {
 				const error = this.beforeEnqueue?.();
 				if (error) return { errors: [error] };
@@ -421,6 +428,7 @@ export class FakePull {
 						isDraft: this.draft,
 						body: this.body,
 						isCrossRepository: this.fork,
+						headRepository: { nameWithOwner: this.fork ? "stranger/project" : "example/project" },
 						viewerDidAuthor: this.viewerDidAuthor,
 						viewerCanLabel: this.viewerCanLabel,
 						updatedAt: new Date(this.clock).toISOString(),

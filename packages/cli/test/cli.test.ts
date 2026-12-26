@@ -74,7 +74,7 @@ test("schema lists the commands that print JSON, and describes what one prints",
 	const commands = stdout.trimEnd().split("\n");
 	expect(commands).toEqual(expect.arrayContaining(["unblocked", "waiting", "next", "status", "pr view", "review"]));
 	// Every command that takes --json is described, so none is left to a hand-kept list.
-	const always = ["gate status", "gate admit --probe", "test --query", "loop", "pr classify-bot"];
+	const always = ["gate status", "gate admit --probe", "gate admit --rank", "test --query", "loop", "pr classify-bot"];
 	expect(commands).toEqual(expect.arrayContaining(always));
 	for (const command of commands) {
 		const words = command.split(" ");

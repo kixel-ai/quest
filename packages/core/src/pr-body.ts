@@ -432,8 +432,8 @@ export function retires(
 
 /** One edit of a PR body. */
 export type PrBodyOp =
-	/** Add a list item, one line without its marker, unless the section already holds it. */
-	| { op: "append"; section: PrSection; item: string }
+	/** Add a list item, one line without its marker, with `choices` nested below it, unless the section already holds it. */
+	| { op: "append"; section: PrSection; item: string; choices?: readonly string[] }
 	/** Record a culprit, replacing the line that already names it for the same incident. */
 	| { op: "cause"; caused: NewCaused }
 	/** Add a paragraph at the section's start. */
@@ -449,7 +449,7 @@ export const patchPrBody = (body: string, ops: readonly PrBodyOp[]): string => o
 function patch(body: string, op: PrBodyOp): string {
 	switch (op.op) {
 		case "append":
-			return append(body, op.section, op.item.trim());
+			return append(body, op.section, op.item.trim(), op.choices);
 		case "cause":
 			return cause(body, op.caused);
 		case "prepend":
@@ -476,16 +476,20 @@ function insert(body: string, title: PrSection, block: string, at: (section: Sec
 	return `${body}${gap}## ${title}${eol}${eol}${block}${eol}`;
 }
 
-function append(body: string, title: PrSection, item: string): string {
-	if (item === "" || /[\r\n]/.test(item)) throw new InputError(`a ## ${title} item must be one nonempty line`);
+function append(body: string, title: PrSection, item: string, choices: readonly string[] = []): string {
+	if ([item, ...choices].some((line) => line === "" || /[\r\n]/.test(line)))
+		throw new InputError(`a ## ${title} item must be one nonempty line`);
 	const before = items(body, title);
 	if (before.some(({ text }) => text === item)) return body;
 	const list = sections(body, title)[0]
 		?.nodes.filter((node) => node.type === "list")
 		.at(-1);
+	const eol = body.includes("\r\n") ? "\r\n" : "\n";
+	const block = (marker: string, indent = "") =>
+		[`${marker} ${item}`, ...choices.map((choice) => `${indent}  - ${choice}`)].join(eol);
 	let patched: string;
 	if (list === undefined)
-		patched = insert(body, title, `- ${item}`, ({ start, nodes }) =>
+		patched = insert(body, title, block("-"), ({ start, nodes }) =>
 			nodes.length === 0 ? start : span(nodes.at(-1)!)[1],
 		);
 	else {
@@ -493,12 +497,11 @@ function append(body: string, title: PrSection, item: string): string {
 		// The list's own marker and indentation, since another would start a new list.
 		const marker = /[-*+]/.exec(body[span(list.children[0]!)[0]]!)?.[0] ?? "-";
 		const indent = " ".repeat((list.position?.start.column ?? 1) - 1);
-		const eol = body.includes("\r\n") ? "\r\n" : "\n";
-		patched = `${body.slice(0, end)}${eol}${indent}${marker} ${item}${body.slice(end)}`;
+		patched = `${body.slice(0, end)}${eol}${indent}${block(marker, indent)}${body.slice(end)}`;
 	}
 	// An unclosed fence or comment above would swallow the item.
 	const after = items(patched, title);
-	if (after.length !== before.length + 1 || !after.some(({ text }) => text === item))
+	if (after.length !== before.length + 1 + choices.length || !after.some(({ text }) => text === item))
 		throw new Refusal(`cannot add an item to ## ${title}: the Markdown around it hides it, so fix the PR body first`);
 	return patched;
 }

@@ -25,6 +25,9 @@ export interface Output {
 /** A failure the user caused rather than the command, reported as a usage error. */
 export class UsageError extends Error {}
 
+/** The most characters of one non-writer's post `quest pr view` prints; `--json` has the rest. */
+export const NON_WRITER_POST_LIMIT = 10_000;
+
 /** Help for an argument naming a PR. */
 export const PR_ARGUMENT = "GitHub PR URL, or a PR number in origin's upstream";
 

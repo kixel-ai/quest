@@ -20,6 +20,7 @@ live `quest status <pr>` shows as `security-pass clear` or
 PR from that SHA, copy flagged decisions and their reviewer seats into its
 `## Review`, add a [`Supersedes: #<original>`](../pull-requests/supersede.md)
 line, and link it from the original. Leave the contributor's branch untouched.
+[`quest takeover`](../pull-requests/own.md#take-over-a-contributors-pr) does all of it but the flagged decisions.
 
 `--pr` excludes `--branch`. With `--accept` it verifies the PR
 and uses its saved rounds without creating a worktree.

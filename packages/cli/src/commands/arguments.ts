@@ -74,6 +74,30 @@ export function argumentBoundary(argv: string[]): string[] {
 	return [...argv.slice(0, command), "--", ...argv.slice(command)];
 }
 
+/**
+ * `text` as epoch ms when it is an ISO 8601 date and time with an explicit `Z` or offset on a real calendar day, else
+ * null: `Date.parse` alone takes a bare date as UTC midnight, a time without an offset as this host's, and rolls an
+ * impossible day such as February 30 into the next month.
+ */
+export function parseInstant(text: string): number | null {
+	const match =
+		/^(\d{4})-(\d\d)-(\d\d)T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/.exec(text);
+	if (!match) return null;
+	const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+	const date = new Date(0);
+	date.setUTCFullYear(year, month - 1, day);
+	if (date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+	const at = Date.parse(text);
+	return Number.isNaN(at) ? null : at;
+}
+
+/** An ISO 8601 instant with its time zone, as epoch milliseconds. */
+export function instant(value: string): number {
+	const at = parseInstant(value);
+	if (at === null) throw new InvalidArgumentError("give a time and zone, such as 2026-12-24T09:00:00Z");
+	return at;
+}
+
 /** A `--timeout` duration in milliseconds. */
 export function gateTimeout(value: string): number {
 	const match = /^(\d+(?:\.\d+)?)(ms|s|m|h|d)?$/.exec(value);

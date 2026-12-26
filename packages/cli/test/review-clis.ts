@@ -189,6 +189,11 @@ async function claude(call: Invocation): Promise<void> {
 		extra && Object.fromEntries(readdirSync(extra).map((name) => [name, readFileSync(join(extra, name), "utf8")]));
 	const promptFile = at("--append-system-prompt-file");
 	const instructions = promptFile && readFileSync(promptFile, "utf8");
+	// Only this flag reaches the sub-agent that runs `/code-review`.
+	if (promptFile && at("--append-subagent-system-prompt-file") !== promptFile) {
+		call.err("the review's sub-agent was given no instructions");
+		exit(2);
+	}
 	// The checkout's src/lib.ts, so a test sees which head the turn read.
 	const source = join(cwd, "src/lib.ts");
 	const lib = existsSync(source) ? readFileSync(source, "utf8") : undefined;
@@ -279,7 +284,9 @@ async function claude(call: Invocation): Promise<void> {
 
 async function codex(call: Invocation): Promise<void> {
 	const { argv, stdin, env, cwd, exit } = call;
-	log(env, { argv, stdin, env: shown(env), cwd });
+	const developer = argv.find((arg) => arg.startsWith("developer_instructions="));
+	const instructions = developer && JSON.parse(developer.slice("developer_instructions=".length));
+	log(env, { argv, stdin, env: shown(env), cwd, instructions });
 	const effort = argv
 		.find((arg) => arg.startsWith("model_reasoning_effort="))
 		?.split("=")[1]

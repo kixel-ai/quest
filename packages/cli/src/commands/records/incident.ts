@@ -2,7 +2,7 @@
 
 import { FINDERS, type Finder } from "@kixel-ai/quest-protocol/constants";
 import { type Command, Option } from "commander";
-import { positiveInteger } from "../arguments";
+import { parseInstant, positiveInteger } from "../arguments";
 import { type Cli, DOCS, UsageError } from "../cli";
 
 /** Register `quest records incident` on `parent`. */
@@ -25,7 +25,7 @@ export function registerIncident(cli: Cli, parent: Command): void {
 		.option("--at <instant>", "When it was found, as an ISO 8601 date and time with a Z or offset (default: now)")
 		.action(async (id: string, options: { found: Finder; pr?: number; at?: string }) => {
 			if (/[\r\n]/.test(id) || id.trim() === "") throw new UsageError("the incident ID must be one non-empty line");
-			const { parseInstant, reportIncident } = await import("../../telemetry/send");
+			const { reportIncident } = await import("../../telemetry/send");
 			const at = options.at === undefined ? Date.now() : parseInstant(options.at);
 			if (at === null)
 				throw new UsageError(

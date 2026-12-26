@@ -4,6 +4,7 @@ import { parse } from "@kixel-ai/quest-core/doc";
 import { afkUnsure, handBackWaits } from "@kixel-ai/quest-core/pr-body";
 import { onMaintainer, waits } from "@kixel-ai/quest-core/waiting";
 import { ingestTokens } from "../src/auth";
+import { type Breakages, breakageSync } from "../src/breakages";
 import { type Lookups, lookups } from "../src/culprits";
 import { routes } from "../src/main";
 import { redeliver } from "../src/redelivery";
@@ -30,6 +31,7 @@ const culpritReads: string[] = [];
 /** What "GitHub" answers for a culprit; any other reads as a PR closed unmerged with an empty body. */
 const culpritPulls = new Map<string, Record<string, unknown> | null>();
 let culprits: Lookups;
+let breakages: Breakages;
 beforeAll(async () => {
 	({ db, reader } = await sharedClickHouse());
 	await admit(db, "org/base", "other/project", "other/lib", "org/a", "org/b", "org/c", "third/c");
@@ -38,6 +40,7 @@ beforeAll(async () => {
 		culpritReads.push(key);
 		return culpritPulls.has(key) ? culpritPulls.get(key)! : { number, merged_at: null, body: "" };
 	});
+	breakages = breakageSync(db, () => void culprits.schedule());
 	const tokens = ingestTokens(
 		["worker", "queue"].map((host) => `owner:1@${host}=${createHash("sha256").update(host).digest("hex")}`).join(","),
 	);
@@ -56,6 +59,7 @@ beforeAll(async () => {
 				},
 				resolve: async () => null,
 				culprits: () => void culprits.schedule(),
+				breakages: () => void breakages.schedule(),
 				tagCommit: async (id, tag, installation) => {
 					expect([id, tag, installation]).toEqual([repositoryId("other/lib"), "v2", 3]);
 					tagReads++;
@@ -72,6 +76,12 @@ beforeAll(async () => {
 afterAll(async () => {
 	await api?.stop(true);
 });
+
+/** End the breakage sync a delivery scheduled, then the culprit lookup it did. */
+async function synced() {
+	await breakages.schedule();
+	await culprits.schedule();
+}
 
 /** The test's own client, kept apart from the global `fetch` that a test spies on to catch the server's outbound requests. */
 const send = fetch;
@@ -178,6 +188,7 @@ test("a wedged ClickHouse write answers 502 within the statement budget", async 
 				tagCommit: unexpected,
 				onRef: unexpected,
 				culprits: unexpected,
+				breakages: unexpected,
 			},
 		);
 		expect(response.status).toBe(502);
@@ -414,6 +425,7 @@ test("PR and review deliveries deduplicate, older payloads lose and a merged cro
 		["pull_request_review", event(fix, "submitted", { state: "APPROVED", submitted_at: old }), "review"],
 	] as const)
 		expect((await deliver(kind, data, id)).status).toBe(204);
+	await synced();
 	expect(
 		await rows(db, "SELECT state,size,quest,head_repository,length(waits) AS waits FROM pulls FINAL WHERE number = 9"),
 	).toEqual([{ state: "merged", size: "M", quest: "quest/m0/a.md", head_repository: repo, waits: 0 }]);
@@ -507,7 +519,7 @@ test("a merged fix's culprit no merged PR row holds is read from GitHub once, ou
 	const before = culpritReads.length;
 	for (const delivery of ["unindexed", "unindexed-redelivered"])
 		expect((await deliver("pull_request", merge(70, `## Caused by\n${body}`), delivery)).status).toBe(204);
-	await culprits.schedule();
+	await synced();
 	const read = () => culpritReads.slice(before).filter((key) => key.startsWith(`${id}#`));
 	expect(read()).toEqual([`${id}#61`, `${id}#62`]);
 	const bugs = () =>
@@ -530,7 +542,7 @@ test("a merged fix's culprit no merged PR row holds is read from GitHub once, ou
 	// Another fix naming the same culprits, and a redelivery of the first, read nothing more.
 	expect((await deliver("pull_request", merge(71, `## Caused by\n${body}`), "unindexed-again")).status).toBe(204);
 	expect((await deliver("pull_request", merge(70, `## Caused by\n${body}`), "unindexed")).status).toBe(204);
-	await culprits.schedule();
+	await synced();
 	expect(read()).toEqual([`${id}#61`, `${id}#62`]);
 	expect((await bugs()).length).toBe(4);
 });
@@ -560,15 +572,15 @@ test("a reference admitted after its fix merged has its culprit read once, as th
 	const before = culpritReads.length;
 	const read = () => culpritReads.slice(before).filter((key) => key.startsWith(`${id}#`));
 	expect((await deliver("pull_request", merged, "deferred")).status).toBe(204);
-	await culprits.schedule();
+	await synced();
 	// Neither the name nor its repository is known yet, so the reference is pending and nothing is read.
 	expect(read()).toEqual([]);
 	await admit(db, culprit);
 	expect((await deliver("installation_repositories", Buffer.from("{}"), "deferred-seed")).status).toBe(204);
-	await culprits.schedule();
+	await synced();
 	expect((await deliver("pull_request", merged, "deferred")).status).toBe(204);
 	expect((await deliver("installation_repositories", Buffer.from("{}"), "deferred-seed-again")).status).toBe(204);
-	await culprits.schedule();
+	await synced();
 	expect(read()).toEqual([`${id}#4`]);
 	expect(
 		await rows(
@@ -581,14 +593,14 @@ test("a reference admitted after its fix merged has its culprit read once, as th
 });
 
 test("a named incident keeps only its latest-merged fix's replacement, in either delivery order", async () => {
-	const merge = (repository: string, opened: string, merged: string, line: string) =>
+	const merge = (repository: string, number: number, opened: string, merged: string, line: string) =>
 		Buffer.from(
 			JSON.stringify({
 				action: "closed",
 				pull_request: {
 					...fix,
-					number: 7,
-					head: { ref: "fix", sha: sha(7), repo: { id: repositoryId(repository), full_name: repository } },
+					number,
+					head: { ref: "fix", sha: sha(number), repo: { id: repositoryId(repository), full_name: repository } },
 					body: `## Caused by\n- other/lib#3 - wrong (${line})`,
 					state: "closed",
 					created_at: opened,
@@ -600,16 +612,17 @@ test("a named incident keeps only its latest-merged fix's replacement, in either
 				sender: { login: "actor" },
 			}),
 		);
-	// Two fixes numbered 7 in different repositories; the first redoes a fix in a third.
-	const first = (incident: string) =>
+	// Two fixes numbered alike, anew for each incident as a PR lands once, in different repositories; the first redoes a fix in a third.
+	const first = (incident: string, number: number) =>
 		merge(
 			"org/a",
+			number,
 			"2026-02-01T00:00:00Z",
 			"2026-02-02T00:00:00Z",
 			`found by check; incident ${incident}; replaces https://github.com/third/c/pull/2`,
 		);
-	const second = (incident: string, line: string) =>
-		merge("org/b", "2026-03-01T00:00:00Z", "2026-03-02T00:00:00Z", `incident ${incident}${line}`);
+	const second = (incident: string, number: number, line: string) =>
+		merge("org/b", number, "2026-03-01T00:00:00Z", "2026-03-02T00:00:00Z", `incident ${incident}${line}`);
 	const row = (incident: string) =>
 		rows(
 			db,
@@ -620,7 +633,7 @@ test("a named incident keeps only its latest-merged fix's replacement, in either
 	const expected = ([replaces_repository, replaces]: readonly [string | null, number | null]) => [
 		{
 			fix_repository: "org/b",
-			fix: 7,
+			fix: number,
 			found: "check",
 			replaces_repository,
 			replaces,
@@ -628,31 +641,36 @@ test("a named incident keeps only its latest-merged fix's replacement, in either
 		},
 	];
 	let id = 0;
-	const send = async (bytes: Buffer) =>
+	let number = 7;
+	const send = async (bytes: Buffer) => {
 		expect((await deliver("pull_request", bytes, `replaced-${++id}`)).status).toBe(204);
+		await synced();
+	};
 	for (const [suffix, line, replaced] of [
 		["cleared", "", [null, null]],
 		["explicit", "; replaces https://github.com/third/c/pull/5", ["third/c", 5]],
 	] as const) {
-		await send(first(`in-order-${suffix}`));
+		await send(first(`in-order-${suffix}`, number));
 		expect(await row(`in-order-${suffix}`)).toEqual([
 			{
 				fix_repository: "org/a",
-				fix: 7,
+				fix: number,
 				found: "check",
 				replaces_repository: "third/c",
 				replaces: 2,
 				at: "2026-02-01 00:00:00.000",
 			},
 		]);
-		await send(second(`in-order-${suffix}`, line));
+		await send(second(`in-order-${suffix}`, number, line));
 		expect(await row(`in-order-${suffix}`)).toEqual(expected(replaced));
 		// A redelivered older fix cannot restore its replacement.
-		await send(first(`in-order-${suffix}`));
+		await send(first(`in-order-${suffix}`, number));
 		expect(await row(`in-order-${suffix}`)).toEqual(expected(replaced));
-		await send(second(`reversed-${suffix}`, line));
-		await send(first(`reversed-${suffix}`));
+		number++;
+		await send(second(`reversed-${suffix}`, number, line));
+		await send(first(`reversed-${suffix}`, number));
 		expect(await row(`reversed-${suffix}`)).toEqual(expected(replaced));
+		number++;
 	}
 });
 
@@ -1138,7 +1156,7 @@ test("signed PR updates carry auto-merge and native membership through review an
 	expect(await update("submitted")).toEqual([{ ...ready, merge_queue: true }]);
 	expect(await update("dequeued")).toEqual([ready]);
 	expect(await update("closed", { state: "closed" })).toEqual([]);
-	await culprits.schedule();
+	await synced();
 });
 
 const waitingBody = `# [S] Choose a target

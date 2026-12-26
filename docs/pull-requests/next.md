@@ -103,7 +103,7 @@ each 30 seconds, and adds a `fleet` to every `dispatch_*` action:
 {
   "ranked": [
     { "host": "builder", "ready": true, "load": 0.25, "entry": 1, "error": null,
-      "routeCommand": "quest records route --size M --harness codex --model gpt-6.3-astra --effort medium --role implementing --passed claude/claude-opus-5-6/medium=limited" }
+      "routeCommand": "quest records route --size M --harness claude --model claude-opus-5-6 --effort medium --role implementing --passed codex/gpt-6.3-astra/high=limited" }
   ],
   "excluded": [{ "host": "mac", "why": "runs macos, not linux" }]
 }
@@ -134,3 +134,12 @@ changes no exit code. Over SSH, a login that macOS keeps in a locked keychain, a
 Codex's Windows sandbox, look broken when they may work in the worker's own
 session, so neither excludes a remote host. `ready` is a snapshot: still run
 `quest gate admit --try` on the host before dispatching.
+
+### Come back from afk
+
+`quest next --back` sorts what `/quest-afk` left for you into `afkUnsure` (PRs an
+`AFK (unsure)` decision holds, whatever else blocks them), `heldReady` (reviewed PRs that wait only for a
+pick), `blockers` (every other question), and `mergedAfk` (merged PRs with the
+`AFK:` decisions they record). `--since <time>` lists every PR merged from then,
+and without it, those among the 100 last updated. `quest schema next` prints the
+fields `--json` holds.

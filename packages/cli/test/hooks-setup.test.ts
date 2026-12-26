@@ -7,7 +7,7 @@ import { AGY_HOOK_COMMAND, AGY_HOOK_NAME, AGY_HOOKS } from "../src/quest/hooks/a
 import { BASH_MAX_TIMEOUT_MS, CLAUDE_ENV, CLAUDE_HOOKS, settingsPath } from "../src/quest/hooks/claude";
 import { CODEX_HOOK_COMMAND, CODEX_HOOKS } from "../src/quest/hooks/codex";
 import { hookState, setup, targets } from "../src/quest/hooks/settings";
-import { CONTEXT_LIMIT, HOOK_COMMAND, PACKS_HOOK_COMMAND } from "../src/quest/hooks/shared";
+import { CONTEXT_LIMIT, HOOK_COMMAND } from "../src/quest/hooks/shared";
 import type { Target } from "../src/quest/hooks/types";
 import { tempDir } from "./fixture";
 
@@ -45,10 +45,7 @@ test("setup creates the settings file with the timeout and every hook, then chan
 		});
 	}
 	expect(settings.hooks).toEqual(groups);
-	expect(settings.hooks.SubagentStart).toEqual([
-		{ hooks: [ours] },
-		{ hooks: [{ type: "command", command: PACKS_HOOK_COMMAND }] },
-	]);
+	expect(settings.hooks.SubagentStart).toEqual([{ hooks: [ours] }]);
 	expect(settings.hooks.SessionEnd).toEqual([{ hooks: [{ ...ours, timeout: 60 }] }]);
 	const written = readFileSync(path, "utf8");
 	expect(written.endsWith("}\n")).toBe(true);
@@ -81,7 +78,7 @@ test("setup keeps other settings and hooks in place", () => {
 	const settings = read(path);
 	expect(Object.keys(settings)).toEqual(["theme", "hooks", "env"]);
 	expect(settings.hooks.SessionStart[0]).toEqual(theirs);
-	expect(settings.hooks.SessionStart).toHaveLength(3);
+	expect(settings.hooks.SessionStart).toHaveLength(2);
 	expect(setup(claude(path), { remove: true })).toHaveLength(3);
 	expect(read(path)).toEqual({ theme: "dark", hooks: { SessionStart: [theirs] }, env: { A: "1" } });
 });
@@ -93,7 +90,10 @@ test("setup replaces an earlier version's entries, including one sharing a group
 		path,
 		JSON.stringify({
 			hooks: {
-				SessionStart: [{ matcher: "startup", hooks: [ours] }],
+				SessionStart: [
+					{ matcher: "startup", hooks: [ours] },
+					{ matcher: "startup", hooks: [{ type: "command", command: "quest hook --packs" }] },
+				],
 				PreToolUse: [{ matcher: "Bash", hooks: [theirs, ours] }],
 			},
 		}),
@@ -104,10 +104,7 @@ test("setup replaces an earlier version's entries, including one sharing a group
 		{ matcher: "Bash", hooks: [theirs] },
 		{ matcher: "Bash|AskUserQuestion|mcp__t3-code__delegate_task", hooks: [ours] },
 	]);
-	expect(settings.hooks.SessionStart).toEqual([
-		{ matcher: CLAUDE_HOOKS[0]!.matcher, hooks: [ours] },
-		{ matcher: CLAUDE_HOOKS[0]!.matcher, hooks: [{ type: "command", command: PACKS_HOOK_COMMAND }] },
-	]);
+	expect(settings.hooks.SessionStart).toEqual([{ matcher: CLAUDE_HOOKS[0]!.matcher, hooks: [ours] }]);
 	expect(setup({ ...claude(path), hooks: [{ event: "Stop" }] })).toEqual([`${path}: installed Quest's hooks`]);
 	expect(Object.keys(read(path).hooks)).toEqual(["PreToolUse", "Stop"]);
 });

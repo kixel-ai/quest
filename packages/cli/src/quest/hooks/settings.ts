@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { AGY_HOOK_NAME, AGY_HOOKS, t3AntigravityConfigs, withNamedHook } from "./agy";
 import { CLAUDE_ENV, CLAUDE_HOOKS, settingsPath } from "./claude";
 import { CODEX_HOOK_COMMAND, CODEX_HOOKS } from "./codex";
-import { HOOK_COMMAND, home, isObject, PACKS_HOOK_COMMAND } from "./shared";
+import { HOOK_COMMAND, home, isObject, LEGACY_PACKS_HOOK_COMMAND } from "./shared";
 import type { HookEntry, Json, Target } from "./types";
 
 /**
@@ -175,7 +175,7 @@ function isOurs(handler: unknown): handler is Json & { command: string } {
 		handler.type === "command" &&
 		typeof handler.command === "string" &&
 		(handler.command === HOOK_COMMAND ||
-			handler.command === PACKS_HOOK_COMMAND ||
+			handler.command === LEGACY_PACKS_HOOK_COMMAND ||
 			handler.command === CODEX_HOOK_COMMAND ||
 			handler.command.endsWith("quest worktree hook"))
 	);

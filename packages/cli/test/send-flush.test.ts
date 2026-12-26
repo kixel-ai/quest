@@ -6,6 +6,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { recordHold } from "../src/pr/hold-owners";
 import { flush, schedule } from "../src/telemetry/flush";
 import { flushRequest, queue } from "../src/telemetry/queue";
 import * as staleness from "../src/telemetry/release";
@@ -45,6 +46,74 @@ test("a failing group never keeps the flush alive: the next trigger after its ba
 	expect(sent.uploads).toHaveLength(3);
 	expect(pending(env)).toEqual([]);
 	expect(waits).toEqual([RECORDS_INTERVAL - 60_000]);
+});
+
+test("holds a pass set aside are all said by the next stop, even when its records send cleanly", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	const sent = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const { once, deps } = flushing(sent);
+	// Kept while the server is down, for the flush to post.
+	for (const key of ["LE_1", "LE_2"])
+		await recordHold(
+			{ repository: "acme/proj", repositoryId: 1001, number: 7, key },
+			{ ...deps, fetch: (async () => new Response("down", { status: 503 })) as unknown as typeof fetch },
+			{ session: { harness: "claude", session: `holder-${key}`, pid: null } },
+		);
+	const refusing = (async (input: string | URL | Request, init?: RequestInit) =>
+		String(input).endsWith("/ingest/holds")
+			? new Response("ahead of the server", { status: 400 })
+			: deps.fetch(input, init)) as typeof fetch;
+	expect(await once({ ...deps, fetch: refusing })).toBe(false);
+	expect(sent.uploads).toHaveLength(1);
+	const said = queue(stopped(root), env).notices.join("\n");
+	expect(said).toContain("session holder-LE_1's hold");
+	expect(said).toContain("session holder-LE_2's hold");
+});
+
+test("a flush run by hand after a failed pass retries without waiting out the interval, until one leaves nothing unsent", async () => {
+	const env = home();
+	queue(stopped(checkout()), env);
+	const sent = sender(env, () => (sent.uploads.length < 3 ? 500 : 200), [session("s1", "quest/m0/a")]);
+	const { once, passes, log } = flushing(sent);
+	const start = sent.clock.now;
+	expect(await once()).toBe(false);
+	// Run again at once, the group still backs off, which is said, and masks nothing.
+	sent.clock.now += 1000;
+	expect(await once()).toBe(true);
+	expect(log.at(-1)).toBe(
+		`uploads that failed earlier wait for the first flush after ${new Date(start + 60_000).toISOString()}`,
+	);
+	expect(sent.uploads).toHaveLength(1);
+	sent.clock.now = start + 60_000;
+	expect(await once()).toBe(false);
+	expect(sent.uploads).toHaveLength(2);
+	sent.clock.now = start + 180_000;
+	expect(await once()).toBe(true);
+	expect(sent.uploads).toHaveLength(3);
+	expect(pending(env)).toEqual([]);
+	expect(passes).toEqual([start, start + 1000, start + 60_000, start + 180_000]);
+	// Only then does the interval hold again.
+	sent.clock.now += 1000;
+	expect(await once()).toBe(true);
+	expect(log.at(-1)).toContain("the next pass is due at");
+	expect(passes).toHaveLength(4);
+});
+
+test("a failed step without a backoff is retried by a flush run by hand, while the scheduler waits", async () => {
+	const env = home();
+	const sent = sender(env, 200, []);
+	sent.beat.status = 500;
+	const { once, run, passes, waits } = flushing(sent);
+	const start = sent.clock.now;
+	expect(await once()).toBe(false);
+	sent.clock.now += 1000;
+	expect(await once()).toBe(false);
+	expect(sent.beats).toHaveLength(2);
+	expect(await run()).toBe(false);
+	expect(waits).toEqual([RECORDS_INTERVAL]);
+	expect(passes).toEqual([start, start + 1000, start + 1000 + RECORDS_INTERVAL]);
 });
 
 test("a flush that finds another running leaves it the request, which it takes up an interval later", async () => {

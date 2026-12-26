@@ -1,6 +1,10 @@
 # Unify CI on Nix with shared caches and a `main` + `stable` flow
 
-Status: Current
+Status: Superseded
+
+Superseded by:
+
+- [Direct fleet CI execution, native multi-platform hardware, `quest run`, and `mise` Windows toolchains](2026-12-25-fleet-ci-and-quest-run.md)
 
 ## Record
 

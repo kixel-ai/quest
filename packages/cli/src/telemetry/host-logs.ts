@@ -20,7 +20,7 @@ import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { logDays, logDirectory } from "../pr/waits";
 import { stateDirectory } from "./queue";
 import { hostMetricsConsent, hostMetricsEnabled } from "./telemetry-config";
-import { coverage, errorDetail, FLUSH_TIMEOUT, INGEST_TOKEN, INGEST_URL, ingestTarget } from "./tokens";
+import { coverage, errorDetail, FLUSH_TIMEOUT, INGEST_TOKEN, INGEST_URL, ingestTarget, Refused } from "./tokens";
 
 const HOUR = 3_600_000;
 const MIN_BACKOFF = 60_000;
@@ -106,10 +106,17 @@ function take(lists: Lists, entry: HostLogEntry, budget: { bytes: number }): boo
 	return true;
 }
 
+/** Where a drain stopped, and the lines it passed over as malformed or expired, with why the first was. */
+interface Drained {
+	cursor: Cursor | undefined;
+	skipped: number;
+	reason?: string;
+}
+
 /**
  * The entries of `dir`'s daily logs past `cursor`, into `lists`, and the cursor after the last one taken. Only whole
  * lines count, so a line still being written waits for the next drain; a line that is malformed or older than a
- * week is skipped. It stops at the first entry `take` refuses, which the next drain takes first.
+ * week is skipped and counted. It stops at the first entry `take` refuses, which the next drain takes first.
  */
 export function drainLog(
 	dir: string,
@@ -117,9 +124,10 @@ export function drainLog(
 	now: number,
 	lists: Lists,
 	budget = { bytes: INGEST["host-metrics"].limit },
-): Cursor | undefined {
-	let at = cursor;
+): Drained {
+	const drained: Drained = { cursor, skipped: 0 };
 	for (const day of logDays(dir)) {
+		const at = drained.cursor;
 		if (at !== undefined && day < at.day) continue;
 		let text: Buffer;
 		try {
@@ -136,16 +144,17 @@ export function drainLog(
 				let entry: HostLogEntry | undefined;
 				try {
 					entry = parseHostLogEntry(JSON.parse(line), now);
-				} catch {
-					entry = undefined;
+				} catch (error) {
+					drained.skipped++;
+					drained.reason ??= (error as Error).message;
 				}
-				if (entry !== undefined && !take(lists, entry, budget)) return { day, offset };
+				if (entry !== undefined && !take(lists, entry, budget)) return { ...drained, cursor: { day, offset } };
 			}
 			offset = end + 1;
 		}
-		at = { day, offset };
+		drained.cursor = { day, offset };
 	}
-	return at;
+	return drained;
 }
 
 /** What `deps.fetch`'s answer did to the queue. */
@@ -191,26 +200,20 @@ async function post(
 	return { outcome: "retry", retryAfter: Number.isFinite(after) && after > 0 ? after * 1000 : undefined };
 }
 
-/**
- * The lowercase `owner/repo` names the ingest server covers, which alone may be named in host metrics others can read;
- * null when that list cannot be read, so every name is left out rather than an unserved one, such as a private fork's,
- * leaking.
- */
-async function coveredRepositories(
-	deps: HostLogsDependencies,
-	target: { url: string; token: string },
-): Promise<Set<string> | null> {
-	try {
-		return await coverage(target, deps.fetch)();
-	} catch {
-		return null;
-	}
+/** What a coverage list that cannot be read does to the queue: nothing is posted, since every run would go unnamed. */
+function uncovered(error: Error, lines: string[]): { outcome: Posted } {
+	if (error instanceof Refused && error.status === 401) return { outcome: "refused" };
+	lines.push(`cannot read which repositories may be named, so host metrics stay queued: ${error.message}`);
+	return { outcome: "retry" };
 }
 
-/** `upload` with each repository the ingest server does not cover, or every one when `covered` is unknown, nulled. */
-function coveredOnly(upload: HostMetricsUpload, covered: Set<string> | null): HostMetricsUpload {
+/**
+ * `upload` with each repository not in `covered`, the lowercase `owner/repo` names the ingest server covers, nulled: only
+ * those may be named in host metrics others can read, so an unserved one, such as a private fork's, never leaks.
+ */
+function coveredOnly(upload: HostMetricsUpload, covered: Set<string>): HostMetricsUpload {
 	const name = (repository: string | null) =>
-		repository !== null && covered?.has(repository.toLowerCase()) ? repository : null;
+		repository !== null && covered.has(repository.toLowerCase()) ? repository : null;
 	return {
 		...upload,
 		gateRuns: upload.gateRuns.map((run) => ({ ...run, repository: name(run.repository) })),
@@ -219,9 +222,10 @@ function coveredOnly(upload: HostMetricsUpload, covered: Set<string> | null): Ho
 }
 
 /**
- * Post each queued upload, oldest first, naming only repositories the ingest server covers, after dropping its entries older than a week. A 401
- * stops posting until the token changes, keeping the queue; another refusal drops that upload; anything else backs off, doubling from
- * a minute to six hours or as `Retry-After` says.
+ * Post each queued upload, oldest first, naming only repositories the ingest server covers, after dropping its entries
+ * older than a week. A 401 stops posting until the token changes, keeping the queue; another refusal drops that upload;
+ * anything else, a coverage list that cannot be read included, backs off, doubling from a minute to six hours or as
+ * `Retry-After` says.
  */
 async function drainQueue(deps: HostLogsDependencies, target: { url: string; token: string }): Promise<string[]> {
 	const { env } = deps;
@@ -236,7 +240,7 @@ async function drainQueue(deps: HostLogsDependencies, target: { url: string; tok
 		.filter((name) => name.endsWith(".json"))
 		.sort();
 	// Read once a pass, as each upload posts, so a slug logged before its repository's coverage changed follows it.
-	let covered: Promise<Set<string> | null> | undefined;
+	const covered = coverage(target, deps.fetch);
 	for (const name of names) {
 		const path = join(queue, name);
 		let upload: HostMetricsUpload;
@@ -253,11 +257,13 @@ async function drainQueue(deps: HostLogsDependencies, target: { url: string; tok
 			lines.push(`dropped the queued host metrics ${name}, older than a week`);
 			continue;
 		}
-		covered ??= coveredRepositories(deps, target);
-		const body = JSON.stringify(coveredOnly(upload, await covered));
+		const served = await covered().catch((error: unknown) => error as Error);
 		let pending: ReturnType<typeof post> | undefined;
 		await consent(() => {
-			pending = post(deps, target, body, lines);
+			pending =
+				served instanceof Error
+					? Promise.resolve(uncovered(served, lines))
+					: post(deps, target, JSON.stringify(coveredOnly(upload, served)), lines);
 			void pending.catch(() => {});
 		});
 		if (!pending) return lines;
@@ -326,7 +332,14 @@ export async function hostLogsPass(deps: HostLogsDependencies): Promise<string[]
 	const budget = {
 		bytes: INGEST["host-metrics"].limit - Buffer.byteLength(JSON.stringify({ ...head, ...lists, cacheScrapes: [] })),
 	};
-	cursors["host-runs"] = drainLog(logDirectory("host-runs", env), cursors["host-runs"], now, lists, budget);
+	const { cursor, skipped, reason } = drainLog(
+		logDirectory("host-runs", env),
+		cursors["host-runs"],
+		now,
+		lists,
+		budget,
+	);
+	cursors["host-runs"] = cursor;
 	const upload: HostMetricsUpload = { ...head, ...lists, cacheScrapes: [] };
 	await consent(() => {
 		mkdirSync(metricsDirectory(env), { recursive: true, mode: 0o700 });
@@ -337,5 +350,8 @@ export async function hostLogsPass(deps: HostLogsDependencies): Promise<string[]
 		}
 		writeAtomic(cursorsPath(env), JSON.stringify(cursors));
 	});
-	return drainQueue(deps, target);
+	const lines = await drainQueue(deps, target);
+	if (skipped > 0)
+		lines.unshift(`skipped ${skipped} malformed or expired host-runs log lines, the first since ${reason}`);
+	return lines;
 }

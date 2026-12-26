@@ -813,7 +813,7 @@ test("report and repair prompts confirm the prior review turn instead of contrad
 			head,
 			empty: "c".repeat(40),
 			diff: "/tmp/change.patch",
-			rules: null,
+			files: [],
 			earlier: [],
 		},
 		"schema",

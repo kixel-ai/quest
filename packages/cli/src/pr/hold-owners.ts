@@ -4,7 +4,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { HeldPull, HoldEnd, HoldEnds } from "@kixel-ai/quest-core/hold";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { type HoldOwner, parseHolds } from "@kixel-ai/quest-protocol/ingest/holds";
@@ -13,7 +13,7 @@ import { type Calling, callingSession } from "../sys/session";
 import { startTime } from "../sys/supervise";
 import { digest, type Target, writeObject } from "../sys/user-config";
 import { type PrStateDependencies, prState } from "../telemetry/pr-state";
-import { refusal, stateDirectory } from "../telemetry/queue";
+import { refusal, setAside, stateDirectory, writeFailure } from "../telemetry/queue";
 import { coverage, ingestTarget } from "../telemetry/tokens";
 
 /** Whether a process with this ID exists on the host. A reused ID reads as alive. */
@@ -219,53 +219,106 @@ export async function flushHolds(deps: OwnerDependencies): Promise<string[]> {
 	return post(due, target, deps);
 }
 
-/** Post `due` by repository. A 404, as from a server without the endpoint yet, keeps that repository's for a later pass. */
+/**
+ * Post `due` by repository. A refused post is split in half and tried again, down to the holds refused alone, which are
+ * set aside, so none takes another with it. A 404, as from a server without the endpoint yet, keeps that repository's for
+ * a later pass.
+ */
 async function post(due: File[], target: Target, deps: OwnerDependencies): Promise<string[]> {
 	const { url, token } = target;
 	if (due.length === 0 || existsSync(refusal(deps.env, `${url}/ingest`, token))) return [];
 	const lines: string[] = [];
 	const failures: string[] = [];
+	const refused: string[] = [];
 	// Only a served repository is named to the server, so a private fork's PRs stay unmentioned.
 	const served = await coverage(target, deps.fetch, TIMEOUT)();
 	const repositories = new Map<string, File[]>();
 	for (const file of due) {
 		if (!served.has(file.kept.repository)) {
-			settle(file, true);
+			drop(file);
 			continue;
 		}
 		const key = `${file.kept.repositoryId}\0${file.kept.repository}`;
 		repositories.set(key, [...(repositories.get(key) ?? []), file]);
 	}
 	const endpoint = url + INGEST.holds.path;
+	const refuse = (file: File, reason: string) => {
+		if (!current(file)) return;
+		const path = setAside(deps.env, `hold-${basename(file.path, ".json")}`, {
+			endpoint,
+			reason,
+			at: new Date(deps.now()).toISOString(),
+			item: file.kept,
+		});
+		rmSync(file.path, { force: true });
+		const { number, session } = file.kept.owner;
+		const failure = `session ${session}'s hold on ${file.kept.repository}#${number} was not stored and moved to ${path}: ${reason}`;
+		failures.push(failure);
+		refused.push(failure);
+		// Said by the next stop too, since the command that took the hold ignores it.
+		writeFailure(deps.env, refused.join("; "));
+	};
 	for (const group of repositories.values()) {
 		const { repositoryId, repository } = group[0]!.kept;
-		const response = await deps.fetch(endpoint, {
-			method: "POST",
-			headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-			body: JSON.stringify(parseHolds({ repositoryId, holds: group.map(({ kept }) => kept.owner) })),
-			// The token is Kixel Quest's alone, so it follows no redirect elsewhere.
-			redirect: "error",
-			signal: AbortSignal.timeout(TIMEOUT),
+		const body = (files: File[]) => parseHolds({ repositoryId, holds: files.map(({ kept }) => kept.owner) });
+		const fit = group.filter((file) => {
+			try {
+				body([file]);
+				return true;
+			} catch (error) {
+				refuse(file, (error as Error).message);
+				return false;
+			}
 		});
-		const text = await response.text();
-		if (response.status === 404) {
-			lines.push(`${endpoint} is not served yet for ${repository}, so its PR holds wait`);
-			continue;
+		let sent = 0;
+		const posts = fit.length > 0 ? [fit] : [];
+		for (let files = posts.shift(); files; files = posts.shift()) {
+			const response = await deps.fetch(endpoint, {
+				method: "POST",
+				headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+				body: JSON.stringify(body(files)),
+				// The token is Kixel Quest's alone, so it follows no redirect elsewhere.
+				redirect: "error",
+				signal: AbortSignal.timeout(TIMEOUT),
+			});
+			const text = await response.text();
+			if (response.ok) {
+				for (const file of files) settle(file);
+				sent += files.length;
+				continue;
+			}
+			if (response.status === 404) {
+				lines.push(`${endpoint} is not served yet for ${repository}, so its PR holds wait`);
+				break;
+			}
+			const reason = `${endpoint} answered ${response.status}: ${text.slice(0, 500)}`;
+			if (![400, 413, 422].includes(response.status)) {
+				failures.push(reason);
+				break;
+			}
+			if (files.length === 1) refuse(files[0]!, reason);
+			else {
+				const half = files.length >> 1;
+				posts.unshift(files.slice(0, half), files.slice(half));
+			}
 		}
-		const refused = [400, 413, 422].includes(response.status);
-		if (response.ok || refused) for (const file of group) settle(file, refused);
-		if (response.ok) lines.push(`sent ${group.length} PR holds of ${repository} to ${endpoint}`);
-		else failures.push(`${endpoint} answered ${response.status}${refused ? "; dropped" : ""}: ${text.slice(0, 500)}`);
+		if (sent > 0) lines.push(`sent ${sent} PR holds of ${repository} to ${endpoint}`);
 	}
 	if (failures.length > 0) throw new Error(failures.join("\n"));
 	return lines;
 }
 
+/** Whether no session recorded the hold again since it was read. */
+const current = ({ path, text }: File) => read(path)?.text === text;
+
+function drop(file: File): void {
+	if (current(file)) rmSync(file.path, { force: true });
+}
+
 /** Drop a posted hold no process will end, and keep any other, unless its session recorded it again meanwhile. */
-function settle({ path, text, kept }: File, refused: boolean): void {
-	if (read(path)?.text !== text) return;
-	if (refused || kept.process === null) rmSync(path, { force: true });
-	else writeObject(path, { ...kept, posted: true });
+function settle(file: File): void {
+	if (file.kept.process === null) drop(file);
+	else if (current(file)) writeObject(file.path, { ...file.kept, posted: true });
 }
 
 /**

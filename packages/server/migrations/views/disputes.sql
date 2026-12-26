@@ -45,7 +45,7 @@ runs AS (
 ), bugs AS (
 	-- Nullable fields, so a dismissal whose PR has no escape keeps one row of nulls.
 	SELECT repository_id AS id, if(repository_id = 0, repository, '') AS unresolved, culprit AS number,
-		groupArray((toNullable(at), toNullable(found), toNullable(reviewer), toNullable(fix_repository), nullIf(fix, 0))) AS bugs
+		groupArray((toNullable(at), toNullable(found), toNullable(reviewer), toNullable(fix_repository), nullIf(fix, 0), toNullable(escapes_until))) AS bugs
 	FROM v_breakages WHERE culprit != 0 AND at <= now64(3)
 	GROUP BY id, unresolved, number
 )
@@ -64,7 +64,7 @@ FROM (
 		x.finding AS finding, nullIf(rr.seat, '') AS seat, nullIf(rr.model, '') AS raising_model,
 		x.peer_model AS peer_model, x.tiebreaker_model AS tiebreaker_model, x.path AS path, x.title AS title,
 		x.reason AS reason, l.landed_at AS landed_at,
-		arrayFilter(b -> ifNull(tupleElement(b, 1) >= l.landed_at, true), e.bugs) AS escapes
+		arrayFilter(b -> ifNull(l.landed_at <= tupleElement(b, 6), true), e.bugs) AS escapes
 	FROM dismissed AS x
 	LEFT JOIN v_review_rounds AS rr ON rr.id = x.id AND rr.unresolved = x.unresolved AND rr.number = x.number
 		AND rr.harness = x.round_harness AND rr.session = x.round_session AND rr.round = x.round_number

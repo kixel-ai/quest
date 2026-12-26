@@ -1,14 +1,14 @@
 // The size of the work left on a PR, and the models that can run it.
 
 import type { Size } from "@kixel-ai/quest-core/doc";
+import { writerCohort } from "@kixel-ai/quest-core/experiments";
 import type { Status } from "@kixel-ai/quest-core/forge";
 import { reviewCounts } from "@kixel-ai/quest-core/pr-policy";
-import type { Arm } from "@kixel-ai/quest-core/record";
+import type { Routing } from "@kixel-ai/quest-core/record";
 import { DEFAULT_SIZE, higher, type Model } from "../../review/models";
 import type { PullState as RecordedPull } from "../../telemetry/pr-state";
 import { routeLine } from "../../telemetry/route-command";
-import { ROUTED_ROLES } from "../fleet";
-import type { Reason, ReasonCode, RoutedModel } from "./action";
+import type { NextAction, Reason, ReasonCode, RoutedModel } from "./action";
 import { brokenChecks } from "./checks";
 
 /** A check whose failure a formatter run fixes. */
@@ -49,13 +49,32 @@ export function iterateSize(
 	return fixes === 0 ? "XS" : fixes <= 2 ? "S" : rework;
 }
 
-/** `models` with the command each one's session records its routing with; only the first entry runs the arm. */
+/** The session role each routed action records. */
+const ROUTED_ROLES = { dispatch_start: "implementing", dispatch_iterate: "iterating" } as const;
+
+/** The routed action that starts work, and the one that continues it. */
+export type RoutedAction = keyof typeof ROUTED_ROLES;
+
+/** What `quest next` routes: a start or an iterate, with the arm and cohort its PR drew. */
+type Work = Pick<Extract<NextAction, { action: RoutedAction }>, "action" | "size" | "arm" | "cohort">;
+
+/**
+ * `entry`'s routing command on `action`. Every entry a PR falls through to keeps its arm, so the PR stays in the arm it
+ * drew whichever model runs. A start with no arm records the cohort of its size it was kept out of, if one runs.
+ */
+export const routeWork = (entry: Model, { action, size, arm, cohort }: Work, passed: Routing["passed"] = []): string =>
+	routeLine(size, entry, {
+		role: ROUTED_ROLES[action],
+		arm,
+		cohort,
+		excluded: action === "dispatch_start" && arm === null ? (writerCohort(size)?.id ?? null) : null,
+		passed,
+	});
+
+/** `models` with the command each one's session records its routing with. */
 export const withRoutes = (
-	action: keyof typeof ROUTED_ROLES,
+	action: RoutedAction,
 	size: Size,
-	{ arm, cohort, models }: { arm: Arm | null; cohort: string | null; models: readonly Model[] },
+	{ arm, cohort, models }: Pick<Work, "arm" | "cohort"> & { models: readonly Model[] },
 ): RoutedModel[] =>
-	models.map((entry, i) => ({
-		...entry,
-		routeCommand: routeLine(size, entry, { ...(i === 0 ? { arm, cohort } : {}), role: ROUTED_ROLES[action] }),
-	}));
+	models.map((entry) => ({ ...entry, routeCommand: routeWork(entry, { action, size, arm, cohort }) }));

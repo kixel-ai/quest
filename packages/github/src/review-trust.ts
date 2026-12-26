@@ -517,6 +517,20 @@ async function statusesFrom(github: GitHubReader, pr: PullRequest, newest?: Obje
 	return found.sort((a, b) => set(b) - set(a));
 }
 
+/**
+ * Whether a writer's `quest review` status newer than the one on commit `reviewed` failed, on whatever diff, so its
+ * findings may still be open. One whose setter's permission GitHub does not show counts, as does a `reviewed` with no status.
+ */
+export async function failedSince(github: GitHubReader, pr: PullRequest, reviewed: string): Promise<boolean> {
+	for (const { oid, status } of await reviewStatuses(github, pr)) {
+		if (oid === reviewed) return false;
+		if (status.state === "SUCCESS") continue;
+		const fault = await writerFault(github, pr, oid, status);
+		if (fault === null || fault.unreadable) return true;
+	}
+	return true;
+}
+
 /** The commit at the tip of `pr`'s base branch. */
 async function baseTip(github: GitHubReader, pr: PullRequest & { base: string }): Promise<string> {
 	const branch = pr.base.split("/").map(encodeURIComponent).join("/");
@@ -534,9 +548,9 @@ async function baseDiff(github: GitHubReader, pr: PullRequest & { base: string }
 
 /**
  * Why `sha`'s diff from its merge base with the base needs a review of its own, or null: it touches a
- * {@link protectedReason} path, on either side of a rename.
+ * {@link protectedReason} path, on either side of a rename. A `base` that names a commit fixes the answer for good.
  */
-async function pathProtected(
+export async function pathProtected(
 	github: GitHubReader,
 	pr: PullRequest & { base: string },
 	sha: string,

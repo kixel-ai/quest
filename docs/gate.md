@@ -23,6 +23,9 @@ variables a gated build was given. This repository's `just check` and
 
 A nested gate, inside an already admitted command, runs at once.
 
+`--tail <lines>` holds the command's output and prints its last lines once it
+exits, keeping its status, which `| tail` would lose.
+
 Over SSH, gate the remote command on its own non-pty connection. In a POSIX
 shell, use `exec` so the gate replaces the shell as the last command:
 
@@ -197,6 +200,22 @@ accepts Codex and Claude tasks. External host tooling writes
 `{ "updatedAt": "<ISO>", "providers": { "<harness>": { "remainingPercent": <0-100>, "resetsAt"?: "<ISO>", "models"?: { "<model>": { "remainingPercent": <0-100>, "resetsAt"?: "<ISO>" } } } } }`.
 Missing, unreadable, malformed, stale (`updatedAt` older than 30 minutes), or
 expired (`resetsAt` in the past) snapshots are treated as unknown and omitted.
+
+`quest gate admit --rank <file>`, or `-` for stdin, ranks probes you gathered as
+[`quest next --hosts`](pull-requests.md#choose-a-host) does, for a dispatch that
+command did not list. It reads this JSON and prints that `fleet`:
+
+```json
+{
+  "hosts": [{ "host": "builder", "probe": { "ready": true, "...": "..." } },
+            { "host": "mac", "probe": null, "error": "timed out" }],
+  "work": { "action": "dispatch_start", "size": "M", "models": [], "hosts": null, "arm": null, "cohort": null }
+}
+```
+
+`models` is `quest models <size> --json`'s list, `hosts` a quest's as
+`quest unblocked --json` prints it, and `action` is `dispatch_start` or
+`dispatch_iterate`. Only `hosts`, `arm`, and `cohort` may be left out.
 
 Before dispatch, run `quest gate admit --try` on the target host. On busy
 (exit 3), leave one `quest gate admit` waiting in the background there while

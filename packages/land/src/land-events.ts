@@ -62,7 +62,8 @@ export function queueReporter(
 	};
 	/** Whether a post may be tried: always, unless the server refused this token and its wait is not over. */
 	const open = (): boolean => !refused || reload() || deps.now() >= refused.until;
-	const post = (body: Omit<QueueUpload, "repositoryId">): Promise<void> =>
+	/** Post `body`, warning of a failure, and return whether the server took it. */
+	const post = (body: Omit<QueueUpload, "repositoryId">): Promise<boolean> =>
 		(async () => {
 			// A failed read is read again by the next event, rather than failing every post until a restart.
 			id ??= repositoryId().catch((error: unknown) => {
@@ -98,9 +99,29 @@ export function queueReporter(
 			}
 			await response.body?.cancel();
 			if (!response.ok) throw new Error(`HTTP ${response.status}`);
-		})().catch((error: unknown) =>
-			deps.warn(`quest land: posting queue ${body.snapshot ? "snapshot" : "event"} failed: ${String(error)}`),
-		);
+			return true;
+		})().catch((error: unknown) => {
+			deps.warn(`quest land: posting queue ${body.snapshot ? "snapshot" : "event"} failed: ${String(error)}`);
+			return false;
+		});
+	/** Move `number` to `state` in the timings, returning the event that says so. */
+	const transition = (number: number, candidate: string, state: QueueEvent["state"]): QueueEvent => {
+		const last = active.get(number);
+		const now = deps.now();
+		// An older candidate's outcome, resolved late, leaves a newer candidate's timing alone.
+		if (state !== "landed" && state !== "dropped") active.set(number, { candidate, state, since: now });
+		else if (last?.candidate === candidate) active.delete(number);
+		return {
+			repository: repository.toLowerCase(),
+			base,
+			number,
+			candidate,
+			state,
+			at: new Date(now).toISOString(),
+			durationMs: last?.candidate === candidate ? Math.max(0, now - last.since) : null,
+			reason: null,
+		};
+	};
 	/**
 	 * Post a candidate's change of state. A drop returns a function that adds failing jobs read after it: the same event
 	 * posted again once the first post settles, since `queue_events` keeps the newest row for a key.
@@ -114,21 +135,11 @@ export function queueReporter(
 		if (!open()) return;
 		const last = active.get(number);
 		if (last?.candidate === candidate && last.state === state) return;
-		const now = deps.now();
 		const event: QueueEvent = {
-			repository: repository.toLowerCase(),
-			base,
-			number,
-			candidate,
-			state,
-			at: new Date(now).toISOString(),
-			durationMs: last?.candidate === candidate ? Math.max(0, now - last.since) : null,
+			...transition(number, candidate, state),
 			reason: reason?.slice(0, QUEUE_REASON_LIMIT) ?? null,
 			...(jobs.length ? { failures: failures(jobs) } : {}),
 		};
-		// An older candidate's outcome, resolved late, leaves a newer candidate's timing alone.
-		if (state !== "landed" && state !== "dropped") active.set(number, { candidate, state, since: now });
-		else if (last?.candidate === candidate) active.delete(number);
 		const sent = post({ events: [event] });
 		if (state !== "dropped") return;
 		return async (late) => {
@@ -136,6 +147,32 @@ export function queueReporter(
 			await sent;
 			if (open()) await post({ events: [{ ...event, failures: failures(late) }] });
 		};
+	};
+	/** The landing of `candidate` as `commit`, for the queue to keep until {@link deliver} says the server took it. */
+	const landed = (number: number, candidate: string, commit: string): QueueEvent => ({
+		...transition(number, candidate, "landed"),
+		commit,
+	});
+	const landingKey = ({ number, candidate, at }: QueueEvent) => `${number} ${candidate} ${at}`;
+	const taken = new Set<string>();
+	let delivering = false;
+	/**
+	 * Post `landings` in the background, unless an earlier call still does, and return those the server has not taken
+	 * yet, for the caller to pass again. Each posts alone, so one the server refuses holds up no other.
+	 */
+	const deliver = (landings: QueueEvent[]): QueueEvent[] => {
+		const left = landings.filter((event) => !taken.has(landingKey(event)));
+		taken.clear();
+		if (left.length === 0 || delivering) return left;
+		delivering = true;
+		void (async () => {
+			for (const event of left) {
+				if (!open()) break;
+				if (await post({ events: [event] })) taken.add(landingKey(event));
+			}
+			delivering = false;
+		})();
+		return left;
 	};
 	// Full passes run at least once a minute. A fast active poll only posts changes.
 	let last: { at: number; key: string } | undefined;
@@ -175,7 +212,7 @@ export function queueReporter(
 			snapshot: { repository: repository.toLowerCase(), base, at: new Date(now).toISOString(), entries },
 		});
 	};
-	return Object.assign(report, { snapshot });
+	return Object.assign(report, { landed, deliver, snapshot });
 }
 
 /** The queue transition sink shared by the native and GitHub queues. */

@@ -302,7 +302,7 @@ async function reviewHead(
 		rules: digest(
 			JSON.stringify([
 				REVIEW,
-				rules?.text ?? null,
+				rules,
 				DIFF_FLAGS,
 				// The body is shown afresh each round, so editing it restarts no session.
 				contributor === null ? null : contributorPrompt({ login: contributor.login, body: "" }),

@@ -31,7 +31,7 @@ const writer = <const Id extends string>(
 		surface: "writer",
 		sizes: [size],
 		control: "A",
-		hashPrefix: "",
+		hashPrefix: id,
 		start,
 		arms: [
 			{ arm: "B", share, label: alternative },
@@ -41,13 +41,10 @@ const writer = <const Id extends string>(
 
 const START = "2026-12-25";
 
+export { EXCLUDED } from "@kixel-ai/quest-protocol/constants";
+
 /** Each writer pilot enrolls one size, retaining that assignment on smaller iterates. */
-export const WRITER_EXPERIMENTS: readonly Experiment<"A" | "B">[] = [
-	writer("s-opus-effort-down", "opus-effort-down", "S", "Opus 5.6 medium", "Opus 5.6 low", START),
-	writer("m-opus-effort-down", "opus-effort-down", "M", "Opus 5.6 medium", "Opus 5.6 low", START),
-	writer("l-opus-effort-down", "opus-effort-down", "L", "Opus 5.6 high", "Opus 5.6 medium", START),
-	writer("xl-opus-effort-down", "opus-effort-down", "XL", "Opus 5.6 xhigh", "Opus 5.6 high", START),
-];
+export const WRITER_EXPERIMENTS: readonly Experiment<"A" | "B">[] = [];
 
 const reviewer = <const Id extends string>(
 	id: Id,
@@ -74,18 +71,29 @@ const reviewer = <const Id extends string>(
 /** Whether an unguarded writer's M PR, unless docs-only, needs a second reviewer. */
 export const REVIEW_M_SINGLE_OPUS = reviewer("review-m-single-opus", ["M"], "Opus alone", "Opus, then Astra", START);
 
+/** The writer cohort that enrolls quests of `size`, if one runs. */
+export const writerCohort = (size: Size): Experiment<"A" | "B"> | undefined =>
+	WRITER_EXPERIMENTS.find((each) => each.sizes.includes(size));
+
 /** All active draws, at most one question per surface. */
 export const EXPERIMENTS = [...WRITER_EXPERIMENTS, REVIEW_M_SINGLE_OPUS] as const;
 
+/** These cohorts drew from the bare quest path, before each had its own hash prefix. */
+const UNPREFIXED = { hashPrefix: "", end: "2026-12-22" };
+
 /** Pilots no longer drawn, kept so the readouts still name and size their recorded arms. */
 export const ENDED_EXPERIMENTS: readonly (Experiment & { end: string })[] = [
+	{ ...writer("s-opus-effort-down", "opus-effort-down", "S", "Opus 5.6 medium", "Opus 5.6 low", START), end: START },
+	{ ...writer("m-opus-effort-down", "opus-effort-down", "M", "Opus 5.6 medium", "Opus 5.6 low", START), end: START },
+	{ ...writer("l-opus-effort-down", "opus-effort-down", "L", "Opus 5.6 high", "Opus 5.6 medium", START), end: START },
+	{ ...writer("xl-opus-effort-down", "opus-effort-down", "XL", "Opus 5.6 xhigh", "Opus 5.6 high", START), end: START },
 	{ ...reviewer("claude-ask", SIZES, "direct ask", "/code-review"), end: "2026-12-25" },
 	{
 		...writer("m-opus-astra", "opus-astra", "M", "Opus 5.6 medium", "Astra medium", "2026-12-21"),
-		end: "2026-12-22",
+		...UNPREFIXED,
 	},
-	{ ...writer("l-opus-astra", "opus-astra", "L", "Opus 5.6 high", "Astra high", "2026-12-21"), end: "2026-12-22" },
-	{ ...writer("xl-opus-astra", "opus-astra", "XL", "Opus 5.6 xhigh", "Astra xhigh", "2026-12-21"), end: "2026-12-22" },
+	{ ...writer("l-opus-astra", "opus-astra", "L", "Opus 5.6 high", "Astra high", "2026-12-21"), ...UNPREFIXED },
+	{ ...writer("xl-opus-astra", "opus-astra", "XL", "Opus 5.6 xhigh", "Astra xhigh", "2026-12-21"), ...UNPREFIXED },
 	{
 		id: "review-shift-down",
 		question: "review-shift-down",
@@ -114,7 +122,7 @@ export const ENDED_EXPERIMENTS: readonly (Experiment & { end: string })[] = [
 	},
 ];
 
-/** Draw from the bare quest path or a domain-separated PR key. */
+/** Draw from the quest path or PR key, under the experiment's own prefix so no two draws correlate. */
 export function drawExperiment<A extends string>(experiment: Experiment<A>, key: string): A {
 	const { hashPrefix } = experiment;
 	const input = hashPrefix ? `${hashPrefix}:${key}` : key;

@@ -11,12 +11,19 @@ import { runawaySessionSignal } from "./health";
 import { hostLogsPass } from "./host-logs";
 import { flushRequest, requestFlush, stateDirectory, writeFailure } from "./queue";
 import { staleRelease } from "./release";
-import { heartbeat, type SendDependencies, sendPass } from "./send";
+import { heartbeat, nextRetry, type SendDependencies, sendPass } from "./send";
 import { RECORDS_INTERVAL } from "./start-flush";
 
 const flushDirectory = (env: NodeJS.ProcessEnv) => join(stateDirectory(env), "flush");
 const passLock = (env: NodeJS.ProcessEnv) => join(flushDirectory(env), "lock");
 const passedPath = (env: NodeJS.ProcessEnv) => join(flushDirectory(env), "passed");
+
+/**
+ * Present when the last completed pass left something unsent, by a failed step or a group still backing off, so a flush
+ * run by hand retries without waiting out the interval. The scheduler still waits, since hooks can request passes
+ * without end.
+ */
+const failedPath = (env: NodeJS.ProcessEnv) => join(flushDirectory(env), "failed");
 
 /** The request a running pass took up, removed once it completes, so one killed midway leaves it for the next flush. */
 const passingPath = (env: NodeJS.ProcessEnv) => join(flushDirectory(env), "passing");
@@ -77,7 +84,10 @@ async function recordingFailure(deps: FlushDependencies, work: () => Promise<boo
 	}
 }
 
-/** Pass if one is due and none is running, never waiting; otherwise leave the request for a later flush. */
+/**
+ * Pass if one is due, or the last one failed, and none is running, never waiting; otherwise leave the request for a
+ * later flush.
+ */
 async function duePass(deps: FlushDependencies, log: (line: string) => void): Promise<boolean> {
 	requestFlush(deps.env);
 	const release = await deps.lock(passLock(deps.env));
@@ -89,7 +99,7 @@ async function duePass(deps: FlushDependencies, log: (line: string) => void): Pr
 		const at = nextPass(deps);
 		// Another pass took up the request before the lock was ours.
 		if (at === null) return true;
-		if (at > deps.now()) {
+		if (at > deps.now() && !existsSync(failedPath(deps.env))) {
 			log(`the next pass is due at ${new Date(at).toISOString()}, so this request waits for a later flush`);
 			return true;
 		}
@@ -175,15 +185,15 @@ async function pass(deps: FlushDependencies, log: (line: string) => void): Promi
 	const started = deps.now();
 	// Absent when the due request is one a killed pass left at `passingPath`.
 	if (existsSync(flushRequest(deps.env))) renameSync(flushRequest(deps.env), passingPath(deps.env));
-	await step(() => flushHolds(deps));
 	await step(async () =>
-		(await sendPass(deps)).map((each) =>
+		(await sendPass(deps, log)).map((each) =>
 			each.refused
 				? `${each.endpoint} refused the token while sending ${each.records} records of ${each.repository}`
 				: `sent ${each.records} records of ${each.repository} to ${each.endpoint}`,
 		),
 	);
-	// After the records, whose clean pass clears the last failure, so what this leaves for the stop hook stays.
+	// After the records, whose clean pass clears the last failure, so what these leave for the stop hook stays.
+	await step(() => flushHolds(deps));
 	await step(() => flushReviews(deps));
 	await step(async () =>
 		(await heartbeat(deps)).map((each) => `sent a heartbeat naming ${each.ended} ended sessions to ${each.endpoint}`),
@@ -193,6 +203,15 @@ async function pass(deps: FlushDependencies, log: (line: string) => void): Promi
 	await runawaySessionSignal(deps.env, deps.fetch, deps.now()).catch(() => null);
 	// And whether this quest is stale, for SessionStart hooks.
 	await staleRelease(deps.env, deps.fetch);
+	let retry: number | null = null;
+	await step(async () => {
+		retry = nextRetry(deps.env, deps.now());
+		return ok && retry !== null
+			? [`uploads that failed earlier wait for the first flush after ${new Date(retry).toISOString()}`]
+			: [];
+	});
+	if (ok && retry === null) rmSync(failedPath(deps.env), { force: true });
+	else writeFileSync(failedPath(deps.env), "");
 	writeFileSync(passedPath(deps.env), String(started));
 	rmSync(passingPath(deps.env), { force: true });
 	return ok;

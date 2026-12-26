@@ -1,7 +1,7 @@
 // `quest pr view`: a PR's body and discussion.
 
 import type { Command } from "commander";
-import { type Cli, JsonOption, PR_ARGUMENT, READ_EXITS } from "../cli";
+import { type Cli, JsonOption, NON_WRITER_POST_LIMIT, PR_ARGUMENT, READ_EXITS } from "../cli";
 
 /** Register `quest pr view` on `parent`. */
 export function registerView(cli: Cli, parent: Command): void {
@@ -11,7 +11,8 @@ export function registerView(cli: Cli, parent: Command): void {
 		.summary("Print a PR's title, body, comments, reviews, and review threads")
 		.description(
 			"Print a PR's title, body, comments, reviews, and review threads, resolved ones included. Each post " +
-				`follows a -- line, as a header line and its text.\n\n${READ_EXITS}`,
+				`follows a -- line, as a header line and its indented text. A post by anyone without verified write access is ` +
+				`marked untrusted-data and cut at ${NON_WRITER_POST_LIMIT} characters, which --json is not.\n\n${READ_EXITS}`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
 		.addOption(

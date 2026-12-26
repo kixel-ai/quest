@@ -1,18 +1,28 @@
 // `quest next --hosts`: which hosts can take each dispatch, best first. The caller supplies every host, by a name `ssh`
 // reaches, so placement rules stay with it.
 import { execFile } from "node:child_process";
-import { type Size, unmetHosts } from "@kixel-ai/quest-core/doc";
-import type { PassedReason, Routing } from "@kixel-ai/quest-core/record";
-import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
+import { hostsNamed, SIZES, type Size, unmetHosts } from "@kixel-ai/quest-core/doc";
+import { InputError } from "@kixel-ai/quest-core/forge";
+import { ARMS, type Arm, type PassedReason, type Routing } from "@kixel-ai/quest-core/record";
+import { type Infer, parse, s } from "@kixel-ai/quest-protocol/schema";
 import { COMMAND_CPUS } from "../ci/gate";
 import { type HostProbe, hostProbe } from "../ci/probe";
-import { DEFAULT_SIZE, type Model, REVIEWS } from "../review/models";
+import { DEFAULT_SIZE, type Model, model, REVIEWS } from "../review/models";
 import { programEnvironment, requireProgram } from "../sys/program";
-import { routeLine } from "../telemetry/route-command";
-import type { NextAction } from "./next/action";
+import type { NextAction, RoutedModel } from "./next/action";
+import { type RoutedAction, routeWork, withRoutes } from "./next/route";
 
-/** The session role each routed action records. */
-export const ROUTED_ROLES = { dispatch_start: "implementing", dispatch_iterate: "iterating" } as const;
+/** What ranking reads of an action: any `quest next` action is one. */
+type Placed =
+	| {
+			action: RoutedAction;
+			hosts: Infer<typeof hostsNamed> | null;
+			size: Size;
+			arm: Arm | null;
+			cohort: string | null;
+			models: RoutedModel[];
+	  }
+	| { action: Exclude<NextAction["action"], RoutedAction>; hosts: Infer<typeof hostsNamed> | null };
 
 /** The `--hosts` entry for the host running `quest next`. */
 const LOCAL = "local";
@@ -100,7 +110,7 @@ export function probeFleet(
 						.split(/\r?\n/)
 						.filter((each) => each.startsWith("{"))
 						.at(-1);
-					if (ran.code === 0 && line !== undefined) return { host, probe: parseProbe(line), error: null };
+					if (ran.code === 0 && line !== undefined) return { host, probe: readable(JSON.parse(line)), error: null };
 					failed = ran.stderr.trim().split(/\r?\n/).at(-1) || `\`${PROBE}\` exited ${ran.code} without a snapshot`;
 					// ssh itself failed, or the host never answered, so no other command would.
 					if (ran.code === 255 || ran.code === null) break;
@@ -113,9 +123,42 @@ export function probeFleet(
 	);
 }
 
-/** A remote quest's snapshot. Another release may have printed it, so what ranking reads is checked. */
-function parseProbe(line: string): HostProbe {
-	const probe = JSON.parse(line) as HostProbe;
+/** What `quest gate admit --rank` reads: probes the caller took, and one dispatch as `quest next --json` prints it. */
+const rankInput = s.object({
+	hosts: s.array(
+		s.object({ host: s.string(), probe: s.nullable(s.unknown), error: s.optional(s.nullable(s.string())) }),
+	),
+	work: s.object({
+		action: s.enum(["dispatch_start", "dispatch_iterate"]),
+		size: s.enum(SIZES),
+		models: s.array(s.object({ ...model.shape, routeCommand: s.ignored() })),
+		hosts: s.optional(s.nullable(hostsNamed)),
+		arm: s.optional(s.nullable(s.enum(ARMS))),
+		cohort: s.optional(s.nullable(s.string())),
+	}),
+});
+
+/** Where the dispatch in `input`, a {@link rankInput} as JSON, may run, ranked as {@link rankFleet} does. */
+export function rankWork(input: string): Fleet {
+	let given: Infer<typeof rankInput>;
+	let probes: ProbedHost[];
+	try {
+		given = parse(rankInput, JSON.parse(input), "rank input", { strict: false });
+		probes = given.hosts.map(({ host, probe, error }) =>
+			probe === null ? { host, probe, error: error ?? "not probed" } : { host, probe: readable(probe), error: null },
+		);
+	} catch (error) {
+		throw new InputError(error instanceof Error ? error.message : String(error));
+	}
+	if (new Set(probes.map(({ host }) => host)).size !== probes.length) throw new InputError("give each host once");
+	const { action, size, models, hosts = null, arm = null, cohort = null } = given.work;
+	const work = { action, size, hosts, arm, cohort, models: withRoutes(action, size, { arm, cohort, models }) };
+	return rankFleet([work], probes)[0]!.fleet!;
+}
+
+/** `value` as a quest's snapshot. Another release may have printed it, so what ranking reads is checked. */
+function readable(value: unknown): HostProbe {
+	const probe = value as HostProbe;
 	const numbers = [probe.pending, probe.cpu?.budget, probe.cpu?.runningCpu, probe.cpu?.queuedCpu];
 	const sound =
 		[...numbers, probe.memory?.need, probe.memory?.headroom].every((each) => Number.isFinite(each)) &&
@@ -173,9 +216,9 @@ function passedOver(at: { host: string; probe: HostProbe }, entry: Model): Passe
 type Candidate = { host: string; probe: HostProbe | null; error: string | null };
 
 /** Whether `at` can take `item`, as its ranked host and the quota it ranks by, or why it cannot. */
-function place(item: NextAction, { host, probe, error }: Candidate): { ranked: RankedHost; quota: number } | string {
+function place(item: Placed, { host, probe, error }: Candidate): { ranked: RankedHost; quota: number } | string {
 	const { os = [], arch = [], nix = false } = item.hosts ?? {};
-	const work = item.action === "dispatch_start" || item.action === "dispatch_iterate" ? item : null;
+	const work = "models" in item ? item : null;
 	if (probe === null) {
 		if (os.length || arch.length || nix) return `unknown whether it meets the quest's hosts: ${error}`;
 		const routeCommand = work?.models[0]?.routeCommand ?? null;
@@ -206,10 +249,7 @@ function place(item: NextAction, { host, probe, error }: Candidate): { ranked: R
 			ready: probe.ready,
 			load: Math.round(load * 1000) / 1000,
 			entry: work && passed.length,
-			routeCommand:
-				work && picked
-					? routeLine(work.size, picked, { ...(passed.length ? {} : work), role: ROUTED_ROLES[work.action], passed })
-					: null,
+			routeCommand: work && picked ? routeWork(picked, work, passed) : null,
 			error: null,
 		},
 		// Only Antigravity's quota is small enough to spread work by.
@@ -222,7 +262,10 @@ function place(item: NextAction, { host, probe, error }: Candidate): { ranked: R
  * then remaining quota for Antigravity, then least CPU load, then most free memory, then `--hosts` order; one whose
  * probe failed comes last. Each action is counted on its first host before the next is ranked, so they spread.
  */
-export function rankFleet(actions: readonly NextAction[], probes: readonly ProbedHost[]): NextAction[] {
+export function rankFleet<T extends Placed>(
+	actions: readonly T[],
+	probes: readonly ProbedHost[],
+): (T & { fleet?: Fleet })[] {
 	const state = probes.map((each): Candidate => ({ ...each }));
 	return actions.map((item) => {
 		if (!item.action.startsWith("dispatch_")) return item;

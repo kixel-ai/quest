@@ -314,7 +314,7 @@ export async function selectPull(root: string, value: string, baseRef: string | 
 	};
 }
 
-type ReviewSource = ClaimDependencies & { selected?: Awaited<ReturnType<typeof selectPull>> };
+export type ReviewSource = ClaimDependencies & { selected?: Awaited<ReturnType<typeof selectPull>> };
 
 /**
  * The open PR from `branch` into the base `<remote>/<branch>` names, or why there is none: the one from the repository

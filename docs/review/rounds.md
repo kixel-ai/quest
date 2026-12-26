@@ -13,14 +13,17 @@ with the base's tip, so a branch behind its base draws no findings on code the
 base gained since, which a diff against its tip shows as reverted.
 The first round explores the change once. Each reviewer gets the range and a file
 of its diff, written with flags that keep the checkout's config and the head's
-`.gitmodules` and `.gitattributes` from hiding a change, Quest's shared
-review rules (`packages/cli/assets/REVIEW.md`), the base's `REVIEW.md`, if any
-(which adds to them and takes precedence), and any earlier findings and responses up front. It
-also asks the reviewer to name each contract the change alters and search past
+`.gitmodules` and `.gitattributes` from hiding a change, the base's agent instructions for the
+subdirectories it touches, and any earlier findings and responses up front.
+What stays the same across PRs goes in the system or developer instructions instead, where the
+prompt cache keeps it from one review to the next: Quest's shared review rules
+(`packages/cli/assets/REVIEW.md`), the rating scales, the base's root `AGENTS.md` and `CLAUDE.md`, and its
+`REVIEW.md`, if any (which adds to the shared rules and takes precedence). They
+also ask the reviewer to name each contract the change alters and search past
 the diff for the dependents left on the old one. `codex exec --output-schema`
 reads the change and reports the verdict in the same turn. Claude Code runs
-`/code-review <effort> <merge-base>...HEAD`, then reports in the same session
-without reading the change again. Both must confirm they reviewed this head.
+`/code-review <effort> <merge-base>...HEAD`, which Claude Code (2.1.261 or later) runs in a sub-agent given the
+same instructions, then reports in the same session without reading the change again. Both must confirm they reviewed this head.
 Quest rejects empty output and JSON verdicts with missing, invalid or negative
 confirmation or a zero score without findings. Only an explicit `reviewed=false`
 lets another reviewer take over for an incomplete verdict. The local `skipped` line
@@ -85,7 +88,7 @@ Every
 prompt lists the findings the branch settled without a fix, those refuted and
 those the maintainer accepted, with their reasons, so no reviewer reports them
 again, but never a `Security pass:` one; `--new` keeps that list. A later round starts a fresh CLI session and checks only
-what changed since the last round's head and its findings (with the review rules and
+what changed since the last round's head and its findings (with
 earlier finding descriptions in the prompt) when nothing but the head changed: the same
 model, effort, and base, a merge base the last round's covers, as when the base moved on,
 the same applicable `AGENTS.md`, `CLAUDE.md`, shipped shared review rules, and `REVIEW.md`,

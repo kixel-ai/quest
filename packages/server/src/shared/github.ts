@@ -65,7 +65,11 @@ export async function github(id: number, pem: string, sleep: (ms: number) => Pro
 	const client = await githubApp({ id, pem, userAgent: "quest-server" });
 	const request = (path: string, method: string, token: string, body?: object) =>
 		client.request(path, token, { method, body });
-	const app = async (path: string, method: string, body?: object) => request(path, method, await client.jwt(), body);
+	/** Send a request as the App itself, retrying a GET as {@link read} does. */
+	const app = async (path: string, method: string) => {
+		const credential = await client.jwt();
+		return method === "GET" ? read(path, credential) : request(path, method, credential);
+	};
 	const cached = flights<number, string>();
 	const refreshed = flights<number, string>();
 	/**

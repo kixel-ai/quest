@@ -23,6 +23,8 @@ Decided 2026-12-01 (maintainer, `/quest-plan` of the release and nightly CI rede
 
 Decided 2026-12-04 (maintainer, `/quest-plan` of scheduled releases; see [the shared contract](/quest/m0/ci/release-check-target.md)): ✅ a scheduled direct publish (daily since 2026-12-23), breaking bumps included, replaces the `release-plz` Release PR and its bump-only fast path, and the Promotion PR's version preview is required (rejected: a gated Release PR for breaking bumps; publishing on every `stable` advance).
 
+Amended 2026-12-25 (maintainer, `/quest-plan` of hardware-native fleet CI and `just` replacement): ✅ target the fleet CI scheduler ([fleet-ci-schedules-and-retire-gha.md](/quest/m0/ci/fleet-ci-schedules-and-retire-gha.md)) for daily nightly matrix verification, promotion refresh, and `stable` `release-gate` execution rather than investing in throwaway GHA `batch.yml`/`promote.yml` rollout glue, keeping GitHub Actions strictly for the scheduled `release-plz` publish on `stable` (rejected: rolling out GHA `batch.yml`/`promote.yml` on `rind` first).
+
 Implementation notes:
 
 - In `kixel-ai/rind` (in coordination with `dotfiles`'s `stable` branch ruleset):
@@ -35,6 +37,10 @@ Implementation notes:
 - Record measured timings, cache hit rates, and any edge cases in [Uniform main/stable promotion and release gate](/quest/m0/ci/release-check-target.md) and open a follow-up decision on retiring `moq-dev/moq`'s `version.json` `phase` lock.
 
 Tests: end-to-end measured run on `kixel-ai/rind` proving all four paths above.
+
+## Required
+
+- [Move nightly/weekly schedules and promotion refreshes to fleet CI and retire self-hosted GHA callers](/quest/m0/ci/fleet-ci-schedules-and-retire-gha.md) - provides fleet-scheduled daily nightly verification and `main -> stable` promotion refresh so this spike validates the production path without throwaway GHA glue
 
 ## Related
 

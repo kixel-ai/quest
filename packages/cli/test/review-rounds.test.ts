@@ -304,7 +304,7 @@ fakes("a change to the applicable instructions starts a new session that weighs 
 	expect(round.code).toBe(0);
 	expect(round.stdout).toContain("round 1\n");
 	const review = reviewed(s.calls(), "claude").at(-1)!;
-	expect(review.instructions).toContain("BASE-SRC new rule");
+	expect(review.stdin).toContain("BASE-SRC new rule");
 	expect(review.stdin).toContain("Refuted: see src/lib.ts:1.");
 	// The new session is told the findings the responses answer, and settles them in its report.
 	expect(review.stdin).toContain("1. high src/lib.ts:2 Off by one");

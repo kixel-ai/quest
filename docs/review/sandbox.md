@@ -30,7 +30,8 @@ Claude Code and Codex, and that Antigravity obeys the [hook](../agents.md) `ques
 if any of them is missing or fails, and ends with each one's exact `--version` and status. The base is fetched first, since
 the sandbox has no network. The reviewer follows the base's `AGENTS.md` and `CLAUDE.md`, at the
 root and in each directory holding a changed path, never the checkout's, so a
-change cannot instruct its own reviewer. Quest's shared review rules always come first and set the default adversarial
+change cannot instruct its own reviewer. Claude Code attaches no file that a prompt names as `@path`, such as an
+`@AGENTS.md` import, which would bring in the checkout's copy. Quest's shared review rules always come first and set the default adversarial
 stance; the base's `REVIEW.md` is optional, adds repo-specific rules, and takes
 precedence where they conflict.
 

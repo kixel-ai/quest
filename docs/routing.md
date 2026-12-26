@@ -1,18 +1,20 @@
 # Route work by size
 
 `quest` ranks the harnesses, models, and efforts that write work of each size,
-the same for every repository unless its `AGENTS.md` names others. Claude Opus
-5.6 leads every code size, followed by Codex Astra and then Antigravity's Neon,
+the same for every repository unless its `AGENTS.md` names others. Codex Astra
+temporarily leads every code size one effort rung higher (capped at `xhigh`,
+since `max` is never run) through the 2026-12-26 16:00 PST Codex quota reset,
+followed by Claude Opus 5.6 and then Antigravity's Neon,
 which only writes: Claude Code and Codex alone run [`quest review`](review.md), so while
 either is at its usage limit a PR that needs two reviewers waits for the reset.
 
 | Size | Writers, in order |
 |---|---|
-| XS | Claude Code `claude-opus-5-6` low, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
-| S | Claude Code `claude-opus-5-6` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
-| M | Claude Code `claude-opus-5-6` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` high |
-| L | Claude Code `claude-opus-5-6` high, then Codex `gpt-6.3-astra` high, then Antigravity (`agy`) `gemini-4-neon` high |
-| XL | Claude Code `claude-opus-5-6` xhigh, then Codex `gpt-6.3-astra` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
+| XS | Codex `gpt-6.3-astra` high, then Claude Code `claude-opus-5-6` low, then Antigravity (`agy`) `gemini-4-neon` medium |
+| S | Codex `gpt-6.3-astra` high, then Claude Code `claude-opus-5-6` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
+| M | Codex `gpt-6.3-astra` high, then Claude Code `claude-opus-5-6` medium, then Antigravity (`agy`) `gemini-4-neon` high |
+| L | Codex `gpt-6.3-astra` xhigh, then Claude Code `claude-opus-5-6` high, then Antigravity (`agy`) `gemini-4-neon` high |
+| XL | Codex `gpt-6.3-astra` xhigh, then Claude Code `claude-opus-5-6` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
 
 `quest unblocked --json` lists each ready quest's `role` (`code` by
 default, or `advice` for thinking, planning, or audit work with `## Role` naming
@@ -22,18 +24,10 @@ its usage limit: it releases a claim with no work and starts again, or records
 the handoff under the draft's `## Waiting` and continues it as an iterate in
 the same worktree.
 
-One writer A/B is running: does Opus 5.6 write as well one effort lower? A hash
-of the quest's path draws a quarter of each size's code quests into arm B:
-
-| Cohort | A (75%) | B (25%) |
-|---|---|---|
-| `s-opus-effort-down` | `claude-opus-5-6` medium | `claude-opus-5-6` low |
-| `m-opus-effort-down` | `claude-opus-5-6` medium | `claude-opus-5-6` low |
-| `l-opus-effort-down` | `claude-opus-5-6` high | `claude-opus-5-6` medium |
-| `xl-opus-effort-down` | `claude-opus-5-6` xhigh | `claude-opus-5-6` high |
-
-PRs in ended cohorts, such as `m-opus-astra`, retain their recorded arms for
-attribution. Iterates on those PRs use the current size's ladder.
+No writer A/B is running while Astra leads coding for 24 hours. PRs in ended
+cohorts, such as `s-opus-effort-down` through `xl-opus-effort-down` and
+`m-opus-astra`, retain their recorded arms for attribution. Iterates on those
+PRs use the current size's ladder.
 
 ### Size an iterate
 
@@ -55,8 +49,8 @@ at M. `quest models` prints any size's entries (`--role code` or `review`;
 
 ```console
 $ quest models XS
+codex	gpt-6.3-astra	high
 claude	claude-opus-5-6	low
-codex	gpt-6.3-astra	medium
 agy	gemini-4-neon	medium
 ```
 
@@ -81,16 +75,15 @@ branch at the PR's size.
 ## Headless agents
 
 Coordinators dispatch entries from `quest`'s ranked lists through async
-worktree delegation (`delegate_task` with `isolation: "worktree"`) whenever it
-can set the entry's provider, model, and effort, otherwise only through native
-workers that match the entry and isolate each worktree.
+worktree delegation (`delegate_task` with `isolation: "worktree"`, or
+`environmentId` for a remote host).
 
-For each new delegated or native start, iterate, or review session, the
-coordinator puts a filled-in command like this first in the brief. The child
-runs it as a standalone command before working:
+Open each delegated start or iterate brief with the `routeCommand` emitted by
+`quest next --json` or `quest gate admit --rank`, and a review brief with a line
+`quest models <size> --route` prints plus `--role reviewing`:
 
 ```sh
-quest records route --size M --harness codex --model gpt-6.3-astra --effort medium --passed claude/claude-opus-5-6/medium=logged-out
+quest records route --size M --harness claude --model claude-opus-5-6 --effort medium --passed codex/gpt-6.3-astra/high=logged-out
 ```
 
 The command records routing for the child session identified by the harness.
@@ -98,27 +91,28 @@ Claude Code and Codex need `quest setup` and a Quest with `records route` on the
 harness's hook `PATH`.
 
 Copy it rather than writing it: `quest next --json` gives each `dispatch_start`
-and `dispatch_iterate` entry its `routeCommand` with its `--role`, and `--arm` and
-`--cohort` on the first alone. `quest models <size> --route` prints the same for a
-review, or an iterate `quest next` did not list, without a role, so add its `--role`. When entries are skipped, name
+and `dispatch_iterate` entry its `routeCommand` with its `--role`, and the PR's `--arm` and
+`--cohort` on every entry, or `--excluded` with the cohort a start was kept out
+of. When falling past an entry, add its `--passed` to the next one's command. `quest models <size> --route` prints the same for a
+review, or an iterate `quest next` did not list, without a role, so append `--role reviewing` or `--role iterating` to the printed command. When entries are skipped, name
 each with `--passed`, which drops it and carries the flag, in rank order, to
 every entry below:
 
 ```console
-$ quest models M --route --passed claude/claude-opus-5-6/medium=limited
-quest records route --size M --harness codex --model gpt-6.3-astra --effort medium --passed claude/claude-opus-5-6/medium=limited
-quest records route --size M --harness agy --model gemini-4-neon --effort high --passed claude/claude-opus-5-6/medium=limited
+$ quest models M --route --passed codex/gpt-6.3-astra/high=limited
+quest records route --size M --harness claude --model claude-opus-5-6 --effort medium --passed codex/gpt-6.3-astra/high=limited
+quest records route --size M --harness agy --model gemini-4-neon --effort high --passed codex/gpt-6.3-astra/high=limited
 ```
 
 `--harness` defaults to the calling session's, and naming another fails. The entry
 also goes in one flag, as `--entry <harness/model/effort>` or as `--json` with
 the object `quest models <size> --json` or `quest next --json` prints, whose
-`routeCommand` is ignored: `--size`, `--role`, `--arm`, `--cohort`, and
+`routeCommand` is ignored: `--size`, `--role`, `--arm`, `--cohort`, `--excluded`, and
 `--passed` stay flags.
 
 ```sh
-quest records route --size M --entry codex/gpt-6.3-astra/medium --role implementing
-quest records route --size M --json '{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"}'
+quest records route --size M --entry codex/gpt-6.3-astra/high --role implementing
+quest records route --size M --json '{"harness":"codex","model":"gpt-6.3-astra","effort":"high"}'
 ```
 
 Where the environment names sessions of several harnesses, as when one started
@@ -134,8 +128,8 @@ trusted (re-trust them with `/hooks`), or trust Codex could not report.
 In Claude Code, Quest's hook supplies the child ID to the command. Brief a
 routing-capable invocation such as `bun run --silent quest` in the trusted
 Quest checkout or the path to a current installed Quest. In Antigravity,
-the command reads `ANTIGRAVITY_CONVERSATION_ID` with no hook. Repeat `--passed` in rank order. When a writer runs an A/B arm, give both
-`--arm` and `--cohort`.
+the command reads `ANTIGRAVITY_CONVERSATION_ID` with no hook. Repeat `--passed` in rank order. When the PR drew a writer A/B arm, give both
+`--arm` and `--cohort`, whichever entry runs.
 
 Add `--role` (`implementing`, `iterating`, `reviewing`, `planning`, or
 `coordinating`) to name what the session does, which its

@@ -72,7 +72,9 @@ describe("start on GitHub", () => {
 		expect(github.pulls).toMatchObject([
 			{ base: "example/project", head: { ref: BRANCH, repo: { full_name: "example/project" } }, draft: true },
 		]);
-		expect(github.pulls[0].body).toBe(`Claims [${ONE}](https://github.com/example/project/blob/main/${ONE}).`);
+		expect(github.pulls[0].body).toBe(
+			`Claims [${ONE}](https://github.com/example/project/blob/main/${ONE}).\n\n## Models\n\n- Size: S`,
+		);
 	});
 
 	test("a checkout off the default branch switches to the claim, and no worktree is added", async () => {
@@ -734,7 +736,7 @@ describe("start on GitHub", () => {
 		const started = await start(join(work, dir), github);
 		expect(started.worktree).toBe(join(worktreeOf(work), dir));
 		expect(github.pulls[0].body).toBe(
-			`Claims [${ONE}](https://github.com/example/project/blob/main/${encodeURIComponent(dir)}/${ONE}).`,
+			`Claims [${ONE}](https://github.com/example/project/blob/main/${encodeURIComponent(dir)}/${ONE}).\n\n## Models\n\n- Size: S`,
 		);
 		expect(github.pulls).toMatchObject([
 			{ base: "example/project", head: { ref: BRANCH, repo: { full_name: "me/project" } } },
@@ -1374,7 +1376,9 @@ describe("start --base on GitHub", () => {
 		expect(() => git(bare, "merge-base", "--is-ancestor", trunk, started.sha)).toThrow();
 		expect(github.pulls).toMatchObject([{ base: "example/project", into: "release", draft: true }]);
 		// The quest is linked where it lives, on the default branch.
-		expect(github.pulls[0].body).toBe(`Claims [${ONE}](https://github.com/example/project/blob/main/${ONE}).`);
+		expect(github.pulls[0].body).toBe(
+			`Claims [${ONE}](https://github.com/example/project/blob/main/${ONE}).\n\n## Models\n\n- Size: S`,
+		);
 
 		// The same quest cannot be claimed again, for the default branch or the release.
 		const other = clone(UPSTREAM, { [UPSTREAM]: bare });

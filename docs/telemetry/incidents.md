@@ -13,10 +13,10 @@ reported https://alerts.example/1 against #42
 
 The ID is the reporter's, and a report with the same ID replaces the last. An
 incident stays open, and the store counts open ones apart, until it is
-reported again with `--pr`, or a merged fix names it on its culprit's
-`## Caused by` line, as `(incident https://alerts.example/1)`, in its body at
-merge (for a fix already merged, report it with `--pr` instead): when Kixel
-Quest indexes the merged fix, it records the fix's breakage under the incident's
+reported again with `--pr`, or a landed fix names it on its culprit's
+`## Caused by` line, as `(incident https://alerts.example/1)`, in its body as it
+lands (for a fix already landed, report it with `--pr` instead): when Kixel
+Quest indexes the landed fix, it records the fix's breakage under the incident's
 ID, so it replaces the open one as one record holding the culprit, the fix, and
 the incident. One fix closes several incidents of a
 culprit with a line for each. `--found` is one of `check`, `reviewer`, `queue`,

@@ -1,7 +1,7 @@
 // `quest mv` and `quest rm`: git moves or deletes the files and stages the
 // change, and the core edits the links in the documents that remain.
 // `quest check --fix` makes `rm`'s link edit for quests the history deleted.
-import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join, posix, relative, resolve, sep } from "node:path";
 import { isMilestone, isQuest, permanent, questBranch } from "@kixel-ai/quest-core/doc";
 import { type Move, move, promote, relocate, relocateAll, remove, type Source } from "@kixel-ai/quest-core/edit";
@@ -9,7 +9,7 @@ import { comparePaths, normalize } from "@kixel-ai/quest-core/path";
 import { check, formatFinding } from "@kixel-ai/quest-core/rules";
 import { type ClaimDependencies, claims } from "../pr/claims";
 import { GitError, git } from "../sys/git";
-import { checkout, exists, sources, under } from "./tree";
+import { assertInside, assertWritable, checkout, exists, sources, under } from "./tree";
 
 /** What a command changed, and what it left for the caller to look at. */
 export interface Report {
@@ -50,11 +50,6 @@ export async function moveQuests(root: string, args: readonly string[], deps: Cl
 	}
 
 	const edited = move(docs, moves);
-	for (const { from, to } of moves) {
-		mkdirSync(join(root, posix.dirname(to)), { recursive: true });
-		git(root, ["mv", "--", from, to]);
-	}
-	write(root, edited.texts);
 	// A move can put a required quest inside the epic requiring it, which then holds it.
 	// The tree after the move is the snapshot relocated and edited, so it needs no second read.
 	const after = docs.map((doc) => {
@@ -63,15 +58,21 @@ export async function moveQuests(root: string, args: readonly string[], deps: Cl
 	});
 	after.sort((a, b) => comparePaths(a.path, b.path));
 	const holding = remove(after, () => false);
-	write(root, holding);
+	const texts = new Map([...edited.texts, ...holding]);
+	assertWritable(
+		root,
+		docs.map((doc) => doc.path).filter((path) => texts.has(relocateAll(path, moves) ?? path)),
+	);
+	for (const { from, to } of moves) {
+		mkdirSync(join(root, posix.dirname(to)), { recursive: true });
+		git(root, ["mv", "--", from, to]);
+	}
+	write(root, texts);
 	const warnings = edited.missed.map(
 		(link) => `${link.path}:${link.line}: links ${link.target} in a form mv cannot rewrite; update it by hand`,
 	);
 	return {
-		changes: [
-			...moves.map(({ from, to }) => `R ${from} -> ${to}`),
-			...modified(new Map([...edited.texts, ...holding])),
-		],
+		changes: [...moves.map(({ from, to }) => `R ${from} -> ${to}`), ...modified(texts)],
 		warnings: [
 			...warnings,
 			...mentions(
@@ -104,9 +105,11 @@ function plan(root: string, args: readonly string[], docs: readonly Source[]): M
 		if (relocate(to, from, from) !== null) throw new Error(`cannot move ${fromArg} inside itself`);
 		if (exists(root, to)) throw new Error(`${toArg} already exists`);
 		for (let parent = posix.dirname(to); parent !== "."; parent = posix.dirname(parent)) {
-			if (exists(root, parent) && !statSync(join(root, parent)).isDirectory()) {
+			if (!exists(root, parent)) continue;
+			if (!statSync(join(root, parent)).isDirectory()) {
 				throw new Error(`${toArg} cannot be created: ${parent} is a file`);
 			}
+			assertInside(root, parent);
 		}
 		// git mv refuses an untracked source only once earlier moves have run, so refuse it first.
 		if (!tracked.some((path) => relocate(path, from, from) !== null)) {
@@ -158,6 +161,8 @@ export async function removeQuest(
 	workTree(root);
 	const target = treePath(root, arg);
 	if (!exists(root, target)) throw new Error(`${arg} does not exist`);
+	if (lstatSync(join(root, target)).isSymbolicLink())
+		throw new Error(`${arg} is a symbolic link, not a quest document; delete it by hand`);
 	const directory = statSync(join(root, target)).isDirectory();
 	const readme = directory ? `${target}/README.md` : target;
 	if (target === "quest" || (permanent(readme) && !isMilestone(readme))) {
@@ -208,6 +213,7 @@ export async function removeQuest(
 
 	const gone = new Set(removed);
 	const edited = remove(docs, (path) => gone.has(path));
+	assertWritable(root, edited.keys());
 	// Only the quest documents go: notes, designs, and other files beside them stay.
 	git(root, ["rm", "-q", "--", ...removed.map(literal)]);
 	write(root, edited);
@@ -250,6 +256,7 @@ export function fixQuests(root: string): string[] {
 		throw new Error(`resolve the merge conflicts in ${[...new Set(unmerged)].join(", ")} before quest check --fix`);
 	}
 	const edited = fixEdits(root, sources(root), (path) => exists(root, path));
+	assertWritable(root, edited.keys());
 	for (const [path, text] of edited) writeFileSync(join(root, path), text);
 	return modified(edited);
 }
@@ -319,7 +326,7 @@ function workTree(root: string, why = "quest mv and rm stage their change with g
 	}
 }
 
-/** Write each edited document, staging all but untracked drafts, which mv and rm never add for the user. */
+/** Write each edited document, which the caller has checked is writable, staging all but untracked drafts, which mv and rm never add for the user. */
 function write(root: string, texts: Map<string, string>) {
 	if (texts.size === 0) return;
 	for (const [path, text] of texts) writeFileSync(join(root, path), text);

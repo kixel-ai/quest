@@ -201,7 +201,8 @@ test("merge outcomes prefer tested picks, retain prior holds and count each matu
 		[
 			[6, 0],
 			[6, DAY],
-			[7, -1],
+			// Past the clock skew allowed before a landing, with no landing of its fix after it.
+			[7, -6 * 60_000],
 			[7, 7 * DAY + 1],
 			[8, 7 * DAY],
 		].map(([culprit, offset], i) =>

@@ -28,12 +28,10 @@ test.each(["SessionStart", "SubagentStart"])("%s adds the rules in a repository 
 	expect(JSON.parse(hook({ hook_event_name: event, cwd, source: "compact" }))).toEqual({
 		hookSpecificOutput: { hookEventName: event, additionalContext: LOADED_NOTE + CONTEXT },
 	});
-	// No root manifest names a language, so the packs hook adds nothing.
-	expect(hook({ hook_event_name: event, cwd, source: "compact" }, { env: {}, packs: true })).toBe("");
 });
 
 test.each(["SessionStart", "SubagentStart"])(
-	"%s adds the primary language packs for the root's manifests: Claude Code's in a hook of its own, Codex's beside the rules",
+	"%s adds the primary language packs for the root's manifests: in one output beside the rules",
 	(event) => {
 		const cwd = checkout(`${REFERENCE_LINE}\n`);
 		const root = dirname(dirname(cwd));
@@ -44,24 +42,20 @@ test.each(["SessionStart", "SubagentStart"])(
 		mkdirSync(join(root, "package.json"));
 		const input = { hook_event_name: event, cwd, source: "compact" };
 		const packs = contextPacks(["nix", "rust"]);
-		expect(JSON.parse(hook(input, { env: {}, packs: true }))).toEqual({
-			hookSpecificOutput: { hookEventName: event, additionalContext: packs },
-		});
-		expect(JSON.parse(hook(input)).hookSpecificOutput.additionalContext).toBe(LOADED_NOTE + CONTEXT);
+		expect(JSON.parse(hook(input)).hookSpecificOutput.additionalContext).toBe(`${LOADED_NOTE}${CONTEXT}\n${packs}`);
 		expect(JSON.parse(hook(input, { env: {}, codex: true })).hookSpecificOutput.additionalContext).toBe(
 			`${LOADED_NOTE}${CONTEXT}\n${CODEX_POLL_RULE}\n${packs}`,
 		);
-		expect(hook({ ...input, cwd: checkout(null) }, { env: {}, packs: true })).toBe("");
+		expect(hook({ ...input, cwd: checkout(null) })).toBe("");
 	},
 );
 
-test("the rules and every primary language pack each fit Claude Code's per-hook context cap", () => {
+test("the rules and every primary language pack together fit Claude Code's per-hook context cap", () => {
 	// The stub note's longest form, as a checkout with drifted stubs adds it.
 	const note = 450;
-	expect(LOADED_NOTE.length + CONTEXT.length + note).toBeLessThan(CONTEXT_LIMIT);
 	const languages = CONTEXT_PACKS.filter((pack) => pack.manifests).map((pack) => pack.name);
 	expect(languages).toEqual(["nix", "python", "rust", "ts"]);
-	expect(contextPacks(languages).length).toBeLessThan(CONTEXT_LIMIT);
+	expect(LOADED_NOTE.length + CONTEXT.length + note + 1 + contextPacks(languages).length).toBeLessThan(CONTEXT_LIMIT);
 });
 
 test("a new session or subagent keeps its origin's GitHub repositories and branch while its transcript stays", () => {

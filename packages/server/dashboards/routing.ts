@@ -1,4 +1,4 @@
-import { ENDED_EXPERIMENTS, EXPERIMENTS, type Experiment } from "@kixel-ai/quest-core/experiments";
+import { ENDED_EXPERIMENTS, EXCLUDED, EXPERIMENTS, type Experiment } from "@kixel-ai/quest-core/experiments";
 // The routing view's reads over migration 0046's per-PR views: writer cells, reviewer seat cells, the A/B
 // arms, merged PR coverage by host, and the PRs behind a cell. Reports filter them by `where`; the Models tab reads
 // them across every repository.
@@ -79,18 +79,19 @@ export const writers = (where: string) => `SELECT cell, size, harness, model, ef
 	ORDER BY size, harness, model, effort`;
 
 /** Each reviewer seat cell's returns over the PRs it reviewed, lifetime. */
-export const reviewers = (where: string) => `SELECT cell, size, harness, model, effort, seat, count() AS prs,
-	sum(cost) AS spend_usd, spend_usd / prs AS per_pr_usd, sumOrNull(sub_cost) AS sub_spend_usd,
+export const reviewers = (where: string) => `SELECT cell, size, harness, model, effort, seat,
+	uniqExact(repository_id, repository, number) AS prs, sum(cost) AS spend_usd, spend_usd / prs AS per_pr_usd, sumOrNull(sub_cost) AS sub_spend_usd,
 	sub_spend_usd / prs AS sub_per_pr_usd,
 	sum(findings) / prs AS findings_per_pr, sum(fixed) AS fixed_findings, fixed_findings / prs AS fixed_per_pr,
 	sum(fixed + refuted + deferred) AS settled_findings, 100 * fixed_findings / nullIf(settled_findings, 0) AS fixed_pct,
 	100 * sum(refuted) / nullIf(settled_findings, 0) AS refuted_pct, sum(open) AS open_findings,
 	sum(superseded) AS superseded_findings, countIf(wrong_approach) AS wrong_approach_prs, sum(unique_fixed) AS unique_catches,
-	countIf(shared) AS shared_prs, unique_catches / nullIf(shared_prs, 0) AS unique_per_pr, sum(missed_bugs) AS missed_bugs, missed_bugs / prs AS missed_per_pr,
+	countIf(shared) AS shared_prs, unique_catches / nullIf(shared_prs, 0) AS unique_per_pr,
+	arraySum(x -> x.4, groupUniqArray((repository_id, repository, number, r.missed_bugs))) AS missed_bugs, missed_bugs / prs AS missed_per_pr,
 	spend_usd / nullIf(fixed_findings, 0) AS per_fix_usd, sub_spend_usd / nullIf(fixed_findings, 0) AS sub_per_fix_usd,
 	(sum(incomplete_rounds) = 0)::Bool AS spend_usd_complete,
 	min(sub_cost_complete)::Bool AS sub_spend_usd_complete, (prs < ${THIN})::Bool AS thin
-	FROM ui_reviewer_pulls WHERE ${where} GROUP BY cell, size, harness, model, effort, seat
+	FROM ui_reviewer_pulls AS r WHERE ${where} GROUP BY cell, size, harness, model, effort, seat
 	ORDER BY size, harness, model, effort, seat`;
 
 /** The active draws, then the ended ones, whose recorded arms stay readable. */
@@ -101,57 +102,59 @@ export const designs = `SELECT a.1 AS cohort, a.2 AS surface, a.3 AS control, a.
 	a.6 AS share, a.7 AS target_prs, a.8 AS ended, concat('arm:', cohort, ':', arm) AS cell
 	FROM (SELECT arrayJoin([${registry.flatMap((x) => x.arms.map((a) => `(${list([x.id, x.surface, x.control, a.arm, a.label])}, ${a.share}, ${targets(x)[a.arm]}, ${quote(x.end ?? "")})`)).join(",")}]) AS a)`;
 
+/**
+ * Each PR's sessions matching `where`, open or ended, priced in API and subscription dollars. As in v_wasted_spend, cap
+ * a session's parts at its total and leave any residual unpriced on subscriptions before splitting it across its PRs.
+ */
+const prSpend = (where: string) => `SELECT id, unresolved, pull_number, count() AS sessions, sum(share_usd) AS usd,
+	sumOrNull(share_sub) AS sub, min(complete)::Bool AS priced, min(sub_priced)::Bool AS sub_complete
+	FROM (
+		WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
+			(SELECT multipliers FROM v_subscription_multipliers) AS multipliers,
+			arraySum(m -> m.cost, models) AS recorded, if(recorded > cost, cost / recorded, 1) AS scale,
+			arrayFilter(m -> mapContains(multipliers, ifNull(m.model, '')), models) AS known
+		SELECT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
+			if(id = 0, repository, '') AS unresolved,
+			arrayJoin(pulls) AS pull_number, cost / length(pulls) AS share_usd, cost_complete AS complete,
+			if(empty(known), NULL, arraySum(m -> m.cost / multipliers[ifNull(m.model, '')], known) * scale / length(pulls)) AS share_sub,
+			cost_complete AND notEmpty(known) AND length(known) = length(models) AND cost - recorded <= 1e-9 AS sub_priced
+		FROM v_priced_sessions
+		WHERE notEmpty(pulls) AND ${where}
+	)
+	GROUP BY id, unresolved, pull_number`;
+
 // Charge model-priced subscription spend to the original PR and divide each follow-up among distinct culprits,
-// just as v_pr_cost does for API dollars.
+// just as v_pr_cost does for API dollars. A fix with no recorded sessions leaves its culprits incomplete.
 const subscriptions = `SELECT dest.1 AS id, dest.2 AS unresolved, dest.3 AS number,
-	sumOrNull(sub_spend_usd / dest.4) AS sub_cost, min(sub_spend_usd_complete) AS sub_complete
-	FROM v_wasted_spend AS s LEFT JOIN (
+	sumOrNull(s.sub / dest.4) AS sub_cost, min(s.sessions > 0 AND s.sub_complete)::Bool AS sub_complete
+	FROM (${prSpend("true")}) AS s FULL JOIN (
 		SELECT fix_repository_id, fix, groupUniqArray((repository_id, culprit)) AS culprits
 		FROM v_breakage_links WHERE fix != 0 AND culprit != 0 GROUP BY fix_repository_id, fix
-	) AS f ON s.repository_id = f.fix_repository_id AND s.number = f.fix AND s.repository_id != 0
-	ARRAY JOIN arrayConcat([(s.repository_id, if(s.repository_id=0,s.repository,''), s.number, toUInt64(1))],
+	) AS f ON s.id = f.fix_repository_id AND s.pull_number = f.fix
+	ARRAY JOIN arrayConcat(if(s.sessions = 0, [], [(s.id, s.unresolved, s.pull_number, toUInt64(1))]),
 		arrayMap(c -> (c.1, '', c.2, length(culprits)), culprits)) AS dest
 	GROUP BY id, unresolved, number`;
 
 // Collapse all seats (including restarts) before expanding a PR into concurrent review experiments.
-// Draws are deterministic per PR key, so overlapping seats agree on their common keys.
+// Seats may disagree on a draw, as across builds, so each experiment keeps the PR's earliest one.
 // Include PR advising spend (tiebreaker and advisor turns) so reviewer experiments that change advisor frequency
 // reflect their full review-and-advisor cost.
-const reviewed = `WITH
-	(SELECT aliases FROM v_alias_lookup) AS aliases,
-	(SELECT multipliers FROM v_subscription_multipliers) AS multipliers,
-	reviews AS (
-		SELECT repository_id, repository, number, any(size) AS review_size, maxMap(experiments) AS draws, sum(cost) AS usd,
+const reviewed = `WITH reviews AS (
+		SELECT repository_id, repository, number, any(size) AS review_size,
+			mapApply((k, v) -> (k, v.3), minMap(draws)) AS assignments, min(started_at) AS review_started, sum(cost) AS usd,
 			sumOrNull(sub_cost) AS sub, sum(incomplete_rounds)=0 AS priced, min(sub_cost_complete)::Bool AS sub_complete,
 			sum(rounds) AS n, sum(findings) AS found, sum(fixed) AS fixes, sum(refuted) AS rejected,
 			sum(fixed+refuted+deferred) AS settled, sum(unique_fixed) AS catches, max(shared) AS shared_head,
 			max(wrong_approach) AS wrong, max(missed_bugs) AS missed
 		FROM ui_reviewer_pulls GROUP BY repository_id, repository, number
-	), advising AS (
-		SELECT id, unresolved, pull_number, count() AS sessions, sum(share_usd) AS usd,
-			sumOrNull(share_sub) AS sub, min(complete)::Bool AS priced, min(sub_priced)::Bool AS sub_complete
-		FROM (
-			-- Advising turns have no routing model. As in v_wasted_spend, cap the parts at the session
-			-- total and leave any residual unpriced on subscriptions before splitting across PRs.
-			WITH arraySum(m -> m.cost, models) AS recorded, if(recorded > cost, cost / recorded, 1) AS scale,
-				arrayFilter(m -> mapContains(multipliers, ifNull(m.model, '')), models) AS known
-			SELECT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
-				if(id = 0, repository, '') AS unresolved,
-				arrayJoin(pulls) AS pull_number, cost / length(pulls) AS share_usd, cost_complete AS complete,
-				if(empty(known), NULL, arraySum(m -> m.cost / multipliers[ifNull(m.model, '')], known) * scale / length(pulls)) AS share_sub,
-				cost_complete AND notEmpty(known) AND length(known) = length(models) AND cost - recorded <= 1e-9 AS sub_priced
-			FROM v_priced_sessions
-			WHERE role = 'advising' AND notEmpty(pulls)
-		)
-		GROUP BY id, unresolved, pull_number
-	), outcomes AS (
+	), advising AS (${prSpend("role = 'advising'")}), outcomes AS (
 		SELECT repository_id, repository, number, minOrNull(landed_at) AS landed, max(mature_7d) AS mature,
 			max(mature_7d AND escaped_7d) AS escaped FROM v_merge_outcomes GROUP BY repository_id, repository, number
 	)
 	SELECT p.repository AS repository, p.number AS number, p.title AS title,
 		if(position(p.repository,' ')=0,concat('https://github.com/',p.repository,'/pull/',toString(p.number)),NULL) AS pr_url,
-		coalesce(p.size,r.review_size) AS size, p.opened_at AS started_at, l.landed AS landed_at, l.mature AS mature_7d, l.escaped AS escaped_7d,
-		r.draws AS experiments, r.usd + a.usd AS review_cost, (r.priced AND (a.sessions = 0 OR a.priced)) AS review_complete,
+		coalesce(p.size,r.review_size) AS size, coalesce(r.review_started, p.opened_at) AS started_at, l.landed AS landed_at, l.mature AS mature_7d, l.escaped AS escaped_7d,
+		r.assignments AS experiments, r.usd + a.usd AS review_cost, (r.priced AND (a.sessions = 0 OR a.priced)) AS review_complete,
 		coalesce(r.sub + a.sub, r.sub, a.sub) AS sub_cost,
 		(r.sub_complete AND (a.sessions = 0 OR a.sub_complete)) AS sub_complete, r.n AS rounds, r.found AS findings, r.fixes AS fixed,
 		r.rejected AS refuted, r.settled AS settled, r.catches AS catches, r.shared_head AS shared, r.wrong AS wrong,
@@ -174,8 +177,13 @@ export function experimentQueries(tracked: readonly Experiment[]) {
 				// Recorded draws already incorporate review level upgrades beyond the PR body size.
 				const eligible = `size IN (${list(x.sizes)})`;
 				const recent = `${writer ? "quest IS NOT NULL" : "rounds>0"} AND ${eligible} AND started_at >= ${since(x)}`;
+				// Cohorts of one question split its sizes, so a PR resized since its draw belongs to the cohort it recorded,
+				// and one kept out of the question on purpose to none.
+				const settled = tracked
+					.filter((each) => each.question === x.question)
+					.map((each) => `experiments[${quote(each.id)}] IN (${list([...each.arms.map((a) => a.arm), EXCLUDED])})`);
 				// An ended experiment draws nothing, so only its recorded arms count.
-				const undrawn = x.end === undefined ? `${recent}, 'unknown', ''` : "''";
+				const undrawn = x.end === undefined ? `${recent} AND NOT (${settled.join(" OR ")}), 'unknown', ''` : "''";
 				return `(${id}, ${quote(x.surface)}, multiIf(${x.surface === "reviewer" ? "rounds>0" : "true"} AND experiments[${id}] IN (${list(x.arms.map((a) => a.arm))}), experiments[${id}], ${undrawn}), ${since(x)})`;
 			});
 	const writing = draws(true),
@@ -214,7 +222,7 @@ export function experimentQueries(tracked: readonly Experiment[]) {
 	sum(total_cost) / prs AS per_pr_usd, min(total_cost_complete)::Bool AS spend_usd_complete,
 	sumOrNull(sub_cost) / prs AS sub_per_pr_usd,
 	sumOrNullIf(sub_cost,landed_at IS NOT NULL) / nullIf(merged_prs,0) AS sub_mean_usd,
-	countIf((surface!='writer' OR landed_at IS NOT NULL) AND NOT sub_complete)=0 AS sub_usd_complete,
+	(countIf(NOT sub_complete)=0)::Bool AS sub_usd_complete,
 	sum(t.rounds) AS rounds, sum(t.findings)/prs AS findings_per_pr, sum(t.fixed) AS fixed_findings,
 	sum(total_cost)/nullIf(fixed_findings,0) AS per_fix_usd, sumOrNull(sub_cost)/nullIf(fixed_findings,0) AS sub_per_fix_usd,
 	100*fixed_findings/nullIf(sum(settled),0) AS fixed_pct, 100*sum(refuted)/nullIf(sum(settled),0) AS refuted_pct,

@@ -43,7 +43,7 @@ export type BreakerVerdict = (typeof BREAKER_VERDICTS)[number];
 export const WAIT_KINDS = ["gate-queue", "gate-run", "pull", "merge-queue", "person"] as const;
 type WaitKind = (typeof WAIT_KINDS)[number];
 
-const interval = s.object({ start: s.instant, end: s.instant });
+const interval = s.object({ start: s.stored, end: s.stored });
 
 /** A measured interval, with ISO 8601 UTC endpoints. */
 type SessionInterval = Infer<typeof interval>;
@@ -81,9 +81,9 @@ export type GatedRun = Infer<typeof gatedRun>;
 const shellCall = s.object({
 	/** The programs it ran, as `isCommandName` checks: no arguments. */
 	command,
-	start: s.instant,
+	start: s.stored,
 	/** When it returned, or for one the harness ran in the background, when it was first seen finished. */
-	end: s.instant,
+	end: s.stored,
 	/** The tool's reported exit status, only sent with host metrics consent. */
 	exit: s.optional(s.nullable(s.integer())),
 });
@@ -108,10 +108,10 @@ export const CATALOG_REVISION = /^[0-9a-f]{16}$/;
 const modelSpend = s.object({
 	model: s.nullable(s.text),
 	effort: s.nullable(s.text),
-	input: s.count,
-	cacheWrite: s.count,
-	cacheRead: s.count,
-	output: s.count,
+	input: s.whole,
+	cacheWrite: s.whole,
+	cacheRead: s.whole,
+	output: s.whole,
 	cost: s.count,
 	/** False when the cost is a lower bound: a request went unpriced or a transcript line was unreadable. */
 	complete: s.boolean,
@@ -191,7 +191,7 @@ const recordFields = s.object({
 	 * The PRs it worked on: its own, else its parent's, else, for a coordinator, every PR its sub-agents worked on.
 	 * Its cost counts equally toward each, so a PR's cost is the sum of each record's cost over its PR count.
 	 */
-	pulls: s.array(s.ordinal, { unique: (number) => number }),
+	pulls: s.array(s.pull, { unique: (number) => number }),
 	role: s.enum(ROLES),
 	models: s.array(modelSpend),
 	/** Digest of the token-max catalog and pricing rules used for this session. */
@@ -199,8 +199,8 @@ const recordFields = s.object({
 	cost: s.count,
 	complete: s.boolean,
 	/** Its first and last request, ISO 8601 UTC. */
-	start: s.instant,
-	end: s.instant,
+	start: s.stored,
+	end: s.stored,
 	/** Its timed waits, oldest first; null when they could not be read, as for a session on another host. */
 	waits: s.nullable(
 		s.array(
@@ -244,6 +244,9 @@ export type SessionRecord = Infer<typeof recordFields>;
 
 const record = s.refine(recordFields, (session, at) => {
 	s.ordered(session, at);
+	for (const kind of ["input", "cacheWrite", "cacheRead", "output"] as const)
+		if (!Number.isSafeInteger(session.models.reduce((sum, model) => sum + model[kind], 0)))
+			at.fail(`holds more ${kind} tokens than can be stored`, "models");
 	if ((session.breakerVerdict ?? null) !== null && session.role !== "breaking")
 		at.fail(`is set on role ${session.role}`, "breakerVerdict");
 });

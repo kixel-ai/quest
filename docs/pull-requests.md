@@ -30,6 +30,10 @@ The commands that wait on, read, plan, own, and land pull requests on GitHub, a 
 
 [`quest next --hosts`](pull-requests/next.md#choose-a-host) ranks the hosts that can take each dispatch.
 
+### Come back from afk
+
+[`quest next --back`](pull-requests/next.md#come-back-from-afk) lists the decisions and PRs to revisit.
+
 ## Hand a loop to a fresh session
 
 [`quest loop`](pull-requests/loop.md) keeps a coordinator's state for a compacted or fresh session.
@@ -45,6 +49,14 @@ The commands that wait on, read, plan, own, and land pull requests on GitHub, a 
 ## Own a pull request
 
 [`quest iterate`, `ready`, `merge`, and `release`](pull-requests/own.md) hold a PR for one session and land it.
+
+### Checkpoint unfinished work
+
+[`quest iterate --checkpoint`](pull-requests/own.md#checkpoint-unfinished-work) saves work and releases the hold.
+
+### Take over a contributor's PR
+
+[`quest takeover`](pull-requests/own.md#take-over-a-contributors-pr) continues a cleared PR on your own branch.
 
 ### Land without a pick
 

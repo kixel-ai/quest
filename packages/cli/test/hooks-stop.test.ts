@@ -184,8 +184,8 @@ test("a compaction asks only the coordinator that owns the loop to rotate, and t
 	writeFileSync(transcript, "");
 	const loop = { command: "/quest-yolo m0", delegates: [], decisions: [], picks: [], afk: null, retries: {} };
 	const base = { cwd, transcript_path: transcript };
-	const start = (session_id: string, source: string, extra: object = {}, packs = false) => {
-		const text = hook({ ...base, hook_event_name: "SessionStart", session_id, source, ...extra }, { env, packs });
+	const start = (session_id: string, source: string, extra: object = {}) => {
+		const text = hook({ ...base, hook_event_name: "SessionStart", session_id, source, ...extra }, { env });
 		return text === "" ? "" : (JSON.parse(text).hookSpecificOutput.additionalContext as string);
 	};
 	/** With null tasks, a harness that lists none, as Codex. */
@@ -201,10 +201,9 @@ test("a compaction asks only the coordinator that owns the loop to rotate, and t
 	const lead = { harness: "claude", session: "lead", pid: null };
 	await saveLoop(cwd, lead, loop);
 
-	// Only a compaction of the session itself counts, once however many hooks its start runs.
+	// Only a compaction of the session itself counts, not a subagent's.
 	expect(start("lead", "resume")).not.toContain("has compacted");
 	start("lead", "compact", { agent_id: "child" });
-	start("lead", "compact", {}, true);
 	expect(stop()).toBe("");
 	expect(start("lead", "compact")).toContain(compactedNotice(1));
 	expect(start("lead", "resume")).toContain(compactedNotice(1));

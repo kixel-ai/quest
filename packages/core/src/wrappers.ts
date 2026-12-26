@@ -41,10 +41,10 @@ export function shellScript(argv: string[]): string | undefined {
 	return flag < 0 ? undefined : argv[flag + 1];
 }
 
-/** The command after wrappers, with any wrapper options the caller collects. */
+/** The command after wrappers, with any wrapper options the caller collects; `quest` gets its arguments past the global options, then all of them. */
 export function unwrap(
 	argv: string[],
-	options: { env?: Set<string>; wrappers?: Set<string>; quest?(args: string[]): void } = {},
+	options: { env?: Set<string>; wrappers?: Set<string>; quest?(args: string[], all: string[]): void } = {},
 ): { argv: string[] } {
 	let rest = argv;
 	for (;;) {
@@ -88,7 +88,7 @@ export function unwrap(
 			rest = ["sh", "-c", args[at + 1]!];
 		} else if (name === "quest") {
 			const command = questCommand(args);
-			options.quest?.(command);
+			options.quest?.(command, args);
 			if (command[0] === "gate") {
 				const next = gateCommand(command.slice(1));
 				if (!next.length) break;
@@ -116,7 +116,7 @@ function nixCommand(args: string[], legacy: boolean): number {
 }
 
 /** The options of `quest gate` (and the global `--root`) that take a value. */
-const GATE_VALUES = ["--root", "--timeout"];
+const GATE_VALUES = ["--root", "--timeout", "--tail"];
 
 /** The first argument owned by the executable in `quest gate`, or null for its own `admit` and `status`. */
 export function gateBoundary(args: string[], index: number): number | null {

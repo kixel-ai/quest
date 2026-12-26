@@ -2,7 +2,7 @@
 -- a landed PR to its latest writing (implementing or iterating) session's, review rounds and settled finding outcomes to
 -- their run's, and spend to each session's. A blank or missing build, as older posts carry, reads as `unknown`. Counts
 -- add across repositories, so a reader derives rates from their sums. As in v_model_cells, a PR escaped within 7 days
--- when a breakage was found within 7 days of a landing at least 7 days old.
+-- when a breakage was found by 7 days after a landing at least 7 days old, landing no later than its `escapes_until`.
 CREATE OR REPLACE VIEW ui_rules_deltas AS
 WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
 	(SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders,
@@ -32,14 +32,14 @@ writers AS (
 		min(landed_at) AS landed_at
 	FROM v_landed GROUP BY id, unresolved, number
 ), bugs AS (
-	SELECT repository_id AS id, culprit AS number, groupArray(at) AS found
+	SELECT repository_id AS id, culprit AS number, groupArray((at, escapes_until)) AS found
 	FROM v_breakage_links WHERE culprit != 0
 	GROUP BY id, number
 ), merges AS (
 	SELECT l.id AS id, l.unresolved AS unresolved, any(l.shown) AS seen, build(w.version) AS version, count() AS merged,
 		countIf(l.landed_at <= now64(3) - INTERVAL 7 DAY) AS mature,
 		countIf(l.landed_at <= now64(3) - INTERVAL 7 DAY
-			AND arrayExists(t -> t BETWEEN l.landed_at AND l.landed_at + INTERVAL 7 DAY, b.found)) AS escapes
+			AND arrayExists(t -> t.1 <= l.landed_at + INTERVAL 7 DAY AND l.landed_at <= t.2, b.found)) AS escapes
 	FROM landed AS l
 	LEFT JOIN writers AS w ON w.id = l.id AND w.unresolved = l.unresolved AND w.number = l.number
 	LEFT JOIN bugs AS b ON b.id = l.id AND b.number = l.number
@@ -116,7 +116,7 @@ WITH
 		FROM v_review_runs GROUP BY id, unresolved, number
 	),
 	bugs AS (
-		SELECT repository_id, culprit, groupArray(at) AS times
+		SELECT repository_id, culprit, groupArray((at, escapes_until)) AS times
 		FROM v_breakage_links GROUP BY repository_id, culprit
 	),
 	if(l.repository_id = 0, l.repository, '') AS missing_name
@@ -133,7 +133,7 @@ SELECT l.repository_id AS repository_id, l.repository AS repository, l.number AS
 		if(r.accepted, '--accept', '')
 	]) AS reasons,
 	toBool(l.landed_at <= now64(3) - INTERVAL 7 DAY) AS mature_7d,
-	toBool(arrayExists(t -> t BETWEEN l.landed_at AND l.landed_at + INTERVAL 7 DAY, b.times)) AS escaped_7d
+	toBool(arrayExists(t -> t.1 <= l.landed_at + INTERVAL 7 DAY AND l.landed_at <= t.2, b.times)) AS escaped_7d
 FROM v_landed AS l
 LEFT JOIN pulls AS p FINAL ON (p.repository_id, if(p.repository_id = 0, p.repository, ''), p.number) = (l.repository_id, missing_name, l.number)
 LEFT JOIN picks AS m ON (m.repository_id, m.number) = (l.repository_id, l.number)
@@ -172,7 +172,7 @@ WITH
 	-- repositories separate as in worked. Only resolved IDs can have admitted breakages.
 	mature AS (
 		SELECT l.repository_id AS id, if(id = 0, l.repository, '') AS unresolved, l.number AS number,
-			true AS merged, countIf(b.culprit != 0 AND b.at BETWEEN l.landed_at AND l.landed_at + INTERVAL 7 DAY) > 0 AS escaped
+			true AS merged, countIf(b.culprit != 0 AND b.at <= l.landed_at + INTERVAL 7 DAY AND l.landed_at <= b.escapes_until) > 0 AS escaped
 		FROM v_landed AS l
 		LEFT JOIN v_breakage_links AS b ON b.repository_id = l.repository_id AND b.culprit = l.number
 		WHERE l.landed_at <= now64(3) - INTERVAL 7 DAY
@@ -290,8 +290,8 @@ landed AS (
 ),
 escapes AS (
 	SELECT l.id AS id, l.number AS number,
-		countIf(b.at BETWEEN l.landed_at AND l.landed_at + INTERVAL 7 DAY) > 0 AS escaped_7d,
-		countIf(b.at BETWEEN l.landed_at AND l.landed_at + INTERVAL 28 DAY) > 0 AS escaped_28d
+		countIf(b.at <= l.landed_at + INTERVAL 7 DAY AND l.landed_at <= b.escapes_until) > 0 AS escaped_7d,
+		countIf(b.at <= l.landed_at + INTERVAL 28 DAY AND l.landed_at <= b.escapes_until) > 0 AS escaped_28d
 	FROM landed AS l INNER JOIN v_breakage_links AS b ON b.repository_id = l.id AND b.culprit = l.number
 	WHERE l.id != 0
 	GROUP BY id, number

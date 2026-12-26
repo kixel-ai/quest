@@ -58,7 +58,7 @@ type Changes = Partial<Omit<TriageFacts, "files"> & Pick<LandFacts, "unreviewed"
 
 const triage = (given: Changes = {}, files = ["src/a.ts"]) =>
 	evaluatePr(
-		{ ...clean, stall: null, ...given, files, viewer: { login: "writer", push: true }, parking: null },
+		{ ...clean, stall: null, trivial: false, ...given, files, viewer: { login: "writer", push: true }, parking: null },
 		"triage",
 	);
 const enqueue = (given: Changes = {}, files = ["src/a.ts"], title = "feat: x") =>
@@ -206,8 +206,9 @@ test("only a review of its own diff or an unpicked landing guards a protected pa
 	const stale: Changes = { reviewRecord: { ...clean.reviewRecord, state: "stale", head: OLD } };
 	// Settled edits to one still land by a coordinator's pick, and any edit since the review takes another.
 	expect(triage({}, workflow).action).toBe("merge_candidate");
-	expect(codes(triage(stale, workflow))).toEqual(["stale_review"]);
-	expect(triage(stale)).toMatchObject({ action: "merge_candidate", judge: expect.arrayContaining(["trivial_edits"]) });
+	expect(codes(triage({ ...stale, trivial: true }, workflow))).toEqual(["stale_review"]);
+	expect(codes(triage(stale))).toEqual(["stale_review"]);
+	expect(triage({ ...stale, trivial: true })).toMatchObject({ action: "merge_candidate", blockers: [] });
 	for (const mode of ["manual_land", "auto_land", "queue_tick"] as const) {
 		expect(codes(land(mode, { unreviewed: "needs a review" }))).toEqual(["unreviewed"]);
 		expect(codes(land(mode, { uncleared: "has no pass" }))).toEqual(["security_pass"]);

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { reachBranch } from "../../review/routing";
 import { git } from "../../sys/git";
 import { queue } from "../../telemetry/queue";
-import { broken, questRoot } from "../rules";
+import { broken, questRoot, reachedRoot } from "../rules";
 import { delegationDenied, HOOK_COMMAND, home, isObject, keepStart } from "./shared";
 import type { HookDependencies, HookEntry, Json } from "./types";
 
@@ -92,8 +92,8 @@ interface AgyHookInput {
 }
 
 /**
- * What `quest hook --agy` prints for the Antigravity hook input in `text`, in a repository that uses Quest, and
- * otherwise nothing. PreToolUse gets a deny naming each rule the call breaks, as `hook` gives Claude Code and Codex.
+ * What `quest hook --agy` prints for the Antigravity hook input in `text`, in a repository that uses Quest or for
+ * a call reaching into one (see `reachedRoot`), and otherwise nothing. PreToolUse gets a deny naming each rule the call breaks, as `hook` gives Claude Code and Codex.
  * Antigravity runs a call whose hook fails, exits nonzero, or prints something other than JSON, so a PreToolUse
  * failure denies the call instead, naming why, as does any input that names no cwd. It also denies on an empty object
  * or decision, so nothing is printed to let a call through. SessionStart and Stop, which Antigravity lets go on
@@ -115,10 +115,15 @@ export function agyHook(text: string, env: NodeJS.ProcessEnv = process.env, flus
 		const reason = delegationDenied(value.cwd, args.Arguments, env);
 		return reason === null ? "" : JSON.stringify({ decision: "deny", reason });
 	}
+	const call = value.toolCall;
 	// Only a repository that uses Quest has its calls checked, or denied when they cannot be, and its sessions kept.
 	const root = questRoot(value.cwd);
-	if (root === null) return "";
-	if (value.hookEventName === "SessionStart" || value.hookEventName === "Stop") {
+	let reached: string | null = null;
+	if (root === null) {
+		if (value.hookEventName !== "PreToolUse" || typeof call?.name !== "string" || !isObject(call.args)) return "";
+		reached = reachedRoot({ tool: call.name, input: call.args }, value.cwd);
+		if (reached === null) return "";
+	} else if (value.hookEventName === "SessionStart" || value.hookEventName === "Stop") {
 		agyLifecycle(root, value as AgyHookInput & { cwd: string }, env, flush);
 		return "";
 	}
@@ -127,14 +132,13 @@ export function agyHook(text: string, env: NodeJS.ProcessEnv = process.env, flus
 			throw new Error(
 				`quest hook --agy handles only SessionStart, PreToolUse, and Stop, not ${String(value.hookEventName)}; run \`quest setup\` again to update your hooks`,
 			);
-		const call = value.toolCall;
 		if (typeof call?.name !== "string" || !isObject(call.args))
 			throw new Error("expected an Antigravity PreToolUse hook's JSON input with toolCall.name and toolCall.args");
 		const args = call.args;
 		const missing = (AGY_ARGUMENTS[call.name] ?? []).filter((key) => !key.split("|").some((k) => k in args));
 		if (missing.length > 0)
 			throw new Error(`${call.name} has no ${missing.join(" or ")} argument; upgrade Quest for this Antigravity`);
-		const rules = broken({ tool: call.name, input: args }, value.cwd);
+		const rules = broken({ tool: call.name, input: args }, value.cwd, reached);
 		return rules.length === 0 ? "" : JSON.stringify({ decision: "deny", reason: rules.join("\n") });
 	} catch (error) {
 		return agyDeny(error);

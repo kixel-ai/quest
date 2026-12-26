@@ -37,25 +37,25 @@ test("models ranks each role's list and rejects ended writer cohorts", async () 
 	const tree = Tree.baseline();
 	expect(await tree.run("models", "XS")).toEqual({
 		code: 0,
-		stdout: "claude\tclaude-opus-5-6\tlow\ncodex\tgpt-6.3-astra\tmedium\nagy\tgemini-4-neon\tmedium\n",
+		stdout: "codex\tgpt-6.3-astra\thigh\nclaude\tclaude-opus-5-6\tlow\nagy\tgemini-4-neon\tmedium\n",
 		stderr: "",
 	});
 	expect((await tree.run("models", "S")).stdout).toBe(
-		"claude\tclaude-opus-5-6\tmedium\ncodex\tgpt-6.3-astra\tmedium\nagy\tgemini-4-neon\tmedium\n",
+		"codex\tgpt-6.3-astra\thigh\nclaude\tclaude-opus-5-6\tmedium\nagy\tgemini-4-neon\tmedium\n",
 	);
 	expect(JSON.parse((await tree.run("models", "M", "--json")).stdout)).toEqual([
+		{ harness: "codex", model: "gpt-6.3-astra", effort: "high" },
 		{ harness: "claude", model: "claude-opus-5-6", effort: "medium" },
-		{ harness: "codex", model: "gpt-6.3-astra", effort: "medium" },
 		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
 	]);
 	expect(JSON.parse((await tree.run("models", "L", "--json")).stdout)).toEqual([
+		{ harness: "codex", model: "gpt-6.3-astra", effort: "xhigh" },
 		{ harness: "claude", model: "claude-opus-5-6", effort: "high" },
-		{ harness: "codex", model: "gpt-6.3-astra", effort: "high" },
 		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
 	]);
 	expect(JSON.parse((await tree.run("models", "XL", "--json")).stdout)).toEqual([
-		{ harness: "claude", model: "claude-opus-5-6", effort: "xhigh" },
 		{ harness: "codex", model: "gpt-6.3-astra", effort: "xhigh" },
+		{ harness: "claude", model: "claude-opus-5-6", effort: "xhigh" },
 		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
 	]);
 	expect((await tree.run("models", "XXL")).code).toBe(2);
@@ -76,7 +76,10 @@ test("models ranks each role's list and rejects ended writer cohorts", async () 
 		code: 2,
 		stderr: expect.stringContaining("cohort l-backup-writer has ended"),
 	});
-	expect((await arm("L", "B", "l-opus-effort-down")).stdout).toBe("claude\tclaude-opus-5-6\tmedium\n");
+	expect(await arm("L", "B", "l-opus-effort-down")).toMatchObject({
+		code: 2,
+		stderr: expect.stringContaining("cohort l-opus-effort-down has ended"),
+	});
 	expect(await tree.run("models", "S", "--arm", "B")).toMatchObject({
 		code: 2,
 		stderr: expect.stringContaining("together"),

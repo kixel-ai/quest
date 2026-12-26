@@ -2,6 +2,7 @@
 
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import type { Size } from "@kixel-ai/quest-core/doc";
+import * as experiments from "@kixel-ai/quest-core/experiments";
 import * as models from "../src/review/models";
 import { routeCommand, routeLine, routeOptions } from "../src/telemetry/route-command";
 import {
@@ -52,20 +53,37 @@ test("ready quests start with their models, leaving out claims and naming open P
 	expect(plan(facts({ docs, prefix: "app/", pulls: [nested] })).at(-1)).toMatchObject({ overlaps: [nested.sweep.url] });
 });
 
-test("each entry carries the command its session records, with the arm on the first alone", () => {
-	// A path the writer A/B draws into its control arm.
+test("each entry carries the command its session records, every one with the PR's arm", () => {
 	const docs = tree({ "c.md": "" });
 	const listed = models.WRITERS.S;
+	spyOn(models, "questWriters").mockReturnValue({ role: "code", arm: "B", cohort: "s-try", models: listed });
 	expect(starts(docs)[0]!.models.map(({ routeCommand }) => routeCommand)).toEqual(
 		listed.map(
-			(each, i) =>
-				`quest records route --size S --harness ${each.harness} --model ${each.model} --effort ${each.effort} --role implementing${i === 0 ? " --arm A --cohort s-opus-effort-down" : ""}`,
+			(each) =>
+				`quest records route --size S --harness ${each.harness} --model ${each.model} --effort ${each.effort} --role implementing --arm B --cohort s-try`,
 		),
 	);
-	spyOn(models, "questWriters").mockReturnValue({ role: "code", arm: "B", cohort: "s-try", models: listed });
-	const [first, ...rest] = starts(docs)[0]!.models.map(({ routeCommand }) => routeCommand);
-	expect(first).toEndWith(" --arm B --cohort s-try");
-	for (const command of rest) expect(command).not.toMatch(/--arm|--cohort/);
+});
+
+test("a start kept out of the writer A/B records the cohort it was kept out of on every entry", () => {
+	const cohort = experiments.ENDED_EXPERIMENTS.find(({ id }) => id === "s-opus-effort-down")! as experiments.Experiment<
+		"A" | "B"
+	>;
+	spyOn(experiments, "writerCohort").mockImplementation((size) => (size === "S" ? cohort : undefined));
+	const commands = (size: Size) =>
+		starts(tree({ "c.md": "\n## Role\n\n- advice\n" }, size))[0]!.models.map(({ routeCommand }) => routeCommand);
+	for (const command of commands("S")) {
+		expect(command).toEndWith(" --role implementing --excluded s-opus-effort-down");
+		const parsed = routeCommand().action(() => {});
+		parsed.parse(command.split(" ").slice(3), { from: "user" });
+		expect(routeOptions(parsed.opts(), parsed.opts().harness).routing).toMatchObject({
+			arm: null,
+			cohort: null,
+			experiments: { "s-opus-effort-down": "excluded" },
+		});
+	}
+	// No cohort enrolls XS.
+	for (const command of commands("XS")) expect(command).toEndWith(" --role implementing");
 });
 
 test("a routing command parses back to the decision it names", () => {
@@ -152,7 +170,7 @@ test("an iterate lists its size's models, a running arm's entry first with its c
 	expect(first).toBe(routeLine("XS", entry, { role: "iterating", arm: "B", cohort: "m-try" }));
 	expect(rest).toEqual(
 		models.WRITERS.XS.filter((each) => !models.sameEntry(each, entry)).map((each) =>
-			routeLine("XS", each, { role: "iterating" }),
+			routeLine("XS", each, { role: "iterating", arm: "B", cohort: "m-try" }),
 		),
 	);
 	expect(iterate(conflict)).toMatchObject({ arm: null, cohort: null });

@@ -5,7 +5,8 @@ SELECT repository_id, repository, base, at, entries, length(entries) AS depth,
 	dateDiff('millisecond', arrayReduce('minOrNull', entries.testing_since), now64(3)) AS longest_build_ms
 FROM queue_snapshots FINAL
 WHERE at >= now64(3) - INTERVAL 7 DAY
-COMMENT 'Live queues including empty polls, expiring after one week without a refresh';
+	AND repository_id NOT IN (SELECT repository_id FROM v_archived_repositories)
+COMMENT 'Live queues of unarchived repositories including empty polls, expiring after one week without a refresh';
 
 CREATE OR REPLACE VIEW ui_queue AS
 WITH (SELECT aliases FROM v_alias_lookup) AS aliases,

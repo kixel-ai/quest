@@ -2,7 +2,7 @@ import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { type HoldUpload, parseHolds } from "@kixel-ai/quest-protocol/ingest/holds";
 import type { Sender } from "../auth";
 import { CLOCK_SKEW, type Ingest } from "../endpoint";
-import { instant, type Rows } from "../rows";
+import type { Rows } from "../rows";
 
 export const { path } = INGEST.holds;
 
@@ -23,8 +23,8 @@ function holds(upload: HoldUpload, { person, host }: Sender): Rows {
 			repository_id: upload.repositoryId,
 			person,
 			host,
-			at: instant(at, "a hold's time"),
-			gone_at: goneAt === null ? null : instant(goneAt, "a hold's gone time"),
+			at,
+			gone_at: goneAt,
 		})),
 	};
 }

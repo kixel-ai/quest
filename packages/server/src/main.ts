@@ -24,6 +24,8 @@
 //   host_gate_runs, cache_savings, workflow_jobs, workflow_runs) this deployment never receives; `/api/health` and
 //   the dashboard report them disabled, and a disabled queue_snapshots never degrades it. queue_snapshots is
 //   disabled without a QUEST_QUEUE_SENDER, since only a queue sender may post one
+// - QUEST_META_REPOS: comma-separated owner/repo names whose spend the dashboard counts as tooling meta-work rather
+//   than product work; unset, it shows no such bucket
 // - HOST, PORT: where to listen (default 127.0.0.1:8080)
 
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
@@ -32,6 +34,7 @@ import { dashboard } from "../dashboards/server";
 import { access, type Verify } from "./access";
 import type { IngestConfig } from "./admission";
 import { ingestTokens, queueSenders, tokenDigests } from "./auth";
+import { breakageSync } from "./breakages";
 import { lookups } from "./culprits";
 import {
 	disabledStreams,
@@ -70,6 +73,8 @@ interface Config {
 	ingest: IngestConfig;
 	/** Cloudflare Access verifier. Without it there is no dashboard. */
 	verifyAccess?: Verify;
+	/** Repositories whose spend the dashboard counts as tooling meta-work, from {@link repositoryNames}. */
+	metaRepos?: string[];
 }
 
 const notFound = () => new Response("not found\n", { status: 404 });
@@ -81,7 +86,9 @@ export function routes(config: Config) {
 		staleMinutes: STALE_MINUTES,
 		redelivery: () => ({ status: "unconfigured" }),
 	};
-	const site = config.verifyAccess && dashboard(config.verifyAccess, config.query.readonly, health);
+	const site =
+		config.verifyAccess &&
+		dashboard(config.verifyAccess, { db: config.query.readonly, health, metaRepos: config.metaRepos });
 	return {
 		fetch: async (request: Request): Promise<Response> => {
 			const path = new URL(request.url).pathname;
@@ -106,6 +113,18 @@ export function owners(list: string): string[] {
 	return names;
 }
 
+/** Parse a comma-separated list of `owner/repo` names, lowercased. */
+export function repositoryNames(list: string): string[] {
+	const names = list
+		.split(",")
+		.map((name) => name.trim().toLowerCase())
+		.filter((name) => name !== "");
+	for (const name of names)
+		if (!/^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/.test(name))
+			throw new Error(`${name} is not an owner/repo repository name`);
+	return names;
+}
+
 if (import.meta.main) {
 	const url = process.env.CLICKHOUSE_URL || "http://127.0.0.1:8123";
 	const admin: Connection = {
@@ -122,6 +141,7 @@ if (import.meta.main) {
 	const taskCacheTokens =
 		taskCacheTokenList === undefined ? undefined : tokenDigests(taskCacheTokenList, taskCacheTokenSetting);
 	const oidcOwners = owners(process.env.QUEST_OIDC_OWNERS ?? "");
+	const metaRepos = repositoryNames(process.env.QUEST_META_REPOS ?? "");
 	const expected = expectedHosts(process.env.QUEST_EXPECTED_HOSTS ?? "");
 	const staleSetting = process.env.QUEST_HEARTBEAT_STALE_MINUTES || undefined;
 	const stale = staleSetting === undefined ? STALE_MINUTES : staleMinutes(staleSetting);
@@ -149,9 +169,10 @@ if (import.meta.main) {
 			)
 		: null;
 	const culprits = gh ? lookups(db, gh.pull) : null;
+	const breakages = culprits && breakageSync(db, () => void culprits.schedule());
 	const redelivery: Recovery | null = gh ? recovery(gh.app) : null;
 	const webhook: Webhook | undefined =
-		gh && repositories && culprits
+		gh && repositories && culprits && breakages
 			? {
 					secret: required("GITHUB_WEBHOOK_SECRET"),
 					db,
@@ -159,6 +180,7 @@ if (import.meta.main) {
 					resolve: gh.resolve,
 					tagCommit: gh.tagCommit,
 					culprits: () => void culprits.schedule(),
+					breakages: () => void breakages.schedule(),
 					onRef: refEvents(db, gh.tip, async (repository, sha, at, id) =>
 						snapshot(db, repository, sha, at, await gh.token(id)),
 					),
@@ -175,6 +197,7 @@ if (import.meta.main) {
 		maxRequestBodySize: Math.max(WEBHOOK_LIMIT, ...Object.values(INGEST).map((e) => e.limit)),
 		...routes({
 			verifyAccess,
+			metaRepos,
 			webhook,
 			health: {
 				expectedHosts: expected,
@@ -192,6 +215,7 @@ if (import.meta.main) {
 				canPush: gh?.canPush,
 				readToken: gh?.readToken,
 				queueSenders: senders,
+				landed: () => void breakages?.schedule(),
 				tokens,
 				taskCacheTokens,
 				oidc: oidcOwners.length === 0 ? null : { verify: verifier(), owners: oidcOwners },
@@ -199,7 +223,7 @@ if (import.meta.main) {
 			},
 		}),
 	});
-	const loops = [redelivery, repositories, culprits].filter((loop) => loop !== null);
+	const loops = [redelivery, repositories, culprits, breakages].filter((loop) => loop !== null);
 	for (const loop of loops) loop.start();
 	const signals = ["SIGTERM", "SIGINT"] as const;
 	const exit = async () => {

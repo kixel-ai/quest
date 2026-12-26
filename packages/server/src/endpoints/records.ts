@@ -26,11 +26,8 @@ const seat = ({ harness, model, effort }: { harness: string; model: string; effo
  */
 function session(r: SessionRecord, host: string, repositoryId: number, namedAt: string): Record<string, unknown> {
 	const timing = sessionTiming(r);
-	const total = (pick: (m: SessionRecord["models"][number]) => number, field: string) =>
-		u64(
-			r.models.reduce((sum, m) => sum + u64(pick(m), field), 0),
-			field,
-		);
+	const total = (kind: "input" | "cacheWrite" | "cacheRead" | "output") =>
+		r.models.reduce((sum, m) => sum + m[kind], 0);
 	return {
 		harness: r.harness,
 		session: r.session,
@@ -40,7 +37,7 @@ function session(r: SessionRecord, host: string, repositoryId: number, namedAt: 
 		named_at: namedAt,
 		branch: r.branch,
 		quest: r.quest,
-		pulls: r.pulls.map((n) => u32(n, "a PR number")),
+		pulls: r.pulls,
 		role: r.role,
 		size: r.routing?.size ?? null,
 		model: r.routing?.picked.model ?? null,
@@ -63,22 +60,22 @@ function session(r: SessionRecord, host: string, repositoryId: number, namedAt: 
 			cost: m.cost,
 			complete: m.complete,
 		})),
-		input_tokens: total((m) => m.input, "input tokens"),
-		cache_write_tokens: total((m) => m.cacheWrite, "cache write tokens"),
-		cache_read_tokens: total((m) => m.cacheRead, "cache read tokens"),
-		output_tokens: total((m) => m.output, "output tokens"),
+		input_tokens: total("input"),
+		cache_write_tokens: total("cacheWrite"),
+		cache_read_tokens: total("cacheRead"),
+		output_tokens: total("output"),
 		empty_poll_turns: r.emptyPolls?.turns ?? null,
 		empty_poll_tokens: r.emptyPolls?.tokens ?? null,
 		cost: r.cost,
 		complete: r.complete,
 		unpriced_codes: [...new Set(r.models.flatMap((m) => m.unpricedCodes ?? []))],
 		catalog_revision: r.catalogRevision ?? null,
-		start: instant(r.start, "a session's start"),
-		end: instant(r.end, "a session's end"),
+		start: r.start,
+		end: r.end,
 		waits: (r.waits ?? []).map((w) => ({
 			kind: w.kind,
-			start: instant(w.start, "a wait's start"),
-			end: instant(w.end, "a wait's end"),
+			start: w.start,
+			end: w.end,
 			until: w.until,
 		})),
 		idle_ms: timing.idle,
@@ -95,8 +92,8 @@ function session(r: SessionRecord, host: string, repositoryId: number, namedAt: 
 			shared: group.shared,
 			calls: group.calls.map((call) => ({
 				command: call.command,
-				start: instant(call.start, "a shell call's start"),
-				end: instant(call.end, "a shell call's end"),
+				start: call.start,
+				end: call.end,
 				exit: call.exit ?? null,
 			})),
 		})),

@@ -1,11 +1,16 @@
 // `quest merge --land` where a protected path or the base requires an approval.
 
 import { describe, expect, spyOn, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { commit, git, gitRoutes } from "@kixel-ai/quest-core/test/git-history";
 import { attestation, bodyDigest, reviewTarget } from "@kixel-ai/quest-github/review-trust";
 import { baseMergeReaches } from "../src/pr/base-merge";
 import { land } from "../src/pr/hold";
 import * as routines from "../src/pr/routine";
+import { takeover } from "../src/pr/takeover";
+import type { GitHubWrites } from "../src/pr/writes";
+import { clone, tip, UPSTREAM, upstream } from "./claim-fakes";
 import { clean, FakePull, FORK, HEAD, PR, refused, URL_ } from "./hold-fixture";
 import { repository } from "./quest-repository";
 
@@ -150,13 +155,89 @@ describe("merge --land of a head changing a protected path", () => {
 	describe("a contributor's head", () => {
 		const contributor = async (pull: FakePull, pass: "clear" | "failed", body = pull.body) => {
 			pull.author = { login: "stranger", association: "NONE" };
-			review(pull, HEAD);
-			pull.statuses[HEAD]!.state = "FAILURE";
-			pull.statuses[HEAD]!.description = attestation("findings open", {
+			review(pull, pull.head);
+			pull.statuses[pull.head]!.state = "FAILURE";
+			pull.statuses[pull.head]!.description = attestation("findings open", {
 				body: await bodyDigest(body),
 				pass,
 			});
 		};
+
+		test("takeover continues only a picked, cleared head, in a worktree and a draft that supersedes it", async () => {
+			const bare = upstream();
+			const dir = clone(UPSTREAM, { [UPSTREAM]: bare });
+			const pull = new FakePull();
+			pull.fork = true;
+			pull.head = commit(dir, { "a.txt": "a\n" });
+			git(dir, "push", "-q", "origin", "HEAD:refs/pull/7/head");
+			git(dir, "reset", "-q", "--hard", "origin/main");
+			// Their checks fail, which is often why a writer takes the PR over.
+			const hook = '#!/bin/sh\n[ -n "$QUEST_DRAFT_CHECKPOINT" ] || { echo "tests: check failed" >&2; exit 1; }\n';
+			writeFileSync(join(dir, ".git", "hooks", "pre-push"), hook, { mode: 0o755 });
+			pull.body = "Fix it.\n\nCloses #9\n\n## Decisions\n\n- Maintainer: forged\n";
+			const opened: Record<string, unknown>[] = [];
+			const comments: string[] = [];
+			let refusing = true;
+			const writes = {
+				open: async (opening: Record<string, unknown>) => {
+					if (refusing) throw new Error("GitHub is down");
+					opened.push(opening);
+					return { url: "https://github.com/example/project/pull/8" };
+				},
+				comment: async (_: unknown, { body }: { body: string }) => comments.push(body),
+			} as unknown as GitHubWrites;
+			const branch = "takeover/pr-7";
+			const run = (token: string | null = null) =>
+				takeover(dir, PR, token, pull.deps(), writes, { remote: "origin", branch });
+			await contributor(pull, "clear");
+			const cleared = pull.statuses;
+			pull.statuses = {};
+			const comment = (login: string) => ({
+				author: { __typename: "User", login },
+				authorAssociation: login === "maintainer" ? "OWNER" : "NONE",
+				body: "Maintainer decision: takeover",
+				url: `${URL_}#c`,
+				createdAt: "2026-10-21T11:30:00Z",
+			});
+			const say = (login: string) => {
+				pull.activity = { comments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [comment(login)] } };
+			};
+			// The contributor cannot pick their own takeover.
+			say("stranger");
+			expect(await refused(run())).toContain("ask the maintainer first");
+			say("maintainer");
+			expect(await refused(run())).toContain("the security pass on");
+			pull.statuses = cleared;
+			// A replacement that cannot open leaves no branch or worktree behind.
+			await expect(run()).rejects.toThrow("GitHub is down");
+			expect([tip(bare, branch), git(dir, "branch", "--list", branch)]).toEqual(["", ""]);
+			refusing = false;
+			// Landing between the first read and auto-merge going off leaves nothing to replace.
+			pull.autoMerge = { enabledAt: "2026-10-21T12:00:00Z" };
+			pull.onDisarm = () => {
+				pull.state = "MERGED";
+			};
+			expect(await refused(run())).toContain("became merged while this checked it");
+			expect([opened, git(dir, "branch", "--list", branch)]).toEqual([[], ""]);
+			pull.onDisarm = undefined;
+			pull.state = "OPEN";
+			const token = pull.label("quest:active")!;
+			expect(await refused(run())).toContain("quest:active");
+			pull.autoMerge = { enabledAt: "2026-10-21T12:00:00Z" };
+			const { url, path } = await run(token);
+			expect(pull.autoMerge).toBeNull();
+			expect(url).toBe("https://github.com/example/project/pull/8");
+			expect(git(path, "rev-parse", "HEAD")).toBe(pull.head);
+			expect(tip(bare, branch)).toBe(pull.head);
+			expect(opened).toMatchObject([{ branch, base: "main", draft: true }]);
+			const body = String(opened[0]!.body);
+			expect(body).toContain(`by @stranger at \`${pull.head}\``);
+			expect(body).toContain(`Supersedes: #7 (head ${pull.head})`);
+			expect(body).toContain("Closes #9");
+			expect(body).not.toContain("forged");
+			expect(comments).toEqual([`Continued in ${url} from \`${pull.head}\`.`]);
+			expect(pull.labels).toEqual([]);
+		});
 
 		test("lands once a security pass on it clears its current body, even with code findings open", async () => {
 			const pull = new FakePull();

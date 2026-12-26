@@ -1,6 +1,6 @@
 // The calls `quest hook` denies or rewrites before a tool runs.
 
-import { afterEach, expect, mock, test } from "bun:test";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -10,7 +10,8 @@ import { CLAUDE_HOOKS } from "../src/quest/hooks/claude";
 import { CODEX_HOOKS } from "../src/quest/hooks/codex";
 import { hook } from "../src/quest/hooks/dispatch";
 import { RULES, USER_ASKED } from "../src/quest/rules";
-import { initRepository } from "./fixture";
+import * as sysGit from "../src/sys/git";
+import { initRepository, onTestEnd } from "./fixture";
 import { agyInput, checkout, sampled } from "./hooks-fixture";
 
 afterEach(() => {
@@ -328,6 +329,86 @@ test("Antigravity's PreToolUse denies exactly what Claude Code's does, naming th
 	// The list exercises both outcomes.
 	expect(denied).toBeGreaterThan(4);
 	expect(denied).toBeLessThan(commands.length);
+});
+
+test("PreToolUse checks a command that reaches into a Quest repository from outside one, in every harness", () => {
+	const quest = checkout(`${REFERENCE_LINE}\n`).replaceAll("\\", "/");
+	const other = checkout(null).replaceAll("\\", "/");
+	const cwd = checkout(null);
+	const env = sampled().env;
+	const savedHome = process.env.HOME;
+	onTestEnd(async () => {
+		if (savedHome === undefined) delete process.env.HOME;
+		else process.env.HOME = savedHome;
+	});
+	process.env.HOME = dirname(quest);
+	const spawned = spyOn(sysGit, "git");
+	const denials = (command: string, args: Record<string, unknown> = {}) => {
+		const call = { hook_event_name: "PreToolUse", cwd, session_id: "s1", tool_name: "Bash", tool_input: { command } };
+		const agy = agyHook(agyInput(cwd, "run_command", { CommandLine: command, ...args }), env);
+		return {
+			claude: hook(call, { env }).includes('"deny"'),
+			codex: hook(call, { env, codex: true }).includes('"deny"'),
+			agy: agy !== "" && agyDenial(agy) !== "",
+		};
+	};
+	const all = (denied: boolean) => ({ claude: denied, codex: denied, agy: denied });
+	for (const command of [
+		`git -C ${quest} rebase main`,
+		`git -C ${dirname(quest)} -C deep rebase main`,
+		`cd ${quest} && git rebase main`,
+		`cd -P "${quest}" && git status && git rebase main`,
+		`cd ${dirname(quest)} && cd deep && git rebase main`,
+		`cd ${quest} && (cd ${other} && ls); git rebase main`,
+		"cd ~/deep && git rebase main",
+		"cd && git rebase main",
+		`bash -c "cd ${quest} && git rebase main"`,
+		`cd ${quest} && bash -c "git rebase main"`,
+		`cd ${quest} && gh run view 1 --job 2 --log`,
+		`cd ${quest} && quest gate pkill node`,
+		`quest --root ${quest} check && pkill node`,
+		`quest --root=${quest} check && pkill node`,
+		...(process.platform === "win32"
+			? [`cd ${quest.replace(/^([a-z]):/i, (_, drive: string) => `/${drive.toLowerCase()}`)} && git rebase main`]
+			: []),
+	])
+		expect([command, denials(command)]).toEqual([command, all(true)]);
+	for (const command of [
+		"git rebase main",
+		`git -C ${other} rebase main`,
+		`cd ${other} && git push --force origin a`,
+		`quest --root ${other} check && pkill node`,
+		"cd $repo && git rebase main",
+		// Nothing here runs git, gh, or quest.
+		`cd ${quest} && pkill node`,
+		`cd ${quest} && git status`,
+		`echo "git -C ${quest}"; git rebase main`,
+	])
+		expect([command, denials(command)]).toEqual([command, all(false)]);
+	// Antigravity's call can start in a directory of its own.
+	expect(denials("git rebase main", { Cwd: quest })).toEqual({ claude: false, codex: false, agy: true });
+	expect(spawned).not.toHaveBeenCalled();
+});
+
+test("PreToolUse judges a push from outside a Quest repository by the default branch of the one it reaches", () => {
+	const quest = initRepository();
+	writeFileSync(join(quest, "AGENTS.md"), `${REFERENCE_LINE}\n`);
+	execFileSync("git", ["-C", quest, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"]);
+	const cwd = checkout(null);
+	const at = quest.replaceAll("\\", "/");
+	for (const [branch, denied] of [
+		["trunk", true],
+		["topic", false],
+	] as const)
+		for (const enter of [`cd ${at} && git commit -am x`, `cd -P ${at}`, `cd ${at}`]) {
+			const command = `${enter} && git push origin HEAD:refs/heads/${branch}`;
+			const call = { hook_event_name: "PreToolUse", cwd, session_id: "s1", tool_name: "Bash", tool_input: { command } };
+			expect([command, hook(call, sampled()).includes('"deny"')]).toEqual([command, denied]);
+			expect([command, agyHook(agyInput(cwd, "run_command", { CommandLine: command })) !== ""]).toEqual([
+				command,
+				denied,
+			]);
+		}
 });
 
 test("Antigravity's PreToolUse checks its question dialogs", () => {

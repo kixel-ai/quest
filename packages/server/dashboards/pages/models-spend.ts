@@ -1,4 +1,5 @@
 import { PR_SPEND_ACTIVE_MINUTES } from "../../src/health";
+import { efficiency } from "./efficiency";
 import { projectNames, readerLimit, today, trends } from "./shared";
 
 const prices = `SELECT repository r, day x,sum(spend) a, sumOrNull(sub_spend) c,
@@ -45,6 +46,7 @@ LIMIT 12`;
 
 export const modelsSpend = {
 	pulse: trends(false),
+	efficiency: efficiency(30),
 	shifts: `SELECT model m,day x,sum(spend) a,sumOrNull(sub_spend) c
     FROM ui_spend
     WHERE days=30 AND day>=${today}-14 AND day<${today}

@@ -449,6 +449,15 @@ const instant: Schema<string> = {
 	json: () => ({ type: "string", format: "date-time" }),
 };
 
+/** The first and last instants a ClickHouse DateTime64 column holds, epoch ms. */
+export const DATETIME64 = [Date.parse("1900-01-01T00:00:00Z"), Date.parse("2299-12-31T23:59:59.999Z")] as const;
+
+/** An instant a DateTime64 column holds. */
+const stored: Schema<string> = refine(instant, (value, at) => {
+	const ms = Date.parse(value);
+	if (ms < DATETIME64[0] || ms > DATETIME64[1]) at.fail("is out of range");
+});
+
 /** An instant at most `age` ms before the parse's `now` and `skew` ms after it. */
 const recent = (age: number, skew: number): Schema<string> =>
 	refine(instant, (value, at) => {
@@ -516,6 +525,7 @@ export const s = {
 	score,
 	roundId,
 	instant,
+	stored,
 	recent,
 	line,
 	trimmed,

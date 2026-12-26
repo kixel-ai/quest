@@ -199,12 +199,14 @@ export interface SuperviseOptions {
 	unit?: string;
 	/** The caller's deadline in milliseconds, past which systemd ends the scope even if this process was killed. */
 	timeout?: number;
+	/** An open file that takes the command's stdout and stderr instead of the caller's. */
+	output?: number;
 	/** How many milliseconds what outlives a Ctrl-C has to finish. */
 	grace?: number;
 }
 
 /**
- * Run a command with inherited streams and resolve with its exit status once everything it started has stopped.
+ * Run a command with inherited streams, unless `output` takes them, and resolve with its exit status once everything it started has stopped.
  *
  * On POSIX the command leads a session of its own, so a terminal's signals reach only Quest, which delivers each
  * exactly once, to every group of that session: a nested gate in it passes the signal on to its own. After a signal,
@@ -220,9 +222,9 @@ export async function supervise(
 	command: string[],
 	env: NodeJS.ProcessEnv,
 	cancel: Cancellation,
-	{ nested = false, unit, timeout, grace = CANCEL_GRACE }: SuperviseOptions = {},
+	{ nested = false, unit, timeout, output, grace = CANCEL_GRACE }: SuperviseOptions = {},
 ): Promise<number> {
-	if (process.platform === "win32") return job(command, env, cancel);
+	if (process.platform === "win32") return job(command, env, cancel, output);
 	const enclosing = env[SCOPE] && basename(env[SCOPE]);
 	const scope = ["systemd-run", "--user", "--scope", "--quiet", "--collect", `--unit=${basename(unit ?? "")}`].concat(
 		["--slice=background.slice", "--property=CPUWeight=100", "--property=KillSignal=SIGKILL"],
@@ -235,7 +237,7 @@ export async function supervise(
 	const [file, ...args] = [...(unit ? scope : []), "nice", "-n", niceness, "--", ...command];
 	const child = spawn(file!, args, {
 		env: unit ? { ...env, [SCOPE]: unit } : env,
-		stdio: "inherit",
+		stdio: ["inherit", output ?? "inherit", output ?? "inherit"],
 		detached: true,
 	});
 	let ended = "never reported a status";
@@ -281,9 +283,14 @@ export async function supervise(
  * Run the command under a stub in a Windows Job Object, which stops every descendant once the stub exits (see job.ts).
  * A console's Ctrl-C reaches every process on it, so only Quest's own cancellation, such as a deadline, ends the stub.
  */
-export async function job(command: string[], env: NodeJS.ProcessEnv, cancel: Cancellation): Promise<number> {
+export async function job(
+	command: string[],
+	env: NodeJS.ProcessEnv,
+	cancel: Cancellation,
+	output?: number,
+): Promise<number> {
 	const [[file, ...args], stub] = stubbed(command, env);
-	const child = spawn(file!, args, { env: stub, stdio: "inherit" });
+	const child = spawn(file!, args, { env: stub, stdio: ["inherit", output ?? "inherit", output ?? "inherit"] });
 	const unfollow = follow(
 		cancel,
 		() => void (typeof cancel.signal.reason === "string" || child.kill()),

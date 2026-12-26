@@ -21,16 +21,21 @@ import {
 	string,
 } from "@kixel-ai/quest-github/client";
 import { LAND_CHECK, QUEUE_CHECK, type Reason } from "@kixel-ai/quest-github/land";
+import { pathProtected } from "@kixel-ai/quest-github/review-trust";
+import { readSignals } from "@kixel-ai/quest-github/signals";
+import type { QueueEvent } from "@kixel-ai/quest-protocol/queue";
 import {
 	BACK_SYNC,
 	BOT,
 	baseRemote,
 	type CandidateCheck,
+	carriedFrom,
 	causedByRefusal,
 	type Ejection,
 	type Entry,
 	eject,
 	ejection,
+	failedReview,
 	isHeld,
 	type LandMethod,
 	MergeWorktree,
@@ -42,6 +47,7 @@ import {
 	resolveQueue,
 	SETTLE_RETRIES,
 	unclearedPick,
+	unresolved,
 	type Waiting,
 } from "./land";
 import { alertBody } from "./land-alerts";
@@ -57,6 +63,7 @@ import {
 	readRemoval,
 	removalPath,
 	requeuedHeads,
+	unreviewedHead,
 } from "./land-recovery";
 import { closeSuperseded, type Superseding } from "./land-supersede";
 import {
@@ -120,6 +127,11 @@ export interface OwnQueue extends Recovery {
 	pruned?: boolean;
 	/** Each unbuilt pick's `arming head base` this process last checked, so it checks and logs once for each. */
 	triaged?: Map<number, string>;
+	/**
+	 * Whether each queued pick's head, at `base head`, changes a protected path, which those two commits fix, and whether
+	 * a review covered it when this process last asked, so an idle pass asks GitHub nothing.
+	 */
+	reviewed?: Map<number, { key: string; protects: boolean; covered: boolean }>;
 	/** Unresolved candidate-check warnings emitted on the last pass, so unchanged misconfigurations log once. */
 	warnedChecks?: Set<string>;
 }
@@ -215,6 +227,8 @@ interface QueueState {
 	drop?: Drop;
 	/** Landed PRs whose `Supersedes:` lines are still to act on. */
 	superseding?: Superseding[];
+	/** Landings kixel.quest has not taken yet, to post again on later passes. */
+	unreported?: QueueEvent[];
 }
 
 /** What a PR's queue check shows. */
@@ -439,15 +453,17 @@ class Queue {
 	}
 
 	save(): void {
-		const { active, drop, suspects, superseding = [] } = this.data;
+		const { active, drop, suspects, superseding = [], unreported = [] } = this.data;
 		const path = statePath(this.queue.state);
-		if (active || drop || suspects.length > 0 || superseding.length > 0) save(path, this.data, true);
+		if (active || drop || suspects.length > 0 || superseding.length > 0 || unreported.length > 0)
+			save(path, this.data, true);
 		else for (const file of [path, `${path}.prev`]) rmSync(file, { force: true });
 	}
 
 	/**
 	 * Show `view` on PR `number`'s head `head`, writing only a change, and a new check run once one completed. Queue events
-	 * name `candidate`, the head the queue tested, which a landing's move of the PR's branch replaces as its head.
+	 * name `candidate`, the head the queue tested, which an ejected PR's branch may have left. {@link settle} reports a
+	 * landing itself, to keep it until it is delivered.
 	 */
 	async show(number: number, head: string, view: View, candidate = head): Promise<void> {
 		const shown = this.shown[number];
@@ -494,14 +510,8 @@ class Queue {
 			...(view.url ? { url: view.url } : {}),
 		};
 		save(shownPath(this.queue.state), this.shown);
-		const state =
-			view.status === "queued"
-				? "queued"
-				: view.status === "in_progress"
-					? "testing"
-					: view.conclusion === "success"
-						? "landed"
-						: "dropped";
+		if (view.conclusion === "success") return;
+		const state = view.status === "queued" ? "queued" : view.status === "in_progress" ? "testing" : "dropped";
 		this.queue.report?.(
 			number,
 			candidate,
@@ -974,11 +984,17 @@ class Queue {
 	 * fast-forward the base to the tested tip in one leased push, so every member lands, as exactly the tested tree, or
 	 * none does. A member that no longer stands gives the candidate up at no cost to the rest.
 	 */
-	async land(): Promise<void> {
+	async land(resolvesThreads: boolean): Promise<void> {
 		const active = this.data.active!;
-		// Actions may wait for quota. Revalidate the picks after that wait, before moving any head.
-		for (const member of active.members)
-			if (!(await this.standsAt(member, member.entry.approved))) return this.giveUp(member.entry);
+		// Actions may wait for quota. Revalidate the picks after that wait, before moving any head, their reviews included:
+		// the commit a head moves to has none, so the verdict on the tested head carries to it.
+		for (const member of active.members) {
+			const [stands, unreviewed] = await Promise.all([
+				this.standsAt(member, member.entry.approved, resolvesThreads),
+				this.unreviewed(member.entry, active.base, true),
+			]);
+			if (!stands || unreviewed !== null) return this.giveUp(member.entry);
+		}
 		active.landing = { settled: [], heads: [] };
 		this.save();
 		for (const member of active.members) if (!(await this.moveHead(member))) return this.giveUp(member.entry);
@@ -990,7 +1006,8 @@ class Queue {
 		// Then revalidate them all again just before it, as one may have been closed or pushed to while the heads moved.
 		for (const member of active.members) {
 			const moved = active.landing.heads.find((head) => head.number === member.entry.number);
-			if (!(await this.standsAt(member, moved?.to ?? member.entry.approved))) return this.giveUp(member.entry);
+			if (!(await this.standsAt(member, moved?.to ?? member.entry.approved, resolvesThreads)))
+				return this.giveUp(member.entry);
 		}
 		const { root, read, token } = this.queue;
 		const touches = touchesWorkflows(root, active.base, active.tip);
@@ -1017,11 +1034,16 @@ class Queue {
 		await this.settle();
 	}
 
-	/** Whether GitHub shows open PR `entry` at the head the landing moved it to, once it catches up on the push. */
+	/**
+	 * Whether GitHub shows open PR `entry` at the head the landing moved it to, once it catches up on the push: its
+	 * commit list too, which can lag the head and without which its signals cannot be read.
+	 */
 	async shows(entry: Entry, head: string): Promise<boolean> {
 		for (let attempt = 0; ; attempt++) {
 			const pull = await readPull(this.github, entry.id);
-			if (pull.state !== "OPEN" || string(pull.headRefOid) !== entry.approved) return string(pull.headRefOid) === head;
+			const shown = string(pull.headRefOid);
+			if (pull.state !== "OPEN" || ![entry.approved, head].includes(shown)) return shown === head;
+			if (shown === head && object(object(array(object(pull.commits).nodes)[0]).commit).oid === head) return true;
 			if (attempt >= SETTLE_RETRIES) return false;
 			await this.github.pause(500 * 2 ** attempt);
 		}
@@ -1029,23 +1051,43 @@ class Queue {
 
 	/**
 	 * Whether `member` may still land with GitHub showing its PR at `head`: open, armed by the same request, with no
-	 * changes requested, unheld, cleared, linking the issues its commit closes, and, landing as a merge commit in a
-	 * squash queue, still from the sync branch it was built from.
+	 * changes requested, no failed review, unanswered signal, or, when the base `resolvesThreads`, unresolved thread,
+	 * unheld, cleared, linking the issues its commit closes, and, landing as a merge commit in a squash queue, still from
+	 * the sync branch it was built from.
 	 */
-	async standsAt({ entry, closes, method }: Member, head: string): Promise<boolean> {
+	async standsAt({ entry, closes, method }: Member, head: string, resolvesThreads: boolean): Promise<boolean> {
 		const pull = await readPull(this.github, entry.id);
 		const request = pull.autoMergeRequest == null ? null : object(pull.autoMergeRequest);
-		return (
-			pull.state === "OPEN" &&
-			request !== null &&
-			string(request.enabledAt) === entry.enabledAt &&
-			string(pull.headRefOid) === head &&
-			pickBlockers(pull).length === 0 &&
-			(method === this.queue.method || (!isFork(pull, this.name) && pull.headRefName === entry.branch)) &&
+		if (
+			pull.state !== "OPEN" ||
+			request === null ||
+			string(request.enabledAt) !== entry.enabledAt ||
+			string(pull.headRefOid) !== head ||
+			pickBlockers(pull, { unreviewed: failedReview(pull, entry.approved) }).length > 0 ||
+			(method !== this.queue.method && (isFork(pull, this.name) || pull.headRefName !== entry.branch))
+		)
+			return false;
+		// A moved head's own commit is newer than any comment it left unanswered, so it carries the pick's.
+		const carried = carriedFrom(
+			head,
+			entry.approved,
+			entry.enabledAt,
+			carriedBy(this.queue.state, entry.number, entry.approved),
+		);
+		const [held, threads, uncleared, closing] = await Promise.all([
+			readSignals(this.github, this.repository, [entry.number], carried && new Map([[entry.number, carried]])),
+			resolvesThreads ? unresolved(this.github, entry.id) : 0,
 			// The PR body may have changed since this pass's check, and a contributor's lands only as its pass read it.
-			pickBlockers(pull, { uncleared: await this.uncleared(entry) }).length === 0 &&
+			this.uncleared(entry),
+			this.closing(entry),
+		]);
+		const read = held.get(entry.number)!;
+		return (
+			read.head === head &&
+			threads === 0 &&
+			pickBlockers(pull, { signals: read.signals, uncleared }).length === 0 &&
 			// The issues it closes are in its commit, so a change since gives the candidate up for one that names them.
-			(await this.closing(entry)).join("\n") === closes.join("\n")
+			closing.join("\n") === closes.join("\n")
 		);
 	}
 
@@ -1262,21 +1304,21 @@ class Queue {
 			if (landing.settled.includes(number)) continue;
 			const moved = landing.heads.some((head) => head.number === number);
 			const head = await this.settleMember(member, moved);
-			await this.show(
-				number,
-				head,
-				{
-					status: "completed",
-					conclusion: "success",
-					title: "Landed",
-					summary: `The queue landed this pull request as ${member.commit}.`,
-				},
-				member.entry.head,
-			);
+			await this.show(number, head, {
+				status: "completed",
+				conclusion: "success",
+				title: "Landed",
+				summary: `The queue landed this pull request as ${member.commit}.`,
+			});
 			landing.settled.push(number);
+			// Kept by the save that settles the member, so a restart neither loses nor repeats it. It names the head the
+			// queue tested, which a landing's move of the PR's branch replaces.
+			const event = this.queue.report?.landed(number, member.entry.head, member.commit);
+			if (event) this.data.unreported = [...(this.data.unreported ?? []), event];
 			this.save();
 			this.lines.push(`landed ${number} ${member.commit}`);
 		}
+		this.deliverLandings();
 
 		const landed = new Set(active.members.map(({ entry }) => entry.number));
 		this.data.suspects = this.data.suspects.filter((suspect) => !landed.has(suspect.number));
@@ -1290,6 +1332,16 @@ class Queue {
 		await this.closeSuperseded();
 		this.settled = true;
 		await this.abandon();
+	}
+
+	/** Post the landings kixel.quest has not taken, forgetting those it has, or all once no server is configured. */
+	deliverLandings(): void {
+		const { unreported } = this.data;
+		if (!unreported) return;
+		const left = this.queue.report?.deliver(unreported) ?? [];
+		if (left.length === unreported.length) return;
+		this.data.unreported = left.length > 0 ? left : undefined;
+		this.save();
 	}
 
 	/** Close what landed PRs supersede, keeping those to try again on a later pass. It never throws for one. */
@@ -1399,6 +1451,30 @@ class Queue {
 		return unclearedPick(this.github, this.repository, this.base, entry);
 	}
 
+	/**
+	 * Why `entry`'s pinned head on commit `base` changes a protected path without a passing review, as
+	 * {@link unreviewedHead} says; null when it may land. A review that covered it holds until a landing asks `again`.
+	 */
+	async unreviewed({ number, approved }: Entry, base: string, again = false): Promise<string | null> {
+		this.queue.reviewed ??= new Map();
+		const { reviewed, root, state, read } = this.queue;
+		const key = `${base} ${approved}`;
+		const pr = { ...this.repository, number, base: this.base };
+		let known = reviewed.get(number);
+		if (known?.key !== key) {
+			const protects = (await pathProtected(this.github, { ...pr, base }, approved)) !== null;
+			known = { key, protects, covered: false };
+			reviewed.set(number, known);
+		}
+		if (!known.protects || (known.covered && !again)) return null;
+		// A regeneration is proven by replaying it, which needs the head here, before any candidate fetched it.
+		if (tryGit(root, ["cat-file", "-e", `${approved}^{commit}`]).status !== 0)
+			await read(root, ["fetch", "--quiet", "--no-tags", this.remote, approved]);
+		const why = await unreviewedHead(this.github, pr, approved, state, root);
+		known.covered = why === null;
+		return why;
+	}
+
 	/** Where the active candidate's required checks stand on its tip, and the runs on the candidate branch. */
 	async status(required: RequiredCheck[]) {
 		const commit = this.data.active!.tip;
@@ -1457,6 +1533,7 @@ export async function ownPass(
 	if (cache) cache.app = app;
 	const own = new Queue(repository, base, queue, deps, app);
 	const { state } = queue;
+	own.deliverLandings();
 	let again = false;
 	let probeDigest: string | undefined;
 	if (own.data.drop) {
@@ -1499,6 +1576,8 @@ export async function ownPass(
 			`${own.name}'s ${base} requires no check besides ${LAND_CHECK}, so the queue has no build result to wait for`,
 		);
 	for (const item of plan.eject) await own.disarm(plan, item);
+	for (const number of queue.reviewed?.keys() ?? [])
+		if (!plan.queue.some((entry) => entry.number === number)) queue.reviewed!.delete(number);
 	const held = new Set<number>();
 	for (const entry of plan.queue) {
 		if (own.ended.has(entry.number)) continue;
@@ -1509,10 +1588,20 @@ export async function ownPass(
 		}
 		const fork = queue.refuseForks && isFork(pull, own.name);
 		const caused = fork ? null : causedByRefusal(pull);
+		const failed = fork || caused !== null ? null : failedReview(pull, entry.approved);
 		// A contributor's head builds on the runner, so it waits for a security pass of it and its PR body as they are now.
-		const uncleared = fork || caused !== null ? null : await own.uncleared(entry);
-		let reason: Reason = fork ? "fork_head" : caused !== null ? "caused_by" : "security_pass";
-		let detail = fork ? "fork pull requests cannot use the private runner" : (caused ?? uncleared);
+		const refused = fork || caused !== null || failed !== null;
+		const uncleared = refused ? null : await own.uncleared(entry);
+		// Judging a regeneration may fetch and replay the head, so an uncleared one is refused first.
+		const unreviewed = refused || uncleared !== null ? failed : await own.unreviewed(entry, plan.base.sha);
+		let reason: Reason = fork
+			? "fork_head"
+			: caused !== null
+				? "caused_by"
+				: unreviewed !== null
+					? "unreviewed"
+					: "security_pass";
+		let detail = fork ? "fork pull requests cannot use the private runner" : (caused ?? unreviewed ?? uncleared);
 		if (detail === null) {
 			const sync = await own.sync(plan, entry, pull);
 			if (sync === true) own.syncs.add(entry.number);
@@ -1627,7 +1716,7 @@ export async function ownPass(
 						await own.show(entry.number, entry.head, building(base, active, bisecting, waits, url));
 				}
 			} else {
-				await own.land();
+				await own.land(plan.resolvesThreads);
 				again = true;
 			}
 		}
@@ -1771,6 +1860,7 @@ export async function leaveOwnQueue(
 	const github = new GitHub(deps);
 	const app = account(string(object((await github.graphql("query { viewer { login } }", {})).viewer).login));
 	const own = new Queue(repository, base, queue, deps, app);
+	own.deliverLandings();
 	if (own.data.drop) await own.finishDrop();
 	if (own.data.active?.landing) await own.resume();
 	if (own.data.active) await own.abandon();
@@ -1779,6 +1869,6 @@ export async function leaveOwnQueue(
 	own.save();
 	await own.leave(new Set(), `${base} lands through GitHub's merge queue now.`);
 	rmSync(shownPath(queue.state), { force: true });
-	// What its landings supersede outlasts the queue, until each is closed or given up.
-	return own.data.superseding?.length ? own.lines : [...own.lines, "left the own queue"];
+	// What its landings supersede or have yet to report outlasts the queue, until each is done or given up.
+	return own.data.superseding?.length || own.data.unreported ? own.lines : [...own.lines, "left the own queue"];
 }

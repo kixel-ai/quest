@@ -1211,6 +1211,7 @@ const PULL_MUTATIONS: Record<string, { fields: string; landed(pull: ObjectValue)
 		fields: "autoMergeRequest { enabledAt }",
 		landed: (pull) => pull.autoMergeRequest === null,
 	},
+	convertPullRequestToDraft: { fields: "isDraft", landed: (pull) => pull.isDraft === true },
 	markPullRequestReadyForReview: { fields: "isDraft", landed: (pull) => pull.isDraft === false },
 };
 

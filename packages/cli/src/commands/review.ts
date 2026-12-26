@@ -40,6 +40,9 @@ export function registerReview(cli: Cli): void {
 				"each finding, then checks those and what changed, skipping the second reviewer while the " +
 				"diff touches no file it has not read, unless the PR is a contributor's or changes " +
 				"workflows, actions, or CODEOWNERS. High and medium findings hold the head; notes do not.\n\n" +
+				"--if-needed first asks whether a round is due. None is when a review with nothing open or flagged " +
+				"counts on the pushed head, or when a writer's PR that touches no workflow or action has since gained only " +
+				"documentation, or comments that leave its compiled code as it was.\n\n" +
 				"The last line names your next step:\n" +
 				"  next respond   Fix or refute the findings, then run again with --responses\n" +
 				"  next escalate  Rounds stopped converging: ask the maintainer before another\n" +
@@ -76,6 +79,12 @@ export function registerReview(cli: Cli): void {
 		)
 		.option("--responses <file>", "The author's responses to the last round's findings; - reads stdin")
 		.option("--new", "Start a new review session instead of resuming the branch's")
+		.addOption(
+			new Option(
+				"--if-needed",
+				"Run no round when a review counts on the pushed head, or only trivial edits follow one",
+			).conflicts(["new", "responses", "accept"]),
+		)
 		.option(
 			"--branch <name>",
 			"Branch whose review session to continue, instead of the checked-out one or its upstream",
@@ -107,6 +116,7 @@ export function registerReview(cli: Cli): void {
 				size?: Size;
 				responses?: string;
 				new?: boolean;
+				ifNeeded?: boolean;
 				accept?: string;
 				json?: boolean;
 			}) => {
@@ -133,7 +143,11 @@ export function registerReview(cli: Cli): void {
 					return;
 				}
 				const { OWN_REVIEW, runsFromCheckout, runsFromHead } = await import("../ci/own-build");
-				const { runOutput } = await import("../review/output");
+				const { readSnapshots } = await import("@kixel-ai/quest-github/hold");
+				const { failedSince } = await import("@kixel-ai/quest-github/review-trust");
+				const { pullRequestStatuses } = await import("@kixel-ai/quest-github/status");
+				const { covered } = await import("../review/covered");
+				const { runOutput, coveredOutput } = await import("../review/output");
 				const { queueReview } = await import("../review/queue");
 				const { pullMerged, pullModels, pullOn, recordRounds, requirePosting, reviewAuthor, selectPull } = await import(
 					"../review/record"
@@ -142,7 +156,7 @@ export function registerReview(cli: Cli): void {
 				const { review } = await import("../review/review");
 				const { reviewedPull } = await import("../telemetry/pr-state");
 				const { queue } = await import("../telemetry/queue");
-				const { claimDependencies } = await forge();
+				const { claimDependencies, readDeps } = await forge();
 				const accept = options.accept?.replace(/\s+/g, " ").trim();
 				if (accept === "") throw new UsageError("--accept needs the maintainer's reason");
 				// Accepting judges the rounds already run on the head, so it takes nothing that would run or reset one.
@@ -180,6 +194,21 @@ export function registerReview(cli: Cli): void {
 					const selected =
 						options.pr === undefined ? undefined : await selectPull(root(), options.pr, options.base, deps);
 					const github = { ...deps, selected };
+					if (options.ifNeeded) {
+						const named = ({ repository, number }: { repository: string; number: number }) => {
+							const [owner, repo] = repository.split("/") as [string, string];
+							return { owner, repo, number };
+						};
+						const why = await covered(
+							root(),
+							options,
+							github,
+							async (pull) => (await pullRequestStatuses([named(pull)], await readDeps(named(pull))))[0]!,
+							async (pull, reviewed) => failedSince(await deps.reader(named(pull)), named(pull), reviewed),
+							async (pull) => (await readSnapshots(await deps.reader(named(pull)), [named(pull)]))[0]!.body,
+						);
+						if (why !== null) return { covered: why };
+					}
 					// Decided once, before the round: a PR's own build never records its own review, whatever it finds.
 					const own =
 						runsFromCheckout(root(), out.entry) || (selected !== undefined && runsFromHead(selected.head, out.entry));
@@ -218,7 +247,14 @@ export function registerReview(cli: Cli): void {
 					return { reviewed, own, github };
 				};
 				outcome.pending = run().then(
-					async ({ reviewed, own, github }) => {
+					async (ran) => {
+						if ("covered" in ran) {
+							const next = `next done: no round ran, since ${ran.covered}`;
+							if (options.json) printJson(coveredOutput, { covered: ran.covered!, next });
+							else print(next);
+							return 0;
+						}
+						const { reviewed, own, github } = ran;
 						const { rounds, tallies, skipped } = reviewed;
 						// The rounds are saved in their sessions either way, so their report prints before a failed record.
 						let record: Recorded | undefined;

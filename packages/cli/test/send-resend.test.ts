@@ -397,8 +397,10 @@ test("a remembered session is forgotten once its transcript is gone or unlisted,
 	await sendPass(next.deps);
 	expect(pending(env)).toHaveLength(1);
 	expect(remembered(env)).toEqual(["s2", "unlisted"]);
-	// token-max no longer lists it, as once its transcript is pruned: it is dropped without a notice.
+	// token-max no longer lists it, as once its transcript is pruned: its second pass drops it without a notice.
 	const resend = sender(env, 200, [s2], () => {}, pulls);
+	await sendPass(resend.deps);
+	expect([pending(env).length, remembered(env)]).toEqual([1, ["s2", "unlisted"]]);
 	await sendPass(resend.deps);
 	expect(resend.uploads).toEqual([]);
 	expect(pending(env)).toEqual([]);

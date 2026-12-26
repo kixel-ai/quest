@@ -170,8 +170,8 @@ export async function regenerate(
 		for (let at = 0; at + 1 < changed.length; at += 2) {
 			const [from, to] = changed[at]!.slice(1).split(" ");
 			const path = changed[at + 1]!;
-
-			if (!isGenerated(pass.generated, path) || from === "160000" || to === "160000")
+			// The pass publishes only files, or their deletion: a symlink could make a later reader follow it anywhere.
+			if (!isGenerated(pass.generated, path) || from === "160000" || !["000000", "100644", "100755"].includes(to!))
 				throw new GenerateRefusal(`unexpected generated change at ${path}`, output);
 		}
 		const head = git(root, ["commit-tree", tree, ...pass.parents.flatMap((parent) => ["-p", parent])], {

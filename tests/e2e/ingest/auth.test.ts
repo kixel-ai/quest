@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { ingestTokens } from "@kixel-ai/quest-server/auth";
-import { owners } from "@kixel-ai/quest-server/main";
+import { owners, repositoryNames } from "@kixel-ai/quest-server/main";
 import { ciPost, ciRun, DOTTED_TOKEN, digest, ingestServer, QUERY_TOKEN, QUEST_ID, record, TOKEN } from "./server";
 
 const server = ingestServer();
@@ -32,7 +32,7 @@ test("refuses missing or wrong tokens, other methods, malformed or oversized bod
 		}),
 	).toBe(400);
 	expect(await status(INGEST.quota.path, "x".repeat(INGEST.quota.limit + 1))).toBe(413);
-	// Each parser takes these, but no column could hold them.
+	// No column could hold these.
 	expect(
 		await status(INGEST.records.path, {
 			repositoryId: QUEST_ID,
@@ -69,4 +69,8 @@ test("ingest token lists name each holder by GitHub login, user ID, and host", (
 	expect(() => ingestTokens(`alice:7@laptop=${hex},bob:8@ci=${hex}`)).toThrow(/digest/);
 	expect(owners(" Kixel-AI, moq-dev ")).toEqual(["kixel-ai", "moq-dev"]);
 	expect(() => owners("not/an-owner")).toThrow(/owner/);
+	expect(repositoryNames("")).toEqual([]);
+	expect(repositoryNames(" Org/Tool.kit, org/other_repo ,")).toEqual(["org/tool.kit", "org/other_repo"]);
+	for (const list of ["org", "org/", "/repo", "org/a/b", "org/ok,org/it's", "https://github.com/org/repo"])
+		expect(() => repositoryNames(list), list).toThrow(/is not an owner\/repo/);
 });

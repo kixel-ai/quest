@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { branchQuest, claimBranch } from "@kixel-ai/quest-core/doc";
-import { afkUnsure, causedBy, handBackWaits, recordedSize } from "@kixel-ai/quest-core/pr-body";
+import { afkUnsure, handBackWaits, recordedSize } from "@kixel-ai/quest-core/pr-body";
 import { type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
 import { boundedBytes, text } from "@kixel-ai/quest-protocol/http";
 import { budgeted, type Connection, insert } from "./clickhouse";
@@ -23,10 +23,12 @@ export interface Webhook {
 	/** Which repository GitHub serves a name as, to check a transferred repository's former name. */
 	resolve: Resolve;
 	/**
-	 * Look up, after the delivery is answered, each merged fix's culprit ClickHouse holds no merged PR of, which a merged
+	 * Look up, after the delivery is answered, each merged fix's culprit ClickHouse holds no merged PR of, which a landed
 	 * fix or new name or membership evidence may have admitted.
 	 */
 	culprits: () => void;
+	/** Record, after the delivery is answered, the breakages of a fix a closed PR's delivery shows landed. */
+	breakages: () => void;
 }
 
 /** The PR row used by both the initial seed and signed updates, in the repository with ID `repositoryId`. */
@@ -102,44 +104,10 @@ async function pullEvent(db: Connection, payload: ObjectValue, event: string, de
 			actor: object(payload.sender).login,
 			review_state: String(review?.state ?? "").toLowerCase(),
 			at: review?.submitted_at ?? row.updated_at,
+			closed_body: action === "closed" ? row.body : null,
 		},
 	]);
 	await insert(db, "pulls", [row]);
-	if (event !== "pull_request" || payload.action !== "closed" || row.state !== "merged") return;
-	const seen = new Set<string>();
-	const lines = causedBy(row.body).filter((line) => {
-		if (line.repository === repository && line.culprit === row.number) return false;
-		const key = JSON.stringify([line.repository, line.incident ?? line.culprit]);
-		if (seen.has(key)) return false;
-		seen.add(key);
-		return true;
-	});
-	if (lines.length === 0) return;
-	// Each line is this fix's own report, sender 0; v_breakages folds it with every other report of its breakage. Only
-	// the fix's own repository comes with its ID; v_breakage_references resolves another's name as of the merge.
-	const own = (name: string | undefined) => (name === repository ? signed.id : 0);
-	await insert(
-		db,
-		"breakage_reports",
-		lines.map((line) => ({
-			repository: line.repository,
-			repository_id: own(line.repository),
-			incident: line.incident ?? "",
-			sender: 0,
-			fix_repository: repository,
-			fix_repository_id: signed.id,
-			fix: row.number,
-			culprit: line.culprit,
-			found: line.found,
-			reviewer: line.reviewer,
-			severity: line.severity,
-			replaces_repository: line.replaces?.repository ?? null,
-			replaces_repository_id: own(line.replaces?.repository),
-			replaces: line.replaces?.number ?? null,
-			at: row.opened_at,
-			named_at: row.merged_at,
-		})),
-	);
 }
 
 function optionalString(value: unknown) {
@@ -238,6 +206,7 @@ async function apply(headers: Headers, bytes: Uint8Array, config: Webhook): Prom
 		else {
 			await pullEvent(config.db, payload, event, delivery);
 			config.culprits();
+			if (event === "pull_request" && payload.action === "closed") config.breakages();
 		}
 	} else if (event === "issues") {
 		await issueEvent(config.db, object(JSON.parse(new TextDecoder().decode(bytes))));

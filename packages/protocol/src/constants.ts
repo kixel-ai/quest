@@ -7,6 +7,8 @@ export const storedSize = (value: unknown): unknown => (value === "XXS" ? "XS" :
 /** A writer A/B arm: A runs the size's own first writer, B the alternative. */
 export const ARMS = ["A", "B"] as const;
 export type Arm = (typeof ARMS)[number];
+/** The assignment a session records for an experiment it was kept out of on purpose, which no arm may be named. */
+export const EXCLUDED = "excluded";
 /** A reviewing seat's role: the rung's pick, the shadow one effort away that gates nothing, or a multi-seat rung's second or third. */
 export const SEATS = ["pick", "shadow", "second", "third"] as const;
 export type SeatRole = (typeof SEATS)[number];

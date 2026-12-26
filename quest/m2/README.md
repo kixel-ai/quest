@@ -2,7 +2,7 @@
 
 ## Goal
 
-Feed production dashboards into ClickHouse's measurement loop, fold cached full nightlies directly into the `main` merge queue, and land long-horizon cross-repo integrations (`kixel.ai` mesh review and the `moq-dev/moq` legacy Nix cache alias).
+Feed production dashboards into ClickHouse's measurement loop and land long-horizon cross-repo integrations (`kixel.ai` mesh review and the `moq-dev/moq` legacy Nix cache alias).
 
 ## Plan
 

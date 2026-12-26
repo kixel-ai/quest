@@ -3,12 +3,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { enqueue } from "@kixel-ai/quest-cli/pr/land";
 import { tempDir } from "@kixel-ai/quest-cli/test/fixture";
 import { GitHub } from "@kixel-ai/quest-github/client";
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
+import { parseQueue, type QueueEvent } from "@kixel-ai/quest-protocol/queue";
 import { databaseId, type Pull } from "@kixel-ai/quest-test-support/github";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { queueReporter } from "../src/land-events";
@@ -91,6 +92,7 @@ describe("the watcher's own queue", () => {
 		const candidates: string[] = [];
 		const snapshots: string[][] = [];
 		const warnings: string[] = [];
+		let posts = 0;
 		queue.report = queueReporter(
 			"upstream/project",
 			async () => 7,
@@ -110,8 +112,13 @@ describe("the watcher's own queue", () => {
 						);
 						return Response.json({});
 					}
-					events.push(event.state);
-					candidates.push(`${event.number} ${event.state} ${event.candidate}`);
+					posts++;
+					// A landing posts again on each pass until the server takes it.
+					const key = `${event.number} ${event.state} ${event.candidate}`;
+					if (event.state !== "landed" || !candidates.includes(key)) {
+						events.push(event.state);
+						candidates.push(key);
+					}
 					throw new Error("offline");
 				}) as typeof fetch,
 			},
@@ -157,10 +164,52 @@ describe("the watcher's own queue", () => {
 		expect(events).toEqual(["testing", "queued", "landed", "testing", "landed"]);
 		// Two landed by moving its branch to the landed commit, a new head, but its events name the head it was tested at.
 		expect(candidates.slice(-2)).toEqual([`2 testing ${twoHead}`, `2 landed ${twoHead}`]);
-		expect(warnings.length).toBe(events.length);
+		expect(posts).toBeGreaterThan(events.length);
+		expect(warnings.length).toBe(posts);
 		expect(snapshots[0]).toEqual(["1 testing", "2 queued"]);
 		expect(snapshots.at(-1)).toEqual([]);
 		expect(git(forge.origin, "show", "main:one.txt", "main:two.txt")).toBe("1\n2");
+	});
+
+	test("a landing the server never took survives a restart with its commit, and leaves the state once it is taken", async () => {
+		const { forge, queue, pass } = queueSetup();
+		const path = join(queue.state, "queue.json");
+		const taken: QueueEvent[] = [];
+		let status = 503;
+		// A new reporter, as a restarted daemon has, remembers nothing of the last one's posts.
+		const restart = () => {
+			queue.report = queueReporter(
+				"upstream/project",
+				async () => 7,
+				"main",
+				{ QUEST_INGEST_URL: "https://ingest.example", QUEST_INGEST_TOKEN: "host" },
+				{
+					now: Date.now,
+					warn: () => {},
+					fetch: (async (_input, init) => {
+						const { events } = parseQueue(JSON.parse(String(init?.body)));
+						if (status === 200) taken.push(...events.filter((event) => event.state === "landed"));
+						return new Response(null, { status });
+					}) as typeof fetch,
+				},
+			);
+		};
+		restart();
+		const one = forge.pull("One", { "one.txt": "1\n" });
+		const tested = one.head;
+		await pass();
+		const commit = queued(forge)!;
+		report(forge, "SUCCESS");
+		expect(await pass()).toEqual(["landed 1"]);
+		await pass();
+		const kept = JSON.parse(readFileSync(path, "utf8")).unreported;
+		expect(kept).toMatchObject([{ number: 1, candidate: tested, commit, state: "landed" }]);
+		restart();
+		status = 200;
+		await pass();
+		await pass();
+		expect(taken).toEqual(kept);
+		expect(existsSync(path)).toBe(false);
 	});
 
 	test("lands merge commits with --method merge", async () => {

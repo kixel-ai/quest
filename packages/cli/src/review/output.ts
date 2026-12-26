@@ -30,5 +30,8 @@ export const runOutput = s.object({
 	next: s.string(),
 });
 
-/** What `quest review --json` prints: a run, or under `--reviewers` the readiness of each. */
-export const reviewOutput = s.union(runOutput, reviewersOutput);
+/** What `--if-needed` prints when no round runs: why the head is covered, and the next step. */
+export const coveredOutput = s.object({ covered: s.string(), next: s.string() });
+
+/** A review, its existing coverage, or the readiness of each reviewer. */
+export const reviewOutput = s.union(runOutput, coveredOutput, reviewersOutput);

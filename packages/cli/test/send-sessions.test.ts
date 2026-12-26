@@ -297,7 +297,7 @@ test("a session `quest review` queued is sent on the PR it recorded on, as the r
 	expect(pins.find((p) => p.session === "cls")?.reviewed?.pull).toBe("https://github.com/acme/proj/pull/8");
 });
 
-test("a session token-max no longer lists is dropped and said, without holding back the rest", async () => {
+test("a session token-max no longer lists is dropped and said by its second pass, without holding back the rest", async () => {
 	const env = home();
 	const root = checkout();
 	queue(stopped(root), env);
@@ -305,6 +305,8 @@ test("a session token-max no longer lists is dropped and said, without holding b
 	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
 	expect(await sendPass(deps)).toEqual([{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, refused: false }]);
 	expect(parseUpload(uploads[0]!.body).records.map((r) => r.session)).toEqual(["s1"]);
+	expect(pending(env)).toHaveLength(1);
+	expect(await sendPass(deps)).toEqual([]);
 	expect(pending(env)).toEqual([]);
 	expect(queue(stopped(root), env).notices).toEqual([
 		expect.stringContaining("lists no claude session gone on this host, so its record was dropped"),

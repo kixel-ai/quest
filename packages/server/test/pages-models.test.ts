@@ -1,9 +1,10 @@
 // The models pages.
 
 import { expect, test } from "bun:test";
-import { insert } from "../src/shared/clickhouse";
+import { dashboard } from "../dashboards/server";
+import { insert, rows } from "../src/shared/clickhouse";
 import { admit, breakage, DAY, iso, pull, session } from "./seed";
-import { clock, db, get, servePages } from "./site";
+import { clock, db, get, META_REPO, servePages } from "./site";
 
 servePages();
 
@@ -76,6 +77,113 @@ test("Quality counts a repository's escapes and merges by week, and Spend its mo
 	expect(shifts.reduce((total, row) => total + Number(row.a), 0)).toBe(70_000);
 	// The fix's cost splits evenly between the two PRs it repaired.
 	expect(spend.costs).toContainEqual(expect.objectContaining({ r: repository, n: 1, a: 30_000, f: 20_000, c: 50_000 }));
+});
+
+type Efficiency = Record<string, number> & { x: string; has_meta: boolean };
+
+test("efficiency splits every day's spend into disjoint buckets that sum to its total", async () => {
+	const repository = "efficiency/product";
+	await admit(db, repository, META_REPO);
+	const start = iso(Date.now() - 2 * DAY);
+	const at = start.slice(0, 10);
+	const read = async () => {
+		clock.at += 60_000;
+		return (await get("/dashboard/models/spend")).data.efficiency as Efficiency[];
+	};
+	const on = (rows: Efficiency[]) => rows.find(({ x }) => x === at)!;
+	const before = on(await read());
+	await insert(db, "pulls", [
+		...[1, 2].map((number) => pull({ repository, number })),
+		pull({ repository: META_REPO, number: 1 }),
+	]);
+	await insert(db, "breakage_reports", [
+		breakage({ repository, fix_repository: repository, culprit: 1, fix: 2 }),
+		breakage({ repository: META_REPO, fix_repository: META_REPO, culprit: 2, fix: 1 }),
+	]);
+	const model = (name: string, cost: number) => ({
+		model: name,
+		effort: "high",
+		input: 0,
+		cache_write: 0,
+		cache_read: 0,
+		output: 0,
+		cost,
+		complete: true,
+	});
+	// claude-opus-5-6 is worth $66.07 of API value per subscription dollar.
+	const spent = (name: string, cost: number, fields: object) =>
+		session({
+			repository,
+			session: `efficiency-${name}`,
+			start,
+			cost,
+			models: [model("claude-opus-5-6", cost)],
+			...fields,
+		});
+	await insert(db, "sessions", [
+		spent("build", 66.07, { pulls: [1] }),
+		// Half of this session's spend went to the fix.
+		spent("both", 132.14, { pulls: [1, 2] }),
+		spent("fix-review", 66.07, { pulls: [2], role: "reviewing" }),
+		spent("review", 66.07, { pulls: [1], role: "reviewing" }),
+		spent("chat", 66.07, { role: "interactive" }),
+		spent("meta", 66.07, { repository: META_REPO, pulls: [5] }),
+		spent("meta-fix", 66.07, { repository: META_REPO, pulls: [1] }),
+		// The models' costs exceed the session's, which caps them.
+		spent("capped", 66.07, { models: [model("claude-opus-5-6", 132.14)] }),
+		spent("unmapped", 10, { models: [model("no-subscription", 10)] }),
+	]);
+	const days = await read();
+	expect(days).toHaveLength(30);
+	const after = on(days);
+	const buckets = ["build", "overhead", "fix", "meta"];
+	const added = (key: string) => after[key]! - before[key]!;
+	for (const [bucket, dollars, extra] of [
+		["build", 3, 10],
+		["overhead", 2, 0],
+		["fix", 2, 0],
+		["meta", 2, 0],
+	] as const) {
+		expect(added(bucket), bucket).toBeCloseTo(dollars * 66.07 + extra, 4);
+		expect(added(`sub_${bucket}`), bucket).toBeCloseTo(dollars, 4);
+	}
+	expect(added("unmapped")).toBeCloseTo(10, 4);
+	// ui_spend totals the same sessions by another path. Its window opens partway through the oldest day.
+	const totals = await rows<{ x: string; usd: number; sub: number }>(
+		db,
+		"SELECT toString(day) AS x, sum(spend) AS usd, sum(sub_spend) AS sub FROM ui_spend WHERE days = 30 GROUP BY x",
+	);
+	for (const day of days.slice(1)) {
+		const total = totals.find(({ x }) => x === day.x);
+		for (const [sub, expected] of [
+			["", total?.usd],
+			["sub_", total?.sub],
+		] as const) {
+			const split = buckets.reduce((sum, bucket) => sum + day[sub + bucket]!, 0);
+			expect(split, day.x).toBeCloseTo(day[`${sub}total`]!, 4);
+			expect(split, day.x).toBeCloseTo(Number(expected ?? 0), 4);
+		}
+	}
+	const last = days.at(-1)!;
+	const week = (key: string) => days.slice(-7).reduce((sum, day) => sum + day[key]!, 0);
+	expect(last.net_new_pct).toBeCloseTo((100 * week("build")) / week("total"), 6);
+	expect(last.sub_net_new_pct).toBeCloseTo((100 * week("sub_build")) / week("sub_total"), 6);
+	expect(last.sub_spend_complete as unknown).toBe(false);
+	expect((await get("/dashboard/projects")).data.efficiency).toEqual([
+		expect.objectContaining({ x: last.x, net_new_pct: expect.closeTo(last.net_new_pct!, 6), has_meta: true }),
+	]);
+
+	// Without configured repositories, the same spend falls to the other buckets.
+	const plain = dashboard(async () => "user", {
+		db,
+		health: { expectedHosts: [], staleMinutes: 120, redelivery: () => ({ status: "unconfigured" }) },
+	});
+	const response = await plain(new Request("http://dashboard/dashboard/models/spend"));
+	const unset = on(((await response.json()) as { data: { efficiency: Efficiency[] } }).data.efficiency);
+	expect(unset).toMatchObject({ meta: 0, has_meta: false });
+	expect(unset.total).toBeCloseTo(after.total!, 4);
+	expect(unset.build! - after.build!).toBeCloseTo(66.07, 4);
+	expect(unset.fix! - after.fix!).toBeCloseTo(66.07, 4);
 });
 
 test("Model Health times sessions that report no turns, recent beside baseline", async () => {

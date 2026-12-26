@@ -47,10 +47,8 @@ export interface HookInput {
 /** What `hook` reads beyond its input. */
 export interface HookDependencies {
 	env: NodeJS.ProcessEnv;
-	/** Whether Codex runs the hook (`quest hook --codex`), whose one start hook adds the language packs too. */
+	/** Whether Codex runs the hook (`quest hook --codex`). */
 	codex?: boolean;
-	/** Whether Claude Code's language-pack hook runs (`quest hook --packs`). */
-	packs?: boolean;
 	/** Start a records flush in the background once a stop queued a record; absent under test. */
 	flush?: () => void;
 }

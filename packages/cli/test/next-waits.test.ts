@@ -115,6 +115,9 @@ test("base waits ask, wait, or start once every reference on the quest and its e
 		cleared: true,
 		arm: null,
 		cohort: null,
+		models: expect.arrayContaining([
+			expect.objectContaining({ routeCommand: expect.stringMatching(/ --role implementing$/) }),
+		]),
 		judge: [{ gate: "wait_cleared" }],
 		waits: [{ party: "moq-dev/moq" }],
 	});

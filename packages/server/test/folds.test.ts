@@ -39,7 +39,7 @@ test("no read plans more than one breakage fold of its own", async () => {
 			Object.entries(reads).map(([key, sql]) => ({
 				name: `${page} ${key}`,
 				sql,
-				params: { param_repo: repository, param_stall: "10" },
+				params: { param_repo: repository, param_stall: "10", param_meta_repos: "[]" },
 			})),
 		),
 		...Object.entries(queries).map(([name, { sql }]) => ({ name, sql, params: parameters(new URLSearchParams()) })),

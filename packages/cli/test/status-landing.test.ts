@@ -115,30 +115,81 @@ test("reports why the latest landing stopped, from a merge queue or auto-merge",
 	).toBe("landing-stopped manually_disabled kixelated 2026-10-07T12:01:00Z");
 });
 
-test("reports quest land's ejection after the auto-merge it disabled, ignoring other comments", async () => {
-	const comment = (body: string, author: Node, authorAssociation = "NONE") => ({
+/** The base's requirement of the gate's own check, from the App `quest-land` runs as. */
+const LAND_RULES = [
+	{
+		type: "required_status_checks",
+		parameters: { required_status_checks: [{ context: "quest land", integration_id: 7 }] },
+	},
+];
+const EJECTION =
+	"quest land removed this pull request from the queue: it conflicts.\n\n<!-- quest land: merge_conflict -->";
+
+test("reports quest land's ejection after the auto-merge it disabled, trusting only its App and verified writers", async () => {
+	const disabled = {
+		__typename: "AutoMergeDisabledEvent",
+		createdAt: "2026-10-07T12:01:00Z",
+		reasonCode: "manually_disabled",
+		actor: { __typename: "Bot", login: "gate" },
+	};
+	let id = 0;
+	const comment = (login: string, authorAssociation = "NONE", body = EJECTION, __typename = "User") => ({
 		__typename: "IssueComment",
+		fullDatabaseId: String(++id),
 		createdAt: "2026-10-07T12:02:00Z",
 		body,
 		authorAssociation,
-		author,
+		author: { __typename, login },
 	});
-	const ejected =
-		"quest land removed this pull request from the queue: it conflicts.\n\n<!-- quest land: merge_conflict -->";
-	const nodes = [
-		{
-			__typename: "AutoMergeDisabledEvent",
-			createdAt: "2026-10-07T12:01:00Z",
-			reasonCode: "manually_disabled",
-			actor: { login: "gate[bot]" },
-		},
-		comment(ejected, { __typename: "Bot", login: "gate" }),
-		comment("Thanks!", { __typename: "User", login: "kixelated" }, "OWNER"),
-		comment(ejected, { __typename: "User", login: "drive-by" }),
+	const bot = (login: string) => comment(login, "CONTRIBUTOR", EJECTION, "Bot");
+	const read = async (nodes: Node[], rules: Node[] = LAND_RULES, fields: Node = {}) => {
+		const body = pull({ checks: null, reviews: page([]), threads: page([]), timelineItems: { nodes }, ...fields });
+		const fixture = setup([body], {
+			rules,
+			permissions: { writer: "write", member: "read", collaborator: "read", "drive-by": "read" },
+			commentApps: Object.fromEntries(
+				nodes.map((node) => [node.fullDatabaseId, (node.author as Node)?.login === "gate" ? 7 : 8]),
+			),
+		});
+		const { landingStopped } = await pullRequestStatus(pr, fixture.deps);
+		const { permissionRequests, commentRequests } = fixture;
+		return {
+			stopped: landingStopped && `${landingStopped.reason} ${landingStopped.actor}`,
+			permissionRequests,
+			commentRequests,
+		};
+	};
+
+	// Nothing but a marker costs a lookup, and each author costs one.
+	const forged = [bot("other"), bot("other"), comment("drive-by"), comment("drive-by"), comment("drive-by")];
+	expect(
+		await read([
+			disabled,
+			bot("gate"),
+			comment("kixelated", "OWNER", "Thanks!"),
+			comment("chatty", "MEMBER", "Hi"),
+			...forged,
+		]),
+	).toEqual({ stopped: "merge_conflict gate", permissionRequests: ["drive-by"], commentRequests: ["2", "6"] });
+
+	const untrusted = "manually_disabled gate";
+	const stopped = async (node: Node, rules?: Node[]) => (await read([disabled, node], rules)).stopped;
+	expect(await stopped(bot("other"))).toBe(untrusted);
+	expect(await stopped(comment("member", "MEMBER"))).toBe(untrusted);
+	expect(await stopped(comment("collaborator", "COLLABORATOR"))).toBe(untrusted);
+	expect(await stopped(comment("writer", "MEMBER"))).toBe("merge_conflict writer");
+	expect(await stopped(comment("kixelated", "OWNER"))).toBe("merge_conflict kixelated");
+	// Without a base naming the App, only Kixel Quest's own queue is known.
+	expect(await stopped(bot("gate"), [])).toBe(untrusted);
+	expect(await stopped(bot("kixel-quest"), [])).toBe("merge_conflict kixel-quest");
+	// A base taking the check from any App trusts the bot shown to have write access, unless it is the PR's author.
+	const unpinned = [
+		{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "quest land" }] } },
 	];
-	const body = pull({ checks: null, reviews: page([]), threads: page([]), timelineItems: { nodes } });
-	const status = await pullRequestStatus(pr, setup([body]).deps);
-	expect(status.landingStopped).toEqual({ reason: "merge_conflict", actor: "gate", at: "2026-10-07T12:02:00Z" });
+	expect(await stopped(bot("gate"), unpinned)).toBe("merge_conflict gate");
+	expect(await stopped(bot("other"), unpinned)).toBe(untrusted);
+	const own = { author: { __typename: "Bot", login: "gate" }, authorAssociation: "NONE" };
+	expect((await read([disabled, bot("gate")], unpinned, own)).stopped).toBe(untrusted);
 });
 
 test("drops the landing exit once the PR enters the merge queue or auto-merge again", async () => {
@@ -156,8 +207,9 @@ test("drops the landing exit once the PR enters the merge queue or auto-merge ag
 	};
 	const ejected = {
 		__typename: "IssueComment",
+		fullDatabaseId: "1",
 		createdAt: "2026-10-07T12:01:00Z",
-		body: "quest land removed this pull request from the queue: it conflicts.\n\n<!-- quest land: merge_conflict -->",
+		body: EJECTION,
 		authorAssociation: "NONE",
 		author: { __typename: "Bot", login: "gate" },
 	};
@@ -171,7 +223,8 @@ test("drops the landing exit once the PR enters the merge queue or auto-merge ag
 			timelineItems: { nodes: [node] },
 			...fields,
 		});
-		return (await pullRequestStatus(pr, setup([body]).deps)).landingStopped?.reason ?? null;
+		const { deps } = setup([body], { rules: LAND_RULES, commentApps: { 1: 7 } });
+		return (await pullRequestStatus(pr, deps)).landingStopped?.reason ?? null;
 	};
 	// `quest merge --land` disables auto-merge and enables it again, often within the same second.
 	expect(await stopped(disabled, { autoMergeRequest: autoMerge("2026-10-07T12:01:00Z") })).toBeNull();

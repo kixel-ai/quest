@@ -4,7 +4,8 @@ import { expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { parseUpload } from "@kixel-ai/quest-core/record";
-import { parseInstant, reportIncident } from "../src/telemetry/send";
+import { parseInstant } from "../src/commands/arguments";
+import { reportIncident } from "../src/telemetry/send";
 import { checkout, home, sender } from "./send-fixture";
 
 test("an incident is posted at once, open until reported again with its culprit, and fails loud", async () => {

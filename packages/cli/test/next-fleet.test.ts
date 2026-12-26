@@ -4,7 +4,7 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import type { Size } from "@kixel-ai/quest-core/doc";
 import type { HostProbe } from "../src/ci/probe";
 import { hostList } from "../src/commands/arguments";
-import { type ProbedHost, probeFleet, rankFleet } from "../src/pr/fleet";
+import { type ProbedHost, probeFleet, rankFleet, rankWork } from "../src/pr/fleet";
 import { nextAction } from "../src/pr/next/action";
 import { nextLine } from "../src/pr/next/render";
 import * as models from "../src/review/models";
@@ -45,6 +45,34 @@ function fleetOf(probes: ProbedHost[], body = "", size: Size = "S") {
 		excluded: excluded.map(({ host, why }) => `${host}: ${why}`),
 	};
 }
+
+test("gate admit --rank ranks probes for one dispatch as next --hosts does, and refuses what it cannot read", () => {
+	const [listed] = starts(tree({ "a.md": "" }, "M"));
+	const probes = [probed("loaded", { load: 20 }), probed("idle"), probed("mac", { os: "macos" })];
+	const work = {
+		action: "dispatch_start",
+		size: "M",
+		models: listed!.models,
+		arm: listed!.arm,
+		cohort: listed!.cohort,
+		hosts: { os: ["linux"], arch: [], nix: false },
+	};
+	const rank = (hosts: unknown[], change: object = {}) =>
+		rankWork(JSON.stringify({ hosts, work: { ...work, ...change } }));
+	const fleet = rank([...probes, { host: "down", probe: null, error: "timed out" }]);
+	expect(fleet.ranked.map(({ host }) => host)).toEqual(["idle", "loaded"]);
+	expect(fleet.excluded.map(({ host }) => host)).toEqual(["mac", "down"]);
+	expect(fleet.ranked[0]!.routeCommand).toBe(listed!.models[0]!.routeCommand);
+	// Where platform does not matter, a host nobody could probe ranks last.
+	expect(rank([{ host: "down", probe: null }, probes[1]!], { hosts: null }).ranked.map(({ host }) => host)).toEqual([
+		"idle",
+		"down",
+	]);
+	expect(() => rank([probes[0]!, probes[0]!])).toThrow("give each host once");
+	expect(() => rank([{ host: "odd", probe: { ready: true } }])).toThrow("unreadable snapshot");
+	expect(() => rank(probes, { size: "XXL" })).toThrow("size");
+	expect(() => rankWork("nope")).toThrow();
+});
 
 const percent = (remainingPercent: number) => ({ remainingPercent, updatedAt: AT });
 const bad = (state: "missing" | "logged-out" | "unsupported" | "unavailable") => ({ state, error: "why" });
@@ -109,22 +137,28 @@ test("SSH hides a macOS login and Codex's Windows sandbox, so neither excludes a
 });
 
 test("a host runs the first entry it can, naming those passed over, and ranks below one with room that runs a better entry", () => {
-	const [opus, astra, neon] = models.WRITERS.S;
-	const spent = { claude: percent(0) };
+	const [astra, opus, neon] = models.WRITERS.S;
+	spyOn(models, "questWriters").mockReturnValue({
+		role: "code",
+		arm: "A",
+		cohort: "s-try",
+		models: models.WRITERS.S,
+	});
+	const spent = { codex: percent(0) };
 	const { ranked, excluded } = fleetOf([
-		probed("astra", { quota: spent }),
+		probed("opus", { quota: spent }),
 		probed("full", { ready: false, reason: "queue" }),
 		// Its model has quota left, whatever the provider's total says.
-		probed("model", { load: 35, quota: { claude: { ...percent(0), models: { [opus!.model]: percent(5) } } } }),
-		probed("none", { quota: { ...spent, codex: percent(0) } }),
+		probed("model", { load: 35, quota: { codex: { ...percent(0), models: { [astra!.model]: percent(5) } } } }),
+		probed("none", { quota: { ...spent, claude: percent(0) } }),
 	]);
 	expect(ranked.map(({ host, entry }) => [host, entry])).toEqual([
 		["model", 0],
-		["astra", 1],
+		["opus", 1],
 		["full", 0],
 	]);
 	expect(ranked[1]!.routeCommand).toBe(
-		`quest records route --size S --harness codex --model ${astra!.model} --effort ${astra!.effort} --role implementing --passed claude/${opus!.model}/${opus!.effort}=limited`,
+		`quest records route --size S --harness claude --model ${opus!.model} --effort ${opus!.effort} --role implementing --arm A --cohort s-try --passed codex/${astra!.model}/${astra!.effort}=limited`,
 	);
 	expect(excluded).toHaveLength(1);
 	// Antigravity's small quota spreads its work: the most left first, then unknown.

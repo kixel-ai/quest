@@ -203,6 +203,20 @@ export function requestFlush(env: NodeJS.ProcessEnv): void {
 	writeFileSync(flushRequest(env), "");
 }
 
+/**
+ * Keep `item`, which `endpoint` will never take, with the `reason` under `quarantine/`, in place of an earlier copy named
+ * `name`. Nothing sends it again. Returns its file.
+ */
+export function setAside(
+	env: NodeJS.ProcessEnv,
+	name: string,
+	refused: { endpoint: string; reason: string; at: string; item: object },
+): string {
+	const path = join(stateDirectory(env), "quarantine", `${name}.json`);
+	writeObject(path, refused);
+	return path;
+}
+
 /** The last flush's failure when the person has not seen it yet, marking it seen. */
 function unseenFailure(env: NodeJS.ProcessEnv): string | null {
 	const path = join(stateDirectory(env), "failure");

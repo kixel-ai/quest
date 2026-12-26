@@ -63,7 +63,7 @@ export const session = (id: string, branch: string, extra: Partial<Session> = {}
 
 /** One user's clock, shared by every sender built for it, so a test moves time across passes. */
 const clocks = new WeakMap<NodeJS.ProcessEnv, { now: number }>();
-function clockOf(env: NodeJS.ProcessEnv): { now: number } {
+export function clockOf(env: NodeJS.ProcessEnv): { now: number } {
 	if (!clocks.has(env)) clocks.set(env, { now: Date.parse("2026-11-06T12:00:00Z") });
 	return clocks.get(env)!;
 }

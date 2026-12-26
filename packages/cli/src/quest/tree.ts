@@ -2,8 +2,8 @@
 // from a commit, such as the upstream default branch's tip.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { type Doc, isQuest, parse } from "@kixel-ai/quest-core/doc";
 import type { Source } from "@kixel-ai/quest-core/edit";
 import type { Checkout, Kind } from "@kixel-ai/quest-core/init";
@@ -18,17 +18,17 @@ export function under(root: string, path: string): string {
 	return `${root.replace(/\/+$/, "")}/${path}`;
 }
 
-/** Every quest document under `<root>/quest`, sorted, repository-relative. */
+/** Every quest document under `<root>/quest`, sorted, repository-relative. As in a commit, a symbolic link is none. */
 export function collect(root: string): string[] {
 	const out: string[] = [];
 	const walk = (dir: string) => {
-		// Dirent types do not follow symlinks, so a symlinked AGENTS.md is a file
-		// here and a directory symlink can never make this recurse forever.
+		// Dirent types do not follow symlinks, so a directory symlink can never
+		// make this recurse forever.
 		for (const entry of readdirSync(under(root, dir), { withFileTypes: true })) {
 			const path = `${dir}/${entry.name}`;
 			if (entry.isDirectory()) {
 				walk(path);
-			} else if (isQuest(path)) {
+			} else if (entry.isFile() && isQuest(path)) {
 				out.push(path);
 			}
 		}
@@ -39,6 +39,21 @@ export function collect(root: string): string[] {
 		throw new Error(`scanning ${under(root, "quest")}: ${(error as Error).message}`);
 	}
 	return out.sort(comparePaths);
+}
+
+/** Fail unless the existing `path`, with its links followed, stays inside `root`. */
+export function assertInside(root: string, path: string): void {
+	const real = relative(realpathSync(root), realpathSync(join(root, path)));
+	if (real === ".." || real.startsWith(`..${sep}`) || isAbsolute(real))
+		throw new Error(`${path} resolves outside ${root}; refusing to write through it`);
+}
+
+/** Fail unless every one of `paths` is a regular file inside `root`, so a caller can check them all before writing any. */
+export function assertWritable(root: string, paths: Iterable<string>): void {
+	for (const path of paths) {
+		if (!lstatSync(join(root, path)).isFile()) throw new Error(`${path} is not a regular file; refusing to write it`);
+		assertInside(root, path);
+	}
 }
 
 /** Every quest document's source text, in tree order. */

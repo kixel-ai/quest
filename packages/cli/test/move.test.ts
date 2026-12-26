@@ -2,7 +2,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { emptiedEpics, move, remove } from "@kixel-ai/quest-core/edit";
 import { openPullRequests } from "@kixel-ai/quest-github/claims";
@@ -913,4 +913,82 @@ test("open pull requests come from every page, by head branch", async () => {
 		},
 	]);
 	expect(requested).toEqual([null, "second"]);
+});
+
+describe("symbolic links", () => {
+	const DONE = "# [S] Done\n\n## Goal\n\nGone.\n";
+	const LINKING = `${TWO.trimEnd()}\n- [Done](/quest/m0/epic/done.md) - finished\n`;
+
+	/** A committed tree whose `two.md` links a deleted quest, so `quest check --fix` has an edit to make. */
+	function dangling(): Tree {
+		const tree = committed(Tree.baseline().write("quest/m0/epic/done.md", DONE));
+		tree.write("quest/m0/epic/two.md", LINKING);
+		rmSync(join(tree.path, "quest/m0/epic/done.md"));
+		git(tree.path, "add", "-A");
+		git(tree.path, "commit", "-q", "-m", "finish done");
+		return tree;
+	}
+
+	/** Replace `path` in `tree` with a link to where its content now sits, outside the tree. */
+	function moveOutside(tree: Tree, path: string, type: "file" | "junction"): string {
+		const outside = join(tempDir(), "target");
+		renameSync(join(tree.path, path), outside);
+		symlinkSync(outside, join(tree.path, path), type);
+		return outside;
+	}
+
+	test("check --fix, mv, and rm never write through a linked quest", async () => {
+		const tree = dangling();
+		const outside = moveOutside(tree, "quest/m0/epic/two.md", "file");
+
+		await quest(tree, "check", "--fix");
+		expect((await quest(tree, "mv", "quest/m0/epic/one.md", "quest/m0/epic/first.md")).stdout).toContain("R quest");
+		git(tree.path, "commit", "-q", "-m", "move");
+		expect(await quest(tree, "rm", "quest/m0/epic/first.md")).toMatchObject({
+			stdout: expect.stringContaining("D quest"),
+		});
+		expect(readFileSync(outside, "utf8")).toBe(LINKING);
+	});
+
+	test("mv and rm refuse a linked quest", async () => {
+		const tree = committed(Tree.baseline());
+		const outside = moveOutside(tree, "quest/m0/epic/two.md", "file");
+
+		const moved = await quest(tree, "mv", "quest/m0/epic/two.md", "quest/m0/epic/second.md");
+		expect(moved.code).not.toBe(0);
+		expect(moved.stderr).toContain("holds no quest documents");
+		const removed = await quest(tree, "rm", "quest/m0/epic/two.md");
+		expect(removed.code).not.toBe(0);
+		expect(removed.stderr).toContain("is a symbolic link");
+		expect(readFileSync(outside, "utf8")).toBe(TWO);
+	});
+
+	test("every write refuses a quest directory linked outside the repository, changing nothing", async () => {
+		const tree = dangling();
+		const outside = moveOutside(tree, "quest", "junction");
+
+		for (const args of [
+			["check", "--fix"],
+			["mv", "quest/m0/epic/one.md", "quest/m0/epic/first.md"],
+			["rm", "quest/m0/epic/one.md"],
+		]) {
+			const result = await quest(tree, ...args);
+			expect([args[0], result.code === 0]).toEqual([args[0], false]);
+			expect(result.stderr).toContain("resolves outside");
+		}
+		expect(readFileSync(join(outside, "m0/epic/two.md"), "utf8")).toBe(LINKING);
+		expect(existsSync(join(outside, "m0/epic/one.md"))).toBe(true);
+	});
+
+	test("mv refuses a destination linked outside the repository before creating anything there", async () => {
+		const tree = committed(Tree.baseline());
+		const outside = tempDir();
+		symlinkSync(outside, join(tree.path, "quest/m0/away"), "junction");
+
+		const result = await quest(tree, "mv", "quest/m0/epic/one.md", "quest/m0/away/new/one.md");
+		expect(result.code).not.toBe(0);
+		expect(result.stderr).toContain("quest/m0/away resolves outside");
+		expect(readdirSync(outside)).toEqual([]);
+		expect(existsSync(join(tree.path, "quest/m0/epic/one.md"))).toBe(true);
+	});
 });
