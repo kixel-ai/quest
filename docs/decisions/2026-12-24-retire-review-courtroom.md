@@ -1,6 +1,10 @@
 # Retire the review courtroom, `quest advise`, and the Neon reviewer
 
-Status: Current
+Status: Partly superseded
+
+Superseded by:
+
+- [Ban Codex/Astra from advice routing and restore the advice ladder](2026-12-26-ban-astra-advice.md)
 
 Supersedes:
 

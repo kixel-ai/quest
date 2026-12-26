@@ -3,6 +3,7 @@ Quest is the public CLI for the quest-tree contract, PR workflow, and skills; te
 - Keep always-loaded rules (`packages/cli/assets/CONTEXT.md` + primary `packages/cli/assets/context/*`) tiny so they fit in one hook; put workflow sections in `packages/cli/assets/AGENTS.md` and per-workflow skills in `packages/cli/assets/skills/`.
 - Plan maintainer host work (services, runners, deploys) in `kixel-ai/dotfiles` (private), not here; refer to hosts here by role only.
 - Ask before editing `CONTRIBUTING.md`, `packages/cli/assets/CONTEXT.md`, `packages/cli/assets/AGENTS.md`, or `packages/cli/assets/skills/` unless requested; audit transcripts across hosts before changing rules or skills.
+- Never route `advice` quests or adversarial advice to Codex/Astra (`packages/cli/src/review/models.ts`); use Neon (or Opus), since Astra goes down review rabbit holes.
 - Run at most one writer and one reviewer experiment at a time (`packages/cli/test/experiments.test.ts`), split 75/25 by independent hash; judge on cost, rounds, and fixed findings.
 
 ## Upstreams & Downstreams
