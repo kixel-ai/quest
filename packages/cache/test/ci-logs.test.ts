@@ -68,6 +68,14 @@ test("anonymous readers get escaped collapsible HTML and raw text from immutable
 	expect(await raw.text()).toContain("failed <script>alert(1)</script>");
 });
 
+test("colors basic foregrounds through bold and ignores extended color operands", async () => {
+	const output = "\x1b[31m\x1b[1mbold\x1b[0m \x1b[38;5;31mextended\x1b[0m \x1b[92;1mbright\x1b[39m plain";
+	expect((await put("pub_color", [...ciLogRecords({ ...log, tasks: [{ ...task, output }] })])).status).toBe(201);
+	expect(await (await route("pub_color")).text()).toContain(
+		'<span style="color:#ff9195">bold</span> extended <span style="color:#81deb6">bright</span> plain</pre>',
+	);
+});
+
 test("private reads verify Access signatures or the exact owner and conceal missing IDs", async () => {
 	expect((await put("prv_test", [...ciLogRecords({ ...log, visibility: "private" })])).status).toBe(201);
 	expect(await env.CI_LOGS_PUBLIC.head("prv_test")).toBeNull();

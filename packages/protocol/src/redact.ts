@@ -15,6 +15,7 @@ export function redactPaths(text: string): string {
 				.split("/")
 				.filter(Boolean);
 			if (parts.length < 2) return path;
+			// A home directory's own name is its user's.
 			return parts.length === 2 && /^(?:home|Users)$/.test(parts[0]!) ? "…" : `…/${parts.at(-1)}`;
 		})
 		.replace(/\b[A-Za-z]:[\\/][^\r\n"'<>|]+/g, "[path]");
@@ -60,5 +61,16 @@ export function redactCiText(input: string, color: boolean): string {
 		),
 	);
 
-	return color && clean === plain ? styled : clean;
+	if (!color) return clean;
+	// Only a private key removes lines, and nothing adds any, so equal counts line up. Restyle each line
+	// redaction left alone, and keep a redacted line's codes at its end so its color carries on as before.
+	const [codes, before, after] = [styled, plain, clean].map((text) => text.split("\n")) as [
+		string[],
+		string[],
+		string[],
+	];
+	if (after.length !== before.length) return clean;
+	return after
+		.map((line, i) => (line === before[i] ? codes[i] : line + (codes[i]!.match(SGR) ?? []).join("")))
+		.join("\n");
 }

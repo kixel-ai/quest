@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { httpsOrigin, isObject } from "@kixel-ai/quest-cli/sys/user-config";
-import { redactTokens } from "./land-checks";
+import { redactTokens } from "@kixel-ai/quest-protocol/redact";
 import { IDLE_DELAY, interrupted, save } from "./land-daemon";
 
 /** The variable holding the bearer token `--alert-url` takes. */

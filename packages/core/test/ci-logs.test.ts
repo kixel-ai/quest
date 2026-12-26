@@ -59,6 +59,14 @@ test("redacts an AWS key and a token spanning the chunk boundary", () => {
 	expect(() => ciLogUpload(log, "prv_123")).toThrow();
 	expect(() => formatCheckRunOutput(log, "https://example.org/pub_123")).toThrow();
 });
+test("keeps color on lines redaction leaves alone", () => {
+	const styled = redactCiText("\x1b[31mred /home/PRIVATE/file\nstill red\x1b[0m\n\x1b[32mok\x1b[0m", true);
+	expect(styled).toBe("red …/file\x1b[31m\nstill red\x1b[0m\n\x1b[32mok\x1b[0m");
+	expect(redactCiText(styled, true)).toBe(styled);
+	expect(redactCiText("\x1b[31m-----BEGIN PRIVATE KEY-----\nPRIVATE\n-----END PRIVATE KEY-----\x1b[0m", true)).toBe(
+		"[private key]",
+	);
+});
 test("shares the UTF-8 budget among failing tasks, quoting even a giant last line", () => {
 	const tasks = Array.from({ length: 20 }, (_, i) => ({
 		...task,

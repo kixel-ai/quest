@@ -12,7 +12,7 @@ Validate direct fleet CI execution end-to-end in a time-boxed spike before build
    - **Failure ergonomics & fault recovery:** verify inline redacted failure excerpts in GitHub Check Run output (bounded under 65 KiB), clean lease expiry when a worker dies/reboots mid-job, and zero leakage of host credentials from inside the worker sandbox.
 3. Record observed numbers, protocol refinements, and a clear go/no-go recommendation in [fleet-ci-scheduler-and-workers.md](/quest/m0/ci/fleet-ci-scheduler-and-workers.md) (without leaving throwaway prototype code merged on `main`).
 
-Non-goals: cutting over any production repository's required checks, retiring existing GitHub Actions runner groups, deploying R2 log buckets (owned by [ci-log-storage-and-viewer.md](/quest/m0/ci/ci-log-storage-and-viewer.md)), or adding scheduled nightly/promotion orchestration (owned by [fleet-ci-schedules-and-retire-gha.md](/quest/m0/ci/fleet-ci-schedules-and-retire-gha.md)).
+Non-goals: cutting over any production repository's required checks, retiring existing GitHub Actions runner groups, deploying R2 log buckets, or adding scheduled nightly/promotion orchestration (owned by [fleet-ci-schedules-and-retire-gha.md](/quest/m0/ci/fleet-ci-schedules-and-retire-gha.md)).
 
 ## Plan
 
@@ -39,4 +39,3 @@ Implementation guidance:
 
 - [Add multi-arch platforms, composable includes, artifact handoff, and static platform planning to quest.toml](/quest/m0/ci/multi-arch-manifest-and-artifacts.md) - defines the manifest fields the production scheduler consumes
 - [Ship central fleet CI scheduler and pull-based workers](/quest/m0/ci/fleet-ci-scheduler-and-workers.md) - gated on this spike's measurements and protocol refinements
-- [Add R2 CI log storage, redaction, and kixel.quest log viewer](/quest/m0/ci/ci-log-storage-and-viewer.md) - builds production log storage in parallel

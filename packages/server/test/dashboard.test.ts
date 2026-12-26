@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { runInNewContext, SyntheticModule } from "node:vm";
-import { access } from "../src/access";
+import { access } from "@kixel-ai/quest-protocol/access";
 import { routes } from "../src/main";
 
 const issuer = "https://test-team.cloudflareaccess.com";

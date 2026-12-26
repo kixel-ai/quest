@@ -4,11 +4,28 @@ import { SGR } from "@kixel-ai/quest-protocol/redact";
 const escapeHtml = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 const colors = ["#a8b2c5", "#ff9195", "#81deb6", "#ffcf81", "#92bfff", "#daaeff", "#75e2ef", "#fff"];
 
+/** The last basic foreground an SGR sequence sets, 0 for a reset, or undefined when it leaves the color alone. */
+function foreground(params: string) {
+	const codes = params.split(";").map(Number);
+	let found: number | undefined;
+	for (let i = 0; i < codes.length; i++) {
+		const code = codes[i]!;
+		if (code === 38 || code === 48) {
+			// Skip an extended color's operands, which are no codes of their own.
+			i += codes[i + 1] === 5 ? 2 : 4;
+			if (code === 38) found = 0;
+		} else if (code === 0 || code === 39) found = 0;
+		else if ((code >= 30 && code <= 37) || (code >= 90 && code <= 97)) found = code;
+	}
+	return found;
+}
+
 // Only ANSI foreground colors. Close every span within its own record, even without a reset.
 function highlight(text: string) {
 	let open = false;
 	const html = escapeHtml(text).replace(SGR, (_, params: string) => {
-		const code = Number(params.split(";").at(-1));
+		const code = foreground(params);
+		if (code === undefined) return "";
 		const color = colors[code >= 90 ? code - 90 : code - 30];
 		const close = open ? "</span>" : "";
 		open = !!color;
