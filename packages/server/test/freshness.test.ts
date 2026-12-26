@@ -217,3 +217,28 @@ test("CI runs stay fresh once their jobs stop sending stages", async () => {
 	]);
 	expect(await statuses(1, "ci_runs", "ci_stages")).toEqual({ ci_runs: "fresh", ci_stages: "quiet" });
 });
+
+test("an archived repository's silent queue is not stale, but another's still is, and so is its own once unarchived", async () => {
+	const [archived, live] = [8201, 8202];
+	const old = ago(QUEUE_STALL_MINUTES + 30);
+	await insert(db, "queue_snapshots", [
+		{ ...snapshot(old, old, [{ number: 7, enqueued_at: old, testing_since: null }]), repository_id: archived },
+		{ ...snapshot(ago(1), ago(1)), repository_id: live, repository: "org/live" },
+	]);
+	const archive = (value: boolean, at: number) =>
+		insert(db, "app_repositories", [
+			{ repository_id: archived, installation: 1, admitted: true, archived: value, at: ago(at) },
+		]);
+	const stale = async () => {
+		const { status, body } = await health();
+		if (!("stale" in body.checks.queue)) throw new Error("the queue check reported no queues");
+		return { status, queues: body.checks.queue.queues, stale: body.checks.queue.stale.map((q) => q.repository) };
+	};
+	expect(await stale()).toEqual({ status: 503, queues: 2, stale: ["org/repo"] });
+	await archive(true, 2);
+	expect(await stale()).toEqual({ status: 200, queues: 1, stale: [] });
+	await insert(db, "queue_snapshots", [{ ...snapshot(old, old), repository_id: 8203, repository: "org/silent" }]);
+	expect(await stale()).toEqual({ status: 503, queues: 2, stale: ["org/silent"] });
+	await archive(false, 1);
+	expect(await stale()).toEqual({ status: 503, queues: 3, stale: ["org/repo", "org/silent"] });
+});
