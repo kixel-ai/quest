@@ -13,7 +13,12 @@ import { described } from "./fixture";
 const PR = { owner: "o", repo: "r", number: 42 };
 const SHA = "a".repeat(40);
 
+const warning = "Permissions policy violation: unload is not allowed in this document.";
+const failedTest = `${warning}\npre-push: test failed`;
+
 test.each([
+	[failedTest, true],
+	[`remote: ${failedTest}`, true],
 	["pre-push hook declined: just ci failed", true],
 	["biome lint failed on 2 files", true],
 	["pre-push: test hold token is released ... FAILED", true],
@@ -31,6 +36,21 @@ test.each([
 	["fatal: unable to access the remote", false],
 ])("a draft may push past %p: %p", (output, eligible) => {
 	expect(eligibleForDraftCheckpoint(output)).toBe(eligible);
+});
+
+test.each([
+	"GH013",
+	"protected branch",
+	"repository rule violations",
+	"permission denied",
+	"credentials found",
+	"secret detected",
+	"remote: policy violation",
+	"content policy violation",
+	"Permissions policy rejected",
+	"blocked by organization policy",
+])("a Chromium warning cannot mask %s", (refusal) => {
+	expect(eligibleForDraftCheckpoint(`${failedTest}\n${refusal}`)).toBe(false);
 });
 
 test("a wait is the maintainer's unless it opens with a party, after the ones already there", () => {

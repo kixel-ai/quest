@@ -1431,7 +1431,9 @@ describe("pr hold --checkpoint", () => {
 	});
 
 	test("passes over a failed check once, never a secret, and says so in the wait", async () => {
-		const failed = work('[ -n "$QUEST_DRAFT_CHECKPOINT" ] || { echo "lint failed" >&2; exit 1; }');
+		const failed = work(
+			'[ -n "$QUEST_DRAFT_CHECKPOINT" ] || { echo "Permissions policy violation: unload is not allowed in this document." >&2; echo "lint failed" >&2; exit 1; }',
+		);
 		expect(await failed.run("moq-dev/moq: a release")).toMatchObject({ push: "skipped" });
 		expect(failed.pull.body).toContain("- moq-dev/moq: a release (pushed with QUEST_DRAFT_CHECKPOINT=1");
 		expect(tip(failed.bare, failed.pull.branch)).toBe(git(failed.dir, "rev-parse", "HEAD"));

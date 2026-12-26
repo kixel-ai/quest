@@ -19,7 +19,7 @@ const POLICY_OR_AUTH = [
 	/\b(?:secrets?|credentials?|passwords?|passwd|passphrases?|(?:private|api|access)[_ -]?keys?|gitleaks|trufflehog)\b/i,
 	/\b(?:tokens?|leaks?)\b.*\b(?:found|detected|exposed|leaked)\b|\b(?:found|detected|exposed|leaked)\b.*\b(?:tokens?|leaks?)\b/i,
 	/\bpermission denied\b|\bpermission to \S+ denied\b|\bauthentication failed\b|\bcould not read (?:username|password)\b|\breturned error: 40[13]\b/i,
-	/\bprotected branch\b|\bGH0\d\d\b|\brepository rule violations\b|\bpolicy (?:rejected|violation)|\b(?:rejected|blocked|refused) by \S*\s?policy\b/i,
+	/\bprotected branch\b|\bGH0\d\d\b|\brepository rule violations\b|\bpolicy rejected|(?<!\bpermissions )\bpolicy violation|\b(?:rejected|blocked|refused) by \S*\s?policy\b/i,
 	/\bnon-fast-forward\b|\bfetch first\b|\bgit[ -]lfs\b|\bgpg failed\b|\bfailed to sign\b/i,
 ];
 
