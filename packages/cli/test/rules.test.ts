@@ -2,10 +2,18 @@
 
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { broken as brokenIn, CHECKED_CONTEXT, pinPush, RULES, type ToolCall, USER_ASKED } from "../src/quest/rules";
+import {
+	broken as brokenIn,
+	CHECKED_CONTEXT,
+	GLOBAL_INSTALL,
+	pinPush,
+	RULES,
+	type ToolCall,
+	USER_ASKED,
+} from "../src/quest/rules";
 import { CONTEXT } from "../src/quest/skills";
 import { initRepository, tempDir } from "./fixture";
 
@@ -266,9 +274,27 @@ test.each([
 	"nix profile upgrade --all",
 	"nix --option experimental-features 'nix-command flakes' profile install nixpkgs#jq",
 ])("a global package install is blocked unless the user asked: %s", (command) => {
-	denies(RULES.globalInstall, command);
+	denies(GLOBAL_INSTALL.other, command);
 	expect(bash(`${command} --help`)).toEqual([]);
-	expect(bash(`sudo ${command}`)).toEqual([askable(RULES.globalInstall)]);
+	expect(bash(`sudo ${command}`)).toEqual([askable(GLOBAL_INSTALL.other)]);
+});
+
+test("a global install is pointed at Nix only where the checkout's root has a flake", () => {
+	const { dir } = repository("a");
+	const nested = join(dir, "packages", "a");
+	mkdirSync(nested, { recursive: true });
+	const command = "npm install -g typescript";
+	const check = (cwd: string, reached?: string) => brokenIn({ tool: "Bash", input: { command } }, cwd, reached);
+	// A flake below the root is not the repository's.
+	writeFileSync(join(nested, "flake.nix"), "");
+	expect(check(nested)).toEqual([askable(GLOBAL_INSTALL.other)]);
+	writeFileSync(join(dir, "flake.nix"), "");
+	expect(check(nested)).toEqual([askable(GLOBAL_INSTALL.flake)]);
+	expect(check(outside, dir)).toEqual([askable(GLOBAL_INSTALL.flake)]);
+	expect(brokenIn({ tool: "run_command", input: { CommandLine: command, Cwd: nested } }, outside)).toEqual([
+		askable(GLOBAL_INSTALL.flake),
+	]);
+	expect(GLOBAL_INSTALL.other).not.toMatch(/dev shell|nix shell|flake/);
 });
 
 test.each([
