@@ -19,6 +19,7 @@ test("only --app-id is required, and the rest take their defaults", () => {
 test("every flag reaches its option, and --candidate-check repeats", () => {
 	const args = ["--root", "r", "--base", "b", "--method=merge", "--batch-size=1", "--timeout", "5", "--state", "s"];
 	args.push("--app-id", "2", "--generator", "g", "--alert-url", "https://a.example", "--refuse-forks");
+	args.push("--dependabot", "--deny", "**/flake.lock", "--deny", "docs/");
 	args.push("--candidate-check", "one", "--candidate-check", "two (from app 3)");
 	expect(parseOptions(args)).toEqual({
 		root: "r",
@@ -32,6 +33,7 @@ test("every flag reaches its option, and --candidate-check repeats", () => {
 			generator: "g",
 			alertUrl: "https://a.example",
 			refuseForks: true,
+			dependabot: { deny: ["**/flake.lock", "docs/"] },
 			candidateChecks: [
 				{ name: "one", source: "unique" },
 				{ name: "two", source: "pinned", app: 3 },
@@ -50,6 +52,8 @@ test.each([
 	[["--app-id", "1", "--batch-size", "0"], "--batch-size must be a positive safe integer"],
 	[["--app-id", "1", "--timeout", "1.5"], "--timeout must be a positive safe integer"],
 	[["--app-id", "1", "--timeout", "9007199254740992"], "--timeout must be a positive safe integer"],
+	[["--app-id", "1", "--deny", "docs/"], "--deny needs --dependabot"],
+	[["--app-id", "1", "--dependabot", "--deny", "/flake.lock"], '--deny "/flake.lock" is not a path pattern'],
 	[["--app-id", "1", "--candidate-check", ""], "candidate-check must name a check context"],
 ])("%j is a usage error", (args, why) => {
 	expect(() => parseOptions(args)).toThrow(why);

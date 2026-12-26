@@ -324,7 +324,13 @@ export interface LandRequest {
 	auto?: boolean;
 	/** The folder the quest tree sits in, such as `app/`, by which `auto` tells a parked quest; the top level by default. */
 	prefix?: string;
+	/** The base the caller judged `sha` for, so refuse a PR on any other. */
+	base?: string;
 	check: LandingCheck;
+	/** Awaited once every gate has passed, just before GitHub is asked to land `sha`. Throwing stops the landing. */
+	requesting?(): Promise<void>;
+	/** Do not retry a mutation whose response may have been lost and whose effect another actor may change. */
+	retryMutations?: boolean;
 	picked?(repositoryId: number, repository: string, head: string): void;
 }
 
@@ -342,10 +348,12 @@ export interface LandRequest {
  */
 export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDependencies): Promise<LandingReceipt> {
 	const { sha, method: named, direct = false, auto = false, prefix = "" } = request;
-	const labels = new Labels(pr, deps);
+	const labels = new Labels(pr, deps, request.retryMutations !== false);
 	let facts: Partial<LandFacts> = { picked: sha };
 	/** Refuse what the policy blocks on `snapshot`, given every fact read so far and `read` now. */
 	const permit = (snapshot: Snapshot, read: Partial<LandFacts> = {}) => {
+		if (request.base !== undefined && snapshot.base !== request.base)
+			throw new Refusal(`${snapshot.url} was judged for ${request.base}, but is now on ${snapshot.base}`);
 		facts = { ...facts, ...read };
 		const seen = { ...landFacts(snapshot), ...facts };
 		const [blocker] = evaluatePr(seen, auto ? "auto_land" : "manual_land").blockers;
@@ -454,7 +462,9 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 					`Deleting ${path} would break quest check on ${trunk}. Fix these on ${trunk} before landing:\n${problems.map(formatFinding).join("\n")}`,
 				);
 		});
-		return kind === "none" ? fresh : readyToLand();
+		const ready = kind === "none" ? fresh : await readyToLand();
+		await request.requesting?.();
+		return ready;
 	};
 	if (gated) {
 		if (named !== undefined) deps.warn(`${snapshot.url} lands through quest land, which applies its own merge method`);
@@ -750,8 +760,9 @@ class Labels {
 	constructor(
 		private readonly pr: PullRequest,
 		deps: GitHubDependencies,
+		retryMutations = true,
 	) {
-		this.github = new GitHub(deps);
+		this.github = new GitHub(deps, Infinity, retryMutations);
 	}
 
 	read() {
