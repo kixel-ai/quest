@@ -23,6 +23,7 @@ import {
 import type { Reason } from "@kixel-ai/quest-github/land";
 import { lacksApproval } from "@kixel-ai/quest-github/merge";
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
+import { redactTokens } from "@kixel-ai/quest-protocol/redact";
 import {
 	baseRemote,
 	type CandidateCheck,
@@ -34,7 +35,7 @@ import {
 	readPull,
 } from "./land";
 import { Alerts, alertTarget, BODY, type JobExcerpt, type QueueAlertCheck } from "./land-alerts";
-import { jobLog, redactTokens } from "./land-checks";
+import { jobLog } from "./land-checks";
 import {
 	activePollDelay,
 	apiDependencies,

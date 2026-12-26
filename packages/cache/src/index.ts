@@ -1,6 +1,7 @@
 import { boundedBytes } from "@kixel-ai/quest-protocol/http";
 import { TASK_LOOKUP_BODY_LIMIT, TASK_UPLOAD_LIMIT } from "@kixel-ai/quest-protocol/task-cache";
 import { allowedOwner, nixCredential, orgsFor } from "./auth";
+import { ciLogs } from "./ci-logs";
 import { rulesets } from "./github";
 import { mint } from "./mbx";
 import * as nix from "./nix";
@@ -18,9 +19,10 @@ const ROUTES = new Map([
 ]);
 
 async function serveSite(request: Request, env: Env, ctx: ExecutionContext, pathname: string): Promise<Response> {
-	const route = request.method === "POST" ? ROUTES.get(pathname) : undefined;
-	if (route === undefined) return json({ error: "Not Found" }, 404);
 	try {
+		if (pathname.startsWith("/ci/logs/")) return await ciLogs(request, env, pathname);
+		const route = request.method === "POST" ? ROUTES.get(pathname) : undefined;
+		if (route === undefined) return json({ error: "Not Found" }, 404);
 		const bytes = await boundedBytes(request, route.limit);
 		if (bytes === null) return json({ error: `Over ${route.limit} bytes.` }, 413);
 		let body: string;

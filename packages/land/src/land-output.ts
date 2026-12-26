@@ -1,16 +1,13 @@
 // A generator's output is written by code a pull request controls, so it is bounded as it is read and carries nothing
 // into the watcher's log or a comment but plain text.
 import { stripVTControlCharacters } from "node:util";
-import { redactTokens } from "./land-checks";
+import { redactPaths, redactTokens } from "@kixel-ai/quest-protocol/redact";
 import { excerpt } from "./land-daemon";
 
 /** How much of a stream's end is held in memory while its command runs. */
 const HELD = 16 * 1024;
 /** What a refusal shows of each stream. */
 const SHOWN = 2_000;
-
-/** An absolute path, also as a `file:` URL or right after a flag such as `-I`, but no part of a URL or relative path. */
-const ABSOLUTE = /(?:file:\/\/|(?<![\w.…~/-])|(?<=(?<!\S)-[A-Za-z]))\/[^\s/:'"`<>()][^\s:'"`<>()]*/g;
 
 /** The end of `stream`, starting on a whole line, read to its end so its writer never blocks. */
 export async function streamTail(stream: ReadableStream<Uint8Array>): Promise<string> {
@@ -32,7 +29,7 @@ export async function streamTail(stream: ReadableStream<Uint8Array>): Promise<st
  * known form of credential, mention, or directory of an absolute path.
  */
 export function plainTail(output: string): string {
-	const text = redactTokens(
+	const credentialFree = redactTokens(
 		stripVTControlCharacters(output)
 			.replace(/[\r\n\u2028\u2029]+/g, "\n")
 			.replaceAll("\t", " ")
@@ -43,17 +40,8 @@ export function plainTail(output: string): string {
 		.replace(
 			/\b((?:bearer|basic)\s+|\w*(?:token|password|secret|[_-]key)s?["']?\s*[:=]\s*["']?)[^\s"']{8,}/gi,
 			"$1[redacted]",
-		)
-		.replace(ABSOLUTE, (path) => {
-			const parts = path
-				.replace(/^file:\/\//, "")
-				.split("/")
-				.filter(Boolean);
-			if (parts.length < 2) return path;
-			// A home directory's own name is its user's.
-			return parts.length === 2 && /^(?:home|Users)$/.test(parts[0]!) ? "…" : `…/${parts.at(-1)}`;
-		})
-		.replace(/(?<!\w)@(?=\w)/g, "[at]");
+		);
+	const text = redactPaths(credentialFree).replace(/(?<!\w)@(?=\w)/g, "[at]");
 	const lines: string[] = [];
 	let room = SHOWN;
 	for (const line of text.split("\n").reverse()) {

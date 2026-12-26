@@ -10,7 +10,12 @@
 	"routes": [
 		{ "pattern": "nix.kixel.quest/*", "zone_name": "kixel.quest" },
 		{ "pattern": "kixel.quest/mbx/*", "zone_name": "kixel.quest" },
-		{ "pattern": "kixel.quest/tasks/*", "zone_name": "kixel.quest" }
+		{ "pattern": "kixel.quest/tasks/*", "zone_name": "kixel.quest" },
+		{ "pattern": "kixel.quest/ci/logs/*", "zone_name": "kixel.quest" }
+	],
+	"r2_buckets": [
+		{ "binding": "CI_LOGS_PUBLIC", "bucket_name": "ci-logs-public" },
+		{ "binding": "CI_LOGS_PRIVATE", "bucket_name": "ci-logs-private" }
 	],
 	// Task lookups without a credential, per caller, and the events they report. Cloudflare counts per location.
 	"ratelimits": [{ "name": "ANONYMOUS_LOOKUPS", "namespace_id": "1001", "simple": { "limit": 60, "period": 60 } }],
@@ -60,7 +65,10 @@
 			"TASKS_B2_PRIVATE_WRITE_KEY_ID",
 			"TASKS_B2_PRIVATE_WRITE_KEY",
 			"TASKS_RUNNER_TOKEN_SHA256",
-			"TASK_CACHE_EVENTS_TOKEN"
+			"TASK_CACHE_EVENTS_TOKEN",
+			"CF_ACCESS_TEAM",
+			"CF_ACCESS_AUD",
+			"CI_LOGS_WRITER_TOKEN_SHA256"
 		]
 	}
 }

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
+import type { Verify } from "@kixel-ai/quest-protocol/access";
 import { json, text } from "@kixel-ai/quest-protocol/http";
-import type { Verify } from "../src/access";
 import {
 	alertEscalations,
 	cacheHitRate,

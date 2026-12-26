@@ -1168,37 +1168,49 @@ test("a mixed lookup returns while its hit and miss event is still pending", asy
 	]);
 });
 
-test("lookups without a credential are capped by batch size, address, and events, unlike those with one", async () => {
+test("only anonymous lookups are subject to the smaller batch limit", async () => {
 	const lookup = `${SITE}/tasks/lookup`;
 	const units = Array.from({ length: TASK_ANONYMOUS_LOOKUP_LIMIT + 1 }, (_, i) => ({ ...unit, task: `t${i}` }));
 	expect((await post(lookup, { ...query, units })).status).toBe(429);
 	expect(outbound).toEqual([]);
 	expect((await post(lookup, { ...query, units }, "moq-reader")).status).toBe(200);
+});
 
-	const from = async (ip: string) =>
-		(
-			await route(lookup, {
-				method: "POST",
-				body: JSON.stringify(query),
-				headers: { "cf-connecting-ip": ip },
-			})
-		).status;
-	cacheEvents.length = 0;
-	const statuses = [];
-	// Every address of one /64 is one caller.
-	for (let i = 0; i < 130; i++) statuses.push(await from(`2001:db8:1:2:${(i + 1).toString(16)}::1`));
-	expect(statuses.slice(0, 60)).toEqual(Array(60).fill(200));
-	// The limiter's fixed minute may turn over once.
-	expect(statuses).toContain(429);
-	for (let i = 0; i < 130; i++) expect(await from(`192.0.2.${i}`)).toBe(200);
-	expect(cacheEvents.length).toBeLessThanOrEqual(120);
-	// `::` hides zero groups: these are 130 networks, then one network spelled three ways.
-	for (let i = 1; i <= 130; i++) expect(await from(`2001::${i.toString(16)}:a:b:c:d`)).toBe(200);
-	const spelled = [];
-	for (let i = 0; i < 180; i++)
-		spelled.push(await from(["2001:db9::1", "2001:db9:0::1", "2001:db9:0:0:1:2:3:4"][i % 3]!));
-	expect(spelled).toContain(429);
-	expect((await post(lookup, query, "moq-reader")).status).toBe(200);
+test("anonymous lookups have a quota per IPv4 address or IPv6 /64 and share one event quota", async () => {
+	// One request left per key, independent of Miniflare's wall clock. Vitest config checks the Wrangler quota.
+	const spent = new Set<string>();
+	const limit = vi.spyOn(env.ANONYMOUS_LOOKUPS, "limit").mockImplementation(async ({ key }) => {
+		if (spent.has(key)) return { success: false };
+		spent.add(key);
+		return { success: true };
+	});
+	const from = (ip: string, token?: string) => {
+		const headers = new Headers({ "cf-connecting-ip": ip });
+		if (token) headers.set("Authorization", `Bearer ${token}`);
+		return route(`${SITE}/tasks/lookup`, { method: "POST", body: JSON.stringify(query), headers });
+	};
+	expect((await from("192.0.2.1")).status).toBe(200);
+	expect(limit.mock.calls).toEqual([[{ key: "192.0.2.1" }], [{ key: "events" }]]);
+	expect(cacheEvents).toHaveLength(1);
+	const denied = await from("192.0.2.1");
+	expect(denied.status).toBe(429);
+	expect(denied.headers.get("Retry-After")).toBe("60");
+	expect(outbound).toHaveLength(1);
+	expect((await from("192.0.2.2")).status).toBe(200);
+
+	// The fourth group distinguishes networks even when earlier zeros are compressed.
+	expect((await from("2001::1:a:b:c:d")).status).toBe(200);
+	expect((await from("2001::2:a:b:c:d")).status).toBe(200);
+	expect((await from("2001:0:0:1:f::1")).status).toBe(429);
+	expect((await from("2001:db9::1")).status).toBe(200);
+	expect((await from("2001:db9:0::1")).status).toBe(429);
+	expect((await from("2001:db9:0:0:1:2:3:4")).status).toBe(429);
+	expect(cacheEvents).toHaveLength(1);
+
+	limit.mockClear();
+	expect((await from("192.0.2.1", "moq-reader")).status).toBe(200);
+	expect(limit).not.toHaveBeenCalled();
+	expect(cacheEvents.map(parseTaskCacheEvent).map((event) => event.authenticated)).toEqual([false, true]);
 });
 
 test("failed lookups emit nothing and an ingest failure leaves the answer intact", async () => {

@@ -39,7 +39,7 @@ Implementation guidance:
    - Plan strictly from pure `loadQuestManifest` + `git diff --name-only` (zero Nix evaluation, zero `shellHook`, zero `cargo metadata` on the credentialed scheduler).
    - Serve git commit bundles or authenticated pack fetches over Tailscale to accelerate worker checkouts alongside the protected `quest-queue/<base>/candidate` ref pushed to GitHub for Check Runs.
    - Run `quest check --no-stubs --base <parent> --branch <head_ref>` per pick on the scheduler using the trusted base binary (pure TypeScript markdown/TOML validation, zero candidate code execution, matching `queue-run`'s `check-picks` guarantee).
-   - Publish GitHub Check Runs per `(os, arch)` leg on the pushed candidate `head_sha`, updating status (`queued` → `in_progress` → `completed`) with redacted failure excerpts and `https://kixel.quest/ci/logs/<id>` links from [ci-log-storage-and-viewer.md](/quest/m0/ci/ci-log-storage-and-viewer.md), and post CI run + stage + benchmark metrics straight to `kixel.quest`.
+   - Publish GitHub Check Runs per `(os, arch)` leg on the pushed candidate `head_sha`, updating status (`queued` → `in_progress` → `completed`) with redacted failure excerpts and `https://kixel.quest/ci/logs/<id>` links built by `packages/core/src/ci-logs.ts` (`ciLogUpload`, `formatCheckRunOutput`), and post CI run + stage + benchmark metrics straight to `kixel.quest`.
    - Classify worker disconnect / sandbox setup faults as transient infra failures (matching `land-watch-flaky.ts` retry-once-per-pick semantics without blaming the PR).
 3. **`quest worker` CLI (`packages/cli/src/commands/worker.ts`, `packages/cli/src/ci/worker.ts`):**
    - Standard 64-bit Bun implementation running on Linux (`aarch64`, `x86_64`), macOS (`aarch64`), and Windows (`x86_64`). When running on `linux/aarch64` with `--platform linux/armv7` (verified at startup via `setarch linux32 true`), executes `linux/armv7` tasks natively without requiring a 32-bit Bun binary.
@@ -60,7 +60,6 @@ Implementation guidance:
 ## Required
 
 - [Spike direct fleet CI execution](/quest/m0/ci/spike-fleet-ci-execution.md) - validates latency, cross-host handoff, and failure UX before production hardening
-- [Add R2 CI log storage, redaction, and kixel.quest log viewer](/quest/m0/ci/ci-log-storage-and-viewer.md) - provides log upload/viewer URLs and redacted Check Run excerpts
 
 ## Related
 

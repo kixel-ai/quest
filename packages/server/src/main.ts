@@ -30,10 +30,10 @@
 //   than product work; unset, it shows no such bucket
 // - HOST, PORT: where to listen (default 127.0.0.1:8080)
 
+import { access, type Verify } from "@kixel-ai/quest-protocol/access";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { QUERY_PATH } from "@kixel-ai/quest-protocol/query";
 import { dashboard } from "../dashboards/server";
-import { access, type Verify } from "./access";
 import type { IngestConfig } from "./admission";
 import { brokerTokens, ingestTokens, ownerIds, queueSenders, tokenDigests } from "./auth";
 import { breakageSync } from "./breakages";

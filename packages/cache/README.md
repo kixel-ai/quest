@@ -2,6 +2,19 @@
 
 The Worker serves the Nix binary cache at `nix.kixel.quest`, mbx credentials at `kixel.quest/mbx/credentials`, and task results at `kixel.quest/tasks/{lookup,upload}`. Nix and mbx use private Cloudflare R2 buckets. Task results use Backblaze B2 in `us-east-005`. Nix downloads honor single byte `Range` requests, which Nix sends to resume a broken download. Public Nix reads can fill Cloudflare's edge cache with whole objects. Private Nix reads bypass it, and task and mbx responses use `Cache-Control: no-store`.
 
+Completed fleet CI logs are uploaded as gzip bundles to `PUT /ci/logs/pub_<id>` or `PUT /ci/logs/prv_<id>` using the scheduler writer token. Public logs are readable without login. Private logs require Cloudflare Access on `/ci/logs/prv_*`, or an organization read token for the owning repository organization. A log ID cannot be overwritten: a second upload receives HTTP 409. Append `?raw=1` for plain text.
+
+Before deploying, create both buckets with a 30-day lifecycle rule (the Worker also refuses older objects). Keep both private: only the Worker reads them.
+
+```sh
+wrangler r2 bucket create ci-logs-public
+wrangler r2 bucket create ci-logs-private
+wrangler r2 bucket lifecycle add ci-logs-public expire --expire-days 30
+wrangler r2 bucket lifecycle add ci-logs-private expire --expire-days 30
+```
+
+In Cloudflare Access, bypass `/ci/logs/pub_*` only. Leave `/ci/logs/prv_*` behind the maintainer policy. Access refuses a machine client there before the Worker sees its bearer token, so add a Service Auth policy and have the scheduler and token readers also send its `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers.
+
 The proxied `nix.kixel.quest` DNS record routes `nix.kixel.quest/*` to `kixel-quest-cache`. Nix responses carry `X-Cache-Worker-Version` for rollout checks.
 
 The cache rollout has its own release and uses `X-Cache-Worker-Version` to verify the uploaded version.
@@ -12,6 +25,8 @@ The cache rollout has its own release and uses `X-Cache-Worker-Version` to verif
 - `ORG_READ_TOKEN_SHA256` is a JSON object mapping allowed organizations to arrays of SHA-256 digests in hex. Use base64url tokens generated from 32 random bytes, hash each token as sent without a newline, and store only its digest in the Worker. Multiple digests let an organization rotate its token. Use the same digest under multiple organizations to grant access to each of them.
 - `TASKS_RUNNER_TOKEN_SHA256` is the SHA-256 hex digest of a separate token held by the merge queue's outer runner. The runner supplies the visibility it verified on every task request.
 - `TASK_CACHE_EVENTS_TOKEN` authenticates the Worker to `POST https://kixel.quest/ingest/task-cache`. Until `/ingest/*` routes to the visibility server, the Worker logs and drops each event. When deploying the server, configure the token's SHA-256 hex digest as `QUEST_TASK_CACHE_EVENTS_TOKEN_SHA256` and route `/ingest/*` to it with a Cloudflare Access bypass. Then confirm that an unauthenticated `POST` to the endpoint returns `401` and that an authenticated lookup appears on the dashboard under Performance → Caches.
+- `CI_LOGS_WRITER_TOKEN_SHA256` is the SHA-256 hex digest of the fleet CI scheduler's own token, the only credential that uploads logs.
+- `CF_ACCESS_TEAM` and `CF_ACCESS_AUD` are the Cloudflare Access team name and the audience of the application protecting `/ci/logs/prv_*`.
 - `GITHUB_INSTALLATION_IDS` names each allowed owner's installation of `GITHUB_APP_ID`. Set `GITHUB_APP_PRIVATE_KEY` to the App's RSA PEM. For non-`v*` release tags, the Worker mints an installation token scoped to the signed repository, with the Administration permission GitHub requires to read a ruleset's bypass actors.
 - `wrangler.jsonc` lists the required R2 credentials and Nix signing keys. Set `NIX_R2_ENDPOINT` to `https://<account-id>.r2.cloudflarestorage.com` (region `auto`). Give each of `nix-public-release`, `nix-public-ci` and the three private buckets separate R2 object read and object read/write credentials. Each `nix-private-<owner>` bucket has its own `NIX_R2_PRIVATE_<OWNER>_{READ,WRITE}_KEY{,_ID}` and `NIX_SIGNING_KEY_PRIVATE_<OWNER>` bindings.
 - mbx uses the same account endpoint. Set `MBX_R2_PARENT_KEY_ID` to the access key ID of an R2 Object Read & Write token scoped to `mbx-public`. Allow time for a new parent to propagate before testing both session modes.

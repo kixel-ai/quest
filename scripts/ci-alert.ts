@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
 import { httpsOrigin } from "../packages/cli/src/sys/user-config";
-import { redactTokens } from "../packages/land/src/land-checks";
+import { redactTokens } from "../packages/protocol/src/redact";
 import { type Api, api, HttpError, pages } from "./nightly/github";
 
 const BRANCHES = ["main", "stable"];

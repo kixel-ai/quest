@@ -80,6 +80,11 @@ export async function orgsFor(env: Omit<Tokens, "TASKS_RUNNER_TOKEN_SHA256">, to
 	return orgs;
 }
 
+/** Compare a static bearer credential to its configured digest. */
+export async function validToken(token: string, expected: string, setting: string): Promise<boolean> {
+	return matches(await digest(token), expected.trim(), setting);
+}
+
 export type Caller = Job | { kind: "anonymous" } | { kind: "reader"; orgs: Set<string> } | { kind: "runner" };
 
 /** Authenticates a task-cache caller before picking its bucket. */
@@ -90,7 +95,7 @@ export async function identify(env: Tokens, authorization: string | undefined): 
 	if (token.includes(".")) return job(env, authorization);
 	const orgs = await orgsFor(env, token);
 	if (orgs.size !== 0) return { kind: "reader", orgs };
-	if (matches(await digest(token), env.TASKS_RUNNER_TOKEN_SHA256.trim(), "TASKS_RUNNER_TOKEN_SHA256")) {
+	if (await validToken(token, env.TASKS_RUNNER_TOKEN_SHA256, "TASKS_RUNNER_TOKEN_SHA256")) {
 		return { kind: "runner" };
 	}
 	return json({ error: "This cache token is not recognized." }, 401);

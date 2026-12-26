@@ -1,4 +1,4 @@
-import * as oidc from "@kixel-ai/quest-protocol/oidc";
+import * as oidc from "./oidc";
 
 /** Verifies a request's Access application token, resolving to the verified email, or `null` for a missing or invalid token. */
 export type Verify = (request: Request) => Promise<string | null>;
