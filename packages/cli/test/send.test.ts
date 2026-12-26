@@ -31,7 +31,14 @@ import { hook } from "../src/quest/hooks/dispatch";
 import { ROUTING_AGE, reachBranch, readRole, readRouting, saveRouting, saveStarted } from "../src/review/routing";
 import { diskResponseCache } from "../src/sys/response-cache";
 import { digest } from "../src/sys/user-config";
-import { type FlushDependencies, flush, RECORDS_INTERVAL, schedule, startFlush } from "../src/telemetry/flush";
+import {
+	type FlushDependencies,
+	flush,
+	maintainRepositories,
+	RECORDS_INTERVAL,
+	schedule,
+	startFlush,
+} from "../src/telemetry/flush";
 import { catalogDigest } from "../src/telemetry/prices";
 import * as staleness from "../src/telemetry/release";
 import {
@@ -1361,6 +1368,16 @@ function flushing(sent: ReturnType<typeof sender>, onRelease: () => void = () =>
 	return { deps, locks, log, passes, waits, run: noting(schedule), once: noting(flush) };
 }
 
+test("repository maintenance runs once daily and keeps the shared checkout", () => {
+	const env = home();
+	const root = checkout();
+	const at = Date.parse("2026-11-06T12:00:00Z");
+	expect(maintainRepositories(env, [root], at)).toHaveLength(1);
+	expect(maintainRepositories(env, [root], at + 12 * 60 * 60_000)).toEqual([]);
+	expect(maintainRepositories(env, [root], at + 24 * 60 * 60_000)).toHaveLength(1);
+	expect(existsSync(root)).toBe(true);
+});
+
 test("a failing group never keeps the flush alive: the next trigger after its backoff retries it", async () => {
 	const env = home();
 	const root = checkout();
@@ -1604,7 +1621,7 @@ test("a pass killed midway leaves its request due at once, and a completed one k
 	expect(passes).toEqual([start + 1000]);
 	expect(sent.uploads).toHaveLength(1);
 	expect(pending(env)).toEqual([]);
-	expect(readdirSync(join(flushRequest(env), "..")).sort()).toEqual(["passed"]);
+	expect(readdirSync(join(flushRequest(env), "..")).sort()).toEqual(["maintenance.json", "passed"]);
 
 	// A pass that throws outside its steps keeps the request too.
 	sent.clock.now += RECORDS_INTERVAL;

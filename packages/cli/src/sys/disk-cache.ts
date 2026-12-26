@@ -1,11 +1,106 @@
 // Entries kept on disk by an opaque key, private to their user and bounded by size, shared by concurrent processes.
+
+import { Database } from "bun:sqlite";
+import { mkdirSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 /** A store of `T` by a hex SHA-256 key. */
 export interface DiskCache<T> {
 	get(key: string): Promise<T | undefined>;
 	set(key: string, entry: T): Promise<void>;
+}
+
+interface SqliteEntry {
+	key: string;
+	value: string;
+	accessed_at: number;
+	size_bytes: number;
+}
+
+/**
+ * A bounded SQLite cache of JSON entries. The database is shared by every
+ * quest process on the host, so WAL and SQLite's busy timeout serialize the
+ * short lookup, touch, and eviction transactions without directory scans.
+ */
+export function sqliteCache<T>(
+	databasePath: string,
+	parse: (value: unknown) => T | undefined,
+	limit: number,
+): DiskCache<T> {
+	mkdirSync(dirname(databasePath), { recursive: true, mode: 0o700 });
+	const database = new Database(databasePath);
+	database.run("PRAGMA busy_timeout = 5000");
+	database.run("PRAGMA journal_mode = WAL");
+	database.run("PRAGMA synchronous = NORMAL");
+	database.run(`
+		CREATE TABLE IF NOT EXISTS entries (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL,
+			accessed_at INTEGER NOT NULL,
+			size_bytes INTEGER NOT NULL
+		)
+	`);
+	database.run("CREATE INDEX IF NOT EXISTS entries_accessed_at ON entries(accessed_at)");
+	const read = database.query<Pick<SqliteEntry, "value">, [string]>("SELECT value FROM entries WHERE key = ?");
+	const remove = database.query("DELETE FROM entries WHERE key = ?");
+	const touch = database.query("UPDATE entries SET accessed_at = ? WHERE key = ?");
+	const write = database.query(`
+		INSERT INTO entries (key, value, accessed_at, size_bytes) VALUES (?, ?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, accessed_at = excluded.accessed_at, size_bytes = excluded.size_bytes
+	`);
+	const total = database.query<{ total: number }, []>("SELECT COALESCE(SUM(size_bytes), 0) AS total FROM entries");
+	const oldest = database.query<Pick<SqliteEntry, "key" | "size_bytes">, []>(
+		"SELECT key, size_bytes FROM entries ORDER BY accessed_at ASC, key ASC LIMIT 64",
+	);
+
+	const get = database.transaction((key: string): T | undefined => {
+		const row = read.get(key);
+		if (row === null) return undefined;
+		let entry: T | undefined;
+		try {
+			entry = parse(JSON.parse(row.value));
+		} catch {
+			entry = undefined;
+		}
+		if (entry === undefined) {
+			remove.run(key);
+			return undefined;
+		}
+		touch.run(Date.now(), key);
+		return entry;
+	});
+
+	const set = database.transaction((key: string, entry: T): void => {
+		const value = JSON.stringify(entry);
+		const size = Buffer.byteLength(value);
+		if (size > limit / 8) return;
+		const now = Date.now();
+		write.run(key, value, now, size);
+		let bytes = Number(total.get()?.total ?? 0);
+		while (bytes > limit * 0.75) {
+			const entries = oldest.all();
+			if (entries.length === 0) break;
+			for (const oldestEntry of entries) {
+				if (bytes <= limit * 0.75) break;
+				remove.run(oldestEntry.key);
+				bytes -= oldestEntry.size_bytes;
+			}
+		}
+	});
+
+	const keyPath = (key: string) => {
+		if (!/^[0-9a-f]{64}$/.test(key)) throw new Error(`invalid cache key: ${key}`);
+		return key;
+	};
+	return {
+		async get(key) {
+			return get(keyPath(key));
+		},
+		async set(key, entry) {
+			set(keyPath(key), entry);
+		},
+	};
 }
 
 /**

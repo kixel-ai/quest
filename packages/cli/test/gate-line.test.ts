@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { admission } from "../src/ci/admission";
 import {
+	admissionBackoff,
 	admit,
 	blocked,
 	COMMAND_MEMORY,
@@ -36,6 +37,14 @@ import { config, GiB, numbers, quote, REFUSES, STALLED, testHost, testLine, unwr
 afterEach(() => unstubAllEnvs());
 
 const unwaited = () => ({ load: 0, memory: 0, queue: 0 });
+
+test("admission backoff is short at the head, then grows with bounded jitter", () => {
+	expect(admissionBackoff(0, () => 0)).toBe(250);
+	expect(admissionBackoff(1, () => 1)).toBe(250);
+	expect(admissionBackoff(2, () => 0)).toBe(375);
+	expect(admissionBackoff(2, () => 1)).toBe(625);
+	expect(admissionBackoff(100, () => 1)).toBe(2000);
+});
 
 test("a ticket starts once fewer tickets than slots are ahead of it, in the order taken", () => {
 	const host = testHost();
