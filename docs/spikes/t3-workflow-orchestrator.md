@@ -10,7 +10,7 @@ Measured 2026-12-26 on the Quest checkout used for [PR 2697](https://github.com/
 - Registered a workflow that calls `quest next --hosts local,<remote> --json` from a `T3.step` using `Bun.spawn`.
 - Registered a second workflow that asks a `T3.agent` to run that read-only command in an isolated worktree and return `{ json: string }` through `t3_submit_output`. The workflow also decodes the result, classifies actions, and wraps action steps in `T3.within("quest-actions", { limit: 2 })`.
 - Registered a primitive workflow with four durable steps in `T3.within("probe-pool", { limit: 2 })` and a typed `T3.ask` question. This isolated the workflow runtime from the failed direct `Bun` attempt.
-- The local environment had six reachable linked environments. A linked remote environment was used as the remote target in the agent brief. A remote agent run was not counted as successful unless its workflow run reported a returned typed value.
+- The local environment had six reachable linked environments. Linked remote environments were used as the remote target in the agent brief. A remote agent run was not counted as successful unless its workflow run reported a returned typed value.
 
 ## Measurements
 
@@ -28,7 +28,7 @@ Measured 2026-12-26 on the Quest checkout used for [PR 2697](https://github.com/
 | Withdraw | `t3 workflow withdraw --run ... --wait gate --reason ...` closed the question and retained the withdrawal reason. The first probe's result then paused because the workflow returned an `Option` object, which is not JSON. A corrected v2 workflow mapped `Option` to `null` or the answer and completed successfully. |
 | Crash/restart | A primitive run with an open question remained `waiting` after `t3 service restart`; its four completed steps were not duplicated and the question remained in the inbox. A direct `quest next` step restarted while active, replayed at attempt 2, and completed with exit status 0. It was read-only, so this does not prove that `quest pr land` is safe to replay. |
 | Agent lifecycle | The agent workflow created an isolated-worktree agent step and typed-return contract. The first run was interrupted by the deliberate restart and paused with a cancellation detail. It was resumed to test lifecycle recovery, then cancelled after three attempts without a successful typed result. The command-execution workaround is still an LLM worker, so it is not a zero-coordinator result. |
-| Linked remote typed return | A run targeted a reachable linked environment and failed before the worker started because the remote `t3_project_create` operation could not be completed. No typed return was recorded. |
+| Linked remote typed return | Two runs targeted reachable linked environments and both failed before the worker started because the remote `t3_project_create` operation could not be completed. No typed return was recorded. |
 | Coordinator spend and `/quest-yolo` latency | Not measured. The direct workflow path now executes `quest next`, but no `/quest-yolo` dispatch baseline or spend trace was collected. The `$2.3K/week` figure remains an unverified plan baseline. |
 | AFK wiring and combined recovery | The direct `--afk` command path produced the expected classifications, but no persistent AFK toggle or `quest pr decide --by afk` loop was wired. Restart replay covered a question and an active read-only step separately, not a worker and question together. |
 
@@ -41,7 +41,7 @@ The baseline claim in the quest plan is approximately `$2.3K/week` for LLM coord
 3. A workflow return containing an `Option` value is rejected as non-JSON. Authors must explicitly map `Option.none()` to `null` and `Option.some(value)` to the value before returning.
 4. A service restart preserves completed steps, open questions, and pool records. An agent turn interrupted by the restart leaves the run paused and requires an explicit resume. This is fail-loud behavior, but it requires a production retry/failover policy around quota and disconnect errors.
 5. The documented `signal` and `withdraw` CLI paths work for run-scoped questions. The AFK toggle was not wired to a production workflow because no safe command capability was wired into a complete `quest next --afk` polling loop.
-6. The linked environment inventory showed reachable remote environments. The remote typed-return probe reached the linked environment but failed at `t3_project_create` before the worker started. Remote execution remains an acceptance criterion for a follow-up spike.
+6. The linked environment inventory showed reachable remote environments. Two remote typed-return probes reached linked environments but failed at `t3_project_create` before either worker started. Remote execution remains an acceptance criterion for a follow-up spike.
 
 No upstream issue was filed against `pingdotgg/t3code`. The undocumented Node command path, its missing safety contract, and the remote-run gap need maintainer review before an external report.
 
