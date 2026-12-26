@@ -16,7 +16,10 @@ After the task-cache Worker accepts `os: "windows"` and every Windows host runs 
 - Maintainer (action): deploy the task-cache Worker containing Windows support. Verify `POST https://kixel.quest/tasks/lookup` with `os` set to `windows` answers 200 before enabling the workflow switches.
 - Maintainer (action): upgrade the Windows hosts to a quest binary that accepts `toolchain` in `quest.toml`; verify the upgraded binary parses a manifest containing `toolchain = "mise"` before enabling this quest's switches.
 
+## Closes
+
+- [#2711](https://github.com/kixel-ai/quest/issues/2711)
+
 ## Related
 
 - [Implementation PR](https://github.com/kixel-ai/quest/pull/2689) - adds the mise toolchain, cache protocol, Worker support, tests, and docs while preserving legacy Windows tasks here
-- [Follow-up issue](https://github.com/kixel-ai/quest/issues/2711) - tracks the rollout and workflow switch
