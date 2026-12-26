@@ -111,7 +111,7 @@ function parseDirectReadTokens(raw: string, repoKey: string): string[] {
 }
 
 /** Where cached per-repository read tokens live: `$XDG_CACHE_HOME/quest/github-read-tokens`. */
-function readTokenCacheDirectory(env: NodeJS.ProcessEnv = process.env): string {
+export function readTokenCacheDirectory(env: NodeJS.ProcessEnv = process.env): string {
 	return join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "quest", "github-read-tokens");
 }
 

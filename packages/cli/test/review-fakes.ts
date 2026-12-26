@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
-import { installed, type Transport } from "../src/review/process";
+import { installed, run, type Transport } from "../src/review/process";
 import { flushReviews } from "../src/review/queue";
 import { review as reviewWith } from "../src/review/review";
 import type { ReviewDependencies, ReviewOptions } from "../src/review/types";
@@ -37,11 +37,18 @@ class Ended {
 	) {}
 }
 
+/** Set up only the fakes, after the production environment has been filtered. */
+const fakeEnvironment = (env: NodeJS.ProcessEnv) => ({
+	...env,
+	...Object.fromEntries(Object.entries(process.env).filter(([name]) => name.startsWith("FAKE_"))),
+});
+
 /**
  * Answers a review's command lines with the fake CLIs in this process, as `run` answers with a child's: the CLI is
  * found on PATH, given only PATH's absolute directories, and stopped by an abort or the line that settles its turn.
  */
 export const inProcess: Transport = async (argv, cwd, env, stdin, { reader, signal } = {}) => {
+	env = fakeEnvironment(env);
 	signal?.throwIfAborted();
 	const name = argv[0]!;
 	installed(name, env);
@@ -117,7 +124,10 @@ export function spawned(s: Setup): Setup {
 let spawns = false;
 
 /** The transport for a review: the fakes in this process, unless the test spawns them or, as on Windows, its own. */
-const transport = (): Transport | undefined => (process.platform === "win32" || spawns ? undefined : inProcess);
+const transport = (): Transport =>
+	process.platform === "win32" || spawns
+		? (argv, cwd, env, stdin, options) => run(argv, cwd, fakeEnvironment(env), stdin, options)
+		: inProcess;
 
 /** Review with the fake CLIs, outside the command. */
 export const review = (options: ReviewOptions, deps: Omit<ReviewDependencies, "transport">) =>

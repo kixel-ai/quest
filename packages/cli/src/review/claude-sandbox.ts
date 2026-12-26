@@ -3,23 +3,21 @@
 
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { readTokenCacheDirectory } from "../pr/read-token";
 import { git } from "../sys/git";
+import { pathProgram } from "../sys/program";
 import { privateDirectory } from "../sys/state-io";
 import { queryPath } from "../telemetry/query";
 import { brokerPath, ingestPath } from "../telemetry/tokens";
 import { ReviewerUnavailableError } from "./errors";
+import { gitSettings, KEPT_ENVIRONMENT } from "./sandbox-env";
 
 /** The variables a reviewer's commands keep; every other is withheld, since any may hold a credential. */
-const KEPT =
-	/^(?:PATH|HOME|USER|LOGNAME|SHELL|TERM|TZ|LANG|LANGUAGE|LC_[A-Z]+|TMPDIR|LOCALE_ARCHIVE|GIT_CONFIG_NOSYSTEM|GIT_CONFIG_GLOBAL|GIT_ATTR_NOSYSTEM|GIT_TERMINAL_PROMPT)$/;
-
-/** The Git settings quest makes for a detached checkout, so a reviewer's `git` there runs no filter or hook. */
-const GIT_SETTING =
-	/^(?:filter\..+|submodule\.recurse|core\.(?:hooksPath|fsmonitor|symlinks|attributesFile|sparseCheckout|autocrlf))$/i;
+export { KEPT_ENVIRONMENT } from "./sandbox-env";
 
 /** The variables naming directories or files that hold a login, which may lie outside the home directory. */
-const LOGIN_PATHS = [
+export const LOGIN_PATHS = [
 	"CLAUDE_CONFIG_DIR",
 	"CODEX_HOME",
 	"XDG_CONFIG_HOME",
@@ -38,6 +36,20 @@ const LOGIN_PATHS = [
 	"NETRC",
 	"NPM_CONFIG_USERCONFIG",
 ];
+
+/** Paths shared by Claude and Codex's native permission profiles. */
+export interface ConfinementPaths {
+	home: string;
+	checkout: string;
+	common: string;
+	readable?: string;
+	own: string[];
+	sources: string[];
+	programs: string[];
+	/** Executable files that must remain launchable even when their install directory is a login root. */
+	executables: string[];
+	alternates: string[];
+}
 
 /** Files outside the home directory that a reviewer's file tools may read, besides the checkout. */
 const SYSTEM = ["/nix/store", "/usr"];
@@ -60,16 +72,6 @@ export const requiredSandbox = JSON.stringify({ sandbox: REQUIRED });
 
 /** Whether the sandbox's settings can name the variable to withhold it. */
 export const nameable = (name: string) => /^\w+$/.test(name);
-
-/**
- * The names of `env`'s own Git configuration, when it holds only settings quest makes; the user's could hold a
- * credential, such as an `http.extraHeader`.
- */
-function gitSettings(env: NodeJS.ProcessEnv): string[] {
-	const names = Object.keys(env).filter((name) => /^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+)$/.test(name));
-	const keys = names.filter((name) => name.startsWith("GIT_CONFIG_KEY_"));
-	return keys.every((name) => GIT_SETTING.test(env[name] ?? "")) ? names : [];
-}
 
 /** What a turn's sandbox is built from. */
 interface Confinement {
@@ -94,7 +96,10 @@ interface Confinement {
 export const confinable = (platform: NodeJS.Platform = process.platform) =>
 	platform === "linux" || platform === "darwin";
 
-const inside = (path: string, dir: string) => path === dir || path.startsWith(dir.endsWith("/") ? dir : `${dir}/`);
+export function inside(path: string, dir: string): boolean {
+	const child = relative(dir, path);
+	return child !== ".." && !child.startsWith(`..${sep}`) && !isAbsolute(child);
+}
 
 /** Each existing path, with what it resolves to, since a rule matches a path as written on one platform or the other. */
 const present = (paths: string[]) => [
@@ -105,6 +110,106 @@ const present = (paths: string[]) => [
 const resolved = (paths: (string | undefined)[]) => [
 	...new Set(paths.filter((path) => path && existsSync(path)).map((path) => realpathSync(path!))),
 ];
+
+/** Resolve the checkout, shared Git store, dependency sources, and executable directories once. */
+export function confinementPaths(root: string, env: NodeJS.ProcessEnv, readable?: string): ConfinementPaths {
+	const home = env.HOME || homedir();
+	const [checkout, common] = git(root, [
+		"rev-parse",
+		"--path-format=absolute",
+		"--show-toplevel",
+		"--git-common-dir",
+	]).split("\n") as [string, string];
+	const own = present([checkout, common, ...(readable === undefined ? [] : [readable])]);
+	const sources = present(
+		DEPENDENCIES.flatMap(([variable, place, dirs]) =>
+			dirs.map((dir) => join((variable && env[variable]) || join(home, place), dir)),
+		),
+	);
+	const homes = present([home]);
+	const hidden = resolved([tmpdir(), "/tmp", env.TMPDIR, env.XDG_RUNTIME_DIR]).filter(
+		(dir) => !homes.some((each) => inside(each, dir)),
+	);
+	hidden.push(...resolved(LOGIN_PATHS.map((name) => env[name])));
+	// A PATH entry can reopen a program directory under home, never home itself or a private runtime directory.
+	const executables = ["codex", "git", "rg", "grep", "find", "sh", "bash", "node"].flatMap((name) => {
+		const file = pathProgram(name, env);
+		return file === undefined ? [] : [realpathSync(file)];
+	});
+	const programs = present([
+		...["codex", "git", "rg", "grep", "find", "sh", "bash", "node"].flatMap((name) => {
+			const file = pathProgram(name, env);
+			return file === undefined ? [] : [dirname(file), dirname(realpathSync(file))];
+		}),
+		join(home, ".local", "share", "claude", "versions"),
+		"/opt/homebrew",
+		"/usr/local",
+		"/home/linuxbrew/.linuxbrew",
+	]).filter((dir) => {
+		const real = realpathSync(dir);
+		return (
+			!homes.some((each) => inside(each, real)) && !hidden.some((root) => inside(root, real) || inside(real, root))
+		);
+	});
+	return {
+		home,
+		checkout,
+		common,
+		...(readable !== undefined && { readable }),
+		own,
+		sources,
+		programs,
+		executables,
+		alternates: present(alternates(join(common, "objects"))),
+	};
+}
+
+export function confinementDeniedRead(paths: ConfinementPaths, env: NodeJS.ProcessEnv): string[] {
+	return [
+		paths.home,
+		tmpdir(),
+		"/tmp",
+		env.TMPDIR,
+		env.XDG_RUNTIME_DIR,
+		...LOGIN_PATHS.map((name) => env[name]),
+		brokerPath(env),
+		ingestPath(env),
+		queryPath(env),
+		readTokenCacheDirectory(env),
+		join(paths.common, "quest"),
+	].filter((path): path is string => path !== undefined && path !== "" && isAbsolute(path));
+}
+
+export function assertHomeOutside(paths: ConfinementPaths, harness: "claude" | "codex"): void {
+	const home = present([paths.home]).find((dir) => paths.own.some((path) => inside(dir, path)));
+	if (home !== undefined)
+		throw new ReviewerUnavailableError(
+			harness,
+			"not supported",
+			`${harness} cannot be confined in ${paths.checkout}, which holds the home directory ${home}`,
+		);
+}
+
+/** A Git config entry that would let a reviewer exfiltrate a credential. */
+export function embeddedGitCredential(root: string): string | undefined {
+	const common = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+	const file = join(common, "config");
+	if (!existsSync(file)) return undefined;
+	const text = readFileSync(file, "utf8");
+	if (/https?:\/\/[^\s/@]+(?::[^\s/@]*)?@/i.test(text)) return `${file} contains a URL with embedded credentials`;
+	if (/\[http(?:\s+"[^"]+")?\][^\n]*extraheader\s*=/i.test(text)) return `${file} contains http.*.extraHeader`;
+	let section = "";
+	for (const line of text.split(/\r?\n/)) {
+		const header = /^\s*\[([^\]]+)\]/.exec(line);
+		if (header) {
+			section = header[1]!.trim().toLowerCase();
+			continue;
+		}
+		if (/^\s*extraheader\s*=/i.test(line) && /^http(?:\s|$)/i.test(section))
+			return `${file} contains http.*.extraHeader`;
+	}
+	return undefined;
+}
 
 /** The object stores the store at `objects` borrows from, themselves borrowing or not, as a scratch checkout's does. */
 function alternates(objects: string, found = new Set<string>()): string[] {
@@ -127,36 +232,10 @@ function alternates(objects: string, found = new Set<string>()): string[] {
  * checkout and those sources, by Claude Code's own rules, which resolve symlinks first.
  */
 export function claudeSandbox({ root, readable, temporary, env, credentials, trusted }: Confinement) {
-	const home = env.HOME || homedir();
-	const [checkout, common] = git(root, [
-		"rev-parse",
-		"--path-format=absolute",
-		"--show-toplevel",
-		"--git-common-dir",
-	]).split("\n") as [string, string];
-	const own = present([checkout, common, ...(readable === undefined ? [] : [readable])]);
-	for (const dir of present([home]))
-		if (own.some((path) => inside(dir, path)))
-			throw new ReviewerUnavailableError(
-				"claude",
-				"not supported",
-				`claude cannot be confined in ${root}, which holds the home directory ${dir}`,
-			);
-	const sources = present(
-		DEPENDENCIES.flatMap(([variable, place, dirs]) =>
-			dirs.map((dir) => join((variable && env[variable]) || join(home, place), dir)),
-		),
-	);
+	const paths = confinementPaths(root, env, readable);
+	const { home, common, own, sources, programs, alternates } = paths;
+	assertHomeOutside(paths, "claude");
 	const homes = present([home]);
-	const programs = present([
-		...(env.PATH ?? "")
-			.split(delimiter)
-			.filter(isAbsolute)
-			.map((dir) => resolve(dir))
-			.filter((dir) => homes.some((each) => inside(dir, each))),
-		join(home, ".local", "share", "claude", "versions"),
-		// None that is, or leads to, the home directory or one above it, which would open it again.
-	]).filter((dir) => !homes.some((each) => inside(each, realpathSync(dir))));
 	// On macOS a command's shell keeps its own files in this one fixed directory, beside other sessions' output, each in
 	// a directory named for its working directory's path, which starts with the `-` its leading slash becomes.
 	const shell = process.platform === "darwin" ? present([privateDirectory(`/tmp/claude-${process.getuid!()}`)]) : [];
@@ -174,28 +253,13 @@ export function claudeSandbox({ root, readable, temporary, env, credentials, tru
 				denyWrite: [...own, ...homes],
 				// Resolved, since Seatbelt would otherwise deny following a link such as macOS's `/tmp`, and so every path
 				// through it.
-				denyRead: [
-					...resolved([home, tmpdir(), "/tmp", env.TMPDIR, env.XDG_RUNTIME_DIR]),
-					...resolved(LOGIN_PATHS.map((name) => env[name])),
-					// Quest's own tokens, which a link may keep outside those directories.
-					...resolved([brokerPath(env), ingestPath(env), queryPath(env)]),
-					// Quest's own state, with the other reviewer's findings, which this one judges only once shown them.
-					...resolved([join(common, "quest")]),
-					...shell.map((dir) => `${dir}/-*/**`),
-				],
-				allowRead: [
-					...own,
-					temporary,
-					...shell,
-					...present(alternates(join(common, "objects"))),
-					...sources,
-					...programs,
-				],
+				denyRead: [...resolved(confinementDeniedRead(paths, env)), ...shell.map((dir) => `${dir}/-*/**`)],
+				allowRead: [...own, join(common, "config"), temporary, ...shell, ...alternates, ...sources, ...programs],
 			},
 			network: { allowedDomains: [], strictAllowlist: true },
 			credentials: {
 				envVars: [...withheld]
-					.filter((name) => !KEPT.test(name) && !kept.includes(name))
+					.filter((name) => !KEPT_ENVIRONMENT.test(name) && !kept.includes(name))
 					.sort()
 					.map((name) => ({ name, mode: "deny" })),
 			},

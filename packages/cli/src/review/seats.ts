@@ -6,12 +6,14 @@ import type { Routing } from "@kixel-ai/quest-core/record";
 import { securityFinding, type WriterComment } from "@kixel-ai/quest-github/review-trust";
 import { version } from "../sys/version";
 import { sameModel } from "../telemetry/models-record";
+import { embeddedGitCredential } from "./claude-sandbox";
 import {
 	ProviderRefusal,
 	ReviewDeclinedError,
 	ReviewerUnavailableError,
 	ReviewFailure,
 	ReviewInputError,
+	ReviewRefusal,
 	TransientReviewFailure,
 	UnreviewedError,
 } from "./errors";
@@ -20,7 +22,7 @@ import { covers, present, roundDiff } from "./history";
 import { changedPaths } from "./instructions";
 import type { ReviewModel } from "./models";
 import { type Copy, remembered } from "./outcomes";
-import type { Transport } from "./process";
+import { diffDirectory, type Transport } from "./process";
 import { laterPrompt, systemPrompt } from "./prompt";
 import { type Fresh, freshRound, type Opening, type RetryBudget } from "./round";
 import { prepare, saveSchema } from "./runner";
@@ -159,6 +161,9 @@ export async function runSeats(
 	stop: AbortSignal | undefined,
 	replace: (seat: Seat, error: ReviewerUnavailableError) => Seat,
 ): Promise<Seated[]> {
+	const embeddedCredential = embeddedGitCredential(shared.root);
+	if (embeddedCredential !== undefined)
+		throw new ReviewRefusal(`${embeddedCredential}; remove it before running reviewers`);
 	const [pick, second] = seats as [Seat, Seat?];
 	if (second === undefined || pick.settles.length === 0) return seatTogether(shared, seats, responses, stop, replace);
 	const [first] = (await seatTogether(shared, [pick], responses, stop, replace)) as [Seated];
@@ -463,7 +468,7 @@ async function reviewWith(
 	const schemaFile = saveSchema(shared.dir, replySchema);
 	// Each branch and seat has its own, so concurrent reviews never share one. Claude Code names it only after the prompt,
 	// so it costs the cached system prompt nothing.
-	const readable = `${shared.diffs}-${harness}${role ? `-${role}` : ""}`;
+	const readable = diffDirectory(shared.env, `${shared.diffs}-${harness}${role ? `-${role}` : ""}`);
 	const context: Context = {
 		mergeBase: change.mergeBase,
 		root,
@@ -473,6 +478,7 @@ async function reviewWith(
 		schema: replySchema,
 		schemaFile,
 		env: cli.env,
+		sandboxEnv: shared.env,
 		...(cli.codexRoute && { codexRoute: cli.codexRoute }),
 		readable,
 		trusted: shared.trusted,

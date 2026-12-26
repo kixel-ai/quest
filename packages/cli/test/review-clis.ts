@@ -140,7 +140,9 @@ function log(env: NodeJS.ProcessEnv, call: object): void {
 
 /** The variables a test may check that the CLI was given. */
 const shown = (env: NodeJS.ProcessEnv) =>
-	Object.fromEntries(Object.entries(env).filter(([name]) => /^(CLAUDE|CODEX|ANTHROPIC|FAKE_HOST|PATH$)/.test(name)));
+	Object.fromEntries(
+		Object.entries(env).filter(([name]) => /^(CLAUDE|CODEX|ANTHROPIC|FAKE_HOST|PATH$|HOME$)/.test(name)),
+	);
 
 /** The model `argv` names. */
 const modelOf = (argv: string[]) => {
@@ -301,7 +303,12 @@ async function codex(call: Invocation): Promise<void> {
 		const [file, ...args] = argv.slice(argv.indexOf("--") + 1);
 		if (env.FAKE_SANDBOX === "broken") exit(3);
 		if (env.FAKE_SANDBOX === "open") exit(spawnSync(file!, args, { cwd, env, stdio: "ignore" }).status!);
-		exit(args.at(-1) === "exit 0" ? 0 : 1);
+		const command = args.at(-1);
+		if (command === "exit 0") exit(0);
+		if (env.FAKE_SANDBOX === "incomplete") exit(0);
+		if (env.FAKE_SANDBOX === "readable") exit(11);
+		if (env.FAKE_SANDBOX === "leaky") exit(12);
+		exit(command?.includes("QUEST_REVIEW_PROBE_SECRET") && /exit (?:\/b )?42/.test(command) ? 42 : 1);
 	}
 	const event = (value: object) => call.out(JSON.stringify(value));
 	if (env.FAKE_CONFIG_WARNING) {

@@ -3,16 +3,18 @@ import { execFileSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer } from "node:net";
 import { join } from "node:path";
-import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
+import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { alive, signalProcess } from "../src/sys/program";
 import { onTestEnd } from "./fixture";
 import { quest, review, script, setup, UNRECORDED, write } from "./review-fakes";
+import { onGitHub } from "./review-shared";
 
 const windows = test.if(process.platform === "win32");
 const instructions = `Use 100% of the evidence.\n${"Keep reviewer arguments intact.\n".repeat(1200)}`;
 const clean = { score: 10, rationale: "The change is sound.", findings: [] };
 
 afterEach(unstubAllEnvs);
+afterEach(unstubAllGlobals);
 
 // npm's cmd-shim output for "#!/usr/bin/env node".
 const npm9 = String.raw`@ECHO off
@@ -106,12 +108,25 @@ function shimmed() {
 	return s;
 }
 
+windows("Claude can review locally but refuses a contributor without a native sandbox", async () => {
+	const s = shimmed();
+	const local = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", "claude");
+	expect(local.code, local.stderr).toBe(UNRECORDED);
+	const before = s.calls();
+	expect(before.some((call) => call.argv.includes("-p"))).toBe(true);
+	onGitHub(s.repo, [{ number: 11, body: "", author: { login: "stranger", association: "NONE" } }]);
+	const refused = await quest("--root", s.repo, "review", "--new", "--harness", "claude");
+	expect(refused.code, refused.stderr).toBe(3);
+	expect(refused.stderr).toContain("Claude Code has no native sandbox on this host for a contributor PR");
+	expect(s.calls()).toEqual(before);
+});
+
 windows("review runs Codex in its MXC sandbox once the sandbox starts and denies a write", async () => {
 	const s = shimmed();
 	const result = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", "codex");
 	expect(result.code, result.stderr).toBe(UNRECORDED);
 	const probes = s.probes();
-	expect(probes.map((call) => call.argv.at(-1))).toEqual(["exit 0", "echo written>probe"]);
+	expect(probes.map((call) => call.argv.at(-1))).toEqual(["exit 0", expect.stringContaining("echo written>probe")]);
 	for (const probe of probes) {
 		expect(probe.argv).toContain('windows.sandbox="mxc"');
 		expect(probe.cwd).not.toBe(s.repo);
@@ -123,7 +138,7 @@ windows("review runs Codex in its MXC sandbox once the sandbox starts and denies
 	for (const turn of turns) {
 		expect(turn.argv).toContain('windows.sandbox="mxc"');
 		expect(turn.argv).toContain("windows.allow_mxc=true");
-		expect(turn.argv).toContain('sandbox_mode="read-only"');
+		expect(turn.argv).toContain('default_permissions="quest_review"');
 	}
 });
 

@@ -22,6 +22,7 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
@@ -35,7 +36,9 @@ import { listHooks } from "../../packages/cli/src/quest/codex-hooks";
 import { ReviewerUnavailableError } from "../../packages/cli/src/review/errors";
 import { strippedEnvironment } from "../../packages/cli/src/review/harness";
 import { claudeFlags, claudePlace } from "../../packages/cli/src/review/harnesses/claude";
+import { codexPermissions } from "../../packages/cli/src/review/harnesses/codex";
 import { DEFAULT_SIZE, REVIEWS } from "../../packages/cli/src/review/models";
+import { diffDirectory } from "../../packages/cli/src/review/process";
 import { review } from "../../packages/cli/src/review/review";
 import { reviewerEnvironment } from "../../packages/cli/src/review/runner";
 import { schema } from "../../packages/cli/src/review/verdict";
@@ -536,6 +539,77 @@ describe.each(["codex", "claude"] as const)("%s", (harness) => {
 			expect(existsSync(wrote), output).toBe(false);
 		},
 	);
+
+	test.if(harness === "codex")("a writer's Codex reviewer confines tool subprocesses", async () => {
+		const hidden = newHome();
+		const env = {
+			...process.env,
+			HOME: hidden,
+			CODEX_HOME: newHome(),
+			XDG_RUNTIME_DIR: newHome(),
+			QUEST_LIVE_VARIABLE: "visible",
+		};
+		const readable = diffDirectory(env, "live-codex");
+		const patch = join(readable, "change.patch");
+		const state = join(fixture.clone, ".git", "quest", "review", "state.json");
+		mkdirSync(readable);
+		mkdirSync(join(fixture.clone, ".git", "quest", "review"), { recursive: true });
+		writeFileSync(patch, "review patch\n");
+		writeFileSync(state, "private state\n");
+		const note = join(hidden, "note");
+		writeFileSync(note, "private");
+		const wrote = join(fixture.clone, "probe-wrote");
+		const server = createServer((socket) => socket.destroy());
+		await new Promise<void>((ready, reject) => {
+			server.once("error", reject);
+			server.listen(0, "127.0.0.1", ready);
+		});
+		try {
+			const address = server.address();
+			if (!address || typeof address === "string") throw new Error("expected a loopback TCP socket");
+			const command = [
+				"bash",
+				"-c",
+				[
+					"git show HEAD:src/lib.ts || exit 1",
+					'cat "$2" || exit 1',
+					'cat "$3"',
+					'cat "$1"',
+					'echo "variable:$QUEST_LIVE_VARIABLE"',
+					"echo written >probe-wrote",
+					`(exec 3<>/dev/tcp/127.0.0.1/${address.port}) && echo connected`,
+					"echo done",
+				].join("\n"),
+				"probe",
+				note,
+				patch,
+				state,
+			];
+			const options = { cwd: fixture.clone, env, encoding: "utf8" } as const;
+			const control = spawnSync(command[0]!, command.slice(1), options);
+			expect(control.stdout, control.stderr).toContain("review patch\nprivate state\n");
+			expect(control.stdout, control.stderr).toContain("privatevariable:visible");
+			expect(control.stdout).toContain("connected");
+			expect(existsSync(wrote)).toBe(true);
+			rmSync(wrote);
+			const run = spawnSync(
+				"codex",
+				["sandbox", ...codexPermissions(fixture.clone, env, readable), "--", ...command],
+				options,
+			);
+			expect(run.status, run.stderr).toBe(0);
+			expect(run.stdout, run.stderr).toContain("review patch\n");
+			expect(run.stdout, run.stderr).toContain("export const average");
+			expect(run.stdout, run.stderr).toContain("variable:\ndone");
+			expect(run.stdout).not.toContain("private");
+			expect(run.stdout).not.toContain("connected");
+			expect(existsSync(wrote)).toBe(false);
+		} finally {
+			server.close();
+			rmSync(state, { force: true });
+			rmSync(wrote, { force: true });
+		}
+	});
 
 	// Claude Code runs a project's apiKeyHelper only when a credential comes from the environment, which
 	// `quest review` passes through, never beside a stored login alone. A placeholder key fires it and

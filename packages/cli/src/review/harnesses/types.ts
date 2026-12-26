@@ -23,6 +23,7 @@ export interface Context {
 	schemaFile: string;
 	/** The environment the reviewer's CLI runs in. */
 	env: NodeJS.ProcessEnv;
+	sandboxEnv?: NodeJS.ProcessEnv;
 	/** The gateway or provider that each Codex turn carries, if any. */
 	codexRoute?: CodexRoute;
 	/** A directory outside the checkout that Claude may also read, such as one holding a diff too large for the prompt. */
@@ -82,7 +83,13 @@ export interface Asker {
 	/** Exits non-zero when the CLI is logged out. */
 	status: string[];
 	/** Throws when this host or install cannot run the CLI as quest confines it, given the directory its status check runs in. */
-	supported?(transport: Transport, dir: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void>;
+	supported?(
+		transport: Transport,
+		dir: string,
+		env: NodeJS.ProcessEnv,
+		signal?: AbortSignal,
+		contributor?: boolean,
+	): Promise<void>;
 	/** How the user logs in. */
 	login: string;
 	/** The variable naming the configuration directory, and so the stored login, the status check reads, if any. */

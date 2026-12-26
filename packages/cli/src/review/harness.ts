@@ -1,5 +1,6 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gitSettings, keptEnvironmentNames } from "./sandbox-env";
 
 /** The CLIs that review PRs. */
 export const REVIEW_HARNESSES = ["claude", "codex"] as const;
@@ -69,6 +70,42 @@ export function strippedEnvironment(
 		STRIPPED.some((pattern) => pattern.test(normalized(name))) ||
 		(priority && normalized(name) === "MBX_SCHEDULER_PRIORITY");
 	return Object.fromEntries(Object.entries(env).filter(([name]) => !stripped(name)));
+}
+
+/**
+ * Codex's CLI may use its configured route and provider. Tool subprocesses
+ * get a narrower environment from the permission profile's shell policy.
+ */
+export function codexEnvironment(
+	env: NodeJS.ProcessEnv,
+	extra: readonly string[] = [],
+	platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+	const allowed = new Set([
+		"CODEX_HOME",
+		"CODEX_CA_CERTIFICATE",
+		"OPENAI_BASE_URL",
+		"OPENAI_ORGANIZATION",
+		"OPENAI_PROJECT",
+		"HTTP_PROXY",
+		"HTTPS_PROXY",
+		"ALL_PROXY",
+		"NO_PROXY",
+		"http_proxy",
+		"https_proxy",
+		"all_proxy",
+		"no_proxy",
+		"SSL_CERT_FILE",
+		"SSL_CERT_DIR",
+		...gitSettings(env),
+		...extra,
+	]);
+	const normalized = (name: string) => (platform === "win32" ? name.toUpperCase() : name);
+	const names = new Set([...allowed].map(normalized));
+	const kept = new Set(keptEnvironmentNames(env, platform).map(normalized));
+	return Object.fromEntries(
+		Object.entries(env).filter(([name]) => kept.has(normalized(name)) || names.has(normalized(name))),
+	);
 }
 
 /**

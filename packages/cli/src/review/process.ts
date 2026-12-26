@@ -7,6 +7,12 @@ import { privateDirectory } from "../sys/state-io";
 import { ReviewerUnavailableError, ReviewRefusal } from "./errors";
 import { agentDirectory, boundedLines, LINE_LIMIT, type ReviewHarness } from "./harness";
 import type { Reader } from "./harnesses/types";
+import { digest } from "./values";
+
+/** A stable, per-seat directory outside the Git store, whose private Quest state stays hidden in the sandbox. */
+export function diffDirectory(env: NodeJS.ProcessEnv, seat: string): string {
+	return join(realpathSync(privateDirectory(agentDirectory(env))), `diff-${digest(seat)}`);
+}
 
 /**
  * A new private directory holding `files`, for `harness`'s CLI to run in: under the user's agent directory, which no

@@ -1,13 +1,21 @@
 // Codex as a reviewer.
 
-import { existsSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
 import { system32 } from "../../sys/program";
+import {
+	assertHomeOutside,
+	type ConfinementPaths,
+	confinementDeniedRead,
+	confinementPaths,
+	inside,
+} from "../claude-sandbox";
 import { codexRoute } from "../codex-route";
 import { ReviewerUnavailableError } from "../errors";
-import { LOGINS, strippedEnvironment } from "../harness";
+import { codexEnvironment, LOGINS } from "../harness";
 import { CAPACITY, codexReset, LIMIT, RATE_LIMITED, RETRIED_429, retryAfter } from "../limit";
 import { type Transport, workspace } from "../process";
+import { gitSettings, keptEnvironmentNames } from "../sandbox-env";
 import type { Usage } from "../types";
 import { count, json, record, text } from "../values";
 import type { Context, Reply, Reviewer } from "./types";
@@ -135,29 +143,111 @@ export const codex: Reviewer = {
  * setup. Ignoring the user config also drops its own pick, so every turn names it.
  */
 const CODEX_WINDOWS_SANDBOX = ["-c", 'windows.sandbox="mxc"', "-c", "windows.allow_mxc=true"];
+const CODEX_PERMISSION_PROFILE = "quest_review";
+
+const toml = (value: unknown): string => {
+	if (Array.isArray(value)) return `[${value.map(toml).join(",")}]`;
+	if (typeof value === "object" && value !== null)
+		return `{${Object.entries(value)
+			.map(([key, item]) => `${JSON.stringify(key)}=${toml(item)}`)
+			.join(",")}}`;
+	return typeof value === "string" ? JSON.stringify(value) : String(value);
+};
+
+const profile = (paths: ConfinementPaths, env: NodeJS.ProcessEnv) => {
+	const deny = confinementDeniedRead(paths, env)
+		.flatMap((path) => (existsSync(path) ? [path, realpathSync(path)] : [path]))
+		.filter((path) => process.platform !== "win32" || !path.startsWith("/"));
+	const allow = [
+		...paths.own,
+		join(paths.common, "config"),
+		...paths.alternates,
+		...(paths.readable ? [paths.readable] : []),
+		...paths.sources,
+		...paths.programs,
+		...paths.executables,
+		...(process.platform === "win32" ? [] : ["/nix/store", "/usr"]),
+	];
+	// A Linux mask over a read root's parent prevents bwrap from mounting the root.
+	// Keep only the outermost remaining masks, including those in :minimal system paths.
+	const masks =
+		process.platform === "linux"
+			? deny
+					.map((path) => resolve(path))
+					.filter((path) => !allow.some((root) => root !== path && inside(root, path)))
+					.filter((path, _, kept) => !kept.some((outer) => outer !== path && inside(path, outer)))
+			: deny;
+	const filesystem = Object.fromEntries([
+		[":minimal", "read"],
+		...allow.map((path) => [path, "read"]),
+		...masks.map((path) => [path, "deny"]),
+	]);
+	const set = {
+		...Object.fromEntries(gitSettings(env).map((key) => [key, env[key]])),
+		GIT_CONFIG_NOSYSTEM: "1",
+		GIT_CONFIG_GLOBAL: "/dev/null",
+		GIT_ATTR_NOSYSTEM: "1",
+		GIT_TERMINAL_PROMPT: "0",
+	};
+	const shell = [...new Set([...keptEnvironmentNames(env), ...Object.keys(set)])];
+	return [
+		"-c",
+		`default_permissions=${JSON.stringify(CODEX_PERMISSION_PROFILE)}`,
+		"-c",
+		`permissions.${CODEX_PERMISSION_PROFILE}.filesystem=${toml(filesystem)}`,
+		"-c",
+		`permissions.${CODEX_PERMISSION_PROFILE}.network.enabled=false`,
+		"-c",
+		'shell_environment_policy.inherit="core"',
+		"-c",
+		`shell_environment_policy.include_only=${toml(shell)}`,
+		"-c",
+		`shell_environment_policy.set=${toml(set)}`,
+		"-c",
+		"shell_environment_policy.ignore_default_excludes=false",
+	];
+};
 
 /**
- * Throws unless Codex's sandbox can start a command on this host and denies it a write: Windows' MXC cannot start one in
- * a non-interactive session, such as over SSH, nor Linux's where user namespaces are off, and every tool call a review
- * makes would fail instead. `codex sandbox` has no `--ignore-user-config`, so it runs on an empty home, needing no login,
- * and the review's stripped environment.
+ * Require a working shell, read-only access to allowed files, and isolation of private files and variables.
+ * The launcher keeps HOME for version managers. An empty CODEX_HOME keeps the user's settings out of
+ * `codex sandbox`, which has no `--ignore-user-config` and needs no login.
  */
 export async function codexSandbox(
 	transport: Transport,
 	userEnv: NodeJS.ProcessEnv,
+	executable: string,
 	signal?: AbortSignal,
 ): Promise<void> {
-	const dir = workspace({ "home/.keep": "" }, userEnv, "codex");
-	const env = { ...strippedEnvironment(userEnv), CODEX_HOME: join(dir, "home") };
+	const dir = workspace({ allowed: "", "home/.keep": "" }, userEnv, "codex");
+	const hidden = workspace({ "hidden/.keep": "hidden" }, userEnv, "codex");
+	const env = {
+		...codexEnvironment(userEnv),
+		CODEX_HOME: join(dir, "home"),
+		QUEST_REVIEW_PROBE_SECRET: "must-be-scrubbed",
+	};
 	const windows = process.platform === "win32";
+	const probePaths: ConfinementPaths = {
+		home: join(hidden, "hidden"),
+		checkout: dir,
+		common: dir,
+		own: [dir],
+		sources: [],
+		// Linux re-executes Codex inside bwrap, including when installed under home.
+		programs: process.platform === "linux" ? [executable] : [],
+		executables: process.platform === "linux" ? [executable] : [],
+		alternates: [],
+	};
+	const probe = profile(probePaths, env);
 	try {
 		const sandboxed = (command: string) =>
 			transport(
 				[
 					"codex",
 					"sandbox",
-					"-c",
-					'sandbox_mode="read-only"',
+					...probe,
+					"-P",
+					CODEX_PERMISSION_PROFILE,
 					...(windows ? CODEX_WINDOWS_SANDBOX : []),
 					"--",
 					...(windows ? [system32(env, "cmd.exe"), "/d", "/c"] : ["/bin/sh", "-c"]),
@@ -181,18 +271,35 @@ export async function codexSandbox(
 				}`,
 			);
 		}
-		await sandboxed("echo written>probe");
-		if (existsSync(join(dir, "probe"))) throw unavailable("let a read-only command write");
+		// Both workspaces have safe, generated basenames, even when their common parent contains shell syntax.
+		const hiddenRelative = relative(dir, join(hidden, "hidden", ".keep"));
+		if (readFileSync(join(dir, hiddenRelative), "utf8") !== "hidden")
+			throw unavailable("could not validate its hidden-home probe path");
+		const safety = windows
+			? `echo written>probe & (if exist probe exit /b 10) & (type allowed >NUL || exit /b 13) & (type ${hiddenRelative} >NUL && exit /b 11) & (if defined QUEST_REVIEW_PROBE_SECRET exit /b 12) & exit /b 42`
+			: `if echo written>probe 2>/dev/null; then exit 10; fi; if ! cat allowed >/dev/null 2>&1; then exit 13; fi; if cat ${hiddenRelative} >/dev/null 2>&1; then exit 11; fi; if test -z "\${QUEST_REVIEW_PROBE_SECRET+x}"; then exit 42; else exit 12; fi`;
+		const safetyCheck = await sandboxed(safety);
+		if (safetyCheck.code === 10 || existsSync(join(dir, "probe"))) throw unavailable("let a read-only command write");
+		if (safetyCheck.code === 11) throw unavailable("let a read-only command read a hidden HOME file");
+		if (safetyCheck.code === 13) throw unavailable("could not read an allowed file");
+		if (safetyCheck.code === 12) throw unavailable("passed a non-allowlisted environment variable to a tool");
+		if (safetyCheck.code !== 42) throw unavailable(`did not complete its safety checks (exit ${safetyCheck.code})`);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
+		rmSync(hidden, { recursive: true, force: true });
 	}
 }
 
-/** Codex takes model settings as TOML values; a JSON string is a valid TOML string. */
-function codexFlags(context: Context): string[] {
+/** The same native confinement settings for a review turn and the real CLI sandbox test. */
+export function codexPermissions(root: string, env: NodeJS.ProcessEnv, readable?: string): string[] {
+	const paths = confinementPaths(root, env, readable);
+	assertHomeOutside(paths, "codex");
+	return profile(paths, env);
+}
+
+export function codexFlags(context: Context): string[] {
 	return [
-		"-c",
-		'sandbox_mode="read-only"',
+		...codexPermissions(context.root, context.sandboxEnv ?? context.env, context.readable),
 		"-c",
 		'approval_policy="never"',
 		"--ignore-rules",

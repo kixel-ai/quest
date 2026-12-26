@@ -24,11 +24,11 @@ const store = (s: Setup) => join(s.repo, ".git", "quest", "review");
 const unfinished = (s: Setup) => readdirSync(store(s)).filter((name) => name.endsWith(".seats.json"));
 
 /** Have `harness`'s next review turn run the shell `script`, then answer as the fake would; returns the undo. */
-function intercept(s: Setup, harness: "claude" | "codex", script: string): () => void {
+function intercept(s: Setup, harness: "claude" | "codex", script: string, all = false): () => void {
 	const path = join(s.bin, harness);
 	const real = `${path}-real`;
 	renameSync(path, real);
-	const turn = harness === "claude" ? "*--session-id*" : "exec*";
+	const turn = all ? "*" : harness === "claude" ? "*--session-id*" : "exec*";
 	write(s.bin, harness, `#!/bin/sh\ncase "$*" in ${turn}) ${script} ;; esac\nexec "${real}" "$@"\n`);
 	execFileSync("chmod", ["755", path]);
 	return () => renameSync(real, path);
@@ -171,6 +171,13 @@ async function hanging(s: Setup) {
 	const pid = join(s.bin, "..", "pid");
 	const fifo = join(s.bin, "..", "ready");
 	execFileSync("mkfifo", [fifo]);
+	// This test launches Quest itself, so its fake CLI has no injected test transport.
+	const restore = intercept(
+		s,
+		"codex",
+		`export FAKE_LOG="${process.env.FAKE_LOG}" FAKE_HANG="${pid}" FAKE_HANG_READY="${fifo}"`,
+		true,
+	);
 	const { repo } = s;
 	const cli = spawn(
 		process.execPath,
@@ -178,7 +185,7 @@ async function hanging(s: Setup) {
 			...["--no-env-file", bin, "--root", repo, "review", "range", "--base", "main", "--head", "feature"],
 			...["--seat", "codex/gpt-6.3-astra/low"],
 		],
-		{ env: { ...process.env, FAKE_HANG: pid, FAKE_HANG_READY: fifo }, stdio: ["ignore", "ignore", "pipe"] },
+		{ stdio: ["ignore", "ignore", "pipe"] },
 	);
 	let stderr = "";
 	cli.stderr!.on("data", (chunk) => {
@@ -190,7 +197,7 @@ async function hanging(s: Setup) {
 	const codex = await new Promise<number>((resolve) => {
 		createReadStream(fifo, "utf8").once("data", (text) => resolve(Number(text)));
 	});
-	return { cli, codex, exited };
+	return { cli, codex, exited: exited.finally(restore) };
 }
 
 const worktrees = (repo: string) =>

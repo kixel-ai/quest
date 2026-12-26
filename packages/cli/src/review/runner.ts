@@ -16,7 +16,7 @@ import {
 	StatusTimeoutError,
 	TransientReviewFailure,
 } from "./errors";
-import { type ReviewHarness, strippedEnvironment } from "./harness";
+import { codexEnvironment, type ReviewHarness, strippedEnvironment } from "./harness";
 import { REVIEWERS } from "./harnesses";
 import { codexSandbox } from "./harnesses/codex";
 import type { Asker, Reply, Turn } from "./harnesses/types";
@@ -59,9 +59,8 @@ const pick = (env: NodeJS.ProcessEnv, names: string[]) =>
 	Object.fromEntries(names.filter((name) => env[name] !== undefined).map((name) => [name, env[name]]));
 
 /**
- * Prepare the reviewer: the user's environment minus `STRIPPED`, so the CLI
- * uses its stored login, as any launched agent does, plus the variables that
- * connect it to its model, so it reaches it the way the user's own CLI does.
+ * Codex starts with an allowlist and Claude with the stripped agent environment.
+ * Each keeps its stored login and the variables that connect it to its model.
  * A CLI with no stored login, or one sent to a gateway or another provider,
  * also keeps the credentials it would read from the environment. Otherwise a
  * shell's API key never overrides a stored subscription login, so a review is
@@ -75,13 +74,17 @@ export async function prepare(
 	harness: ReviewHarness,
 	cwd: string,
 	userEnv: NodeJS.ProcessEnv,
-	{ signal, transport = run }: { signal?: AbortSignal; transport?: Transport } = {},
+	{
+		signal,
+		transport = run,
+		contributor = false,
+	}: { signal?: AbortSignal; transport?: Transport; contributor?: boolean | object | null } = {},
 ): Promise<Cli> {
 	userEnv = withoutHooks(userEnv);
 	const reviewer = REVIEWERS[harness];
 	// A CLI that is not installed passes the seat on as missing, whatever route or sandbox it would take.
-	installed(reviewer.status[0]!, userEnv);
-	if (harness === "codex") await codexSandbox(transport, userEnv, signal);
+	const executable = installed(reviewer.status[0]!, userEnv);
+	if (harness === "codex") await codexSandbox(transport, userEnv, executable, signal);
 	// A host-managed provider's route and credentials bill the review through the host, so it runs on the stored login.
 	const managed = reviewer.managed?.(userEnv) ?? false;
 	const env = managed ? strippedEnvironment(userEnv) : userEnv;
@@ -96,8 +99,9 @@ export async function prepare(
 			"logged out",
 			`${harness}'s ${provider.name} reads its key from ${provider.key}, which is unset`,
 		);
+	const inherited = harness === "codex" ? codexEnvironment(env, provider?.credentials ?? []) : strippedEnvironment(env);
 	const connected = {
-		...strippedEnvironment(env),
+		...inherited,
 		...pick(env, reviewer.connection),
 		...pick(env, provider?.credentials ?? []),
 	};
@@ -115,7 +119,13 @@ export async function prepare(
 		const bounded = signal === undefined ? probe.signal : AbortSignal.any([signal, probe.signal]);
 		try {
 			// A host that cannot run the CLI is that, whatever its login.
-			await reviewer.supported?.(transport, cwd, env, bounded);
+			await reviewer.supported?.(
+				transport,
+				cwd,
+				env,
+				bounded,
+				contributor === true || (typeof contributor === "object" && contributor !== null),
+			);
 			return (await transport(reviewer.status, cwd, env, "", { signal: bounded })).code === 0;
 		} finally {
 			clearTimeout(timer);

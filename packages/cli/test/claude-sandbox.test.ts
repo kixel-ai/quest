@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
 import { worktreeEnvironment } from "../src/review/base";
-import { claudeSandbox } from "../src/review/claude-sandbox";
+import { claudeSandbox, confinementPaths, embeddedGitCredential } from "../src/review/claude-sandbox";
 import { ReviewerUnavailableError } from "../src/review/errors";
 import { claudeFlags } from "../src/review/harnesses/claude";
+import { codexPermissions } from "../src/review/harnesses/codex";
 import { cachedReadiness } from "../src/review/host";
 import { tempDir } from "./fixture";
 import { fakes, git, inProcess, quest, setup } from "./review-fakes";
@@ -43,11 +44,12 @@ test.skipIf(process.platform === "win32")(
 		const bin = join(home, "bin");
 		for (const dir of [readable, registry, bin, join(main, ".git", "quest"), join(home, ".ssh")])
 			mkdirSync(dir, { recursive: true });
+		writeFileSync(join(bin, "rg"), "", { mode: 0o755 });
 		const { permissions, sandbox } = confine(root, { HOME: home, PATH: `${bin}:relative:/usr/bin` }, true, readable);
 		const { denyRead, allowRead, denyWrite } = sandbox.filesystem;
 		expect(denyRead).toEqual(expect.arrayContaining([home, join(main, ".git", "quest")]));
 		expect(allowRead.filter((path) => path.startsWith(home) || path === "/turn").sort()).toEqual(
-			["/turn", registry, bin, readable, join(main, ".git"), root].sort(),
+			["/turn", registry, bin, readable, join(main, ".git"), join(main, ".git", "config"), root].sort(),
 		);
 		// Claude Code would otherwise open each of these to writes.
 		expect(denyWrite).toEqual(expect.arrayContaining([root, join(main, ".git"), readable, home]));
@@ -199,4 +201,78 @@ test.skipIf(process.platform === "win32")("commands keep the Git settings quest 
 	expect(withheld(worktreeEnvironment(root, { HOME: home, PATH: process.env.PATH }))).toEqual([]);
 	const user = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.extraHeader", GIT_CONFIG_VALUE_0: "Authorization: x" };
 	expect(withheld({ HOME: home, ...user })).toEqual(Object.keys(user));
+});
+
+test("required programs under home stay readable without admitting arbitrary PATH directories", () => {
+	const { root, home } = layout();
+	const bin = join(home, ".local", "bin");
+	const privateBin = join(home, "private-bin");
+	const cache = join(home, "cache");
+	const runtime = join(home, "run");
+	for (const dir of [bin, privateBin, cache, runtime]) mkdirSync(dir, { recursive: true });
+	const install = join(home, "versions", "node");
+	if (process.platform === "win32") {
+		writeFileSync(join(bin, "node.exe"), "");
+	} else {
+		mkdirSync(install, { recursive: true });
+		const executable = join(install, "node");
+		writeFileSync(executable, "", { mode: 0o755 });
+		symlinkSync(executable, join(bin, "node"));
+	}
+	const { programs } = confinementPaths(root, {
+		HOME: home,
+		XDG_RUNTIME_DIR: runtime,
+		XDG_CACHE_HOME: cache,
+		PATH: [bin, privateBin, home, cache, runtime].join(delimiter),
+	});
+	expect(programs).toContain(bin);
+	if (process.platform !== "win32") expect(programs).toContain(install);
+	for (const denied of [privateBin, home, cache, runtime]) expect(programs).not.toContain(denied);
+});
+
+test.skipIf(process.platform !== "linux")("nested denied temporary paths collapse to their outer mask", () => {
+	const { home, root } = layout();
+	const outer = join(home, "runtime");
+	const nested = join(outer, "nested");
+	mkdirSync(nested, { recursive: true });
+	const filesystem = codexPermissions(root, {
+		HOME: home,
+		XDG_RUNTIME_DIR: outer,
+		TMPDIR: nested,
+	});
+	const profile = filesystem.find((arg) => arg.startsWith("permissions.quest_review.filesystem="));
+	expect(profile).toContain(`${JSON.stringify(outer)}="deny"`);
+	expect(profile).not.toContain(`${JSON.stringify(nested)}="deny"`);
+});
+
+test.skipIf(process.platform !== "linux")("keeps the Codex executable when its install is under CODEX_HOME", () => {
+	const { root, home } = layout();
+	const bin = join(home, "bin");
+	const install = join(home, ".codex", "packages", "standalone", "bin");
+	mkdirSync(bin, { recursive: true });
+	mkdirSync(install, { recursive: true });
+	writeFileSync(join(install, "codex"), "", { mode: 0o755 });
+	symlinkSync(join(install, "codex"), join(bin, "codex"));
+	const env = { HOME: home, CODEX_HOME: join(home, ".codex"), PATH: [bin, process.env.PATH].join(delimiter) };
+	const filesystem = codexPermissions(root, env);
+	const profile = filesystem.find((arg) => arg.startsWith("permissions.quest_review.filesystem="));
+	expect(profile).toContain(`${JSON.stringify(realpathSync(join(install, "codex")))}="read"`);
+});
+
+test("Git credential inspection leaves .git/config readable and catches URL userinfo and extraHeader", () => {
+	const { main, root } = layout();
+	git(main, "config", "core.extraHeader", "unrelated");
+	expect(embeddedGitCredential(root)).toBeUndefined();
+	expect(git(root, "show", "HEAD:a.ts")).toBe("export const a = 1;");
+	writeFileSync(join(main, ".git", "config"), '[remote "origin"]\n\turl = https://user:secret@example.com/repo.git\n');
+	expect(embeddedGitCredential(root)).toContain("URL with embedded credentials");
+	writeFileSync(join(main, ".git", "config"), '[remote "origin"]\n\turl = https://ghp_token@example.com/repo.git\n');
+	expect(embeddedGitCredential(root)).toContain("URL with embedded credentials");
+	writeFileSync(
+		join(main, ".git", "config"),
+		'[http "https://example.com"]\n\textraHeader = Authorization: Bearer secret\n',
+	);
+	expect(embeddedGitCredential(root)).toContain("http.*.extraHeader");
+	// The audit only reads the file. Git still resolves the worktree afterward.
+	expect(realpathSync(git(root, "rev-parse", "--show-toplevel"))).toBe(realpathSync(root));
 });

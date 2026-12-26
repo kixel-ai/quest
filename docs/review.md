@@ -124,7 +124,7 @@ as CLIProxyAPI, Bedrock, Vertex, or Foundry works, and Codex keeps
 `CODEX_HOME`, else `~/.codex`), using active profile settings over top-level
 settings. A selected custom `model_provider` is carried into every turn with
 the variables its `env_key` and `env_http_headers` name. Codex runs its auth
-command from the config's directory in the review's stripped environment.
+command from the config's directory with the reviewer's explicit environment allowlist and the selected provider's named credential variables.
 Codex skips its login check unless the provider sets `requires_openai_auth`.
 For Codex's default OpenAI provider, Quest carries the config's
 `openai_base_url` as it does `OPENAI_BASE_URL`. The config setting requires
@@ -239,7 +239,8 @@ Linux, Seatbelt on macOS), while the CLI itself still reaches its model. A comma
   Git directory, and the diff files are read-only
 - reaches no network and no Unix socket
 - finds the home, runtime, and temporary directories hidden but for the checkout, its Git directory,
-  `PATH`'s programs, and the sources Cargo, rustup, Bun, pnpm, and Go keep, and
+  the patch directory, selected program directories on `PATH` (such as those for Git and ripgrep),
+  and the sources Cargo, rustup, Bun, pnpm, and Go keep, and
   never sees quest's own review state or a login that a
   variable such as `CLAUDE_CONFIG_DIR` or `CODEX_HOME` keeps elsewhere
 - inherits only plain variables such as `PATH`, `HOME`, and the locale, and the Git settings quest makes for a detached checkout
@@ -255,8 +256,10 @@ opens), a command must also be one Claude Code judges read-only (`dontAsk`), so
 nothing the change holds runs.
 
 Linux needs `bwrap` and `socat` on `PATH`. Where the sandbox cannot start, or the checkout holds the home
-directory, Claude Code counts as unavailable and its seat passes on. Windows has no such sandbox,
-so there Claude Code runs without it, in `dontAsk` mode for every PR.
+directory, Claude Code counts as unavailable and its seat passes on. Windows has no such sandbox, so a
+writer's local review can still use Claude Code in `dontAsk` mode, while a contributor PR fails closed and
+waits for a sandboxed seat. Codex's MXC sandbox is checked independently, so Codex remains available on
+Windows when MXC passes the same checks as on Linux and macOS.
 
 ### Settling earlier findings
 
@@ -301,10 +304,18 @@ quest cannot read.
 `HEAD` requires, such as a checkout of a branch another worktree holds, so its
 rounds continue that branch's session.
 
-The reviewer is read-only: Codex in its `read-only` sandbox, ignoring
-execpolicy rules (where that sandbox cannot start a command or deny it a write,
-Codex counts as unavailable before any turn), and Claude Code with only read
-tools and [Bash in a sandbox](#claude-codes-sandbox). Its instructions say the base's files and
+Git needs the common `.git/config` to read the checkout. Before starting any reviewer,
+Quest refuses the review if that file contains HTTP(S) URL userinfo (even a username
+alone, which could be a token) or an HTTP `extraHeader`. Remove these entries from the
+common config and use a credential helper. The check does not follow includes or inspect
+submodule configs.
+
+Codex uses a native permission profile with read-only access to selected paths,
+`network.enabled = false`, and an explicit shell environment allowlist. It ignores
+execpolicy rules. Before each review, the sandbox must start a command, read an
+allowed file, block a write, hide a private file and strip a test variable. If any
+check fails, Codex is unavailable. Claude Code uses only read tools and
+[Bash in a sandbox](#claude-codes-sandbox). Its instructions say the base's files and
 `REVIEW.md` are all it needs, and that it runs no builds, tests, or `quest`
 commands. Codex leaves out its skills catalog; it still loads the user's
 `$CODEX_HOME/AGENTS.md`, which no setting skips and a separate home would

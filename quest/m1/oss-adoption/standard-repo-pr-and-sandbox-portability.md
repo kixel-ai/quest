@@ -36,4 +36,4 @@ Non-goals: adding a new `quest doctor` command, adding extra `quest next` API ca
 
 ## Related
 
-- [Confine Codex tool subprocesses natively, tighten contributor confinement, and escape review prompts](/quest/m0/security/codex-and-windows-reviewer-sandbox.md) - also modifies `packages/cli/src/review/claude-sandbox.ts`
+- [Confine Codex tool subprocesses natively, tighten contributor confinement, and escape review prompts](https://github.com/kixel-ai/quest/pull/2701) - also modifies `packages/cli/src/review/claude-sandbox.ts`

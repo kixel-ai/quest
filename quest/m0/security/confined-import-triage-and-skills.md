@@ -15,7 +15,7 @@ Performance constraint: pre-fetch issue metadata, bodies, comments, and author r
 Implementation:
 
 - **Confined `quest triage` CLI command (`packages/cli/src/commands/`, `packages/cli/src/review/`)**:
-  - Add `quest triage <issue-url...>` (and `--json`) reusing the shared native-sandboxed reviewer runner from [codex-and-windows-reviewer-sandbox](/quest/m0/security/codex-and-windows-reviewer-sandbox.md) so tool subprocesses run offline, read-only against the clean fetched base, and with allowlisted env and hidden `$HOME`/credential paths while the CLI itself connects to its model API.
+  - Add `quest triage <issue-url...>` (and `--json`) reusing the shared native-sandboxed reviewer runner so tool subprocesses run offline, read-only against the clean fetched base, and with allowlisted env and hidden `$HOME`/credential paths while the CLI itself connects to its model API.
   - Pre-fetch issue metadata, bodies, comments, and verified author write access (`canPush`) outside the sandbox, serialize non-writer issue text as bounded escaped JSON inside delimited untrusted blocks (same escaping discipline and size caps as `contributorBody`), and return structured JSON triage output (`Plan` / `Fix` / `Close`, rationale, verified `file:line` evidence, and untrusted-content flags).
   - Fail closed on any host where no seat's sandbox can confine tool subprocesses when triaging an external or unconfirmed-author issue.
   - Document `quest triage` in `--help`, `docs/`, and register its JSON schema in `quest schema`.
@@ -25,7 +25,3 @@ Implementation:
   - `packages/cli/assets/skills/import.md` & `packages/cli/assets/skills/afk.md`: run external or unconfirmed-author issue triage through confined `quest triage` instead of unsandboxed `delegate_task`, and under `/quest-afk` leave external/unconfirmed `Plan`/`Fix` recommendations queued for `/quest-back` instead of automatically dispatching full-privilege worktree writers.
 - **Tests**:
   - Add unit tests covering issue-JSON escaping, body-length truncation/refusal, untrusted-author fail-closed gating without a supported sandbox, and structured triage schema parsing; update skill consistency tests in `packages/cli/test/skills.test.ts`.
-
-## Required
-
-- [Confine Codex tool subprocesses natively, tighten contributor confinement, and escape review prompts](/quest/m0/security/codex-and-windows-reviewer-sandbox.md) - provides the shared native-sandboxed runner that `quest triage` reuses

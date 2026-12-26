@@ -98,13 +98,18 @@ function launchable(path: string, platform: NodeJS.Platform): boolean {
  * PATH: a checkout could otherwise supply its own `claude` and receive a key.
  */
 export function which(name: string, env: NodeJS.ProcessEnv): string | undefined {
+	const found = pathProgram(name, env);
+	return found === undefined ? undefined : realpathSync(found);
+}
+
+/** An executable on PATH, preserving the directory the shell searches before resolving symlinks. */
+export function pathProgram(name: string, env: NodeJS.ProcessEnv): string | undefined {
 	const platform = process.platform;
 	const extensions =
 		platform === "win32"
 			? (variable(env, "PATHEXT", platform) ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((ext) => LAUNCHABLE.test(ext))
 			: [""];
-	const found = findProgram(name, env, extensions);
-	return found === undefined ? undefined : realpathSync(found);
+	return findProgram(name, env, extensions);
 }
 
 /** The executable on PATH, keeping its link so a service follows upgrades behind the link. */

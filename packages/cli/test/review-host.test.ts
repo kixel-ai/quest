@@ -29,18 +29,25 @@ function offline(...names: string[]): { s: Setup; home: string; fetched: string[
 }
 
 fakes("Codex is ready only once its sandbox starts a command and denies it a write, on every OS", async () => {
-	const { s } = offline("codex");
+	const { s, home } = offline("codex");
 	let now = 0;
 	const codex = async () => {
 		now += READINESS_TTL_MS;
 		return (await cachedReadiness(process.env, { now, transport: inProcess })).codex;
 	};
 	expect(await codex()).toEqual({ state: "ready" });
-	// One start and one denied write, not a second pair of its own.
-	expect(s.probes().map((call) => call.argv.at(-1))).toEqual(["exit 0", "echo written>probe"]);
+	for (const probe of s.probes()) expect(probe.env.HOME).toBe(home);
+	// One start and one compound safety probe, not a second pair of its own.
+	expect(s.probes().map((call) => call.argv.at(-1))).toEqual([
+		"exit 0",
+		expect.stringContaining("QUEST_REVIEW_PROBE_SECRET"),
+	]);
 	for (const [sandbox, error] of [
 		["broken", "could not start a command (exit 3)"],
 		["open", "let a read-only command write"],
+		["incomplete", "did not complete its safety checks"],
+		["readable", "read a hidden HOME file"],
+		["leaky", "passed a non-allowlisted environment variable"],
 	] as const) {
 		stubEnv("FAKE_SANDBOX", sandbox);
 		expect(await codex()).toEqual({ state: "unsupported", error: expect.stringContaining(error) });
