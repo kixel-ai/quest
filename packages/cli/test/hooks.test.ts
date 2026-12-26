@@ -137,6 +137,11 @@ test("Codex's hooks file gets its hooks and their settings, but no timeout", () 
 	for (const event of ["Stop", "SubagentStop", "SessionEnd"])
 		expect(settings.hooks[event]).toEqual([{ hooks: [codexOurs] }]);
 	expect(setup(codex)).toEqual([]);
+	// The command an earlier version installed is replaced, not run beside the new one.
+	writeFileSync(path, JSON.stringify(settings).replaceAll(CODEX_HOOK_COMMAND, "quest hook --codex"));
+	expect(hookState(codex)).toBe("drifted");
+	expect(setup(codex)).toEqual([`${path}: installed Quest's hooks`]);
+	expect(read(path)).toEqual(settings);
 	// A changed handler setting is an earlier version's entry, replaced.
 	expect(setup({ ...codex, hooks: [{ event: "SessionStart", settings: { additionalContextLimit: 1 } }] })).toEqual([
 		`${path}: installed Quest's hooks`,
@@ -180,6 +185,17 @@ test("Antigravity's hooks file gets Quest's named hook in place, keeping the oth
 	expect(setup(agy)).toEqual([`${path}: installed Quest's hooks`]);
 	expect(Object.keys(read(path))).toEqual([AGY_HOOK_NAME, "lint-checker"]);
 	expect(read(path)[AGY_HOOK_NAME]).toEqual(installed);
+	// So is one running the command an earlier version installed.
+	const legacy = JSON.stringify({ [AGY_HOOK_NAME]: installed, ...theirs }).replaceAll(
+		AGY_HOOK_COMMAND,
+		"quest hook --agy",
+	);
+	writeFileSync(path, legacy);
+	expect(hookState(agy)).toBe("drifted");
+	expect(setup(agy)).toEqual([`${path}: installed Quest's hooks`]);
+	expect(read(path)).toEqual({ [AGY_HOOK_NAME]: installed, ...theirs });
+	expect(hookState(agy)).toBe("current");
+	writeFileSync(path, legacy);
 	expect(setup(agy, { remove: true })).toEqual([`${path}: removed Quest's hooks`]);
 	expect(read(path)).toEqual(theirs);
 	expect(setup(agy, { remove: true })).toEqual([]);
@@ -1002,7 +1018,7 @@ test("Antigravity's PreToolUse denies exactly what Claude Code's does, naming th
 		"stress-ng --cpu 8",
 		"echo x > /tmp/notes.txt",
 		`git commit -m "a ${EM_DASH} b"`,
-		"quest gate admit &",
+		"quest admit &",
 		"cargo test",
 	];
 	let denied = 0;
@@ -1129,7 +1145,7 @@ test("Antigravity's PreToolUse lets everything through outside Quest, and denies
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const failed = (text: string, why: string) => {
 		const reason = agyDenial(agyHook(text));
-		expect(reason).toStartWith("quest hook --agy failed, so it denies this call: ");
+		expect(reason).toStartWith("quest hook --harness agy failed, so it denies this call: ");
 		expect(reason).toContain(why);
 	};
 	failed("{ nope", "JSON");
@@ -1198,19 +1214,56 @@ test("an Antigravity conversation keeps where it started and notes each branch i
 	expect(() => event("Stop", { conversationId: undefined })).toThrow("conversationId and transcriptPath");
 });
 
-test("quest hook --agy prints nothing to let a call through, since Antigravity denies on an empty object", () => {
+test("quest hook --harness agy prints nothing to let a call through, since Antigravity denies on an empty object", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const hookRun = (command: string, ...flags: string[]) =>
-		spawnSync(process.execPath, ["--no-env-file", "packages/cli/src/bin.ts", "hook", "--agy", ...flags], {
+		spawnSync(process.execPath, ["--no-env-file", "packages/cli/src/bin.ts", "hook", ...flags], {
 			input: agyInput(cwd, "run_command", { CommandLine: command }),
 			encoding: "utf8",
 		});
-	const allowed = hookRun("ls");
-	expect([allowed.status, allowed.stdout, allowed.stderr]).toEqual([0, "", ""]);
-	const denied = hookRun("pkill node");
-	expect(denied.status).toBe(0);
-	expect(JSON.parse(denied.stdout)).toEqual({ decision: "deny", reason: RULES.pkill });
-	expect(hookRun("ls", "--codex").status).not.toBe(0);
+	// Hooks an earlier setup installed still run --agy.
+	for (const flags of [["--harness", "agy"], ["--agy"]]) {
+		const allowed = hookRun("ls", ...flags);
+		expect([allowed.status, allowed.stdout, allowed.stderr]).toEqual([0, "", ""]);
+		const denied = hookRun("pkill node", ...flags);
+		expect(denied.status).toBe(0);
+		expect(JSON.parse(denied.stdout)).toEqual({ decision: "deny", reason: RULES.pkill });
+	}
+	for (const flags of [
+		["--agy", "--codex"],
+		["--agy", "--harness", "agy"],
+		["--codex", "--harness", "claude"],
+		["--harness", "codex", "--packs"],
+		["--codex", "--packs"],
+		["--harness", "gemini"],
+	])
+		expect([flags, hookRun("ls", ...flags).status]).toEqual([flags, 2]);
+});
+
+test("quest hook takes Codex's events by --harness codex or the older --codex, and Claude Code's by default", () => {
+	const cwd = checkout(`${REFERENCE_LINE}\n`);
+	const input = {
+		hook_event_name: "PreToolUse",
+		cwd,
+		session_id: "s1",
+		tool_use_id: "t1",
+		tool_name: "Bash",
+		tool_input: { command: "quest records route --role coordinating --harness codex" },
+	};
+	const hookRun = (...flags: string[]) => {
+		const env = { ...process.env, XDG_STATE_HOME: tempDir() };
+		const run = spawnSync(process.execPath, ["--no-env-file", "packages/cli/src/bin.ts", "hook", ...flags], {
+			input: JSON.stringify(input),
+			encoding: "utf8",
+			env,
+		});
+		return [run.status, readRole(env, "codex", "s1")];
+	};
+	// Only Codex's hook saves the role itself.
+	expect(hookRun("--harness", "codex")).toEqual([0, "coordinating"]);
+	expect(hookRun("--codex")).toEqual([0, "coordinating"]);
+	expect(hookRun()).toEqual([0, null]);
+	expect(hookRun("--harness", "claude")).toEqual([0, null]);
 });
 
 test("PostToolUse events, which an older setup installed, print nothing and write nothing", () => {
@@ -1235,18 +1288,18 @@ test.each([
 	const transcript = join(tempDir(), "agent.jsonl");
 	writeFileSync(
 		transcript,
-		["b1", "b4", "b5", "b7", "b8", "b9", "b10", "c1", "c2", "c3", "c4", "c6"]
+		["b1", "b4", "b5", "b7", "b8", "b9", "b10", "b11", "c1", "c2", "c3", "c4", "c6"]
 			.map((id) => `{"content":"Command running in background with ID: ${id}. Output is being written to: x"}\n`)
 			.join(""),
 	);
 	const gate = shell("b1", "cd repo && quest gate just test > .tmp/test.log 2>&1");
-	const admit = shell("b4", "quest gate --root . admit");
-	const wait = shell("b5", "bun run --silent quest wait 806 --since 2026-11-21T00:00:00Z");
+	const admit = shell("b4", "quest --root . admit");
+	const wait = shell("b5", "bun run --silent quest wait pr 806 --since 2026-11-21T00:00:00Z");
 	// The global --root, in each spelling, still names the command.
-	const rooted = shell("b9", "quest --root .worktrees/a --root='a b' --root a\\ b wait 807");
-	const nested = shell("c2", "cd x && bash -c '/nix/store/q/bin/quest gate quest wait 808'");
+	const rooted = shell("b9", "quest --root .worktrees/a --root='a b' --root a\\ b wait land 807");
+	const nested = shell("c2", "cd x && bash -c '/nix/store/q/bin/quest gate quest wait pr 808'");
 	const loop = shell("c3", 'for target in check test; do quest gate just "$target"; done');
-	const escaped = shell("c4", "/bin/bash -lc 'quest gate -- admit'");
+	const escaped = shell("c4", "/bin/bash -lc 'quest gate -- status'");
 
 	const pinned = shell("c6", "taskset -c 0 quest gate just test");
 	const stop = {
@@ -1265,12 +1318,13 @@ test.each([
 			shell("b3", "npm run dev"),
 			admit,
 			wait,
-			shell("b7", "quest gate admit"),
+			shell("b7", "quest admit"),
 			shell("b8", "quest waiting"),
-			shell("b10", "bun run --silent quest wait --decisions"),
+			shell("b10", "bun run --silent quest wait decisions"),
+			shell("b11", "quest wait -- decisions"),
 			rooted,
 			// A quoted argument runs nothing.
-			shell("c1", "tail -F .tmp/a.log | grep 'quest wait 806'"),
+			shell("c1", "tail -F .tmp/a.log | grep 'quest wait pr 806'"),
 			nested,
 			loop,
 			escaped,

@@ -3,7 +3,7 @@ description: Use when the user says afk or afk soon (or /quest-run afk, /quest-y
 guide: Merge picks, Questions, Summaries
 ---
 
-The user is away. Clear any running `quest wait --decisions` (`waiting: false`, and stop it), keep the session's work going (or run `/quest-run` if idle), and drive `quest next --afk --json`: decide each `ask_human` marked `decide`, and hold those marked `hold` for `/quest-back`. Tell dispatched agents the user is away and to return hard gates and unsure classes to you.
+The user is away. Clear any running `quest wait decisions` (`waiting: false`, and stop it), keep the session's work going (or run `/quest-run` if idle), and drive `quest next --afk --json`: decide each `ask_human` marked `decide`, and hold those marked `hold` for `/quest-back`. Tell dispatched agents the user is away and to return hard gates and unsure classes to you.
 
 - **Decide**: pick the recommended or best-supported option for quest and PR waits, plan and import design choices, and internal `/quest-import` triage. Record each with `quest pr decide <pr> --by afk --text '<choice> — <why> (alternatives: ...)'`, plus `Decided <date> (afk, /quest-afk): ...` in the quest's `## Plan` for quest edits. Never write `Maintainer decision:`.
 - **Unsure**: use `--by afk-unsure`, which holds the PR unmerged, only for irreversible or high-blast-radius changes, dramatic changes of direction, wider trust boundaries, scope cuts or deferrals, quest drops, a first review lock, and external or unconfirmed-author imports. Still finish `/quest-review` to ready.

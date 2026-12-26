@@ -405,7 +405,7 @@ export interface ClaimSources {
 	fork?: ClaimSource;
 }
 
-/** One line of `quest wait`'s output: when (a timestamp or commit SHA), what, who, and where. */
+/** One line of `quest wait pr`'s output: when (a timestamp or commit SHA), what, who, and where. */
 export interface WaitEvent {
 	point: string;
 	type: string;
@@ -416,7 +416,7 @@ export interface WaitEvent {
 /** One poll of a PR's activity: what is new, in order, and where the next poll resumes. */
 export interface WatchPoll {
 	events: WaitEvent[];
-	/** Opaque to the caller; `quest wait --since` takes it back. */
+	/** Opaque to the caller; `quest wait pr --since` takes it back. */
 	cursor: string;
 	/** The least time to the next poll GitHub asks for, in milliseconds; 0 for none. */
 	pollInterval: number;

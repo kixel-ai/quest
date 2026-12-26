@@ -426,7 +426,7 @@ export function registerReview(cli: Cli): void {
 				"the head's quest review commit status. An XS or S PR, one that changes only quests or Markdown but no agent instructions, " +
 				"or a drawn quarter of M PRs seats one reviewer. A larger one, a contributor's, " +
 				"or one that changes workflows, actions, or CODEOWNERS seats two of different families; " +
-				"`quest models <size> --role review` prints them, and `quest gate admit --probe` whether each can run here. " +
+				"`quest models <size> --role review` prints them, and `quest admit --probe` whether each can run here. " +
 				"Run an installed quest: a PR's own build reviews " +
 				"but records nothing.\n\n" +
 				"Round 1 reads the whole change. A later round takes --responses with your fix or refutation for " +

@@ -42,15 +42,6 @@ export function oneLine(value: string): string {
 	return text;
 }
 
-/** A deadline must be finite, positive, and safe for the platform's timer. */
-export function positiveSeconds(value: string): number {
-	const seconds = Number(value);
-	if (!/^\d+(?:\.\d+)?$/.test(value) || !Number.isFinite(seconds) || seconds <= 0 || seconds * 1000 > 2_147_483_647) {
-		throw new InvalidArgumentError("timeout must be positive seconds, at most 2147483.647");
-	}
-	return seconds;
-}
-
 /** The index of the first argument from `index` that is not a `--root`. */
 export function skipRoot(argv: string[], index: number) {
 	for (;;) {
@@ -109,7 +100,9 @@ export function instant(value: string): number {
 export function gateTimeout(value: string): number {
 	const match = /^(\d+(?:\.\d+)?)(ms|s|m|h|d)?$/.exec(value);
 	const factors = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 };
-	const ms = match ? Number(match[1]) * factors[(match[2] ?? "s") as keyof typeof factors] : NaN;
+	const exact = match ? Number(match[1]) * factors[(match[2] ?? "s") as keyof typeof factors] : NaN;
+	// Multiplying a decimal can miss a whole millisecond by a rounding error, as 2.01 * 1000 does.
+	const ms = Number(exact.toFixed(3));
 	if (!Number.isSafeInteger(ms) || ms <= 0 || ms > 2 ** 31 - 1)
 		throw new InvalidArgumentError("expected a duration from 1ms to 2147483647ms, such as 90m or 2h");
 	return ms;

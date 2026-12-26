@@ -89,7 +89,7 @@ const READINESS_ENV = [
 	"ANTHROPIC_BASE_URL",
 ];
 
-/** Each harness's readiness as `quest gate admit --probe` prints it. */
+/** Each harness's readiness as `quest admit --probe` prints it. */
 export const reviewerReadiness = s.record(
 	harness,
 	s.object({ state: s.enum(["ready", "limited", ...BROKEN]), error: s.optional(s.string()) }),

@@ -8,7 +8,8 @@ import { CONTEXT_LIMIT, SESSION } from "./shared";
 import type { HookEntry, HookInput } from "./types";
 
 /** The command Codex's rule hooks run, since its SessionStart input does not name the harness. */
-export const CODEX_HOOK_COMMAND = "quest hook --codex";
+export const CODEX_HOOK_COMMAND = "quest hook --harness codex";
+export const LEGACY_CODEX_HOOK_COMMAND = "quest hook --codex";
 export const CODEX_DELEGATE = "mcp__t3_code__delegate_task";
 
 /**

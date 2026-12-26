@@ -47,7 +47,7 @@ import { GitError, git } from "../sys/git";
 import { interrupts } from "../sys/interrupt";
 import { version } from "../sys/version";
 import { runawaySessionSignal } from "../telemetry/health";
-import { oneLine, positiveInteger, positiveSeconds } from "./arguments";
+import { gateTimeout, oneLine, positiveInteger } from "./arguments";
 import { type Cli, DOCS, FORGE_WRITES, JsonOption, PR_ARGUMENT, UsageError } from "./cli";
 
 /** The exit codes of a `quest pr` command that only reads. */
@@ -67,85 +67,117 @@ const OWNERSHIP =
 /** Register `quest wait`. */
 export function registerWait(cli: Cli): void {
 	const { print, program, readDeps, root, settle, warn } = cli;
-	program
+	const wait = program
 		.command("wait")
 		.summary("Wait for pull request activity, landing, or held decisions")
 		.description(
+			"Wait for a pull request's activity, for queued pull requests to land, or while maintainer decisions " +
+				"are held. There is no deadline without --timeout.\n\n" +
+				"Exits 0 on activity or a signal that stops decisions, 3 on timeout, 2 for invalid arguments, and 1 " +
+				"for other failures.\n\n" +
+				`${DOCS}/pull-requests.md#wait-for-pull-request-activity`,
+		);
+	/** Watch the PRs `values` name with `poll`, logging the wait as `kind` reads the activity that ended it. */
+	const watch = (
+		values: string[],
+		poll: (target: WaitTarget) => Promise<string[]>,
+		kind: (until: string | null) => ReturnType<typeof pullWaitKind>,
+	) => {
+		const started = new Date().toISOString();
+		// An agent session's wait is logged for its record, named by the first activity, or by none on timeout.
+		const log = (until: string | null): void => {
+			try {
+				logWait({ kind: kind(until), start: started, end: new Date().toISOString(), until });
+			} catch (error) {
+				warn(error instanceof Error ? error.message : String(error));
+			}
+		};
+		const target: WaitTarget = async (deadline) => {
+			const pulls = await resolvePulls(
+				root(),
+				values,
+				async (repository) => new GitHubReader(await readDeps(repository, "wait"), deadline),
+			);
+			const [first] = pulls;
+			return { pulls, deps: await readDeps(pulls.every((pull) => same(pull, first!)) ? first : undefined, "wait") };
+		};
+		settle(
+			poll(target).catch((error: unknown) => {
+				if (error instanceof WaitTimeout) {
+					if (error.cursor) print(error.cursor);
+					log(null);
+				}
+				throw error;
+			}),
+			(lines) => {
+				for (const line of lines) print(line);
+				log(lines[0]?.split(" ")[1] ?? null);
+			},
+		);
+	};
+	const timeout = () =>
+		new Option("--timeout <duration>", "Maximum wait, such as 90s, 10m, or 2h (a bare number is seconds)").argParser(
+			gateTimeout,
+		);
+	wait
+		.command("pr")
+		.summary("Wait for activity on a pull request")
+		.description(
 			"Wait for a review, comment, reply, reaction, push, merge, close, label change, CI result, or " +
-				"stopped landing on a pull request, polling every 5 minutes with no timeout by default. Your own " +
-				"account's thread replies, reactions, comment edits, and labels do not count, but its new comments " +
-				"and reviews do. --land instead watches queued or " +
-				"auto-merging PRs, every 2 minutes, until one merges, closes, or stops landing. --decisions holds " +
-				"open until stopped (SIGINT, SIGTERM, or SIGHUP) with no GitHub access, so a coordinator loop can " +
-				"mark it as awaiting user action while other work runs.\n\n" +
+				"stopped landing on a pull request, polling every 5 minutes. Your own account's thread replies, " +
+				"reactions, comment edits, and labels do not count, but its new comments and reviews do.\n\n" +
 				"Prints a line per event: time or commit SHA, type, actor, and URL. The last line ends in a cursor " +
-				"to pass to --since on the next call, and a timeout prints only that cursor. --land and --decisions " +
-				"print no cursor, and nothing on timeout.\n\n" +
-				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token (not needed for --decisions). Exits 0 on activity or " +
-				"signal stop, 3 on timeout, 2 for invalid arguments, and 1 for other failures.\n\n" +
+				"to pass to --since on the next call, and a timeout prints only that cursor.\n\n" +
+				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 on activity, 3 on timeout, 2 for invalid " +
+				"arguments, and 1 for other failures.\n\n" +
 				`${DOCS}/pull-requests.md#wait-for-pull-request-activity`,
 		)
-		.argument("[pr...]", PR_ARGUMENT)
-		.option("--land", "Wait for queued or auto-merging PRs to merge, close, or stop landing (batched)")
-		.option("--decisions", "Hold open until stopped while maintainer decisions wait in a loop")
+		.argument("<pr>", PR_ARGUMENT)
 		.option("--since <point>", "ISO timestamp, branch-tip SHA, or resume cursor (default: current head push time)")
-		.option("--timeout <seconds>", "Maximum wait in seconds", positiveSeconds)
-		.action((values: string[], options: { land?: boolean; decisions?: boolean; since?: string; timeout?: number }) => {
-			if (options.decisions) {
-				if (values.length > 0) throw new UsageError("--decisions takes no pull requests");
-				if (options.land) throw new UsageError("--decisions cannot be combined with --land");
-				if (options.since !== undefined) throw new UsageError("--decisions cannot be combined with --since");
-				const stop = interrupts();
-				settle(
-					waitForDecisions(
-						options,
-						{ now: Date.now, sleep: (ms) => sleep(ms, undefined, { signal: stop.signal }) },
-						stop.signal,
-					).finally(() => stop.close()),
-					() => undefined,
-				);
-				return;
-			}
-			if (values.length === 0) throw new UsageError("pass a pull request, or --decisions");
-			if (!options.land && values.length > 1) throw new UsageError("pass --land to wait on multiple pull requests");
-			if (options.land && options.since !== undefined) throw new UsageError("--since cannot be combined with --land");
-			const started = new Date().toISOString();
-			// An agent session's wait is logged for its record, named by the first activity, or by none on timeout. The wait
-			// is over whether or not the log can be written.
-			const log = (until: string | null): void => {
-				try {
-					logWait({
-						kind: options.land ? "merge-queue" : pullWaitKind(until),
-						start: started,
-						end: new Date().toISOString(),
-						until,
-					});
-				} catch (error) {
-					warn(error instanceof Error ? error.message : String(error));
-				}
-			};
-			const target: WaitTarget = async (deadline) => {
-				const pulls = await resolvePulls(
-					root(),
-					values,
-					async (repository) => new GitHubReader(await readDeps(repository, "wait"), deadline),
-				);
-				const [first] = pulls;
-				return { pulls, deps: await readDeps(pulls.every((pull) => same(pull, first!)) ? first : undefined, "wait") };
-			};
-			const work = (options.land ? waitForLanding : waitForActivity)(target, options, { now: Date.now, sleep });
+		.addOption(timeout())
+		.action((value: string, options: { since?: string; timeout?: number }) =>
+			watch([value], (target) => waitForActivity(target, options, { now: Date.now, sleep }), pullWaitKind),
+		);
+	wait
+		.command("land")
+		.summary("Wait for a queued pull request to land or stop landing")
+		.description(
+			"Watch queued or auto-merging pull requests, polling them together every 2 minutes, until one merges, " +
+				"closes, or stops landing.\n\n" +
+				"Prints a line per pull request that settled or stopped: time or commit SHA, type, actor, and URL, " +
+				"with no cursor, and nothing on timeout.\n\n" +
+				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 once one settles or stops, 3 on timeout, 2 " +
+				"for invalid arguments, and 1 for other failures.\n\n" +
+				`${DOCS}/pull-requests.md#wait-for-pull-request-activity`,
+		)
+		.argument("<pr...>", PR_ARGUMENT)
+		.addOption(timeout())
+		.action((values: string[], options: { timeout?: number }) =>
+			watch(
+				values,
+				(target) => waitForLanding(target, options, { now: Date.now, sleep }),
+				() => "merge-queue",
+			),
+		);
+	wait
+		.command("decisions")
+		.summary("Hold open while maintainer decisions wait")
+		.description(
+			"Hold open until stopped (SIGINT, SIGTERM, or SIGHUP) with no GitHub access, so a coordinator loop can " +
+				"mark it as awaiting user action while other work runs. Prints nothing.\n\n" +
+				"Exits 0 when stopped, 3 on timeout, 2 for invalid arguments, and 1 for other failures.\n\n" +
+				`${DOCS}/pull-requests.md#wait-for-pull-request-activity`,
+		)
+		.addOption(timeout())
+		.action((options: { timeout?: number }) => {
+			const stop = interrupts();
 			settle(
-				work.catch((error: unknown) => {
-					if (error instanceof WaitTimeout) {
-						if (error.cursor) print(error.cursor);
-						log(null);
-					}
-					throw error;
-				}),
-				(lines) => {
-					for (const line of lines) print(line);
-					log(lines[0]?.split(" ")[1] ?? null);
-				},
+				waitForDecisions(
+					options,
+					{ now: Date.now, sleep: (ms) => sleep(ms, undefined, { signal: stop.signal }) },
+					stop.signal,
+				).finally(() => stop.close()),
+				() => undefined,
 			);
 		});
 }

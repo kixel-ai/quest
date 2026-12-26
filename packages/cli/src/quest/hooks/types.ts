@@ -47,7 +47,7 @@ export interface HookInput {
 /** What `hook` reads beyond its input. */
 export interface HookDependencies {
 	env: NodeJS.ProcessEnv;
-	/** Whether Codex runs the hook (`quest hook --codex`). */
+	/** Whether Codex runs the hook (`quest hook --harness codex`). */
 	codex?: boolean;
 	/** Start a records flush in the background once a stop queued a record; absent under test. */
 	flush?: () => void;
