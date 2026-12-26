@@ -8,7 +8,7 @@ Restore automatic transient-infrastructure retries, readable drop comments/alert
 2. Printing a bounded trailing failure digest at the end of `quest test` (`packages/cli/src/ci/test.ts`) containing the last lines of only the failed task(s), so parallel passing packages never push the actual error out of drop excerpts.
 3. Extending `failedUnits()` (`packages/land/src/land-watch-red.ts` / `land-watch.ts`) to recognize generic CI error unit markers (such as `##[error]ci: <phase> <unit> failed`) in addition to `quest: <unit> failed`, closing the 29%–67% empty-`failures` telemetry blind spot in `queue_events`.
 
-Non-goals: storing full CI job logs in R2 (tracked in [ci-log-storage-and-viewer.md](/quest/m0/ci/ci-log-storage-and-viewer.md)), changing `queue` alert schema fields (`run_id`/`candidate_sha`, tracked in [land-alert-run-id-and-candidate-sha.md](/quest/m0/land-alert-run-id-and-candidate-sha.md)), or altering `quest test` exit codes or cache keys.
+Non-goals: storing full CI job logs in R2 (tracked in [ci-log-storage-and-viewer.md](/quest/m0/ci/ci-log-storage-and-viewer.md)), changing `queue` alert schema fields (`candidate_sha`, tracked in [land-outage-only-alerts-and-filed-issue.md](/quest/m0/land-outage-only-alerts-and-filed-issue.md)), or altering `quest test` exit codes or cache keys.
 
 ## Plan
 
@@ -38,5 +38,5 @@ Implementation:
 
 ## Related
 
-- [Send run_id or candidate_sha on quest-land queue alerts](/quest/m0/land-alert-run-id-and-candidate-sha.md) - sibling drop alert improvement
+- [Stop quest-land routine alerts, add candidate_sha on restore_refused, and add filed_issue telemetry action](/quest/m0/land-outage-only-alerts-and-filed-issue.md) - sibling drop alert improvement
 - [Add R2 CI log storage, redaction, and kixel.quest log viewer](/quest/m0/ci/ci-log-storage-and-viewer.md) - full log retention beyond excerpts
