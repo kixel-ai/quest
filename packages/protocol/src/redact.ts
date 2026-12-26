@@ -148,7 +148,7 @@ function redactFields(text: string): string {
 			next = value.lastIndex;
 		}
 		// Overlapping fields share a single replacement.
-		if (field.index >= end) clean += text.slice(end, start) + "[redacted]";
+		if (field.index >= end) clean += `${text.slice(end, start)}[redacted]`;
 		end = Math.max(end, next);
 	}
 	return clean + text.slice(end);
