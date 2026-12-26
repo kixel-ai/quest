@@ -13,12 +13,11 @@ try {
 	await migrate(clickhouse.admin, "reader");
 	await populate(db, Number(process.argv[2] ?? 1));
 	let at = Date.now();
-	const serve = dashboard(
-		async () => "user",
-		{ ...db, user: READONLY_USER, password: "reader" },
-		{ expectedHosts: [], staleMinutes: 120, redelivery: () => ({ status: "unconfigured" }) },
-		() => at,
-	);
+	const serve = dashboard(async () => "user", {
+		db: { ...db, user: READONLY_USER, password: "reader" },
+		health: { expectedHosts: [], staleMinutes: 120, redelivery: () => ({ status: "unconfigured" }) },
+		now: () => at,
+	});
 	for (const page of Object.keys(pages)) {
 		const load = async () => {
 			const start = performance.now();

@@ -24,6 +24,8 @@
 //   host_gate_runs, cache_savings, workflow_jobs, workflow_runs) this deployment never receives; `/api/health` and
 //   the dashboard report them disabled, and a disabled queue_snapshots never degrades it. queue_snapshots is
 //   disabled without a QUEST_QUEUE_SENDER, since only a queue sender may post one
+// - QUEST_META_REPOS: comma-separated owner/repo names whose spend the dashboard counts as tooling meta-work rather
+//   than product work; unset, it shows no such bucket
 // - HOST, PORT: where to listen (default 127.0.0.1:8080)
 
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
@@ -71,6 +73,8 @@ interface Config {
 	ingest: IngestConfig;
 	/** Cloudflare Access verifier. Without it there is no dashboard. */
 	verifyAccess?: Verify;
+	/** Repositories whose spend the dashboard counts as tooling meta-work, from {@link repositoryNames}. */
+	metaRepos?: string[];
 }
 
 const notFound = () => new Response("not found\n", { status: 404 });
@@ -82,7 +86,9 @@ export function routes(config: Config) {
 		staleMinutes: STALE_MINUTES,
 		redelivery: () => ({ status: "unconfigured" }),
 	};
-	const site = config.verifyAccess && dashboard(config.verifyAccess, config.query.readonly, health);
+	const site =
+		config.verifyAccess &&
+		dashboard(config.verifyAccess, { db: config.query.readonly, health, metaRepos: config.metaRepos });
 	return {
 		fetch: async (request: Request): Promise<Response> => {
 			const path = new URL(request.url).pathname;
@@ -107,6 +113,18 @@ export function owners(list: string): string[] {
 	return names;
 }
 
+/** Parse a comma-separated list of `owner/repo` names, lowercased. */
+export function repositoryNames(list: string): string[] {
+	const names = list
+		.split(",")
+		.map((name) => name.trim().toLowerCase())
+		.filter((name) => name !== "");
+	for (const name of names)
+		if (!/^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/.test(name))
+			throw new Error(`${name} is not an owner/repo repository name`);
+	return names;
+}
+
 if (import.meta.main) {
 	const url = process.env.CLICKHOUSE_URL || "http://127.0.0.1:8123";
 	const admin: Connection = {
@@ -123,6 +141,7 @@ if (import.meta.main) {
 	const taskCacheTokens =
 		taskCacheTokenList === undefined ? undefined : tokenDigests(taskCacheTokenList, taskCacheTokenSetting);
 	const oidcOwners = owners(process.env.QUEST_OIDC_OWNERS ?? "");
+	const metaRepos = repositoryNames(process.env.QUEST_META_REPOS ?? "");
 	const expected = expectedHosts(process.env.QUEST_EXPECTED_HOSTS ?? "");
 	const staleSetting = process.env.QUEST_HEARTBEAT_STALE_MINUTES || undefined;
 	const stale = staleSetting === undefined ? STALE_MINUTES : staleMinutes(staleSetting);
@@ -178,6 +197,7 @@ if (import.meta.main) {
 		maxRequestBodySize: Math.max(WEBHOOK_LIMIT, ...Object.values(INGEST).map((e) => e.limit)),
 		...routes({
 			verifyAccess,
+			metaRepos,
 			webhook,
 			health: {
 				expectedHosts: expected,

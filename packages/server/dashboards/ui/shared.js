@@ -110,6 +110,16 @@ export function grafanaCard({ title, headline, delta, series, labels, color, for
 		? `<section class="surface trend-card"><a class="card-link" href="${e(href)}">${body}</a></section>`
 		: `<section class="surface trend-card">${body}</section>`;
 }
+/** The net-new product build share of the week ending on `row`, in both prices, the selected one first. */
+export function netNew(row) {
+	const priced = (label, sub) => {
+		const value = row?.[`${sub}net_new_pct`] ?? null;
+		// Unpriced spend may belong to any bucket, so its share is an estimate, not a bound.
+		return { label, value, text: pct(value) + (value != null && !row[`${sub}spend_complete`] ? " *" : "") };
+	};
+	const both = [priced("Subscription est.", "sub_"), priced("API list", "")];
+	return price === "c" ? both : both.reverse();
+}
 export function releasesPanel(list) {
 	return panel(
 		`Lagging upstream releases ${count(list.length)}`,
