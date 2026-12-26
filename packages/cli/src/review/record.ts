@@ -659,6 +659,10 @@ export async function commitReview(
 						...reviewMetadata(root, reviewed, mergeBase, reviewed.head),
 						base: { ref: pull.base, sha: mergeBase },
 						outcome: accepted ? "findings accepted" : "passed",
+						...(reviewed.decisions && { decisions: postedDecisions(reviewed.decisions) }),
+						...(reviewed.askFirst && { askFirst: reviewed.askFirst }),
+						...(reviewed.diffDigest && { diffDigest: reviewed.diffDigest }),
+						...(reviewed.rulesDigest && { rulesDigest: reviewed.rulesDigest }),
 						...(accepted && { acceptedBy: "maintainer" as const }),
 						rulesVersion: version,
 						rounds: [],
@@ -667,7 +671,7 @@ export async function commitReview(
 							reason: reviewed.accepted ?? "Identical diff from the merge base.",
 						},
 					},
-					{ ...run, ...recorded },
+					...(reviewed.rounds.length > 0 ? [{ ...run, ...recorded }] : []),
 				]
 			: [{ ...run, ...recorded }],
 		outcomes: postedOutcomes(reviewed, at),
@@ -715,6 +719,17 @@ function postedFinding({ file, line, severity, title, body }: Finding) {
 	return { path: file, start: line, end: line, severity, title, body };
 }
 
+function postedDecisions(decisions: NonNullable<ReviewResult["decisions"]>) {
+	return decisions.map(({ file, line, title, body, seats }) => ({
+		path: file,
+		start: line,
+		end: line,
+		title,
+		body,
+		seats,
+	}));
+}
+
 function reviewMetadata(root: string, reviewed: ReviewResult, base: string, head: string) {
 	// A rename out of a guarded path counts as much as a rename into one.
 	const paths = git(root, ["diff", "--no-renames", "--name-only", "-z", base, head, "--"]).split("\0");
@@ -747,6 +762,10 @@ function reviewRun(
 		base: { ref: pull.base, sha: pull.mergeBase },
 		outcome: runOutcome(reviewed),
 		rulesVersion: version,
+		...(reviewed.diffDigest && { diffDigest: reviewed.diffDigest }),
+		...(reviewed.rulesDigest && { rulesDigest: reviewed.rulesDigest }),
+		...(reviewed.askFirst && { askFirst: reviewed.askFirst }),
+		...(reviewed.decisions && { decisions: postedDecisions(reviewed.decisions) }),
 		level: reviewed.level,
 		...(reviewed.unneeded && { unneeded: spared(reviewed.unneeded) }),
 		rounds: rounds.map((round) => ({

@@ -20,6 +20,7 @@ import { drawExperiment, REVIEW_M_SINGLE_OPUS } from "@kixel-ai/quest-core/exper
 import type { Routing } from "@kixel-ai/quest-core/record";
 import type { FindingOutcome } from "@kixel-ai/quest-core/reviews";
 import { securityFinding } from "@kixel-ai/quest-github/review-trust";
+import type { ReviewReplay } from "@kixel-ai/quest-protocol/pr-state";
 import { REVIEW } from "../quest/context";
 import { git } from "../sys/git";
 import { canonicalModel, sameModel } from "../telemetry/models-record";
@@ -85,7 +86,7 @@ import {
 	type Unneeded,
 	unread,
 } from "./types";
-import { digest } from "./values";
+import { digest, sha256 } from "./values";
 import { flaggedUnion, trippedGates } from "./verdict";
 import { detachedReview, reapAbandoned } from "./worktree";
 
@@ -330,11 +331,37 @@ export async function runReviewEngine(
 			]),
 		),
 	};
+	const diffDigest = sha256(rawDiff(root, mergeBase, head));
+	const rulesDigest = sha256(JSON.stringify([given.instructions, given.rules]));
 	const queued = (session: Spent) => deps.queue({ ...session, branch, cwd: checkout });
+	const baseBranch = parseBase(root, baseRef).branch;
+	const remoteReplay: ReviewReplay | null | undefined = progress?.replay;
+	const crossHostReplay =
+		!options.fresh &&
+		options.harness === undefined &&
+		writerPR &&
+		remoteReplay !== undefined &&
+		remoteReplay !== null &&
+		remoteReplay.head !== head &&
+		remoteReplay.baseRef === baseBranch &&
+		SIZES.indexOf(remoteReplay.level) >= SIZES.indexOf(level) &&
+		remoteReplay.diffDigest === diffDigest &&
+		remoteReplay.rulesDigest === rulesDigest &&
+		opens.length === 0
+			? remoteReplay
+			: undefined;
+	if (crossHostReplay !== undefined) level = crossHostReplay.level;
+	const replayDecisions = crossHostReplay?.decisions.map(({ path, start, end, title, body, seats }) => ({
+		file: path,
+		line: start === end ? start : null,
+		title,
+		body,
+		seats,
+	}));
 
 	// Every decision the branch flagged, which `--new` keeps too, since only the maintainer's pick settles one.
-	const decided = prior?.decisions ?? [];
-	const tripped = prior?.askFirst ?? [];
+	const decided = prior?.decisions ?? replayDecisions ?? [];
+	const tripped = prior?.askFirst ?? crossHostReplay?.askFirst ?? [];
 	/** The gates the head trips, when each of `rounds` judged them. */
 	const attestedGates = (rounds: readonly Round[]) =>
 		rounds.length > 0 && rounds.every((round) => round.askFirst !== undefined)
@@ -409,6 +436,28 @@ export async function runReviewEngine(
 			...(floorPull !== undefined && { pull: floorPull }),
 		},
 	});
+	if (crossHostReplay !== undefined) {
+		replay = { head: crossHostReplay.head, mergeBase: crossHostReplay.mergeBase };
+		return {
+			rounds: [],
+			tallies,
+			level,
+			skipped: [],
+			branch,
+			head,
+			base,
+			sized,
+			moved: replay,
+			...(pull && { pull }),
+			...(decided.length > 0 && { decisions: decided }),
+			...(crossHostReplay && { askFirst: tripped }),
+			diffDigest,
+			rulesDigest,
+			outcomes: carried,
+			state: state(sessions, tallies, past, carried, prior?.acceptedAt),
+			posts: [],
+		};
+	}
 	// Accepting runs no reviewer: it repeats each reviewer's last round of this diff, whose open findings it accepts.
 	if (options.accept !== undefined) {
 		// Only the last reviewed head can supply a moved acceptance. Never mix seats from different diffs, nor bring back
@@ -521,6 +570,8 @@ export async function runReviewEngine(
 			...(decided.length > 0 && { decisions: decided }),
 			...attestedGates(last),
 			...(original && { moved: original }),
+			diffDigest,
+			rulesDigest,
 			...(prior?.runSeat && { runSeat: prior.runSeat }),
 			...(contributor && { body: contributor.body }),
 			outcomes: carried,
@@ -694,6 +745,8 @@ export async function runReviewEngine(
 		sized,
 		...(runSeat && { runSeat }),
 		...(replay && { moved: replay }),
+		diffDigest,
+		rulesDigest,
 		...(stallReason !== null && { stallReason }),
 		...(decisions.length > 0 && { decisions }),
 		...attestedGates(rounds),

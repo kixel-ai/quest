@@ -348,6 +348,8 @@ fakes(
 				changedCodeowners: false,
 				changedGithub: false,
 				changedRules: false,
+					diffDigest: expect.any(String),
+					rulesDigest: expect.any(String),
 				repository: "acme/widget",
 				number: 11,
 				base: { ref: "main", sha: base },
