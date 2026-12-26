@@ -133,6 +133,8 @@ class FakePull {
 	files: string[] = [];
 	/** Which of {@link files} the PR deletes. */
 	removed = new Set<string>();
+	/** Previous path for a renamed entry in {@link files}. */
+	renamed: Record<string, string> = {};
 	/** Each commit's diff from the base, by SHA; its SHA by default, so no two commits share one. */
 	diffs: Record<string, string> = {};
 	/** The commits whose diff GitHub refuses to render, as one too large. */
@@ -278,9 +280,11 @@ class FakePull {
 				? json(406, { message: "diff too large" })
 				: new Response(this.diffs[compared[1]!] ?? compared[1]);
 		if (compared) {
-			const files = this.files.map((filename) =>
-				this.removed.has(filename) ? { filename, status: "removed" } : { filename },
-			);
+			const files = this.files.map((filename) => ({
+				filename,
+				...(this.removed.has(filename) ? { status: "removed" } : {}),
+				...(this.renamed[filename] ? { status: "renamed", previous_filename: this.renamed[filename] } : {}),
+			}));
 			// Only `quest pr land`'s own check of the head against the base, which asks for one commit.
 			if (compared[1] === this.head && url.search === "?per_page=1") {
 				this.comparisons.push(`${url.pathname}${url.search}`);
@@ -3052,6 +3056,21 @@ describe("merge --land of a head changing a protected path", () => {
 		test("lands by --auto once the maintainer settled them", async () => {
 			const pull = flagged(SETTLED);
 			await pick(pull, true);
+			expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+		});
+
+		test.each<[string, string[], Record<string, string>]>([
+			["AGENTS.md", ["AGENTS.md"], {}],
+			["shipped context", ["packages/cli/assets/context/rust.md"], {}],
+			["shipped skill", ["packages/cli/assets/skills/plan.md"], {}],
+			["rename out of agent rules", ["docs/old.md"], { "docs/old.md": "AGENTS.md" }],
+		])("refuses --auto for %s, and lands by a person's pick", async (_, files, renamed) => {
+			const pull = new FakePull();
+			pull.files = files;
+			pull.renamed = renamed;
+			expect(await refused(pick(pull, true))).toContain("steers agents");
+			expect(pull.writes).toEqual([]);
+			await pick(pull, false);
 			expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
 		});
 

@@ -7,7 +7,7 @@ import { refused as causedByRefused } from "./caused";
 import type { FileChange, SecurityPass, Status } from "./forge";
 import { AWAITING_PICK_LABEL } from "./hold";
 import { IDLE_REASONS, type IdleReason, reviewerOutage } from "./idle";
-import { changesCodeowners, protectedHits, protectedReason } from "./paths";
+import { changesCodeowners, instructionHits, instructionReason, protectedHits, protectedReason } from "./paths";
 import { type Decider, decisions, handedBack, sectionText, settlesReview } from "./pr-body";
 import type { CheckedWait } from "./unblocked";
 import { onMaintainer, type Wait } from "./waiting";
@@ -34,6 +34,7 @@ export type PrMode =
 export const TRIAGE_BLOCKERS = [
 	"abandoned_hold",
 	"afk_unsure",
+	"agent_rules",
 	"auto_merge_off",
 	"auto_merge_unverified",
 	"awaiting_pick",
@@ -166,6 +167,8 @@ export interface LandFacts extends IdleFacts {
 	trusted: boolean;
 	/** `park` for one that only parks a quest, which no review judges. */
 	routine?: "plan" | "park" | null;
+	/** Why changing agent instructions, skills, or context needs a person's pick, or null. */
+	agentRules?: string | null;
 }
 
 /** Everything any mode decides from. */
@@ -251,7 +254,7 @@ export interface TriageVerdict extends PrVerdict<TriageAction, TriageCode> {
 /** Branches that plan quests rather than implement one. */
 export const PLANNING = /^quest-(?:plan|import)\//;
 /** Documentation no quest needs to plan, unlike instructions agents load. */
-const DOCUMENT = /^(?:docs\/(?!(?:.*\/)?(?:AGENTS|CLAUDE|GEMINI|SKILL)\.md$).+|README)\.md$/;
+const DOCUMENT = /^(?:docs\/.+|README)\.md$/;
 const RELEASE_BRANCH = /^release-plz-/;
 /** Landing stops a person made, which end the merge pick. */
 const MANUAL = ["manual", "manually_disabled"];
@@ -381,6 +384,7 @@ const LAND_GATES = {
 		decisions === "pending" && !(trusted && (routine === "park" || settled(body)))
 			? blocker("decisions_pending")
 			: null,
+	agent_rules: ({ agentRules = null }) => (agentRules === null ? null : blocker("agent_rules", agentRules)),
 } satisfies Record<string, (facts: Partial<LandFacts>) => PrBlocker | null>;
 
 const PICK_GATES = [
@@ -405,6 +409,7 @@ const LAND_ORDER: Record<"manual_land" | "auto_land" | "queue_tick", readonly (k
 		"maintainer_wait",
 		...PICK_GATES.slice(2),
 		"decisions_pending",
+		"agent_rules",
 	],
 	// The pick already passed the rest, or the queue's own required checks decide them.
 	queue_tick: ["held", "afk_unsure", "changes_requested", "caused_by", "signal", "unreviewed", "security_pass"],
@@ -462,6 +467,7 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 	const optional = facts.queued ? [] : facts.checks.pending.filter(({ required }) => !required);
 	const caused = LAND_GATES.caused_by(facts);
 	const paths = (files ?? []).flatMap(({ path, previous }) => (previous === null ? [path] : [path, previous]));
+	const rules = instructionReason(paths);
 	const guarded =
 		protectedReason(paths) ??
 		paths
@@ -529,6 +535,7 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 		caused ?? false,
 		BREAKING.test(facts.title) && blocker("breaking", "its title marks a breaking change"),
 		files === null && blocker("unlisted_files", "it changes more files than GitHub lists"),
+		rules !== null && blocker("agent_rules", rules),
 		guarded !== undefined && blocker("protected_path", guarded),
 		unread !== undefined && blocker("destructive_migration", `GitHub sends no diff of the migration ${unread.path}`),
 		destroys !== undefined && blocker("destructive_migration", `${destroys.path} drops or truncates stored data`),
@@ -571,7 +578,8 @@ function triage(facts: TriageFacts): Triage {
 	const counted = reviewCounts(facts);
 	// A review may count that this read could not check, so a new one could be a needless round.
 	const unread = counted ? null : (facts.reviewUnread ?? null);
-	const documents = facts.files.length > 0 && facts.files.every((path) => DOCUMENT.test(path));
+	const documents =
+		facts.files.length > 0 && facts.files.every((path) => DOCUMENT.test(path) && instructionHits([path]).length === 0);
 	const untracked: PrJudgeGate[] = facts.tracked || documents || facts.securityPassExempt ? [] : ["untracked_feature"];
 	const review = (found: PrBlocker<TriageCode>): Triage => ({
 		action: "dispatch_review",
@@ -693,9 +701,11 @@ function triage(facts: TriageFacts): Triage {
 		return review(blocker("cleared_wait", "quest pr ready drops the settled ## Waiting"));
 	// Only a person's pick lands these, and whoever picks still settles every gate a candidate leaves to judge.
 	const awaiting = LAND_GATES.awaiting_pick(facts);
+	const rules = facts.agentRules ?? instructionReason(facts.files);
 	const picks = [
 		...(facts.optOut === null ? [] : [blocker("auto_merge_off", facts.optOut)]),
 		...(awaiting === null ? [] : [awaiting]),
+		...(rules === null ? [] : [blocker("agent_rules", rules)]),
 	];
 	const unanswered =
 		stopped === null || SHOWN.includes(stopped.reason)

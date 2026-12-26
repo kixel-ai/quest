@@ -424,7 +424,7 @@ other quests ahead of every other ask:
 | `merge_candidate` | Every gate a program can check passed: a counting local review, no failed or running required check, no conflict, signal, open wait, or unsettled `AFK (unsure)`, and an author who can push or a bot exempt from the security pass. |
 | `dispatch_iterate` | Work an agent can do: a conflict, failed check, open finding, stale outside wait, a hold whose session is proven ended, a draft with settled `## Waiting`, or a draft [to park](#park-a-blocked-draft) (`stale_blocked_draft`). |
 | `dispatch_review` | A review is missing, or a counted review follows settled `## Waiting`: a contributor's security pass, a review that counts for the head, or `cleared_wait` before `quest pr ready` drops the section. |
-| `ask_human` | Only the maintainer can settle it: their wait, a decision the review flagged, an online reviewer's lock, an unsettled `quest-plan/*` or `quest-import/*` choice, a contributor's PR, a release, a manual dequeue, a review that [stopped converging](review.md#review-locally) (`review_stall`), a base that opts out of auto-merge (`auto_merge_off`), or a PR labeled `quest:awaiting-pick` that passed every other gate (`awaiting_pick`). |
+| `ask_human` | Only the maintainer can settle it: their wait, a decision the review flagged, an online reviewer's lock, an unsettled `quest-plan/*` or `quest-import/*` choice, a contributor's PR, a release, a manual dequeue, a review that [stopped converging](review.md#review-locally) (`review_stall`), a base that opts out of auto-merge (`auto_merge_off`), a PR labeled `quest:awaiting-pick` (`awaiting_pick`), or a PR changing agent rules, skills, or context (`agent_rules`) that passed every other gate. |
 | `dispatch_start` | A ready quest nobody holds, with the `models` that run it. `cleared` means its outside waits all look stale, so it starts with `quest start --cleared`. |
 | `wait` | Someone or something else moves it: a queue, running checks, a held PR, an outside party, or, for a ready quest, [the cap on unfinished work](#limit-work-in-progress) (`wip_capped`). |
 
@@ -449,7 +449,9 @@ review, so either can be a `merge_candidate`. `quest next` runs `quest check` on
 a `quest-park/*` head, since no review read it. When the base's `quest.toml` sets
 `[repo] auto_merge = false`, or cannot be read, what would be a
 `merge_candidate` is `ask_human` with `auto_merge_off`; `quest:awaiting-pick`
-makes it `ask_human` with `awaiting_pick`. Both keep the candidate's `judge` gates.
+makes it `ask_human` with `awaiting_pick`; and changing agent instructions,
+skills, or context makes it `ask_human` with `agent_rules`. All three keep the
+candidate's `judge` gates.
 
 A writer's `quest/*` draft idle for over 7 days is `stale_blocked_draft`, whose
 `detail` is the `quest pr park` command to run, when only `Maintainer (action)`,
@@ -739,7 +741,8 @@ sub-agents count as one session, so hand a hold off before a sub-agent uses it.
 Pass `--auto` to `quest pr land` for a coordinator auto-merge pick. A user pick
 defaults to manual. This records how the PR was picked, independently of how
 GitHub lands it. A coordinator's pick is refused while the PR has a
-`## Waiting` section or `quest:awaiting-pick`, and while the review that
+`## Waiting` section or `quest:awaiting-pick`, while it changes agent
+instructions, skills, or context (or more files than GitHub lists), and while the review that
 counts flagged decisions (`decisions pending`) that `## Review` does not list
 or no `Maintainer:` entry in `## Decisions` settles, and always when the PR's
 author cannot push; a user pick still lands it. A PR that only parks a quest
@@ -820,8 +823,12 @@ the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
   listed in the PR's `## Review`. A `quest-park/*` PR skips only this.
 - Nothing is open on it: no `## Waiting` (even one this call just dropped), `quest:awaiting-pick`, `AFK (unsure)`, review lock, requested
   change, signal, or review thread the base requires resolved.
-- It changes no `.github/workflows/`, `.github/actions/`, `CODEOWNERS`, or
-  `quest.toml`, its title marks no breaking change (`feat!:`), and no migration
+- It changes no `.github/workflows/`, `.github/actions/`, `CODEOWNERS`,
+  `quest.toml`, or agent instructions, skills, or context (`AGENTS.md`,
+  `CLAUDE.md`, `GEMINI.md`, `REVIEW.md`, `SKILL.md`, `AGENTS.override.md`,
+  `.claude/settings*.json`, `.claude/`, `.agents/`, `.codex/`, and `.gemini/`
+  rule/skill directories, or `packages/cli/assets/{CONTEXT.md,context/,skills/}`),
+  its title marks no breaking change (`feat!:`), and no migration
   drops a table or column or truncates one.
 - Its merge method is not in doubt: the base has a merge queue or `quest land`,
   or the repository allows a single method.

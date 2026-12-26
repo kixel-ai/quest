@@ -10,15 +10,7 @@ import type { Instructions } from "./types";
 const INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md"];
 
 /** The files that steer agents or reviewers. */
-const RULES = [
-	...INSTRUCTIONS,
-	"**/CONTRIBUTING.md",
-	"**/.codex/rules/",
-	"**/.codex/skills/",
-	"packages/cli/assets/CONTEXT.md",
-	"packages/cli/assets/context/",
-	"packages/cli/assets/skills/",
-];
+const RULES = [...INSTRUCTIONS, "**/CONTRIBUTING.md"];
 
 /** Whether any of `paths` steers agents or reviewers. */
 export const changesRules = (paths: readonly string[]): boolean =>

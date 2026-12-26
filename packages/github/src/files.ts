@@ -193,29 +193,30 @@ const MAX_TREES = 1000;
 const MAX_DEPTH = 100;
 const MAX_PATHS = 100_000;
 
+class DiffLimitError extends Error {}
+
 async function diff(
 	github: GitHubReader,
 	repository: Repository,
-	state: PullTriage,
+	head: string,
 	baseSha: string,
 ): Promise<[string, FileChange][]> {
 	const reader = history(github, repository);
-	const head = state.headSha;
 	const merge = await reader.mergeBase(baseSha, head);
-	if (merge === null) throw new Error("cannot determine a unique merge base");
+	if (merge === null) throw new DiffLimitError("cannot determine a unique merge base");
 	if (merge === head) return [];
 	const paths: [string, FileChange][] = [];
 	let reads = 0;
 	function add(path: string, change: FileChange) {
-		if (paths.length >= MAX_PATHS) throw new Error("too many changed paths");
+		if (paths.length >= MAX_PATHS) throw new DiffLimitError("too many changed paths");
 		paths.push([path, change]);
 	}
 	function budget() {
-		if (++reads > MAX_TREES) throw new Error("too many Git tree reads");
+		if (++reads > MAX_TREES) throw new DiffLimitError("too many Git tree reads");
 	}
 	async function walk(prefix: string, depth: number, before: string | undefined, after: string | undefined) {
 		if (before === after) return;
-		if (depth > MAX_DEPTH) throw new Error("Git tree exceeds maximum depth");
+		if (depth > MAX_DEPTH) throw new DiffLimitError("Git tree exceeds maximum depth");
 		// A complete pair costs two reads even for a repo-wide edit. Discard truncated
 		// listings and compare direct children, pruning identical subtrees by OID.
 		async function read(oid: string | undefined, recursive: boolean) {
@@ -234,7 +235,8 @@ async function diff(
 			const a = left?.get(name);
 			const b = right?.get(name);
 			if (a?.oid === b?.oid && a?.mode === b?.mode && a?.type === b?.type) continue;
-			if (flat && depth + name.split("/").length - 1 > MAX_DEPTH) throw new Error("Git tree exceeds maximum depth");
+			if (flat && depth + name.split("/").length - 1 > MAX_DEPTH)
+				throw new DiffLimitError("Git tree exceeds maximum depth");
 			const path = prefix + name;
 			if ((a && a.type !== "tree") || (b && b.type !== "tree"))
 				add(path, a === undefined ? "added" : b === undefined ? "removed" : "modified");
@@ -274,7 +276,7 @@ async function pullFiles(
 		const rest = capped ? null : await github.all(`${repositoryPath(repository)}/pulls/${number}/files?per_page=100`);
 		const found: [string, FileChange][] =
 			rest === null || rest.length >= REST_LIMIT
-				? await diff(github, repository, state, baseSha)
+				? await diff(github, repository, state.headSha, baseSha)
 				: rest.map((row) => [string(row.filename), fileChange(row.status)]);
 		const live = await github.graphql(SNAPSHOT, { owner: repository.owner, repo: repository.repo, number });
 		node = object(object(live.repository).pullRequest);
@@ -301,6 +303,44 @@ export async function headFiles(
 	const path = `${repositoryPath(repository)}/compare/${encodeURIComponent(base)}...${sha}`;
 	const files = array(object(await (await github.request(path)).json()).files);
 	return files.length >= COMPARE_LIMIT ? null : files;
+}
+
+/**
+ * Every path `sha` changes since its merge base with `baseSha` via Git trees, listing both sides of a rename, or null
+ * when past the tree diff budget. Used when {@link headFiles} hits GitHub's compare limit.
+ */
+export async function headTreePaths(
+	github: GitHubReader,
+	repository: Repository,
+	baseSha: string,
+	sha: string,
+): Promise<string[] | null> {
+	try {
+		return (await diff(github, repository, sha, baseSha)).map(([path]) => path);
+	} catch (error) {
+		if (error instanceof DiffLimitError) return null;
+		throw error;
+	}
+}
+
+/**
+ * Every path `sha` changes since its merge base with `base`, both sides of a rename included, or null when past both
+ * GitHub's compare limit and the tree diff budget.
+ */
+export async function headPaths(
+	github: GitHubReader,
+	repository: Repository,
+	base: string,
+	baseSha: string,
+	sha: string,
+): Promise<string[] | null> {
+	const files = await headFiles(github, repository, base, sha);
+	if (files !== null)
+		return files.flatMap((file) => [
+			string(file.filename),
+			...(typeof file.previous_filename === "string" ? [file.previous_filename] : []),
+		]);
+	return headTreePaths(github, repository, baseSha, sha);
 }
 
 /** The most files one {@link fileTexts} query reads. */

@@ -39,8 +39,19 @@ test("proves nothing changed, documentation, and prose comments trivial", () => 
 
 test("leaves agent instructions to a review, wherever they are", () => {
 	const { after } = branch({ "docs/AGENTS.md": "Old.\n" });
-	for (const path of ["docs/AGENTS.md", "docs/a/CLAUDE.md", "docs/REVIEW.md", "docs/SKILL.md"])
-		expect(after({ [path]: "New.\n" })).toBe(false);
+	for (const path of [
+		"docs/AGENTS.md",
+		"docs/a/CLAUDE.md",
+		"docs/GEMINI.md",
+		"docs/REVIEW.md",
+		"docs/SKILL.md",
+		".codex/skills/a/rule.md",
+		".gemini/rules/a.md",
+		"packages/cli/assets/CONTEXT.md",
+		"packages/cli/assets/context/rust.md",
+		"packages/cli/assets/skills/plan.md",
+	])
+		expect(after({ [path]: "New.\n" }), path).toBe(false);
 });
 
 test("reads the same edits from a subdirectory", () => {

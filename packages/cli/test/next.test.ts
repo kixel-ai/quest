@@ -58,6 +58,7 @@ type Given = Partial<Omit<Status, "checks">> & {
 	from?: string;
 	body?: string;
 	files?: string[];
+	renamedFrom?: string[] | null;
 	sweep?: Partial<PullFiles>;
 	waits?: CheckedWait[];
 	resolvesThreads?: boolean;
@@ -72,7 +73,16 @@ type Given = Partial<Omit<Status, "checks">> & {
 
 /** A writer's ready PR that passes every mechanical gate, changed by `given`. */
 function pull(given: Given = {}, number = 1): PullState {
-	const { branch = "quest/m0/a", from = "o/r", body = "", files = ["src/a.ts"], sweep, checks, ...rest } = given;
+	const {
+		branch = "quest/m0/a",
+		from = "o/r",
+		body = "",
+		files = ["src/a.ts"],
+		renamedFrom,
+		sweep,
+		checks,
+		...rest
+	} = given;
 	const { waits = handBackWaits(body), resolvesThreads = false, workflows = [QUEUE_WORKFLOW], ...others } = rest;
 	const {
 		optOut = null,
@@ -86,6 +96,7 @@ function pull(given: Given = {}, number = 1): PullState {
 	const url = `https://github.com/o/r/pull/${number}`;
 	return {
 		sweep: { number, url, files, changes: {}, headSha: HEAD, base: "main", idleSince: LATER, ...sweep },
+		...(renamedFrom !== undefined && { renamedFrom }),
 		pull: { branch, head: from, sha: HEAD, body },
 		waits,
 		resolvesThreads,
@@ -420,7 +431,7 @@ const cases: [string, Given, string][] = [
 	[
 		"instructions no quest covers",
 		{ branch: "fix/x", files: ["docs/a.md", "docs/AGENTS.md"] },
-		"merge_candidate: gates_passed [untracked_feature]",
+		"ask_human: agent_rules [untracked_feature]",
 	],
 	["a skill's branch", { branch: "quest-run/x" }, "merge_candidate: gates_passed"],
 	[
@@ -549,10 +560,46 @@ const cases: [string, Given, string][] = [
 		"dispatch_iterate: failed_checks",
 	],
 	["an unpicked PR without a review", { awaitingPick: true, reviewRecord: null }, "dispatch_review: missing_review"],
+	// Agent rules, skills, and context
+	["a PR editing AGENTS.md", { files: ["AGENTS.md"] }, "ask_human: agent_rules"],
+	["a PR editing shipped context", { files: ["packages/cli/assets/context/rust.md"] }, "ask_human: agent_rules"],
+	["a PR editing a shipped skill", { files: ["packages/cli/assets/skills/plan.md"] }, "ask_human: agent_rules"],
+	["a PR renaming out of AGENTS.md", { files: ["docs/old.md"], renamedFrom: ["AGENTS.md"] }, "ask_human: agent_rules"],
+	[
+		"a PR whose renamed files could not all be listed",
+		{ files: ["docs/old.md"], renamedFrom: null },
+		"ask_human: agent_rules",
+	],
+	[
+		"an unfinished PR editing AGENTS.md",
+		{ files: ["AGENTS.md"], mergeable: "conflicting" },
+		"dispatch_iterate: conflict",
+	],
+	[
+		"an unreviewed PR editing AGENTS.md",
+		{ files: ["AGENTS.md"], reviewRecord: null },
+		"dispatch_review: missing_review",
+	],
+	["a PR editing CONTRIBUTING.md", { files: ["CONTRIBUTING.md"] }, "merge_candidate: gates_passed"],
 	["a code PR's own choice", { body: "## Decisions\n\n- Agent: a\n" }, "merge_candidate: gates_passed"],
 ];
 test.each(cases)("%s", (_, given, expected) => {
 	expect(decide(given)).toBe(expected);
+});
+
+test("agent_rules asks as hold under --afk and still warns when auto-merge is armed on an older head", () => {
+	const [item] = plan(facts({ afk: true, pulls: [pull({ files: ["packages/cli/assets/skills/plan.md"] })] }));
+	expect(item).toMatchObject({ action: "ask_human", afk: "hold", reasons: [{ code: "agent_rules" }] });
+	const [armedItem] = plan(facts({ pulls: [pull({ files: ["AGENTS.md"], autoMerge: armed(OLD) })] }));
+	expect(armedItem).toMatchObject({
+		action: "ask_human",
+		reasons: [
+			{
+				code: "agent_rules",
+				detail: `it changes AGENTS.md, which steers agents; auto-merge is on ${OLD}; disable it first`,
+			},
+		],
+	});
 });
 
 test("an unflagged Triage: pick settles an import, as it does today", () => {
@@ -1876,6 +1923,22 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 	expect(between).not.toHaveBeenCalled();
 	expect((await naming(8)).pulls.map(({ sweep }) => sweep.number)).toEqual([8, 6]);
 	expect(between.mock.calls[0]!.slice(1)).toEqual([repository, "quest-park/", "-8"]);
+	// Renamed files resolve their previous paths via headPaths only when the sweep reports a rename.
+	const headPathsSpy = spyOn(files, "headPaths").mockResolvedValue(["docs/old.md", "AGENTS.md"]);
+	const previousChanges = sweeps[0]!.changes;
+	const previousFiles = sweeps[0]!.files;
+	sweeps[0]!.files = ["docs/old.md"];
+	sweeps[0]!.changes = { "docs/old.md": "renamed" };
+	const renamedRun = await naming(1);
+	expect(headPathsSpy).toHaveBeenCalledTimes(1);
+	expect(renamedRun.pulls[0]!.renamedFrom).toEqual(["AGENTS.md"]);
+	headPathsSpy.mockResolvedValueOnce(null);
+	expect((await naming(1)).pulls[0]!.renamedFrom).toBeNull();
+	sweeps[0]!.files = previousFiles;
+	sweeps[0]!.changes = previousChanges;
+	headPathsSpy.mockClear();
+	await naming(1);
+	expect(headPathsSpy).not.toHaveBeenCalled();
 	await expect(
 		gather(
 			repo.path,

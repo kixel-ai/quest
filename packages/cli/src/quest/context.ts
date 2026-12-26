@@ -56,7 +56,7 @@ export const CONTEXT_PACKS: readonly ContextPack[] = [
 	{ name: "review", description: "Shared adversarial code review rules", body: review },
 	{
 		name: "rust",
-		description: "Rust crate conventions, kio, kla/proofs, swole, and testing",
+		description: "Rust crate conventions, kio, klaw/proofs, swole, and testing",
 		body: rust,
 		manifests: ["Cargo.toml"],
 	},

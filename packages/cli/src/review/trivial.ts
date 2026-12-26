@@ -1,7 +1,7 @@
 // Whether the commits since a passing review change nothing a reviewer reads for, so `quest next` and
 // `quest review --if-needed` take that review as covering the head. It proves a few cases and leaves every other edit
 // to a new review.
-import { INSTRUCTIONS, matches, protectedHits } from "@kixel-ai/quest-core/paths";
+import { instructionHits, protectedHits } from "@kixel-ai/quest-core/paths";
 import { git } from "../sys/git";
 
 /** The parts of the `Bun` global used here; Bun's own types clash with Node's. */
@@ -47,7 +47,7 @@ export function trivialEdits(root: string, reviewed: string, head: string, base:
 	for (let i = 0; i + 1 < fields.length; i += 2) {
 		const [from, to] = fields[i]!.slice(1).split(" ");
 		const path = fields[i + 1]!;
-		if (protectedHits([path]).length > 0 || INSTRUCTIONS.some((pattern) => matches(pattern, path))) return false;
+		if (protectedHits([path]).length > 0 || instructionHits([path]).length > 0) return false;
 		if (
 			DOCS.test(path) &&
 			!RULES.test(path) &&

@@ -124,6 +124,12 @@ describe("dependabot", () => {
 		{ filename: "ci.yml", previous_filename: ".github/workflows/ci.yml" },
 	])("hands off a rename across .github/workflows/", (file) => handsOff({ files: [file] }, ".github/workflows/ci.yml"));
 
+	test.each([
+		{ filename: "AGENTS.md" },
+		{ filename: "packages/cli/assets/context/rust.md" },
+		{ filename: "docs/old.md", previous_filename: "AGENTS.md" },
+	])("hands off agent rules: %j", (file) => handsOff({ files: [file] }, "steers agents"));
+
 	test("hands off a denied path, whichever pattern matches", async () => {
 		const files = [{ filename: "test/smoke/flake.lock" }];
 		await handsOff({ files }, "--deny test/smoke/flake.lock", "docs/", "test/smoke/flake.lock");

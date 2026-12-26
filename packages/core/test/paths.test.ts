@@ -1,6 +1,14 @@
 import { expect, test } from "bun:test";
 
-import { changesCodeowners, matches, patternError, protectedHits, protectedReason } from "../src/paths";
+import {
+	changesCodeowners,
+	instructionHits,
+	instructionReason,
+	matches,
+	patternError,
+	protectedHits,
+	protectedReason,
+} from "../src/paths";
 
 test("a pattern is a path from the root whose * stays in a segment and whose ** spans segments", () => {
 	const cases: [string, string, boolean][] = [
@@ -77,4 +85,40 @@ test("code owners change only at the paths GitHub reads them from", () => {
 	for (const path of ["CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS"])
 		expect(changesCodeowners(["src/a.ts", path]), path).toBe(true);
 	expect(changesCodeowners(["src/CODEOWNERS", "CODEOWNERS.md"])).toBe(false);
+});
+
+test("agent instructions, skills, and context match across harnesses and shipped assets", () => {
+	for (const path of [
+		"AGENTS.md",
+		"nested/CLAUDE.md",
+		"docs/GEMINI.md",
+		"REVIEW.md",
+		"skills/clean/SKILL.md",
+		"sub/AGENTS.override.md",
+		".claude/settings.json",
+		"sub/.claude/settings.local.json",
+		".claude/rules/a.md",
+		".agents/skills/quest-run/SKILL.md",
+		".codex/rules/a.md",
+		".codex/skills/x/a.md",
+		".gemini/rules/a.md",
+		".gemini/skills/x/a.md",
+		"packages/cli/assets/CONTEXT.md",
+		"packages/cli/assets/context/rust.md",
+		"packages/cli/assets/skills/plan.md",
+	]) {
+		expect(instructionHits([path]), path).toEqual([path]);
+		expect(instructionReason(["src/a.ts", path]), path).toBe(`it changes ${path}, which steers agents`);
+	}
+	for (const path of [
+		"src/a.ts",
+		"README.md",
+		"CONTRIBUTING.md",
+		"docs/review.md",
+		"docs/guide.md",
+		"src/skills/a.ts",
+	]) {
+		expect(instructionHits([path]), path).toEqual([]);
+		expect(instructionReason([path]), path).toBeNull();
+	}
 });

@@ -19,6 +19,7 @@ import {
 	latestHold,
 } from "@kixel-ai/quest-core/hold";
 import { issueReferences } from "@kixel-ai/quest-core/issues";
+import { instructionReason } from "@kixel-ai/quest-core/paths";
 import { afkUnsure, handedBack, openMaintainerWaits, withoutHandBack } from "@kixel-ai/quest-core/pr-body";
 import {
 	evaluatePr,
@@ -40,7 +41,7 @@ import {
 	string,
 	WRITE,
 } from "@kixel-ai/quest-github/client";
-import { fileChange, headFiles } from "@kixel-ai/quest-github/files";
+import { fileChange, headFiles, headTreePaths } from "@kixel-ai/quest-github/files";
 import {
 	ago,
 	type LabelEvent,
@@ -530,15 +531,28 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 			);
 	}
 	if (auto) {
-		const decisions = await reviewDecisions(labels.github, target, sha);
+		const [decisions, compared] = await Promise.all([
+			reviewDecisions(labels.github, target, sha),
+			headFiles(labels.github, pr, snapshot.base, sha),
+		]);
+		const paths =
+			compared === null
+				? await headTreePaths(labels.github, pr, snapshot.baseSha, sha)
+				: compared.flatMap((file) => [
+						string(file.filename),
+						...(typeof file.previous_filename === "string" ? [file.previous_filename] : []),
+					]);
+		const agentRules = paths === null ? "it changes more files than GitHub lists" : instructionReason(paths);
 		let routine: LandFacts["routine"] = null;
-		if (decisions === "pending" && PARKING.test(snapshot.branch)) {
+		if (agentRules === null && decisions === "pending" && PARKING.test(snapshot.branch)) {
 			const pull = object(await (await labels.github.request(`${repositoryPath(pr)}/pulls/${pr.number}`)).json());
-			const files = (await headFiles(labels.github, pr, snapshot.base, sha)) ?? [];
-			const changes = files.map((file) => ({ path: string(file.filename), change: fileChange(file.status) }));
+			const changes = (compared ?? []).map((file) => ({
+				path: string(file.filename),
+				change: fileChange(file.status),
+			}));
 			routine = await readRoutine(labels.github, pr, pull, changes, prefix);
 		}
-		permit(snapshot, { decisions, routine });
+		permit(snapshot, { decisions, routine, agentRules });
 	}
 	const findings = await request.check(head);
 	if (findings.length > 0)
@@ -737,6 +751,10 @@ function refusal(
 				facts.trusted
 					? `${url}'s review flagged decisions the maintainer has not settled: list each in \`## Review\` with /quest-review and record its answer as a \`Maintainer:\` entry in \`## Decisions\`, then land it again; a person may pick it as is with quest pr land, without --auto`
 					: `${url}'s review flagged decisions, and its author cannot push, so nothing in its body settles them; a person picks it with quest pr land, without --auto`,
+			);
+		case "agent_rules":
+			return new Refusal(
+				`${url} cannot land with --auto because ${detail}; a person picks it with quest pr land, without --auto`,
 			);
 		default:
 			return new Refusal(`${url} is blocked by ${code}${detail === null ? "" : `: ${detail}`}`);

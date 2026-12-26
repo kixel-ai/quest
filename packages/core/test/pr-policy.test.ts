@@ -175,6 +175,12 @@ test.each<[string, Changes, string, [string | null, string | null, string | null
 		"merge_candidate",
 		[null, null, null, "decisions_pending"],
 	],
+	[
+		"agent rules, skills, or context",
+		{ agentRules: "it changes AGENTS.md, which steers agents" },
+		"ask_human agent_rules",
+		[null, "agent_rules", null, null],
+	],
 ])("%s", (_, given, triaged, [manual, auto, queue, ready]) => {
 	const verdict = triage(given);
 	expect([verdict.action, ...codes(verdict)].join(" ")).toBe(triaged);
@@ -232,6 +238,32 @@ test("only a review of its own diff or an unpicked landing guards a protected pa
 	expect(codes(enqueue({}, ["src/a.ts"], "feat(api)!: x"))).toEqual(["breaking"]);
 });
 
+test("agent rules, skills, and context require a human pick in triage, ready, and --auto, but manual land allows them", () => {
+	for (const path of [
+		"AGENTS.md",
+		"packages/cli/assets/CONTEXT.md",
+		"packages/cli/assets/context/rust.md",
+		"packages/cli/assets/skills/plan.md",
+		".claude/skills/a/SKILL.md",
+		".codex/rules/a.md",
+		"docs/REVIEW.md",
+	]) {
+		const triaged = triage({}, [path]);
+		expect(triaged).toMatchObject({ action: "ask_human", decidable: false });
+		expect(codes(triaged)).toEqual(["agent_rules"]);
+		expect(triaged.judge).toContain("trust_boundary");
+		expect(codes(enqueue({}, [path]))).toEqual(["agent_rules"]);
+	}
+	// Untracked docs under docs/ skip untracked_feature, while docs/REVIEW.md still carries it.
+	expect(triage({ tracked: false }, ["docs/guide.md"]).judge).not.toContain("untracked_feature");
+	expect(triage({ tracked: false }, ["docs/REVIEW.md"]).judge).toContain("untracked_feature");
+	// Combined with awaiting_pick, both blockers report in order.
+	expect(codes(triage({ awaitingPick: true }, ["AGENTS.md"]))).toEqual(["awaiting_pick", "agent_rules"]);
+	// CONTRIBUTING.md is not an agent-rule auto-land block.
+	expect(triage({}, ["CONTRIBUTING.md"]).action).toBe("merge_candidate");
+	expect(enqueue({}, ["CONTRIBUTING.md"]).action).toBe("land");
+});
+
 /** Every combination of `axes`' values, merged. */
 const product = (axes: Changes[][]): Changes[] =>
 	axes.reduce<Changes[]>((all, axis) => all.flatMap((given) => axis.map((next) => ({ ...given, ...next }))), [{}]);
@@ -258,16 +290,16 @@ const MIXES = product([
 	[{}, { autoMerge: { enabledAt: AT, head: HEAD } }, { autoMerge: { enabledAt: AT, head: OLD } }, { mergeQueue: {} }],
 ]);
 
-test("the modes nest: whatever a stricter one lands, every looser one does", () => {
+function checkNesting(cases: readonly Changes[], files: string[]): number {
 	let landed = 0;
-	for (const given of MIXES) {
+	for (const given of cases) {
 		const [manual, auto, queue, ready] = [
 			land("manual_land", given),
 			land("auto_land", given),
 			land("queue_tick", given),
-			enqueue(given),
+			enqueue(given, files),
 		].map(({ action }) => action === "land");
-		const triaged = triage(given);
+		const triaged = triage(given, files);
 		const candidate = triaged.action === "merge_candidate";
 		// Triage's candidates are what a coordinator picks with --auto, so its pick never refuses one.
 		if (candidate) expect(auto).toBe(true);
@@ -276,12 +308,41 @@ test("the modes nest: whatever a stricter one lands, every looser one does", () 
 			expect([auto, candidate || codes(triaged)[0] === "checks_pending"]).toEqual([true, true]);
 		if (auto) expect(manual).toBe(true);
 		if (manual) expect(queue).toBe(true);
-		// What --auto adds is exactly the label, the ## Waiting section, and the unsettled decisions.
+		// What --auto adds is exactly the label, the ## Waiting section, the unsettled decisions, and agent rules.
 		const unsettled = given.decisions === "pending" && given.body !== SETTLED;
-		expect(auto).toBe(manual && !given.awaitingPick && !given.body?.includes("## Waiting") && !unsettled);
+		expect(auto).toBe(
+			manual && !given.awaitingPick && !given.body?.includes("## Waiting") && !unsettled && !given.agentRules,
+		);
 		if (candidate) landed++;
 	}
-	expect(landed).toBeGreaterThan(0);
+	return landed;
+}
+
+test("the modes nest: whatever a stricter one lands, every looser one does", () => {
+	expect(checkNesting(MIXES, ["src/a.ts"])).toBeGreaterThan(0);
+});
+
+test("the modes nest when agent rules change: never auto-landed, manual land still follows shared gates", () => {
+	const cases = product([
+		[{}, { holds: [{ label: "quest:active" }] }, { holds: [{ label: "quest:active" }], abandoned: true }],
+		[{}, { awaitingPick: true }],
+		[{}, { afkUnsure: 1 }],
+		[{}, { signals: [signal] }],
+		[
+			{},
+			{ checks: { ...clean.checks, failing: [check("CI")] } },
+			{ checks: { ...clean.checks, pending: [check("CI")] } },
+		],
+		[{ decisions: "clear" }, { decisions: "pending" }],
+		[
+			{},
+			{ body: SETTLED },
+			{ body: "## Waiting\n\n- Maintainer: which?\n", waits: handBackWaits("## Waiting\n\n- Maintainer: which?\n") },
+		],
+		[{}, { locked: true }],
+		[{}, { autoMerge: { enabledAt: AT, head: HEAD } }, { mergeQueue: {} }],
+	]).map((given) => ({ ...given, agentRules: "it changes AGENTS.md, which steers agents" }));
+	expect(checkNesting(cases, ["AGENTS.md"])).toBe(0);
 });
 
 test("a PR's idle reason agrees with what triage does about it", () => {
@@ -310,6 +371,7 @@ test("blockers come in one order, most pressing first", () => {
 		unreviewed: "x",
 		uncleared: "y",
 		decisions: "pending",
+		agentRules: "it changes AGENTS.md, which steers agents",
 	};
 	const auto = codes(land("auto_land", all));
 	expect(auto).toEqual([
@@ -325,9 +387,10 @@ test("blockers come in one order, most pressing first", () => {
 		"unreviewed",
 		"security_pass",
 		"decisions_pending",
+		"agent_rules",
 	]);
 	expect(codes(land("manual_land", all))).toEqual(
-		auto.filter((code) => !["awaiting_pick", "maintainer_wait", "decisions_pending"].includes(code)),
+		auto.filter((code) => !["awaiting_pick", "maintainer_wait", "decisions_pending", "agent_rules"].includes(code)),
 	);
 });
 

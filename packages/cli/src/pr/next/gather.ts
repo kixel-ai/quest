@@ -22,7 +22,7 @@ import {
 	repositoryPath,
 	requirements,
 } from "@kixel-ai/quest-github/client";
-import { fileTexts, headFiles, namedPullFiles, openPullFilesAndPulls } from "@kixel-ai/quest-github/files";
+import { fileTexts, headFiles, headPaths, namedPullFiles, openPullFilesAndPulls } from "@kixel-ai/quest-github/files";
 import { failedSince, REVIEW_CONTEXT, reviewStatuses, writerComments } from "@kixel-ai/quest-github/review-trust";
 import { writersOf } from "@kixel-ai/quest-github/signals";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
@@ -40,6 +40,8 @@ import { PARKING, parkedLanding, type Routine, routine, supersededDraft } from "
 export interface PullState {
 	/** Its triage from the sweep over every open PR. */
 	sweep: PullFiles;
+	/** Previous paths of renamed files, read only when the sweep reports a rename; null when they could not all be listed. */
+	renamedFrom?: readonly string[] | null;
 	pull: Pick<OpenPull, "branch" | "head" | "sha" | "body">;
 	/** Null when the sweep already settles it: held, or in the merge queue. */
 	status: Status | null;
@@ -292,6 +294,19 @@ export async function gather(
 			}),
 		),
 	);
+	const renamed = new Map(
+		await Promise.all(
+			unsettled.map(async (sweep) => {
+				if (!Object.values(sweep.changes).includes("renamed")) return [sweep.number, [] as string[]] as const;
+				const tip = required.get(sweep.base!)?.tip;
+				if (tip === undefined) return [sweep.number, null] as const;
+				const all = await headPaths(reader, repository, sweep.base!, tip, sweep.headSha!);
+				if (all === null) return [sweep.number, null] as const;
+				const known = new Set(sweep.files);
+				return [sweep.number, all.filter((path) => !known.has(path))] as const;
+			}),
+		),
+	);
 	return {
 		repository: name,
 		viewer,
@@ -300,8 +315,10 @@ export async function gather(
 		prefix,
 		pulls: pulls.map((sweep) => {
 			const at = required.get(sweep.base!);
+			const previous = renamed.get(sweep.number);
 			return {
 				sweep,
+				...(previous === null || (previous && previous.length > 0) ? { renamedFrom: previous } : {}),
 				pull: byNumber.get(sweep.number)!,
 				status: settled(sweep) ? null : (status.get(sweep.number) ?? null),
 				...(only && { shown: status.get(sweep.number)! }),

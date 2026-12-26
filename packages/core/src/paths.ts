@@ -106,13 +106,14 @@ function patternSource(pattern: string): string {
 }
 
 /**
- * The agent-instruction paths every repository holds at least medium, whatever its risk file says: agents load them in
+ * The agent-instruction, skill, and context paths every repository holds for human agreement: agents load them in
  * every later session with no person reading them, so any change, a deletion or either side of a rename included, steers
  * work no one reviews. Ordinary docs such as `README.md` stay out.
  */
 export const INSTRUCTIONS: readonly string[] = [
 	"**/AGENTS.md",
 	"**/CLAUDE.md",
+	"**/GEMINI.md",
 	"**/REVIEW.md",
 	"**/SKILL.md",
 	"**/AGENTS.override.md",
@@ -121,4 +122,20 @@ export const INSTRUCTIONS: readonly string[] = [
 	...[".claude", ".agents"].flatMap((dir) =>
 		["rules", "repo-rules", "skills", "agents", "commands"].map((kind) => `**/${dir}/${kind}/`),
 	),
+	...[".codex", ".gemini"].flatMap((dir) => ["rules", "skills", "agents"].map((kind) => `**/${dir}/${kind}/`)),
+	"packages/cli/assets/CONTEXT.md",
+	"packages/cli/assets/context/",
+	"packages/cli/assets/skills/",
 ];
+
+const INSTRUCTION_RE = new RegExp(`^(?:${INSTRUCTIONS.map(patternSource).join("|")})(?:/.*)?$`, "s");
+
+/** Each of `paths`, which must list both sides of a rename, that steers agents, in `paths`' order. */
+export const instructionHits = (paths: readonly string[]): string[] =>
+	paths.filter((path) => INSTRUCTION_RE.test(path));
+
+/** Why changing `paths`, which must list both sides of a rename, waits for a person's pick, or null. */
+export function instructionReason(paths: readonly string[]): string | null {
+	const hit = instructionHits(paths)[0];
+	return hit === undefined ? null : `it changes ${hit}, which steers agents`;
+}

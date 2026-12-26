@@ -43,7 +43,8 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 			locked: status.locked === true || status.idleReason === "locked",
 			branch: pull.branch,
 			body: pull.body,
-			files: sweep.files,
+			files: state.renamedFrom?.length ? [...sweep.files, ...state.renamedFrom] : sweep.files,
+			...(state.renamedFrom === null && { agentRules: "its renamed files could not all be listed" }),
 			waits,
 			checks: {
 				...status.checks,
@@ -65,19 +66,26 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 		},
 		"triage",
 	);
+	const armedNote = armedElsewhere(status) ? `auto-merge is on ${status.autoMerge!.head}; disable it first` : null;
 	const passed =
 		verdict.action === "merge_candidate"
 			? [
 					reason(
 						"gates_passed",
 						[
-							...(armedElsewhere(status) ? [`auto-merge is on ${status.autoMerge!.head}; disable it first`] : []),
+							...(armedNote === null ? [] : [armedNote]),
 							...(state.trivial ? [`only trivial edits follow the review of ${status.reviewRecord!.head}`] : []),
 						].join("; ") || null,
 					),
 				]
 			: [];
-	return { ...verdict, reasons: [...passed, ...verdict.blockers] };
+	const blockers =
+		verdict.action === "ask_human" && armedNote !== null
+			? verdict.blockers.map((item, index) =>
+					index === 0 ? { ...item, detail: item.detail === null ? armedNote : `${item.detail}; ${armedNote}` } : item,
+				)
+			: verdict.blockers;
+	return { ...verdict, reasons: [...passed, ...blockers] };
 }
 
 /**

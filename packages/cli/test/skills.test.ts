@@ -97,7 +97,7 @@ test("no shipped text names the retired advisor", () => {
 		...SKILLS.map((skill) => [skill.name, skill.instructions] as const),
 	] as const;
 	for (const [name, text] of shipped)
-		expect(text, name).not.toMatch(/quest[- ]advi[cs]e|advisor|next (decide|revise)|QUEST_AFK_UNLOCK/i);
+		expect(text, name).not.toMatch(/quest[- ]advi[cs]e|advisor|next (decide|revise)|QUEST_AFK_UNLOCK|\bvango\b/i);
 });
 
 /** Grill only composes into the skills that interview the user, so no stub or listing offers it alone. */

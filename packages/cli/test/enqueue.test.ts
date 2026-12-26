@@ -93,6 +93,7 @@ test.each<[string, Given]>([
 	["a migration that only adds", { files: [file("db/migrations/2.sql", "ALTER TABLE a ADD COLUMN b Int8;")] }],
 	["code that names a drop", { files: [file("src/a.ts", 'const x = "DROP TABLE a";')] }],
 	["an ungated base whose checks all passed", { gated: false, checks: { passed: 2 } }],
+	["CONTRIBUTING.md alone", { files: [file("CONTRIBUTING.md")] }],
 ])("lands %s", (_, given) => {
 	expect(refusal(given)).toBeNull();
 });
@@ -156,6 +157,10 @@ test.each<[string, Given, string]>([
 	["more files than GitHub lists", { files: null }, "more files"],
 	["a workflow", { files: [file(".github/workflows/a.yml")] }, "protected"],
 	["a file moved out of a protected path", { files: [file("a.yml", "", ".github/actions/a.yml")] }, "protected"],
+	["AGENTS.md", { files: [file("AGENTS.md")] }, "steers agents"],
+	["shipped context", { files: [file("packages/cli/assets/context/rust.md")] }, "steers agents"],
+	["shipped skill", { files: [file("packages/cli/assets/skills/plan.md")] }, "steers agents"],
+	["a file moved out of agent rules", { files: [file("docs/old.md", "", "AGENTS.md")] }, "steers agents"],
 	["CODEOWNERS", { files: [file(".github/CODEOWNERS")] }, "CODEOWNERS"],
 	["quest.toml", { files: [file("quest.toml")] }, "quest.toml"],
 	["a dropped table", { files: [file("db/2.sql", "drop\n  table a;")] }, "drops or truncates"],
@@ -288,6 +293,7 @@ test.each([
 	["the PR's own build", { own: true }, "installed quest"],
 	["a base that opts out", { manifest: "[repo]\nauto_merge = false\n" }, "auto_merge = false"],
 	["a guarded path the PR's own list lags behind", { files: ["CODEOWNERS"] }, "CODEOWNERS"],
+	["a shipped skill edit", { files: ["packages/cli/assets/skills/plan.md"] }, "steers agents"],
 	[
 		"more files than GitHub lists",
 		{ files: Array.from({ length: 300 }, (_, i) => `${i}.ts`) },

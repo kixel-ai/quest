@@ -2,7 +2,7 @@
 // code. Anything unexpected throws, so a caller lands only what this names.
 import { posix } from "node:path";
 import type { PullRequest } from "@kixel-ai/quest-core/forge";
-import { matches, protectedHits } from "@kixel-ai/quest-core/paths";
+import { instructionReason, matches, protectedHits } from "@kixel-ai/quest-core/paths";
 import {
 	type GitHubReader,
 	type ObjectValue,
@@ -99,6 +99,7 @@ function guarded(paths: string[], deny: readonly string[]): string | null {
 		const spellings = [path, posix.normalize(path.replaceAll("\\", "/"))];
 		const hit = protectedHits(spellings.map((each) => each.toLowerCase()))[0];
 		if (hit !== undefined) return `it changes ${path}, which is protected: ${hit.rule.reason}`;
+		if (instructionReason(spellings) !== null) return `it changes ${path}, which steers agents`;
 		const pattern = deny.find((each) => spellings.some((spelling) => matches(each, spelling)));
 		if (pattern !== undefined) return `it changes ${path}, which --deny ${pattern} holds for a maintainer`;
 	}
