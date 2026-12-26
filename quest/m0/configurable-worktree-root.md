@@ -10,7 +10,7 @@ Non-goals: changing the default `<main>/.worktrees` layout when no override is c
 
 Decided 2026-12-26 (maintainer, /quest-import): ✅ configure the external worktree root via `QUEST_WORKTREES_DIR` env var overriding a `worktreesDir` field in `configDirectory(env)/config.json` (rejected: env var only).
 
-Decided 2026-12-26 (maintainer, /quest-import): ✅ namespace repositories under an external root with a collision-free `<repo-basename>-<short-hash-of-canonical-main>` directory (or `<owner>-<repo>-<short-hash>` when `origin` exists, falling back to `<basename>-<short-hash>`), so two repositories with the same branch name never collide under a shared root.
+Decided 2026-12-26 (maintainer, /quest-import, tightened in W8-P7): ✅ namespace repositories under an external root with `<basename(canonicalMain)>-<sha256(canonicalMain).slice(0, 8)>` (deterministic with zero remote lookup or fallback branches), so two repositories with the same branch name never collide under a shared root.
 
 Decided 2026-12-26 (maintainer, /quest-import): ✅ fail closed on mount/root validation: a configured root must be an absolute path that already exists and is a writable directory — never silently `mkdir -p` an unmounted `/scratch` onto `/`, and never fall back to `<main>/.worktrees` if validation fails or the mount disappears before `git worktree add`.
 
@@ -23,7 +23,7 @@ Implementation:
   - When no override is configured, resolve `<main>/.worktrees/<branchCheckout(branch)>` with `insideMain = true` (preserving existing default behavior).
   - When an override is configured:
     - Require an absolute path (`isAbsolute(root)`), verify it already exists, resolves via `realpathSync.native`, is a directory (rejecting regular files, broken symlinks, or missing/unmounted directories), and is writable (`accessSync(resolved, constants.W_OK | constants.X_OK)`). Never `mkdir -p` the configured root itself and never fall back to `<main>/.worktrees`.
-    - Compute a stable, collision-free per-repo subdirectory using the canonical `main` checkout path (e.g., `<owner>-<repo>-<sha256(canonicalMain).slice(0, 8)>` when `origin` resolves to an owner/repo, else `<basename(canonicalMain)>-<sha256(canonicalMain).slice(0, 8)>`), create only that per-repo namespace directory under the already-mounted root if needed, and resolve `<root>/<repo-namespace>/<branchCheckout(branch)>`.
+    - Compute the per-repo subdirectory deterministically as `<basename(canonicalMain)>-<sha256(canonicalMain).slice(0, 8)>`, create only that per-repo namespace directory under the already-mounted root if needed, and resolve `<root>/<repo-namespace>/<branchCheckout(branch)>`.
     - Determine `insideMain` by comparing canonical paths (`relative(canonicalMain, canonicalParent)` does not escape `main`).
 - **Unify `start` and `takeover` (`packages/cli/src/pr/start.ts`, `packages/cli/src/pr/takeover.ts`)**:
   - Update `place()` in `packages/cli/src/pr/start.ts` to use the shared helper, calling `exclude(main)` only when `insideMain` is true and keeping existing stale-checkout / adoption safety checks intact.

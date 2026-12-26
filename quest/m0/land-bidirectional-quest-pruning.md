@@ -24,7 +24,7 @@ Implementation:
   - Keep strict separation so a PR's *own* broken link is never silently erased:
     - **Base-deleted quests (`head...HEAD`, `--diff-filter=D`)**: prune dangling links across quest files modified/added on the PR side (existing behavior).
     - **PR-deleted quests (`removedQuests(dir)`, i.e. quests deleted by `head` relative to `HEAD`)**: prune dangling links **only** in quest files that `HEAD` added or modified since the merge base (`git diff --name-only ${head}...HEAD -- quest`), never in files untouched by `HEAD` (where a dangling link to the PR's own deleted quest is the PR's bug to fix).
-    - **Base-moved quests (`head...HEAD`, `--find-renames --diff-filter=R`)**: rewrite links targeting the old path to the new path in PR-added/modified quest files using `@kixel-ai/quest-core/edit`'s `move()` helper (and symmetric PR-moved quests referenced by base-added/modified files, if unambiguous).
+    - **Moved quests (`--find-renames --diff-filter=R`)**: rewrite links targeting the old path to the new path in both directions — base-moved quests referenced by PR-added/modified quest files and PR-moved quests referenced by base-added/modified quest files — using `@kixel-ai/quest-core/edit`'s `move()` helper whenever the rename maps unambiguously.
   - Run `emptiedEpics` after both link-pruning and rename passes so dropping a base-added quest's last `## Required` link still prunes any newly emptied grouping epic cleanly.
   - Preserve the existing `keepsTree()` check when `settledDeleted` applies, and record clear squash commit notes for rewritten/pruned files.
 - **Deterministic prune carry in `packages/cli/src/pr/base-merge.ts`**:

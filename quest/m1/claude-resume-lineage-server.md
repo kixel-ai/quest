@@ -15,7 +15,7 @@ Implementation:
 - **Optional wire field & ClickHouse schema (`packages/core/src/record.ts`, `packages/server/src/endpoints/records.ts`, `packages/server/migrations/`, `packages/server/test/wire/`)**:
   - Add optional `resumeLineage?: string | null` to `SessionRecord` and `parseRecord` / `parseUpload` (preserving strict unknown-field rejection for other keys).
   - Register `resumeLineage` under `Unsent` in `packages/server/test/wire/` so `tests.server-skew` verifies the new server accepts both old and new payloads without requiring the merge base's older server to accept a field no CLI sends yet.
-  - Add a `resume_lineage String DEFAULT ''` (or nullable) column to ClickHouse `sessions` via a new migration and map `r.resumeLineage ?? ""` in `packages/server/src/endpoints/records.ts`, leaving historical rows untouched (`''`).
+  - Add a non-nullable `resume_lineage String DEFAULT ''` column to ClickHouse `sessions` via a new migration and map `r.resumeLineage ?? ""` in `packages/server/src/endpoints/records.ts`, leaving historical rows untouched (`''`).
 - **Fork-safe `v_sessions` partition (`packages/server/migrations/views/sessions.sql`)**:
   - Keep `start` in the `starts` window AND keep the `unrelated` (equal-end / shrinking-token) guard, extending the partition to `PARTITION BY host, repository_id, repository, start, resume_lineage`:
     - Two parallel top-level Claude sessions sharing a millisecond `start` with monotonically growing tokens carry distinct `resume_lineage` values, so they fall in separate partitions and **never** collapse.

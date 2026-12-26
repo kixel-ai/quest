@@ -35,7 +35,3 @@ Non-goals: Windows `cpu_features = true` probing (`hostCpuFeatures()` intentiona
 4. **Verification:**
    - Add unit tests in `packages/cli/test/test.test.ts` (Windows `task.environment` overriding `PATH` and `QUEST_WORKERS` without `env.exe`, POSIX `env` prefix preserved, JUnit backslash suite names, Windows `100755` tracked-file mode preservation) and `packages/cli/test/fmt.test.ts` / `program.test.ts` (`resolveBash()` skipping `System32\bash.exe` and locating Git Bash next to `git.exe`).
    - Run `just check` and `just test`.
-
-## Related
-
-- [`manifest-non-nix-and-default-branch-portability.md`](/quest/m1/oss-adoption/manifest-non-nix-and-default-branch-portability.md) - complementary external-repo `quest.toml` portability

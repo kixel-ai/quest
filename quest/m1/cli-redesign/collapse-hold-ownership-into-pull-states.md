@@ -4,7 +4,7 @@
 
 Eliminate the redundant second `HoldOwnership` / `HoldOwnerships` GraphQL sweep during `pullRequestStatus()` and `pullRequestStatuses()` by selecting the few non-overlapping hold fields directly inside `PullStates` (`stateOf` / `STATUS`), cutting GraphQL round-trips and closing the cross-query head-drift race window between PR state and hold ownership reads.
 
-Non-goals: changing write-side `readSnapshot()` used by CLI hold/ready/land mutations (which also needs repository label IDs and `viewerCanLabel`), modifying `readSignals()` / `readActivity()` or its `ChangedWhileReading` head-drift check, altering `Status` output semantics, or replacing the server-side PR snapshot cache ([server-pr-snapshot-cache.md](/quest/m1/scaling/server-pr-snapshot-cache.md)).
+Non-goals: changing write-side `readSnapshot()` used by CLI hold/ready/land mutations (which also needs repository label IDs and `viewerCanLabel`), modifying `readSignals()` / `readActivity()` or its `ChangedWhileReading` head-drift check, or altering `Status` output semantics.
 
 ## Plan
 
@@ -21,5 +21,4 @@ Non-goals: changing write-side `readSnapshot()` used by CLI hold/ready/land muta
 
 ## Related
 
-- [Server-side PR snapshot cache](/quest/m1/scaling/server-pr-snapshot-cache.md) - calls `pullRequestStatuses` on refresh and directly benefits from dropping the duplicate `HoldOwnerships` sweep
 - [Move CLI GitHub reads to App tokens and non-GraphQL writes to REST](/quest/m0/scaling/cli-app-reads-and-rest-writes.md) - reduces CLI GitHub quota pressure alongside this query consolidation

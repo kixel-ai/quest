@@ -38,4 +38,4 @@ Non-goals: editing `packages/cli/assets/` rules or skills, recursive `cmd /c` / 
 
 ## Related
 
-- [`agent-aware-setup-and-telemetry.md`](/quest/m1/oss-adoption/agent-aware-setup-and-telemetry.md) - touches `quest setup` hook installation and settings management
+- [`setup-and-sandbox-dx.md`](/quest/m1/setup-and-sandbox-dx.md) - touches `quest setup` hook installation and settings management

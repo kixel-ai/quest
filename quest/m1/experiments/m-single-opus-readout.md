@@ -26,4 +26,3 @@ Non-goals: changing non-`M` review ladders (owned by [model-check.md](/quest/m1/
 ## Related
 
 - [Model check](/quest/m1/model-check.md) - owns `packages/cli/src/review/models.ts` ladders
-- [Read out the Opus 5.6 writer effort-down experiment](/quest/m1/experiments/writer-opus-effort-down-readout.md) - concurrent writer-surface experiment readout
