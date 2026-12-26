@@ -3,14 +3,20 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import { isMilestone } from "@kixel-ai/quest-core/doc";
-import { MANIFEST_FILE, type Manifest, parseQuestManifest } from "@kixel-ai/quest-core/manifest";
+import {
+	commitReader,
+	loadQuestManifest,
+	MANIFEST_FILE,
+	type Manifest,
+	parseQuestManifest,
+} from "@kixel-ai/quest-core/manifest";
 import { comparePaths } from "@kixel-ai/quest-core/path";
 import { parseToml, TomlError } from "@kixel-ai/quest-core/toml";
 import { array, type GitHub, link, type ObjectValue, string } from "@kixel-ai/quest-github/client";
 import { BOT } from "./land";
 import { cleanLog } from "./land-checks";
 import { save } from "./land-daemon";
-import { git, tryGit } from "./land-git";
+import { git, pinBase, tryGit } from "./land-git";
 
 const signature = (failure: string) => failure.replace(/[`'"]/g, "").replace(/\s+/g, " ").trim();
 
@@ -327,6 +333,7 @@ export async function scanRed(
 		return [];
 	}
 	await fetched(context, repository, base.sha);
+	pinBase(context.root, base.ref, base.sha);
 	if (mergeBranch(context.root, base.sha) !== base.ref) return [];
 	const milestone = firstMilestone(context.root, base.sha);
 	const output: string[] = [];
@@ -393,7 +400,7 @@ async function failingSuites(
 	await fetched(context, repository, sha);
 	const shown = tryGit(context.root, ["show", `${sha}:${MANIFEST_FILE}`]);
 	if (shown.status !== 0) throw new Unfiled(`${sha} has no ${MANIFEST_FILE}`);
-	const parsed = parseQuestManifest(shown.stdout);
+	const parsed = loadQuestManifest(commitReader((args) => git(context.root, args), sha));
 	if (!parsed.ok) throw new Unfiled(`${sha}'s ${MANIFEST_FILE} does not parse: ${parsed.problems.join("; ")}`);
 	const jobs: ObjectValue[] = [];
 	for (

@@ -614,6 +614,8 @@ interface Prepared {
 	/** Each group's repository, with the GitHub ID its name resolved to when its sessions' PR was found or now. */
 	groups: Map<string, { repository: Repository; id: number; group: PreparedStop[] }>;
 	since: number;
+	/** The repositories Kixel Quest serves. */
+	served: ReturnType<typeof coverage>;
 	failed(id: string, origin: string, error: unknown): void;
 	refuseAll(repository: string, records: number): void;
 }
@@ -740,11 +742,11 @@ async function prepare(
 	}
 	if (resolved.size === 0) return null;
 	const since = Math.min(...[...resolved.values()].flatMap(({ group }) => group.map(({ pending }) => pending.start)));
-	return { url, token, client, groups: resolved, since, failed, refuseAll };
+	return { url, token, client, groups: resolved, since, served: repositories, failed, refuseAll };
 }
 
 async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promise<void> {
-	const { url, token, client, groups, since, failed, refuseAll } = ready;
+	const { url, token, client, groups, since, served, failed, refuseAll } = ready;
 	const { sent, notes } = out;
 	const waits = deps.waits(since);
 	let sessions: Session[] | null;
@@ -793,14 +795,14 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 			return false;
 		});
 	}
-	const current = currentNamer(client, groups.values());
+	const current = currentNamer(client, groups.values(), served);
 	for (const [id, { repository, id: repositoryId, group: queued }] of groups) {
 		if (existsSync(refusal(deps.env, url, token))) break;
 		if (!queued.length) {
 			clearBackoff(deps.env, id);
 			continue;
 		}
-		const { origin, pushed } = queued[0]!.pending;
+		const { origin, pushed, prefix, reviewed } = queued[0]!.pending;
 		try {
 			// Looked up here, so a repository GitHub fails to answer for holds back only the groups it fails for.
 			const exported = await currentNames(current, sessions);
@@ -971,12 +973,26 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 				break;
 			}
 			if (response?.status === 422) {
+				// The name sent may be a day old, so what a rename or transfer refused waits for the next pass, which reads
+				// where it goes live. A fork named by its ID was read live already.
+				const live = reviewed?.base
+					? null
+					: await destination(client, ownerRepo(origin), prefix, {
+							pushed: pushed === undefined ? undefined : ownerRepo(pushed),
+						});
+				const moved = live !== null && (live.id !== repositoryId || key(live.repository) !== key(repository));
 				for (const q of group) {
-					settle(q);
 					const own = groupId(q.pending);
-					forget(deps.env, own, q.pending);
 					clearBackoff(deps.env, own);
 					rmSync(servedPath(deps.env, own), { force: true });
+					if (moved) continue;
+					settle(q);
+					forget(deps.env, own, q.pending);
+				}
+				if (moved) {
+					// Nothing else queues a pass on a host that has gone quiet.
+					requestFlush(deps.env);
+					continue;
 				}
 				const notice = once(
 					deps.env,

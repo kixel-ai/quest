@@ -1,5 +1,6 @@
 // Polls of a pull request's activity on GitHub, as `quest wait` reports it.
 import { InputError, type PullRequest, type WaitEvent, type Watch, type WatchPoll } from "@kixel-ai/quest-core/forge";
+import { holdClaimNonce } from "@kixel-ai/quest-core/hold";
 import { BRANCH_UPDATES, reportedHead } from "./activity";
 import { eachPull } from "./batch";
 import { actor, array, currentChecks, type GitHubReader, link, type ObjectValue, object, string } from "./client";
@@ -376,7 +377,8 @@ async function start(
 		}
 		const pushed = activities.filter((row) => PUSHES.includes(string(row.activity_type)));
 		const match = shaPoint ? activities.find(isPoint) : undefined;
-		if (shaPoint && !match) throw new Error(`cannot resolve push time for ${point}; pass a timestamp with --since`);
+		if (shaPoint && !match)
+			throw new InputError(`cannot resolve push time for ${point}; pass a timestamp with --since`);
 		const since = time ?? timestamp(string(match!.timestamp));
 		// An explicit timestamp includes its own instant; a SHA point excludes its own push.
 		const after = (row: ObjectValue) => {
@@ -500,7 +502,7 @@ async function start(
 		return { head: head!, base: string(pull.baseRefName), checks: current.checks.map(check), unfinished, pull };
 	};
 	/**
-	 * What the base branch requires, read once per wait, as `quest status` reads it. Only a requirement
+	 * What the base branch requires, read once per wait, as `quest pr status` reads it. Only a requirement
 	 * says whether a missing check has yet to start, or whether the repository requires none.
 	 */
 	const known = new Map<string, Needs>();
@@ -595,6 +597,7 @@ async function start(
 		found.reactions.push(...events.filter((event) => event.actor !== viewer && fresh("reactions", event)));
 		for (const row of await edits()) {
 			if (timestamp(string(row.updated_at)) <= timestamp(string(row.created_at))) continue;
+			if (holdClaimNonce(row.body) !== null) continue;
 			const event = timedActivity(row, "edited", "updated_at", prUrl);
 			// GitHub timestamps have second precision: two different edits in that
 			// second remain distinct, without storing the comment text in a cursor.
@@ -668,6 +671,8 @@ function timelineActivities(row: ObjectValue, prUrl: string): Activity[] {
 		return array(row.comments).map((comment) => timedActivity(comment, type, "created_at", prUrl));
 	}
 	if (!WAKES.includes(type)) return [];
+	// Sessions post these to settle who holds the PR, whichever account each uses.
+	if (type === "commented" && holdClaimNonce(row.body) !== null) return [];
 	if (LABELS.includes(type)) {
 		const event = timedActivity(row, type, "created_at", prUrl);
 		return [{ ...event, type: `${type}:${string(object(row.label).name).replace(/\s/g, "_")}` }];
@@ -675,7 +680,7 @@ function timelineActivities(row: ObjectValue, prUrl: string): Activity[] {
 	return [timedActivity(row, type, type === "reviewed" ? "submitted_at" : "created_at", prUrl)];
 }
 
-/** A check run or commit status, classified as `quest status` does, with when it finished. */
+/** A check run or commit status, classified as `quest pr status` does, with when it finished. */
 function check(row: ObjectValue): Check {
 	const run = row.__typename === "CheckRun";
 	const { check: classified, outcome } = classifyCheck(row);

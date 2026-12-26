@@ -4,11 +4,33 @@
 
 import { TASK_VISIBILITIES, type TaskVisibility } from "@kixel-ai/quest-protocol/task-cache";
 import { HOST, type Host } from "./doc";
+import { InputError } from "./forge";
 import { matches, patternError } from "./paths";
 import { parseToml, TomlError } from "./toml";
 
 /** The manifest's path from the repository root. */
 export const MANIFEST_FILE = "quest.toml";
+
+/** The CPU architectures a task targets. `armv7` is AArch32, which only some 64-bit Arm Linux hosts execute. */
+export const TASK_ARCHES = ["aarch64", "x86_64", "armv7"] as const;
+export type TaskArch = (typeof TASK_ARCHES)[number];
+
+/** Every operating system and architecture pair a task may target. */
+export const TASK_PLATFORMS = [
+	"linux/aarch64",
+	"linux/x86_64",
+	"linux/armv7",
+	"macos/aarch64",
+	"windows/x86_64",
+	"windows/aarch64",
+] as const;
+export type Platform = (typeof TASK_PLATFORMS)[number];
+
+/** The operating system and architecture `platform` names. */
+export const platformParts = (platform: Platform): [Host, TaskArch] => platform.split("/") as [Host, TaskArch];
+const validPlatform = (value: string): value is Platform => TASK_PLATFORMS.includes(value as Platform);
+/** What a task targets unless told otherwise; `linux/armv7` is opt-in, since few hosts execute it. */
+const DEFAULT_PLATFORMS = TASK_PLATFORMS.filter((p) => p !== "linux/armv7");
 
 /** Files at a Cargo workspace's root that every crate builds or tests with, besides its manifest and lockfile. */
 const CARGO_SHARED = [
@@ -157,6 +179,22 @@ interface ManifestRepo {
 	ci: boolean;
 	/** Whether a PR may land without a maintainer's pick; true unless set. The base's own manifest decides. */
 	autoMerge: boolean;
+	/** What a task that names no platform targets, less Windows for one that runs in Nix. */
+	platforms: Platform[];
+	/** The platform the portable gate runs on. */
+	primary: Platform;
+	/** Other manifests whose tests and setup steps join these, by path from the repository root. */
+	include: string[];
+	/** How much unfinished work stops `quest next` from starting more. */
+	wip: WipCaps;
+}
+
+/** How many of a repository's open PRs stop `quest next` from starting quests; 0 turns a cap off. */
+export interface WipCaps {
+	/** The most PRs that may wait on the maintainer. */
+	maxWaitingPrs: number;
+	/** The most drafts that may be open. */
+	maxOpenDrafts: number;
 }
 
 /** The files every flake's dev shell reads, which select every Nix task as `[repo] shell` paths do. */
@@ -189,6 +227,14 @@ export type ManifestTask = {
 	caches: string[];
 	/** The operating systems the task runs on. */
 	os: Host[];
+	/** Every platform the task runs on, in `TASK_PLATFORMS` order. */
+	platforms: Platform[];
+	/** Whether its own table names its platforms, rather than taking the default a portable task does. */
+	scoped: boolean;
+	/** The path patterns of the files it leaves for tasks after it, which may run on another platform. */
+	outputs: string[];
+	/** The manifest that declares it. */
+	sourceFile: string;
 	/** What a runner's host needs beyond the OS, such as `kvm`, for a dispatcher to route on. */
 	capabilities: string[];
 	/**
@@ -243,7 +289,14 @@ export type ManifestTask = {
 type ParsedManifest = { ok: true; manifest: Manifest } | { ok: false; problems: string[] };
 
 /** The variables `quest test` sets for every task, which a task's `environment` cannot replace. */
-const RESERVED = ["QUEST_BASE", "QUEST_BUN_FILTERS", "QUEST_CARGO_PACKAGES", "QUEST_TIER", "QUEST_UNITS"];
+const RESERVED = [
+	"QUEST_BASE",
+	"QUEST_BUN_FILTERS",
+	"QUEST_CARGO_PACKAGES",
+	"QUEST_TIER",
+	"QUEST_PLATFORM",
+	"QUEST_UNITS",
+];
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const LABEL = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
@@ -260,6 +313,13 @@ const REPO_KEYS = [
 	"shell_env_cache",
 	"ci",
 	"auto_merge",
+	"os",
+	"arch",
+	"platforms",
+	"primary",
+	"include",
+	"max_waiting_prs",
+	"max_open_drafts",
 ];
 const SETUP_KEYS = [
 	"run",
@@ -268,6 +328,8 @@ const SETUP_KEYS = [
 	"inputs",
 	"caches",
 	"os",
+	"arch",
+	"platforms",
 	"capabilities",
 	"nix",
 	"dev_shell",
@@ -279,6 +341,7 @@ const SETUP_KEYS = [
 	"ci",
 	"junit",
 	"metrics",
+	"outputs",
 	"cpu_features",
 ];
 const TEST_KEYS = [...SETUP_KEYS, "tier", "phase", "tags", "paths", "cache", "release_gate"];
@@ -302,9 +365,10 @@ const isTable = (value: unknown): value is Table =>
 /** Reads typed values out of the parsed TOML, noting each problem under the table it came from. */
 class Reader {
 	readonly problems: string[] = [];
+	source = MANIFEST_FILE;
 
 	problem(where: string, message: string): void {
-		this.problems.push(`${MANIFEST_FILE}: ${where}: ${message}`);
+		this.problems.push(`${this.source}: ${where}: ${message}`);
 	}
 
 	/** Note each key of `table` outside `known`. */
@@ -321,6 +385,13 @@ class Reader {
 	boolean(where: string, value: unknown): boolean | undefined {
 		if (typeof value === "boolean") return value;
 		this.problem(where, "expected true or false");
+		return undefined;
+	}
+
+	/** A whole number, 0 or more. */
+	count(where: string, value: unknown): number | undefined {
+		if (Number.isSafeInteger(value) && (value as number) >= 0) return value as number;
+		this.problem(where, "expected a whole number, 0 or more");
 		return undefined;
 	}
 
@@ -358,20 +429,62 @@ class Reader {
 	}
 }
 
-/**
- * Parse and validate a `quest.toml`: its TOML, every key and value, and that each `after` entry names a declared
- * test a run of this one's tier includes, or a setup step (the only kind a setup step may name), that runs on every
- * OS this one does, without a cycle, and that no release-gating test runs after a `release_gate = false` one.
- */
+/** A manifest as its tree holds it: its text, a symlink or anything else that is no regular file, or null for none. */
+export type ManifestSource = { kind: "file"; text: string } | { kind: "link" } | null;
+
+/** Reads a path from the repository root out of a working tree or a commit. */
+export type ReadFile = (path: string) => ManifestSource;
+
+/** How to read `commit`, through a `git` that returns a command's output and throws when it fails. */
+export function commitReader(git: (args: string[]) => string, commit: string): ReadFile {
+	return (path) => {
+		const entry = git(["ls-tree", "--full-tree", commit, "--", path]);
+		if (entry === "") return null;
+		const oid = /^100\d+ blob (\w+)\t/.exec(entry)?.[1];
+		return oid === undefined ? { kind: "link" } : { kind: "file", text: git(["cat-file", "blob", oid]) };
+	};
+}
+
+const textReader =
+	(text: string): ReadFile =>
+	(path) =>
+		path === MANIFEST_FILE ? { kind: "file", text } : null;
+
+/** Parse a self-contained document. Includes require loadQuestManifest. */
 export function parseQuestManifest(text: string): ParsedManifest {
-	let root: Table;
-	try {
-		root = parseToml(text);
-	} catch (error) {
-		if (!(error instanceof TomlError)) throw error;
-		return { ok: false, problems: [`${MANIFEST_FILE}: ${error.message}`] };
+	return loadQuestManifest(textReader(text));
+}
+
+/** The TOML of `file`, or an empty table once its problem is noted. */
+function document(read: Reader, file: ManifestSource): Table {
+	if (file === null) read.problems.push(`${read.source}: there is no such file`);
+	else if (file.kind === "link") read.problems.push(`${read.source}: must be a regular file, not a symlink`);
+	else {
+		try {
+			return parseToml(file.text);
+		} catch (error) {
+			if (!(error instanceof TomlError)) throw error;
+			read.problems.push(`${read.source}: ${error.message}`);
+		}
 	}
+	return {};
+}
+
+/** Paths to prefetch for asynchronous tree readers. The loader reports any errors. */
+export function manifestIncludes(text: string): string[] {
 	const read = new Reader();
+	return readRepo(read, document(read, { kind: "file", text }).repo ?? {}).include;
+}
+
+/**
+ * Parse and validate a repository's `quest.toml` and the manifests it includes, which hold only tests and setup steps:
+ * the TOML, every key and value, and that each `after` entry names a declared test a run of this one's tier includes, or
+ * a setup step (the only kind a setup step may name), that declares `outputs` or runs on every platform this one does,
+ * without a cycle, and that no release-gating test runs after a `release_gate = false` one.
+ */
+export function loadQuestManifest(readFile: ReadFile): ParsedManifest {
+	const read = new Reader();
+	const root = document(read, readFile(MANIFEST_FILE));
 	read.keys("top level", root, ["repo", "tests", "setup", "fmt", "land"]);
 	const repo = readRepo(read, root.repo ?? {});
 	const fmt = root.fmt === undefined ? null : readFmt(read, root.fmt);
@@ -379,38 +492,57 @@ export function parseQuestManifest(text: string): ParsedManifest {
 	const tasks: ManifestTask[] = [];
 	/** The tests whose `cache` is the default, which depends on whether another task runs after them. */
 	const settle: ManifestTask[] = [];
-	for (const kind of ["test", "setup"] as const) {
-		const tables = root[TABLE[kind]] ?? {};
-		if (!isTable(tables)) {
-			read.problem(TABLE[kind], `expected a table of \`[${TABLE[kind]}.<name>]\` tables`);
-			continue;
-		}
-		for (const [name, table] of Object.entries(tables)) {
-			const task = readTask(read, kind, name, table, repo.ci);
-			if (task === null) continue;
-			// One name space, so an `after` entry names one task.
-			if (tasks.some((other) => other.name === name))
-				read.problem(header(task), `[tests.${name}] has the same name; a setup step needs its own`);
-			tasks.push(task);
-			if (task.cpuFeatures && !task.nix)
-				read.problem(
-					`${header(task)} cpu_features`,
-					"a task without Nix has no digest to name the host's CPU features in",
-				);
-			if (task.cache && !task.nix)
-				read.problem(
-					`${header(task)} cache`,
-					"nothing pins the toolchain of a task without Nix, so its result cannot be reused",
-				);
-			else if (task.cache && task.tier === "weekly")
-				read.problem(
-					`${header(task)} cache`,
-					"a weekly test must run again on the same code, so its result cannot be reused",
-				);
-			// A result reused for a task others run after would leave them without the files it writes.
-			else if (kind === "test" && (table as Table).cache === undefined) settle.push(task);
-		}
+	const files = new Map([[MANIFEST_FILE, root]]);
+	for (const path of repo.include) {
+		read.source = path;
+		const part = document(read, readFile(path));
+		read.keys("top level", part, ["tests", "setup"]);
+		files.set(path, part);
 	}
+	for (const kind of ["test", "setup"] as const)
+		for (const [source, file] of files) {
+			read.source = source;
+			const tables = file[TABLE[kind]] ?? {};
+			if (!isTable(tables)) {
+				read.problem(TABLE[kind], `expected a table of \`[${TABLE[kind]}.<name>]\` tables`);
+				continue;
+			}
+			for (const [name, table] of Object.entries(tables)) {
+				const task = readTask(read, kind, name, table, repo.ci, repo.platforms, source);
+				if (task === null) continue;
+				// One name space, so an `after` entry names one task.
+				const previous = tasks.find((other) => other.name === name);
+				if (previous) {
+					read.problem(
+						header(task),
+						previous.sourceFile === source
+							? `[tests.${name}] has the same name; a setup step needs its own`
+							: `duplicate task from ${previous.sourceFile}`,
+					);
+					continue;
+				}
+				tasks.push(task);
+				if (task.cpuFeatures && !task.nix)
+					read.problem(
+						`${header(task)} cpu_features`,
+						"a task without Nix has no digest to name the host's CPU features in",
+					);
+				if (task.cache && !task.nix)
+					read.problem(
+						`${header(task)} cache`,
+						"nothing pins the toolchain of a task without Nix, so its result cannot be reused",
+					);
+				else if (task.cache && task.tier === "weekly")
+					read.problem(
+						`${header(task)} cache`,
+						"a weekly test must run again on the same code, so its result cannot be reused",
+					);
+				else if (task.cache && task.outputs.length > 0)
+					read.problem(`${header(task)} cache`, "a reused result would leave its `outputs` unwritten");
+				// A result reused for a task others run after would leave them without the files it writes.
+				else if (kind === "test" && (table as Table).cache === undefined) settle.push(task);
+			}
+		}
 	for (const task of settle) task.cache &&= !tasks.some((other) => other.after.includes(task.name));
 	checkAfter(read, tasks);
 	checkReleaseGate(read, tasks);
@@ -418,6 +550,57 @@ export function parseQuestManifest(text: string): ParsedManifest {
 	return read.problems.length > 0
 		? { ok: false, problems: read.problems }
 		: { ok: true, manifest: { repo, tasks, fmt, land } };
+}
+
+/** Why `path` cannot name an artifact or an included manifest, or null when it can. */
+function artifactPath(path: string): string | null {
+	return (
+		patternError(path) ??
+		(path.includes(":") || path.includes("\0") || path.split("/").some((part) => /^\.git[. ]*$/i.test(part))
+			? "expected a repository-relative path outside Git metadata"
+			: null)
+	);
+}
+
+/** The platforms `table` targets through `platforms`, or `os` and `arch`, or else `defaults`. */
+function readPlatforms(
+	read: Reader,
+	where: string,
+	table: Table,
+	nix: boolean,
+	defaults: readonly Platform[],
+): Platform[] {
+	const noted = read.problems.length;
+	const list = <T extends string>(key: string, choices: readonly T[]): T[] => {
+		const items = read.list(`${where} ${key}`, table[key], (item) =>
+			choices.includes(item as T) ? null : `expected one of ${choices.join(", ")}`,
+		);
+		return items.filter((item): item is T => choices.includes(item as T));
+	};
+	let targets: Platform[];
+	if (table.platforms !== undefined) {
+		if (table.os !== undefined || table.arch !== undefined) read.problem(where, "cannot mix platforms with os or arch");
+		targets = list("platforms", TASK_PLATFORMS);
+	} else if (table.os !== undefined || table.arch !== undefined) {
+		const os = table.os === undefined ? HOST.filter((host) => !nix || host !== "windows") : list("os", HOST);
+		const arch: TaskArch[] =
+			table.arch === undefined ? TASK_ARCHES.filter((a) => a !== "armv7") : list("arch", TASK_ARCHES);
+		if (table.os !== undefined && table.arch !== undefined)
+			for (const system of os)
+				for (const cpu of arch)
+					if (!validPlatform(`${system}/${cpu}`)) read.problem(where, `unsupported platform ${system}/${cpu}`);
+		targets = TASK_PLATFORMS.filter((p) => {
+			const [system, cpu] = platformParts(p);
+			return os.includes(system) && arch.includes(cpu);
+		});
+	} else targets = defaults.filter((p) => !nix || !p.startsWith("windows/"));
+	if (targets.length === 0 && read.problems.length === noted) read.problem(where, "names no supported platform");
+	if (nix && targets.some((p) => p.startsWith("windows/")))
+		read.problem(
+			`${where} ${table.os === undefined ? "platforms" : "os"}`,
+			"Nix does not run on windows; set `nix = false` for a task that runs there",
+		);
+	return TASK_PLATFORMS.filter((p) => targets.includes(p));
 }
 
 function readRepo(read: Reader, table: unknown): ManifestRepo {
@@ -431,6 +614,11 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 		shellEnvCache: true,
 		ci: true,
 		autoMerge: true,
+		platforms: [...DEFAULT_PLATFORMS],
+		primary: "linux/aarch64",
+		include: [],
+		// The maintainer's defaults: docs/pull-requests.md#limit-work-in-progress.
+		wip: { maxWaitingPrs: 5, maxOpenDrafts: 15 },
 	};
 	if (!isTable(table)) {
 		read.problem("repo", "expected a table");
@@ -453,18 +641,52 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 	if (table.ci !== undefined) repo.ci = read.boolean("[repo] ci", table.ci) ?? repo.ci;
 	if (table.auto_merge !== undefined)
 		repo.autoMerge = read.boolean("[repo] auto_merge", table.auto_merge) ?? repo.autoMerge;
+	if (table.include !== undefined) {
+		const validate = (path: string) =>
+			artifactPath(path) ??
+			// Its name marks it to whatever guards or watches manifests by path, as the root's does.
+			(!path.endsWith(`/${MANIFEST_FILE}`) || /[*?]/.test(path)
+				? `expected the path of a ${MANIFEST_FILE} in a directory below the root`
+				: null);
+		repo.include = read
+			.list("[repo] include", table.include, validate)
+			.filter((path, index, all) => validate(path) === null && all.indexOf(path) === index);
+	}
+	const noted = read.problems.length;
+	repo.platforms = readPlatforms(read, "[repo]", table, false, DEFAULT_PLATFORMS);
+	if (table.primary !== undefined) {
+		const primary = read.string("[repo] primary", table.primary);
+		if (primary !== undefined && validPlatform(primary)) repo.primary = primary;
+		else if (primary !== undefined) read.problem("[repo] primary", `expected one of ${TASK_PLATFORMS.join(", ")}`);
+	}
+	if (read.problems.length === noted && !repo.platforms.includes(repo.primary))
+		read.problem("[repo] primary", `${repo.primary} is outside the repository's platforms`);
+	const { wip } = repo;
+	if (table.max_waiting_prs !== undefined)
+		wip.maxWaitingPrs = read.count("[repo] max_waiting_prs", table.max_waiting_prs) ?? wip.maxWaitingPrs;
+	if (table.max_open_drafts !== undefined)
+		wip.maxOpenDrafts = read.count("[repo] max_open_drafts", table.max_open_drafts) ?? wip.maxOpenDrafts;
 	return repo;
 }
 
 /**
- * Why the base whose `quest.toml` is `text`, null without one, lands no PR without a maintainer's pick, or null when it
- * does. An invalid manifest may hide the opt-out, so it counts as one.
+ * Why the base whose tree `readFile` reads lands no PR without a maintainer's pick, or null when it does or has no
+ * `quest.toml`. An invalid manifest may hide the opt-out, so it counts as one.
  */
-export function autoMergeOptOut(text: string | null): string | null {
-	if (text === null) return null;
-	const parsed = parseQuestManifest(text);
+export function autoMergeOptOut(readFile: ReadFile): string | null {
+	if (readFile(MANIFEST_FILE) === null) return null;
+	const parsed = loadQuestManifest(readFile);
 	if (!parsed.ok) return `the base's ${MANIFEST_FILE} is invalid: ${parsed.problems.join("; ")}`;
 	return parsed.manifest.repo.autoMerge ? null : `the base's ${MANIFEST_FILE} sets [repo] auto_merge = false`;
+}
+
+/**
+ * The caps the base whose tree `readFile` reads sets on unfinished work. An invalid manifest keeps
+ * the defaults, so the PR that repairs it can still be planned.
+ */
+export function wipCaps(readFile: ReadFile): WipCaps {
+	const parsed = loadQuestManifest(readFile);
+	return parsed.ok ? parsed.manifest.repo.wip : readRepo(new Reader(), {}).wip;
 }
 
 /** Why a command cannot set the variable `name` in its environment, or null when it can. */
@@ -487,23 +709,16 @@ function readCommand(
 	table: Table,
 	/** The variables the caller sets itself, which `environment` cannot replace. */
 	reserved: readonly string[],
-): { run: string; nix: boolean; os: Host[]; environment: Record<string, string> } {
+	defaults: Platform[] = DEFAULT_PLATFORMS,
+): { run: string; nix: boolean; os: Host[]; platforms: Platform[]; environment: Record<string, string> } {
 	const field = (key: string) => `${where} ${key}`;
 	let run: string | undefined;
 	if (table.run === undefined) read.problem(where, "missing `run`");
 	else run = read.string(field("run"), table.run);
 
 	const nix = table.nix === undefined ? true : (read.boolean(field("nix"), table.nix) ?? true);
-	let os: Host[] = nix ? HOST.filter((host) => host !== "windows") : [...HOST];
-	if (table.os !== undefined) {
-		os = read.list(field("os"), table.os, (item) =>
-			HOST.includes(item as Host) ? null : `expected one of ${HOST.join(", ")}`,
-		) as Host[];
-		if (Array.isArray(table.os) && table.os.length === 0) read.problem(field("os"), "names no operating system");
-		if (nix && os.includes("windows"))
-			read.problem(field("os"), "Nix does not run on windows; set `nix = false` for a task that runs there");
-	}
-
+	const platforms = readPlatforms(read, where, table, nix, defaults);
+	const os = HOST.filter((host) => platforms.some((p) => platformParts(p)[0] === host));
 	const environment: Record<string, string> = {};
 	if (table.environment !== undefined) {
 		if (!isTable(table.environment)) read.problem(field("environment"), "expected a table of strings");
@@ -515,7 +730,7 @@ function readCommand(
 				else environment[key] = value;
 			}
 	}
-	return { run: run ?? "", nix, os: HOST.filter((host) => os.includes(host)), environment };
+	return { run: run ?? "", nix, os, platforms, environment };
 }
 
 function readLand(read: Reader, table: unknown): ManifestLand {
@@ -622,7 +837,9 @@ function readFmt(read: Reader, table: unknown): ManifestFmt | null {
 		return null;
 	}
 	read.keys("[fmt]", table, FMT_KEYS);
-	return readCommand(read, "[fmt]", table, []);
+	// A formatter without an explicit target keeps the pre-platform behavior: every native Nix host.
+	const { run, nix, os, environment } = readCommand(read, "[fmt]", table, []);
+	return { run, nix, os, environment };
 }
 
 function readTask(
@@ -632,6 +849,8 @@ function readTask(
 	table: unknown,
 	/** `[repo] ci`, which a task's own `ci` overrides. */
 	ci: boolean,
+	defaults: Platform[],
+	sourceFile: string,
 ): ManifestTask | null {
 	const where = header({ kind, name });
 	if (!NAME.test(name)) read.problem(where, "a task name holds only letters, digits, `_`, and `-`");
@@ -654,7 +873,7 @@ function readTask(
 		if (value !== undefined) phase = value;
 		else read.problem(field("phase"), `expected one of ${TASK_PHASES.join(", ")}`);
 	}
-	const { run, nix, os, environment } = readCommand(read, where, table, RESERVED);
+	const { run, nix, os, platforms, environment } = readCommand(read, where, table, RESERVED, defaults);
 	let devShell = "default";
 	if (table.dev_shell !== undefined) {
 		if (!nix) read.problem(field("dev_shell"), "cannot select a dev shell with `nix = false`");
@@ -683,6 +902,10 @@ function readTask(
 		inputs: list("inputs", (where, value) => read.patterns(where, value)),
 		caches: list("caches", (where, value) => read.labels(where, value)),
 		os,
+		platforms,
+		scoped: table.platforms !== undefined || table.os !== undefined || table.arch !== undefined,
+		outputs: list("outputs", (where, value) => read.list(where, value, artifactPath)),
+		sourceFile,
 		capabilities: list("capabilities", (where, value) => read.labels(where, value)),
 		...(nix ? { nix, devShell } : { nix, devShell: null }),
 		workspace: null,
@@ -696,7 +919,11 @@ function readTask(
 			kind === "setup"
 				? false
 				: table.cache === undefined
-					? nix && tier !== "nightly" && tier !== "weekly" && table.metrics === undefined
+					? nix &&
+						tier !== "nightly" &&
+						tier !== "weekly" &&
+						table.metrics === undefined &&
+						(table.outputs === undefined || (Array.isArray(table.outputs) && table.outputs.length === 0))
 					: (read.boolean(field("cache"), table.cache) ?? false),
 		cpuFeatures:
 			table.cpu_features === undefined ? false : (read.boolean(field("cpu_features"), table.cpu_features) ?? false),
@@ -787,7 +1014,8 @@ function checkReports(read: Reader, tasks: ManifestTask[]): void {
 		return seen;
 	};
 	const owners = new Map<string, { task: ManifestTask; path: string }[]>();
-	for (const task of tasks)
+	for (const task of tasks) {
+		read.source = task.sourceFile;
 		for (const [key, path] of [
 			["junit", task.junit],
 			["metrics", task.metrics],
@@ -805,15 +1033,17 @@ function checkReports(read: Reader, tasks: ManifestTask[]): void {
 				);
 			owners.set(path.toLowerCase(), [...others, { task, path }]);
 		}
+	}
 }
 
 /**
  * Note each `after` entry naming no task, a test a run of the task's tier excludes (a later tier's, or for a weekly
- * test any other tier's), a test from a setup step, or fewer operating systems, and each cycle.
+ * test any other tier's), a test from a setup step, or one on fewer platforms that hands over no `outputs`, and each cycle.
  */
 function checkAfter(read: Reader, tasks: ManifestTask[]): void {
 	const byName = new Map(tasks.map((task) => [task.name, task]));
 	for (const task of tasks) {
+		read.source = task.sourceFile;
 		const where = `${header(task)} after`;
 		for (const name of task.after) {
 			const first = byName.get(name);
@@ -831,8 +1061,9 @@ function checkAfter(read: Reader, tasks: ManifestTask[]): void {
 			// A fast test finishes before any main task starts, so it cannot wait on one; setup steps run in either.
 			if (task.phase === "fast" && first.phase === "main")
 				read.problem(where, `\`${name}\` is a main-phase test, which a fast-phase test cannot run after`);
-			const missing = task.os.filter((host) => !first.os.includes(host));
-			if (missing.length > 0) read.problem(where, `\`${name}\` does not run on ${missing.join(", ")}`);
+			const missing = task.platforms.filter((platform) => !first.platforms.includes(platform));
+			if (missing.length > 0 && first.outputs.length === 0)
+				read.problem(where, `\`${name}\` does not run on ${missing.join(", ")}`);
 		}
 	}
 	// Depth-first, reporting each cycle once from the first task on it.
@@ -844,10 +1075,8 @@ function checkAfter(read: Reader, tasks: ManifestTask[]): void {
 			if (next === undefined) continue;
 			if (state.get(name) === "open") {
 				const cycle = [...path.slice(path.indexOf(name)), name];
-				read.problem(
-					`${header(byName.get(cycle[0]!)!)} after`,
-					`cycle ${cycle.map((each) => `\`${each}\``).join(" -> ")}`,
-				);
+				read.source = next.sourceFile;
+				read.problem(`${header(next)} after`, `cycle ${cycle.map((each) => `\`${each}\``).join(" -> ")}`);
 			} else if (!state.has(name)) visit(next, [...path, name]);
 		}
 		state.set(task.name, "done");
@@ -863,6 +1092,7 @@ function checkReleaseGate(read: Reader, tasks: ManifestTask[]): void {
 	const byName = new Map(tasks.map((task) => [task.name, task]));
 	for (const task of tasks) {
 		// A pr or gate test runs after no nightly test, which checkAfter notes.
+		read.source = task.sourceFile;
 		if (!task.releaseGate || (task.tier !== "nightly" && task.tier !== "release-gate")) continue;
 		// Breadth-first, so each signal-only test is named by its shortest chain.
 		const seen = new Set<string>();
@@ -893,7 +1123,7 @@ function checkReleaseGate(read: Reader, tasks: ManifestTask[]): void {
 }
 
 /** What a run picks from a manifest. */
-export interface TaskPick {
+export interface TaskSelection {
 	tier: TaskTier;
 	/** The tests and setup steps to run whatever their tier or the change, or null to pick tests by tier. */
 	only: readonly string[] | null;
@@ -905,8 +1135,11 @@ export interface TaskPick {
 	changed: readonly string[] | null;
 	/** The manifest at the change's base, or null when the base has no valid one, as for `redeclaredTasks`. */
 	base: Manifest | null;
-	/** The operating systems to run on; a task runs where it lists one of them. */
-	os: readonly Host[];
+}
+
+/** What one host runs from a manifest, on the platform it runs as. */
+export interface TaskPick extends TaskSelection {
+	platform: Platform;
 }
 
 /** `value` as JSON that ignores the order of its tables' keys, which TOML gives no meaning. */
@@ -918,8 +1151,8 @@ const canonical = (value: unknown): string =>
 /**
  * The tasks a change to `changed` reaches through the manifest itself: each whose declaration differs from the one in
  * `base`, the manifest at the change's base, and each that runs after one, directly or not, whatever its exclusions.
- * Null when the change reaches every task: it touches an `invalidate_all` path, or changes the manifest's `[repo]` table
- * or one with no valid base.
+ * An edit to an included manifest reaches every task it declares. Null when the change reaches every task: it touches an
+ * `invalidate_all` path, or changes `[repo]` other than its `include`, or a root manifest with no valid base.
  */
 export function redeclaredTasks(
 	manifest: Manifest,
@@ -928,10 +1161,15 @@ export function redeclaredTasks(
 ): ReadonlySet<string> | null {
 	if (changed.some((path) => manifest.repo.invalidateAll.some((pattern) => matches(pattern, path)))) return null;
 	const names = new Set<string>();
-	if (!changed.includes(MANIFEST_FILE)) return names;
-	if (base === null || canonical(base.repo) !== canonical(manifest.repo)) return null;
-	const before = new Map(base.tasks.map((task) => [task.name, canonical(task)]));
-	for (const task of manifest.tasks) if (before.get(task.name) !== canonical(task)) names.add(task.name);
+	for (const task of manifest.tasks)
+		if (task.sourceFile !== MANIFEST_FILE && changed.includes(task.sourceFile)) names.add(task.name);
+	if (changed.includes(MANIFEST_FILE)) {
+		// What `include` adds or moves shows in the tasks themselves.
+		const policy = (repo: ManifestRepo) => canonical({ ...repo, include: [] });
+		if (base === null || policy(base.repo) !== policy(manifest.repo)) return null;
+		const before = new Map(base.tasks.map((task) => [task.name, canonical(task)]));
+		for (const task of manifest.tasks) if (before.get(task.name) !== canonical(task)) names.add(task.name);
+	}
 	// A set visits the names added to it as it goes, so this walks on to indirect consumers.
 	for (const name of names) for (const task of manifest.tasks) if (task.after.includes(name)) names.add(task.name);
 	return names;
@@ -951,6 +1189,14 @@ function touches(task: ManifestTask, path: string): boolean {
 			(task.workspace !== null && workspaceRoot(task.workspace, path))) &&
 		!hit(task.exclude)
 	);
+}
+
+/**
+ * The paths of `changed` that reach tasks through their patterns: all but the included manifests, which reach only the
+ * tasks they declare, through `redeclaredTasks`.
+ */
+export function patternPaths(manifest: Manifest, changed: readonly string[]): string[] {
+	return changed.filter((path) => !manifest.repo.include.includes(path));
 }
 
 /** The path patterns whose change alters the dev shell: the flake's own files and the `[repo] shell` paths. */
@@ -997,19 +1243,18 @@ export function reachedPaths(
 }
 
 /**
- * Pick tests affected by a change and their consumers, then add prerequisites and order them before their consumers.
- * A setup step is never picked on its own: its inputs reach only the tests that run after it. A change to the
- * manifest's `[repo]` table or an `invalidate_all` path picks every test of the tier, one to a task's declaration picks
- * that task and its consumers, and one to `flake.nix`, `flake.lock`, or a `[repo] shell` path picks every Nix task.
- * Throws when `only` or `skip` names a missing task, `only` an unsupported or skipped one, a picked task runs after a
- * skipped one, or a requested tag matches no test in the manifest.
+ * The tests affected by a change and their consumers, before what they run after. A setup step is never picked on its
+ * own: its inputs reach only the tests that run after it. A change to the manifest's `[repo]` table or an
+ * `invalidate_all` path picks every test of the tier, one to a task's declaration picks that task and its consumers, and
+ * one to `flake.nix`, `flake.lock`, or a `[repo] shell` path picks every Nix task. Throws when `only` or `skip` names a
+ * missing task, `only` an unsupported or skipped one, or a requested tag matches no test in the manifest.
  */
-export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
+function selectTasks(manifest: Manifest, pick: TaskSelection, platforms: readonly Platform[]) {
 	const byName = new Map(manifest.tasks.map((task) => [task.name, task]));
-	const runsHere = (task: ManifestTask) => task.os.some((host) => pick.os.includes(host));
+	const runsHere = (task: ManifestTask) => task.platforms.some((platform) => platforms.includes(platform));
 	const declared = (name: string): ManifestTask => {
 		const task = byName.get(name);
-		if (task === undefined) throw new Error(`${MANIFEST_FILE} declares no test or setup step named ${name}`);
+		if (task === undefined) throw new InputError(`${MANIFEST_FILE} declares no test or setup step named ${name}`);
 		return task;
 	};
 	const skipped = new Set((pick.skip ?? []).map((name) => declared(name).name));
@@ -1017,8 +1262,8 @@ export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 	if (pick.only !== null) {
 		chosen = pick.only.map((name) => {
 			const task = declared(name);
-			if (skipped.has(name)) throw new Error(`cannot both request and skip ${name}`);
-			if (!runsHere(task)) throw new Error(`task ${name} runs only on ${task.os.join(", ")}`);
+			if (skipped.has(name)) throw new InputError(`cannot both request and skip ${name}`);
+			if (!runsHere(task)) throw new InputError(`task ${name} runs only on ${task.platforms.join(", ")}`);
 			return task;
 		});
 	} else {
@@ -1030,7 +1275,7 @@ export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 		const eligible = manifest.tasks.filter((task) => (task.tier === null || tested(task)) && runsHere(task));
 		if (changed === null || redeclared === null) chosen = eligible.filter(tested);
 		else {
-			const reached = reachedPaths(eligible, changed, shellPatterns(manifest.repo));
+			const reached = reachedPaths(manifest.tasks, patternPaths(manifest, changed), shellPatterns(manifest.repo));
 			chosen = eligible.filter((task) => tested(task) && (redeclared.has(task.name) || reached.all(task).size > 0));
 		}
 	}
@@ -1038,29 +1283,81 @@ export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 	if (tags !== null) {
 		// A misspelt tag would otherwise read as no affected test.
 		const unknown = tags.filter((tag) => !manifest.tasks.some((task) => task.tags.includes(tag)));
-		if (unknown.length > 0) throw new Error(`${MANIFEST_FILE}: no test is tagged ${unknown.join(", ")}`);
+		if (unknown.length > 0) throw new InputError(`${MANIFEST_FILE}: no test is tagged ${unknown.join(", ")}`);
 		chosen = chosen.filter((task) => task.tags.some((tag) => tags.includes(tag)));
 	}
 	chosen = chosen.filter((task) => !skipped.has(task.name));
-	// Add prerequisites after picking affected tasks so one consumer's prerequisites cannot select its siblings.
-	const wanted = new Set<string>();
-	const add = (task: ManifestTask) => {
-		if (wanted.has(task.name)) return;
-		wanted.add(task.name);
-		for (const name of task.after) {
-			if (skipped.has(name)) throw new Error(`cannot skip ${name}: ${task.name} runs after it`);
-			add(byName.get(name)!);
+	/** The tasks `task` runs after, failing on a skipped one. */
+	const before = (task: ManifestTask): ManifestTask[] =>
+		task.after.map((name) => {
+			if (skipped.has(name)) throw new InputError(`cannot skip ${name}: ${task.name} runs after it`);
+			return byName.get(name)!;
+		});
+	return { chosen, before };
+}
+
+/** A task on one of its platforms. */
+export interface PlannedTask {
+	task: ManifestTask;
+	platform: Platform;
+}
+
+/**
+ * The tasks `pick` selects on each of `platforms`, each after what it runs after, which `supplier` places: on a platform,
+ * or null to leave it and all it runs after out. Throws as the selection does, or when a task runs after a skipped one.
+ */
+function expand(
+	manifest: Manifest,
+	pick: TaskSelection,
+	platforms: readonly Platform[],
+	supplier: (first: ManifestTask, platform: Platform) => Platform | null,
+): PlannedTask[] {
+	// Prerequisites join only after selection, so one consumer's cannot select its siblings.
+	const { chosen, before } = selectTasks(manifest, pick, platforms);
+	const plan: PlannedTask[] = [];
+	const seen = new Set<string>();
+	const add = (task: ManifestTask, platform: Platform) => {
+		const key = `${task.name}@${platform}`;
+		if (seen.has(key)) return;
+		seen.add(key);
+		for (const first of before(task)) {
+			const from = supplier(first, platform);
+			if (from !== null) add(first, from);
 		}
+		plan.push({ task, platform });
 	};
-	for (const task of chosen) add(task);
-	const ordered: ManifestTask[] = [];
-	const placed = new Set<string>();
-	const place = (task: ManifestTask) => {
-		if (placed.has(task.name)) return;
-		placed.add(task.name);
-		for (const name of task.after) place(byName.get(name)!);
-		ordered.push(task);
-	};
-	for (const task of manifest.tasks) if (wanted.has(task.name)) place(task);
-	return ordered;
+	for (const platform of platforms)
+		for (const task of manifest.tasks)
+			if (chosen.includes(task) && task.platforms.includes(platform)) add(task, platform);
+	return plan;
+}
+
+/**
+ * Plan the tasks `pick` selects across `platforms`. A prerequisite comes from the same platform when it runs there, and
+ * otherwise hands its `outputs` over from the primary platform, or from its first when it does not run on that either,
+ * whether or not `platforms` names it.
+ */
+export function planTasks(manifest: Manifest, pick: TaskSelection, platforms: readonly Platform[]): PlannedTask[] {
+	return expand(
+		manifest,
+		pick,
+		platforms,
+		(first, platform) =>
+			[platform, manifest.repo.primary].find((each) => first.platforms.includes(each)) ?? first.platforms[0]!,
+	);
+}
+
+/**
+ * What one host runs of the tasks `pick` selects. A prerequisite that runs only on other platforms is left out with all
+ * it runs after, so its consumer needs the {@link handedOver} outputs already in place.
+ */
+export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
+	return expand(manifest, pick, [pick.platform], (first, platform) =>
+		first.platforms.includes(platform) ? platform : null,
+	).map(({ task }) => task);
+}
+
+/** The tasks `task` runs after that do not run on `platform`, whose outputs another platform's host hands over. */
+export function handedOver(manifest: Manifest, task: ManifestTask, platform: Platform): ManifestTask[] {
+	return manifest.tasks.filter((each) => task.after.includes(each.name) && !each.platforms.includes(platform));
 }

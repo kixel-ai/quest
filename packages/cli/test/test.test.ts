@@ -19,8 +19,17 @@ import { readJunit } from "@kixel-ai/quest-core/ci-reports";
 import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 import { waitFor } from "@kixel-ai/quest-test-support/stubs";
 import { resolveBase } from "../src/ci/changed";
+import { gate } from "../src/ci/gate";
 import { nixSystem } from "../src/ci/task-cache";
-import { manifestProblems, nativeOs, queryOutput, test as questTest, type TestOptions } from "../src/ci/test";
+import {
+	manifestProblems,
+	nativeArch,
+	nativeOs,
+	test as questTest,
+	type TestOptions,
+	targetPlatforms,
+	testOutput,
+} from "../src/ci/test";
 import { main } from "../src/main";
 import { hostLogsPass } from "../src/telemetry/host-logs";
 import { reportProblem } from "../src/telemetry/reports";
@@ -31,6 +40,7 @@ import {
 	cachedPasses,
 	entered,
 	metadata,
+	openGate,
 	posix,
 	quote,
 	ran,
@@ -89,8 +99,6 @@ test.if(posix)("a task starts once those it runs after pass, and independent tas
 	expect(events.slice(0, 2)).toEqual(["quest: build started", "quest: lint started"]);
 	expect(events.indexOf("quest: test started")).toBeGreaterThan(events.indexOf("quest: build passed in 0.0s"));
 	expect(out.stderr).toContain("quest: 3 passed\n");
-	// Every task runs through the gate.
-	expect(out.log.filter((line) => line.startsWith("quest gate "))).toHaveLength(3);
 });
 
 test.if(posix)("a failed task skips those after it while the others finish, and fails the run", async () => {
@@ -121,7 +129,7 @@ test.if(posix)("fail-fast stops the running tasks and starts no more", async () 
 	});
 	const out = await runIn(dir, { all: true, failFast: true });
 	expect(out.code).toBe(1);
-	expect(out.stderr).toContain("quest: slow cancelled in 0.0s: exit SIGTERM\n");
+	expect(out.stderr).toContain("quest: slow cancelled in 0.0s: exit 143\n");
 	expect(out.stderr).toContain("quest: 1 failed, 1 cancelled, 1 skipped\n");
 });
 
@@ -174,7 +182,7 @@ test.if(posix)("--no-phases starts both phases at once, and --fail-fast still st
 	const out = await runIn(dir, { tier: "gate", all: true, phases: false, failFast: true });
 	expect(out.code).toBe(1);
 	expect(out.stderr).toContain("quest: format failed");
-	expect(out.stderr).toContain("quest: build cancelled in 0.0s: exit SIGTERM\n");
+	expect(out.stderr).toContain("quest: build cancelled in 0.0s: exit 143\n");
 	expect(out.stderr).not.toContain("skipped");
 });
 
@@ -203,7 +211,7 @@ test.if(posix)(
 	},
 );
 
-// The real gates, admitted at once. broken fails only once slow's gate runs its command, which then ignores the first
+// The real gate, admitted at once. broken fails only once slow runs, which then ignores the first
 // signal, so only fail-fast's second one, after its grace, ends the run.
 test.if(posix)("fail-fast stops a task that ignores SIGTERM under an enclosing gate", async () => {
 	const fifo = join(tempDir(), "started");
@@ -214,8 +222,9 @@ test.if(posix)("fail-fast stops a task that ignores SIGTERM under an enclosing g
 			task("broken", `read -r pid < ${quote(fifo)}; echo "$pid" > .git/slow; exit 1`),
 		].join(""),
 	});
-	const env = { ...process.env, PATH: `${realQuest()}:${process.env.PATH}`, QUEST_GATE_ADMITTED: "1" };
-	const out = await runIn(dir, { all: true, failFast: true, grace: 100 }, env);
+	const env = { ...process.env, QUEST_GATE_ADMITTED: "1" };
+	const options = { all: true, failFast: true, grace: 100 };
+	const out = await runIn(dir, options, env, undefined, undefined, undefined, gate);
 	expect(out.code, out.stderr).toBe(1);
 	await terminated(readFileSync(join(dir, ".git", "slow"), "utf8").trim());
 });
@@ -348,7 +357,7 @@ test.if(posix)(
 	},
 );
 
-test.if(posix)("query prints one matrix entry per task and operating system and runs nothing", async () => {
+test.if(posix)("query prints one matrix entry per task and platform and runs nothing", async () => {
 	const dir = repository({
 		"flake.nix": "{}",
 		"quest.toml": [
@@ -356,49 +365,70 @@ test.if(posix)("query prints one matrix entry per task and operating system and 
 			'[tests.test]\ntier = "gate"\ntags = ["test"]\nrun = "touch ran"\nafter = ["build"]\nos = ["linux"]\ncapabilities = ["kvm"]\n',
 		].join(""),
 	});
-	const out = await runIn(dir, { tier: "gate", all: true, query: true, os: ["linux", "macos"] });
+	const out = await runIn(dir, { tier: "gate", all: true, json: true, platforms: ["linux/aarch64", "macos/aarch64"] });
 	expect(out.code).toBe(0);
-	expect(described(queryOutput, JSON.parse(out.stdout))).toEqual({
+	expect(described(testOutput, JSON.parse(out.stdout))).toEqual({
 		include: [
 			{
 				task: "build",
 				os: "linux",
+				arch: "aarch64",
+				platform: "linux/aarch64",
+				primary: true,
+				scoped: false,
 				tier: "pr",
 				tags: [],
 				after: [],
 				nix: true,
 				capabilities: [],
 				caches: ["mbx"],
+				outputs: [],
 			},
 			{
 				task: "test",
 				os: "linux",
+				arch: "aarch64",
+				platform: "linux/aarch64",
+				primary: true,
+				scoped: true,
 				tier: "gate",
 				tags: ["test"],
 				after: ["build"],
 				nix: true,
 				capabilities: ["kvm"],
 				caches: [],
+				outputs: [],
 			},
 			{
 				task: "build",
 				os: "macos",
+				arch: "aarch64",
+				platform: "macos/aarch64",
+				primary: false,
+				scoped: false,
 				tier: "pr",
 				tags: [],
 				after: [],
 				nix: true,
 				capabilities: [],
 				caches: ["mbx"],
+				outputs: [],
 			},
 		],
 	});
 	expect(existsSync(join(dir, "ran"))).toBe(false);
 	expect(out.log).toEqual([]);
-	const tagged = await runIn(dir, { tier: "gate", all: true, query: true, os: ["linux", "macos"], tags: ["test"] });
+	const tagged = await runIn(dir, {
+		tier: "gate",
+		all: true,
+		json: true,
+		platforms: ["linux/aarch64", "macos/aarch64"],
+		tags: ["test"],
+	});
 	expect(JSON.parse(tagged.stdout).include.map(({ task }: { task: string }) => task)).toEqual(["build", "test"]);
 });
 
-test.if(posix)("query picks each operating system's tasks and what they run after on its own", async () => {
+test.if(posix)("query picks each platform's tasks and what they run after on its own", async () => {
 	const dir = repository({
 		"quest.toml": [
 			task("build", "true", 'paths = ["build/"]\nos = ["linux", "macos"]'),
@@ -406,13 +436,13 @@ test.if(posix)("query picks each operating system's tasks and what they run afte
 		].join(""),
 	});
 	write(dir, { "test/a": "" });
-	const out = await runIn(dir, { query: true, os: ["linux", "macos"] });
+	const out = await runIn(dir, { json: true, platforms: ["linux/aarch64", "macos/aarch64"] });
 	// No change picks a macOS task, so the Linux test's build stays on Linux.
 	expect(JSON.parse(out.stdout).include.map(({ task, os }: { task: string; os: string }) => `${task}/${os}`)).toEqual([
 		"build/linux",
 		"test/linux",
 	]);
-	const only = await runIn(dir, { query: true, os: ["linux", "macos"], only: ["test"] });
+	const only = await runIn(dir, { json: true, platforms: ["linux/aarch64", "macos/aarch64"], only: ["test"] });
 	expect(JSON.parse(only.stdout).include).toHaveLength(2);
 });
 
@@ -459,19 +489,114 @@ test.if(posix)("a Nix task enters the dev shell unless already in this repositor
 	expect(plain.stdout).toBe("plain | plain\n");
 });
 
-test.if(posix)("only --query accepts tasks for another operating system", async () => {
+test.if(posix)("only --json accepts tasks for another platform", async () => {
 	const here = nativeOs();
 	const other = here === "linux" ? "macos" : "linux";
 	const dir = repository({ "quest.toml": task("port", "touch ran", `os = ["${other}"]`) });
 	await expect(runIn(dir, { all: true, os: [other] })).rejects.toThrow(
-		`quest test executes only this host's (${here}) tasks, not ${other}'s; --query lists any operating system's`,
+		`quest test executes only this host's (${here}/${nativeArch()}) tasks, not ${other}'s; --json lists any platform's`,
 	);
 	await expect(runIn(dir, { all: true, os: [here, other] })).rejects.toThrow(`not ${other}'s`);
 	expect(existsSync(join(dir, "ran"))).toBe(false);
-	const query = await runIn(dir, { all: true, os: [other], query: true });
+	const query = await runIn(dir, { all: true, os: [other], json: true });
 	expect(query.code).toBe(0);
-	expect(JSON.parse(query.stdout).include).toEqual([expect.objectContaining({ task: "port", os: other })]);
+	expect([...new Set(JSON.parse(query.stdout).include.map(({ os }: { os: string }) => os))]).toEqual([other]);
 });
+
+test.if(posix)("a run targets its own platform, or armv7 where a probe shows the host executes it", () => {
+	const bin = tempDir();
+	const arm64 = { platform: "linux", arch: "arm64", env: { PATH: bin } } as const;
+	const run = (options: Partial<TestOptions>, host: Parameters<typeof targetPlatforms>[1] = arm64) =>
+		targetPlatforms({ json: false, ...options }, host);
+	expect(run({})).toEqual(["linux/aarch64"]);
+	expect(run({ os: ["linux"] })).toEqual(["linux/aarch64"]);
+	expect(run({ arch: ["aarch64"] })).toEqual(["linux/aarch64"]);
+	expect(run({}, { ...arm64, platform: "win32", arch: "x64" })).toEqual(["windows/x86_64"]);
+	expect(() => run({ arch: ["x86_64"] })).toThrow("not x86_64's");
+	expect(() => run({ platforms: ["linux/aarch64", "linux/armv7"] })).toThrow("not linux/armv7's");
+	expect(() => run({}, { ...arm64, platform: "darwin", arch: "x64" })).toThrow("does not support macos/x86_64");
+	const armv7: Partial<TestOptions> = { platforms: ["linux/armv7"] };
+	expect(() => run(armv7)).toThrow("setarch");
+	const probe = (status: number) =>
+		writeFileSync(join(bin, "setarch"), `${SH}\n[ "$*" = "linux32 true" ] && exit ${status}\nexit 9\n`, {
+			mode: 0o755,
+		});
+	probe(1);
+	expect(() => run(armv7)).toThrow("this host cannot execute linux/armv7");
+	probe(0);
+	expect(run(armv7)).toEqual(["linux/armv7"]);
+	expect(run({ os: ["linux"], arch: ["armv7"] })).toEqual(["linux/armv7"]);
+	expect(() => run(armv7, { ...arm64, arch: "x64" })).toThrow("not linux/armv7's");
+	// A query names any platform and probes nothing.
+	expect(run({ json: true, os: ["linux"] })).toEqual(["linux/aarch64", "linux/x86_64", "linux/armv7"]);
+	expect(() => run({ json: true, os: ["macos"], arch: ["armv7"] })).toThrow("no supported platform");
+});
+
+test.if(posix)("a task after another platform's needs that one's outputs in place, and is never cached", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": [
+			task("build", "touch built", 'platforms = ["windows/x86_64"]\noutputs = ["out/bin", "out/*.txt"]'),
+			'[tests.use]\ntier = "pr"\nrun = "cat out/bin"\nafter = ["build"]\ncache = true\n',
+		].join(""),
+	});
+	await expect(runIn(dir, { all: true })).rejects.toThrow(
+		"use runs after build, which runs only on windows/x86_64: copy its output out/bin here from there first\nuse runs",
+	);
+	write(dir, { "out/bin": "made there", "out/a.txt": "" });
+	const env = { XDG_CACHE_HOME: tempDir() };
+	for (const _ of [1, 2]) {
+		const run = await runIn(dir, { all: true, cache: true }, env);
+		expect(run.code, run.stderr).toBe(0);
+		expect(run.stdout).toBe("use | made there\n");
+		expect(run.stderr).toContain("use is not cached, since it reads what build wrote on another platform");
+	}
+	expect(existsSync(join(dir, "built"))).toBe(false);
+});
+
+test.if(posix)("an included manifest edit does not select its package alongside a changed sibling", async () => {
+	const dir = repository({
+		"package.json": '{"workspaces":["a","b"]}',
+		"bun.lock": '{"lockfileVersion":1,"workspaces":{"":{},"a":{"name":"a"},"b":{"name":"b"}},"packages":{}}',
+		"a/package.json": '{"name":"a"}',
+		"b/package.json": '{"name":"b"}',
+		"quest.toml": `[repo]\ninclude = ["a/quest.toml"]\n${task("js", 'echo "$QUEST_UNITS"', 'workspace = "js"')}`,
+		"a/quest.toml": task("other", "echo other"),
+	});
+	write(dir, { "a/quest.toml": task("other", "echo edited"), "b/x.ts": "" });
+	expect(ran(await runIn(dir, { only: ["js"] }))).toEqual(["js | b"]);
+});
+
+test.if(posix)("a workspace task that hands over outputs runs every unit, whatever changed", async () => {
+	const dir = repository({
+		"package.json": '{"workspaces":["a","b"]}',
+		"bun.lock": '{"lockfileVersion":1,"workspaces":{"":{},"a":{"name":"a"},"b":{"name":"b"}},"packages":{}}',
+		"a/package.json": '{"name":"a"}',
+		"b/package.json": '{"name":"b"}',
+		"quest.toml": task("js", 'echo "$QUEST_PLATFORM $QUEST_UNITS"', 'workspace = "js"\noutputs = ["out/"]'),
+	});
+	write(dir, { "a/x.ts": "" });
+	const out = await runIn(dir, { only: ["js"] });
+	const here = targetPlatforms({ json: false }, process)[0];
+	expect(out.stdout.trim().split("\n").sort(), out.stderr).toEqual([`js | ${here} a`, `js | ${here} b`]);
+});
+
+test.if(posix)(
+	"an included manifest's tasks run, an edit to one picks only its own, and a link to one is refused",
+	async () => {
+		const dir = repository({
+			"quest.toml": `[repo]\ninclude = ["rs/quest.toml"]\n${task("any", "echo any")}`,
+			"rs/quest.toml": task("rs", "echo rs", 'paths = ["src/"]'),
+		});
+		expect(ran(await runIn(dir, { all: true }))).toEqual(["any | any", "rs  | rs"]);
+		write(dir, { "rs/quest.toml": task("rs", "echo edited", 'paths = ["src/"]') });
+		expect(ran(await runIn(dir))).toEqual(["rs | edited"]);
+		// Neither the file nor a directory above it may be a link.
+		renameSync(join(dir, "rs"), join(dir, "real"));
+		symlinkSync("real", join(dir, "rs"));
+		await expect(runIn(dir, { all: true })).rejects.toThrow("rs/quest.toml: must be a regular file, not a symlink");
+	},
+);
 
 const METRICS = JSON.stringify({
 	units: { latency: "ns" },
@@ -818,7 +943,7 @@ test.if(posix)("quest check reports a malformed quest.toml, and Nix tasks withou
 	});
 	write(dir, { "flake.nix": CACHED_FLAKE });
 	expect((await check()).code).toBe(0);
-	// A commit holds a symlink as its target's path, so quest merge could not read one; neither does quest check.
+	// A commit holds a symlink as its target's path, so quest pr land could not read one; neither does quest check.
 	write(dir, { "ci/tasks.toml": '[tests.a]\ntier = "pr"\nrun = "x"\n' });
 	rmSync(join(dir, "quest.toml"));
 	symlinkSync("ci/tasks.toml", join(dir, "quest.toml"));
@@ -826,7 +951,7 @@ test.if(posix)("quest check reports a malformed quest.toml, and Nix tasks withou
 		code: 1,
 		stderr: "quest: quest.toml: must be a regular file, not a symlink\n",
 	});
-	// quest merge checks quest.toml at a checkout's root without Quest's marker in AGENTS.md, and so does quest check.
+	// quest pr land checks quest.toml at a checkout's root without Quest's marker in AGENTS.md, and so does quest check.
 	rmSync(join(dir, "quest.toml"));
 	write(dir, {
 		"quest.toml": '[repo]\ntask_cache = "public"\n[tests.a]\ntier = "pr"\nrun = "x"\n',
@@ -955,7 +1080,7 @@ test.if(posix)(
 		const explain = async (env = base, name = "test") => {
 			const out = await runIn(dir, { all: true, explainKey: name }, env);
 			expect(out.code, out.stderr).toBe(0);
-			expect(out.log.filter((line) => line.startsWith("quest gate"))).toEqual([]);
+			expect(out.stderr).not.toContain(" started\n");
 			expect(out.stdout + out.stderr).not.toMatch(/hidden|retry|echo/);
 			return explained(out);
 		};
@@ -1062,7 +1187,7 @@ test.if(posix)("explain-key says why a task is uncached, and refuses an unknown 
 	] as const) {
 		const out = await runIn(dir, { all: true, explainKey: name }, env);
 		expect(out.code, out.stderr).toBe(0);
-		expect(out.log.filter((line) => line.startsWith("quest gate"))).toEqual([]);
+		expect(out.stderr).not.toContain(" started\n");
 		const lines = explained(out);
 		expect(lines[`${name} uncached`]).toBe(reason);
 		// Its digest still enters those of the tasks after it.
@@ -1086,7 +1211,7 @@ test.if(posix)("explain-key says why a task is uncached, and refuses an unknown 
 		});
 		return { code, stderr };
 	};
-	for (const args of [["--query"], ["--only", "off"], ["--no-cache"]]) {
+	for (const args of [["--json"], ["--only", "off"], ["--no-cache"]]) {
 		const out = await cli(...args);
 		expect(out.code).not.toBe(0);
 		expect(out.stderr).toContain("cannot be used with");
@@ -1287,7 +1412,7 @@ test.if(posix)("explicit units skip the diff and run only the named packages wit
 			expect(bad.stdout).toBe("");
 		}
 		expect((await cli("--unit", "c")).stderr).toContain("lint");
-		for (const flags of [["--all"], ["--base", "main"], ["--units-empty"], ["--query"], ["--unit", "js:c"]]) {
+		for (const flags of [["--all"], ["--base", "main"], ["--units-empty"], ["--json"], ["--unit", "js:c"]]) {
 			const conflict = await js("--unit", "c", ...flags);
 			const flag = flags[0]!;
 			expect(conflict.code).not.toBe(0);
@@ -1404,7 +1529,7 @@ test.if(posix)("a scoped variable reaches one task's process and digest, never a
 		[["--env", ":A=hidden"], "--env expects <task>:<NAME>=<VALUE>"],
 		[["--env", "rs:1A=hidden"], "--env expects <task>:<NAME>=<VALUE>"],
 		[["--env", "rs:A=hidden", "--env", "rs:A=hidden"], "--env sets rs:A twice"],
-		[["--env", "rs:A=1", "--query"], "cannot be used with"],
+		[["--env", "rs:A=1", "--json"], "cannot be used with"],
 	] as const) {
 		const bad = await cli("--all", ...args);
 		expect(bad.code, message).not.toBe(0);
@@ -1417,8 +1542,17 @@ test.if(posix)("skip leaves a task out of a run and of a query", async () => {
 	const cli = scopedCli(scopedRepository());
 	const run = await cli("--no-cache", "--all", "--skip", "rs", "--skip", "lint");
 	expect(ran(run), run.stderr).toEqual(["app  | app", "prep | prep"]);
-	const query = await cli("--all", "--skip", "rs", "--query", "--os", "linux", "--os", "macos");
-	const { include } = described(queryOutput, JSON.parse(query.stdout));
+	const query = await cli(
+		"--all",
+		"--skip",
+		"rs",
+		"--json",
+		"--platform",
+		"linux/x86_64",
+		"--platform",
+		"macos/aarch64",
+	);
+	const { include } = described(testOutput, JSON.parse(query.stdout));
 	const names = include.map(({ task, os }: { task: string; os: string }) => `${os} ${task}`);
 	expect(names).toEqual(["linux", "macos"].flatMap((os) => ["prep", "app", "lint"].map((task) => `${os} ${task}`)));
 	for (const [args, message] of [
@@ -1426,9 +1560,9 @@ test.if(posix)("skip leaves a task out of a run and of a query", async () => {
 		[["--skip", "prep"], "cannot skip prep: rs runs after it"],
 		[["--skip", "rs", "--only", "rs"], "cannot both request and skip rs"],
 	] as const)
-		for (const mode of [[], ["--query"]]) {
+		for (const mode of [[], ["--json"]]) {
 			const bad = await cli("--all", ...mode, ...args);
-			expect(bad.code).toBe(1);
+			expect(bad.code).toBe(2);
 			expect(bad.stderr).toContain(message);
 			expect(bad.stdout).toBe("");
 		}
@@ -1753,7 +1887,7 @@ test.if(posix)(
 		const stopped = await go({ failFast: true });
 		expect(stopped.code).toBe(1);
 		expect(stopped.stderr).toContain("quest: test:b failed in 0.0s: exit 3\n");
-		expect(stopped.stderr).toContain("quest: test:@s/a cancelled in 0.0s: exit SIGTERM\n");
+		expect(stopped.stderr).toContain("quest: test:@s/a cancelled in 0.0s: exit 143\n");
 		expect(crates()).not.toContain("@s/a");
 		expect(crates()).not.toContain("b");
 
@@ -1852,10 +1986,9 @@ test.if(posix)(
 					only: null,
 					tags: null,
 					base: undefined,
-					os: [nativeOs()],
 					failFast: false,
 					phases: true,
-					query: false,
+					json: false,
 					report: undefined,
 					cache: true,
 					...options,
@@ -1873,6 +2006,7 @@ test.if(posix)(
 						XDG_CACHE_HOME: cacheHome,
 						...extraEnv,
 					},
+					gate: openGate,
 					now: () => 0,
 				},
 			);

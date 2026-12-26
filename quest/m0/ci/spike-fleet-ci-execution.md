@@ -37,6 +37,5 @@ Implementation guidance:
 
 ## Related
 
-- [Add multi-arch platforms, composable includes, artifact handoff, and static platform planning to quest.toml](/quest/m0/ci/multi-arch-manifest-and-artifacts.md) - defines the manifest fields the production scheduler consumes
 - [Ship central fleet CI scheduler and pull-based workers](/quest/m0/ci/fleet-ci-scheduler-and-workers.md) - gated on this spike's measurements and protocol refinements
 - [Add R2 CI log storage, redaction, and kixel.quest log viewer](/quest/m0/ci/ci-log-storage-and-viewer.md) - builds production log storage in parallel

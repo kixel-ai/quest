@@ -1,29 +1,40 @@
 // The facts `plan` decides from, and the reads that collect them.
 
 import { type Doc, type HostFacts, questBranch } from "@kixel-ai/quest-core/doc";
-import type { OpenPull, PullFiles, PullRequest, Status } from "@kixel-ai/quest-core/forge";
+import {
+	InputError,
+	type OpenPull,
+	type PullFiles,
+	type PullRequest,
+	type Repository,
+	type Status,
+} from "@kixel-ai/quest-core/forge";
 import { issueReferences } from "@kixel-ai/quest-core/issues";
-import { autoMergeOptOut, MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
+import { autoMergeOptOut, commitReader, type WipCaps, wipCaps } from "@kixel-ai/quest-core/manifest";
 import { handedBack } from "@kixel-ai/quest-core/pr-body";
 import { ready } from "@kixel-ai/quest-core/ready";
 import type { CheckedWait, WaitingQuest } from "@kixel-ai/quest-core/unblocked";
-import { openPullRequests } from "@kixel-ai/quest-github/claims";
-import { type GitHubReader, object, repositoryPath, requirements } from "@kixel-ai/quest-github/client";
-import { fileTexts, headFiles, openPullFiles } from "@kixel-ai/quest-github/files";
+import { namedPullRequests, openPullRequests, pullsBetween } from "@kixel-ai/quest-github/claims";
+import {
+	GitHubGraphQLError,
+	type GitHubReader,
+	object,
+	repositoryPath,
+	requirements,
+} from "@kixel-ai/quest-github/client";
+import { fileTexts, headFiles, namedPullFiles, openPullFiles } from "@kixel-ai/quest-github/files";
 import { failedSince, REVIEW_CONTEXT, reviewStatuses, writerComments } from "@kixel-ai/quest-github/review-trust";
+import { writersOf } from "@kixel-ai/quest-github/signals";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
 import type { ReviewAttempt } from "@kixel-ai/quest-protocol/pr-state";
 import { attemptStall } from "../../review/stall";
 import { trivialEdits } from "../../review/trivial";
 import { GitError, git } from "../../sys/git";
-import { isCachedRunawaySession } from "../../telemetry/health";
 import { type PrStateDependencies, pullStates, type PullState as RecordedPull } from "../../telemetry/pr-state";
-import { type ClaimDependencies, ensure, held, type Upstream, upstreamTip } from "../claims";
+import { type ClaimDependencies, ensure, held, same, type Upstream, upstreamTip } from "../claims";
 import { landingCheck } from "../landed";
 import { checkWaits } from "../liveness";
-import { compactions, currentSession, spentLoop } from "../loop";
-import { parkedLanding, type Routine, routine } from "../routine";
-import { type Reason, reason } from "./action";
+import { PARKING, parkedLanding, type Routine, routine, supersededDraft } from "../routine";
 
 /** One open PR as `plan` reads it. */
 export interface PullState {
@@ -46,6 +57,8 @@ export interface PullState {
 	parkable: boolean;
 	/** Its writers and review findings as Kixel Quest records them, or null when unknown. */
 	recorded: RecordedPull | null;
+	/** Its status for its action to carry, read even when the sweep settles it; only for a PR asked for by name. */
+	shown?: Status;
 	/** Whether every edit since a stale review is proven trivial, so the review still covers the head. */
 	trivial: boolean;
 	/** Why its failing review stopped converging since a writer last commented, or null while it has not. */
@@ -74,51 +87,111 @@ export interface NextFacts {
 	/** The host asking. */
 	host: HostFacts;
 	afk: boolean;
-	/** Why the session asking should hand its loop to a fresh one, if it should. */
-	rotation: Reason[];
+	/** The default branch's caps on unfinished work, or null to start quests whatever is open. */
+	wip: WipCaps | null;
+	/** Verified writers of held fork PRs, which have no status to supply their access. */
+	heldWriters: ReadonlySet<string>;
+	/**
+	 * The PRs asked for by number, the only ones to get an action, or null for every PR, quest, and wait. `pulls` may
+	 * hold others that decide theirs.
+	 */
+	only: readonly number[] | null;
 }
 
-/** Why the session `env` names should hand the loop at `root` to a fresh one: it compacted, its spend is flagged as runaway, or it ran the loop past its budget. */
-export function rotation(env: NodeJS.ProcessEnv, root: string, now = Date.now()): Reason[] {
-	const session = currentSession(env);
-	if (session === null) return [];
-	const count = compactions(env, session);
-	const spent = spentLoop(root, session, now);
-	return [
-		...(count > 0 ? [reason("compacted", String(count))] : []),
-		...(isCachedRunawaySession(env, session.harness, session.session) ? [reason("runaway")] : []),
-		...(spent !== null ? [reason("loop_budget", spent.spent)] : []),
-	];
+/** `only`'s open PRs, with the ones that decide their actions: the draft one parks, and the PR parking one. */
+async function readNamed(reader: GitHubReader, repository: Repository, only: readonly number[]) {
+	const read = (numbers: readonly number[]) =>
+		Promise.all([namedPullFiles(reader, repository, numbers), namedPullRequests(reader, repository, numbers)]);
+	const [sweeps, open] = await read(only);
+	const name = `${repository.owner}/${repository.repo}`.toLowerCase();
+	const linked = await Promise.all(
+		open.map(async ({ branch, body, draft, head, number }) => {
+			if (head?.toLowerCase() !== name) return [];
+			if (PARKING.test(branch)) return [supersededDraft(body)?.number ?? []].flat();
+			// `quest pr park` ends its branch with the draft's number.
+			return draft && branch.startsWith("quest/") && handedBack(body)
+				? pullsBetween(reader, repository, "quest-park/", `-${number}`)
+				: [];
+		}),
+	);
+	const others = [...new Set(linked.flat())].filter((number) => !only.includes(number));
+	const context = await Promise.all(
+		others.map((number) =>
+			read([number]).catch((error: unknown) => {
+				// A body may name a PR that is not there, which a sweep would not list either.
+				if (error instanceof GitHubGraphQLError && error.types.every((type) => type === "NOT_FOUND")) return [[], []];
+				throw error;
+			}),
+		),
+	);
+	return {
+		sweeps: [...sweeps, ...context.flatMap(([files]) => files)],
+		open: [...open, ...context.flatMap(([, pulls]) => pulls)],
+	};
 }
 
-/** Read what `plan` decides from: `docs` at the upstream default branch's tip `base`, and everything else live. */
+/**
+ * Read what `plan` decides from: `docs` at the upstream default branch's tip `base`, and everything else live. With
+ * `only`, it reads just those PRs, never the others, the claims, or the quests' waits.
+ */
 export async function gather(
 	root: string,
 	up: Upstream,
 	tree: { base: string; branches: Map<string, string>; docs: Doc[] },
-	options: Pick<NextFacts, "afk" | "today" | "now" | "rotation" | "host">,
+	{
+		wipCap,
+		...options
+	}: Pick<NextFacts, "afk" | "today" | "now" | "host"> & {
+		wipCap: boolean;
+		only: readonly PullRequest[] | null;
+	},
 	deps: ClaimDependencies & PrStateDependencies,
 ): Promise<NextFacts> {
 	if (up.github === null) throw new Error("quest next reads GitHub, and the remote is not on GitHub");
 	const { repository, repositoryId, defaultBranch, push, prefix } = up.github;
 	const { docs, base } = tree;
 	const reader = await deps.reader(repository);
-	const paths = ready(docs, options.today);
-	const [sweeps, open, viewer, { claims }] = await Promise.all([
-		openPullFiles(reader, repository),
-		openPullRequests(reader, repository),
+	for (const pull of options.only ?? [])
+		if (!same(pull, repository))
+			throw new InputError(
+				`${pull.owner}/${pull.repo}#${pull.number} is not in ${repository.owner}/${repository.repo}, whose PRs this checkout's quest next sorts`,
+			);
+	const only = options.only && [...new Set(options.only.map(({ number }) => number))];
+	const [{ sweeps, open }, viewer, claims] = await Promise.all([
+		only
+			? readNamed(reader, repository, only)
+			: Promise.all([openPullFiles(reader, repository), openPullRequests(reader, repository)]).then(
+					([sweeps, open]) => ({ sweeps, open }),
+				),
 		reader.viewer(),
-		held(root, up, paths.map(questBranch), deps, tree.branches),
+		only
+			? []
+			: held(root, up, ready(docs, options.today).map(questBranch), deps, tree.branches).then(({ claims }) => claims),
 	]);
 	const byNumber = new Map(open.map((pull) => [pull.number, pull]));
 	// A PR opened or closed between the two reads is left to the next run.
 	const pulls = sweeps.filter(({ number }) => byNumber.has(number));
+	for (const number of only ?? [])
+		if (!pulls.some((each) => each.number === number))
+			deps.warn(`https://github.com/${repository.owner}/${repository.repo}/pull/${number} is not open`);
 	const settled = (sweep: PullFiles) => sweep.inMergeQueue === true || sweep.idleReason === "held";
 	const unsettled = pulls.filter((sweep) => !settled(sweep));
+	// A PR asked for by name shows its status even where the sweep decides its action.
+	const shown = only ? pulls : unsettled;
 	const bases = [...new Set(unsettled.map((sweep) => sweep.base!))];
-	const [statuses, recorded, waiting, needs] = await Promise.all([
+	const name = `${repository.owner}/${repository.repo}`;
+	const inBase = (pull: OpenPull) => pull.head?.toLowerCase() === name.toLowerCase();
+	const manifestAt = (commit: string) => commitReader((args) => git(root, args), commit);
+	const manifest = manifestAt(base);
+	const wip = wipCap ? wipCaps(manifest) : null;
+	const heldForks = pulls.flatMap(({ number, author, idleReason, inMergeQueue }) => {
+		if (!wip || (wip.maxOpenDrafts === 0 && wip.maxWaitingPrs === 0)) return [];
+		if (idleReason !== "held" || inMergeQueue || inBase(byNumber.get(number)!)) return [];
+		return author && !author.endsWith("[bot]") ? [{ actor: { login: author }, association: null }] : [];
+	});
+	const [statuses, recorded, waiting, needs, heldWriters] = await Promise.all([
 		pullRequestStatuses(
-			unsettled.map(({ number }) => ({ ...repository, number })),
+			shown.map(({ number }) => ({ ...repository, number })),
 			reader.deps,
 		),
 		pullStates(
@@ -128,7 +201,8 @@ export async function gather(
 		checkWaits(
 			root,
 			up.github,
-			docs,
+			// Only the PRs' own waits count toward their actions.
+			only ? [] : docs,
 			pulls.map(({ number }) => byNumber.get(number)!).filter((pull) => handedBack(pull.body)),
 			{ today: options.today, now: options.now, base: () => base, reader: deps.reader, warn: deps.warn },
 		),
@@ -141,18 +215,16 @@ export async function gather(
 					(rule) => rule.type === "pull_request" && object(rule.parameters).required_review_thread_resolution === true,
 				);
 				const tip = branch === defaultBranch ? base : upstreamTip(root, up.git, branch);
-				const manifest = git(root, ["ls-tree", "--full-tree", "--name-only", tip, MANIFEST_FILE]);
-				const optOut = autoMergeOptOut(manifest === "" ? null : git(root, ["show", `${tip}:${MANIFEST_FILE}`]));
+				const optOut = autoMergeOptOut(tip === base ? manifest : manifestAt(tip));
 				return [branch, { resolvesThreads, workflows: workflowsAt(root, tip), optOut, parkable, tip }] as const;
 			}),
 		),
+		writersOf(reader, repository, heldForks, "unverified"),
 	]);
-	const status = new Map(unsettled.map(({ number }, index) => [number, statuses[index]!]));
+	const status = new Map(shown.map(({ number }, index) => [number, statuses[index]!]));
 	const records = new Map(unsettled.map(({ number }, index) => [number, recorded[index]!]));
 	const required = new Map(needs);
 	const handed = new Map(waiting.map((each) => [each.pr, each]));
-	const name = `${repository.owner}/${repository.repo}`;
-	const inBase = (pull: OpenPull) => pull.head?.toLowerCase() === name.toLowerCase();
 	const routines = new Map(
 		await Promise.all(
 			unsettled.map(async (sweep) => {
@@ -209,7 +281,7 @@ export async function gather(
 		await Promise.all(
 			unsettled.map(async ({ number }, index) => {
 				const attempts = recorded[index]?.progress.attempts ?? [];
-				const failing = statuses[index]!.checks.failing.some((check) => check.name === REVIEW_CONTEXT);
+				const failing = status.get(number)!.checks.failing.some((check) => check.name === REVIEW_CONTEXT);
 				if (!failing || attemptStall(attempts) === null) return [number, null] as const;
 				return [number, await stallSince(reader, { ...repository, number }, attempts)] as const;
 			}),
@@ -226,7 +298,8 @@ export async function gather(
 			return {
 				sweep,
 				pull: byNumber.get(sweep.number)!,
-				status: status.get(sweep.number) ?? null,
+				status: settled(sweep) ? null : (status.get(sweep.number) ?? null),
+				...(only && { shown: status.get(sweep.number)! }),
 				waits: handed.get(sweep.url)?.waits ?? [],
 				resolvesThreads: at?.resolvesThreads ?? false,
 				workflows: at?.workflows ?? [],
@@ -240,7 +313,10 @@ export async function gather(
 		}),
 		waiting: waiting.filter(({ pr }) => pr === null),
 		claims,
+		wip,
+		heldWriters,
 		...options,
+		only,
 	};
 }
 

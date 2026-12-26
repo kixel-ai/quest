@@ -6,7 +6,7 @@ import { worktreeEnvironment } from "../src/review/base";
 import { claudeSandbox } from "../src/review/claude-sandbox";
 import { ReviewerUnavailableError } from "../src/review/errors";
 import { claudeFlags } from "../src/review/harnesses/claude";
-import { readiness } from "../src/review/host";
+import { cachedReadiness } from "../src/review/host";
 import { tempDir } from "./fixture";
 import { fakes, git, inProcess, quest, setup } from "./review-fakes";
 
@@ -54,6 +54,34 @@ test.skipIf(process.platform === "win32")(
 		// File tools run outside the sandbox, so their rules name no place under home but the dependencies.
 		expect(permissions.allow.filter((rule) => rule.includes(home))).toEqual([`Read(/${registry}/**)`]);
 		expect(permissions.allow).toContain("Bash");
+	},
+);
+
+test.skipIf(process.platform === "win32")(
+	"commands read no Quest token, nor what a broker minted, wherever they lie",
+	() => {
+		const { home, root } = layout();
+		const outside = realpathSync(tempDir());
+		const [secrets, cache] = [join(outside, "secrets"), join(outside, "cache")];
+		const config = join(home, ".config", "quest");
+		for (const dir of [secrets, cache, config]) mkdirSync(dir, { recursive: true });
+		for (const name of ["ingest.json", "github-broker.json", "query.json", "app.pem"]) {
+			writeFileSync(join(secrets, name), "{}");
+			symlinkSync(join(secrets, name), join(config, name));
+		}
+		const env = {
+			HOME: home,
+			XDG_CONFIG_HOME: join(home, ".config"),
+			XDG_CACHE_HOME: cache,
+			QUEST_GITHUB_APP_KEY: join(config, "app.pem"),
+		};
+		expect(confine(root, env).sandbox.filesystem.denyRead).toEqual(
+			expect.arrayContaining([
+				home,
+				cache,
+				...["ingest.json", "github-broker.json", "query.json", "app.pem"].map((name) => join(secrets, name)),
+			]),
+		);
 	},
 );
 
@@ -126,8 +154,7 @@ const missing = "bubblewrap (bwrap) not installed";
 fakes("a host whose sandbox Claude Code cannot start is not ready, and runs no turn", async () => {
 	const s = setup();
 	stubEnv("FAKE_NO_SANDBOX", missing);
-	const ready = await readiness(process.env, inProcess);
-	expect(ready.find(({ harness }) => harness === "claude")).toMatchObject({
+	expect((await cachedReadiness(process.env, { transport: inProcess })).claude).toMatchObject({
 		state: "unsupported",
 		error: expect.stringContaining(missing),
 	});

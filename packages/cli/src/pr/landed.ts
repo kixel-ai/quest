@@ -13,9 +13,9 @@ import { branchQuest, type Doc, isQuest, parse } from "@kixel-ai/quest-core/doc"
 import type { Source } from "@kixel-ai/quest-core/edit";
 import type { Checkout } from "@kixel-ai/quest-core/init";
 import { issueOwners, issueReferences } from "@kixel-ai/quest-core/issues";
-import { MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
+import { commitReader, type ReadFile } from "@kixel-ai/quest-core/manifest";
 import { check, type Finding, formatFinding } from "@kixel-ai/quest-core/rules";
-import { manifestProblems, type RootFile, workingTree } from "../ci/test";
+import { manifestProblems, workingTree } from "../ci/test";
 import { checkout as installed } from "../quest/setup";
 import {
 	type CommittedSource,
@@ -157,7 +157,7 @@ function lines(root: string, args: string[]): string[] {
 	return result.stdout.split("\0").filter(Boolean);
 }
 
-/** The PR head `quest merge` is about to land, and where to fetch it and its base. */
+/** The PR head `quest pr land` is about to land, and where to fetch it and its base. */
 export interface LandingHead {
 	/** The base repository's Git URL, which serves the head's commits even from a fork. */
 	remote: string;
@@ -173,7 +173,7 @@ export interface LandingHead {
 	retire?: string;
 }
 
-/** Checks a head before `quest merge` queues it; resolves to its findings, empty when it may land. */
+/** Checks a head before `quest pr land` queues it; resolves to its findings, empty when it may land. */
 export type LandingCheck = (head: LandingHead) => Promise<Finding[]>;
 
 /**
@@ -491,7 +491,9 @@ export function checkTree(
 	const before = quests.length ? readable(() => questCheck(root, fork, () => {}, undefined, "follow")) : [];
 	const old = split(quests, [before]);
 	const known = problems.length
-		? repository({ checkout: committedCheckout(root, fork), read: committedRoot(root, fork) }).map(problemLine)
+		? repository({ checkout: committedCheckout(root, fork), read: commitReader((args) => git(root, args), fork) }).map(
+				problemLine,
+			)
 		: [];
 	const kept = split(problems, [known]);
 	return {
@@ -503,7 +505,7 @@ export function checkTree(
 /** A repository's own files, on disk or at a commit. */
 export interface RepositoryFiles {
 	checkout: Checkout;
-	read(path: string): RootFile;
+	read: ReadFile;
 }
 
 /** A finding as `quest check` prints it, and its key. */
@@ -525,9 +527,9 @@ const problemLine = (text: string): Line => ({
 /** `quest check`'s findings on `commit`, failing on a tree it cannot read, such as one with no quests. */
 export function treeCheck(dir: string, commit: string, removed?: string, links: "skip" | "follow" = "skip"): Keyed[] {
 	const quests = questCheck(dir, commit, null, removed, links);
-	const manifest = manifestProblems(committedRoot(dir, commit)).map((problem): Keyed => {
-		const [, line, message] = /^[^:]+(?::(\d+):\d+)?: (.*)$/s.exec(problem)!;
-		const finding = { path: MANIFEST_FILE, line: line === undefined ? null : Number(line), message: message! };
+	const manifest = manifestProblems(commitReader((args) => git(dir, args), commit)).map((problem): Keyed => {
+		const [, path, line, message] = /^([^:]+)(?::(\d+):\d+)?: (.*)$/s.exec(problem)!;
+		const finding = { path: path!, line: line === undefined ? null : Number(line), message: message! };
 		return { finding, key: problemLine(problem).key };
 	});
 	return [...quests, ...manifest];
@@ -565,20 +567,6 @@ function keyed(sources: Source[], docs: Doc[], findings: Finding[]): Keyed[] {
 		const text = file.lines.slice((entry?.line ?? line) - 1, entry?.end ?? line).join("\n");
 		return { finding, key: `${what}${text}` };
 	});
-}
-
-/** How to read a file at the root of `commit`, a commit or a tree, as `quest check` reads the working tree's. */
-function committedRoot(dir: string, commit: string): (path: string) => RootFile {
-	return (path) => {
-		const entry = git(dir, ["ls-tree", commit, "--", path], { allowFailure: true });
-		if (entry.status !== 0) throw new Error(`git ls-tree ${commit} -- ${path}: ${entry.stderr.trim()}`);
-		if (entry.stdout === "") return null;
-		// A link, as `quest check` reads it, is the link and not its target.
-		if (entry.stdout.startsWith("120000 ")) return { kind: "link" };
-		const read = git(dir, ["cat-file", "blob", `${commit}:${path}`], { allowFailure: true });
-		if (read.status !== 0) throw new Error(`git cat-file ${commit}:${path}: ${read.stderr.trim()}`);
-		return { kind: "file", text: read.stdout };
-	};
 }
 
 /** `findings` on a commit the head is screened against, where an unreadable tree screens nothing. */

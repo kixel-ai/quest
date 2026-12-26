@@ -4,7 +4,7 @@ import { afterEach, expect } from "bun:test";
 import { join } from "node:path";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { configureIngest } from "./kixel-fakes";
-import { asked, FINDING, fakes, git, KIXEL, quest, questFrom, setup, write } from "./review-fakes";
+import { accept, FINDING, fakes, git, KIXEL, quest, questFrom, setup, UNRECORDED, write } from "./review-fakes";
 import { type FakePull, onGitHub } from "./review-shared";
 
 afterEach(() => {
@@ -61,18 +61,18 @@ fakes(
 			// Signed out: review runs locally and skips recording instead of asking for `ingest configuration`.
 			configureIngest(process.env);
 			const signedOut = await quest("--root", s.repo, "review");
-			expect(signedOut.code, signedOut.stderr).toBe(0);
+			expect(signedOut.code, signedOut.stderr).toBe(UNRECORDED);
 			expect(signedOut.stdout).toContain(
 				"status skipped: you cannot push to upstream/widget, so only a maintainer's round counts",
 			);
-			expect(signedOut.stdout).toContain("next done:");
+			expect(signedOut.stdout).toContain("next stop: the head has no status, since you cannot push to upstream/widget");
 			expect(writes.posts).toHaveLength(0);
 			expect(writes.statuses).toHaveLength(0);
 
 			// Signed in as an external contributor (`GET /ingest/repositories` returns `repositories: []`): still skips cleanly.
 			configureIngest(process.env, KIXEL);
 			const signedIn = await quest("--root", s.repo, "review", "--new");
-			expect(signedIn.code, signedIn.stderr).toBe(0);
+			expect(signedIn.code, signedIn.stderr).toBe(UNRECORDED);
 			expect(signedIn.stdout).toContain(
 				"status skipped: you cannot push to upstream/widget, so only a maintainer's round counts",
 			);
@@ -88,7 +88,7 @@ fakes(
 				return baseFetch(input, init);
 			});
 			const revoked = await questFrom(undefined, "--root", s.repo, "review", "--new");
-			expect(revoked.code, revoked.stderr).toBe(0);
+			expect(revoked.code, revoked.stderr).toBe(UNRECORDED);
 			expect(revoked.stdout).toContain(
 				"status skipped: you cannot push to upstream/widget, so only a maintainer's round counts",
 			);
@@ -101,7 +101,7 @@ fakes(
 			pulls.length = 0;
 			configureIngest(process.env);
 			const noPr = await quest("--root", s.repo, "review", "--new");
-			expect(noPr.code, noPr.stderr).toBe(0);
+			expect(noPr.code, noPr.stderr).toBe(UNRECORDED);
 			expect(noPr.stdout).toContain(
 				"record skipped: no open PR from feature into main in upstream/widget or acme/widget\n",
 			);
@@ -111,7 +111,7 @@ fakes(
 	},
 );
 
-fakes("an external contributor without push access cannot --accept findings", async () => {
+fakes("an external contributor without push access cannot accept findings", async () => {
 	const s = setup();
 	const pull = { number: 11, body: "Body.", author: { login: "acme", association: "NONE" } };
 	const writes = onGitHub(s.repo, [pull], true);
@@ -121,10 +121,10 @@ fakes("an external contributor without push access cannot --accept findings", as
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 5, rationale: "Fix bug.", findings: [FINDING] }));
 	try {
 		const first = await quest("--root", s.repo, "review");
-		expect(first.code, first.stderr).toBe(0);
-		const accept = await asked("--root", s.repo, "review", "--accept", "not a bug");
-		expect(accept.code).toBe(1);
-		expect(accept.stdout).toContain(
+		expect(first.code, first.stderr).toBe(UNRECORDED);
+		const accepted = await accept(s.repo, "not a bug");
+		expect(accepted.code).toBe(1);
+		expect(accepted.stdout).toContain(
 			"next stop: an acceptance counts only once a maintainer's token sets the quest review status on the pushed head\n",
 		);
 		expect(writes.posts).toHaveLength(0);
@@ -163,7 +163,7 @@ fakes(
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		try {
 			const none = await quest("--root", s.repo, "review");
-			expect(none.code, none.stderr).toBe(0);
+			expect(none.code, none.stderr).toBe(UNRECORDED);
 			expect(none.stdout).toContain(
 				"record skipped: no open PR from feature into main in upstream/widget or acme/widget\n",
 			);
@@ -193,7 +193,7 @@ fakes(
 			// A token that cannot push sets no status, so with no post either, nothing records the run.
 			writes.forbidden = true;
 			const outsider = await quest("--root", s.repo, "review");
-			expect(outsider.code, outsider.stderr).toBe(0);
+			expect(outsider.code, outsider.stderr).toBe(UNRECORDED);
 			expect(outsider.stdout).toContain(
 				`record https://github.com/acme/widget/pull/5; status skipped: you cannot push to acme/widget, so only a maintainer's round counts\n`,
 			);
@@ -263,7 +263,7 @@ fakes(
 			write(s.repo, "src/lib.ts", "export const x = 9;\n");
 			git(s.repo, "commit", "-qam", "another constant");
 			const split = await quest("--root", s.repo, "review");
-			expect(split.code, split.stderr).toBe(0);
+			expect(split.code, split.stderr).toBe(UNRECORDED);
 			expect(split.stdout).toContain(
 				"record skipped: no open PR from feature into main in upstream/widget; for a PR into acme/widget, pass a base on a remote that fetches from it\n",
 			);
@@ -272,7 +272,7 @@ fakes(
 			writes.privateFork = true;
 			const before = writes.upstreamLists;
 			const isolated = await quest("--root", s.repo, "review");
-			expect(isolated.code, isolated.stderr).toBe(0);
+			expect(isolated.code, isolated.stderr).toBe(UNRECORDED);
 			expect(isolated.stdout).toContain("pass a base on a remote that fetches from it");
 			expect(writes.upstreamLists).toBe(before);
 			expect(writes.attestedIn).toEqual(["acme/widget", "acme/widget"]);

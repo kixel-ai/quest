@@ -91,7 +91,7 @@ const overSsh = (host: string, command: string, env: NodeJS.ProcessEnv, timeout:
 		);
 	});
 
-const PROBE = "quest gate admit --probe";
+const PROBE = "quest admit --probe";
 /**
  * The remote commands to try: a login shell first, since the CLIs a worker runs are often only on its PATH, then the
  * plain command, for a server whose shell is cmd.exe or PowerShell.
@@ -134,7 +134,7 @@ export function probeFleet(
 	);
 }
 
-/** What `quest gate admit --rank` reads: probes the caller took, and one dispatch as `quest next --json` prints it. */
+/** What `quest admit --rank` reads: probes the caller took, and one dispatch as `quest next --json` prints it. */
 const rankInput = s.object({
 	hosts: s.array(
 		s.object({ host: s.string(), probe: s.nullable(s.unknown), error: s.optional(s.nullable(s.string())) }),

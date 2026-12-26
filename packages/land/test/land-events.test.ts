@@ -177,6 +177,26 @@ test("landings the server has not taken stay with the caller, each posted until 
 	expect(posts.map(({ number }) => number)).toEqual([1, 2, 2]);
 });
 
+test("a permanently refused landing is settled and warned once", async () => {
+	const warnings: string[] = [];
+	const report = queueReporter(
+		"acme/proj",
+		async () => 7,
+		"main",
+		{ QUEST_INGEST_URL: "https://ingest.example", QUEST_INGEST_TOKEN: "host" },
+		{
+			now: () => 0,
+			warn: (line) => warnings.push(line),
+			fetch: (async () => new Response(null, { status: 422 })) as typeof fetch,
+		},
+	)!;
+	const event = report.landed(1, "a".repeat(40), "b".repeat(40));
+	expect(report.deliver([event])).toEqual([event]);
+	await settled();
+	expect(report.deliver([event])).toEqual([]);
+	expect(warnings).toEqual(["quest land: posting queue event refused permanently (HTTP 422)"]);
+});
+
 test("a misconfigured ingest server fails at startup", () => {
 	const deps = { now: () => 0, warn: () => {}, fetch };
 	expect(() => queueReporter("acme/proj", async () => 7, "main", { QUEST_INGEST_TOKEN: "host" }, deps)).toThrow(

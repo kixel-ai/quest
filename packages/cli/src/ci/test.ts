@@ -1,30 +1,43 @@
 // `quest test`: the tasks a repository's quest.toml declares, picked for a tier and a change, each through
 // `quest gate` and, for a Nix task, in the repository's dev shell, with every task whose `after` tasks passed
 // running at once, and a task whose inputs this host already saw pass taking that pass instead of running.
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
 	appendFileSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
+	readdirSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
+import { availableParallelism } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { splitJunit } from "@kixel-ai/quest-core/ci-reports";
 import { HOST, type Host } from "@kixel-ai/quest-core/doc";
+import { InputError } from "@kixel-ai/quest-core/forge";
 import {
+	commitReader,
+	handedOver,
+	loadQuestManifest,
 	MANIFEST_FILE,
 	type Manifest,
 	type ManifestTask,
-	parseQuestManifest,
+	type Platform,
+	patternPaths,
 	pickTasks,
+	planTasks,
+	platformParts,
+	type ReadFile,
 	reachedPaths,
 	redeclaredTasks,
 	shellPatterns,
+	TASK_ARCHES,
+	TASK_PLATFORMS,
 	TASK_TIERS,
+	type TaskArch,
 	type TaskTier,
 	unitMatches,
 	variableProblem,
@@ -34,14 +47,16 @@ import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { type TaskResult, type TaskUnit, taskNamesFit } from "@kixel-ai/quest-protocol/task-cache";
 import { unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
 import { GitError, git } from "../sys/git";
-import { cancelled, follow, interrupts, requested, signalGroup } from "../sys/interrupt";
-import { programCommand, questExecutable, requireProgram, which } from "../sys/program";
+import { type Canceller, cancelled, canceller, follow, interrupts, requested } from "../sys/interrupt";
+import { requireProgram, which } from "../sys/program";
 import { CANCEL_GRACE } from "../sys/supervise";
 import { gateContext } from "../telemetry/host-runs";
 import { decode, junitReport, reportProblem } from "../telemetry/reports";
 import { hostMetricsConsent } from "../telemetry/telemetry-config";
 import { changes, resolveBase } from "./changed";
 import { hostCpuFeatures } from "./cpu-features";
+import { worktree } from "./failures";
+import { COMMAND_CPUS, gate, LIGHT_MEMORY } from "./gate";
 import { bunLockBase, type JsPackage, type JsWorkspace, jsWorkspace } from "./js-workspace";
 import {
 	applyShellEnvironmentDelta,
@@ -49,6 +64,7 @@ import {
 	type CargoCrate,
 	type CargoWorkspace,
 	cachedDevShell,
+	cachedShellDelta,
 	cachedShellEnvironment,
 	cargoConfigs,
 	cargoLockReach,
@@ -60,6 +76,7 @@ import {
 	EVERY_UNIT,
 	fileKey,
 	inputFiles,
+	isTestEntry,
 	type LockReach,
 	lockReach,
 	SHELL_LIVE_PREFIXES,
@@ -100,7 +117,12 @@ export interface TestOptions {
 	tags: string[] | null;
 	/** The ref to diff against, or undefined for the one `resolveBase` finds offline. */
 	base: string | undefined;
-	os: Host[];
+	/** Keep the platforms of these operating systems, or of every one when unset. */
+	os?: Host[];
+	/** Keep the platforms of these architectures, or of every one when unset. */
+	arch?: TaskArch[];
+	/** Exactly these platforms, in place of `os` and `arch`. */
+	platforms?: Platform[];
 	/** Stop every task at the first failure. */
 	failFast: boolean;
 	/** How many milliseconds a task fail-fast stopped has before it is killed, `CANCEL_GRACE` by default. */
@@ -111,7 +133,7 @@ export interface TestOptions {
 	 */
 	phases: boolean;
 	/** Print the picked tasks as JSON instead of running them. */
-	query: boolean;
+	json: boolean;
 	/** Print the hash of each part of this task's cache key instead of running anything; stands in for `only`. */
 	explainKey?: string;
 	/** The directory to copy each task's JUnit XML and metrics into, or undefined. */
@@ -130,8 +152,8 @@ interface TestIO {
 	stderr(text: string): void;
 	env: NodeJS.ProcessEnv;
 	now(): number;
-	/** This invocation of Quest, when the CLI owns the task gate. */
-	entry?: string[];
+	/** How each task is gated, defaulting to the host's gate. */
+	gate?: typeof gate;
 	/** Fetch implementation for remote task cache requests, defaulting to global `fetch`. */
 	fetch?: typeof globalThis.fetch;
 	/** This host's CPU instruction-set features, defaulting to what the host reports. */
@@ -146,30 +168,83 @@ export function nativeOs(platform: NodeJS.Platform = process.platform): Host {
 	throw new Error(`quest test supports linux, macos, and windows, not ${platform}`);
 }
 
-/**
- * A file at a repository's root as the checks read it, from a working tree or a commit alike: its text, a symlink,
- * or null when there is none.
- */
-export type RootFile = { kind: "file"; text: string } | { kind: "link" } | null;
+/** The architecture `arch` names, as a manifest's `arch` writes it. */
+export function nativeArch(arch: string = process.arch): "aarch64" | "x86_64" {
+	if (arch === "arm64") return "aarch64";
+	if (arch === "x64") return "x86_64";
+	throw new Error(`quest test supports x86_64 and aarch64, not ${arch}`);
+}
 
-/** How to read a file at the root of the working tree at `top`, without following a symlink. */
-export function workingTree(top: string): (path: string) => RootFile {
+/** A host as {@link targetPlatforms} reads it. */
+interface TargetHost {
+	platform: NodeJS.Platform;
+	arch: string;
+	env: NodeJS.ProcessEnv;
+}
+
+/**
+ * The platforms `options` names, or this host's when it names none. A run gets exactly one, which this host must
+ * execute: its own, or `linux/armv7` on 64-bit Arm Linux whose CPU and kernel run AArch32 programs. A query gets any.
+ */
+export function targetPlatforms(
+	{ os, arch, platforms, json }: Pick<TestOptions, "os" | "arch" | "platforms" | "json">,
+	host: TargetHost,
+): Platform[] {
+	const native = () => {
+		const name = `${nativeOs(host.platform)}/${nativeArch(host.arch)}`;
+		const found = TASK_PLATFORMS.find((each) => each === name);
+		if (found === undefined) throw new Error(`quest test does not support ${name}`);
+		return found;
+	};
+	if (platforms === undefined && os === undefined && arch === undefined) return [native()];
+	const named =
+		platforms ??
+		TASK_PLATFORMS.filter((each) => {
+			const [system, cpu] = platformParts(each);
+			return (os?.includes(system) ?? true) && (arch?.includes(cpu) ?? true);
+		});
+	if (named.length === 0) throw new InputError(`no supported platform is ${os!.join(" or ")} on ${arch!.join(" or ")}`);
+	if (json) return [...new Set(named)];
+	const here = native();
+	// An operating system or architecture alone names this host when it is this host's.
+	const [system, cpu] = platformParts(here);
+	const foreign = platforms?.filter((each) => each !== here) ?? [
+		...(os ?? []).filter((each) => each !== system),
+		...(arch ?? []).filter((each) => each !== cpu),
+	];
+	if (foreign.length === 0) return [here];
+	if (here === "linux/aarch64" && named.every((each) => each === "linux/armv7")) {
+		const setarch = requireProgram("setarch", host.env);
+		const probe = spawnSync(setarch, ["linux32", "true"], { env: host.env, encoding: "utf8" });
+		if (probe.error) throw probe.error;
+		if (probe.status !== 0)
+			throw new Error(`this host cannot execute linux/armv7: \`setarch linux32 true\` failed: ${probe.stderr.trim()}`);
+		return ["linux/armv7"];
+	}
+	throw new InputError(
+		`quest test executes only this host's (${here}) tasks, not ${foreign.map((each) => `${each}'s`).join(" or ")}; --json lists any platform's`,
+	);
+}
+
+/** How to read a file of the working tree at `top` by its path from there, without following a symlink. */
+export function workingTree(top: string): ReadFile {
 	return (path) => {
-		const file = join(top, path);
-		const stat = lstatSync(file, { throwIfNoEntry: false });
-		if (stat === undefined) return null;
-		if (stat.isSymbolicLink()) return { kind: "link" };
+		let file = top;
+		const parts = path.split("/");
+		for (const [index, part] of parts.entries()) {
+			file = join(file, part);
+			const stat = lstatSync(file, { throwIfNoEntry: false });
+			if (stat === undefined) return null;
+			if (index < parts.length - 1 ? !stat.isDirectory() : !stat.isFile()) return { kind: "link" };
+		}
 		return { kind: "file", text: readFileSync(file, "utf8") };
 	};
 }
 
-/** The manifest `read` finds, and every problem with it; a symlinked one, which a commit holds only as its target's path, is one. */
-function parseRoot(read: (path: string) => RootFile): { manifest: Manifest | null; problems: string[] } | null {
-	const file = read(MANIFEST_FILE);
-	if (file === null) return null;
-	if (file.kind === "link")
-		return { manifest: null, problems: [`${MANIFEST_FILE}: must be a regular file, not a symlink`] };
-	const parsed = parseQuestManifest(file.text);
+/** The manifest `read` finds, and every problem with it, or null when there is none. */
+function parseRoot(read: ReadFile): { manifest: Manifest | null; problems: string[] } | null {
+	if (read(MANIFEST_FILE) === null) return null;
+	const parsed = loadQuestManifest(read);
 	return parsed.ok ? { manifest: parsed.manifest, problems: [] } : { manifest: null, problems: parsed.problems };
 }
 
@@ -192,7 +267,7 @@ function readManifest(top: string): Manifest {
  * Why `tasks` cannot run with the root flake.nix `read` finds: Nix tasks need one, as a regular file, since a commit
  * holds a symlink only as its target's path and a dangling one is no flake.
  */
-function flakeProblem(read: (path: string) => RootFile, tasks: ManifestTask[]): string | null {
+function flakeProblem(read: ReadFile, tasks: ManifestTask[]): string | null {
 	const nix = tasks.filter((task) => task.nix).map((task) => task.name);
 	if (nix.length === 0) return null;
 	const flake = read("flake.nix");
@@ -372,11 +447,11 @@ function cacheProblem(flake: string, feature: string): string | null {
 }
 
 /**
- * What `quest check` and `quest merge` report about a repository's quest.toml, if it has one, read with `read`. Only
+ * What `quest check` and `quest pr land` report about a repository's quest.toml, if it has one, read with `read`. Only
  * the features it declares need anything of Nix: a Nix command, `[repo] shell`, or `[repo] cache` a regular root
  * flake.nix, and `[repo] cache`, or `[repo] task_cache` beside any of those, one substituting from Kixel Quest's cache.
  */
-export function manifestProblems(read: (path: string) => RootFile): string[] {
+export function manifestProblems(read: ReadFile): string[] {
 	const parsed = parseRoot(read);
 	if (parsed === null) return [];
 	if (parsed.manifest === null) return parsed.problems;
@@ -459,10 +534,56 @@ function variables(
 		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
+/** The variables of a shell's derivation that list the packages it holds, whose setup hooks and tools it loads. */
+const SHELL_PACKAGES = new Set(
+	["buildInputs", "nativeBuildInputs"]
+		.flatMap((name) => [name, `propagated${name[0]!.toUpperCase()}${name.slice(1)}`])
+		.concat(
+			["BuildBuild", "BuildTarget", "HostHost", "TargetTarget"].flatMap((pair) => [
+				`deps${pair}`,
+				`deps${pair}Propagated`,
+			]),
+		),
+);
+
+const words = (text = "") => text.split(/\s+/).filter(Boolean);
+
 /**
- * Whether `env` is a dev shell entered for the repository at `top` with its toolchain: one holding every variable of
- * that shell's derivation, `drv` if already evaluated, so `nix develop ../other` run here claims no checkout. Without
- * Nix, no other flake's shell can have been entered, and the marker alone names host tools, as the `justfile` sets it.
+ * Whether `env` holds the shell whose derivation exports `exported`: each variable as it is, except that it may list
+ * further packages, and run further commands in its hook, as a default shell does that gathers each task's. Then every
+ * tool of the shell's own packages must still be the one the entered shell's packages put first on `PATH`.
+ */
+function holdsShell(env: NodeJS.ProcessEnv, exported: Record<string, string>): boolean {
+	const names = Object.keys(exported);
+	if (names.every((name) => env[name] === exported[name])) return true;
+	const held = names.every((name) => {
+		const [has, wants] = [env[name], exported[name]!];
+		if (has === wants) return true;
+		if (has === undefined) return false;
+		if (SHELL_PACKAGES.has(name)) return words(wants).every((path) => words(has).includes(path));
+		return name === "shellHook" && has.includes(wants);
+	});
+	if (!held) return false;
+	const packages = (from: NodeJS.ProcessEnv) => [...SHELL_PACKAGES].flatMap((name) => words(from[name]));
+	const bins = new Set(packages(env).map((path) => join(path, "bin")));
+	const searched = (env.PATH ?? "").split(delimiter).filter((dir) => bins.has(dir));
+	return packages(exported).every((path) => {
+		const bin = join(path, "bin");
+		return (
+			!existsSync(bin) ||
+			readdirSync(bin).every((tool) => {
+				const first = searched.find((dir) => existsSync(join(dir, tool)));
+				return first !== undefined && realpathSync(join(first, tool)) === realpathSync(join(bin, tool));
+			})
+		);
+	});
+}
+
+/**
+ * Whether `env` is a dev shell entered for the repository at `top` with its toolchain: one holding every variable and
+ * package of that shell's derivation, `drv` if already evaluated, so `nix develop ../other` run here claims no checkout.
+ * Without Nix, no other flake's shell can have been entered, and the marker alone names host tools, as the `justfile`
+ * sets it.
  */
 export function inDevShell(
 	env: NodeJS.ProcessEnv,
@@ -478,8 +599,7 @@ export function inDevShell(
 	}
 	const nix = which("nix", env);
 	if (nix === undefined) return true;
-	const exported = shellVariables(nix, drv ?? devShell({ nix, top, name, env }), env);
-	return Object.entries(exported).every(([name, value]) => env[name] === value);
+	return holdsShell(env, shellVariables(nix, drv ?? devShell({ nix, top, name, env }), env));
 }
 
 /** Everything a cache group's digest names, in the order it is hashed; a part left undefined stays out of the digest. */
@@ -506,6 +626,7 @@ function uncachedTask(task: ManifestTask, tasks: ManifestTask[]): string {
 	if (task.tier === "weekly") return "it is a weekly test, which is never cached";
 	if (task.tier === "nightly") return "it is a nightly test that does not set cache = true";
 	if (task.metrics !== null) return "it declares metrics and does not set cache = true";
+	if (task.outputs.length > 0) return "it declares outputs, which a reused pass would not write";
 	const later = tasks.find((each) => each.after.includes(task.name));
 	if (later !== undefined) return `${later.name} runs after it and it does not set cache = true`;
 	return "it sets cache = false";
@@ -526,12 +647,19 @@ function explainKey(name: string, key: { digest: string; material: KeyMaterial }
 	return lines.map((line) => `${name} ${line.join(" ")}\n`).join("");
 }
 
-/** What `quest test --query` prints: a GitHub Actions matrix with an entry per picked task and operating system. */
-export const queryOutput = s.object({
+/** What `quest test --json` prints: a GitHub Actions matrix with an entry per picked task and platform. */
+export const testOutput = s.object({
 	include: s.array(
 		s.object({
 			task: s.string(),
 			os: s.enum(HOST),
+			arch: s.enum(TASK_ARCHES),
+			/** `<os>/<arch>`. */
+			platform: s.enum(TASK_PLATFORMS),
+			/** Whether that is `[repo] primary`. */
+			primary: s.boolean,
+			/** Whether the task names its platforms itself, rather than taking the default a portable one does. */
+			scoped: s.boolean,
 			/** Null for a setup step. */
 			tier: s.nullable(s.enum(TASK_TIERS)),
 			tags: s.array(s.string()),
@@ -539,30 +667,32 @@ export const queryOutput = s.object({
 			nix: s.boolean,
 			capabilities: s.array(s.string()),
 			caches: s.array(s.string()),
+			/** What it hands to the tasks after it, which may run on another platform. */
+			outputs: s.array(s.string()),
 		}),
 	),
 });
 
-/** Run, or with `query` or `explainKey` print about, the tasks `options` picks, returning the exit status. */
+/** Whether anything under `top` matches `output`, a path pattern. */
+function present(top: string, output: string): boolean {
+	if (!/[*?]/.test(output)) return existsSync(join(top, output));
+	const found = new Bun.Glob(output.replace(/\/$/, "")).scanSync({ cwd: top, dot: true, onlyFiles: false });
+	return found.next().done !== true;
+}
+
+/** Run, or with `json` or `explainKey` print about, the tasks `options` picks, returning the exit status. */
 export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const explained = options.explainKey;
 	if (explained !== undefined) options = { ...options, only: [explained] };
-	if (!options.query) {
-		const host = nativeOs();
-		const foreign = options.os.filter((os) => os !== host);
-		if (foreign.length > 0)
-			throw new Error(
-				`quest test executes only this host's (${host}) tasks, not ${foreign.map((os) => `${os}'s`).join(" or ")}; --query lists any operating system's`,
-			);
-	}
+	const targets = targetPlatforms(options, { platform: process.platform, arch: process.arch, env: io.env });
 	const top = git(options.root, ["rev-parse", "--show-toplevel"]);
 	const manifest = readManifest(top);
 	for (const [name, scoped] of options.environment ?? []) {
 		const task = manifest.tasks.find((each) => each.name === name);
-		if (task === undefined) throw new Error(`--env ${name}: ${MANIFEST_FILE} declares no such test or setup step`);
+		if (task === undefined) throw new InputError(`--env ${name}: ${MANIFEST_FILE} declares no such test or setup step`);
 		for (const variable of scoped.keys()) {
 			const problem = variableProblem(task, variable);
-			if (problem !== null) throw new Error(`--env ${name}:${variable}: ${problem}`);
+			if (problem !== null) throw new InputError(`--env ${name}:${variable}: ${problem}`);
 		}
 	}
 	let base: string | null = null;
@@ -582,21 +712,41 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		}
 	};
 	// An invalid base manifest, like a missing one, leaves nothing to compare declarations with.
-	const baseText = changed?.includes(MANIFEST_FILE) ? atBase(MANIFEST_FILE) : null;
-	const baseParsed = baseText === null ? null : parseQuestManifest(baseText);
-	const baseManifest = baseParsed?.ok ? baseParsed.manifest : null;
-	const pick = (os: Host[], only: string[] | null) =>
-		pickTasks(manifest, {
-			tier: options.tier,
-			only,
-			skip: options.skip,
-			tags: options.tags,
-			changed,
-			base: baseManifest,
-			os,
+	const baseManifest = changed?.includes(MANIFEST_FILE)
+		? (parseRoot(commitReader((args) => git(top, args), base!))?.manifest ?? null)
+		: null;
+	const selection = {
+		tier: options.tier,
+		only: options.only,
+		skip: options.skip,
+		tags: options.tags,
+		changed,
+		base: baseManifest,
+	};
+	if (options.json) {
+		const include = planTasks(manifest, selection, targets).map(({ task, platform }) => {
+			const [os, arch] = platformParts(platform);
+			return {
+				task: task.name,
+				os,
+				arch,
+				platform,
+				primary: manifest.repo.primary === platform,
+				scoped: task.scoped,
+				tier: task.tier,
+				tags: task.tags,
+				after: task.after,
+				nix: task.nix,
+				capabilities: task.capabilities,
+				caches: task.caches,
+				outputs: task.outputs,
+			};
 		});
-	// Checks --only against every requested operating system at once.
-	const picked = pick(options.os, options.only);
+		io.stdout(`${JSON.stringify({ include } satisfies Infer<typeof testOutput>)}\n`);
+		return 0;
+	}
+	const target = targets[0]!;
+	const picked = pickTasks(manifest, { ...selection, platform: target });
 	// Set only now, since a variable given for this run is no change to the task's declaration.
 	const tasks = picked.map((task): ManifestTask => {
 		const scoped = options.environment?.get(task.name);
@@ -606,12 +756,13 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	});
 	const prerequisites = new Set(tasks.flatMap((task) => task.after));
 	if (options.units !== undefined) {
-		if (tasks.length === 0) throw new Error("explicit units need a workspace task");
+		if (tasks.length === 0) throw new InputError("explicit units need a workspace task");
 		for (const task of tasks) {
 			if (prerequisites.has(task.name)) {
 				if (options.only?.includes(task.name))
-					throw new Error(`cannot select units of ${task.name}: another requested task needs it in full`);
-			} else if (task.workspace === null) throw new Error(`cannot select units of ${task.name}: it has no workspace`);
+					throw new InputError(`cannot select units of ${task.name}: another requested task needs it in full`);
+			} else if (task.workspace === null)
+				throw new InputError(`cannot select units of ${task.name}: it has no workspace`);
 		}
 		if (options.units.size === 0) {
 			io.stderr("quest: no unit to run\n");
@@ -619,31 +770,13 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		}
 	}
 	for (const name of options.taskUnits?.keys() ?? []) {
-		const refuse = (why: string) => new Error(`cannot select units of ${name}: ${why}`);
+		const refuse = (why: string) => new InputError(`cannot select units of ${name}: ${why}`);
 		if (!manifest.tasks.some((task) => task.name === name))
 			throw refuse(`${MANIFEST_FILE} declares no test or setup step of that name`);
 		const task = tasks.find((each) => each.name === name);
 		if (task === undefined) throw refuse("this run does not select it; name it with --only");
 		if (task.workspace === null) throw refuse("it has no workspace");
 		if (prerequisites.has(name)) throw refuse("another selected task needs it in full");
-	}
-	if (options.query) {
-		// Each operating system picks its own tasks, and what they run after.
-		const include = options.os.flatMap((os) => {
-			const here = (name: string) => manifest.tasks.some((task) => task.name === name && task.os.includes(os));
-			return pick([os], options.only?.filter(here) ?? null).map((task) => ({
-				task: task.name,
-				os,
-				tier: task.tier,
-				tags: task.tags,
-				after: task.after,
-				nix: task.nix,
-				capabilities: task.capabilities,
-				caches: task.caches,
-			}));
-		});
-		io.stdout(`${JSON.stringify({ include } satisfies Infer<typeof queryOutput>)}\n`);
-		return 0;
 	}
 	// An opted-in host's gate log names each run's task and context.
 	const attributed = hostMetricsConsent(io.env) !== undefined;
@@ -657,6 +790,22 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// Every program is found before any task starts, so a missing one fails the run rather than one task.
 	const problem = flakeProblem(workingTree(top), tasks);
 	if (problem !== null) throw new Error(problem);
+	// What another platform's host hands over must already be here, except to explain a key, which runs nothing.
+	const missing = new Set(
+		explained !== undefined
+			? []
+			: tasks.flatMap((task) =>
+					handedOver(manifest, task, target).flatMap((producer) =>
+						producer.outputs
+							.filter((output) => !present(top, output))
+							.map(
+								(output) =>
+									`${task.name} runs after ${producer.name}, which runs only on ${producer.platforms.join(", ")}: copy its output ${output} here from there first`,
+							),
+					),
+				),
+	);
+	if (missing.size > 0) throw new Error([...missing].join("\n"));
 	const local = options.cache && options.localCache !== false;
 	const remote = options.cache && options.remoteCache !== false && manifest.repo.taskCache !== null;
 	const caching = explained !== undefined || ((local || remote) && tasks.some((task) => task.cache));
@@ -684,9 +833,11 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const useCache = local && manifest.repo.shellEnvCache && io.env.QUEST_NO_SHELL_ENV_CACHE !== "1";
 	const keyedVariables = (env: NodeJS.ProcessEnv) => variables(env, KEYED_VARIABLES, KEYED_PREFIXES, CARRIED_VARIABLES);
 	const overrides = Object.fromEntries(keyedVariables(taskEnv));
+	const shellDrv = (name: string) =>
+		cachedDevShell({ nix: nixProgram(), top, name, env: taskEnv, patterns: shellPatterns(manifest.repo), useCache });
 	const captureShell = async (name: string) => {
 		const target = { nix: nixProgram(), top, name };
-		const drv = await cachedDevShell({ ...target, env: taskEnv, patterns: shellPatterns(manifest.repo), useCache });
+		const drv = await shellDrv(name);
 		const { keyed, delta } = await cachedShellEnvironment({
 			...target,
 			drvPath: drv,
@@ -697,25 +848,35 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		const env = { ...shimFirst(keyed), ...overrides };
 		return { drv, env, variables: keyedVariables(env), delta, bash: requireProgram("bash", env) };
 	};
-	const shellNames = [
-		...new Set(
-			tasks.flatMap((task) =>
-				task.nix && fingerprint.has(task.name) && task.devShell !== null ? [task.devShell] : [],
-			),
-		),
+	const shellNames = (wanted: (task: ManifestTask) => boolean) => [
+		...new Set(tasks.flatMap((task) => (task.nix && task.devShell !== null && wanted(task) ? [task.devShell] : []))),
 	];
-	const capturedShells = await Promise.all(shellNames.map(async (name) => [name, await captureShell(name)] as const));
+	const capturedShells = await Promise.all(
+		shellNames((task) => fingerprint.has(task.name)).map(async (name) => [name, await captureShell(name)] as const),
+	);
 	const shells = new Map<string, Awaited<ReturnType<typeof captureShell>>>(capturedShells);
-	// An entered shell may match only one of the selected toolchains.
+	// An entered shell may hold only some of the selected toolchains.
 	const entered = new Map<string, boolean>();
-	const direct = (name: string) => {
-		if (!entered.has(name)) entered.set(name, inDevShell(taskEnv, top, { name, drv: shells.get(name)?.drv }));
+	const direct = (name: string, drv = shells.get(name)?.drv) => {
+		if (!entered.has(name)) entered.set(name, inDevShell(taskEnv, top, { name, drv }));
 		return entered.get(name)!;
 	};
-	// Task gates run this Quest, not another on PATH, such as a dev shell's pinned one. Windows finds only a `quest.exe`
-	// on PATH, never the shim a run from source puts there.
-	const [gateExe, ...gatePrefix] =
-		io.entry === undefined ? [requireProgram("quest", io.env)] : questExecutable(io.entry);
+	// A shell no digest names has only uncached tasks, which still enter it from the disk's capture.
+	const deltas = new Map([...shells].map(([name, { delta }]) => [name, delta]));
+	if (useCache && explained === undefined && which("nix", taskEnv) !== undefined)
+		await Promise.all(
+			shellNames((task) => !shells.has(task.devShell!)).map(async (name) => {
+				try {
+					const drvPath = await shellDrv(name);
+					if (direct(name, drvPath)) return;
+					deltas.set(name, await cachedShellDelta({ nix: nixProgram(), top, name, drvPath, env: io.env }));
+				} catch (error) {
+					io.stderr(
+						`quest: could not cache ${name}'s shell environment, using nix develop: ${error instanceof Error ? error.message : String(error)}\n`,
+					);
+				}
+			}),
+		);
 	const bash = requireProgram("bash", io.env);
 	// `nix develop` puts the dev shell's tools first on PATH, so mbx's Cargo shim goes back in front there too.
 	const inShell = (name: string, argv: string[]): string[] => [
@@ -778,7 +939,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// A task also takes every crate when another task runs after it, which needs all its work, or when a change reached
 	// it through its declaration, through the dev shell, whose tools build every crate, or through a task it runs after,
 	// such as generated code no crate's files hold.
-	const reached = changed === null ? null : reachedPaths(manifest.tasks, changed, shellPatterns(manifest.repo));
+	const paths = changed === null ? null : patternPaths(manifest, changed);
+	const reached = paths === null ? null : reachedPaths(manifest.tasks, paths, shellPatterns(manifest.repo));
 	const reachedWhole = (task: ManifestTask) =>
 		redeclared === null ||
 		redeclared.has(task.name) ||
@@ -815,13 +977,14 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		if (explicit !== undefined) {
 			for (const name of explicit)
 				if (!members.some((member) => member.name === name))
-					throw new Error(`--unit ${name}: unknown or excluded unit of ${task.name}`);
+					throw new InputError(`--unit ${name}: unknown or excluded unit of ${task.name}`);
 			// Keep workspace order, since a Cargo selection has one batch key whatever order the caller used.
 			selected = members.filter((member) => explicit.has(member.name));
-		} else if (!prerequisites.has(task.name) && !reachedWhole(task)) {
+		} else if (!prerequisites.has(task.name) && task.outputs.length === 0 && !reachedWhole(task)) {
+			// A task with outputs may supply another host's run, which needs all its work.
 			const lock = lockFor(task, members);
 			selected = members.filter((member) =>
-				unitSelected(task, manifest.repo.invalidateAll, workspaceUnit(task, member), changed!, lock),
+				unitSelected(task, manifest.repo.invalidateAll, workspaceUnit(task, member), paths!, lock),
 			);
 		}
 		if (selected.length < members.length) {
@@ -899,6 +1062,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				};
 			// Nothing pins the host's tools, which is also why the manifest refuses `cache` on such a task.
 			if (!task.nix) return { uncached: WITHOUT_NIX };
+			const [foreign] = handedOver(manifest, task, target);
+			if (foreign !== undefined)
+				return { uncached: `it reads what ${foreign.name} wrote on another platform, which no digest names` };
 			// Cargo reads its configuration from the Cargo home the task runs with: the keyed environment's, then its
 			// pass list's, then its environment table's.
 			const shell = shells.get(task.devShell)!;
@@ -925,7 +1091,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			const material: KeyMaterial = {
 				// The Cargo batch key supersedes the per-crate key without invalidating other task caches.
 				version: isCargo ? 8 : 7,
-				system: `${process.arch}-${process.platform}`,
+				// A pass of the 64-bit host's own never stands in for one of the 32-bit platform it also runs.
+				system: target === "linux/armv7" ? "armv7-linux" : `${process.arch}-${process.platform}`,
 				// Undefined, which JSON leaves out, keeps the keys of tasks that do not opt in.
 				cpu: task.cpuFeatures ? cpuFeatures : undefined,
 				shell: shell.drv,
@@ -1052,7 +1219,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		if (omitSetup(unit)) continue;
 		const { devShell, environment } = unit.task;
 		if (!keyed.has(unit) && devShell !== null && !unkeyed.has(devShell)) {
-			const delta = shells.get(devShell)?.delta;
+			const delta = deltas.get(devShell);
 			if (direct(devShell)) unkeyed.set(devShell, { env: callers, bash });
 			else if (delta) {
 				const env = shimFirst(applyShellEnvironmentDelta(unshimmed(callers), delta, top));
@@ -1076,16 +1243,14 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			mkdirSync(report);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-			throw new Error(`--report ${options.report} already exists; name a new directory`);
+			throw new InputError(`--report ${options.report} already exists; name a new directory`);
 		}
 	}
 	// Each unit's environment: the caller's, or for a keyed unit only the variables its digest names or that carry
 	// no result, so a flag such as RUSTFLAGS never reaches a task whose pass is replayed without it.
-	const quest: NodeJS.ProcessEnv = { QUEST_TIER: options.tier };
+	const quest: NodeJS.ProcessEnv = { QUEST_TIER: options.tier, QUEST_PLATFORM: target };
 	if (attributed) quest.QUEST_GATE_CONTEXT = gateContext(io.env);
 	if (base !== null) quest.QUEST_BASE = base;
-	// Each task's gate leads a group of its own, so it hears a signal once, from this run, whoever sent it.
-	const detached = process.platform !== "win32";
 	// A batch runs keyed when any of its units is, so every pass it records ran in the environment its digest names.
 	const runtimeOf = (batch: Unit[]): Runtime => {
 		const { task } = batch[0]!;
@@ -1127,7 +1292,14 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	};
 
 	const outcomes = new Map<Unit, Outcome>();
-	const running = new Map<Unit, ChildProcess>();
+	const running = new Map<Unit, Canceller>();
+	/** Batches ready to run. One at a time asks the host for room, so none reserves memory for those behind it. */
+	const ready: Batch[] = [];
+	let asking = false;
+	/** Batches whose command runs now. */
+	const admitted = new Set<Batch>();
+	// A run inside another's task, or under a caller's own limit, divides what it was given.
+	const workers = workerLimit(io.env);
 	/** How each unit that passed or ran got its outcome, for the summary: a cached pass, or its run's seconds. */
 	const results = new Map<Unit, "hit" | string>();
 	/** Each malformed report, by unit, which fails the run once its tasks finish. */
@@ -1144,11 +1316,11 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	let stopping = false;
 	const cancel = interrupts();
 	let failFastKill: ReturnType<typeof setTimeout> | undefined;
-	/** Signal each task's gate, which passes a first signal on to its command and stops everything on a second. */
-	const signalAll = (signal: NodeJS.Signals) => {
-		for (const child of new Set(running.values())) {
-			if (!detached || child.pid === undefined) child.kill(signal);
-			else signalGroup(child.pid, signal);
+	/** Pass a first signal on to each task's command, and stop everything it started on a second. */
+	const signalAll = (signal: NodeJS.Signals | symbol) => {
+		for (const each of new Set(running.values())) {
+			if (each.signal.aborted) each.force();
+			else each.stop(signal);
 		}
 	};
 	const unfollow = follow(
@@ -1160,7 +1332,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		() => signalAll(requested(cancel.signal)),
 	);
 	try {
-		await new Promise<void>((done) => {
+		await new Promise<void>((done, fail) => {
 			const schedule = () => {
 				for (const unit of scheduled) {
 					if (outcomes.has(unit) || running.has(unit)) continue;
@@ -1197,6 +1369,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						else if (misses.length > 0) start(misses);
 					}
 				}
+				ask();
 				if (running.size === 0) done();
 			};
 			/** Record how `unit` ended, which `schedule` then acts on. */
@@ -1205,7 +1378,14 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				io.stderr(`quest: ${unit.name} ${outcome}${line}\n`);
 				if (outcome === "failed" && options.failFast && !stopping) {
 					stopping = true;
-					signalAll("SIGTERM");
+					for (const queued of ready.splice(0)) {
+						for (const each of queued.units) {
+							running.delete(each);
+							if (!outcomes.has(each)) outcomes.set(each, "cancelled");
+							results.set(each, "0.0s");
+						}
+					}
+					signalAll(Symbol("fail-fast"));
 					failFastKill = setTimeout(() => signalAll("SIGTERM"), options.grace ?? CANCEL_GRACE);
 				}
 			};
@@ -1331,141 +1511,176 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				}
 				return null;
 			};
-			/** Run `batch`, one task's units, as one process: a whole task, or a workspace task's misses. */
-			const start = (batch: Unit[]) => {
-				const first = batch[0]!;
+			/** Queue `units`, one task's, to run as one process: a whole task, or a workspace task's misses. */
+			const start = (units: Unit[]) => {
+				const first = units[0]!;
 				const { task } = first;
-				const outputs = declared(task);
-				const workspaceTask = task.workspace !== null;
-				if (!workspaceTask)
+				if (task.workspace === null)
 					try {
-						for (const { path } of outputs) rmSync(join(top, path), { force: true });
+						for (const { path } of declared(task)) rmSync(join(top, path), { force: true });
 					} catch (error) {
 						finish(first, "failed", `: cannot remove an earlier report: ${(error as Error).message}`);
 						return;
 					}
-				const started = io.now();
+				const cancel = canceller();
+				for (const unit of units) running.set(unit, cancel);
+				const files = task.workspace === "js" ? testFiles(units, listed!) : null;
+				const quick = isLight(task) || (files !== null && files <= SMALL_SUITE && !task.caches.includes("mbx"));
+				ready.push({ units, cancel, weight: files ?? COMMAND_CPUS, quick });
+				// Then the largest suites, which the run ends up waiting for.
+				ready.sort((a, b) => Number(b.quick) - Number(a.quick) || (a.quick ? 0 : b.weight - a.weight));
+			};
+			/** Have the next ready batch ask the host for room, unless one still does. */
+			const ask = () => {
+				if (asking) return;
+				const next = ready.shift();
+				if (next === undefined) return;
+				asking = true;
+				run(next).catch(fail);
+			};
+			/** The next batch's turn, once this one was admitted or gave up. */
+			const asked = () => {
+				asking = false;
+				ask();
+			};
+			/** Gate `queued` in this process, then record how it ended. */
+			const run = async (queued: Batch): Promise<void> => {
+				const { units: batch, cancel } = queued;
+				const first = batch[0]!;
+				const { task } = first;
+				const outputs = declared(task);
+				const workspaceTask = task.workspace !== null;
 				const runtime = runtimeOf(batch);
-				const argv = programCommand(gateExe!, [...gatePrefix, "gate", ...command(batch, runtime)], io.env);
 				const label = workspaceTask
 					? `${task.name} (${batch.map((unit) => unit.member!.name).join(", ")})`
 					: first.name;
-				io.stderr(`quest: ${label} started\n`);
-				const child = spawn(argv.file, argv.args, {
-					cwd: top,
-					env: envOf(batch, runtime),
-					stdio: ["ignore", "pipe", "pipe"],
-					detached,
-					windowsVerbatimArguments: argv.windowsVerbatimArguments,
-				});
-				for (const unit of batch) running.set(unit, child);
 				const prefix = `${(workspaceTask ? task.name : first.name).padEnd(width)} | `;
-				const lines = [prefixed(prefix, child.stdout!, io.stdout), prefixed(prefix, child.stderr!, io.stderr)];
-				let failure: string | null = null;
-				child.on("error", (error) => {
-					failure = error.message;
+				const flushes: (() => void)[] = [];
+				let started: number | undefined;
+				const code = await (io.gate ?? gate)(command(batch, runtime), {
+					memory: queued.quick ? LIGHT_MEMORY : undefined,
+					run: {
+						cwd: top,
+						env: envOf(batch, runtime),
+						cancel,
+						tree: () => worktree(top),
+						say: (text) => io.stderr(`${prefix}${text}\n`),
+						output: (stdout, stderr) =>
+							flushes.push(prefixed(prefix, stdout, io.stdout), prefixed(prefix, stderr, io.stderr)),
+						admitted: () => {
+							started = io.now();
+							io.stderr(`quest: ${label} started\n`);
+							admitted.add(queued);
+							const share = workerShare(workers, queued, [...admitted, ...ready]);
+							asked();
+							return { QUEST_WORKERS: String(share) };
+						},
+					},
+				}).catch((error: unknown) => {
+					io.stderr(`${prefix}quest: ${error instanceof Error ? error.message : String(error)}\n`);
+					return 1;
 				});
-				child.on("close", (code, signal) => {
-					for (const flush of lines) flush();
-					for (const unit of batch) running.delete(unit);
-					const seconds = (io.now() - started) / 1000;
-					for (const unit of batch) results.set(unit, `${seconds.toFixed(1)}s`);
-					const status = failure ?? (code === 0 ? null : `exit ${code ?? signal}`);
-					let problems: string[];
-					let malformed: string[] = [];
-					/** Each unit's reports: the task's own, or for a workspace task, the share of the batch's that names it. */
-					let reports = new Map<Unit, TaskResult["reports"]>();
-					try {
-						const collected = collect(top, outputs, status === null, workspaceTask ? null : reportDir(report, first));
-						({ problems, refused: malformed } = collected);
-						if (!workspaceTask)
-							reports.set(
-								first,
-								collected.valid.map(({ name, bytes }) => ({ name, base64: bytes.toString("base64") })),
-							);
-						// A failed run's report goes to --report too, so its failed tests reach Kixel Quest.
-						else if (
-							malformed.length === 0 &&
-							((status === null && problems.length === 0) || collected.valid.some((each) => each.name === "junit.xml"))
-						) {
-							const attributed = attribute(batch, collected.valid, js?.packages ?? []);
-							if ("problem" in attributed) problems.push(attributed.problem);
-							else {
-								reports = attributed.units;
-								for (const [unit, each] of reports) {
-									const destination = reportDir(report, unit);
-									if (destination === null) continue;
-									mkdirSync(destination, { recursive: true });
-									for (const { name, base64 } of each)
-										writeFileSync(join(destination, name), Buffer.from(base64, "base64"));
-								}
-								if (report !== null && attributed.batch !== null) {
-									const destination = join(report, task.name);
-									mkdirSync(destination, { recursive: true });
-									writeFileSync(join(destination, "junit.xml"), attributed.batch);
-								}
+				for (const flush of flushes) flush();
+				for (const unit of batch) running.delete(unit);
+				admitted.delete(queued);
+				if (started === undefined) asked();
+				const seconds = started === undefined ? 0 : (io.now() - started) / 1000;
+				for (const unit of batch) results.set(unit, `${seconds.toFixed(1)}s`);
+				const status = code === 0 ? null : `exit ${code}`;
+				let problems: string[];
+				let malformed: string[] = [];
+				/** Each unit's reports: the task's own, or for a workspace task, the share of the batch's that names it. */
+				let reports = new Map<Unit, TaskResult["reports"]>();
+				try {
+					const collected = collect(top, outputs, status === null, workspaceTask ? null : reportDir(report, first));
+					({ problems, refused: malformed } = collected);
+					if (!workspaceTask)
+						reports.set(
+							first,
+							collected.valid.map(({ name, bytes }) => ({ name, base64: bytes.toString("base64") })),
+						);
+					// A failed run's report goes to --report too, so its failed tests reach Kixel Quest.
+					else if (
+						malformed.length === 0 &&
+						((status === null && problems.length === 0) || collected.valid.some((each) => each.name === "junit.xml"))
+					) {
+						const attributed = attribute(batch, collected.valid, js?.packages ?? []);
+						if ("problem" in attributed) problems.push(attributed.problem);
+						else {
+							reports = attributed.units;
+							for (const [unit, each] of reports) {
+								const destination = reportDir(report, unit);
+								if (destination === null) continue;
+								mkdirSync(destination, { recursive: true });
+								for (const { name, base64 } of each)
+									writeFileSync(join(destination, name), Buffer.from(base64, "base64"));
+							}
+							if (report !== null && attributed.batch !== null) {
+								const destination = join(report, task.name);
+								mkdirSync(destination, { recursive: true });
+								writeFileSync(join(destination, "junit.xml"), attributed.batch);
 							}
 						}
-					} catch (error) {
-						problems = [`cannot collect its reports: ${(error as Error).message}`];
 					}
-					const passed = status === null && problems.length === 0;
-					// A malformed report fails the run, not the task, so the tasks after it still run.
-					for (const each of malformed) {
-						if (task.releaseGate) gateFailed = true;
-						refused.push(`${label}: ${each}`);
-						io.stderr(`quest: ${label} left out ${each}\n`);
-					}
-					if (passed) {
-						const writable = cache !== null || remoteCache?.upload !== undefined;
-						const record = (unit: Unit) => writable && task.cache && unit.digest !== null && malformed.length === 0;
-						// Read once for the whole batch: a pass counts for the inputs the digest named only while nothing
-						// changed them as the task ran, such as an edit saved meanwhile. Caught here, since a throw from
-						// this handler would end the run while other tasks still run.
-						let files: TreeFile[] | string | null = null;
-						if (batch.some(record))
-							try {
-								files = current();
-							} catch (error) {
-								files = `its inputs could not be read again: ${(error as Error).message}`;
-							}
-						const recheck = (unit: Unit, files: TreeFile[]): string | null => {
-							try {
-								return changedSince(unit, files);
-							} catch (error) {
-								return `its inputs could not be read again: ${(error as Error).message}`;
-							}
-						};
-						if (task.workspace === "cargo" && Array.isArray(files)) files = recheck(first, files);
-						for (const unit of batch) {
-							finish(unit, "passed", ` in ${seconds.toFixed(1)}s`);
-							if (!record(unit)) continue;
-							const changed = Array.isArray(files) ? recheck(unit, files) : files;
-							if (changed !== null) {
-								io.stderr(`quest: ${unit.name} is not cached, since ${changed}\n`);
-								continue;
-							}
-							// Caught at once, so a failed write fails the run once its tasks finish, not the process.
-							writes.push(
-								publishPass(unit, cacheKey(unit), {
-									task: task.name,
-									crate: unit.member?.name ?? null,
-									// A batch's run is split evenly among its units, so a task's units add up to its time.
-									seconds: seconds / batch.length,
-									reports: reports.get(unit) ?? [],
-								}).catch((error: unknown) => {
-									writeFailure ??= error;
-								}),
-							);
+				} catch (error) {
+					problems = [`cannot collect its reports: ${(error as Error).message}`];
+				}
+				const passed = status === null && problems.length === 0;
+				// A malformed report fails the run, not the task, so the tasks after it still run.
+				for (const each of malformed) {
+					if (task.releaseGate) gateFailed = true;
+					refused.push(`${label}: ${each}`);
+					io.stderr(`quest: ${label} left out ${each}\n`);
+				}
+				if (passed) {
+					const writable = cache !== null || remoteCache?.upload !== undefined;
+					const record = (unit: Unit) => writable && task.cache && unit.digest !== null && malformed.length === 0;
+					// Read once for the whole batch: a pass counts for the inputs the digest named only while nothing
+					// changed them as the task ran, such as an edit saved meanwhile. Caught here, since a throw from
+					// this handler would end the run while other tasks still run.
+					let files: TreeFile[] | string | null = null;
+					if (batch.some(record))
+						try {
+							files = current();
+						} catch (error) {
+							files = `its inputs could not be read again: ${(error as Error).message}`;
 						}
-					} else {
-						const why = [...(status === null ? [] : [status]), ...problems].join("; ");
-						// Decided once, since the batch's own first failure starts --fail-fast's stop.
-						const outcome = stopping && status !== null ? "cancelled" : "failed";
-						for (const unit of batch) finish(unit, outcome, ` in ${seconds.toFixed(1)}s: ${why}`);
+					const recheck = (unit: Unit, files: TreeFile[]): string | null => {
+						try {
+							return changedSince(unit, files);
+						} catch (error) {
+							return `its inputs could not be read again: ${(error as Error).message}`;
+						}
+					};
+					if (task.workspace === "cargo" && Array.isArray(files)) files = recheck(first, files);
+					for (const unit of batch) {
+						finish(unit, "passed", ` in ${seconds.toFixed(1)}s`);
+						if (!record(unit)) continue;
+						const changed = Array.isArray(files) ? recheck(unit, files) : files;
+						if (changed !== null) {
+							io.stderr(`quest: ${unit.name} is not cached, since ${changed}\n`);
+							continue;
+						}
+						// Caught at once, so a failed write fails the run once its tasks finish, not the process.
+						writes.push(
+							publishPass(unit, cacheKey(unit), {
+								task: task.name,
+								crate: unit.member?.name ?? null,
+								// A batch's run is split evenly among its units, so a task's units add up to its time.
+								seconds: seconds / batch.length,
+								reports: reports.get(unit) ?? [],
+							}).catch((error: unknown) => {
+								writeFailure ??= error;
+							}),
+						);
 					}
-					schedule();
-				});
+				} else {
+					const why = [...(status === null ? [] : [status]), ...problems].join("; ");
+					// Decided once, since the batch's own first failure starts --fail-fast's stop.
+					const outcome = stopping && status !== null ? "cancelled" : "failed";
+					for (const unit of batch) finish(unit, outcome, ` in ${seconds.toFixed(1)}s: ${why}`);
+				}
+				schedule();
 			};
 			schedule();
 		});
@@ -1528,6 +1743,44 @@ const CHANGED = "changed";
 
 const OUTCOMES = ["passed", "failed", "cancelled", "skipped"] as const;
 type Outcome = (typeof OUTCOMES)[number];
+
+/** One task's units, run as one process, and what it takes of the run's workers. */
+interface Batch {
+	units: Unit[];
+	cancel: Canceller;
+	/** Its share of the workers beside the others': a JS package's test files, or one command's CPUs. */
+	weight: number;
+	/** Whether it goes ahead, since it ends in seconds, while the memory a longer one reserves holds others for a minute. */
+	quick: boolean;
+}
+
+/** The most test files of a suite that goes first: this repository's of 15 takes under a second. */
+const SMALL_SUITE = 16;
+
+/** Whether `task` declares itself a quick check, less a compile, which grows into a build's memory. */
+const isLight = (task: ManifestTask) =>
+	task.phase === "fast" && task.workspace !== "cargo" && !task.caches.includes("mbx");
+
+/** How many of the `listed` files are tests of the JS packages `units` name. */
+function testFiles(units: Unit[], listed: string[]): number | null {
+	const dirs = units.map((unit) => `${(unit.member as JsPackage).dir}/`);
+	const count = listed.filter((path) => isTestEntry(path) && dirs.some((dir) => path.startsWith(dir))).length;
+	return count === 0 ? null : count;
+}
+
+/** The workers this run's tasks share: what an enclosing task or the caller allows it in `QUEST_WORKERS`, or one per CPU. */
+function workerLimit(env: NodeJS.ProcessEnv): number {
+	const given = env.QUEST_WORKERS;
+	if (!given) return availableParallelism();
+	if (!/^[1-9]\d*$/.test(given)) throw new Error(`QUEST_WORKERS must be a positive integer, not ${given}`);
+	return Number(given);
+}
+
+/** The workers `own` starts with, from one to `limit`: its weighted share beside every batch in `active`. */
+export function workerShare(limit: number, own: { weight: number }, active: { weight: number }[]): number {
+	const total = active.reduce((sum, { weight }) => sum + weight, 0);
+	return Math.min(limit, Math.max(1, Math.floor((limit * own.weight) / total)));
+}
 
 /** What a task is cached and reported by: the task itself, or one crate or package of a workspace task. */
 interface Unit {

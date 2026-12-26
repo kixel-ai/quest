@@ -5,6 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pin } from "@kixel-ai/quest-github/land";
 import { git, members, questOnPath, queued, queueSetup, report } from "./land-shared";
 
 questOnPath();
@@ -28,6 +29,20 @@ async function landAll(context: ReturnType<typeof queueSetup>): Promise<void> {
 	throw new Error("the queue did not settle");
 }
 
+test("the Dependabot step runs before the queue is read, so a request it replaced is never ejected as head_moved", async () => {
+	const { forge, queue, pass } = queueSetup();
+	const pull = forge.pull("Bump", { "one.txt": "1\n" });
+	const pushed = forge.push(pull, { "one.txt": "2\n" });
+	queue.dependabot = {
+		pass: async () => {
+			pull.autoMerge = { ...pull.autoMerge!, commitBody: pin(pushed) };
+			return ["dependabot 1"];
+		},
+	};
+	expect(await pass()).toEqual(["dependabot 1", "building 1"]);
+	expect(pull.comments ?? []).toEqual([]);
+});
+
 describe("the own queue's landing on GitHub", () => {
 	test("marks every same-repository member of a batch merged at its own landed commit", async () => {
 		const context = queueSetup({ batch: 2 });
@@ -41,7 +56,133 @@ describe("the own queue's landing on GitHub", () => {
 		expect(await pass()).toEqual(["landed 1", "landed 2"]);
 		expect([one.merged, one.head]).toEqual([true, first]);
 		expect([two.merged, two.head, forge.main()]).toEqual([true, tip, tip]);
-		expect(moves(forge.origin).slice(-3)).toEqual(["refs/heads/topic-1", "refs/heads/topic-2", "refs/heads/main"]);
+		// The heads move at once, in either order, and always before the base.
+		const last = moves(forge.origin).slice(-3);
+		expect([last.slice(0, 2).sort(), last[2]]).toEqual([
+			["refs/heads/topic-1", "refs/heads/topic-2"],
+			"refs/heads/main",
+		]);
+	});
+
+	/** Run `script` on upstream before it takes each push, with the pushed branch's name in `$branch`. */
+	const onPush = (origin: string, script: string) =>
+		writeFileSync(
+			join(origin, "hooks", "pre-receive"),
+			`#!/bin/sh\nread -r _ _ ref\nbranch=\${ref#refs/heads/}\n${script}\nexit 0\n`,
+			{ mode: 0o755 },
+		);
+
+	test("pushes a batch's heads concurrently", async () => {
+		const { forge, pass } = queueSetup({ batch: 2 });
+		forge.pull("One", { "one.txt": "1\n" });
+		forge.pull("Two", { "two.txt": "2\n" });
+		await pass();
+		report(forge, "SUCCESS");
+		// Upstream takes neither head until both pushes have arrived, and refuses them if one never does.
+		const arrived = (name: string) => `[ -e '${join(forge.origin, "arrived-")}${name}' ]`;
+		onPush(
+			forge.origin,
+			`case $branch in topic-*) : > '${join(forge.origin, "arrived-")}'$branch
+tries=0
+until ${arrived("topic-1")} && ${arrived("topic-2")}; do tries=$((tries + 1)); [ $tries -lt 200 ] || exit 1; sleep 0.02; done;; esac`,
+		);
+		expect(await pass()).toEqual(["landed 1", "landed 2"]);
+		expect(forge.repo.pulls.map(({ merged }) => merged)).toEqual([true, true]);
+	});
+
+	test("rolls every head back only once no move is in flight, when a writer's push refuses one", async () => {
+		const { forge, pass, hooks } = queueSetup({ batch: 3 });
+		const pulls = ["One", "Two", "Three"].map((title) => forge.pull(title, { [`${title}.txt`]: "x\n" }));
+		const pins = pulls.map(({ head }) => head!);
+		await pass();
+		const base = forge.main();
+		report(forge, "SUCCESS");
+		// Two's move is refused at once, as a writer pushed, while the others' are still on their way.
+		let written: string | undefined;
+		hooks.token = () => {
+			if (written) return;
+			written = forge.push(pulls[1]!, { "more.txt": "m\n" });
+			onPush(forge.origin, "case $branch in topic-1|topic-3) sleep 0.3;; esac");
+		};
+		expect(await pass()).toEqual(["refused 2"]);
+		const at = [1, 2, 3].map((number) => forge.ref("upstream/project", `refs/heads/topic-${number}`));
+		expect(at).toEqual([pins[0]!, written!, pins[2]!]);
+		expect(forge.main()).toBe(base);
+	});
+
+	test("a move that throws leaves the others recorded, for the next pass to put back and land", async () => {
+		const { forge, queue, pass, hooks } = queueSetup({ batch: 2 });
+		forge.pull("One", { "one.txt": "1\n" });
+		forge.pull("Two", { "two.txt": "2\n" });
+		await pass();
+		const tip = queued(forge)!;
+		report(forge, "SUCCESS");
+		onPush(forge.origin, "case $branch in topic-*) sleep 0.3;; esac");
+		let tokens = 0;
+		hooks.token = () => {
+			if (++tokens === 2) throw new Error("no token");
+		};
+		await expect(pass()).rejects.toThrow("no token");
+		// The pass ended after both moves did, with the one GitHub took on record.
+		const heads = JSON.parse(readFileSync(join(queue.state, "queue.json"), "utf8")).active.landing.heads;
+		const moved = heads.filter(
+			({ ref, to }: { ref: string; to: string }) => forge.ref("upstream/project", `refs/heads/${ref}`) === to,
+		);
+		expect([heads.length, moved.length]).toEqual([2, 1]);
+		hooks.token = undefined;
+		expect(await pass()).toEqual(["landed 1", "landed 2"]);
+		expect(forge.main()).toBe(tip);
+	});
+
+	const CLAIM = "quest/m0/a";
+	const branches = (origin: string) => git(origin, "for-each-ref", "--format=%(refname:short)", "refs/heads/quest");
+
+	test.each([
+		["its landed commit", undefined],
+		["its tested head, which a rule kept from moving", [{ type: "non_fast_forward", ruleset_id: 2 }]],
+	])("deletes a landed claim branch still at %s", async (_, rules) => {
+		const { forge, pass } = queueSetup();
+		forge.pull("Finish A", { "a.txt": "a\n" }, { branch: CLAIM });
+		if (rules) forge.repo.branchRules = { [CLAIM]: rules };
+		await pass();
+		report(forge, "SUCCESS");
+		expect(branches(forge.origin)).toBe(CLAIM);
+		expect(await pass()).toEqual(["landed 1"]);
+		expect(branches(forge.origin)).toBe("");
+	});
+
+	test("keeps a landed claim branch pushed to since, even as its deletion is on its way", async () => {
+		for (const late of [false, true]) {
+			const { forge, queue, pass, intercept, warnings } = queueSetup();
+			forge.pull("Finish A", { "a.txt": "a\n" }, { branch: CLAIM });
+			await pass();
+			const tested = queued(forge)!;
+			report(forge, "SUCCESS");
+			let pushed: string | undefined;
+			const follow = () => {
+				if (pushed || forge.main() !== tested) return;
+				const who = ["-c", "user.name=a", "-c", "user.email=a@example.test"];
+				pushed = git(forge.origin, ...who, "commit-tree", `${tested}^{tree}`, "-p", tested, "-m", "follow-up");
+				git(forge.origin, "update-ref", `refs/heads/${CLAIM}`, pushed);
+			};
+			if (late) {
+				// After the queue read the branch, only the lease can keep the push.
+				const read = queue.read;
+				queue.read = async (root, args) => {
+					const answer = await read(root, args);
+					if (args.includes(`refs/heads/${CLAIM}`)) follow();
+					return answer;
+				};
+			} else
+				intercept.push((url) => {
+					if (url.includes("/issues/1/comments")) follow();
+					return undefined;
+				});
+			expect(await pass()).toEqual(["landed 1"]);
+			expect(pushed).toBeDefined();
+			expect(forge.ref("upstream/project", `refs/heads/${CLAIM}`)).toBe(pushed!);
+			expect(warnings.some((line) => line.includes(`deleting refs/heads/${CLAIM} failed`))).toBe(late);
+		}
 	});
 
 	test("puts moved heads back on their tested commits when the base moves under the landing", async () => {

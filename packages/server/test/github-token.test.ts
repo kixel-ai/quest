@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { GITHUB_READ_TOKEN, parseGitHubReadToken } from "@kixel-ai/quest-protocol/ingest/github-token";
 
-import { ingestTokens, tokenDigests } from "../src/auth";
+import { brokerTokens, ingestTokens, tokenDigests } from "../src/auth";
 import { routes } from "../src/main";
 import { type Connection, exec } from "../src/shared/clickhouse";
 import type { PushCheck } from "../src/shared/github";
@@ -12,6 +12,8 @@ import { canonical as decisions } from "./wire/decisions";
 
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 const NOW = Date.parse("2030-03-04T12:00:00Z");
+
+const ingest = ingestTokens(`kixelated:432854@desktop=${digest("host-token")}`);
 
 let db: Connection;
 let reader: Connection;
@@ -37,7 +39,11 @@ beforeAll(async () => {
 			},
 			ingest: {
 				db,
-				tokens: ingestTokens(`kixelated:432854@desktop=${digest("host-token")}`),
+				tokens: ingest,
+				brokerTokens: brokerTokens(
+					`kixelated:432854@desktop=${digest("broker")},kixelated:432854@ci;repos=Kixel-AI/Quest,kixel-ai/gone=${digest("scoped")}`,
+					ingest,
+				),
 				oidc: null,
 				now: () => NOW,
 				canPush: async (check) => {
@@ -67,7 +73,7 @@ beforeEach(async () => {
 	await admit(db, "kixel-ai/quest");
 });
 
-const get = (query: string, token = "host-token", method = "GET") =>
+const get = (query: string, token = "broker", method = "GET") =>
 	fetch(`${server.url}${GITHUB_READ_TOKEN}${query}`, {
 		method,
 		headers: token ? { authorization: `Bearer ${token}` } : {},
@@ -89,16 +95,22 @@ test("GET /ingest/github-token mints a single-repository read token for verified
 });
 
 test("GET /ingest/github-token rejects invalid methods, auth, repository names, unadmitted repos, and non-writers", async () => {
-	expect((await get("?repository=kixel-ai/quest", "host-token", "POST")).status).toBe(405);
+	expect((await get("?repository=kixel-ai/quest", "broker", "POST")).status).toBe(405);
 	expect((await get("?repository=kixel-ai/quest", "")).status).toBe(401);
 	expect((await get("?repository=kixel-ai/quest", "wrong")).status).toBe(401);
+	// A telemetry token reads no repository.
+	expect((await get("?repository=kixel-ai/quest", "host-token")).status).toBe(401);
 	expect((await get("")).status).toBe(400);
 	expect((await get("?repository=kixel-ai/..")).status).toBe(400);
 	expect((await get("?repository=bad/repo/extra")).status).toBe(400);
-	expect((await get("?repository=external/other")).status).toBe(404);
+	const missing = await get("?repository=external/other");
+	expect(missing.status).toBe(404);
 
+	// Answered as an unadmitted repository is, so it never says the App reads a private one.
 	allowPush = false;
-	expect((await get("?repository=kixel-ai/quest")).status).toBe(403);
+	const unwritable = await get("?repository=kixel-ai/quest");
+	expect(unwritable.status).toBe(404);
+	expect(await unwritable.text()).toBe((await missing.text()).replace("external/other", "kixel-ai/quest"));
 	expect(mints).toEqual([]);
 
 	allowPush = "throw";
@@ -122,6 +134,42 @@ test("GET /ingest/github-token rejects invalid methods, auth, repository names, 
 	expect(mints).toEqual([]);
 });
 
+test("a broker token mints only within its scope, and lists or posts nothing", async () => {
+	await admit(db, "kixel-ai/other");
+	expect((await get("?repository=kixel-ai/quest", "scoped")).status).toBe(200);
+	pushChecks.length = 0;
+	const outside = await get("?repository=kixel-ai/other", "scoped");
+	const unadmitted = await get("?repository=kixel-ai/gone", "scoped");
+	expect([outside.status, unadmitted.status]).toEqual([404, 404]);
+	expect(await outside.text()).toBe((await unadmitted.text()).replace("kixel-ai/gone", "kixel-ai/other"));
+	expect(pushChecks).toEqual([]);
+	expect(mints).toHaveLength(1);
+	expect((await get("?repository=kixel-ai/other")).status).toBe(200);
+	const listed = await fetch(`${server.url}ingest/repositories`, { headers: { authorization: "Bearer broker" } });
+	expect(listed.status).toBe(401);
+});
+
+test("broker token lists parse scopes strictly and share no digest with an ingest token", () => {
+	const [a, b] = [digest("a"), digest("b")];
+	const parse = (list: string) => brokerTokens(list, ingest);
+	expect(parse("")).toEqual([]);
+	expect(
+		parse(` ada:1@desk=${a} , bob:2@ci-1.lan;repos=Acme/App, acme/lib=${b},`).map(({ sender, repositories }) => ({
+			sender,
+			repositories: repositories && [...repositories],
+		})),
+	).toEqual([
+		{ sender: { person: "ada", githubId: 1, host: "desk" }, repositories: null },
+		{ sender: { person: "bob", githubId: 2, host: "ci-1.lan" }, repositories: ["acme/app", "acme/lib"] },
+	]);
+	for (const bad of ["repos=", "repos=acme", "repos=acme/..", "repos=acme/app,", "scope=acme/app"])
+		expect(() => parse(`ada:1@desk;${bad}=${a}`)).toThrow();
+	for (const bad of [`ada:1@desk=${a},bob`, `ada@desk=${a}`, `bob,ada:1@desk=${a}`, "ada:1@desk", `ada:1@desk=${a}0`])
+		expect(() => parse(bad)).toThrow();
+	expect(() => parse(`ada:1@desk=${a},bob:2@desk=${a}`)).toThrow(/twice/);
+	expect(() => parse(`ada:1@desk=${digest("host-token")}`)).toThrow(/also an ingest token/);
+});
+
 test("GET /ingest/github-token passes on the digest of a token GitHub rejected", async () => {
 	const rejected = digest("ghs_revoked");
 	expect((await get(`?repository=kixel-ai/quest&rejected=${rejected}`)).status).toBe(200);
@@ -138,7 +186,7 @@ test("a wedged ClickHouse write answers 502 within the statement budget", async 
 			query: { readonly: reader, tokens: tokenDigests(digest("reader")) },
 			ingest: {
 				db: { url: wedged.url.href, user: "default", password: "", timeout: 50 },
-				tokens: ingestTokens(`kixelated:432854@desktop=${digest("host-token")}`),
+				tokens: ingest,
 				oidc: null,
 				now: () => NOW,
 			},

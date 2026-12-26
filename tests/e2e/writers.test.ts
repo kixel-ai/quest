@@ -4,7 +4,9 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 
-import { iterateEntry, readPullWriters } from "@kixel-ai/quest-cli/pr/writers";
+import { iterateWriters } from "@kixel-ai/quest-cli/pr/writers";
+import { WRITERS } from "@kixel-ai/quest-cli/review/models";
+import { prState } from "@kixel-ai/quest-cli/telemetry/pr-state";
 import { ingestTokens, tokenDigests } from "@kixel-ai/quest-server/auth";
 import { routes } from "@kixel-ai/quest-server/main";
 import { insert } from "@kixel-ai/quest-server/shared/clickhouse";
@@ -34,6 +36,10 @@ const WIDGET = repositoryId("acme/widget");
 const OTHER = repositoryId("acme/reused");
 const NOW = Date.now();
 const RENAMED = NOW - 4 * DAY;
+
+/** The writers the server records for each of WIDGET's PRs `numbers`. */
+const writersOf = async (...numbers: number[]) =>
+	(await prState({ pulls: numbers.map((number) => ({ repositoryId: WIDGET, number })) }, { env, fetch })).writers;
 
 beforeAll(async () => {
 	const clickhouse = await sharedClickHouse();
@@ -153,28 +159,20 @@ afterAll(async () => {
 });
 
 test("a PR's writers are every model its writing sessions spent on, with its first armed session's arm", async () => {
-	const writers = await readPullWriters({ repositoryId: WIDGET, number: 5 }, { env, fetch });
-	// Opus's 4 outspends the half of Sol's 6 that PR 5 shares with PR 6.
-	expect(writers).toEqual({ models: ["claude-opus-5-5", "gpt-6.2-sol"], arm: "B", cohort: "m-backup-writer" });
+	const [five, six, seven, eight] = await writersOf(5, 6, 7, 8);
+	const sol = (cost: number) => ({ model: "gpt-6.2-sol", cost });
+	expect(five).toMatchObject({ arm: "B", cohort: "m-backup-writer" });
+	expect(five!.models).toHaveLength(2);
+	expect(five!.models).toEqual(expect.arrayContaining([{ model: "claude-opus-5-5", cost: 4 }, sol(3)]));
 	// The recorded arm survives for attribution but no longer overrides the iterate's size ladder.
-	expect(() => iterateEntry(writers!)).toThrow("cohort m-backup-writer has ended");
-	expect(await readPullWriters({ repositoryId: WIDGET, number: 6 }, { env, fetch })).toEqual({
-		models: ["gpt-6.2-sol"],
-		arm: null,
-		cohort: null,
-	});
-	expect(await readPullWriters({ repositoryId: WIDGET, number: 7 }, { env, fetch })).toBeNull();
-	expect(await readPullWriters({ repositoryId: WIDGET, number: 8 }, { env, fetch })).toEqual({
-		models: [],
-		arm: "B",
-		cohort: "m-backup-writer",
-	});
+	expect(iterateWriters("M", five!)).toEqual({ arm: null, cohort: null, models: WRITERS.M });
+	expect(six).toEqual({ models: [sol(4)], arm: null, cohort: null });
+	expect(seven).toEqual({ models: [], arm: null, cohort: null });
+	expect(eight).toEqual({ models: [], arm: "B", cohort: "m-backup-writer" });
 });
 
 test("a renamed repository's PR keeps the writers posted under its former name", async () => {
-	expect(await readPullWriters({ repositoryId: WIDGET, number: 9 }, { env, fetch })).toEqual({
-		models: ["claude-opus-5-5", "gpt-6.2-sol"],
-		arm: null,
-		cohort: null,
-	});
+	const [nine] = await writersOf(9);
+	expect(nine).toMatchObject({ arm: null, cohort: null });
+	expect(nine!.models.map(({ model }) => model).sort()).toEqual(["claude-opus-5-5", "gpt-6.2-sol"]);
 });

@@ -11,7 +11,7 @@ count says how many passes were cached. A hit writes the reports it recorded
 to the task's `junit` and `metrics` paths and under `--report`. A pass with a
 terminal JUnit failure or error is a cache miss.
 
-`cache` is on by default for a Nix test, with three exceptions:
+`cache` is on by default for a Nix test, with these exceptions:
 
 - a test that others run `after`, since a cached pass restores none of the
   files it wrote
@@ -20,6 +20,10 @@ terminal JUnit failure or error is a cache miss.
   `cache = true` so a `main` nightly's passes serve the release gate, but a
   weekly test cannot
 - a test declaring `metrics`, which describe the run that wrote them
+- a test declaring `outputs`, which must write its artifacts and cannot set
+  `cache = true`
+- a test reading another platform's outputs, which bypasses the cache even
+  with `cache = true` because the digest doesn't cover those files
 
 A setup step is never cached.
 
@@ -53,7 +57,7 @@ keeps evaluating it live. External paths, nested or uninitialized submodules,
 links out of an input, missing lockfiles and other custom existence probes also
 keep evaluation live.
 
-Quest evaluates each distinct shell needed for a digest once per run. The
+Quest evaluates each distinct shell of the selected tasks, cached or not, once per run. The
 run's shell evaluation and capture times sum the work across those shells.
 When the cache has no environment for a shell's derivation, `quest test`
 captures its environment with `nix develop --command env -0`, after the shell's
@@ -86,7 +90,7 @@ the run uses the cache, runs directly in that merged environment, without
 entering the shell again, so it gets the toolchain its digest names even inside
 a stale entered shell. A keyed task gets:
 
-- its `environment` and `--env` variables, `QUEST_TIER`, `QUEST_BASE`, and, for a workspace task,
+- its `environment` and `--env` variables, `QUEST_TIER`, `QUEST_PLATFORM`, `QUEST_BASE`, and, for a workspace task,
   `QUEST_UNITS` and `QUEST_CARGO_PACKAGES` or `QUEST_BUN_FILTERS`
 - the caller's `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `CI` (unless `ci = false`), `RUSTFLAGS`,
   `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`,
@@ -98,6 +102,7 @@ a stale entered shell. A keyed task gets:
   re-captures them)
 - the rest of the captured dev shell's environment, such as its `PATH` and
   whatever its hook exports
+- unrecorded, `QUEST_WORKERS`, which changes how long a suite takes, not its result
 - unrecorded, the caller's `PATH`, behind the dev shell's tools, `HOME`,
   `CARGO_HOME`, `CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR`,
   `CARGO_BUILD_JOBS`, `USER`, `LOGNAME`, `TERM`, `TMPDIR`, `SSH_AUTH_SOCK`,
@@ -371,8 +376,8 @@ Protected GitHub Actions pushes and schedules on `main`, `nightly`, and
 publish valid new passes for their checked-out commit when the
 repository opts in with `[repo] task_cache` and the caller grants
 `id-token: write`. A cache server that refuses a request (HTTP `4xx` other
-than a miss) or names a download outside its storage stops the run. One that
-does not answer (transport error, timeout, or HTTP `5xx`) logs one skip line
+than a miss or `429`) or names a download outside its storage stops the run. One that
+does not answer (transport error, timeout, or HTTP `429` or `5xx`) logs one skip line
 and is skipped for the rest of the run: lookups fall back to
 `QUEST_TASK_CACHE_FALLBACK_URL` or miss, and passes still land on disk. A
 public repository whose owner Kixel Quest does not serve (as on a fork)

@@ -10,7 +10,6 @@ paths:
       - 'specifying action "\$/\.github/actions/setup-(nix|bun)" in invalid format'
   .github/workflows/promote.yml: *shared
   .github/workflows/ci-alert.yml: *shared
-  .github/workflows/dependabot-land.yml: *shared
   .github/workflows/nix-cache-publish.yml: *shared
   .github/workflows/platform.yml:
     ignore:

@@ -59,7 +59,6 @@ Implementation guidance:
 
 ## Required
 
-- [Add multi-arch platforms, composable includes, artifact handoff, and static platform planning to quest.toml](/quest/m0/ci/multi-arch-manifest-and-artifacts.md) - manifest platform targeting, artifact declarations, and pure static `--query`
 - [Spike direct fleet CI execution](/quest/m0/ci/spike-fleet-ci-execution.md) - validates latency, cross-host handoff, and failure UX before production hardening
 - [Add R2 CI log storage, redaction, and kixel.quest log viewer](/quest/m0/ci/ci-log-storage-and-viewer.md) - provides log upload/viewer URLs and redacted Check Run excerpts
 

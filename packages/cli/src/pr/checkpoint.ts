@@ -1,4 +1,4 @@
-// `quest iterate --checkpoint`: save unfinished work on a PR, say what blocks it, and give up the hold.
+// `quest pr hold --checkpoint`: save unfinished work on a PR, say what blocks it, and give up the hold.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { InputError, type PullRequest, Refusal } from "@kixel-ai/quest-core/forge";

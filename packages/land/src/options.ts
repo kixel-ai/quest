@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { patternError } from "@kixel-ai/quest-core/paths";
 import { type CandidateCheck, parseCandidateCheck } from "./land";
 import type { WatchOptions } from "./land-watch";
 
@@ -38,6 +39,12 @@ Options:
                                the candidate tip; pin an app with "<context>
                                (from app <id|any>)" when ambiguous (repeatable)
                                (default: [])
+  --dependabot                 Request landing once per head for each Dependabot
+                               PR that only Dependabot committed to and that
+                               changes no protected path
+  --deny <pattern>             With --dependabot, leave a PR changing a path
+                               matching this pattern, such as "**/flake.lock",
+                               to a maintainer (repeatable)
   -h, --help                   display help for command
 `;
 
@@ -59,6 +66,8 @@ export function parseOptions(args: string[]): { root: string; options: WatchOpti
 			"alert-url": { type: "string" },
 			"refuse-forks": { type: "boolean" },
 			"candidate-check": { type: "string", multiple: true },
+			dependabot: { type: "boolean" },
+			deny: { type: "string", multiple: true },
 			help: { type: "boolean", short: "h" },
 		},
 	});
@@ -75,6 +84,12 @@ export function parseOptions(args: string[]): { root: string; options: WatchOpti
 			: positiveInteger("--batch-size", values["batch-size"]);
 	if (batchSize > 1 && method === "merge") throw new Error("--batch-size above 1 needs --method squash");
 	const candidateChecks: CandidateCheck[] | undefined = values["candidate-check"]?.map(parseCandidateCheck);
+	const deny = values.deny ?? [];
+	if (deny.length > 0 && !values.dependabot) throw new Error("--deny needs --dependabot");
+	for (const pattern of deny) {
+		const problem = patternError(pattern);
+		if (problem !== null) throw new Error(`--deny ${JSON.stringify(pattern)} is not a path pattern: ${problem}`);
+	}
 	return {
 		root,
 		options: {
@@ -88,6 +103,7 @@ export function parseOptions(args: string[]): { root: string; options: WatchOpti
 			batchSize,
 			candidateChecks,
 			alertUrl: values["alert-url"],
+			dependabot: values.dependabot ? { deny } : undefined,
 		},
 	};
 }

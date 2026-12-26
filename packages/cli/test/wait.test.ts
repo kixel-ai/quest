@@ -1,14 +1,19 @@
-import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InputError } from "@kixel-ai/quest-core/forge";
+import { holdClaim } from "@kixel-ai/quest-core/hold";
 import { reading } from "@kixel-ai/quest-github/client";
 import { pin } from "@kixel-ai/quest-github/land";
+import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
+import { gateTimeout } from "../src/commands/arguments";
 import { main } from "../src/main";
 import { resolvePulls } from "../src/pr/claims";
 import { parsePull } from "../src/pr/github";
+import * as waiting from "../src/pr/wait";
 import { LAND_POLL, WaitTimeout, waitForDecisions, waitForLanding } from "../src/pr/wait";
+import { tempDir } from "./fixture";
 import {
 	A,
 	B,
@@ -31,6 +36,11 @@ import {
 	timeline,
 	waitOn,
 } from "./wait-fakes";
+
+afterEach(() => {
+	mock.restore();
+	unstubAllEnvs();
+});
 
 test("default point includes reviews already submitted on the current head and uses the fork's push time", async () => {
 	const fixture = setup([pull(), response([pushed()]), response([committed(A), reviewed()])]);
@@ -107,6 +117,29 @@ test("force pushes, comments, inline comments, merges, closes and dequeues are p
 		"removed_from_merge_queue",
 		"auto_merge_disabled",
 	]);
+});
+
+test("a session's claim on a hold wakes no waiter, new or edited, while a comment quoting one does", async () => {
+	const comment = (id: number, body: string) => ({
+		event: "commented",
+		id,
+		body,
+		created_at: POINT,
+		updated_at: LATER,
+		user: { login: "person" },
+		actor: { login: "person" },
+		html_url: `https://github.com/example/project/pull/1#issuecomment-${id}`,
+	});
+	const claim = comment(1, holdClaim("LE_1.abc"));
+	const fixture = setup(
+		[pull(), response([pushed()]), response([claim]), response([claim, comment(2, `Why ${holdClaim("LE_1.abc")}`)])],
+		[A],
+		{ edits: [response([claim]), response([claim])] },
+	);
+	const lines = await waitOn(pr, {}, fixture.deps);
+	expect(lines).toHaveLength(1);
+	expect(lines[0]).toContain("#issuecomment-2");
+	expect(fixture.sleeps).toHaveLength(1);
 });
 
 test("label changes wake the waiter by label name, except the waiter's own", async () => {
@@ -215,7 +248,7 @@ test("the force push that created the starting head is not activity, even after 
 
 test("a timed-out wait prints a cursor that still reports a push landing before the retry", async () => {
 	const first = setup([pull(), response([pushed()]), response([committed(A)])]);
-	const timeout = await waitOn(pr, { timeout: 10 }, first.deps).catch((error: unknown) => error);
+	const timeout = await waitOn(pr, { timeout: 10_000 }, first.deps).catch((error: unknown) => error);
 	expect(timeout).toBeInstanceOf(WaitTimeout);
 	const point = (timeout as WaitTimeout).cursor!;
 	expect(point).toMatch(/^q1\./);
@@ -229,7 +262,7 @@ test("a timed-out wait prints a cursor that still reports a push landing before 
 
 test("a wait timed out during setup resumes from the head it read, so a later push is reported", async () => {
 	const first = setup([pull(), response({ message: "rate limit" }, { "retry-after": "120" }, 429)]);
-	const timeout = await waitOn(pr, { timeout: 10 }, first.deps).catch((error: unknown) => error);
+	const timeout = await waitOn(pr, { timeout: 10_000 }, first.deps).catch((error: unknown) => error);
 	expect(timeout).toMatchObject({ cursor: A });
 	const second = setup(
 		[
@@ -324,7 +357,7 @@ test("a review landing after the last scheduled poll is reported by a final poll
 		response(null, {}, 304),
 		response([committed(A), reviewed(1, "2026-10-07T12:18:00Z")]),
 	]);
-	const lines = await waitOn(pr, { timeout: 540 }, fixture.deps);
+	const lines = await waitOn(pr, { timeout: 540_000 }, fixture.deps);
 	expect(lines).toHaveLength(1);
 	expect(lines[0]).toMatch(/^2026-10-07T12:18:00Z reviewed /);
 	expect(fixture.sleeps).toEqual([300_000, 210_000]);
@@ -338,7 +371,7 @@ test("a review landing after the final poll is left for the timeout's cursor, ne
 		response(null, {}, 304),
 		response(null, {}, 304),
 	]);
-	const timeout = await waitOn(pr, { timeout: 540 }, first.deps).catch((error: unknown) => error);
+	const timeout = await waitOn(pr, { timeout: 540_000 }, first.deps).catch((error: unknown) => error);
 	expect(timeout).toBeInstanceOf(WaitTimeout);
 	expect(first.sleeps).toEqual([300_000, 210_000, 30_000]);
 	const second = setup([response([committed(A), reviewed(1, "2026-10-07T12:18:50Z")])]);
@@ -408,7 +441,7 @@ test("primary rate limit reset and server poll intervals are honored", async () 
 test("a server poll interval past the final poll skips it rather than polling early", async () => {
 	// A 600 s X-Poll-Interval outlasts a 540 s timeout, so no final poll runs at 510 s.
 	const fixture = setup([pull(), response([pushed()]), response([], { "x-poll-interval": "600" })]);
-	await expect(waitOn(pr, { timeout: 540 }, fixture.deps)).rejects.toBeInstanceOf(WaitTimeout);
+	await expect(waitOn(pr, { timeout: 540_000 }, fixture.deps)).rejects.toBeInstanceOf(WaitTimeout);
 	expect(fixture.sleeps).toEqual([540_000]);
 });
 
@@ -430,12 +463,12 @@ test("timeout is distinct and limits both poll sleeps and rate-limit waits", asy
 		[response({ message: "rate limit" }, { "retry-after": "120" }, 429)],
 	]) {
 		const fixture = setup(responses);
-		await expect(waitOn(pr, { timeout: 10 }, fixture.deps)).rejects.toBeInstanceOf(WaitTimeout);
+		await expect(waitOn(pr, { timeout: 10_000 }, fixture.deps)).rejects.toBeInstanceOf(WaitTimeout);
 		expect(fixture.sleeps).toEqual([10_000]);
 	}
 	// A deadline before the PR is read can only hand back the starting point it was given.
 	const setupLimited = setup([response({ message: "rate limit" }, { "retry-after": "120" }, 429)]);
-	await expect(waitOn(pr, { since: POINT, timeout: 10 }, setupLimited.deps)).rejects.toMatchObject({
+	await expect(waitOn(pr, { since: POINT, timeout: 10_000 }, setupLimited.deps)).rejects.toMatchObject({
 		cursor: POINT,
 	});
 });
@@ -457,7 +490,7 @@ test("a head GitHub has yet to list is waited for, then starts at its listed pus
 
 test("a timeout while GitHub has yet to list the head resumes from that head", async () => {
 	const fixture = setup([pull(), response([]), response([])]);
-	const timeout = await waitOn(pr, { timeout: 20 }, fixture.deps).catch((error: unknown) => error);
+	const timeout = await waitOn(pr, { timeout: 20_000 }, fixture.deps).catch((error: unknown) => error);
 	expect(timeout).toBeInstanceOf(WaitTimeout);
 	expect(timeout).toMatchObject({ cursor: A });
 });
@@ -511,7 +544,9 @@ test("a merge into the branch after the point is reported as its new commit, not
 
 test("a branch update that is not a move never resolves the point", async () => {
 	const fixture = setup([pull(), response([pushed(), pushed(B, POINT, "branch_deletion")])]);
-	await expect(waitOn(pr, { since: B }, fixture.deps)).rejects.toThrow("cannot resolve push time");
+	await expect(waitOn(pr, { since: B }, fixture.deps)).rejects.toThrow(
+		new InputError(`cannot resolve push time for ${B}; pass a timestamp with --since`),
+	);
 });
 
 test("SHA lookup paginates repository activity", async () => {
@@ -572,10 +607,10 @@ test("PR URL parsing and timeout usage fail before authentication", () => {
 		number: 123,
 	});
 	expect(parsePull("https://evil.example/example/project/pull/1")).toBeNull();
-	for (const timeout of ["0", "-1", "NaN", "Infinity", "2147484"]) {
-		const output = { stdout: () => {}, stderr: () => {} };
-		expect(main(["wait", "1", "--timeout", timeout], output)).toBe(2);
-	}
+	const output = { stdout: () => {}, stderr: () => {} };
+	for (const args of [["pr", "1"], ["land", "1"], ["decisions"]])
+		for (const timeout of ["0", "-1", "NaN", "Infinity", "2147484", "10x", "0.1ms"])
+			expect(main(["wait", ...args, "--timeout", timeout], output)).toBe(2);
 });
 
 test("a bare PR number outside a checkout says to pass the URL instead", async () => {
@@ -633,7 +668,7 @@ test("auto-merge on the current head is not activity", async () => {
 	const fixture = setup([pull(), response([pushed()]), response([committed(A)]), response([committed(A)])], [A], {
 		checks: [current(), current()],
 	});
-	await expect(waitOn(pr, { timeout: 60 }, fixture.deps)).rejects.toBeInstanceOf(WaitTimeout);
+	await expect(waitOn(pr, { timeout: 60_000 }, fixture.deps)).rejects.toBeInstanceOf(WaitTimeout);
 });
 
 test("a changed head during the commit listing fails rather than swallowing a push", async () => {
@@ -1012,7 +1047,7 @@ test("results reached before an explicit starting point are not reported", async
 		checks: [checks([{ name: "check", required: true, result: "FAILURE", time: LATER }])],
 		protected: ["check"],
 	});
-	const timeout = await waitOn(pr, { since: LATEST, timeout: 10 }, fixture.deps).catch((error: unknown) => error);
+	const timeout = await waitOn(pr, { since: LATEST, timeout: 10_000 }, fixture.deps).catch((error: unknown) => error);
 	expect(timeout).toBeInstanceOf(WaitTimeout);
 });
 
@@ -1055,7 +1090,7 @@ test("a timed-out wait's cursor still reports a result reached during the first 
 		checks: [checks([{ name: "check", required: true }])],
 		protected: ["check"],
 	});
-	const timeout = await waitOn(pr, { timeout: 10 }, first.deps).catch((error: unknown) => error);
+	const timeout = await waitOn(pr, { timeout: 10_000 }, first.deps).catch((error: unknown) => error);
 	const second = setup([response([committed(A)])], [A], {
 		checks: [checks([{ name: "check", required: true, result: "SUCCESS", time: LATER }])],
 		protected: ["check"],
@@ -1248,7 +1283,7 @@ function landingCheck(
 	};
 }
 
-test("wait --land batches multiple PRs and wakes on merge and unqueued with no cursor", async () => {
+test("wait land batches multiple PRs and wakes on merge and unqueued with no cursor", async () => {
 	const pr2 = { owner: "example", repo: "project", number: 2 };
 	const pr3 = { owner: "example", repo: "project", number: 3 };
 	const fixture = landingFixture([
@@ -1282,7 +1317,7 @@ test("wait --land batches multiple PRs and wakes on merge and unqueued with no c
 	]);
 });
 
-test("wait --land reports closed, unqueued, and moved auto-merge pins", async () => {
+test("wait land reports closed, unqueued, and moved auto-merge pins", async () => {
 	const prs = [1, 2, 3].map((number) => ({ owner: "example", repo: "project", number }));
 	const fixture = landingFixture([
 		{
@@ -1302,7 +1337,7 @@ test("wait --land reports closed, unqueued, and moved auto-merge pins", async ()
 	]);
 });
 
-test("wait --land detects moved heads on unpinned auto-merge using a cached activity lookup", async () => {
+test("wait land detects moved heads on unpinned auto-merge using a cached activity lookup", async () => {
 	const unpinned = { enabledAt: POINT, commitBody: "", enabledBy: { login: "alice" } };
 	const fixture = landingFixture(
 		[
@@ -1319,7 +1354,7 @@ test("wait --land detects moved heads on unpinned auto-merge using a cached acti
 	expect(lines).toEqual([`${POINT} auto-merge:moved alice https://github.com/example/project/pull/1/commits/${A}`]);
 });
 
-test("wait --land wakes unpinned armed PRs on conflicts and required check failures, but not optional failures or pinned PRs", async () => {
+test("wait land wakes unpinned armed PRs on conflicts and required check failures, but not optional failures or pinned PRs", async () => {
 	const prs = [1, 2, 3, 4].map((number) => ({ owner: "example", repo: "project", number }));
 	const unpinned = { enabledAt: POINT, commitBody: "", enabledBy: { login: "alice" } };
 	const rollup = (nodes: unknown[]) => ({
@@ -1361,11 +1396,11 @@ test("wait --land wakes unpinned armed PRs on conflicts and required check failu
 	]);
 });
 
-test("wait --land times out with no cursor", async () => {
+test("wait land times out with no cursor", async () => {
 	const fixture = landingFixture([{ p1: landingPull(1) }]);
 	let caught: unknown;
 	try {
-		await waitForLanding(async () => ({ pulls: [pr], deps: fixture.deps }), { timeout: 60 }, fixture.deps);
+		await waitForLanding(async () => ({ pulls: [pr], deps: fixture.deps }), { timeout: 60_000 }, fixture.deps);
 	} catch (error) {
 		caught = error;
 	}
@@ -1373,34 +1408,59 @@ test("wait --land times out with no cursor", async () => {
 	expect((caught as WaitTimeout).cursor).toBeUndefined();
 });
 
-test("quest wait rejects multiple PRs without --land and --since with --land", async () => {
-	const run = async (args: string[]) => {
-		const err: string[] = [];
-		const code = await main(args, { stdout: () => {}, stderr: (line) => err.push(line) });
-		return { code, err: err.join("") };
-	};
-	const multi = await run([
-		"wait",
-		"https://github.com/example/project/pull/1",
-		"https://github.com/example/project/pull/2",
+test("each quest wait subcommand rejects the others' arguments, and so do the flags they replaced", async () => {
+	const url = (number: number) => `https://github.com/example/project/pull/${number}`;
+	const output = { stdout: () => {}, stderr: () => {} };
+	for (const args of [
+		[],
+		[url(1)],
+		["--land", url(1)],
+		["--decisions"],
+		["pr"],
+		["pr", url(1), url(2)],
+		["land"],
+		["land", "--since", POINT, url(1)],
+		["decisions", url(1)],
+		["decisions", "--since", POINT],
+	])
+		expect([args, await main(["wait", ...args], output)]).toEqual([args, 2]);
+});
+
+test("a --timeout duration takes a unit, or seconds without one", async () => {
+	expect(["250ms", "10m", "2h", "1d", "1800", "0.5", "2.01"].map(gateTimeout)).toEqual([
+		250, 600_000, 7_200_000, 86_400_000, 1_800_000, 500, 2010,
 	]);
-	expect(multi.code).toBe(2);
-	expect(multi.err).toContain("--land");
-	const since = await run(["wait", "--land", "--since", POINT, "https://github.com/example/project/pull/1"]);
-	expect(since.code).toBe(2);
-	expect(since.err).toContain("--since");
-	const missing = await run(["wait"]);
-	expect(missing.code).toBe(2);
-	expect(missing.err).toContain("--decisions");
-	const withPr = await run(["wait", "--decisions", "https://github.com/example/project/pull/1"]);
-	expect(withPr.code).toBe(2);
-	expect(withPr.err).toContain("--decisions");
-	const withLand = await run(["wait", "--decisions", "--land"]);
-	expect(withLand.code).toBe(2);
-	expect(withLand.err).toContain("--land");
-	const withSince = await run(["wait", "--decisions", "--since", POINT]);
-	expect(withSince.code).toBe(2);
-	expect(withSince.err).toContain("--since");
+	const err: string[] = [];
+	const output = { stdout: () => {}, stderr: (line: string) => err.push(line) };
+	expect(await main(["wait", "decisions", "--timeout", "1ms"], output)).toBe(3);
+	expect(err.join("")).toContain("timed out waiting for decisions");
+});
+
+test("quest wait keeps its exit code, warning, when its log cannot be written", async () => {
+	const state = join(tempDir(), "file");
+	writeFileSync(state, "");
+	stubEnv("XDG_STATE_HOME", state);
+	stubEnv("CLAUDE_CODE_SESSION_ID", "session");
+	stubEnv("GH_TOKEN", "token");
+	const run = async (watch: () => Promise<string[]>) => {
+		spyOn(waiting, "waitForActivity").mockImplementation(watch);
+		let [stdout, stderr] = ["", ""];
+		const code = await main(["wait", "pr", "https://github.com/example/project/pull/1"], {
+			stdout: (text) => (stdout += text),
+			stderr: (text) => (stderr += text),
+		});
+		return { code, stdout, stderr };
+	};
+	const line = `${POINT} merged me https://github.com/example/project/pull/1 q1.x`;
+	const done = await run(async () => [line]);
+	expect(done).toMatchObject({ code: 0, stdout: `${line}\n` });
+	expect(done.stderr).toContain("quest: cannot log the wait in");
+	const timeout = await run(async () => {
+		throw new WaitTimeout("q1.y");
+	});
+	expect(timeout).toMatchObject({ code: 3, stdout: "q1.y\n" });
+	expect(timeout.stderr).toContain("quest: cannot log the wait in");
+	expect(timeout.stderr).toContain("quest: timed out waiting for pull request activity\n");
 });
 
 test("waitForDecisions resolves on abort and times out cleanly with no cursor", async () => {
@@ -1431,7 +1491,7 @@ test("waitForDecisions resolves on abort and times out cleanly with no cursor", 
 	let caught: unknown;
 	try {
 		await waitForDecisions(
-			{ timeout: 60 },
+			{ timeout: 60_000 },
 			{
 				now: () => clockNow,
 				sleep: async (ms) => {

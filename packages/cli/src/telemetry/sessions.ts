@@ -20,6 +20,7 @@ import type { LoggedWait } from "../pr/waits";
 import type { ReachedBranch, Started } from "../review/routing";
 import { catalogDigest, catalogFile } from "./prices";
 import { buildRecords, reachedBranches } from "./records";
+import type { Coverage } from "./tokens";
 
 /** A session's tokens, and their cost at the model's API list price, which subscriptions do not bill. */
 interface Tokens {
@@ -317,11 +318,12 @@ export function parseSessions(text: string): Session[] {
 /**
  * A lookup of the lowercase `owner/repo` that GitHub serves under `name` now, asking once per distinct name through
  * `client`, its failure too, so the lookup fails fast for every caller. A name GitHub no longer serves at all stays as recorded, since a deleted checkout's sessions have no other
- * repository to name.
+ * repository to name. A name not among `served` is asked for live, as a cached one may predate its rename.
  */
 export function currentNamer(
 	client: GitHubReader,
 	resolved: Iterable<{ repository: Repository }>,
+	served: () => Promise<Coverage>,
 ): (name: string) => Promise<string> {
 	const asked = new Map<string, Promise<string>>();
 	// Upload destinations already have a canonical name and ID, including forks resolved by ID.
@@ -333,7 +335,11 @@ export function currentNamer(
 		let now = asked.get(name);
 		if (now === undefined) {
 			const [owner, repo] = name.split("/") as [string, string];
-			now = client.currentName({ owner, repo }).then((current) => current ?? name);
+			now = (async () => {
+				const current = await client.currentName({ owner, repo });
+				if (current === null || (await served()).names.has(current)) return current ?? name;
+				return (await client.currentName({ owner, repo }, { live: true })) ?? name;
+			})();
 			asked.set(name, now);
 		}
 		return now;

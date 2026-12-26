@@ -19,7 +19,7 @@ export interface ReachedBranch {
 	name: string;
 	first: number;
 	last: number;
-	/** The PR `quest iterate` took on it, as a lowercase URL, which it then names alone. */
+	/** The PR `quest pr hold` took on it, as a lowercase URL, which it then names alone. */
 	pull?: string;
 }
 
@@ -314,7 +314,7 @@ export function dropTaken(pull: string, warn: (message: string) => void, env: No
 
 /**
  * Note the branch of the PR a lone Codex or Antigravity session claimed with `quest start` or took with
- * `quest iterate`, which neither transcript records once the session works in another worktree or a detached
+ * `quest pr hold`, which neither transcript records once the session works in another worktree or a detached
  * checkout. A Claude Code transcript names each branch itself, and where the environment names sessions of several
  * harnesses, as when one started another, which one ran the command is unknown, so neither is noted. Returns whether
  * one was. The command stands when this fails, since only the session's record may then name no PR. A coordinator

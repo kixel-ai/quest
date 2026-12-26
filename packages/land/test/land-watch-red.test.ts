@@ -296,6 +296,18 @@ describe("the watcher's red suites", () => {
 		);
 	});
 
+	test("names a red suite an included manifest declares, whose after crosses files", async () => {
+		const { state, repo, context, github } = setup({
+			"quest.toml": `[repo]\ninclude = ["ci/quest.toml"]\n${RED_MANIFEST}`,
+			"ci/quest.toml": '[tests.included]\ntier = "gate"\nrun = "true"\nafter = ["unit"]\n',
+		});
+		const log = "included | (fail) breaks [1ms]\nquest: included failed\nquest: 1 failed";
+		github.runs.push(scheduled(10, repo.main(), { test: log }));
+		await watchPass(REPOSITORY, { state }, deps(github), context);
+		expect(github.pulls).toHaveLength(2);
+		expect(JSON.stringify(github.pulls)).toContain("included");
+	});
+
 	test("unreadable run history or membership fails loud and files nothing", async () => {
 		const { repo, state, context, github, land } = setup();
 		github.runsStatus = 403;
@@ -401,6 +413,8 @@ describe("the watcher's landing checks", () => {
 		const { alerts, posted } = recordAlerts(state, github);
 		context.alerts = alerts;
 		const first = await watchPass(REPOSITORY, { state }, deps(github), context);
+		// The base stays reachable, so fetching the next one downloads only what changed.
+		expect(git(context.root, "rev-parse", "refs/quest/base/main")).toBe(base);
 		// Only a regression alerts: a landing nothing measured may be fine.
 		expect(posted.map(({ source, key, url, event }) => [source, key, url, event])).toEqual([
 			[

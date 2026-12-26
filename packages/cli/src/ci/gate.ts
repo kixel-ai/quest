@@ -24,10 +24,19 @@ import { isCommandName } from "@kixel-ai/quest-core/command";
 import { type GateWaited, UNMEASURED, type WaitReason } from "@kixel-ai/quest-core/host-metrics";
 import { programName, unwrap } from "@kixel-ai/quest-core/wrappers";
 import { logWait } from "../pr/waits";
-import { cancelled, type Interrupts, interrupts } from "../sys/interrupt";
+import { type Canceller, cancelled, interrupts } from "../sys/interrupt";
 import { envSessions } from "../sys/session";
 import { saveText } from "../sys/state-io";
-import { alive, CANCEL_GRACE, currentOwner, type Owner, scopeUnit, stopScope, supervise } from "../sys/supervise";
+import {
+	alive,
+	CANCEL_GRACE,
+	currentOwner,
+	type Owner,
+	type Placement,
+	scopeUnit,
+	stopScope,
+	supervise,
+} from "../sys/supervise";
 import { gateContext, gateSource, isoTime, logHostRun } from "../telemetry/host-runs";
 import { hostMetricsConsent, warnHostMetrics } from "../telemetry/telemetry-config";
 import { repeated, worktree } from "./failures";
@@ -44,6 +53,12 @@ export const SETTLE_MS = 10_000;
 
 /** The memory a command needs free to start: one parallel build's typical working set, less on a small host. */
 export const COMMAND_MEMORY = 4 * 2 ** 30;
+
+/**
+ * What a check declared light, such as a formatter or linter, reserves instead: over twice the most any of this
+ * repository's `phase = "fast"` tests used at its peak (326 MiB).
+ */
+export const LIGHT_MEMORY = 2 ** 30;
 
 /** The CPUs one command is taken to use. Slots give the host two CPUs of work per CPU, since commands also wait on I/O. */
 export const COMMAND_CPUS = 4;
@@ -74,6 +89,8 @@ export interface Ticket {
 	unit?: string;
 	/** Whether it passes the line, waiting only for memory. */
 	priority?: boolean;
+	/** The memory its command reserves in bytes, when less than one command's. */
+	memory?: number;
 }
 
 /**
@@ -151,7 +168,7 @@ export class Line {
 	 * Take the last place in the line. A ticket created out of order, below one that may already have counted the
 	 * tickets ahead of it, is given up for a later one, so every ticket sees all of those ahead of it.
 	 */
-	take(fields: Pick<Ticket, "unit" | "priority"> = {}): number {
+	take(fields: Pick<Ticket, "unit" | "priority" | "memory"> = {}): number {
 		for (;;) {
 			const number = Math.max((this.#numbers().at(-1) ?? 0) + 1, this.now());
 			const owner = currentOwner();
@@ -169,7 +186,7 @@ export class Line {
 	}
 
 	/** Record that a ticket's command starts now, with its owner refreshed. Readers see the old ticket or the new one. */
-	admit(number: number, fields: Pick<Ticket, "unit"> = {}): void {
+	admit(number: number, fields: Pick<Ticket, "unit" | "memory"> = {}): void {
 		saveText(this.#file(number), JSON.stringify({ owner: currentOwner(), admitted: this.now(), ...fields }));
 	}
 
@@ -377,9 +394,10 @@ export interface Wait {
  */
 export function blocked(host: Host, tickets: Ticket[], own: number, now: number, priority = false): Wait | undefined {
 	const others = tickets.filter(({ number }) => number !== own);
-	const waiting = others.filter(
+	const ahead = others.filter(
 		(each) => each.number < own && each.admitted === undefined && (!priority || each.priority),
-	).length;
+	);
+	const waiting = ahead.length;
 	const running = others.filter(({ admitted }) => admitted !== undefined);
 	const wait = (reason: WaitReason): Wait => ({ reason, ahead: waiting, running: running.length });
 	if (!priority && waiting + running.length >= host.slots) return wait("queue");
@@ -387,8 +405,12 @@ export function blocked(host: Host, tickets: Ticket[], own: number, now: number,
 	if (!host.idleFloor && alone) return undefined;
 	const { total, available } = host.memory();
 	// The memory callers ahead are about to take, and what commands admitted lately may have yet to use, less as they age.
-	const growing = running.reduce((sum, { admitted }) => sum + reserved(admitted!, now, RAMP_MS), 0);
-	if (available < commandMemory(total) * (1 + waiting + growing)) return wait("memory");
+	const memory = (ticket?: Ticket) => Math.min(commandMemory(total), ticket?.memory ?? Infinity);
+	const needed =
+		memory(tickets.find(({ number }) => number === own)) +
+		ahead.reduce((sum, ticket) => sum + memory(ticket), 0) +
+		running.reduce((sum, ticket) => sum + memory(ticket) * reserved(ticket.admitted!, now, RAMP_MS), 0);
+	if (available < needed) return wait("memory");
 	if (priority || alone) return undefined;
 	const pressure = host.pressure();
 	if (pressure === null) return undefined;
@@ -407,7 +429,7 @@ const NOTICES: Record<WaitReason, string> = {
 };
 
 /** How `admit` waits, and what it reports. */
-interface Admission extends Pick<Ticket, "unit" | "priority"> {
+interface Admission extends Pick<Ticket, "unit" | "priority" | "memory"> {
 	waited: GateWaited;
 	notice(wait: Wait): void;
 }
@@ -417,15 +439,15 @@ export async function admit(
 	line: Line,
 	host: Host,
 	signal: AbortSignal,
-	{ unit, priority, waited, notice }: Admission,
+	{ unit, priority, memory, waited, notice }: Admission,
 ): Promise<number> {
-	const own = line.take({ unit, priority });
+	const own = line.take({ unit, priority, memory });
 	try {
 		for (;;) {
 			signal.throwIfAborted();
 			const wait = blocked(host, line.tickets(), own, line.now(), priority);
 			if (wait === undefined) {
-				line.admit(own, { unit });
+				line.admit(own, { unit, memory });
 				return own;
 			}
 			notice(wait);
@@ -455,8 +477,25 @@ interface GateOptions {
 	timeout?: number;
 	/** The host's capacity; this host's when omitted. */
 	host?: Host;
-	/** Hold the command's stdout and stderr back, and print only this many of their last lines once it ends. */
+	/** Hold output back and print only this many trailing lines. */
 	tail?: number;
+	/** The memory it reserves in bytes, when less than one command's. */
+	memory?: number;
+	/** The run this gate is part of, which `quest gate` alone has none of. */
+	run?: GateRun;
+}
+
+/** How a longer run, such as `quest test`, gates one of its commands in its own process. */
+export interface GateRun extends Required<Placement> {
+	env: NodeJS.ProcessEnv;
+	/** The run's cancellation of this command. The run follows signals and its parent itself. */
+	cancel: Canceller;
+	/** Prints one of the gate's own lines. */
+	say(text: string): void;
+	/** Called as the command starts, returning variables to add to its environment. */
+	admitted(): NodeJS.ProcessEnv;
+	/** The checkout as `worktree` names it for repeated-failure notices. */
+	tree(): string | null;
 }
 
 /** What one gate observed of its run, for its logs. */
@@ -472,28 +511,30 @@ interface Observed {
 /** Run from the CLI. A cancelled command reports its cancellation, and an expired one exits 124. */
 export async function gate(command: string[], options: GateOptions = {}): Promise<number> {
 	// A nested gate runs inside the already admitted command, which its outermost gate logs.
-	const nested = process.env[ADMITTED] === "1";
+	const { env = process.env, say = (text: string) => void process.stderr.write(`${text}\n`) } = options.run ?? {};
+	const nested = env[ADMITTED] === "1";
 	const started = Date.now();
-	const consent = nested ? undefined : hostMetricsConsent();
-	const waits = !nested && envSessions().length > 0;
+	const consent = nested ? undefined : hostMetricsConsent(env);
+	const waits = !nested && envSessions(env).length > 0;
 	// Read now: the command may remove its own directory.
-	const directory = process.cwd();
+	const directory = options.run?.cwd ?? process.cwd();
 	let source: ReturnType<typeof gateSource> | undefined;
 	try {
-		if (consent) source = gateSource(directory, process.env);
+		if (consent) source = gateSource(directory, env);
 	} catch (error) {
 		warnHostMetrics(error);
 	}
-	const cancel = interrupts();
+	const own = options.run ? undefined : interrupts();
+	const cancel = options.run?.cancel ?? own!;
 	const observed: Observed = { waited: { load: 0, memory: 0, queue: 0 } };
 	let status = 1; // What the CLI exits with for a gate's own failure.
 	let failure: unknown;
 	try {
-		status = await gated(command, options, nested, cancel, observed);
+		status = await gated(command, options, { env, nested, cancel, observed, say });
 	} catch (error) {
 		failure = error;
 	} finally {
-		cancel.close();
+		own?.close();
 	}
 	const now = Date.now();
 	const run = {
@@ -509,10 +550,10 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 		},
 	};
 	try {
-		if (waits) logWait({ ...run, cpu: null }, { cwd: directory });
+		if (waits) logWait({ ...run, cpu: null }, { cwd: directory, env });
 	} catch (error) {
 		// A cancelled run exits as it would have, logged or not.
-		if (cancel.signal.aborted) process.stderr.write(`quest gate: ${message(error)}\n`);
+		if (cancel.signal.aborted) say(`quest gate: ${message(error)}`);
 		else {
 			failure = failure === undefined ? error : new Error(`${message(failure)}; ${message(error)}`);
 			status = 1;
@@ -522,30 +563,34 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 	if (consent && source) {
 		const { waitReason = null } = observed;
 		const logged = { ...run, ...source, ...UNMEASURED, waitReason, exit: status, cancelled: cancel.signal.aborted };
-		await consent(() => logHostRun(logged, now, process.env)).catch(warnHostMetrics);
+		await consent(() => logHostRun(logged, now, env)).catch(warnHostMetrics);
 	}
 	if (failure !== undefined) throw failure;
 	// A command cancelled for another reason than its deadline neither passed nor failed.
 	if (observed.tree !== undefined && (!cancel.signal.aborted || cancel.signal.reason === EXPIRED)) {
 		try {
-			const notice = await repeated(command, directory, observed.tree, status);
-			if (notice !== undefined) process.stderr.write(`quest gate: ${notice}\n`);
+			const notice = await repeated(command, directory, observed.tree, status, { env });
+			if (notice !== undefined) say(`quest gate: ${notice}`);
 		} catch (error) {
-			process.stderr.write(`quest gate: cannot track repeated failures: ${message(error)}\n`);
+			say(`quest gate: cannot track repeated failures: ${message(error)}`);
 		}
 	}
 	return status;
 }
 
+/** What `gate` settled before running its command. */
+interface Gated extends Pick<GateRun, "env" | "cancel" | "say"> {
+	nested: boolean;
+	observed: Observed;
+}
+
 /** Admit the command unless nested, then run it under its deadline, noting what the logs need in `observed`. */
 async function gated(
 	command: string[],
-	{ host = thisHost, timeout, tail }: GateOptions,
-	nested: boolean,
-	cancel: Interrupts,
-	observed: Observed,
+	{ host = thisHost, timeout, tail, memory, run }: GateOptions,
+	{ env, nested, cancel, observed, say }: Gated,
 ): Promise<number> {
-	const priority = process.env[PRIORITY] === "1";
+	const priority = env[PRIORITY] === "1";
 	const parent = process.ppid;
 	let grace: ReturnType<typeof setTimeout> | undefined;
 	const stop = (reason: symbol) => {
@@ -553,32 +598,44 @@ async function gated(
 		grace ??= setTimeout(() => cancel.force(reason), CANCEL_GRACE);
 		cancel.stop(reason);
 	};
-	const watcher = setInterval(() => {
-		if (!parentRuns(parent)) stop(PARENT_EXITED);
-	}, POLL_MS);
-	const unit = scopeUnit();
+	const watcher = run
+		? undefined
+		: setInterval(() => {
+				if (!parentRuns(parent)) stop(PARENT_EXITED);
+			}, POLL_MS);
+	const unit = scopeUnit(env);
 	let deadline: ReturnType<typeof setTimeout> | undefined;
 	let release: (() => void) | undefined;
 	try {
 		if (!nested) {
-			const line = new Line("commands");
+			const line = new Line("commands", { env });
 			const ticket = await admit(line, host, cancel.signal, {
 				unit,
 				priority,
+				memory,
 				waited: observed.waited,
-				notice: notices(observed),
+				notice: notices(observed, say),
 			});
 			release = () => line.release(ticket);
 			observed.admitted = Date.now();
 			timeout ??= DEFAULT_TIMEOUT;
 			// CI runs each command once, with nobody to advise.
-			if (gateContext(process.env) === undefined) observed.tree = worktree(process.cwd());
+			if (gateContext(env) === undefined) observed.tree = run ? run.tree() : worktree(process.cwd());
 		}
 		if (timeout !== undefined) deadline = setTimeout(() => stop(EXPIRED), timeout);
-		const env: NodeJS.ProcessEnv = { ...process.env, [ADMITTED]: "1" };
+		const inner: NodeJS.ProcessEnv = { ...env, ...run?.admitted(), [ADMITTED]: "1" };
 		// mbx otherwise takes its configured priority, which agents' hosts may lower.
-		if (priority) env.MBX_SCHEDULER_PRIORITY ??= "normal";
-		const status = await tailed(tail, (output) => supervise(command, env, cancel, { nested, unit, timeout, output }));
+		if (priority) inner.MBX_SCHEDULER_PRIORITY ??= "normal";
+		const status = await tailed(tail, (output) =>
+			supervise(command, inner, cancel, {
+				cwd: run?.cwd,
+				output: output === undefined ? run?.output : undefined,
+				outputFile: output,
+				nested,
+				unit,
+				timeout,
+			}),
+		);
 		if (!cancel.signal.aborted) return status;
 	} catch (error) {
 		// Only a wait for admission ends in an error by being cancelled.
@@ -630,13 +687,13 @@ function lastLines(file: number, lines: number): Buffer {
 }
 
 /** Print each reason a gate waits for, again only when its place changes, so a caller can tell a draining queue from a hang. */
-function notices(observed: Observed): (wait: Wait) => void {
+function notices(observed: Observed, say: GateRun["say"]): (wait: Wait) => void {
 	const shown = new Map<WaitReason, number>();
 	return ({ reason, ahead, running }) => {
 		observed.waitReason ??= reason;
 		if (shown.get(reason) === ahead) return;
 		shown.set(reason, ahead);
-		process.stderr.write(`quest gate: ${NOTICES[reason]} (${ahead} waiting ahead, ${running} running)\n`);
+		say(`quest gate: ${NOTICES[reason]} (${ahead} waiting ahead, ${running} running)`);
 	};
 }
 

@@ -16,7 +16,7 @@ test("the environment names each harness's session, an empty variable none", () 
 });
 
 test("the nearest agent process names the calling session, unless it serves several", () => {
-	const shell = { pid: 90, command: ["/bin/bash", "-c", "quest iterate 1"] };
+	const shell = { pid: 90, command: ["/bin/bash", "-c", "quest pr hold 1"] };
 	const claude = { pid: 50, command: ["/home/me/.local/share/claude/versions/2.1.0"] };
 	const codex = { pid: 60, command: ["/opt/codex/bin/codex", "exec", "go"] };
 	const inClaude = { CLAUDE_CODE_SESSION_ID: "c", CLAUDE_PID: "50" };

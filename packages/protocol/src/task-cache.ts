@@ -17,6 +17,9 @@ const TASK_REPORTS = ["junit.xml", "metrics.json"] as const;
 /** The most units one lookup names; a run with more sends several. */
 export const TASK_LOOKUP_LIMIT = 256;
 
+/** The most units one lookup without a credential names, since each costs a storage request anyone can cause. */
+export const TASK_ANONYMOUS_LOOKUP_LIMIT = 64;
+
 /** Enough for a batch of TASK_LOOKUP_LIMIT units with maximum-length names. */
 export const TASK_LOOKUP_BODY_LIMIT = 256 * 1024;
 

@@ -31,6 +31,8 @@ delete process.env.QUEST_BUN_FILTERS;
 // `quest test` marks its tasks as that build's.
 delete process.env.QUEST_LAND_BASE;
 delete process.env.QUEST_GATE_CONTEXT;
+// Suites run as inside an admitted command, however they were started, so no test's gate waits on the host's others.
+process.env.QUEST_GATE_ADMITTED = "1";
 process.env.CLAUDE_CODE_SESSION_ID = "";
 process.env.CODEX_THREAD_ID = "";
 process.env.ANTIGRAVITY_CONVERSATION_ID = "";

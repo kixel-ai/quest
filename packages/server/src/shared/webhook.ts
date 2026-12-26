@@ -6,7 +6,7 @@ import { boundedBytes, text } from "@kixel-ai/quest-protocol/http";
 import { budgeted, type Connection, insert } from "./clickhouse";
 import { issueEvent } from "./issues";
 import { releaseEvent } from "./releases";
-import { id, identity, observation, type Resolve, repositoryEvent } from "./repositories";
+import { formerOwner, id, identity, observation, type Resolve, repositoryEvent } from "./repositories";
 import { waitItem } from "./tree";
 
 /** GitHub’s maximum delivery size in bytes. */
@@ -16,6 +16,10 @@ export const WEBHOOK_LIMIT = 25 * 1024 * 1024;
 export interface Webhook {
 	secret: string;
 	db: Connection;
+	/** The internal owners' lowercase logins. A delivery about no repository or installation of theirs is dropped. */
+	owners: readonly string[];
+	/** Whether the App admits the repository with this ID, from memory. */
+	admitted: (repository: number) => boolean;
 	tagCommit: (repository: number, tag: string, installation: number) => Promise<string>;
 	onRef: (event: string, payload: ObjectValue, delivery: string) => Promise<void>;
 	/** Seed the App's repositories from its own listing, as a membership delivery says they changed. */
@@ -186,16 +190,42 @@ export async function handleWebhook(request: Request, config: Webhook) {
 	}
 }
 
+const REPOSITORY_EVENTS = [
+	"pull_request",
+	"pull_request_review",
+	"push",
+	"delete",
+	"release",
+	"workflow_job",
+	"workflow_run",
+];
+const EVENTS = new Set([...REPOSITORY_EVENTS, "issues", "repository", "installation", "installation_repositories"]);
+
+/**
+ * Whether a delivery is about an internal owner's installation or an admitted repository. Anyone may install the App,
+ * so nothing else may cost a write, a GitHub request, or a seed.
+ */
+function admits(event: string, payload: ObjectValue, { owners, admitted }: Webhook): boolean {
+	const internal = (login: string) => owners.includes(login.toLowerCase());
+	if (event === "installation" || event === "installation_repositories")
+		return internal(string(object(object(payload.installation).account).login));
+	const repository = identity(payload.repository);
+	if (admitted(repository.id) || internal(repository.name.split("/")[0]!)) return true;
+	// A repository leaving an internal owner is already its new owner's in the payload, but must still be withdrawn.
+	const former = event === "repository" ? formerOwner(payload) : null;
+	return former !== null && internal(former);
+}
+
 /** This server's filtered handling of a verified delivery: an error response, or null once applied. */
 async function apply(headers: Headers, bytes: Uint8Array, config: Webhook): Promise<Response | null> {
 	const event = headers.get("x-github-event");
 	if (!event) return text(400, "missing GitHub event");
-	if (
-		["pull_request", "pull_request_review", "push", "delete", "release", "workflow_job", "workflow_run"].includes(event)
-	) {
+	if (!EVENTS.has(event)) return null;
+	const payload = object(JSON.parse(new TextDecoder().decode(bytes)));
+	if (!admits(event, payload, config)) return null;
+	if (REPOSITORY_EVENTS.includes(event)) {
 		const delivery = headers.get("x-github-delivery");
 		if (!delivery) return text(400, "missing GitHub delivery");
-		const payload = object(JSON.parse(new TextDecoder().decode(bytes)));
 		if (event === "workflow_job" || event === "workflow_run") await workflowEvent(config.db, event, payload, delivery);
 		else if (event === "release") {
 			const repo = identity(payload.repository);
@@ -209,9 +239,8 @@ async function apply(headers: Headers, bytes: Uint8Array, config: Webhook): Prom
 			if (event === "pull_request" && payload.action === "closed") config.breakages();
 		}
 	} else if (event === "issues") {
-		await issueEvent(config.db, object(JSON.parse(new TextDecoder().decode(bytes))));
+		await issueEvent(config.db, payload);
 	} else if (event === "repository") {
-		const payload = object(JSON.parse(new TextDecoder().decode(bytes)));
 		// An installation on all of an owner's repositories gains or loses one without an installation_repositories
 		// delivery when it is created, transferred or deleted, and only the listing records archiving. Seed even when recording names fails (such as a
 		// transfer's former-name lookup), which still fails the delivery so GitHub redelivers it.
@@ -222,7 +251,7 @@ async function apply(headers: Headers, bytes: Uint8Array, config: Webhook): Prom
 				await config.seed();
 		}
 		config.culprits();
-	} else if (event === "installation" || event === "installation_repositories") {
+	} else {
 		await config.seed();
 		config.culprits();
 	}

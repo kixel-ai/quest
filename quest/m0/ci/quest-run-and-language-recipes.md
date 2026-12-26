@@ -42,10 +42,6 @@ Implementation guidance:
    - Core unit tests for `[recipes]` expansion, per-check overrides/disables, `[tasks.*]` parsing, sub-manifest prefixing, and proof that editing `[tasks.*]` leaves every `[tests.*]` digest unchanged.
    - CLI integration tests for `quest run` listing, argument forwarding (including spaces/flags), `after` setup execution, interactive stdio pass-through, and built-in shorthands (`check`, `test`, `gate`, `fix`).
 
-## Required
-
-- [Add multi-arch platforms, composable includes, artifact handoff, and static platform planning to quest.toml](/quest/m0/ci/multi-arch-manifest-and-artifacts.md) - provides `arch`/`platforms` and `include = [...]` sub-manifest support that `[tasks.*]` and `[recipes]` build on
-
 ## Related
 
 - [Integrate mise lockfile toolchains for cacheable Windows and non-Nix tasks](/quest/m0/ci/mise-windows-toolchain-cache.md) - pairs with `[recipes]` for reproducible Windows execution

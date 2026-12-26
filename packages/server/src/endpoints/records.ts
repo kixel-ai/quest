@@ -144,8 +144,6 @@ function records(upload: RecordUpload, sender: Sender, now: number): Rows {
 	const namedAt = new Date(now).toISOString();
 	const repositoryId = u64(upload.repositoryId, "the repository ID");
 	const reports = upload.breakages.map((b) => {
-		// Sender 0 is a merged fix's own `## Caused by` line, which no post may stand in for.
-		if (!sender.githubId) throw new Error("a posted breakage report needs its sender's GitHub user ID");
 		// Only a signed merge attributes a fix, so a post may report an incident and its culprit but not what fixed it.
 		if (b.fix !== null || b.replaces != null)
 			throw new Error("a posted breakage report cannot name a fix; the merged fix's own ## Caused by line does");

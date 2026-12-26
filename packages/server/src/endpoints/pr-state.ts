@@ -23,6 +23,7 @@ import {
 import { type IngestConfig, refuse, repositories, writerAccess } from "../admission";
 import type { Poster } from "../endpoint";
 import { type Connection, rows } from "../shared/clickhouse";
+import { pool } from "../shared/limits";
 
 export const { path } = PR_STATE;
 
@@ -184,16 +185,16 @@ type SettledRow = FindingRow & {
 
 /**
  * The rows of `source`, a finding table, on the external table `turns`, taking `columns` of it as `f`. Those tables hold
- * the name a post used and any poster can name any round, so a row counts only for the repository its round was posted
- * for or, where no round holds an ID, one that has held the name. Otherwise a turn claimed in one repository would read
- * another's findings.
+ * the name a post used, so a row counts only for the repository its round was posted for or, where no round holds an ID,
+ * one that has held the name. Otherwise a turn claimed in one repository would read another's findings. Rows from before
+ * every post was checked count only where proven a writer's.
  */
 const onTurns = (source: string, id: string, columns: string) => `
 	SELECT t.repository_id AS repository_id, f.number AS number, f.harness AS harness, f.session AS session,
 		f.round AS round, f.finding AS finding, f.ingested_at AS ingested_at, ${columns}
 	FROM (
 		SELECT *, ${id} AS own FROM ${source} FINAL
-		WHERE (number, harness, session, round) IN (SELECT number, harness, session, round FROM turns)
+		WHERE push_verified AND (number, harness, session, round) IN (SELECT number, harness, session, round FROM turns)
 	) AS f
 	INNER JOIN turns AS t ON (t.number, t.harness, t.session, t.round) = (f.number, f.harness, f.session, f.round)
 	LEFT JOIN (
@@ -227,7 +228,7 @@ const SETTLED = `SELECT * EXCEPT ingested_at FROM (${onTurns(
 
 const findingKey = (row: FindingRow) => `${pullKey(row)}#${turnId(row)}`;
 
-/** Only verified runs supply gating facts; the findings' text and outcomes are whatever a poster said of them. */
+/** Only verified runs supply gating facts, and only verified writers the findings' text and outcomes. */
 async function progressStates(
 	db: Connection,
 	pulls: PullRef[],
@@ -461,6 +462,9 @@ async function prState(
 /** How long a request's reads may take together, under Bun's idle timeout (src/main.ts), as `/api/query` allows. */
 const READ_TIMEOUT = 20_000;
 
+/** Bounds the writer checks in flight over every request, each two GitHub reads. */
+const checks = pool(8);
+
 /** Answer a {@link PR_STATE} request whole, or refuse it whole when its poster cannot push to one repository it names. */
 export async function answerPrState(body: unknown, poster: Poster, config: IngestConfig, reader: Connection) {
 	let asked: PrStateRequest;
@@ -477,7 +481,7 @@ export async function answerPrState(body: unknown, poster: Poster, config: Inges
 	const uncovered = [...named].some((id) => !admitted.has(id));
 	const refusals = uncovered
 		? [refuse(403, "writer access required")]
-		: await Promise.all([...named].map((id) => writerAccess(poster, admitted.get(id), config)));
+		: await Promise.all([...named].map((id) => checks(() => writerAccess(poster, admitted.get(id), config))));
 	// Refused for good before refused for now, so a caller never retries what cannot succeed.
 	const refused = refusals.find((r) => r?.status === 403) ?? refusals.find((r) => r !== null);
 	if (refused) return refused;
