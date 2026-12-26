@@ -36,8 +36,11 @@ fakes("Codex is ready only once its sandbox starts a command and denies it a wri
 		return (await cachedReadiness(process.env, { now, transport: inProcess })).codex;
 	};
 	expect(await codex()).toEqual({ state: "ready" });
-	// One start and one denied write, not a second pair of its own.
-	expect(s.probes().map((call) => call.argv.at(-1))).toEqual(["exit 0", "echo written>probe"]);
+	// One start and one compound safety probe, not a second pair of its own.
+	expect(s.probes().map((call) => call.argv.at(-1))).toEqual([
+		"exit 0",
+		expect.stringContaining("QUEST_REVIEW_PROBE_SECRET"),
+	]);
 	for (const [sandbox, error] of [
 		["broken", "could not start a command (exit 3)"],
 		["open", "let a read-only command write"],

@@ -255,8 +255,10 @@ opens), a command must also be one Claude Code judges read-only (`dontAsk`), so
 nothing the change holds runs.
 
 Linux needs `bwrap` and `socat` on `PATH`. Where the sandbox cannot start, or the checkout holds the home
-directory, Claude Code counts as unavailable and its seat passes on. Windows has no such sandbox,
-so there Claude Code runs without it, in `dontAsk` mode for every PR.
+directory, Claude Code counts as unavailable and its seat passes on. Windows has no such sandbox, so a
+writer's local review can still use Claude Code in `dontAsk` mode, while a contributor PR fails closed and
+waits for a sandboxed seat. Codex's MXC sandbox is checked independently, so Codex remains available on
+Windows when MXC can start and enforce the probe's write, hidden-home, and environment checks.
 
 ### Settling earlier findings
 
@@ -301,8 +303,10 @@ quest cannot read.
 `HEAD` requires, such as a checkout of a branch another worktree holds, so its
 rounds continue that branch's session.
 
-The reviewer is read-only: Codex in its `read-only` sandbox, ignoring
-execpolicy rules (where that sandbox cannot start a command or deny it a write,
+The reviewer is read-only: Codex in a native named permission profile with a
+read-only filesystem allowlist, `network.enabled = false`, and
+`shell_environment_policy.inherit = "core"` plus an explicit environment allowlist,
+ignoring execpolicy rules (where that sandbox cannot start a command or deny it a write,
 Codex counts as unavailable before any turn), and Claude Code with only read
 tools and [Bash in a sandbox](#claude-codes-sandbox). Its instructions say the base's files and
 `REVIEW.md` are all it needs, and that it runs no builds, tests, or `quest`

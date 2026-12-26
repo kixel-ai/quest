@@ -4,7 +4,7 @@
 import { afterEach, expect, vi } from "bun:test";
 import { rejects } from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, createReadStream, existsSync, readFileSync } from "node:fs";
+import { chmodSync, createReadStream, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
@@ -24,6 +24,9 @@ fakes("a review reads the same from child processes as from the in-process fakes
 	const ran = async (s: Setup) => {
 		stubEnv("GIT_COMMITTER_DATE", "2026-10-01T00:00:00Z");
 		const home = dirname(s.repo);
+		// Bun creates its default install cache when a real child starts. Create it for both transports so their
+		// confinement paths stay comparable.
+		mkdirSync(join(home, ".bun", "install", "cache"), { recursive: true });
 		// The fixture's place and each run's random session IDs and generated paths differ; nothing else may.
 		const normal = (text: string) =>
 			text

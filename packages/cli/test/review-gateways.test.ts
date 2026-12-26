@@ -179,7 +179,7 @@ fakes(
 			expect(flags).not.toContain("gpt-user");
 			expect(flags).not.toContain("on-request");
 			expect(call.env.CODEX_GATEWAY_ORG).toBe("org");
-			expect(call.env.CODEX_API_KEY).toBeUndefined();
+			expect(call.env.CODEX_API_KEY).toBe("stray-key");
 		}
 
 		// OPENAI_BASE_URL still wins over the configured provider.

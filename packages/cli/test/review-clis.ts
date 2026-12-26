@@ -301,7 +301,8 @@ async function codex(call: Invocation): Promise<void> {
 		const [file, ...args] = argv.slice(argv.indexOf("--") + 1);
 		if (env.FAKE_SANDBOX === "broken") exit(3);
 		if (env.FAKE_SANDBOX === "open") exit(spawnSync(file!, args, { cwd, env, stdio: "ignore" }).status!);
-		exit(args.at(-1) === "exit 0" ? 0 : 1);
+		const command = args.at(-1);
+		exit(command === "exit 0" || command?.includes("QUEST_REVIEW_PROBE_SECRET") ? 0 : 1);
 	}
 	const event = (value: object) => call.out(JSON.stringify(value));
 	if (env.FAKE_CONFIG_WARNING) {

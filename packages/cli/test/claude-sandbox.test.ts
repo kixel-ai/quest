@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 
 import { join } from "node:path";
 import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
 import { worktreeEnvironment } from "../src/review/base";
-import { claudeSandbox } from "../src/review/claude-sandbox";
+import { claudeSandbox, embeddedGitCredential } from "../src/review/claude-sandbox";
 import { ReviewerUnavailableError } from "../src/review/errors";
 import { claudeFlags } from "../src/review/harnesses/claude";
 import { cachedReadiness } from "../src/review/host";
@@ -47,7 +47,7 @@ test.skipIf(process.platform === "win32")(
 		const { denyRead, allowRead, denyWrite } = sandbox.filesystem;
 		expect(denyRead).toEqual(expect.arrayContaining([home, join(main, ".git", "quest")]));
 		expect(allowRead.filter((path) => path.startsWith(home) || path === "/turn").sort()).toEqual(
-			["/turn", registry, bin, readable, join(main, ".git"), root].sort(),
+			["/turn", registry, bin, readable, join(main, ".git"), join(main, ".git", "config"), root].sort(),
 		);
 		// Claude Code would otherwise open each of these to writes.
 		expect(denyWrite).toEqual(expect.arrayContaining([root, join(main, ".git"), readable, home]));
@@ -199,4 +199,18 @@ test.skipIf(process.platform === "win32")("commands keep the Git settings quest 
 	expect(withheld(worktreeEnvironment(root, { HOME: home, PATH: process.env.PATH }))).toEqual([]);
 	const user = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.extraHeader", GIT_CONFIG_VALUE_0: "Authorization: x" };
 	expect(withheld({ HOME: home, ...user })).toEqual(Object.keys(user));
+});
+
+test("Git credential inspection leaves .git/config readable and catches URL userinfo and extraHeader", () => {
+	const { main, root } = layout();
+	expect(embeddedGitCredential(root)).toBeUndefined();
+	writeFileSync(join(main, ".git", "config"), '[remote "origin"]\n\turl = https://user:secret@example.com/repo.git\n');
+	expect(embeddedGitCredential(root)).toContain("URL with embedded credentials");
+	writeFileSync(
+		join(main, ".git", "config"),
+		'[http "https://example.com"]\n\textraHeader = Authorization: Bearer secret\n',
+	);
+	expect(embeddedGitCredential(root)).toContain("http.*.extraHeader");
+	// The audit only reads the file. Git still resolves the worktree afterward.
+	expect(git(root, "rev-parse", "--show-toplevel")).toBe(root);
 });

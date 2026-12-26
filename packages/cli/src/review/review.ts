@@ -24,6 +24,7 @@ import { REVIEW } from "../quest/context";
 import { git } from "../sys/git";
 import { canonicalModel, sameModel } from "../telemetry/models-record";
 import { fetchBase, fetchPull, parseBase, sessionBranch, trackedBase } from "./base";
+import { embeddedGitCredential } from "./claude-sandbox";
 import {
 	ModelUnavailableError,
 	passedReason,
@@ -200,6 +201,11 @@ export async function runReviewEngine(
 		checked === undefined ? undefined : { repository: checked.repository, number: checked.number };
 	// Read once, before any reviewer spends a round.
 	const author = await deps.author?.(root, baseRef, branch);
+	const embeddedCredential = embeddedGitCredential(root);
+	if (embeddedCredential !== undefined)
+		throw new ReviewRefusal(
+			`${embeddedCredential}; remove it before running reviewers so Git can keep .git/config readable without exposing a credential`,
+		);
 	const writerPR = pull !== undefined && author?.writer === true;
 	const contributor = author && !author.writer ? { login: author.login, body: author.body } : null;
 	// A body no reviewer could read whole would fail every security pass, so it is refused before any round is spent,
