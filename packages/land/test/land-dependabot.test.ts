@@ -233,7 +233,7 @@ class Fake {
 				? { enabledAt: new Date(pull.armed.at).toISOString(), commitBody: pull.armed.body }
 				: null,
 			labels: { nodes: pull.labels.map((label) => ({ name: label })) },
-			timelineItems: { nodes: [] },
+			timelineItems: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: [] },
 			claim: { nodes: [] },
 			picks: {
 				pageInfo: { hasPreviousPage: false },

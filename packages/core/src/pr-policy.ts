@@ -186,7 +186,6 @@ export interface PrFacts extends Omit<LandFacts, "unreviewed" | "uncleared" | "t
 	securityPass: SecurityPass | null;
 	securityPassExempt: boolean;
 	landingStopped: Status["landingStopped"];
-	idleSince: string | null;
 	/** Why its base lands nothing without a pick, or null when it does. */
 	optOut: string | null;
 	/** What kind of planning PR it is, when it is one that needs no pick of its own. */
@@ -667,7 +666,7 @@ function triage(facts: TriageFacts): Triage {
 	const manual = stopped !== null && MANUAL.includes(stopped.reason);
 	const detail = stopped === null ? null : `${stopped.reason} by ${stopped.actor} at ${stopped.at}`;
 	// Any activity since a stop, even a comment, may answer it, so a later candidate still asks.
-	if (stopped !== null && Date.parse(facts.idleSince!) <= Date.parse(stopped.at)) {
+	if (stopped !== null && !stopped.answered) {
 		if (manual) return ask(blocker("manual_dequeue", detail));
 		if (REPAIRS.includes(stopped.reason)) return iterate(blocker("landing_stopped", detail));
 		if (stopped.reason === "unreviewed" || stopped.reason === "security_pass")

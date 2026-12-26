@@ -39,14 +39,14 @@ Authentication comes from `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token`.
 Quest revalidates cached REST answers by ETag. It keeps them per token
 under `$XDG_CACHE_HOME/quest/github` (`~/.cache`, about 64 MiB), so an
 unchanged read costs none of the token's GitHub quota. A repository's own
-metadata (`GET /repos/:owner/:repo`), which nearly every command reads to find
+metadata (`GET /repos/:owner/:repo`), where a command only reads it to find
 its upstream, serves from that cache without asking GitHub for 15 minutes after
 such a read last fetched or confirmed it. Security advisory reads, and every read
 of a private fork of a public repository, by name or by ID, stay off disk.
 Other repository reads are cached only when metadata already read or fresh on
 disk confirms they are safe to keep. A miss adds no metadata request. During a wait,
 quest can revalidate unclassified repository reads in memory. Reads acting on permissions or merge settings,
-such as recording a review, landing, or deciding whose review or decision
+such as `quest next`, claiming a quest, recording a review, landing, or deciding whose review or decision
 counts, always revalidate, so a revoked writer stops counting at once.
 Without `--since`, the point is the current head's push time, so an existing
 review on that head is included. GitHub lists a push seconds to minutes after

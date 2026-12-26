@@ -15,7 +15,7 @@ import {
 import { causedByItem, DECIDERS, decisions } from "@kixel-ai/quest-core/pr-body";
 import { lookup } from "@kixel-ai/quest-core/ready";
 import { SEVERITIES, type Severity } from "@kixel-ai/quest-core/reviews";
-import { GitHubReader } from "@kixel-ai/quest-github/client";
+import { GitHubReader, METADATA_TTL } from "@kixel-ai/quest-github/client";
 import { openPullFiles } from "@kixel-ai/quest-github/files";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
 import { pullView } from "@kixel-ai/quest-github/view";
@@ -584,7 +584,7 @@ export function registerPr(cli: Cli): void {
 			settle(
 				(async () => {
 					const deps = claimDependencies();
-					const up = await upstream(root(), requireRemote(root(), "origin"), deps);
+					const up = await upstream(root(), requireRemote(root(), "origin"), deps, METADATA_TTL);
 					if (up.github === null) throw new InputError("origin does not name a github.com repository");
 					// Verifies a search, so it reads GitHub itself, directly.
 					return openPullFiles(await deps.reader(up.github.repository), up.github.repository);

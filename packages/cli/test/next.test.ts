@@ -180,7 +180,9 @@ const signal = {
 };
 const hold = { label: "quest:active", token: "L", takenAt: AT, age: "3 hours ago", eventUrl: null };
 const armed = (head: string | null) => ({ method: "squash", enabledBy: "writer", enabledAt: AT, head });
-const stopped = (reason: string, at = LATER) => ({ landingStopped: { reason, actor: "queue", at } });
+const stopped = (reason: string, at = LATER) => ({
+	landingStopped: { reason, actor: "queue", at, answered: at !== LATER },
+});
 const waits = (items: string) => ({ draft: true, body: `## Waiting\n\n${items}\n` });
 const DECISION = "- Maintainer: which?\n  - One (Recommended) - why\n  - Two - why not";
 const stale: CheckedWait = {

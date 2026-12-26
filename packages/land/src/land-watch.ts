@@ -176,7 +176,7 @@ interface QueueFailure {
 
 /** The watcher's progress, in `watch.json`. */
 interface Progress {
-	/** The start of the last complete pass; each pass reads the removals since `SETTLE` before it. */
+	/** When the last complete pass started, by GitHub's clock; each pass reads the removals since `SETTLE` before it. */
 	since: string;
 	/**
 	 * Per open PR, each removal handled that a pass may still read, by event ID to its time. GitHub can
@@ -958,7 +958,7 @@ async function handle(
 	const enqueued = first.queued ?? first.pick.at;
 	const known = await headBefore(github, pull, Date.parse(enqueued), `the head ${number} was enqueued at`, note);
 	// An unknown head never authorizes the watcher: wait for GitHub to list the push, then end the pick.
-	if (known === null && now - Date.parse(at) < UNLISTED) return null;
+	if (known === null && github.serverNow() - Date.parse(at) < UNLISTED) return null;
 	const head = known ?? current;
 	// A hold recorded for this removal, as before a crash, ends the pick even once it clears.
 	const prior = readRemoval(state, number);
@@ -1085,15 +1085,16 @@ export async function watchPass(
 	const github = new GitHub(deps);
 	const name = `${repository.owner}/${repository.repo}`;
 	const path = join(options.state, "watch.json");
-	const started = new Date(deps.now()).toISOString();
-	const progress: Progress = existsSync(path)
-		? (JSON.parse(readFileSync(path, "utf8")) as Progress)
-		: { since: started, handled: {} };
-	const since = new Date(Date.parse(progress.since) - SETTLE).toISOString();
+	const before = deps.now();
+	const saved = existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Progress) : undefined;
 	const ref = options.base ?? (await defaultBranch(github, repository));
+	// A first pass always asks, since GitHub's answer also tells its time, which the removals are read by.
 	const app =
-		cache?.app ?? account(string(object((await github.graphql("query { viewer { login } }", {})).viewer).login));
+		(saved && cache?.app) ??
+		account(string(object((await github.graphql("query { viewer { login } }", {})).viewer).login));
 	if (cache) cache.app = app;
+	const progress = saved ?? { since: new Date(github.serverNow(before)).toISOString(), handled: {} };
+	const since = new Date(Date.parse(progress.since) - SETTLE).toISOString();
 
 	const pulls: ObjectValue[] = [];
 	let sha: string | undefined;
@@ -1118,6 +1119,7 @@ export async function watchPass(
 		after = string(object(page.pageInfo).endCursor);
 	}
 
+	const started = new Date(github.serverNow(before)).toISOString();
 	const failed = observe?.(pulls, github);
 	const output: string[] = [];
 	const open = new Set<number>(pulls.map((pull) => Number(pull.number)));

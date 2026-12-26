@@ -32,4 +32,3 @@ Implementation:
 
 - [Spike T3 Code durable workflow as deterministic orchestrator](/quest/m1/orchestrator/spike-t3-workflow-orchestrator.md) - primary consumer of zero-LLM `quest next` actions
 - [Consolidate PR lifecycle under quest pr with session-bound holds](/quest/m1/cli-redesign/pr-lifecycle-and-session-holds.md) - aligns session-bound hold ownership
-- [Use GitHub clock and full timelines in PR status cache](/quest/m0/reliability/github-cache-clock-and-timeline-truth.md) - improves timeline reads used by `landing_stopped`

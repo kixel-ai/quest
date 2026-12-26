@@ -112,11 +112,20 @@ export async function take(
 	await disarm(labels.github, snapshot, deps.warn);
 	// An event read before labeling belongs to an earlier hold, so it never names this one.
 	const before = new Set(snapshot.events.map(({ id }) => id));
-	const added = (events: LabelEvent[]) =>
-		latestHold(
-			events.filter(({ id }) => !before.has(id)),
+	const newestBefore = Math.max(...snapshot.events.map(({ time }) => time), -Infinity);
+	const added = (events: LabelEvent[]) => {
+		// GitHub timestamps timeline events to whole seconds. When a new label shares that
+		// second with the last event we saw, the timeline's order and event IDs distinguish it.
+		let lastBefore = -1;
+		for (const [index, event] of events.entries()) if (before.has(event.id)) lastBefore = index;
+		return latestHold(
+			events.filter(
+				(event, index) =>
+					!before.has(event.id) && (event.time > newestBefore || (event.time === newestBefore && index > lastBefore)),
+			),
 			ACTIVE_LABEL,
 		);
+	};
 	let ours = added(await labels.add(snapshot, ACTIVE_LABEL));
 	if (!ours) {
 		const after = await labels.read().catch((error: unknown) => {

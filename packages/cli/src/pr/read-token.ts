@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Repository } from "@kixel-ai/quest-core/forge";
 import type { CredentialSource } from "@kixel-ai/quest-github/client";
+import { clockOffset } from "@kixel-ai/quest-protocol/clock";
 import { githubApp } from "@kixel-ai/quest-protocol/github-app";
 import {
 	GITHUB_READ_TOKEN,
@@ -47,15 +48,26 @@ export interface ReadCredential {
 	token: string;
 	source: CredentialSource;
 	viewer?: string;
+	/** When it expires by this host's clock, however far that runs from GitHub's. */
 	expiresAt?: string;
 	cacheIdentity?: string;
 }
 
 interface CachedToken {
 	token: string;
+	/** As {@link ReadCredential.expiresAt}. */
 	expiresAt: string;
 	viewer?: string;
 }
+
+/**
+ * `minted` expiring by this host's clock, which the minting server's runs `offset` milliseconds ahead of, so a later
+ * process can tell from the disk alone.
+ */
+const onHostClock = <Minted extends { expiresAt: string }>(minted: Minted, offset: number): Minted => ({
+	...minted,
+	expiresAt: new Date(Date.parse(minted.expiresAt) - offset).toISOString(),
+});
 
 /** A token this process holds and whether it was read from disk, or when to ask again after a miss or a failure. */
 type MemoryEntry = (CachedToken & { from: "cached" | "fresh" }) | { retryAt: number };
@@ -217,7 +229,7 @@ export function readTokenResolver(options: {
 				permissions: APP_READ_PERMISSIONS,
 			});
 			const viewer = env[GITHUB_VIEWER_ENV]?.trim() || undefined;
-			const entry: CachedToken = { ...minted, ...(viewer ? { viewer } : {}) };
+			const entry: CachedToken = { ...onHostClock(minted, app.clockOffset()), ...(viewer ? { viewer } : {}) };
 			writeCached(cachePath, entry);
 			const fresh = { ...entry, from: "fresh" as const };
 			localMemory.set(repoKey, fresh);
@@ -274,9 +286,9 @@ export function readTokenResolver(options: {
 				brokerMemory.set(repoKey, { retryAt: now() + RETRY_BACKOFF });
 				return null;
 			}
-			const minted = parseGitHubReadToken(await response.json());
-			const expires = Date.parse(minted.expiresAt);
-			if (!Number.isFinite(expires) || expires <= now()) {
+			const offset = clockOffset(response, now()) ?? 0;
+			const minted = onHostClock(parseGitHubReadToken(await response.json()), offset);
+			if (Date.parse(minted.expiresAt) <= now()) {
 				warnOnce(`${target.url} returned an expired GitHub App read token; using personal GitHub token`);
 				brokerMemory.set(repoKey, { retryAt: now() + RETRY_BACKOFF });
 				return null;

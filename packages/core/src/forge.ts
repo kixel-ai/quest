@@ -145,9 +145,10 @@ export const status = s.object({
 	mergeQueue: s.nullable(s.object({ state: s.string(), position: s.number(), enqueuedAt: s.string() })),
 	/**
 	 * The latest exit from the merge queue, auto-merge, or `quest land`'s queue, and the reason for it;
-	 * null once the PR is queued again.
+	 * null once the PR is queued again. `answered` is whether an open PR saw a push or other work since, by the times
+	 * GitHub assigns, so a commit's own date never counts; a push GitHub has not listed yet reads as none.
 	 */
-	landingStopped: s.nullable(s.object({ reason: s.string(), actor: s.string(), at: s.string() })),
+	landingStopped: s.nullable(s.object({ reason: s.string(), actor: s.string(), at: s.string(), answered: s.boolean })),
 	checks: s.object({
 		state: s.nullable(s.string()),
 		passed: s.number(),
