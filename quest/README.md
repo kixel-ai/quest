@@ -23,9 +23,8 @@ true.
   with nothing to configure, and is [installed once per host](/docs/decisions/2026-12-13-host-installed-cli.md).
 - **Routing and review:** [routing](/docs/routing.md) and [review](/docs/review.md)
   describe the shipped ladders. Claude Opus writes first, and Claude Code and
-  Codex are the only reviewers. The [token-efficiency epic](/quest/m0/token-efficiency/README.md)
-  carries the [newest review picks](/docs/decisions/2026-12-25-opus-first-reviews.md)
-  still to land. Changes are judged on real PRs, [never evals](/docs/decisions/2026-11-23-stop-evals.md).
+  Codex are the only reviewers. The [review decision](/docs/decisions/2026-12-25-opus-first-reviews.md)
+  explains how reviewers are chosen. Changes are judged on real PRs, [never evals](/docs/decisions/2026-11-23-stop-evals.md).
 - **Autonomy:** clean PRs land automatically, except
   [irreversible or direction-changing ones](/docs/decisions/2026-11-28-decision-and-review-bar.md),
   and issues are triaged [only in `/quest-import`](/docs/decisions/2026-12-06-standalone-issue-import.md).
