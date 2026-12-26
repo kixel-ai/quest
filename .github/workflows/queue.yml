@@ -1,7 +1,7 @@
 name: Queue
 
 # Kixel Quest's queue squashes its picks in order onto `main`, or merges a
-# same-repository `quest-sync/stable-to-main` alone, and pushes that candidate to `quest-queue/main/candidate`. This workflow builds each push
+# same-repository `quest-sync/stable-to-main` alone, and pushes that candidate to `quest-queue/main/candidate` or `candidate-b`. This workflow builds each push
 # there on the host's self-hosted runner, and the queue fast-forwards `main` to
 # the candidate once its required checks pass. When the queue drops a PR,
 # kixel-ai/quest's queue watcher on the host runs the land fixer and re-enqueues
@@ -31,7 +31,7 @@ name: Queue
 # candidate's tip, decide whether its picks land.
 on:
   push:
-    branches: [quest-queue/main/candidate]
+    branches: [quest-queue/main/candidate, quest-queue/main/candidate-b]
 
 permissions:
   contents: read

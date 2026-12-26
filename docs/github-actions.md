@@ -47,7 +47,8 @@ only trusted code posts itself:
 
 `.github/actions/queue-run` holds the steps of a repository's queue build, on
 runners with Nix. It fails before any checkout unless the run is a push to
-exactly `refs/heads/quest-queue/<base>/candidate`, then checks out the
+exactly `refs/heads/quest-queue/<base>/candidate` or
+`refs/heads/quest-queue/<base>/candidate-b`, then checks out the
 candidate without keeping credentials, runs `mbx setup --yes`, and runs
 `command`.
 
@@ -68,7 +69,8 @@ jobs:
     if: >-
       github.repository == 'OWNER/REPO' && github.event_name == 'push' &&
       !github.event.deleted && github.ref_protected &&
-      github.ref == 'refs/heads/quest-queue/main/candidate'
+      (github.ref == 'refs/heads/quest-queue/main/candidate' ||
+       github.ref == 'refs/heads/quest-queue/main/candidate-b')
     runs-on: [self-hosted, public]
     timeout-minutes: 60
     steps:
@@ -95,6 +97,15 @@ sets `BASE` and `QUEST_LAND_BASE` to the commit the candidate builds on, for
 sync's merge commit: `quest-sync/stable-to-main` onto `main`, or
 `quest-sync/main-to-stable` onto `stable`. Never build `quest-bin` from the
 candidate, which could then weaken its own check.
+
+Parallel failed-batch bisection is an explicit opt-in. First extend the
+repository's branch ruleset so `quest-queue/<base>/candidate-b` is protected and
+only the queue App and admins can create or update it. First update the queue-run
+action and every calling job's `if:` guard to admit the same exact protected ref,
+then add the literal `quest-queue/<base>/candidate-b` branch to the queue
+workflow's `on.push.branches` in the same change or afterward. Wildcard triggers such as `quest-queue/**` do not
+enable parallel bisection. `candidate-b` remains outside the private task-cache
+trust set, so this opt-in needs no cache Worker allowlist change.
 
 The job runs the candidate's code, so give it no secrets and post its result
 from the separate job below.

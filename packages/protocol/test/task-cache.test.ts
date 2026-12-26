@@ -51,6 +51,14 @@ test("only a protected push to main's, nightly's, or stable's queue candidate is
 		"quest-queue/main/candidate",
 	])
 		expect(taskCacheTrusted({ ref, protected: true, event: "push" })).toBe(false);
+	for (const base of ["main", "nightly", "stable"])
+		expect(
+			taskCacheTrusted({
+				ref: `refs/heads/quest-queue/${base}/candidate-b`,
+				protected: true,
+				event: "push",
+			}),
+		).toBe(false);
 });
 
 test("a pass carries an older producer's resources only as an exact block", () => {

@@ -2,6 +2,8 @@
 
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { GitHub, memoryResponseCache } from "@kixel-ai/quest-github/client";
 import { pin, QUEUE_CHECK } from "@kixel-ai/quest-github/land";
 import type { Pull } from "@kixel-ai/quest-test-support/github";
@@ -392,11 +394,21 @@ describe("the watcher's own queue's waiting picks", () => {
 		expect(started.activeBuild?.commit).toBe(sha);
 		expect(started.activeBuild?.checkStatuses).toBe(true);
 		expect(started.activeBuild?.digest).toMatch(/^[0-9a-f]{64}$/);
+		const statePath = join(queue.state, "queue.json");
+		const savedState = readFileSync(statePath, "utf8");
+		const secondaryOnly = JSON.parse(savedState) as { active?: unknown; secondary?: unknown };
+		secondaryOnly.secondary = secondaryOnly.active;
+		delete secondaryOnly.active;
+		writeFileSync(statePath, JSON.stringify(secondaryOnly));
+		expect(await activeBuildChanged(REPOSITORY, queue, { ...started.activeBuild!, commits: undefined }, deps)).toBe(
+			false,
+		);
+		writeFileSync(statePath, savedState);
 
 		// Unchanged lightweight polls revalidate with 304 Not Modified right from the first poll.
 		expect(await activeBuildChanged(REPOSITORY, queue, started.activeBuild!, deps)).toBe(false);
 		expect(await activeBuildChanged(REPOSITORY, queue, started.activeBuild!, deps)).toBe(false);
-		expect(statuses).toEqual([200, 304, 304]);
+		expect(statuses).toEqual([200, 304, 304, 304]);
 
 		// A passing check run changes the digest, wakes immediately, and landing returns immediate.
 		clock += 10_000;
