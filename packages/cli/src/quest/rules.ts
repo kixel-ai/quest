@@ -16,7 +16,16 @@ import { GitError, git as runGit } from "../sys/git";
  */
 export const USER_ASKED = "QUEST_USER_ASKED=1";
 
-/** Each checked rule, as `quest hook` gives it when denying a call that breaks it. */
+const NO_GLOBAL_INSTALL =
+	"Never install packages globally with `apt`, `dnf`, `brew`, `npm -g`, `pip --user`, or `nix profile`.";
+
+/** `globalInstall` as `quest hook` gives it, by whether the checkout's root has a `flake.nix`. */
+export const GLOBAL_INSTALL = {
+	flake: `${NO_GLOBAL_INSTALL} Use the repository's Nix dev shell, adding tools its builds need to the flake, or \`nix shell nixpkgs#<tool>\` for a one-off.`,
+	other: `${NO_GLOBAL_INSTALL} Use the repository's local toolchain or environment, or ask the user before installing globally.`,
+} as const;
+
+/** Each checked rule, as `quest hook` gives it when denying a call that breaks it, but for `GLOBAL_INSTALL`. */
 export const RULES = {
 	refspec:
 		"Push with an explicit refspec, `git push <remote> refs/heads/<branch>:refs/heads/<branch>`: a bare branch name can push to the base instead, as under `push.default=upstream` when the branch tracks it. Only a `git push` that starts the command line may leave it out, to push the current branch to its own name when it tracks no other.",
@@ -31,8 +40,7 @@ export const RULES = {
 		"Fetching logs per job with `gh run view --job` (`-j`) and `--log` or `--log-failed` drains the shared GitHub REST quota. Download once with `gh api repos/<owner>/<repo>/actions/runs/<id>/logs > run.zip` and search locally, or use `gh run view <run-id> --log-failed`. Prefix with `QUEST_USER_ASKED=1` only if the user explicitly requested one job's log.",
 	ghBodyFile:
 		"`gh` reads `--body-file <path>` from that file and ignores stdin, so a here-document or `<` beside it is lost and whatever the file held is posted. Pass `--body-file -` to post stdin, or drop the redirection to post the file.",
-	globalInstall:
-		"Never install packages globally with `apt`, `dnf`, `brew`, `npm -g`, `pip --user`, or `nix profile`. Use the repository's Nix dev shell, adding tools its builds need to the flake, or `nix shell nixpkgs#<tool>` for a one-off.",
+	globalInstall: `${NO_GLOBAL_INSTALL} With a \`flake.nix\`, use its dev shell, adding tools builds need, or \`nix shell nixpkgs#<tool>\` for a one-off; otherwise use the repository's local toolchain, or ask the user first.`,
 	tempClone:
 		"Never clone into a system temp directory such as `/tmp` or `$TMPDIR`; put a throwaway clone under your checkout's `.tmp/`.",
 	recommend:
@@ -276,7 +284,8 @@ function collectTargets(line: string, cwd: string, targets: { dirs: Set<string>;
 export function broken(call: ToolCall, cwd: string, reached?: string | null): string[] {
 	const found = new Set<Rule>();
 	const run = shellCall(call, cwd);
-	if (run !== null) shell(run.line, found, run.start, reached ?? run.start);
+	const repo = reached ?? run?.start ?? cwd;
+	if (run !== null) shell(run.line, found, run.start, repo);
 	switch (call.tool) {
 		// Claude Code's question dialog, Codex's, and Antigravity's.
 		case "AskUserQuestion":
@@ -288,10 +297,18 @@ export function broken(call: ToolCall, cwd: string, reached?: string | null): st
 	}
 	return (Object.keys(RULES) as Rule[])
 		.filter((key) => found.has(key))
-		.map((key) => (ASKABLE.has(key) ? RULES[key] + ASKED : RULES[key]));
+		.map((key) => {
+			const rule = key === "globalInstall" ? globalInstall(repo) : RULES[key];
+			return ASKABLE.has(key) ? rule + ASKED : rule;
+		});
 }
 
 type Rule = keyof typeof RULES;
+
+/** The global-install denial for the checkout holding `cwd`. */
+function globalInstall(cwd: string): string {
+	return existsSync(join(checkoutRoot(cwd), "flake.nix")) ? GLOBAL_INSTALL.flake : GLOBAL_INSTALL.other;
+}
 
 /** The checkout holding `cwd`, found without running git, or `cwd` outside any. */
 export function checkoutRoot(cwd: string): string {

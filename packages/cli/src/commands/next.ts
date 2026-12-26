@@ -26,8 +26,9 @@ export function registerNext(cli: Cli): void {
 				"dispatch_start and dispatch_iterate the size and models that run it, each with the routeCommand its session runs first; `quest schema " +
 				"next` prints its fields.\n\n" +
 				"--hosts probes each host at once, this one as local and the rest over SSH, and adds to every dispatch_* " +
-				"action a fleet of {ranked, excluded}: the hosts that can take it, best first, and why each other cannot. It " +
-				"counts each action on its first host before ranking the next. A host whose probe fails ranks last with " +
+				"action a fleet of {ranked, excluded}: the hosts that can take it, best first, and why each other cannot. Hosts " +
+				"with room rank first, then by the best model they run, then in the order given. It counts each action on its " +
+				"first host before ranking the next, so a batch fills one host before the next. A host whose probe fails ranks last with " +
 				"its error, which stderr also names, and changes no exit code.\n\n" +
 				"--back prints what /quest-back goes over instead: the PRs an AFK (unsure) decision holds, those that wait " +
 				"only for a merge pick, every other question for the user, and the merged PRs that record AFK: " +
@@ -41,9 +42,10 @@ export function registerNext(cli: Cli): void {
 		.addOption(new JsonOption(nextOutput, "Print a deterministic JSON array, or with --back an object"))
 		.option("--afk", "Mark each ask_human as one /quest-afk may decide or must hold for /quest-back")
 		.addOption(
-			new Option("--hosts <host,...>", "Rank these hosts for each dispatch: local, or SSH destinations").argParser(
-				hostList,
-			),
+			new Option(
+				"--hosts <host,...>",
+				"Rank these hosts for each dispatch, preferred first: local, or SSH destinations",
+			).argParser(hostList),
 		)
 		.addOption(new Option("--back", "Print only what /quest-back goes over").conflicts("hosts"))
 		.option(
