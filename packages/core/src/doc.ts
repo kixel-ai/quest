@@ -270,8 +270,9 @@ export function unmetHosts(needs: ReturnType<typeof hosts>, host: HostFacts): st
 }
 
 /** Why `host` cannot take `doc`, by its own `## Hosts` or that of an epic above it, or null when it can. */
-export function hostMismatch(docs: readonly Doc[], doc: Doc, host: HostFacts): string | null {
-	for (const each of [doc, ...ancestors(docs, doc.path)]) {
+export function hostMismatch(docs: readonly Doc[] | TreeIndex, doc: Doc, host: HostFacts): string | null {
+	const index = indexed(docs);
+	for (const each of [doc, ...index.ancestors(doc.path)]) {
 		const why = unmetHosts(hosts(each), host);
 		if (why !== null) return `${why}, as ## Hosts of ${each.path} requires`;
 	}
@@ -282,12 +283,14 @@ export function hostMismatch(docs: readonly Doc[], doc: Doc, host: HostFacts): s
  * The hosts `doc` and every epic above it allow. `quest check` refuses a quest and an epic that share none, which narrow
  * nothing here since an empty list allows any.
  */
-export function standingHosts(docs: readonly Doc[], doc: Doc): ReturnType<typeof hosts> {
+export function standingHosts(docs: readonly Doc[] | TreeIndex, doc: Doc): ReturnType<typeof hosts> {
+	const index = indexed(docs);
 	const both = <T>(a: T[], b: T[]) => {
 		const shared = a.length === 0 ? b : a.filter((each) => b.includes(each));
 		return b.length === 0 || shared.length === 0 ? a : shared;
 	};
-	return ancestors(docs, doc.path)
+	return index
+		.ancestors(doc.path)
 		.map(hosts)
 		.reduce((a, b) => ({ os: both(a.os, b.os), arch: both(a.arch, b.arch), nix: a.nix || b.nix }), hosts(doc));
 }
@@ -374,17 +377,109 @@ export function holds(readme: string, path: string): boolean {
 }
 
 /**
+ * The immutable indexes shared by tree rules and readiness calculations.
+ * Building this once turns the repeated path scans used by the public helpers
+ * into lookups over the tree's documents and dependency edges.
+ */
+export class TreeIndex {
+	readonly docs: readonly Doc[];
+	readonly byPath: ReadonlyMap<string, Doc>;
+	readonly childrenByParent: ReadonlyMap<string, readonly Doc[]>;
+	readonly epics: ReadonlySet<string>;
+	readonly ancestorsByPath: ReadonlyMap<string, readonly Doc[]>;
+	readonly gatesByPath: ReadonlyMap<string, readonly string[]>;
+	readonly reverseGates: ReadonlyMap<string, readonly string[]>;
+
+	constructor(docs: readonly Doc[]) {
+		this.docs = docs;
+		const byPath = new Map(docs.map((doc) => [doc.path, doc]));
+		this.byPath = byPath;
+		const children = new Map<string, Doc[]>();
+		for (const doc of docs) {
+			const list = children.get(owner(doc.path)) ?? [];
+			list.push(doc);
+			children.set(owner(doc.path), list);
+		}
+		for (const list of children.values()) list.sort((a, b) => comparePaths(a.path, b.path));
+		this.childrenByParent = children;
+
+		const descendantDirs = new Set<string>();
+		for (const doc of docs) {
+			for (
+				let directory = isReadme(doc.path) ? parent(parent(doc.path)) : parent(doc.path);
+				directory !== "." && directory !== "";
+				directory = parent(directory)
+			)
+				descendantDirs.add(directory);
+		}
+		const epics = new Set<string>();
+		for (const doc of docs) {
+			if (permanent(doc.path) || (isReadme(doc.path) && descendantDirs.has(parent(doc.path)))) epics.add(doc.path);
+		}
+		this.epics = epics;
+
+		const ancestorsByPath = new Map<string, readonly Doc[]>();
+		for (const doc of docs) {
+			const found: Doc[] = [];
+			let directory = isReadme(doc.path) ? parent(parent(doc.path)) : parent(doc.path);
+			while (directory !== "." && directory !== "") {
+				const ancestor = byPath.get(`${directory}/README.md`);
+				if (ancestor !== undefined) found.push(ancestor);
+				directory = parent(directory);
+			}
+			ancestorsByPath.set(doc.path, found);
+		}
+		this.ancestorsByPath = ancestorsByPath;
+
+		const gatesByPath = new Map<string, readonly string[]>();
+		const reverseGates = new Map<string, string[]>();
+		for (const doc of docs) {
+			const targets = [doc, ...(ancestorsByPath.get(doc.path) ?? [])].flatMap((each) =>
+				entries(each, "Required")
+					.map((entry) => (entry.target === null ? null : rooted(entry.target)))
+					.filter((target): target is string => target !== null && (each === doc || !holds(each.path, target))),
+			);
+			gatesByPath.set(doc.path, targets);
+			for (const target of targets) {
+				const reverse = reverseGates.get(target) ?? [];
+				reverse.push(doc.path);
+				reverseGates.set(target, reverse);
+			}
+		}
+		this.gatesByPath = gatesByPath;
+		this.reverseGates = reverseGates;
+	}
+
+	children(doc: Doc): readonly Doc[] {
+		return isReadme(doc.path) ? (this.childrenByParent.get(parent(doc.path)) ?? []) : [];
+	}
+	ancestors(path: string): readonly Doc[] {
+		return this.ancestorsByPath.get(path) ?? [];
+	}
+	isEpic(doc: Doc): boolean {
+		return this.epics.has(doc.path);
+	}
+	gates(doc: Doc): readonly string[] {
+		return this.gatesByPath.get(doc.path) ?? [];
+	}
+}
+
+/** Build the shared tree index explicitly for callers that invoke several rules. */
+export function treeIndex(docs: readonly Doc[]): TreeIndex {
+	return new TreeIndex(docs);
+}
+
+function indexed(docs: readonly Doc[] | TreeIndex): TreeIndex {
+	return docs instanceof TreeIndex ? docs : new TreeIndex(docs);
+}
+
+/**
  * An epic's children: the quests directly in its directory and the READMEs of
  * the epics one level down, in path order. A quest that is not a README has
  * none.
  */
-export function children(docs: readonly Doc[], doc: Doc): string[] {
-	if (!isReadme(doc.path)) return [];
-	const dir = parent(doc.path);
-	return docs
-		.map((d) => d.path)
-		.filter((path) => owner(path) === dir)
-		.sort(comparePaths);
+export function children(docs: readonly Doc[] | TreeIndex, doc: Doc): string[] {
+	return [...indexed(docs).children(doc)].map(({ path }) => path);
 }
 
 /**
@@ -393,16 +488,16 @@ export function children(docs: readonly Doc[], doc: Doc): string[] {
  * own remaining work, executed like any other quest. The root and the
  * milestones are the exception.
  */
-export function isEpic(docs: readonly Doc[], doc: Doc): boolean {
-	return permanent(doc.path) || docs.some((d) => holds(doc.path, d.path));
+export function isEpic(docs: readonly Doc[] | TreeIndex, doc: Doc): boolean {
+	return indexed(docs).isEpic(doc);
 }
 
 /**
  * The epic READMEs above `path`, nearest first, milestones and the root
  * included. Their `Required` sections gate everything under them.
  */
-export function ancestors(docs: readonly Doc[], path: string): Doc[] {
-	return docs.filter((d) => holds(d.path, path)).sort((a, b) => depth(b.path) - depth(a.path));
+export function ancestors(docs: readonly Doc[] | TreeIndex, path: string): Doc[] {
+	return [...indexed(docs).ancestors(path)];
 }
 
 /**
@@ -410,16 +505,12 @@ export function ancestors(docs: readonly Doc[], path: string): Doc[] {
  * start. An epic's entry for a quest it holds is skipped above that epic, as
  * `quest check` already reports it and it would otherwise read as a cycle.
  */
-export function gates(docs: readonly Doc[], doc: Doc): string[] {
-	return [doc, ...ancestors(docs, doc.path)].flatMap((d) =>
-		entries(d, "Required")
-			.map((entry) => (entry.target === null ? null : rooted(entry.target)))
-			.filter((target): target is string => target !== null && (d === doc || !holds(d.path, target))),
-	);
+export function gates(docs: readonly Doc[] | TreeIndex, doc: Doc): string[] {
+	return [...indexed(docs).gates(doc)];
 }
 
 /** What must finish before `doc`: its `Required` quests, then, for an epic, its children. */
-export function requires(docs: readonly Doc[], doc: Doc): string[] {
+export function requires(docs: readonly Doc[] | TreeIndex, doc: Doc): string[] {
 	const required = entries(doc, "Required")
 		.map((entry) => (entry.target === null ? null : rooted(entry.target)))
 		.filter((target): target is string => target !== null);

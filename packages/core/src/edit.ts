@@ -143,6 +143,7 @@ function following(doc: Doc, heading: Heading): Heading[] {
  */
 export function remove(sources: Source[], deleted: (path: string) => boolean): Map<string, string> {
 	const texts = new Map(sources.filter((s) => !deleted(s.path)).map((s) => [s.path, s.text]));
+	const parsed = new Map([...texts].map(([path, text]) => [path, parse(path, text)] as const));
 	const changed = new Set<string>();
 	const target = (entry: Entry) => (entry.target === null ? null : rooted(entry.target));
 	const linksDeleted = (entry: Entry) => {
@@ -157,7 +158,7 @@ export function remove(sources: Source[], deleted: (path: string) => boolean): M
 	};
 	for (let progress = true; progress; ) {
 		progress = false;
-		const docs = [...texts].map(([path, text]) => parse(path, text));
+		const docs = [...parsed.values()];
 		const finished = finishedMilestone(docs);
 		for (const doc of docs) {
 			const text = drop(
@@ -167,17 +168,19 @@ export function remove(sources: Source[], deleted: (path: string) => boolean): M
 			);
 			if (text === null) continue;
 			texts.set(doc.path, text);
+			parsed.set(doc.path, parse(doc.path, text));
 			changed.add(doc.path);
 			progress = true;
 		}
 	}
 	for (const [path, text] of texts) {
-		const unlinked = unlink(text, parse(path, text), (link) => {
+		const unlinked = unlink(text, parsed.get(path)!, (link) => {
 			const target = rooted(link.target);
 			return target !== null && deleted(target);
 		});
 		if (unlinked === null) continue;
 		texts.set(path, unlinked);
+		parsed.set(path, parse(path, unlinked));
 		changed.add(path);
 	}
 	return new Map([...changed].map((path) => [path, texts.get(path)!]));

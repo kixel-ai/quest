@@ -269,9 +269,9 @@ export function fixEdits(root: string, docs: Source[], present: (path: string) =
 	const deleted = new Set(
 		heads.length === 0
 			? []
-			: // `--relative` names paths from `root`, as the tree's links do, when the tree is nested in its repository.
-				git(root, [
+			: git(root, [
 					"log",
+					"--max-count=1000",
 					"--relative",
 					"--diff-filter=D",
 					"--find-renames",

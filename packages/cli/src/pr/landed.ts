@@ -491,9 +491,10 @@ export function checkTree(
 	const before = quests.length ? readable(() => questCheck(root, fork, () => {}, undefined, "follow")) : [];
 	const old = split(quests, [before]);
 	const known = problems.length
-		? repository({ checkout: committedCheckout(root, fork), read: commitReader((args) => git(root, args), fork) }).map(
-				problemLine,
-			)
+		? repository({
+				checkout: committedCheckout(root, fork),
+				read: commitReader((args) => git(root, args), fork),
+			}).map(problemLine)
 		: [];
 	const kept = split(problems, [known]);
 	return {
@@ -546,9 +547,21 @@ function questCheck(
 	const tree = committedSources(dir, commit, note, links);
 	const sources = tree.sources.filter(({ path }) => path !== removed);
 	const exists = (path: string) => path !== removed && tree.exists(path);
-	const docs = sources.map((source) => parse(source.path, source.text));
+	const docs = sources.map((source) => {
+		if (source.oid !== undefined && source.mode !== "120000") {
+			const cached = parsedDocs.get(source.oid);
+			if (cached !== undefined) return cached.path === source.path ? cached : { ...cached, path: source.path };
+			const doc = parse(source.path, source.text);
+			parsedDocs.set(source.oid, doc);
+			return doc;
+		}
+		return parse(source.path, source.text);
+	});
 	return keyed(sources, docs, check(docs, exists));
 }
+
+/** Parsed quest blobs are immutable, so checks of tip, fork, and base can share their ASTs. */
+const parsedDocs = new Map<string, Doc>();
 
 /** Key each of `findings` on `docs`, parsed from `sources` in the same order. */
 function keyed(sources: Source[], docs: Doc[], findings: Finding[]): Keyed[] {

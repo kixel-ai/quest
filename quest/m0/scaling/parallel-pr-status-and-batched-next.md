@@ -22,4 +22,3 @@ Non-goals: changing `quest next` classification policies, adding single-PR filte
 ## Related
 
 - [Buffer ClickHouse writes, deduplicate repository_names, cache pr-state push checks, and move webhook tree sync off-thread](/quest/m0/scaling/server-ingest-batching-and-auth-cache.md) - complements batched `abandoned()` with cached `canPush` on `pr-state`
-- [Index quest trees to O(N+E), cache blob ASTs, and bound git history scans](/quest/m1/scaling/linear-quest-tree-index-and-scoped-git.md) - further speeds up `treeCheck()` per commit

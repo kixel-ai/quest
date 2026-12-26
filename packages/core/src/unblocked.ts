@@ -1,19 +1,7 @@
 // Rank ready work without mistaking epic membership for downstream work.
 
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
-import {
-	ancestors,
-	branchQuest,
-	children,
-	type Doc,
-	entries,
-	gates,
-	holds,
-	isEpic,
-	pending,
-	permanent,
-	SCHEDULED,
-} from "./doc";
+import { branchQuest, type Doc, entries, holds, pending, permanent, SCHEDULED, treeIndex } from "./doc";
 import type { Repository } from "./forge";
 import { type Evidence, evidenceFound, type Ref, references } from "./liveness";
 import { handBackItems } from "./pr-body";
@@ -53,11 +41,11 @@ interface Ranking {
 }
 
 /** Rank `docs`' quests by milestone, then downstream impact. */
-function ranking(docs: Doc[]): Ranking {
-	const findings = check(docs, () => true);
+function ranking(docs: Doc[], shared = treeIndex(docs)): Ranking {
+	const findings = check(docs, () => true, shared);
 	if (findings.length > 0) throw new Error(findings.map(formatFinding).join("\n"));
 
-	const byPath = new Map(docs.map((doc) => [doc.path, doc]));
+	const byPath = shared.byPath;
 	const reverse = new Map<string, { path: string; structural: boolean }[]>();
 	const depend = (target: string, path: string, structural: boolean) => {
 		const dependents = reverse.get(target) ?? [];
@@ -67,8 +55,8 @@ function ranking(docs: Doc[]): Ranking {
 	for (const doc of docs) {
 		// An epic's `Required` holds back everything under it, so each of those
 		// quests depends on its blockers, milestones' included.
-		for (const target of gates(docs, doc)) depend(target, doc.path, false);
-		for (const child of children(docs, doc)) depend(child, doc.path, true);
+		for (const target of shared.gates(doc)) depend(target, doc.path, false);
+		for (const child of shared.children(doc)) depend(child.path, doc.path, true);
 	}
 
 	// Assign the root's subtrees their priority before scoring. In particular,
@@ -78,10 +66,14 @@ function ranking(docs: Doc[]): Ranking {
 		if (priority.has(path)) return;
 		priority.set(path, rank);
 		const doc = byPath.get(path);
-		if (doc) for (const child of children(docs, doc)) assign(child, rank);
+		if (doc) for (const child of shared.children(doc)) assign(child.path, rank);
 	};
 	const root = byPath.get(ROOT);
-	if (root) children(docs, root).forEach(assign);
+	if (root) {
+		shared.children(root).forEach((child, index) => {
+			assign(child.path, index);
+		});
+	}
 
 	const impact = (path: string): number => {
 		const visited = new Set([path]);
@@ -110,10 +102,11 @@ function ranking(docs: Doc[]): Ranking {
  * facts, independent of claims or whether an outside condition has cleared.
  */
 export function unblocked(docs: Doc[], today: string): RankedQuest[] {
-	const rank = ranking(docs);
-	const byPath = new Map(docs.map((doc) => [doc.path, doc]));
+	const shared = treeIndex(docs);
+	const rank = ranking(docs, shared);
+	const byPath = shared.byPath;
 	return ready(docs, today)
-		.filter((path) => standingWaits(docs, byPath.get(path)!).length === 0)
+		.filter((path) => standingWaits(shared, byPath.get(path)!).length === 0)
 		.map((path) => ({ path, dependents: rank.impact(path) }))
 		.sort((a, b) => rank.priority(a.path) - rank.priority(b.path) || b.dependents - a.dependents);
 }
@@ -145,26 +138,27 @@ export function gating(docs: Doc[], today: string): ({ path: string } & Gate)[] 
 }
 
 function stalled(docs: Doc[], today: string): ({ path: string } & Gate)[] {
-	const byPath = new Map(docs.map((doc) => [doc.path, doc]));
+	const shared = treeIndex(docs);
+	const byPath = shared.byPath;
 	const startable = new Set(ready(docs, today));
 	const own = (doc: Doc) => waitItems(doc).length > 0;
 	// The sections whose waits hold `path` back, or null when other work does.
 	const holders = (path: string): string[] | null => {
 		const doc = byPath.get(path)!;
 		if (!startable.has(path)) return null;
-		const found = [doc, ...ancestors(docs, path)].filter(own).map((d) => d.path);
+		const found = [doc, ...shared.ancestors(path)].filter(own).map((d) => d.path);
 		return found.length > 0 ? found : null;
 	};
 	const counts = new Map<string, Gate>();
 	for (const doc of docs) {
-		if (isEpic(docs, doc) || startable.has(doc.path)) continue;
-		const above = [doc, ...ancestors(docs, doc.path)];
+		if (shared.isEpic(doc) || startable.has(doc.path)) continue;
+		const above = [doc, ...shared.ancestors(doc.path)];
 		if (above.some((d) => own(d) || entries(d, SCHEDULED).some((entry) => pending(entry, today)))) continue;
 		const sections = new Set<string>();
-		const blocked = gates(docs, doc).some((target) => {
+		const blocked = shared.gates(doc).some((target) => {
 			const epic = byPath.get(target)!;
-			const open = isEpic(docs, epic)
-				? docs.filter((d) => holds(target, d.path) && !isEpic(docs, d)).map((d) => d.path)
+			const open = shared.isEpic(epic)
+				? docs.filter((d) => holds(target, d.path) && !shared.isEpic(d)).map((d) => d.path)
 				: [target];
 			return open.some((path) => {
 				const found = holders(path);
@@ -264,11 +258,12 @@ export function waiting(docs: Doc[], today: string, options: WaitingOptions = {}
 	const { drafts = [], maintainer: only = false, pc = true, limit, check: checking } = options;
 	const kept = (item: WaitItem) =>
 		(!only || onMaintainer(item.wait)) && (pc || item.wait.kind === "decision" || !item.wait.pc);
-	const rank = ranking(docs);
+	const shared = treeIndex(docs);
+	const rank = ranking(docs, shared);
 	const startable = new Set(ready(docs, today));
 	const maintainer = (quest: WaitingQuest) => (quest.waits.some(onMaintainer) ? 0 : 1);
 	const priority = (quest: WaitingQuest) => (quest.path === null ? Infinity : rank.priority(quest.path));
-	const byPath = new Map(docs.map((doc) => [doc.path, doc]));
+	const byPath = shared.byPath;
 	const gated = new Map(stalled(docs, today).map(({ path, ...gate }) => [path, gate]));
 	type Listed = WaitingQuest & { items: WaitItem[] };
 	const entry = (path: string | null, pr: string | null, found: WaitItem[]): Listed => {

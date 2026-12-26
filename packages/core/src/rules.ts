@@ -13,12 +13,10 @@
 
 import {
 	ARCH,
-	children,
 	type Doc,
 	dateOf,
 	type Entry,
 	entries,
-	gates,
 	HOST,
 	HOST_TOKENS,
 	HOSTS,
@@ -26,7 +24,6 @@ import {
 	holds,
 	hostMismatch,
 	hostOf,
-	isEpic,
 	owner,
 	permanent,
 	QUEST_ROLES,
@@ -37,6 +34,8 @@ import {
 	rooted,
 	SCHEDULED,
 	size,
+	type TreeIndex,
+	treeIndex,
 	withoutFragment,
 } from "./doc";
 import { issueOwners } from "./issues";
@@ -101,12 +100,13 @@ function compareFindings(a: Finding, b: Finding): number {
  * whether a repository-relative path (a file or a directory) exists, which is
  * how links outside the tree resolve. Returns every finding, sorted.
  */
-export function check(docs: Doc[], exists: (path: string) => boolean): Finding[] {
+export function check(docs: Doc[], exists: (path: string) => boolean, shared?: TreeIndex): Finding[] {
 	const found: Finding[] = [];
+	const index = shared ?? treeIndex(docs);
 	const known = new Set(docs.map((d) => d.path));
 
 	for (const doc of docs) {
-		headings(found, docs, doc);
+		headings(found, index, doc);
 		links(found, exists, known, doc);
 	}
 
@@ -115,7 +115,7 @@ export function check(docs: Doc[], exists: (path: string) => boolean): Finding[]
 	membership(found, known, docs);
 	milestones(found, docs);
 	inversions(found, docs);
-	cycles(found, docs);
+	cycles(found, index, docs);
 
 	return found.sort(compareFindings);
 }
@@ -149,10 +149,17 @@ function uniqueCloses(found: Finding[], docs: Doc[]) {
  */
 function collisions(found: Finding[], known: Set<string>, docs: Doc[]) {
 	const paths = [...known].sort(comparePaths);
+	const firstUnder = new Map<string, string>();
+	for (const path of paths) {
+		const branch = questBranch(path);
+		for (let slash = branch.indexOf("/"); slash >= 0; slash = branch.indexOf("/", slash + 1)) {
+			const prefix = branch.slice(0, slash + 1);
+			if (!firstUnder.has(prefix)) firstUnder.set(prefix, path);
+		}
+	}
 	for (const doc of docs) {
 		const dir = `${questBranch(doc.path)}/`;
-		const readme = `${dir}README.md`;
-		const nested = known.has(readme) ? readme : paths.find((path) => path.startsWith(dir));
+		const nested = known.has(`${dir}README.md`) ? `${dir}README.md` : firstUnder.get(dir);
 		if (nested === undefined) continue;
 		found.push({
 			path: doc.path,
@@ -163,9 +170,9 @@ function collisions(found: Finding[], known: Set<string>, docs: Doc[]) {
 	}
 }
 
-function headings(found: Finding[], docs: Doc[], doc: Doc) {
+function headings(found: Finding[], index: TreeIndex, doc: Doc) {
 	const unsized = size(doc) === null;
-	const epic = isEpic(docs, doc);
+	const epic = index.isEpic(doc);
 	if (unsized && !epic) found.push({ path: doc.path, line: null, message: UNSIZED });
 
 	if (!has(doc, "Goal")) found.push({ path: doc.path, line: null, message: "missing '## Goal'" });
@@ -240,11 +247,15 @@ function headings(found: Finding[], docs: Doc[], doc: Doc) {
 		found.push({ path: doc.path, line: nix, message: `'## ${HOSTS}' cannot require nix on windows alone` });
 	} else if (constraints.size > 0) {
 		const fits = HOST.some((os) =>
-			ARCH.some((arch) => hostMismatch(docs, doc, { os, arch, nix: os !== "windows" }) === null),
+			ARCH.some((arch) => hostMismatch(index, doc, { os, arch, nix: os !== "windows" }) === null),
 		);
 		const [line] = constraints.values();
 		if (!fits)
-			found.push({ path: doc.path, line: line!, message: `'## ${HOSTS}' and those of the epics above allow no host` });
+			found.push({
+				path: doc.path,
+				line: line!,
+				message: `'## ${HOSTS}' and those of the epics above allow no host`,
+			});
 	}
 
 	// A dispatcher picks a model list by role, so a typo would route to the wrong ladder.
@@ -479,8 +490,10 @@ function inversions(found: Finding[], docs: Doc[]) {
  * epic's `Required` gates everything under it, so a blocker that waits on a
  * quest under the epic requiring it is one as well.
  */
-function cycles(found: Finding[], docs: Doc[]) {
-	const blockers = new Map(docs.map((doc) => [doc.path, [...gates(docs, doc), ...children(docs, doc)]]));
+function cycles(found: Finding[], index: TreeIndex, docs: Doc[]) {
+	const blockers = new Map(
+		docs.map((doc) => [doc.path, [...index.gates(doc), ...index.children(doc).map(({ path }) => path)]]),
+	);
 
 	const state = new Map<string, "open" | "done">();
 	const walk = (node: string, stack: string[]) => {

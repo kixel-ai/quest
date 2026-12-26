@@ -4,7 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { type Doc, isQuest, parse } from "@kixel-ai/quest-core/doc";
+import { type Doc, isQuest, parse, resolve } from "@kixel-ai/quest-core/doc";
 import type { Source } from "@kixel-ai/quest-core/edit";
 import type { Checkout, Kind } from "@kixel-ai/quest-core/init";
 import { comparePaths } from "@kixel-ai/quest-core/path";
@@ -110,6 +110,8 @@ export function snapshot(root: string, commit: string, note: Note | null): Snaps
 /** A quest document as committed: its source text and its file mode. */
 export interface CommittedSource extends Source {
 	mode: string;
+	/** Git blob object, when this source is a regular blob. */
+	oid?: string;
 }
 
 /**
@@ -125,7 +127,7 @@ export function committedSources(
 	links: "skip" | "follow" | "paths" = "skip",
 ): { sources: CommittedSource[]; exists(path: string): boolean } {
 	const repo = { dir: root };
-	const tree = committed(repo, commit, note, "");
+	const tree = committed(repo, commit, note, "", ["--", "quest"]);
 	const quests = tree.entries.filter((entry) => questDocument(entry, links));
 	if (quests.length === 0) throw new Error(`no quest documents found under ${under(root, "quest")} at ${commit}`);
 
@@ -135,11 +137,20 @@ export function committedSources(
 	const prefix = quests.some(linked) ? git(repo, ["rev-parse", "--show-prefix"]).toString("utf8").trimEnd() : "";
 	const objects = quests.map((entry) => (linked(entry) ? `${commit}:${prefix}${entry.path}` : entry.oid));
 	const blobs = readBlobs(repo, objects, (index) => `${quests[index]!.path} at ${commit}`);
-	const sources = quests.map(({ path, mode }, index) => {
+	const sources = quests.map(({ path, mode, oid }, index) => {
 		const text = decode(blobs[index]!, path);
-		return { path, mode, text: links === "paths" && mode === "120000" ? "" : text };
+		return { path, mode, oid, text: links === "paths" && mode === "120000" ? "" : text };
 	});
 	sources.sort((a, b) => comparePaths(a.path, b.path));
+	const referenced = new Set<string>();
+	for (const source of sources) {
+		for (const link of parse(source.path, source.text).links) {
+			if (link.target.includes("://") || link.target.startsWith("mailto:")) continue;
+			const target = resolve(source.path, link.target);
+			if (target !== null) referenced.add(target);
+		}
+	}
+	tree.prime(referenced);
 	if (links !== "follow") return { sources, exists: tree.exists };
 	const files = committedCheckout(root, commit);
 	// Only a path inside a submodule is left to the gitlink's tree; a link to nothing is itself in this one.
@@ -149,18 +160,31 @@ export function committedSources(
 
 /** The blobs `objects` name, in order, with links followed; `name` says which one failed. */
 function readBlobs(repo: Repo, objects: string[], name: (index: number) => string): Uint8Array[] {
-	// One `cat-file --batch` reads them all: `<oid> blob <size>\n<content>\n` each, in input order.
-	const batch = git(repo, ["cat-file", "--batch", "--follow-symlinks", "-z"], `${objects.join("\0")}\0`);
-	let offset = 0;
-	return objects.map((_, index) => {
-		const header = batch.indexOf(10, offset);
-		const blob = /^([0-9a-f]+) blob (\d+)$/.exec(batch.toString("utf8", offset, header));
-		if (!blob) throw new Error(`cannot resolve ${name(index)}`);
-		const size = Number(blob[2]);
-		offset = header + size + 2;
-		return batch.subarray(header + 1, header + 1 + size);
+	const cache = blobCache.get(repoKey(repo)) ?? new Map<string, Uint8Array>();
+	blobCache.set(repoKey(repo), cache);
+	const missing = objects.filter((object) => !cache.has(object));
+	if (missing.length > 0) {
+		// One `cat-file --batch` reads all new objects: `<oid> blob <size>\n<content>\n` each.
+		const batch = git(repo, ["cat-file", "--batch", "--follow-symlinks", "-z"], `${missing.join("\0")}\0`);
+		let offset = 0;
+		missing.forEach((object) => {
+			const header = batch.indexOf(10, offset);
+			const blob = /^([0-9a-f]+) blob (\d+)$/.exec(batch.toString("utf8", offset, header));
+			if (!blob) throw new Error(`cannot resolve ${name(objects.indexOf(object))}`);
+			const size = Number(blob[2]);
+			cache.set(object, batch.slice(header + 1, header + 1 + size));
+			offset = header + size + 2;
+		});
+	}
+	return objects.map((object, index) => {
+		const bytes = cache.get(object);
+		if (bytes === undefined) throw new Error(`cannot resolve ${name(index)}`);
+		return bytes;
 	});
 }
+
+const blobCache = new Map<string, Map<string, Uint8Array>>();
+const repoKey = (repo: Repo) => ("dir" in repo ? `dir:${repo.dir}` : `gitdir:${repo.gitdir}`);
 
 /**
  * The files at `commit`, relative to `root`, as `quest init`'s plan reads them, so stub checks can judge a commit.
@@ -282,6 +306,7 @@ interface Entry {
 
 interface Tree {
 	entries: Entry[];
+	prime(paths: Iterable<string>): void;
 	exists(path: string): boolean;
 }
 
@@ -334,8 +359,8 @@ function gitlink(root: string, module: string): string | null {
 }
 
 /** Committed paths, descending into a gitlink only when a link needs its contents. */
-function committed(repo: Repo, commit: string, note: Note | null, prefix: string): Tree {
-	const entries = listTree(repo, commit, []);
+function committed(repo: Repo, commit: string, note: Note | null, prefix: string, scope: string[] = []): Tree {
+	const entries = listTree(repo, commit, scope);
 	const paths = new Set<string>();
 	const modules = new Map<string, string>();
 	for (const { type, oid, path } of entries) {
@@ -349,15 +374,58 @@ function committed(repo: Repo, commit: string, note: Note | null, prefix: string
 	let names: Map<string, string> | undefined;
 	const resolve =
 		note && pins(repo, () => (names ??= gitmodules(repo, ["--blob", `${commit}:.gitmodules`])), note, prefix);
+	const checked = new Map<string, boolean>();
+	const prime = (wanted: Iterable<string>) => {
+		const ordinary = [...wanted].filter((path) => !gitlink(path));
+		if (ordinary.length === 0) return;
+		const result = git(
+			repo,
+			["cat-file", "--batch-check", "-z"],
+			`${ordinary.map((path) => `${commit}:${path}`).join("\0")}\0`,
+		)
+			.toString("utf8")
+			.trimEnd()
+			.split("\n");
+		ordinary.forEach((path, index) => {
+			checked.set(path, result[index]?.endsWith(" missing") !== true);
+		});
+	};
+	const gitlink = (path: string): { module: string; oid: string } | null => {
+		const parts = path.split("/");
+		for (let length = parts.length; length > 0; length--) {
+			const module = parts.slice(0, length).join("/");
+			const line = git(repo, ["ls-tree", "-z", commit, "--", `:(literal)${module}`])
+				.toString("utf8")
+				.split("\0")[0];
+			if (!line) continue;
+			const tab = line.indexOf("\t");
+			const [mode, , oid] = line.slice(0, tab).split(" ");
+			if (mode === "160000" && oid !== undefined) return { module, oid };
+		}
+		return null;
+	};
 	return {
 		entries,
+		prime,
 		exists(path) {
 			if (paths.has(path)) return true;
-			for (const [module, oid] of modules) {
-				if (!path.startsWith(`${module}/`)) continue;
-				return !resolve || resolve(module, oid, path.slice(module.length + 1));
+			const known = checked.get(path);
+			if (known !== undefined) return known;
+			const module = gitlink(path);
+			if (module !== null) {
+				const rest = path.slice(module.module.length + 1);
+				const result = !resolve || resolve(module.module, module.oid, rest);
+				checked.set(path, result);
+				return result;
 			}
-			return false;
+			try {
+				git(repo, ["cat-file", "-e", `${commit}:${path}`]);
+				checked.set(path, true);
+				return true;
+			} catch {
+				checked.set(path, false);
+				return false;
+			}
 		},
 	};
 }
