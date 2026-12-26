@@ -23,6 +23,7 @@ import {
 import { type IngestConfig, refuse, repositories, writerAccess } from "../admission";
 import type { Poster } from "../endpoint";
 import { type Connection, rows } from "../shared/clickhouse";
+import { pool } from "../shared/limits";
 
 export const { path } = PR_STATE;
 
@@ -461,6 +462,9 @@ async function prState(
 /** How long a request's reads may take together, under Bun's idle timeout (src/main.ts), as `/api/query` allows. */
 const READ_TIMEOUT = 20_000;
 
+/** Bounds the writer checks in flight over every request, each two GitHub reads. */
+const checks = pool(8);
+
 /** Answer a {@link PR_STATE} request whole, or refuse it whole when its poster cannot push to one repository it names. */
 export async function answerPrState(body: unknown, poster: Poster, config: IngestConfig, reader: Connection) {
 	let asked: PrStateRequest;
@@ -477,7 +481,7 @@ export async function answerPrState(body: unknown, poster: Poster, config: Inges
 	const uncovered = [...named].some((id) => !admitted.has(id));
 	const refusals = uncovered
 		? [refuse(403, "writer access required")]
-		: await Promise.all([...named].map((id) => writerAccess(poster, admitted.get(id), config)));
+		: await Promise.all([...named].map((id) => checks(() => writerAccess(poster, admitted.get(id), config))));
 	// Refused for good before refused for now, so a caller never retries what cannot succeed.
 	const refused = refusals.find((r) => r?.status === 403) ?? refusals.find((r) => r !== null);
 	if (refused) return refused;

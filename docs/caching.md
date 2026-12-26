@@ -372,8 +372,8 @@ Protected GitHub Actions pushes and schedules on `main`, `nightly`, and
 publish valid new passes for their checked-out commit when the
 repository opts in with `[repo] task_cache` and the caller grants
 `id-token: write`. A cache server that refuses a request (HTTP `4xx` other
-than a miss) or names a download outside its storage stops the run. One that
-does not answer (transport error, timeout, or HTTP `5xx`) logs one skip line
+than a miss or `429`) or names a download outside its storage stops the run. One that
+does not answer (transport error, timeout, or HTTP `429` or `5xx`) logs one skip line
 and is skipped for the rest of the run: lookups fall back to
 `QUEST_TASK_CACHE_FALLBACK_URL` or miss, and passes still land on disk. A
 public repository whose owner Kixel Quest does not serve (as on a fork)

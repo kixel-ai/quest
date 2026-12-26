@@ -46,6 +46,8 @@ beforeAll(async () => {
 			webhook: {
 				db,
 				secret: SECRET,
+				owners: ["strict"],
+				admitted: () => false,
 				seed: async () => {},
 				resolve: async () => null,
 				culprits: () => {},

@@ -82,7 +82,7 @@ quest test --tier gate --tag check         # the affected gate tests tagged chec
 quest test --no-cache                      # run every test, taking no cached pass
 quest test --no-remote-cache               # use only this user's disk cache
 quest test --no-local-cache                # use only remote cache reads
-quest test --tier gate --query --os linux --os macos   # a runner's matrix
+quest test --tier gate --json --os linux --os macos   # a runner's matrix
 quest test --explain-key test --all        # a hash of each part of its cache key
 ```
 
@@ -102,7 +102,7 @@ can declare `tags`, a non-empty list of distinct labels. Setup steps cannot.
 requested tag, then adds their prerequisites even if untagged. Repeat
 `--tag` to match more labels. Each tag must appear on at least one test in
 `quest.toml` or the command fails. `--skip` leaves a named test or setup step
-out, with `--query` too. The command fails if `--only` also names it, or if
+out, with `--json` too. The command fails if `--only` also names it, or if
 another selected task runs after it. A change to `quest.toml`'s
 `[repo]` table, or to a path `invalidate_all` matches, selects every test of the
 tier, as does any change to `quest.toml` when the base has no valid one. A change to a `[tests.<name>]`
@@ -129,7 +129,7 @@ also includes non-workspace tests. Prerequisites still run in full when needed,
 so don't also name them with `--only`. For an empty set, pass `--units-empty`
 with the same workspace targets. Quest validates the targets, then exits
 successfully with `no unit to run`, skipping prerequisites too.
-Neither form combines with `--all`, `--base` or `--query`.
+Neither form combines with `--all`, `--base` or `--json`.
 
 To narrow some tasks of a larger run, repeat `--unit <task>:<name>`. Each named
 task runs exactly its units, and every other task keeps its usual selection by
@@ -142,7 +142,7 @@ quest test --only rs --only app --unit rs:ops --env rs:NEXTEST_PROFILE=ops
 The run must already select the task, so name it with `--only` when the change
 may not reach it. It must be a workspace task that no other selected task runs
 after. This form combines with `--base` and `--all`, but not with a bare
-`--unit <name>`, `--units-empty`, or `--query`.
+`--unit <name>`, `--units-empty`, or `--json`.
 
 `--env <task>:<NAME>=<VALUE>` sets a variable over that task's `environment`
 for this run, following the same rules. Only that task's process and cache key
@@ -270,12 +270,12 @@ A terminal JUnit failure or error fails the task even if it exits 0. The run
 names the failed testcases and keeps the valid report under `--report`.
 Failures from retries that eventually passed do not fail the task.
 
-`quest test` executes only the host operating system's tasks. `--query`
+`quest test` executes only the host operating system's tasks. `--json`
 accepts any supported operating system and prints the picked tasks without
 running them, so a CI runner can plan its legs before installing a
 toolchain. Its JSON is one entry per task and operating system (`tier` is
 null for a setup step), under
-`include` for a GitHub Actions matrix, whose fields `quest schema test --query` prints:
+`include` for a GitHub Actions matrix, whose fields `quest schema test` prints:
 
 ```json
 {"include":[{"task":"codegen","os":"linux","tier":null,"tags":[],"after":[],"nix":true,"capabilities":[],"caches":[]},{"task":"test","os":"linux","tier":"gate","tags":[],"after":["codegen"],"nix":true,"capabilities":["kvm"],"caches":["mbx"]}]}

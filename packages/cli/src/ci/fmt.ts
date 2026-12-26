@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { lstatSync } from "node:fs";
 import { constants } from "node:os";
 import { join, resolve } from "node:path";
-
+import { InputError } from "@kixel-ai/quest-core/forge";
 import { MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
 import { git } from "../sys/git";
 import { requireProgram, which } from "../sys/program";
@@ -16,7 +16,7 @@ export function fmt(root: string, args: string[], env: NodeJS.ProcessEnv): numbe
 	const top = git(root, ["rev-parse", "--show-toplevel"]);
 	const task = rootManifest(top)?.fmt ?? null;
 	if (task !== null && !task.os.includes(nativeOs()))
-		throw new Error(`${MANIFEST_FILE}: [fmt] runs only on ${task.os.join(", ")}`);
+		throw new InputError(`${MANIFEST_FILE}: [fmt] runs only on ${task.os.join(", ")}`);
 	// The formatter's script gets `args` as $1 onward.
 	const [program, ...rest] =
 		task === null ? ["treefmt", ...args] : ["bash", "-eo", "pipefail", "-c", task.run, "quest-fmt", ...args];
@@ -25,7 +25,7 @@ export function fmt(root: string, args: string[], env: NodeJS.ProcessEnv): numbe
 	let childEnv = env;
 	if ((task?.nix ?? true) && !inDevShell(env, top)) {
 		if (!lstatSync(join(top, "flake.nix"), { throwIfNoEntry: false })?.isFile())
-			throw new Error(
+			throw new InputError(
 				task === null
 					? `quest fmt runs treefmt in the repository's Nix dev shell, but ${top} has no flake.nix; declare [fmt] in ${MANIFEST_FILE} to format without it`
 					: `${MANIFEST_FILE}: [fmt] runs in the Nix dev shell, but ${top} has no flake.nix; set nix = false on it to run without Nix`,
@@ -35,7 +35,7 @@ export function fmt(root: string, args: string[], env: NodeJS.ProcessEnv): numbe
 		argv = [requireProgram("nix", env), "develop", top, "--command", ...launch, program!, ...rest];
 	} else {
 		if (task === null && which("treefmt", env) === undefined)
-			throw new Error(
+			throw new InputError(
 				`no treefmt on PATH in this repository's dev shell; build it with quest.lib.mkFlake, or declare [fmt] in ${MANIFEST_FILE}`,
 			);
 		argv = [requireProgram(program!, env), ...rest];

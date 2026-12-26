@@ -30,10 +30,10 @@ Quest has two parts, and most repositories need only the first:
 - Instructions for agents: `quest guide`, `quest context`, `quest skill`, `quest schema`, `quest help`
 - Route and coordinate agents: `quest models`, `quest loop`, `quest gate`
 - Optional CI: `quest test`, `quest changed`, `quest fmt`, `quest cache`, `quest ci`
-- Optional telemetry: `quest records`, `quest query`, `quest writer`
+- Optional telemetry: `quest records`, `quest query`
 - Run by agents, not by you: `quest hook`
 
-**JSON**: `quest schema <command>` prints the JSON Schema of what a command's `--json` prints: `quest schema unblocked`, `quest schema waiting`, `quest schema next`, `quest schema status`, `quest schema pr view`, `quest schema pr list`, `quest schema models`, `quest schema writer`, `quest schema review`. These always print JSON: `quest schema gate status`, `quest schema gate admit --probe`, `quest schema gate admit --rank`, `quest schema test --query`, `quest schema loop`.
+**JSON**: `quest schema <command>` prints the JSON Schema of what a command's `--json` prints: `quest schema unblocked`, `quest schema waiting`, `quest schema next`, `quest schema status`, `quest schema pr view`, `quest schema pr list`, `quest schema models`, `quest schema review`, `quest schema test`. These always print JSON: `quest schema gate status`, `quest schema gate admit --probe`, `quest schema gate admit --rank`, `quest schema loop`. A failed `--json` command prints one JSON error object as the last line of stderr, which `quest schema error` describes.
 
 **Pitfalls**:
 

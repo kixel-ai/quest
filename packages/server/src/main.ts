@@ -14,11 +14,11 @@
 // - QUEST_GITHUB_BROKER_TOKENS: comma-separated `login:githubId@host[;repos=owner/repo,...]=<hex SHA-256>` entries naming
 //   each token `/ingest/github-token` answers, which no ingest token does; unset, it answers none
 // - QUEST_TASK_CACHE_EVENTS_TOKEN_SHA256: comma-separated SHA-256 hex digests for the cache Worker's event receiver
-// - QUEST_OIDC_OWNERS: comma-separated GitHub owners whose Actions jobs may post to `/ingest/ci` with an OIDC token;
-//   unset, `/ingest/ci` takes ingest tokens alone
+// - QUEST_OIDC_OWNER_IDS: comma-separated `login:githubId` GitHub owners whose Actions jobs may post to `/ingest/ci`
+//   with an OIDC token; unset, `/ingest/ci` takes ingest tokens alone
 // - CF_ACCESS_TEAM, CF_ACCESS_AUD: both or neither, the Access team name and application audience
 // - GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET: the existing GitHub App's credentials
-// - QUEST_INTERNAL_OWNERS: comma-separated GitHub owners whose repositories the App admits to breakages
+// - QUEST_INTERNAL_OWNERS: comma-separated GitHub owners whose repositories the App admits, dropping others' deliveries
 //   (all four or none: unset, `/webhooks/github` answers 404 and no redelivery or repository sweep runs)
 // - QUEST_QUEUE_SENDER: comma-separated person@host entries allowed to confirm landings and post queue snapshots
 // - QUEST_QUEUE_STALL_MINUTES: age of a queue entry or snapshot that degrades /api/health (default 60)
@@ -35,7 +35,7 @@ import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { QUERY_PATH } from "@kixel-ai/quest-protocol/query";
 import { dashboard } from "../dashboards/server";
 import type { IngestConfig } from "./admission";
-import { brokerTokens, ingestTokens, queueSenders, tokenDigests } from "./auth";
+import { brokerTokens, ingestTokens, ownerIds, queueSenders, tokenDigests } from "./auth";
 import { breakageSync } from "./breakages";
 import { lookups } from "./culprits";
 import {
@@ -47,7 +47,7 @@ import {
 	STALE_MINUTES,
 	staleMinutes,
 } from "./health";
-import { handleIngest, isIngest } from "./ingest";
+import { CI_POSTS, handleIngest, isIngest } from "./ingest";
 import { DATABASE, migrate, READONLY_USER } from "./migrate";
 import { verifier } from "./oidc";
 import { handleQuery, type QueryConfig } from "./query";
@@ -55,6 +55,7 @@ import { type Recovery, recovery } from "./redelivery";
 import { refEvents } from "./refs";
 import { type Connection, STATEMENT_TIMEOUT } from "./shared/clickhouse";
 import { github } from "./shared/github";
+import { limiter } from "./shared/limits";
 import { tracker } from "./shared/repositories";
 import { snapshot, syncTree } from "./shared/sync-tree";
 import { handleWebhook, WEBHOOK_LIMIT, type Webhook } from "./shared/webhook";
@@ -88,6 +89,7 @@ export function routes(config: Config) {
 		staleMinutes: STALE_MINUTES,
 		redelivery: () => ({ status: "unconfigured" }),
 	};
+	const ciPosts = limiter(CI_POSTS);
 	const site =
 		config.verifyAccess &&
 		dashboard(config.verifyAccess, { db: config.query.readonly, health, metaRepos: config.metaRepos });
@@ -98,7 +100,7 @@ export function routes(config: Config) {
 			if (path === "/api/health") return handleHealth(request, config.query, health);
 			if (path === "/webhooks/github") return config.webhook ? handleWebhook(request, config.webhook) : notFound();
 			if (path === QUERY_PATH) return handleQuery(request, config.query);
-			if (isIngest(path)) return handleIngest(request, path, config.ingest, config.query.readonly);
+			if (isIngest(path)) return handleIngest(request, path, config.ingest, config.query.readonly, ciPosts);
 			return site ? site(request) : notFound();
 		},
 	};
@@ -143,7 +145,7 @@ if (import.meta.main) {
 	const taskCacheTokenList = process.env[taskCacheTokenSetting];
 	const taskCacheTokens =
 		taskCacheTokenList === undefined ? undefined : tokenDigests(taskCacheTokenList, taskCacheTokenSetting);
-	const oidcOwners = owners(process.env.QUEST_OIDC_OWNERS ?? "");
+	const oidcOwners = ownerIds(process.env.QUEST_OIDC_OWNER_IDS ?? "");
 	const metaRepos = repositoryNames(process.env.QUEST_META_REPOS ?? "");
 	const expected = expectedHosts(process.env.QUEST_EXPECTED_HOSTS ?? "");
 	const staleSetting = process.env.QUEST_HEARTBEAT_STALE_MINUTES || undefined;
@@ -179,18 +181,21 @@ if (import.meta.main) {
 			? {
 					secret: required("GITHUB_WEBHOOK_SECRET"),
 					db,
+					owners: internal,
+					admitted: repositories.admitted,
 					seed: repositories.seed,
 					resolve: gh.resolve,
 					tagCommit: gh.tagCommit,
 					culprits: () => void culprits.schedule(),
 					breakages: () => void breakages.schedule(),
 					onRef: refEvents(db, gh.tip, async (repository, sha, at, id) =>
-						snapshot(db, repository, sha, at, await gh.token(id)),
+						snapshot(db, repository, sha, at, await gh.token(id), { read: gh.fetchTree }),
 					),
 				}
 			: undefined;
 	const { applied } = await migrate(admin, readonlyPassword);
 	console.log(applied.length === 0 ? "schema is current" : `applied migrations ${applied.join(", ")}`);
+	await repositories?.load();
 	const server = Bun.serve({
 		hostname: process.env.HOST || "127.0.0.1",
 		port: Number(process.env.PORT || 8080),
@@ -222,7 +227,7 @@ if (import.meta.main) {
 				tokens,
 				brokerTokens: brokers,
 				taskCacheTokens,
-				oidc: oidcOwners.length === 0 ? null : { verify: verifier(), owners: oidcOwners },
+				oidc: oidcOwners.size === 0 ? null : { verify: verifier(), owners: oidcOwners },
 				now: Date.now,
 			},
 		}),

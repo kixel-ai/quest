@@ -139,14 +139,15 @@ null means unknown, not alive.
 `POST /ingest/pr-state` answers, with the same ingest token, what Kixel Quest
 knows of a batch of PRs. `packages/protocol/src/pr-state.ts` holds both parsers.
 The body has up to 100 refs in each of `holds` (`{repositoryId, number, key}`) and
-`pulls` (`{repositoryId, number}`), and names at least one. The answer's
+`pulls` (`{repositoryId, number}`), and names at least one PR and at most 25
+repositories. The answer's
 `holds`, and `writers` and `progress` (both for `pulls`), each match their refs
 in order. A hold reads `ended` only when its recorded session is gone
 and was posted by the asking token's own person. The server first asks GitHub
 whether that person can push to every repository named. One it does not serve, or
 they cannot push to, refuses the whole batch with HTTP 403, and an unanswered
 check with 503. `quest status` and the commands that take a PR read whether its
-hold ended there, `quest writer` its writers, and `quest review` its
+hold ended there, `quest models --pr` its writers, and `quest review` its
 review level and open findings. They need only the ingest token, never the query token.
 
 Each `progress` entry's `attempts` are its runs, oldest first. One whose `ordered` is

@@ -82,7 +82,7 @@ export function registerSkill(cli: Cli): void {
 				return;
 			}
 			const found = skill(name);
-			if (!found) throw new Error(`no skill named ${name} (have: ${SKILLS.map((s) => s.name).join(", ")})`);
+			if (!found) throw new UsageError(`no skill named ${name} (have: ${SKILLS.map((s) => s.name).join(", ")})`);
 			out.stdout(found.instructions);
 		});
 }

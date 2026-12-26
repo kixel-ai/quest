@@ -6,6 +6,7 @@ import { ciPost as questCiPost } from "@kixel-ai/quest-cli/ci/ci-post";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { CI_AUDIENCE, OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
 import { ACTIONS_HOST } from "@kixel-ai/quest-server/endpoints/ci";
+import { CI_POSTS } from "@kixel-ai/quest-server/ingest";
 import { ISSUER } from "@kixel-ai/quest-server/oidc";
 import { ciPost, ciRun, ingestServer, iso, NOW, QUEST_ID, QUEUE_TOKEN, sha } from "./server";
 
@@ -26,6 +27,7 @@ async function jwt(
 		nbf: NOW / 1000 - 10,
 		repository: "Kixel-AI/Quest",
 		repository_owner: "Kixel-AI",
+		repository_owner_id: "355263551",
 		run_id: "123456789",
 		run_attempt: "2",
 		event_name: "push",
@@ -81,6 +83,9 @@ test("an OIDC token posts only its own run, from an allowed owner, to /ingest/ci
 	expect(await refused(await jwt({ sha: sha(8) }), 403)).toMatch(/not the posted run/);
 	expect(await refused(await jwt({ event_name: "workflow_dispatch" }), 403)).toMatch(/not the posted run/);
 	expect(await refused(await jwt({ repository: "evil/quest", repository_owner: "evil" }), 403)).toMatch(/evil/);
+	// Another account that took the owner's login has another ID.
+	expect(await refused(await jwt({ repository_owner_id: "999" }), 403)).toMatch(/do not post here/);
+	expect(await refused(await jwt({ repository_owner_id: undefined }), 401)).toMatch(/lacks/);
 	expect(
 		await refused(await jwt({}), 401, INGEST.records.path, { repositoryId: QUEST_ID, records: [], breakages: [] }),
 	).toMatch(/not an ingest token/);
@@ -109,6 +114,17 @@ test("an OIDC token posts only its own run, from an allowed owner, to /ingest/ci
 	const unknown = Buffer.from(JSON.stringify({ alg: "RS256", kid: "k2" })).toString("base64url");
 	expect(await refused(`${unknown}.${body}.${signature}`, 502)).toMatch(/retry later/);
 	expect(server.jwksReads).toBe(1);
+});
+
+test("one run's posts are limited, leaving another run's and a token holder's alone", async () => {
+	const token = await jwt({ run_id: "777" });
+	// Refused for their contents, after the limit counts them.
+	const statuses = [];
+	for (let i = 0; i < CI_POSTS + 1; i++) statuses.push((await post(INGEST.ci.path, {}, token)).status);
+	expect(new Set(statuses.slice(0, -1))).toEqual(new Set([400]));
+	expect(statuses.at(-1)).toBe(429);
+	expect((await post(INGEST.ci.path, {}, await jwt({ run_id: "778" }))).status).toBe(400);
+	expect((await post(INGEST.ci.path, {})).status).toBe(400);
 });
 
 test("quest ci post lands a job's reports through the server, with its OIDC token or the queue runner's token", async () => {

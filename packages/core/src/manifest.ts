@@ -4,6 +4,7 @@
 
 import { TASK_VISIBILITIES, type TaskVisibility } from "@kixel-ai/quest-protocol/task-cache";
 import { HOST, type Host } from "./doc";
+import { InputError } from "./forge";
 import { matches, patternError } from "./paths";
 import { parseToml, TomlError } from "./toml";
 
@@ -1009,7 +1010,7 @@ export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 	const runsHere = (task: ManifestTask) => task.os.some((host) => pick.os.includes(host));
 	const declared = (name: string): ManifestTask => {
 		const task = byName.get(name);
-		if (task === undefined) throw new Error(`${MANIFEST_FILE} declares no test or setup step named ${name}`);
+		if (task === undefined) throw new InputError(`${MANIFEST_FILE} declares no test or setup step named ${name}`);
 		return task;
 	};
 	const skipped = new Set((pick.skip ?? []).map((name) => declared(name).name));
@@ -1017,8 +1018,8 @@ export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 	if (pick.only !== null) {
 		chosen = pick.only.map((name) => {
 			const task = declared(name);
-			if (skipped.has(name)) throw new Error(`cannot both request and skip ${name}`);
-			if (!runsHere(task)) throw new Error(`task ${name} runs only on ${task.os.join(", ")}`);
+			if (skipped.has(name)) throw new InputError(`cannot both request and skip ${name}`);
+			if (!runsHere(task)) throw new InputError(`task ${name} runs only on ${task.os.join(", ")}`);
 			return task;
 		});
 	} else {
@@ -1038,7 +1039,7 @@ export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 	if (tags !== null) {
 		// A misspelt tag would otherwise read as no affected test.
 		const unknown = tags.filter((tag) => !manifest.tasks.some((task) => task.tags.includes(tag)));
-		if (unknown.length > 0) throw new Error(`${MANIFEST_FILE}: no test is tagged ${unknown.join(", ")}`);
+		if (unknown.length > 0) throw new InputError(`${MANIFEST_FILE}: no test is tagged ${unknown.join(", ")}`);
 		chosen = chosen.filter((task) => task.tags.some((tag) => tags.includes(tag)));
 	}
 	chosen = chosen.filter((task) => !skipped.has(task.name));
@@ -1048,7 +1049,7 @@ export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 		if (wanted.has(task.name)) return;
 		wanted.add(task.name);
 		for (const name of task.after) {
-			if (skipped.has(name)) throw new Error(`cannot skip ${name}: ${task.name} runs after it`);
+			if (skipped.has(name)) throw new InputError(`cannot skip ${name}: ${task.name} runs after it`);
 			add(byName.get(name)!);
 		}
 	};

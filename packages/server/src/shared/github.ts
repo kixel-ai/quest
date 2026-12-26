@@ -7,7 +7,8 @@ import { isQuest } from "@kixel-ai/quest-core/doc";
 import { array, link, type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
 import { githubApp } from "@kixel-ai/quest-protocol/github-app";
-import { id as githubId, identity } from "./repositories";
+import { pool } from "./limits";
+import { id as githubId, type Identity, identity } from "./repositories";
 import { scratch } from "./scratch";
 
 const run = promisify(execFile);
@@ -31,6 +32,19 @@ const CLI_READ_SCOPE = {
 
 /** Server-side refresh margin so handed-out CLI read tokens always have at least ten minutes left. */
 const CLI_READ_MARGIN = 10 * 60_000;
+
+/** How long a read token that replaced a rejected one stands before another rejection may replace it. */
+const REJECTION_COOLDOWN = 30_000;
+
+/** The largest file, and total, {@link GitHub.fetchTree} takes: far over any quest tree written by hand. */
+const TREE_FILE_LIMIT = 1024 * 1024;
+const TREE_LIMIT = 32 * 1024 * 1024;
+
+/** The largest file git may write in a checkout, packs included: the blobs of {@link TREE_LIMIT} and as much for trees. */
+const GIT_FILE_LIMIT = 2 * TREE_LIMIT;
+
+/** How long one checkout's git commands may take together. */
+const CHECKOUT_TIMEOUT = 2 * 60_000;
 
 /** An authenticated review uploader and the admitted installation serving its repository. */
 export interface PushCheck {
@@ -266,23 +280,38 @@ export async function github(id: number, pem: string, sleep: (ms: number) => Pro
 			await client.token(installation, { permissions: { issues: "read" } }, true),
 		);
 	// Cached per `(installation, repository)` so parallel CLI hosts share one single-repo read token until ten minutes before expiry.
-	const readTokens = new Map<string, { token: string; expiresAt: string; expires: number }>();
+	const readTokens = new Map<
+		string,
+		{ token: string; expiresAt: string; expires: number /** When it replaced a rejected one. */; replaced?: number }
+	>();
 	const mints = flights<string, { token: string; expiresAt: string }>();
-	/** `rejected` is the hex SHA-256 of a token GitHub no longer takes, which is replaced if it is the cached one. */
+	/**
+	 * `rejected` is the hex SHA-256 of a token GitHub no longer takes, which is replaced if it is the cached one, unless
+	 * that itself replaced a rejected one within {@link REJECTION_COOLDOWN}, so a caller cannot mint at will. The CLI
+	 * then uses its personal token.
+	 */
 	async function readToken(installation: number, repository: number, now = Date.now(), rejected?: string) {
 		const key = `${installation}:${repository}`;
 		const cached = readTokens.get(key);
+		const evicts =
+			cached !== undefined &&
+			rejected !== undefined &&
+			createHash("sha256").update(cached.token).digest("hex") === rejected;
 		if (
 			cached &&
 			cached.expires > now + CLI_READ_MARGIN &&
-			(rejected === undefined || createHash("sha256").update(cached.token).digest("hex") !== rejected)
+			(!evicts || (cached.replaced !== undefined && now - cached.replaced < REJECTION_COOLDOWN))
 		)
 			return { token: cached.token, expiresAt: cached.expiresAt };
 		readTokens.delete(key);
 		for (const [k, entry] of readTokens) if (entry.expires <= now + CLI_READ_MARGIN) readTokens.delete(k);
 		return mints(key, async () => {
 			const minted = await client.mint(installation, { repositories: [repository], ...CLI_READ_SCOPE });
-			readTokens.set(key, { ...minted, expires: Date.parse(minted.expiresAt) });
+			readTokens.set(key, {
+				...minted,
+				expires: Date.parse(minted.expiresAt),
+				replaced: evicts ? now : undefined,
+			});
 			return minted;
 		});
 	}
@@ -302,7 +331,42 @@ export async function github(id: number, pem: string, sleep: (ms: number) => Pro
 		if (!response.ok) throw new Error(`latest release: HTTP ${response.status}`);
 		return object(await response.json());
 	}
+	/** A tree's entries, listed without its blobs. GitHub cuts a listing off at 100,000 entries or 7 MB. */
+	async function entries(repository: Identity, tree: string, credential: string, query = "") {
+		const found = await get(`/repositories/${repository.id}/git/trees/${tree}${query}`, credential);
+		if (found.truncated !== false) throw new Error(`${repository.name} has too large a tree at ${tree}`);
+		return array(found.tree);
+	}
+	const checkouts = pool(4);
+	/**
+	 * Read the root lockfile and regular quest documents of a commit, refusing it before any of it is fetched when one
+	 * exceeds {@link TREE_FILE_LIMIT}, or the lockfile and all of `quest/` exceed {@link TREE_LIMIT}.
+	 */
+	const fetchTree = (repository: Identity, sha: string, credential: string) =>
+		checkouts(async () => {
+			if (!/^[\w.-]+\/[\w.-]+$/.test(repository.name) || !/^[a-f0-9]{40}$/.test(sha))
+				throw new Error("invalid repository or SHA");
+			const root = await entries(repository, sha, credential);
+			const wanted = root.filter((entry) => entry.path === "flake.lock" && entry.type === "blob");
+			const quest = root.find((entry) => entry.path === "quest" && entry.type === "tree");
+			// Listed on its own, so the rest of a large repository never cuts it off.
+			if (quest)
+				for (const entry of await entries(repository, string(quest.sha), credential, "?recursive=1"))
+					wanted.push({ ...entry, path: `quest/${string(entry.path)}` });
+			let total = 0;
+			for (const { type, size, path } of wanted) {
+				if (type !== "blob") continue;
+				if (typeof size !== "number") throw new Error("invalid GitHub response: expected a blob size");
+				// Other files under quest/ are never read, so only the total bounds them.
+				const read = path === "flake.lock" || isQuest(string(path));
+				if (read && size > TREE_FILE_LIMIT) throw new Error(`${repository.name}@${sha}: ${path} is ${size} bytes`);
+				total += size;
+			}
+			if (total > TREE_LIMIT) throw new Error(`${repository.name}@${sha}: the quest tree is ${total} bytes`);
+			return wanted.length === 0 ? new Map<string, string>() : checkout(repository.name, sha, credential);
+		});
 	return {
+		fetchTree,
 		queued,
 		canPush,
 		tagCommit,
@@ -322,9 +386,7 @@ export async function github(id: number, pem: string, sleep: (ms: number) => Pro
 }
 
 /** Read the root lockfile and regular quest documents in a shallow sparse checkout of the pushed SHA. */
-export async function fetchTree(repository: string, sha: string, token: string) {
-	if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || !/^[a-f0-9]{40}$/.test(sha))
-		throw new Error("invalid repository or SHA");
+async function checkout(repository: string, sha: string, token: string) {
 	return scratch(async (cwd) => {
 		const remote = `https://github.com/${repository}.git`;
 		const env = {
@@ -335,11 +397,16 @@ export async function fetchTree(repository: string, sha: string, token: string) 
 			GIT_TERMINAL_PROMPT: "0",
 			...gitAuthentication(token),
 		};
-		const git = (...args: string[]) => run("git", args, { cwd, env });
+		const signal = AbortSignal.timeout(CHECKOUT_TIMEOUT);
+		// Git has no limit on what a fetch writes. POSIX counts `ulimit -f` in 512-byte blocks.
+		const limited = `ulimit -f ${GIT_FILE_LIMIT / 512} && exec git "$@"`;
+		const git = (...args: string[]) => run("/bin/sh", ["-c", limited, "git", ...args], { cwd, env, signal });
 		await git("init", "-q");
 		await git("remote", "add", "origin", remote);
 		await git("config", "remote.origin.promisor", "true");
 		await git("config", "remote.origin.partialclonefilter", "blob:none");
+		// Keep every fetch in one pack, which the file limit then bounds.
+		await git("config", "fetch.unpackLimit", "1");
 		await git("sparse-checkout", "set", "--no-cone", "/quest/", "/flake.lock");
 		await git("fetch", "--quiet", "--depth=1", "--filter=blob:none", "--no-tags", "origin", sha);
 		await git("checkout", "--detach", "-q", sha);

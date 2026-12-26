@@ -21,6 +21,8 @@ const [open, locked, down] = [OPEN, LOCKED, DOWN].map(repositoryId) as [number, 
 let db: Connection;
 let server: ReturnType<typeof Bun.serve>;
 const checks: PushCheck[] = [];
+/** Holds each access check open. */
+let gate: (() => Promise<void>) | undefined;
 
 beforeAll(async () => {
 	const clickhouse = await sharedClickHouse();
@@ -38,6 +40,7 @@ beforeAll(async () => {
 				now: () => NOW,
 				canPush: async (check) => {
 					checks.push(check);
+					await gate?.();
 					if (check.repository === down) throw new Error("GitHub unavailable");
 					return check.repository === open;
 				},
@@ -89,6 +92,35 @@ test("only an ingest token whose holder can push to every repository named is an
 	});
 	// Never from a cached grant, and once a repository.
 	expect(checks).toEqual([{ installation: 1, repository: open, sender: 1, now: NOW, fresh: true }]);
+});
+
+test("a request names up to 25 repositories, whose access is checked eight at a time", async () => {
+	const names = Array.from({ length: 26 }, (_, i) => `acme/many-${i}`);
+	await admit(db, ...names);
+	const pulls = names.map((name) => pull(1, repositoryId(name)));
+	expect((await post({ pulls })).status).toBe(400);
+	expect(checks).toEqual([]);
+	let most = 0;
+	let running = 0;
+	const full = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	gate = async () => {
+		most = Math.max(most, ++running);
+		if (running === 8) full.resolve();
+		await release.promise;
+		running--;
+	};
+	try {
+		// Two requests share the one bound.
+		const answers = [post({ pulls: pulls.slice(1) }), post({ pulls: pulls.slice(1) }, "bob")];
+		await full.promise;
+		release.resolve();
+		for (const answer of answers) expect((await answer).status).toBe(403);
+	} finally {
+		gate = undefined;
+	}
+	expect(checks).toHaveLength(50);
+	expect(most).toBe(8);
 });
 
 test("a hold is proven ended only to the person whose token recorded it", async () => {
