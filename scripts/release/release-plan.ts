@@ -12,11 +12,10 @@ import { lockChanged } from "./release-lock";
  * What a release ships or is built and checked by: everything the binaries and the flake package build from
  * (`packages/cli/assets/` is bundled into the binary), every file Release publishes, such as
  * `scripts/release/installer.sh`, the workflows that build, check, and publish it, and the shared action and workflows other repositories call at a
- * release, with the token redaction `ci-alert.yml` runs from `packages/land`. bun.lock is judged apart, by
- * `lockChanged`.
+ * release. bun.lock is judged apart, by `lockChanged`.
  */
 const SHIPS =
-	/^(packages\/(cli|core|github|protocol)\/(src\/|package\.json$)|packages\/land\/src\/land-checks\.ts$|packages\/cli\/(assets\/|bunfig\.toml$)|nix\/|scripts\/|package\.json$|bunfig\.toml$|tsconfig\.json$|flake\.(nix|lock)$|\.github\/workflows\/(release|gate-macos|install-check|batch|promote|platform|npm-publish|ci-alert|dependabot-land|nix-cache-publish)\.yml$|\.github\/actions\/)/;
+	/^(packages\/(cli|core|github|protocol)\/(src\/|package\.json$)|packages\/cli\/(assets\/|bunfig\.toml$)|nix\/|scripts\/|package\.json$|bunfig\.toml$|tsconfig\.json$|flake\.(nix|lock)$|\.github\/workflows\/(release|gate-macos|install-check|batch|promote|platform|npm-publish|ci-alert|dependabot-land|nix-cache-publish)\.yml$|\.github\/actions\/)/;
 
 export const BUMPS = ["patch", "minor", "major"] as const;
 export type Bump = (typeof BUMPS)[number];

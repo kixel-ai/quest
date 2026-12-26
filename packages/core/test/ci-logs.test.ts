@@ -78,7 +78,7 @@ test("shares the UTF-8 budget among failing tasks, quoting even a giant last lin
 	expect(output.summary).toContain("20 failed");
 	expect(output.text).not.toContain("unused");
 	expect(output.text).not.toContain("\x1b");
-	expect(output.text).not.toMatch(/[\uD800-\uDFFF]/);
+	expect(output.text.isWellFormed()).toBe(true);
 	expect(Buffer.byteLength(output.title + output.summary + output.text)).toBeLessThanOrEqual(60 * 1024);
 	for (const [i] of tasks.entries()) {
 		expect(output.text).toContain(`task ${i} · web · linux</strong> · failure · exit 1`);
