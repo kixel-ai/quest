@@ -4,7 +4,7 @@
 
 Eliminate redundant LLM coordinator judgment on mechanical PR gates in `quest next` by wiring `quest review`'s attested `askFirst` directly into `evaluatePr(..., "triage")` and resolving `landing_stopped`, `manual_dequeue`, `flagged_decisions`, `queue_only_checks`, and hold ownership deterministically so a workflow or slimmed coordinator can act directly on `merge_candidate` and recovery actions (leaving only semantic gates — `untracked_feature`, `wait_cleared`, `plan_choices`, `implemented_elsewhere`, and `trivial_edits` until [#2454](https://github.com/kixel-ai/quest/pull/2454) lands — to agents).
 
-Non-goals: replacing the coordinator loop itself (spiked in [spike-t3-workflow-orchestrator.md](/quest/m1/orchestrator/spike-t3-workflow-orchestrator.md)), duplicating `trivial.ts` from [#2454](https://github.com/kixel-ai/quest/pull/2454), or weakening any `Ask first` or contributor security gate.
+Non-goals: replacing the coordinator loop itself, duplicating `trivial.ts` from [#2454](https://github.com/kixel-ai/quest/pull/2454), or weakening any `Ask first` or contributor security gate.
 
 ## Plan
 
@@ -27,7 +27,3 @@ Implementation:
 - **Verification**:
   - Add unit tests in `packages/core/test/` (`pr-policy`) and `packages/cli/test/next.test.ts` covering: `reviewCounts` with `askFirst: []` clearing all four `ASK_FIRST` judge items; non-empty `askFirst` routing to `ask_human`; stale review (`trivial_edits`) and `askFirst: null` preserving fallback; `manual_dequeue` staying `ask_human` across subsequent pushes; `landing_stopped` across comment-only vs new-commit/rerun timelines; `flagged_decisions` empty `## Review` (`dispatch_review`) vs unsettled (`ask_human`) vs settled; `queue_only_checks` reusable workflows; and structured hold output.
   - Run `just check` and `just test`.
-
-## Related
-
-- [Spike T3 Code durable workflow as deterministic orchestrator](/quest/m1/orchestrator/spike-t3-workflow-orchestrator.md) - primary consumer of zero-LLM `quest next` actions
