@@ -15,7 +15,7 @@
 		"micromark-extension-gfm-table": "2.1.2"
 	},
 	"scripts": {
-		"test": "cd ../.. && bun test --parallel --timeout 300000 packages/core/"
+		"test": "cd ../.. && bun scripts/package-test.ts packages/core/ --parallel --timeout 300000"
 	},
 	"devDependencies": {
 		"@kixel-ai/quest-test-support": "workspace:*"

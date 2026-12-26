@@ -19,6 +19,7 @@ import { readJunit } from "@kixel-ai/quest-core/ci-reports";
 import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 import { waitFor } from "@kixel-ai/quest-test-support/stubs";
 import { resolveBase } from "../src/ci/changed";
+import { gate } from "../src/ci/gate";
 import { nixSystem } from "../src/ci/task-cache";
 import { manifestProblems, nativeOs, queryOutput, test as questTest, type TestOptions } from "../src/ci/test";
 import { main } from "../src/main";
@@ -31,6 +32,7 @@ import {
 	cachedPasses,
 	entered,
 	metadata,
+	openGate,
 	posix,
 	quote,
 	ran,
@@ -89,8 +91,6 @@ test.if(posix)("a task starts once those it runs after pass, and independent tas
 	expect(events.slice(0, 2)).toEqual(["quest: build started", "quest: lint started"]);
 	expect(events.indexOf("quest: test started")).toBeGreaterThan(events.indexOf("quest: build passed in 0.0s"));
 	expect(out.stderr).toContain("quest: 3 passed\n");
-	// Every task runs through the gate.
-	expect(out.log.filter((line) => line.startsWith("quest gate "))).toHaveLength(3);
 });
 
 test.if(posix)("a failed task skips those after it while the others finish, and fails the run", async () => {
@@ -121,7 +121,7 @@ test.if(posix)("fail-fast stops the running tasks and starts no more", async () 
 	});
 	const out = await runIn(dir, { all: true, failFast: true });
 	expect(out.code).toBe(1);
-	expect(out.stderr).toContain("quest: slow cancelled in 0.0s: exit SIGTERM\n");
+	expect(out.stderr).toContain("quest: slow cancelled in 0.0s: exit 143\n");
 	expect(out.stderr).toContain("quest: 1 failed, 1 cancelled, 1 skipped\n");
 });
 
@@ -174,7 +174,7 @@ test.if(posix)("--no-phases starts both phases at once, and --fail-fast still st
 	const out = await runIn(dir, { tier: "gate", all: true, phases: false, failFast: true });
 	expect(out.code).toBe(1);
 	expect(out.stderr).toContain("quest: format failed");
-	expect(out.stderr).toContain("quest: build cancelled in 0.0s: exit SIGTERM\n");
+	expect(out.stderr).toContain("quest: build cancelled in 0.0s: exit 143\n");
 	expect(out.stderr).not.toContain("skipped");
 });
 
@@ -203,7 +203,7 @@ test.if(posix)(
 	},
 );
 
-// The real gates, admitted at once. broken fails only once slow's gate runs its command, which then ignores the first
+// The real gate, admitted at once. broken fails only once slow runs, which then ignores the first
 // signal, so only fail-fast's second one, after its grace, ends the run.
 test.if(posix)("fail-fast stops a task that ignores SIGTERM under an enclosing gate", async () => {
 	const fifo = join(tempDir(), "started");
@@ -214,8 +214,9 @@ test.if(posix)("fail-fast stops a task that ignores SIGTERM under an enclosing g
 			task("broken", `read -r pid < ${quote(fifo)}; echo "$pid" > .git/slow; exit 1`),
 		].join(""),
 	});
-	const env = { ...process.env, PATH: `${realQuest()}:${process.env.PATH}`, QUEST_GATE_ADMITTED: "1" };
-	const out = await runIn(dir, { all: true, failFast: true, grace: 100 }, env);
+	const env = { ...process.env, QUEST_GATE_ADMITTED: "1" };
+	const options = { all: true, failFast: true, grace: 100 };
+	const out = await runIn(dir, options, env, undefined, undefined, undefined, gate);
 	expect(out.code, out.stderr).toBe(1);
 	await terminated(readFileSync(join(dir, ".git", "slow"), "utf8").trim());
 });
@@ -955,7 +956,7 @@ test.if(posix)(
 		const explain = async (env = base, name = "test") => {
 			const out = await runIn(dir, { all: true, explainKey: name }, env);
 			expect(out.code, out.stderr).toBe(0);
-			expect(out.log.filter((line) => line.startsWith("quest gate"))).toEqual([]);
+			expect(out.stderr).not.toContain(" started\n");
 			expect(out.stdout + out.stderr).not.toMatch(/hidden|retry|echo/);
 			return explained(out);
 		};
@@ -1062,7 +1063,7 @@ test.if(posix)("explain-key says why a task is uncached, and refuses an unknown 
 	] as const) {
 		const out = await runIn(dir, { all: true, explainKey: name }, env);
 		expect(out.code, out.stderr).toBe(0);
-		expect(out.log.filter((line) => line.startsWith("quest gate"))).toEqual([]);
+		expect(out.stderr).not.toContain(" started\n");
 		const lines = explained(out);
 		expect(lines[`${name} uncached`]).toBe(reason);
 		// Its digest still enters those of the tasks after it.
@@ -1753,7 +1754,7 @@ test.if(posix)(
 		const stopped = await go({ failFast: true });
 		expect(stopped.code).toBe(1);
 		expect(stopped.stderr).toContain("quest: test:b failed in 0.0s: exit 3\n");
-		expect(stopped.stderr).toContain("quest: test:@s/a cancelled in 0.0s: exit SIGTERM\n");
+		expect(stopped.stderr).toContain("quest: test:@s/a cancelled in 0.0s: exit 143\n");
 		expect(crates()).not.toContain("@s/a");
 		expect(crates()).not.toContain("b");
 
@@ -1873,6 +1874,7 @@ test.if(posix)(
 						XDG_CACHE_HOME: cacheHome,
 						...extraEnv,
 					},
+					gate: openGate,
 					now: () => 0,
 				},
 			);

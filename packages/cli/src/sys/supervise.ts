@@ -1,7 +1,14 @@
 // Owning a command's descendants: a gated command runs as the leader of its own session, in a systemd user scope where
 // one is available, and everything it started is stopped once it ends.
-import { type ExecFileSyncOptionsWithStringEncoding, execFileSync, spawn } from "node:child_process";
+import {
+	type ChildProcess,
+	type ExecFileSyncOptionsWithStringEncoding,
+	execFileSync,
+	type SpawnOptions,
+	spawn,
+} from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { accessSync, closeSync, constants as modes, openSync, readdirSync, readFileSync, writeSync } from "node:fs";
 import { constants, hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -104,11 +111,12 @@ const SYSTEMD: ExecFileSyncOptionsWithStringEncoding = {
  * The cgroup directory of the systemd user manager's `background.slice`, or undefined where no manager can hold a command
  * in a scope there that this process can kill. `--expand-environment` needs systemd 254, and `cgroup.kill` Linux 5.14.
  */
-function backgroundSlice(): string | undefined {
+function backgroundSlice(env: NodeJS.ProcessEnv): string | undefined {
 	if (process.platform !== "linux") return undefined;
+	const options = { ...SYSTEMD, env };
 	try {
-		const group = execFileSync("systemctl", ["--user", "show", "--property=ControlGroup", "--value"], SYSTEMD).trim();
-		if (!(Number(/^systemd (\d+)/.exec(execFileSync("systemd-run", ["--version"], SYSTEMD))?.[1]) >= 254))
+		const group = execFileSync("systemctl", ["--user", "show", "--property=ControlGroup", "--value"], options).trim();
+		if (!(Number(/^systemd (\d+)/.exec(execFileSync("systemd-run", ["--version"], options))?.[1]) >= 254))
 			return undefined;
 		if (!group.startsWith("/")) return undefined;
 		const root = join("/sys/fs/cgroup", group);
@@ -131,7 +139,7 @@ const SCOPE = "QUEST_GATE_SCOPE";
 export function scopeUnit(env: NodeJS.ProcessEnv = process.env): string | undefined {
 	const enclosing = env[SCOPE];
 	if (enclosing) return `${enclosing.slice(0, -".scope".length)}-${randomBytes(4).toString("hex")}.scope`;
-	const slice = backgroundSlice();
+	const slice = backgroundSlice(env);
 	return slice && join(slice, `quest-gate-${randomUUID()}.scope`);
 }
 
@@ -191,8 +199,31 @@ export function stopScope(unit: string, timeout = 10_000): void {
 	}
 }
 
+/** Where a command runs and its output goes. */
+export interface Placement {
+	/** Its working directory; this process's when omitted. */
+	cwd?: string;
+	/** Reads its output, with no input; it inherits this process's streams when omitted. */
+	output?(stdout: NodeJS.ReadableStream, stderr: NodeJS.ReadableStream): void;
+}
+
+/** How to spawn a command there. */
+const placed = ({ cwd, output }: Placement): SpawnOptions => ({
+	cwd,
+	stdio: output ? ["ignore", "pipe", "pipe"] : "inherit",
+});
+
+/** Hand a spawned command's output to its reader, returning the wait for the rest of it once the command has stopped. */
+function reading(child: ChildProcess, { output }: Placement): () => Promise<unknown> {
+	if (!output) return async () => {};
+	const closed = once(child, "close");
+	closed.catch(() => {}); // The command's own promise reports why it never started.
+	output(child.stdout!, child.stderr!);
+	return () => closed;
+}
+
 /** How `supervise` runs a command. */
-export interface SuperviseOptions {
+export interface SuperviseOptions extends Placement {
 	/** Whether an enclosing gate already runs the command at its priority. */
 	nested?: boolean;
 	/** The cgroup directory of the systemd scope to hold the command in, from `scopeUnit`. */
@@ -200,13 +231,13 @@ export interface SuperviseOptions {
 	/** The caller's deadline in milliseconds, past which systemd ends the scope even if this process was killed. */
 	timeout?: number;
 	/** An open file that takes the command's stdout and stderr instead of the caller's. */
-	output?: number;
+	outputFile?: number;
 	/** How many milliseconds what outlives a Ctrl-C has to finish. */
 	grace?: number;
 }
 
 /**
- * Run a command with inherited streams, unless `output` takes them, and resolve with its exit status once everything it started has stopped.
+ * Run a command and resolve with its exit status once everything it started has stopped and its output was read.
  *
  * On POSIX the command leads a session of its own, so a terminal's signals reach only Quest, which delivers each
  * exactly once, to every group of that session: a nested gate in it passes the signal on to its own. After a signal,
@@ -222,9 +253,9 @@ export async function supervise(
 	command: string[],
 	env: NodeJS.ProcessEnv,
 	cancel: Cancellation,
-	{ nested = false, unit, timeout, output, grace = CANCEL_GRACE }: SuperviseOptions = {},
+	{ nested = false, unit, timeout, outputFile, grace = CANCEL_GRACE, ...placement }: SuperviseOptions = {},
 ): Promise<number> {
-	if (process.platform === "win32") return job(command, env, cancel, output);
+	if (process.platform === "win32") return job(command, env, cancel, placement, outputFile);
 	const enclosing = env[SCOPE] && basename(env[SCOPE]);
 	const scope = ["systemd-run", "--user", "--scope", "--quiet", "--collect", `--unit=${basename(unit ?? "")}`].concat(
 		["--slice=background.slice", "--property=CPUWeight=100", "--property=KillSignal=SIGKILL"],
@@ -236,10 +267,12 @@ export async function supervise(
 	const niceness = unit || nested ? "0" : "10";
 	const [file, ...args] = [...(unit ? scope : []), "nice", "-n", niceness, "--", ...command];
 	const child = spawn(file!, args, {
+		...placed(placement),
 		env: unit ? { ...env, [SCOPE]: unit } : env,
-		stdio: ["inherit", output ?? "inherit", output ?? "inherit"],
+		stdio: outputFile === undefined ? placed(placement).stdio : ["inherit", outputFile, outputFile],
 		detached: true,
 	});
+	const read = reading(child, placement);
 	let ended = "never reported a status";
 	const exit = new Promise<number>((resolve, reject) => {
 		child.once("error", reject);
@@ -276,6 +309,7 @@ export async function supervise(
 				throw new Error(`${(error as Error).message}; the command itself ${ended}`);
 			}
 		else reap(pid);
+		await read();
 	}
 }
 
@@ -287,20 +321,28 @@ export async function job(
 	command: string[],
 	env: NodeJS.ProcessEnv,
 	cancel: Cancellation,
-	output?: number,
+	placement: Placement = {},
+	outputFile?: number,
 ): Promise<number> {
 	const [[file, ...args], stub] = stubbed(command, env);
-	const child = spawn(file!, args, { env: stub, stdio: ["inherit", output ?? "inherit", output ?? "inherit"] });
+	const child = spawn(file!, args, {
+		...placed(placement),
+		env: stub,
+		...(outputFile === undefined ? {} : { stdio: ["inherit", outputFile, outputFile] }),
+	});
+	const read = reading(child, placement);
 	const unfollow = follow(
 		cancel,
 		() => void (typeof cancel.signal.reason === "string" || child.kill()),
 		() => void child.kill("SIGKILL"),
 	);
 	try {
-		return await new Promise<number>((resolve, reject) => {
+		const status = await new Promise<number>((resolve, reject) => {
 			child.once("error", reject);
 			child.once("exit", (code, signal) => resolve(code ?? 128 + constants.signals[signal!]));
 		});
+		await read();
+		return status;
 	} finally {
 		unfollow();
 	}

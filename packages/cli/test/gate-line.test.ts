@@ -17,6 +17,7 @@ import {
 	darwinMemory,
 	darwinPressure,
 	type Host,
+	LIGHT_MEMORY,
 	linuxPressure,
 	type Pressure,
 	RAMP_MS,
@@ -77,6 +78,38 @@ test("a command needs its memory free after what those ahead and just admitted h
 	// A small host asks for a quarter of its memory.
 	const small: Host = { ...host, slots: 1, memory: () => ({ total: 2 * GiB, available: GiB / 2 }) };
 	expect(blocked(small, [{ number: 1 }], 1, 0)).toBeUndefined();
+});
+
+test("a light command reserves only its own memory, waiting, growing, or starting", () => {
+	const host = testHost({ slots: 8 });
+	const light = { memory: LIGHT_MEMORY };
+	const starts = (tickets: Ticket[], own: number, available: number) => {
+		host.available = available;
+		return blocked(host, tickets, own, 0) === undefined;
+	};
+	const need = (tickets: Ticket[], own: number, bytes: number) => {
+		expect(starts(tickets, own, bytes)).toBe(true);
+		expect(starts(tickets, own, bytes - 1)).toBe(false);
+	};
+	need([{ number: 1, ...light }], 1, LIGHT_MEMORY);
+	need([{ number: 1, ...light }, { number: 2 }], 2, LIGHT_MEMORY + COMMAND_MEMORY);
+	need([{ number: 1, ...light, admitted: 0 }, { number: 2 }], 2, LIGHT_MEMORY + COMMAND_MEMORY);
+	need(
+		[
+			{ number: 1, admitted: 0 },
+			{ number: 2, ...light },
+		],
+		2,
+		LIGHT_MEMORY + COMMAND_MEMORY,
+	);
+	// No reservation exceeds what a small host asks of a full command.
+	const small: Host = { ...host, memory: () => ({ total: 2 * GiB, available: GiB / 2 }) };
+	expect(blocked(small, [{ number: 1, ...light }], 1, 0)).toBeUndefined();
+	// It stays with the ticket once admitted, for the gates behind it.
+	const line = testLine();
+	const own = line.take(light);
+	line.admit(own, light);
+	expect(line.tickets()).toEqual([expect.objectContaining({ number: own, ...light })]);
 });
 
 test("a priority caller passes the line and the slots, waiting only for memory beside the running commands", () => {
