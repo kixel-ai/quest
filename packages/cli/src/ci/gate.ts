@@ -42,7 +42,7 @@ import { hostMetricsConsent, warnHostMetrics } from "../telemetry/telemetry-conf
 import { repeated, worktree } from "./failures";
 import { gateDirectory } from "./gate-directory";
 
-/** How often a waiting gate checks its place and the host's memory. */
+/** How often an admitted gate checks whether its parent still runs. */
 const POLL_MS = 250;
 
 /** How long an admitted command may take to grow into its memory; the share still reserved for it shrinks until then. */
@@ -169,19 +169,28 @@ export class Line {
 	 * tickets ahead of it, is given up for a later one, so every ticket sees all of those ahead of it.
 	 */
 	take(fields: Pick<Ticket, "unit" | "priority" | "memory"> = {}): number {
+		let number = Math.max((this.#numbers().at(-1) ?? 0) + 1, this.now());
+		const retry = () => {
+			const delay = Math.floor(Math.random() * 4);
+			if (delay > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
+			number = Math.max(number + 1, (this.#numbers().at(-1) ?? 0) + 1, this.now() + 1);
+		};
 		for (;;) {
-			const number = Math.max((this.#numbers().at(-1) ?? 0) + 1, this.now());
 			const owner = currentOwner();
 			try {
 				writeFileSync(this.#file(number), JSON.stringify({ owner, ...fields }), { flag: "wx", mode: 0o600 });
 			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
+				if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+					retry();
+					continue;
+				}
 				throw error;
 			}
 			if (owner.start === undefined)
 				this.#refreshing.set(number, setInterval(() => this.#refresh(number), REFRESH_MS).unref());
 			if (this.#numbers().at(-1) === number) return number;
 			this.release(number);
+			retry();
 		}
 	}
 
@@ -387,6 +396,12 @@ export interface Wait {
 	running: number;
 }
 
+/** The next admission wait, with exact short waits for a nearly empty queue and bounded jitter beyond it. */
+export function admissionBackoff(ahead: number, random = Math.random): number {
+	const base = ahead <= 1 ? 250 : Math.min(2000, 250 * 2 ** Math.ceil(Math.log2(ahead)));
+	return base === 250 ? base : Math.min(2000, Math.round(base * (0.75 + random() * 0.5)));
+}
+
 /**
  * Why the holder of ticket `own` cannot start yet, or undefined once it can. With `priority`, it passes the line and
  * the slots, waiting only for memory behind the priority tickets taken before it. A saturated host still runs one
@@ -452,7 +467,7 @@ export async function admit(
 			}
 			notice(wait);
 			const since = performance.now();
-			await sleep(POLL_MS, undefined, { signal }).finally(() => {
+			await sleep(admissionBackoff(wait.ahead), undefined, { signal }).finally(() => {
 				waited[wait.reason] += performance.now() - since;
 			});
 		}

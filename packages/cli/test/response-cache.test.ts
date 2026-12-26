@@ -1,37 +1,43 @@
+import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-	existsSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	rmSync,
-	statSync,
-	utimesSync,
-	writeFileSync,
-} from "node:fs";
+import { once } from "node:events";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { type CachedResponse, GitHub, METADATA_TTL, type ResponseCache } from "@kixel-ai/quest-github/client";
 import { history } from "@kixel-ai/quest-github/history";
 import { canPush } from "@kixel-ai/quest-github/signals";
+import { closeSqliteCaches } from "../src/sys/disk-cache";
 import { diskResponseCache } from "../src/sys/response-cache";
 
 const repo = "/repos/example/project";
 const directories: string[] = [];
 
 afterEach(() => {
+	closeSqliteCaches();
 	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
 function directory(): string {
 	const made = mkdtempSync(join(tmpdir(), "quest-response-cache-"));
 	directories.push(made);
-	return join(made, "github");
+	return join(made, "github.sqlite");
 }
 
 function json(body: unknown, headers: Record<string, string> = {}): Response {
 	return new Response(JSON.stringify(body), { status: 200, headers });
+}
+
+function queryOne<T>(path: string, sql: string): T {
+	const database = new Database(path);
+	try {
+		return database.query<T, []>(sql).get()!;
+	} finally {
+		database.close();
+	}
 }
 
 const notModified = (headers: Record<string, string> = {}) => new Response(null, { status: 304, headers });
@@ -85,7 +91,7 @@ describe("ETag revalidation", () => {
 		expect(first.sent).toEqual([null]);
 
 		// A new process: only the disk carries the answer over.
-		const second = client(diskResponseCache(join(directories[0], "github")), [
+		const second = client(diskResponseCache(join(directories[0]!, "github.sqlite")), [
 			notModified({ etag: '"a"', "x-ratelimit-remaining": "4999" }),
 		]);
 		const response = await second.github.request(`${repo}/pulls/1`);
@@ -132,8 +138,13 @@ describe("ETag revalidation", () => {
 		expect(await (await bob.github.request(`${repo}/pulls/1`)).json()).toEqual({ secret: false });
 		expect(bob.sent).toEqual([null]);
 		// No token reaches the disk.
-		for (const name of readdirSync(join(directories[0], "github")))
-			expect(readFileSync(join(directories[0], "github", name), "utf8")).not.toMatch(/alice|bob/);
+		const database = new Database(join(directories[0]!, "github.sqlite"));
+		try {
+			for (const { value } of database.query<{ value: string }, []>("SELECT value FROM entries").all())
+				expect(value).not.toMatch(/alice|bob/);
+		} finally {
+			database.close();
+		}
 	});
 
 	test("a different media type is its own entry", async () => {
@@ -375,7 +386,7 @@ describe("disk cache", () => {
 			),
 		);
 		for (let n = 0; n < 3; n++) expect((await diskResponseCache(path).get(key(n)))?.body).toMatch(/^\d+:\d+:x{5000}$/);
-		expect(readdirSync(path).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+		expect(path.endsWith(".sqlite")).toBe(true);
 	});
 
 	test("stays within its bound, evicting the least recently used first", async () => {
@@ -385,16 +396,21 @@ describe("disk cache", () => {
 		const body = "x".repeat(9000);
 		for (let n = 0; n < 4; n++) await cache.set(key(n), entry(body));
 		// Reading the oldest makes it the most recently used.
-		const old = new Date(Date.now() - 60_000);
-		for (let n = 1; n < 4; n++) utimesSync(join(path, key(n)), old, old);
-		utimesSync(join(path, key(0)), new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
+		const database = new Database(path);
+		database
+			.query<unknown, [number, string]>("UPDATE entries SET accessed_at = ? WHERE key <> ?")
+			.run(Date.now() - 60_000, key(0));
+		database
+			.query<unknown, [number, string]>("UPDATE entries SET accessed_at = ? WHERE key = ?")
+			.run(Date.now() - 120_000, key(0));
+		database.close();
 		await cache.get(key(0));
 		// Nine entries pass the bound, so the three least recently used go.
 		for (let n = 4; n < 9; n++) await cache.set(key(n), entry(body));
 		expect(await cache.get(key(0))).toBeDefined();
 		for (let n = 1; n < 4; n++) expect(await cache.get(key(n))).toBeUndefined();
 		for (let n = 9; n < 40; n++) await cache.set(key(n), entry(body));
-		const size = readdirSync(path).reduce((sum, name) => sum + statSync(join(path, name)).size, 0);
+		const size = queryOne<{ total: number }>(path, "SELECT COALESCE(SUM(size_bytes), 0) AS total FROM entries").total;
 		expect(size).toBeLessThanOrEqual(limit);
 		// An entry over an eighth of the bound is not kept.
 		await cache.set(key(99), entry("y".repeat(limit / 8)));
@@ -407,26 +423,78 @@ describe("disk cache", () => {
 		const writers = [diskResponseCache(path, limit), diskResponseCache(path, limit)];
 		const body = "x".repeat(9000);
 		for (let n = 0; n < 40; n++) await writers[n % 2].set(key(n), entry(body));
-		const size = readdirSync(path).reduce((sum, name) => sum + statSync(join(path, name)).size, 0);
+		const size = queryOne<{ total: number }>(path, "SELECT COALESCE(SUM(size_bytes), 0) AS total FROM entries").total;
 		// Each writer sums the directory after every eighth of the bound it writes, so together they pass it by at most that each.
 		expect(size).toBeLessThanOrEqual(limit + limit / 4);
-		expect(readdirSync(path).length).toBeLessThan(20);
+		expect(queryOne<{ count: number }>(path, "SELECT COUNT(*) AS count FROM entries").count).toBeLessThan(20);
+	});
+
+	test("separate processes share WAL storage without busy errors or corrupt entries", async () => {
+		const path = directory();
+		const module = fileURLToPath(new URL("../src/sys/response-cache.ts", import.meta.url));
+		const script = `
+			const { diskResponseCache } = await import(process.argv[1]);
+			const writer = Number(process.argv[3]);
+			const cache = diskResponseCache(process.argv[2], 20_000);
+			const key = (n) => n.toString(16).padStart(64, "0");
+			for (let n = 0; n < 80; n++) {
+				const id = (writer * 40 + n) % 160;
+				await cache.set(key(id), { etag: "e", cachedAt: n, headers: [], body: String(writer) + "x".repeat(900) });
+				if (n % 2 === 0) await cache.get(key(id));
+			}
+		`;
+		const children = Array.from({ length: 4 }, (_, writer) =>
+			spawn(process.execPath, ["-e", script, module, path, String(writer)], { stdio: "inherit" }),
+		);
+		expect(await Promise.all(children.map(async (child) => (await once(child, "exit"))[0]))).toEqual(
+			children.map(() => 0),
+		);
+		const database = new Database(path);
+		try {
+			expect(database.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()!.journal_mode).toBe("wal");
+			const rows = database.query<{ value: string }, []>("SELECT value FROM entries").all();
+			expect(rows.length).toBeGreaterThan(0);
+			expect(rows.length).toBeLessThan(160);
+			expect(
+				database.query<{ total: number }, []>("SELECT COALESCE(SUM(size_bytes), 0) AS total FROM entries").get()!.total,
+			).toBeLessThanOrEqual(20_000);
+			for (const row of rows) expect(JSON.parse(row.value).body).toMatch(/^\d+x{900}$/);
+		} finally {
+			database.close();
+		}
 	});
 
 	test("a damaged entry is a miss, and is removed", async () => {
 		const path = directory();
 		const cache = diskResponseCache(path);
 		await cache.set(key(1), entry("ok"));
-		writeFileSync(join(path, key(1)), "{not json");
+		const database = new Database(path);
+		database.query<unknown, [string, string]>("UPDATE entries SET value = ? WHERE key = ?").run("{not json", key(1));
+		database.close();
 		expect(await cache.get(key(1))).toBeUndefined();
-		expect(readdirSync(path)).toEqual([]);
+		expect(queryOne<{ count: number }>(path, "SELECT COUNT(*) AS count FROM entries").count).toBe(0);
+	});
+
+	test("cache initialization is lazy and recreates a corrupt database", async () => {
+		const path = directory();
+		writeFileSync(path, "not sqlite");
+		const cache = diskResponseCache(path);
+		expect(await cache.get(key(1))).toBeUndefined();
+		await cache.set(key(1), entry("recreated"));
+		expect((await cache.get(key(1)))?.body).toBe("recreated");
 	});
 });
 
 describe("sensitive reads", () => {
 	/** How many answers `path` keeps. */
-	const kept = (path: string) =>
-		existsSync(path) ? readdirSync(path).filter((name) => !name.endsWith(".tmp")).length : 0;
+	const kept = (path: string) => {
+		try {
+			return queryOne<{ count: number }>(path, "SELECT COUNT(*) AS count FROM entries").count;
+		} catch (error) {
+			if (error instanceof Error && error.message.includes("no such table")) return 0;
+			throw error;
+		}
+	};
 	const metadata = (name: string, visibility: { private: boolean; parent?: boolean }) => ({
 		full_name: name,
 		private: visibility.private,

@@ -31,7 +31,14 @@ import { hook } from "../src/quest/hooks/dispatch";
 import { ROUTING_AGE, reachBranch, readRole, readRouting, saveRouting, saveStarted } from "../src/review/routing";
 import { diskResponseCache } from "../src/sys/response-cache";
 import { digest } from "../src/sys/user-config";
-import { type FlushDependencies, flush, RECORDS_INTERVAL, schedule, startFlush } from "../src/telemetry/flush";
+import {
+	type FlushDependencies,
+	flush,
+	maintainRepositories,
+	RECORDS_INTERVAL,
+	schedule,
+	startFlush,
+} from "../src/telemetry/flush";
 import { catalogDigest } from "../src/telemetry/prices";
 import * as staleness from "../src/telemetry/release";
 import {
@@ -539,7 +546,7 @@ test.each([true, false])("flush reuses resolved destinations with disk cache %p"
 	const served = ["acme/proj"];
 	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")], undefined, [], served);
 	const github = deps.github();
-	const cache = diskResponseCache(tempDir());
+	const cache = diskResponseCache(join(tempDir(), "github.sqlite"));
 	let clock = 0;
 	let reads = 0;
 	deps.github = () => ({
@@ -1361,6 +1368,27 @@ function flushing(sent: ReturnType<typeof sender>, onRelease: () => void = () =>
 	return { deps, locks, log, passes, waits, run: noting(schedule), once: noting(flush) };
 }
 
+test("repository maintenance runs once daily and keeps the shared checkout", () => {
+	const env = home();
+	const root = tempDir();
+	execFileSync("git", ["init", "-q", root]);
+	execFileSync("git", ["-C", root, "config", "user.email", "test@example.com"]);
+	execFileSync("git", ["-C", root, "config", "user.name", "Test"]);
+	writeFileSync(join(root, "file"), "content");
+	execFileSync("git", ["-C", root, "add", "file"]);
+	execFileSync("git", ["-C", root, "commit", "-qm", "initial"]);
+	const linked = join(tempDir(), "linked");
+	execFileSync("git", ["-C", root, "worktree", "add", "-q", linked]);
+	const at = Date.parse("2026-11-06T12:00:00Z");
+	mkdirSync(join(env.XDG_STATE_HOME!, "quest", "records", "flush"), { recursive: true });
+	writeFileSync(join(env.XDG_STATE_HOME!, "quest", "records", "flush", "maintenance.json"), "{");
+	expect(maintainRepositories(env, [join(root, "missing"), linked], at)).toHaveLength(1);
+	expect(maintainRepositories(env, [linked], at + 12 * 60 * 60_000)).toEqual([]);
+	execFileSync("git", ["-C", root, "config", "maintenance.auto", "false"]);
+	expect(maintainRepositories(env, [linked], at + 24 * 60 * 60_000)[0]).toContain("automatic maintenance is disabled");
+	expect(existsSync(linked)).toBe(true);
+});
+
 test("a failing group never keeps the flush alive: the next trigger after its backoff retries it", async () => {
 	const env = home();
 	const root = checkout();
@@ -1604,7 +1632,7 @@ test("a pass killed midway leaves its request due at once, and a completed one k
 	expect(passes).toEqual([start + 1000]);
 	expect(sent.uploads).toHaveLength(1);
 	expect(pending(env)).toEqual([]);
-	expect(readdirSync(join(flushRequest(env), "..")).sort()).toEqual(["passed"]);
+	expect(readdirSync(join(flushRequest(env), "..")).sort()).toEqual(["maintenance.json", "passed"]);
 
 	// A pass that throws outside its steps keeps the request too.
 	sent.clock.now += RECORDS_INTERVAL;

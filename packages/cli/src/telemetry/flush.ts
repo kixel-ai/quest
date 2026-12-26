@@ -3,13 +3,15 @@
 // lock: a hook's scheduler that found the scheduler lock held would leave it a request it never takes up. It starts no
 // scheduler either, since systemd kills whatever a oneshot service leaves in its cgroup. A failed group waits for
 // another trigger after its backoff.
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { flushHolds } from "../pr/hold-owners";
 import { flushReviews } from "../review/queue";
+import { discoveryEnv } from "../sys/git";
 import { questExecutable } from "../sys/program";
+import { saveText } from "../sys/state-io";
 import { runawaySessionSignal } from "./health";
 import { hostLogsPass } from "./host-logs";
 import { staleRelease } from "./release";
@@ -29,6 +31,7 @@ import {
  * hour, and a queued record waits no longer than this for its pass.
  */
 export const RECORDS_INTERVAL = 15 * 60_000;
+const MAINTENANCE_INTERVAL = 24 * 60 * 60_000;
 
 const flushDirectory = (env: NodeJS.ProcessEnv) => join(stateDirectory(env), "flush");
 const passLock = (env: NodeJS.ProcessEnv) => join(flushDirectory(env), "lock");
@@ -43,6 +46,7 @@ const failedPath = (env: NodeJS.ProcessEnv) => join(flushDirectory(env), "failed
 
 /** The request a running pass took up, removed once it completes, so one killed midway leaves it for the next flush. */
 const passingPath = (env: NodeJS.ProcessEnv) => join(flushDirectory(env), "passing");
+const maintenancePath = (env: NodeJS.ProcessEnv) => join(flushDirectory(env), "maintenance.json");
 
 /** What a flush reads, posts, locks, and waits with. */
 export interface FlushDependencies extends SendDependencies {
@@ -184,12 +188,101 @@ export async function withPassLock<T>(
 	}
 }
 
+/** The quest roots queued for this pass, before a successful upload removes them. */
+function pendingRoots(env: NodeJS.ProcessEnv): string[] {
+	const dir = join(stateDirectory(env), "pending");
+	if (!existsSync(dir)) return [];
+	const roots = new Set<string>();
+	for (const name of readdirSync(dir).filter((entry) => entry.endsWith(".json"))) {
+		try {
+			const pending = JSON.parse(readFileSync(join(dir, name), "utf8")) as { root?: unknown };
+			if (typeof pending.root === "string") roots.add(pending.root);
+		} catch {
+			// The records pass diagnoses malformed queue entries separately. They do not name a repository to maintain.
+		}
+	}
+	return [...roots];
+}
+
+function repositoryMain(root: string, env: NodeJS.ProcessEnv): string {
+	const result = spawnSync("git", ["-C", root, "rev-parse", "--git-common-dir"], {
+		encoding: "utf8",
+		env: discoveryEnv(env),
+	});
+	if (result.error || result.status !== 0)
+		throw new Error(
+			`cannot find the shared Git repository for ${root}: ${result.error?.message ?? result.stderr.trim()}`,
+		);
+	const common = resolve(root, result.stdout.trim());
+	return basename(common) === ".git" ? dirname(common) : common;
+}
+
+function maintain(main: string, baseEnv: NodeJS.ProcessEnv): boolean {
+	const env = discoveryEnv(baseEnv);
+	const prune = spawnSync("git", ["-C", main, "worktree", "prune"], { encoding: "utf8", env });
+	if (prune.error || prune.status !== 0)
+		throw new Error(`git worktree prune failed in ${main}: ${prune.error?.message ?? prune.stderr.trim()}`);
+	const automatic = spawnSync("git", ["-C", main, "config", "--bool", "--get", "maintenance.auto"], {
+		encoding: "utf8",
+		env,
+	});
+	if (automatic.status === 0 && automatic.stdout.trim() === "false") return false;
+	const maintenance = spawnSync("git", ["-C", main, "maintenance", "run", "--auto"], { encoding: "utf8", env });
+	if (maintenance.error || maintenance.status !== 0)
+		throw new Error(
+			`git maintenance run --auto failed in ${main}: ${maintenance.error?.message ?? maintenance.stderr.trim()}`,
+		);
+	return true;
+}
+
+/** Prune stale worktree metadata and run Git's automatic maintenance once per shared repository each day. */
+export function maintainRepositories(env: NodeJS.ProcessEnv, roots: readonly string[], now: number): string[] {
+	let recorded: Record<string, number> = {};
+	try {
+		const parsed: unknown = JSON.parse(readFileSync(maintenancePath(env), "utf8"));
+		if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed))
+			recorded = parsed as Record<string, number>;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") recorded = {};
+	}
+	const lines: string[] = [];
+	for (const root of roots) {
+		if (!existsSync(root)) continue;
+		let main: string;
+		try {
+			main = repositoryMain(root, env);
+		} catch (error) {
+			lines.push(
+				`cannot find the shared Git repository for ${root}: ${error instanceof Error ? error.message : String(error)}`,
+			);
+			continue;
+		}
+		const last = recorded[main];
+		if (last !== undefined && now >= last && now - last < MAINTENANCE_INTERVAL) continue;
+		let automatic: boolean;
+		try {
+			automatic = maintain(main, env);
+		} catch (error) {
+			lines.push(error instanceof Error ? error.message : String(error));
+			continue;
+		}
+		recorded[main] = now;
+		mkdirSync(flushDirectory(env), { recursive: true, mode: 0o700 });
+		saveText(maintenancePath(env), JSON.stringify(recorded));
+		lines.push(
+			automatic ? `ran git maintenance for ${main}` : `pruned worktrees for ${main}, automatic maintenance is disabled`,
+		);
+	}
+	return lines;
+}
+
 /**
  * Each step's failure leaves the others to run. Only a pass that completes clears the request it took up and starts the
  * interval, so a killed one is repeated by the next flush. A request made during the pass is a new file, kept for the next.
  */
 async function pass(deps: FlushDependencies, log: (line: string) => void): Promise<boolean> {
 	let ok = true;
+	const roots = pendingRoots(deps.env);
 	const step = async (run: () => Promise<string[]>) => {
 		try {
 			for (const line of await run()) log(line);
@@ -215,6 +308,7 @@ async function pass(deps: FlushDependencies, log: (line: string) => void): Promi
 		(await heartbeat(deps)).map((each) => `sent a heartbeat naming ${each.ended} ended sessions to ${each.endpoint}`),
 	);
 	await step(() => hostLogsPass(deps));
+	await step(() => Promise.resolve(maintainRepositories(deps.env, roots, deps.now())));
 	// Refresh the local runaway-session snapshot for Stop-hook rotation notices without affecting flush status.
 	await runawaySessionSignal(deps.env, deps.fetch, deps.now()).catch(() => null);
 	// And whether this quest is stale, for SessionStart hooks.
