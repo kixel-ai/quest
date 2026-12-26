@@ -40,14 +40,60 @@ const OPTION = String.raw`--?${FIELD}(?:\\?["'][ \t]*,[ \t]*|(?:\\?["'])?[ \t]+)
 // A comma introducing another field ends a bare value, including [redacted] on the Worker's second pass.
 // A quote after any other prefix (byte strings, debug wrappers) can still contain the secret.
 const BARE = String.raw`[^\s"']+?(?=,[ \t]*["'][\w.-]+["'][ \t]*:|[\s"']|$)(?:[ \t]*["'][^\n]*)?`;
-// Mask the rest of the line for lists and nested credentials. A logger like "moq_token_cli:"
-// can consume the next field's name as its value, and a secret can itself look like an assignment.
-const VALUE = String.raw`(?:(?:\[(?=[ \t]*["'])|${ASSIGNMENT}|${OPTION})[^\n]*|\\"(?:(?!\\")[^\n])*|"(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|${BARE})`;
-const ASSIGNED = new RegExp(String.raw`((?<![\w-])${ASSIGNMENT})${VALUE}`, "gi");
-const FLAG = new RegExp(String.raw`((?<![\w-])${OPTION})${VALUE}`, "gi");
+const VALUE = String.raw`\\"(?:(?!\\")[^\n])*|"(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|${BARE}`;
+
+// A credential can be an entire pretty-printed object or list. Ignore brackets inside
+// strings and withhold the remainder of the task if the value is truncated.
+function containerEnd(text: string, start: number): number {
+	let depth = 0;
+	let quote = "";
+	for (let i = start; i < text.length; i++) {
+		const char = text[i]!;
+		if (quote) {
+			if (char === "\\") i++;
+			else if (char === quote) quote = "";
+		} else if (char === '"' || char === "'") quote = char;
+		else if (char === "[" || char === "{") depth++;
+		else if ((char === "]" || char === "}") && --depth === 0) return i + 1;
+	}
+	return text.length;
+}
+
+function redactFields(text: string): string {
+	// Scan names independently of values. A logger like "moq_token_cli:" can take
+	// "auth.token:" as its value, but must never hide that second field from the scan.
+	const fields = new RegExp(String.raw`(?<![\w-])(?:${ASSIGNMENT}|${OPTION})`, "gi");
+	const value = new RegExp(VALUE, "y");
+	let clean = "";
+	let end = 0;
+	for (let field = fields.exec(text); field; field = fields.exec(text)) {
+		const start = fields.lastIndex;
+		let next: number;
+		if (text[start] === "[" || text[start] === "{") {
+			// Even when the opener was masked as part of a bare value (auth.tokens=[),
+			// the container can extend onto subsequent lines.
+			next = containerEnd(text, start);
+			fields.lastIndex = next;
+			// An attached suffix can be a wrapped value or another field name.
+			if (next >= end && next < text.length && !/[\s,;\]}]/.test(text[next]!)) {
+				value.lastIndex = next;
+				if (value.test(text)) next = value.lastIndex;
+			}
+		} else {
+			if (start < end) continue;
+			value.lastIndex = start;
+			if (!value.test(text)) continue;
+			next = value.lastIndex;
+		}
+		// Overlapping fields share a single replacement.
+		if (field.index >= end) clean += text.slice(end, start) + "[redacted]";
+		end = Math.max(end, next);
+	}
+	return clean + text.slice(end);
+}
 
 function redactCredentials(text: string): string {
-	return (
+	return redactFields(
 		text
 			// First, since a field's value would swallow only the key's opening line. A truncated
 			// private key has no reliable end marker, so withhold the rest of that task.
@@ -58,9 +104,7 @@ function redactCredentials(text: string): string {
 			.replace(/\b((?:bearer|basic)[ \t]+)\S+/gi, "$1[redacted]")
 			.replace(/\b((?:authorization|cookie|set-cookie)["']?[ \t]*[:=])[^\n]*/gi, "$1 [redacted]")
 			// A netrc entry, whose tokens may have no recognizable prefix.
-			.replace(/\b(login\s+\S+\s+password\s+)\S+/gi, "$1[redacted]")
-			.replace(ASSIGNED, "$1[redacted]")
-			.replace(FLAG, "$1[redacted]")
+			.replace(/\b(login\s+\S+\s+password\s+)\S+/gi, "$1[redacted]"),
 	);
 }
 
@@ -88,7 +132,7 @@ export function redactCiText(input: string, color: boolean): string {
 	);
 
 	if (!color) return clean;
-	// Only a private key removes lines, and nothing adds any, so equal counts line up. Restyle each line
+	// Redaction can remove lines but never adds them, so equal counts line up. Restyle each line
 	// redaction left alone, and keep a redacted line's codes at its end so its color carries on as before.
 	const [codes, before, after] = [styled, plain, clean].map((text) => text.split("\n")) as [
 		string[],

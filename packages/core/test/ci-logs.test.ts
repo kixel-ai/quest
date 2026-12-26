@@ -38,6 +38,16 @@ test.each([
 	'INFO moq_token_cli: token = "space PRIVATE"',
 	'moq_token_cli: api_key: ApiKey("PRIVATE")',
 	"moq_token_cli: --token PRIVATE",
+	"INFO moq_token_cli: auth.token: PRIVATE",
+	'INFO moq_token_cli: auth.token = "PRIVATE"',
+	"moq_token_cli: {token: PRIVATE}",
+	"moq_token_cli: [scope]auth.token: PRIVATE",
+	"moq_token_cli: [scope]auth.token=b'space PRIVATE'",
+	'moq_token_cli: "token": "PRIVATE"',
+	"tokens: { github: 'PRIVATE' }",
+	'"tokens": [\n  "one",\n  "PRIVATE"\n]',
+	'moq_token_cli: auth.tokens=[\n  {"nested": ["escaped \\" ]", "PRIVATE"]}\n]',
+	"token=[prefix]PRIVATE",
 	"token=PRIVATE_SECRET==",
 	'api_key: ApiKey(0, "PRIVATE")',
 	"Generated:\\neyJabc.abc.PRIVATE",
@@ -100,11 +110,13 @@ test("masks the signing key even when its name includes the bucket and owner", (
 test("leaves repeated token prefixes in plain output and masks an incomplete key through the end of the task", () => {
 	const prefixes = "eyJ".repeat(65536);
 	expect(redactCiText(prefixes, false)).toBe(prefixes);
+	expect(redactCiText("tokens: [\n  'PRIVATE'", false)).toBe("tokens: [redacted]");
 	expect(redactCiText("-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nmaterial", false)).toBe("[private key]");
 });
 test.each([
 	['{"token":"PRIVATE","error":"connection refused"}', '{"token":[redacted],"error":"connection refused"}'],
 	['{"max_tokens":4096, "error":"connection refused"}', '{"max_tokens":[redacted], "error":"connection refused"}'],
+	['moq_token_cli: "token": "PRIVATE"', "moq_token_cli: [redacted]"],
 	["SyntaxError: Unexpected token '}'", "SyntaxError: Unexpected token '}'"],
 	["no rules expected the token `foo`", "no rules expected the token `foo`"],
 	["secret scanning", "secret scanning"],
