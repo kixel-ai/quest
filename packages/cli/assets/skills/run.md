@@ -8,14 +8,14 @@ Orchestrate ready quests, open PRs, and waits in a loop until only user decision
 
 At startup run standalone `quest records route --role coordinating`, the only routing you record for yourself.
 
-Each round, fast-forward a clean default branch (reloading changed rules or skills), run `quest next --json` (`--afk` under `/quest-afk`), and work its actions in order, never re-deriving them from `quest pr list`, `quest status`, or `quest waiting`. Own every writer PR it lists, whoever opened it. Settle each `judge` question before acting. Without write access, advance only your own fork PRs. Dispatch code reviews and checks in the background, and never delegate `/quest-merge` or PR watching.
+Each round, fast-forward a clean default branch (reloading changed rules or skills), run `quest next --json` (`--afk` under `/quest-afk`), and work its actions in order, never re-deriving them from `quest pr list`, `quest pr status`, or `quest waiting`. Own every writer PR it lists, whoever opened it. Settle each `judge` question before acting. Without write access, advance only your own fork PRs. Dispatch code reviews and checks in the background, and never delegate `/quest-merge` or PR watching.
 
 - **`merge_candidate`**: auto-merge per Merge picks.
 - **`dispatch_iterate`**: `/quest-iterate`, unasked, on `models[0]`. On `stale_blocked_draft`, run `quest pr park <pr>` instead, treating a refusal as `ask_human`. On `caused_by` and `landing_stopped`, follow Merge picks.
 - **`dispatch_review`**: `/quest-review`, unasked, read-only on a contributor's PR.
 - **`ask_human`**: read current comments (`quest pr view <pr>`), then ask and dispatch the answer. Grill on `quest-plan/*` and `quest-import/*` PRs. On `review_stall`, ask whether to change approach, accept the findings, or drop the PR, and post the answer as a PR comment before dispatching. On `decisions_pending`, ask each `## Review` item lacking a `Maintainer:` entry, and record a kept one there without a dispatch. Skip an original that an open replacement `Supersedes:`.
-- **`dispatch_start`**: `/quest-start` on the first runnable `models` entry (`--cleared` when `cleared`), naming overlapping PRs in the brief. Skip a `localHostMismatch` unless a linked host runs it. Open the brief with the entry's own `routeCommand`, adding `--passed <entry>=<reason>` for each entry skipped. If every entry fails before any work, run `quest start --release <quest>` and report once.
-- **`wait`**: only settle its `judge`. Continue a starter-held draft your own finished delegate left, briefing `--takeover`, and ask before you take over another's stale hold or claim.
+- **`dispatch_start`**: `/quest-start` on the first runnable `models` entry (`--cleared` when `cleared`), naming overlapping PRs in the brief. Skip a `localHostMismatch` unless a linked host runs it. Open the brief with the entry's own `routeCommand`, adding `--passed <entry>=<reason>` for each entry skipped. If every entry fails before any work, run `quest start --abort <quest>` and report once.
+- **`wait`**: only settle its `judge`. Continue a starter-held draft your own finished delegate left, briefing `--takeover=starter`, and ask before you take over another's stale hold or claim.
 
 Judge questions:
 

@@ -1,5 +1,5 @@
 // Which `quest review` commit statuses count: only one set on a commit of the PR by a user with write access to the base
-// repository, bound to that commit's diff from its merge base. The land gate and `quest status` read the review from
+// repository, bound to that commit's diff from its merge base. The land gate and `quest pr status` read the review from
 // them alone, through one walk, so they cannot disagree.
 
 import type { PullRequest, Repository, ReviewRecord, SecurityPass } from "@kixel-ai/quest-core/forge";
@@ -293,7 +293,7 @@ interface Counted {
 	status: ObjectValue;
 }
 
-/** How {@link countedReview} reads: for the land gate, which fails closed, or for `quest status`, which reports. */
+/** How {@link countedReview} reads: for the land gate, which fails closed, or for `quest pr status`, which reports. */
 interface Reading {
 	/**
 	 * A read that reports, not gates: a head no status covers falls back to the newest passing writer's status on another
@@ -434,7 +434,7 @@ export async function countedReview(
 
 /**
  * Whether the passing review that counts for `head` flagged decisions, `pending` or `clear`, else the newest one an edit
- * since left stale, as `quest status` reads it; null when no review passed. Unlike that report it gates, so a failed
+ * since left stale, as `quest pr status` reads it; null when no review passed. Unlike that report it gates, so a failed
  * read throws rather than reading as nothing flagged.
  */
 export async function reviewDecisions(

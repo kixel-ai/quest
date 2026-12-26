@@ -907,10 +907,15 @@ export class GitHubReader {
 	}
 
 	/** Run a GraphQL operation that repeats as `repeat` says. */
-	protected async operate(query: string, variables: ObjectValue, repeat: Repeat): Promise<ObjectValue> {
+	protected async operate(
+		query: string,
+		variables: ObjectValue,
+		repeat: Repeat,
+		resend?: RequestOptions["resend"],
+	): Promise<ObjectValue> {
 		const operation = `GraphQL ${operationName(query)}`;
 		for (let limits = 0; ; limits++) {
-			const response = await this.send("/graphql", { body: { query, variables }, repeat });
+			const response = await this.send("/graphql", { body: { query, variables }, repeat, resend });
 			const body = object(await response.json(), operation);
 			if (body.errors === undefined) return object(body.data, `${operation} data`);
 			const errors = array(body.errors, `${operation} errors`);
@@ -922,6 +927,7 @@ export class GitHubReader {
 				);
 			// GitHub turned the operation away unprocessed, so any operation repeats.
 			await this.waitOut(response.headers, limits, `GitHub ${operation}`, "graphql");
+			await resend?.();
 		}
 	}
 }
@@ -945,8 +951,12 @@ export class GitHub extends GitHubReader {
 	 * Run a GraphQL query, or a mutation: it repeats only once its effect is confirmed missing, and one
 	 * confirmed to have taken effect returns the payload its caller needs.
 	 */
-	override async graphql(query: string, variables: ObjectValue): Promise<ObjectValue> {
-		return this.operate(query, variables, await this.mutationRepeat(query, variables));
+	override async graphql(
+		query: string,
+		variables: ObjectValue,
+		resend?: RequestOptions["resend"],
+	): Promise<ObjectValue> {
+		return this.operate(query, variables, await this.mutationRepeat(query, variables), resend);
 	}
 
 	/** Verify any existing auto-merge request, then report the pinned landing outcome. */

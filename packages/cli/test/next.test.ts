@@ -459,6 +459,7 @@ const cases: [string, Given, string][] = [
 	["a decision", waits(DECISION), "ask_human: maintainer_wait"],
 	["a maintainer's step", waits("- Maintainer (PC): plug it in"), "ask_human: maintainer_wait"],
 	["a decision beside a step", waits(`${DECISION}\n- Maintainer (action): log in`), "ask_human: maintainer_wait"],
+	["a checked-off decision", waits("- [x] Maintainer: ship it?"), "dispatch_review: cleared_wait"],
 	["prose", { draft: true, body: "## Waiting\n\nHelp.\n" }, "ask_human: maintainer_wait"],
 	["an outside wait", waits("- moq-dev/moq: a release"), "wait: outside_wait [wait_cleared]"],
 	["an outside wait gone stale", { draft: true, waits: [stale] }, "dispatch_iterate: cleared_wait [wait_cleared]"],

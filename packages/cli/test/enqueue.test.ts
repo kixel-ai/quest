@@ -1,4 +1,4 @@
-// `cli_auto_enqueue`: what `quest ready` lands with nobody picking it.
+// `cli_auto_enqueue`: what `quest pr ready` lands with nobody picking it.
 import { expect, test } from "bun:test";
 import type { Status } from "@kixel-ai/quest-core/forge";
 import type { ChangedFile, EnqueueFacts } from "@kixel-ai/quest-core/pr-policy";

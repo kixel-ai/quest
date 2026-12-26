@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InputError } from "@kixel-ai/quest-core/forge";
+import { holdClaim } from "@kixel-ai/quest-core/hold";
 import { reading } from "@kixel-ai/quest-github/client";
 import { pin } from "@kixel-ai/quest-github/land";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
@@ -116,6 +117,29 @@ test("force pushes, comments, inline comments, merges, closes and dequeues are p
 		"removed_from_merge_queue",
 		"auto_merge_disabled",
 	]);
+});
+
+test("a session's claim on a hold wakes no waiter, new or edited, while a comment quoting one does", async () => {
+	const comment = (id: number, body: string) => ({
+		event: "commented",
+		id,
+		body,
+		created_at: POINT,
+		updated_at: LATER,
+		user: { login: "person" },
+		actor: { login: "person" },
+		html_url: `https://github.com/example/project/pull/1#issuecomment-${id}`,
+	});
+	const claim = comment(1, holdClaim("LE_1.abc"));
+	const fixture = setup(
+		[pull(), response([pushed()]), response([claim]), response([claim, comment(2, `Why ${holdClaim("LE_1.abc")}`)])],
+		[A],
+		{ edits: [response([claim]), response([claim])] },
+	);
+	const lines = await waitOn(pr, {}, fixture.deps);
+	expect(lines).toHaveLength(1);
+	expect(lines[0]).toContain("#issuecomment-2");
+	expect(fixture.sleeps).toHaveLength(1);
 });
 
 test("label changes wake the waiter by label name, except the waiter's own", async () => {

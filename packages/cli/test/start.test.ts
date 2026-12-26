@@ -21,7 +21,7 @@ import { ago } from "@kixel-ai/quest-github/hold";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { claims, openDrafts, resolvePulls } from "../src/pr/claims";
 import { githubRepository, readRemote, remoteRepository } from "../src/pr/github";
-import { type Claimed, releaseQuest } from "../src/pr/start";
+import { abortQuest, type Claimed } from "../src/pr/start";
 import {
 	BRANCH,
 	cli,
@@ -139,7 +139,7 @@ describe("start on GitHub", () => {
 		await expect(start(work, github)).rejects.toThrow(/no checkout is on/);
 		const path = worktreeOf(work);
 		expect(git(path, "rev-parse", "--abbrev-ref", "HEAD")).toBe("HEAD");
-		await releaseQuest(work, ONE, "origin", deps(github));
+		await abortQuest(work, ONE, "origin", deps(github));
 		git(work, "config", "submodule.lib.url", sub);
 		const started = await start(work, github);
 		expect(started.worktree).toBe(path);
@@ -192,7 +192,7 @@ describe("start on GitHub", () => {
 		await expect(failed).rejects.toThrow(
 			/^claimed quest\/m0\/epic\/one\.md at https:\/\/github\.com\/example\/project\/pull\/1, but no checkout is on quest\/m0\/epic\/one: .*refusing to adopt/,
 		);
-		await expect(failed).rejects.toThrow("quest start --release quest/m0/epic/one.md");
+		await expect(failed).rejects.toThrow("quest start --abort quest/m0/epic/one.md");
 		// Its owner was recorded before the checkout, so the claim can be taken over once this session ends.
 		const url = "https://github.com/example/project/pull/1";
 		expect(claims).toEqual([{ branch: BRANCH, sha: tip(bare), first: tip(bare), url, repositoryId: 1 }]);
@@ -581,9 +581,7 @@ describe("start on GitHub", () => {
 		};
 		const lost = start(work, github);
 		await expect(lost).rejects.toThrow(Refusal);
-		await expect(lost).rejects.toThrow(
-			/pull\/2 claimed .* first; .*was not deleted from origin.*quest start --release/s,
-		);
+		await expect(lost).rejects.toThrow(/pull\/2 claimed .* first; .*was not deleted from origin.*quest start --abort/s);
 		expect(github.open_("example/project").map((pull) => pull.number)).toEqual([2]);
 	});
 
@@ -617,13 +615,13 @@ describe("start on GitHub", () => {
 		appendFileSync(join(worktree!, ONE), "\nWork in progress.\n");
 		git(worktree!, "commit", "-q", "-m", "work", "--", ONE);
 		pull!.head.sha = git(worktree!, "rev-parse", "HEAD");
-		await expect(releaseQuest(work, ONE, "origin", deps(github))).rejects.toThrow("has work beyond");
+		await expect(abortQuest(work, ONE, "origin", deps(github))).rejects.toThrow("has work beyond");
 		expect(pull!.state).toBe("open");
 
 		pull!.head.sha = sha;
-		expect(await releaseQuest(work, ONE, "origin", deps(github))).toEqual({ branch: BRANCH, closed: [pull!.html_url] });
+		expect(await abortQuest(work, ONE, "origin", deps(github))).toEqual({ branch: BRANCH, closed: [pull!.html_url] });
 		expect(pull!.state).toBe("closed");
-		await expect(releaseQuest(work, ONE, "origin", deps(github))).rejects.toThrow("no branch");
+		await expect(abortQuest(work, ONE, "origin", deps(github))).rejects.toThrow("no branch");
 	});
 
 	test("a fork pushes to itself and opens the PR on its parent", async () => {
@@ -644,7 +642,7 @@ describe("start on GitHub", () => {
 		const other = clone(UPSTREAM, { [UPSTREAM]: bare });
 		await expect(start(other, github)).rejects.toThrow(Refusal);
 
-		const released = await releaseQuest(work, ONE, "origin", deps(github));
+		const released = await abortQuest(work, ONE, "origin", deps(github));
 		expect(released).toEqual({ branch: BRANCH, closed: [started.url] });
 		expect(github.pulls[0].state).toBe("closed");
 		expect(tip(forkBare)).toBe("");
@@ -800,7 +798,7 @@ describe("start on GitHub", () => {
 		git(worktree!, "commit", "-q", "-m", "work", "--", ONE);
 		git(worktree!, "push", "-q", "origin", `refs/heads/${BRANCH}:refs/heads/${BRANCH}`);
 
-		await expect(releaseQuest(work, ONE, "origin", deps(github))).rejects.toThrow(
+		await expect(abortQuest(work, ONE, "origin", deps(github))).rejects.toThrow(
 			new Refusal(
 				`${BRANCH} on origin has work beyond its empty claim commit; close its PR yourself to abandon that work`,
 			),
@@ -811,7 +809,7 @@ describe("start on GitHub", () => {
 		// An empty commit after the work, such as a CI retrigger, is not a claim either.
 		git(worktree!, "commit", "-q", "--allow-empty", "-m", "retrigger");
 		git(worktree!, "push", "-q", "origin", `refs/heads/${BRANCH}:refs/heads/${BRANCH}`);
-		await expect(releaseQuest(work, ONE, "origin", deps(github))).rejects.toThrow(Refusal);
+		await expect(abortQuest(work, ONE, "origin", deps(github))).rejects.toThrow(Refusal);
 		expect(tip(bare)).toBe(git(worktree!, "rev-parse", "HEAD"));
 	});
 });
@@ -939,13 +937,13 @@ describe("start on another forge", () => {
 	test("releases the claim", async () => {
 		const { bare, work } = plain();
 		await cli("--root", work, "start", ONE);
-		expect(await cli("--root", work, "start", "--release", ONE)).toEqual({
+		expect(await cli("--root", work, "start", "--abort", ONE)).toEqual({
 			code: 0,
 			stdout: `deleted ${BRANCH}\n`,
 			stderr: "",
 		});
 		expect(tip(bare)).toBe("");
-		expect((await cli("--root", work, "start", "--release", ONE)).code).toBe(1);
+		expect((await cli("--root", work, "start", "--abort", ONE)).code).toBe(1);
 	});
 
 	test("unblocked --unclaimed drops held quests and lists them on stderr", async () => {
@@ -1386,9 +1384,9 @@ describe("start --base on GitHub", () => {
 		await expect(start(other, github, [], ONE, "release")).rejects.toThrow(Refusal);
 
 		// Against the default branch, the release's commits are work on the claim.
-		await expect(releaseQuest(work, ONE, "origin", deps(github), "main")).rejects.toThrow(Refusal);
+		await expect(abortQuest(work, ONE, "origin", deps(github), "main")).rejects.toThrow(Refusal);
 		// Without --base, release reads the branch the claim builds on from its open PR.
-		expect(await releaseQuest(work, ONE, "origin", deps(github))).toEqual({
+		expect(await abortQuest(work, ONE, "origin", deps(github))).toEqual({
 			branch: BRANCH,
 			closed: [started.url],
 		});
@@ -1420,7 +1418,7 @@ describe("start --base on GitHub", () => {
 		const github = new FakeGitHub();
 		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
 		await start(work, github);
-		await releaseQuest(work, ONE, "origin", deps(github));
+		await abortQuest(work, ONE, "origin", deps(github));
 		const warnings: string[] = [];
 		const started = await start(work, github, warnings, ONE, "release");
 		expect(warnings.filter((warning) => warning.includes("earlier attempt"))).toEqual([]);

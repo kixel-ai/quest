@@ -354,7 +354,7 @@ async function openPull(
 	const held = candidates.filter((each) => each.sha !== undefined && contains(top, each.sha, "HEAD"));
 	let pull = own ?? (held.length === 1 ? held[0] : undefined);
 	// A fork that works on itself opens its PRs there, never upstream: with none upstream, the head repository's own
-	// PR from the branch into the same base takes the record, as `quest merge` on that fork reads it.
+	// PR from the branch into the same base takes the record, as `quest pr land` on that fork reads it.
 	let fork = false;
 	let pullReader: GitHubReader = upReader;
 	// The base must be the fork's own branch, which the remote fetches only when it fetches from the fork itself.

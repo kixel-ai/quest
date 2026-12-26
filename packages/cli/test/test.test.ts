@@ -943,7 +943,7 @@ test.if(posix)("quest check reports a malformed quest.toml, and Nix tasks withou
 	});
 	write(dir, { "flake.nix": CACHED_FLAKE });
 	expect((await check()).code).toBe(0);
-	// A commit holds a symlink as its target's path, so quest merge could not read one; neither does quest check.
+	// A commit holds a symlink as its target's path, so quest pr land could not read one; neither does quest check.
 	write(dir, { "ci/tasks.toml": '[tests.a]\ntier = "pr"\nrun = "x"\n' });
 	rmSync(join(dir, "quest.toml"));
 	symlinkSync("ci/tasks.toml", join(dir, "quest.toml"));
@@ -951,7 +951,7 @@ test.if(posix)("quest check reports a malformed quest.toml, and Nix tasks withou
 		code: 1,
 		stderr: "quest: quest.toml: must be a regular file, not a symlink\n",
 	});
-	// quest merge checks quest.toml at a checkout's root without Quest's marker in AGENTS.md, and so does quest check.
+	// quest pr land checks quest.toml at a checkout's root without Quest's marker in AGENTS.md, and so does quest check.
 	rmSync(join(dir, "quest.toml"));
 	write(dir, {
 		"quest.toml": '[repo]\ntask_cache = "public"\n[tests.a]\ntier = "pr"\nrun = "x"\n',

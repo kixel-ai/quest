@@ -79,7 +79,7 @@ maintainer accepts its open findings with `quest review accept`, as
 `/quest-merge` counts it.
 
 PRs land on `main` through Kixel Quest's queue (`quest-queue/main/candidate`), as squash commits, except sync PRs, which land as two-parent merge commits.
-Queue the reviewed head with `quest merge <pr> --land <sha>` (`/quest-merge` does this).
+Queue the reviewed head with `quest pr land <pr> <sha>` (`/quest-merge` does this).
 No online reviewer's approval is required, and none is waited for.
 Pull requests run no CI stub; the queue builds each candidate with `just gate` against the base on the self-hosted runner (reporting `Queue build / Build`), which skips the tests in `quest.toml` that the change cannot affect.
 That build lives in `.github/workflows/queue-build.yml`, which `queue.yml` calls from `main`, so a PR's edit to it runs only after the PR lands.

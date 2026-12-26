@@ -447,7 +447,7 @@ function cacheProblem(flake: string, feature: string): string | null {
 }
 
 /**
- * What `quest check` and `quest merge` report about a repository's quest.toml, if it has one, read with `read`. Only
+ * What `quest check` and `quest pr land` report about a repository's quest.toml, if it has one, read with `read`. Only
  * the features it declares need anything of Nix: a Nix command, `[repo] shell`, or `[repo] cache` a regular root
  * flake.nix, and `[repo] cache`, or `[repo] task_cache` beside any of those, one substituting from Kixel Quest's cache.
  */

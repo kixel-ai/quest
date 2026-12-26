@@ -1,14 +1,14 @@
 import { Refusal } from "@kixel-ai/quest-core/forge";
-import type { HeldPull, HoldEnds } from "@kixel-ai/quest-core/hold";
+import { type HeldPull, type HoldEnds, holdClaim, holdClaimNonce } from "@kixel-ai/quest-core/hold";
 import { retirementBody, withoutHandBack } from "@kixel-ai/quest-core/pr-body";
 import { parseMerges } from "@kixel-ai/quest-protocol/ingest/merges";
 import { collaboratorPermission } from "@kixel-ai/quest-test-support/collaborator";
 import { flushReviews } from "../src/review/queue";
 import { tempDir } from "./fixture";
-// `quest iterate`, `ready`, `merge`, and `release`, against a PR replayed in memory.
+// `quest pr hold`, `ready`, `merge`, and `release`, against a PR replayed in memory.
 
 import { describe, expect, mock, spyOn, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { commit, git, gitRoutes } from "@kixel-ai/quest-core/test/git-history";
 import type { BaseMergeReaches, GitHubDependencies, ObjectValue } from "@kixel-ai/quest-github/client";
@@ -22,6 +22,7 @@ import { checkpoint } from "../src/pr/checkpoint";
 import { finish, land, release, take } from "../src/pr/hold";
 import * as landedModule from "../src/pr/landed";
 import * as routines from "../src/pr/routine";
+import { type SessionHold, type SessionRecord, sessionRecord } from "../src/pr/session-holds";
 import { takeover } from "../src/pr/takeover";
 import { GitHubWrites } from "../src/pr/writes";
 import { readStarted, saveStarted } from "../src/review/routing";
@@ -29,7 +30,7 @@ import { clone, tip, UPSTREAM, upstream } from "./claim-fakes";
 import { repository } from "./quest-repository";
 
 const realCheck = landedModule.landingCheck;
-// `quest merge` and `quest ready` through main would fetch the PR from GitHub to check it; these PRs exist only in memory.
+// `quest pr land` and `quest pr ready` through main would fetch the PR from GitHub to check it; these PRs exist only in memory.
 mock.module("../src/pr/landed", () => ({
 	...landedModule,
 	landingCheck: () => async () => [],
@@ -117,8 +118,8 @@ class FakePull {
 	beforeAutoMerge?: () => string | undefined;
 	afterAutoMerge?: () => void;
 	dropLabelReply = false;
-	/** A label mutation's reply lists the events from before it. */
-	staleLabelReply = false;
+	/** How many events behind the current timeline a label mutation's reply is. */
+	staleLabelReply = 0;
 	/** The GraphQL error GitHub answers a pull request read with, if any. */
 	failRead?: () => ObjectValue | undefined;
 	dropLandingReply = false;
@@ -153,6 +154,10 @@ class FakePull {
 	git?: (url: URL, init?: RequestInit) => Promise<Response | undefined>;
 	/** Without a repository, every commit is an ordinary one, merging nothing. */
 	baseMergeReaches: BaseMergeReaches = async () => false;
+	/** The PR's conversation, whose hold claims settle who took it. */
+	comments: ObjectValue[] = [];
+	/** Runs after each claim is posted: what another session does at that moment. */
+	afterClaim?: () => void;
 	private clock = Date.parse("2026-10-21T12:00:00Z");
 
 	/** Add a label as GitHub does: re-adding one already on the PR records no event. */
@@ -167,6 +172,15 @@ class FakePull {
 		if (this.edits.length === 0) this.edits = [this.body];
 		this.body = body;
 		this.edits.unshift(body);
+	}
+
+	/** Comment as `login`, as GitHub lists it. */
+	comment(body: string, login = "maintainer", association = "OWNER"): ObjectValue {
+		const at = new Date(this.clock++).toISOString();
+		const id = 1 + Math.max(0, ...this.comments.map((each) => Number(each.id)));
+		const row = { id, body, user: { login }, author_association: association, created_at: at, updated_at: at };
+		this.comments.push(row);
+		return row;
 	}
 
 	event(type: Event["__typename"], extra: Partial<Event> = {}): string {
@@ -199,8 +213,22 @@ class FakePull {
 				...(this.allowAutoMerge === null ? {} : { allow_auto_merge: this.allowAutoMerge }),
 				...this.methods,
 			});
+		if (url.pathname === "/repos/example/project/issues/7/comments") {
+			if (method === "GET") return json(200, this.comments);
+			const posted = this.comment(String(body.body));
+			this.afterClaim?.();
+			return json(201, posted);
+		}
+		const deleted = /^\/repos\/example\/project\/issues\/comments\/(\d+)$/.exec(url.pathname);
+		if (deleted && method === "DELETE") {
+			const kept = this.comments.filter(({ id }) => id !== Number(deleted[1]));
+			const found = kept.length < this.comments.length;
+			this.comments = kept;
+			return found ? new Response(null, { status: 204 }) : json(404, {});
+		}
 		if (url.pathname === "/graphql") {
 			const query = String(body.query);
+			if (query.includes("viewer { login }")) return json(200, { data: { viewer: { login: "maintainer" } } });
 			if (query.includes("labels(first:100)"))
 				return json(200, {
 					data: {
@@ -253,7 +281,7 @@ class FakePull {
 			const files = this.files.map((filename) =>
 				this.removed.has(filename) ? { filename, status: "removed" } : { filename },
 			);
-			// Only `quest merge`'s own check of the head against the base, which asks for one commit.
+			// Only `quest pr land`'s own check of the head against the base, which asks for one commit.
 			if (compared[1] === this.head && url.search === "?per_page=1") {
 				this.comparisons.push(`${url.pathname}${url.search}`);
 				this.afterCompare?.();
@@ -313,12 +341,11 @@ class FakePull {
 				expect([this.labelId, this.pickLabelId]).toContain(variables.label as string);
 				const label = variables.label === this.labelId ? "quest:active" : "quest:awaiting-pick";
 				const add = name === "addLabelsToLabelable";
-				const before = this.timeline();
 				if (add) this.label(label);
 				else this.labels = this.labels.filter((each) => each !== label);
 				this.writes.push(`${add ? "add" : "remove"} ${label}`);
 				if (!add) return { data: { removeLabelsFromLabelable: { clientMutationId: null } } };
-				const labelable = this.staleLabelReply ? before : this.timeline();
+				const labelable = this.timeline(this.staleLabelReply);
 				return { data: { addLabelsToLabelable: { labelable } } };
 			}
 			const method = variables.method ?? /mergeMethod: (\w+)/.exec(query)?.[1];
@@ -471,8 +498,9 @@ class FakePull {
 		};
 	}
 
-	private timeline(): ObjectValue {
-		return { timelineItems: { nodes: this.events.slice(-100) } };
+	private timeline(behind = 0): ObjectValue {
+		const end = this.events.length - behind;
+		return { timelineItems: { nodes: this.events.slice(Math.max(0, end - 100), end) } };
 	}
 
 	private landing(): ObjectValue {
@@ -522,21 +550,21 @@ describe("taking a PR", () => {
 					stderr += text;
 				},
 			};
-			expect(await main(["iterate", URL_], out)).toBe(0);
+			expect(await main(["pr", "hold", URL_], out)).toBe(0);
 			expect(stdout).toBe("");
 			expect(stderr).toContain("continuing without a hold");
 			expect(pull.writes).toEqual([]);
 
 			// A maintainer's hold still blocks both operations, including a hold taken after iterate.
 			pull.label("quest:active");
-			expect(await main(["iterate", URL_], out)).toBe(3);
-			expect(await main(["ready", URL_], out)).toBe(3);
+			expect(await main(["pr", "hold", URL_], out)).toBe(3);
+			expect(await main(["pr", "ready", URL_], out)).toBe(3);
 			expect(pull.writes).toEqual([]);
 			pull.labels = [];
 
 			// The session clears Waiting during its normal PR body edit once the decisions are settled.
 			expect(await main(["pr", "edit", URL_, "--body", "Summary."], out)).toBe(0);
-			expect(await main(["ready", URL_], out)).toBe(0);
+			expect(await main(["pr", "ready", URL_], out)).toBe(0);
 			expect(stdout).toEndWith("not landed: you cannot push to the base repository\n");
 			expect(pull.draft).toBe(false);
 			expect(pull.body).toBe("Summary.");
@@ -547,7 +575,7 @@ describe("taking a PR", () => {
 		}
 	});
 
-	test("ready releases the hold before it considers landing, and --no-land keeps it", async () => {
+	test("ready releases the hold before it considers landing, and --keep-hold keeps it", async () => {
 		const pull = new FakePull();
 		pull.draft = true;
 		const token = pull.label("quest:active")!;
@@ -561,27 +589,27 @@ describe("taking a PR", () => {
 			stderr: () => {},
 		};
 		try {
-			expect(await main(["ready", URL_, token, "--no-land"], out)).toBe(0);
+			expect(await main(["pr", "ready", URL_, "--token", token, "--keep-hold"], out)).toBe(0);
 			expect(stdout).toBe(`${token}\n`);
 			expect(pull.draft).toBe(false);
 			expect(pull.labels).toEqual(["quest:active"]);
 
 			// The PR is already ready, so a second call only hands it back and tries to land it.
 			stdout = "";
-			expect(await main(["ready", URL_, token], out)).toBe(0);
+			expect(await main(["pr", "ready", URL_, "--token", token], out)).toBe(0);
 			expect(stdout).toStartWith("not landed: ");
 			expect(pull.labels).toEqual([]);
 			expect(pull.writes).toEqual(["markPullRequestReadyForReview", "remove quest:active"]);
 
 			// A landing that failed after the release is retried without the token.
 			stdout = "";
-			expect(await main(["ready", URL_], out)).toBe(0);
+			expect(await main(["pr", "ready", URL_], out)).toBe(0);
 			expect(stdout).toStartWith("not landed: ");
 
 			// An open question it drops leaves the PR for a pick, before anything else is asked.
 			stdout = "";
-			pull.body = "## Waiting\n\n- Maintainer: keep x?";
-			expect(await main(["ready", URL_, pull.label("quest:active")!], out)).toBe(0);
+			pull.body = "## Waiting\n\n- [x] Maintainer: keep x?";
+			expect(await main(["pr", "ready", URL_, "--token", pull.label("quest:active")!], out)).toBe(0);
 			expect(stdout).toStartWith("not landed: it had a ## Waiting section");
 			expect(pull.labels).toEqual(["quest:awaiting-pick"]);
 		} finally {
@@ -611,13 +639,13 @@ describe("taking a PR", () => {
 		const out: Output = { stdout: () => {}, stderr: () => {} };
 		try {
 			stubEnv("CODEX_THREAD_ID", "taker");
-			expect(await main(["iterate", URL_], out)).toBe(0);
+			expect(await main(["pr", "hold", URL_], out)).toBe(0);
 			expect(reached("taker")).toEqual([pull.branch]);
 			// One handing the hold on works on nothing itself.
 			stubEnv("CODEX_THREAD_ID", "coordinator");
-			expect(await main(["iterate", URL_, "LabeledEvent_1"], out)).toBe(0);
+			expect(await main(["pr", "hold", URL_, "--token", "LabeledEvent_1"], out)).toBe(0);
 			expect(reached("coordinator")).toEqual([pull.branch]);
-			expect(await main(["iterate", URL_, "LabeledEvent_1", "--hand-off"], out)).toBe(0);
+			expect(await main(["pr", "handoff", URL_, "--token", "LabeledEvent_1"], out)).toBe(0);
 			expect(reached("coordinator")).toBeUndefined();
 		} finally {
 			unstubAllEnvs();
@@ -664,34 +692,31 @@ describe("taking a PR", () => {
 			pull.writes.length > 0 ? { type: "RATE_LIMITED", message: "API rate limit exceeded" } : undefined;
 		return { pull, deps: { ...pull.deps(), quota: "fail" as const } };
 	};
-	test.each([false, true])(
-		"takes the token from the label's own reply, reading nothing after it (reply lost: %p)",
-		async (lost) => {
-			const { pull, deps } = limited();
-			pull.dropLabelReply = lost;
-			const taken = mock();
-			expect(await take(PR, null, deps, { taken })).toEqual({ label: "quest:active", token: "LabeledEvent_2" });
-			expect(pull.reads).toBe(1);
-			expect(taken.mock.calls[0]![0]).toMatchObject({ url: URL_, repositoryId: 123, branch: pull.branch });
-		},
-	);
 	test("rereads the timeline when the label's reply lists only an earlier hold", async () => {
 		const { pull, deps } = limited();
-		pull.staleLabelReply = true;
+		pull.staleLabelReply = 1;
 		pull.failRead = undefined;
 		expect((await take(PR, null, deps))?.token).toBe("LabeledEvent_2");
-		expect(pull.reads).toBe(2);
+	});
+	test("rereads when a stale mutation reply reveals a hold older than the first page", async () => {
+		const pull = new FakePull();
+		pull.label("quest:active");
+		pull.labels = [];
+		for (let i = 0; i < 100; i++) pull.label(`other-${i}`);
+		// The mutation's timeline lags the first read by one event, exposing the old hold.
+		pull.staleLabelReply = 2;
+		expect((await take(PR, null, pull.deps()))?.token).toBe("LabeledEvent_102");
 	});
 	test("says the label may be on the PR when that reread fails", async () => {
 		const { pull, deps } = limited();
-		pull.staleLabelReply = true;
+		pull.staleLabelReply = 1;
 		const error = await take(PR, null, deps).catch((caught: Error) => caught);
 		expect(error).toBeInstanceOf(Error);
 		const { message } = error as Error;
 		expect(message).toContain("rate limit");
 		expect(message).toContain(`quest:active may already be on ${URL_}`);
-		expect(message).not.toContain("quest status");
-		expect(message).not.toContain("quest release");
+		expect(message).toContain("quest pr status");
+		expect(message).not.toContain("quest pr release");
 		expect(pull.labels).toEqual(["quest:active"]);
 	});
 	test("creates a missing repository label before taking the hold", async () => {
@@ -789,7 +814,7 @@ describe("taking a PR", () => {
 			const message = await refused(take(PR, null, pull.deps()));
 			expect(message).toContain(`testing in the merge queue (${state})`);
 			expect(message).toContain(`quest wait land ${URL_}`);
-			expect(message).toContain(`quest iterate ${URL_} --interrupt-queue`);
+			expect(message).toContain(`quest pr hold ${URL_} --interrupt-queue`);
 			expect(pull.writes).toEqual([]);
 			pull.checks = [failed];
 			expect(await take(PR, null, pull.deps())).not.toBeNull();
@@ -822,7 +847,7 @@ describe("taking a PR", () => {
 		}
 		const held = armed([landing("IN_PROGRESS")]);
 		const token = held.label("quest:active")!;
-		expect(await refused(take(PR, token, held.deps()))).toContain(`${URL_} <token> --interrupt-queue`);
+		expect(await refused(take(PR, token, held.deps()))).toContain(`${URL_} --token <token> --interrupt-queue`);
 		expect(held.autoMerge).not.toBeNull();
 		expect(await take(PR, token, held.deps(), { interruptQueue: true })).not.toBeNull();
 		expect(held.autoMerge).toBeNull();
@@ -838,9 +863,10 @@ describe("taking a PR", () => {
 		stubGlobal("fetch", pull.deps().fetch);
 		const out: Output = { stdout: () => {}, stderr: () => {} };
 		try {
-			expect(await main(["iterate", URL_], out)).toBe(3);
+			expect(await main(["pr", "hold", URL_], out)).toBe(3);
+			expect(await main(["pr", "hold", URL_, "--token", "x", "--interrupt-queue"], out)).toBe(3);
 			expect(pull.writes).toEqual([]);
-			expect(await main(["iterate", URL_, "--interrupt-queue"], out)).toBe(0);
+			expect(await main(["pr", "hold", URL_, "--interrupt-queue"], out)).toBe(0);
 			expect(pull.writes).toEqual(["add quest:active"]);
 		} finally {
 			unstubAllEnvs();
@@ -851,16 +877,16 @@ describe("taking a PR", () => {
 	test("refusals name the command that recovers", async () => {
 		const draft = Object.assign(new FakePull(), { draft: true });
 		const starter = await refused(take(PR, null, draft.deps()));
-		expect(starter).toContain(`quest iterate ${URL_} --takeover-ended`);
-		expect(starter).toMatch(/--takeover$/);
+		expect(starter).toContain(`quest pr hold ${URL_} --takeover=ended`);
+		expect(starter).toMatch(/--takeover=starter$/);
 		const unproven = { ended: async () => [{ unknown: "nobody knows" }] };
-		expect(await refused(take(PR, null, draft.deps(), unproven))).toContain(`quest iterate ${URL_} --takeover`);
+		expect(await refused(take(PR, null, draft.deps(), unproven))).toContain(`quest pr hold ${URL_} --takeover=starter`);
 		const held = new FakePull();
 		const token = held.label("quest:active")!;
-		expect(await refused(take(PR, null, held.deps()))).toContain(`quest iterate ${URL_} --takeover-ended`);
-		expect(await refused(take(PR, null, held.deps(), unproven))).toContain(`quest release ${URL_} <token>`);
+		expect(await refused(take(PR, null, held.deps()))).toContain(`quest pr hold ${URL_} --takeover=ended`);
+		expect(await refused(take(PR, null, held.deps(), unproven))).toContain(`quest pr release ${URL_} --token <token>`);
 		held.labels = [];
-		expect(await refused(take(PR, token, held.deps()))).toContain(`run quest iterate ${URL_} to take it again`);
+		expect(await refused(take(PR, token, held.deps()))).toContain(`run quest pr hold ${URL_} to take it again`);
 		const uncaused = new FakePull();
 		uncaused.body = "## Caused by\n\n- [o/r#1](https://github.com/o/r/pull/1) - broke it";
 		const message = await refused(finish(PR, null, uncaused.deps(), clean));
@@ -945,16 +971,16 @@ describe("taking a PR", () => {
 						stderr += text;
 					},
 				};
-				expect(await main(["iterate", URL_], out)).toBe(0);
-				expect(await main(["iterate", URL_, "LabeledEvent_1", "--hand-off"], out)).toBe(0);
+				expect(await main(["pr", "hold", URL_], out)).toBe(0);
+				expect(await main(["pr", "handoff", URL_, "--token", "LabeledEvent_1"], out)).toBe(0);
 				expect(stdout).toBe("LabeledEvent_1\nLabeledEvent_1\n");
 				const owner = { number: 7, key: "LabeledEvent_1", harness: "claude", session: "s1", goneAt: null };
 				const post = { repositoryId: 123, holds: [expect.objectContaining(owner)] };
 				expect(posts).toEqual([post, post]);
 				// Without the server's answer nothing is proven, so the hold stays.
-				expect(await main(["iterate", URL_, "--takeover-ended"], out)).toBe(3);
+				expect(await main(["pr", "hold", URL_, "--takeover=ended"], out)).toBe(3);
 				expect(stderr).toContain(`/ingest/pr-state answered HTTP ${status}`);
-				expect(await main(["release", URL_, "LabeledEvent_1"], out)).toBe(0);
+				expect(await main(["pr", "release", URL_, "--token", "LabeledEvent_1"], out)).toBe(0);
 				expect(pull.writes).toEqual(["add quest:active", "remove quest:active"]);
 			} finally {
 				unstubAllEnvs();
@@ -962,23 +988,360 @@ describe("taking a PR", () => {
 			}
 		},
 	);
+});
 
-	test("CLI rejects --takeover-ended with a token or --takeover, and --hand-off without a token", async () => {
-		const out: Output = { stdout: () => {}, stderr: () => {} };
-		expect(await main(["iterate", "--takeover-ended", URL_, "LabeledEvent_1"], out)).toBe(2);
-		expect(await main(["iterate", "--takeover-ended", "--takeover", URL_], out)).toBe(2);
-		expect(await main(["iterate", "--hand-off", URL_], out)).toBe(2);
+describe("sharing one account", () => {
+	/** A session's record kept in memory. */
+	const memory = (): SessionRecord & { hold: SessionHold | null } => ({
+		hold: null,
+		read() {
+			return this.hold;
+		},
+		save(hold) {
+			this.hold = hold;
+		},
+		drop() {
+			this.hold = null;
+		},
+	});
+	const nonces = (pull: FakePull) => pull.comments.map(({ body }) => holdClaimNonce(body));
+	const session = { harness: "claude", session: "s1", host: "laptop", at: "2026-10-21T11:00:00Z" };
+
+	test("the earliest claim on the label's event wins, and the loser deletes its own and refuses", async () => {
+		const pull = new FakePull();
+		const record = memory();
+		// Another session added the same label unseen and claims it a moment later.
+		pull.afterClaim = () => {
+			pull.afterClaim = undefined;
+			pull.comment(holdClaim("LabeledEvent_1.later"));
+		};
+		const hold = await take(PR, null, pull.deps(), { record });
+		expect(record.hold).toMatchObject({ token: hold!.token });
+		await release(PR, hold!.token, pull.deps());
+		// The loser's own is the loser's to delete, which may be about to look for it.
+		expect(nonces(pull)).toEqual(["LabeledEvent_1.later"]);
+
+		// This time the other's claim is there first, though not yet when this session looked.
+		const raced = new FakePull();
+		raced.before.addLabelsToLabelable = () => void raced.comment(holdClaim("LabeledEvent_1.first"));
+		const lost = memory();
+		expect(await refused(take(PR, null, raced.deps(), { record: lost }))).toContain("held by quest:active");
+		expect(nonces(raced)).toEqual(["LabeledEvent_1.first"]);
+		expect(raced.labels).toEqual(["quest:active"]);
+		expect(lost.hold).toBeNull();
 	});
 
-	test("CLI rejects --takeover combined with a hold token", () => {
-		const errors: string[] = [];
-		const output: Output = { stdout: () => {}, stderr: (text) => errors.push(text) };
-		expect(main(["iterate", "--takeover", URL_, "LabeledEvent_1"], output)).toBe(2);
-		expect(errors.join("")).toContain("--takeover cannot be combined with a hold token");
+	test("a claim counts only from an account that may take holds, and on this hold", async () => {
+		const pull = new FakePull();
+		pull.label("quest:active");
+		pull.labels = [];
+		pull.comment(holdClaim("LabeledEvent_1.stale"));
+		pull.comment(holdClaim("LabeledEvent_2.forged"), "stranger", "NONE");
+		const hold = await take(PR, null, pull.deps());
+		expect(hold!.token).toBe("LabeledEvent_2");
+		await release(PR, hold!.token, pull.deps());
+		expect(nonces(pull)).toEqual(["LabeledEvent_1.stale", "LabeledEvent_2.forged"]);
+	});
+
+	test("a take that failed after adding the label is finished by the same session, not another", async () => {
+		const pull = new FakePull();
+		const record = memory();
+		const failing = pull.deps();
+		const { fetch } = failing;
+		failing.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+			if (init?.method !== "DELETE" && String(input).endsWith("/comments")) throw new TypeError("offline");
+			return fetch(input, init);
+		}) as typeof globalThis.fetch;
+		await expect(take(PR, null, failing, { record })).rejects.toThrow();
+		expect(pull.labels).toEqual(["quest:active"]);
+		expect(record.hold).toMatchObject({ token: null, after: null });
+
+		expect(await refused(take(PR, null, pull.deps(), { record: memory() }))).toContain("held by quest:active");
+		const hold = await take(PR, null, pull.deps(), { record });
+		expect(hold).toEqual({ label: "quest:active", token: "LabeledEvent_1" });
+		expect(pull.writes).toEqual(["add quest:active"]);
+		expect(record.hold).toMatchObject({ token: "LabeledEvent_1" });
+	});
+
+	test("a lost takeover removal reply never causes another session's label to be removed", async () => {
+		const pull = new FakePull();
+		pull.label("quest:active");
+		const ended: HoldEnds = async () => [{ ended: session }];
+		const deps = pull.deps();
+		pull.dropLabelReply = true;
+		deps.sleep = async () => {
+			pull.label("quest:active");
+			pull.dropLabelReply = false;
+		};
+		expect(await refused(take(PR, null, deps, { ended }))).toContain("another session holds it");
+		expect(pull.writes).toEqual(["remove quest:active"]);
+		expect(pull.labels).toEqual(["quest:active"]);
+		expect(nonces(pull)).toEqual([]);
+	});
+
+	test("a takeover interrupted during removal recovers the old claims even after they leave the timeline page", async () => {
+		const pull = new FakePull();
+		pull.comment(holdClaim(`${pull.label("quest:active")}.gone`));
+		const ended: HoldEnds = async () => [{ ended: session }];
+		const record = memory();
+		const deps = pull.deps();
+		pull.dropLabelReply = true;
+		deps.sleep = async () => {
+			throw new Error("offline");
+		};
+		await expect(take(PR, null, deps, { record, ended })).rejects.toThrow("offline");
+		expect(nonces(pull)).toHaveLength(2);
+		pull.dropLabelReply = false;
+		for (let i = 0; i < 100; i++) pull.label(`other-${i}`);
+		const hold = await take(PR, null, pull.deps(), { record });
+		await release(PR, hold!.token, pull.deps());
+		expect(nonces(pull)).toEqual([]);
+	});
+
+	test("recovery of a takeover cleans up the old claims as well as the replacement", async () => {
+		const pull = new FakePull();
+		pull.comment(holdClaim(`${pull.label("quest:active")}.gone`));
+		const ended: HoldEnds = async () => [{ ended: session }];
+		const record = memory();
+		pull.failRead = () => (pull.writes.includes("add quest:active") ? { message: "offline" } : undefined);
+		await expect(take(PR, null, pull.deps(), { record, ended })).rejects.toThrow("offline");
+		pull.failRead = undefined;
+		const hold = await take(PR, null, pull.deps(), { record });
+		expect(hold!.token).toBe("LabeledEvent_2");
+		await release(PR, hold!.token, pull.deps());
+		expect(nonces(pull)).toEqual([]);
+	});
+
+	test("landing refuses a hold taken while releasing its own", async () => {
+		const pull = new FakePull();
+		const token = pull.label("quest:active")!;
+		const request = { sha: HEAD, check: clean, token, released: () => pull.label("quest:active") };
+		expect(await refused(land(PR, request, pull.deps()))).toContain("held by quest:active");
+		expect(pull.writes).toEqual(["remove quest:active"]);
+		expect(pull.labels).toEqual(["quest:active"]);
+	});
+
+	test.each([true, false])("an interrupted takeover can resume or give up its claim (resume: %s)", async (resume) => {
+		const pull = new FakePull();
+		pull.label("quest:active");
+		const ended: HoldEnds = async (holds) => holds.map(() => ({ ended: session }));
+		const record = memory();
+		pull.before.removeLabelsFromLabelable = () => {
+			throw new Error("GitHub fell over");
+		};
+		await expect(take(PR, null, pull.deps(), { record, ended })).rejects.toThrow();
+		expect(nonces(pull)).toHaveLength(1);
+		pull.before = {};
+
+		if (resume) {
+			const hold = await take(PR, null, pull.deps(), { record, ended });
+			expect(hold!.token).toBe("LabeledEvent_2");
+			await release(PR, hold!.token, pull.deps());
+			expect(nonces(pull)).toEqual([]);
+			return;
+		}
+		expect(await refused(take(PR, null, pull.deps(), { record }))).toContain("held by quest:active");
+		expect(nonces(pull)).toEqual([]);
+		expect(record.hold).toBeNull();
+		expect((await take(PR, null, pull.deps(), { record: memory(), ended }))!.token).toBe("LabeledEvent_2");
+	});
+
+	test("a stale record is dropped, and the PR taken afresh", async () => {
+		const pull = new FakePull();
+		const record = memory();
+		await take(PR, null, pull.deps(), { record });
+		expect((await take(PR, null, pull.deps(), { record }))!.token).toBe("LabeledEvent_1");
+		pull.labels = [];
+		expect((await take(PR, null, pull.deps(), { record }))!.token).toBe("LabeledEvent_2");
+		pull.labels = [];
+		pull.label("quest:active");
+		expect(await refused(take(PR, null, pull.deps(), { record }))).toContain("held by quest:active");
+		expect(record.hold).toBeNull();
+	});
+
+	test("in any order of requests, at most one session holds the PR, and no takeover removes its label", async () => {
+		const outcomes = new Set<string>();
+		for (let seed = 1; seed <= 600; seed++) {
+			let state = seed;
+			const random = (below: number) => {
+				state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff;
+				return (state >>> 8) % below;
+			};
+			const pull = new FakePull();
+			const abandoned = seed % 2 === 0;
+			if (abandoned) pull.comment(holdClaim(`${pull.label("quest:active")}.gone`));
+			const waiting: { name: string; go: () => void }[] = [];
+			const turn = (name: string) => new Promise<void>((go) => waiting.push({ name, go }));
+			/** Requests reach GitHub one at a time, in an order the seed picks, but for when a session's parallel ones arrive. */
+			const deps = (name: string) => {
+				const own = pull.deps();
+				const { fetch } = own;
+				own.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+					await turn(name);
+					return fetch(input, init);
+				}) as typeof globalThis.fetch;
+				return own;
+			};
+			// Only the abandoned hold's session is ever proven ended.
+			const gone: HoldEnds = async (holds) =>
+				holds.map(({ key }) => (key === "LabeledEvent_1" ? { ended: session } : { unknown: "it may be live" }));
+			const holding = new Set<string>();
+			let wins = 0;
+			const work = async (name: string) => {
+				const own = deps(name);
+				for (let step = random(4) * 8; step > 0; step--) await turn(name);
+				const hold = await take(PR, null, own, abandoned ? { ended: gone } : {}).catch((error: unknown) => {
+					if (!(error instanceof Refusal)) throw error;
+					return null;
+				});
+				if (hold === null) return;
+				wins++;
+				holding.add(name);
+				expect([...holding]).toEqual([name]);
+				for (let step = random(6); step > 0; step--) {
+					await turn(name);
+					expect(pull.labels).toEqual(["quest:active"]);
+					expect(pull.events.at(-1)!.id).toBe(hold.token);
+				}
+				holding.delete(name);
+				await release(PR, hold.token, own);
+			};
+			const running = new Set(["a", "b", "c"]);
+			const sessions = Promise.all([...running].map((name) => work(name).finally(() => running.delete(name))));
+			sessions.catch(() => {});
+			// Half the seeds mix requests evenly; in the rest a session may run on alone, so another's lands long after its reads.
+			const longest = seed % 4 < 2 ? 1 : 16;
+			let ahead = "";
+			let burst = 0;
+			while (running.size > 0) {
+				await new Promise((go) => setImmediate(go));
+				// Picking before every session has a request in would let this host's speed decide who gets ahead.
+				if (running.size === 0 || [...running].some((name) => !waiting.some((request) => request.name === name)))
+					continue;
+				waiting.sort((a, b) => a.name.localeCompare(b.name));
+				if (burst-- <= 0 || !waiting.some(({ name }) => name === ahead)) {
+					ahead = waiting[random(waiting.length)]!.name;
+					burst = random(longest);
+				}
+				const own = waiting.filter(({ name }) => name === ahead);
+				const next = own[random(own.length)]!;
+				waiting.splice(waiting.indexOf(next), 1);
+				next.go();
+			}
+			await sessions;
+			expect(pull.comments).toEqual([]);
+			outcomes.add(`${abandoned} ${wins} ${pull.labels.length}`);
+		}
+		expect([...outcomes].sort()).toEqual(["false 1 0", "false 2 0", "false 3 0", "true 1 0"]);
+	});
+
+	describe("through the CLI", () => {
+		const run = async (pull: FakePull, id: string, ...args: string[]) => {
+			let [stdout, stderr] = ["", ""];
+			stubEnv("GH_TOKEN", "token");
+			// Antigravity: no process ends with the session, and no ingest server is configured.
+			stubEnv("ANTIGRAVITY_CONVERSATION_ID", id);
+			stubGlobal("fetch", pull.deps().fetch);
+			try {
+				const code = await main(["pr", ...args], {
+					stdout: (text) => {
+						stdout += text;
+					},
+					stderr: (text) => {
+						stderr += text;
+					},
+				});
+				return { code, stdout, stderr };
+			} finally {
+				unstubAllEnvs();
+				unstubAllGlobals();
+			}
+		};
+		const stored = (id: string) =>
+			sessionRecord(process.env, PR, { harness: "agy", session: id, pid: null })!.read()?.token ?? null;
+
+		test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+			"a read-only state directory requires the printed token and warns",
+			async () => {
+				const pull = new FakePull();
+				const dir = tempDir();
+				chmodSync(dir, 0o500);
+				try {
+					const invoke = (...args: string[]) => {
+						stubEnv("XDG_STATE_HOME", dir);
+						return run(pull, "readonly", ...args);
+					};
+					const held = await invoke("hold", URL_);
+					expect(held).toMatchObject({ code: 0, stdout: "LabeledEvent_1\n" });
+					expect(held.stderr).toContain("pass --token");
+					const token = held.stdout.trim();
+					expect(await invoke("handoff", URL_, "--token", token)).toMatchObject({ code: 0, stdout: held.stdout });
+					expect(await invoke("release", URL_, "--token", token)).toMatchObject({ code: 0 });
+					expect(pull.labels).toEqual([]);
+				} finally {
+					chmodSync(dir, 0o700);
+				}
+			},
+		);
+
+		test("a session's hold is found without its token by ready, land, and release", async () => {
+			const pull = new FakePull();
+			pull.draft = true;
+			pull.body = "Summary.\n\n## Waiting\n\n- [x] Maintainer: keep x?";
+			expect(await run(pull, "one", "hold", URL_)).toMatchObject({ code: 0, stdout: "LabeledEvent_1\n" });
+			expect(stored("one")).toBe("LabeledEvent_1");
+			for (const args of [
+				["ready", URL_],
+				["land", URL_, HEAD],
+				["release", URL_],
+			])
+				expect(await run(pull, "two", ...args)).toMatchObject({ code: 3 });
+			expect(await run(pull, "one", "ready", URL_, "--keep-hold")).toMatchObject({ stdout: "LabeledEvent_1\n" });
+			expect(pull.labels).toEqual(["quest:active", "quest:awaiting-pick"]);
+			expect(pull.body).toBe("Summary.");
+			expect(await run(pull, "one", "land", URL_, "9".repeat(40))).toMatchObject({ code: 3 });
+			expect(stored("one")).toBe("LabeledEvent_1");
+
+			const landed = await run(pull, "one", "land", URL_, HEAD);
+			expect(landed).toMatchObject({ code: 0, stdout: `armed ${HEAD}\n` });
+			expect(landed.stderr).toContain("released this session's hold");
+			expect(pull.labels).toEqual([]);
+			expect(pull.comments).toEqual([]);
+			expect(stored("one")).toBeNull();
+
+			expect(await run(pull, "one", "hold", URL_)).toMatchObject({ code: 0 });
+			expect(await run(pull, "one", "release", URL_)).toMatchObject({ code: 0, stdout: "released quest:active\n" });
+			expect(await run(pull, "one", "release", URL_)).toMatchObject({ code: 3 });
+		});
+
+		test("a handed-off hold answers only to its token, even for the session itself", async () => {
+			const pull = new FakePull();
+			expect(await run(pull, "one", "handoff", URL_)).toMatchObject({ code: 3 });
+			await run(pull, "one", "hold", URL_);
+			for (let i = 0; i < 2; i++)
+				expect(await run(pull, "one", "handoff", URL_)).toMatchObject({ code: 0, stdout: "LabeledEvent_1\n" });
+			expect(await run(pull, "one", "land", URL_, HEAD)).toMatchObject({ code: 3 });
+			// A sub-agent's commands carry its parent's session, whose own commands must still not act on the hold.
+			expect(await run(pull, "one", "hold", URL_, "--token", "LabeledEvent_1")).toMatchObject({ code: 0 });
+			expect(await run(pull, "one", "land", URL_, HEAD)).toMatchObject({ code: 3 });
+			expect(await run(pull, "two", "hold", URL_, "--token", "LabeledEvent_1")).toMatchObject({ code: 0 });
+			expect(await run(pull, "two", "release", URL_)).toMatchObject({ code: 0 });
+			expect(pull.labels).toEqual([]);
+		});
+
+		test("landing a draft this session holds asks for ready first", async () => {
+			const pull = new FakePull();
+			pull.draft = true;
+			await run(pull, "one", "hold", URL_, "--takeover=starter");
+			const landed = await run(pull, "one", "land", URL_, HEAD);
+			expect(landed).toMatchObject({ code: 3 });
+			expect(landed.stderr).toContain(`run quest pr ready ${URL_}`);
+			expect(pull.labels).toEqual(["quest:active"]);
+		});
 	});
 });
 
-describe("iterate --checkpoint", () => {
+describe("pr hold --checkpoint", () => {
 	/** A held PR whose branch is checked out with `hook` as its pre-push hook, and one new file staged. */
 	function work(hook: string | null = null) {
 		const bare = upstream();
@@ -996,6 +1359,31 @@ describe("iterate --checkpoint", () => {
 			checkpoint(dir, PR, token, waiting, pull.deps(), { remote: "origin", takeover: false });
 		return { bare, dir, pull, run };
 	}
+
+	test.each([true, false])("CLI checkpoints a starter or the session's own hold (starter: %s)", async (starter) => {
+		const { dir, pull } = work();
+		pull.draft = starter;
+		stubEnv("GH_TOKEN", "token");
+		stubEnv("ANTIGRAVITY_CONVERSATION_ID", "checkpoint");
+		stubGlobal("fetch", pull.deps().fetch);
+		const out: Output = { stdout: () => {}, stderr: () => {} };
+		const args = ["--root", dir, "pr", "hold", URL_];
+		try {
+			const record = sessionRecord(process.env, PR)!;
+			if (starter) args.push("--takeover=starter");
+			else {
+				expect(await main(args, out)).toBe(0);
+				expect(record.read()?.token).toBe("LabeledEvent_1");
+			}
+			expect(await main([...args, "--checkpoint", "stuck"], out)).toBe(0);
+			expect(pull.body).toContain("- Maintainer: stuck");
+			expect(pull.labels).toEqual([]);
+			expect(record.read()).toBeNull();
+		} finally {
+			unstubAllEnvs();
+			unstubAllGlobals();
+		}
+	});
 
 	test("commits all but .tmp, drafts, pushes, records the wait, and gives up the hold", async () => {
 		const { bare, dir, pull, run } = work();
@@ -1112,7 +1500,7 @@ describe("ready", () => {
 		const check = realCheck(dir);
 		const writes = new GitHubWrites(pull.deps(), (head) => check({ ...head, remote: dir }));
 		pull.draft = true;
-		pull.body = "Summary.\n\n## Waiting\n\n- Pick one.";
+		pull.body = "Summary.\n\n## Waiting\n\n- [x] Pick one.";
 		for (const held of [false, true]) {
 			const token = held ? pull.label("quest:active")! : null;
 			const reason = await refused(writes.ready(PR, token));
@@ -1199,7 +1587,7 @@ describe("ready", () => {
 		const pull = new FakePull();
 		pull.draft = true;
 		await finish(PR, pull.label("quest:active")!, pull.deps(), async () => {
-			pull.body = "Updated.\n\n## Waiting\n\n- Pick one.";
+			pull.body = "Updated.\n\n## Waiting\n\n- [x] Pick one.";
 			pull.draft = false;
 			return [];
 		});
@@ -1210,7 +1598,7 @@ describe("ready", () => {
 	test("drops the Waiting section and marks the draft ready, keeping the hold", async () => {
 		const pull = new FakePull();
 		pull.draft = true;
-		pull.body = "Summary.\n\n## Waiting\n\n1. Pick one.\n\n## Validation\n\nTests pass.";
+		pull.body = "Summary.\n\n## Waiting\n\n1. [x] Pick one.\n\n## Validation\n\nTests pass.";
 		const hold = await take(PR, null, pull.deps());
 		expect(await finish(PR, hold!.token, pull.deps(), clean)).toEqual({ hold, cleared: true });
 		expect(pull.body).toBe("Summary.\n\n## Validation\n\nTests pass.");
@@ -1224,7 +1612,7 @@ describe("ready", () => {
 		async (step) => {
 			const pull = new FakePull();
 			pull.draft = true;
-			pull.body = "Summary.\n\n## Waiting\n\n- Pick one.";
+			pull.body = "Summary.\n\n## Waiting\n\n- [x] Pick one.";
 			const { token } = (await take(PR, null, pull.deps()))!;
 			const unpicked = () => land(PR, { sha: pull.head, auto: true, check: clean }, pull.deps());
 			pull.before[step] = () => {
@@ -1235,7 +1623,7 @@ describe("ready", () => {
 			expect(pull.body).toContain("## Waiting");
 			pull.before = {};
 			await finish(PR, token, pull.deps(), clean);
-			// The session stopped before it released its hold, so it runs quest ready once more.
+			// The session stopped before it released its hold, so it runs quest pr ready once more.
 			expect(await finish(PR, token, pull.deps(), clean)).toMatchObject({ cleared: false });
 			await release(PR, token, pull.deps());
 			expect(pull.body).toBe("Summary.");
@@ -1244,7 +1632,7 @@ describe("ready", () => {
 			// A push, such as a conflict's merge, confirms nothing.
 			pull.head = "9".repeat(40);
 			expect(await refused(unpicked())).toContain("quest:awaiting-pick");
-			// Nor does a coordinator's pick, which `quest merge --auto` makes.
+			// Nor does a coordinator's pick, which `quest pr land --auto` makes.
 			const pick = { head: pull.head, method: null, direct: false };
 			const auto = new GitHubWrites(pull.deps(), clean).pick(PR, pick, { auto: true });
 			expect(await refused(auto)).toContain("without --auto");
@@ -1254,7 +1642,16 @@ describe("ready", () => {
 		},
 	);
 
-	test("quest merge removes quest:awaiting-pick once it lands the PR, and only warns when it cannot", async () => {
+	test("a checked-off ## Waiting section still needs a person's pick, before quest pr ready labels it", async () => {
+		const pull = new FakePull();
+		pull.body = "Summary.\n\n## Waiting\n\n- [x] Pick one.";
+		const request = { sha: pull.head, check: clean };
+		expect(await refused(land(PR, { ...request, auto: true }, pull.deps()))).toContain("## Waiting");
+		expect(pull.autoMerge).toBeNull();
+		expect(await land(PR, request, pull.deps())).toMatchObject({ outcome: "armed" });
+	});
+
+	test("quest pr land removes quest:awaiting-pick once it lands the PR, and only warns when it cannot", async () => {
 		for (const fails of [false, true]) {
 			const pull = new FakePull();
 			pull.pickLabelId = "P";
@@ -1286,7 +1683,7 @@ describe("ready", () => {
 
 	test("dropping Waiting keeps an edit another session made just before the write", async () => {
 		const pull = new FakePull();
-		pull.body = "Summary.\n\n## Waiting\n\n- Pick one.";
+		pull.body = "Summary.\n\n## Waiting\n\n- [x] Pick one.";
 		pull.before.updatePullRequest = () => {
 			pull.before = {};
 			pull.edit(`${pull.body}\n\n## Decisions\n\n- Agent: kept x`);
@@ -1295,14 +1692,43 @@ describe("ready", () => {
 		expect(pull.body).toBe("Summary.\n\n## Decisions\n\n- Agent: kept x");
 	});
 
-	test("without a token, marks a draft ready and leaves its body, while no session holds it", async () => {
+	test("a draft its starter holds without a token loses its settled Waiting section too", async () => {
 		const pull = new FakePull();
 		pull.draft = true;
-		pull.body = "Summary.\n\n## Waiting\n\n1. Pick one.";
-		expect(await finish(PR, null, pull.deps(), clean)).toEqual({ hold: null, cleared: false });
+		pull.body = "Summary.\n\n## Waiting\n\n1. [x] Pick one.";
+		expect(await finish(PR, null, pull.deps(), clean)).toEqual({ hold: null, cleared: true });
 		expect(pull.draft).toBe(false);
-		expect(pull.body).toBe("Summary.\n\n## Waiting\n\n1. Pick one.");
-		expect(pull.writes).toEqual(["markPullRequestReadyForReview", "add quest:awaiting-pick"]);
+		expect(pull.body).toBe("Summary.");
+		expect(pull.writes).toEqual(["markPullRequestReadyForReview", "add quest:awaiting-pick", "edit body"]);
+	});
+
+	test("refuses, writing nothing, while a maintainer item is open, and drops one another party had", async () => {
+		const pull = new FakePull();
+		pull.draft = true;
+		const token = pull.label("quest:active")!;
+		for (const open of [
+			"- Maintainer: pick one.",
+			"- maintainer: keep it?",
+			"- [ ] Maintainer (action): press it.",
+			"Ask whether to keep x.",
+		]) {
+			pull.body = `Summary.\n\n## Waiting\n\n- [x] Maintainer: settled.\n${open.startsWith("-") ? open : `\n- ${open}`}`;
+			const message = await refused(finish(PR, token, pull.deps(), clean));
+			expect(message).toContain(open.replace(/^- (\[ \] )?/, ""));
+			expect(message).not.toContain("settled.\n-");
+		}
+		expect(pull.draft).toBe(true);
+		expect(pull.writes).toEqual([]);
+		// One added while the head was checked counts too.
+		pull.body = "Summary.";
+		const late = finish(PR, token, pull.deps(), async () => {
+			pull.body = "Summary.\n\n## Waiting\n\n- Maintainer: wait.";
+			return [];
+		});
+		expect(await refused(late)).toContain("Maintainer: wait.");
+		expect(pull.writes).toEqual([]);
+		pull.body = "Summary.\n\n## Waiting\n\n- example/other: it releases.";
+		expect(await finish(PR, token, pull.deps(), clean)).toMatchObject({ cleared: true });
 	});
 
 	test("without a token, refuses while a session holds it", async () => {
@@ -1769,7 +2195,7 @@ describe("merge --land", () => {
 			stubEnv("QUEST_INGEST_TOKEN", "test");
 			stubGlobal("fetch", pull.deps().fetch);
 			try {
-				const code = await main(["merge", URL_, "--land", HEAD, ...(auto ? ["--auto"] : [])], {
+				const code = await main(["pr", "land", URL_, HEAD, ...(auto ? ["--auto"] : [])], {
 					stdout: () => undefined,
 					stderr: () => undefined,
 				});
@@ -1822,7 +2248,7 @@ describe("merge --land", () => {
 		try {
 			let stdout = "";
 			expect(
-				await main(["merge", URL_, "--land", HEAD, "--direct"], {
+				await main(["pr", "land", URL_, HEAD, "--direct"], {
 					stdout: (text) => {
 						stdout += text;
 					},
@@ -2132,11 +2558,13 @@ describe("arguments", () => {
 	}
 
 	test.each([
-		[["ready"], "missing required argument 'pr'"],
-		[["merge", URL_], "required option '--land <sha>' not specified"],
-		[["merge", URL_, "--land", "abc"], "--land needs a full 40-character SHA"],
-		[["merge", URL_, "token", "--land", HEAD], "too many arguments"],
-		[["iterate", "https://example.com/pull/1"], "expected a GitHub pull request URL"],
+		[["pr", "ready"], "missing required argument 'pr'"],
+		[["pr", "land", URL_], "pass the full 40-character SHA"],
+		[["pr", "land", URL_, "--land", "abc"], "pass the full 40-character SHA"],
+		[["pr", "land", URL_, HEAD, "--land", HEAD], "pass the SHA once"],
+		[["pr", "hold", URL_, "--takeover=anyone"], "Allowed choices are starter, ended"],
+		[["pr", "hold", URL_, "--takeover=ended", "--token", "x"], "cannot be used with option"],
+		[["pr", "hold", "https://example.com/pull/1"], "expected a GitHub pull request URL"],
 	])("%j is a usage error", async (args, message) => {
 		const result = await cli(...args);
 		expect(result.code).toBe(2);
@@ -2144,7 +2572,7 @@ describe("arguments", () => {
 	});
 
 	test("--squash and --rebase conflict", async () => {
-		expect((await cli("merge", URL_, "--land", HEAD, "--squash", "--rebase")).code).toBe(2);
+		expect((await cli("pr", "land", URL_, HEAD, "--squash", "--rebase")).code).toBe(2);
 	});
 });
 
@@ -2162,10 +2590,10 @@ test("iterate and release exit 0 when stdout returns a value", async () => {
 			},
 			stderr: () => true,
 		} as Output;
-		expect(await main(["iterate", URL_], out)).toBe(0);
+		expect(await main(["pr", "hold", URL_], out)).toBe(0);
 		const token = stdout.trim();
 		expect(pull.labels).toEqual(["quest:active"]);
-		expect(await main(["release", URL_, token], out)).toBe(0);
+		expect(await main(["pr", "release", URL_, "--token", token], out)).toBe(0);
 		expect(pull.labels).toEqual([]);
 	} finally {
 		unstubAllEnvs();

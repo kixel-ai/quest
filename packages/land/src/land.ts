@@ -47,7 +47,7 @@ export async function readPull(github: GitHub, id: string): Promise<ObjectValue>
 	return object((await github.graphql(PULL, { id })).node);
 }
 
-/** GitHub's review decision on `pull`, as `quest status` reports it. */
+/** GitHub's review decision on `pull`, as `quest pr status` reports it. */
 const decisionOf = ({ reviewDecision }: ObjectValue): string | null =>
 	typeof reviewDecision === "string" ? reviewDecision.toLowerCase() : null;
 
@@ -531,7 +531,7 @@ export async function resolveQueue(
 		const blocked = (code: PrBlocker["code"]) => blockers.some((blocker) => blocker.code === code);
 		const eject = (reason: Reason, detail: string) => plan.eject.push(ejection(entry, reason, detail));
 		if (approved === null) {
-			eject("not_pinned", "auto-merge was enabled without `quest merge --land`, which pins the head to land");
+			eject("not_pinned", "auto-merge was enabled without `quest pr land`, which pins the head to land");
 		} else if (approved !== head) {
 			eject("head_moved", `its head moved from ${approved} to ${head} after it was queued`);
 		} else if (blocked("changes_requested")) {
@@ -591,7 +591,7 @@ export async function requiredChecks(
 /**
  * The required checks a head failed, and those pending or not yet reported, each from its app, and the
  * required workflows any job of which failed, or that nothing reports, or whose run, or a run of the same
- * workflow replacing a cancelled one, is still going, since it may still create a failing job; `quest status`
+ * workflow replacing a cancelled one, is still going, since it may still create a failing job; `quest pr status`
  * reads only the jobs. Only the head's current checks count, from {@link currentChecks}: each check's latest run, as
  * for GitHub's mergeability, so a rerun supersedes a cancelled or failed run, without a cancelled run a newer
  * one replaced. With `strict`, as on a queue build's commit, a required check run that concluded neutral or skipped

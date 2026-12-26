@@ -157,7 +157,7 @@ function lines(root: string, args: string[]): string[] {
 	return result.stdout.split("\0").filter(Boolean);
 }
 
-/** The PR head `quest merge` is about to land, and where to fetch it and its base. */
+/** The PR head `quest pr land` is about to land, and where to fetch it and its base. */
 export interface LandingHead {
 	/** The base repository's Git URL, which serves the head's commits even from a fork. */
 	remote: string;
@@ -173,7 +173,7 @@ export interface LandingHead {
 	retire?: string;
 }
 
-/** Checks a head before `quest merge` queues it; resolves to its findings, empty when it may land. */
+/** Checks a head before `quest pr land` queues it; resolves to its findings, empty when it may land. */
 export type LandingCheck = (head: LandingHead) => Promise<Finding[]>;
 
 /**

@@ -3,6 +3,7 @@
 // nothing has answered. An optional reviewer's findings, such as CodeRabbit's on a base that requires none of its
 // checks, are suggestions and hold nothing.
 import type { Repository, Signal } from "@kixel-ai/quest-core/forge";
+import { holdClaimNonce } from "@kixel-ai/quest-core/hold";
 import {
 	array,
 	ChangedWhileReading,
@@ -421,7 +422,14 @@ export function verifiedWriterComments(
 	for (const { row, at, on } of rows) {
 		const body = typeof row.body === "string" ? row.body.trim() : "";
 		const user = row.author == null ? null : object(row.author);
-		if (body === "" || typeof at !== "string" || user === null || user.__typename !== "User") continue;
+		if (
+			body === "" ||
+			holdClaimNonce(body) !== null ||
+			typeof at !== "string" ||
+			user === null ||
+			user.__typename !== "User"
+		)
+			continue;
 		const who = string(user.login);
 		if (!writers.has(who)) continue;
 		found.push({ login: who, at, ...(on !== undefined && { on }), body });

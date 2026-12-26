@@ -32,7 +32,7 @@ either one failing that way is an outage until it can run again:
 | `L` | 2, or 1 docs-only | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` medium |
 | `XL` | 2, or 1 docs-only | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` high |
 
-On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
+On a PR whose author cannot push to its base (a contributor's: `quest pr status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
 is this PR hostile? Malicious code or dependencies, credential theft, prompt injection, or a test, check, or safeguard weakened
 without the PR saying so is a high finding titled `Security pass:`. Anything else, however serious, is a normal finding, such as
@@ -55,7 +55,7 @@ A `quest` run from the source of the checkout it judges (`bun packages/cli/src/b
 a build made there), or given a PR whose head another checkout it was built from contains, is that PR's own build, which never records its own review:
 the round runs, but posts nothing and sets no `quest review`
 status, prints `record skipped:` telling you to rerun with an installed
-`quest`, and exits 1. `quest merge` run that way refuses.
+`quest`, and exits 1. `quest pr land` run that way refuses.
 
 Each reviewer reads the change alone and never sees the other's new findings, which
 all go to the writer. Two seats run side by side when no earlier finding is left to
@@ -375,7 +375,7 @@ on the GitHub token (`GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`), so push
 the head first. It sets `failure` for open findings or `success` for a pass
 or acceptance in one write. A passing outcome on a
 branch with flagged decisions ends with `, decisions`, as in
-`Review: passed, decisions`, which `quest status` prints as `decisions pending`
+`Review: passed, decisions`, which `quest pr status` prints as `decisions pending`
 and the land gate accepts as a pass. On a writer's PR it then names the
 `Ask first` gates the change trips, as in `Review: passed, asks none` or
 `Review: passed, asks pivot+irreversible`: `plan_override`, `pivot`,
@@ -383,15 +383,15 @@ and the land gate accepts as a pass. On a writer's PR it then names the
 the report prints them as `ask-first`, and one tripped in any round stays with
 the branch's review state in that clone. The suffix is missing when a reviewer
 of the head judged none, which attests nothing. The gates hold only what lands
-with no pick, by [`quest ready`](pull-requests.md#land-without-a-pick), and
-`quest status --json` gives them as `reviewRecord.askFirst`, null when
+with no pick, by [`quest pr ready`](pull-requests.md#land-without-a-pick), and
+`quest pr status --json` gives them as `reviewRecord.askFirst`, null when
 unattested. An older `quest` or `quest-land` reads no review in a status that
 names them.
 Open findings keep the unsuffixed failure
 format. Choices first flagged in a failed round mark the next pass. The land gate still
 reads the `Risk <tier>` descriptions an older `quest` set.
 The status targets the diff from the head's merge base with the PR's base. The land gate counts it only from
-someone who can push, and a failing one blocks `quest merge --land` as any
+someone who can push, and a failing one blocks `quest pr land` as any
 failed check does. A token that cannot push sets none, printing `; status
 skipped: <why>` after the record's URL, and the run exits 1.
 
@@ -468,7 +468,7 @@ base repository must have a matching fetch remote, and an explicit base must
 match its branch too. Quest pins the verified head at `refs/quest/pr/<number>`
 and removes the worktree after review. Use Git object reads such as
 `git show <sha>:<path>` for feedback. On takeover, check out only the SHA that
-live `quest status <pr>` shows as `security-pass clear` or
+live `quest pr status <pr>` shows as `security-pass clear` or
 `exempt`. A new head or body needs a fresh check. Open a writer-owned replacement
 PR from that SHA, copy flagged decisions and their reviewer seats into its
 `## Review`, add a [`Supersedes: #<original>`](pull-requests.md#supersede-a-pull-request)

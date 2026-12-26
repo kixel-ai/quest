@@ -50,7 +50,12 @@ export async function takeover(
 	token: string | null,
 	deps: GitHubDependencies,
 	writes: GitHubWrites,
-	{ remote, branch, taken }: { remote: string; branch: string; taken?: (held: HeldPull) => Promise<void> },
+	{
+		remote,
+		branch,
+		taken,
+		released,
+	}: { remote: string; branch: string; taken?: (held: HeldPull) => Promise<void>; released?: () => void },
 ): Promise<{ url: string; path: string }> {
 	const github = new GitHub(deps);
 	const snapshot = await readSnapshot(github, pr);
@@ -140,6 +145,10 @@ export async function takeover(
 		});
 	const link = `Continued in ${opened} from \`${head}\`.`;
 	await after(`link it on ${url}`, () => writes.comment(pr, { body: link, thread: null }));
-	if (token !== null) await after(`release the hold on ${url}`, () => release(pr, token, deps));
+	if (token !== null)
+		await after(`release the hold on ${url}`, async () => {
+			await release(pr, token, deps);
+			released?.();
+		});
 	return { url: opened, path };
 }
