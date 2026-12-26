@@ -60,7 +60,7 @@ When a decision or blocker stops you with unfinished or unpushed work, run `ques
 
 ## Deletion
 
-Abandon a quest with `quest rm` in a deletion-only PR (reuse its open PR if any) that says why, and remove the `quest` label from issues no other quest tracks. Picking a deletion authorizes that merge. Close a PR unasked, commenting why, once its `Supersedes:` replacement or another PR finishing its quest has landed; ask before any other close.
+Abandon a quest with `quest rm` in a deletion-only PR (reuse its open PR if any) that says why, and remove the `quest` label from issues no other quest or open writer PR tracks (same when closing an unmerged PR). Picking a deletion authorizes that merge. Close a PR unasked, commenting why, once its `Supersedes:` replacement or another PR finishing its quest has landed; ask before any other close.
 
 ## Coordination
 

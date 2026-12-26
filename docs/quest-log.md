@@ -381,7 +381,8 @@ only quests, as one abandoning its quest does.
 
 `quest check --issues` also lists the upstream's open issues labeled `quest`
 that no quest in the checkout mentions, oldest first, for you to close, plan, or
-unlabel. It reads GitHub and changes nothing, and what it lists fails no check:
+unlabel (open issues handled only by an open PR appear here as `pr-open` until
+that PR merges or closes). It reads GitHub and changes nothing, and what it lists fails no check:
 
 ```console
 $ quest check --issues
