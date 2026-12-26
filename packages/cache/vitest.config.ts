@@ -3,9 +3,20 @@ import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 import { unstable_readConfig } from "wrangler";
 
-const { d1_databases, durable_objects, r2_buckets, triggers } = unstable_readConfig({ config: "wrangler.jsonc" });
-if (d1_databases.length || durable_objects.bindings.length || r2_buckets.length || triggers.crons?.length) {
-	throw new Error("The cache Worker must run without database, object storage, or cron bindings");
+const { d1_databases, durable_objects, r2_buckets, routes, triggers } = unstable_readConfig({
+	config: "wrangler.jsonc",
+});
+if (
+	d1_databases.length ||
+	durable_objects.bindings.length ||
+	triggers.crons?.length ||
+	r2_buckets.length !== 2 ||
+	!["public", "private"].every((v) =>
+		r2_buckets.some((b) => b.binding === `CI_LOGS_${v.toUpperCase()}` && b.bucket_name === `ci-logs-${v}`),
+	) ||
+	!routes?.some((r) => typeof r === "object" && r.pattern === "kixel.quest/ci/logs/*")
+) {
+	throw new Error("The cache Worker must run without database, non-log object storage, or cron bindings");
 }
 
 const hash = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -31,6 +42,9 @@ export default defineConfig({
 			wrangler: { configPath: "wrangler.jsonc" },
 			miniflare: {
 				bindings: {
+					CI_LOGS_WRITER_TOKEN_SHA256: hash("ci-log-writer"),
+					CF_ACCESS_TEAM: "example",
+					CF_ACCESS_AUD: "logs",
 					GITHUB_APP_PRIVATE_KEY: privateKey.export({ type: "pkcs1", format: "pem" }).toString(),
 					ORG_READ_TOKEN_SHA256: JSON.stringify({
 						"moq-dev": [hash("moq-reader"), hash("both-reader")],
