@@ -140,8 +140,6 @@ export function facts(given: Partial<NextFacts> = {}): NextFacts {
 		now: Date.parse(LATER),
 		host: { os: "linux", arch: "x86_64", nix: true },
 		afk: false,
-		wip: { maxWaitingPrs: 5, maxOpenDrafts: 15 },
-		heldWriters: new Set(),
 		only: null,
 		...given,
 	};
@@ -230,9 +228,4 @@ export function recorded(severities: ("low" | "medium" | "high")[], arm: "A" | "
 }
 export const reader = { author: { login: "stranger", access: "read" as const } };
 export const armed = (head: string | null) => ({ method: "squash", enabledBy: "writer", enabledAt: AT, head });
-/** A draft a session holds, for which `gather` reads no status. */
-export const heldDraft = (given: Given, number: number): PullState => ({
-	...pull({ branch: "feat/x", ...given, sweep: { draft: true, idleReason: "held", ...given.sweep } }, number),
-	status: null,
-});
 export const all = { claude: { state: "ready" }, codex: { state: "ready" } } as const;

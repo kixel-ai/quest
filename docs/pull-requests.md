@@ -26,10 +26,6 @@ The commands that wait on, read, plan, own, and land pull requests on GitHub, a 
 
 [`quest next`](pull-requests/next.md) sorts every open PR, ready quest, and wait into one action each.
 
-### Limit work in progress
-
-[How `quest next` limits new starts](pull-requests/next.md#limit-work-in-progress).
-
 ### Choose a host
 
 [`quest next --hosts`](pull-requests/next.md#choose-a-host) ranks the hosts that can take each dispatch.

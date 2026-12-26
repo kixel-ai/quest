@@ -190,16 +190,6 @@ interface ManifestRepo {
 	include: string[];
 	/** What pins tasks that do not override their toolchain. */
 	toolchain: Toolchain;
-	/** How much unfinished work stops `quest next` from starting more. */
-	wip: WipCaps;
-}
-
-/** How many of a repository's open PRs stop `quest next` from starting quests; 0 turns a cap off. */
-export interface WipCaps {
-	/** The most PRs that may wait on the maintainer. */
-	maxWaitingPrs: number;
-	/** The most drafts that may be open. */
-	maxOpenDrafts: number;
 }
 
 /** The files every flake's dev shell reads, which select every Nix task as `[repo] shell` paths do. */
@@ -323,8 +313,6 @@ const REPO_KEYS = [
 	"primary",
 	"include",
 	"toolchain",
-	"max_waiting_prs",
-	"max_open_drafts",
 ];
 const SETUP_KEYS = [
 	"run",
@@ -391,13 +379,6 @@ class Reader {
 	boolean(where: string, value: unknown): boolean | undefined {
 		if (typeof value === "boolean") return value;
 		this.problem(where, "expected true or false");
-		return undefined;
-	}
-
-	/** A whole number, 0 or more. */
-	count(where: string, value: unknown): number | undefined {
-		if (Number.isSafeInteger(value) && (value as number) >= 0) return value as number;
-		this.problem(where, "expected a whole number, 0 or more");
 		return undefined;
 	}
 
@@ -621,8 +602,6 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 		primary: "linux/aarch64",
 		include: [],
 		toolchain: "nix",
-		// The maintainer's defaults: docs/pull-requests.md#limit-work-in-progress.
-		wip: { maxWaitingPrs: 5, maxOpenDrafts: 15 },
 	};
 	if (!isTable(table)) {
 		read.problem("repo", "expected a table");
@@ -666,11 +645,6 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 	}
 	if (read.problems.length === noted && !repo.platforms.includes(repo.primary))
 		read.problem("[repo] primary", `${repo.primary} is outside the repository's platforms`);
-	const { wip } = repo;
-	if (table.max_waiting_prs !== undefined)
-		wip.maxWaitingPrs = read.count("[repo] max_waiting_prs", table.max_waiting_prs) ?? wip.maxWaitingPrs;
-	if (table.max_open_drafts !== undefined)
-		wip.maxOpenDrafts = read.count("[repo] max_open_drafts", table.max_open_drafts) ?? wip.maxOpenDrafts;
 	return repo;
 }
 
@@ -683,15 +657,6 @@ export function autoMergeOptOut(readFile: ReadFile): string | null {
 	const parsed = loadQuestManifest(readFile);
 	if (!parsed.ok) return `the base's ${MANIFEST_FILE} is invalid: ${parsed.problems.join("; ")}`;
 	return parsed.manifest.repo.autoMerge ? null : `the base's ${MANIFEST_FILE} sets [repo] auto_merge = false`;
-}
-
-/**
- * The caps the base whose tree `readFile` reads sets on unfinished work. An invalid manifest keeps
- * the defaults, so the PR that repairs it can still be planned.
- */
-export function wipCaps(readFile: ReadFile): WipCaps {
-	const parsed = loadQuestManifest(readFile);
-	return parsed.ok ? parsed.manifest.repo.wip : readRepo(new Reader(), {}).wip;
 }
 
 /** Why a command cannot set the variable `name` in its environment, or null when it can. */

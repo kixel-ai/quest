@@ -3,8 +3,6 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import type { Size } from "@kixel-ai/quest-core/doc";
 import * as experiments from "@kixel-ai/quest-core/experiments";
-import type { NextFacts, PullState } from "../src/pr/next/gather";
-import { nextLine } from "../src/pr/next/render";
 import * as models from "../src/review/models";
 import { routeCommand, routeLine, routeOptions } from "../src/telemetry/route-command";
 import {
@@ -12,12 +10,9 @@ import {
 	DECISION,
 	facts,
 	type Given,
-	heldDraft,
 	hold,
-	listed,
 	plan,
 	pull,
-	reader,
 	recorded,
 	signal,
 	stale,
@@ -59,87 +54,17 @@ test("ready quests start with their models, leaving out claims and naming open P
 	expect(plan(facts({ docs, prefix: "app/", pulls: [nested] })).at(-1)).toMatchObject({ overlaps: [nested.sweep.url] });
 });
 
-/** What each of three ready quests gets beside `pulls`, and why one does not start. */
-function capped(pulls: PullState[], wip: NextFacts["wip"] = facts().wip) {
+test("every ready quest starts, however many PRs are drafts or wait on the maintainer", () => {
 	const docs = tree({ "x.md": "", "y.md": "", "z.md": "" });
-	const found = plan(facts({ docs, pulls, wip, claims: [] })).filter(({ pr }) => pr === null);
-	expect(found.map(({ quest }) => quest)).toEqual(["quest/m0/x.md", "quest/m0/y.md", "quest/m0/z.md"]);
-	const waits = found.filter(({ action }) => action === "wait");
-	for (const { reasons, judge } of waits) {
-		expect(reasons.map(({ code }) => code)).toEqual(["wip_capped"]);
-		expect(judge).toEqual([]);
-	}
-	return {
-		starts: found.filter(({ action }) => action === "dispatch_start").length,
-		why: waits[0]?.reasons[0]?.detail ?? null,
-	};
-}
-
-const many = (count: number, given: Given, from = 1) =>
-	Array.from({ length: count }, (_, index) => pull({ branch: "feat/x", ...given }, from + index));
-const DRAFT = { draft: true, sweep: { draft: true } };
-
-test("PRs waiting on the maintainer stop every start at the cap", () => {
-	const asking = waits(DECISION);
-	expect(capped(many(4, asking))).toEqual({ starts: 3, why: null });
-	expect(capped(many(5, asking))).toEqual({ starts: 0, why: "5 waiting PRs >= cap 5" });
-	const mixed = [...many(3, asking), ...many(2, { afkUnsure: 1 }, 4), heldDraft(asking, 6)];
-	expect(capped([...mixed, heldDraft({ sweep: { afkUnsure: 2 } }, 7)])).toEqual({
-		starts: 0,
-		why: "7 waiting PRs >= cap 5",
-	});
-	expect(capped(many(2, asking), { maxWaitingPrs: 2, maxOpenDrafts: 0 }).starts).toBe(0);
-	expect(capped(many(9, asking), { maxWaitingPrs: 0, maxOpenDrafts: 15 }).starts).toBe(3);
-	expect(capped(many(9, asking), null).starts).toBe(3);
-	// An outside wait, a reviewer outage, a queued PR, and one closed since the sweep need nothing from the maintainer.
-	expect(capped(many(9, waits("- o/r: #1 lands"))).starts).toBe(3);
-	expect(capped(many(9, waits("- Maintainer: `quest review` exited 3, a usage limit"))).starts).toBe(3);
-	expect(capped(many(9, { ...asking, sweep: { inMergeQueue: true } })).starts).toBe(3);
-	expect(capped(many(9, { ...asking, state: "closed" })).starts).toBe(3);
-});
-
-test("open drafts leave room only for the starts that fit under the cap", () => {
-	expect(capped(many(12, DRAFT))).toEqual({ starts: 3, why: null });
-	expect(capped(many(13, DRAFT))).toEqual({ starts: 2, why: "13 open drafts + 2 listed to start >= cap 15" });
-	expect(capped([...many(14, DRAFT), heldDraft({}, 15)])).toEqual({ starts: 0, why: "15 open drafts >= cap 15" });
-	expect(capped(many(20, DRAFT))).toEqual({ starts: 0, why: "20 open drafts >= cap 15" });
-	expect(capped(many(1, DRAFT), { maxWaitingPrs: 0, maxOpenDrafts: 2 }).starts).toBe(1);
-	expect(capped(many(20, DRAFT), { maxWaitingPrs: 5, maxOpenDrafts: 0 }).starts).toBe(3);
-	expect(capped(many(20, DRAFT), null).starts).toBe(3);
-	expect(capped(many(20, { sweep: { draft: true, inMergeQueue: true } })).starts).toBe(3);
-});
-
-test("a contributor's PRs never use up a cap, while a writer's from a fork do", () => {
-	const given = { ...waits(DECISION), afkUnsure: 1, sweep: { draft: true, afkUnsure: 1 }, from: "stranger/r" };
-	expect(capped(many(20, { ...given, ...reader })).starts).toBe(3);
-	expect(capped(Array.from({ length: 20 }, (_, index) => heldDraft(given, index + 1))).starts).toBe(3);
-	expect(capped(many(5, { ...given, from: "writer/r" })).starts).toBe(0);
-});
-
-test("the caps change only starts", () => {
-	const docs = tree({
-		"x.md": "",
-		"ask.md": "\n## Waiting\n\n- Maintainer (action): log in\n",
-		"out.md": "\n## Waiting\n\n- moq-dev/moq: a release\n",
-	});
-	const pulls = [
-		...many(6, waits(DECISION)),
-		pull({ mergeable: "conflicting" }, 7),
-		pull({}, 8),
-		pull({ reviewRecord: null }, 9),
-	];
-	const given = { docs, pulls, claims: [], waiting: listed(docs, ["quest/m0/out.md"]) };
-	const free = plan(facts({ ...given, wip: null }));
-	const held = plan(facts(given));
-	expect(new Set(free.map(({ action }) => action))).toEqual(
-		new Set(["merge_candidate", "dispatch_iterate", "dispatch_review", "ask_human", "dispatch_start"]),
+	const pulls = Array.from({ length: 40 }, (_, index) =>
+		pull({ branch: "feat/x", sweep: { draft: true }, ...waits(DECISION) }, index + 1),
 	);
-	const rest = free.filter(({ action }) => action !== "dispatch_start");
-	expect(held.slice(0, rest.length)).toEqual(rest);
-	expect(held.slice(rest.length).map(({ action, quest, judge }) => [action, quest, judge])).toEqual(
-		free.filter(({ action }) => action === "dispatch_start").map(({ quest }) => ["wait", quest, []]),
-	);
-	expect(nextLine(held.at(-1)!)).toEndWith("\twip_capped (6 waiting PRs >= cap 5)\t-");
+	const found = plan(facts({ docs, pulls, claims: [] })).filter(({ pr }) => pr === null);
+	expect(found.map(({ action, quest }) => [action, quest])).toEqual([
+		["dispatch_start", "quest/m0/x.md"],
+		["dispatch_start", "quest/m0/y.md"],
+		["dispatch_start", "quest/m0/z.md"],
+	]);
 });
 
 test("each entry carries the command its session records, every one with the PR's arm", () => {

@@ -7,7 +7,7 @@ import * as files from "@kixel-ai/quest-github/files";
 import * as trust from "@kixel-ai/quest-github/review-trust";
 import * as status from "@kixel-ai/quest-github/status";
 import type { ClaimDependencies, Upstream } from "../src/pr/claims";
-import { gather, type NextFacts } from "../src/pr/next/gather";
+import { gather } from "../src/pr/next/gather";
 import { nextLine } from "../src/pr/next/render";
 import type { PrStateDependencies, PullState as RecordedPull } from "../src/telemetry/pr-state";
 import { TODAY, Tree, tempDir } from "./fixture";
@@ -16,7 +16,6 @@ import {
 	check,
 	facts,
 	HEAD,
-	heldDraft,
 	LATER,
 	listed,
 	OLD,
@@ -84,62 +83,6 @@ test("plain output keeps one line per action", () => {
 	expect(nextLine(item!)).toBe("dispatch_iterate\thttps://github.com/o/r/pull/1\tfailed_checks (a\\nb)\t-");
 });
 
-test("held forks count toward both caps only for verified writers, without reading full statuses", async () => {
-	const repo = Tree.committed();
-	const base = commit(repo.path, { "quest.toml": "[repo]\nmax_open_drafts = 3\n" });
-	const sweeps = ["writer", "writer", "reader", "unknown", "queued", "bot[bot]", null].map(
-		(author, i) => heldDraft({ sweep: { author, afkUnsure: 1, inMergeQueue: author === "queued" } }, i + 1).sweep,
-	);
-	const open = sweeps.map(({ number, url }) => ({
-		number,
-		url,
-		branch: `feat/${number}`,
-		base: "main",
-		head: "fork/r",
-		draft: true,
-		created: 0,
-		updated: 0,
-		handedBack: false,
-		body: "",
-	}));
-	spyOn(files, "openPullFilesAndPulls").mockResolvedValue({
-		files: sweeps,
-		pulls: open.map((pull, index) => ({ pull, author: sweeps[index]!.author ?? null })),
-	});
-	spyOn(github, "held").mockResolvedValue({ claims: [], landed: new Map() });
-	const permissions: string[] = [];
-	const client = {
-		deps: {},
-		viewer: async () => "writer",
-		request: async (path: string) => {
-			permissions.push(path);
-			if (path.includes("/unknown/")) return Response.json({ message: "forbidden" }, { status: 403 });
-			return Response.json({ permission: path.includes("/writer/") ? "write" : "read" });
-		},
-	};
-	const repository = { owner: "o", repo: "r" };
-	const read = (wipCap: boolean) =>
-		gather(
-			repo.path,
-			{ github: { repository, head: repository, client } } as unknown as Upstream,
-			{ base, branches: new Map(), docs: tree({ "x.md": "", "y.md": "", "z.md": "" }) },
-			{ afk: false, wipCap, today: TODAY, now: Date.parse(LATER), host: facts().host, only: null },
-			{ reader: async () => client } as unknown as ClaimDependencies & PrStateDependencies,
-		);
-	const found = await read(true);
-	const starts = (input: NextFacts) => plan(input).filter(({ action }) => action === "dispatch_start").length;
-	expect(starts(found)).toBe(1);
-	expect(starts({ ...found, wip: { maxWaitingPrs: 2, maxOpenDrafts: 0 } })).toBe(0);
-	expect(starts({ ...found, wip: { maxWaitingPrs: 3, maxOpenDrafts: 0 } })).toBe(3);
-	expect(found.pulls.every(({ status }) => status === null)).toBe(true);
-	expect(starts(await read(false))).toBe(3);
-	expect(permissions.sort()).toEqual([
-		"/repos/o/r/collaborators/reader/permission",
-		"/repos/o/r/collaborators/unknown/permission",
-		"/repos/o/r/collaborators/writer/permission",
-	]);
-});
-
 test("PRs asked for by name get the same actions, with their status, and nothing else", () => {
 	const states = [
 		pull({ branch: "quest/m0/a", mergeable: "conflicting" }, 1),
@@ -167,7 +110,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 	const base = commit(repo.path, {
 		".github/workflows/queue.yml": QUEUE_WORKFLOW,
 		".github/workflows/notes.md": "not a workflow",
-		"quest.toml": '[repo]\nauto_merge = false\nmax_open_drafts = 3\ninclude = ["ci/quest.toml"]\n',
+		"quest.toml": '[repo]\nauto_merge = false\ninclude = ["ci/quest.toml"]\n',
 		"ci/quest.toml": '[tests.a]\ntier = "pr"\nrun = "a"\n',
 	});
 	// An uncommitted workflow never decides.
@@ -236,12 +179,12 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 	const docs = tree({ "out.md": "\n## Waiting\n\n- o/r: #9 lands\n" });
 	const refs: unknown[] = [];
 	const warnings: string[] = [];
-	const gathered = (respond: () => Response, env: NodeJS.ProcessEnv, wipCap = true) =>
+	const gathered = (respond: () => Response, env: NodeJS.ProcessEnv) =>
 		gather(
 			repo.path,
 			up,
 			{ base, branches: new Map(), docs },
-			{ afk: false, wipCap, today: TODAY, now: Date.parse(LATER), host: facts().host, only: null },
+			{ afk: false, today: TODAY, now: Date.parse(LATER), host: facts().host, only: null },
 			{
 				reader: async () => client,
 				warn: (line: string) => warnings.push(line),
@@ -265,7 +208,6 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 	expect(refs).toEqual([{ pulls: [1, 4].map((number) => ({ repositoryId: 9, number })) }]);
 	expect(found.pulls.map(({ recorded }) => recorded)).toEqual([known, null, null, known]);
 	expect(warnings).toEqual([]);
-	expect(found.wip).toEqual({ maxWaitingPrs: 5, maxOpenDrafts: 3 });
 	// Without an answer or a token, the plan goes on without records.
 	const down = await gathered(() => new Response("maintenance", { status: 503 }), ingest);
 	expect(down.pulls.every(({ recorded }) => recorded === null)).toBe(true);
@@ -275,8 +217,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 		expect.stringContaining("HTTP 503: maintenance"),
 		expect.stringContaining("HTTP 401: unauthorized"),
 	]);
-	const uncapped = await gathered(() => Response.json(answer), { XDG_CONFIG_HOME: tempDir() }, false);
-	expect(uncapped.wip).toBeNull();
+	await gathered(() => Response.json(answer), { XDG_CONFIG_HOME: tempDir() });
 	expect(refs).toHaveLength(3);
 	asked.splice(2);
 	expect(asked).toEqual([1, 4]);
@@ -365,7 +306,6 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 			{ base, branches: new Map(), docs },
 			{
 				afk: false,
-				wipCap: true,
 				today: TODAY,
 				now: Date.parse(LATER),
 				host: facts().host,
@@ -425,7 +365,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 			repo.path,
 			up,
 			{ base, branches: new Map(), docs },
-			{ afk: false, wipCap: true, only: [{ owner: "x", repo: "r", number: 1 }] } as never,
+			{ only: [{ owner: "x", repo: "r", number: 1 }] } as never,
 			{
 				reader: async () => client,
 			} as never,
@@ -436,7 +376,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 			repo.path,
 			{ ...up, github: null },
 			{ base, branches: new Map(), docs },
-			{ afk: false, wipCap: true, today: TODAY, now: 0, host: facts().host, only: null },
+			{ afk: false, today: TODAY, now: 0, host: facts().host, only: null },
 			{} as never,
 		),
 	).rejects.toThrow("not on GitHub");

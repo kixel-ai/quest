@@ -12,7 +12,6 @@ import {
 	planTasks,
 	type TaskPick,
 	unitMatches,
-	wipCaps,
 } from "../src/manifest";
 
 const manifest = (text: string): Manifest => {
@@ -76,7 +75,6 @@ nix = false
 		ci: true,
 		autoMerge: true,
 		toolchain: "nix",
-		wip: { maxWaitingPrs: 5, maxOpenDrafts: 15 },
 	});
 	expect(parsed.tasks.map((task) => task.name)).toEqual(["lint", "test", "windows"]);
 	expect(parsed.tasks[0]).toEqual({
@@ -330,7 +328,6 @@ test("an empty manifest has the default repo and no tasks", () => {
 			ci: true,
 			autoMerge: true,
 			toolchain: "nix",
-			wip: { maxWaitingPrs: 5, maxOpenDrafts: 15 },
 		},
 		tasks: [],
 		fmt: null,
@@ -1236,24 +1233,6 @@ test("cpu_features opts a Nix task into keying on the host's CPU, and a task wit
 	expect(problems('[tests.a]\ntier = "pr"\nrun = "x"\ncpu_features = "yes"\n')).toEqual([
 		"quest.toml: [tests.a] cpu_features: expected true or false",
 	]);
-});
-
-test("[repo] caps unfinished work, 0 for no cap, and keeps the defaults without a manifest it can read", () => {
-	const caps = (text: string | null) => wipCaps(() => (text === null ? null : { kind: "file", text }));
-	const defaults = { maxWaitingPrs: 5, maxOpenDrafts: 15 };
-	expect(caps(null)).toEqual(defaults);
-	expect(caps('[repo]\nmerge = "main"\n')).toEqual(defaults);
-	expect(caps("[repo\n")).toEqual(defaults);
-	expect(caps("[repo]\nmax_waiting_prs = 2\n")).toEqual({ ...defaults, maxWaitingPrs: 2 });
-	expect(caps("[repo]\nmax_waiting_prs = 0\nmax_open_drafts = 40\n")).toEqual({
-		maxWaitingPrs: 0,
-		maxOpenDrafts: 40,
-	});
-	for (const key of ["max_waiting_prs", "max_open_drafts"])
-		for (const value of ["-1", "1.5", '"5"', "true"])
-			expect(problems(`[repo]\n${key} = ${value}\n`)).toEqual([
-				`quest.toml: [repo] ${key}: expected a whole number, 0 or more`,
-			]);
 });
 
 const optOut = (text: string | null) => autoMergeOptOut(() => (text === null ? null : { kind: "file", text }));

@@ -20,8 +20,6 @@ platforms = ["linux/aarch64", "linux/x86_64", "macos/aarch64"]  # what a task th
 primary = "linux/aarch64"         # the platform the portable gate runs on; this unless set
 include = ["rs/quest.toml"]       # more tests and setup steps, from the repository root
 toolchain = "nix"                 # what pins the tools of a task that does not say: nix, mise, or host; nix unless set
-max_waiting_prs = 5               # PRs waiting on the maintainer that stop `quest next` from starting quests; 0 for no cap
-max_open_drafts = 15              # the same for open drafts
 
 [tests.lint]
 dev_shell = "rust"

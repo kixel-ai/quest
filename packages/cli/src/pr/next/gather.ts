@@ -10,7 +10,7 @@ import {
 	type Status,
 } from "@kixel-ai/quest-core/forge";
 import { issueReferences } from "@kixel-ai/quest-core/issues";
-import { autoMergeOptOut, commitReader, type WipCaps, wipCaps } from "@kixel-ai/quest-core/manifest";
+import { autoMergeOptOut, commitReader } from "@kixel-ai/quest-core/manifest";
 import { handedBack } from "@kixel-ai/quest-core/pr-body";
 import { ready } from "@kixel-ai/quest-core/ready";
 import type { CheckedWait, WaitingQuest } from "@kixel-ai/quest-core/unblocked";
@@ -24,7 +24,6 @@ import {
 } from "@kixel-ai/quest-github/client";
 import { fileTexts, headFiles, headPaths, namedPullFiles, openPullFilesAndPulls } from "@kixel-ai/quest-github/files";
 import { failedSince, REVIEW_CONTEXT, reviewStatuses, writerComments } from "@kixel-ai/quest-github/review-trust";
-import { writersOf } from "@kixel-ai/quest-github/signals";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
 import type { ReviewAttempt } from "@kixel-ai/quest-protocol/pr-state";
 import { attemptStall } from "../../review/stall";
@@ -89,10 +88,6 @@ export interface NextFacts {
 	/** The host asking. */
 	host: HostFacts;
 	afk: boolean;
-	/** The default branch's caps on unfinished work, or null to start quests whatever is open. */
-	wip: WipCaps | null;
-	/** Verified writers of held fork PRs, which have no status to supply their access. */
-	heldWriters: ReadonlySet<string>;
 	/**
 	 * The PRs asked for by number, the only ones to get an action, or null for every PR, quest, and wait. `pulls` may
 	 * hold others that decide theirs.
@@ -141,13 +136,7 @@ export async function gather(
 	root: string,
 	up: Upstream,
 	tree: { base: string; branches: Map<string, string>; docs: Doc[] },
-	{
-		wipCap,
-		...options
-	}: Pick<NextFacts, "afk" | "today" | "now" | "host"> & {
-		wipCap: boolean;
-		only: readonly PullRequest[] | null;
-	},
+	options: Pick<NextFacts, "afk" | "today" | "now" | "host"> & { only: readonly PullRequest[] | null },
 	deps: ClaimDependencies & PrStateDependencies,
 ): Promise<NextFacts> {
 	if (up.github === null) throw new Error("quest next reads GitHub, and the remote is not on GitHub");
@@ -184,17 +173,7 @@ export async function gather(
 	// A PR asked for by name shows its status even where the sweep decides its action.
 	const shown = only ? pulls : unsettled;
 	const bases = [...new Set(unsettled.map((sweep) => sweep.base!))];
-	const name = `${repository.owner}/${repository.repo}`;
-	const inBase = (pull: OpenPull) => pull.head?.toLowerCase() === name.toLowerCase();
-	const manifestAt = (commit: string) => commitReader((args) => git(root, args), commit);
-	const manifest = manifestAt(base);
-	const wip = wipCap ? wipCaps(manifest) : null;
-	const heldForks = pulls.flatMap(({ number, author, idleReason, inMergeQueue }) => {
-		if (!wip || (wip.maxOpenDrafts === 0 && wip.maxWaitingPrs === 0)) return [];
-		if (idleReason !== "held" || inMergeQueue || inBase(byNumber.get(number)!)) return [];
-		return author && !author.endsWith("[bot]") ? [{ actor: { login: author }, association: null }] : [];
-	});
-	const [statuses, recorded, waiting, needs, heldWriters] = await Promise.all([
+	const [statuses, recorded, waiting, needs] = await Promise.all([
 		pullRequestStatuses(
 			shown.map(({ number }) => ({ ...repository, number })),
 			reader.deps,
@@ -220,17 +199,18 @@ export async function gather(
 					(rule) => rule.type === "pull_request" && object(rule.parameters).required_review_thread_resolution === true,
 				);
 				const tip = branch === defaultBranch ? base : upstreamTip(root, up.git, branch);
-				const optOut = autoMergeOptOut(tip === base ? manifest : manifestAt(tip));
+				const optOut = autoMergeOptOut(commitReader((args) => git(root, args), tip));
 				return [branch, { resolvesThreads, workflows: workflowsAt(root, tip), optOut, parkable, tip }] as const;
 			}),
 		),
-		writersOf(reader, repository, heldForks, "unverified"),
 	]);
 	const status = new Map(shown.map(({ number }, index) => [number, statuses[index]!]));
 	const records = new Map(unsettled.map(({ number }, index) => [number, recorded[index]!]));
 	const required = new Map(needs);
 	const handed = new Map(waiting.map((each) => [each.pr, each]));
 	const checkLanding = landingCheck(root);
+	const name = `${repository.owner}/${repository.repo}`;
+	const inBase = (pull: OpenPull) => pull.head?.toLowerCase() === name.toLowerCase();
 	const routines = new Map(
 		// Reuse the landing checker and its parsed base tree across all park candidates.
 		await Promise.all(
@@ -335,8 +315,6 @@ export async function gather(
 		}),
 		waiting: waiting.filter(({ pr }) => pr === null),
 		claims,
-		wip,
-		heldWriters,
 		...options,
 		only,
 	};
