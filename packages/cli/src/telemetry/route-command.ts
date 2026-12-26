@@ -156,7 +156,7 @@ export function routeLine(
 }
 
 /** An entry given as `harness/model/effort`. */
-function entryArgument(value: string): Model {
+export function entryArgument(value: string): Model {
 	const match = /^([^/]+)\/(.+)\/([^/]+)$/.exec(value);
 	const harness = HARNESSES.find((name) => name === match?.[1]);
 	if (!match || !harness) throw new InvalidArgumentError(`give harness/model/effort, harness ${HARNESSES.join(", ")}`);

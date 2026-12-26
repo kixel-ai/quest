@@ -9,17 +9,26 @@ import { baseInstructions } from "../src/review/instructions";
 import { tallied } from "../src/review/outcomes";
 import { repairPrompt, reportPrompt, reviewPrompt } from "../src/review/prompt";
 import { flushReviews } from "../src/review/queue";
-import { nextStep } from "../src/review/report";
+import type { Recorded } from "../src/review/record";
+import { conclusion } from "../src/review/report";
 import { parseState, sessionFile } from "../src/review/state";
-import type { Finding, Round, Settled, Tally } from "../src/review/types";
+import type { Finding, ReviewResult, Round, Settled, Tally } from "../src/review/types";
 import { flaggedUnion, schema, verdict } from "../src/review/verdict";
 import { tempDir } from "./fixture";
-import { asked, FINDING, fakes, git, quest, questFrom, reviewed, setup, write } from "./review-fakes";
+import { accept, FINDING, fakes, git, quest, questFrom, reviewed, setup, UNRECORDED, write } from "./review-fakes";
 import { type FakePull, moveBase, onGitHub } from "./review-shared";
 
 afterEach(() => {
 	unstubAllEnvs();
 });
+
+/** The next step of a recorded run. */
+const next = (rounds: Round[], decisions: object[] = [], body?: string) =>
+	conclusion(
+		{ rounds, decisions, body } as unknown as ReviewResult,
+		{ url: "https://github.com/acme/widget/pull/7" } as Recorded,
+		null,
+	).next;
 
 fakes("accepting a round whose post failed defers its findings on the PR the acceptance posts it to", async () => {
 	const s = setup();
@@ -37,7 +46,7 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 		stubGlobal("fetch", github);
 		// The PR was replaced since, so the acceptance posts the round, and defers its finding, on the new one.
 		pulls[0]!.number = 12;
-		const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
+		const accepted = await accept(s.repo, "Fine.");
 		expect(accepted.code, accepted.stderr).toBe(0);
 		expect(writes.posts).toHaveLength(2);
 		expect(writes.posts[0]!.runs[0]?.number).toBe(11);
@@ -56,7 +65,7 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 });
 
 for (const scenario of ["instructions", "Waiting edit", "missing author", "contributor", "diff"] as const) {
-	fakes(`--accept after merging the base with ${scenario} context`, async () => {
+	fakes(`accept after merging the base with ${scenario} context`, async () => {
 		const s = setup();
 		const pull: FakePull = { number: 11, body: "" };
 		if (scenario === "contributor") pull.author = { login: "stranger", association: "NONE" };
@@ -78,7 +87,7 @@ for (const scenario of ["instructions", "Waiting edit", "missing author", "contr
 			const calls = s.calls().length;
 			const statuses = writes.statuses.length;
 			const posts = writes.posts.length;
-			const accepted = await asked(...review, "--size", "S", "--accept", "Fine.");
+			const accepted = await accept(s.repo, "Fine.");
 			expect(s.calls()).toHaveLength(calls);
 			const state = JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8"));
 			const head = git(s.repo, "rev-parse", "HEAD");
@@ -108,8 +117,11 @@ for (const scenario of ["instructions", "Waiting edit", "missing author", "contr
 					},
 				]);
 				expect(state.history).toMatchObject([{ title: FINDING.title, disposition: "accepted", reason: "Fine." }]);
+				// The rounds' own --size holds, so the PR stays at their level for the next acceptance.
+				expect(accepted.stdout).toContain("\nlevel S\n");
+				expect(state.floor.level).toBe("S");
 			} else {
-				expect(accepted.code, accepted.stdout).toBe(2);
+				expect(accepted.code, accepted.stdout).toBe(3);
 				if (scenario === "missing author") expect(accepted.stderr).toContain("cannot verify writer access");
 				expect(accepted.stderr).toContain("only if the user picks another round");
 				expect(accepted.stderr).toContain("--responses <file>");
@@ -118,7 +130,7 @@ for (const scenario of ["instructions", "Waiting edit", "missing author", "contr
 				expect(state.history ?? []).toEqual([]);
 				if (scenario === "instructions") {
 					write(s.repo, ".tmp/responses.md", "1. Recheck this.\n2. Recheck this.\n");
-					const next = await asked(...review, "--size", "S", "--responses", join(s.repo, ".tmp/responses.md"));
+					const next = await quest(...review, "--size", "S", "--responses", join(s.repo, ".tmp/responses.md"));
 					expect(next.code, next.stderr).toBe(0);
 					expect(s.calls().length).toBeGreaterThan(calls);
 				}
@@ -142,7 +154,7 @@ fakes("a repository Kixel Quest does not serve can still run a review", async ()
 	try {
 		// A branch with no PR yet posts nothing, so it is reviewed all the same.
 		const local = await quest("--root", s.repo, "review");
-		expect(local.code, local.stderr).toBe(0);
+		expect(local.code, local.stderr).toBe(UNRECORDED);
 		expect(local.stdout).toContain("record skipped: no open PR from feature into main");
 		const calls = s.calls().length;
 		pulls.push({ number: 11, body: "" });
@@ -158,7 +170,7 @@ fakes("a host not signed in to Kixel Quest can review locally", async () => {
 	const s = setup();
 	stubEnv("XDG_CONFIG_HOME", join(s.repo, "..", "nobody"));
 	const result = await quest("--root", s.repo, "review");
-	expect(result.code, result.stderr).toBe(0);
+	expect(result.code, result.stderr).toBe(UNRECORDED);
 	expect(s.calls().length).toBeGreaterThan(0);
 });
 
@@ -199,7 +211,7 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 		}),
 	);
 	const first = await quest("--root", s.repo, "review", "--harness", "claude", "--json");
-	expect(first.code, first.stderr).toBe(0);
+	expect(first.code, first.stderr).toBe(UNRECORDED);
 	expect(repairs()).toHaveLength(1);
 	for (const { stdin } of repairs()) {
 		expect(stdin).toContain("is not JSON");
@@ -236,7 +248,7 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 	stubEnv("FAKE_REPLY", reply([renamed]));
 	stubEnv("FAKE_REPAIR", reply([settled(1, "fixed")]));
 	const later = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses, "--json");
-	expect(later.code, later.stderr).toBe(0);
+	expect(later.code, later.stderr).toBe(UNRECORDED);
 	expect(repairs()).toHaveLength(2);
 	expect(repairs()[1]!.stdin).toContain("earlier[0].finding is missing");
 	expect(repairs()[1]!.stdin).toContain("findings 1 exactly once");
@@ -263,11 +275,11 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 	// A reviewer that says it did not review the head fails closed, with no repair turn to invent a verdict.
 	stubEnv("FAKE_REPLY", JSON.stringify({ reviewed: false, score: 9, rationale: "Unread.", findings: [] }));
 	const unread = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses);
-	expect(unread.code).toBe(1);
+	expect(unread.code).toBe(3);
 	expect(unread.stderr).toContain("reviewed=false");
 	stubEnv("FAKE_REPLY", JSON.stringify({ reviewed: false, rationale: "Could not read the change." }));
 	const bare = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses);
-	expect(bare.code).toBe(1);
+	expect(bare.code).toBe(3);
 	expect(bare.stderr).toContain("reviewed=false");
 	expect(repairs()).toHaveLength(4);
 	// A repair that still fails names both replies' errors.
@@ -283,14 +295,14 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 	stubEnv("FAKE_REPLY", "I could not open the diff.");
 	stubEnv("FAKE_REPAIR", JSON.stringify({ reviewed: false, rationale: "Could not\n  open the diff." }));
 	const unreadRepair = await quest("--root", other.repo, "review", "--harness", "codex");
-	expect(unreadRepair.code).toBe(1);
+	expect(unreadRepair.code).toBe(3);
 	expect(unreadRepair.stderr).toContain(
 		"codex gpt-6.3-astra repair turn: no completed verdict (reviewed=false): Could not open the diff.",
 	);
 	stubEnv("FAKE_REPLY", "Looks good to me.");
 	stubEnv("FAKE_REPAIR", reply([], [FINDING]));
 	const codex = await quest("--root", other.repo, "review", "--harness", "codex");
-	expect(codex.code, codex.stderr).toBe(0);
+	expect(codex.code, codex.stderr).toBe(UNRECORDED);
 	const repair = other.calls().at(-1)!;
 	const [, thread] = codex.stdout.match(/^session (\S+)$/m)!;
 	expect(repair.argv.slice(-2)).toEqual([thread!, "-"]);
@@ -434,13 +446,12 @@ test("the branch's decisions are a union naming every seat that flagged each, wh
 	]);
 	// The earlier union is left as it was.
 	expect(first).toEqual([{ ...decision, seats: ["pick", "second"] }]);
-	expect(nextStep([{ ...round([]), findings: [], notes: [] } as Round], { decisions: 2 })).toBe(
+	const clean = [{ ...round([]), findings: [], notes: [] } as Round];
+	expect(next(clean, [decision, decision])).toBe(
 		"next done: no findings remain on this head; the maintainer settles the 2 flagged decision(s), so ask, record each answer as `Maintainer:` in the PR's `## Decisions`, and change nothing for them before that",
 	);
 	// Editing a contributor's body would void the security pass the round just gave.
-	expect(nextStep([{ ...round([]), findings: [], notes: [] } as Round], { decisions: 1, contributor: true })).toContain(
-		"record each answer in a PR comment, never its body",
-	);
+	expect(next(clean, [decision], "PR body")).toContain("record each answer in a PR comment, never its body");
 });
 
 test("each changed directory keeps its own instructions, and a directory's symlink is given once", () => {
@@ -469,17 +480,17 @@ test("the next step answers findings at any round, never notes", () => {
 		findings: [{ severity: "medium" }],
 		notes: [],
 	} as unknown as Round;
-	for (const round of [1, 3, 8]) expect(nextStep([{ ...open, round }])).toStartWith("next respond");
-	expect(nextStep([{ ...open, findings: [], notes: open.findings }])).toStartWith("next done: no finding holds");
+	for (const round of [1, 3, 8]) expect(next([{ ...open, round }])).toStartWith("next respond");
+	expect(next([{ ...open, findings: [], notes: open.findings }])).toStartWith("next done: no finding holds");
 });
 
 fakes("a lone run is refused while another reviewer's findings are open, which the level's run settles", async () => {
 	const s = setup();
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Checked.", findings: [] }));
-	expect((await quest("--root", s.repo, "review")).code).toBe(0);
+	expect((await quest("--root", s.repo, "review")).code).toBe(UNRECORDED);
 	stubEnv("FAKE_REPLY", undefined);
 	const codex = ["--harness", "codex", "--effort", "low"];
-	expect((await quest("--root", s.repo, "review", ...codex)).code).toBe(0);
+	expect((await quest("--root", s.repo, "review", ...codex)).code).toBe(UNRECORDED);
 	const held = await quest("--root", s.repo, "review", "--harness", "claude");
 	expect(held.code).toBe(2);
 	expect(held.stderr).toContain(
@@ -491,7 +502,7 @@ fakes("a lone run is refused while another reviewer's findings are open, which t
 	const settled = await quest(
 		...["--root", s.repo, "review", "--json", "--responses", join(s.repo, ".tmp", "responses.md")],
 	);
-	expect(settled.code, settled.stderr).toBe(0);
+	expect(settled.code, settled.stderr).toBe(UNRECORDED);
 	expect(JSON.parse(settled.stdout).rounds[0]).toMatchObject({
 		reviewer: "claude",
 		earlier: { findings: [{ number: 1, disposition: "fixed", raised: { reviewer: "codex" } }] },
@@ -571,7 +582,7 @@ test("saved sessions are read only in the current format, or refused naming --ne
 
 fakes("a session saved by an older quest is refused before the reviewer runs", async () => {
 	const s = setup();
-	expect((await quest("--root", s.repo, "review")).code).toBe(0);
+	expect((await quest("--root", s.repo, "review")).code).toBe(UNRECORDED);
 	const path = sessionFile(join(s.repo, ".git"), "feature");
 	const saved = JSON.parse(readFileSync(path, "utf8"));
 	writeFileSync(path, JSON.stringify({ branch: saved.branch, ...saved.sessions[0] }));
@@ -584,29 +595,29 @@ fakes("a session saved by an older quest is refused before the reviewer runs", a
 	const truncated = await quest("--root", s.repo, "review");
 	expect(truncated.code).toBe(2);
 	expect(truncated.stderr).toContain("not JSON; pass --new");
-	expect((await quest("--root", s.repo, "review", "--new")).code).toBe(0);
+	expect((await quest("--root", s.repo, "review", "--new")).code).toBe(UNRECORDED);
 });
 
 fakes("--harness reviews alone, keeping the size pick's session for its next run", async () => {
 	const s = setup();
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-	expect((await quest("--root", s.repo, "review")).code).toBe(0);
+	expect((await quest("--root", s.repo, "review")).code).toBe(UNRECORDED);
 	write(s.repo, "src/lib.ts", "export const x = 4;\n");
 	git(s.repo, "commit", "-qam", "more");
 	const codex = ["--harness", "codex", "--effort", "low"];
 	const alone = await quest("--root", s.repo, "review", ...codex, "--json");
-	expect(alone.code, alone.stderr).toBe(0);
+	expect(alone.code, alone.stderr).toBe(UNRECORDED);
 	expect(JSON.parse(alone.stdout).rounds.map((r: Round) => r.reviewer)).toEqual(["codex"]);
 	// The size pick's next run resumes its kept session on the new head.
 	const picked = await quest("--root", s.repo, "review", "--json");
-	expect(picked.code, picked.stderr).toBe(0);
+	expect(picked.code, picked.stderr).toBe(UNRECORDED);
 	expect(JSON.parse(picked.stdout).rounds.map((r: Round) => [r.reviewer, r.round])).toEqual([["claude", 2]]);
 });
 
 fakes("a default review replaces a saved older Opus seat and settles its findings", async () => {
 	const s = setup();
 	// Seed the branch with an older ladder's model at the same effort.
-	expect((await quest("--root", s.repo, "review", "--model", "claude-opus-5-5")).code).toBe(0);
+	expect((await quest("--root", s.repo, "review", "--model", "claude-opus-5-5")).code).toBe(UNRECORDED);
 	write(s.repo, "src/lib.ts", "export const x = 4;\n");
 	git(s.repo, "commit", "-qam", "fix");
 	const unanswered = await quest("--root", s.repo, "review");
@@ -615,7 +626,7 @@ fakes("a default review replaces a saved older Opus seat and settles its finding
 	write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n2. Fixed at src/lib.ts:1.\n");
 	const responses = join(s.repo, ".tmp", "responses.md");
 	const round = await quest("--root", s.repo, "review", "--responses", responses, "--json");
-	expect(round.code, round.stderr).toBe(0);
+	expect(round.code, round.stderr).toBe(UNRECORDED);
 	const rounds: Round[] = JSON.parse(round.stdout).rounds;
 	expect(rounds.map((r) => [r.reviewer, r.effort, r.round, r.earlier!.findings.map((f) => f.number)])).toEqual([
 		["claude", "high", 1, [1, 2]],
@@ -733,7 +744,7 @@ fakes("a review run from the judged checkout's own source records nothing", asyn
 
 	const inside = await questFrom(own, "--root", s.repo, "review", "--new");
 	expect(inside.stderr).toBe("");
-	expect(inside.code).toBe(0);
+	expect(inside.code).toBe(UNRECORDED);
 	// The round ran, and the report says to rerun instead of naming a forge.
 	expect(inside.stdout).toContain("score 8 ");
 	expect(inside.stdout).toContain(

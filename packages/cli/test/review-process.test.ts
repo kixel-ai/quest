@@ -12,7 +12,7 @@ import { ReviewerUnavailableError, STATUS_TIMEOUT_MS } from "../src/review/error
 import { ABORT_GRACE_MS, run } from "../src/review/process";
 import { sessionFile } from "../src/review/state";
 import { onTestEnd, pipeReceipt } from "./fixture";
-import { fakes, git, quest, review, type Setup, setup, spawned, write } from "./review-fakes";
+import { fakes, git, quest, review, type Setup, setup, spawned, UNRECORDED, write } from "./review-fakes";
 import { codexReset, onGitHub } from "./review-shared";
 
 afterEach(() => {
@@ -37,7 +37,7 @@ fakes("a review reads the same from child processes as from the in-process fakes
 		git(s.repo, "commit", "-qam", "fix", "--date", "2026-10-01T00:00:00Z");
 		write(s.repo, ".tmp/responses.md", "Fixed at src/lib.ts:1.\n");
 		const second = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp/responses.md"));
-		expect(second.code, second.stderr).toBe(0);
+		expect(second.code, second.stderr).toBe(UNRECORDED);
 		// Two seats run at once, so only their own order holds.
 		const calls = [...s.probes(), ...s.calls()].map((call) => normal(JSON.stringify(call))).sort();
 		return { rounds: [first, second].map((each) => ({ ...each, stdout: normal(each.stdout) })), calls };
@@ -209,7 +209,7 @@ fakes("the reviewer CLI is found on PATH, never in the checkout it reviews", asy
 		stubEnv("PATH", `.::relative:${s.bin}:${process.env.PATH}:`);
 		const result = await quest("--root", s.repo, "review", "--harness", harness);
 		expect(result.stderr).toBe("");
-		expect(result.code).toBe(0);
+		expect(result.code).toBe(UNRECORDED);
 		expect(existsSync(planted)).toBe(false);
 		// Nor can the reviewer's own commands find one there.
 		for (const call of s.calls()) expect(call.env.PATH.split(":").every((entry) => entry.startsWith("/"))).toBe(true);

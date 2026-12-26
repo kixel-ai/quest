@@ -182,13 +182,13 @@ ready). `quest gate status` prints the same snapshot, whose fields
 `quest schema gate status` prints.
 
 `reviewers` says whether each reviewing CLI (`claude`, `codex`) can run
-there, by the checks behind `quest review --reviewers`, with no model call: a
+there, by the checks a round makes before its first turn, with no model call: a
 `state` of `ready`, `missing`, `logged-out`, `unsupported` (this host cannot
 confine it, such as when Codex's sandbox starts no command), or `unavailable`,
 with an `error` for all but `ready`. A check is reused for five minutes, kept
 under `$XDG_STATE_HOME/quest/readiness` by the environment that decides it, so an
 SSH session and a desktop one never answer for each other. A CLI that does not
-answer within 15 seconds is `unavailable`, which is never kept. Run `quest review --reviewers` to
+answer within 15 seconds is `unavailable`, which is never kept. Delete that directory to
 check again at once.
 
 When fresh local provider quota readings exist, `--probe` also includes an

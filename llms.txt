@@ -18,7 +18,7 @@ Quest has two parts, and most repositories need only the first:
 - To land with `quest merge`, "Allow auto-merge" in the GitHub repository's settings, unless the base has GitHub's own merge queue. `quest-land` needs the setting too. On a base with neither queue, `--direct` merges at once without it, but only when the user asks.
 - Quests pushed to the default branch: `quest start` reads them there, not from the checkout.
 
-**Exit codes**: 0 done, 1 failure, 2 invalid arguments or input, 3 refused, timed out, or no reviewer available. `quest review` exits 0 whatever it found; read its last line. `quest gate` and `quest fmt` exit with the status of what they ran.
+**Exit codes**: 0 done, 1 failure, 2 invalid arguments or input, 3 refused, timed out, or no reviewer available. `quest review` exits 0 once GitHub attests the round, whatever it found, and 1 when it does not; read its last line, or `disposition` with `--json`. `quest gate` and `quest fmt` exit with the status of what they ran.
 
 **Commands** (`quest <command> --help` has each one's flags):
 
@@ -33,7 +33,7 @@ Quest has two parts, and most repositories need only the first:
 - Optional telemetry: `quest records`, `quest query`
 - Run by agents, not by you: `quest hook`
 
-**JSON**: `quest schema <command>` prints the JSON Schema of what a command's `--json` prints: `quest schema unblocked`, `quest schema waiting`, `quest schema next`, `quest schema status`, `quest schema pr view`, `quest schema pr list`, `quest schema models`, `quest schema review`, `quest schema test`. These always print JSON: `quest schema gate status`, `quest schema gate admit --probe`, `quest schema gate admit --rank`, `quest schema loop`. A failed `--json` command prints one JSON error object as the last line of stderr, which `quest schema error` describes.
+**JSON**: `quest schema <command>` prints the JSON Schema of what a command's `--json` prints: `quest schema unblocked`, `quest schema waiting`, `quest schema next`, `quest schema status`, `quest schema pr view`, `quest schema pr list`, `quest schema models`, `quest schema review`, `quest schema review accept`, `quest schema review range`, `quest schema test`. These always print JSON: `quest schema gate status`, `quest schema gate admit --probe`, `quest schema gate admit --rank`, `quest schema loop`. A failed `--json` command prints one JSON error object as the last line of stderr, which `quest schema error` describes.
 
 **Pitfalls**:
 

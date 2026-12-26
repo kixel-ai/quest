@@ -28,7 +28,3 @@ Implementation:
   - Update `packages/cli/assets/CONTEXT.md`, `packages/cli/assets/AGENTS.md`, `packages/cli/assets/skills/{run,yolo,afk,back,import,finish}.md` (skipping `advice.md`, deleted by drop-review-courtroom-and-advise.md), `docs/gate.md`, `docs/pull-requests.md`, and `docs/agents.md`.
   - Once landed, file a follow-up issue in `kixel-ai/dotfiles` to update downstream host-automation scripts and tests calling `quest setup`, `quest hook`, or `quest gate admit` (and once rolled out, drop the hidden `--codex`/`--agy` aliases in a follow-up cleanup).
 - **Tests**: update and add tests in `packages/cli/test/` covering `quest admit`, `quest gate` option-boundary derivation, `quest wait {pr,land,decisions}` with duration `--timeout`, `quest setup {status,remove}`, `withNamedHook()` migrating legacy `quest hook --agy` without throwing, and hidden `--codex`/`--agy` compatibility forwarding to `--harness`.
-
-## Related
-
-- [Split quest review subcommands, fix exit codes, and decouple engine from recorder](/quest/m1/cli-redesign/review-subcommands-and-engine-split.md) - drops `quest review --reviewers` in favor of `quest admit --probe`

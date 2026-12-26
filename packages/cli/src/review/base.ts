@@ -90,7 +90,7 @@ export async function fetchBase(
 		ref = `origin/${match[1]}`;
 	}
 	const { remote, branch } = parseBase(root, ref);
-	const pinned = `refs/quest/base/${process.pid}`;
+	const pinned = `refs/quest/base/${process.pid}-${randomUUID()}`;
 	// A fetch that fails on the tracking ref can still have written the private one, so cleanup covers the fetch.
 	try {
 		await remoteGit(

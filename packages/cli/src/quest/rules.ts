@@ -11,7 +11,7 @@ import { GitError, git as runGit } from "../sys/git";
 
 /**
  * The prefix with which an agent attests that the user asked, in their own words, for a force-push, rebase, push to the default branch, single job log,
- * push past its hook, global install, or clone into a temp directory, or picked a `quest review --accept`.
+ * push past its hook, global install, or clone into a temp directory.
  */
 export const USER_ASKED = "QUEST_USER_ASKED=1";
 

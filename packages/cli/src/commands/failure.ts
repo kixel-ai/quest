@@ -14,7 +14,7 @@ import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { CommanderError } from "commander";
 import { CredentialError } from "../pr/github";
 import { WaitTimeout } from "../pr/wait";
-import { ReviewerUnavailableError, ReviewInputError, ReviewOutageError } from "../review/errors";
+import { ProviderRefusal, ReviewerUnavailableError, ReviewInputError, ReviewOutageError } from "../review/errors";
 import { GitError, unreachable } from "../sys/git";
 
 /** A failure the user caused rather than the command, reported as a usage error. */
@@ -127,7 +127,7 @@ export function describeFailure(error: unknown): { exit: 1 | 2 | 3; failure: Fai
 				message: message.replace(/^error: /, ""),
 			},
 		};
-	if (error instanceof Refusal)
+	if (error instanceof Refusal || error instanceof ProviderRefusal)
 		return { exit: 3, failure: { ...REPORTED, code: "refused", category: "refusal", message } };
 	if (error instanceof WaitTimeout)
 		return { exit: 3, failure: { code: "timed_out", category: "timeout", retryable: true, message } };

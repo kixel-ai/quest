@@ -3,21 +3,22 @@
 import { readFileSync } from "node:fs";
 import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
 import type { PullRequest } from "@kixel-ai/quest-core/forge";
-import { ARMS, type Routing } from "@kixel-ai/quest-core/record";
+import type { Routing } from "@kixel-ai/quest-core/record";
+import { ARMS } from "@kixel-ai/quest-core/record";
 import { ASK_FIRST_GATES } from "@kixel-ai/quest-core/reviews";
 import { GitHub } from "@kixel-ai/quest-github/client";
 import { readSnapshots } from "@kixel-ai/quest-github/hold";
 import { failedSince } from "@kixel-ai/quest-github/review-trust";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
-import { Argument, Option } from "commander";
+import { Argument, InvalidArgumentError, Option } from "commander";
 import { OWN_REVIEW, runsFromCheckout, runsFromHead } from "../ci/own-build";
 import { currentRepository } from "../pr/claims";
 import { iterateWriters } from "../pr/writers";
+import { audit, auditRange } from "../review/audit";
 import { covered } from "../review/covered";
 import { skip } from "../review/errors";
 import { REVIEW_HARNESSES, type ReviewHarness } from "../review/harness";
-import { readiness, reviewerEntries, reviewersOutput } from "../review/host";
 import {
 	ARM_NAMES,
 	type Arm,
@@ -27,31 +28,34 @@ import {
 	type ModelRole,
 	model,
 	REVIEWS,
+	type ReviewModel,
 	sameEntry,
 	WRITER_MODELS,
 	WRITERS,
 } from "../review/models";
 import { queueReview } from "../review/queue";
 import {
+	commitReview,
 	pullMerged,
 	pullModels,
 	pullOn,
 	type Recorded,
 	recordOutcome,
-	recordRounds,
 	requirePosting,
 	reviewAuthor,
 	selectPull,
 } from "../review/record";
-import { nextStep, roundLines } from "../review/report";
+import { auditLines, conclusion, disposition, roundLines } from "../review/report";
 import { review } from "../review/review";
 import { flagged, round, type Started, tally, unneeded } from "../review/types";
+import { cancelled, interrupts, requested } from "../sys/interrupt";
 import { pullStates, reviewedPull } from "../telemetry/pr-state";
-import { passedEntry, type RouteOptions, routeLine } from "../telemetry/route-command";
+import { entryArgument, passedEntry, type RouteOptions, routeLine } from "../telemetry/route-command";
 import { queue } from "../telemetry/send";
-import type { Fork } from "../telemetry/sessions";
-import { effortLevel } from "./arguments";
+import { effortLevel, nonEmpty, reviews } from "./arguments";
 import { type Cli, DOCS, JsonOption, PR_ARGUMENT, UsageError } from "./cli";
+
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 interface ModelsOptions {
 	role: ModelRole;
@@ -74,33 +78,43 @@ const modelsOutput = s.array(
 	}),
 );
 
-/** What a run of `quest review --json` prints. */
-const runOutput = s.object({
-	/** One per reviewer. */
-	rounds: s.array(round),
-	/** Every reviewer's findings across the branch's rounds. */
-	tallies: s.array(tally),
-	level: s.enum(SIZES),
-	skipped: s.array(skip),
-	/** The second reviewer the round skipped. */
-	unneeded: s.nullable(unneeded),
-	/** The branch's flagged decisions. */
-	decisions: s.array(flagged),
-	/** The `Ask first` gates the branch trips; null when a reviewer judged none. */
-	askFirst: s.nullable(s.array(s.enum(ASK_FIRST_GATES))),
-	/** The acceptance reason under `--accept`. */
-	accepted: s.nullable(s.string()),
-	/** Whether the review stopped converging, so the maintainer picks what comes next. */
-	stalled: s.boolean,
-	stallReason: s.nullable(s.string()),
-	record: s.nullable(recordOutcome),
+/** What `--if-needed` prints when no round runs. */
+const coveredOutput = s.object({
+	covered: s.string(),
+	disposition: s.literal("done"),
+	recordError: s.literal(null),
 	next: s.string(),
 });
 
-/** What `--if-needed` prints when no round runs: why the head is covered, and the next step. */
-const coveredOutput = s.object({ covered: s.string(), next: s.string() });
-
-const reviewOutput = s.union(runOutput, coveredOutput, reviewersOutput);
+const reviewOutput = s.union(
+	s.object({
+		/** `done` or `respond` once GitHub attests the round, else `unrecorded`. */
+		disposition,
+		/** One per reviewer. */
+		rounds: s.array(round),
+		/** Every reviewer's findings across the branch's rounds. */
+		tallies: s.array(tally),
+		level: s.enum(SIZES),
+		skipped: s.array(skip),
+		/** The second reviewer the round skipped. */
+		unneeded: s.nullable(unneeded),
+		/** The branch's flagged decisions. */
+		decisions: s.array(flagged),
+		/** The `Ask first` gates the branch trips; null when a reviewer judged none. */
+		askFirst: s.nullable(s.array(s.enum(ASK_FIRST_GATES))),
+		/** The acceptance reason under `quest review accept`. */
+		accepted: s.nullable(s.string()),
+		/** Whether the review stopped converging, so the maintainer picks what comes next. */
+		stalled: s.boolean,
+		stallReason: s.nullable(s.string()),
+		/** Where the round was recorded, and any status GitHub lacks; null when `recordError` stopped it. */
+		record: s.nullable(recordOutcome),
+		/** Why recording failed, or null. */
+		recordError: s.nullable(s.string()),
+		next: s.string(),
+	}),
+	coveredOutput,
+);
 
 /** Register `quest models`. */
 export function registerModels(cli: Cli): void {
@@ -199,56 +213,241 @@ export function registerModels(cli: Cli): void {
 		});
 }
 
+/** What `quest review` and `quest review accept` take of a run. */
+interface RunOptions {
+	pr?: string;
+	base?: string;
+	branch?: string;
+	harness?: ReviewHarness;
+	model?: string;
+	effort?: string;
+	size?: Size;
+	responses?: string;
+	fresh?: boolean;
+	accept?: string;
+	json?: boolean;
+	ifNeeded?: boolean;
+}
+
+/** Queues the sessions a review starts, for a records flush. */
+function sessionQueue({ flushRecords, warn }: Cli) {
+	const started: Started[] = [];
+	return {
+		add: (session: Started) => void started.push(session),
+		/**
+		 * Queue them once the round's record names its PR, so a flush never reads one as ordinary work, nor credits a
+		 * stranger fork's PR on the same branch name. `flush` asks for one even with none to queue.
+		 */
+		send(record: Recorded | undefined, flush = false): void {
+			const recorded = record !== undefined && "url" in record ? record : undefined;
+			let any = flush;
+			for (const session of started.splice(0)) {
+				// Only the dashboard loses a session that is not queued, so it never fails the round.
+				try {
+					const queued = queue(
+						{ ...session, pull: recorded?.url ?? null, ...(recorded?.fork && { base: recorded.fork }) },
+						process.env,
+					);
+					for (const notice of queued.notices) warn(notice.replace(/^quest: /, ""));
+					any ||= queued.queued;
+				} catch (error) {
+					warn(`cannot queue this session's record: ${message(error)}`);
+				}
+			}
+			if (any) flushRecords();
+		},
+	};
+}
+
+/** Run `work` until it settles or a signal stops it and what it started, and leave its exit code. */
+function interruptible(cli: Cli, work: (signal: AbortSignal) => Promise<number>): void {
+	const cancel = interrupts();
+	cli.outcome.pending = work(cancel.signal)
+		.catch((error: unknown) => {
+			if (!cancel.signal.aborted) return cli.fail(error);
+			cli.warn(`review stopped by ${requested(cancel.signal)}`);
+			return cancelled(cancel.signal);
+		})
+		.finally(cancel.close);
+}
+
+/** Review or accept as `options` say, record it, and print the report. */
+async function runReview(cli: Cli, options: RunOptions, signal: AbortSignal): Promise<number> {
+	const { claimDependencies, out, postingDeps, print, printJson, readDeps, root, warn } = cli;
+	const deps = claimDependencies(signal);
+	const selected = options.pr === undefined ? undefined : await selectPull(root(), options.pr, options.base, deps);
+	const github = { ...deps, selected };
+	if (options.ifNeeded) {
+		const named = ({ repository, number }: { repository: string; number: number }) => {
+			const [owner, repo] = repository.split("/") as [string, string];
+			return { owner, repo, number };
+		};
+		const why = await covered(
+			root(),
+			options,
+			github,
+			async (pull) => (await pullRequestStatuses([named(pull)], await readDeps(named(pull), undefined, signal)))[0]!,
+			async (pull, reviewed) => failedSince(await deps.reader(named(pull)), named(pull), reviewed),
+			async (pull) => (await readSnapshots(await deps.reader(named(pull)), [named(pull)]))[0]!.body,
+			signal,
+		);
+		if (why !== null) {
+			const next = `next done: no round ran, since ${why}`;
+			if (options.json) printJson(coveredOutput, { covered: why, disposition: "done", recordError: null, next });
+			else print(next);
+			return 0;
+		}
+	}
+
+	// Decided once, before the round: a PR's own build never records its own review, whatever it finds.
+	const own = runsFromCheckout(root(), out.entry) || (selected !== undefined && runsFromHead(selected.head, out.entry));
+	const sessions = sessionQueue(cli);
+	let queuedReview = false;
+	let record: Recorded | undefined;
+	try {
+		return await review(
+			{ ...options, selected, root: root(), own, signal },
+			{
+				env: process.env,
+				transport: out.transport,
+				warn,
+				models: (dir, base, branch) => pullModels(dir, base, branch, github),
+				progress: (pull) => reviewedPull(pull, { env: process.env, fetch, warn }),
+				// Check where the review can be recorded before a reviewer spends a round.
+				posting: own ? undefined : (dir, base, branch, baseSha) => requirePosting(dir, base, branch, baseSha, github),
+				// Keep checkout-only runs possible without a forge login.
+				merged: own ? undefined : (pull) => pullMerged(pull, github),
+				// Only a named PR requires a forge lookup for a checkout's own build.
+				author: own && !selected ? undefined : (dir, base, branch) => reviewAuthor(dir, base, branch, github),
+				...(own && {
+					identify: (dir: string, base: string, branch: string) => pullOn(dir, base, branch, github).catch(() => null),
+				}),
+				queue: sessions.add,
+			},
+			async (reviewed, store) => {
+				// The rounds are saved either way, so their report prints before a failed record.
+				let recordError: string | null = null;
+				let recordCause: unknown;
+				try {
+					record = own
+						? { skipped: OWN_REVIEW }
+						: await commitReview(root(), reviewed, store, {
+								...github,
+								...postingDeps,
+								enqueue: (upload, hold) =>
+									queueReview(upload, hold, {
+										...postingDeps,
+										warn,
+										queued: () => {
+											queuedReview = true;
+										},
+									}),
+							});
+				} catch (error) {
+					recordCause = error;
+					recordError = message(error);
+				}
+				const { disposition, next } = conclusion(reviewed, record, recordError);
+				if (options.json)
+					printJson(reviewOutput, {
+						disposition,
+						rounds: reviewed.rounds,
+						tallies: reviewed.tallies,
+						level: reviewed.level,
+						skipped: reviewed.skipped,
+						unneeded: reviewed.unneeded ?? null,
+						decisions: reviewed.decisions ?? [],
+						askFirst: reviewed.askFirst ?? null,
+						accepted: reviewed.accepted ?? null,
+						stalled: reviewed.stallReason !== undefined,
+						stallReason: reviewed.stallReason ?? null,
+						record: record ?? null,
+						recordError,
+						next,
+					});
+				else {
+					for (const line of roundLines(reviewed)) print(line);
+					if (record !== undefined) print(recordLine(record));
+					print(next);
+				}
+				if (recordError !== null) {
+					const code = cli.fail(
+						new Error(`the round finished, but recording it failed: ${recordError}`, { cause: recordCause }),
+						"stdout has the finished round, which is saved but not recorded on the PR",
+					);
+					return signal.aborted ? cancelled(signal) : code;
+				}
+				if (disposition !== "unrecorded") return 0;
+				return signal.aborted ? cancelled(signal) : 1;
+			},
+		);
+	} finally {
+		sessions.send(record, queuedReview);
+	}
+}
+
+/** Where a round went, on one line. */
+function recordLine(record: Recorded): string {
+	if (!("url" in record)) return `record skipped: ${record.skipped}`;
+	const { url, status, post } = record;
+	const unset =
+		status === undefined
+			? ""
+			: "skipped" in status
+				? `; status skipped: ${status.skipped}`
+				: `; status refused: ${status.refused}`;
+	return `record ${url}${unset}${post === undefined ? "" : `; post skipped: ${post.skipped}`}`;
+}
+
+/** A reviewer given as `harness/model/effort`. */
+function seatArgument(value: string): ReviewModel {
+	const { harness: named, model, effort } = entryArgument(value);
+	const harness = REVIEW_HARNESSES.find((each) => each === named);
+	if (harness === undefined)
+		throw new InvalidArgumentError(`${named} never reviews; use ${REVIEW_HARNESSES.join(" or ")}`);
+	return { harness, model, effort: effortLevel(effort) };
+}
+
+/** Help for the exit codes a run and an acceptance share. */
+const RECORDED = "0 once GitHub attests the result, 1 when it does not, as `next stop` explains, or for other failures";
+
 /** Register `quest review`. */
 export function registerReview(cli: Cli): void {
-	const {
-		asJson,
-		claimDependencies,
-		fail,
-		flushRecords,
-		out,
-		postingDeps,
-		print,
-		printJson,
-		program,
-		readDeps,
-		root,
-		settle,
-		warn,
-	} = cli;
-	program
+	const { argv, print, printJson, program, root, warn } = cli;
+	// Its subcommands share flag names with it, so it reads its own only before theirs. Commander sorts names from flags
+	// at the root first, which must stop there too.
+	if (reviews(argv)) program.enablePositionalOptions();
+	const command = program
 		.command("review")
 		.summary("Have the models its size seats review the committed branch, read-only")
 		.description(
-			"Review the committed, pushed branch, or --pr, against its base, read-only, and set the result as " +
+			"Review the committed, pushed branch, or the open GitHub PR named without checking it out here, against its base, " +
+				"read-only, and set the result as " +
 				"the head's quest review commit status. An XS or S PR, one that changes only quests or Markdown but no agent instructions, " +
 				"or a drawn quarter of M PRs seats one reviewer. A larger one, a contributor's, " +
 				"or one that changes workflows, actions, or CODEOWNERS seats two of different families; " +
-				"`quest models <size> --role review` prints them. Run an installed quest: a PR's own build reviews " +
+				"`quest models <size> --role review` prints them, and `quest gate admit --probe` whether each can run here. " +
+				"Run an installed quest: a PR's own build reviews " +
 				"but records nothing.\n\n" +
 				"Round 1 reads the whole change. A later round takes --responses with your fix or refutation for " +
 				"each finding, then checks those and what changed, skipping the second reviewer while the " +
 				"diff touches no file it has not read, unless the PR is a contributor's or changes " +
-				"workflows, actions, or CODEOWNERS. High and medium findings hold the head; notes do not.\n\n" +
-				"--if-needed first asks whether a round is due. None is when a review with nothing open or flagged " +
-				"counts on the pushed head, or when a writer's PR that touches no workflow or action has since gained only " +
-				"documentation, or comments that leave its compiled code as it was.\n\n" +
-				"The last line names your next step:\n" +
+				"workflows, actions, or CODEOWNERS. High and medium findings hold the head; notes do not. " +
+				"--if-needed first asks whether a round is due. None is when a review with nothing open or flagged counts on the pushed head, or when a writer's PR has since gained only documentation or comments.\n\n" +
+				"Reviews of one branch or PR take turns, and a rerun reuses each round a stopped run finished on the same head.\n\n" +
+				"The last line names your next step, which --json gives as disposition:\n" +
 				"  next respond   Fix or refute the findings, then run again with --responses\n" +
-				"  next escalate  Rounds stopped converging: ask the maintainer before another\n" +
+				"  next escalate  Rounds stopped converging: ask the maintainer before another (respond, with stalled)\n" +
 				"  next done      The head passed\n" +
-				"  next stop      Nothing counts yet, for the reason given\n\n" +
-				"QUEST_USER_ASKED=1 before the command attests the user's pick to --accept the head's findings.\n\n" +
+				"  next stop      Nothing counts yet, for the reason given (unrecorded)\n\n" +
 				"A repository whose AGENTS.md names other reviewers passes --harness, --model, and --effort. A " +
 				"--harness run alone cannot pass a head that needs two reviewers.\n\n" +
-				"Exits 0 once the round finishes, whatever it found, 2 for invalid arguments or a checkout that " +
-				"cannot be reviewed, 3 when too few reviewers could run, naming each and why, and 1 for other " +
-				"failures, including a refused status.\n\n" +
+				`Exits ${RECORDED}, 2 for invalid arguments, and 3 when refused: by a checkout or PR that cannot be reviewed as it ` +
+				"stands, a provider's content policy, or too few reviewers able to run, naming each and why.\n\n" +
 				`${DOCS}/review.md`,
 		)
-		.addOption(
-			new Option("--pr <number|url>", "Review an open GitHub PR without checking it out here").conflicts(["branch"]),
-		)
+		.enablePositionalOptions()
+		.argument("[pr]", "GitHub PR URL or number to review without checking it out here (default: this branch)")
 		.option("--base <remote/branch>", "Base branch to review against (default: PR base or origin's default branch)")
 		.addOption(
 			new Option(
@@ -273,245 +472,84 @@ export function registerReview(cli: Cli): void {
 			new Option(
 				"--if-needed",
 				"Run no round when a review counts on the pushed head, or only trivial edits follow one",
-			).conflicts(["new", "responses", "accept"]),
+			).conflicts(["new", "responses"]),
 		)
 		.option(
 			"--branch <name>",
 			"Branch whose review session to continue, instead of the checked-out one or its upstream",
 		)
-		.option(
-			"--accept <reason>",
-			"Accept the head's open findings for the maintainer's reason, running no reviewer; needs QUEST_USER_ASKED=1",
-		)
-		.option(
-			"--reviewers",
-			"Print every reviewer a level seats and whether each harness can run here, running no reviewer",
-		)
 		.addOption(new JsonOption(reviewOutput, "Print one JSON object, whose fields `quest schema review` prints"))
-		.action(
-			(options: {
-				reviewers?: boolean;
-				pr?: string;
-				base?: string;
-				branch?: string;
-				harness?: ReviewHarness;
-				model?: string;
-				effort?: string;
-				size?: Size;
-				responses?: string;
-				new?: boolean;
-				ifNeeded?: boolean;
-				accept?: string;
-				json?: boolean;
-			}) => {
-				if (options.reviewers) {
-					const read = ["reviewers", "json"];
-					if (Object.entries(options).some(([name, value]) => value !== undefined && !read.includes(name)))
-						throw new UsageError("--reviewers runs no reviewer, so it takes only --json");
-					settle(readiness(process.env, out.transport), (harnesses) => {
-						const reviewers = reviewerEntries();
-						if (options.json) return printJson(reviewersOutput, { reviewers, harnesses });
-						for (const e of reviewers) print(`reviewer ${e.harness} ${e.model} ${e.effort}`);
-						for (const h of harnesses)
-							print(
-								`harness ${h.harness} ${h.state}${h.state === "ready" ? "" : ` ${h.error.replace(/\s+/g, " ").trim()}`}`,
-							);
-					});
-					return;
-				}
-				const accept = options.accept?.replace(/\s+/g, " ").trim();
-				if (accept === "") throw new UsageError("--accept needs the maintainer's reason");
-				// Accepting judges the rounds already run on the head, so it takes nothing that would run or reset one.
-				if (
-					accept !== undefined &&
-					(options.responses ?? options.harness ?? options.model ?? options.effort ?? options.new) !== undefined
-				)
-					throw new UsageError(
-						"--accept runs no reviewer, so it takes no --responses, --harness, --model, --effort, or --new",
-					);
-				const responses =
-					options.responses === undefined
-						? undefined
-						: readFileSync(options.responses === "-" ? 0 : options.responses, "utf8");
-				// Queued once the round's record names its sessions, so a flush never reads one as ordinary work.
-				const started: Started[] = [];
-				let queuedReview = false;
-				// Each carries the PR the round recorded on, so a flush never credits a stranger fork's PR on the same branch name.
-				const queueStarted = (pull: string | null, fork?: Fork): void => {
-					let any = queuedReview;
-					for (const session of started.splice(0)) {
-						// Only the dashboard loses a session that is not queued, so it never fails the round.
-						try {
-							const queued = queue({ ...session, pull, ...(fork && { base: fork }) }, process.env);
-							for (const notice of queued.notices) warn(notice.replace(/^quest: /, ""));
-							any ||= queued.queued;
-						} catch (error) {
-							warn(`cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`);
-						}
-					}
-					if (any) flushRecords();
-				};
-				const run = async () => {
-					const deps = claimDependencies();
-					const selected =
-						options.pr === undefined ? undefined : await selectPull(root(), options.pr, options.base, deps);
-					const github = { ...deps, selected };
-					if (options.ifNeeded) {
-						const named = ({ repository, number }: { repository: string; number: number }) => {
-							const [owner, repo] = repository.split("/") as [string, string];
-							return { owner, repo, number };
-						};
-						const why = await covered(
-							root(),
-							options,
-							github,
-							async (pull) => (await pullRequestStatuses([named(pull)], await readDeps(named(pull))))[0]!,
-							async (pull, reviewed) => failedSince(await deps.reader(named(pull)), named(pull), reviewed),
-							async (pull) => (await readSnapshots(await deps.reader(named(pull)), [named(pull)]))[0]!.body,
-						);
-						if (why !== null) return { covered: why };
-					}
-					// Decided once, before the round: a PR's own build never records its own review, whatever it finds.
-					const own =
-						runsFromCheckout(root(), out.entry) || (selected !== undefined && runsFromHead(selected.head, out.entry));
-					// Check where the review can be recorded before a reviewer spends a round.
-					const posting = own
-						? undefined
-						: (dir: string, base: string, branch: string, baseSha: string) =>
-								requirePosting(dir, base, branch, baseSha, github);
-					const reviewed = await review(
-						{
-							...options,
-							selected,
-							root: root(),
-							responses,
-							fresh: options.new,
-							accept,
-							own,
-						},
-						{
-							env: process.env,
-							transport: out.transport,
-							models: (dir, base, branch) => pullModels(dir, base, branch, github),
-							progress: (pull) => reviewedPull(pull, { env: process.env, fetch, warn }),
-							posting,
-							// Keep checkout-only runs possible without a forge login.
-							merged: own ? undefined : (pull) => pullMerged(pull, github),
-							// Only --pr requires a forge lookup for a checkout's own build.
-							author: own && !selected ? undefined : (dir, base, branch) => reviewAuthor(dir, base, branch, github),
-							...(own && {
-								identify: (dir: string, base: string, branch: string) =>
-									pullOn(dir, base, branch, github).catch(() => null),
-							}),
-							queue: (session) => started.push(session),
-						},
-					);
-					return { reviewed, own, github };
-				};
-				settle(
-					run().catch((error: unknown) => {
-						queueStarted(null);
-						throw error;
-					}),
-					async (ran) => {
-						if ("covered" in ran) {
-							const next = `next done: no round ran, since ${ran.covered}`;
-							if (options.json) printJson(coveredOutput, { covered: ran.covered!, next });
-							else print(next);
-							return 0;
-						}
-						const { reviewed, own, github } = ran;
-						const { rounds, tallies, skipped } = reviewed;
-						// The rounds are saved in their sessions either way, so their report prints before a failed record.
-						let record: Recorded | undefined;
-						let failure: unknown;
-						try {
-							record = own
-								? { skipped: OWN_REVIEW }
-								: await recordRounds(root(), reviewed, {
-										...github,
-										...postingDeps,
-										enqueue: (upload, hold) =>
-											queueReview(upload, hold, {
-												...postingDeps,
-												warn,
-												queued: () => {
-													queuedReview = true;
-												},
-											}),
-									});
-						} catch (error) {
-							failure = error;
-						}
-						queueStarted(
-							record !== undefined && "url" in record ? record.url : null,
-							record !== undefined && "url" in record ? record.fork : undefined,
-						);
-						const status = record !== undefined && "url" in record ? record.status : undefined;
-						// An acceptance counts only once GitHub attests the status.
-						const accepted = reviewed.accepted !== undefined;
-						const attested = failure === undefined && record !== undefined && "url" in record && !status;
-						const { stallReason } = reviewed;
-						const step = nextStep(rounds, {
-							decisions: reviewed.decisions?.length,
-							contributor: reviewed.body !== undefined,
-							stallReason,
-						});
-						const next = accepted
-							? attested
-								? "next done: the maintainer accepted the findings left open on this head"
-								: failure !== undefined
-									? "next stop: the acceptance was not recorded; fix what the error names, then accept again"
-									: "next stop: an acceptance counts only once a maintainer's token sets the quest review status on the pushed head"
-							: reviewed.partial && step.startsWith("next done")
-								? "next stop: run quest review without --harness to complete the level's seats"
-								: own && step.startsWith("next done")
-									? `next stop: nothing was recorded, so ${OWN_REVIEW}`
-									: step;
-						if (options.json)
-							printJson(runOutput, {
-								rounds,
-								tallies,
-								level: reviewed.level,
-								skipped,
-								unneeded: reviewed.unneeded ?? null,
-								decisions: reviewed.decisions ?? [],
-								askFirst: reviewed.askFirst ?? null,
-								accepted: reviewed.accepted ?? null,
-								stalled: stallReason !== undefined,
-								stallReason: stallReason ?? null,
-								record: record ?? null,
-								next,
-							});
-						else {
-							for (const line of roundLines(reviewed)) print(line);
-							if (record !== undefined)
-								print(
-									"url" in record
-										? `record ${record.url}${status === undefined ? "" : "skipped" in status ? `; status skipped: ${status.skipped}` : `; status refused: ${status.refused}`}${record.post === undefined ? "" : `; post skipped: ${record.post.skipped}`}`
-										: `record skipped: ${record.skipped}`,
-								);
-							print(next);
-						}
-						if (failure !== undefined)
-							return fail(
-								new Error(
-									`the round finished, but recording it failed: ${failure instanceof Error ? failure.message : String(failure)}`,
-									{ cause: failure },
-								),
-								"stdout has the finished round, which is saved but not recorded on the PR",
-							);
-						const refused = status !== undefined && "refused" in status ? status.refused : undefined;
-						if (refused === undefined && (!accepted || attested)) return 0;
-						// Plain output's record line already says so.
-						if (asJson())
-							fail(
-								new Error(refused === undefined ? next : `the review status was refused: ${refused}`),
-								"stdout has the finished round",
-							);
-						return 1;
-					},
+		.action((pr: string | undefined, { new: fresh, ...options }: Omit<RunOptions, "pr"> & { new?: boolean }) => {
+			if (pr !== undefined && options.branch !== undefined)
+				throw new UsageError("a named PR has its own review session, so it takes no --branch");
+			const responses =
+				options.responses === undefined
+					? undefined
+					: readFileSync(options.responses === "-" ? 0 : options.responses, "utf8");
+			interruptible(cli, (signal) => runReview(cli, { ...options, pr, fresh, responses }, signal));
+		});
+	/** Refuse `quest review`'s own options before a subcommand's name, which would otherwise be dropped. */
+	const alone = (name: string) => {
+		const given = command.options.filter((each) => command.getOptionValueSource(each.attributeName()) !== undefined);
+		if (given.length > 0)
+			throw new UsageError(`quest review ${name} takes no ${given.map((each) => each.long).join(", ")} before it`);
+	};
+	command
+		.command("accept")
+		.summary("Accept the head's open findings for the maintainer's reason, running no reviewer")
+		.description(
+			"Accept the findings the last round of the checked-out branch, or of the open GitHub PR named, left open, and set " +
+				"the head's quest review commit status to success. Only the user's own pick to accept them allows it, which " +
+				"--user-asked attests; a pick to merge is none.\n\n" +
+				`Exits ${RECORDED}, 2 for invalid arguments, and 3 when refused, as when no counting round reviewed this diff ` +
+				"or none of its findings is open.\n\n" +
+				`${DOCS}/review.md`,
+		)
+		.argument("[pr]", "GitHub PR URL or number (default: this branch's)")
+		.requiredOption("--reason <text>", "The maintainer's reason", nonEmpty)
+		.option("--user-asked", "Attest that the user picked accepting these findings")
+		.addOption(new JsonOption(reviewOutput, "Print one JSON object, whose fields `quest schema review accept` prints"))
+		.action((pr: string | undefined, options: { reason: string; userAsked?: boolean; json?: boolean }) => {
+			alone("accept");
+			const accept = options.reason.replace(/\s+/g, " ").trim();
+			if (accept === "") throw new UsageError("--reason needs the maintainer's reason");
+			if (!options.userAsked)
+				throw new UsageError(
+					"accepting findings needs the user's explicit pick; pass --user-asked only if they asked for it in their own words",
 				);
-			},
-		);
+			interruptible(cli, (signal) => runReview(cli, { pr, accept, json: options.json }, signal));
+		});
+	command
+		.command("range")
+		.summary("Have one reviewer audit a commit range, recording nothing on GitHub")
+		.description(
+			"Have one reviewer read what --head changes from its merge base with --base, under --base's instructions and " +
+				"REVIEW.md, in a private checkout. It fetches nothing, resumes and saves no review session, and sets no status, " +
+				"so its findings are for you alone.\n\n" +
+				"Exits 0 once the reviewer finishes, whatever it found, 2 for invalid arguments, 3 when refused or the reviewer " +
+				"cannot run, and 1 for other failures.\n\n" +
+				`${DOCS}/review.md`,
+		)
+		.requiredOption("--base <sha>", "Commit the change is read against", nonEmpty)
+		.requiredOption("--head <sha>", "Commit to audit", nonEmpty)
+		.requiredOption("--seat <harness/model/effort>", "The reviewer to run", seatArgument)
+		.addOption(new JsonOption(audit, "Print one JSON object, whose fields `quest schema review range` prints"))
+		.action((options: { base: string; head: string; seat: ReviewModel; json?: boolean }) => {
+			alone("range");
+			const { json, ...range } = options;
+			interruptible(cli, async (signal) => {
+				const sessions = sessionQueue(cli);
+				try {
+					const found = await auditRange(
+						{ ...range, root: root(), signal },
+						{ env: process.env, transport: cli.out.transport, queue: sessions.add, warn },
+					);
+					if (json) printJson(audit, found);
+					else for (const line of auditLines(found)) print(line);
+					return 0;
+				} finally {
+					sessions.send(undefined);
+				}
+			});
+		});
 }

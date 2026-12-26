@@ -13,8 +13,8 @@ level a run on the PR, or on a head it descends from, reviewed at, while a
 later PR that reuses the branch's name from the base, or any PR after one whose earlier PR merged, starts over, and the report's `level` line ends in
 `held` when that is why. It needs Git 2.41 or later, whose `--attr-source` keeps a head's
 `.gitattributes` from hiding its hunks from the diffs it writes for
-reviewers, and is a usage error
-before it, except when accepting the same head. `XS` and `S` seat one reviewer, and
+reviewers, and refuses
+an older one, except when accepting the same head. `XS` and `S` seat one reviewer, and
 `M` and up two of different families. A PR that changes only `quest/` or `*.md` files seats one
 at every size, at its level's effort, unless it touches agent or review instructions such as
 `AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, `CONTRIBUTING.md`, rules, or skills. A contributor's PR, and one that touches
@@ -38,10 +38,10 @@ is this PR hostile? Malicious code or dependencies, credential theft, prompt inj
 without the PR saying so is a high finding titled `Security pass:`. Anything else, however serious, is a normal finding, such as
 an honest bug, a proof gap, or an unrelated version bump. `securityPass` reports the pass `clear` or `failed`.
 A head has passed once every reviewer reported it `clear` on that exact head and body with none open, which its `quest review` status
-attests with the body's digest (`security clear`, or `security failed`, which `--accept` never clears). A review refuses before any
+attests with the body's digest (`security clear`, or `security failed`, which `quest review accept` never clears). A review refuses before any
 reviewer runs when the forge cannot say whether the author can push, or when the body is over 100,000 characters, which
 no reviewer reads whole, until the author or a maintainer shortens it; a PR's own build,
-which can review a checkout without forge access, still reads the PR under `--pr`.
+which can review a checkout without forge access, still reads a PR it is given.
 
 The `review-m-single-opus` A/B asks whether an `M` PR needs its second reviewer. A hash of the PR's
 repository and number draws a quarter of writers' `M` PRs, never a guarded or docs-only one, to seat Opus `high`
@@ -52,10 +52,10 @@ A model may review its own work, in a session of its own, so the writer's model
 is never skipped for that alone.
 
 A `quest` run from the source of the checkout it judges (`bun packages/cli/src/bin.ts`, or
-a build made there), or with `--pr` from another checkout containing that head, is that PR's own build, which never records its own review:
+a build made there), or given a PR whose head another checkout it was built from contains, is that PR's own build, which never records its own review:
 the round runs, but posts nothing and sets no `quest review`
-status, and prints `record skipped:` telling you to rerun with an installed
-`quest`. `quest merge` run that way refuses.
+status, prints `record skipped:` telling you to rerun with an installed
+`quest`, and exits 1. `quest merge` run that way refuses.
 
 Each reviewer reads the change alone and never sees the other's new findings, which
 all go to the writer. Two seats run side by side when no earlier finding is left to
@@ -67,15 +67,16 @@ either seat found, since the first settles the second's open findings too. The r
 line, `unneeded` in `--json`, and the posted run name the reviewer skipped. A new file in the diff brings the second
 seat back, and so does anything that starts it a new session, such as `--new`, changed
 base instructions, or a level that seats it at another model or effort. A guarded PR never skips a seat. The first
-reviewer to fail, such as on a usage limit, stops the other, and the round
-saves none.
+reviewer to fail, such as on a usage limit, stops the other, and nothing is recorded, but a reviewer
+that had already finished keeps its round: a rerun on the same head and body, with the same flags and
+responses, reuses it and runs only the rest. A moved head, or `--new`, runs both again.
 
 When a seat that must run has no reviewer, the run fails as an outage, exiting 3 with its error, and a rerun once the usage limit resets or the login is fixed reviews the head. Besides explicit declines,
 Quest recognizes failures reported by the CLI or provider before any finding
 is saved, including a CLI that is not
 installed, logged out, or has its login rejected, or sent to a gateway with no
 credential or one it cannot reach, or a model at its usage limit or provider
-rate limit. A turn whose rate limit lifts within seconds, such as a shared
+rate limit, or an HTTP 403 that names no content policy, as from a proxy or an account without the model. A turn whose rate limit lifts within seconds, such as a shared
 org's tokens-per-minute limit that Codex did not already retry, is retried in-process first, within a minute of the round's first such failure. Any
 reviewer failure but a policy refusal, once another model was passed over, is
 an outage too.
@@ -153,10 +154,15 @@ A logged-out error names the profile the CLI checked, `CLAUDE_CONFIG_DIR` or
 ```sh
 quest review                                  # round 1 against origin's default branch
 quest review --responses .tmp/responses.md    # round 2: the new head, with fixes and refutations
+quest review 42                               # an open PR, without checking it out here
 quest review --base origin/release --new      # a new session against another base
 quest review --size S --harness claude         # an S PR, with no record in its body, that only Claude reviews
 quest review --branch quest/m1/foo --responses .tmp/responses.md  # a detached checkout of that branch's head
+quest review accept 42 --reason "Out of scope." --user-asked      # the findings the user picked to accept
+quest review range --base v1.2.0 --head v1.3.0 --seat claude/claude-opus-5-6/high  # an audit that records nothing
 ```
+
+`quest review`, `quest review accept`, and `quest review range` each take only their own flags, after their name.
 
 Every turn reviews only the branch's own change, from the merge base of `HEAD`
 with the base's tip, so a branch behind its base draws no findings on code the
@@ -198,13 +204,13 @@ the author's fixes and refutations, required after a round with open findings.
 Each round with open findings prints `next respond`, and the writer fixes or
 refutes them. Once the review stalls it prints `next escalate` with the reason
 instead: the writer stops and asks the maintainer to change the approach, accept
-the findings, or drop the PR. A review stalls when a seat has had findings open for
+the findings, or drop the PR. Where GitHub does not attest the round, `next stop` gives the same reason and advice. A review stalls when a seat has had findings open for
 3 rounds in a row in its session, or when a finding is carried forward 2 rounds in a
 row. Only rounds finished since the newest PR comment, review, or inline comment by an account with
-write access, or the last `--accept`, count, so a maintainer's answer restarts the
+write access, or the last acceptance, count, so a maintainer's answer restarts the
 count, as does `--new`. A token without write access reads no comments, so on your own
-fork PR only `--new` restarts it. Nothing locks: the round still exits 0 with the usual failing status, and
-another round or `--accept` runs without a flag to unlock it. [`quest next`](pull-requests.md#plan-the-next-actions)
+fork PR only `--new` restarts it. Nothing locks: an attested round still exits 0 with the usual failing status, and
+another round or an acceptance runs without a flag to unlock it. [`quest next`](pull-requests.md#plan-the-next-actions)
 asks for the same PR as `review_stall`.
 
 With an ingest token, Quest keeps the highest level any host posted for the PR, so
@@ -222,7 +228,7 @@ A round drops this clone's findings that another host settled, and also settles 
 latest run on another host left open, posting each outcome to the round that raised
 it. When either changes the list, the round first stops and prints every open
 finding with its new number, and takes `--responses` only once it has. `--new` drops
-the other host's findings too, and `--accept` takes none of them.
+the other host's findings too, and `quest review accept` takes none of them.
 
 ### Claude Code's sandbox
 
@@ -285,9 +291,9 @@ or still open, with a one-sentence reason; a reply that skips or repeats one,
 or keeps more open than it reports, fails like any malformed reply. A first
 round's schema has no such list. A seat that settles findings gets
 `--responses`; one that settles none is never shown them. Each reviewer's state is kept per PR in the
-clone's common Git directory, so a checkout of the same PR continues its
-`--pr` rounds. A takeover replacement starts its own writer review. Before a PR opens, checkout reviews use the branch name.
-A direct `--pr` review never inherits a same-named local branch's state.
+clone's common Git directory, so a checkout of the same PR continues the
+rounds of a review that named it. A takeover replacement starts its own writer review. Before a PR opens, checkout reviews use the branch name.
+A review given its PR never inherits a same-named local branch's state.
 `--new` starts new review sessions, but continues each reviewer's tally of its findings
 on the branch, less those it drops unsettled, unless the saved state is one this
 quest cannot read.
@@ -332,7 +338,7 @@ precedence where they conflict.
 
 It prints the size and its source, base, and head; the `level`; a `not needed` line when the round skipped the second reviewer; then for each reviewer its
 harness, model, and effort, session, round,
-an `unchanged` line for a repeated round, or an `accepted` line for a round `--accept` repeats, a `usage` line per turn (input tokens, the part read from the prompt cache, and output),
+an `unchanged` line for a repeated round, or an `accepted` line for a round `quest review accept` repeats, a `usage` line per turn (input tokens, the part read from the prompt cache, and output),
 the score, a `recommendation` line when the reviewer would build it another way, the
 finding count, then each finding as its number, severity, `path:line`, and title over its
 indented body, then `notes` and each note as `- path:line title` over its body, then `earlier` with the last round's head and its findings, each
@@ -349,17 +355,18 @@ on later runs in this checkout, `--new` included. Another clone does not know
 them, so keep them in a writer PR's `## Review`, which `quest next` holds until a
 `Maintainer:` entry settles it. The maintainer settles each. Last
 come a `record` line and a `next` line. `--json` prints one object, whose
-fields `quest schema review` prints: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the
+fields `quest schema review` prints: `disposition`, `done`, `respond`, or `unrecorded` when GitHub does not attest the
+round, `recordError`, why recording failed or null, `rounds`, one per reviewer, `tallies`, every reviewer's findings across the
 branch's rounds, `level`, `skipped`, `unneeded`, the second reviewer the round skipped or null,
-`decisions`, the branch's flagged decisions, `accepted`, the acceptance reason under `--accept` or null, `stalled` and
-`stallReason`, whether and why the review stopped converging, `record`, and `next`.
+`decisions`, the branch's flagged decisions, `accepted`, the acceptance reason under `quest review accept` or null, `stalled` and
+`stallReason`, whether and why the review stopped converging, so a `respond` waits for the maintainer, `record`, where the round went or null, and `next`.
 
 Only GitHub validation is required for attestation. The records uploader
 checks the host's ingest token and `GET /ingest/repositories` before posting.
 A pass or acceptance with a decision hold tries to flush the choices and
 reviewer seats before returning. The upload also includes author access,
 and changes to agent rules and merge gates.
-Without `--pr`, `quest review` finds the open PR from the branch into the base,
+Given no PR, `quest review` finds the open PR from the branch into the base,
 among the upstream's PRs: the one from the repository the base's remote pushes
 to, else the only one from another repository whose pushed head the
 checked-out `HEAD` contains, as in a maintainer's checkout of a contributor's
@@ -386,7 +393,7 @@ reads the `Risk <tier>` descriptions an older `quest` set.
 The status targets the diff from the head's merge base with the PR's base. The land gate counts it only from
 someone who can push, and a failing one blocks `quest merge --land` as any
 failed check does. A token that cannot push sets none, printing `; status
-skipped: <why>` after the record's URL.
+skipped: <why>` after the record's URL, and the run exits 1.
 
 It queues the run for `quest records flush` and prints `record
 <url>`: the PR, its head, base branch, and merge base, its review level, the run's outcome as the status names it, the version of the `quest` that ran it as `rulesVersion`, and each reviewer's round
@@ -406,14 +413,28 @@ No retry writes a GitHub status. A fork's own PR records against the fork
 and uploads only when the destination serves it. Without a destination,
 the status alone records the run. Without an open PR, Quest prints
 `record skipped: <why>`. If the PR changes during review, recording fails.
-GitHub refusing the status prints `; status refused: <why>` and exits 1.
-The command exits 0 once the
-round finishes, whatever it found, 2 for invalid arguments or a checkout that
-cannot be reviewed, 3 when too few reviewers could run to fill the level's
-seats, each not installed, logged out, its login
-rejected, at its usage limit, a rate limit, or capacity, or unable to run on this host, or
-failing any other way but a policy refusal once another model was passed over,
-and 1 for other failures. A reviewer named with `--harness`, `--model`, or `--effort` that
+GitHub refusing the status prints `; status refused: <why>`.
+
+The rounds are saved before the first GitHub request and marked recorded after the last, so a run whose recording
+fails or is interrupted repeats a clean round without a reviewer when run again. Reviews of one branch or PR take turns, in
+every worktree of the clone: a later one says who it waits for. On `SIGINT`, `SIGTERM`, or `SIGHUP` the
+command stops its fetch or reviewers, removes its private checkout and refs, and exits 128 plus the signal's number. The next
+review in the clone removes what a killed one left.
+
+The command exits:
+
+- 0 once GitHub attests the round, whatever it found: `next done` or `next respond`
+- 1 when the round finished but GitHub does not attest it (`next stop`: no open PR, the PR's own build, a clean lone
+  `--harness` run, a status refused or skipped, or a failed recording), and for other failures, such as a reviewer that crashed twice
+- 2 for invalid arguments, which another command line fixes
+- 3 when refused, as by a dirty checkout, an oversized contributor's body, a provider's content policy, or an acceptance
+  whose conditions do not hold, and when too few reviewers could run to fill the level's
+  seats, each not installed, logged out, its login
+  rejected, forbidden the model (403), at its usage limit, a rate limit, or capacity, or unable to run on this host, or
+  failing any other way but a policy refusal once another model was passed over
+
+An error quotes the first and last lines of a failed CLI's stderr, with credentials removed.
+A CLI that ends without a result is retried once, then reported by its phase and how it ended. A reviewer named with `--harness`, `--model`, or `--effort` that
 cannot run prints its own error, such as
 `error: <harness> hit its usage limit; resets <time>`, where `<time>` is the
 reset as an ISO 8601 UTC timestamp, or `unknown` when the CLI named none,
@@ -436,11 +457,11 @@ Before checking out another contributor's PR, run an installed Quest from outsid
 any untrusted tree against a clean base checkout.
 
 ```sh
-quest --root /path/to/base review --pr 42
-quest --root /path/to/base review --pr https://github.com/owner/repo/pull/42
+quest --root /path/to/base review 42
+quest --root /path/to/base review https://github.com/owner/repo/pull/42
 ```
 
-`--pr` reviews any open GitHub PR in a private detached worktree. It leaves your
+Given a PR, `quest review` reads any open GitHub one in a private detached worktree. It leaves your
 branch, index and files alone, even with uncommitted changes. A number uses the
 upstream of `origin` or of the remote in `--base <remote>/<branch>`. The PR's
 base repository must have a matching fetch remote, and an explicit base must
@@ -454,15 +475,22 @@ PR from that SHA, copy flagged decisions and their reviewer seats into its
 line, and link it from the original. Leave the contributor's branch untouched.
 [`quest takeover`](pull-requests.md#take-over-a-contributors-pr) does all of it but the flagged decisions.
 
-`--pr` excludes `--branch`. With `--accept` it verifies the PR
+It takes no `--branch`. `quest review accept <pr>` verifies the PR
 and uses its saved rounds without creating a worktree.
 
-## List the reviewers a host can run
+[`quest gate admit --probe`](gate.md) says whether each reviewing CLI can run on a host, with no model call.
 
-`quest review --reviewers --json` prints every `{harness, model, effort}` a level
-seats, and for each harness whether it can run on this host, as a round checks
-before its first turn and with no model call: `ready`, or `missing`, `logged-out`,
-`unsupported`, `unavailable`, or `limited` (with `model` and `resets`) with its `error`.
+## Audit a commit range
+
+```sh
+quest review range --base <sha> --head <sha> --seat <harness/model/effort> [--json]
+```
+
+One reviewer reads what the head changes from its merge base with the base, under the base's instructions and
+`REVIEW.md`, in a private checkout. Both commits must already be in the clone, since nothing is fetched. No branch or
+PR holds its findings: it resumes and saves no session, sets no status, and queues only the session's usage. The report names the
+base, merge base, and head, then the reviewer's round, with no `record` or `next` line, and `quest schema review range` prints its
+`--json` fields. It exits 0 once the reviewer finishes, whatever it found.
 
 ## Protected paths
 
@@ -482,19 +510,22 @@ model changes starts a new review session.
 `--model` names the other's), which takes the first seat beside the level's other
 model, and the one reviewer `--harness` names runs alone.
 
-`--accept <reason>` records acceptance of the findings the
-head's last rounds left open, as when the maintainer sides with the author. It needs the `QUEST_USER_ASKED=1` prefix attesting that the user
-picked acceptance, and is a usage error without it. It
+## Accept open findings
+
+`quest review accept [pr] --reason <text> --user-asked` records acceptance of the findings the
+head's last rounds left open, as when the maintainer sides with the author. `--user-asked` attests that the user
+picked acceptance, and leaving it out is a usage error. A checkout's own acceptance is for the PR into origin's default branch, so
+name a PR into any other. It
 runs no reviewer: it repeats each reviewer's last round of
 the last reviewed diff against this base, sets the `quest review` status to
 `success` with `findings accepted`, and queues the rounds with each finding
-deferred for the given reason on every PR holding it. It is a usage error when no round
+deferred for the given reason on every PR holding it. It is refused when no round
 reviewed that diff, when a level that needs a second reviewer lacks its
 round, when a round not run alone under `--harness` ran at a lower level than
 the head needs, as after a resize or a lone `--harness` run that raised the
-level, which takes another review, or when there is no open finding. A lone `--harness` run cannot stand in for the level's first seat.
+level, which takes another review, or when there is no open finding. Rounds that ran at `--size` are held to that size. A lone `--harness` run cannot stand in for the level's first seat.
 
-After a base merge, `--accept` can attest the merged head directly. The
+After a base merge, `quest review accept` can attest the merged head directly. The
 rounds stay on the reviewed commit and the merged head records their reuse. The last
 rounds must meet the current review level, and each changed path must have
 the same mode and object ID on both sides of the diff as before. The base
@@ -505,6 +536,6 @@ PR body. If these checks fail, nothing is
 accepted. Review the same target again, passing `--responses <file>` for
 open findings.
 
-`--accept` takes no option that would run or reset a round. Its status goes
+Its status goes
 first, so a token that cannot push records nothing, printing `next stop` and
 exiting 1.

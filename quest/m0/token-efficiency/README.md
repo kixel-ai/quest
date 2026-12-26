@@ -8,5 +8,4 @@ Non-goals: duplicating the shipped prose cut and `trivial.ts` of [#2454](https:/
 
 ## Related
 
-- [Split quest review subcommands, fix exit codes, and decouple engine from recorder](/quest/m1/cli-redesign/review-subcommands-and-engine-split.md) - touches `commands/review.ts`, `review.ts`, and `report.ts`
 - [Model check](/quest/m1/model-check.md) - owns recurring model-ladder and subscription-multiplier refreshes

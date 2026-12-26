@@ -25,7 +25,3 @@ Implementation:
 ## Waiting
 
 - kixel-ai/quest: [PR #2564](https://github.com/kixel-ai/quest/pull/2564) deployed to kixel.quest with migration 0013 (verify `POST /ingest/pr-state` returns `replay` and accepts `diffDigest`/`rulesDigest` on `POST /ingest/reviews`)
-
-## Related
-
-- [Split quest review subcommands, fix exit codes, and decouple engine from recorder](/quest/m1/cli-redesign/review-subcommands-and-engine-split.md) - touches `review.ts` and `record.ts`

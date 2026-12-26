@@ -588,9 +588,9 @@ test("Claude's Bash hook names each routing call in place, denies one in sh -c, 
 		"echo quest review | cat",
 		"grep -n 'quest records route' README.md",
 		// A review never reads the session.
-		`${USER_ASKED} quest review --accept ok && echo ok`,
+		"quest review accept --reason ok --user-asked && echo ok",
 		"sh -c 'quest review --base origin/main'",
-		"quest review --reviewers --json | jq .harnesses",
+		"quest review 7 --json | jq .disposition",
 	])
 		expect(output(command)).toBe("");
 	// Standalone calls, with inline assignments, env, and redirects, are routed without granting permission.

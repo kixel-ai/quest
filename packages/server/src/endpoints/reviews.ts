@@ -85,7 +85,7 @@ export function reviews(
 			carried_from: carried?.from ?? null,
 		};
 		// Older senders omit `acceptedBy`; until they drain, advisor acceptances are the ones with a review order, even on replay.
-		// Explicit --accept sends no order, regardless of the maintainer's reason.
+		// An acceptance sends no order, regardless of the maintainer's reason.
 		const runAcceptedBy = r.acceptedBy ?? (r.status !== undefined && r.order !== undefined ? "advisor" : "maintainer");
 		rows.review_runs!.push({
 			...attempt,

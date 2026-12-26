@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { dirname, join } from "node:path";
 import { directProgram, programEnvironment, requireProgram, signalProcess, spawnPiped } from "../sys/program";
 import { privateDirectory } from "../sys/state-io";
-import { ReviewerUnavailableError, ReviewInputError } from "./errors";
+import { ReviewerUnavailableError, ReviewRefusal } from "./errors";
 import { agentDirectory, boundedLines, LINE_LIMIT, type ReviewHarness } from "./harness";
 import type { Reader } from "./harnesses/types";
 
@@ -20,7 +20,7 @@ export function workspace(files: Record<string, string>, env: NodeJS.ProcessEnv,
 				const message =
 					`the reviewer's workspace ${dir} lies in the repository at ${up}, whose agent configuration the ` +
 					"reviewer would load; set XDG_RUNTIME_DIR, or TMPDIR without it, to a directory outside any repository";
-				if (!harness) throw new ReviewInputError(message);
+				if (!harness) throw new ReviewRefusal(message);
 				throw new ReviewerUnavailableError(harness, "not supported", message);
 			}
 		for (const [path, content] of Object.entries(files)) {
@@ -34,8 +34,11 @@ export function workspace(files: Record<string, string>, env: NodeJS.ProcessEnv,
 	return dir;
 }
 
-/** The longest stderr tail kept for an error message. */
+/** The longest output tail kept for an error message. */
 const TAIL = 16 * 1024;
+
+/** The longest stderr start kept beside its tail, since a CLI often names its cause before a long trace. */
+const START = 4 * 1024;
 
 /** Where `harness`'s CLI is on PATH, else the error that it is not installed, which passes the round on. */
 export function installed(harness: string, env: NodeJS.ProcessEnv): string {
@@ -144,17 +147,24 @@ export async function run(
 		const lines = boundedLines(LINE_LIMIT, (line) => {
 			if (reader?.line(line) === "end") stop();
 		});
-		let stderr = "";
+		let start = "";
+		let tail = "";
+		let cut = false;
 		const finished = Promise.all([
 			child.exited,
 			decode(stdout, (chunk) => lines.data(chunk)).then(() => lines.end()),
 			decode(stderrReader, (chunk) => {
-				stderr = (stderr + chunk).slice(-TAIL);
+				const room = START - start.length;
+				start += chunk.slice(0, room);
+				const rest = tail + chunk.slice(room);
+				cut ||= rest.length > TAIL;
+				tail = rest.slice(-TAIL);
 			}),
 		]);
 		await Promise.race([finished, unstoppable]);
 		signal?.throwIfAborted();
 		// The code is null when a signal ended the CLI.
+		const stderr = cut ? `${start}\n…\n${tail}` : start + tail;
 		return { code: child.exitCode, signal: child.signalCode, stderr, forwarded };
 	} finally {
 		for (const [name, handler] of handlers) process.off(name, handler);

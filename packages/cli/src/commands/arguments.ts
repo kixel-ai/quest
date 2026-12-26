@@ -60,11 +60,34 @@ export function skipRoot(argv: string[], index: number) {
 	}
 }
 
+/** Whether `argv` runs `quest review` or one of its subcommands. */
+export const reviews = (argv: string[]) => argv[skipRoot(argv, 0)] === "review";
+
+/** `argv` with every `--root` before the command, where a program that reads its options only there finds it. */
+function rootFirst(argv: string[]): string[] {
+	const roots: string[] = [];
+	const rest: string[] = [];
+	for (let index = 0; index < argv.length; ) {
+		if (argv[index] === "--") {
+			rest.push(...argv.slice(index));
+			break;
+		}
+		const next = skipRoot(argv, index);
+		if (next === index) rest.push(argv[index++]!);
+		else {
+			roots.push(...argv.slice(index, next));
+			index = next;
+		}
+	}
+	return [...roots, ...rest];
+}
+
 /**
  * Stop option parsing before a gated executable, or the formatter's arguments after `fmt`, keeping their own flags
- * intact. Quest's global options still apply on either side of `gate`, and before `fmt`.
+ * intact. Quest's global options still apply on either side of `gate` and `review`, and before `fmt`.
  */
 export function argumentBoundary(argv: string[]): string[] {
+	if (reviews(argv)) return rootFirst(argv);
 	const index = skipRoot(argv, 0);
 	// Every argument after fmt is the formatter's, a --root included; Quest's own goes before fmt.
 	if (argv[index] === "fmt")

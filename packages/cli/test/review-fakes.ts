@@ -376,14 +376,9 @@ export async function questFrom(
 	return { code, stdout, stderr };
 }
 
-/** Run the CLI prefixed with `QUEST_USER_ASKED=1`, as the user's own pick attests an acceptance. */
-export async function asked(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-	const before = process.env.QUEST_USER_ASKED;
-	process.env.QUEST_USER_ASKED = "1";
-	try {
-		return await quest(...args);
-	} finally {
-		if (before === undefined) delete process.env.QUEST_USER_ASKED;
-		else process.env.QUEST_USER_ASKED = before;
-	}
-}
+/** The exit code of a run that finished but GitHub does not attest, as in a repository with no PR. */
+export const UNRECORDED = 1;
+
+/** Accept `repo`'s open findings, or those of the PR `args` names, on the user's own pick. */
+export const accept = (repo: string, reason: string, ...args: string[]) =>
+	quest("--root", repo, "review", "accept", ...args, "--reason", reason, "--user-asked");

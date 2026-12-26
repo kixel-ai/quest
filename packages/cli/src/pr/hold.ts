@@ -579,7 +579,7 @@ function refusal(snapshot: Snapshot, facts: Partial<LandFacts>, { code, detail }
 			const names = failed.map((check) => (check.url === null ? check.name : `${check.name} (${check.url})`));
 			// A commit status cannot be rerun: a failing review needs another round or the maintainer's acceptance.
 			const reviewed = failed.some(({ name }) => name === REVIEW_CONTEXT)
-				? "; a failing quest review needs another quest review round or the user's QUEST_USER_ASKED=1 quest review --accept"
+				? "; a failing quest review needs another quest review round or the user's own pick to run quest review accept"
 				: "";
 			return new Refusal(
 				`${head} failed ${names.length === 1 ? "a check" : "checks"}: ${names.sort().join(", ")}; fix the PR or rerun the check, then land it again${reviewed}`,

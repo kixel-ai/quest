@@ -148,7 +148,7 @@ const risk = s.object({
 	),
 });
 
-/** Who accepted a `findings accepted` run: the maintainer via `--accept` or the in-review advisor. */
+/** Who accepted a `findings accepted` run: the maintainer via `quest review accept` or the in-review advisor. */
 const ACCEPTED_BY = ["maintainer", "advisor"] as const;
 
 /** What every `quest review` run on a PR's head holds, whether its seats reviewed the head or it carries an earlier pass. */

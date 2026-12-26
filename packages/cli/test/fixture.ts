@@ -236,7 +236,10 @@ export function describedOutput(args: readonly string[], stdout: string): void {
 	if (!args.includes("--json") || stdout === "") return;
 	const command = args.slice(args[0] === "--root" ? 2 : 0);
 	const names = run("schema").stdout.trimEnd().split("\n");
-	const name = names.find((each) => each.split(" ").every((word, index) => word === command[index]));
+	// The longest name, as `review accept` is not `review`.
+	const name = names
+		.filter((each) => each.split(" ").every((word, index) => word === command[index]))
+		.sort((a, b) => b.length - a.length)[0];
 	if (name === undefined) throw new Error(`quest schema does not list ${command.join(" ")}`);
 	const schema = JSON.parse(run("schema", ...name.split(" ")).stdout);
 	for (const line of stdout.trimEnd().split("\n")) expect(jsonSchemaErrors(JSON.parse(line), schema)).toEqual([]);
