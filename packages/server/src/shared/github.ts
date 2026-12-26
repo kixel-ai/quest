@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -8,6 +7,7 @@ import { array, link, type ObjectValue, object, string } from "@kixel-ai/quest-g
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
 import { githubApp } from "@kixel-ai/quest-protocol/github-app";
 import { pool } from "./limits";
+import { type PoolInstallation, type ReadTokenApp, readTokenPool } from "./read-token-pool";
 import { id as githubId, type Identity, identity } from "./repositories";
 import { scratch } from "./scratch";
 
@@ -17,24 +17,6 @@ const run = promisify(execFile);
 const SCOPE = {
 	permissions: { contents: "read", pull_requests: "read" },
 } as const;
-
-/** Read-only permissions minted for CLI forge reads on one admitted repository. */
-const CLI_READ_SCOPE = {
-	permissions: {
-		actions: "read",
-		checks: "read",
-		contents: "read",
-		issues: "read",
-		pull_requests: "read",
-		statuses: "read",
-	},
-} as const;
-
-/** Server-side refresh margin so handed-out CLI read tokens always have at least ten minutes left. */
-const CLI_READ_MARGIN = 10 * 60_000;
-
-/** How long a read token that replaced a rejected one stands before another rejection may replace it. */
-const REJECTION_COOLDOWN = 30_000;
 
 /** The largest file, and total, {@link GitHub.fetchTree} takes: far over any quest tree written by hand. */
 const TREE_FILE_LIMIT = 1024 * 1024;
@@ -51,6 +33,8 @@ export interface PushCheck {
 	installation: number;
 	repository: number;
 	sender: number;
+	/** Lowercase `owner/repo` name so push checks can fail over across pooled read Apps if the primary is rate-limited. */
+	repositoryName?: string;
 	/** Private reads must confirm current access even after a recent upload. */
 	fresh?: boolean;
 	now: number;
@@ -80,8 +64,23 @@ function flights<K, T>() {
 }
 
 /** GitHub calls authenticated as the App or its installation, pinned to api.github.com. */
-export async function github(id: number, pem: string, sleep: (ms: number) => Promise<void> = Bun.sleep) {
+export async function github(
+	id: number,
+	pem: string,
+	sleep: (ms: number) => Promise<void> = Bun.sleep,
+	options: { readApps?: readonly { id: number; pem: string }[] } = {},
+) {
 	const client = await githubApp({ id, pem, userAgent: "quest-server" });
+	const extraReadApps: ReadTokenApp[] = await Promise.all(
+		(options.readApps ?? []).map(async (extra) => ({
+			id: extra.id,
+			client: await githubApp({ id: extra.id, pem: extra.pem, userAgent: "quest-server" }),
+		})),
+	);
+	const { readToken, installations: poolInstallations } = readTokenPool([
+		{ id, client, primary: true },
+		...extraReadApps,
+	]);
 	const request = (path: string, method: string, token: string, body?: object) =>
 		client.request(path, token, { method, body });
 	/** Send a request as the App itself, retrying a GET as {@link read} does. */
@@ -97,18 +96,32 @@ export async function github(id: number, pem: string, sleep: (ms: number) => Pro
 	 */
 	const token = (installation: number, fresh = false) =>
 		fresh ? client.token(installation, SCOPE, true) : cached(installation, () => client.token(installation, SCOPE));
-	/** Send a read, retrying a transient failure unless GitHub asks for a longer wait. */
-	async function read(path: string, credential: string, query?: object) {
+	async function readWithApp(app: PoolInstallation, path: string): Promise<Response> {
+		const credential =
+			app.appId === id ? await token(app.installationId) : await app.client.token(app.installationId, SCOPE);
+		const response = await readOn(app.client, path, credential);
+		if (response.status !== 401) return response;
+		await response.body?.cancel();
+		const freshToken =
+			app.appId === id
+				? await refreshed(app.installationId, () => token(app.installationId, true))
+				: await app.client.token(app.installationId, SCOPE, true);
+		return readOn(app.client, path, freshToken);
+	}
+	async function readOn(appClient: typeof client, path: string, credential: string, query?: object) {
 		for (const delay of RETRY_DELAYS) {
-			const response = await request(path, query ? "POST" : "GET", credential, query);
+			const response = await appClient.request(path, credential, { method: query ? "POST" : "GET", body: query });
 			if (response.status !== 429 && response.status < 500) return response;
+			if (response.status === 429 && response.headers.get("x-ratelimit-remaining") === "0") return response;
 			const wait = response.headers.get("retry-after");
 			if (wait !== null && !(Number(wait) * 1_000 <= delay)) return response;
 			await response.body?.cancel();
 			await sleep(delay);
 		}
-		return request(path, query ? "POST" : "GET", credential, query);
+		return appClient.request(path, credential, { method: query ? "POST" : "GET", body: query });
 	}
+	/** Send a read, retrying a transient failure unless GitHub asks for a longer wait. */
+	const read = (path: string, credential: string, query?: object) => readOn(client, path, credential, query);
 	/** {@link read} with the installation's cached token, replacing it once if GitHub no longer takes it. */
 	async function readAs(installation: number, path: string) {
 		const credential = await token(installation);
@@ -151,25 +164,61 @@ export async function github(id: number, pem: string, sleep: (ms: number) => Pro
 		if (known && known.at <= now && known.at > now - (known.allowed ? GRANT_TTL : DENIAL_TTL)) return known.allowed;
 		return checks(key, look);
 	}
-	async function login(installation: number, sender: number) {
-		const account = await getAs(installation, `/user/${githubId(sender)}`);
+	function coreRateLimit(app: PoolInstallation, response: Response): { primaryReset: number | null } | null {
+		if (response.status !== 403 && response.status !== 429) return null;
+		const remaining = response.headers.get("x-ratelimit-remaining");
+		const resetHeader = response.headers.get("x-ratelimit-reset");
+		if (remaining === "0" && resetHeader !== null && /^\d+$/.test(resetHeader))
+			return { primaryReset: Number(resetHeader) * 1000 - app.client.clockOffset() };
+		if (response.status === 429 || response.headers.has("retry-after")) return { primaryReset: null };
+		return null;
+	}
+	async function loginWith(app: PoolInstallation, sender: number) {
+		const response = await readWithApp(app, `/user/${githubId(sender)}`);
+		const limit = coreRateLimit(app, response);
+		if (limit !== null) {
+			await response.body?.cancel();
+			throw Object.assign(new Error(`GitHub GET /user/${githubId(sender)}: HTTP ${response.status}`), {
+				rateLimited: limit,
+			});
+		}
+		const account = await body(`/user/${githubId(sender)}`, response);
 		if (account.id !== sender || !account.login) throw new Error("GitHub did not confirm the uploader's ID");
 		return encodeURIComponent(string(account.login));
 	}
-	async function pushAccess({ installation, repository, sender, fresh }: PushCheck) {
-		// A login can change hands. Resolve the configured ID, then check it again on the grant.
-		const named = await (fresh
-			? login(installation, sender)
-			: logins(`${installation}:${sender}`, () => login(installation, sender)));
-		const { permission, user } = await getAs(
-			installation,
-			`/repositories/${repository}/collaborators/${named}/permission`,
-		);
-		if (user != null && object(user).id !== sender) throw new Error("GitHub returned another collaborator");
-		if (permission === "none" || permission === "read") return false;
-		if (user == null || (permission !== "write" && permission !== "maintain" && permission !== "admin"))
-			throw new Error("GitHub did not confirm a repository permission");
-		return true;
+	async function pushAccess({ installation, repository, repositoryName, sender, fresh, now }: PushCheck) {
+		const candidates = await poolInstallations(installation, repositoryName, now);
+		let lastError: unknown;
+		for (const candidate of candidates) {
+			try {
+				// A login can change hands. Resolve the configured ID, then check it again on the grant.
+				const named = await (fresh
+					? loginWith(candidate, sender)
+					: logins(`${candidate.appId}:${candidate.installationId}:${sender}`, () => loginWith(candidate, sender)));
+				const path = `/repositories/${repository}/collaborators/${named}/permission`;
+				const response = await readWithApp(candidate, path);
+				const limit = coreRateLimit(candidate, response);
+				if (limit !== null) {
+					await response.body?.cancel();
+					throw Object.assign(new Error(`GitHub GET ${path}: HTTP ${response.status}`), { rateLimited: limit });
+				}
+				const { permission, user } = await body(path, response);
+				if (user != null && object(user).id !== sender) throw new Error("GitHub returned another collaborator");
+				if (permission === "none" || permission === "read") return false;
+				if (user == null || (permission !== "write" && permission !== "maintain" && permission !== "admin"))
+					throw new Error("GitHub did not confirm a repository permission");
+				return true;
+			} catch (error) {
+				const limited = (error as { rateLimited?: { primaryReset: number | null } })?.rateLimited;
+				if (limited !== undefined) {
+					if (limited.primaryReset !== null) candidate.markExhausted(limited.primaryReset, now);
+					lastError = error;
+					continue;
+				}
+				throw error;
+			}
+		}
+		throw lastError ?? new Error(`no GitHub App installation covers repository ${repository}`);
 	}
 	/**
 	 * Every page of a list, each with when its response returned (epoch ms), read from `key` of an object page when
@@ -279,42 +328,6 @@ export async function github(id: number, pem: string, sleep: (ms: number) => Pro
 			`/repositories/${repository}/issues?state=open&per_page=100`,
 			await client.token(installation, { permissions: { issues: "read" } }, true),
 		);
-	// Cached per `(installation, repository)` so parallel CLI hosts share one single-repo read token until ten minutes before expiry.
-	const readTokens = new Map<
-		string,
-		{ token: string; expiresAt: string; expires: number /** When it replaced a rejected one. */; replaced?: number }
-	>();
-	const mints = flights<string, { token: string; expiresAt: string }>();
-	/**
-	 * `rejected` is the hex SHA-256 of a token GitHub no longer takes, which is replaced if it is the cached one, unless
-	 * that itself replaced a rejected one within {@link REJECTION_COOLDOWN}, so a caller cannot mint at will. The CLI
-	 * then uses its personal token.
-	 */
-	async function readToken(installation: number, repository: number, now = Date.now(), rejected?: string) {
-		const key = `${installation}:${repository}`;
-		const cached = readTokens.get(key);
-		const evicts =
-			cached !== undefined &&
-			rejected !== undefined &&
-			createHash("sha256").update(cached.token).digest("hex") === rejected;
-		if (
-			cached &&
-			cached.expires > now + CLI_READ_MARGIN &&
-			(!evicts || (cached.replaced !== undefined && now - cached.replaced < REJECTION_COOLDOWN))
-		)
-			return { token: cached.token, expiresAt: cached.expiresAt };
-		readTokens.delete(key);
-		for (const [k, entry] of readTokens) if (entry.expires <= now + CLI_READ_MARGIN) readTokens.delete(k);
-		return mints(key, async () => {
-			const minted = await client.mint(installation, { repositories: [repository], ...CLI_READ_SCOPE });
-			readTokens.set(key, {
-				...minted,
-				expires: Date.parse(minted.expiresAt),
-				replaced: evicts ? now : undefined,
-			});
-			return minted;
-		});
-	}
 	async function tagCommit(repository: number, tag: string, installation: number) {
 		const commit = await get(
 			`/repositories/${repository}/commits/${encodeURIComponent(`refs/tags/${tag}`)}`,

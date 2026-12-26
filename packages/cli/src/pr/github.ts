@@ -160,7 +160,10 @@ export function gitHubReadDependencies(
 	readToken: GitHubReadDependencies["readToken"],
 	warn: (message: string) => void,
 	quota: GitHubReadDependencies["quota"] = "fail",
-	options: Pick<GitHubReadDependencies, "isolation" | "cacheIdentity" | "credentialSource" | "invalidateToken"> = {},
+	options: Pick<
+		GitHubReadDependencies,
+		"isolation" | "cacheIdentity" | "credentialSource" | "invalidateToken" | "exhaustToken"
+	> = {},
 ): GitHubReadDependencies {
 	return {
 		isolation: new Map(),

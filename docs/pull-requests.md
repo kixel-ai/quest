@@ -253,16 +253,27 @@ nothing else. The server takes those in `QUEST_GITHUB_BROKER_TOKENS`,
 comma-separated `login:githubId@host[;repos=owner/repo,...]=<sha256>` entries.
 `repos` limits a token to the repositories it names. One outside
 them, one the App does not cover, and one the holder cannot push to all answer
-404, and quest reads it with the personal token.
+404, and quest reads it with the personal token. Setting `GITHUB_READ_APPS`
+(comma-separated `<appId>=<pemPath>` entries) pools additional read-only GitHub
+Apps alongside the primary App and round-robins across healthy installations
+covering each repository.
 
 When GitHub answers an App token with 401, Quest drops it from the cache and
 sends the read once more with a new one, telling the endpoint the old token's
-SHA-256 as `rejected`, or with the personal token when it gets none. A
-`QUEST_GITHUB_READ_TOKEN` that fails is not replaced. GitHub's 401, 403, and 404
-errors name the credential used, such as `(credential: broker_app_cached)`:
-`env:GH_TOKEN`, `env:GITHUB_TOKEN`, `gh_cli`, `direct_read_token`, or a
-`local_app` or `broker_app` token, `_cached` when read from disk and `_fresh`
-when this process obtained it.
+SHA-256 as `rejected`, or with the personal token when it gets none. When
+GitHub reports a spent primary REST (`core`) or GraphQL rate limit on a read
+token, Quest evicts it, reports its SHA-256 to the broker (`exhausted`) so the
+server confirms the limit via GitHub's zero-cost `/rate_limit` endpoint, cools
+down that App installation until GitHub's reset time, and returns a token from
+another healthy App (or answers 429 once all covering Apps are spent), and
+retries immediately — failing over to the personal token if no healthy App
+remains. Comma-separated entries in `QUEST_GITHUB_READ_TOKEN` rotate on primary
+rate limits in order without falling back to the personal token; a
+`QUEST_GITHUB_READ_TOKEN` that fails with 401 is not replaced.
+GitHub's 401, 403, and 404 errors name the credential used, such as
+`(credential: broker_app_cached)`: `env:GH_TOKEN`, `env:GITHUB_TOKEN`,
+`gh_cli`, `direct_read_token`, or a `local_app` or `broker_app` token,
+`_cached` when read from disk and `_fresh` when this process obtained it.
 
 A command that does not wait on GitHub fails at once when the hourly quota is
 spent, and on a secondary rate limit that asks for over 15 seconds or outlasts

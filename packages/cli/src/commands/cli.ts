@@ -142,48 +142,79 @@ export function createCli(argv: string[], out: Output) {
 	});
 	const scoped = (
 		repository: Repository,
-		initial: ReadCredential,
+		initial: ReadCredential | null,
 		quota: GitHubDependencies["quota"] = "fail",
 		signal?: AbortSignal,
 	): GitHubReadDependencies => {
-		let current: ReadCredential = initial;
+		let current: ReadCredential | null = initial;
 		let rejected: string | undefined;
+		const rejectedTokens = new Set<string>();
+		const exhaustedUntil = new Map<string, number>();
 		// A request may fail after a later one moved to another token, so each token keeps its source.
-		const sources = new Map([[initial.token, initial.source]]);
+		const sources = new Map<string, ReadCredential["source"]>(initial ? [[initial.token, initial.source]] : []);
+		const isUnavailable = (token: string): boolean => {
+			if (rejectedTokens.has(token)) return true;
+			const until = exhaustedUntil.get(token);
+			if (until === undefined) return false;
+			if (Date.now() < until) return true;
+			exhaustedUntil.delete(token);
+			return false;
+		};
 		const readToken = async () => {
 			const refreshed = await readTokens.resolve(repository);
-			if (refreshed !== null) {
+			if (refreshed !== null && !isUnavailable(refreshed.token)) {
 				if (refreshed.viewer !== undefined) knownViewer = refreshed.viewer;
 				current = refreshed;
 				sources.set(current.token, current.source);
 				return current.token;
 			}
-			// Keep an unexpired App token during a brief outage; once rejected or near expiry, use the personal token.
+			// Keep an unexpired App token during a brief outage; once rejected, exhausted, or near expiry, fall back.
 			if (
-				current.token !== rejected &&
+				current !== null &&
+				!isUnavailable(current.token) &&
 				(current.expiresAt === undefined || Date.now() < Date.parse(current.expiresAt) - 60_000)
 			)
 				return current.token;
-			return github(quota).token;
+			if (initial?.source === "direct_read_token") return (refreshed ?? current)!.token;
+			try {
+				const fallback = github(quota).token;
+				if (!isUnavailable(fallback)) return fallback;
+			} catch (error) {
+				// Preserve CredentialError on 401 rotation or when no App token exists yet; let a rate-limit error stand otherwise.
+				if (rejected !== undefined || current === null) throw error;
+			}
+			return current?.token ?? github(quota).token;
 		};
 		const invalidateToken = (token: string) => {
+			rejectedTokens.add(token);
 			// The personal token has no cached copy to evict.
 			if (!sources.has(token)) return;
 			rejected = token;
 			readTokens.invalidate(repository, token);
 		};
+		const exhaustToken = (token: string, info: { resource: string; resetAt: number | undefined }) => {
+			const now = Date.now();
+			const until =
+				info.resetAt !== undefined && Number.isFinite(info.resetAt) && info.resetAt > now
+					? Math.min(info.resetAt, now + 65 * 60_000)
+					: now + 60_000;
+			exhaustedUntil.set(token, Math.max(exhaustedUntil.get(token) ?? 0, until));
+			if (!sources.has(token)) return;
+			readTokens.exhaust(repository, token, info.resetAt);
+		};
 		return cancellable(
 			{
 				...gitHubReadDependencies(readToken, warn, quota, {
 					isolation,
-					cacheIdentity: initial.cacheIdentity,
+					cacheIdentity: initial?.cacheIdentity,
 					credentialSource: (token) => sources.get(token) ?? shared?.credentialSource,
-					// A token the user set explicitly fails by name rather than giving way to another.
-					...(initial.source !== "direct_read_token" && { invalidateToken }),
+					// A token the user set explicitly fails by name rather than giving way to another on 401.
+					...(initial?.source !== "direct_read_token" && { invalidateToken }),
+					exhaustToken,
 				}),
 				baseMergeReaches: mergesRead(readToken),
 				holdEnds: ends,
-				viewer: async () => initial.viewer ?? personalViewer(quota, signal),
+				viewer: async () => current?.viewer ?? personalViewer(quota, signal),
 			},
 			signal,
 		);
@@ -195,7 +226,11 @@ export function createCli(argv: string[], out: Output) {
 		signal?: AbortSignal,
 	): Promise<GitHubReadDependencies> => {
 		const credential = repository === undefined ? null : await readTokens.resolve(repository);
-		if (repository === undefined || credential === null) return reading(personal(quota, signal));
+		if (repository === undefined) return reading(personal(quota, signal));
+		if (credential === null) {
+			// A long wait started while the broker pool is temporarily rate-limited re-checks it once the backoff clears.
+			return quota === "wait" ? scoped(repository, null, quota, signal) : reading(personal(quota, signal));
+		}
 		if (credential.viewer !== undefined) knownViewer = credential.viewer;
 		return scoped(repository, credential, quota, signal);
 	};

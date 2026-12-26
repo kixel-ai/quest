@@ -750,6 +750,118 @@ describe("credentials", () => {
 		);
 	});
 
+	test("a spent primary REST or GraphQL rate limit rotates via exhaustToken before failing or waiting", async () => {
+		const now = Date.parse("2030-03-04T12:00:00Z");
+		const resetSeconds = Math.floor((now + 20 * 60_000) / 1000);
+		const seen: string[] = [];
+		const exhausted: { token: string; resource: string; resetAt: number | undefined }[] = [];
+		const pool = ["app1", "app2", "personal"];
+		let active = pool.shift()!;
+		const reader = new GitHubReader({
+			readToken: async () => active,
+			exhaustToken: (token, info) => {
+				exhausted.push({ token, ...info });
+				if (pool.length > 0) active = pool.shift()!;
+			},
+			quota: "fail",
+			now: () => now,
+			sleep: async () => {},
+			warn: () => {},
+			fetch: (async (input, init) => {
+				const bearer = new Headers(init?.headers).get("authorization")!.slice("Bearer ".length);
+				seen.push(bearer);
+				const path = new URL(String(input)).pathname;
+				if (path === "/graphql") {
+					if (bearer === "app1")
+						return json(
+							{ errors: [{ type: "RATE_LIMIT", code: "graphql_rate_limit", message: "API rate limit exceeded" }] },
+							200,
+							{
+								"x-ratelimit-remaining": "0",
+								"x-ratelimit-reset": String(resetSeconds),
+								"x-ratelimit-resource": "graphql",
+								date: new Date(now + 120_000).toUTCString(),
+							},
+						);
+					return json({ data: { ok: true } });
+				}
+				if (bearer === "app2")
+					return json({ message: "API rate limit exceeded" }, 403, {
+						"x-ratelimit-remaining": "0",
+						"x-ratelimit-reset": String(resetSeconds),
+						"x-ratelimit-resource": "core",
+						date: new Date(now + 120_000).toUTCString(),
+					});
+				return json({ ok: true });
+			}) as typeof fetch,
+		});
+
+		// GraphQL primary limit rotates app1 -> app2 without sleeping or failing, adjusting resetAt for +2m server skew.
+		expect(await reader.graphql("query { ok }", {})).toEqual({ ok: true });
+		// REST primary limit rotates app2 -> personal seamlessly.
+		expect(await (await reader.request(`${repo}/pulls/1`)).json()).toEqual({ ok: true });
+		expect(seen).toEqual(["app1", "app2", "app2", "personal"]);
+		expect(exhausted).toEqual([
+			{ token: "app1", resource: "graphql", resetAt: resetSeconds * 1000 - 120_000 },
+			{ token: "app2", resource: "core", resetAt: resetSeconds * 1000 - 120_000 },
+		]);
+	});
+
+	test("secondary rate limits do not exhaust a token, and an empty pool still fails with GitHubRateLimitError", async () => {
+		const now = Date.parse("2030-03-04T12:00:00Z");
+		const resetSeconds = Math.floor((now + 15 * 60_000) / 1000);
+		const exhausted: string[] = [];
+		const secondary = new GitHubReader({
+			readToken: async () => "app1",
+			exhaustToken: (token) => exhausted.push(token),
+			quota: "fail",
+			now: () => now,
+			sleep: async () => {},
+			warn: () => {},
+			fetch: (async () =>
+				json({ errors: [{ type: "RATE_LIMITED", message: "You have exceeded a secondary rate limit" }] }, 200, {
+					"retry-after": "60",
+				})) as typeof fetch,
+		});
+		await expect(secondary.graphql("query { ok }", {})).rejects.toBeInstanceOf(GitHubRateLimitError);
+		expect(exhausted).toEqual([]);
+
+		// Spending a small per-minute bucket like `search` does not exhaust the whole App installation.
+		const search = new GitHubReader({
+			readToken: async () => "app1",
+			exhaustToken: (token) => exhausted.push(token),
+			quota: "fail",
+			now: () => now,
+			sleep: async () => {},
+			warn: () => {},
+			fetch: (async () =>
+				json({ message: "API rate limit exceeded" }, 403, {
+					"x-ratelimit-remaining": "0",
+					"x-ratelimit-reset": String(resetSeconds),
+					"x-ratelimit-resource": "search",
+				})) as typeof fetch,
+		});
+		await expect(search.request("/search/issues?q=test")).rejects.toBeInstanceOf(GitHubRateLimitError);
+		expect(exhausted).toEqual([]);
+
+		const spent = new GitHubReader({
+			readToken: async () => "only",
+			exhaustToken: (token) => exhausted.push(token),
+			quota: "fail",
+			now: () => now,
+			sleep: async () => {},
+			warn: () => {},
+			fetch: (async () =>
+				json({ errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] }, 200, {
+					"x-ratelimit-remaining": "0",
+					"x-ratelimit-reset": String(resetSeconds),
+					"x-ratelimit-resource": "graphql",
+				})) as typeof fetch,
+		});
+		await expect(spent.graphql("query { ok }", {})).rejects.toBeInstanceOf(GitHubRateLimitError);
+		expect(exhausted).toEqual(["only"]);
+	});
+
 	test("access errors name the credential over REST and GraphQL, and others do not", async () => {
 		const run = async (reply: Response, graphql = false) => {
 			const { github } = fixture([]);

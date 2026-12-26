@@ -18,6 +18,8 @@
 //   with an OIDC token; unset, `/ingest/ci` takes ingest tokens alone
 // - CF_ACCESS_TEAM, CF_ACCESS_AUD: both or neither, the Access team name and application audience
 // - GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET: the existing GitHub App's credentials
+// - GITHUB_READ_APPS: optional comma-separated `<appId>=<pemPath>` entries for extra read-only GitHub Apps pooled
+//   into `/ingest/github-token` alongside the primary App; requires GITHUB_APP_ID
 // - QUEST_INTERNAL_OWNERS: comma-separated GitHub owners whose repositories the App admits, dropping others' deliveries
 //   (all four or none: unset, `/webhooks/github` answers 404 and no redelivery or repository sweep runs)
 // - QUEST_QUEUE_SENDER: comma-separated person@host entries allowed to confirm landings and post queue snapshots
@@ -30,6 +32,7 @@
 //   than product work; unset, it shows no such bucket
 // - HOST, PORT: where to listen (default 127.0.0.1:8080)
 
+import { readFileSync } from "node:fs";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { QUERY_PATH } from "@kixel-ai/quest-protocol/query";
 import { dashboard } from "../dashboards/server";
@@ -58,6 +61,7 @@ import { refEvents } from "./refs";
 import { type Connection, STATEMENT_TIMEOUT } from "./shared/clickhouse";
 import { github } from "./shared/github";
 import { limiter } from "./shared/limits";
+import { parseReadApps } from "./shared/read-token-pool";
 import { tracker } from "./shared/repositories";
 import { snapshot, syncTree } from "./shared/sync-tree";
 import { handleWebhook, WEBHOOK_LIMIT, type Webhook } from "./shared/webhook";
@@ -171,8 +175,19 @@ if (import.meta.main) {
 	const app = ["GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY", "GITHUB_WEBHOOK_SECRET", "QUEST_INTERNAL_OWNERS"];
 	const missing = app.filter((name) => !process.env[name]);
 	if (missing.length > 0 && missing.length < app.length) throw new Error(`${missing.join(", ")} not set`);
+	const extraReadAppsList = process.env.GITHUB_READ_APPS?.trim() ?? "";
+	if (missing.length > 0 && extraReadAppsList !== "") throw new Error("GITHUB_READ_APPS requires GITHUB_APP_ID");
 	const gh =
-		missing.length === 0 ? await github(Number(required("GITHUB_APP_ID")), required("GITHUB_APP_PRIVATE_KEY")) : null;
+		missing.length === 0
+			? await (async () => {
+					const appId = Number(required("GITHUB_APP_ID"));
+					const readApps = parseReadApps(extraReadAppsList, appId).map(({ id, pemPath }) => ({
+						id,
+						pem: readFileSync(pemPath, "utf8"),
+					}));
+					return github(appId, required("GITHUB_APP_PRIVATE_KEY"), undefined, { readApps });
+				})()
+			: null;
 	const internal = gh ? owners(required("QUEST_INTERNAL_OWNERS")) : [];
 	if (gh && internal.length === 0) throw new Error("QUEST_INTERNAL_OWNERS names no owner");
 	const repositories = gh

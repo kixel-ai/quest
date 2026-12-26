@@ -7,6 +7,7 @@ import type { Poster } from "./endpoint";
 import type { Claims } from "./oidc";
 import { type Connection, rows as query } from "./shared/clickhouse";
 import type { PushCheck } from "./shared/github";
+import type { ReadTokenOptions } from "./shared/read-token-pool";
 
 /** What the handler needs. */
 export interface IngestConfig {
@@ -24,6 +25,8 @@ export interface IngestConfig {
 		now?: number,
 		/** The hex SHA-256 of a token GitHub answered 401, to replace unless it was itself just minted for that reason. */
 		rejected?: string,
+		/** Optional repository name and rate-limit exhaustion feedback for multi-App rotation. */
+		options?: ReadTokenOptions,
 	) => Promise<{ token: string; expiresAt: string }>;
 	/** Digests authorized for task cache events only. */
 	taskCacheTokens?: Buffer[];
@@ -110,6 +113,7 @@ export async function writerAccess(
 	poster: Poster,
 	admitted: Admitted | undefined,
 	config: IngestConfig,
+	repositoryName?: string,
 ): Promise<Response | null> {
 	if (!admitted || poster.kind !== "token") return refuse(403, "writer access required");
 	if (!config.canPush) return refuse(503, "GitHub App unavailable");
@@ -117,6 +121,7 @@ export async function writerAccess(
 		const verified = await config.canPush({
 			installation: admitted.installation,
 			repository: admitted.repository_id,
+			...(repositoryName === undefined ? {} : { repositoryName }),
 			sender: poster.sender.githubId,
 			now: config.now(),
 			fresh: true,
