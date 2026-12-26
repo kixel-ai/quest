@@ -2,8 +2,17 @@
 // change, the setup steps they pull in, the order they run in, and where. Pure like the rest of the core, so a caller can
 // validate a manifest straight from a git tree.
 
+import {
+	HOST,
+	type Host,
+	type Platform,
+	TASK_ARCHES,
+	TASK_PLATFORMS,
+	TASK_TIERS,
+	type TaskArch,
+	type TaskTier,
+} from "@kixel-ai/quest-protocol/constants";
 import { TASK_VISIBILITIES, type TaskVisibility } from "@kixel-ai/quest-protocol/task-cache";
-import { HOST, type Host } from "./doc";
 import { InputError } from "./forge";
 import { matches, patternError } from "./paths";
 import { parseToml, TomlError } from "./toml";
@@ -11,20 +20,7 @@ import { parseToml, TomlError } from "./toml";
 /** The manifest's path from the repository root. */
 export const MANIFEST_FILE = "quest.toml";
 
-/** The CPU architectures a task targets. `armv7` is AArch32, which only some 64-bit Arm Linux hosts execute. */
-export const TASK_ARCHES = ["aarch64", "x86_64", "armv7"] as const;
-export type TaskArch = (typeof TASK_ARCHES)[number];
-
-/** Every operating system and architecture pair a task may target. */
-export const TASK_PLATFORMS = [
-	"linux/aarch64",
-	"linux/x86_64",
-	"linux/armv7",
-	"macos/aarch64",
-	"windows/x86_64",
-	"windows/aarch64",
-] as const;
-export type Platform = (typeof TASK_PLATFORMS)[number];
+export { type Platform, TASK_ARCHES, TASK_PLATFORMS, type TaskArch } from "@kixel-ai/quest-protocol/constants";
 
 /** The operating system and architecture `platform` names. */
 export const platformParts = (platform: Platform): [Host, TaskArch] => platform.split("/") as [Host, TaskArch];
@@ -63,8 +59,6 @@ export type WorkspaceKind = (typeof WORKSPACES)[number];
  * tier also runs every tier before it, except that weekly stands alone: a weekly run runs only weekly tests, and no
  * other tier's run includes them.
  */
-import { TASK_TIERS, type TaskTier } from "@kixel-ai/quest-protocol/constants";
-
 export { TASK_TIERS, type TaskTier } from "@kixel-ai/quest-protocol/constants";
 
 /**

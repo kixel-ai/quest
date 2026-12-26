@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { save } from "../sys/state-io";
 import { queryConfigured, queryTarget } from "./query";
-import { stateDirectory } from "./send";
+import { stateDirectory } from "./queue";
 
 interface RunawaySessionSignal {
 	count: number;

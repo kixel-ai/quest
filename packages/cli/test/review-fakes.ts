@@ -382,7 +382,7 @@ export async function questFrom(
 		transport: transport(),
 	};
 	const code = await main(args, out);
-	describedOutput(args, stdout);
+	await describedOutput(args, stdout);
 	return { code, stdout, stderr };
 }
 

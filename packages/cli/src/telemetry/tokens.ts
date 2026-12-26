@@ -1,12 +1,7 @@
 import { join } from "node:path";
 import { INGEST_REPOSITORIES } from "@kixel-ai/quest-protocol/ingest";
 import { configDirectory, httpsOrigin, readTarget, type Target } from "../sys/user-config";
-import { SERVER_URL } from "./query";
-
-/** The variable naming the visibility server, which ingest posts and `quest query` share. */
-export const INGEST_URL = SERVER_URL;
-/** The variable holding this host's static ingest bearer token. */
-export const INGEST_TOKEN = "QUEST_INGEST_TOKEN";
+import { INGEST_TOKEN, INGEST_URL } from "./variables";
 
 /** Where this host's ingest server and token live when the environment names neither. */
 export function ingestPath(env: NodeJS.ProcessEnv): string {

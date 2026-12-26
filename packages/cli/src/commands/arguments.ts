@@ -4,7 +4,6 @@ import { realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
 import { gateBoundary } from "@kixel-ai/quest-core/wrappers";
 import { InvalidArgumentError } from "commander";
-import { parseInstant } from "../telemetry/send";
 
 /**
  * An agent's effort: any level but `max`, which costs as much as a stronger
@@ -89,6 +88,23 @@ export function argumentBoundary(argv: string[]): string[] {
 	return [...argv.slice(0, command), "--", ...argv.slice(command)];
 }
 
+/**
+ * `text` as epoch ms when it is an ISO 8601 date and time with an explicit `Z` or offset on a real calendar day, else
+ * null: `Date.parse` alone takes a bare date as UTC midnight, a time without an offset as this host's, and rolls an
+ * impossible day such as February 30 into the next month.
+ */
+export function parseInstant(text: string): number | null {
+	const match =
+		/^(\d{4})-(\d\d)-(\d\d)T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/.exec(text);
+	if (!match) return null;
+	const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+	const date = new Date(0);
+	date.setUTCFullYear(year, month - 1, day);
+	if (date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+	const at = Date.parse(text);
+	return Number.isNaN(at) ? null : at;
+}
+
 /** An ISO 8601 instant with its time zone, as epoch milliseconds. */
 export function instant(value: string): number {
 	const at = parseInstant(value);
@@ -117,4 +133,14 @@ export function positiveInteger(name: string): (value: string) => number {
 		}
 		return count;
 	};
+}
+
+/** The hosts `--hosts` lists. */
+export function hostList(value: string): string[] {
+	const found = value.split(",").map((host) => host.trim());
+	// A leading dash would reach ssh as an option.
+	if (found.some((host) => !/^[^\s-]\S*$/.test(host)))
+		throw new InvalidArgumentError("give local or SSH destinations, separated by commas");
+	if (new Set(found).size !== found.length) throw new InvalidArgumentError("give each host once");
+	return found;
 }

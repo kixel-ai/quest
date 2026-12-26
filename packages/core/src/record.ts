@@ -1,7 +1,7 @@
-import { ARMS } from "@kixel-ai/quest-protocol/constants";
+import { ARMS, PASSED_REASONS } from "@kixel-ai/quest-protocol/constants";
 import { type Infer, parse, s } from "@kixel-ai/quest-protocol/schema";
 
-export { ARMS, type Arm } from "@kixel-ai/quest-protocol/constants";
+export { ARMS, type Arm, PASSED_REASONS, type PassedReason } from "@kixel-ai/quest-protocol/constants";
 
 import { breakage, breakageKey } from "./breakage";
 import { isCommandName } from "./command";
@@ -125,10 +125,6 @@ const routedModel = s.object({ harness: s.text, model: s.text, effort: s.text })
 
 /** One harness running one model at one effort, as `quest`'s ranked lists name an entry. */
 type RoutedModel = Infer<typeof routedModel>;
-
-/** Why `quest` passed over a ranked entry: its CLI is not installed, it is logged out, or it is at its usage limit. */
-export const PASSED_REASONS = ["missing", "logged-out", "limited"] as const;
-export type PassedReason = (typeof PASSED_REASONS)[number];
 
 const entryKey = (e: RoutedModel) => `${e.harness}\0${e.model}\0${e.effort}`;
 

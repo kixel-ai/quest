@@ -13,7 +13,7 @@ import { InputError } from "@kixel-ai/quest-core/forge";
 import { OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
 import { git } from "../sys/git";
 import { actionsToken, noTokenRequest, tokenRequest } from "../telemetry/actions-token";
-import { NIX_CACHE, rootManifest } from "./test";
+import { NIX_CACHE, rootManifest } from "./manifest";
 
 /** The bucket a push writes, as Kixel Quest names it. */
 export type Cache = "public-release" | "public-ci" | "private";

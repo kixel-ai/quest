@@ -9,9 +9,11 @@ import { InputError } from "@kixel-ai/quest-core/forge";
 import { MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
 import { git } from "../sys/git";
 import { requireProgram, which } from "../sys/program";
-import { miseEnvironment, miseProblem } from "./mise";
+import { nativeOs, rootManifest, workingTree } from "./manifest";
+import { miseEnvironment } from "./mise";
+import { miseProblem } from "./mise-problem";
 import { applyShellEnvironmentDelta, unshimmed } from "./task-cache";
-import { inDevShell, nativeOs, rootManifest, workingTree } from "./test";
+import { inDevShell } from "./test";
 
 /** Format the repository holding `root`, passing `args` on, and return the formatter's exit status. */
 export function fmt(root: string, args: string[], env: NodeJS.ProcessEnv): number {

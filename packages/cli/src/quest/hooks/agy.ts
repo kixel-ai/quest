@@ -4,7 +4,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { reachBranch } from "../../review/routing";
 import { git } from "../../sys/git";
-import { queue } from "../../telemetry/send";
+import { queue } from "../../telemetry/queue";
 import { broken, questRoot, reachedRoot } from "../rules";
 import { delegationDenied, HOOK_COMMAND, home, isObject, keepStart } from "./shared";
 import type { HookDependencies, HookEntry, Json } from "./types";

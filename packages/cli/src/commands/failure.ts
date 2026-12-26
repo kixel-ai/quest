@@ -1,7 +1,7 @@
 // What a failed command reports: its exit code, and with `--json` the one-line object on stderr that `quest schema
 // error` describes.
 
-import { InputError, Refusal } from "@kixel-ai/quest-core/forge";
+import { InputError, Refusal } from "@kixel-ai/quest-core/errors";
 import {
 	ChangedWhileReading,
 	type CredentialSource,
@@ -16,19 +16,8 @@ import { CredentialError } from "../pr/github";
 import { WaitTimeout } from "../pr/wait";
 import { ProviderRefusal, ReviewerUnavailableError, ReviewInputError, ReviewOutageError } from "../review/errors";
 import { GitError, unreachable } from "../sys/git";
-
-/** A failure the user caused rather than the command, reported as a usage error. */
-export class UsageError extends Error {}
-
-/** `quest check` rejects the tree a command reads. */
-export class InvalidTree extends Error {
-	constructor(
-		/** Each finding, as `quest check` prints it. */
-		readonly findings: readonly string[],
-	) {
-		super(`quest check rejects the quest tree:\n${findings.join("\n")}`);
-	}
-}
+import { UsageError } from "./cli";
+import { InvalidTree } from "./tree";
 
 /** What a failed `--json` command prints on stderr, as its last line. */
 export const errorOutput = s.object({

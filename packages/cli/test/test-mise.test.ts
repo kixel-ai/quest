@@ -5,8 +5,9 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { fmt } from "../src/ci/fmt";
-import { miseProblem } from "../src/ci/mise";
-import { manifestProblems, type RootFile, type TestOptions } from "../src/ci/test";
+import { manifestProblems } from "../src/ci/manifest";
+import { miseProblem } from "../src/ci/mise-problem";
+import type { RootFile, TestOptions } from "../src/ci/test";
 import { tempDir } from "./fixture";
 import { posix, quote, ran, repository, runIn, SH, write } from "./test-shared";
 

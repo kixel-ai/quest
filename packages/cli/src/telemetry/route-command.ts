@@ -1,12 +1,10 @@
-import { SIZES } from "@kixel-ai/quest-core/doc";
-import { EXCLUDED } from "@kixel-ai/quest-core/experiments";
-import { InputError } from "@kixel-ai/quest-core/forge";
-import { PASSED_REASONS, type Routing } from "@kixel-ai/quest-core/record";
+import { InputError } from "@kixel-ai/quest-core/errors";
+import type { Routing } from "@kixel-ai/quest-core/record";
+import { ARMS, EXCLUDED, PASSED_REASONS, SIZES } from "@kixel-ai/quest-protocol/constants";
 import { parse, s } from "@kixel-ai/quest-protocol/schema";
 import { Command, InvalidArgumentError, Option } from "commander";
 import { HARNESSES } from "../review/harness";
-import { ARM_NAMES, type Model, model } from "../review/models";
-import { SESSION_ROLES, type SessionRole, saveRole, saveRouting } from "../review/routing";
+import { type Model, model, SESSION_ROLES, type SessionRole } from "../review/roles";
 
 /** Options shared by the shell command and the trusted Codex hook. */
 export type RouteOptions = Partial<Routing["picked"]> & {
@@ -62,7 +60,7 @@ export function routeCommand(command = new Command("route")): Command {
 				SESSION_ROLES,
 			),
 		)
-		.addOption(new Option("--arm <arm>", "Writer A/B arm").choices(ARM_NAMES))
+		.addOption(new Option("--arm <arm>", "Writer A/B arm").choices(ARMS))
 		.option("--cohort <cohort>", "Writer A/B cohort")
 		.addOption(
 			new Option("--excluded <cohort>", "Writer A/B cohort this start stays out of on purpose").conflicts([
@@ -112,17 +110,6 @@ export function routeOptions(
 		},
 		role: role ?? null,
 	};
-}
-
-/** Keep what {@link routeOptions} read for the session, its routing first since only that can be refused. */
-export function saveRoute(
-	env: NodeJS.ProcessEnv,
-	harness: string,
-	session: string,
-	{ routing, role }: ReturnType<typeof routeOptions>,
-): void {
-	if (routing !== null) saveRouting(env, harness, session, routing);
-	if (role !== null) saveRole(env, harness, session, role);
 }
 
 /** The standalone command a delegated session records `entry` with; each `passed` entry was ranked above it. */

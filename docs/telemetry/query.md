@@ -1,0 +1,49 @@
+# Querying telemetry
+
+`quest query "<SQL>"` runs one read-only SQL statement on the visibility
+server's ClickHouse, at the origin `QUEST_INGEST_URL` names (it has no
+default), with the read-only token in `QUEST_QUERY_TOKEN`. With
+`QUEST_QUERY_TOKEN` unset, it reads both the origin and the token from
+`$XDG_CONFIG_HOME/quest/query.json` (`{"url": "https://...", "token": "..."}`,
+owner-only as `ingest.json` is) instead, whatever ingest variables are set, so
+the read-only token stays apart from the unattended senders'. It prints the result
+as TSV with a header row, JSON lines (`--format json`), or a Markdown table
+(`--format markdown`). Pass `-` to read the SQL from stdin. `quest query
+--schema` prints every table and view with its columns and descriptions, views
+first.
+
+```sh
+$ quest query "SELECT number, title, total_cost FROM v_pr_cost WHERE repository = 'kixel-ai/quest' ORDER BY total_cost DESC LIMIT 5"
+$ quest query --schema --format markdown
+$ quest query "SELECT * FROM v_review_scores"
+```
+
+The curated views join and deduplicate the raw tables: `v_quests` (each
+repository's latest quest tree), `v_claims` (each quest's live claim),
+`v_milestones` and `v_burndown`, `v_open_prs` (these three and `v_quests` leave out
+archived repositories), `v_landed` (PRs merged on
+GitHub or landed by the trusted merge queue, with the head the queue tested),
+`v_pr_review_coverage` (which landed head a passing review names),
+`v_pr_cost` (spend by role plus the spend of later `## Caused by` fixes),
+`v_pr_benchmark` (tokens, observed CPU, measured, idle, and unknown time, and risk
+for the current PR head), `v_pr_review_rounds` (individual reviewer rounds),
+`v_review_scores` (weekly scores by seat, model and effort with distinct mature PRs
+and 7-day escapes per score), `v_model_cells` (cost, review rounds, first-round findings, and 7-day
+escaped-bug rate by size, role, model, and effort), `v_escaped_bugs`,
+`v_host_health`, `v_sessions` (each session once: a resumed Claude Code session keeps
+its latest snapshot, with the routing, experiments, and PRs of the earlier ones, whose
+IDs and roles it lists in `snapshots` and `roles`), `v_pr_writers` (the one harness,
+model, and effort that wrote most of each PR), `v_pr_rounds` (each PR's gating rounds and
+first-round findings), `v_priced_sessions` (sessions with whether
+their price is complete), `v_sized_sessions` (priced sessions with their routed
+size, else their quest's size when they started, else their only PR's size),
+and `v_session_pulls`. The dashboard's Models & Spend tab
+reads one row per PR from `ui_writer_pulls` (the writer that ran, its A/B
+assignments, lifetime cost with later fixes, and mature 7- and
+28-day escapes), `ui_reviewer_pulls` (each reviewer seat's cost, finding
+outcomes, unique catches, and missed escapes), and `ui_pr_coverage` (each
+landed PR's sessions by host). A query may read the raw
+tables too, which read deduplicated as well. Queries run as a read-only
+ClickHouse user limited to 10 seconds, 1 GB of memory, and 100,000 result rows.
+
+The server seeds each repository the App newly admits in the background, one at a time after every admission sweep (at startup, hourly, and on membership deliveries): the default branch's quest tree and root `flake.lock` pins, latest stable release, open issues, open PRs (including auto-merge and native queue membership), and upstream claim refs that did not land. A failed seed is logged and retried on the next sweep until it completes. Repositories with no branches still seed their issues, and the dashboard leaves the import count unknown until the seed completes. Enable Checks, Commit statuses, Contents, Issues and Pull requests read permissions and issue, pull request, review and release events on the App first. Seeded repositories are never seeded again automatically, including ones withdrawn or suspended and then readmitted: run `kixel-quest-sync-tree <owner/repo>` on the visibility server, with its GitHub App and ClickHouse environment, to reseed one.

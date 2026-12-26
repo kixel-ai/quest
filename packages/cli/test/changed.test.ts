@@ -156,11 +156,11 @@ test.if(posix)("a gh that fails, hangs, or is missing leaves the base offline's"
 	expect(online(dir, { PATH: tempDir() })).toEqual({ base: "origin/trunk", warnings: [] });
 });
 
-test("the command prints changed paths, its base, or the merge base", () => {
+test("the command prints changed paths, its base, or the merge base", async () => {
 	const dir = repository(["main"], { "old.txt": "moved\n", "gone.txt": "gone", ".gitignore": "ignored\n" });
 	const root = git(dir, ["rev-parse", "HEAD"]);
 	const quest = (...args: string[]) => run("--root", dir, "changed", "--offline", ...args);
-	expect(quest()).toEqual({
+	expect(await quest()).toEqual({
 		code: 0,
 		stdout: "",
 		stderr: `quest: base origin/main (${root.slice(0, 12)}), 0 changed paths\n`,
@@ -173,49 +173,51 @@ test("the command prints changed paths, its base, or the merge base", () => {
 
 	const since = ["gone.txt", "new.txt", "old.txt", "sub/a b é.txt"];
 	const paths = ["committed.txt", ...since];
-	expect(quest().stdout).toBe(paths.map((path) => `${path}\n`).join(""));
-	expect(quest("-z").stdout).toBe(paths.map((path) => `${path}\0`).join(""));
+	expect((await quest()).stdout).toBe(paths.map((path) => `${path}\n`).join(""));
+	expect((await quest("-z")).stdout).toBe(paths.map((path) => `${path}\0`).join(""));
 	// From a subdirectory too, still relative to the root.
-	expect(run("--root", join(dir, "sub"), "changed", "--offline", "--null").stdout).toBe(quest("-z").stdout);
+	expect((await run("--root", join(dir, "sub"), "changed", "--offline", "--null")).stdout).toBe(
+		(await quest("-z")).stdout,
+	);
 
-	expect(quest("--base")).toEqual({ code: 0, stdout: "origin/main\n", stderr: "" });
-	expect(quest("--base", "nowhere").stdout).toBe("nowhere\n");
-	expect(quest("--merge-base")).toEqual({ code: 0, stdout: `${root}\n`, stderr: "" });
-	expect(quest("--merge-base", "HEAD").stdout).toBe(`${second}\n`);
+	expect(await quest("--base")).toEqual({ code: 0, stdout: "origin/main\n", stderr: "" });
+	expect((await quest("--base", "nowhere")).stdout).toBe("nowhere\n");
+	expect(await quest("--merge-base")).toEqual({ code: 0, stdout: `${root}\n`, stderr: "" });
+	expect((await quest("--merge-base", "HEAD")).stdout).toBe(`${second}\n`);
 	for (const pair of [
 		["--base", "--merge-base"],
 		["--base", "-z"],
 		["--merge-base", "-z"],
 	])
-		expect(quest(...pair).code).toBe(2);
+		expect((await quest(...pair)).code).toBe(2);
 });
 
-test("the command falls back to quest.toml's merge branch, and reads it only then", () => {
+test("the command falls back to quest.toml's merge branch, and reads it only then", async () => {
 	const dir = repository(["main", "trunk"], { "quest.toml": '[repo]\nmerge = "trunk"\n' });
 	const base = (...args: string[]) => run("--root", dir, "changed", "--offline", "--base", ...args);
-	expect(base().stdout).toBe("origin/trunk\n");
+	expect((await base()).stdout).toBe("origin/trunk\n");
 	write(dir, { "quest.toml": "[repo\n" });
-	expect(base().code).toBe(1);
-	expect(base("origin/main").stdout).toBe("origin/main\n");
+	expect((await base()).code).toBe(1);
+	expect((await base("origin/main")).stdout).toBe("origin/main\n");
 	rmSync(join(dir, "quest.toml"));
-	expect(base().stdout).toBe("origin/main\n");
+	expect((await base()).stdout).toBe("origin/main\n");
 });
 
-test.if(posix)("the command looks up the PR unless --offline", () => {
+test.if(posix)("the command looks up the PR unless --offline", async () => {
 	const dir = repository();
 	const gh = ghFinding({ topic: [own("parent")] });
 	stubEnv("PATH", gh.PATH);
-	expect(run("--root", dir, "changed", "--base").stdout).toBe("origin/parent\n");
-	expect(run("--root", dir, "changed", "--base", "--offline").stdout).toBe("origin/main\n");
+	expect((await run("--root", dir, "changed", "--base")).stdout).toBe("origin/parent\n");
+	expect((await run("--root", dir, "changed", "--base", "--offline")).stdout).toBe("origin/main\n");
 	expect(gh.log()).toHaveLength(1);
 });
 
-test("a base sharing no history, or that does not exist, fails", () => {
+test("a base sharing no history, or that does not exist, fails", async () => {
 	const dir = repository();
 	git(dir, ["switch", "-q", "--orphan", "unrelated"]);
 	commit(dir, { other: "1" });
 	for (const args of [[], ["--merge-base"], ["nowhere"]]) {
-		const { code, stdout, stderr } = run("--root", dir, "changed", "--offline", ...args);
+		const { code, stdout, stderr } = await run("--root", dir, "changed", "--offline", ...args);
 		expect({ code, stdout }).toEqual({ code: 1, stdout: "" });
 		expect(stderr).toContain("cannot find the merge base of ");
 	}

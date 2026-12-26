@@ -7,6 +7,8 @@ export const storedSize = (value: unknown): unknown => (value === "XXS" ? "XS" :
 /** A writer A/B arm: A runs the size's own first writer, B the alternative. */
 export const ARMS = ["A", "B"] as const;
 export type Arm = (typeof ARMS)[number];
+/** The assignment a session records for an experiment it was kept out of on purpose, which no arm may be named. */
+export const EXCLUDED = "excluded";
 /** A reviewing seat's role: the rung's pick, the shadow one effort away that gates nothing, or a multi-seat rung's second or third. */
 export const SEATS = ["pick", "shadow", "second", "third"] as const;
 export type SeatRole = (typeof SEATS)[number];
@@ -29,8 +31,32 @@ export const ASK_FIRST = {
 export type AskFirst = keyof typeof ASK_FIRST;
 /** {@link ASK_FIRST}'s gates, in the order a status names them. */
 export const ASK_FIRST_GATES = Object.keys(ASK_FIRST) as AskFirst[];
+/** The CPU architectures a task targets. `armv7` is AArch32, which only some 64-bit Arm Linux hosts execute. */
+export const TASK_ARCHES = ["aarch64", "x86_64", "armv7"] as const;
+export type TaskArch = (typeof TASK_ARCHES)[number];
+
+/** Every operating system and architecture pair a task may target. */
+export const TASK_PLATFORMS = [
+	"linux/aarch64",
+	"linux/x86_64",
+	"linux/armv7",
+	"macos/aarch64",
+	"windows/x86_64",
+	"windows/aarch64",
+] as const;
+export type Platform = (typeof TASK_PLATFORMS)[number];
+
 /** Task execution tiers in ascending order. */
 export const TASK_TIERS = ["pr", "gate", "nightly", "release-gate", "weekly"] as const;
 export type TaskTier = (typeof TASK_TIERS)[number];
 /** Maximum command name length. */
 export const COMMAND_LIMIT = 200;
+/** Who or what found a breakage, cheapest first: a person or customer finding it costs more than a check. */
+export const FINDERS = ["check", "reviewer", "queue", "canary", "person", "customer"] as const;
+export type Finder = (typeof FINDERS)[number];
+/** The operating systems a `## Hosts` item may name. */
+export const HOST = ["linux", "macos", "windows"] as const;
+export type Host = (typeof HOST)[number];
+/** Why `quest` passed over a ranked entry: its CLI is not installed, it is logged out, or it is at its usage limit. */
+export const PASSED_REASONS = ["missing", "logged-out", "limited"] as const;
+export type PassedReason = (typeof PASSED_REASONS)[number];

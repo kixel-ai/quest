@@ -20,16 +20,9 @@ import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 import { waitFor } from "@kixel-ai/quest-test-support/stubs";
 import { resolveBase } from "../src/ci/changed";
 import { gate } from "../src/ci/gate";
+import { manifestProblems, nativeOs } from "../src/ci/manifest";
 import { nixSystem } from "../src/ci/task-cache";
-import {
-	manifestProblems,
-	nativeArch,
-	nativeOs,
-	test as questTest,
-	type TestOptions,
-	targetPlatforms,
-	testOutput,
-} from "../src/ci/test";
+import { nativeArch, test as questTest, type TestOptions, targetPlatforms, testOutput } from "../src/ci/test";
 import { main } from "../src/main";
 import { hostLogsPass } from "../src/telemetry/host-logs";
 import { reportProblem } from "../src/telemetry/reports";

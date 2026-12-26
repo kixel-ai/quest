@@ -6,8 +6,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { fmt } from "../src/ci/fmt";
+import { nativeOs } from "../src/ci/manifest";
 import { nixSystem } from "../src/ci/task-cache";
-import { nativeOs } from "../src/ci/test";
 import { argumentBoundary } from "../src/commands/arguments";
 import { initRepository, tempDir } from "./fixture";
 

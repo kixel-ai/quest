@@ -682,7 +682,7 @@ describe("readTokenResolver", () => {
 				throw new Error(`unexpected ${url.href}`);
 			});
 			const cli = createCli([], { stdout: () => {}, stderr: () => {} });
-			const deps = await cli.readDeps(repo, "wait");
+			const deps = await (await cli.forge()).readDeps(repo, "wait");
 			const getToken = deps.readToken as () => Promise<string>;
 			// Initially broker is 429 -> uses personal token.
 			expect(await getToken()).toBe("personal");

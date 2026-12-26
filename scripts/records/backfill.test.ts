@@ -6,7 +6,8 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, write
 import { join } from "node:path";
 import { parseUpload, type RecordUpload, type SessionRecord } from "@kixel-ai/quest-core/record";
 import { withPassLock } from "../../packages/cli/src/telemetry/flush";
-import { flushRequest, type Pending, type SendDependencies } from "../../packages/cli/src/telemetry/send";
+import { flushRequest, type Pending } from "../../packages/cli/src/telemetry/queue";
+import type { SendDependencies } from "../../packages/cli/src/telemetry/send";
 import type { Session } from "../../packages/cli/src/telemetry/sessions";
 import { tempDir } from "../../packages/cli/test/fixture";
 import { parseBackfill } from "./backfill";

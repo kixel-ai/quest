@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { save } from "../sys/state-io";
 import { latest, precedes, RELEASES } from "../sys/upgrade";
 import { version } from "../sys/version";
-import { stateDirectory } from "./send";
+import { stateDirectory } from "./queue";
 
 const TIMEOUT = 5_000;
 const COMPARE = "https://api.github.com/repos/kixel-ai/quest/compare";

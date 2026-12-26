@@ -600,7 +600,7 @@ test("malformed and wrong-PR cursors fail without requests", async () => {
 	expect(recased.calls).toEqual([]);
 });
 
-test("PR URL parsing and timeout usage fail before authentication", () => {
+test("PR URL parsing and timeout usage fail before authentication", async () => {
 	expect(parsePull("https://github.com/example/project/pull/123")).toEqual({
 		owner: "example",
 		repo: "project",
@@ -610,7 +610,7 @@ test("PR URL parsing and timeout usage fail before authentication", () => {
 	const output = { stdout: () => {}, stderr: () => {} };
 	for (const args of [["pr", "1"], ["land", "1"], ["decisions"]])
 		for (const timeout of ["0", "-1", "NaN", "Infinity", "2147484", "10x", "0.1ms"])
-			expect(main(["wait", ...args, "--timeout", timeout], output)).toBe(2);
+			expect(await main(["wait", ...args, "--timeout", timeout], output)).toBe(2);
 });
 
 test("a bare PR number outside a checkout says to pass the URL instead", async () => {

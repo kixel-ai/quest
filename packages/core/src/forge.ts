@@ -16,11 +16,7 @@ export interface PullRequest extends Repository {
 	number: number;
 }
 
-/** A bad argument, such as a malformed PR or wait point, reported as a usage error. */
-export class InputError extends Error {}
-
-/** GitHub or a claim refused the request, such as someone else holding the PR; distinct from a failure. */
-export class Refusal extends Error {}
+export { InputError, Refusal } from "./errors";
 
 const check = s.object({
 	name: s.string(),

@@ -1,0 +1,63 @@
+import { readFileSync } from "node:fs";
+import { Option } from "commander";
+import { nonEmpty } from "./arguments";
+import { type Cli, DOCS } from "./cli";
+
+/** Register `quest admit`. */
+export function registerAdmit(cli: Cli): void {
+	const { outputs, printJson, program, settle, warn } = cli;
+	outputs.set("admit --probe", async () => (await import("../ci/probe")).hostProbeOutput);
+	outputs.set("admit --rank", async () => (await import("../pr/fleet")).fleet);
+	program
+		.command("admit")
+		.summary("Wait for room on this host to dispatch one subagent")
+		.description(
+			"Wait for CPU pressure to ease, a free gate slot and memory for one more agent, then claim " +
+				"that room for 5 minutes, about as long as an agent takes to start its first build. Each success " +
+				"admits one dispatch. Waits without a deadline, naming on stderr what holds it.\n\n" +
+				"--probe claims nothing and always exits 0 with a JSON snapshot of the host's platform, capacity, " +
+				"provider quota, and reviewer readiness, whose ready and reason say whether an agent fits.\n\n" +
+				"--rank reads {hosts, work} as JSON and prints {ranked, excluded} as quest next --hosts does. " +
+				"Use --probe for each host and a dispatch from quest next --json for work.\n\n" +
+				"Exits 0 once admitted, 3 when --try finds the host busy, 2 for invalid arguments, 128 plus the " +
+				"signal's number once cancelled, and 1 for other failures.\n\n" +
+				`${DOCS}/gate.md#admit-agents`,
+		)
+		.option("--try", "Exit 3 when busy instead of waiting")
+		.addOption(new Option("--probe", "Print host capacity as JSON without claiming room").conflicts("try"))
+		.addOption(
+			new Option("--rank <file>", "Rank hosts for one dispatch from this JSON (- for stdin)")
+				.argParser(nonEmpty)
+				.conflicts(["try", "probe"]),
+		)
+		.action(async (options: { try?: boolean; probe?: boolean; rank?: string }) => {
+			const { admission, processAdmission } = await import("../ci/admission");
+			const { hostProbe, hostProbeOutput } = await import("../ci/probe");
+			const { fleet, rankWork } = await import("../pr/fleet");
+			const { cancelled, interrupts } = await import("../sys/interrupt");
+
+			if (options.rank !== undefined) {
+				printJson(fleet, rankWork(readFileSync(options.rank === "-" ? 0 : options.rank, "utf8")));
+				return;
+			}
+			if (options.probe) {
+				settle(hostProbe(process.env), (probe) => printJson(hostProbeOutput, probe));
+				return;
+			}
+			const deps = processAdmission(process.env, warn);
+			const cancel = interrupts();
+			settle(
+				admission
+					.admit(deps, cancel.signal, { tryOnly: options.try })
+					.then(
+						(admitted) => (admitted ? 0 : 3),
+						(error: unknown) => {
+							if (cancel.signal.aborted) return cancelled(cancel.signal);
+							throw error;
+						},
+					)
+					.finally(cancel.close),
+				(code) => code,
+			);
+		});
+}

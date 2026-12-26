@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 import { parse } from "@kixel-ai/quest-core/doc";
 import { render } from "@kixel-ai/quest-core/merge";
 import { check } from "@kixel-ai/quest-core/rules";
-import { BinaryFile, DRIVER, type ResolveOptions, resolveFile } from "../src/quest/resolve";
+import { DRIVER } from "../src/quest/driver";
+import { BinaryFile, type ResolveOptions, resolveFile } from "../src/quest/resolve";
 import { heal, init, uninstall } from "../src/quest/setup";
 import { run, tempDir } from "./fixture";
 
@@ -127,7 +128,7 @@ describe("resolve", () => {
 		expect(render(chunks, 7, false)).toBe("a\n<<<<<<< ours\nb\n=======\nd\n>>>>>>> theirs\ne\n");
 	});
 
-	test("reports a binary file as a conflict, keeping ours", () => {
+	test("reports a binary file as a conflict, keeping ours", async () => {
 		for (const [base, ours, theirs] of [
 			["a\0\n", "a\n", "b\n"],
 			["a\n", "a\0b\n", "c\n"],
@@ -139,14 +140,14 @@ describe("resolve", () => {
 			writeFileSync(b, base!);
 			writeFileSync(t, theirs!);
 			expect(() => resolveFile(o, b, t)).toThrow(BinaryFile);
-			const result = run("--root", dir, "resolve", o, b, t);
+			const result = await run("--root", dir, "resolve", o, b, t);
 			expect(result.code).toBe(1);
 			expect(result.stderr).toContain("cannot merge binary file");
 			expect(readFileSync(o, "utf8")).toBe(ours!);
 		}
 	});
 
-	test("refuses a non-UTF-8 file, for the driver to hand to git", () => {
+	test("refuses a non-UTF-8 file, for the driver to hand to git", async () => {
 		const dir = tempDir();
 		const [o, b, t] = ["ours", "base", "theirs"].map((name) => join(dir, name));
 		writeFileSync(o, Buffer.from([0x61, 0xff, 0x0a]));
@@ -155,7 +156,7 @@ describe("resolve", () => {
 		expect(() => resolveFile(o, b, t)).toThrow("not UTF-8");
 		expect(readFileSync(o)).toEqual(Buffer.from([0x61, 0xff, 0x0a]));
 		// Exit 1 would tell the driver conflicts remain; only a higher status falls back to git.
-		const result = run("--root", dir, "resolve", o, b, t);
+		const result = await run("--root", dir, "resolve", o, b, t);
 		expect(result.code).toBe(2);
 		expect(result.stderr).toContain("not UTF-8");
 	});

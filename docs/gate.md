@@ -208,7 +208,7 @@ Missing, unreadable, malformed, stale (`updatedAt` older than 30 minutes), or
 expired (`resetsAt` in the past) snapshots are treated as unknown and omitted.
 
 `quest admit --rank <file>`, or `-` for stdin, ranks probes you gathered as
-[`quest next --hosts`](pull-requests.md#choose-a-host) does, for a dispatch that
+[`quest next --hosts`](pull-requests/next.md#choose-a-host) does, for a dispatch that
 command did not list. It reads this JSON and prints that `fleet`:
 
 ```json

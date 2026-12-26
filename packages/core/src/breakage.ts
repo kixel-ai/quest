@@ -2,13 +2,11 @@
 // later PR naming the culprit under `## Caused by`, or from an incident a deploy or alert reports. Reverts and red
 // default-branch runs are left to the store, which reads them from the forge itself.
 
+import { FINDERS, SIZES } from "@kixel-ai/quest-protocol/constants";
 import { type Infer, parse, s } from "@kixel-ai/quest-protocol/schema";
-import { SIZES } from "./doc";
 import { SEVERITIES, TIERS } from "./reviews";
 
-/** Who or what found a breakage, cheapest first: a person or customer finding it costs more than a check. */
-export const FINDERS = ["check", "reviewer", "queue", "canary", "person", "customer"] as const;
-export type Finder = (typeof FINDERS)[number];
+export { FINDERS, type Finder } from "@kixel-ai/quest-protocol/constants";
 
 const seat = s.object({ harness: s.text, model: s.text, effort: s.text });
 

@@ -1,8 +1,8 @@
 // Codex's hooks.
 
-import { reachBranch } from "../../review/routing";
+import { reachBranch, saveRoute } from "../../review/routing";
 import { git } from "../../sys/git";
-import { type RouteOptions, routeCommand, routeOptions, saveRoute } from "../../telemetry/route-command";
+import { type RouteOptions, routeCommand, routeOptions } from "../../telemetry/route-command";
 import { questRoot } from "../rules";
 import { CONTEXT_LIMIT, SESSION } from "./shared";
 import type { HookEntry, HookInput } from "./types";

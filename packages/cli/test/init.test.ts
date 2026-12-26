@@ -507,27 +507,27 @@ test("stub check adds nothing in a repository that does not use Quest", () => {
 	expect(hook({ hook_event_name: "SessionStart", cwd: dir })).toBe("");
 });
 
-test("quest check reports stubs from a relative root", () => {
+test("quest check reports stubs from a relative root", async () => {
 	const dir = tempDir();
 	mkdirSync(join(dir, ".git"));
 	write(dir, "AGENTS.md", `${REFERENCE_LINE}\n`);
 	write(dir, "quest/README.md", "# Quests\n\n## Goal\n\nx\n");
 	const checked = (...args: string[]) => run("--root", relative(process.cwd(), dir), "check", ...args);
-	const missing = checked();
+	const missing = await checked();
 	expect(missing.code).toBe(1);
 	expect(missing.stderr).toContain("is missing");
-	const skipped = checked("--no-stubs");
+	const skipped = await checked("--no-stubs");
 	expect(skipped.code).toBe(0);
 	expect(skipped.stderr).toBe("");
 	init(dir);
-	expect(checked().code).toBe(0);
+	expect((await checked()).code).toBe(0);
 
 	// Losing the reference silences every hook and session record, so the check says so, unless a line still names it. An uninstalled repository, with no stubs, passes.
 	write(dir, "AGENTS.md", "Load `quest context` first.\n");
-	expect(checked().code).toBe(0);
+	expect((await checked()).code).toBe(0);
 	write(dir, "AGENTS.md", "Follow the rules in quest/README.md.\n");
-	const lost = checked();
+	const lost = await checked();
 	expect(lost.code).toBe(1);
 	expect(lost.stderr).toContain("so Quest's hooks and session records skip this repository");
-	expect(checked("--no-stubs").code).toBe(0);
+	expect((await checked("--no-stubs")).code).toBe(0);
 });
