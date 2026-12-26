@@ -30,12 +30,16 @@ export function redactPaths(text: string): string {
 
 export const SGR = /\x1b\[([0-9;]*)m/g;
 
-/** Match quoted values, escaped JSON, debug wrappers and bare values. Mask a token list through end of line. */
-const VALUE = String.raw`(?:Some\([ \t]*)?(?:\[(?=[ \t]*["'])[^\n]*|\\"(?:(?!\\")[^\n])*|"(?:[^"\\\n]|\\.)*"?|'[^'\n]*'?|[^\s"']+)`;
+// Keep simple quoted and bare values local. For a list or a prefixed quote (debug wrappers, byte strings,
+// nested assignments), mask the rest of the line to avoid guessing where the secret ends.
+const VALUE = String.raw`(?:\[(?=[ \t]*["'])[^\n]*|\\"(?:(?!\\")[^\n])*|"(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|[^\s"']+(?:[ \t]*["'][^\n]*)?)`;
 // Scan each hyphenated identifier once for a sensitive name, including scoped suffixes like SIGNING_KEY_PRIVATE.
 // A separate lookahead keeps repeated keywords in a long identifier from rescanning all possible suffixes.
-const FIELD = String.raw`(?=[\w-]*(?:token|password|passwd|pwd|passphrase|secret|[_-]key|(?:api|access|private|signing)key|access[_-]?signature|x-amz-(?:credential|signature))s?(?:[_-]|(?![\w-])))[\w-]+`;
-const ASSIGNED = new RegExp(String.raw`((?<![\w-])${FIELD}(?:\\?["'])?[ \t]*(?::=|=>|==|[:=])[ \t]*)${VALUE}`, "gi");
+const FIELD = String.raw`(?=[\w-]*(?:token|password|passwd|pwd|passphrase|secret|[_-]key|(?:api|access|private|secret|signing)key|access[_-]?signature|x-amz-(?:credential|signature))s?(?:[_-]|(?![\w-])))[\w-]+`;
+const ASSIGNED = new RegExp(
+	String.raw`((?<![\w-])${FIELD}(?:\\?["'])?[ \t]*(?::=|=>|==|:(?!:)|=)[ \t]*)${VALUE}`,
+	"gi",
+);
 // Only a flag's value may follow a bare space: prose such as "unexpected token '}'" explains a failure.
 const FLAG = new RegExp(String.raw`((?<![\w-])--?${FIELD}(?:\\?["'][ \t]*,[ \t]*|(?:\\?["'])?[ \t]+))${VALUE}`, "gi");
 
@@ -74,7 +78,7 @@ export function redactCiText(input: string, color: boolean): string {
 			redactCredentials(plain)
 				.replace(/(:\/\/)[^\s/@]+@/g, "$1")
 				.replace(
-					/(?:AKIA|ASIA)[0-9A-Z]{16}|(?:bws_|cfat_|cfut_|cf_)[\w-]+(?:[=:][^\s]+)?|0\.[\da-f-]{36}\.[\w-]+:[\w+/=-]+|(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+/gi,
+					/(?:AKIA|ASIA)[0-9A-Z]{16}|(?:bws_|cfat_|cfut_|cf_)[\w-]+(?:[=:][^\s]+)?|0\.[\da-f-]{36}\.[\w-]+:[\w+/=-]+|(?:(?<![\w-])|(?<=\\[nrt])|(?<=%[\da-f]{2}))eyJ[\w-]+\.[\w-]+\.[\w-]+/gi,
 					"[redacted]",
 				),
 		),
