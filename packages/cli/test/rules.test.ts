@@ -297,6 +297,18 @@ test("a global install is pointed at Nix only where the checkout's root has a fl
 	expect(GLOBAL_INSTALL.other).not.toMatch(/dev shell|nix shell|flake/);
 });
 
+test("a global install follows the checkout after a cd, including a nested shell", () => {
+	const flake = repository("a").dir;
+	const other = repository("a").dir;
+	writeFileSync(join(flake, "flake.nix"), "");
+	const install = "npm install -g typescript";
+	const check = (start: string, command: string) => brokenIn({ tool: "Bash", input: { command } }, start);
+	for (const command of [`cd '${other}' && ${install}`, `cd '${other}' && sh -c '${install}'`])
+		expect(check(flake, command)).toEqual([askable(GLOBAL_INSTALL.other)]);
+	for (const command of [`cd '${flake}' && ${install}`, `cd '${flake}' && sh -c '${install}'`])
+		expect(check(other, command)).toEqual([askable(GLOBAL_INSTALL.flake)]);
+});
+
 test.each([
 	"apt list --installed",
 	"apt-get update",
