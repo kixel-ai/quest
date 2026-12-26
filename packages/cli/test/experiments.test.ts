@@ -94,25 +94,12 @@ test("registry partitions each byte exactly once and every writer arm resolves t
 	expect(Object.keys(WRITER_MODELS).sort()).toEqual(WRITER_EXPERIMENTS.map((e) => e.id).sort());
 });
 
-test("the writer pilot runs a quarter of S to XL code quests one Opus effort lower", () => {
-	const lower = { S: ["medium", "low"], M: ["medium", "low"], L: ["high", "medium"], XL: ["xhigh", "high"] } as const;
-	expect(WRITER_EXPERIMENTS.flatMap((each) => each.sizes)).toEqual(["S", "M", "L", "XL"]);
-	const drawn = new Set<string>();
-	for (let i = 0; i < 64; i++)
-		for (const size of ["S", "M", "L", "XL"] as const) {
-			const path = `quest/m1/${i}.md`;
-			const { arm, cohort, models } = questWriters(parse(path, `# [${size}] Test\n`));
-			expect(cohort).toBe(`${size.toLowerCase()}-opus-effort-down`);
-			expect(models[0]).toEqual({
-				harness: "claude",
-				model: "claude-opus-5-6",
-				effort: lower[size][arm === "A" ? 0 : 1],
-			});
-			drawn.add(arm!);
-			const advice = parse(path, `# [${size}] Test\n\n## Role\n\n- advice\n`);
-			expect(questWriters(advice)).toMatchObject({ arm: null, cohort: null });
-		}
-	expect([...drawn].sort()).toEqual(["A", "B"]);
+test("no writer pilot runs while Astra temporarily leads coding", () => {
+	expect(WRITER_EXPERIMENTS).toEqual([]);
+	for (const size of SIZES) {
+		const path = `quest/m1/${size.toLowerCase()}.md`;
+		expect(questWriters(parse(path, `# [${size}] Test\n`))).toMatchObject({ arm: null, cohort: null });
+	}
 });
 
 // The maintainer capped experiments (AGENTS.md): end the running question before asking another.

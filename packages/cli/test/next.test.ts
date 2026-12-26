@@ -1,5 +1,6 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { type Doc, parse, type Size } from "@kixel-ai/quest-core/doc";
+import * as experiments from "@kixel-ai/quest-core/experiments";
 import type { PullFiles, Status } from "@kixel-ai/quest-core/forge";
 import { handBackWaits } from "@kixel-ai/quest-core/pr-body";
 import { commit } from "@kixel-ai/quest-core/test/git-history";
@@ -866,6 +867,10 @@ test("each entry carries the command its session records, every one with the PR'
 });
 
 test("a start kept out of the writer A/B records the cohort it was kept out of on every entry", () => {
+	const cohort = experiments.ENDED_EXPERIMENTS.find(({ id }) => id === "s-opus-effort-down")! as experiments.Experiment<
+		"A" | "B"
+	>;
+	spyOn(experiments, "writerCohort").mockImplementation((size) => (size === "S" ? cohort : undefined));
 	const commands = (size: Size) =>
 		starts(tree({ "c.md": "\n## Role\n\n- advice\n" }, size))[0]!.models.map(({ routeCommand }) => routeCommand);
 	for (const command of commands("S")) {
@@ -1019,28 +1024,28 @@ test("SSH hides a macOS login and Codex's Windows sandbox, so neither excludes a
 });
 
 test("a host runs the first entry it can, naming those passed over, and ranks below one with room that runs a better entry", () => {
-	const [opus, astra, neon] = models.WRITERS.S;
+	const [astra, opus, neon] = models.WRITERS.S;
 	spyOn(models, "questWriters").mockReturnValue({
 		role: "code",
 		arm: "A",
-		cohort: "s-opus-effort-down",
+		cohort: "s-try",
 		models: models.WRITERS.S,
 	});
-	const spent = { claude: percent(0) };
+	const spent = { codex: percent(0) };
 	const { ranked, excluded } = fleetOf([
-		probed("astra", { quota: spent }),
+		probed("opus", { quota: spent }),
 		probed("full", { ready: false, reason: "queue" }),
 		// Its model has quota left, whatever the provider's total says.
-		probed("model", { load: 35, quota: { claude: { ...percent(0), models: { [opus!.model]: percent(5) } } } }),
-		probed("none", { quota: { ...spent, codex: percent(0) } }),
+		probed("model", { load: 35, quota: { codex: { ...percent(0), models: { [astra!.model]: percent(5) } } } }),
+		probed("none", { quota: { ...spent, claude: percent(0) } }),
 	]);
 	expect(ranked.map(({ host, entry }) => [host, entry])).toEqual([
 		["model", 0],
-		["astra", 1],
+		["opus", 1],
 		["full", 0],
 	]);
 	expect(ranked[1]!.routeCommand).toBe(
-		`quest records route --size S --harness codex --model ${astra!.model} --effort ${astra!.effort} --role implementing --arm A --cohort s-opus-effort-down --passed claude/${opus!.model}/${opus!.effort}=limited`,
+		`quest records route --size S --harness claude --model ${opus!.model} --effort ${opus!.effort} --role implementing --arm A --cohort s-try --passed codex/${astra!.model}/${astra!.effort}=limited`,
 	);
 	expect(excluded).toHaveLength(1);
 	// Antigravity's small quota spreads its work: the most left first, then unknown.
@@ -1245,7 +1250,7 @@ test("base waits ask, wait, or start once every reference on the quest and its e
 		arm: null,
 		cohort: null,
 		models: expect.arrayContaining([
-			expect.objectContaining({ routeCommand: expect.stringContaining(" --excluded s-opus-effort-down") }),
+			expect.objectContaining({ routeCommand: expect.stringMatching(/ --role implementing$/) }),
 		]),
 		judge: [{ gate: "wait_cleared" }],
 		waits: [{ party: "moq-dev/moq" }],

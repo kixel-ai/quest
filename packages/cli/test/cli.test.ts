@@ -4,7 +4,7 @@ import { expect, setSystemTime, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { REVIEWS, WRITER_MODELS, WRITERS } from "../src/review/models";
+import { REVIEWS, WRITERS } from "../src/review/models";
 import { ONE, run, Tree, tempDir } from "./fixture";
 
 test("check reports the document count", () => {
@@ -195,13 +195,12 @@ test("a wait that alone stalls a quest is named on unblocked's stderr and counte
 test("unblocked prints ranked counts and paths, with deterministic JSON and a limit", () => {
 	const tree = Tree.baseline();
 	expect(tree.run("unblocked")).toEqual({ code: 0, stdout: "1\tquest/m0/epic/one.md\n", stderr: "" });
-	const opusLow = '{"harness":"claude","model":"claude-opus-5-6","effort":"low"}';
+	const astraHigh = '{"harness":"codex","model":"gpt-6.3-astra","effort":"high"}';
 	const opusMedium = '{"harness":"claude","model":"claude-opus-5-6","effort":"medium"}';
-	const astraMedium = '{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"}';
 	const neonMedium = '{"harness":"agy","model":"gemini-4-neon","effort":"medium"}';
 	expect(tree.run("unblocked", "--json", "--limit", "1")).toEqual({
 		code: 0,
-		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":"B","cohort":"s-opus-effort-down","models":[${opusLow},${opusMedium},${astraMedium},${neonMedium}]}]\n`,
+		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":null,"cohort":null,"models":[${astraHigh},${opusMedium},${neonMedium}]}]\n`,
 		stderr: "",
 	});
 	tree.write("quest/m0/epic/two.md", "# [S] Two\n\n## Goal\n\nWork.\n");
@@ -227,9 +226,9 @@ test("unblocked leaves out a quest waiting on its own or an epic's ## Waiting, a
 	expect(JSON.parse(tree.run("unblocked", "--json").stdout)[0]).toMatchObject({
 		path: "quest/m0/epic/one.md",
 		size: "S",
-		arm: "B",
-		cohort: "s-opus-effort-down",
-		models: [WRITER_MODELS["s-opus-effort-down"]!.B, ...WRITERS.S],
+		arm: null,
+		cohort: null,
+		models: WRITERS.S,
 	});
 	tree.append("quest/m0/epic/one.md", "\n## Waiting\n\n- moq-dev/moq: a release.\n");
 	expect(paths(tree)).toEqual([]);
@@ -249,7 +248,7 @@ test("unblocked leaves out a quest waiting on its own or an epic's ## Waiting, a
 	expect(explained.stderr).not.toContain("--cleared");
 });
 
-test("unblocked starts code on its drawn arm and advice on its size's writers", () => {
+test("unblocked starts every role on its size's writers", () => {
 	const tree = Tree.baseline()
 		.write("quest/m0/epic/think.md", "# [S] Think\n\n## Goal\n\nWork.\n\n## Role\n\n- advice - planning\n")
 		.write("quest/m0/epic/pilot.md", "# [S] Pilot\n\n## Goal\n\nWork.\n");
@@ -272,9 +271,9 @@ test("unblocked starts code on its drawn arm and advice on its size's writers", 
 	});
 	expect(byPath.get("quest/m0/epic/pilot.md")).toMatchObject({
 		role: "code",
-		arm: "B",
-		cohort: "s-opus-effort-down",
-		models: [WRITER_MODELS["s-opus-effort-down"]!.B, ...WRITERS.S],
+		arm: null,
+		cohort: null,
+		models: WRITERS.S,
 	});
 });
 
@@ -372,25 +371,25 @@ test("models ranks each role's list and rejects ended writer cohorts", () => {
 	const tree = Tree.baseline();
 	expect(tree.run("models", "XS")).toEqual({
 		code: 0,
-		stdout: "claude\tclaude-opus-5-6\tlow\ncodex\tgpt-6.3-astra\tmedium\nagy\tgemini-4-neon\tmedium\n",
+		stdout: "codex\tgpt-6.3-astra\thigh\nclaude\tclaude-opus-5-6\tlow\nagy\tgemini-4-neon\tmedium\n",
 		stderr: "",
 	});
 	expect(tree.run("models", "S").stdout).toBe(
-		"claude\tclaude-opus-5-6\tmedium\ncodex\tgpt-6.3-astra\tmedium\nagy\tgemini-4-neon\tmedium\n",
+		"codex\tgpt-6.3-astra\thigh\nclaude\tclaude-opus-5-6\tmedium\nagy\tgemini-4-neon\tmedium\n",
 	);
 	expect(JSON.parse(tree.run("models", "M", "--json").stdout)).toEqual([
+		{ harness: "codex", model: "gpt-6.3-astra", effort: "high" },
 		{ harness: "claude", model: "claude-opus-5-6", effort: "medium" },
-		{ harness: "codex", model: "gpt-6.3-astra", effort: "medium" },
 		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
 	]);
 	expect(JSON.parse(tree.run("models", "L", "--json").stdout)).toEqual([
+		{ harness: "codex", model: "gpt-6.3-astra", effort: "xhigh" },
 		{ harness: "claude", model: "claude-opus-5-6", effort: "high" },
-		{ harness: "codex", model: "gpt-6.3-astra", effort: "high" },
 		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
 	]);
 	expect(JSON.parse(tree.run("models", "XL", "--json").stdout)).toEqual([
-		{ harness: "claude", model: "claude-opus-5-6", effort: "xhigh" },
 		{ harness: "codex", model: "gpt-6.3-astra", effort: "xhigh" },
+		{ harness: "claude", model: "claude-opus-5-6", effort: "xhigh" },
 		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
 	]);
 	expect(tree.run("models", "XXL").code).toBe(2);
@@ -411,7 +410,10 @@ test("models ranks each role's list and rejects ended writer cohorts", () => {
 		code: 2,
 		stderr: expect.stringContaining("cohort l-backup-writer has ended"),
 	});
-	expect(arm("L", "B", "l-opus-effort-down").stdout).toBe("claude\tclaude-opus-5-6\tmedium\n");
+	expect(arm("L", "B", "l-opus-effort-down")).toMatchObject({
+		code: 2,
+		stderr: expect.stringContaining("cohort l-opus-effort-down has ended"),
+	});
 	expect(tree.run("models", "S", "--arm", "B")).toMatchObject({
 		code: 2,
 		stderr: expect.stringContaining("together"),

@@ -45,12 +45,7 @@ const START = "2026-12-25";
 export const EXCLUDED = "excluded";
 
 /** Each writer pilot enrolls one size, retaining that assignment on smaller iterates. */
-export const WRITER_EXPERIMENTS: readonly Experiment<"A" | "B">[] = [
-	writer("s-opus-effort-down", "opus-effort-down", "S", "Opus 5.6 medium", "Opus 5.6 low", START),
-	writer("m-opus-effort-down", "opus-effort-down", "M", "Opus 5.6 medium", "Opus 5.6 low", START),
-	writer("l-opus-effort-down", "opus-effort-down", "L", "Opus 5.6 high", "Opus 5.6 medium", START),
-	writer("xl-opus-effort-down", "opus-effort-down", "XL", "Opus 5.6 xhigh", "Opus 5.6 high", START),
-];
+export const WRITER_EXPERIMENTS: readonly Experiment<"A" | "B">[] = [];
 
 const reviewer = <const Id extends string>(
 	id: Id,
@@ -89,6 +84,10 @@ const UNPREFIXED = { hashPrefix: "", end: "2026-12-22" };
 
 /** Pilots no longer drawn, kept so the readouts still name and size their recorded arms. */
 export const ENDED_EXPERIMENTS: readonly (Experiment & { end: string })[] = [
+	{ ...writer("s-opus-effort-down", "opus-effort-down", "S", "Opus 5.6 medium", "Opus 5.6 low", START), end: START },
+	{ ...writer("m-opus-effort-down", "opus-effort-down", "M", "Opus 5.6 medium", "Opus 5.6 low", START), end: START },
+	{ ...writer("l-opus-effort-down", "opus-effort-down", "L", "Opus 5.6 high", "Opus 5.6 medium", START), end: START },
+	{ ...writer("xl-opus-effort-down", "opus-effort-down", "XL", "Opus 5.6 xhigh", "Opus 5.6 high", START), end: START },
 	{ ...reviewer("claude-ask", SIZES, "direct ask", "/code-review"), end: "2026-12-25" },
 	{
 		...writer("m-opus-astra", "opus-astra", "M", "Opus 5.6 medium", "Astra medium", "2026-12-21"),

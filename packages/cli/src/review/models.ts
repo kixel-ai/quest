@@ -34,16 +34,16 @@ const neon = (effort: string): Model => ({ harness: "agy", model: "gemini-4-neon
 const astra = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-6.3-astra", effort });
 
 /**
- * Opus 5.6 leads every code size: it beats GPT-6.3 Astra on FrontierCode 2.0 and Terminal-Bench 4.1 at half the list
- * token price ($4/$20 vs $8/$40) and higher subscription leverage, with strong low/medium efforts on smaller tasks.
- * Astra and then Neon cover outages and usage limits.
+ * Temporary 24-hour switch (through the 2026-12-26 16:00 PST Codex quota reset): GPT-6.3 Astra leads every code size
+ * one effort rung higher (capped at xhigh, since max is never run) to burn freshly reset Codex subscriptions and spare
+ * Claude quota. Opus 5.6 and then Neon cover outages and usage limits.
  */
 export const WRITERS: Record<Size, readonly Model[]> = {
-	XS: [opus("low"), astra("medium"), neon("medium")],
-	S: [opus("medium"), astra("medium"), neon("medium")],
-	M: [opus("medium"), astra("medium"), neon("high")],
-	L: [opus("high"), astra("high"), neon("high")],
-	XL: [opus("xhigh"), astra("xhigh"), neon("high")],
+	XS: [astra("high"), opus("low"), neon("medium")],
+	S: [astra("high"), opus("medium"), neon("medium")],
+	M: [astra("high"), opus("medium"), neon("high")],
+	L: [astra("xhigh"), opus("high"), neon("high")],
+	XL: [astra("xhigh"), opus("xhigh"), neon("high")],
 };
 
 /** The higher of two levels, since a PR's level never lowers. */
@@ -95,12 +95,7 @@ export type Arm = "A" | "B";
 export const ARM_NAMES: readonly Arm[] = ["A", "B"];
 
 /** The CLI entries for each enrolled arm, independent of the current iterate size. */
-export const WRITER_MODELS: Readonly<Record<string, Record<Arm, Model>>> = {
-	"s-opus-effort-down": { A: opus("medium"), B: opus("low") },
-	"m-opus-effort-down": { A: opus("medium"), B: opus("low") },
-	"l-opus-effort-down": { A: opus("high"), B: opus("medium") },
-	"xl-opus-effort-down": { A: opus("xhigh"), B: opus("high") },
-};
+export const WRITER_MODELS: Readonly<Record<string, Record<Arm, Model>>> = {};
 
 /**
  * Writer A/B `arm`'s entry in `cohort`, at the cohort's enrollment size whatever size an iterate runs at, or why it
