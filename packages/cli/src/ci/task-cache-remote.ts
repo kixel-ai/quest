@@ -327,9 +327,8 @@ function refused(label: string, operation: string, status: number): Error {
 }
 
 /**
- * A hit's pass: from Kixel Quest's task storage at the unit's object path by presigned URL with no credential, or, for
- * another cache server, from anywhere below its own base, which already holds its passes, with its bearer token. This is
- * the one check on which URLs a hit may name, including plain HTTP, which only such a server's own base can be.
+ * Fetch a presigned storage object without credentials, or a self-hosted pass below the server's base with its
+ * bearer token. Relative paths must stay under that base's /tasks/pass/ directory after URL normalization.
  */
 async function download(
 	send: Send,
@@ -339,10 +338,14 @@ async function download(
 	key: TaskScope & TaskUnit,
 	visibility: TaskVisibility,
 ): Promise<TaskResult | null> {
-	const url = new URL(hit.url);
-	const object = taskObjectPath(visibility, key, key);
-	const own = server.base !== ORIGIN && url.origin === server.url.origin && url.href.startsWith(`${server.base}/`);
-	if ((!own && (url.origin !== TASK_STORAGE || url.pathname !== object)) || url.username !== "" || url.password !== "")
+	const relative = hit.url.startsWith("/tasks/pass/");
+	const url = new URL(relative ? server.base + hit.url : hit.url);
+	const own =
+		server.base !== ORIGIN &&
+		url.origin === server.url.origin &&
+		url.href.startsWith(server.base + (relative ? "/tasks/pass/" : "/"));
+	const storage = !relative && url.origin === TASK_STORAGE && url.pathname === taskObjectPath(visibility, key, key);
+	if ((!own && !storage) || url.username !== "" || url.password !== "")
 		throw new Error(`${server.label} returned a download URL outside its task storage`);
 	const headers: Record<string, string> =
 		own && auth !== null ? { Authorization: `Bearer ${await auth.bearer()}` } : {};

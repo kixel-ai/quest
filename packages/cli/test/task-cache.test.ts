@@ -58,7 +58,7 @@ const cargoUnit = (crate: CargoCrate, workspace: Pick<CargoWorkspace, "dirs">): 
 
 const posix = process.platform !== "win32";
 
-test("plain HTTP is allowed only to loopback and Tailscale addresses, and lookup answers name HTTP(S) URLs", () => {
+test("plain HTTP is allowed only to loopback and Tailscale addresses", () => {
 	const allowed = (url: string) => taskCacheHttpAllowed(new URL(url));
 	for (const url of [
 		"http://127.0.0.1:8123",
@@ -80,13 +80,26 @@ test("plain HTTP is allowed only to loopback and Tailscale addresses, and lookup
 		"http://10.0.0.1",
 	])
 		expect(allowed(url), url).toBe(false);
+});
 
-	// The lookup parser takes either scheme; the download step alone decides which URLs a hit may name.
+test("lookup hits name HTTP(S) URLs or server-relative pass paths", () => {
 	const units = [{ task: "t", crate: null, digest: "a".repeat(64) }];
 	const answer = (url: string) => ({ results: [{ seconds: 1, url }] });
-	for (const url of ["https://storage.example/x", "http://127.0.0.1:8123/x"])
+	for (const url of [
+		"https://storage.example/x",
+		"http://127.0.0.1:8123/x",
+		"/tasks/pass/public/x",
+		"/tasks/pass/private/x",
+	])
 		expect(parseTaskLookupAnswer(answer(url), units).results[0]?.url).toBe(url);
-	for (const url of ["ftp://storage.example/x", "file:///x", "/tasks/pass/x"])
+	for (const url of [
+		"ftp://storage.example/x",
+		"file:///x",
+		"//evil.example/tasks/pass/x",
+		"/other/x",
+		"tasks/pass/x",
+		"/tasks/pass/",
+	])
 		expect(() => parseTaskLookupAnswer(answer(url), units), url).toThrow("url");
 });
 

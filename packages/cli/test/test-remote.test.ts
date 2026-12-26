@@ -295,6 +295,61 @@ run = 'test -z "$QUEST_TASK_CACHE_TOKEN"; printf "oidc=%s\\n" "$ACTIONS_ID_TOKEN
 
 const HOST_CACHE = "http://127.0.0.1:8123";
 
+test.if(posix)("relative pass URLs stay under the configured host's pass directory", async () => {
+	const { dir, reader } = remoteFixture("public");
+	const path = `/tasks/pass/public/${"a".repeat(64)}`;
+	const calls: { url: string; auth: string | null }[] = [];
+	const run = (base: string, url: string) => {
+		calls.length = 0;
+		const fetch = (async (input: string | URL, init?: RequestInit) => {
+			calls.push({ url: String(input), auth: new Headers(init?.headers).get("authorization") });
+			if (String(input) === `${base}/tasks/lookup`) return Response.json({ results: [{ seconds: 1, url }] });
+			const reports = [{ name: "junit.xml", base64: Buffer.from("<testsuites/>").toString("base64") }];
+			return Response.json({ task: "check", crate: null, seconds: 1, reports });
+		}) as typeof globalThis.fetch;
+		return runIn(
+			dir,
+			{ all: true, cache: true },
+			{
+				XDG_CACHE_HOME: tempDir(),
+				...reader,
+				QUEST_TASK_CACHE_URL: base,
+				QUEST_TASK_CACHE_URL_TOKEN: "r",
+			},
+			fetch,
+		);
+	};
+
+	for (const base of [
+		HOST_CACHE,
+		"https://cache.example",
+		"https://cache.example/cache",
+		"http://[fd7a:115c:a1e0::7]/cache",
+	]) {
+		const hit = await run(base, path);
+		expect(hit.code, hit.stderr).toBe(0);
+		expect(hit.stderr).toContain("quest: cached (hit) check\n");
+		expect(calls).toEqual([
+			{ url: `${base}/tasks/lookup`, auth: "Bearer r" },
+			{ url: base + path, auth: "Bearer r" },
+		]);
+	}
+
+	const base = "https://cache.example/cache";
+	for (const url of [
+		"/tasks/pass/../../other",
+		"/tasks/pass/%2e%2e/other",
+		"https://user@cache.example/cache/tasks/pass/x",
+	]) {
+		await expect(run(base, url)).rejects.toThrow("returned a download URL outside its task storage");
+		expect(calls).toEqual([{ url: `${base}/tasks/lookup`, auth: "Bearer r" }]);
+	}
+	await expect(run("https://kixel.quest", path)).rejects.toThrow(
+		"Kixel Quest task cache returned a download URL outside its task storage",
+	);
+	expect(calls).toEqual([{ url: "https://kixel.quest/tasks/lookup", auth: "Bearer org-read-token" }]);
+});
+
 /**
  * A loopback or tailnet cache server at `base` in front of `inner`: it stores passes itself, answers hits with its own
  * `tasks/pass/` URLs (or, with `presign`, Kixel Quest storage URLs), and refuses uploads without the write token.

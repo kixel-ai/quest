@@ -119,11 +119,15 @@ const lookup = s.object({
 /** `POST /tasks/lookup`'s body. */
 export type TaskLookup = Infer<typeof lookup>;
 
-const hit = s.object({ seconds: s.count, url: s.string({ pattern: /^https?:\/\//, expected: "an HTTP URL" }) });
+const hit = s.object({
+	seconds: s.count,
+	url: s.string({ pattern: /^(?:https?:\/\/|\/tasks\/pass\/[^/?#])/, expected: "an HTTP(S) URL or /tasks/pass/ path" }),
+});
 
 /**
- * A lookup's hit: how long the run that recorded the pass took, and a presigned URL, good for a few minutes, that
- * `GET`s the pass itself from storage. A pass the URL answers that {@link parseTaskPass} refuses is a miss.
+ * A lookup's hit: how long the run that recorded the pass took and where to download it. Kixel Quest returns a
+ * short-lived presigned URL. Self-hosted servers may also return a root-relative `/tasks/pass/...` path resolved
+ * below the configured server base URL. A pass that {@link parseTaskPass} refuses is a miss.
  */
 export type TaskHit = Infer<typeof hit>;
 
