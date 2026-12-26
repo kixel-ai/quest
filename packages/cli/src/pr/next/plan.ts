@@ -16,7 +16,7 @@ import { staleWaits } from "@kixel-ai/quest-core/pr-policy";
 import { ready } from "@kixel-ai/quest-core/ready";
 import { type CheckedWait, unblocked } from "@kixel-ai/quest-core/unblocked";
 import { onMaintainer, standingWaits } from "@kixel-ai/quest-core/waiting";
-import { questWriters, WRITERS } from "../../review/models";
+import { ADVICE, questWriters, WRITERS } from "../../review/models";
 import { iterateWriters } from "../writers";
 import { ACTIONS, JUDGE, type JudgeGate, type NextAction, reason } from "./action";
 import { classify } from "./classify";
@@ -114,8 +114,9 @@ export function plan(facts: NextFacts): NextAction[] {
 		const doc = byPath.get(path)!;
 		const sized = size(doc)!;
 		// A cleared start stays out of any writer A/B, whose cohorts enroll quests ready on their own.
+		const role = questRole(doc);
 		const writers = cleared.length
-			? { role: questRole(doc), arm: null, cohort: null, models: WRITERS[sized] }
+			? { role, arm: null, cohort: null, models: role === "advice" ? ADVICE[sized] : WRITERS[sized] }
 			: questWriters(doc);
 		const overlaps = facts.pulls
 			.filter(({ sweep }) => sweep.files.includes(facts.prefix + path))

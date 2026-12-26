@@ -18,7 +18,8 @@ either is at its usage limit a PR that needs two reviewers waits for the reset.
 
 `quest unblocked --json` lists each ready quest's `role` (`code` by
 default, or `advice` for thinking, planning, or audit work with `## Role` naming
-it, which no writer A/B enrolls) and its size's ranked `models`. `/quest-run` starts a quest on the first entry that can
+it, which runs on Antigravity Neon then Claude Opus 5.6 — `medium` for `XS`/`S`
+and `high` for `M`–`XL`, never Codex/Astra — and stays out of any writer A/B) and its size's ranked `models`. `/quest-run` starts a quest on the first entry that can
 run, and falls to the next when its CLI is missing or logged out or it reaches
 its usage limit: it releases a claim with no work and starts again, or records
 the handoff under the draft's `## Waiting` and continues it as an iterate in
@@ -44,8 +45,8 @@ waiting. `quest next` sizes the work left on the PR, not the quest, and gives ea
 
 It counts findings from the PR's last review run as Kixel Quest records it. When
 none is recorded, or this host has no ingest token, an iterate on open findings runs
-at M. `quest models` prints any size's entries (`--role code` or `review`;
-`code` by default; `review` prints the reviewers in the order they fill the size's [seats](review.md)):
+at M. `quest models` prints any size's entries (`--role code`, `review`, or `advice`;
+`code` by default; `review` prints the reviewers in the order they fill the size's [seats](review.md); `advice` prints the Neon-first list for `advice` quests and second opinions, never Codex/Astra):
 
 ```console
 $ quest models XS

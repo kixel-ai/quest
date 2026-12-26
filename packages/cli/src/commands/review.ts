@@ -20,6 +20,7 @@ import { covered } from "../review/covered";
 import { skip } from "../review/errors";
 import { REVIEW_HARNESSES, type ReviewHarness } from "../review/harness";
 import {
+	ADVICE,
 	ARM_NAMES,
 	type Arm,
 	armEntry,
@@ -146,9 +147,7 @@ export function registerModels(cli: Cli): void {
 		)
 		.addArgument(new Argument("<size>", "The work's size, or the review level").choices(SIZES))
 		.addOption(
-			new Option("--role <role>", "Model list to print: code, which also ranks advice quests, or review")
-				.choices(MODEL_ROLES)
-				.default("code"),
+			new Option("--role <role>", "Model list to print: code, review, or advice").choices(MODEL_ROLES).default("code"),
 		)
 		.addOption(new Option("--arm <arm>", "Print only this writer A/B arm's entry").choices(ARM_NAMES))
 		.option("--cohort <cohort>", "The writer A/B cohort of --arm")
@@ -206,7 +205,11 @@ export function registerModels(cli: Cli): void {
 				return settle(iterating(options.pr, size), ({ arm, cohort, models }) =>
 					show(models, arm !== null && cohort !== null ? { arm, cohort } : null),
 				);
-			if (arm === undefined) return show(options.role === "review" ? REVIEWS[size].models : WRITERS[size], null);
+			if (arm === undefined)
+				return show(
+					options.role === "review" ? REVIEWS[size].models : options.role === "advice" ? ADVICE[size] : WRITERS[size],
+					null,
+				);
 			const entry = armEntry(arm, cohort!);
 			if (typeof entry === "string") throw new UsageError(entry);
 			show([entry], { arm, cohort: cohort! });
