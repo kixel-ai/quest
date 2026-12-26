@@ -31,3 +31,5 @@ Implementation guidance:
 
 - [Honor review askFirst and close remaining mechanical judge gates in quest next](/quest/m1/orchestrator/deterministic-next-gates.md) - removes the remaining LLM `judge` gates so the workflow needs zero coordinator LLM calls on routine merges
 - [Replace quest wait decisions with T3's async question MCP tool](/quest/m1/t3-async-questions-upstream.md) - retired if `T3.ask` proves out for coordinator decisions
+
+Implementation result (2026-12-26, Agent): the spike is documented in [spike report](https://github.com/kixel-ai/quest/blob/main/docs/spikes/t3-workflow-orchestrator.md) with a **no-go** recommendation. T3 replayed durable steps and open questions across a service restart, but workflow code cannot invoke a shell command because `Bun` is unavailable. Keep `quest loop`, `Rotation`, and `quest wait --decisions` until a reviewed command-step API and a successful linked-remote typed-return run are available. Agent: do not file an upstream issue until the maintainer reviews those gaps.
