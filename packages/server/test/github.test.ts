@@ -3,6 +3,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { landedComment, landedHeads } from "@kixel-ai/quest-github/claims";
 import { GitHubReader } from "@kixel-ai/quest-github/client";
 import { QUEUE_CHECK } from "@kixel-ai/quest-github/land";
+import { recovery } from "../src/redelivery";
 import { github } from "../src/shared/github";
 
 afterEach(() => {
@@ -355,4 +356,44 @@ test("a read retries a transient failure twice, unless GitHub asks for a longer 
 	answers.push(new Response(null, { status: 429, headers: { "retry-after": "60" } }));
 	await expect(gh.tip(7, "main", 5)).rejects.toThrow("HTTP 429");
 	expect(seen.slept).toHaveLength(4);
+});
+
+test("a redelivery sweep outlasts a transient failure partway through its listing, but never repeats a refused retry", async () => {
+	const { privateKey } = generateKeyPairSync("rsa", {
+		modulusLength: 2048,
+		privateKeyEncoding: { type: "pkcs1", format: "pem" },
+		publicKeyEncoding: { type: "spki", format: "pem" },
+	});
+	const page = "https://api.github.com/app/hook/deliveries?per_page=100";
+	const delivered_at = new Date().toISOString();
+	const calls: string[] = [];
+	const failures = [502];
+	spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL | Request, init?: RequestInit) => {
+		const url = String(input);
+		calls.push(`${init?.method} ${url.replace("https://api.github.com/app/hook/deliveries", "")}`);
+		if (init?.method === "POST") return new Response(null, { status: 502 });
+		if (url === page) return Response.json([], { headers: { link: `<${page}&cursor=2>; rel="next"` } });
+		const status = failures.shift();
+		if (status) return new Response(null, { status });
+		return Response.json([{ guid: "lost", id: 1, status: "Failed", delivered_at }]);
+	}) as typeof fetch);
+	const errors = spyOn(console, "error").mockImplementation(() => {});
+	try {
+		const sweeps = recovery((await github(1, privateKey, async () => {})).app);
+		await sweeps.sweep();
+		expect(calls).toEqual([
+			"GET ?per_page=100",
+			"GET ?per_page=100&cursor=2",
+			"GET ?per_page=100&cursor=2",
+			"POST /1/attempts",
+		]);
+		expect(sweeps.state()).toMatchObject({ status: "error", error: expect.stringContaining("retry delivery lost") });
+
+		// An outage still fails the sweep.
+		failures.push(502, 502, 502);
+		await sweeps.sweep();
+		expect(sweeps.state()).toMatchObject({ status: "error", failures: 2, error: "list deliveries: HTTP 502" });
+	} finally {
+		errors.mockRestore();
+	}
 });
