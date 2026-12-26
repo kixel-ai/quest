@@ -12,18 +12,16 @@ import * as status from "@kixel-ai/quest-github/status";
 import type { HostProbe } from "../src/ci/probe";
 import type { ClaimDependencies, Upstream } from "../src/pr/claims";
 import { hostList, type ProbedHost, probeFleet, rankFleet, rankWork } from "../src/pr/fleet";
-import { logCompaction, saveLoop } from "../src/pr/loop";
 import { nextAction } from "../src/pr/next/action";
 import { reporter } from "../src/pr/next/checks";
-import { gather, type NextFacts, type PullState, rotation } from "../src/pr/next/gather";
+import { gather, type NextFacts, type PullState } from "../src/pr/next/gather";
 import { plan as planned } from "../src/pr/next/plan";
 import { nextLine } from "../src/pr/next/render";
 import { type Routine, type RoutinePull, routine } from "../src/pr/routine";
 import * as models from "../src/review/models";
-import { cacheRunawaySessions } from "../src/telemetry/health";
 import type { PrStateDependencies, PullState as RecordedPull } from "../src/telemetry/pr-state";
 import { routeCommand, routeLine, routeOptions } from "../src/telemetry/route-command";
-import { described, initRepository, TODAY, Tree, tempDir } from "./fixture";
+import { described, TODAY, Tree, tempDir } from "./fixture";
 
 afterEach(() => {
 	mock.restore();
@@ -146,7 +144,6 @@ function facts(given: Partial<NextFacts> = {}): NextFacts {
 		now: Date.parse(LATER),
 		host: { os: "linux", arch: "x86_64", nix: true },
 		afk: false,
-		rotation: [],
 		...given,
 	};
 }
@@ -947,7 +944,7 @@ test("gate admit --rank ranks probes for one dispatch as next --hosts does, and 
 	const rank = (hosts: unknown[], change: object = {}) =>
 		rankWork(JSON.stringify({ hosts, work: { ...work, ...change } }));
 	const fleet = rank([...probes, { host: "down", probe: null, error: "timed out" }]);
-	expect(fleet.ranked.map(({ host }) => host)).toEqual(["idle", "loaded"]);
+	expect(fleet.ranked.map(({ host }) => host)).toEqual(["loaded", "idle"]);
 	expect(fleet.excluded.map(({ host }) => host)).toEqual(["mac", "down"]);
 	expect(fleet.ranked[0]!.routeCommand).toBe(listed!.models[0]!.routeCommand);
 	// Where platform does not matter, a host nobody could probe ranks last.
@@ -965,7 +962,7 @@ const percent = (remainingPercent: number) => ({ remainingPercent, updatedAt: AT
 const bad = (state: "missing" | "logged-out" | "unsupported" | "unavailable") => ({ state, error: "why" });
 const all = { claude: { state: "ready" }, codex: { state: "ready" } } as const;
 
-test("hosts rank by room, then load, then memory, and one that cannot be probed comes last", () => {
+test("hosts with room rank as listed, whatever their load or memory, and one that cannot be probed comes last", () => {
 	const { ranked, names } = fleetOf([
 		{ host: "down", probe: null, error: "Connection refused" },
 		probed("full", { ready: false, reason: "queue" }),
@@ -974,9 +971,9 @@ test("hosts rank by room, then load, then memory, and one that cannot be probed 
 		probed("pending", { pending: 1, headroom: 60 }),
 		probed("big", { headroom: 48 }),
 	]);
-	expect(names).toEqual(["big", "small", "pending", "loaded", "full", "down"]);
+	expect(names).toEqual(["loaded", "small", "pending", "big", "full", "down"]);
 	expect(ranked.at(-1)).toMatchObject({ ready: null, load: null, error: "Connection refused" });
-	expect(ranked[3]).toMatchObject({ ready: true, load: 0.5, entry: 0, error: null });
+	expect(ranked[0]).toMatchObject({ ready: true, load: 0.5, entry: 0, error: null });
 });
 
 test("a host is excluded when its review sandbox is broken or too few reviewers can run", () => {
@@ -1048,15 +1045,13 @@ test("a host runs the first entry it can, naming those passed over, and ranks be
 		`quest records route --size S --harness claude --model ${opus!.model} --effort ${opus!.effort} --role implementing --arm A --cohort s-try --passed codex/${astra!.model}/${astra!.effort}=limited`,
 	);
 	expect(excluded).toHaveLength(1);
-	// Antigravity's small quota spreads its work: the most left first, then unknown.
+	// Antigravity's quota ranks nothing until it runs out, which excludes the host with no other entry.
 	spyOn(models, "questWriters").mockReturnValue({ role: "advice", arm: null, cohort: null, models: [neon!] });
 	const left = (host: string, load: number, quota?: number) =>
 		probed(host, { load, ...(quota !== undefined && { quota: { agy: percent(quota) } }) });
-	expect(fleetOf([left("unknown", 0), left("some", 1, 40), left("most", 20, 90)]).names).toEqual([
-		"most",
-		"some",
-		"unknown",
-	]);
+	const spread = fleetOf([left("unknown", 0), left("some", 1, 40), left("out", 0, 0), left("most", 20, 90)]);
+	expect(spread.names).toEqual(["unknown", "some", "most"]);
+	expect(spread.excluded).toEqual(["out: no entry can run: agy limited"]);
 });
 
 test("a quest's hosts exclude any other platform, and one nobody can tell", () => {
@@ -1082,7 +1077,7 @@ test("a quest's hosts exclude any other platform, and one nobody can tell", () =
 
 test("each action counts on its first host before the next is ranked, and only dispatches get a fleet", () => {
 	const docs = tree({ "a.md": "", "b.md": "", "c.md": "", "d.md": "" });
-	const probes = [probed("one"), probed("two", { load: 2, headroom: 8 })];
+	const probes = [probed("one", { headroom: 8 }), probed("two")];
 	const pulls = [pull({ mergeable: "conflicting" }, 1), pull({ branch: "x/y" }, 2)];
 	const found = rankFleet(plan(facts({ docs, pulls, claims: [] })), probes).map((action) =>
 		described(nextAction, action),
@@ -1090,10 +1085,10 @@ test("each action counts on its first host before the next is ranked, and only d
 	expect(found.map(({ action, fleet }) => `${action} ${fleet?.ranked[0]?.host ?? "-"}`)).toEqual([
 		"merge_candidate -",
 		"dispatch_iterate one",
-		"dispatch_start two",
 		"dispatch_start one",
 		"dispatch_start two",
-		"dispatch_start one",
+		"dispatch_start two",
+		"dispatch_start two",
 	]);
 	expect(found[1]!.fleet!.ranked[0]).toMatchObject({
 		entry: 0,
@@ -1105,14 +1100,40 @@ test("each action counts on its first host before the next is ranked, and only d
 		action: "dispatch_review",
 		fleet: { ranked: [{ entry: null, routeCommand: null }, {}] },
 	});
-	// Two's memory holds two agents, one of them already placed.
-	expect([3, 5].map((i) => found[i]!.fleet!.ranked[1])).toMatchObject([
-		{ host: "two", ready: true },
-		{ host: "two", ready: false },
-	]);
 	expect(nextLine(found[1]!)).toEndWith("\thosts one, two");
 	// The caller's probes are its own.
 	expect(probes[0]!.probe!.pending).toBe(0);
+});
+
+test("a batch fills the first host's CPU slots or memory, whichever runs out first, then the next", () => {
+	const docs = tree(Object.fromEntries(["a", "b", "c", "d", "e"].map((name) => [`${name}.md`, ""])));
+	const first = (probes: ProbedHost[]) => rankFleet(starts(docs), probes).map(({ fleet }) => fleet!.ranked[0]!.host);
+	const cpu = (budget: number, running = 0, queued = 0) => ({
+		budget,
+		running: running / 4,
+		runningCpu: running,
+		queued: queued / 4,
+		queuedCpu: queued,
+		backlog: false,
+		pressure: null,
+	});
+	// Each agent takes 4 CPUs and 4 GiB. The second host is idle and larger throughout.
+	const large = probed("large");
+	const placed = (count: number) => Array.from({ length: 5 }, (_, i) => (i < count ? "small" : "large"));
+	expect(first([probed("small", { cpu: cpu(12) }), large])).toEqual(placed(3));
+	expect(first([probed("small", { headroom: 8 }), large])).toEqual(placed(2));
+	// Running, queued, and pending work already holds slots.
+	expect(first([probed("small", { cpu: cpu(20, 4, 4), pending: 1 }), large])).toEqual(placed(2));
+	// Pending agents alone can hold every slot before the first action, though the probe calls the host ready.
+	expect(first([probed("small", { cpu: cpu(20), pending: 5 }), large])).toEqual(placed(0));
+	// Once every host is full, the listed order holds again.
+	expect(first([probed("small", { cpu: cpu(4) }), probed("large", { headroom: 4 })])).toEqual([
+		"small",
+		"large",
+		"small",
+		"small",
+		"small",
+	]);
 });
 
 test("every host is probed at once, through a login shell first, and a failure is that host's alone", async () => {
@@ -1298,45 +1319,6 @@ test("without the base's quests, as when they are invalid, PRs still get their a
 		["dispatch_iterate", null],
 	]);
 	expect(found[0]!.judge.map(({ gate }) => gate)).toContain("untracked_feature");
-});
-
-test("a compacted or runaway session is asked to rotate ahead of every other action, and no other session is", () => {
-	const env = { XDG_STATE_HOME: tempDir(), CLAUDE_CODE_SESSION_ID: "s1" };
-	const root = initRepository();
-	expect(rotation(env, root)).toEqual([]);
-	logCompaction(env, { harness: "claude", session: "s1" });
-	logCompaction(env, { harness: "claude", session: "s1" });
-	cacheRunawaySessions(env, { count: 1, sessions: [{ harness: "claude", session: "s1" }] });
-	for (const other of [
-		{ CLAUDE_CODE_SESSION_ID: "s2" },
-		{ CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "s1" },
-		{ CLAUDE_CODE_SESSION_ID: "" },
-	])
-		expect(rotation({ ...env, ...other }, root)).toEqual([]);
-	const found = plan(facts({ pulls: [pull()], rotation: rotation(env, root) }));
-	expect(found.map(({ action }) => action)).toEqual(["rotate", "merge_candidate"]);
-	expect(found[0]).toMatchObject({
-		pr: null,
-		quest: null,
-		reasons: [{ code: "compacted", detail: "2" }, { code: "runaway" }],
-	});
-	expect(nextLine(found[0]!)).toBe("rotate\t-\tcompacted (2), runaway\t-");
-});
-
-test("a coordinator rotates after 60 minutes or 25 rounds of the loop it owns", async () => {
-	const root = initRepository();
-	const env = { XDG_STATE_HOME: tempDir(), CLAUDE_CODE_SESSION_ID: "s1" };
-	const loop = { command: "/quest-run", delegates: [], decisions: [], picks: [], afk: null, retries: {} };
-	const owner = { harness: "claude", session: "s1", pid: null };
-	const minute = 60_000;
-	await saveLoop(root, owner, loop, { now: 0 });
-	expect(rotation(env, root, 60 * minute - 1)).toEqual([]);
-	expect(rotation(env, root, 60 * minute)).toEqual([{ code: "loop_budget", detail: "60 minutes, 1 rounds" }]);
-	expect(rotation({ ...env, CLAUDE_CODE_SESSION_ID: "s2" }, root, 60 * minute)).toEqual([]);
-	for (let round = 2; round < 25; round++) await saveLoop(root, owner, loop, { now: minute });
-	expect(rotation(env, root, minute)).toEqual([]);
-	await saveLoop(root, owner, loop, { now: minute });
-	expect(rotation(env, root, minute)).toEqual([{ code: "loop_budget", detail: "1 minutes, 25 rounds" }]);
 });
 
 /** Kixel Quest's record of a PR whose last run left findings of `severities` open. */
@@ -1531,7 +1513,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 			repo.path,
 			up,
 			{ base, branches: new Map(), docs },
-			{ afk: false, today: TODAY, now: Date.parse(LATER), rotation: [], host: facts().host },
+			{ afk: false, today: TODAY, now: Date.parse(LATER), host: facts().host },
 			{
 				reader: async () => client,
 				warn: (line: string) => warnings.push(line),
@@ -1623,7 +1605,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 			repo.path,
 			{ ...up, github: null },
 			{ base, branches: new Map(), docs },
-			{ afk: false, today: TODAY, now: 0, rotation: [], host: facts().host },
+			{ afk: false, today: TODAY, now: 0, host: facts().host },
 			{} as never,
 		),
 	).rejects.toThrow("not on GitHub");

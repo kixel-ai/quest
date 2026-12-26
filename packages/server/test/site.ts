@@ -8,6 +8,7 @@ import { populate } from "./fixture";
 import { repositoryId } from "./seed";
 
 export let db: Connection;
+export const META_REPO = "tooling/meta";
 export let site: ReturnType<typeof dashboard>;
 /** The dashboard's time, which a test moves past its cached pages. */
 export const clock = { at: Date.now() };
@@ -20,12 +21,12 @@ export function servePages(): void {
 		const clickhouse = await sharedClickHouse();
 		db = clickhouse.db;
 		await populate(db, 0.25, 16);
-		site = dashboard(
-			async () => "user",
-			clickhouse.reader,
-			{ expectedHosts: ["absent"], staleMinutes: 120, redelivery: () => ({ status: "unconfigured" }) },
-			() => clock.at,
-		);
+		site = dashboard(async () => "user", {
+			db: clickhouse.reader,
+			health: { expectedHosts: ["absent"], staleMinutes: 120, redelivery: () => ({ status: "unconfigured" }) },
+			metaRepos: [META_REPO],
+			now: () => clock.at,
+		});
 	});
 }
 

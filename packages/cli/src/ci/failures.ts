@@ -84,12 +84,12 @@ export async function repeated(
 	directory: string,
 	tree: string | null,
 	exit: number,
-	now = Date.now(),
+	{ env = process.env, now = Date.now() }: { env?: NodeJS.ProcessEnv; now?: number } = {},
 ): Promise<string | undefined> {
-	const path = join(gateDirectory(), "failures.json");
+	const path = join(gateDirectory([], env), "failures.json");
 	// Hashed, since arguments may hold secrets. `quest test` runs each unit of a task with the same command, naming the
 	// unit in the environment alone.
-	const { QUEST_RUN_TASK: task, QUEST_UNITS: units } = process.env;
+	const { QUEST_RUN_TASK: task, QUEST_UNITS: units } = env;
 	const key = createHash("sha256")
 		.update(JSON.stringify([directory, command, task, units]))
 		.digest("hex");

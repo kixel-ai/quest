@@ -38,7 +38,7 @@ import { checkTree, PREEXISTING } from "../pr/landed";
 import { checkedWaiting, evidenceColumn, orphanIssues } from "../pr/liveness";
 import { clearLoop, currentSession, loopOutput, parseLoop, readLoop, saveLoop, takeLoop } from "../pr/loop";
 import { nextAction } from "../pr/next/action";
-import { gather, rotation } from "../pr/next/gather";
+import { gather } from "../pr/next/gather";
 import { plan } from "../pr/next/plan";
 import { nextLine } from "../pr/next/render";
 import { notUpstream, releaseQuest, skipped, startQuest } from "../pr/start";
@@ -408,16 +408,16 @@ export function registerNext(cli: Cli): void {
 		.description(
 			"Sort the upstream's open PRs, ready quests, and waits into one action each: merge_candidate, " +
 				"dispatch_iterate, dispatch_review, ask_human, dispatch_start, or wait, in that order, PRs longest idle " +
-				"first. It reads live state and changes nothing. A rotate leads them, with no PR or quest, once this agent " +
-				"session has compacted, its spend is runaway, or it has run the loop for 60 minutes or 25 rounds: hand the loop to a fresh session, with quest loop.\n\n" +
+				"first. It reads live state and changes nothing.\n\n" +
 				"Every action gives its reasons, and under judge each gate the command cannot decide, which you settle " +
 				"before acting: a merge_candidate passed only the mechanical gates.\n\n" +
 				"Prints action, PR or quest, reasons, and judge per line, tab-separated. --json adds to each " +
 				"dispatch_start and dispatch_iterate the size and models that run it, each with the routeCommand its session runs first; `quest schema " +
 				"next` prints its fields.\n\n" +
 				"--hosts probes each host at once, this one as local and the rest over SSH, and adds to every dispatch_* " +
-				"action a fleet of {ranked, excluded}: the hosts that can take it, best first, and why each other cannot. It " +
-				"counts each action on its first host before ranking the next. A host whose probe fails ranks last with " +
+				"action a fleet of {ranked, excluded}: the hosts that can take it, best first, and why each other cannot. Hosts " +
+				"with room rank first, then by the best model they run, then in the order given. It counts each action on its " +
+				"first host before ranking the next, so a batch fills one host before the next. A host whose probe fails ranks last with " +
 				"its error, which stderr also names, and changes no exit code.\n\n" +
 				"--back prints what /quest-back goes over instead: the PRs an AFK (unsure) decision holds, those that wait " +
 				"only for a merge pick, every other question for the user, and the merged PRs that record AFK: " +
@@ -431,9 +431,10 @@ export function registerNext(cli: Cli): void {
 		.addOption(new JsonOption(nextOutput, "Print a deterministic JSON array, or with --back an object"))
 		.option("--afk", "Mark each ask_human as one /quest-afk may decide or must hold for /quest-back")
 		.addOption(
-			new Option("--hosts <host,...>", "Rank these hosts for each dispatch: local, or SSH destinations").argParser(
-				hostList,
-			),
+			new Option(
+				"--hosts <host,...>",
+				"Rank these hosts for each dispatch, preferred first: local, or SSH destinations",
+			).argParser(hostList),
 		)
 		.addOption(new Option("--back", "Print only what /quest-back goes over").conflicts("hosts"))
 		.option(
@@ -468,7 +469,6 @@ export function registerNext(cli: Cli): void {
 								afk: options.afk ?? false,
 								today: today(),
 								now: Date.now(),
-								rotation: rotation(process.env, root()),
 								host: localHost(process.env),
 							},
 							{ ...deps, env: process.env, fetch },

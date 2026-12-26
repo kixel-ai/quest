@@ -1,10 +1,29 @@
 // Models: spend.
 
-import { chart, duration, e, empty, fmt, money, note, num, panel, pill, sum, table, uniq } from "./display.js";
+import {
+	chart,
+	columns,
+	duration,
+	e,
+	empty,
+	fmt,
+	money,
+	note,
+	num,
+	panel,
+	pct,
+	pill,
+	ratio,
+	sum,
+	table,
+	uniq,
+} from "./display.js";
 import {
 	grafanaCard,
 	inRepo,
+	netNew,
 	notice,
+	ppDelta,
 	priceSwitch,
 	priorSlice,
 	prLink,
@@ -56,6 +75,46 @@ function modelSpend() {
 					}),
 				)
 			: empty("No model spend recorded."),
+	);
+}
+
+const BUCKETS = [
+	["build", "Net-new product build", "green"],
+	["overhead", "Review, coordination & ad hoc", "violet"],
+	["fix", "Fix rework", "gold"],
+	["meta", "Tooling meta-work", "blue"],
+];
+
+function efficiencyPanel() {
+	const rows = D.efficiency ?? [];
+	if (!rows.length) return panel("Product efficiency · 30d", empty("No spend recorded."));
+	const last = rows.at(-1),
+		[selected, other] = netNew(last),
+		[prior] = netNew(rows.at(-8)),
+		sub = price === "c" ? "sub_" : "";
+	const shown = BUCKETS.filter(([key]) => key !== "meta" || last.has_meta);
+	const week = rows.slice(-7),
+		total = sum(rows, (x) => x[`${sub}total`]),
+		weekTotal = sum(week, (x) => x[`${sub}total`]);
+	const labels = rows.map((x) => fmt(x.x));
+	const layers = shown.map(([key, name, color]) => ({ name, color, values: rows.map((x) => x[sub + key]) }));
+	return panel(
+		"Product efficiency · 30d",
+		`<div class="pad"><small>Net-new product build % · 7d · ${selected.label}</small>
+			<div class="line flow"><span class="focusnum green">${selected.text}</span>${ppDelta(selected.value, prior.value)}<small>${other.label} ${other.text}</small></div>
+			<div class="graph">${columns(layers, labels, money)}</div>
+			<div class="axis"><span>${labels[0]}</span><span>${labels[Math.floor(labels.length / 2)]}</span><span>${labels.at(-1)}</span></div></div>` +
+			table(
+				["Bucket", "7 days", "Share", "30 days", "Share"],
+				layers.map(({ name, color, values }) => [
+					`<span class="${color}" aria-hidden="true">■</span> ${e(name)}`,
+					money(sum(values.slice(-7))),
+					pct(ratio(sum(values.slice(-7)), weekTotal)),
+					money(sum(values)),
+					pct(ratio(sum(values), total)),
+				]),
+			) +
+			(last.sub_spend_complete ? "" : note("* Some spend in the last 7 days has no price, so shares are estimates.")),
 	);
 }
 
@@ -138,6 +197,7 @@ export function spendTab() {
 					format: num,
 				})}
 			</div>` +
+			efficiencyPanel() +
 			modelSpend() +
 			panel(
 				`Spend by repository · ${range}d`,

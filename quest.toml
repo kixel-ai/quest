@@ -250,6 +250,7 @@ run = 'bun run --elide-lines=0 $QUEST_BUN_FILTERS test'
 # installed skill stubs, and the price recipe.
 [tests.test-packages.unit_inputs]
 "@kixel-ai/quest-cli" = ["scripts/test.ts", ".claude/skills/", ".agents/skills/", "justfile"]
+"@kixel-ai/quest-protocol" = ["scripts/package-test.ts"]
 
 # The native Windows suite, which .github/workflows/windows.yml runs nightly through platform.yml, whose Bun, the one
 # that built quest there, runs it. Nix runs no gate test on Windows, so there `just check` and `just test` run its

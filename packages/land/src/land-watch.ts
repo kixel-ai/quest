@@ -5,6 +5,7 @@ import { accessSync, constants, existsSync, readFileSync, writeFileSync } from "
 import { join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { baseMergeReaches } from "@kixel-ai/quest-cli/pr/base-merge";
+import { landingCheck } from "@kixel-ai/quest-cli/pr/landed";
 import type { Repository, Signal } from "@kixel-ai/quest-core/forge";
 import { enabledHead, headBefore } from "@kixel-ai/quest-github/activity";
 import {
@@ -53,6 +54,7 @@ import {
 	startDaemon,
 	transient,
 } from "./land-daemon";
+import { Dependabot } from "./land-dependabot";
 import { type QueueReporter, queueReporter } from "./land-events";
 import { authenticatedRead } from "./land-git";
 import { pruneLogs, pruneRecords, reapTransient } from "./land-prune";
@@ -92,6 +94,8 @@ export interface WatchOptions {
 	candidateChecks?: readonly CandidateCheck[];
 	/** Where to post an alert for each drop and each red or regressed landing's quest. */
 	alertUrl?: string;
+	/** Request landing for Dependabot's PRs, but for those changing a path a `deny` pattern matches. */
+	dependabot?: { deny: readonly string[] };
 }
 
 /**
@@ -1067,7 +1071,8 @@ async function handle(
  * One pass over the base's open PRs: handle each removal from the merge queue since the last pass,
  * oldest first, and remember each one handled, so a restart neither misses nor repeats one. The
  * first pass starts `SETTLE` before it. A PR closed before a pass reads its removal is not read.
- * Then it enqueues each armed pick GitHub left out of the queue. Finally process pending drops.
+ * Then it requests landing for Dependabot's PRs, when the base opts in, and enqueues each armed pick GitHub left out of
+ * the queue. Finally process pending drops.
  */
 export async function watchPass(
 	repository: Repository,
@@ -1168,6 +1173,7 @@ export async function watchPass(
 			recovery?.alerts,
 		)),
 	);
+	if (recovery?.dependabot) output.push(...(await recovery.dependabot.pass(deps)));
 	output.push(...(await enqueueArmed(github, ref, pulls, progress, (text) => output.push(text))));
 	// The next pass reads from SETTLE before this one's start; nothing older can come back.
 	const kept = new Date(Date.parse(started) - SETTLE).toISOString();
@@ -1473,6 +1479,7 @@ export async function watch(
 		// Each queue reads pull requests with its own grants, and the rules can switch queues while an alert waits.
 		const stillDue = async (check: QueueAlertCheck) =>
 			queueAlertDue(new GitHub((await ownQueue(new GitHub(probe), repository, base)) ? ownDeps : deps), check);
+		const check = landingCheck(trusted);
 		const queue: OwnQueue = {
 			report,
 			root: trusted,
@@ -1484,6 +1491,18 @@ export async function watch(
 			refuseForks: options.refuseForks === true,
 			...(options.candidateChecks?.length ? { candidateChecks: options.candidateChecks } : {}),
 			...(target ? { alerts: new Alerts(target, options.state, { ...now, warn, stillDue }) } : {}),
+			...(options.dependabot
+				? {
+						dependabot: new Dependabot({
+							repository,
+							base,
+							state: options.state,
+							deny: options.dependabot.deny,
+							// The API token is a placeholder only `apiDependencies` replaces, so its Git reads take a minted one.
+							check: async (head) => check({ ...head, token: await mint(own.read) }),
+						}),
+					}
+				: {}),
 			token,
 			read,
 			stop,

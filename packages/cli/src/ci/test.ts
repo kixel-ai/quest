@@ -1,17 +1,19 @@
 // `quest test`: the tasks a repository's quest.toml declares, picked for a tier and a change, each through
 // `quest gate` and, for a Nix task, in the repository's dev shell, with every task whose `after` tasks passed
 // running at once, and a task whose inputs this host already saw pass taking that pass instead of running.
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
 	appendFileSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
+	readdirSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
+import { availableParallelism } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { splitJunit } from "@kixel-ai/quest-core/ci-reports";
 import { HOST, type Host } from "@kixel-ai/quest-core/doc";
@@ -34,14 +36,16 @@ import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { type TaskResult, type TaskUnit, taskNamesFit } from "@kixel-ai/quest-protocol/task-cache";
 import { unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
 import { GitError, git } from "../sys/git";
-import { cancelled, follow, interrupts, requested, signalGroup } from "../sys/interrupt";
-import { programCommand, questExecutable, requireProgram, which } from "../sys/program";
+import { type Canceller, cancelled, canceller, follow, interrupts, requested } from "../sys/interrupt";
+import { requireProgram, which } from "../sys/program";
 import { CANCEL_GRACE } from "../sys/supervise";
 import { gateContext } from "../telemetry/host-runs";
 import { decode, junitReport, reportProblem } from "../telemetry/reports";
 import { hostMetricsConsent } from "../telemetry/telemetry-config";
 import { changes, resolveBase } from "./changed";
 import { hostCpuFeatures } from "./cpu-features";
+import { worktree } from "./failures";
+import { COMMAND_CPUS, gate, LIGHT_MEMORY } from "./gate";
 import { bunLockBase, type JsPackage, type JsWorkspace, jsWorkspace } from "./js-workspace";
 import {
 	applyShellEnvironmentDelta,
@@ -49,6 +53,7 @@ import {
 	type CargoCrate,
 	type CargoWorkspace,
 	cachedDevShell,
+	cachedShellDelta,
 	cachedShellEnvironment,
 	cargoConfigs,
 	cargoLockReach,
@@ -60,6 +65,7 @@ import {
 	EVERY_UNIT,
 	fileKey,
 	inputFiles,
+	isTestEntry,
 	type LockReach,
 	lockReach,
 	SHELL_LIVE_PREFIXES,
@@ -130,8 +136,8 @@ interface TestIO {
 	stderr(text: string): void;
 	env: NodeJS.ProcessEnv;
 	now(): number;
-	/** This invocation of Quest, when the CLI owns the task gate. */
-	entry?: string[];
+	/** How each task is gated, defaulting to the host's gate. */
+	gate?: typeof gate;
 	/** Fetch implementation for remote task cache requests, defaulting to global `fetch`. */
 	fetch?: typeof globalThis.fetch;
 	/** This host's CPU instruction-set features, defaulting to what the host reports. */
@@ -459,10 +465,56 @@ function variables(
 		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
+/** The variables of a shell's derivation that list the packages it holds, whose setup hooks and tools it loads. */
+const SHELL_PACKAGES = new Set(
+	["buildInputs", "nativeBuildInputs"]
+		.flatMap((name) => [name, `propagated${name[0]!.toUpperCase()}${name.slice(1)}`])
+		.concat(
+			["BuildBuild", "BuildTarget", "HostHost", "TargetTarget"].flatMap((pair) => [
+				`deps${pair}`,
+				`deps${pair}Propagated`,
+			]),
+		),
+);
+
+const words = (text = "") => text.split(/\s+/).filter(Boolean);
+
 /**
- * Whether `env` is a dev shell entered for the repository at `top` with its toolchain: one holding every variable of
- * that shell's derivation, `drv` if already evaluated, so `nix develop ../other` run here claims no checkout. Without
- * Nix, no other flake's shell can have been entered, and the marker alone names host tools, as the `justfile` sets it.
+ * Whether `env` holds the shell whose derivation exports `exported`: each variable as it is, except that it may list
+ * further packages, and run further commands in its hook, as a default shell does that gathers each task's. Then every
+ * tool of the shell's own packages must still be the one the entered shell's packages put first on `PATH`.
+ */
+function holdsShell(env: NodeJS.ProcessEnv, exported: Record<string, string>): boolean {
+	const names = Object.keys(exported);
+	if (names.every((name) => env[name] === exported[name])) return true;
+	const held = names.every((name) => {
+		const [has, wants] = [env[name], exported[name]!];
+		if (has === wants) return true;
+		if (has === undefined) return false;
+		if (SHELL_PACKAGES.has(name)) return words(wants).every((path) => words(has).includes(path));
+		return name === "shellHook" && has.includes(wants);
+	});
+	if (!held) return false;
+	const packages = (from: NodeJS.ProcessEnv) => [...SHELL_PACKAGES].flatMap((name) => words(from[name]));
+	const bins = new Set(packages(env).map((path) => join(path, "bin")));
+	const searched = (env.PATH ?? "").split(delimiter).filter((dir) => bins.has(dir));
+	return packages(exported).every((path) => {
+		const bin = join(path, "bin");
+		return (
+			!existsSync(bin) ||
+			readdirSync(bin).every((tool) => {
+				const first = searched.find((dir) => existsSync(join(dir, tool)));
+				return first !== undefined && realpathSync(join(first, tool)) === realpathSync(join(bin, tool));
+			})
+		);
+	});
+}
+
+/**
+ * Whether `env` is a dev shell entered for the repository at `top` with its toolchain: one holding every variable and
+ * package of that shell's derivation, `drv` if already evaluated, so `nix develop ../other` run here claims no checkout.
+ * Without Nix, no other flake's shell can have been entered, and the marker alone names host tools, as the `justfile`
+ * sets it.
  */
 export function inDevShell(
 	env: NodeJS.ProcessEnv,
@@ -478,8 +530,7 @@ export function inDevShell(
 	}
 	const nix = which("nix", env);
 	if (nix === undefined) return true;
-	const exported = shellVariables(nix, drv ?? devShell({ nix, top, name, env }), env);
-	return Object.entries(exported).every(([name, value]) => env[name] === value);
+	return holdsShell(env, shellVariables(nix, drv ?? devShell({ nix, top, name, env }), env));
 }
 
 /** Everything a cache group's digest names, in the order it is hashed; a part left undefined stays out of the digest. */
@@ -684,9 +735,11 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const useCache = local && manifest.repo.shellEnvCache && io.env.QUEST_NO_SHELL_ENV_CACHE !== "1";
 	const keyedVariables = (env: NodeJS.ProcessEnv) => variables(env, KEYED_VARIABLES, KEYED_PREFIXES, CARRIED_VARIABLES);
 	const overrides = Object.fromEntries(keyedVariables(taskEnv));
+	const shellDrv = (name: string) =>
+		cachedDevShell({ nix: nixProgram(), top, name, env: taskEnv, patterns: shellPatterns(manifest.repo), useCache });
 	const captureShell = async (name: string) => {
 		const target = { nix: nixProgram(), top, name };
-		const drv = await cachedDevShell({ ...target, env: taskEnv, patterns: shellPatterns(manifest.repo), useCache });
+		const drv = await shellDrv(name);
 		const { keyed, delta } = await cachedShellEnvironment({
 			...target,
 			drvPath: drv,
@@ -697,25 +750,35 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		const env = { ...shimFirst(keyed), ...overrides };
 		return { drv, env, variables: keyedVariables(env), delta, bash: requireProgram("bash", env) };
 	};
-	const shellNames = [
-		...new Set(
-			tasks.flatMap((task) =>
-				task.nix && fingerprint.has(task.name) && task.devShell !== null ? [task.devShell] : [],
-			),
-		),
+	const shellNames = (wanted: (task: ManifestTask) => boolean) => [
+		...new Set(tasks.flatMap((task) => (task.nix && task.devShell !== null && wanted(task) ? [task.devShell] : []))),
 	];
-	const capturedShells = await Promise.all(shellNames.map(async (name) => [name, await captureShell(name)] as const));
+	const capturedShells = await Promise.all(
+		shellNames((task) => fingerprint.has(task.name)).map(async (name) => [name, await captureShell(name)] as const),
+	);
 	const shells = new Map<string, Awaited<ReturnType<typeof captureShell>>>(capturedShells);
-	// An entered shell may match only one of the selected toolchains.
+	// An entered shell may hold only some of the selected toolchains.
 	const entered = new Map<string, boolean>();
-	const direct = (name: string) => {
-		if (!entered.has(name)) entered.set(name, inDevShell(taskEnv, top, { name, drv: shells.get(name)?.drv }));
+	const direct = (name: string, drv = shells.get(name)?.drv) => {
+		if (!entered.has(name)) entered.set(name, inDevShell(taskEnv, top, { name, drv }));
 		return entered.get(name)!;
 	};
-	// Task gates run this Quest, not another on PATH, such as a dev shell's pinned one. Windows finds only a `quest.exe`
-	// on PATH, never the shim a run from source puts there.
-	const [gateExe, ...gatePrefix] =
-		io.entry === undefined ? [requireProgram("quest", io.env)] : questExecutable(io.entry);
+	// A shell no digest names has only uncached tasks, which still enter it from the disk's capture.
+	const deltas = new Map([...shells].map(([name, { delta }]) => [name, delta]));
+	if (useCache && explained === undefined && which("nix", taskEnv) !== undefined)
+		await Promise.all(
+			shellNames((task) => !shells.has(task.devShell!)).map(async (name) => {
+				try {
+					const drvPath = await shellDrv(name);
+					if (direct(name, drvPath)) return;
+					deltas.set(name, await cachedShellDelta({ nix: nixProgram(), top, name, drvPath, env: io.env }));
+				} catch (error) {
+					io.stderr(
+						`quest: could not cache ${name}'s shell environment, using nix develop: ${error instanceof Error ? error.message : String(error)}\n`,
+					);
+				}
+			}),
+		);
 	const bash = requireProgram("bash", io.env);
 	// `nix develop` puts the dev shell's tools first on PATH, so mbx's Cargo shim goes back in front there too.
 	const inShell = (name: string, argv: string[]): string[] => [
@@ -1052,7 +1115,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		if (omitSetup(unit)) continue;
 		const { devShell, environment } = unit.task;
 		if (!keyed.has(unit) && devShell !== null && !unkeyed.has(devShell)) {
-			const delta = shells.get(devShell)?.delta;
+			const delta = deltas.get(devShell);
 			if (direct(devShell)) unkeyed.set(devShell, { env: callers, bash });
 			else if (delta) {
 				const env = shimFirst(applyShellEnvironmentDelta(unshimmed(callers), delta, top));
@@ -1084,8 +1147,6 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const quest: NodeJS.ProcessEnv = { QUEST_TIER: options.tier };
 	if (attributed) quest.QUEST_GATE_CONTEXT = gateContext(io.env);
 	if (base !== null) quest.QUEST_BASE = base;
-	// Each task's gate leads a group of its own, so it hears a signal once, from this run, whoever sent it.
-	const detached = process.platform !== "win32";
 	// A batch runs keyed when any of its units is, so every pass it records ran in the environment its digest names.
 	const runtimeOf = (batch: Unit[]): Runtime => {
 		const { task } = batch[0]!;
@@ -1127,7 +1188,14 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	};
 
 	const outcomes = new Map<Unit, Outcome>();
-	const running = new Map<Unit, ChildProcess>();
+	const running = new Map<Unit, Canceller>();
+	/** Batches ready to run. One at a time asks the host for room, so none reserves memory for those behind it. */
+	const ready: Batch[] = [];
+	let asking = false;
+	/** Batches whose command runs now. */
+	const admitted = new Set<Batch>();
+	// A run inside another's task, or under a caller's own limit, divides what it was given.
+	const workers = workerLimit(io.env);
 	/** How each unit that passed or ran got its outcome, for the summary: a cached pass, or its run's seconds. */
 	const results = new Map<Unit, "hit" | string>();
 	/** Each malformed report, by unit, which fails the run once its tasks finish. */
@@ -1144,11 +1212,11 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	let stopping = false;
 	const cancel = interrupts();
 	let failFastKill: ReturnType<typeof setTimeout> | undefined;
-	/** Signal each task's gate, which passes a first signal on to its command and stops everything on a second. */
-	const signalAll = (signal: NodeJS.Signals) => {
-		for (const child of new Set(running.values())) {
-			if (!detached || child.pid === undefined) child.kill(signal);
-			else signalGroup(child.pid, signal);
+	/** Pass a first signal on to each task's command, and stop everything it started on a second. */
+	const signalAll = (signal: NodeJS.Signals | symbol) => {
+		for (const each of new Set(running.values())) {
+			if (each.signal.aborted) each.force();
+			else each.stop(signal);
 		}
 	};
 	const unfollow = follow(
@@ -1160,7 +1228,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		() => signalAll(requested(cancel.signal)),
 	);
 	try {
-		await new Promise<void>((done) => {
+		await new Promise<void>((done, fail) => {
 			const schedule = () => {
 				for (const unit of scheduled) {
 					if (outcomes.has(unit) || running.has(unit)) continue;
@@ -1197,6 +1265,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						else if (misses.length > 0) start(misses);
 					}
 				}
+				ask();
 				if (running.size === 0) done();
 			};
 			/** Record how `unit` ended, which `schedule` then acts on. */
@@ -1205,7 +1274,14 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				io.stderr(`quest: ${unit.name} ${outcome}${line}\n`);
 				if (outcome === "failed" && options.failFast && !stopping) {
 					stopping = true;
-					signalAll("SIGTERM");
+					for (const queued of ready.splice(0)) {
+						for (const each of queued.units) {
+							running.delete(each);
+							if (!outcomes.has(each)) outcomes.set(each, "cancelled");
+							results.set(each, "0.0s");
+						}
+					}
+					signalAll(Symbol("fail-fast"));
 					failFastKill = setTimeout(() => signalAll("SIGTERM"), options.grace ?? CANCEL_GRACE);
 				}
 			};
@@ -1331,141 +1407,176 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				}
 				return null;
 			};
-			/** Run `batch`, one task's units, as one process: a whole task, or a workspace task's misses. */
-			const start = (batch: Unit[]) => {
-				const first = batch[0]!;
+			/** Queue `units`, one task's, to run as one process: a whole task, or a workspace task's misses. */
+			const start = (units: Unit[]) => {
+				const first = units[0]!;
 				const { task } = first;
-				const outputs = declared(task);
-				const workspaceTask = task.workspace !== null;
-				if (!workspaceTask)
+				if (task.workspace === null)
 					try {
-						for (const { path } of outputs) rmSync(join(top, path), { force: true });
+						for (const { path } of declared(task)) rmSync(join(top, path), { force: true });
 					} catch (error) {
 						finish(first, "failed", `: cannot remove an earlier report: ${(error as Error).message}`);
 						return;
 					}
-				const started = io.now();
+				const cancel = canceller();
+				for (const unit of units) running.set(unit, cancel);
+				const files = task.workspace === "js" ? testFiles(units, listed!) : null;
+				const quick = isLight(task) || (files !== null && files <= SMALL_SUITE && !task.caches.includes("mbx"));
+				ready.push({ units, cancel, weight: files ?? COMMAND_CPUS, quick });
+				// Then the largest suites, which the run ends up waiting for.
+				ready.sort((a, b) => Number(b.quick) - Number(a.quick) || (a.quick ? 0 : b.weight - a.weight));
+			};
+			/** Have the next ready batch ask the host for room, unless one still does. */
+			const ask = () => {
+				if (asking) return;
+				const next = ready.shift();
+				if (next === undefined) return;
+				asking = true;
+				run(next).catch(fail);
+			};
+			/** The next batch's turn, once this one was admitted or gave up. */
+			const asked = () => {
+				asking = false;
+				ask();
+			};
+			/** Gate `queued` in this process, then record how it ended. */
+			const run = async (queued: Batch): Promise<void> => {
+				const { units: batch, cancel } = queued;
+				const first = batch[0]!;
+				const { task } = first;
+				const outputs = declared(task);
+				const workspaceTask = task.workspace !== null;
 				const runtime = runtimeOf(batch);
-				const argv = programCommand(gateExe!, [...gatePrefix, "gate", ...command(batch, runtime)], io.env);
 				const label = workspaceTask
 					? `${task.name} (${batch.map((unit) => unit.member!.name).join(", ")})`
 					: first.name;
-				io.stderr(`quest: ${label} started\n`);
-				const child = spawn(argv.file, argv.args, {
-					cwd: top,
-					env: envOf(batch, runtime),
-					stdio: ["ignore", "pipe", "pipe"],
-					detached,
-					windowsVerbatimArguments: argv.windowsVerbatimArguments,
-				});
-				for (const unit of batch) running.set(unit, child);
 				const prefix = `${(workspaceTask ? task.name : first.name).padEnd(width)} | `;
-				const lines = [prefixed(prefix, child.stdout!, io.stdout), prefixed(prefix, child.stderr!, io.stderr)];
-				let failure: string | null = null;
-				child.on("error", (error) => {
-					failure = error.message;
+				const flushes: (() => void)[] = [];
+				let started: number | undefined;
+				const code = await (io.gate ?? gate)(command(batch, runtime), {
+					memory: queued.quick ? LIGHT_MEMORY : undefined,
+					run: {
+						cwd: top,
+						env: envOf(batch, runtime),
+						cancel,
+						tree: () => worktree(top),
+						say: (text) => io.stderr(`${prefix}${text}\n`),
+						output: (stdout, stderr) =>
+							flushes.push(prefixed(prefix, stdout, io.stdout), prefixed(prefix, stderr, io.stderr)),
+						admitted: () => {
+							started = io.now();
+							io.stderr(`quest: ${label} started\n`);
+							admitted.add(queued);
+							const share = workerShare(workers, queued, [...admitted, ...ready]);
+							asked();
+							return { QUEST_WORKERS: String(share) };
+						},
+					},
+				}).catch((error: unknown) => {
+					io.stderr(`${prefix}quest: ${error instanceof Error ? error.message : String(error)}\n`);
+					return 1;
 				});
-				child.on("close", (code, signal) => {
-					for (const flush of lines) flush();
-					for (const unit of batch) running.delete(unit);
-					const seconds = (io.now() - started) / 1000;
-					for (const unit of batch) results.set(unit, `${seconds.toFixed(1)}s`);
-					const status = failure ?? (code === 0 ? null : `exit ${code ?? signal}`);
-					let problems: string[];
-					let malformed: string[] = [];
-					/** Each unit's reports: the task's own, or for a workspace task, the share of the batch's that names it. */
-					let reports = new Map<Unit, TaskResult["reports"]>();
-					try {
-						const collected = collect(top, outputs, status === null, workspaceTask ? null : reportDir(report, first));
-						({ problems, refused: malformed } = collected);
-						if (!workspaceTask)
-							reports.set(
-								first,
-								collected.valid.map(({ name, bytes }) => ({ name, base64: bytes.toString("base64") })),
-							);
-						// A failed run's report goes to --report too, so its failed tests reach Kixel Quest.
-						else if (
-							malformed.length === 0 &&
-							((status === null && problems.length === 0) || collected.valid.some((each) => each.name === "junit.xml"))
-						) {
-							const attributed = attribute(batch, collected.valid, js?.packages ?? []);
-							if ("problem" in attributed) problems.push(attributed.problem);
-							else {
-								reports = attributed.units;
-								for (const [unit, each] of reports) {
-									const destination = reportDir(report, unit);
-									if (destination === null) continue;
-									mkdirSync(destination, { recursive: true });
-									for (const { name, base64 } of each)
-										writeFileSync(join(destination, name), Buffer.from(base64, "base64"));
-								}
-								if (report !== null && attributed.batch !== null) {
-									const destination = join(report, task.name);
-									mkdirSync(destination, { recursive: true });
-									writeFileSync(join(destination, "junit.xml"), attributed.batch);
-								}
+				for (const flush of flushes) flush();
+				for (const unit of batch) running.delete(unit);
+				admitted.delete(queued);
+				if (started === undefined) asked();
+				const seconds = started === undefined ? 0 : (io.now() - started) / 1000;
+				for (const unit of batch) results.set(unit, `${seconds.toFixed(1)}s`);
+				const status = code === 0 ? null : `exit ${code}`;
+				let problems: string[];
+				let malformed: string[] = [];
+				/** Each unit's reports: the task's own, or for a workspace task, the share of the batch's that names it. */
+				let reports = new Map<Unit, TaskResult["reports"]>();
+				try {
+					const collected = collect(top, outputs, status === null, workspaceTask ? null : reportDir(report, first));
+					({ problems, refused: malformed } = collected);
+					if (!workspaceTask)
+						reports.set(
+							first,
+							collected.valid.map(({ name, bytes }) => ({ name, base64: bytes.toString("base64") })),
+						);
+					// A failed run's report goes to --report too, so its failed tests reach Kixel Quest.
+					else if (
+						malformed.length === 0 &&
+						((status === null && problems.length === 0) || collected.valid.some((each) => each.name === "junit.xml"))
+					) {
+						const attributed = attribute(batch, collected.valid, js?.packages ?? []);
+						if ("problem" in attributed) problems.push(attributed.problem);
+						else {
+							reports = attributed.units;
+							for (const [unit, each] of reports) {
+								const destination = reportDir(report, unit);
+								if (destination === null) continue;
+								mkdirSync(destination, { recursive: true });
+								for (const { name, base64 } of each)
+									writeFileSync(join(destination, name), Buffer.from(base64, "base64"));
+							}
+							if (report !== null && attributed.batch !== null) {
+								const destination = join(report, task.name);
+								mkdirSync(destination, { recursive: true });
+								writeFileSync(join(destination, "junit.xml"), attributed.batch);
 							}
 						}
-					} catch (error) {
-						problems = [`cannot collect its reports: ${(error as Error).message}`];
 					}
-					const passed = status === null && problems.length === 0;
-					// A malformed report fails the run, not the task, so the tasks after it still run.
-					for (const each of malformed) {
-						if (task.releaseGate) gateFailed = true;
-						refused.push(`${label}: ${each}`);
-						io.stderr(`quest: ${label} left out ${each}\n`);
-					}
-					if (passed) {
-						const writable = cache !== null || remoteCache?.upload !== undefined;
-						const record = (unit: Unit) => writable && task.cache && unit.digest !== null && malformed.length === 0;
-						// Read once for the whole batch: a pass counts for the inputs the digest named only while nothing
-						// changed them as the task ran, such as an edit saved meanwhile. Caught here, since a throw from
-						// this handler would end the run while other tasks still run.
-						let files: TreeFile[] | string | null = null;
-						if (batch.some(record))
-							try {
-								files = current();
-							} catch (error) {
-								files = `its inputs could not be read again: ${(error as Error).message}`;
-							}
-						const recheck = (unit: Unit, files: TreeFile[]): string | null => {
-							try {
-								return changedSince(unit, files);
-							} catch (error) {
-								return `its inputs could not be read again: ${(error as Error).message}`;
-							}
-						};
-						if (task.workspace === "cargo" && Array.isArray(files)) files = recheck(first, files);
-						for (const unit of batch) {
-							finish(unit, "passed", ` in ${seconds.toFixed(1)}s`);
-							if (!record(unit)) continue;
-							const changed = Array.isArray(files) ? recheck(unit, files) : files;
-							if (changed !== null) {
-								io.stderr(`quest: ${unit.name} is not cached, since ${changed}\n`);
-								continue;
-							}
-							// Caught at once, so a failed write fails the run once its tasks finish, not the process.
-							writes.push(
-								publishPass(unit, cacheKey(unit), {
-									task: task.name,
-									crate: unit.member?.name ?? null,
-									// A batch's run is split evenly among its units, so a task's units add up to its time.
-									seconds: seconds / batch.length,
-									reports: reports.get(unit) ?? [],
-								}).catch((error: unknown) => {
-									writeFailure ??= error;
-								}),
-							);
+				} catch (error) {
+					problems = [`cannot collect its reports: ${(error as Error).message}`];
+				}
+				const passed = status === null && problems.length === 0;
+				// A malformed report fails the run, not the task, so the tasks after it still run.
+				for (const each of malformed) {
+					if (task.releaseGate) gateFailed = true;
+					refused.push(`${label}: ${each}`);
+					io.stderr(`quest: ${label} left out ${each}\n`);
+				}
+				if (passed) {
+					const writable = cache !== null || remoteCache?.upload !== undefined;
+					const record = (unit: Unit) => writable && task.cache && unit.digest !== null && malformed.length === 0;
+					// Read once for the whole batch: a pass counts for the inputs the digest named only while nothing
+					// changed them as the task ran, such as an edit saved meanwhile. Caught here, since a throw from
+					// this handler would end the run while other tasks still run.
+					let files: TreeFile[] | string | null = null;
+					if (batch.some(record))
+						try {
+							files = current();
+						} catch (error) {
+							files = `its inputs could not be read again: ${(error as Error).message}`;
 						}
-					} else {
-						const why = [...(status === null ? [] : [status]), ...problems].join("; ");
-						// Decided once, since the batch's own first failure starts --fail-fast's stop.
-						const outcome = stopping && status !== null ? "cancelled" : "failed";
-						for (const unit of batch) finish(unit, outcome, ` in ${seconds.toFixed(1)}s: ${why}`);
+					const recheck = (unit: Unit, files: TreeFile[]): string | null => {
+						try {
+							return changedSince(unit, files);
+						} catch (error) {
+							return `its inputs could not be read again: ${(error as Error).message}`;
+						}
+					};
+					if (task.workspace === "cargo" && Array.isArray(files)) files = recheck(first, files);
+					for (const unit of batch) {
+						finish(unit, "passed", ` in ${seconds.toFixed(1)}s`);
+						if (!record(unit)) continue;
+						const changed = Array.isArray(files) ? recheck(unit, files) : files;
+						if (changed !== null) {
+							io.stderr(`quest: ${unit.name} is not cached, since ${changed}\n`);
+							continue;
+						}
+						// Caught at once, so a failed write fails the run once its tasks finish, not the process.
+						writes.push(
+							publishPass(unit, cacheKey(unit), {
+								task: task.name,
+								crate: unit.member?.name ?? null,
+								// A batch's run is split evenly among its units, so a task's units add up to its time.
+								seconds: seconds / batch.length,
+								reports: reports.get(unit) ?? [],
+							}).catch((error: unknown) => {
+								writeFailure ??= error;
+							}),
+						);
 					}
-					schedule();
-				});
+				} else {
+					const why = [...(status === null ? [] : [status]), ...problems].join("; ");
+					// Decided once, since the batch's own first failure starts --fail-fast's stop.
+					const outcome = stopping && status !== null ? "cancelled" : "failed";
+					for (const unit of batch) finish(unit, outcome, ` in ${seconds.toFixed(1)}s: ${why}`);
+				}
+				schedule();
 			};
 			schedule();
 		});
@@ -1528,6 +1639,44 @@ const CHANGED = "changed";
 
 const OUTCOMES = ["passed", "failed", "cancelled", "skipped"] as const;
 type Outcome = (typeof OUTCOMES)[number];
+
+/** One task's units, run as one process, and what it takes of the run's workers. */
+interface Batch {
+	units: Unit[];
+	cancel: Canceller;
+	/** Its share of the workers beside the others': a JS package's test files, or one command's CPUs. */
+	weight: number;
+	/** Whether it goes ahead, since it ends in seconds, while the memory a longer one reserves holds others for a minute. */
+	quick: boolean;
+}
+
+/** The most test files of a suite that goes first: this repository's of 15 takes under a second. */
+const SMALL_SUITE = 16;
+
+/** Whether `task` declares itself a quick check, less a compile, which grows into a build's memory. */
+const isLight = (task: ManifestTask) =>
+	task.phase === "fast" && task.workspace !== "cargo" && !task.caches.includes("mbx");
+
+/** How many of the `listed` files are tests of the JS packages `units` name. */
+function testFiles(units: Unit[], listed: string[]): number | null {
+	const dirs = units.map((unit) => `${(unit.member as JsPackage).dir}/`);
+	const count = listed.filter((path) => isTestEntry(path) && dirs.some((dir) => path.startsWith(dir))).length;
+	return count === 0 ? null : count;
+}
+
+/** The workers this run's tasks share: what an enclosing task or the caller allows it in `QUEST_WORKERS`, or one per CPU. */
+function workerLimit(env: NodeJS.ProcessEnv): number {
+	const given = env.QUEST_WORKERS;
+	if (!given) return availableParallelism();
+	if (!/^[1-9]\d*$/.test(given)) throw new Error(`QUEST_WORKERS must be a positive integer, not ${given}`);
+	return Number(given);
+}
+
+/** The workers `own` starts with, from one to `limit`: its weighted share beside every batch in `active`. */
+export function workerShare(limit: number, own: { weight: number }, active: { weight: number }[]): number {
+	const total = active.reduce((sum, { weight }) => sum + weight, 0);
+	return Math.min(limit, Math.max(1, Math.floor((limit * own.weight) / total)));
+}
 
 /** What a task is cached and reported by: the task itself, or one crate or package of a workspace task. */
 interface Unit {

@@ -53,7 +53,7 @@ keeps evaluating it live. External paths, nested or uninitialized submodules,
 links out of an input, missing lockfiles and other custom existence probes also
 keep evaluation live.
 
-Quest evaluates each distinct shell needed for a digest once per run. The
+Quest evaluates each distinct shell of the selected tasks, cached or not, once per run. The
 run's shell evaluation and capture times sum the work across those shells.
 When the cache has no environment for a shell's derivation, `quest test`
 captures its environment with `nix develop --command env -0`, after the shell's
@@ -98,6 +98,7 @@ a stale entered shell. A keyed task gets:
   re-captures them)
 - the rest of the captured dev shell's environment, such as its `PATH` and
   whatever its hook exports
+- unrecorded, `QUEST_WORKERS`, which changes how long a suite takes, not its result
 - unrecorded, the caller's `PATH`, behind the dev shell's tools, `HOME`,
   `CARGO_HOME`, `CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR`,
   `CARGO_BUILD_JOBS`, `USER`, `LOGNAME`, `TERM`, `TMPDIR`, `SSH_AUTH_SOCK`,

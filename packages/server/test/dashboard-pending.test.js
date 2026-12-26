@@ -87,6 +87,28 @@ test("every tab renders on empty data from its own reads", async () => {
 	]);
 });
 
+test("the product efficiency panel names tooling meta-work only when it is configured", async () => {
+	const efficiency = (has_meta) =>
+		Array.from({ length: 30 }, (_, i) => ({
+			...{ x: new Date(Date.now() - (30 - i) * 86_400_000).toISOString().slice(0, 10), has_meta },
+			...{ build: 40, overhead: 30, fix: 20, meta: has_meta ? 10 : 0, total: has_meta ? 100 : 90 },
+			...{ sub_build: 3, sub_overhead: 1, sub_fix: 1, sub_meta: 0, sub_total: 5 },
+			...{ net_new_pct: 40, sub_net_new_pct: 60, spend_complete: true, sub_spend_complete: false },
+		}));
+	for (const configured of [true, false]) {
+		const { html } = await render("#models/spend", { "models/spend": { efficiency: efficiency(configured) } });
+		expect(html).toContain("Net-new product build %");
+		expect(html).toContain("60% *");
+		expect(html).toContain("API list 40%");
+		expect(html).toContain("shares are estimates");
+		expect(html.includes("Tooling meta-work")).toBe(configured);
+		expect(html).not.toMatch(/NaN|undefined|Infinity/);
+	}
+	const { html } = await render("#projects", { projects: { efficiency: efficiency(false).slice(-1) } });
+	expect(html).toContain("60% *");
+	expect(html).toContain("API list 40%");
+});
+
 test("titles from GitHub and alerts are escaped", async () => {
 	const title = '<img src=x onerror="alert(1)">';
 	const at = new Date().toISOString();

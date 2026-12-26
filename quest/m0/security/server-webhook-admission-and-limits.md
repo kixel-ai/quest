@@ -36,7 +36,3 @@ Implementation:
   - In `packages/cache/src/tasks.ts`, enforce the anonymous batch cap (returning `429` on rate-limit excess) and rate-limit or sample anonymous `reportLookup` writes to `task_cache_events`.
 - **Tests (`packages/server/test/`, `packages/cache/test/`, `packages/cli/test/`)**:
   - Add tests verifying: unadmitted external webhook deliveries (including `installation` and `repository` bursts) return `204` without writing rows or chaining seeds; `tracker()` coalesces concurrent seeds; oversized `quest/` trees are rejected via the Git Trees API before running `git fetch`; repeated `rejected` calls hit cooldown; `/ingest/pr-state` enforces distinct-repo and concurrency bounds; `/ingest/ci` checks `repository_owner_id` and rate limits; CLI `task-cache-remote.ts` treats `429` as `Unavailable` and batches anonymous lookups within the Worker cap.
-
-## Related
-
-- [Split GitHub read-token broker auth and enforce writer checks across /ingest/*](/quest/m0/security/server-broker-split-and-ingest-auth.md) - enforces broker token separation and writer checks on the same server

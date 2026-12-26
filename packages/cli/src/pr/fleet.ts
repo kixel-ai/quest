@@ -224,19 +224,19 @@ function passedOver(at: { host: string; probe: HostProbe }, entry: Model): Passe
 	return remaining(at.probe, entry) === 0 ? "limited" : null;
 }
 
+/** The CPUs running, queued, and pending work holds on a host. */
+const committed = ({ cpu, pending }: HostProbe) => cpu.runningCpu + cpu.queuedCpu + pending * COMMAND_CPUS;
+
 type Candidate = { host: string; probe: HostProbe | null; error: string | null };
 
-/** Whether `at` can take `item`, as its ranked host and the quota it ranks by, or why it cannot. */
-function place(item: Placed, { host, probe, error }: Candidate): { ranked: RankedHost; quota: number } | string {
+/** `item`'s ranked host on this candidate, or why it cannot go there. */
+function place(item: Placed, { host, probe, error }: Candidate): RankedHost | string {
 	const { os = [], arch = [], nix = false } = item.hosts ?? {};
 	const work = "models" in item ? item : null;
 	if (probe === null) {
 		if (os.length || arch.length || nix) return `unknown whether it meets the quest's hosts: ${error}`;
 		const routeCommand = work?.models[0]?.routeCommand ?? null;
-		return {
-			ranked: { host, ready: null, load: null, entry: work && 0, routeCommand, error },
-			quota: 0,
-		};
+		return { host, ready: null, load: null, entry: work && 0, routeCommand, error };
 	}
 	const unmet = unmetHosts({ os, arch, nix }, probe);
 	if (unmet !== null) return unmet;
@@ -252,26 +252,21 @@ function place(item: Placed, { host, probe, error }: Candidate): { ranked: Ranke
 	const picked = work?.models[passed.length];
 	if (work && picked === undefined)
 		return `no entry can run: ${passed.map((each) => `${each.harness} ${each.reason}`).join(", ")}`;
-	const { cpu, pending } = probe;
-	const load = (cpu.runningCpu + cpu.queuedCpu + pending * COMMAND_CPUS) / cpu.budget;
 	return {
-		ranked: {
-			host,
-			ready: probe.ready,
-			load: Math.round(load * 1000) / 1000,
-			entry: work && passed.length,
-			routeCommand: work && picked ? routeWork(picked, work, passed) : null,
-			error: null,
-		},
-		// Only Antigravity's quota is small enough to spread work by.
-		quota: picked?.harness === "agy" ? (remaining(probe, picked) ?? 0) : 0,
+		host,
+		// The probe's own `ready` leaves pending agents out of the CPUs.
+		ready: probe.ready && committed(probe) < probe.cpu.budget,
+		load: Math.round((committed(probe) / probe.cpu.budget) * 1000) / 1000,
+		entry: work && passed.length,
+		routeCommand: work && picked ? routeWork(picked, work, passed) : null,
+		error: null,
 	};
 }
 
 /**
  * `actions`, each `dispatch_*` one with its {@link Fleet}. Hosts rank by room now, then the best model entry they run,
- * then remaining quota for Antigravity, then least CPU load, then most free memory, then `--hosts` order; one whose
- * probe failed comes last. Each action is counted on its first host before the next is ranked, so they spread.
+ * then `--hosts` order; one whose probe failed comes last. Each action is counted on its first host before the next is
+ * ranked, so a batch fills one host's CPU slots or memory before moving on.
  */
 export function rankFleet<T extends Placed>(
 	actions: readonly T[],
@@ -283,18 +278,16 @@ export function rankFleet<T extends Placed>(
 		const excluded: Fleet["excluded"] = [];
 		const fits = state.flatMap((at) => {
 			const found = place(item, at);
-			if (typeof found !== "string") return [{ at, ...found }];
+			if (typeof found !== "string") return [{ at, ranked: found }];
 			excluded.push({ host: at.host, why: found });
 			return [];
 		});
+		// A stable sort, so ties keep the caller's order.
 		fits.sort(
 			(a, b) =>
 				Number(a.at.probe === null) - Number(b.at.probe === null) ||
 				Number(b.ranked.ready) - Number(a.ranked.ready) ||
-				(a.ranked.entry ?? 0) - (b.ranked.entry ?? 0) ||
-				b.quota - a.quota ||
-				(a.ranked.load ?? 0) - (b.ranked.load ?? 0) ||
-				(b.at.probe?.memory.headroom ?? 0) - (a.at.probe?.memory.headroom ?? 0),
+				(a.ranked.entry ?? 0) - (b.ranked.entry ?? 0),
 		);
 		const first = fits[0]?.at;
 		if (first?.probe) {

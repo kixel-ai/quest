@@ -94,7 +94,7 @@ test("a name resolves to the repository GitHub serves it as, by a moved reposito
 	expect(redirects.every((r) => r === "manual")).toBe(true);
 });
 
-test("review push grants follow immutable IDs, expire after 15 minutes and never cache denials or outages", async () => {
+test("review push grants and denials follow immutable IDs and cache for their TTL, but outages are never cached", async () => {
 	const { privateKey } = generateKeyPairSync("rsa", {
 		modulusLength: 2048,
 		privateKeyEncoding: { type: "pkcs1", format: "pem" },
@@ -129,18 +129,30 @@ test("review push grants follow immutable IDs, expire after 15 minutes and never
 	current = 42;
 	answer = { permission: "read", user: { id: 42 } };
 	expect(await check(900_000)).toBe(false);
+	// A refusal stands for a minute, and a lookup already in flight answers whoever asks meanwhile.
+	answer = { permission: "maintain", user: { id: 42 } };
+	requests.length = 0;
+	expect(await check(959_999)).toBe(false);
+	expect(requests).toEqual([]);
+	expect(await Promise.all([check(960_000), check(960_000), check(960_000, 9)])).toEqual([true, true, true]);
+	expect(requests.sort()).toEqual([
+		"/repositories/7/collaborators/renamed/permission",
+		"/repositories/9/collaborators/renamed/permission",
+		"/user/42",
+	]);
 	for (answer of [
 		{ permission: "admin" },
 		{ permission: "write", user: { id: 43 } },
 		{ permission: "unknown" },
 		new Response(null, { status: 404 }),
 	]) {
-		await expect(check(900_000)).rejects.toThrow();
+		await expect(check(1_860_000)).rejects.toThrow();
 	}
 	answer = { permission: "maintain", user: { id: 42 } };
-	expect(await check(900_000)).toBe(true);
+	expect(await check(1_860_000)).toBe(true);
 	answer = { permission: "none" };
-	expect(await gh.canPush({ installation: 5, repository: 7, sender: 42, now: 900_001, fresh: true })).toBe(false);
+	expect(await gh.canPush({ installation: 5, repository: 7, sender: 42, now: 1_860_001, fresh: true })).toBe(false);
+	expect(await check(1_860_001)).toBe(false);
 });
 
 test("native membership requires a complete GraphQL result for the same head and base", async () => {

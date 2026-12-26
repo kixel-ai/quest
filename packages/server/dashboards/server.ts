@@ -60,9 +60,20 @@ async function read(db: Connection, sql: string, params: Record<string, string> 
 		.map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
+/** What the dashboard reads and how it reports it. */
+export interface DashboardConfig {
+	db: Connection;
+	health: HealthConfig;
+	/** Lowercase `owner/repo` names whose spend counts as tooling meta-work, none by default. */
+	metaRepos?: string[];
+	now?: () => number;
+}
+
 /** Serve only Access-authenticated GETs. Share even in-flight reads between open dashboards. */
-export function dashboard(verify: Verify, db: Connection, health: HealthConfig, now = Date.now) {
+export function dashboard(verify: Verify, { db, health, metaRepos = [], now = Date.now }: DashboardConfig) {
 	const stall = health.queueStallMinutes ?? QUEUE_STALL_MINUTES;
+	// Validated names hold no quote to escape.
+	const meta = `[${metaRepos.map((name) => `'${name}'`).join(",")}]`;
 	type Entry = { expires: number; result: ReturnType<typeof load> };
 	const cache = new Map<string, Entry>();
 	const projects = new Map<string, Entry>();
@@ -82,7 +93,7 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 		}
 	}
 	async function load(page: Page, at: number, repo: string) {
-		const params = { param_stall: String(stall), param_repo: repo };
+		const params = { param_stall: String(stall), param_repo: repo, param_meta_repos: meta };
 		if (
 			page === "project" &&
 			!(await query("SELECT 1 FROM v_repositories WHERE admitted AND shown={repo:String} LIMIT 1", params)).length

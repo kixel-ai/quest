@@ -28,7 +28,7 @@ const SKILL_BRANCH = /^(?:quest-[a-z]+|retire)\//;
 const judging = (gates: readonly JudgeGate[]) => gates.map((gate) => ({ gate, question: JUDGE[gate] }));
 
 /**
- * A `rotate` when the session should hand off, then one action per open PR, ready quest, and waiting quest, in
+ * One action per open PR, ready quest, and waiting quest, in
  * {@link ACTIONS} order. PRs come longest idle first, asks
  * open with the base waits that stall other quests, and starts and waits keep `quest unblocked`'s and
  * `quest waiting`'s order.
@@ -147,7 +147,6 @@ export function plan(facts: NextFacts): NextAction[] {
 			return { ...common(branchQuest(branch)), action: "wait", reasons: [reason("claim_without_pr", branch)] };
 		});
 	const all: NextAction[] = [
-		...(facts.rotation.length ? [{ ...common(null), action: "rotate" as const, reasons: facts.rotation }] : []),
 		...quests.filter(stalling),
 		...pulls,
 		...starts,

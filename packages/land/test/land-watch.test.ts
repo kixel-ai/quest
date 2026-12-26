@@ -784,6 +784,22 @@ test("a refused enqueue of an armed pick is reported once and retried, and says 
 	expect(JSON.parse(readFileSync(join(state, "watch.json"), "utf8")).refused).toEqual({});
 });
 
+test("the Dependabot step runs before armed picks are enqueued, so a request it turned off never lands", async () => {
+	const state = tempDir();
+	const pull: Pull = { number: 5, head: HEAD, enqueues: [], removals: [], armed: at(2) };
+	const github = world([pull]);
+	github.now = Date.parse(at(4));
+	const dependabot = {
+		pass: async () => {
+			pull.armed = undefined;
+			return ["dependabot 5"];
+		},
+	};
+	const context: Recovery = { root: state, read: readRemote, token: async () => "token", dependabot };
+	expect((await watchPass(REPOSITORY, { state }, deps(github), context))[0]).toBe("dependabot 5");
+	expect(github.mutations).toEqual([]);
+});
+
 test("an armed pick withdrawn, retargeted, or held while the pass reads it is not enqueued", async () => {
 	const state = tempDir();
 	const github = world([

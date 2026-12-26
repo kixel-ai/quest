@@ -11,7 +11,7 @@
 		"@kixel-ai/quest-protocol": "workspace:*"
 	},
 	"scripts": {
-		"test": "cd ../.. && bun test --parallel --timeout 300000 packages/github/"
+		"test": "cd ../.. && bun scripts/package-test.ts packages/github/ --parallel --timeout 300000"
 	},
 	"devDependencies": {
 		"@kixel-ai/quest-test-support": "workspace:*"

@@ -116,7 +116,7 @@ fork's included, and sent on the fork itself for a fork's own PR, as is a sub-ag
 on a stranger fork's of the same name.
 
 A flush checks `GET /ingest/repositories` before pricing sessions with token-max.
-It drops uncovered groups and reports each once. A transient lookup failure
+It drops groups that list leaves out and reports each once. A transient lookup failure
 keeps records queued.
 
 With `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` both set, or `ingest.json`
@@ -209,16 +209,21 @@ resolution after any escalation.
 
 With the same ingest bearer token, `GET /ingest/repositories` returns
 `{"repositories":["owner/repo", ...]}` with the current lowercase names
-covered by the Kixel Quest App. On every record or review upload, including
-retries, the server checks the repository ID and name and every review
-outcome's round. It stores no rows of a post it refuses, and answers HTTP 422,
+covered by the Kixel Quest App that the token's holder can push to. On every
+post to `/ingest/records`, `reviews`, `holds`, `merges` and, unless its sender is in
+`QUEST_QUEUE_SENDER`, `queue`, including retries, the server checks the repository
+ID and name, every review outcome's round, and that the holder can push to each
+repository named. It stores no rows of a post it refuses, and answers HTTP 422,
 which senders, unlike a 403, do not retry. When the post's
-own repository is outside that coverage or its name and ID disagree, the 422
+own repository is uncovered, closed to the holder, or its name and ID disagree, the 422
 refuses it whole. The sender drops the refused group, reports it once, and
 continues with other repositories. When only some review outcomes are on rounds of
-uncovered repositories, the 422 lists them as `{"error", "outcomes": [...]}`,
-and `quest records flush` keeps them queued for retry and posts the run
-again without them.
+such repositories, the 422 lists them as `{"error", "outcomes": [...]}`,
+and `quest records flush` posts the run again without them and drops them.
+The server keeps GitHub's answer for 15 minutes when the holder can push and one
+minute when not. When GitHub does not answer, a post gets a 503, and the list
+adds `"incomplete": true`, never naming what is missing. Either keeps the
+records of those repositories queued and holds back no other's.
 
 A timer reads its own environment, so give it
 both variables too, or set neither anywhere and keep the server and token in

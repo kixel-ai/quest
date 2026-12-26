@@ -38,6 +38,10 @@ beforeAll(async () => {
 				tokens: ingestTokens(tokens.join(",")),
 				oidc: null,
 				now: Date.now,
+				canPush: async ({ installation, repository, sender }) => {
+					expect(installation).toBe(1);
+					return repository === id && sender === 1;
+				},
 				queueSenders: new Set(["owner@queue"]),
 				landed: () => {
 					landings++;

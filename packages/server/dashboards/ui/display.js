@@ -180,10 +180,36 @@ function chart(data, color = "green", big = false, labels = [], format = num) {
 	return `<svg aria-hidden="true" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" width="100%" height="100%" class="${color}"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".23"/><stop offset="1" stop-color="currentColor" stop-opacity=".01"/></linearGradient></defs>${big ? [0.15, 0.5, 0.85].map((k) => `<path d="M0 ${k * h}h${w}" stroke="var(--line)" stroke-dasharray="4 3"/>`).join("") : ""}<path d="${area}" fill="url(#${id})"/><path d="${line}" stroke="currentColor" vector-effect="non-scaling-stroke" fill="none" stroke-width="${big ? 2.5 : 1.8}" stroke-linecap="round" stroke-linejoin="round"/>${points}</svg>`;
 }
 
+/** Stacked columns, one per label, each `layers` entry `{ name, color, values }` from the baseline up. */
+function columns(layers, labels, format = num) {
+	const w = 540,
+		h = 160,
+		step = w / labels.length,
+		totals = labels.map((_, i) => sum(layers, (l) => l.values[i])),
+		top = Math.max(...totals);
+	if (!(top > 0)) return empty("No observations in this window.");
+	const bars = join(labels, (label, i) => {
+		let y = h;
+		const tip = [
+			`${label} · ${format(totals[i])}`,
+			...layers.map((l) => `${l.name} ${format(l.values[i])} (${pct(ratio(l.values[i], totals[i]) ?? 0)})`),
+		].join(" · ");
+		return `${join(layers, (l) => {
+			const height = ((Number(l.values[i]) || 0) / top) * (h - 6);
+			y -= height;
+			return height
+				? `<rect class="${l.color}" x="${i * step + step * 0.15}" y="${y}" width="${step * 0.7}" height="${height}" fill="currentColor" stroke="var(--panel)" vector-effect="non-scaling-stroke"/>`
+				: "";
+		})}<rect data-tip="${e(tip)}" x="${i * step}" width="${step}" height="${h}" fill="transparent"/>`;
+	});
+	return `<svg aria-hidden="true" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" width="100%" height="100%">${bars}</svg>`;
+}
+
 export {
 	$,
 	button,
 	chart,
+	columns,
 	count,
 	day,
 	duration,

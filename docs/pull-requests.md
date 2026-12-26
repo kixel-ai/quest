@@ -241,12 +241,21 @@ reads — resolved in order from `QUEST_GITHUB_READ_TOKEN` (`owner/repo=token`,
 comma-separated for multiple repositories, or a plain unscoped read token, with
 optional `QUEST_GITHUB_VIEWER`), a local GitHub App key (`QUEST_GITHUB_APP_ID`
 + `QUEST_GITHUB_APP_KEY`), or the visibility server's `GET /ingest/github-token`
-endpoint using `ingest.json` (minting a short-lived single-repository token for
-verified writers, cached under `$XDG_CACHE_HOME/quest/github-read-tokens`) — so
+endpoint using this host's broker token (minting a short-lived single-repository
+token for verified writers, cached under `$XDG_CACHE_HOME/quest/github-read-tokens`) — so
 fleet reads draw from each installation's own 5,000-point/hour GraphQL bucket
 instead of sharing one personal account's quota. Writes (review statuses,
 comments, PR edits, merges) and repositories without an App read token use
 `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`.
+
+The broker token lives in `$XDG_CONFIG_HOME/quest/github-broker.json`, as
+`{"url": "https://...", "token": "..."}` readable by its owner alone
+(`chmod 600`). No ingest token mints a read token, and a broker token does
+nothing else. The server takes those in `QUEST_GITHUB_BROKER_TOKENS`,
+comma-separated `login:githubId@host[;repos=owner/repo,...]=<sha256>` entries.
+`repos` limits a token to the repositories it names. One outside
+them, one the App does not cover, and one the holder cannot push to all answer
+404, and quest reads it with the personal token.
 
 When GitHub answers an App token with 401, Quest drops it from the cache and
 sends the read once more with a new one, telling the endpoint the old token's
@@ -361,65 +370,26 @@ the age, as `idle <reason> <time> <age>`, and reads more locks: `quest pr list`
 sees only one posted on the head itself, not an online reviewer's `checkpoint`
 or one on an earlier commit with the same diff.
 
-### Land bot pull requests
+### Land Dependabot pull requests
 
-`quest pr classify-bot <pr> --head <sha>` judges whether a bot's PR may request
-its own landing, reading only GitHub and never the PR's code. It prints
-`{"action":"request_landing"}`, or `{"action":"writer_handoff","reason":"..."}`
-when a maintainer must land it. Both exit 0, so a handoff leaves no failed
-check to block that landing.
+[`quest-land --dependabot`](merge-queue.md#dependabot-pull-requests) lands
+eligible Dependabot PRs with no one picking them. It reads only GitHub, never
+the PR's code:
 
 | PR | Outcome |
 | --- | --- |
-| `dependabot[bot]` update | Lands |
-| One changing `.github/workflows/`, `.github/actions/`, or a `--deny` path | Handoff |
-| One holding a commit Dependabot did not make, such as a person's push | Handoff |
-| One onto a base with neither a merge queue nor a required check | Handoff |
-| Another author (other bots included), a fork, a closed PR, a moved head, 3,000 or more files, or a PR that changed while it was read | Exit 1 |
+| Open, non-draft `dependabot[bot]` update | Requested once per head |
+| One changing `.github/workflows/`, `.github/actions/`, or a `--deny` path | Left to a maintainer |
+| One holding a commit Dependabot did not make, such as a person's push | Left to a maintainer |
+| Any into a base whose `quest.toml` sets `[repo] auto_merge = false` | Left to a maintainer |
+| One from a fork, or changing 300 or more files | Left to a maintainer |
+| Another author's, other bots included | Ignored |
 
-Both sides of a rename count. `--deny <pattern...>` takes path patterns such as
-`test/smoke/flake.lock` or `**/Cargo.lock`, for a lockfile that must change
-together with something else. `--github-output` writes `request_landing=true` or
-`false` to `$GITHUB_OUTPUT` and prints a handoff as a workflow notice.
-
-The reusable `.github/workflows/dependabot-land.yml` runs that in a read-only
-job, then `quest merge --land` in a second one with a GitHub App token. Call it
-from `pull_request_target`, which runs the base's workflow, never the PR's:
-
-```yaml
-name: Bot landing
-on:
-  pull_request_target: # zizmor: ignore[dangerous-triggers] runs no PR code
-    types: [opened, reopened, synchronize]
-permissions: {}
-jobs:
-  land:
-    if: >-
-      github.event.pull_request.user.login == 'dependabot[bot]' &&
-      github.event.pull_request.head.repo.full_name == github.repository
-    uses: kixel-ai/quest/.github/workflows/dependabot-land.yml@<sha> # vX.Y.Z
-    permissions:
-      contents: read
-      pull-requests: read
-    with:
-      pr-number: ${{ github.event.pull_request.number }}
-      pr-head: ${{ github.event.pull_request.head.sha }}
-      pr-url: ${{ github.event.pull_request.html_url }}
-      environment: bot
-      # deny-paths: |
-      #   test/smoke/flake.lock
-```
-
-A refusal by `quest merge`, such as a held PR or a head behind its base, is a
-notice rather than a failure. GitHub may keep auto-merge across a push, so on a
-base without a merge queue, a later head that is handed off can still merge once
-its required checks pass. Turn auto-merge off to hold it.
-
-Keep `APP_CLIENT_ID` and `APP_PRIVATE_KEY` only in the calling repository's
-`bot` environment, restricted to its protected branches, never as repository
-secrets. The App needs write access to contents, pull requests, and merge
-queues, and read access to actions, checks, and commit statuses. The token
-omits `workflows`, so it cannot land a workflow change.
+Both sides of a rename count. A request passes the same gates as
+`quest merge --land`: a hold, a failed check, requested changes, a review
+thread the base requires resolved, an unanswered finding, or a `quest check` finding refuses it until that clears. A missing
+approval refuses nothing, since auto-merge waits for it. To land a PR
+the watcher left, review it and run `quest merge <pr> --land <sha>`.
 
 ## Plan the next actions
 
@@ -442,7 +412,6 @@ other quests ahead of every other ask:
 
 | Action | Meaning |
 | --- | --- |
-| `rotate` | First, with no PR or quest, when the agent session running it has compacted (`compacted`, with how often) or its spend is flagged as [runaway](telemetry.md#engineering-dashboard) (`runaway`), or it has run the loop for 60 minutes or 25 saved rounds (`loop_budget`): [hand the loop to a fresh session](#hand-a-loop-to-a-fresh-session). |
 | `merge_candidate` | Every gate a program can check passed: a counting local review, no failed or running required check, no conflict, signal, open wait, or unsettled `AFK (unsure)`, and an author who can push or a bot exempt from the security pass. |
 | `dispatch_iterate` | Work an agent can do: a conflict, failed check, open finding, stale outside wait, a hold whose session is proven ended, or a draft [to park](#park-a-blocked-draft) (`stale_blocked_draft`). |
 | `dispatch_review` | A review is missing: a contributor's security pass, or a review that counts for the head. |
@@ -513,7 +482,8 @@ When the `quest` running it is older than the latest release, stderr says so.
 ### Choose a host
 
 `--hosts` takes the hosts work may go to: `local` for this one, and SSH
-destinations for the rest. Quest ships no host list and keeps none.
+destinations for the rest, in the order you prefer them; leave one out, `local`
+included, to keep work off it. Quest ships no host list and keeps none.
 
 ```sh
 quest next --hosts local,builder,mac --json
@@ -540,15 +510,14 @@ size (one at XS or S) or, for an action on a PR, of M, since the review covers t
 whole PR. The rest
 rank, in order, by:
 
-1. `ready`, room for an agent now;
+1. `ready`, room for an agent now, in memory and in CPU slots;
 2. `entry`, the index of the first of the action's `models` that runs there;
-3. more `agy` quota left, when that entry runs on `agy`;
-4. `load`, the CPUs running, queued, and expected of agents admitted in the last
-   five minutes, over the host's budget;
-5. more memory headroom, then the order given to `--hosts`.
+3. the order given to `--hosts`.
 
 Each action is counted on its first host before the next is ranked, so a batch
-spreads out. `routeCommand` already names the entries passed over there;
+fills the first host until its CPU slots or memory run out, then moves to the
+next. `load` ranks nothing: it is the CPUs running, queued, and expected of agents
+admitted in the last five minutes, over the host's budget. `routeCommand` already names the entries passed over there;
 `entry` and `routeCommand` are null for a `dispatch_review`. Plain output adds a column naming the ranked hosts.
 
 A host that cannot be probed is named on stderr and ranks last with its `error`,
@@ -569,15 +538,9 @@ fields `--json` holds.
 
 ## Hand a loop to a fresh session
 
-A compaction summarizes a session's loaded rules and earlier rounds away, so a
-coordinator that has compacted should continue in a fresh session. `quest hook`
-counts each Claude Code and Codex session's compactions on this host, under
-`$XDG_STATE_HOME/quest/compactions`, and `quest next` then lists `rotate` first.
-It also does once the loop's owner has run it for 60 minutes or 25 saved rounds,
-before a long context makes every turn expensive.
-
-`quest loop` keeps what the fresh session needs in `quest/loop.json` under the
-clone's common Git directory, which every worktree shares:
+`quest loop` keeps what a fresh session needs to manually resume a coordinator
+loop in `quest/loop.json` under the clone's common Git directory, which every
+worktree shares:
 
 ```sh
 quest loop                    # print it, or null
@@ -603,20 +566,14 @@ quest loop --clear            # delete it once the loop ends
 `--save` takes exactly these fields. `command` is the loop skill now in effect,
 `/quest-finish` once winding down, and never holds `afk`; `environment` names a delegate's T3 Code
 environment when it runs on another machine, and `afk` is when `/quest-afk`
-started. Quest adds the `owner` session and `savedAt`, and since that session first saved
-or took the loop, its `startedAt` and saved `rounds`; `quest schema loop` prints every field. Each clone keeps one loop:
+started. Quest adds the `owner` session and `savedAt`; `quest schema loop` prints every field. Each clone keeps one loop:
 the first session to save owns it, and `--save` and `--clear` from any other exit
 3 until it runs `--take`, after which the session it replaced is refused instead.
 An owner whose process is proven ended refuses no one. Codex's app server,
 Antigravity, and Windows show no such process, so there a stale loop needs `--take`.
 
-`/quest-run` saves after each round. On `rotate` it hands off, starts a fresh
-session with `/quest-run resume`, which takes the loop, and forwards it whatever
-still reports to the old one. Under `/quest-afk`, or where the harness cannot
-start and message a session, it keeps running. Claude Code's `Stop` hook then shows
-you the resume command while you attend the session, unless `/quest-afk` is on, a
-delegate was running at the last save, or a background task still runs. Codex lists
-no background tasks to its hooks, so there the coordinator gives you the command.
+`/quest-run` saves after each round so a fresh session can take over manually
+with `/quest-run resume` (or `/quest-yolo resume`).
 
 ## Supersede a pull request
 

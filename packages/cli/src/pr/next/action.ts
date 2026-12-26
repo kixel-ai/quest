@@ -11,7 +11,6 @@ import { fleet } from "../fleet";
 
 /** What a coordinator can do, in the order `quest next` lists them. */
 export const ACTIONS = [
-	"rotate",
 	"merge_candidate",
 	"dispatch_iterate",
 	"dispatch_review",
@@ -37,15 +36,7 @@ export const JUDGE = {
 export type JudgeGate = keyof typeof JUDGE;
 
 /** Why an item got its action: what blocks a PR, or what the loop itself found. */
-const REASON_CODES = [
-	...TRIAGE_BLOCKERS,
-	"claim_without_pr",
-	"compacted",
-	"gates_passed",
-	"loop_budget",
-	"ready_quest",
-	"runaway",
-] as const;
+const REASON_CODES = [...TRIAGE_BLOCKERS, "claim_without_pr", "gates_passed", "ready_quest"] as const;
 export type ReasonCode = (typeof REASON_CODES)[number];
 
 const reasonGiven = s.object({
@@ -57,7 +48,7 @@ const reasonGiven = s.object({
 export type Reason = Infer<typeof reasonGiven>;
 
 const common = {
-	/** The PR's URL, or null for a quest without one or a `rotate`. */
+	/** The PR's URL, or null for a quest without one. */
 	pr: s.nullable(s.string()),
 	/** The base quest it is or carries. */
 	quest: s.nullable(s.string()),
@@ -92,7 +83,7 @@ const routed = {
 /** What `quest next --json` prints of each action. */
 export const nextAction = s.union(
 	s.object({
-		action: s.enum(["rotate", "merge_candidate", "dispatch_review", "wait"]),
+		action: s.enum(["merge_candidate", "dispatch_review", "wait"]),
 		...common,
 	}),
 	// Its size is the work left on the PR, not its quest's.

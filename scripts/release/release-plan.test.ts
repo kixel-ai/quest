@@ -32,7 +32,6 @@ test("ships what a release builds, checks, or publishes", () => {
 		".github/workflows/promote.yml",
 		".github/workflows/npm-publish.yml",
 		".github/workflows/ci-alert.yml",
-		".github/workflows/dependabot-land.yml",
 		".github/workflows/nix-cache-publish.yml",
 		"packages/protocol/src/redact.ts",
 		".github/actions/setup-nix/action.yml",

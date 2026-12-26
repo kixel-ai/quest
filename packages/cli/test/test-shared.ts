@@ -2,8 +2,10 @@
 // its files in separate workers.
 
 import { expect } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import {
 	parseTaskLookup,
@@ -12,7 +14,9 @@ import {
 	type TaskVisibility,
 } from "@kixel-ai/quest-protocol/task-cache";
 import { unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
+import type { gate } from "../src/ci/gate";
 import { nativeOs, test as questTest, type TestOptions } from "../src/ci/test";
+import { follow, requested, signalGroup } from "../src/sys/interrupt";
 import { pathExecutable } from "../src/sys/program";
 import { initRepository, tempDir } from "./fixture";
 
@@ -46,7 +50,7 @@ export function write(dir: string, files: Record<string, string>): void {
 export const SH = `#!${pathExecutable("sh", process.env, process.platform) ?? "/bin/sh"}`;
 
 /**
- * A PATH directory with a `quest` whose gate runs its command at once, a `nix` whose `develop <flake> --command`
+ * A PATH directory with a `nix` whose `develop <flake> --command`
  * runs its command in a dev shell exporting `RUSTFLAGS=shell` (or what `.git/stub-rustflags` holds), a session
  * `TMPDIR`, `QUEST_DEV_SHELL` and `out` in the checkout, a Cargo home of its own in the repository's `.git/cargo-home`
  * (or the directory `.git/stub-state` names), and `STUB_METADATA` (unless set, the
@@ -59,7 +63,6 @@ export function stubs(): { bin: string; log: string } {
 	const bin = tempDir();
 	const log = join(bin, "log");
 	const script = (body: string) => `${SH}\necho "$(basename "$0") $*" >> ${quote(log)}\n${body}\n`;
-	writeFileSync(join(bin, "quest"), script('[ "$1" = gate ] || exit 99\nshift\nexec "$@"'), { mode: 0o755 });
 	writeFileSync(
 		join(bin, "nix"),
 		script(
@@ -111,6 +114,32 @@ export function stubs(): { bin: string; log: string } {
 	return { bin, log };
 }
 
+/**
+ * A gate that runs its command at once and signals its group, for the hundreds of tasks these files run that test no more of
+ * the gate: ending one through the real gate reads every process on a host without systemd scopes.
+ */
+export const openGate: typeof gate = async (command, { run } = {}) => {
+	const { cwd, env, cancel, output, admitted } = run!;
+	const child = spawn(command[0]!, command.slice(1), {
+		cwd,
+		env: { ...env, ...admitted() },
+		stdio: ["ignore", "pipe", "pipe"],
+		detached: true,
+	});
+	output(child.stdout, child.stderr);
+	const unfollow = follow(
+		cancel,
+		() => signalGroup(child.pid!, requested(cancel.signal)),
+		() => signalGroup(child.pid!, "SIGKILL"),
+	);
+	try {
+		const [code, signal] = (await once(child, "close")) as [number | null, NodeJS.Signals | null];
+		return code ?? 128 + constants.signals[signal!];
+	} finally {
+		unfollow();
+	}
+};
+
 /** The variables of the dev shell entered for the repository at `dir`, with the toolchain of the derivation `drv`. */
 export const entered = (dir: string, drv = "/nix/store/stub-shell.drv"): NodeJS.ProcessEnv => ({
 	IN_NIX_SHELL: "impure",
@@ -131,6 +160,7 @@ export async function runIn(
 	remoteFetch?: typeof globalThis.fetch,
 	cpuFeatures?: () => string[],
 	now = () => 0,
+	taskGate: typeof gate = openGate,
 ): Promise<{ code: number; stdout: string; stderr: string; log: string[] }> {
 	const { bin, log } = stubs();
 	let stdout = "";
@@ -162,6 +192,7 @@ export async function runIn(
 			// The test's own config home, since Bun's homedir() ignores the HOME packages/test-support sets: the host's
 			// config, such as its host metrics consent, would change the commands a run starts.
 			env: { PATH: `${bin}:${process.env.PATH}`, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, ...env },
+			gate: taskGate,
 			now,
 			fetch: remoteFetch,
 			cpuFeatures,

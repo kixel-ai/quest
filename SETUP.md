@@ -107,7 +107,9 @@ survives `quest setup --remove`. Transcripts stay local.
 
 For uploads, set `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` for hooks and
 flushes, or leave both unset and store `{"url":"https://…","token":"…"}`
-in `$XDG_CONFIG_HOME/quest/ingest.json` (mode 600).
+in `$XDG_CONFIG_HOME/quest/ingest.json` (mode 600). To read GitHub through the
+Kixel Quest App, store a separate broker token the same way in
+`$XDG_CONFIG_HOME/quest/github-broker.json`.
 
 ## Check agent settings
 

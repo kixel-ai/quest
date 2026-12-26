@@ -883,7 +883,11 @@ export class GitHubReader {
 
 /** A client that reads and writes on the person's own token, so what it writes is in their name. */
 export class GitHub extends GitHubReader {
-	constructor(deps: GitHubDependencies, deadline = Infinity) {
+	constructor(
+		deps: GitHubDependencies,
+		deadline = Infinity,
+		private readonly retryMutations = true,
+	) {
 		super(reading(deps), deadline);
 	}
 
@@ -929,7 +933,7 @@ export class GitHub extends GitHubReader {
 			confirmed = observe(pull);
 			return confirmed !== undefined;
 		});
-		const data = await this.operate(query, variables, repeat);
+		const data = await this.operate(query, variables, this.retryMutations ? repeat : false);
 		const result = data[mutation];
 		let outcome = confirmed;
 		if (outcome === undefined && result != null) {
@@ -954,6 +958,7 @@ export class GitHub extends GitHubReader {
 	 */
 	private async mutationRepeat(query: string, variables: ObjectValue): Promise<Repeat> {
 		if (!mutates(query)) return true;
+		if (!this.retryMutations) return false;
 		if (query === WRITE.createLabel) {
 			return async () => {
 				const data = await this.graphql(

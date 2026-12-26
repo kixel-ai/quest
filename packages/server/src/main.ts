@@ -11,6 +11,8 @@
 //   unset, every host's heartbeat is informational
 // - QUEST_HEARTBEAT_STALE_MINUTES: the heartbeat age `/api/health` calls stale (default 120); `?stale=` overrides it
 // - QUEST_INGEST_TOKEN_SHA256: comma-separated `login:githubId@host=<hex SHA-256>` entries naming each ingest token's holder
+// - QUEST_GITHUB_BROKER_TOKENS: comma-separated `login:githubId@host[;repos=owner/repo,...]=<hex SHA-256>` entries naming
+//   each token `/ingest/github-token` answers, which no ingest token does; unset, it answers none
 // - QUEST_TASK_CACHE_EVENTS_TOKEN_SHA256: comma-separated SHA-256 hex digests for the cache Worker's event receiver
 // - QUEST_OIDC_OWNERS: comma-separated GitHub owners whose Actions jobs may post to `/ingest/ci` with an OIDC token;
 //   unset, `/ingest/ci` takes ingest tokens alone
@@ -24,6 +26,8 @@
 //   host_gate_runs, cache_savings, workflow_jobs, workflow_runs) this deployment never receives; `/api/health` and
 //   the dashboard report them disabled, and a disabled queue_snapshots never degrades it. queue_snapshots is
 //   disabled without a QUEST_QUEUE_SENDER, since only a queue sender may post one
+// - QUEST_META_REPOS: comma-separated owner/repo names whose spend the dashboard counts as tooling meta-work rather
+//   than product work; unset, it shows no such bucket
 // - HOST, PORT: where to listen (default 127.0.0.1:8080)
 
 import { access, type Verify } from "@kixel-ai/quest-protocol/access";
@@ -31,7 +35,7 @@ import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { QUERY_PATH } from "@kixel-ai/quest-protocol/query";
 import { dashboard } from "../dashboards/server";
 import type { IngestConfig } from "./admission";
-import { ingestTokens, queueSenders, tokenDigests } from "./auth";
+import { brokerTokens, ingestTokens, queueSenders, tokenDigests } from "./auth";
 import { breakageSync } from "./breakages";
 import { lookups } from "./culprits";
 import {
@@ -71,6 +75,8 @@ interface Config {
 	ingest: IngestConfig;
 	/** Cloudflare Access verifier. Without it there is no dashboard. */
 	verifyAccess?: Verify;
+	/** Repositories whose spend the dashboard counts as tooling meta-work, from {@link repositoryNames}. */
+	metaRepos?: string[];
 }
 
 const notFound = () => new Response("not found\n", { status: 404 });
@@ -82,7 +88,9 @@ export function routes(config: Config) {
 		staleMinutes: STALE_MINUTES,
 		redelivery: () => ({ status: "unconfigured" }),
 	};
-	const site = config.verifyAccess && dashboard(config.verifyAccess, config.query.readonly, health);
+	const site =
+		config.verifyAccess &&
+		dashboard(config.verifyAccess, { db: config.query.readonly, health, metaRepos: config.metaRepos });
 	return {
 		fetch: async (request: Request): Promise<Response> => {
 			const path = new URL(request.url).pathname;
@@ -107,6 +115,18 @@ export function owners(list: string): string[] {
 	return names;
 }
 
+/** Parse a comma-separated list of `owner/repo` names, lowercased. */
+export function repositoryNames(list: string): string[] {
+	const names = list
+		.split(",")
+		.map((name) => name.trim().toLowerCase())
+		.filter((name) => name !== "");
+	for (const name of names)
+		if (!/^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/.test(name))
+			throw new Error(`${name} is not an owner/repo repository name`);
+	return names;
+}
+
 if (import.meta.main) {
 	const url = process.env.CLICKHOUSE_URL || "http://127.0.0.1:8123";
 	const admin: Connection = {
@@ -117,12 +137,14 @@ if (import.meta.main) {
 	const readonlyPassword = required("CLICKHOUSE_RO_PASSWORD");
 	const queryTokens = tokenDigests(required("QUEST_QUERY_TOKEN_SHA256"));
 	const tokens = ingestTokens(required("QUEST_INGEST_TOKEN_SHA256"));
+	const brokers = brokerTokens(process.env.QUEST_GITHUB_BROKER_TOKENS ?? "", tokens);
 	const senders = queueSenders(process.env.QUEST_QUEUE_SENDER ?? "");
 	const taskCacheTokenSetting = "QUEST_TASK_CACHE_EVENTS_TOKEN_SHA256";
 	const taskCacheTokenList = process.env[taskCacheTokenSetting];
 	const taskCacheTokens =
 		taskCacheTokenList === undefined ? undefined : tokenDigests(taskCacheTokenList, taskCacheTokenSetting);
 	const oidcOwners = owners(process.env.QUEST_OIDC_OWNERS ?? "");
+	const metaRepos = repositoryNames(process.env.QUEST_META_REPOS ?? "");
 	const expected = expectedHosts(process.env.QUEST_EXPECTED_HOSTS ?? "");
 	const staleSetting = process.env.QUEST_HEARTBEAT_STALE_MINUTES || undefined;
 	const stale = staleSetting === undefined ? STALE_MINUTES : staleMinutes(staleSetting);
@@ -178,6 +200,7 @@ if (import.meta.main) {
 		maxRequestBodySize: Math.max(WEBHOOK_LIMIT, ...Object.values(INGEST).map((e) => e.limit)),
 		...routes({
 			verifyAccess,
+			metaRepos,
 			webhook,
 			health: {
 				expectedHosts: expected,
@@ -197,6 +220,7 @@ if (import.meta.main) {
 				queueSenders: senders,
 				landed: () => void breakages?.schedule(),
 				tokens,
+				brokerTokens: brokers,
 				taskCacheTokens,
 				oidc: oidcOwners.length === 0 ? null : { verify: verifier(), owners: oidcOwners },
 				now: Date.now,

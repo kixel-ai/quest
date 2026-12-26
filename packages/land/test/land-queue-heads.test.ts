@@ -5,6 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pin } from "@kixel-ai/quest-github/land";
 import { git, members, questOnPath, queued, queueSetup, report } from "./land-shared";
 
 questOnPath();
@@ -27,6 +28,20 @@ async function landAll(context: ReturnType<typeof queueSetup>): Promise<void> {
 	}
 	throw new Error("the queue did not settle");
 }
+
+test("the Dependabot step runs before the queue is read, so a request it replaced is never ejected as head_moved", async () => {
+	const { forge, queue, pass } = queueSetup();
+	const pull = forge.pull("Bump", { "one.txt": "1\n" });
+	const pushed = forge.push(pull, { "one.txt": "2\n" });
+	queue.dependabot = {
+		pass: async () => {
+			pull.autoMerge = { ...pull.autoMerge!, commitBody: pin(pushed) };
+			return ["dependabot 1"];
+		},
+	};
+	expect(await pass()).toEqual(["dependabot 1", "building 1"]);
+	expect(pull.comments ?? []).toEqual([]);
+});
 
 describe("the own queue's landing on GitHub", () => {
 	test("marks every same-repository member of a batch merged at its own landed commit", async () => {
