@@ -77,7 +77,7 @@ const BEATS: Beat[] = [
 		at: 29,
 		lines: [
 			["note", "# Marked ready: land exactly the head that was reviewed"],
-			["command", `quest merge 128 --land ${HEAD}`],
+			["command", `quest pr land 128 ${HEAD}`],
 		],
 	},
 	{ at: 31.5, lines: [["pass", `merged ${HEAD}`]] },

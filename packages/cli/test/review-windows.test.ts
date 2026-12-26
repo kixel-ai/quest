@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { alive, signalProcess } from "../src/sys/program";
 import { onTestEnd } from "./fixture";
-import { quest, review, script, setup, write } from "./review-fakes";
+import { quest, review, script, setup, UNRECORDED, write } from "./review-fakes";
 
 const windows = test.if(process.platform === "win32");
 const instructions = `Use 100% of the evidence.\n${"Keep reviewer arguments intact.\n".repeat(1200)}`;
@@ -71,7 +71,7 @@ for (const [install, shim] of [
 		}
 		stubEnv("FAKE_REPLY", JSON.stringify(clean));
 		const result = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", "claude");
-		expect(result.code, result.stderr).toBe(0);
+		expect(result.code, result.stderr).toBe(UNRECORDED);
 		const [review, findings] = s.calls().filter((call) => call.argv.includes("-p"));
 		expect(review?.instructions).toContain(instructions.trimEnd());
 		expect(findings?.instructions).toBe(review?.instructions);
@@ -109,7 +109,7 @@ function shimmed() {
 windows("review runs Codex in its MXC sandbox once the sandbox starts and denies a write", async () => {
 	const s = shimmed();
 	const result = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", "codex");
-	expect(result.code, result.stderr).toBe(0);
+	expect(result.code, result.stderr).toBe(UNRECORDED);
 	const probes = s.probes();
 	expect(probes.map((call) => call.argv.at(-1))).toEqual(["exit 0", "echo written>probe"]);
 	for (const probe of probes) {
@@ -206,5 +206,5 @@ windows("a review aborts the whole reviewer process tree and releases its branch
 	// The interrupted run finished cleaning up, so a second reaches the reviewer.
 	write(s.bin, "review fixture.cjs", script("claude"));
 	const again = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", "claude");
-	expect(again.code, again.stderr).toBe(0);
+	expect(again.code, again.stderr).toBe(UNRECORDED);
 });

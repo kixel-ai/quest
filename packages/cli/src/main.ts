@@ -1,22 +1,20 @@
 // The `quest` command line: argument parsing and output around the core.
 
-import { InputError } from "@kixel-ai/quest-core/forge";
 import { CommanderError } from "commander";
 import { registerContext, registerGuide, registerHook, registerSkill } from "./commands/agent";
 import { argumentBoundary } from "./commands/arguments";
-import { registerCache, registerChanged, registerCi, registerFmt, registerGate, registerTest } from "./commands/ci";
-import { type Cli, createCli, HELP_COMMAND, type Output, UsageError } from "./commands/cli";
-import { registerInit, registerSetup, registerUninstall, registerUpgrade } from "./commands/install";
 import {
-	registerIterate,
-	registerMerge,
-	registerPr,
-	registerReady,
-	registerRelease,
-	registerStatus,
-	registerTakeover,
-	registerWait,
-} from "./commands/pr";
+	registerAdmit,
+	registerCache,
+	registerChanged,
+	registerCi,
+	registerFmt,
+	registerGate,
+	registerTest,
+} from "./commands/ci";
+import { type Cli, createCli, HELP_COMMAND, type Output } from "./commands/cli";
+import { registerInit, registerSetup, registerUninstall, registerUpgrade } from "./commands/install";
+import { registerPr, registerTakeover, registerWait } from "./commands/pr";
 import {
 	registerCheck,
 	registerLoop,
@@ -30,7 +28,7 @@ import {
 } from "./commands/quest";
 import { registerModels, registerReview } from "./commands/review";
 import { registerSchema } from "./commands/schema";
-import { registerQuery, registerRecords, registerWriter } from "./commands/telemetry";
+import { registerQuery, registerRecords } from "./commands/telemetry";
 import { heal } from "./quest/setup";
 
 /** Every command by the workflow it serves, in the order help lists them: a newcomer's first, Quest's own plumbing last. */
@@ -45,24 +43,12 @@ const GROUPS: Record<string, ((cli: Cli) => void)[]> = {
 		registerMv,
 		registerRm,
 	],
-	"Pull requests & review:": [
-		registerIterate,
-		registerReview,
-		registerReady,
-		registerMerge,
-		registerTakeover,
-		registerRelease,
-		registerStatus,
-		registerWait,
-		registerPr,
-		registerModels,
-	],
-	"CI & gate:": [registerGate, registerTest, registerChanged, registerFmt],
+	"Pull requests & review:": [registerReview, registerWait, registerTakeover, registerPr, registerModels],
+	"CI & gate:": [registerAdmit, registerGate, registerTest, registerChanged, registerFmt],
 	"Reference:": [registerGuide, registerContext, registerSkill, registerSchema],
 	"Telemetry & plumbing:": [
 		registerQuery,
 		registerRecords,
-		registerWriter,
 		registerLoop,
 		registerHook,
 		registerResolve,
@@ -84,14 +70,15 @@ export function registerCommands(cli: Cli): void {
 /** Run the CLI with `argv` (arguments only, no executable). Returns the exit code. */
 export function main(argv: string[], out: Output): number | Promise<number> {
 	const cli = createCli(argv, out);
-	const { outcome, program, root, warn } = cli;
+	const { asJson, fail, outcome, program, root } = cli;
 	registerCommands(cli);
 
 	// Fresh clones and worktrees get the merge driver from whichever command runs first.
 	program.hook("preAction", (_program, action) => {
+		let command = action;
+		while (command.parent && command.parent !== program) command = command.parent;
 		// `setup` and `hook` act on the user's settings, and every session waits on `hook`.
-		if (action.parent !== program || !["init", "uninstall", "setup", "hook", "upgrade"].includes(action.name()))
-			heal(root());
+		if (!["init", "uninstall", "setup", "hook", "upgrade"].includes(command.name())) heal(root());
 	});
 
 	try {
@@ -100,13 +87,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	} catch (error) {
 		if (error instanceof CommanderError) {
 			// Help and version exit 0; any other parse failure is a usage error.
-			return error.exitCode === 0 ? 0 : 2;
+			if (error.exitCode === 0) return 0;
+			// Commander already printed it in words.
+			return asJson() ? fail(error) : 2;
 		}
-		if (error instanceof UsageError || error instanceof InputError) {
-			out.stderr(`error: ${error.message}\n`);
-			return 2;
-		}
-		warn(error instanceof Error ? error.message : String(error));
-		return 1;
+		return fail(error);
 	}
 }

@@ -86,6 +86,19 @@ describe("generation", () => {
 		expect(generation(root, head, bare)).toEqual({ not: `${bare} declares no [land.generated]` });
 	});
 
+	test("reads a base manifest that includes another at the same commit", () => {
+		const { root } = history();
+		const manifest = `[repo]\ninclude = ["ci/quest.toml"]\n${MANIFEST(REGENERATE)}[tests.a]\ntier = "pr"\nrun = "a"\nafter = ["b"]\n`;
+		commit(root, { "quest.toml": manifest, "ci/quest.toml": '[setup.b]\nrun = "b"\n' });
+		git(root, "switch", "-q", "-c", "later");
+		const head = commit(root, { lock: "3\n" });
+		git(root, "switch", "-q", "main");
+		const base = commit(root, { "other.txt": "moved\n" });
+		expect(generation(root, head, base)).toMatchObject({ parents: expect.arrayContaining([base]) });
+		const missing = commit(root, { "ci/quest.toml": null });
+		expect(() => generation(root, head, missing)).toThrow("ci/quest.toml: there is no such file");
+	});
+
 	test("fails loud on a base whose manifest is invalid", () => {
 		const { root, head } = history();
 		const broken = commit(root, { "quest.toml": "[land.generated]\npaths = []\n" });

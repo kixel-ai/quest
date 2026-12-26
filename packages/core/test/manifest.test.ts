@@ -3,11 +3,16 @@ import { expect, test } from "bun:test";
 
 import {
 	autoMergeOptOut,
+	handedOver,
+	loadQuestManifest,
 	type Manifest,
+	type Platform,
 	parseQuestManifest,
 	pickTasks,
+	planTasks,
 	type TaskPick,
 	unitMatches,
+	wipCaps,
 } from "../src/manifest";
 
 const manifest = (text: string): Manifest => {
@@ -58,6 +63,9 @@ run = "cargo build"
 nix = false
 `);
 	expect(parsed.repo).toEqual({
+		platforms: ["linux/aarch64", "linux/x86_64", "macos/aarch64", "windows/x86_64", "windows/aarch64"],
+		primary: "linux/aarch64",
+		include: [],
 		merge: "trunk",
 		stable: "release",
 		cache: ["devShells.default", "packages.default"],
@@ -67,9 +75,14 @@ nix = false
 		shellEnvCache: true,
 		ci: true,
 		autoMerge: true,
+		wip: { maxWaitingPrs: 5, maxOpenDrafts: 15 },
 	});
 	expect(parsed.tasks.map((task) => task.name)).toEqual(["lint", "test", "windows"]);
 	expect(parsed.tasks[0]).toEqual({
+		platforms: ["linux/aarch64", "linux/x86_64", "macos/aarch64"],
+		scoped: false,
+		outputs: [],
+		sourceFile: "quest.toml",
 		name: "lint",
 		kind: "test",
 		tier: "pr",
@@ -209,9 +222,14 @@ paths = []
 `,
 	);
 	const picked = (path: string) =>
-		pickTasks(parsed, { tier: "pr", only: null, tags: null, changed: [path], base: null, os: ["linux"] }).map(
-			({ name }) => name,
-		);
+		pickTasks(parsed, {
+			tier: "pr",
+			only: null,
+			tags: null,
+			changed: [path],
+			base: null,
+			platform: "linux/aarch64",
+		}).map(({ name }) => name);
 	expect(picked("schemas/a.json")).toEqual(["t", "consumer"]);
 	expect(picked("schemas/old/a.json")).toEqual([]);
 	expect(picked("schemas/a.txt")).toEqual([]);
@@ -250,7 +268,9 @@ test("a workspace test runs its selected units at once, so per-unit metrics are 
 	// The lockfile and root manifest pick a JS workspace task though its paths leave them out; its units' digests
 	// then tell which changed.
 	const picked = (changed: string[]) =>
-		pickTasks(js, { tier: "pr", only: null, tags: null, changed, base: null, os: ["linux"] }).map(({ name }) => name);
+		pickTasks(js, { tier: "pr", only: null, tags: null, changed, base: null, platform: "linux/aarch64" }).map(
+			({ name }) => name,
+		);
 	expect(picked(["bun.lock"])).toEqual(["t"]);
 	expect(picked(["package.json"])).toEqual(["t"]);
 	expect(picked(["Cargo.lock"])).toEqual([]);
@@ -296,6 +316,9 @@ test("ci = false strips CI per task or by [repo] default, and refuses a task tha
 test("an empty manifest has the default repo and no tasks", () => {
 	expect(manifest("")).toEqual({
 		repo: {
+			platforms: ["linux/aarch64", "linux/x86_64", "macos/aarch64", "windows/x86_64", "windows/aarch64"],
+			primary: "linux/aarch64",
+			include: [],
 			merge: "main",
 			stable: "stable",
 			cache: [],
@@ -305,6 +328,7 @@ test("an empty manifest has the default repo and no tasks", () => {
 			shellEnvCache: true,
 			ci: true,
 			autoMerge: true,
+			wip: { maxWaitingPrs: 5, maxOpenDrafts: 15 },
 		},
 		tasks: [],
 		fmt: null,
@@ -380,7 +404,7 @@ after = ["a"]
 		"quest.toml: [tests.a] metrics: it has an empty, `.`, or `..` segment",
 		"quest.toml: [tests.b]: missing `tier`",
 		"quest.toml: [tests.b]: missing `run`",
-		"quest.toml: [tests.b] after: `a` does not run on macos",
+		"quest.toml: [tests.b] after: `a` does not run on macos/aarch64",
 	]);
 });
 
@@ -410,7 +434,7 @@ test("after names a declared task of the same or an earlier tier that runs where
 	).toEqual([
 		"quest.toml: [tests.a] after: no test or setup step is named `missing`",
 		"quest.toml: [tests.b] after: `c` is a nightly test, which a pr run must not pull in",
-		"quest.toml: [tests.d] after: `e` does not run on macos",
+		"quest.toml: [tests.d] after: `e` does not run on macos/aarch64",
 		"quest.toml: [tests.f] after: cycle `f` -> `g` -> `f`",
 		"quest.toml: [tests.h] after: cycle `h` -> `h`",
 	]);
@@ -478,7 +502,7 @@ const pick = (overrides: Partial<TaskPick>): string[] =>
 		tags: null,
 		changed: [],
 		base: null,
-		os: ["linux"],
+		platform: "linux/aarch64",
 		...overrides,
 	}).map((task) => task.name);
 
@@ -523,7 +547,7 @@ after = ["build"]
 paths = ["sibling/"]
 `);
 	const selected = (changed: string[]) =>
-		pickTasks(chain, { tier: "gate", only: null, tags: null, changed, base: null, os: ["linux"] }).map(
+		pickTasks(chain, { tier: "gate", only: null, tags: null, changed, base: null, platform: "linux/aarch64" }).map(
 			(task) => task.name,
 		);
 	expect(selected(["schema/config.json"])).toEqual(["build", "bundle", "verify", "sibling"]);
@@ -608,7 +632,7 @@ test.each<[string, (base: string) => string, string[]]>([
 		tags: null,
 		changed: ["quest.toml"],
 		base: manifest(edit(graph)),
-		os: ["linux"],
+		platform: "linux/aarch64",
 	}).map((task) => task.name);
 	// tree reads the manifest, so any change to it picks it.
 	expect(picked.sort()).toEqual([...expected, "tree"].sort());
@@ -644,9 +668,14 @@ run = "gen"
 inputs = ["schema/"]
 `;
 	const selected = (changed: string[]) =>
-		pickTasks(manifest(shelled), { tier: "pr", only: null, tags: null, changed, base: null, os: ["linux"] }).map(
-			(task) => task.name,
-		);
+		pickTasks(manifest(shelled), {
+			tier: "pr",
+			only: null,
+			tags: null,
+			changed,
+			base: null,
+			platform: "linux/aarch64",
+		}).map((task) => task.name);
 	// A Nix task's exclusions never hide the shell it runs in; a task without Nix reads it only through a Nix step.
 	for (const path of ["flake.nix", "flake.lock", "nix/shell.nix"])
 		expect(selected([path]), path).toEqual(["check", "gen", "generated"]);
@@ -656,9 +685,9 @@ inputs = ["schema/"]
 });
 
 test("a task runs only for the operating systems it lists", () => {
-	expect(pick({ tier: "gate", changed: null, os: ["macos"] })).toEqual(["build", "test", "lint", "docs"]);
-	expect(pick({ tier: "gate", changed: ["src/a.ts"], os: ["macos"] })).toEqual(["build", "test", "lint"]);
-	expect(pick({ tier: "gate", changed: null, os: ["windows"] })).toEqual([]);
+	expect(pick({ tier: "gate", changed: null, platform: "macos/aarch64" })).toEqual(["build", "test", "lint", "docs"]);
+	expect(pick({ tier: "gate", changed: ["src/a.ts"], platform: "macos/aarch64" })).toEqual(["build", "test", "lint"]);
+	expect(pick({ tier: "gate", changed: null, platform: "windows/x86_64" })).toEqual([]);
 });
 
 test("tags keep only the picked tests carrying any of them, before adding what they run after", () => {
@@ -693,7 +722,7 @@ run = "e2e"
 			tags: null,
 			changed: ["src/a"],
 			base: null,
-			os: ["linux"],
+			platform: "linux/aarch64",
 			...over,
 		}).map((task) => task.name);
 	expect(picked({})).toEqual(["lint", "build", "unit"]);
@@ -734,7 +763,7 @@ paths = ["src/"]
 			tags: null,
 			changed: null,
 			base: null,
-			os: ["linux"],
+			platform: "linux/aarch64",
 			...over,
 		}).map((task) => task.name);
 	expect(picked([])).toEqual(["gen", "build", "unit", "lint"]);
@@ -785,7 +814,9 @@ test("only runs the named tasks whatever their tier or the change, with what the
 	expect(pick({ only: ["e2e", "bench"] })).toEqual(["build", "e2e", "bench"]);
 	expect(pick({ tier: "gate", only: ["build"], changed: ["src/a.ts"] })).toEqual(["build"]);
 	expect(() => pick({ only: ["nope"] })).toThrow("quest.toml declares no test or setup step named nope");
-	expect(() => pick({ only: ["e2e"], os: ["macos"] })).toThrow("task e2e runs only on linux");
+	expect(() => pick({ only: ["e2e"], platform: "macos/aarch64" })).toThrow(
+		"task e2e runs only on linux/aarch64, linux/x86_64",
+	);
 });
 
 const setups = `
@@ -846,7 +877,7 @@ test("tests and setup steps share one name space, and a setup step runs after on
 
 test("a setup step runs only for the tests after it, and its inputs select only them", () => {
 	const selected = (changed: string[] | null, tier: TaskPick["tier"] = "pr") =>
-		pickTasks(manifest(setups), { tier, only: null, tags: null, changed, base: null, os: ["linux"] }).map(
+		pickTasks(manifest(setups), { tier, only: null, tags: null, changed, base: null, platform: "linux/aarch64" }).map(
 			(task) => task.name,
 		);
 	// types runs after assets, so check, which runs after types, inherits both steps' inputs; unit is a gate test.
@@ -870,7 +901,7 @@ test("a setup step runs only for the tests after it, and its inputs select only 
 			tags: null,
 			changed: [],
 			base: null,
-			os: ["linux"],
+			platform: "linux/aarch64",
 		}).map((task) => task.name),
 	).toEqual(["assets", "types"]);
 });
@@ -944,7 +975,9 @@ after = ["corpus"]
 `);
 
 const byTier = (tier: TaskPick["tier"]) =>
-	pickTasks(tiers, { tier, only: null, tags: null, changed: null, base: null, os: ["linux"] }).map((task) => task.name);
+	pickTasks(tiers, { tier, only: null, tags: null, changed: null, base: null, platform: "linux/aarch64" }).map(
+		(task) => task.name,
+	);
 
 test("a weekly run runs only weekly tests, with what they run after, and no other tier's run includes them", () => {
 	expect(byTier("pr")).toEqual(["lint"]);
@@ -1193,11 +1226,229 @@ test("cpu_features opts a Nix task into keying on the host's CPU, and a task wit
 	]);
 });
 
+test("[repo] caps unfinished work, 0 for no cap, and keeps the defaults without a manifest it can read", () => {
+	const caps = (text: string | null) => wipCaps(() => (text === null ? null : { kind: "file", text }));
+	const defaults = { maxWaitingPrs: 5, maxOpenDrafts: 15 };
+	expect(caps(null)).toEqual(defaults);
+	expect(caps('[repo]\nmerge = "main"\n')).toEqual(defaults);
+	expect(caps("[repo\n")).toEqual(defaults);
+	expect(caps("[repo]\nmax_waiting_prs = 2\n")).toEqual({ ...defaults, maxWaitingPrs: 2 });
+	expect(caps("[repo]\nmax_waiting_prs = 0\nmax_open_drafts = 40\n")).toEqual({
+		maxWaitingPrs: 0,
+		maxOpenDrafts: 40,
+	});
+	for (const key of ["max_waiting_prs", "max_open_drafts"])
+		for (const value of ["-1", "1.5", '"5"', "true"])
+			expect(problems(`[repo]\n${key} = ${value}\n`)).toEqual([
+				`quest.toml: [repo] ${key}: expected a whole number, 0 or more`,
+			]);
+});
+
+const optOut = (text: string | null) => autoMergeOptOut(() => (text === null ? null : { kind: "file", text }));
+
 test("[repo] auto_merge = false opts a base out of landing without a pick, as does a manifest nothing can read", () => {
-	expect(autoMergeOptOut(null)).toBeNull();
-	expect(autoMergeOptOut('[repo]\nmerge = "main"\n')).toBeNull();
-	expect(autoMergeOptOut("[repo]\nauto_merge = true\n")).toBeNull();
-	expect(autoMergeOptOut("[repo]\nauto_merge = false\n")).toContain("auto_merge = false");
-	expect(autoMergeOptOut("[repo\n")).not.toBeNull();
+	expect(optOut(null)).toBeNull();
+	expect(optOut('[repo]\nmerge = "main"\n')).toBeNull();
+	expect(optOut("[repo]\nauto_merge = true\n")).toBeNull();
+	expect(optOut("[repo]\nauto_merge = false\n")).toContain("auto_merge = false");
+	expect(optOut("[repo\n")).not.toBeNull();
 	expect(problems('[repo]\nauto_merge = "no"\n')).toHaveLength(1);
+});
+
+test("platforms normalize, reject mixed targets, and permit output handoff", () => {
+	const parsed = manifest(`
+[repo]
+platforms = ["linux/aarch64", "linux/armv7"]
+primary = "linux/aarch64"
+[tests.build]
+tier = "pr"
+run = "build"
+platforms = ["linux/aarch64"]
+outputs = ["target/bin/"]
+[tests.arm]
+tier = "pr"
+run = "test"
+platforms = ["linux/armv7"]
+after = ["build"]
+`);
+	expect(parsed.repo.platforms).toEqual(["linux/aarch64", "linux/armv7"]);
+	expect(parsed.tasks[0]).toMatchObject({ platforms: ["linux/aarch64"], outputs: ["target/bin/"] });
+	expect(problems('[tests.a]\ntier="pr"\nrun="x"\nplatforms=["macos/armv7"]')).toEqual([
+		"quest.toml: [tests.a] platforms: `macos/armv7`: expected one of linux/aarch64, linux/x86_64, linux/armv7, macos/aarch64, windows/x86_64, windows/aarch64",
+	]);
+	expect(problems('[tests.a]\ntier="pr"\nrun="x"\nplatforms=["linux/aarch64"]\nos=["linux"]')).toContain(
+		"quest.toml: [tests.a]: cannot mix platforms with os or arch",
+	);
+	expect(
+		problems(
+			'[tests.build]\ntier="pr"\nrun="x"\nplatforms=["linux/aarch64"]\n[tests.arm]\ntier="pr"\nrun="x"\nplatforms=["linux/armv7"]\nafter=["build"]',
+		),
+	).toContain("quest.toml: [tests.arm] after: `build` does not run on linux/armv7");
+});
+
+const load = (files: Record<string, string | null>) =>
+	loadQuestManifest((path) => {
+		if (!(path in files)) return null;
+		const text = files[path]!;
+		return text === null ? { kind: "link" } : { kind: "file", text };
+	});
+const loaded = (files: Record<string, string>): Manifest => {
+	const parsed = load(files);
+	if (!parsed.ok) throw new Error(parsed.problems.join("\n"));
+	return parsed.manifest;
+};
+const pr = (name: string, extra = "") => `[tests.${name}]\ntier = "pr"\nrun = "${name}"\n${extra}\n`;
+
+test("os and arch, or a task's platforms, target it, leaving armv7 to those that ask", () => {
+	const platforms = (extra: string, repo = "") => manifest(`${repo}${pr("a", extra)}`).tasks[0]!.platforms;
+	expect(platforms("")).toEqual(["linux/aarch64", "linux/x86_64", "macos/aarch64"]);
+	expect(platforms('os = ["linux"]')).toEqual(["linux/aarch64", "linux/x86_64"]);
+	expect(platforms('arch = ["x86_64"]')).toEqual(["linux/x86_64"]);
+	expect(platforms('arch = ["armv7"]')).toEqual(["linux/armv7"]);
+	expect(platforms('arch = ["x86_64"]\nnix = false')).toEqual(["linux/x86_64", "windows/x86_64"]);
+	const repo = '[repo]\nplatforms = ["linux/armv7", "windows/x86_64"]\nprimary = "linux/armv7"\n';
+	expect(platforms("", repo)).toEqual(["linux/armv7"]);
+	expect(platforms("nix = false", repo)).toEqual(["linux/armv7", "windows/x86_64"]);
+	expect(platforms('platforms = ["macos/aarch64"]', repo)).toEqual(["macos/aarch64"]);
+	const refused = (extra: string) => problems(pr("a", extra));
+	expect(refused('os = ["macos"]\narch = ["armv7"]')).toEqual([
+		"quest.toml: [tests.a]: unsupported platform macos/armv7",
+	]);
+	expect(refused("platforms = []")).toEqual(["quest.toml: [tests.a]: names no supported platform"]);
+	expect(refused('platforms = ["windows/x86_64"]')).toEqual([
+		"quest.toml: [tests.a] platforms: Nix does not run on windows; set `nix = false` for a task that runs there",
+	]);
+	expect(problems('[repo]\nprimary = "macos/armv7"\n')).toEqual([
+		expect.stringContaining("[repo] primary: expected one of linux/aarch64"),
+	]);
+});
+
+test("the repository must target its primary platform, including the default", () => {
+	const repo = '[repo]\nplatforms = ["linux/x86_64"]\n';
+	for (const primary of ["", 'primary = "linux/aarch64"\n'])
+		expect(problems(repo + primary)).toEqual([
+			"quest.toml: [repo] primary: linux/aarch64 is outside the repository's platforms",
+		]);
+	expect(problems('[repo]\narch = ["x86_64"]\nprimary = "linux/x86_64"')).toEqual([]);
+});
+
+test("a task that hands over outputs is never cached, and each names a path inside the repository", () => {
+	expect(manifest(pr("a", 'outputs = ["out/"]')).tasks[0]!.cache).toBe(false);
+	expect(manifest(pr("a")).tasks[0]!.cache).toBe(true);
+	expect(problems(pr("a", 'outputs = ["out/"]\ncache = true'))).toEqual([
+		"quest.toml: [tests.a] cache: a reused result would leave its `outputs` unwritten",
+	]);
+	for (const path of ["../out", "/out", "a/../b", ".git/config", "C:/out"])
+		expect(problems(pr("a", `outputs = ["${path}"]`)), path).toHaveLength(1);
+});
+
+const CROSS = `
+[setup.gen]
+run = "gen"
+
+[tests.build]
+tier = "pr"
+run = "build"
+after = ["gen"]
+paths = ["src/"]
+platforms = ["linux/aarch64", "linux/x86_64"]
+outputs = ["out/"]
+
+[tests.arm]
+tier = "pr"
+run = "arm"
+after = ["build"]
+paths = []
+platforms = ["linux/armv7"]
+`;
+
+test("a plan takes a cross-platform prerequisite from the primary platform, and one host's run leaves it out", () => {
+	const selection = { tier: "pr", only: null, tags: null, changed: ["src/a"], base: null } as const;
+	const planned = (text: string, platforms: Platform[]) =>
+		planTasks(manifest(text), selection, platforms).map(({ task, platform }) => `${task.name}@${platform}`);
+	expect(planned(CROSS, ["linux/armv7"])).toEqual(["gen@linux/aarch64", "build@linux/aarch64", "arm@linux/armv7"]);
+	// Asking for the producer's platform too plans it once.
+	expect(planned(CROSS, ["linux/armv7", "linux/aarch64"])).toHaveLength(3);
+	expect(planned(`[repo]\nprimary = "linux/x86_64"\n${CROSS}`, ["linux/armv7"])[1]).toBe("build@linux/x86_64");
+	expect(planned(`[repo]\nprimary = "macos/aarch64"\n${CROSS}`, ["linux/armv7"])[1]).toBe("build@linux/aarch64");
+	expect(planned(CROSS, ["windows/x86_64"])).toEqual([]);
+	const cross = manifest(CROSS);
+	expect(pickTasks(cross, { ...selection, platform: "linux/armv7" }).map(({ name }) => name)).toEqual(["arm"]);
+	// Nor does it run what only the other platform's task needs, even where that runs here.
+	const relay = manifest(
+		`${CROSS}
+[tests.report]
+tier = "pr"
+run = "report"
+after = ["arm"]
+platforms = ["linux/aarch64"]
+`.replace('platforms = ["linux/armv7"]', 'platforms = ["linux/armv7"]\noutputs = ["results/"]'),
+	);
+	const report = pickTasks(relay, { ...selection, only: ["report"], platform: "linux/aarch64" });
+	expect(report.map(({ name }) => name)).toEqual(["report"]);
+	expect(relay.tasks.map(({ scoped }) => scoped)).toEqual([true, true, true, false]);
+	const names = (platform: Platform) => handedOver(cross, cross.tasks.find(({ name }) => name === "arm")!, platform);
+	expect(names("linux/armv7").map(({ name }) => name)).toEqual(["build"]);
+});
+
+test("an included manifest adds its tasks, whose after may cross files", () => {
+	const parsed = loaded({
+		"quest.toml": `[repo]\ninclude = ["rs/quest.toml"]\n${pr("root", 'after = ["gen"]')}`,
+		"rs/quest.toml": `${pr("included", 'after = ["root"]')}[setup.gen]\nrun = "gen"\n`,
+	});
+	expect(parsed.tasks.map((task) => [task.name, task.sourceFile])).toEqual([
+		["root", "quest.toml"],
+		["included", "rs/quest.toml"],
+		["gen", "rs/quest.toml"],
+	]);
+	// A consumer in another file settles the default cache too.
+	expect(parsed.tasks[0]!.cache).toBe(false);
+});
+
+test("a bad include is refused, naming the file at fault", () => {
+	const included = (text: string | null) => {
+		const parsed = load({ "quest.toml": `[repo]\ninclude = ["rs/quest.toml"]\n${pr("root")}`, "rs/quest.toml": text });
+		return parsed.ok ? [] : parsed.problems;
+	};
+	expect(included(pr("root"))).toEqual(["rs/quest.toml: [tests.root]: duplicate task from quest.toml"]);
+	// Only the root holds [repo], so an include cannot nest or cycle.
+	expect(included('[repo]\ninclude = ["quest.toml"]\n')).toEqual(["rs/quest.toml: top level: unknown key `repo`"]);
+	expect(included(null)).toEqual(["rs/quest.toml: must be a regular file, not a symlink"]);
+	expect(included("[tests\n")).toEqual([expect.stringMatching(/^rs\/quest\.toml: /)]);
+	expect(included(pr("a", 'after = ["b"]') + pr("b", 'after = ["a"]'))).toEqual([
+		"rs/quest.toml: [tests.a] after: cycle `a` -> `b` -> `a`",
+	]);
+	expect(problems('[repo]\ninclude = ["rs/quest.toml"]\n')).toEqual(["rs/quest.toml: there is no such file"]);
+	for (const path of [
+		"../ci.toml",
+		"/ci.toml",
+		"rs/*.toml",
+		"quest.toml",
+		"ci.json",
+		"rs/",
+		"ci/rust.toml",
+		"rs/my-quest.toml",
+	])
+		expect(problems(`[repo]\ninclude = ["${path}"]\n`), path).toHaveLength(1);
+});
+
+test("an edit to an included manifest picks its tasks and their consumers alone", () => {
+	const files = {
+		"quest.toml": `[repo]\ninclude = ["rs/quest.toml", "js/quest.toml"]\n${pr("any")}${pr("late", 'after = ["rs"]\npaths = []')}`,
+		"rs/quest.toml": pr("rs", 'paths = ["rs/src/"]'),
+		"js/quest.toml": pr("js", 'paths = ["js/"]'),
+	};
+	const after = loaded(files);
+	const picked = (changed: string[], base: Manifest | null) =>
+		pickTasks(after, { tier: "pr", only: null, tags: null, changed, base, platform: "linux/aarch64" })
+			.map(({ name }) => name)
+			.sort();
+	expect(picked(["rs/quest.toml"], null)).toEqual(["late", "rs"]);
+	expect(picked(["js/quest.toml"], null)).toEqual(["js"]);
+	// Including another file changes what it declares, not the whole repository.
+	const before = loaded({
+		"quest.toml": files["quest.toml"].replace(', "js/quest.toml"', ""),
+		"rs/quest.toml": files["rs/quest.toml"],
+	});
+	expect(picked(["quest.toml", "js/quest.toml"], before)).toEqual(["any", "js"]);
 });

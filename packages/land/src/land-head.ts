@@ -1,10 +1,9 @@
 // Trusted publication. Generators never receive this repository or state.
 
 import type { RemoteRead } from "@kixel-ai/quest-cli/pr/land";
-import type { GitResult } from "@kixel-ai/quest-cli/sys/git";
+import { type GitResult, unreachable } from "@kixel-ai/quest-cli/sys/git";
 import type { GitHub } from "@kixel-ai/quest-github/client";
-import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
-import { git, gitFailure, tryGit, unreachable } from "./land-git";
+import { authenticatedPush, git, gitFailure, type PushToken } from "./land-git";
 
 /** What `push` sends where, and the credential it sends it with. */
 export interface Push {
@@ -15,26 +14,31 @@ export interface Push {
 	ref: string;
 	/** What `ref` must be before the push, `from` when absent; empty when it must not exist yet. */
 	lease?: string;
-	token: (workflows: boolean) => Promise<string>;
+	/** Whether the push needs `workflows: write` whatever `from` and `lease` say. */
+	workflows?: boolean;
+	token: PushToken;
 }
 
 /**
- * Fresh tokens go only to git over HTTPS, with no inherited credential helper or global config. GitHub
+ * Tokens go only to git over HTTPS, with no inherited credential helper or global config. GitHub
  * intermittently answers a push to a repository the token reaches with "Repository not found", so that
  * is retried as `github` retries a failed request; any other refusal returns at once. A fork the App's
  * token cannot reach answers the same lasting 404, and so reaches its caller's fallback only after the
  * retries, about 15 seconds later.
  */
-export async function push(github: GitHub, root: string, { remote, from, to, ref, lease = from, token }: Push) {
+export async function push(
+	github: GitHub,
+	root: string,
+	{ remote, from, to, ref, lease = from, workflows = false, token }: Push,
+): Promise<GitResult> {
 	// A push that replaces another head than the one it builds on can change workflows relative to either.
-	const workflows = [...new Set([from, lease])].some(
-		(old) => old !== "" && git(root, ["diff", "--name-only", old, to, "--", ".github/workflows"]) !== "",
-	);
+	const grant =
+		workflows ||
+		[...new Set([from, lease])].some(
+			(old) => old !== "" && git(root, ["diff", "--name-only", old, to, "--", ".github/workflows"]) !== "",
+		);
 	return github.retry(
-		async () =>
-			tryGit(root, ["push", "--quiet", remote, `${to}:${ref}`, `--force-with-lease=${ref}:${lease}`], {
-				env: gitAuthentication(await token(workflows)),
-			}),
+		() => authenticatedPush(root, [remote, `${to}:${ref}`, `--force-with-lease=${ref}:${lease}`], token, grant),
 		(result) =>
 			result.status !== 0 && /^remote: Repository not found\.\s*$/m.test(result.stderr)
 				? `pushing ${ref} to ${remote}: GitHub answered Repository not found`
@@ -67,10 +71,8 @@ export async function deleteRef(
 	remote: string,
 	ref: string,
 	sha: string,
-	token: Push["token"],
+	token: PushToken,
 ): Promise<void> {
-	const deleted = tryGit(root, ["push", "--quiet", remote, `:${ref}`, `--force-with-lease=${ref}:${sha}`], {
-		env: gitAuthentication(await token(false)),
-	});
+	const deleted = await authenticatedPush(root, [remote, `:${ref}`, `--force-with-lease=${ref}:${sha}`], token, false);
 	if (deleted.status !== 0) throw gitFailure(`deleting ${ref} failed: ${deleted.stderr.trim()}`, deleted);
 }

@@ -20,12 +20,13 @@ export async function covered(
 	read: (pull: PostedOn) => Promise<Status>,
 	failed: (pull: PostedOn, reviewed: string) => Promise<boolean>,
 	bodyOf: (pull: PostedOn) => Promise<string>,
+	signal?: AbortSignal,
 ): Promise<string | null> {
 	const top = git(root, ["rev-parse", "--show-toplevel"]);
 	const { selected } = source;
 	// The round refuses a dirty checkout, saying why.
 	if (!selected && git(top, ["status", "--porcelain"]) !== "") return null;
-	const { ref, sha } = selected ? await fetchPull(top, selected) : await fetchBase(top, base);
+	const { ref, sha } = selected ? await fetchPull(top, selected, signal) : await fetchBase(top, base, signal);
 	const from = selected?.branch ?? sessionBranch(top, branch, parseBase(top, ref).branch);
 	const pull = await pullOn(top, ref, from, source);
 	if (pull === null) return null;

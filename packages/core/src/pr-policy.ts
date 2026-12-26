@@ -1,5 +1,5 @@
-// What an open PR's facts allow, decided in one place: `quest next`'s triage, `quest status` and `quest pr list`'s idle
-// reason, `quest merge`'s preflight, `quest ready`'s unpicked landing, and `quest-land`'s queue all read the same gates
+// What an open PR's facts allow, decided in one place: `quest next`'s triage, `quest pr status` and `quest pr list`'s idle
+// reason, `quest pr land`'s preflight, `quest pr ready`'s unpicked landing, and `quest-land`'s queue all read the same gates
 // here, each in its own mode. Everything is a pure function of facts its caller read.
 
 import type { AskFirst } from "@kixel-ai/quest-protocol/constants";
@@ -25,7 +25,7 @@ export type PrMode =
 	| "manual_land"
 	/** Whether a coordinator's `--auto` pick may. */
 	| "auto_land"
-	/** Whether `quest ready` may land it with nobody picking it. */
+	/** Whether `quest pr ready` may land it with nobody picking it. */
 	| "cli_auto_enqueue"
 	/** Whether a pick `quest-land` or GitHub's queue already took still stands. */
 	| "queue_tick";
@@ -143,7 +143,7 @@ export interface IdleFacts {
 	locked?: boolean;
 }
 
-/** What landing a pick turns on, from `quest merge`'s preflight to the queue. */
+/** What landing a pick turns on, from `quest pr land`'s preflight to the queue. */
 export interface LandFacts extends IdleFacts {
 	state: Status["state"];
 	/** The head its caller decided on, which must still be its head. */
@@ -186,7 +186,6 @@ export interface PrFacts extends Omit<LandFacts, "unreviewed" | "uncleared" | "t
 	securityPass: SecurityPass | null;
 	securityPassExempt: boolean;
 	landingStopped: Status["landingStopped"];
-	idleSince: string | null;
 	/** Why its base lands nothing without a pick, or null when it does. */
 	optOut: string | null;
 	/** What kind of planning PR it is, when it is one that needs no pick of its own. */
@@ -358,6 +357,8 @@ const LAND_GATES = {
 			? blocker("head_moved", head)
 			: null,
 	awaiting_pick: ({ awaitingPick }) => (awaitingPick ? blocker("awaiting_pick", AWAITING_PICK_LABEL) : null),
+	maintainer_wait: ({ body = "" }) =>
+		handedBack(body) ? blocker("maintainer_wait", "its body still has a ## Waiting section") : null,
 	held: ({ holds = [], starterHold = null }) =>
 		held({ holds, starterHold }) ? blocker("held", holds[0]?.label ?? null) : null,
 	caused_by: ({ body }) => {
@@ -397,7 +398,14 @@ const PICK_GATES = [
 /** The gates each landing mode applies, in the order its caller reports them. */
 const LAND_ORDER: Record<"manual_land" | "auto_land" | "queue_tick", readonly (keyof typeof LAND_GATES)[]> = {
 	manual_land: PICK_GATES,
-	auto_land: ["not_open", "head_moved", "awaiting_pick", ...PICK_GATES.slice(2), "decisions_pending"],
+	auto_land: [
+		"not_open",
+		"head_moved",
+		"awaiting_pick",
+		"maintainer_wait",
+		...PICK_GATES.slice(2),
+		"decisions_pending",
+	],
 	// The pick already passed the rest, or the queue's own required checks decide them.
 	queue_tick: ["held", "afk_unsure", "changes_requested", "caused_by", "signal", "unreviewed", "security_pass"],
 };
@@ -445,7 +453,7 @@ export function evaluatePr(
 	return { action: blockers.length > 0 ? "refuse" : "land", idleReason: idle, blockers, judge: [] };
 }
 
-/** Why `quest ready` leaves a PR for a pick, each detail a clause that says so. It settles nothing by judgment, so each gate fails closed. */
+/** Why `quest pr ready` leaves a PR for a pick, each detail a clause that says so. It settles nothing by judgment, so each gate fails closed. */
 function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 	const { files, body, routine, reviewRecord: record, landingStopped } = facts;
 	const parks = routine === "park";
@@ -499,7 +507,7 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 				"its base requires no check and none has reported, so landing would not wait for one still to start",
 			),
 		facts.ambiguousMethod &&
-			blocker("ambiguous_method", "its repository allows several merge methods, so quest merge must name one"),
+			blocker("ambiguous_method", "its repository allows several merge methods, so quest pr land must name one"),
 		landingStopped !== null &&
 			MANUAL.includes(landingStopped.reason) &&
 			blocker("manual_dequeue", `${landingStopped.actor} took it out of the queue`),
@@ -508,7 +516,7 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 			(facts.decisions !== "clear" || listsReview(body)) &&
 			blocker("decisions_pending", "its reviews flagged decisions"),
 		facts.locked === true && blocker("review_lock", "an online reviewer's checkpoint locks it"),
-		handedBack(body) && blocker("maintainer_wait", "its body still has a ## Waiting section"),
+		LAND_GATES.maintainer_wait(facts) ?? false,
 		routine === "plan" &&
 			decided(body, UNPICKED) &&
 			blocker("unsettled_choices", "its ## Decisions records choices the maintainer did not pick"),
@@ -646,6 +654,8 @@ function triage(facts: TriageFacts): Triage {
 	}
 	if (unread !== null && !parks) return { action: "wait", blockers: [blocker("review_unverified", unread)] };
 	const edits = record?.localReview === true && record.state === "stale" && !parks;
+	if (!counted && facts.draft && LAND_GATES.maintainer_wait(facts))
+		return iterate(blocker("cleared_wait", "quest pr ready drops the settled ## Waiting"));
 	if (!counted && !edits && !parks) return review(blocker("missing_review"));
 	// A protected path takes a new review for every edit, trivial or not.
 	if (edits && !(writer && facts.trivial && protectedHits(facts.files).length === 0))
@@ -667,7 +677,7 @@ function triage(facts: TriageFacts): Triage {
 	const manual = stopped !== null && MANUAL.includes(stopped.reason);
 	const detail = stopped === null ? null : `${stopped.reason} by ${stopped.actor} at ${stopped.at}`;
 	// Any activity since a stop, even a comment, may answer it, so a later candidate still asks.
-	if (stopped !== null && Date.parse(facts.idleSince!) <= Date.parse(stopped.at)) {
+	if (stopped !== null && !stopped.answered) {
 		if (manual) return ask(blocker("manual_dequeue", detail));
 		if (REPAIRS.includes(stopped.reason)) return iterate(blocker("landing_stopped", detail));
 		if (stopped.reason === "unreviewed" || stopped.reason === "security_pass")
@@ -678,6 +688,9 @@ function triage(facts: TriageFacts): Triage {
 	}
 	if (facts.mergeable !== "mergeable")
 		return { action: "wait", blockers: [blocker("mergeability_unknown", "run quest next again")] };
+	// Every item is checked off, but only `quest pr ready` drops the section and leaves the PR for a pick.
+	if (LAND_GATES.maintainer_wait(facts))
+		return review(blocker("cleared_wait", "quest pr ready drops the settled ## Waiting"));
 	// Only a person's pick lands these, and whoever picks still settles every gate a candidate leaves to judge.
 	const awaiting = LAND_GATES.awaiting_pick(facts);
 	const picks = [

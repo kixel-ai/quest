@@ -1,4 +1,4 @@
-// A fake GitHub for `quest status`: recorded GraphQL answers and the REST reads around them.
+// A fake GitHub for `quest pr status`: recorded GraphQL answers and the REST reads around them.
 import { expect } from "bun:test";
 import { collaboratorPermission } from "@kixel-ai/quest-test-support/collaborator";
 import type { GitHubReadDependencies } from "../src/client";
@@ -32,6 +32,9 @@ export function pull(
 	} & Node = {},
 ) {
 	const { head = A, checks, reviews, threads, reactions = [], ...rest } = fields;
+	// The status query reads the exits and the comments of the timeline apart.
+	const { nodes: events } = (rest.timelineItems ?? { nodes: [] }) as { nodes: Node[] };
+	const comment = (event: Node) => event.__typename === "IssueComment";
 	return {
 		data: {
 			repository: {
@@ -62,6 +65,8 @@ export function pull(
 					autoMergeRequest: null,
 					mergeQueueEntry: null,
 					timelineItems: { nodes: [] },
+					exits: { nodes: events.filter((event) => !comment(event)) },
+					landingComments: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: events.filter(comment) },
 					reactions: { nodes: reactions },
 					commits: {
 						nodes: [
@@ -145,6 +150,8 @@ export function setup(
 		 * The latest `quest review` status on each commit of the PR, the later listed the later set; none by default.
 		 */
 		statuses?: Record<string, Node>;
+		/** Earlier timeline pages, newest first, under the key the query asks for. */
+		earlier?: Node[];
 		history?: Record<string, Node[]>;
 		formerHeads?: Record<string, string[] | null>;
 		/** The status GitHub refuses every merge-base compare with, instead of naming `MERGE_BASE`. */
@@ -247,6 +254,11 @@ export function setup(
 				return Response.json(page.rows, { headers: page.next ? { Link: `<${page.next}>; rel="next"` } : {} });
 			}
 			const request = JSON.parse(String(init?.body));
+			if (request.query.includes("query EarlierTimeline(")) {
+				const pullRequest = options.earlier?.shift();
+				if (pullRequest === undefined) throw new Error("unexpected earlier timeline request");
+				return Response.json({ data: { repository: { pullRequest } } });
+			}
 			// A batch reads every PR's first page of state at once, as the next state read would.
 			if (request.query.includes("query PullStates(")) {
 				queries.push(request.variables);
@@ -351,7 +363,11 @@ export function setup(
 				const events = (row.timelineItems as { nodes: Node[] }).nodes.filter((event) =>
 					["LabeledEvent", "AutoMergeEnabledEvent", "AddedToMergeQueueEvent"].includes(String(event.__typename)),
 				);
-				const read = { ...row, timelineItems: { nodes: events }, ...options.holdFields };
+				const read = {
+					...row,
+					timelineItems: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: events },
+					...options.holdFields,
+				};
 				return Response.json({
 					data: { repository: holds ? { p1: read } : { id: "R", active: null, awaitingPick: null, pullRequest: read } },
 				});

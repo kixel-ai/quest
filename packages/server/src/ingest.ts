@@ -7,7 +7,8 @@
 //
 // Each holds a static ingest token naming its person and host; `/ingest/ci` also takes a GitHub Actions OIDC token,
 // for its own run attempt in a repository of an allowed owner. The App must admit the repositories named by records,
-// reviews, merges and holds. The preflight list is advisory: every post checks admission anew before the first insert.
+// reviews, merges, holds and queue events, and the token's holder must be able to push to them. The preflight list is
+// advisory: every post is checked anew before the first insert. `GET /ingest/github-token` takes a broker token instead.
 
 import type { FindingOutcome, OutcomesRefused } from "@kixel-ai/quest-core/reviews";
 import { boundedBytes, json } from "@kixel-ai/quest-protocol/http";
@@ -22,15 +23,32 @@ import { GITHUB_READ_TOKEN, GITHUB_READ_TOKEN_REJECTED } from "@kixel-ai/quest-p
 import type { HoldUpload } from "@kixel-ai/quest-protocol/ingest/holds";
 import { PR_STATE, parsePrStateRequest } from "@kixel-ai/quest-protocol/pr-state";
 import { TASK_CACHE_EVENTS_PATH } from "@kixel-ai/quest-protocol/task-cache";
-import { type IngestConfig, refuse, repositories, writerAccess } from "./admission";
-import { bearer, match, type Sender } from "./auth";
+import {
+	type Admitted,
+	type IngestConfig,
+	pushAccess,
+	refuse,
+	repositories,
+	Unconfirmed,
+	unconfirmed,
+	writable,
+	writerAccess,
+} from "./admission";
+import { bearer, match, REPOSITORY_NAME, type Sender } from "./auth";
 import type { Post, Poster } from "./endpoint";
 import { answerPrState, type DecisionLookupRef, recordedDecisions } from "./endpoints/pr-state";
 import { taskCacheEvent } from "./endpoints/task-cache";
 import { type Claims, isJwt, Refused } from "./oidc";
 import { Unfit } from "./rows";
 import { budgeted, type Connection, insert, rows as query } from "./shared/clickhouse";
+import type { Limiter } from "./shared/limits";
 import { ENDPOINTS } from "./wire";
+
+/**
+ * How many posts one Actions run, or one ingest token's holder, may make to `/ingest/ci` at once and per minute: two
+ * from each of the 256 jobs GitHub runs from one matrix.
+ */
+export const CI_POSTS = 512;
 
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 
@@ -69,17 +87,10 @@ async function authorize(
 			"Retry-After": "60",
 		});
 	}
-	if (!config.oidc.owners.includes(claims.owner)) return refuse(403, `${claims.owner}'s repositories do not post here`);
+	if (config.oidc.owners.get(claims.owner) !== claims.ownerId)
+		return refuse(403, `${claims.owner}'s repositories do not post here`);
 	return { kind: "oidc", claims };
 }
-
-/** A refusal of the post or some outcomes, or the admitted target for a review permission check. */
-type Admission =
-	| { repository: string }
-	| { elsewhere: string }
-	| { outcomes: FindingOutcome[] }
-	| { repository_id: number; installation: number }
-	| null;
 
 /** An outcome's round, whose repository's coverage decides it. */
 type RoundRef = Pick<FindingOutcome, "repository" | "number" | "harness" | "session" | "round">;
@@ -106,8 +117,17 @@ async function goneElsewhere(db: Connection, upload: HoldUpload, sender: Sender)
 	return found?.session ?? null;
 }
 
-/** The parsers enforce one primary name per upload. Outcomes can also name other repositories. */
-async function checkAdmission(db: Connection, upload: NonNullable<Post["admit"]>, poster: Poster): Promise<Admission> {
+/**
+ * Refuse `upload` unless the App admits, and `poster` can push to, every repository it names. The parsers enforce one
+ * primary name per upload, but outcomes can also name other repositories, and are refused apart. Every refusal is a 422,
+ * for which senders drop the upload, unlike a 403, which they retry; it never says whether the App or GitHub refused.
+ */
+async function checkAdmission(
+	config: IngestConfig,
+	upload: NonNullable<Post["admit"]>,
+	poster: Poster,
+): Promise<Response | null> {
+	const { db } = config;
 	const eligible = await repositories(db);
 	const primary =
 		"picks" in upload
@@ -116,20 +136,23 @@ async function checkAdmission(db: Connection, upload: NonNullable<Post["admit"]>
 				? upload.runs[0]
 				: "records" in upload
 					? (upload.records[0] ?? upload.breakages[0])
-					: undefined;
-	const target = primary && eligible.get(primary.repository);
-	if (primary) {
-		if (target?.repository_id !== upload.repositoryId)
-			return { repository: `${primary.repository} (id ${upload.repositoryId})` };
-	} else if (![...eligible.values()].some((row) => row.repository_id === upload.repositoryId))
-		return { repository: String(upload.repositoryId) };
+					: "events" in upload
+						? upload.events[0]
+						: undefined;
+	const target = primary
+		? eligible.get(primary.repository)
+		: [...eligible.values()].find((row) => row.repository_id === upload.repositoryId);
+	const named = primary ? `${primary.repository} (id ${upload.repositoryId})` : String(upload.repositoryId);
+	if (target?.repository_id !== upload.repositoryId || !(await writable(poster, [target], config)).size)
+		return refuse(422, `repository ${named} is not one the Kixel Quest App admits here for you to push to`);
 	if ("holds" in upload && poster.kind === "token") {
 		const elsewhere = await goneElsewhere(db, upload, poster.sender);
-		return elsewhere === null ? null : { elsewhere };
+		if (elsewhere !== null) return refuse(422, `only the host of session ${elsewhere} can report it gone`);
 	}
 	if (!("outcomes" in upload)) return null;
 	const listed = upload.outcomes.filter((outcome) => eligible.has(outcome.repository));
-	const revoked = new Set<string>();
+	// Where each outcome's round was posted, with no installation once the App no longer admits it.
+	const posted = new Map<string, Admitted[]>();
 	if (listed.length > 0) {
 		// v_finding_outcomes attributes an outcome to its posted round first, even after another repository takes
 		// the name. Send just the referenced keys as one external table, so a large post stays out of the URL.
@@ -138,22 +161,47 @@ async function checkAdmission(db: Connection, upload: NonNullable<Post["admit"]>
 			JSON.stringify({ repository, number, harness, session, round }),
 		);
 		form.set("refs", new Blob([keys.join("\n")]), "refs.json");
-		const rounds = await query<RoundRef>(db, form, {
+		const rounds = await query<RoundRef & Admitted>(db, form, {
 			refs_format: "JSONEachRow",
 			refs_structure: "repository String, number UInt32, harness String, session String, round UInt16",
+			output_format_json_quote_64bit_integers: "0",
 			query: `WITH (SELECT aliases FROM v_alias_lookup) AS aliases
-				SELECT DISTINCT repository, number, harness, session, round FROM review_rounds FINAL
-				WHERE (repository, number, harness, session, round) IN (SELECT * FROM refs)
-				AND if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> x.1 <= named_at, aliases[repository]), 2))
-					NOT IN (SELECT repository_id FROM app_repositories FINAL WHERE admitted)`,
+				SELECT DISTINCT r.repository AS repository, r.number AS number, r.harness AS harness, r.session AS session,
+					r.round AS round, r.id AS repository_id, a.installation AS installation
+				FROM (
+					SELECT repository, number, harness, session, round,
+						if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> x.1 <= named_at, aliases[repository]), 2)) AS id
+					FROM review_rounds FINAL
+					WHERE (repository, number, harness, session, round) IN (SELECT * FROM refs)
+				) AS r
+				LEFT JOIN (
+					SELECT repository_id, argMax(installation, at) AS installation FROM app_repositories FINAL
+					WHERE admitted GROUP BY repository_id
+				) AS a ON a.repository_id = r.id`,
 		});
-		for (const round of rounds) revoked.add(roundKey(round));
+		for (const round of rounds) posted.set(roundKey(round), [...(posted.get(roundKey(round)) ?? []), round]);
 	}
-	const refused = upload.outcomes.filter((o) => !eligible.has(o.repository) || revoked.has(roundKey(o)));
-	return refused.length > 0 ? { outcomes: refused } : (target ?? null);
+	const owners = (outcome: FindingOutcome): Admitted[] => {
+		const current = eligible.get(outcome.repository);
+		return current ? [current, ...(posted.get(roundKey(outcome)) ?? [])] : [];
+	};
+	const admitted = upload.outcomes.flatMap(owners).filter(({ installation }) => installation !== 0);
+	const pushable = await writable(poster, admitted, config);
+	const refused = upload.outcomes.filter((outcome) => {
+		const of = owners(outcome);
+		return of.length === 0 || of.some(({ repository_id }) => !pushable.has(repository_id));
+	});
+	if (refused.length === 0) return null;
+	const names = [...new Set(refused.map((o) => o.repository))].join(", ");
+	return json(422, {
+		error: `the rounds of these outcomes on ${names} are not ones the Kixel Quest App admits here for you to push to; post again without them`,
+		outcomes: refused,
+	} satisfies OutcomesRefused);
 }
 
+/** Answer a check, read or insert that failed for now. */
 function unavailable(path: string, error: unknown) {
+	if (error instanceof Unconfirmed) return unconfirmed(error);
 	console.error(`${path}: the admission check or insert failed`, error);
 	return refuse(502, "the database refused or did not answer; retry later", { "Retry-After": "60" });
 }
@@ -187,27 +235,41 @@ async function reviewDecisions(request: Request, poster: Poster, config: IngestC
 	});
 }
 
-const REPOSITORY_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/([A-Za-z0-9._-]{1,100})$/;
-
-async function githubReadToken(request: Request, poster: Poster, config: IngestConfig) {
+/**
+ * Answer {@link GITHUB_READ_TOKEN}, which takes a broker token alone. A repository outside its scope, one the App does not
+ * admit, and one its holder cannot push to are answered alike, so none tells which private repositories the App reads.
+ */
+async function githubReadToken(request: Request, config: IngestConfig) {
+	const token = bearer(request.headers.get("Authorization"));
+	const brokers = config.brokerTokens ?? [];
+	const found =
+		token === null
+			? -1
+			: match(
+					token,
+					brokers.map((t) => t.digest),
+				);
+	if (found < 0) return refuse(401, "a GitHub broker token is required", { "WWW-Authenticate": "Bearer" });
+	const { sender, repositories: scope } = brokers[found]!;
+	const poster: Poster = { kind: "token", sender };
 	const params = new URL(request.url).searchParams;
 	const name = params.get("repository") ?? "";
 	const rejected = params.get(GITHUB_READ_TOKEN_REJECTED) ?? undefined;
 	if (rejected !== undefined && !/^[a-f0-9]{64}$/.test(rejected))
 		return refuse(400, "expected `rejected` as a token's lowercase hex SHA-256");
-	const matched = REPOSITORY_NAME.exec(name);
-	if (!matched || matched[1] === "." || matched[1] === "..") return refuse(400, "expected a repository as owner/repo");
-	if (poster.kind !== "token" || !poster.sender.githubId) return refuse(403, "writer access required");
+	if (!REPOSITORY_NAME.test(name)) return refuse(400, "expected a repository as owner/repo");
+	const uncovered = () => refuse(404, `repository ${name} is not one this token reads`);
+	if (scope && !scope.has(name.toLowerCase())) return uncovered();
 	const admitted = (await repositories(config.db)).get(name.toLowerCase());
-	if (!admitted) return refuse(404, `repository ${name} is not admitted by the Kixel Quest App`);
+	if (!admitted) return uncovered();
 	if (!config.readToken) return refuse(503, "GitHub App unavailable");
 	const refused = await writerAccess(poster, admitted, config);
-	if (refused) return refused;
+	if (refused) return refused.status === 403 ? uncovered() : refused;
 	try {
 		const minted = await config.readToken(admitted.installation, admitted.repository_id, config.now(), rejected);
 		return json(
 			200,
-			{ token: minted.token, expiresAt: minted.expiresAt, viewer: poster.sender.person },
+			{ token: minted.token, expiresAt: minted.expiresAt, viewer: sender.person },
 			{ "Cache-Control": "no-store" },
 		);
 	} catch (error) {
@@ -223,6 +285,8 @@ export async function handleIngest(
 	config: IngestConfig,
 	/** ClickHouse as the bounded read-only user, which answers {@link PR_STATE}. */
 	reader: Connection,
+	/** Bounds `/ingest/ci` posts at {@link CI_POSTS}. */
+	ciPosts: Limiter,
 ): Promise<Response> {
 	if (path === TASK_CACHE_EVENTS_PATH) return taskCacheEvent(request, config);
 	const kind =
@@ -234,14 +298,33 @@ export async function handleIngest(
 	if (kind === undefined) return refuse(404, "not an ingest endpoint");
 	const method = kind === "repositories" ? "GET" : "POST";
 	if (request.method !== method) return refuse(405, `use ${method}`, { Allow: method });
+	if (path === GITHUB_READ_TOKEN)
+		return githubReadToken(request, { ...config, db: budgeted(config.db) }).catch((e) => unavailable(path, e));
 	const poster = await authorize(request, kind, config);
 	if (poster instanceof Response) return poster;
+	if (kind === "ci") {
+		const from =
+			poster.kind === "token"
+				? `${poster.sender.person}@${poster.sender.host}`
+				: `${poster.claims.repository} run ${poster.claims.runId}`;
+		if (!ciPosts(from, config.now()))
+			return refuse(429, `${from} posted over ${CI_POSTS} times in a minute; retry later`, { "Retry-After": "60" });
+	}
 	if (kind === "repositories") {
 		config = { ...config, db: budgeted(config.db) };
 		try {
-			if (path === GITHUB_READ_TOKEN) return await githubReadToken(request, poster, config);
 			if (path === REVIEW_DECISIONS) return await reviewDecisions(request, poster, config);
-			return json(200, { repositories: [...(await repositories(config.db)).keys()] }, { "Cache-Control": "no-store" });
+			// Senders drop records for a name left out, so a list GitHub could not finish says so. They then keep those
+			// records, and one repository's outage holds back no other's.
+			const admitted = await repositories(config.db);
+			const { allowed, failures } = await pushAccess(poster, [...admitted.values()], config);
+			for (const failure of failures) console.error("Cannot confirm the caller's push access", failure);
+			const names = [...admitted].filter(([, row]) => allowed.has(row.repository_id)).map(([name]) => name);
+			return json(
+				200,
+				{ repositories: names, ...(failures.length > 0 && { incomplete: true }) },
+				{ "Cache-Control": "no-store" },
+			);
 		} catch (error) {
 			return unavailable(path, error);
 		}
@@ -268,41 +351,12 @@ export async function handleIngest(
 	}
 	if (typeof parsed === "string") return refuse(403, parsed);
 	const counts: Record<string, number> = {};
-	const writers = new Set<number>();
 	try {
 		if (parsed.admit !== null) {
-			const admission = await checkAdmission(config.db, parsed.admit, poster);
-			if (admission && "outcomes" in admission) {
-				const named = [...new Set(admission.outcomes.map((o) => o.repository))].join(", ");
-				return json(422, {
-					error: `the Kixel Quest App does not admit the rounds of these outcomes on ${named} here; post again without them`,
-					outcomes: admission.outcomes,
-				} satisfies OutcomesRefused);
-			}
-			// Records and reviews answer 422, for which their senders drop the upload, unlike a 403, which they retry.
-			if (admission && "repository" in admission)
-				return refuse(422, `repository ${admission.repository} is not one the Kixel Quest App admits here`);
-			if (admission && "elsewhere" in admission)
-				return refuse(422, `only the host of session ${admission.elsewhere} can report it gone`);
-			if (admission) {
-				try {
-					if (!config.canPush || poster.kind !== "token" || poster.sender.githubId === null)
-						throw new Error("no GitHub App or uploader ID");
-					const verified = await config.canPush({
-						installation: admission.installation,
-						repository: admission.repository_id,
-						sender: poster.sender.githubId,
-						now: config.now(),
-					});
-					if (verified) writers.add(admission.repository_id);
-				} catch (error) {
-					console.error("Cannot confirm the review uploader's push access", error);
-					return refuse(503, "GitHub could not confirm push access; retry later", { "Retry-After": "60" });
-				}
-			}
+			const refused = await checkAdmission(config, parsed.admit, poster);
+			if (refused) return refused;
 		}
-		const mapped = typeof parsed.rows === "function" ? parsed.rows(writers) : parsed.rows;
-		for (const [table, values] of Object.entries(mapped)) {
+		for (const [table, values] of Object.entries(parsed.rows)) {
 			counts[table] = values.length;
 			if (values.length > 0) await insert(config.db, table, values);
 		}

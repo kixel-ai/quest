@@ -1,6 +1,7 @@
 // GitHub App credentials: the App's own JWT from the PKCS#1 key GitHub hands out, and installation tokens over a
 // client pinned to api.github.com.
 
+import { clockOffset } from "./clock";
 import { base64url, fromBase64 } from "./crypto";
 
 const utf8 = new TextEncoder();
@@ -56,6 +57,9 @@ async function appJwt(appId: number, key: CryptoKey, now: number): Promise<strin
 
 const API = "https://api.github.com";
 
+/** The least clock correction that makes a refused JWT worth signing again, within the minute it is backdated. */
+const DRIFT = 30_000;
+
 /** How long before an installation token's expiry it is minted anew, so no request carries one that lapses mid-flight. */
 const MARGIN = 5 * 60 * 1000;
 
@@ -82,6 +86,8 @@ export interface GitHubApp {
 	request(path: string, token: string, init?: { method?: string; body?: object }): Promise<Response>;
 	/** A JWT acting as the App itself. */
 	jwt(): Promise<string>;
+	/** How far GitHub's clock runs ahead of this host's, in milliseconds, as its last answer said; 0 before one. */
+	clockOffset(): number;
 	/** Mint a fresh installation token for `scope` and return its value and ISO expiry timestamp. */
 	mint(installation: number, scope: TokenScope): Promise<MintedToken>;
 	/**
@@ -104,12 +110,14 @@ export async function githubApp(options: {
 	const now = options.now ?? (() => Date.now());
 	if (!Number.isSafeInteger(id) || id < 1) throw new Error("invalid GitHub App ID");
 	const key = await appKey(options.pem);
+	let offset = 0;
+	const serverNow = () => now() + offset;
 	const tokens = new Map<number, { scope: string; value: string; expires: number }>();
 
-	const request: GitHubApp["request"] = async (path, token, init = {}) => {
+	const send: GitHubApp["request"] = async (path, token, init = {}) => {
 		const url = new URL(path, API);
 		if (url.origin !== API) throw new Error(`${path} is outside the GitHub API`);
-		return get(url, {
+		const response = await get(url, {
 			method: init.method ?? "GET",
 			body: init.body ? JSON.stringify(init.body) : undefined,
 			redirect: "manual",
@@ -122,8 +130,19 @@ export async function githubApp(options: {
 				...(init.body && { "Content-Type": "application/json" }),
 			},
 		});
+		offset = clockOffset(response, now()) ?? offset;
+		return response;
 	};
-	const jwt = () => appJwt(id, key, now());
+	const jwt = () => appJwt(id, key, serverNow());
+	const request: GitHubApp["request"] = async (path, token, init) => {
+		const signedAt = offset;
+		const response = await send(path, token, init);
+		// GitHub refuses a JWT signed by a clock far from its own, and its refusal says the right time. Only a JWT starts
+		// with the base64 of `{"`.
+		if (response.status !== 401 || !token.startsWith("eyJ") || Math.abs(offset - signedAt) < DRIFT) return response;
+		await response.body?.cancel();
+		return send(path, await jwt(), init);
+	};
 
 	function scopeBody(scope: TokenScope) {
 		return {
@@ -135,7 +154,6 @@ export async function githubApp(options: {
 
 	async function mint(installation: number, scope: TokenScope): Promise<MintedToken> {
 		if (!Number.isSafeInteger(installation) || installation < 1) throw new Error("invalid installation ID");
-		const at = now();
 		const response = await request(`/app/installations/${installation}/access_tokens`, await jwt(), {
 			method: "POST",
 			body: scopeBody(scope),
@@ -146,7 +164,7 @@ export async function githubApp(options: {
 		}
 		const minted = (await response.json()) as { token?: unknown; expires_at?: unknown };
 		const expires = typeof minted.expires_at === "string" ? Date.parse(minted.expires_at) : Number.NaN;
-		if (typeof minted.token !== "string" || minted.token === "" || !Number.isFinite(expires) || expires <= at)
+		if (typeof minted.token !== "string" || minted.token === "" || !Number.isFinite(expires) || expires <= serverNow())
 			throw new Error("GitHub returned no usable installation token");
 		return { token: minted.token, expiresAt: minted.expires_at as string };
 	}
@@ -154,13 +172,12 @@ export async function githubApp(options: {
 	async function token(installation: number, scope: TokenScope, fresh = false): Promise<string> {
 		if (!Number.isSafeInteger(installation) || installation < 1) throw new Error("invalid installation ID");
 		const wanted = JSON.stringify(scopeBody(scope));
-		const at = now();
 		const cached = tokens.get(installation);
-		if (!fresh && cached?.scope === wanted && cached.expires > at + MARGIN) return cached.value;
+		if (!fresh && cached?.scope === wanted && cached.expires > serverNow() + MARGIN) return cached.value;
 		const minted = await mint(installation, scope);
 		tokens.set(installation, { scope: wanted, value: minted.token, expires: Date.parse(minted.expiresAt) });
 		return minted.token;
 	}
 
-	return { request, jwt, mint, token };
+	return { request, jwt, clockOffset: () => offset, mint, token };
 }

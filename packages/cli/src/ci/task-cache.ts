@@ -1121,6 +1121,9 @@ function installedMbxShim(top: string, env: Record<string, string>): string | nu
 	}
 }
 
+/** The shell to capture, as {@link cachedShellDelta} finds it. */
+type ShellCapture = ShellTarget & { drvPath: string; env: NodeJS.ProcessEnv };
+
 /** A dev shell's environment as {@link cachedShellEnvironment} reproduces it. */
 interface ShellEnvironment {
 	/** The live carried variables with the shell's over them, as a keyed unit runs in. */
@@ -1129,43 +1132,39 @@ interface ShellEnvironment {
 	delta: DevShellEnvDelta | null;
 }
 
-/**
- * Reuse a sanitized shell delta when valid, or capture the shell with the appropriate carried inputs. A delta that
- * names no checkout is kept for every checkout of the shell, such as each agent's worktree, under a key without the
- * checkout or the caller's `PATH`; one that does is kept for its checkout alone.
- */
+/** Reuse a sanitized shell delta when valid, or capture the shell in memory with the live carried inputs. */
 export async function cachedShellEnvironment(
-	options: ShellTarget & {
-		drvPath: string;
-		env: NodeJS.ProcessEnv;
-		liveCarried: Record<string, string>;
-		useCache: boolean;
-	},
+	options: ShellCapture & { liveCarried: Record<string, string>; useCache: boolean },
 ): Promise<ShellEnvironment> {
-	// Inline Nix config can contain credentials. Both opt-outs and inline config use the original in-memory capture.
-	const live = async (): Promise<ShellEnvironment> => ({
-		keyed: await shellEnvironment(options, options.liveCarried),
-		delta: null,
-	});
-	if (!options.useCache || options.env.NIX_CONFIG !== undefined) return live();
+	const delta = options.useCache ? await cachedShellDelta(options) : null;
+	const keyed =
+		delta === null
+			? await shellEnvironment(options, options.liveCarried)
+			: applyShellEnvironmentDelta(unshimmed(options.liveCarried), delta, options.top);
+	return { keyed, delta };
+}
 
+/**
+ * What the shell sets over any caller's environment, from disk when valid, or null when only a live `nix develop`
+ * reproduces it. A delta that names no checkout is kept for every checkout of the shell, such as each agent's worktree,
+ * under a key without the checkout or the caller's `PATH`; one that does is kept for its checkout alone.
+ */
+export async function cachedShellDelta(options: ShellCapture): Promise<DevShellEnvDelta | null> {
+	// Inline Nix config can contain credentials.
+	if (options.env.NIX_CONFIG !== undefined) return null;
 	const sanitizedBase = sanitizeShellBase(options.env);
 	const { PATH: _path, ...pathless } = sanitizedBase;
 	const keys = {
 		shared: devShellEnvKey(options.drvPath, null, pathless),
 		checkout: devShellEnvKey(options.drvPath, options.top, sanitizedBase),
 	};
-	const over = (delta: DevShellEnvDelta): ShellEnvironment => ({
-		keyed: applyShellEnvironmentDelta(unshimmed(options.liveCarried), delta, options.top),
-		delta,
-	});
 	const cache = devShellEnvCache(options.env);
 	const hit = (await cache.get(keys.shared)) ?? (await cache.get(keys.checkout));
-	if (hit?.kind === "live") return live();
+	if (hit?.kind === "live") return null;
 	// Nix keeps the shell closure reachable from this store path. Capture again if GC removed it.
 	if (hit?.set.NIX_GCROOT && existsSync(hit.set.NIX_GCROOT)) {
 		const shell = applyShellEnvironmentDelta(sanitizedBase, hit, options.top);
-		if (!usesMbxHook(shell) || installedMbxShim(options.top, shell) === hit.mbxShim) return over(hit);
+		if (!usesMbxHook(shell) || installedMbxShim(options.top, shell) === hit.mbxShim) return hit;
 	}
 
 	const before = installedMbxShim(options.top, sanitizedBase);
@@ -1174,7 +1173,7 @@ export async function cachedShellEnvironment(
 	// spares every later run, in any checkout, this capture.
 	if (Object.keys(captured).some(isSensitiveOrEphemeralEnv)) {
 		await cache.set(keys.shared, { version: DEV_SHELL_ENV_SCHEMA_VERSION, kind: "live" });
-		return live();
+		return null;
 	}
 
 	const delta = diffShellEnvironment(sanitizedBase, captured, options.top);
@@ -1183,7 +1182,7 @@ export async function cachedShellEnvironment(
 	// Setup may have changed during capture. Only record a stable answer from the stock hook.
 	if (delta.set.NIX_GCROOT && (!hasMbxHook || before === delta.mbxShim))
 		await cache.set(sharedShellEnvironment(delta, options.top) ? keys.shared : keys.checkout, delta);
-	return over(delta);
+	return delta;
 }
 
 /** One unit of a workspace task, a Cargo crate or a JS package, and what its tests read. */

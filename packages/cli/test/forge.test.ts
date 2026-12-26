@@ -59,7 +59,7 @@ describe("wait deadlines and arguments", () => {
 				403,
 			),
 		});
-		const error = await wait.waitOn(wait.pr, { timeout: 60 }, fixture.deps).catch((e: unknown) => e);
+		const error = await wait.waitOn(wait.pr, { timeout: 60_000 }, fixture.deps).catch((e: unknown) => e);
 		expect(error).toBeInstanceOf(WaitTimeout);
 		expect(fixture.sleeps.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(60_000);
 	});

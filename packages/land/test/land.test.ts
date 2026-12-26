@@ -813,4 +813,34 @@ describe("host daemon", () => {
 		expect(token).toBe("scoped");
 		expect(body).toEqual({ repositories: ["project"], permissions });
 	});
+
+	test.each([-15, 15, 120])("signs again by GitHub's clock on a host %i minutes off", async (minutes) => {
+		const key = join(tempDir(), "key.pem");
+		writeFileSync(
+			key,
+			generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }),
+		);
+		stubEnv("QUEST_LAND_KEY", key);
+		const server = Date.parse("2030-01-01T00:00:00Z");
+		const statuses: number[] = [];
+		const token = await installationToken(
+			REPOSITORY,
+			{ appId: "123" },
+			{ contents: "read" },
+			{
+				now: () => server + minutes * 60_000,
+				fetch: (async (input, init) => {
+					const jwt = new Headers(init?.headers).get("authorization")!.slice("Bearer ".length);
+					const { iat, exp } = JSON.parse(Buffer.from(jwt.split(".")[1]!, "base64url").toString());
+					const good = iat * 1000 <= server && exp * 1000 > server && exp * 1000 <= server + 10 * 60_000;
+					statuses.push(good ? 200 : 401);
+					const headers = { date: new Date(server).toUTCString() };
+					if (!good) return Response.json({}, { status: 401, headers });
+					return Response.json(String(input).endsWith("/installation") ? { id: 5 } : { token: "t" }, { headers });
+				}) as typeof fetch,
+			},
+		);
+		expect(token).toBe("t");
+		expect(statuses).toEqual([401, 200, 200]);
+	});
 });

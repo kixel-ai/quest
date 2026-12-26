@@ -6,12 +6,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { type SimpleCommand, simpleCommands } from "@kixel-ai/quest-core/command";
 import { isReference, lines } from "@kixel-ai/quest-core/init";
-import { gateBoundary, programName, shellScript, unwrap } from "@kixel-ai/quest-core/wrappers";
+import { gateBoundary, programName, questCommand, shellScript, unwrap } from "@kixel-ai/quest-core/wrappers";
 import { GitError, git as runGit } from "../sys/git";
 
 /**
  * The prefix with which an agent attests that the user asked, in their own words, for a force-push, rebase, push to the default branch, single job log,
- * push past its hook, global install, or clone into a temp directory, or picked a `quest review --accept`.
+ * push past its hook, global install, or clone into a temp directory.
  */
 export const USER_ASKED = "QUEST_USER_ASKED=1";
 
@@ -130,9 +130,8 @@ export function runningTasks(input: StopInput): string[] {
 		const gate = calls.some((call) => call[0] === "gate" && gateBoundary(call, 1) !== null);
 		const blocking = calls.some((call) => {
 			if (call[0] !== "wait") return false;
-			const end = call.indexOf("--");
-			const flags = end === -1 ? call.slice(1) : call.slice(1, end);
-			return !flags.includes("--decisions");
+			const args = questCommand(call.slice(1));
+			return args[args[0] === "--" ? 1 : 0] !== "decisions";
 		});
 		return gate || blocking ? [{ id: task.id, command: task.command, gate }] : [];
 	});

@@ -618,7 +618,7 @@ test("v_dispute_rulings follows an upheld finding into the rounds that carried i
 			},
 			{ person: "dev", host: "test", githubId: 1 },
 			at(5),
-			{ repositories: { [repository]: id } },
+			{ [repository]: id },
 		),
 		reviews(
 			{
@@ -627,7 +627,7 @@ test("v_dispute_rulings follows an upheld finding into the rounds that carried i
 			},
 			{ person: "dev", host: "test", githubId: 1 },
 			at(5),
-			{ repositories: { [repository]: id } },
+			{ [repository]: id },
 		),
 	];
 	for (const upload of uploads)
@@ -921,7 +921,7 @@ test("advisor-accepted runs preserve review_order and report ruled_by = advisor 
 			}),
 			sender,
 			namedAt,
-			{ repositories: { [repository]: repoId }, writers: new Set([repoId]) },
+			{ [repository]: repoId },
 		);
 	const uploaded = advisorUpload("SC_advisor", "2026-12-16 00:00:00.000");
 	for (const [table, list] of Object.entries(uploaded)) if (list.length > 0) await insert(db, table, list);
@@ -1041,7 +1041,7 @@ test("advisor-accepted runs preserve review_order and report ruled_by = advisor 
 		}),
 		sender,
 		"2026-12-16 02:00:00.000",
-		{ repositories: { [repository]: repoId }, writers: new Set([repoId]) },
+		{ [repository]: repoId },
 	);
 	for (const [table, list] of Object.entries(manualAccept)) if (list.length > 0) await insert(db, table, list);
 	expect(

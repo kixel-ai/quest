@@ -1,12 +1,22 @@
 import { expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { retirement } from "@kixel-ai/quest-core/doc";
 import type { Claim, OpenPull } from "@kixel-ai/quest-core/forge";
 import { held, landedComment, landedHeads, landedMarker, QUEUE_APP } from "@kixel-ai/quest-github/claims";
-import { GitHub, type GitHubDependencies, type ObjectValue } from "@kixel-ai/quest-github/client";
+import {
+	GitHub,
+	type GitHubDependencies,
+	METADATA_TTL,
+	memoryResponseCache,
+	type ObjectValue,
+} from "@kixel-ai/quest-github/client";
 import { QUEUE_CHECK } from "@kixel-ai/quest-github/land";
 import { permission } from "@kixel-ai/quest-github/permission";
 import { collaboratorPermission } from "@kixel-ai/quest-test-support/collaborator";
-import { destination } from "../src/pr/claims";
+import { destination, upstream as readUpstream } from "../src/pr/claims";
 import { skipped } from "../src/pr/start";
 
 const upstream = { owner: "example", repo: "project" };
@@ -340,6 +350,65 @@ test("a closed PR counts as landed only on the queue App's marker at the head it
 	expect(await landedHeads(client, upstream, { ...marked, mergeCommit: { oid: "e".repeat(40) } })).toEqual([commit]);
 });
 
+test("a target's push permission is read live, so a revocation cached metadata predates counts at once", async () => {
+	let push = true;
+	const sent: (string | null)[] = [];
+	const deps = {
+		token: "token",
+		quota: "wait" as const,
+		now: () => 0,
+		sleep: async () => undefined,
+		warn: () => undefined,
+		cache: memoryResponseCache(),
+		fetch: (async (_input, init) => {
+			const etag = `"${push}"`;
+			const known = new Headers(init?.headers).get("If-None-Match");
+			sent.push(known);
+			if (known === etag) return new Response(null, { status: 304 });
+			const info = {
+				id: 1,
+				owner: { login: "example" },
+				name: "project",
+				default_branch: "main",
+				clone_url: "https://github.com/example/project.git",
+				ssh_url: "git@github.com:example/project.git",
+				private: false,
+				permissions: { push },
+			};
+			return Response.json(info, { headers: { etag } });
+		}) as typeof fetch,
+	};
+	const url = "https://github.com/example/project.git";
+	const remote = {
+		name: "origin",
+		configured: { fetch: url, push: null },
+		used: () => ({ fetch: url, push: url }),
+	};
+	const root = mkdtempSync(join(tmpdir(), "quest-live-push-"));
+	try {
+		execFileSync("git", ["init", "-q", root]);
+		const read = async (ttl?: number) =>
+			(
+				await readUpstream(
+					root,
+					remote,
+					{ github: () => deps, reader: async () => new GitHub(deps), warn: () => {} },
+					ttl,
+				)
+			).github?.push;
+		expect(await read()).toBe(true);
+		push = false;
+		// A lookup that only finds the repository serves unasked; one that says who may push does not.
+		expect(await read(METADATA_TTL)).toBe(true);
+		expect(sent).toEqual([null]);
+		expect(await read()).toBe(false);
+		expect(await read()).toBe(false);
+		expect(sent).toEqual([null, '"true"', '"false"']);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 /** A GitHub where `someone/project` forks `example/project`, which keeps the quest tree, each with the given visibility. */
 function forkChain(visibility: { fork: boolean | undefined; parent: boolean | undefined }) {
 	const requested: string[] = [];
@@ -482,17 +551,17 @@ test("held keeps a quest whose merged release branch GitHub deleted while its re
 	expect((await read([])).claims).toEqual([]);
 });
 
-test("retirement holds every quest branch's PR for quest merge when the default branch is unknown", () => {
+test("retirement holds every quest branch's PR for quest pr land when the default branch is unknown", () => {
 	// Kixel Quest's queue reads the default branch from its own store; without it, no claim's PR lands on its own.
 	expect(retirement("quest/m0/fix", "main", null)).toEqual({ kind: "backport", branch: "quest/m0/fix" });
 	expect(retirement("retire/quest/m0/fix", "main", null)).toEqual({ kind: "retirement", branch: "quest/m0/fix" });
 	expect(retirement("feature", "main", null)).toEqual({ kind: "none" });
 });
 
-test("retirement names what a PR's landing needs first, which only quest merge provides and a web tap or queue pick refuses", () => {
+test("retirement names what a PR's landing needs first, which only quest pr land provides and a web tap or queue pick refuses", () => {
 	expect(retirement("quest/m0/fix", "release", "main")).toEqual({ kind: "backport", branch: "quest/m0/fix" });
 	expect(retirement("retire/quest/m0/fix", "main", "main")).toEqual({ kind: "retirement", branch: "quest/m0/fix" });
-	// A retirement PR aimed elsewhere still waits, so quest merge can refuse it rather than a tap landing it.
+	// A retirement PR aimed elsewhere still waits, so quest pr land can refuse it rather than a tap landing it.
 	expect(retirement("retire/quest/m0/fix", "release", "main")).toEqual({
 		kind: "retirement",
 		branch: "quest/m0/fix",

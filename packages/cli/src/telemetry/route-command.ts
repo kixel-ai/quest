@@ -35,7 +35,7 @@ export function routeCommand(command = new Command("route")): Command {
 				PASSED_REASONS.join(", ") +
 				". Use missing when no supported dispatch path can run the entry. Run it as a standalone Bash call " +
 				"with quest setup's PreToolUse hook installed. Codex's trusted hook records it outside the sandbox; " +
-				"a Codex call that reaches quest instead fails; quest setup --status shows why Codex skipped the hook. " +
+				"a Codex call that reaches quest instead fails; quest setup status shows why Codex skipped the hook. " +
 				"Claude Code's hook supplies the session ID, and Antigravity reads ANTIGRAVITY_CONVERSATION_ID.",
 		)
 		.addOption(new Option("--size <size>", "Size or review level that ranked the entry").choices(SIZES))
@@ -52,7 +52,7 @@ export function routeCommand(command = new Command("route")): Command {
 		.addOption(
 			new Option(
 				"--json <entry>",
-				"The selected entry as quest models <size> --json or quest next --json prints it; its routeCommand is ignored, so give --size, --role, --arm, --cohort, --excluded, and --passed as flags",
+				"The selected entry as quest models <size> --json or quest next --json prints it; its routeCommand, arm, and cohort are ignored, so give --size, --role, --arm, --cohort, --excluded, and --passed as flags",
 			)
 				.argParser(jsonEntry)
 				.conflicts(["entry", "harness", "model", "effort"]),
@@ -156,14 +156,14 @@ export function routeLine(
 }
 
 /** An entry given as `harness/model/effort`. */
-function entryArgument(value: string): Model {
+export function entryArgument(value: string): Model {
 	const match = /^([^/]+)\/(.+)\/([^/]+)$/.exec(value);
 	const harness = HARNESSES.find((name) => name === match?.[1]);
 	if (!match || !harness) throw new InvalidArgumentError(`give harness/model/effort, harness ${HARNESSES.join(", ")}`);
 	return { harness, model: match[2]!, effort: match[3]! };
 }
 
-const printedEntry = s.object({ ...model.shape, routeCommand: s.ignored() });
+const printedEntry = s.object({ ...model.shape, routeCommand: s.ignored(), arm: s.ignored(), cohort: s.ignored() });
 
 /** An entry given as the JSON object Quest prints for it. */
 function jsonEntry(value: string): Model {

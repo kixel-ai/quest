@@ -84,7 +84,7 @@ Follow https://github.com/kixel-ai/quest/blob/main/SETUP.md to set up Quest here
 instructions; the binary carries the skills themselves. `quest setup`
 configures your own Claude Code, Codex, and Antigravity settings once per host.
 `quest uninstall` takes the repository changes back out and keeps your plans,
-and `quest setup --remove` undoes your own settings. The
+and `quest setup remove` undoes your own settings. The
 [getting started guide](docs/getting-started.md) covers what happens next.
 
 ## Work through the log
@@ -110,8 +110,9 @@ quest waiting                      # decisions and steps that wait on you
 quest next                         # every open PR and quest as one ranked action
 quest start quest/m0/export.md     # claim one: push its branch and open a draft PR
 quest gate cargo test              # wait for CPU and memory room, then run
-quest status 128                   # a PR's checks, reviews, threads, and holds
-quest merge 128 --land <sha>       # land exactly the head that was reviewed
+quest next 128                     # one PR's action, without scanning the rest
+quest pr status 128                # a PR's checks, reviews, threads, and holds
+quest pr land 128 <sha>            # land exactly the head that was reviewed
 ```
 
 Claims are draft PRs, so everyone sees who is working on what.

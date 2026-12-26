@@ -9,7 +9,7 @@ import type { ReviewedSeat } from "@kixel-ai/quest-protocol/pr-state";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { sessionFile } from "../src/review/state";
 import type { Round, Tally } from "../src/review/types";
-import { asked, FINDING, fakes, git, quest, review, reviewed, setup, write } from "./review-fakes";
+import { accept, FINDING, fakes, git, quest, review, reviewed, setup, UNRECORDED, write } from "./review-fakes";
 import { commit, moveBase, onGitHub, reviewersOf } from "./review-shared";
 
 afterEach(() => {
@@ -281,7 +281,7 @@ fakes("Claude repeats its clean round beside a new Codex session without holding
 	stubEnv("FAKE_REPLY", PASSING);
 	const run = async (size: string) => {
 		const result = await quest("--root", s.repo, "review", "--json", "--size", size);
-		expect(result.code, result.stderr).toBe(0);
+		expect(result.code, result.stderr).toBe(UNRECORDED);
 		const { rounds } = JSON.parse(result.stdout) as { rounds: Round[] };
 		return rounds.map((each) => [each.reviewer, each.unchanged]);
 	};
@@ -359,9 +359,9 @@ fakes("a lone Claude round is no Round 1, and never lets an acceptance skip Code
 	stubEnv("FAKE_REPLY", PASSING);
 	try {
 		// Codex reads the branch however many rounds Claude ran alone.
-		expect((await claude()).stdout).toContain("next stop: run quest review without --harness");
+		expect((await claude()).stdout).toContain("; run quest review without --harness\n");
 		commit(repo, "// solo\n");
-		expect((await claude()).code).toBe(0);
+		expect((await claude()).code).toBe(UNRECORDED);
 		expect(statuses).toHaveLength(0);
 		expect(await full()).toEqual([
 			["claude", true],
@@ -372,8 +372,8 @@ fakes("a lone Claude round is no Round 1, and never lets an acceptance skip Code
 		commit(repo, "// findings\n");
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 6, rationale: "Needs work.", findings: [FINDING] }));
 		expect((await claude()).code).toBe(0);
-		const accepted = await asked("--root", repo, "review", "--size", "M", "--accept", "Fine.");
-		expect(accepted.code).toBe(2);
+		const accepted = await accept(repo, "Fine.");
+		expect(accepted.code).toBe(3);
 		expect(accepted.stderr).toContain("needs its second reviewer's round before its findings are accepted");
 		expect(statuses.at(-1)).not.toMatchObject({ sha: git(repo, "rev-parse", "HEAD"), state: "success" });
 	} finally {
@@ -461,7 +461,7 @@ fakes("a second seat with findings sits out while the first carries and settles 
 
 		// An acceptance needs no round of the seat that sat out.
 		const saved = readFileSync(sessionFile(join(repo, ".git"), "feature"), "utf8");
-		const accepted = await asked("--root", repo, "review", "--accept", "Fine.");
+		const accepted = await accept(repo, "Fine.");
 		expect(accepted.code, accepted.stderr).toBe(0);
 		expect(statuses.at(-1)).toMatchObject({ state: "success", description: "Review: findings accepted" });
 		expect(posts.at(-1)!.runs[0]).toMatchObject({ rounds: [{ harness: "claude" }], unneeded: { harness: "codex" } });
@@ -533,7 +533,7 @@ fakes("a PR of quests or Markdown alone seats Opus at its level's effort, unless
 	try {
 		expect(await run("docs/OTHER.MD")).toEqual([opus]);
 		// The lone seat is all its level needs, to accept or to pass.
-		const accepted = await asked("--root", repo, "review", "--accept", "Fine.");
+		const accepted = await accept(repo, "Fine.");
 		expect(accepted.code, accepted.stderr).toBe(0);
 		stubEnv("FAKE_REPLY", PASSING);
 		for (const path of ["AGENTS.md", "docs/REVIEW.md", ".claude/skills/a/notes.md", "src/lib.ts"])

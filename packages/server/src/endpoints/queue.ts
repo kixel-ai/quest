@@ -14,7 +14,8 @@ export const ingest: Ingest = (body, { poster: { sender }, now, queueSenders }) 
 	if (upload.snapshot && !trusted) return "only a configured queue sender can post a snapshot";
 	if (upload.snapshot && Date.parse(upload.snapshot.at) > now + CLOCK_SKEW)
 		throw new Error("the queue snapshot is more than five minutes ahead of the server");
-	return open(queue(upload, sender, trusted));
+	const rows = queue(upload, sender, trusted);
+	return trusted ? open(rows) : { rows, admit: upload };
 };
 
 /** A queue post's events and, for a land daemon, landing evidence and the latest poll. */

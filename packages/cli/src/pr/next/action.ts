@@ -1,6 +1,7 @@
 // What `quest next` prints: its actions, their reasons, and the gates it leaves to the coordinator.
 
 import { hostsNamed, QUEST_ROLES, SIZES } from "@kixel-ai/quest-core/doc";
+import { status as shownStatus } from "@kixel-ai/quest-core/forge";
 import { TRIAGE_BLOCKERS } from "@kixel-ai/quest-core/pr-policy";
 import { ARMS } from "@kixel-ai/quest-core/record";
 import { ASK_FIRST } from "@kixel-ai/quest-core/reviews";
@@ -11,7 +12,6 @@ import { fleet } from "../fleet";
 
 /** What a coordinator can do, in the order `quest next` lists them. */
 export const ACTIONS = [
-	"rotate",
 	"merge_candidate",
 	"dispatch_iterate",
 	"dispatch_review",
@@ -37,15 +37,7 @@ export const JUDGE = {
 export type JudgeGate = keyof typeof JUDGE;
 
 /** Why an item got its action: what blocks a PR, or what the loop itself found. */
-const REASON_CODES = [
-	...TRIAGE_BLOCKERS,
-	"claim_without_pr",
-	"compacted",
-	"gates_passed",
-	"loop_budget",
-	"ready_quest",
-	"runaway",
-] as const;
+const REASON_CODES = [...TRIAGE_BLOCKERS, "claim_without_pr", "gates_passed", "ready_quest", "wip_capped"] as const;
 export type ReasonCode = (typeof REASON_CODES)[number];
 
 const reasonGiven = s.object({
@@ -57,11 +49,11 @@ const reasonGiven = s.object({
 export type Reason = Infer<typeof reasonGiven>;
 
 const common = {
-	/** The PR's URL, or null for a quest without one or a `rotate`. */
+	/** The PR's URL, or null for a quest without one. */
 	pr: s.nullable(s.string()),
 	/** The base quest it is or carries. */
 	quest: s.nullable(s.string()),
-	/** The PR head this was decided on, which `quest merge --land` takes. */
+	/** The PR head this was decided on, which `quest pr land` takes. */
 	head: s.nullable(s.string()),
 	idleSince: s.nullable(s.string()),
 	/** Why, most pressing first; never empty. */
@@ -74,6 +66,8 @@ const common = {
 	hosts: s.nullable(hostsNamed),
 	/** With `--hosts`, where a `dispatch_*` action may run, best first. */
 	fleet: s.optional(fleet),
+	/** What `quest pr status` reads of the PR, for one named to `quest next`. */
+	status: s.optional(shownStatus),
 };
 
 const routedModel = s.object({ ...model.shape, routeCommand: s.string() });
@@ -92,7 +86,7 @@ const routed = {
 /** What `quest next --json` prints of each action. */
 export const nextAction = s.union(
 	s.object({
-		action: s.enum(["rotate", "merge_candidate", "dispatch_review", "wait"]),
+		action: s.enum(["merge_candidate", "dispatch_review", "wait"]),
 		...common,
 	}),
 	// Its size is the work left on the PR, not its quest's.

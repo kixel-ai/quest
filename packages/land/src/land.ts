@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { ALLOWS, CONTEXTS, contexts, METHOD_NAMES } from "@kixel-ai/quest-cli/pr/land";
+import { treeCheck } from "@kixel-ai/quest-cli/pr/landed";
 import { fixEdits } from "@kixel-ai/quest-cli/quest/move";
 import { isolated } from "@kixel-ai/quest-cli/quest/resolve";
 import { committedSources } from "@kixel-ai/quest-cli/quest/tree";
@@ -8,7 +9,7 @@ import { isQuest, permanent } from "@kixel-ai/quest-core/doc";
 import { emptiedEpics, remove } from "@kixel-ai/quest-core/edit";
 import type { Repository } from "@kixel-ai/quest-core/forge";
 import { isHoldLabel } from "@kixel-ai/quest-core/hold";
-import { MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core/manifest";
+import { commitReader, loadQuestManifest, MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
 import { isLinkOnlyQuestEdit } from "@kixel-ai/quest-core/merge";
 import { afkUnsure } from "@kixel-ai/quest-core/pr-body";
 import { evaluatePr, type LandFacts, type PrBlocker } from "@kixel-ai/quest-core/pr-policy";
@@ -46,7 +47,7 @@ export async function readPull(github: GitHub, id: string): Promise<ObjectValue>
 	return object((await github.graphql(PULL, { id })).node);
 }
 
-/** GitHub's review decision on `pull`, as `quest status` reports it. */
+/** GitHub's review decision on `pull`, as `quest pr status` reports it. */
 const decisionOf = ({ reviewDecision }: ObjectValue): string | null =>
 	typeof reviewDecision === "string" ? reviewDecision.toLowerCase() : null;
 
@@ -281,6 +282,15 @@ const THREADS = `query($id: ID!, $after: String) {
 	node(id: $id) { ... on PullRequest { reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { isResolved } } } }
 }`;
 
+/** Whether a base with `rules` requires a PR's review threads resolved. */
+export const resolvesThreads = (rules: ObjectValue[]): boolean =>
+	rules.some(
+		(rule) =>
+			rule.type === "pull_request" &&
+			rule.parameters != null &&
+			object(rule.parameters).required_review_thread_resolution === true,
+	);
+
 /** How many of a PR's review threads are unresolved. */
 export async function unresolved(github: GitHub, id: string): Promise<number> {
 	let count = 0;
@@ -439,12 +449,7 @@ export async function resolveQueue(
 		);
 	}
 	await fastForwards(github, repository, ref, needs);
-	const resolution = needs.rules.some(
-		(rule) =>
-			rule.type === "pull_request" &&
-			rule.parameters != null &&
-			object(rule.parameters).required_review_thread_resolution === true,
-	);
+	const resolution = resolvesThreads(needs.rules);
 	const baseChecks = needs.checks.filter((check) => check.name !== LAND_CHECK);
 	const { admission, warnings } = admissionChecks(baseChecks, candidateChecks ?? [], `${name}'s ${ref}`);
 	for (const warning of warnings) deps.warn(warning);
@@ -526,7 +531,7 @@ export async function resolveQueue(
 		const blocked = (code: PrBlocker["code"]) => blockers.some((blocker) => blocker.code === code);
 		const eject = (reason: Reason, detail: string) => plan.eject.push(ejection(entry, reason, detail));
 		if (approved === null) {
-			eject("not_pinned", "auto-merge was enabled without `quest merge --land`, which pins the head to land");
+			eject("not_pinned", "auto-merge was enabled without `quest pr land`, which pins the head to land");
 		} else if (approved !== head) {
 			eject("head_moved", `its head moved from ${approved} to ${head} after it was queued`);
 		} else if (blocked("changes_requested")) {
@@ -586,7 +591,7 @@ export async function requiredChecks(
 /**
  * The required checks a head failed, and those pending or not yet reported, each from its app, and the
  * required workflows any job of which failed, or that nothing reports, or whose run, or a run of the same
- * workflow replacing a cancelled one, is still going, since it may still create a failing job; `quest status`
+ * workflow replacing a cancelled one, is still going, since it may still create a failing job; `quest pr status`
  * reads only the jobs. Only the head's current checks count, from {@link currentChecks}: each check's latest run, as
  * for GitHub's mergeability, so a rerun supersedes a cancelled or failed run, without a cancelled run a newer
  * one replaced. With `strict`, as on a queue build's commit, a required check run that concluded neutral or skipped
@@ -730,7 +735,7 @@ function prunesEmptyEpics(root: string, commit: string): boolean {
 	if (shown.status !== 0) return true;
 	// The queue build's own `quest check` reports an invalid manifest; failing here would stall every pick on it. It
 	// may hold an opt-out that cannot be read, so it prunes nothing.
-	const parsed = parseQuestManifest(shown.stdout);
+	const parsed = loadQuestManifest(commitReader((args) => git(root, args), commit));
 	return parsed.ok && parsed.manifest.land.pruneEmptyEpics;
 }
 
@@ -757,6 +762,17 @@ function settleDeleted(dir: string, onto: string, head: string): string[] {
 	if (paths.length === 0 || !mergeConflicts(dir, onto, head).every(({ type }) => kinds.includes(type))) return [];
 	git(dir, ["update-index", "--force-remove", "--", ...paths]);
 	return paths;
+}
+
+/** Whether `tree` has no quest or manifest finding that `base` lacks; one that cannot be read does not. */
+function keepsTree(root: string, base: string, tree: string): boolean {
+	try {
+		const known = new Set(treeCheck(root, base, undefined, "follow").map(({ key }) => key));
+		return treeCheck(root, tree, undefined, "follow").every(({ key }) => known.has(key));
+	} catch (error) {
+		if (unanswered(error)) throw error;
+		return false;
+	}
 }
 
 function finishedQuests(dir: string, head: string): Set<string> {
@@ -818,16 +834,17 @@ export class MergeWorktree {
 
 	/**
 	 * Merge `head` into `onto`, staged in the worktree, and finish it as `prune` does; no PR hooks or config run.
-	 * `recovery` also settles conflicts between a quest's deletion and link edits as `settleDeleted` does, so its
-	 * caller must check the tree when `settledDeleted` names any; a queue batch, which nothing checks before its
-	 * push, leaves them conflicted. Its `settle`, given a merge still conflicted, may resolve every conflict in the
+	 * `mode` also settles conflicts between a quest's deletion and link edits as `settleDeleted` does. A `batch`, which
+	 * nothing checks before its push, keeps such a merge only when it adds no quest-tree finding to `onto`'s. Recovery
+	 * leaves that check of a merge whose `settledDeleted` names any to its caller. Its `settle`, given a merge still conflicted, may resolve every conflict in the
 	 * worktree and return true to keep it.
 	 */
 	merge(
 		head: string,
 		onto: string,
-		recovery?: { settle?: (dir: string) => boolean },
+		mode?: "batch" | { settle?: (dir: string) => boolean },
 	): ({ tree: string; settledDeleted: string[] } & Pruned) | { reason: "merge_conflict"; detail: string } {
+		const recovery = mode === "batch" ? undefined : mode;
 		if (this.at !== onto) git(this.dir, ["reset", "--quiet", "--hard", onto]);
 		if (this.dirty) git(this.dir, ["clean", "--quiet", "-ffdx"]);
 		this.at = null;
@@ -844,15 +861,21 @@ export class MergeWorktree {
 		// `git merge` exits 1 for a conflict; anything else is git or the environment failing, never the PR's fault.
 		if (result.status !== 0 && result.status !== 1)
 			throw new Error(`git merge ${head} onto ${onto} failed: ${`${result.stdout}\n${result.stderr}`.trim()}`);
-		const settledDeleted = result.status !== 0 && recovery ? settleDeleted(this.dir, onto, head) : [];
+		const settledDeleted = result.status !== 0 && mode ? settleDeleted(this.dir, onto, head) : [];
 		if (result.status !== 0 && !settledDeleted.length && !recovery?.settle?.(this.dir))
 			return { reason: "merge_conflict", detail: `${result.stdout}\n${result.stderr}`.trim() };
 		const pruned = prune(
 			this.dir,
-			recovery ? null : finishedQuests(this.dir, head),
+			recovery ? null : new Set([...finishedQuests(this.dir, head), ...settledDeleted]),
 			this.epics ? removedQuests(this.dir) : [],
 		);
-		return { tree: git(this.dir, ["write-tree"]), settledDeleted, ...pruned };
+		const tree = git(this.dir, ["write-tree"]);
+		if (mode === "batch" && settledDeleted.length && !keepsTree(this.root, onto, tree))
+			return {
+				reason: "merge_conflict",
+				detail: `keeping the deletion of ${settledDeleted.join(", ")} breaks the quest tree`,
+			};
+		return { tree, settledDeleted, ...pruned };
 	}
 
 	/**

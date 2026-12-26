@@ -234,6 +234,8 @@ async function post(due: File[], target: Target, deps: OwnerDependencies): Promi
 	const served = await coverage(target, deps.fetch, TIMEOUT)();
 	const repositories = new Map<string, File[]>();
 	for (const file of due) {
+		// Unknown while GitHub cannot say, so it waits for a later pass.
+		if (!served.complete && !served.names.has(file.kept.repository)) continue;
 		if (!served.has(file.kept.repository)) {
 			drop(file);
 			continue;
@@ -323,7 +325,8 @@ function settle(file: File): void {
 
 /**
  * Whether Kixel Quest's newest owner of each hold is gone. The hold must also be the reader's own by the forge's account
- * of who took it, not only by the sender's, since any holder of an ingest token can post itself as a hold's owner.
+ * of who took it, not only by the sender's, since a verified writer's ingest token can still claim another person's
+ * hold owner.
  */
 export function holdEnds(deps: PrStateDependencies, viewer: () => Promise<string>): HoldEnds {
 	const settled = async (found: HoldState, login: string | null): Promise<HoldEnd> => {

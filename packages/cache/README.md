@@ -36,12 +36,13 @@ The Worker returns six-hour R2 credentials including `sessionToken`. Pin setup-m
 Use the wire types in `@kixel-ai/quest-protocol/task-cache`. Each pass lives at `<owner>/<repo>/<os>/<arch>/<task>/<unit>/<digest>.json` in `tasks-public` or `tasks-private`. The repository name is lowercase. The wire field `crate` supplies the unit name. A bare crate keeps its name, a scoped npm package uses a single segment such as `%40moq%2Flite`, and `null` uses `-`. Deploy the Worker before clients start sending scoped package names.
 
 - `POST /tasks/lookup` takes a repository, OS, architecture, a list of units, and optional `visibility`. It returns an ordered list of misses or hits with the run time and a 15-minute, version-pinned B2 download URL.
+- A lookup without a credential names up to 64 units, and one address may send 60 a minute (`ratelimits` in `wrangler.jsonc`, counted per Cloudflare location). Both refuse with HTTP 429, which the CLI treats as an unavailable cache. An older CLI fails its run on that status, so release the CLI and update the repositories that pin it before deploying a Worker with new limits.
 - Anonymous callers and static tokens look in `tasks-public` by default. A static token may request `visibility: "private"` for its own organizations. The runner must specify visibility. OIDC uses its signed repository and visibility, and requires a protected push or schedule on `main`, `nightly`, or `stable`, or a protected push to `quest-queue/<main|nightly|stable>/candidate`, to read private passes.
 - `POST /tasks/upload` takes a repository, OS, architecture, visibility, digest, and result. It returns `{"stored": true}` on success. The outer runner and the same protected OIDC runs may upload. Static organization tokens receive HTTP 403.
 
 The CLI and Worker share `taskCacheTrusted`. When it trusts a new ref, deploy the Worker before releasing the CLI, which fails a run when an older Worker answers 403.
 
-Every completed lookup reports its repository, authentication flag, task names and hit durations in the background. The server uses the receipt hour in UTC and retains 31 days of hourly counts. A dropped event during an ingest outage is logged by the Worker. The producing runs' recorded wall seconds estimate time saved on hits on the remote task cache report, which defaults to authenticated lookups.
+Every completed lookup, up to 60 a minute per location of those without a credential, reports its repository, authentication flag, task names and hit durations in the background. The server uses the receipt hour in UTC and retains 31 days of hourly counts. A dropped event during an ingest outage is logged by the Worker. The producing runs' recorded wall seconds estimate time saved on hits on the remote task cache report, which defaults to authenticated lookups.
 
 ## Development
 
