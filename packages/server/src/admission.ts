@@ -22,7 +22,7 @@ export interface IngestConfig {
 		installation: number,
 		repository: number,
 		now?: number,
-		/** The hex SHA-256 of a token GitHub answered 401, never handed out again. */
+		/** The hex SHA-256 of a token GitHub answered 401, to replace unless it was itself just minted for that reason. */
 		rejected?: string,
 	) => Promise<{ token: string; expiresAt: string }>;
 	/** Digests authorized for task cache events only. */
@@ -34,8 +34,8 @@ export interface IngestConfig {
 	/** GitHub Actions OIDC, or null to accept static tokens alone. */
 	oidc: {
 		verify(token: string): Promise<Claims>;
-		/** The lowercase owners whose repositories' jobs may post. */
-		owners: string[];
+		/** The account ID of each lowercase owner whose repositories' jobs may post. */
+		owners: ReadonlyMap<string, number>;
 	} | null;
 	now(): number;
 }

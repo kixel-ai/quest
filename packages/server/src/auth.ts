@@ -114,6 +114,18 @@ export function brokerTokens(list: string, ingest: IngestToken[]): BrokerToken[]
 	return distinct(tokens, what);
 }
 
+/** Parse a comma-separated list of `login:githubId` GitHub owners into each lowercase login's account ID. */
+export function ownerIds(list: string): ReadonlyMap<string, number> {
+	const owners = new Map<string, number>();
+	for (const entry of entries(list)) {
+		const match = /^([a-z0-9](?:[a-z0-9-]{0,38})):([1-9]\d{0,14})$/.exec(entry.toLowerCase());
+		if (match === null) throw new Error(`${entry} is not a GitHub owner as \`login:githubId\``);
+		if (owners.has(match[1]!)) throw new Error(`${match[1]} is configured twice`);
+		owners.set(match[1]!, Number(match[2]));
+	}
+	return owners;
+}
+
 /** The bearer token `header` carries, or null for none. */
 export function bearer(header: string | null): string | null {
 	return header === null ? null : (/^Bearer (\S+)$/.exec(header)?.[1] ?? null);

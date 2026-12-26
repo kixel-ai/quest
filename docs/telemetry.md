@@ -139,7 +139,8 @@ null means unknown, not alive.
 `POST /ingest/pr-state` answers, with the same ingest token, what Kixel Quest
 knows of a batch of PRs. `packages/protocol/src/pr-state.ts` holds both parsers.
 The body has up to 100 refs in each of `holds` (`{repositoryId, number, key}`) and
-`pulls` (`{repositoryId, number}`), and names at least one. The answer's
+`pulls` (`{repositoryId, number}`), and names at least one PR and at most 25
+repositories. The answer's
 `holds`, and `writers` and `progress` (both for `pulls`), each match their refs
 in order. A hold reads `ended` only when its recorded session is gone
 and was posted by the asking token's own person. The server first asks GitHub

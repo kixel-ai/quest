@@ -18,7 +18,13 @@ import { delimiter, join } from "node:path";
 import { readJunit, splitJunit } from "@kixel-ai/quest-core/ci-reports";
 import { type ManifestTask, WORKSPACE_LOCKS, WORKSPACE_SHARED, workspaceRoot } from "@kixel-ai/quest-core/manifest";
 import { matches } from "@kixel-ai/quest-core/paths";
-import { parseTaskLookup, parseTaskLookupAnswer, parseTaskUpload } from "@kixel-ai/quest-protocol/task-cache";
+import {
+	parseTaskLookup,
+	parseTaskLookupAnswer,
+	parseTaskUpload,
+	TASK_ANONYMOUS_LOOKUP_LIMIT,
+	TASK_LOOKUP_LIMIT,
+} from "@kixel-ai/quest-protocol/task-cache";
 import {
 	applyShellEnvironmentDelta,
 	type CargoCrate,
@@ -41,7 +47,7 @@ import {
 	unitSelected,
 	type WorkspaceUnit,
 } from "../src/ci/task-cache";
-import { taskCacheHttpAllowed } from "../src/ci/task-cache-remote";
+import { remoteTaskCache, taskCacheHttpAllowed } from "../src/ci/task-cache-remote";
 import { initRepository, tempDir } from "./fixture";
 
 const cargoUnit = (crate: CargoCrate, workspace: Pick<CargoWorkspace, "dirs">): WorkspaceUnit => ({
@@ -83,6 +89,46 @@ test("plain HTTP is allowed only to loopback and Tailscale addresses, and lookup
 	for (const url of ["ftp://storage.example/x", "file:///x", "/tasks/pass/x"])
 		expect(() => parseTaskLookupAnswer(answer(url), units), url).toThrow("url");
 });
+
+test.if(posix)(
+	"a run without a credential looks up in the Worker's smaller batches, and misses the rest once limited",
+	async () => {
+		const dir = initRepository(tempDir());
+		execFileSync("git", ["remote", "add", "origin", "https://github.com/moq-dev/moq.git"], { cwd: dir });
+		const units = Array.from({ length: TASK_LOOKUP_LIMIT + 1 }, (_, i) => ({
+			task: `t${i}`,
+			crate: null,
+			digest: "a".repeat(64),
+		}));
+		const run = async (env: NodeJS.ProcessEnv, limitedAfter = Number.POSITIVE_INFINITY) => {
+			const sizes: number[] = [];
+			const warnings: string[] = [];
+			const cache = await remoteTaskCache(
+				dir,
+				"public",
+				{
+					env: { XDG_CONFIG_HOME: tempDir(), ...env },
+					now: Date.now,
+					stderr: (text) => void warnings.push(text),
+					fetch: (async (_, init) => {
+						if (sizes.length === limitedAfter) return Response.json({ error: "slow down" }, { status: 429 });
+						sizes.push(parseTaskLookup(JSON.parse(String(init?.body))).units.length);
+						return Response.json({ results: Array(sizes.at(-1)).fill(null) });
+					}) as typeof fetch,
+				},
+				true,
+			);
+			expect(await cache!.lookup(units)).toEqual(units.map(() => null));
+			return { sizes, warnings };
+		};
+		const cap = TASK_ANONYMOUS_LOOKUP_LIMIT;
+		expect(await run({})).toEqual({ sizes: [cap, cap, cap, cap, 1], warnings: [] });
+		expect((await run({ QUEST_TASK_CACHE_TOKEN: "org" })).sizes).toEqual([TASK_LOOKUP_LIMIT, 1]);
+		const limited = await run({}, 2);
+		expect(limited.sizes).toEqual([cap, cap]);
+		expect(limited.warnings).toEqual([expect.stringContaining("lookup failed (HTTP 429)")]);
+	},
+);
 
 test("the task cache wire carries Cargo and npm unit names in crate on lookup and upload", () => {
 	const scope = { repository: "moq-dev/moq", os: "linux", arch: "x86_64" };

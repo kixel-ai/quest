@@ -1,6 +1,7 @@
 import {
 	parseTaskLookup,
 	parseTaskUpload,
+	TASK_ANONYMOUS_LOOKUP_LIMIT,
 	TASK_CACHE_EVENTS_PATH,
 	TASK_STORAGE,
 	type TaskCacheEvent,
@@ -202,13 +203,23 @@ function admit(
 	return { visibility: "public" };
 }
 
+/** An address's network: an IPv6 caller holds at least a whole /64. */
+function network(ip: string): string {
+	if (!ip.includes(":")) return ip;
+	const [head = [], tail = []] = ip.split("::").map((part) => (part === "" ? [] : part.split(":")));
+	// `::` stands for however many zero groups complete the eight.
+	const zeros = Array<string>(Math.max(0, 8 - head.length - tail.length)).fill("0");
+	return [...head, ...zeros, ...tail].slice(0, 4).join(":");
+}
+
 /** Looks up version-pinned download URLs for this caller's requested passes. */
 export async function lookup(
-	env: Env & Tokens & { TASK_CACHE_EVENTS_TOKEN: string },
+	env: Env & Tokens & { TASK_CACHE_EVENTS_TOKEN: string; ANONYMOUS_LOOKUPS: RateLimit },
 	authorization: string | undefined,
 	text: string,
 	now: number,
 	ctx: Pick<ExecutionContext, "waitUntil">,
+	ip: string,
 ): Promise<Response> {
 	const who = await identify(env, authorization);
 	if (who instanceof Response) return who;
@@ -216,15 +227,26 @@ export async function lookup(
 	if (asked instanceof Response) return asked;
 	const bucket = admit(env, who, asked, false);
 	if (bucket instanceof Response) return bucket;
-	return fetchPasses(env, bucket, asked, now, (results) => {
-		ctx.waitUntil(
-			reportLookup(env.TASK_CACHE_EVENTS_TOKEN, {
-				repository: asked.repository,
-				authenticated: who.kind !== "anonymous",
-				units: asked.units.map(({ task }, i) => ({ task, seconds: results[i]?.seconds ?? null })),
-			}),
-		);
-	});
+	const anonymous = who.kind === "anonymous";
+	if (anonymous) {
+		// A status the CLI misses on, as over the rate, rather than one that fails its run.
+		if (asked.units.length > TASK_ANONYMOUS_LOOKUP_LIMIT)
+			return json({ error: `A lookup without a credential names up to ${TASK_ANONYMOUS_LOOKUP_LIMIT} units.` }, 429);
+		if (!(await env.ANONYMOUS_LOOKUPS.limit({ key: network(ip) })).success)
+			return json({ error: "Too many lookups without a credential; try again in a minute." }, 429, {
+				"Retry-After": "60",
+			});
+	}
+	const report = async (results: (TaskHit | null)[]) => {
+		// Over every caller, so many addresses cannot fill the event store.
+		if (anonymous && !(await env.ANONYMOUS_LOOKUPS.limit({ key: "events" })).success) return;
+		await reportLookup(env.TASK_CACHE_EVENTS_TOKEN, {
+			repository: asked.repository,
+			authenticated: !anonymous,
+			units: asked.units.map(({ task }, i) => ({ task, seconds: results[i]?.seconds ?? null })),
+		});
+	};
+	return fetchPasses(env, bucket, asked, now, (results) => ctx.waitUntil(report(results)));
 }
 
 /** Records a pass from a protected GitHub job or the outer queue runner. */

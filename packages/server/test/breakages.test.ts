@@ -51,6 +51,8 @@ beforeAll(async () => {
 			webhook: {
 				db,
 				secret: "secret",
+				owners: ["org"],
+				admitted: (repository) => repository === id,
 				seed: unexpected,
 				resolve: unexpected,
 				tagCommit: unexpected,

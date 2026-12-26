@@ -1,5 +1,8 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { landedComment, landedHeads } from "@kixel-ai/quest-github/claims";
 import { GitHubReader } from "@kixel-ai/quest-github/client";
 import { QUEUE_CHECK } from "@kixel-ai/quest-github/land";
@@ -340,7 +343,90 @@ test("concurrent readToken calls share one mint, and only the cached token's own
 	// Another host reporting the replaced token gets the replacement.
 	expect(await tokens(sha256("t1"))).toEqual(["t2", "t2", "t2"]);
 	expect(seen.minted).toBe(2);
+	// A caller rejecting every token cannot mint faster than the cooldown.
+	const later = async (ms: number, rejected: string) => (await gh.readToken(5, 7, now + ms, sha256(rejected))).token;
+	for (let i = 0; i < 10; i++) expect(await later(29_999, "t2")).toBe("t2");
+	expect(await later(30_000, "t2")).toBe("t3");
+	expect(await later(59_999, "t3")).toBe("t3");
+	expect(seen.minted).toBe(3);
+	// Another repository's token has its own.
+	expect((await gh.readToken(5, 8, now)).token).toBe("t4");
+	expect((await gh.readToken(5, 8, now, sha256("t4"))).token).toBe("t5");
 });
+
+test.if(process.platform !== "win32")(
+	"a quest tree is sized before git runs, and no git command writes a file over the limit",
+	async () => {
+		const dir = mkdtempSync(join(tmpdir(), "quest-fake-git-"));
+		const log = join(dir, "log");
+		const path = process.env.PATH;
+		// Stands in for git: logs each command, writes `$dir/fetched` bytes on fetch, and checks out one quest.
+		writeFileSync(
+			join(dir, "git"),
+			`#!/bin/sh
+echo "$1" >> "${log}"
+case "$1" in
+	fetch)
+		size=$(cat "${dir}/fetched")
+		[ "$size" -le $((64 * 1024 * 1024)) ] || exit 1
+		head -c "$size" /dev/zero > pack
+		;;
+	checkout) mkdir -p quest/m0 && echo body > quest/m0/a.md && echo no > quest/m0/a.txt && echo lock > flake.lock ;;
+esac
+`,
+		);
+		chmodSync(join(dir, "git"), 0o755);
+		const MiB = 1024 * 1024;
+		const blob = (path: string, size: number) => ({ path, type: "blob", size });
+		let truncated = false;
+		let files: object[] = [];
+		let root: object[] = [];
+		const { gh } = await counting((path) =>
+			Response.json(
+				path === `/repositories/7/git/trees/${"a".repeat(40)}`
+					? { truncated: false, tree: root }
+					: { truncated, tree: files },
+			),
+		);
+		const self = { id: 7, name: "org/a", created: null };
+		const fetchTree = () => gh.fetchTree(self, "a".repeat(40), "t");
+		try {
+			process.env.PATH = `${dir}:${path}`;
+			writeFileSync(join(dir, "fetched"), "10");
+			root = [blob("README.md", 99 * MiB), blob("flake.lock", 5), { path: "quest", type: "tree", sha: "b".repeat(40) }];
+			files = [blob("m0/a.md", MiB + 1)];
+			await expect(fetchTree()).rejects.toThrow("m0/a.md is 1048577 bytes");
+			files = Array.from({ length: 33 }, (_, i) => blob(`m0/${i}.md`, MiB));
+			await expect(fetchTree()).rejects.toThrow("the quest tree is");
+			files = [];
+			truncated = true;
+			await expect(fetchTree()).rejects.toThrow("too large a tree");
+			truncated = false;
+			root[1] = blob("flake.lock", MiB + 1);
+			await expect(fetchTree()).rejects.toThrow("flake.lock is");
+			root = [blob("README.md", 1)];
+			expect(await fetchTree()).toEqual(new Map());
+			expect(existsSync(log)).toBe(false);
+
+			root = [{ path: "quest", type: "tree", sha: "b".repeat(40) }];
+			// A file no quest reads counts toward the total alone.
+			files = [blob("m0/a.md", MiB), blob("m0/diagram.png", 2 * MiB)];
+			expect(await fetchTree()).toEqual(
+				new Map([
+					["flake.lock", "lock\n"],
+					["quest/m0/a.md", "body\n"],
+				]),
+			);
+			writeFileSync(join(dir, "fetched"), String(64 * MiB + 1));
+			writeFileSync(log, "");
+			await expect(fetchTree()).rejects.toThrow();
+			expect(readFileSync(log, "utf8").trim().split("\n").at(-1)).toBe("fetch");
+		} finally {
+			process.env.PATH = path;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	},
+);
 
 test("reads GitHub answers 401 share one replacement of the cached installation token, and retry only once", async () => {
 	let revoked = ["t1"];
