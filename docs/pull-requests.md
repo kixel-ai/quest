@@ -513,7 +513,8 @@ When the `quest` running it is older than the latest release, stderr says so.
 ### Choose a host
 
 `--hosts` takes the hosts work may go to: `local` for this one, and SSH
-destinations for the rest. Quest ships no host list and keeps none.
+destinations for the rest, in the order you prefer them; leave one out, `local`
+included, to keep work off it. Quest ships no host list and keeps none.
 
 ```sh
 quest next --hosts local,builder,mac --json
@@ -540,15 +541,14 @@ size (one at XS or S) or, for an action on a PR, of M, since the review covers t
 whole PR. The rest
 rank, in order, by:
 
-1. `ready`, room for an agent now;
+1. `ready`, room for an agent now, in memory and in CPU slots;
 2. `entry`, the index of the first of the action's `models` that runs there;
-3. more `agy` quota left, when that entry runs on `agy`;
-4. `load`, the CPUs running, queued, and expected of agents admitted in the last
-   five minutes, over the host's budget;
-5. more memory headroom, then the order given to `--hosts`.
+3. the order given to `--hosts`.
 
 Each action is counted on its first host before the next is ranked, so a batch
-spreads out. `routeCommand` already names the entries passed over there;
+fills the first host until its CPU slots or memory run out, then moves to the
+next. `load` ranks nothing: it is the CPUs running, queued, and expected of agents
+admitted in the last five minutes, over the host's budget. `routeCommand` already names the entries passed over there;
 `entry` and `routeCommand` are null for a `dispatch_review`. Plain output adds a column naming the ranked hosts.
 
 A host that cannot be probed is named on stderr and ranks last with its `error`,
