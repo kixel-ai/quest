@@ -134,6 +134,14 @@
                 landWith
                 ;
             };
+            # Windows runs the Biome mise.toml pins, so a nixpkgs bump must move both.
+            biome-version = pkgs.runCommand "biome-version" { } ''
+              if ! grep -Fxq 'biome = "${pkgs.biome.version}"' ${./mise.toml}; then
+                echo "mise.toml must pin the flake's Biome: biome = \"${pkgs.biome.version}\"" >&2
+                exit 1
+              fi
+              touch "$out"
+            '';
           }
           # Linux, where the server is deployed and the sandbox runs ClickHouse.
           // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {

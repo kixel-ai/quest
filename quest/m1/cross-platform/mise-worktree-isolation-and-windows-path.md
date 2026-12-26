@@ -30,4 +30,3 @@ Non-goals: modifying Nix's cached `diffShellEnvironment()` / `sharedShellEnviron
 ## Related
 
 - [`mise-windows-toolchain-cache.md`](/quest/m0/ci/mise-windows-toolchain-cache.md) - rolls out mise-backed Windows tasks in `quest.toml`
-- [`windows-check-biome-mise.md`](/quest/m0/ci/windows-check-biome-mise.md) - runs Biome under Windows mise tasks

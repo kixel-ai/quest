@@ -100,7 +100,7 @@ run = "shellcheck scripts/*/*.sh .github/actions/*/*.sh nix/*.sh examples/*/*.sh
 tags = ["test"]
 dev_shell = "test"
 tier = "gate"
-paths = ["scripts/nightly/", "scripts/records/", ".github/workflows/", "packages/cli/src/", "packages/cli/assets/", "packages/cli/package.json", "packages/cli/test/fixture.ts", "packages/core/src/", "packages/core/package.json", "packages/github/src/", "packages/github/package.json", "packages/protocol/src/", "packages/protocol/package.json", "scripts/release/", "scripts/shell.ts", "scripts/bun-version.test.ts", "mise.toml", "mise.lock", "scripts/ci-alert.ts", "scripts/ci-alert.test.ts", "scripts/fast.ts", "scripts/fast.test.ts", "scripts/demo-svg.ts", "scripts/demo.test.ts", "design/demo.svg", "examples/export/", "packages/land/src/land-checks.ts", "scripts/nix-cache.test.ts", "scripts/queue-build.test.ts", "scripts/setup-mbx.test.ts", ".github/actions/queue-run/", ".github/actions/setup-mbx/"]
+paths = ["scripts/nightly/", "scripts/records/", ".github/workflows/", "packages/cli/src/", "packages/cli/assets/", "packages/cli/package.json", "packages/cli/test/fixture.ts", "packages/core/src/", "packages/core/package.json", "packages/github/src/", "packages/github/package.json", "packages/protocol/src/", "packages/protocol/package.json", "scripts/release/", "scripts/shell.ts", "scripts/mise-pins.test.ts", "mise.toml", "mise.lock", "scripts/ci-alert.ts", "scripts/ci-alert.test.ts", "scripts/fast.ts", "scripts/fast.test.ts", "scripts/demo-svg.ts", "scripts/demo.test.ts", "design/demo.svg", "examples/export/", "packages/land/src/land-checks.ts", "scripts/nix-cache.test.ts", "scripts/queue-build.test.ts", "scripts/setup-mbx.test.ts", ".github/actions/queue-run/", ".github/actions/setup-mbx/"]
 inputs = ["package.json", "bun.lock", "packages/test-support/src/"]
 run = "bun test --timeout 300000 --path-ignore-patterns 'scripts/{boundaries,bun-run,docs}.test.ts' ./scripts/"
 
@@ -159,11 +159,11 @@ bash scripts/release/lifecycle-check.sh "$PWD/dist/quest" dev
 tags = ["test"]
 dev_shell = "js"
 tier = "gate"
-paths = ["packages/protocol/", "packages/land/", "packages/cli/", "packages/core/", "packages/github/", "nix/checks/package.nix", "nix/mk-flake.nix", "nix/package.nix", "nix/land.nix", "nix/lock.nix", "tsconfig.json", "flake.nix", "flake.lock", "package.json", "bun.lock"]
+paths = ["packages/protocol/", "packages/land/", "packages/cli/", "packages/core/", "packages/github/", "nix/checks/package.nix", "nix/mk-flake.nix", "nix/package.nix", "nix/land.nix", "nix/lock.nix", "tsconfig.json", "flake.nix", "flake.lock", "mise.toml", "package.json", "bun.lock"]
 exclude = ["packages/*/test/"]
 run = """
 checks=".#checks.$(nix config show system)"
-nix build --no-link --print-build-logs .#quest-land "$checks.package" "$checks.bun-version"
+nix build --no-link --print-build-logs .#quest-land "$checks.package" "$checks.bun-version" "$checks.biome-version"
 """
 
 # The flake's tree check, which runs the packaged CLI on the quest tree and this manifest.
@@ -266,7 +266,10 @@ tier = "nightly"
 nix = false
 os = ["windows"]
 after = ["windows-install"]
-run = "bun run check"
+run = """
+mise exec -- biome check --error-on-warnings .
+bun run check
+"""
 
 # After the check, as one script ran both before, so the suite never competes with tsc for a small runner's CPU.
 [tests.windows-test]

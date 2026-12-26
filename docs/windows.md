@@ -139,14 +139,16 @@ explicitly choose to discard it.
 A source build needs [Bun](https://bun.sh), and the checks also need
 [just](https://just.systems), [jq](https://jqlang.org), [mise](https://mise.jdx.dev)
 2026.12.0 or later, and Git for Windows' Bash.
-From the checkout, run `just install` first, then `just check`, which type-checks
-every package but the cache Worker, and `just test`, which also runs `bun run test`, `bun run build`, and
+From the checkout, run `just install` first, then `just check`, which checks
+formatting and lint with the Biome `mise.lock` pins and type-checks every package but the
+cache Worker, and `just test`, which also runs `bun run test`, `bun run build`, and
 `bun scripts/release/lifecycle-check.ts dist/quest.js dev`: the native suite's tests in
 `quest.toml`, which stand in for the Nix gate on Windows. They run on the Bun
 `mise.lock` pins and reuse passes for the same inputs, shared only between
 hosts on the same mise version, which CI's
 [setup-mise](../.github/actions/setup-mise/action.yml) pins. Each runs only when the
-branch changed something; `just gate --all` runs the whole suite on a fresh checkout. The shared lifecycle checks
+branch changed something; `just gate --all` runs the whole suite on a fresh checkout. `shfmt` and `nixfmt`
+do not run on Windows; only the merge queue checks shell and Nix formatting. The shared lifecycle checks
 paths containing spaces, actual Git worktrees, CRLF plans/instructions, existing
 custom skills, conflicts, and repeated setup/removal without remote writes.
 Windows tests do not require symlink privileges; symlink-specific legacy cases
