@@ -68,6 +68,7 @@ Abandon a quest with `quest rm` in a deletion-only PR (reuse its open PR if any)
 - Run `quest admit --try` on the target host before each dispatch. When busy, start at most one background `quest admit` per host and continue other work.
 - Open each brief with its action's `routeCommand` (or a line `quest models <size> --route` prints, with `--pr <pr>` for an iterate or `--role reviewing` appended for a review) for the child to run first, never you. Say it cannot prompt, and that the brief and loaded rules are the whole bar. Hand a hold over with `quest pr handoff <pr>`, then have the recipient run `quest pr hold <pr> --token <id>`.
 - Size an iterate by the work left, on `quest models <size> --pr <pr>`, which leads with a running cohort's arm. After 2 consecutive capacity, 429, or disconnect failures on one quest or PR, fall through to its next entry, opening with that entry's own `routeCommand` plus `--passed <entry>=limited`; every entry keeps the PR's arm and cohort.
+- Run advice and `advice`-role quests on `quest models <size> --role advice` (Neon, then Opus), never Codex/Astra; `quest review` seats are unaffected.
 - Relay final results only, and resume agents that stopped on an interim update or transient error. Stop only your own workers.
 - Comment `Maintainer decision: ...` on the PR before dispatching the answer. Brief `quest pr hold --takeover=ended` for `abandoned` PRs.
 - Remove a finished worktree you created only when clean, pushed, and free of nested `.git` checkouts; list any you leave.

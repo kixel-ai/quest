@@ -1372,6 +1372,16 @@ test("base waits ask, wait, or start once every reference on the quest and its e
 	});
 	// A wait the evidence pass lost never reads as cleared.
 	expect(plan(facts({ docs, waiting: [] })).filter(({ action }) => action === "dispatch_start")).toEqual([]);
+	// A cleared advice quest still routes on the advice ladder (Neon/Opus, never Codex/Astra).
+	const adviceDocs = tree({ "out.md": "\n## Role\n\n- advice\n\n## Waiting\n\n- moq-dev/moq: release\n" }, "M");
+	const [clearedAdvice] = plan(facts({ docs: adviceDocs, waiting: listed(adviceDocs, ["quest/m0/out.md"]) })).filter(
+		({ action }) => action === "dispatch_start",
+	);
+	expect(clearedAdvice).toMatchObject({
+		cleared: true,
+		role: "advice",
+		models: models.ADVICE.M.map((each) => expect.objectContaining(each)),
+	});
 });
 
 test("finishing outranks starting, the longest idle PR leads, and stalling waits are asked first", () => {
@@ -1519,6 +1529,20 @@ test("an iterate lists its size's models, a running arm's entry first with its c
 		),
 	);
 	expect(iterate(conflict)).toMatchObject({ arm: null, cohort: null });
+	// An iterate on an advice quest stays on the advice ladder with no arm, never Codex/Astra.
+	const [adviceIterate] = plan(
+		facts({
+			docs: tree({ "a.md": "\n## Role\n\n- advice\n" }, "M"),
+			pulls: [pull({ branch: "quest/m0/a", ...conflict, recorded: recorded([], "B") })],
+		}),
+	);
+	expect(adviceIterate).toMatchObject({
+		action: "dispatch_iterate",
+		size: "XS",
+		arm: null,
+		cohort: null,
+		models: models.ADVICE.XS.map((each) => ({ ...each, routeCommand: routeLine("XS", each, { role: "iterating" }) })),
+	});
 });
 
 test("a body read before the head moved never decides with the newer head's status", () => {

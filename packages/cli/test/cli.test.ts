@@ -21,7 +21,7 @@ import * as gathering from "../src/pr/next/gather";
 import { WaitTimeout } from "../src/pr/wait";
 import { ReviewOutageError } from "../src/review/errors";
 import * as models from "../src/review/models";
-import { REVIEWS, WRITERS } from "../src/review/models";
+import { ADVICE, REVIEWS, WRITERS } from "../src/review/models";
 import { GitError } from "../src/sys/git";
 import * as prState from "../src/telemetry/pr-state";
 import { cli as run2 } from "./claim-fakes";
@@ -273,7 +273,7 @@ test("unblocked leaves out a quest waiting on its own or an epic's ## Waiting, a
 	expect(explained.stderr).not.toContain("--cleared");
 });
 
-test("unblocked starts every role on its size's writers", () => {
+test("unblocked starts advice quests on the advice ladder and code quests on writers", () => {
 	const tree = Tree.baseline()
 		.write("quest/m0/epic/think.md", "# [S] Think\n\n## Goal\n\nWork.\n\n## Role\n\n- advice - planning\n")
 		.write("quest/m0/epic/pilot.md", "# [S] Pilot\n\n## Goal\n\nWork.\n");
@@ -284,7 +284,7 @@ test("unblocked starts every role on its size's writers", () => {
 				role: string;
 				arm: string | null;
 				cohort: string | null;
-				models: unknown[];
+				models: { harness: string; model: string }[];
 			}[]
 		).map((each) => [each.path, each]),
 	);
@@ -292,8 +292,11 @@ test("unblocked starts every role on its size's writers", () => {
 		role: "advice",
 		arm: null,
 		cohort: null,
-		models: WRITERS.S,
+		models: ADVICE.S,
 	});
+	expect(
+		byPath.get("quest/m0/epic/think.md")!.models.some((each) => each.harness === "codex" || /astra/i.test(each.model)),
+	).toBe(false);
 	expect(byPath.get("quest/m0/epic/pilot.md")).toMatchObject({
 		role: "code",
 		arm: null,
@@ -553,6 +556,16 @@ test("models --pr ranks what an iterate runs, a running arm first, every entry k
 	const passed = `${entry.harness}/${entry.model}/${entry.effort}=limited`;
 	const [next] = (await run2("models", "S", "--pr", url, "--route", "--passed", passed)).stdout.split("\n");
 	expect(next).toEndWith(`--role iterating --arm B --cohort m-try --passed ${passed}`);
+	// An advice PR iterate uses the advice ladder with no arm, never Codex/Astra.
+	const adviceIterate = JSON.parse(
+		(await run2("models", "M", "--role", "advice", "--pr", url, "--route", "--json")).stdout,
+	);
+	expect(adviceIterate).toEqual(
+		ADVICE.M.map((each) => ({
+			...each,
+			routeCommand: `quest records route --size M --harness ${each.harness} --model ${each.model} --effort ${each.effort} --role iterating`,
+		})),
+	);
 	for (const flags of [
 		["--arm", "A", "--cohort", "x"],
 		["--role", "review"],
@@ -587,8 +600,11 @@ test("models ranks each role's list and rejects ended writer cohorts", () => {
 	]);
 	expect(tree.run("models", "XXL").code).toBe(2);
 	expect(JSON.parse(tree.run("models", "XL", "--role", "review", "--json").stdout)).toEqual(REVIEWS.XL.models);
+	expect(JSON.parse(tree.run("models", "S", "--role", "advice", "--json").stdout)).toEqual(ADVICE.S);
+	expect(JSON.parse(tree.run("models", "M", "--role", "advice", "--json").stdout)).toEqual(ADVICE.M);
 	expect(tree.run("models", "L", "--role", "review", "--arm", "A", "--cohort", "l-opus-astra").code).toBe(2);
-	for (const role of ["advice", "bogus"]) expect(tree.run("models", "M", "--role", role).code).toBe(2);
+	expect(tree.run("models", "M", "--role", "advice", "--arm", "A", "--cohort", "m-opus-astra").code).toBe(2);
+	expect(tree.run("models", "M", "--role", "bogus").code).toBe(2);
 	const arm = (size: string, name: string, cohort = "m-backup-writer") =>
 		tree.run("models", size, "--arm", name, "--cohort", cohort);
 	expect(arm("M", "A")).toMatchObject({

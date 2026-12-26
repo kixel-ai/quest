@@ -2,7 +2,7 @@
 
 import { SIZES } from "@kixel-ai/quest-core/doc";
 import { models } from "@kixel-ai/quest-core/pr-body";
-import { ARM_NAMES, type Arm, REVIEWS, WRITER_MODELS, WRITERS } from "../review/models";
+import { ADVICE, ARM_NAMES, type Arm, REVIEWS, WRITER_MODELS, WRITERS } from "../review/models";
 
 /** The fields an `Implementer:` item names, with its model as an ID and `unknown` for what it leaves out. */
 interface Implementer {
@@ -54,6 +54,7 @@ const LISTED = [
 	...new Set(
 		[
 			...Object.values(WRITERS),
+			...Object.values(ADVICE),
 			...Object.values(REVIEWS).map((level) => level.models),
 			...Object.values(WRITER_MODELS).flatMap((arms) => Object.values(arms)),
 		]

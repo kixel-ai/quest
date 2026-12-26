@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import dated from "../assets/prices/dated.json";
 import type { HarnessName } from "../src/review/harness";
-import { type Model, REVIEWS, WRITERS } from "../src/review/models";
+import { ADVICE, type Model, REVIEWS, WRITERS } from "../src/review/models";
 import { digest } from "../src/sys/user-config";
 import { catalogDigest, catalogFile } from "../src/telemetry/prices";
 import { packed } from "../src/telemetry/prices-packed";
@@ -19,6 +19,7 @@ const PROVIDERS: Record<HarnessName, string> = { claude: "anthropic", codex: "op
 
 const ROUTED: Model[] = [
 	...Object.values(WRITERS).flat(),
+	...Object.values(ADVICE).flat(),
 	...Object.values(REVIEWS).flatMap((ladder) => ladder.models),
 ];
 
@@ -38,6 +39,12 @@ test("the shipped catalog prices every routed model", () => {
 	const catalog = shipped();
 	// On a failure, run `just prices`.
 	expect(unpriced(catalog)).toEqual([]);
+
+	// Codex/Astra is banned from advice work across every size.
+	for (const entry of Object.values(ADVICE).flat()) {
+		expect(entry.harness).not.toBe("codex");
+		expect(entry.model).not.toMatch(/astra/i);
+	}
 
 	const { harness, model } = WRITERS.XS[0]!;
 	delete catalog[PROVIDERS[harness]]!.models[model];

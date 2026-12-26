@@ -8,8 +8,8 @@ import type { Routing } from "@kixel-ai/quest-core/record";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { HARNESSES, type ReviewHarness } from "./harness";
 
-/** The ranked model lists `quest` ships: `code` writers, which `advice` quests run too, and `review` seats. */
-export const MODEL_ROLES = ["code", "review"] as const;
+/** The ranked model lists `quest` ships: `code` writers, `review` seats, and `advice` quests. */
+export const MODEL_ROLES = ["code", "review", "advice"] as const;
 export type ModelRole = (typeof MODEL_ROLES)[number];
 
 export const model = s.object({
@@ -44,6 +44,21 @@ export const WRITERS: Record<Size, readonly Model[]> = {
 	M: [astra("high"), opus("medium"), neon("high")],
 	L: [astra("xhigh"), opus("high"), neon("high")],
 	XL: [astra("xhigh"), opus("xhigh"), neon("high")],
+};
+
+const ADVICE_SMALL: readonly Model[] = [neon("medium"), opus("medium")];
+const ADVICE_LARGE: readonly Model[] = [neon("high"), opus("high")];
+
+/**
+ * The advice ladder for `## Role: advice` quests and second opinions: Neon first, then Opus 5.6, never Codex/Astra
+ * (which goes down review rabbit holes on advice work). Both raise effort at M, where mistakes cost more.
+ */
+export const ADVICE: Record<Size, readonly Model[]> = {
+	XS: ADVICE_SMALL,
+	S: ADVICE_SMALL,
+	M: ADVICE_LARGE,
+	L: ADVICE_LARGE,
+	XL: ADVICE_LARGE,
 };
 
 /** The higher of two levels, since a PR's level never lowers. */
@@ -117,7 +132,7 @@ export const sameEntry = (a: Routing["picked"], b: Routing["picked"]): boolean =
 
 /**
  * The models that start quest `doc`, ranked, its model role, and its writer A/B arm and cohort. An `advice` quest
- * (explicit `## Role` naming `advice`) stays out of any code writer A/B. Otherwise a quest
+ * (explicit `## Role` naming `advice`) runs `ADVICE[size]` and stays out of any code writer A/B. Otherwise a quest
  * whose size runs a writer A/B arm starts on the arm's entry (hashed from its path), then the size's list without it.
  */
 export function questWriters(doc: Doc): {
@@ -130,7 +145,8 @@ export function questWriters(doc: Doc): {
 	// `quest check` requires a size of every quest that is not an epic, and only those can be ready.
 	if (sized === null) throw new Error(`${doc.path} has no size`);
 	const role = questRole(doc);
-	const cohort = role === "advice" ? undefined : writerCohort(sized);
+	if (role === "advice") return { role, arm: null, cohort: null, models: ADVICE[sized] };
+	const cohort = writerCohort(sized);
 	if (!cohort) return { role, arm: null, cohort: null, models: WRITERS[sized] };
 	const arm = drawExperiment(cohort, doc.path);
 	const entry = WRITER_MODELS[cohort.id]![arm];
