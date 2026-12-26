@@ -9,7 +9,7 @@ import { Unreadable, unzip } from "@kixel-ai/quest-github/artifact";
 import { array, type GitHub, link, type ObjectValue, string } from "@kixel-ai/quest-github/client";
 import * as schema from "@kixel-ai/quest-protocol/schema";
 import { save } from "./land-daemon";
-import { tryGit } from "./land-git";
+import { pinBase, tryGit } from "./land-git";
 import { type Filing, fetched, fileCommit, firstMilestone, mergeBranch, type RedContext } from "./land-watch-red";
 
 /** What a landing check's artifact says of the landing it ran on. */
@@ -189,6 +189,7 @@ export async function scanLanding(
 	open: (filing: LandingFiling) => Promise<boolean>,
 ): Promise<string[]> {
 	await fetched(context, repository, base.sha);
+	pinBase(context.root, base.ref, base.sha);
 	const shown = tryGit(context.root, ["show", `${base.sha}:${MANIFEST_FILE}`]);
 	if (shown.status !== 0) return [];
 	const parsed = parseQuestManifest(shown.stdout);

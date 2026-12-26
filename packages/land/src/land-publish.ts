@@ -8,6 +8,7 @@ import type { Carried } from "@kixel-ai/quest-github/signals";
 import type { Entry, Plan } from "./land";
 import { redactTokens } from "./land-checks";
 import { save } from "./land-daemon";
+import type { PushToken } from "./land-git";
 import { push } from "./land-head";
 export class Handback extends Error {}
 
@@ -116,7 +117,7 @@ export async function publishHead(
 	entry: Pick<Entry, "number" | "head" | "branch"> & { repository: string },
 	current: string,
 	head: string,
-	token: (workflows: boolean) => Promise<string>,
+	token: PushToken,
 	record: { reason: string; attribution: string },
 ): Promise<void> {
 	const pullPath = `/repos/${plan.repository}/pulls/${entry.number}`;

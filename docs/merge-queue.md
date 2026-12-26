@@ -289,7 +289,9 @@ settling a conflict in `[land.generated]` files.
 
 That base merge also settles a quest one side deleted while the other changed
 only its `## Required` and `## Related` links: the deletion wins, and links to
-the quest are dropped. The repair must introduce no new findings, as above. Any
+the quest are dropped. The repair must introduce no new findings, as above. The
+watcher's own queue settles the same conflict while it builds a batch, treating
+the pick as conflicting when the settled tree has a new finding. Any
 other edit to the quest, a move, or a conflict elsewhere hands the PR back.
 
 ## Landing checks
@@ -434,8 +436,10 @@ chain's merge base with the base; the header of this repository's
 `.github/workflows/queue.yml` shows the trigger. A workflow that lists the
 picks must follow first parents from the tip to that merge base, since a sync
 PR's second parent brings in commits that are no picks. A pick that conflicts
-with the base itself is dropped, and one that conflicts only with picks ahead of it ends
-the candidate before it and builds in a later one. Every push names new
+with the base itself is dropped, and one that conflicts only with picks ahead of it is
+skipped: later picks fill the candidate up to the batch size, and the skipped
+one leads a later candidate, or is dropped once it conflicts with the base
+itself. Every push names new
 commits, with fresh dates, so GitHub fires a new run for it.
 
 The base's required checks other than `quest land`, reported on the
@@ -450,7 +454,7 @@ head, to its landed commit (leased on that head, so a writer's push is never
 replaced), and fast-forwards the base to the tip in one push leased on the
 tested base, so every pick lands as exactly the tested tree or none does.
 GitHub marks a PR merged only when a base push brings in the head it already
-shows, so the heads move first. Just before the base push it checks each pick live once
+shows, so the heads move first, all at once. Just before the base push it checks each pick live once
 more, carrying the review of the tested head to the commit its branch moved to. It never moves the default branch, or one with
 classic protection or rules guarding its history, such as `main` as the head
 of a PR into `release`. If the base push fails, or a pick was closed in the
@@ -458,6 +462,9 @@ meantime, it puts each moved branch back on its tested head before giving up.
 When a branch rule or missing permission refuses that three times, at least a
 minute apart, the watcher alerts, comments with the command that restores the
 branch, ejects that PR alone (`head_moved`), and builds the others again.
+Once a pick from a `quest/` branch in the repository has landed, it deletes that
+branch if GitHub has not, leased on the landed commit, or on the tested head
+when the branch never moved, so a branch pushed to since stays.
 It comments on each PR with the commit that landed and the head it tested. A PR
 GitHub does not mark merged within about 15 seconds, as a fork's, is closed,
 unless it was pushed to since. On the default branch, each squash commit names
@@ -525,7 +532,7 @@ to arm and disarm auto-merge and comment, `actions: write` to read logs and
 cancel runs, `checks: write` for its check runs, `statuses: read`, and
 `issues: read` for the issues each pick links as closing. Its
 pushes ask for `contents: write`, and `workflows: write` for one that carries a
-workflow change.
+workflow change. Pushes share each token for 50 minutes, or until GitHub refuses it.
 
 Upgrading a daemon from the per-PR queue switches it to the candidate and the
 fast-forward at once, even at `--batch-size 1`: first make its base's queue

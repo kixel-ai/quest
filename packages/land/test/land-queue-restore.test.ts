@@ -30,8 +30,11 @@ describe("a head branch GitHub refuses to restore", () => {
 		};
 		await expect(pass()).rejects.toThrow("restoring topic-1");
 		hooks.token = undefined;
-		const refusals = () =>
-			JSON.parse(readFileSync(join(queue.state, "queue.json"), "utf8")).active.landing.heads[0].refused?.count ?? 0;
+		const refusals = () => {
+			// Concurrent moves can record either head first.
+			const heads = JSON.parse(readFileSync(join(queue.state, "queue.json"), "utf8")).active.landing.heads;
+			return heads.find(({ number }: { number: number }) => number === one.number).refused?.count ?? 0;
+		};
 		return { ...context, one, two, pins, moved, refusals, raised };
 	}
 

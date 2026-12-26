@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { ALLOWS, CONTEXTS, contexts, METHOD_NAMES } from "@kixel-ai/quest-cli/pr/land";
+import { treeCheck } from "@kixel-ai/quest-cli/pr/landed";
 import { fixEdits } from "@kixel-ai/quest-cli/quest/move";
 import { isolated } from "@kixel-ai/quest-cli/quest/resolve";
 import { committedSources } from "@kixel-ai/quest-cli/quest/tree";
@@ -763,6 +764,17 @@ function settleDeleted(dir: string, onto: string, head: string): string[] {
 	return paths;
 }
 
+/** Whether `tree` has no quest or manifest finding that `base` lacks; one that cannot be read does not. */
+function keepsTree(root: string, base: string, tree: string): boolean {
+	try {
+		const known = new Set(treeCheck(root, base, undefined, "follow").map(({ key }) => key));
+		return treeCheck(root, tree, undefined, "follow").every(({ key }) => known.has(key));
+	} catch (error) {
+		if (unanswered(error)) throw error;
+		return false;
+	}
+}
+
 function finishedQuests(dir: string, head: string): Set<string> {
 	// `head...HEAD` diffs from their merge base.
 	return new Set(
@@ -822,16 +834,17 @@ export class MergeWorktree {
 
 	/**
 	 * Merge `head` into `onto`, staged in the worktree, and finish it as `prune` does; no PR hooks or config run.
-	 * `recovery` also settles conflicts between a quest's deletion and link edits as `settleDeleted` does, so its
-	 * caller must check the tree when `settledDeleted` names any; a queue batch, which nothing checks before its
-	 * push, leaves them conflicted. Its `settle`, given a merge still conflicted, may resolve every conflict in the
+	 * `mode` also settles conflicts between a quest's deletion and link edits as `settleDeleted` does. A `batch`, which
+	 * nothing checks before its push, keeps such a merge only when it adds no quest-tree finding to `onto`'s. Recovery
+	 * leaves that check of a merge whose `settledDeleted` names any to its caller. Its `settle`, given a merge still conflicted, may resolve every conflict in the
 	 * worktree and return true to keep it.
 	 */
 	merge(
 		head: string,
 		onto: string,
-		recovery?: { settle?: (dir: string) => boolean },
+		mode?: "batch" | { settle?: (dir: string) => boolean },
 	): ({ tree: string; settledDeleted: string[] } & Pruned) | { reason: "merge_conflict"; detail: string } {
+		const recovery = mode === "batch" ? undefined : mode;
 		if (this.at !== onto) git(this.dir, ["reset", "--quiet", "--hard", onto]);
 		if (this.dirty) git(this.dir, ["clean", "--quiet", "-ffdx"]);
 		this.at = null;
@@ -848,15 +861,21 @@ export class MergeWorktree {
 		// `git merge` exits 1 for a conflict; anything else is git or the environment failing, never the PR's fault.
 		if (result.status !== 0 && result.status !== 1)
 			throw new Error(`git merge ${head} onto ${onto} failed: ${`${result.stdout}\n${result.stderr}`.trim()}`);
-		const settledDeleted = result.status !== 0 && recovery ? settleDeleted(this.dir, onto, head) : [];
+		const settledDeleted = result.status !== 0 && mode ? settleDeleted(this.dir, onto, head) : [];
 		if (result.status !== 0 && !settledDeleted.length && !recovery?.settle?.(this.dir))
 			return { reason: "merge_conflict", detail: `${result.stdout}\n${result.stderr}`.trim() };
 		const pruned = prune(
 			this.dir,
-			recovery ? null : finishedQuests(this.dir, head),
+			recovery ? null : new Set([...finishedQuests(this.dir, head), ...settledDeleted]),
 			this.epics ? removedQuests(this.dir) : [],
 		);
-		return { tree: git(this.dir, ["write-tree"]), settledDeleted, ...pruned };
+		const tree = git(this.dir, ["write-tree"]);
+		if (mode === "batch" && settledDeleted.length && !keepsTree(this.root, onto, tree))
+			return {
+				reason: "merge_conflict",
+				detail: `keeping the deletion of ${settledDeleted.join(", ")} breaks the quest tree`,
+			};
+		return { tree, settledDeleted, ...pruned };
 	}
 
 	/**

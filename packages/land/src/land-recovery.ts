@@ -25,7 +25,7 @@ import { type Alert, type Alerts, alertBody } from "./land-alerts";
 import { IDLE_DELAY, interrupted, save, transient } from "./land-daemon";
 import type { Dependabot } from "./land-dependabot";
 import { GenerateRefusal, generatedBy, generation, regenerate } from "./land-generated";
-import { tryGit } from "./land-git";
+import { type PushToken, pinBase, tryGit } from "./land-git";
 import { push, remoteHead } from "./land-head";
 import { outputBlock } from "./land-output";
 import {
@@ -59,7 +59,7 @@ interface Running {
 export interface Recovery {
 	root: string;
 	read: RemoteRead;
-	token: (workflows: boolean) => Promise<string>;
+	token: PushToken;
 	generator?: string;
 	/** Where drops and filed quests are posted, when configured. */
 	alerts?: Alerts;
@@ -240,6 +240,7 @@ async function repair(
 			`only the promotion refresh job may write to ${PROMOTION}, so resolve this on the merge branch first and let the job refresh it`,
 		);
 	await read(root, ["fetch", "--quiet", "--no-tags", baseRemote({ repository }), base.sha, head]);
+	pinBase(root, base.ref, base.sha);
 	const log = conflict ? "" : readFileSync(removal.log, "utf8");
 	// Unless the base opts out, the merge removes an epic it empties, which `quest check` reports as unsized, link or not.
 	// A finding the base already had failed nothing.

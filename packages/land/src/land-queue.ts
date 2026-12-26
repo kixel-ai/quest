@@ -52,7 +52,7 @@ import {
 } from "./land";
 import { alertBody } from "./land-alerts";
 import { IDLE_DELAY, type PassState, PermissionRefused, QUEUE_STATE, save, transient } from "./land-daemon";
-import { git, tryGit } from "./land-git";
+import { git, pinBase, tryGit } from "./land-git";
 import { deleteRef, push, pushForbidden, remoteHead } from "./land-head";
 import { carriedBy, post, quoted } from "./land-publish";
 import {
@@ -65,7 +65,7 @@ import {
 	requeuedHeads,
 	unreviewedHead,
 } from "./land-recovery";
-import { closeSuperseded, type Superseding } from "./land-supersede";
+import { CLAIM, closeSuperseded, type Superseding } from "./land-supersede";
 import {
 	AFTER,
 	account,
@@ -85,6 +85,12 @@ import { repoBranches } from "./land-watch-red";
 
 /** Whether a pick is a release-plz release PR, which lands alone so GitHub ties its release commit to it alone. */
 const isRelease = ({ branch }: Entry) => branch.startsWith("release-plz-") || branch.startsWith("release-plz/");
+
+/** Every result once all of `work` has ended, so nothing is still running when the first failure is thrown. */
+async function settled<T>(work: Promise<T>[]): Promise<T[]> {
+	await Promise.allSettled(work);
+	return Promise.all(work);
+}
 
 /** Cut picks at the first that lands alone: a leading one by itself, otherwise the picks ahead of it. */
 const singletons = (picks: Entry[], alone: (entry: Entry) => boolean): Entry[] => {
@@ -220,8 +226,8 @@ interface Suspect {
 interface QueueState {
 	active?: Candidate;
 	/**
-	 * In pick order, those not yet landed or dropped. A candidate is always a prefix of them, so the bisection's tree
-	 * stays implicit: the next candidate is their first half.
+	 * In pick order, those not yet landed or dropped. The bisection's tree stays implicit: the next candidate is their
+	 * first half, less any pick that conflicts with those ahead of it.
 	 */
 	suspects: Suspect[];
 	drop?: Drop;
@@ -446,6 +452,7 @@ class Queue {
 		const { sha } = plan.base;
 		if (tryGit(root, ["cat-file", "-e", `${sha}^{commit}`]).status !== 0)
 			await read(root, ["fetch", "--quiet", "--no-tags", this.remote, sha]);
+		pinBase(root, plan.base.ref, sha);
 		const branches = repoBranches(root, sha);
 		if (branches === null) return `${this.base}'s quest.toml at ${sha} does not name its merge and stable branches`;
 		if (this.base !== (branch === PROMOTION ? branches.stable : branches.merge)) return false;
@@ -653,7 +660,8 @@ class Queue {
 	 * Make a candidate of `picks` on `plan`'s base: merge each pick's head onto the one before it with the quest merge
 	 * driver and commit it as one squash commit, or as one merge commit when its method is `merge`. A pick
 	 * that conflicts with the base itself is dropped for the watcher; one that conflicts only with picks ahead of it
-	 * ends the candidate before it, to build in a later one. Nothing when every pick conflicts.
+	 * is skipped, to lead a later one, while the picks behind it fill the candidate up to the batch size. Nothing when
+	 * every pick conflicts with the base.
 	 */
 	async assemble(plan: Plan, picks: Entry[]): Promise<Candidate | undefined> {
 		const { root, read } = this.queue;
@@ -665,6 +673,7 @@ class Queue {
 			plan.base.sha,
 			...new Set(picks.map((entry) => entry.approved)),
 		]);
+		pinBase(root, plan.base.ref, plan.base.sha);
 		const date = this.date();
 		const members: Member[] = [];
 		let tip = plan.base.sha;
@@ -672,15 +681,16 @@ class Queue {
 		try {
 			const emptied = new Set<string>();
 			for (const entry of picks) {
-				const merged = worktree.merge(entry.approved, tip);
+				if (members.length >= this.queue.batch) break;
+				const merged = worktree.merge(entry.approved, tip, "batch");
 				if ("reason" in merged) {
-					if (members.length > 0) break;
+					if (members.length > 0) continue;
 					const { pick } = await this.pickOf(entry);
 					await this.drop(entry, pick, plan.base.sha, "merge_conflict", [], merged.detail);
 					continue;
 				}
 				// Git can add a child cleanly even though an earlier pick removed its README.
-				// Leave that pick for the next batch, just like a conflict with the prefix.
+				// End the batch before that pick, so it is judged against the base that removal leaves.
 				if (emptied.size) {
 					const paths = git(root, ["ls-tree", "-r", "-z", "--name-only", merged.tree, "--", "quest"])
 						.split("\0")
@@ -694,6 +704,9 @@ class Queue {
 				const notes =
 					(merged.pruned.length
 						? `\n\nDropped links to quests the base finished from ${merged.pruned.join(", ")}.`
+						: "") +
+					(merged.settledDeleted.length
+						? `\n\nKept the deletion of ${merged.settledDeleted.join(", ")} over edits to its links alone.`
 						: "") +
 					(merged.emptied.length ? `\n\nRemoved the emptied epics ${merged.emptied.join(", ")}.` : "") +
 					(closes.length ? `\n\n${closes.map((reference) => `Closes ${reference}`).join("\n")}` : "");
@@ -780,10 +793,16 @@ class Queue {
 			plan.base.sha,
 			...new Set(fresh.map(({ entry }) => entry.head)),
 		]);
+		pinBase(root, plan.base.ref, plan.base.sha);
 		const worktree = new MergeWorktree(root, plan.base.sha);
 		try {
 			for (const { entry, pending } of fresh) {
-				const merged = worktree.merge(entry.head, plan.base.sha);
+				const merged = worktree.merge(
+					entry.head,
+					plan.base.sha,
+					// GitHub sees the conflict the batch would settle, so checks still pending will never run.
+					pending.length === 0 ? "batch" : undefined,
+				);
 				if ("reason" in merged) {
 					const { pick } = await this.pickOf(entry);
 					await this.drop(entry, pick, plan.base.sha, "merge_conflict", [], merged.detail);
@@ -844,7 +863,8 @@ class Queue {
 			to: candidate.tip,
 			ref,
 			lease,
-			token: (more) => token(more || workflows),
+			workflows,
+			token,
 		});
 		if (pushed.status !== 0) throw new Error(`pushing ${branch} failed: ${pushed.stderr.trim()}`);
 		// The timeout and the lost-push grace count from the push, not from a slow fetch and merge.
@@ -997,12 +1017,17 @@ class Queue {
 		}
 		active.landing = { settled: [], heads: [] };
 		this.save();
-		for (const member of active.members) if (!(await this.moveHead(member))) return this.giveUp(member.entry);
+		// At once, so a writer has the least time to push under the landing. One that throws leaves the landing recorded,
+		// and the next pass puts the heads back.
+		const moved = await settled(active.members.map((member) => this.moveHead(member)));
+		const refused = active.members.find((_, index) => !moved[index]);
+		if (refused) return this.giveUp(refused.entry);
 		// GitHub must show each moved head before the base push, or it never marks the PR merged.
-		for (const head of active.landing.heads) {
-			const member = active.members.find(({ entry }) => entry.number === head.number)!;
-			if (!(await this.shows(member.entry, head.to))) return this.giveUp(member.entry);
-		}
+		const { heads } = active.landing;
+		const landing = active.members.filter(({ entry }) => heads.some((head) => head.number === entry.number));
+		const shows = await settled(landing.map(({ entry, commit }) => this.shows(entry, commit)));
+		const lagging = landing.find((_, index) => !shows[index]);
+		if (lagging) return this.giveUp(lagging.entry);
 		// Then revalidate them all again just before it, as one may have been closed or pushed to while the heads moved.
 		for (const member of active.members) {
 			const moved = active.landing.heads.find((head) => head.number === member.entry.number);
@@ -1016,7 +1041,8 @@ class Queue {
 			from: active.base,
 			to: active.tip,
 			ref: `refs/heads/${this.base}`,
-			token: (more) => token(more || touches),
+			workflows: touches,
+			token,
 		});
 		if (pushed.status !== 0 && !(await this.reached())) {
 			await this.restoreHeads();
@@ -1151,7 +1177,8 @@ class Queue {
 			from,
 			to,
 			ref: `refs/heads/${ref}`,
-			token: (more) => this.queue.token(more || workflows),
+			workflows,
+			token: this.queue.token,
 		});
 	}
 
@@ -1279,7 +1306,9 @@ class Queue {
 	async reached(): Promise<boolean> {
 		const { root, read } = this.queue;
 		await read(root, ["fetch", "--quiet", "--no-tags", this.remote, this.base]);
-		return contains(root, this.data.active!.tip, "FETCH_HEAD");
+		const base = git(root, ["rev-parse", "FETCH_HEAD"]);
+		pinBase(root, this.base, base);
+		return contains(root, this.data.active!.tip, base);
 	}
 
 	/**
@@ -1310,6 +1339,8 @@ class Queue {
 				title: "Landed",
 				summary: `The queue landed this pull request as ${member.commit}.`,
 			});
+			// Before the save that settles the member, so a restart never leaves the claim behind.
+			await this.deleteClaim(member, moved);
 			landing.settled.push(number);
 			// Kept by the save that settles the member, so a restart neither loses nor repeats it. It names the head the
 			// queue tested, which a landing's move of the PR's branch replaces.
@@ -1332,6 +1363,26 @@ class Queue {
 		await this.closeSuperseded();
 		this.settled = true;
 		await this.abandon();
+	}
+
+	/**
+	 * Delete landed `member`'s claim branch in this repository, if GitHub has not, as a stale one costs every later pass
+	 * a look. Its lease is the commit that landed, or the tested head when the landing did not `move` it, so a push since
+	 * keeps the branch.
+	 */
+	private async deleteClaim({ entry, commit }: Member, moved: boolean): Promise<void> {
+		if (entry.repository?.toLowerCase() !== this.name.toLowerCase() || !entry.branch.startsWith(CLAIM)) return;
+		const { root, read, token } = this.queue;
+		const ref = `refs/heads/${entry.branch}`;
+		const expected = moved ? commit : entry.approved;
+		try {
+			if ((await remoteHead(root, this.remote, ref, read)) !== expected) return;
+			await deleteRef(root, this.remote, ref, expected, token);
+		} catch (error) {
+			if (transient(error)) throw error;
+			// A branch GitHub will not delete, or a push that beat the lease, must not hold the landing.
+			this.deps.warn(`quest land: ${String(error)}`);
+		}
 	}
 
 	/** Post the landings kixel.quest has not taken, forgetting those it has, or all once no server is configured. */
@@ -1731,10 +1782,10 @@ export async function ownPass(
 			.filter(suspected)
 			.map((entry) => ({ number: entry.number, enabledAt: entry.enabledAt }));
 		own.save();
-		// Suspects build first, in halves, and later picks wait for them, so picks land in pick order.
+		// Suspects build first, in halves, and the other picks wait for them.
 		const suspects = eligible.filter(suspected);
 		const picks = singletons(
-			suspects.length > 0 ? suspects.slice(0, Math.ceil(suspects.length / 2)) : eligible.slice(0, queue.batch),
+			suspects.length > 0 ? suspects.slice(0, Math.ceil(suspects.length / 2)) : eligible,
 			(entry) => isRelease(entry) || own.syncs.has(entry.number),
 		);
 		if (picks.length > 0) {

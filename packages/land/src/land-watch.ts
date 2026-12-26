@@ -55,7 +55,7 @@ import {
 } from "./land-daemon";
 import { Dependabot } from "./land-dependabot";
 import { type QueueReporter, queueReporter } from "./land-events";
-import { authenticatedRead } from "./land-git";
+import { authenticatedRead, pushTokens } from "./land-git";
 import { pruneLogs, pruneRecords, reapTransient } from "./land-prune";
 import { COLLECTION_ATTEMPTS, carriedOf, post, quoted } from "./land-publish";
 import { type ActiveBuild, activeBuildChanged, leaveOwnQueue, type OwnQueue, ownPass } from "./land-queue";
@@ -1450,7 +1450,7 @@ export async function watch(
 		reapTransient(options.state);
 		const github = watchPermissions();
 		const own = watchPermissions(true);
-		const token = (workflows: boolean) => mint(workflows ? own.pushWorkflows : own.push);
+		const token = pushTokens((workflows) => mint(workflows ? own.pushWorkflows : own.push));
 		const read = authenticatedRead(() => mint(own.read));
 		const trusted = privateRepository(options.state);
 		const reaches = baseMergeReaches(trusted, async ({ owner, repo }, shas) => {

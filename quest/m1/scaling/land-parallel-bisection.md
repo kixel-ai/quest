@@ -23,7 +23,3 @@ Implementation:
 - **Verification**:
   - Unit tests in `packages/protocol/test/` and `packages/land/test/` covering: `taskCacheTrusted()` continuing to reject `candidate-b` even when `ref_protected: true`; wildcard `quest-queue/**` triggers staying on serial bisection while a literal `quest-queue/<base>/candidate-b` trigger enables parallel bisection; and both-pass, left-pass/right-fail, left-fail/right-pass, and both-fail bisection convergence + ref cleanup.
   - Run `just check` and `just test`.
-
-## Related
-
-- [Cache quest-land push tokens, add repo GC, settle link-only deletes in batches, and pack across conflicts](/quest/m0/scaling/land-token-cache-and-conflict-resilient-batches.md) - base `quest-land` throughput and conflict resilience improvements

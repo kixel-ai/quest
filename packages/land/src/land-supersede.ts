@@ -6,18 +6,19 @@ import { type GitHub, type ObjectValue, object, string } from "@kixel-ai/quest-g
 import { canPush } from "@kixel-ai/quest-github/signals";
 import { baseRemote } from "./land";
 import { IDLE_DELAY, transient } from "./land-daemon";
+import type { PushToken } from "./land-git";
 import { deleteRef, remoteHead } from "./land-head";
 import { COLLECTION_ATTEMPTS, post } from "./land-publish";
 
 /** The branches a parked draft's replacement lands from, the only ones that retire the draft's claim branch. */
 const PARK = "quest-park/";
-const CLAIM = "quest/";
+export const CLAIM = "quest/";
 
 /** What the cleanup needs to delete a branch by lease. */
 interface Remote {
 	root: string;
 	read: RemoteRead;
-	token: (workflows: boolean) => Promise<string>;
+	token: PushToken;
 }
 
 /** A landed pull request whose `Supersedes:` lines are still to act on, as the daemon keeps it across passes. */
