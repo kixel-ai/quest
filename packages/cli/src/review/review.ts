@@ -87,7 +87,7 @@ import {
 	unread,
 } from "./types";
 import { digest, sha256 } from "./values";
-import { flaggedUnion, trippedGates } from "./verdict";
+import { flaggedUnion, mergeDecisions, trippedGates } from "./verdict";
 import { detachedReview, reapAbandoned } from "./worktree";
 
 /** What a run reviews and where its state lives, resolved before its engine starts. */
@@ -350,7 +350,6 @@ export async function runReviewEngine(
 		opens.length === 0
 			? remoteReplay
 			: undefined;
-	if (crossHostReplay !== undefined) level = crossHostReplay.level;
 	const replayDecisions = crossHostReplay?.decisions.map(({ path, start, end, title, body, seats }) => ({
 		file: path,
 		line: start === end ? start : null,
@@ -360,8 +359,8 @@ export async function runReviewEngine(
 	}));
 
 	// Every decision the branch flagged, which `--new` keeps too, since only the maintainer's pick settles one.
-	const decided = prior?.decisions ?? replayDecisions ?? [];
-	const tripped = prior?.askFirst ?? crossHostReplay?.askFirst ?? [];
+	const decided = mergeDecisions(prior?.decisions ?? [], replayDecisions ?? []);
+	const tripped = trippedGates([...(prior?.askFirst ?? []), ...(crossHostReplay?.askFirst ?? [])], []);
 	/** The gates the head trips, when each of `rounds` judged them. */
 	const attestedGates = (rounds: readonly Round[]) =>
 		rounds.length > 0 && rounds.every((round) => round.askFirst !== undefined)
@@ -436,28 +435,6 @@ export async function runReviewEngine(
 			...(floorPull !== undefined && { pull: floorPull }),
 		},
 	});
-	if (crossHostReplay !== undefined) {
-		replay = { head: crossHostReplay.head, mergeBase: crossHostReplay.mergeBase };
-		return {
-			rounds: [],
-			tallies,
-			level,
-			skipped: [],
-			branch,
-			head,
-			base,
-			sized,
-			moved: replay,
-			...(pull && { pull }),
-			...(decided.length > 0 && { decisions: decided }),
-			...(crossHostReplay && { askFirst: tripped }),
-			diffDigest,
-			rulesDigest,
-			outcomes: carried,
-			state: state(sessions, tallies, past, carried, prior?.acceptedAt),
-			posts: [],
-		};
-	}
 	// Accepting runs no reviewer: it repeats each reviewer's last round of this diff, whose open findings it accepts.
 	if (options.accept !== undefined) {
 		// Only the last reviewed head can supply a moved acceptance. Never mix seats from different diffs, nor bring back
@@ -662,6 +639,27 @@ export async function runReviewEngine(
 			session: session!,
 			round: { ...session!.last, size: sized.size, sizeFrom: sized.from, usage: [], unchanged: true },
 		}));
+	} else if (crossHostReplay !== undefined) {
+		replay = { head: crossHostReplay.head, mergeBase: crossHostReplay.mergeBase };
+		return {
+			rounds: [],
+			tallies,
+			level: crossHostReplay.level,
+			skipped: [],
+			branch,
+			head,
+			base,
+			sized,
+			moved: replay,
+			...(pull && { pull }),
+			...(decided.length > 0 && { decisions: decided }),
+			...(crossHostReplay && { askFirst: tripped }),
+			diffDigest,
+			rulesDigest,
+			outcomes: carried,
+			state: state(sessions, tallies, past, carried, prior?.acceptedAt),
+			posts: [],
+		};
 	} else {
 		try {
 			done = await runSeats(

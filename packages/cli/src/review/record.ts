@@ -627,17 +627,6 @@ export async function commitReview(
 	const result = attested ? on : { ...on, status: verdict };
 	// An acceptance ran no new reviewer rounds, so if GitHub did not attest it, upload nothing.
 	if (!attested && accepted) return result;
-	// Reposting a session and round replaces its stored row. Keep it on the commit the reviewer actually read.
-	const run = {
-		...reviewRun(root, reviewed, {
-			...at,
-			base: pull.base,
-			mergeBase: moved?.mergeBase ?? mergeBase,
-			...(order !== undefined && { order }),
-		}),
-		...(accepted && { acceptedBy: "maintainer" as const }),
-	};
-	const hold = attested && outcome !== "findings open" && decisions;
 	const recorded: Pick<ReviewedRun, "status" | "decisions"> = attested ? { status: verdict.node } : {};
 	if (reviewed.decisions?.length)
 		recorded.decisions = reviewed.decisions.map(({ file, line, title, body, seats }) => ({
@@ -648,6 +637,34 @@ export async function commitReview(
 			body,
 			seats,
 		}));
+	// Reposting a session and round replaces its stored row. Keep it on the commit the reviewer actually read.
+	const run =
+		reviewed.rounds.length > 0
+			? {
+					...reviewRun(root, reviewed, {
+						...at,
+						base: pull.base,
+						mergeBase: moved?.mergeBase ?? mergeBase,
+						...(order !== undefined && { order }),
+					}),
+					...(accepted && { acceptedBy: "maintainer" as const }),
+				}
+			: {
+					...at,
+					...recorded,
+					head: reviewed.head,
+					...reviewMetadata(root, reviewed, mergeBase, reviewed.head),
+					base: { ref: pull.base, sha: mergeBase },
+					outcome: "passed" as const,
+					rulesVersion: version,
+					level: reviewed.level,
+					...(reviewed.decisions && { decisions: postedDecisions(reviewed.decisions) }),
+					...(reviewed.diffDigest && { diffDigest: reviewed.diffDigest }),
+					...(reviewed.rulesDigest && { rulesDigest: reviewed.rulesDigest }),
+					...(reviewed.askFirst && { askFirst: reviewed.askFirst }),
+					rounds: [],
+				};
+	const hold = attested && outcome !== "findings open" && decisions;
 	const upload: ReviewUpload = {
 		repositoryId: pull.repositoryId,
 		runs: moved
@@ -659,10 +676,6 @@ export async function commitReview(
 						...reviewMetadata(root, reviewed, mergeBase, reviewed.head),
 						base: { ref: pull.base, sha: mergeBase },
 						outcome: accepted ? "findings accepted" : "passed",
-						...(reviewed.decisions && { decisions: postedDecisions(reviewed.decisions) }),
-						...(reviewed.askFirst && { askFirst: reviewed.askFirst }),
-						...(reviewed.diffDigest && { diffDigest: reviewed.diffDigest }),
-						...(reviewed.rulesDigest && { rulesDigest: reviewed.rulesDigest }),
 						...(accepted && { acceptedBy: "maintainer" as const }),
 						rulesVersion: version,
 						rounds: [],
@@ -671,7 +684,7 @@ export async function commitReview(
 							reason: reviewed.accepted ?? "Identical diff from the merge base.",
 						},
 					},
-					...(reviewed.rounds.length > 0 ? [{ ...run, ...recorded }] : []),
+					{ ...run, ...recorded },
 				]
 			: [{ ...run, ...recorded }],
 		outcomes: postedOutcomes(reviewed, at),

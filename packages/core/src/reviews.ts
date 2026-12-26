@@ -206,17 +206,13 @@ const reviewedFields = s.object({
 	unneeded: s.optional(postedModel),
 });
 
-/** A run whose seats reviewed its head: each seat's round (empty only on an older quest's low-tier runs). */
+/** A run whose seats reviewed its head: each seat's round (empty on an older low-tier run or a verified replay). */
 export type ReviewedRun = Infer<typeof reviewedFields>;
 
 const carry = s.object({ from: s.sha, reason: s.text });
 
 const carriedFields = s.object({
 	...runFields.shape,
-	/** Replay metadata carried from a passing run on another host. */
-	diffDigest: s.optional(s.sha256),
-	rulesDigest: s.optional(s.sha256),
-	askFirst: s.optional(s.array(s.enum(ASK_FIRST_GATES))),
 	outcome: s.enum(["passed", "passed with no local reviewer", "findings accepted"]),
 	rounds: s.transform(s.array(s.unknown, { max: 0 }), (): [] => []),
 	carried: carry,
@@ -242,6 +238,8 @@ function checkRun(run: ReviewRun, at: At): void {
 const reviewed = s.refine(reviewedFields, (run, at) => {
 	checkRun(run, at);
 	const { checkpoint: after, outcome, rounds } = run;
+	const replay =
+		outcome === "passed" && rounds.length === 0 && run.diffDigest !== undefined && run.rulesDigest !== undefined;
 	if (after) {
 		if (outcome === "findings accepted" && !run.status) at.fail("needs its acceptance's status", "checkpoint");
 		if (outcome === "passed with no local reviewer") at.fail("is set on a run without reviewers", "checkpoint");
@@ -251,7 +249,7 @@ const reviewed = s.refine(reviewedFields, (run, at) => {
 	}
 	if (run.unneeded && rounds.some((each) => each.seat === "second"))
 		at.fail("is set though the second seat ran", "unneeded");
-	if ((outcome === "passed with no local reviewer") !== rounds.every((each) => each.seat === "shadow"))
+	if (!replay && (outcome === "passed with no local reviewer") !== rounds.every((each) => each.seat === "shadow"))
 		at.fail("must pass with no local reviewer exactly when no gating seat ran");
 });
 
