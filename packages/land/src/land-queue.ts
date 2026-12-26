@@ -1072,6 +1072,10 @@ class Queue {
 		detail = "",
 	): Promise<void> {
 		const active = this.candidate()!;
+		const suspects = new Map(this.data.suspects.map((suspect) => [suspect.number, suspect]));
+		for (const { entry } of active.members)
+			suspects.set(entry.number, { number: entry.number, enabledAt: entry.enabledAt });
+		this.data.suspects = [...suspects.values()];
 		if (active.members.length === 1) {
 			await this.clear(this.branch);
 			this.data[this.slot] = undefined;
@@ -1087,7 +1091,6 @@ class Queue {
 			this.lines.push(`retrying ${numbers(active.members)}`);
 			return this.publish({ ...this.recommit(active), infraRetried: true, lost: undefined }, this.slot);
 		}
-		this.data.suspects = active.members.map(({ entry }) => ({ number: entry.number, enabledAt: entry.enabledAt }));
 		await this.abandon();
 		this.lines.push(`bisecting ${numbers(active.members)}`);
 	}
@@ -1841,7 +1844,10 @@ export async function ownPass(
 	if (active && secondary) {
 		const allMembers = [...active.members, ...secondary.members];
 		if (active.base !== plan.base.sha || secondary.base !== plan.base.sha) {
-			own.data.suspects = allMembers.map(({ entry }) => ({ number: entry.number, enabledAt: entry.enabledAt }));
+			const suspects = new Map(own.data.suspects.map((suspect) => [suspect.number, suspect]));
+			for (const { entry } of allMembers)
+				suspects.set(entry.number, { number: entry.number, enabledAt: entry.enabledAt });
+			own.data.suspects = [...suspects.values()];
 			await own.inSlot("active", () => own.abandon());
 			await own.inSlot("secondary", () => own.abandon());
 			own.lines.push(`rebuilding ${numbers(allMembers)} on ${plan.base.sha}`);
@@ -1870,20 +1876,26 @@ export async function ownPass(
 					own.status(required, secondary, candidateBBranch(base)),
 				]);
 				const primaryWait =
-					primaryStatus.pending.length > 0 ? await pendingSlot("active", active, primaryStatus) : undefined;
+					primaryStatus.failing.length === 0 && primaryStatus.pending.length > 0
+						? await pendingSlot("active", active, primaryStatus)
+						: undefined;
 				const secondaryWait =
-					secondaryStatus.pending.length > 0 ? await pendingSlot("secondary", secondary, secondaryStatus) : undefined;
-				if (
-					primaryWait === "wait" ||
-					secondaryWait === "wait" ||
-					primaryWait === "failed" ||
-					secondaryWait === "failed"
+					secondaryStatus.failing.length === 0 && secondaryStatus.pending.length > 0
+						? await pendingSlot("secondary", secondary, secondaryStatus)
+						: undefined;
+				const primaryFailedStatus = primaryStatus.failing.length > 0;
+				const secondaryFailedStatus = secondaryStatus.failing.length > 0;
+				if (primaryWait === "failed" || secondaryWait === "failed") {
+					// The timed-out half has already been settled by pendingSlot. Re-read the remaining slot next pass.
+					again = true;
+				} else if (
+					(primaryWait === "wait" && !secondaryFailedStatus) ||
+					(secondaryWait === "wait" && !primaryFailedStatus)
 				) {
-					// A lost push, a stalled run, or an ordinary pending check keeps both halves in place.
-					if (primaryWait === "failed" || secondaryWait === "failed") again = true;
+					// A lost push, a stalled run, or an ordinary pending check keeps the unfinished half in place.
 				} else {
-					const primaryFailed = primaryStatus.failing.length > 0 || primaryWait === "failed";
-					const secondaryFailed = secondaryStatus.failing.length > 0 || secondaryWait === "failed";
+					const primaryFailed = primaryFailedStatus;
+					const secondaryFailed = secondaryFailedStatus;
 					const primaryDone = primaryFailed || primaryStatus.pending.length === 0;
 					const secondaryDone = secondaryFailed || secondaryStatus.pending.length === 0;
 					if (primaryFailed && secondaryFailed) {
@@ -1891,9 +1903,6 @@ export async function ownPass(
 							{ slot: "active" as const, candidate: active, status: primaryStatus },
 							{ slot: "secondary" as const, candidate: secondary, status: secondaryStatus },
 						];
-						own.data.suspects = failed
-							.flatMap(({ candidate }) => candidate.members)
-							.map(({ entry }) => ({ number: entry.number, enabledAt: entry.enabledAt }));
 						const jobs = new Map<"active" | "secondary", (FailedJob & { log: string })[]>();
 						for (const { slot, status } of failed)
 							jobs.set(slot, await failingJobs(github, own.name, status.runs, false));
@@ -1932,6 +1941,14 @@ export async function ownPass(
 							await settled(candidates.map(({ slot, candidate }) => own.publish(candidate, slot)));
 						else if (candidates.length === 1) await own.publish(candidates[0]!.candidate, candidates[0]!.slot);
 						else if (split.length > 0) again = true;
+					} else if (primaryFailed !== secondaryFailed && (!primaryDone || !secondaryDone)) {
+						const failedSlot = primaryFailed ? "active" : "secondary";
+						const failedStatus = primaryFailed ? primaryStatus : secondaryStatus;
+						const jobs = await failingJobs(github, own.name, failedStatus.runs, false);
+						await own.inSlot(failedSlot, async () =>
+							own.fail("failed_checks", jobs, `Failing required checks: ${failedStatus.failing.join(", ")}.`),
+						);
+						again = true;
 					} else if (primaryFailed !== secondaryFailed && primaryDone && secondaryDone) {
 						const failedSlot = primaryFailed ? "active" : "secondary";
 						const passingSlot = primaryFailed ? "secondary" : "active";
@@ -1944,12 +1961,7 @@ export async function ownPass(
 						again = true;
 					} else if (!primaryFailed && !secondaryFailed && primaryDone && secondaryDone) {
 						// The two halves passed independently. Land the primary, then rebuild the other half on the new base.
-						const remaining = secondary.members.map(({ entry }) => ({
-							number: entry.number,
-							enabledAt: entry.enabledAt,
-						}));
 						await own.inSlot("secondary", () => own.abandon());
-						own.data.suspects = remaining;
 						await own.land(plan.resolvesThreads);
 						again = true;
 					} else {
@@ -2121,7 +2133,7 @@ export async function ownPass(
 	}
 
 	// After a landing, the next candidate waits for the next pass, which reads the base it moved to.
-	if (!own.data.active && !own.settled) {
+	if (!own.data.active && !own.data.secondary && !own.settled) {
 		const eligible = plan.queue.filter((entry) => !held.has(entry.number) && !own.ended.has(entry.number));
 		own.data.suspects = eligible
 			.filter(suspected)

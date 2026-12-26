@@ -69,5 +69,24 @@ describe("parallel own-queue bisection", () => {
 		expect(queued(context.forge, candidateBranch("main"))).toBeNull();
 		expect(queued(context.forge, candidateBBranch("main"))).toBeNull();
 		expect(pulls.every((pull) => (failures.has(pull.number) ? !pull.closed : pull.closed))).toBe(true);
+		if (failures.has(2) && failures.has(4)) {
+			expect(builds.slice(2)).toContainEqual([2, 3]);
+			expect(builds.slice(2)).toContainEqual([4]);
+		}
+	});
+
+	test("settles a timed-out half without overwriting the passing secondary", async () => {
+		const context = queueSetup({ batch: 4, timeout: 30 });
+		const pulls = picks(context.forge, 4);
+		await enableParallel(context);
+		await context.pass();
+		report(context.forge, "FAILURE", "FAIL gate\n");
+		await context.pass();
+		report(context.forge, null, "", null, candidateBranch("main"));
+		report(context.forge, "SUCCESS", "", "success", candidateBBranch("main"));
+		expect(await context.pass(30)).toEqual(["bisecting 1,2"]);
+		expect(members(context.forge, candidateBBranch("main"))).toEqual([3, 4]);
+		expect(await context.pass(31)).toEqual(["landed 3", "landed 4"]);
+		expect(pulls.slice(2).every((pull) => pull.closed)).toBe(true);
 	});
 });
