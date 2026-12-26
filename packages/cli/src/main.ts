@@ -3,7 +3,15 @@
 import { CommanderError } from "commander";
 import { registerContext, registerGuide, registerHook, registerSkill } from "./commands/agent";
 import { argumentBoundary } from "./commands/arguments";
-import { registerCache, registerChanged, registerCi, registerFmt, registerGate, registerTest } from "./commands/ci";
+import {
+	registerAdmit,
+	registerCache,
+	registerChanged,
+	registerCi,
+	registerFmt,
+	registerGate,
+	registerTest,
+} from "./commands/ci";
 import { type Cli, createCli, HELP_COMMAND, type Output } from "./commands/cli";
 import { registerInit, registerSetup, registerUninstall, registerUpgrade } from "./commands/install";
 import {
@@ -56,7 +64,7 @@ const GROUPS: Record<string, ((cli: Cli) => void)[]> = {
 		registerPr,
 		registerModels,
 	],
-	"CI & gate:": [registerGate, registerTest, registerChanged, registerFmt],
+	"CI & gate:": [registerAdmit, registerGate, registerTest, registerChanged, registerFmt],
 	"Reference:": [registerGuide, registerContext, registerSkill, registerSchema],
 	"Telemetry & plumbing:": [
 		registerQuery,
@@ -87,9 +95,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	// Fresh clones and worktrees get the merge driver from whichever command runs first.
 	program.hook("preAction", (_program, action) => {
+		let command = action;
+		while (command.parent && command.parent !== program) command = command.parent;
 		// `setup` and `hook` act on the user's settings, and every session waits on `hook`.
-		if (action.parent !== program || !["init", "uninstall", "setup", "hook", "upgrade"].includes(action.name()))
-			heal(root());
+		if (!["init", "uninstall", "setup", "hook", "upgrade"].includes(command.name())) heal(root());
 	});
 
 	try {

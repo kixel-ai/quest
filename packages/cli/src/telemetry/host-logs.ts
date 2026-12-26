@@ -1,4 +1,4 @@
-// Uploading an opted-in host's gate runs and agent admission waits, which `quest gate` and `quest gate admit` log under
+// Uploading an opted-in host's gate runs and agent admission waits, which `quest gate` and `quest admit` log under
 // `$XDG_STATE_HOME/quest/host-runs/`, to the ingest server's `POST /ingest/host-metrics`. Each `quest records flush`
 // queues what was logged since and posts the queue, which keeps through an outage until a week old.
 import { createHash } from "node:crypto";

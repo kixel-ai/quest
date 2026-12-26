@@ -84,7 +84,7 @@ worktree delegation (`delegate_task` with `isolation: "worktree"`, or
 `environmentId` for a remote host).
 
 Open each delegated start or iterate brief with the `routeCommand` emitted by
-`quest next --json` or `quest gate admit --rank`, and a review brief with a line
+`quest next --json` or `quest admit --rank`, and a review brief with a line
 `quest models <size> --route` prints plus `--role reviewing`:
 
 ```sh
@@ -127,7 +127,7 @@ alone included (`--role coordinating --harness agy`).
 Keep the literal `quest records route` prefix in Codex briefs. Codex must trust
 the Quest hooks and support rewriting Bash input with `PreToolUse`, verified
 with Codex 0.172.0. Its hook saves the routing outside the shell sandbox.
-A Codex call the hook did not rewrite fails. `quest setup --status` names why:
+A Codex call the hook did not rewrite fails. `quest setup status` names why:
 Quest's hooks missing or drifted from `hooks.json`, untrusted or modified since
 trusted (re-trust them with `/hooks`), or trust Codex could not report.
 In Claude Code, Quest's hook supplies the child ID to the command. Brief a

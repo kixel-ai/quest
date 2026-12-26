@@ -1,4 +1,4 @@
-// Which reviewers a host can run, as `quest gate admit --probe` reads it.
+// Which reviewers a host can run, as `quest admit --probe` reads it.
 
 import { afterEach, expect } from "bun:test";
 import { dirname, join } from "node:path";

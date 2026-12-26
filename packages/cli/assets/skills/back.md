@@ -11,4 +11,4 @@ The user is back. End `/quest-afk` on every host and return to interactive promp
    - Kept: `quest pr decide <pr> --settle-afk --index <n> --by maintainer` (omit `--index` to list them; no `--comment`, which would hold the head). Once all are settled, queue it with `/quest-merge`, asking the pick prompt if it still needs a pick.
    - Changed on an open PR: the same with `--text <pick> --comment`, then dispatch `/quest-iterate` (a picked acceptance runs `quest review accept --reason <text> --user-asked`). Changed after merging: open a follow-up or revert PR.
 3. **Settle the rest**: held ready PRs, review locks and flagged decisions, untrusted and release picks, queued closes, then `Maintainer (action):` and `Maintainer (PC):` waits.
-4. **Resume** the loop, or if there is none, wait on the PRs this pass queued with `quest wait --land <pr...>` before summarizing.
+4. **Resume** the loop, or if there is none, wait on the PRs this pass queued with `quest wait land <pr...>` before summarizing.

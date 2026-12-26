@@ -478,7 +478,7 @@ line, and link it from the original. Leave the contributor's branch untouched.
 It takes no `--branch`. `quest review accept <pr>` verifies the PR
 and uses its saved rounds without creating a worktree.
 
-[`quest gate admit --probe`](gate.md) says whether each reviewing CLI can run on a host, with no model call.
+[`quest admit --probe`](gate.md) says whether each reviewing CLI can run on a host, with no model call.
 
 ## Audit a commit range
 

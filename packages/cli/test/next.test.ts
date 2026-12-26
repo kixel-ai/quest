@@ -1023,7 +1023,7 @@ function fleetOf(probes: ProbedHost[], body = "", size: Size = "S") {
 	};
 }
 
-test("gate admit --rank ranks probes for one dispatch as next --hosts does, and refuses what it cannot read", () => {
+test("admit --rank ranks probes for one dispatch as next --hosts does, and refuses what it cannot read", () => {
 	const [listed] = starts(tree({ "a.md": "" }, "M"));
 	const probes = [probed("loaded", { load: 20 }), probed("idle"), probed("mac", { os: "macos" })];
 	const work = {

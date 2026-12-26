@@ -83,7 +83,7 @@ export function registerRecords(cli: Cli): void {
 			if (harness === "codex") {
 				// Quest's trusted Codex hook rewrites this call, so reaching here means Codex skipped or never ran it.
 				throw new InputError(
-					"Quest's Codex PreToolUse hook did not intercept this routing call; check it with `quest setup --status` " +
+					"Quest's Codex PreToolUse hook did not intercept this routing call; check it with `quest setup status` " +
 						"and trust it with /hooks in Codex, then run the command alone in its own Bash call with literal arguments",
 				);
 			}

@@ -31,7 +31,7 @@ export function registerSchema(cli: Cli): void {
 				"Exits 0 when done and 2 for a command that prints no JSON.",
 		)
 		.argument("[command...]", "Command whose output to describe, such as unblocked, pr view, or gate status")
-		// A listed command may hold its own flag, as `gate admit --probe` does.
+		// A listed command may hold its own flag, as `admit --probe` does.
 		.allowUnknownOption()
 		.action((words: string[]) => {
 			const all = new Map([...jsonOptions(program), ...outputs]).set("error", errorOutput);

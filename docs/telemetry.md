@@ -59,9 +59,9 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   implementing on a `quest/` branch, coordinating when its sub-agents have PRs,
   and interactive elsewhere.
 - `waits` holds each wait a tool timed: `gate-queue` and `gate-run` for an
-  outermost `quest gate`, `pull` for `quest wait` with the first activity it
-  printed as `until` (null on timeout), `merge-queue` for `quest wait --land`
-  and any `quest wait` that ended on `merged`, `removed_from_merge_queue`,
+  outermost `quest gate`, `pull` for `quest wait pr` with the first activity it
+  printed as `until` (null on timeout), `merge-queue` for `quest wait land`
+  and any `quest wait pr` that ended on `merged`, `removed_from_merge_queue`,
   `auto_merge_disabled`, or `auto-merge:moved`. A `person` wait, on an answer to
   a blocking question, appears only in records from an older `quest`.
   `quest gate` and `quest wait` log theirs under

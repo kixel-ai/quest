@@ -168,7 +168,7 @@ pressure to ease (`load`). With host metrics enabled, the gate also uploads the 
 
 ## Admit agents
 
-`quest gate admit --probe` prints a read-only JSON snapshot without reserving a
+`quest admit --probe` prints a read-only JSON snapshot without reserving a
 slot or waiting. It reports `os`, `arch`, `nix` (on PATH outside Windows),
 `pending` agents and `memory` in bytes (`total` usable, `available`, per-agent
 `need`, and `headroom`, which is `available` minus what pending agents still
@@ -203,7 +203,7 @@ accepts Codex and Claude tasks. External host tooling writes
 Missing, unreadable, malformed, stale (`updatedAt` older than 30 minutes), or
 expired (`resetsAt` in the past) snapshots are treated as unknown and omitted.
 
-`quest gate admit --rank <file>`, or `-` for stdin, ranks probes you gathered as
+`quest admit --rank <file>`, or `-` for stdin, ranks probes you gathered as
 [`quest next --hosts`](pull-requests.md#choose-a-host) does, for a dispatch that
 command did not list. It reads this JSON and prints that `fleet`:
 
@@ -219,12 +219,12 @@ command did not list. It reads this JSON and prints that `fleet`:
 `quest unblocked --json` prints it, and `action` is `dispatch_start` or
 `dispatch_iterate`. Only `hosts`, `arm`, and `cohort` may be left out.
 
-Before dispatch, run `quest gate admit --try` on the target host. On busy
-(exit 3), leave one `quest gate admit` waiting in the background there while
+Before dispatch, run `quest admit --try` on the target host. On busy
+(exit 3), leave one `quest admit` waiting in the background there while
 other work continues. Each success admits one dispatch, which stays `pending` for
 five minutes, about as long as an agent takes to start its first build, and
 reserves one command's memory that shrinks linearly to nothing over them.
 Admission waits for the CPUs not to be saturated, a free gate slot, and one
 command's memory on top of those reservations; on macOS, with no agent pending,
 it skips the memory check. Running agents continue and their builds queue independently. Use
-`quest gate -- admit` to run an executable named `admit`, and likewise `status`.
+`quest gate -- status` to run an executable named `status`.

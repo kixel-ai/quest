@@ -4,30 +4,28 @@ The commands that wait on, read, plan, own, and land pull requests on GitHub.
 
 ## Wait for pull request activity
 
-`quest wait` blocks until a GitHub PR has a review, comment, review-thread
+`quest wait pr` blocks until a GitHub PR has a review, comment, review-thread
 reply, reaction to the PR or one of its reviews, push, merge, close, removal
 from the merge queue, disabled auto-merge or auto-merge left on a moved head, or
 required CI result:
 
 ```sh
-quest wait 101
-quest wait https://github.com/kixel-ai/quest/pull/101 --since 2026-10-07T12:00:00Z --timeout 1800
-quest wait 101 --since abcdef0123456789abcdef0123456789abcdef01
-quest wait --land 101 102
-quest wait --decisions
+quest wait pr 101
+quest wait pr https://github.com/kixel-ai/quest/pull/101 --since 2026-10-07T12:00:00Z --timeout 30m
+quest wait pr 101 --since abcdef0123456789abcdef0123456789abcdef01
+quest wait land 101 102
+quest wait decisions
 ```
 
-Pass `--land` to watch one or more queued or auto-merging PRs in batched GraphQL
+`quest wait land` watches one or more queued or auto-merging PRs in batched GraphQL
 queries (every 2 minutes) until any PR merges, closes, leaves both the merge
 queue and auto-merge (`unqueued`), keeps auto-merge on a moved head
 (`auto-merge:moved`, naming the head it was enabled on), or — for an unpinned
 auto-merge PR not yet in the merge queue — hits a merge conflict
-(`merge_conflict`) or failing required check (`checks:failed`); `--land` prints
-one line per settled or stopped PR without a resume cursor (nothing on timeout)
-and cannot be combined with `--since`.
+(`merge_conflict`) or failing required check (`checks:failed`). It prints
+one line per settled or stopped PR without a resume cursor, and nothing on timeout.
 
-Pass `--decisions` (with no PRs, `--land`, or `--since`) to hold open without
-GitHub access until stopped (`SIGINT`, `SIGTERM`, or `SIGHUP`, exiting 0) or
+`quest wait decisions` holds open without GitHub access until stopped (`SIGINT`, `SIGTERM`, or `SIGHUP`, exiting 0) or
 `--timeout` elapses (exiting 3), so a coordinator loop can mark it via
 `t3_background_wait` (`needsUserAction: true`) while holding maintainer
 decisions. It is excluded from Claude Code `Stop` hooks' running-wait checks and
@@ -125,11 +123,11 @@ following a new page when the current one fills, plus one GraphQL query each
 for reactions and checks. It reads the base branch's required checks once per
 call. It honors GitHub's rate-limit headers, retries a 5xx or a dropped
 connection a few times, and fails loudly on invalid responses.
-There is no deadline unless `--timeout <seconds>` is supplied. Activity exits 0,
+There is no deadline unless `--timeout <duration>` is supplied, such as `90s`, `10m`, or `2h`; a bare number is seconds. Activity exits 0,
 timeout exits 3, invalid arguments exit 2, and other failures exit 1; interrupt
 with Ctrl-C to stop waiting. On timeout, an activity wait prints a resume point
 as its only line: a cursor, or the given `--since` (else the head SHA) if setup
-had not finished (`--land` prints nothing on timeout). Retry with it, not the
+had not finished. Retry with that resume point instead of the
 original command, so activity that landed during the first wait is still
 reported. The wait polls once more 30 seconds before the timeout.
 
@@ -525,7 +523,7 @@ included, to keep work off it. Quest ships no host list and keeps none.
 quest next --hosts local,builder,mac --json
 ```
 
-It runs `quest gate admit --probe` on them all at once, over non-pty SSH, giving
+It runs `quest admit --probe` on them all at once, over non-pty SSH, giving
 each 30 seconds, and adds a `fleet` to every `dispatch_*` action:
 
 ```json
@@ -561,7 +559,7 @@ or is excluded from a quest with `## Hosts`, since its platform is unknown. It
 changes no exit code. Over SSH, a login that macOS keeps in a locked keychain, and
 Codex's Windows sandbox, look broken when they may work in the worker's own
 session, so neither excludes a remote host. `ready` is a snapshot: still run
-`quest gate admit --try` on the host before dispatching.
+`quest admit --try` on the host before dispatching.
 
 ### Come back from afk
 

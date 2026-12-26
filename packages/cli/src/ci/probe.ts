@@ -7,7 +7,7 @@ import { providerQuotaMap } from "../telemetry/provider-quota";
 import { probe, processAdmission } from "./admission";
 import { nativeOs } from "./test";
 
-/** What `quest gate admit --probe` and `quest gate status` print. */
+/** What `quest admit --probe` and `quest gate status` print. */
 export const hostProbeOutput = s.object({
 	os: s.enum(HOST),
 	/** `x86_64`, `aarch64`, or Node's name for another. */
