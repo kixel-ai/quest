@@ -3,9 +3,13 @@ import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 import { unstable_readConfig } from "wrangler";
 
-const { d1_databases, durable_objects, r2_buckets, routes, triggers } = unstable_readConfig({
+const { d1_databases, durable_objects, r2_buckets, ratelimits, routes, triggers } = unstable_readConfig({
 	config: "wrangler.jsonc",
 });
+const quota = ratelimits.find(({ name }) => name === "ANONYMOUS_LOOKUPS")?.simple;
+if (quota?.limit !== 60 || quota.period !== 60) {
+	throw new Error("Anonymous task lookups and their events must be limited to 60 per minute");
+}
 if (
 	d1_databases.length ||
 	durable_objects.bindings.length ||
