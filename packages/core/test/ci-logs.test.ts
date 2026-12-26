@@ -23,7 +23,14 @@ test.each([
 	"secret = PRIVATE",
 	"CF_API_TOKEN = PRIVATE",
 	"password: 'space PRIVATE'",
+	"PASSWORD='first\nPRIVATE\nlast'",
+	'token="first\nPRIVATE\nlast"',
+	"token: b'first\nPRIVATE'",
 	"Authorization: custom PRIVATE",
+	'Rejected bearer "PRIVATE"',
+	"Set-Cookie: theme=dark, session=PRIVATE",
+	'Cookie: prefs={"dark":true}; session=PRIVATE',
+	'Authorization: Digest username="u", response="PRIVATE"',
 	'{"access_token": "PRIVATE"}',
 	"Cookie: a=one; b=PRIVATE",
 	"GITHUB_TOKEN=PRIVATE",
@@ -47,6 +54,8 @@ test.each([
 	"tokens: { github: 'PRIVATE' }",
 	'"tokens": [\n  "one",\n  "PRIVATE"\n]',
 	'"tokens":\n  ["PRIVATE"]',
+	"api_keys:\n- PRIVATE",
+	'[\n  "--token",\n  "PRIVATE"\n]',
 	'moq_token_cli: auth.tokens=[\n  {"nested": ["escaped \\" ]", "PRIVATE"]}\n]',
 	"token=[prefix]PRIVATE",
 	"token=PRIVATE_SECRET==",
@@ -113,6 +122,8 @@ test("leaves repeated token prefixes in plain output and masks an incomplete key
 	const prefixes = "eyJ".repeat(65536);
 	expect(redactCiText(prefixes, false)).toBe(prefixes);
 	expect(redactCiText("tokens: [\n  'PRIVATE'", false)).toBe("tokens: [redacted]");
+	expect(redactCiText("tokens: [\nPRIVATE\nerror: connection refused", false)).toBe("tokens: [redacted]");
+	expect(redactCiText("moq_token_cli: tokens: [\nINFO PRIVATE", false)).toBe("moq_token_cli: [redacted]");
 	expect(redactCiText("-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nmaterial", false)).toBe("[private key]");
 });
 test.each([
