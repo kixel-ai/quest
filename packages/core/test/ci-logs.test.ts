@@ -28,6 +28,21 @@ test.each([
 	"Cookie: a=one; b=PRIVATE",
 	"GITHUB_TOKEN=PRIVATE",
 	"AWS_SECRET_ACCESS_KEY='PRIVATE SECRET'",
+	'{"accessKeyId":"ASIAABCDEFGHIJKLMNOP","secretAccessKey":"PRIVATE","sessionToken":"PRIVATE"}',
+	'{"SecretAccessKey":"PRIVATE","apiKey":"PRIVATE","privateKey":"PRIVATE"}',
+	"SECRET_KEY_BASE=PRIVATE",
+	"API_KEY_PROD=PRIVATE",
+	"passwd=PRIVATE pwd=PRIVATE passphrase=PRIVATE",
+	'api_key: Some("space PRIVATE")',
+	'TOKEN := "PRIVATE"',
+	'token => "PRIVATE"',
+	'token == "PRIVATE"',
+	'{"tokens": ["one", "PRIVATE"]}',
+	'"curl" "--token" "PRIVATE"',
+	'["--api-key","PRIVATE"]',
+	"https://store.example/object?X-Amz-Expires=300&X-Amz-Signature=PRIVATE",
+	"https://store.example/object?X-Amz-Credential=PRIVATE%2Fauto%2Fs3&X-Amz-Signature=PRIVATE",
+	"eyJabc.abc.PRIVATE",
 	"BWS_ACCESS_TOKEN=PRIVATE",
 	"CLOUDFLARE_API_TOKEN=PRIVATE",
 	"ghp_PRIVATE",
@@ -51,6 +66,7 @@ test.each([
 	"cmd --api-key 'PRIVATE SECRET'",
 	"C:\\Users\\PRIVATE",
 	"-----BEGIN PRIVATE KEY-----\nPRIVATE\n-----END PRIVATE KEY-----",
+	"-----BEGIN PGP PRIVATE KEY BLOCK-----\nPRIVATE\n-----END PGP PRIVATE KEY BLOCK-----",
 ])("redacts %s before upload and Check Run formatting", (value) => {
 	const log = { ...run, tasks: [{ ...task, name: "<test> ghp_PRIVATE", output: `${value}\n</pre> @someone` }] };
 	const { url, body } = ciLogUpload(log, "pub_123");
@@ -61,6 +77,16 @@ test.each([
 	expect(check.output.text).toContain("&lt;/pre&gt;");
 	expect(JSON.stringify(check)).not.toContain("PRIVATE");
 	expect(check.output.text).not.toContain("@someone");
+});
+test("masks the signing key even when its name includes the bucket and owner", () => {
+	expect(redactCiText("NIX_SIGNING_KEY_PRIVATE_KIXEL_AI=name:example", false)).toBe(
+		"NIX_SIGNING_KEY_PRIVATE_KIXEL_AI=[redacted]",
+	);
+});
+test("leaves repeated token prefixes in plain output and masks an incomplete key through the end of the task", () => {
+	const prefixes = "eyJ".repeat(65536);
+	expect(redactCiText(prefixes, false)).toBe(prefixes);
+	expect(redactCiText("-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nmaterial", false)).toBe("[private key]");
 });
 test.each([
 	["SyntaxError: Unexpected token '}'", "SyntaxError: Unexpected token '}'"],

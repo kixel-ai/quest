@@ -42,7 +42,12 @@ async function put(id: string, records: unknown[], headers: HeadersInit = writer
 }
 
 test("anonymous readers get escaped collapsible HTML and raw text from immutable public R2", async () => {
-	const records = [...ciLogRecords(log), "Authorization: Bearer PRIVATE"];
+	const records = [
+		...ciLogRecords(log),
+		"Authorization: Bearer PRIVATE",
+		'{"secretAccessKey":"PRIVATE"}',
+		"https://store.example/object?X-Amz-Signature=PRIVATE",
+	];
 	for (const headers of [{}, auth("moq-reader"), auth("runner")])
 		expect((await put("pub_test", records, headers)).status).toBe(401);
 	expect((await put("pub_test", records)).status).toBe(201);
@@ -75,6 +80,26 @@ test("colors basic foregrounds through bold and ignores extended color operands"
 	expect(await (await route("pub_color")).text()).toContain(
 		'<span style="color:#ff9195">bold</span> extended <span style="color:#81deb6">bright</span> plain</pre>',
 	);
+});
+
+test("a color split at the record boundary survives until the next task and leaves no raw fragments", async () => {
+	const prefix = "x".repeat(65535);
+	const red = "r".repeat(65536);
+	const tasks = [
+		{ ...task, output: `${prefix}\x1b[31m${red}` },
+		{ ...task, output: "plain" },
+	];
+	expect((await put("pub_split", [...ciLogRecords({ ...log, tasks })])).status).toBe(201);
+	const html = await (await route("pub_split")).text();
+	expect(html).toContain(`${prefix}<span style="color:#ff9195">${red}</span></pre>`);
+	expect(html).toContain("<pre>plain</pre>");
+	expect(await (await route("pub_split?raw=1")).text()).toContain(prefix + red);
+});
+
+test("a style longer than one record cannot displace the task output", () => {
+	const output = `before\x1b[${"0;".repeat(65536)}mend`;
+	const records = [...ciLogRecords({ ...log, tasks: [{ ...task, output }] })];
+	expect(records.slice(2).join("")).toBe("beforeend");
 });
 
 test("private reads verify Access signatures or the exact owner and conceal missing IDs", async () => {

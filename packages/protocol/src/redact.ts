@@ -30,20 +30,22 @@ export function redactPaths(text: string): string {
 
 export const SGR = /\x1b\[([0-9;]*)m/g;
 
-/** A credential's value, quoted, quoted within a JSON string, or bare. */
-const VALUE = String.raw`(?:\\"(?:(?!\\")[^\n])*|"(?:[^"\\\n]|\\.)*"?|'[^'\n]*'?|[^\s"']+)`;
-const FIELD = "(?:token|password|secret|[_-]key|access[_-]?signature)s?";
-// Anchor field matches at word boundaries. Scanning a long identifier from every suffix is quadratic.
-const ASSIGNED = new RegExp(String.raw`\b(\w*${FIELD}(?:\\?["'])?[ \t]*[:=][ \t]*)${VALUE}`, "gi");
+/** Match quoted values, escaped JSON, debug wrappers and bare values. Mask a token list through end of line. */
+const VALUE = String.raw`(?:Some\([ \t]*)?(?:\[(?=[ \t]*["'])[^\n]*|\\"(?:(?!\\")[^\n])*|"(?:[^"\\\n]|\\.)*"?|'[^'\n]*'?|[^\s"']+)`;
+// Scan each hyphenated identifier once for a sensitive name, including scoped suffixes like SIGNING_KEY_PRIVATE.
+// A separate lookahead keeps repeated keywords in a long identifier from rescanning all possible suffixes.
+const FIELD = String.raw`(?=[\w-]*(?:token|password|passwd|pwd|passphrase|secret|[_-]key|(?:api|access|private|signing)key|access[_-]?signature|x-amz-(?:credential|signature))s?(?:[_-]|(?![\w-])))[\w-]+`;
+const ASSIGNED = new RegExp(String.raw`((?<![\w-])${FIELD}(?:\\?["'])?[ \t]*(?::=|=>|==|[:=])[ \t]*)${VALUE}`, "gi");
 // Only a flag's value may follow a bare space: prose such as "unexpected token '}'" explains a failure.
-const FLAG = new RegExp(String.raw`((?<!\S)--?(?:\w+-)*\w*${FIELD}[ \t]+)${VALUE}`, "gi");
+const FLAG = new RegExp(String.raw`((?<![\w-])--?${FIELD}(?:\\?["'][ \t]*,[ \t]*|(?:\\?["'])?[ \t]+))${VALUE}`, "gi");
 
 function redactCredentials(text: string): string {
 	return (
 		text
-			// First, since a field's value would swallow only the key's opening line.
+			// First, since a field's value would swallow only the key's opening line. A truncated
+			// private key has no reliable end marker, so withhold the rest of that task.
 			.replace(
-				/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|$)/g,
+				/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|$)/g,
 				"[private key]",
 			)
 			.replace(/\b((?:bearer|basic)[ \t]+)\S+/gi, "$1[redacted]")
@@ -72,7 +74,7 @@ export function redactCiText(input: string, color: boolean): string {
 			redactCredentials(plain)
 				.replace(/(:\/\/)[^\s/@]+@/g, "$1")
 				.replace(
-					/(?:AKIA|ASIA)[0-9A-Z]{16}|(?:bws_|cfat_|cfut_|cf_)[\w-]+(?:[=:][^\s]+)?|0\.[\da-f-]{36}\.[\w-]+:[\w+/=-]+|eyJ[\w-]+\.[\w-]+\.[\w-]+/gi,
+					/(?:AKIA|ASIA)[0-9A-Z]{16}|(?:bws_|cfat_|cfut_|cf_)[\w-]+(?:[=:][^\s]+)?|0\.[\da-f-]{36}\.[\w-]+:[\w+/=-]+|(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+/gi,
 					"[redacted]",
 				),
 		),

@@ -62,7 +62,20 @@ export function* ciLogRecords({ tasks, ...meta }: CiLog) {
 		const text = redactCiText(output, true);
 		for (let i = 0; i < text.length; ) {
 			let end = Math.min(i + CHUNK, text.length);
-			if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
+			if (end < text.length) {
+				if (/[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
+				// Only complete SGR escapes survive redaction. Keep each intact for the Worker's second pass.
+				const part = text.slice(i, end);
+				const escapeAt = part.lastIndexOf("\x1b");
+				if (escapeAt >= 0 && !part.includes("m", escapeAt)) {
+					// Drop only the style instruction if it cannot fit even in an empty record.
+					if (escapeAt === 0) {
+						i = text.indexOf("m", end) + 1;
+						continue;
+					}
+					end = i + escapeAt;
+				}
+			}
 			yield text.slice(i, end);
 			i = end;
 		}

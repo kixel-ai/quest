@@ -20,20 +20,6 @@ function foreground(params: string) {
 	return found;
 }
 
-// Only ANSI foreground colors. Close every span within its own record, even without a reset.
-function highlight(text: string) {
-	let open = false;
-	const html = escapeHtml(text).replace(SGR, (_, params: string) => {
-		const code = foreground(params);
-		if (code === undefined) return "";
-		const color = colors[code >= 90 ? code - 90 : code - 30];
-		const close = open ? "</span>" : "";
-		open = !!color;
-		return close + (color ? `<span style="color:${color}">` : "");
-	});
-	return html + (open ? "</span>" : "");
-}
-
 const style = `
 :root{color-scheme:dark;background:#0c1018;color:#e8edf6;font:15px/1.55 system-ui}
 body{max-width:76rem;margin:clamp(1rem,5vw,4rem) auto;padding:0 4vw}
@@ -53,14 +39,31 @@ export async function* viewer(header: CiLogHeader, rows: AsyncIterable<CiLogTask
 		: `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${repo} · CI logs</title><style>${style}</style><header>QUEST / CI LOGS<a href="?raw=1">Plain text ↗</a></header>
 <h1>${repo}</h1><p>${header.visibility} · <time>${header.createdAt}</time></p>`;
-	const close = raw ? "\n" : "</pre></details>";
+	// A foreground can span output records, but never a task boundary.
+	let open = false;
+	function closeColor() {
+		if (!open) return "";
+		open = false;
+		return "</span>";
+	}
+	function highlight(text: string) {
+		return escapeHtml(text).replace(SGR, (_, params: string) => {
+			const code = foreground(params);
+			if (code === undefined) return "";
+			const color = colors[code >= 90 ? code - 90 : code - 30];
+			const close = closeColor();
+			open = !!color;
+			return close + (color ? `<span style="color:${color}">` : "");
+		});
+	}
+	const close = () => (raw ? "\n" : `${closeColor()}</pre></details>`);
 	let started = false;
 	for await (const row of rows) {
 		if (typeof row === "string") {
 			yield raw ? row.replace(SGR, "") : highlight(row);
 			continue;
 		}
-		if (started) yield close;
+		if (started) yield close();
 		started = true;
 		const label = [row.name, row.unit, row.platform].filter(Boolean).join(" · ");
 		const status = `${row.status} · exit ${row.exitCode ?? "—"}`;
@@ -69,5 +72,5 @@ export async function* viewer(header: CiLogHeader, rows: AsyncIterable<CiLogTask
 			? `\n=== ${label} · ${status} · ${interval} ===\n`
 			: `<details${row.status === "failure" ? " open" : ""}><summary><strong>${escapeHtml(label)}</strong><b class="${row.status}">${status}</b><small>${interval}</small></summary><pre>`;
 	}
-	yield close + (raw ? "" : "</html>");
+	yield close() + (raw ? "" : "</html>");
 }
