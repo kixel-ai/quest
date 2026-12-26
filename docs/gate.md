@@ -178,7 +178,10 @@ are taken to use, `runningCpu` and `queuedCpu` (4 each), the `budget` those are
 held to, `backlog` (no slot is free), and `pressure`: Linux's stall percentages
 `avg10` and `avg60`, macOS's load averages per CPU `load1` and `load5`, or null
 where neither exists. A busy probe still exits zero with `ready: false` and
-`reason` of `memory`, `load` (the CPUs are saturated), or `queue` (null when
+`reason` of `memory`, `load` (the CPUs are saturated over a minute: on Linux,
+both `avg10` and `avg60` at least 15%, ignoring brief 10-second spikes since an
+admitted agent does not build immediately; on macOS, `load1` at least 2 or both
+`load1` and `load5` at least 1.5), or `queue` (null when
 ready). `quest gate status` prints the same snapshot, whose fields
 `quest schema gate status` prints.
 

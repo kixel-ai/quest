@@ -114,7 +114,9 @@ test("a full set of gate slots pauses admission until one frees", async () => {
 
 test.each<Pressure>([
 	{ avg10: 50.5, avg60: 30 },
+	{ avg10: 15, avg60: 15 },
 	{ load1: 2.91, load5: 1.8 },
+	{ load1: 2.0, load5: 0.5 },
 ])("saturated CPUs pause admission with slots free, and the probe reports %o", async (cpu) => {
 	const { state, deps, notices, atOnce, gated } = host();
 	state.cpu = cpu;
@@ -134,6 +136,13 @@ test.each<Pressure>([
 	expect(await admit(deps, signal)).toBe(true);
 	expect(notices).toEqual(["busy (load)", "waiting for CPU pressure to ease before starting an agent"]);
 	expect(waits).toEqual(["load"]);
+});
+
+test("a transient 10-second Linux PSI spike without sustained avg60 still admits an agent", async () => {
+	const { state, deps, atOnce } = host();
+	state.cpu = { avg10: 55, avg60: 8.5 };
+	expect(probe(deps)).toMatchObject({ cpu: { pressure: state.cpu, backlog: false }, ready: true, reason: null });
+	expect(await atOnce()).toBe(true);
 });
 
 test("try admission refuses without logging a wait or claiming room, naming memory first", async () => {

@@ -272,6 +272,19 @@ export function saturated(pressure: Pressure | null): boolean {
 	return short >= spike || (short >= sustained && long >= sustained);
 }
 
+/**
+ * Whether the host's CPUs are saturated over a minute, for admitting a new agent that will not run its first build
+ * immediately. On Linux, ignores a brief 10-second PSI spike (`avg10 >= 40%`) while `avg60` stays below 15%, avoiding
+ * false busy readings on high-core hosts during short parallel test bursts. On macOS, `load1` already spans a minute.
+ */
+export function sustainedSaturated(pressure: Pressure | null): boolean {
+	if (pressure === null) return false;
+	const { short, long, sustained, spike } = levels(pressure);
+	return "avg10" in pressure
+		? short >= sustained && long >= sustained
+		: short >= spike || (short >= sustained && long >= sustained);
+}
+
 const levels = (pressure: Pressure) =>
 	"avg10" in pressure
 		? { short: pressure.avg10, long: pressure.avg60, sustained: 15, spike: 40 }
