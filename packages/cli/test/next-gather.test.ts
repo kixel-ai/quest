@@ -7,12 +7,10 @@ import * as files from "@kixel-ai/quest-github/files";
 import * as trust from "@kixel-ai/quest-github/review-trust";
 import * as status from "@kixel-ai/quest-github/status";
 import type { ClaimDependencies, Upstream } from "../src/pr/claims";
-import { logCompaction, saveLoop } from "../src/pr/loop";
-import { gather, rotation } from "../src/pr/next/gather";
+import { gather } from "../src/pr/next/gather";
 import { nextLine } from "../src/pr/next/render";
-import { cacheRunawaySessions } from "../src/telemetry/health";
 import type { PrStateDependencies, PullState as RecordedPull } from "../src/telemetry/pr-state";
-import { initRepository, TODAY, Tree, tempDir } from "./fixture";
+import { TODAY, Tree, tempDir } from "./fixture";
 import {
 	AT,
 	check,
@@ -71,45 +69,6 @@ test("without the base's quests, as when they are invalid, PRs still get their a
 		["dispatch_iterate", null],
 	]);
 	expect(found[0]!.judge.map(({ gate }) => gate)).toContain("untracked_feature");
-});
-
-test("a compacted or runaway session is asked to rotate ahead of every other action, and no other session is", () => {
-	const env = { XDG_STATE_HOME: tempDir(), CLAUDE_CODE_SESSION_ID: "s1" };
-	const root = initRepository();
-	expect(rotation(env, root)).toEqual([]);
-	logCompaction(env, { harness: "claude", session: "s1" });
-	logCompaction(env, { harness: "claude", session: "s1" });
-	cacheRunawaySessions(env, { count: 1, sessions: [{ harness: "claude", session: "s1" }] });
-	for (const other of [
-		{ CLAUDE_CODE_SESSION_ID: "s2" },
-		{ CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "s1" },
-		{ CLAUDE_CODE_SESSION_ID: "" },
-	])
-		expect(rotation({ ...env, ...other }, root)).toEqual([]);
-	const found = plan(facts({ pulls: [pull()], rotation: rotation(env, root) }));
-	expect(found.map(({ action }) => action)).toEqual(["rotate", "merge_candidate"]);
-	expect(found[0]).toMatchObject({
-		pr: null,
-		quest: null,
-		reasons: [{ code: "compacted", detail: "2" }, { code: "runaway" }],
-	});
-	expect(nextLine(found[0]!)).toBe("rotate\t-\tcompacted (2), runaway\t-");
-});
-
-test("a coordinator rotates after 60 minutes or 25 rounds of the loop it owns", async () => {
-	const root = initRepository();
-	const env = { XDG_STATE_HOME: tempDir(), CLAUDE_CODE_SESSION_ID: "s1" };
-	const loop = { command: "/quest-run", delegates: [], decisions: [], picks: [], afk: null, retries: {} };
-	const owner = { harness: "claude", session: "s1", pid: null };
-	const minute = 60_000;
-	await saveLoop(root, owner, loop, { now: 0 });
-	expect(rotation(env, root, 60 * minute - 1)).toEqual([]);
-	expect(rotation(env, root, 60 * minute)).toEqual([{ code: "loop_budget", detail: "60 minutes, 1 rounds" }]);
-	expect(rotation({ ...env, CLAUDE_CODE_SESSION_ID: "s2" }, root, 60 * minute)).toEqual([]);
-	for (let round = 2; round < 25; round++) await saveLoop(root, owner, loop, { now: minute });
-	expect(rotation(env, root, minute)).toEqual([]);
-	await saveLoop(root, owner, loop, { now: minute });
-	expect(rotation(env, root, minute)).toEqual([{ code: "loop_budget", detail: "1 minutes, 25 rounds" }]);
 });
 
 test("plain output keeps one line per action", () => {
@@ -192,7 +151,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 			repo.path,
 			up,
 			{ base, branches: new Map(), docs },
-			{ afk: false, today: TODAY, now: Date.parse(LATER), rotation: [], host: facts().host },
+			{ afk: false, today: TODAY, now: Date.parse(LATER), host: facts().host },
 			{
 				reader: async () => client,
 				warn: (line: string) => warnings.push(line),
@@ -284,7 +243,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 			repo.path,
 			{ ...up, github: null },
 			{ base, branches: new Map(), docs },
-			{ afk: false, today: TODAY, now: 0, rotation: [], host: facts().host },
+			{ afk: false, today: TODAY, now: 0, host: facts().host },
 			{} as never,
 		),
 	).rejects.toThrow("not on GitHub");

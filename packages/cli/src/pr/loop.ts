@@ -1,6 +1,5 @@
-// A coordinator's durable state: the checkpoint `quest loop` keeps in the clone's common Git directory, so a compacted
-// or fresh session on any worktree of it can continue the loop, and the compactions `quest hook` counts per session on
-// this host. A compaction summarizes the loaded rules and earlier rounds away, so one is what asks a coordinator to rotate.
+// A coordinator's durable state: the checkpoint `quest loop` keeps in the clone's common Git directory, so a fresh
+// session on any worktree of it can resume the loop manually.
 
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -10,7 +9,6 @@ import { git } from "../sys/git";
 import { type Calling, callingSession, type EnvSession } from "../sys/session";
 import { acquire, save, unlock, waiting } from "../sys/state-io";
 import { gone, sessionProcess } from "./hold-owners";
-import { appendLog, logDays, logDirectory, readDays } from "./waits";
 
 /** What a coordinator saves, whole, on each `quest loop --save`. */
 const loopState = s.object({
@@ -44,9 +42,6 @@ const checkpoint = s.object({
 		}),
 	),
 	savedAt: s.instant,
-	/** When the owner first saved or took the loop, and how many times it has saved it, one a round. */
-	startedAt: s.instant,
-	rounds: s.whole,
 });
 
 type Checkpoint = Infer<typeof checkpoint>;
@@ -121,16 +116,15 @@ export function saveLoop(
 		refuseOthers(kept, by);
 		const owner = handOff ? null : ownership(by);
 		const savedAt = new Date(now).toISOString();
-		const { startedAt, rounds } = kept !== null && owns(kept, by) ? kept : { startedAt: savedAt, rounds: 0 };
-		save(path, { ...state, owner, savedAt, startedAt, rounds: rounds + 1 } satisfies Checkpoint);
+		save(path, { ...state, owner, savedAt } satisfies Checkpoint);
 	});
 }
 
 /** Make `by` the checkpoint's session, so the one it replaces can no longer save, and return it. */
-export function takeLoop(root: string, by: Calling, now = Date.now()): Promise<Checkpoint> {
+export function takeLoop(root: string, by: Calling): Promise<Checkpoint> {
 	return change(root, (kept, path) => {
 		if (kept === null) throw new Refusal("this clone keeps no loop checkpoint to take");
-		const taken = { ...kept, owner: ownership(by), startedAt: new Date(now).toISOString(), rounds: 0 };
+		const taken = { ...kept, owner: ownership(by) };
 		save(path, taken);
 		return taken;
 	});
@@ -188,58 +182,3 @@ export function parseLoop(text: string): LoopState {
 		if (!valid(value[name])) throw new InputError(`--save needs ${name} to be ${wanted}`);
 	return value as unknown as LoopState;
 }
-
-const compactionsDirectory = (env: NodeJS.ProcessEnv) => logDirectory("compactions", env);
-
-/** Count one compaction of the session. */
-export function logCompaction(env: NodeJS.ProcessEnv, { harness, session }: EnvSession, now = Date.now()): void {
-	appendLog(compactionsDirectory(env), { harness, session }, now, "compaction");
-}
-
-/** How many times the session has compacted. */
-export function compactions(env: NodeJS.ProcessEnv, { harness, session }: EnvSession): number {
-	const dir = compactionsDirectory(env);
-	const parse = (line: string): EnvSession | null => {
-		try {
-			const value = JSON.parse(line) as Partial<EnvSession> | null;
-			return typeof value?.harness === "string" && typeof value.session === "string" ? (value as EnvSession) : null;
-		} catch {
-			return null;
-		}
-	};
-	return readDays(dir, logDays(dir), parse, "a compaction").filter(
-		(each) => each.harness === harness && each.session === session,
-	).length;
-}
-
-/** The checkpoint of a coordinator that has compacted, and how often, or null for any other session. */
-export function compactedLoop(
-	root: string,
-	env: NodeJS.ProcessEnv,
-	session: EnvSession,
-): { count: number; kept: Checkpoint } | null {
-	const count = compactions(env, session);
-	if (count === 0) return null;
-	const kept = readLoop(root);
-	return kept !== null && owns(kept, session) ? { count, kept } : null;
-}
-
-/** How long, and for how many rounds, one session runs a loop before handing it off, by maintainer decision. */
-const LOOP_MINUTES = 60;
-const LOOP_ROUNDS = 25;
-
-/** The checkpoint of a coordinator that has run its loop past the budget, and for how long, or null for any other session. */
-export function spentLoop(
-	root: string,
-	session: EnvSession,
-	now = Date.now(),
-): { spent: string; kept: Checkpoint } | null {
-	const kept = readLoop(root);
-	if (kept === null || !owns(kept, session)) return null;
-	const minutes = Math.floor((now - Date.parse(kept.startedAt)) / 60_000);
-	if (minutes < LOOP_MINUTES && kept.rounds < LOOP_ROUNDS) return null;
-	return { spent: `${minutes} minutes, ${kept.rounds} rounds`, kept };
-}
-
-/** The command a fresh session runs to continue `kept`. */
-export const resumeCommand = (kept: LoopState) => `${kept.command.split(" ")[0]} resume`;

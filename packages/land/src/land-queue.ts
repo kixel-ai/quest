@@ -1549,6 +1549,8 @@ export async function ownPass(
 		again = true;
 	}
 	await own.closeSuperseded();
+	// Before the queue is read, so a request a push left stale is replaced rather than ejected as `head_moved`.
+	if (queue.dependabot) own.lines.push(...(await queue.dependabot.pass(deps)));
 
 	const seenWarnings = new Set<string>();
 	const plan = await resolveQueue(

@@ -18,9 +18,9 @@ The commands that wait on, read, plan, own, and land pull requests on GitHub, a 
 
 [`quest pr`](pull-requests/pr.md) reads, opens, edits, and comments on PRs, and resolves review threads.
 
-### Land bot pull requests
+### Land Dependabot pull requests
 
-[`quest pr classify-bot`](pull-requests/bots.md) judges whether a Dependabot update may request its own landing.
+[`quest-land --dependabot`](merge-queue.md#dependabot-pull-requests) lands eligible Dependabot updates without a separate workflow.
 
 ## Plan the next actions
 

@@ -158,7 +158,7 @@ export function registerTest(cli: Cli): void {
 						localCache: options.localCache,
 						remoteCache: options.remoteCache,
 					},
-					{ stdout: out.stdout, stderr: out.stderr, env: process.env, now: Date.now, entry: out.entry },
+					{ stdout: out.stdout, stderr: out.stderr, env: process.env, now: Date.now },
 				).catch((error: unknown) => {
 					warn(error instanceof Error ? error.message : String(error));
 					return 1;

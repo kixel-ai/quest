@@ -41,7 +41,7 @@ test.if(posix)("inside nix develop, mbx's Cargo shim goes back in front of the d
 	expect(plain.log).toContain(`nix develop ${dir} --command env A=1 bash -eo pipefail -c echo first=\${PATH%%:*}`);
 });
 
-test.if(posix)("named shells run uncached tasks outside an entered default shell", async () => {
+test.if(posix)("an uncached task reuses its shell's capture, and enters the shell without one", async () => {
 	const dir = repository({
 		"flake.nix": "{}",
 		"quest.toml": [
@@ -49,13 +49,25 @@ test.if(posix)("named shells run uncached tasks outside an entered default shell
 			'[tests.web]\ntier="pr"\nrun="echo ok"\n',
 		].join(""),
 	});
-	for (const cache of [true, false]) {
-		const out = await runIn(dir, { all: true, cache }, { XDG_CACHE_HOME: tempDir(), ...entered(dir) });
-		expect(ran(out)).toEqual(["job | server", "web | ok"]);
-		expect(out.log).toContain(
-			`nix develop ${dir}#devShells.${nixSystem()}.server --command bash -eo pipefail -c echo $STUB_NAME`,
-		);
-	}
+	// Its shell names nothing in the checkout, or each run's own stub directory on PATH would key its own capture.
+	write(dir, { ".git/stub-state": tempDir() });
+	const env = { XDG_CACHE_HOME: tempDir(), ...entered(dir) };
+	const go = async (cache: boolean, extra: NodeJS.ProcessEnv = {}) => {
+		const out = await runIn(dir, { all: true, cache }, { ...env, ...extra });
+		expect(out.code, out.stderr).toBe(0);
+		expect(out.stdout).toContain("job | server\n");
+		return out.log.filter((line) => line.startsWith(`nix develop ${dir}#devShells.${nixSystem()}.server`));
+	};
+	const enters = [`nix develop ${dir}#devShells.${nixSystem()}.server --command bash -eo pipefail -c echo $STUB_NAME`];
+	expect(await go(true)).toEqual([expect.stringContaining("quest-env")]);
+	expect(await go(true)).toEqual([]);
+	expect(await go(false)).toEqual(enters);
+	expect(await go(true, { QUEST_NO_SHELL_ENV_CACHE: "1" })).toEqual(enters);
+	// A hook exporting a secret reproduces only live, which its capture finds out once.
+	write(dir, { ".git/stub-hook": "export GH_TOKEN=hook" });
+	env.XDG_CACHE_HOME = tempDir();
+	expect(await go(true)).toEqual([expect.stringContaining("quest-env"), ...enters]);
+	expect(await go(true)).toEqual(enters);
 });
 
 test.if(posix)("Cargo metadata comes from the workspace task's named shell", async () => {

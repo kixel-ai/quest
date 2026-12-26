@@ -72,10 +72,6 @@ Abandon a quest with `quest rm` in a deletion-only PR (reuse its open PR if any)
 - Comment `Maintainer decision: ...` on the PR before dispatching the answer. Brief `quest iterate --takeover-ended` for `abandoned` PRs.
 - Remove a finished worktree you created only when clean, pushed, and free of nested `.git` checkouts; list any you leave.
 
-## Rotation
-
-Once `quest next` lists `rotate` or a hook asks, and no prompt is open, run `quest loop --save --hand-off`, start one fresh session on the same clone (T3 Code: `t3_thread_launch`) prompted with only `<skill> resume`, such as `/quest-yolo resume`, and then only forward later wakes and answers to it. If the start fails, `--take` the loop back. Under `/quest-afk`, or without tools to start a session, save and keep running. A refused save means another session owns the loop: stop, or ask whether to `--take` it if this one never owned it.
-
 ## Merge picks
 
 - **Auto-merge**: queue each `merge_candidate` via `/quest-merge` (`--auto`) once every `judge` question is settled without an Ask first, unless the base's `quest.toml` sets `[repo] auto_merge = false`. `quest ready` itself lands a clean PR no gate holds, and otherwise prints `not landed: <why>`, leaving a pick.

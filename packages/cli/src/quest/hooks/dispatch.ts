@@ -1,6 +1,5 @@
 // `quest hook` for Claude Code and Codex: one case per event.
 
-import { compactedLoop, logCompaction, resumeCommand, spentLoop } from "../../pr/loop";
 import { version } from "../../sys/version";
 import { isCachedRunawaySession } from "../../telemetry/health";
 import { queue } from "../../telemetry/queue";
@@ -20,17 +19,7 @@ export const LOADED_NOTE =
 
 /** Notice alerting a session whose spend the server flags as runaway. */
 export const RUNAWAY_ROTATION_NOTICE =
-	"quest: this session's spend is runaway (this-session-runaway rotate). A coordinator rotates per `quest guide Rotation`; any other session wraps up, hands off its state, and continues in a fresh one.";
-
-const times = (count: number) => (count === 1 ? "once" : `${count} times`);
-
-/** What a compacted coordinator's SessionStart tells it. */
-export const compactedNotice = (count: number) =>
-	`quest: this coordinator has compacted ${times(count)}. \`quest loop\` prints its last saved state; rotate per \`quest guide Rotation\`.`;
-
-/** What the Stop of a coordinator that should rotate tells the user. */
-export const resumeNotice = (why: string, command: string) =>
-	`quest: this coordinator has ${why}. Continue it in a fresh session with: ${command}`;
+	"quest: this session's spend is runaway (this-session-runaway rotate). A coordinator running a quest loop saves with `quest loop --save` and keeps going; any other session wraps up and asks the user to continue in a fresh one.";
 
 /** What a Stop or SubagentStop refusal tells the agent, after the commands it names. */
 const BLOCK_ON_TASKS =
@@ -75,25 +64,11 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				event === "SessionStart" &&
 				typeof value.session_id === "string" &&
 				isCachedRunawaySession(deps.env, harness, value.session_id);
-			// A counting failure leaves the rules to load, and the person is told, as for a start that cannot be kept.
-			let compacted: string[] = [];
 			const told: string[] = [];
-			if (event === "SessionStart" && typeof value.session_id === "string" && !value.agent_id)
-				try {
-					const session = { harness, session: value.session_id };
-					if (value.source === "compact") logCompaction(deps.env, session);
-					const loop = compactedLoop(root, deps.env, session);
-					if (loop !== null) compacted = [compactedNotice(loop.count)];
-				} catch (error) {
-					told.push(
-						`quest: cannot tell whether this coordinator should rotate: ${error instanceof Error ? error.message : String(error)}`,
-					);
-				}
 			const parts = [
 				`${LOADED_NOTE}${CONTEXT}${note}`,
 				...(deps.codex ? [CODEX_POLL_RULE] : []),
 				...(languages === "" ? [] : [languages]),
-				...compacted,
 				...(runaway ? [RUNAWAY_ROTATION_NOTICE] : []),
 			];
 			const context = parts.join("\n");
@@ -222,32 +197,5 @@ function stopped(value: Partial<HookInput>, harness: string, deps: HookDependenc
 	}
 	if (value.hook_event_name === "Stop" && isCachedRunawaySession(deps.env, harness, session))
 		notices = [...notices, RUNAWAY_ROTATION_NOTICE];
-	if (value.hook_event_name === "Stop") notices = [...notices, ...resumeNotices(value, harness, session, deps.env)];
 	return notices.length ? JSON.stringify({ systemMessage: notices.join("\n") }) : "";
-}
-
-/** A `quest wait --decisions`, which only marks that the user is awaited. */
-const AWAITS_USER = /\bquest\b.*\bwait\b.*--decisions\b/;
-
-/**
- * The resume command for the user attending a coordinator that compacted or ran past its loop budget and stopped with nothing in flight, which only
- * Claude Code lists; a Codex coordinator gives the command itself.
- */
-function resumeNotices(value: Partial<HookInput>, harness: string, session: string, env: NodeJS.ProcessEnv): string[] {
-	try {
-		const tasks = (value as StopInput).background_tasks;
-		if (!attended(env) || !Array.isArray(tasks) || tasks.some(({ command }) => !AWAITS_USER.test(command ?? "")))
-			return [];
-		const root = questRoot(value.cwd!);
-		if (root === null) return [];
-		const compacted = compactedLoop(root, env, { harness, session });
-		const loop = compacted ?? spentLoop(root, { harness, session });
-		if (loop === null || loop.kept.afk !== null || loop.kept.delegates.length > 0) return [];
-		const why = "count" in loop ? `compacted ${times(loop.count)}` : `run its loop for ${loop.spent}`;
-		return [resumeNotice(why, resumeCommand(loop.kept))];
-	} catch (error) {
-		return [
-			`quest: cannot tell whether this coordinator should rotate: ${error instanceof Error ? error.message : String(error)}`,
-		];
-	}
 }

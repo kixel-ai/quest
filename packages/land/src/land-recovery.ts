@@ -23,6 +23,7 @@ import { describe, readSignals, tookOver } from "@kixel-ai/quest-github/signals"
 import { baseRemote, type Entry, isHeld, type LandMethod, mergeBase, PROMOTION, readPull } from "./land";
 import { type Alert, type Alerts, alertBody } from "./land-alerts";
 import { IDLE_DELAY, interrupted, save, transient } from "./land-daemon";
+import type { Dependabot } from "./land-dependabot";
 import { GenerateRefusal, generatedBy, generation, regenerate } from "./land-generated";
 import { tryGit } from "./land-git";
 import { push, remoteHead } from "./land-head";
@@ -64,6 +65,8 @@ export interface Recovery {
 	alerts?: Alerts;
 	/** One host sandbox per watcher. Only a later pass can publish its result. */
 	running?: Running;
+	/** Requests landing for Dependabot's PRs on each full pass, when the base opts in. */
+	dependabot?: Pick<Dependabot, "pass">;
 	/** Aborted once the daemon is stopping, which ends `running` without a result. */
 	stop?: AbortSignal;
 }

@@ -19,7 +19,6 @@ other quests ahead of every other ask:
 
 | Action | Meaning |
 | --- | --- |
-| `rotate` | First, with no PR or quest, when the agent session running it has compacted (`compacted`, with how often) or its spend is flagged as [runaway](../telemetry/dashboard.md) (`runaway`), or it has run the loop for 60 minutes or 25 saved rounds (`loop_budget`): [hand the loop to a fresh session](loop.md). |
 | `merge_candidate` | Every gate a program can check passed: a counting local review, no failed or running required check, no conflict, signal, open wait, or unsettled `AFK (unsure)`, and an author who can push or a bot exempt from the security pass. |
 | `dispatch_iterate` | Work an agent can do: a conflict, failed check, open finding, stale outside wait, a hold whose session is proven ended, or a draft [to park](park.md) (`stale_blocked_draft`). |
 | `dispatch_review` | A review is missing: a contributor's security pass, or a review that counts for the head. |

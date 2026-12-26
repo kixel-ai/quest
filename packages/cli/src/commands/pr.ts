@@ -2,7 +2,6 @@
 
 import { type Cli, FORGE_WRITES, WRITE_EXITS } from "./cli";
 import { registerCausedBy } from "./pr/caused-by";
-import { registerClassifyBot } from "./pr/classify-bot";
 import { registerComment } from "./pr/comment";
 import { registerCreate } from "./pr/create";
 import { registerDecide } from "./pr/decide";
@@ -25,7 +24,6 @@ export function registerPr(cli: Cli): void {
 		);
 	registerView(cli, pr);
 	registerList(cli, pr);
-	registerClassifyBot(cli, pr);
 	registerCreate(cli, pr);
 	registerEdit(cli, pr);
 	registerComment(cli, pr);

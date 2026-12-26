@@ -11,10 +11,26 @@ export interface Cancellation {
 	kill: AbortSignal;
 }
 
-export interface Interrupts extends Cancellation {
+/** A `Cancellation` its holder can request, a second request killing the command. */
+export interface Canceller extends Cancellation {
 	stop(reason: unknown): void;
 	force(reason?: unknown): void;
+}
+
+export interface Interrupts extends Canceller {
 	close(): void;
+}
+
+/** A cancellation nothing has requested yet. */
+export function canceller(): Canceller {
+	const signal = new AbortController();
+	const kill = new AbortController();
+	return {
+		signal: signal.signal,
+		kill: kill.signal,
+		stop: (reason) => signal.abort(reason),
+		force: (reason) => kill.abort(reason),
+	};
 }
 
 /**
@@ -23,23 +39,19 @@ export interface Interrupts extends Cancellation {
  * `relayedByJust`), one more SIGTERM is taken as that copy rather than as a second signal.
  */
 export function interrupts(): Interrupts {
-	const signal = new AbortController();
-	const kill = new AbortController();
+	const cancel = canceller();
 	let copy = false; // Whether one more SIGTERM may still be Just's copy of the first.
 	const handle = (name: NodeJS.Signals) => {
-		if (!signal.signal.aborted) {
+		if (!cancel.signal.aborted) {
 			copy = name === "SIGTERM" && relayedByJust();
-			signal.abort(name);
+			cancel.stop(name);
 		} else if (copy && name === "SIGTERM") copy = false;
-		else kill.abort();
+		else cancel.force();
 	};
 	const handlers = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map((name) => [name, () => handle(name)] as const);
 	for (const [name, handler] of handlers) process.on(name, handler);
 	return {
-		signal: signal.signal,
-		kill: kill.signal,
-		stop: (reason) => signal.abort(reason),
-		force: (reason) => kill.abort(reason),
+		...cancel,
 		close() {
 			for (const [name, handler] of handlers) process.off(name, handler);
 		},

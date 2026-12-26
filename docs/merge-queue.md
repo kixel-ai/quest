@@ -112,6 +112,39 @@ closes the PRs its description [supersedes](pull-requests/supersede.md).
 It keeps those it could not close in its state and tries again each minute, up
 to three times unless GitHub was down.
 
+## Dependabot pull requests
+
+`--dependabot` requests landing for the base's
+[eligible Dependabot PRs](pull-requests.md#land-dependabot-pull-requests) on
+each full pass of either queue. It is off by default, and needs no App key or
+workflow in the watched repository. Leave it off where a dependency bump
+deploys a live service.
+
+```sh
+quest-land --app-id 1039466 --dependabot --deny '**/flake.lock'
+```
+
+`--deny <pattern>` (repeatable) leaves a PR changing a matching path to a
+maintainer, as for a lockfile that must change together with something else.
+
+- It requests each head at most once, and never one anybody already queued or
+  armed. A head that failed or was dequeued stays out until a maintainer lands
+  it, even after a restart, a reopen, or a push back to it.
+- A base whose `quest.toml` sets `[repo] auto_merge = false` gets no request.
+- A refusal, such as a hold or a failed check, spends nothing. The watcher
+  tries again once the PR changes, or within 15 minutes, as after a check's
+  rerun.
+- GitHub can keep auto-merge on across a push. The watcher turns off a
+  Dependabot PR's request made for an earlier head, a person's included, and
+  judges the new head. If GitHub already queued a head the watcher refuses for
+  the watcher's own earlier request, it takes that head out of the queue. It
+  never touches a request made on the current head.
+
+It logs each reason it leaves a head once. `dependabot.json` in the state
+directory holds each PR's requested heads until the PR merges. A stale queue
+entry the watcher successfully removes after a refusal is recorded separately,
+so that head can be requested again when the refusal clears.
+
 ## Stop and restart
 
 On `SIGTERM` or `SIGINT` the watcher ends every wait, finishes the step under
@@ -123,11 +156,12 @@ that directory, so watchers never touch each other's.
 
 Each state file is replaced atomically and flushed to disk. If one is still
 unreadable at startup, the watcher moves it to `<name>.corrupt` and warns.
-`queue.json` then goes back to its backup, `queue.json.prev`. A cache
-(`watch.json`, `queue-checks.json`, `runner-health.json`, `red.json`,
-`landing.json` or `alerts.json`) starts afresh, which can repeat a comment,
-filing or alert. The watcher refuses to start when `queue.json` and its backup
-are both unreadable.
+`queue.json` or `dependabot.json` then goes back to its backup, respectively
+`queue.json.prev` or `dependabot.json.prev`. A cache (`watch.json`,
+`queue-checks.json`, `runner-health.json`, `red.json`, `landing.json` or
+`alerts.json`) starts afresh, which can repeat a comment, filing or alert. The
+watcher refuses to start when either durable state file and its backup are both
+unreadable.
 
 Removal logs, and the records of closed PRs, are deleted a week after their
 last write.

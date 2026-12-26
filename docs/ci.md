@@ -197,19 +197,37 @@ Each task's digest includes its own shell derivation and the digests of its
 unless that task also depends on a step using the Rust shell. `[repo] shell`
 still selects every Nix task when the flake's inputs change.
 
-Each task runs through [`quest gate`](gate.md), so independent
-tasks start together and wait only for the host's room. A task that sets
+Each task runs as if through [`quest gate`](gate.md), inside `quest test`'s own process,
+so independent tasks start together and wait only for the host's room. A run
+asks for room for one task at a time: first `fast` tests and JS packages of at
+most 16 test files, which take seconds, then larger JS packages from the most test files
+down, then the rest as declared. A `fast` test or a small JavaScript suite with at most
+16 test files reserves 1 GiB instead of a full command's memory. Cargo workspace tasks
+and tasks using the `mbx` cache keep the full reservation. "started" and a task's
+seconds count from its admission.
+
+Each task gets `QUEST_WORKERS`, its weighted share of the host's workers beside the tasks
+running and ready as it starts, from 1 to the CPU count. JS packages share by their number of
+test files, and any other task counts as four. Pass it to the test runner, such as
+`bun test --parallel=$QUEST_WORKERS`, so concurrent suites do not each start a
+worker per CPU. It never enters a digest. A caller's own `QUEST_WORKERS` replaces
+the CPU count for the whole run, and a task's `environment` can pin its own.
+
+A task that sets
 `nix = false` runs on the host's own tools; every other task needs the
 repository's `flake.nix`, a regular file, and runs in the task's selected
 shell. An uncached task runs directly when `quest test` is already inside
-that shell. Otherwise it uses the environment [the cache](caching.md#cached-passes)
-captured for that shell over the caller's whole environment. When there is
-no reusable capture, including with `--no-cache`, each such task starts
+that shell, or inside one that holds all of it, such as a default shell with every
+task's tools. Otherwise it uses the environment [the cache](caching.md#cached-passes)
+captured for that shell over the caller's whole environment, even when no
+task in it is cached. When there is no reusable capture, including with `--no-cache`, each such task starts
 its own `nix develop --command`. The shell names the checkout by setting
 `QUEST_DEV_SHELL` to its root, as [`quest.lib.mkFlake`'s](nix.md) does, and
 `quest test` checks that it holds every variable `nix derivation show` gives for
-the task's `dev_shell` (all but its name and outputs), reusing
-[the cache's](caching.md#cached-passes) evaluation of it or making one. Without `nix` on
+the task's `dev_shell` (all but its name and outputs), where it may list more packages and run
+more in its hook. Each of the task shell's tools must still come first among the
+entered shell's own packages. Other `PATH` entries are not compared. It reuses
+[the cache's](caching.md#cached-passes) evaluation of it or makes one. Without `nix` on
 `PATH`, the variable alone counts, as the `justfile` sets it to run host tools. A shell without
 `QUEST_DEV_SHELL`, or another flake's, such as `nix develop ../other` run from
 the repository, or one entered before a toolchain change, is not inside it either. A task [the cache](caching.md#cached-passes) keys runs in the dev shell's captured

@@ -18,8 +18,7 @@ export function registerNext(cli: Cli): void {
 		.description(
 			"Sort the upstream's open PRs, ready quests, and waits into one action each: merge_candidate, " +
 				"dispatch_iterate, dispatch_review, ask_human, dispatch_start, or wait, in that order, PRs longest idle " +
-				"first. It reads live state and changes nothing. A rotate leads them, with no PR or quest, once this agent " +
-				"session has compacted, its spend is runaway, or it has run the loop for 60 minutes or 25 rounds: hand the loop to a fresh session, with quest loop.\n\n" +
+				"first. It reads live state and changes nothing.\n\n" +
 				"Every action gives its reasons, and under judge each gate the command cannot decide, which you settle " +
 				"before acting: a merge_candidate passed only the mechanical gates.\n\n" +
 				"Prints action, PR or quest, reasons, and judge per line, tab-separated. --json adds to each " +
@@ -67,7 +66,7 @@ export function registerNext(cli: Cli): void {
 				const { localHost } = await import("../ci/probe");
 				const { target } = await import("../pr/claims");
 				const { probeFleet, rankFleet } = await import("../pr/fleet");
-				const { gather, rotation } = await import("../pr/next/gather");
+				const { gather } = await import("../pr/next/gather");
 				const { plan } = await import("../pr/next/plan");
 				const { nextLine } = await import("../pr/next/render");
 				const { staleRelease } = await import("../telemetry/release");
@@ -92,7 +91,6 @@ export function registerNext(cli: Cli): void {
 								afk: options.afk ?? false,
 								today: today(),
 								now: Date.now(),
-								rotation: rotation(process.env, root()),
 								host: localHost(process.env),
 							},
 							{ ...deps, env: process.env, fetch },

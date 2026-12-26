@@ -4,9 +4,7 @@ import { afterEach, expect, mock, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
-import { clearLoop, saveLoop, takeLoop } from "../src/pr/loop";
-import { compactedNotice, hook, RUNAWAY_ROTATION_NOTICE, resumeNotice } from "../src/quest/hooks/dispatch";
-import { CONTEXT } from "../src/quest/skills";
+import { hook, RUNAWAY_ROTATION_NOTICE } from "../src/quest/hooks/dispatch";
 import { cacheRunawaySessions } from "../src/telemetry/health";
 import { initRepository, tempDir } from "./fixture";
 import { checkout, sampled } from "./hooks-fixture";
@@ -173,78 +171,4 @@ test("Stop hook emits a rotation notice when the session is cached as runaway an
 	);
 	expect(hook(stop, { env, codex: true })).toBe("");
 	expect(hook(pre, { env, codex: true })).toBe("");
-});
-
-test("a compaction asks only the coordinator that owns the loop to rotate, and tells an attending user how", async () => {
-	const dir = tempDir();
-	const env = { HOME: dir, XDG_STATE_HOME: join(dir, "state") };
-	const cwd = initRepository();
-	writeFileSync(join(cwd, "AGENTS.md"), `${REFERENCE_LINE}\n`);
-	const transcript = join(dir, "session.jsonl");
-	writeFileSync(transcript, "");
-	const loop = { command: "/quest-yolo m0", delegates: [], decisions: [], picks: [], afk: null, retries: {} };
-	const base = { cwd, transcript_path: transcript };
-	const start = (session_id: string, source: string, extra: object = {}) => {
-		const text = hook({ ...base, hook_event_name: "SessionStart", session_id, source, ...extra }, { env });
-		return text === "" ? "" : (JSON.parse(text).hookSpecificOutput.additionalContext as string);
-	};
-	/** With null tasks, a harness that lists none, as Codex. */
-	const stop = (tasks: object[] | null = [], entry = "cli") => {
-		const input = {
-			...base,
-			hook_event_name: "Stop",
-			session_id: "lead",
-			...(tasks ? { background_tasks: tasks } : { turn_id: "t" }),
-		};
-		return hook(input, { env: { ...env, CLAUDE_CODE_ENTRYPOINT: entry } });
-	};
-	const lead = { harness: "claude", session: "lead", pid: null };
-	await saveLoop(cwd, lead, loop);
-
-	// Only a compaction of the session itself counts, not a subagent's.
-	expect(start("lead", "resume")).not.toContain("has compacted");
-	start("lead", "compact", { agent_id: "child" });
-	expect(stop()).toBe("");
-	expect(start("lead", "compact")).toContain(compactedNotice(1));
-	expect(start("lead", "resume")).toContain(compactedNotice(1));
-	expect(start("worker", "compact")).not.toContain("has compacted");
-
-	expect(JSON.parse(stop()).systemMessage).toBe(resumeNotice("compacted once", "/quest-yolo resume"));
-	const task = (command: string) => [{ id: "t1", type: "shell", command }];
-	expect(JSON.parse(stop(task("quest wait --decisions"))).systemMessage).toContain("/quest-yolo resume");
-	expect(stop(task("quest merge 1 --land abc"))).toBe("");
-	expect(stop([], "sdk-cli")).toBe("");
-	expect(stop(null)).toBe("");
-	const delegates = [{ thread: "t1", environment: null, target: "quest/m0/a.md" }];
-	for (const busy of [{ afk: "2026-12-24T00:00:00Z" }, { delegates }]) {
-		await saveLoop(cwd, lead, { ...loop, ...busy });
-		expect(stop()).toBe("");
-	}
-	// Handed off, it is the fresh session's to continue, not the user's.
-	await saveLoop(cwd, lead, loop, { handOff: true });
-	expect(stop()).toBe("");
-
-	// One that never compacted is told once it runs past its budget.
-	const long = { harness: "claude", session: "long", pid: null };
-	await takeLoop(cwd, lead);
-	await clearLoop(cwd, lead);
-	await saveLoop(cwd, long, loop);
-	const ended = () =>
-		hook(
-			{ ...base, hook_event_name: "Stop", session_id: "long", background_tasks: [] },
-			{ env: { ...env, CLAUDE_CODE_ENTRYPOINT: "cli" } },
-		);
-	expect(ended()).toBe("");
-	for (let round = 2; round <= 25; round++) await saveLoop(cwd, long, loop);
-	expect(JSON.parse(ended()).systemMessage).toBe(
-		resumeNotice("run its loop for 0 minutes, 25 rounds", "/quest-yolo resume"),
-	);
-
-	// A checkpoint that cannot be read is reported, and the rules still load.
-	writeFileSync(join(cwd, ".git", "quest", "loop.json"), "{");
-	const broken = JSON.parse(
-		hook({ ...base, hook_event_name: "SessionStart", session_id: "lead", source: "compact" }, { env }),
-	);
-	expect(broken.hookSpecificOutput.additionalContext).toContain(CONTEXT);
-	expect(broken.systemMessage).toContain("cannot tell whether this coordinator should rotate");
 });

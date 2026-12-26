@@ -297,6 +297,35 @@ test("a global install is pointed at Nix only where the checkout's root has a fl
 	expect(GLOBAL_INSTALL.other).not.toMatch(/dev shell|nix shell|flake/);
 });
 
+test("a global install follows the checkout after a cd, including a nested shell", () => {
+	const flake = repository("a").dir;
+	const other = repository("a").dir;
+	mkdirSync(join(flake, "nested"));
+	mkdirSync(join(other, "nested"));
+	writeFileSync(join(flake, "flake.nix"), "");
+	const install = "npm install -g typescript";
+	const check = (start: string, command: string) => brokenIn({ tool: "Bash", input: { command } }, start);
+	for (const command of [
+		`cd '${other}' && ${install}`,
+		`cd '${other}' && sh -c '${install}'`,
+		`cd '${other}' && sh -c 'cd nested && ${install}'`,
+	])
+		expect(check(flake, command)).toEqual([askable(GLOBAL_INSTALL.other)]);
+	for (const command of [
+		`cd '${flake}' && ${install}`,
+		`cd '${flake}' && sh -c '${install}'`,
+		`cd '${flake}' && sh -c 'cd nested && ${install}'`,
+	])
+		expect(check(other, command)).toEqual([askable(GLOBAL_INSTALL.flake)]);
+});
+
+test("a reached checkout supplies global-install advice when cd uses an unresolved path", () => {
+	const flake = repository("a").dir;
+	writeFileSync(join(flake, "flake.nix"), "");
+	const command = `cd '$REPO' && npm install -g typescript`;
+	expect(brokenIn({ tool: "Bash", input: { command } }, outside, flake)).toEqual([askable(GLOBAL_INSTALL.flake)]);
+});
+
 test.each([
 	"apt list --installed",
 	"apt-get update",
@@ -346,6 +375,7 @@ test("a clone right after a cd into a system temp directory is blocked", () => {
 	const url = "https://example.com/a.git";
 	expect(bash(`cd /tmp && git clone ${url}`)).toEqual([askable(RULES.tempClone)]);
 	expect(bash(`cd /tmp && bash -c 'git clone ${url} a'`)).toEqual([askable(RULES.tempClone)]);
+	expect(bash(`cd '$TMPDIR' && bash -c 'git clone ${url} a'`)).toEqual([askable(RULES.tempClone)]);
 	expect(bash(`cd /tmp && ${USER_ASKED} git clone ${url}`)).toEqual([]);
 	expect(bash(`cd /tmp && git clone ${url} ~/work/a`)).toEqual([]);
 	expect(bash(`cd /tmp && cd /srv && git clone ${url}`)).toEqual([]);
