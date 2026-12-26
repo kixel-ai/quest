@@ -64,6 +64,7 @@ beforeAll(async () => {
 			ingest: {
 				db,
 				tokens: ingestTokens(`host:42@laptop=${createHash("sha256").update("host").digest("hex")}`),
+				canPush: async () => true,
 				oidc: null,
 				now: () => clock,
 			},

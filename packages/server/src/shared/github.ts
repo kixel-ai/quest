@@ -42,6 +42,11 @@ export interface PushCheck {
 	now: number;
 }
 
+/** How long a repository's writer stays one without asking GitHub again, as the Worker's review grants did. */
+const GRANT_TTL = 15 * 60_000;
+/** How long a refusal stands: short, since a new writer's uploads are dropped until it ends. */
+const DENIAL_TTL = 60_000;
+
 /** The client {@link github} makes. */
 export type GitHub = Awaited<ReturnType<typeof github>>;
 
@@ -109,27 +114,47 @@ export async function github(id: number, pem: string, sleep: (ms: number) => Pro
 	}
 	const get = async (path: string, credential: string) => body(path, await read(path, credential));
 	const getAs = async (installation: number, path: string) => body(path, await readAs(installation, path));
-	// Like the Worker's review grants, cache only positive answers for 15 minutes.
+	// Every upload checks its sender, so answers are cached and concurrent checks share one lookup.
 	// Keys come from admitted installations and configured token holders, never posted names.
-	const grants = new Map<string, number>();
-	async function canPush({ installation, repository, sender, now, fresh }: PushCheck) {
+	const pushes = new Map<string, { at: number; allowed: boolean }>();
+	const checks = flights<string, boolean>();
+	const logins = flights<string, string>();
+	/** Whether `sender` can push to `repository`, never from the cache nor a lookup already in flight when `fresh`. */
+	async function canPush(check: PushCheck): Promise<boolean> {
+		const { installation, repository, sender, now, fresh } = check;
 		const key = `${installation}:${repository}:${sender}`;
-		const at = grants.get(key);
-		if (!fresh && at !== undefined && at <= now && at > now - 15 * 60_000) return true;
-		grants.delete(key);
-		// A login can change hands. Resolve the configured ID, then check it again on the grant.
+		const look = async () => {
+			const allowed = await pushAccess(check);
+			// A slower, older lookup never replaces a newer answer.
+			if ((pushes.get(key)?.at ?? now) <= now) pushes.set(key, { at: now, allowed });
+			return allowed;
+		};
+		if (fresh) {
+			pushes.delete(key);
+			return look();
+		}
+		const known = pushes.get(key);
+		if (known && known.at <= now && known.at > now - (known.allowed ? GRANT_TTL : DENIAL_TTL)) return known.allowed;
+		return checks(key, look);
+	}
+	async function login(installation: number, sender: number) {
 		const account = await getAs(installation, `/user/${githubId(sender)}`);
 		if (account.id !== sender || !account.login) throw new Error("GitHub did not confirm the uploader's ID");
-		const login = encodeURIComponent(string(account.login));
+		return encodeURIComponent(string(account.login));
+	}
+	async function pushAccess({ installation, repository, sender, fresh }: PushCheck) {
+		// A login can change hands. Resolve the configured ID, then check it again on the grant.
+		const named = await (fresh
+			? login(installation, sender)
+			: logins(`${installation}:${sender}`, () => login(installation, sender)));
 		const { permission, user } = await getAs(
 			installation,
-			`/repositories/${repository}/collaborators/${login}/permission`,
+			`/repositories/${repository}/collaborators/${named}/permission`,
 		);
 		if (user != null && object(user).id !== sender) throw new Error("GitHub returned another collaborator");
 		if (permission === "none" || permission === "read") return false;
 		if (user == null || (permission !== "write" && permission !== "maintain" && permission !== "admin"))
 			throw new Error("GitHub did not confirm a repository permission");
-		grants.set(key, now);
 		return true;
 	}
 	/**

@@ -98,6 +98,10 @@ export function queueReporter(
 				if (response.status === 403 && body.snapshot) snapshotRefused = used.token;
 			}
 			await response.body?.cancel();
+			if (response.status === 422) {
+				deps.warn(`quest land: posting queue ${body.snapshot ? "snapshot" : "event"} refused permanently (HTTP 422)`);
+				return true;
+			}
 			if (!response.ok) throw new Error(`HTTP ${response.status}`);
 			return true;
 		})().catch((error: unknown) => {

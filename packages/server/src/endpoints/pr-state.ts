@@ -184,16 +184,16 @@ type SettledRow = FindingRow & {
 
 /**
  * The rows of `source`, a finding table, on the external table `turns`, taking `columns` of it as `f`. Those tables hold
- * the name a post used and any poster can name any round, so a row counts only for the repository its round was posted
- * for or, where no round holds an ID, one that has held the name. Otherwise a turn claimed in one repository would read
- * another's findings.
+ * the name a post used, so a row counts only for the repository its round was posted for or, where no round holds an ID,
+ * one that has held the name. Otherwise a turn claimed in one repository would read another's findings. Rows from before
+ * every post was checked count only where proven a writer's.
  */
 const onTurns = (source: string, id: string, columns: string) => `
 	SELECT t.repository_id AS repository_id, f.number AS number, f.harness AS harness, f.session AS session,
 		f.round AS round, f.finding AS finding, f.ingested_at AS ingested_at, ${columns}
 	FROM (
 		SELECT *, ${id} AS own FROM ${source} FINAL
-		WHERE (number, harness, session, round) IN (SELECT number, harness, session, round FROM turns)
+		WHERE push_verified AND (number, harness, session, round) IN (SELECT number, harness, session, round FROM turns)
 	) AS f
 	INNER JOIN turns AS t ON (t.number, t.harness, t.session, t.round) = (f.number, f.harness, f.session, f.round)
 	LEFT JOIN (
@@ -227,7 +227,7 @@ const SETTLED = `SELECT * EXCEPT ingested_at FROM (${onTurns(
 
 const findingKey = (row: FindingRow) => `${pullKey(row)}#${turnId(row)}`;
 
-/** Only verified runs supply gating facts; the findings' text and outcomes are whatever a poster said of them. */
+/** Only verified runs supply gating facts, and only verified writers the findings' text and outcomes. */
 async function progressStates(
 	db: Connection,
 	pulls: PullRef[],

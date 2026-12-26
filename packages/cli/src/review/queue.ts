@@ -15,7 +15,7 @@ import { quarantine } from "../sys/state-io";
 import { digest, MalformedJson, readPrivateJson, type Target, writeObject } from "../sys/user-config";
 import { refusal, refuse, requestFlush, stateDirectory, writeFailure } from "../telemetry/queue";
 import { BACKOFF_START, backOff, clearBackoff, readBackoff } from "../telemetry/send";
-import { coverage, ingestTarget, Refused, telemetryRecovery, telemetryToken } from "../telemetry/tokens";
+import { type Coverage, coverage, ingestTarget, Refused, telemetryRecovery, telemetryToken } from "../telemetry/tokens";
 
 type PostingDependencies = {
 	env: NodeJS.ProcessEnv;
@@ -150,10 +150,13 @@ async function drain(deps: PostingDependencies, target: Target, only?: { group: 
 							continue;
 						}
 						const upload = parseReviews(body);
-						const left = await deliver(upload, target, served, deps);
-						if (!upload.runs.length && left.outcomes.length === upload.outcomes.length) continue;
+						const { dropped, pending } = await deliver(upload, target, served, deps);
 						if (path === only?.path && upload.runs.length) delivery = "uploaded";
-						if (left.outcomes.length) writeObject(path, left);
+						if (dropped.length) {
+							const names = [...new Set(dropped.map(({ repository }) => repository))].join(", ");
+							warnings.push(`review outcomes skipped: ${target.url} takes none on ${names} from this host`);
+						}
+						if (pending.length) writeObject(path, { ...upload, runs: [], outcomes: pending });
 						else rmSync(path);
 					} catch (error) {
 						if (!(error instanceof PostFailure) || !error.permanent) throw error;
@@ -193,18 +196,31 @@ async function drain(deps: PostingDependencies, target: Target, only?: { group: 
 	}
 }
 
-// A fork losing coverage cannot block posting an upstream round that settled one of its findings.
+/**
+ * Post `upload`, returning outcomes dropped from it and those whose repository coverage is still unknown. A fork losing
+ * coverage cannot block posting an upstream round that settled one of its findings, and its unknown outcomes stay queued.
+ */
 async function deliver(
 	upload: ReviewUpload,
 	target: Target,
-	served: Set<string>,
+	served: Coverage,
 	deps: PostingDependencies,
-): Promise<ReviewUpload> {
+): Promise<{ dropped: FindingOutcome[]; pending: FindingOutcome[] }> {
 	for (const run of upload.runs)
-		if (!served.has(run.repository.toLowerCase()))
+		if (!served.names.has(run.repository.toLowerCase())) {
+			if (!served.complete)
+				throw new Error(`${target.url} could not confirm with GitHub whether this host can post for ${run.repository}`);
 			throw new PostFailure(`${target.url} does not serve ${run.repository}`, true);
-	const left = upload.outcomes.filter((each) => !served.has(each.repository.toLowerCase()));
-	let outcomes = upload.outcomes.filter((each) => served.has(each.repository.toLowerCase()));
+		}
+	const dropped: FindingOutcome[] = [];
+	const pending: FindingOutcome[] = [];
+	let outcomes: FindingOutcome[] = [];
+	for (const outcome of upload.outcomes) {
+		const name = outcome.repository.toLowerCase();
+		if (served.names.has(name)) outcomes.push(outcome);
+		else if (served.complete) dropped.push(outcome);
+		else pending.push(outcome);
+	}
 	while (upload.runs.length || outcomes.length) {
 		try {
 			await sendReviews(`${target.url}/ingest`, target.token, deps, { ...upload, outcomes });
@@ -214,11 +230,11 @@ async function deliver(
 			const refused = new Set(error.refused.map(outcomeKey));
 			const kept = outcomes.filter((each) => !refused.has(outcomeKey(each)));
 			if (kept.length === outcomes.length) throw error;
-			left.push(...outcomes.filter((each) => refused.has(outcomeKey(each))));
+			dropped.push(...outcomes.filter((each) => refused.has(outcomeKey(each))));
 			outcomes = kept;
 		}
 	}
-	return { repositoryId: upload.repositoryId, runs: [], outcomes: left };
+	return { dropped, pending };
 }
 
 class PostFailure extends Error {

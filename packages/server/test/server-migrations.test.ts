@@ -62,7 +62,7 @@ test("migration files are numbered from 1 without gaps and split into statements
 		const sql = readFileSync(join(MIGRATIONS, file), "utf8");
 		for (const statement of statements(sql))
 			expect(statement).toMatch(
-				/\b(IF NOT EXISTS|IF EXISTS|OR REPLACE|GRANT|REVOKE|ALTER USER|MATERIALIZE COLUMN|throwIf|INSERT INTO (\w+)\s[^;]*NOT IN \(\s*SELECT [^;]* FROM \2)\b/,
+				/\b(IF NOT EXISTS|IF EXISTS|OR REPLACE|GRANT|REVOKE|ALTER USER|MATERIALIZE COLUMN|UPDATE \w+ = true|throwIf|INSERT INTO (\w+)\s[^;]*NOT IN \(\s*SELECT [^;]* FROM \2)\b/,
 			);
 	}
 });

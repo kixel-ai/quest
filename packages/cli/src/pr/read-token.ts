@@ -1,5 +1,5 @@
 // Per-repository read-only GitHub credentials for CLI reads: direct override, local GitHub App key (e.g. moq-bot),
-// or a short-lived installation read token brokered by the visibility server (kixel-quest) via ingest.json.
+// or a short-lived installation read token brokered by the visibility server (kixel-quest) via github-broker.json.
 
 import { createHash } from "node:crypto";
 import { readFileSync, rmSync } from "node:fs";
@@ -13,8 +13,8 @@ import {
 	GITHUB_READ_TOKEN_REJECTED,
 	parseGitHubReadToken,
 } from "@kixel-ai/quest-protocol/ingest/github-token";
-import { digest, readObject, writeObject } from "../sys/user-config";
-import { errorDetail, ingestTarget } from "../telemetry/tokens";
+import { digest, readObject, readTarget, type Target, writeObject } from "../sys/user-config";
+import { brokerPath, errorDetail } from "../telemetry/tokens";
 
 /** Explicit read-only GitHub token override (for a minted moq-bot token or secondary account). */
 export const GITHUB_READ_TOKEN_ENV = "QUEST_GITHUB_READ_TOKEN";
@@ -114,7 +114,7 @@ function writeCached(path: string, entry: CachedToken): void {
  * Resolve a read-only GitHub token for a repository in priority order:
  * 1. `QUEST_GITHUB_READ_TOKEN` (direct override)
  * 2. `QUEST_GITHUB_APP_ID` + `QUEST_GITHUB_APP_KEY` (local App key, e.g. moq-bot)
- * 3. `kixel.quest` broker (`GET /ingest/github-token?repository=<owner>/<repo>` using `ingest.json`)
+ * 3. `kixel.quest` broker (`GET /ingest/github-token?repository=<owner>/<repo>` using `github-broker.json`)
  *
  * `resolve` returns `null` when no App/override token covers the repository so the caller uses its personal GitHub token.
  */
@@ -159,8 +159,8 @@ export function readTokenResolver(options: {
 		return entry;
 	};
 	const appIdentity = (id: number, repoKey: string) => `app\0${id}\0${repoKey}`;
-	const brokerIdentity = (target: { url: string; token: string }, repoKey: string) =>
-		`ingest\0${target.url}\0${digest(target.token)}\0${repoKey}`;
+	const brokerIdentity = (target: Target, repoKey: string) =>
+		`broker\0${target.url}\0${digest(target.token)}\0${repoKey}`;
 	const cacheDir = readTokenCacheDirectory(env);
 	const pathOf = (cacheIdentity: string) => join(cacheDir, `${digest(cacheIdentity)}.json`);
 
@@ -232,12 +232,12 @@ export function readTokenResolver(options: {
 	}
 
 	async function fetchBroker(repository: Repository, repoKey: string): Promise<ReadCredential | null> {
-		let target: ReturnType<typeof ingestTarget>;
+		let target: Target | null;
 		try {
-			target = ingestTarget(env);
+			target = readTarget(brokerPath(env));
 		} catch (error) {
 			warnOnce(
-				`could not read ingest config for GitHub App read token (${error instanceof Error ? error.message : String(error)}); using personal GitHub token`,
+				`could not read the GitHub broker config (${error instanceof Error ? error.message : String(error)}); using personal GitHub token`,
 			);
 			return null;
 		}
@@ -328,11 +328,11 @@ export function readTokenResolver(options: {
 			rejections.set(repoKey, rejected);
 			pending.delete(repoKey);
 			const id = Number(env[GITHUB_APP_ID_ENV]?.trim());
-			let target: ReturnType<typeof ingestTarget> = null;
+			let target: Target | null = null;
 			try {
-				target = ingestTarget(env);
+				target = readTarget(brokerPath(env));
 			} catch {
-				// `resolve` warns about an unreadable ingest config.
+				// `resolve` warns about an unreadable broker config.
 			}
 			for (const [store, identity] of [
 				[localMemory, appIdentity(id, repoKey)],

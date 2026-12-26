@@ -28,12 +28,12 @@ test("only current writers recover verified decisions scoped to an admitted PR",
 		rounds: [],
 		carried: { from: sha(70), reason: "same diff" },
 	};
-	const send = (status: string, fields: object, token = TOKEN) =>
-		postTwice(
-			INGEST.reviews.path,
-			{ repositoryId: QUEST_ID, runs: [{ ...run, status, ...fields }], outcomes: [] },
-			token,
-		);
+	const body = (status: string, fields: object) => ({
+		repositoryId: QUEST_ID,
+		runs: [{ ...run, status, ...fields }],
+		outcomes: [],
+	});
+	const send = (status: string, fields: object) => postTwice(INGEST.reviews.path, body(status, fields));
 	for (const fields of [
 		{ decisions: [], coveredStatuses: [""] },
 		{ decisions: [], coveredStatuses: ["a", "a"] },
@@ -47,7 +47,7 @@ test("only current writers recover verified decisions scoped to an admitted PR",
 		expect(response.status).toBe(400);
 		await response.arrayBuffer();
 	}
-	await send("private", { decisions }, READER_TOKEN);
+	expect((await post(INGEST.reviews.path, body("private", { decisions }), READER_TOKEN)).status).toBe(422);
 	await send("old", {});
 	await send("propagated", { decisions: [], coveredStatuses: ["propagated-status"] });
 	await send("known", { decisions, coveredStatuses: ["known-status"] });

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { GitHubReader, memoryResponseCache } from "@kixel-ai/quest-github/client";
 import { GITHUB_READ_TOKEN, GITHUB_READ_TOKEN_REJECTED } from "@kixel-ai/quest-protocol/ingest/github-token";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
@@ -15,7 +15,7 @@ import {
 	GITHUB_VIEWER_ENV,
 	readTokenResolver,
 } from "../src/pr/read-token";
-import { coverage } from "../src/telemetry/tokens";
+import { brokerPath, coverage, ingestPath } from "../src/telemetry/tokens";
 import { tempDir } from "./fixture";
 
 const NOW = Date.parse("2030-03-04T12:00:00Z");
@@ -26,6 +26,15 @@ const { privateKey } = generateKeyPairSync("rsa", {
 });
 
 const repo = { owner: "kixel-ai", repo: "quest" };
+
+/** A configuration directory whose `github-broker.json` holds `token`. */
+function brokerConfig(token: string): string {
+	const dir = tempDir();
+	const path = brokerPath({ XDG_CONFIG_HOME: dir });
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileSync(path, JSON.stringify({ url: "https://kixel.quest", token }), { mode: 0o600 });
+	return dir;
+}
 
 beforeEach(() => {
 	stubEnv("GH_TOKEN", "");
@@ -185,10 +194,8 @@ describe("readTokenResolver", () => {
 			env: {
 				[GITHUB_APP_ID_ENV]: "1039466",
 				[GITHUB_APP_KEY_ENV]: keyPath,
-				QUEST_INGEST_URL: "https://kixel.quest",
-				QUEST_INGEST_TOKEN: "ing-1",
 				XDG_CACHE_HOME: dir,
-				XDG_CONFIG_HOME: dir,
+				XDG_CONFIG_HOME: brokerConfig("broker-1"),
 			},
 			fetch: fakeFetch,
 			now: () => clock,
@@ -212,7 +219,7 @@ describe("readTokenResolver", () => {
 		await expect(resolver.resolve(repo)).rejects.toThrow(GITHUB_APP_KEY_ENV);
 	});
 
-	test("brokers per-repository read tokens from kixel.quest, caches on disk, rotates with ingest token, and falls back cleanly", async () => {
+	test("brokers per-repository read tokens from kixel.quest, caches on disk, rotates with the broker token, and falls back cleanly", async () => {
 		const dir = tempDir();
 		const clock = NOW;
 		let calls = 0;
@@ -226,17 +233,15 @@ describe("readTokenResolver", () => {
 			calls++;
 			const auth = new Headers(init?.headers).get("authorization");
 			return Response.json({
-				token: `ghs_broker_${calls}_${auth === "Bearer ing-2" ? "rot" : "1"}`,
+				token: `ghs_broker_${calls}_${auth === "Bearer broker-2" ? "rot" : "1"}`,
 				expiresAt: new Date(clock + 60 * 60_000).toISOString(),
 				viewer: "kixelated",
 			});
 		}) as unknown as typeof fetch;
 
 		const env1 = {
-			QUEST_INGEST_URL: "https://kixel.quest",
-			QUEST_INGEST_TOKEN: "ing-1",
 			XDG_CACHE_HOME: dir,
-			XDG_CONFIG_HOME: dir,
+			XDG_CONFIG_HOME: brokerConfig("broker-1"),
 		};
 		const r1 = readTokenResolver({ env: env1, fetch: fakeFetch, now: () => clock, warn: (m) => warnings.push(m) });
 		const b1 = await r1.resolve(repo);
@@ -253,8 +258,8 @@ describe("readTokenResolver", () => {
 		});
 		expect(calls).toBe(1);
 
-		// Rotating the ingest token invalidates the cached key and changes cacheIdentity.
-		const env2 = { ...env1, QUEST_INGEST_TOKEN: "ing-2" };
+		// Rotating the broker token invalidates the cached key and changes cacheIdentity.
+		const env2 = { ...env1, XDG_CONFIG_HOME: brokerConfig("broker-2") };
 		const r3 = readTokenResolver({ env: env2, fetch: fakeFetch, now: () => clock, warn: (m) => warnings.push(m) });
 		const b2 = await r3.resolve(repo);
 		expect(b2).toMatchObject({ token: "ghs_broker_2_rot", viewer: "kixelated" });
@@ -270,19 +275,48 @@ describe("readTokenResolver", () => {
 		]);
 	});
 
-	/** A broker serving `tokens` in turn, its last one repeatedly, recording each request's rejected-token digest. */
-	function broker(tokens: string[]) {
-		const dir = tempDir();
-		const state = { clock: NOW };
-		const rejected: (string | null)[] = [];
+	test("never sends the ingest token to the broker, and refuses a broker file others can read", async () => {
+		const config = tempDir();
 		const warnings: string[] = [];
 		const open = () =>
 			readTokenResolver({
 				env: {
 					QUEST_INGEST_URL: "https://kixel.quest",
 					QUEST_INGEST_TOKEN: "ing-1",
+					XDG_CACHE_HOME: tempDir(),
+					XDG_CONFIG_HOME: config,
+				},
+				fetch: (async () => {
+					throw new Error("unexpected request");
+				}) as unknown as typeof fetch,
+				now: () => NOW,
+				warn: (message) => warnings.push(message),
+			});
+		mkdirSync(join(config, "quest"));
+		const file = JSON.stringify({ url: "https://kixel.quest", token: "ing-1" });
+		writeFileSync(ingestPath({ XDG_CONFIG_HOME: config }), file, { mode: 0o600 });
+		expect(await open().resolve(repo)).toBeNull();
+		expect(warnings).toEqual([]);
+		if (process.platform === "win32") return;
+		const path = brokerPath({ XDG_CONFIG_HOME: config });
+		writeFileSync(path, file);
+		chmodSync(path, 0o644);
+		expect(await open().resolve(repo)).toBeNull();
+		expect(warnings).toEqual([expect.stringContaining("is accessible by other users")]);
+	});
+
+	/** A broker serving `tokens` in turn, its last one repeatedly, recording each request's rejected-token digest. */
+	function broker(tokens: string[]) {
+		const dir = tempDir();
+		const config = brokerConfig("broker-1");
+		const state = { clock: NOW };
+		const rejected: (string | null)[] = [];
+		const warnings: string[] = [];
+		const open = () =>
+			readTokenResolver({
+				env: {
 					XDG_CACHE_HOME: dir,
-					XDG_CONFIG_HOME: dir,
+					XDG_CONFIG_HOME: config,
 				},
 				fetch: (async (input: string | URL | Request) => {
 					rejected.push(new URL(String(input)).searchParams.get(GITHUB_READ_TOKEN_REJECTED));
@@ -363,7 +397,7 @@ describe("readTokenResolver", () => {
 			now: () => NOW,
 			sleep: async () => {},
 			readToken: async () => token,
-			cacheIdentity: "ingest\0https://kixel.quest\0hash\0kixel-ai/quest",
+			cacheIdentity: "broker\0https://kixel.quest\0hash\0kixel-ai/quest",
 			isolation,
 			cache,
 			warn: () => {},
@@ -377,10 +411,8 @@ describe("readTokenResolver", () => {
 
 	test("quest pr view uses brokered App read token without needing GH_TOKEN", async () => {
 		const dir = tempDir();
-		stubEnv("QUEST_INGEST_URL", "https://kixel.quest");
-		stubEnv("QUEST_INGEST_TOKEN", "ing-1");
 		stubEnv("XDG_CACHE_HOME", dir);
-		stubEnv("XDG_CONFIG_HOME", dir);
+		stubEnv("XDG_CONFIG_HOME", brokerConfig("broker-1"));
 		const seenTokens: string[] = [];
 		stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
 			const url = new URL(String(input));
@@ -470,10 +502,8 @@ describe("readTokenResolver", () => {
 
 	test("a revoked brokered token gives way to the personal one, and an explicit read token fails by name", async () => {
 		const dir = tempDir();
-		stubEnv("QUEST_INGEST_URL", "https://kixel.quest");
-		stubEnv("QUEST_INGEST_TOKEN", "ing-1");
 		stubEnv("XDG_CACHE_HOME", dir);
-		stubEnv("XDG_CONFIG_HOME", dir);
+		stubEnv("XDG_CONFIG_HOME", brokerConfig("broker-1"));
 		stubEnv("GH_TOKEN", "personal");
 		const dead = () =>
 			Response.json({

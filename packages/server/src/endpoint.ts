@@ -6,6 +6,7 @@ import type { RecordUpload } from "@kixel-ai/quest-core/record";
 import type { ReviewUpload } from "@kixel-ai/quest-core/reviews";
 import type { HoldUpload } from "@kixel-ai/quest-protocol/ingest/holds";
 import type { MergeUpload } from "@kixel-ai/quest-protocol/ingest/merges";
+import type { QueueUpload } from "@kixel-ai/quest-protocol/queue";
 import type { Sender } from "./auth";
 import type { Claims } from "./oidc";
 import type { Rows } from "./rows";
@@ -29,10 +30,10 @@ export type TokenPoster = { kind: "token"; sender: Sender };
 /** Who authorized a post. */
 export type Poster = TokenPoster | { kind: "oidc"; claims: Claims };
 
-/** A post's rows and the repository references to check before storing any of them. */
+/** A post's rows and the upload naming the repositories its sender must be able to push to before any is stored. */
 export interface Post {
-	rows: Rows | ((writers: ReadonlySet<number>) => Rows);
-	admit: RecordUpload | MergeUpload | ReviewUpload | HoldUpload | null;
+	rows: Rows;
+	admit: RecordUpload | MergeUpload | ReviewUpload | HoldUpload | QueueUpload | null;
 }
 
 /** How a post arrived. */
@@ -50,5 +51,5 @@ export type Ingest<P extends Poster = TokenPoster> = (body: unknown, receipt: Re
 /** How far a sender's clock may run ahead. The latest time wins replacement, so a further one would pin its row. */
 export const CLOCK_SKEW = 5 * 60_000;
 
-/** Rows any repository may store. */
+/** Rows any token's holder may store, or a trusted one. */
 export const open = (rows: Rows): Post => ({ rows, admit: null });

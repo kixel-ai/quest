@@ -11,6 +11,8 @@
 //   unset, every host's heartbeat is informational
 // - QUEST_HEARTBEAT_STALE_MINUTES: the heartbeat age `/api/health` calls stale (default 120); `?stale=` overrides it
 // - QUEST_INGEST_TOKEN_SHA256: comma-separated `login:githubId@host=<hex SHA-256>` entries naming each ingest token's holder
+// - QUEST_GITHUB_BROKER_TOKENS: comma-separated `login:githubId@host[;repos=owner/repo,...]=<hex SHA-256>` entries naming
+//   each token `/ingest/github-token` answers, which no ingest token does; unset, it answers none
 // - QUEST_TASK_CACHE_EVENTS_TOKEN_SHA256: comma-separated SHA-256 hex digests for the cache Worker's event receiver
 // - QUEST_OIDC_OWNERS: comma-separated GitHub owners whose Actions jobs may post to `/ingest/ci` with an OIDC token;
 //   unset, `/ingest/ci` takes ingest tokens alone
@@ -33,7 +35,7 @@ import { QUERY_PATH } from "@kixel-ai/quest-protocol/query";
 import { dashboard } from "../dashboards/server";
 import { access, type Verify } from "./access";
 import type { IngestConfig } from "./admission";
-import { ingestTokens, queueSenders, tokenDigests } from "./auth";
+import { brokerTokens, ingestTokens, queueSenders, tokenDigests } from "./auth";
 import { breakageSync } from "./breakages";
 import { lookups } from "./culprits";
 import {
@@ -135,6 +137,7 @@ if (import.meta.main) {
 	const readonlyPassword = required("CLICKHOUSE_RO_PASSWORD");
 	const queryTokens = tokenDigests(required("QUEST_QUERY_TOKEN_SHA256"));
 	const tokens = ingestTokens(required("QUEST_INGEST_TOKEN_SHA256"));
+	const brokers = brokerTokens(process.env.QUEST_GITHUB_BROKER_TOKENS ?? "", tokens);
 	const senders = queueSenders(process.env.QUEST_QUEUE_SENDER ?? "");
 	const taskCacheTokenSetting = "QUEST_TASK_CACHE_EVENTS_TOKEN_SHA256";
 	const taskCacheTokenList = process.env[taskCacheTokenSetting];
@@ -217,6 +220,7 @@ if (import.meta.main) {
 				queueSenders: senders,
 				landed: () => void breakages?.schedule(),
 				tokens,
+				brokerTokens: brokers,
 				taskCacheTokens,
 				oidc: oidcOwners.length === 0 ? null : { verify: verifier(), owners: oidcOwners },
 				now: Date.now,

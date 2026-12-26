@@ -10,7 +10,7 @@ import { ingestServer, OUTAGE_TOKEN, QUERY_TOKEN, QUEST_ID, READER_TOKEN, sha, T
 const server = ingestServer();
 const { post, postTwice, select, read } = server;
 
-test("only admitted runs require a push decision and a failed lookup writes nothing", async () => {
+test("an admitted post requires a push decision, and a refused or failed one writes nothing", async () => {
 	const run = {
 		repository: "kixel-ai/quest",
 		number: 71,
@@ -22,15 +22,16 @@ test("only admitted runs require a push decision and a failed lookup writes noth
 	};
 	const body = { repositoryId: QUEST_ID, runs: [run], outcomes: [] };
 	const send = (value: unknown) => post(INGEST.reviews.path, value, OUTAGE_TOKEN);
-	expect((await send({ ...body, runs: [] })).status).toBe(200);
+	expect((await send({ ...body, runs: [] })).status).toBe(503);
 	expect((await send({ ...body, repositoryId: 1 })).status).toBe(422);
 	expect((await send({ ...body, runs: [{ ...run, pushVerified: true }] })).status).toBe(400);
 	const response = await send(body);
 	expect(response.status).toBe(503);
 	expect(response.headers.get("Retry-After")).toBe("60");
+	expect((await post(INGEST.reviews.path, body, READER_TOKEN)).status).toBe(422);
 	expect(await read("SELECT number FROM v_review_runs WHERE number = 71")).toEqual([]);
-	await postTwice(INGEST.reviews.path, body, READER_TOKEN);
-	expect(await read("SELECT push_verified FROM v_review_runs WHERE number = 71")).toEqual([{ push_verified: false }]);
+	await postTwice(INGEST.reviews.path, body);
+	expect(await read("SELECT push_verified FROM v_review_runs WHERE number = 71")).toEqual([{ push_verified: true }]);
 });
 
 test("reviews land as runs, rounds, findings, notes, and outcomes", async () => {
@@ -598,7 +599,7 @@ test("a non-writer cannot replace the verified run or its moved-head carry", asy
 	const verified = () =>
 		read(`SELECT head, review_status, seats.score AS scores, seats.open_high_findings AS highs,
 		toUInt32(review_order) AS ord FROM verified_review_runs WHERE repository_id = ${QUEST_ID} AND number = 72 ORDER BY head, outcome DESC`);
-	await postTwice(INGEST.reviews.path, upload("SC_reader", 1), READER_TOKEN);
+	expect((await server.post(INGEST.reviews.path, upload("SC_reader", 1), READER_TOKEN)).status).toBe(422);
 	expect(await verified()).toEqual([]);
 	const original = {
 		repositoryId: QUEST_ID,
@@ -661,9 +662,9 @@ test("a non-writer cannot replace the verified run or its moved-head carry", asy
 		{ head: sha(73), review_status: "SC_writer", scores: [], highs: [], ord: null },
 	];
 	expect(await verified()).toEqual(expected);
-	await postTwice(INGEST.reviews.path, upload("SC_reader", 1), READER_TOKEN);
+	expect((await server.post(INGEST.reviews.path, upload("SC_reader", 1), READER_TOKEN)).status).toBe(422);
 	expect(await read("SELECT DISTINCT push_verified, review_status FROM v_review_runs WHERE number = 72")).toEqual([
-		{ push_verified: false, review_status: "SC_reader" },
+		{ push_verified: true, review_status: "SC_writer" },
 	]);
 	expect(await verified()).toEqual(expected);
 	// The highest level a writer reviewed the PR at, by its ID whatever its name, and never a reader's.
