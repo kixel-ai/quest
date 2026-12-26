@@ -1,0 +1,46 @@
+# [M] Support trusted-proxy Tailscale peer identity on packages/server
+
+## Goal
+
+Add an opt-in, transport-isolated trusted-proxy identity mode to `packages/server` so a local Tailscale `whois` proxy can authenticate ephemeral tailnet hosts for `/ingest/*` and `/api/query` (plus `/api/health` and `/api/runaways`) without per-host static tokens (unmodified CLIs pass a non-secret placeholder bearer token which the trusted-proxy listener ignores), while keeping public bearer/OIDC auth, `QUEST_QUEUE_SENDER`, and `/ingest/github-token` isolated.
+
+Non-goals: implementing the Tailscale `whois` proxy itself (owned by `kixel-ai/dotfiles`), adding a tokenless client mode to `packages/cli` (`packages/cli/src/telemetry/tokens.ts:21-28`, `packages/cli/src/telemetry/query.ts:56-64` continue requiring a non-empty token string, which cattle hosts satisfy with a non-secret placeholder token unless the spike calls for a follow-up CLI quest), changing public bearer/OIDC/Cloudflare Access authentication on the primary listener, accepting proxy identity headers on `cloudflared`'s shared `HOST:PORT` port, or allowing proxy-authenticated callers to mint GitHub App read tokens (`/ingest/github-token`) or post trusted queue landings/snapshots (`QUEST_QUEUE_SENDER`).
+
+## Plan
+
+Decided 2026-12-26 (maintainer, `/quest-import`): ✅ gate on `kixel-ai/dotfiles` spike `quest/m1/cattle-fleet/spike-tailscale-whois-auth-and-broker.md` returning Go; enforce transport isolation via a dedicated second loopback/Unix listener (`QUEST_TRUSTED_PROXY_LISTEN`) rather than trusting headers on `cloudflared`'s shared `127.0.0.1:8080` port (rejected: shared secret header on the existing listener; trusting loopback peer IP); map allowlisted Tailscale tags (`QUEST_TRUSTED_PROXY_INGEST_TAGS`, `QUEST_TRUSTED_PROXY_QUERY_TAGS`) plus a sanitized node hostname matching `packages/server/src/auth.ts:62` to `{ person, githubId, host }`, and hard-exclude `/ingest/github-token` and `QUEST_QUEUE_SENDER` (`queue_landings`/`queue_snapshots`) from proxy-authenticated callers.
+
+Implementation:
+
+- **Configuration & parsing (`packages/server/src/auth.ts`, `packages/server/src/main.ts`)**:
+  - Keep trusted-proxy mode off by default when `QUEST_TRUSTED_PROXY_LISTEN` is unset; fail loud at startup if any `QUEST_TRUSTED_PROXY_*` setting is set without a valid, complete configuration.
+  - Parse `QUEST_TRUSTED_PROXY_LISTEN` to accept only a Unix domain socket path (preferred on multi-user server hosts so `0o600`/group socket permissions restrict which local UID/GID can connect, with safe cleanup of stale sockets) or a dedicated loopback TCP address (`127.0.0.1:<port>` or `[::1]:<port>`, refusing non-loopback hosts and refusing the same bind address/port as the public `HOST:PORT` listener at `packages/server/src/main.ts:250`; document that loopback TCP relies on single-tenant or firewall `skuid` isolation on the server host).
+  - Parse `QUEST_TRUSTED_PROXY_INGEST_TAGS` as comma-separated `tag:<name>=login:githubId` entries (matching `holder`/`ownerIds` validation in `packages/server/src/auth.ts:62,118`, because Tailscale tagged cattle nodes belong to `tagged-devices` rather than a personal Tailscale user) and `QUEST_TRUSTED_PROXY_QUERY_TAGS` as comma-separated `tag:<name>` entries (separate allowlists so ingest-only hosts cannot query ClickHouse). If a peer presents multiple allowlisted ingest tags that map to different `login:githubId` identities, refuse the request loudly (`403`).
+  - Parse and validate the proxy's peer-identity headers (aligned to the header names settled by the `kixel-ai/dotfiles` spike): require at least one allowlisted tag for the requested surface and a node hostname strictly matching `packages/server/src/auth.ts:62` (`/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/`, rejecting missing, empty, or malformed hostnames loudly with `401`/`403` rather than coercing invalid characters into another host's name). Map the verified peer to `Sender` `{ person, githubId, host }`.
+- **Transport-isolated second listener & shutdown (`packages/server/src/main.ts`, `packages/server/src/shutdown.ts`)**:
+  - Start a dedicated second `Bun.serve` listener only when `QUEST_TRUSTED_PROXY_LISTEN` is configured. Never read or trust proxy identity headers on the primary `HOST:PORT` listener.
+  - Expose only `/healthz`, `/api/health`, `/api/runaways`, `/api/query`, and the allowed `/ingest/*` routes on the trusted-proxy listener; reject `/webhooks/github`, dashboard routes, `/ingest/github-token`, and `/ingest/task-cache` on that listener.
+  - Update `shutdown()` (`packages/server/src/shutdown.ts`) to drain and stop both the primary and trusted-proxy listeners within the shared `GRACE` timeout (and clean up the Unix socket file on exit when listening on Unix).
+- **Auth, client compatibility & hard exclusions (`packages/server/src/endpoint.ts`, `packages/server/src/ingest.ts`, `packages/server/src/endpoints/queue.ts`, `packages/server/src/query.ts`, `packages/server/src/health.ts`)**:
+  - **Ignore `Authorization` on the trusted-proxy listener**: authenticate requests on the trusted-proxy listener solely from the verified proxy headers and ignore any `Authorization` header (never rejecting a non-secret placeholder bearer token such as `Authorization: Bearer tailscale` that unmodified `quest` CLIs send because `packages/cli/src/telemetry/tokens.ts:21-28` and `packages/cli/src/telemetry/query.ts:56-64` require a non-empty token, and never falling back to static bearer tokens on the proxy listener).
+  - **Ingest (`packages/server/src/ingest.ts`)**: in `authorize()`, accept proxy-derived `Sender` identities only when handling requests from the trusted-proxy listener with a tag matching `QUEST_TRUSTED_PROXY_INGEST_TAGS`, preserving existing `checkAdmission()`, `pushAccess()`, `writerAccess()`, `goneElsewhere()`, and `/ingest/ci` rate-limiting behavior.
+  - **Hard-exclude `/ingest/github-token`**: `githubReadToken()` (`packages/server/src/ingest.ts:242`) must never accept trusted-proxy identities and must be refused on the trusted-proxy listener.
+  - **Hard-exclude `QUEST_QUEUE_SENDER` & reserved static hosts**:
+    - Proxy-authenticated callers must never match `QUEST_QUEUE_SENDER` in `packages/server/src/endpoints/queue.ts:13` (omit `queueSenders` on the trusted-proxy listener's `IngestConfig` AND mark proxy-authenticated posters so `queue_landings` and `queue_snapshots` require a static ingest token from `QUEST_INGEST_TOKEN_SHA256`).
+    - Refuse (`403`) any proxy-derived `host` that is already named by a static `QUEST_INGEST_TOKEN_SHA256` entry or by `QUEST_EXPECTED_HOSTS` (`packages/server/src/health.ts:425`), so an ephemeral tailnet peer cannot forge heartbeats for an always-on host or mark a static host's holds gone via `goneElsewhere()` (`packages/server/src/ingest.ts:106`).
+  - **Query & health (`packages/server/src/query.ts`, `packages/server/src/health.ts`)**: allow `handleQuery()` (`/api/query`), `handleHealth()` (`/api/health`), and `handleRunaways()` (`/api/runaways`) to authorize requests arriving on the trusted-proxy listener when the peer carries a tag in `QUEST_TRUSTED_PROXY_QUERY_TAGS` (ignoring any `Authorization` header), leaving bearer-token auth unchanged on the public listener.
+- **Tests (`packages/server/test/trusted-proxy.test.ts`, `packages/server/test/shutdown.test.ts`)**:
+  - Startup config validation: disabled when unset; rejects non-loopback TCP addresses, collision with `HOST:PORT`, partial `QUEST_TRUSTED_PROXY_*` env vars, and malformed `tag=login:githubId` / query-tag config.
+  - Isolation & placeholder token compatibility: primary listener completely ignores trusted-proxy headers (`401` with no bearer token or with a placeholder bearer token); trusted-proxy listener accepts requests both without `Authorization` and with a placeholder `Authorization: Bearer tailscale` header; trusted-proxy listener rejects `/webhooks/github`, dashboard routes, `/ingest/task-cache`, and `/ingest/github-token`.
+  - Tag & host enforcement: allowlisted ingest tag + valid host succeeds on `/ingest/records`, `/ingest/heartbeats`, `/ingest/holds`, `/ingest/pr-state`, `/ingest/repositories` with derived `{ person, githubId, host }`; conflicting ingest-tag identities are refused (`403`); query-only tag is refused on `/ingest/*`; ingest-only tag is refused on `/api/query`, `/api/health`, `/api/runaways`; missing/unlisted tags or hostnames failing `packages/server/src/auth.ts:62` are refused.
+  - Queue-sender & static-host collision exclusions: a proxy-authenticated caller whose derived `person@host` matches `QUEST_QUEUE_SENDER` cannot post `queue_snapshots` (`403`) and produces no `queue_landings` rows; a proxy-authenticated caller whose derived `host` matches a `QUEST_INGEST_TOKEN_SHA256` host or `QUEST_EXPECTED_HOSTS` entry is refused (`403`).
+  - Shutdown: `shutdown()` drains and stops both listeners cleanly.
+  - Run `just check` and `just test`.
+
+## Waiting
+
+- kixel-ai/dotfiles: spike `quest/m1/cattle-fleet/spike-tailscale-whois-auth-and-broker.md` returns Go (verify verdict in `kixel-ai/dotfiles`'s `quest/m1/cattle-fleet/README.md` under `### Spike Results` and align header names with its prototype)
+
+## Closes
+
+- [#2738](https://github.com/kixel-ai/quest/issues/2738)
