@@ -33,6 +33,11 @@ function openPull(row: ObjectValue): OpenPull {
 	};
 }
 
+export interface AuthoredPull {
+	pull: OpenPull;
+	author: string | null;
+}
+
 /** The PRs `numbers` name in `repository` that are open. */
 export async function namedPullRequests(
 	github: GitHubReader,
@@ -76,14 +81,11 @@ export async function pullsBetween(
 
 /** Every open PR in `repository`, from any head repository. */
 export async function openPullRequests(github: GitHubReader, repository: Repository): Promise<OpenPull[]> {
-	return (await authored(github, repository)).map(({ pull }) => pull);
+	return (await authoredPullRequests(github, repository)).map(({ pull }) => pull);
 }
 
 /** Every open PR in `repository` with its author's login, `null` when GraphQL returns no author. */
-async function authored(
-	github: GitHubReader,
-	repository: Repository,
-): Promise<{ pull: OpenPull; author: string | null }[]> {
+export async function authoredPullRequests(github: GitHubReader, repository: Repository): Promise<AuthoredPull[]> {
 	const rows = [];
 	for await (const row of pages(async (after) => {
 		const data = await github.graphql(
@@ -154,7 +156,11 @@ export async function held(github: GitHubReader, sources: ClaimSources, branches
 	const listed = fork ? [upstream, fork] : [upstream];
 	const [all, rows] = await Promise.all([
 		Promise.all(listed.map(read)),
-		Promise.all(listed.map((source) => authored(github, source.repository))).then((each) => each.flat()),
+		Promise.all(
+			listed.map((source) =>
+				source.pulls === undefined ? authoredPullRequests(github, source.repository) : source.pulls,
+			),
+		).then((each) => each.flat()),
 	]);
 	const pulls = rows.map(({ pull }) => pull);
 	const authors = new Map(rows.map(({ pull, author }) => [pull.url, author]));

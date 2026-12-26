@@ -176,6 +176,8 @@ export interface LandingHead {
 /** Checks a head before `quest pr land` queues it; resolves to its findings, empty when it may land. */
 export type LandingCheck = (head: LandingHead) => Promise<Finding[]>;
 
+type TreeChecker = typeof treeCheck;
+
 /**
  * What `quest check --no-stubs --base <base> --branch <branch>` reports on `head.sha`, against a
  * freshly fetched base. The head is untrusted, so nothing from it runs or is checked out: the
@@ -188,7 +190,16 @@ export type LandingCheck = (head: LandingHead) => Promise<Finding[]>;
  * its findings. A head with no quest documents skips the check when the base or its merge base
  * has none either.
  */
-export function landingCheck(root: string): LandingCheck {
+export function landingCheck(root: string, check: TreeChecker = treeCheck): LandingCheck {
+	const baseTrees = new Map<string, Keyed[]>();
+	const checked = (dir: string, commit: string): Keyed[] => {
+		let found = baseTrees.get(commit);
+		if (found === undefined) {
+			found = check(dir, commit);
+			baseTrees.set(commit, found);
+		}
+		return found;
+	};
 	return async (head) => {
 		const local = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir", "--is-shallow-repository"], {
 			allowFailure: true,
@@ -226,8 +237,8 @@ export function landingCheck(root: string): LandingCheck {
 				const path = branchQuest(head.branch);
 				const prefix = head.retire.slice(0, -path.length);
 				const tree = prefix ? run(["rev-parse", `${tip}:${prefix.slice(0, -1)}`]) : tip;
-				const known = new Set(treeCheck(dir, tree).map(({ key }) => key));
-				return treeCheck(dir, tree, path)
+				const known = new Set(check(dir, tree).map(({ key }) => key));
+				return check(dir, tree, path)
 					.filter(({ key }) => !known.has(key))
 					.map(({ finding }) => ({ ...finding, path: prefix + finding.path }));
 			}
@@ -250,7 +261,7 @@ export function landingCheck(root: string): LandingCheck {
 			if (!headed && !forked) return accurate.map(tidied);
 			let tree: Keyed[];
 			try {
-				tree = treeCheck(dir, tip);
+				tree = check(dir, tip);
 			} catch (error) {
 				// An unreadable head hides what else it adds, so it is the head's to fix.
 				return [{ path: "quest", line: null, message: String((error as Error).message) }, ...accurate].map(tidied);
@@ -262,7 +273,7 @@ export function landingCheck(root: string): LandingCheck {
 			const refs = tree.length ? [...new Set([fork, base])] : [];
 			const { introduced } = split(
 				tree,
-				refs.map((ref) => readable(() => treeCheck(dir, ref))),
+				refs.map((ref) => readable(() => (ref === base ? checked(dir, base) : check(dir, ref)))),
 			);
 			return [...introduced.map(({ finding }) => finding), ...accurate].map(tidied);
 		} finally {

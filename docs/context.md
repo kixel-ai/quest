@@ -22,7 +22,7 @@ Repository instructions add to these rules and win on conflict. Topic packs: `qu
 - Work in your own worktree and finish clean: push what you intend, and leave changes you did not make alone.
 - Keep lasting project facts in the repository, not agent memory. Get user agreement before changing rules or skills.
 - Gate CPU-heavy builds/tests/proofs via `quest gate <cmd>` (`--tail <N>` for brief output; over SSH: `ssh -S none host 'cd <dir> && exec quest gate <cmd>'`). Leave `quest review`, servers, and light commands ungated.
-- Never poll with `sleep`; on waking harnesses background long waits/gates and end the turn (subagents/headless sessions must block).
+- Never poll via `sleep` or recurring cron/timers; on waking harnesses background long waits/gates, end turn (subagents/headless must block).
 - Ask separately via the question tool (with a recommendation) only for consequential choices: public API/wire/schema beyond spec, scope cuts, competing designs, `quest review accept`, quest drops, or irreversible/high-blast-radius ops. Make minor choices directly (`Agent: ...` in PR `## Decisions`), or record under `## Waiting` when unable to prompt.
 - File only verified out-of-scope follow-ups (in-repo or authorized orgs) as GitHub issues linked in PR `## Follow-ups` (report only in read-only runs); link issues/PRs/commits shown to users by full URL.
 

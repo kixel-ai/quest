@@ -14,7 +14,7 @@ import { autoMergeOptOut, commitReader, type WipCaps, wipCaps } from "@kixel-ai/
 import { handedBack } from "@kixel-ai/quest-core/pr-body";
 import { ready } from "@kixel-ai/quest-core/ready";
 import type { CheckedWait, WaitingQuest } from "@kixel-ai/quest-core/unblocked";
-import { namedPullRequests, openPullRequests, pullsBetween } from "@kixel-ai/quest-github/claims";
+import { namedPullRequests, pullsBetween } from "@kixel-ai/quest-github/claims";
 import {
 	GitHubGraphQLError,
 	type GitHubReader,
@@ -22,7 +22,7 @@ import {
 	repositoryPath,
 	requirements,
 } from "@kixel-ai/quest-github/client";
-import { fileTexts, headFiles, namedPullFiles, openPullFiles } from "@kixel-ai/quest-github/files";
+import { fileTexts, headFiles, namedPullFiles, openPullFilesAndPulls } from "@kixel-ai/quest-github/files";
 import { failedSince, REVIEW_CONTEXT, reviewStatuses, writerComments } from "@kixel-ai/quest-github/review-trust";
 import { writersOf } from "@kixel-ai/quest-github/signals";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
@@ -127,6 +127,7 @@ async function readNamed(reader: GitHubReader, repository: Repository, only: rea
 	return {
 		sweeps: [...sweeps, ...context.flatMap(([files]) => files)],
 		open: [...open, ...context.flatMap(([, pulls]) => pulls)],
+		authored: undefined,
 	};
 }
 
@@ -157,17 +158,19 @@ export async function gather(
 				`${pull.owner}/${pull.repo}#${pull.number} is not in ${repository.owner}/${repository.repo}, whose PRs this checkout's quest next sorts`,
 			);
 	const only = options.only && [...new Set(options.only.map(({ number }) => number))];
-	const [{ sweeps, open }, viewer, claims] = await Promise.all([
+	const [{ sweeps, open, authored }, viewer] = await Promise.all([
 		only
 			? readNamed(reader, repository, only)
-			: Promise.all([openPullFiles(reader, repository), openPullRequests(reader, repository)]).then(
-					([sweeps, open]) => ({ sweeps, open }),
-				),
+			: openPullFilesAndPulls(reader, repository).then(({ files: sweeps, pulls: authored }) => ({
+					sweeps,
+					open: authored.map(({ pull }) => pull),
+					authored,
+				})),
 		reader.viewer(),
-		only
-			? []
-			: held(root, up, ready(docs, options.today).map(questBranch), deps, tree.branches).then(({ claims }) => claims),
 	]);
+	const claims = only
+		? []
+		: (await held(root, up, ready(docs, options.today).map(questBranch), deps, tree.branches, authored)).claims;
 	const byNumber = new Map(open.map((pull) => [pull.number, pull]));
 	// A PR opened or closed between the two reads is left to the next run.
 	const pulls = sweeps.filter(({ number }) => byNumber.has(number));
@@ -225,7 +228,9 @@ export async function gather(
 	const records = new Map(unsettled.map(({ number }, index) => [number, recorded[index]!]));
 	const required = new Map(needs);
 	const handed = new Map(waiting.map((each) => [each.pr, each]));
+	const checkLanding = landingCheck(root);
 	const routines = new Map(
+		// Reuse the landing checker and its parsed base tree across all park candidates.
 		await Promise.all(
 			unsettled.map(async (sweep) => {
 				const pull = byNumber.get(sweep.number)!;
@@ -245,7 +250,7 @@ export async function gather(
 				if (kind !== "park") return [sweep.number, kind] as const;
 				// Nothing reviewed it, so the head's own files must be the one quest, and the check it would land by stands in.
 				if ((await headFiles(reader, repository, target, head))?.length !== 1) return [sweep.number, null] as const;
-				const findings = await landingCheck(root)({
+				const findings = await checkLanding({
 					remote: `https://github.com/${name}.git`,
 					base: target,
 					branch: pull.branch,

@@ -2,6 +2,7 @@
 
 import { beforeAll, expect } from "bun:test";
 import { dashboard } from "../dashboards/server";
+import { sharedHealth } from "../src/health";
 import type { Connection } from "../src/shared/clickhouse";
 import { sharedClickHouse } from "./clickhouse";
 import { populate } from "./fixture";
@@ -21,12 +22,13 @@ export function servePages(): void {
 		const clickhouse = await sharedClickHouse();
 		db = clickhouse.db;
 		await populate(db, 0.25, 16);
-		site = dashboard(async () => "user", {
-			db: clickhouse.reader,
-			health: { expectedHosts: ["absent"], staleMinutes: 120, redelivery: () => ({ status: "unconfigured" }) },
-			metaRepos: [META_REPO],
-			now: () => clock.at,
-		});
+		const now = () => clock.at;
+		const health = sharedHealth(
+			clickhouse.reader,
+			{ expectedHosts: ["absent"], staleMinutes: 120, redelivery: () => ({ status: "unconfigured" }) },
+			now,
+		);
+		site = dashboard(async () => "user", { db: clickhouse.reader, health, metaRepos: [META_REPO], now });
 	});
 }
 

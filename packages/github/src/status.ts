@@ -122,6 +122,26 @@ ${REACTION}`;
 /** PR states per query: multi-PR batches ask for 10 reviews of reactions and 10 review threads (single-PR reads and follow-up pages ask for 40). */
 const STATE_CHUNK = 10;
 
+/** Map work concurrently while retaining input order and failing the whole batch on one error. */
+export async function boundedMap<T, R>(
+	items: readonly T[],
+	concurrency: number,
+	map: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+	if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw new Error("concurrency must be a positive integer");
+	const results = new Array<R>(items.length);
+	let next = 0;
+	const worker = async () => {
+		for (;;) {
+			const index = next++;
+			if (index >= items.length) return;
+			results[index] = await map(items[index]!, index);
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker));
+	return results;
+}
+
 /** What a repository's base branch requires, as {@link requiredOf} read it for that repository and branch. */
 interface BaseNeeds extends Repository {
 	branch: string;
@@ -351,8 +371,7 @@ export async function pullRequestStatuses(pulls: PullRequest[], deps: GitHubRead
 	}
 	const required = new Map<string, Promise<GatedNeeds>>();
 	const access = new Map<string, Promise<Author | null>>();
-	const statuses: Status[] = [];
-	for (const [index, pull] of pulls.entries()) {
+	const statuses = await boundedMap(pulls, 8, async (pull, index) => {
 		const known: Known = {
 			state: states[index]!,
 			access,
@@ -362,8 +381,8 @@ export async function pullRequestStatuses(pulls: PullRequest[], deps: GitHubRead
 			reviews: reviews[index]!,
 			signals: signals.get(`${pull.owner}/${pull.repo}`.toLowerCase())!.get(pull.number)!,
 		};
-		statuses.push(await pullRequestStatus(pull, deps, known));
-	}
+		return pullRequestStatus(pull, deps, known);
+	});
 	return statuses;
 }
 

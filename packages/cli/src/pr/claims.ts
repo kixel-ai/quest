@@ -10,7 +10,7 @@ import {
 	type PullRequest,
 	type Repository,
 } from "@kixel-ai/quest-core/forge";
-import { held as heldOn, openPullRequests, questBranches } from "@kixel-ai/quest-github/claims";
+import { type AuthoredPull, held as heldOn, openPullRequests, questBranches } from "@kixel-ai/quest-github/claims";
 import {
 	GitHub,
 	type GitHubDependencies,
@@ -407,6 +407,7 @@ export async function held(
 	branches: string[],
 	deps: ClaimDependencies,
 	tips: Map<string, string> = remoteBranches(root, up.git),
+	pulls?: AuthoredPull[],
 ): Promise<Holdings> {
 	if (up.github === null)
 		return {
@@ -418,10 +419,10 @@ export async function held(
 		};
 	const { client, repository, head } = up.github;
 	if (same(head, repository))
-		return heldOn(await deps.reader(repository), { upstream: { repository, tips } }, branches);
+		return heldOn(await deps.reader(repository), { upstream: { repository, tips, pulls } }, branches);
 	// A read token covers one repository, so two are read with the person's own.
 	const fork = { repository: head, tips: remoteBranches(root, up.push) };
-	return heldOn(client, { upstream: { repository, tips }, fork }, branches);
+	return heldOn(client, { upstream: { repository, tips, pulls }, fork }, branches);
 }
 
 /**

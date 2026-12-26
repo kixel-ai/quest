@@ -30,5 +30,4 @@ Implementation:
 
 ## Related
 
-- [Cache /api/health, decouple CLI runaway signal, and bound dashboard fan-out](/quest/m0/scaling/cache-health-and-bound-dashboard-fanout.md) - pairs with write batching to protect ClickHouse under bursty host/dashboard traffic
 - [Compact quest_snapshots, partition hot ClickHouse tables with TTLs, and back ui_* views with Materialized Views](/quest/m1/scaling/clickhouse-compaction-partitions-ttls-and-mvs.md) - schema and view scaling on the same server tables

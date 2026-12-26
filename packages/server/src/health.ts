@@ -1,16 +1,27 @@
 // Health endpoints for external host monitoring, which polls them and alerts; the server itself never notifies anyone.
 // - `GET /healthz`, unauthenticated: whether ClickHouse answers the read-only user, with no details.
 // - `GET /api/health`, with a query token: structured freshness checks, HTTP 503 while any is degraded.
+// - `GET /api/runaways`, with a query token: the runaway sessions alone, for the CLI.
+// Callers share each read through `sharedHealth`, so ClickHouse's load does not grow with them.
 
 import type { AlertSource } from "@kixel-ai/quest-core/alerts";
 import { json, text } from "@kixel-ai/quest-protocol/http";
 import { bearer, match } from "./auth";
 import type { QueryConfig } from "./query";
 import type { RedeliveryState } from "./redelivery";
+import { type Loop, repeat } from "./shared/background";
 import { type Connection, send } from "./shared/clickhouse";
+import { memo } from "./shared/coalesce";
+import { pool } from "./shared/limits";
 
 /** How long the health queries may take together. */
 const TIMEOUT = 5_000;
+/** How long callers share one evaluation of the checks. */
+const SHARED_MS = 60_000;
+/** How long after one background evaluation the next starts: its slowest check still ends within {@link SHARED_MS}. */
+const REFRESH_MS = SHARED_MS - TIMEOUT;
+/** How many staleness thresholds' evaluations are kept. */
+const SHARED_THRESHOLDS = 8;
 /** The default age past which an expected host's latest heartbeat is stale. */
 export const STALE_MINUTES = 120;
 /** How long a queue may wait for progress or a fresh snapshot, in minutes; {@link classify} calls snapshots stale past it. */
@@ -75,7 +86,7 @@ export interface HealthConfig {
 	/** Streams this deployment never receives, reported as disabled and never degrading. */
 	disabledStreams?: Stream[];
 	redelivery: () => RedeliveryState;
-	/** The deadline each request's queries share, by default {@link TIMEOUT} from its start. */
+	/** The deadline an evaluation's queries share, by default {@link TIMEOUT} from its start. */
 	signal?: () => AbortSignal;
 }
 
@@ -665,10 +676,7 @@ function compare(row: { recent_lookups: string; recent_hits: string; base_lookup
 	return { recent, baseline, sampled, ok };
 }
 
-export async function cacheHitRate(
-	readonly: Connection,
-	signal: AbortSignal,
-): Promise<Health["checks"]["cacheHitRate"]> {
+async function cacheHitRate(readonly: Connection, signal: AbortSignal): Promise<Health["checks"]["cacheHitRate"]> {
 	// The baseline is the week before the recent window, so a fresh drop never dilutes its own baseline.
 	const windows = (lookups: string, hits: string) => `
 		sumIf(${lookups}, hour >= now() - INTERVAL ${RECENT_HOURS} HOUR) AS recent_lookups,
@@ -704,7 +712,7 @@ export async function cacheHitRate(
 	return { ok: r.ok && h.ok, remote: r, host: h };
 }
 
-export async function spendAnomaly(readonly: Connection, at: number, signal: AbortSignal): Promise<SpendAnomaly> {
+async function spendAnomaly(readonly: Connection, at: number, signal: AbortSignal): Promise<SpendAnomaly> {
 	type TotalsRow = {
 		recent_24h_usd: string | number;
 		baseline_usd: string | number;
@@ -981,7 +989,7 @@ export async function runawaySessions(readonly: Connection, signal: AbortSignal,
 }
 
 /** The models whose sessions of the last 24 hours the price catalog could not price. */
-export async function unpricedModels(readonly: Connection, at: number, signal: AbortSignal): Promise<UnpricedModels> {
+async function unpricedModels(readonly: Connection, at: number, signal: AbortSignal): Promise<UnpricedModels> {
 	// Only the raw record says which of a session's models lacks its price.
 	const rows = await select<{ model: string; sessions: string }>(
 		readonly,
@@ -999,11 +1007,7 @@ export async function unpricedModels(readonly: Connection, at: number, signal: A
 }
 
 /** The failures alert remediation escalated to a person that nothing has resolved since. */
-export async function alertEscalations(
-	readonly: Connection,
-	at: number,
-	signal: AbortSignal,
-): Promise<AlertEscalations> {
+async function alertEscalations(readonly: Connection, at: number, signal: AbortSignal): Promise<AlertEscalations> {
 	const rows = await select<{
 		repository: string;
 		source: AlertSource;
@@ -1067,76 +1071,55 @@ function webhookRedelivery(state: RedeliveryState): Health["checks"]["webhookRed
 	}
 }
 
-/** Serve `GET /api/health` for a holder of a query token. */
-export async function handleHealth(
-	request: Request,
-	query: QueryConfig,
+/** One evaluation of every check that reads ClickHouse. */
+interface Evaluation {
+	at: number;
+	checks: Omit<Health["checks"], "webhookRedelivery">;
+}
+
+async function evaluate(
+	readonly: Connection,
 	config: HealthConfig,
-	now = Date.now,
-): Promise<Response> {
-	const headers = { "Cache-Control": "no-store" };
-	if (request.method !== "GET") return text(405, "use GET", { Allow: "GET", ...headers });
-	const token = bearer(request.headers.get("Authorization"));
-	if (token === null || match(token, query.tokens) < 0)
-		return text(401, "a valid query token is required as `Authorization: Bearer <token>`", {
-			"WWW-Authenticate": "Bearer",
-			...headers,
-		});
-	const param = new URL(request.url).searchParams.get("stale");
-	const threshold = param === null ? config.staleMinutes : staleMinutes(param);
-	if (threshold === null) return text(400, `stale is whole minutes from 1 to ${MAX_STALE_MINUTES}`, headers);
+	threshold: number,
+	at: number,
+	readRunaways: (signal: AbortSignal) => Promise<RunawaySessions>,
+): Promise<Evaluation> {
 	const signal = deadline(config);
-	const at = now();
-	const failed = (error: unknown) => ({
-		ok: false as const,
-		error: message(error),
-	});
+	const unanswered = new AbortController();
+	const informational = AbortSignal.any([signal, unanswered.signal]);
+	const failed = (error: unknown) => ({ ok: false as const, error: message(error) });
+	const unread = (error: unknown) => ({ ok: true as const, error: message(error) });
 	const policy = streamPolicy(config, at);
 	const [clickhouse, beats, caches, reviewed, backlog, streaks, spend, escapes, reports, runaway, unpriced, escalated] =
 		await Promise.all([
-			select(query.readonly, "SELECT 1", {}, signal).then(() => ({ ok: true as const }), failed),
-			heartbeats(query.readonly, config, threshold, at, signal).catch((error: unknown) => ({
+			select(readonly, "SELECT 1", {}, signal).then(
+				() => ({ ok: true as const }),
+				(error: unknown) => {
+					// Nothing slower will answer either, so report the outage now.
+					unanswered.abort(error);
+					return failed(error);
+				},
+			),
+			heartbeats(readonly, config, threshold, at, signal).catch((error: unknown) => ({
 				...failed(error),
 				ok: config.expectedHosts.length === 0,
 			})),
-			cacheHitRate(query.readonly, signal).catch(failed),
-			reviewSessions(query.readonly, threshold, at, signal).catch(failed),
+			cacheHitRate(readonly, signal).catch(failed),
+			reviewSessions(readonly, threshold, at, signal).catch(failed),
 			policy.disabled.includes("queue_snapshots")
 				? { ok: true as const, status: "disabled" as const }
-				: queue(query.readonly, config.queueStallMinutes, at, signal).catch(failed),
-			workflowRedStreaks(query.readonly, at, signal).catch((error: unknown) => ({
-				ok: true as const,
-				error: message(error),
-			})),
-			spendAnomaly(query.readonly, at, signal).catch((error: unknown) => ({
-				ok: true as const,
-				error: message(error),
-			})),
-			escapeRate(query.readonly, at, signal).catch((error: unknown) => ({
-				ok: true as const,
-				error: message(error),
-			})),
-			streams(query.readonly, policy, signal).then(
-				(list) => ({ ok: true as const, streams: list }),
-				(error: unknown) => ({ ok: true as const, error: message(error) }),
-			),
-			runawaySessions(query.readonly, signal, at).catch((error: unknown) => ({
-				ok: true as const,
-				error: message(error),
-			})),
-			unpricedModels(query.readonly, at, signal).catch((error: unknown) => ({
-				ok: true as const,
-				error: message(error),
-			})),
-			alertEscalations(query.readonly, at, signal).catch((error: unknown) => ({
-				ok: true as const,
-				error: message(error),
-			})),
+				: queue(readonly, config.queueStallMinutes, at, signal).catch(failed),
+			workflowRedStreaks(readonly, at, informational).catch(unread),
+			spendAnomaly(readonly, at, informational).catch(unread),
+			escapeRate(readonly, at, informational).catch(unread),
+			streams(readonly, policy, informational).then((list) => ({ ok: true as const, streams: list }), unread),
+			readRunaways(informational),
+			unpricedModels(readonly, at, informational).catch(unread),
+			alertEscalations(readonly, at, informational).catch(unread),
 		]);
-	const checks: Health["checks"] = {
+	const checks = {
 		clickhouse,
 		heartbeats: beats,
-		webhookRedelivery: webhookRedelivery(config.redelivery()),
 		cacheHitRate: caches,
 		reviewSessions: reviewed,
 		queue: backlog,
@@ -1148,7 +1131,96 @@ export async function handleHealth(
 		unpricedModels: unpriced,
 		alertEscalations: escalated,
 	};
+	// Report read failures once per evaluation, even when no dashboard is open.
+	for (const [name, check] of Object.entries(clickhouse.ok ? checks : { clickhouse })) {
+		if ("error" in check) console.error(`Health ${name} read failed`, check.error);
+	}
+	return { at, checks };
+}
+
+/** The health checks every endpoint and the dashboard share. */
+export interface SharedHealth {
+	config: HealthConfig;
+	/** The latest evaluation under a staleness threshold in minutes, by default the configured one. */
+	evaluation(threshold?: number): Promise<Evaluation>;
+	/** The latest runaway sessions, without waiting for the other checks. */
+	runaways(): Promise<RunawaySessions>;
+	/** Keeps the configured threshold's evaluation fresh in the background. */
+	loop: Loop;
+}
+
+/**
+ * Evaluate the health checks once for all callers, keeping each evaluation for {@link SHARED_MS}. One in which an
+ * alerting check could not be read is not kept, so an outage clears as soon as ClickHouse answers, and runaway sessions
+ * that could not be read are not kept for `/api/runaways`. At most one evaluation of the configured threshold and one of
+ * any other run at a time.
+ */
+export function sharedHealth(readonly: Connection, config: HealthConfig, now = Date.now): SharedHealth {
+	const evaluations = memo<Evaluation>({
+		ttl: SHARED_MS,
+		max: SHARED_THRESHOLDS,
+		keep: ({ checks }) => !Object.values(checks).some((check) => !check.ok && "error" in check),
+		now,
+	});
+	const runaways = memo<RunawaySessions>({ ttl: SHARED_MS, max: 1, keep: (check) => !("error" in check), now });
+	const readRunaways = (signal: AbortSignal) =>
+		runawaySessions(readonly, signal, now()).catch((error: unknown) => ({
+			ok: true as const,
+			error: message(error),
+		}));
+	const run = (threshold: number) =>
+		evaluate(readonly, config, threshold, now(), (signal) => runaways.refresh("", () => readRunaways(signal)));
+	const override = pool(1);
+	const load = () => run(config.staleMinutes);
+	return {
+		config,
+		evaluation: (threshold = config.staleMinutes) =>
+			evaluations.get(
+				String(threshold),
+				threshold === config.staleMinutes ? load : () => override(() => run(threshold)),
+			),
+		runaways: () => runaways.get("", () => readRunaways(deadline(config))),
+		loop: repeat(async () => {
+			await evaluations.refresh(String(config.staleMinutes), load);
+			return REFRESH_MS;
+		}),
+	};
+}
+
+const HEADERS = { "Cache-Control": "no-store" };
+
+/** The refusal of a request that is not a GET from a holder of a query token, or null. */
+function refuse(request: Request, query: QueryConfig): Response | null {
+	if (request.method !== "GET") return text(405, "use GET", { Allow: "GET", ...HEADERS });
+	const token = bearer(request.headers.get("Authorization"));
+	if (token === null || match(token, query.tokens) < 0)
+		return text(401, "a valid query token is required as `Authorization: Bearer <token>`", {
+			"WWW-Authenticate": "Bearer",
+			...HEADERS,
+		});
+	return null;
+}
+
+/** Serve `GET /api/health` for a holder of a query token. */
+export async function handleHealth(request: Request, query: QueryConfig, health: SharedHealth): Promise<Response> {
+	const refused = refuse(request, query);
+	if (refused) return refused;
+	const param = new URL(request.url).searchParams.get("stale");
+	const threshold = param === null ? health.config.staleMinutes : staleMinutes(param);
+	if (threshold === null) return text(400, `stale is whole minutes from 1 to ${MAX_STALE_MINUTES}`, HEADERS);
+	const evaluation = await health.evaluation(threshold);
+	// The sweeps' state is already in memory, so it is always current.
+	const checks = { ...evaluation.checks, webhookRedelivery: webhookRedelivery(health.config.redelivery()) };
 	const ok = Object.values(checks).every((check) => check.ok);
-	const body: Health = { ok, checkedAt: new Date(at).toISOString(), checks };
-	return json(ok ? 200 : 503, body, headers);
+	const body: Health = { ok, checkedAt: new Date(evaluation.at).toISOString(), checks };
+	return json(ok ? 200 : 503, body, HEADERS);
+}
+
+/** Serve `GET /api/runaways` for a holder of a query token: the runaway sessions, or 503 when they could not be read. */
+export async function handleRunaways(request: Request, query: QueryConfig, health: SharedHealth): Promise<Response> {
+	const refused = refuse(request, query);
+	if (refused) return refused;
+	const check = await health.runaways();
+	if ("error" in check) return text(503, check.error, HEADERS);
+	return json(200, { count: check.sessions.length, sessions: check.sessions }, HEADERS);
 }

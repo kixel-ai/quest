@@ -1538,21 +1538,22 @@ test("held forks count toward both caps only for verified writers, without readi
 	const sweeps = ["writer", "writer", "reader", "unknown", "queued", "bot[bot]", null].map(
 		(author, i) => heldDraft({ sweep: { author, afkUnsure: 1, inMergeQueue: author === "queued" } }, i + 1).sweep,
 	);
-	spyOn(files, "openPullFiles").mockResolvedValue(sweeps);
-	spyOn(github, "openPullRequests").mockResolvedValue(
-		sweeps.map(({ number, url }) => ({
-			number,
-			url,
-			branch: `feat/${number}`,
-			base: "main",
-			head: "fork/r",
-			draft: true,
-			created: 0,
-			updated: 0,
-			handedBack: false,
-			body: "",
-		})),
-	);
+	const open = sweeps.map(({ number, url }) => ({
+		number,
+		url,
+		branch: `feat/${number}`,
+		base: "main",
+		head: "fork/r",
+		draft: true,
+		created: 0,
+		updated: 0,
+		handedBack: false,
+		body: "",
+	}));
+	spyOn(files, "openPullFilesAndPulls").mockResolvedValue({
+		files: sweeps,
+		pulls: open.map((pull, index) => ({ pull, author: sweeps[index]!.author ?? null })),
+	});
 	spyOn(github, "held").mockResolvedValue({ claims: [], landed: new Map() });
 	const permissions: string[] = [];
 	const client = {
@@ -1641,8 +1642,11 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 		body: number === 4 ? body : "",
 	}));
 	const asked: number[] = [];
-	spyOn(files, "openPullFiles").mockImplementation(async () => sweeps);
-	spyOn(github, "openPullRequests").mockImplementation(async () => open);
+	const authors = new Map(sweeps.map(({ number, author }) => [number, author ?? null]));
+	spyOn(files, "openPullFilesAndPulls").mockImplementation(async () => ({
+		files: sweeps,
+		pulls: open.map((pull) => ({ pull, author: authors.get(pull.number) ?? null })),
+	}));
 	spyOn(github, "held").mockImplementation(async () => ({ claims: [], landed: new Map() }));
 	spyOn(status, "pullRequestStatuses").mockImplementation(async (pulls) => {
 		asked.push(...pulls.map(({ number }) => number));
@@ -1776,7 +1780,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 	expect(found.waiting.map(({ path, pr }) => [path, pr])).toEqual([["quest/m0/out.md", null]]);
 	expect(found).toMatchObject({ repository: "o/r", viewer: "writer", push: true });
 	// Asked for by name, it reads those PRs, the statuses the sweep settles included, and no quest's waits or claims.
-	const sweep = spyOn(files, "openPullFiles").mockClear();
+	const sweep = spyOn(files, "openPullFilesAndPulls").mockClear();
 	const holders = spyOn(github, "held").mockClear();
 	const reads: number[][] = [];
 	const parking = {

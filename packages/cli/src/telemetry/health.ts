@@ -51,7 +51,7 @@ export function isCachedRunawaySession(
 	}
 }
 
-/** Read `/api/health` without making status depend on telemetry availability. */
+/** Read the server's runaway sessions without making status depend on telemetry availability. */
 export async function runawaySessionSignal(
 	env: NodeJS.ProcessEnv,
 	fetcher: typeof fetch = globalThis.fetch,
@@ -65,30 +65,27 @@ export async function runawaySessionSignal(
 		return null;
 	}
 	const { url, token } = target;
-	let response: Response;
-	try {
-		response = await fetcher(`${url}/api/health`, {
+	const read = (path: string) =>
+		fetcher(`${url}${path}`, {
 			method: "GET",
 			redirect: "manual",
 			signal: AbortSignal.timeout(5_000),
 			headers: { Authorization: `Bearer ${token}`, "User-Agent": "quest" },
 		});
-	} catch {
-		return null;
-	}
-	if (!response.ok && response.status !== 503) return null;
-	let body: unknown;
+	let slice: unknown;
 	try {
-		body = await response.json();
+		let response = await read("/api/runaways");
+		if (response.ok) slice = await response.json();
+		else if (response.status === 404 || (response.status >= 300 && response.status < 400)) {
+			// A server older than the route answers 404, and a login proxy that does not yet pass it redirects.
+			response = await read("/api/health");
+			if (!response.ok && response.status !== 503) return null;
+			slice = ((await response.json()) as { checks?: { runawaySessions?: unknown } } | null)?.checks?.runawaySessions;
+		} else return null;
 	} catch {
 		return null;
 	}
-	if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
-	const check = (body as Record<string, unknown>).checks;
-	if (typeof check !== "object" || check === null || Array.isArray(check)) return null;
-	const runaway = (check as Record<string, unknown>).runawaySessions;
-	if (typeof runaway !== "object" || runaway === null || Array.isArray(runaway)) return null;
-	const sessions = (runaway as Record<string, unknown>).sessions;
+	const sessions = (slice as { sessions?: unknown } | null | undefined)?.sessions;
 	if (!Array.isArray(sessions)) return null;
 	const matched = sessions
 		.filter(

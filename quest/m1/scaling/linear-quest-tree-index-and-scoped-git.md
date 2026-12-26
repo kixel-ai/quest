@@ -24,4 +24,3 @@ Non-goals: changing quest Markdown grammar, validation rule semantics, or the qu
 ## Related
 
 - [Split packages/manifest from core and decouple packages/land from cli](/quest/m1/conflict-decoupling/split-core-and-decouple-land-from-cli.md) - touches `packages/core` package boundaries
-- [Parallelize pullRequestStatuses, deduplicate quest next sweeps, and batch abandoned hold lookups](/quest/m0/scaling/parallel-pr-status-and-batched-next.md) - reduces repeated `treeCheck()` invocations in `quest next`
