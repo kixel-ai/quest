@@ -1,6 +1,6 @@
 name: Queue build
 
-# The build of a Kixel Quest queue candidate on `quest-queue/main/candidate`
+# The build of a Kixel Quest queue candidate on `quest-queue/main/candidate` or `candidate-b`
 # (picks squashed in order onto `main`, or one back-sync's merge commit), on the host's self-hosted `public`
 # runners. Only queue.yml calls it. Because queue.yml calls it at `main` and
 # the `public` runner group's allowlist admits this workflow at
@@ -29,7 +29,7 @@ jobs:
     if: >-
       github.repository == 'kixel-ai/quest' &&
       github.event_name == 'push' && !github.event.deleted && github.ref_protected &&
-      github.ref == 'refs/heads/quest-queue/main/candidate'
+      (github.ref == 'refs/heads/quest-queue/main/candidate' || github.ref == 'refs/heads/quest-queue/main/candidate-b')
     runs-on: [self-hosted, public]
     # Backstop a hang so Kixel Quest's queue drops a stalled candidate.
     timeout-minutes: 60

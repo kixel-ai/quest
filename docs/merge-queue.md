@@ -493,7 +493,12 @@ A candidate of several picks that fails, or still runs after `--timeout`
 minutes (60), is bisected at no cost to its picks: they become suspects, its
 first half builds next, later picks wait so picks land in order, and a passing
 half lands while the rest, implied to hold the failure, go straight to their
-own first half. A runner that failed before any of the candidate's code ran,
+own first half. A queue workflow that literally names
+`quest-queue/<base>/candidate-b` in `on.push.branches` opts into building both
+halves concurrently. The repository must protect that branch for the queue App
+and admins first, update the calling job's `if:` guard to admit that exact ref,
+and use the updated `queue-run` action. Wildcard triggers stay serial, and
+`candidate-b` remains untrusted by the private task cache. A runner that failed before any of the candidate's code ran,
 or shut down mid-step, or a transient infrastructure failure, gets one intact retry first. A pick is dropped only once a candidate of it
 alone fails, which is also the flake check: after a flaky failure every
 suspect lands. A failed or timed-out candidate of one pick, or a pick that
@@ -603,7 +608,7 @@ This repository lands through Kixel Quest's queue (see
 [CONTRIBUTING.md](../CONTRIBUTING.md) and [`--candidate-check`](#the-watchers-own-queue)), which
 squashes its picks in order onto `main` (a `quest-sync/stable-to-main`
 back-sync instead lands alone as a merge commit) and pushes that candidate to
-`quest-queue/main/candidate`. `.github/workflows/queue.yml` runs on each push
+`quest-queue/main/candidate` or `candidate-b`. `.github/workflows/queue.yml` runs on each push
 there, checking every pick's quest with the base's `quest check` and running
 `just gate` against the base once for the whole candidate (`Queue build /
 Build`); the queue fast-forwards `main` to a candidate whose required checks

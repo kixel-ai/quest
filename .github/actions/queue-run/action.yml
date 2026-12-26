@@ -1,6 +1,6 @@
 name: Run a queue candidate
 description: >-
-  Check out and build a Kixel Quest queue candidate on `quest-queue/<base>/candidate`, refusing any other event or ref
+  Check out and build a Kixel Quest queue candidate on `quest-queue/<base>/candidate` or `candidate-b`, refusing any other event or ref
   first. For the steps of a repository's own `queue-build.yml`, which keeps the job's `if:`, runner, and permissions.
   Post the result from a separate job, since this one runs the candidate's code.
 
@@ -47,8 +47,9 @@ runs:
         case "$MBX" in true | false) ;; *) refuse "mbx must be true or false, got '$MBX'" ;; esac
         case "$CHECK_PICKS" in true | false) ;; *) refuse "check-picks must be true or false, got '$CHECK_PICKS'" ;; esac
         ref="refs/heads/quest-queue/$BASE_BRANCH/candidate"
-        [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == "$ref" ]] ||
-          refuse "queue-run requires a push to $ref, got event '$GITHUB_EVENT_NAME' ref '$GITHUB_REF'"
+        secondary="refs/heads/quest-queue/$BASE_BRANCH/candidate-b"
+        [[ "$GITHUB_EVENT_NAME" == push && ("$GITHUB_REF" == "$ref" || "$GITHUB_REF" == "$secondary") ]] ||
+          refuse "queue-run requires a push to $ref or $secondary, got event '$GITHUB_EVENT_NAME' ref '$GITHUB_REF'"
     - name: Find the base and the picks
       id: picks
       if: inputs.check-picks == 'true'

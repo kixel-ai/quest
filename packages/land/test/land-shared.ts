@@ -541,13 +541,13 @@ export class Forge {
 }
 
 /** The candidate the own queue pushed, if its branch exists. */
-export function queued(forge: Forge): string | null {
-	return readRefs(forge.origin).get(`refs/heads/${candidateBranch("main")}`) ?? null;
+export function queued(forge: Forge, branch = candidateBranch("main")): string | null {
+	return readRefs(forge.origin).get(`refs/heads/${branch}`) ?? null;
 }
 
 /** The PRs the pushed candidate holds, in order, from its commits' `(#<number>)` titles. */
-export function members(forge: Forge): number[] {
-	const tip = queued(forge);
+export function members(forge: Forge, branch = candidateBranch("main")): number[] {
+	const tip = queued(forge, branch);
 	if (tip === null) return [];
 	return git(forge.origin, "log", "--reverse", "--format=%s", `${forge.main()}..${tip}`)
 		.split("\n")
@@ -561,8 +561,9 @@ export function report(
 	conclusion: "SUCCESS" | "FAILURE" | "SKIPPED" | "NEUTRAL" | null,
 	log = "",
 	step = conclusion?.toLowerCase() ?? null,
+	branch = candidateBranch("main"),
 ) {
-	const sha = queued(forge)!;
+	const sha = queued(forge, branch)!;
 	if (conclusion)
 		forge.repo.commitRuns = {
 			...forge.repo.commitRuns,
@@ -574,7 +575,7 @@ export function report(
 		id,
 		workflow_id: 1,
 		name: "Queue",
-		head_branch: candidateBranch("main"),
+		head_branch: branch,
 		head_sha: sha,
 		status: conclusion ? "completed" : "in_progress",
 		conclusion: conclusion?.toLowerCase() ?? null,
