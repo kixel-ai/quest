@@ -305,7 +305,7 @@ export function broken(call: ToolCall, cwd: string, reached?: string | null): st
 
 type Rule = keyof typeof RULES;
 
-/** The global-install denial for the checkout holding `cwd`. */
+/** The global-install denial for `dirs`, pointing at Nix only when every checkout has a `flake.nix`. */
 function globalInstall(dirs: readonly string[]): string {
 	return dirs.every((dir) => existsSync(join(checkoutRoot(dir), "flake.nix")))
 		? GLOBAL_INSTALL.flake
