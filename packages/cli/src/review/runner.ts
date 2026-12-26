@@ -170,16 +170,26 @@ export async function reviewerEnvironment(
 	return (await prepare(harness, cwd, env)).env;
 }
 
+/** How long a turn may print no event. */
+export const IDLE_TIMEOUT_MS = 10 * 60_000;
+
+/**
+ * How long a turn may run while it keeps printing events. It only stops a runaway, before the 55 minutes that agents'
+ * foreground commands get. On 2026-12-26, healthy `xhigh` turns finished as late as 19.7 minutes, and a 20-minute limit
+ * cut off 17 more that never paused for 4 minutes.
+ */
+export const TURN_TIMEOUT_MS = 45 * 60_000;
+
 /** Run one reviewer turn on `model`, failing on any error it reports, and as logged out on an authentication error. */
 export async function turn(cli: Cli, call: Turn, cwd: string, model: string, phase: string): Promise<Reply> {
 	const reader = cli.reviewer.reader(cli.codexRoute);
-	// Stderr diagnostics are not progress. Even a chatty CLI must eventually finish.
+	// Stderr diagnostics are not progress. The idle limit ends a hung CLI, and the turn limit one that never finishes.
 	const deadline = new AbortController();
 	const signal = cli.signal ? AbortSignal.any([cli.signal, deadline.signal]) : deadline.signal;
 	const expire = (reason: string) =>
 		deadline.abort(new ReviewerUnavailableError(cli.harness, reason, `${cli.harness} ${reason} in the ${phase} phase`));
-	const idle = setTimeout(() => expire("idle timeout after 10 minutes"), 10 * 60_000);
-	const limit = setTimeout(() => expire("turn timeout after 20 minutes"), 20 * 60_000);
+	const idle = setTimeout(() => expire(`idle timeout after ${IDLE_TIMEOUT_MS / 60_000} minutes`), IDLE_TIMEOUT_MS);
+	const limit = setTimeout(() => expire(`turn timeout after ${TURN_TIMEOUT_MS / 60_000} minutes`), TURN_TIMEOUT_MS);
 	try {
 		let ran: Awaited<ReturnType<Transport>>;
 		try {

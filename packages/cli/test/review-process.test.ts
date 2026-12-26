@@ -10,6 +10,7 @@ import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { ReviewerUnavailableError, STATUS_TIMEOUT_MS } from "../src/review/errors";
 import { ABORT_GRACE_MS, run } from "../src/review/process";
+import { IDLE_TIMEOUT_MS } from "../src/review/runner";
 import { sessionFile } from "../src/review/state";
 import { onTestEnd, pipeReceipt } from "./fixture";
 import { fakes, git, quest, review, type Setup, setup, spawned, UNRECORDED, write } from "./review-fakes";
@@ -156,7 +157,7 @@ fakes("an idle Codex turn stops its process and reports an outage", async () => 
 	let pid: number;
 	try {
 		pid = Number(await pipeReceipt(ready, round));
-		vi.advanceTimersByTime(10 * 60_000);
+		vi.advanceTimersByTime(IDLE_TIMEOUT_MS);
 	} finally {
 		vi.useRealTimers();
 	}
