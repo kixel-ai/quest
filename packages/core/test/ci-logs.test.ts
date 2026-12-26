@@ -40,6 +40,13 @@ test.each([
 	"https://user:PRIVATE@host/path",
 	"/home/PRIVATE/file",
 	"C:\\Users\\PRIVATE\\file",
+	"SIGNING_KEY=-----BEGIN RSA PRIVATE KEY-----\nPRIVATE\nPRIVATE\n-----END RSA PRIVATE KEY-----",
+	'SIGNING_KEY="-----BEGIN RSA PRIVATE KEY-----\nPRIVATE\n-----END RSA PRIVATE KEY-----"',
+	"SIGNING_KEY=-----BEGIN PRIVATE KEY-----\\nPRIVATE\\n-----END PRIVATE KEY-----",
+	'"body":"{\\"password\\":\\"space PRIVATE\\"}"',
+	"cmd --token PRIVATE",
+	"cmd --api-key 'PRIVATE SECRET'",
+	"C:\\Users\\PRIVATE",
 	"-----BEGIN PRIVATE KEY-----\nPRIVATE\n-----END PRIVATE KEY-----",
 ])("redacts %s before upload and Check Run formatting", (value) => {
 	const log = { ...run, tasks: [{ ...task, name: "<test> ghp_PRIVATE", output: `${value}\n</pre> @someone` }] };
@@ -51,6 +58,19 @@ test.each([
 	expect(check.output.text).toContain("&lt;/pre&gt;");
 	expect(JSON.stringify(check)).not.toContain("PRIVATE");
 	expect(check.output.text).not.toContain("@someone");
+});
+test.each([
+	["SyntaxError: Unexpected token '}'", "SyntaxError: Unexpected token '}'"],
+	["no rules expected the token `foo`", "no rules expected the token `foo`"],
+	["secret scanning", "secret scanning"],
+	[
+		"C:\\work\\src\\a.cpp(12): error C1083: Cannot open include file",
+		"…\\a.cpp(12): error C1083: Cannot open include file",
+	],
+	["C:/work/a.ts:3:7 - error", "…\\a.ts:3:7 - error"],
+])("keeps the explanation in %s", (raw, shown) => {
+	expect(redactCiText(raw, false)).toBe(shown);
+	expect(redactCiText(shown, false)).toBe(shown);
 });
 test("redacts an AWS key and a token spanning the chunk boundary", () => {
 	expect(redactCiText("AKIAABCDEFGHIJKLMNOP", false)).toBe("[redacted]");

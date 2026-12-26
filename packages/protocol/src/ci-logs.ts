@@ -4,6 +4,8 @@ import { type Infer, parse, s } from "./schema";
 
 /** Scheduler upload budget. One Worker isolate has 128 MiB, so stream the inflated log a record at a time. */
 export const CI_LOG_UPLOAD_LIMIT = 25 * 1024 * 1024;
+/** Decoded budget, so a highly compressible upload cannot cost a Worker unbounded work. */
+export const CI_LOG_INFLATED_LIMIT = 128 * 1024 * 1024;
 export const CI_LOG_PATH = "/ci/logs/";
 export const CI_LOG_ID = /^(pub|prv)_[a-zA-Z0-9_-]+$/;
 export const CI_LOG_MAX_AGE = 30 * 86400;

@@ -1,6 +1,7 @@
 import { access, type Verify } from "@kixel-ai/quest-protocol/access";
 import {
 	CI_LOG_ID,
+	CI_LOG_INFLATED_LIMIT,
 	CI_LOG_MAX_AGE,
 	CI_LOG_PATH,
 	CI_LOG_RECORD_LIMIT,
@@ -26,7 +27,7 @@ async function* lines(body: ReadableStream<Uint8Array>) {
 	let total = 0;
 	for await (const bytes of body.pipeThrough(new DecompressionStream("gzip"))) {
 		total += bytes.length;
-		if (total > 128 * 1024 * 1024) throw new TooLarge();
+		if (total > CI_LOG_INFLATED_LIMIT) throw new TooLarge();
 		const block = pending + decoder.decode(bytes, { stream: true });
 		let start = 0;
 		for (let end = block.indexOf("\n"); end >= 0; end = block.indexOf("\n", start)) {
@@ -68,7 +69,8 @@ function stream(parts: AsyncGenerator<string>) {
 	});
 }
 
-async function compress(header: CiLogHeader, records: AsyncGenerator<unknown>) {
+/** The sanitized log, gzipped, or null once it passes `limit` bytes. */
+export async function compress(header: CiLogHeader, records: AsyncGenerator<unknown>, limit: number) {
 	const gzip = new CompressionStream("gzip");
 	const writer = gzip.writable.getWriter();
 	const encoder = new TextEncoder();
@@ -86,8 +88,12 @@ async function compress(header: CiLogHeader, records: AsyncGenerator<unknown>) {
 			throw error;
 		}
 	}
-	const [, body] = await Promise.all([write(), boundedBytes(new Response(gzip.readable), CI_LOG_UPLOAD_LIMIT)]);
-	return body;
+	const [written, body] = await Promise.allSettled([write(), boundedBytes(new Response(gzip.readable), limit)]);
+	// Passing the limit cancels the readable, which fails the write too: report the size, not that failure.
+	if (body.status === "fulfilled" && body.value === null) return null;
+	if (written.status === "rejected") throw written.reason;
+	if (body.status === "rejected") throw body.reason;
+	return body.value;
 }
 
 async function upload(request: Request, env: Env, id: string, bucket: R2Bucket, token?: string) {
@@ -106,7 +112,7 @@ async function upload(request: Request, env: Env, id: string, bucket: R2Bucket, 
 			return json({ error: "Invalid repository or visibility" }, 400);
 		}
 		// Re-encode only validated, sanitized fields. Never store the caller's gzip metadata.
-		stored = await compress(header, records);
+		stored = await compress(header, records, CI_LOG_UPLOAD_LIMIT);
 	} catch (err) {
 		return err instanceof TooLarge ? tooLarge() : json({ error: "Expected a gzipped CI log" }, 400);
 	}

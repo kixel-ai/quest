@@ -1,12 +1,20 @@
 import { gzipSync } from "node:zlib";
-import { CI_LOG_UPLOAD_LIMIT, type CiLog, ciLogRecords, ciLogUrl } from "@kixel-ai/quest-protocol/ci-logs";
+import {
+	CI_LOG_INFLATED_LIMIT,
+	CI_LOG_UPLOAD_LIMIT,
+	type CiLog,
+	ciLogRecords,
+	ciLogUrl,
+} from "@kixel-ai/quest-protocol/ci-logs";
 import { redactCiText } from "@kixel-ai/quest-protocol/redact";
 
 /** Build the scheduler's complete, redacted upload before attaching the writer credential. */
 export function ciLogUpload(run: CiLog, id: string) {
 	const url = ciLogUrl(id, run.visibility);
-	const body = gzipSync(Array.from(ciLogRecords(run), (record) => `${JSON.stringify(record)}\n`).join(""));
-	if (body.length > CI_LOG_UPLOAD_LIMIT) throw new Error("CI log exceeds upload limit");
+	const records = Array.from(ciLogRecords(run), (record) => `${JSON.stringify(record)}\n`).join("");
+	const body = gzipSync(records);
+	if (Buffer.byteLength(records) > CI_LOG_INFLATED_LIMIT || body.length > CI_LOG_UPLOAD_LIMIT)
+		throw new Error("CI log exceeds upload limit");
 	return { url, body };
 }
 

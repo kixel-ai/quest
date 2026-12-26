@@ -2,6 +2,7 @@ import { createExecutionContext, env } from "cloudflare:test";
 import { CI_LOG_RECORD_LIMIT, CI_LOG_UPLOAD_LIMIT, type CiLog, ciLogRecords } from "@kixel-ai/quest-protocol/ci-logs";
 import { base64url } from "@kixel-ai/quest-protocol/crypto";
 import { expect, test, vi } from "vitest";
+import { compress } from "../src/ci-logs";
 import worker from "../src/index";
 
 const base = "https://kixel.quest/ci/logs/";
@@ -115,6 +116,19 @@ test("private reads verify Access signatures or the exact owner and conceal miss
 	} finally {
 		fetchKeys.mockRestore();
 	}
+});
+
+test("stops compressing once the sanitized log passes the limit, but reports a malformed one", async () => {
+	const { tasks: _, ...header } = log;
+	async function* records(last: unknown) {
+		yield task;
+		// Random text, so gzip emits output long before the input ends.
+		for (let i = 0; i < 64; i++) yield base64url(crypto.getRandomValues(new Uint8Array(32 * 1024)));
+		yield last;
+	}
+	expect(await compress(header, records("end"), 64 * 1024)).toBeNull();
+	expect((await compress(header, records("end"), CI_LOG_UPLOAD_LIMIT))!.length).toBeGreaterThan(1024 * 1024);
+	await expect(compress(header, records(7), CI_LOG_UPLOAD_LIMIT)).rejects.toThrow("CI log task");
 });
 
 test("rejects invalid gzip, malformed metadata, mismatched visibility and over-limit bodies", async () => {
