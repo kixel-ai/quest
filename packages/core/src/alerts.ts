@@ -31,8 +31,8 @@ export type AlertSource = (typeof ALERT_SOURCES)[number];
 
 /**
  * What happened to an alert. `received` counts every post the receiver took, and `started`, `deduped` or `followed_up`
- * then says what it did with it. `resolved_ops` and `pr_merged` resolve the alert, `escalated` hands it to a person,
- * and `fallback_discord` means nothing was dispatched, only announced.
+ * then says what it did with it. `resolved_ops`, `pr_merged` and `filed_issue` (whose `reason` names the issue) resolve
+ * the alert, `escalated` hands it to a person, and `fallback_discord` means nothing was dispatched, only announced.
  */
 const ALERT_ACTIONS = [
 	"received",
@@ -43,6 +43,7 @@ const ALERT_ACTIONS = [
 	"resolved_ops",
 	"pr_opened",
 	"pr_merged",
+	"filed_issue",
 	"escalated",
 	"fallback_discord",
 ] as const;

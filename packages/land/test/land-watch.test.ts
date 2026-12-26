@@ -9,7 +9,7 @@ import { parseQueue, type QueueEvent } from "@kixel-ai/quest-protocol/queue";
 import { IDLE_DELAY } from "../src/land-daemon";
 import { queueReporter } from "../src/land-events";
 import { type Recovery, readRemoval } from "../src/land-recovery";
-import { observeQueue, queueAlertDue, SETTLE, watchPass, watchPermissions } from "../src/land-watch";
+import { observeQueue, SETTLE, watchPass, watchPermissions } from "../src/land-watch";
 import { clip } from "../src/land-watch-flaky";
 import {
 	APP,
@@ -17,15 +17,11 @@ import {
 	BASE,
 	BUILT,
 	deps,
-	EXIT,
 	failedRun,
 	GROUP,
 	HEAD,
-	LONG_TELEMETRY,
 	type Pull,
 	REPOSITORY,
-	recordAlerts,
-	stepLog,
 	type World,
 	world,
 } from "./land-watch-shared";
@@ -263,7 +259,6 @@ describe.each([-15, 15, 120])("on a host whose clock is %i minutes off", (minute
 test("a removal whose enqueued head GitHub has not listed waits, then ends the pick unfixed", async () => {
 	const state = tempDir();
 	const run = failedRun(6, at(3));
-	run.jobs.at(-1)!.log = [...stepLog("just test", "FAIL queue.test.ts", EXIT), ...LONG_TELEMETRY].join("\n");
 	const github = world(
 		[
 			{
@@ -282,35 +277,11 @@ test("a removal whose enqueued head GitHub has not listed waits, then ends the p
 	expect(github.comments[6]).toBeUndefined();
 	expect(readRemoval(state, 6)).toBeUndefined();
 	github.now = Date.parse(at(14));
-	const { alerts, posted, grace } = recordAlerts(state, github);
-	const context: Recovery = { root: state, read: readRemote, token: async () => "token", alerts };
+	const context: Recovery = { root: state, read: readRemote, token: async () => "token" };
 	// The context's repository-less root fails the later quest scans alone.
 	expect((await watchPass(REPOSITORY, { state }, deps(github), context))[0]).toBe("removed 6 failed_checks unknown");
-	// No repair is tried, so it alerts from this pass.
-	expect(posted).toEqual([]);
-	await grace();
-	expect(posted.map(({ key, event }) => [key, event])).toEqual([["queue:upstream/project:6", "failed_checks"]]);
-	expect(posted[0]!.body).toContain("FAIL queue.test.ts");
-	expect(posted[0]!.body).not.toContain("uploaded");
 	expect(github.comments[6][0].body).toContain("cannot tell which head entered the queue");
 	expect(readRemoval(state, 6)!.failure).toBeUndefined();
-});
-
-test.each<[string, Partial<Pull>, boolean]>([
-	["left alone", {}, true],
-	["still showing the request from before its drop", { armed: at(4) }, true],
-	["at the watcher's repair", { head: PUSHED }, true],
-	["merged", { state: "MERGED" }, false],
-	["closed", { state: "CLOSED" }, false],
-	["pushed", { head: BASE }, false],
-	["queued again", { queued: at(6) }, false],
-	["armed again", { armed: at(6) }, false],
-	["held", { labels: ["quest:active"] }, false],
-	["waiting on an unsettled decision", { body: "## Decisions\n\n- AFK (unsure): kept it.\n" }, false],
-])("a dropped pull request %s", async (_name, change, due) => {
-	const github = world([{ number: 6, head: HEAD, enqueues: [], removals: [], ...change }]);
-	const check = { id: "PR_6", head: HEAD, repairHead: PUSHED, since: at(5) };
-	expect(await queueAlertDue(new GitHub(deps(github)), check)).toBe(due);
 });
 
 test("a GitHub queue drop posts again with its failing jobs once a later pass reads them", async () => {
@@ -637,17 +608,11 @@ test("a queued or armed pick that draws a required reviewer's finding leaves the
 		},
 	]);
 	github.now = Date.parse(at(4));
-	const { alerts, posted, grace } = recordAlerts(state, github);
-	const context: Recovery = { root: state, read: readRemote, token: async () => "token", alerts };
+	const context: Recovery = { root: state, read: readRemote, token: async () => "token" };
 	// The context's repository-less root fails the later quest scans alone.
 	expect((await watchPass(REPOSITORY, { state }, deps(github), context)).slice(0, 2)).toEqual([
 		`dequeued 30 ${HEAD} 1 signals`,
 		`disarmed 31 ${HEAD} 1 signals`,
-	]);
-	await grace();
-	expect(posted.map(({ key, event }) => [key, event])).toEqual([
-		["queue:upstream/project:30", "unanswered_signal"],
-		["queue:upstream/project:31", "unanswered_signal"],
 	]);
 	// The dequeue disarmed #30 already, which still gets its comment.
 	expect(github.mutations).toEqual(["dequeuePullRequest 30", "disablePullRequestAutoMerge 31"]);

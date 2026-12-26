@@ -1,5 +1,5 @@
-// The watcher's webhook alerts: each dropped pull request and each red or regressed landing's quest it files, posted
-// once to the receiver `--alert-url` names, without queue progress ever waiting on it.
+// The watcher's webhook alerts: each outage only a person or an agent can clear, posted once to the receiver
+// `--alert-url` names, without queue progress ever waiting on it.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { httpsOrigin, isObject } from "@kixel-ai/quest-cli/sys/user-config";
@@ -9,12 +9,9 @@ import { IDLE_DELAY, interrupted, save } from "./land-daemon";
 /** The variable holding the bearer token `--alert-url` takes. */
 export const ALERT_TOKEN = "QUEST_ALERT_TOKEN";
 
-/** The drops that alert: each a failure an agent can fix, unlike a person's removal or a missing review. */
-const ALERT_REASONS = ["merge_conflict", "failed_checks", "checks_timed_out", "caused_by", "unanswered_signal"];
-
 /** An alert's `POST /alerts` body, the contract the receiver shares with CI's own alerts. */
 export interface Alert {
-	source: "queue" | "red_suite" | "landing_check";
+	source: "queue";
 	/** What the receiver threads by, so alerts about one failure share a thread. */
 	key: string;
 	title: string;
@@ -24,8 +21,10 @@ export interface Alert {
 	url: string;
 	/** The base branch. */
 	ref: string;
-	/** The drop's reason, or the event of the run that found the failure. */
+	/** What happened, such as `restore_refused`. */
 	event: string;
+	/** The pull request's head as GitHub shows it, which the receiver checks is still stuck. */
+	candidate_sha?: string;
 }
 
 /** Where alerts go. */
@@ -51,57 +50,20 @@ export function alertTarget(url: string, env: NodeJS.ProcessEnv): AlertTarget {
 }
 
 /** The receiver keeps a body's last 16 Ki characters. */
-export const BODY = 16 * 1024;
+const BODY = 16 * 1024;
 
-/** One failing job in an alert: what failed, and the end of its failing step's log. */
-export interface JobExcerpt {
-	title: string;
-	log: string;
-}
+/** `text` with its tokens redacted, cut to the receiver's room. */
+export const alertBody = (text: string): string => redactTokens(text).slice(0, BODY);
 
-/** `text`, then in the room left the end of `log`, or each job's title and the end of its log in an equal share. */
-export function alertBody(text: string, log: string | JobExcerpt[] = ""): string {
-	const head = redactTokens(text).slice(0, BODY);
-	const room = BODY - head.length - 2;
-	if (typeof log === "string") return log && room > 0 ? `${head}\n\n${redactTokens(log).trimEnd().slice(-room)}` : head;
-	// Each job's share pays for the blank line before the next.
-	const share = Math.floor((room + 2) / log.length) - 2;
-	if (log.length === 0 || share < 4) return head;
-	const blocks = log.map((job) => {
-		// A long name never takes the error's room.
-		const title = redactTokens(job.title).slice(0, share / 2);
-		return `${title}\n${redactTokens(job.log).slice(-(share - title.length - 1))}`.trimEnd();
-	});
-	return [head, ...blocks].join("\n\n");
-}
-
-/** How long a sent alert is remembered: the watcher rereads no drop or run older than this. */
+/** How long a sent alert is remembered: its failure is not raised again within this. */
 const REMEMBER = 14 * 24 * 60 * 60_000;
 /** Deliveries tried a doubling minute apart, over an hour in all, to outlast the receiver's hourly storm cap. */
 const ATTEMPTS = 7;
 
-/**
- * How long a `queue` alert waits before its first send. Authors, retries, and workers were seen taking a dropped pull
- * request back within 0.5 to 4 minutes (https://github.com/kixel-ai/quest/pull/2508).
- */
-export const QUEUE_GRACE = 5 * 60_000;
-
-/** The drop a `queue` alert is about, kept with it so each send can check that nobody took the pull request back. */
-export interface QueueAlertCheck {
-	/** The pull request's node ID. */
-	id: string;
-	/** The head the queue dropped. */
-	head: string;
-	/** The watcher's own repair of `head`, which it may have pushed before handing back. */
-	repairHead?: string;
-	/** When the pick ended, or when it was armed: a request enabled later is a new pick. */
-	since: string;
-}
-
 /** One alert in `alerts.json`: what is left to deliver, or only when it was raised once it is settled. */
 interface Raised {
 	at: number;
-	pending?: { alert: Alert; attempts: number; next: number; check?: QueueAlertCheck };
+	pending?: { alert: Alert; attempts: number; next: number };
 }
 
 /** The alerts one daemon raises, each at most once, kept in its state so a restart neither repeats nor loses one. */
@@ -117,44 +79,10 @@ export class Alerts {
 			fetch: typeof fetch;
 			now(): number;
 			warn(line: string): void;
-			/** Whether a dropped pull request still waits for someone to pick it up, read before every send. */
-			stillDue(check: QueueAlertCheck): Promise<boolean>;
 		},
 	) {
 		this.path = join(state, "alerts.json");
 		this.records = existsSync(this.path) ? JSON.parse(readFileSync(this.path, "utf8")) : {};
-	}
-
-	/**
-	 * Raise a dropped pull request's alert, once per head and reason, when its reason is one of {@link ALERT_REASONS}.
-	 * It waits {@link QUEUE_GRACE}, and is cancelled once the pull request no longer needs it.
-	 */
-	drop(
-		pull: { repository: string; base: string; number: number; url: string } & QueueAlertCheck,
-		reason: string,
-		text: string,
-		log?: string | JobExcerpt[],
-	): void {
-		if (!ALERT_REASONS.includes(reason)) return;
-		const { repository, base, number, url, id, head, repairHead, since } = pull;
-		const identity = JSON.stringify([repository, number, head, reason]);
-		const prior = this.records[identity];
-		// Dropped again while its alert waits: the older drop's check would read the pick between them as a requeue.
-		if (prior && !(prior.pending?.check && prior.pending.check.since < since)) return;
-		const alert: Alert = {
-			source: "queue",
-			key: `queue:${repository.toLowerCase()}:${number}`,
-			title: `${repository}#${number} dropped from the merge queue: ${reason}`,
-			repo: repository,
-			body: alertBody(`The merge queue on ${base} dropped ${url} at ${head} (${reason}).\n\n${text}`, log),
-			url,
-			ref: base,
-			event: reason,
-		};
-		const now = this.deps.now();
-		const check = { id, head, ...(repairHead === undefined ? {} : { repairHead }), since };
-		this.records[identity] = { at: now, pending: { alert, attempts: 0, next: now + QUEUE_GRACE, check } };
-		save(this.path, this.records);
 	}
 
 	/** Record `alert` and start delivering it at once, unless one with the same `identity` was raised before. */
@@ -189,16 +117,8 @@ export class Alerts {
 	private async deliver(id: string, pending: NonNullable<Raised["pending"]>): Promise<void> {
 		const record = this.records[id]!;
 		try {
-			if (pending.check && !(await this.deps.stillDue(pending.check))) {
-				// Forgotten rather than settled, so a later drop at this head alerts. One raised meanwhile stays.
-				if (this.records[id] === record) delete this.records[id];
-				this.deps.warn(
-					`quest land: cancelled the alert ${pending.alert.key} (${pending.alert.event}): its pull request was closed, pushed, picked again, or held`,
-				);
-			} else {
-				await this.post(pending.alert);
-				delete this.records[id]!.pending;
-			}
+			await this.post(pending.alert);
+			delete record.pending;
 		} catch (error) {
 			// The daemon is stopping, so its next start delivers this.
 			if (interrupted(error)) return;

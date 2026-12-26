@@ -51,7 +51,7 @@ import {
 	unresolved,
 	type Waiting,
 } from "./land";
-import { alertBody } from "./land-alerts";
+import { type Alerts, alertBody } from "./land-alerts";
 import { IDLE_DELAY, type PassState, PermissionRefused, QUEUE_STATE, save, transient } from "./land-daemon";
 import { git, pinBase, tryGit } from "./land-git";
 import { deleteRef, push, pushForbidden, remoteHead } from "./land-head";
@@ -74,7 +74,6 @@ import {
 	type FailedJob,
 	failingJobs,
 	jobBlocks,
-	jobExcerpts,
 	listed,
 	login,
 	type QueuePick,
@@ -158,6 +157,8 @@ export const RESTORE_ATTEMPTS = 3;
 /** What the own queue needs beyond the API: the daemon's private repository, its pushes, and its reads. */
 export interface OwnQueue extends Recovery {
 	report?: import("./land-events").QueueReporter;
+	/** Where outages only a person or an agent can clear are posted, when configured. */
+	alerts?: Alerts;
 	state: string;
 	method: LandMethod;
 	/** Most picks one candidate holds; above 1 only with `squash`. */
@@ -825,19 +826,13 @@ class Queue {
 		return { base: plan.base.sha, members, tip, started: "" };
 	}
 
-	/** Eject `item` from the queue, alerting when its author has something to fix. */
+	/** Eject `item` from the queue. */
 	async disarm(plan: Plan, item: Ejection): Promise<void> {
 		// An ejection ends a paused pick, which any arm would otherwise continue.
 		const paused = requeuedHeads(this.queue.state, item.number);
 		if (paused?.paused) endPick(this.queue.state, item.number, paused.pick);
 		if (!(await eject(this.github, plan, item))) return;
 		this.lines.push(`ejected ${item.number} ${item.reason}`);
-		const { id, number, url, head, enabledAt: since } = item;
-		this.queue.alerts?.drop(
-			{ repository: this.name, base: this.base, number, url, id, head, since },
-			item.reason,
-			item.detail,
-		);
 	}
 
 	/** Eject `entry` for `reason` and show `summary` on its queue check. */
@@ -1004,7 +999,6 @@ class Queue {
 			event: `queue ${number} ${at}`,
 			at,
 			number,
-			url: entry.url,
 			reason,
 			actor: this.app,
 			head,
@@ -1013,7 +1007,6 @@ class Queue {
 			verdict: "fix",
 			jobs: jobs.map(({ log: _, ...job }) => job),
 			log,
-			...jobExcerpts(jobs),
 			...(runner ? { runner } : {}),
 			...(transient ? { transient } : {}),
 			failure: {
@@ -1349,8 +1342,8 @@ class Queue {
 	}
 
 	/**
-	 * Stop restoring `head`, whose branch GitHub will not let the queue move back: alert, end its pick, say on its PR how
-	 * to restore it, and leave it out of the landing. Without its pick the candidate is given up, so the others build
+	 * Stop restoring `head`, whose branch GitHub will not let the queue move back: end its pick, say on its PR how to
+	 * restore it, alert, and leave it out of the landing. Without its pick the candidate is given up, so the others build
 	 * again. Each step is safe to repeat after a restart.
 	 */
 	private async quarantine(head: Head, refusal: string): Promise<void> {
@@ -1358,16 +1351,6 @@ class Queue {
 		const { entry } = this.candidate()!.members.find((member) => member.entry.number === number)!;
 		const detail = `the queue moved \`${ref}\` to its unlanded commit ${to} ahead of a landing that did not happen, and GitHub refused ${RESTORE_ATTEMPTS} times to let it put the branch back at the tested head ${from}`;
 		const text = `quest land watch: removed this pull request from the queue: ${detail}. Restore the branch with \`git push --force-with-lease=${ref}:${to} origin ${from}:refs/heads/${ref}\`, let the App push to it, then land it again.\n\n${quoted(refusal)}`;
-		this.queue.alerts?.raise([this.name, number, to, "restore_refused"], {
-			source: "queue",
-			key: `queue:${this.name.toLowerCase()}:${number}`,
-			title: `${this.name}#${number}: GitHub refused to restore ${ref}`,
-			repo: this.name,
-			body: alertBody(`${entry.url}: ${detail}.\n\n${refusal}`),
-			url: entry.url,
-			ref: this.base,
-			event: "restore_refused",
-		});
 		// An ejection ends a paused pick, which any arm would otherwise continue.
 		const paused = requeuedHeads(this.queue.state, number);
 		if (paused?.paused) endPick(this.queue.state, number, paused.pick);
@@ -1404,6 +1387,18 @@ class Queue {
 			},
 			entry.head,
 		);
+		// Raised once `to` shows the failed check, which the receiver looks for.
+		this.queue.alerts?.raise([this.name, number, to, "restore_refused"], {
+			source: "queue",
+			key: `queue:${this.name.toLowerCase()}:${number}`,
+			title: `${this.name}#${number}: GitHub refused to restore ${ref}`,
+			repo: this.name,
+			body: alertBody(`${entry.url}: ${detail}.\n\n${refusal}`),
+			url: entry.url,
+			ref: this.base,
+			event: "restore_refused",
+			candidate_sha: to,
+		});
 		this.ended.add(number);
 		const landing = this.candidate()!.landing!;
 		landing.heads = landing.heads.filter((other) => other !== head);

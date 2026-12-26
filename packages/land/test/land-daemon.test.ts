@@ -13,7 +13,7 @@ import { tempDir } from "@kixel-ai/quest-cli/test/fixture";
 import { repository } from "@kixel-ai/quest-cli/test/quest-repository";
 import { commit, git } from "@kixel-ai/quest-core/test/git-history";
 import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
-import { Alerts, QUEUE_GRACE } from "../src/land-alerts";
+import { Alerts } from "../src/land-alerts";
 import { daemonLoop, recoverState, save, transient } from "../src/land-daemon";
 import { regenerate } from "../src/land-generated";
 import { tryGit } from "../src/land-git";
@@ -170,21 +170,20 @@ describe("a stop", () => {
 		const alerts = new Alerts({ url: "https://alerts.example", token: "t" }, state, {
 			now: () => 0,
 			warn: () => {},
-			stillDue: async () => true,
 			fetch: (async () => {
 				await answered;
 				return Response.json({ action: "started", threadId: "t1" });
 			}) as unknown as typeof fetch,
 		});
-		alerts.raise(["red"], {
-			source: "red_suite",
+		alerts.raise(["stuck"], {
+			source: "queue",
 			key: "k",
 			title: "t",
 			repo: "o/r",
 			body: "b",
 			url: "u",
 			ref: "main",
-			event: "schedule",
+			event: "restore_refused",
 		});
 
 		stop.abort();
@@ -199,23 +198,17 @@ describe("a stop", () => {
 		expect(readdirSync(state).sort()).toEqual(["alerts.json", "pids"]);
 	});
 
-	test("leaves an alert whose check it cut short to the next start, at no cost to its attempts", async () => {
+	test("leaves an alert whose delivery it cut short to the next start, at no cost to its attempts", async () => {
 		const state = tempDir();
-		let now = 0;
 		const alerts = new Alerts({ url: "https://alerts.example", token: "t" }, state, {
-			now: () => now,
+			now: () => 0,
 			warn: () => {},
-			stillDue: () => wait(0, true, { signal: AbortSignal.abort() }),
-			fetch: (async () => Response.json({})) as unknown as typeof fetch,
+			fetch: (() => wait(0, undefined, { signal: AbortSignal.abort() })) as unknown as typeof fetch,
 		});
-		const pull = { repository: "o/r", base: "main", number: 1, url: "u", id: "PR", head: "h", since: "s" };
-		alerts.drop(pull, "failed_checks", "Dropped.");
-		now = QUEUE_GRACE;
-		alerts.flush();
+		const alert = { key: "k", title: "t", repo: "o/r", body: "b", url: "u", ref: "main", event: "restore_refused" };
+		alerts.raise(["stuck"], { ...alert, source: "queue" });
 		await alerts.settled();
-		expect(Object.values(read(join(state, "alerts.json")))).toMatchObject([
-			{ pending: { attempts: 0, next: QUEUE_GRACE } },
-		]);
+		expect(Object.values(read(join(state, "alerts.json")))).toMatchObject([{ pending: { attempts: 0, next: 0 } }]);
 	});
 
 	test.each(["SIGTERM", "SIGINT"] as const)("by %s ends the running daemon cleanly between retries", async (signal) => {

@@ -269,6 +269,30 @@ test("the funnel follows each cycle to its resolution, and health sums each wind
 	]);
 });
 
+test("filing an issue resolves an alert, as its own remedy or after an escalation of the same failure", async () => {
+	const filed = { reason: "https://github.com/org/app/issues/9" };
+	const queue = { key: "queue:org/app:12", source: "queue" } as const;
+	await posted(
+		event("received", 60 * MINUTE),
+		event("filed_issue", 50 * MINUTE, filed),
+		event("escalated", 45 * MINUTE, { ...queue, cycle: 1 }),
+		event("received", 40 * MINUTE, { ...queue, cycle: 2 }),
+		event("filed_issue", 35 * MINUTE, { ...queue, ...filed, cycle: 2 }),
+	);
+	expect(
+		await read(`SELECT id, autonomous, resolve_ms / 60000 AS minutes, active_escalation
+			FROM v_alert_funnel ORDER BY opened_at`),
+	).toEqual([
+		{ id: `${CI}:1`, autonomous: true, minutes: 10, active_escalation: false },
+		{ id: `${queue.key}:1`, autonomous: false, minutes: null, active_escalation: false },
+		{ id: `${queue.key}:2`, autonomous: true, minutes: 5, active_escalation: false },
+	]);
+	expect(
+		await read("SELECT alerts, resolved, auto_resolved, escalated FROM ui_alert_health WHERE days = 1 AND source = ''"),
+	).toEqual([{ alerts: 3, resolved: 2, auto_resolved: 2, escalated: 1 }]);
+	expect(await escalations()).toMatchObject({ active: 0 });
+});
+
 test("health lists each failure's latest unresolved escalation without degrading", async () => {
 	expect(await escalations()).toEqual({ ok: true, active: 0, escalations: [] });
 	const disk = { key: "host:runner:disk", source: "host", host: "runner" } as const;

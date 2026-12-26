@@ -9,34 +9,26 @@ import { committedSources } from "@kixel-ai/quest-cli/quest/tree";
 import { configure, GIT_SETTINGS, initRepository, readRemote, tempDir } from "@kixel-ai/quest-cli/test/fixture";
 import { parse as parseDoc } from "@kixel-ai/quest-core/doc";
 import { check as checkDocs } from "@kixel-ai/quest-core/rules";
-import { GitHub, type GitHubDependencies } from "@kixel-ai/quest-github/client";
+import type { GitHubDependencies } from "@kixel-ai/quest-github/client";
 import { collaboratorPermission } from "@kixel-ai/quest-test-support/collaborator";
-import { type Alert, Alerts, QUEUE_GRACE } from "../src/land-alerts";
+import { type Alert, Alerts } from "../src/land-alerts";
 import { privateRepository } from "../src/land-daemon";
 import type { Recovery } from "../src/land-recovery";
-import { queueAlertDue } from "../src/land-watch";
 
 export const REPOSITORY = { owner: "upstream", repo: "project" };
 
-/** The watcher's alerts kept in `state`, each one a receiver acknowledged, and a wait for the drops' grace. */
-export function recordAlerts(state: string, github: World) {
+/** Alerts kept in `state`, and each one posted, which the receiver acknowledges. */
+export function recordAlerts(state: string) {
 	const posted: Alert[] = [];
-	let clock = 0;
 	const alerts = new Alerts({ url: "https://alerts.example/alerts", token: "secret" }, state, {
-		now: () => clock,
+		now: () => 0,
 		warn: () => {},
 		fetch: (async (_input, init) => {
 			posted.push(JSON.parse(String(init?.body)));
 			return Response.json({ action: "started", threadId: "t" });
 		}) as typeof fetch,
-		stillDue: (check) => queueAlertDue(new GitHub(deps(github)), check),
 	});
-	const grace = async () => {
-		clock += QUEUE_GRACE;
-		alerts.flush();
-		await alerts.settled();
-	};
-	return { alerts, posted, grace };
+	return { alerts, posted };
 }
 
 export const BASE = "b".repeat(40);
@@ -551,7 +543,6 @@ export function deps(world: World): GitHubDependencies {
 				}
 				throw new Error(`unexpected query: ${query}`);
 			}
-			if (path === "/repos/upstream/project/actions/workflows/1") return Response.json({ name: "Nightly" });
 			if (path === "/repos/upstream/project/actions/runs") {
 				if (world.runsStatus !== undefined) return new Response("unavailable", { status: world.runsStatus });
 				const event = url.searchParams.get("event");
@@ -743,9 +734,6 @@ export const stepLog = (script: string, ...output: string[]) => [
 export const EXIT = "##[error]Process completed with exit code 1.";
 
 export const TELEMETRY = stepLog("upload-timings", "uploaded 3 files");
-
-/** An `always()` step that alone overflows an alert's body. */
-export const LONG_TELEMETRY = stepLog("upload-timings", ...Array(2_000).fill("uploaded a file"));
 
 export const CACHE = "https://cache.test/private/752c2s8wcx7wib2nw610lkv7ysk416f4.narinfo";
 

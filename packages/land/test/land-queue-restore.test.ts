@@ -5,7 +5,8 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PermissionRefused } from "../src/land-daemon";
 import { RESTORE_ATTEMPTS } from "../src/land-queue";
-import { git, questOnPath, queued, queueSetup, report } from "./land-shared";
+import { git, questOnPath, queued, queueSetup, report, shown } from "./land-shared";
+import { recordAlerts } from "./land-watch-shared";
 
 questOnPath();
 
@@ -14,8 +15,14 @@ describe("a head branch GitHub refuses to restore", () => {
 	async function stuck(guard: (origin: string) => void) {
 		const context = queueSetup({ batch: 2 });
 		const { forge, pass, hooks, queue } = context;
-		const raised: { key: string; event: string; body: string }[] = [];
-		queue.alerts = { raise: (_: unknown, alert: (typeof raised)[number]) => raised.push(alert) } as never;
+		const { alerts, posted: raised } = recordAlerts(queue.state);
+		queue.alerts = alerts;
+		const raise = alerts.raise.bind(alerts);
+		// The receiver looks for the failed check on the head an alert names.
+		alerts.raise = (...args) => {
+			expect(shown(forge)[1]).toBe("failure Removed from the queue");
+			raise(...args);
+		};
 		const one = forge.pull("One", { "one.txt": "1\n" });
 		const two = forge.pull("Two", { "two.txt": "2\n" });
 		const pins = [one.head!, two.head!];
@@ -58,7 +65,20 @@ describe("a head branch GitHub refuses to restore", () => {
 		expect([one.landing, one.closed, one.head]).toEqual([false, undefined, moved]);
 		const said = one.comments!.at(-1)!.body;
 		for (const part of ["`topic-1`", moved, pins[0]!, "<!-- quest land: head_moved -->"]) expect(said).toContain(part);
-		expect(raised).toMatchObject([{ key: "queue:upstream/project:1", event: "restore_refused" }]);
+		// The alert names the head GitHub shows, whose own checks the receiver reads.
+		expect(raised).toEqual([
+			{
+				source: "queue",
+				key: "queue:upstream/project:1",
+				title: "upstream/project#1: GitHub refused to restore topic-1",
+				repo: "upstream/project",
+				body: expect.any(String),
+				url: expect.stringMatching(/\/pull\/1$/),
+				ref: "main",
+				event: "restore_refused",
+				candidate_sha: one.head!,
+			},
+		]);
 		for (const part of ["`topic-1`", moved, pins[0]!]) expect(raised[0]!.body).toContain(part);
 		report(forge, "SUCCESS");
 		expect(await pass(RESTORE_ATTEMPTS)).toEqual(["landed 2"]);

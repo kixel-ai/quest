@@ -1,9 +1,8 @@
 // The own queue's batch-and-bisect landing, with its flakes and runner failures.
 
 import { describe, expect, test } from "bun:test";
-import { IDLE_DELAY } from "../src/land-daemon";
 import { readRemoval } from "../src/land-recovery";
-import { alertBodies, BROKEN_RUNNER, drain, picks, startAlerts } from "./land-queue-helpers";
+import { BROKEN_RUNNER, drain, picks } from "./land-queue-helpers";
 import { git, questOnPath, queued, queueSetup, report, shown } from "./land-shared";
 
 questOnPath();
@@ -129,37 +128,5 @@ describe("the watcher's own batch-and-bisect queue", () => {
 		expect(await pass(1)).toEqual(["retrying 1,2", "building 1,2"]);
 		report(forge, "FAILURE", outage);
 		expect(await pass(2)).toEqual(["bisecting 1,2", "building 1"]);
-	});
-
-	test.each([1, 3])("a restarted watcher's alert quotes the failing step of each of %d failed jobs", async (count) => {
-		const { forge, queue, pass, refuse } = queueSetup();
-		picks(forge, 1);
-		await pass();
-		const exit = "##[error]Process completed with exit code 1.";
-		const log = (name: string) =>
-			[
-				"##[group]Run just check",
-				...Array(count > 1 ? 2_000 : 1).fill("compiling"),
-				`FAIL ${name}`,
-				exit,
-				"##[group]Run upload-timings",
-				...Array(2_000).fill("uploaded a file"),
-			].join("\n");
-		report(forge, "FAILURE");
-		const run = forge.repo.actionRuns!.at(-1)!;
-		const names = Array.from({ length: count }, (_, index) => `Build ${index}`);
-		run.jobs = names.map((name, index) => ({ ...run.jobs![0]!, id: 100 + index, name, log: log(name) }));
-		// The refused drop comment holds the handback until the next pass.
-		refuse.push((url, init) => url.endsWith("/issues/1/comments") && init?.method === "POST");
-		expect(await pass()).toEqual(["removed 1"]);
-		queue.alerts = startAlerts(queue.state);
-		expect(await pass(IDLE_DELAY / 60_000)).toEqual(["handback 1"]);
-		const [body, ...rest] = alertBodies(queue.state);
-		expect(rest).toEqual([]);
-		for (const name of names) {
-			expect(body).toContain(`== Queue / ${name}: failure at step Test (`);
-			expect(body).toContain(`FAIL ${name}\n${exit}`);
-		}
-		expect(body).not.toContain("uploaded");
 	});
 });

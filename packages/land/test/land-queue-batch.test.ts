@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { CACHED_FLAKE, run } from "@kixel-ai/quest-cli/test/fixture";
 import { readRemoval } from "../src/land-recovery";
-import { alertBodies, drain, picks, startAlerts } from "./land-queue-helpers";
+import { drain, picks } from "./land-queue-helpers";
 import { git, members, QUEST, questOnPath, queued, queueSetup, report } from "./land-shared";
 
 questOnPath();
@@ -59,7 +59,6 @@ describe("a batch whose members change or conflict", () => {
 
 	test("a pick conflicting with the base is dropped, and one conflicting only with an earlier pick is skipped", async () => {
 		const { forge, queue, pass } = queueSetup({ batch: 4 });
-		queue.alerts = startAlerts(queue.state);
 		forge.pull("Clash", { "code.txt": "one\nII\nthree\n" });
 		forge.advance({ "code.txt": "one\n2\nthree\n" });
 		forge.pull("Ours", { "code.txt": "one\n2\n3\n" });
@@ -67,7 +66,6 @@ describe("a batch whose members change or conflict", () => {
 		forge.pull("After", { "after.txt": "a\n" });
 		expect(await pass()).toEqual(["removed 1", "building 2,4", "handback 1"]);
 		expect(readRemoval(queue.state, 1)!.reason).toBe("merge_conflict");
-		expect(alertBodies(queue.state)).toEqual([expect.stringContaining("code.txt")]);
 		// #3 conflicts with #2 only, so the queue skips it and keeps packing later independent picks.
 		expect(members(forge)).toEqual([2, 4]);
 		report(forge, "SUCCESS");

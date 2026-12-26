@@ -33,8 +33,8 @@ import {
 	pickBlockers,
 	readPull,
 } from "./land";
-import { Alerts, alertTarget, BODY, type JobExcerpt, type QueueAlertCheck } from "./land-alerts";
-import { jobLog, redactTokens } from "./land-checks";
+import { Alerts, alertTarget } from "./land-alerts";
+import { jobLog } from "./land-checks";
 import {
 	activePollDelay,
 	apiDependencies,
@@ -64,7 +64,6 @@ import {
 	announceDrop,
 	endPick,
 	HELD,
-	queued,
 	type Recovery,
 	type Repair,
 	readRemoval,
@@ -91,7 +90,7 @@ export interface WatchOptions {
 	batchSize: number;
 	/** On the own queue, required check contexts produced only on the candidate branch, omitted from PR-head admission. */
 	candidateChecks?: readonly CandidateCheck[];
-	/** Where to post an alert for each drop and each red or regressed landing's quest. */
+	/** Where to post an alert for each outage the watcher cannot clear, such as a branch GitHub refuses to restore. */
 	alertUrl?: string;
 	/** Request landing for Dependabot's PRs, but for those changing a path a `deny` pattern matches. */
 	dependabot?: { deny: readonly string[] };
@@ -138,7 +137,6 @@ export interface Removal {
 	event: string;
 	at: string;
 	number: number;
-	url: string;
 	/** GitHub's reason, such as `failed_checks`, `checks_timed_out`, `merge_conflict`, or `manual`. */
 	reason: string;
 	actor: string;
@@ -151,8 +149,6 @@ export interface Removal {
 	jobs: FailedJob[];
 	/** The full log the comment quotes the tail of. */
 	log: string;
-	/** Each failing job's excerpt for its alert, unless it has none, as in a merge conflict. */
-	excerpts?: JobExcerpt[];
 	/** For a `fix` verdict: the watcher's input, the dropped head as the pick's one entry on the base it was built on. */
 	failure?: QueueFailure;
 	taken?: "queued" | "armed" | "merged" | "handback" | "ended";
@@ -569,7 +565,6 @@ async function dequeueSignaled(
 	now: () => number,
 	cache?: WatchCache,
 	rules?: string,
-	alerts?: Alerts,
 ): Promise<string[]> {
 	const picked = pulls.filter((pull) => pull.mergeQueueEntry != null || pull.autoMergeRequest != null);
 	const output: string[] = [];
@@ -657,7 +652,7 @@ async function dequeueSignaled(
 			`${now.mergeQueueEntry != null ? "dequeued" : "disarmed"} ${number} ${head} ${signals.length > 0 ? `${signals.length} signals` : "afk-unsure"}`,
 		);
 	}
-	output.push(...(await sayUnsaid(github, repository, base, progress, saveProgress, now, alerts)));
+	output.push(...(await sayUnsaid(github, repository, progress, saveProgress, now)));
 	return output;
 }
 
@@ -669,11 +664,9 @@ async function dequeueSignaled(
 async function sayUnsaid(
 	github: GitHub,
 	repository: Repository,
-	base: string,
 	progress: Progress,
 	saveProgress: () => void,
 	now: () => number,
-	alerts?: Alerts,
 ): Promise<string[]> {
 	const name = `${repository.owner}/${repository.repo}`;
 	const output: string[] = [];
@@ -693,19 +686,6 @@ async function sayUnsaid(
 			continue;
 		}
 		if (pick !== null) continue;
-		alerts?.drop(
-			{
-				repository: name,
-				base,
-				number,
-				url: `https://github.com/${name}/pull/${number}`,
-				id: entry.id,
-				head: entry.head,
-				since: entry.pick,
-			},
-			entry.reason,
-			entry.text,
-		);
 		try {
 			await post(
 				github,
@@ -732,20 +712,6 @@ async function sayUnsaid(
 		drop();
 	}
 	return output;
-}
-
-/** Whether a dropped pull request is still open at the head its drop left, neither picked again nor held. */
-export async function queueAlertDue(
-	github: GitHub,
-	{ id, head, repairHead, since }: QueueAlertCheck,
-): Promise<boolean> {
-	const pull = await readPull(github, id);
-	return (
-		pull.state === "OPEN" &&
-		(pull.headRefOid === head || pull.headRefOid === repairHead) &&
-		!queued(pull, since) &&
-		!isHeld(pull)
-	);
 }
 
 /** Every page of an Actions listing, whose rows are the response's `field`. */
@@ -866,19 +832,6 @@ export function because(reason: string, actor: string, base: string, build = "`m
 const jobTitle = (job: FailedJob) =>
 	`== ${job.workflow} / ${job.name}: ${job.conclusion}${job.step ? ` at step ${job.step}` : ""} (${job.url}) ==`;
 
-/** Each failing job's excerpt for an alert: its failing step's log, cut to the most an equal share of a body can hold. */
-export function jobExcerpts(jobs: (FailedJob & { log: string })[]): Pick<Removal, "excerpts"> {
-	if (jobs.length === 0) return {};
-	const share = Math.ceil(BODY / jobs.length);
-	return {
-		excerpts: jobs.map((job) => ({
-			title: jobTitle(job),
-			// Redacted before the cut, which could leave half a token.
-			log: redactTokens(failingStepLog(job).log).trimEnd().slice(-share),
-		})),
-	};
-}
-
 /**
  * Write a removal's full log, `removal-<number>-<at>.log` in `state`: `summary`, then each failing job's
  * log, which the watcher reads. Returns its path.
@@ -942,7 +895,6 @@ async function handle(
 	event: ObjectValue,
 	note: (text: string) => void,
 	now: number,
-	alerts?: Alerts,
 	failed?: DropFailures,
 ): Promise<string | undefined | null> {
 	const reason = string(event.reason).toLowerCase();
@@ -1021,7 +973,6 @@ async function handle(
 		event: string(event.id),
 		at,
 		number,
-		url: entry.url,
 		reason,
 		actor,
 		head,
@@ -1030,7 +981,6 @@ async function handle(
 		verdict,
 		jobs: build.jobs.map(({ log: _, ...job }) => job),
 		log,
-		...jobExcerpts(build.jobs),
 		...(runner ? { runner } : {}),
 		...(transient ? { transient } : {}),
 		...(verdict === "fix"
@@ -1054,14 +1004,6 @@ async function handle(
 		text: `quest land watch: the merge queue removed this pull request at ${head} because ${because(reason, actor, base.ref)} (\`${reason.replace(/[^a-z_]/g, "")}\`).${AFTER[verdict](current)}${missing}`,
 		blocks,
 	};
-	// Recovery never takes a head it cannot tell, so nothing later alerts for this failure.
-	if (verdict === "unknown")
-		alerts?.drop(
-			{ repository, base: base.ref, number, url: entry.url, id: entry.id, head, since: at },
-			reason,
-			removal.notice.text,
-			removal.excerpts ?? readFileSync(log, "utf8"),
-		);
 	await announceDrop(github, repository, latest ? state : undefined, removal, now, note);
 	return `removed ${number} ${reason} ${verdict}`;
 }
@@ -1149,7 +1091,6 @@ export async function watchPass(
 				event,
 				(text) => output.push(text),
 				deps.now(),
-				recovery?.alerts,
 				failed,
 			);
 			// Not handled yet: a later pass within SETTLE reads it again.
@@ -1171,7 +1112,6 @@ export async function watchPass(
 			() => deps.now(),
 			cache,
 			rules,
-			recovery?.alerts,
 		)),
 	);
 	if (recovery?.dependabot) output.push(...(await recovery.dependabot.pass(deps)));
@@ -1270,7 +1210,11 @@ export function observeQueue(report: QueueReporter, warn: (line: string) => void
 	};
 }
 
-async function branchRulesSnapshot(
+/**
+ * The digest of `base`'s rules, and whether it lands through the watcher's own queue, having no `merge_queue` rule.
+ * Rules GitHub does not answer with fail the pass, which then does nothing.
+ */
+export async function branchRulesSnapshot(
 	github: GitHub,
 	repository: Repository,
 	base: string,
@@ -1281,14 +1225,6 @@ async function branchRulesSnapshot(
 		isOwn: !rules.some((rule) => rule.type === "merge_queue"),
 		rules: rulesDigest(rules),
 	};
-}
-
-/**
- * Whether `base` lands through the watcher's own queue, since its rules have no `merge_queue` rule.
- * Rules GitHub does not answer with fail the pass, which then does nothing.
- */
-export async function ownQueue(github: GitHub, repository: Repository, base: string): Promise<boolean> {
-	return (await branchRulesSnapshot(github, repository, base)).isOwn;
 }
 
 type Permissions = Record<string, "read" | "write">;
@@ -1477,9 +1413,6 @@ export async function watch(
 			{ ...now, warn },
 		);
 		const observe = report && observeQueue(report, warn);
-		// Each queue reads pull requests with its own grants, and the rules can switch queues while an alert waits.
-		const stillDue = async (check: QueueAlertCheck) =>
-			queueAlertDue(new GitHub((await ownQueue(new GitHub(probe), repository, base)) ? ownDeps : deps), check);
 		const check = landingCheck(trusted);
 		const queue: OwnQueue = {
 			report,
@@ -1491,7 +1424,7 @@ export async function watch(
 			timeout: options.timeout,
 			refuseForks: options.refuseForks === true,
 			...(options.candidateChecks?.length ? { candidateChecks: options.candidateChecks } : {}),
-			...(target ? { alerts: new Alerts(target, options.state, { ...now, warn, stillDue }) } : {}),
+			...(target ? { alerts: new Alerts(target, options.state, { ...now, warn }) } : {}),
 			...(options.dependabot
 				? {
 						dependabot: new Dependabot({

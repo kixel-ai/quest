@@ -196,7 +196,8 @@ last 30 days at once:
   that starts another.
 - `action` is `received` for every alert post taken, followed by what was done with it:
   `started`, `deduped`, or `followed_up`. Later come `retried`, `pr_opened`, then
-  `resolved_ops` or `pr_merged` once resolved, or `escalated` to a person.
+  `resolved_ops`, `pr_merged` or `filed_issue` (naming the issue in `reason`) once
+  resolved, or `escalated` to a person.
   `fallback_discord` means the alert was only announced. Post `resolved_ops` once an
   escalated failure recovers too, or it stays active for 30 days unless its PR closes.
 - `host` (the one the alert is about), `threadId`, `pr` (required by `pr_opened`

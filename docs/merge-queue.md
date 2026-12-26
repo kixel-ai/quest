@@ -168,47 +168,34 @@ last write.
 
 ## Alerts
 
-`--alert-url <url>` posts a JSON alert for each failure an agent should pick
-up, with the bearer token in `QUEST_ALERT_TOKEN` or the `alert-token` systemd
-credential:
-
-- A PR left the queue and no repair resolved it: `merge_conflict`,
-  `failed_checks`, `checks_timed_out`, `caused_by` or `unanswered_signal`. A
-  requeue, a person's removal, a hold or a missing review sends none. The
-  alert waits 5 minutes, and before every send or retry the watcher reads the
-  PR again: one merged, closed, pushed, queued or armed again, or held since
-  cancels it, and a failed read counts as a failed attempt.
-- GitHub refused to let the own queue put a PR's branch back after a landing
-  that did not happen (`restore_refused`). It alerts at once.
-- The watcher opened a quest for a red suite or a landing `regression`, or
-  found one landed that it had not alerted on. It alerts at once, and new
-  failures on it alert again.
+`--alert-url <url>` posts a JSON alert when GitHub refuses to let the own queue
+put a PR's branch back after a landing that did not happen (`restore_refused`),
+which only a person or an agent can clear. It carries the bearer token in
+`QUEST_ALERT_TOKEN` or the `alert-token` systemd credential. Routine outcomes
+send none: a PR that leaves the queue gets a comment, and a red suite or a
+failing landing check gets a quest.
 
 ```json
 {
   "source": "queue",
   "key": "queue:owner/repo:12",
-  "title": "owner/repo#12 dropped from the merge queue: failed_checks",
+  "title": "owner/repo#12: GitHub refused to restore topic",
   "repo": "owner/repo",
-  "body": "why, the failing jobs, steps and units, and the end of each failing step's log",
+  "body": "what the queue tried, the heads involved, and GitHub's refusal",
   "url": "https://github.com/owner/repo/pull/12",
   "ref": "main",
-  "event": "failed_checks"
+  "event": "restore_refused",
+  "candidate_sha": "<the unlanded commit the PR's branch is stuck on>"
 }
 ```
 
-| `source` | `key` | `event` |
-| --- | --- | --- |
-| `queue` | `queue:<owner/repo>:<pr>` | the drop's reason, or `restore_refused` |
-| `red_suite` | `ci:<owner/repo>:<workflow name>:<ref>`, as for that run's own CI alert | `schedule` |
-| `landing_check` | `landing:<owner/repo>:<check>:<sha>` | `push` |
-
-Keys lowercase the repository; `ref` is the base branch. `body` can quote logs
-and PR text, so treat it as untrusted. The receiver acknowledges with `200` or
+`key` lowercases the repository, `ref` is the base branch, and `candidate_sha`
+is the PR's head as GitHub shows it. `body` can quote branch names and GitHub's
+answers, so treat it as untrusted. The receiver acknowledges with `200` or
 `201` and a JSON `{action, threadId}`. The queue never waits for it: anything
 else is logged and retried for about an hour, then dropped. `alerts.json` in
 the state directory remembers each alert for two weeks, so a restart repeats
-none, and forgets a cancelled one, so a later drop at the same head alerts.
+none.
 
 ## Regenerated files
 

@@ -100,8 +100,6 @@ export interface Filing {
 export interface RedFiling extends Filing {
 	/** The `quest.toml` test. */
 	suite: string;
-	/** The scheduled run that last filed it; absent on a filing an older watcher left open. */
-	run?: { workflow: string; url: string };
 }
 
 /** The watcher's red-suite state, in `red.json`. */
@@ -344,18 +342,10 @@ export async function scanRed(
 			const failing = await failingSuites(github, repository, context, run);
 			if (failing.unknown.length) output.push(`red unattributed ${url}: ${failing.unknown.join(", ")}`);
 			if (milestone === null && failing.suites.size > 0) throw new Unfiled("the base keeps no milestone under quest/");
-			// The run's own `name` is its expanded `run-name`, which can differ from run to run. A deleted workflow has none.
-			const named =
-				failing.suites.size > 0
-					? await github.request(`/repos/${repository}/actions/workflows/${Number(run.workflow_id)}`, { allow: [404] })
-					: undefined;
-			const workflow = named?.ok ? string(((await named.json()) as ObjectValue).name) : string(run.name);
 			for (const [suite, { failures, seen }] of failing.suites) {
 				try {
 					const line = await fileSuite(red, base, context.root, milestone!, suite, failures, seen, open);
-					if (line === undefined) continue;
-					red.filings.find((filing) => filing.suite === suite)!.run = { workflow, url };
-					output.push(line);
+					if (line !== undefined) output.push(line);
 				} catch (error) {
 					if (!(error instanceof Unfiled)) throw error;
 					output.push(`red unfiled ${url}: ${error.message}`);

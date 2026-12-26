@@ -11,7 +11,7 @@ import { ACTIONS_APP, type Pull } from "@kixel-ai/quest-test-support/github";
 import { parseCandidateCheck } from "../src/land";
 import { candidateBranch } from "../src/land-queue";
 import { readRemoval } from "../src/land-recovery";
-import { ownQueue, watchPermissions } from "../src/land-watch";
+import { branchRulesSnapshot, watchPermissions } from "../src/land-watch";
 import { BROKEN_RUNNER } from "./land-queue-helpers";
 import { Forge, git, questOnPath, queued, queueSetup, REPOSITORY, report, shown } from "./land-shared";
 
@@ -465,9 +465,9 @@ describe("quest-land --batch-size", () => {
 test("the watcher picks its queue from the base's rules each pass", async () => {
 	const forge = new Forge();
 	const deps = await forge.deps();
-	expect(await ownQueue(new GitHub(deps), REPOSITORY, "main")).toBe(true);
+	expect(await branchRulesSnapshot(new GitHub(deps), REPOSITORY, "main")).toMatchObject({ isOwn: true });
 	forge.repo.rules = [{ type: "merge_queue", parameters: {} }];
-	expect(await ownQueue(new GitHub(deps), REPOSITORY, "main")).toBe(false);
+	expect(await branchRulesSnapshot(new GitHub(deps), REPOSITORY, "main")).toMatchObject({ isOwn: false });
 	expect(watchPermissions(true).api).toMatchObject({
 		checks: "write",
 		actions: "write",

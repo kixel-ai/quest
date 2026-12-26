@@ -61,7 +61,7 @@ FROM (
 		maxIfOrNull(at, action = 'escalated') AS escalated_at,
 		argMaxIf(reason, at, action = 'escalated') AS escalation_reason,
 		arrayFirstOrNull(t -> ifNull(t >= escalated_at, true),
-			arraySort(groupArrayIf(at, action IN ('resolved_ops', 'pr_merged')))) AS resolved_at,
+			arraySort(groupArrayIf(at, action IN ('resolved_ops', 'pr_merged', 'filed_issue')))) AS resolved_at,
 		toBool(isNotNull(resolved_at) AND isNull(escalated_at)) AS autonomous,
 		dateDiff('millisecond', opened_at, resolved_at) AS resolve_ms
 	FROM alerts FINAL

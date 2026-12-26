@@ -7,7 +7,7 @@ import { alertDays, D } from "./state.js";
 const ALERT_SOURCES = {
 	host: "Host",
 	ci: "CI",
-	queue: "Queue drop",
+	queue: "Merge queue",
 	red_suite: "Red suite",
 	landing_check: "Landing check",
 };

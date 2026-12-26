@@ -30,7 +30,7 @@ interface Run {
 	triggering_actor: { login: string } | null;
 }
 
-/** The `POST /alerts` contract. `quest-land` sends the same `key` for a scheduled run's `red/` quest. */
+/** The `POST /alerts` contract. */
 export interface Alert {
 	source: "ci";
 	key: string;

@@ -2,17 +2,16 @@
 
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { GitHub, memoryResponseCache } from "@kixel-ai/quest-github/client";
+import { memoryResponseCache } from "@kixel-ai/quest-github/client";
 import { pin, QUEUE_CHECK } from "@kixel-ai/quest-github/land";
 import type { Pull } from "@kixel-ai/quest-test-support/github";
 import { MergeWorktree } from "../src/land";
-import { type Alert, Alerts, QUEUE_GRACE } from "../src/land-alerts";
 import { activeBuildChanged, ownPass } from "../src/land-queue";
 import { readRemoval } from "../src/land-recovery";
-import { queueAlertDue, watchPermissions } from "../src/land-watch";
 import { git, LAUNCH, members, QUEST, questOnPath, queued, queueSetup, REPOSITORY, report, shown } from "./land-shared";
+import { recordAlerts } from "./land-watch-shared";
 
 questOnPath();
 
@@ -195,70 +194,25 @@ describe("the watcher's own queue's waiting picks", () => {
 		expect(await pass()).toEqual(["building 5"]);
 	});
 
-	test("alerts once for each drop no repair resolves, never holding up the queue", async () => {
-		const posts: { headers: Headers; alert: Alert }[] = [];
+	test("ejecting, handing back, or releasing a pick raises no alert", async () => {
 		const { forge, queue, pass } = queueSetup();
-		let clock = 0;
-		// A receiver that never answers holds nothing up.
-		let answer = () => {};
-		const answered = new Promise<void>((resolve) => {
-			answer = resolve;
-		});
-		let reached = () => {};
-		const alerts = new Alerts({ url: "https://alerts.example/alerts", token: "secret" }, queue.state, {
-			fetch: (async (_, init) => {
-				posts.push({ headers: new Headers(init?.headers), alert: JSON.parse(String(init?.body)) });
-				reached();
-				await answered;
-				return Response.json({ action: "started", threadId: "t" }, { status: 201 });
-			}) as typeof fetch,
-			now: () => clock,
-			warn: () => {},
-			stillDue: async (check) => queueAlertDue(new GitHub(await forge.deps(watchPermissions(true).api, true)), check),
-		});
+		const { alerts, posted } = recordAlerts(queue.state);
 		queue.alerts = alerts;
-		/** Pass the grace, until the one drop then due reaches the receiver. */
-		const grace = async () => {
-			const sent = new Promise<void>((resolve) => {
-				reached = resolve;
-			});
-			clock += QUEUE_GRACE;
-			alerts.flush();
-			await sent;
-		};
-		const one = forge.pull("One", { "one.txt": "1\n" });
+		forge.pull("One", { "one.txt": "1\n" });
 		forge.pull(
 			"Two",
 			{ "two.txt": "2\n" },
 			{ pull: { body: "## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by check)" } },
 		);
-		forge.pull("Three", { "three.txt": "3\n" });
+		const three = forge.pull("Three", { "three.txt": "3\n" });
 		expect(await pass()).toEqual(["ejected 2", "building 1"]);
-		await grace();
 		report(forge, "FAILURE", "quest: test:packages/land failed\n");
 		expect(await pass()).toEqual(["removed 1", "building 3", "handback 1"]);
-		expect(posts).toHaveLength(1);
-		await grace();
-		expect(posts.map(({ alert }) => [alert.key, alert.event])).toEqual([
-			["queue:upstream/project:2", "caused_by"],
-			["queue:upstream/project:1", "failed_checks"],
-		]);
-		const [, { headers, alert }] = posts as [unknown, (typeof posts)[0]];
-		expect(headers.get("authorization")).toBe("Bearer secret");
-		expect(Object.keys(alert).sort()).toEqual(["body", "event", "key", "ref", "repo", "source", "title", "url"]);
-		expect(alert).toMatchObject({ source: "queue", repo: "upstream/project", ref: "main" });
-		expect(alert.url).toEndWith("/pull/1");
-		expect(alert.body).toContain(one.head!);
-		expect(alert.body).toContain("- Queue / Build at step Test, failing test:packages/land: https://");
-		// A person's withdrawal is no failure to fix.
-		forge.repo.pulls[2]!.landing = false;
-		delete forge.repo.pulls[2]!.autoMerge;
+		three.landing = false;
+		delete three.autoMerge;
 		expect(await pass()).toEqual(["left 3"]);
-		answer();
-		clock += QUEUE_GRACE;
-		alerts.flush();
-		await alerts.settled();
-		expect(posts).toHaveLength(2);
+		expect(posted).toEqual([]);
+		expect(existsSync(join(queue.state, "alerts.json"))).toBe(false);
 	});
 
 	test("a waiting pick that conflicts only with a pick ahead of it, not the base, keeps waiting", async () => {

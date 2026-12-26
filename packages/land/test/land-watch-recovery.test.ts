@@ -18,11 +18,9 @@ import {
 	failedRun,
 	git,
 	LAUNCH,
-	LONG_TELEMETRY,
 	NIX_503,
 	REPOSITORY,
 	type Run,
-	recordAlerts,
 	recoverySetup,
 	stepLog,
 	TELEMETRY,
@@ -254,7 +252,7 @@ describe("the watcher's recovery of a failed build", () => {
 		]);
 	});
 
-	test("a repair GitHub refuses to re-enqueue still alerts at the watcher's own pushed head", async () => {
+	test("a repair GitHub refuses to re-enqueue is handed back at the watcher's own pushed head", async () => {
 		const { repo, state, context } = recoverySetup();
 		const head = repo.pull(3, {
 			"quest/m0/launch.md": LAUNCH(["a", "c"]),
@@ -263,12 +261,8 @@ describe("the watcher's recovery of a failed build", () => {
 		repo.advance({ "quest/m0/launch.md": LAUNCH(["a", "b"]), "quest/m0/b.md": "# [S] B\n\n## Goal\n\nB.\n" });
 		const github = { ...world([dropped(3, head, "merge_conflict")]), origin: repo.origin, now: Date.parse(at(7)) };
 		github.refuseEnqueue = () => "Pull request is not mergeable";
-		const { alerts, posted, grace } = recordAlerts(state, github);
-		context.alerts = alerts;
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toContain("handback 3");
 		expect(git(repo.origin, "rev-parse", "refs/heads/branch-3")).not.toBe(head);
-		await grace();
-		expect(posted.map(({ key, event }) => [key, event])).toEqual([["queue:upstream/project:3", "merge_conflict"]]);
 	});
 
 	test("a required finding and an uncovered protected head keep distinct landing-stopped reasons", async () => {
@@ -470,35 +464,6 @@ describe("the watcher's recovery of a failed build", () => {
 		expect(await watch()).toEqual(["removed 5 failed_checks fix", "handback 5"]);
 		expect(github.comments[5].at(-1)!.body).toContain("unchanged retry also failed");
 		expect(warnings).toEqual([]);
-	});
-
-	test.each([1, 3])("a restarted watcher's alert quotes the failing step of each of %d failed jobs", async (count) => {
-		const { repo, state, context } = recoverySetup();
-		const head = repo.pull(5, { feature: "new" });
-		const run = cutOff(5, 5, repo.main(), Array(count).fill(["failure", "failure"]));
-		for (const job of run.jobs)
-			job.log = [
-				...stepLog("just check", ...Array(count > 1 ? 2_000 : 1).fill("compiling"), `FAIL ${job.name}`, EXIT),
-				...LONG_TELEMETRY,
-			].join("\n");
-		const github = { ...world([dropped(5, head, "failed_checks")], [run]), origin: repo.origin };
-		// The refused drop comment holds the handback until the next pass.
-		github.refuse = ["#5 quest land watch: the merge queue removed"];
-		github.now = Date.parse(at(6));
-		expect(await watchPass(REPOSITORY, { state }, deps(github), { ...context })).toEqual([
-			expect.stringContaining("will retry drop comment on PR 5"),
-			"removed 5 failed_checks fix",
-		]);
-		const { alerts, posted, grace } = recordAlerts(state, github);
-		github.now += IDLE_DELAY;
-		expect(await watchPass(REPOSITORY, { state }, deps(github), { ...context, alerts })).toEqual(["handback 5"]);
-		await grace();
-		expect(posted).toHaveLength(1);
-		for (const job of run.jobs) {
-			expect(posted[0]!.body).toContain(`== Check / ${job.name}: failure at step Check and test (`);
-			expect(posted[0]!.body).toContain(`FAIL ${job.name}\n${EXIT}`);
-		}
-		expect(posted[0]!.body).not.toContain("uploaded");
 	});
 
 	test.each<[string, [string, string][]]>([
