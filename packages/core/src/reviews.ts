@@ -206,7 +206,7 @@ const reviewedFields = s.object({
 	unneeded: s.optional(postedModel),
 });
 
-/** A run whose seats reviewed its head: each seat's round (empty on an older low-tier run or a verified replay). */
+/** A run whose seats reviewed its head: each seat's round (empty only on an older quest's low-tier runs). */
 export type ReviewedRun = Infer<typeof reviewedFields>;
 
 const carry = s.object({ from: s.sha, reason: s.text });

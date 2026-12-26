@@ -282,7 +282,7 @@ responses. A round that would check the head the last round reviewed — or, on 
 or verified writer PR, a clean rebase or base merge whose raw
 diff from its merge base is identical (with matching instructions and `REVIEW.md`) — when that
 round found nothing, runs no reviewer and repeats that round, marked `unchanged` (contributor
-PRs always run a fresh security pass on any moved head). A writer PR can also replay a passing run recorded by another host when its new head has the same raw diff from the merge base and the same review instructions and rules. Quest verifies the base branch, level, digests, and absence of open local findings before starting no reviewer turns. The replay carries the source head and preserves flagged decisions and `Ask first` gates in the new status and review record. A pass that skipped its second seat repeats without it.
+PRs always run a fresh security pass on any moved head). A writer PR can also replay a passing run recorded by another host when its new head has the same raw diff from the merge base and the same review instructions and rules. Quest verifies the base branch, level, digests, and absence of open local findings before starting no reviewer turns. The replay carries the source head and preserves flagged decisions in the new status and review record, and `Ask first` gates in the new status. A pass that skipped its second seat repeats without it.
 A refutation stands only
 when it cites evidence the reviewer can check. Findings are numbered across the
 reviewers, in the order the round printed them. The prompt numbers the last
