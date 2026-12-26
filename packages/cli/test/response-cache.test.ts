@@ -3,19 +3,21 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type CachedResponse, GitHub, METADATA_TTL, type ResponseCache } from "@kixel-ai/quest-github/client";
 import { history } from "@kixel-ai/quest-github/history";
 import { canPush } from "@kixel-ai/quest-github/signals";
+import { closeSqliteCaches } from "../src/sys/disk-cache";
 import { diskResponseCache } from "../src/sys/response-cache";
 
 const repo = "/repos/example/project";
 const directories: string[] = [];
 
 afterEach(() => {
+	closeSqliteCaches();
 	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
@@ -27,6 +29,15 @@ function directory(): string {
 
 function json(body: unknown, headers: Record<string, string> = {}): Response {
 	return new Response(JSON.stringify(body), { status: 200, headers });
+}
+
+function queryOne<T>(path: string, sql: string): T {
+	const database = new Database(path);
+	try {
+		return database.query<T, []>(sql).get()!;
+	} finally {
+		database.close();
+	}
 }
 
 const notModified = (headers: Record<string, string> = {}) => new Response(null, { status: 304, headers });
@@ -399,9 +410,7 @@ describe("disk cache", () => {
 		expect(await cache.get(key(0))).toBeDefined();
 		for (let n = 1; n < 4; n++) expect(await cache.get(key(n))).toBeUndefined();
 		for (let n = 9; n < 40; n++) await cache.set(key(n), entry(body));
-		const size = new Database(path)
-			.query<{ total: number }, []>("SELECT COALESCE(SUM(size_bytes), 0) AS total FROM entries")
-			.get()!.total;
+		const size = queryOne<{ total: number }>(path, "SELECT COALESCE(SUM(size_bytes), 0) AS total FROM entries").total;
 		expect(size).toBeLessThanOrEqual(limit);
 		// An entry over an eighth of the bound is not kept.
 		await cache.set(key(99), entry("y".repeat(limit / 8)));
@@ -414,14 +423,10 @@ describe("disk cache", () => {
 		const writers = [diskResponseCache(path, limit), diskResponseCache(path, limit)];
 		const body = "x".repeat(9000);
 		for (let n = 0; n < 40; n++) await writers[n % 2].set(key(n), entry(body));
-		const size = new Database(path)
-			.query<{ total: number }, []>("SELECT COALESCE(SUM(size_bytes), 0) AS total FROM entries")
-			.get()!.total;
+		const size = queryOne<{ total: number }>(path, "SELECT COALESCE(SUM(size_bytes), 0) AS total FROM entries").total;
 		// Each writer sums the directory after every eighth of the bound it writes, so together they pass it by at most that each.
 		expect(size).toBeLessThanOrEqual(limit + limit / 4);
-		expect(
-			new Database(path).query<{ count: number }, []>("SELECT COUNT(*) AS count FROM entries").get()!.count,
-		).toBeLessThan(20);
+		expect(queryOne<{ count: number }>(path, "SELECT COUNT(*) AS count FROM entries").count).toBeLessThan(20);
 	});
 
 	test("separate processes share WAL storage without busy errors or corrupt entries", async () => {
@@ -429,12 +434,17 @@ describe("disk cache", () => {
 		const module = fileURLToPath(new URL("../src/sys/response-cache.ts", import.meta.url));
 		const script = `
 			const { diskResponseCache } = await import(process.argv[1]);
-			const cache = diskResponseCache(process.argv[2], 80_000);
+			const writer = Number(process.argv[3]);
+			const cache = diskResponseCache(process.argv[2], 20_000);
 			const key = (n) => n.toString(16).padStart(64, "0");
-			for (let n = 0; n < 40; n++) await cache.set(key(n), { etag: "e", cachedAt: n, headers: [], body: "x".repeat(900) });
+			for (let n = 0; n < 80; n++) {
+				const id = (writer * 40 + n) % 160;
+				await cache.set(key(id), { etag: "e", cachedAt: n, headers: [], body: String(writer) + "x".repeat(900) });
+				if (n % 2 === 0) await cache.get(key(id));
+			}
 		`;
-		const children = Array.from({ length: 4 }, () =>
-			spawn(process.execPath, ["-e", script, module, path], { stdio: "inherit" }),
+		const children = Array.from({ length: 4 }, (_, writer) =>
+			spawn(process.execPath, ["-e", script, module, path, String(writer)], { stdio: "inherit" }),
 		);
 		expect(await Promise.all(children.map(async (child) => (await once(child, "exit"))[0]))).toEqual(
 			children.map(() => 0),
@@ -442,8 +452,13 @@ describe("disk cache", () => {
 		const database = new Database(path);
 		try {
 			expect(database.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()!.journal_mode).toBe("wal");
-			for (const row of database.query<{ value: string }, []>("SELECT value FROM entries").all())
-				expect(JSON.parse(row.value).body).toBe("x".repeat(900));
+			const rows = database.query<{ value: string }, []>("SELECT value FROM entries").all();
+			expect(rows.length).toBeGreaterThan(0);
+			expect(rows.length).toBeLessThan(160);
+			expect(
+				database.query<{ total: number }, []>("SELECT COALESCE(SUM(size_bytes), 0) AS total FROM entries").get()!.total,
+			).toBeLessThanOrEqual(20_000);
+			for (const row of rows) expect(JSON.parse(row.value).body).toMatch(/^\d+x{900}$/);
 		} finally {
 			database.close();
 		}
@@ -457,16 +472,29 @@ describe("disk cache", () => {
 		database.query<unknown, [string, string]>("UPDATE entries SET value = ? WHERE key = ?").run("{not json", key(1));
 		database.close();
 		expect(await cache.get(key(1))).toBeUndefined();
-		expect(new Database(path).query<{ count: number }, []>("SELECT COUNT(*) AS count FROM entries").get()!.count).toBe(
-			0,
-		);
+		expect(queryOne<{ count: number }>(path, "SELECT COUNT(*) AS count FROM entries").count).toBe(0);
+	});
+
+	test("cache initialization is lazy and recreates a corrupt database", async () => {
+		const path = directory();
+		writeFileSync(path, "not sqlite");
+		const cache = diskResponseCache(path);
+		expect(await cache.get(key(1))).toBeUndefined();
+		await cache.set(key(1), entry("recreated"));
+		expect((await cache.get(key(1)))?.body).toBe("recreated");
 	});
 });
 
 describe("sensitive reads", () => {
 	/** How many answers `path` keeps. */
-	const kept = (path: string) =>
-		new Database(path).query<{ count: number }, []>("SELECT COUNT(*) AS count FROM entries").get()!.count;
+	const kept = (path: string) => {
+		try {
+			return queryOne<{ count: number }>(path, "SELECT COUNT(*) AS count FROM entries").count;
+		} catch (error) {
+			if (error instanceof Error && error.message.includes("no such table")) return 0;
+			throw error;
+		}
+	};
 	const metadata = (name: string, visibility: { private: boolean; parent?: boolean }) => ({
 		full_name: name,
 		private: visibility.private,

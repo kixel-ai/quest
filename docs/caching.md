@@ -2,6 +2,14 @@
 
 How `quest test` reuses passes, and how a repository publishes its Nix outputs.
 
+## GitHub response cache
+
+Quest keeps public GitHub GET responses by ETag in the private SQLite database
+`$XDG_CACHE_HOME/quest/github.sqlite`, or `~/.cache/quest/github.sqlite` when
+`XDG_CACHE_HOME` is unset. The WAL database has a 256 MiB bound and evicts the
+least recently used responses when it exceeds that bound. `--no-cache` bypasses
+all caches.
+
 ## Cached passes
 
 A task that sets `cache` takes a pass recorded on this host for the same

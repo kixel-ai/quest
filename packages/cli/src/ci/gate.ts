@@ -15,11 +15,11 @@ import {
 	rmSync,
 	statSync,
 	utimesSync,
-	watch,
 	writeFileSync,
 } from "node:fs";
 import { availableParallelism, cpus, freemem, hostname, loadavg, tmpdir, totalmem } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { isCommandName } from "@kixel-ai/quest-core/command";
 import { type GateWaited, UNMEASURED, type WaitReason } from "@kixel-ai/quest-core/host-metrics";
 import { programName, unwrap } from "@kixel-ai/quest-core/wrappers";
@@ -42,7 +42,7 @@ import { hostMetricsConsent, warnHostMetrics } from "../telemetry/telemetry-conf
 import { repeated, worktree } from "./failures";
 import { gateDirectory } from "./gate-directory";
 
-/** How often a waiting gate checks its place and the host's memory. */
+/** How often an admitted gate checks whether its parent still runs. */
 const POLL_MS = 250;
 
 /** How long an admitted command may take to grow into its memory; the share still reserved for it shrinks until then. */
@@ -170,13 +170,18 @@ export class Line {
 	 */
 	take(fields: Pick<Ticket, "unit" | "priority" | "memory"> = {}): number {
 		let number = Math.max((this.#numbers().at(-1) ?? 0) + 1, this.now());
+		const retry = () => {
+			const delay = Math.floor(Math.random() * 4);
+			if (delay > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
+			number = Math.max(number + 1, (this.#numbers().at(-1) ?? 0) + 1, this.now() + 1);
+		};
 		for (;;) {
 			const owner = currentOwner();
 			try {
 				writeFileSync(this.#file(number), JSON.stringify({ owner, ...fields }), { flag: "wx", mode: 0o600 });
 			} catch (error) {
 				if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-					number = Math.max(number + 1, this.now() + 1 + Math.floor(Math.random() * 4));
+					retry();
 					continue;
 				}
 				throw error;
@@ -185,7 +190,7 @@ export class Line {
 				this.#refreshing.set(number, setInterval(() => this.#refresh(number), REFRESH_MS).unref());
 			if (this.#numbers().at(-1) === number) return number;
 			this.release(number);
-			number = Math.max(number + 1, this.now() + 1 + Math.floor(Math.random() * 4));
+			retry();
 		}
 	}
 
@@ -397,35 +402,6 @@ export function admissionBackoff(ahead: number, random = Math.random): number {
 	return base === 250 ? base : Math.min(2000, Math.round(base * (0.75 + random() * 0.5)));
 }
 
-/** Wait for a ticket-directory change or the adaptive fallback delay. */
-function waitForAdmission(directory: string, delay: number, signal: AbortSignal): Promise<void> {
-	return new Promise((resolve, reject) => {
-		if (signal.aborted) {
-			reject(signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason ?? "aborted")));
-			return;
-		}
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		let watcher: ReturnType<typeof watch> | undefined;
-		const onAbort = () =>
-			done(signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason ?? "aborted")));
-		const done = (error?: Error) => {
-			if (timer !== undefined) clearTimeout(timer);
-			watcher?.close();
-			signal.removeEventListener("abort", onAbort);
-			if (error === undefined) resolve();
-			else reject(error);
-		};
-		timer = setTimeout(done, delay);
-		signal.addEventListener("abort", onAbort, { once: true });
-		try {
-			watcher = watch(directory, () => done());
-			watcher.on("error", () => {});
-		} catch {
-			// The timer remains the portable fallback where directory watching is unavailable.
-		}
-	});
-}
-
 /**
  * Why the holder of ticket `own` cannot start yet, or undefined once it can. With `priority`, it passes the line and
  * the slots, waiting only for memory behind the priority tickets taken before it. A saturated host still runs one
@@ -491,7 +467,7 @@ export async function admit(
 			}
 			notice(wait);
 			const since = performance.now();
-			await waitForAdmission(line.directory, admissionBackoff(wait.ahead), signal).finally(() => {
+			await sleep(admissionBackoff(wait.ahead), undefined, { signal }).finally(() => {
 				waited[wait.reason] += performance.now() - since;
 			});
 		}

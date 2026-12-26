@@ -546,7 +546,7 @@ test.each([true, false])("flush reuses resolved destinations with disk cache %p"
 	const served = ["acme/proj"];
 	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")], undefined, [], served);
 	const github = deps.github();
-	const cache = diskResponseCache(tempDir());
+	const cache = diskResponseCache(join(tempDir(), "github.sqlite"));
 	let clock = 0;
 	let reads = 0;
 	deps.github = () => ({
@@ -1370,12 +1370,23 @@ function flushing(sent: ReturnType<typeof sender>, onRelease: () => void = () =>
 
 test("repository maintenance runs once daily and keeps the shared checkout", () => {
 	const env = home();
-	const root = checkout();
+	const root = tempDir();
+	execFileSync("git", ["init", "-q", root]);
+	execFileSync("git", ["-C", root, "config", "user.email", "test@example.com"]);
+	execFileSync("git", ["-C", root, "config", "user.name", "Test"]);
+	writeFileSync(join(root, "file"), "content");
+	execFileSync("git", ["-C", root, "add", "file"]);
+	execFileSync("git", ["-C", root, "commit", "-qm", "initial"]);
+	const linked = join(tempDir(), "linked");
+	execFileSync("git", ["-C", root, "worktree", "add", "-q", linked]);
 	const at = Date.parse("2026-11-06T12:00:00Z");
-	expect(maintainRepositories(env, [root], at)).toHaveLength(1);
-	expect(maintainRepositories(env, [root], at + 12 * 60 * 60_000)).toEqual([]);
-	expect(maintainRepositories(env, [root], at + 24 * 60 * 60_000)).toHaveLength(1);
-	expect(existsSync(root)).toBe(true);
+	mkdirSync(join(env.XDG_STATE_HOME!, "quest", "records", "flush"), { recursive: true });
+	writeFileSync(join(env.XDG_STATE_HOME!, "quest", "records", "flush", "maintenance.json"), "{");
+	expect(maintainRepositories(env, [join(root, "missing"), linked], at)).toHaveLength(1);
+	expect(maintainRepositories(env, [linked], at + 12 * 60 * 60_000)).toEqual([]);
+	execFileSync("git", ["-C", root, "config", "maintenance.auto", "false"]);
+	expect(maintainRepositories(env, [linked], at + 24 * 60 * 60_000)[0]).toContain("automatic maintenance is disabled");
+	expect(existsSync(linked)).toBe(true);
 });
 
 test("a failing group never keeps the flush alive: the next trigger after its backoff retries it", async () => {

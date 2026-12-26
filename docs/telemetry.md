@@ -260,6 +260,10 @@ transcript from a pass run by hand or a timer waits for the next flush. The sche
 out a failing group's backoff: the first flush a stop or timer starts after it
 tries that group again:
 
+When queued sessions name a repository, each pass also prunes stale Git
+worktree metadata and runs `git maintenance run --auto` on its shared main
+repository at most once per day. Live worktree directories are never removed.
+
 ```console
 $ quest records flush
 2026-12-11T10:00:01.000Z sent 3 records of acme/app to https://kixel.quest/ingest/records

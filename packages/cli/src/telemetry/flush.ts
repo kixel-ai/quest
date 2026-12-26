@@ -6,10 +6,12 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { flushHolds } from "../pr/hold-owners";
 import { flushReviews } from "../review/queue";
+import { discoveryEnv } from "../sys/git";
 import { questExecutable } from "../sys/program";
+import { saveText } from "../sys/state-io";
 import { runawaySessionSignal } from "./health";
 import { hostLogsPass } from "./host-logs";
 import { staleRelease } from "./release";
@@ -202,48 +204,74 @@ function pendingRoots(env: NodeJS.ProcessEnv): string[] {
 	return [...roots];
 }
 
-function repositoryMain(root: string): string {
-	const result = spawnSync("git", ["-C", root, "rev-parse", "--git-common-dir"], { encoding: "utf8" });
+function repositoryMain(root: string, env: NodeJS.ProcessEnv): string {
+	const result = spawnSync("git", ["-C", root, "rev-parse", "--git-common-dir"], {
+		encoding: "utf8",
+		env: discoveryEnv(env),
+	});
 	if (result.error || result.status !== 0)
 		throw new Error(
 			`cannot find the shared Git repository for ${root}: ${result.error?.message ?? result.stderr.trim()}`,
 		);
 	const common = resolve(root, result.stdout.trim());
-	return common.endsWith(`${join("", ".git")}`) ? dirname(common) : common;
+	return basename(common) === ".git" ? dirname(common) : common;
 }
 
-function maintain(root: string): void {
-	const main = repositoryMain(root);
-	for (const args of [
-		["worktree", "prune"],
-		["maintenance", "run", "--auto"],
-	]) {
-		const result = spawnSync("git", ["-C", main, ...args], { encoding: "utf8" });
-		if (result.error || result.status !== 0)
-			throw new Error(`git ${args.join(" ")} failed in ${main}: ${result.error?.message ?? result.stderr.trim()}`);
-	}
+function maintain(main: string, baseEnv: NodeJS.ProcessEnv): boolean {
+	const env = discoveryEnv(baseEnv);
+	const prune = spawnSync("git", ["-C", main, "worktree", "prune"], { encoding: "utf8", env });
+	if (prune.error || prune.status !== 0)
+		throw new Error(`git worktree prune failed in ${main}: ${prune.error?.message ?? prune.stderr.trim()}`);
+	const automatic = spawnSync("git", ["-C", main, "config", "--bool", "--get", "maintenance.auto"], {
+		encoding: "utf8",
+		env,
+	});
+	if (automatic.status === 0 && automatic.stdout.trim() === "false") return false;
+	const maintenance = spawnSync("git", ["-C", main, "maintenance", "run", "--auto"], { encoding: "utf8", env });
+	if (maintenance.error || maintenance.status !== 0)
+		throw new Error(
+			`git maintenance run --auto failed in ${main}: ${maintenance.error?.message ?? maintenance.stderr.trim()}`,
+		);
+	return true;
 }
 
 /** Prune stale worktree metadata and run Git's automatic maintenance once per shared repository each day. */
 export function maintainRepositories(env: NodeJS.ProcessEnv, roots: readonly string[], now: number): string[] {
 	let recorded: Record<string, number> = {};
 	try {
-		recorded = JSON.parse(readFileSync(maintenancePath(env), "utf8")) as Record<string, number>;
+		const parsed: unknown = JSON.parse(readFileSync(maintenancePath(env), "utf8"));
+		if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed))
+			recorded = parsed as Record<string, number>;
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") recorded = {};
 	}
 	const lines: string[] = [];
 	for (const root of roots) {
-		const main = repositoryMain(root);
+		if (!existsSync(root)) continue;
+		let main: string;
+		try {
+			main = repositoryMain(root, env);
+		} catch (error) {
+			lines.push(
+				`cannot find the shared Git repository for ${root}: ${error instanceof Error ? error.message : String(error)}`,
+			);
+			continue;
+		}
 		const last = recorded[main];
 		if (last !== undefined && now >= last && now - last < MAINTENANCE_INTERVAL) continue;
-		maintain(root);
+		let automatic: boolean;
+		try {
+			automatic = maintain(main, env);
+		} catch (error) {
+			lines.push(error instanceof Error ? error.message : String(error));
+			continue;
+		}
 		recorded[main] = now;
-		lines.push(`ran git maintenance for ${main}`);
-	}
-	if (lines.length > 0) {
 		mkdirSync(flushDirectory(env), { recursive: true, mode: 0o700 });
-		writeFileSync(maintenancePath(env), JSON.stringify(recorded));
+		saveText(maintenancePath(env), JSON.stringify(recorded));
+		lines.push(
+			automatic ? `ran git maintenance for ${main}` : `pruned worktrees for ${main}, automatic maintenance is disabled`,
+		);
 	}
 	return lines;
 }

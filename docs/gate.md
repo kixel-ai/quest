@@ -70,8 +70,9 @@ reports. On Linux it is also bounded by the memory caps on the user manager's
 `background.slice`, where gated commands run, or in a container without a user
 manager, on the caller's own cgroup, and on every cgroup above either.
 
-A waiting gate prints why and its place, checks again every quarter second, and
-waits without a deadline.
+A waiting gate prints why and its place, then backs off from 250 milliseconds at
+the head of the line to at most 2 seconds deeper in the queue, with jitter. It
+wakes without a deadline and checks again after each backoff.
 
 Each gate holds a ticket, a file under `$XDG_STATE_HOME/quest/gate/commands`
 (`~/.local/state` by default) in a directory named for the host. A gate judges

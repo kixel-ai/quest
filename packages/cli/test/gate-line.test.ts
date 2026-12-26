@@ -223,6 +223,29 @@ test("a ticket created below a later one is given up for a place behind it", () 
 	expect(testLine(() => 5, state).take()).toBe(1002);
 });
 
+test("a burst of direct takers converges on unique tickets", async () => {
+	const state = tempDir();
+	const log = join(state, "tickets");
+	writeFileSync(log, "");
+	const script = `
+		import { appendFileSync } from "node:fs";
+		import { Line } from ${quote(fileURLToPath(new URL("../src/ci/gate.ts", import.meta.url)))};
+		const line = new Line("burst");
+		const ticket = line.take();
+		appendFileSync(${quote(log)}, ticket + "\\n");
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		line.release(ticket);
+	`;
+	const env = { ...process.env, XDG_STATE_HOME: state };
+	const callers = Array.from({ length: 24 }, () =>
+		spawn(process.execPath, [config, "-e", script], { env, stdio: "inherit" }),
+	);
+	expect(await Promise.all(callers.map(async (child) => (await once(child, "exit"))[0]))).toEqual(callers.map(() => 0));
+	const tickets = readFileSync(log, "utf8").trim().split("\n").map(Number);
+	expect(tickets).toHaveLength(callers.length);
+	expect(new Set(tickets).size).toBe(callers.length);
+});
+
 test("a dead owner's ticket frees its place, and a half-written one only once its writer must have died", () => {
 	const line = testLine();
 	const own = line.take();
