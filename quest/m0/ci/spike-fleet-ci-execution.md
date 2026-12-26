@@ -40,3 +40,21 @@ Implementation guidance:
 - [Add multi-arch platforms, composable includes, artifact handoff, and static platform planning to quest.toml](/quest/m0/ci/multi-arch-manifest-and-artifacts.md) - defines the manifest fields the production scheduler consumes
 - [Ship central fleet CI scheduler and pull-based workers](/quest/m0/ci/fleet-ci-scheduler-and-workers.md) - gated on this spike's measurements and protocol refinements
 - [Add R2 CI log storage, redaction, and kixel.quest log viewer](/quest/m0/ci/ci-log-storage-and-viewer.md) - builds production log storage in parallel
+
+## Waiting
+
+- Maintainer (action): Provide a scoped GitHub App credential with `checks:write`
+  and rerun the candidate Check Run on the pushed `head_sha`. The current
+  informational publication was rejected with HTTP 403, so Check Run ordering
+  and required-check behavior remain unproven.
+- Implementer (action): Repair the disposable protocol so producer artifacts
+  publish before dependent consumers lease work, then repeat the ARMv7 run and
+  verify expiry requeues the same immutable job after the observed HTTP 409.
+- Implementer (action): Profile the production-shaped planner and bring the
+  `moq` path-filter p95 below 10 ms. The 100-sample run measured 23.312 ms
+  median and 24.070 ms p95.
+- Maintainer (action): Provide a macOS worker sandbox that permits Quest's
+  cleanup process probe or an equivalent supported cleanup path. The current
+  run failed at `/bin/ps` with `EPERM` after the tests started.
+
+The spike quest stays open until these prerequisites are rerun successfully.

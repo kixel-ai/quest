@@ -57,12 +57,64 @@ Implementation guidance:
      - Visibility boundary enforcement (`public` worker never receives `private` repo lease).
      - Candidate ref is pushed to GitHub before Check Run creation; worker crash mid-lease expires and retries once cleanly; repeated code failure bisects batch and drops culprit PR with redacted Check Run excerpt and log URL.
 
-### Execution spike, 2026-12-25
+### Execution spike evidence, 2026-12-25
 
-The primary ARM64 builder rejected `setarch linux32 true` with `Invalid argument`.
-The dedicated ARMv7 runner passed it on a 64-bit kernel. Check the personality
-at registration, then execute a known ARM ELF32 probe before advertising the
-target. Keep the worker architecture distinct from its execution targets.
+The disposable harness exercised the candidate `head_sha`
+`3ebf2861717d8bd83765a4952f85b84c69ab5451` and was removed after the run. It
+did not create a production scheduler or alter the candidate execution boundary.
+
+#### Planner and dispatch measurements
+
+The production-shaped planner parsed `quest.toml`, read `git diff`, and called
+`pickTasks` without running candidate code. Across 100 samples, the Quest
+candidate measured 8.262 ms median, 9.191 ms p95, and 13.363 ms maximum, with
+one sample over the 10 ms budget. The `moq` candidate measured 23.312 ms median,
+24.070 ms p95, and 25.475 ms maximum, with all 100 samples over budget. The
+earlier in-process path-only loop measured 0.0055 ms median and 0.0058 ms p95,
+which is only a lower bound and does not satisfy the real planner requirement.
+
+The worker rows below are six samples per platform. The second number is the
+maximum observed value because six samples are too few for a meaningful p95.
+Values are milliseconds.
+
+| Target | Lease median / max | Checkout median / max | Result |
+| --- | ---: | ---: | --- |
+| `linux/x86_64` | 0.99 / 1.54 | — | Loopback register + lease only |
+| `linux/aarch64` | 17.97 / 37.46 | 54.24 / 59.27 | Native worker completed |
+| `linux/armv7` | 11.60 / 26.64 | 103.07 / 103.71 | Native ELF32 probe completed |
+| `macos/aarch64` | 1.66 / 2.93 | 121.31 / 217.80 | Host transport completed |
+| `windows/x86_64` | 3.32 / 11.08 | 354.32 / 383.93 | Host transport completed |
+
+These dispatch rows omit a real git mirror checkout, task-cache lookup, and
+GitHub Check Run publication. They are transport and worker-protocol evidence,
+not a claim about end-to-end merge-queue latency.
+
+#### Native artifact and failure evidence
+
+- The primary ARM64 builder rejected `setarch linux32 true` with `Invalid
+  argument`. The dedicated ARMv7 runner passed the personality check and ran a
+  340-byte cross-compiled ARM ELF32 probe with SHA-256 verification. Across six
+  runs, artifact download was 6.785 ms median and native execution was 1.336 ms
+  median. No emulation was used. Registration must check the personality and a
+  known ELF32 probe before advertising `linux/armv7`.
+- The first producer/consumer attempt leased the ARMv7 consumer before the
+  producer published its artifact. The consumer waited for the producer, the
+  30-second lease expired, and completion returned HTTP 409. Publish artifacts
+  before leasing dependent consumers, and requeue the immutable job after
+  expiry.
+- GitHub rejected the informational Check Run with HTTP 403 because the
+  available credential lacks GitHub App `checks:write` permission. No Check Run
+  ordering or required-check behavior is proven.
+- The macOS gate reached the tests, then Quest cleanup failed because the
+  sandbox denied spawning `/bin/ps` with `EPERM`. Count that run as a failed
+  worker setup and fix the sandbox policy before claiming the macOS leg.
+- ANSI stripping and secret redaction produced a bounded inline excerpt in the
+  disposable harness. The run did not prove a real GitHub Check Run excerpt,
+  crash re-lease, or credential-leak probe.
+
+Production fleet CI remains **no-go**. The planner budget is missed on `moq`,
+the Check Run permission is unavailable, the producer/consumer ordering needs a
+protocol repair, and the macOS sandbox run needs to be repeated successfully.
 
 ## Required
 
