@@ -111,8 +111,8 @@ quest next                         # every open PR and quest as one ranked actio
 quest start quest/m0/export.md     # claim one: push its branch and open a draft PR
 quest gate cargo test              # wait for CPU and memory room, then run
 quest next 128                     # one PR's action, without scanning the rest
-quest status 128                   # a PR's checks, reviews, threads, and holds
-quest merge 128 --land <sha>       # land exactly the head that was reviewed
+quest pr status 128                # a PR's checks, reviews, threads, and holds
+quest pr land 128 <sha>            # land exactly the head that was reviewed
 ```
 
 Claims are draft PRs, so everyone sees who is working on what.

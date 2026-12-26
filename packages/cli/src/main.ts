@@ -14,16 +14,7 @@ import {
 } from "./commands/ci";
 import { type Cli, createCli, HELP_COMMAND, type Output } from "./commands/cli";
 import { registerInit, registerSetup, registerUninstall, registerUpgrade } from "./commands/install";
-import {
-	registerIterate,
-	registerMerge,
-	registerPr,
-	registerReady,
-	registerRelease,
-	registerStatus,
-	registerTakeover,
-	registerWait,
-} from "./commands/pr";
+import { registerPr, registerTakeover, registerWait } from "./commands/pr";
 import {
 	registerCheck,
 	registerLoop,
@@ -52,18 +43,7 @@ const GROUPS: Record<string, ((cli: Cli) => void)[]> = {
 		registerMv,
 		registerRm,
 	],
-	"Pull requests & review:": [
-		registerIterate,
-		registerReview,
-		registerReady,
-		registerMerge,
-		registerTakeover,
-		registerRelease,
-		registerStatus,
-		registerWait,
-		registerPr,
-		registerModels,
-	],
+	"Pull requests & review:": [registerReview, registerWait, registerTakeover, registerPr, registerModels],
 	"CI & gate:": [registerAdmit, registerGate, registerTest, registerChanged, registerFmt],
 	"Reference:": [registerGuide, registerContext, registerSkill, registerSchema],
 	"Telemetry & plumbing:": [

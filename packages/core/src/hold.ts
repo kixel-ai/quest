@@ -3,8 +3,18 @@
 export const HOLD_PREFIX = "quest:";
 /** The label a local session adds while its agent works on a PR. */
 export const ACTIVE_LABEL = `${HOLD_PREFIX}active`;
-/** The label `quest ready` adds before it drops a `## Waiting` section, so only a person's pick lands the PR. No hold. */
+/** The label `quest pr ready` adds before it drops a `## Waiting` section, so only a person's pick lands the PR. No hold. */
 export const AWAITING_PICK_LABEL = `${HOLD_PREFIX}awaiting-pick`;
+
+/** The comment a session claims a hold with, so that of two adding its label at once, only the earlier claim owns it. */
+export function holdClaim(nonce: string): string {
+	return `<!-- quest:hold ${nonce} -->\nA quest session is working on this pull request. It deletes this comment when it stops.`;
+}
+
+/** The nonce of the hold claim `body` is, or null for any other comment. */
+export function holdClaimNonce(body: unknown): string | null {
+	return (typeof body === "string" && /^<!-- quest:hold (\S+) -->/.exec(body)?.[1]) || null;
+}
 
 interface HoldEvent {
 	id: string;

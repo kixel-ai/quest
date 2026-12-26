@@ -459,6 +459,7 @@ const cases: [string, Given, string][] = [
 	["a decision", waits(DECISION), "ask_human: maintainer_wait"],
 	["a maintainer's step", waits("- Maintainer (PC): plug it in"), "ask_human: maintainer_wait"],
 	["a decision beside a step", waits(`${DECISION}\n- Maintainer (action): log in`), "ask_human: maintainer_wait"],
+	["a checked-off decision", waits("- [x] Maintainer: ship it?"), "dispatch_review: cleared_wait"],
 	["prose", { draft: true, body: "## Waiting\n\nHelp.\n" }, "ask_human: maintainer_wait"],
 	["an outside wait", waits("- moq-dev/moq: a release"), "wait: outside_wait [wait_cleared]"],
 	["an outside wait gone stale", { draft: true, waits: [stale] }, "dispatch_iterate: cleared_wait [wait_cleared]"],
@@ -1613,7 +1614,8 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 	const base = commit(repo.path, {
 		".github/workflows/queue.yml": QUEUE_WORKFLOW,
 		".github/workflows/notes.md": "not a workflow",
-		"quest.toml": "[repo]\nauto_merge = false\nmax_open_drafts = 3\n",
+		"quest.toml": '[repo]\nauto_merge = false\nmax_open_drafts = 3\ninclude = ["ci/quest.toml"]\n',
+		"ci/quest.toml": '[tests.a]\ntier = "pr"\nrun = "a"\n',
 	});
 	// An uncommitted workflow never decides.
 	repo.write(".github/workflows/pull.yml", PULL_WORKFLOW);
@@ -1731,7 +1733,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 	expect(found.pulls[0]).toMatchObject({
 		resolvesThreads: true,
 		workflows: [QUEUE_WORKFLOW.trim()],
-		optOut: expect.stringContaining("auto_merge = false"),
+		optOut: "the base's quest.toml sets [repo] auto_merge = false",
 		routine: null,
 	});
 	expect(found.pulls[3]!.waits).toMatchObject([{ party: "o/r", evidence: [{ kind: "pr-merged", ref: "o/r#9" }] }]);

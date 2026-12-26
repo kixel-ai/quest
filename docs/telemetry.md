@@ -131,7 +131,7 @@ The watcher refreshes unchanged and empty queues on its minute cadence so a
 stalled queue can be distinguished from a missing watcher.
 
 The server also takes the session behind each PR hold at `POST /ingest/holds`,
-which `quest start`, `quest iterate`, the session-start hook, and
+which `quest start`, `quest pr hold`, the session-start hook, and
 `quest records flush` post, for repositories it serves. `v_hold_owners` reads each hold's newest
 owner. Its `gone_at` is when that session's own host found its process gone;
 null means unknown, not alive.
@@ -146,7 +146,7 @@ in order. A hold reads `ended` only when its recorded session is gone
 and was posted by the asking token's own person. The server first asks GitHub
 whether that person can push to every repository named. One it does not serve, or
 they cannot push to, refuses the whole batch with HTTP 403, and an unanswered
-check with 503. `quest status` and the commands that take a PR read whether its
+check with 503. `quest pr status` and the commands that take a PR read whether its
 hold ended there, `quest models --pr` its writers, and `quest review` its
 review level and open findings. They need only the ingest token, never the query token.
 

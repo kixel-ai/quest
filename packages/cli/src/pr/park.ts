@@ -23,7 +23,7 @@ import { deleteBranch, keepParked, push } from "./start";
 import { GitHubWrites } from "./writes";
 
 interface ParkDependencies extends ClaimDependencies {
-	/** Mark the parking PR ready and land it as `quest ready` does, or say why it waits for a pick. */
+	/** Mark the parking PR ready and land it as `quest pr ready` does, or say why it waits for a pick. */
 	land(pull: PullRequest): Promise<LandingReceipt | { skipped: string }>;
 	sleep(milliseconds: number): Promise<unknown>;
 }
@@ -120,7 +120,7 @@ export async function parkPull(
 		throw new Refusal(`${url} is into ${draft.base}, and only a draft into ${defaultBranch} can be parked`);
 	const held = await readSnapshot(github, pull);
 	if (held.labels.length > 0)
-		throw new Refusal(`${url} is held by ${held.labels[0]}; if the hold is yours, run quest release first`);
+		throw new Refusal(`${url} is held by ${held.labels[0]}; if the hold is yours, run quest pr release first`);
 	if (starterHeld(held))
 		throw new Refusal(
 			`${url} is a draft its starter still holds; say what blocks it under ## Waiting in its body first`,

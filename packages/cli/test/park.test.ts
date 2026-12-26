@@ -6,7 +6,7 @@ import { type LandingReceipt, type PullRequest, Refusal } from "@kixel-ai/quest-
 import { target } from "../src/pr/claims";
 import { parkPull } from "../src/pr/park";
 import { routine } from "../src/pr/routine";
-import { releaseQuest } from "../src/pr/start";
+import { abortQuest } from "../src/pr/start";
 import { BRANCH, clone, deps, FakeGitHub, git, land, ONE, start, tip, UPSTREAM, upstream } from "./claim-fakes";
 import { ONE as ONE_TEXT } from "./fixture";
 
@@ -49,7 +49,7 @@ function merge({ bare, github }: Repo, number: number): LandingReceipt {
 	return { outcome: "merged", head };
 }
 
-/** What `quest ready` would make of parking PR `number`, read from the repository. */
+/** What `quest pr ready` would make of parking PR `number`, read from the repository. */
 function kind({ bare, github }: Repo, number: number) {
 	const { head, body } = github.pulls[number - 1]!;
 	const changed = git(bare, "diff", "--name-status", "main", head.sha!).split("\n");
@@ -293,7 +293,7 @@ test("a claim resumes the parked commits, and releasing it untouched puts them b
 	// The clone that parked it moves its old checkout onto the claim.
 	expect(git(worktree, "rev-parse", "HEAD")).toBe(started.sha);
 
-	expect(await releaseQuest(work, ONE, "origin", deps(github))).toMatchObject({ branch: BRANCH });
+	expect(await abortQuest(work, ONE, "origin", deps(github))).toMatchObject({ branch: BRANCH });
 	expect([tip(bare), tip(bare, PARKED)]).toEqual(["", sha]);
 
 	// It can be claimed again, and work on it is no longer released.
@@ -302,7 +302,7 @@ test("a claim resumes the parked commits, and releasing it untouched puts them b
 	git(work, "fetch", "-q", "origin");
 	git(worktree, "switch", "-q", "--detach", again.sha);
 	write(worktree, "resumed");
-	await expect(releaseQuest(work, ONE, "origin", deps(github))).rejects.toThrow("has work beyond");
+	await expect(abortQuest(work, ONE, "origin", deps(github))).rejects.toThrow("has work beyond");
 	expect(tip(bare, PARKED)).toBe("");
 });
 

@@ -6,7 +6,7 @@ import { classifyBot, DEPENDABOT } from "@kixel-ai/quest-cli/pr/bot";
 import { land } from "@kixel-ai/quest-cli/pr/hold";
 import type { LandingCheck } from "@kixel-ai/quest-cli/pr/landed";
 import { Refusal, type Repository } from "@kixel-ai/quest-core/forge";
-import { autoMergeOptOut, MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
+import { autoMergeOptOut, MANIFEST_FILE, manifestIncludes } from "@kixel-ai/quest-core/manifest";
 import { enabledHead, headBefore } from "@kixel-ai/quest-github/activity";
 import {
 	array,
@@ -138,9 +138,15 @@ export class Dependabot {
 			!needs.checks.some(({ name }) => name === LAND_CHECK)
 		)
 			return lines;
-		const optOut = autoMergeOptOut(
-			(await fileTexts(github, repository, base, [MANIFEST_FILE])).get(MANIFEST_FILE) ?? null,
-		);
+		const root = (await fileTexts(github, repository, base, [MANIFEST_FILE])).get(MANIFEST_FILE) ?? null;
+		const manifests = new Map([
+			[MANIFEST_FILE, root],
+			...(await fileTexts(github, repository, base, root === null ? [] : manifestIncludes(root))),
+		]);
+		const optOut = autoMergeOptOut((path) => {
+			const text = manifests.get(path) ?? null;
+			return text === null ? null : { kind: "file", text };
+		});
 		const judged: Base = {
 			key: JSON.stringify([needs, optOut]),
 			optOut,

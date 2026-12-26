@@ -10,7 +10,7 @@ import {
 	type Status,
 } from "@kixel-ai/quest-core/forge";
 import { issueReferences } from "@kixel-ai/quest-core/issues";
-import { autoMergeOptOut, MANIFEST_FILE, type WipCaps, wipCaps } from "@kixel-ai/quest-core/manifest";
+import { autoMergeOptOut, commitReader, type WipCaps, wipCaps } from "@kixel-ai/quest-core/manifest";
 import { handedBack } from "@kixel-ai/quest-core/pr-body";
 import { ready } from "@kixel-ai/quest-core/ready";
 import type { CheckedWait, WaitingQuest } from "@kixel-ai/quest-core/unblocked";
@@ -181,7 +181,8 @@ export async function gather(
 	const bases = [...new Set(unsettled.map((sweep) => sweep.base!))];
 	const name = `${repository.owner}/${repository.repo}`;
 	const inBase = (pull: OpenPull) => pull.head?.toLowerCase() === name.toLowerCase();
-	const manifest = manifestAt(root, base);
+	const manifestAt = (commit: string) => commitReader((args) => git(root, args), commit);
+	const manifest = manifestAt(base);
 	const wip = wipCap ? wipCaps(manifest) : null;
 	const heldForks = pulls.flatMap(({ number, author, idleReason, inMergeQueue }) => {
 		if (!wip || (wip.maxOpenDrafts === 0 && wip.maxWaitingPrs === 0)) return [];
@@ -214,7 +215,7 @@ export async function gather(
 					(rule) => rule.type === "pull_request" && object(rule.parameters).required_review_thread_resolution === true,
 				);
 				const tip = branch === defaultBranch ? base : upstreamTip(root, up.git, branch);
-				const optOut = autoMergeOptOut(tip === base ? manifest : manifestAt(root, tip));
+				const optOut = autoMergeOptOut(tip === base ? manifest : manifestAt(tip));
 				return [branch, { resolvesThreads, workflows: workflowsAt(root, tip), optOut, parkable, tip }] as const;
 			}),
 		),
@@ -344,12 +345,6 @@ async function stallSince(
 	const answered = Math.max(told, ...set.filter(({ state }) => state === "success").map(({ at }) => at));
 	if (answered === -Infinity) return attemptStall(attempts);
 	return attemptStall(attempts, set.filter(({ state, at }) => state === "failure" && at > answered).length);
-}
-
-/** The text of `quest.toml` at `commit`, or null without one. */
-function manifestAt(root: string, commit: string): string | null {
-	const listed = git(root, ["ls-tree", "--full-tree", "--name-only", commit, MANIFEST_FILE]);
-	return listed === "" ? null : git(root, ["show", `${commit}:${MANIFEST_FILE}`]);
 }
 
 /** The text of each workflow file at `commit`. */

@@ -9,6 +9,7 @@ import {
 	type PullRequest,
 	pullFiles,
 	pullView as pullViewed,
+	Refusal,
 	type Status,
 	status as statusShown,
 } from "@kixel-ai/quest-core/forge";
@@ -29,6 +30,7 @@ import { forgetHold } from "../pr/hold-owners";
 import { currentBranch, landingCheck } from "../pr/landed";
 import { currentSession } from "../pr/loop";
 import { parkPull } from "../pr/park";
+import { ownToken, readOnlyState, type SessionRecord, sessionRecord, takingAlone } from "../pr/session-holds";
 import {
 	NON_WRITER_POST_LIMIT,
 	pullFileLines,
@@ -57,12 +59,28 @@ const READ_EXITS = "Exits 0 when done, 2 for invalid arguments, and 1 for other 
 const WRITE_EXITS = "Exits 0 when done, 3 when refused, 2 for invalid arguments, and 1 for other failures.";
 
 const OWNERSHIP =
-	"One session works on a PR at a time, marked by its quest:active label and named by the hold token iterate prints, since sessions " +
-	"often share an account. A command refuses a PR another session holds, a merged or closed one, and a draft its starter still " +
-	"holds (no ## Waiting section). quest status shows the holder's token; releasing a stale hold is the user's choice.\n\n" +
+	"One session works on a PR at a time, marked by its quest:active label. Inside an agent session these commands find " +
+	"the hold it took by themselves; --token names one another session handed over, or yours outside an agent session. " +
+	"A command refuses a PR another session holds, a merged or closed one, and a draft its starter still holds (no " +
+	"## Waiting section). quest pr status shows the holder's token; releasing a stale hold is the user's choice.\n\n" +
 	FORGE_WRITES +
 	`${WRITE_EXITS}\n\n` +
 	`${DOCS}/pull-requests.md#own-a-pull-request`;
+
+const TOKEN = "Hold token, instead of the one this session took";
+
+/** The hold on `pull` a command acts under: the one `token` names, else the calling session's own. */
+function holdOf(pull: PullRequest, token: string | undefined): { token: string | null; record: SessionRecord | null } {
+	const record = sessionRecord(process.env, pull);
+	return { token: token ?? ownToken(record), record };
+}
+
+/** Refuse a command that needs a hold this session does not have. */
+function required(token: string | null, value: string): string {
+	if (token === null)
+		throw new Refusal(`this session took no hold on ${value}; pass --token to act on one another session handed over`);
+	return token;
+}
 
 /** Register `quest wait`. */
 export function registerWait(cli: Cli): void {
@@ -182,14 +200,13 @@ export function registerWait(cli: Cli): void {
 		});
 }
 
-/** What `quest status --json` prints. */
+/** What `quest pr status --json` prints. */
 const statusesShown = s.array(statusShown);
 
-/** Register `quest status`. */
-export function registerStatus(cli: Cli): void {
-	const { print, printJson, program, pulls, readDeps, settle } = cli;
-	program
-		.command("status")
+/** Register `quest pr status`. */
+function registerStatus(cli: Cli, pr: Command): void {
+	const { print, printJson, pulls, readDeps, settle } = cli;
+	pr.command("status")
 		.summary("Print pull requests' current state on GitHub")
 		.description(
 			"Print a pull request's head, checks, merge state, reviews, unresolved threads, holds, and what " +
@@ -249,16 +266,15 @@ export function registerStatus(cli: Cli): void {
 		});
 }
 
-/** Register `quest iterate`. */
-export function registerIterate(cli: Cli): void {
-	const { claimDependencies, ends, located, print, program, record, root, settle, warn } = cli;
-	program
-		.command("iterate")
+/** Register `quest pr hold` and `quest pr handoff`. */
+function registerHold(cli: Cli, pr: Command): void {
+	const { claimDependencies, ends, located, print, record: recordOwner, root, settle, warn } = cli;
+	pr.command("hold")
 		.summary("Take a PR to work on it, such as to settle its decisions, fix CI and review findings, and push")
 		.description(
 			"Take a PR before pushing to it, such as to settle its decisions or fix CI and review findings, and " +
-				"print a hold token to pass to quest ready and quest release. Given the token of a hold this session " +
-				"has, it keeps that hold. --takeover-ended prints the previous session and host, or refuses with why " +
+				"print its hold token, which this session never has to pass. Run again, it keeps the hold. " +
+				"--takeover=ended prints the previous session and host, or refuses with why " +
 				"it cannot prove that session ended. Refuses a PR its merge queue is testing, unless a check on its head " +
 				"failed or --interrupt-queue is given, and turns auto-merge off on any other. The author of a fork PR who " +
 				"cannot set labels proceeds without a token, as a notice on stderr says.\n\n" +
@@ -270,22 +286,30 @@ export function registerIterate(cli: Cli): void {
 				`${OWNERSHIP}`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
-		.argument("[token]", "Hold token this session already has")
-		.option("--takeover", "Take a starter-held draft (no ## Waiting) without editing its body")
-		.option("--takeover-ended", "Take a hold of yours only if its session is proven to have ended")
-		.option("--interrupt-queue", "Take a PR its merge queue is testing; only when the user asks to cancel that build")
-		.option("--hand-off", "Keep the hold for the session you are about to give its token to")
+		.option("--token <id>", "Continue the hold another session handed over")
+		.addOption(
+			new Option(
+				"--takeover <whose>",
+				"Take a draft its starter still holds, or a hold of yours whose session is proven to have ended",
+			)
+				.choices(["starter", "ended"])
+				.conflicts("token"),
+		)
+		.addOption(
+			new Option(
+				"--interrupt-queue",
+				"Take a PR its merge queue is testing; only when the user asks to cancel that build",
+			),
+		)
 		.option("--checkpoint <waiting>", "Save unfinished work and stop, for this ## Waiting item")
 		.option("--remote <name>", "Remote --checkpoint pushes to (default: origin)")
 		.action(
 			(
 				value: string,
-				token: string | undefined,
 				options: {
-					takeover?: boolean;
-					takeoverEnded?: boolean;
+					token?: string;
+					takeover?: "starter" | "ended";
 					interruptQueue?: boolean;
-					handOff?: boolean;
 					checkpoint?: string;
 					remote?: string;
 				},
@@ -293,17 +317,19 @@ export function registerIterate(cli: Cli): void {
 				if (options.remote !== undefined && options.checkpoint === undefined)
 					throw new InputError("--remote needs --checkpoint");
 				if (options.checkpoint !== undefined) {
-					if (options.takeoverEnded || options.interruptQueue || options.handOff)
-						throw new InputError("--checkpoint combines only with --takeover and --remote");
-					const waiting = options.checkpoint;
-					const saved = located(value).then(({ pull }) =>
-						checkpoint(root(), pull, token ?? null, waiting, claimDependencies().github(), {
+					if (options.takeover === "ended" || options.interruptQueue)
+						throw new InputError("--checkpoint cannot combine with --takeover=ended or --interrupt-queue");
+					const saved = located(value).then(async ({ pull }) => {
+						const { token, record } = holdOf(pull, options.token);
+						const result = await checkpoint(root(), pull, token, options.checkpoint!, claimDependencies().github(), {
 							remote: options.remote ?? "origin",
-							takeover: options.takeover ?? false,
-						}),
-					);
-					settle(saved, ({ commit, push, output }) => {
-						if (token !== undefined) forget(cli, token);
+							takeover: options.takeover === "starter",
+						});
+						if (token !== null) forget(cli, record, token);
+						return result;
+					});
+					settle(saved, (result) => {
+						const { commit, push, output } = result;
 						print(`commit ${commit}`);
 						print(`push ${push}`);
 						if (commit !== "refused" && push !== "blocked") return 0;
@@ -312,86 +338,78 @@ export function registerIterate(cli: Cli): void {
 					});
 					return;
 				}
-				if ((options.takeover || options.takeoverEnded) && token !== undefined)
-					throw new UsageError("--takeover cannot be combined with a hold token");
-				if (options.takeover && options.takeoverEnded)
-					throw new UsageError("--takeover cannot be combined with --takeover-ended");
-				if (options.handOff && token === undefined) throw new UsageError("--hand-off needs the hold token");
 				let held: { url: string; repositoryId: number; branch: string } | null = null;
 				const work = located(value).then(async ({ pull, writes }) => ({
 					pull,
-					hold: await writes.hold(pull, token ?? null, {
-						takeover: options.takeover,
-						ended: options.takeoverEnded ? ends : undefined,
-						interruptQueue: options.interruptQueue,
-						taken: (taken) => (held = taken),
-					}),
+					hold: await takingAlone(
+						process.env,
+						pull,
+						(persistent) =>
+							writes.hold(pull, options.token ?? null, {
+								takeover: options.takeover === "starter",
+								ended: options.takeover === "ended" ? ends : undefined,
+								interruptQueue: options.interruptQueue,
+								record: persistent ? sessionRecord(process.env, pull) : null,
+								taken: (taken) => (held = taken),
+							}),
+						warn,
+					),
 				}));
 				settle(work, async ({ pull, hold }) => {
 					// A detached checkout names no branch, so the hold does.
-					if (held !== null) {
-						if (options.handOff) dropTaken(held.url, warn);
-						else noteBranch({ branch: held.branch, pull: held.url }, warn);
-					}
+					if (held !== null) noteBranch({ branch: held.branch, pull: held.url }, warn);
 					if (hold === null) return;
 					print(hold.token);
-					if (held !== null)
-						await record(
-							{
-								repository: `${pull.owner}/${pull.repo}`,
-								repositoryId: held.repositoryId,
-								number: pull.number,
-								key: hold.token,
-							},
-							{ handOff: options.handOff ?? false },
-						);
+					if (held !== null) await recordOwner(owned(pull, held.repositoryId, hold.token));
 				});
 			},
 		);
-}
-
-/** Register `quest takeover`. */
-export function registerTakeover(cli: Cli): void {
-	const { claimDependencies, located, print, program, record, root, settle, warn } = cli;
-	program
-		.command("takeover")
-		.summary("Continue a contributor's cleared PR in a draft PR of your own")
+	pr.command("handoff")
+		.summary("Give this session's hold to another session, printing its token")
 		.description(
-			"Open a draft PR from a contributor's head on a branch of yours, in a new worktree under .worktrees/, and " +
-				"print its URL and the worktree's path. It keeps their commits and description, but not their ## Waiting, " +
-				"## Decisions, ## Models, or Supersedes: lines, so add your own Size: line. It adds a Supersedes: line so " +
-				"landing it closes the original, which it links there and leaves open.\n\n" +
-				"Refuses unless a writer commented `Maintainer decision: takeover` and the security pass on the PR's " +
-				"exact head and body is clear or exempt, as quest status shows.\n\n" +
+			"Give this session's hold on a PR to another session, on this host or another, and print its token, which " +
+				"that session passes to quest pr hold --token. This session then acts on the hold only with --token.\n\n" +
 				`${OWNERSHIP}`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
-		.argument("[token]", "Hold token on the original, released once the replacement is open")
-		.option("--branch <name>", "Branch for the replacement (default: takeover/pr-<number>)")
-		.option("--remote <name>", "Remote to fetch from and push to", "origin")
-		.action((value: string, token: string | undefined, options: { branch?: string; remote: string }) => {
-			const work = located(value).then(({ pull, writes }) => {
-				const branch = options.branch ?? `takeover/pr-${pull.number}`;
-				return takeover(root(), pull, token ?? null, claimDependencies().github(), writes, {
-					remote: options.remote,
-					branch,
-					taken: async ({ repositoryId, number, key }) => {
-						noteBranch({ branch }, warn);
-						await record({ repository: `${pull.owner}/${pull.repo}`, repositoryId, number, key });
-					},
-				});
+		.option("--token <id>", TOKEN)
+		.action((value: string, options: { token?: string }) => {
+			let held: { url: string; repositoryId: number } | null = null;
+			const work = located(value).then(async ({ pull, writes }) => {
+				const record = sessionRecord(process.env, pull);
+				// One already handed off prints again, as for a dispatch that failed.
+				const token = required(options.token ?? record?.read()?.token ?? null, value);
+				await writes.hold(pull, token, { taken: (taken) => (held = taken) });
+				try {
+					record?.save({ token, nonce: null, after: null, handedOff: true });
+				} catch (error) {
+					// Never leave a local token usable after handing it off.
+					if (!readOnlyState(error) || ownToken(record) !== null) throw error;
+					warn("cannot save the handoff locally. Keep the printed token and pass it with --token");
+				}
+				return { pull, token };
 			});
-			settle(work, ({ url, path }) => {
-				if (token !== undefined) forget(cli, token);
-				print(url);
-				print(path);
+			settle(work, async ({ pull, token }) => {
+				print(token);
+				if (held === null) return;
+				dropTaken(held.url, warn);
+				await recordOwner(owned(pull, held.repositoryId, token), { handOff: true });
 			});
 		});
 }
 
-/** Drop this host's record of who holds `token`, once released. */
-function forget({ warn }: Cli, token: string): void {
+/** The hold `token` names on `pull`, as Kixel Quest records its owner. */
+const owned = ({ owner, repo, number }: PullRequest, repositoryId: number, token: string) => ({
+	repository: `${owner}/${repo}`,
+	repositoryId,
+	number,
+	key: token,
+});
+
+/** Drop this host's records of who holds `token`, once released. */
+function forget({ warn }: Cli, record: SessionRecord | null, token: string): void {
 	try {
+		if (record?.read()?.token === token) record.drop();
 		forgetHold(process.env, token);
 	} catch (error) {
 		warn(`cannot forget who held the PR: ${error instanceof Error ? error.message : String(error)}`);
@@ -441,41 +459,41 @@ async function landUnpicked(cli: Cli, pull: PullRequest, writes: GitHubWrites) {
 			picked: recordPick(cli, pull, "auto_merge"),
 		});
 	} catch (error) {
-		cli.warn("the PR is ready and unheld; rerun quest ready without the token to try landing it again");
+		cli.warn("the PR is ready and unheld; rerun quest pr ready to try landing it again");
 		throw error;
 	}
 }
 
-/** Register `quest ready`. */
-export function registerReady(cli: Cli): void {
-	const { located, print, program, settle } = cli;
-	program
-		.command("ready")
-		.summary("Hand a PR this session holds to reviewers, landing it when nobody needs to pick it")
+/** Register `quest pr ready`. */
+function registerReady(cli: Cli, pr: Command): void {
+	const { located, print, settle } = cli;
+	pr.command("ready")
+		.summary("Hand a PR to reviewers, landing it when nobody needs to pick it")
 		.description(
-			"Remove the PR body's Waiting section, mark a draft ready for review, release the hold, and land the head " +
-				"as quest merge does when no gate needs a pick. Prints queued, armed, or merged, then the SHA, or " +
-				"not landed: and why. Without a token, only mark a draft ready that no session holds, then land it the " +
-				"same way. Works on a PR already ready.\n\n" +
+			"Mark a draft ready for review, drop the PR body's settled Waiting section, release this session's hold, and " +
+				"land the head as quest pr land does when no gate needs a pick. Prints queued, armed, or merged, then the " +
+				"SHA, or not landed: and why. Works on a draft its starter never took a hold on, and on a PR already ready.\n\n" +
 				"It lands only a clean, reviewed PR of a writer: a quest's own, a settled add-only plan or import, or a " +
 				"parked quest, never one the base's [repo] auto_merge = false in quest.toml, its review, or its paths " +
-				"leave to a person. --no-land instead keeps the hold and prints its token.\n\n" +
-				"Refuses a head whose quest/* branch leaves its quest untouched, and an incomplete ## Caused by line. " +
+				"leave to a person. --keep-hold instead lands nothing and prints the hold's token.\n\n" +
+				"Refuses while a Maintainer: item under ## Waiting is not checked off as - [x], a head whose quest/* " +
+				"branch leaves its quest untouched, and an incomplete ## Caused by line. " +
 				"Dropping a Waiting section leaves the PR for a pick, which still exits 0, and labels it quest:awaiting-pick: no " +
-				"later quest ready or quest merge --auto lands it until a person picks it with quest merge or removes the label.\n\n" +
+				"later quest pr ready or quest pr land --auto lands it until a person picks it with quest pr land or removes the label.\n\n" +
 				`${OWNERSHIP}`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
-		.argument("[token]", "Hold token printed by iterate")
-		.option("--no-land", "Only mark it ready, keeping the hold")
-		.action((value: string, token: string | undefined, options: { land: boolean }) => {
+		.option("--token <id>", TOKEN)
+		.option("--keep-hold", "Only mark it ready, keeping the hold")
+		.action((value: string, options: { token?: string; keepHold?: boolean }) => {
 			const work = async (): Promise<string | null> => {
 				const { pull, writes } = await located(value);
-				const { hold, cleared } = await writes.ready(pull, token ?? null);
-				if (!options.land) return hold?.token ?? null;
+				const { token, record } = holdOf(pull, options.token);
+				const { hold, cleared } = await writes.ready(pull, token);
+				if (options.keepHold) return hold?.token ?? null;
 				if (hold) {
 					await writes.release(pull, hold.token);
-					forget(cli, hold.token);
+					forget(cli, record, hold.token);
 				}
 				// Only the session says those items are settled, so a person confirms it.
 				if (cleared) return "not landed: it had a ## Waiting section, now dropped, so a person picks it";
@@ -487,19 +505,18 @@ export function registerReady(cli: Cli): void {
 		});
 }
 
-/** Register `quest merge`. */
-export function registerMerge(cli: Cli): void {
-	const { located, out, program, root, settle } = cli;
-	program
-		.command("merge")
+/** Register `quest pr land`. */
+function registerLand(cli: Cli, pr: Command): void {
+	const { located, out, root, settle } = cli;
+	pr.command("land")
 		.summary("Land a PR's reviewed head")
 		.description(
 			"Land a PR's reviewed head: enable auto-merge bound to that SHA, enter the base's merge queue, or " +
 				"merge at once when nothing is left to wait for. Prints queued, armed, or merged, then the SHA.\n\n" +
-				"Refuses while a session holds the PR, once the head has moved, while a check on it failed, while a " +
+				"Refuses while another session holds the PR, once the head has moved, while a check on it failed, while a " +
 				"finding, maintainer decision, or AFK (unsure) item is unsettled, while a contributor's head lacks a " +
-				"security pass, and when quest check fails on the head. Release your own hold first. Pending checks " +
-				"do not block.\n\n" +
+				"security pass, and when quest check fails on the head. It releases this session's own hold once nothing " +
+				"refuses. Pending checks do not block.\n\n" +
 				"Without --squash or --rebase it uses the only method the repository allows, else a merge commit; a " +
 				"merge queue applies its own. A quest PR into a branch other than the default first opens the PR " +
 				"that retires the quest there.\n\n" +
@@ -509,80 +526,147 @@ export function registerMerge(cli: Cli): void {
 				`${OWNERSHIP}`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
-		.requiredOption("--land <sha>", "Land this full 40-character head SHA")
+		.argument("[sha]", "Land this full 40-character head SHA")
+		.option("--land <sha>", "The same SHA, as an option")
+		.option("--token <id>", TOKEN)
 		.addOption(new Option("--squash", "Squash and merge").conflicts("rebase"))
 		.option("--rebase", "Rebase and merge")
 		.option(
 			"--auto",
-			"Record a coordinator auto-merge pick (default: manual). Refuses a PR labeled quest:awaiting-pick, or whose " +
-				"review flagged decisions no Maintainer: entry in ## Decisions settles, unless it only parks a quest",
+			"Record a coordinator auto-merge pick (default: manual). Refuses a PR labeled quest:awaiting-pick, with a " +
+				"## Waiting section, or whose review flagged decisions no Maintainer: entry in ## Decisions settles, " +
+				"unless it only parks a quest",
 		)
 		.option("--direct", "Merge at once when repository auto-merge is disabled; wait for checks to pass first")
 		.action(
 			(
 				value: string,
-				options: { land: string; auto?: boolean; squash?: boolean; rebase?: boolean; direct?: boolean },
+				positional: string | undefined,
+				options: {
+					land?: string;
+					token?: string;
+					auto?: boolean;
+					squash?: boolean;
+					rebase?: boolean;
+					direct?: boolean;
+				},
 			) => {
-				if (!/^[\da-f]{40}$/i.test(options.land)) throw new UsageError("--land needs a full 40-character SHA");
+				if (positional !== undefined && options.land !== undefined)
+					throw new UsageError("pass the SHA once, as an argument or with --land");
+				const sha = positional ?? options.land;
+				if (sha === undefined || !/^[\da-f]{40}$/i.test(sha))
+					throw new UsageError("pass the full 40-character SHA of the head to land");
 				// The URL names the PR whatever --root is, so the head it pins is checked as well.
-				if (runsFromCheckout(root(), out.entry) || runsFromHead(options.land, out.entry))
-					throw new UsageError(OWN_MERGE);
+				if (runsFromCheckout(root(), out.entry) || runsFromHead(sha, out.entry)) throw new UsageError(OWN_MERGE);
 				const method = options.squash ? "squash" : options.rebase ? "rebase" : null;
 				settle(
-					located(value).then(({ pull, writes }) =>
-						writes.pick(
+					located(value).then(({ pull, writes }) => {
+						const { token, record } = holdOf(pull, options.token);
+						return writes.pick(
 							pull,
-							{ head: options.land, method, direct: options.direct ?? false },
+							{ head: sha, method, direct: options.direct ?? false },
 							{
 								picked: recordPick(cli, pull, options.auto ? "auto_merge" : "manual"),
 								auto: options.auto,
 								prefix: treePrefix(root()),
+								token,
+								released: () => forget(cli, record, token!),
 							},
-						),
-					),
+						);
+					}),
 					({ outcome, head }) => out.stdout(`${outcome} ${head}\n`),
 				);
 			},
 		);
 }
 
-/** Register `quest release`. */
-export function registerRelease(cli: Cli): void {
-	const { located, print, program, settle } = cli;
-	program
-		.command("release")
-		.summary("Hand back a PR by removing the label a hold token holds")
+/** Register `quest pr release`. */
+function registerRelease(cli: Cli, pr: Command): void {
+	const { located, print, settle } = cli;
+	pr.command("release")
+		.summary("Hand back a PR this session holds")
 		.description(
-			"Hand back a PR by removing the label a hold token holds. Refuses when another session holds it now. " +
-				"Unlike the other ownership commands, it works on a merged or closed PR.\n\n" +
+			"Hand back a PR by removing the label this session's hold, or the one --token names, added. Refuses when " +
+				"another session holds it now. Unlike the other ownership commands, it works on a merged or closed PR.\n\n" +
 				`${OWNERSHIP}`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
-		.argument("<token>", "Hold token printed when the label was taken")
-		.action((value: string, token: string) => {
-			const work = located(value).then(({ pull, writes }) => writes.release(pull, token));
-			settle(work, (hold) => {
-				print(`released ${hold.label}`);
-				forget(cli, token);
-			});
+		.option("--token <id>", TOKEN)
+		.action((value: string, options: { token?: string }) => {
+			settle(
+				located(value).then(async ({ pull, writes }) => {
+					const { token, record } = holdOf(pull, options.token);
+					const hold = await writes.release(pull, required(token, value));
+					forget(cli, record, hold.token);
+					return hold;
+				}),
+				(hold) => print(`released ${hold.label}`),
+			);
 		});
 }
 
 /** Who `quest pr decide` records: everyone with a current workflow, which leaves out the retired advisor. */
 const RECORDED = ["maintainer", "afk", "afk-unsure", "agent", "triage"] as const;
 
+/** Register `quest takeover`. */
+export function registerTakeover(cli: Cli): void {
+	const { claimDependencies, located, print, program, record, root, settle, warn } = cli;
+	program
+		.command("takeover")
+		.summary("Continue a contributor's cleared PR in a draft PR of your own")
+		.description(
+			"Open a draft PR from a contributor's head on a branch of yours, in a new worktree under .worktrees/, and " +
+				"print its URL and the worktree's path. It keeps their commits and description, but not their ## Waiting, " +
+				"## Decisions, ## Models, or Supersedes: lines, so add your own Size: line. It adds a Supersedes: line so " +
+				"landing it closes the original, which it links there and leaves open.\n\n" +
+				"Refuses unless a writer commented `Maintainer decision: takeover` and the security pass on the PR's " +
+				"exact head and body is clear or exempt, as quest pr status shows.\n\n" +
+				`${OWNERSHIP}`,
+		)
+		.argument("<pr>", PR_ARGUMENT)
+		.option("--token <id>", TOKEN)
+		.option("--branch <name>", "Branch for the replacement (default: takeover/pr-<number>)")
+		.option("--remote <name>", "Remote to fetch from and push to", "origin")
+		.action((value: string, options: { token?: string; branch?: string; remote: string }) => {
+			const work = located(value).then(({ pull, writes }) => {
+				const own = holdOf(pull, options.token);
+				const branch = options.branch ?? `takeover/pr-${pull.number}`;
+				return takeover(root(), pull, own.token, claimDependencies().github(), writes, {
+					remote: options.remote,
+					branch,
+					released: () => {
+						if (own.token !== null) forget(cli, own.record, own.token);
+					},
+					taken: async ({ repositoryId, number, key }) => {
+						noteBranch({ branch }, warn);
+						await record({ repository: `${pull.owner}/${pull.repo}`, repositoryId, number, key });
+					},
+				});
+			});
+			settle(work, ({ url, path }) => {
+				print(url);
+				print(path);
+			});
+		});
+}
+
 /** Register `quest pr`. */
 export function registerPr(cli: Cli): void {
 	const { claimDependencies, located, print, printJson, program, pulls, readDeps, root, settle } = cli;
 	const pr = program
 		.command("pr")
-		.summary("Read, open, edit, and comment on pull requests, and resolve their review threads")
+		.summary("Read, open, edit, hold, and land pull requests")
 		.description(
-			"Read, open, edit, and comment on pull requests, and resolve their review threads, as gh pr " +
-				"does, with its flags.\n\n" +
+			"Hold, hand back, and land pull requests, and read, open, edit, and comment on them and resolve their " +
+				"review threads, as gh pr does, with its flags.\n\n" +
 				FORGE_WRITES +
 				WRITE_EXITS,
 		);
+	registerStatus(cli, pr);
+	registerHold(cli, pr);
+	registerReady(cli, pr);
+	registerLand(cli, pr);
+	registerRelease(cli, pr);
 	pr.command("view")
 		.summary("Print a PR's title, body, comments, reviews, and review threads")
 		.description(
@@ -784,7 +868,7 @@ export function registerPr(cli: Cli): void {
 		.summary("Fold a blocked draft back into its quest")
 		.description(
 			"Fold a blocked draft back into its quest. It keeps the draft's commits on parked/<quest>, opens a " +
-				"quest-park/* PR adding the draft's ## Waiting and ## Scheduled items to the quest, and lands that as quest " +
+				"quest-park/* PR adding the draft's ## Waiting and ## Scheduled items to the quest, and lands that as quest pr " +
 				"ready does. The draft closes and its quest/* branch goes once it lands, and quest start resumes the work.\n\n" +
 				"Prints the kept branch, the PR's URL, and queued, armed, merged, or not landed: and why. Run it again on " +
 				"the same draft to finish a run that stopped, or to park a head pushed since.\n\n" +
@@ -879,7 +963,7 @@ export function registerPr(cli: Cli): void {
 		);
 	pr.command("resolve")
 		.summary("Resolve review threads")
-		.description(`Resolve review threads, each named by its ID as quest status prints it.\n\n${WRITE_EXITS}`)
+		.description(`Resolve review threads, each named by its ID as quest pr status prints it.\n\n${WRITE_EXITS}`)
 		.argument("<pr>", PR_ARGUMENT)
 		.argument("<threads...>", "Review thread IDs")
 		.action((value: string, threads: string[]) => {

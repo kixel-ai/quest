@@ -41,7 +41,7 @@ import { nextAction } from "../pr/next/action";
 import { gather } from "../pr/next/gather";
 import { plan } from "../pr/next/plan";
 import { nextLine } from "../pr/next/render";
-import { notUpstream, releaseQuest, skipped, startQuest } from "../pr/start";
+import { abortQuest, notUpstream, skipped, startQuest } from "../pr/start";
 import { fixQuests, moveQuests, type Report, removeQuest } from "../quest/move";
 import { type ResolveOptions, resolveStatus } from "../quest/resolve";
 import { checkoutRoot } from "../quest/rules";
@@ -181,7 +181,7 @@ export function registerCheck(cli: Cli): void {
 				for (const line of fixQuests(root())) print(line);
 			}
 			// A tree nested in another checkout, such as an example, has no stubs or quest.toml of its own.
-			// quest.toml applies at any checkout's root, as quest merge checks it, and outside any checkout, such as a
+			// quest.toml applies at any checkout's root, as quest pr land checks it, and outside any checkout, such as a
 			// flake's source in the Nix store.
 			const own = existsSync(join(resolve(root()), ".git"));
 			const manifest = checkoutRoot(resolve(root())) === resolve(root());
@@ -409,7 +409,7 @@ export function registerNext(cli: Cli): void {
 				"dispatch_iterate, dispatch_review, ask_human, dispatch_start, or wait, in that order, PRs longest idle " +
 				"first. It reads live state and changes nothing.\n\n" +
 				"Given PRs of the upstream, it reads those alone, against the same quests, and lists only their actions, each " +
-				"with the PR's full quest status in --json. A PR no longer open gets none, as stderr says.\n\n" +
+				"with the PR's full quest pr status in --json. A PR no longer open gets none, as stderr says.\n\n" +
 				"Every action gives its reasons, and under judge each gate the command cannot decide, which you settle " +
 				"before acting: a merge_candidate passed only the mechanical gates.\n\n" +
 				"Prints action, PR or quest, reasons, and judge per line, tab-separated. --json adds to each " +
@@ -581,7 +581,7 @@ export function registerStart(cli: Cli): void {
 	const { explain, find, locate, validate } = treeHelpers(cli);
 	program
 		.command("start")
-		.summary("Claim a ready quest with a draft PR, or release that claim")
+		.summary("Claim a ready quest with a draft PR, or abort that claim")
 		.description(
 			"Claim a ready quest: push an empty commit on the upstream default branch to the quest's branch (its " +
 				"path without .md), open a draft PR from it, and print the PR's URL. Off GitHub it only pushes, and " +
@@ -600,7 +600,7 @@ export function registerStart(cli: Cli): void {
 				`${DOCS}/quest-log.md#claim-a-quest`,
 		)
 		.argument("<quest>", "Quest to claim, as /quest/..., quest/..., or a filesystem path")
-		.option("--release", "Release the claim instead: delete the branch and close its PR, only while no work is on it")
+		.option("--abort", "Give up the claim instead: delete the branch and close its PR, only while no work is on it")
 		.option(
 			"--cleared",
 			"Claim a waiting quest once you verified every outside wait on it and its epics cleared; Maintainer items still refuse",
@@ -614,17 +614,17 @@ export function registerStart(cli: Cli): void {
 		.action(
 			(
 				path: string,
-				options: { release?: boolean; cleared?: boolean; force?: boolean; remote: string; base?: string },
+				options: { abort?: boolean; cleared?: boolean; force?: boolean; remote: string; base?: string },
 			) => {
 				const onto = options.base ?? null;
 				const deps = claimDependencies();
-				if (options.release) {
+				if (options.abort) {
 					settle(
 						(async () => {
 							// A backport quest may be missing from a checkout on the release branch; the default branch names it.
 							const at = await target(root(), options.remote, deps);
 							const doc = locate(at.tree.docs, path) ?? find(load(root()), path);
-							return releaseQuest(root(), doc.path, options.remote, deps, onto);
+							return abortQuest(root(), doc.path, options.remote, deps, onto);
 						})(),
 						(released) => {
 							print(`deleted ${released.branch}`);

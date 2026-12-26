@@ -774,29 +774,29 @@ test("a source run in a checkout is that checkout's own build, an installed one 
 	expect(runsFromCheckout(`${other}/nowhere`, [join(other, "bin.ts")])).toBe(false);
 });
 
-test("quest merge from the checkout's own source refuses before any write", async () => {
+test("quest pr land from the checkout's own source refuses before any write", async () => {
 	const s = setup();
 	const result = await questFrom(
 		[join(s.repo, "src/lib.ts")],
 		"--root",
 		s.repo,
-		"merge",
+		"pr",
+		"land",
 		"https://github.com/example/project/pull/11",
-		"--land",
 		"a".repeat(40),
 	);
 	expect(result).toMatchObject({ code: 2, stdout: "" });
 	expect(result.stderr).toContain("rerun with an installed quest");
 });
 
-test("quest merge refuses from any directory when the running source holds the PR's head", async () => {
+test("quest pr land refuses from any directory when the running source holds the PR's head", async () => {
 	const s = setup();
 	const other = tempDir();
 	git(other, "init", "-q");
 	const head = git(s.repo, "rev-parse", "HEAD");
 	const url = "https://github.com/example/project/pull/11";
 	// --root names another checkout, but the source that runs holds the pinned head.
-	const own = await questFrom([join(s.repo, "src/lib.ts")], "--root", other, "merge", url, "--land", head);
+	const own = await questFrom([join(s.repo, "src/lib.ts")], "--root", other, "pr", "land", url, head);
 	expect(own.stderr).toContain("rerun with an installed quest");
 	expect(own).toMatchObject({ code: 2, stdout: "" });
 	expect(own.stderr).toContain("rerun with an installed quest");

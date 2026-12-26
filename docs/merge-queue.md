@@ -381,7 +381,7 @@ The base keeps requiring the `quest land` context nobody reports, with the App
 as the ruleset's bypass actor, so GitHub never merges a pick itself and the
 watcher is the base's only writer outside an admin's emergency bypass.
 
-Its picks are the open PRs whose auto-merge `quest merge --land` armed, pinned
+Its picks are the open PRs whose auto-merge `quest pr land` armed, pinned
 to their head, in the order they were armed. It ejects, with a comment, a pick
 whose head moved since its pin, that lacks a pin, that has a requested change
 or unresolved conversations, or whose required check failed. It ejects as
@@ -392,7 +392,7 @@ checks, reviews, conversations, and rulesets stay enforced, and ruleset rules
 it cannot uphold refuse the queue, as does, every pass, classic branch
 protection or a ruleset that refuses a direct push without letting the App
 bypass it (`current_user_can_bypass` of `always` or `exempt`), since the queue
-lands by pushing to the base. The auto-merge `quest merge --land` enables only
+lands by pushing to the base. The auto-merge `quest pr land` enables only
 signals the queue, so its method never decides how the watcher lands;
 `--method` does, and both the repository's merge settings and a ruleset's
 allowed merge methods must include it, and merge commits are refused on a base
@@ -562,8 +562,8 @@ release's `SHA256SUMS`. The watcher never updates other repositories.
 ## Signals that hold a head
 
 A signal holds a PR's head from landing until it is fixed or answered, since
-the review its pick relied on predates it. `quest merge --land` refuses while
-one holds, `quest status` lists each as a `signal` line, and a queue takes a
+the review its pick relied on predates it. `quest pr land` refuses while
+one holds, `quest pr status` lists each as a `signal` line, and a queue takes a
 PR that draws one out, ejecting it as `unanswered_signal`, even while it waits
 to merge. Nothing waits for a reviewer: a signal the queue reads before the
 merge ends the pick. There are two kinds:

@@ -30,7 +30,7 @@ const check = s.object({
 	url: s.nullable(s.string()),
 });
 
-/** A check run or commit status on the head, as `quest status` prints it. */
+/** A check run or commit status on the head, as `quest pr status` prints it. */
 export type Check = Infer<typeof check>;
 
 const review = s.object({
@@ -121,13 +121,13 @@ const starterHold = s.object({
 /** A draft its starter still holds: one not handed back with `## Waiting`. */
 export type StarterHold = Infer<typeof starterHold>;
 
-/** A contributor PR's security pass on its head and current body, as `quest status` reports it. */
+/** A contributor PR's security pass on its head and current body, as `quest pr status` reports it. */
 const SECURITY_PASSES = ["clear", "failed", "stale-body", "missing"] as const;
 export type SecurityPass = (typeof SECURITY_PASSES)[number];
 
 const pullState = s.enum(["open", "closed", "merged"]);
 
-/** What `quest status --json` prints of each PR. */
+/** What `quest pr status --json` prints of each PR. */
 export const status = s.object({
 	url: s.string(),
 	/** The PR author and whether they can push to its base, or null when GitHub does not say. */
@@ -197,7 +197,7 @@ export const status = s.object({
 	/** What holds the head from landing: unanswered findings on it from online reviewers the base requires, and newer maintainer decisions. */
 	signals: s.array(signal),
 	/**
-	 * The unsettled `AFK (unsure):` items in the body's `## Decisions`, which `quest merge --land` refuses until
+	 * The unsettled `AFK (unsure):` items in the body's `## Decisions`, which `quest pr land` refuses until
 	 * `/quest-back` settles them; absent from a Kixel Quest predating it.
 	 */
 	afkUnsure: s.optional(s.number()),
@@ -219,7 +219,7 @@ export const status = s.object({
 	duplicates: s.transform(s.array(s.unknown, { max: 0 }), (): [] => []),
 });
 
-/** Everything `quest status` reports about a PR. */
+/** Everything `quest pr status` reports about a PR. */
 export type Status = Infer<typeof status>;
 
 /** `write` only for a person GitHub shows can push to the repository; anyone else's text is untrusted data. */
@@ -317,11 +317,11 @@ const pullTriage = s.object({
 	idleSince: s.string(),
 	/** What it waits on, the first that applies; `actionable` when a session can advance it now. */
 	idleReason: s.enum(IDLE_REASONS),
-	/** `mergeable`, `conflicting`, or `unknown` while GitHub computes it, as `quest status` reports it. */
+	/** `mergeable`, `conflicting`, or `unknown` while GitHub computes it, as `quest pr status` reports it. */
 	mergeable: s.string(),
 	/** Its body has a `## Waiting` section, so it waits on the maintainer. */
 	handedBack: s.boolean,
-	/** The unsettled `AFK (unsure):` items in its body's `## Decisions`, which `quest merge --land` refuses. */
+	/** The unsettled `AFK (unsure):` items in its body's `## Decisions`, which `quest pr land` refuses. */
 	afkUnsure: s.number(),
 	/** The hold label on it, such as `quest:active`, if any. */
 	hold: s.nullable(s.string()),
@@ -330,7 +330,7 @@ const pullTriage = s.object({
 	 * so a later comment or edit never makes a stale hold look fresh.
 	 */
 	holdTakenAt: s.nullable(s.string()),
-	/** Auto-merge is enabled, as `quest merge` does when the base has no merge queue. */
+	/** Auto-merge is enabled, as `quest pr land` does when the base has no merge queue. */
 	autoMerge: s.boolean,
 	/** It is in its base's native merge queue. */
 	inMergeQueue: s.boolean,
@@ -342,8 +342,8 @@ const pullTriage = s.object({
 });
 
 /**
- * An open PR's state as one sweep over every open PR reads it, enough to triage without a `quest status` per PR. It
- * trusts nothing: `quest status` still decides whether a review counts or a PR may land.
+ * An open PR's state as one sweep over every open PR reads it, enough to triage without a `quest pr status` per PR. It
+ * trusts nothing: `quest pr status` still decides whether a review counts or a PR may land.
  */
 export type PullTriage = Infer<typeof pullTriage>;
 
@@ -450,7 +450,7 @@ export interface Hold {
 /** How a merge method is named. */
 export type Method = "merge" | "squash" | "rebase";
 
-/** What `quest merge` picks: the head the person saw, and how to land it. */
+/** What `quest pr land` picks: the head the person saw, and how to land it. */
 export interface Pick {
 	/** The full head SHA, which must still be the PR's head. */
 	head: string;

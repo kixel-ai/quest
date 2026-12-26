@@ -2,7 +2,7 @@
 
 ## Goal
 
-Cut `quest next` and `quest status` wall-clock latency from 15–45s down to a few seconds at 50 open PRs and cut their GitHub GraphQL/REST and `POST /ingest/pr-state` fan-out per call.
+Cut `quest next` and `quest pr status` wall-clock latency from 15–45s down to a few seconds at 50 open PRs and cut their GitHub GraphQL/REST and `POST /ingest/pr-state` fan-out per call.
 
 Non-goals: changing `quest next` classification policies, adding single-PR filtering (`[pr...]` is handled in `/quest/m1/cli-redesign/next-single-pr-json-and-exit-codes.md`), or turning `kixel.quest` into a GitHub PR mirror.
 

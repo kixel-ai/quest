@@ -11,7 +11,7 @@ count says how many passes were cached. A hit writes the reports it recorded
 to the task's `junit` and `metrics` paths and under `--report`. A pass with a
 terminal JUnit failure or error is a cache miss.
 
-`cache` is on by default for a Nix test, with three exceptions:
+`cache` is on by default for a Nix test, with these exceptions:
 
 - a test that others run `after`, since a cached pass restores none of the
   files it wrote
@@ -20,6 +20,10 @@ terminal JUnit failure or error is a cache miss.
   `cache = true` so a `main` nightly's passes serve the release gate, but a
   weekly test cannot
 - a test declaring `metrics`, which describe the run that wrote them
+- a test declaring `outputs`, which must write its artifacts and cannot set
+  `cache = true`
+- a test reading another platform's outputs, which bypasses the cache even
+  with `cache = true` because the digest doesn't cover those files
 
 A setup step is never cached.
 
@@ -86,7 +90,7 @@ the run uses the cache, runs directly in that merged environment, without
 entering the shell again, so it gets the toolchain its digest names even inside
 a stale entered shell. A keyed task gets:
 
-- its `environment` and `--env` variables, `QUEST_TIER`, `QUEST_BASE`, and, for a workspace task,
+- its `environment` and `--env` variables, `QUEST_TIER`, `QUEST_PLATFORM`, `QUEST_BASE`, and, for a workspace task,
   `QUEST_UNITS` and `QUEST_CARGO_PACKAGES` or `QUEST_BUN_FILTERS`
 - the caller's `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `CI` (unless `ci = false`), `RUSTFLAGS`,
   `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`,

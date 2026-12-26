@@ -22,7 +22,7 @@ Check these first, and tell the user what is missing:
   reviews.
 - The GitHub repository allows auto-merge and the merge method the user wants
   (Settings → General → Pull Requests), or its default branch has GitHub's own
-  merge queue. `quest-land` needs auto-merge allowed too. Elsewhere, without either, `quest merge` lands only with `--direct`, which merges at once
+  merge queue. `quest-land` needs auto-merge allowed too. Elsewhere, without either, `quest pr land` lands only with `--direct`, which merges at once
   without waiting for pending checks. Change settings only if the user agrees.
 
 Nix and token-max are optional.

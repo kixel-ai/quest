@@ -1,4 +1,4 @@
-// A fake GitHub for `quest status`: recorded GraphQL answers and the REST reads around them.
+// A fake GitHub for `quest pr status`: recorded GraphQL answers and the REST reads around them.
 import { expect } from "bun:test";
 import { collaboratorPermission } from "@kixel-ai/quest-test-support/collaborator";
 import type { GitHubReadDependencies } from "../src/client";

@@ -1,5 +1,5 @@
 // The planning PRs that land without a pick of their own: an add-only plan whose every quest is picked or waits on the
-// maintainer, and one parking a claimed quest. `quest next` and `quest ready` both classify them here.
+// maintainer, and one parking a claimed quest. `quest next` and `quest pr ready` both classify them here.
 
 import { branchQuest, isQuest, markdown, parse, size } from "@kixel-ai/quest-core/doc";
 import type { FileChange, PullRequest } from "@kixel-ai/quest-core/forge";

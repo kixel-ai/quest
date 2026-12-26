@@ -53,7 +53,7 @@ const common = {
 	pr: s.nullable(s.string()),
 	/** The base quest it is or carries. */
 	quest: s.nullable(s.string()),
-	/** The PR head this was decided on, which `quest merge --land` takes. */
+	/** The PR head this was decided on, which `quest pr land` takes. */
 	head: s.nullable(s.string()),
 	idleSince: s.nullable(s.string()),
 	/** Why, most pressing first; never empty. */
@@ -66,7 +66,7 @@ const common = {
 	hosts: s.nullable(hostsNamed),
 	/** With `--hosts`, where a `dispatch_*` action may run, best first. */
 	fleet: s.optional(fleet),
-	/** What `quest status` reads of the PR, for one named to `quest next`. */
+	/** What `quest pr status` reads of the PR, for one named to `quest next`. */
 	status: s.optional(shownStatus),
 };
 

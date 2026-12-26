@@ -334,7 +334,7 @@ test("schema lists the commands that print JSON, and describes what one prints",
 	const { code, stdout } = run("schema");
 	expect(code).toBe(0);
 	const commands = stdout.trimEnd().split("\n");
-	expect(commands).toEqual(expect.arrayContaining(["unblocked", "waiting", "next", "status", "pr view", "review"]));
+	expect(commands).toEqual(expect.arrayContaining(["unblocked", "waiting", "next", "pr status", "pr view", "review"]));
 	// Every command that takes --json is described, so none is left to a hand-kept list.
 	const always = ["gate status", "admit --probe", "admit --rank", "loop"];
 	expect(commands).toEqual(expect.arrayContaining(always));
@@ -379,7 +379,7 @@ test("help groups the commands, a newcomer's before Quest's own plumbing", () =>
 	const last = (names: string[]) => Math.max(...names.map((name) => order.indexOf(name)));
 	const plumbing = ["hook", "resolve", "loop", "records", "ci", "cache"].map((name) => order.indexOf(name));
 	expect(plumbing).not.toContain(-1);
-	expect(last(["init", "setup", "check", "unblocked", "start", "review", "merge"])).toBeLessThan(Math.min(...plumbing));
+	expect(last(["init", "setup", "check", "unblocked", "start", "review", "pr"])).toBeLessThan(Math.min(...plumbing));
 	expect(groups["Reference:"]).toContain("help");
 	expect(helpGroups(run("pr", "--help").stdout)["Commands:"]).toContain("help");
 });
@@ -421,7 +421,7 @@ test("a failed --json command prints one error object on stderr and nothing on s
 		expect(out.stderr.trimEnd().split("\n")).toHaveLength(1);
 		expect(reported(out.stderr)).toMatchObject(usage);
 	}
-	const status = await Tree.baseline().exec("status", "nope", "--json");
+	const status = await Tree.baseline().exec("pr", "status", "nope", "--json");
 	expect(status).toMatchObject({ code: 2, stdout: "" });
 	expect(reported(status.stderr)).toMatchObject(usage);
 

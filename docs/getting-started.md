@@ -23,10 +23,10 @@ In the GitHub repository's **Settings → General → Pull Requests**, unless
 GitHub's own merge queue lands your pull requests (`quest-land` still needs
 auto-merge allowed):
 
-- Turn on **Allow auto-merge**, which `quest merge` uses to land a pull request
-  once its checks pass. Without it, `quest merge --direct` merges at once, so
+- Turn on **Allow auto-merge**, which `quest pr land` uses to land a pull request
+  once its checks pass. Without it, `quest pr land --direct` merges at once, so
   wait for the checks yourself.
-- Choose a merge method. `quest merge` uses the only one allowed, or a merge
+- Choose a merge method. `quest pr land` uses the only one allowed, or a merge
   commit when several are; `--squash` or `--rebase` picks another.
 
 Nix, `quest.toml`, a Kixel Quest server, and token-max are optional.
