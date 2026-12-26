@@ -11,7 +11,7 @@ export function redactPaths(text: string): string {
 	return (
 		text
 			// Drives first, or the POSIX pattern takes what follows `C:`.
-			.replace(/\b[A-Za-z]:[\\/][^\s:"'`<>|()]+/g, (path) => {
+			.replace(/(?<![\w.…~/-])[A-Za-z]:[\\/][^\s:"'`<>|()]+/g, (path) => {
 				const parts = path.split(/[\\/]/).filter(Boolean).slice(1);
 				if (parts.length < 2) return path;
 				return parts.length === 2 && /^Users$/i.test(parts[0]!) ? "…" : `…\\${parts.at(-1)}`;
@@ -48,6 +48,8 @@ function redactCredentials(text: string): string {
 			)
 			.replace(/\b((?:bearer|basic)[ \t]+)\S+/gi, "$1[redacted]")
 			.replace(/\b((?:authorization|cookie|set-cookie)["']?[ \t]*[:=])[^\n]*/gi, "$1 [redacted]")
+			// A netrc entry, whose tokens may have no recognizable prefix.
+			.replace(/\b(login\s+\S+\s+password\s+)\S+/gi, "$1[redacted]")
 			.replace(ASSIGNED, "$1[redacted]")
 			.replace(FLAG, "$1[redacted]")
 	);
