@@ -49,7 +49,6 @@ const clean = {
 	securityPassExempt: false,
 	decisions: "clear",
 	landingStopped: null,
-	idleSince: AT,
 	optOut: null,
 	routine: null,
 	tracked: true,

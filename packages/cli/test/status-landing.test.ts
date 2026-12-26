@@ -170,7 +170,7 @@ test("reports quest land's ejection after the auto-merge it disabled, trusting o
 			comment("chatty", "MEMBER", "Hi"),
 			...forged,
 		]),
-	).toEqual({ stopped: "merge_conflict gate", permissionRequests: ["drive-by"], commentRequests: ["2", "6"] });
+	).toEqual({ stopped: "merge_conflict gate", permissionRequests: ["drive-by"], commentRequests: ["6", "2"] });
 
 	const untrusted = "manually_disabled gate";
 	const stopped = async (node: Node, rules?: Node[]) => (await read([disabled, node], rules)).stopped;

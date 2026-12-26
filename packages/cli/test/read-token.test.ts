@@ -331,6 +331,48 @@ describe("readTokenResolver", () => {
 		const files = () => readdirSync(join(dir, "quest", "github-read-tokens"));
 		return { state, rejected, warnings, open, files };
 	}
+	test.each([-15, 15, 120])("a host clock %i minutes off mints once and trusts the token its hour", async (minutes) => {
+		const skew = minutes * 60_000;
+		const dir = tempDir();
+		const keyPath = join(dir, "app.pem");
+		writeFileSync(keyPath, privateKey, { mode: 0o600 });
+		let server = NOW;
+		const mints = { app: 0, broker: 0 };
+		const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+			const { pathname } = new URL(String(input));
+			const headers = { date: new Date(server).toUTCString() };
+			const expires = new Date(server + 60 * 60_000).toISOString();
+			if (pathname === GITHUB_READ_TOKEN)
+				return Response.json({ token: `broker${++mints.broker}`, expiresAt: expires, viewer: "k" }, { headers });
+			// GitHub refuses a JWT from the future or one expiring over ten minutes out.
+			const jwt = new Headers(init?.headers).get("authorization")!.slice("Bearer ".length);
+			const { iat, exp } = JSON.parse(Buffer.from(jwt.split(".")[1]!, "base64url").toString());
+			if (iat * 1000 > server || exp * 1000 > server + 10 * 60_000 || exp * 1000 <= server)
+				return Response.json({ message: "bad JWT" }, { status: 401, headers });
+			if (pathname.endsWith("/installation")) return Response.json({ id: 99 }, { headers });
+			return Response.json({ token: `app${++mints.app}`, expires_at: expires }, { headers });
+		}) as unknown as typeof fetch;
+		const home = { XDG_CACHE_HOME: dir, XDG_CONFIG_HOME: dir };
+		for (const [kind, env] of [
+			["app", { ...home, [GITHUB_APP_ID_ENV]: "1", [GITHUB_APP_KEY_ENV]: keyPath }],
+			["broker", { ...home, XDG_CONFIG_HOME: brokerConfig("broker-clock") }],
+		] as const) {
+			server = NOW;
+			const warnings: string[] = [];
+			// Each resolver is a new process, which has only the disk to go by.
+			const resolve = () =>
+				readTokenResolver({ env, fetch: fakeFetch, now: () => server + skew, warn: (m) => warnings.push(m) }).resolve(
+					repo,
+				);
+			expect((await resolve())?.token).toBe(`${kind}1`);
+			server = NOW + 54 * 60_000;
+			expect((await resolve())?.token).toBe(`${kind}1`);
+			server = NOW + 56 * 60_000;
+			expect((await resolve())?.token).toBe(`${kind}2`);
+			expect(warnings).toEqual([]);
+		}
+	});
+
 	const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
 	test("a rejected token is evicted from memory and disk, and the broker is told its digest", async () => {

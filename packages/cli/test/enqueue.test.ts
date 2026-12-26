@@ -78,7 +78,7 @@ test.each<[string, Given]>([
 	["one whose last pick failed in the queue", { checks: { failing: [check("quest queue", false)] } }],
 	[
 		"one the queue dropped for a cause since fixed",
-		{ status: { landingStopped: { reason: "failed_checks", actor: "queue", at: AT } } },
+		{ status: { landingStopped: { reason: "failed_checks", actor: "queue", at: AT, answered: false } } },
 	],
 	["a settled add-only plan", { ...untracked, routine: "plan" }],
 	[
@@ -125,7 +125,11 @@ test.each<[string, Given, string]>([
 	["a conflict", { status: { mergeable: "conflicting" } }, "conflicting"],
 	["mergeability not computed", { status: { mergeable: "unknown" } }, "unknown"],
 	["a failed optional check", { checks: { failing: [check("CI", false)] } }, "checks failed: CI"],
-	["a manual dequeue", { status: { landingStopped: { reason: "manual", actor: "writer", at: AT } } }, "took it out"],
+	[
+		"a manual dequeue",
+		{ status: { landingStopped: { reason: "manual", actor: "writer", at: AT, answered: false } } },
+		"took it out",
+	],
 	["no review", { status: { reviewRecord: null } }, "no passing quest review"],
 	[
 		"a review of another commit",

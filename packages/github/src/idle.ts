@@ -37,6 +37,23 @@ function workedAt(event: ObjectValue): unknown {
 	}
 }
 
+/** When each piece of work GitHub dated itself happened on `pull`: {@link idleSince}'s, but for its opening and commits. */
+function datedWork(pull: ObjectValue): string[] {
+	const commit = object(object(array(object(pull.commits).nodes).at(-1)).commit);
+	const review = commit.status == null ? null : object(commit.status).context;
+	return [review == null ? null : object(review).createdAt, ...array(object(pull.work).nodes).map(workedAt)]
+		.filter((at) => at != null)
+		.map((at) => string(at, "pull request activity time"));
+}
+
+/**
+ * Whether work happened on `pull` after `time`, by the times GitHub assigns alone: a commit's date is its author's to
+ * set, so a push counts here only once it is reviewed or forced.
+ */
+export function workedSince(pull: ObjectValue, time: number): boolean {
+	return datedWork(pull).some((at) => Date.parse(at) > time);
+}
+
 /**
  * When work last happened on `pull`, selected with {@link IDLE_WORK} and {@link IDLE_COMMIT}: its opening, latest
  * push, hold change, `quest review` status on the head, or comment or review by a person with a role in the
@@ -47,14 +64,9 @@ export function idleSince(pull: ObjectValue): string {
 	const updated = string(pull.updatedAt);
 	const commit = object(object(array(object(pull.commits).nodes).at(-1)).commit);
 	const committed = string(commit.committedDate);
-	const review = commit.status == null ? null : object(commit.status).context;
 	return [
 		string(pull.createdAt),
 		Date.parse(committed) > Date.parse(updated) ? updated : committed,
-		review == null ? null : object(review).createdAt,
-		...array(object(pull.work).nodes).map(workedAt),
-	]
-		.filter((at) => at != null)
-		.map((at) => string(at, "pull request activity time"))
-		.reduce((latest, at) => (Date.parse(at) > Date.parse(latest) ? at : latest));
+		...datedWork(pull),
+	].reduce((latest, at) => (Date.parse(at) > Date.parse(latest) ? at : latest));
 }

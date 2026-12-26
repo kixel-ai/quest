@@ -221,7 +221,67 @@ describe("ETag revalidation", () => {
 	});
 });
 
+describe("a full page of an object-wrapped listing", () => {
+	const listing = (field: string, count: number) => ({ total_count: count, [field]: Array(count).fill({ id: 1 }) });
+	const path = `${repo}/commits/x/check-runs?per_page=100`;
+	const next = { link: `<https://api.github.com${path}&page=2>; rel="next"` };
+
+	test.each(["workflow_runs", "jobs", "check_runs", "items"])("of %s is reread whole", async (field) => {
+		const page = () => json(listing(field, 100), { etag: '"p"' });
+		const { github, sent } = client(diskResponseCache(directory()), [page(), page()]);
+		await github.request(path);
+		await github.request(path);
+		expect(sent).toEqual([null, null]);
+	});
+
+	test("revalidates when another page follows or it is not full", async () => {
+		for (const reply of [
+			json(listing("check_runs", 100), { etag: '"p"', ...next }),
+			json(listing("check_runs", 99), { etag: '"p"' }),
+		]) {
+			const { github, sent } = client(diskResponseCache(directory()), [reply, notModified()]);
+			await github.request(path);
+			await github.request(path);
+			expect(sent).toEqual([null, '"p"']);
+		}
+	});
+});
+
+test("GitHub's time follows its Date header, a 304's included, and a spent quota's reset is read by it", async () => {
+	const server = Date.parse("2030-01-01T00:00:00Z");
+	for (const skew of [-15 * 60_000, 15 * 60_000, 2 * 60 * 60_000]) {
+		const date = new Date(server).toUTCString();
+		const spent = json({ message: "rate limit" });
+		const limited = new Response(spent.body, {
+			status: 403,
+			headers: { date, "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(server / 1000 + 600) },
+		});
+		const { github } = client(
+			diskResponseCache(directory()),
+			[json({}, { etag: '"a"' }), notModified({ date }), limited],
+			"token",
+			() => server + skew,
+		);
+		await github.request(`${repo}/pulls/1`);
+		expect(github.serverNow()).toBe(server + skew);
+		await github.request(`${repo}/pulls/1`);
+		expect(github.serverNow()).toBe(server);
+		await expect(github.request(`${repo}/pulls/2`)).rejects.toThrow("10 minutes from now");
+	}
+});
+
 describe("TTL", () => {
+	test("a live rename read asks GitHub within the 24 hours", async () => {
+		const named = (login: string, etag: string) =>
+			json({ owner: { login }, name: "project", private: false }, { etag });
+		const { github, sent } = client(diskResponseCache(directory()), [named("example", '"a"'), named("new", '"b"')]);
+		const repository = { owner: "example", repo: "project" };
+		expect(await github.currentName(repository)).toBe("example/project");
+		expect(await github.currentName(repository, { live: true })).toBe("new/project");
+		expect(await github.currentName(repository)).toBe("new/project");
+		expect(sent).toEqual([null, '"a"']);
+	});
+
 	test("rename reads ignore push ETag changes across clients until 24 hours, then follow a transfer", async () => {
 		const cache = diskResponseCache(directory());
 		let clock = 0;

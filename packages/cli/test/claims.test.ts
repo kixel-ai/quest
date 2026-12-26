@@ -1,12 +1,22 @@
 import { expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { retirement } from "@kixel-ai/quest-core/doc";
 import type { Claim, OpenPull } from "@kixel-ai/quest-core/forge";
 import { held, landedComment, landedHeads, landedMarker, QUEUE_APP } from "@kixel-ai/quest-github/claims";
-import { GitHub, type GitHubDependencies, type ObjectValue } from "@kixel-ai/quest-github/client";
+import {
+	GitHub,
+	type GitHubDependencies,
+	METADATA_TTL,
+	memoryResponseCache,
+	type ObjectValue,
+} from "@kixel-ai/quest-github/client";
 import { QUEUE_CHECK } from "@kixel-ai/quest-github/land";
 import { permission } from "@kixel-ai/quest-github/permission";
 import { collaboratorPermission } from "@kixel-ai/quest-test-support/collaborator";
-import { destination } from "../src/pr/claims";
+import { destination, upstream as readUpstream } from "../src/pr/claims";
 import { skipped } from "../src/pr/start";
 
 const upstream = { owner: "example", repo: "project" };
@@ -338,6 +348,65 @@ test("a closed PR counts as landed only on the queue App's marker at the head it
 	expect(await landedHeads(client, upstream, marked)).toEqual([tested, commit]);
 	// A merge GitHub made itself names no queue's tested head, and reads no comments.
 	expect(await landedHeads(client, upstream, { ...marked, mergeCommit: { oid: "e".repeat(40) } })).toEqual([commit]);
+});
+
+test("a target's push permission is read live, so a revocation cached metadata predates counts at once", async () => {
+	let push = true;
+	const sent: (string | null)[] = [];
+	const deps = {
+		token: "token",
+		quota: "wait" as const,
+		now: () => 0,
+		sleep: async () => undefined,
+		warn: () => undefined,
+		cache: memoryResponseCache(),
+		fetch: (async (_input, init) => {
+			const etag = `"${push}"`;
+			const known = new Headers(init?.headers).get("If-None-Match");
+			sent.push(known);
+			if (known === etag) return new Response(null, { status: 304 });
+			const info = {
+				id: 1,
+				owner: { login: "example" },
+				name: "project",
+				default_branch: "main",
+				clone_url: "https://github.com/example/project.git",
+				ssh_url: "git@github.com:example/project.git",
+				private: false,
+				permissions: { push },
+			};
+			return Response.json(info, { headers: { etag } });
+		}) as typeof fetch,
+	};
+	const url = "https://github.com/example/project.git";
+	const remote = {
+		name: "origin",
+		configured: { fetch: url, push: null },
+		used: () => ({ fetch: url, push: url }),
+	};
+	const root = mkdtempSync(join(tmpdir(), "quest-live-push-"));
+	try {
+		execFileSync("git", ["init", "-q", root]);
+		const read = async (ttl?: number) =>
+			(
+				await readUpstream(
+					root,
+					remote,
+					{ github: () => deps, reader: async () => new GitHub(deps), warn: () => {} },
+					ttl,
+				)
+			).github?.push;
+		expect(await read()).toBe(true);
+		push = false;
+		// A lookup that only finds the repository serves unasked; one that says who may push does not.
+		expect(await read(METADATA_TTL)).toBe(true);
+		expect(sent).toEqual([null]);
+		expect(await read()).toBe(false);
+		expect(await read()).toBe(false);
+		expect(sent).toEqual([null, '"true"', '"false"']);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });
 
 /** A GitHub where `someone/project` forks `example/project`, which keeps the quest tree, each with the given visibility. */

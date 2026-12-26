@@ -25,6 +25,7 @@ import {
 	string,
 	unanswered,
 } from "@kixel-ai/quest-github/client";
+import { clockOffset } from "@kixel-ai/quest-protocol/clock";
 import { BOT } from "./land";
 import { git } from "./land-git";
 
@@ -34,22 +35,36 @@ export class PermissionRefused extends Error {}
 /** A request to GitHub's API as the App itself, signed with its key. */
 function appRequest(options: { appId: string }, deps: Pick<GitHubDependencies, "fetch" | "now">) {
 	const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
-	const now = Math.floor(deps.now() / 1000);
-	const payload = `${encode({ alg: "RS256", typ: "JWT" })}.${encode({ iat: now - 60, exp: now + 540, iss: options.appId })}`;
-	const signature = createSign("RSA-SHA256").update(payload).sign(readFileSync(keyPath())).toString("base64url");
+	const sign = (offset: number) => {
+		const now = Math.floor((deps.now() + offset) / 1000);
+		const payload = `${encode({ alg: "RS256", typ: "JWT" })}.${encode({ iat: now - 60, exp: now + 540, iss: options.appId })}`;
+		const signature = createSign("RSA-SHA256").update(payload).sign(readFileSync(keyPath())).toString("base64url");
+		return `${payload}.${signature}`;
+	};
+	let jwt = sign(0);
 	return async (path: string, body?: unknown): Promise<unknown> => {
-		const request = deps.fetch(`https://api.github.com${path}`, {
-			method: body === undefined ? "GET" : "POST",
-			headers: {
-				Authorization: `Bearer ${payload}.${signature}`,
-				Accept: "application/vnd.github+json",
-				"User-Agent": "quest",
-			},
-			...(body === undefined ? {} : { body: JSON.stringify(body) }),
-		});
-		const response = await request.catch((error: unknown) => {
-			throw new GitHubOutage(`GitHub App request failed: ${String(error)}`, { cause: error });
-		});
+		const send = () =>
+			deps
+				.fetch(`https://api.github.com${path}`, {
+					method: body === undefined ? "GET" : "POST",
+					headers: {
+						Authorization: `Bearer ${jwt}`,
+						Accept: "application/vnd.github+json",
+						"User-Agent": "quest",
+					},
+					...(body === undefined ? {} : { body: JSON.stringify(body) }),
+				})
+				.catch((error: unknown) => {
+					throw new GitHubOutage(`GitHub App request failed: ${String(error)}`, { cause: error });
+				});
+		let response = await send();
+		// GitHub refuses a JWT signed by a clock far from its own, and its refusal says the right time.
+		const offset = response.status === 401 ? clockOffset(response, deps.now()) : undefined;
+		if (offset !== undefined) {
+			await response.body?.cancel();
+			jwt = sign(offset);
+			response = await send();
+		}
 		if (!response.ok) {
 			const refusal = `GitHub App request failed: HTTP ${response.status}`;
 			if (response.status === 422) throw new PermissionRefused(refusal);

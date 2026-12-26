@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import { type LandingReceipt, type Method, Refusal, type Repository } from "@kixel-ai/quest-core/forge";
 import type { HoldEnds } from "@kixel-ai/quest-core/hold";
+import { clockOffset } from "@kixel-ai/quest-protocol/clock";
 import { enabledHead } from "./activity";
 import { Unreadable } from "./artifact";
 import { cancelled, currentContexts, latestContexts, type RollupContext, type WorkflowRun } from "./checks";
@@ -383,7 +384,10 @@ function sensitive(url: URL, isolation: Isolation, body?: string): boolean {
 	return isolated;
 }
 
-/** Advisory rename lookups tolerate a day of staleness even when pushes change the repository ETag. */
+/**
+ * Advisory rename lookups tolerate a day of staleness even when pushes change the repository ETag. A caller that finds
+ * the name refused or unserved reads it live instead.
+ */
 export const RENAME_TTL = 24 * 60 * 60_000;
 
 /** Whether GitHub turned a request away for a rate limit, which any request may wait out and repeat. */
@@ -416,6 +420,8 @@ export class GitHubReader {
 	/** Which repositories may be cached with this token. */
 	private readonly isolation: Isolation;
 	#viewer: Promise<string> | undefined;
+	/** How far GitHub's clock runs ahead of this host's, as its last answer said. */
+	#clockOffset = 0;
 
 	constructor(
 		readonly deps: GitHubReadDependencies,
@@ -444,6 +450,14 @@ export class GitHubReader {
 		return read;
 	}
 
+	/**
+	 * GitHub's time when this host's clock reads `at`, now by default, to compare with times GitHub assigns. Before the
+	 * first answer it is the host's own.
+	 */
+	serverNow(at = this.deps.now()): number {
+		return at + this.#clockOffset;
+	}
+
 	/** The `owner/name` of the repository with `id`, or null when the read token cannot see it. */
 	async repositoryName(id: number): Promise<string | null> {
 		const response = await this.request(`/repositories/${id}`, { allow: [404] });
@@ -455,9 +469,13 @@ export class GitHubReader {
 	/**
 	 * The lowercase `owner/name` that `repository` is served under now, as GitHub's redirect from a transferred or
 	 * renamed repository's former name answers; null when it serves none there, or the read token cannot see it.
+	 * It may be {@link RENAME_TTL} old unless `live`.
 	 */
-	async currentName(repository: Repository): Promise<string | null> {
-		const response = await this.request(repositoryPath(repository), { allow: [403, 404, 451], ttl: RENAME_TTL });
+	async currentName(repository: Repository, { live = false } = {}): Promise<string | null> {
+		const response = await this.request(repositoryPath(repository), {
+			allow: [403, 404, 451],
+			ttl: live ? undefined : RENAME_TTL,
+		});
 		if (!response.ok) return null;
 		const path = repositoryPath(repository);
 		const body = object(await response.json(), path);
@@ -559,7 +577,7 @@ export class GitHubReader {
 		// Follow only same-origin pagination links; never send a token to another host.
 		const url = new URL(path, API);
 		if (url.origin !== API || url.username || url.password) throw new Error("invalid GitHub pagination URL");
-		const started = this.deps.now();
+		const started = this.serverNow();
 		const repeat = options.repeat ?? (await this.repeatable(url, options, started));
 		const json = "application/vnd.github+json";
 		const accept = options.accept ?? json;
@@ -643,6 +661,7 @@ export class GitHubReader {
 			}
 			let retry: number | undefined;
 			if (response) {
+				this.#clockOffset = clockOffset(response, this.deps.now()) ?? this.#clockOffset;
 				this.pollInterval = Math.max(this.pollInterval, seconds(response.headers.get("x-poll-interval")) ?? 0);
 				// Read the body here, so a connection that drops mid-body is retried like one that drops before it.
 				const read = await (digest && response.ok ? sha256Hex(response.body) : response.text()).then(
@@ -788,13 +807,13 @@ export class GitHubReader {
 		const retry = seconds(headers.get("retry-after"));
 		const reset = headers.get("x-ratelimit-remaining") === "0" ? seconds(headers.get("x-ratelimit-reset")) : undefined;
 		const spent = retry === undefined && reset !== undefined;
-		const delay = retry ?? (reset === undefined ? 60_000 * 2 ** limits : Math.max(1000, reset - this.deps.now()));
+		const delay = retry ?? (reset === undefined ? 60_000 * 2 ** limits : Math.max(1000, reset - this.serverNow()));
 		const wait = Math.ceil(delay / 1000);
 		const fail = (text: string) => new GitHubRateLimitError(text, spent ? "primary" : kind, wait);
 		if (limits >= 6) throw fail(`${request}; rate limit persisted`);
 		if (this.deps.quota === "fail") {
 			if (spent) {
-				const minutes = Math.max(1, Math.ceil((reset - this.deps.now()) / 60_000));
+				const minutes = Math.max(1, Math.ceil((reset - this.serverNow()) / 60_000));
 				const resource = headers.get("x-ratelimit-resource") ?? "API";
 				throw fail(
 					`GitHub's ${resource} rate limit for this token is spent until ${new Date(reset).toISOString()}, ${minutes} minute${minutes === 1 ? "" : "s"} from now`,
@@ -1111,10 +1130,12 @@ export class GitHub extends GitHubReader {
 
 /** The newest body edits, newest first. Despite its name, `diff` is the whole body as that edit left it. */
 const BODY_EDITS = "userContentEdits(first: 20) { nodes { diff } }";
-/** The newest events that added a label to a `PullRequest`, oldest first. */
-export const LABEL_EVENTS = `timelineItems(last: 100, itemTypes: [LABELED_EVENT]) {
+/** The newest events that added a label to a `PullRequest`, oldest first, up to the cursor `before` places. */
+export const labelEventsPage = (before = "") => `timelineItems(last: 100${before}, itemTypes: [LABELED_EVENT]) {
+	pageInfo { hasPreviousPage startCursor }
 	nodes { __typename ... on LabeledEvent { id createdAt label { name } actor { login } } }
 }`;
+export const LABEL_EVENTS = labelEventsPage();
 /** Exact mutation documents whose variable and result shapes the retry checks rely on. */
 export const WRITE = {
 	createLabel: `mutation($repository: ID!, $name: String!) {
@@ -1289,7 +1310,8 @@ async function cacheKey(token: string, accept: string, url: string): Promise<str
 /**
  * Whether a 304 can show that an answer is still whole. A 304 carries no Link header and its ETag
  * covers only the body, so a full last page of a listing, whose next page may since have appeared
- * without changing it, is reread whole instead; a page not full changes when anything joins it.
+ * without changing it, is reread whole instead; a page not full changes when anything joins it. A listing is an
+ * array, or an object holding its rows beside their `total_count`, as Actions and check runs are listed.
  */
 function settled(response: Response, url: URL, body: string): boolean {
 	if (link(response, "next")) return true;
@@ -1299,7 +1321,12 @@ function settled(response: Response, url: URL, body: string): boolean {
 	} catch {
 		return true;
 	}
-	return !Array.isArray(rows) || rows.length < Number(url.searchParams.get("per_page") ?? 30);
+	const lists =
+		typeof rows === "object" && rows !== null && !Array.isArray(rows) && "total_count" in rows
+			? Object.values(rows)
+			: [rows];
+	const full = Number(url.searchParams.get("per_page") ?? 30);
+	return !lists.some((list) => Array.isArray(list) && list.length >= full);
 }
 
 /** Whether a GraphQL error reports a primary, secondary, or installation rate limit. */

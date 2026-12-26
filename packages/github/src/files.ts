@@ -16,7 +16,7 @@ import {
 	string,
 } from "./client";
 import { history, recursiveTree } from "./history";
-import { abandoned, HOLD_FIELDS, heldPull } from "./hold";
+import { abandoned, HOLD_FIELDS, heldPull, readHoldEvents } from "./hold";
 import { IDLE_WORK, idleSince } from "./idle";
 import { LAND_CHECK } from "./land";
 import { login } from "./online-review";
@@ -278,6 +278,7 @@ async function pullFiles(
 				: rest.map((row) => [string(row.filename), fileChange(row.status)]);
 		const live = await github.graphql(SNAPSHOT, { owner: repository.owner, repo: repository.repo, number });
 		node = object(object(live.repository).pullRequest);
+		await readHoldEvents(github, { ...repository, number }, node);
 		[ended] = (await abandoned([heldPull(node)], ends)) as [boolean];
 		if (node.headRefOid === state.headSha && node.baseRefOid === baseSha) return { ...pull, ...changed(found) };
 		if (attempt > 0) throw new ChangedWhileReading("changed while listing files");
@@ -360,6 +361,9 @@ export async function namedPullFiles(
 /** Each of `nodes`, {@link FIELDS} of a PR, with its triage state and changed files. */
 async function filesOf(github: GitHubReader, repository: Repository, nodes: ObjectValue[]): Promise<PullFiles[]> {
 	const ends = github.deps.holdEnds;
+	for (const node of nodes) {
+		await readHoldEvents(github, { ...repository, number: Number(node.number) }, node);
+	}
 	const ended = await abandoned(nodes.map(heldPull), ends);
 	const pulls: PullFiles[] = [];
 	for (const [index, node] of nodes.entries()) {

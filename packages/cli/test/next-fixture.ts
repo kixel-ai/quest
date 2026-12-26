@@ -164,7 +164,9 @@ export const signal = {
 };
 export const hold = { label: "quest:active", token: "L", takenAt: AT, age: "3 hours ago", eventUrl: null };
 
-export const stopped = (reason: string, at = LATER) => ({ landingStopped: { reason, actor: "queue", at } });
+export const stopped = (reason: string, at = LATER) => ({
+	landingStopped: { reason, actor: "queue", at, answered: at === AT },
+});
 export const waits = (items: string) => ({ draft: true, body: `## Waiting\n\n${items}\n` });
 export const DECISION = "- Maintainer: which?\n  - One (Recommended) - why\n  - Two - why not";
 export const stale: CheckedWait = {

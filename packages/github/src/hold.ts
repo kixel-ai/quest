@@ -17,12 +17,14 @@ import {
 	type GitHubReadDependencies,
 	GitHubReader,
 	LABEL_EVENTS,
+	labelEventsPage,
 	type ObjectValue,
 	object,
 	repositoryPath,
 	string,
 } from "./client";
 import { lacksApproval } from "./merge";
+import { readBack } from "./timeline";
 
 /** What {@link heldPull} reads of a `PullRequest`; a query may select the same fields again. */
 export const HOLD_FIELDS = `number isDraft body author { __typename login } baseRepository { databaseId }
@@ -123,6 +125,7 @@ export async function readSnapshot(
 	const pull = object(repository).pullRequest;
 	if (pull === null) throw new Error(`${pr.owner}/${pr.repo}#${pr.number} is not a pull request`);
 	const { id, databaseId, active, awaitingPick } = object(repository);
+	await readHoldEvents(github, pr, object(pull));
 	const labelId = (label: unknown) => (label === null ? null : string(object(label).id));
 	return {
 		...snapshotOf(object(pull)),
@@ -134,7 +137,22 @@ export async function readSnapshot(
 
 /** Each of `pulls` and its hold labels, in order, batched as {@link eachPull} reads them. */
 export async function readSnapshots(github: GitHubReader, pulls: PullRequest[]): Promise<Snapshot[]> {
-	return (await eachPull(github, pulls, { operation: "HoldOwnerships", select: () => FIELDS })).map(snapshotOf);
+	const rows = await eachPull(github, pulls, { operation: "HoldOwnerships", select: () => FIELDS });
+	for (const [index, row] of rows.entries()) await readHoldEvents(github, pulls[index]!, row);
+	return rows.map(snapshotOf);
+}
+
+/**
+ * Read `row`'s label events, selected with {@link HOLD_FIELDS}, back to the one that added each hold label it carries,
+ * so later labels never hide a hold's taking.
+ */
+export async function readHoldEvents(github: GitHubReader, pr: PullRequest, row: ObjectValue): Promise<void> {
+	const held = array(object(row.labels).nodes)
+		.map(({ name }) => string(name))
+		.filter(isHoldLabel);
+	await readBack(github, pr, row, "timelineItems", labelEventsPage, (events) =>
+		held.every((name) => events.some((event) => event.label != null && object(event.label).name === name)),
+	);
 }
 
 function snapshotOf(row: ObjectValue): Snapshot {

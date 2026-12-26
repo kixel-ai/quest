@@ -7,7 +7,7 @@ import { issueReferences } from "@kixel-ai/quest-core/issues";
 import { type Evidence, evidence, type GitHubFact, type GitHubRef, type Ref } from "@kixel-ai/quest-core/liveness";
 import { type Draft, type WaitingQuest, waiting } from "@kixel-ai/quest-core/unblocked";
 import { openPullRequests } from "@kixel-ai/quest-github/claims";
-import type { GitHub, GitHubReader } from "@kixel-ai/quest-github/client";
+import { type GitHub, type GitHubReader, METADATA_TTL } from "@kixel-ai/quest-github/client";
 import { type QuestIssue, questIssues } from "@kixel-ai/quest-github/quest-issues";
 import { lookupReferences } from "@kixel-ai/quest-github/references";
 import { git } from "../sys/git";
@@ -35,7 +35,7 @@ export async function checkedWaiting(
 	options: CheckOptions,
 	deps: ClaimDependencies,
 ): Promise<WaitingQuest[]> {
-	const up = await upstream(root, requireRemote(root, remote), deps);
+	const up = await upstream(root, requireRemote(root, remote), deps, METADATA_TTL);
 	if (up.github === null) throw new Error(`--check reads GitHub, and ${remote} is not on GitHub`);
 	const { repository } = up.github;
 	const drafts = (await openPullRequests(await deps.reader(repository), repository))
@@ -109,7 +109,7 @@ export async function orphanIssues(
 	quests: readonly string[],
 	deps: ClaimDependencies,
 ): Promise<QuestIssue[]> {
-	const up = await upstream(root, requireRemote(root, remote), deps);
+	const up = await upstream(root, requireRemote(root, remote), deps, METADATA_TTL);
 	if (up.github === null) throw new Error(`--issues reads GitHub, and ${remote} is not on GitHub`);
 	const { repository } = up.github;
 	const name = `${repository.owner}/${repository.repo}`;
