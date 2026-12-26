@@ -5,7 +5,15 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { broken as brokenIn, CHECKED_CONTEXT, GLOBAL_INSTALL, pinPush, RULES, type ToolCall, USER_ASKED } from "../src/quest/rules";
+import {
+	broken as brokenIn,
+	CHECKED_CONTEXT,
+	GLOBAL_INSTALL,
+	pinPush,
+	RULES,
+	type ToolCall,
+	USER_ASKED,
+} from "../src/quest/rules";
 import { CONTEXT } from "../src/quest/skills";
 import { initRepository, tempDir } from "./fixture";
 
