@@ -7,7 +7,7 @@
 
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import type { Bullet, Doc, Entry, NestedList, Part } from "./doc";
-import { ancestors, entries } from "./doc";
+import { entries, TreeIndex, treeIndex } from "./doc";
 
 /** The section a quest names what it waits on in. */
 export const WAITING = "Waiting";
@@ -272,8 +272,9 @@ export function waits(doc: Doc): Wait[] {
 }
 
 /** Every `## Waiting` item on `doc` and each epic above it, nearest first: what holds it back from being started. */
-export function standingWaits(docs: readonly Doc[], doc: Doc): Wait[] {
-	return [doc, ...ancestors(docs, doc.path)].flatMap(waits);
+export function standingWaits(docs: readonly Doc[] | TreeIndex, doc: Doc): Wait[] {
+	const index = docs instanceof TreeIndex ? docs : treeIndex(docs);
+	return [doc, ...index.ancestors(doc.path)].flatMap(waits);
 }
 
 /** Whether `wait` is the maintainer's to settle. */

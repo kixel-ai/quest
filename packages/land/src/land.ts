@@ -691,12 +691,13 @@ function prune(dir: string, finished: Set<string> | null, removed: readonly stri
 	// Dropping finished links may have dropped an epic's last `Required` entry, so the edited texts are judged, but a
 	// heading `--fix` promoted was malformed as staged, which keeps its README for `quest check` as the batch path does.
 	const emptied = new Set<string>();
+	const parseCache = new Map<string, { text: string; doc: import("@kixel-ai/quest-core/doc").Doc }>();
 	if (removed.length) {
 		// Dropping the links to a removed epic may drop another emptied epic's last `Required` entry, so each round
 		// judges what the last left until none empties; every round removes a README, so it ends.
 		for (;;) {
 			const staged = tree.sources.filter((source) => !emptied.has(source.path));
-			const next = emptiedEpics(staged, texts, [...removed, ...emptied], tree.exists);
+			const next = emptiedEpics(staged, texts, [...removed, ...emptied], tree.exists, parseCache);
 			if (next.size === 0) break;
 			const current = sources
 				.filter((source) => !emptied.has(source.path))

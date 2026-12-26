@@ -267,6 +267,17 @@ describe("findings the merge base already had", () => {
 		expect(out.stderr).not.toMatch(/^quest: quest\S+ link does not resolve: \/dangling/m);
 	});
 
+	test("resolve links through a symlinked directory without another symlink", () => {
+		const tree = release();
+		tree.write("real/a.md", "a\n").append("quest/m0/epic/two.md", "\nSee [a](/docs/a.md).\n");
+		symlinkSync("real", join(tree.path, "docs"), "dir");
+		commit(tree, "directory link");
+		git(tree, "branch", "--force", "release");
+		expect(check(tree).code).toBe(0);
+		tree.remove("real/a.md");
+		expect(check(tree).code).toBe(1);
+	});
+
 	test("still match once an edit elsewhere renames another quest in their message", () => {
 		const quest = (title: string, rest: string) => `# [S] ${title}\n\n## Goal\n\nWork on ${title}.\n${rest}`;
 		const requires = (name: string) => `\n## Required\n\n- [${name}](/quest/${name}.md) - first\n`;

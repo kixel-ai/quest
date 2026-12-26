@@ -10,6 +10,7 @@ import { comparePaths, normalize } from "@kixel-ai/quest-core/path";
 import { check, formatFinding } from "@kixel-ai/quest-core/rules";
 import { type ClaimDependencies, claims } from "../pr/claims";
 import { GitError, git } from "../sys/git";
+import { lastDeletion } from "./history";
 import { assertInside, assertWritable, checkout, exists, sources, under } from "./tree";
 
 /** What a command changed, and what it left for the caller to look at. */
@@ -266,26 +267,17 @@ export function fixQuests(root: string): string[] {
 /** The edits of `quest check --fix` on the given working or staged tree, without writing files. */
 export function fixEdits(root: string, docs: Source[], present: (path: string) => boolean): Map<string, string> {
 	const heads = ["HEAD", "MERGE_HEAD"].filter((ref) => verified(root, ref));
-	const deleted = new Set(
-		heads.length === 0
-			? []
-			: // `--relative` names paths from `root`, as the tree's links do, when the tree is nested in its repository.
-				git(root, [
-					"log",
-					"--relative",
-					"--diff-filter=D",
-					"--find-renames",
-					"--name-only",
-					"--format=",
-					"-z",
-					...heads,
-					"--",
-					"quest",
-				])
-					.split("\0")
-					.filter(isQuest),
-	);
-	const gone = (path: string) => deleted.has(path) && !present(path);
+	// The sources themselves are present. Ask Git only about missing quest
+	// links, once per distinct path across both removal passes.
+	const checked = new Map(docs.map(({ path }) => [path, false]));
+	const gone = (path: string) => {
+		if (!path.startsWith("quest/") || !isQuest(path) || path.includes("\0")) return false;
+		if (!checked.has(path)) {
+			const added = heads.map((head) => lastDeletion(root, head, path)).find((found) => found !== null);
+			checked.set(path, !present(path) && added !== undefined && !added.has(posix.basename(path)));
+		}
+		return checked.get(path)!;
+	};
 	const edited = remove(docs, gone);
 	const current = () => docs.map(({ path, text }) => ({ path, text: edited.get(path) ?? text }));
 	const headings = promote(current());

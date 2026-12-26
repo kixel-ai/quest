@@ -3,13 +3,13 @@
 // rest under `judge` for the coordinator. Nothing here writes.
 
 import {
-	ancestors,
 	branchQuest,
 	hostMismatch,
 	questBranch,
 	questRole,
 	size,
 	standingHosts,
+	treeIndex,
 } from "@kixel-ai/quest-core/doc";
 import { reviewerOutage } from "@kixel-ai/quest-core/idle";
 import { staleWaits } from "@kixel-ai/quest-core/pr-policy";
@@ -63,6 +63,7 @@ function startRoom({ pulls, repository, wip, heldWriters }: NextFacts): { room: 
  */
 export function plan(facts: NextFacts): NextAction[] {
 	const { docs, today } = facts;
+	const index = treeIndex(docs);
 	const byPath = new Map(docs.map((doc) => [doc.path, doc]));
 	const common = (path: string | null) => ({
 		pr: null,
@@ -71,7 +72,7 @@ export function plan(facts: NextFacts): NextAction[] {
 		idleSince: null,
 		judge: [],
 		waits: [],
-		hosts: path === null ? null : standingHosts(docs, byPath.get(path)!),
+		hosts: path === null ? null : standingHosts(index, byPath.get(path)!),
 	});
 	const claims = new Map(facts.claims.map((claim) => [claim.branch, claim]));
 
@@ -136,7 +137,7 @@ export function plan(facts: NextFacts): NextAction[] {
 			waits: cleared,
 			cleared: cleared.length > 0,
 			overlaps,
-			localHostMismatch: hostMismatch(docs, doc, facts.host),
+			localHostMismatch: hostMismatch(index, doc, facts.host),
 			dependents,
 			size: sized,
 			...writers,
@@ -153,8 +154,8 @@ export function plan(facts: NextFacts): NextAction[] {
 		if (listed.has(path) || !free(path)) continue;
 		const doc = byPath.get(path)!;
 		// The base's own reading of the waits decides, so a wait the check lost never reads as cleared.
-		const checked = [doc, ...ancestors(docs, path)].flatMap((each) => waitsOf.get(each.path) ?? []);
-		if (standingWaits(docs, doc).length === checked.length && !checked.some(onMaintainer) && staleWaits(checked))
+		const checked = [doc, ...index.ancestors(path)].flatMap((each) => waitsOf.get(each.path) ?? []);
+		if (standingWaits(index, doc).length === checked.length && !checked.some(onMaintainer) && staleWaits(checked))
 			starts.push(start(path, dependents.get(path) ?? 0, checked));
 	}
 	const starting = new Set(starts.map(({ quest }) => quest));

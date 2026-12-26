@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { basename, dirname, join } from "node:path";
 import { check, formatFinding } from "@kixel-ai/quest-core/rules";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
-import { checkout, snapshot } from "../src/quest/tree";
+import { checkout, parseCommitted, snapshot } from "../src/quest/tree";
 import { configure, GIT_SETTINGS, initRepository, run, Tree, tempDir, template } from "./fixture";
 
 function git(root: string, ...args: string[]): string {
@@ -57,6 +57,13 @@ const LINK = "quest/m0/epic/one.md:11: link does not resolve: ../../../dependenc
 const SKIPPED = "skipped links into submodule dependency: no local git directory holds its pinned commit";
 
 describe("committed submodule links", () => {
+	test("resolves a link to the submodule root", () => {
+		const { tree } = fixture();
+		tree.append("quest/m0/epic/one.md", "\nSee the [dependency](/dependency).\n");
+		const at = snapshot(tree.path, commit(tree.path), () => {});
+		expect(check(at.docs, at.exists)).toEqual([]);
+	});
+
 	test("snapshot validation resolves links inside an initialized gitlink", () => {
 		const { tree, head } = fixture();
 		tree.accepts();
@@ -69,6 +76,31 @@ describe("committed submodule links", () => {
 		const missing = snapshot(tree.path, commit(tree.path), note);
 		expect(check(missing.docs, missing.exists).map(formatFinding)).toEqual([LINK]);
 		expect(seen).toEqual([]);
+	});
+
+	test("batch link probing keeps present, missing, and repository-root targets distinct", () => {
+		const { tree } = fixture();
+		tree.append(
+			"quest/m0/epic/one.md",
+			"\n[Root](/) [Present](/dependency/README.md) [Missing](/does-not-exist.md).\n",
+		);
+		const at = snapshot(tree.path, commit(tree.path), () => {});
+		expect(at.exists("")).toBe(true);
+		expect(at.exists("dependency/README.md")).toBe(true);
+		expect(at.exists("does-not-exist.md")).toBe(false);
+		expect(check(at.docs, at.exists).map(formatFinding)).toEqual([
+			"quest/m0/epic/one.md:11: link does not resolve: /does-not-exist.md",
+		]);
+	});
+
+	test("reuses a parsed regular blob by object ID", () => {
+		const source = {
+			path: "quest/m0/epic/one.md",
+			mode: "100644",
+			oid: "cache-fixture",
+			text: "# [S] One\n\n## Goal\n\nWork.\n",
+		};
+		expect(parseCommitted(source)).toBe(parseCommitted(source));
 	});
 
 	test("uses the snapshot's pin rather than a different or dirty checkout", () => {

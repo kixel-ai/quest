@@ -143,6 +143,7 @@ function following(doc: Doc, heading: Heading): Heading[] {
  */
 export function remove(sources: Source[], deleted: (path: string) => boolean): Map<string, string> {
 	const texts = new Map(sources.filter((s) => !deleted(s.path)).map((s) => [s.path, s.text]));
+	const parsed = new Map([...texts].map(([path, text]) => [path, parse(path, text)] as const));
 	const changed = new Set<string>();
 	const target = (entry: Entry) => (entry.target === null ? null : rooted(entry.target));
 	const linksDeleted = (entry: Entry) => {
@@ -157,7 +158,7 @@ export function remove(sources: Source[], deleted: (path: string) => boolean): M
 	};
 	for (let progress = true; progress; ) {
 		progress = false;
-		const docs = [...texts].map(([path, text]) => parse(path, text));
+		const docs = [...parsed.values()];
 		const finished = finishedMilestone(docs);
 		for (const doc of docs) {
 			const text = drop(
@@ -167,12 +168,13 @@ export function remove(sources: Source[], deleted: (path: string) => boolean): M
 			);
 			if (text === null) continue;
 			texts.set(doc.path, text);
+			parsed.set(doc.path, parse(doc.path, text));
 			changed.add(doc.path);
 			progress = true;
 		}
 	}
 	for (const [path, text] of texts) {
-		const unlinked = unlink(text, parse(path, text), (link) => {
+		const unlinked = unlink(text, parsed.get(path)!, (link) => {
 			const target = rooted(link.target);
 			return target !== null && deleted(target);
 		});
@@ -201,9 +203,17 @@ export function emptiedEpics(
 	edits: ReadonlyMap<string, string>,
 	removed: readonly string[],
 	exists: (path: string) => boolean,
+	cache?: Map<string, { text: string; doc: Doc }>,
 ): Set<string> {
 	const docs = new Map(staged.map((source) => [source.path, source.text]));
-	const parsed = new Map(staged.map(({ path, text }) => [path, parse(path, edits.get(path) ?? text)]));
+	const parsed = new Map<string, Doc>();
+	for (const { path, text } of staged) {
+		const next = edits.get(path) ?? text;
+		const cached = cache?.get(path);
+		const doc = cached?.text === next ? cached.doc : parse(path, next);
+		parsed.set(path, doc);
+		cache?.set(path, { text: next, doc });
+	}
 	// A malformed section, such as a misleveled `### Waiting`, may still hold an obligation `has` cannot see. Promoting
 	// it, as `quest check --fix` does, is the one edit that corrects malformed input, so the staged text is read for it.
 	let malformed: Set<string> | undefined;

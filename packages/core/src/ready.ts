@@ -7,7 +7,7 @@
 // coherent, and already done by some other PR - and answering it means asking
 // the forge, so it belongs to the flow that is already talking to it.
 
-import { ancestors, children, type Doc, entries, has, isEpic, pending, rooted, SCHEDULED } from "./doc";
+import { type Doc, entries, has, pending, rooted, SCHEDULED, type TreeIndex, treeIndex } from "./doc";
 import { comparePaths, normalize } from "./path";
 
 /** One thing standing between a quest and being started. */
@@ -46,15 +46,16 @@ export function renderBlocker(blocker: Blocker, depth = 0): string[] {
  * `Required` blockers under it. Empty means ready.
  */
 export function blockers(docs: Doc[], doc: Doc, today: string): Blocker[] {
-	const byPath = new Map(docs.map((d) => [d.path, d]));
-	const gated = ancestors(docs, doc.path)
+	const index = treeIndex(docs);
+	const gated = index
+		.ancestors(doc.path)
 		.map((epic) => ({
 			path: epic.path,
 			text: epic.path,
-			blockers: [...scheduled(epic, today), ...required(docs, byPath, epic, [doc.path, epic.path])],
+			blockers: [...scheduled(epic, today), ...required(index, epic, [doc.path, epic.path])],
 		}))
 		.filter((epic) => epic.blockers.length > 0);
-	return [...scheduled(doc, today), ...expand(docs, byPath, doc, [doc.path]), ...gated];
+	return [...scheduled(doc, today), ...expand(index, doc, [doc.path]), ...gated];
 }
 
 /**
@@ -83,12 +84,12 @@ export function treeOrder(docs: Doc[]): string[] {
  * included, has a `## Required` heading or a `## Scheduled` date after `today`.
  */
 export function ready(docs: Doc[], today: string): string[] {
-	const byPath = new Map(docs.map((doc) => [doc.path, doc]));
+	const index = treeIndex(docs);
 	return treeOrder(docs).filter((path) => {
-		const doc = byPath.get(path)!;
+		const doc = index.byPath.get(path)!;
 		return (
-			!isEpic(docs, doc) &&
-			![doc, ...ancestors(docs, path)].some(
+			!index.isEpic(doc) &&
+			![doc, ...index.ancestors(path)].some(
 				(d) => has(d, "Required") || entries(d, SCHEDULED).some((entry) => pending(entry, today)),
 			)
 		);
@@ -103,18 +104,18 @@ function scheduled(doc: Doc, today: string): Blocker[] {
 }
 
 /** The blockers of one document: its `Required` entries, then an epic's children. */
-function expand(docs: Doc[], byPath: Map<string, Doc>, doc: Doc, stack: string[]): Blocker[] {
-	const found = required(docs, byPath, doc, stack);
+function expand(index: TreeIndex, doc: Doc, stack: string[]): Blocker[] {
+	const found = required(index, doc, stack);
 	// An unmigrated epic may still list a child under `Required`; name it once.
 	const listed = new Set(found.map((b) => b.path));
-	for (const child of children(docs, doc)) {
-		if (!listed.has(child)) found.push(blocker(docs, byPath, child, child, stack));
+	for (const child of index.children(doc)) {
+		if (!listed.has(child.path)) found.push(blocker(index, child.path, child.path, stack));
 	}
 	return found;
 }
 
 /** The blockers in one document's own `Required` section. */
-function required(docs: Doc[], byPath: Map<string, Doc>, doc: Doc, stack: string[]): Blocker[] {
+function required(index: TreeIndex, doc: Doc, stack: string[]): Blocker[] {
 	const found: Blocker[] = [];
 	// A heading left standing after its last blocker still reads as blocked to
 	// everything that greps for it, including `quest check`, which reports it.
@@ -131,21 +132,21 @@ function required(docs: Doc[], byPath: Map<string, Doc>, doc: Doc, stack: string
 		// A bullet that does not open with a link into the tree is invalid, and
 		// nothing here can clear it, so it is a blocker with nothing under it.
 		const target = entry.target === null ? null : rooted(entry.target);
-		found.push(blocker(docs, byPath, target !== null && byPath.has(target) ? target : null, entry.text, stack));
+		found.push(blocker(index, target !== null && index.byPath.has(target) ? target : null, entry.text, stack));
 	}
 	return found;
 }
 
-function blocker(docs: Doc[], byPath: Map<string, Doc>, path: string | null, text: string, stack: string[]): Blocker {
+function blocker(index: TreeIndex, path: string | null, text: string, stack: string[]): Blocker {
 	// Only an epic expands. A required QUEST is the blocker itself, and its
 	// own chain is the answer to running this on that quest instead; printing
 	// it here buries the entries that were asked for under a repeated subtree.
 	// The stack guard is for a tree nobody has run `quest check` on yet, where an
 	// epic requiring an ancestor must print rather than recurse forever.
 	let nested: Blocker[] = [];
-	if (path !== null && isEpic(docs, byPath.get(path)!) && !stack.includes(path)) {
+	if (path !== null && index.isEpic(index.byPath.get(path)!) && !stack.includes(path)) {
 		stack.push(path);
-		nested = expand(docs, byPath, byPath.get(path)!, stack);
+		nested = expand(index, index.byPath.get(path)!, stack);
 		stack.pop();
 	}
 	return { path, text, blockers: nested };

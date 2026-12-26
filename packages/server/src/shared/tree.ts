@@ -1,4 +1,4 @@
-import { ancestors, dateOf, entries, gates, isEpic, isQuest, parse, size } from "@kixel-ai/quest-core/doc";
+import { dateOf, entries, isQuest, parse, size, treeIndex } from "@kixel-ai/quest-core/doc";
 import { ready } from "@kixel-ai/quest-core/ready";
 import { standingWaits, type Wait, waits } from "@kixel-ai/quest-core/waiting";
 import { type Connection, insert } from "./clickhouse";
@@ -28,16 +28,17 @@ export async function writeTree(
 		.filter(([path]) => path.startsWith("quest/") && isQuest(path))
 		.map(([path, body]) => parse(path, body));
 	const today = pushed_at.slice(0, 10);
+	const index = treeIndex(docs);
 	const afterSchedules = new Set(ready(docs, "9999-12-31"));
 	const rows = docs.map((doc) => {
-		const family = [doc, ...ancestors(docs, doc.path)];
+		const family = [doc, ...index.ancestors(doc.path)];
 		// An undated entry holds its quest forever, as `pending` reads it, so `ready` below already blocks it.
 		const dates = family.flatMap((d) => entries(d, "Scheduled").flatMap((e) => dateOf(e) ?? []));
 		const scheduled_until = dates.sort().at(-1) ?? null;
-		const epic = isEpic(docs, doc);
+		const epic = index.isEpic(doc);
 		const state_after_schedule = !afterSchedules.has(doc.path)
 			? "blocked"
-			: standingWaits(docs, doc).length
+			: standingWaits(index, doc).length
 				? "waiting"
 				: "ready";
 		const state =
@@ -59,7 +60,7 @@ export async function writeTree(
 			state,
 			state_after_schedule,
 			scheduled_until,
-			requires: gates(docs, doc),
+			requires: [...index.gates(doc)],
 			waits: [],
 			wait_items: waits(doc).map(waitItem),
 			claimed: state === "claimed",

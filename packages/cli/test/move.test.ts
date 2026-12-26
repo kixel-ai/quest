@@ -804,6 +804,82 @@ describe("quest check --fix", () => {
 		});
 	});
 
+	test("drops a link to a quest the merged base added and finished", async () => {
+		const planned = "quest/m0/epic/planned.md";
+		const tree = await diverged((tree) => {
+			tree.write(planned, "# [S] Planned\n\n## Goal\n\nFinished.\n");
+			git(tree.path, "add", planned);
+			git(tree.path, "commit", "-qm", "add planned");
+			git(tree.path, "rm", "-q", planned);
+		});
+		tree.append("quest/m0/epic/three.md", `- [Planned](/${planned})\n`);
+		git(tree.path, "commit", "-qam", "link planned");
+		git(tree.path, "merge", "-q", "--no-ff", "-m", "merge main", "main");
+		expect(await quest(tree, "check", "--fix")).toEqual({
+			code: 0,
+			stdout: "M quest/m0/epic/three.md\nquest: 6 documents ok\n",
+			stderr: "",
+		});
+		expect(tree.read("quest/m0/epic/three.md").replaceAll("\r\n", "\n")).toBe(THREE);
+	});
+
+	test("drops a link when the merged base finished one epic and later added another", async () => {
+		const finished = "quest/m0/finished/README.md";
+		const tree = committed(Tree.baseline().write(finished, "# [S] Finished\n\n## Goal\n\nDone.\n"));
+		git(tree.path, "switch", "-qc", "feature");
+		tree.append("quest/m0/epic/two.md", `- [Finished](/${finished})\n`);
+		git(tree.path, "commit", "-qam", "link the old epic");
+		git(tree.path, "switch", "-q", "main");
+		git(tree.path, "rm", "-q", finished);
+		git(tree.path, "commit", "-qm", "finish the epic");
+		tree.write("quest/m0/other/README.md", "# [S] Other\n\n## Goal\n\nUnrelated work.\n");
+		git(tree.path, "add", "quest/m0/other");
+		git(tree.path, "commit", "-qm", "plan an unrelated epic");
+		git(tree.path, "switch", "-q", "feature");
+		git(tree.path, "merge", "-q", "--no-ff", "-m", "merge main", "main");
+		expect(await quest(tree, "check", "--fix")).toEqual({
+			code: 0,
+			stdout: "M quest/m0/epic/two.md\nquest: 6 documents ok\n",
+			stderr: "",
+		});
+		expect(tree.read("quest/m0/epic/two.md").replaceAll("\r\n", "\n")).toBe(TWO);
+	});
+
+	test("distinguishes a deletion, a rename and a rewritten move after 1,001 newer quest deletions", async () => {
+		const old = "quest/m0/epic/rewritten.md";
+		const link = `- [Rewritten](/${old})\n`;
+		const tree = committed(
+			Tree.baseline()
+				.write("quest/m0/epic/three.md", THREE + link)
+				.write(old, "old content\n"),
+		);
+		git(tree.path, "rm", "-q", old, "quest/m0/epic/one.md");
+		tree.write("quest/m0/rewritten.md", "# [S] Different\n\n## Goal\n\nA new plan.\n");
+		git(tree.path, "add", "quest/m0/rewritten.md");
+		git(tree.path, "mv", "quest/m0/epic/two.md", "quest/m0/epic/second.md");
+		git(tree.path, "commit", "-qm", "finish one and move two");
+
+		// Each commit deletes the previous path. Distinct contents avoid rename pairing.
+		const head = git(tree.path, "rev-parse", "HEAD").trim();
+		const history = Array.from(
+			{ length: 1_002 },
+			(_, i) =>
+				"commit refs/heads/history\ncommitter Test <test@example.com> 1700000000 +0000\ndata 4\nnext\n" +
+				(i === 0 ? `from ${head}\n` : `D quest/m0/q${i - 1}.md\n`) +
+				(i === 1_001 ? "\n" : `M 100644 inline quest/m0/q${i}.md\ndata ${String(i).length}\n${i}\n\n`),
+		);
+		execFileSync("git", ["-C", tree.path, "fast-import", "--quiet"], { input: history.join("") });
+		git(tree.path, "reset", "--hard", "history");
+		const out = await quest(tree, "check", "--fix");
+		expect(out.code).toBe(1);
+		expect(out.stdout).toBe("M quest/m0/epic/second.md\nM quest/m0/epic/three.md\n");
+		expect(out.stderr).toContain("link does not resolve: /quest/m0/epic/two.md");
+		expect(out.stderr).toContain(`link does not resolve: /${old}`);
+		expect(tree.read("quest/m0/epic/three.md").replaceAll("\r\n", "\n")).toBe(
+			`# [S] Three\n\n## Goal\n\nMore.\n\n## Related\n\n- [Two](/quest/m0/epic/two.md) - similar\n${link}`,
+		);
+	});
+
 	test("refuses while a quest file has unresolved conflicts", async () => {
 		const tree = await diverged((tree) => {
 			tree.write("quest/m0/epic/three.md", "# [S] Three\n\n## Goal\n\nPlanned on main too.\n");

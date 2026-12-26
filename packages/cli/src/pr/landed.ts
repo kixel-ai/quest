@@ -9,7 +9,7 @@ import { accessSync, constants, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { branchQuest, type Doc, isQuest, parse } from "@kixel-ai/quest-core/doc";
+import { branchQuest, type Doc, isQuest } from "@kixel-ai/quest-core/doc";
 import type { Source } from "@kixel-ai/quest-core/edit";
 import type { Checkout } from "@kixel-ai/quest-core/init";
 import { issueOwners, issueReferences } from "@kixel-ai/quest-core/issues";
@@ -24,6 +24,7 @@ import {
 	committedSources,
 	hasQuests,
 	type Note,
+	parseCommitted,
 } from "../quest/tree";
 import { GitInterrupted, git } from "../sys/git";
 import { conflicted } from "./land";
@@ -310,7 +311,7 @@ function closingFindings(dir: string, base: string, candidate: string, fork: str
 			hasQuests(dir, ref)
 				? committedSources(dir, ref, null).sources.map((source) => [
 						source.path,
-						{ doc: parse(source.path, source.text), source },
+						{ doc: parseCommitted(source), source },
 					])
 				: [],
 		);
@@ -502,9 +503,10 @@ export function checkTree(
 	const before = quests.length ? readable(() => questCheck(root, fork, () => {}, undefined, "follow")) : [];
 	const old = split(quests, [before]);
 	const known = problems.length
-		? repository({ checkout: committedCheckout(root, fork), read: commitReader((args) => git(root, args), fork) }).map(
-				problemLine,
-			)
+		? repository({
+				checkout: committedCheckout(root, fork),
+				read: commitReader((args) => git(root, args), fork),
+			}).map(problemLine)
 		: [];
 	const kept = split(problems, [known]);
 	return {
@@ -558,7 +560,9 @@ function questCheck(
 	const tree = committedSources(dir, commit, note, links);
 	const sources = tree.sources.filter(({ path }) => path !== removed);
 	const exists = (path: string) => path !== removed && tree.exists(path);
-	const docs = sources.map((source) => parse(source.path, source.text));
+	const docs = sources.map((source) => {
+		return parseCommitted(source);
+	});
 	return keyed(sources, docs, check(docs, exists));
 }
 

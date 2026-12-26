@@ -3,7 +3,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
-	ancestors,
 	type Doc,
 	hostMismatch,
 	hosts,
@@ -12,6 +11,7 @@ import {
 	questBranch,
 	SIZES,
 	size,
+	treeIndex,
 } from "@kixel-ai/quest-core/doc";
 import { InputError, Refusal } from "@kixel-ai/quest-core/forge";
 import { type Blocker, blockers, label, lookup, ready, renderBlocker } from "@kixel-ai/quest-core/ready";
@@ -65,7 +65,8 @@ const today = () => {
 const waitBlockers = (docs: Doc[], doc: Doc): Blocker[] => {
 	const items = (d: Doc): Blocker[] =>
 		waits(d).map((wait) => ({ path: null, text: `Waiting: ${waitLine(wait)}`, blockers: [] }));
-	const epics = ancestors(docs, doc.path)
+	const epics = treeIndex(docs)
+		.ancestors(doc.path)
 		.map((epic) => ({ path: epic.path, text: epic.path, blockers: items(epic) }))
 		.filter((epic) => epic.blockers.length > 0);
 	return [...items(doc), ...epics];
@@ -646,12 +647,13 @@ export function registerStart(cli: Cli): void {
 							return 3;
 						}
 						// `--cleared` vouches only for outside parties' waits; a Maintainer item is settled on the default branch.
-						const held = standingWaits(at.tree.docs, doc);
+						const index = treeIndex(at.tree.docs);
+						const held = standingWaits(index, doc);
 						if (held.length > 0 && !(options.cleared && held.every((wait) => !onMaintainer(wait)))) {
 							explain(at.tree.docs, doc, path);
 							return 3;
 						}
-						const mismatch = options.force ? null : hostMismatch(at.tree.docs, doc, localHost(process.env));
+						const mismatch = options.force ? null : hostMismatch(index, doc, localHost(process.env));
 						if (mismatch !== null)
 							throw new Refusal(
 								`${doc.path} cannot start here: this host ${mismatch}; start it on a host that does, or pass --force`,
