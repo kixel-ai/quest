@@ -3,17 +3,15 @@ import { bodies, type Canonical, REPOSITORY, REPOSITORY_ID, SIZES, seat, sha, TI
 
 type Body = ReturnType<typeof parse>;
 
-// quest classifies no risk tier, so no run carries one, and names no replay digests until the server that takes them is
-// deployed.
-type Unsent = "risk" | "diffDigest" | "rulesDigest" | "askFirst";
+// quest classifies no risk tier, so no run carries one.
+type Unsent = "risk";
 
-// The parser refuses a note above low severity. quest classifies no risk tier, and posts no `Ask first` gates yet.
+// The parser refuses a note above low severity. quest classifies no risk tier.
 type Unemitted =
 	| "runs.rounds.notes.severity=medium"
 	| "runs.rounds.notes.severity=high"
 	| `runs.risk.tier=${string}`
-	| `runs.risk.classified=${string}`
-	| `runs.askFirst=${string}`;
+	| `runs.risk.classified=${string}`;
 
 export const canonical = [
 	{
@@ -49,6 +47,7 @@ export const canonical = [
 					},
 				],
 				level: "M",
+				askFirst: ["pivot"],
 				disputes: [
 					{
 						roundId: "claude:r1:1",
@@ -71,6 +70,8 @@ export const canonical = [
 					},
 				],
 				rulesVersion: "v0.37.0",
+				diffDigest: "a".repeat(64),
+				rulesDigest: "b".repeat(64),
 				order: 42,
 				authorAccess: "write",
 				changedCodeowners: false,

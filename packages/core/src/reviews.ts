@@ -213,6 +213,8 @@ const carry = s.object({ from: s.sha, reason: s.text });
 
 const carriedFields = s.object({
 	...runFields.shape,
+	/** The `Ask first` gates carried from the source review, so later hosts recover the same trust boundary. */
+	askFirst: s.optional(s.array(s.enum(ASK_FIRST_GATES))),
 	outcome: s.enum(["passed", "passed with no local reviewer", "findings accepted"]),
 	rounds: s.transform(s.array(s.unknown, { max: 0 }), (): [] => []),
 	carried: carry,

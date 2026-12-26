@@ -31,3 +31,6 @@ export const names = (list: string[]) => list.join(" and ");
 
 /** A short content hash, for file names and equality. */
 export const digest = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 16);
+
+/** A complete SHA-256 digest for values sent across the review wire. */
+export const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");

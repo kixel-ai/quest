@@ -163,7 +163,7 @@ export function trippedGates(known: readonly AskFirst[], rounds: readonly Round[
 }
 
 /** Keep the first report of each choice and every seat that flagged it. */
-function mergeDecisions(known: readonly Flagged[], added: readonly Flagged[]): Flagged[] {
+export function mergeDecisions(known: readonly Flagged[], added: readonly Flagged[]): Flagged[] {
 	const union = known.map((each) => ({ ...each, seats: [...each.seats] }));
 	for (const decision of added) {
 		const found = union.find((each) => sameDecision(each, decision));

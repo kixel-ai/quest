@@ -413,6 +413,7 @@ test("moved acceptance shares the status and only the reviewed head holds a chec
 		outcome: "findings accepted",
 		status,
 		rounds: [],
+		askFirst: ["trust_boundary"],
 		carried: { from: reviewed.head, reason: "trivial change" },
 	};
 	const post = upload([reviewed, carry]);

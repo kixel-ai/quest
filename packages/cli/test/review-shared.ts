@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 import { parseReviews, type ReviewUpload } from "@kixel-ai/quest-core/reviews";
 import { gitRoutes } from "@kixel-ai/quest-core/test/git-history";
-import type { ReviewAttempt } from "@kixel-ai/quest-protocol/pr-state";
+import type { ReviewAttempt, ReviewReplay } from "@kixel-ai/quest-protocol/pr-state";
 import { stubEnv, stubGlobal } from "@kixel-ai/quest-test-support/stubs";
 import { git, KIXEL, write } from "./review-fakes";
 
@@ -71,6 +71,8 @@ export function onGitHub(
 	posts: ReviewUpload[];
 	/** The runs Kixel Quest says any host recorded on the PR, oldest first. */
 	attempts: ReviewAttempt[];
+	/** The latest passing writer review a different host may replay. */
+	replay: ReviewReplay | null;
 	/** Each login's permission on the repository, as GitHub answers its lookup; unnamed ones are refused. */
 	permissions: Record<string, string>;
 	/** Who GitHub's GraphQL names as having set every status. */
@@ -92,6 +94,7 @@ export function onGitHub(
 		attestedIn: [] as string[],
 		posts: [] as ReviewUpload[],
 		attempts: [] as ReviewAttempt[],
+		replay: null as ReviewReplay | null,
 		liveForkTip: undefined as string | undefined,
 		forkBaseTip: undefined as string | undefined,
 		forbidden: false,
@@ -135,7 +138,7 @@ export function onGitHub(
 				return json({
 					holds: [],
 					writers: [{ models: [], arm: null, cohort: null }],
-					progress: [{ attempts: writes.attempts, skipped: false }],
+					progress: [{ attempts: writes.attempts, skipped: false, replay: writes.replay }],
 				});
 			if (url.pathname === "/ingest/reviews" && init?.method === "POST") {
 				const upload = parseReviews(JSON.parse(String(init.body)));
