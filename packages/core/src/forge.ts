@@ -396,6 +396,8 @@ export interface Holdings {
 export interface ClaimSource {
 	repository: Repository;
 	tips?: Map<string, string>;
+	/** Open PRs and their authors when a caller already read this source's sweep. */
+	pulls?: { pull: OpenPull; author: string | null }[];
 }
 
 /** Where claims live: the upstream repository, and the fork a contributor pushes claims to, if any. */

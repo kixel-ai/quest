@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { landingCheck } from "../src/pr/landed";
+import { landingCheck, treeCheck } from "../src/pr/landed";
 import { checkout, REFERENCE_LINE, stubFindings } from "../src/quest/setup";
 import { committedCheckout } from "../src/quest/tree";
 import { initRepository, Tree, TWO, tempDir } from "./fixture";
@@ -886,6 +886,33 @@ describe("quest pr land's landing check", () => {
 		tree.write("src.ts", "work\n");
 		commit(tree, "work");
 		expect(await inspect(tree, "quest/m0/anything")).toEqual([]);
+	});
+
+	test("reuses parsed base findings across landing checks sharing a base", async () => {
+		const tree = repo("quest/m0/epic/one");
+		tree.write("quest.toml", "invalid = [\n");
+		commit(tree, "one");
+		git(tree, "switch", "--quiet", "-c", "quest/m0/epic/two", "main");
+		tree.write("quest.toml", "invalid = [\n");
+		commit(tree, "two");
+		const base = git(tree, "rev-parse", "main").trim();
+		let baseReads = 0;
+		const check = landingCheck(tempDir(), (dir, commit, removed, links) => {
+			if (commit === base) baseReads++;
+			return treeCheck(dir, commit, removed, links);
+		});
+		const input = (branch: string) => ({
+			remote: tree.path,
+			base: "main",
+			branch,
+			sha: git(tree, "rev-parse", branch).trim(),
+			token: "token",
+			repository: "example/project",
+			closing: new Set<string>(),
+		});
+		await check(input("quest/m0/epic/one"));
+		await check(input("quest/m0/epic/two"));
+		expect(baseReads).toBe(1);
 	});
 
 	test("fails on a head the remote does not have, and leaves no scratch repository", async () => {

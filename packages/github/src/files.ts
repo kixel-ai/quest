@@ -1,6 +1,6 @@
 // Every open PR's changed files and triage state, as GitHub lists them: what `gh pr list --json files` gives, without
 // its cap, in one paginated sweep.
-import type { FileChange, PullFiles, PullTriage, Repository } from "@kixel-ai/quest-core/forge";
+import type { FileChange, OpenPull, PullFiles, PullTriage, Repository } from "@kixel-ai/quest-core/forge";
 import { type HoldEnds, isHoldLabel } from "@kixel-ai/quest-core/hold";
 import { afkUnsure, handBackWaits, handedBack } from "@kixel-ai/quest-core/pr-body";
 import { type IdleFacts, idleReason } from "@kixel-ai/quest-core/pr-policy";
@@ -26,7 +26,7 @@ import { REVIEW_CONTEXT } from "./review-trust";
 const REST_LIMIT = 3000;
 
 const FIELDS = `${HOLD_FIELDS}
-url changedFiles baseRefName baseRefOid headRefName headRefOid updatedAt mergeable
+url changedFiles baseRefName baseRefOid headRefName headRefOid headRepository { nameWithOwner } createdAt updatedAt mergeable
 autoMergeRequest { enabledAt }
 mergeQueueEntry { id }
 commits(last: 1) {
@@ -379,16 +379,49 @@ async function filesOf(github: GitHubReader, repository: Repository, nodes: Obje
 
 /** Every open PR in `repository` with its triage state and changed files. */
 export async function openPullFiles(github: GitHubReader, repository: Repository): Promise<PullFiles[]> {
-	const pulls: PullFiles[] = [];
+	return (await openPullFilesAndPulls(github, repository)).files;
+}
+
+/** Every open PR's files and claim fields from one paginated sweep. */
+export async function openPullFilesAndPulls(
+	github: GitHubReader,
+	repository: Repository,
+): Promise<{ files: PullFiles[]; pulls: { pull: OpenPull; author: string | null }[] }> {
+	const nodes: ObjectValue[] = [];
 	for (let after: string | null = null, more = true; more; ) {
 		const data = await github.graphql(OPEN, { owner: repository.owner, repo: repository.repo, after });
 		if (data.repository === null)
 			throw new Error(`cannot read ${repository.owner}/${repository.repo}; check the repository and token`);
 		const list = object(object(data.repository).pullRequests);
-		pulls.push(...(await filesOf(github, repository, array(list.nodes))));
+		nodes.push(...array(list.nodes));
 		const info = object(list.pageInfo);
 		more = info.hasNextPage === true;
 		after = more ? string(info.endCursor) : null;
 	}
-	return pulls.sort((a, b) => a.number - b.number);
+	const files = (await filesOf(github, repository, nodes)).sort((a, b) => a.number - b.number);
+	const pulls = nodes
+		.map((node) => {
+			const body = typeof node.body === "string" ? node.body : "";
+			const headRepository = node.headRepository == null ? null : object(node.headRepository).nameWithOwner;
+			const created = typeof node.createdAt === "string" ? Date.parse(node.createdAt) : 0;
+			const updated = typeof node.updatedAt === "string" ? Date.parse(node.updatedAt) : 0;
+			return {
+				pull: {
+					number: Number(node.number),
+					url: string(node.url),
+					branch: string(node.headRefName),
+					base: string(node.baseRefName),
+					head: headRepository == null ? null : string(headRepository),
+					sha: string(node.headRefOid),
+					draft: node.isDraft === true,
+					created,
+					updated,
+					handedBack: handedBack(body),
+					body,
+				},
+				author: login(node.author),
+			};
+		})
+		.sort((a, b) => a.pull.number - b.pull.number);
+	return { files, pulls };
 }

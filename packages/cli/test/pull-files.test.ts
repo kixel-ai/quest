@@ -369,9 +369,9 @@ describe("GitHub's files", () => {
 		]);
 		expect(requests).toEqual([
 			"graphql null",
+			"graphql next",
 			"/repos/acme/proj/pulls/2/files?per_page=100",
 			"verify 2",
-			"graphql next",
 		]);
 	});
 
@@ -415,6 +415,39 @@ describe("GitHub's files", () => {
 			],
 		]);
 		expect(pulls.map(({ idleReason }) => idleReason)).toEqual(["abandoned", "held", "abandoned", "held", "actionable"]);
+	});
+
+	test("batches hold-end checks across every open-PR page", async () => {
+		const opened = Array.from({ length: 13 }, (_, index) =>
+			node(index + 1, [], false, {
+				labels: { nodes: [{ name: "quest:active" }] },
+				timelineItems: { nodes: [{ id: `hold-${index}`, createdAt: OPENED, label: { name: "quest:active" } }] },
+			}),
+		);
+		const asked: HeldPull[][] = [];
+		const github = {
+			deps: {
+				holdEnds: async (holds: HeldPull[]) => {
+					asked.push(holds);
+					return holds.map(() => ({ ended: { harness: "codex", session: "s", host: "h", at: OPENED } }));
+				},
+			},
+			graphql: async (_query: string, variables: { after: string | null }) => {
+				const first = variables.after === null;
+				return {
+					repository: {
+						pullRequests: {
+							pageInfo: { hasNextPage: first, endCursor: first ? "next" : null },
+							nodes: first ? opened.slice(0, 12) : opened.slice(12),
+						},
+					},
+				};
+			},
+		} as unknown as GitHub;
+		const pulls = await openPullFiles(github, { owner: "acme", repo: "proj" });
+		expect(pulls).toHaveLength(13);
+		expect(asked).toHaveLength(1);
+		expect(asked[0]).toHaveLength(13);
 	});
 
 	test("reads each PR's triage state from the same sweep", async () => {
