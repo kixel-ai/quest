@@ -1,13 +1,11 @@
 // Each session's record, as the stop hook sends it: its PRs, role, spend, and waits.
 import { branchQuest } from "@kixel-ai/quest-core/doc";
+import { PLANNING } from "@kixel-ai/quest-core/pr-policy";
 import type { GatedRun, Role, Routing, SessionRecord, SessionWait } from "@kixel-ai/quest-core/record";
 import type { LoggedWait } from "../pr/waits";
 import { checkoutRoot } from "../quest/rules";
 import type { ReachedBranch, Started } from "../review/routing";
 import type { Pins, Pull, Session } from "./sessions";
-
-/** Branch prefixes of the skills whose PRs plan quests. */
-const PLANNING = ["quest-plan/", "quest-recurring/", "quest-import/"];
 
 /** What the records are built from. */
 interface RecordInput {
@@ -118,7 +116,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			if (inherited !== "coordinating") return inherited;
 		}
 		const branch = own?.branch ?? pinOf(s)?.branch ?? lastBranch(s);
-		if (branch && PLANNING.some((prefix) => branch.startsWith(prefix))) return "planning";
+		if (branch && PLANNING.test(branch)) return "planning";
 		if (own) return s.start < own.created ? "implementing" : "iterating";
 		if (branch?.startsWith("quest/")) return "implementing";
 		return pullsOf(s).via === "children" ? "coordinating" : "interactive";

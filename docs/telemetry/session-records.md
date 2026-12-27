@@ -49,11 +49,11 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   [`quest records route --role`](../routing.md#headless-agents): implementing,
   iterating, reviewing, planning, or coordinating, so a writer that also runs
   `/quest-review` keeps its own. Without one, a sub-agent takes its parent's role
-  unless that is coordinating; one on a `quest-plan/`, `quest-recurring/`, or
-  `quest-import/` branch is planning; one with a PR is implementing if its first
-  request came before the PR opened, otherwise iterating; and one without is
-  implementing on a `quest/` branch, coordinating when its sub-agents have PRs,
-  and interactive elsewhere.
+  unless that is coordinating. A session on a `quest-plan/` or `quest-import/`
+  branch is planning. One with a PR is implementing if its first request came
+  before the PR opened, otherwise iterating. One without a PR is implementing
+  on a `quest/` branch, coordinating when its sub-agents have PRs, and
+  interactive elsewhere.
 - `waits` holds each wait a tool timed: `gate-queue` and `gate-run` for an
   outermost `quest gate`, `pull` for `quest wait pr` with the first activity it
   printed as `until` (null on timeout), `merge-queue` for `quest wait land`
