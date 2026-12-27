@@ -173,6 +173,7 @@ test("live gates can verify a repair on an unchanged head without a check rerun"
 	]) {
 		const landingStopped = { reason, actor: "queue", at: AT, head: HEAD, rerun: false };
 		expect(triage({ landingStopped })).toMatchObject({ action: "merge_candidate", judge: [] });
+		expect(enqueue({ landingStopped })).toMatchObject({ action: "land", blockers: [] });
 	}
 	const landingStopped = { reason: "unanswered_signal", actor: "queue", at: AT, head: HEAD, rerun: false };
 	expect(triage({ landingStopped, signals: [signal] })).toMatchObject({
@@ -182,6 +183,50 @@ test("live gates can verify a repair on an unchanged head without a check rerun"
 	expect(triage({ landingStopped: { ...landingStopped, reason: "head_moved" }, reviewRecord: null })).toMatchObject({
 		action: "dispatch_review",
 		blockers: [{ code: "missing_review" }],
+	});
+});
+
+test("a refused restore stays a person's until the branch leaves the unlanded commit", () => {
+	const at = (head: string | null, rerun: boolean) => ({
+		landingStopped: { reason: "restore_refused", actor: "queue", at: AT, head, rerun },
+	});
+	// Whatever the unlanded commit shows, no repair or review belongs on it.
+	const shown: Changes[] = [
+		{},
+		{ reviewRecord: null },
+		{ reviewRecord: { ...clean.reviewRecord, state: "stale", head: OLD } },
+		{ checks: { ...clean.checks, failing: [check("CI")] } },
+		{ mergeable: "conflicting" },
+		{ signals: [signal] },
+		{ locked: true },
+		{ holds: [{ label: "quest:active" }], abandoned: true },
+		{ body: "## Waiting\n\n- [x] Maintainer: which?\n" },
+		{ orchestratorDecisions: true },
+		{ author: { login: "guest", access: "read" } },
+	];
+	for (const rerun of [true, false]) {
+		for (const head of [HEAD, null])
+			for (const given of shown) {
+				expect(triage({ ...given, ...at(head, rerun) })).toMatchObject({
+					action: "ask_human",
+					decidable: false,
+					judge: [],
+					blockers: [{ code: "landing_stopped", detail: `restore_refused by queue at ${AT}` }],
+				});
+				expect(codes(enqueue({ ...given, ...at(head, rerun) }))).toContain("landing_stopped");
+			}
+		// Restored to the tested head, or pushed past it: the live gates decide again.
+		expect(triage(at(OLD, rerun))).toMatchObject({ action: "merge_candidate", blockers: [] });
+		expect(triage({ ...at(OLD, rerun), reviewRecord: null })).toMatchObject({ action: "dispatch_review" });
+		expect(enqueue(at(OLD, rerun))).toMatchObject({ action: "land", blockers: [] });
+	}
+	expect(triage({ ...at(HEAD, false), picked: OLD })).toMatchObject({
+		action: "wait",
+		blockers: [{ code: "head_moved" }],
+	});
+	expect(triage({ ...at(HEAD, false), holds: [{ label: "quest:active" }] })).toMatchObject({
+		action: "wait",
+		blockers: [{ code: "held" }],
 	});
 });
 

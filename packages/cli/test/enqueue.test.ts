@@ -80,6 +80,14 @@ test.each<[string, Given]>([
 		"one the queue dropped for a cause since fixed",
 		{ status: { landingStopped: { reason: "failed_checks", actor: "queue", at: AT, head: null, rerun: false } } },
 	],
+	[
+		"one a writer pushed to after its pick",
+		{ status: { landingStopped: { reason: "head_moved", actor: "queue", at: AT, head: HEAD, rerun: false } } },
+	],
+	[
+		"one restored since GitHub refused the queue",
+		{ status: { landingStopped: { reason: "restore_refused", actor: "queue", at: AT, head: B, rerun: false } } },
+	],
 	["a settled add-only plan", { ...untracked, routine: "plan" }],
 	[
 		"a parked quest without a review",
@@ -142,6 +150,16 @@ test.each<[string, Given, string]>([
 		"a manual dequeue",
 		{ status: { landingStopped: { reason: "manual", actor: "writer", at: AT, head: null, rerun: false } } },
 		"took it out",
+	],
+	[
+		"a branch still on the queue's unlanded commit",
+		{ status: { landingStopped: { reason: "restore_refused", actor: "queue", at: AT, head: HEAD, rerun: true } } },
+		"must be restored",
+	],
+	[
+		"a branch that may be on the queue's unlanded commit",
+		{ status: { landingStopped: { reason: "restore_refused", actor: "queue", at: AT, head: null, rerun: false } } },
+		"must be restored",
 	],
 	["no review", { status: { reviewRecord: null } }, "no passing quest review"],
 	[

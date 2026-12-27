@@ -482,7 +482,9 @@ of a PR into `release`. If the base push fails, or a pick was closed in the
 meantime, it puts each moved branch back on its tested head before giving up.
 When a branch rule or missing permission refuses that three times, at least a
 minute apart, the watcher alerts, comments with the command that restores the
-branch, ejects that PR alone (`head_moved`), and builds the others again.
+branch, ejects that PR alone (`restore_refused`), and builds the others again.
+Until the branch moves off the unlanded commit, `quest next` asks a person to
+restore it and `quest pr ready` never lands it.
 Once a pick from a `quest/` branch in the repository has landed, it deletes that
 branch if GitHub has not, leased on the landed commit, or on the tested head
 when the branch never moved, so a branch pushed to since stays.

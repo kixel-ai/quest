@@ -325,7 +325,8 @@ export async function pullRequestStatus(
 				const cleared =
 					status.author?.access === "write" || status.securityPassExempt || status.securityPass === "clear";
 				stopped.rerun = fresh && (stopped.reason === "unreviewed" || cleared);
-			} else {
+			} else if (stopped.reason !== "restore_refused") {
+				// No check that passes on the queue's unlanded commit puts the branch back.
 				stopped.rerun = current.some((context) => {
 					const { check, outcome } = classifyCheck(context);
 					if (outcome !== "passed" || check.result !== "success") return false;

@@ -64,7 +64,8 @@ describe("a head branch GitHub refuses to restore", () => {
 		expect(await pass(RESTORE_ATTEMPTS - 1)).toEqual(["ejected 1", "building 2"]);
 		expect([one.landing, one.closed, one.head]).toEqual([false, undefined, moved]);
 		const said = one.comments!.at(-1)!.body;
-		for (const part of ["`topic-1`", moved, pins[0]!, "<!-- quest land: head_moved -->"]) expect(said).toContain(part);
+		for (const part of ["`topic-1`", moved, pins[0]!, "<!-- quest land: restore_refused -->"])
+			expect(said).toContain(part);
 		// The alert names the head GitHub shows, whose own checks the receiver reads.
 		expect(raised).toEqual([
 			{
@@ -83,6 +84,8 @@ describe("a head branch GitHub refuses to restore", () => {
 		report(forge, "SUCCESS");
 		expect(await pass(RESTORE_ATTEMPTS)).toEqual(["landed 2"]);
 		expect([two.merged, one.merged, one.comments!.length]).toEqual([true, undefined, 1]);
+		// Still on the candidate that never landed, until someone restores it.
+		expect(forge.ref("upstream/project", "refs/heads/topic-1")).toBe(moved);
 	});
 
 	/** A ref GitHub cannot update for now, as another writer's lock leaves it. */

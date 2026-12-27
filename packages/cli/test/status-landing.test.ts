@@ -324,6 +324,14 @@ describe("whether a landing exit has a known repair", () => {
 		expect(await rerun(green, { ...green, databaseId: 2, conclusion: "FAILURE" })).toBe(false);
 	});
 
+	test("no check answers a refused restore, whose head is the one it stopped at until a push moves it", async () => {
+		const green = { ...run("CI", "COMPLETED", "SUCCESS", true), completedAt: later };
+		const read = (rows?: Node[], reason = "RESTORE_REFUSED") => stopped({ checks: page([green]) }, rows, reason);
+		expect(await read()).toMatchObject({ reason: "restore_refused", head: A, rerun: false });
+		expect(await read(undefined, "HEAD_MOVED")).toMatchObject({ head: A, rerun: true });
+		expect(await read([push(A, later), push(B, "2026-10-07T11:00:00Z")])).toMatchObject({ head: B, rerun: false });
+	});
+
 	test("only a fresh verified review answers a review stop", async () => {
 		const green = { ...run("CI", "COMPLETED", "SUCCESS", true), completedAt: later };
 		const passed = { ...reviewStatus("SUCCESS", "Review: passed", A), createdAt: later };

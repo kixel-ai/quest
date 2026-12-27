@@ -371,6 +371,14 @@ export function needsFreshReview({ head, landingStopped: stop }: Pick<Status, "h
 	);
 }
 
+/**
+ * Whether the branch may still be on the queue's unlanded commit, which can hold other PRs' changes. Neither a review
+ * nor a check of that commit repairs it, so `rerun` is ignored; only a push off it does.
+ */
+function needsRestore({ head, landingStopped: stop }: Pick<Status, "head" | "landingStopped">): boolean {
+	return stop !== null && stop.reason === "restore_refused" && (stop.head === null || stop.head === head);
+}
+
 /** The first of {@link IDLE_REASONS} that applies. A wait recording a reviewer outage counts only as `outage`. */
 export function idleReason(facts: IdleFacts): IdleReason {
 	const others = facts.waits.filter((wait) => !reviewerOutage(wait));
@@ -571,6 +579,8 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 			MANUAL.includes(landingStopped.reason) &&
 			blocker("manual_dequeue", `${landingStopped.actor} took it out of the queue`),
 		needsFreshReview(facts) && blocker("landing_stopped", "a fresh review is required after landing stopped"),
+		needsRestore(facts) &&
+			blocker("landing_stopped", "its branch must be restored from the queue's unlanded commit first"),
 		!parks && unattested(),
 		flagged &&
 			!(reviewOrch && settlesReview(body, { orchestrator: true })) &&
@@ -663,6 +673,8 @@ function triage(facts: TriageFacts): Triage {
 	const freshReview = needsFreshReview(facts) ? review(blocker("landing_stopped", detail)) : null;
 
 	if (!viewer.push && !own) return { action: "wait", blockers: [blocker("no_write_access")] };
+	// Ahead of every repair and review, which would work on the queue's commit rather than the PR's own.
+	if (needsRestore(facts)) return ask(blocker("landing_stopped", detail));
 	if (!writer && !own && !facts.securityPassExempt) {
 		// Nothing in an untrusted body counts, and only a read-only review may touch the head until a writer takes it over.
 		if (facts.locked) return ask(blocker("review_lock"), ...faults);

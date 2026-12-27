@@ -212,6 +212,16 @@ const cases: [string, Given, string][] = [
 	["a conflict the queue found, since fixed", stopped("merge_conflict", OLD), "merge_candidate: gates_passed"],
 	["a queue that found no review", stopped("unreviewed"), "dispatch_review: landing_stopped"],
 	["a stop with no known repair", stopped("tree_mismatch"), "ask_human: landing_stopped"],
+	["a writer's push since the pick", stopped("head_moved"), "merge_candidate: gates_passed"],
+	["a refused restore", stopped("restore_refused"), "ask_human: landing_stopped"],
+	["a refused restore and a rerun", stopped("restore_refused", HEAD, true), "ask_human: landing_stopped"],
+	["a refused restore with unread pushes", stopped("restore_refused", null), "ask_human: landing_stopped"],
+	[
+		"a refused restore on an unreviewed, failing head",
+		{ ...stopped("restore_refused"), reviewRecord: null, checks: { failing: [check("CI")] } },
+		"ask_human: landing_stopped",
+	],
+	["a branch restored since", stopped("restore_refused", OLD), "merge_candidate: gates_passed"],
 	["a fixed Caused by drop", stopped("caused_by"), "merge_candidate: gates_passed"],
 	// Decisions the reviewers flagged
 	["flagged with an empty Review", { decisions: "pending" }, "dispatch_review: decisions_pending"],

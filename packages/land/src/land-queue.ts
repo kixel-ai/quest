@@ -1267,7 +1267,7 @@ class Queue {
 				text,
 				`unrestored ${to}`,
 				"quest land watch",
-				"head_moved",
+				"restore_refused",
 			);
 		} catch (error) {
 			if (transient(error)) throw error;
@@ -1301,7 +1301,7 @@ class Queue {
 		const landing = this.data.active!.landing!;
 		landing.heads = landing.heads.filter((other) => other !== head);
 		this.save();
-		this.lines.push(`ejected ${number} head_moved`);
+		this.lines.push(`ejected ${number} restore_refused`);
 	}
 
 	/** Whether the base holds the active candidate's tip, as after a fast-forward whose answer was lost. */

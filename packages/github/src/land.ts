@@ -7,7 +7,10 @@ export type Reason =
 	| "failed_checks"
 	| "changes_requested"
 	| "unresolved_conversations"
+	// A writer's push after the pick, which live gates judge again.
 	| "head_moved"
+	// GitHub refused to move the branch back off the queue's unlanded commit, so someone must restore it.
+	| "restore_refused"
 	| "not_pinned"
 	| "tree_mismatch"
 	| "merge_refused"
