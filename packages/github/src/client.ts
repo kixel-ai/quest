@@ -7,7 +7,7 @@ import type { HoldEnds } from "@kixel-ai/quest-core/hold";
 import { clockOffset } from "@kixel-ai/quest-protocol/clock";
 import { enabledHead } from "./activity";
 import { Unreadable } from "./artifact";
-import { LAND_CHECK, pinned } from "./land-markers";
+import { LAND_CHECK, manualPicked, pinned } from "./land-markers";
 
 const API = "https://api.github.com";
 const MAX_SLEEP = 2_147_483_647;
@@ -1089,7 +1089,16 @@ export class GitHub extends GitHubReader {
 			const commitBody = object(pull.autoMergeRequest, "autoMergeRequest").commitBody;
 			if (body !== undefined && (typeof commitBody !== "string" || pinned(commitBody) !== head))
 				throw new Refusal(`the existing auto-merge request lacks the Quest queue pin for ${head}; ${hint}`);
-			if (action === "arm") return { head, outcome: "armed" };
+			if (action === "arm") {
+				// A manual pick must be durable. Upgrade an older unmarked request at this exact head instead of
+				// reporting success while leaving quest-land unable to distinguish it from an unattended pick.
+				if (body === undefined || !manualPicked(body) || manualPicked(typeof commitBody === "string" ? commitBody : ""))
+					return { head, outcome: "armed" };
+				await this.graphql(
+					"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
+					{ id },
+				);
+			}
 		}
 		const variables =
 			action === "enqueue" ? { id, sha: head } : { id, sha: head, method: pick.method.toUpperCase(), body };

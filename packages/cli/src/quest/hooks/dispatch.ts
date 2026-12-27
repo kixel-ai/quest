@@ -4,7 +4,7 @@ import { version } from "../../sys/version";
 import { isCachedRunawaySession } from "../../telemetry/health";
 import { queue } from "../../telemetry/queue";
 import { cachedStale } from "../../telemetry/release";
-import { languageContext } from "../context";
+import { languageContext, repositoryContext } from "../context";
 import { attended, broken, callSyntax, pinPush, questRoot, reachedRoot, runningTasks, type StopInput } from "../rules";
 import { checkout, stubFindings } from "../setup";
 import { CONTEXT } from "../skills";
@@ -60,6 +60,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			}
 			const harness = deps.codex === true ? "codex" : "claude";
 			const languages = languageContext(root);
+			const repository = repositoryContext(root);
 			const runaway =
 				event === "SessionStart" &&
 				typeof value.session_id === "string" &&
@@ -69,6 +70,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				`${LOADED_NOTE}${CONTEXT}${note}`,
 				...(deps.codex ? [CODEX_POLL_RULE] : []),
 				...(languages === "" ? [] : [languages]),
+				...(repository === "" ? [] : [repository]),
 				...(runaway ? [RUNAWAY_ROTATION_NOTICE] : []),
 			];
 			const context = parts.join("\n");

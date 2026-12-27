@@ -170,6 +170,8 @@ export interface LandFacts extends IdleFacts {
 	routine?: "plan" | "park" | null;
 	/** Why changing agent instructions, skills, or context needs a person's pick, or null. */
 	agentRules?: string | null;
+	/** Whether the active queue request pins this exact head with a manual `quest pr land` marker. */
+	manualPick?: boolean;
 	/** Whether the base's `quest.toml` sets `[repo] decisions = "orchestrator"`. */
 	orchestratorDecisions?: boolean;
 }
@@ -419,7 +421,10 @@ const LAND_GATES = {
 		!(trusted && (routine === "park" || settled(body, orchestratorSettlesReview(orchestratorDecisions, askFirst))))
 			? blocker("decisions_pending")
 			: null,
-	agent_rules: ({ agentRules = null }) => (agentRules === null ? null : blocker("agent_rules", agentRules)),
+	agent_rules: ({ agentRules = null, manualPick = false, head, picked }) =>
+		agentRules === null || (manualPick && head !== undefined && picked !== undefined && head === picked)
+			? null
+			: blocker("agent_rules", agentRules),
 } satisfies Record<string, (facts: Partial<LandFacts>) => PrBlocker | null>;
 
 const PICK_GATES = [
@@ -447,7 +452,16 @@ const LAND_ORDER: Record<"manual_land" | "auto_land" | "queue_tick", readonly (k
 		"agent_rules",
 	],
 	// The pick already passed the rest, or the queue's own required checks decide them.
-	queue_tick: ["held", "afk_unsure", "changes_requested", "caused_by", "signal", "unreviewed", "security_pass"],
+	queue_tick: [
+		"held",
+		"afk_unsure",
+		"changes_requested",
+		"caused_by",
+		"signal",
+		"unreviewed",
+		"security_pass",
+		"agent_rules",
+	],
 };
 
 /**

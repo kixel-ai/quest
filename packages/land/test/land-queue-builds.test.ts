@@ -3,6 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { pin } from "@kixel-ai/quest-github/land";
 import { parseQueue, type QueueEvent } from "@kixel-ai/quest-protocol/queue";
 import { queueReporter } from "../src/land-events";
 import { LOST_PUSH_GRACE, LOST_PUSH_RETRIES } from "../src/land-queue";
@@ -145,6 +146,18 @@ describe("the watcher's own queue's builds", () => {
 		expect(readBuild(queue.state).lost).toBeUndefined();
 		expect(await pass(30)).toEqual(["removed 1", "requeued 1"]);
 		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
+	});
+
+	test("recovery preserves a manual agent-rule pick marker", async () => {
+		const { forge, pass } = queueSetup({ timeout: 30 });
+		const pull = forge.pull("Rules", { "AGENTS.md": "new rules\n" });
+		pull.autoMerge = { ...pull.autoMerge!, commitBody: pin(pull.head!, true) };
+		await pass();
+		report(forge, null);
+		const run = forge.repo.actionRuns![0]!;
+		run.jobs[0]!.status = "queued";
+		expect(await pass(30)).toEqual(["removed 1", "requeued 1"]);
+		expect(pull.autoMerge?.commitBody).toBe(pin(pull.head!, true));
 	});
 
 	test("a push with nothing reporting outlasts a shorter timeout, and an external status is no lost push", async () => {

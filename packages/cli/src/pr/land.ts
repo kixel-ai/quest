@@ -13,8 +13,9 @@ export function enqueue(
 	head: string,
 	method: Method,
 	reader?: GitHubReader,
+	manualPick = false,
 ): Promise<LandingReceipt> {
-	return github.land({ action: "arm", id, head, method, body: pin(head) }, reader);
+	return github.land({ action: "arm", id, head, method, body: pin(head, manualPick) }, reader);
 }
 
 /** Whether head descends from ancestor. */

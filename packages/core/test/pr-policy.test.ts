@@ -314,7 +314,7 @@ test.each<[string, Changes, string, [string | null, string | null, string | null
 		"agent rules, skills, or context",
 		{ agentRules: "it changes AGENTS.md, which steers agents" },
 		"ask_human agent_rules",
-		[null, "agent_rules", null, null],
+		[null, "agent_rules", "agent_rules", null],
 	],
 ])("%s", (_, given, triaged, [manual, auto, queue, ready]) => {
 	const verdict = triage(given);
@@ -442,7 +442,7 @@ function checkNesting(cases: readonly Changes[], files: string[]): number {
 		if (ready && !given.awaitingPick)
 			expect([auto, candidate || codes(triaged)[0] === "checks_pending"]).toEqual([true, true]);
 		if (auto) expect(manual).toBe(true);
-		if (manual) expect(queue).toBe(true);
+		if (manual && !given.agentRules) expect(queue).toBe(true);
 		// What --auto adds is exactly the label, the ## Waiting section, the unsettled decisions, and agent rules.
 		const unsettled = given.decisions === "pending" && given.body !== SETTLED;
 		expect(auto).toBe(

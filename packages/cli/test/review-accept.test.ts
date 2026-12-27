@@ -117,6 +117,45 @@ fakes(
 	},
 );
 
+fakes("orchestrator acceptance fails closed without writer access and on trust boundaries", async () => {
+	const missing = setup();
+	moveBase(missing.repo, (dir) => write(dir, "quest.toml", '[repo]\ndecisions = "orchestrator"\n'));
+	git(missing.repo, "merge", "-q", "--no-edit", "origin/main");
+	const missingPulls = [{ number: 14, body: "" }];
+	onGitHub(missing.repo, missingPulls);
+	try {
+		expect((await quest("--root", missing.repo, "review")).code).toBe(0);
+		missingPulls.pop();
+		const result = await quest("--root", missing.repo, "review", "accept", "--reason", "Ship.", "--orchestrator");
+		expect(result.code).toBe(3);
+		expect(result.stderr).toContain("without verified writer access");
+	} finally {
+		unstubAllGlobals();
+	}
+
+	const boundary = setup();
+	moveBase(boundary.repo, (dir) => write(dir, "quest.toml", '[repo]\ndecisions = "orchestrator"\n'));
+	git(boundary.repo, "merge", "-q", "--no-edit", "origin/main");
+	onGitHub(boundary.repo, [{ number: 15, body: "" }]);
+	stubEnv(
+		"FAKE_REPLY",
+		JSON.stringify({
+			score: 8,
+			rationale: "Trust boundary needs a pick.",
+			findings: [FINDING],
+			askFirst: ["trust_boundary"],
+		}),
+	);
+	try {
+		expect((await quest("--root", boundary.repo, "review")).code).toBe(0);
+		const result = await quest("--root", boundary.repo, "review", "accept", "--reason", "Ship.", "--orchestrator");
+		expect(result.code).toBe(3);
+		expect(result.stderr).toContain("trust boundaries");
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
 for (const scenario of ["instructions", "Waiting edit", "missing author", "contributor", "diff"] as const) {
 	fakes(`accept after merging the base with ${scenario} context`, async () => {
 		const s = setup();

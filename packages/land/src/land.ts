@@ -9,6 +9,7 @@ import { isQuest } from "@kixel-ai/quest-core/doc";
 import type { Repository } from "@kixel-ai/quest-core/forge";
 import { isHoldLabel } from "@kixel-ai/quest-core/hold";
 import { isLinkOnlyQuestEdit } from "@kixel-ai/quest-core/merge";
+import { instructionReason } from "@kixel-ai/quest-core/paths";
 import { afkUnsure } from "@kixel-ai/quest-core/pr-body";
 import { evaluatePr, type LandFacts, type PrBlocker } from "@kixel-ai/quest-core/pr-policy";
 import {
@@ -39,14 +40,15 @@ import {
 	string,
 	unanswered,
 } from "@kixel-ai/quest-github/client";
-import { LAND_CHECK, pinned, type Reason } from "@kixel-ai/quest-github/land";
+import { headPaths } from "@kixel-ai/quest-github/files";
+import { LAND_CHECK, manualPicked, pinned, type Reason } from "@kixel-ai/quest-github/land";
 import { contributorClearance, REVIEW_CONTEXT } from "@kixel-ai/quest-github/review-trust";
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
 import { classifyCheck } from "@kixel-ai/quest-github/status";
 import { git, mergeConflicts, tryGit, unmerged } from "./land-git";
 
 const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
-	number body repository { nameWithOwner } state baseRefName headRefOid mergeStateStatus reviewDecision mergeQueueEntry { enqueuedAt } autoMergeRequest { enabledAt }
+	number body repository { nameWithOwner } state baseRefName headRefOid mergeStateStatus reviewDecision mergeQueueEntry { enqueuedAt } autoMergeRequest { enabledAt commitBody }
 	labels(first: 100) { nodes { name } }
 	headRefName headRepository { nameWithOwner }
 	commits(last: 1) { nodes { commit { oid status { context(name: "${REVIEW_CONTEXT}") { state description } } } } }
@@ -147,6 +149,8 @@ export interface Entry {
 	/** The pinned head, which the chain builds and the merge API must match. */
 	head: string;
 	approved: string;
+	/** Whether the active auto-merge request carries a person's manual land marker. */
+	manualPick?: boolean;
 	/** The repository holding its head branch, or null once a fork was deleted. */
 	repository: string | null;
 	branch: string;
@@ -379,6 +383,8 @@ interface QueueOptions {
 	 * admission: omitted from PR-head checks while staying strictly required on the candidate tip.
 	 */
 	candidateChecks?: readonly CandidateCheck[];
+	/** Cached agent-rule checks, keyed by PR number and the exact head/base pair. */
+	agentRules?: Record<string, { key: string; reason: string | null }>;
 }
 
 /**
@@ -395,7 +401,7 @@ export async function resolveQueue(
 	deps: GitHubDependencies,
 	options: QueueOptions = {},
 ): Promise<Plan> {
-	const { carried, candidateChecks } = options;
+	const { carried, candidateChecks, agentRules } = options;
 	const github = new GitHub(deps);
 	const name = `${repository.owner}/${repository.repo}`;
 	const settings = object(await (await github.request(repositoryPath(repository))).json());
@@ -490,6 +496,8 @@ export async function resolveQueue(
 		const request = object(node.autoMergeRequest);
 		const head = string(node.headRefOid);
 		const approved = pinned(typeof request.commitBody === "string" ? request.commitBody : "");
+		const body = typeof request.commitBody === "string" ? request.commitBody : "";
+		const manualPick = pinned(body) === approved && manualPicked(body);
 		const entry: Entry = {
 			id: string(node.id),
 			number: Number(node.number),
@@ -498,12 +506,34 @@ export async function resolveQueue(
 			enabledAt: string(request.enabledAt),
 			head,
 			approved: approved ?? head,
+			manualPick,
 			maintainerCanModify: node.maintainerCanModify === true,
 			repository: node.headRepository === null ? null : string(object(node.headRepository).nameWithOwner),
 			branch: string(node.headRefName),
 		};
 		const signals = held.get(entry.number)?.head === head ? held.get(entry.number)!.signals : [];
-		const { blockers } = evaluatePr({ reviewDecision: decisionOf(node), signals }, "queue_tick");
+		const ruleKey = `${head} ${sha} ${approved ?? ""} ${manualPick}`;
+		let rules = agentRules?.[String(entry.number)]?.key === ruleKey ? agentRules[String(entry.number)]!.reason : null;
+		if (agentRules?.[String(entry.number)]?.key !== ruleKey) {
+			rules =
+				approved !== null && approved === head && !manualPick
+					? ((paths) => (paths === null ? "it changes more files than GitHub lists" : instructionReason(paths)))(
+							await headPaths(github, repository, ref, sha!, approved),
+						)
+					: null;
+			if (agentRules) agentRules[String(entry.number)] = { key: ruleKey, reason: rules };
+		}
+		const { blockers } = evaluatePr(
+			{
+				reviewDecision: decisionOf(node),
+				signals,
+				agentRules: rules,
+				manualPick,
+				head,
+				picked: approved ?? undefined,
+			},
+			"queue_tick",
+		);
 		const blocked = (code: PrBlocker["code"]) => blockers.some((blocker) => blocker.code === code);
 		const eject = (reason: Reason, detail: string) => plan.eject.push(ejection(entry, reason, detail));
 		if (approved === null) {
@@ -518,6 +548,11 @@ export async function resolveQueue(
 			eject(
 				"unanswered_signal",
 				`its head is held by ${describe(signals)}; push a fix, or answer each by a thread reply or a comment linking its review or decision, then land it again`,
+			);
+		} else if (blocked("agent_rules")) {
+			eject(
+				"agent_rules",
+				`${rules}; this head was not picked with the manual marker; run quest pr land directly, without --auto or quest pr ready`,
 			);
 		} else {
 			let unmet: { failing: string[]; pending: string[] } = { failing: [], pending: [] };

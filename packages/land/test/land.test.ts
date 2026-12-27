@@ -52,6 +52,29 @@ describe("quest land", () => {
 		expect(mergeBase(root, pull.head!, forge.main())).toMatchObject({ reason: "merge_conflict" });
 	});
 
+	test("agent-rule edits require a head-bound manual pick", async () => {
+		const forge = new Forge();
+		const pull = forge.pull("Rules", { "AGENTS.md": "new rules\n" });
+		let plan = await resolveQueue(REPOSITORY, SQUASH, await forge.deps());
+		expect(plan.eject).toMatchObject([{ number: pull.number, reason: "agent_rules" }]);
+		pull.autoMerge = { ...pull.autoMerge!, commitBody: pin(pull.head!, true) };
+		plan = await resolveQueue(REPOSITORY, SQUASH, await forge.deps());
+		expect(plan.eject).toEqual([]);
+		expect(plan.queue.map(({ number }) => number)).toEqual([pull.number]);
+	});
+
+	test("does not reuse an unpinned agent-rule result after the same head is picked", async () => {
+		const forge = new Forge();
+		const pull = forge.pull("Rules", { "AGENTS.md": "new rules\n" });
+		const agentRules: Record<string, { key: string; reason: string | null }> = {};
+		pull.autoMerge = { ...pull.autoMerge!, commitBody: pin("f".repeat(40)) };
+		let plan = await resolveQueue(REPOSITORY, SQUASH, await forge.deps(), { agentRules });
+		expect(plan.eject).toMatchObject([{ number: pull.number, reason: "head_moved" }]);
+		pull.autoMerge = { ...pull.autoMerge!, commitBody: pin(pull.head!) };
+		plan = await resolveQueue(REPOSITORY, SQUASH, await forge.deps(), { agentRules });
+		expect(plan.eject).toMatchObject([{ number: pull.number, reason: "agent_rules" }]);
+	});
+
 	test("ejects auto-merging PRs that are not queued or not ready, in enqueue order, and waits on running checks and approvals", async () => {
 		const forge = new Forge();
 		forge.pull(

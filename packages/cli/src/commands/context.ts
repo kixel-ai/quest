@@ -1,6 +1,6 @@
 // `quest context`: the engineering rules, and the topic packs loaded on demand.
 
-import { CONTEXT_PACKS } from "../quest/context";
+import { CONTEXT_PACKS, repositoryContext } from "../quest/context";
 import { type Cli, DOCS, UsageError } from "./cli";
 
 /** Register `quest context`. */
@@ -26,7 +26,8 @@ export function registerContext(cli: Cli): void {
 			if (names.length === 0) {
 				const { CONTEXT } = await import("../quest/skills");
 				const { CHECKED_CONTEXT } = await import("../quest/rules");
-				return out.stdout(`${CONTEXT}\n${CHECKED_CONTEXT}`);
+				const repository = repositoryContext(program.opts<{ root: string }>().root);
+				return out.stdout(`${CONTEXT}\n${CHECKED_CONTEXT}${repository === "" ? "" : `\n${repository}\n`}`);
 			}
 			const { contextPacks } = await import("../quest/context");
 			try {

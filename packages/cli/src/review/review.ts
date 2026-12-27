@@ -452,12 +452,14 @@ export async function runReviewEngine(
 				throw new ReviewRefusal(
 					`--orchestrator acceptance requires [repo] decisions = "orchestrator" in ${baseRef}'s quest.toml`,
 				);
-			if (contributor !== null) throw new ReviewRefusal("--orchestrator cannot accept findings on a contributor PR");
+			if (!author?.writer)
+				throw new ReviewRefusal("--orchestrator cannot accept findings without verified writer access");
 			const changed = changedPaths(root, mergeBase, head);
 			const blocked =
 				(guarded ? "protected paths or CODEOWNERS" : null) ??
 				(changed.some((path) => /(?:^|\/)quest\.toml$/.test(path)) ? "quest.toml" : null) ??
-				(instructionReason(changed) !== null ? "agent rules, skills, or context" : null);
+				(instructionReason(changed) !== null ? "agent rules, skills, or context" : null) ??
+				((prior?.askFirst ?? []).includes("trust_boundary") ? "trust boundaries" : null);
 			if (blocked !== null)
 				throw new ReviewRefusal(`--orchestrator cannot accept findings on a PR that changes ${blocked}`);
 		}

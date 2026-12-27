@@ -142,6 +142,8 @@ export interface OwnQueue extends Recovery {
 	reviewed?: Map<number, { key: string; protects: boolean; covered: boolean }>;
 	/** Unresolved candidate-check warnings emitted on the last pass, so unchanged misconfigurations log once. */
 	warnedChecks?: Set<string>;
+	/** Agent-rule checks cached for each exact queued head and base. */
+	agentRules?: Record<string, { key: string; reason: string | null }>;
 }
 
 type DropReason = "failed_checks" | "checks_timed_out" | "merge_conflict";
@@ -1604,6 +1606,7 @@ export async function ownPass(
 	if (queue.dependabot) own.lines.push(...(await queue.dependabot.pass(deps)));
 
 	const seenWarnings = new Set<string>();
+	queue.agentRules ??= {};
 	const plan = await resolveQueue(
 		repository,
 		{ base, method: queue.method },
@@ -1620,6 +1623,7 @@ export async function ownPass(
 		{
 			carried: (number, head) => carriedBy(state, number, head),
 			candidateChecks: queue.candidateChecks,
+			agentRules: queue.agentRules,
 		},
 	);
 	queue.warnedChecks = seenWarnings;

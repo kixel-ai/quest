@@ -565,7 +565,7 @@ export async function unreviewedHead(
 
 async function requeue(
 	github: GitHub,
-	entry: Pick<Entry, "number" | "id">,
+	entry: Pick<Entry, "number" | "id" | "manualPick">,
 	head: string,
 	base: string,
 	dropped: string,
@@ -618,7 +618,8 @@ async function requeue(
 	}
 	if (!queued(pull, dropped)) {
 		try {
-			if (queue.kind === "own") return (await enqueue(github, id, head, queue.method)).outcome;
+			if (queue.kind === "own")
+				return (await enqueue(github, id, head, queue.method, undefined, entry.manualPick)).outcome;
 			return (
 				await queueHead(github, {
 					id,

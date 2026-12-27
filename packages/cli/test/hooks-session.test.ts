@@ -31,6 +31,19 @@ test.each(["SessionStart", "SubagentStart"])("%s adds the rules in a repository 
 	});
 });
 
+test("SessionStart injects the pre-production note only for orchestrator decisions", () => {
+	const cwd = checkout(`${REFERENCE_LINE}\n`);
+	const root = dirname(dirname(cwd));
+	writeFileSync(join(root, "quest.toml"), '[repo]\ndecisions = "orchestrator"\n');
+	const context = JSON.parse(hook({ hook_event_name: "SessionStart", cwd, source: "startup" })).hookSpecificOutput
+		.additionalContext;
+	expect(context).toContain("breaking changes, clean refactors, and direct schema changes are welcome");
+	writeFileSync(join(root, "quest.toml"), "[repo]\nauto_merge = true\n");
+	const ordinary = JSON.parse(hook({ hook_event_name: "SessionStart", cwd, source: "startup" })).hookSpecificOutput
+		.additionalContext;
+	expect(ordinary).not.toContain("breaking changes, clean refactors, and direct schema changes are welcome");
+});
+
 test.each(["SessionStart", "SubagentStart"])(
 	"%s adds the primary language packs for the root's manifests: in one output beside the rules",
 	(event) => {

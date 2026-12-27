@@ -15,11 +15,20 @@ import {
 	string,
 	WRITE,
 } from "../src/client";
+import { manualPicked, pin, pinned } from "../src/land-markers";
 import { reviewStatusesOf } from "../src/review-trust";
 
 const repo = "/repos/example/project";
 const HEAD = "a".repeat(40);
 const SQUASH = "b".repeat(40);
+
+test("manual land markers stay bound to the pinned head", () => {
+	const body = pin(HEAD, true);
+	expect(pinned(body)).toBe(HEAD);
+	expect(manualPicked(body)).toBe(true);
+	expect(manualPicked(pin(HEAD))).toBe(false);
+	expect(pinned(pin(SQUASH, true))).toBe(SQUASH);
+});
 
 /** One request as the fake saw it. */
 interface Call {

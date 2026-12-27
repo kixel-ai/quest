@@ -648,7 +648,9 @@ describe("merge --land", () => {
 				gated.required = ["quest land"];
 				if (ruled) gated.rules = [{ type: "pull_request", parameters: { allowed_merge_methods: [...ruled] } }];
 				await land(PR, { sha: HEAD, check: clean }, gated.deps());
-				expect(gated.writes.at(-1)).toBe(`enablePullRequestAutoMerge ${HEAD} ${signal} Quest-Land-Head: ${HEAD}`);
+				expect(gated.writes.at(-1)).toBe(
+					`enablePullRequestAutoMerge ${HEAD} ${signal} Quest-Land-Head: ${HEAD}\n<!-- quest land: manual-pick -->`,
+				);
 			}
 			const refusing = allowing("merge", "squash");
 			refusing.required = ["quest land"];
@@ -691,9 +693,22 @@ describe("merge --land", () => {
 			head: HEAD,
 			outcome: "armed",
 		});
-		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE Quest-Land-Head: ${HEAD}`]);
+		expect(pull.writes).toEqual([
+			`enablePullRequestAutoMerge ${HEAD} MERGE Quest-Land-Head: ${HEAD}\n<!-- quest land: manual-pick -->`,
+		]);
 		expect(warnings).toEqual([`${URL_} lands through quest land, which applies its own merge method`]);
 		expect(pull.comparisons).toEqual([]);
+	});
+
+	test("upgrades an already armed unmarked request when a person picks the same head", async () => {
+		const pull = new FakePull();
+		pull.required = ["test", "quest land"];
+		pull.autoMerge = { enabledAt: "2026-10-21T11:30:00Z", commitBody: `Quest-Land-Head: ${HEAD}` };
+		await land(PR, { sha: HEAD, check: clean }, pull.deps());
+		expect(pull.writes).toEqual([
+			"disablePullRequestAutoMerge",
+			`enablePullRequestAutoMerge ${HEAD} SQUASH Quest-Land-Head: ${HEAD}\n<!-- quest land: manual-pick -->`,
+		]);
 	});
 
 	test("refuses a gated PR already auto-merging on an older pin", async () => {

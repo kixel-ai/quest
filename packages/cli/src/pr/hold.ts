@@ -658,7 +658,7 @@ export async function land(
 		if (named !== undefined) deps.warn(`${snapshot.url} lands through quest land, which applies its own merge method`);
 		const method = signalMethod(repository, needs.allowedMergeMethods, named, snapshot.url, snapshot.base);
 		await prepare();
-		return picked(await enqueue(labels.github, snapshot.id, snapshot.head, method, labels.reader));
+		return picked(await enqueue(labels.github, snapshot.id, snapshot.head, method, labels.reader, !auto));
 	}
 	// A merge queue is the repository's own gate: it applies its own method and needs no auto-merge setting.
 	if (snapshot.queue) {

@@ -20,7 +20,7 @@ import {
 	string,
 	WRITE,
 } from "@kixel-ai/quest-github/client";
-import type { Reason } from "@kixel-ai/quest-github/land";
+import { manualPicked, pinned, type Reason } from "@kixel-ai/quest-github/land";
 import { lacksApproval } from "@kixel-ai/quest-github/merge";
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
 import type { QueueFailure as ProtocolQueueFailure } from "@kixel-ai/quest-protocol/queue";
@@ -983,6 +983,8 @@ async function handle(
 		build.jobs.length === 0 && reason !== "merge_conflict" && FIXABLE.includes(reason)
 			? `\n\nThe watcher found no failing \`merge_group\` job for it before ${at}.`
 			: "";
+	const autoMerge = pull.autoMergeRequest === null ? null : object(pull.autoMergeRequest);
+	const commitBody = autoMerge?.commitBody;
 	const entry: Entry = {
 		id: string(pull.id),
 		number,
@@ -991,6 +993,7 @@ async function handle(
 		enabledAt: pick.at,
 		head,
 		approved: head,
+		manualPick: typeof commitBody === "string" && pinned(commitBody) === head && manualPicked(commitBody),
 		repository: pull.headRepository == null ? null : string(object(pull.headRepository).nameWithOwner),
 		branch: string(pull.headRefName),
 		maintainerCanModify: pull.maintainerCanModify === true,

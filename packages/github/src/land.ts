@@ -1,5 +1,5 @@
 export { QUEUE_CHECK } from "@kixel-ai/quest-core/pr-policy";
-export { LAND_CHECK, pin, pinned } from "./land-markers";
+export { LAND_CHECK, manualPicked, pin, pinned } from "./land-markers";
 
 /** Why the gate or the queue removed a PR; `quest pr status` prints it under `landing-stopped`. */
 export type Reason =
@@ -17,6 +17,7 @@ export type Reason =
 	| "afk_unsure"
 	| "unreviewed"
 	| "security_pass"
+	| "agent_rules"
 	| "caused_by";
 
 /** The hidden line an ejection comment carries, which `quest pr status` reads. */

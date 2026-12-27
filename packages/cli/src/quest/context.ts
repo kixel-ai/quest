@@ -2,7 +2,7 @@
 // packs `quest hook` adds once at session start for the manifests a checkout's
 // root holds.
 
-import { statSync } from "node:fs";
+import { lstatSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import ci from "../../assets/context/ci.md";
@@ -92,4 +92,23 @@ export function languageContext(root: string): string {
 		pack.manifests?.some((file) => statSync(join(root, file), { throwIfNoEntry: false })?.isFile()),
 	);
 	return found.length === 0 ? "" : contextPacks(found.map((pack) => pack.name));
+}
+
+/** The one repository-specific note needed when the base delegates decisions to the orchestrator. */
+export function repositoryContext(root: string): string {
+	try {
+		const file = lstatSync(join(root, "quest.toml"), { throwIfNoEntry: false });
+		if (file === undefined || !file.isFile()) return "";
+		const text = readFileSync(join(root, "quest.toml"), "utf8");
+		const section = /^\s*\[repo\]\s*$/m.exec(text);
+		if (section === null) return "";
+		const rest = text.slice(section.index + section[0].length);
+		const next = /^\s*\[[^\]]+\]\s*$/m.exec(rest)?.index ?? rest.length;
+		const repo = rest.slice(0, next);
+		return /^\s*decisions\s*=\s*["']orchestrator["']\s*(?:#.*)?$/m.test(repo)
+			? "This repository uses orchestrator decisions. In pre-production, breaking changes, clean refactors, and direct schema changes are welcome, so do not add compatibility shims."
+			: "";
+	} catch {
+		return "";
+	}
 }
