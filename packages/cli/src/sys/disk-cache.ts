@@ -4,6 +4,7 @@ import { Database } from "bun:sqlite";
 import { chmodSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { openSqliteCaches } from "./sqlite-caches";
 import { lockedSync } from "./state-io";
 
 /** A store of `T` by a hex SHA-256 key. */
@@ -25,13 +26,6 @@ interface SqliteOperations<T> {
 	identity: { dev: number; ino: number };
 	get: (key: string) => T | undefined;
 	set: (key: string, entry: T) => void;
-}
-
-const openCaches = new Set<() => void>();
-
-/** Close SQLite caches held by this process, for short-lived test hosts and explicit teardown. */
-export function closeSqliteCaches(): void {
-	for (const close of [...openCaches]) close();
 }
 
 /**
@@ -172,11 +166,11 @@ export function sqliteCache<T>(
 		}
 		const close = () => {
 			operations?.database.close();
-			openCaches.delete(close);
+			openSqliteCaches.delete(close);
 			operations = undefined;
 		};
 		closeCache = close;
-		openCaches.add(close);
+		openSqliteCaches.add(close);
 		recoverCorrupt = () =>
 			lockedSync(`${databasePath}.init`, "the SQLite cache", () => {
 				const current = operations;

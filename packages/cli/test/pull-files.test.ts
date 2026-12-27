@@ -7,17 +7,18 @@ import { fileTexts, namedPullFiles, openPullFiles } from "@kixel-ai/quest-github
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
-import { closeSqliteCaches } from "../src/sys/disk-cache";
 import { discoveryEnv } from "../src/sys/git";
-import { configure, describedOutput, initRepository, tempDir } from "./fixture";
+import { closeSqliteCaches } from "../src/sys/sqlite-caches";
+import { configure, describedOutput, initRepository, onTestEnd, tempDir } from "./fixture";
 import { KIXEL } from "./kixel-fakes";
 
 beforeEach(() => {
 	stubEnv("GH_TOKEN", "");
 	stubEnv("GITHUB_TOKEN", "");
+	onTestEnd(async () => closeSqliteCaches());
 });
+
 afterEach(() => {
-	closeSqliteCaches();
 	unstubAllEnvs();
 	unstubAllGlobals();
 });

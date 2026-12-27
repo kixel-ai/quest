@@ -1,19 +1,19 @@
 // Where the sender finds a session's repository, and which it leaves out.
 
-import { afterEach, expect, test } from "bun:test";
+import { beforeEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { parseUpload, type RecordUpload } from "@kixel-ai/quest-core/record";
 import { saveStarted } from "../src/review/routing";
-import { closeSqliteCaches } from "../src/sys/disk-cache";
 import { diskResponseCache } from "../src/sys/response-cache";
+import { closeSqliteCaches } from "../src/sys/sqlite-caches";
 import { flushRequest, queue } from "../src/telemetry/queue";
 import { HEARTBEAT_INTERVAL, heartbeat, sendPass } from "../src/telemetry/send";
-import { tempDir } from "./fixture";
+import { onTestEnd, tempDir } from "./fixture";
 import { checkout, forkOfAcme, home, pending, sender, session, stopped, transcript, URL_ } from "./send-fixture";
 
-afterEach(closeSqliteCaches);
+beforeEach(() => onTestEnd(async () => closeSqliteCaches()));
 
 test.each([true, false])("flush reuses resolved destinations with disk cache %p", async (disk) => {
 	const env = home();

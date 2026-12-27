@@ -19,9 +19,9 @@ import {
 	GITHUB_VIEWER_ENV,
 	readTokenResolver,
 } from "../src/pr/read-token";
-import { closeSqliteCaches } from "../src/sys/disk-cache";
+import { closeSqliteCaches } from "../src/sys/sqlite-caches";
 import { brokerPath, coverage, ingestPath } from "../src/telemetry/tokens";
-import { tempDir } from "./fixture";
+import { onTestEnd, tempDir } from "./fixture";
 
 const NOW = Date.parse("2030-03-04T12:00:00Z");
 const { privateKey } = generateKeyPairSync("rsa", {
@@ -44,9 +44,10 @@ function brokerConfig(token: string): string {
 beforeEach(() => {
 	stubEnv("GH_TOKEN", "");
 	stubEnv("GITHUB_TOKEN", "");
+	onTestEnd(async () => closeSqliteCaches());
 });
+
 afterEach(() => {
-	closeSqliteCaches();
 	unstubAllEnvs();
 	unstubAllGlobals();
 });

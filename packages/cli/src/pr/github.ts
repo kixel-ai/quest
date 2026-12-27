@@ -123,11 +123,14 @@ export function githubRepository(url: string): Repository | null {
 	return match ? { owner: match[1], repo: match[2] } : null;
 }
 
-let shared: { directory: string; cache: ResponseCache } | undefined;
+let shared: { directory: string; cache: ResponseCache & { close?: () => void } } | undefined;
 /** This process's one response cache, so its clients share one SQLite connection and indexed size counter. */
 function responseCache(): ResponseCache {
 	const directory = responseCacheDirectory();
-	if (shared?.directory !== directory) shared = { directory, cache: diskResponseCache(directory) };
+	if (shared?.directory !== directory) {
+		shared?.cache.close?.();
+		shared = { directory, cache: diskResponseCache(directory) };
+	}
 	return shared.cache;
 }
 

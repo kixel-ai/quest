@@ -35,6 +35,7 @@ import { registerUninstall } from "./commands/uninstall";
 import { registerUpgrade } from "./commands/upgrade";
 import { registerWait } from "./commands/wait";
 import { registerWaiting } from "./commands/waiting";
+import { closeSqliteCaches } from "./sys/sqlite-caches";
 
 /** Every command by the workflow it serves, in the order help lists them: a newcomer's first, Quest's own plumbing last. */
 const GROUPS: Record<string, ((cli: Cli) => void)[]> = {
@@ -72,8 +73,20 @@ export function registerCommands(cli: Cli): void {
 	cli.program.commandsGroup("Reference:").helpCommand(...HELP_COMMAND);
 }
 
+// Concurrent in-process commands share the same SQLite connections.
+let activeCalls = 0;
+
 /** Run the CLI with `argv` (arguments only, no executable). Returns the exit code. */
 export async function main(argv: string[], out: Output): Promise<number> {
+	activeCalls++;
+	try {
+		return await run(argv, out);
+	} finally {
+		if (--activeCalls === 0) closeSqliteCaches();
+	}
+}
+
+async function run(argv: string[], out: Output): Promise<number> {
 	const cli = createCli(argv, out);
 	const { asJson, fail, outcome, program, root } = cli;
 	registerCommands(cli);

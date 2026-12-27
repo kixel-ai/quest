@@ -1,30 +1,24 @@
 import { Database } from "bun:sqlite";
-import { afterEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type CachedResponse, GitHub, METADATA_TTL, type ResponseCache } from "@kixel-ai/quest-github/client";
 import { history } from "@kixel-ai/quest-github/history";
 import { canPush } from "@kixel-ai/quest-github/signals";
-import { closeSqliteCaches } from "../src/sys/disk-cache";
 import { diskResponseCache } from "../src/sys/response-cache";
+import { closeSqliteCaches } from "../src/sys/sqlite-caches";
+import { onTestEnd, tempDir } from "./fixture";
 
 const repo = "/repos/example/project";
-const directories: string[] = [];
 
-afterEach(() => {
-	closeSqliteCaches();
-	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
-});
+beforeEach(() => onTestEnd(async () => closeSqliteCaches()));
 
 function directory(): string {
-	const made = mkdtempSync(join(tmpdir(), "quest-response-cache-"));
-	directories.push(made);
-	return join(made, "github.sqlite");
+	return join(tempDir(), "github.sqlite");
 }
 
 function json(body: unknown, headers: Record<string, string> = {}): Response {
@@ -85,15 +79,14 @@ test("immutable history skips revalidation across readers", async () => {
 
 describe("ETag revalidation", () => {
 	test("a second identical GET sends If-None-Match and serves the cached body on 304", async () => {
-		const cache = diskResponseCache(directory());
+		const path = directory();
+		const cache = diskResponseCache(path);
 		const first = client(cache, [json({ id: 1 }, { etag: '"a"', link: '<x>; rel="last"' })]);
 		expect(await (await first.github.request(`${repo}/pulls/1`)).json()).toEqual({ id: 1 });
 		expect(first.sent).toEqual([null]);
 
 		// A new process: only the disk carries the answer over.
-		const second = client(diskResponseCache(join(directories[0]!, "github.sqlite")), [
-			notModified({ etag: '"a"', "x-ratelimit-remaining": "4999" }),
-		]);
+		const second = client(diskResponseCache(path), [notModified({ etag: '"a"', "x-ratelimit-remaining": "4999" })]);
 		const response = await second.github.request(`${repo}/pulls/1`);
 		expect(second.sent).toEqual(['"a"']);
 		expect(response.status).toBe(200);
@@ -132,13 +125,14 @@ describe("ETag revalidation", () => {
 	});
 
 	test("a different token never reads another's entry", async () => {
-		const cache = diskResponseCache(directory());
+		const path = directory();
+		const cache = diskResponseCache(path);
 		await client(cache, [json({ secret: true }, { etag: '"s"' })], "alice").github.request(`${repo}/pulls/1`);
 		const bob = client(cache, [json({ secret: false }, { etag: '"t"' })], "bob");
 		expect(await (await bob.github.request(`${repo}/pulls/1`)).json()).toEqual({ secret: false });
 		expect(bob.sent).toEqual([null]);
 		// No token reaches the disk.
-		const database = new Database(join(directories[0]!, "github.sqlite"));
+		const database = new Database(path);
 		try {
 			for (const { value } of database.query<{ value: string }, []>("SELECT value FROM entries").all())
 				expect(value).not.toMatch(/alice|bob/);
