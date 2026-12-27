@@ -5,7 +5,7 @@ import type { Experiment } from "@kixel-ai/quest-core/experiments";
 import { experimentQueries, reviewers } from "../dashboards/routing";
 import { insert, rows } from "../src/shared/clickhouse";
 import { db, servePanels } from "./panels";
-import { admit, breakage, DAY, iso, pull, round, session } from "./seed";
+import { admit, breakage, DAY, iso, pull, round, session, sha } from "./seed";
 
 servePanels();
 
@@ -131,27 +131,28 @@ test("an arm's subscription cost counts its open PRs, and is complete only once 
 	expect(await cell(repository, "arm:m-try:A")).toMatchObject({ prs: 2, sub_usd_complete: false });
 });
 
-test("a reviewed PR takes its earliest seat's draw, and counts as undrawn only if reviewed in the window", async () => {
+test("a reviewed PR keeps its earliest real draw and only missing draws in the window count as unknown", async () => {
 	const repository = "arms/reviewer";
 	await admit(db, repository);
 	const opened_at = iso(Date.now() - 20 * DAY);
 	await insert(
 		db,
 		"pulls",
-		[1, 2, 3].map((number) => pull({ repository, number, size: "M", opened_at })),
+		[1, 2, 3, 4, 5, 6, 7].map((number) => pull({ repository, number, size: "M", opened_at })),
 	);
-	const seat = (number: number, harness: string, days: number, arm: string | null) => ({
-		session: session({
-			repository,
-			harness,
-			session: `arms-reviewer-${number}`,
-			role: "reviewing",
-			pulls: [number],
-			...(arm && { experiments: { "review-try": arm } }),
-			...at(days),
-		}),
-		round: round({ repository, number, harness, session: `arms-reviewer-${number}`, seat: harness }),
-	});
+	const seat = (number: number, harness: string, days: number, arm: string | null) => {
+		const key = { repository, harness, session: `arms-reviewer-${number}-${days}` };
+		return {
+			session: session({
+				...key,
+				role: "reviewing",
+				pulls: [number],
+				...(arm && { experiments: { "review-try": arm } }),
+				...at(days),
+			}),
+			round: round({ ...key, number, seat: harness, head: sha(days) }),
+		};
+	};
 	const seats = [
 		seat(1, "claude", 2, "A"),
 		// Lexicographically greater, but later.
@@ -159,6 +160,15 @@ test("a reviewed PR takes its earliest seat's draw, and counts as undrawn only i
 		// Opened before the A/B started, first reviewed since.
 		seat(2, "claude", 1, null),
 		seat(3, "claude", 19, null),
+		seat(4, "claude", 2, "excluded"),
+		seat(4, "claude", 1, "excluded"),
+		// A later draw on the same seat or another seat wins over an earlier exclusion.
+		seat(5, "claude", 2, "excluded"),
+		seat(5, "claude", 1, "B"),
+		seat(6, "claude", 2, "excluded"),
+		seat(6, "codex", 1, "A"),
+		seat(7, "claude", 2, "A"),
+		seat(7, "claude", 1, "excluded"),
 	];
 	await insert(
 		db,
@@ -170,7 +180,13 @@ test("a reviewed PR takes its earliest seat's draw, and counts as undrawn only i
 		"review_rounds",
 		seats.map((each) => each.round),
 	);
-	expect(await placed(repository)).toEqual({ 1: ["arm:review-try:A"], 2: ["arm:review-try:unknown"] });
+	expect(await placed(repository)).toEqual({
+		1: ["arm:review-try:A"],
+		2: ["arm:review-try:unknown"],
+		5: ["arm:review-try:B"],
+		6: ["arm:review-try:A"],
+		7: ["arm:review-try:A"],
+	});
 });
 
 test("a seat that several models ran counts its PR and the bug it missed once in each cell and arm", async () => {

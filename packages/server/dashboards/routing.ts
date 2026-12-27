@@ -136,12 +136,12 @@ const subscriptions = `SELECT dest.1 AS id, dest.2 AS unresolved, dest.3 AS numb
 	GROUP BY id, unresolved, number`;
 
 // Collapse all seats (including restarts) before expanding a PR into concurrent review experiments.
-// Seats may disagree on a draw, as across builds, so each experiment keeps the PR's earliest one.
+// Keep the earliest real draw across seats, or 'excluded' if every recorded entry says so.
 // Include PR advising spend (tiebreaker and advisor turns) so reviewer experiments that change advisor frequency
 // reflect their full review-and-advisor cost.
 const reviewed = `WITH reviews AS (
 		SELECT repository_id, repository, number, any(size) AS review_size,
-			mapApply((k, v) -> (k, v.3), minMap(draws)) AS assignments, min(started_at) AS review_started, sum(cost) AS usd,
+			mapApply((k, v) -> (k, v.4), minMap(draws)) AS assignments, min(started_at) AS review_started, sum(cost) AS usd,
 			sumOrNull(sub_cost) AS sub, sum(incomplete_rounds)=0 AS priced, min(sub_cost_complete)::Bool AS sub_complete,
 			sum(rounds) AS n, sum(findings) AS found, sum(fixed) AS fixes, sum(refuted) AS rejected,
 			sum(fixed+refuted+deferred) AS settled, sum(unique_fixed) AS catches, max(shared) AS shared_head,

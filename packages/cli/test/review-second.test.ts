@@ -283,9 +283,9 @@ fakes("a contributor PR does not replay across a diff-identical rebase", async (
 /** Review `repo` as acme/widget's PR `number`, by a writer unless told, and what the run seated and recorded. */
 const pilot = async (
 	repo: string,
-	number: number,
+	number: number | null,
 	options: { size?: Size; fresh?: boolean; harness?: "claude"; accept?: string } = {},
-	{ writer = true, elsewhere }: { writer?: boolean; elsewhere?: ReviewedSeat["seat"][] } = {},
+	{ writer = true, elsewhere }: { writer?: boolean | null; elsewhere?: ReviewedSeat["seat"][] } = {},
 ) => {
 	const arms: unknown[] = [];
 	const reviewed = await review(
@@ -293,8 +293,8 @@ const pilot = async (
 		{
 			env: process.env,
 			queue: ({ routing }) => arms.push(routing?.experiments),
-			posting: async () => ({ repository: "acme/widget", repositoryId: 1, number }),
-			author: async () => ({ login: "acme", body: "", writer }),
+			posting: async () => (number === null ? null : { repository: "acme/widget", repositoryId: 1, number }),
+			author: async () => (number === null || writer === null ? null : { login: "acme", body: "", writer }),
 			...(elsewhere && {
 				progress: async () => ({
 					attempts: [
@@ -333,13 +333,14 @@ fakes("the single-seat pilot seats Opus alone on its arm's M PRs, and records ev
 	expect((await pilot(other.repo, 7, { size: "L" })).seats).toEqual(["claude", "codex"]);
 });
 
-fakes("the single-seat pilot enrolls no contributor, guarded, docs-only, or resized PR", async () => {
+fakes("the single-seat pilot records exclusions only for identified M PRs", async () => {
 	stubEnv("FAKE_REPLY", JSON.stringify({ ...JSON.parse(PASSING), securityPass: "clear" }));
+	const excluded = { "review-m-single-opus": "excluded" };
+	const both = { seats: ["claude", "codex"], arms: [excluded, excluded] };
+	expect(await pilot(setup(null).repo, 7, {}, { writer: false })).toMatchObject(both);
+	expect(await pilot(setup(null).repo, 7, {}, { writer: null })).toMatchObject(both);
 	const none = [undefined, undefined];
-	expect(await pilot(setup(null).repo, 7, {}, { writer: false })).toMatchObject({
-		seats: ["claude", "codex"],
-		arms: none,
-	});
+	expect(await pilot(setup(null).repo, null)).toMatchObject({ seats: ["claude", "codex"], arms: none });
 	expect(await pilot(setup(null).repo, 7, { size: "L" })).toMatchObject({ seats: ["claude", "codex"], arms: none });
 	expect(await pilot(setup(null).repo, 7, { size: "S" })).toMatchObject({ seats: ["claude"], arms: [undefined] });
 
@@ -347,14 +348,14 @@ fakes("the single-seat pilot enrolls no contributor, guarded, docs-only, or resi
 	write(guarded.repo, ".github/workflows/ci.yml", "on: push\n");
 	git(guarded.repo, "add", ".");
 	git(guarded.repo, "commit", "-qm", "workflow");
-	expect(await pilot(guarded.repo, 7)).toMatchObject({ seats: ["claude", "codex"], arms: none });
+	expect(await pilot(guarded.repo, 7)).toMatchObject(both);
 
 	const docs = setup(null);
 	git(docs.repo, "reset", "-q", "--hard", "origin/main");
 	write(docs.repo, "notes.md", "Notes.\n");
 	git(docs.repo, "add", ".");
 	git(docs.repo, "commit", "-qm", "docs");
-	expect(await pilot(docs.repo, 1)).toMatchObject({ seats: ["claude"], arms: [undefined] });
+	expect(await pilot(docs.repo, 1)).toMatchObject({ seats: ["claude"], arms: [excluded] });
 });
 
 fakes("a PR two seats reviewed on any host keeps both in the single-seat arm", async () => {

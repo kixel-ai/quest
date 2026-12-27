@@ -74,12 +74,12 @@ test("a resume keeps the routing, draws, PRs and role its earlier snapshots reco
 			effort: "medium",
 			arm: "A",
 			cohort: "writer-ab",
-			experiments: { "writer-ab": "A" },
+			experiments: { "writer-ab": "A", breaker: "excluded" },
 			rules_version: "0.50.0",
 			raw: routed({ planAdvice: true, passed: [{ harness: "codex" }] }),
 			cost: 1,
 		}),
-		// Drew again in the shared experiment, and joined another.
+		// Drew again in the shared experiment, and joined one that had excluded it.
 		resumed(repository, "m-second", start, 2, 20, {
 			...UNROUTED,
 			role: "interactive",

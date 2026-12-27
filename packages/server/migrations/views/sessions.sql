@@ -29,7 +29,8 @@ WITH source AS (
 		argMaxIf(role, end, role != 'interactive') OVER resumes AS known_role,
 		argMaxIf((size, model, effort), end, size IS NOT NULL OR model IS NOT NULL) OVER resumes AS route,
 		argMinIf((arm, cohort), (end, session), arm IS NOT NULL) OVER resumes AS draw,
-		minMap(mapApply((k, v) -> (k, (end, session, v)), experiments)) OVER resumes AS draws,
+		-- A later snapshot can join an experiment that excluded this session at first.
+		minMap(mapApply((k, v) -> (k, (v = 'excluded', end, session, v)), experiments)) OVER resumes AS draws,
 		argMaxIf(rules_version, end, rules_version NOT IN ('', 'unknown')) OVER resumes AS known_rules,
 		argMin(plan_advice, (tupleElement(plan_advice, 1) IS NULL, end, session)) OVER resumes AS first_advice,
 		max(fell_through) OVER resumes AS ever_fell,
@@ -45,7 +46,7 @@ WITH source AS (
 		REPLACE (if(role = 'interactive' AND known_role != '', known_role, role) AS role,
 			tupleElement(route, 1) AS size, tupleElement(route, 2) AS model, tupleElement(route, 3) AS effort,
 			tupleElement(draw, 1) AS arm, tupleElement(draw, 2) AS cohort,
-			mapApply((k, v) -> (k, tupleElement(v, 3)), draws) AS experiments,
+			mapApply((k, v) -> (k, tupleElement(v, 4)), draws) AS experiments,
 			if(known_rules = '', rules_version, known_rules) AS rules_version,
 			first_advice AS plan_advice, ever_fell AS fell_through,
 			-- A lower bound never falls below what an earlier snapshot of the same requests already priced.

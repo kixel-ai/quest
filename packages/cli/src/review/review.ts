@@ -16,7 +16,7 @@
 
 import { dirname } from "node:path";
 import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
-import { drawExperiment, REVIEW_M_SINGLE_OPUS } from "@kixel-ai/quest-core/experiments";
+import { drawExperiment, EXCLUDED, REVIEW_M_SINGLE_OPUS } from "@kixel-ai/quest-core/experiments";
 import type { Routing } from "@kixel-ai/quest-core/record";
 import type { FindingOutcome } from "@kixel-ai/quest-core/reviews";
 import { securityFinding } from "@kixel-ai/quest-github/review-trust";
@@ -299,11 +299,11 @@ export async function runReviewEngine(
 
 	const { files, rules, guarded, docsOnly } = baseRules(root, baseSha, mergeBase, head);
 	const both = contributor !== null || guarded;
-	/** The PR's arm of the single-seat pilot at level `at`, or null when it is not enrolled. */
-	const drawn = (at: Size) =>
-		drawKey !== undefined && writerPR && !both && !docsOnly && REVIEW_M_SINGLE_OPUS.sizes.some((size) => size === at)
-			? drawExperiment(REVIEW_M_SINGLE_OPUS, drawKey)
-			: null;
+	// Only identified PRs at a pilot level record a draw or a deliberate exclusion.
+	const drawn = (at: Size) => {
+		if (drawKey === undefined || !REVIEW_M_SINGLE_OPUS.sizes.includes(at)) return null;
+		return writerPR && !both && !docsOnly ? drawExperiment(REVIEW_M_SINGLE_OPUS, drawKey) : EXCLUDED;
+	};
 	// A PR two seats already reviewed, as before the pilot or while guarded, keeps both whatever its arm.
 	const twoSeats = posted.twoSeats || (prior?.sessions.some(({ seat }) => seat !== undefined) ?? false);
 	const single = (at: Size) => docsOnly || (!twoSeats && drawn(at) === "B");

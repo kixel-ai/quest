@@ -40,7 +40,8 @@ which can review a checkout without forge access, still reads a PR it is given.
 The `review-m-single-opus` A/B asks whether an `M` PR needs its second reviewer. A hash of the PR's
 repository and number draws a quarter of writers' `M` PRs, never a guarded or docs-only one, to seat Opus `high`
 alone, with Astra `high` as its fallback. A PR two seats already reviewed keeps both. Every round of an
-enrolled PR records its arm.
+enrolled PR records its arm. Other `M` PRs record `excluded`. A branch review without a PR records
+neither. The experiments panel counts a PR under its earliest recorded arm even if another head was excluded.
 
 A model may review its own work, in a session of its own, so the writer's model
 is never skipped for that alone.
