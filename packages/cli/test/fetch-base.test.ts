@@ -4,6 +4,7 @@ import { chmodSync, createReadStream, mkdtempSync, rmSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
+import { resolveGitContext } from "../src/pr/github";
 import { fetchBase } from "../src/review/base";
 
 afterEach(() => unstubAllEnvs());
@@ -30,7 +31,7 @@ test.skipIf(process.platform === "win32").each([
 		const started = new Promise<void>((done) => reader.once("open", () => done()));
 		const gone = new Promise<void>((done) => reader.once("close", () => done()));
 		reader.resume();
-		const fetching = fetchBase(repo, "origin/main", interrupted.signal);
+		const fetching = fetchBase(resolveGitContext(repo), "origin/main", interrupted.signal);
 		await started;
 		// The grace period runs on a mocked clock, so a transport that ignores SIGTERM is killed without waiting.
 		vi.useFakeTimers();

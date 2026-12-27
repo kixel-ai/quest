@@ -8,7 +8,7 @@ import { InputError } from "@kixel-ai/quest-core/errors";
 import type { Repository } from "@kixel-ai/quest-core/forge";
 import type { IssueSnapshot } from "@kixel-ai/quest-github/triage";
 import { type Infer, parse, s, toJsonSchema } from "@kixel-ai/quest-protocol/schema";
-import { git } from "../sys/git";
+import { resolveGitContext } from "../pr/github";
 import { fetchBase } from "./base";
 import { embeddedGitCredential } from "./claude-sandbox";
 import { ReviewerUnavailableError, ReviewRefusal } from "./errors";
@@ -166,9 +166,10 @@ export async function runTriage(
 	transport?: Transport,
 	signal?: AbortSignal,
 ): Promise<TriageResult[]> {
-	const checkout = git(root, ["rev-parse", "--show-toplevel"]);
+	const context = resolveGitContext(root);
+	const checkout = context.root;
 	const prompt = triagePrompt(issues);
-	const base = await fetchBase(checkout, undefined, signal);
+	const base = await fetchBase(context, undefined, signal);
 	const credential = embeddedGitCredential(checkout);
 	if (credential !== undefined) throw new ReviewRefusal(`${credential}; remove it before running triage`);
 	const candidate = REVIEWS.M.models.find((model) => model.harness === "claude");

@@ -126,7 +126,7 @@ interface RepoContext<Info extends RepoInfo> {
  * where work goes, unless `fetches` asks only where what the remote fetches goes, as for a review's base.
  */
 export async function resolveRepo<Info extends RepoInfo>(
-	root: string,
+	prefix: string,
 	remote: Remote,
 	source: RepoSource<Info>,
 	{ fetches = false } = {},
@@ -135,8 +135,7 @@ export async function resolveRepo<Info extends RepoInfo>(
 	if (repository === null) return null;
 	// A push URL off GitHub can open no PR, so it falls back to the fetched repository.
 	const pushed = remoteRepository(remote, true).repository ?? undefined;
-	// The README where this checkout's tree sits, which may be below the top level.
-	return walk(source, repository, pushed, git(root, ["rev-parse", "--show-prefix"]), fetches);
+	return walk(source, repository, pushed, prefix, fetches);
 }
 
 /** {@link resolveRepo} for a checkout fetching from `repository`, pushing to `pushed`, whose tree sits at `prefix`. */
@@ -209,7 +208,8 @@ async function originUpstream(root: string, reader: ReaderOf): Promise<Repositor
 		origin = null;
 	}
 	if (origin === null) throw new InputError(`${root} is not a checkout with an origin remote: ${outside}`);
-	const context = await resolveRepo(root, origin, restSource(reader, METADATA_TTL));
+	const prefix = git(root, ["rev-parse", "--show-prefix"]);
+	const context = await resolveRepo(prefix, origin, restSource(reader, METADATA_TTL));
 	if (context === null) throw new InputError(`origin does not name a github.com repository: ${outside}`);
 	return context.up.repository;
 }
@@ -236,7 +236,8 @@ export async function upstream(root: string, remote: Remote, deps: ClaimDependen
 			throw error;
 		}
 	});
-	const context = await resolveRepo(root, remote, source);
+	const prefix = git(root, ["rev-parse", "--show-prefix"]);
+	const context = await resolveRepo(prefix, remote, source);
 	if (context === null) {
 		return {
 			git: remote.name,
@@ -247,7 +248,6 @@ export async function upstream(root: string, remote: Remote, deps: ClaimDependen
 		};
 	}
 	const { fetched, head, up } = context;
-	const prefix = git(root, ["rev-parse", "--show-prefix"]);
 	const { owner, repo } = up.repository;
 	return {
 		// Reach an ancestor the way the remote is reached, so the same credentials work.

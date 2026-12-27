@@ -1,6 +1,7 @@
 // The base a branch is reviewed against, and fetching it or a selected PR's head.
 
 import { randomUUID } from "node:crypto";
+import type { GitContext } from "../pr/github";
 import { discoveryEnv, git } from "../sys/git";
 import { signalProcess, spawnPiped } from "../sys/program";
 import { ReviewFailure, ReviewInputError } from "./errors";
@@ -13,9 +14,10 @@ export function withoutHooks(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 /** `<remote>/<branch>` split at the longest remote name it starts with. */
-export function parseBase(root: string, base: string): { remote: string; branch: string } {
-	const remotes = git(root, ["remote"]).split("\n").filter(Boolean);
-	const remote = remotes.filter((name) => base.startsWith(`${name}/`)).sort((a, b) => b.length - a.length)[0];
+export function parseBase(context: GitContext, base: string): { remote: string; branch: string } {
+	const remote = context.remoteNames
+		.filter((name) => base.startsWith(`${name}/`))
+		.sort((a, b) => b.length - a.length)[0];
 	if (remote === undefined || base.length === remote.length + 1) {
 		throw new ReviewInputError(`--base must be <remote>/<branch> with a configured remote: ${base}`);
 	}
@@ -72,16 +74,17 @@ async function remoteGit(root: string, args: string[], signal?: AbortSignal): Pr
 
 /**
  * Fetch `base`, or origin's default branch, into its remote-tracking ref in
- * `root`, which may be a bare clone, and return it as `<remote>/<branch>` with the commit the fetch returned.
+ * the checkout, and return it as `<remote>/<branch>` with the commit the fetch returned.
  * Another writer of the tracking ref, such as a concurrent fetch or a daemon that keeps it at a track's tip, can
  * move it before a later read, so the same fetch also writes a ref private to this process and the commit is read
  * from that one.
  */
 export async function fetchBase(
-	root: string,
+	context: GitContext,
 	base?: string,
 	signal?: AbortSignal,
 ): Promise<{ ref: string; sha: string }> {
+	const { root } = context;
 	let ref = base;
 	if (ref === undefined) {
 		const line = (await remoteGit(root, ["ls-remote", "--symref", "origin", "HEAD"], signal)).split("\n")[0] ?? "";
@@ -89,7 +92,7 @@ export async function fetchBase(
 		if (!match) throw new Error("could not read origin's default branch; pass --base");
 		ref = `origin/${match[1]}`;
 	}
-	const { remote, branch } = parseBase(root, ref);
+	const { remote, branch } = parseBase(context, ref);
 	const pinned = `refs/quest/base/${process.pid}-${randomUUID()}`;
 	// A fetch that fails on the tracking ref can still have written the private one, so cleanup covers the fetch.
 	try {
@@ -114,8 +117,13 @@ export async function fetchBase(
 const NO_HOOKS = { "core.hooksPath": "/dev/null", "core.fsmonitor": "false", "submodule.recurse": "false" };
 
 /** Fetch the two refs together. Publish only the head GitHub named, even across a concurrent force-push. */
-export async function fetchPull(root: string, pull: NonNullable<ReviewOptions["selected"]>, signal?: AbortSignal) {
-	const { remote, branch } = parseBase(root, pull.ref);
+export async function fetchPull(
+	context: GitContext,
+	pull: NonNullable<ReviewOptions["selected"]>,
+	signal?: AbortSignal,
+) {
+	const { root } = context;
+	const { remote, branch } = parseBase(context, pull.ref);
 	git(root, ["check-ref-format", `refs/heads/${branch}`]);
 	const pin = `refs/quest/fetch/${process.pid}-${randomUUID()}`;
 	const flags = Object.entries(NO_HOOKS).flatMap(([key, value]) => ["-c", `${key}=${value}`]);
@@ -189,8 +197,9 @@ export function worktreeEnvironment(root: string, env: NodeJS.ProcessEnv) {
 }
 
 /** The commit of `base`'s remote-tracking ref in `root`. */
-export function trackedBase(root: string, base: string): string {
-	const { remote, branch } = parseBase(root, base);
+export function trackedBase(context: GitContext, base: string): string {
+	const { root } = context;
+	const { remote, branch } = parseBase(context, base);
 	return git(root, ["rev-parse", "--verify", `refs/remotes/${remote}/${branch}^{commit}`]);
 }
 

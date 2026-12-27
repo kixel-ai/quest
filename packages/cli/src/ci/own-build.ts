@@ -2,6 +2,7 @@
 import { realpathSync } from "node:fs";
 import { dirname } from "node:path";
 
+import type { GitContext } from "../pr/github";
 import { git } from "../sys/git";
 
 /** Why a source run records no review, which the report names beside the round. */
@@ -29,10 +30,10 @@ function checkouts(entries: string[] | undefined): string[] {
 }
 
 /** Whether quest runs from the checkout of `root`, the one it would judge. */
-export function runsFromCheckout(root: string, entries: string[] | undefined): boolean {
+export function runsFromCheckout(root: string | GitContext, entries: string[] | undefined): boolean {
 	let judged: string;
 	try {
-		judged = realpathSync(git(root, ["rev-parse", "--show-toplevel"]));
+		judged = realpathSync(typeof root === "string" ? git(root, ["rev-parse", "--show-toplevel"]) : root.root);
 	} catch {
 		// Not a checkout, so the command fails on its own terms.
 		return false;

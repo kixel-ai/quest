@@ -22,6 +22,7 @@ import type { FindingOutcome } from "@kixel-ai/quest-core/reviews";
 import { securityFinding } from "@kixel-ai/quest-github/review-trust";
 import type { ReviewReplay } from "@kixel-ai/quest-protocol/pr-state";
 import { mergeConflicts } from "../pr/base-merge";
+import { type GitContext, resolveGitContext } from "../pr/github";
 import { REVIEW } from "../quest/context";
 import { GitError, git } from "../sys/git";
 import { canonicalModel, sameModel } from "../telemetry/models-record";
@@ -97,7 +98,7 @@ export interface ReviewTarget {
 	/** The caller's checkout, whose sessions the run's are recorded under. */
 	checkout: string;
 	/** The tree the reviewers read, the checkout itself or a private one at the head. */
-	root: string;
+	context: GitContext;
 	branch: string;
 	base: { ref: string; sha: string };
 	/** The open PR the run was asked to record on or name, or none. */
@@ -142,7 +143,8 @@ export async function review(
 	commit: Commit<unknown> = (result) => result,
 ): Promise<unknown> {
 	const { selected, signal, accept } = options;
-	const checkout = git(options.root, ["rev-parse", "--show-toplevel"]);
+	const context = typeof options.root === "string" ? resolveGitContext(options.root) : options.root;
+	const checkout = context.root;
 	const requireCommitted = () => {
 		if (!selected && git(checkout, ["status", "--porcelain"]) !== "")
 			throw new ReviewRefusal(
@@ -158,13 +160,13 @@ export async function review(
 	// The reviewer's sandbox has no network, so the base is fetched first, and the size is read from it.
 	// A fetched base's commit is the one the fetch returned; a caller's own fetch left only the tracking ref.
 	const base = selected
-		? await fetchPull(checkout, selected, signal)
+		? await fetchPull(context, selected, signal)
 		: options.fetched
-			? { ref: options.base, sha: trackedBase(checkout, options.base) }
-			: await fetchBase(checkout, options.base, signal);
-	const { branch: baseBranch } = parseBase(checkout, base.ref);
+			? { ref: options.base, sha: trackedBase(context, options.base) }
+			: await fetchBase(context, options.base, signal);
+	const { branch: baseBranch } = parseBase(context, base.ref);
 	const branch = selected?.branch ?? sessionBranch(checkout, options.branch, baseBranch);
-	const pull = (await (deps.posting ?? deps.identify)?.(checkout, base.ref, branch, base.sha)) ?? undefined;
+	const pull = (await (deps.posting ?? deps.identify)?.(context, base.ref, branch, base.sha)) ?? undefined;
 	const common = git(checkout, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	const checkoutHead = selected ? undefined : git(checkout, ["rev-parse", "HEAD"]);
 	if (checkoutHead !== undefined && accept === undefined) {
@@ -195,15 +197,15 @@ export async function review(
 			);
 		if (accept === undefined) await selected?.verify?.(undefined);
 		const { saved, prefix, checkpoints } = store;
-		const run = (root: string, env = deps.env) =>
+		const run = (context: GitContext, env = deps.env) =>
 			runReviewEngine(
-				{ ...options, target: { checkout, root, branch, base, ...(pull && { pull }), saved, prefix } },
+				{ ...options, target: { checkout, context, branch, base, ...(pull && { pull }), saved, prefix } },
 				{ ...deps, env, checkpoints },
 			);
 		const result =
 			selected && accept === undefined
-				? await detachedReview(checkout, selected.head, deps.env, run)
-				: await run(checkout);
+				? await detachedReview(checkout, selected.head, deps.env, (dir, env) => run(resolveGitContext(dir), env))
+				: await run(context);
 		store.savePending(result);
 		return await commit(result, store);
 	} finally {
@@ -223,12 +225,13 @@ export async function runReviewEngine(
 	options: ReviewOptions & { target: ReviewTarget },
 	deps: EngineDependencies,
 ): Promise<ReviewResult> {
-	const { checkout, root, branch, base, pull: checked, saved, prefix } = options.target;
+	const { checkout, context, branch, base, pull: checked, saved, prefix } = options.target;
+	const { root } = context;
 	const { ref: baseRef, sha: baseSha } = base;
 	const pull: PostedOn | undefined =
 		checked === undefined ? undefined : { repository: checked.repository, number: checked.number };
 	// Read once, before any reviewer spends a round.
-	const author = await deps.author?.(root, baseRef, branch);
+	const author = await deps.author?.(context, baseRef, branch);
 	const writerPR = pull !== undefined && author?.writer === true;
 	const contributor = author && !author.writer ? { login: author.login, body: author.body } : null;
 	// A body no reviewer could read whole would fail every security pass, so it is refused before any round is spent,
@@ -238,7 +241,7 @@ export async function runReviewEngine(
 			`${contributor.login}'s PR body is ${contributor.body.length} characters, over the security pass's limit of ${BODY_LIMIT}, so no reviewer ran; shorten it to at most ${BODY_LIMIT} (the author, or a maintainer taking the PR over) and review again`,
 		);
 	// The PR's own record names its size, so the author passes no flag for it.
-	const record = options.size === undefined ? await deps.models?.(root, baseRef, branch) : undefined;
+	const record = options.size === undefined ? await deps.models?.(context, baseRef, branch) : undefined;
 	const resolved = reviewSize(root, baseSha, branch, options.size, recordedSize(record, options.size));
 	// A named reviewer runs alone, as for a repository whose instructions name its own.
 	const auto = options.harness === undefined;
@@ -362,7 +365,7 @@ export async function runReviewEngine(
 	const diffDigest = sha256(rawDiff(root, mergeBase, head));
 	const rulesDigest = sha256(JSON.stringify([given.instructions, given.rules]));
 	const queued = (session: Spent) => deps.queue({ ...session, branch, cwd: checkout });
-	const baseBranch = parseBase(root, baseRef).branch;
+	const baseBranch = parseBase(context, baseRef).branch;
 	const remoteReplay: ReviewReplay | null | undefined = progress?.replay;
 	const crossHostReplay =
 		!options.fresh &&
@@ -471,9 +474,8 @@ export async function runReviewEngine(
 		// Only the last reviewed head can supply a moved acceptance. Never mix seats from different diffs, nor bring back
 		// the seat that head passed without.
 		// Two remotes may fetch from one repository, so the base is matched by its branch, not by this clone's name for it.
-		const baseBranch = parseBase(root, baseRef).branch;
 		const read = sessions.filter(
-			({ last }) => last.head === reviewedHead && parseBase(root, last.base.ref).branch === baseBranch,
+			({ last }) => last.head === reviewedHead && parseBase(context, last.base.ref).branch === baseBranch,
 		);
 		const unneeded = read.find((session) => session.unneeded)?.unneeded;
 		const accepting = read.filter((session) => session.seat === undefined || session.seat !== unneeded?.seat);

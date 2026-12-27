@@ -5,6 +5,7 @@ import type { Status } from "@kixel-ai/quest-core/forge";
 import { GitHub } from "@kixel-ai/quest-github/client";
 import { bodyDigest } from "@kixel-ai/quest-github/review-trust";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
+import { remoteRepository, requireRemote, resolveGitContext } from "../src/pr/github";
 import { covered } from "../src/review/covered";
 import { flushReviews } from "../src/review/queue";
 import { pullMerged, selectPull } from "../src/review/record";
@@ -52,6 +53,40 @@ function fixture() {
 	return { ...s, pull, writes, head, args };
 }
 
+fakes("a named PR from a subdirectory follows the fork's parent and the longest matching remote", async () => {
+	const { repo, writes, head } = fixture();
+	git(repo, "remote", "rename", "upstream", "origin/team");
+	const run = await quest("--root", join(repo, "src"), "review", "7");
+	expect(run.code, run.stderr).toBe(0);
+	expect(writes.posts[0]?.runs[0]).toMatchObject({
+		repository: "upstream/widget",
+		number: 7,
+		head,
+		base: { ref: "main" },
+	});
+	expect(writes.attestedIn).toEqual(["upstream/widget"]);
+});
+
+fakes("a review snapshots insteadOf URLs for all remotes before the first lookup", () => {
+	const { repo } = setup();
+	const remotes = ["team", "tools"];
+	for (const name of remotes) git(repo, "remote", "add", name, `gh:${name}/widget.git`);
+	const key = "url.https://github.com/.insteadOf";
+	git(repo, "config", key, "gh:");
+	const context = resolveGitContext(repo);
+	git(repo, "config", "--unset", key);
+	const next = resolveGitContext(repo);
+	for (const name of remotes) {
+		const remote = requireRemote(context, name);
+		expect(remote.configured.fetch).toBe(`gh:${name}/widget.git`);
+		expect(remoteRepository(remote)).toEqual({
+			url: `https://github.com/${name}/widget.git`,
+			repository: { owner: name, repo: "widget" },
+		});
+		expect(remoteRepository(requireRemote(next, name)).repository).toBeNull();
+	}
+});
+
 fakes("--if-needed skips a round only for a head a counting review covers", async () => {
 	const { repo, writes, head, pull } = fixture();
 	writes.pushAccess["upstream/widget"] = true;
@@ -76,7 +111,7 @@ fakes("--if-needed skips a round only for a head a counting review covers", asyn
 	const why = async (change: object = {}, failed = false, body = "") => {
 		const selected = await selectPull(repo, url, undefined, deps);
 		return covered(
-			repo,
+			selected.context,
 			{},
 			{ ...deps, selected },
 			async () => ({ ...counts, ...change }) as unknown as Status,
@@ -393,6 +428,11 @@ fakes("a named PR keeps seat records in the caller's checkout", async () => {
 		{ root: repo, selected: { ref: "upstream/main", branch: "main", head, number: 7 } },
 		{
 			env: process.env,
+			models: async ({ root }) => {
+				expect(root).not.toBe(repo);
+				expect(git(root, "rev-parse", "HEAD")).toBe(head);
+				return null;
+			},
 			identify: async () => ({ repository: "upstream/widget", repositoryId: 3002, number: 7 }),
 			queue: (session) => sessions.push(session),
 		},

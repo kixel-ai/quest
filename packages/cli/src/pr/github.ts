@@ -22,64 +22,96 @@ export function parsePull(value: string): PullRequest | null {
  * its URLs as configured, and the URLs git uses after `insteadOf` rewrites.
  */
 export interface Remote {
-	name: string;
-	/** `remote.<name>.url`, and `.pushurl` or `null` when unset, as configured: the last value of each, as `git config --get` prints. */
-	configured: { fetch: string; push: string | null };
-	/** The URLs fetches and pushes use, as `git remote get-url [--push]` prints them. */
-	used(): { fetch: string; push: string };
+	readonly name: string;
+	/** The last value of each, as `git config --get` prints, with no push URL when unset. */
+	readonly configured: { readonly fetch: string; readonly push: string | null };
+	/** The first URLs Git uses after rewriting. */
+	used(): { readonly fetch: string; readonly push: string };
 }
 
-/**
- * Read `name` from the repository at `root` with one git process, or `null`
- * when it has no configured URL. Only when the configuration rewrites URLs do
- * the rewritten ones cost another, on first use.
- */
-export function readRemote(root: string, name: string): Remote | null {
-	const key = `remote.${name}.`.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-	// Every value in order: the last is what `git config --get` prints, the first what git uses.
-	const fetch: string[] = [];
-	const push: string[] = [];
-	let rewrites = false;
-	// `-z` prints `key\nvalue\0` for each value.
+/** A review always looks for the quest tree at the top level, even when invoked below it. */
+export interface GitContext {
+	readonly root: string;
+	readonly prefix: "";
+	readonly remoteNames: readonly string[];
+	readonly remotes: ReadonlyMap<string, Remote>;
+}
+
+export function resolveGitContext(dir: string): GitContext {
+	const root = git(dir, ["rev-parse", "--show-toplevel"]);
+	// Keep Git's order for PR selection and include remotes with no URL.
+	const remoteNames = git(root, ["remote"]).split("\n").filter(Boolean);
+	return { root, prefix: "", remoteNames, remotes: readRemotes(root) };
+}
+
+/** Snapshot all remote URLs for a review, or only the named remote for a single lookup. */
+function readRemotes(root: string, only?: string): ReadonlyMap<string, Remote> {
+	const key = only === undefined ? ".*" : only.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 	const listing = git(root, [
 		"config",
 		"-z",
 		"--get-regexp",
-		`^(${key}(url|pushurl)|url\\..*\\.(insteadof|pushinsteadof))$`,
+		`^(remote\\.${key}\\.(url|pushurl)|url\\..*\\.(insteadof|pushinsteadof))$`,
 	]);
+	const configured = new Map<string, { url: string[]; pushurl: string[] }>();
+	let rewrites = false;
+	// `-z` prints `key\nvalue\0` for each value in order, including multiple URLs.
 	for (const entry of listing.split("\0")) {
 		const at = entry.indexOf("\n");
 		if (at < 0) continue;
-		const [variable, value] = [entry.slice(0, at), entry.slice(at + 1)];
-		if (variable.startsWith("url.")) rewrites = true;
-		else if (variable.endsWith(".pushurl")) push.push(value);
-		else fetch.push(value);
+		const variable = entry.slice(0, at);
+		if (variable.startsWith("url.")) {
+			rewrites = true;
+			continue;
+		}
+		const dot = variable.lastIndexOf(".");
+		const name = variable.slice("remote.".length, dot);
+		const urls = configured.get(name) ?? { url: [], pushurl: [] };
+		urls[variable.slice(dot + 1) as "url" | "pushurl"].push(entry.slice(at + 1));
+		configured.set(name, urls);
 	}
-	if (fetch.length === 0) return null;
-	const configured = { fetch: fetch.at(-1)!, push: push.at(-1) ?? null };
-	let used = rewrites ? null : { fetch: fetch[0], push: push[0] ?? fetch[0] };
-	return {
-		name,
-		configured,
-		used: () => (used ??= rewritten(root, name)),
-	};
+	// A review takes its snapshot before any callbacks. Single lookups pay for rewrites only on first use.
+	let used = rewrites && only === undefined ? rewritten(root) : undefined;
+	const remotes = new Map<string, Remote>();
+	for (const [name, { url, pushurl }] of configured) {
+		if (!url.length) continue;
+		remotes.set(name, {
+			name,
+			configured: { fetch: url.at(-1)!, push: pushurl.at(-1) ?? null },
+			used() {
+				if (!rewrites) return { fetch: url[0], push: pushurl[0] ?? url[0] };
+				used ??= rewritten(root);
+				const urls = used.get(name);
+				if (urls?.fetch === undefined) throw new Error(`no ${name} remote`);
+				return { fetch: urls.fetch, push: urls.push ?? urls.fetch };
+			},
+		});
+	}
+	return remotes;
 }
 
-/** The URLs `git remote get-url [--push]` prints for `name`, from one `git remote -v`. */
-function rewritten(root: string, name: string): { fetch: string; push: string } {
-	const urls: { fetch?: string; push?: string } = {};
-	// `<name>\t<url> (fetch|push)` for each URL of every remote, a partial clone's fetch followed by
-	// ` [<filter>]`; get-url prints the first of each.
+/** The first fetch and push URLs per remote, as `git remote get-url [--push]` would print them. */
+function rewritten(root: string) {
+	const all = new Map<string, { fetch?: string; push?: string }>();
+	// A partial clone's fetch URL is followed by ` [<filter>]`.
 	for (const line of git(root, ["remote", "-v"]).split("\n")) {
 		const match = /^([^\t]+)\t(.*) \((fetch|push)\)(?: \[[^\]]*\])?$/.exec(line);
-		if (match !== null && match[1] === name) urls[match[3] as "fetch" | "push"] ??= match[2];
+		if (!match) continue;
+		const urls = all.get(match[1]) ?? {};
+		urls[match[3] as "fetch" | "push"] ??= match[2];
+		all.set(match[1], urls);
 	}
-	if (urls.fetch === undefined) throw new Error(`no ${name} remote`);
-	return { fetch: urls.fetch, push: urls.push ?? urls.fetch };
+	return all;
+}
+
+/** A remote by name, or null when it has no configured URL. */
+export function readRemote(root: string | GitContext, name: string): Remote | null {
+	const remotes = typeof root === "string" ? readRemotes(root, name) : root.remotes;
+	return remotes.get(name) ?? null;
 }
 
 /** Read `name` like `readRemote`, failing when there is no such remote. */
-export function requireRemote(root: string, name: string): Remote {
+export function requireRemote(root: string | GitContext, name: string): Remote {
 	const remote = readRemote(root, name);
 	if (remote === null) throw new Error(`no ${name} remote`);
 	return remote;

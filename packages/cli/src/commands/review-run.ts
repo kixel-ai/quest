@@ -6,6 +6,7 @@ import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
 import { SIZES } from "@kixel-ai/quest-protocol/constants";
 import { s } from "@kixel-ai/quest-protocol/schema";
 import { OWN_REVIEW, runsFromCheckout, runsFromHead } from "../ci/own-build";
+import { resolveGitContext } from "../pr/github";
 import { covered } from "../review/covered";
 import { skip } from "../review/errors";
 import type { ReviewHarness } from "../review/harness";
@@ -133,6 +134,7 @@ export async function runReview(cli: Cli, options: RunOptions, signal: AbortSign
 	const { claimDependencies, readDeps } = await cli.forge();
 	const deps = claimDependencies(signal);
 	const selected = options.pr === undefined ? undefined : await selectPull(root(), options.pr, options.base, deps);
+	const context = selected?.context ?? resolveGitContext(root());
 	const github = { ...deps, selected };
 	if (options.ifNeeded) {
 		const named = ({ repository, number }: { repository: string; number: number }) => {
@@ -140,7 +142,7 @@ export async function runReview(cli: Cli, options: RunOptions, signal: AbortSign
 			return { owner, repo, number };
 		};
 		const why = await covered(
-			root(),
+			context,
 			options,
 			github,
 			async (pull) => (await pullRequestStatuses([named(pull)], await readDeps(named(pull), undefined, signal)))[0]!,
@@ -157,28 +159,29 @@ export async function runReview(cli: Cli, options: RunOptions, signal: AbortSign
 	}
 
 	// Decided once, before the round: a PR's own build never records its own review, whatever it finds.
-	const own = runsFromCheckout(root(), out.entry) || (selected !== undefined && runsFromHead(selected.head, out.entry));
+	const own =
+		runsFromCheckout(context, out.entry) || (selected !== undefined && runsFromHead(selected.head, out.entry));
 	const sessions = sessionQueue(cli);
 	let queuedReview = false;
 	let record: Recorded | undefined;
 	try {
 		return await review(
-			{ ...options, selected, root: root(), own, signal },
+			{ ...options, selected, root: context, own, signal },
 			{
 				env: process.env,
 				transport: out.transport,
 				warn,
-				models: (dir, base, branch) => pullModels(dir, base, branch, github),
+				models: (context, base, branch) => pullModels(context, base, branch, github),
 				progress: (pull) => reviewedPull(pull, { env: process.env, fetch, warn }),
 				// Check where the review can be recorded before a reviewer spends a round.
-				posting: own ? undefined : (dir, base, branch, baseSha) => requirePosting(dir, base, branch, baseSha, github),
+				posting: own
+					? undefined
+					: (context, base, branch, baseSha) => requirePosting(context, base, branch, baseSha, github),
 				// Keep checkout-only runs possible without a forge login.
 				merged: own ? undefined : (pull) => pullMerged(pull, github),
 				// Only a named PR requires a forge lookup for a checkout's own build.
-				author: own && !selected ? undefined : (dir, base, branch) => reviewAuthor(dir, base, branch, github),
-				...(own && {
-					identify: (dir: string, base: string, branch: string) => pullOn(dir, base, branch, github).catch(() => null),
-				}),
+				author: own && !selected ? undefined : (context, base, branch) => reviewAuthor(context, base, branch, github),
+				identify: own ? (context, base, branch) => pullOn(context, base, branch, github).catch(() => null) : undefined,
 				queue: sessions.add,
 			},
 			async (reviewed, store) => {
@@ -188,7 +191,7 @@ export async function runReview(cli: Cli, options: RunOptions, signal: AbortSign
 				try {
 					record = own
 						? { skipped: OWN_REVIEW }
-						: await commitReview(root(), reviewed, store, {
+						: await commitReview(context, reviewed, store, {
 								...github,
 								...postingDeps,
 								enqueue: (upload, hold) =>

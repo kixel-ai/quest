@@ -12,6 +12,7 @@ import {
 import type { WriterComment } from "@kixel-ai/quest-github/review-trust";
 import type { PullProgress } from "@kixel-ai/quest-protocol/pr-state";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
+import type { GitContext } from "../pr/github";
 import type { recorded } from "../telemetry/models-record";
 import type { Skip } from "./errors";
 import { REVIEW_HARNESSES, type ReviewHarness } from "./harness";
@@ -177,8 +178,8 @@ export type ReviewOptions = BaseOptions & {
 		/** Throw once the PR no longer has this head and base, or `body` when given. */
 		verify?(body: string | undefined): Promise<void>;
 	};
-	/** The checkout to review. */
-	root: string;
+	/** The checkout to review, already resolved when the CLI ran preflight. */
+	root: string | GitContext;
 	/** The reviewer; defaults to the first of its list that can run. */
 	harness?: ReviewHarness;
 	model?: string;
@@ -219,7 +220,7 @@ export interface ReviewDependencies {
 	 * The `## Models` record of the open PR from `branch` into `base`, or null when it has none; without
 	 * it, only the options pick the reviewer.
 	 */
-	models?: (root: string, base: string, branch: string) => Promise<PullModels | null>;
+	models?: (context: GitContext, base: string, branch: string) => Promise<PullModels | null>;
 	/**
 	 * What any host recorded of reviews of the open PR, or null when it cannot be read: the level no run goes below, and
 	 * the findings another host's run left open.
@@ -229,9 +230,9 @@ export interface ReviewDependencies {
 	 * Fails unless the run can be recorded, before any reviewer spends a round, and returns the open PR it records on,
 	 * or null when there is none; without it, nothing is checked.
 	 */
-	posting?: (root: string, base: string, branch: string, baseSha: string) => Promise<IdentifiedPull | null>;
+	posting?: (context: GitContext, base: string, branch: string, baseSha: string) => Promise<IdentifiedPull | null>;
 	/** The open PR a run that does not post reviews, or null when there is none, so its level floor holds per PR. */
-	identify?: (root: string, base: string, branch: string) => Promise<IdentifiedPull | null>;
+	identify?: (context: GitContext, base: string, branch: string) => Promise<IdentifiedPull | null>;
 	/**
 	 * Whether `pull` merged, asked only of a saved review's PR that is not the run's own, so a branch name a merged PR
 	 * left reviews its next PR afresh. It throws where the forge cannot say; without it, as in a build that reads no
@@ -244,7 +245,7 @@ export interface ReviewDependencies {
 	 * a reviewer's sandbox cannot.
 	 */
 	author?: (
-		root: string,
+		context: GitContext,
 		base: string,
 		branch: string,
 	) => Promise<(Contributor & { writer: boolean; comments?: WriterComment[] }) | null>;

@@ -189,7 +189,8 @@ export function onGitHub(
 					},
 				});
 			}
-			if (query.includes("query QuestParent(")) return result({ object: { oid: baseTip } });
+			if (query.includes("query QuestParent("))
+				return result({ object: variables.file === "HEAD:quest/README.md" ? { oid: baseTip } : null });
 			if (query.includes("query ReviewBase("))
 				return result({ ref: { target: { oid: writes.liveForkTip ?? writes.forkBaseTip ?? baseTip } } });
 			if (query.includes("query ReviewPull(")) {

@@ -30,7 +30,7 @@ import {
 import { authorAccess } from "@kixel-ai/quest-github/signals";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { type ClaimDependencies, ensure, resolveRepo, same } from "../pr/claims";
-import { parsePull, remoteRepository, requireRemote } from "../pr/github";
+import { type GitContext, parsePull, remoteRepository, requireRemote, resolveGitContext } from "../pr/github";
 import { contains } from "../pr/land";
 import { GitError, git } from "../sys/git";
 import { version } from "../sys/version";
@@ -157,7 +157,7 @@ function notFound(error: unknown) {
  * Where reviews of the remote `name` go, or null off GitHub, each repository read live by one GraphQL query, so a spent
  * REST quota never stops a review, with its PR numbered `selection` or its branch of that name.
  */
-async function reviewRemote(top: string, name: string, deps: ClaimDependencies, selection: number | string) {
+async function reviewRemote(context: GitContext, name: string, deps: ClaimDependencies, selection: number | string) {
 	const client = () => new GitHub(deps.github());
 	const pull = typeof selection === "number";
 	const source = {
@@ -222,8 +222,8 @@ async function reviewRemote(top: string, name: string, deps: ClaimDependencies, 
 		},
 	};
 	// The remote's fetch URL determines the base even when it pushes to a private fork.
-	const context = await resolveRepo(top, requireRemote(top, name), source, { fetches: true });
-	return context && { ...context, client: client(), remote: name };
+	const repo = await resolveRepo(context.prefix, requireRemote(context, name), source, { fetches: true });
+	return repo && { ...repo, client: client(), remote: name };
 }
 
 type GitHubRemote = NonNullable<Awaited<ReturnType<typeof reviewRemote>>>;
@@ -260,15 +260,15 @@ async function snapshotAuthor(client: GitHubReader, repository: Repository, data
 
 /** Resolve a named PR from one GitHub snapshot, without looking for a branch the checkout holds. */
 export async function selectPull(root: string, value: string, baseRef: string | undefined, deps: ClaimDependencies) {
-	const top = git(root, ["rev-parse", "--show-toplevel"]);
-	const base = baseRef === undefined ? undefined : parseBase(top, baseRef);
+	const context = resolveGitContext(root);
+	const base = baseRef === undefined ? undefined : parseBase(context, baseRef);
 	const numeric = /^[1-9]\d*$/.test(value);
 	const named = parsePull(value) ?? undefined;
 	if (!numeric && named === undefined) throw new ReviewInputError("name the PR by its GitHub URL or number");
 	const number = named?.number ?? Number(value);
 	if (!Number.isSafeInteger(number)) throw new ReviewInputError("invalid PR number");
 	const host = async (name: string) => {
-		const github = await reviewRemote(top, name, deps, number);
+		const github = await reviewRemote(context, name, deps, number);
 		if (!github) throw new ReviewRefusal(`${name} is not on GitHub`);
 		return github;
 	};
@@ -276,10 +276,10 @@ export async function selectPull(root: string, value: string, baseRef: string | 
 	const repository = named ?? initial!.up.repository;
 	const name = `${repository.owner}/${repository.repo}`.toLowerCase();
 	const matches = (remote: string) => {
-		const repo = remoteRepository(requireRemote(top, remote)).repository;
+		const repo = remoteRepository(requireRemote(context, remote)).repository;
 		return repo !== null && same(repo, repository);
 	};
-	const remote = base?.remote ?? git(top, ["remote"]).split("\n").filter(Boolean).find(matches);
+	const remote = base?.remote ?? context.remoteNames.find(matches);
 	const github = initial ?? (await host(remote ?? "origin"));
 	const fork = !same(github.up.repository, repository);
 	if (fork && !same(github.head.repository, repository)) throw new ReviewInputError(`--base does not target ${name}`);
@@ -297,9 +297,9 @@ export async function selectPull(root: string, value: string, baseRef: string | 
 		base: string(data.baseRefName),
 	};
 	if (!/^[0-9a-f]{40}$/.test(selected.head)) throw new Error(`invalid head SHA for ${url}`);
-	if (parseBase(top, `${remote}/${selected.base}`).remote !== remote || (base && base.branch !== selected.base))
+	if (parseBase(context, `${remote}/${selected.base}`).remote !== remote || (base && base.branch !== selected.base))
 		throw new ReviewInputError(`--base must target ${name}'s ${selected.base} branch`);
-	const pull = reviewPull(top, github, pullReader, { url, number }, selected.base, fork);
+	const pull = reviewPull(context.root, github, pullReader, { url, number }, selected.base, fork);
 	return {
 		...pull,
 		ref: `${remote}/${selected.base}`,
@@ -307,6 +307,7 @@ export async function selectPull(root: string, value: string, baseRef: string | 
 		head: selected.head,
 		author: async () => author,
 		body: async () => author.body,
+		context,
 		async verify(body: string | undefined) {
 			const now = await snapshot(pullReader, repository, number);
 			if (string(now.nameWithOwner).toLowerCase() !== name)
@@ -334,17 +335,15 @@ export type ReviewSource = ClaimDependencies & { selected?: Awaited<ReturnType<t
  * checkout of a contributor's fork PR finds it. Read the body afresh after selecting the PR.
  */
 async function openPull(
-	root: string,
+	context: GitContext,
 	baseRef: string,
 	branch: string,
 	deps: ReviewSource,
 ): Promise<ReviewPull | { skipped: string; canPush: boolean | null }> {
 	if (deps.selected) return deps.selected;
-	// The checkout's top level: a subdirectory would look for the quest tree below it.
-	const top = git(root, ["rev-parse", "--show-toplevel"]);
-	const { remote, branch: base } = parseBase(top, baseRef);
+	const { remote, branch: base } = parseBase(context, baseRef);
 	// Fresh, since push permission decides whether the review is recorded at all.
-	const github = await reviewRemote(top, remote, deps, base);
+	const github = await reviewRemote(context, remote, deps, base);
 	if (github === null) return { skipped: `${remote} is not on GitHub`, canPush: null };
 	const head = github.head.repository;
 	const repository = github.up.repository;
@@ -361,7 +360,7 @@ async function openPull(
 	const own = candidates.find((each) => each.head?.toLowerCase() === name);
 	// Another repository's PR counts only when this checkout holds its pushed head, so a stranger's PR from a
 	// branch of the same name neither sets the round's size nor receives its record.
-	const held = candidates.filter((each) => each.sha !== undefined && contains(top, each.sha, "HEAD"));
+	const held = candidates.filter((each) => each.sha !== undefined && contains(context.root, each.sha, "HEAD"));
 	let pull = own ?? (held.length === 1 ? held[0] : undefined);
 	// A fork that works on itself opens its PRs there, never upstream: with none upstream, the head repository's own
 	// PR from the branch into the same base takes the record, as `quest pr land` on that fork reads it.
@@ -395,7 +394,7 @@ async function openPull(
 						: `several open PRs from ${branch} into ${base} with heads this checkout holds, none from ${head.owner}: ${held.map((each) => each.url).join(", ")}`,
 			canPush: github.up.push,
 		};
-	return reviewPull(top, github, pullReader, pull, base, fork);
+	return reviewPull(context.root, github, pullReader, pull, base, fork);
 }
 
 function reviewPull(
@@ -498,24 +497,24 @@ async function landed(github: GitHubReader, repository: Repository, number: numb
 
 /** The `## Models` record of `branch`'s open PR into `baseRef`, or null when it has no PR. */
 export async function pullModels(
-	root: string,
+	context: GitContext,
 	baseRef: string,
 	branch: string,
 	deps: ReviewSource,
 ): Promise<PullModels | null> {
-	const pull = await openPull(root, baseRef, branch, deps);
+	const pull = await openPull(context, baseRef, branch, deps);
 	if ("skipped" in pull) return null;
 	return recorded(await pull.body());
 }
 
 /** `branch`'s open PR into `baseRef`, or null when it has none, for a run that posts nothing to name it by. */
 export async function pullOn(
-	root: string,
+	context: GitContext,
 	baseRef: string,
 	branch: string,
 	deps: ReviewSource,
 ): Promise<IdentifiedPull | null> {
-	const pull = await openPull(root, baseRef, branch, deps);
+	const pull = await openPull(context, baseRef, branch, deps);
 	return "skipped" in pull
 		? null
 		: { repository: pull.repository, repositoryId: pull.repositoryId, number: pull.number };
@@ -527,12 +526,12 @@ export async function pullOn(
  * verify.
  */
 export async function reviewAuthor(
-	root: string,
+	context: GitContext,
 	baseRef: string,
 	branch: string,
 	deps: ReviewSource,
 ): Promise<(Contributor & { writer: boolean; comments: WriterComment[] }) | null> {
-	const pull = await openPull(root, baseRef, branch, deps);
+	const pull = await openPull(context, baseRef, branch, deps);
 	if ("skipped" in pull) return null;
 	const [owner, repo] = pull.repository.split("/") as [string, string];
 	const author = await pull.author();
@@ -543,13 +542,13 @@ export async function reviewAuthor(
 
 /** Validate the GitHub PR and its base before starting reviewers. */
 export async function requirePosting(
-	root: string,
+	context: GitContext,
 	baseRef: string,
 	branch: string,
 	baseSha: string,
 	deps: ReviewSource,
 ): Promise<IdentifiedPull | null> {
-	const pull = await openPull(root, baseRef, branch, deps);
+	const pull = await openPull(context, baseRef, branch, deps);
 	if ("skipped" in pull) return null;
 	if (pull.location !== "upstream") {
 		// The fork's base is the remote's configured name, which a rewritten fetch URL, such as a mirror, may serve behind
@@ -568,7 +567,7 @@ export async function requirePosting(
  * which already holds its rounds. An acceptance is saved only here, once GitHub attests it.
  */
 export async function commitReview(
-	root: string,
+	context: GitContext,
 	reviewed: ReviewResult,
 	store: Pick<ReviewStore, "markCommitted">,
 	deps: ReviewSource & { env: NodeJS.ProcessEnv; fetch: typeof fetch } & {
@@ -581,7 +580,7 @@ export async function commitReview(
 		(reviewed.accepted !== undefined || reviewed.rounds.every((round) => round.findings.length === 0))
 	)
 		return { skipped: "this head needs every reviewer its level seats; run quest review without --harness" };
-	const pull = await openPull(root, reviewed.base.ref, reviewed.branch, deps);
+	const pull = await openPull(context, reviewed.base.ref, reviewed.branch, deps);
 	if ("skipped" in pull) return { skipped: pull.skipped };
 	// A PR that replaced the one the run was sized and seated for, as one opened upstream during the round, may need more
 	// review than it got.
@@ -598,6 +597,7 @@ export async function commitReview(
 	const { moved, body } = reviewed;
 	await deps.selected?.verify(body);
 	const outcome = runOutcome(reviewed);
+	const { root } = context;
 	const mergeBase = git(root, ["merge-base", reviewed.base.sha, reviewed.head]);
 	const security = await securityOf(reviewed);
 	// The fork's base is the remote's configured name, which a rewritten fetch URL, such as a mirror, may not serve, so

@@ -2,6 +2,7 @@
 import type { Status } from "@kixel-ai/quest-core/forge";
 import { settlesReview } from "@kixel-ai/quest-core/pr-body";
 import { REVIEW_CONTEXT } from "@kixel-ai/quest-github/review-trust";
+import type { GitContext } from "../pr/github";
 import { git } from "../sys/git";
 import { fetchBase, fetchPull, parseBase, sessionBranch } from "./base";
 import { pullOn, type ReviewSource } from "./record";
@@ -14,7 +15,7 @@ import type { PostedOn } from "./types";
  * A head that is not the PR's pushed one, and a contributor's without a clear security pass, always need a round.
  */
 export async function covered(
-	root: string,
+	context: GitContext,
 	{ base, branch }: { base?: string; branch?: string },
 	source: ReviewSource,
 	read: (pull: PostedOn) => Promise<Status>,
@@ -22,13 +23,13 @@ export async function covered(
 	bodyOf: (pull: PostedOn) => Promise<string>,
 	signal?: AbortSignal,
 ): Promise<string | null> {
-	const top = git(root, ["rev-parse", "--show-toplevel"]);
 	const { selected } = source;
+	const top = context.root;
 	// The round refuses a dirty checkout, saying why.
 	if (!selected && git(top, ["status", "--porcelain"]) !== "") return null;
-	const { ref, sha } = selected ? await fetchPull(top, selected, signal) : await fetchBase(top, base, signal);
-	const from = selected?.branch ?? sessionBranch(top, branch, parseBase(top, ref).branch);
-	const pull = await pullOn(top, ref, from, source);
+	const { ref, sha } = selected ? await fetchPull(context, selected, signal) : await fetchBase(context, base, signal);
+	const from = selected?.branch ?? sessionBranch(top, branch, parseBase(context, ref).branch);
+	const pull = await pullOn(context, ref, from, source);
 	if (pull === null) return null;
 	const status = await read(pull);
 	const { reviewRecord: record, securityPass, securityPassExempt, author } = status;
