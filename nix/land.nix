@@ -76,7 +76,7 @@ stdenvNoCC.mkDerivation {
     # Contend the first lock to test startup without a service PATH or network access.
     ${lib.getExe git} init -q fixture
     ${lib.getExe git} -C fixture remote add origin https://github.com/example/project.git
-    bun -e 'await Bun.write("key", require("crypto").generateKeyPairSync("ed25519").privateKey.export({type:"pkcs8", format:"pem"}))'
+    bun -e 'await Bun.write("key", require("crypto").generateKeyPairSync("rsa", {modulusLength:2048}).privateKey.export({type:"pkcs8", format:"pem"}))'
     if QUEST_LAND_KEY="$PWD/key" ${lib.getExe' util-linux "flock"} fixture/.git/quest-land-main.lock \
       env PATH="" "$out/bin/quest-land" --root fixture --state state --base main --app-id 1 2> startup.log; then
       exit 1

@@ -48,7 +48,7 @@ export type Forge = ReturnType<typeof createForge>;
 /** The clients for the command line `host` is. */
 export function createForge({ postingDeps, root, warn }: Host) {
 	const isolation = new Map<string, boolean>();
-	let shared: GitHubDependencies | undefined;
+	let shared: ReturnType<typeof gitHubDependencies> | undefined;
 	const github = (quota: GitHubDependencies["quota"] = "fail") => {
 		shared ??= gitHubDependencies(warn, "fail", isolation);
 		return { ...shared, quota };

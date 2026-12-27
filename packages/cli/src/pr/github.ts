@@ -142,7 +142,7 @@ export function gitHubDependencies(
 	warn: (message: string) => void,
 	quota: GitHubDependencies["quota"] = "fail",
 	isolation: Map<string, boolean> = new Map(),
-): GitHubDependencies {
+): GitHubDependencies & { token: string } {
 	return {
 		isolation,
 		fetch,
@@ -153,6 +153,11 @@ export function gitHubDependencies(
 		quota,
 		cache: responseCache(),
 	};
+}
+
+/** Resolve the writer's credential for a Git operation that needs the token itself. */
+export async function gitHubWriteToken(deps: GitHubDependencies): Promise<string> {
+	return typeof deps.token === "function" ? deps.token() : deps.token;
 }
 
 /**

@@ -6,7 +6,14 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { commandEnvironment } from "@kixel-ai/quest-cli/sys/program";
 import { tempDir } from "@kixel-ai/quest-cli/test/fixture";
-import { GitHub, GitHubReader, reading, requirements } from "@kixel-ai/quest-github/client";
+import {
+	GitHub,
+	GitHubOutage,
+	GitHubReader,
+	memoryResponseCache,
+	reading,
+	requirements,
+} from "@kixel-ai/quest-github/client";
 import { pin } from "@kixel-ai/quest-github/land";
 import { ACTIONS_APP, type Pull } from "@kixel-ai/quest-test-support/github";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
@@ -22,9 +29,11 @@ import {
 	IDLE_DELAY,
 	installationToken,
 	keyPath,
+	landApp,
 	lockCheckout,
 	lockRepository,
 	type PassState,
+	PermissionRefused,
 	type RateLimit,
 	recordRateLimit,
 	startDaemon,
@@ -580,31 +589,67 @@ describe("quest land", () => {
 describe("host daemon", () => {
 	afterEach(() => unstubAllEnvs());
 
-	test("refreshes API tokens after expiry and after a 401", async () => {
+	test("revalidates API reads across refresh and revocation and observes the actual 304 budget", async () => {
 		let clock = 0;
 		let minted = 0;
-		const seen: string[] = [];
-		let unauthorized = false;
-		const deps = apiDependencies(async () => `token-${++minted}`, {
+		const limits = new Map<string, RateLimit>();
+		const seen: [string | null, string | null][] = [];
+		const send = (async (_input, init) => {
+			const headers = new Headers(init?.headers);
+			seen.push([headers.get("authorization"), headers.get("if-none-match")]);
+			if (seen.length === 1) return Response.json({ state: "open" }, { headers: { etag: '"pr"' } });
+			if (seen.length === 3) return new Response(null, { status: 401 });
+			return new Response(null, {
+				status: 304,
+				headers: { "x-ratelimit-limit": "100", "x-ratelimit-remaining": String(100 - seen.length) },
+			});
+		}) as typeof fetch;
+		const deps = apiDependencies(
+			async () => `token-${++minted}`,
+			{
+				quota: "wait",
+				now: () => clock,
+				sleep: async () => {},
+				warn: () => {},
+				cache: memoryResponseCache(),
+				fetch: send,
+			},
+			limits,
+		);
+		expect(deps.fetch).toBe(send);
+		const poll = async () => (await new GitHub(deps).request("/repos/upstream/project/pulls/1")).json();
+		expect(await poll()).toEqual({ state: "open" });
+		clock += 50 * 60_000;
+		expect(await poll()).toEqual({ state: "open" });
+		expect(await poll()).toEqual({ state: "open" });
+		expect(seen).toEqual([
+			["Bearer token-1", null],
+			["Bearer token-2", '"pr"'],
+			["Bearer token-2", '"pr"'],
+			["Bearer token-3", '"pr"'],
+		]);
+		expect(limits.get("core")).toEqual({ remaining: 96, limit: 100 });
+	});
+
+	test("a static merge token bypasses the queue credential even when refused", async () => {
+		let minted = 0;
+		const sent: (string | null)[] = [];
+		const deps = apiDependencies(async () => `queue-${++minted}`, {
 			quota: "wait",
-			now: () => clock,
+			now: () => 0,
 			sleep: async () => {},
 			warn: () => {},
 			fetch: (async (_input, init) => {
-				seen.push(new Headers(init?.headers).get("Authorization")!);
-				if (unauthorized) {
-					unauthorized = false;
-					return new Response(null, { status: 401 });
-				}
-				return Response.json({});
+				sent.push(new Headers(init?.headers).get("authorization"));
+				return Response.json({}, { status: init?.method === "PUT" ? 401 : 200 });
 			}) as typeof fetch,
 		});
-		await deps.fetch("https://api.github.com/test");
-		clock += 61 * 60_000;
-		await deps.fetch("https://api.github.com/test");
-		unauthorized = true;
-		await deps.fetch("https://api.github.com/test");
-		expect(seen).toEqual(["Bearer token-1", "Bearer token-2", "Bearer token-2", "Bearer token-3"]);
+		const pr = "/repos/upstream/project/pulls/1";
+		const merge = new GitHub({ ...deps, token: "merge" });
+		await expect(merge.request(`${pr}/merge`, { method: "PUT", body: {} })).rejects.toThrow("GitHub HTTP 401");
+		expect(minted).toBe(0);
+		await new GitHub(deps).request(pr);
+		expect(sent).toEqual(["Bearer merge", "Bearer queue-1"]);
 	});
 
 	test("does not send the installation token to artifact storage", async () => {
@@ -737,12 +782,6 @@ describe("host daemon", () => {
 	test("starts one daemon per base from one checkout and refuses a second on the same base", async () => {
 		const forge = new Forge();
 		const root = forge.clone();
-		const key = join(tempDir(), "key.pem");
-		writeFileSync(
-			key,
-			generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }),
-		);
-		stubEnv("QUEST_LAND_KEY", key);
 		stubEnv("STATE_DIRECTORY", tempDir());
 		const main = { state: "" };
 		const release = { state: "", base: "release/v1" };
@@ -793,7 +832,7 @@ describe("host daemon", () => {
 		expect(commandEnvironment().PATH).toBe("/usr/bin:/bin");
 	});
 
-	test("scopes App tokens to the repository", async () => {
+	test("scopes App tokens to the repository, including when the key is stored as PKCS#8", async () => {
 		const key = join(tempDir(), "key.pem");
 		writeFileSync(
 			key,
@@ -802,7 +841,7 @@ describe("host daemon", () => {
 		let body: unknown;
 		stubEnv("QUEST_LAND_KEY", key);
 		const permissions = { contents: "write", pull_requests: "write", workflows: "write" } as const;
-		const token = await installationToken(REPOSITORY, { appId: "123" }, permissions, {
+		const app = await landApp("123", {
 			now: Date.now,
 			fetch: (async (input, init) => {
 				if (String(input).endsWith("/installation")) return Response.json({ id: 5 });
@@ -810,37 +849,55 @@ describe("host daemon", () => {
 				return Response.json({ token: "scoped" });
 			}) as typeof fetch,
 		});
-		expect(token).toBe("scoped");
+		expect(await installationToken(REPOSITORY, app, permissions)).toBe("scoped");
 		expect(body).toEqual({ repositories: ["project"], permissions });
+	});
+
+	test("distinguishes an installation permission refusal from HTTP and network outages", async () => {
+		const key = join(tempDir(), "key.pem");
+		writeFileSync(
+			key,
+			generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" }),
+		);
+		stubEnv("QUEST_LAND_KEY", key);
+		let status = 422;
+		const app = await landApp("123", {
+			now: Date.now,
+			fetch: (async (input) => {
+				if (String(input).endsWith("/installation")) return Response.json({ id: 5 });
+				if (!status) throw new TypeError("connection reset");
+				if (status === 403) return Response.json({ message: "secondary rate limit" }, { status });
+				return new Response(null, { status });
+			}) as typeof fetch,
+		});
+		const mint = () => installationToken(REPOSITORY, app, { contents: "write" });
+		await expect(mint()).rejects.toBeInstanceOf(PermissionRefused);
+		for (status of [403, 429, 500, 503, 0]) await expect(mint()).rejects.toBeInstanceOf(GitHubOutage);
 	});
 
 	test.each([-15, 15, 120])("signs again by GitHub's clock on a host %i minutes off", async (minutes) => {
 		const key = join(tempDir(), "key.pem");
 		writeFileSync(
 			key,
-			generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }),
+			generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" }),
 		);
 		stubEnv("QUEST_LAND_KEY", key);
 		const server = Date.parse("2030-01-01T00:00:00Z");
 		const statuses: number[] = [];
-		const token = await installationToken(
-			REPOSITORY,
-			{ appId: "123" },
-			{ contents: "read" },
-			{
-				now: () => server + minutes * 60_000,
-				fetch: (async (input, init) => {
-					const jwt = new Headers(init?.headers).get("authorization")!.slice("Bearer ".length);
-					const { iat, exp } = JSON.parse(Buffer.from(jwt.split(".")[1]!, "base64url").toString());
-					const good = iat * 1000 <= server && exp * 1000 > server && exp * 1000 <= server + 10 * 60_000;
-					statuses.push(good ? 200 : 401);
-					const headers = { date: new Date(server).toUTCString() };
-					if (!good) return Response.json({}, { status: 401, headers });
-					return Response.json(String(input).endsWith("/installation") ? { id: 5 } : { token: "t" }, { headers });
-				}) as typeof fetch,
-			},
-		);
-		expect(token).toBe("t");
-		expect(statuses).toEqual([401, 200, 200]);
+		const app = await landApp("123", {
+			now: () => server + minutes * 60_000,
+			fetch: (async (input, init) => {
+				const jwt = new Headers(init?.headers).get("authorization")!.slice("Bearer ".length);
+				const { iat, exp } = JSON.parse(Buffer.from(jwt.split(".")[1]!, "base64url").toString());
+				const good = iat * 1000 <= server && exp * 1000 > server && exp * 1000 <= server + 10 * 60_000;
+				statuses.push(good ? 200 : 401);
+				const headers = { date: new Date(server).toUTCString() };
+				if (!good) return Response.json({}, { status: 401, headers });
+				return Response.json(String(input).endsWith("/installation") ? { id: 5 } : { token: "t" }, { headers });
+			}) as typeof fetch,
+		});
+		expect(await installationToken(REPOSITORY, app, { contents: "read" })).toBe("t");
+		expect(await installationToken(REPOSITORY, app, { contents: "write" })).toBe("t");
+		expect(statuses).toEqual([401, 200, 200, 200, 200]);
 	});
 });

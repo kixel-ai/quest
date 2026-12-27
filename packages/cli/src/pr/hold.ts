@@ -63,6 +63,7 @@ import { contributorClearance, reviewDecisions, unreviewedProtected } from "@kix
 import { describe, readSignals } from "@kixel-ai/quest-github/signals";
 import { classifyCheck } from "@kixel-ai/quest-github/status";
 import { patchBody } from "./body";
+import { gitHubWriteToken } from "./github";
 import { ALLOWS, contexts, enqueue, METHOD_NAMES } from "./land";
 import type { LandingCheck, LandingHead } from "./landed";
 import { retire } from "./retire";
@@ -344,7 +345,7 @@ export async function finish(
 	const ready = async () => {
 		validCausedBy(snapshot);
 		settled(snapshot.body);
-		const head = landingHead(pr, snapshot, deps.token);
+		const head = landingHead(pr, snapshot, await gitHubWriteToken(deps));
 		const findings = await check(head);
 		if (findings.length)
 			throw new Refusal(
@@ -516,7 +517,7 @@ export async function land(
 	};
 	const snapshot = await labels.read();
 	permit(snapshot);
-	const head = { ...landingHead(pr, snapshot, deps.token), sha };
+	const head = { ...landingHead(pr, snapshot, await gitHubWriteToken(deps)), sha };
 	const sameClosingInput = (fresh: Snapshot) => {
 		if (changedClosures(head, fresh) || (head.closing.size > 0 && fresh.baseSha !== snapshot.baseSha)) {
 			throw new Refusal(

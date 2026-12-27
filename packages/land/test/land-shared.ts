@@ -437,7 +437,7 @@ export class Forge {
 	stranger?: number;
 
 	/** A token for the gate, with `permissions` beyond reading and writing the queue. */
-	async deps(permissions: Record<string, string> = {}, exact = false): Promise<GitHubDependencies> {
+	async deps(permissions: Record<string, string> = {}, exact = false): Promise<GitHubDependencies & { token: string }> {
 		const fetch = fakeGitHub(this.world);
 		const minted = await fetch("https://api.github.com/app/installations/5/access_tokens", {
 			method: "POST",
@@ -664,7 +664,7 @@ export function queueSetup(
 		};
 		queue.token = async (workflows) => {
 			hooks.token?.(workflows);
-			if (!scoped) return deps.token;
+			if (!scoped) return forged.token;
 			latest = workflows;
 			return (await forge.deps(workflows ? { workflows: "write" } : {})).token;
 		};

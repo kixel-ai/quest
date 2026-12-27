@@ -31,6 +31,7 @@ import { trivialEdits } from "../../review/trivial";
 import { GitError, git } from "../../sys/git";
 import { type PrStateDependencies, pullStates, type PullState as RecordedPull } from "../../telemetry/pr-state";
 import { type ClaimDependencies, ensure, held, same, type Upstream, upstreamTip } from "../claims";
+import { gitHubWriteToken } from "../github";
 import { landingCheck } from "../landed";
 import { checkWaits } from "../liveness";
 import { PARKING, parkedLanding, type Routine, routine, supersededDraft } from "../routine";
@@ -237,7 +238,7 @@ export async function gather(
 					base: target,
 					branch: pull.branch,
 					sha: head,
-					token: deps.github().token,
+					token: await gitHubWriteToken(deps.github()),
 					repository: name,
 					closing: issueReferences(pull.body, name, true),
 				});

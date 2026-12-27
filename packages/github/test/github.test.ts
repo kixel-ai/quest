@@ -9,7 +9,9 @@ import {
 	GitHubOutage,
 	GitHubRateLimitError,
 	GitHubReader,
+	memoryResponseCache,
 	mutates,
+	reading,
 	string,
 	WRITE,
 } from "../src/client";
@@ -694,6 +696,52 @@ describe("storage downloads", () => {
 });
 
 describe("credentials", () => {
+	test.each([200, 401])("a write retries a 401 once with a fresh credential, then sees HTTP %i", async (status) => {
+		const sent: string[] = [];
+		const rejected: string[] = [];
+		const remaining: string[] = [];
+		const github = new GitHub({
+			...fixture([]).github.deps,
+			credentialSource: undefined,
+			token: async () => `token-${rejected.length}`,
+			invalidateToken: (value) => rejected.push(value),
+			onRateLimit: (headers) => remaining.push(headers.get("x-ratelimit-remaining")!),
+			fetch: (async (_input, init) => {
+				sent.push(new Headers(init?.headers).get("authorization")!);
+				return json({}, sent.length === 1 ? 401 : status, { "x-ratelimit-remaining": String(10 - sent.length) });
+			}) as typeof fetch,
+		});
+		const write = github.request(`${repo}/issues/1/comments`, { body: { body: "comment" }, repeat: false });
+		if (status === 401) await expect(write).rejects.toThrow("GitHub HTTP 401");
+		else expect((await write).ok).toBe(true);
+		expect(rejected).toEqual(["token-0"]);
+		expect(sent).toEqual(["Bearer token-0", "Bearer token-1"]);
+		expect(remaining).toEqual(["9", "8"]);
+	});
+
+	test("reading revalidates across token rotations only within the writer's cache identity", async () => {
+		let issued = 0;
+		const tags: (string | null)[] = [];
+		const deps: GitHubDependencies = {
+			...fixture([]).github.deps,
+			credentialSource: undefined,
+			token: async () => `token-${++issued}`,
+			cacheIdentity: "queue",
+			cache: memoryResponseCache(),
+			fetch: (async (_input, init) => {
+				const tag = new Headers(init?.headers).get("if-none-match");
+				tags.push(tag);
+				return tag ? new Response(null, { status: 304 }) : json({ issued }, 200, { etag: '"v1"' });
+			}) as typeof fetch,
+		};
+		const get = async (writer: GitHubDependencies) =>
+			(await new GitHubReader(reading(writer)).request(`${repo}/pulls/1`)).json();
+		expect(await get(deps)).toEqual({ issued: 1 });
+		expect(await get(deps)).toEqual({ issued: 1 });
+		expect(await get({ ...deps, cacheIdentity: "probe" })).toEqual({ issued: 3 });
+		expect(tags).toEqual([null, '"v1"', null]);
+	});
+
 	/** A reader on a token that rotates to `next` once invalidated, whose GitHub accepts only `accepted`. */
 	function rotating(next: () => string, accepted: string) {
 		const seen: string[] = [];
@@ -729,6 +777,15 @@ describe("credentials", () => {
 		const graphql = rotating(() => "fresh", "fresh");
 		expect(await graphql.reader.graphql("query { ok }", {})).toEqual({ ok: true });
 		expect(graphql.seen).toEqual(["stale", "fresh"]);
+	});
+
+	test("a token provider outage while replacing a rejected credential stays transient", async () => {
+		const outage = new GitHubOutage("GitHub App request failed: HTTP 503");
+		const { reader, seen } = rotating(() => {
+			throw outage;
+		}, "none");
+		await expect(reader.request(`${repo}/pulls/1`)).rejects.toBe(outage);
+		expect(seen).toEqual(["stale"]);
 	});
 
 	test("a second 401, the same token again, or no other token fails naming the credential it was sent with", async () => {

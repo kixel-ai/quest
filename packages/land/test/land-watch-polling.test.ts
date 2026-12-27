@@ -212,7 +212,7 @@ describe("adaptive active-build polling", () => {
 				});
 			}) as typeof fetch,
 		};
-		queue.token = async () => trackedDeps.token;
+		queue.token = async () => baseDeps.token;
 		const iteration = createWatchIteration({
 			repository: FORGE_REPOSITORY,
 			base: "main",
@@ -297,7 +297,7 @@ describe("adaptive active-build polling", () => {
 				return baseDeps.fetch(input, init);
 			}) as typeof fetch,
 		};
-		queue.token = async () => trackedDeps.token;
+		queue.token = async () => baseDeps.token;
 		const iteration = createWatchIteration({
 			repository: FORGE_REPOSITORY,
 			base: "main",

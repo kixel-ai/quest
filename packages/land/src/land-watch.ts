@@ -45,6 +45,7 @@ import {
 	excerpt,
 	IDLE_DELAY,
 	installationToken,
+	landApp,
 	type PassState,
 	privateRepository,
 	type RateLimit,
@@ -1377,7 +1378,8 @@ export async function watch(
 	}
 	const target = options.alertUrl === undefined ? undefined : alertTarget(options.alertUrl, process.env);
 	const now = { fetch, now: Date.now };
-	const mint = (wanted: Permissions) => installationToken(repository, options, wanted, now);
+	const app = await landApp(options.appId, now);
+	const mint = (wanted: Permissions) => installationToken(repository, app, wanted);
 	// The daemon outlasts a spent quota rather than exit, since nothing would restart its pass sooner.
 	const quota = "wait" as const;
 	const limits = new Map<string, RateLimit>();
@@ -1439,7 +1441,7 @@ export async function watch(
 							base,
 							state: options.state,
 							deny: options.dependabot.deny,
-							// The API token is a placeholder only `apiDependencies` replaces, so its Git reads take a minted one.
+							// The Git check needs only read permission, even when the queue can write.
 							check: async (head) => check({ ...head, token: await mint(own.read) }),
 						}),
 					}

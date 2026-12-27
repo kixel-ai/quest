@@ -46,8 +46,8 @@ export type BaseMergeReaches = (merges: {
 
 /**
  * What a read-only client needs from its host: `fetch`, a clock, a way to pause, the token it reads
- * with, where warnings go, and what to do once the token's hourly quota is spent. The read token may
- * be an App installation's, which can read but never write; a write takes {@link GitHubDependencies}.
+ * with, where warnings go, and what to do once the token's hourly quota is spent. A read token can have
+ * read-only permissions. A write takes {@link GitHubDependencies}.
  */
 export interface GitHubReadDependencies {
 	fetch: typeof fetch;
@@ -73,6 +73,8 @@ export interface GitHubReadDependencies {
 	 * Defaults to the resolved token string.
 	 */
 	cacheIdentity?: string;
+	/** Observe the headers of each GitHub API response, including refusals and ETag revalidations. */
+	onRateLimit?(headers: Headers): void;
 	warn(message: string): void;
 	/**
 	 * `wait` sleeps until a spent quota resets, up to an hour, for a daemon or a waiter whose job is to
@@ -95,18 +97,18 @@ export interface GitHubReadDependencies {
 }
 
 /**
- * What a client that writes needs: the same, with the person's own token, so what it writes is in their
- * name. It has no `readToken`, so it never stands in for read dependencies built on another token.
+ * A write needs the caller's own credential, such as a personal token or a daemon's installation token.
+ * It has no `readToken`, so it never stands in for read dependencies built on another token.
  */
 export interface GitHubDependencies
-	extends Omit<GitHubReadDependencies, "readToken" | "invalidateToken" | "exhaustToken" | "credentialSource"> {
-	token: string;
+	extends Omit<GitHubReadDependencies, "readToken" | "exhaustToken" | "credentialSource"> {
+	token: GitHubReadDependencies["readToken"];
 	/** Where `token` came from. */
 	credentialSource?: CredentialSource;
 }
 
 /**
- * `deps` as read dependencies, reading on the person's own token. Each member is forwarded, called on `deps`, so a
+ * `deps` as read dependencies, reading on the writer's token. Each member is forwarded, called on `deps`, so a
  * host whose members are a class's methods keeps them and their receiver.
  */
 export function reading(deps: GitHubDependencies): GitHubReadDependencies {
@@ -116,7 +118,10 @@ export function reading(deps: GitHubDependencies): GitHubReadDependencies {
 		now: () => deps.now(),
 		sleep: (milliseconds) => deps.sleep(milliseconds),
 		warn: (message) => deps.warn(message),
-		readToken: deps.token,
+		readToken: typeof deps.token === "function" ? deps.token.bind(deps) : deps.token,
+		invalidateToken: deps.invalidateToken?.bind(deps),
+		cacheIdentity: deps.cacheIdentity,
+		onRateLimit: deps.onRateLimit?.bind(deps),
 		credentialSource: deps.credentialSource,
 		isolation: deps.isolation,
 		baseMergeReaches: deps.baseMergeReaches,
@@ -421,7 +426,7 @@ function primaryLimit(headers: Headers): { spent: boolean; reset: number | undef
 }
 
 /** Whether GitHub turned a request away for a rate limit, which any request may wait out and repeat. */
-function limited(response: Response, body: string): boolean {
+export function limited(response: Response, body: string): boolean {
 	return (
 		response.status === 429 ||
 		(response.status === 403 &&
@@ -436,7 +441,7 @@ type ReadOptions = Pick<RequestOptions, "allow" | "accept" | "ttl">;
 
 /**
  * Authenticated REST GETs and GraphQL queries that wait out rate limits, bounded by an optional deadline. It
- * cannot write, so it may hold an installation token; {@link GitHub} writes too, on the person's own.
+ * cannot write, so it may hold a read-only credential. {@link GitHub} writes too.
  */
 export class GitHubReader {
 	/** The longest X-Poll-Interval GitHub asked for since the caller last set this, in milliseconds. */
@@ -696,6 +701,7 @@ export class GitHubReader {
 			}
 			let retry: number | undefined;
 			if (response) {
+				this.deps.onRateLimit?.(response.headers);
 				this.#clockOffset = clockOffset(response, this.deps.now()) ?? this.#clockOffset;
 				this.pollInterval = Math.max(this.pollInterval, seconds(response.headers.get("x-poll-interval")) ?? 0);
 				// Read the body here, so a connection that drops mid-body is retried like one that drops before it.
@@ -712,6 +718,7 @@ export class GitHubReader {
 					try {
 						token = await this.currentToken();
 					} catch (error) {
+						if (unanswered(error)) throw error;
 						const reason = explanation("text" in read ? read.text : "");
 						throw new GitHubHttpError(
 							401,
@@ -1030,7 +1037,7 @@ export class GitHubReader {
 	}
 }
 
-/** A client that reads and writes on the person's own token, so what it writes is in their name. */
+/** A client that reads and writes on the caller's own credential. */
 export class GitHub extends GitHubReader {
 	constructor(
 		deps: GitHubDependencies,

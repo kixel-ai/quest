@@ -1,5 +1,5 @@
 // The host daemon's shared plumbing: App tokens, state, locks, and the retry loop.
-import { createPrivateKey, createSign, randomUUID } from "node:crypto";
+import { createPrivateKey, randomUUID } from "node:crypto";
 import {
 	closeSync,
 	existsSync,
@@ -21,76 +21,57 @@ import {
 	type GitHubDependencies,
 	GitHubGraphQLError,
 	GitHubOutage,
+	limited,
 	object,
+	repositoryPath,
 	string,
 	unanswered,
 } from "@kixel-ai/quest-github/client";
-import { clockOffset } from "@kixel-ai/quest-protocol/clock";
+import { type GitHubApp, githubApp } from "@kixel-ai/quest-protocol/github-app";
 import { BOT } from "./land";
-import { git } from "./land-git";
+import { cachedToken, git } from "./land-git";
 
 /** GitHub would not mint a token with the permissions asked for, which the App's installation lacks. */
 export class PermissionRefused extends Error {}
 
-/** A request to GitHub's API as the App itself, signed with its key. */
-function appRequest(options: { appId: string }, deps: Pick<GitHubDependencies, "fetch" | "now">) {
-	const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
-	const sign = (offset: number) => {
-		const now = Math.floor((deps.now() + offset) / 1000);
-		const payload = `${encode({ alg: "RS256", typ: "JWT" })}.${encode({ iat: now - 60, exp: now + 540, iss: options.appId })}`;
-		const signature = createSign("RSA-SHA256").update(payload).sign(readFileSync(keyPath())).toString("base64url");
-		return `${payload}.${signature}`;
-	};
-	let jwt = sign(0);
-	return async (path: string, body?: unknown): Promise<unknown> => {
-		const send = () =>
-			deps
-				.fetch(`https://api.github.com${path}`, {
-					method: body === undefined ? "GET" : "POST",
-					headers: {
-						Authorization: `Bearer ${jwt}`,
-						Accept: "application/vnd.github+json",
-						"User-Agent": "quest",
-					},
-					...(body === undefined ? {} : { body: JSON.stringify(body) }),
-				})
-				.catch((error: unknown) => {
-					throw new GitHubOutage(`GitHub App request failed: ${String(error)}`, { cause: error });
-				});
-		let response = await send();
-		// GitHub refuses a JWT signed by a clock far from its own, and its refusal says the right time.
-		const offset = response.status === 401 ? clockOffset(response, deps.now()) : undefined;
-		if (offset !== undefined) {
-			await response.body?.cancel();
-			jwt = sign(offset);
-			response = await send();
-		}
-		if (!response.ok) {
-			const refusal = `GitHub App request failed: HTTP ${response.status}`;
-			if (response.status === 422) throw new PermissionRefused(refusal);
-			throw response.status === 429 || response.status >= 500 ? new GitHubOutage(refusal) : new Error(refusal);
-		}
-		return response.json();
-	};
+/** One App per watcher, whose App ID and key path are fixed at startup. All token scopes share its clock. */
+export function landApp(appId: string, deps: Pick<GitHubDependencies, "fetch" | "now">): Promise<GitHubApp> {
+	const key = readFileSync(keyPath(), "utf8");
+	// GitHub hands out PKCS#1. Also accept keys stored as PKCS#8, as the daemon has always done.
+	const pem = key.startsWith("-----BEGIN PRIVATE KEY-----")
+		? createPrivateKey(key).export({ type: "pkcs1", format: "pem" }).toString()
+		: key;
+	return githubApp({ id: Number(appId), pem, userAgent: "quest", fetch: deps.fetch, now: deps.now });
 }
 
 /** Mint a short-lived token for this repository, never the installation's other repositories. */
 export async function installationToken(
 	repository: Repository,
-	options: { appId: string },
+	app: GitHubApp,
 	permissions: Record<string, "read" | "write">,
-	deps: Pick<GitHubDependencies, "fetch" | "now">,
 ): Promise<string> {
-	const request = appRequest(options, deps);
-	const installation = object(await request(`/repos/${repository.owner}/${repository.repo}/installation`));
-	return string(
-		object(
-			await request(`/app/installations/${Number(installation.id)}/access_tokens`, {
-				repositories: [repository.repo],
-				permissions,
-			}),
-		).token,
-	);
+	const outage = (error: unknown): never => {
+		throw new GitHubOutage(`GitHub App request failed: ${String(error)}`, { cause: error });
+	};
+	const request = async (path: string, body?: object) => {
+		const response = await app.request(path, await app.jwt(), body && { method: "POST", body }).catch(outage);
+		if (!response.ok) {
+			let reason = "";
+			if (response.status === 403) reason = await response.text().catch(outage);
+			else await response.body?.cancel();
+			const refusal = `GitHub App request failed: HTTP ${response.status}`;
+			if (response.status === 422) throw new PermissionRefused(refusal);
+			throw limited(response, reason) || response.status >= 500 ? new GitHubOutage(refusal) : new Error(refusal);
+		}
+		return object(JSON.parse(await response.text().catch(outage)));
+	};
+	const { id } = await request(`${repositoryPath(repository)}/installation`);
+	if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1) throw new Error("invalid GitHub installation ID");
+	const minted = await request(`/app/installations/${id}/access_tokens`, {
+		repositories: [repository.repo],
+		permissions,
+	});
+	return string(minted.token);
 }
 
 /** Whether the daemon's stop cut the step short, as it ends every wait. */
@@ -298,33 +279,14 @@ export function apiDependencies(
 	base: Omit<GitHubDependencies, "token">,
 	limits?: Map<string, RateLimit>,
 ): GitHubDependencies {
-	let cached: { token: string; until: number } | undefined;
+	const cached = cachedToken(mint, () => base.now());
 	return {
 		...base,
-		token: "quest-api",
-		fetch: (async (input, init) => {
-			// A merge's fresh, PR-scoped token must not be replaced by the cached queue token.
-			const authorization = new Headers(init?.headers).get("Authorization");
-			const origin = new URL(String(input)).origin;
-			if (origin !== "https://api.github.com" || (authorization && authorization !== "Bearer quest-api")) {
-				const response = await base.fetch(input, init);
-				if (limits) recordRateLimit(limits, response.headers);
-				return response;
-			}
-			const request = async () => {
-				if (!cached || base.now() >= cached.until) cached = { token: await mint(), until: base.now() + 50 * 60_000 };
-				const headers = new Headers(init?.headers);
-				headers.set("Authorization", `Bearer ${cached.token}`);
-				return base.fetch(input, { ...init, headers });
-			};
-			let response = await request();
-			if (response.status === 401) {
-				cached = undefined;
-				response = await request();
-			}
-			if (limits) recordRateLimit(limits, response.headers);
-			return response;
-		}) as typeof fetch,
+		token: cached.token,
+		invalidateToken: cached.invalidate,
+		// Each permission scope owns one in-memory cache for the watcher's lifetime, across token rotations.
+		cacheIdentity: base.cacheIdentity ?? randomUUID(),
+		onRateLimit: limits ? (headers) => recordRateLimit(limits, headers) : base.onRateLimit,
 	};
 }
 
@@ -352,7 +314,7 @@ export function lockRepository(root: string, base: string): Promise<() => void> 
 }
 
 /**
- * Prepare a daemon for `repository`: check the App key, resolve its base in `options` once, from
+ * Prepare a daemon for `repository`: resolve its base in `options` once, from
  * `--base` or `defaultBase`, for the daemon's life, resolve and create its state directory, and hold
  * one lock per checkout's repository and base and one per state directory, whichever two daemons
  * would share, so two watchers never run beside each other on one base while
@@ -364,8 +326,6 @@ export async function startDaemon(
 	options: { state: string; base?: string },
 	defaultBase: () => Promise<string>,
 ): Promise<() => void> {
-	// These are startup configuration failures; transient network failures in the loop are recoverable.
-	createPrivateKey(readFileSync(keyPath()));
 	options.base ||= await defaultBase();
 	const base = options.base;
 	options.state = resolve(root, options.state || defaultState(repository, base));
