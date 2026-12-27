@@ -27,7 +27,9 @@ export function registerTriage(cli: Cli): void {
 		.action(async (values: string[], options: { json?: boolean }) => {
 			const { GitHubReader } = await import("@kixel-ai/quest-github/client");
 			const { readIssueSnapshots } = await import("@kixel-ai/quest-github/triage");
-			const { originRepository } = await import("../pr/github");
+			const { originRepository, requireRemote } = await import("../pr/github");
+			const { upstream } = await import("../pr/claims");
+			const { METADATA_TTL } = await import("@kixel-ai/quest-github/client");
 			const { parseIssueUrl, runTriage, triageOutput } = await import("../review/triage");
 			const { interruptible } = await import("./review-run");
 			if (values.length === 0) throw new UsageError("give at least one GitHub issue URL");
@@ -35,10 +37,17 @@ export function registerTriage(cli: Cli): void {
 			const unique = new Set(refs.map((ref) => `${ref.owner.toLowerCase()}/${ref.repo.toLowerCase()}#${ref.number}`));
 			if (unique.size !== refs.length) throw new UsageError("give each issue URL once");
 			interruptible(cli, async (signal) => {
-				const { readDeps } = await forge();
+				const { readDeps, claimDependencies } = await forge();
 				const origin = originRepository(root());
-				if (origin !== null && refs.some((ref) => !sameRepository(ref, origin)))
-					throw new UsageError(`all issues must belong to ${origin.owner}/${origin.repo}, the checkout's origin`);
+				const resolved =
+					origin === null
+						? null
+						: await upstream(root(), requireRemote(root(), "origin"), claimDependencies(), METADATA_TTL);
+				const issueRepository = resolved?.github?.repository ?? origin;
+				if (issueRepository !== null && refs.some((ref) => !sameRepository(ref, issueRepository)))
+					throw new UsageError(
+						`all issues must belong to ${issueRepository.owner}/${issueRepository.repo}, the checkout's upstream`,
+					);
 				const groups = new Map<string, { repository: Repository; numbers: number[] }>();
 				for (const ref of refs) {
 					const key = `${ref.owner.toLowerCase()}/${ref.repo.toLowerCase()}`;

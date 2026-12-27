@@ -385,8 +385,7 @@ only quests, as one abandoning its quest does.
 
 `quest check --issues` also lists the upstream's open issues labeled `quest`
 that no quest in the checkout mentions, oldest first, for you to close, plan, or
-unlabel (open issues handled only by an open PR appear here as `pr-open` until
-that PR merges or closes). It reads GitHub and changes nothing, and what it lists fails no check:
+unlabel. It reads GitHub and changes nothing, and what it lists fails no check:
 
 ```console
 $ quest check --issues
@@ -415,6 +414,34 @@ A link into a submodule that is not checked out, as in a fresh worktree or
 local git directory holds that commit, such as the main worktree's. Otherwise
 `quest check` notes the submodule and skips its links rather than reporting
 them broken.
+
+## Find untriaged issues
+
+Run `quest issues` to list open GitHub issues without the `quest` label.
+Other labels are fine. The command reads the upstream default branch and open
+PRs, including drafts. Use `--remote <name>` to select a remote other than
+`origin`. No issues, labels, or PRs change.
+
+Each issue appears in exactly one group, in this order of precedence.
+
+- `ownedInBase` names the quest whose `## Closes` section owns the issue.
+  Add the missing label even if an open PR also covers the issue.
+- `coveredByPr` lists the remaining issues covered by open PRs. Leave these
+  unlabeled so they return to triage if the last covering PR closes unmerged.
+- `untriaged` lists the issues left to [triage](triage.md).
+
+GitHub's closing references count. For writers, Quest also reads closing
+keywords such as `Fixes #123` in PR bodies and `## Closes` in quests added or
+edited on `quest-import/*` or `quest-plan/*` branches. A `Part of #123`
+mention alone leaves the issue in the queue.
+
+Text output shows the triage queue, missing labels and a count of PR-only
+issues. Add `--include-covered` to list those issues too. `--json` always
+includes all three groups, sorted by issue number. Each record has a number, URL and author login when known. Both
+`ownedInBase` and `coveredByPr` include `coveringPrs` with all covering PR URLs. Use `quest schema issues` for the full schema.
+
+For the inverse check, `quest check --issues` lists open issues **with** the
+`quest` label that no quest in the local checkout mentions.
 
 ## Move and delete quests
 

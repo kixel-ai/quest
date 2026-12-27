@@ -14,6 +14,7 @@ import { registerGate } from "./commands/gate";
 import { registerGuide } from "./commands/guide";
 import { registerHook } from "./commands/hook";
 import { registerInit } from "./commands/init";
+import { registerIssues } from "./commands/issues";
 import { registerLoop } from "./commands/loop";
 import { registerModels } from "./commands/models";
 import { registerMv } from "./commands/mv";
@@ -43,6 +44,7 @@ const GROUPS: Record<string, ((cli: Cli) => void)[]> = {
 	"Setup:": [registerInit, registerSetup, registerUpgrade, registerUninstall],
 	"Quest tree:": [
 		registerCheck,
+		registerIssues,
 		registerUnblocked,
 		registerWaiting,
 		registerNext,
