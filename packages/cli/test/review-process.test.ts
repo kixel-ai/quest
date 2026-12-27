@@ -274,7 +274,7 @@ fakes("a level L seat that cannot run is an outage that stops the other seat", a
 	stubEnv("FAKE_LIMITED", "reset");
 	const astra = await quest("--root", s.repo, "review", "--size", "L");
 	expect(astra.stderr).toContain(
-		`error: too few level L reviewers could run: gpt-6.3-astra xhigh (codex hit its usage limit; resets ${codexReset})`,
+		`error: too few level L reviewers could run: gpt-6.3-astra medium (codex hit its usage limit; resets ${codexReset})`,
 	);
 	expect(astra.code).toBe(3);
 	// Opus is at its limit as the second while Sol's turn hangs: Sol is stopped, and the run fails.

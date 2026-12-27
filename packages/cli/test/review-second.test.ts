@@ -11,6 +11,7 @@ import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-s
 import { rawDiff } from "../src/review/history";
 import { parseState, sessionFile } from "../src/review/state";
 import type { Round, Tally } from "../src/review/types";
+import { tempDir } from "./fixture";
 import { accept, FINDING, fakes, git, quest, review, reviewed, setup, UNRECORDED, write } from "./review-fakes";
 import { commit, moveBase, onGitHub, reviewersOf } from "./review-shared";
 
@@ -228,6 +229,24 @@ fakes("the single-seat pilot records exclusions only for identified M PRs", asyn
 	expect(await pilot(docs.repo, 1)).toMatchObject({ seats: ["claude"], arms: [excluded] });
 });
 
+fakes("a host whose models.json draws no reviewer A/B seats its own ladder and records the exclusion", async () => {
+	stubEnv("FAKE_REPLY", PASSING);
+	const configure = (config: object) => {
+		const path = join(tempDir(), "models.json");
+		writeFileSync(path, JSON.stringify(config));
+		stubEnv("QUEST_MODELS_FILE", path);
+	};
+	const excluded = { "review-m-single-opus": "excluded" };
+	// PR 7 draws the single seat, which this host never gives it.
+	configure({ experiments: false });
+	expect(await pilot(setup(null).repo, 7)).toMatchObject({ seats: ["claude", "codex"], arms: [excluded, excluded] });
+	const models = [{ harness: "codex", model: "gpt-6.2-sol", effort: "low" }];
+	configure({ reviews: { M: { seats: 1, models } } });
+	const own = await pilot(setup(null).repo, 1);
+	expect(own).toMatchObject({ seats: ["codex"], arms: [excluded] });
+	expect(own.reviewed.rounds[0]).toMatchObject({ model: "gpt-6.2-sol", effort: "low" });
+});
+
 fakes("a PR two seats reviewed on any host keeps both in the single-seat arm", async () => {
 	stubEnv("FAKE_REPLY", PASSING);
 	const elsewhere = { elsewhere: ["pick" as const, "second" as const] };
@@ -275,7 +294,7 @@ fakes("a later round passes a writer PR's head without the second seat until a n
 		["claude", false],
 		["codex", false],
 	];
-	const astra = { harness: "codex", model: "gpt-6.3-astra", effort: "high" };
+	const astra = { harness: "codex", model: "gpt-6.3-astra", effort: "medium" };
 	const codexCalls = () => s.calls().filter((call) => call.argv[0] === "exec").length;
 	const change = () => commit(repo, `// edit ${s.calls().length}\n`);
 	stubEnv("FAKE_REPLY", PASSING);
@@ -296,7 +315,7 @@ fakes("a later round passes a writer PR's head without the second seat until a n
 		}
 		const plain = await quest("--root", repo, "review", "--size", "S");
 		expect(plain.stdout).toContain(
-			"\nnot needed codex gpt-6.3-astra high second (it reviewed these files in an earlier round, the change has touched no new file since, and the first reviewer settles any finding it left open)\n",
+			"\nnot needed codex gpt-6.3-astra medium second (it reviewed these files in an earlier round, the change has touched no new file since, and the first reviewer settles any finding it left open)\n",
 		);
 
 		// Claude alone holds the head on its own finding, then passes the fix.
@@ -564,7 +583,7 @@ fakes("a PR of quests or Markdown alone seats Opus at its level's effort, unless
 	const { repo } = setup();
 	const { posts } = onGitHub(repo, [{ number: 11, body: "" }]);
 	const opus = "reviewer claude claude-opus-5-6 high";
-	const both = [opus, "reviewer codex gpt-6.3-astra high second"];
+	const both = [opus, "reviewer codex gpt-6.3-astra medium second"];
 	const run = async (path: string, ...args: string[]) => {
 		git(repo, "reset", "-q", "--hard", "origin/main");
 		for (const each of ["docs/guide.md", path]) write(repo, each, "# [L] New\n\n## Goal\n\nNew.\n");
@@ -588,7 +607,7 @@ fakes("a PR of quests or Markdown alone seats Opus at its level's effort, unless
 		expect(posts.at(-1)!.runs[0]).toMatchObject({ level: "L", outcome: "passed", rounds: [{ seat: "pick" }] });
 		stubEnv("FAKE_FAILS", "claude");
 		stubEnv("FAKE_LOGGED_OUT", "1");
-		expect(await run("docs/more.md")).toEqual(["reviewer codex gpt-6.3-astra xhigh"]);
+		expect(await run("docs/more.md")).toEqual(["reviewer codex gpt-6.3-astra medium"]);
 	} finally {
 		unstubAllGlobals();
 	}

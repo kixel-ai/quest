@@ -53,11 +53,11 @@ fakes("a round on the head the last round passed runs no reviewer and repeats th
 	expect(again.code, again.stderr).toBe(UNRECORDED);
 	expect(s.calls()).toHaveLength(calls);
 	const rounds: Round[] = JSON.parse(first.stdout).rounds;
-	expect(rounds.map((round) => round.effort)).toEqual(["high", "high"]);
+	expect(rounds.map((round) => round.effort)).toEqual(["high", "medium"]);
 	expect(JSON.parse(again.stdout).rounds).toEqual(
 		rounds.map((round: object) => ({ ...round, usage: [], unchanged: true })),
 	);
-	// XL keeps Opus high, whose passing round on this head stands, and seats Astra at xhigh in a session of its own,
+	// XL keeps Opus high, whose passing round on this head stands, and seats Astra at high in a session of its own,
 	// since its effort changed, which reviews the head.
 	const resized = await quest("--root", s.repo, "review", "--json", "--size", "XL");
 	expect(resized.code, resized.stderr).toBe(UNRECORDED);
@@ -492,14 +492,14 @@ fakes("the PR's Models record sizes the review", async () => {
 		// A latest implementer whose model is unknown avoids nothing (level M: Opus high + Astra high).
 		pull.body = body(fable, "- Implementer: Codex, unknown, unknown effort");
 		expect((await quest("--root", s.repo, "review", "--new")).stdout).toContain(
-			"reviewer codex gpt-6.3-astra high second\n",
+			"reviewer codex gpt-6.3-astra medium second\n",
 		);
 
 		// Level L runs Opus high + Astra xhigh, whoever wrote it.
 		pull.body = body("- Size: L", fable);
 		const wrote = await quest("--root", s.repo, "review", "--new");
 		expect(wrote.stdout).toMatch(/^size L ## Models\n[\s\S]*\nreviewer claude claude-opus-5-6 high\n/);
-		expect(wrote.stdout).toContain("\nreviewer codex gpt-6.3-astra xhigh second\n");
+		expect(wrote.stdout).toContain("\nreviewer codex gpt-6.3-astra medium second\n");
 
 		// A malformed field fails the round, unless the flag that replaces it is given.
 		pull.body = body("- Size: XXL", "- Implementer: Codex");

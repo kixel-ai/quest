@@ -39,8 +39,10 @@ export function registerModels(cli: Cli): void {
 		.summary("Print the harnesses, models, and efforts for a role and size, ranked")
 		.description(
 			"Print the ranked entries for a role and size, the same for every repository unless its AGENTS.md " +
-				"names others. A code quest runs on the first code entry that can run, and an advice quest runs on the " +
-				"first advice entry (Neon then Opus, never Codex/Astra). Review entries fill the " +
+				"names others: the built-in ladders, less each one this host's models.json replaces " +
+				"(~/.config/quest/models.json, or the file QUEST_MODELS_FILE names). A code quest runs on the first code " +
+				"entry that can run, and an advice quest runs on the first advice entry (built in, Neon then Opus, never " +
+				"Codex/Astra). Review entries fill the " +
 				"seats of a PR in order; `quest review --help` says how many it has. --arm with --cohort prints a writer A/B arm's entry at the " +
 				"size its cohort enrolls, and refuses an ended cohort.\n\n" +
 				"--pr prints what an iterate of that PR runs: the size's code entries, after the entry of the writer A/B " +
@@ -71,7 +73,7 @@ export function registerModels(cli: Cli): void {
 			const { claimDependencies, pulls } = await cli.forge();
 			const { currentRepository } = await import("../pr/claims");
 			const { iterateWriters } = await import("../pr/writers");
-			const { ADVICE, armEntry, REVIEWS, sameEntry, WRITER_MODELS, WRITERS } = await import("../review/models");
+			const { armEntry, ladders, sameEntry, WRITER_MODELS } = await import("../review/models");
 			const { pullStates } = await import("../telemetry/pr-state");
 
 			/** The entries an iterate of `size` on the PR `value` names runs, its running writer A/B arm's first. */
@@ -127,17 +129,17 @@ export function registerModels(cli: Cli): void {
 				for (const { harness, model, effort, arm, cohort, routeCommand } of entries as Infer<typeof modelsOutput>)
 					print(routeCommand ?? [harness, model, effort, ...(arm && cohort ? [arm, cohort] : [])].join("\t"));
 			};
+			const { writers, advice, reviews } = ladders();
 			if (options.pr !== undefined) {
-				if (options.role === "advice") return show(ADVICE[size], null);
+				if (options.role === "advice") return show(advice[size], null);
 				return settle(iterating(options.pr, size), ({ arm, cohort, models }) =>
 					show(models, arm !== null && cohort !== null ? { arm, cohort } : null),
 				);
 			}
-			if (arm === undefined)
-				return show(
-					options.role === "review" ? REVIEWS[size].models : options.role === "advice" ? ADVICE[size] : WRITERS[size],
-					null,
-				);
+			if (arm === undefined) {
+				const lists = { code: writers[size], review: reviews[size].models, advice: advice[size] };
+				return show(lists[options.role], null);
+			}
 			const entry = armEntry(arm, cohort!);
 			if (typeof entry === "string") throw new UsageError(entry);
 			show([entry], { arm, cohort: cohort! });

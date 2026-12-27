@@ -32,7 +32,3 @@ Implementation:
 ## Required
 
 - [Serve model price catalog from packages/server (GET /ingest/prices)](/quest/m1/slim-quest/server-side-session-pricing.md) - server must serve the catalog before the CLI removes its bundled copy
-
-## Related
-
-- [Externalize model routing ladders to a host-level config file](/quest/m1/slim-quest/externalize-model-routing.md) - sibling quest slimming model tables out of the CLI binary

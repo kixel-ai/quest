@@ -12,7 +12,7 @@ import {
 } from "@kixel-ai/quest-core/experiments";
 import { parseRouting } from "@kixel-ai/quest-core/record";
 import { HARNESSES } from "../src/review/harness";
-import { questWriters, WRITER_MODELS } from "../src/review/models";
+import { questWriters, WRITER_MODELS, WRITERS } from "../src/review/models";
 
 test("routing accepts independent assignments and rejects malformed maps", () => {
 	const routing = {
@@ -115,16 +115,10 @@ test("astra-opus enrolls S-XL in a 75/25 Astra/Opus split and leaves XS and advi
 		expect(drawn.cohort).toBe("m-astra-opus");
 		if (drawn.arm === "A") {
 			seenA = true;
-			expect(drawn.models.slice(0, 2)).toEqual([
-				{ harness: "codex", model: "gpt-6.3-astra", effort: "xhigh" },
-				{ harness: "claude", model: "claude-opus-5-6", effort: "high" },
-			]);
+			expect(drawn.models).toEqual([{ harness: "codex", model: "gpt-6.3-astra", effort: "xhigh" }, ...WRITERS.M]);
 		} else {
 			seenB = true;
-			expect(drawn.models.slice(0, 2)).toEqual([
-				{ harness: "claude", model: "claude-opus-5-6", effort: "high" },
-				{ harness: "codex", model: "gpt-6.3-astra", effort: "xhigh" },
-			]);
+			expect(drawn.models).toEqual([{ harness: "claude", model: "claude-opus-5-6", effort: "high" }, ...WRITERS.M]);
 		}
 	}
 });

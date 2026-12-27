@@ -2,6 +2,8 @@
 import { HOST, type HostFacts } from "@kixel-ai/quest-core/doc";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { cachedReadiness, reviewerReadiness } from "../review/host";
+import { ladders } from "../review/models";
+import { reviewLadders } from "../review/models-config";
 import { which } from "../sys/program";
 import { providerQuotaMap } from "../telemetry/provider-quota";
 import { probe, processAdmission } from "./admission";
@@ -34,6 +36,8 @@ export const hostProbeOutput = s.object({
 	/** Absent without a fresh local snapshot. */
 	quota: s.optional(providerQuotaMap),
 	reviewers: reviewerReadiness,
+	/** The ladders `quest review` seats from there, its models.json included. */
+	reviews: reviewLadders,
 });
 
 export type HostProbe = Infer<typeof hostProbeOutput>;
@@ -52,5 +56,6 @@ export async function hostProbe(env: NodeJS.ProcessEnv): Promise<HostProbe> {
 		...localHost(env),
 		...probe(processAdmission(env, () => {})),
 		reviewers,
+		reviews: ladders().reviews,
 	};
 }

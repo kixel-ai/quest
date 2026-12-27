@@ -15,8 +15,9 @@ export function registerAdmit(cli: Cli): void {
 			"Wait for CPU pressure to ease, a free gate slot and memory for one more agent, then claim " +
 				"that room for 5 minutes, about as long as an agent takes to start its first build. Each success " +
 				"admits one dispatch. Waits without a deadline, naming on stderr what holds it.\n\n" +
-				"--probe claims nothing and always exits 0 with a JSON snapshot of the host's platform, capacity, " +
-				"provider quota, and reviewer readiness, whose ready and reason say whether an agent fits.\n\n" +
+				"--probe claims nothing and prints a JSON snapshot of the host's platform, capacity, provider quota, " +
+				"reviewer readiness, and review ladders. Its ready and reason say whether an agent fits. It exits 0 " +
+				"even when none does, and fails on an invalid models.json.\n\n" +
 				"--rank reads {hosts, work} as JSON and prints {ranked, excluded} as quest next --hosts does. " +
 				"Use --probe for each host and a dispatch from quest next --json for work.\n\n" +
 				"Exits 0 once admitted, 3 when --try finds the host busy, 2 for invalid arguments, 128 plus the " +

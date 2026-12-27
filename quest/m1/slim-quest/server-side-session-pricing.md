@@ -25,4 +25,3 @@ Implementation:
 ## Related
 
 - [Drop bundled session pricing catalogs from packages/cli](/quest/m1/slim-quest/drop-cli-session-pricing.md) - second phase fetching `GET /ingest/prices` and deleting `packages/cli/assets/prices/` once deployed
-- [Externalize model routing ladders to a host-level config file](/quest/m1/slim-quest/externalize-model-routing.md) - sibling quest slimming model tables out of the CLI binary

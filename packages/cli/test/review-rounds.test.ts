@@ -354,7 +354,7 @@ fakes(
 				rulesVersion: "dev",
 				level: "M",
 			};
-			// The body's `## Models` record sizes the PR M (level M: Opus high and Astra high).
+			// The body's `## Models` record sizes the PR M (level M: Opus high and Astra medium).
 			const claudeSession: string = writes.posts[0]!.runs[0]!.rounds[0]!.session;
 			const opus = {
 				harness: "claude",
@@ -363,7 +363,7 @@ fakes(
 				seat: "pick",
 				session: claudeSession,
 			};
-			const astra = { harness: "codex", model: "gpt-6.3-astra", effort: "high" };
+			const astra = { harness: "codex", model: "gpt-6.3-astra", effort: "medium" };
 			const raised = {
 				round: 1,
 				score: 8,

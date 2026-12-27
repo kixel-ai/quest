@@ -9,6 +9,7 @@ import { COMMAND_CPUS } from "../ci/gate";
 import { type HostProbe, hostProbe } from "../ci/probe";
 import { DEFAULT_SIZE, type Model, model, REVIEWS } from "../review/models";
 import { programEnvironment, requireProgram } from "../sys/program";
+import { canonicalModel } from "../telemetry/models-record";
 import type { NextAction, RoutedModel } from "./next/action";
 import { type RoutedAction, routeWork, withRoutes } from "./next/route";
 
@@ -172,7 +173,7 @@ function readable(value: unknown): HostProbe {
 /** The remaining percentage `probe` reports for `entry`'s model, or null when unknown. */
 function remaining(probe: HostProbe, entry: Model): number | null {
 	const quota = probe.quota?.[entry.harness];
-	return (quota?.models?.[entry.model] ?? quota)?.remainingPercent ?? null;
+	return (quota?.models?.[canonicalModel(entry.model)] ?? quota)?.remainingPercent ?? null;
 }
 
 /**
@@ -193,7 +194,8 @@ function obstacle({ host, probe }: { host: string; probe: HostProbe }, { harness
 /** Why `host` cannot finish work that ends in `quest review` at `level`, or null. */
 function unreviewable(at: { host: string; probe: HostProbe }, level: Size): string | null {
 	// Nobody can tell yet whether the change will need two seats at XS or S, which few do.
-	const { seats, models } = REVIEWS[level];
+	// The review runs there, on that host's own ladder; an older quest reports none and runs the built-in one.
+	const { seats, models } = at.probe.reviews?.[level] ?? REVIEWS[level];
 	for (const entry of models.slice(0, seats)) {
 		const found = obstacle(at, entry);
 		if (found?.state === "unsupported") return `${entry.harness} cannot review there: ${found.error}`;

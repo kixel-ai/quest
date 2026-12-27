@@ -4,7 +4,7 @@ import type { Size } from "@kixel-ai/quest-core/doc";
 import { sameModel } from "../telemetry/models-record";
 import { ReviewInputError } from "./errors";
 import type { ReviewHarness } from "./harness";
-import { type Ladder, REVIEWS, type ReviewModel, reviewLadder } from "./models";
+import { type Ladder, ladders, type ReviewModel, reviewLadder } from "./models";
 
 /** What picks a round's reviewer from its size's list. */
 interface Choice {
@@ -19,7 +19,7 @@ interface Choice {
  * A `--model` the ladder names runs on its own entry's harness and effort; one it does not runs at that first entry's.
  */
 export function pickReviewer(level: Size, choice: Choice): { picked: ReviewModel; at: number } {
-	const list = REVIEWS[level].models;
+	const list = ladders().reviews[level].models;
 	const ours = list.filter((e) => choice.harness === undefined || e.harness === choice.harness);
 	const named = choice.model === undefined ? undefined : ours.find((e) => sameModel(e.model, choice.model!));
 	const entry = named ?? ours[0];
@@ -42,7 +42,7 @@ interface Lineup {
 /**
  * What a run at `level` seats from: `--harness`'s reviewer alone; the ladder with the reviewer `--model` or
  * `--effort` names first, in place of the entry it stands in for; or the ladder as it is. A `guarded` change seats two
- * at every level, and any other `single` one seats one.
+ * at every level, which a host's one-model ladder cannot fill, and any other `single` one seats one.
  */
 export function seating(level: Size, choice: Choice, guarded: boolean, single: boolean): Lineup {
 	const ladder = reviewLadder(level, guarded, single);
@@ -50,6 +50,10 @@ export function seating(level: Size, choice: Choice, guarded: boolean, single: b
 		const { picked } = pickReviewer(level, choice);
 		return { ladder: { seats: 1, models: [picked] }, named: picked };
 	}
+	if (ladder.models.length < ladder.seats)
+		throw new ReviewInputError(
+			`this change needs ${ladder.seats} reviewers, and this host's models.json lists ${ladder.models.length} at level ${level}; add the other harness's to its reviews.${level}`,
+		);
 	if (choice.model === undefined && choice.effort === undefined) return { ladder };
 	const { picked, at } = pickReviewer(level, choice);
 	const rest = ladder.models.filter((_, i) => i !== at);

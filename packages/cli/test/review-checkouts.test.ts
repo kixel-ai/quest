@@ -123,7 +123,7 @@ fakes.each(["codex", "claude"] as const)(
 		expect(result.stderr).toBe("");
 		expect(result.stdout).toContain(`base ${tip} origin/main\n`);
 
-		const turns = at(s.calls(), "high", harness);
+		const turns = at(s.calls(), harness === "codex" ? "medium" : "high", harness);
 		const [first, second] = turns;
 		if (harness === "codex") {
 			expect(turns).toHaveLength(1);
@@ -152,7 +152,7 @@ fakes("codex reviews read-only with the base's instructions and reports in the s
 	const base = git(s.repo, "rev-parse", "origin/main");
 	expect(result.stdout).toStartWith(`size M default\nbase ${base} origin/main\nhead ${head}\nlevel M\n`);
 	for (const line of [
-		"reviewer codex gpt-6.3-astra high second",
+		"reviewer codex gpt-6.3-astra medium second",
 		"session thread-1",
 		"usage findings input 100 cached 80 output 7",
 		"score 8 Lands once the off-by-one is fixed.",
@@ -167,7 +167,7 @@ fakes("codex reviews read-only with the base's instructions and reports in the s
 		"\nnext stop: nothing was recorded, since origin is not on GitHub; it left 2 finding(s) open, which the next round takes --responses for\n",
 	);
 
-	const [call] = at(s.calls(), "high", "codex");
+	const [call] = at(s.calls(), "medium", "codex");
 	expect(call.argv.at(-1)).toBe("-");
 	expect(call.stdin).toContain(`\`${base}..${head}\``);
 	expect(call.instructions).toContain("BASE-REVIEW rule");
@@ -183,7 +183,7 @@ fakes("codex reviews read-only with the base's instructions and reports in the s
 	expect(call.argv).toContain("--ignore-user-config");
 	expect(call.argv).toContain("skills.include_instructions=false");
 	expect(call.argv[call.argv.indexOf("-m") + 1]).toBe("gpt-6.3-astra");
-	expect(call.argv).toContain('model_reasoning_effort="high"');
+	expect(call.argv).toContain('model_reasoning_effort="medium"');
 	expect(call.argv).not.toContain("--dangerously-bypass-approvals-and-sandbox");
 	// The session's own variables never reach the reviewer.
 	expect(call.env.CLAUDECODE).toBeUndefined();
@@ -229,7 +229,7 @@ fakes("--base reviews against another branch, fetched first, with that branch's 
 	const result = await quest("--root", s.repo, "review", "--base", "origin/release");
 	expect(result.code).toBe(UNRECORDED);
 	expect(result.stdout).toContain(`base ${base} origin/release\n`);
-	const [first] = at(s.calls(), "high", "codex");
+	const [first] = at(s.calls(), "medium", "codex");
 	expect(first.stdin).toContain(`\`${base}..`);
 	expect(first.instructions).toContain("RELEASE-ROOT rule");
 	expect(first.instructions).not.toContain("BASE-ROOT rule");

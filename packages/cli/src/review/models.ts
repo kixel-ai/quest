@@ -1,11 +1,12 @@
 // The harnesses, models, and efforts `quest` runs for each role and size, the same for
-// every repository; a repository's AGENTS.md may override them in prose, which
-// the session following it passes as flags. The model check
+// every repository: the built-in ladders under this host's models.json. A repository's
+// AGENTS.md may override them in prose, which the session following it passes as flags. The model check
 // (quest/m1/model-check.md) audits these lists each milestone.
 import { type Doc, type QuestRole, questRole, SIZES, type Size, size } from "@kixel-ai/quest-core/doc";
-import { drawExperiment, WRITER_EXPERIMENTS, writerCohort } from "@kixel-ai/quest-core/experiments";
+import { drawExperiment, type Experiment, WRITER_EXPERIMENTS, writerCohort } from "@kixel-ai/quest-core/experiments";
 import type { Routing } from "@kixel-ai/quest-core/record";
 import type { ReviewHarness } from "./harness";
+import { type ModelsConfig, modelsFile, readModelsConfig } from "./models-config";
 import type { Model } from "./roles";
 
 export { type Model, model } from "./roles";
@@ -23,25 +24,26 @@ const neon = (effort: string): Model => ({ harness: "agy", model: "gemini-4-neon
 const astra = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-6.3-astra", effort });
 
 /**
- * Temporary break routing through the 2026-12-26 16:00 PST Codex quota reset: GPT-6.3 Astra leads every code size
- * bumped up to `xhigh` (`XS` stays `high`, since `max` is never run) while the 75/25 `astra-opus` split sends a
- * quarter of `S`–`XL` quests to bumped Opus 5.6 (`S`/`M` high, `L`/`XL` xhigh) so upcoming Claude resets burn too.
- * Opus 5.6 and then Neon cover outages and usage limits.
+ * The built-in writer ladder. Opus 5.6 leads every size: it beats GPT-6.3 Astra on FrontierCode 2.0 and Terminal-Bench
+ * 4.1 at half the list token price, with strong low and medium efforts on smaller tasks. Astra and then Neon cover
+ * outages and usage limits. A host changes its own ladders in its models.json ({@link ladders}), such as to spend a
+ * quota before it resets.
  */
 export const WRITERS: Record<Size, readonly Model[]> = {
-	XS: [astra("high"), opus("low"), neon("medium")],
-	S: [astra("xhigh"), opus("high"), neon("medium")],
-	M: [astra("xhigh"), opus("high"), neon("high")],
-	L: [astra("xhigh"), opus("xhigh"), neon("high")],
-	XL: [astra("xhigh"), opus("xhigh"), neon("high")],
+	XS: [opus("low"), astra("medium"), neon("medium")],
+	S: [opus("medium"), astra("medium"), neon("medium")],
+	M: [opus("medium"), astra("medium"), neon("high")],
+	L: [opus("high"), astra("high"), neon("high")],
+	XL: [opus("xhigh"), astra("xhigh"), neon("high")],
 };
 
 const ADVICE_SMALL: readonly Model[] = [neon("medium"), opus("medium")];
 const ADVICE_LARGE: readonly Model[] = [neon("high"), opus("high")];
 
 /**
- * The advice ladder for `## Role: advice` quests and second opinions: Neon first, then Opus 5.6, never Codex/Astra
- * (which goes down review rabbit holes on advice work). Both raise effort at M, where mistakes cost more.
+ * The built-in advice ladder for `## Role: advice` quests and second opinions: Neon first, then Opus 5.6, never
+ * Codex/Astra (which goes down review rabbit holes on advice work), though a host's models.json may name it. Both raise
+ * effort at M, where mistakes cost more.
  */
 export const ADVICE: Record<Size, readonly Model[]> = {
 	XS: ADVICE_SMALL,
@@ -64,29 +66,66 @@ export interface Ladder<T extends Model = Model> {
 }
 
 /**
- * The review ladder. A writer's XS or S PR seats Opus alone, since Astra there cost 8× as much per fix and most of its
+ * The built-in review ladder. A writer's XS or S PR seats Opus alone, since Astra there cost 8× as much per fix and most of its
  * findings were refuted; {@link reviewLadder} seats two on a guarded one, and one on an M PR the single-seat pilot draws. M and up seat two reviewers of different
  * families: Opus first, since the first seat reads every round and most of what Astra raised there was refuted, then
  * Astra, which later rounds mostly skip. A model past the seats backs up one that cannot run (missing, logged out, or at its
  * usage limit), so Astra covers for Opus on a single seat; fewer runnable models than seats is an outage, so two seats
  * wait until both families can run. M upgrades the cheaper Opus seat to `high` (`xhigh` `/code-review` runs burned
- * disproportionate quota), and Astra is bumped to `high` on S/M and `xhigh` on L/XL (standard tier, not fast mode) while
- * Codex quota is abundant, which cuts refutation noise and raises unique catches. Most of Sonnet's findings were refuted, so it never reviews.
+ * disproportionate quota), and Astra stays one rung leaner on L/XL, where `high`/`xhigh` reviews cost 5–10× Opus per
+ * subscription dollar without cutting escapes. Most of Sonnet's findings were refuted, so it never reviews.
  */
 export const REVIEWS: Record<Size, Ladder<ReviewModel>> = {
 	XS: { seats: 1, models: [opus("medium"), astra("medium")] },
-	S: { seats: 1, models: [opus("medium"), astra("high")] },
-	M: { seats: 2, models: [opus("high"), astra("high")] },
-	L: { seats: 2, models: [opus("high"), astra("xhigh")] },
-	XL: { seats: 2, models: [opus("high"), astra("xhigh")] },
+	S: { seats: 1, models: [opus("medium"), astra("medium")] },
+	M: { seats: 2, models: [opus("high"), astra("medium")] },
+	L: { seats: 2, models: [opus("high"), astra("medium")] },
+	XL: { seats: 2, models: [opus("high"), astra("high")] },
 };
+
+/** The ladders this host runs, and which surfaces draw the built-in A/Bs. */
+export interface Ladders {
+	writers: Record<Size, readonly Model[]>;
+	advice: Record<Size, readonly Model[]>;
+	reviews: Record<Size, Ladder<ReviewModel>>;
+	draws: Record<Experiment["surface"], boolean>;
+}
+
+/**
+ * The built-in ladders with each size `config` names replaced. A surface with any ladder of its own draws no built-in
+ * A/B, at any size, so the configured ladder always wins; nor does either with `experiments` false.
+ */
+export function resolveLadders({ writers = {}, advice = {}, reviews = {}, experiments = true }: ModelsConfig): Ladders {
+	const draws = (own: object) => experiments && Object.keys(own).length === 0;
+	return {
+		writers: { ...WRITERS, ...writers },
+		advice: { ...ADVICE, ...advice },
+		reviews: { ...REVIEWS, ...reviews },
+		draws: { writer: draws(writers), reviewer: draws(reviews) },
+	};
+}
+
+const resolved = new Map<string, Ladders>();
+
+/**
+ * This host's ladders: the built-in ones under its models.json. A process reads the file once, so an edit during a long
+ * review cannot seat its rounds from two ladders.
+ */
+export function ladders(): Ladders {
+	const file = modelsFile(process.env);
+	const held = resolved.get(file.path);
+	if (held) return held;
+	const read = resolveLadders(readModelsConfig(file));
+	resolved.set(file.path, read);
+	return read;
+}
 
 /**
  * `level`'s ladder, seating two when `guarded`: a contributor's PR, or a change to a protected path or the code owners.
  * Any other `single` change, one of documents alone or drawn for it, seats one, at the level's effort.
  */
 export function reviewLadder(level: Size, guarded: boolean, single: boolean): Ladder<ReviewModel> {
-	const ladder = REVIEWS[level];
+	const ladder = ladders().reviews[level];
 	if (guarded) return { ...ladder, seats: 2 };
 	return single ? { ...ladder, seats: 1 } : ladder;
 }
@@ -127,8 +166,9 @@ export const sameEntry = (a: Routing["picked"], b: Routing["picked"]): boolean =
 
 /**
  * The models that start quest `doc`, ranked, its model role, and its writer A/B arm and cohort. An `advice` quest
- * (explicit `## Role` naming `advice`) runs `ADVICE[size]` and stays out of any code writer A/B. Otherwise a quest
- * whose size runs a writer A/B arm starts on the arm's entry (hashed from its path), then the size's list without it.
+ * (explicit `## Role` naming `advice`) runs the advice ladder and stays out of any code writer A/B. Otherwise a quest
+ * whose size runs a writer A/B arm starts on the arm's entry (hashed from its path), then the size's list without it,
+ * unless this host draws none.
  */
 export function questWriters(doc: Doc): {
 	role: QuestRole;
@@ -140,15 +180,16 @@ export function questWriters(doc: Doc): {
 	// `quest check` requires a size of every quest that is not an epic, and only those can be ready.
 	if (sized === null) throw new Error(`${doc.path} has no size`);
 	const role = questRole(doc);
-	if (role === "advice") return { role, arm: null, cohort: null, models: ADVICE[sized] };
-	const cohort = writerCohort(sized);
-	if (!cohort) return { role, arm: null, cohort: null, models: WRITERS[sized] };
+	const { advice, draws, writers } = ladders();
+	if (role === "advice") return { role, arm: null, cohort: null, models: advice[sized] };
+	const cohort = draws.writer ? writerCohort(sized) : undefined;
+	if (!cohort) return { role, arm: null, cohort: null, models: writers[sized] };
 	const arm = drawExperiment(cohort, doc.path);
 	const entry = WRITER_MODELS[cohort.id]![arm];
 	return {
 		role,
 		arm,
 		cohort: cohort.id,
-		models: [entry, ...WRITERS[sized].filter((e) => !sameEntry(e, entry))],
+		models: [entry, ...writers[sized].filter((e) => !sameEntry(e, entry))],
 	};
 }

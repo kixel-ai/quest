@@ -18,6 +18,17 @@ export const model = s.object({
 /** One harness running one model at one effort. */
 export type Model = Infer<typeof model>;
 
+/**
+ * What `name` compares by, so display names and IDs match: `Opus 5.5`, `Claude Opus 5.5`, and `claude-opus-5-5` share
+ * a key, as do `GPT 6.2 Sol` and `openai/gpt-6.2-sol`.
+ */
+export const modelKey = (name: string): string =>
+	name
+		.toLowerCase()
+		.replace(/^.*\//, "")
+		.replace(/[\s.]+/g, "-")
+		.replace(/^claude-/, "");
+
 /** The roles a session can record as its own. `quest review` pins the others on the sessions it starts. */
 export const SESSION_ROLES = [
 	"implementing",

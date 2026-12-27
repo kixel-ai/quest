@@ -138,7 +138,7 @@ each 30 seconds, and adds a `fleet` to every `dispatch_*` action:
 {
   "ranked": [
     { "host": "builder", "ready": true, "load": 0.25, "entry": 1, "error": null,
-      "routeCommand": "quest records route --size M --harness claude --model claude-opus-5-6 --effort high --role implementing --passed codex/gpt-6.3-astra/xhigh=limited" }
+      "routeCommand": "quest records route --size M --harness codex --model gpt-6.3-astra --effort medium --role implementing --passed claude/claude-opus-5-6/medium=limited" }
   ],
   "excluded": [{ "host": "mac", "why": "runs macos, not linux" }]
 }
@@ -148,7 +148,7 @@ A host is excluded when it does not meet the quest's `## Hosts`, when none of th
 action's `models` can run there (its CLI is missing or logged out, or its quota is
 at 0%), or when the review that ends the work could not run: a primary reviewer
 cannot be confined, or too few reviewers are left to fill the seats of the quest's
-size (one at XS or S) or, for an action on a PR, of M, since the review covers the
+size (one at XS or S unless [that host's `models.json`](../routing.md#configure-a-hosts-models) says otherwise) or, for an action on a PR, of M, since the review covers the
 whole PR. The rest
 rank, in order, by:
 

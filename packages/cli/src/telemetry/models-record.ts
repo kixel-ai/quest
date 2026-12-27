@@ -3,6 +3,7 @@
 import { SIZES } from "@kixel-ai/quest-core/doc";
 import { models } from "@kixel-ai/quest-core/pr-body";
 import { ADVICE, ARM_NAMES, type Arm, REVIEWS, WRITER_MODELS, WRITERS } from "../review/models";
+import { modelKey } from "../review/roles";
 
 /** The fields an `Implementer:` item names, with its model as an ID and `unknown` for what it leaves out. */
 interface Implementer {
@@ -32,14 +33,6 @@ export function recorded(body: string): {
 	return { sizes, implementers: implementers.map((item) => ({ item, fields: implementer(item) })) };
 }
 
-// Display names and IDs compare alike: `Opus 5.5`, `Claude Opus 5.5`, and `claude-opus-5-5` share a key, as do
-// `GPT 6.2 Sol` and `openai/gpt-6.2-sol`.
-const key = (name: string) =>
-	name
-		.toLowerCase()
-		.replace(/^.*\//, "")
-		.replace(/[\s.]+/g, "-")
-		.replace(/^claude-/, "");
 // Models the tables no longer list, which older records still name.
 const RETIRED = [
 	"gpt-6.1-sol",
@@ -62,10 +55,10 @@ const LISTED = [
 			.map(({ model }) => model),
 	),
 ];
-const KNOWN = new Map([...LISTED, ...RETIRED].map((model) => [key(model), model]));
+const KNOWN = new Map([...LISTED, ...RETIRED].map((model) => [modelKey(model), model]));
 
 /** A listed, retired, or named model's ID for any spelling of it, as `openai/gpt-6.3-astra` or `GPT-6.1 Sol`, else the name. */
-export const canonicalModel = (name: string): string => KNOWN.get(key(name)) ?? name;
+export const canonicalModel = (name: string): string => KNOWN.get(modelKey(name)) ?? name;
 
 /** Whether two model names mean the same model, however each is spelled. */
 export const sameModel = (a: string, b: string): boolean => canonicalModel(a) === canonicalModel(b);
@@ -76,9 +69,9 @@ export const sameModel = (a: string, b: string): boolean => canonicalModel(a) ==
  * fields place the model (`loose`), any lowercase token, such as `openrouter/kimi`.
  */
 function modelId(name: string, harness: string, loose = false): string | null {
-	const listed = KNOWN.get(key(name));
+	const listed = KNOWN.get(modelKey(name));
 	if (listed) return listed;
-	if (/^claude\b/i.test(harness) && /^(claude )?[a-z]+ \d+(\.\d+)*$/i.test(name)) return `claude-${key(name)}`;
+	if (/^claude\b/i.test(harness) && /^(claude )?[a-z]+ \d+(\.\d+)*$/i.test(name)) return `claude-${modelKey(name)}`;
 	return (loose ? /^(unknown|[a-z][\w./-]*)$/ : /^(unknown|[a-z][\w./-]*\d[\w./-]*)$/).test(name) ? name : null;
 }
 

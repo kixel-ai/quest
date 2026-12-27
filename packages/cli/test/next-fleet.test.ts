@@ -30,6 +30,7 @@ function probed(host: string, given: Partial<HostProbe> & { load?: number; headr
 		ready: true,
 		reason: null,
 		reviewers: { claude: { state: "ready" }, codex: { state: "ready" } },
+		reviews: models.REVIEWS,
 		...rest,
 	};
 	return { host, probe, error: null };
@@ -98,8 +99,9 @@ test("a host is excluded when its review sandbox is broken or too few reviewers 
 			probed("alone", { reviewers: { ...all, codex: bad("missing") } }),
 			probed("spent", { quota: { claude: percent(0) } }),
 			probed("sound"),
-			// A quest there that reports no reviewers says nothing against it.
+			// A quest there that reports no reviewers says nothing against it, and with no ladder it runs the built-in one.
 			probed("older", { reviewers: undefined as never }),
+			probed("unconfigured", { reviewers: { ...all, codex: bad("missing") }, reviews: undefined as never }),
 		],
 		"",
 		"M",
@@ -109,6 +111,28 @@ test("a host is excluded when its review sandbox is broken or too few reviewers 
 		"broken: codex cannot review there: why",
 		"alone: too few reviewers can run: codex missing",
 		"spent: too few reviewers can run: claude limited",
+		"unconfigured: too few reviewers can run: codex missing",
+	]);
+	// A host's own review ladder decides, not this one's.
+	const own = (seats: number, ...ranked: models.ReviewModel[]) => ({ reviews: { M: { seats, models: ranked } } });
+	const [opus, astra] = models.REVIEWS.M.models;
+	const noCodex = { reviewers: { ...all, codex: bad("missing") } };
+	const configured = fleetOf(
+		[
+			probed("claude", { ...noCodex, ...own(1, opus!) }),
+			probed("codex", { ...noCodex, ...own(1, astra!) }),
+			probed("prefixed", {
+				quota: { codex: { ...percent(40), models: { [astra!.model]: percent(0) } } },
+				...own(1, { ...astra!, model: `openai/${astra!.model}` }),
+			}),
+		],
+		"",
+		"M",
+	);
+	expect(configured.names).toEqual(["claude"]);
+	expect(configured.excluded).toEqual([
+		"codex: too few reviewers can run: codex missing",
+		"prefixed: too few reviewers can run: codex limited",
 	]);
 	// S seats Claude alone, so only a host where no reviewer runs, or Claude's sandbox is broken, is out.
 	const codexless = { ...all, codex: bad("missing") };
@@ -136,12 +160,12 @@ test("SSH hides a macOS login and Codex's Windows sandbox, so neither excludes a
 });
 
 test("a host runs the first entry it can, naming those passed over, and ranks below one with room that runs a better entry", () => {
-	const [astra, opus, neon] = models.WRITERS.S;
+	const [opus, astra, neon] = models.WRITERS.S;
 	spyOn(models, "questWriters").mockReturnValue({
 		role: "code",
 		arm: "A",
 		cohort: "s-try",
-		models: models.WRITERS.S,
+		models: [astra!, opus!, neon!],
 	});
 	const spent = { codex: percent(0) };
 	const { ranked, excluded } = fleetOf([

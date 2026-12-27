@@ -30,6 +30,7 @@ import {
 } from "../src/ci/gate";
 import { hostProbeOutput } from "../src/ci/probe";
 import { main } from "../src/main";
+import { REVIEWS } from "../src/review/models";
 import { currentOwner, stopScope } from "../src/sys/supervise";
 import { described, onTestEnd, tempDir } from "./fixture";
 import { config, GiB, numbers, quote, REFUSES, STALLED, testHost, testLine, unwritable } from "./gate-shared";
@@ -556,6 +557,10 @@ test("admit --probe prints capacity without reserving, and excludes --try", asyn
 	stubEnv("QUEST_PROVIDER_QUOTA_PATH", undefined);
 	// No reviewer's CLI, so none runs.
 	stubEnv("PATH", state);
+	const reviews = { M: { seats: 1, models: [{ harness: "claude", model: "claude-fable-5-2", effort: "high" }] } };
+	const models = join(state, "models.json");
+	writeFileSync(models, JSON.stringify({ reviews }));
+	stubEnv("QUEST_MODELS_FILE", models);
 	const runProbe = async (...args: string[]) => {
 		const output: string[] = [];
 		const code = await main(args, {
@@ -573,6 +578,7 @@ test("admit --probe prints capacity without reserving, and excludes --try", asyn
 		ready: expect.any(Boolean),
 		pending: expect.any(Number),
 		cpu: { budget: expect.any(Number) },
+		reviews: { ...REVIEWS, ...reviews },
 	});
 	expect(plain.json.quota).toBeUndefined();
 	const missing = { state: "missing", error: expect.stringContaining("is not installed") };

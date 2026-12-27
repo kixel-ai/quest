@@ -1,42 +1,96 @@
 # Route work by size
 
 `quest` ranks the harnesses, models, and efforts that write work of each size,
-the same for every repository unless its `AGENTS.md` names others. Codex Astra
-temporarily leads every code size bumped up to `xhigh` (`XS` stays `high`,
-since `max` is never run) through the 2026-12-26 16:00 PST Codex quota reset,
-followed by bumped Claude Opus 5.6 and then Antigravity's Neon,
+the same for every repository unless its `AGENTS.md` names others. Claude Opus
+5.6 leads every code size, followed by Codex Astra and then Antigravity's Neon,
 which only writes: Claude Code and Codex alone run [`quest review`](review.md), so while
 either is at its usage limit a PR that needs two reviewers waits for the reset.
+A host replaces any of these built-in ladders in [its `models.json`](#configure-a-hosts-models).
 
 | Size | Writers, in order |
 |---|---|
-| XS | Codex `gpt-6.3-astra` high, then Claude Code `claude-opus-5-6` low, then Antigravity (`agy`) `gemini-4-neon` medium |
-| S | Codex `gpt-6.3-astra` xhigh, then Claude Code `claude-opus-5-6` high, then Antigravity (`agy`) `gemini-4-neon` medium |
-| M | Codex `gpt-6.3-astra` xhigh, then Claude Code `claude-opus-5-6` high, then Antigravity (`agy`) `gemini-4-neon` high |
-| L | Codex `gpt-6.3-astra` xhigh, then Claude Code `claude-opus-5-6` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
-| XL | Codex `gpt-6.3-astra` xhigh, then Claude Code `claude-opus-5-6` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
+| XS | Claude Code `claude-opus-5-6` low, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
+| S | Claude Code `claude-opus-5-6` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
+| M | Claude Code `claude-opus-5-6` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` high |
+| L | Claude Code `claude-opus-5-6` high, then Codex `gpt-6.3-astra` high, then Antigravity (`agy`) `gemini-4-neon` high |
+| XL | Claude Code `claude-opus-5-6` xhigh, then Codex `gpt-6.3-astra` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
 
 `quest unblocked --json` lists each ready quest's `role` (`code` by
 default, or `advice` for thinking, planning, or audit work with `## Role` naming
 it, which runs on Antigravity Neon then Claude Opus 5.6 — `medium` for `XS`/`S`
-and `high` for `M`–`XL`, never Codex/Astra — and stays out of any writer A/B) and its size's ranked `models`. `/quest-run` starts a quest on the first entry that can
+and `high` for `M`–`XL`, never Codex/Astra unless the host's `models.json` names it — and stays out of any writer A/B) and its size's ranked `models`. `/quest-run` starts a quest on the first entry that can
 run, and falls to the next when its CLI is missing or logged out or it reaches
 its usage limit: it releases a claim with no work and starts again, or records
 the handoff under the draft's `## Waiting` and continues it as an iterate in
 the same worktree.
 
 The `s-astra-opus` through `xl-astra-opus` writer split starts three quarters of
-`S`–`XL` code quests on Astra `xhigh` (`A`) and one quarter on bumped Claude
-Opus 5.6 (`B`: `S`/`M` `high`, `L`/`XL` `xhigh`), keeping the drawn arm across
-iterates so upcoming Claude resets burn alongside Codex. PRs in ended cohorts,
+`S`–`XL` code quests on Astra `xhigh` (`A`) and one quarter on Claude
+Opus 5.6 (`B`: `S`/`M` `high`, `L`/`XL` `xhigh`), ahead of the size's list above, keeping the drawn arm across
+iterates. PRs in ended cohorts,
 such as `s-opus-effort-down` through `xl-opus-effort-down` and `m-opus-astra`,
 retain their recorded arms for attribution; iterates on those PRs use the
 current size's ladder.
 
+### Configure a host's models
+
+Quest reads `$XDG_CONFIG_HOME/quest/models.json` (`~/.config/quest/models.json`
+by default) on the host that runs it, or the file `QUEST_MODELS_FILE` names. Give only what you want to
+change; every size you leave out keeps its built-in ladder:
+
+```json
+{
+  "writers": {
+    "M": [
+      { "harness": "codex", "model": "gpt-6.3-astra", "effort": "high" },
+      { "harness": "claude", "model": "claude-opus-5-6", "effort": "medium" }
+    ]
+  },
+  "advice": {
+    "M": [{ "harness": "claude", "model": "claude-opus-5-6", "effort": "high" }]
+  },
+  "reviews": {
+    "M": {
+      "seats": 1,
+      "models": [
+        { "harness": "claude", "model": "claude-opus-5-6", "effort": "high" },
+        { "harness": "codex", "model": "gpt-6.3-astra", "effort": "medium" }
+      ]
+    }
+  },
+  "experiments": false
+}
+```
+
+| Field | Holds |
+|---|---|
+| `writers` | By size (`XS` to `XL`), the models that write code, best first |
+| `advice` | By size, the models that run `advice` quests and second opinions, best first; unlike the built-in ladder, it may name Codex |
+| `reviews` | By size, how many `seats` (1 or 2) review at once, and the `models` that fill them in order: at least one per seat, and at most one per harness, never the same model twice, since two seats take two of different families |
+| `experiments` | `false` keeps this host out of every built-in A/B; `true` by default |
+
+- `harness` is `claude`, `codex`, or `agy`, and only the first two review. `effort` is `low`,
+  `medium`, `high`, or `xhigh`, never `max`.
+- A guarded PR seats two reviewers whatever `seats` says, and a docs-only one
+  seats one ([Levels and seats](review/seats.md)). List a `claude` and a `codex` model at every size you
+  change, or `quest review` refuses a guarded PR there.
+- Replacing any size of `writers` keeps the host out of the writer A/B at every
+  size, and any size of `reviews` out of the reviewer A/B, so your ladder always
+  leads. `advice` is in neither. Work kept out records `excluded`, so the
+  experiments panel does not count it as a missing draw.
+- `quest next --hosts` ranks writers by the file of the host it runs on, and checks that each
+  host's reviewers can run by that host's own `reviews`.
+- `quest triage` runs the `M` review ladder's `claude` model, and fails without one.
+
+A file that is malformed, holds an unknown field, or breaks a rule above fails
+every command that reads the ladders, naming the field, as does a
+`QUEST_MODELS_FILE` that does not exist. Without the default file, the built-in ladders run. Check a change with
+`quest models <size> --role code`, `review`, or `advice`.
+
 ### Size an iterate
 
 A `/quest-iterate` runs on its size's first entry that can run (on the `advice`
-ladder for `## Role: advice` quests, never Codex/Astra),
+ladder for `## Role: advice` quests),
 whichever model wrote the PR, skipping a writer at its usage limit rather than
 waiting. `quest next` sizes the work left on the PR, not the quest, and gives each
 `dispatch_iterate` its `size`, `arm`, `cohort`, and `models`:
@@ -50,17 +104,17 @@ waiting. `quest next` sizes the work left on the PR, not the quest, and gives ea
 It counts findings from the PR's last review run as Kixel Quest records it. When
 none is recorded, or this host has no ingest token, an iterate on open findings runs
 at M. `quest models` prints any size's entries (`--role code`, `review`, or `advice`;
-`code` by default; `review` prints the reviewers in the order they fill the size's [seats](review.md); `advice` prints the Neon-first list for `advice` quests and second opinions, never Codex/Astra):
+`code` by default; `review` prints the reviewers in the order they fill the size's [seats](review.md); `advice` prints the list for `advice` quests and second opinions):
 
 ```console
 $ quest models XS
-codex	gpt-6.3-astra	high
 claude	claude-opus-5-6	low
+codex	gpt-6.3-astra	medium
 agy	gemini-4-neon	medium
 ```
 
 An iterate on a PR whose first armed writing session ran a writer A/B cohort
-that still runs tries that arm's entry first, even after the PR is resized:
+that still runs tries that arm's entry first, even after the PR is resized, unless the host is out of the writer A/B:
 `quest next` lists it first, and so does `quest models <size> --pr <pr>`, for an
 iterate sized by hand, ending every line in the arm and cohort, which the PR keeps
 whichever entry runs:
@@ -93,7 +147,7 @@ Open each delegated start or iterate brief with the `routeCommand` emitted by
 `quest models <size> --route` prints plus `--role reviewing`:
 
 ```sh
-quest records route --size M --harness claude --model claude-opus-5-6 --effort high --passed codex/gpt-6.3-astra/xhigh=logged-out
+quest records route --size M --harness codex --model gpt-6.3-astra --effort medium --passed claude/claude-opus-5-6/medium=logged-out
 ```
 
 The command records routing for the child session identified by the harness.
@@ -109,9 +163,9 @@ each with `--passed`, which drops it and carries the flag, in rank order, to
 every entry below:
 
 ```console
-$ quest models M --route --passed codex/gpt-6.3-astra/xhigh=limited
-quest records route --size M --harness claude --model claude-opus-5-6 --effort high --passed codex/gpt-6.3-astra/xhigh=limited
-quest records route --size M --harness agy --model gemini-4-neon --effort high --passed codex/gpt-6.3-astra/xhigh=limited
+$ quest models M --route --passed claude/claude-opus-5-6/medium=limited
+quest records route --size M --harness codex --model gpt-6.3-astra --effort medium --passed claude/claude-opus-5-6/medium=limited
+quest records route --size M --harness agy --model gemini-4-neon --effort high --passed claude/claude-opus-5-6/medium=limited
 ```
 
 `--harness` defaults to the calling session's, and naming another fails. The entry
@@ -121,8 +175,8 @@ the object `quest models <size> --json` or `quest next --json` prints, whose
 `--passed` stay flags.
 
 ```sh
-quest records route --size M --entry codex/gpt-6.3-astra/xhigh --role implementing
-quest records route --size M --json '{"harness":"codex","model":"gpt-6.3-astra","effort":"xhigh"}'
+quest records route --size M --entry codex/gpt-6.3-astra/medium --role implementing
+quest records route --size M --json '{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"}'
 ```
 
 Where the environment names sessions of several harnesses, as when one started

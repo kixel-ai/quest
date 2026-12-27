@@ -8,11 +8,11 @@ Each milestone, audit `quest`'s built-in model tables (`packages/cli/src/review/
 
 Pruned 2026-12-10 (`/quest-plan` backlog audit; earlier November/early-December frozen trials and baselines stay in git history and the [routing evidence archive](https://github.com/kixel-ai/quest/blob/00ccce59737cbe982152be3e9d2916aebf9520eb/quest/m1/routing-evidence/README.md)).
 
-Current ladders in `packages/cli/src/review/models.ts` (2026-12-26):
+Current built-in ladders in `packages/cli/src/review/models.ts` (2026-12-27), which a host may replace in its [`models.json`](/docs/routing.md#configure-a-hosts-models):
 
-- **Writers** temporarily lead with bumped Astra 6.3 (`XS` high, `S`–`XL` xhigh) alongside the 75/25 `s-astra-opus` through `xl-astra-opus` split that routes a quarter of `S`–`XL` code quests to bumped Opus 5.6 (`S`/`M` high, `L`/`XL` xhigh), with Opus 5.6 and Neon covering outages and quota limits (`writer-opus-effort-down` paused meanwhile).
+- **Writers** lead with Opus 5.6 (`XS` low, `S`/`M` medium, `L` high, `XL` xhigh), then Astra 6.3 (`XS`–`M` medium, `L` high, `XL` xhigh) and Neon for outages and quota limits. The 75/25 `s-astra-opus` through `xl-astra-opus` split still starts `S`–`XL` code quests on Astra xhigh, or a quarter of them on Opus 5.6 (`S`/`M` high, `L`/`XL` xhigh).
 - **Advice** (`## Role: advice` quests and second opinions) runs Antigravity Neon first, then Opus 5.6 (`medium` for `XS`/`S`, `high` for `M`–`XL`), never Codex/Astra.
-- **Reviews** run Opus 5.6 medium alone for XS/S, with Astra (`XS` medium, `S` high) as its fallback and the second seat on guarded PRs. M and up seat Opus 5.6 high first and Astra second (`M` high, `L`/`XL` xhigh, standard tier rather than fast mode), with no backup; later rounds of an unguarded writer PR skip Astra until a new file enters the diff. `review-m-single-opus` seats Opus alone on a quarter of unguarded writer `M` PRs. An unguarded PR that changes only `quest/` or non-instruction `*.md` files seats Opus alone at its level's effort, with Astra as its fallback.
+- **Reviews** run Opus 5.6 medium alone for XS/S, with Astra medium as its fallback and the second seat on guarded PRs. M and up seat Opus 5.6 high first and Astra second (`M`/`L` medium, `XL` high), with no backup; later rounds of an unguarded writer PR skip Astra until a new file enters the diff. `review-m-single-opus` seats Opus alone on a quarter of unguarded writer `M` PRs. An unguarded PR that changes only `quest/` or non-instruction `*.md` files seats Opus alone at its level's effort, with Astra as its fallback.
 
 What to check each milestone:
 

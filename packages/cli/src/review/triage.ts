@@ -14,7 +14,7 @@ import { embeddedGitCredential } from "./claude-sandbox";
 import { ReviewerUnavailableError, ReviewRefusal } from "./errors";
 import type { Context } from "./harnesses/types";
 import { baseInstructions } from "./instructions";
-import { REVIEWS } from "./models";
+import { ladders } from "./models";
 import type { Transport } from "./process";
 import { workspace } from "./process";
 import { prepare, type Cli as ReviewerCli, saveSchema, turn } from "./runner";
@@ -156,7 +156,7 @@ export async function runTriage(
 	const base = await fetchBase(context, undefined, signal);
 	const credential = embeddedGitCredential(checkout);
 	if (credential !== undefined) throw new ReviewRefusal(`${credential}; remove it before running triage`);
-	const candidate = REVIEWS.M.models.find((model) => model.harness === "claude");
+	const candidate = ladders().reviews.M.models.find((model) => model.harness === "claude");
 	if (candidate === undefined)
 		throw new ReviewerUnavailableError("claude", "not supported", "no confined triage reviewer is configured");
 	return detachedReview(checkout, base.sha, env, async (reviewRoot, isolated) => {

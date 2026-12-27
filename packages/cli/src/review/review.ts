@@ -44,7 +44,7 @@ import { DIFF_FLAGS, emptyTree, present, rawDiff, requireAttrSource } from "./hi
 import { merged, recordedTurns, recounted, requireAnswers, turnOf } from "./hydrate";
 import { baseRules, changedPaths, questOf } from "./instructions";
 import { seating } from "./lineup";
-import { fill, higher, type ReviewModel, reviewLadder } from "./models";
+import { fill, higher, ladders, type ReviewModel, reviewLadder } from "./models";
 import { copyOf, dropped, findingRef, mergeOutcomes, remembered, same, settledOutcomes, tallied } from "./outcomes";
 import { BODY_LIMIT, contributorPrompt } from "./prompt";
 import {
@@ -332,10 +332,11 @@ export async function runReviewEngine(
 	const { files, rules, guarded, docsOnly } = baseRules(root, baseSha, mergeBase, head);
 	const orchestrator = orchestratorDecisions(commitReader((args) => git(root, args), baseSha));
 	const both = contributor !== null || guarded;
-	// Only identified PRs at a pilot level record a draw or a deliberate exclusion.
+	// Only identified PRs at a pilot level record a draw or a deliberate exclusion, as on a host that draws none.
 	const drawn = (at: Size) => {
 		if (drawKey === undefined || !REVIEW_M_SINGLE_OPUS.sizes.includes(at)) return null;
-		return writerPR && !both && !docsOnly ? drawExperiment(REVIEW_M_SINGLE_OPUS, drawKey) : EXCLUDED;
+		const enrolled = writerPR && !both && !docsOnly && ladders().draws.reviewer;
+		return enrolled ? drawExperiment(REVIEW_M_SINGLE_OPUS, drawKey) : EXCLUDED;
 	};
 	// A PR two seats already reviewed, as before the pilot or while guarded, keeps both whatever its arm.
 	const twoSeats = posted.twoSeats || (prior?.sessions.some(({ seat }) => seat !== undefined) ?? false);

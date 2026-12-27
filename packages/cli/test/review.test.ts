@@ -80,7 +80,7 @@ test("review levels order by size, and their ladders fill seats left to right fr
 
 	// A qualified --model keeps its spelling yet matches its entry.
 	expect(pickReviewer("L", { harness: "codex", model: "openai/gpt-6.3-astra" })).toEqual({
-		picked: { harness: "codex", model: "openai/gpt-6.3-astra", effort: "xhigh" },
+		picked: { harness: "codex", model: "openai/gpt-6.3-astra", effort: "medium" },
 		at: 1,
 	});
 	// A listed --model runs on its own entry's harness and effort, standing in for that entry; an unlisted one at
@@ -262,7 +262,7 @@ fakes.each([
 		"turn",
 		"codex is not logged in to the profile CODEX_HOME=/work; run `codex login`",
 		"reset",
-		`gpt-6.3-astra high (codex hit its usage limit; resets ${codexReset})`,
+		`gpt-6.3-astra medium (codex hit its usage limit; resets ${codexReset})`,
 	],
 	[
 		"claude",
@@ -307,7 +307,7 @@ fakes(
 		stubEnv("FAKE_LIMITED", "unknown");
 		const options = { root: s.repo, size: "S" } as const;
 		const result = await review(options, { env: process.env, queue: () => {} });
-		expect(result.rounds.map((r) => `${r.reviewer} ${r.model} ${r.effort}`)).toEqual(["codex gpt-6.3-astra high"]);
+		expect(result.rounds.map((r) => `${r.reviewer} ${r.model} ${r.effort}`)).toEqual(["codex gpt-6.3-astra medium"]);
 		expect(result.skipped).toEqual([
 			expect.objectContaining({
 				harness: "claude",
@@ -321,7 +321,7 @@ fakes(
 		const out = await quest("--root", s.repo, "review", "--size", "S", "--new");
 		expect(out.code).toBe(3);
 		expect(out.stderr).toContain(
-			"error: too few level S reviewers could run: claude-opus-5-6 medium (claude hit its usage limit; resets unknown), gpt-6.3-astra high (codex hit its usage limit; resets unknown)",
+			"error: too few level S reviewers could run: claude-opus-5-6 medium (claude hit its usage limit; resets unknown), gpt-6.3-astra medium (codex hit its usage limit; resets unknown)",
 		);
 	},
 );
@@ -343,7 +343,7 @@ fakes("a reviewer's first turn that hit its usage limit after its session opened
 			session: "thread-1",
 			routing: {
 				size: "M",
-				picked: { harness: "codex", model: "gpt-6.3-astra", effort: "high" },
+				picked: { harness: "codex", model: "gpt-6.3-astra", effort: "medium" },
 				arm: null,
 				cohort: null,
 				passed: [],
@@ -402,13 +402,13 @@ fakes("Codex reaches a gateway at OPENAI_BASE_URL, whose persistent 429 is the p
 	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
 	const pooled = await quest("--root", s.repo, "review");
 	expect(pooled.stderr).toContain(
-		"error: too few level M reviewers could run: gpt-6.3-astra high (codex gave up retrying a 429, a usage limit or throttle; resets unknown)",
+		"error: too few level M reviewers could run: gpt-6.3-astra medium (codex gave up retrying a 429, a usage limit or throttle; resets unknown)",
 	);
 	expect(pooled.code).toBe(3);
 	// A bare 429 is no evidence of a limit, so a credential error beside it still stands.
 	stubEnv("FAKE_STDERR_401", "1");
 	expect((await quest("--root", s.repo, "review")).stderr).toContain(
-		"gpt-6.3-astra high (codex rejected CODEX_API_KEY through OPENAI_BASE_URL; replace it, or run `codex login`)",
+		"gpt-6.3-astra medium (codex rejected CODEX_API_KEY through OPENAI_BASE_URL; replace it, or run `codex login`)",
 	);
 	stubEnv("FAKE_STDERR_401", undefined);
 	stubEnv("FAKE_LIMITED", undefined);
@@ -441,7 +441,7 @@ fakes(
 		const result = await quest("--root", s.repo, "review", "--size", "S");
 		expect(result.code).toBe(3);
 		expect(result.stderr).toContain(
-			"error: too few level S reviewers could run: claude-opus-5-6 medium (claude hit its usage limit; resets unknown), gpt-6.3-astra high (",
+			"error: too few level S reviewers could run: claude-opus-5-6 medium (claude hit its usage limit; resets unknown), gpt-6.3-astra medium (",
 		);
 		expect(result.stderr).toContain("broke the schema after a repair turn");
 	},

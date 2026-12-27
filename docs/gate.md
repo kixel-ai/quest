@@ -189,7 +189,8 @@ ready). `quest gate status` prints the same snapshot, whose fields
 there, by the checks a round makes before its first turn, with no model call: a
 `state` of `ready`, `missing`, `logged-out`, `unsupported` (this host cannot
 confine it, such as when Codex's sandbox starts no command), or `unavailable`,
-with an `error` for all but `ready`. A check is reused for five minutes, kept
+with an `error` for all but `ready`. `reviews` holds the ladders `quest review` seats there by size, that
+host's [`models.json`](routing.md#configure-a-hosts-models) included, and an invalid one fails the probe. A check is reused for five minutes, kept
 under `$XDG_STATE_HOME/quest/readiness` by the environment that decides it, so an
 SSH session and a desktop one never answer for each other. A CLI that does not
 answer within 15 seconds is `unavailable`, which is never kept. Delete that directory to

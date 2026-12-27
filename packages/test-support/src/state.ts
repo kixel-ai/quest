@@ -36,6 +36,7 @@ function isolate(root: string): void {
 	delete process.env.CLAUDE_CONFIG_DIR;
 	delete process.env.CODEX_HOME;
 	delete process.env.T3CODE_HOME;
+	delete process.env.QUEST_MODELS_FILE;
 }
 
 // Removed by the process's end, with the rest of the run's parent.

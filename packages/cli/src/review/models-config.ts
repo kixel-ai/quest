@@ -1,0 +1,79 @@
+// This host's model routing config, `models.json` in Quest's configuration directory or the file `QUEST_MODELS_FILE`
+// names, whose ladders replace the built-in ones in models.ts.
+
+import { accessSync, constants } from "node:fs";
+import { join } from "node:path";
+import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
+import { type Infer, parse, type Schema, s } from "@kixel-ai/quest-protocol/schema";
+import { configDirectory, readObject } from "../sys/user-config";
+import { HARNESSES, REVIEW_HARNESSES } from "./harness";
+import type { Ladder, ReviewModel } from "./models";
+import { modelKey } from "./roles";
+
+/** The efforts a config may name: never `max`, which costs as much as a stronger model without matching it. */
+const EFFORTS = ["low", "medium", "high", "xhigh"] as const;
+
+/** Printed unquoted in the `quest records route` commands sessions run, so it holds nothing a shell reads. */
+const modelId = s.string({
+	min: 1,
+	pattern: /^[A-Za-z0-9][\w.:/@+-]*$/,
+	expected: "a model ID of letters, digits, and . _ : / @ + -",
+});
+
+const entry = <const H extends string>(harnesses: readonly H[]) =>
+	s.object({ harness: s.enum(harnesses), model: modelId, effort: s.enum(EFFORTS) });
+
+const ranked = s.array(entry(HARNESSES), {
+	min: 1,
+	unique: ({ harness, model, effort }) => `${harness}/${model}/${effort}`,
+});
+
+const seated = s.refine(
+	s.object({
+		seats: s.integer({ min: 1, max: 2 }),
+		// Seats are told apart by harness: a contributor's security finding is settled only by the harness that raised it.
+		models: s.array(entry(REVIEW_HARNESSES), { min: 1, unique: ({ harness }) => harness }),
+	}),
+	({ seats, models }, at) => {
+		if (models.length < seats) at.fail(`holds fewer than ${seats} models, one per seat`, "models");
+		// A gateway can serve one model to both harnesses, which would seat a single opinion twice.
+		if (new Set(models.map(({ model }) => modelKey(model))).size < models.length)
+			at.fail("lists one model under both harnesses", "models");
+	},
+);
+
+const bySize = <T>(ladder: Schema<T>) => s.record(s.enum(SIZES), ladder);
+
+/** Review ladders by size, as the config and `quest admit --probe` hold them. */
+export const reviewLadders: Schema<Partial<Record<Size, Ladder<ReviewModel>>>> = bySize(seated);
+
+/** What the config file holds. A size it leaves out keeps its built-in ladder. */
+const modelsConfig = s.object({
+	/** The models that write code, best first. */
+	writers: s.optional(bySize(ranked)),
+	/** The models that run advice quests and second opinions, best first. */
+	advice: s.optional(bySize(ranked)),
+	/** The reviewers, in the order they fill the seats. */
+	reviews: s.optional(reviewLadders),
+	/** False keeps this host out of every built-in A/B. */
+	experiments: s.optional(s.boolean),
+});
+export type ModelsConfig = Infer<typeof modelsConfig>;
+
+/** The config file's path, and whether `QUEST_MODELS_FILE` names it. */
+export function modelsFile(env: NodeJS.ProcessEnv): { path: string; named: boolean } {
+	const named = env.QUEST_MODELS_FILE;
+	return named ? { path: named, named: true } : { path: join(configDirectory(env), "models.json"), named: false };
+}
+
+/** The config at `file`, empty when the default file is absent. Any other file it cannot read or accept throws. */
+export function readModelsConfig({ path, named }: ReturnType<typeof modelsFile>): ModelsConfig {
+	if (named) {
+		try {
+			accessSync(path, constants.R_OK);
+		} catch (error) {
+			throw new Error(`cannot read QUEST_MODELS_FILE: ${(error as Error).message}`);
+		}
+	}
+	return parse(modelsConfig, readObject(path), path);
+}

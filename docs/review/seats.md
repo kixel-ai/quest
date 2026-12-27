@@ -16,15 +16,16 @@ at every size, at its level's effort, unless it touches agent or review instruct
 guarded: it seats two at every size. Claude Code and Codex are the only reviewers.
 On a single seat, Astra fills in for an Opus that cannot run (missing, logged out, or at
 its usage limit) or explicitly declines with `reviewed=false`. Two seats need both, so
-either one failing that way is an outage until it can run again:
+either one failing that way is an outage until it can run again. These are the built-in
+reviewers; a host replaces a level's in [its `models.json`](../routing.md#configure-a-hosts-models):
 
 | Level | Seats | First | Second |
 |---|---|---|---|
 | `XS` | 1, or 2 guarded | Claude Code `claude-opus-5-6` medium | Codex `gpt-6.3-astra` medium |
-| `S` | 1, or 2 guarded | Claude Code `claude-opus-5-6` medium | Codex `gpt-6.3-astra` high |
-| `M` | 2, or 1 docs-only or drawn | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` high |
-| `L` | 2, or 1 docs-only | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` xhigh |
-| `XL` | 2, or 1 docs-only | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` xhigh |
+| `S` | 1, or 2 guarded | Claude Code `claude-opus-5-6` medium | Codex `gpt-6.3-astra` medium |
+| `M` | 2, or 1 docs-only or drawn | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` medium |
+| `L` | 2, or 1 docs-only | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` medium |
+| `XL` | 2, or 1 docs-only | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` high |
 
 On a PR whose author cannot push to its base (a contributor's: `quest pr status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
@@ -39,8 +40,8 @@ which can review a checkout without forge access, still reads a PR it is given.
 
 The `review-m-single-opus` A/B asks whether an `M` PR needs its second reviewer. A hash of the PR's
 repository and number draws a quarter of writers' `M` PRs, never a guarded or docs-only one, to seat Opus `high`
-alone, with Astra `high` as its fallback. A PR two seats already reviewed keeps both. Every round of an
-enrolled PR records its arm. Other `M` PRs record `excluded`. A branch review without a PR records
+alone, with Astra `medium` as its fallback. A PR two seats already reviewed keeps both. Every round of an
+enrolled PR records its arm. Other `M` PRs, and every one on a host whose `models.json` keeps it out, record `excluded`. A branch review without a PR records
 neither. The experiments panel counts a PR under its earliest recorded arm even if another head was excluded.
 
 A model may review its own work, in a session of its own, so the writer's model
@@ -76,7 +77,7 @@ org's tokens-per-minute limit that Codex did not already retry, is retried in-pr
 reviewer failure but a policy refusal, once another model was passed over, is
 an outage too.
 The error names each reviewer that could not run, such as
-`too few level S reviewers could run: gpt-6.3-astra high (codex hit its usage limit; resets 2026-11-18T03:00:00Z)`.
+`too few level S reviewers could run: gpt-6.3-astra medium (codex hit its usage limit; resets 2026-11-18T03:00:00Z)`.
 
 A seat's new model, as when a higher level seats another, settles the open
 findings of the one it replaces.

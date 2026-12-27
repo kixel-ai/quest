@@ -1,4 +1,4 @@
-Quest is the public CLI for the quest-tree contract, PR workflow, and skills; telemetry goes to kixel.quest, and quest/PR state stays on the forge. Fixed model ladder per size (no repo/user config).
+Quest is the public CLI for the quest-tree contract, PR workflow, and skills; telemetry goes to kixel.quest, and quest/PR state stays on the forge. Built-in model ladder per size; a host may override it in `models.json`.
 
 - Keep always-loaded rules (`packages/cli/assets/CONTEXT.md` + primary `packages/cli/assets/context/*`) tiny so they fit in one hook; put workflow sections in `packages/cli/assets/AGENTS.md` and per-workflow skills in `packages/cli/assets/skills/`.
 - Plan maintainer host work (services, runners, deploys) in `kixel-ai/dotfiles` (private), not here; refer to hosts here by role only.
