@@ -17,6 +17,8 @@ Use [`quest query`](telemetry/query.md) for warehouse analytics and `token-max s
 ## Querying telemetry
 
 [`quest query`](telemetry/query.md) runs read-only SQL against the server's ClickHouse.
+`quest pr status` and `quest records flush` read runaway-session signals directly from
+`GET /api/runaways`.
 
 ## Engineering dashboard
 

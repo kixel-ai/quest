@@ -29,9 +29,6 @@ async function read(answers: Record<string, () => Response>) {
 	}
 }
 
-const health = (status: number) => () =>
-	Response.json({ ok: status === 200, checks: { runawaySessions: { ok: true, sessions } } }, { status });
-
 test("the runaway signal comes from /api/runaways alone", async () => {
 	expect(await read({ "/api/runaways": () => Response.json({ count: 1, sessions }) })).toEqual({
 		found: signal,
@@ -40,17 +37,16 @@ test("the runaway signal comes from /api/runaways alone", async () => {
 	});
 });
 
-test("a server without /api/runaways, or a login proxy in front of it, is asked for its health instead", async () => {
-	for (const missing of [
+test("a missing or redirected /api/runaways response gives no signal and asks nothing more", async () => {
+	for (const answer of [
 		() => new Response("not found", { status: 404 }),
 		() => new Response(null, { status: 302, headers: { Location: "https://login.test" } }),
 	])
-		for (const status of [200, 503])
-			expect(await read({ "/api/runaways": missing, "/api/health": health(status) })).toEqual({
-				found: signal,
-				paths: ["/api/runaways", "/api/health"],
-				cached: true,
-			});
+		expect(await read({ "/api/runaways": answer })).toEqual({
+			found: null,
+			paths: ["/api/runaways"],
+			cached: false,
+		});
 });
 
 test("any other failure or a malformed answer gives no signal and asks nothing more", async () => {

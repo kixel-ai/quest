@@ -74,14 +74,9 @@ export async function runawaySessionSignal(
 		});
 	let slice: unknown;
 	try {
-		let response = await read("/api/runaways");
-		if (response.ok) slice = await response.json();
-		else if (response.status === 404 || (response.status >= 300 && response.status < 400)) {
-			// A server older than the route answers 404, and a login proxy that does not yet pass it redirects.
-			response = await read("/api/health");
-			if (!response.ok && response.status !== 503) return null;
-			slice = ((await response.json()) as { checks?: { runawaySessions?: unknown } } | null)?.checks?.runawaySessions;
-		} else return null;
+		const response = await read("/api/runaways");
+		if (!response.ok) return null;
+		slice = await response.json();
 	} catch {
 		return null;
 	}
