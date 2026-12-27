@@ -218,7 +218,7 @@ function admit(
 }
 
 /** An address's network: an IPv6 caller holds at least a whole /64. */
-function network(ip: string): string {
+export function network(ip: string): string {
 	if (!ip.includes(":")) return ip;
 	const [head = [], tail = []] = ip.split("::").map((part) => (part === "" ? [] : part.split(":")));
 	// `::` stands for however many zero groups complete the eight.

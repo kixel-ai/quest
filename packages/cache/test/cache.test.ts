@@ -10,6 +10,7 @@ import {
 } from "@kixel-ai/quest-protocol/task-cache";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import worker from "../src/index";
+import { lookup, network } from "../src/tasks";
 
 const SITE = "https://kixel.quest";
 const NIX = "https://nix.kixel.quest";
@@ -1234,37 +1235,67 @@ test("task lookup logs a bounded caller class alongside verified authentication"
 	expect(JSON.stringify(logs)).not.toContain("x".repeat(2048));
 });
 
-test("lookups without a credential are capped by batch size, address, and events, unlike those with one", async () => {
+test.each([
+	["192.0.2.1", "192.0.2.1"],
+	["2001:db8:1:2:3:4:5:6", "2001:db8:1:2"],
+	["2001:db8:1:2::1", "2001:db8:1:2"],
+	["2001::1:a:b:c:d", "2001:0:0:1"],
+	["2001::2:a:b:c:d", "2001:0:0:2"],
+	["2001:0:0:1:f::1", "2001:0:0:1"],
+	["2001:db9::1", "2001:db9:0:0"],
+	["2001:db9:0::1", "2001:db9:0:0"],
+	["2001:db9:0:0:1:2:3:4", "2001:db9:0:0"],
+])("the anonymous quota key for %s is %s", (ip, expected) => {
+	expect(network(ip)).toBe(expected);
+});
+
+test("lookup applies per-network and global anonymous quotas, while credentials bypass both", async () => {
+	// One request left per key, independent of Miniflare's minute boundary.
+	const spent = new Set<string>();
+	const limit = vi.fn<RateLimit["limit"]>(async ({ key }) => {
+		if (spent.has(key)) return { success: false };
+		spent.add(key);
+		return { success: true };
+	});
+	const directEnv = { ...env, ANONYMOUS_LOOKUPS: { limit } };
+	const direct = async (ip: string, authorization?: string) => {
+		const ctx = createExecutionContext();
+		const response = await lookup(directEnv, authorization, JSON.stringify(query), NOW, ctx, ip);
+		await waitOnExecutionContext(ctx);
+		return response;
+	};
+
+	expect((await direct("2001:db8:1:2:3:4:5:6")).status).toBe(200);
+	expect(limit).toHaveBeenCalledWith({ key: "events" });
+	expect(cacheEvents).toHaveLength(1);
+	const denied = await direct("2001:db8:1:2::ffff");
+	expect(denied.status).toBe(429);
+	expect(denied.headers.get("Retry-After")).toBe("60");
+	expect(outbound).toHaveLength(1);
+	expect((await direct("2001:db8:1:3::1")).status).toBe(200);
+	expect((await direct("192.0.2.1")).status).toBe(200);
+	expect((await direct("192.0.2.1")).status).toBe(429);
+	expect((await direct("192.0.2.2")).status).toBe(200);
+	expect(cacheEvents).toHaveLength(1);
+
+	limit.mockClear();
+	expect((await direct("192.0.2.1", "Bearer moq-reader")).status).toBe(200);
+	expect(limit).not.toHaveBeenCalled();
+	expect(cacheEvents.map(parseTaskCacheEvent).map((event) => event.authenticated)).toEqual([false, true]);
+});
+
+test("the lookup route caps anonymous batches and passes caller addresses to the limiter", async () => {
 	const lookup = `${SITE}/tasks/lookup`;
 	const units = Array.from({ length: TASK_ANONYMOUS_LOOKUP_LIMIT + 1 }, (_, i) => ({ ...unit, task: `t${i}` }));
 	expect((await post(lookup, { ...query, units })).status).toBe(429);
 	expect(outbound).toEqual([]);
 	expect((await post(lookup, { ...query, units }, "moq-reader")).status).toBe(200);
 
-	const from = async (ip: string) =>
-		(
-			await route(lookup, {
-				method: "POST",
-				body: JSON.stringify(query),
-				headers: { "cf-connecting-ip": ip },
-			})
-		).status;
-	cacheEvents.length = 0;
-	const statuses = [];
-	// Every address of one /64 is one caller.
-	for (let i = 0; i < 130; i++) statuses.push(await from(`2001:db8:1:2:${(i + 1).toString(16)}::1`));
-	expect(statuses.slice(0, 60)).toEqual(Array(60).fill(200));
-	// The limiter's fixed minute may turn over once.
-	expect(statuses).toContain(429);
-	for (let i = 0; i < 130; i++) expect(await from(`192.0.2.${i}`)).toBe(200);
-	expect(cacheEvents.length).toBeLessThanOrEqual(120);
-	// `::` hides zero groups: these are 130 networks, then one network spelled three ways.
-	for (let i = 1; i <= 130; i++) expect(await from(`2001::${i.toString(16)}:a:b:c:d`)).toBe(200);
-	const spelled = [];
-	for (let i = 0; i < 180; i++)
-		spelled.push(await from(["2001:db9::1", "2001:db9:0::1", "2001:db9:0:0:1:2:3:4"][i % 3]!));
-	expect(spelled).toContain(429);
-	expect((await post(lookup, query, "moq-reader")).status).toBe(200);
+	const limit = vi.spyOn(env.ANONYMOUS_LOOKUPS, "limit");
+	expect((await post(lookup, query, undefined, { "cf-connecting-ip": "198.51.100.1" })).status).toBe(200);
+	expect(limit).toHaveBeenCalledWith({ key: "198.51.100.1" });
+	expect((await post(lookup, query, undefined, { "cf-connecting-ip": "2001:db8::1" })).status).toBe(200);
+	expect(limit).toHaveBeenCalledWith({ key: "2001:db8:0:0" });
 });
 
 test("failed lookups emit nothing and an ingest failure leaves the answer intact", async () => {
