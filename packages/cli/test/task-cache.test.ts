@@ -25,6 +25,7 @@ import {
 	TASK_ANONYMOUS_LOOKUP_LIMIT,
 	TASK_LOOKUP_LIMIT,
 } from "@kixel-ai/quest-protocol/task-cache";
+import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
 import {
 	applyShellEnvironmentDelta,
 	type CargoCrate,
@@ -804,7 +805,13 @@ function fakeNix() {
 		nix,
 		`#!/bin/sh
 echo x >> ${calls}
-for arg; do case "$arg" in path:*) dir=\${arg#path:}; (cd "\${dir%%#*}" && find . ! -name . | LC_ALL=C sort) > ${copied};; esac; done
+for arg; do
+  case "$arg" in path:*) dir=\${arg#path:};; *) continue;; esac
+  dir=\${dir%%#*}
+  cd "$dir" || exit 1
+  [ "$dir" = "$(pwd -P)" ] || { echo "symlink in $dir" >&2; exit 1; }
+  find . ! -name . | LC_ALL=C sort > ${copied}
+done
 [ -n "$EDIT" ] && [ ! -e ${copied} ] && printf raced > "$EDIT"
 echo "$DRV"
 `,
@@ -830,6 +837,19 @@ echo "$DRV"
 		return { outcome, copy };
 	};
 }
+
+test.if(posix)("a cold dev-shell lookup resolves symlinked TMPDIR ancestors for Nix", async () => {
+	const top = initRepository(tempDir());
+	for (const path of ["flake.nix", "flake.lock"]) writeFileSync(join(top, path), "{}");
+	execFileSync("git", ["-C", top, "add", "-A"]);
+	const lookup = fakeNix();
+	const alias = join(tempDir(), "tmp");
+	symlinkSync(tempDir(), alias);
+	stubEnv("TMPDIR", alias);
+	expect((await lookup(top)).outcome).toBe("checked");
+	stubEnv("TMPDIR", realpathSync(alias));
+	expect((await lookup(top)).outcome).toBe("hit");
+});
 
 test.if(posix)("dev-shell lookup reuses an in-tree submodule path input while the checkout is dirty", async () => {
 	const { top, git } = submoduleCheckout();

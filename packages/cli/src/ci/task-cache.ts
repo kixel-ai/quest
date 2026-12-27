@@ -705,7 +705,8 @@ export async function cachedDevShell(
 	if (hit && existsSync(hit)) return hit;
 
 	const drv = await devShellAsync(options);
-	const dir = mkdtempSync(join(tmpdir(), "quest-flake-"));
+	// Nix can reject a path: flake with a symlinked ancestor, such as /tmp on macOS.
+	const dir = canonicalPath(mkdtempSync(join(tmpdir(), "quest-flake-")));
 	try {
 		for (const [path, kind] of present) {
 			if (files.has(path) || paths.has(path)) continue;
