@@ -283,6 +283,20 @@ export const afkUnsure = (body: string): number => decisions(body).filter(({ by 
 /** The place a flagged decision cites, as in `` `pick` `docs/a.md:12`: what it changes ``. */
 const CITED = /(?<![\w./-])((?:[\w.@+-]+\/)*[\w.@+-]+\.\w+:\d+)/;
 
+/** Whether `text` names the exact `path:line` citation `place`. */
+export const namesReviewPlace = (text: string, place: string): boolean =>
+	new RegExp(`(?<![\\w./-])${place.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\d)`).test(text);
+
+/** Every `path:line` cited by a leaf item of `body`'s `## Review`. */
+export function reviewPlaces(body: string): string[] {
+	return items(body, "Review")
+		.filter(({ node }) => !node.children.some(({ type }) => type === "list"))
+		.flatMap(({ text }) => {
+			const place = CITED.exec(text)?.[1];
+			return place === undefined ? [] : [place];
+		});
+}
+
 /**
  * Whether a `Maintainer:` (or `Orchestrator:`, when `orchestrator` is true) entry in `body`'s `## Decisions` plainly
  * settles each item in its `## Review`: every item cites a `path:line`, and at least as many entries name it as items
@@ -299,10 +313,9 @@ export function settlesReview(body: string, { orchestrator = false }: { orchestr
 		cited.set(place, (cited.get(place) ?? 0) + 1);
 	}
 	const settled = decisions(body).filter(({ by }) => by === "maintainer" || (orchestrator && by === "orchestrator"));
-	return [...cited].every(([place, count]) => {
-		const named = new RegExp(`(?<![\\w./-])${place.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\d)`);
-		return settled.filter(({ text }) => named.test(text)).length >= count;
-	});
+	return [...cited].every(
+		([place, count]) => settled.filter(({ text }) => namesReviewPlace(text, place)).length >= count,
+	);
 }
 
 /** What `body`'s `## Models` records: each `Size:` line's value, even a blank one, and each `Implementer:` line whole. */

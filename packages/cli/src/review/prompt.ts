@@ -32,8 +32,9 @@ const CONFIRM =
 
 /** The choices a round lists apart from its findings. */
 const DECISIONS =
-	"List in `decisions`, never as findings, only the unasked choices the shared review rules call decisions, each with " +
-	"its file and line, a title naming the choice, and a body naming the alternatives; report an empty list when there is none.";
+	"List in `decisions`, never as findings, only genuinely consequential unasked choices the shared review rules call " +
+	"decisions, each with its file and line, a title naming the choice, and a body naming the alternatives; report an " +
+	"empty list for internal implementation details, tuning, private helpers, or reversible choices under a settled Plan.";
 
 /** The gates a passing status attests, so a landing nobody picks never bypasses one. */
 const GATES =

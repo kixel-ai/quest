@@ -35,7 +35,7 @@ Settled decisions and guidance.
 ## Creation
 
 - First search the quest tree, git history, open PRs (`quest pr list`), and the upstreams and downstreams in the repository's `AGENTS.md`, for duplicates and for where the work belongs.
-- Settle the design now: a quest is work to build, never a plan deferred. Ask open choices, or leave each as a `Maintainer:` `## Waiting` decision. Split independently landable work, and give releases, pin bumps, and outside waits their own quests.
+- Settle the design now: a quest is work to build, never a plan deferred. Ask only consequential choices (or leave as `Maintainer:` `## Waiting`); settle internal details in Plan. Split independently landable work, and give releases, pin bumps, and outside waits their own quests.
 - Give each issue one `## Closes` owner (`## Related` elsewhere), and keep it when its owner moves.
 - Implementation PRs add no quests except moves and rollovers. File verified out-of-scope follow-ups, and a reminder to try and promote a user-facing launch, as GitHub issues.
 
@@ -43,7 +43,7 @@ Settled decisions and guidance.
 
 - Verify a quest is still needed and in no open PR, then claim it with `quest start <quest>` before working (`--cleared` once you verified its outside waits cleared). Only claims use `quest/<path>` branches; never delete or rename a conflicting one.
 - Complete the Goal in one PR, deferring only outside waits, maintainer decisions, and out-of-scope follow-ups. Delete the quest, or rewrite it to what remains, keeping any `Parked:` line until its commits land.
-- Record minor choices with `quest pr decide <pr> --by agent`. Ask each consequential one, or leave it in `## Waiting` with the PR a draft when you cannot prompt.
+- Decide internal details directly (`quest pr decide <pr> --by agent`); ask only consequential choices, or leave each in `## Waiting` with the PR a draft when you cannot prompt.
 - On your own fork PR without write access, proceed without a hold token, record the locally reviewed SHA in `## Validation`, and keep writer steps out of the PR body.
 
 ## Workspace checkpoint
@@ -68,7 +68,7 @@ Abandon a quest with `quest rm` in a deletion-only PR (reuse its open PR if any)
 - Run `quest admit --try` on the target host before each dispatch. When busy, start at most one background `quest admit` per host and continue other work.
 - Open each brief with its action's `routeCommand` (or a line `quest models <size> --route` prints, with `--pr <pr>` for an iterate or `--role reviewing` appended for a review) for the child to run first, never you. Say it cannot prompt, and that the brief and loaded rules are the whole bar. Hand a hold over with `quest pr handoff <pr>`, then have the recipient run `quest pr hold <pr> --token <id>`.
 - Size an iterate by the work left, on `quest models <size> --pr <pr>`, which leads with a running cohort's arm. After 2 consecutive capacity, 429, or disconnect failures on one quest or PR, fall through to its next entry, opening with that entry's own `routeCommand` plus `--passed <entry>=limited`; every entry keeps the PR's arm and cohort.
-- Run advice and `advice`-role quests on `quest models <size> --role advice` (Neon, then Opus), never Codex/Astra; `quest review` seats are unaffected.
+- Run advice and `advice`-role quests on `quest models <size> --role advice` (Neon, then Opus), never Codex/Astra; use a read-only pass there for unclear technical trade-offs instead of escalating.
 - Relay final results only, and resume agents that stopped on an interim update or transient error. Stop only your own workers.
 - Comment `Maintainer decision: ...` on the PR before dispatching the answer. Brief `quest pr hold --takeover=ended` for `abandoned` PRs.
 - Remove a finished worktree you created only when clean, pushed, and free of nested `.git` checkouts; list any you leave.
@@ -76,8 +76,8 @@ Abandon a quest with `quest rm` in a deletion-only PR (reuse its open PR if any)
 ## Merge picks
 
 - **Auto-merge**: queue each `merge_candidate` via `/quest-merge` (`--auto`) once every `judge` question is settled without an Ask first, unless the base's `quest.toml` sets `[repo] auto_merge = false`. `quest pr ready` itself lands a clean PR no gate holds, and otherwise prints `not landed: <why>`, leaving a pick.
-- **Ask first** only for an `ask_human` action (including changes to agent rules, skills, or context) or a `judge` answer that finds an irreversible or high-blast-radius change (releases, destructive production data or schema), a wider trust boundary (`CODEOWNERS`, weaker gates, workflow write permissions or secrets), or a dramatic change of direction (overriding a settled plan, a major API, wire, or architecture pivot, an untracked feature, or a new quest nobody picked).
-- **`decisions pending`**: each `## Review` item needs a `Maintainer:` (`Orchestrator:` under `decisions = "orchestrator"`) entry in `## Decisions` citing `path:line`; ask the rest with a recommendation. Merge picks answer none; review comments never approve.
+- **Ask first** only for `ask_human` (incl. agent rules/skills/context; excluding minor `decisions_pending` with `asks none` and internal `review_stall`) or a `judge` hit: irreversible/high-blast-radius changes (releases, destructive prod data/schema), wider trust boundaries (`CODEOWNERS`, weaker gates, workflow write perms/secrets), or major pivots (settled-plan override, major API/wire/architecture pivot, untracked feature, unpicked quest).
+- **`decisions pending`**: each `## Review` item needs a `Maintainer:` (or `Orchestrator:` under `asks none` or `decisions = "orchestrator"`) entry in `## Decisions` citing `path:line`; settle minor items as `Orchestrator:`, ask only consequential ones. Merge picks answer none; review comments never approve.
 - **Landing stops**: repair and requeue conflicts and distinct failures without a round cap (`caused_by`: edit the body, push nothing). Ask once the same failure repeats twice without new understanding, or an Ask first or review lock hits. A manual dequeue ends the pick.
 
 ## Contributors

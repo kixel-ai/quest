@@ -433,16 +433,20 @@ export async function countedReview(
 }
 
 /**
- * Whether the passing review that counts for `head` flagged decisions, `pending` or `clear`, else the newest one an edit
- * since left stale, as `quest pr status` reads it; null when no review passed. Unlike that report it gates, so a failed
- * read throws rather than reading as nothing flagged.
+ * Whether the passing review that counts for `head` flagged decisions, `pending` or `clear`, and the `askFirst` gates
+ * its status attested (null when unattested), else the newest one an edit since left stale, as `quest pr status` reads
+ * it; null when no review passed. Unlike that report it gates, so a failed read throws rather than reading as nothing
+ * flagged.
  */
-export async function reviewDecisions(
+export async function reviewAttestation(
 	github: GitHubReader,
 	pr: PullRequest & { base: string },
 	head: string,
-): Promise<"pending" | "clear" | null> {
-	const flagged = ({ decisions }: Attested) => (decisions ? "pending" : "clear");
+): Promise<{ decisions: "pending" | "clear"; askFirst: AskFirst[] | null } | null> {
+	const read = ({ decisions, askFirst }: Attested) => ({
+		decisions: (decisions ? "pending" : "clear") as "pending" | "clear",
+		askFirst,
+	});
 	const statuses = await reviewStatuses(github, pr);
 	const unknown = (why: string) => new Error(`cannot tell whether a review flagged decisions: ${why}`);
 	// Any of them may be the one that counts, so none is skipped for want of knowing who set it.
@@ -455,11 +459,11 @@ export async function reviewDecisions(
 	const { counted } = await countedReview(github, pr, head.toLowerCase(), statuses, gate);
 	if (counted?.state === "unknown")
 		throw unknown(`a newer review than the one on ${counted.oid} has a diff GitHub cannot compare with ${head}'s`);
-	if (counted !== null) return counted.passed ? flagged(counted.attested) : null;
+	if (counted !== null) return counted.passed ? read(counted.attested) : null;
 	for (const { oid, status } of statuses) {
 		if (status.state !== "SUCCESS") continue;
 		const bound = await boundStatus(github, pr, oid, status, { bind: true, report: false });
-		if (typeof bound !== "string" && !bound.interim) return flagged(bound);
+		if (typeof bound !== "string" && !bound.interim) return read(bound);
 	}
 	return null;
 }

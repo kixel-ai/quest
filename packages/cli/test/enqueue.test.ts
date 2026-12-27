@@ -93,6 +93,13 @@ test.each<[string, Given]>([
 	["a migration that only adds", { files: [file("db/migrations/2.sql", "ALTER TABLE a ADD COLUMN b Int8;")] }],
 	["code that names a drop", { files: [file("src/a.ts", 'const x = "DROP TABLE a";')] }],
 	["an ungated base whose checks all passed", { gated: false, checks: { passed: 2 } }],
+	[
+		"flagged minor review items settled by orchestrator when no Ask first tripped",
+		{
+			status: { decisions: "pending" },
+			body: "## Review\n\n- `pick` `a.ts:1`: choose\n\n## Decisions\n\n- Orchestrator: `a.ts:1` stays\n",
+		},
+	],
 	["CONTRIBUTING.md alone", { files: [file("CONTRIBUTING.md")] }],
 ])("lands %s", (_, given) => {
 	expect(refusal(given)).toBeNull();
@@ -106,6 +113,11 @@ test.each<[string, Given, string]>([
 	[
 		"a plan with an agent's own choice",
 		{ ...untracked, routine: "plan", body: "## Decisions\n\n- Agent: a\n" },
+		"did not pick",
+	],
+	[
+		"a plan with an unpicked orchestrator choice",
+		{ ...untracked, routine: "plan", body: "## Decisions\n\n- Orchestrator: a\n" },
 		"did not pick",
 	],
 	["an ambiguous merge method", { ambiguousMethod: true }, "several merge methods"],

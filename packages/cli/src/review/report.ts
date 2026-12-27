@@ -18,8 +18,15 @@ function nextStep(
 		decisions = 0,
 		contributor = false,
 		orchestrator = false,
+		asksNone = false,
 		stallReason,
-	}: { decisions?: number; contributor?: boolean; orchestrator?: boolean; stallReason?: string } = {},
+	}: {
+		decisions?: number;
+		contributor?: boolean;
+		orchestrator?: boolean;
+		asksNone?: boolean;
+		stallReason?: string;
+	} = {},
 ): string {
 	const open = rounds.some((round) => round.findings.length > 0);
 	if (open && stallReason !== undefined)
@@ -32,6 +39,8 @@ function nextStep(
 	if (decisions === 0) return done;
 	if (orchestrator && !contributor)
 		return `${done}; the orchestrator settles the ${decisions} flagged decision(s) as \`Orchestrator:\` in the PR's \`## Decisions\`, and change nothing for them before that`;
+	if (!contributor && asksNone)
+		return `${done}; settle consequential flagged decision(s) (${decisions} listed) with the maintainer as \`Maintainer:\` (or the coordinator settles minor internal ones as \`Orchestrator:\`) in the PR's \`## Decisions\`, and change nothing for them before that`;
 	return `${done}; the maintainer settles the ${decisions} flagged decision(s), so ask, record each answer ${contributor ? "in a PR comment, never its body" : "as `Maintainer:` in the PR's `## Decisions`"}, and change nothing for them before that`;
 }
 
@@ -48,7 +57,7 @@ export const disposition = s.enum(["done", "respond", "unrecorded"]);
  * `unrecorded`, whatever it found. `record` is where it went, absent when `recordError` stopped it.
  */
 export function conclusion(
-	{ rounds, decisions, body, accepted, acceptedBy, orchestratorDecisions, stallReason }: ReviewResult,
+	{ rounds, decisions, askFirst, body, accepted, acceptedBy, orchestratorDecisions, stallReason }: ReviewResult,
 	record: Recorded | undefined,
 	recordError: string | null,
 ): { disposition: Infer<typeof disposition>; next: string } {
@@ -66,6 +75,7 @@ export function conclusion(
 				decisions: decisions?.length,
 				contributor: body !== undefined,
 				orchestrator: orchestratorDecisions === true,
+				asksNone: Array.isArray(askFirst) && askFirst.length === 0,
 				stallReason,
 			}),
 		};

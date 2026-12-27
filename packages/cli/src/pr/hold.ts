@@ -38,6 +38,7 @@ import {
 import {
 	evaluatePr,
 	type LandFacts,
+	orchestratorSettlesReview,
 	type PrBlocker,
 	QUEUE_CHECK,
 	REVIEW_CONTEXT,
@@ -67,7 +68,7 @@ import {
 	starterHeld,
 } from "@kixel-ai/quest-github/hold";
 import { cleanAutoMergeRefusal, immediateMerge, queueHead } from "@kixel-ai/quest-github/merge";
-import { contributorClearance, reviewDecisions, unreviewedProtected } from "@kixel-ai/quest-github/review-trust";
+import { contributorClearance, reviewAttestation, unreviewedProtected } from "@kixel-ai/quest-github/review-trust";
 import { describe, readSignals } from "@kixel-ai/quest-github/signals";
 import { classifyCheck } from "@kixel-ai/quest-github/status";
 import { patchBody } from "./body";
@@ -563,10 +564,12 @@ export async function land(
 			);
 	}
 	if (auto) {
-		const [decisions, compared] = await Promise.all([
-			reviewDecisions(labels.reader, target, sha),
+		const [attested, compared] = await Promise.all([
+			reviewAttestation(labels.reader, target, sha),
 			headFiles(labels.reader, pr, snapshot.base, sha),
 		]);
+		const decisions = attested?.decisions ?? null;
+		const askFirst = attested?.askFirst ?? null;
 		const paths =
 			compared === null
 				? await headTreePaths(labels.reader, pr, snapshot.baseSha, sha)
@@ -586,7 +589,7 @@ export async function land(
 			}));
 			routine = await readRoutine(labels.reader, pr, pull, changes, prefix, allowOrchestrator);
 		}
-		permit(snapshot, { decisions, routine, agentRules, orchestratorDecisions: allowOrchestrator });
+		permit(snapshot, { decisions, askFirst, routine, agentRules, orchestratorDecisions: allowOrchestrator });
 	}
 	const findings = await request.check(head);
 	if (findings.length > 0)
@@ -804,12 +807,14 @@ function refusal(
 		case "unreviewed":
 		case "security_pass":
 			return new Refusal(`${url} head ${detail}; run quest review on it, then land it again`);
-		case "decisions_pending":
+		case "decisions_pending": {
+			const reviewOrch = orchestratorSettlesReview(facts.orchestratorDecisions, facts.askFirst);
 			return new Refusal(
 				facts.trusted
-					? `${url}'s review flagged decisions the ${facts.orchestratorDecisions ? "maintainer or orchestrator has" : "maintainer has"} not settled: list each in \`## Review\` with /quest-review and record its answer as a ${facts.orchestratorDecisions ? "`Maintainer:` or `Orchestrator:`" : "`Maintainer:`"} entry in \`## Decisions\`, then land it again; a person may pick it as is with quest pr land, without --auto`
+					? `${url}'s review flagged decisions the ${reviewOrch ? "maintainer or orchestrator has" : "maintainer has"} not settled: list each in \`## Review\` with /quest-review and record its answer as a ${reviewOrch ? "`Maintainer:` or `Orchestrator:`" : "`Maintainer:`"} entry in \`## Decisions\`, then land it again; a person may pick it as is with quest pr land, without --auto`
 					: `${url}'s review flagged decisions, and its author cannot push, so nothing in its body settles them; a person picks it with quest pr land, without --auto`,
 			);
+		}
 		case "agent_rules":
 			return new Refusal(
 				`${url} cannot land with --auto because ${detail}; a person picks it with quest pr land, without --auto`,

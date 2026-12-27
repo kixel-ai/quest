@@ -33,7 +33,7 @@ GitHub lands it. A coordinator's pick is refused while the PR has a
 `## Waiting` section or `quest:awaiting-pick`, while it changes agent
 instructions, skills, or context (or more files than GitHub lists), and while the review that
 counts flagged decisions (`decisions pending`) that `## Review` does not list
-or no `Maintainer:` (or `Orchestrator:` when the base's `quest.toml` sets `[repo] decisions = "orchestrator"`) entry in `## Decisions` settles, and always when the PR's
+or no `Maintainer:` (or `Orchestrator:`, when no `Ask first` gate tripped or when the base's `quest.toml` sets `[repo] decisions = "orchestrator"`) entry in `## Decisions` settles, and always when the PR's
 author cannot push; a user pick still lands it. A PR that only parks a quest
 (`quest-park/*`) skips this. One `Maintainer:` entry is enough here; `quest next`
 still asks `flagged_decisions` until an entry names each item's `path:line`. With ingest configured, successful picks queue for
@@ -96,7 +96,8 @@ the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
     the base sets `[repo] decisions = "orchestrator"`) `Orchestrator:` entry of
     the PR's `## Decisions`, or carrying a `Maintainer:` decision in its own
     `## Waiting`, and whose `## Decisions` has no `Agent:` or `AFK:` entry (or
-    `Orchestrator:` entry on a maintainer-decides base);
+    `Orchestrator:` entry on a maintainer-decides base unless it cites a
+    flagged `## Review` `path:line` when the review attests `asks none`);
   - a `quest-park/*` branch that changes one quest, only to add `## Waiting` or
     `## Scheduled` and name its `parked/<path>` ref (a `Parked:` line must pin the
     draft's head), keeping every `Maintainer:`
@@ -113,8 +114,8 @@ the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
   [`Ask first` gate](../review.md) was tripped (under
   `[repo] decisions = "orchestrator"`, only `trust_boundary` gates block here),
   with no decision flagged there or listed in the PR's `## Review` unless
-  settled by `Maintainer:` or `Orchestrator:` entries naming each `path:line` on
-  an orchestrator-decides base. A `quest-park/*` PR skips only this.
+  settled by `Maintainer:` or `Orchestrator:` entries naming each `path:line`
+  (when no `Ask first` gate tripped or on an orchestrator-decides base). A `quest-park/*` PR skips only this.
 - Nothing is open on it: no `## Waiting` (even one this call just dropped,
   unless the base sets `[repo] decisions = "orchestrator"` and no dropped wait
   was `Maintainer (action)` or `(PC)`), `quest:awaiting-pick`, `AFK (unsure)`,

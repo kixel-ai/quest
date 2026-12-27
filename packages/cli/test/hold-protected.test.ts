@@ -71,11 +71,25 @@ describe("merge --land of a head changing a protected path", () => {
 			expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
 		});
 
-		test('lands by --auto with an Orchestrator: entry only when the base sets [repo] decisions = "orchestrator"', async () => {
+		test('lands by --auto with an Orchestrator: entry when no Ask first tripped or [repo] decisions = "orchestrator"', async () => {
 			const settledByOrch = `${LISTED}\n## Decisions\n\n- Orchestrator: pick stays\n`;
+			// Unattested askFirst (older status) or a tripped Ask first gate still requires Maintainer: on a maintainer repo.
 			const denied = flagged(settledByOrch);
 			expect(await refused(pick(denied, true))).toContain("flagged decisions");
 			expect(denied.writes).toEqual([]);
+
+			const tripped = new FakePull();
+			review(tripped, HEAD, "Review: passed, decisions, asks pivot");
+			tripped.body = settledByOrch;
+			expect(await refused(pick(tripped, true))).toContain("flagged decisions");
+			expect(tripped.writes).toEqual([]);
+
+			// Attested asks none (`askFirst: []`): Orchestrator: settles minor flagged items even on a maintainer repo.
+			const clearAsks = new FakePull();
+			review(clearAsks, HEAD, "Review: passed, decisions, asks none");
+			clearAsks.body = settledByOrch;
+			await pick(clearAsks, true);
+			expect(clearAsks.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
 
 			const allowed = flagged(settledByOrch);
 			allowed.manifestText = '[repo]\ndecisions = "orchestrator"\n';

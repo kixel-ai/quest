@@ -443,7 +443,7 @@ test('[repo] decisions = "orchestrator" routes decidable gates to decide while k
 		blockers: [{ code: "unsettled_choices" }],
 	});
 
-	// `Orchestrator:` settles flagged decisions and plan choices ONLY when orchestratorDecisions is true
+	// `Orchestrator:` settles flagged review decisions on orchestrator repos, and on maintainer repos when no Ask first tripped
 	const orchSettled = "## Review\n\n- `pick` `a.ts:1`: choose\n\n## Decisions\n\n- Orchestrator: `a.ts:1` stays\n";
 	expect(triage({ ...orch, decisions: "pending", body: orchSettled })).toMatchObject({
 		action: "merge_candidate",
@@ -451,9 +451,41 @@ test('[repo] decisions = "orchestrator" routes decidable gates to decide while k
 	});
 	expect(land("auto_land", { ...orch, decisions: "pending", body: orchSettled }).action).toBe("land");
 	expect(enqueue({ ...orch, decisions: "pending", body: orchSettled }).action).toBe("land");
-	expect(triage({ decisions: "pending", body: orchSettled }).action).toBe("ask_human");
+	// Maintainer repo, no Ask first gate tripped (`askFirst: []`): `Orchestrator:` settles minor flagged items
+	expect(triage({ decisions: "pending", body: orchSettled })).toMatchObject({
+		action: "merge_candidate",
+		judge: ["plan_override", "pivot", "trust_boundary", "irreversible"],
+	});
+	expect(land("auto_land", { decisions: "pending", askFirst: [], body: orchSettled }).action).toBe("land");
+	expect(enqueue({ decisions: "pending", body: orchSettled }).action).toBe("land");
+	// Maintainer repo, Ask first tripped or unattested: `Orchestrator:` does NOT settle flagged items
+	const pivoted = { ...clean.reviewRecord, askFirst: ["pivot" as const] };
+	const unattested = { ...clean.reviewRecord, askFirst: null };
+	expect(triage({ decisions: "pending", reviewRecord: pivoted, body: orchSettled }).action).toBe("ask_human");
+	expect(triage({ decisions: "pending", reviewRecord: unattested, body: orchSettled }).action).toBe("ask_human");
+	expect(codes(land("auto_land", { decisions: "pending", askFirst: ["pivot"], body: orchSettled }))).toEqual([
+		"decisions_pending",
+	]);
 	expect(codes(land("auto_land", { decisions: "pending", body: orchSettled }))).toEqual(["decisions_pending"]);
+	expect(codes(enqueue({ decisions: "pending", reviewRecord: pivoted, body: orchSettled }))).toEqual([
+		"ask_first",
+		"decisions_pending",
+	]);
+	// On a maintainer repo, only `Orchestrator:` entries citing a flagged `## Review` `path:line` are exempt on a plan PR
 	expect(triage({ branch: "quest-plan/x", body: "## Decisions\n\n- Orchestrator: a\n" }).action).toBe("ask_human");
+	const planOrchReview =
+		"## Review\n\n- `pick` `a.md:1`: minor\n\n## Decisions\n\n- Maintainer: a.md\n- Orchestrator: `a.md:1` minor\n";
+	expect(enqueue({ branch: "quest-plan/x", routine: "plan", decisions: "pending", body: planOrchReview }).action).toBe(
+		"land",
+	);
+	const planOrchExtra = `${planOrchReview}- Orchestrator: dropped Windows support\n`;
+	expect(triage({ branch: "quest-plan/x", routine: "plan", decisions: "pending", body: planOrchExtra })).toMatchObject({
+		action: "ask_human",
+		blockers: [{ code: "unsettled_choices" }],
+	});
+	expect(
+		codes(enqueue({ branch: "quest-plan/x", routine: "plan", decisions: "pending", body: planOrchExtra })),
+	).toEqual(["unsettled_choices"]);
 	expect(triage({ ...orch, branch: "quest-plan/x", body: "## Decisions\n\n- Orchestrator: a\n" }).action).toBe(
 		"merge_candidate",
 	);

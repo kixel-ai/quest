@@ -30,7 +30,7 @@ other quests ahead of every other ask:
 `reasons` says why, each a `code` and a `detail`. `judge` names each gate the
 command cannot decide, as a `gate` and a `question`: settle them all before
 acting. `flagged_decisions` is left out once every `## Review` item cites a
-`path:line` that its own `Maintainer:` (or `Orchestrator:` under `[repo] decisions = "orchestrator"`) entry in `## Decisions` names, and `untracked_feature`
+`path:line` that its own `Maintainer:` (or `Orchestrator:`, when no `Ask first` gate tripped or under `[repo] decisions = "orchestrator"`) entry in `## Decisions` names, and `untracked_feature`
 for a PR that changes only `docs/` and the root `README.md`, but not agent
 instructions (and for writer PRs when `[repo] decisions = "orchestrator"`). A `merge_candidate` carries `plan_override`, `pivot`,
 `trust_boundary`, and `irreversible` (or only `trust_boundary` under `[repo] decisions = "orchestrator"`), so it is never an approval to merge.

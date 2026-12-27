@@ -243,6 +243,23 @@ const cases: [string, Given, string][] = [
 		},
 		"merge_candidate: gates_passed",
 	],
+	[
+		"flagged with an orchestrator entry when no Ask first tripped",
+		{
+			decisions: "pending",
+			body: "## Review\n\n- `pick` `b.ts:9`: b\n\n## Decisions\n\n- Orchestrator: b.ts:9 stays\n",
+		},
+		"merge_candidate: gates_passed",
+	],
+	[
+		"flagged with an orchestrator entry when an Ask first gate tripped",
+		{
+			decisions: "pending",
+			reviewRecord: { state: "current", head: HEAD, localReview: true, askFirst: ["pivot"] },
+			body: "## Review\n\n- `pick` `b.ts:9`: b\n\n## Decisions\n\n- Orchestrator: b.ts:9 stays\n",
+		},
+		"ask_human: decisions_pending",
+	],
 	["listed, then passed by another clone", { body: "## Review\n\n- pick: a\n" }, "ask_human: decisions_pending"],
 	["flagged on a bot's PR", { ...bot, decisions: "pending" }, "ask_human: decisions_pending"],
 	// Untracked work
@@ -315,6 +332,11 @@ const cases: [string, Given, string][] = [
 	[
 		"a plan PR's own choice",
 		{ branch: "quest-plan/x", body: "## Decisions\n\n- Agent: a\n" },
+		"ask_human: unsettled_choices",
+	],
+	[
+		"a plan PR's unpicked orchestrator choice",
+		{ branch: "quest-plan/x", body: "## Decisions\n\n- Orchestrator: a\n" },
 		"ask_human: unsettled_choices",
 	],
 	[

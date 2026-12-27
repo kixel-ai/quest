@@ -28,7 +28,7 @@ export const JUDGE = {
 		"No base quest covers it: is it more than a clear bug, test, or docs fix, with no maintainer pick?",
 	plan_choices: "Was every kept quest and choice in it picked, as Merge picks requires?",
 	flagged_decisions:
-		'Does a Maintainer: (or Orchestrator:, under [repo] decisions = "orchestrator") entry in ## Decisions settle each item in ## Review?',
+		'Does a Maintainer: (or Orchestrator:, when no Ask first gate tripped or under [repo] decisions = "orchestrator") entry in ## Decisions settle each item in ## Review?',
 	queue_only_checks: "Do the workflow triggers show that each unreported required check runs only on queue candidates?",
 	landing_stopped: "Did a push or rerun since the queue dropped it fix why? If not, run /quest-iterate.",
 	manual_dequeue: "Did the maintainer take it out of the queue? If so, it needs their new pick.",

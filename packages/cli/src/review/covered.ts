@@ -2,6 +2,7 @@
 import type { Status } from "@kixel-ai/quest-core/forge";
 import { commitReader, orchestratorDecisions } from "@kixel-ai/quest-core/manifest";
 import { settlesReview } from "@kixel-ai/quest-core/pr-body";
+import { orchestratorSettlesReview } from "@kixel-ai/quest-core/pr-policy";
 import { REVIEW_CONTEXT } from "@kixel-ai/quest-github/review-trust";
 import type { GitContext } from "../pr/github";
 import { git } from "../sys/git";
@@ -44,7 +45,9 @@ export async function covered(
 	)
 		return null;
 	const orchestrator = orchestratorDecisions(commitReader((args) => git(top, args), sha));
-	if (status.decisions !== "clear" && !(writer && settlesReview(await bodyOf(pull), { orchestrator }))) return null;
+	const reviewOrch = orchestratorSettlesReview(orchestrator, record.askFirst);
+	if (status.decisions !== "clear" && !(writer && settlesReview(await bodyOf(pull), { orchestrator: reviewOrch })))
+		return null;
 	if (record.state === "current" || record.state === "diff-identical")
 		return `the review of ${record.head} counts on this head`;
 	return record.state === "stale" &&

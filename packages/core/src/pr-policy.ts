@@ -8,7 +8,15 @@ import type { FileChange, SecurityPass, Status } from "./forge";
 import { AWAITING_PICK_LABEL } from "./hold";
 import { IDLE_REASONS, type IdleReason, reviewerOutage } from "./idle";
 import { changesCodeowners, instructionHits, instructionReason, protectedHits, protectedReason } from "./paths";
-import { type Decider, decisions, handedBack, sectionText, settlesReview } from "./pr-body";
+import {
+	type Decider,
+	decisions,
+	handedBack,
+	namesReviewPlace,
+	reviewPlaces,
+	sectionText,
+	settlesReview,
+} from "./pr-body";
 import type { CheckedWait } from "./unblocked";
 import { isPhysicalWait, onMaintainer, type Wait } from "./waiting";
 
@@ -163,6 +171,8 @@ export interface LandFacts extends IdleFacts {
 	uncleared: string | null;
 	/** Whether the review that counts flagged decisions; null or absent when none counts. */
 	decisions?: Status["decisions"] | null;
+	/** The `Ask first` gates the review that counts attested; null or absent when unattested. */
+	askFirst?: readonly AskFirst[] | null;
 	/** Whoever wrote its body can push, or is an installed App, so its `## Decisions` are to be believed. */
 	trusted: boolean;
 	/** `park` for one that only parks a quest, which no review judges. */
@@ -287,11 +297,32 @@ const GAP = String.raw`(?:\s|/\*[\s\S]*?\*/|--[^\n]*\n)+`;
 const DESTRUCTIVE = new RegExp(String.raw`\bDROP${GAP}(?:TABLE|COLUMN)\b|\bTRUNCATE\b`, "i");
 
 /**
- * The `## Decisions` labels that leave a choice on a `quest-plan/*` or `quest-import/*` PR unpicked. On a
- * maintainer-decides repo, `Orchestrator:` also stays unpicked; when `[repo] decisions = "orchestrator"`, it settles.
+ * Whether `Orchestrator:` entries in `## Decisions` may settle flagged `## Review` items: always under
+ * `[repo] decisions = "orchestrator"`, and on maintainer-decides repos when the passing review attests that no
+ * `Ask first` gate tripped (`askFirst: []`).
  */
-const unpicked = (orchestrator = false): readonly Decider[] =>
-	orchestrator ? ["agent", "afk", "afk-unsure"] : ["orchestrator", "agent", "afk", "afk-unsure"];
+export const orchestratorSettlesReview = (
+	orchestratorDecisions: boolean | undefined,
+	askFirst: readonly AskFirst[] | null | undefined,
+): boolean => orchestratorDecisions === true || (Array.isArray(askFirst) && askFirst.length === 0);
+
+/**
+ * Whether `body`'s `## Decisions` holds an entry that leaves a `quest-plan/*` or `quest-import/*` choice unpicked:
+ * always `agent`, `afk`, or `afk-unsure`; on a maintainer-decides repo, also any `orchestrator` entry that does not
+ * name a `path:line` cited in `## Review` under {@link orchestratorSettlesReview}.
+ */
+function hasUnpickedDecision(
+	body: string,
+	{ orchestrator, reviewOrch }: { orchestrator: boolean; reviewOrch: boolean },
+): boolean {
+	const places = !orchestrator && reviewOrch ? reviewPlaces(body) : [];
+	return decisions(body).some(({ by, text }) => {
+		if (by === null) return false;
+		if (by === "agent" || by === "afk" || by === "afk-unsure") return true;
+		if (by === "orchestrator" && !orchestrator) return !places.some((place) => namesReviewPlace(text, place));
+		return false;
+	});
+}
 
 /** Who may settle flagged review decisions and plan choices. */
 const settlers = (orchestrator = false): readonly Decider[] =>
@@ -387,8 +418,9 @@ const LAND_GATES = {
 	unreviewed: ({ unreviewed = null }) => (unreviewed !== null ? blocker("unreviewed", unreviewed) : null),
 	security_pass: ({ uncleared = null }) => (uncleared !== null ? blocker("security_pass", uncleared) : null),
 	// A contributor could write the entry that settles it themselves.
-	decisions_pending: ({ decisions, body = "", trusted = false, routine, orchestratorDecisions = false }) =>
-		decisions === "pending" && !(trusted && (routine === "park" || settled(body, orchestratorDecisions)))
+	decisions_pending: ({ decisions, askFirst, body = "", trusted = false, routine, orchestratorDecisions = false }) =>
+		decisions === "pending" &&
+		!(trusted && (routine === "park" || settled(body, orchestratorSettlesReview(orchestratorDecisions, askFirst))))
 			? blocker("decisions_pending")
 			: null,
 	agent_rules: ({ agentRules = null }) => (agentRules === null ? null : blocker("agent_rules", agentRules)),
@@ -487,6 +519,8 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 	const unread = migrations.find(({ added }) => added === null);
 	const destroys = migrations.find(({ added }) => added !== null && DESTRUCTIVE.test(added));
 	const orchestrator = facts.orchestratorDecisions === true;
+	const reviewOrch = orchestratorSettlesReview(orchestrator, record?.askFirst);
+	const flagged = (facts.decisions !== "clear" && !parks) || listsReview(body);
 	const unattested = (): PrBlocker | false => {
 		if (record?.state !== "current" || !record.localReview)
 			return blocker("missing_review", "no passing quest review is on its exact head");
@@ -529,12 +563,12 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 		!parks && unattested(),
 		!parks &&
 			(facts.decisions !== "clear" || listsReview(body)) &&
-			!(orchestrator && settlesReview(body, { orchestrator: true })) &&
+			!(reviewOrch && settlesReview(body, { orchestrator: true })) &&
 			blocker("decisions_pending", "its reviews flagged decisions"),
 		facts.locked === true && blocker("review_lock", "an online reviewer's checkpoint locks it"),
 		LAND_GATES.maintainer_wait(facts) ?? false,
 		routine === "plan" &&
-			decided(body, unpicked(orchestrator)) &&
+			hasUnpickedDecision(body, { orchestrator, reviewOrch: flagged && reviewOrch }) &&
 			blocker(
 				"unsettled_choices",
 				`its ## Decisions records choices the ${orchestrator ? "maintainer or orchestrator" : "maintainer"} did not pick`,
@@ -703,9 +737,14 @@ function triage(facts: TriageFacts): Triage {
 	if (unsure !== null) return ask(unsure);
 	const listed = writer && listsReview(body);
 	const flagged = (facts.decisions !== "clear" && !parks) || listed;
-	if (planning && ((flagged && !decided(body, settlers(orchestrator))) || decided(body, unpicked(orchestrator))))
+	const reviewOrch = orchestrator || (writer && orchestratorSettlesReview(false, record?.askFirst));
+	if (
+		planning &&
+		((flagged && !decided(body, settlers(reviewOrch))) ||
+			hasUnpickedDecision(body, { orchestrator, reviewOrch: flagged && reviewOrch }))
+	)
 		return orchestrator ? decide(blocker("unsettled_choices")) : ask(blocker("unsettled_choices"));
-	if (flagged && !(writer && settled(body, orchestrator)))
+	if (flagged && !(writer && settled(body, reviewOrch)))
 		return writer && !listed
 			? review(blocker("decisions_pending", "## Review names none"))
 			: writer && orchestrator
@@ -753,7 +792,7 @@ function triage(facts: TriageFacts): Triage {
 				: (["plan_override", "pivot", "trust_boundary", "irreversible"] as const)),
 			...untracked,
 			...(planning && routine !== "plan" && !orchestrator ? (["plan_choices"] as const) : []),
-			...(flagged && !settlesReview(body, { orchestrator }) ? (["flagged_decisions"] as const) : []),
+			...(flagged && !settlesReview(body, { orchestrator: reviewOrch }) ? (["flagged_decisions"] as const) : []),
 			...(expected.some(({ runs }) => runs === "unknown") ? (["queue_only_checks"] as const) : []),
 			...unanswered,
 		],
