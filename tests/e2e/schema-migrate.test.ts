@@ -24,6 +24,8 @@ beforeAll(async () => {
 	await server.phase("migrate", async () => {
 		expect(await migrate(server.admin, PASSWORD)).toEqual({ applied: migrations().map((m) => m.version) });
 	});
+	await exec(db, "SYSTEM STOP VIEW session_attribution_refresh");
+	await exec(db, "SYSTEM WAIT VIEW session_attribution_refresh");
 	await insert(db, "sessions", [session({ session: "kept" })]);
 });
 
@@ -162,13 +164,13 @@ async function schemaSnapshot(connection: Connection) {
 			connection,
 			`SELECT table, name, type, default_kind, default_expression, comment
 			FROM system.columns WHERE database = currentDatabase() AND table NOT IN ${excluded}
-			AND NOT startsWith(table, '.inner_id.') ORDER BY table, name`,
+			AND NOT startsWith(table, '.inner_id.') AND NOT startsWith(table, '.tmp.inner_id.') ORDER BY table, name`,
 		),
 		tables: await rows<{ name: string; create_table_query: string }>(
 			connection,
 			`SELECT name, engine_full, sorting_key, primary_key, create_table_query
 			FROM system.tables WHERE database = currentDatabase() AND name NOT IN ${excluded}
-			AND NOT startsWith(name, '.inner_id.') ORDER BY name`,
+			AND NOT startsWith(name, '.inner_id.') AND NOT startsWith(name, '.tmp.inner_id.') ORDER BY name`,
 		),
 	};
 }
@@ -212,8 +214,14 @@ test("the server's own refresh matches a stored session to a PR that opens later
 		session({ repository: "refresh/repo", session: "waiting", branch: "fix", start: at, end: at }),
 	]);
 	const refresh = async () => {
-		await exec(db, "SYSTEM REFRESH VIEW session_attribution_refresh");
-		await exec(db, "SYSTEM WAIT VIEW session_attribution_refresh");
+		await exec(db, "SYSTEM START VIEW session_attribution_refresh");
+		try {
+			await exec(db, "SYSTEM REFRESH VIEW session_attribution_refresh");
+			await exec(db, "SYSTEM WAIT VIEW session_attribution_refresh");
+		} finally {
+			await exec(db, "SYSTEM STOP VIEW session_attribution_refresh");
+			await exec(db, "SYSTEM WAIT VIEW session_attribution_refresh");
+		}
 		return read("SELECT pulls FROM v_sessions WHERE session = 'waiting'");
 	};
 	expect(await refresh()).toEqual([{ pulls: [] }]);
