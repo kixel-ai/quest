@@ -9,7 +9,7 @@ import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/
 import { roundLines } from "../src/review/report";
 import type { Round } from "../src/review/types";
 import { implementer, recorded, sameModel } from "../src/telemetry/models-record";
-import { accept, FINDING, fakes, git, KIXEL, quest, reviewed, setup, UNRECORDED, write } from "./review-fakes";
+import { accept, FINDING, fakes, git, KIXEL, quest, reviewed, seatTwo, setup, UNRECORDED, write } from "./review-fakes";
 import { codex, type FakePull, onGitHub } from "./review-shared";
 
 afterEach(() => {
@@ -44,6 +44,7 @@ test.each([
 });
 
 fakes("a round on the head the last round passed runs no reviewer and repeats that round", async () => {
+	seatTwo();
 	const s = setup();
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	const first = await quest("--root", s.repo, "review", "--json", "--size", "M");
@@ -104,6 +105,7 @@ fakes("a later round checks only what changed since the reviewed head, and the o
 const NOTE = { file: "src/lib.ts", line: 1, severity: "low", title: "Name the constant", body: "x says nothing." };
 
 fakes("a low finding is a note: printed and posted, never numbered, answered, or held against the head", async () => {
+	seatTwo();
 	const s = setup();
 	const pull = {
 		number: 11,
@@ -162,6 +164,7 @@ const DECISION = {
 };
 
 fakes("a flagged decision passes the head, stays on the branch, and marks every later pass's status", async () => {
+	seatTwo();
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 11, body: "## Models\n\n- Size: M\n" }]);
 	try {
@@ -209,6 +212,7 @@ fakes("a flagged decision passes the head, stays on the branch, and marks every 
 });
 
 fakes("writers' verified PR comments reach every reviewer prompt, and no one else's do", async () => {
+	seatTwo();
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 11, body: "## Models\n\n- Size: M\n" }]);
 	writes.permissions.acme = "admin";
@@ -277,6 +281,7 @@ fakes("writers' verified PR comments reach every reviewer prompt, and no one els
 });
 
 fakes("a writer's early approval reaches the reviewer past any number of later writer comments", async () => {
+	seatTwo();
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 11, body: "## Models\n\n- Size: M\n" }]);
 	writes.permissions.acme = "admin";
@@ -393,6 +398,7 @@ fakes("a writer's decisions status bound to another base holds nothing on the PR
 });
 
 fakes("what the branch settled without a fix reaches every later prompt, even after --new", async () => {
+	seatTwo();
 	const s = setup();
 	const pull = {
 		number: 11,
@@ -472,6 +478,7 @@ fakes("review warns and uses local history only when Kixel Quest gives no answer
 });
 
 fakes("the PR's Models record sizes the review", async () => {
+	seatTwo();
 	const s = setup();
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
 	const body = (...lines: string[]) => ["Body.", "", "## Models", "", ...lines].join("\n");

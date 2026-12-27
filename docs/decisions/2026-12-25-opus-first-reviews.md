@@ -5,6 +5,7 @@ Status: Partly superseded
 Superseded by:
 
 - [Revert cross-host review replay](2026-12-27-revert-cross-host-replay.md)
+- [Review every writer PR with one seat](2026-12-27-single-seat-writer-reviews.md)
 
 Supersedes:
 

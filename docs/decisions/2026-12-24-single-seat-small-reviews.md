@@ -6,6 +6,7 @@ Superseded by:
 
 - [Retire the review courtroom, `quest advise`, and the Neon reviewer](2026-12-24-retire-review-courtroom.md)
 - [Seat Opus first in reviews and escalate stalled rounds](2026-12-25-opus-first-reviews.md)
+- [Review every writer PR with one seat](2026-12-27-single-seat-writer-reviews.md)
 
 Supersedes:
 

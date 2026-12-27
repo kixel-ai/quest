@@ -7,7 +7,7 @@ import type { ReviewAttempt, ReviewedFinding } from "@kixel-ai/quest-protocol/pr
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { type Merged, merged } from "../src/review/hydrate";
 import type { Open } from "../src/review/seats";
-import { FINDING, fakes, git, quest, reviewed, setup, write } from "./review-fakes";
+import { FINDING, fakes, git, quest, reviewed, seatTwo, setup, write } from "./review-fakes";
 import { type FakePull, onGitHub } from "./review-shared";
 
 afterEach(() => {
@@ -75,6 +75,7 @@ const FROM_A = [
 ];
 
 fakes("a host without review state refuses to run until another host's open findings are answered", async () => {
+	seatTwo();
 	const a = await hostA();
 	const b = host([recorded(a.posts[0]!)]);
 	const refused = await quest("--root", b.repo, "review");
@@ -93,6 +94,7 @@ fakes("a host without review state refuses to run until another host's open find
 
 for (const disposition of ["fixed", "refuted"] as const)
 	fakes(`a host without review state records another host's findings as ${disposition}`, async () => {
+		seatTwo();
 		const a = await hostA();
 		const b = host([recorded(a.posts[0]!)]);
 		stubEnv("FAKE_REPLY", PASSING);
@@ -115,6 +117,7 @@ for (const disposition of ["fixed", "refuted"] as const)
 fakes(
 	"a finding carried on another host points its posted copy at the new round, whose fix settles that one",
 	async () => {
+		seatTwo();
 		const a = await hostA();
 		const b = host([recorded(a.posts[0]!)]);
 		stubEnv("FAKE_DISPOSITION", "open");
@@ -144,6 +147,7 @@ fakes(
 );
 
 fakes("a clone behind another host's run settles that run's findings, not its own", async () => {
+	seatTwo();
 	const a = await hostA();
 	const b = host([recorded(a.posts[0]!)]);
 	stubEnv("FAKE_DISPOSITION", "open");

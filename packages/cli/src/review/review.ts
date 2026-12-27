@@ -12,11 +12,10 @@
 // The first seat settles every open finding, but a contributor's security
 // findings, which the reviewer that raised each settles. A level with a second
 // seat reviews there on its own, and later rounds of a writer's
-// unguarded PR skip it until the change touches a new file.
+// PR skip it until the change touches a new file.
 
 import { dirname } from "node:path";
 import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
-import { drawExperiment, EXCLUDED, REVIEW_M_SINGLE_OPUS } from "@kixel-ai/quest-core/experiments";
 import { commitReader, orchestratorDecisions } from "@kixel-ai/quest-core/manifest";
 import { instructionReason } from "@kixel-ai/quest-core/paths";
 import type { Routing } from "@kixel-ai/quest-core/record";
@@ -44,7 +43,7 @@ import { DIFF_FLAGS, emptyTree, present, rawDiff, requireAttrSource } from "./hi
 import { merged, recordedTurns, recounted, requireAnswers, turnOf } from "./hydrate";
 import { baseRules, changedPaths, questOf } from "./instructions";
 import { seating } from "./lineup";
-import { fill, higher, ladders, type ReviewModel, reviewLadder } from "./models";
+import { fill, higher, type ReviewModel, reviewLadder } from "./models";
 import { copyOf, dropped, findingRef, mergeOutcomes, remembered, same, settledOutcomes, tallied } from "./outcomes";
 import { BODY_LIMIT, contributorPrompt } from "./prompt";
 import {
@@ -60,7 +59,7 @@ import {
 	sessionIn,
 	sparable,
 } from "./seats";
-import { floorPlanned, postedFloor, recordedSize, reviewSize, type Sized } from "./size";
+import { floorPlanned, postedLevel, recordedSize, reviewSize, type Sized } from "./size";
 import { sessionStall } from "./stall";
 import {
 	type Checkpoints,
@@ -246,8 +245,6 @@ export async function runReviewEngine(
 	const resolved = reviewSize(root, baseSha, branch, options.size, recordedSize(record, options.size));
 	// A named reviewer runs alone, as for a repository whose instructions name its own.
 	const auto = options.harness === undefined;
-	// Drawn from the PR, so every host reviews it the same way; a branch with no PR yet draws none.
-	const drawKey = pull && `${pull.repository}#${pull.number}`;
 
 	const head = options.selected?.head ?? git(root, ["rev-parse", "HEAD"]);
 	// The saved state this run continues: the branch's until a run names its PR, then that PR's, or a PR's that replaced
@@ -272,8 +269,7 @@ export async function runReviewEngine(
 		);
 	// A PR's own build judges itself and records nothing, so no other host's level holds it.
 	const progress = checked && !options.own ? ((await deps.progress?.(checked)) ?? null) : null;
-	const posted = postedFloor(progress);
-	const floor = higher(prior?.floor.level ?? SIZES[0], posted.level ?? SIZES[0]);
+	const floor = higher(prior?.floor.level ?? SIZES[0], postedLevel(progress) ?? SIZES[0]);
 	const floorPull = pull ?? prior?.floor.pull;
 	const saves = options.fresh || prior === undefined ? [] : prior.sessions;
 	// The last run numbered each session's findings after those of the sessions before it.
@@ -331,24 +327,14 @@ export async function runReviewEngine(
 
 	const { files, rules, guarded, docsOnly } = baseRules(root, baseSha, mergeBase, head);
 	const orchestrator = orchestratorDecisions(commitReader((args) => git(root, args), baseSha));
-	const both = contributor !== null || guarded;
-	// A PR two seats already reviewed, as before the pilot or while guarded, keeps both and leaves both arms alike. So do
-	// the control's own later rounds, whose PR readers keep under the arm its first round recorded.
-	const twoSeats = posted.twoSeats || (prior?.sessions.some(({ seat }) => seat !== undefined) ?? false);
-	// Only identified PRs at a pilot level record a draw or a deliberate exclusion, as on a host that draws none.
-	const drawn = (at: Size) => {
-		if (drawKey === undefined || !REVIEW_M_SINGLE_OPUS.sizes.includes(at)) return null;
-		const enrolled = writerPR && !both && !docsOnly && !twoSeats && ladders().draws.reviewer;
-		return enrolled ? drawExperiment(REVIEW_M_SINGLE_OPUS, drawKey) : EXCLUDED;
-	};
-	const single = (at: Size) => docsOnly || drawn(at) === "B";
+	// Untrusted code needs both families. A writer's protected path instead keeps its gates and `--orchestrator` refusals.
+	const both = contributor !== null;
 
 	let level = levelAt(sized.size);
-	const arm = drawn(level);
 
 	// Accepting runs no reviewer, so it picks none. Otherwise the flags and missing `--responses` are
 	// checked before any reviewer starts.
-	if (options.accept === undefined) plan(fill(seating(level, options, both, single(level)).ladder, () => true));
+	if (options.accept === undefined) plan(fill(seating(level, options, both, docsOnly).ladder, () => true));
 
 	// Digests of content only, so a base that moved without changing them restates nothing.
 	const given = {
@@ -514,7 +500,7 @@ export async function runReviewEngine(
 			(max, each) => (SIZES.indexOf(each.size) > SIZES.indexOf(max.size) ? each : max),
 		);
 		level = levelAt(acceptSized.size);
-		const required = reviewLadder(level, both, single(level)).seats;
+		const required = reviewLadder(level, both, docsOnly).seats;
 		// Levels can seat as many, so only the level each round ran at shows a higher rung, as after a resize or a lone
 		// run that raised the floor, never reviewed the head with that seat.
 		const below = accepting
@@ -587,8 +573,8 @@ export async function runReviewEngine(
 		};
 	}
 
-	const lineup = seating(level, options, both, single(level));
-	const required = reviewLadder(level, both, single(level)).seats;
+	const lineup = seating(level, options, both, docsOnly);
+	const required = reviewLadder(level, both, docsOnly).seats;
 	const skipped: Skip[] = [];
 	const messages: string[] = [];
 	const failed = (entry: ReviewModel) => down.get(entry.harness) ?? passedOver.get(canonicalModel(entry.model));
@@ -616,7 +602,6 @@ export async function runReviewEngine(
 		picked: { harness: entry.harness, model: entry.model, effort: entry.effort },
 		arm: null,
 		cohort: null,
-		...(arm !== null && { experiments: { [REVIEW_M_SINGLE_OPUS.id]: arm } }),
 		passed: order.slice(0, Math.max(0, order.indexOf(entry))).flatMap((each) => {
 			const reason = passedReason(failed(each));
 			return reason === null ? [] : [{ harness: each.harness, model: each.model, effort: each.effort, reason }];

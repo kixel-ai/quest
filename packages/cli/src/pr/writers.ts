@@ -18,7 +18,7 @@ export function iterateWriters(
 	const { advice, draws, writers } = ladders();
 	if (role === "advice") return { arm: null, cohort: null, models: advice[size] };
 	const { arm = null, cohort = null } = writer ?? {};
-	const entry = !draws.writer || arm === null || cohort === null ? null : armEntry(arm, cohort);
+	const entry = !draws || arm === null || cohort === null ? null : armEntry(arm, cohort);
 	if (entry === null || typeof entry === "string") return { arm: null, cohort: null, models: writers[size] };
 	return { arm, cohort, models: [entry, ...writers[size].filter((each) => !sameEntry(each, entry))] };
 }

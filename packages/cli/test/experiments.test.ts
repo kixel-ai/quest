@@ -2,12 +2,10 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { parse, SIZES } from "@kixel-ai/quest-core/doc";
 import {
-	drawExperiment,
 	ENDED_EXPERIMENTS,
 	EXCLUDED,
 	EXPERIMENTS,
 	type Experiment,
-	REVIEW_M_SINGLE_OPUS,
 	WRITER_EXPERIMENTS,
 } from "@kixel-ai/quest-core/experiments";
 import { parseRouting } from "@kixel-ai/quest-core/record";
@@ -39,12 +37,11 @@ test("routing accepts independent assignments and rejects malformed maps", () =>
 		expect(() => parseRouting({ ...routing, experiments })).toThrow();
 });
 
-test("every first byte of its own prefixed hash decides each writer and reviewer draw", () => {
+test("every first byte of its own prefixed hash decides each writer draw", () => {
 	const byte = (key: string) => createHash("sha256").update(key).digest()[0]!;
 	const seen = new Map(EXPERIMENTS.map(({ id }) => [id, new Set<number>()]));
 	for (let i = 0; [...seen.values()].some((s) => s.size < 256); i++) {
-		const path = `quest/m1/π-${i}.md`,
-			key = `owner/repo#${i + 1}`;
+		const path = `quest/m1/π-${i}.md`;
 		for (const size of SIZES) {
 			const experiment = WRITER_EXPERIMENTS.find((each) => each.sizes[0] === size);
 			const writer = experiment && byte(`${experiment.id}:${path}`);
@@ -53,9 +50,6 @@ test("every first byte of its own prefixed hash decides each writer and reviewer
 			expect(arm).toBe(writer === undefined ? null : writer < 64 ? "B" : "A");
 			if (experiment) seen.get(experiment.id)!.add(writer!);
 		}
-		const review = byte(`review-m-single-opus:${key}`);
-		expect(drawExperiment(REVIEW_M_SINGLE_OPUS, key)).toBe(review < 64 ? "B" : "A");
-		seen.get(REVIEW_M_SINGLE_OPUS.id)!.add(review);
 	}
 });
 
@@ -130,4 +124,6 @@ test("each surface asks at most one question at a time", () => {
 		expect([...questions].length, `${surface} questions: ${[...questions].join(", ")}`).toBeLessThanOrEqual(1);
 	}
 	expect(EXPERIMENTS.filter((e: Experiment) => e.end !== undefined)).toEqual([]);
+	// Every size seats one reviewer, so the single-seat pilot is over and its recorded arms stay readable.
+	expect(ENDED_EXPERIMENTS.find(({ id }) => id === "review-m-single-opus")).toMatchObject({ end: "2026-12-27" });
 });

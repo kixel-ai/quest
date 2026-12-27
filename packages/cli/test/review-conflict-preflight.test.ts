@@ -3,7 +3,7 @@ import { afterEach, expect } from "bun:test";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
-import { accept, fakes, git, quest, reviewed, setup, UNRECORDED, write } from "./review-fakes";
+import { accept, fakes, git, quest, reviewed, seatTwo, setup, UNRECORDED, write } from "./review-fakes";
 import { moveBase, onGitHub } from "./review-shared";
 
 afterEach(() => {
@@ -53,6 +53,7 @@ fakes("a conflict the fetched base declares regenerable lets review proceed", as
 });
 
 fakes("the queue can regenerate a protected file even though review cannot carry across it", async () => {
+	seatTwo();
 	const { repo, calls } = setup();
 	const path = ".github/workflows/generated.yml";
 	write(repo, path, "name: feature\n");

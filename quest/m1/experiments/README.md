@@ -2,6 +2,6 @@
 
 ## Goal
 
-Build one declarative experiment registry in `@kixel-ai/quest-core` supporting 2-arm and N-arm experiments across writers and reviewers, record multiple concurrent experiment assignments per session, and render live per-surface readouts in `kixel.quest`'s `#models/health` (`#models/experiments` alias) UI. Read out the active reviewer (`review-m-single-opus`) experiment once mature (`claude-ask` and `writer-opus-effort-down` ended on 2026-12-25; `s-astra-opus`..`xl-astra-opus` now hold the writer slot).
+Build one declarative experiment registry in `@kixel-ai/quest-core` supporting 2-arm and N-arm experiments across writers and reviewers, record multiple concurrent experiment assignments per session, and render live per-surface readouts in `kixel.quest`'s `#models/health` (`#models/experiments` alias) UI. Read out the ended reviewer experiment (`review-m-single-opus`, ended 2026-12-27 when every writer PR went single-seat) once its PRs mature (`claude-ask` and `writer-opus-effort-down` ended on 2026-12-25; `s-astra-opus`..`xl-astra-opus` now hold the writer slot).
 
 Non-goals: runtime or remote feature-flag toggling outside git or automated winner promotion. Detailed per-reviewer/writer cell matrices stay queryable via ClickHouse (`quest query` on `ui_reviewer_pulls` / `v_model_cells`) after the 2026-12-20 operator dashboard diet.

@@ -9,7 +9,7 @@ import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-s
 import { sessionFile } from "../src/review/state";
 import { alive } from "../src/sys/program";
 import { acquire, unlock } from "../src/sys/state-io";
-import { fakes, git, quest, review, reviewed, type Setup, setup, spawned, write } from "./review-fakes";
+import { fakes, git, quest, review, reviewed, type Setup, seatTwo, setup, spawned, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
 
 const PASS = JSON.stringify({ score: 10, rationale: "Ready.", findings: [] });
@@ -37,6 +37,7 @@ function intercept(s: Setup, harness: "claude" | "codex", script: string, all = 
 fakes.each(["claude", "codex"] as const)(
 	"when %s fails after the other seat finished, only it runs again",
 	async (fails) => {
+		seatTwo();
 		const s = spawned(setup());
 		const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
 		stubEnv("FAKE_REPLY", PASS);
@@ -72,6 +73,7 @@ fakes.each(["claude", "codex"] as const)(
 );
 
 fakes("a seat stopped mid-turn by its sibling's failure keeps nothing, and both run again", async () => {
+	seatTwo();
 	const s = spawned(setup());
 	onGitHub(s.repo, [{ number: 11, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);
@@ -93,6 +95,7 @@ fakes("a seat stopped mid-turn by its sibling's failure keeps nothing, and both 
 });
 
 fakes("a checkpoint counts only for the head it read, and never under --new", async () => {
+	seatTwo();
 	const s = spawned(setup());
 	onGitHub(s.repo, [{ number: 11, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);
@@ -114,6 +117,7 @@ fakes("a checkpoint counts only for the head it read, and never under --new", as
 });
 
 fakes("reviews of one PR take turns, the later repeating the round it waited for", async () => {
+	seatTwo();
 	const s = spawned(setup());
 	const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);

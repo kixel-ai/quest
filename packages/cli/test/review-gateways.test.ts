@@ -5,7 +5,19 @@ import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { codexRoute } from "../src/review/codex-route";
 import { ReviewerUnavailableError } from "../src/review/errors";
 import { tempDir } from "./fixture";
-import { at, CLAUDE_LOGGED_OUT, effortOf, fakes, git, quest, review, setup, UNRECORDED, write } from "./review-fakes";
+import {
+	at,
+	CLAUDE_LOGGED_OUT,
+	effortOf,
+	fakes,
+	git,
+	quest,
+	review,
+	seatTwo,
+	setup,
+	UNRECORDED,
+	write,
+} from "./review-fakes";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -132,6 +144,7 @@ fakes("a gateway's given-up 429 reports the UTC reset Codex names", async () => 
 fakes(
 	"a Codex provider that refuses connections fails its seat as an outage once Codex's retries run out",
 	async () => {
+		seatTwo();
 		const s = setup();
 		write(dirname(s.repo), ".codex/config.toml", GATEWAY_CONFIG);
 		stubEnv("FAKE_UNREACHABLE", "1");
@@ -199,6 +212,7 @@ fakes(
 );
 
 fakes("a carried Codex provider whose key variable is unset fails its seat before Codex runs", async () => {
+	seatTwo();
 	const s = setup();
 	write(
 		dirname(s.repo),
@@ -325,6 +339,7 @@ test.each([
 });
 
 fakes("a gateway that rejects Codex's key names the key and the gateway", async () => {
+	seatTwo();
 	const s = setup();
 	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
 	stubEnv("CODEX_API_KEY", "gateway-key");
@@ -370,6 +385,7 @@ fakes("a reviewer with no stored login reviews with the credential its CLI reads
 });
 
 fakes("skipping untrusted config neither fails a verdict nor explains a failed launch", async () => {
+	seatTwo();
 	const s = setup();
 	stubEnv("FAKE_CONFIG_WARNING", "warn");
 	const good = await quest("--root", s.repo, "review", "--harness", "codex");

@@ -31,7 +31,7 @@ test("without a config, the built-in ladders run and every built-in A/B draws", 
 		writers: WRITERS,
 		advice: ADVICE,
 		reviews: REVIEWS,
-		draws: { writer: true, reviewer: true },
+		draws: true,
 	});
 	const arms = new Set(Array.from({ length: 64 }, (_, i) => quest("M", i).arm));
 	expect(arms).toEqual(new Set(["A", "B"]));
@@ -58,7 +58,7 @@ test("a config replaces each size it names, and its writers stop the writer A/Bs
 		writers: { ...WRITERS, M: [fable, sol] },
 		advice: ADVICE,
 		reviews: REVIEWS,
-		draws: { writer: false, reviewer: true },
+		draws: false,
 	});
 	for (const size of SIZES)
 		for (let i = 0; i < 8; i++)
@@ -76,7 +76,7 @@ test("an explicit config may run any writer on advice, which stops no A/B", () =
 	expect(questWriters(thinking).models).toEqual([sol]);
 	expect(iterateWriters("M", null, "advice").models).toEqual([sol]);
 	expect(iterateWriters("S", null, "advice").models).toEqual(ADVICE.S);
-	expect(ladders().draws).toEqual({ writer: true, reviewer: true });
+	expect(ladders().draws).toBe(true);
 });
 
 test("experiments false stops every A/B and keeps the built-in ladders", () => {
@@ -85,19 +85,19 @@ test("experiments false stops every A/B and keeps the built-in ladders", () => {
 		writers: WRITERS,
 		advice: ADVICE,
 		reviews: REVIEWS,
-		draws: { writer: false, reviewer: false },
+		draws: false,
 	});
 	expect(quest("M")).toEqual({ role: "code", arm: null, cohort: null, models: WRITERS.M });
 	// A ladder with no size of its own replaces nothing, so it stops nothing.
 	configure({ writers: {}, reviews: {}, experiments: true });
-	expect(ladders().draws).toEqual({ writer: true, reviewer: true });
+	expect(ladders().draws).toBe(true);
 });
 
-test("a guarded change seats two whatever a config's seats, and says when the ladder lists one", () => {
+test("a contributor's PR seats two whatever a config's seats, and says when the ladder lists one", () => {
 	configure({
 		reviews: { S: { seats: 1, models: [fable] }, M: { seats: 1, models: [fable, { ...sol, effort: "high" }] } },
 	});
-	expect(ladders().draws).toEqual({ writer: true, reviewer: false });
+	expect(ladders().draws).toBe(true);
 	expect(reviewLadder("M", false, false).seats).toBe(1);
 	expect(fill(seating("M", {}, true, true).ladder, () => true)).toHaveLength(2);
 	expect(pickReviewer("M", {}).picked).toEqual(fable);
@@ -106,6 +106,10 @@ test("a guarded change seats two whatever a config's seats, and says when the la
 	expect(() => seating("S", { effort: "low" }, true, false)).toThrow("reviews.S");
 	expect(seating("S", {}, false, false).ladder).toEqual({ seats: 1, models: [fable] });
 	expect(seating("S", { harness: "claude" }, true, false).ladder.seats).toBe(1);
+	// Two configured seats hold for a writer's PR, unless it changes documents alone.
+	configure({ reviews: { M: { seats: 2, models: [fable, sol] } } });
+	expect(seating("M", {}, false, false).ladder.seats).toBe(2);
+	expect(seating("M", {}, false, true).ladder.seats).toBe(1);
 });
 
 test("a config quest cannot read or accept fails, naming the file and field", async () => {

@@ -208,12 +208,6 @@ export type ReviewOptions = BaseOptions & {
 	acceptedBy?: "maintainer" | "orchestrator";
 };
 
-/** The highest level a PR was reviewed at, or null when none was recorded, and whether a second seat ever ran. */
-export interface ReviewFloor {
-	level: Size | null;
-	twoSeats: boolean;
-}
-
 export interface ReviewDependencies {
 	env: NodeJS.ProcessEnv;
 	/** Runs the reviewers' CLIs, as child processes by default. */

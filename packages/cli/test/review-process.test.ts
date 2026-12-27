@@ -13,7 +13,7 @@ import { ABORT_GRACE_MS, run } from "../src/review/process";
 import { IDLE_TIMEOUT_MS } from "../src/review/runner";
 import { sessionFile } from "../src/review/state";
 import { onTestEnd, pipeReceipt } from "./fixture";
-import { fakes, git, quest, review, type Setup, setup, spawned, UNRECORDED, write } from "./review-fakes";
+import { fakes, git, quest, review, type Setup, seatTwo, setup, spawned, UNRECORDED, write } from "./review-fakes";
 import { codexReset, onGitHub } from "./review-shared";
 
 afterEach(() => {
@@ -23,6 +23,7 @@ afterEach(() => {
 
 fakes("a review reads the same from child processes as from the in-process fakes", async () => {
 	const ran = async (s: Setup) => {
+		seatTwo();
 		stubEnv("GIT_COMMITTER_DATE", "2026-10-01T00:00:00Z");
 		const home = dirname(s.repo);
 		// The fixture's place and each run's random session IDs and generated paths differ; nothing else may.
@@ -188,6 +189,7 @@ fakes("an abort stops the reviewer's turn and records no round", async () => {
 });
 
 fakes("a reviewer that fails before it is ready fails the abort test's wait with its error", async () => {
+	seatTwo();
 	const s = spawned(setup());
 	// The PID file's directory is missing, so the hanging Codex turn throws before it signals.
 	stubEnv("FAKE_HANG", join(s.bin, "..", "missing", "codex.pid"));
@@ -219,6 +221,7 @@ fakes("the reviewer CLI is found on PATH, never in the checkout it reviews", asy
 });
 
 fakes("a seat cancelled by its sibling's usage limit queues no session but its own", async () => {
+	seatTwo();
 	const s = spawned(setup());
 	write(s.repo, "AGENTS.md", `HEAD-ROOT rule\n${REFERENCE_LINE}\n`);
 	git(s.repo, "commit", "-qam", "use Quest");
@@ -236,6 +239,7 @@ fakes("a seat cancelled by its sibling's usage limit queues no session but its o
 });
 
 fakes("a seat a sibling's TPM limit cancels never waits out that limit itself", async () => {
+	seatTwo();
 	const s = spawned(setup());
 	// Codex exhausts its TPM retries while Claude's review turn hangs, so the limit's own retry deadline cancels Claude.
 	stubEnv("FAKE_FAILS", "codex");
@@ -269,6 +273,7 @@ fakes.each([
 });
 
 fakes("a level L seat that cannot run is an outage that stops the other seat", async () => {
+	seatTwo();
 	const s = spawned(setup());
 	stubEnv("FAKE_FAILS", "gpt-6.3-astra");
 	stubEnv("FAKE_LIMITED", "reset");

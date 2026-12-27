@@ -92,12 +92,16 @@ test("hosts with room rank as listed, whatever their load or memory, and one tha
 	expect(ranked[0]).toMatchObject({ ready: true, load: 0.5, entry: 0, error: null });
 });
 
+/** The probe fields of a host whose own models.json seats both reviewers at M. */
+const seatsTwo = { reviews: { ...models.REVIEWS, M: { ...models.REVIEWS.M, seats: 2 } } };
+
 test("a host is excluded when its review sandbox is broken or too few reviewers can run", () => {
 	const { names, excluded } = fleetOf(
 		[
-			probed("broken", { reviewers: { ...all, codex: bad("unsupported") } }),
-			probed("alone", { reviewers: { ...all, codex: bad("missing") } }),
-			probed("spent", { quota: { claude: percent(0) } }),
+			probed("broken", { reviewers: { ...all, codex: bad("unsupported") }, ...seatsTwo }),
+			probed("alone", { reviewers: { ...all, codex: bad("missing") }, ...seatsTwo }),
+			probed("spent", { quota: { claude: percent(0) }, ...seatsTwo }),
+			probed("sound two", seatsTwo),
 			probed("sound"),
 			// A quest there that reports no reviewers says nothing against it, and with no ladder it runs the built-in one.
 			probed("older", { reviewers: undefined as never }),
@@ -106,12 +110,11 @@ test("a host is excluded when its review sandbox is broken or too few reviewers 
 		"",
 		"M",
 	);
-	expect(names).toEqual(["sound", "older"]);
+	expect(names).toEqual(["sound two", "sound", "older", "unconfigured"]);
 	expect(excluded).toEqual([
 		"broken: codex cannot review there: why",
 		"alone: too few reviewers can run: codex missing",
 		"spent: too few reviewers can run: claude limited",
-		"unconfigured: too few reviewers can run: codex missing",
 	]);
 	// A host's own review ladder decides, not this one's.
 	const own = (seats: number, ...ranked: models.ReviewModel[]) => ({ reviews: { M: { seats, models: ranked } } });
@@ -134,23 +137,57 @@ test("a host is excluded when its review sandbox is broken or too few reviewers 
 		"codex: too few reviewers can run: codex missing",
 		"prefixed: too few reviewers can run: codex limited",
 	]);
-	// S seats Claude alone, so only a host where no reviewer runs, or Claude's sandbox is broken, is out.
+	// Every built-in size seats Claude alone, so only a host where no reviewer runs, or Claude's sandbox is broken, is out.
 	const codexless = { ...all, codex: bad("missing") };
-	const small = fleetOf([
-		probed("alone", { reviewers: codexless }),
-		probed("broken", { reviewers: { ...all, claude: bad("unsupported") } }),
-		probed("none", { reviewers: { ...codexless, claude: bad("logged-out") } }),
-	]);
-	expect(small.names).toEqual(["alone"]);
-	expect(small.excluded).toEqual([
-		"broken: claude cannot review there: why",
-		"none: too few reviewers can run: claude logged-out, codex missing",
-	]);
+	for (const size of ["XS", "S", "M", "L", "XL"] as const) {
+		const built = fleetOf(
+			[
+				probed("alone", { reviewers: codexless }),
+				probed("spent", { quota: { codex: percent(0) } }),
+				probed("backup", { reviewers: { ...all, claude: bad("logged-out") } }),
+				probed("broken", { reviewers: { ...all, claude: bad("unsupported") } }),
+				probed("none", { reviewers: { ...codexless, claude: bad("logged-out") } }),
+			],
+			"",
+			size,
+		);
+		expect([...built.names].sort(), size).toEqual(["alone", "backup", "spent"]);
+		expect(built.excluded, size).toEqual([
+			"broken: claude cannot review there: why",
+			"none: too few reviewers can run: claude logged-out, codex missing",
+		]);
+	}
+});
+
+test("a contributor's PR goes only to a host that can seat both reviewers, and a writer's to one with either", () => {
+	const url = "https://github.com/o/r/pull/1";
+	const [opus] = models.REVIEWS.M.models;
+	const probes = [
+		probed("missing", { reviewers: { ...all, codex: bad("missing") } }),
+		probed("spent", { quota: { codex: percent(0) } }),
+		probed("single", { reviews: { M: { seats: 1, models: [opus!] } } }),
+		probed("both"),
+	];
+	const place = (contributors?: ReadonlySet<string>) => {
+		const [item] = rankFleet(plan(facts({ pulls: [pull({ reviewRecord: null })] })), probes, contributors);
+		expect(item).toMatchObject({ action: "dispatch_review", pr: url });
+		const { ranked, excluded } = item!.fleet!;
+		return { names: ranked.map(({ host }) => host), excluded: excluded.map(({ host, why }) => `${host}: ${why}`) };
+	};
+	expect(place()).toEqual({ names: ["missing", "spent", "single", "both"], excluded: [] });
+	expect(place(new Set([url]))).toEqual({
+		names: ["both"],
+		excluded: [
+			"missing: too few reviewers can run: codex missing",
+			"spent: too few reviewers can run: codex limited",
+			"single: its models.json lists too few reviewers at M for a contributor's PR",
+		],
+	});
 });
 
 test("SSH hides a macOS login and Codex's Windows sandbox, so neither excludes a remote host", () => {
-	const mac = { os: "macos" as const, reviewers: { ...all, claude: bad("logged-out") } };
-	const windows = { os: "windows" as const, reviewers: { ...all, codex: bad("unsupported") } };
+	const mac = { os: "macos" as const, reviewers: { ...all, claude: bad("logged-out") }, ...seatsTwo };
+	const windows = { os: "windows" as const, reviewers: { ...all, codex: bad("unsupported") }, ...seatsTwo };
 	expect(fleetOf([probed("mac", mac), probed("win", windows)], "", "M")).toMatchObject({
 		names: ["mac", "win"],
 		ranked: [{ entry: 0 }, { entry: 0 }],

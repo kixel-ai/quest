@@ -41,11 +41,11 @@ interface Lineup {
 
 /**
  * What a run at `level` seats from: `--harness`'s reviewer alone; the ladder with the reviewer `--model` or
- * `--effort` names first, in place of the entry it stands in for; or the ladder as it is. A `guarded` change seats two
- * at every level, which a host's one-model ladder cannot fill, and any other `single` one seats one.
+ * `--effort` names first, in place of the entry it stands in for; or the ladder as it is. A `contributor`'s PR
+ * seats two at every level, which a host's one-model ladder cannot fill, and a writer's `docsOnly` one seats one.
  */
-export function seating(level: Size, choice: Choice, guarded: boolean, single: boolean): Lineup {
-	const ladder = reviewLadder(level, guarded, single);
+export function seating(level: Size, choice: Choice, contributor: boolean, docsOnly: boolean): Lineup {
+	const ladder = reviewLadder(level, contributor, docsOnly);
 	if (choice.harness !== undefined) {
 		const { picked } = pickReviewer(level, choice);
 		return { ladder: { seats: 1, models: [picked] }, named: picked };

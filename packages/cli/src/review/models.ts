@@ -3,7 +3,7 @@
 // AGENTS.md may override them in prose, which the session following it passes as flags. The model check
 // (quest/m1/model-check.md) audits these lists each milestone.
 import { type Doc, type QuestRole, questRole, SIZES, type Size, size } from "@kixel-ai/quest-core/doc";
-import { drawExperiment, type Experiment, WRITER_EXPERIMENTS, writerCohort } from "@kixel-ai/quest-core/experiments";
+import { drawExperiment, WRITER_EXPERIMENTS, writerCohort } from "@kixel-ai/quest-core/experiments";
 import type { Routing } from "@kixel-ai/quest-core/record";
 import type { ReviewHarness } from "./harness";
 import { type ModelsConfig, modelsFile, readModelsConfig } from "./models-config";
@@ -66,42 +66,40 @@ export interface Ladder<T extends Model = Model> {
 }
 
 /**
- * The built-in review ladder. A writer's XS or S PR seats Opus alone, since Astra there cost 8× as much per fix and most of its
- * findings were refuted; {@link reviewLadder} seats two on a guarded one, and one on an M PR the single-seat pilot draws. M and up seat two reviewers of different
- * families: Opus first, since the first seat reads every round and most of what Astra raised there was refuted, then
- * Astra, which later rounds mostly skip. A model past the seats backs up one that cannot run (missing, logged out, or at its
- * usage limit), so Astra covers for Opus on a single seat; fewer runnable models than seats is an outage, so two seats
- * wait until both families can run. M upgrades the cheaper Opus seat to `high` (`xhigh` `/code-review` runs burned
- * disproportionate quota), and Astra stays one rung leaner on L/XL, where `high`/`xhigh` reviews cost 5–10× Opus per
- * subscription dollar without cutting escapes. Most of Sonnet's findings were refuted, so it never reviews.
+ * The built-in review ladder. Opus reviews a writer's PR alone at every size (maintainer, 2026-12-27), since most of what
+ * Astra raised beside it was refuted; {@link reviewLadder} seats both on a contributor's. A model past the seats backs up
+ * one that cannot run (missing, logged out, or at its usage limit), so Astra covers for Opus on a single seat; fewer
+ * runnable models than seats is an outage, so two seats wait until both families can run. M and up run Opus at `high`
+ * (`xhigh` `/code-review` runs burned disproportionate quota), and Astra stays leaner than its writers on L/XL, where
+ * `high`/`xhigh` reviews cost 5–10× Opus per subscription dollar without cutting escapes. Most of Sonnet's findings were
+ * refuted, so it never reviews.
  */
 export const REVIEWS: Record<Size, Ladder<ReviewModel>> = {
 	XS: { seats: 1, models: [opus("medium"), astra("medium")] },
 	S: { seats: 1, models: [opus("medium"), astra("medium")] },
-	M: { seats: 2, models: [opus("high"), astra("medium")] },
-	L: { seats: 2, models: [opus("high"), astra("medium")] },
-	XL: { seats: 2, models: [opus("high"), astra("high")] },
+	M: { seats: 1, models: [opus("high"), astra("medium")] },
+	L: { seats: 1, models: [opus("high"), astra("medium")] },
+	XL: { seats: 1, models: [opus("high"), astra("high")] },
 };
 
-/** The ladders this host runs, and which surfaces draw the built-in A/Bs. */
+/** The ladders this host runs, and whether it draws the built-in writer A/B. */
 export interface Ladders {
 	writers: Record<Size, readonly Model[]>;
 	advice: Record<Size, readonly Model[]>;
 	reviews: Record<Size, Ladder<ReviewModel>>;
-	draws: Record<Experiment["surface"], boolean>;
+	draws: boolean;
 }
 
 /**
- * The built-in ladders with each size `config` names replaced. A surface with any ladder of its own draws no built-in
- * A/B, at any size, so the configured ladder always wins; nor does either with `experiments` false.
+ * The built-in ladders with each size `config` names replaced. A host with any writer ladder of its own draws no writer
+ * A/B, at any size, so the configured ladder always wins; nor does one with `experiments` false.
  */
 export function resolveLadders({ writers = {}, advice = {}, reviews = {}, experiments = true }: ModelsConfig): Ladders {
-	const draws = (own: object) => experiments && Object.keys(own).length === 0;
 	return {
 		writers: { ...WRITERS, ...writers },
 		advice: { ...ADVICE, ...advice },
 		reviews: { ...REVIEWS, ...reviews },
-		draws: { writer: draws(writers), reviewer: draws(reviews) },
+		draws: experiments && Object.keys(writers).length === 0,
 	};
 }
 
@@ -121,13 +119,13 @@ export function ladders(): Ladders {
 }
 
 /**
- * `level`'s ladder, seating two when `guarded`: a contributor's PR, or a change to a protected path or the code owners.
- * Any other `single` change, one of documents alone or drawn for it, seats one, at the level's effort.
+ * `level`'s ladder, seating two on a `contributor`'s PR, whose author cannot push to its base. A writer's of documents
+ * alone (`docsOnly`) seats one, at the level's effort, even where this host's models.json seats two.
  */
-export function reviewLadder(level: Size, guarded: boolean, single: boolean): Ladder<ReviewModel> {
+export function reviewLadder(level: Size, contributor: boolean, docsOnly: boolean): Ladder<ReviewModel> {
 	const ladder = ladders().reviews[level];
-	if (guarded) return { ...ladder, seats: 2 };
-	return single ? { ...ladder, seats: 1 } : ladder;
+	if (contributor) return { ...ladder, seats: 2 };
+	return docsOnly ? { ...ladder, seats: 1 } : ladder;
 }
 
 /** The first of `ladder`'s models `runs` allows, in priority order, up to its seats; fewer when too few can run. */
@@ -182,7 +180,7 @@ export function questWriters(doc: Doc): {
 	const role = questRole(doc);
 	const { advice, draws, writers } = ladders();
 	if (role === "advice") return { role, arm: null, cohort: null, models: advice[sized] };
-	const cohort = draws.writer ? writerCohort(sized) : undefined;
+	const cohort = draws ? writerCohort(sized) : undefined;
 	if (!cohort) return { role, arm: null, cohort: null, models: writers[sized] };
 	const arm = drawExperiment(cohort, doc.path);
 	const entry = WRITER_MODELS[cohort.id]![arm];

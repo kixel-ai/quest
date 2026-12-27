@@ -31,7 +31,7 @@ true.
   file (`~/.config/quest/models.json`) over clean built-in defaults, and
   model price catalogs are moving to `packages/server` (`GET /ingest/prices`)
   ([2026-12-27-scope-reset-and-routing-config.md](/docs/decisions/2026-12-27-scope-reset-and-routing-config.md)).
-  The [review decision](/docs/decisions/2026-12-25-opus-first-reviews.md)
+  The [review decision](/docs/decisions/2026-12-27-single-seat-writer-reviews.md)
   explains how reviewers are chosen. Changes are judged on real PRs, [never evals](/docs/decisions/2026-11-23-stop-evals.md).
 - **Autonomy:** clean PRs land automatically, except
   [irreversible or direction-changing ones](/docs/decisions/2026-11-28-decision-and-review-bar.md),

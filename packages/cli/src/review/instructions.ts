@@ -28,8 +28,8 @@ export const changedPaths = (root: string, mergeBase: string, head: string): str
 
 /**
  * What a round of `mergeBase..head` follows from the base commit `base`: the instructions for every path it changes
- * and the base's REVIEW.md, if any. `guarded` is whether it changes a protected path or the code owners, which two
- * reviewers read at every size, and `docsOnly` whether one reviewer is otherwise enough at every size.
+ * and the base's REVIEW.md, if any. `guarded` is whether it changes a protected path or the code owners, whose
+ * findings `--orchestrator` never accepts, and `docsOnly` whether one reviewer is enough even on a host that seats two.
  */
 export function baseRules(
 	root: string,

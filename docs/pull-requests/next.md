@@ -148,7 +148,7 @@ A host is excluded when it does not meet the quest's `## Hosts`, when none of th
 action's `models` can run there (its CLI is missing or logged out, or its quota is
 at 0%), or when the review that ends the work could not run: a primary reviewer
 cannot be confined, or too few reviewers are left to fill the seats of the quest's
-size (one at XS or S unless [that host's `models.json`](../routing.md#configure-a-hosts-models) says otherwise) or, for an action on a PR, of M, since the review covers the
+size (one unless [that host's `models.json`](../routing.md#configure-a-hosts-models) says otherwise, and two for a contributor's PR) or, for an action on a PR, of M, since the review covers the
 whole PR. The rest
 rank, in order, by:
 

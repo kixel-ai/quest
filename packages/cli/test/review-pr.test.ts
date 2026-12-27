@@ -10,7 +10,19 @@ import { covered } from "../src/review/covered";
 import { flushReviews } from "../src/review/queue";
 import { pullMerged, selectPull } from "../src/review/record";
 import type { Started } from "../src/review/types";
-import { accept, FINDING, fakes, git, quest, questFrom, review, setup, UNRECORDED, write } from "./review-fakes";
+import {
+	accept,
+	FINDING,
+	fakes,
+	git,
+	quest,
+	questFrom,
+	review,
+	seatTwo,
+	setup,
+	UNRECORDED,
+	write,
+} from "./review-fakes";
 import { type FakePull, onGitHub } from "./review-shared";
 
 afterEach(() => {
@@ -439,6 +451,7 @@ fakes("a named PR never records from a build containing the head in another chec
 });
 
 fakes("a named PR keeps seat records in the caller's checkout", async () => {
+	seatTwo();
 	const { repo, head } = fixture();
 	const sessions: Started[] = [];
 	await review(

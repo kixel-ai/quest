@@ -4,15 +4,12 @@ import { afterEach, expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Size } from "@kixel-ai/quest-core/doc";
 import { parseReviews } from "@kixel-ai/quest-core/reviews";
-import type { ReviewedSeat } from "@kixel-ai/quest-protocol/pr-state";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { rawDiff } from "../src/review/history";
 import { parseState, sessionFile } from "../src/review/state";
 import type { Round, Tally } from "../src/review/types";
-import { tempDir } from "./fixture";
-import { accept, FINDING, fakes, git, quest, review, reviewed, setup, UNRECORDED, write } from "./review-fakes";
+import { accept, FINDING, fakes, git, quest, seatTwo, setup, UNRECORDED, write } from "./review-fakes";
 import { commit, moveBase, onGitHub, reviewersOf } from "./review-shared";
 
 afterEach(() => {
@@ -151,142 +148,10 @@ fakes("a contributor PR does not replay across a diff-identical rebase", async (
 	}
 });
 
-/** Review `repo` as acme/widget's PR `number`, by a writer unless told, and what the run seated and recorded. */
-const pilot = async (
-	repo: string,
-	number: number | null,
-	options: { size?: Size; fresh?: boolean; harness?: "claude"; accept?: string } = {},
-	{ writer = true, elsewhere }: { writer?: boolean | null; elsewhere?: ReviewedSeat["seat"][] } = {},
-) => {
-	const arms: unknown[] = [];
-	const reviewed = await review(
-		{ root: repo, ...options },
-		{
-			env: process.env,
-			queue: ({ routing }) => arms.push(routing?.experiments),
-			posting: async () => (number === null ? null : { repository: "acme/widget", repositoryId: 1, number }),
-			author: async () => (number === null || writer === null ? null : { login: "acme", body: "", writer }),
-			...(elsewhere && {
-				progress: async () => ({
-					attempts: [
-						{
-							level: "M" as const,
-							seats: elsewhere.map((seat) => ({ id: `claude:${seat}:1`, seat, score: 10, open: false, findings: [] })),
-							handBack: false,
-						},
-					],
-					skipped: false,
-				}),
-			}),
-		},
-	);
-	return { reviewed, seats: reviewed.rounds.map(({ reviewer }) => reviewer), arms };
-};
-const ARM_A = { "review-m-single-opus": "A" };
-const ARM_B = { "review-m-single-opus": "B" };
-const OUT = { "review-m-single-opus": "excluded" };
-
-fakes("the single-seat pilot seats Opus alone on its arm's M PRs, and records every enrolled round", async () => {
-	stubEnv("FAKE_REPLY", PASSING);
-	const { repo } = setup(null);
-	// PR 1 draws the control and PR 7 the treatment.
-	const control = await pilot(repo, 1);
-	expect(control).toMatchObject({ seats: ["claude", "codex"], arms: [ARM_A, ARM_A] });
-
-	const other = setup(null);
-	const treated = await pilot(other.repo, 7);
-	expect(treated).toMatchObject({ seats: ["claude"], arms: [ARM_B] });
-	expect(treated.reviewed.partial).toBeUndefined();
-	const [review] = reviewed(other.calls(), "claude");
-	expect(review!.stdin.startsWith("/code-review high ")).toBe(true);
-	commit(other.repo, "export const x = 10;\n");
-	expect(await pilot(other.repo, 7)).toMatchObject({ seats: ["claude"], arms: [ARM_B] });
-	// A resize leaves the pilot and seats the level's two.
-	expect((await pilot(other.repo, 7, { size: "L" })).seats).toEqual(["claude", "codex"]);
-});
-
-fakes("the single-seat pilot records exclusions only for identified M PRs", async () => {
-	stubEnv("FAKE_REPLY", JSON.stringify({ ...JSON.parse(PASSING), securityPass: "clear" }));
-	const excluded = { "review-m-single-opus": "excluded" };
-	const both = { seats: ["claude", "codex"], arms: [excluded, excluded] };
-	expect(await pilot(setup(null).repo, 7, {}, { writer: false })).toMatchObject(both);
-	expect(await pilot(setup(null).repo, 7, {}, { writer: null })).toMatchObject(both);
-	const none = [undefined, undefined];
-	expect(await pilot(setup(null).repo, null)).toMatchObject({ seats: ["claude", "codex"], arms: none });
-	expect(await pilot(setup(null).repo, 7, { size: "L" })).toMatchObject({ seats: ["claude", "codex"], arms: none });
-	expect(await pilot(setup(null).repo, 7, { size: "S" })).toMatchObject({ seats: ["claude"], arms: [undefined] });
-
-	const guarded = setup(null);
-	write(guarded.repo, ".github/workflows/ci.yml", "on: push\n");
-	git(guarded.repo, "add", ".");
-	git(guarded.repo, "commit", "-qm", "workflow");
-	expect(await pilot(guarded.repo, 7)).toMatchObject(both);
-
-	const docs = setup(null);
-	git(docs.repo, "reset", "-q", "--hard", "origin/main");
-	write(docs.repo, "notes.md", "Notes.\n");
-	git(docs.repo, "add", ".");
-	git(docs.repo, "commit", "-qm", "docs");
-	expect(await pilot(docs.repo, 1)).toMatchObject({ seats: ["claude"], arms: [excluded] });
-});
-
-fakes("a host whose models.json draws no reviewer A/B seats its own ladder and records the exclusion", async () => {
-	stubEnv("FAKE_REPLY", PASSING);
-	const configure = (config: object) => {
-		const path = join(tempDir(), "models.json");
-		writeFileSync(path, JSON.stringify(config));
-		stubEnv("QUEST_MODELS_FILE", path);
-	};
-	const excluded = { "review-m-single-opus": "excluded" };
-	// PR 7 draws the single seat, which this host never gives it.
-	configure({ experiments: false });
-	expect(await pilot(setup(null).repo, 7)).toMatchObject({ seats: ["claude", "codex"], arms: [excluded, excluded] });
-	const models = [{ harness: "codex", model: "gpt-6.2-sol", effort: "low" }];
-	configure({ reviews: { M: { seats: 1, models } } });
-	const own = await pilot(setup(null).repo, 1);
-	expect(own).toMatchObject({ seats: ["codex"], arms: [excluded] });
-	expect(own.reviewed.rounds[0]).toMatchObject({ model: "gpt-6.2-sol", effort: "low" });
-});
-
-fakes("a PR two seats reviewed on any host keeps both and leaves either arm alike", async () => {
-	stubEnv("FAKE_REPLY", PASSING);
-	const elsewhere = { elsewhere: ["pick" as const, "second" as const] };
-	const both = { seats: ["claude", "codex"], arms: [OUT, OUT] };
-	// PR 1 would draw the control and PR 7 the treatment.
-	for (const number of [1, 7]) {
-		const { repo } = setup(null);
-		expect(await pilot(repo, number, {}, elsewhere)).toMatchObject(both);
-		// The host's own state remembers it, even through --new.
-		expect(await pilot(repo, number, { fresh: true })).toMatchObject(both);
-	}
-	// One seat's review excludes neither arm.
-	const single = { elsewhere: ["pick" as const] };
-	expect(await pilot(setup(null).repo, 7, { size: "S" }, single)).toMatchObject({ seats: ["claude"], arms: [ARM_B] });
-	expect(await pilot(setup(null).repo, 1, {}, single)).toMatchObject({ arms: [ARM_A, ARM_A] });
-});
-
-fakes("the single-seat arm falls back to Astra, and accepts its one reviewer's findings", async () => {
-	stubEnv("QUEST_USER_ASKED", "1");
-	const { repo } = setup(null);
-	stubEnv("FAKE_REPLY", JSON.stringify({ score: 6, rationale: "Fix it.", findings: [FINDING] }));
-	expect((await pilot(repo, 7)).seats).toEqual(["claude"]);
-	const { reviewed: accepted } = await pilot(repo, 7, { accept: "Known." });
-	expect(accepted.accepted).toBe("Known.");
-	// The control's head needs its second reviewer, so a lone run's findings are not accepted.
-	const lone = setup(null).repo;
-	await pilot(lone, 1, { harness: "claude" });
-	await expect(pilot(lone, 1, { accept: "Known." })).rejects.toThrow("needs its second reviewer's round");
-
-	const out = setup(null).repo;
-	stubEnv("FAKE_REPLY", PASSING);
-	stubEnv("FAKE_LOGGED_OUT", "1");
-	stubEnv("FAKE_FAILS", "claude");
-	expect((await pilot(out, 7)).seats).toEqual(["codex"]);
-});
-
 const PASSING = JSON.stringify({ score: 10, rationale: "Ready.", findings: [] });
 
 fakes("a later round passes a writer PR's head without the second seat until a new session needs it", async () => {
+	seatTwo();
 	const s = setup();
 	const { repo } = s;
 	const { posts, statuses } = onGitHub(repo, [{ number: 11, body: "" }]);
@@ -346,6 +211,7 @@ fakes("a later round passes a writer PR's head without the second seat until a n
 });
 
 fakes("Claude repeats its clean round beside a new Codex session without holding it up", async () => {
+	seatTwo();
 	const s = setup();
 	stubEnv("FAKE_REPLY", PASSING);
 	const run = async (size: string) => {
@@ -366,6 +232,7 @@ fakes("Claude repeats its clean round beside a new Codex session without holding
 });
 
 fakes("a head Codex was not needed on keeps passing across retries, merges, and rebases", async () => {
+	seatTwo();
 	const s = setup();
 	const { repo } = s;
 	const { posts, statuses } = onGitHub(repo, [{ number: 11, body: "" }]);
@@ -417,6 +284,7 @@ fakes("a head Codex was not needed on keeps passing across retries, merges, and 
 });
 
 fakes("a lone Claude round is no Round 1, and never lets an acceptance skip Codex", async () => {
+	seatTwo();
 	const { repo } = setup();
 	const { statuses } = onGitHub(repo, [{ number: 11, body: "" }]);
 	const claude = (...args: string[]) => quest("--root", repo, "review", "--size", "M", "--harness", "claude", ...args);
@@ -450,50 +318,49 @@ fakes("a lone Claude round is no Round 1, and never lets an acceptance skip Code
 	}
 });
 
-fakes(
-	"protected paths and changed base rules require Codex even after a clean M round, as does a new file",
-	async () => {
-		const { repo } = setup();
-		onGitHub(repo, [{ number: 11, body: "" }]);
-		stubEnv("FAKE_REPLY", PASSING);
-		const reviewers = async () => {
-			const result = await quest("--root", repo, "review", "--size", "M", "--json");
-			expect(result.code, result.stderr).toBe(0);
-			return JSON.parse(result.stdout).rounds.length;
-		};
-		const LIB = "src/lib.ts";
-		try {
-			expect(await reviewers()).toBe(2);
-			for (const [path, seats, before] of [
-				// Both seats were clean, yet the changed diff still runs one.
-				[LIB, 1],
-				["new", 2],
-				["new", 1],
-				// Moving the base brings in a file the change does not touch.
-				[LIB, 1, () => moveBase(repo, (dir) => write(dir, "unrelated.txt", "x\n"))],
-				[LIB, 2, () => moveBase(repo, (dir) => write(dir, "REVIEW.md", "Check this.\n"))],
-				[".github/actions/a/action.yml", 2],
-				[LIB, 2],
-				[".github/workflows/a.yml", 2, () => git(repo, "rm", "-q", ".github/actions/a/action.yml")],
-				["CODEOWNERS", 2, () => git(repo, "rm", "-q", ".github/workflows/a.yml")],
-				[LIB, 2],
-				[LIB, 1, () => git(repo, "rm", "-q", "CODEOWNERS")],
-			] as [string, number, (() => void)?][]) {
-				before?.();
-				if (git(repo, "rev-list", "--count", "HEAD..origin/main") !== "0")
-					git(repo, "merge", "-q", "--no-edit", "origin/main");
-				write(repo, path, `change ${git(repo, "rev-parse", "HEAD")}\n`);
-				git(repo, "add", "-A");
-				git(repo, "commit", "-qm", "edit");
-				expect(await reviewers(), path).toBe(seats);
-			}
-		} finally {
-			unstubAllGlobals();
+fakes("changed base rules require Codex even after a clean M round, as does a new file, protected or not", async () => {
+	const { repo } = setup();
+	seatTwo();
+	onGitHub(repo, [{ number: 11, body: "" }]);
+	stubEnv("FAKE_REPLY", PASSING);
+	const reviewers = async () => {
+		const result = await quest("--root", repo, "review", "--size", "M", "--json");
+		expect(result.code, result.stderr).toBe(0);
+		return JSON.parse(result.stdout).rounds.length;
+	};
+	const LIB = "src/lib.ts";
+	try {
+		expect(await reviewers()).toBe(2);
+		for (const [path, seats, before] of [
+			// Both seats were clean, yet the changed diff still runs one.
+			[LIB, 1],
+			["new", 2],
+			["new", 1],
+			// Moving the base brings in a file the change does not touch.
+			[LIB, 1, () => moveBase(repo, (dir) => write(dir, "unrelated.txt", "x\n"))],
+			[LIB, 2, () => moveBase(repo, (dir) => write(dir, "REVIEW.md", "Check this.\n"))],
+			[".github/actions/a/action.yml", 2],
+			[LIB, 1],
+			[".github/workflows/a.yml", 2, () => git(repo, "rm", "-q", ".github/actions/a/action.yml")],
+			["CODEOWNERS", 2, () => git(repo, "rm", "-q", ".github/workflows/a.yml")],
+			[LIB, 1],
+			[LIB, 1, () => git(repo, "rm", "-q", "CODEOWNERS")],
+		] as [string, number, (() => void)?][]) {
+			before?.();
+			if (git(repo, "rev-list", "--count", "HEAD..origin/main") !== "0")
+				git(repo, "merge", "-q", "--no-edit", "origin/main");
+			write(repo, path, `change ${git(repo, "rev-parse", "HEAD")}\n`);
+			git(repo, "add", "-A");
+			git(repo, "commit", "-qm", "edit");
+			expect(await reviewers(), path).toBe(seats);
 		}
-	},
-);
+	} finally {
+		unstubAllGlobals();
+	}
+});
 
 fakes("a second seat with findings sits out while the first carries and settles them, until a new file", async () => {
+	seatTwo();
 	const s = setup();
 	const { repo } = s;
 	const { posts, statuses } = onGitHub(repo, [{ number: 11, body: "" }]);
@@ -563,58 +430,103 @@ fakes("a second seat with findings sits out while the first carries and settles 
 	}
 });
 
-fakes("a guarded PR's second seat runs every round, findings or none", async () => {
+fakes("a second seat sits out later rounds of a writer's protected path as of any other", async () => {
 	const { repo } = setup();
+	seatTwo();
 	onGitHub(repo, [{ number: 11, body: "" }]);
 	write(repo, ".github/workflows/a.yml", "name: a\n");
 	git(repo, "add", "-A");
 	git(repo, "commit", "-qm", "workflow");
-	write(repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n");
+	stubEnv("FAKE_REPLY", PASSING);
 	try {
-		const first = await quest("--root", repo, "review");
-		expect(first.code, first.stderr).toBe(0);
-		stubEnv("FAKE_REPLY", PASSING);
-		for (const args of [["--responses", join(repo, ".tmp", "responses.md")], []]) {
-			commit(repo, `// ${args.length}\n`);
-			const later = await quest("--root", repo, "review", ...args);
-			expect(later.code, later.stderr).toBe(0);
-			expect(reviewersOf(later.stdout)).toHaveLength(2);
+		for (const count of [2, 1]) {
+			const result = await quest("--root", repo, "review");
+			expect(result.code, result.stderr).toBe(0);
+			expect(reviewersOf(result.stdout)).toHaveLength(count);
+			commit(repo, `// ${count}\n`);
 		}
 	} finally {
 		unstubAllGlobals();
 	}
 });
 
-fakes("a PR of quests or Markdown alone seats Opus at its level's effort, unless it steers agents", async () => {
+fakes("a lone seat's findings are accepted without a second reviewer", async () => {
 	const { repo } = setup();
-	const { posts } = onGitHub(repo, [{ number: 11, body: "" }]);
-	const opus = "reviewer claude claude-opus-5-6 high";
-	const both = [opus, "reviewer codex gpt-6.3-astra medium second"];
-	const run = async (path: string, ...args: string[]) => {
-		git(repo, "reset", "-q", "--hard", "origin/main");
-		for (const each of ["docs/guide.md", path]) write(repo, each, "# [L] New\n\n## Goal\n\nNew.\n");
-		git(repo, "add", "-A");
-		git(repo, "commit", "-qm", path);
-		const result = await quest("--root", repo, "review", "--new", ...args);
-		expect(result.code, result.stderr).toBe(0);
-		return reviewersOf(result.stdout);
-	};
+	onGitHub(repo, [{ number: 11, body: "" }]);
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 6, rationale: "Fix it.", findings: [FINDING] }));
 	try {
-		expect(await run("docs/OTHER.MD")).toEqual([opus]);
-		// The lone seat is all its level needs, to accept or to pass.
-		const accepted = await accept(repo, "Fine.");
+		const first = await quest("--root", repo, "review");
+		expect(first.code, first.stderr).toBe(0);
+		expect(reviewersOf(first.stdout)).toEqual(["reviewer claude claude-opus-5-6 high"]);
+		const accepted = await accept(repo, "Known.");
 		expect(accepted.code, accepted.stderr).toBe(0);
-		stubEnv("FAKE_REPLY", PASSING);
-		for (const path of ["AGENTS.md", "docs/REVIEW.md", ".claude/skills/a/notes.md", "src/lib.ts"])
-			expect(await run(path), path).toEqual(both);
-		expect(await run(".github/workflows/a.md")).toEqual(both);
-		// A plan still lifts the level, and Astra covers an Opus that cannot run.
-		expect(await run("quest/m0/new.md")).toEqual([opus]);
-		expect(posts.at(-1)!.runs[0]).toMatchObject({ level: "L", outcome: "passed", rounds: [{ seat: "pick" }] });
-		stubEnv("FAKE_FAILS", "claude");
-		stubEnv("FAKE_LOGGED_OUT", "1");
-		expect(await run("docs/more.md")).toEqual(["reviewer codex gpt-6.3-astra medium"]);
 	} finally {
 		unstubAllGlobals();
 	}
 });
+
+fakes("Opus alone settles what Astra left open before the built-in ladder dropped its seat", async () => {
+	const { repo } = setup();
+	const { statuses } = onGitHub(repo, [{ number: 11, body: "" }]);
+	const run = async (...args: string[]) => {
+		const result = await quest("--root", repo, "review", "--json", ...args);
+		expect(result.code, result.stderr).toBe(0);
+		return (JSON.parse(result.stdout) as { rounds: Round[] }).rounds;
+	};
+	seatTwo();
+	stubEnv("FAKE_REPLY", PASSING);
+	stubEnv(
+		"FAKE_CODEX_REPLY",
+		JSON.stringify({ reviewed: true, score: 6, rationale: "Needs work.", findings: [FINDING] }),
+	);
+	try {
+		expect(await run()).toMatchObject([{ findings: [] }, { reviewer: "codex", findings: [{}] }]);
+		stubEnv("QUEST_MODELS_FILE", undefined);
+		stubEnv("FAKE_DISPOSITION", "fixed");
+		commit(repo, "// fixed\n");
+		write(repo, ".tmp/responses.md", "1. Fixed.\n");
+		expect(await run("--responses", join(repo, ".tmp", "responses.md"))).toMatchObject([
+			{ reviewer: "claude", findings: [] },
+		]);
+		expect(statuses.at(-1)).toMatchObject({ sha: git(repo, "rev-parse", "HEAD"), state: "success" });
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes(
+	"on a host that seats two, a PR of quests or Markdown alone seats Opus at its level's effort, unless it steers agents",
+	async () => {
+		seatTwo();
+		const { repo } = setup();
+		const { posts } = onGitHub(repo, [{ number: 11, body: "" }]);
+		const opus = "reviewer claude claude-opus-5-6 high";
+		const both = [opus, "reviewer codex gpt-6.3-astra medium second"];
+		const run = async (path: string, ...args: string[]) => {
+			git(repo, "reset", "-q", "--hard", "origin/main");
+			for (const each of ["docs/guide.md", path]) write(repo, each, "# [L] New\n\n## Goal\n\nNew.\n");
+			git(repo, "add", "-A");
+			git(repo, "commit", "-qm", path);
+			const result = await quest("--root", repo, "review", "--new", ...args);
+			expect(result.code, result.stderr).toBe(0);
+			return reviewersOf(result.stdout);
+		};
+		try {
+			expect(await run("docs/OTHER.MD")).toEqual([opus]);
+			// The lone seat is all its level needs, to accept or to pass.
+			const accepted = await accept(repo, "Fine.");
+			expect(accepted.code, accepted.stderr).toBe(0);
+			stubEnv("FAKE_REPLY", PASSING);
+			for (const path of ["AGENTS.md", "docs/REVIEW.md", ".claude/skills/a/notes.md", "src/lib.ts"])
+				expect(await run(path), path).toEqual(both);
+			// A plan still lifts the level, and Astra covers an Opus that cannot run.
+			expect(await run("quest/m0/new.md")).toEqual([opus]);
+			expect(posts.at(-1)!.runs[0]).toMatchObject({ level: "L", outcome: "passed", rounds: [{ seat: "pick" }] });
+			stubEnv("FAKE_FAILS", "claude");
+			stubEnv("FAKE_LOGGED_OUT", "1");
+			expect(await run("docs/more.md")).toEqual(["reviewer codex gpt-6.3-astra medium"]);
+		} finally {
+			unstubAllGlobals();
+		}
+	},
+);

@@ -14,7 +14,7 @@ import type { PullProgress } from "@kixel-ai/quest-protocol/pr-state";
 import { ReviewRefusal } from "./errors";
 import { exists, modelDiff, show } from "./history";
 import { DEFAULT_SIZE } from "./models";
-import type { Change, ModelsRecord, ReviewFloor } from "./types";
+import type { Change, ModelsRecord } from "./types";
 
 /**
  * The size that picks a round's reviewer: `given`, or else the size of the
@@ -136,13 +136,8 @@ export function recordedSize(record: ModelsRecord, given: Size | undefined): Siz
 }
 
 /**
- * The highest level any host reviewed the PR at, and whether two seats ever did, from the runs its Kixel Quest
- * `progress` verified, so no other host downgrades it; a null level when none did, or when this host could not read them.
+ * The highest level any host reviewed the PR at, from the runs its Kixel Quest `progress` verified, so no other host
+ * downgrades it; null when none did, or when this host could not read them.
  */
-export function postedFloor(progress: PullProgress | null): ReviewFloor {
-	const attempts = progress?.attempts ?? [];
-	return {
-		level: largest(attempts.map(({ level }) => level)),
-		twoSeats: attempts.some(({ seats }) => seats.some(({ seat }) => seat !== "pick")),
-	};
-}
+export const postedLevel = (progress: PullProgress | null): Size | null =>
+	largest((progress?.attempts ?? []).map(({ level }) => level));

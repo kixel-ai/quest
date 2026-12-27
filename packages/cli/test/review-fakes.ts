@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
+import { REVIEWS } from "../src/review/models";
 import { installed, run, type Transport } from "../src/review/process";
 import { flushReviews } from "../src/review/queue";
 import { review as reviewWith } from "../src/review/review";
@@ -394,3 +395,11 @@ export const UNRECORDED = 1;
 /** Accept `repo`'s open findings, or those of the PR `args` names, on the user's own pick. */
 export const accept = (repo: string, reason: string, ...args: string[]) =>
 	quest("--root", repo, "review", "accept", ...args, "--reason", reason, "--user-asked");
+
+/** Seat two reviewers at every size, as a host's models.json may and every contributor's PR does. */
+export function seatTwo(): void {
+	const reviews = Object.fromEntries(Object.entries(REVIEWS).map(([size, ladder]) => [size, { ...ladder, seats: 2 }]));
+	const path = join(tempDir(), "models.json");
+	writeFileSync(path, JSON.stringify({ reviews }));
+	stubEnv("QUEST_MODELS_FILE", path);
+}

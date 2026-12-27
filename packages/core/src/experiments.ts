@@ -74,21 +74,22 @@ const reviewer = <const Id extends string>(
 		],
 	}) as const satisfies Experiment;
 
-/** Whether an unguarded writer's M PR, unless docs-only, needs a second reviewer. */
-export const REVIEW_M_SINGLE_OPUS = reviewer("review-m-single-opus", ["M"], "Opus alone", "Opus, then Astra", START);
-
 /** The writer cohort that enrolls quests of `size`, if one runs. */
 export const writerCohort = (size: Size): Experiment<"A" | "B"> | undefined =>
 	WRITER_EXPERIMENTS.find((each) => each.sizes.includes(size));
 
 /** All active draws, at most one question per surface. */
-export const EXPERIMENTS = [...WRITER_EXPERIMENTS, REVIEW_M_SINGLE_OPUS] as const;
+export const EXPERIMENTS: readonly Experiment[] = WRITER_EXPERIMENTS;
 
 /** These cohorts drew from the bare quest path, before each had its own hash prefix. */
 const UNPREFIXED = { hashPrefix: "", end: "2026-12-22" };
 
 /** Pilots no longer drawn, kept so the readouts still name and size their recorded arms. */
 export const ENDED_EXPERIMENTS: readonly (Experiment & { end: string })[] = [
+	{
+		...reviewer("review-m-single-opus", ["M"], "Opus alone", "Opus, then Astra", START),
+		end: "2026-12-27",
+	},
 	{ ...writer("s-opus-effort-down", "opus-effort-down", "S", "Opus 5.6 medium", "Opus 5.6 low", START), end: START },
 	{ ...writer("m-opus-effort-down", "opus-effort-down", "M", "Opus 5.6 medium", "Opus 5.6 low", START), end: START },
 	{ ...writer("l-opus-effort-down", "opus-effort-down", "L", "Opus 5.6 high", "Opus 5.6 medium", START), end: START },

@@ -14,8 +14,8 @@ On your machine:
 - Git 2.41 or later, which `quest review` needs.
 - The [GitHub CLI](https://cli.github.com), signed in with `gh auth login`, or a
   token in `GH_TOKEN`.
-- Claude Code, Codex, or both, logged in. Either one can review an `XS` or `S`
-  pull request; [larger and guarded ones](review.md) need both.
+- Claude Code, Codex, or both, logged in. Either one can review a
+  writer's pull request; [a contributor's](review/seats.md) needs both.
 - On Linux, `bwrap` and `socat` on `PATH`, for the
   [sandbox](review/sandbox.md#claude-codes-sandbox) of Claude Code reviews.
 

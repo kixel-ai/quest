@@ -120,7 +120,10 @@ export function registerNext(cli: Cli): void {
 						if (probing === undefined) return { invalid, actions };
 						const probes = await probing;
 						for (const { host, error } of probes) if (error !== null) warn(`${host}: ${error}`);
-						return { invalid, actions: rankFleet(actions, probes) };
+						const contributors = facts.pulls
+							.filter(({ status }) => status?.author?.access !== "write")
+							.map(({ sweep }) => sweep.url);
+						return { invalid, actions: rankFleet(actions, probes, new Set(contributors)) };
 					})(),
 					async ({ invalid, actions }) => {
 						if (options.json) printJson(await loadNextOutput(), actions);

@@ -14,7 +14,7 @@ import type { NextAction, RoutedModel } from "./next/action";
 import { type RoutedAction, routeWork, withRoutes } from "./next/route";
 
 /** What ranking reads of an action: any `quest next` action is one. */
-type Placed =
+type Placed = { pr?: string | null } & (
 	| {
 			action: RoutedAction;
 			hosts: Infer<typeof hostsNamed> | null;
@@ -23,7 +23,8 @@ type Placed =
 			cohort: string | null;
 			models: RoutedModel[];
 	  }
-	| { action: Exclude<NextAction["action"], RoutedAction>; hosts: Infer<typeof hostsNamed> | null };
+	| { action: Exclude<NextAction["action"], RoutedAction>; hosts: Infer<typeof hostsNamed> | null }
+);
 
 /** The `--hosts` entry for the host running `quest next`. */
 const LOCAL = "local";
@@ -191,11 +192,12 @@ function obstacle({ host, probe }: { host: string; probe: HostProbe }, { harness
 	return sessionBound ? undefined : found;
 }
 
-/** Why `host` cannot finish work that ends in `quest review` at `level`, or null. */
-function unreviewable(at: { host: string; probe: HostProbe }, level: Size): string | null {
-	// Nobody can tell yet whether the change will need two seats at XS or S, which few do.
+/** Why `host` cannot finish work that ends in `quest review` at `level`, or null. A `contributor`'s PR seats two there. */
+function unreviewable(at: { host: string; probe: HostProbe }, level: Size, contributor: boolean): string | null {
 	// The review runs there, on that host's own ladder; an older quest reports none and runs the built-in one.
-	const { seats, models } = at.probe.reviews?.[level] ?? REVIEWS[level];
+	const { seats: own, models } = at.probe.reviews?.[level] ?? REVIEWS[level];
+	const seats = contributor ? 2 : own;
+	if (models.length < seats) return `its models.json lists too few reviewers at ${level} for a contributor's PR`;
 	for (const entry of models.slice(0, seats)) {
 		const found = obstacle(at, entry);
 		if (found?.state === "unsupported") return `${entry.harness} cannot review there: ${found.error}`;
@@ -221,7 +223,7 @@ const committed = ({ cpu, pending }: HostProbe) => cpu.runningCpu + cpu.queuedCp
 type Candidate = { host: string; probe: HostProbe | null; error: string | null };
 
 /** `item`'s ranked host on this candidate, or why it cannot go there. */
-function place(item: Placed, { host, probe, error }: Candidate): RankedHost | string {
+function place(item: Placed, { host, probe, error }: Candidate, contributor: boolean): RankedHost | string {
 	const { os = [], arch = [], nix = false } = item.hosts ?? {};
 	const work = "models" in item ? item : null;
 	if (probe === null) {
@@ -232,7 +234,8 @@ function place(item: Placed, { host, probe, error }: Candidate): RankedHost | st
 	const unmet = unmetHosts({ os, arch, nix }, probe);
 	if (unmet !== null) return unmet;
 	// An iterate's size is the work left, while its review covers the whole PR.
-	const broken = unreviewable({ host, probe }, item.action === "dispatch_start" ? item.size : DEFAULT_SIZE);
+	const level = item.action === "dispatch_start" ? item.size : DEFAULT_SIZE;
+	const broken = unreviewable({ host, probe }, level, contributor);
 	if (broken !== null) return broken;
 	const passed: Routing["passed"] = [];
 	for (const { harness, model, effort } of work?.models ?? []) {
@@ -257,18 +260,21 @@ function place(item: Placed, { host, probe, error }: Candidate): RankedHost | st
 /**
  * `actions`, each `dispatch_*` one with its {@link Fleet}. Hosts rank by room now, then the best model entry they run,
  * then `--hosts` order; one whose probe failed comes last. Each action is counted on its first host before the next is
- * ranked, so a batch fills one host's CPU slots or memory before moving on.
+ * ranked, so a batch fills one host's CPU slots or memory before moving on. `contributors` holds the URLs of the PRs
+ * whose author cannot push to the base, which two reviewers read.
  */
 export function rankFleet<T extends Placed>(
 	actions: readonly T[],
 	probes: readonly ProbedHost[],
+	contributors: ReadonlySet<string> = new Set(),
 ): (T & { fleet?: Fleet })[] {
 	const state = probes.map((each): Candidate => ({ ...each }));
 	return actions.map((item) => {
 		if (!item.action.startsWith("dispatch_")) return item;
+		const contributor = item.pr != null && contributors.has(item.pr);
 		const excluded: Fleet["excluded"] = [];
 		const fits = state.flatMap((at) => {
-			const found = place(item, at);
+			const found = place(item, at, contributor);
 			if (typeof found !== "string") return [{ at, ranked: found }];
 			excluded.push({ host: at.host, why: found });
 			return [];
