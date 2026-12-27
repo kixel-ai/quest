@@ -392,6 +392,9 @@ test.if(posix)("relative pass URLs stay under the configured host's pass directo
 	}
 
 	const base = "https://cache.example/cache";
+	// Existing servers can still supply an absolute pass URL below the configured base.
+	expect((await run(base, base + path)).stderr).toContain("quest: cached (hit) check\n");
+	expect(calls.at(-1)).toEqual({ url: base + path, auth: "Bearer r" });
 	for (const url of [
 		"/tasks/pass/../../other",
 		"/tasks/pass/%2e%2e/other",
@@ -407,8 +410,8 @@ test.if(posix)("relative pass URLs stay under the configured host's pass directo
 });
 
 /**
- * A loopback or tailnet cache server at `base` in front of `inner`: it stores passes itself, answers hits with its own
- * `tasks/pass/` URLs (or, with `presign`, Kixel Quest storage URLs), and refuses uploads without the write token.
+ * A loopback or tailnet cache server at `base` in front of `inner`: it stores passes itself, answers hits with relative
+ * `/tasks/pass/` URLs (or, with `presign`, Kixel Quest storage URLs), and refuses uploads without the write token.
  */
 function hostCache(inner: typeof globalThis.fetch, base = HOST_CACHE, presign = false) {
 	const passes = new Map<string, TaskResult>();
@@ -433,7 +436,7 @@ function hostCache(inner: typeof globalThis.fetch, base = HOST_CACHE, presign = 
 				if (pass === undefined) return null;
 				return {
 					seconds: pass.seconds,
-					url: presign ? `${TASK_STORAGE}${path}?sig=1` : `${origin}${prefix}/tasks/pass${path}`,
+					url: presign ? `${TASK_STORAGE}${path}?sig=1` : `/tasks/pass${path}`,
 				};
 			});
 			return Response.json({ results });
@@ -757,7 +760,7 @@ test.if(posix)(
 		const escaping = (async (input: string | URL, init?: RequestInit) => {
 			const response = await based.fetch(input, init);
 			if (!String(input).endsWith("/tasks/lookup")) return response;
-			return new Response((await response.text()).replaceAll("/cache/tasks/pass/", "/other/"), response);
+			return new Response((await response.text()).replaceAll("/tasks/pass/", "https://cache.example/other/"), response);
 		}) as typeof globalThis.fetch;
 		await expect(call(escaping)).rejects.toThrow("returned a download URL outside its task storage");
 		expect(based.calls.map((c) => c.op)).toEqual(["lookup", "upload", "lookup"]);

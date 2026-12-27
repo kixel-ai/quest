@@ -248,7 +248,7 @@ export async function serveCache(options: CacheOptions, print: (line: string) =>
 				const results = body.units.map((unit) => {
 					const id = key(visibility, body, unit);
 					const entry = passes.touch(join(dir, `${visibility}-${id}`));
-					return entry ? { seconds: entry.seconds, url: `${url.origin}/tasks/pass/${visibility}/${id}` } : null;
+					return entry ? { seconds: entry.seconds, url: `/tasks/pass/${visibility}/${id}` } : null;
 				});
 				return json(200, { results });
 			},

@@ -15,6 +15,7 @@ import {
 } from "@kixel-ai/quest-protocol/task-cache";
 import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
 import { initRepository, onTestEnd, tempDir } from "./fixture";
+import { remoteFixture, runIn } from "./test-shared";
 
 const cli = ["--no-env-file", "packages/cli/src/bin.ts"];
 const posix = process.platform !== "win32";
@@ -98,7 +99,7 @@ test.if(posix)("loopback with only a write token serves public passes anonymousl
 	const published = { ...upload, visibility: "public" };
 	expect((await post(base, "upload", published, "write-token")).status).toBe(200);
 	const [hit] = await hits(base, { ...lookup, visibility: "public" });
-	expect(await (await fetch(hit!.url)).json()).toEqual(result);
+	expect(await (await fetch(new URL(hit!.url, base))).json()).toEqual(result);
 });
 
 test.if(posix)(
@@ -168,6 +169,48 @@ esac
 	},
 );
 
+test.if(posix)("quest test replays a loopback pass through an HTTPS proxy mounted at /cache", async () => {
+	const { base } = await start();
+	const { dir } = remoteFixture("private");
+	const writer = await runIn(
+		dir,
+		{ all: true, cache: true },
+		{
+			XDG_CACHE_HOME: tempDir(),
+			QUEST_TASK_CACHE_URL: base,
+			QUEST_TASK_CACHE_URL_WRITE_TOKEN: "write-token",
+		},
+	);
+	expect(writer.code, writer.stderr).toBe(0);
+	expect(writer.stdout).toContain("ran");
+
+	// Terminate the external URL at the fetch boundary and forward real HTTP to the loopback listener.
+	const external = "https://cache.example/cache";
+	const requests: string[] = [];
+	const proxy = (async (input: string | URL, init?: RequestInit) => {
+		const url = String(input);
+		requests.push(url);
+		if (!url.startsWith(`${external}/`)) throw new Error(`unexpected proxy request: ${url}`);
+		return fetch(base + url.slice(external.length), init);
+	}) as typeof globalThis.fetch;
+	const reader = await runIn(
+		dir,
+		{ all: true, cache: true, localCache: false },
+		{
+			XDG_CACHE_HOME: tempDir(),
+			QUEST_TASK_CACHE_URL: external,
+			QUEST_TASK_CACHE_URL_TOKEN: "read_token",
+		},
+		proxy,
+	);
+	expect(reader.code, reader.stderr).toBe(0);
+	expect(reader.stderr).toContain("cached (hit) check");
+	expect(requests).toEqual([
+		`${external}/tasks/lookup`,
+		expect.stringMatching(/^https:\/\/cache\.example\/cache\/tasks\/pass\/private\/[a-f0-9]{64}$/),
+	]);
+});
+
 test.if(posix)(
 	"only writers publish, and --read-token-file requires either token for private and public passes",
 	async () => {
@@ -180,9 +223,8 @@ test.if(posix)(
 		expect(await (await post(base, "upload", upload, "write-token")).json()).toEqual({ stored: true });
 		const [hit] = await hits(base, lookup, "read_token");
 		expect(hit?.seconds).toBe(result.seconds);
-		const url = hit!.url;
-		expect(new URL(url).origin).toBe(base);
-		expect(new URL(url).pathname).toMatch(/^\/tasks\/pass\/private\/[a-f0-9]{64}$/);
+		expect(hit!.url).toMatch(/^\/tasks\/pass\/private\/[a-f0-9]{64}$/);
+		const url = new URL(hit!.url, base).href;
 		expect((await fetch(url)).status).toBe(401);
 		expect((await fetch(url.replace("/private/", "/public/"), { headers: auth("read_token") })).status).toBe(404);
 		for (const token of ["read_token", "write-token"])
@@ -191,13 +233,15 @@ test.if(posix)(
 		expect(await hits(base, published, "read_token")).toEqual([null]);
 		expect((await post(base, "upload", { ...upload, visibility: "public" }, "write-token")).status).toBe(200);
 		const [publicHit] = await hits(base, published, "read_token");
-		for (const response of [await post(base, "lookup", published), await fetch(publicHit!.url)]) {
+		expect(publicHit!.url).toMatch(/^\/tasks\/pass\/public\/[a-f0-9]{64}$/);
+		const publicUrl = new URL(publicHit!.url, base);
+		for (const response of [await post(base, "lookup", published), await fetch(publicUrl)]) {
 			expect(response.status).toBe(401);
 			expect(response.headers.get("WWW-Authenticate")).toBe("Bearer");
 		}
 		expect(await hits(base, published, "write-token")).toEqual([publicHit]);
 		for (const token of ["read_token", "write-token"]) {
-			const response = await fetch(publicHit!.url, { headers: auth(token) });
+			const response = await fetch(publicUrl, { headers: auth(token) });
 			expect(response.status).toBe(200);
 			expect(await response.json()).toEqual(result);
 		}
@@ -245,7 +289,7 @@ test.if(posix)(
 		const [first] = await hits(base, lookup, "read_token");
 		await store("b", "public");
 		await store("b", "public");
-		expect((await fetch(first!.url, { headers: auth("read_token") })).status).toBe(200);
+		expect((await fetch(new URL(first!.url, base), { headers: auth("read_token") })).status).toBe(200);
 		await store("c", "public");
 		// A valid pass too large to retain must neither fail the writer nor evict all smaller entries.
 		const reports = [{ name: "junit.xml", base64: "YWJj".repeat(50) }];

@@ -359,6 +359,12 @@ the most recently used passes up to `--max-bytes` (256 MiB by default).
 A pass larger than that budget is evicted immediately. SIGINT, SIGTERM and
 SIGHUP drain uploads before exit.
 
+Lookup hits from `quest cache serve` use root-relative `/tasks/pass/...` URLs. Each
+client resolves the URL against its own `QUEST_TASK_CACHE_URL`, so one listener
+works through an HTTPS reverse proxy, such as `tailscale serve --https`, and for
+direct loopback or tailnet clients at the same time. The proxy can rewrite its
+scheme, host, or URL prefix without any server URL configuration.
+
 `QUEST_TASK_CACHE_URL` replaces `https://kixel.quest`. It must use HTTPS,
 or plain HTTP to `127.0.0.1`, `[::1]`, or a Tailscale address (`100.64.0.0/10`,
 `fd7a:115c:a1e0::/48`). Use `QUEST_TASK_CACHE_URL_TOKEN` for reads or
