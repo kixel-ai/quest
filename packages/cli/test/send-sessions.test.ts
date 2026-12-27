@@ -10,6 +10,7 @@ import { agyHook } from "../src/quest/hooks/agy";
 import { readRole, saveRouting, saveStarted } from "../src/review/routing";
 import { type Pending, queue } from "../src/telemetry/queue";
 import { HEARTBEAT_INTERVAL, heartbeat, sendPass } from "../src/telemetry/send";
+import { claudeResumeLineage } from "../src/telemetry/session-logs";
 import type { Session } from "../src/telemetry/sessions";
 import { run, tempDir } from "./fixture";
 import {
@@ -147,6 +148,77 @@ test("the sender posts each queued session with its sub-agents, from its transcr
 		["sub", [7], "implementing", "quest/m0/a.md"],
 	]);
 	expect(pending(env)).toEqual([]);
+});
+
+// Sanitized Claude Code prefixes. --resume --fork-session rewrites sessionId but keeps message UUIDs.
+const originalUuid = "dd7688e0-439c-4b5f-9cbc-c199a23f6023";
+
+test("the sender distinguishes same-start Claude sessions and preserves lineage across copied transcripts", async () => {
+	const env = home();
+	const root = checkout();
+	const timestamp = "2026-11-06T10:00:00.000Z";
+	const parallelUuid = "a9b20a84-baaf-4ccf-97a6-be3d85440756";
+	const forkUuid = "bf11bd98-302f-48ea-ad3b-4d06c1cea8cf";
+	const log = (sessionId: string, uuid: string, extra = {}) => {
+		const path = join(root, `${sessionId}.jsonl`);
+		const lines = [
+			{ type: "queue-operation", sessionId, timestamp },
+			{ type: "attachment", sessionId, uuid: "ce5e3f71-5c9f-4132-988d-9d9b34e157fb" },
+			{ type: "user", sessionId, timestamp, uuid, ...extra },
+			{ type: "assistant", sessionId, uuid: "b6bf39f6-2b23-4ce0-bf31-350c7cea5021" },
+		];
+		writeFileSync(path, `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+		return path;
+	};
+	const original = log("original", originalUuid);
+	const parallel = log("parallel", parallelUuid);
+	const later = Date.parse(timestamp) + 1000;
+	const forkedFrom = { sessionId: "original", messageUuid: originalUuid };
+	const sessions = [
+		session("original", "main", { files: [parallel, original] }),
+		session("resumed", "main", { files: [log("resumed", originalUuid)] }),
+		session("parallel", "main", { files: [parallel] }),
+		session("fork", "main", { files: [log("fork", originalUuid)], start: later }),
+		// Marked forks can assign new UUIDs and retain the source UUID only under forkedFrom.
+		session("marked", "main", { files: [log("marked", forkUuid, { forkedFrom })], start: later }),
+		session("sub", "main", { parent: "original", files: [original] }),
+		session("thread", "main", { harness: "codex", files: [original] }),
+	];
+	for (const s of sessions)
+		if (s.parent === null) queue({ cwd: root, harness: s.harness, session: s.id!, transcript: s.files.at(-1)! }, env);
+	const { deps, uploads } = sender(env, 200, sessions);
+	await sendPass(deps);
+	const records = parseUpload(uploads[0]!.body).records;
+	const byId = Object.fromEntries(records.map((row) => [row.session, row]));
+	expect(byId.original).toMatchObject({ start: timestamp, resumeLineage: originalUuid, parent: null });
+	expect(byId.resumed).toMatchObject({ start: timestamp, resumeLineage: originalUuid });
+	expect(byId.parallel).toMatchObject({ start: timestamp, resumeLineage: parallelUuid });
+	expect(byId.fork).toMatchObject({ start: new Date(later).toISOString(), resumeLineage: originalUuid });
+	expect(byId.marked).toMatchObject({ start: new Date(later).toISOString(), resumeLineage: forkUuid });
+	expect(byId.sub).toMatchObject({ parent: "original" });
+	expect(byId.sub).not.toHaveProperty("resumeLineage");
+	expect(byId.thread).toMatchObject({ harness: "codex" });
+	expect(byId.thread).not.toHaveProperty("resumeLineage");
+});
+
+test("an unreadable Claude prefix never borrows a later turn's UUID or a remote host's path", () => {
+	const path = join(tempDir(), "s.jsonl");
+	const s = session("s", "main", { files: [path] });
+	expect(claudeResumeLineage(s)).toBeUndefined();
+	const reply = JSON.stringify({ type: "assistant", uuid: originalUuid });
+	for (const prefix of ["{broken", "null", '{"type":"user"}', '{"type":"user","uuid":"not a UUID"}']) {
+		writeFileSync(path, `${prefix}\n${reply}\n`);
+		expect(claudeResumeLineage(s)).toBeUndefined();
+	}
+	for (const tail of [reply.slice(0, -1), reply]) {
+		writeFileSync(path, tail);
+		expect(claudeResumeLineage(s)).toBeUndefined();
+	}
+	// The metadata can span multiple reads. Damage after the message no longer matters.
+	const metadata = JSON.stringify({ type: "attachment", content: "x".repeat(100_000) });
+	writeFileSync(path, `${metadata}\n${reply}\n{broken`);
+	expect(claudeResumeLineage(s)).toBe(originalUuid);
+	expect(claudeResumeLineage({ ...s, host: "other" })).toBeUndefined();
 });
 
 test.each(["known", "deleted", "private"])("child-only exports match the window for a %s checkout", async (kind) => {

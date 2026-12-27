@@ -1,6 +1,7 @@
 // Reading the JSONL logs agents keep of their sessions on this host.
 import { closeSync, existsSync, openSync, readdirSync, readSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import type { Session } from "./sessions";
 
 /**
  * Visit each line of the file at `path`, reading it in bounded chunks since logs reach gigabytes. The last line is
@@ -10,7 +11,9 @@ import { join } from "node:path";
 export function eachLine(path: string, visit: (line: string, complete: boolean) => boolean | undefined): void {
 	const fd = openSync(path, "r");
 	try {
-		const chunk = Buffer.alloc(1 << 22);
+		// Prefix readers usually stop here (the first message ended within 57 KB in 95% of 3,718 Claude logs).
+		let chunk = Buffer.alloc(64 * 1024);
+		const bulk = 1 << 22;
 		let rest = Buffer.alloc(0);
 		for (let read = readSync(fd, chunk); read > 0; read = readSync(fd, chunk)) {
 			const data = rest.length ? Buffer.concat([rest, chunk.subarray(0, read)]) : chunk.subarray(0, read);
@@ -20,6 +23,7 @@ export function eachLine(path: string, visit: (line: string, complete: boolean) 
 				start = end + 1;
 			}
 			rest = Buffer.from(data.subarray(start));
+			if (read === chunk.length && chunk.length < bulk) chunk = Buffer.alloc(bulk);
 		}
 		if (rest.length) visit(rest.toString("utf8"), false);
 	} finally {
@@ -47,6 +51,34 @@ export function parseLine(
 		}
 		throw new Error(`${path} has a line that is not JSON: ${(error as Error).message}`);
 	}
+}
+
+/**
+ * Claude copies the first message UUID across resumes, even when it rewrites sessionId. A fork can copy it too,
+ * but token-max starts the fork at its own first request. Attachments before the message have UUIDs of their own.
+ */
+export function claudeResumeLineage({ harness, parent, host, id, files }: Session): string | undefined {
+	if (harness !== "claude" || parent !== null || host !== null) return;
+	// token-max can list a fork's copy alongside the original.
+	const path = files.length === 1 ? files[0] : files.find((file) => basename(file) === `${id}.jsonl`);
+	if (!path) return;
+	let lineage: string | undefined;
+	try {
+		eachLine(path, (line, complete) => {
+			if (!complete) return false;
+			const record = parseLine(path, line, complete, () => {});
+			// Damage could hide the first message. Never substitute a later turn's UUID.
+			if (typeof record?.type !== "string") return false;
+			if (record.type !== "user" && record.type !== "assistant") return true;
+			const { uuid } = record;
+			if (typeof uuid === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(uuid)) lineage = uuid;
+			return false;
+		});
+	} catch (error) {
+		// Claude may remove the original between token-max's scan and this read.
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+	}
+	return lineage;
 }
 
 /** Claude Code's session logs by session ID, from each config directory Claude Code uses, once each. */

@@ -5,6 +5,7 @@ import type { GatedRun, Role, Routing, SessionRecord, SessionWait } from "@kixel
 import type { LoggedWait } from "../pr/waits";
 import { checkoutRoot } from "../quest/rules";
 import type { ReachedBranch, Started } from "../review/routing";
+import { claudeResumeLineage } from "./session-logs";
 import type { Pins, Pull, Session } from "./sessions";
 
 /** What the records are built from. */
@@ -144,10 +145,12 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 		const gated: GatedRun[] = logged.flatMap((w) =>
 			w.kind === "gate" ? [{ command: w.command, start: w.start, admitted: w.admitted, end: w.end, cpu: w.cpu }] : [],
 		);
+		const resumeLineage = claudeResumeLineage(s);
 		records.set(s, {
 			harness: s.harness,
 			session: s.id,
 			parent: s.parent,
+			...(resumeLineage && { resumeLineage }),
 			repository: input.repository,
 			branch,
 			quest: branch?.startsWith("quest/") ? branchQuest(branch) : null,

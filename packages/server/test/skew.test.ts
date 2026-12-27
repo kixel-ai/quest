@@ -90,13 +90,16 @@ describe("payloads", () => {
 });
 
 describe("skew", () => {
-	test("the records server accepts the next sender's Claude lineage alongside existing payloads", () => {
-		const { path } = ENDPOINTS.records;
+	test("canonical records send Claude lineage through ingest and still accept older senders", () => {
 		const [upload] = canonicalRecords;
-		const record = { ...upload.records[0], parent: null };
-		const next = ["lineage", null].map((resumeLineage) => ({ ...upload, records: [{ ...record, resumeLineage }] }));
-		const payloads = { ...head.payloads, [path]: [...head.payloads[path]!, ...next] };
-		expect(skew(head, { ...head, payloads })).toEqual([]);
+		const { resumeLineage, ...legacy } = upload.records[0];
+		expect(resumeLineage).toBeString();
+		const sender = { person: "me", githubId: 1, host: "box" };
+		for (const record of [upload.records[0], legacy, { ...legacy, resumeLineage: null }]) {
+			const body = JSON.parse(JSON.stringify({ ...upload, records: [record] }));
+			const post = ENDPOINTS.records.ingest(body, { now: NOW, poster: { kind: "token", sender } });
+			expect(post).toMatchObject({ rows: { sessions: [{ resume_lineage: body.records[0].resumeLineage ?? "" }] } });
+		}
 	});
 
 	test("finds nothing between a tree and itself", () => {

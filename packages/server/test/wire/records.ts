@@ -17,9 +17,6 @@ import {
 
 type Body = ReturnType<typeof parse>;
 
-// The server accepts this field before CLI senders begin posting it.
-type Unsent = "resumeLineage";
-
 // quest reads no culprit's tier.
 type Unemitted = `breakages.culprit.tier=${string}`;
 
@@ -30,7 +27,8 @@ export const canonical = [
 			{
 				harness: "claude",
 				session: "s1",
-				parent: "s0",
+				parent: null,
+				resumeLineage: "dd7688e0-439c-4b5f-9cbc-c199a23f6023",
 				repository: REPOSITORY,
 				branch: "quest/m0/a",
 				quest: "quest/m0/a.md",
@@ -121,7 +119,7 @@ export const canonical = [
 			{
 				harness: "codex",
 				session: "s2",
-				parent: null,
+				parent: "s0",
 				repository: REPOSITORY,
 				branch: null,
 				quest: null,
@@ -157,7 +155,7 @@ export const canonical = [
 			},
 		],
 	},
-] satisfies Canonical<Body, Unsent>;
+] satisfies Canonical<Body>;
 
 const [records, unfound] = canonical;
 const [record] = records.records;
@@ -165,7 +163,7 @@ const breaking: Body = { ...records, records: [{ ...record, role: "breaking", ro
 /** The first records body with its wait naming nothing that ended it, as only a pull or merge-queue wait does. */
 const unended = { ...records, records: [{ ...record, waits: record.waits.map((w) => ({ ...w, until: null })) }] };
 
-export const payloads = bodies<Body, Unsent, Unemitted>(canonical, {
+export const payloads = bodies<Body, never, Unemitted>(canonical, {
 	"records.role": { ...ROLES, breaking: null },
 	"records.breakerVerdict": { clean: breaking, reproduced: breaking, outage: breaking },
 	"records.routing.arm": { A: null, B: null },
