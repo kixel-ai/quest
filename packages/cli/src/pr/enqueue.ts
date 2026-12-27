@@ -3,7 +3,7 @@
 
 import { branchQuest } from "@kixel-ai/quest-core/doc";
 import { type LandingReceipt, type PullRequest, Refusal } from "@kixel-ai/quest-core/forge";
-import { autoMergeOptOut, MANIFEST_FILE, manifestIncludes } from "@kixel-ai/quest-core/manifest";
+import { autoMergeOptOut, MANIFEST_FILE, manifestIncludes, orchestratorDecisions } from "@kixel-ai/quest-core/manifest";
 import { type ChangedFile, type EnqueueFacts, evaluatePr } from "@kixel-ai/quest-core/pr-policy";
 import {
 	GitHub,
@@ -93,18 +93,21 @@ async function enqueueFacts(
 		[MANIFEST_FILE, root],
 		...(await fileTexts(reader, pr, target, root === null ? [] : manifestIncludes(root))),
 	]);
+	const readManifest = (path: string) => {
+		const text = manifests.get(path) ?? null;
+		return text === null ? null : { kind: "file" as const, text };
+	};
+	const orchestrator = orchestratorDecisions(readManifest);
 	return {
 		...status,
 		title: string(pull.title),
 		body,
 		branch,
 		inBase,
-		optOut: autoMergeOptOut((path) => {
-			const text = manifests.get(path) ?? null;
-			return text === null ? null : { kind: "file", text };
-		}),
+		optOut: autoMergeOptOut(readManifest),
+		orchestratorDecisions: orchestrator,
 		tracked: branch.startsWith("quest/") && read.get(quest) != null,
-		routine: files === null ? null : await readRoutine(reader, pr, pull, files, prefix),
+		routine: files === null ? null : await readRoutine(reader, pr, pull, files, prefix, orchestrator),
 		files,
 		resolvesThreads: needs.rules.some(
 			(rule) => rule.type === "pull_request" && object(rule.parameters).required_review_thread_resolution === true,

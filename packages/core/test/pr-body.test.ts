@@ -7,6 +7,7 @@ import {
 	causedBy,
 	causedByItem,
 	decisions,
+	hasActionWait,
 	models,
 	type NewCaused,
 	patchPrBody,
@@ -115,6 +116,27 @@ test.each<[string, string, string, boolean]>([
 	["no items", "Prose about a.ts:1.", "- Maintainer: a.ts:1 stays", false],
 ])("settlesReview: %s", (_, review, decided, expected) => {
 	expect(settlesReview(`## Review\n\n${review}\n\n## Decisions\n\n${decided}\n`)).toBe(expected);
+});
+
+test("settlesReview accepts Orchestrator: entries only when orchestrator is enabled", () => {
+	const body = "## Review\n\n- `pick` `a.ts:1`: choose\n\n## Decisions\n\n- Orchestrator: `a.ts:1` stays\n";
+	expect(settlesReview(body)).toBe(false);
+	expect(settlesReview(body, { orchestrator: true })).toBe(true);
+	expect(decisions(body)).toEqual([{ index: 1, by: "orchestrator", text: "`a.ts:1` stays" }]);
+});
+
+test("hasActionWait flags checked-off and open Maintainer (action)/(PC) items but not decisions or outside waits", () => {
+	expect(hasActionWait("## Waiting\n\n- [x] Maintainer: pick one\n")).toBe(false);
+	expect(hasActionWait("## Waiting\n\n- [x] example/other: release\n")).toBe(false);
+	expect(hasActionWait("## Waiting\n\n- [x] Maintainer (action): configure DNS\n")).toBe(true);
+	expect(hasActionWait("## Waiting\n\n- [x] Maintainer (PC): sign notarization\n")).toBe(true);
+	expect(
+		hasActionWait(
+			"## Waiting\n\n- [x] Maintainer (action): rotate key?\n  - Now (Recommended) - rotate\n  - Later - defer\n",
+		),
+	).toBe(true);
+	expect(hasActionWait("## Waiting\n\n- Maintainer (action): deploy\n")).toBe(true);
+	expect(hasActionWait("Summary.")).toBe(false);
 });
 
 describe("## Caused by", () => {

@@ -27,6 +27,8 @@ const item = {
 export const prose = s.object({
 	...item,
 	kind: s.literal("prose"),
+	/** Set on a `Maintainer (action):` item read as prose for its malformed choice list, so it stays human-only. */
+	action: s.optional(s.literal(true)),
 	/** Set on a `Maintainer (PC):` item read as prose for its malformed choice list, so `--no-pc` still skips it. */
 	pc: s.optional(s.literal(true)),
 });
@@ -208,8 +210,13 @@ function read(entry: Pick<Entry, "line" | "parts">, draft: boolean): ReadWait {
 	const marked = markedLists(entry.parts, plain);
 	if (marked.length === 0) return { wait: fallback, problems: [] };
 	// A choice list under a qualified party is an unsettled question too, so it reads as prose, keeping a
-	// `(PC)` qualifier for `--no-pc` to drop.
-	if (!plain) return { wait: qualifier === "pc" ? { ...broken, pc: true } : broken, problems: misplaced(marked) };
+	// `(PC)` or `(action)` qualifier so `--no-pc` and orchestrator-decisions checks still treat it as human-only.
+	if (!plain)
+		return {
+			wait:
+				qualifier === "pc" ? { ...broken, pc: true } : qualifier === "action" ? { ...broken, action: true } : broken,
+			problems: misplaced(marked),
+		};
 	const [list, ...extra] = marked;
 	const { choices, problems } = choicesOf(list);
 	for (const other of extra)
@@ -280,6 +287,14 @@ export function standingWaits(docs: readonly Doc[] | TreeIndex, doc: Doc): Wait[
 /** Whether `wait` is the maintainer's to settle. */
 export function onMaintainer(wait: Wait): boolean {
 	return wait.party.toLowerCase() === MAINTAINER.toLowerCase();
+}
+
+/** Whether `wait` is a human-only physical step (`Maintainer (action):` or `Maintainer (PC):`), malformed choice lists included. */
+export function isPhysicalWait(wait: Wait): boolean {
+	return (
+		onMaintainer(wait) &&
+		(wait.kind === "action" || (wait.kind === "prose" && (wait.pc === true || wait.action === true)))
+	);
 }
 
 /** `wait` as one line: its party, qualifier, text, and a decision's choices. */

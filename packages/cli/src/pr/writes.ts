@@ -165,8 +165,9 @@ export class GitHubWrites {
 
 	/**
 	 * Mark a draft ready for review. A PR with a `## Waiting` section is labeled `quest:awaiting-pick`, so only a pick
-	 * lands it, and loses the section, which `cleared` reports. With `token`, as the session holding it, it keeps the
-	 * hold it returns. Without one, it refuses while any session holds the PR.
+	 * lands it (unless the base sets `[repo] decisions = "orchestrator"` and no wait is a physical `(action)`/`(PC)`
+	 * step), and loses the section, which `cleared` reports when a human pick is still required. With `token`, as the
+	 * session holding it, it keeps the hold it returns. Without one, it refuses while any session holds the PR.
 	 */
 	async ready(pull: PullRequest, token: string | null): Promise<{ hold: Hold | null; cleared: boolean }> {
 		const reader = await this.#readerFor(pull);

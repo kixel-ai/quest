@@ -64,6 +64,59 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 	}
 });
 
+fakes(
+	'quest review accept --orchestrator requires [repo] decisions = "orchestrator" on the base and blocks guarded/rules/contributor PRs',
+	async () => {
+		// Default repo (no quest.toml) refuses --orchestrator even if the PR head itself adds it.
+		const denied = setup();
+		write(denied.repo, "quest.toml", '[repo]\ndecisions = "orchestrator"\n');
+		git(denied.repo, "add", "quest.toml");
+		git(denied.repo, "commit", "-qm", "try to self-grant orchestrator");
+		onGitHub(denied.repo, [{ number: 11, body: "" }]);
+		try {
+			expect((await quest("--root", denied.repo, "review")).code).toBe(0);
+			const res = await quest("--root", denied.repo, "review", "accept", "--reason", "Ship.", "--orchestrator");
+			expect(res.code).toBe(3);
+			expect(res.stderr).toContain('[repo] decisions = "orchestrator"');
+		} finally {
+			unstubAllGlobals();
+		}
+
+		// Repo whose base sets [repo] decisions = "orchestrator" allows --orchestrator on ordinary writer PRs.
+		const ok = setup();
+		moveBase(ok.repo, (dir) => write(dir, "quest.toml", '[repo]\ndecisions = "orchestrator"\n'));
+		git(ok.repo, "merge", "-q", "--no-edit", "origin/main");
+		const writes = onGitHub(ok.repo, [{ number: 12, body: "" }]);
+		try {
+			expect((await quest("--root", ok.repo, "review")).code).toBe(0);
+			const res = await quest("--root", ok.repo, "review", "accept", "--reason", "Low risk.", "--orchestrator");
+			expect(res.code, res.stderr).toBe(0);
+			expect(res.stdout).toContain("for the orchestrator's reason");
+			expect(res.stdout).toContain("next done: the orchestrator accepted the findings left open on this head");
+			expect(writes.statuses.at(-1)?.state).toBe("success");
+		} finally {
+			unstubAllGlobals();
+		}
+
+		// Same base still refuses --orchestrator when the PR edits agent rules (AGENTS.md).
+		const rules = setup();
+		moveBase(rules.repo, (dir) => write(dir, "quest.toml", '[repo]\ndecisions = "orchestrator"\n'));
+		git(rules.repo, "merge", "-q", "--no-edit", "origin/main");
+		write(rules.repo, "AGENTS.md", "# rules\n");
+		git(rules.repo, "add", "AGENTS.md");
+		git(rules.repo, "commit", "-qm", "edit rules");
+		onGitHub(rules.repo, [{ number: 13, body: "" }]);
+		try {
+			expect((await quest("--root", rules.repo, "review")).code).toBe(0);
+			const res = await quest("--root", rules.repo, "review", "accept", "--reason", "Skip.", "--orchestrator");
+			expect(res.code).toBe(3);
+			expect(res.stderr).toContain("--orchestrator cannot accept findings on a PR that changes agent rules");
+		} finally {
+			unstubAllGlobals();
+		}
+	},
+);
+
 for (const scenario of ["instructions", "Waiting edit", "missing author", "contributor", "diff"] as const) {
 	fakes(`accept after merging the base with ${scenario} context`, async () => {
 		const s = setup();

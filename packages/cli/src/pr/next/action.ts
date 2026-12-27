@@ -15,6 +15,7 @@ export const ACTIONS = [
 	"merge_candidate",
 	"dispatch_iterate",
 	"dispatch_review",
+	"decide",
 	"ask_human",
 	"dispatch_start",
 	"wait",
@@ -26,7 +27,8 @@ export const JUDGE = {
 	untracked_feature:
 		"No base quest covers it: is it more than a clear bug, test, or docs fix, with no maintainer pick?",
 	plan_choices: "Was every kept quest and choice in it picked, as Merge picks requires?",
-	flagged_decisions: "Does a Maintainer: entry in ## Decisions settle each item in ## Review?",
+	flagged_decisions:
+		'Does a Maintainer: (or Orchestrator:, under [repo] decisions = "orchestrator") entry in ## Decisions settle each item in ## Review?',
 	queue_only_checks: "Do the workflow triggers show that each unreported required check runs only on queue candidates?",
 	landing_stopped: "Did a push or rerun since the queue dropped it fix why? If not, run /quest-iterate.",
 	manual_dequeue: "Did the maintainer take it out of the queue? If so, it needs their new pick.",
@@ -91,6 +93,12 @@ export const nextAction = s.union(
 	}),
 	// Its size is the work left on the PR, not its quest's.
 	s.object({ action: s.literal("dispatch_iterate"), ...common, ...routed }),
+	s.object({
+		action: s.literal("decide"),
+		...common,
+		/** The blocked quests a base quest's waits stall; null for a PR. */
+		gates: s.nullable(gate),
+	}),
 	s.object({
 		action: s.literal("ask_human"),
 		...common,

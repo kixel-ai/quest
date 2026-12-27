@@ -469,6 +469,26 @@ describe("ready", () => {
 		expect(pull.writes).toEqual(["markPullRequestReadyForReview", "add quest:awaiting-pick", "edit body"]);
 	});
 
+	test('under [repo] decisions = "orchestrator", dropping decision-only ## Waiting skips quest:awaiting-pick while physical actions still stamp it', async () => {
+		const decisionOnly = new FakePull();
+		decisionOnly.manifestText = '[repo]\ndecisions = "orchestrator"\n';
+		decisionOnly.draft = true;
+		decisionOnly.body = "Summary.\n\n## Waiting\n\n- [x] Maintainer: pick one.\n";
+		expect(await finish(PR, null, decisionOnly.deps(), clean)).toEqual({ hold: null, cleared: false });
+		expect(decisionOnly.draft).toBe(false);
+		expect(decisionOnly.body).toBe("Summary.");
+		expect(decisionOnly.labels).toEqual([]);
+		expect(decisionOnly.writes).toEqual(["markPullRequestReadyForReview", "edit body"]);
+
+		const physical = new FakePull();
+		physical.manifestText = '[repo]\ndecisions = "orchestrator"\n';
+		physical.draft = true;
+		physical.body = "Summary.\n\n## Waiting\n\n- [x] Maintainer (action): configure DNS.\n";
+		expect(await finish(PR, null, physical.deps(), clean)).toEqual({ hold: null, cleared: true });
+		expect(physical.labels).toEqual(["quest:awaiting-pick"]);
+		expect(physical.writes).toEqual(["markPullRequestReadyForReview", "add quest:awaiting-pick", "edit body"]);
+	});
+
 	test("refuses, writing nothing, while a maintainer item is open, and drops one another party had", async () => {
 		const pull = new FakePull();
 		pull.draft = true;

@@ -71,6 +71,22 @@ describe("merge --land of a head changing a protected path", () => {
 			expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
 		});
 
+		test('lands by --auto with an Orchestrator: entry only when the base sets [repo] decisions = "orchestrator"', async () => {
+			const settledByOrch = `${LISTED}\n## Decisions\n\n- Orchestrator: pick stays\n`;
+			const denied = flagged(settledByOrch);
+			expect(await refused(pick(denied, true))).toContain("flagged decisions");
+			expect(denied.writes).toEqual([]);
+
+			const allowed = flagged(settledByOrch);
+			allowed.manifestText = '[repo]\ndecisions = "orchestrator"\n';
+			await pick(allowed, true);
+			expect(allowed.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+
+			const unsettled = flagged(LISTED);
+			unsettled.manifestText = '[repo]\ndecisions = "orchestrator"\n';
+			expect(await refused(pick(unsettled, true))).toContain("`Maintainer:` or `Orchestrator:`");
+		});
+
 		test("lands by --auto once the maintainer settled them", async () => {
 			const pull = flagged(SETTLED);
 			await pick(pull, true);

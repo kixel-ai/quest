@@ -202,8 +202,10 @@ export type ReviewOptions = BaseOptions & {
 	 * are kept apart from those a recorded round resumes.
 	 */
 	own?: boolean;
-	/** The maintainer's reason for accepting the findings the last rounds of the head left open, running no reviewer. */
+	/** The reason for accepting the findings the last rounds of the head left open, running no reviewer. */
 	accept?: string;
+	/** Who accepted the open findings (`maintainer` by default, or `orchestrator` under `[repo] decisions = "orchestrator"`). */
+	acceptedBy?: "maintainer" | "orchestrator";
 };
 
 /** The highest level a PR was reviewed at, or null when none was recorded, and whether a second seat ever ran. */
@@ -335,8 +337,12 @@ export interface ReviewFields {
 	stallReason?: string;
 	/** The open PR the run was sized and seated for, if any, so its record goes on no other. */
 	pull?: PostedOn;
-	/** The maintainer's reason for accepting the open findings of `rounds`, from `quest review accept`. */
+	/** The reason for accepting the open findings of `rounds`, from `quest review accept`. */
 	accepted?: string;
+	/** Who accepted the open findings (`maintainer` or `orchestrator`); set whenever `accepted` is. */
+	acceptedBy?: "maintainer" | "orchestrator";
+	/** Whether the base's `quest.toml` sets `[repo] decisions = "orchestrator"`. */
+	orchestratorDecisions?: boolean;
 	/** The seat whose session keys the run in Kixel Quest, absent for the pick's. */
 	runSeat?: ExtraSeat;
 	/** Every decision the branch's rounds flagged, which no one has settled; absent when none. */

@@ -150,6 +150,10 @@ interface ManifestFmt {
 	environment: Record<string, string>;
 }
 
+/** Who decides open quest and PR choices: the maintainer (default), or the orchestrator on low-blast-radius repos. */
+export const DECISION_OWNERS = ["maintainer", "orchestrator"] as const;
+export type DecisionOwner = (typeof DECISION_OWNERS)[number];
+
 /** The manifest's `[repo]` table. */
 interface ManifestRepo {
 	/** The branch PRs merge into, whose `origin` tip a run diffs against by default; `main` unless set. */
@@ -182,6 +186,8 @@ interface ManifestRepo {
 	ci: boolean;
 	/** Whether a PR may land without a maintainer's pick; true unless set. The base's own manifest decides. */
 	autoMerge: boolean;
+	/** Who decides open quest and PR choices (`maintainer` by default, or `orchestrator`). The base's own manifest decides. */
+	decisions: DecisionOwner;
 	/** What a task that names no platform targets, less Windows for one that runs in Nix. */
 	platforms: Platform[];
 	/** The platform the portable gate runs on. */
@@ -307,6 +313,7 @@ const REPO_KEYS = [
 	"shell_env_cache",
 	"ci",
 	"auto_merge",
+	"decisions",
 	"os",
 	"arch",
 	"platforms",
@@ -598,6 +605,7 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 		shellEnvCache: true,
 		ci: true,
 		autoMerge: true,
+		decisions: "maintainer",
 		platforms: [...DEFAULT_PLATFORMS],
 		primary: "linux/aarch64",
 		include: [],
@@ -624,6 +632,11 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 	if (table.ci !== undefined) repo.ci = read.boolean("[repo] ci", table.ci) ?? repo.ci;
 	if (table.auto_merge !== undefined)
 		repo.autoMerge = read.boolean("[repo] auto_merge", table.auto_merge) ?? repo.autoMerge;
+	if (table.decisions !== undefined) {
+		const value = DECISION_OWNERS.find((each) => each === table.decisions);
+		if (value !== undefined) repo.decisions = value;
+		else read.problem("[repo] decisions", 'expected "maintainer" or "orchestrator"');
+	}
 	repo.toolchain = readToolchain(read, "[repo]", table, repo.toolchain);
 	if (table.include !== undefined) {
 		const validate = (path: string) =>
@@ -657,6 +670,16 @@ export function autoMergeOptOut(readFile: ReadFile): string | null {
 	const parsed = loadQuestManifest(readFile);
 	if (!parsed.ok) return `the base's ${MANIFEST_FILE} is invalid: ${parsed.problems.join("; ")}`;
 	return parsed.manifest.repo.autoMerge ? null : `the base's ${MANIFEST_FILE} sets [repo] auto_merge = false`;
+}
+
+/**
+ * Whether the base whose tree `readFile` reads delegates open quest and PR decisions to the orchestrator
+ * (`[repo] decisions = "orchestrator"`). A missing or invalid `quest.toml` fails closed to false.
+ */
+export function orchestratorDecisions(readFile: ReadFile): boolean {
+	if (readFile(MANIFEST_FILE) === null) return false;
+	const parsed = loadQuestManifest(readFile);
+	return parsed.ok && parsed.manifest.repo.decisions === "orchestrator";
 }
 
 /** Why a command cannot set the variable `name` in its environment, or null when it can. */

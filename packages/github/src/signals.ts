@@ -24,10 +24,10 @@ export interface Carried {
 }
 
 /**
- * The marker a comment's first line opens with to record a maintainer decision, after markup such as `**` but not in
- * a quote or code, which four leading spaces or a tab also start.
+ * The marker a comment's first line opens with to record a maintainer or orchestrator decision, after markup such as
+ * `**` but not in a quote or code, which four leading spaces or a tab also start.
  */
-const DECISION = /^ {0,3}(?![ \t])[^A-Za-z>`~\n]*Maintainer decision\b/i;
+const DECISION = /^ {0,3}(?![ \t])[^A-Za-z>`~\n]*(?:Maintainer|Orchestrator) decision\b/i;
 
 /** A body's first line of prose, past markup such as a bot's HTML comments and images, cut short. */
 const firstLine = (body: string) =>

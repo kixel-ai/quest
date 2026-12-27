@@ -57,6 +57,7 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 			},
 			resolvesThreads: state.resolvesThreads,
 			optOut: state.optOut,
+			orchestratorDecisions: state.orchestratorDecisions ?? false,
 			routine: state.routine,
 			tracked,
 			viewer: { login: facts.viewer, push: facts.push },
@@ -80,7 +81,7 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 				]
 			: [];
 	const blockers =
-		verdict.action === "ask_human" && armedNote !== null
+		(verdict.action === "ask_human" || verdict.action === "decide") && armedNote !== null
 			? verdict.blockers.map((item, index) =>
 					index === 0 ? { ...item, detail: item.detail === null ? armedNote : `${item.detail}; ${armedNote}` } : item,
 				)

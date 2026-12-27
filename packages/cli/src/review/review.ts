@@ -17,6 +17,8 @@
 import { dirname } from "node:path";
 import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
 import { drawExperiment, EXCLUDED, REVIEW_M_SINGLE_OPUS } from "@kixel-ai/quest-core/experiments";
+import { commitReader, orchestratorDecisions } from "@kixel-ai/quest-core/manifest";
+import { instructionReason } from "@kixel-ai/quest-core/paths";
 import type { Routing } from "@kixel-ai/quest-core/record";
 import type { FindingOutcome } from "@kixel-ai/quest-core/reviews";
 import { securityFinding } from "@kixel-ai/quest-github/review-trust";
@@ -41,7 +43,7 @@ import {
 import type { ReviewHarness } from "./harness";
 import { DIFF_FLAGS, emptyTree, present, rawDiff, requireAttrSource } from "./history";
 import { merged, recordedTurns, recounted, requireAnswers, turnOf } from "./hydrate";
-import { baseRules, questOf } from "./instructions";
+import { baseRules, changedPaths, questOf } from "./instructions";
 import { seating } from "./lineup";
 import { fill, higher, type ReviewModel, reviewLadder } from "./models";
 import { copyOf, dropped, findingRef, mergeOutcomes, remembered, same, settledOutcomes, tallied } from "./outcomes";
@@ -329,6 +331,7 @@ export async function runReviewEngine(
 	const sized = resize ? floorPlanned(root, resolved, change) : resolved;
 
 	const { files, rules, guarded, docsOnly } = baseRules(root, baseSha, mergeBase, head);
+	const orchestrator = orchestratorDecisions(commitReader((args) => git(root, args), baseSha));
 	const both = contributor !== null || guarded;
 	// Only identified PRs at a pilot level record a draw or a deliberate exclusion.
 	const drawn = (at: Size) => {
@@ -471,6 +474,21 @@ export async function runReviewEngine(
 	});
 	// Accepting runs no reviewer: it repeats each reviewer's last round of this diff, whose open findings it accepts.
 	if (options.accept !== undefined) {
+		const acceptedBy = options.acceptedBy ?? "maintainer";
+		if (acceptedBy === "orchestrator") {
+			if (!orchestrator)
+				throw new ReviewRefusal(
+					`--orchestrator acceptance requires [repo] decisions = "orchestrator" in ${baseRef}'s quest.toml`,
+				);
+			if (contributor !== null) throw new ReviewRefusal("--orchestrator cannot accept findings on a contributor PR");
+			const changed = changedPaths(root, mergeBase, head);
+			const blocked =
+				(guarded ? "protected paths or CODEOWNERS" : null) ??
+				(changed.some((path) => /(?:^|\/)quest\.toml$/.test(path)) ? "quest.toml" : null) ??
+				(instructionReason(changed) !== null ? "agent rules, skills, or context" : null);
+			if (blocked !== null)
+				throw new ReviewRefusal(`--orchestrator cannot accept findings on a PR that changes ${blocked}`);
+		}
 		// Only the last reviewed head can supply a moved acceptance. Never mix seats from different diffs, nor bring back
 		// the seat that head passed without.
 		// Two remotes may fetch from one repository, so the base is matched by its branch, not by this clone's name for it.
@@ -547,6 +565,8 @@ export async function runReviewEngine(
 		);
 		if (outstanding.length === 0)
 			throw new ReviewRefusal(`no finding is open on ${head}, so there is nothing to accept`);
+		if (acceptedBy === "orchestrator" && outstanding.some(({ finding }) => securityFinding(finding.title)))
+			throw new ReviewRefusal("--orchestrator cannot accept open Security pass findings");
 		// An accepted security failure stays out of the history later reviewers are told to skip, so a new review of
 		// the same head reports it again rather than attesting a clear pass.
 		const accepted = outstanding
@@ -577,6 +597,8 @@ export async function runReviewEngine(
 			sized: acceptSized,
 			...(pull && { pull }),
 			accepted: options.accept,
+			acceptedBy,
+			...(orchestrator && { orchestratorDecisions: true }),
 			...(decided.length > 0 && { decisions: decided }),
 			...attestedGates(last),
 			...(original && { moved: original }),
@@ -685,6 +707,7 @@ export async function runReviewEngine(
 			sized,
 			moved: replay,
 			...(pull && { pull }),
+			...(orchestrator && { orchestratorDecisions: true }),
 			...(decided.length > 0 && { decisions: decided }),
 			...(crossHostReplay && { askFirst: tripped }),
 			diffDigest,
@@ -782,6 +805,7 @@ export async function runReviewEngine(
 		...(decisions.length > 0 && { decisions }),
 		...attestedGates(rounds),
 		...(pull && { pull }),
+		...(orchestrator && { orchestratorDecisions: true }),
 		...(contributor && { body: contributor.body }),
 		outcomes: posting,
 		// Until a post carries them, the branch keeps the outcomes, for the next run to post.

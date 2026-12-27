@@ -12,7 +12,7 @@ export function registerNext(cli: Cli): void {
 		.summary("Sort every open PR, ready quest, and wait, or the PRs given, into ranked next actions")
 		.description(
 			"Sort the upstream's open PRs, ready quests, and waits into one action each: merge_candidate, " +
-				"dispatch_iterate, dispatch_review, ask_human, dispatch_start, or wait, in that order, PRs longest idle " +
+				"dispatch_iterate, dispatch_review, decide, ask_human, dispatch_start, or wait, in that order, PRs longest idle " +
 				"first. It reads live state and changes nothing.\n\n" +
 				"Given PRs of the upstream, it reads those alone, against the same quests, and lists only their actions, each " +
 				"with the PR's full quest pr status in --json. A PR no longer open gets none, as stderr says.\n\n" +

@@ -26,8 +26,15 @@ import {
 	latestHold,
 } from "@kixel-ai/quest-core/hold";
 import { issueReferences } from "@kixel-ai/quest-core/issues";
+import { MANIFEST_FILE, manifestIncludes, orchestratorDecisions } from "@kixel-ai/quest-core/manifest";
 import { instructionReason } from "@kixel-ai/quest-core/paths";
-import { afkUnsure, handedBack, openMaintainerWaits, withoutHandBack } from "@kixel-ai/quest-core/pr-body";
+import {
+	afkUnsure,
+	handedBack,
+	hasActionWait,
+	openMaintainerWaits,
+	withoutHandBack,
+} from "@kixel-ai/quest-core/pr-body";
 import {
 	evaluatePr,
 	type LandFacts,
@@ -48,7 +55,7 @@ import {
 	requirements,
 	string,
 } from "@kixel-ai/quest-github/client";
-import { fileChange, headFiles, headTreePaths } from "@kixel-ai/quest-github/files";
+import { fileChange, fileTexts, headFiles, headTreePaths } from "@kixel-ai/quest-github/files";
 import {
 	ago,
 	type LabelEvent,
@@ -372,8 +379,10 @@ export async function finish(
 				{ id: fresh.id },
 			);
 		if (!handedBack(fresh.body)) return;
+		const delegate = !hasActionWait(fresh.body) && (await baseOrchestratorDecisions(labels.reader, pr, fresh.base));
 		// A fork author who cannot label cannot land it either.
-		if (!fresh.awaitingPick && !fresh.forkAuthorWithoutLabels) await labels.add(fresh, AWAITING_PICK_LABEL);
+		if (!delegate && !fresh.awaitingPick && !fresh.forkAuthorWithoutLabels)
+			await labels.add(fresh, AWAITING_PICK_LABEL);
 		await patchBody(
 			labels.github,
 			pr,
@@ -383,7 +392,7 @@ export async function finish(
 			},
 			labels.reader,
 		);
-		cleared = true;
+		cleared = !delegate;
 	};
 	if (hold) await holding(hold, ready);
 	else await ready();
@@ -571,6 +580,8 @@ export async function land(
 						...(typeof file.previous_filename === "string" ? [file.previous_filename] : []),
 					]);
 		const agentRules = paths === null ? "it changes more files than GitHub lists" : instructionReason(paths);
+		const allowOrchestrator =
+			decisions === "pending" ? await baseOrchestratorDecisions(labels.reader, pr, snapshot.base) : false;
 		let routine: LandFacts["routine"] = null;
 		if (agentRules === null && decisions === "pending" && PARKING.test(snapshot.branch)) {
 			const pull = object(await (await labels.reader.request(`${repositoryPath(pr)}/pulls/${pr.number}`)).json());
@@ -578,9 +589,9 @@ export async function land(
 				path: string(file.filename),
 				change: fileChange(file.status),
 			}));
-			routine = await readRoutine(labels.reader, pr, pull, changes, prefix);
+			routine = await readRoutine(labels.reader, pr, pull, changes, prefix, allowOrchestrator);
 		}
-		permit(snapshot, { decisions, routine, agentRules });
+		permit(snapshot, { decisions, routine, agentRules, orchestratorDecisions: allowOrchestrator });
 	}
 	const findings = await request.check(head);
 	if (findings.length > 0)
@@ -714,6 +725,17 @@ export async function land(
 	}
 }
 
+/** Whether `ref` in `pr`'s base repository sets `[repo] decisions = "orchestrator"` in its `quest.toml`. */
+async function baseOrchestratorDecisions(reader: GitHubReader, pr: PullRequest, ref: string): Promise<boolean> {
+	const root = (await fileTexts(reader, pr, ref, [MANIFEST_FILE])).get(MANIFEST_FILE) ?? null;
+	if (root === null) return false;
+	const manifests = new Map([[MANIFEST_FILE, root], ...(await fileTexts(reader, pr, ref, manifestIncludes(root)))]);
+	return orchestratorDecisions((path) => {
+		const text = manifests.get(path) ?? null;
+		return text === null ? null : { kind: "file", text };
+	});
+}
+
 /** The current checks that failed on `sha`, required or not: landing it would spend a queue build on a known failure. */
 async function failedChecks(
 	github: GitHubReader,
@@ -790,7 +812,7 @@ function refusal(
 		case "decisions_pending":
 			return new Refusal(
 				facts.trusted
-					? `${url}'s review flagged decisions the maintainer has not settled: list each in \`## Review\` with /quest-review and record its answer as a \`Maintainer:\` entry in \`## Decisions\`, then land it again; a person may pick it as is with quest pr land, without --auto`
+					? `${url}'s review flagged decisions the ${facts.orchestratorDecisions ? "maintainer or orchestrator has" : "maintainer has"} not settled: list each in \`## Review\` with /quest-review and record its answer as a ${facts.orchestratorDecisions ? "`Maintainer:` or `Orchestrator:`" : "`Maintainer:`"} entry in \`## Decisions\`, then land it again; a person may pick it as is with quest pr land, without --auto`
 					: `${url}'s review flagged decisions, and its author cannot push, so nothing in its body settles them; a person picks it with quest pr land, without --auto`,
 			);
 		case "agent_rules":

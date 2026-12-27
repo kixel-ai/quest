@@ -38,6 +38,8 @@ export class FakePull {
 	body = "Summary.";
 	/** The claimed quest on the default branch. */
 	questText = "# [S] Example\n\n## Goal\n\nShip.\n";
+	/** The base branch's `quest.toml`, or null when the repository has none. */
+	manifestText: string | null = null;
 	/** The PR's author as GitHub's REST API shows it. */
 	author = { login: "maintainer", association: "OWNER" };
 	fork = false;
@@ -298,8 +300,17 @@ export class FakePull {
 						},
 					},
 				});
-			if (query.includes("query FileTexts("))
-				return json(200, { data: { repository: { f0: { text: this.questText, isTruncated: false } } } });
+			if (query.includes("query FileTexts(")) {
+				const vars = (body.variables ?? {}) as Record<string, string>;
+				const repository: Record<string, { text: string; isTruncated: false } | null> = {};
+				for (const [key, value] of Object.entries(vars)) {
+					if (!/^f\d+$/.test(key)) continue;
+					const path = value.slice(value.indexOf(":") + 1);
+					const text = path === "quest.toml" ? this.manifestText : this.questText;
+					repository[key] = text === null ? null : { text, isTruncated: false };
+				}
+				return json(200, { data: { repository } });
+			}
 			const result = this.graphql(query, body.variables as ObjectValue);
 			if (
 				(this.dropLabelReply && query.includes("LabelsFromLabelable")) ||

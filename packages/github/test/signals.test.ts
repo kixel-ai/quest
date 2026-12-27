@@ -214,6 +214,19 @@ group("signals", () => {
 		expect(signals(pull, WRITERS)).toEqual([]);
 	});
 
+	test("an Orchestrator decision comment holds the head like Maintainer decision", () => {
+		const orch = comment(person, "Orchestrator decision: change default to X.", "2026-11-10T17:12:00Z", "21");
+		const pull = activity({ comments: [orch] });
+		expect(signals(pull, WRITERS)).toEqual([
+			{
+				kind: "decision",
+				url: `${URL_}#issuecomment-21`,
+				author: "maintainer",
+				text: "Orchestrator decision: change default to X.",
+			},
+		]);
+	});
+
 	test("a named review counts only under a bot's or a writer's account", () => {
 		const pull = activity({
 			reviews: [
@@ -452,6 +465,20 @@ group("canPush and writersOf", () => {
 		// kixelated appeared with CONTRIBUTOR and NONE -> queried once; direct-owner had OWNER -> never queried.
 		expect(calls).toEqual(["rest:kixelated", "rest:reader"]);
 		expect(await tookOver(client, repo, 1)).toBe(true);
+	});
+
+	test("Orchestrator decision: takeover never authorizes contributor takeover", async () => {
+		const { client } = fakeGitHub({
+			pull: {
+				comments: [
+					{
+						...comment(person, "Orchestrator decision: takeover", "2026-11-10T17:10:00Z", "22"),
+						authorAssociation: "OWNER",
+					},
+				],
+			},
+		});
+		expect(await tookOver(client, repo, 1)).toBe(false);
 	});
 
 	test("a finding posted before its required check starts holds when the base's rules name its app", async () => {

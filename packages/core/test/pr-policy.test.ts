@@ -57,7 +57,7 @@ type Changes = Partial<Omit<TriageFacts, "files"> & Pick<LandFacts, "unreviewed"
 
 const triage = (given: Changes = {}, files = ["src/a.ts"]) =>
 	evaluatePr(
-		{ ...clean, stall: null, trivial: false, ...given, files, viewer: { login: "writer", push: true }, parking: null },
+		{ ...clean, stall: null, trivial: false, viewer: { login: "writer", push: true }, ...given, files, parking: null },
 		"triage",
 	);
 const enqueue = (given: Changes = {}, files = ["src/a.ts"], title = "feat: x") =>
@@ -415,4 +415,130 @@ test("a body that settles every cited item passes --auto, and any other settled 
 				seen.add(`${lands} ${settlesReview(body)}`);
 			}
 	expect([...seen].sort()).toEqual(["false false", "true false", "true true"]);
+});
+
+test('[repo] decisions = "orchestrator" routes decidable gates to decide while keeping security, physical, agent_rules, and releases human-only', () => {
+	const orch = { orchestratorDecisions: true };
+	const waitDecision = handBackWaits(
+		"## Waiting\n\n- Maintainer: pick one?\n  - A (Recommended) - fast\n  - B - slow\n",
+	);
+	const waitAction = handBackWaits("## Waiting\n\n- Maintainer (action): configure DNS\n");
+	const waitPc = handBackWaits("## Waiting\n\n- Maintainer (PC): sign notarization\n");
+
+	// Decidable gates route to `decide`
+	expect(triage({ ...orch, waits: waitDecision })).toMatchObject({
+		action: "decide",
+		blockers: [{ code: "maintainer_wait" }],
+	});
+	expect(triage({ ...orch, locked: true })).toMatchObject({ action: "decide", blockers: [{ code: "review_lock" }] });
+	expect(
+		triage({ ...orch, checks: { ...clean.checks, failing: [check(REVIEW_CONTEXT, false)] }, stall: "3 rounds" }),
+	).toMatchObject({ action: "decide", blockers: [{ code: "review_stall" }, { code: "open_findings" }] });
+	expect(triage({ ...orch, decisions: "pending", body: LISTED })).toMatchObject({
+		action: "decide",
+		blockers: [{ code: "decisions_pending" }],
+	});
+	expect(triage({ ...orch, branch: "quest-plan/x", body: "## Decisions\n\n- Agent: a\n" })).toMatchObject({
+		action: "decide",
+		blockers: [{ code: "unsettled_choices" }],
+	});
+
+	// `Orchestrator:` settles flagged decisions and plan choices ONLY when orchestratorDecisions is true
+	const orchSettled = "## Review\n\n- `pick` `a.ts:1`: choose\n\n## Decisions\n\n- Orchestrator: `a.ts:1` stays\n";
+	expect(triage({ ...orch, decisions: "pending", body: orchSettled })).toMatchObject({
+		action: "merge_candidate",
+		judge: ["trust_boundary"],
+	});
+	expect(land("auto_land", { ...orch, decisions: "pending", body: orchSettled }).action).toBe("land");
+	expect(enqueue({ ...orch, decisions: "pending", body: orchSettled }).action).toBe("land");
+	expect(triage({ decisions: "pending", body: orchSettled }).action).toBe("ask_human");
+	expect(codes(land("auto_land", { decisions: "pending", body: orchSettled }))).toEqual(["decisions_pending"]);
+	expect(triage({ branch: "quest-plan/x", body: "## Decisions\n\n- Orchestrator: a\n" }).action).toBe("ask_human");
+	expect(triage({ ...orch, branch: "quest-plan/x", body: "## Decisions\n\n- Orchestrator: a\n" }).action).toBe(
+		"merge_candidate",
+	);
+
+	// Semantic Ask first narrows to trust_boundary alone; breaking & destructive migrations pass cli_auto_enqueue
+	expect(triage({ ...orch, tracked: false }).judge).toEqual(["trust_boundary"]);
+	expect(
+		enqueue(
+			{
+				...orch,
+				reviewRecord: { state: "current", head: HEAD, localReview: true, askFirst: ["pivot", "irreversible"] },
+			},
+			["migrations/0001.sql"],
+			"feat!: drop legacy",
+		).action,
+	).toBe("land");
+	expect(
+		codes(
+			enqueue({
+				...orch,
+				reviewRecord: { state: "current", head: HEAD, localReview: true, askFirst: ["trust_boundary"] },
+			}),
+		),
+	).toEqual(["ask_first"]);
+
+	// Human-only gates ALWAYS stay ask_human / refused even when orchestratorDecisions is true
+	expect(triage({ ...orch, waits: waitAction })).toMatchObject({
+		action: "ask_human",
+		blockers: [{ code: "maintainer_wait" }],
+	});
+	expect(triage({ ...orch, waits: waitPc })).toMatchObject({
+		action: "ask_human",
+		blockers: [{ code: "maintainer_wait" }],
+	});
+	// A Maintainer (action) item with a malformed choice list still stays human-only.
+	const actionWithChoices = handBackWaits(
+		"## Waiting\n\n- Maintainer (action): rotate key?\n  - Now (Recommended) - rotate\n  - Later - defer\n",
+	);
+	expect(triage({ ...orch, waits: actionWithChoices })).toMatchObject({
+		action: "ask_human",
+		blockers: [{ code: "maintainer_wait" }],
+	});
+	// A fork author without push access never gets `decide` on upstream maintainer questions.
+	const ownFork = {
+		...orch,
+		author: { login: "stranger", access: "read" as const },
+		viewer: { login: "stranger", push: false },
+	};
+	expect(triage({ ...ownFork, waits: waitDecision }).action).toBe("ask_human");
+	expect(triage({ ...ownFork, locked: true }).action).toBe("ask_human");
+	expect(
+		triage({ ...ownFork, checks: { ...clean.checks, failing: [check(REVIEW_CONTEXT, false)] }, stall: "3 rounds" })
+			.action,
+	).toBe("ask_human");
+	expect(triage({ ...orch }, ["AGENTS.md"])).toMatchObject({
+		action: "ask_human",
+		blockers: [{ code: "agent_rules" }],
+	});
+	expect(codes(enqueue({ ...orch }, ["AGENTS.md"]))).toEqual(["agent_rules"]);
+	expect(codes(enqueue({ ...orch }, [".github/workflows/ci.yml"]))).toEqual(["protected_path"]);
+	expect(codes(enqueue({ ...orch }, ["quest.toml"]))).toEqual(["protected_path"]);
+	expect(triage({ ...orch, branch: "release-plz-2026-12-26" })).toMatchObject({
+		action: "ask_human",
+		blockers: [{ code: "release" }],
+	});
+	expect(triage({ ...orch, author: { login: "stranger", access: "read" }, securityPass: "clear" })).toMatchObject({
+		action: "ask_human",
+		blockers: [{ code: "contributor_pick" }],
+	});
+	expect(
+		triage({ ...orch, author: { login: "stranger", access: "read" }, securityPass: "clear", locked: true }),
+	).toMatchObject({ action: "ask_human", blockers: [{ code: "review_lock" }] });
+	expect(triage({ ...orch, reviewDecision: "changes_requested" })).toMatchObject({
+		action: "ask_human",
+		blockers: [{ code: "changes_requested" }],
+	});
+	expect(triage({ ...orch, optOut: "auto_merge = false" })).toMatchObject({
+		action: "ask_human",
+		blockers: [{ code: "auto_merge_off" }],
+	});
+	expect(triage({ ...orch, awaitingPick: true })).toMatchObject({
+		action: "ask_human",
+		blockers: [{ code: "awaiting_pick" }],
+	});
+	expect(
+		triage({ ...orch, landingStopped: { reason: "manual", actor: "alice", at: AT, answered: false } }),
+	).toMatchObject({ action: "ask_human", blockers: [{ code: "manual_dequeue" }] });
 });

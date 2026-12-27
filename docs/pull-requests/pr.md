@@ -44,14 +44,15 @@ unless the fork is private and that repository public. `--thread` takes the ID
 one to its `## Caused by`, creating a missing section. Each reads the body just
 before writing it, changes nothing else in it, prints the line, and adds a line
 already there only once. GitHub has no conditional body edit, so two edits in the
-same moment can still lose one. `--by` takes `maintainer`, `afk`,
-`afk-unsure`, `agent`, or `triage`.
+same moment can still lose one. `--by` takes `maintainer`, `orchestrator`,
+`afk`, `afk-unsure`, `agent`, or `triage`.
 
 `quest pr decide 12 --settle-afk --index 2` relabels the second
 `## Decisions` item from `AFK (unsure):` to `Maintainer:`, and `--text` replaces
 what it says. `--by` then defaults to `maintainer`, the only value it takes. Items count from 1, nested ones included, and settling one shifts
 no other; without `--index` it exits 3 and lists the unsettled ones. `--comment`
-also posts a maintainer's decision as a `Maintainer decision:` comment, which
+also posts a maintainer or orchestrator decision as a `Maintainer decision:` or
+`Orchestrator decision:` comment, which
 [holds the head](../merge-queue.md#signals-that-hold-a-head) until answered.
 
 `--found` takes `check`, `reviewer` (with `--reviewer <name>`), `queue`,

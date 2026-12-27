@@ -608,7 +608,7 @@ merge ends the pick. There are two kinds:
   hold nothing. A named reviewer posting under a person's account is never
   required this way. GitHub's own review decision and conversation-resolution
   rule still apply to every reviewer they count.
-- `decision`: a writer's comment that opens with `Maintainer decision`, not in
+- `decision`: a writer's comment that opens with `Maintainer decision` or `Orchestrator decision`, not in
   a quote or code block, posted after the head's commit, which therefore cannot apply it. A
   newer commit answers it, as does a writer's later comment that links it.
 

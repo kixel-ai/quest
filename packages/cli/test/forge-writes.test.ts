@@ -368,6 +368,10 @@ describe("quest pr decide and caused-by", () => {
 		const said = await run("", ["decide", "--by", "maintainer", "--text", "do z", "--comment"]);
 		expect(said.stdout).toBe(`- Maintainer: do z\n${URL_}#c\n`);
 		expect(said.comments).toEqual(["Maintainer decision: do z"]);
+		const orch = await run("", ["decide", "--by", "orchestrator", "--text", "ship w", "--comment"]);
+		expect(orch.stdout).toBe(`- Orchestrator: ship w\n${URL_}#c\n`);
+		expect(orch.body).toBe("## Decisions\n\n- Orchestrator: ship w\n");
+		expect(orch.comments).toEqual(["Orchestrator decision: ship w"]);
 	});
 
 	test("keeps an edit another session made between the read and the write", async () => {
@@ -426,6 +430,7 @@ describe("quest pr decide and caused-by", () => {
 		[["decide", "--text", "x"]],
 		[["decide", "--by", "agent", "--text", "a\nb"]],
 		[["decide", "--by", "afk", "--text", "x", "--comment"]],
+		[["decide", "--by", "orchestrator", "--settle-afk", "--index", "1"]],
 		[["decide", "--by", "agent", "--settle-afk", "--index", "1"]],
 		[["decide", "--by", "agent", "--text", "x", "--index", "1"]],
 		[["caused-by", "#1", "--found", "check", "--severity", "low", ...why]],

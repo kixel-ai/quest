@@ -93,14 +93,16 @@ test("base waits ask, wait, or start once every reference on the quest and its e
 		parse("quest/m0/epic/README.md", `# Epic\n\n## Goal\n\nAll.\n${wait("- moq-dev/moq: the API")}`),
 		parse("quest/m0/epic/child.md", `# [S] Child\n\n## Goal\n\nWork.\n${wait("- moq-dev/web: the port")}`),
 	];
-	const of = (cleared: string[], afk = false) =>
-		plan(facts({ docs, waiting: listed(docs, cleared), afk })).map((item) =>
+	const of = (cleared: string[], afk = false, orchestratorDecisions = false, push = true) =>
+		plan(facts({ docs, waiting: listed(docs, cleared), afk, orchestratorDecisions, push })).map((item) =>
 			[item.action, item.quest, item.action === "ask_human" ? item.afk : null].filter(Boolean).join(" "),
 		);
 	const waited = ["wait quest/m0/epic/child.md", "wait quest/m0/out.md", "wait quest/m0/epic/README.md"];
 	const asked = ["ask_human quest/m0/ask.md", "ask_human quest/m0/step.md"];
 	expect(of([])).toEqual([...asked, ...waited]);
 	expect(of([], true).slice(0, 2)).toEqual(["ask_human quest/m0/ask.md decide", "ask_human quest/m0/step.md hold"]);
+	expect(of([], false, true).slice(0, 2)).toEqual(["decide quest/m0/ask.md", "ask_human quest/m0/step.md"]);
+	expect(of([], false, true, false).slice(0, 2)).toEqual(asked);
 	// The epic still holds its child.
 	expect(of(["quest/m0/epic/child.md"])).toEqual([...asked, ...waited]);
 	expect(of(["quest/m0/epic/child.md", "quest/m0/epic/README.md", "quest/m0/out.md"])).toEqual([

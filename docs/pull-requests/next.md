@@ -22,17 +22,18 @@ other quests ahead of every other ask:
 | `merge_candidate` | Every gate a program can check passed: a counting local review, no failed or running required check, no conflict, signal, open wait, or unsettled `AFK (unsure)`, and an author who can push or a bot exempt from the security pass. |
 | `dispatch_iterate` | Work an agent can do: a conflict, failed check, open finding, stale outside wait, a hold whose session is proven ended, a draft with settled `## Waiting`, or a draft [to park](../pull-requests.md#park-a-blocked-draft) (`stale_blocked_draft`). |
 | `dispatch_review` | A review is missing, or a counted review follows settled `## Waiting`: a contributor's security pass, a review that counts for the head, or `cleared_wait` before `quest pr ready` drops the section. |
-| `ask_human` | Only the maintainer can settle it: their wait, a decision the review flagged, an online reviewer's lock, an unsettled `quest-plan/*` or `quest-import/*` choice, a contributor's PR, a release, a manual dequeue, a review that [stopped converging](../review.md#review-locally) (`review_stall`), a base that opts out of auto-merge (`auto_merge_off`), a PR labeled `quest:awaiting-pick` (`awaiting_pick`), or a PR changing agent rules, skills, or context (`agent_rules`) that passed every other gate. |
+| `decide` | Only when the base's `quest.toml` sets `[repo] decisions = "orchestrator"`: a wait (`Maintainer:` decision, not `(action)` or `(PC)`), flagged `## Review` decision, unsettled `quest-plan/*` or `quest-import/*` choice, online reviewer lock, or `review_stall` that the coordinator settles directly without prompting the user. |
+| `ask_human` | Only the maintainer can settle it: their wait, a decision the review flagged, an online reviewer's lock, an unsettled `quest-plan/*` or `quest-import/*` choice, a contributor's PR, a release, a manual dequeue, a review that [stopped converging](../review.md#review-locally) (`review_stall`), a base that opts out of auto-merge (`auto_merge_off`), a PR labeled `quest:awaiting-pick` (`awaiting_pick`), or a PR changing agent rules, skills, or context (`agent_rules`) that passed every other gate. Under `[repo] decisions = "orchestrator"`, only security (`contributor_pick`, `security_pass_failed`), physical steps (`Maintainer (action)`/`(PC)`), `agent_rules`, `release`, and explicit human stops (`manual_dequeue`, `changes_requested`, `auto_merge_off`, `awaiting_pick`, `afk_unsure`) stay here. |
 | `dispatch_start` | A ready quest nobody holds, with the `models` that run it. `cleared` means its outside waits all look stale, so it starts with `quest start --cleared`. |
 | `wait` | Someone or something else moves it: a queue, running checks, a held PR, or an outside party. |
 
 `reasons` says why, each a `code` and a `detail`. `judge` names each gate the
 command cannot decide, as a `gate` and a `question`: settle them all before
 acting. `flagged_decisions` is left out once every `## Review` item cites a
-`path:line` that its own `Maintainer:` entry in `## Decisions` names, and `untracked_feature`
+`path:line` that its own `Maintainer:` (or `Orchestrator:` under `[repo] decisions = "orchestrator"`) entry in `## Decisions` names, and `untracked_feature`
 for a PR that changes only `docs/` and the root `README.md`, but not agent
-instructions. A `merge_candidate` always carries `plan_override`, `pivot`,
-`trust_boundary`, and `irreversible`, so it is never an approval to merge.
+instructions (and for writer PRs when `[repo] decisions = "orchestrator"`). A `merge_candidate` carries `plan_override`, `pivot`,
+`trust_boundary`, and `irreversible` (or only `trust_boundary` under `[repo] decisions = "orchestrator"`), so it is never an approval to merge.
 `quest pr land` still runs its own checks, including `quest check` on the
 head, which `quest next` does not.
 
@@ -91,7 +92,7 @@ A PR no longer open gets no action, as stderr says, and one outside the upstream
 refused.
 
 `--json` prints an array of actions, whose fields `quest schema next` prints. `waits` holds the items as `quest waiting --check --json`
-prints them. `ask_human` adds `gates` (the quests a base wait stalls) and `afk`,
+prints them. `decide` adds `gates` (the quests a base wait stalls); `ask_human` adds `gates` and `afk`,
 null unless `--afk` marks it `decide` (`/quest-afk` takes the recommended option)
 or `hold` (it waits for `/quest-back`). `dispatch_start` adds `cleared`, `overlaps`
 (open PRs that change the quest's file), `localHostMismatch` (why the host running

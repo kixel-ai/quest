@@ -14,7 +14,7 @@ import {
 import { staleWaits } from "@kixel-ai/quest-core/pr-policy";
 import { ready } from "@kixel-ai/quest-core/ready";
 import { type CheckedWait, unblocked } from "@kixel-ai/quest-core/unblocked";
-import { onMaintainer, standingWaits } from "@kixel-ai/quest-core/waiting";
+import { isPhysicalWait, onMaintainer, standingWaits } from "@kixel-ai/quest-core/waiting";
 import { ADVICE, questWriters, WRITERS } from "../../review/models";
 import { iterateWriters } from "../writers";
 import { ACTIONS, JUDGE, type JudgeGate, type NextAction, reason } from "./action";
@@ -80,6 +80,7 @@ export function plan(facts: NextFacts): NextAction[] {
 				{ ...item, action, size: sized, arm, cohort, models: withRoutes(action, sized, { arm, cohort, models }) },
 			];
 		}
+		if (action === "decide") return [{ ...item, action, gates: null }];
 		if (action !== "ask_human") return [{ ...item, action }];
 		return [{ ...item, action, afk: facts.afk ? (decidable ? "decide" : "hold") : null, gates: null }];
 	});
@@ -139,6 +140,8 @@ export function plan(facts: NextFacts): NextAction[] {
 			const item = { ...common(path), waits };
 			if (maintainer.length === 0)
 				return { ...item, action: "wait", reasons: [reason("outside_wait")], judge: judging(["wait_cleared"]) };
+			if (facts.push && facts.orchestratorDecisions && !maintainer.some(isPhysicalWait))
+				return { ...item, action: "decide", reasons: [reason("maintainer_wait")], gates };
 			const decide = maintainer.every((wait) => wait.kind === "decision");
 			return {
 				...item,
@@ -149,7 +152,9 @@ export function plan(facts: NextFacts): NextAction[] {
 			};
 		});
 	const stalling = (item: NextAction) =>
-		item.action === "ask_human" && item.gates !== null && item.gates.alone + item.gates.jointly > 0;
+		(item.action === "ask_human" || item.action === "decide") &&
+		item.gates !== null &&
+		item.gates.alone + item.gates.jointly > 0;
 	const claimed = facts.claims
 		.filter(({ branch, url }) => url === null && byPath.has(branchQuest(branch)))
 		.map(({ branch }): NextAction => {

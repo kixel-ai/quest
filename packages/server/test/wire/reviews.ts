@@ -6,8 +6,10 @@ type Body = ReturnType<typeof parse>;
 // quest classifies no risk tier, so no run carries one.
 type Unsent = "risk";
 
-// The parser refuses a note above low severity. quest classifies no risk tier.
+// The parser refuses a note above low severity. quest classifies no risk tier, and does not emit orchestrator
+// acceptances until the server that accepts them is deployed.
 type Unemitted =
+	| "runs.acceptedBy=orchestrator"
 	| "runs.rounds.notes.severity=medium"
 	| "runs.rounds.notes.severity=high"
 	| `runs.risk.tier=${string}`

@@ -33,7 +33,7 @@ GitHub lands it. A coordinator's pick is refused while the PR has a
 `## Waiting` section or `quest:awaiting-pick`, while it changes agent
 instructions, skills, or context (or more files than GitHub lists), and while the review that
 counts flagged decisions (`decisions pending`) that `## Review` does not list
-or no `Maintainer:` entry in `## Decisions` settles, and always when the PR's
+or no `Maintainer:` (or `Orchestrator:` when the base's `quest.toml` sets `[repo] decisions = "orchestrator"`) entry in `## Decisions` settles, and always when the PR's
 author cannot push; a user pick still lands it. A PR that only parks a quest
 (`quest-park/*`) skips this. One `Maintainer:` entry is enough here; `quest next`
 still asks `flagged_decisions` until an entry names each item's `path:line`. With ingest configured, successful picks queue for
@@ -51,7 +51,7 @@ without an allowed finder. Landing repeats the checks.
 It refuses while an item under `## Waiting` still asks something of the
 maintainer: a `Maintainer:` item, or one naming no party, not checked off as
 `- [x]`. A PR with a settled `## Waiting` section is first marked ready, then labeled
-`quest:awaiting-pick`, and only then loses the section. Rerun it after a failure
+`quest:awaiting-pick` (skipped when the base's `quest.toml` sets `[repo] decisions = "orchestrator"` and no dropped item is a `Maintainer (action):` or `Maintainer (PC):` step), and only then loses the section. Rerun it after a failure
 at any step: the section or the label is still there, so the rerun does not land
 the PR either. The label is no hold, and pushes keep it. `quest pr land` removes it
 when a person picks the PR, or they remove it on GitHub; `quest pr land --auto`
@@ -92,9 +92,11 @@ the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
 - It is one of three kinds:
   - a `quest/*` branch whose quest the base has;
   - a `quest-plan/*` or `quest-import/*` branch that only adds quests, each
-    sized one either named by its path in a `Maintainer:` or `Triage:` entry of
+    sized one either named by its path in a `Maintainer:`, `Triage:`, or (when
+    the base sets `[repo] decisions = "orchestrator"`) `Orchestrator:` entry of
     the PR's `## Decisions`, or carrying a `Maintainer:` decision in its own
-    `## Waiting`, and whose `## Decisions` has no `Agent:` or `AFK:` entry;
+    `## Waiting`, and whose `## Decisions` has no `Agent:` or `AFK:` entry (or
+    `Orchestrator:` entry on a maintainer-decides base);
   - a `quest-park/*` branch that changes one quest, only to add `## Waiting` or
     `## Scheduled` and name its `parked/<path>` ref (a `Parked:` line must pin the
     draft's head), keeping every `Maintainer:`
@@ -108,17 +110,23 @@ the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
   landing waits for no other. A base that requires none also needs one reported,
   except for a `quest-park/*` PR.
 - A `quest review` of this exact head passed, attesting that no
-  [`Ask first` gate](../review.md) was tripped, with no decision flagged there or
-  listed in the PR's `## Review`. A `quest-park/*` PR skips only this.
-- Nothing is open on it: no `## Waiting` (even one this call just dropped), `quest:awaiting-pick`, `AFK (unsure)`, review lock, requested
-  change, signal, or review thread the base requires resolved.
+  [`Ask first` gate](../review.md) was tripped (under
+  `[repo] decisions = "orchestrator"`, only `trust_boundary` gates block here),
+  with no decision flagged there or listed in the PR's `## Review` unless
+  settled by `Maintainer:` or `Orchestrator:` entries naming each `path:line` on
+  an orchestrator-decides base. A `quest-park/*` PR skips only this.
+- Nothing is open on it: no `## Waiting` (even one this call just dropped,
+  unless the base sets `[repo] decisions = "orchestrator"` and no dropped wait
+  was `Maintainer (action)` or `(PC)`), `quest:awaiting-pick`, `AFK (unsure)`,
+  review lock, requested change, signal, or review thread the base requires
+  resolved.
 - It changes no `.github/workflows/`, `.github/actions/`, `CODEOWNERS`,
   `quest.toml`, or agent instructions, skills, or context (`AGENTS.md`,
   `CLAUDE.md`, `GEMINI.md`, `REVIEW.md`, `SKILL.md`, `AGENTS.override.md`,
   `.claude/settings*.json`, `.claude/`, `.agents/`, `.codex/`, and `.gemini/`
   rule/skill directories, or `packages/cli/assets/{CONTEXT.md,context/,skills/}`),
-  its title marks no breaking change (`feat!:`), and no migration
-  drops a table or column or truncates one.
+  and (unless `[repo] decisions = "orchestrator"`) its title marks no breaking
+  change (`feat!:`), and no migration drops a table or column or truncates one.
 - Its merge method is not in doubt: the base has a merge queue or `quest land`,
   or the repository allows a single method.
 

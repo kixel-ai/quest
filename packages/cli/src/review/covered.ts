@@ -1,5 +1,6 @@
 // `quest review --if-needed`: whether an earlier review already covers the head.
 import type { Status } from "@kixel-ai/quest-core/forge";
+import { commitReader, orchestratorDecisions } from "@kixel-ai/quest-core/manifest";
 import { settlesReview } from "@kixel-ai/quest-core/pr-body";
 import { REVIEW_CONTEXT } from "@kixel-ai/quest-github/review-trust";
 import type { GitContext } from "../pr/github";
@@ -42,7 +43,8 @@ export async function covered(
 		!(writer || securityPassExempt || securityPass === "clear")
 	)
 		return null;
-	if (status.decisions !== "clear" && !(writer && settlesReview(await bodyOf(pull)))) return null;
+	const orchestrator = orchestratorDecisions(commitReader((args) => git(top, args), sha));
+	if (status.decisions !== "clear" && !(writer && settlesReview(await bodyOf(pull), { orchestrator }))) return null;
 	if (record.state === "current" || record.state === "diff-identical")
 		return `the review of ${record.head} counts on this head`;
 	return record.state === "stale" &&

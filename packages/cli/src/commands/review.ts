@@ -112,36 +112,51 @@ export function registerReview(cli: Cli): void {
 	};
 	command
 		.command("accept")
-		.summary("Accept the head's open findings for the maintainer's reason, running no reviewer")
+		.summary("Accept the head's open findings for a maintainer or orchestrator reason, running no reviewer")
 		.description(
 			"Accept the findings the last round of the checked-out branch, or of the open GitHub PR named, left open, and set " +
-				"the head's quest review commit status to success. Only the user's own pick to accept them allows it, which " +
-				"--user-asked attests; a pick to merge is none.\n\n" +
+				"the head's quest review commit status to success. Pass --user-asked to attest the user's explicit pick (a pick to " +
+				'merge is none), or --orchestrator when the base\'s quest.toml sets [repo] decisions = "orchestrator" (never on ' +
+				"contributor PRs or PRs changing protected paths, quest.toml, or agent rules).\n\n" +
 				`Exits ${RECORDED}, 2 for invalid arguments, and 3 when refused, as when no counting round reviewed this diff ` +
 				"or none of its findings is open.\n\n" +
 				`${DOCS}/review.md`,
 		)
 		.argument("[pr]", "GitHub PR URL or number (default: this branch's)")
-		.requiredOption("--reason <text>", "The maintainer's reason", nonEmpty)
-		.option("--user-asked", "Attest that the user picked accepting these findings")
+		.requiredOption("--reason <text>", "The reason for accepting the open findings", nonEmpty)
+		.addOption(
+			new Option("--user-asked", "Attest that the user picked accepting these findings").conflicts("orchestrator"),
+		)
+		.addOption(
+			new Option(
+				"--orchestrator",
+				'Accept findings as the orchestrator (requires [repo] decisions = "orchestrator" in the base\'s quest.toml)',
+			).conflicts("userAsked"),
+		)
 		.addOption(
 			new JsonOption(
 				async () => (await import("./review-run")).reviewOutput,
 				"Print one JSON object, whose fields `quest schema review accept` prints",
 			),
 		)
-		.action(async (pr: string | undefined, options: { reason: string; userAsked?: boolean; json?: boolean }) => {
-			const { runReview, interruptible } = await import("./review-run");
+		.action(
+			async (
+				pr: string | undefined,
+				options: { reason: string; userAsked?: boolean; orchestrator?: boolean; json?: boolean },
+			) => {
+				const { runReview, interruptible } = await import("./review-run");
 
-			alone("accept");
-			const accept = options.reason.replace(/\s+/g, " ").trim();
-			if (accept === "") throw new UsageError("--reason needs the maintainer's reason");
-			if (!options.userAsked)
-				throw new UsageError(
-					"accepting findings needs the user's explicit pick; pass --user-asked only if they asked for it in their own words",
-				);
-			interruptible(cli, (signal) => runReview(cli, { pr, accept, json: options.json }, signal));
-		});
+				alone("accept");
+				const accept = options.reason.replace(/\s+/g, " ").trim();
+				if (accept === "") throw new UsageError("--reason needs a reason");
+				if (!options.userAsked && !options.orchestrator)
+					throw new UsageError(
+						'accepting findings needs the user\'s explicit pick; pass --user-asked only if they asked for it in their own words (or --orchestrator under [repo] decisions = "orchestrator")',
+					);
+				const acceptedBy = options.orchestrator ? "orchestrator" : "maintainer";
+				interruptible(cli, (signal) => runReview(cli, { pr, accept, acceptedBy, json: options.json }, signal));
+			},
+		);
 	command
 		.command("range")
 		.summary("Have one reviewer audit a commit range, recording nothing on GitHub")

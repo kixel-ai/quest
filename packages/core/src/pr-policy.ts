@@ -10,7 +10,7 @@ import { IDLE_REASONS, type IdleReason, reviewerOutage } from "./idle";
 import { changesCodeowners, instructionHits, instructionReason, protectedHits, protectedReason } from "./paths";
 import { type Decider, decisions, handedBack, sectionText, settlesReview } from "./pr-body";
 import type { CheckedWait } from "./unblocked";
-import { onMaintainer, type Wait } from "./waiting";
+import { isPhysicalWait, onMaintainer, type Wait } from "./waiting";
 
 /** The commit status `quest review` sets on a PR's head. */
 export const REVIEW_CONTEXT = "quest review";
@@ -169,6 +169,8 @@ export interface LandFacts extends IdleFacts {
 	routine?: "plan" | "park" | null;
 	/** Why changing agent instructions, skills, or context needs a person's pick, or null. */
 	agentRules?: string | null;
+	/** Whether the base's `quest.toml` sets `[repo] decisions = "orchestrator"`. */
+	orchestratorDecisions?: boolean;
 }
 
 /** Everything any mode decides from. */
@@ -230,7 +232,7 @@ export interface EnqueueFacts extends Omit<PrFacts, "checks" | "waits" | "picked
 }
 
 /** What a coordinator does with a PR. */
-type TriageAction = "merge_candidate" | "dispatch_iterate" | "dispatch_review" | "ask_human" | "wait";
+type TriageAction = "merge_candidate" | "dispatch_iterate" | "dispatch_review" | "decide" | "ask_human" | "wait";
 
 /** What {@link evaluatePr} decides. */
 interface PrVerdict<Action, Code extends PrBlockerCode = PrBlockerCode> {
@@ -285,11 +287,15 @@ const GAP = String.raw`(?:\s|/\*[\s\S]*?\*/|--[^\n]*\n)+`;
 const DESTRUCTIVE = new RegExp(String.raw`\bDROP${GAP}(?:TABLE|COLUMN)\b|\bTRUNCATE\b`, "i");
 
 /**
- * The `## Decisions` labels that leave a choice on a `quest-plan/*` or `quest-import/*` PR unpicked, so it asks. Whether
- * an unflagged `Triage:` pick counts as settled is the maintainer's open question; it does today, and adding `triage`
- * here makes those PRs ask.
+ * The `## Decisions` labels that leave a choice on a `quest-plan/*` or `quest-import/*` PR unpicked. On a
+ * maintainer-decides repo, `Orchestrator:` also stays unpicked; when `[repo] decisions = "orchestrator"`, it settles.
  */
-const UNPICKED: Decider[] = ["agent", "afk", "afk-unsure"];
+const unpicked = (orchestrator = false): readonly Decider[] =>
+	orchestrator ? ["agent", "afk", "afk-unsure"] : ["orchestrator", "agent", "afk", "afk-unsure"];
+
+/** Who may settle flagged review decisions and plan choices. */
+const settlers = (orchestrator = false): readonly Decider[] =>
+	orchestrator ? ["maintainer", "orchestrator"] : ["maintainer"];
 
 /** Whether `body`'s `## Decisions` has an item by one of `deciders`. */
 const decided = (body: string, deciders: readonly Decider[]): boolean =>
@@ -302,11 +308,12 @@ const decided = (body: string, deciders: readonly Decider[]): boolean =>
 const listsReview = (body: string): boolean => (sectionText(body, "Review") ?? "").trim() !== "";
 
 /**
- * Whether `body` lists what a review flagged and records a maintainer decision, without which nothing lands unattended.
+ * Whether `body` lists what a review flagged and records a settling decision, without which nothing lands unattended.
  * {@link settlesReview} asks more, that an entry name each item's place, and so always implies this: a body that passes
  * only this one is a candidate whose coordinator must still judge `flagged_decisions`.
  */
-const settled = (body: string): boolean => listsReview(body) && decided(body, ["maintainer"]);
+const settled = (body: string, orchestrator = false): boolean =>
+	listsReview(body) && decided(body, settlers(orchestrator));
 
 const blocker = <Code extends PrBlockerCode>(code: Code, detail: string | null = null): PrBlocker<Code> => ({
 	code,
@@ -380,8 +387,8 @@ const LAND_GATES = {
 	unreviewed: ({ unreviewed = null }) => (unreviewed !== null ? blocker("unreviewed", unreviewed) : null),
 	security_pass: ({ uncleared = null }) => (uncleared !== null ? blocker("security_pass", uncleared) : null),
 	// A contributor could write the entry that settles it themselves.
-	decisions_pending: ({ decisions, body = "", trusted = false, routine }) =>
-		decisions === "pending" && !(trusted && (routine === "park" || settled(body)))
+	decisions_pending: ({ decisions, body = "", trusted = false, routine, orchestratorDecisions = false }) =>
+		decisions === "pending" && !(trusted && (routine === "park" || settled(body, orchestratorDecisions)))
 			? blocker("decisions_pending")
 			: null,
 	agent_rules: ({ agentRules = null }) => (agentRules === null ? null : blocker("agent_rules", agentRules)),
@@ -445,7 +452,10 @@ export function evaluatePr(
 		const verdict = triage(facts as TriageFacts);
 		const { autoMerge } = facts as TriageFacts;
 		// GitHub keeps auto-merge through a push, so the fix could land on a pick made for an older head.
-		if (autoMerge?.head === null && (verdict.action === "dispatch_iterate" || verdict.action === "ask_human")) {
+		if (
+			autoMerge?.head === null &&
+			(verdict.action === "dispatch_iterate" || verdict.action === "decide" || verdict.action === "ask_human")
+		) {
 			const detail = `on since ${autoMerge.enabledAt} for a head GitHub has not named; disable it before pushing`;
 			verdict.blockers = [...verdict.blockers, blocker("auto_merge_unverified", detail)];
 		}
@@ -476,14 +486,13 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 	const migrations = (files ?? []).filter(({ path }) => MIGRATION.test(path));
 	const unread = migrations.find(({ added }) => added === null);
 	const destroys = migrations.find(({ added }) => added !== null && DESTRUCTIVE.test(added));
+	const orchestrator = facts.orchestratorDecisions === true;
 	const unattested = (): PrBlocker | false => {
 		if (record?.state !== "current" || !record.localReview)
 			return blocker("missing_review", "no passing quest review is on its exact head");
 		if (record.askFirst === null) return blocker("ask_first", "its review attests nothing about the Ask first gates");
-		return (
-			record.askFirst.length > 0 &&
-			blocker("ask_first", `its review tripped Ask first gates: ${record.askFirst.join(", ")}`)
-		);
+		const tripped = orchestrator ? record.askFirst.filter((gate) => gate === "trust_boundary") : record.askFirst;
+		return tripped.length > 0 && blocker("ask_first", `its review tripped Ask first gates: ${tripped.join(", ")}`);
 	};
 	const gates: (PrBlocker | false)[] = [
 		facts.optOut !== null && blocker("auto_merge_off", facts.optOut),
@@ -520,12 +529,16 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 		!parks && unattested(),
 		!parks &&
 			(facts.decisions !== "clear" || listsReview(body)) &&
+			!(orchestrator && settlesReview(body, { orchestrator: true })) &&
 			blocker("decisions_pending", "its reviews flagged decisions"),
 		facts.locked === true && blocker("review_lock", "an online reviewer's checkpoint locks it"),
 		LAND_GATES.maintainer_wait(facts) ?? false,
 		routine === "plan" &&
-			decided(body, UNPICKED) &&
-			blocker("unsettled_choices", "its ## Decisions records choices the maintainer did not pick"),
+			decided(body, unpicked(orchestrator)) &&
+			blocker(
+				"unsettled_choices",
+				`its ## Decisions records choices the ${orchestrator ? "maintainer or orchestrator" : "maintainer"} did not pick`,
+			),
 		facts.afkUnsure !== 0 && blocker("afk_unsure", "it has unsettled AFK (unsure) decisions"),
 		facts.signals.length > 0 && blocker("signal", `it is held by ${facts.signals.map(({ url }) => url).join(", ")}`),
 		facts.reviewDecision === "changes_requested" && blocker("changes_requested", "a reviewer requested changes"),
@@ -533,12 +546,16 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 			facts.threads.length > 0 &&
 			blocker("unresolved_threads", "it has unresolved review threads"),
 		caused ?? false,
-		BREAKING.test(facts.title) && blocker("breaking", "its title marks a breaking change"),
+		!orchestrator && BREAKING.test(facts.title) && blocker("breaking", "its title marks a breaking change"),
 		files === null && blocker("unlisted_files", "it changes more files than GitHub lists"),
 		rules !== null && blocker("agent_rules", rules),
 		guarded !== undefined && blocker("protected_path", guarded),
-		unread !== undefined && blocker("destructive_migration", `GitHub sends no diff of the migration ${unread.path}`),
-		destroys !== undefined && blocker("destructive_migration", `${destroys.path} drops or truncates stored data`),
+		!orchestrator &&
+			unread !== undefined &&
+			blocker("destructive_migration", `GitHub sends no diff of the migration ${unread.path}`),
+		!orchestrator &&
+			destroys !== undefined &&
+			blocker("destructive_migration", `${destroys.path} drops or truncates stored data`),
 	];
 	return gates.filter((gate) => gate !== false);
 }
@@ -580,7 +597,12 @@ function triage(facts: TriageFacts): Triage {
 	const unread = counted ? null : (facts.reviewUnread ?? null);
 	const documents =
 		facts.files.length > 0 && facts.files.every((path) => DOCUMENT.test(path) && instructionHits([path]).length === 0);
-	const untracked: PrJudgeGate[] = facts.tracked || documents || facts.securityPassExempt ? [] : ["untracked_feature"];
+	const writer = author?.access === "write";
+	const own = !viewer.push && author?.login.toLowerCase() === viewer.login.toLowerCase();
+	// Only writers (and security-pass-exempt bots) can act on orchestrator decisions; a fork author without push access cannot.
+	const orchestrator = facts.orchestratorDecisions === true && (writer || facts.securityPassExempt);
+	const untracked: PrJudgeGate[] =
+		facts.tracked || documents || facts.securityPassExempt || (writer && orchestrator) ? [] : ["untracked_feature"];
 	const review = (found: PrBlocker<TriageCode>): Triage => ({
 		action: "dispatch_review",
 		blockers: [found],
@@ -591,10 +613,9 @@ function triage(facts: TriageFacts): Triage {
 		blockers,
 		judge: untracked,
 	});
+	const decide = (...blockers: PrBlocker<TriageCode>[]): Triage => ({ action: "decide", blockers });
 	const ask = (...blockers: PrBlocker<TriageCode>[]): Triage => ({ action: "ask_human", blockers });
 
-	const writer = author?.access === "write";
-	const own = !viewer.push && author?.login.toLowerCase() === viewer.login.toLowerCase();
 	if (!viewer.push && !own) return { action: "wait", blockers: [blocker("no_write_access")] };
 	if (!writer && !own && !facts.securityPassExempt) {
 		// Nothing in an untrusted body counts, and only a read-only review may touch the head until a writer takes it over.
@@ -611,9 +632,16 @@ function triage(facts: TriageFacts): Triage {
 	const routine = writer ? facts.routine : null;
 	const parks = routine === "park";
 	// `/quest-afk` settles an online reviewer's lock once, recorded as `AFK (unsure)`; a second is the user's.
-	if (facts.locked) return { ...ask(blocker("review_lock"), ...faults), decidable: afkUnsure === 0, waits };
-	// Ahead of its waits, since `/quest-afk` may decide those.
-	if (findings && facts.stall !== null) return { ...ask(blocker("review_stall", facts.stall), ...faults), waits };
+	// On an orchestrator-decides repo, the orchestrator settles locks directly.
+	if (facts.locked)
+		return orchestrator
+			? { ...decide(blocker("review_lock"), ...faults), waits }
+			: { ...ask(blocker("review_lock"), ...faults), decidable: afkUnsure === 0, waits };
+	// Ahead of its waits, since `/quest-afk` or an orchestrator may decide those.
+	if (findings && facts.stall !== null)
+		return orchestrator
+			? { ...decide(blocker("review_stall", facts.stall), ...faults), waits }
+			: { ...ask(blocker("review_stall", facts.stall), ...faults), waits };
 	if (held(facts)) return { ...iterate(blocker("abandoned_hold"), ...faults), waits };
 
 	if (waits.length > 0) {
@@ -624,12 +652,15 @@ function triage(facts: TriageFacts): Triage {
 			return { action, blockers: [blocker(code, detail), ...faults], waits };
 		}
 		const maintainer = others.filter(onMaintainer);
-		if (maintainer.length > 0)
+		if (maintainer.length > 0) {
+			if (orchestrator && !maintainer.some(isPhysicalWait))
+				return { ...decide(blocker("maintainer_wait"), ...faults), waits };
 			return {
 				...ask(blocker("maintainer_wait"), ...faults),
 				decidable: maintainer.every((wait) => wait.kind === "decision"),
 				waits,
 			};
+		}
 		if (others.length === 0)
 			return { action: "wait", blockers: [blocker("reviewer_outage"), ...faults], judge: ["wait_cleared"], waits };
 		return staleWaits(others)
@@ -672,12 +703,14 @@ function triage(facts: TriageFacts): Triage {
 	if (unsure !== null) return ask(unsure);
 	const listed = writer && listsReview(body);
 	const flagged = (facts.decisions !== "clear" && !parks) || listed;
-	if (planning && ((flagged && !decided(body, ["maintainer"])) || decided(body, UNPICKED)))
-		return ask(blocker("unsettled_choices"));
-	if (flagged && !(writer && settled(body)))
+	if (planning && ((flagged && !decided(body, settlers(orchestrator))) || decided(body, unpicked(orchestrator))))
+		return orchestrator ? decide(blocker("unsettled_choices")) : ask(blocker("unsettled_choices"));
+	if (flagged && !(writer && settled(body, orchestrator)))
 		return writer && !listed
 			? review(blocker("decisions_pending", "## Review names none"))
-			: ask(blocker("decisions_pending"));
+			: writer && orchestrator
+				? decide(blocker("decisions_pending"))
+				: ask(blocker("decisions_pending"));
 	const caused = LAND_GATES.caused_by(facts);
 	if (caused !== null) return iterate(caused);
 	if (RELEASE_BRANCH.test(facts.branch)) return ask(blocker("release"));
@@ -715,13 +748,12 @@ function triage(facts: TriageFacts): Triage {
 		action: picks.length > 0 ? "ask_human" : "merge_candidate",
 		blockers: [...picks, ...unanswered.map((code) => blocker(code, detail))],
 		judge: [
-			"plan_override",
-			"pivot",
-			"trust_boundary",
-			"irreversible",
+			...(orchestrator
+				? (["trust_boundary"] as const)
+				: (["plan_override", "pivot", "trust_boundary", "irreversible"] as const)),
 			...untracked,
-			...(planning && routine !== "plan" ? (["plan_choices"] as const) : []),
-			...(flagged && !settlesReview(body) ? (["flagged_decisions"] as const) : []),
+			...(planning && routine !== "plan" && !orchestrator ? (["plan_choices"] as const) : []),
+			...(flagged && !settlesReview(body, { orchestrator }) ? (["flagged_decisions"] as const) : []),
 			...(expected.some(({ runs }) => runs === "unknown") ? (["queue_only_checks"] as const) : []),
 			...unanswered,
 		],

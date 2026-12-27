@@ -44,7 +44,7 @@ export function reviews(
 		upload.runs.length === 2
 			? upload.runs.find((r) => "carried" in r && r.outcome === "findings accepted" && r.status)
 			: undefined;
-	const accepted = new Map<string, { findings: number; by: "maintainer" | "advisor" }>();
+	const accepted = new Map<string, { findings: number; by: "maintainer" | "advisor" | "orchestrator" }>();
 	const roundKey = ({
 		repository,
 		number,

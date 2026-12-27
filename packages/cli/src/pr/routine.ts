@@ -60,7 +60,11 @@ interface RoutineSource {
 }
 
 /** Which kind of PR that needs no pick `pull` is, or null when it is neither. */
-export async function routine(pull: RoutinePull, source: RoutineSource): Promise<Routine | null> {
+export async function routine(
+	pull: RoutinePull,
+	source: RoutineSource,
+	orchestratorDecisions = false,
+): Promise<Routine | null> {
 	const paths = Object.keys(pull.changes);
 	const local = (path: string) => path.slice(pull.prefix.length);
 	const quests = paths.every((path) => path.startsWith(`${pull.prefix}quest/`) && isQuest(path));
@@ -70,7 +74,7 @@ export async function routine(pull: RoutinePull, source: RoutineSource): Promise
 		const texts = await source.texts("head", paths);
 		const settled = paths.every((path) => {
 			const text = texts.get(path);
-			return text != null && settledQuest(local(path), text, pull.body);
+			return text != null && settledQuest(local(path), text, pull.body, orchestratorDecisions);
 		});
 		return settled ? "plan" : null;
 	}
@@ -92,6 +96,7 @@ export async function readRoutine(
 	pull: ObjectValue,
 	files: readonly { path: string; change: FileChange }[],
 	prefix: string,
+	orchestratorDecisions = false,
 ): Promise<Routine | null> {
 	const [base, head] = [object(pull.base), object(pull.head)];
 	const inBase = (from: ObjectValue) => from.repo != null && object(from.repo).id === object(base.repo).id;
@@ -112,11 +117,12 @@ export async function readRoutine(
 					: null;
 			},
 		},
+		orchestratorDecisions,
 	);
 }
 
 /** Whether the quest a plan adds at `path` was picked in the PR's `body`, or waits on the maintainer's decision. */
-function settledQuest(path: string, text: string, body: string): boolean {
+function settledQuest(path: string, text: string, body: string, orchestratorDecisions = false): boolean {
 	const doc = parse(path, text);
 	// An unsized epic only groups quests, so nothing starts from it.
 	if (size(doc) === null) return path.endsWith("/README.md");
@@ -124,7 +130,11 @@ function settledQuest(path: string, text: string, body: string): boolean {
 	// By its path, since a pick of another quest settles nothing here.
 	const escaped = path.replace(/(?:\/README)?\.md$/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 	const named = new RegExp(`(?<![\\w.-])${escaped}(?:/README)?(?:\\.md)?(?![\\w/-]|\\.\\w)`);
-	return decisions(body).some(({ by, text: picked }) => (by === "maintainer" || by === "triage") && named.test(picked));
+	return decisions(body).some(
+		({ by, text: picked }) =>
+			(by === "maintainer" || by === "triage" || (orchestratorDecisions && by === "orchestrator")) &&
+			named.test(picked),
+	);
 }
 
 /** The one draft a parking PR's `body` replaces, and the head it was parked at. */

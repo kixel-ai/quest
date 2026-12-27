@@ -82,6 +82,7 @@ export interface RunOptions {
 	responses?: string;
 	fresh?: boolean;
 	accept?: string;
+	acceptedBy?: "maintainer" | "orchestrator";
 	json?: boolean;
 	ifNeeded?: boolean;
 }

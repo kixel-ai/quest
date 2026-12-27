@@ -10,7 +10,7 @@ import {
 	type Status,
 } from "@kixel-ai/quest-core/forge";
 import { issueReferences } from "@kixel-ai/quest-core/issues";
-import { autoMergeOptOut, commitReader } from "@kixel-ai/quest-core/manifest";
+import { autoMergeOptOut, commitReader, orchestratorDecisions } from "@kixel-ai/quest-core/manifest";
 import { handedBack } from "@kixel-ai/quest-core/pr-body";
 import { ready } from "@kixel-ai/quest-core/ready";
 import type { CheckedWait, WaitingQuest } from "@kixel-ai/quest-core/unblocked";
@@ -53,6 +53,8 @@ export interface PullState {
 	workflows: readonly string[];
 	/** Why its base lands nothing without a maintainer's pick, or null when it does. */
 	optOut: string | null;
+	/** Whether its base's `quest.toml` sets `[repo] decisions = "orchestrator"`. */
+	orchestratorDecisions?: boolean;
 	/** Whether it is a planning PR that needs no pick of its own. */
 	routine: Routine | null;
 	/** Whether `quest pr park` can retire a draft into its base. */
@@ -89,6 +91,8 @@ export interface NextFacts {
 	/** The host asking. */
 	host: HostFacts;
 	afk: boolean;
+	/** Whether the upstream default branch's `quest.toml` sets `[repo] decisions = "orchestrator"`. */
+	orchestratorDecisions?: boolean;
 	/**
 	 * The PRs asked for by number, the only ones to get an action, or null for every PR, quest, and wait. `pulls` may
 	 * hold others that decide theirs.
@@ -200,8 +204,13 @@ export async function gather(
 					(rule) => rule.type === "pull_request" && object(rule.parameters).required_review_thread_resolution === true,
 				);
 				const tip = branch === defaultBranch ? base : upstreamTip(root, up.git, branch);
-				const optOut = autoMergeOptOut(commitReader((args) => git(root, args), tip));
-				return [branch, { resolvesThreads, workflows: workflowsAt(root, tip), optOut, parkable, tip }] as const;
+				const read = commitReader((args) => git(root, args), tip);
+				const optOut = autoMergeOptOut(read);
+				const orchestrator = orchestratorDecisions(read);
+				return [
+					branch,
+					{ resolvesThreads, workflows: workflowsAt(root, tip), optOut, orchestrator, parkable, tip },
+				] as const;
 			}),
 		),
 	]);
@@ -229,6 +238,7 @@ export async function gather(
 							return draft?.draft && inBase(draft) && sha !== undefined ? { branch: draft.branch, sha } : null;
 						},
 					},
+					required.get(target)?.orchestrator ?? false,
 				);
 				if (kind !== "park") return [sweep.number, kind] as const;
 				// Nothing reviewed it, so the head's own files must be the one quest, and the check it would land by stands in.
@@ -288,6 +298,8 @@ export async function gather(
 			}),
 		),
 	);
+	const defaultOrchestrator =
+		required.get(defaultBranch)?.orchestrator ?? orchestratorDecisions(commitReader((args) => git(root, args), base));
 	return {
 		repository: name,
 		viewer,
@@ -307,6 +319,7 @@ export async function gather(
 				resolvesThreads: at?.resolvesThreads ?? false,
 				workflows: at?.workflows ?? [],
 				optOut: at?.optOut ?? null,
+				orchestratorDecisions: at?.orchestrator ?? false,
 				parkable: at?.parkable ?? false,
 				routine: routines.get(sweep.number) ?? null,
 				recorded: records.get(sweep.number) ?? null,
@@ -316,6 +329,7 @@ export async function gather(
 		}),
 		waiting: waiting.filter(({ pr }) => pr === null),
 		claims,
+		orchestratorDecisions: defaultOrchestrator,
 		...options,
 		only,
 	};

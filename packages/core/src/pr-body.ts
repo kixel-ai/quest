@@ -9,6 +9,7 @@ import { InputError, Refusal } from "./forge";
 import { SEVERITIES, type Severity } from "./reviews";
 import {
 	type ItemLink,
+	isPhysicalWait,
 	MAINTAINER,
 	onMaintainer,
 	question,
@@ -208,6 +209,24 @@ export function openMaintainerWaits(body: string): string[] {
 	);
 }
 
+/**
+ * Whether any item in `body`'s `## Waiting` section — checked off or still open — is a human-only physical action
+ * (`Maintainer (action):` or `Maintainer (PC):`). Used when `[repo] decisions = "orchestrator"` drops `## Waiting` so
+ * physical steps still require a human merge pick.
+ */
+export function hasActionWait(body: string): boolean {
+	for (const { nodes } of sections(body, WAITING)) {
+		const listed = nodes.filter((node) => node.type === "list").flatMap((list) => list.children);
+		for (const item of listed) {
+			const parts = itemParts(item);
+			if (typeof parts[0] === "string") parts[0] = parts[0].replace(TASK, "");
+			const { wait } = readDraftWait({ line: item.position?.start.line ?? 1, parts });
+			if (isPhysicalWait(wait)) return true;
+		}
+	}
+	return false;
+}
+
 /** `body` without its hand-back sections, which `quest pr ready` drops as it marks a draft ready. */
 export function withoutHandBack(body: string): string {
 	return patchPrBody(body, [{ op: "drop", section: WAITING }]).trimEnd();
@@ -219,6 +238,7 @@ export function withoutHandBack(body: string): string {
  */
 export const DECIDERS = {
 	maintainer: "Maintainer",
+	orchestrator: "Orchestrator",
 	advisor: "Advisor",
 	afk: "AFK",
 	"afk-unsure": "AFK (unsure)",
@@ -237,7 +257,7 @@ interface DecisionItem {
 	text: string;
 }
 
-const LABEL = /^[*_`\s]*(?:(AFK\s*\(unsure\))|(Maintainer|Advisor|AFK|Agent|Triage)\b)/i;
+const LABEL = /^[*_`\s]*(?:(AFK\s*\(unsure\))|(Maintainer|Orchestrator|Advisor|AFK|Agent|Triage)\b)/i;
 /** A label as written, with any markup around it, up to what was decided. */
 const WRITTEN = /^(?:\[[ xX]\] )?([*_`]*)(?:AFK[\s*_`]*\([*_`]*unsure[*_`]*\)|[a-z]+)[*_`]*\s*:?\1?\s*/i;
 
@@ -264,11 +284,12 @@ export const afkUnsure = (body: string): number => decisions(body).filter(({ by 
 const CITED = /(?<![\w./-])((?:[\w.@+-]+\/)*[\w.@+-]+\.\w+:\d+)/;
 
 /**
- * Whether a `Maintainer:` entry in `body`'s `## Decisions` plainly settles each item in its `## Review`: every item
- * cites a `path:line`, and at least as many entries name it as items cite it. The path alone would let an older entry
- * about the same file answer a new item. False says only that a person must judge.
+ * Whether a `Maintainer:` (or `Orchestrator:`, when `orchestrator` is true) entry in `body`'s `## Decisions` plainly
+ * settles each item in its `## Review`: every item cites a `path:line`, and at least as many entries name it as items
+ * cite it. The path alone would let an older entry about the same file answer a new item. False says only that a
+ * person (or the orchestrator, when enabled) must judge.
  */
-export function settlesReview(body: string): boolean {
+export function settlesReview(body: string, { orchestrator = false }: { orchestrator?: boolean } = {}): boolean {
 	const flagged = items(body, "Review").filter(({ node }) => !node.children.some(({ type }) => type === "list"));
 	if (flagged.length === 0) return false;
 	const cited = new Map<string, number>();
@@ -277,7 +298,7 @@ export function settlesReview(body: string): boolean {
 		if (place === undefined) return false;
 		cited.set(place, (cited.get(place) ?? 0) + 1);
 	}
-	const settled = decisions(body).filter(({ by }) => by === "maintainer");
+	const settled = decisions(body).filter(({ by }) => by === "maintainer" || (orchestrator && by === "orchestrator"));
 	return [...cited].every(([place, count]) => {
 		const named = new RegExp(`(?<![\\w./-])${place.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\d)`);
 		return settled.filter(({ text }) => named.test(text)).length >= count;

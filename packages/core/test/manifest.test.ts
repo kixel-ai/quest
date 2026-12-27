@@ -6,6 +6,7 @@ import {
 	handedOver,
 	loadQuestManifest,
 	type Manifest,
+	orchestratorDecisions,
 	type Platform,
 	parseQuestManifest,
 	pickTasks,
@@ -74,6 +75,7 @@ nix = false
 		shellEnvCache: true,
 		ci: true,
 		autoMerge: true,
+		decisions: "maintainer",
 		toolchain: "nix",
 	});
 	expect(parsed.tasks.map((task) => task.name)).toEqual(["lint", "test", "windows"]);
@@ -327,6 +329,7 @@ test("an empty manifest has the default repo and no tasks", () => {
 			shellEnvCache: true,
 			ci: true,
 			autoMerge: true,
+			decisions: "maintainer",
 			toolchain: "nix",
 		},
 		tasks: [],
@@ -1236,6 +1239,7 @@ test("cpu_features opts a Nix task into keying on the host's CPU, and a task wit
 });
 
 const optOut = (text: string | null) => autoMergeOptOut(() => (text === null ? null : { kind: "file", text }));
+const delegates = (text: string | null) => orchestratorDecisions(() => (text === null ? null : { kind: "file", text }));
 
 test("[repo] auto_merge = false opts a base out of landing without a pick, as does a manifest nothing can read", () => {
 	expect(optOut(null)).toBeNull();
@@ -1244,6 +1248,18 @@ test("[repo] auto_merge = false opts a base out of landing without a pick, as do
 	expect(optOut("[repo]\nauto_merge = false\n")).toContain("auto_merge = false");
 	expect(optOut("[repo\n")).not.toBeNull();
 	expect(problems('[repo]\nauto_merge = "no"\n')).toHaveLength(1);
+});
+
+test('[repo] decisions = "orchestrator" opts a base into orchestrator decisions, failing closed on missing or invalid manifests', () => {
+	expect(delegates(null)).toBe(false);
+	expect(delegates('[repo]\nmerge = "main"\n')).toBe(false);
+	expect(delegates('[repo]\ndecisions = "maintainer"\n')).toBe(false);
+	expect(delegates('[repo]\ndecisions = "orchestrator"\n')).toBe(true);
+	expect(delegates("[repo\n")).toBe(false);
+	expect(manifest('[repo]\ndecisions = "orchestrator"\n').repo.decisions).toBe("orchestrator");
+	expect(problems('[repo]\ndecisions = "bot"\n')).toEqual([
+		'quest.toml: [repo] decisions: expected "maintainer" or "orchestrator"',
+	]);
 });
 
 test("toolchain names what pins a task's tools, with nix as its shorthand and [repo] as its default", () => {
