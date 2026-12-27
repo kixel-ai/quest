@@ -19,6 +19,7 @@ import {
 import { ENDPOINTS } from "../src/wire";
 import { canonical as canonicalCi } from "./wire/ci";
 import { canonical as canonicalQueue, payloads as queuePayloads } from "./wire/queue";
+import { canonical as canonicalRecords } from "./wire/records";
 import { bodies, type Canonical, NOW, type Variants } from "./wire/shared";
 
 /** This tree's wire, discovered as the check discovers it. */
@@ -89,6 +90,15 @@ describe("payloads", () => {
 });
 
 describe("skew", () => {
+	test("the records server accepts the next sender's Claude lineage alongside existing payloads", () => {
+		const { path } = ENDPOINTS.records;
+		const [upload] = canonicalRecords;
+		const record = { ...upload.records[0], parent: null };
+		const next = ["lineage", null].map((resumeLineage) => ({ ...upload, records: [{ ...record, resumeLineage }] }));
+		const payloads = { ...head.payloads, [path]: [...head.payloads[path]!, ...next] };
+		expect(skew(head, { ...head, payloads })).toEqual([]);
+	});
+
 	test("finds nothing between a tree and itself", () => {
 		expect(skew(head, head)).toEqual([]);
 	});

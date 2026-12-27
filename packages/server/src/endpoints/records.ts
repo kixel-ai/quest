@@ -32,6 +32,7 @@ function session(r: SessionRecord, host: string, repositoryId: number, namedAt: 
 		harness: r.harness,
 		session: r.session,
 		parent: r.parent,
+		resume_lineage: r.resumeLineage ?? "",
 		repository: r.repository,
 		repository_id: u64(repositoryId, "the repository ID"),
 		named_at: namedAt,

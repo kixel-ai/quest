@@ -1,8 +1,9 @@
 -- Claude Code can resume a session by rewriting its whole transcript under a new ID, unmarked, and removing the old
--- file, so token-max prices the copied prefix again. Such top-level snapshots share a millisecond start and grow in end
--- and in every token count; only the last counts. Judge by tokens, never cost, which falls when a catalog reprices the
--- prefix or cannot price it. A group that shrinks anywhere holds parallel sessions, which all count. token-max gives a
--- marked fork its own requests and start, so forks never collapse.
+-- file, so token-max prices the copied prefix again. A shared lineage distinguishes resumes from parallel sessions
+-- starting in the same millisecond. A fork can copy the lineage, but token-max gives it a new start. Older records
+-- share the empty lineage and still group by start alone within a host and repository.
+-- Count only the last snapshot if the group spans different ends and no token count shrinks. Cost can fall when
+-- a catalog reprices the prefix or cannot price it.
 -- Parallel agy advisors share whole-second starts without sharing requests.
 -- Quest keeps routing and roles by ID, so the last snapshot takes what it lacks from those before it: the latest role,
 -- route and rules version, the earliest experiment draws, and every PR. `snapshots` and `roles` keep every ID and role
@@ -23,7 +24,7 @@ WITH source AS (
 				arrayPopFront(history), arrayPopBack(history)) AS unrelated,
 		if(unrelated, session, '') AS alone
 	FROM source WHERE resumable
-	WINDOW starts AS (PARTITION BY host, repository_id, repository, start)
+	WINDOW starts AS (PARTITION BY host, repository_id, repository, start, resume_lineage)
 ), collapsed AS (
 	SELECT *, row_number() OVER (resumes ORDER BY end DESC, output_tokens DESC, session DESC) = 1 AS latest,
 		argMaxIf(role, end, role != 'interactive') OVER resumes AS known_role,
@@ -39,7 +40,7 @@ WITH source AS (
 		groupArray(session) OVER resumes AS all_snapshots,
 		groupUniqArray(role) OVER resumes AS all_roles
 	FROM grouped
-	WINDOW resumes AS (PARTITION BY host, repository_id, repository, start, alone)
+	WINDOW resumes AS (PARTITION BY host, repository_id, repository, start, resume_lineage, alone)
 ), kept AS (
 	SELECT * EXCEPT (history, unrelated, alone, latest, known_role, route, draw, draws, known_rules, first_advice, ever_fell,
 			known_cost, all_pulls, all_snapshots, all_roles)
@@ -56,7 +57,7 @@ WITH source AS (
 	UNION ALL SELECT * FROM source WHERE NOT resumable
 )
 SELECT
-	harness, session, parent, repository, repository_id, named_at, branch, quest, pulls, role, size, model, effort, arm, cohort,
+	harness, session, parent, resume_lineage, repository, repository_id, named_at, branch, quest, pulls, role, size, model, effort, arm, cohort,
 	rules_version, breaker_verdict, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, empty_poll_turns, empty_poll_tokens, cost, complete, unpriced_codes, catalog_revision, start, end, duration_ms,
 	arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'gate-queue'), waits) AS gate_queue_ms,
 	arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'gate-run'), waits) AS gate_run_ms,

@@ -123,7 +123,9 @@ test("replaying the clean schema on populated tables is a no-op", async () => {
 test("findings posted before every post was checked remain unproven", async () => {
 	const admin = server.admin;
 	const old = { ...admin, database: "quest_before_checks" };
-	const before = migrations().filter((m) => m.name !== "verified_findings");
+	const all = migrations();
+	const verified = all.find((m) => m.name === "verified_findings")!;
+	const before = all.filter((m) => m !== verified);
 	await migrate(admin, PASSWORD, before, old);
 	const posted = (session: string, number: number, push_verified: boolean | null) => ({
 		review_runs: [reviewRun({ number, run: session, push_verified })],
@@ -146,7 +148,7 @@ test("findings posted before every post was checked remain unproven", async () =
 	});
 	for (const rows of [posted("writer", 1, true), posted("reader", 2, false), posted("unknown", 3, null)])
 		for (const [table, values] of Object.entries(rows)) await insert(old, table, values);
-	expect(await migrate(admin, PASSWORD, migrations(), old)).toEqual({ applied: [before.length + 1] });
+	expect(await migrate(admin, PASSWORD, all, old)).toEqual({ applied: [verified.version] });
 	expect(
 		await rows(old, "SELECT session, note, finding FROM review_findings WHERE push_verified ORDER BY note"),
 	).toEqual([]);

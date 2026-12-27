@@ -4,7 +4,7 @@
 
 Extract an explicit Claude resume-lineage identifier from the transcript files `Session.files` already lists (without modifying frozen `token-max`) and send it as `resumeLineage` on `/ingest/records` once `kixel.quest` runs the updated server parser and migration, closing [kixel-ai/quest#2658](https://github.com/kixel-ai/quest/issues/2658) cleanly under `tests.server-skew`.
 
-Non-goals: modifying `kixel-ai/token-max` (frozen per [kixel-ai/quest#2358](https://github.com/kixel-ai/quest/issues/2358)), overloading `parent`, or changing `v_sessions`'s partition logic (owned by [claude-resume-lineage-server.md](/quest/m1/claude-resume-lineage-server.md)).
+Non-goals: modifying `kixel-ai/token-max` (frozen per [kixel-ai/quest#2358](https://github.com/kixel-ai/quest/issues/2358)), overloading `parent`, or changing `v_sessions`'s partition logic.
 
 ## Plan
 
@@ -21,13 +21,9 @@ Implementation:
   - Add CLI unit tests covering: copied resumed Claude transcript yields identical `resumeLineage`; two fresh parallel transcripts with identical first timestamp yield distinct `resumeLineage` values; forked transcript fixture matches verified behavior; non-Claude and sub-agent sessions omit `resumeLineage`; malformed/partial leading lines fail safely.
   - Run `just check` (including `server-skew`) and `just test`.
 
-## Required
-
-- [Accept and store Claude resume lineage in ClickHouse and v_sessions](/quest/m1/claude-resume-lineage-server.md) - server parser, ClickHouse column, and `v_sessions` partition must land first
-
 ## Waiting
 
-- kixel-ai/quest: `kixel.quest` server deployed with [claude-resume-lineage-server.md](/quest/m1/claude-resume-lineage-server.md) so `POST /ingest/records` accepts `resumeLineage` without HTTP 400 (verify via deployed server version / commit on `kixel.quest`)
+- kixel-ai/quest: `kixel.quest` server deployed with [#2784](https://github.com/kixel-ai/quest/pull/2784) so `POST /ingest/records` accepts `resumeLineage` without HTTP 400 (verify via deployed server version / commit on `kixel.quest`)
 
 ## Closes
 

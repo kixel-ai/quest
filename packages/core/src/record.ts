@@ -181,6 +181,8 @@ const recordFields = s.object({
 	session: s.nullable(s.text),
 	/** The session that spawned it, or null. */
 	parent: s.nullable(s.text),
+	/** Claude transcript ID shared across resumes, null or absent when unknown. Forks can share it too. */
+	resumeLineage: s.optional(s.nullable(s.text)),
 	/** The base repository as lowercase `owner/repo`. */
 	repository: s.repository,
 	/** Its PR's head branch, else the branch it last named, so a session before its PR opens joins it later. */

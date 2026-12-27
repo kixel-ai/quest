@@ -16,7 +16,11 @@ test("records land as sessions and breakages under the token's host, and a retry
 		at: iso(NOW - 120_000),
 	};
 	expect(
-		await postTwice(INGEST.records.path, { repositoryId: QUEST_ID, records: [record()], breakages: [incident] }),
+		await postTwice(INGEST.records.path, {
+			repositoryId: QUEST_ID,
+			records: [record({ resumeLineage: "lineage" })],
+			breakages: [incident],
+		}),
 	).toEqual({
 		rows: { sessions: 1, breakage_reports: 1 },
 	});
@@ -27,6 +31,7 @@ test("records land as sessions and breakages under the token's host, and a retry
 		session: "s1",
 		repository: "kixel-ai/quest",
 		repository_id: QUEST_ID,
+		resume_lineage: "lineage",
 		pulls: [7],
 		size: "L",
 		model: "claude-opus-5-5",
@@ -45,7 +50,7 @@ test("records land as sessions and breakages under the token's host, and a retry
 		start: "2030-03-04 11:30:00.000",
 		waits: [{ kind: "pull", start: "2030-03-04 12:20:00.000", end: "2030-03-04 12:25:00.000", until: "checks:passed" }],
 	});
-	expect(JSON.parse(session!.raw as string)).toEqual(record());
+	expect(JSON.parse(session!.raw as string)).toEqual(record({ resumeLineage: "lineage" }));
 	expect(await select("SELECT repository, culprit, fix_repository, fix, incident, found FROM v_breakages")).toEqual([
 		{
 			repository: "kixel-ai/quest",

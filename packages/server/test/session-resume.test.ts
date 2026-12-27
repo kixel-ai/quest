@@ -162,6 +162,89 @@ test("snapshots collapse by tokens whatever a catalog says they cost, and parall
 	]);
 });
 
+test("parallel Claude sessions starting in the same millisecond each contribute spend, savings and time", async () => {
+	const repository = "resume/parallel";
+	const start = NOW - 2 * HOUR;
+	await admit(db, repository);
+	const parallel = (name: string, lineage: string, number: number, hours: number, tokens: number) =>
+		resumed(repository, name, start, hours, tokens, {
+			resume_lineage: lineage,
+			pulls: [number],
+			cost: number,
+			model: "resume-lineage-model",
+			models: [{ ...part(OPUS, number, tokens), input: tokens, cache_write: tokens, output: tokens }],
+		});
+	await insert(db, "sessions", [
+		parallel("parallel-a", "a", 1, 0.5, 1_000_000),
+		parallel("parallel-b", "b", 2, 1, 2_000_000),
+	]);
+
+	const where = "WHERE repository = {repo:String}";
+	expect(await read(`SELECT session, snapshots FROM v_sessions ${where} ORDER BY session`, repository)).toEqual([
+		{ session: "parallel-a", snapshots: ["parallel-a"] },
+		{ session: "parallel-b", snapshots: ["parallel-b"] },
+	]);
+	expect(await read(`SELECT session, cost FROM v_writer_spend ${where} ORDER BY session`, repository)).toEqual([
+		{ session: "parallel-a", cost: 1 },
+		{ session: "parallel-b", cost: 2 },
+	]);
+	expect(await read(`SELECT session, number, cost FROM v_session_pulls ${where} ORDER BY number`, repository)).toEqual([
+		{ session: "parallel-a", number: 1, cost: 1 },
+		{ session: "parallel-b", number: 2, cost: 2 },
+	]);
+	expect(
+		await read(
+			`SELECT cache_read_tokens, estimated_savings_usd FROM ui_prompt_cache ${where} AND days = 1`,
+			repository,
+		),
+	).toEqual([{ cache_read_tokens: 3_000_000, estimated_savings_usd: expect.closeTo(11.4) }]);
+	expect(
+		await read(
+			"SELECT recent_sessions, recent_p50 FROM v_model_durations WHERE model = 'resume-lineage-model'",
+			repository,
+		),
+	).toEqual([{ recent_sessions: 2, recent_p50: 0.75 * HOUR }]);
+});
+
+test("a Claude resume merges only within its lineage and start alongside a fork and legacy snapshots", async () => {
+	const repository = "resume/lineage";
+	const start = NOW - 2 * DAY;
+	const lineage = { resume_lineage: "original" };
+	await insert(db, "sessions", [
+		resumed(repository, "explicit-first", start, 1, 10, { ...lineage, pulls: [1], experiments: { writer: "A" } }),
+		resumed(repository, "explicit-last", start, 3, 30, {
+			...lineage,
+			role: "interactive",
+			pulls: [2],
+			experiments: { writer: "B" },
+		}),
+		// A fork can copy the lineage, but token-max starts it at its own first request.
+		resumed(repository, "fork", start + 1, 4, 40, lineage),
+		// Together these histories would shrink from 50 to 30. Each on its own is cumulative.
+		resumed(repository, "legacy-first", start, 2, 50),
+		resumed(repository, "legacy-last", start, 4, 60),
+	]);
+	const where = "WHERE repository = {repo:String}";
+	expect(
+		await read(
+			`SELECT session, resume_lineage, snapshots, input_tokens FROM v_sessions ${where} ORDER BY session`,
+			repository,
+		),
+	).toEqual([
+		{
+			session: "explicit-last",
+			resume_lineage: "original",
+			snapshots: ["explicit-first", "explicit-last"],
+			input_tokens: 30,
+		},
+		{ session: "fork", resume_lineage: "original", snapshots: ["fork"], input_tokens: 40 },
+		{ session: "legacy-last", resume_lineage: "", snapshots: ["legacy-first", "legacy-last"], input_tokens: 60 },
+	]);
+	expect(
+		await read(`SELECT pulls, roles, experiments FROM v_sessions ${where} AND session = 'explicit-last'`, repository),
+	).toEqual([{ pulls: [1, 2], roles: ["implementing", "interactive"], experiments: { writer: "A" } }]);
+});
+
 test("every view over sessions counts a resumed one once, under what it did before the resume", async () => {
 	const repository = "resume/views";
 	const start = NOW - 2 * HOUR;
