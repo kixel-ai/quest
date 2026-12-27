@@ -12,7 +12,7 @@
 import { isUtf8 } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { devNull, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isQuest } from "@kixel-ai/quest-core/doc";
 import type { Repository } from "@kixel-ai/quest-core/forge";
@@ -62,7 +62,8 @@ export function mergeConflicts(root: string, head: string, base: string): string
 		const clone = new Clone(dir, {
 			...commandEnvironment(),
 			GIT_CONFIG_NOSYSTEM: "1",
-			GIT_CONFIG_GLOBAL: devNull,
+			// Git for Windows maps this to its null device but rejects os.devNull's `\\.\nul`.
+			GIT_CONFIG_GLOBAL: "/dev/null",
 			GIT_ATTR_NOSYSTEM: "1",
 			GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(join(common, "objects")),
 		});
@@ -123,7 +124,7 @@ class Clone {
 
 	constructor(root: string, env = discoveryEnv()) {
 		this.#root = root;
-		this.#env = { ...env, GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: devNull, GIT_TERMINAL_PROMPT: "0" };
+		this.#env = { ...env, GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null", GIT_TERMINAL_PROMPT: "0" };
 	}
 
 	/** Runs git, which must exit with one of `statuses`. */
