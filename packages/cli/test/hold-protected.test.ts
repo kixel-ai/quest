@@ -149,13 +149,13 @@ describe("merge --land of a head changing a protected path", () => {
 			expect(await refused(pick(pull, true))).toContain("flagged decisions");
 		});
 
-		test("reads the review a merge regenerating the base's files carried, over a newer one of another diff", async () => {
+		test("reads the review a clean base merge carried, over a newer one of another diff", async () => {
 			const pull = flagged("", OLD);
 			pull.files = ["src/a.ts"];
 			const newer = "e".repeat(40);
 			review(pull, newer);
-			pull.diffs = { [OLD]: "diff", [newer]: "another diff", [HEAD]: "regenerated diff" };
-			pull.baseMergeReaches = async ({ reviewed, allowGenerated }) => reviewed === OLD && allowGenerated === true;
+			pull.diffs = { [OLD]: "diff", [newer]: "another diff", [HEAD]: "merged diff" };
+			pull.baseMergeReaches = async ({ reviewed }) => reviewed === OLD;
 			expect(await refused(pick(pull, true))).toContain("flagged decisions");
 		});
 
@@ -470,6 +470,44 @@ describe("merge --land of a head changing a protected path", () => {
 		pull.head = commit(dir, { "quest/x.md": quest(["a", "x", "c", "y"]) });
 		expect(await refused(landing(pull.head))).toContain(`${pull.head} needs a review of its own, since ${WHY}`);
 	});
+
+	test.each(["clean", "100644", "120000"])(
+		"checks a writer's base merge against the reviewed tree even at a generated path (%s)",
+		async (mode) => {
+			const dir = repository();
+			commit(dir, {
+				"quest.toml": '[land.generated]\npaths = ["gen.lock"]\ncommand = ["regenerate"]\n',
+				"gen.lock": "generated\n",
+			});
+			git(dir, "switch", "-q", "-c", "pr");
+			const reviewed = commit(dir, { [WORKFLOW]: "on: push\n" });
+			git(dir, "switch", "-q", "main");
+			commit(dir, { "unrelated.txt": "target" });
+			git(dir, "switch", "-q", "pr");
+			git(dir, "merge", "-q", "--no-commit", "main");
+			// Stage either a hand edit or a symlink, even on hosts that can't check out symlinks.
+			if (mode !== "clean") {
+				const blob = git(dir, "rev-parse", "main:unrelated.txt");
+				git(dir, "update-index", "--cacheinfo", `${mode},${blob},gen.lock`);
+			}
+			git(dir, "commit", "-q", "--no-edit");
+			const pull = new FakePull();
+			pull.git = gitRoutes(dir);
+			pull.baseMergeReaches = baseMergeReaches(dir, () => {});
+			pull.head = git(dir, "rev-parse", "HEAD");
+			pull.files = mode === "clean" ? [WORKFLOW] : [WORKFLOW, "gen.lock"];
+			review(pull, reviewed);
+			pull.statuses[reviewed]!.targetUrl = reviewTarget(PR, git(dir, "merge-base", "main", reviewed), reviewed);
+			const landing = land(PR, { sha: pull.head, method: "merge", check: clean }, pull.deps());
+			if (mode === "clean") {
+				await landing;
+				expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${pull.head} MERGE`]);
+			} else {
+				expect(await refused(landing)).toContain(`${pull.head} needs a review of its own, since ${WHY}`);
+				expect(pull.writes).toEqual([]);
+			}
+		},
+	);
 
 	test("says why when reading the head's merges of the base failed", async () => {
 		const pull = guarded();

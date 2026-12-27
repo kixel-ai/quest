@@ -8,8 +8,7 @@
 // those files without conflict too. The attributes are the merged base commit's: the PR's own never choose a merge.
 //
 // A clean merge may also apply the queue's deterministic quest cleanup, replayed from the merged blobs alone.
-// Where the caller allows it, a merge may also regenerate files: its tree may differ from the clean one, and git's
-// merge conflict, only at paths the merged base commit's `[land.generated]` covers.
+// Only the conflict preflight can assume the queue will regenerate files. A path alone proves no regeneration.
 import { isUtf8 } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -19,7 +18,6 @@ import { isQuest } from "@kixel-ai/quest-core/doc";
 import type { Repository } from "@kixel-ai/quest-core/forge";
 import { commitReader, isGenerated, loadQuestManifest } from "@kixel-ai/quest-core/manifest";
 import { isLinkOnlyQuestEdit } from "@kixel-ai/quest-core/merge";
-import { changesCodeowners, protectedReason } from "@kixel-ai/quest-core/paths";
 import type { BaseMergeReaches, GitHubReadDependencies } from "@kixel-ai/quest-github/client";
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
 import { mergeChanges, pruneQuests, prunesEmptyEpics } from "../quest/prune";
@@ -79,9 +77,9 @@ export function mergeConflicts(root: string, head: string, base: string): string
  * where the clone cannot tell.
  */
 export function baseMergeReaches(root: string, fetch: Fetch): BaseMergeReaches {
-	/** Whether each merge commit is clean, which never changes, by commit and whether it may regenerate files. */
+	/** Whether each merge commit is clean, which never changes. */
 	const merges = new Map<string, boolean>();
-	return async ({ repository, head, base, reviewed, allowGenerated = false }) => {
+	return async ({ repository, head, base, reviewed }) => {
 		const clone = new Clone(root);
 		const ensure = async (sha: string) => {
 			if (!clone.has(sha)) await fetch(repository, [sha]);
@@ -100,9 +98,8 @@ export function baseMergeReaches(root: string, fetch: Fetch): BaseMergeReaches {
 		if (!chain.some(([, parent]) => parent === reviewed)) return false;
 		for (const [sha, ours, theirs, ...more] of chain) {
 			if (theirs === undefined || more.length > 0 || !clone.ancestor(theirs, base)) return false;
-			const key = `${sha} ${allowGenerated}`;
-			const clean = merges.get(key) ?? clone.clean(sha!, ours!, theirs, allowGenerated);
-			merges.set(key, clean);
+			const clean = merges.get(sha!) ?? clone.clean(sha!, ours!, theirs);
+			merges.set(sha!, clean);
 			if (!clean) return false;
 			if (ours === reviewed) return true;
 		}
@@ -166,7 +163,7 @@ class Clone {
 	}
 
 	conflicts(ours: string, theirs: string): string[] {
-		const { conflicts, unresolved } = this.#merge(theirs, ours, theirs);
+		const { conflicts, unresolved } = this.#merge(theirs, ours, theirs, "preflight");
 		for (const [path, [base, a, b]] of conflicts) {
 			if (!unresolved.has(path) && resolved(this.#blob(a!), this.#blob(base!), this.#blob(b!)) === null)
 				unresolved.add(path);
@@ -174,41 +171,36 @@ class Clone {
 		return [...unresolved].sort();
 	}
 
-	/** Whether commit `sha` holds the clean merge of its parents, but for regenerated files when `allowGenerated`. */
-	clean(sha: string, ours: string, theirs: string, allowGenerated: boolean): boolean {
+	/** Whether commit `sha` holds the clean merge of its parents, with only deterministic quest repairs allowed. */
+	clean(sha: string, ours: string, theirs: string): boolean {
 		// Git merges several merge bases into one of its own making, through conflicts it does not report.
 		const bases = this.#run(["merge-base", "--all", ours, theirs], [0, 1]).stdout.toString().trim();
 		if (bases === "" || bases.includes("\n")) return false;
 		const tree = this.read(["rev-parse", `${sha}^{tree}`]);
-		// The queue may regenerate a protected file, but a review must never carry over a change to one.
-		const generated = allowGenerated ? this.#regenerable(theirs) : () => false;
-		const free = (path: string) => generated(path) && protectedReason([path]) === null && !changesCodeowners([path]);
-		const merged = this.#merge(theirs, ours, theirs, free);
+		const merged = this.#merge(theirs, ours, theirs, "carry");
 		if (!merged.clean) return false;
-		if (this.#settled(tree, merged, free, ours, theirs)) return true;
+		if (this.#settled(tree, merged, ours, theirs)) return true;
 		if (merged.conflicts.size === 0) return false;
-		const plain = this.#merge(this.read(["hash-object", "-t", "tree", "--stdin"]), ours, theirs, free);
-		return plain.clean && plain.conflicts.size === 0 && this.#settled(tree, plain, free, ours, theirs);
+		const plain = this.#merge(this.read(["hash-object", "-t", "tree", "--stdin"]), ours, theirs, "carry");
+		return plain.clean && plain.conflicts.size === 0 && this.#settled(tree, plain, ours, theirs);
 	}
 
 	/**
 	 * Which paths a merge of the base commit `theirs` may regenerate: those its own `[land.generated]` covers, never the
 	 * PR's. None when it declares none or its manifest is invalid.
 	 */
-	#regenerable(theirs: string): Free {
+	#regenerable(theirs: string): (path: string) => boolean {
 		const parsed = loadQuestManifest(commitReader((args) => this.read(args), theirs));
 		const generated = parsed.ok ? parsed.manifest.land.generated : null;
 		return (path) => generated !== null && isGenerated(generated, path);
 	}
 
 	/**
-	 * Merges two commits with the attributes of the tree `attributes`. Without a carryover policy, check only
-	 * conflicts the queue cannot repair. For carryover, the merge is not `clean` when anything but the contents
-	 * of a file with the quest driver, a link-only edit against a deletion, or a `free` file conflicts, or a driver of
-	 * the user's merged a file not `free`;
-	 * `conflicts` holds the blobs of each conflicted file not `free`: base, ours, and theirs.
+	 * Merges two commits with the attributes of the tree `attributes`. Preflight reports conflicts the queue
+	 * cannot repair. Carryover requires a clean merge with known drivers, allowing only quest driver conflicts
+	 * and link-only edits against deletions. `conflicts` holds each remaining file's base, ours and theirs blobs.
 	 */
-	#merge(attributes: string, ours: string, theirs: string, carry?: Free): Merged {
+	#merge(attributes: string, ours: string, theirs: string, purpose: "preflight" | "carry"): Merged {
 		const source = `--attr-source=${attributes}`;
 		const { stdout, status } = this.#run(
 			[source, "merge-tree", "--write-tree", "--messages", "-z", ours, theirs],
@@ -221,13 +213,13 @@ class Clone {
 		const unresolved = new Set<string>();
 		const deleted = new Set<string>();
 		// A conflict-free preflight needs neither driver verification nor any manifest blobs from a partial clone.
-		if (!carry && status === 0) return { tree, conflicts, deleted, unresolved, clean: true };
-		const free = carry ?? this.#regenerable(theirs);
+		if (purpose === "preflight" && status === 0) return { tree, conflicts, deleted, unresolved, clean: true };
+		const regenerable = purpose === "preflight" ? this.#regenerable(theirs) : () => false;
 		const modes = new Map<string, string>();
 		let at = 1;
 		for (; fields[at]; at++) {
 			const [, mode, oid, stage, path] = /^(\d+) (\w+) ([123])\t(.*)$/s.exec(fields[at]!)!;
-			if (free(path!)) {
+			if (regenerable(path!)) {
 				if (mode === SUBMODULE) unresolved.add(path!);
 				continue;
 			}
@@ -246,9 +238,9 @@ class Clone {
 			const count = Number(fields[at]);
 			const paths = fields.slice(at + 1, at + 1 + count);
 			const type = fields[at + 1 + count]!;
-			if (type === "Auto-merging" && !free(paths[0]!)) merged.add(paths[0]!);
+			if (type === "Auto-merging" && !regenerable(paths[0]!)) merged.add(paths[0]!);
 			if (type.startsWith("CONFLICT") && type !== "CONFLICT (contents)") {
-				if (type === "CONFLICT (modify/delete)" && paths.length === 1 && !free(paths[0]!)) {
+				if (type === "CONFLICT (modify/delete)" && paths.length === 1 && !regenerable(paths[0]!)) {
 					const path = paths[0]!;
 					const [before, left, right] = conflicts.get(path) ?? [];
 					const side = left ?? right;
@@ -265,7 +257,7 @@ class Clone {
 						conflicts.delete(path);
 						merged.delete(path);
 					} else unresolved.add(path);
-				} else if (!FREE_CONFLICTS.includes(type) || !paths.every(free)) {
+				} else if (!REGENERABLE_CONFLICTS.includes(type) || !paths.every(regenerable)) {
 					for (const path of paths) unresolved.add(path);
 				}
 			}
@@ -296,7 +288,7 @@ class Clone {
 	}
 
 	/** Check every changed path and every expected edit, including conflicts whose written blob Git already had. */
-	#settled(tree: string, merged: Merged, free: Free, ours: string, theirs: string): boolean {
+	#settled(tree: string, merged: Merged, ours: string, theirs: string): boolean {
 		// Plain clean merges still carry. Only replay pruning when the merge actually differs.
 		if (!merged.conflicts.size && !merged.deleted.size && merged.tree === tree) return true;
 		const raw = this.#run([
@@ -316,10 +308,6 @@ class Clone {
 		for (let i = 0; fields[i]; i += 2) {
 			const [before, after, , oid] = fields[i]!.slice(1).split(" ");
 			const path = fields[i + 1]!;
-			if (free(path)) {
-				if (before === SUBMODULE || after === SUBMODULE) return false;
-				continue;
-			}
 			if (!before!.startsWith("100") || (before !== after && after !== "000000")) return false;
 			if (!merged.conflicts.has(path) && (!path.startsWith("quest/") || !isQuest(path))) return false;
 			actual.set(path, after === "000000" ? null : oid!);
@@ -327,7 +315,6 @@ class Clone {
 		const matches = (expected: Map<string, Buffer | null>) => {
 			for (const path of actual.keys()) if (!expected.has(path)) return false;
 			for (const [path, bytes] of expected) {
-				if (free(path)) continue;
 				const oid = actual.get(path);
 				if (bytes === null ? oid !== null : oid === null || !bytes.equals(this.#blob(oid ?? `${merged.tree}:${path}`)))
 					return false;
@@ -385,10 +372,7 @@ class Clone {
 const SUBMODULE = "160000";
 
 /** The conflicts, besides one in a file's contents, that regenerating the one file each names settles. */
-const FREE_CONFLICTS = ["CONFLICT (binary)", "CONFLICT (modify/delete)"];
-
-/** Whether a merge may hold anything but a submodule at a path. */
-type Free = (path: string) => boolean;
+const REGENERABLE_CONFLICTS = ["CONFLICT (binary)", "CONFLICT (modify/delete)"];
 
 interface Merged {
 	tree: string;

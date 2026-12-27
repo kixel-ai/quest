@@ -1,6 +1,10 @@
 # Seat Opus first in reviews and escalate stalled rounds
 
-Status: Current
+Status: Partly superseded
+
+Superseded by:
+
+- [Revert cross-host review replay](2026-12-27-revert-cross-host-replay.md)
 
 Supersedes:
 

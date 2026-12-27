@@ -130,7 +130,7 @@ export function reviews(
 			...attempt,
 			propagated: r.decisions?.length === 0,
 			covered_statuses: r.coveredStatuses ?? [],
-			// `ask_first` cannot tell unjudged gates from none tripped, so a run that judged none is stored as unreplayable.
+			// Preserve old senders' digests only for runs whose reviewers judged the gates.
 			diff_digest: (reviewed?.askFirst && reviewed.diffDigest) ?? null,
 			rules_digest: (reviewed?.askFirst && reviewed.rulesDigest) ?? null,
 			ask_first: r.askFirst ?? [],

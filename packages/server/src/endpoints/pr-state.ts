@@ -3,7 +3,7 @@
 // name.
 
 import { storedSize } from "@kixel-ai/quest-core/doc";
-import type { AskFirst, ReviewDecision } from "@kixel-ai/quest-core/reviews";
+import type { ReviewDecision } from "@kixel-ai/quest-core/reviews";
 import { json } from "@kixel-ai/quest-protocol/http";
 import {
 	type HeldPullRef,
@@ -19,7 +19,6 @@ import {
 	type ReviewAttempt,
 	type ReviewedFinding,
 	type ReviewedSeat,
-	type ReviewReplay,
 } from "@kixel-ai/quest-protocol/pr-state";
 import { type IngestConfig, refuse, repositories, writerAccess } from "../admission";
 import type { Poster } from "../endpoint";
@@ -154,16 +153,8 @@ const turnId = ({ harness, session, round }: Pick<TurnRow, "harness" | "session"
 type RunRow = PullRow & {
 	level: string | null;
 	outcome: string;
-	head: string;
-	base_ref: string;
-	base_sha: string;
 	/** Null when GitHub recorded no review status to order the run by. */
 	review_order: number | null;
-	author_access: string | null;
-	diff_digest: string | null;
-	rules_digest: string | null;
-	decisions: string;
-	ask_first: AskFirst[];
 	disputes: string;
 	seats: {
 		seat: ReviewedSeat["seat"];
@@ -240,8 +231,7 @@ async function progressStates(
 	const [runs, skipped] = await Promise.all([
 		read<RunRow>(
 			db,
-			`SELECT repository_id, number, level, outcome, disputes, seats, head, base_ref, base_sha, review_order,
-				author_access, diff_digest, rules_digest, decisions, ask_first
+			`SELECT repository_id, number, level, outcome, disputes, seats, review_order
 			FROM verified_review_runs FINAL
 			WHERE (repository_id, number) IN (SELECT repository_id, number FROM refs)
 			AND carried_from IS NULL AND notEmpty(seats)
@@ -280,41 +270,13 @@ async function progressStates(
 	const outcomes = groupBy(settled, findingKey);
 	const progress = new Map<string, PullProgress>();
 	const of = (row: PullRow) => {
-		const known = progress.get(pullKey(row)) ?? { attempts: [], skipped: false, replay: null };
+		const known = progress.get(pullKey(row)) ?? { attempts: [], skipped: false };
 		progress.set(pullKey(row), known);
 		return known;
 	};
 	for (const row of skipped) of(row).skipped = true;
-	for (const run of runs) {
-		const known = of(run);
-		known.attempts.push(attempt(run, texts, outcomes));
-		// Runs come oldest first, so findings left open void every pass before them. A maintainer's acceptance has no
-		// order and sorts last, so it voids them all: nothing proves a pass came after it.
-		if (run.outcome === "findings open" || run.seats.some((seat) => seat.open_findings.length > 0)) known.replay = null;
-		else known.replay = replayOf(run) ?? known.replay;
-	}
+	for (const run of runs) of(run).attempts.push(attempt(run, texts, outcomes));
 	return progress;
-}
-
-/**
- * A run with no open findings as a later identical diff can replay it, or null: only a pass on a writer's PR, since a
- * contributor's every head needs its own security pass, and only one with an order, since one without sorts last
- * whatever ran after it.
- */
-function replayOf(run: RunRow): ReviewReplay | null {
-	const { diff_digest: diffDigest, rules_digest: rulesDigest } = run;
-	if (run.outcome !== "passed" || run.author_access !== "write" || run.review_order === null) return null;
-	if (diffDigest === null || rulesDigest === null || run.level === null) return null;
-	return {
-		head: run.head,
-		mergeBase: run.base_sha,
-		baseRef: run.base_ref,
-		level: storedSize(run.level) as ReviewReplay["level"],
-		diffDigest,
-		rulesDigest,
-		decisions: JSON.parse(run.decisions),
-		askFirst: run.ask_first,
-	};
 }
 
 function attempt(
@@ -458,7 +420,7 @@ async function prState(
 	return {
 		holds: held,
 		writers: pulls.map((ref) => writers.get(refKey(ref)) ?? { models: [], arm: null, cohort: null }),
-		progress: pulls.map((ref) => progress.get(refKey(ref)) ?? { attempts: [], skipped: false, replay: null }),
+		progress: pulls.map((ref) => progress.get(refKey(ref)) ?? { attempts: [], skipped: false }),
 	};
 }
 

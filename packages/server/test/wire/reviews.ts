@@ -3,8 +3,8 @@ import { bodies, type Canonical, REPOSITORY, REPOSITORY_ID, SIZES, seat, sha, TI
 
 type Body = ReturnType<typeof parse>;
 
-// quest classifies no risk tier, so no run carries one.
-type Unsent = "risk";
+// Older senders may still post risk tiers and replay digests.
+type Unsent = "risk" | "diffDigest" | "rulesDigest";
 
 // The parser refuses a note above low severity. quest classifies no risk tier, and does not emit orchestrator
 // acceptances until the server that accepts them is deployed.
@@ -72,8 +72,6 @@ export const canonical = [
 					},
 				],
 				rulesVersion: "v0.37.0",
-				diffDigest: "a".repeat(64),
-				rulesDigest: "b".repeat(64),
 				order: 42,
 				authorAccess: "write",
 				changedCodeowners: false,

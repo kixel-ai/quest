@@ -214,12 +214,9 @@ Declare the exact files the command writes. A directory is allowed, but only
 for one holding nothing written by hand: a pass may rewrite anything under a
 declared path, and the dropped head's review carries onto what it wrote.
 
-A review also carries across a merge of the base made outside the watcher that
-regenerates these files in the merge commit, as long as the PR's author can
-push. The merge must change nothing else of its own, and the merged base
-commit's `quest.toml` names the paths. Nothing reruns the command, so such a
-merge can hold any content in a declared file. Workflows, actions, code owners
-files, submodules, and contributors' PRs always need a new review.
+Only the watcher can carry a review across regeneration. A base merge made
+elsewhere that adds its own edits or symlinks at a declared path needs a new
+review, even when the PR's author can push.
 
 Only the base commit defines the command, paths, and failure triggers. When
 a merge conflicts only in the declared paths, the watcher takes the base's

@@ -38,18 +38,10 @@ review level and open findings. They need only the ingest token, never the query
 Each `progress` entry's `attempts` are its runs, oldest first. One whose `ordered` is
 false had no review status to order it, so it sorts last whatever ran after it.
 
-Each entry's `replay` is the PR's latest passing review, for another
-host to recognize the same change by. It holds the reviewed `head`, `mergeBase`,
-`baseRef`, and `level`, a `diffDigest` and `rulesDigest`, and the `decisions` and
-`askFirst` gates it recorded. `diffDigest` is the SHA-256 of the raw diff, and
-`rulesDigest` of the review instructions and rules. It comes only from a run on a
-writer's PR that was posted with both digests, `askFirst` (empty when no gate
-tripped), a level, and a review status order, by someone who could push. It is
-null when there is no such run, a later run had open findings, or a maintainer
-ever accepted open findings on the PR, since an acceptance has no order. Review posts to `/ingest/reviews`
-may send `diffDigest`, `rulesDigest`, and `askFirst` on a reviewed run. A carried
-run repeats the source run's `decisions`; its `askFirst` gates remain on the
-source reviewed run until the server-side carried-field deployment is complete.
+Reviewed runs posted to `/ingest/reviews` can include the `askFirst` gates the
+reviewers judged. The endpoint still accepts `diffDigest` and `rulesDigest` from
+older clients. PR state omits these digests. Only local sessions can supply a
+passing round to replay on an identical diff.
 
 Hosts that read subscription quotas outside `quest` post them to
 `POST /ingest/subscription-quota` with an ingest token, as `{"samples": [...]}`

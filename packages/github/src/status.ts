@@ -265,7 +265,6 @@ export async function pullRequestStatus(
 	const reading = {
 		report: true,
 		merged: first!.state === "MERGED",
-		allowGenerated: status.author?.access === "write",
 	};
 	const reviews = known.reviews ?? (await reviewStatuses(github, pull));
 	const { counted, skipped, unread } = await countedReview(github, pull, head, reviews, reading);

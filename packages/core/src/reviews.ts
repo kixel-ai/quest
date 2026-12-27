@@ -196,9 +196,8 @@ const reviewedFields = s.object({
 	level: s.optional(s.size),
 	disputes: s.optional(s.array(dispute)),
 	checkpoint: s.optional(checkpoint),
-	/** The SHA-256 of the raw diff from the merge base to the head, so another host can recognize the same change. */
+	/** Older CLIs sent the raw diff and review rules digests for cross-host replay. */
 	diffDigest: s.optional(s.sha256),
-	/** The SHA-256 of the review instructions and rules the seats were given. */
 	rulesDigest: s.optional(s.sha256),
 	/** The `Ask first` gates the head trips, as its status attests them; absent on a run posted before they were. */
 	askFirst: s.optional(s.array(s.enum(ASK_FIRST_GATES))),
@@ -213,7 +212,7 @@ const carry = s.object({ from: s.sha, reason: s.text });
 
 const carriedFields = s.object({
 	...runFields.shape,
-	/** The `Ask first` gates carried from the source review, so later hosts recover the same trust boundary. */
+	/** The `Ask first` gates carried from the source review. */
 	askFirst: s.optional(s.array(s.enum(ASK_FIRST_GATES))),
 	outcome: s.enum(["passed", "passed with no local reviewer", "findings accepted"]),
 	rounds: s.transform(s.array(s.unknown, { max: 0 }), (): [] => []),

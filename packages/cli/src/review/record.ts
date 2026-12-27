@@ -637,6 +637,17 @@ export async function commitReview(
 	const result = attested ? on : { ...on, status: verdict };
 	// An acceptance ran no new reviewer rounds, so if GitHub did not attest it, upload nothing.
 	if (!attested && accepted) return result;
+	// Reposting a session and round replaces its stored row. Keep it on the commit the reviewer actually read.
+	const run = {
+		...reviewRun(root, reviewed, {
+			...at,
+			base: pull.base,
+			mergeBase: moved?.mergeBase ?? mergeBase,
+			...(order !== undefined && { order }),
+		}),
+		...(accepted && { acceptedBy: "maintainer" as const }),
+	};
+	const hold = attested && outcome !== "findings open" && decisions;
 	const recorded: Pick<ReviewedRun, "status" | "decisions"> = attested ? { status: verdict.node } : {};
 	if (reviewed.decisions?.length)
 		recorded.decisions = reviewed.decisions.map(({ file, line, title, body, seats }) => ({
@@ -647,20 +658,6 @@ export async function commitReview(
 			body,
 			seats,
 		}));
-	// Reposting a session and round replaces its stored row. Keep it on the commit the reviewer actually read.
-	const run =
-		reviewed.rounds.length > 0
-			? {
-					...reviewRun(root, reviewed, {
-						...at,
-						base: pull.base,
-						mergeBase: moved?.mergeBase ?? mergeBase,
-						...(order !== undefined && { order }),
-					}),
-					...(accepted && { acceptedBy: "maintainer" as const }),
-				}
-			: undefined;
-	const hold = attested && outcome !== "findings open" && decisions;
 	const upload: ReviewUpload = {
 		repositoryId: pull.repositoryId,
 		runs: moved
@@ -679,13 +676,10 @@ export async function commitReview(
 							from: moved.head,
 							reason: reviewed.accepted ?? "Identical diff from the merge base.",
 						},
-						...(reviewed.decisions && { decisions: postedDecisions(reviewed.decisions) }),
 					},
-					...(run === undefined ? [] : [{ ...run, ...recorded }]),
+					{ ...run, ...recorded },
 				]
-			: run === undefined
-				? []
-				: [{ ...run, ...recorded }],
+			: [{ ...run, ...recorded }],
 		outcomes: postedOutcomes(reviewed, at),
 	};
 	const skipped = await deps.enqueue(upload, hold);
@@ -731,17 +725,6 @@ function postedFinding({ file, line, severity, title, body }: Finding) {
 	return { path: file, start: line, end: line, severity, title, body };
 }
 
-function postedDecisions(decisions: NonNullable<ReviewResult["decisions"]>) {
-	return decisions.map(({ file, line, title, body, seats }) => ({
-		path: file,
-		start: line,
-		end: line,
-		title,
-		body,
-		seats,
-	}));
-}
-
 function reviewMetadata(root: string, reviewed: ReviewResult, base: string, head: string) {
 	// A rename out of a guarded path counts as much as a rename into one.
 	const paths = git(root, ["diff", "--no-renames", "--name-only", "-z", base, head, "--"]).split("\0");
@@ -774,10 +757,7 @@ function reviewRun(
 		base: { ref: pull.base, sha: pull.mergeBase },
 		outcome: runOutcome(reviewed),
 		rulesVersion: version,
-		...(reviewed.diffDigest && { diffDigest: reviewed.diffDigest }),
-		...(reviewed.rulesDigest && { rulesDigest: reviewed.rulesDigest }),
 		...(reviewed.askFirst && { askFirst: reviewed.askFirst }),
-		...(reviewed.decisions && { decisions: postedDecisions(reviewed.decisions) }),
 		level: reviewed.level,
 		...(reviewed.unneeded && { unneeded: spared(reviewed.unneeded) }),
 		rounds: rounds.map((round) => ({

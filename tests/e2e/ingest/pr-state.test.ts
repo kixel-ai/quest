@@ -6,7 +6,7 @@ import { ingestServer, QUEST_ID, sha, TOKEN } from "./server";
 const server = ingestServer();
 const { postTwice, read } = server;
 
-test("a posted pass on a writer's PR replays until a later run leaves a finding open", async () => {
+test("older review uploads with digests still record progress without offering a pass for replay", async () => {
 	const repository = "kixel-ai/quest";
 	const digests = { diffDigest: "d".repeat(64), rulesDigest: "e".repeat(64) };
 	const decisions = [{ path: "a", start: 1, end: 1, title: "Choice", body: "Why.", seats: ["pick"] }];
@@ -36,14 +36,17 @@ test("a posted pass on a writer's PR replays until a later run leaves a finding 
 		...fields,
 	});
 	const upload = (...runs: object[]) => postTwice(INGEST.reviews.path, { repositoryId: QUEST_ID, runs, outcomes: [] });
-	const replays = async () => {
+	const progress = async () => {
 		const request = { pulls: [173, 174, 175, 176].map((number) => ({ repositoryId: QUEST_ID, number })) };
 		const answer = await fetch(`${server.origin}${PR_STATE.path}`, {
 			method: "POST",
 			headers: { Authorization: `Bearer ${TOKEN}` },
 			body: JSON.stringify(request),
 		});
-		return parsePrStateResponse(await answer.json(), request).progress.map(({ replay }) => replay);
+		const body = (await answer.json()) as { progress: unknown[] };
+		// The client drops unknown fields, so check the server's actual response too.
+		for (const entry of body.progress) expect(entry).not.toHaveProperty("replay");
+		return parsePrStateResponse(body, request).progress;
 	};
 	await upload(
 		run(173, 10, { ...digests, askFirst: ["pivot"], decisions }),
@@ -60,14 +63,13 @@ test("a posted pass on a writer's PR replays until a later run leaves a finding 
 		{ number: 175, diff_digest: null, rules_digest: null, ask_first: [] },
 		{ number: 176, diff_digest: null, rules_digest: null, ask_first: [] },
 	]);
-	expect<unknown>(await replays()).toEqual([
-		{ head: sha(10), mergeBase: sha(1), baseRef: "main", level: "M", ...digests, decisions, askFirst: ["pivot"] },
-		null,
-		null,
-		null,
-	]);
+	const passed = { level: "M", ordered: true, seats: [{ seat: "pick", open: false }] };
+	expect((await progress())[0]!.attempts).toMatchObject([passed]);
 	const reopened = run(173, 11, { ...digests, outcome: "findings open" });
 	reopened.rounds[0]!.findings = [{ path: "a", start: 1, end: 1, title: "bug", severity: "medium" }];
 	await upload(reopened);
-	expect(await replays()).toEqual([null, null, null, null]);
+	expect((await progress())[0]!.attempts).toMatchObject([
+		passed,
+		{ level: "M", ordered: true, seats: [{ seat: "pick", open: true }] },
+	]);
 });
