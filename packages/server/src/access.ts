@@ -13,6 +13,7 @@ export function access(team: string, audience: string, fetchKeys?: typeof global
 		jwks: `${issuer}/cdn-cgi/access/certs`,
 		audience,
 		fetch: fetchKeys,
+		shareFetch: true,
 		claims: ({ type, sub, email }) => {
 			if (type !== "app" || typeof sub !== "string" || typeof email !== "string" || email.length === 0)
 				throw new oidc.Refused("not an application token naming a user's email");

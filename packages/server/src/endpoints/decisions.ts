@@ -4,6 +4,8 @@ import type { Ingest } from "../endpoint";
 import { instant, type Rows, u16, u32, u64 } from "../rows";
 
 export const { path } = INGEST.decisions;
+export const admission = "push-access" as const;
+export const rateLimit = "none" as const;
 
 export const parse = (body: unknown) => parseDecisions(body);
 

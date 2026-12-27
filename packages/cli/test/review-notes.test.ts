@@ -452,18 +452,20 @@ fakes("review warns and uses local history only when Kixel Quest gives no answer
 	});
 	try {
 		const args = ["--root", s.repo, "review", "--new"];
-		for (status of [400, 401, 429, 200]) {
+		for (status of [400, 401, 200]) {
 			const run = await quest(...args);
 			expect(run.code).toBe(1);
 			expect(run.stderr).toContain(status === 200 ? "JSON" : `HTTP ${status}`);
 		}
 		expect(s.calls()).toBeEmpty();
-		status = 530;
-		const run = await quest(...args);
-		expect(run.code, run.stderr).toBe(0);
-		expect(run.stderr).toContain("HTTP 530");
-		expect(run.stderr).toContain("local review history");
-		expect(s.calls().length).toBeGreaterThan(0);
+		for (status of [429, 530]) {
+			const before = s.calls().length;
+			const run = await quest(...args);
+			expect(run.code, run.stderr).toBe(0);
+			expect(run.stderr).toContain(`HTTP ${status}`);
+			expect(run.stderr).toContain("local review history");
+			expect(s.calls().length).toBeGreaterThan(before);
+		}
 	} finally {
 		unstubAllGlobals();
 	}

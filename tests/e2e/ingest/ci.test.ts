@@ -114,7 +114,7 @@ test("an OIDC token posts only its own run, from an allowed owner, to /ingest/ci
 	expect(await refused(`${none}.${body}.${signature}`, 401)).toMatch(/RS256/);
 	// An unknown key id is not a refetch per request.
 	const unknown = Buffer.from(JSON.stringify({ alg: "RS256", kid: "k2" })).toString("base64url");
-	expect(await refused(`${unknown}.${body}.${signature}`, 502)).toMatch(/retry later/);
+	expect(await refused(`${unknown}.${body}.${signature}`, 401)).toMatch(/not signed by a key/);
 	expect(server.jwksReads).toBe(1);
 });
 

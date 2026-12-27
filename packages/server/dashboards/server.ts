@@ -74,7 +74,8 @@ export function dashboard(verify: Verify, { db, health, metaRepos = [], now = Da
 	// An unknown repository may be admitted at any moment, so only known ones are kept.
 	const projects = memo<Loaded>({ ...shared, max: SHARED_KEYS, keep: (loaded) => loaded !== null });
 	const reports = memo<Record<string, unknown>[]>({ ...shared, max: SHARED_KEYS });
-	const slot = pool(3);
+	// Leave room for a page's parallel queries, bounding queued reads by the number of shared report keys.
+	const slot = pool(3, SHARED_KEYS);
 	const query = (sql: string, params: Record<string, string>) => slot(() => read(db, sql, params));
 	async function load(page: Page, at: number, repo: string) {
 		const params = { param_stall: String(stall), param_repo: repo, param_meta_repos: meta };

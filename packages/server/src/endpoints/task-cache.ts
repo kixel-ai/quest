@@ -10,6 +10,8 @@ import { bearer, match } from "../auth";
 import { budgeted, type Connection, insert, rows } from "../shared/clickhouse";
 
 export const path = TASK_CACHE_EVENTS_PATH;
+export const admission = "cache-token";
+export const rateLimit = "none" as const;
 
 /** The cache Worker's lookup events. */
 export const parse = (body: unknown) => parseTaskCacheEvent(body);

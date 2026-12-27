@@ -1,21 +1,21 @@
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { parseQueue, type QueueUpload } from "@kixel-ai/quest-protocol/queue";
 import type { Sender } from "../auth";
-import { CLOCK_SKEW, type Ingest, open } from "../endpoint";
+import { CLOCK_SKEW, type Ingest } from "../endpoint";
 import { instant, type Rows, u32, u64 } from "../rows";
 
 export const { path } = INGEST.queue;
+export const admission = "push-or-queue";
+export const rateLimit = "none" as const;
 
 export const parse = (body: unknown) => parseQueue(body);
 
-export const ingest: Ingest = (body, { poster: { sender }, now, queueSenders }) => {
+export const ingest: Ingest = (body, { poster: { sender }, now, trustedQueue = false }) => {
 	const upload = parse(body);
-	const trusted = queueSenders?.has(`${sender.person}@${sender.host}`) ?? false;
-	if (upload.snapshot && !trusted) return "only a configured queue sender can post a snapshot";
+	if (upload.snapshot && !trustedQueue) return "only a configured queue sender can post a snapshot";
 	if (upload.snapshot && Date.parse(upload.snapshot.at) > now + CLOCK_SKEW)
 		throw new Error("the queue snapshot is more than five minutes ahead of the server");
-	const rows = queue(upload, sender, trusted);
-	return trusted ? open(rows) : { rows, admit: upload };
+	return { rows: queue(upload, sender, trustedQueue), admit: upload };
 };
 
 /** A queue post's events and, for a land daemon, landing evidence and the latest poll. */

@@ -108,6 +108,7 @@ test("only a verified Access application token reaches pages, scripts and data",
 	}
 	for (const assertion of [
 		"invalid",
+		await sign({}, { kid: "unknown" }),
 		await sign({ iss: `${issuer}.example` }),
 		await sign({ aud: "other" }),
 		await sign({ exp: 1 }),

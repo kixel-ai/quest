@@ -68,7 +68,9 @@ hosts that read the same seat.
 An alert receiver, the one [`quest land`](../merge-queue.md#alerts) and
 [CI](../github-actions.md#alert-on-ci-failures) alert, posts what it did with each
 alert to `POST /ingest/alerts` with an ingest token, up to 1,000 events from the
-last 30 days at once:
+last 30 days at once. The App must admit every repository in the batch and the
+token holder must have push access to each. A denial returns HTTP 422 and stores
+no events, including resolutions.
 
 ```json
 {"events":[{"id":"ci:acme/app:Nightly:main:1","at":"2026-12-23T10:00:00Z","source":"ci","repository":"acme/app","key":"ci:acme/app:Nightly:main","title":"Nightly failure on acme/app main","action":"received"}]}
@@ -94,6 +96,15 @@ A malformed event refuses the whole post, and reposting an event with the same
 repository, its row without either being the total. An alert counts as
 auto-resolved when it was resolved and never escalated. MTTR runs from its first event to its first
 resolution after any escalation.
+
+The server limits live GitHub requests and PR-state repository checks per authenticated token.
+Each route bucket allows a burst of 41 and refills at 41 per minute, based on two REST calls
+per fresh writer check and GitHub's [5,000 requests per hour per installation](https://docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api#primary-rate-limit-for-github-app-installations).
+`POST /ingest/pr-state`, `GET /ingest/github-token` and `GET /ingest/repositories`
+have separate buckets. The legacy `GET /ingest/review-decisions` shares the
+repository listing budget. A PR-state batch reserves one check per distinct
+repository before querying GitHub, while repository listing uses its request
+budget because push grants are cached. HTTP 429 includes `Retry-After`.
 
 With the same ingest bearer token, `GET /ingest/repositories` returns
 `{"repositories":["owner/repo", ...]}` with the current lowercase names

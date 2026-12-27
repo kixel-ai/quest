@@ -2,14 +2,16 @@ import { createHash } from "node:crypto";
 import { type HostMetricsUpload, parseHostMetrics } from "@kixel-ai/quest-core/host-metrics";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import type { Sender } from "../auth";
-import { type Ingest, open } from "../endpoint";
+import type { HostIngest } from "../endpoint";
 import { type Rows, Unfit } from "../rows";
 
 export const { path } = INGEST["host-metrics"];
+export const admission = "host-scoped";
+export const rateLimit = "none" as const;
 
 export const parse = (body: unknown, now: number) => parseHostMetrics(body, now);
 
-export const ingest: Ingest = (body, { poster, now }) => open(hostMetrics(parse(body, now), poster.sender));
+export const ingest: HostIngest = (body, { poster, now }) => hostMetrics(parse(body, now), poster.sender);
 
 const HOUR = 3_600_000;
 const hour = (at: string) => new Date(Math.floor(Date.parse(at) / HOUR) * HOUR).toISOString();

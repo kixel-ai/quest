@@ -68,7 +68,7 @@ a fresh clone never reviews it lower. Only runs with verified push access for
 the repository ID count. One request reads both that and the PR's writers. A
 host that sets neither `QUEST_INGEST_URL` nor `ingest.json` uses local history alone. When
 `QUEST_INGEST_URL` is set without a token, or the request times out, loses its connection,
-or returns HTTP 5xx or 403 (a repository Kixel Quest does not serve, or one the
+or returns HTTP 5xx, 429 (rate limited) or 403 (a repository Kixel Quest does not serve, or one the
 token's holder cannot push to), Quest warns and does the same. Other
 failures, including any other HTTP 4xx, invalid configuration and malformed
 results, stop the review.

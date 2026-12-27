@@ -53,5 +53,5 @@ function claims(payload: Record<string, unknown>): Claims {
 export function verifier(
 	options: { fetch?: typeof fetch; now?: () => number } = {},
 ): (token: string) => Promise<Claims> {
-	return oidc.verifier({ ...options, audience: oidc.CI_AUDIENCE, claims });
+	return oidc.verifier({ ...options, audience: oidc.CI_AUDIENCE, claims, shareFetch: true });
 }

@@ -1,6 +1,6 @@
 // `POST /ingest/pr-state` against ClickHouse: who may ask, and what it answers of holds, writers and progress.
 
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { REVIEW_DECISIONS } from "@kixel-ai/quest-protocol/ingest";
 import { PR_STATE, type PrStateRequest, parsePrStateResponse } from "@kixel-ai/quest-protocol/pr-state";
@@ -23,20 +23,24 @@ const spent = repositoryId(SPENT);
 const [open, locked, down] = [OPEN, LOCKED, DOWN].map(repositoryId) as [number, number, number];
 
 let db: Connection;
+let reader: Connection;
 let server: ReturnType<typeof Bun.serve>;
 const checks: PushCheck[] = [];
 /** Holds each access check open. */
 let gate: (() => Promise<void>) | undefined;
 
 beforeAll(async () => {
-	const clickhouse = await sharedClickHouse();
-	db = clickhouse.db;
+	({ db, reader } = await sharedClickHouse());
 	await admit(db, OPEN, LOCKED, DOWN, SPENT);
+});
+beforeEach(() => {
+	// The clock is frozen. Each case needs its own request and writer-check budgets.
+	checks.length = 0;
 	server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
 		...routes({
-			query: { readonly: clickhouse.reader, tokens: tokenDigests(digest("query")) },
+			query: { readonly: reader, tokens: tokenDigests(digest("query")) },
 			ingest: {
 				db,
 				tokens: ingestTokens(`Ada:1@desk=${digest("ada")},bob:2@tower=${digest("bob")}`),
@@ -53,11 +57,8 @@ beforeAll(async () => {
 		}),
 	});
 });
-afterAll(async () => {
+afterEach(async () => {
 	await server?.stop(true);
-});
-beforeEach(() => {
-	checks.length = 0;
 });
 
 const post = (body: unknown, token = "ada", method = "POST") =>
@@ -96,7 +97,9 @@ test("only an ingest token whose holder can push to every repository named is an
 		progress: Array(3).fill({ attempts: [], skipped: false, replay: null }),
 	});
 	// Allow a cached grant, once per repository.
-	expect(checks).toEqual([{ installation: 1, repository: open, sender: 1, now: NOW, fresh: false }]);
+	expect(checks).toEqual([
+		{ installation: 1, repository: open, repositoryName: OPEN, sender: 1, now: NOW, fresh: false },
+	]);
 });
 
 test("writer checks refuse a denial with 403 even when another repository runs out of REST quota", async () => {

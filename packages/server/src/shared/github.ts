@@ -34,7 +34,7 @@ export interface PushCheck {
 	repository: number;
 	sender: number;
 	/** Lowercase `owner/repo` name so push checks can fail over across pooled read Apps. */
-	repositoryName?: string;
+	repositoryName: string;
 	/** Private reads must confirm current access even after a recent upload. */
 	fresh?: boolean;
 	now: number;
@@ -220,11 +220,10 @@ export async function github(
 		return encodeURIComponent(string(account.login));
 	}
 	async function pushAccess({ installation, repository, repositoryName, sender, fresh, now }: PushCheck) {
-		const { candidates, unresolved } = await poolInstallations(installation, repositoryName, now);
+		const pool = await poolInstallations(installation, repositoryName, now);
 		let lastError: unknown;
-		let earliestReset = Infinity;
-		let spent = 0;
-		for (const candidate of candidates) {
+		let earliestReset = pool.earliestReset;
+		for (const candidate of pool.candidates) {
 			try {
 				// A login can change hands. Resolve the configured ID, then check it again on the grant.
 				const named = await (fresh
@@ -233,27 +232,27 @@ export async function github(
 				const path = `/repositories/${repository}/collaborators/${named}/permission`;
 				const { permission, user } = await pushRead(candidate, path);
 				if (user != null && object(user).id !== sender) throw new Error("GitHub returned another collaborator");
-				if (permission === "none" || permission === "read") return false;
+				if (permission === "none" || permission === "read" || permission === "triage") return false;
 				if (user == null || (permission !== "write" && permission !== "maintain" && permission !== "admin"))
 					throw new Error("GitHub did not confirm a repository permission");
 				return true;
 			} catch (error) {
 				if (!(error instanceof PushReadError)) throw error;
-				lastError = error.cause;
 				if (error.primaryReset === null) {
+					lastError = error.cause;
 					console.error(
 						`GitHub read App ${candidate.appId}: push check for repository ${repository} failed`,
 						lastError,
 					);
 				} else {
-					candidate.markExhausted(error.primaryReset, now);
-					earliestReset = Math.min(earliestReset, error.primaryReset);
-					spent++;
+					earliestReset = Math.min(earliestReset, candidate.markExhausted(error.primaryReset));
 				}
 			}
 		}
-		if (!unresolved && spent > 0 && spent === candidates.length) throw new AllAppsExhaustedError(earliestReset);
-		throw lastError ?? new Error(`no GitHub App installation covers repository ${repository}`);
+		if (lastError !== undefined) throw lastError;
+		if (pool.unresolved) throw new Error(`GitHub App installation lookup for repository ${repository} failed`);
+		if (earliestReset < Infinity) throw new AllAppsExhaustedError(earliestReset);
+		throw new Error(`no GitHub App installation covers repository ${repository}`);
 	}
 	/**
 	 * Every page of a list, each with when its response returned (epoch ms), read from `key` of an object page when

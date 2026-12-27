@@ -39,9 +39,10 @@ async function jwt(
 }
 
 /** A verifier reading `kids` as GitHub's keys at a settable time, counting reads, and failing them while `down`. */
-function harness(kids = ["k1"]) {
+function harness(kids = ["k1"], shareFetch = false) {
 	const state = { now: NOW, down: false, reads: 0, kids };
 	const verify = verifier({
+		shareFetch,
 		audience: AUDIENCE,
 		claims: (payload) => {
 			if (typeof payload.job !== "string") throw new Refused("no job");
@@ -118,17 +119,23 @@ test("keeps GitHub's cached keys through a failed read and reads again for a new
 	expect(state.reads).toBe(3);
 	state.now += 60 * 1000;
 	await expect(verify(await at("k3"))).rejects.toBeInstanceOf(Refused);
-	// Another unknown key inside the minute is not refused, since GitHub may have just rotated it in.
-	const pending = await verify(await at("k4")).catch((error: unknown) => error);
-	expect(pending).toBeInstanceOf(Unavailable);
-	expect((pending as Error).message).toMatch(/until GitHub's keys are read again/);
+	// Refusals cannot move the refresh deadline forward.
+	state.now += 59_999;
+	await expect(verify(await at("k4"))).rejects.toBeInstanceOf(Refused);
 	expect(state.reads).toBe(4);
+	state.kids = ["k3"];
+	state.now++;
+	expect(await verify(await at("k3"))).toEqual({ job: "build" });
+	await expect(verify(await at("k1"))).rejects.toBeInstanceOf(Refused);
+	expect(state.reads).toBe(5);
 });
 
 test("a verifier that never read GitHub's keys answers retry-later while GitHub is down", async () => {
 	const { state, verify } = harness();
 	state.down = true;
 	await expect(verify(await jwt())).rejects.toBeInstanceOf(Unavailable);
+	await expect(verify(await jwt())).rejects.toBeInstanceOf(Unavailable);
+	expect(state.reads).toBe(1);
 	state.now += 60 * 1000;
 	state.down = false;
 	expect(await verify(await jwt({}, { at: state.now }))).toEqual({ job: "build" });
@@ -144,8 +151,48 @@ test("concurrent requests on a cold verifier each read GitHub's keys until one r
 	]);
 	expect(state.reads).toBe(3);
 	// Once a read settled, an unknown key waits out the minute rather than reading again.
-	await expect(verify(await jwt({}, { kid: "k9" }))).rejects.toBeInstanceOf(Unavailable);
+	await expect(verify(await jwt({}, { kid: "k9" }))).rejects.toBeInstanceOf(Refused);
 	expect(state.reads).toBe(3);
+});
+
+test("server requests coalesce cold reads, failed refreshes and rotations, then check their own key", async () => {
+	const { state, verify } = harness(["k1"], true);
+	const [valid, next] = await Promise.all([jwt(), jwt({}, { kid: "k2" })]);
+	const check = () => Promise.all([valid!, next!].map((token) => verify(token).catch((e: unknown) => e)));
+	expect(await check()).toEqual([{ job: "build" }, expect.any(Refused)]);
+	expect(state.reads).toBe(1);
+	state.now += 60_000;
+	state.down = true;
+	await expect(Promise.all([next!, next!].map(verify))).rejects.toBeInstanceOf(Unavailable);
+	expect(state.reads).toBe(2);
+	expect(await check()).toEqual([{ job: "build" }, expect.any(Unavailable)]);
+	state.now += 60_000;
+	state.down = false;
+	state.kids.push("k2");
+	expect(await Promise.all([next!, next!].map(verify))).toEqual([{ job: "build" }, { job: "build" }]);
+	expect(state.reads).toBe(3);
+});
+
+test("mixed key sets skip malformed entries and keys intended for other uses", async () => {
+	const keys = [
+		null,
+		{},
+		{ kty: "RSA", kid: "bad" },
+		{ ...jwk, kid: "bad", n: "!" },
+		{ ...jwk, kid: "enc", use: "enc" },
+		{ ...jwk, kid: "other", alg: "RS512" },
+		{ ...jwk, kid: "sign", key_ops: ["sign"] },
+		{ ...jwk, kid: "k1", use: "sig" },
+	];
+	const verify = verifier({
+		audience: AUDIENCE,
+		claims: (payload) => payload.job,
+		now: () => NOW,
+		fetch: (async () => Response.json({ keys })) as unknown as typeof fetch,
+	});
+	expect(await verify(await jwt())).toBe("build");
+	for (const kid of ["bad", "enc", "other", "sign"])
+		await expect(verify(await jwt({}, { kid }))).rejects.toBeInstanceOf(Refused);
 });
 
 test("another issuer's tokens verify against its own key set, and its outage names it", async () => {

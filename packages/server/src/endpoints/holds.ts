@@ -5,6 +5,8 @@ import { CLOCK_SKEW, type Ingest } from "../endpoint";
 import type { Rows } from "../rows";
 
 export const { path } = INGEST.holds;
+export const admission = "push-access" as const;
+export const rateLimit = "none" as const;
 
 export const parse = (body: unknown) => parseHolds(body);
 

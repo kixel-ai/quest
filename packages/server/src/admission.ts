@@ -49,7 +49,7 @@ export const refuse = (status: number, error: string, headers: Record<string, st
 
 /** The App's current names and IDs, excluding a name another repository has taken over. */
 export async function repositories(db: Connection) {
-	const eligible = await query<{ name: string; repository_id: number; installation: number }>(
+	const eligible = await query<Admitted>(
 		db,
 		`SELECT name, repository_id, installation FROM v_repositories
 		INNER JOIN (
@@ -64,6 +64,7 @@ export async function repositories(db: Connection) {
 
 /** The repositories of {@link repositories}' rows a check names. */
 export interface Admitted {
+	name: string;
 	repository_id: number;
 	installation: number;
 }
@@ -78,11 +79,13 @@ export async function pushAccess(poster: Poster, asked: Admitted[], config: Inge
 	const checked = await Promise.allSettled(
 		[...new Map(asked.map((each) => [each.repository_id, each])).values()].map(async (each) => {
 			if (!canPush || poster.kind !== "token") throw new Unconfirmed("no GitHub App or uploader ID");
-			const { repository_id: repository, installation } = each;
+			const { name: repositoryName, repository_id: repository, installation } = each;
 			const sender = poster.sender.githubId;
-			const allowed = await canPush({ installation, repository, sender, now }).catch((cause: unknown) => {
-				throw new Unconfirmed(`repository ${repository}, installation ${installation}, sender ${sender}`, { cause });
-			});
+			const allowed = await canPush({ installation, repository, repositoryName, sender, now }).catch(
+				(cause: unknown) => {
+					throw new Unconfirmed(`repository ${repository}, installation ${installation}, sender ${sender}`, { cause });
+				},
+			);
 			return allowed ? [repository] : [];
 		}),
 	);
@@ -113,8 +116,7 @@ export async function writerAccess(
 	poster: Poster,
 	admitted: Admitted | undefined,
 	config: IngestConfig,
-	brokerRepository?: string,
-	fresh = true,
+	options: { reportExhausted?: boolean; fresh?: boolean } = {},
 ): Promise<Response | null> {
 	if (!admitted || poster.kind !== "token") return refuse(403, "writer access required");
 	if (!config.canPush) return refuse(503, "GitHub App unavailable");
@@ -122,15 +124,15 @@ export async function writerAccess(
 		const verified = await config.canPush({
 			installation: admitted.installation,
 			repository: admitted.repository_id,
-			...(brokerRepository === undefined ? {} : { repositoryName: brokerRepository }),
+			repositoryName: admitted.name,
 			sender: poster.sender.githubId,
 			now: config.now(),
-			fresh,
+			fresh: options.fresh ?? true,
 		});
 		return verified ? null : refuse(403, "writer access required");
 	} catch (error) {
 		// Only the token broker reports a reset. Keep batch refusals as values so a permanent denial wins.
-		if (brokerRepository !== undefined && error instanceof AllAppsExhaustedError) throw error;
+		if (options.reportExhausted && error instanceof AllAppsExhaustedError) throw error;
 		console.error("Cannot confirm writer access", {
 			repository_id: admitted.repository_id,
 			installation: admitted.installation,

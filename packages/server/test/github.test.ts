@@ -120,7 +120,8 @@ test("review push grants and denials follow immutable IDs and cache for their TT
 		return answer instanceof Response ? answer : Response.json(answer);
 	}) as typeof fetch);
 	const gh = await github(1, privateKey);
-	const check = (now: number, repository = 7, sender = 42) => gh.canPush({ installation: 5, repository, sender, now });
+	const check = (now: number, repository = 7, sender = 42) =>
+		gh.canPush({ installation: 5, repository, repositoryName: `org/repo-${repository}`, sender, now });
 	expect(await check(0)).toBe(true);
 	expect(await check(899_999)).toBe(true);
 	expect(requests).toEqual(["/user/42", "/repositories/7/collaborators/renamed/permission"]);
@@ -154,7 +155,16 @@ test("review push grants and denials follow immutable IDs and cache for their TT
 	answer = { permission: "maintain", user: { id: 42 } };
 	expect(await check(1_860_000)).toBe(true);
 	answer = { permission: "none" };
-	expect(await gh.canPush({ installation: 5, repository: 7, sender: 42, now: 1_860_001, fresh: true })).toBe(false);
+	expect(
+		await gh.canPush({
+			installation: 5,
+			repository: 7,
+			repositoryName: "org/repo-7",
+			sender: 42,
+			now: 1_860_001,
+			fresh: true,
+		}),
+	).toBe(false);
 	expect(await check(1_860_001)).toBe(false);
 });
 

@@ -177,6 +177,7 @@ describe("readTokenPool", () => {
 			exhausted: [sha256("a1_moq_1")],
 		});
 		expect(failover.token).toBe("a2_moq_1");
+		expect((await pool.installations(10, "moq-dev/moq", clock)).candidates.map((app) => app.appId)).toEqual([100, 200]);
 		const otherMoqRepo = await pool.readToken(10, 2, clock, undefined, { repositoryName: "moq-dev/hang.live" });
 		expect(otherMoqRepo.token).toBe("a2_moq_2");
 		const kixelRepo = await pool.readToken(11, 3, clock, undefined, { repositoryName: "kixel-ai/quest" });
@@ -191,11 +192,63 @@ describe("readTokenPool", () => {
 				exhausted: [sha256("a1_moq_1"), sha256("a2_moq_1")],
 			}),
 		).rejects.toMatchObject({ resetAt: reset1 });
+		expect((await pool.installations(10, "moq-dev/moq", clock)).candidates.map((app) => app.appId)).toEqual([100]);
 
 		// Once reset1 passes, App 1 recovers and mints a fresh token.
 		clock = reset1;
 		const recovered = await pool.readToken(10, 1, clock, undefined, { repositoryName: "moq-dev/moq" });
 		expect(recovered.token).toBe("a1_moq_4");
+	});
+
+	test("a rejected replacement is kept when the other configured App is uninstalled", async () => {
+		let minted = 0;
+		const primary = await makeApp(
+			1,
+			() =>
+				Response.json({
+					token: `token-${++minted}`,
+					expires_at: new Date(NOW + 3_600_000).toISOString(),
+				}),
+			() => NOW,
+		);
+		const missing = await makeApp(
+			2,
+			() => Response.json([]),
+			() => NOW,
+		);
+		const pool = readTokenPool([{ ...primary, primary: true }, missing]);
+		const read = (rejected?: string) => pool.readToken(1, 7, NOW, rejected, { repositoryName: "org/repo" });
+		const first = await read();
+		const second = await read(sha256(first.token));
+		expect(second.token).toBe("token-2");
+		expect(await read(sha256(second.token))).toEqual(second);
+		expect(minted).toBe(2);
+	});
+
+	test("core and GraphQL recover independently when both are spent", async () => {
+		const core = NOW + 120_000;
+		const graphql = NOW + 240_000;
+		const app = await makeApp(
+			1,
+			(path) =>
+				path === "/rate_limit"
+					? Response.json({
+							resources: {
+								core: { remaining: 0, reset: core / 1000 },
+								graphql: { remaining: 0, reset: graphql / 1000 },
+							},
+						})
+					: Response.json({ token: "first", expires_at: new Date(NOW + 3_600_000).toISOString() }),
+			() => NOW,
+		);
+		const pool = readTokenPool([{ ...app, primary: true }]);
+		const token = await pool.readToken(1, 7, NOW);
+		await expect(pool.readToken(1, 7, NOW, undefined, { exhausted: [sha256(token.token)] })).rejects.toMatchObject({
+			resetAt: graphql,
+		});
+		expect((await pool.installations(1, "org/repo", NOW)).candidates).toHaveLength(0);
+		expect((await pool.installations(1, "org/repo", core)).candidates).toHaveLength(1);
+		await expect(pool.readToken(1, 7, core)).rejects.toMatchObject({ resetAt: graphql });
 	});
 
 	test("prefers transient mint errors over AllAppsExhaustedError and logs misconfigured extra Apps", async () => {
@@ -289,7 +342,7 @@ describe("readTokenPool", () => {
 			// A previous list had no installation. Once stale, that absence cannot settle a failed refresh.
 			await expect(gh.canPush({ ...check, now: NOW - 15 * 60_000 })).rejects.toBeInstanceOf(AllAppsExhaustedError);
 			for (const now of [NOW, NOW + 1]) {
-				await expect(gh.canPush({ ...check, now })).rejects.toThrow("HTTP 403");
+				await expect(gh.canPush({ ...check, now })).rejects.toThrow("installation lookup");
 				await expect(token(now)).rejects.toThrow("installation lookup");
 			}
 			expect(lookups).toBe(1);
@@ -342,19 +395,17 @@ describe("readTokenPool", () => {
 		});
 	}
 
-	test("canPush can still use a cooled primary's REST quota after an extra App fails", async () => {
-		let cooling = false;
+	test("canPush skips every exhausted REST installation until its own reset", async () => {
 		const seen: number[] = [];
 		const gh = await pushApps((id, step) => {
 			if (step !== "login") return;
 			seen.push(id);
-			if (!cooling) return spent(NOW + 180_000);
-			if (id === 1) return;
-			throw new Error("connection lost");
+			if (seen.length <= 2) return spent(NOW + id * 180_000);
 		});
-		await expect(gh.canPush({ ...check, repositoryName: undefined })).rejects.toBeInstanceOf(AllAppsExhaustedError);
-		cooling = true;
-		expect(await gh.canPush(check)).toBe(true);
+		for (const now of [NOW, NOW + 179_999])
+			await expect(gh.canPush({ ...check, now })).rejects.toMatchObject({ resetAt: NOW + 180_000 });
+		expect(seen).toEqual([1, 2]);
+		expect(await gh.canPush({ ...check, now: NOW + 180_000 })).toBe(true);
 		expect(seen).toEqual([1, 2, 1]);
 	});
 

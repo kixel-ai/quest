@@ -9,6 +9,7 @@ import {
 	type HeldPullRef,
 	type HoldState,
 	PR_STATE,
+	PR_STATE_REFS,
 	type PrStateRequest,
 	type PrStateResponse,
 	type PullProgress,
@@ -26,6 +27,8 @@ import { type Connection, rows } from "../shared/clickhouse";
 import { pool } from "../shared/limits";
 
 export const { path } = PR_STATE;
+export const admission = "push-access" as const;
+export const rateLimit = "github" as const;
 
 export const parse = (body: unknown) => parsePrStateRequest(body);
 
@@ -462,11 +465,18 @@ async function prState(
 /** How long a request's reads may take together, under Bun's idle timeout (src/main.ts), as `/api/query` allows. */
 const READ_TIMEOUT = 20_000;
 
-/** Bounds the writer checks in flight over every request, each two GitHub reads. */
-const checks = pool(8);
+/** Each check costs two GitHub reads. Queue at most one full page of refs across requests. */
+const checks = pool(8, PR_STATE_REFS);
 
 /** Answer a {@link PR_STATE} request whole, or refuse it whole when its poster cannot push to one repository it names. */
-export async function answerPrState(body: unknown, poster: Poster, config: IngestConfig, reader: Connection) {
+export async function answerPrState(
+	body: unknown,
+	poster: Poster,
+	config: IngestConfig,
+	reader: Connection,
+	signal: AbortSignal,
+	reserve: (checks: number) => Response | null,
+) {
 	let asked: PrStateRequest;
 	try {
 		asked = parse(body);
@@ -479,11 +489,14 @@ export async function answerPrState(body: unknown, poster: Poster, config: Inges
 	const admitted = new Map([...(await repositories(config.db)).values()].map((row) => [row.repository_id, row]));
 	// Every repository must be admitted before GitHub is asked about any, so a request cannot choose how many it checks.
 	const uncovered = [...named].some((id) => !admitted.has(id));
-	const refusals = uncovered
-		? [refuse(403, "writer access required")]
-		: await Promise.all(
-				[...named].map((id) => checks(() => writerAccess(poster, admitted.get(id), config, undefined, false))),
-			);
+	if (uncovered) return refuse(403, "writer access required");
+	const limited = reserve(named.size);
+	if (limited) return limited;
+	const batch = new AbortController();
+	const pending = AbortSignal.any([signal, batch.signal]);
+	const refusals = await Promise.all(
+		[...named].map((id) => checks(() => writerAccess(poster, admitted.get(id), config, { fresh: false }), pending)),
+	).finally(() => batch.abort());
 	// Refused for good before refused for now, so a caller never retries what cannot succeed.
 	const refused = refusals.find((r) => r?.status === 403) ?? refusals.find((r) => r !== null);
 	if (refused) return refused;

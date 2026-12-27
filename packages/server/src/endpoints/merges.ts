@@ -3,6 +3,8 @@ import { parseMerges } from "@kixel-ai/quest-protocol/ingest/merges";
 import type { Ingest } from "../endpoint";
 
 export const { path } = INGEST.merges;
+export const admission = "push-access" as const;
+export const rateLimit = "none" as const;
 
 export const parse = (body: unknown) => parseMerges(body);
 

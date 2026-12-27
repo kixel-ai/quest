@@ -1,12 +1,14 @@
 import { type CiUpload, parseCi } from "@kixel-ai/quest-protocol/ci";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
-import { type Ingest, open, type Poster } from "../endpoint";
+import type { Ingest, Poster } from "../endpoint";
 import { instant, type Rows, u16, u32, u64 } from "../rows";
 
 /** The host a CI post authorized by an OIDC token is attributed to. */
 export const ACTIONS_HOST = "github-actions";
 
 export const { path } = INGEST.ci;
+export const admission = "push-or-oidc";
+export const rateLimit = "ci" as const;
 
 export const parse = (body: unknown) => parseCi(body);
 
@@ -27,7 +29,7 @@ export const ingest: Ingest<Poster> = (body, { poster }) => {
 		run.branch !== branch
 	)
 		return `the token is for ${claims.repository} run ${claims.runId} attempt ${claims.attempt} (${claims.event} on ${branch} at ${claims.sha}), not the posted run`;
-	return open(ci(upload, ACTIONS_HOST));
+	return { rows: ci(upload, ACTIONS_HOST), admit: upload };
 };
 
 /** A CI post's job, stages, and benchmark points, posted from `host`. */

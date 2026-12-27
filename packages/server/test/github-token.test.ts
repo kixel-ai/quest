@@ -1,11 +1,14 @@
 import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { INGEST, INGEST_REPOSITORIES, REVIEW_DECISIONS } from "@kixel-ai/quest-protocol/ingest";
 import {
 	GITHUB_READ_TOKEN,
 	GITHUB_READ_TOKEN_EXHAUSTED,
 	parseGitHubReadToken,
 } from "@kixel-ai/quest-protocol/ingest/github-token";
+import { PR_STATE } from "@kixel-ai/quest-protocol/pr-state";
 import { brokerTokens, ingestTokens, tokenDigests } from "../src/auth";
+import { GITHUB_REQUESTS } from "../src/ingest";
 import { routes } from "../src/main";
 import { type Connection, exec, rows } from "../src/shared/clickhouse";
 import type { GitHub, PushCheck } from "../src/shared/github";
@@ -80,6 +83,7 @@ beforeEach(async () => {
 	mints.length = 0;
 	await exec(db, "TRUNCATE TABLE app_repositories");
 	await exec(db, "TRUNCATE TABLE repository_names");
+	await exec(db, "TRUNCATE TABLE decisions");
 	await admit(db, "kixel-ai/quest");
 });
 
@@ -283,6 +287,139 @@ for (const [scenario, first, second] of [
 		}
 	});
 }
+
+const repoId = repositoryId("kixel-ai/quest");
+const request = (path: string, token: string, body?: unknown) =>
+	new Request(`http://quest${path}`, {
+		headers: { authorization: `Bearer ${token}` },
+		...(body !== undefined && { method: "POST", body: JSON.stringify(body) }),
+	});
+
+for (const [path, body] of [
+	[PR_STATE.path, { pulls: [{ repositoryId: repoId, number: 1 }] }],
+	[INGEST.decisions.path, decisions[0]],
+	[INGEST_REPOSITORIES, undefined],
+	[`${REVIEW_DECISIONS}?repositoryId=${repoId}&number=1`, undefined],
+] as const) {
+	test(`${path} uses the second App when the primary exhausts core REST`, async () => {
+		const seen: number[] = [];
+		const gh = await pushApps((id, step) => {
+			if (step !== "login") return;
+			seen.push(id);
+			if (id === 1) return spent(NOW + 180_000);
+		});
+		const handle = routes({
+			query: { readonly: reader, tokens: [] },
+			ingest: { db, tokens: ingest, canPush: gh.canPush, oidc: null, now: () => NOW },
+		}).fetch;
+		const response = await handle(request(path, "host-token", body));
+		expect(response.status).toBe(200);
+		expect(seen).toEqual([1, 2]);
+		if (path === INGEST_REPOSITORIES) expect(await response.json()).toEqual({ repositories: ["kixel-ai/quest"] });
+	});
+}
+
+test("triage is a permanent denial for reads and writes", async () => {
+	const gh = await pushApps((_, step) =>
+		step === "permission" ? Response.json({ permission: "triage", user: { id: 432854 } }) : undefined,
+	);
+	const handle = routes({
+		query: { readonly: reader, tokens: [] },
+		ingest: { db, tokens: ingest, canPush: gh.canPush, oidc: null, now: () => NOW },
+	}).fetch;
+	expect(
+		(await handle(request(PR_STATE.path, "host-token", { pulls: [{ repositoryId: repoId, number: 1 }] }))).status,
+	).toBe(403);
+	expect((await handle(request(INGEST.ci.path, "host-token", ci[0]))).status).toBe(422);
+});
+
+test("live GitHub endpoints limit each authenticated token before work and refill over time", async () => {
+	let now = NOW;
+	const tokens = ingestTokens(`dev:1@desk=${digest("a")},dev:1@desk=${digest("b")}`);
+	const brokers = brokerTokens(`dev:1@desk=${digest("c")},dev:1@desk=${digest("d")}`, tokens);
+	let checks = 0;
+	const handle = routes({
+		query: { readonly: reader, tokens: [] },
+		ingest: {
+			db,
+			tokens,
+			brokerTokens: brokers,
+			oidc: null,
+			now: () => now,
+			canPush: async () => {
+				checks++;
+				return true;
+			},
+		},
+	}).fetch;
+	for (const [path, first, other, body, normal] of [
+		[PR_STATE.path, "a", "b", {}, 400],
+		[GITHUB_READ_TOKEN, "c", "d", undefined, 400],
+		[INGEST_REPOSITORIES, "a", "b", undefined, 200],
+	] as const) {
+		const ask = async (token: string) => handle(request(path, token, body));
+		for (let i = 0; i < GITHUB_REQUESTS; i++) expect((await ask(first)).status).toBe(normal);
+		const before = checks;
+		const limited = await ask(first);
+		expect(limited.status).toBe(429);
+		expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
+		expect(checks).toBe(before);
+		expect((await ask(other)).status).toBe(normal);
+		expect((await ask("invalid")).status).toBe(401);
+		now += 60_000;
+		expect((await ask(first)).status).toBe(normal);
+	}
+});
+
+test("repeated listings in one flush reuse GitHub grants even for more repositories than the burst", async () => {
+	const names = Array.from({ length: GITHUB_REQUESTS }, (_, i) => `kixel-ai/repo-${i}`);
+	await admit(db, ...names);
+	let reads = 0;
+	const gh = await pushApps((_, step) => {
+		if (step === "permission") reads++;
+	}, []);
+	const handle = routes({
+		query: { readonly: reader, tokens: [] },
+		ingest: { db, tokens: ingest, canPush: gh.canPush, oidc: null, now: () => NOW },
+	}).fetch;
+	// Session records, holds, reviews and host logs each ask for coverage.
+	for (let i = 0; i < 4; i++) {
+		const response = await handle(request(INGEST_REPOSITORIES, "host-token"));
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({ repositories: [...names, "kixel-ai/quest"].sort() });
+		expect(reads).toBe(names.length + 1);
+	}
+});
+
+test("PR state reserves the whole batch once per distinct repository before checking any", async () => {
+	const names = Array.from({ length: Math.floor(GITHUB_REQUESTS / 2) }, (_, i) => `acme/test-${i}`);
+	await admit(db, ...names);
+	let now = NOW;
+	let checks = 0;
+	const handle = routes({
+		query: { readonly: reader, tokens: [] },
+		ingest: {
+			db,
+			tokens: ingest,
+			oidc: null,
+			now: () => now,
+			canPush: async () => {
+				checks++;
+				return false;
+			},
+		},
+	}).fetch;
+	const pulls = ["kixel-ai/quest", ...names].map((name) => ({ repositoryId: repositoryId(name), number: 1 }));
+	const ask = () => handle(request(PR_STATE.path, "host-token", { pulls: [...pulls, ...pulls] }));
+	expect((await ask()).status).toBe(403);
+	expect(checks).toBe(pulls.length);
+	const limited = await ask();
+	expect(limited.status).toBe(429);
+	expect(checks).toBe(pulls.length);
+	now += Number(limited.headers.get("retry-after")) * 1000;
+	expect((await ask()).status).toBe(403);
+	expect(checks).toBe(2 * pulls.length);
+});
 
 test("without a GitHub App, name-only posts to an admitted repository must retry", async () => {
 	const { fetch: handle } = routes({

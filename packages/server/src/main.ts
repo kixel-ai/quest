@@ -52,7 +52,7 @@ import {
 	sharedHealth,
 	staleMinutes,
 } from "./health";
-import { CI_POSTS, handleIngest, isIngest } from "./ingest";
+import { handleIngest, ingestLimits, isIngest } from "./ingest";
 import { DATABASE, migrate, READONLY_USER } from "./migrate";
 import { verifier } from "./oidc";
 import { handleQuery, type QueryConfig } from "./query";
@@ -60,7 +60,6 @@ import { type Recovery, recovery } from "./redelivery";
 import { refEvents } from "./refs";
 import { type Connection, STATEMENT_TIMEOUT } from "./shared/clickhouse";
 import { github } from "./shared/github";
-import { limiter } from "./shared/limits";
 import { parseReadApps } from "./shared/read-token-pool";
 import { tracker } from "./shared/repositories";
 import { syncTree } from "./shared/sync-tree";
@@ -99,7 +98,7 @@ export function routes(config: Config) {
 			redelivery: () => ({ status: "unconfigured" }),
 		},
 	);
-	const ciPosts = limiter(CI_POSTS);
+	const limits = ingestLimits();
 	const site =
 		config.verifyAccess &&
 		dashboard(config.verifyAccess, { db: config.query.readonly, health, metaRepos: config.metaRepos });
@@ -112,7 +111,7 @@ export function routes(config: Config) {
 			if (path === "/api/runaways") return handleRunaways(request, config.query, health);
 			if (path === "/webhooks/github") return config.webhook ? handleWebhook(request, config.webhook) : notFound();
 			if (path === QUERY_PATH) return handleQuery(request, config.query);
-			if (isIngest(path)) return handleIngest(request, path, config.ingest, config.query.readonly, ciPosts);
+			if (isIngest(path)) return handleIngest(request, path, config.ingest, config.query.readonly, limits);
 			return site ? site(request) : notFound();
 		},
 	};

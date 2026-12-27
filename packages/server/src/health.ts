@@ -12,7 +12,7 @@ import type { RedeliveryState } from "./redelivery";
 import { type Loop, repeat } from "./shared/background";
 import { type Connection, send } from "./shared/clickhouse";
 import { memo } from "./shared/coalesce";
-import { pool } from "./shared/limits";
+import { PoolFull, pool } from "./shared/limits";
 
 /** How long the health queries may take together. */
 const TIMEOUT = 5_000;
@@ -1224,7 +1224,7 @@ export function sharedHealth(readonly: Connection, config: HealthConfig, now = D
 		}));
 	const run = (threshold: number) =>
 		evaluate(readonly, config, threshold, now(), (signal) => runaways.refresh("", () => readRunaways(signal)));
-	const override = pool(1);
+	const override = pool(1, SHARED_THRESHOLDS);
 	const load = () => run(config.staleMinutes);
 	return {
 		config,
@@ -1262,7 +1262,13 @@ export async function handleHealth(request: Request, query: QueryConfig, health:
 	const param = new URL(request.url).searchParams.get("stale");
 	const threshold = param === null ? health.config.staleMinutes : staleMinutes(param);
 	if (threshold === null) return text(400, `stale is whole minutes from 1 to ${MAX_STALE_MINUTES}`, HEADERS);
-	const evaluation = await health.evaluation(threshold);
+	let evaluation: Evaluation;
+	try {
+		evaluation = await health.evaluation(threshold);
+	} catch (error) {
+		if (error instanceof PoolFull) return text(503, "health checks busy", HEADERS);
+		throw error;
+	}
 	// The sweeps' state is already in memory, so it is always current.
 	const checks = { ...evaluation.checks, webhookRedelivery: webhookRedelivery(health.config.redelivery()) };
 	const ok = Object.values(checks).every((check) => check.ok);

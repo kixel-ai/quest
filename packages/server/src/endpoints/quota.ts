@@ -1,14 +1,16 @@
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { parseQuota, type QuotaUpload } from "@kixel-ai/quest-protocol/quota";
 import type { Sender } from "../auth";
-import { type Ingest, open } from "../endpoint";
+import type { HostIngest } from "../endpoint";
 import { type Rows, seconds, u32 } from "../rows";
 
 export const { path } = INGEST.quota;
+export const admission = "host-scoped";
+export const rateLimit = "none" as const;
 
 export const parse = (body: unknown, now: number) => parseQuota(body, now);
 
-export const ingest: Ingest = (body, { poster, now }) => open(quota(parse(body, now), poster.sender));
+export const ingest: HostIngest = (body, { poster, now }) => quota(parse(body, now), poster.sender);
 
 const HOUR = 60 * 60;
 

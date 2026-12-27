@@ -98,6 +98,7 @@ test("a review goes on without an unavailable answer, always saying so", async (
 		[() => new Response("maintenance", { status: 503 }), "answered HTTP 503: maintenance"],
 		// Not a repository Kixel Quest serves, or one this token's holder cannot push to.
 		[() => new Response("writer access required", { status: 403 }), "answered HTTP 403: writer access required"],
+		[() => new Response("rate limited", { status: 429 }), "answered HTTP 429: rate limited"],
 		[throwing(new TypeError("connection refused")), "failed: connection refused"],
 		[throwing(new DOMException("the operation timed out", "TimeoutError")), "failed: the operation timed out"],
 	] as const) {

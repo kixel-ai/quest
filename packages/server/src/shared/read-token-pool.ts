@@ -134,7 +134,7 @@ export interface PoolInstallation {
 	installationId: number;
 	client: GitHubApp;
 	/** Mark this installation rate-limited until `resetAt` (epoch ms on host clock), evicting its cached read tokens. */
-	markExhausted(resetAt: number, now?: number): void;
+	markExhausted(resetAt: number): number;
 }
 
 /**
@@ -147,10 +147,10 @@ export function readTokenPool(apps: readonly ReadTokenApp[]) {
 	const appById = new Map(apps.map((app) => [app.id, app]));
 	const cached = new Map<string, CachedReadToken>();
 	const minted = new Map<string, MintedRecord>();
-	const exhaustedUntil = new Map<string, number>();
+	const cooldowns = new Map<string, { core: number; graphql: number }>();
 	const cursors = new Map<number, number>();
 	const mints = flights<string, MintedToken>();
-	const probes = flights<string, number | null>();
+	const probes = flights<string, void>();
 	const extraState = new Map<number, ExtraAppState>();
 	for (const app of apps) {
 		if (!app.primary) extraState.set(app.id, { repos: new Map(), refreshing: flights(), resolving: flights() });
@@ -247,7 +247,7 @@ export function readTokenPool(apps: readonly ReadTokenApp[]) {
 	function prune(now: number): void {
 		for (const [key, entry] of cached) if (entry.expires <= now + CLI_READ_MARGIN) cached.delete(key);
 		for (const [digest, record] of minted) if (record.expires <= now) minted.delete(digest);
-		for (const [key, until] of exhaustedUntil) if (until <= now) exhaustedUntil.delete(key);
+		for (const [key, { core, graphql }] of cooldowns) if (core <= now && graphql <= now) cooldowns.delete(key);
 	}
 
 	function evictInstallation(instKey: string): void {
@@ -255,79 +255,81 @@ export function readTokenPool(apps: readonly ReadTokenApp[]) {
 		for (const key of cached.keys()) if (key.startsWith(prefix)) cached.delete(key);
 	}
 
-	function markExhausted(appId: number, installationId: number, resetAt: number, now: number): void {
-		const instKey = `${appId}:${installationId}`;
-		const existing = exhaustedUntil.get(instKey) ?? 0;
-		exhaustedUntil.set(instKey, Math.max(existing, clampCooldown(resetAt, now)));
+	/** CLI tokens serve both APIs, so both quotas must have recovered. */
+	function readReset(instKey: string): number {
+		const until = cooldowns.get(instKey);
+		return until ? Math.max(until.core, until.graphql) : 0;
+	}
+
+	function markExhausted(instKey: string, bucket: "core" | "graphql", resetAt: number, now: number): number {
+		const until = cooldowns.get(instKey) ?? { core: 0, graphql: 0 };
+		until[bucket] = Math.max(until[bucket], clampCooldown(resetAt, now));
+		cooldowns.set(instKey, until);
 		evictInstallation(instKey);
+		return until[bucket];
 	}
 
 	/**
 	 * Confirm a client's exhaustion claim against GitHub's zero-cost `GET /rate_limit` using the minted token itself,
-	 * returning the confirmed reset timestamp (on this server's clock) if `core` or `graphql` is spent, or null.
+	 * recording each confirmed reset separately on this server's clock.
 	 */
-	async function confirmExhausted(digest: string, record: MintedRecord): Promise<number | null> {
+	async function confirmExhausted(digest: string, record: MintedRecord, now: number): Promise<void> {
 		const app = appById.get(record.appId);
-		if (app === undefined) return null;
+		if (app === undefined) return;
 		return probes(digest, async () => {
 			try {
 				const response = await app.client.request("/rate_limit", record.token);
 				if (!response.ok) {
 					await response.body?.cancel();
-					return null;
+					return;
 				}
 				const data = object(await response.json(), "rate_limit");
 				const resources = object(data.resources, "rate_limit.resources");
-				let confirmed: number | null = null;
 				const offset = app.client.clockOffset();
 				for (const bucket of ["core", "graphql"] as const) {
 					const raw = resources[bucket];
 					if (typeof raw !== "object" || raw === null || Array.isArray(raw)) continue;
 					const info = raw as Record<string, unknown>;
 					if (info.remaining === 0 && typeof info.reset === "number" && Number.isFinite(info.reset)) {
-						const resetMs = info.reset * 1000 - offset;
-						confirmed = confirmed === null ? resetMs : Math.min(confirmed, resetMs);
+						markExhausted(`${app.id}:${record.installationId}`, bucket, info.reset * 1000 - offset, now);
 					}
 				}
-				return confirmed;
 			} catch (error) {
 				console.error(`GitHub read App ${record.appId}: /rate_limit confirmation failed`, error);
-				return null;
 			}
 		});
 	}
 
 	/**
-	 * Healthy covering App installations for `repositoryName`, starting with the primary App when it is not cooled down,
-	 * followed by extra covering Apps, then any cooled-down installations as a last resort.
+	 * Push checks use only REST. Keep GraphQL-only exhaustion out of the candidate decision, and return the first
+	 * core reset so even an entirely cooled pool can answer without another GitHub call.
 	 */
-	async function installations(primaryInstallation: number, repositoryName: string | undefined, now = Date.now()) {
+	async function installations(primaryInstallation: number, repositoryName: string, now = Date.now()) {
 		prune(now);
-		const healthy: PoolInstallation[] = [];
-		const cooled: PoolInstallation[] = [];
+		const candidates: PoolInstallation[] = [];
+		let earliestReset = Infinity;
 		let unresolved = false;
 		for (const app of apps) {
-			const inst = app.primary
-				? primaryInstallation
-				: repositoryName
-					? await resolveInstallation(app, repositoryName, now)
-					: null;
+			const inst = app.primary ? primaryInstallation : await resolveInstallation(app, repositoryName, now);
 			if (inst === null) continue;
 			if (inst === "unavailable") {
 				unresolved = true;
 				continue;
 			}
-			const entry: PoolInstallation = {
+			const instKey = `${app.id}:${inst}`;
+			const until = cooldowns.get(instKey)?.core ?? 0;
+			if (until > now) {
+				earliestReset = Math.min(earliestReset, until);
+				continue;
+			}
+			candidates.push({
 				appId: app.id,
 				installationId: inst,
 				client: app.client,
-				markExhausted: (resetAt, at = now) => markExhausted(app.id, inst, resetAt, at),
-			};
-			const until = exhaustedUntil.get(`${app.id}:${inst}`);
-			if (until !== undefined && until > now) cooled.push(entry);
-			else healthy.push(entry);
+				markExhausted: (resetAt) => markExhausted(instKey, "core", resetAt, now),
+			});
 		}
-		return { candidates: [...healthy, ...cooled], unresolved };
+		return { candidates, unresolved, earliestReset };
 	}
 
 	async function readToken(
@@ -363,9 +365,8 @@ export function readTokenPool(apps: readonly ReadTokenApp[]) {
 			const record = minted.get(digest);
 			if (record === undefined || record.repositoryId !== repository) continue;
 			const instKey = `${record.appId}:${record.installationId}`;
-			if ((exhaustedUntil.get(instKey) ?? 0) > now) continue;
-			const confirmedReset = await confirmExhausted(digest, record);
-			if (confirmedReset !== null) markExhausted(record.appId, record.installationId, confirmedReset, now);
+			if (readReset(instKey) > now) continue;
+			await confirmExhausted(digest, record, now);
 		}
 
 		const count = apps.length;
@@ -373,6 +374,8 @@ export function readTokenPool(apps: readonly ReadTokenApp[]) {
 
 		let earliestReset = Infinity;
 		let lastError: unknown;
+		let covering = 0;
+		let replacement: { key: string; hit: CachedReadToken; index: number } | undefined;
 
 		for (let offset = 0; offset < count; offset++) {
 			const index = (start + offset) % count;
@@ -388,17 +391,20 @@ export function readTokenPool(apps: readonly ReadTokenApp[]) {
 				continue;
 			}
 			const instKey = `${app.id}:${inst}`;
-			const until = exhaustedUntil.get(instKey);
-			if (until !== undefined && until > now) {
+			covering++;
+			const until = readReset(instKey);
+			if (until > now) {
 				earliestReset = Math.min(earliestReset, until);
 				continue;
 			}
 			const cacheKey = `${instKey}:${repository}`;
 			const hit = cached.get(cacheKey);
 			if (hit !== undefined && hit.expires > now + CLI_READ_MARGIN) {
-				// On a single-App pool, return a cooldown-protected rejected token rather than minting again;
-				// on a multi-App pool, skip to another healthy App if possible.
-				if (hit.sha256 === rejected && count > 1) continue;
+				// Let the normal rotation discover whether any other App actually covers this repository.
+				if (hit.sha256 === rejected) {
+					replacement = { key: cacheKey, hit, index };
+					continue;
+				}
 				cursors.set(repository, (index + 1) % count);
 				return { token: hit.token, expiresAt: hit.expiresAt };
 			}
@@ -407,7 +413,7 @@ export function readTokenPool(apps: readonly ReadTokenApp[]) {
 					const tokenMinted = await app.client.mint(inst, { repositories: [repository], ...CLI_READ_SCOPE });
 					const expires = Date.parse(tokenMinted.expiresAt);
 					const sha256 = sha256Hex(tokenMinted.token);
-					if ((exhaustedUntil.get(instKey) ?? 0) <= now) {
+					if (readReset(instKey) <= now) {
 						cached.set(cacheKey, {
 							...tokenMinted,
 							sha256,
@@ -424,8 +430,8 @@ export function readTokenPool(apps: readonly ReadTokenApp[]) {
 					});
 					return tokenMinted;
 				});
-				const cooledAfterMint = exhaustedUntil.get(instKey);
-				if (cooledAfterMint !== undefined && cooledAfterMint > now) {
+				const cooledAfterMint = readReset(instKey);
+				if (cooledAfterMint > now) {
 					earliestReset = Math.min(earliestReset, cooledAfterMint);
 					continue;
 				}
@@ -453,6 +459,10 @@ export function readTokenPool(apps: readonly ReadTokenApp[]) {
 		// Prefer a transient mint error (503) over rate-limit exhaustion (429) so one flaky App doesn't look spent.
 		if (lastError !== undefined) throw lastError;
 		if (earliestReset < Infinity) throw new AllAppsExhaustedError(earliestReset);
+		if (covering === 1 && replacement && cached.get(replacement.key) === replacement.hit) {
+			cursors.set(repository, (replacement.index + 1) % count);
+			return { token: replacement.hit.token, expiresAt: replacement.hit.expiresAt };
+		}
 		throw new Error(`no GitHub App installation covers repository ${repository}`);
 	}
 

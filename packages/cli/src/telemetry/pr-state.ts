@@ -21,7 +21,7 @@ export interface PrStateDependencies {
 	fetch: typeof fetch;
 }
 
-/** The server gave no answer: it was unreachable, returned HTTP 5xx, or (403) does not answer this token on a PR named. */
+/** The server was unreachable, unavailable, throttled the request, or refused this token on a named PR. */
 class PrStateUnavailableError extends Error {}
 
 /**
@@ -48,7 +48,8 @@ export async function prState(request: PrStateRequest, deps: PrStateDependencies
 	const text = await response.text().catch(unavailable);
 	if (response.ok) return parsePrStateResponse(JSON.parse(text), request);
 	const message = `${endpoint} answered HTTP ${response.status}: ${text.trim().slice(0, 500)}`;
-	if (response.status === 403 || response.status >= 500) throw new PrStateUnavailableError(message);
+	if (response.status === 403 || response.status === 429 || response.status >= 500)
+		throw new PrStateUnavailableError(message);
 	throw new Error(message);
 }
 

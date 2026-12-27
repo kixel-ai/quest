@@ -11,7 +11,7 @@ import type { Health } from "../src/health";
 import { routes } from "../src/main";
 import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { sharedClickHouse } from "./clickhouse";
-import { pull } from "./seed";
+import { admit, pull } from "./seed";
 
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 const MINUTE = 60_000;
@@ -27,6 +27,7 @@ let handlers: () => ReturnType<typeof routes>;
 
 beforeAll(async () => {
 	({ db, reader } = await sharedClickHouse());
+	await admit(db, "org/app", "org/infra");
 	handlers = () =>
 		routes({
 			query: { readonly: reader, tokens: tokenDigests(digest("reader")) },
@@ -37,7 +38,13 @@ beforeAll(async () => {
 				redelivery: () => ({ status: "unconfigured" }),
 				signal: () => new AbortController().signal,
 			},
-			ingest: { db, tokens: ingestTokens(`dev:1@receiver=${digest("receiver")}`), oidc: null, now: () => NOW },
+			ingest: {
+				db,
+				tokens: ingestTokens(`dev:1@receiver=${digest("receiver")},other:2@desk=${digest("desk")}`),
+				canPush: async ({ sender, repositoryName }) => sender === 1 || repositoryName === "org/infra",
+				oidc: null,
+				now: () => NOW,
+			},
 		});
 	server = Bun.serve({ hostname: "127.0.0.1", port: 0, ...handlers() });
 });
@@ -118,6 +125,19 @@ test("a reposted event replaces its row, and every field is kept", async () => {
 			reporter: "receiver",
 		},
 	]);
+});
+
+test("a workstation cannot escalate or resolve another repository's alerts, even in a mixed batch", async () => {
+	await posted(event("escalated", 2 * MINUTE));
+	const own = event("received", MINUTE, { repository: "org/infra", key: "host:runner:disk" });
+	for (const action of ["escalated", "resolved_ops"] as const) {
+		expect((await post({ events: [own, event(action, MINUTE)] }, "desk")).status).toBe(422);
+	}
+	expect((await post({ events: [{ ...own, repository: "org/unknown" }] })).status).toBe(422);
+	expect(await read("SELECT repository, active_escalation FROM v_alert_funnel")).toEqual([
+		{ repository: "org/app", active_escalation: true },
+	]);
+	expect((await post({ events: [own] }, "desk")).status).toBe(200);
 });
 
 test("a malformed, unbounded, or unauthorized post is refused whole", async () => {

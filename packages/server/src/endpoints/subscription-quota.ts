@@ -1,14 +1,16 @@
 import { parseSubscriptionQuota, type SubscriptionQuotaUpload } from "@kixel-ai/quest-core/subscription-quota";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import type { Sender } from "../auth";
-import { type Ingest, open } from "../endpoint";
+import type { HostIngest } from "../endpoint";
 import { instant, type Rows } from "../rows";
 
 export const { path } = INGEST["subscription-quota"];
+export const admission = "host-scoped";
+export const rateLimit = "none" as const;
 
 export const parse = (body: unknown, now: number) => parseSubscriptionQuota(body, now);
 
-export const ingest: Ingest = (body, { poster, now }) => open(subscriptionQuota(parse(body, now), poster.sender));
+export const ingest: HostIngest = (body, { poster, now }) => subscriptionQuota(parse(body, now), poster.sender);
 
 /** A subscription quota post's samples, each under the sampling host, which never names the seat. */
 function subscriptionQuota({ samples }: SubscriptionQuotaUpload, { person, host }: Sender): Rows {

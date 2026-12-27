@@ -64,6 +64,8 @@ interface VerifierOptions<C> {
 	claims(payload: Record<string, unknown>): C;
 	fetch?: typeof fetch;
 	now?: () => number;
+	/** Share in-flight reads only where a fetch can outlive its request. Workers must keep their own I/O. */
+	shareFetch?: boolean;
 }
 
 /** A verifier of one issuer's tokens minted for one audience, caching its signing keys. */
@@ -74,55 +76,87 @@ export function verifier<C>(options: VerifierOptions<C>): (token: string) => Pro
 	// Read at each call, not captured here, so a test faking the clock after import still governs it.
 	const now = options.now ?? (() => Date.now());
 	let keys = new Map<string, CryptoKey>();
-	let readAt = Number.NEGATIVE_INFINITY;
-	let triedAt = Number.NEGATIVE_INFINITY;
+	let lastSuccessAt = Number.NEGATIVE_INFINITY;
+	let lastFailureAt = Number.NEGATIVE_INFINITY;
+	let inFlight: Promise<void> | undefined;
 
 	async function read(): Promise<Map<string, CryptoKey>> {
 		const response = await get(jwks, { signal: AbortSignal.timeout(10_000) });
 		if (!response.ok) throw new Error(`${name}'s OIDC keys answered HTTP ${response.status}`);
-		const body = (await response.json()) as { keys: { kty?: string; kid?: string; n?: string; e?: string }[] };
+		const body = (await response.json()) as { keys: unknown[] };
 		if (!Array.isArray(body.keys)) throw new Error(`${name}'s OIDC keys answered no key list`);
 		const byId = new Map<string, CryptoKey>();
-		for (const jwk of body.keys) {
-			if (jwk.kty !== "RSA" || typeof jwk.kid !== "string") continue;
-			const { kty, n, e } = jwk;
-			byId.set(
-				jwk.kid,
-				await crypto.subtle.importKey("jwk", { kty, n, e }, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, [
-					"verify",
-				]),
-			);
+		for (const entry of body.keys) {
+			if (typeof entry !== "object" || entry === null) continue;
+			const { kid, kty, use, alg, n, e, key_ops } = entry as Record<string, unknown>;
+			if (
+				kty !== "RSA" ||
+				typeof kid !== "string" ||
+				!kid ||
+				(use !== undefined && use !== "sig") ||
+				(alg !== undefined && alg !== "RS256") ||
+				(key_ops !== undefined && (!Array.isArray(key_ops) || !key_ops.includes("verify"))) ||
+				typeof n !== "string" ||
+				typeof e !== "string" ||
+				!/^[A-Za-z0-9_-]+$/.test(n) ||
+				!/^[A-Za-z0-9_-]+$/.test(e)
+			)
+				continue;
+			try {
+				const key = await crypto.subtle.importKey(
+					"jwk",
+					{ kty, n, e },
+					{ name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+					false,
+					["verify"],
+				);
+				byId.set(kid, key);
+			} catch {
+				// A malformed entry must not hide other signing keys in the same set.
+			}
 		}
 		return byId;
 	}
 
-	/**
-	 * The issuer's key `kid`, reading the keys again when they are older than {@link KEYS_AGE} or lack it, at most once a
-	 * {@link KEYS_RETRY} after the last read settled. Each request reads in its own context, since a Worker may cancel
-	 * the request a shared read belongs to, so a cold isolate's concurrent requests each read until one settles. A failed
-	 * read keeps the cached keys; a key unknown while a read may not run yet, or after a read failed, throws
-	 * {@link Unavailable} rather than {@link Refused}, since the issuer may have just rotated.
-	 */
-	async function key(kid: string): Promise<CryptoKey> {
-		const cached = keys.get(kid);
-		const at = now();
-		if ((cached === undefined || at - readAt >= KEYS_AGE) && at - triedAt >= KEYS_RETRY) {
-			try {
-				keys = await read();
-				readAt = triedAt = now();
-			} catch (error) {
-				triedAt = now();
-				if (cached === undefined) throw new Unavailable(`reading ${name}'s OIDC keys failed`, { cause: error });
-				console.error(`re-reading ${name}'s OIDC keys failed; using the cached ones`, error);
-				return cached;
-			}
-			const found = keys.get(kid);
-			if (found === undefined) throw new Refused(`not signed by a key ${name} publishes`);
-			return found;
+	async function refresh() {
+		const previous = keys;
+		try {
+			const next = await read();
+			// A concurrent Worker request may already have replaced this set.
+			if (keys !== previous) return;
+			keys = next;
+			lastSuccessAt = now();
+			lastFailureAt = Number.NEGATIVE_INFINITY;
+		} catch (error) {
+			if (keys !== previous) return;
+			lastFailureAt = now();
+			throw new Unavailable(`reading ${name}'s OIDC keys failed`, { cause: error });
 		}
-		if (cached === undefined)
+	}
+
+	/** A recent successful read settles unknown IDs. Only a failed read leaves the issuer unavailable. */
+	async function key(kid: string): Promise<CryptoKey> {
+		const at = now();
+		const cached = keys.get(kid);
+		if (cached && at - lastSuccessAt < KEYS_AGE) return cached;
+		if (at - Math.max(lastSuccessAt, lastFailureAt) >= KEYS_RETRY) {
+			try {
+				if (options.shareFetch) {
+					inFlight ??= refresh().finally(() => {
+						inFlight = undefined;
+					});
+					await inFlight;
+				} else await refresh();
+			} catch (error) {
+				if (!cached) throw error;
+				console.error(`re-reading ${name}'s OIDC keys failed; using the cached ones`, error);
+			}
+		}
+		const found = keys.get(kid);
+		if (found) return found;
+		if (lastFailureAt > lastSuccessAt)
 			throw new Unavailable(`key ${JSON.stringify(kid.slice(0, 64))} is unknown until ${name}'s keys are read again`);
-		return cached;
+		throw new Refused(`not signed by a key ${name} publishes`);
 	}
 
 	return async (token) => {
