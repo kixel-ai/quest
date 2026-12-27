@@ -114,7 +114,9 @@ function efficiencyPanel() {
 					pct(ratio(sum(values), total)),
 				]),
 			) +
-			(last.sub_spend_complete ? "" : note("* Some spend in the last 7 days has no price, so shares are estimates.")),
+			(last[`${sub}spend_complete`]
+				? ""
+				: note("* Some spend in the last 7 days has no price, so shares are estimates.")),
 	);
 }
 

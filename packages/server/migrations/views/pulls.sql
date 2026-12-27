@@ -5,12 +5,15 @@ WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
 	(SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders,
 	(name, instant) -> tupleElement(arrayLast(x -> tupleElement(x, 1) <= instant, aliases[name]), 2) AS resolve,
 rounds AS (
-	SELECT r.harness AS harness, r.session AS session, r.id AS id, r.unresolved AS unresolved, r.number AS number,
+	-- A round names the ID its session had then, which a resume may since have replaced.
+	SELECT r.harness AS harness, s.last AS session, r.id AS id, r.unresolved AS unresolved, r.number AS number,
 		arrayStringConcat(arraySort(groupArray(concat(r.seat, ' round ', toString(r.round), ' ', u.outcome,
 			', score ', ifNull(toString(r.score), '—'), ', ', toString(r.findings), ' findings'))), '; ') AS summary
 	FROM v_review_rounds AS r
+	INNER JOIN (SELECT harness, session AS last, arrayJoin(snapshots) AS was FROM v_sessions) AS s
+		ON s.harness = r.harness AND s.was = r.session
 	LEFT JOIN v_review_runs AS u ON (r.id, r.unresolved, r.number, r.head, r.run) = (u.id, u.unresolved, u.number, u.head, u.run)
-	GROUP BY r.harness, r.session, r.id, r.unresolved, r.number
+	GROUP BY r.harness, s.last, r.id, r.unresolved, r.number
 ), reviewed AS (
 	SELECT harness, session, groupArray((id, unresolved, number)) AS reviewed_keys, groupArray(summary) AS summaries
 	FROM rounds GROUP BY harness, session
@@ -42,7 +45,9 @@ rounds AS (
 	-- A gate names the ID its session had then, which a resume may since have replaced.
 	INNER JOIN (SELECT harness, arrayJoin(snapshots) AS session, repository_id, repository, named_at, arrayJoin(arrayDistinct(pulls)) AS n FROM v_sessions) AS s
 		ON g.harness = s.harness AND g.session = s.session
+	-- One a rename has since given another name still ran in the same repository.
 	WHERE g.repository IS NULL OR g.repository = s.repository
+		OR (s.repository_id != 0 AND resolve(assumeNotNull(g.repository), g.start) = s.repository_id)
 	UNION ALL
 	-- One row per question, its `duration_ms` the answer wait, which questions batched into one dialog share. The recorded
 	-- instant is the answer.
@@ -232,8 +237,12 @@ CREATE OR REPLACE VIEW ui_pr_lifecycle AS
 WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
 	(a, b) -> toUInt64(if(dateDiff('millisecond', a, b) < 0, 0, dateDiff('millisecond', a, b))) AS span,
 reviewed AS (
-	SELECT harness, session, groupUniqArray((id, unresolved, number)) AS keys
-	FROM v_review_rounds GROUP BY harness, session
+	-- A round names the ID its session had then, which a resume may since have replaced.
+	SELECT r.harness AS harness, s.last AS session, groupUniqArray((r.id, r.unresolved, r.number)) AS keys
+	FROM v_review_rounds AS r
+	INNER JOIN (SELECT harness, session AS last, arrayJoin(snapshots) AS was FROM v_sessions) AS s
+		ON s.harness = r.harness AND s.was = r.session
+	GROUP BY r.harness, s.last
 ),
 -- Each session once, under each PR it worked on and each PR its rounds reviewed, `reviewing` marking the latter.
 worked AS (

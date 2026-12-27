@@ -12,14 +12,14 @@ FROM (
 		at BETWEEN now64(3) - toIntervalDay(days) AND now64(3) AS recent
 	FROM (
 		SELECT host AS sender, 'heartbeats' AS stream, at FROM heartbeats FINAL WHERE ingested_at >= toDateTime64('2000-01-01', 3, 'UTC')
-		UNION ALL SELECT host, 'sessions', ingested_at FROM sessions FINAL
+		UNION ALL SELECT host, 'sessions', ingested_at FROM v_sessions
 		UNION ALL SELECT host, 'reviews', ingested_at FROM review_runs FINAL
 		UNION ALL SELECT host, 'gate_runs', ingested_at FROM host_gate_runs FINAL
 		UNION ALL SELECT host, 'cache_savings', ingested_at FROM cache_savings FINAL
 		UNION ALL SELECT host, 'quota', ingested_at FROM quota_samples FINAL
 		UNION ALL SELECT ifNull(nullIf(s.host, ''), '(unknown)'), 'decisions', d.ingested_at
 		FROM decisions AS d FINAL
-		LEFT JOIN (SELECT harness, session, host FROM sessions FINAL) AS s ON s.harness = d.harness AND s.session = d.session
+		LEFT JOIN (SELECT harness, arrayJoin(snapshots) AS session, host FROM v_sessions) AS s ON s.harness = d.harness AND s.session = d.session
 	) ARRAY JOIN [1, 7, 30] AS days
 )
 GROUP BY days, host
@@ -68,11 +68,15 @@ GROUP BY host, person, hour;
 
 -- Preserve the columns exposed before host_gate_runs gained ingested_at.
 CREATE OR REPLACE VIEW v_host_gate_runs AS
+WITH (SELECT aliases FROM v_alias_lookup) AS aliases
 SELECT g.* EXCEPT (repository, ingested_at), ifNull(g.repository, nullIf(s.repository, '')) AS repository,
-	if(g.repository IS NULL OR g.repository = s.repository, s.pulls, []) AS pulls
+	-- One a rename has since given another name still ran in the same repository.
+	if(g.repository IS NULL OR g.repository = s.repository OR (s.repository_id != 0
+		AND tupleElement(arrayLast(x -> tupleElement(x, 1) <= g.start, aliases[assumeNotNull(g.repository)]), 2) = s.repository_id),
+		s.pulls, []) AS pulls
 FROM host_gate_runs AS g FINAL
 -- Each names the ID its session had then, which a resume may since have replaced.
-LEFT JOIN (SELECT harness, arrayJoin(snapshots) AS session, repository, pulls FROM v_sessions) AS s
+LEFT JOIN (SELECT harness, arrayJoin(snapshots) AS session, repository, repository_id, pulls FROM v_sessions) AS s
 	ON g.harness = s.harness AND g.session = s.session;
 
 CREATE OR REPLACE VIEW v_host_observations AS

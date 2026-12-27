@@ -340,7 +340,8 @@ function unionDuration(intervals: SessionInterval[]): number {
 	return total;
 }
 
-const workerUpload = s.object({
+const uploadFields = s.object({
+	repositoryId: s.ordinal,
 	records: s.array(
 		s.refine(record, ({ session }, at) => {
 			if (session === null) at.fail("names no session");
@@ -349,11 +350,6 @@ const workerUpload = s.object({
 	),
 	breakages: s.array(breakage, { unique: breakageKey }),
 });
-
-/** An upload as the legacy Worker takes it, which predates repository IDs. */
-type WorkerUpload = Infer<typeof workerUpload>;
-
-const uploadFields = s.object({ repositoryId: s.ordinal, ...workerUpload.shape });
 
 /**
  * The body of a record upload: sessions' records, and the breakages the uploading host knows of, all in the one
@@ -372,9 +368,6 @@ const upload = s.refine(uploadFields, ({ records, breakages }, at) => {
  * records and breakages naming more than one repository.
  */
 export const parseUpload = (value: unknown): RecordUpload => parse(upload, value, "record upload");
-
-/** {@link parseUpload} for the legacy Worker's body, which names no repository ID. */
-export const parseWorkerUpload = (value: unknown): WorkerUpload => parse(workerUpload, value, "record upload");
 
 // A heartbeat is posted every 45 to 60 minutes, so a host that stopped sending shows, which a missing record
 // alone cannot.

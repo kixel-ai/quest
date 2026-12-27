@@ -1,9 +1,12 @@
 import { beats, identity, projectNames, sessions, shown } from "./shared";
 
+// Each gate or wait names the ID its session had then, which a resume may since have replaced.
+const named = `SELECT harness,arrayJoin(snapshots) AS session,shown FROM (${sessions})`;
+
 const gates = `WITH ${identity}, arrayLast(x -> x.1<=start,aliases[ifNull(repository,'')]).2 AS id
  SELECT *, if(repository IS NULL, nullIf(s.shown,''), ${shown}) AS project
  FROM host_gate_runs AS g FINAL
- LEFT JOIN (SELECT harness,session,shown FROM (${sessions})) s USING (harness,session)
+ LEFT JOIN (${named}) s USING (harness,session)
  WHERE start BETWEEN now64(3)-INTERVAL 7 DAY AND now64(3)`;
 
 export const systemFleet = {
@@ -28,7 +31,7 @@ export const systemFleet = {
       FROM (${gates}) WHERE wait_reason IS NOT NULL OR ifNull(admitted,end)>start
       UNION ALL
       SELECT w.host,nullIf(s.shown,''),NULL,[(ifNull(w.wait_reason,'unknown'),dateDiff('millisecond',w.start,w.end))]
-      FROM host_admit_waits w FINAL LEFT JOIN (${sessions}) s USING (harness,session)
+      FROM host_admit_waits w FINAL LEFT JOIN (${named}) s USING (harness,session)
       WHERE w.start BETWEEN now64(3)-INTERVAL 7 DAY AND now64(3)
     ) ARRAY JOIN parts AS part GROUP BY ALL ORDER BY t DESC LIMIT 12`,
 	repositories: projectNames,

@@ -332,15 +332,16 @@ export async function runReviewEngine(
 	const { files, rules, guarded, docsOnly } = baseRules(root, baseSha, mergeBase, head);
 	const orchestrator = orchestratorDecisions(commitReader((args) => git(root, args), baseSha));
 	const both = contributor !== null || guarded;
+	// A PR two seats already reviewed, as before the pilot or while guarded, keeps both and leaves both arms alike. So do
+	// the control's own later rounds, whose PR readers keep under the arm its first round recorded.
+	const twoSeats = posted.twoSeats || (prior?.sessions.some(({ seat }) => seat !== undefined) ?? false);
 	// Only identified PRs at a pilot level record a draw or a deliberate exclusion, as on a host that draws none.
 	const drawn = (at: Size) => {
 		if (drawKey === undefined || !REVIEW_M_SINGLE_OPUS.sizes.includes(at)) return null;
-		const enrolled = writerPR && !both && !docsOnly && ladders().draws.reviewer;
+		const enrolled = writerPR && !both && !docsOnly && !twoSeats && ladders().draws.reviewer;
 		return enrolled ? drawExperiment(REVIEW_M_SINGLE_OPUS, drawKey) : EXCLUDED;
 	};
-	// A PR two seats already reviewed, as before the pilot or while guarded, keeps both whatever its arm.
-	const twoSeats = posted.twoSeats || (prior?.sessions.some(({ seat }) => seat !== undefined) ?? false);
-	const single = (at: Size) => docsOnly || (!twoSeats && drawn(at) === "B");
+	const single = (at: Size) => docsOnly || drawn(at) === "B";
 
 	let level = levelAt(sized.size);
 	const arm = drawn(level);

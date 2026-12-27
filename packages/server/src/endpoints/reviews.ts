@@ -1,4 +1,4 @@
-import { type FindingOutcome, parseReviews, type WorkerReviewUpload } from "@kixel-ai/quest-core/reviews";
+import { type FindingOutcome, parseReviews, type ReviewUpload } from "@kixel-ai/quest-core/reviews";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import type { Sender } from "../auth";
 import type { Ingest } from "../endpoint";
@@ -25,7 +25,7 @@ export const ingest: Ingest = (body, { poster, now }) => {
  * has their post stored (src/ingest.ts), so its rows are verified.
  */
 export function reviews(
-	upload: WorkerReviewUpload,
+	upload: Pick<ReviewUpload, "runs" | "outcomes">,
 	sender: Sender,
 	namedAt: string,
 	ids: Readonly<Record<string, number>>,

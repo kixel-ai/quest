@@ -86,11 +86,12 @@ WHERE NOT s.role_explicit OR (empty(s.pulls) AND notEmpty(r.pulls))
 COMMENT 'The PRs and role of each session whose host could not name them, from its branches and lineage; read v_sessions';
 
 -- Claude Code can resume a session by rewriting its whole transcript under a new ID, unmarked, and removing the old
--- file, so token-max prices the copied prefix again. A shared lineage distinguishes resumes from parallel sessions
--- starting in the same millisecond. A fork can copy the lineage, but token-max gives it a new start. Older records
--- share the empty lineage and still group by start alone within a host and repository.
--- Count only the last snapshot if the group spans different ends and no token count shrinks. Cost can fall when
--- a catalog reprices the prefix or cannot price it.
+-- file, so token-max prices the copied prefix again. Each snapshot folds into the last one on its host and repository
+-- that has its start, ended later, and holds at least as many tokens of every kind. Cost can fall when a catalog
+-- reprices the prefix or cannot price it. The repository is its ID, which a rename keeps, or its name without one.
+-- A shared lineage distinguishes resumes from parallel sessions starting in the same millisecond, even where both ended
+-- together. A host sends none until it upgrades, so an empty one also folds into a known one, never the reverse.
+-- Resumes that diverged from one snapshot each stay, and what they copied folds into the last alone.
 -- Parallel agy advisors share whole-second starts without sharing requests.
 -- Quest keeps routing and roles by ID, so the last snapshot takes what it lacks from those before it: the latest role,
 -- route and rules version, the earliest experiment draws, and every PR. `snapshots` and `roles` keep every ID and role
@@ -110,16 +111,16 @@ WITH source AS (
 		FROM sessions FINAL
 	) AS s LEFT JOIN session_attribution AS a ON a.harness = s.harness AND a.session = s.session
 ), grouped AS (
-	SELECT *,
-		arraySort(groupArray((end, [input_tokens, cache_write_tokens, cache_read_tokens, output_tokens])) OVER starts) AS history,
-		min(end) OVER starts = max(end) OVER starts
-			OR arrayExists((later, earlier) -> arrayExists((a, b) -> a < b, tupleElement(later, 2), tupleElement(earlier, 2)),
-				arrayPopFront(history), arrayPopBack(history)) AS unrelated,
-		if(unrelated, session, '') AS alone
+	SELECT *, [input_tokens, cache_write_tokens, cache_read_tokens, output_tokens] AS tokens,
+		-- Holding another's tokens is transitive, so the last of these folds into none itself.
+		arrayFilter(x -> (x.1, x.2, x.3) > (end, tokens, session) AND arrayAll((a, b) -> a >= b, x.2, tokens)
+				AND if(resume_lineage != '' AND x.4 = resume_lineage, true, resume_lineage = '' AND x.1 > end),
+			groupArray((end, tokens, session, resume_lineage)) OVER (PARTITION BY host, repository_id, if(repository_id = 0, repository, ''), start)
+		) AS later,
+		if(empty(later), session, tupleElement(arrayReduce('max', later), 3)) AS survivor
 	FROM source WHERE resumable
-	WINDOW starts AS (PARTITION BY host, repository_id, repository, start, resume_lineage)
 ), collapsed AS (
-	SELECT *, row_number() OVER (resumes ORDER BY end DESC, output_tokens DESC, session DESC) = 1 AS latest,
+	SELECT *,
 		argMaxIf(role, end, role != 'interactive') OVER resumes AS known_role,
 		argMaxIf((size, model, effort), end, size IS NOT NULL OR model IS NOT NULL) OVER resumes AS route,
 		argMinIf((arm, cohort), (end, session), arm IS NOT NULL) OVER resumes AS draw,
@@ -133,9 +134,9 @@ WITH source AS (
 		groupArray(session) OVER resumes AS all_snapshots,
 		groupUniqArray(role) OVER resumes AS all_roles
 	FROM grouped
-	WINDOW resumes AS (PARTITION BY host, repository_id, repository, start, resume_lineage, alone)
+	WINDOW resumes AS (PARTITION BY survivor)
 ), kept AS (
-	SELECT * EXCEPT (history, unrelated, alone, latest, known_role, route, draw, draws, known_rules, first_advice, ever_fell,
+	SELECT * EXCEPT (tokens, later, survivor, known_role, route, draw, draws, known_rules, first_advice, ever_fell,
 			known_cost, all_pulls, all_snapshots, all_roles)
 		REPLACE (if(role = 'interactive' AND known_role != '', known_role, role) AS role,
 			tupleElement(route, 1) AS size, tupleElement(route, 2) AS model, tupleElement(route, 3) AS effort,
@@ -146,7 +147,7 @@ WITH source AS (
 			-- A lower bound never falls below what an earlier snapshot of the same requests already priced.
 			if(complete, cost, known_cost) AS cost,
 			arraySort(all_pulls) AS pulls, arraySort(all_snapshots) AS snapshots, arraySort(all_roles) AS roles)
-	FROM collapsed WHERE latest
+	FROM collapsed WHERE session = survivor
 	UNION ALL SELECT * FROM source WHERE NOT resumable
 )
 SELECT
@@ -158,7 +159,7 @@ SELECT
 	arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'merge-queue'), waits) AS merge_queue_wait_ms,
 	-- Only an older `quest` sent person waits, so none is unknown, not zero.
 	if(arrayExists(w -> tupleElement(w, 'kind') = 'person', waits), arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'person'), waits), NULL) AS person_wait_ms,
-	models, waits, host, experiments, raw, timing, idle_ms, snapshots, roles, plan_advice, fell_through
+	models, waits, host, experiments, raw, timing, idle_ms, snapshots, roles, plan_advice, fell_through, ingested_at
 FROM kept
 COMMENT 'One row per agent session, collapsing cumulative Claude resume snapshots';
 

@@ -150,7 +150,7 @@ FROM (
 	SELECT r.id AS id, r.unresolved AS unresolved, r.number AS number,
 		uniqExact(r.harness, r.session, r.round) AS seat_rounds,
 		argMin(r.findings, (if(s.session = '', r.named_at, s.start), r.round, r.session)) AS first_findings
-	FROM v_review_rounds AS r LEFT JOIN (SELECT harness, session, start FROM v_sessions) AS s
+	FROM v_review_rounds AS r LEFT JOIN (SELECT harness, arrayJoin(snapshots) AS session, start FROM v_sessions) AS s
 		ON s.harness = r.harness AND s.session = r.session
 	WHERE r.seat != 'shadow'
 	GROUP BY id, unresolved, number, r.seat

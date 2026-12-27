@@ -184,6 +184,7 @@ const pilot = async (
 };
 const ARM_A = { "review-m-single-opus": "A" };
 const ARM_B = { "review-m-single-opus": "B" };
+const OUT = { "review-m-single-opus": "excluded" };
 
 fakes("the single-seat pilot seats Opus alone on its arm's M PRs, and records every enrolled round", async () => {
 	stubEnv("FAKE_REPLY", PASSING);
@@ -247,16 +248,21 @@ fakes("a host whose models.json draws no reviewer A/B seats its own ladder and r
 	expect(own.reviewed.rounds[0]).toMatchObject({ model: "gpt-6.2-sol", effort: "low" });
 });
 
-fakes("a PR two seats reviewed on any host keeps both in the single-seat arm", async () => {
+fakes("a PR two seats reviewed on any host keeps both and leaves either arm alike", async () => {
 	stubEnv("FAKE_REPLY", PASSING);
 	const elsewhere = { elsewhere: ["pick" as const, "second" as const] };
-	const both = { seats: ["claude", "codex"], arms: [ARM_B, ARM_B] };
-	const { repo } = setup(null);
-	expect(await pilot(repo, 7, {}, elsewhere)).toMatchObject(both);
-	// The host's own state remembers it, even through --new.
-	expect(await pilot(repo, 7, { fresh: true })).toMatchObject(both);
+	const both = { seats: ["claude", "codex"], arms: [OUT, OUT] };
+	// PR 1 would draw the control and PR 7 the treatment.
+	for (const number of [1, 7]) {
+		const { repo } = setup(null);
+		expect(await pilot(repo, number, {}, elsewhere)).toMatchObject(both);
+		// The host's own state remembers it, even through --new.
+		expect(await pilot(repo, number, { fresh: true })).toMatchObject(both);
+	}
+	// One seat's review excludes neither arm.
 	const single = { elsewhere: ["pick" as const] };
 	expect(await pilot(setup(null).repo, 7, { size: "S" }, single)).toMatchObject({ seats: ["claude"], arms: [ARM_B] });
+	expect(await pilot(setup(null).repo, 1, {}, single)).toMatchObject({ arms: [ARM_A, ARM_A] });
 });
 
 fakes("the single-seat arm falls back to Astra, and accepts its one reviewer's findings", async () => {

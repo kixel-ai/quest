@@ -928,12 +928,11 @@ export async function runawaySessions(readonly: Connection, signal: AbortSignal,
 		readonly,
 		`SELECT role, count() AS sample_count, quantileExactInclusiveOrNull(0.98)(cost) AS p98,
 			countIf(week) AS week_count, quantileExactInclusiveOrNullIf(0.98)(cost, week) AS week_p98
-		FROM (SELECT harness, host, repository, role, start, end, cost, session,
+		FROM (SELECT role, cost,
 			end >= parseDateTime64BestEffort({cutoff:String}) - INTERVAL 7 DAY - INTERVAL 1 HOUR AS week FROM v_sessions
 			WHERE parent IS NULL AND role IN ('coordinating','planning','implementing','interactive')
 			AND end >= parseDateTime64BestEffort({cutoff:String}) - INTERVAL 28 DAY - INTERVAL 1 HOUR
-			AND end < parseDateTime64BestEffort({cutoff:String}) - INTERVAL 1 HOUR
-			QUALIFY row_number() OVER (PARTITION BY harness, host, repository, role, start ORDER BY end DESC, cost DESC, session DESC) = 1)
+			AND end < parseDateTime64BestEffort({cutoff:String}) - INTERVAL 1 HOUR)
 		GROUP BY ROLLUP(role) ORDER BY role`,
 		{ param_cutoff: cutoff },
 		signal,
@@ -958,11 +957,10 @@ export async function runawaySessions(readonly: Connection, signal: AbortSignal,
 	const rows = await select<Row>(
 		readonly,
 		`SELECT harness,session,repository,host,model,role,cost,duration_ms,cache_read_tokens,toUnixTimestamp64Milli(end) AS ended_at
-		FROM (SELECT harness, host, repository, role, start, end, cost, duration_ms, cache_read_tokens, session, model FROM v_sessions
-			WHERE parent IS NULL AND role IN ('coordinating','planning','implementing','interactive')
+		FROM v_sessions
+		WHERE parent IS NULL AND role IN ('coordinating','planning','implementing','interactive')
 			AND end >= parseDateTime64BestEffort({cutoff:String}) - INTERVAL 1 HOUR
-			QUALIFY row_number() OVER (PARTITION BY harness, host, repository, role, start ORDER BY end DESC, cost DESC, session DESC) = 1)
-		WHERE cost >= transform(role, {roles:Array(String)}, {costs:Array(Float64)}, inf)
+			AND cost >= transform(role, {roles:Array(String)}, {costs:Array(Float64)}, inf)
 		ORDER BY cost DESC,ended_at DESC LIMIT 50`,
 		{
 			param_cutoff: cutoff,
@@ -993,14 +991,16 @@ export async function runawaySessions(readonly: Connection, signal: AbortSignal,
 
 /** The models whose sessions of the last 24 hours the price catalog could not price. */
 async function unpricedModels(readonly: Connection, at: number, signal: AbortSignal): Promise<UnpricedModels> {
-	// Only the raw record says which of a session's models lacks its price.
+	// Only the raw record says which of a session's models lacks its price. Read it for just the sessions v_sessions
+	// keeps, since its windows would hold every raw record at once, past the reader's memory limit.
+	const unpriced = `end > fromUnixTimestamp64Milli({until:Int64}) - INTERVAL 1 DAY
+			AND end <= fromUnixTimestamp64Milli({until:Int64}) AND has(unpriced_codes, 'missing_catalog_rate')`;
 	const rows = await select<{ model: string; sessions: string }>(
 		readonly,
 		`SELECT coalesce(nullIf(JSONExtractString(m, 'model'), ''), 'unknown') AS model,
 			uniqExact(harness, session) AS sessions
 		FROM sessions FINAL ARRAY JOIN JSONExtractArrayRaw(raw, 'models') AS m
-		WHERE end > fromUnixTimestamp64Milli({until:Int64}) - INTERVAL 1 DAY
-			AND end <= fromUnixTimestamp64Milli({until:Int64}) AND has(unpriced_codes, 'missing_catalog_rate')
+		WHERE ${unpriced} AND (harness, session) IN (SELECT harness, session FROM v_sessions WHERE ${unpriced})
 			AND has(JSONExtract(m, 'unpricedCodes', 'Array(String)'), 'missing_catalog_rate')
 		GROUP BY model ORDER BY sessions DESC, model`,
 		{ param_until: String(at) },

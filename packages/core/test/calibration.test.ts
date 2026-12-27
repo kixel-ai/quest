@@ -7,7 +7,6 @@ import {
 	type PostedDispute,
 	type PostedFinding,
 	parseReviews,
-	parseWorkerReviews,
 	type ReviewRun,
 	type ReviewUpload,
 } from "../src/reviews";
@@ -83,11 +82,9 @@ const upload = (runs: ReviewRun[], outcomes: FindingOutcome[] = []): ReviewUploa
 	outcomes,
 });
 
-test("a review post carries one repository's ID for all its runs, which the legacy Worker's body omits", () => {
-	const { repositoryId: _, ...worker } = upload([run()]);
-	expect(() => parseReviews(worker)).toThrow(/repositoryId is missing/);
-	expect(parseWorkerReviews(worker)).toEqual(worker);
-	expect(() => parseWorkerReviews(upload([run()]))).toThrow(/unknown field repositoryId/);
+test("a review post carries one repository's ID for all its runs", () => {
+	const { repositoryId: _, ...anonymous } = upload([run()]);
+	expect(() => parseReviews(anonymous)).toThrow(/repositoryId is missing/);
 	expect(() => parseReviews(upload([run(), { ...run(), repository: "acme/other" }]))).toThrow(
 		/more than one repository/,
 	);
@@ -349,7 +346,7 @@ describe("parseDecisions", () => {
 	});
 });
 
-test("both receivers preserve review checkpoints", () => {
+test("a review post preserves checkpoints", () => {
 	const checkpoint = {
 		round: 3,
 		locked: false,
@@ -359,14 +356,8 @@ test("both receivers preserve review checkpoints", () => {
 		answered: ["codex:s:1", "claude:a:b:65535"],
 	};
 	const post = upload([run({ checkpoint })]);
-	const { runs, outcomes } = post;
-	const worker = { runs, outcomes };
-	expect(parseWorkerReviews(worker)).toEqual(worker);
 	expect(parseReviews(post)).toEqual(post);
-	const rejectUpload = (runs: unknown[]) => {
-		expect(() => parseReviews({ ...post, runs })).toThrow("checkpoint");
-		expect(() => parseWorkerReviews({ runs, outcomes })).toThrow("checkpoint");
-	};
+	const rejectUpload = (runs: unknown[]) => expect(() => parseReviews({ ...post, runs })).toThrow("checkpoint");
 	for (const extra of [
 		{ round: 0 },
 		{ round: Number.MAX_SAFE_INTEGER - 1 },
@@ -417,9 +408,7 @@ test("moved acceptance shares the status and only the reviewed head holds a chec
 		carried: { from: reviewed.head, reason: "trivial change" },
 	};
 	const post = upload([reviewed, carry]);
-	const worker = { runs: post.runs, outcomes: post.outcomes };
 	expect(parseReviews(post)).toEqual(post);
-	expect(parseWorkerReviews(worker)).toEqual(worker);
 	for (const runs of [
 		[run({ checkpoint: { ...checkpoint, answered: ["codex:s:1"] }, outcome: "findings accepted" }), carry],
 		[{ ...reviewed, status: "" }, carry],
@@ -436,6 +425,5 @@ test("moved acceptance shares the status and only the reviewed head holds a chec
 		[reviewed, { ...carry, checkpoint }],
 	]) {
 		expect(() => parseReviews({ ...post, runs })).toThrow(/status|checkpoint/);
-		expect(() => parseWorkerReviews({ ...worker, runs })).toThrow(/status|checkpoint/);
 	}
 });

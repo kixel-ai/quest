@@ -24,9 +24,10 @@ async function load(globals) {
 	await entry.evaluate();
 }
 
-/** Load the dashboard at `hash`, each read answering its page's fixtures over empty data. */
-async function render(hash, fixtures = {}) {
+/** Load the dashboard at `hash`, each read answering its page's fixtures over empty data, then click `command`, if any. */
+async function render(hash, fixtures = {}, command = undefined) {
 	const noop = () => {};
+	const listeners = {};
 	const events = { addEventListener: noop };
 	const elements = {
 		app: { setAttribute: noop },
@@ -44,7 +45,11 @@ async function render(hash, fixtures = {}) {
 		console,
 		location: { hash },
 		window: { ...events, scrollTo: noop },
-		document: { addEventListener: noop, body: { style: {} }, getElementById: (id) => elements[id] },
+		document: {
+			addEventListener: (type, listener) => (listeners[type] = listener),
+			body: { style: {} },
+			getElementById: (id) => elements[id],
+		},
 		setTimeout: noop,
 		clearTimeout: noop,
 		setInterval: noop,
@@ -60,6 +65,7 @@ async function render(hash, fixtures = {}) {
 		},
 	});
 	await idle.promise;
+	if (command) listeners.click({ target: { closest: () => ({ dataset: { do: command } }) } });
 	expect(elements.status.innerHTML).toBeUndefined();
 	expect(elements.app.innerHTML.includes("Loading…")).toBe(false);
 	return { html: elements.app.innerHTML, reads };
@@ -104,6 +110,13 @@ test("the product efficiency panel names tooling meta-work only when it is confi
 		expect(html.includes("Tooling meta-work")).toBe(configured);
 		expect(html).not.toMatch(/NaN|undefined|Infinity/);
 	}
+	// Only the subscription estimate lacks a price here, so shares of API list prices are exact.
+	const listed = await render("#models/spend", { "models/spend": { efficiency: efficiency(false) } }, "price:a");
+	expect(listed.html).toContain('<span class="focusnum green">40%</span>');
+	expect(listed.html).not.toContain("shares are estimates");
+	const unpriced = efficiency(false).map((row) => ({ ...row, spend_complete: false }));
+	const partial = await render("#models/spend", { "models/spend": { efficiency: unpriced } }, "price:a");
+	expect(partial.html).toContain("shares are estimates");
 	const { html } = await render("#projects", { projects: { efficiency: efficiency(false).slice(-1) } });
 	expect(html).toContain("60% *");
 	expect(html).toContain("API list 40%");

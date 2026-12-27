@@ -317,12 +317,11 @@ export const parseOutcomesRefused = (value: unknown): OutcomesRefused | null =>
 		"review refusal",
 	);
 
-const workerFields = s.object({ runs: s.array(s.having("carried", carried, reviewed)), outcomes: findingOutcomes });
-
-/** A review post as the legacy Worker takes it, which predates repository IDs. */
-export type WorkerReviewUpload = Infer<typeof workerFields>;
-
-const uploadFields = s.object({ repositoryId: s.ordinal, ...workerFields.shape });
+const uploadFields = s.object({
+	repositoryId: s.ordinal,
+	runs: s.array(s.having("carried", carried, reviewed)),
+	outcomes: findingOutcomes,
+});
 
 /**
  * What `quest review` posts at once: its runs, all on PRs of the one repository whose GitHub ID it carries, as the
@@ -330,7 +329,7 @@ const uploadFields = s.object({ repositoryId: s.ordinal, ...workerFields.shape }
  */
 export type ReviewUpload = Infer<typeof uploadFields>;
 
-function checkUpload({ runs, outcomes }: WorkerReviewUpload, at: At): void {
+const upload = s.refine(uploadFields, ({ runs, outcomes }, at) => {
 	const seen = new Set<string>();
 	// A passed run keeps a gating finding only where binding arbitration refuted it, so the raw findings stay for calibration.
 	const refuted = new Set(outcomes.filter((each) => each.outcome === "refuted").map(outcomeKey));
@@ -344,13 +343,7 @@ function checkUpload({ runs, outcomes }: WorkerReviewUpload, at: At): void {
 			const open = findings.findIndex((_, index) => !refuted.has(outcomeKey({ ...turn, finding: index + 1 })));
 			if (open >= 0) at.fail("is open though its run passed", "runs", i, "rounds", j, "findings", open);
 		}
-}
-
-const workerUpload = s.refine(workerFields, checkUpload);
-const upload = s.refine(uploadFields, (post, at) => {
-	checkUpload(post, at);
-	if (post.runs.some((run) => run.repository !== post.runs[0]!.repository))
-		at.fail("name more than one repository", "runs");
+	if (runs.some((run) => run.repository !== runs[0]!.repository)) at.fail("name more than one repository", "runs");
 });
 
 /**
@@ -358,6 +351,3 @@ const upload = s.refine(uploadFields, (post, at) => {
  * more than one repository.
  */
 export const parseReviews = (value: unknown): ReviewUpload => parse(upload, value, "review post");
-
-/** {@link parseReviews} for the legacy Worker's body, which names no repository ID. */
-export const parseWorkerReviews = (value: unknown): WorkerReviewUpload => parse(workerUpload, value, "review post");

@@ -2,14 +2,7 @@ import { describe, expect, test, vi } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type BreakageRecord, parseBreakage } from "@kixel-ai/quest-core/breakage";
-import {
-	parseRecord,
-	parseUpload,
-	parseWorkerUpload,
-	type Role,
-	type SessionRecord,
-	type SessionWait,
-} from "@kixel-ai/quest-core/record";
+import { parseRecord, parseUpload, type Role, type SessionRecord, type SessionWait } from "@kixel-ai/quest-core/record";
 import { type LoggedWait, logWait, pullWaitKind, readWaits, waitsDirectory } from "../src/pr/waits";
 import { buildRecords } from "../src/telemetry/records";
 import { type Pull, type Session, sessionRecords } from "../src/telemetry/sessions";
@@ -198,9 +191,6 @@ describe("parseRecord", () => {
 		expect(() => parseUpload(upload([record(), record({ session: "s2", repository: "acme/other" })]))).toThrow(
 			"more than one repository",
 		);
-		// The legacy Worker's body carries none.
-		expect(parseWorkerUpload({ records: [record()], breakages: [] }).records).toHaveLength(1);
-		expect(() => parseWorkerUpload(upload([]))).toThrow("unknown field repositoryId");
 		// A record may name no session, but no upload carries one, since the store replaces records by session.
 		expect(parseRecord(record({ session: null })).session).toBeNull();
 		expect(() => parseUpload(upload([record({ session: null })]))).toThrow("names no session");

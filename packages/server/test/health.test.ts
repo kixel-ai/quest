@@ -259,7 +259,7 @@ test("an evaluation is shared for a minute, but never one that could not read an
 test("unpriced models names each model without a catalog price in the last day, without degrading health", async () => {
 	const models = (...list: [model: string | null, ...codes: string[]][]) =>
 		JSON.stringify({ models: list.map(([model, ...unpricedCodes]) => ({ model, unpricedCodes })) });
-	const add = (session: string, hours: number, codes: string[], raw: string) =>
+	const add = (session: string, hours: number, codes: string[], raw: string, fields = {}) =>
 		insert(db, "sessions", [
 			{
 				harness: "test",
@@ -270,9 +270,16 @@ test("unpriced models names each model without a catalog price in the last day, 
 				end: new Date(Date.now() - hours * 3_600_000).toISOString(),
 				unpriced_codes: codes,
 				raw,
+				...fields,
 			},
 		]);
 	try {
+		// A resume repeats its earlier snapshot's gaps, and prices one the catalog has since learned.
+		const start = new Date(Date.now() - 6 * 3_600_000).toISOString();
+		const copied = models(["resumed", "missing_catalog_rate"], ["learned", "missing_catalog_rate"]);
+		await add("before", 3, ["missing_catalog_rate"], copied, { harness: "claude", start });
+		const known = models(["resumed", "missing_catalog_rate"], ["learned"]);
+		await add("after", 2, ["missing_catalog_rate"], known, { harness: "claude", start });
 		await add("both", 1, ["missing_catalog_rate"], models(["new", "missing_catalog_rate"], ["priced"]));
 		await add("again", 2, ["missing_catalog_rate"], models(["new", "missing_catalog_rate"]));
 		await add("unnamed", 2, ["missing_catalog_rate"], models([null, "missing_catalog_rate"]));
@@ -284,6 +291,7 @@ test("unpriced models names each model without a catalog price in the last day, 
 			ok: true,
 			models: [
 				{ model: "new", sessions: 2 },
+				{ model: "resumed", sessions: 1 },
 				{ model: "unknown", sessions: 1 },
 			],
 		});
@@ -377,6 +385,42 @@ test("runaway sessions must reach the shared 7-day p98 and, unless coordinating,
 			["coordinating", 70, 20],
 			["coordinating", 40, 20],
 			["implementing", 25, 20],
+		]);
+	} finally {
+		await exec(db, "TRUNCATE TABLE sessions");
+	}
+});
+
+test("runaway sessions counts parallel sessions apart and a resumed one once", async () => {
+	try {
+		await exec(
+			db,
+			`INSERT INTO sessions (harness,session,repository,role,start,end,cost,host)
+			SELECT 'test', concat('usual-', toString(number)), 'kixel-ai/quest', 'coordinating',
+				(now64(3) - INTERVAL 1 DAY - toIntervalMinute(number)) AS began, began + INTERVAL 1 MINUTE, 1, 'host' FROM numbers(60)`,
+		);
+		const start = Date.now() - 600_000;
+		const add = (harness: string, session: string, minutes: number, cost: number, resume_lineage = "") => ({
+			...{ harness, session, resume_lineage, cost, repository: "kixel-ai/quest", role: "coordinating", host: "host" },
+			...{ start: new Date(start).toISOString(), end: new Date(start + minutes * 60_000).toISOString() },
+			output_tokens: cost,
+		});
+		await insert(db, "sessions", [
+			add("agy", "agy-1", 5, 90),
+			add("agy", "agy-2", 6, 80),
+			add("claude", "lineage-a", 5, 70, "a"),
+			add("claude", "lineage-b", 6, 60, "b"),
+			add("claude", "resumed-1", 7, 40, "c"),
+			add("claude", "resumed-2", 8, 50, "c"),
+		]);
+		const check = await runawaySessions(readonly, signal(), Date.now());
+		if (!check.ok || "error" in check) throw new Error("runaway session query failed");
+		expect(check.sessions.map(({ session }) => session)).toEqual([
+			"agy-1",
+			"agy-2",
+			"lineage-a",
+			"lineage-b",
+			"resumed-2",
 		]);
 	} finally {
 		await exec(db, "TRUNCATE TABLE sessions");

@@ -154,18 +154,28 @@ CREATE OR REPLACE VIEW ui_reviewer_pulls AS
 WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
 	(SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders,
 	(SELECT multipliers FROM v_subscription_multipliers) AS multipliers,
-	-- Each sub-agent between a reviewer and a deeper one, with its parent: few or none, so one scalar holds them all.
+	-- Each sub-agent between a reviewer and a deeper one, with its parent, and each ID a reviewer had before a resume, with
+	-- its last: few or none, so one scalar holds them all.
 	(
-		SELECT mapFromArrays(groupArray(concat(harness, ':', session)), groupArray(concat(harness, ':', assumeNotNull(parent))))
-		FROM v_sessions
-		WHERE notEmpty(parent) AND role = 'reviewing'
-			AND (harness, session) IN (SELECT harness, assumeNotNull(parent) FROM v_sessions WHERE notEmpty(parent) AND role = 'reviewing')
-			AND (harness, session) NOT IN (SELECT harness, session FROM v_review_rounds)
+		SELECT mapFromArrays(groupArray(concat(harness, ':', was)), groupArray(concat(harness, ':', now)))
+		FROM (
+			SELECT harness, session AS was, assumeNotNull(parent) AS now
+			FROM v_sessions
+			WHERE notEmpty(parent) AND role = 'reviewing'
+				AND (harness, session) IN (SELECT harness, assumeNotNull(parent) FROM v_sessions WHERE notEmpty(parent) AND role = 'reviewing')
+				AND (harness, session) NOT IN (SELECT harness, session FROM v_review_rounds)
+			UNION ALL
+			SELECT harness, arrayJoin(snapshots) AS was, session FROM v_sessions
+			WHERE length(snapshots) > 1 AND has(roles, 'reviewing') AND was != session
+		)
 	) AS ancestors,
 rounds AS (
-	SELECT *, count() OVER (PARTITION BY harness, session) AS session_rounds,
-		count() OVER (PARTITION BY harness, session, id, unresolved) AS repository_rounds,
-		count() OVER (PARTITION BY harness, session, id, unresolved, number) AS pull_rounds
+	-- Rounds under every ID a reviewer had share its one spend.
+	SELECT *, concat(harness, ':', session) AS own,
+		if(mapContains(ancestors, own), substring(ancestors[own], length(harness) + 2), session) AS reviewer,
+		count() OVER (PARTITION BY harness, reviewer) AS session_rounds,
+		count() OVER (PARTITION BY harness, reviewer, id, unresolved) AS repository_rounds,
+		count() OVER (PARTITION BY harness, reviewer, id, unresolved, number) AS pull_rounds
 	FROM v_review_rounds WHERE seat != 'shadow'
 ),
 findings AS (
@@ -284,10 +294,10 @@ SELECT multiIf(r.id = 0, r.unresolved, mapContains(names, r.id), names[r.id],
 FROM rounds AS r
 LEFT JOIN by_round AS o ON (o.id, o.unresolved, o.number, o.harness, o.session, o.round)
 	= (r.id, r.unresolved, r.number, r.harness, r.session, r.round)
-LEFT JOIN priced AS s ON s.harness = r.harness AND s.session = r.session
-LEFT JOIN children AS c ON c.harness = r.harness AND c.reviewer = r.session AND c.id = r.id
+LEFT JOIN priced AS s ON s.harness = r.harness AND s.session = r.reviewer
+LEFT JOIN children AS c ON c.harness = r.harness AND c.reviewer = r.reviewer AND c.id = r.id
 	AND c.unresolved = r.unresolved AND c.number = r.number
-LEFT JOIN unscoped AS u ON u.harness = r.harness AND u.reviewer = r.session AND u.id = r.id
+LEFT JOIN unscoped AS u ON u.harness = r.harness AND u.reviewer = r.reviewer AND u.id = r.id
 	AND u.unresolved = r.unresolved
 LEFT JOIN pulls AS p ON (p.id, p.unresolved, p.number) = (r.id, r.unresolved, r.number)
 LEFT JOIN landed AS l ON (l.id, l.unresolved, l.number) = (r.id, r.unresolved, r.number)
@@ -311,7 +321,7 @@ SELECT toMonday(if(s.session = '', r.named_at, s.start)) AS week, r.seat AS seat
 	r.score AS score, count() AS rounds,
 	uniqExactIf((r.id, r.number), m.id != 0) AS mature_prs,
 	uniqExactIf((r.id, r.number), m.escaped) AS escaped_prs_7d
-FROM v_review_rounds AS r LEFT JOIN (SELECT harness, session, start FROM v_sessions) AS s
+FROM v_review_rounds AS r LEFT JOIN (SELECT harness, arrayJoin(snapshots) AS session, start FROM v_sessions) AS s
 	ON s.harness = r.harness AND s.session = r.session
 LEFT JOIN mature AS m ON r.id = m.id AND r.number = m.number
 WHERE r.seat != 'shadow' AND r.score IS NOT NULL
