@@ -47,7 +47,8 @@ settings for quest work, in every repository:
 quest setup
 ```
 
-Host metrics default off. On a terminal, setup asks about unset host metrics. Use `--reconfigure` to answer again.
+Host metrics default off. Setup stays quiet about this preference when no ingest server is configured. On a configured host,
+terminal setup asks about unset host metrics. Use `--reconfigure` to answer again.
 Flags work with or without a terminal.
 
 - `--host-metrics` and `--no-host-metrics` set host-wide consent in
@@ -176,17 +177,27 @@ the hook leaves out, for agents without it.
 
 `quest` must be on the `PATH` the agent starts with. Codex asks you to trust the hooks once, and after each upgrade that
 changes them, through `/hooks`; until then it silently skips them. `quest
-setup status` asks Codex which of Quest's hooks it trusts, and exits 1 unless
-every agent's hooks are current and, in Codex, trusted. `quest review` runs
+setup status` asks Codex which of Quest's hooks it trusts when `codex` is on
+`PATH`. Without it, status checks the installed file and tells you to verify
+trust with `/hooks` in Codex. It exits 1 unless every detected agent's hooks
+are current and, when checked, Codex trusts them. `quest review` runs
 Codex without your config, so its reviewers run none of them.
 
-It edits `$CLAUDE_CONFIG_DIR/settings.json`, or `~/.claude/settings.json`,
+It discovers Claude Code when `claude` is on `PATH`, its configuration directory
+already exists, or `CLAUDE_CONFIG_DIR` is set. It edits
+`$CLAUDE_CONFIG_DIR/settings.json`, or `~/.claude/settings.json`,
 `$CODEX_HOME/hooks.json`, or `~/.codex/hooks.json`, when that directory exists,
 and the `quest` hook in `~/.gemini/config/hooks.json` and in each T3 Code
 Antigravity profile's `config/hooks.json` (under
 `$T3CODE_HOME/userdata/providers/antigravity/`, or `~/.t3/userdata/...`) when
 that directory exists. `~` is `$HOME`, or `%USERPROFILE%` on Windows, and setup
 fails when it is unset.
+When no agent configuration is found, setup names `claude`, `codex`, and `agy`
+as the configurations to install or enable. It warns when `quest` is not on the
+agent's `PATH`. Codex hooks can still be installed for an app or editor-only
+Codex home. If `codex` is not on `PATH`, `quest setup status` reports the
+installed hooks and tells you to verify trust with `/hooks` in Codex.
+
 It keeps your other settings, refuses a malformed file unchanged, writes each
 once, and prints each change. Rerun it after upgrading. `quest setup remove`
 takes the hooks out, and each timeout while it still holds Quest's value. It

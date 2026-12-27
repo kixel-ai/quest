@@ -5,7 +5,7 @@ import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
 import { worktreeEnvironment } from "../src/review/base";
 import { claudeSandbox, confinementPaths, embeddedGitCredential } from "../src/review/claude-sandbox";
 import { ReviewerUnavailableError } from "../src/review/errors";
-import { claudeFlags } from "../src/review/harnesses/claude";
+import { claude, claudeFlags } from "../src/review/harnesses/claude";
 import { codexPermissions } from "../src/review/harnesses/codex";
 import { cachedReadiness } from "../src/review/host";
 import { tempDir } from "./fixture";
@@ -56,6 +56,10 @@ test.skipIf(process.platform === "win32")(
 		// File tools run outside the sandbox, so their rules name no place under home but the dependencies.
 		expect(permissions.allow.filter((rule) => rule.includes(home))).toEqual([`Read(/${registry}/**)`]);
 		expect(permissions.allow).toContain("Bash");
+		for (const dir of ["/usr", "/nix/store", "/opt/homebrew"]) {
+			expect(permissions.allow.includes(`Read(/${dir}/**)`)).toBe(existsSync(dir));
+			if (existsSync(dir)) expect(permissions.allow).toContain(`Read(/${realpathSync(dir)}/**)`);
+		}
 	},
 );
 
@@ -152,6 +156,24 @@ test.skipIf(process.platform === "win32")("only a change by a known writer runs 
 });
 
 const missing = "bubblewrap (bwrap) not installed";
+
+test.skipIf(process.platform === "win32")("only a refused Linux sandbox names missing packages", async () => {
+	const refused = "Sandbox required but unavailable";
+	const bin = tempDir();
+	const probe = (stderr: string) =>
+		claude.supported!(async () => ({ code: 1, signal: null, stderr, forwarded: false }), bin, { PATH: bin });
+	// Some Claude installs supply their own sandbox even with an empty PATH.
+	await probe("no prompt provided");
+	for (const [program, packages] of [
+		["", "bubblewrap (bwrap) and socat"],
+		["bwrap", "socat"],
+		["socat", ""],
+	] as const) {
+		if (program) writeFileSync(join(bin, program), "", { mode: 0o755 });
+		const hint = process.platform === "linux" && packages ? ` Install ${packages} on PATH.` : "";
+		await expect(probe(refused)).rejects.toMatchObject({ reason: "not supported", message: refused + hint });
+	}
+});
 
 fakes("a host whose sandbox Claude Code cannot start is not ready, and runs no turn", async () => {
 	const s = setup();

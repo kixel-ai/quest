@@ -24,6 +24,6 @@ export function registerUpgrade(cli: Cli): void {
 		.action(async (options: { version?: string; check?: boolean }) => {
 			const { installation, upgrade } = await import("../sys/upgrade");
 
-			settle(upgrade(options, installation(out.entry ?? [process.argv[1], process.execPath])), print);
+			settle(upgrade(options, installation(out.entry)), print);
 		});
 }

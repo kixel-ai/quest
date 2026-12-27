@@ -52,7 +52,7 @@ export interface ConfinementPaths {
 }
 
 /** Files outside the home directory that a reviewer's file tools may read, besides the checkout. */
-const SYSTEM = ["/nix/store", "/usr"];
+const SYSTEM = ["/nix/store", "/usr", "/opt/homebrew"];
 
 /** Where package managers keep dependencies' sources, by the variable that moves each and its place under home. */
 const DEPENDENCIES: [string | undefined, string, string[]][] = [
@@ -243,7 +243,7 @@ export function claudeSandbox({ root, readable, temporary, env, credentials, tru
 	const withheld = new Set([...Object.keys(env).filter(nameable), ...credentials]);
 	return {
 		permissions: {
-			allow: trusted ? ["Bash", ...[...SYSTEM, ...sources].map((dir) => `Read(/${dir}/**)`)] : [],
+			allow: trusted ? ["Bash", ...[...present(SYSTEM), ...sources].map((dir) => `Read(/${dir}/**)`)] : [],
 		},
 		sandbox: {
 			...REQUIRED,

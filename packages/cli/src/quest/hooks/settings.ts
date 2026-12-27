@@ -5,6 +5,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { which } from "../../sys/program";
 import { AGY_HOOK_NAME, AGY_HOOKS, t3AntigravityConfigs, withNamedHook } from "./agy";
 import { CLAUDE_ENV, CLAUDE_HOOKS, settingsPath } from "./claude";
 import { CODEX_HOOK_COMMAND, CODEX_HOOKS, LEGACY_CODEX_HOOK_COMMAND } from "./codex";
@@ -12,13 +13,16 @@ import { HOOK_COMMAND, home, isObject, LEGACY_PACKS_HOOK_COMMAND } from "./share
 import type { HookEntry, Json, Target } from "./types";
 
 /**
- * The settings `quest setup` configures: Claude Code's always; Codex's
+ * Configure Claude Code when installed or configured, Codex's
  * `hooks.json` when its home directory exists, in `CODEX_HOME` when set, else
  * `~/.codex`; and Antigravity's `hooks.json` in `~/.gemini/config` and in
  * each T3 Code Antigravity profile's config directory, where they exist.
  */
 export function targets(env: NodeJS.ProcessEnv = process.env): Target[] {
-	const found: Target[] = [{ kind: "claude", name: "Claude Code", path: settingsPath(env), hooks: CLAUDE_HOOKS }];
+	const claudeSettings = settingsPath(env);
+	const found: Target[] = [];
+	if (which("claude", env) !== undefined || existsSync(dirname(claudeSettings)) || env.CLAUDE_CONFIG_DIR)
+		found.push({ kind: "claude", name: "Claude Code", path: claudeSettings, hooks: CLAUDE_HOOKS });
 	const codexHome = env.CODEX_HOME || join(home(env), ".codex");
 	if (existsSync(codexHome))
 		found.push({ kind: "codex", name: "Codex", path: join(codexHome, "hooks.json"), hooks: CODEX_HOOKS });

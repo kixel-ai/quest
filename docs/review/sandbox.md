@@ -68,8 +68,9 @@ outside the hidden directories, such as under `/etc`. On a contributor's PR, or 
 opens), a command must also be one Claude Code judges read-only (`dontAsk`), so
 nothing the change holds runs.
 
-Linux needs `bwrap` and `socat` on `PATH`. Where the sandbox cannot start, or the checkout holds the home
-directory, Claude Code counts as unavailable and its seat passes on. Windows has no such sandbox, so a
+Linux needs `bwrap` and `socat` on `PATH`. Where the sandbox cannot start, Quest names missing packages in its
+diagnostic. On Apple Silicon macOS, Homebrew's `/opt/homebrew` is included when it exists. Where the checkout
+holds the home directory, Claude Code counts as unavailable and its seat passes on. Windows has no such sandbox, so a
 writer's local review can still use Claude Code in `dontAsk` mode, while a contributor PR fails closed and
 waits for a sandboxed seat. Codex's MXC sandbox is checked independently, so Codex remains available on
 Windows when MXC passes the same checks as on Linux and macOS.

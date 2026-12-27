@@ -100,10 +100,19 @@ the `Quests: ` line, or one naming `` `quest context` ``), and run it with conse
 trust the hooks once through `/hooks`. It keeps the files' other settings and
 prints what it changed.
 
-Setup asks about host metrics on a terminal. Use `quest setup --reconfigure`
-to answer again, or pass `--host-metrics` or `--no-host-metrics`. Disabling
-metrics deletes their local queue and logs. The preference defaults off and
-survives `quest setup remove`. Transcripts stay local.
+Setup asks about host metrics on a terminal when an ingest server is configured.
+Without one it stays quiet. Use `quest setup --reconfigure` to answer again, or
+pass `--host-metrics` or `--no-host-metrics`. Disabling metrics deletes their
+local queue and logs. The preference defaults off and survives `quest setup remove`.
+Transcripts stay local.
+
+Setup discovers Claude Code from its executable or existing configuration,
+keeps installing Codex hooks whenever its home directory exists, and leaves
+Antigravity discovery unchanged. It warns when `quest` is not on the `PATH` the
+agent starts with. When no agent is discovered, configure or install `claude`,
+`codex`, or `agy` and run setup again. If Codex is installed only as an app or
+editor and is not on `PATH`, status reports its current hooks and asks you to
+verify trust with `/hooks` in Codex.
 
 For uploads, set `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` for hooks and
 flushes, or leave both unset and store `{"url":"https://…","token":"…"}`

@@ -2,6 +2,7 @@
 
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { which } from "../../sys/program";
 import { privateDirectory, saveText } from "../../sys/state-io";
 import { claudeSandbox, confinable, nameable, requiredSandbox } from "../claude-sandbox";
 import { ReviewerUnavailableError } from "../errors";
@@ -202,7 +203,14 @@ async function startsSandbox(
 ): Promise<void> {
 	const argv = ["claude", "-p", "--setting-sources", "", "--settings", requiredSandbox];
 	const refused = /^.*sandbox required but unavailable.*$/im.exec(await printed(transport, argv, dir, env, signal));
-	if (refused) throw new ReviewerUnavailableError("claude", "not supported", refused[0].trim());
+	if (!refused) return;
+	const missing: string[] = [];
+	if (process.platform === "linux") {
+		if (which("bwrap", env) === undefined) missing.push("bubblewrap (bwrap)");
+		if (which("socat", env) === undefined) missing.push("socat");
+	}
+	const hint = missing.length ? ` Install ${missing.join(" and ")} on PATH.` : "";
+	throw new ReviewerUnavailableError("claude", "not supported", refused[0].trim() + hint);
 }
 
 /**

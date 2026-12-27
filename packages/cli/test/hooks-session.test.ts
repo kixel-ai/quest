@@ -14,6 +14,7 @@ import { CHECKED_CONTEXT } from "../src/quest/rules";
 import { init } from "../src/quest/setup";
 import { CONTEXT } from "../src/quest/skills";
 import { noteBranch, readStarted, saveRole, saveStarted } from "../src/review/routing";
+import * as upgrades from "../src/sys/upgrade";
 import * as release from "../src/telemetry/release";
 import { cachedStale, staleRelease } from "../src/telemetry/release";
 import { initRepository, run, tempDir } from "./fixture";
@@ -288,10 +289,24 @@ test("a session's start tells the person once that quest is stale, from the last
 			return new Response(null, { status: 302, headers: { location } });
 		}) as unknown as typeof fetch;
 
+	const install = spyOn(upgrades, "installation");
+	const binary = { current: "0.9.1", compiled: true };
+	install.mockReturnValue({ ...binary, path: "/usr/local/bin/quest" });
 	expect(await staleRelease(env, github("v0.10.0"), "0.9.1")).toContain(
 		"quest 0.9.1 is older than the latest release, v0.10.0",
 	);
 	expect(cachedStale(env, "0.9.1")).toContain("quest upgrade");
+	// The same build can run from a different install after the last lookup.
+	for (const [path, command] of [
+		["/nix/store/hash-quest/bin/quest", "nix profile upgrade quest"],
+		["C:\\Users\\me\\mise\\installs\\quest\\1\\quest.exe", "mise upgrade github:kixel-ai/quest"],
+	] as const) {
+		install.mockReturnValue({ ...binary, path });
+		const notice = cachedStale(env, "0.9.1");
+		expect(notice).toContain(command);
+		expect(notice).not.toContain("quest upgrade");
+		expect(await staleRelease(env, github("v0.10.0"), "0.9.1")).toBe(notice);
+	}
 	// An upgrade makes the last answer another build's.
 	expect(cachedStale(env, "0.10.0")).toBeNull();
 	expect(await staleRelease(env, github("v0.10.0"), "0.10.0")).toBeNull();

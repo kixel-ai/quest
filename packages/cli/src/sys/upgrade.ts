@@ -7,9 +7,16 @@ import { questExecutable, system32 } from "./program";
 import { version } from "./version";
 
 /** A script runs under Bun, which must never be the replacement target. */
-export function installation(entry: string[]) {
+export function installation(entry: string[] = [process.argv[1] ?? "", process.execPath]) {
 	const compiled = questExecutable(entry).length === 1;
 	return { path: realpathSync(compiled ? process.execPath : entry[0]), compiled, current: version };
+}
+
+/** The update instructions for a managed installation, shared by upgrade and stale-release notices. */
+export function managedUpgrade(path: string): string | undefined {
+	if (path.startsWith("/nix/store/"))
+		return "Nix manages Quest. Run nix profile upgrade quest or update your flake input.";
+	if (/[\\/]mise[\\/]installs[\\/]/i.test(path)) return "mise manages Quest. Run mise upgrade github:kixel-ai/quest";
 }
 
 export const RELEASES = "https://github.com/kixel-ai/quest/releases";
@@ -58,10 +65,8 @@ export async function upgrade(
 		releases = RELEASES,
 	}: ReturnType<typeof installation> & { releases?: string; windows?: boolean },
 ): Promise<string> {
-	if (path.startsWith("/nix/store/"))
-		throw new Error("Nix manages Quest. Run nix profile upgrade quest or update your flake input.");
-	if (/[\\/]mise[\\/]installs[\\/]/i.test(path))
-		throw new Error("mise manages Quest. Run mise upgrade github:kixel-ai/quest");
+	const managed = managedUpgrade(path);
+	if (managed) throw new Error(managed);
 	if (!compiled || current === "dev") throw new Error("This is a checkout build. Update and rebuild it from source.");
 	const prefix = `${basename(path)}.quest-upgrade-`;
 	if (windows) {

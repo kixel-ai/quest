@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { logDirectory } from "../pr/waits";
 import { acquire, unlock, waiting } from "../sys/state-io";
 import { configDirectory, isObject, readObject, writeObject } from "../sys/user-config";
+import { ingestTarget } from "./tokens";
+import { INGEST_URL } from "./variables";
 
 interface Config {
 	worktreesDir?: string;
@@ -91,6 +93,13 @@ export async function setupTelemetry(
 ): Promise<void> {
 	const { env, ask, say } = deps;
 	const { hostMetrics } = options;
+	try {
+		if (ingestTarget(env) === null && !env[INGEST_URL]?.trim() && hostMetrics === undefined && !options.reconfigure)
+			return;
+	} catch (error) {
+		// A broken upload configuration must not block consent changes or hook installation.
+		warnHostMetrics(error);
+	}
 	if (hostMetrics !== undefined) await setHostMetrics(hostMetrics, env);
 	if (hostMetrics === undefined) {
 		const savedHost = readConfig(env).telemetry?.hostMetrics;

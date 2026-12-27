@@ -30,6 +30,17 @@ test("settings live in CLAUDE_CONFIG_DIR when set, else ~/.claude", () => {
 	);
 });
 
+test("setup detects Claude Code on PATH or by an existing profile", () => {
+	const home = tempDir();
+	const env = { HOME: home, USERPROFILE: home };
+	expect(targets(env)).toEqual([]);
+	const bin = tempDir();
+	writeFileSync(join(bin, process.platform === "win32" ? "claude.exe" : "claude"), "", { mode: 0o755 });
+	expect(targets({ ...env, PATH: bin }).map((target) => target.kind)).toEqual(["claude"]);
+	mkdirSync(join(home, ".claude"));
+	expect(targets(env).map((target) => target.path)).toEqual([settingsPath(env)]);
+});
+
 test("setup creates the settings file with the timeout and every hook, then changes nothing", () => {
 	const path = join(tempDir(), "profile", "settings.json");
 	expect(setup(claude(path))).toEqual([
@@ -200,18 +211,12 @@ test("Antigravity's hooks file gets Quest's named hook in place, keeping the oth
 	expect(read(path)).toEqual(own);
 });
 
-test("setup configures Antigravity only where its config directory exists", () => {
+test("setup configures Antigravity independently of other agents where its config directory exists", () => {
 	const home = tempDir();
-	const env = {
-		HOME: home,
-		USERPROFILE: home,
-		CLAUDE_CONFIG_DIR: join(home, "claude"),
-		CODEX_HOME: join(home, "codex"),
-	};
-	expect(targets(env).map((target) => target.kind)).toEqual(["claude"]);
+	const env = { HOME: home, USERPROFILE: home };
+	expect(targets(env)).toEqual([]);
 	mkdirSync(join(home, ".gemini", "config"), { recursive: true });
 	expect(targets(env).map((target) => [target.kind, target.path])).toEqual([
-		["claude", join(home, "claude", "settings.json")],
 		["agy", join(home, ".gemini", "config", "hooks.json")],
 	]);
 	// T3 Code runs agy with each profile as its Gemini directory, so each profile's config gets the hook too.

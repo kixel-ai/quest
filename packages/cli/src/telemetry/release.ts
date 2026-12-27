@@ -4,7 +4,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { save } from "../sys/state-io";
-import { latest, precedes, RELEASES } from "../sys/upgrade";
+import { installation, latest, managedUpgrade, precedes, RELEASES } from "../sys/upgrade";
 import { version } from "../sys/version";
 import { stateDirectory } from "./queue";
 
@@ -29,10 +29,16 @@ function readFound(env: NodeJS.ProcessEnv, build: string): Found | null {
 	}
 }
 
-const notice = (found: Found | null): string | null =>
-	found?.stale
-		? `quest ${found.build} is older than the latest release, ${found.tag}. Run \`quest upgrade\`, or update the Nix or mise pin that installs it.`
-		: null;
+function notice(found: Found | null): string | null {
+	if (!found?.stale) return null;
+	const message = `quest ${found.build} is older than the latest release, ${found.tag}.`;
+	try {
+		return `${message} ${managedUpgrade(installation().path) ?? "Run `quest upgrade`."}`;
+	} catch {
+		// If the executable disappeared during an update, don't guess which installer owns it.
+		return message;
+	}
+}
 
 /** The notice that quest `build` is stale, from the last lookup on this host, or null. */
 export const cachedStale = (env: NodeJS.ProcessEnv, build = version): string | null => notice(readFound(env, build));

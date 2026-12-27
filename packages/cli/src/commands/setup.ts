@@ -2,15 +2,26 @@ import { type Cli, DOCS } from "./cli";
 
 /** Register `quest setup`. */
 export function registerSetup(cli: Cli): void {
-	const { print, program, settle, withQuestions } = cli;
-	// Report each agent's hooks; for Codex, whether it trusts them.
+	const { print, program, settle, warn, withQuestions } = cli;
+	const discover = async () => {
+		const { targets } = await import("../quest/hooks/settings");
+		const { which } = await import("../sys/program");
+		if (which("quest", process.env) === undefined)
+			warn("quest is not on PATH. Add it to the PATH your agent uses so hooks can run.");
+		const found = targets();
+		if (found.length === 0) print("No agents found. Start claude, codex, or agy, then run `quest setup`.");
+		return found;
+	};
+	// Report each agent's hooks and, when the CLI is available, Codex's trust.
 	const setupStatus = async (): Promise<boolean> => {
 		const { codexHooks, describe, listHooks } = await import("../quest/codex-hooks");
-		const { hookState, targets } = await import("../quest/hooks/settings");
+		const { hookState } = await import("../quest/hooks/settings");
+		const { which } = await import("../sys/program");
 		const { version } = await import("../sys/version");
-		let ok = true;
-		for (const target of targets()) {
-			if (target.kind === "codex") {
+		const found = await discover();
+		let ok = found.length > 0;
+		for (const target of found) {
+			if (target.kind === "codex" && which("codex", process.env) !== undefined) {
 				const hooks = await codexHooks(target, () => listHooks(process.env, process.cwd()));
 				print(`${target.name}: ${describe(hooks)}`);
 				if (hooks.kind !== "trusted") ok = false;
@@ -24,7 +35,11 @@ export function registerSetup(cli: Cli): void {
 				ok = false;
 				continue;
 			}
-			if (state === "current") print(`${target.name}: ${target.path} holds Quest's hooks`);
+			if (state === "current" && target.kind === "codex")
+				print(
+					`Codex hooks are installed in ${target.path}, but codex is not on PATH to verify trust. Run /hooks in Codex.`,
+				);
+			else if (state === "current") print(`${target.name}: ${target.path} holds Quest's hooks`);
 			else {
 				print(
 					`${target.name}: ${target.path} ${state === "missing" ? "lacks Quest's hooks" : `holds Quest hooks other than quest ${version} installs`}; run \`quest setup\``,
@@ -52,7 +67,8 @@ export function registerSetup(cli: Cli): void {
 				"it after upgrading, and trust Codex's hooks through /hooks when it asks. `quest` must be on the " +
 				"PATH the agent starts with.\n\n" +
 				"Host metrics (--host-metrics: gated runs and admission waits) are off until you " +
-				"enable them; on a terminal, setup asks when they are unset. The hooks send session records " +
+				"enable them. With an ingest server configured, terminal setup asks for your preference once. " +
+				"The hooks send session records " +
 				"whenever an ingest server and token are configured, whatever this is set to.\n\n" +
 				`${DOCS}/agents.md#configure-your-agent`,
 		)
@@ -60,7 +76,7 @@ export function registerSetup(cli: Cli): void {
 		.option("--no-host-metrics", "Disable host metrics and delete their pending local data")
 		.option("--reconfigure", "On a terminal, ask about telemetry preferences again")
 		.action(async (options: Parameters<typeof import("../telemetry/telemetry-config").setupTelemetry>[0]) => {
-			const { setup, targets } = await import("../quest/hooks/settings");
+			const { setup } = await import("../quest/hooks/settings");
 			const { setupTelemetry } = await import("../telemetry/telemetry-config");
 
 			// Telemetry goes first, so a malformed settings file cannot keep an opt-out from taking effect.
@@ -71,8 +87,8 @@ export function registerSetup(cli: Cli): void {
 						ask: process.stdin.isTTY ? ask : undefined,
 						say: print,
 					}),
-				).then(() => {
-					for (const target of targets()) {
+				).then(async () => {
+					for (const target of await discover()) {
 						const changes = setup(target);
 						for (const line of changes) print(line);
 						if (target.kind === "codex" && changes.length > 0)
@@ -86,8 +102,9 @@ export function registerSetup(cli: Cli): void {
 		.command("status")
 		.summary("Report whether each agent has Quest's current hooks")
 		.description(
-			"Report whether each agent has Quest's current hooks, and whether Codex trusts them, changing " +
-				"nothing.\n\nExits 0 when every hook is current and, in Codex, trusted, and 1 otherwise.",
+			"Check the hooks of each detected agent without changing them. When codex is on PATH, also check " +
+				"whether it trusts them. Otherwise, verify trust with /hooks in Codex.\n\n" +
+				"Exits 0 if all checks pass, or 1 if any fail or no agent is detected.",
 		)
 		.action(() => settle(setupStatus(), (ok) => (ok ? 0 : 1)));
 	command
