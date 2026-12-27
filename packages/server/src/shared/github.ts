@@ -7,7 +7,7 @@ import { array, link, type ObjectValue, object, string } from "@kixel-ai/quest-g
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
 import { githubApp } from "@kixel-ai/quest-protocol/github-app";
 import { pool } from "./limits";
-import { type PoolInstallation, type ReadTokenApp, readTokenPool } from "./read-token-pool";
+import { AllAppsExhaustedError, type PoolInstallation, type ReadTokenApp, readTokenPool } from "./read-token-pool";
 import { id as githubId, type Identity, identity } from "./repositories";
 import { scratch } from "./scratch";
 
@@ -33,7 +33,7 @@ export interface PushCheck {
 	installation: number;
 	repository: number;
 	sender: number;
-	/** Lowercase `owner/repo` name so push checks can fail over across pooled read Apps if the primary is rate-limited. */
+	/** Lowercase `owner/repo` name so push checks can fail over across pooled read Apps. */
 	repositoryName?: string;
 	/** Private reads must confirm current access even after a recent upload. */
 	fresh?: boolean;
@@ -50,6 +50,28 @@ export type GitHub = Awaited<ReturnType<typeof github>>;
 
 /** Waits before each retry of a read GitHub answered 429 or 5xx, short enough for a caller awaiting the answer. */
 const RETRY_DELAYS = [250, 1_000];
+
+/** Only a failed request can try another App. A successful reply must stand up to identity and permission checks. */
+class PushReadError extends Error {
+	constructor(
+		cause: unknown,
+		readonly primaryReset: number | null,
+	) {
+		super("GitHub push check request failed", { cause });
+	}
+}
+
+/** GitHub's core REST reset on this host's clock. A secondary limit never cools the whole installation. */
+function primaryReset(app: PoolInstallation, response: Response): number | null {
+	if (response.status !== 403 && response.status !== 429) return null;
+	const headers = response.headers;
+	if (headers.has("retry-after") || (headers.get("x-ratelimit-resource") ?? "core") !== "core") return null;
+	const reset = headers.get("x-ratelimit-reset");
+	if (headers.get("x-ratelimit-remaining") !== "0" || !reset || !/^\d+$/.test(reset)) return null;
+	// The broker must be able to serialize the timestamp as an ISO date.
+	const at = new Date(Number(reset) * 1000 - app.client.clockOffset()).getTime();
+	return Number.isFinite(at) ? at : null;
+}
 
 /** Share one run per key among the calls made while it is in flight. */
 function flights<K, T>() {
@@ -164,31 +186,32 @@ export async function github(
 		if (known && known.at <= now && known.at > now - (known.allowed ? GRANT_TTL : DENIAL_TTL)) return known.allowed;
 		return checks(key, look);
 	}
-	function coreRateLimit(app: PoolInstallation, response: Response): { primaryReset: number | null } | null {
-		if (response.status !== 403 && response.status !== 429) return null;
-		const remaining = response.headers.get("x-ratelimit-remaining");
-		const resetHeader = response.headers.get("x-ratelimit-reset");
-		if (remaining === "0" && resetHeader !== null && /^\d+$/.test(resetHeader))
-			return { primaryReset: Number(resetHeader) * 1000 - app.client.clockOffset() };
-		if (response.status === 429 || response.headers.has("retry-after")) return { primaryReset: null };
-		return null;
+	async function pushRead(app: PoolInstallation, path: string) {
+		let reset: number | null = null;
+		let data: unknown;
+		try {
+			const response = await readWithApp(app, path);
+			if (!response.ok) {
+				reset = primaryReset(app, response);
+				await response.body?.cancel();
+				throw new Error(`GitHub GET ${path}: HTTP ${response.status}`);
+			}
+			data = await response.json();
+		} catch (cause) {
+			throw new PushReadError(cause, reset);
+		}
+		return object(data);
 	}
 	async function loginWith(app: PoolInstallation, sender: number) {
-		const response = await readWithApp(app, `/user/${githubId(sender)}`);
-		const limit = coreRateLimit(app, response);
-		if (limit !== null) {
-			await response.body?.cancel();
-			throw Object.assign(new Error(`GitHub GET /user/${githubId(sender)}: HTTP ${response.status}`), {
-				rateLimited: limit,
-			});
-		}
-		const account = await body(`/user/${githubId(sender)}`, response);
+		const account = await pushRead(app, `/user/${githubId(sender)}`);
 		if (account.id !== sender || !account.login) throw new Error("GitHub did not confirm the uploader's ID");
 		return encodeURIComponent(string(account.login));
 	}
 	async function pushAccess({ installation, repository, repositoryName, sender, fresh, now }: PushCheck) {
-		const candidates = await poolInstallations(installation, repositoryName, now);
+		const { candidates, unresolved } = await poolInstallations(installation, repositoryName, now);
 		let lastError: unknown;
+		let earliestReset = Infinity;
+		let spent = 0;
 		for (const candidate of candidates) {
 			try {
 				// A login can change hands. Resolve the configured ID, then check it again on the grant.
@@ -196,28 +219,28 @@ export async function github(
 					? loginWith(candidate, sender)
 					: logins(`${candidate.appId}:${candidate.installationId}:${sender}`, () => loginWith(candidate, sender)));
 				const path = `/repositories/${repository}/collaborators/${named}/permission`;
-				const response = await readWithApp(candidate, path);
-				const limit = coreRateLimit(candidate, response);
-				if (limit !== null) {
-					await response.body?.cancel();
-					throw Object.assign(new Error(`GitHub GET ${path}: HTTP ${response.status}`), { rateLimited: limit });
-				}
-				const { permission, user } = await body(path, response);
+				const { permission, user } = await pushRead(candidate, path);
 				if (user != null && object(user).id !== sender) throw new Error("GitHub returned another collaborator");
 				if (permission === "none" || permission === "read") return false;
 				if (user == null || (permission !== "write" && permission !== "maintain" && permission !== "admin"))
 					throw new Error("GitHub did not confirm a repository permission");
 				return true;
 			} catch (error) {
-				const limited = (error as { rateLimited?: { primaryReset: number | null } })?.rateLimited;
-				if (limited !== undefined) {
-					if (limited.primaryReset !== null) candidate.markExhausted(limited.primaryReset, now);
-					lastError = error;
-					continue;
+				if (!(error instanceof PushReadError)) throw error;
+				lastError = error.cause;
+				if (error.primaryReset === null) {
+					console.error(
+						`GitHub read App ${candidate.appId}: push check for repository ${repository} failed`,
+						lastError,
+					);
+				} else {
+					candidate.markExhausted(error.primaryReset, now);
+					earliestReset = Math.min(earliestReset, error.primaryReset);
+					spent++;
 				}
-				throw error;
 			}
 		}
+		if (!unresolved && spent > 0 && spent === candidates.length) throw new AllAppsExhaustedError(earliestReset);
 		throw lastError ?? new Error(`no GitHub App installation covers repository ${repository}`);
 	}
 	/**

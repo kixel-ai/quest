@@ -8,9 +8,10 @@ import {
 import { brokerTokens, ingestTokens, tokenDigests } from "../src/auth";
 import { routes } from "../src/main";
 import { type Connection, exec } from "../src/shared/clickhouse";
-import type { PushCheck } from "../src/shared/github";
+import type { GitHub, PushCheck } from "../src/shared/github";
 import { AllAppsExhaustedError, type ReadTokenOptions } from "../src/shared/read-token-pool";
 import { sharedClickHouse } from "./clickhouse";
+import { pushApps, spent } from "./push-apps";
 import { admit, repositoryId } from "./seed";
 import { canonical as decisions } from "./wire/decisions";
 
@@ -22,7 +23,7 @@ const ingest = ingestTokens(`kixelated:432854@desktop=${digest("host-token")}`);
 let db: Connection;
 let reader: Connection;
 let server: ReturnType<typeof Bun.serve>;
-let allowPush: boolean | "throw" = true;
+let allowPush: boolean | "throw" | GitHub["canPush"] = true;
 let appEnabled = true;
 let exhaustedResetAt: number | null = null;
 const pushChecks: PushCheck[] = [];
@@ -55,7 +56,7 @@ beforeAll(async () => {
 					if (!appEnabled) throw new Error("unexpected canPush");
 					pushChecks.push(check);
 					if (allowPush === "throw") throw new Error("github down");
-					return allowPush;
+					return typeof allowPush === "function" ? allowPush(check) : allowPush;
 				},
 				readToken: async (installation, repository, _, rejected, options) => {
 					mints.push({ installation, repository, rejected, options });
@@ -226,6 +227,60 @@ test("GET /ingest/github-token validates exhausted digests and answers 429 when 
 	expect(limited.headers.get("cache-control")).toBe("no-store");
 	expect(await limited.json()).toMatchObject({ resetAt: new Date(NOW + 180_000).toISOString() });
 });
+
+test("GET /ingest/github-token reports the earliest reset when every push check spends core REST", async () => {
+	const early = NOW + 180_000;
+	const gh = await pushApps((id, step) => {
+		if (id === 1 && step === "login") return spent(NOW + 360_000);
+		if (id === 2 && step === "permission") return spent(early);
+	});
+	allowPush = gh.canPush;
+	const limited = await get("?repository=kixel-ai/quest");
+	expect(limited.status).toBe(429);
+	expect(limited.headers.get("retry-after")).toBe("180");
+	expect(limited.headers.get("cache-control")).toBe("no-store");
+	expect(await limited.json()).toMatchObject({ resetAt: new Date(early).toISOString() });
+	expect(mints).toEqual([]);
+});
+
+const primary = () => spent(NOW + 180_000);
+const secondary = () => new Response(null, { status: 429, headers: { "retry-after": "30" } });
+const ambiguous = (headers: Record<string, string>) => () => {
+	const response = primary();
+	for (const [key, value] of Object.entries(headers)) response.headers.set(key, value);
+	return response;
+};
+
+for (const [scenario, first, second] of [
+	["two secondary limits", secondary, secondary],
+	["secondary then primary", secondary, primary],
+	["primary then secondary", primary, secondary],
+	["primary then unauthorized", primary, () => new Response(null, { status: 401 })],
+	["secondary with zero remaining", ambiguous({ "retry-after": "30" }), primary],
+	["a different bucket", primary, ambiguous({ "x-ratelimit-resource": "search" })],
+	["infinite reset", ambiguous({ "x-ratelimit-reset": "9".repeat(310) }), primary],
+	["out-of-range reset", primary, ambiguous({ "x-ratelimit-reset": "99999999999999" })],
+] as const) {
+	test(`GET /ingest/github-token answers 503 on push check failure with ${scenario}`, async () => {
+		const errors = spyOn(console, "error").mockImplementation(() => {});
+		try {
+			const gh = await pushApps((id, step) => (step === "login" ? (id === 1 ? first() : second()) : undefined));
+			allowPush = gh.canPush;
+			const response = await get("?repository=kixel-ai/quest");
+			expect(response.status).toBe(503);
+			expect(response.headers.has("retry-after")).toBe(false);
+			expect(await response.json()).toEqual({ error: "GitHub could not confirm push access" });
+			expect(mints).toEqual([]);
+			// The App without a valid primary reset remains available to mint.
+			const minted = await gh.readToken(1, repositoryId("kixel-ai/quest"), NOW, undefined, {
+				repositoryName: "kixel-ai/quest",
+			});
+			expect(minted.token).toBe(first === primary ? "ghs_2" : "ghs_1");
+		} finally {
+			errors.mockRestore();
+		}
+	});
+}
 
 test("a wedged ClickHouse write answers 502 within the statement budget", async () => {
 	const wedged = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Promise<Response>(() => {}) });

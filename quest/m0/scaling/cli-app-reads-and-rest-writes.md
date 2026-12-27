@@ -26,7 +26,3 @@ Implementation:
 - **Verification**:
   - Unit tests in `packages/cli/test/` and `packages/github/test/` asserting that: (1) `quest review` recording (`commitReview`), `quest pr hold` / `release` (on a PR with auto-merge off), `quest pr checkpoint` (on a draft PR), `quest pr edit`, `quest pr comment` (top-level), and `quest pr ready` pre-checks succeed when the personal token rejects `POST /graphql` with `RATE_LIMIT` while the brokered App read token and personal REST endpoints remain healthy; (2) `patchBody` detects concurrent overlapping edits using REST `PATCH` + App-reader `userContentEdits`; (3) lost-reply retries on REST label `DELETE`, label `POST`, body `PATCH`, and comment `POST` check confirmation / hold ownership before resending; and (4) person-dependent checks (`allow_auto_merge`, `permissions.push`) and private-fork cross-repo walks do not break under single-repo App tokens.
   - Run `just check` and `just test`.
-
-## Related
-
-- [Harden readTokenPool push-check failover and 429 exhaustion reporting](/quest/m0/scaling/read-token-pool-push-failover.md) - server-side pool failover follow-up from `#2734`

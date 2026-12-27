@@ -284,9 +284,9 @@ async function githubReadToken(request: Request, config: IngestConfig) {
 	const admitted = (await repositories(config.db)).get(lowerName);
 	if (!admitted) return uncovered();
 	if (!config.readToken) return refuse(503, "GitHub App unavailable");
-	const refused = await writerAccess(poster, admitted, config, lowerName);
-	if (refused) return refused.status === 403 ? uncovered() : refused;
 	try {
+		const refused = await writerAccess(poster, admitted, config, lowerName);
+		if (refused) return refused.status === 403 ? uncovered() : refused;
 		const minted = await config.readToken(admitted.installation, admitted.repository_id, config.now(), rejected, {
 			repositoryName: lowerName,
 			...(exhausted === undefined ? {} : { exhausted }),

@@ -2,12 +2,14 @@
 
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { REVIEW_DECISIONS } from "@kixel-ai/quest-protocol/ingest";
 import { PR_STATE, type PrStateRequest, parsePrStateResponse } from "@kixel-ai/quest-protocol/pr-state";
 
 import { ingestTokens, tokenDigests } from "../src/auth";
 import { routes } from "../src/main";
 import { type Connection, insert } from "../src/shared/clickhouse";
 import type { PushCheck } from "../src/shared/github";
+import { AllAppsExhaustedError } from "../src/shared/read-token-pool";
 import { sharedClickHouse } from "./clickhouse";
 import { admit, finding, iso, repositoryId, reviewRun, round, session, sha } from "./seed";
 
@@ -16,6 +18,8 @@ const NOW = Date.parse("2030-03-04T12:00:00Z");
 const OPEN = "acme/open";
 const LOCKED = "acme/locked";
 const DOWN = "acme/down";
+const SPENT = "acme/spent";
+const spent = repositoryId(SPENT);
 const [open, locked, down] = [OPEN, LOCKED, DOWN].map(repositoryId) as [number, number, number];
 
 let db: Connection;
@@ -27,7 +31,7 @@ let gate: (() => Promise<void>) | undefined;
 beforeAll(async () => {
 	const clickhouse = await sharedClickHouse();
 	db = clickhouse.db;
-	await admit(db, OPEN, LOCKED, DOWN);
+	await admit(db, OPEN, LOCKED, DOWN, SPENT);
 	server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
@@ -42,6 +46,7 @@ beforeAll(async () => {
 					checks.push(check);
 					await gate?.();
 					if (check.repository === down) throw new Error("GitHub unavailable");
+					if (check.repository === spent) throw new AllAppsExhaustedError(NOW + 180_000);
 					return check.repository === open;
 				},
 			},
@@ -92,6 +97,17 @@ test("only an ingest token whose holder can push to every repository named is an
 	});
 	// Never from a cached grant, and once a repository.
 	expect(checks).toEqual([{ installation: 1, repository: open, sender: 1, now: NOW, fresh: true }]);
+});
+
+test("writer checks refuse a denial with 403 even when another repository runs out of REST quota", async () => {
+	expect((await post({ pulls: [pull(1), pull(1, spent)] })).status).toBe(503);
+	expect((await post({ pulls: [pull(1, spent), pull(1, locked)] })).status).toBe(403);
+	const decisions = (id: number) =>
+		fetch(new URL(`${REVIEW_DECISIONS}?repositoryId=${id}&number=1`, server.url), {
+			headers: { authorization: "Bearer ada" },
+		});
+	expect((await decisions(spent)).status).toBe(503);
+	expect((await decisions(locked)).status).toBe(403);
 });
 
 test("a request names up to 25 repositories, whose access is checked eight at a time", async () => {

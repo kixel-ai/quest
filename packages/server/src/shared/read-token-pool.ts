@@ -116,13 +116,16 @@ interface MintedRecord {
 	expires: number;
 }
 
+/** Only a confirmed miss (null) rules an App out when deciding whether every installation is spent. */
+type InstallationLookup = number | null | "unavailable";
+
 interface ExtraAppState {
 	/** Lowercase owner login -> installation ID and whether it covers all repositories. */
 	owners?: { byLogin: Map<string, { id: number; all: boolean }>; until: number };
-	/** Lowercase `owner/repo` -> installation ID (or null when uncovered) until expiry. */
-	repos: Map<string, { id: number | null; until: number }>;
+	/** Lowercase `owner/repo` -> installation lookup until expiry. */
+	repos: Map<string, { id: InstallationLookup; until: number }>;
 	refreshing: ReturnType<typeof flights<string, Map<string, { id: number; all: boolean }> | null>>;
-	resolving: ReturnType<typeof flights<string, number | null>>;
+	resolving: ReturnType<typeof flights<string, InstallationLookup>>;
 }
 
 /** An App installation that can check repository permissions or mint read tokens. */
@@ -187,7 +190,11 @@ export function readTokenPool(apps: readonly ReadTokenApp[]) {
 		});
 	}
 
-	async function resolveInstallation(app: ReadTokenApp, repositoryName: string, now: number): Promise<number | null> {
+	async function resolveInstallation(
+		app: ReadTokenApp,
+		repositoryName: string,
+		now: number,
+	): Promise<InstallationLookup> {
 		const state = extraState.get(app.id)!;
 		const key = repositoryName.toLowerCase();
 		const known = state.repos.get(key);
@@ -202,11 +209,12 @@ export function readTokenPool(apps: readonly ReadTokenApp[]) {
 			const owners = await listInstallations(app, now);
 			if (owners !== null) {
 				const org = owners.get(owner);
-				if (org === undefined) {
+				// A stale list can still supply an ID, but cannot rule out a new installation.
+				if (org === undefined && state.owners && state.owners.until > now) {
 					state.repos.set(key, { id: null, until: now + REPO_MISS_TTL });
 					return null;
 				}
-				if (org.all) return org.id;
+				if (org?.all) return org.id;
 			}
 			try {
 				const path = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/installation`;
@@ -217,23 +225,17 @@ export function readTokenPool(apps: readonly ReadTokenApp[]) {
 					return null;
 				}
 				if (!response.ok) {
-					console.error(`GitHub read App ${app.id}: GET ${path} answered HTTP ${response.status}`);
 					await response.body?.cancel();
-					state.repos.set(key, { id: null, until: now + LOOKUP_RETRY_TTL });
-					return null;
+					throw new Error(`GET ${path} answered HTTP ${response.status}`);
 				}
 				const id = Number(object(await response.json(), "repo installation").id);
-				if (!Number.isSafeInteger(id) || id < 1) {
-					console.error(`GitHub read App ${app.id}: GET ${path} returned an invalid installation ID`);
-					state.repos.set(key, { id: null, until: now + LOOKUP_RETRY_TTL });
-					return null;
-				}
+				if (!Number.isSafeInteger(id) || id < 1) throw new Error(`GET ${path} returned an invalid installation ID`);
 				state.repos.set(key, { id, until: now + INSTALLATIONS_TTL });
 				return id;
 			} catch (error) {
 				console.error(`GitHub read App ${app.id}: installation lookup for ${key} failed`, error);
-				state.repos.set(key, { id: null, until: now + LOOKUP_RETRY_TTL });
-				return null;
+				state.repos.set(key, { id: "unavailable", until: now + LOOKUP_RETRY_TTL });
+				return "unavailable";
 			}
 		});
 	}
@@ -299,14 +301,11 @@ export function readTokenPool(apps: readonly ReadTokenApp[]) {
 	 * Healthy covering App installations for `repositoryName`, starting with the primary App when it is not cooled down,
 	 * followed by extra covering Apps, then any cooled-down installations as a last resort.
 	 */
-	async function installations(
-		primaryInstallation: number,
-		repositoryName: string | undefined,
-		now = Date.now(),
-	): Promise<PoolInstallation[]> {
+	async function installations(primaryInstallation: number, repositoryName: string | undefined, now = Date.now()) {
 		prune(now);
 		const healthy: PoolInstallation[] = [];
 		const cooled: PoolInstallation[] = [];
+		let unresolved = false;
 		for (const app of apps) {
 			const inst = app.primary
 				? primaryInstallation
@@ -314,6 +313,10 @@ export function readTokenPool(apps: readonly ReadTokenApp[]) {
 					? await resolveInstallation(app, repositoryName, now)
 					: null;
 			if (inst === null) continue;
+			if (inst === "unavailable") {
+				unresolved = true;
+				continue;
+			}
 			const entry: PoolInstallation = {
 				appId: app.id,
 				installationId: inst,
@@ -324,7 +327,7 @@ export function readTokenPool(apps: readonly ReadTokenApp[]) {
 			if (until !== undefined && until > now) cooled.push(entry);
 			else healthy.push(entry);
 		}
-		return [...healthy, ...cooled];
+		return { candidates: [...healthy, ...cooled], unresolved };
 	}
 
 	async function readToken(
@@ -380,6 +383,10 @@ export function readTokenPool(apps: readonly ReadTokenApp[]) {
 					? await resolveInstallation(app, options.repositoryName, now)
 					: null;
 			if (inst === null) continue;
+			if (inst === "unavailable") {
+				lastError ??= new Error(`GitHub read App ${app.id}: installation lookup for repository ${repository} failed`);
+				continue;
+			}
 			const instKey = `${app.id}:${inst}`;
 			const until = exhaustedUntil.get(instKey);
 			if (until !== undefined && until > now) {

@@ -1,18 +1,11 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { createHash, generateKeyPairSync } from "node:crypto";
+import { createHash } from "node:crypto";
 import { githubApp } from "@kixel-ai/quest-protocol/github-app";
 import { github } from "../src/shared/github";
 import { AllAppsExhaustedError, parseReadApps, readTokenPool } from "../src/shared/read-token-pool";
+import { pem, pushApps, spent } from "./push-apps";
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
-
-function pem(): string {
-	return generateKeyPairSync("rsa", {
-		modulusLength: 2048,
-		privateKeyEncoding: { type: "pkcs1", format: "pem" },
-		publicKeyEncoding: { type: "spki", format: "pem" },
-	}).privateKey;
-}
 
 describe("parseReadApps", () => {
 	test("parses comma-separated appId=pemPath lists and rejects malformed or duplicate IDs", () => {
@@ -257,59 +250,145 @@ describe("readTokenPool", () => {
 		}
 	});
 
-	test("canPush fails over to an extra covering App when the primary App's core REST quota is exhausted", async () => {
-		const now = NOW;
-		const resetSec = Math.floor((now + 25 * 60_000) / 1000);
-		const seenPushTokens: string[] = [];
-		const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (
-			input: string | URL | Request,
-			init?: RequestInit,
-		) => {
-			const path = new URL(String(input)).pathname;
-			const auth = new Headers(init?.headers).get("authorization") ?? "";
-			if (path === "/app/installations") {
-				return Response.json([{ id: 20, account: { login: "moq-dev" }, repository_selection: "all" }]);
-			}
-			if (path === "/app/installations/10/access_tokens") {
-				return Response.json({ token: "ghs_primary", expires_at: new Date(now + 3_600_000).toISOString() });
-			}
-			if (path === "/app/installations/20/access_tokens") {
-				return Response.json({ token: "ghs_backup", expires_at: new Date(now + 3_600_000).toISOString() });
-			}
-			if (path === "/user/432854") {
-				seenPushTokens.push(auth);
-				if (auth === "Bearer ghs_primary") {
-					return Response.json(
-						{ message: "API rate limit exceeded" },
-						{ status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(resetSec) } },
-					);
-				}
-				return Response.json({ id: 432854, login: "kixelated" });
-			}
-			if (path === "/repositories/7/collaborators/kixelated/permission") {
-				seenPushTokens.push(auth);
-				return Response.json({ permission: "admin", user: { id: 432854 } });
-			}
-			throw new Error(`unexpected ${path}`);
-		}) as typeof fetch);
+	const check = {
+		installation: 1,
+		repository: 7,
+		repositoryName: "kixel-ai/quest",
+		sender: 432854,
+		fresh: true,
+		now: NOW,
+	};
 
+	test("canPush fails over on primary REST exhaustion and cools that installation for read tokens", async () => {
+		const seen: string[] = [];
+		const gh = await pushApps((id, step) => {
+			if (step === "login" || step === "permission") seen.push(`${id} ${step}`);
+			return id === 1 && step === "login" ? spent(NOW + 25 * 60_000) : undefined;
+		});
+		expect(await gh.canPush(check)).toBe(true);
+		expect(seen).toEqual(["1 login", "2 login", "2 permission"]);
+		const minted = await gh.readToken(1, 7, NOW, undefined, { repositoryName: check.repositoryName });
+		expect(minted.token).toBe("ghs_2");
+	});
+
+	test("only a confirmed installation miss can be excluded from universal exhaustion", async () => {
+		const errors = spyOn(console, "error").mockImplementation(() => {});
 		try {
-			const gh = await github(100, pem(), async () => {}, { readApps: [{ id: 200, pem: pem() }] });
-			const allowed = await gh.canPush({
-				installation: 10,
-				repository: 7,
-				repositoryName: "moq-dev/moq",
-				sender: 432854,
-				fresh: true,
-				now,
+			let listed = false;
+			let lookups = 0;
+			const gh = await pushApps((id, step) => {
+				if (id === 1 && step === "login") return spent(NOW + 180_000);
+				if (step === "installations" && !listed) {
+					listed = true;
+					return Response.json([]);
+				}
+				if (step === "installations") return new Response(null, { status: 502 });
+				if (step === "lookup") return new Response(null, { status: ++lookups === 1 ? 502 : 404 });
 			});
-			expect(allowed).toBe(true);
-			expect(seenPushTokens).toEqual(["Bearer ghs_primary", "Bearer ghs_backup", "Bearer ghs_backup"]);
-			// Primary installation was marked exhausted by the 403, so readToken now hands out backup directly.
-			const minted = await gh.readToken(10, 7, now, undefined, { repositoryName: "moq-dev/moq" });
-			expect(minted.token).toBe("ghs_backup");
+			const token = (now: number) => gh.readToken(1, 7, now, undefined, { repositoryName: check.repositoryName });
+			// A previous list had no installation. Once stale, that absence cannot settle a failed refresh.
+			await expect(gh.canPush({ ...check, now: NOW - 15 * 60_000 })).rejects.toBeInstanceOf(AllAppsExhaustedError);
+			for (const now of [NOW, NOW + 1]) {
+				await expect(gh.canPush({ ...check, now })).rejects.toThrow("HTTP 403");
+				await expect(token(now)).rejects.toThrow("installation lookup");
+			}
+			expect(lookups).toBe(1);
+			await expect(gh.canPush({ ...check, now: NOW + 60_000 })).rejects.toBeInstanceOf(AllAppsExhaustedError);
+			await expect(token(NOW + 60_000)).rejects.toBeInstanceOf(AllAppsExhaustedError);
+			expect(lookups).toBe(2);
 		} finally {
-			fetchSpy.mockRestore();
+			errors.mockRestore();
 		}
+	});
+
+	test("a malformed primary or extra App key stops setup even when other keys are valid", async () => {
+		const key = pem();
+		const readApps = [
+			{ id: 2, pem: key },
+			{ id: 3, pem: "invalid" },
+		];
+		await expect(github(1, "invalid")).rejects.toThrow("PEM");
+		await expect(github(1, key, undefined, { readApps })).rejects.toThrow("PEM");
+	});
+
+	for (const [failure, status] of [
+		["mint", 401],
+		["mint", 502],
+		["login", 422],
+		["permission", 503],
+	] as const) {
+		test(`canPush skips an extra App with HTTP ${status} on ${failure} while the primary cools down`, async () => {
+			const errors = spyOn(console, "error").mockImplementation(() => {});
+			try {
+				const seen: string[] = [];
+				const gh = await pushApps(
+					(id, step) => {
+						seen.push(`${id} ${step}`);
+						if (id === 1 && step === "login") return spent(NOW + 180_000);
+						if (id === 2 && step === failure) return new Response(null, { status });
+					},
+					[2, 3],
+				);
+				expect(await gh.canPush(check)).toBe(true);
+				seen.length = 0;
+				expect(await gh.canPush(check)).toBe(true);
+				expect(seen[0]).toBe(failure === "mint" ? "2 mint" : "2 login");
+				expect(seen).toContain(`2 ${failure}`);
+				expect(seen.slice(-2)).toEqual(["3 login", "3 permission"]);
+				expect(errors.mock.calls.some(([message]) => String(message).includes("App 2"))).toBe(true);
+			} finally {
+				errors.mockRestore();
+			}
+		});
+	}
+
+	test("canPush can still use a cooled primary's REST quota after an extra App fails", async () => {
+		let cooling = false;
+		const seen: number[] = [];
+		const gh = await pushApps((id, step) => {
+			if (step !== "login") return;
+			seen.push(id);
+			if (!cooling) return spent(NOW + 180_000);
+			if (id === 1) return;
+			throw new Error("connection lost");
+		});
+		await expect(gh.canPush({ ...check, repositoryName: undefined })).rejects.toBeInstanceOf(AllAppsExhaustedError);
+		cooling = true;
+		expect(await gh.canPush(check)).toBe(true);
+		expect(seen).toEqual([1, 2, 1]);
+	});
+
+	test("canPush fails over if a permission response breaks in transit and preserves the last mint error", async () => {
+		let broken = false;
+		const gh = await pushApps((id, step) => {
+			if (id === 1 && step === "permission")
+				return new Response(
+					new ReadableStream({ start: (controller) => controller.error(new Error("connection lost")) }),
+				);
+			if (id === 2 && step === "mint" && broken) return new Response(null, { status: 502 });
+			if (id === 2 && step === "login" && broken) return new Response(null, { status: 401 });
+		});
+		expect(await gh.canPush(check)).toBe(true);
+		broken = true;
+		await expect(gh.canPush(check)).rejects.toThrow("HTTP 502");
+	});
+
+	test("a denial or unconfirmed identity stops the check before another App can grant access", async () => {
+		const seen = new Set<number>();
+		let login: unknown;
+		let grant: unknown;
+		const gh = await pushApps((id, step) => {
+			if (step !== "installations") seen.add(id);
+			if (id !== 1) return;
+			if (step === "login" && login) return Response.json(login);
+			if (step === "permission") return Response.json(grant);
+		});
+		for (grant of [{ permission: "none" }, { permission: "read", user: { id: check.sender } }])
+			expect(await gh.canPush(check)).toBe(false);
+		for (grant of [{ permission: "write", user: { id: 42 } }, { permission: "admin" }, { permission: "unknown" }])
+			await expect(gh.canPush(check)).rejects.toThrow(/collaborator|permission/);
+		login = { id: 42, login: "kixelated" };
+		await expect(gh.canPush(check)).rejects.toThrow("ID");
+		expect([...seen]).toEqual([1]);
 	});
 });
