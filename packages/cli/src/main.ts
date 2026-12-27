@@ -25,6 +25,7 @@ import { registerRecords } from "./commands/records";
 import { registerResolve } from "./commands/resolve";
 import { registerReview } from "./commands/review";
 import { registerRm } from "./commands/rm";
+import { registerRun } from "./commands/run";
 import { registerSchema } from "./commands/schema";
 import { registerSetup } from "./commands/setup";
 import { registerSkill } from "./commands/skill";
@@ -54,7 +55,7 @@ const GROUPS: Record<string, ((cli: Cli) => void)[]> = {
 		registerRm,
 	],
 	"Pull requests & review:": [registerReview, registerWait, registerTakeover, registerPr, registerModels],
-	"CI & gate:": [registerAdmit, registerGate, registerTest, registerChanged, registerFmt],
+	"CI & gate:": [registerAdmit, registerGate, registerTest, registerRun, registerChanged, registerFmt],
 	"Reference:": [registerGuide, registerContext, registerSkill, registerSchema],
 	"Telemetry & plumbing:": [
 		registerQuery,

@@ -1,9 +1,9 @@
-# Run CI tests from quest.toml
+# Run CI tests and development tasks from quest.toml
 
 A repository declares its CI tests, the setup steps they need, and its caching
 in a root `quest.toml`, and `quest test` runs the tests a change affects, in
-place of a dispatch script of its own. Interactive development recipes stay in
-the `justfile`.
+place of a dispatch script of its own. Interactive development recipes use
+`[tasks.*]` and `quest run`.
 
 ```toml
 [repo]
@@ -19,7 +19,7 @@ auto_merge = true                 # set false so every PR into this branch waits
 decisions = "maintainer"          # set "orchestrator" on low-blast-radius non-prod repos so coordinators decide waits, stalls, breaking/migration, and non-trust-boundary Ask first gates directly
 platforms = ["linux/aarch64", "linux/x86_64", "macos/aarch64"]  # what a task that names none targets
 primary = "linux/aarch64"         # the platform the portable gate runs on; this unless set
-include = ["rs/quest.toml"]       # more tests and setup steps, from the repository root
+include = ["rs/quest.toml"]       # additional tasks, tests and setup steps
 toolchain = "nix"                 # what pins the tools of a task that does not say: nix, mise, or host; nix unless set
 
 [tests.lint]
@@ -61,7 +61,7 @@ os = ["windows"]
 
 [tests.soak]
 tier = "nightly"
-run = "just soak"
+run = "cargo soak"
 release_gate = false              # signal only: runs nightly, never holds a release
 
 # Runs uncached when a selected test needs it to execute, or --only requests it.
@@ -91,6 +91,53 @@ quest test --tier gate --json --os linux --os macos   # a runner's matrix, on ev
 quest test --json --platform linux/armv7  # what one platform runs, and what it needs from others
 quest test --explain-key test --all        # a hash of each part of its cache key
 ```
+
+## Run interactive tasks
+
+`quest run` lists the built-in shorthands and every `[tasks.*]`, `[tests.*]`, and
+`[setup.*]` entry. A task name runs its `after` prerequisites first and forwards
+all remaining arguments to the task script as `"$@"`. Use `desc` to describe a
+task in the listing. A `[tasks.*]` script inherits the terminal by default.
+Set `interactive = false` to use the test runner. Naming a workspace test
+directly runs every unit, even when the diff affects only one.
+
+```sh
+quest run
+quest run install
+quest run fast -- packages/cli/src/main.ts
+quest run test
+quest run --json
+quest schema run
+```
+
+The built-in `check`, `test`, and `gate` names run the corresponding gate-tier
+selection. `fix` and `fmt` invoke `quest fmt`. An explicit `[tasks.check]` or
+other task entry takes precedence over a shorthand with the same name.
+
+Repositories can opt into portable language checks with explicit `[recipes]`
+values. `lint`, `rust`, `ts`, and `python` accept `true`, `false`, or a table
+with platform, tier, shell, and per-check overrides. Recipe entries expand into
+ordinary read-only tests, so `quest test --json` and `quest run` show them.
+Declare a test of the same name to replace one generated check.
+
+```toml
+[recipes]
+lint = { quest_check = false }
+rust = { doc = false }
+ts = { platforms = ["linux/x86_64", "windows/x86_64"] }
+```
+
+The lint recipe checks formatting with `quest fmt --check` in a temporary
+Git worktree. When the repository has a quest tree, it also generates an
+uncached `quest-check` test unless `quest_check = false`. Rust includes
+`cargo doc` by default and passes `-D warnings` to Clippy.
+
+Only a recipe that names Windows in `platforms` or `os` generates Windows
+tests. The example creates `tsc` for Linux and `windows-tsc` for Windows.
+Windows variants default to the nightly tier and use host tools in place
+of Nix. An explicit recipe tier applies to both variants.
+
+## Selecting tests
 
 By default `quest test` diffs the working tree, untracked files included, against the
 merge base of `HEAD` and a base ref: `--base`, else [the first one found
@@ -237,7 +284,7 @@ the task's `dev_shell` (all but its name and outputs), where it may list more pa
 more in its hook. Each of the task shell's tools must still come first among the
 entered shell's own packages. Other `PATH` entries are not compared. It reuses
 [the cache's](caching.md#cached-passes) evaluation of it or makes one. Without `nix` on
-`PATH`, the variable alone counts, as the `justfile` sets it to run host tools. A shell without
+`PATH`, the variable alone counts, as a task can set it to run host tools. A shell without
 `QUEST_DEV_SHELL`, or another flake's, such as `nix develop ../other` run from
 the repository, or one entered before a toolchain change, is not inside it either. A task [the cache](caching.md#cached-passes) keys runs in the dev shell's captured
 environment instead. Each task gets `QUEST_TIER`, `QUEST_PLATFORM` (the `<os>/<arch>` it runs as), `QUEST_BASE` (the merge base,
@@ -358,12 +405,15 @@ the query didn't ask for that platform:
 
 ## Included manifests
 
-`[repo] include` lists other files named `quest.toml`, by path from the repository root, whose
-`[tests.<name>]` and `[setup.<name>]` tables join the root's, so a monorepo's
-teams don't all edit one file. An included manifest holds only those tables, so
-it can't include another. Paths and commands in it are still from the
-repository root, names are unique across every file, and `after` may name a
-task in any of them.
+`[repo] include` lists paths to other files named `quest.toml` under the
+repository root. They can hold `[tasks.*]`, `[tests.*]` and `[setup.*]`
+tables. Paths and commands still resolve from the repository root.
+
+Each included `[tasks.*]` name starts with all directories in its path,
+separated by colons. Run `[tasks.dev]` in `a/ci/quest.toml` with
+`quest run a:ci:dev`. A local `after = ["build"]` resolves to `a:ci:build`
+if that file declares `[tasks.build]`. Use the full name from another
+file. Tests and setup steps keep their repository-wide names.
 
 ## Validation
 

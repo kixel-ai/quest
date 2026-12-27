@@ -118,6 +118,12 @@ export interface TestOptions {
 	environment?: ReadonlyMap<string, ReadonlyMap<string, string>>;
 	/** Run these tasks whatever their tier or the change, or null to pick by tier. */
 	only: string[] | null;
+	/** Permit `only` to name one utility task, as `quest run` does for `interactive = false`. */
+	allowTasks?: boolean;
+	/** Prerequisites already run by `quest run` with inherited stdio. */
+	completed?: readonly string[];
+	/** Positional arguments for an explicitly run utility task. */
+	runArgs?: readonly string[];
 	/** Leave these tasks out, failing when another selected task runs after one. */
 	skip?: string[];
 	/** Keep only the picked tests carrying any of these tags, or null for all. */
@@ -340,7 +346,7 @@ function holdsShell(env: NodeJS.ProcessEnv, exported: Record<string, string>): b
 /**
  * Whether `env` is a dev shell entered for the repository at `top` with its toolchain: one holding every variable and
  * package of that shell's derivation, `drv` if already evaluated, so `nix develop ../other` run here claims no checkout.
- * Without Nix, no other flake's shell can have been entered, and the marker alone names host tools, as the `justfile`
+ * Without Nix, no other flake's shell can have been entered, and the marker alone names host tools, as the task runner
  * sets it.
  */
 export function inDevShell(
@@ -476,6 +482,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const selection = {
 		tier: options.tier,
 		only: options.only,
+		allowTasks: options.allowTasks,
+		completed: options.completed,
 		skip: options.skip,
 		tags: options.tags,
 		changed,
@@ -967,7 +975,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// Walk back from misses and explicit setup requests. A miss may read what an indirect prerequisite
 	// writes, even when the test in between replays a cached pass.
 	const needed = new Set<string>();
-	for (const unit of units) if (unit.task.kind === "test" && !hits.has(unit)) needed.add(unit.task.name);
+	for (const unit of units) if (unit.task.kind !== "setup" && !hits.has(unit)) needed.add(unit.task.name);
 	for (const task of [...tasks].reverse()) {
 		if (task.kind === "setup" && options.only?.includes(task.name)) needed.add(task.name);
 		if (needed.has(task.name)) for (const name of task.after) needed.add(name);
@@ -1070,7 +1078,12 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		// The environment applies inside the dev shell, so the gate and Nix keep the caller's PATH, and before the
 		// task's Bash starts, so it reads a BASH_ENV the task sets. `env` sets it, since a launcher Bash would run an
 		// inherited BASH_ENV a second time.
+		const runArgs =
+			options.only?.length === 1 && options.only[0] === task.name && (options.runArgs?.length ?? 0) > 0
+				? options.runArgs!
+				: [];
 		const script = ["-eo", "pipefail", "-c", task.run];
+		if (runArgs.length > 0) script.push("quest-test", ...runArgs);
 		const assigned = Object.entries(task.environment).map(([name, value]) => `${name}=${value}`);
 		const launch = assigned.length === 0 ? [] : ["env", ...assigned];
 		// Git for Windows leaves env.exe off PATH, so there the gate's stub sets the environment, from `childEnv`.

@@ -422,7 +422,7 @@ test.skipIf(process.platform === "win32")(
 		const before = Date.now();
 		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
-			expect(await gate(["just", "--version"], { host, timeout: HOUR })).toBe(0);
+			expect(await gate([process.execPath, "-e", "process.exit(0)"], { host, timeout: HOUR })).toBe(0);
 			expect(armed).toEqual([false, false, false]);
 			expect(timers.armed(HOUR)).toBe(true);
 			expect(stderr.mock.calls.map(([text]) => text)).toEqual([
@@ -436,7 +436,7 @@ test.skipIf(process.platform === "win32")(
 		expect(rest).toEqual([]);
 		if (logged?.kind !== "gate") throw new Error("expected a gate line");
 		expect(logged).toMatchObject({
-			command: "just",
+			command: process.execPath.split("/").pop(),
 			cpu: null,
 			sessions: [{ harness: "claude", session: "s1" }],
 			directory: process.cwd(),

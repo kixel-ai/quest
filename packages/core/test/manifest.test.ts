@@ -569,7 +569,10 @@ test("an unknown tier or table is refused", () => {
 	expect(problems('[tests.a]\ntier = "release"\nrun = "x"\n')).toEqual([
 		"quest.toml: [tests.a] tier: expected one of pr, gate, nightly, release-gate, weekly",
 	]);
-	expect(problems('[tasks.a]\ntier = "pr"\nrun = "x"\n')).toEqual(["quest.toml: top level: unknown key `tasks`"]);
+	expect(problems('[tasks.a]\ntier = "pr"\nrun = "x"\n')).toEqual([
+		"quest.toml: [tasks.a]: unknown key `tier`",
+		"quest.toml: [tasks.a] tier: does not apply to an interactive task",
+	]);
 });
 
 test("a change to [repo], to a manifest with no valid base, or to an invalidate_all path picks every task", () => {

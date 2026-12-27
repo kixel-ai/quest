@@ -47,7 +47,7 @@ function members(group: string): number[] {
 
 /**
  * The cgroup directories of the Quest scopes holding a process of run `own` or of a run that has exited, but
- * never one holding this process, such as the gate's scope around `just test`.
+ * never one holding this process, such as the gate's scope around `quest run test`.
  */
 function strays(own?: string): string[] {
 	const self = readFileSync("/proc/self/cgroup", "utf8")

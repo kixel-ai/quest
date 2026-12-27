@@ -22,13 +22,13 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: package.json
-      # The cancellation tests run their phase under Just and GNU time, as the dev shell has them.
-      - name: Install Just and GNU time
+      # The cancellation tests need GNU time on macOS.
+      - name: Install GNU time
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          brew install just gnu-time
+          brew install gnu-time
           echo "$(brew --prefix gnu-time)/libexec/gnubin" >> "$GITHUB_PATH"
       - run: bun install --frozen-lockfile
       - name: Check the gate's owners natively

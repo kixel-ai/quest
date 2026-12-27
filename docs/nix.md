@@ -47,7 +47,7 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
 
 - `devShells.default`, `mkShell` called with `shell`, holding `shell.packages`
   (each replacing the preset of the same name) ahead of
-  the repository's `treefmt`, base developer tools (`just`, `jq`, `git`,
+  the repository's `treefmt`, base developer tools (`jq`, `git`,
   `gh`, `direnv`, `shellcheck`, `shfmt`, `nixfmt`, `taplo`, plus `actionlint`
   and `zizmor` when `.github/` exists, and `util-linux` on Linux for `flock`),
   and auto-detected language presets:
@@ -91,6 +91,12 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
   when a `bun@` `packageManager` differs from the flake's Bun. Disable it with
   `ts.checkBunPin = false` or replace it with `checks.bun-version`.
 
+The default shell keeps `pkgs.just` for downstream repositories that have not
+migrated yet. New repositories can keep one task manifest by declaring
+`[tasks.*]` and optional `[recipes]` in `quest.toml`, then using `quest run` for
+interactive commands. Language recipes use the same toolchain presets as these
+shells and never add mutating commands to `quest test`.
+
 Keep the flake input for the library and shared nixpkgs. Update it on your
 normal dependency schedule. The shells leave `quest` on the host PATH, so
 remove explicit Quest packages from existing shells and local mise configs.
@@ -98,7 +104,7 @@ Hosted runners without Quest can use `nix run github:kixel-ai/quest -- check`.
 
 `quest.toml` does not itself require a flake. `quest check` asks for `flake.nix`
 and Kixel Quest's binary cache only when a feature it declares uses them, as
-[the CI guide](ci.md#run-ci-tests-from-questtoml) lists.
+[the CI guide](ci.md#run-ci-tests-and-development-tasks-from-questtoml) lists.
 
 `devShells.default` and `formatter` are always these; `perSystem` adds other
 shells and outputs. A flake that does not use `mkFlake` runs the same mbx
@@ -123,8 +129,9 @@ quest fmt --fail-on-change src/  # treefmt's own arguments
 
 `quest fmt` passes every argument after `fmt` on, `--help` and `--root`
 included (`quest help fmt` prints its own help, and Quest's `--root` goes
-before `fmt`), and runs that `treefmt`, which finds the repository
-root itself and reads paths from the current directory: directly inside the dev shell, after
+before `fmt`). `quest fmt --check` runs the formatter in a temporary Git worktree and fails when it changes the
+tracked or untracked tree, so it never rewrites the checkout. Other arguments are passed to that formatter, which
+finds the repository root itself and reads paths from the current directory: directly inside the dev shell, after
 one cached Nix evaluation confirms its toolchain, and through `nix develop --command` outside it. A
 `[fmt]` table in `quest.toml` replaces it: `quest fmt` runs its `run` script
 from the repository root, with its `environment`, the arguments as `$1`
