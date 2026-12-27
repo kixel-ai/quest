@@ -64,7 +64,7 @@ async function hasLanded(request: Api, ref: string): Promise<boolean> {
 /** Whether `ref` is a tag, lightweight or annotated, of commit `sha`. */
 async function isTagOf(request: Api, ref: string, sha: string): Promise<boolean> {
 	type Target = { object: { type: string; sha: string } };
-	let target = await find<Target>(request, `git/ref/tags/${encodeURIComponent(ref)}`);
+	let target = await find<Target>(request, `git/ref/tags/${ref.split("/").map(encodeURIComponent).join("/")}`);
 	// A tag object can name another tag.
 	while (target?.object.type === "tag") target = await find<Target>(request, `git/tags/${target.object.sha}`);
 	return target?.object.type === "commit" && target.object.sha === sha;

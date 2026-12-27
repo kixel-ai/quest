@@ -211,6 +211,7 @@ test.each<[string, Partial<typeof PUSH>, string]>([
 	["a pull request", { GITHUB_EVENT_NAME: "pull_request" }, "requires a push"],
 	["another branch", { GITHUB_REF: "refs/heads/main" }, "requires a push"],
 	["another base's candidate", { GITHUB_REF: "refs/heads/quest-queue/stable/candidate" }, "requires a push"],
+	["the retired bisection branch", { GITHUB_REF: "refs/heads/quest-queue/main/candidate-b" }, "requires a push"],
 	["a ref in another case", { GITHUB_REF: "refs/heads/Quest-Queue/main/candidate" }, "requires a push"],
 	["an unknown base", { BASE_BRANCH: "topic", GITHUB_REF: "refs/heads/quest-queue/topic/candidate" }, "base must be"],
 	["a base in another case", { BASE_BRANCH: "Main" }, "base must be"],

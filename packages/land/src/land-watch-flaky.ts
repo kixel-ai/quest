@@ -112,6 +112,7 @@ export function failingStepLog(job: { failures?: number; log: string }): { log: 
 	const finished = lines.findIndex((line) => FINISHED.includes(line));
 	const body = finished < 0 ? lines : lines.slice(0, finished);
 	const actions = embeddedActions(body);
+	const errors = body.map((line) => line.startsWith("##[error]"));
 	const steps: { start: number; failed?: boolean }[] = [];
 	let coveredUntil = -1;
 	for (const [index, line] of body.entries()) {
@@ -122,26 +123,26 @@ export function failingStepLog(job: { failures?: number; log: string }): { log: 
 		if (action && step) {
 			// Skip every nested Run, extending the same workflow step through each successive substep.
 			coveredUntil = action.end;
-			step.failed ||= action.failed;
+			if (action.failed) step.failed = true;
+			// A passing or tolerated action says nothing about errors outside its own markers.
+			else errors.fill(false, index, action.end + 1);
 		}
 	}
 	if (!steps.length) steps.push({ start: 0 });
-	const isError = (line: string) => line.startsWith("##[error]");
 	const erred: string[][] = [];
 	const ended: string[][] = [];
 	for (const [index, { start, failed }] of steps.entries()) {
-		if (failed === false) continue;
 		const step = body.slice(start, steps[index + 1]?.start);
-		if (!step.some(isError)) continue;
+		if (!step.some((_, offset) => errors[start + offset])) continue;
 		// An error may span several lines, only the first marked. A passing step may print one too.
 		erred.push(step);
 		let last = step.length - 1;
 		while (last >= 0 && (!step[last] || /^##\[(?:end-action|endgroup)\b/.test(step[last]!))) last--;
-		if (failed || isError(step[last]!)) ended.push(step);
+		if (failed || errors[start + last]) ended.push(step);
 	}
 	const failed = [erred, ended].find((some) => some.length > 0 && some.length === (job.failures ?? 1));
 	if (failed !== undefined) return { log: failed[0]!.join("\n").trimEnd(), found: true };
-	const last = body.map(isError).lastIndexOf(true);
+	const last = errors.lastIndexOf(true);
 	return { log: last < 0 ? body.join("\n") : body.slice(0, last + 1).join("\n"), found: false };
 }
 

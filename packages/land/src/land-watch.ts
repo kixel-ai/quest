@@ -802,8 +802,9 @@ export async function failingJobs(
 		const step = failing ?? stopped;
 		const log =
 			conclusion === null && job.status !== "completed" ? "" : await jobLog(github, repository, Number(job.id));
-		const units = failedUnits(log);
-		const telemetryUnits = queueFailureUnits(log);
+		const failingLog = failingStepLog({ failures: failures.length, log }).log;
+		const units = failedUnits(failingLog);
+		const telemetryUnits = queueFailureUnits(failingLog);
 		jobs.push({
 			workflow: string(run.name),
 			...(typeof run.workflow_id === "number" ? { workflowId: run.workflow_id } : {}),

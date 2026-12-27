@@ -36,7 +36,12 @@ export const requiredCheckFailures = (names: string[], jobs: Pick<FailedJob, "na
 		parseCheckSpec(name.replace(/ \((?:failure|neutral|skipped), not success\)$/, "")).name;
 	const reported = new Set(jobs.map(({ name }) => normalize(name)));
 	return names
-		.filter((name) => !reported.has(normalize(name)))
+		.filter((name) => {
+			const check = normalize(name);
+			if (reported.has(check)) return false;
+			const listed = /^.+?\.ya?ml \((.+)\)$/.exec(check)?.[1];
+			return !listed || !(reported.has(listed) || listed.split(", ").every((job) => reported.has(job)));
+		})
 		.map((name) => ({ workflow: "Required checks", job: cut(name), step: null, units: [cut(name)] }));
 };
 

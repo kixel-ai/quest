@@ -18,33 +18,34 @@ export function prunesEmptyEpics(read: Read, base: string): boolean {
 const DIFF = ["--no-ext-diff", "--no-textconv", "--find-renames", "--name-status", "-z"];
 
 /** A range rename is a move only when the commit that removed its source paired it with this destination. */
-function deletionMove(read: Read, tip: string, from: string): string | null | undefined {
+function deletionMove(read: Read, other: string, tip: string, from: string): string | null | undefined {
 	let current = from;
-	const excluded: string[] = [];
+	// Compare a merge with the same first parent we follow. A side branch may have deleted
+	// an unrelated file at the destination long before this rename.
+	let since = other;
 	for (;;) {
 		const deletion = read([
 			"log",
 			"-1",
 			"--full-history",
+			"--first-parent",
 			"--no-renames",
 			"--diff-filter=D",
 			"--format=%H",
-			tip,
-			...excluded.map((commit) => `^${commit}`),
+			`${since}..${tip}`,
 			"--",
 			`:(literal)${current}`,
 		]);
 		if (!deletion) return current === from ? undefined : current;
 		const fields = read([
 			"diff-tree",
-			"-m",
 			"-r",
 			"-M",
 			"-z",
 			"--name-status",
 			"--relative",
-			"--root",
 			"--no-commit-id",
+			`${deletion}^1`,
 			deletion,
 		]).split("\0");
 		let destination: string | undefined;
@@ -58,7 +59,7 @@ function deletionMove(read: Read, tip: string, from: string): string | null | un
 			}
 		}
 		if (destination === undefined) return null;
-		excluded.push(deletion);
+		since = deletion;
 		current = destination;
 	}
 }
@@ -72,12 +73,15 @@ function side(read: Read, other: string, tip: string) {
 		const status = fields[i++]!;
 		const from = fields[i++]!;
 		const path = status.startsWith("R") ? fields[i++]! : from;
-		if (!isQuest(path)) continue;
+		if (!isQuest(path)) {
+			if (status.startsWith("R") && isQuest(from)) deleted.add(from);
+			continue;
+		}
 		if (status === "D") deleted.add(path);
 		else {
 			edited.add(path);
 			if (from === path || !isQuest(from)) continue;
-			const to = deletionMove(read, tip, from);
+			const to = deletionMove(read, other, tip, from);
 			if (to === path) moves.push({ from, to });
 			else if (to === null || to === undefined) deleted.add(from);
 		}

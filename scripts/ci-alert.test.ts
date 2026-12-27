@@ -213,7 +213,7 @@ test("a release branch reaches the receiver only while protected", async () => {
 
 test("a tag's run goes only to Discord, and its log is never read", async () => {
 	const run = { event: "push", head_branch: "cli/v1.0" };
-	const tag = "git/ref/tags/cli%2Fv1.0";
+	const tag = "git/ref/tags/cli/v1.0";
 	const commit = (sha: string) => ({ object: { type: "commit", sha } });
 	const annotated = { [tag]: { object: { type: "tag", sha: "a1" } } };
 	const readLog = () => Promise.reject(new Error("read the log"));

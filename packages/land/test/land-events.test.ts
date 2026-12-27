@@ -37,6 +37,10 @@ test("required-check telemetry matches only the complete job name without check 
 	expect(requiredCheckFailures(["Queue build / Build"], jobs)).toEqual([
 		{ workflow: "Required checks", job: "Queue build / Build", step: null, units: ["Queue build / Build"] },
 	]);
+	expect(requiredCheckFailures(["upstream/project:.github/workflows/ci.yml (Job A)"], [{ name: "Job A" }])).toEqual([]);
+	expect(requiredCheckFailures(["ci.yaml (Build, test (linux))"], [...jobs, { name: "test (linux)" }])).toEqual([]);
+	expect(requiredCheckFailures(["ci.yml (Build, missing)"], jobs)).toHaveLength(1);
+	expect(requiredCheckFailures(["test (Build)"], jobs)).toHaveLength(1);
 });
 
 test("a GitHub queue drop requeued between two polls still reports the drop and its reason", async () => {

@@ -39,7 +39,14 @@ describe("the watcher's own queue's builds", () => {
 		forge.pull("Two", { "two.txt": "2\n" });
 		const base = forge.main();
 		await pass();
-		report(forge, "FAILURE", "error: one.test failed\nquest: test:packages/land failed\n");
+		const log = [
+			...stepLog("optional", "quest: hash failed", "##[error]ci: test ignored failed", "continuing"),
+			...stepLog("just test", "error: one.test failed", "quest: test:packages/land failed", EXIT),
+			"Post job cleanup.",
+			"quest: cleanup failed",
+			"##[error]ci: format cleanup failed",
+		];
+		report(forge, "FAILURE", log.join("\n"));
 		expect(await pass()).toEqual(["removed 1", "building 2", "handback 1"]);
 		expect(drops.map((e) => [e.number, e.candidate, e.failures])).toEqual([
 			[
@@ -58,6 +65,7 @@ describe("the watcher's own queue's builds", () => {
 		expect(forge.repo.pulls[0]!.comments![0]!.body).toContain("error: one.test failed");
 		expect(forge.comment(1)).toContain("handed back to the author");
 		const removal = readRemoval(queue.state, 1)!;
+		expect(removal.jobs[0]?.units).toEqual(["test:packages/land"]);
 		expect(removal.verdict).toBe("fix");
 		expect(removal.jobs.map((job) => [job.name, job.step])).toEqual([["Build", "Test"]]);
 		expect(removal.failure!.plan.base).toEqual({ ref: "main", sha: base });

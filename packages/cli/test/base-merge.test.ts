@@ -112,6 +112,51 @@ describe("a review carries", () => {
 		}
 	});
 
+	test("prunes a quest renamed to a non-quest file", async () => {
+		const dir = repository();
+		const quest = (name: string, link = "") =>
+			`# [S] ${name}\n\n## Goal\n\nDo ${name}.${link ? `\n\n## Related\n\n- [Q](/quest/m0/q.md) - q` : ""}\n`;
+		commit(dir, {
+			".gitattributes": "quest/** merge=quest\n",
+			"quest/README.md": "# Quests\n\n## Goal\n\nRoot.\n",
+			"quest/m0/README.md": "# M0\n\n## Goal\n\nM0.\n",
+			"quest/m0/q.md": quest("Q"),
+		});
+		git(dir, "switch", "-q", "-c", "pr");
+		const head = commit(dir, { "quest/m0/y.md": quest("Y", "q") });
+		git(dir, "switch", "-q", "main");
+		git(dir, "mv", "quest/m0/q.md", "quest/m0/q.txt");
+		const base = commit(dir, {});
+		git(dir, "switch", "-q", "pr");
+		const merged = mergedTree(dir, head, base, { "quest/m0/y.md": quest("Y") });
+		expect(await carries(dir, head, merged)).toBe(true);
+	});
+
+	test.each(["before", "during"])(
+		"a deletion on a side branch merged %s a move cannot erase its links",
+		async (when) => {
+			const dir = repository();
+			const source = "quest/m0/q.md";
+			const target = "quest/m0/b.md";
+			const link = "quest/m0/y.md";
+			const text = "# [S] Y\n\n## Goal\n\nDo Y.\n";
+			const linked = (path: string) => `${text}\n## Related\n\n- [Q](/${path}) - q\n`;
+			commit(dir, { [source]: "# [S] Q\n\n## Goal\n\nDo Q.\n" });
+			git(dir, "switch", "-q", "-c", "old");
+			commit(dir, { [target]: "Unrelated quest\n" });
+			commit(dir, { [target]: null });
+			git(dir, "switch", "-q", "-c", "pr", when === "before" ? "old" : "main");
+			const head = commit(dir, { [link]: linked(source) });
+			git(dir, "switch", "-q", "main");
+			git(dir, "mv", source, target);
+			commit(dir, {});
+			git(dir, "merge", "-q", "--no-ff", "-m", "merge old", "old");
+			const base = git(dir, "rev-parse", "HEAD");
+			expect(await carries(dir, head, mergedTree(dir, head, base, { [link]: linked(target) }))).toBe(true);
+			expect(await carries(dir, head, mergedTree(dir, head, base, { [link]: text }))).toBe(false);
+		},
+	);
+
 	test.each([true, false])("only the base chooses whether an emptied epic may be removed (prune=%s)", async (prune) => {
 		const dir = repository();
 		const group = "quest/m0/group/README.md";

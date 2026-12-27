@@ -130,6 +130,18 @@ test("the whole queue-run action is the failing step, through its last substep",
 	expect(transientInfraFailure([infraJob([...queueRun(NIX_503), ...TELEMETRY])])).toBe(`Check / test: ${NIX_503}`);
 });
 
+test("a successful substep does not hide its enclosing step's later failure", () => {
+	const action = [
+		...stepLog("local/action"),
+		"##[start-action display=Setup;id=setup]",
+		...stepLog("setup", "ok"),
+		"##[end-action id=setup;outcome=success;conclusion=success;duration_ms=10]",
+		"##[error]action failed after setup",
+	];
+	const log = [...stepLog("prepare", "ok"), ...action, ...TELEMETRY].join("\n");
+	expect(failingStepLog({ failures: 1, log })).toEqual({ log: action.join("\n"), found: true });
+});
+
 test("two failing substeps and a skipped one still count as one failed local action", () => {
 	const composite = [
 		"##[group]Run ./.github/actions/queue-run",
