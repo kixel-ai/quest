@@ -602,7 +602,7 @@ describe("GitHub's files", () => {
 		};
 		const checks = (...nodes: object[]) => ({
 			baseRef,
-			commits: head({ statusCheckRollup: { contexts: { nodes } } }),
+			commits: head({ statusCheckRollup: { contexts: { nodes, pageInfo: { hasNextPage: false } } } }),
 		});
 		const pending = (context: string) => ({
 			__typename: "StatusContext",

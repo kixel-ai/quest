@@ -7,8 +7,7 @@ import type { HoldEnds } from "@kixel-ai/quest-core/hold";
 import { clockOffset } from "@kixel-ai/quest-protocol/clock";
 import { enabledHead } from "./activity";
 import { Unreadable } from "./artifact";
-import { cancelled, currentContexts, latestContexts, type RollupContext, type WorkflowRun } from "./checks";
-import { pinned } from "./land";
+import { LAND_CHECK, pinned } from "./land-markers";
 
 const API = "https://api.github.com";
 const MAX_SLEEP = 2_147_483_647;
@@ -1439,6 +1438,19 @@ export interface RequiredCheck {
 	app: number | null;
 }
 
+/** GitHub repository settings and display names for the supported merge methods. */
+export const ALLOWS: Record<Method, string> = {
+	merge: "allow_merge_commit",
+	squash: "allow_squash_merge",
+	rebase: "allow_rebase_merge",
+};
+
+export const METHOD_NAMES: Record<Method, string> = {
+	merge: "merge commits",
+	squash: "squash merges",
+	rebase: "rebase merges",
+};
+
 /** What a base branch requires, read from branch protection and rulesets. */
 export interface Requirements {
 	checks: RequiredCheck[];
@@ -1448,6 +1460,14 @@ export interface Requirements {
 	rules: ObjectValue[];
 	/** Whether classic branch protection may be on; its settings beyond required checks need admin rights to read. */
 	classic: boolean;
+	resolvesThreads: boolean;
+	mergeQueue: boolean;
+	/** Apps authorized to post the gate's check. Null means any app. */
+	landApps: (number | null)[];
+	/** Methods permitted by every pull request rule, before repository settings. */
+	allowedMergeMethods: Method[];
+	/** Highest approval count among the applicable rulesets. */
+	requiredApprovals: number;
 }
 
 /**
@@ -1540,54 +1560,39 @@ export async function requirements(
 			)
 			.map((row) => ({ name: string(row.context, "required check context"), app: source(row.integration_id) })),
 	];
+	const uniqueChecks = checks.filter(
+		(check, index) => checks.findIndex((other) => other.name === check.name && other.app === check.app) === index,
+	);
+	let allowedMergeMethods = Object.keys(ALLOWS) as Method[];
+	let requiredApprovals = 0;
+	let resolvesThreads = false;
+	for (const rule of rules) {
+		if (rule.type !== "pull_request") continue;
+		const parameters = object(rule.parameters ?? {});
+		resolvesThreads ||= parameters.required_review_thread_resolution === true;
+		const count = parameters.required_approving_review_count ?? 0;
+		if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0)
+			throw new Error("invalid required_approving_review_count");
+		requiredApprovals = Math.max(requiredApprovals, count);
+		const methods = parameters.allowed_merge_methods;
+		if (methods != null) {
+			if (!Array.isArray(methods)) throw new Error("invalid allowed_merge_methods");
+			allowedMergeMethods = allowedMergeMethods.filter((method) => methods.includes(method));
+		}
+	}
 	return {
-		checks: checks.filter(
-			(check, index) => checks.findIndex((other) => other.name === check.name && other.app === check.app) === index,
-		),
+		checks: uniqueChecks,
+		resolvesThreads,
+		mergeQueue: rules.some((rule) => rule.type === "merge_queue"),
+		landApps: uniqueChecks.filter(({ name }) => name === LAND_CHECK).map(({ app }) => app),
+		allowedMergeMethods,
+		requiredApprovals,
 		workflows: await requiredWorkflows(github, rules),
 		rules,
 		// Unknown counts as on, so a reader that needs the settings reads them rather than assume none, unless GitHub
 		// says the branch is unprotected.
 		classic: typeof protection.enabled === "boolean" ? protection.enabled : found.protected !== false,
 	};
-}
-
-/** Every GitHub Actions workflow run on `head`. Reading them needs Actions read access. */
-async function workflowRuns(github: GitHubReader, repository: Repository, head: string): Promise<WorkflowRun[]> {
-	const runs: WorkflowRun[] = [];
-	let path: string | undefined =
-		`/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/actions/runs?head_sha=${head}&per_page=100`;
-	while (path) {
-		const response: Response = await github.request(path);
-		for (const row of array(object(await response.json(), "actions/runs").workflow_runs, "actions/runs workflow_runs"))
-			runs.push({
-				...row,
-				id: Number(row.id),
-				workflow_id: Number(row.workflow_id),
-				check_suite_id: Number(row.check_suite_id),
-				// A run not yet started, such as one awaiting approval, has no start time, so its creation stands in.
-				run_started_at: string(row.run_started_at ?? row.created_at, "workflow run start time"),
-			});
-		path = link(response, "next");
-	}
-	return runs;
-}
-
-/**
- * Each check's latest report on `head` that still counts, as {@link currentContexts} judges it, and the
- * head's workflow runs when they were read: only when a latest report is a cancelled check run, the only
- * report they can drop.
- */
-export async function currentChecks<T extends RollupContext>(
-	github: GitHubReader,
-	repository: Repository,
-	head: string,
-	contexts: T[],
-): Promise<{ checks: T[]; runs?: WorkflowRun[] }> {
-	const latest = latestContexts(contexts);
-	if (!latest.some(cancelled)) return { checks: latest };
-	const runs = await workflowRuns(github, repository, head);
-	return { checks: currentContexts(contexts, runs), runs };
 }
 
 /** A login, a committer name without spaces, or `-` for a deleted account. */

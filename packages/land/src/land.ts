@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
-import { ALLOWS, CONTEXTS, contexts, METHOD_NAMES } from "@kixel-ai/quest-cli/pr/land";
 import { treeCheck } from "@kixel-ai/quest-cli/pr/landed";
 import { isolated } from "@kixel-ai/quest-cli/quest/driver";
 import { fixEdits } from "@kixel-ai/quest-cli/quest/move";
@@ -12,13 +11,25 @@ import { isHoldLabel } from "@kixel-ai/quest-core/hold";
 import { isLinkOnlyQuestEdit } from "@kixel-ai/quest-core/merge";
 import { afkUnsure } from "@kixel-ai/quest-core/pr-body";
 import { evaluatePr, type LandFacts, type PrBlocker } from "@kixel-ai/quest-core/pr-policy";
-import type { WorkflowRun } from "@kixel-ai/quest-github/checks";
-import { appOf } from "@kixel-ai/quest-github/checks";
 import {
-	array,
+	type CheckSpec,
+	commitCheckContexts,
 	currentChecks,
+	formatCheckSpec,
+	matchesRequirement,
+	type Needs,
+	parseCheckSpec,
+	ROLLUP_CONTEXT_FIELDS,
+	reported,
+	requiredContext,
+	type WorkflowRun,
+} from "@kixel-ai/quest-github/checks";
+import {
+	ALLOWS,
+	array,
 	GitHub,
 	type GitHubDependencies,
+	METHOD_NAMES,
 	type ObjectValue,
 	object,
 	type RequiredCheck,
@@ -31,7 +42,7 @@ import {
 import { LAND_CHECK, pinned, type Reason } from "@kixel-ai/quest-github/land";
 import { contributorClearance, REVIEW_CONTEXT } from "@kixel-ai/quest-github/review-trust";
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
-import { classifyCheck, type Needs, reported } from "@kixel-ai/quest-github/status";
+import { classifyCheck } from "@kixel-ai/quest-github/status";
 import { git, mergeConflicts, tryGit, unmerged } from "./land-git";
 
 const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
@@ -197,13 +208,12 @@ const QUEUE = `query($owner: String!, $name: String!, $base: String!, $qualified
 				headRepository { nameWithOwner }
 				maintainerCanModify
 				autoMergeRequest { enabledAt commitBody }
-				commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { ${CONTEXTS} } } } } }
+				commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { ${ROLLUP_CONTEXT_FIELDS()} } } } } }
 			}
 		}
 	}
 }`;
 
-/** The pages of a commit's checks after the first. */
 /**
  * The ruleset rule types the gate upholds although its merge bypasses them, and how: each PR's
  * review decision, review threads, and required checks are its own to enforce, and the rest its
@@ -281,15 +291,6 @@ const THREADS = `query($id: ID!, $after: String) {
 	node(id: $id) { ... on PullRequest { reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { isResolved } } } }
 }`;
 
-/** Whether a base with `rules` requires a PR's review threads resolved. */
-export const resolvesThreads = (rules: ObjectValue[]): boolean =>
-	rules.some(
-		(rule) =>
-			rule.type === "pull_request" &&
-			rule.parameters != null &&
-			object(rule.parameters).required_review_thread_resolution === true,
-	);
-
 /** How many of a PR's review threads are unresolved. */
 export async function unresolved(github: GitHub, id: string): Promise<number> {
 	let count = 0;
@@ -321,36 +322,12 @@ export function carriedFrom(
  * - `source: "unique"` matches only when the watched base requires a single check with exact `name`.
  * - `source: "pinned"` matches only the required check with exact `name` and `app` (`null` for any source).
  */
-export type CandidateCheck =
-	| { name: string; source: "unique" }
-	| { name: string; source: "pinned"; app: number | null };
+export type CandidateCheck = CheckSpec;
 
-/** Format a candidate-only declaration as `name` or `name (from app <id|any>)`. */
-function formatCandidateCheck(check: CandidateCheck): string {
-	if (check.source === "unique") return check.name;
-	return `${check.name} (from app ${check.app === null ? "any" : check.app})`;
-}
-
-/**
- * Parse a `--candidate-check` value: `<context>`, `<context> (from app <id>)`, or `<context> (from app any)`.
- * Rejects empty names, `quest land`, and invalid app specifiers.
- */
 export function parseCandidateCheck(value: string): CandidateCheck {
-	const match = /^(.*) \(from app ([^)]*)\)$/.exec(value);
-	if (match) {
-		const name = match[1]!;
-		const appText = match[2]!;
-		if (name.trim() === "") throw new Error("candidate-check must name a check context");
-		if (name === LAND_CHECK) throw new Error(`candidate-check cannot name ${LAND_CHECK}`);
-		if (appText === "any") return { name, source: "pinned", app: null };
-		const id = Number(appText);
-		if (!/^[1-9]\d*$/.test(appText) || !Number.isSafeInteger(id))
-			throw new Error(`candidate-check app must be a positive safe integer or "any", got "${appText}"`);
-		return { name, source: "pinned", app: id };
-	}
-	if (value.trim() === "") throw new Error("candidate-check must name a check context");
-	if (value === LAND_CHECK) throw new Error(`candidate-check cannot name ${LAND_CHECK}`);
-	return { name: value, source: "unique" };
+	const check = parseCheckSpec(value, "candidate-check");
+	if (check.name === LAND_CHECK) throw new Error(`candidate-check cannot name ${LAND_CHECK}`);
+	return check;
 }
 
 /**
@@ -368,7 +345,7 @@ export function admissionChecks(
 	const ambiguousNames = new Set<string>();
 	const warnings = new Set<string>();
 	for (const item of declared) {
-		const label = formatCandidateCheck(item);
+		const label = formatCheckSpec(item);
 		const byName = baseChecks.filter((check) => check.name === item.name);
 		if (item.source === "unique") {
 			if (byName.length === 1) matched.add(byName[0]!);
@@ -429,7 +406,7 @@ export async function resolveQueue(
 		);
 	}
 	const needs = await requirements(github, repository, ref);
-	if (!needs.checks.some((check) => check.name === LAND_CHECK)) {
+	if (needs.landApps.length === 0) {
 		throw new Error(
 			`${name}'s ${ref} does not require the ${LAND_CHECK} check, so GitHub could merge a queued PR around the gate`,
 		);
@@ -448,7 +425,7 @@ export async function resolveQueue(
 		);
 	}
 	await fastForwards(github, repository, ref, needs);
-	const resolution = resolvesThreads(needs.rules);
+	const resolution = needs.resolvesThreads;
 	const baseChecks = needs.checks.filter((check) => check.name !== LAND_CHECK);
 	const { admission, warnings } = admissionChecks(baseChecks, candidateChecks ?? [], `${name}'s ${ref}`);
 	for (const warning of warnings) deps.warn(warning);
@@ -548,7 +525,7 @@ export async function resolveQueue(
 				// The queue's first page holds the head's checks, unless the head moved from the pin since.
 				const commit = object(object(array(object(node.commits).nodes)[0]).commit);
 				const rollup = commit.oid === approved ? commit.statusCheckRollup : undefined;
-				const found = await contexts(github, repository, approved, rollup);
+				const found = await commitCheckContexts(github, repository, approved, rollup);
 				const current = await currentChecks(github, repository, approved, found);
 				unmet = checks(current.checks, required, current.runs, found);
 			}
@@ -579,12 +556,17 @@ export async function requiredChecks(
 	sha: string,
 	required: RequiredCheck[],
 ): Promise<{ failing: string[]; pending: string[]; reported: boolean }> {
-	const current = (await currentChecks(github, repository, sha, await contexts(github, repository, sha))).checks;
-	const reported = current.some((context) => {
-		const name = classifyCheck(context).check.name;
-		return required.some((need) => need.name === name && (need.app === null || appOf(context) === need.app));
-	});
-	return { ...checks(current, { checks: required, workflows: [] }, [], current, true), reported };
+	const { checks: current } = await currentChecks(
+		github,
+		repository,
+		sha,
+		await commitCheckContexts(github, repository, sha),
+	);
+	const needs = { checks: required, workflows: [] };
+	return {
+		...checks(current, needs, [], current, true),
+		reported: current.some((context) => requiredContext(reported(context), needs)),
+	};
 }
 
 /**
@@ -606,10 +588,11 @@ function checks(
 	const failing: string[] = [];
 	const pending: string[] = [];
 	for (const key of required.workflows) {
-		const jobs = latest.filter((context) => reported(context).workflow === key);
+		const inWorkflow = (context: ObjectValue) => matchesRequirement(reported(context), key);
+		const jobs = latest.filter(inWorkflow);
 		const suites = new Set(
 			all
-				.filter((context) => reported(context).workflow === key && context.checkSuite != null)
+				.filter((context) => inWorkflow(context) && context.checkSuite != null)
 				.map((context) => Number(object(context.checkSuite).databaseId)),
 		);
 		const replaced = new Set(runs.filter((run) => suites.has(run.check_suite_id)).map((run) => run.workflow_id));
@@ -631,14 +614,14 @@ function checks(
 	}
 	for (const need of required.checks) {
 		let result: "passed" | "failing" | "pending" = "pending";
-		let reported = false;
+		let seen = false;
 		// The conclusion that alone failed a check passing everywhere else, to name it in the reason.
 		let unsuccessful: string | undefined;
 		let failed = false;
 		for (const context of latest) {
-			const { check, outcome: classified } = classifyCheck(context);
+			if (!matchesRequirement(reported(context), need)) continue;
+			const { outcome: classified } = classifyCheck(context);
 			let outcome = classified;
-			if (check.name !== need.name || (need.app !== null && appOf(context) !== need.app)) continue;
 			if (classified === "failing") failed = true;
 			if (strict && outcome === "passed" && context.__typename === "CheckRun") {
 				const conclusion = String(context.conclusion).toUpperCase();
@@ -648,10 +631,10 @@ function checks(
 				}
 			}
 			// A name reported by more than one app, or as both a run and a status, counts only once every report passes.
-			if (!reported || result === "passed") result = outcome;
-			reported = true;
+			if (!seen || result === "passed") result = outcome;
+			seen = true;
 		}
-		const name = need.app === null ? need.name : `${need.name} (from app ${need.app})`;
+		const name = formatCheckSpec(need);
 		if (result === "failing") failing.push(unsuccessful && !failed ? `${name} (${unsuccessful}, not success)` : name);
 		else if (result === "pending") pending.push(name);
 	}

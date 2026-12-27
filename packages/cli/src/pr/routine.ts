@@ -11,12 +11,11 @@ import {
 	type GitHubReader,
 	type ObjectValue,
 	object,
+	type Requirements,
 	repositoryPath,
-	type requirements,
 	string,
 } from "@kixel-ai/quest-github/client";
 import { fileTexts } from "@kixel-ai/quest-github/files";
-import { LAND_CHECK } from "@kixel-ai/quest-github/land";
 
 /** `plan` for a settled add-only `quest-plan/*` or `quest-import/*` PR, `park` for a `quest-park/*` one. */
 export type Routine = "plan" | "park";
@@ -31,14 +30,12 @@ const PLAN = "## Plan";
  * watching its queue, or by `quest pr park` right after a merge nothing holds up. Null when GitHub's auto-merge would
  * land it later with nobody watching, which leaks the claim.
  */
-export function parkedLanding(needs: Awaited<ReturnType<typeof requirements>>): "watched" | "immediate" | null {
+export function parkedLanding(needs: Requirements): "watched" | "immediate" | null {
 	// GitHub does not say who watches its own merge queue, so one counts; `quest pr park` run again cleans up without one.
-	if (needs.checks.some(({ name }) => name === LAND_CHECK) || needs.rules.some(({ type }) => type === "merge_queue"))
-		return "watched";
-	const reviewed = needs.rules.some(
-		({ type, parameters }) => type === "pull_request" && Number(object(parameters).required_approving_review_count) > 0,
-	);
-	return reviewed || needs.classic || needs.checks.length > 0 || needs.workflows.length > 0 ? null : "immediate";
+	if (needs.landApps.length > 0 || needs.mergeQueue) return "watched";
+	return needs.requiredApprovals > 0 || needs.classic || needs.checks.length > 0 || needs.workflows.length > 0
+		? null
+		: "immediate";
 }
 
 /** A same-repository PR as {@link routine} reads it. */

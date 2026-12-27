@@ -1,6 +1,19 @@
 import { expect, test } from "bun:test";
 
-import { checksState, contextOutcome, currentContexts, latestContexts, type WorkflowRun } from "../src/checks";
+import {
+	checksState,
+	contextOutcome,
+	currentContexts,
+	formatCheckSpec,
+	isWorkflowKey,
+	latestContexts,
+	matchesRequirement,
+	parseCheckSpec,
+	readCheckContexts,
+	reported,
+	requiredContext,
+	type WorkflowRun,
+} from "../src/checks";
 
 const ACTIONS = 15368;
 const run = (name: string, databaseId: number, conclusion: string | null, app = ACTIONS) => ({
@@ -183,4 +196,57 @@ test("a job keeps its latest report per workflow file, so another workflow's sam
 	// A rerun in the same workflow still supersedes.
 	const rerun = inWorkflow(4, "SUCCESS", "example/project", ".github/workflows/ci.yml");
 	expect(latestContexts([ci, rerun])).toEqual([rerun]);
+});
+
+test("shared check specs preserve unique, app-pinned, and any-source candidate declarations", () => {
+	expect(formatCheckSpec({ name: "Build", source: "unique" })).toBe("Build");
+	expect(formatCheckSpec({ name: "Build", source: "pinned", app: null })).toBe("Build (from app any)");
+	expect(formatCheckSpec({ name: "Build", app: 99 })).toBe("Build (from app 99)");
+	expect(parseCheckSpec("Build")).toEqual({ name: "Build", source: "unique" });
+	expect(parseCheckSpec("Build (from app 99)", "candidate-check")).toEqual({
+		name: "Build",
+		source: "pinned",
+		app: 99,
+	});
+	expect(parseCheckSpec("Build (from app any)", "candidate-check")).toEqual({
+		name: "Build",
+		source: "pinned",
+		app: null,
+	});
+	expect(parseCheckSpec("Build (linux)", "candidate-check")).toEqual({ name: "Build (linux)", source: "unique" });
+	expect(() => parseCheckSpec("Build (from app 0)", "candidate-check")).toThrow();
+});
+
+test("workflow keys and requirement matching distinguish apps and workflow files", () => {
+	const workflow = {
+		__typename: "CheckRun",
+		name: "Build",
+		databaseId: 1,
+		checkSuite: {
+			app: { databaseId: ACTIONS },
+			workflowRun: { file: { repositoryName: "Example/Project", path: ".github/workflows/ci.yml" } },
+		},
+	};
+	const entry = reported(workflow);
+	expect(entry.workflow).toBe("example/project:.github/workflows/ci.yml");
+	expect(isWorkflowKey(entry.workflow!)).toBe(true);
+	expect(isWorkflowKey("Build")).toBe(false);
+	expect(matchesRequirement(entry, { name: "Build", app: ACTIONS })).toBe(true);
+	expect(matchesRequirement(entry, { name: "Build", app: 99 })).toBe(false);
+	expect(matchesRequirement(entry, { name: "Build", app: null })).toBe(true);
+	expect(matchesRequirement(entry, entry.workflow!)).toBe(true);
+	expect(requiredContext(entry, { checks: [{ name: "Build", app: 99 }], workflows: [] }, false)).toBe(false);
+	expect(requiredContext(entry, { checks: [{ name: "Build", app: ACTIONS }], workflows: [] }, false)).toBe(true);
+	expect(requiredContext(entry, { checks: [], workflows: [entry.workflow!] }, false)).toBe(true);
+});
+
+test("shared rollup pagination reads all pages and rejects a repeated cursor", async () => {
+	const pages = new Map<string | null, unknown>([
+		[null, { contexts: { nodes: [{ id: 1 }], pageInfo: { hasNextPage: true, endCursor: "next" } } }],
+		["next", { contexts: { nodes: [{ id: 2 }], pageInfo: { hasNextPage: false, endCursor: "next" } } }],
+	]);
+	expect(await readCheckContexts(async (after) => pages.get(after))).toEqual([{ id: 1 }, { id: 2 }]);
+	await expect(
+		readCheckContexts(async () => ({ contexts: { nodes: [], pageInfo: { hasNextPage: true, endCursor: "same" } } })),
+	).rejects.toThrow("repeated check rollup cursor");
 });

@@ -4,6 +4,7 @@
 // checks, are suggestions and hold nothing.
 import type { Repository, Signal } from "@kixel-ai/quest-core/forge";
 import { holdClaimNonce } from "@kixel-ai/quest-core/hold";
+import { ACTIONS_APP } from "./checks";
 import {
 	array,
 	ChangedWhileReading,
@@ -339,9 +340,6 @@ export async function requiredPosters(
 		cursor = next;
 	}
 }
-
-/** The GitHub Actions app's ID, which posts every required workflow's checks. */
-const ACTIONS_APP = 15368;
 
 /**
  * Which of `posters`, bot logins such as `rabbit[bot]`, are apps whose checks `needs` names, so the base requires them

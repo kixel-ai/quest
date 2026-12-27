@@ -381,6 +381,48 @@ describe("quest land", () => {
 		expect((await requirements(github, REPOSITORY, "topic")).classic).toBe(true);
 	});
 
+	test("parses ruleset capabilities once on requirements", async () => {
+		const forge = new Forge();
+		forge.repo.required = [];
+		forge.repo.rules = [
+			{
+				type: "required_status_checks",
+				ruleset_id: 2,
+				parameters: {
+					required_status_checks: [
+						{ context: "quest land", integration_id: 7 },
+						{ context: "lint", integration_id: 9 },
+					],
+				},
+			},
+			{
+				type: "pull_request",
+				ruleset_id: 3,
+				parameters: {
+					required_review_thread_resolution: true,
+					required_approving_review_count: 1,
+					allowed_merge_methods: ["merge", "squash"],
+				},
+			},
+			{
+				type: "pull_request",
+				ruleset_id: 4,
+				parameters: { required_approving_review_count: 2, allowed_merge_methods: ["squash", "rebase"] },
+			},
+			{ type: "merge_queue", ruleset_id: 5, parameters: {} },
+		];
+		const found = await requirements(new GitHub(await forge.deps()), REPOSITORY, "main");
+		expect(found.checks).toEqual([
+			{ name: "quest land", app: 7 },
+			{ name: "lint", app: 9 },
+		]);
+		expect(found.landApps).toEqual([7]);
+		expect(found.resolvesThreads).toBe(true);
+		expect(found.mergeQueue).toBe(true);
+		expect(found.allowedMergeMethods).toEqual(["squash"]);
+		expect(found.requiredApprovals).toBe(2);
+	});
+
 	test("refuses merge commits on a base that requires linear history or disallows them", async () => {
 		const forge = new Forge();
 		forge.pull("Ready", { "1.txt": "1\n" });

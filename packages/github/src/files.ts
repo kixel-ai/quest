@@ -5,7 +5,15 @@ import { type HoldEnds, isHoldLabel } from "@kixel-ai/quest-core/hold";
 import { afkUnsure, handBackWaits, handedBack } from "@kixel-ai/quest-core/pr-body";
 import { type IdleFacts, idleReason } from "@kixel-ai/quest-core/pr-policy";
 import { eachPull } from "./batch";
-import { appOf, contextOutcome, latestContexts } from "./checks";
+import {
+	commitCheckContexts,
+	contextOutcome,
+	latestContexts,
+	type Needs,
+	ROLLUP_CONTEXT_FIELDS,
+	reported,
+	requiredContext,
+} from "./checks";
 import {
 	array,
 	ChangedWhileReading,
@@ -31,14 +39,7 @@ autoMergeRequest { enabledAt }
 mergeQueueEntry { id }
 commits(last: 1) {
 	nodes { commit { oid committedDate status { context(name: "${REVIEW_CONTEXT}") { state description createdAt } }
-		statusCheckRollup { contexts(first: 100) { nodes {
-			__typename
-			... on CheckRun {
-				databaseId name status conclusion completedAt
-				checkSuite { status app { databaseId } workflowRun { file { path repositoryName } } }
-			}
-			... on StatusContext { context state createdAt }
-		} } }
+		statusCheckRollup { contexts(first: 100) { ${ROLLUP_CONTEXT_FIELDS()} } }
 	} }
 }
 files(first: 100) { pageInfo { hasNextPage } nodes { path changeType } }
@@ -73,36 +74,38 @@ const OPEN = `query OpenFiles($owner: String!, $repo: String!, $after: String) {
  * The head's failed and running checks the base requires, without those nothing has reported yet. `isRequired` needs each PR's number, which a sweep does not
  * know yet, so the base's own rules say which checks are required.
  */
-function requiredChecks(node: ObjectValue, commit: ObjectValue): IdleFacts["checks"] {
+async function requiredChecks(
+	github: GitHubReader,
+	repository: Repository,
+	node: ObjectValue,
+	commit: ObjectValue,
+): Promise<IdleFacts["checks"]> {
 	if (node.baseRef == null || commit.statusCheckRollup == null) return { failing: [], pending: [] };
 	const base = object(node.baseRef);
 	const classic = base.refUpdateRule == null ? [] : object(base.refUpdateRule).requiredStatusCheckContexts;
-	const required = (Array.isArray(classic) ? classic : []).map((name) => ({
+	const required: Needs["checks"] = (Array.isArray(classic) ? classic : []).map((name) => ({
 		name: String(name),
-		app: null as unknown,
+		app: null,
 	}));
-	const workflows: unknown[] = [];
+	const workflows: string[] = [];
 	for (const rule of array(object(base.rules).nodes)) {
 		const { requiredStatusChecks = [], workflows: files = [] } = object(rule.parameters ?? {});
 		required.push(
 			...array(requiredStatusChecks).map((check) => ({
 				name: string(check.context),
-				app: check.integrationId ?? null,
+				app: check.integrationId == null ? null : Number(check.integrationId),
 			})),
 		);
-		workflows.push(...array(files).map((file) => file.path));
+		workflows.push(...array(files).map((file) => string(file.path)));
 	}
-	const counted = latestContexts(array(object(object(commit.statusCheckRollup).contexts).nodes)).filter((context) => {
+	const contexts = await commitCheckContexts(github, repository, string(commit.oid), commit.statusCheckRollup);
+	const needs = { checks: required.filter(({ name }) => name !== LAND_CHECK), workflows };
+	const counted = latestContexts(contexts).filter((context) => {
 		if (context.state === "EXPECTED") return false;
-		const run = context.__typename === "CheckRun";
-		const name = run ? context.name : context.context;
-		const suite = run && context.checkSuite != null ? object(context.checkSuite) : {};
-		const file = suite.workflowRun == null ? null : object(suite.workflowRun).file;
-		return (
-			(file != null && workflows.includes(object(file).path)) ||
-			(name !== LAND_CHECK &&
-				required.some((check) => check.name === name && (check.app === null || check.app === appOf(context))))
-		);
+		const entry = reported(context);
+		// The sweep reads workflow paths from GraphQL, without resolving repository IDs.
+		if (entry.workflow) entry.workflow = entry.workflow.slice(entry.workflow.indexOf(":") + 1);
+		return requiredContext(entry, needs);
 	});
 	const of = (outcome: ReturnType<typeof contextOutcome>) =>
 		counted
@@ -128,7 +131,12 @@ function changed(changes: [string, FileChange][]): Pick<PullFiles, "files" | "ch
 }
 
 /** The triage state of one `OPEN` node, whose hold is {@link abandoned} or not. */
-function triage(node: ObjectValue, ended: boolean): PullTriage {
+async function triage(
+	github: GitHubReader,
+	repository: Repository,
+	node: ObjectValue,
+	ended: boolean,
+): Promise<PullTriage> {
 	const headSha = string(node.headRefOid);
 	const hold =
 		array(object(node.labels).nodes)
@@ -168,7 +176,8 @@ function triage(node: ObjectValue, ended: boolean): PullTriage {
 			autoMerge: autoMerge ? { head: null } : null,
 			mergeable,
 			head: headSha,
-			checks: commit === undefined ? { failing: [], pending: [] } : requiredChecks(node, commit),
+			checks:
+				commit === undefined ? { failing: [], pending: [] } : await requiredChecks(github, repository, node, commit),
 			waits: handBackWaits(body),
 		}),
 		mergeable,
@@ -263,7 +272,7 @@ async function pullFiles(
 ): Promise<PullFiles> {
 	for (let attempt = 0; ; attempt++) {
 		const files = object(node.files);
-		const state = triage(node, ended);
+		const state = await triage(github, repository, node, ended);
 		const pull = { number, url: string(node.url), ...state };
 		const capped = Number(node.changedFiles) >= REST_LIMIT;
 		if (!capped && object(files.pageInfo).hasNextPage !== true)

@@ -3,9 +3,19 @@ import { InputError, type PullRequest, type WaitEvent, type Watch, type WatchPol
 import { holdClaimNonce } from "@kixel-ai/quest-core/hold";
 import { BRANCH_UPDATES, reportedHead } from "./activity";
 import { eachPull } from "./batch";
-import { actor, array, currentChecks, type GitHubReader, link, type ObjectValue, object, string } from "./client";
+import {
+	currentChecks,
+	type Needs,
+	type Reported,
+	ROLLUP_CONTEXT_FIELDS,
+	readCheckContexts,
+	reported,
+	requiredContext,
+	unreported,
+} from "./checks";
+import { actor, array, ChangedWhileReading, type GitHubReader, link, type ObjectValue, object, string } from "./client";
 import { pinned } from "./land";
-import { classifyCheck, type Needs, type Reported, reported, requiredOf, unreported } from "./status";
+import { classifyCheck, requiredOf } from "./status";
 
 /** The REST page size. A full last page cannot show by itself that a next page has appeared. */
 const PAGE = 100;
@@ -40,21 +50,34 @@ const CHECKS = `query($owner: String!, $repo: String!, $number: Int!, $after: St
 			headRepository { nameWithOwner }
 			autoMergeRequest { enabledAt commitBody enabledBy { login } }
 			commits(last: 1) { nodes { commit { oid statusCheckRollup {
-				contexts(first: 100, after: $after) {
-					pageInfo { hasNextPage endCursor }
-					nodes {
-						__typename
-						... on CheckRun {
-							databaseId name status conclusion completedAt detailsUrl isRequired(pullRequestNumber: $number)
-							checkSuite { databaseId status app { databaseId } workflowRun { file { path repositoryName } } }
-						}
-						... on StatusContext { context state createdAt targetUrl isRequired(pullRequestNumber: $number) }
-					}
-				}
+				contexts(first: 100, after: $after) { ${ROLLUP_CONTEXT_FIELDS("$number")} }
 			} } } }
 		}
 	}
 }`;
+
+/** A push racing any page invalidates the whole read. The next poll starts over on the new head. */
+async function pullChecks(github: GitHubReader, pr: PullRequest, first?: ObjectValue) {
+	const read = async (after: string | null) => {
+		const data = await github.graphql(CHECKS, { owner: pr.owner, repo: pr.repo, number: pr.number, after });
+		return object(object(data.repository).pullRequest);
+	};
+	let pull = first ?? (await read(null));
+	const head = string(pull.headRefOid);
+	if (!fullSha(head)) throw new Error("invalid GitHub head SHA");
+	try {
+		const rows = await readCheckContexts(async (after) => {
+			if (after !== null) pull = await read(after);
+			const commit = object(array(object(pull.commits).nodes)[0]?.commit);
+			if (commit.oid !== head || pull.headRefOid !== head) throw new ChangedWhileReading("PR head changed");
+			return commit.statusCheckRollup;
+		});
+		return { head, pull, ...(await currentChecks(github, pr, head, rows)) };
+	} catch (error) {
+		if (error instanceof ChangedWhileReading) return undefined;
+		throw error;
+	}
+}
 
 interface Activity {
 	point: string;
@@ -100,17 +123,7 @@ const landingFields = (number: number) => `{
 	autoMergeRequest { enabledAt commitBody enabledBy { login } }
 	mergeQueueEntry { state }
 	commits(last: 1) { nodes { commit { oid statusCheckRollup {
-		contexts(first: 100) {
-			pageInfo { hasNextPage endCursor }
-			nodes {
-				__typename
-				... on CheckRun {
-					databaseId name status conclusion completedAt detailsUrl isRequired(pullRequestNumber: ${number})
-					checkSuite { databaseId status app { databaseId } workflowRun { file { path repositoryName } } }
-				}
-				... on StatusContext { context state createdAt targetUrl isRequired(pullRequestNumber: ${number}) }
-			}
-		}
+		contexts(first: 100) { ${ROLLUP_CONTEXT_FIELDS(number)} }
 	} } } }
 }`;
 
@@ -144,26 +157,6 @@ export function watchLanding(github: GitHubReader, pulls: PullRequest[]): Watch 
 		const needs = await requiredOf(github, pull, branch);
 		knownNeeds.set(key, needs);
 		return needs;
-	};
-	const moreContexts = async (pull: PullRequest, head: string, first: ObjectValue): Promise<ObjectValue[] | null> => {
-		const contexts = [...array(first.nodes)];
-		let info = first.pageInfo == null ? null : object(first.pageInfo);
-		while (info?.hasNextPage === true) {
-			const data = await github.graphql(CHECKS, {
-				owner: pull.owner,
-				repo: pull.repo,
-				number: pull.number,
-				after: string(info.endCursor),
-			});
-			const nextPull = object(object(data.repository).pullRequest);
-			const commit = object(array(object(nextPull.commits).nodes)[0]?.commit);
-			if (commit.oid !== head || nextPull.headRefOid !== head) return null;
-			if (commit.statusCheckRollup == null) break;
-			const page = object(object(commit.statusCheckRollup).contexts);
-			contexts.push(...array(page.nodes));
-			info = object(page.pageInfo);
-		}
-		return contexts;
 	};
 	return {
 		resume: undefined,
@@ -231,22 +224,18 @@ export function watchLanding(github: GitHubReader, pulls: PullRequest[]): Watch 
 						const node = array(object(row.commits).nodes)[0];
 						const commit = node == null ? null : object(node.commit);
 						if (commit !== null && commit.oid === head && commit.statusCheckRollup != null) {
-							const contexts = await moreContexts(pull, head, object(object(commit.statusCheckRollup).contexts));
-							if (contexts === null) continue;
-							const { checks: current } = await currentChecks(github, pull, head, contexts);
-							const failing = current.flatMap((entry) => {
+							const current = await pullChecks(github, pull, row);
+							if (!current) continue;
+							const failing = current.checks.flatMap((entry) => {
 								const { check: classified, outcome } = classifyCheck(entry);
 								return outcome === "failing" ? [{ entry, classified }] : [];
 							});
 							if (failing.length > 0) {
 								const needs = await required(pull, string(row.baseRefName));
 								const requireAll = needs.checks.length === 0 && needs.workflows.length === 0;
-								const failed = failing.find(({ entry, classified }) => {
-									const workflow = reported(entry).workflow;
-									return (
-										requireAll || classified.required || (workflow !== undefined && needs.workflows.includes(workflow))
-									);
-								});
+								const failed = failing.find(
+									({ entry, classified }) => requireAll || requiredContext(reported(entry), needs, classified.required),
+								);
 								if (failed !== undefined) {
 									events.push({
 										point: now,
@@ -479,27 +468,12 @@ async function start(
 	const checks = async (): Promise<
 		{ head: string; base: string; checks: Check[]; unfinished: boolean; pull: ObjectValue } | undefined
 	> => {
-		const rows: ObjectValue[] = [];
-		let head: string | undefined;
-		let after: string | null = null;
-		let pull: ObjectValue;
-		do {
-			pull = object(object((await graphql(CHECKS, after)).repository).pullRequest);
-			const commit = object(array(object(pull.commits).nodes)[0]?.commit);
-			// A push racing these pages is read whole on the next poll.
-			if (commit.oid !== pull.headRefOid || (head !== undefined && commit.oid !== head)) return undefined;
-			head = string(commit.oid);
-			if (!fullSha(head)) throw new Error("invalid GitHub head SHA");
-			if (commit.statusCheckRollup === null) break;
-			const contexts = object(object(commit.statusCheckRollup).contexts);
-			rows.push(...array(contexts.nodes));
-			const page = object(contexts.pageInfo);
-			after = page.hasNextPage === true ? string(page.endCursor) : null;
-		} while (after !== null);
-		const current = await currentChecks(github, pr, head!, rows);
+		const current = await pullChecks(github, pr);
+		if (!current) return undefined;
+		const { head, pull } = current;
 		// A replacing run may have no check run yet, so an unfinished run it read keeps the head busy.
 		const unfinished = current.runs?.some((run) => run.status !== "completed") ?? false;
-		return { head: head!, base: string(pull.baseRefName), checks: current.checks.map(check), unfinished, pull };
+		return { head, base: string(pull.baseRefName), checks: current.checks.map(check), unfinished, pull };
 	};
 	/**
 	 * What the base branch requires, read once per wait, as `quest pr status` reads it. Only a requirement
@@ -708,9 +682,10 @@ function checkActivities(
 	state: Cursor["checks"],
 	prUrl: string,
 ): Activity[] {
-	const inWorkflow = (entry: Check) => entry.workflow !== undefined && needs.workflows.includes(entry.workflow);
 	const required =
-		needs.checks.length || needs.workflows.length ? all.filter((entry) => entry.required || inWorkflow(entry)) : all;
+		needs.checks.length || needs.workflows.length
+			? all.filter((entry) => requiredContext(entry, needs, entry.required))
+			: all;
 	const reached = (
 		outcome: "passed" | "failed",
 		entry: Check | undefined,

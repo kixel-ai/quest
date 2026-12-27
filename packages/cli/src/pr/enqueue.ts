@@ -6,6 +6,7 @@ import { type LandingReceipt, type PullRequest, Refusal } from "@kixel-ai/quest-
 import { autoMergeOptOut, MANIFEST_FILE, manifestIncludes, orchestratorDecisions } from "@kixel-ai/quest-core/manifest";
 import { type ChangedFile, type EnqueueFacts, evaluatePr } from "@kixel-ai/quest-core/pr-policy";
 import {
+	ALLOWS,
 	GitHub,
 	type GitHubDependencies,
 	GitHubReader,
@@ -17,7 +18,6 @@ import {
 	string,
 } from "@kixel-ai/quest-github/client";
 import { fileChange, fileTexts, headFiles } from "@kixel-ai/quest-github/files";
-import { LAND_CHECK } from "@kixel-ai/quest-github/land";
 import { pullRequestStatus } from "@kixel-ai/quest-github/status";
 import { OWN_MERGE } from "../ci/own-build";
 import type { RepositoryReader } from "./hold";
@@ -84,9 +84,9 @@ async function enqueueFacts(
 	const inBase = head.repo != null && object(head.repo).id === object(base.repo).id;
 	const body = typeof pull.body === "string" ? pull.body : "";
 	const quest = `${prefix}${branchQuest(branch)}`;
-	const queue = needs.rules.some((rule) => rule.type === "merge_queue");
-	const landed = needs.checks.some(({ name }) => name === LAND_CHECK);
-	const methods = ["allow_merge_commit", "allow_squash_merge", "allow_rebase_merge"];
+	const queue = needs.mergeQueue;
+	const landed = needs.landApps.length > 0;
+	const methods = Object.values(ALLOWS);
 	const read = await fileTexts(reader, pr, target, [MANIFEST_FILE, quest]);
 	const root = read.get(MANIFEST_FILE) ?? null;
 	const manifests = new Map([
@@ -109,9 +109,7 @@ async function enqueueFacts(
 		tracked: branch.startsWith("quest/") && read.get(quest) != null,
 		routine: files === null ? null : await readRoutine(reader, pr, pull, files, prefix, orchestrator),
 		files,
-		resolvesThreads: needs.rules.some(
-			(rule) => rule.type === "pull_request" && object(rule.parameters).required_review_thread_resolution === true,
-		),
+		resolvesThreads: needs.resolvesThreads,
 		gated: queue || needs.checks.length > 0 || needs.workflows.length > 0,
 		queued: queue || landed,
 		ambiguousMethod: !queue && !landed && methods.filter((name) => repository[name] === true).length > 1,

@@ -22,8 +22,7 @@ import {
 	WRITE,
 } from "@kixel-ai/quest-github/client";
 import { fileTexts } from "@kixel-ai/quest-github/files";
-import { LAND_CHECK } from "@kixel-ai/quest-github/land";
-import { resolvesThreads, unresolved } from "./land";
+import { unresolved } from "./land";
 import { interrupted, save, transient } from "./land-daemon";
 import { requeuedHeads } from "./land-recovery";
 
@@ -133,11 +132,7 @@ export class Dependabot {
 		if (pulls.length === 0) return lines;
 		const needs = await requirements(github, repository, base);
 		// Without a queue GitHub would merge around the watcher, and the own queue refuses such a base itself.
-		if (
-			!needs.rules.some((rule) => rule.type === "merge_queue") &&
-			!needs.checks.some(({ name }) => name === LAND_CHECK)
-		)
-			return lines;
+		if (!needs.mergeQueue && needs.landApps.length === 0) return lines;
 		const root = (await fileTexts(github, repository, base, [MANIFEST_FILE])).get(MANIFEST_FILE) ?? null;
 		const manifests = new Map([
 			[MANIFEST_FILE, root],
@@ -150,7 +145,7 @@ export class Dependabot {
 		const judged: Base = {
 			key: JSON.stringify([needs, optOut]),
 			optOut,
-			resolution: resolvesThreads(needs.rules),
+			resolution: needs.resolvesThreads,
 		};
 		for (const pull of pulls) {
 			if (pull.draft === true) continue;

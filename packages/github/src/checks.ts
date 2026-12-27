@@ -2,8 +2,191 @@
 // GitHub lists every check run on a head, including those a newer run of the same check replaced,
 // and its rollup `state` counts them all; mergeability counts only each check's latest run.
 
-/** A `statusCheckRollup` context: a `CheckRun` or a `StatusContext`, as GraphQL returns it. */
-export type RollupContext = { [field: string]: unknown };
+import type { Repository } from "@kixel-ai/quest-core/forge";
+import {
+	array,
+	ChangedWhileReading,
+	type GitHubReader,
+	link,
+	type ObjectValue,
+	object,
+	type RequiredCheck,
+	type Requirements,
+	string,
+	workflowKey,
+} from "./client";
+
+export type RollupContext = ObjectValue;
+
+/** GitHub Actions posts every workflow check under this app. */
+export const ACTIONS_APP = 15368;
+
+/** Shared rollup fields. Pass a pull-request number when GitHub should annotate each context as required. */
+export function ROLLUP_CONTEXT_FIELDS(number?: string | number): string {
+	const required = number === undefined ? "" : `isRequired(pullRequestNumber: ${number})`;
+	return `pageInfo { hasNextPage endCursor }
+		nodes {
+			__typename
+			... on CheckRun {
+				databaseId name status conclusion completedAt detailsUrl ${required}
+				checkSuite { databaseId status app { databaseId } workflowRun { file { path repositoryName } } }
+			}
+			... on StatusContext { context state description createdAt targetUrl ${required} }
+		}`;
+}
+
+/** Other connections can travel alongside the rollup on each page. Never return a partial list. */
+export async function readCheckContexts(read: (after: string | null) => Promise<unknown>): Promise<RollupContext[]> {
+	const found: RollupContext[] = [];
+	const cursors = new Set<string>();
+	let after: string | null = null;
+	for (;;) {
+		const rollup = await read(after);
+		if (rollup === null) {
+			if (after !== null) throw new ChangedWhileReading("the check rollup disappeared while reading its pages");
+			return found;
+		}
+		const page = object(object(rollup).contexts);
+		found.push(...array(page.nodes));
+		const info = object(page.pageInfo);
+		if (info.hasNextPage === false) return found;
+		after = string(info.endCursor);
+		if (cursors.has(after)) throw new Error("repeated check rollup cursor");
+		cursors.add(after);
+	}
+}
+
+const COMMIT_CONTEXTS = `query($owner: String!, $name: String!, $oid: GitObjectID!, $after: String) {
+	repository(owner: $owner, name: $name) {
+		object(oid: $oid) { ... on Commit { statusCheckRollup { contexts(first: 100, after: $after) { ${ROLLUP_CONTEXT_FIELDS()} } } } }
+	}
+}`;
+
+/** Read by immutable SHA, reusing the first rollup when a batch already fetched it. */
+export function commitCheckContexts(
+	github: Pick<GitHubReader, "graphql">,
+	repository: Repository,
+	head: string,
+	first?: unknown,
+): Promise<RollupContext[]> {
+	return readCheckContexts(async (after) => {
+		if (after === null && first !== undefined) return first;
+		const data = await github.graphql(COMMIT_CONTEXTS, {
+			owner: repository.owner,
+			name: repository.repo,
+			oid: head,
+			after,
+		});
+		const target = object(data.repository).object;
+		if (target === null) throw new Error(`commit ${head} is missing`);
+		return object(target).statusCheckRollup;
+	});
+}
+
+/** An unqualified name, an explicit any-source requirement, or a specific app. */
+export type CheckSpec = { name: string; source: "unique" } | ({ source: "pinned" } & RequiredCheck);
+
+/** Status leaves any-source names bare. A pinned candidate must keep the explicit "any". */
+export function formatCheckSpec(check: CheckSpec | RequiredCheck): string {
+	if (!("app" in check) || (check.app === null && !("source" in check))) return check.name;
+	return `${check.name} (from app ${check.app ?? "any"})`;
+}
+
+/** Candidate declarations have strict syntax, while GitHub names may contain arbitrary parenthesized text. */
+export function parseCheckSpec(value: string, mode: "status" | "candidate-check" = "status"): CheckSpec {
+	const match = /^(.*) \(from app ([^)]*)\)$/.exec(value);
+	const name = match?.[1] ?? value;
+	if (mode === "candidate-check" && !name.trim()) throw new Error("candidate-check must name a check context");
+	if (match) {
+		const text = match[2]!;
+		if (text === "any" && mode === "candidate-check") return { name, source: "pinned", app: null };
+		const app = Number(text);
+		if (/^[1-9]\d*$/.test(text) && Number.isSafeInteger(app)) return { name, source: "pinned", app };
+		if (mode === "candidate-check")
+			throw new Error(`candidate-check app must be a positive safe integer or "any", got "${text}"`);
+	}
+	return { name: value, source: "unique" };
+}
+
+export function isWorkflowKey(value: string): boolean {
+	return /^[^\s:]+\/[^\s:]+:.+\.ya?ml$/.test(value);
+}
+
+export type Needs = Pick<Requirements, "checks" | "workflows">;
+
+/** A reported check and the workflow whose jobs must all pass. */
+export interface Reported extends RequiredCheck {
+	workflow?: string;
+}
+
+export function reported(context: RollupContext): Reported {
+	const file = workflowOf(context);
+	return {
+		name: string(context.__typename === "CheckRun" ? context.name : context.context),
+		app: appOf(context),
+		...(file ? { workflow: workflowKey(string(file[0]), string(file[1])) } : {}),
+	};
+}
+
+/** A workflow matches by repository and path. A named check may require a particular app. */
+export function matchesRequirement(entry: Reported, need: RequiredCheck | string): boolean {
+	return typeof need === "string"
+		? entry.workflow === need
+		: entry.name === need.name && (need.app === null || entry.app === need.app);
+}
+
+/** When available, GitHub judges named checks. Required workflows also count every job in the file. */
+export function requiredContext(entry: Reported, needs: Needs, isRequired?: boolean): boolean {
+	return (
+		isRequired === true ||
+		needs.checks.some((need) => matchesRequirement(entry, need)) ||
+		needs.workflows.some((key) => matchesRequirement(entry, key))
+	);
+}
+
+/** Requirements with no report on this head, in the order shown by PR status. */
+export function unreported(found: Reported[], needs: Needs): string[] {
+	const missing = (need: RequiredCheck | string) => !found.some((entry) => matchesRequirement(entry, need));
+	return [...needs.checks.filter(missing).map(formatCheckSpec), ...needs.workflows.filter(missing)];
+}
+
+/** Every GitHub Actions workflow run on `head`. Reading them needs Actions read access. */
+async function workflowRuns(github: GitHubReader, repository: Repository, head: string): Promise<WorkflowRun[]> {
+	const runs: WorkflowRun[] = [];
+	let path: string | undefined =
+		`/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/actions/runs?head_sha=${head}&per_page=100`;
+	while (path) {
+		const response: Response = await github.request(path);
+		for (const row of array(object(await response.json(), "actions/runs").workflow_runs, "actions/runs workflow_runs"))
+			runs.push({
+				...row,
+				id: Number(row.id),
+				workflow_id: Number(row.workflow_id),
+				check_suite_id: Number(row.check_suite_id),
+				// A run not yet started, such as one awaiting approval, has no start time, so its creation stands in.
+				run_started_at: string(row.run_started_at ?? row.created_at, "workflow run start time"),
+			});
+		path = link(response, "next");
+	}
+	return runs;
+}
+
+/**
+ * Each check's latest report on `head` that still counts, as {@link currentContexts} judges it, and the
+ * head's workflow runs when they were read: only when a latest report is a cancelled check run, the only
+ * report they can drop.
+ */
+export async function currentChecks<T extends RollupContext>(
+	github: GitHubReader,
+	repository: Repository,
+	head: string,
+	contexts: T[],
+): Promise<{ checks: T[]; runs?: WorkflowRun[] }> {
+	const latest = latestContexts(contexts);
+	if (!latest.some(cancelled)) return { checks: latest };
+	const runs = await workflowRuns(github, repository, head);
+	return { checks: currentContexts(contexts, runs), runs };
+}
 
 /** Completed check-run conclusions that do not fail; anything else completed fails. */
 const PASSING = ["SUCCESS", "NEUTRAL", "SKIPPED"];

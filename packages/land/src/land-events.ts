@@ -1,4 +1,5 @@
 import { ingestTarget } from "@kixel-ai/quest-cli/telemetry/tokens";
+import { parseCheckSpec } from "@kixel-ai/quest-github/checks";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import {
 	QUEUE_FAILURE_LIMIT,
@@ -32,7 +33,7 @@ const failures = (jobs: FailedJob[], extra: QueueFailure[] = []): QueueFailure[]
 /** A required check with no Actions job, represented only in queue telemetry. */
 export const requiredCheckFailures = (names: string[], jobs: Pick<FailedJob, "name">[] = []): QueueFailure[] => {
 	const normalize = (name: string) =>
-		name.replace(/ \((?:failure|neutral|skipped), not success\)$/, "").replace(/ \(from app \d+\)$/, "");
+		parseCheckSpec(name.replace(/ \((?:failure|neutral|skipped), not success\)$/, "")).name;
 	const reported = new Set(jobs.map(({ name }) => normalize(name)));
 	return names
 		.filter((name) => !reported.has(normalize(name)))

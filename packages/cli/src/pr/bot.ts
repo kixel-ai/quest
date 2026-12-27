@@ -127,7 +127,7 @@ export async function classifyBot(
 
 	const reason =
 		// Without either, a landing request would merge at once, whatever CI is still running.
-		(needs.checks.length === 0 && !needs.rules.some((rule) => rule.type === "merge_queue")
+		(needs.checks.length === 0 && !needs.mergeQueue
 			? `${before.base} has no merge queue and requires no check, so it would merge at once`
 			: null) ??
 		foreign ??

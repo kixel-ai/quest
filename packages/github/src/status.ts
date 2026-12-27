@@ -14,23 +14,31 @@ import { afkUnsure, handBackWaits } from "@kixel-ai/quest-core/pr-body";
 import { idleReason } from "@kixel-ai/quest-core/pr-policy";
 import { headBefore, reportedHead } from "./activity";
 import { eachPull } from "./batch";
-import { appOf, contextOutcome } from "./checks";
+import {
+	contextOutcome,
+	currentChecks,
+	type Needs,
+	ROLLUP_CONTEXT_FIELDS,
+	readCheckContexts,
+	reported,
+	requiredContext,
+	unreported,
+} from "./checks";
 import { QUEUE_APP } from "./claims";
 import {
 	actor,
 	array,
 	ChangedWhileReading,
-	currentChecks,
 	type GitHubReadDependencies,
 	GitHubReader,
 	LABEL_EVENTS,
 	type ObjectValue,
 	object,
+	type Requirements,
 	repositoryPath,
 	requirements,
 	string,
 	unanswered,
-	workflowKey,
 } from "./client";
 import { abandoned, ago, readHoldFromNode } from "./hold";
 import { IDLE_COMMIT, IDLE_WORK, idleSince, workedSince } from "./idle";
@@ -89,17 +97,7 @@ function stateOf(number: string, paged: boolean, batched = false): string {
 	${IDLE_WORK}
 	reactions(last: 100) { nodes { ...reaction } }
 	commits(last: 1) { nodes { commit { oid ${IDLE_COMMIT} statusCheckRollup { __typename
-		contexts(first: 100${page("checks", "moreChecks")} {
-			pageInfo { hasNextPage endCursor }
-			nodes {
-				__typename
-				... on CheckRun {
-					databaseId name status conclusion completedAt detailsUrl isRequired(pullRequestNumber: ${number})
-					checkSuite { databaseId status app { databaseId } workflowRun { file { path repositoryName } } }
-				}
-				... on StatusContext { context state createdAt targetUrl isRequired(pullRequestNumber: ${number}) }
-			}
-		}
+		contexts(first: 100${page("checks", "moreChecks")} { ${ROLLUP_CONTEXT_FIELDS(number)} }
 	} } } }
 	reviews(first: ${limit}${page("reviews", "moreReviews")} {
 		pageInfo { hasNextPage endCursor }
@@ -187,12 +185,10 @@ export async function pullRequestStatus(
 			`the requirements passed for ${pr.owner}/${pr.repo}#${pr.number} were read for ${base.owner}/${base.repo}`,
 		);
 	const github = new GitHubReader(deps);
-	const cursors: Record<"checks" | "reviews" | "threads", string | null | undefined> = {
-		checks: null,
+	const cursors: Record<"reviews" | "threads", string | null | undefined> = {
 		reviews: null,
 		threads: null,
 	};
-	const contexts: ObjectValue[] = [];
 	const reviewNodes: ObjectValue[] = [];
 	const threadNodes: ObjectValue[] = [];
 	let first: ObjectValue | undefined;
@@ -205,7 +201,8 @@ export async function pullRequestStatus(
 		cursors[key] = info.hasNextPage === true ? string(info.endCursor) : undefined;
 	};
 	let prefetched = known.state;
-	while (Object.values(cursors).some((cursor) => cursor !== undefined)) {
+	// Fetch reviews and threads alongside each check page, then finish any longer lists on their own.
+	const readPage = async (checks?: string | null) => {
 		const data =
 			prefetched !== undefined
 				? { repository: { pullRequest: prefetched } }
@@ -213,10 +210,10 @@ export async function pullRequestStatus(
 						owner: pr.owner,
 						repo: pr.repo,
 						number: pr.number,
-						checks: cursors.checks ?? null,
+						checks: checks ?? null,
 						reviews: cursors.reviews ?? null,
 						threads: cursors.threads ?? null,
-						moreChecks: cursors.checks !== undefined,
+						moreChecks: checks !== undefined,
 						moreReviews: cursors.reviews !== undefined,
 						moreThreads: cursors.threads !== undefined,
 					});
@@ -233,13 +230,12 @@ export async function pullRequestStatus(
 		if (commit.oid !== current.headRefOid)
 			throw new ChangedWhileReading("the PR head changed during the query; rerun quest pr status");
 		rollup = commit.statusCheckRollup === null ? null : object(commit.statusCheckRollup);
-		if (cursors.checks !== undefined) {
-			if (rollup === null) cursors.checks = undefined;
-			else page(rollup.contexts, "checks", contexts);
-		}
 		if (cursors.reviews !== undefined) page(current.reviews, "reviews", reviewNodes);
 		if (cursors.threads !== undefined) page(current.reviewThreads, "threads", threadNodes);
-	}
+		return rollup;
+	};
+	const contexts = await readCheckContexts(readPage);
+	while (cursors.reviews !== undefined || cursors.threads !== undefined) await readPage();
 	const baseRef = string(first!.baseRefName);
 	if (base !== undefined && base.branch !== baseRef)
 		throw new Error(
@@ -408,19 +404,7 @@ function sharedRequirements(
 	return read;
 }
 
-/** The checks and workflow files a base requires of a PR head. */
-export interface Needs {
-	/** Required checks, each from its app, or from any when `app` is null. */
-	checks: { name: string; app: number | null }[];
-	/** Workflow files that must pass as a whole, from {@link workflowKey}. */
-	workflows: string[];
-}
-
-/** {@link Needs} with who may speak for the gate, as {@link requiredOf} reads them. */
-interface GatedNeeds extends Needs {
-	/** The Apps the base takes the gate's own check from, so the ones `quest-land` runs as there; null for any App. */
-	landApps: (number | null)[];
-}
+type GatedNeeds = Pick<Requirements, "checks" | "workflows" | "landApps">;
 
 /** What `branch` requires of a PR head. The gate's own check is never on one, so only its Apps are kept. */
 export async function requiredOf(github: GitHubReader, repository: Repository, branch: string): Promise<GatedNeeds> {
@@ -428,43 +412,8 @@ export async function requiredOf(github: GitHubReader, repository: Repository, b
 	return {
 		checks: found.checks.filter((check) => check.name !== LAND_CHECK),
 		workflows: found.workflows,
-		landApps: found.checks.filter(({ name }) => name === LAND_CHECK).map(({ app }) => app),
+		landApps: found.landApps,
 	};
-}
-
-/** A check as a requirement matches it: its name, its app, and the workflow file a GitHub Actions job runs in. */
-export interface Reported {
-	name: string;
-	/** The app behind a check run; null for a commit status. */
-	app: number | null;
-	/** The workflow file a GitHub Actions job runs in, from {@link workflowKey}. */
-	workflow?: string;
-}
-
-/** A rollup context as a requirement matches it; queries ask for `checkSuite { workflowRun { file { path repositoryName } } }`. */
-export function reported(context: ObjectValue): Reported {
-	const run = context.__typename === "CheckRun" && context.checkSuite ? object(context.checkSuite).workflowRun : null;
-	const file = run ? object(run).file : null;
-	return {
-		name: string(context.__typename === "CheckRun" ? context.name : context.context),
-		app: appOf(context),
-		...(file ? { workflow: workflowKey(string(object(file).repositoryName), string(object(file).path)) } : {}),
-	};
-}
-
-/**
- * The required checks and workflows nothing on the head reports yet: a check by its name, from its app when
- * the requirement names one, as GitHub and `quest land` match it, and a workflow by its repository and path.
- */
-export function unreported(found: Reported[], needs: Needs): string[] {
-	return [
-		...needs.checks
-			.filter(
-				(need) => !found.some((entry) => entry.name === need.name && (need.app === null || entry.app === need.app)),
-			)
-			.map((need) => (need.app === null ? need.name : `${need.name} (from app ${need.app})`)),
-		...needs.workflows.filter((key) => !found.some((entry) => entry.workflow === key)),
-	];
 }
 
 /**
@@ -486,8 +435,7 @@ function summarize(
 	const checks: Status["checks"] = { state: null, passed: 0, failing: [], pending: [], expected: [] };
 	for (const context of current) {
 		const { check, outcome } = classifyCheck(context);
-		const workflow = reported(context).workflow;
-		if (workflow !== undefined && needs.workflows.includes(workflow)) check.required = true;
+		check.required = requiredContext(reported(context), needs, check.required);
 		if (outcome === "passed") checks.passed++;
 		else if (check.result === "expected") checks.expected.push(check);
 		else checks[outcome].push(check);

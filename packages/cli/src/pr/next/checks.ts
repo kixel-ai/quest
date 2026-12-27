@@ -2,6 +2,7 @@
 
 import type { Status } from "@kixel-ai/quest-core/forge";
 import { QUEUE_CHECK, REVIEW_CONTEXT } from "@kixel-ai/quest-core/pr-policy";
+import { ACTIONS_APP, isWorkflowKey, parseCheckSpec } from "@kixel-ai/quest-github/checks";
 import { object } from "@kixel-ai/quest-github/client";
 
 /** The parts of the `Bun` global used here; Bun's own types clash with Node's. */
@@ -37,10 +38,10 @@ export function reporter(
 	{ base, branch }: { base: string; branch: string },
 ): "pull" | "queue" | "unknown" {
 	// A required workflow, named by its repository and path, runs on the PR itself.
-	if (/^[^\s:]+\/[^\s:]+:.+\.ya?ml$/.test(check)) return "pull";
-	const app = / \(from app (\d+)\)$/.exec(check);
-	if (app !== null && app[1] !== "15368") return "unknown";
-	const name = app === null ? check : check.slice(0, app.index);
+	if (isWorkflowKey(check)) return "pull";
+	const spec = parseCheckSpec(check);
+	if (spec.source === "pinned" && spec.app !== null && spec.app !== ACTIONS_APP) return "unknown";
+	const name = spec.name;
 	let queue = false;
 	let unknown = false;
 	for (const text of workflows) {

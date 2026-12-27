@@ -43,12 +43,14 @@ import {
 	REVIEW_CONTEXT,
 } from "@kixel-ai/quest-core/pr-policy";
 import { formatFinding } from "@kixel-ai/quest-core/rules";
+import { commitCheckContexts, currentChecks } from "@kixel-ai/quest-github/checks";
 import {
-	currentChecks,
+	ALLOWS,
 	GitHub,
 	type GitHubDependencies,
 	GitHubGraphQLError,
 	type GitHubReader,
+	METHOD_NAMES,
 	type ObjectValue,
 	object,
 	repositoryPath,
@@ -64,14 +66,13 @@ import {
 	type Snapshot,
 	starterHeld,
 } from "@kixel-ai/quest-github/hold";
-import { LAND_CHECK } from "@kixel-ai/quest-github/land";
 import { cleanAutoMergeRefusal, immediateMerge, queueHead } from "@kixel-ai/quest-github/merge";
 import { contributorClearance, reviewDecisions, unreviewedProtected } from "@kixel-ai/quest-github/review-trust";
 import { describe, readSignals } from "@kixel-ai/quest-github/signals";
 import { classifyCheck } from "@kixel-ai/quest-github/status";
 import { patchBody } from "./body";
 import { gitHubWriteToken } from "./github";
-import { ALLOWS, contexts, enqueue, METHOD_NAMES } from "./land";
+import { enqueue } from "./land";
 import type { LandingCheck, LandingHead } from "./landed";
 import { retire } from "./retire";
 import { PARKING, readRoutine } from "./routine";
@@ -267,7 +268,7 @@ export async function untested(github: GitHubReader, pr: PullRequest, snapshot: 
 	const { url, head, queueState, autoMerge } = snapshot;
 	const native = queueState !== null && TESTING.includes(queueState);
 	if (!native && !autoMerge) return;
-	const { checks } = await currentChecks(github, pr, head, await contexts(github, pr, head));
+	const { checks } = await currentChecks(github, pr, head, await commitCheckContexts(github, pr, head));
 	const own = (check: ObjectValue) => check.name === QUEUE_CHECK;
 	// `quest land` shows a pick it is building as this check in progress on the picked head.
 	if (!native && !checks.some((check) => own(check) && check.status === "IN_PROGRESS")) return;
@@ -428,18 +429,12 @@ function mergeMethod(repository: ObjectValue, named: Method | undefined, url: st
  */
 function signalMethod(
 	repository: ObjectValue,
-	rules: ObjectValue[],
+	allowedMergeMethods: readonly Method[],
 	named: Method | undefined,
 	url: string,
 	base: string,
 ): Method {
-	const ruled = rules.flatMap((rule) => {
-		const methods =
-			rule.type === "pull_request" && rule.parameters != null && object(rule.parameters).allowed_merge_methods;
-		return Array.isArray(methods) ? [methods] : [];
-	});
-	const allows = (method: Method) =>
-		repository[ALLOWS[method]] !== false && ruled.every((methods) => methods.includes(method));
+	const allows = (method: Method) => repository[ALLOWS[method]] !== false && allowedMergeMethods.includes(method);
 	if (named !== undefined) {
 		if (allows(named)) return named;
 		throw new Refusal(
@@ -611,7 +606,7 @@ export async function land(
 		return receipt;
 	};
 	const needs = await requirements(labels.reader, pr, snapshot.base);
-	const gated = needs.checks.some((check) => check.name === LAND_CHECK);
+	const gated = needs.landApps.length > 0;
 	const readyToLand = async () => {
 		const fresh = await unchanged();
 		await unsignaled(fresh);
@@ -658,7 +653,7 @@ export async function land(
 	};
 	if (gated) {
 		if (named !== undefined) deps.warn(`${snapshot.url} lands through quest land, which applies its own merge method`);
-		const method = signalMethod(repository, needs.rules, named, snapshot.url, snapshot.base);
+		const method = signalMethod(repository, needs.allowedMergeMethods, named, snapshot.url, snapshot.base);
 		await prepare();
 		return picked(await enqueue(labels.github, snapshot.id, snapshot.head, method, labels.reader));
 	}
@@ -715,7 +710,7 @@ export async function land(
 			fresh.unapproved ||
 			fresh.base !== snapshot.base ||
 			!immediateMerge(fresh.mergeState, fresh.queue) ||
-			(await requirements(labels.reader, pr, fresh.base)).checks.some((check) => check.name === LAND_CHECK)
+			(await requirements(labels.reader, pr, fresh.base)).landApps.length > 0
 		)
 			throw error;
 		sameClosingInput(fresh);
@@ -742,7 +737,7 @@ async function failedChecks(
 	pr: PullRequest,
 	sha: string,
 ): Promise<LandFacts["checks"]["failing"]> {
-	return (await currentChecks(github, pr, sha, await contexts(github, pr, sha))).checks
+	return (await currentChecks(github, pr, sha, await commitCheckContexts(github, pr, sha))).checks
 		.map(classifyCheck)
 		.filter(({ outcome }) => outcome === "failing")
 		.map(({ check }) => check);

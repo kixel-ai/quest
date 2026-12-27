@@ -15,13 +15,7 @@ import { handedBack } from "@kixel-ai/quest-core/pr-body";
 import { ready } from "@kixel-ai/quest-core/ready";
 import type { CheckedWait, WaitingQuest } from "@kixel-ai/quest-core/unblocked";
 import { namedPullRequests, pullsBetween } from "@kixel-ai/quest-github/claims";
-import {
-	GitHubGraphQLError,
-	type GitHubReader,
-	object,
-	repositoryPath,
-	requirements,
-} from "@kixel-ai/quest-github/client";
+import { GitHubGraphQLError, type GitHubReader, repositoryPath, requirements } from "@kixel-ai/quest-github/client";
 import { fileTexts, headFiles, headPaths, namedPullFiles, openPullFilesAndPulls } from "@kixel-ai/quest-github/files";
 import { failedSince, REVIEW_CONTEXT, reviewStatuses, writerComments } from "@kixel-ai/quest-github/review-trust";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
@@ -198,11 +192,8 @@ export async function gather(
 		Promise.all(
 			bases.map(async (branch) => {
 				const needs = await requirements(reader, repository, branch);
-				const { rules } = needs;
 				const parkable = branch === defaultBranch && parkedLanding(needs) !== null;
-				const resolvesThreads = rules.some(
-					(rule) => rule.type === "pull_request" && object(rule.parameters).required_review_thread_resolution === true,
-				);
+				const resolvesThreads = needs.resolvesThreads;
 				const tip = branch === defaultBranch ? base : upstreamTip(root, up.git, branch);
 				const read = commitReader((args) => git(root, args), tip);
 				const optOut = autoMergeOptOut(read);
