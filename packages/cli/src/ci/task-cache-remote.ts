@@ -395,12 +395,21 @@ async function server(
 				: null;
 	if (chosen === null) return null;
 	const auth = chosen === "anonymous" ? null : chosen;
+	const anonymousCaller =
+		auth === null && kixel
+			? !primary
+				? "fallback"
+				: io.env.GITHUB_ACTIONS === "true"
+					? "gha-no-oidc"
+					: "local"
+			: undefined;
 	const post = async (operation: "lookup" | "upload", body: string) =>
 		send(at.label, operation, `${at.base}/tasks/${operation}`, {
 			method: "POST",
 			headers: {
 				"Content-Type": "application/json",
 				...(auth === null ? {} : { Authorization: `Bearer ${await auth.bearer()}` }),
+				...(operation === "lookup" && anonymousCaller !== undefined ? { "X-Quest-Cache-Caller": anonymousCaller } : {}),
 			},
 			body,
 		});

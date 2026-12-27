@@ -322,6 +322,24 @@ reads or reads with `QUEST_TASK_CACHE_TOKEN`; private repositories read with a
 read-only org token in `QUEST_TASK_CACHE_TOKEN` or trusted Actions OIDC, and
 skip remote lookup cleanly with neither.
 
+Public misses on a configured host can be checked at `fallback_url` without a
+credential. For example, a host described by `task-cache.json` can miss on its
+primary cache and then query `https://kixel.quest` anonymously when
+`QUEST_TASK_CACHE_TOKEN` is absent. The CLI marks these anonymous Kixel Quest
+lookups with `X-Quest-Cache-Caller`. Its bounded values are `fallback` for a
+fallback URL, `gha-no-oidc` for a GitHub Actions run without a usable OIDC or
+cache token, and `local` for a direct local public checkout. The header is
+omitted for authenticated lookups, uploads, and non-Kixel servers.
+
+The Worker writes a `task_cache_lookup` entry to Cloudflare Workers Logs for
+each completed lookup. It includes `auth_kind`, `allowed_org`, and numeric
+`lookups`, `hits`, and `misses`. Anonymous entries also include the allowlisted
+`anonymous_caller` value, with `none` for a missing or empty header and `other`
+for every unknown value. Filter Workers Logs by `event = task_cache_lookup`
+and then `auth_kind = anonymous` with `anonymous_caller = gha-no-oidc`,
+`fallback`, or `local` to distinguish those traffic classes. Authenticated
+entries never include `anonymous_caller`.
+
 To share passes across accounts or hosts, first set `task_cache = "public"`
 or `"private"` under `[repo]` in the client repository’s `quest.toml`. Without
 it, Quest skips remote lookups and uploads even with `QUEST_TASK_CACHE_URL` set.

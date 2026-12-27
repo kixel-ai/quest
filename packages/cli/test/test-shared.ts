@@ -316,7 +316,7 @@ junit = "out/junit.xml"
 	execFileSync("git", ["-C", dir, "remote", "add", "origin", `git@github.com:${repo}.git`]);
 	const head = execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 	const passes = new Map<string, TaskResult>();
-	const calls: { op: string; auth: string | null; visibility?: string }[] = [];
+	const calls: { op: string; auth: string | null; visibility?: string; caller?: string }[] = [];
 	const claims: Record<string, unknown> = {
 		repository: repo,
 		repository_visibility: visibility ?? "public",
@@ -339,7 +339,8 @@ junit = "out/junit.xml"
 		}
 		if (url.origin === "https://kixel.quest" && url.pathname === "/tasks/lookup") {
 			const asked = parseTaskLookup(JSON.parse(String(init?.body)));
-			calls.push({ op: "lookup", auth, visibility: asked.visibility });
+			const caller = new Headers(init?.headers).get("x-quest-cache-caller");
+			calls.push({ op: "lookup", auth, visibility: asked.visibility, ...(caller === null ? {} : { caller }) });
 			if (lookupStatus !== null) return Response.json({ error: "lookup failed" }, { status: lookupStatus });
 			const bucket = asked.visibility ?? "public";
 			if (bucket === "private" && auth === null) return Response.json({ error: "not allowed" }, { status: 404 });

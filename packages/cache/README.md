@@ -40,9 +40,23 @@ Use the wire types in `@kixel-ai/quest-protocol/task-cache`. Each pass lives at 
 - Anonymous callers and static tokens look in `tasks-public` by default. A static token may request `visibility: "private"` for its own organizations. The runner must specify visibility. OIDC uses its signed repository and visibility, and requires a protected push or schedule on `main`, `nightly`, or `stable`, or a protected push to `quest-queue/<main|nightly|stable>/candidate`, to read private passes.
 - `POST /tasks/upload` takes a repository, OS, architecture, visibility, digest, and result. It returns `{"stored": true}` on success. The outer runner and the same protected OIDC runs may upload. Static organization tokens receive HTTP 403.
 
+When a configured primary cache misses, a public repository may use its
+`fallback_url` anonymously. A `task-cache.json` host with no
+`QUEST_TASK_CACHE_TOKEN` therefore commonly reaches `https://kixel.quest` as
+an anonymous fallback. The CLI sends `X-Quest-Cache-Caller` only on those
+anonymous Kixel Quest lookups. `fallback`, `gha-no-oidc`, and `local` are the
+only values.
+
 The CLI and Worker share `taskCacheTrusted`. When it trusts a new ref, deploy the Worker before releasing the CLI, which fails a run when an older Worker answers 403.
 
 Every completed lookup, up to 60 a minute per location of those without a credential, reports its repository, authentication flag, task names and hit durations in the background. The server uses the receipt hour in UTC and retains 31 days of hourly counts. A dropped event during an ingest outage is logged by the Worker. The producing runs' recorded wall seconds estimate time saved on hits on the remote task cache report, which defaults to authenticated lookups.
+
+The Worker also emits a structured `task_cache_lookup` Workers Log entry for
+each completed lookup. Filter on `event = task_cache_lookup` and group by
+`auth_kind`. Anonymous entries have `anonymous_caller` set to `gha-no-oidc`,
+`fallback`, `local`, `none`, or `other`. The first three identify missing-OIDC
+Actions runs, fallback hosts, and local public checkouts. Unknown or oversized
+headers are recorded as `other` without retaining their raw value.
 
 ## Development
 

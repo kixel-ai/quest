@@ -36,6 +36,20 @@ const DOWNLOAD_AGE = 15 * 60;
 /** The B2 user metadata a stored pass carries its `seconds` in, so a lookup answers without reading the pass. */
 const SECONDS = "x-amz-meta-seconds";
 
+const ANONYMOUS_CALLERS = ["gha-no-oidc", "fallback", "local"] as const;
+type AnonymousCaller = (typeof ANONYMOUS_CALLERS)[number] | "none" | "other";
+
+function anonymousCaller(value: string | undefined): AnonymousCaller {
+	if (value === undefined || value === "") return "none";
+	return (ANONYMOUS_CALLERS as readonly string[]).includes(value) ? (value as AnonymousCaller) : "other";
+}
+
+function authKind(who: Caller): "oidc" | "org" | "runner" | "anonymous" {
+	if (who.kind === "job") return "oidc";
+	if (who.kind === "reader") return "org";
+	return who.kind;
+}
+
 /** The read-only key of `visibility`'s bucket. A missing secret is a deploy error, which `secrets.required` catches. */
 function reader(env: Env, visibility: TaskVisibility): AwsClient {
 	return visibility === "public"
@@ -220,6 +234,7 @@ export async function lookup(
 	now: number,
 	ctx: Pick<ExecutionContext, "waitUntil">,
 	ip: string,
+	caller?: string,
 ): Promise<Response> {
 	const who = await identify(env, authorization);
 	if (who instanceof Response) return who;
@@ -246,7 +261,19 @@ export async function lookup(
 			units: asked.units.map(({ task }, i) => ({ task, seconds: results[i]?.seconds ?? null })),
 		});
 	};
-	return fetchPasses(env, bucket, asked, now, (results) => ctx.waitUntil(report(results)));
+	return fetchPasses(env, bucket, asked, now, (results) => {
+		const kind = authKind(who);
+		console.log({
+			event: "task_cache_lookup",
+			auth_kind: kind,
+			...(kind === "anonymous" ? { anonymous_caller: anonymousCaller(caller) } : {}),
+			allowed_org: allowedOwner(env, asked.repository) !== undefined,
+			lookups: results.length,
+			hits: results.filter((result) => result !== null).length,
+			misses: results.filter((result) => result === null).length,
+		});
+		ctx.waitUntil(report(results));
+	});
 }
 
 /** Records a pass from a protected GitHub job or the outer queue runner. */

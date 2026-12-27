@@ -70,6 +70,62 @@ run = 'echo "ran $QUEST_UNITS"'
 	expect(calls.map((c) => c.op)).toEqual(["lookup", "upload", "lookup", "download"]);
 });
 
+test.if(posix)("anonymous Kixel Quest lookups identify their bounded caller class", async () => {
+	const fixture = remoteFixture("public");
+	const run = (extra: NodeJS.ProcessEnv = {}, fetch = fixture.fetch) =>
+		runIn(fixture.dir, { all: true, cache: true }, { XDG_CACHE_HOME: tempDir(), ...extra }, fetch);
+
+	const local = await run({ GITHUB_ACTIONS: "false" });
+	expect(local.code, local.stderr).toBe(0);
+	expect(fixture.calls.at(-1)).toMatchObject({ op: "lookup", auth: null, caller: "local" });
+
+	const gha = await run({ GITHUB_ACTIONS: "true" });
+	expect(gha.code, gha.stderr).toBe(0);
+	expect(fixture.calls.at(-1)).toMatchObject({ op: "lookup", auth: null, caller: "gha-no-oidc" });
+
+	const primary = "http://127.0.0.1:8123";
+	const primaryCalls: Request[] = [];
+	const fallbackFetch = (async (input: string | URL, init?: RequestInit) => {
+		const request = new Request(input, init);
+		if (request.url === `${primary}/tasks/lookup`) {
+			primaryCalls.push(request);
+			return Response.json({ results: [null] });
+		}
+		return fixture.fetch(input, init);
+	}) as typeof globalThis.fetch;
+	const beforeFallback = fixture.calls.length;
+	const fallback = await run(
+		{ QUEST_TASK_CACHE_URL: primary, QUEST_TASK_CACHE_FALLBACK_URL: "https://kixel.quest" },
+		fallbackFetch,
+	);
+	expect(fallback.code, fallback.stderr).toBe(0);
+	expect(primaryCalls).toHaveLength(1);
+	expect(new Headers(primaryCalls[0]!.headers).get("X-Quest-Cache-Caller")).toBeNull();
+	expect(fixture.calls.slice(beforeFallback).at(-1)).toMatchObject({ op: "lookup", auth: null, caller: "fallback" });
+
+	const oidc = await run(fixture.producer);
+	expect(oidc.code, oidc.stderr).toBe(0);
+	const oidcLookup = fixture.calls.filter((call) => call.op === "lookup").at(-1);
+	expect(oidcLookup).toMatchObject({ op: "lookup", auth: expect.stringContaining("Bearer ") });
+	expect(oidcLookup).not.toHaveProperty("caller");
+
+	const org = await run(fixture.reader);
+	expect(org.code, org.stderr).toBe(0);
+	const orgLookup = fixture.calls.filter((call) => call.op === "lookup").at(-1);
+	expect(orgLookup).toMatchObject({ op: "lookup", auth: "Bearer org-read-token" });
+	expect(orgLookup).not.toHaveProperty("caller");
+
+	const nonKixelCalls: Request[] = [];
+	const nonKixelFetch = (async (input: string | URL, init?: RequestInit) => {
+		const request = new Request(input, init);
+		nonKixelCalls.push(request);
+		return Response.json({ results: [null] });
+	}) as typeof globalThis.fetch;
+	const nonKixel = await run({ QUEST_TASK_CACHE_URL: primary }, nonKixelFetch);
+	expect(nonKixel.code, nonKixel.stderr).toBe(0);
+	expect(new Headers(nonKixelCalls[0]!.headers).get("X-Quest-Cache-Caller")).toBeNull();
+});
+
 test.if(posix)(
 	"opt-in and visibility keep unconfigured checkouts on disk, route org tokens on public repos to tasks-public, and isolate private buckets",
 	async () => {

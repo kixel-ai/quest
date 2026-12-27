@@ -96,10 +96,14 @@ async function route(url: string, init?: RequestInit): Promise<Response> {
 	return response;
 }
 
-function post(url: string, body: unknown, credential?: string): Promise<Response> {
+function post(url: string, body: unknown, credential?: string, extra?: HeadersInit): Promise<Response> {
 	const text = JSON.stringify(body);
 	const headers = new Headers({ "Content-Type": "application/json", "Content-Length": String(text.length) });
 	if (credential !== undefined) headers.set("Authorization", `Bearer ${credential}`);
+	if (extra !== undefined)
+		new Headers(extra).forEach((value, name) => {
+			headers.set(name, value);
+		});
 	return route(url, { method: "POST", body: text, headers });
 }
 
@@ -1166,6 +1170,68 @@ test("a mixed lookup returns while its hit and miss event is still pending", asy
 			],
 		},
 	]);
+});
+
+test("task lookup logs a bounded caller class alongside verified authentication", async () => {
+	const logs: Record<string, unknown>[] = [];
+	vi.spyOn(console, "log").mockImplementation((entry) => logs.push(entry as Record<string, unknown>));
+	const lookup = `${SITE}/tasks/lookup`;
+	const caller = async (
+		value: string | undefined,
+		credential?: string,
+		body: typeof query & { visibility?: "public" | "private" } = query,
+	) => {
+		const headers = value === undefined ? undefined : { "X-Quest-Cache-Caller": value };
+		const response = await post(lookup, body, credential, headers);
+		expect(response.status).toBe(200);
+	};
+
+	await caller("gha-no-oidc");
+	await caller("fallback");
+	await caller("local");
+	await caller(undefined);
+	await caller("");
+	await caller("unexpected caller value");
+	await caller("x".repeat(2048));
+	await caller(undefined, "moq-reader");
+	await caller("local", "runner", { ...query, visibility: "public" });
+	await caller("local", await token());
+
+	expect(logs.map((entry) => entry.anonymous_caller)).toEqual([
+		"gha-no-oidc",
+		"fallback",
+		"local",
+		"none",
+		"none",
+		"other",
+		"other",
+		undefined,
+		undefined,
+		undefined,
+	]);
+	expect(logs.map((entry) => entry.auth_kind)).toEqual([
+		"anonymous",
+		"anonymous",
+		"anonymous",
+		"anonymous",
+		"anonymous",
+		"anonymous",
+		"anonymous",
+		"org",
+		"runner",
+		"oidc",
+	]);
+	for (const [index, entry] of logs.entries()) {
+		expect(entry).toMatchObject({ event: "task_cache_lookup", allowed_org: true, lookups: 1, hits: 0, misses: 1 });
+		expect(Object.keys(entry).sort()).toEqual(
+			(index < 7
+				? ["allowed_org", "anonymous_caller", "auth_kind", "event", "hits", "lookups", "misses"]
+				: ["allowed_org", "auth_kind", "event", "hits", "lookups", "misses"]
+			).sort(),
+		);
+	}
+	expect(JSON.stringify(logs)).not.toContain("unexpected caller value");
+	expect(JSON.stringify(logs)).not.toContain("x".repeat(2048));
 });
 
 test("lookups without a credential are capped by batch size, address, and events, unlike those with one", async () => {
