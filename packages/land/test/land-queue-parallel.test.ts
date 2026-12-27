@@ -109,7 +109,9 @@ describe("parallel own-queue bisection", () => {
 		context.queue.candidateBProtection!.checkedAt -= CANDIDATE_B_PROTECTION_TTL;
 		expect(await context.pass()).toEqual([]);
 		report(context.forge, "FAILURE", "FAIL gate\n");
-		expect(await context.pass()).toEqual(["bisecting 1,2,3,4", "building 1,2", "building 3,4"]);
+		const lines = await context.pass();
+		expect(lines[0]).toBe("bisecting 1,2,3,4");
+		expect(lines.slice(1).sort()).toEqual(["building 1,2", "building 3,4"]);
 		expect(queued(context.forge, candidateBBranch("main"))).not.toBeNull();
 	});
 
