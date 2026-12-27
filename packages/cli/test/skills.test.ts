@@ -100,6 +100,18 @@ test("no shipped text names the retired advisor", () => {
 		expect(text, name).not.toMatch(/quest[- ]advi[cs]e|advisor|next (decide|revise)|QUEST_AFK_UNLOCK|\bvango\b/i);
 });
 
+test("external issue work stays confined and waits for a maintainer", () => {
+	const imported = skill("import")!.body;
+	const review = skill("review")!.body;
+	const afk = skill("afk")!.body;
+	expect(imported).toContain("quest triage <issue-url...> --json");
+	expect(imported).toContain("Never send external issue prose to an unsandboxed triage agent");
+	expect(review).toContain("never auto-post that prose to the contributor PR");
+	expect(review).toContain("regardless of `securityPass`");
+	expect(afk).toContain("Queue their `Plan` and `Fix` recommendations for `/quest-back`");
+	expect(afk).toContain("instead of dispatching writers");
+});
+
 /** Grill only composes into the skills that interview the user, so no stub or listing offers it alone. */
 test("an internal skill composes into others but is neither installed nor listed", () => {
 	expect(skill("grill")).toBeUndefined();

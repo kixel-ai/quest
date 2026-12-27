@@ -30,6 +30,7 @@ import { registerSkill } from "./commands/skill";
 import { registerStart } from "./commands/start";
 import { registerTakeover } from "./commands/takeover";
 import { registerTest } from "./commands/test";
+import { registerTriage } from "./commands/triage";
 import { registerUnblocked } from "./commands/unblocked";
 import { registerUninstall } from "./commands/uninstall";
 import { registerUpgrade } from "./commands/upgrade";
@@ -45,6 +46,7 @@ const GROUPS: Record<string, ((cli: Cli) => void)[]> = {
 		registerUnblocked,
 		registerWaiting,
 		registerNext,
+		registerTriage,
 		registerStart,
 		registerMv,
 		registerRm,

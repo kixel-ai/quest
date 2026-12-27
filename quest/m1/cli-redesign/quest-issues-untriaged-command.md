@@ -4,7 +4,7 @@
 
 Provide a deterministic, read-only `quest issues` (`--json`) command that lists untriaged open GitHub issues without the `quest` label — excluding issues already covered by open PRs without misusing the `quest` label and separately surfacing unlabeled open issues already owned by base `quest/` `## Closes` entries — and switch `/quest-import` to call it so import loops stop rescanning PR-covered issues every run.
 
-Non-goals: mutating labels or closing issues from `quest issues`, applying the `quest` label to PR-only inline fixes, treating `Part of #N` references as full PR coverage, or replacing `quest triage`'s sandboxed execution (owned by [confined-import-triage-and-skills.md](/quest/m0/security/confined-import-triage-and-skills.md)).
+Non-goals: mutating labels or closing issues from `quest issues`, applying the `quest` label to PR-only inline fixes, or treating `Part of #N` references as full PR coverage.
 
 ## Plan
 
@@ -42,5 +42,4 @@ Implementation:
 
 ## Related
 
-- [Confine external-issue triage and harden review/import/afk skills](/quest/m0/security/confined-import-triage-and-skills.md) - `quest triage` can share this coverage filter
 - [kixel-ai/quest#2661](https://github.com/kixel-ai/quest/issues/2661) - automatically labels issues with `quest` when quest-planning PRs merge

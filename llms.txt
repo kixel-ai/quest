@@ -23,7 +23,7 @@ Quest has two parts, and most repositories need only the first:
 **Commands** (`quest <command> --help` has each one's flags):
 
 - Set up: `quest init`, `quest uninstall`, `quest setup`, `quest upgrade`
-- Read the tree: `quest check`, `quest unblocked`, `quest waiting`, `quest next`
+- Read the tree: `quest check`, `quest unblocked`, `quest waiting`, `quest next`, `quest triage`
 - Change the tree: `quest mv`, `quest rm`, `quest resolve` (the Git merge driver)
 - Work on a pull request: `quest start`, `quest pr hold`, `quest pr ready`, `quest pr release`, `quest takeover`, `quest pr status`, `quest wait`, `quest pr`
 - Review and land: `quest review`, `quest pr land`
@@ -33,7 +33,7 @@ Quest has two parts, and most repositories need only the first:
 - Optional telemetry: `quest records`, `quest query`
 - Run by agents, not by you: `quest hook`
 
-**JSON**: `quest schema <command>` prints the JSON Schema of what a command's `--json` prints: `quest schema unblocked`, `quest schema waiting`, `quest schema next`, `quest schema pr status`, `quest schema pr view`, `quest schema pr list`, `quest schema models`, `quest schema review`, `quest schema review accept`, `quest schema review range`, `quest schema test`. These always print JSON: `quest schema gate status`, `quest schema admit --probe`, `quest schema admit --rank`, `quest schema loop`. A failed `--json` command prints one JSON error object as the last line of stderr, which `quest schema error` describes.
+**JSON**: `quest schema <command>` prints the JSON Schema of what a command's `--json` prints: `quest schema unblocked`, `quest schema waiting`, `quest schema next`, `quest schema triage`, `quest schema pr status`, `quest schema pr view`, `quest schema pr list`, `quest schema models`, `quest schema review`, `quest schema review accept`, `quest schema review range`, `quest schema test`. These always print JSON: `quest schema gate status`, `quest schema admit --probe`, `quest schema admit --rank`, `quest schema loop`. A failed `--json` command prints one JSON error object as the last line of stderr, which `quest schema error` describes.
 
 **Pitfalls**:
 
@@ -53,6 +53,7 @@ Quest has two parts, and most repositories need only the first:
 - [The quest log](https://github.com/kixel-ai/quest/blob/main/docs/quest-log.md): layout, ranking, dates, waits, claims, checks, and moves
 - [Pull requests](https://github.com/kixel-ai/quest/blob/main/docs/pull-requests.md): waiting on, reading, owning, and landing pull requests
 - [Review](https://github.com/kixel-ai/quest/blob/main/docs/review.md): reviewers, rounds, the sandbox, and protected paths
+- [Issue triage](https://github.com/kixel-ai/quest/blob/main/docs/triage.md): confined recommendations for external GitHub issues
 - [Agents](https://github.com/kixel-ai/quest/blob/main/docs/agents.md): the skills, and what `quest setup` installs
 - [Routing](https://github.com/kixel-ai/quest/blob/main/docs/routing.md): which model writes and reviews each size
 - [Gate](https://github.com/kixel-ai/quest/blob/main/docs/gate.md): sharing a host's CPU and memory between agents
