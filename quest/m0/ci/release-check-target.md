@@ -60,4 +60,4 @@ Before enabling syncs, run promotion and back-sync through a real queue candidat
 
 ## Related
 
-- [Spike: evaluate Buildkite vs staying on GitHub Actions for multi-platform CI](/quest/m1/spike-buildkite-vs-gha.md) - evaluates off-the-shelf CI runner alternatives separately without blocking `main`/`stable` rollout
+- [Buildkite vs GitHub Actions spike](/docs/spikes/buildkite-vs-gha.md) - evaluated off-the-shelf Buildkite against staying on GitHub Actions (recommended staying on GHA)
