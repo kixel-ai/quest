@@ -189,6 +189,47 @@ describe("new quests on a quest branch", () => {
 	});
 });
 
+describe("Maintainer waits on quest-import branches", () => {
+	const DECISION =
+		"\n## Waiting\n\n- Maintainer: pick an approach?\n  - First (Recommended) - faster\n  - Second - simpler\n";
+	const PROSE = "\n## Waiting\n\n- Maintainer: decide later\n";
+	const ACTION = "\n## Waiting\n\n- Maintainer (action): publish release\n- Maintainer (PC): plug in capture card\n";
+	const OUTSIDE = "\n## Waiting\n\n- moq-dev/moq: upstream release lands\n";
+
+	test("refuses plain Maintainer decision and prose waits added on quest-import/*, allowing actions and outside waits", async () => {
+		const tree = repo("quest-import/issues");
+		tree.write("quest/m0/epic/decision.md", `# [S] Decision\n\n## Goal\n\nWork.\n${DECISION}`);
+		tree.write("quest/m0/epic/prose.md", `# [S] Prose\n\n## Goal\n\nWork.\n${PROSE}`);
+		tree.write("quest/m0/epic/action.md", `# [S] Action\n\n## Goal\n\nWork.\n${ACTION}`);
+		tree.write("quest/m0/epic/outside.md", `# [S] Outside\n\n## Goal\n\nWork.\n${OUTSIDE}`);
+		const out = await tree.run("check", "--base", "main");
+		expect(out.code).toBe(1);
+		expect(out.stderr).toContain("quest/m0/epic/decision.md:9: branch quest-import/issues adds a 'Maintainer:' item");
+		expect(out.stderr).toContain("quest/m0/epic/prose.md:9: branch quest-import/issues adds a 'Maintainer:' item");
+		expect(out.stderr).not.toContain("action.md");
+		expect(out.stderr).not.toContain("outside.md");
+		// Plain check without --base and quest-plan/* are unchanged.
+		expect((await tree.run("check")).code).toBe(0);
+		expect((await tree.run("check", "--base", "main", "--branch", "quest-plan/issues")).code).toBe(0);
+	});
+
+	test("ignores unchanged preexisting Maintainer waits on main, but refuses new ones added to existing quests", async () => {
+		const tree = Tree.committed();
+		tree.append("quest/m0/epic/one.md", DECISION);
+		commit(tree, "preexisting maintainer wait on main");
+		git(tree, "switch", "--quiet", "-c", "quest-import/fold");
+		tree.append("quest/m0/epic/one.md", "\n## Related\n\n- [Two](/quest/m0/epic/two.md) - context\n");
+		const unchanged = await tree.run("check", "--base", "main");
+		expect(unchanged).toEqual({ code: 0, stdout: "quest: 5 documents ok\n", stderr: "" });
+		tree.append("quest/m0/epic/two.md", PROSE);
+		const added = await tree.run("check", "--base", "main");
+		expect(added.code).toBe(1);
+		expect(added.stderr).toContain("quest/m0/epic/two.md:");
+		expect(added.stderr).toContain("adds a 'Maintainer:' item");
+		expect(added.stderr).not.toContain("quest/m0/epic/one.md");
+	});
+});
+
 test("--branch overrides the current branch", async () => {
 	const tree = repo("local-name");
 	expect((await tree.run("check", "--base", "main")).code).toBe(0);
@@ -907,6 +948,32 @@ describe("quest pr land's landing check", () => {
 		commit(tree, "purge");
 		const findings = await inspect(tree, "fix/purge");
 		expect(findings).toEqual([{ path: "quest", line: null, message: expect.stringContaining("no quest documents") }]);
+	});
+
+	test("refuses plain Maintainer waits introduced on quest-import/* while keeping preexisting and action waits", async () => {
+		const decision =
+			"\n## Waiting\n\n- Maintainer: pick an approach?\n  - First (Recommended) - faster\n  - Second - simpler\n";
+		const tree = Tree.committed().append("quest/m0/epic/one.md", decision);
+		commit(tree, "preexisting wait on main");
+		git(tree, "switch", "--quiet", "-c", "quest-import/triage");
+		tree.write(
+			"quest/m0/epic/action.md",
+			"# [S] Action\n\n## Goal\n\nWork.\n\n## Waiting\n\n- Maintainer (action): publish release\n",
+		);
+		commit(tree, "action wait only");
+		expect(await inspect(tree, "quest-import/triage")).toEqual([]);
+		tree.write("quest/m0/epic/unsettled.md", `# [S] Unsettled\n\n## Goal\n\nWork.\n${decision}`);
+		commit(tree, "unsettled decision wait");
+		expect(await inspect(tree, "quest-import/triage")).toEqual([
+			{
+				path: "quest/m0/epic/unsettled.md",
+				line: 9,
+				message: expect.stringContaining("branch quest-import/triage adds a 'Maintainer:' item in '## Waiting'"),
+			},
+		]);
+		// Allowed on quest-plan/* branches.
+		git(tree, "switch", "--quiet", "-c", "quest-plan/triage");
+		expect(await inspect(tree, "quest-plan/triage")).toEqual([]);
 	});
 
 	test("a base without quests does not use them", async () => {

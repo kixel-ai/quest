@@ -94,8 +94,10 @@ the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
   - a `quest-plan/*` or `quest-import/*` branch that only adds quests, each
     sized one either named by its path in a `Maintainer:`, `Triage:`, or (when
     the base sets `[repo] decisions = "orchestrator"`) `Orchestrator:` entry of
-    the PR's `## Decisions`, or carrying a `Maintainer:` decision in its own
-    `## Waiting`, and whose `## Decisions` has no `Agent:` or `AFK:` entry (or
+    the PR's `## Decisions`, or (on `quest-plan/*` only) carrying a
+    `Maintainer:` decision in its own `## Waiting`, with no plain `Maintainer:`
+    wait on `quest-import/*` (where `quest check` refuses them), and whose
+    `## Decisions` has no `Agent:` or `AFK:` entry (or
     `Orchestrator:` entry on a maintainer-decides base unless it cites a
     flagged `## Review` `path:line` when the review attests `asks none`);
   - a `quest-park/*` branch that changes one quest, only to add `## Waiting` or

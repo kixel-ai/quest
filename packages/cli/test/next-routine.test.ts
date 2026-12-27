@@ -28,6 +28,37 @@ const GATED = quest(`\n## Waiting\n\n${DECISION}\n`);
 test.each<[string, Partial<RoutinePull>, string | null, Routine | null]>([
 	["an ungated quest nobody picked", {}, quest(), null],
 	["a quest waiting on the maintainer's decision", {}, GATED, "plan"],
+	["an imported quest waiting on the maintainer's decision", { branch: "quest-import/x" }, GATED, null],
+	[
+		"an imported quest waiting on the maintainer's decision even when triaged",
+		{ branch: "quest-import/x", body: PICKED.replace("Maintainer", "**Triage**") },
+		GATED,
+		null,
+	],
+	[
+		"an imported quest with plain Maintainer prose even when triaged",
+		{ branch: "quest-import/x", body: PICKED.replace("Maintainer", "**Triage**") },
+		quest("\n## Waiting\n\n- Maintainer: decide later\n"),
+		null,
+	],
+	[
+		"an imported unsized epic waiting on the maintainer's decision",
+		{ branch: "quest-import/x", changes: added("epic/README") },
+		quest(`\n## Waiting\n\n${DECISION}\n`, "Epic"),
+		null,
+	],
+	[
+		"an imported quest with a human-only action wait when triaged",
+		{ branch: "quest-import/x", body: PICKED.replace("Maintainer", "**Triage**") },
+		quest("\n## Waiting\n\n- Maintainer (action): publish release\n"),
+		"plan",
+	],
+	[
+		"an imported quest with a PC action wait when triaged",
+		{ branch: "quest-import/x", body: PICKED.replace("Maintainer", "**Triage**") },
+		quest("\n## Waiting\n\n- Maintainer (PC): test on hardware\n"),
+		"plan",
+	],
 	["a quest waiting on someone else", {}, quest("\n## Waiting\n\n- moq-dev/moq: a release\n"), null],
 	["a picked quest", { body: PICKED }, quest(), "plan"],
 	["a triaged quest", { branch: "quest-import/x", body: PICKED.replace("Maintainer", "**Triage**") }, quest(), "plan"],

@@ -331,7 +331,10 @@ It also checks the PR's own quest, whose findings always fail. When the branch i
 `quest/<path>/README`) and that quest exists at the merge base, the diff must
 delete or edit it. A branch under `quest/` also may not add a quest document
 (committed, staged, or untracked): file new work as a GitHub issue, and plan
-quests on `quest-plan/*` or `quest-import/*`. Moving a quest is no addition:
+quests on `quest-plan/*` or `quest-import/*`. A `quest-import/*` branch may not
+introduce plain `Maintainer:` items in `## Waiting` (decisions or prose); settle
+design choices during triage before writing the quest, and reserve
+`Maintainer (action):` and `Maintainer (PC):` for genuine human-only steps. Moving a quest is no addition:
 each added quest pairs with a deleted one Git detects it renamed, as `quest mv`
 to a new name does, or else with a deleted one of the same file name (a README
 by its directory's name), whatever its content, as `quest mv` or rolling a

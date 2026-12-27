@@ -15,6 +15,7 @@ import type { Checkout } from "@kixel-ai/quest-core/init";
 import { issueOwners, issueReferences } from "@kixel-ai/quest-core/issues";
 import { commitReader, type ReadFile } from "@kixel-ai/quest-core/manifest";
 import { check, type Finding, formatFinding } from "@kixel-ai/quest-core/rules";
+import { isPhysicalWait, onMaintainer, waits } from "@kixel-ai/quest-core/waiting";
 import { manifestProblems, workingTree } from "../ci/manifest";
 import { checkout as installed } from "../quest/setup";
 import {
@@ -28,6 +29,43 @@ import {
 } from "../quest/tree";
 import { GitInterrupted, git } from "../sys/git";
 import { conflicted } from "./conflicted";
+
+/** Branches opened by `/quest-import`, which settle decisions before writing quests. */
+const IMPORT_BRANCH = /^quest-import\//;
+
+/** Non-physical `Maintainer:` waits in `docs`, refused when introduced on a `quest-import/*` branch. */
+function importMaintainerWaits(sources: Source[], docs: Doc[], branch: string): Keyed[] {
+	const findings: Finding[] = [];
+	for (const doc of docs) {
+		for (const wait of waits(doc)) {
+			if (!onMaintainer(wait) || isPhysicalWait(wait)) continue;
+			findings.push({
+				path: doc.path,
+				line: wait.line,
+				message:
+					`branch ${branch} adds a 'Maintainer:' item in '## Waiting'; settle decisions before writing the quest ` +
+					"on quest-import/* (use 'Maintainer (action):' or 'Maintainer (PC):' only for human-only steps)",
+			});
+		}
+	}
+	return keyed(sources, docs, findings);
+}
+
+/** Non-physical `Maintainer:` waits at `commit`, keyed as `checkTree` and `landingCheck` diff them. */
+function committedImportWaits(dir: string, commit: string, branch: string): Keyed[] {
+	const tree = committedSources(dir, commit, null, "skip");
+	const docs = tree.sources.map(parseCommitted);
+	return importMaintainerWaits(tree.sources, docs, branch);
+}
+
+/** Non-physical `Maintainer:` waits a `quest-import/*` working tree introduces since `fork`. */
+function introducedImportWaits(root: string, sources: Source[], docs: Doc[], fork: string, branch: string): Finding[] {
+	if (!IMPORT_BRANCH.test(branch)) return [];
+	const headWaits = importMaintainerWaits(sources, docs, branch);
+	if (headWaits.length === 0) return [];
+	const beforeWaits = readable(() => committedImportWaits(root, fork, branch));
+	return split(headWaits, [beforeWaits]).introduced.map(({ finding }) => finding);
+}
 
 /**
  * Findings when `branch` (default: the current branch) is a quest's branch and
@@ -276,7 +314,18 @@ export function landingCheck(root: string, check: TreeChecker = treeCheck): Land
 				tree,
 				refs.map((ref) => readable(() => (ref === base ? checked(dir, base) : check(dir, ref)))),
 			);
-			return [...introduced.map(({ finding }) => finding), ...accurate].map(tidied);
+			const importWaits =
+				headed && IMPORT_BRANCH.test(head.branch)
+					? (() => {
+							const headWaits = committedImportWaits(dir, tip, head.branch);
+							if (headWaits.length === 0) return [];
+							const baselines = [...new Set([fork, base])].map((ref) =>
+								readable(() => committedImportWaits(dir, ref, head.branch)),
+							);
+							return split(headWaits, baselines).introduced.map(({ finding }) => finding);
+						})()
+					: [];
+			return [...introduced.map(({ finding }) => finding), ...importWaits, ...accurate].map(tidied);
 		} finally {
 			if (!borrowed) rmSync(dir, { recursive: true, force: true });
 		}
@@ -498,7 +547,11 @@ export function checkTree(
 	const text = ({ text }: Line) => text;
 	if (base === undefined) return { introduced: [...quests, ...problems].map(text), existing: [] };
 	const fork = forkPoint(root, base, "HEAD");
-	const accurate = landed(root, base, { branch }).map(formatFinding);
+	const name = branch ?? currentBranch(root);
+	const accurate = [
+		...landed(root, base, { branch: name }),
+		...introducedImportWaits(root, tree.sources, tree.docs, fork, name),
+	].map(formatFinding);
 	// The working tree's check already noted any submodule it skips.
 	const before = quests.length ? readable(() => questCheck(root, fork, () => {}, undefined, "follow")) : [];
 	const old = split(quests, [before]);

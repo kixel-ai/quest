@@ -6,7 +6,7 @@ import type { FileChange, PullRequest } from "@kixel-ai/quest-core/forge";
 import { isParkedLine, parkedAt, parkedBranch } from "@kixel-ai/quest-core/parked";
 import { decisions } from "@kixel-ai/quest-core/pr-body";
 import { PLANNING } from "@kixel-ai/quest-core/pr-policy";
-import { onMaintainer, waits } from "@kixel-ai/quest-core/waiting";
+import { isPhysicalWait, onMaintainer, waits } from "@kixel-ai/quest-core/waiting";
 import {
 	type GitHubReader,
 	type ObjectValue,
@@ -68,10 +68,11 @@ export async function routine(
 	if (paths.length === 0 || !quests) return null;
 	if (PLANNING.test(pull.branch)) {
 		if (paths.some((path) => pull.changes[path] !== "added")) return null;
+		const imported = pull.branch.startsWith("quest-import/");
 		const texts = await source.texts("head", paths);
 		const settled = paths.every((path) => {
 			const text = texts.get(path);
-			return text != null && settledQuest(local(path), text, pull.body, orchestratorDecisions);
+			return text != null && settledQuest(local(path), text, pull.body, orchestratorDecisions, imported);
 		});
 		return settled ? "plan" : null;
 	}
@@ -118,12 +119,22 @@ export async function readRoutine(
 	);
 }
 
-/** Whether the quest a plan adds at `path` was picked in the PR's `body`, or waits on the maintainer's decision. */
-function settledQuest(path: string, text: string, body: string, orchestratorDecisions = false): boolean {
+/**
+ * Whether the quest a plan adds at `path` was picked in the PR's `body`, or (on `quest-plan/*` only) waits on the
+ * maintainer's decision. `quest-import/*` forbids non-physical `Maintainer:` waits altogether.
+ */
+function settledQuest(
+	path: string,
+	text: string,
+	body: string,
+	orchestratorDecisions = false,
+	imported = false,
+): boolean {
 	const doc = parse(path, text);
+	if (imported && waits(doc).some((wait) => onMaintainer(wait) && !isPhysicalWait(wait))) return false;
 	// An unsized epic only groups quests, so nothing starts from it.
 	if (size(doc) === null) return path.endsWith("/README.md");
-	if (waits(doc).some((wait) => onMaintainer(wait) && wait.kind === "decision")) return true;
+	if (!imported && waits(doc).some((wait) => onMaintainer(wait) && wait.kind === "decision")) return true;
 	// By its path, since a pick of another quest settles nothing here.
 	const escaped = path.replace(/(?:\/README)?\.md$/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 	const named = new RegExp(`(?<![\\w.-])${escaped}(?:/README)?(?:\\.md)?(?![\\w/-]|\\.\\w)`);
