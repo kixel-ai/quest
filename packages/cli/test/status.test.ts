@@ -50,7 +50,7 @@ test("reports checks by requiredness, each reviewer's latest review against the 
 	);
 	const status = await pullRequestStatus(pr, fixture.deps);
 	expect(fixture.queries).toHaveLength(1);
-	expect(fixture.holdQueries).toHaveLength(1);
+	expect(fixture.holdQueries).toHaveLength(0);
 	expect(fixture.queries[0]).toMatchObject({ number: 1, moreChecks: true, moreReviews: true, moreThreads: true });
 	expect(statusLines(status)).toEqual([
 		`url ${URL_}`,

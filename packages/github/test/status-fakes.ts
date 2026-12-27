@@ -33,7 +33,17 @@ export function pull(
 ) {
 	const { head = A, checks, reviews, threads, reactions = [], ...rest } = fields;
 	// The status query reads the exits and the comments of the timeline apart.
-	const { nodes: events } = (rest.timelineItems ?? { nodes: [] }) as { nodes: Node[] };
+	const { timelineItems: suppliedTimeline, ...extra } = rest;
+	const timeline = {
+		pageInfo: { hasPreviousPage: false, startCursor: null },
+		nodes: [],
+		...(suppliedTimeline as Node | undefined),
+	} as Node & { nodes: Node[] };
+	const { nodes: events } = timeline;
+	const holdTimeline = {
+		pageInfo: timeline.pageInfo,
+		nodes: events.filter((event) => event.__typename === "LabeledEvent"),
+	};
 	const comment = (event: Node) => event.__typename === "IssueComment";
 	return {
 		data: {
@@ -64,7 +74,7 @@ export function pull(
 					reviewDecision: "REVIEW_REQUIRED",
 					autoMergeRequest: null,
 					mergeQueueEntry: null,
-					timelineItems: { nodes: [] },
+					timelineItems: holdTimeline,
 					exits: { nodes: events.filter((event) => !comment(event)) },
 					landingComments: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: events.filter(comment) },
 					reactions: { nodes: reactions },
@@ -82,7 +92,7 @@ export function pull(
 					},
 					...(reviews ? { reviews } : {}),
 					...(threads ? { reviewThreads: threads } : {}),
-					...rest,
+					...extra,
 				},
 			},
 		},
@@ -178,6 +188,22 @@ export function setup(
 	const activityRequests: string[] = [];
 	const permissionRequests: string[] = [];
 	const commentRequests: string[] = [];
+	type Body = ReturnType<typeof pull> | { errors: unknown[] };
+	const withHoldFields = (body: Body): Body => {
+		if ("errors" in body) return body;
+		const current = body.data.repository.pullRequest;
+		if (current === null || typeof current !== "object" || Array.isArray(current)) return body;
+		const fields = options.holdFields ?? {};
+		const timelineItems =
+			fields.timelineItems === undefined
+				? current.timelineItems
+				: { ...(current.timelineItems as Node), ...(fields.timelineItems as Node) };
+		const pullRequest = { ...current, ...fields, timelineItems };
+		return {
+			...body,
+			data: { ...body.data, repository: { ...body.data.repository, pullRequest } },
+		} as ReturnType<typeof pull>;
+	};
 	const deps: GitHubReadDependencies = {
 		readToken: "test-token",
 		quota: "wait",
@@ -263,8 +289,10 @@ export function setup(
 			if (request.query.includes("query PullStates(")) {
 				queries.push(request.variables);
 				texts.push(request.query);
-				const body = bodies.shift() as typeof last;
+				const original = bodies.shift() as Body | undefined;
+				const body = original === undefined ? undefined : withHoldFields(original);
 				if (body === undefined) throw new Error("unexpected request");
+				if ("errors" in body) return Response.json(body);
 				last = body;
 				return Response.json({ data: { repository: { p1: body.data.repository.pullRequest } } });
 			}
@@ -374,9 +402,10 @@ export function setup(
 			}
 			queries.push(request.variables);
 			texts.push(request.query);
-			const body = bodies.shift();
-			if (body === undefined) throw new Error("unexpected request");
-			last = body as ReturnType<typeof pull>;
+			const original = bodies.shift() as Body | undefined;
+			if (original === undefined) throw new Error("unexpected request");
+			const body = withHoldFields(original);
+			if ("data" in body) last = body;
 			return Response.json(body);
 		},
 	};

@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import type { HoldEnds } from "@kixel-ai/quest-core/hold";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
-import { A, B, page, pr, pull, RISK_ID, reviewStatus, setup, URL_ } from "@kixel-ai/quest-github/test/status-fakes";
+import { A, page, pr, pull, RISK_ID, reviewStatus, setup, URL_ } from "@kixel-ai/quest-github/test/status-fakes";
 import { statusLines } from "../src/pr/status";
 import { pullRequestStatus } from "./status-fixture";
 
@@ -140,13 +140,6 @@ test("reports draft starter ownership as last activity, and does not invent its 
 	}
 });
 
-test("refuses a head moved between the paged state and ownership read", async () => {
-	const fixture = setup([pull({ checks: null, reviews: page([]), threads: page([]) })], {
-		holdFields: { headRefOid: B },
-	});
-	await expect(pullRequestStatus(pr, fixture.deps)).rejects.toThrow("head changed while reading its holds");
-});
-
 describe("batched statuses", () => {
 	/** The GraphQL operations `deps` sends, by name, `STATUS` for the unnamed state query, or `unnamed`. */
 	const counting = (deps: ReturnType<typeof setup>["deps"]) => {
@@ -230,21 +223,12 @@ describe("batched statuses", () => {
 			const batched = fixture();
 			const sent = counting(batched.deps);
 			expect(await pullRequestStatuses([pr], batched.deps)).toEqual([expected]);
-			expect(each).toContain("HoldOwnership");
+			expect(each).not.toContain("HoldOwnership");
 			expect(each).toContain("ReviewStatuses");
 			expect(sent.filter((operation) => operation === "HoldOwnership" || operation === "ReviewStatuses")).toEqual([]);
 			expect(sent.filter((operation) => operation === "STATUS")).toEqual([]);
 			expect(sent).toContain("PullStates");
-			expect(sent).toContain("HoldOwnerships");
+			expect(sent).not.toContain("HoldOwnerships");
 			expect(sent).toContain("ReviewStatusPages");
 		});
-
-	test("rereads holds the head has moved past, refusing as a status of its own does", async () => {
-		const fixture = setup([pull({ checks: null, reviews: page([]), threads: page([]) })], {
-			holdFields: { headRefOid: B },
-		});
-		const sent = counting(fixture.deps);
-		await expect(pullRequestStatuses([pr], fixture.deps)).rejects.toThrow("head changed while reading its holds");
-		expect(sent).toContain("HoldOwnership");
-	});
 });

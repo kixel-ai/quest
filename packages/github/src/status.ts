@@ -23,6 +23,7 @@ import {
 	currentChecks,
 	type GitHubReadDependencies,
 	GitHubReader,
+	LABEL_EVENTS,
 	type ObjectValue,
 	object,
 	repositoryPath,
@@ -31,7 +32,7 @@ import {
 	unanswered,
 	workflowKey,
 } from "./client";
-import { abandoned, ago, readHoldStatus, readSnapshots, type Snapshot } from "./hold";
+import { abandoned, ago, readHoldFromNode } from "./hold";
 import { IDLE_COMMIT, IDLE_WORK, idleSince, workedSince } from "./idle";
 import { EJECTED, LAND_CHECK } from "./land";
 import { isBot, login } from "./online-review";
@@ -45,6 +46,8 @@ import {
 } from "./review-trust";
 import { type Author, authorAccess, canPush, readSignals, requiredApps, requiredPosters } from "./signals";
 import { readBack } from "./timeline";
+
+type HoldReport = Awaited<ReturnType<typeof readHoldFromNode>>;
 
 /** The newest comments up to the cursor `before` places, among them `quest-land`'s ejections. */
 const landingComments = (
@@ -68,17 +71,20 @@ const LANDING_TIMELINE = `exits: timelineItems(last: 100, itemTypes: [REMOVED_FR
 /**
  * A PR's state, `number` a variable or a literal. Paged, each connection reads from its own cursor, and one already
  * read in full is skipped; otherwise each reads its first page. Multi-PR unpaged batches ask for 10 reviews and
- * threads per PR; single-PR reads and paged follow-ups ask for 40 (87 connection requests, still 1 GraphQL point).
+ * threads per PR; single-PR reads and paged follow-ups ask for 40 (90 connection requests, still 1 GraphQL point).
  */
 function stateOf(number: string, paged: boolean, batched = false): string {
 	const page = (cursor: string, more: string) => (paged ? `, after: $${cursor}) @include(if: $${more})` : ")");
 	const limit = !paged && batched ? 10 : 40;
 	return `{
-	url body author { __typename login } authorAssociation baseRefName state isDraft headRefOid headRefName mergeable mergeStateStatus reviewDecision
+	number url body author { __typename login } authorAssociation baseRefName state isDraft headRefOid headRefName mergeable mergeStateStatus reviewDecision
 	baseRepository { id databaseId nameWithOwner }
 	headRepository { id nameWithOwner }
 	autoMergeRequest { enabledAt mergeMethod commitBody enabledBy { login } }
 	mergeQueueEntry { state position enqueuedAt }
+	labels(first: 100) { nodes { name } }
+	${LABEL_EVENTS}
+	claim: commits(first: 1) { nodes { commit { oid } } }
 	${LANDING_TIMELINE}
 	${IDLE_WORK}
 	reactions(last: 100) { nodes { ...reaction } }
@@ -119,7 +125,7 @@ const STATUS = `query($owner: String!, $repo: String!, $number: Int!,
 }
 ${REACTION}`;
 
-/** PR states per query: multi-PR batches ask for 10 reviews of reactions and 10 review threads (single-PR reads and follow-up pages ask for 40). */
+/** PR states per query: ten PRs with hold fields stay within the existing three-point batch budget. */
 const STATE_CHUNK = 10;
 
 /** Map work concurrently while retaining input order and failing the whole batch on one error. */
@@ -158,17 +164,17 @@ interface Known {
 	base?: BaseNeeds;
 	/** Base requirements read for earlier PRs, by repository and base branch, which this read adds to. */
 	required?: Map<string, Promise<GatedNeeds>>;
-	/** The PR's hold snapshot, read again when the head has moved since. */
-	snapshot?: Snapshot;
-	/** The PR's {@link reviewStatuses}, read with `snapshot` and again along with it. */
+	/** Hold ownership extracted from the same PR node as {@link state}. */
+	hold?: HoldReport;
+	/** The PR's {@link reviewStatuses}, read with its state. */
 	reviews?: ReviewStatus[];
 	/** The PR's signals and the head they were read on, read again when the head has moved since. */
 	signals?: { head: string; signals: Signal[] };
-	/** Whether `snapshot`'s hold is {@link abandoned}. */
+	/** Whether the PR's hold is {@link abandoned}. */
 	abandoned?: boolean;
 }
 
-/** Read the paged PR state, then the state commands’ ownership snapshot, reusing what `known` holds. */
+/** Read the paged PR state and its hold ownership, reusing what `known` holds. */
 export async function pullRequestStatus(
 	pr: PullRequest,
 	deps: GitHubReadDependencies,
@@ -239,11 +245,7 @@ export async function pullRequestStatus(
 		throw new Error(
 			`the PR's base is ${baseRef}, not the ${base.branch} whose requirements were read; read them again`,
 		);
-	// What was read before the head moved describes another head.
-	const fresh = known.snapshot !== undefined && known.snapshot.head === first!.headRefOid;
-	const ownership = await readHoldStatus(pr, deps, fresh ? known.snapshot : undefined);
-	if (ownership.head !== first!.headRefOid)
-		throw new ChangedWhileReading("the PR head changed while reading its holds; rerun quest pr status");
+	const ownership = known.hold ?? (await readHoldFromNode(github, pr, first!));
 	const head = string(first!.headRefOid);
 	const { checks: current } = await currentChecks(github, pr, head, contexts);
 	// Only an open PR can still merge, and a closed one's base may be gone.
@@ -269,7 +271,7 @@ export async function pullRequestStatus(
 		merged: first!.state === "MERGED",
 		allowGenerated: status.author?.access === "write",
 	};
-	const reviews = fresh && known.reviews !== undefined ? known.reviews : await reviewStatuses(github, pull);
+	const reviews = known.reviews ?? (await reviewStatuses(github, pull));
 	const { counted, skipped, unread } = await countedReview(github, pull, head, reviews, reading);
 	const where = `${pr.owner}/${pr.repo}#${pr.number}`;
 	if (skipped.length > 0) deps.warn(`${where}: a quest review status does not count: ${skipped.join("; ")}`);
@@ -299,7 +301,7 @@ export async function pullRequestStatus(
 	}
 	if (status.autoMerge !== null) status.autoMerge.head = await reportedHead(github, first!, deps.warn);
 	const signaled =
-		known.signals?.head === first!.headRefOid
+		known.signals !== undefined && known.signals.head === first!.headRefOid
 			? known.signals
 			: (await readSignals(github, pr, [pr.number], undefined, { unreadable: "contributor" })).get(pr.number)!;
 	if (signaled.head !== first!.headRefOid)
@@ -315,7 +317,7 @@ export async function pullRequestStatus(
 	}
 	if (status.state === "open") {
 		const [ended] =
-			fresh && known.abandoned !== undefined ? [known.abandoned] : await abandoned([ownership.held], deps.holdEnds);
+			known.abandoned === undefined ? await abandoned([ownership.held], deps.holdEnds) : [known.abandoned];
 		const stopped = status.landingStopped;
 		if (stopped !== null) {
 			const at = Date.parse(stopped.at);
@@ -342,8 +344,9 @@ export async function pullRequestStatus(
 }
 
 /**
- * Each of `pulls`' status, in order: their states' first pages, hold snapshots, newest review status pages, and signals
- * are read in queries per repository, and each base's requirements and author's access once, so many PRs cost far fewer queries than a status each.
+ * Each of `pulls`' status, in order: their states' first pages, hold ownership from those nodes, newest review status
+ * pages, and signals are read in queries per repository, and each base's requirements and author's access once, so many
+ * PRs cost far fewer queries than a status each.
  */
 export async function pullRequestStatuses(pulls: PullRequest[], deps: GitHubReadDependencies): Promise<Status[]> {
 	const github = new GitHubReader(deps);
@@ -353,9 +356,11 @@ export async function pullRequestStatuses(pulls: PullRequest[], deps: GitHubRead
 		fragments: REACTION,
 		chunk: STATE_CHUNK,
 	});
-	const snapshots = await readSnapshots(github, pulls);
+	const ownership: HoldReport[] = await boundedMap(pulls, 8, (pull, index) =>
+		readHoldFromNode(github, pull, states[index]!),
+	);
 	const ended = await abandoned(
-		snapshots.map(({ state, held }) => (state === "OPEN" ? held : null)),
+		ownership.map(({ held }, index) => (states[index]!.state === "OPEN" ? held : null)),
 		deps.holdEnds,
 	);
 	const reviews = await reviewStatusesOf(github, pulls);
@@ -374,9 +379,9 @@ export async function pullRequestStatuses(pulls: PullRequest[], deps: GitHubRead
 	const statuses = await boundedMap(pulls, 8, async (pull, index) => {
 		const known: Known = {
 			state: states[index]!,
+			hold: ownership[index]!,
 			access,
 			required,
-			snapshot: snapshots[index]!,
 			abandoned: ended[index]!,
 			reviews: reviews[index]!,
 			signals: signals.get(`${pull.owner}/${pull.repo}`.toLowerCase())!.get(pull.number)!,

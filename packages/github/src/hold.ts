@@ -14,8 +14,7 @@ import { handedBack } from "@kixel-ai/quest-core/pr-body";
 import { eachPull } from "./batch";
 import {
 	array,
-	type GitHubReadDependencies,
-	GitHubReader,
+	type GitHubReader,
 	LABEL_EVENTS,
 	labelEventsPage,
 	type ObjectValue,
@@ -150,6 +149,50 @@ export async function readSnapshots(github: GitHubReader, pulls: PullRequest[]):
 	return rows.map(snapshotOf);
 }
 
+/** Read hold ownership directly from a PR node selected with {@link HOLD_FIELDS}. */
+export async function readHoldFromNode(github: GitHubReader, pr: PullRequest, row: ObjectValue): Promise<HoldReport> {
+	await readHoldEvents(github, pr, row);
+	const labels = array(object(row.labels).nodes).map((label) => string(label.name));
+	const events = labelEvents(row);
+	const state = string(row.state);
+	const holds =
+		state !== "OPEN"
+			? []
+			: labels.filter(isHoldLabel).map((label): HoldFact => {
+					const event = latestHold(events, label);
+					return {
+						label,
+						token: event?.id ?? null,
+						takenAt: event ? new Date(event.time).toISOString() : null,
+						age: event ? ago(github.deps.now(), event.time) : null,
+						eventUrl: null,
+					};
+				});
+	if (state === "OPEN" && holds.some((hold) => hold.token !== null)) {
+		// REST publishes event URLs and the same node IDs the ownership tokens use.
+		for (const event of await github.all(`${repositoryPath(pr)}/issues/${pr.number}/events?per_page=100`)) {
+			const hold = holds.find((candidate) => candidate.token === event.node_id);
+			if (hold && event.event === "labeled" && object(event.label).name === hold.label)
+				hold.eventUrl = string(event.url);
+		}
+	}
+	const starter =
+		state === "OPEN" && row.isDraft === true && !handedBack(typeof row.body === "string" ? row.body : "")
+			? {
+					lastActive: string(row.updatedAt),
+					age: ago(github.deps.now(), Date.parse(string(row.updatedAt))),
+					url: string(row.url),
+				}
+			: null;
+	return {
+		head: string(row.headRefOid),
+		awaitingPick: labels.includes(AWAITING_PICK_LABEL),
+		holds,
+		starter,
+		held: heldPull(row),
+	};
+}
+
 /**
  * Read `row`'s label events, selected with {@link HOLD_FIELDS}, back to the one that added each hold label it carries,
  * so later labels never hide a hold's taking.
@@ -219,50 +262,6 @@ export async function abandoned(holds: (HeldPull | null)[], ends: HoldEnds | und
 	if (ends === undefined || held.length === 0) return holds.map(() => false);
 	const found = await ends(held);
 	return holds.map((hold) => hold !== null && "ended" in found[held.indexOf(hold)]!);
-}
-
-/** Read `pr`'s holds without changing its labels, from `snapshot` when the caller already read it. */
-export async function readHoldStatus(
-	pr: PullRequest,
-	deps: GitHubReadDependencies,
-	snapshot?: Snapshot,
-): Promise<HoldReport> {
-	const github = new GitHubReader(deps);
-	snapshot ??= await readSnapshot(github, pr);
-	const holds =
-		snapshot.state !== "OPEN"
-			? []
-			: snapshot.labels.map((label): HoldFact => {
-					const event = latestHold(snapshot.events, label);
-					return {
-						label,
-						token: event?.id ?? null,
-						takenAt: event ? new Date(event.time).toISOString() : null,
-						age: event ? ago(deps.now(), event.time) : null,
-						eventUrl: null,
-					};
-				});
-	if (holds.some((hold) => hold.token !== null)) {
-		// REST publishes event URLs and the same node IDs the ownership tokens use.
-		for (const event of await github.all(`${repositoryPath(pr)}/issues/${pr.number}/events?per_page=100`)) {
-			const hold = holds.find((hold) => hold.token === event.node_id);
-			if (hold && event.event === "labeled" && object(event.label).name === hold.label)
-				hold.eventUrl = string(event.url);
-		}
-	}
-	return {
-		head: snapshot.head,
-		awaitingPick: snapshot.awaitingPick,
-		holds,
-		starter: starterHeld(snapshot)
-			? {
-					lastActive: snapshot.updatedAt,
-					age: ago(deps.now(), Date.parse(snapshot.updatedAt)),
-					url: snapshot.url,
-				}
-			: null,
-		held: snapshot.held,
-	};
 }
 
 /** Whether a PR is an open draft its starter still holds: one not handed back with `## Waiting`. */

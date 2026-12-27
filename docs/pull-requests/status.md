@@ -81,7 +81,7 @@ requirement names one, its app, as GitHub and `quest land` do, and leaves out
 same facts as one array with an object per PR, whose fields `quest schema pr status` prints. `reviewUnread` says why the clone could not check
 the head's merges of the base, when that leaves the review `unknown`; `idleReason` is null and `locked` (a review
 checkpoint waits for the user) absent once closed; and `duplicates` is always empty, since quest v0.32.1 and older
-require it. Ownership uses the state commands' shared reader without changing labels, and event links match the opaque acquisition token against GitHub's event listing. Long lists are paged; reactions are the newest 100 per PR or review,
+require it. Ownership is read with each PR's state without changing labels, and event links match the opaque acquisition token against GitHub's event listing. Long lists are paged; reactions are the newest 100 per PR or review,
 as in `quest wait`. Any PR state exits 0, invalid arguments exit 2, and other
 failures exit 1.
 

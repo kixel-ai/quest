@@ -291,6 +291,9 @@ test("OpenFiles and PullStates stay within bounded GraphQL point budgets", async
 	expect(batchSeen.map(({ op, cost }) => ({ op, cost }))).toEqual([{ op: "PullStates", cost: 3 }]);
 	expect(batchSeen[0]!.query).toContain("reviews(first: 10)");
 	expect(batchSeen[0]!.query).toContain("reviewThreads(first: 10)");
+	expect(batchSeen[0]!.query).toContain("labels(first: 100)");
+	expect(batchSeen[0]!.query).toContain("timelineItems(last: 100, itemTypes: [LABELED_EVENT])");
+	expect(batchSeen[0]!.query).toContain("claim: commits(first: 1)");
 
 	const singleBatchSeen: { op: string; cost: number; query: string }[] = [];
 	await expect(pullRequestStatuses([pulls[0]!], capture(singleBatchSeen))).rejects.toThrow("cannot read acme/proj");
