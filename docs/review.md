@@ -13,6 +13,17 @@ Before you start, you need:
 - [Rounds and findings](review/rounds.md): what a round reads, its score and severities, and `--responses`
 - [The report, status, and record](review/report.md): what it prints, sets on GitHub, and sends to Kixel Quest, and its exit codes
 
+Before each local branch review, including a repeat of a saved round, `quest review` checks the committed
+head against the fetched base with `git merge-tree`. It leaves the checkout unchanged. Conflicts that
+`quest resolve` can settle or the base's
+`[land.generated]` can regenerate do not block review. For other conflicts, review lists the paths and exits
+with code 3 before any reviewer runs. Merge the named base, resolve the conflicts, and review again.
+
+This check skips named PR reviews and `quest review accept`. If a shallow clone lacks a common ancestor,
+review warns that it cannot check for conflicts. Deepen the clone so Git can compute the review diff.
+The check runs offline. If a partial clone lacks objects needed for the merge, fetch those objects
+or use a full clone before reviewing.
+
 ### Claude Code's sandbox
 
 [What confines a reviewer](review/sandbox.md), and [Claude Code's sandbox](review/sandbox.md#claude-codes-sandbox) in particular.

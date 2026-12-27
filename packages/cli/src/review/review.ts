@@ -21,10 +21,12 @@ import type { Routing } from "@kixel-ai/quest-core/record";
 import type { FindingOutcome } from "@kixel-ai/quest-core/reviews";
 import { securityFinding } from "@kixel-ai/quest-github/review-trust";
 import type { ReviewReplay } from "@kixel-ai/quest-protocol/pr-state";
+import { mergeConflicts } from "../pr/base-merge";
 import { REVIEW } from "../quest/context";
-import { git } from "../sys/git";
+import { GitError, git } from "../sys/git";
 import { canonicalModel, sameModel } from "../telemetry/models-record";
 import { fetchBase, fetchPull, parseBase, sessionBranch, trackedBase } from "./base";
+import { edges } from "./diagnostic";
 import {
 	ModelUnavailableError,
 	passedReason,
@@ -114,6 +116,20 @@ export type EngineDependencies = Omit<ReviewDependencies, "posting" | "identify"
 /** What to do with a finished run while its target is still locked, once its rounds are saved. */
 type Commit<T> = (result: ReviewResult, store: ReviewStore) => T | Promise<T>;
 
+/** A partial clone may be missing blobs the offline merge needs. Don't fetch or treat an unknown merge as clean. */
+function localConflicts(checkout: string, head: string, base: string) {
+	try {
+		return mergeConflicts(checkout, head, base);
+	} catch (error) {
+		if (!(error instanceof GitError)) throw error;
+		const remotes = git(checkout, ["config", "--type=bool", "--get-regexp", "^remote\\..*\\.promisor$"]);
+		if (!/ true$/m.test(remotes)) throw error;
+		throw new ReviewRefusal(
+			`cannot check for conflicts offline in this partial clone. Fetch the missing objects or review from a full clone.\n${error.message}`,
+		);
+	}
+}
+
 /**
  * Review the checkout's committed branch, or the selected PR, holding its saved state from the read its rounds resume to
  * whatever `commit` does with the result, so a concurrent review of the same target waits rather than overwriting it.
@@ -151,6 +167,18 @@ export async function review(
 	const pull = (await (deps.posting ?? deps.identify)?.(checkout, base.ref, branch, base.sha)) ?? undefined;
 	const common = git(checkout, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	const checkoutHead = selected ? undefined : git(checkout, ["rev-parse", "HEAD"]);
+	if (checkoutHead !== undefined && accept === undefined) {
+		const conflicts = localConflicts(checkout, checkoutHead, base.sha);
+		// The engine still needs a common ancestor for the diff and handles unrelated histories below.
+		if (conflicts === null && git(checkout, ["rev-parse", "--is-shallow-repository"]) === "true")
+			deps.warn?.(`skipping the conflict check because this shallow clone lacks a common ancestor with ${base.ref}`);
+		if (conflicts?.length) {
+			const paths = edges(conflicts.map((path) => JSON.stringify(path)).join("\n"));
+			throw new ReviewRefusal(
+				`HEAD conflicts with ${base.ref}. To review this branch, merge ${base.ref} first and resolve these paths\n${paths}`,
+			);
+		}
+	}
 	const store = await openStore(common, branch, pull && { repository: pull.repository, number: pull.number }, {
 		own: options.own,
 		fresh: options.fresh,

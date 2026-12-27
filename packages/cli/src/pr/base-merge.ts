@@ -12,7 +12,7 @@
 // merge conflict, only at paths the merged base commit's `[land.generated]` covers.
 import { isUtf8 } from "node:buffer";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import { isQuest } from "@kixel-ai/quest-core/doc";
@@ -25,10 +25,12 @@ import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
 import { mergeChanges, pruneQuests, prunesEmptyEpics } from "../quest/prune";
 import { resolveFile } from "../quest/resolve";
 import { committedSources } from "../quest/tree";
-import { discoveryEnv, GitInterrupted, git } from "../sys/git";
+import { discoveryEnv, GitError, GitInterrupted, git } from "../sys/git";
+import { commandEnvironment } from "../sys/program";
 
 /** Git's defaults, which GitHub's merges keep, whatever the user or checkout configures. */
 const PINNED = [
+	["advice.graftFileDeprecated", "false"],
 	["core.hooksPath", "/dev/null"],
 	["core.attributesFile", "/dev/null"],
 	["diff.algorithm", "histogram"],
@@ -43,6 +45,34 @@ const PINNED = [
 
 /** Brings the commits `shas` of `repository` into the local clone, without writing a ref. */
 type Fetch = (repository: Repository, shas: string[]) => void | Promise<void>;
+
+/** Paths still in conflict after the queue's deterministic repairs, or null if there is no common ancestor. */
+export function mergeConflicts(root: string, head: string, base: string): string[] | null {
+	const ancestor = new Clone(root, { ...discoveryEnv(), GIT_NO_LAZY_FETCH: "1" }).mergeBase(head, base);
+	if (!ancestor) return null;
+	if (ancestor === head || ancestor === base) return [];
+
+	// merge-tree writes objects and can run configured drivers. Give it only the clone's objects and shallow
+	// boundary, with a disposable object store and no local attributes, drivers or remotes.
+	const common = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+	const format = git(root, ["rev-parse", "--show-object-format"]);
+	const dir = mkdtempSync(join(tmpdir(), "quest-review-merge-"));
+	try {
+		git(dir, ["init", "--bare", "--template=", `--object-format=${format}`], { trusted: true });
+		const shallow = join(common, "shallow");
+		if (existsSync(shallow)) copyFileSync(shallow, join(dir, "shallow"));
+		const clone = new Clone(dir, {
+			...commandEnvironment(),
+			GIT_CONFIG_NOSYSTEM: "1",
+			GIT_CONFIG_GLOBAL: devNull,
+			GIT_ATTR_NOSYSTEM: "1",
+			GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(join(common, "objects")),
+		});
+		return clone.conflicts(head, base);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
 
 /**
  * The {@link BaseMergeReaches} of the clone at `root`, which fetches the commits it lacks with `fetch`. It throws
@@ -92,29 +122,29 @@ export function tokenFetch(root: string, token: GitHubReadDependencies["readToke
 /** Git in one local repository, reading history as GitHub does: without replacement objects or grafts. */
 class Clone {
 	readonly #root: string;
-	readonly #env = {
-		...discoveryEnv(),
-		GIT_NO_REPLACE_OBJECTS: "1",
-		GIT_GRAFT_FILE: devNull,
-		GIT_TERMINAL_PROMPT: "0",
-	};
+	readonly #env: NodeJS.ProcessEnv;
 
-	constructor(root: string) {
+	constructor(root: string, env = discoveryEnv()) {
 		this.#root = root;
+		this.#env = { ...env, GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: devNull, GIT_TERMINAL_PROMPT: "0" };
 	}
 
 	/** Runs git, which must exit with one of `statuses`. */
-	#run(args: string[], statuses = [0]): { status: number; stdout: Buffer } {
+	#run(args: string[], statuses = [0], input?: string): { status: number; stdout: Buffer } {
 		const result = spawnSync("git", ["-C", this.#root, ...PINNED, ...args], {
 			env: this.#env,
 			maxBuffer: 1 << 30,
-			stdio: ["ignore", "pipe", "pipe"],
+			input,
+			stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
 		});
 		if (result.error) throw result.error;
 		if (result.signal) throw new GitInterrupted(args[0]!, result.signal);
 		if (result.status === null || !statuses.includes(result.status))
-			throw new Error(
-				`git ${args.find((arg) => !arg.startsWith("-"))} failed in ${this.#root}: ${result.stderr.toString().trim()}`,
+			throw new GitError(
+				args.find((arg) => !arg.startsWith("-"))!,
+				result.status,
+				result.stdout.toString(),
+				result.stderr.toString(),
 			);
 		return { status: result.status, stdout: result.stdout };
 	}
@@ -131,13 +161,28 @@ class Clone {
 		return this.#run(["merge-base", "--is-ancestor", sha, of], [0, 1]).status === 0;
 	}
 
+	mergeBase(ours: string, theirs: string): string {
+		return this.#run(["merge-base", ours, theirs], [0, 1]).stdout.toString().trim();
+	}
+
+	conflicts(ours: string, theirs: string): string[] {
+		const { conflicts, unresolved } = this.#merge(theirs, ours, theirs);
+		for (const [path, [base, a, b]] of conflicts) {
+			if (!unresolved.has(path) && resolved(this.#blob(a!), this.#blob(base!), this.#blob(b!)) === null)
+				unresolved.add(path);
+		}
+		return [...unresolved].sort();
+	}
+
 	/** Whether commit `sha` holds the clean merge of its parents, but for regenerated files when `allowGenerated`. */
 	clean(sha: string, ours: string, theirs: string, allowGenerated: boolean): boolean {
 		// Git merges several merge bases into one of its own making, through conflicts it does not report.
 		const bases = this.#run(["merge-base", "--all", ours, theirs], [0, 1]).stdout.toString().trim();
 		if (bases === "" || bases.includes("\n")) return false;
 		const tree = this.read(["rev-parse", `${sha}^{tree}`]);
-		const free = allowGenerated ? this.#regenerable(theirs) : () => false;
+		// The queue may regenerate a protected file, but a review must never carry over a change to one.
+		const generated = allowGenerated ? this.#regenerable(theirs) : () => false;
+		const free = (path: string) => generated(path) && protectedReason([path]) === null && !changesCodeowners([path]);
 		const merged = this.#merge(theirs, ours, theirs, free);
 		if (!merged.clean) return false;
 		if (this.#settled(tree, merged, free, ours, theirs)) return true;
@@ -148,41 +193,48 @@ class Clone {
 
 	/**
 	 * Which paths a merge of the base commit `theirs` may regenerate: those its own `[land.generated]` covers, never the
-	 * PR's, but for workflows, actions, and code owners. None when it declares none or its manifest is invalid.
+	 * PR's. None when it declares none or its manifest is invalid.
 	 */
 	#regenerable(theirs: string): Free {
 		const parsed = loadQuestManifest(commitReader((args) => this.read(args), theirs));
 		const generated = parsed.ok ? parsed.manifest.land.generated : null;
-		return (path) =>
-			generated !== null &&
-			isGenerated(generated, path) &&
-			protectedReason([path]) === null &&
-			!changesCodeowners([path]);
+		return (path) => generated !== null && isGenerated(generated, path);
 	}
 
 	/**
-	 * Merges two commits with the attributes of the tree `attributes`. It is not `clean` when anything but the contents
+	 * Merges two commits with the attributes of the tree `attributes`. Without a carryover policy, check only
+	 * conflicts the queue cannot repair. For carryover, the merge is not `clean` when anything but the contents
 	 * of a file with the quest driver, a link-only edit against a deletion, or a `free` file conflicts, or a driver of
 	 * the user's merged a file not `free`;
 	 * `conflicts` holds the blobs of each conflicted file not `free`: base, ours, and theirs.
 	 */
-	#merge(attributes: string, ours: string, theirs: string, free: Free): Merged {
+	#merge(attributes: string, ours: string, theirs: string, carry?: Free): Merged {
 		const source = `--attr-source=${attributes}`;
-		const { stdout } = this.#run([source, "merge-tree", "--write-tree", "--messages", "-z", ours, theirs], [0, 1]);
+		const { stdout, status } = this.#run(
+			[source, "merge-tree", "--write-tree", "--messages", "-z", ours, theirs],
+			[0, 1],
+		);
 		// `<tree>`, each `<mode> <oid> <stage>\t<path>`, an empty field, and each message's path count, paths, type, and text.
 		const fields = stdout.toString().split("\0");
 		const tree = fields[0]!;
 		const conflicts: Merged["conflicts"] = new Map();
+		const unresolved = new Set<string>();
 		const deleted = new Set<string>();
+		// A conflict-free preflight needs neither driver verification nor any manifest blobs from a partial clone.
+		if (!carry && status === 0) return { tree, conflicts, deleted, unresolved, clean: true };
+		const free = carry ?? this.#regenerable(theirs);
 		const modes = new Map<string, string>();
 		let at = 1;
 		for (; fields[at]; at++) {
 			const [, mode, oid, stage, path] = /^(\d+) (\w+) ([123])\t(.*)$/s.exec(fields[at]!)!;
 			if (free(path!)) {
-				if (mode === SUBMODULE) return { tree, conflicts, deleted, clean: false };
+				if (mode === SUBMODULE) unresolved.add(path!);
 				continue;
 			}
-			if (!mode!.startsWith("100")) return { tree, conflicts, deleted, clean: false };
+			if (!mode!.startsWith("100")) {
+				unresolved.add(path!);
+				continue;
+			}
 			modes.set(path!, modes.has(path!) && modes.get(path!) !== mode ? "" : mode!);
 			const blobs = conflicts.get(path!) ?? [];
 			blobs[Number(stage) - 1] = oid;
@@ -201,35 +253,42 @@ class Clone {
 					const [before, left, right] = conflicts.get(path) ?? [];
 					const side = left ?? right;
 					if (
-						!before ||
-						!side ||
-						(left && right) ||
-						!modes.get(path) ||
-						!path.startsWith("quest/") ||
-						!isQuest(path) ||
-						!isLinkOnlyQuestEdit(path, this.#blob(before).toString(), this.#blob(side).toString())
-					)
-						return { tree, conflicts, deleted, clean: false };
-					deleted.add(path);
-					conflicts.delete(path);
-					merged.delete(path);
-				} else if (!FREE_CONFLICTS.includes(type) || !paths.every(free))
-					return { tree, conflicts, deleted, clean: false };
+						before &&
+						side &&
+						!(left && right) &&
+						modes.get(path) &&
+						path.startsWith("quest/") &&
+						isQuest(path) &&
+						isLinkOnlyQuestEdit(path, this.#blob(before).toString(), this.#blob(side).toString())
+					) {
+						deleted.add(path);
+						conflicts.delete(path);
+						merged.delete(path);
+					} else unresolved.add(path);
+				} else if (!FREE_CONFLICTS.includes(type) || !paths.every(free)) {
+					for (const path of paths) unresolved.add(path);
+				}
 			}
 			at += 3 + count;
 		}
-		if (merged.size === 0) return { tree, conflicts, deleted, clean: true };
+		let clean = unresolved.size === 0;
+		if (merged.size === 0) return { tree, conflicts, deleted, unresolved, clean };
 		// `<path>`, `merge`, and its value, for each.
-		const attributed = this.#run([source, "check-attr", "-z", "merge", "--", ...merged])
+		const attributed = this.#run([source, "check-attr", "-z", "--stdin", "merge"], [0], `${[...merged].join("\0")}\0`)
 			.stdout.toString()
 			.split("\0");
-		const clean = [...merged].every((path, i) => {
+		for (const [i, path] of [...merged].entries()) {
 			const driver = attributed[i * 3 + 2]!;
-			if (!conflicts.has(path)) return ["unspecified", "set", "text", "quest"].includes(driver);
-			const [base, ours, theirs] = conflicts.get(path)!;
-			return driver === "quest" && base !== undefined && ours !== undefined && theirs !== undefined;
-		});
-		return { tree, conflicts, deleted, clean };
+			const blobs = conflicts.get(path);
+			if (!blobs) {
+				// An unverified driver disqualifies carryover even if Git reported no conflict.
+				if (!["unspecified", "set", "text", "quest"].includes(driver)) clean = false;
+			} else if (driver !== "quest" || !blobs[0] || !blobs[1] || !blobs[2]) {
+				unresolved.add(path);
+				clean = false;
+			}
+		}
+		return { tree, conflicts, deleted, unresolved, clean };
 	}
 
 	#blob(name: string): Buffer {
@@ -334,6 +393,8 @@ type Free = (path: string) => boolean;
 interface Merged {
 	tree: string;
 	clean: boolean;
+	/** Paths that cannot be settled, even before trying the quest driver on the remaining conflicts. */
+	unresolved: Set<string>;
 	conflicts: Map<string, (string | undefined)[]>;
 	deleted: Set<string>;
 }
