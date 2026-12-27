@@ -7,13 +7,15 @@ import {
 } from "@kixel-ai/quest-protocol/ingest/github-token";
 import { brokerTokens, ingestTokens, tokenDigests } from "../src/auth";
 import { routes } from "../src/main";
-import { type Connection, exec } from "../src/shared/clickhouse";
+import { type Connection, exec, rows } from "../src/shared/clickhouse";
 import type { GitHub, PushCheck } from "../src/shared/github";
 import { AllAppsExhaustedError, type ReadTokenOptions } from "../src/shared/read-token-pool";
 import { sharedClickHouse } from "./clickhouse";
 import { pushApps, spent } from "./push-apps";
 import { admit, repositoryId } from "./seed";
+import { canonical as ci } from "./wire/ci";
 import { canonical as decisions } from "./wire/decisions";
+import { canonical as heartbeats } from "./wire/heartbeats";
 
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 const NOW = Date.parse("2030-03-04T12:00:00Z");
@@ -282,6 +284,25 @@ for (const [scenario, first, second] of [
 	});
 }
 
+test("without a GitHub App, name-only posts to an admitted repository must retry", async () => {
+	const { fetch: handle } = routes({
+		query: { readonly: reader, tokens: tokenDigests(digest("reader")) },
+		ingest: { db, tokens: ingest, oidc: null, now: () => NOW },
+	});
+	for (const [kind, body] of Object.entries({ ci: ci[0], decisions: decisions[0] })) {
+		const response = await handle(
+			new Request(`http://quest/ingest/${kind}`, {
+				method: "POST",
+				headers: { authorization: "Bearer host-token" },
+				body: JSON.stringify(body),
+			}),
+		);
+		expect([response.status, response.headers.get("retry-after")]).toEqual([503, "60"]);
+	}
+	for (const table of ["decisions", "ci_runs", "ci_stages", "benchmarks"])
+		expect(await rows(db, `SELECT 1 FROM ${table}`)).toEqual([]);
+});
+
 test("a wedged ClickHouse write answers 502 within the statement budget", async () => {
 	const wedged = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Promise<Response>(() => {}) });
 	const errors = spyOn(console, "error").mockImplementation(() => {});
@@ -296,10 +317,11 @@ test("a wedged ClickHouse write answers 502 within the statement budget", async 
 			},
 		});
 		const response = await handle(
-			new Request("http://quest/ingest/decisions", {
+			// A heartbeat goes straight to the insert without an admission query.
+			new Request("http://quest/ingest/heartbeats", {
 				method: "POST",
 				headers: { authorization: "Bearer host-token" },
-				body: JSON.stringify(decisions[0]),
+				body: JSON.stringify(heartbeats[0]),
 			}),
 		);
 		expect({ status: response.status, retry: response.headers.get("retry-after") }).toEqual({

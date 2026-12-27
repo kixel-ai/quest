@@ -1,13 +1,16 @@
 import { type DecisionUpload, parseDecisions } from "@kixel-ai/quest-core/decisions";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
-import { type Ingest, open } from "../endpoint";
+import type { Ingest } from "../endpoint";
 import { instant, type Rows, u16, u32, u64 } from "../rows";
 
 export const { path } = INGEST.decisions;
 
 export const parse = (body: unknown) => parseDecisions(body);
 
-export const ingest: Ingest = (body) => open(decisions(parse(body)));
+export const ingest: Ingest = (body) => {
+	const upload = parse(body);
+	return { rows: decisions(upload), admit: upload };
+};
 
 /** A decision post's decisions. */
 function decisions(upload: DecisionUpload): Rows {

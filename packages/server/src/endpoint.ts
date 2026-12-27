@@ -2,8 +2,10 @@
 // what endpoints share, never another endpoint or the registry (src/registry.ts), so the `server-skew` check can load one
 // from another commit's tree by its `path` and `parse` alone.
 
+import type { DecisionUpload } from "@kixel-ai/quest-core/decisions";
 import type { RecordUpload } from "@kixel-ai/quest-core/record";
 import type { ReviewUpload } from "@kixel-ai/quest-core/reviews";
+import type { CiUpload } from "@kixel-ai/quest-protocol/ci";
 import type { HoldUpload } from "@kixel-ai/quest-protocol/ingest/holds";
 import type { MergeUpload } from "@kixel-ai/quest-protocol/ingest/merges";
 import type { QueueUpload } from "@kixel-ai/quest-protocol/queue";
@@ -33,7 +35,7 @@ export type Poster = TokenPoster | { kind: "oidc"; claims: Claims };
 /** A post's rows and the upload naming the repositories its sender must be able to push to before any is stored. */
 export interface Post {
 	rows: Rows;
-	admit: RecordUpload | MergeUpload | ReviewUpload | HoldUpload | QueueUpload | null;
+	admit: RecordUpload | MergeUpload | ReviewUpload | HoldUpload | QueueUpload | CiUpload | DecisionUpload | null;
 }
 
 /** How a post arrived. */

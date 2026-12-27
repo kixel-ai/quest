@@ -43,7 +43,9 @@ test("a CI post lands with an ingest token or its own job's OIDC token", async (
 	expect(await postTwice(INGEST.ci.path, ciPost(ciRun({ runId: 1 })))).toEqual({
 		rows: { ci_runs: 1, benchmarks: 1 },
 	});
-	expect(await postTwice(INGEST.ci.path, ciPost(), await jwt({}))).toEqual({
+	// OIDC authorizes its own run even outside the App's installations.
+	const repository = "kixel-ai/other";
+	expect(await postTwice(INGEST.ci.path, ciPost(ciRun({ repository })), await jwt({ repository }))).toEqual({
 		rows: { ci_runs: 1, benchmarks: 1 },
 	});
 	// Another job of the same attempt, starting the same millisecond, keeps its own rows.

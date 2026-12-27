@@ -12,7 +12,7 @@ export const parse = (body: unknown) => parseCi(body);
 
 export const ingest: Ingest<Poster> = (body, { poster }) => {
 	const upload = parse(body);
-	if (poster.kind === "token") return open(ci(upload, poster.sender.host));
+	if (poster.kind === "token") return { rows: ci(upload, poster.sender.host), admit: upload };
 	const { claims } = poster;
 	const { run } = upload;
 	// A job posts only its own run attempt, as the token names it, so a token minted in one repository, run, or ref

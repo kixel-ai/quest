@@ -6,9 +6,9 @@
 // acting on PRs (src/endpoints/pr-state.ts).
 //
 // Each holds a static ingest token naming its person and host; `/ingest/ci` also takes a GitHub Actions OIDC token,
-// for its own run attempt in a repository of an allowed owner. The App must admit the repositories named by records,
-// reviews, merges, holds and queue events, and the token's holder must be able to push to them. The preflight list is
-// advisory: every post is checked anew before the first insert. `GET /ingest/github-token` takes a broker token instead.
+// for its own run attempt in a repository of an allowed owner. For static tokens the App must admit the repositories
+// named by records, reviews, merges, holds, queue events, decisions and CI, and the holder must be able to push to them.
+// Every post is checked anew before the first insert. `GET /ingest/github-token` takes a broker token instead.
 
 import type { FindingOutcome, OutcomesRefused } from "@kixel-ai/quest-core/reviews";
 import { boundedBytes, json } from "@kixel-ai/quest-protocol/http";
@@ -124,8 +124,8 @@ async function goneElsewhere(db: Connection, upload: HoldUpload, sender: Sender)
 }
 
 /**
- * Refuse `upload` unless the App admits, and `poster` can push to, every repository it names. The parsers enforce one
- * primary name per upload, but outcomes can also name other repositories, and are refused apart. Every refusal is a 422,
+ * Refuse `upload` unless the App admits, and `poster` can push to, every repository it names. A decision batch can
+ * name several repositories. Review outcomes can name others and are refused apart. Every refusal is a 422,
  * for which senders drop the upload, unlike a 403, which they retry; it never says whether the App or GitHub refused.
  */
 async function checkAdmission(
@@ -135,6 +135,19 @@ async function checkAdmission(
 ): Promise<Response | null> {
 	const { db } = config;
 	const eligible = await repositories(db);
+	// CI and decisions carry only names. Resolve them all before asking GitHub about any.
+	if (!("repositoryId" in upload)) {
+		const names = "run" in upload ? [upload.run.repository] : new Set(upload.decisions.map((d) => d.repository));
+		const denied = () => refuse(422, "every repository must be one the Kixel Quest App admits here for you to push to");
+		const targets: Admitted[] = [];
+		for (const name of names) {
+			const target = eligible.get(name);
+			if (!target) return denied();
+			targets.push(target);
+		}
+		const allowed = await writable(poster, targets, config);
+		return targets.every((target) => allowed.has(target.repository_id)) ? null : denied();
+	}
 	const primary =
 		"picks" in upload
 			? upload.picks[0]

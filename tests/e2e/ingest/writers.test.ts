@@ -7,8 +7,10 @@ import { join } from "node:path";
 import { flushHolds, recordHold } from "@kixel-ai/quest-cli/pr/hold-owners";
 import { flushReviews, queueMerge, queueReview } from "@kixel-ai/quest-cli/review/queue";
 import { INGEST, INGEST_REPOSITORIES } from "@kixel-ai/quest-protocol/ingest";
-import { exec } from "@kixel-ai/quest-server/shared/clickhouse";
-import { repositoryId } from "@kixel-ai/quest-server/test/seed";
+import { exec, insert } from "@kixel-ai/quest-server/shared/clickhouse";
+import { admit, repositoryId } from "@kixel-ai/quest-server/test/seed";
+import { canonical as ci } from "@kixel-ai/quest-server/test/wire/ci";
+import { canonical as decisions } from "@kixel-ai/quest-server/test/wire/decisions";
 import {
 	DOWN,
 	ingestServer,
@@ -83,6 +85,46 @@ test.each(uploads)("%s takes %s only from a writer", async (kind, table, fields)
 	expect(await stored()).toBe(before);
 	expect((await send(TOKEN)).status).toBe(200);
 	expect(await stored()).toBe(before + 1);
+});
+
+const decision = decisions[0].decisions[0]!;
+
+test.each(["ci", "decisions"] as const)(
+	"%s checks the posted name and the ingest token holder before inserting",
+	async (kind) => {
+		const send = (name: string, token = TOKEN) =>
+			post(
+				INGEST[kind].path,
+				kind === "ci"
+					? { ...ci[0], run: { ...ci[0].run, repository: name } }
+					: { decisions: [{ ...decision, repository: name }] },
+				token,
+			);
+		const tables = kind === "ci" ? ["ci_runs", "ci_stages", "benchmarks"] : ["decisions"];
+		expect((await send("kixel-ai/absent")).status).toBe(422);
+		expect((await send(LOCKED)).status).toBe(422);
+		expect((await send(repository, READER_TOKEN)).status).toBe(422);
+		const down = await send(repository, OUTAGE_TOKEN);
+		expect([down.status, down.headers.get("Retry-After")]).toEqual([503, "60"]);
+
+		// The original ID is still admitted and writable, but a different repository now holds the name.
+		const taken = `kixel-ai/taken-${kind}`;
+		await admit(server.db, taken);
+		await insert(server.db, "repository_names", [
+			{ repository_id: repositoryId(taken) + 1, name: taken, at: iso(NOW), source: "seed" },
+		]);
+		expect((await send(taken)).status).toBe(422);
+		for (const table of tables) expect(await select(`SELECT repository FROM ${table}`)).toEqual([]);
+		expect((await send(repository)).status).toBe(200);
+		for (const table of tables) expect(await select(`SELECT repository FROM ${table}`)).toEqual([{ repository }]);
+	},
+);
+
+test("one non-writable repository refuses the entire decision batch", async () => {
+	const first = { ...decision, session: "mixed" };
+	const response = await post(INGEST.decisions.path, { decisions: [first, { ...first, repository: LOCKED }] });
+	expect(response.status).toBe(422);
+	expect(await select("SELECT repository FROM decisions WHERE session = 'mixed'")).toEqual([]);
 });
 
 test("a refusal never says whether the App admits the repository", async () => {

@@ -115,4 +115,9 @@ records of those repositories queued and holds back no other's.
 
 The server still takes `POST /ingest/decisions` from an older `quest`, which
 read each answered question and unasked `Agent:` choice from the transcript.
-This one posts none.
+This one posts none. For these batches and `POST /ingest/ci` with a static
+ingest token, the server looks up each repository by its posted name. It refuses
+the whole post before storing any rows if the App does not admit a repository
+or the token holder cannot push to it (422), or if GitHub cannot confirm push
+access (503). A [CI job using OIDC](../github-actions.md#post-ci-results)
+can post only its own verified run attempt.
