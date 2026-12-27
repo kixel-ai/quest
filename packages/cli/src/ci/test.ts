@@ -1089,6 +1089,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const workers = workerLimit(io.env);
 	/** How each unit that passed or ran got its outcome, for the summary: a cached pass, or its run's seconds. */
 	const results = new Map<Unit, "hit" | string>();
+	/** The bounded output tail of each failed process, repeated once after all parallel output. */
+	const failureTails = new Map<string, string>();
 	/** Each malformed report, by unit, which fails the run once its tasks finish. */
 	const refused: string[] = [];
 	let gateFailed = false;
@@ -1342,6 +1344,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					? `${task.name} (${batch.map((unit) => unit.member!.name).join(", ")})`
 					: first.name;
 				const prefix = `${(workspaceTask ? task.name : first.name).padEnd(width)} | `;
+				const tail = boundedTail();
 				const flushes: (() => void)[] = [];
 				let started: number | undefined;
 				const code = await (io.gate ?? gate)(command(batch, runtime), {
@@ -1351,9 +1354,15 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						env: envOf(batch, runtime),
 						cancel,
 						tree: () => worktree(top),
-						say: (text) => io.stderr(`${prefix}${text}\n`),
+						say: (text) => {
+							tail.push(`${prefix}${text}`);
+							io.stderr(`${prefix}${text}\n`);
+						},
 						output: (stdout, stderr) =>
-							flushes.push(prefixed(prefix, stdout, io.stdout), prefixed(prefix, stderr, io.stderr)),
+							flushes.push(
+								prefixed(prefix, stdout, io.stdout, (line) => tail.push(line)),
+								prefixed(prefix, stderr, io.stderr, (line) => tail.push(line)),
+							),
 						admitted: () => {
 							started = io.now();
 							io.stderr(`quest: ${label} started\n`);
@@ -1364,7 +1373,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						},
 					},
 				}).catch((error: unknown) => {
-					io.stderr(`${prefix}quest: ${error instanceof Error ? error.message : String(error)}\n`);
+					const message = `${prefix}quest: ${error instanceof Error ? error.message : String(error)}`;
+					tail.push(message);
+					io.stderr(`${message}\n`);
 					return 1;
 				});
 				for (const flush of flushes) flush();
@@ -1466,6 +1477,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					// Decided once, since the batch's own first failure starts --fail-fast's stop.
 					const outcome = stopping && status !== null ? "cancelled" : "failed";
 					for (const unit of batch) finish(unit, outcome, ` in ${seconds.toFixed(1)}s: ${why}`);
+					if (outcome === "failed") {
+						tail.push(`${prefix}quest: ${why}`);
+						failureTails.set(label, tail.text());
+					}
 				}
 				schedule();
 			};
@@ -1505,6 +1520,11 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			io.stderr(`quest: ran ${unit.name} (${result}${outcome === "passed" ? "" : `, ${outcome}`})\n`);
 	}
 	const cached = [...results.values()].filter((result) => result === "hit").length;
+	if (failureTails.size > 0) {
+		io.stderr("quest: failure digest\n");
+		for (const [label, digest] of failureTails) io.stderr(`== ${label} ==\n${digest}\n`);
+		io.stderr("quest: end failure digest\n");
+	}
 	io.stderr(
 		`quest: ${OUTCOMES.flatMap((each) =>
 			counts.has(each)
@@ -1725,10 +1745,53 @@ function collect(
 	return collected;
 }
 
+/** Keep the last part of a task's output for the failure digest without retaining an entire CI log. */
+function boundedTail(maxLines = 40, maxBytes = 8 * 1024): { push(line: string): void; text(): string } {
+	const lines: string[] = [];
+	let bytes = 0;
+	const ending = (value: string, limit: number): string => {
+		const encoded = Buffer.from(value);
+		if (encoded.length <= limit) return value;
+		let start = encoded.length - limit;
+		while (start < encoded.length && (encoded[start]! & 0xc0) === 0x80) start++;
+		return encoded.subarray(start).toString("utf8");
+	};
+	return {
+		push(line) {
+			const value = ending(line.replace(/\r$/, ""), maxBytes - 1);
+			lines.push(value);
+			bytes += Buffer.byteLength(value) + 1;
+			while (lines.length > maxLines || bytes > maxBytes) {
+				const first = lines[0]!;
+				const firstBytes = Buffer.byteLength(first) + 1;
+				const excess = bytes - maxBytes;
+				if (lines.length > maxLines || excess >= firstBytes) {
+					lines.shift();
+					bytes -= firstBytes;
+					continue;
+				}
+				const shortened = ending(first, firstBytes - excess - 1);
+				lines[0] = shortened;
+				bytes += Buffer.byteLength(shortened) - Buffer.byteLength(first);
+			}
+		},
+		text: () => lines.join("\n"),
+	};
+}
+
 /** Write each line `stream` carries with `prefix`, returning the function that writes a last unterminated line. */
-function prefixed(prefix: string, stream: NodeJS.ReadableStream, write: (text: string) => void): () => void {
+function prefixed(
+	prefix: string,
+	stream: NodeJS.ReadableStream,
+	write: (text: string) => void,
+	observe?: (line: string) => void,
+): () => void {
 	let rest = "";
-	const emit = (line: string) => write(`${prefix}${line}\n`);
+	const emit = (line: string) => {
+		const prefixedLine = `${prefix}${line}`;
+		observe?.(prefixedLine);
+		write(`${prefixedLine}\n`);
+	};
 	stream.setEncoding("utf8");
 	stream.on("data", (chunk: string) => {
 		const lines = (rest + chunk).split("\n");

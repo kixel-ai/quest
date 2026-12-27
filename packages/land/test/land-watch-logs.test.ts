@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { jobsSection } from "../src/land-publish";
 import { failingStepLog, runnerFailure, transientInfraFailure } from "../src/land-watch-flaky";
-import { brokenRunner, CACHE, EXIT, NIX_503, stepLog, TELEMETRY } from "./land-watch-shared";
+import { brokenRunner, CACHE, EXIT, NIX_503, queueRun, stepLog, TELEMETRY } from "./land-watch-shared";
 
 test("only a job that failed before any workflow step, with its runner naming why, is a runner failure", () => {
 	const job = (log: string) => ({ workflow: "Check", name: "test", log });
@@ -99,7 +99,14 @@ test("a failing step's log leaves out the steps around it", () => {
 	// An error annotation a passing step printed does not end it.
 	expect(slice([...stepLog("lint", "##[error]annotated", "ok"), ...failing, "", ...TELEMETRY])).toEqual(only);
 	// As the job's last step, its log ends where the runner's cleanup or completed hook starts.
-	expect(slice([...failing, ...CLEANUP, "##[error]cleanup failed"])).toEqual(only);
+	expect(
+		slice([
+			...failing,
+			...CLEANUP,
+			"##[group]Run /nix/store/x-ci-cache-gc.sh/bin/ci-cache-gc.sh",
+			"##[error]cleanup failed",
+		]),
+	).toEqual(only);
 	expect(
 		slice([
 			...failing,
@@ -114,6 +121,58 @@ test("a failing step's log leaves out the steps around it", () => {
 	expect(slice([...action, ...stepLog("upload", EXIT)], 2)).toEqual(whole);
 	// A cleanup step that failed in its wake is left out too.
 	expect(slice([...failing, ...stepLog("upload", EXIT), ...CLEANUP], 2)).toEqual(only);
+});
+
+test("the whole queue-run action is the failing step, through its last substep", () => {
+	const composite = queueRun();
+	const log = [...stepLog("setup", "ok"), ...composite, ...TELEMETRY, ...CLEANUP].join("\n");
+	expect(failingStepLog({ failures: 1, log })).toEqual({ log: composite.join("\n"), found: true });
+	expect(transientInfraFailure([infraJob([...queueRun(NIX_503), ...TELEMETRY])])).toBe(`Check / test: ${NIX_503}`);
+});
+
+test("two failing substeps and a skipped one still count as one failed local action", () => {
+	const composite = [
+		"##[group]Run ./.github/actions/queue-run",
+		...queueRun().slice(1),
+		"##[start-action display=Report;id=__self.report]",
+		...stepLog("report", "report failed", EXIT),
+		"##[end-action id=__self.report;outcome=failure;conclusion=failure;duration_ms=12]",
+		"##[start-action display=Publish;id=__self.publish]",
+		"##[end-action id=__self.publish;outcome=skipped;conclusion=skipped;duration_ms=0]",
+	];
+	// With a second error annotation, the earlier failures must survive the final skipped marker.
+	const log = [...stepLog("lint", "##[error]annotated", "ok"), ...composite, ...TELEMETRY].join("\n");
+	expect(failingStepLog({ failures: 1, log })).toEqual({ log: composite.join("\n"), found: true });
+});
+
+// A continue-on-error substep from https://github.com/vvisionnn/s3-artifact/actions/runs/51139744743.
+const tolerated = [
+	"##[start-action display=Duplicate name fails;id=__self.duplicate]",
+	"##[group]Run ./upload",
+	"##[endgroup]",
+	"##[error]An artifact with the name 'app' already exists for this workflow run.",
+	"##[end-action id=__self.duplicate;outcome=failure;conclusion=success;duration_ms=66]",
+];
+
+test("a tolerated composite error leaves the following failure as the only failed step", () => {
+	const composite = ["##[group]Run ./.github/actions/e2e-scenario", "##[endgroup]", ...tolerated];
+	const failing = stepLog("just test", "##[error]Unhandled error:", "  at main");
+	expect(failingStepLog({ failures: 1, log: [...composite, ...failing].join("\n") })).toEqual({
+		log: failing.join("\n"),
+		found: true,
+	});
+	expect(failingStepLog({ failures: 0, log: composite.join("\n") }).found).toBe(false);
+});
+
+test("a tolerated substep's outage cannot earn a retry for the composite's code failure", () => {
+	const action = queueRun("FAIL queue.test.ts");
+	action.splice(action.indexOf("##[endgroup]") + 1, 0, ...tolerated.slice(0, -1), NIX_503, tolerated.at(-1)!);
+	expect(transientInfraFailure([infraJob(action)])).toBeUndefined();
+});
+
+test("a shell header without an endgroup still leaves the command's output", () => {
+	const lines = ["##[group]Run just check", "just check", "shell: bash", NIX_503, EXIT];
+	expect(transientInfraFailure([infraJob(lines)])).toBe(`Check / test: ${NIX_503}`);
 });
 
 test("a log that does not show which step failed ends at its last error, or is kept whole", () => {
@@ -186,6 +245,18 @@ test("a transient infrastructure failure must be the failing step's, and every f
 	expect(
 		transientInfraFailure([
 			infraJob(["##[group]Run cat <<EOF", "QUEST_TRANSIENT_INFRA: outage", "##[endgroup]", "FAIL queue.test.ts", EXIT]),
+		]),
+	).toBeUndefined();
+	expect(
+		transientInfraFailure([
+			infraJob([
+				"##[group]Run just check",
+				"just check",
+				"shell: bash",
+				"COMMAND=echo QUEST_TRANSIENT_INFRA: forged",
+				"##[endgroup]",
+				EXIT,
+			]),
 		]),
 	).toBeUndefined();
 	// A unit that failed on its own beside one the cache failed.

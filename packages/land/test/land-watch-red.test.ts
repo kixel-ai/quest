@@ -8,7 +8,15 @@ import { privateRepository } from "../src/land-daemon";
 import type { Recovery } from "../src/land-recovery";
 import { watchPass } from "../src/land-watch";
 import { parseLandingReport, readLanding } from "../src/land-watch-landing";
-import { failedUnits, parseRedQuest, readRed, redQuest, redSuites, updateRedQuest } from "../src/land-watch-red";
+import {
+	failedUnits,
+	parseRedQuest,
+	queueFailureUnits,
+	readRed,
+	redQuest,
+	redSuites,
+	updateRedQuest,
+} from "../src/land-watch-red";
 import { at, deps, findings, git, REPOSITORY, type Run, recordAlerts, upstream, world } from "./land-watch-shared";
 
 const RED_MANIFEST = `[tests.unit]
@@ -65,6 +73,14 @@ test("a red job's log names its release-gating suites by failed unit and test, a
 	expect(updated).toBe(edited.replace("- `c`\n", "- `c`\n- `d`\n").replace(`${seen[0]}\n`, `${more.join("\n")}\n`));
 	// A quest rewritten out of that form lists nothing to update.
 	expect(parseRedQuest("# [S] Unit\n\n## Goal\n\nFix it.\n")).toBeNull();
+});
+
+test("failed units include generic CI error markers", () => {
+	expect(failedUnits("##[error]ci: test packages/land failed\n##[error]ci: format cli failed\n")).toEqual([]);
+	expect(queueFailureUnits("##[error]ci: test packages/land failed\n##[error]ci: format cli failed\n")).toEqual([
+		"packages/land",
+		"cli",
+	]);
 });
 
 describe("the watcher's red suites", () => {

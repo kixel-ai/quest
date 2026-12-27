@@ -23,6 +23,7 @@ import {
 import type { Reason } from "@kixel-ai/quest-github/land";
 import { lacksApproval } from "@kixel-ai/quest-github/merge";
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
+import type { QueueFailure as ProtocolQueueFailure } from "@kixel-ai/quest-protocol/queue";
 import {
 	baseRemote,
 	type CandidateCheck,
@@ -72,7 +73,7 @@ import {
 } from "./land-recovery";
 import { closeSuperseded, type Superseding } from "./land-supersede";
 import { failingStepLog, type RunnerFailure, runnerFailure, transientInfraFailure } from "./land-watch-flaky";
-import { failedUnits } from "./land-watch-red";
+import { failedUnits, queueFailureUnits } from "./land-watch-red";
 
 export interface WatchOptions {
 	base?: string;
@@ -121,8 +122,10 @@ export interface FailedJob {
 	 * reports a runner's shutdown. A job past its `timeout-minutes`, or cancelled by anyone, concludes `cancelled`.
 	 */
 	cutOff?: true;
-	/** The units its log reports failed, as `quest: <unit> failed` lines name them, if any. */
+	/** The Quest task units its log reports failed, as `quest: <unit> failed` lines name them, if any. */
 	units?: string[];
+	/** Additional unit names reserved for queue telemetry, such as generic CI annotations. */
+	telemetryUnits?: string[];
 }
 
 /** A writer's enqueue, which starts a pick, and its time, which keys the pick's retry history. */
@@ -161,6 +164,8 @@ export interface Removal {
 	runner?: RunnerFailure;
 	/** The transient infrastructure failure that failed its build, which is no evidence against the runner. */
 	transient?: string;
+	/** Queue-only failures from required checks without a corresponding Actions job. */
+	queueFailures?: ProtocolQueueFailure[];
 }
 
 /** A dropped PR's failure for the watcher. The merge queue applies its own method, so its plan names none. */
@@ -797,6 +802,7 @@ export async function failingJobs(
 		const log =
 			conclusion === null && job.status !== "completed" ? "" : await jobLog(github, repository, Number(job.id));
 		const units = failedUnits(log);
+		const telemetryUnits = queueFailureUnits(log);
 		jobs.push({
 			workflow: string(run.name),
 			...(typeof run.workflow_id === "number" ? { workflowId: run.workflow_id } : {}),
@@ -807,6 +813,7 @@ export async function failingJobs(
 			...(failures.length ? { failures: failures.length } : {}),
 			...(conclusion === "failure" && stopped && !failing ? { cutOff: true as const } : {}),
 			...(units.length ? { units } : {}),
+			...(telemetryUnits.length ? { telemetryUnits } : {}),
 			log,
 		});
 	}

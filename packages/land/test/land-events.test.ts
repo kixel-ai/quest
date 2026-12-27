@@ -6,7 +6,7 @@ import { tempDir } from "@kixel-ai/quest-cli/test/fixture";
 import type { GitHub } from "@kixel-ai/quest-github/client";
 import { parseQueue, type QueueEvent, type QueueSnapshot } from "@kixel-ai/quest-protocol/queue";
 import { IDLE_DELAY } from "../src/land-daemon";
-import { queueReporter } from "../src/land-events";
+import { queueReporter, requiredCheckFailures } from "../src/land-events";
 import { observeQueue } from "../src/land-watch";
 
 /** Let the reporter's posts, which wait on the repository's ID, reach `fetch`. */
@@ -19,6 +19,24 @@ const pull = (removals: Removal[], enqueuedAt: string) => ({
 	headRefOid: "aaa",
 	mergeQueueEntry: { id: "MQE", state: "AWAITING_CHECKS", enqueuedAt },
 	removals: { pageInfo: { hasNextPage: false }, nodes: removals },
+});
+
+test("required-check telemetry matches only the complete job name without check decorations", () => {
+	const jobs = [{ name: "Build", units: ["test:packages/land"] }];
+	expect(requiredCheckFailures(["test"], jobs)).toEqual([
+		{ workflow: "Required checks", job: "test", step: null, units: ["test"] },
+	]);
+	expect(requiredCheckFailures(["test (ubuntu)"], jobs)).toEqual([
+		{ workflow: "Required checks", job: "test (ubuntu)", step: null, units: ["test (ubuntu)"] },
+	]);
+	expect(requiredCheckFailures(["test (linux) (from app 15368)"], [{ name: "test (linux)" }])).toEqual([]);
+	expect(requiredCheckFailures(["Build (from app 15368) (skipped, not success)"], jobs)).toEqual([]);
+	expect(requiredCheckFailures(["Build"], [{ name: "Queue build / Build" }])).toEqual([
+		{ workflow: "Required checks", job: "Build", step: null, units: ["Build"] },
+	]);
+	expect(requiredCheckFailures(["Queue build / Build"], jobs)).toEqual([
+		{ workflow: "Required checks", job: "Queue build / Build", step: null, units: ["Queue build / Build"] },
+	]);
 });
 
 test("a GitHub queue drop requeued between two polls still reports the drop and its reason", async () => {

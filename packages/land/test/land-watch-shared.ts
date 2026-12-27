@@ -733,6 +733,33 @@ export const stepLog = (script: string, ...output: string[]) => [
 
 export const EXIT = "##[error]Process completed with exit code 1.";
 
+// Trimmed from https://github.com/kixel-ai/quest/actions/runs/51987062945/job/160736449934 (PR #2714).
+// The runner wraps each substep, including skipped ones, but never emits an end for queue-run itself.
+export const queueRun = (diagnostic = "quest: test-packages:@kixel-ai/quest-server failed in 36.6s: exit 1") => [
+	"##[group]Run kixel-ai/quest/.github/actions/queue-run@e5a1438226b1cccfaa95624d3a657bbc62b4e424",
+	"with:",
+	"  mbx: false",
+	"  check-picks: true",
+	"  base: main",
+	"##[endgroup]",
+	"##[start-action display=Check the inputs and the candidate ref;id=__self.__run]",
+	'##[group]Run refuse() { echo "::error::$1" >&2; exit 1; }',
+	"##[endgroup]",
+	"##[end-action id=__self.__run;outcome=success;conclusion=success;duration_ms=10]",
+	"##[start-action display=Find the base and the picks;id=__self.picks]",
+	'##[group]Run bash "$GITHUB_ACTION_PATH/picks.sh"',
+	"##[endgroup]",
+	"##[end-action id=__self.picks;outcome=success;conclusion=success;duration_ms=1365]",
+	"##[start-action display=Set up mbx;id=__self.__run_3]",
+	"##[end-action id=__self.__run_3;outcome=skipped;conclusion=skipped;duration_ms=0]",
+	"##[start-action display=Build the candidate;id=__self.__run_4]",
+	"##[group]Run # `quest test` diffs against QUEST_LAND_BASE when passed no --base.",
+	"##[endgroup]",
+	diagnostic,
+	EXIT,
+	"##[end-action id=__self.__run_4;outcome=failure;conclusion=failure;duration_ms=40850]",
+];
+
 export const TELEMETRY = stepLog("upload-timings", "uploaded 3 files");
 
 export const CACHE = "https://cache.test/private/752c2s8wcx7wib2nw610lkv7ysk416f4.narinfo";

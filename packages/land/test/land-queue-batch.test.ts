@@ -3,6 +3,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { CACHED_FLAKE, run } from "@kixel-ai/quest-cli/test/fixture";
+import { parseQueue, type QueueEvent } from "@kixel-ai/quest-protocol/queue";
+import { queueReporter } from "../src/land-events";
 import { readRemoval } from "../src/land-recovery";
 import { drain, picks } from "./land-queue-helpers";
 import { git, members, QUEST, questOnPath, queued, queueSetup, report } from "./land-shared";
@@ -219,6 +221,34 @@ describe("a batch whose members change or conflict", () => {
 		expect(forge.comment(1)).toContain("handed back to the author");
 		expect(forge.main()).toBe(base);
 		expect(pull.closed).toBeFalsy();
+	});
+
+	test("a check-run-only required failure gets queue failure telemetry", async () => {
+		const { forge, queue, pass } = queueSetup();
+		const events: QueueEvent[] = [];
+		queue.report = queueReporter(
+			"upstream/project",
+			async () => 7,
+			"main",
+			{ QUEST_INGEST_URL: "https://ingest.example", QUEST_INGEST_TOKEN: "host" },
+			{
+				now: Date.now,
+				warn: () => {},
+				fetch: (async (_input, init) => {
+					events.push(...parseQueue(JSON.parse(String(init?.body))).events);
+					return Response.json({});
+				}) as typeof fetch,
+			},
+		);
+		forge.pull("Skip it", { "skip.txt": "s\n" });
+		await pass();
+		report(forge, "SKIPPED");
+		expect(await pass()).toEqual(["removed 1", "handback 1"]);
+		await new Promise((resolve) => setImmediate(resolve));
+		const dropped = [...events].reverse().find((event) => event.state === "dropped");
+		expect(dropped?.failures).toEqual([
+			expect.objectContaining({ workflow: "Required checks", units: ["test (skipped, not success)"] }),
+		]);
 	});
 
 	test("a skipped rerun of a required check fails the candidate though an earlier run succeeded", async () => {

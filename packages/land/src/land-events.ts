@@ -18,13 +18,26 @@ const REFUSED_MAX_DELAY = 60 * IDLE_DELAY;
 const cut = (name: string) => name.slice(0, QUEUE_NAME_LIMIT);
 
 /** A build's failing jobs as a dropped event carries them, cut to the post's limits. */
-const failures = (jobs: FailedJob[]): QueueFailure[] =>
-	jobs.slice(0, QUEUE_FAILURE_LIMIT).map(({ workflow, name, step, units = [] }) => ({
-		workflow: cut(workflow),
-		job: cut(name),
-		step: step ? cut(step) : null,
-		units: units.slice(0, QUEUE_FAILURE_LIMIT).map(cut),
-	}));
+const failures = (jobs: FailedJob[], extra: QueueFailure[] = []): QueueFailure[] =>
+	[
+		...jobs.map(({ workflow, name, step, units = [], telemetryUnits }) => ({
+			workflow: cut(workflow),
+			job: cut(name),
+			step: step ? cut(step) : null,
+			units: (telemetryUnits ?? units).slice(0, QUEUE_FAILURE_LIMIT).map(cut),
+		})),
+		...extra,
+	].slice(0, QUEUE_FAILURE_LIMIT);
+
+/** A required check with no Actions job, represented only in queue telemetry. */
+export const requiredCheckFailures = (names: string[], jobs: Pick<FailedJob, "name">[] = []): QueueFailure[] => {
+	const normalize = (name: string) =>
+		name.replace(/ \((?:failure|neutral|skipped), not success\)$/, "").replace(/ \(from app \d+\)$/, "");
+	const reported = new Set(jobs.map(({ name }) => normalize(name)));
+	return names
+		.filter((name) => !reported.has(normalize(name)))
+		.map((name) => ({ workflow: "Required checks", job: cut(name), step: null, units: [cut(name)] }));
+};
 
 /**
  * Report observed transitions without making queue progress depend on the visibility server. `repositoryId` reads the
@@ -134,7 +147,11 @@ export function queueReporter(
 		number: number,
 		candidate: string,
 		state: QueueEvent["state"],
-		{ reason, jobs = [] }: { reason?: string; jobs?: FailedJob[] } = {},
+		{
+			reason,
+			jobs = [],
+			failures: extra = [],
+		}: { reason?: string; jobs?: FailedJob[]; failures?: QueueFailure[] } = {},
 	): ((jobs: FailedJob[]) => Promise<void>) | undefined => {
 		if (!open()) return;
 		const last = active.get(number);
@@ -142,14 +159,14 @@ export function queueReporter(
 		const event: QueueEvent = {
 			...transition(number, candidate, state),
 			reason: reason?.slice(0, QUEUE_REASON_LIMIT) ?? null,
-			...(jobs.length ? { failures: failures(jobs) } : {}),
+			...(jobs.length || extra.length ? { failures: failures(jobs, extra) } : {}),
 		};
 		const sent = post({ events: [event] });
 		if (state !== "dropped") return;
 		return async (late) => {
 			if (!late.length) return;
 			await sent;
-			if (open()) await post({ events: [{ ...event, failures: failures(late) }] });
+			if (open()) await post({ events: [{ ...event, failures: failures(late, extra) }] });
 		};
 	};
 	/** The landing of `candidate` as `commit`, for the queue to keep until {@link deliver} says the server took it. */

@@ -24,7 +24,7 @@ import {
 import { LAND_CHECK, QUEUE_CHECK, type Reason } from "@kixel-ai/quest-github/land";
 import { pathProtected } from "@kixel-ai/quest-github/review-trust";
 import { readSignals } from "@kixel-ai/quest-github/signals";
-import type { QueueEvent } from "@kixel-ai/quest-protocol/queue";
+import type { QueueEvent, QueueFailure } from "@kixel-ai/quest-protocol/queue";
 import {
 	BACK_SYNC,
 	BOT,
@@ -53,6 +53,7 @@ import {
 } from "./land";
 import { type Alerts, alertBody } from "./land-alerts";
 import { IDLE_DELAY, type PassState, PermissionRefused, QUEUE_STATE, save, transient } from "./land-daemon";
+import { requiredCheckFailures } from "./land-events";
 import { git, pinBase, tryGit } from "./land-git";
 import { deleteRef, push, pushForbidden, remoteHead } from "./land-head";
 import { carriedBy, post, quoted } from "./land-publish";
@@ -293,6 +294,8 @@ type View = {
 	url?: string;
 	/** The failing jobs of a drop, which its queue event carries. */
 	jobs?: FailedJob[];
+	/** Required-check failures without a matching Actions job, for queue telemetry only. */
+	queueFailures?: QueueFailure[];
 };
 
 /** The queue check each PR last got, in `queue-checks.json`, so a pass writes only what changed. */
@@ -618,7 +621,7 @@ class Queue {
 			number,
 			candidate,
 			state,
-			state === "dropped" ? { reason: view.summary, jobs: view.jobs } : undefined,
+			state === "dropped" ? { reason: view.summary, jobs: view.jobs, failures: view.queueFailures } : undefined,
 		);
 	}
 
@@ -967,7 +970,15 @@ class Queue {
 
 	/** Publish both halves of a parallel bisection together, so neither waits for the other branch's push. */
 	async publishPair(primary: Candidate, secondary: Candidate): Promise<void> {
+		const before = this.lines.length;
 		await settled([this.publish(primary, "active"), this.publish(secondary, "secondary")]);
+		// The pushes are concurrent, but queue output follows pick order so callers and persisted progress remain stable.
+		const produced = this.lines.splice(before);
+		const ordered = [primary, secondary].map(({ members, tip }) => `building ${numbers(members)} ${tip}`);
+		this.lines.push(
+			...ordered.filter((line) => produced.includes(line)),
+			...produced.filter((line) => !ordered.includes(line)),
+		);
 	}
 
 	/**
@@ -981,6 +992,7 @@ class Queue {
 		reason: DropReason,
 		jobs: (FailedJob & { log: string })[],
 		detail = "",
+		queueFailures: QueueFailure[] = [],
 	): Promise<void> {
 		const at = new Date(this.deps.now()).toISOString();
 		const number = entry.number;
@@ -1006,6 +1018,7 @@ class Queue {
 			pick,
 			verdict: "fix",
 			jobs: jobs.map(({ log: _, ...job }) => job),
+			...(queueFailures.length ? { queueFailures } : {}),
 			log,
 			...(runner ? { runner } : {}),
 			...(transient ? { transient } : {}),
@@ -1056,6 +1069,7 @@ class Queue {
 			title: "Removed from the queue",
 			summary: `The queue removed this pull request for \`${removal.reason}\`; its comment says what happens next.`,
 			jobs: removal.jobs,
+			queueFailures: removal.queueFailures,
 		});
 		this.data.drop = undefined;
 		this.save();
@@ -1072,6 +1086,7 @@ class Queue {
 		jobs: (FailedJob & { log: string })[],
 		detail = "",
 		preserve: Member[] = [],
+		queueFailures: QueueFailure[] = [],
 	): Promise<void> {
 		const active = this.candidate()!;
 		if (active.members.length === 1) {
@@ -1082,7 +1097,7 @@ class Queue {
 			await this.clear(this.branch);
 			this.data[this.slot] = undefined;
 			const [{ entry, pick }] = active.members;
-			return this.drop(entry, pick, active.base, reason, jobs, detail);
+			return this.drop(entry, pick, active.base, reason, jobs, detail, queueFailures);
 		}
 		this.data.suspects = [...active.members, ...preserve].map(({ entry }) => ({
 			number: entry.number,
@@ -2020,8 +2035,9 @@ export async function ownPass(
 								own.fail(
 									"failed_checks",
 									failedJobs,
-									"Failing required checks on a one-pick candidate.",
+									`Failing required checks on a one-pick candidate: ${failed.find(({ slot: other }) => other === slot)!.status.failing.join(", ")}.`,
 									failed.find(({ slot: other }) => other !== slot)!.candidate.members,
+									requiredCheckFailures(failed.find(({ slot: other }) => other === slot)!.status.failing, failedJobs),
 								),
 							);
 						}
@@ -2040,8 +2056,7 @@ export async function ownPass(
 							const candidate = await own.assemble(plan, picks);
 							if (candidate) candidates.push({ slot, candidate });
 						}
-						if (candidates.length === 2)
-							await settled(candidates.map(({ slot, candidate }) => own.publish(candidate, slot)));
+						if (candidates.length === 2) await own.publishPair(candidates[0]!.candidate, candidates[1]!.candidate);
 						else if (candidates.length === 1) await own.publish(candidates[0]!.candidate, candidates[0]!.slot);
 						else if (split.length > 0) again = true;
 					} else if (primaryFailed !== secondaryFailed && (!primaryDone || !secondaryDone)) {
@@ -2056,6 +2071,7 @@ export async function ownPass(
 								jobs,
 								`Failing required checks: ${failedStatus.failing.join(", ")}.`,
 								(primaryFailed ? secondary : active).members,
+								requiredCheckFailures(failedStatus.failing, jobs),
 							),
 						);
 						mergeSuspects(outside);
@@ -2073,6 +2089,7 @@ export async function ownPass(
 								jobs,
 								`Failing required checks: ${failedStatus.failing.join(", ")}.`,
 								(primaryFailed ? secondary : active).members,
+								requiredCheckFailures(failedStatus.failing, jobs),
 							),
 						);
 						mergeSuspects(outside);
@@ -2123,10 +2140,13 @@ export async function ownPass(
 			const status = await own.status(required);
 			const url = status.runs.map((run) => string(run.html_url)).at(0);
 			if (status.failing.length > 0) {
+				const jobs = await failingJobs(github, own.name, status.runs, false);
 				await own.fail(
 					"failed_checks",
-					await failingJobs(github, own.name, status.runs, false),
+					jobs,
 					`Failing required checks: ${status.failing.join(", ")}.`,
+					[],
+					requiredCheckFailures(status.failing, jobs),
 				);
 				probeDigest = undefined;
 				again ||= own.data.active === undefined;
@@ -2210,11 +2230,14 @@ export async function ownPass(
 		} else {
 			const status = await own.status(required, secondary, candidateBBranch(base));
 			if (status.failing.length > 0) {
+				const jobs = await failingJobs(github, own.name, status.runs, false);
 				await own.inSlot("secondary", async () =>
 					own.fail(
 						"failed_checks",
-						await failingJobs(github, own.name, status.runs, false),
+						jobs,
 						`Failing required checks: ${status.failing.join(", ")}.`,
+						[],
+						requiredCheckFailures(status.failing, jobs),
 					),
 				);
 				again ||= own.data.secondary === undefined;

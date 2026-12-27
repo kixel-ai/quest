@@ -112,6 +112,66 @@ test.if(posix)("a failed task skips those after it while the others finish, and 
 	expect(out.stderr).toContain("quest: 1 passed, 1 failed, 2 skipped\n");
 });
 
+test.if(posix)("a failed task gets a bounded trailing digest without passing sibling output", async () => {
+	const dir = repository({
+		"quest.toml": [
+			task("broken", 'i=0; while [ "$i" -lt 50 ]; do echo "broken-$i"; i=$((i+1)); done; exit 3'),
+			task("passing", "echo sibling-output"),
+		].join(""),
+	});
+	const out = await runIn(dir, { all: true });
+	expect(out.code).toBe(1);
+	const digest = out.stderr.match(/quest: failure digest\n([\s\S]*?)quest: end failure digest/)?.[1] ?? "";
+	expect(digest).toContain("broken-49");
+	expect(digest).toContain("quest: exit 3");
+	expect(digest).not.toContain("sibling-output");
+	expect(digest.split("\n").filter(Boolean).length).toBeLessThanOrEqual(42);
+});
+
+test.if(posix)("the failure digest explains exit-zero report failures after nonempty stdout", async () => {
+	const dir = repository({
+		"quest.toml": [
+			task("missing", "echo finished", 'junit = "missing.xml"'),
+			task(
+				"failed",
+				`echo finished; echo '<testsuite name="suite"><testcase name="broken"><failure/></testcase></testsuite>' > cases.xml`,
+				'junit = "cases.xml"',
+			),
+		].join(""),
+	});
+	const out = await runIn(dir, { all: true });
+	expect(out.code).toBe(1);
+	const digest = out.stderr.match(/quest: failure digest\n([\s\S]*?)quest: end failure digest/)?.[1];
+	expect(digest).toContain("missing | finished\nmissing | quest: it did not write missing.xml");
+	expect(digest).toContain('failed  | finished\nfailed  | quest: cases.xml records failed testcases: "broken"');
+});
+
+test.if(posix)("a failure digest omits output from a cancelled sibling", async () => {
+	const dir = repository({
+		"quest.toml": [task("slow", "echo cancelled-sibling-output; exec sleep 300"), task("broken", "exit 3")].join(""),
+	});
+	const out = await runIn(dir, { all: true, failFast: true });
+	expect(out.code).toBe(1);
+	const digest = out.stderr.match(/quest: failure digest\n([\s\S]*?)quest: end failure digest/)?.[1] ?? "";
+	expect(digest).not.toContain("cancelled-sibling-output");
+});
+
+test.if(posix)("a failure digest keeps the tail of an oversized diagnostic line", async () => {
+	const dir = repository({
+		"quest.toml": [
+			task(
+				"broken",
+				`printf 'diagnostic-start'; printf '%*s' 10000 '' | tr ' ' x; printf ' diagnostic-end\\n'; exit 3`,
+			),
+		].join(""),
+	});
+	const out = await runIn(dir, { all: true });
+	expect(out.code).toBe(1);
+	const digest = out.stderr.match(/quest: failure digest\n([\s\S]*?)quest: end failure digest/)?.[1] ?? "";
+	expect(digest).toContain("diagnostic-end");
+	expect(digest).not.toContain("diagnostic-start");
+});
+
 test.if(posix)("fail-fast stops the running tasks and starts no more", async () => {
 	const dir = repository({
 		"quest.toml": [

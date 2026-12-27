@@ -143,6 +143,17 @@ export const failedUnits = (log: string): string[] => [
 	...new Set(log.split("\n").flatMap((line) => failedUnit(line.trimEnd())?.unit ?? [])),
 ];
 
+/** Unit names for queue telemetry, including generic CI error annotations that are not Quest task summaries. */
+const CI_FAILED_UNIT = /^##\[error\]ci:\s+\S+\s+([a-zA-Z0-9._:@/-]+)\s+failed\b/i;
+export const queueFailureUnits = (log: string): string[] => [
+	...new Set(
+		log.split("\n").flatMap((line) => {
+			const clean = line.trimEnd();
+			return failedUnit(clean)?.unit ?? CI_FAILED_UNIT.exec(clean)?.[1] ?? [];
+		}),
+	),
+];
+
 /** A run whose failure means it cannot be filed: logged once, and the attempt is not read again. */
 class Unfiled extends Error {}
 

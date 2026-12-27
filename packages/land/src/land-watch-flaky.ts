@@ -77,6 +77,28 @@ export function runnerShutdown(jobs: FailedJob[]): string | undefined {
 /** Lines the runner prints once a job's steps are over, before its post-job cleanup. */
 const FINISHED = ["Post job cleanup.", "Cleaning up orphan processes", COMPLETED];
 
+/** Composite markers wrap each embedded action, including skipped ones. IDs are scoped to the
+ * enclosing action, so pair them as they appear rather than matching a Run title or echoed script. */
+function embeddedActions(lines: string[]) {
+	const starts = new Map<string, number>();
+	const actions = new Map<number, { end: number; failed: boolean }>();
+	for (const [index, line] of lines.entries()) {
+		const start = /^##\[start-action .*;id=([^;\]]+)\]$/.exec(line);
+		if (start) {
+			starts.set(start[1]!, index);
+			continue;
+		}
+		const end = /^##\[end-action id=([^;\]]+);.*;conclusion=([^;\]]+)/.exec(line);
+		if (!end) continue;
+		const from = starts.get(end[1]!);
+		if (from === undefined) continue;
+		starts.delete(end[1]!);
+		// outcome=failure can still be a success after continue-on-error.
+		actions.set(from, { end: index, failed: end[2] === "failure" });
+	}
+	return actions;
+}
+
 /**
  * The part of `job`'s log its first failing step wrote, and whether the log told which part that is. Each step starts at
  * a `##[group]Run ` line, and the runner ends one that errs with an `##[error]` line, so later `if: always()` steps are
@@ -85,20 +107,42 @@ const FINISHED = ["Post job cleanup.", "Cleaning up orphan processes", COMPLETED
  */
 export function failingStepLog(job: { failures?: number; log: string }): { log: string; found: boolean } {
 	const lines = job.log.split("\n").map((line) => line.trimEnd());
-	const starts = [0, ...lines.flatMap((line, index) => (index > 0 && line.startsWith("##[group]Run ") ? [index] : []))];
-	const steps = starts.map((start, index) => {
-		const step = lines.slice(start, starts[index + 1]);
-		const end = step.findIndex((line) => FINISHED.includes(line));
-		return (end < 0 ? step : step.slice(0, end)).join("\n").trimEnd().split("\n");
-	});
+	// Job-completed hooks and post-job cleanup run after the workflow's steps. Remove them before both the
+	// step scan and the fallback, so an error from cleanup can never become the quoted failure.
+	const finished = lines.findIndex((line) => FINISHED.includes(line));
+	const body = finished < 0 ? lines : lines.slice(0, finished);
+	const actions = embeddedActions(body);
+	const steps: { start: number; failed?: boolean }[] = [];
+	let coveredUntil = -1;
+	for (const [index, line] of body.entries()) {
+		if (index <= coveredUntil) continue;
+		if (line.startsWith("##[group]Run ")) steps.push({ start: index });
+		const action = actions.get(index);
+		const step = steps.at(-1);
+		if (action && step) {
+			// Skip every nested Run, extending the same workflow step through each successive substep.
+			coveredUntil = action.end;
+			step.failed ||= action.failed;
+		}
+	}
+	if (!steps.length) steps.push({ start: 0 });
 	const isError = (line: string) => line.startsWith("##[error]");
-	// An action's error may span lines, of which only the first is marked, but a passing step may print one too.
-	const erred = steps.filter((step) => step.some(isError));
-	const ended = erred.filter((step) => isError(step.at(-1)!));
-	const failed = [erred, ended].find((some) => some.length === (job.failures ?? 1));
-	if (failed) return { log: failed[0]!.join("\n"), found: true };
-	const last = lines.map(isError).lastIndexOf(true);
-	return { log: last < 0 ? job.log : lines.slice(0, last + 1).join("\n"), found: false };
+	const erred: string[][] = [];
+	const ended: string[][] = [];
+	for (const [index, { start, failed }] of steps.entries()) {
+		if (failed === false) continue;
+		const step = body.slice(start, steps[index + 1]?.start);
+		if (!step.some(isError)) continue;
+		// An error may span several lines, only the first marked. A passing step may print one too.
+		erred.push(step);
+		let last = step.length - 1;
+		while (last >= 0 && (!step[last] || /^##\[(?:end-action|endgroup)\b/.test(step[last]!))) last--;
+		if (failed || isError(step[last]!)) ended.push(step);
+	}
+	const failed = [erred, ended].find((some) => some.length > 0 && some.length === (job.failures ?? 1));
+	if (failed !== undefined) return { log: failed[0]!.join("\n").trimEnd(), found: true };
+	const last = body.map(isError).lastIndexOf(true);
+	return { log: last < 0 ? body.join("\n") : body.slice(0, last + 1).join("\n"), found: false };
 }
 
 /** The line a workflow's failing step prints to vouch that infrastructure, not the code, failed it. */
@@ -119,6 +163,45 @@ const TRANSIENT = [
 	/^mkdir: cannot create directory \S*\/_temp\/\S*: File exists$/,
 ];
 
+/** Remove runner command headers and successful or tolerated substeps from the retry evidence. */
+function stepOutput(lines: string[]): string[] {
+	const output: string[] = [];
+	const actions = embeddedActions(lines);
+	let header = false;
+	let fallbackAtShell = false;
+	const hasEndGroup = (start: number): boolean => {
+		for (let index = start + 1; index < lines.length; index++) {
+			if (lines[index]!.startsWith("##[group]Run ")) return false;
+			if (lines[index]!.startsWith("##[endgroup]")) return true;
+		}
+		return false;
+	};
+	for (let index = 0; index < lines.length; index++) {
+		const action = actions.get(index);
+		if (action && !action.failed) {
+			index = action.end;
+			continue;
+		}
+		const line = lines[index]!;
+		if (line.startsWith("##[group]Run ")) {
+			header = true;
+			fallbackAtShell = !hasEndGroup(index);
+			continue;
+		}
+		if (header && line.startsWith("##[endgroup]")) {
+			header = false;
+			continue;
+		}
+		if (header && fallbackAtShell && line.startsWith("shell: ")) {
+			header = false;
+			continue;
+		}
+		if (line.startsWith("##[end-action") || line.startsWith("##[endgroup]")) continue;
+		if (!header || line.startsWith("##[error]")) output.push(line);
+	}
+	return output;
+}
+
 /**
  * The transient infrastructure failure behind `jobs`, if every one's failing step reports one: a workflow's
  * `QUEST_TRANSIENT_INFRA: <reason>` line, or one or a {@link TRANSIENT} failure in the output of each unit `quest test`
@@ -131,8 +214,8 @@ export function transientInfraFailure(jobs: (FailedJob & { log: string })[]): st
 		if (job.conclusion !== "failure" || !step.found) return undefined;
 		// biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI color codes
 		const lines = step.log.replace(/\x1b\[[0-9;]*[mK]/g, "").split("\n");
-		// The step's header echoes its script, which may hold the marker it would print.
-		const output = lines.slice(lines[0]!.startsWith("##[group]") ? lines.indexOf("##[endgroup]") + 1 : 0);
+		// Every Run group echoes its script, which may hold the marker it would print. Exclude all such headers.
+		const output = stepOutput(lines);
 		const reports = output.map((line) => {
 			const prefix = UNIT_PREFIX.exec(line);
 			return { unit: prefix?.[1], text: line.slice(prefix?.[0].length ?? 0) };

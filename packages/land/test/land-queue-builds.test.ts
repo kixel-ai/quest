@@ -8,6 +8,7 @@ import { queueReporter } from "../src/land-events";
 import { LOST_PUSH_GRACE, LOST_PUSH_RETRIES } from "../src/land-queue";
 import { readRemoval } from "../src/land-recovery";
 import { git, members, questOnPath, queued, queueSetup, report, shown } from "./land-shared";
+import { EXIT, NIX_503, stepLog } from "./land-watch-shared";
 
 questOnPath();
 
@@ -41,7 +42,15 @@ describe("the watcher's own queue's builds", () => {
 		report(forge, "FAILURE", "error: one.test failed\nquest: test:packages/land failed\n");
 		expect(await pass()).toEqual(["removed 1", "building 2", "handback 1"]);
 		expect(drops.map((e) => [e.number, e.candidate, e.failures])).toEqual([
-			[1, one.head, [{ workflow: "Queue", job: "Build", step: "Test", units: ["test:packages/land"] }]],
+			[
+				1,
+				one.head,
+				[
+					{ workflow: "Queue", job: "Build", step: "Test", units: ["test:packages/land"] },
+					// The separate required check "test" happens to share a name with a Quest task.
+					{ workflow: "Required checks", job: "test", step: null, units: ["test"] },
+				],
+			],
 		]);
 		expect(one.landing).toBe(false);
 		expect(forge.repo.pulls[0]!.comments![0]!.body).toContain("the queue removed this pull request at");
@@ -55,6 +64,23 @@ describe("the watcher's own queue's builds", () => {
 		expect(removal.failure!.plan.queue[0].head).toBe(one.head);
 		expect(shown(forge)).toEqual({ 1: "failure Removed from the queue", 2: "in_progress Building on main" });
 		expect(members(forge)).toEqual([2]);
+	});
+
+	test("a one-pick transient failure keeps recovery evidence beside skipped checks", async () => {
+		const { forge, queue, pass } = queueSetup();
+		forge.repo.required = ["quest land", "test", "lint"];
+		const pull = forge.pull("Transient", { "transient.txt": "t\n" });
+		pull.runs!.push({ name: "lint", conclusion: "SUCCESS", url: "https://ci.test/lint" });
+		await pass();
+		report(forge, "FAILURE", [...stepLog("just check", NIX_503, EXIT)].join("\n"));
+		const run = forge.repo.actionRuns!.at(-1)!;
+		run.jobs[0]!.name = "test";
+		forge.repo.commitRuns![queued(forge)!]!.push({ name: "lint", conclusion: "SKIPPED", url: "https://ci.test/lint" });
+		expect(await pass(1)).toEqual(["removed 1"]);
+		const removal = readRemoval(queue.state, 1)!;
+		expect(queued(forge)).toBeNull();
+		expect(removal.transient).toContain(NIX_503);
+		expect(removal.queueFailures?.map(({ job }) => job)).toEqual(["lint (skipped, not success)"]);
 	});
 
 	test("a pick withdrawn during the workflow lookup never lands", async () => {

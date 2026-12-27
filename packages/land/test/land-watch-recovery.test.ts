@@ -14,15 +14,14 @@ import {
 	brokenRunner,
 	deps,
 	dropped,
-	EXIT,
 	failedRun,
 	git,
 	LAUNCH,
 	NIX_503,
+	queueRun,
 	REPOSITORY,
 	type Run,
 	recoverySetup,
-	stepLog,
 	TELEMETRY,
 	waitingRun,
 	world,
@@ -430,7 +429,13 @@ describe("the watcher's recovery of a failed build", () => {
 		});
 		const failed = (number: number, minute: number): Run => {
 			const run = cutOff(number, minute, base, [["failure", "failure"]]);
-			run.jobs[0]!.log = ["Runner name: 'ci-1'", ...stepLog("just check", NIX_503, EXIT), ...TELEMETRY].join("\n");
+			run.jobs[0]!.log = [
+				"Runner name: 'ci-1'",
+				...queueRun(NIX_503),
+				...TELEMETRY,
+				"Post job cleanup.",
+				"##[group]Run '/nix/store/pn7a1nblp5yd5qnxl5nsws8rbj0fk9wy-ci-cache-gc.sh/bin/ci-cache-gc.sh'",
+			].join("\n");
 			return run;
 		};
 		const github = {
@@ -453,6 +458,7 @@ describe("the watcher's recovery of a failed build", () => {
 		const comment = github.comments[5].at(-1)!.body;
 		expect(comment).toContain("HTTP error 503");
 		expect(comment).not.toContain("uploaded 3 files");
+		expect(comment).not.toContain("ci-cache-gc.sh");
 		github.now = Date.parse(at(11));
 		expect((await watch()).sort()).toEqual([`requeued 5 ${heads[0]}`, `requeued 6 ${heads[1]}`]);
 		expect(github.comments[5].at(-1)!.body).toContain("HTTP error 503");

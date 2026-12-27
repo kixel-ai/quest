@@ -24,7 +24,7 @@ const failure = s.object({
 	job: name,
 	/** The first step that failed, or null when none did, as when the job never started. */
 	step: s.nullable(name),
-	/** The units its log reports failed, from its `quest: <unit> failed` lines. */
+	/** The units its log or required-check status reports failed, including generic CI markers. */
 	units: s.array(name, { max: QUEUE_FAILURE_LIMIT }),
 });
 
