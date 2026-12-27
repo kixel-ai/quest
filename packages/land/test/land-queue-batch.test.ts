@@ -24,6 +24,25 @@ describe("a batch whose members change or conflict", () => {
 		expect(readRemoval(queue.state, 2)).toBeUndefined();
 	});
 
+	test("a pick finishes one quest and moves another while the base adds links to both", async () => {
+		const { forge, pass } = queueSetup();
+		forge.advance({ "quest/m0/x.md": QUEST("X"), "quest/m0/y.md": QUEST("Y") });
+		forge.pull("Finish X and move Y", {
+			"quest/m0/x.md": null,
+			"quest/m0/y.md": null,
+			"quest/m0/moved.md": QUEST("Y"),
+		});
+		forge.advance({
+			"quest/m0/z.md": `${QUEST("Z")}\n## Related\n\n- [X](/quest/m0/x.md)\n- [Y](/quest/m0/y.md#goal)\n`,
+		});
+		expect(await pass()).toEqual(["building 1"]);
+		const tip = queued(forge)!;
+		expect(git(forge.origin, "show", `${tip}:quest/m0/z.md`)).toBe(
+			`${QUEST("Z")}\n## Related\n\n- [Y](/quest/m0/moved.md#goal)`,
+		);
+		expect(git(forge.origin, "show", "-s", "--format=%B", tip)).toContain("Updated quest links in quest/m0/z.md.");
+	});
+
 	test("each epic pick passes the workflow before a later pick adding to the epic it empties", async () => {
 		const { forge, pass } = queueSetup({ batch: 3 });
 		forge.advance({

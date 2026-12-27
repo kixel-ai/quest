@@ -802,9 +802,7 @@ class Queue {
 				const { pick, author } = await this.pickOf(entry);
 				const closes = await this.closing(entry);
 				const notes =
-					(merged.pruned.length
-						? `\n\nDropped links to quests the base finished from ${merged.pruned.join(", ")}.`
-						: "") +
+					(merged.pruned.length ? `\n\nUpdated quest links in ${merged.pruned.join(", ")}.` : "") +
 					(merged.settledDeleted.length
 						? `\n\nKept the deletion of ${merged.settledDeleted.join(", ")} over edits to its links alone.`
 						: "") +

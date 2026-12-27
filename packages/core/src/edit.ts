@@ -139,17 +139,19 @@ function following(doc: Doc, heading: Heading): Heading[] {
  * a finished milestone, whether this removal emptied it or the link was
  * already stale, and every epic's `Required` link to a quest it holds, which
  * it already waits for, repeating until nothing changes so the result passes
- * `quest check`. Returns the new text of every surviving document that changed.
+ * `quest check`. The predicate also receives the linking document (the path itself when
+ * deciding whether to keep a source), so a merge can limit repairs to the other side's edits.
+ * Returns the new text of every surviving document that changed.
  */
-export function remove(sources: Source[], deleted: (path: string) => boolean): Map<string, string> {
-	const texts = new Map(sources.filter((s) => !deleted(s.path)).map((s) => [s.path, s.text]));
+export function remove(sources: Source[], deleted: (path: string, from: string) => boolean): Map<string, string> {
+	const texts = new Map(sources.filter((s) => !deleted(s.path, s.path)).map((s) => [s.path, s.text]));
 	const parsed = new Map([...texts].map(([path, text]) => [path, parse(path, text)] as const));
 	const changed = new Set<string>();
 	const target = (entry: Entry) => (entry.target === null ? null : rooted(entry.target));
-	const linksDeleted = (entry: Entry) => {
+	const linksDeleted = (entry: Entry, from: string) => {
 		if (entry.section === null || !LIST_SECTIONS.includes(entry.section)) return false;
 		const path = target(entry);
-		return path !== null && deleted(path);
+		return path !== null && deleted(path, from);
 	};
 	// Only a quest that exists is held: a mistyped link stays for `quest check` to report.
 	const held = (doc: Doc, entry: Entry) => {
@@ -164,7 +166,7 @@ export function remove(sources: Source[], deleted: (path: string) => boolean): M
 			const text = drop(
 				texts.get(doc.path)!,
 				doc,
-				(entry) => linksDeleted(entry) || finished(doc, entry) || held(doc, entry),
+				(entry) => linksDeleted(entry, doc.path) || finished(doc, entry) || held(doc, entry),
 			);
 			if (text === null) continue;
 			texts.set(doc.path, text);
@@ -176,7 +178,7 @@ export function remove(sources: Source[], deleted: (path: string) => boolean): M
 	for (const [path, text] of texts) {
 		const unlinked = unlink(text, parsed.get(path)!, (link) => {
 			const target = rooted(link.target);
-			return target !== null && deleted(target);
+			return target !== null && deleted(target, path);
 		});
 		if (unlinked === null) continue;
 		texts.set(path, unlinked);

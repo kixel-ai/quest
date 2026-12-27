@@ -81,6 +81,63 @@ const FINISH = {
 };
 
 describe("emptied grouping epics", () => {
+	test("prunes links introduced by the other side, keeps untouched links, and rewrites a base move", () => {
+		const linked = (title: string, target: string) =>
+			`${QUEST(title)}\n## Related\n\n- [Q](/quest/m0/${target}.md) - q\n`;
+		const first = history(
+			{
+				"quest/m0/q.md": QUEST("Q"),
+				"quest/m0/z.md": linked("Z", "q"),
+			},
+			{ drop: { "quest/m0/q.md": null } },
+		);
+		git(first.root, "switch", "-q", "main");
+		commit(first.root, { "quest/m0/y.md": linked("Y", "q") });
+		const dropped = candidate(first.root, git(first.root, "rev-parse", "HEAD"), [first.heads.drop!]);
+		expect(show(first.root, dropped.tip, "quest/m0/y.md")).not.toContain("/quest/m0/q.md");
+		expect(show(first.root, dropped.tip, "quest/m0/z.md")).toBe(linked("Z", "q").trim());
+
+		const moved = history({ "quest/m0/q.md": QUEST("Q") }, { add: { "quest/m0/y.md": linked("Y", "q") } });
+		git(moved.root, "switch", "-q", "main");
+		git(moved.root, "mv", "quest/m0/q.md", "quest/m0/q2.md");
+		commit(moved.root, {});
+		const renamed = candidate(moved.root, git(moved.root, "rev-parse", "HEAD"), [moved.heads.add!]);
+		expect(show(moved.root, renamed.tip, "quest/m0/y.md")).toContain("/quest/m0/q2.md");
+	});
+
+	test("a similar quest added in a different commit does not inherit a finished quest's links", () => {
+		const { root, heads } = history(
+			{ "quest/m0/q.md": QUEST("Q") },
+			{ add: { "quest/m0/y.md": `${QUEST("Y")}\n## Related\n\n- [Q](/quest/m0/q.md) - q\n` } },
+		);
+		commit(root, { "quest/m0/q2.md": QUEST("Q") });
+		const base = commit(root, { "quest/m0/q.md": null });
+		expect(git(root, "diff", "-M", "--name-status", `${heads.add}...${base}`)).toContain("R100");
+		const merged = candidate(root, base, [heads.add!]);
+		expect(show(root, merged.tip, "quest/m0/y.md")).toBe(QUEST("Y").trim());
+	});
+
+	test.each(["move", "deletion"])("follows a %s in a document the base also moved", (kind) => {
+		const linked = `${QUEST("Y")}\n## Related\n\n- [X](/quest/m0/group/x.md) - x\n`;
+		const { root, heads } = history({}, { edit: { "quest/m0/group/y.md": linked } });
+		git(root, "mv", "quest/m0/group", "quest/m0/moved");
+		const base = commit(root, kind === "move" ? {} : { "quest/m0/moved/x.md": null });
+		const merged = candidate(root, base, [heads.edit!]);
+		expect(show(root, merged.tip, "quest/m0/moved/y.md")).toBe(
+			kind === "move" ? linked.replace("group/x", "moved/x").trim() : QUEST("Y").trim(),
+		);
+	});
+
+	test("moving a quest into the epic that requires it drops the redundant prerequisite", () => {
+		const { root, heads } = history(
+			{ "quest/m0/q.md": QUEST("Q") },
+			{ edit: { "quest/m0/group/README.md": `${GROUP}\n## Required\n\n- [Q](/quest/m0/q.md)\n` } },
+		);
+		git(root, "mv", "quest/m0/q.md", "quest/m0/group/q.md");
+		const merged = candidate(root, commit(root, {}), [heads.edit!]);
+		expect(show(root, merged.tip, "quest/m0/group/README.md")).toBe(GROUP.trim());
+	});
+
 	test("merging removes the epic its sibling PRs empty, and the epic that only waited on it", () => {
 		const waits = "# [S] Wait\n\n## Goal\n\nWait.\n\n## Required\n\n- [M1](/quest/m1/README.md)\n";
 		const { root, base, heads } = history(

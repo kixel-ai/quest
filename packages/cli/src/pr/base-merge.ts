@@ -7,6 +7,7 @@
 // files whose `merge` attribute is `quest` settled as it does, or, as on GitHub, which runs no driver, when git merges
 // those files without conflict too. The attributes are the merged base commit's: the PR's own never choose a merge.
 //
+// A clean merge may also apply the queue's deterministic quest cleanup, replayed from the merged blobs alone.
 // Where the caller allows it, a merge may also regenerate files: its tree may differ from the clean one, and git's
 // merge conflict, only at paths the merged base commit's `[land.generated]` covers.
 import { isUtf8 } from "node:buffer";
@@ -14,12 +15,16 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
+import { isQuest } from "@kixel-ai/quest-core/doc";
 import type { Repository } from "@kixel-ai/quest-core/forge";
 import { commitReader, isGenerated, loadQuestManifest } from "@kixel-ai/quest-core/manifest";
+import { isLinkOnlyQuestEdit } from "@kixel-ai/quest-core/merge";
 import { changesCodeowners, protectedReason } from "@kixel-ai/quest-core/paths";
 import type { BaseMergeReaches, GitHubReadDependencies } from "@kixel-ai/quest-github/client";
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
+import { mergeChanges, pruneQuests, prunesEmptyEpics } from "../quest/prune";
 import { resolveFile } from "../quest/resolve";
+import { committedSources } from "../quest/tree";
 import { discoveryEnv, GitInterrupted, git } from "../sys/git";
 
 /** Git's defaults, which GitHub's merges keep, whatever the user or checkout configures. */
@@ -135,10 +140,10 @@ class Clone {
 		const free = allowGenerated ? this.#regenerable(theirs) : () => false;
 		const merged = this.#merge(theirs, ours, theirs, free);
 		if (!merged.clean) return false;
-		if (this.#settled(tree, merged, free)) return true;
+		if (this.#settled(tree, merged, free, ours, theirs)) return true;
 		if (merged.conflicts.size === 0) return false;
 		const plain = this.#merge(this.read(["hash-object", "-t", "tree", "--stdin"]), ours, theirs, free);
-		return plain.clean && plain.conflicts.size === 0 && this.#settled(tree, plain, free);
+		return plain.clean && plain.conflicts.size === 0 && this.#settled(tree, plain, free, ours, theirs);
 	}
 
 	/**
@@ -157,7 +162,8 @@ class Clone {
 
 	/**
 	 * Merges two commits with the attributes of the tree `attributes`. It is not `clean` when anything but the contents
-	 * of a file with the quest driver or a `free` file conflicts, or a driver of the user's merged a file not `free`;
+	 * of a file with the quest driver, a link-only edit against a deletion, or a `free` file conflicts, or a driver of
+	 * the user's merged a file not `free`;
 	 * `conflicts` holds the blobs of each conflicted file not `free`: base, ours, and theirs.
 	 */
 	#merge(attributes: string, ours: string, theirs: string, free: Free): Merged {
@@ -167,13 +173,17 @@ class Clone {
 		const fields = stdout.toString().split("\0");
 		const tree = fields[0]!;
 		const conflicts: Merged["conflicts"] = new Map();
+		const deleted = new Set<string>();
+		const modes = new Map<string, string>();
 		let at = 1;
 		for (; fields[at]; at++) {
 			const [, mode, oid, stage, path] = /^(\d+) (\w+) ([123])\t(.*)$/s.exec(fields[at]!)!;
 			if (free(path!)) {
-				if (mode === SUBMODULE) return { tree, conflicts, clean: false };
+				if (mode === SUBMODULE) return { tree, conflicts, deleted, clean: false };
 				continue;
 			}
+			if (!mode!.startsWith("100")) return { tree, conflicts, deleted, clean: false };
+			modes.set(path!, modes.has(path!) && modes.get(path!) !== mode ? "" : mode!);
 			const blobs = conflicts.get(path!) ?? [];
 			blobs[Number(stage) - 1] = oid;
 			conflicts.set(path!, blobs);
@@ -186,11 +196,29 @@ class Clone {
 			const type = fields[at + 1 + count]!;
 			if (type === "Auto-merging" && !free(paths[0]!)) merged.add(paths[0]!);
 			if (type.startsWith("CONFLICT") && type !== "CONFLICT (contents)") {
-				if (!FREE_CONFLICTS.includes(type) || !paths.every(free)) return { tree, conflicts, clean: false };
+				if (type === "CONFLICT (modify/delete)" && paths.length === 1 && !free(paths[0]!)) {
+					const path = paths[0]!;
+					const [before, left, right] = conflicts.get(path) ?? [];
+					const side = left ?? right;
+					if (
+						!before ||
+						!side ||
+						(left && right) ||
+						!modes.get(path) ||
+						!path.startsWith("quest/") ||
+						!isQuest(path) ||
+						!isLinkOnlyQuestEdit(path, this.#blob(before).toString(), this.#blob(side).toString())
+					)
+						return { tree, conflicts, deleted, clean: false };
+					deleted.add(path);
+					conflicts.delete(path);
+					merged.delete(path);
+				} else if (!FREE_CONFLICTS.includes(type) || !paths.every(free))
+					return { tree, conflicts, deleted, clean: false };
 			}
 			at += 3 + count;
 		}
-		if (merged.size === 0) return { tree, conflicts, clean: true };
+		if (merged.size === 0) return { tree, conflicts, deleted, clean: true };
 		// `<path>`, `merge`, and its value, for each.
 		const attributed = this.#run([source, "check-attr", "-z", "merge", "--", ...merged])
 			.stdout.toString()
@@ -201,46 +229,96 @@ class Clone {
 			const [base, ours, theirs] = conflicts.get(path)!;
 			return driver === "quest" && base !== undefined && ours !== undefined && theirs !== undefined;
 		});
-		return { tree, conflicts, clean };
+		return { tree, conflicts, deleted, clean };
 	}
 
-	/** Whether `tree` is `merged` with each conflict settled as `quest resolve` does, and any `free` file changed. */
-	#settled(tree: string, merged: Merged, free: Free): boolean {
-		if (merged.conflicts.size === 0 && merged.tree === tree) return true;
-		// `:<mode> <mode> <oid> <oid> <status>`, then the path.
-		const changes = this.#run([
+	#blob(name: string): Buffer {
+		return this.#run(["cat-file", "blob", name]).stdout;
+	}
+
+	/** Check every changed path and every expected edit, including conflicts whose written blob Git already had. */
+	#settled(tree: string, merged: Merged, free: Free, ours: string, theirs: string): boolean {
+		// Plain clean merges still carry. Only replay pruning when the merge actually differs.
+		if (!merged.conflicts.size && !merged.deleted.size && merged.tree === tree) return true;
+		const raw = this.#run([
 			"diff-tree",
 			"-r",
 			"-z",
 			"--no-renames",
-			// Whatever `.gitmodules` or the clone's settings hide.
+			"--no-ext-diff",
+			"--no-textconv",
 			"--ignore-submodules=none",
 			merged.tree,
 			tree,
-		])
-			.stdout.toString()
-			.split("\0");
-		for (let i = 0; changes[i]; i += 2) {
-			const [before, after] = changes[i]!.slice(1).split(" ");
-			if (free(changes[i + 1]!)) {
+		]).stdout;
+		if (!isUtf8(raw)) return false;
+		const fields = raw.toString().split("\0");
+		const actual = new Map<string, string | null>();
+		for (let i = 0; fields[i]; i += 2) {
+			const [before, after, , oid] = fields[i]!.slice(1).split(" ");
+			const path = fields[i + 1]!;
+			if (free(path)) {
 				if (before === SUBMODULE || after === SUBMODULE) return false;
 				continue;
 			}
-			if (before !== after || !merged.conflicts.has(changes[i + 1]!)) return false;
+			if (!before!.startsWith("100") || (before !== after && after !== "000000")) return false;
+			if (!merged.conflicts.has(path) && (!path.startsWith("quest/") || !isQuest(path))) return false;
+			actual.set(path, after === "000000" ? null : oid!);
 		}
-		const blob = (name: string) => this.#run(["cat-file", "blob", name]).stdout;
-		const files = [...merged.conflicts].map(([path, [base, ours, theirs]]) => ({
-			written: blob(`${tree}:${path}`),
-			base: blob(base!),
-			ours: blob(ours!),
-			theirs: blob(theirs!),
+		const matches = (expected: Map<string, Buffer | null>) => {
+			for (const path of actual.keys()) if (!expected.has(path)) return false;
+			for (const [path, bytes] of expected) {
+				if (free(path)) continue;
+				const oid = actual.get(path);
+				if (bytes === null ? oid !== null : oid === null || !bytes.equals(this.#blob(oid ?? `${merged.tree}:${path}`)))
+					return false;
+			}
+			return true;
+		};
+		const files = [...merged.conflicts].map(([path, [base, a, b]]) => ({
+			path,
+			base: this.#blob(base!),
+			a: this.#blob(a!),
+			b: this.#blob(b!),
 		}));
-		// `quest land` merges the PR into the base, listing the base's links first, yet records the PR head as the first
-		// parent. One direction must account for every file.
-		return (
-			files.every(({ written, base, ours, theirs }) => resolved(ours, base, theirs)?.equals(written)) ||
-			files.every(({ written, base, ours, theirs }) => resolved(theirs, base, ours)?.equals(written))
-		);
+		// The watcher and the author can list inserts in opposite orders. One order must explain all files.
+		const check = (reverse: boolean) => {
+			const edits = new Map<string, Buffer | null>();
+			for (const path of merged.deleted) edits.set(path, null);
+			for (const { path, base, a, b } of files) {
+				const bytes = reverse ? resolved(b, base, a) : resolved(a, base, b);
+				if (bytes === null) return false;
+				edits.set(path, bytes);
+			}
+			if (matches(edits)) return true;
+			const read = (args: string[]) => this.read(args);
+			const changes = mergeChanges(read, ours, theirs);
+			if (!changes) return false;
+			let tree: ReturnType<typeof committedSources>;
+			try {
+				tree = committedSources(this.#root, merged.tree, null, "paths");
+			} catch (error) {
+				if (error instanceof GitInterrupted) throw error;
+				return false;
+			}
+			const sources = tree.sources
+				.filter(({ path }) => !merged.deleted.has(path))
+				.map((source) => {
+					const bytes = edits.get(source.path);
+					return bytes ? { ...source, text: bytes.toString() } : source;
+				});
+			const exists = (path: string) => !merged.deleted.has(path) && tree.exists(path);
+			const { texts, emptied } = pruneQuests(
+				{ sources, exists },
+				changes,
+				merged.deleted,
+				prunesEmptyEpics(read, theirs),
+			);
+			for (const [path, text] of texts) edits.set(path, Buffer.from(text));
+			for (const path of emptied) edits.set(path, null);
+			return matches(edits);
+		};
+		return check(false) || (files.length > 0 && check(true));
 	}
 }
 
@@ -257,6 +335,7 @@ interface Merged {
 	tree: string;
 	clean: boolean;
 	conflicts: Map<string, (string | undefined)[]>;
+	deleted: Set<string>;
 }
 
 /** What `quest resolve` writes for a file, or null when it leaves a conflict or takes no such file, such as a binary. */

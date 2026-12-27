@@ -253,6 +253,20 @@ The checkout stays small enough to upload. It has every commit, so
 only for the merge, its parents and their merge base. A command that reads
 the files of an older commit fails, and there are no tags.
 
+## Quest links
+
+When one side finishes or moves a quest, the watcher drops links to the
+finished quest and rewrites links to the moved quest in documents the
+other side added or edited. It checks Git's rename against the individual
+commits so a similar quest added separately cannot inherit a finished
+quest's links. A link to a missing quest in an untouched document stays
+for `quest check` to report.
+
+A clean base merge keeps its review with or without this cleanup, including
+the empty epic removals and link-only conflict resolutions below. Quest
+replays the edits from Git objects, using the merged base's settings.
+Other hand edits to quest files in the merge need a new review.
+
 ## Emptied grouping epics
 
 Separate PRs that each finish one of an epic's last quests pass alone, but

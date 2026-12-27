@@ -28,6 +28,25 @@ function conclude(dir: string): string {
 	return git(dir, "rev-parse", "HEAD");
 }
 
+/** A GitHub-style two-parent merge, with optional deterministic quest edits staged before commit-tree. */
+function mergedTree(dir: string, head: string, base: string, edits: Record<string, string | null> = {}): string {
+	git(dir, "switch", "-q", "--detach", head);
+	if (spawnSync("git", ["-C", dir, "merge", "-q", "--no-commit", base], { encoding: "utf8" }).status !== 0)
+		throw new Error("test merge conflicted");
+	for (const [path, text] of Object.entries(edits)) {
+		if (text === null) rmSync(join(dir, path), { force: true });
+		else {
+			mkdirSync(dirname(join(dir, path)), { recursive: true });
+			writeFileSync(join(dir, path), text);
+		}
+	}
+	git(dir, "add", "-A");
+	const tree = git(dir, "write-tree");
+	const merge = git(dir, "commit-tree", tree, "-p", head, "-p", base, "-m", "merge");
+	git(dir, "reset", "-q", "--hard", head);
+	return merge;
+}
+
 /** A PR branch `pr` that edits line 5 of `a.txt`, reviewed at its tip, and a base that edits line 7 since. */
 function reviewed(): { dir: string; reviewed: string } {
 	const dir = repository();
@@ -75,6 +94,106 @@ function mergeFile(ours: string, base: string, theirs: string): string | null {
 }
 
 describe("a review carries", () => {
+	test("carries a protected-path PR across deterministic quest pruning", async () => {
+		const dir = repository();
+		const quest = (name: string, link = "") =>
+			`# [S] ${name}\n\n## Goal\n\nDo ${name}.${link ? `\n\n## Related\n\n- [Q](/quest/m0/q.md) - q` : ""}\n`;
+		commit(dir, {
+			".gitattributes": "quest/** merge=quest\n",
+			"quest/README.md": "# Quests\n\n## Goal\n\nRoot.\n",
+			"quest/m0/README.md": "# M0\n\n## Goal\n\nM0.\n",
+			"quest/m0/q.md": quest("Q"),
+			".github/workflows/ci.yml": "name: ci\n",
+		});
+		git(dir, "switch", "-q", "-c", "pr");
+		const head = commit(dir, {
+			".github/workflows/ci.yml": "name: ci\n# reviewed\n",
+			"quest/m0/y.md": quest("Y", "q"),
+		});
+		git(dir, "switch", "-q", "main");
+		const base = commit(dir, { "quest/m0/q.md": null });
+		git(dir, "switch", "-q", "pr");
+		const merged = mergedTree(dir, head, base, { "quest/m0/y.md": quest("Y") });
+		expect(await carries(dir, head, merged)).toBe(true);
+		expect(await carries(dir, head, mergedTree(dir, head, base))).toBe(true);
+		const extras: Record<string, string | null>[] = [
+			{ "quest/m0/y.md": quest("Changed") },
+			{ "quest/m0/y.md": quest("Y"), ".github/workflows/ci.yml": "name: changed\n" },
+		];
+		for (const extra of extras) {
+			expect(await carries(dir, head, mergedTree(dir, head, base, extra))).toBe(false);
+		}
+	});
+
+	test.each([true, false])("only the base chooses whether an emptied epic may be removed (prune=%s)", async (prune) => {
+		const dir = repository();
+		const group = "quest/m0/group/README.md";
+		const optOut = { "quest.toml": "[land]\nprune_empty_epics = false\n" };
+		commit(dir, {
+			"quest/README.md": "# Quests\n\n## Goal\n\nRoot.\n",
+			"quest/m0/README.md": "# M0\n\n## Goal\n\nMilestone.\n",
+			[group]: "# Group\n\n## Goal\n\nGroup.\n",
+			"quest/m0/group/x.md": "# [S] X\n\n## Goal\n\nX.\n",
+			"quest/m0/group/y.md": "# [S] Y\n\n## Goal\n\nY.\n",
+		});
+		git(dir, "switch", "-q", "-c", "pr");
+		const head = commit(dir, { "quest/m0/group/x.md": null, ...(prune ? optOut : {}) });
+		git(dir, "switch", "-q", "main");
+		const base = commit(dir, { "quest/m0/group/y.md": null, ...(prune ? {} : optOut) });
+		expect(await carries(dir, head, mergedTree(dir, head, base))).toBe(true);
+		expect(await carries(dir, head, mergedTree(dir, head, base, { [group]: null }))).toBe(prune);
+	});
+
+	test.each([true, false])("keeping a deletion requires a link-only edit (link only=%s)", async (linksOnly) => {
+		const dir = repository();
+		const q = "quest/m0/q.md";
+		const y = "quest/m0/y.md";
+		const before = "# [S] Q\n\n## Goal\n\nDo Q.\n";
+		const after = "# [S] Y\n\n## Goal\n\nDo Y.\n";
+		commit(dir, { [q]: before, [y]: `${after}\n## Related\n\n- [Q](/${q})\n` });
+		git(dir, "switch", "-q", "-c", "pr");
+		const head = commit(dir, {
+			[q]: linksOnly ? `${before}\n## Related\n\n- [Y](/${y})\n` : before.replace("Do Q", "Edited"),
+		});
+		git(dir, "switch", "-q", "main");
+		commit(dir, { [q]: null });
+		git(dir, "switch", "-q", "pr");
+		expect(mergeMain(dir, true)).toBe(false);
+		rmSync(join(dir, q));
+		writeFileSync(join(dir, y), after);
+		expect(await carries(dir, head, conclude(dir))).toBe(linksOnly);
+	});
+
+	test.each(["pr deletion", "base move"])("carries across deterministic %s link cleanup", async (kind) => {
+		const dir = repository();
+		const quest = (name: string, target?: string) =>
+			`# [S] ${name}\n\n## Goal\n\nDo ${name}.${target ? `\n\n## Related\n\n- [Q](/quest/m0/${target}.md) - q` : ""}\n`;
+		commit(dir, {
+			".gitattributes": "quest/** merge=quest\n",
+			"quest/README.md": "# Quests\n\n## Goal\n\nRoot.\n",
+			"quest/m0/README.md": "# M0\n\n## Goal\n\nM0.\n",
+			"quest/m0/q.md": quest("Q"),
+			"quest/m0/z.md": quest("Z", "q"),
+		});
+		git(dir, "switch", "-q", "-c", "pr");
+		const head = commit(dir, kind === "pr deletion" ? { "quest/m0/q.md": null } : { "quest/m0/y.md": quest("Y", "q") });
+		git(dir, "switch", "-q", "main");
+		let base: string;
+		if (kind === "pr deletion") base = commit(dir, { "quest/m0/y.md": quest("Y", "q") });
+		else {
+			git(dir, "mv", "quest/m0/q.md", "quest/m0/q2.md");
+			base = commit(dir, {});
+		}
+		git(dir, "switch", "-q", "pr");
+		const merged = mergedTree(
+			dir,
+			head,
+			base,
+			kind === "pr deletion" ? { "quest/m0/y.md": quest("Y") } : { "quest/m0/y.md": quest("Y", "q2") },
+		);
+		expect(await carries(dir, head, merged)).toBe(true);
+	});
+
 	test("across clean merges of the base next to the PR's lines, whose diff text changed", async () => {
 		const { dir, reviewed: head } = reviewed();
 		expect(mergeMain(dir)).toBe(true);
@@ -128,6 +247,49 @@ describe("a review carries", () => {
 		git(dir, "switch", "-q", "pr");
 		expect(mergeMain(dir)).toBe(true);
 		expect(await carries(dir, head)).toBe(true);
+	});
+
+	test("composes chained base renames before carrying quest link cleanup", async () => {
+		const dir = repository();
+		const quest = (name: string, target?: string) =>
+			`# [S] ${name}\n\n## Goal\n\nDo ${name}.${target ? `\n\n## Related\n\n- [Q](/quest/m0/${target}.md) - q` : ""}\n`;
+		commit(dir, {
+			".gitattributes": "quest/** merge=quest\n",
+			"quest/README.md": "# Quests\n\n## Goal\n\nRoot.\n",
+			"quest/m0/q.md": quest("Q"),
+		});
+		git(dir, "switch", "-q", "-c", "pr");
+		const head = commit(dir, { "quest/m0/y.md": quest("Y", "q") });
+		git(dir, "switch", "-q", "main");
+		git(dir, "mv", "quest/m0/q.md", "quest/m0/q2.md");
+		commit(dir, {});
+		git(dir, "mv", "quest/m0/q2.md", "quest/m0/q3.md");
+		const base = commit(dir, {});
+		git(dir, "switch", "-q", "pr");
+		const merged = mergedTree(dir, head, base, { "quest/m0/y.md": quest("Y", "q3") });
+		expect(await carries(dir, head, merged)).toBe(true);
+	});
+
+	test("handles a chained rename that returns to its original path", async () => {
+		const dir = repository();
+		const quest = (name: string, target?: string) =>
+			`# [S] ${name}\n\n## Goal\n\nDo ${name}.${target ? `\n\n## Related\n\n- [Q](/quest/m0/${target}.md) - q` : ""}\n`;
+		commit(dir, {
+			".gitattributes": "quest/** merge=quest\n",
+			"quest/README.md": "# Quests\n\n## Goal\n\nRoot.\n",
+			"quest/m0/q.md": quest("Q"),
+		});
+		git(dir, "switch", "-q", "main");
+		git(dir, "mv", "quest/m0/q.md", "quest/m0/q2.md");
+		const middle = commit(dir, {});
+		git(dir, "switch", "-q", "-c", "pr", middle);
+		const head = commit(dir, { "quest/m0/y.md": quest("Y", "q2") });
+		git(dir, "switch", "-q", "main");
+		git(dir, "mv", "quest/m0/q2.md", "quest/m0/q.md");
+		const base = commit(dir, {});
+		git(dir, "switch", "-q", "pr");
+		const merged = mergedTree(dir, head, base, { "quest/m0/y.md": quest("Y", "q") });
+		expect(await carries(dir, head, merged)).toBe(true);
 	});
 
 	test("across a clean merge that keeps the base's mode change on a file the PR edited", async () => {

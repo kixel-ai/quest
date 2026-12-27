@@ -4,12 +4,11 @@ import { ALLOWS, CONTEXTS, contexts, METHOD_NAMES } from "@kixel-ai/quest-cli/pr
 import { treeCheck } from "@kixel-ai/quest-cli/pr/landed";
 import { isolated } from "@kixel-ai/quest-cli/quest/driver";
 import { fixEdits } from "@kixel-ai/quest-cli/quest/move";
+import { mergeChanges, pruneQuests, prunesEmptyEpics } from "@kixel-ai/quest-cli/quest/prune";
 import { committedSources } from "@kixel-ai/quest-cli/quest/tree";
-import { isQuest, permanent } from "@kixel-ai/quest-core/doc";
-import { emptiedEpics, remove } from "@kixel-ai/quest-core/edit";
+import { isQuest } from "@kixel-ai/quest-core/doc";
 import type { Repository } from "@kixel-ai/quest-core/forge";
 import { isHoldLabel } from "@kixel-ai/quest-core/hold";
-import { commitReader, loadQuestManifest, MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
 import { isLinkOnlyQuestEdit } from "@kixel-ai/quest-core/merge";
 import { afkUnsure } from "@kixel-ai/quest-core/pr-body";
 import { evaluatePr, type LandFacts, type PrBlocker } from "@kixel-ai/quest-core/pr-policy";
@@ -659,20 +658,10 @@ function checks(
 	return { failing: failing.sort(), pending: pending.sort() };
 }
 
-/**
- * Finish a clean merge of `head` into `HEAD`, staged in the index, by dropping each list entry
- * that links to a quest `HEAD` finished since `head` branched, as `quest rm` drops links to a
- * quest it deletes. The PR wrote that link while the quest was open, so the base finishing it
- * leaves the link dangling through no fault of the PR, and `quest check` would reject it.
- * Deletion since the merge base tells a finished quest from a mistyped link, and a quest the base
- * moved is a rename, not a deletion. Any other link to a finished quest becomes its plain text. Given `removed`, it then
- * deletes each grouping epic README the merge left with no child, as {@link emptiedEpics} picks them, and the links
- * to them likewise. Returns the documents it edited and the READMEs it deleted.
- */
-function prune(dir: string, finished: Set<string> | null, removed: readonly string[]): Pruned {
-	// Batches need only the base's deletions. For a dropped pick, apply the complete
-	// check --fix to the staged blobs, never following a link in the PR checkout.
-	if (finished?.size === 0 && !removed.length) return { pruned: [], emptied: [] };
+/** Apply the same quest edits that review can replay, writing only staged blobs. Recovery also runs check --fix. */
+function prune(dir: string, head: string, base: string, settled: string[], epics: boolean, recovery: boolean): Pruned {
+	const changes = mergeChanges((args) => git(dir, args), head, base);
+	if (!changes && !recovery && !settled.length) return { pruned: [], emptied: [] };
 	let tree: ReturnType<typeof committedSources>;
 	try {
 		tree = committedSources(dir, git(dir, ["write-tree"]), null, "paths");
@@ -681,63 +670,28 @@ function prune(dir: string, finished: Set<string> | null, removed: readonly stri
 		// A tree `quest check` cannot read is its finding to report, not this edit's.
 		return { pruned: [], emptied: [] };
 	}
-	// Membership needs every README. Link cleanup must never infer a linked milestone
-	// is finished from its empty placeholder, but linked children still count as work.
-	const sources = tree.sources.filter(({ mode, path }) => mode !== "120000" || !permanent(path));
-	const modes = new Map(sources.map((source) => [source.path, source.mode]));
-	const texts = finished
-		? remove(sources, (path) => finished.has(path) && !tree.exists(path))
-		: fixEdits(dir, sources, tree.exists);
-	// Dropping finished links may have dropped an epic's last `Required` entry, so the edited texts are judged, but a
-	// heading `--fix` promoted was malformed as staged, which keeps its README for `quest check` as the batch path does.
-	const emptied = new Set<string>();
-	const parseCache = new Map<string, { text: string; doc: import("@kixel-ai/quest-core/doc").Doc }>();
-	if (removed.length) {
-		// Dropping the links to a removed epic may drop another emptied epic's last `Required` entry, so each round
-		// judges what the last left until none empties; every round removes a README, so it ends.
-		for (;;) {
-			const staged = tree.sources.filter((source) => !emptied.has(source.path));
-			const next = emptiedEpics(staged, texts, [...removed, ...emptied], tree.exists, parseCache);
-			if (next.size === 0) break;
-			const current = sources
-				.filter((source) => !emptied.has(source.path))
-				.map(({ path, text }) => ({ path, text: texts.get(path) ?? text }));
-			for (const path of next) {
-				emptied.add(path);
-				texts.delete(path);
-			}
-			for (const [path, text] of remove(current, (path) => next.has(path))) texts.set(path, text);
-		}
-	}
+	const { texts, emptied } = pruneQuests(
+		tree,
+		changes,
+		new Set(settled),
+		epics,
+		recovery ? (sources) => fixEdits(dir, sources, tree.exists) : undefined,
+	);
+	const modes = new Map(tree.sources.map((source) => [source.path, source.mode]));
+	const removed = new Set(emptied);
 	for (const path of emptied) git(dir, ["update-index", "--force-remove", "--", path]);
 	for (const [path, text] of texts) {
+		if (removed.has(path) || !modes.has(path)) continue;
 		const oid = git(dir, ["hash-object", "-w", "--no-filters", "--stdin"], { input: text });
 		git(dir, ["update-index", "--cacheinfo", `${modes.get(path)},${oid},${path}`]);
 	}
-	return { pruned: [...texts.keys()], emptied: [...emptied].sort() };
+	return { pruned: [...texts.keys()], emptied };
 }
 
 /** What {@link prune} changed: the documents it edited, then the emptied epic READMEs it deleted. */
 interface Pruned {
 	pruned: string[];
 	emptied: string[];
-}
-
-/** The quests the staged merge removes from `HEAD`, a quest moved elsewhere included, since it leaves its epic too. */
-function removedQuests(dir: string): string[] {
-	return git(dir, ["diff", "--cached", "--no-renames", "--diff-filter=D", "--name-only", "-z", "HEAD", "--", "quest"])
-		.split("\0")
-		.filter(isQuest);
-}
-
-/** Whether merges onto the base commit `commit` prune emptied epics: unless its `[land] prune_empty_epics` is false. */
-function prunesEmptyEpics(root: string, commit: string): boolean {
-	const shown = tryGit(root, ["show", `${commit}:${MANIFEST_FILE}`]);
-	if (shown.status !== 0) return true;
-	// The queue build's own `quest check` reports an invalid manifest; failing here would stall every pick on it. It
-	// may hold an opt-out that cannot be read, so it prunes nothing.
-	const parsed = loadQuestManifest(commitReader((args) => git(root, args), commit));
-	return parsed.ok && parsed.manifest.land.pruneEmptyEpics;
 }
 
 /**
@@ -776,25 +730,6 @@ function keepsTree(root: string, base: string, tree: string): boolean {
 	}
 }
 
-function finishedQuests(dir: string, head: string): Set<string> {
-	// `head...HEAD` diffs from their merge base.
-	return new Set(
-		git(dir, [
-			"diff",
-			"--no-ext-diff",
-			"--find-renames",
-			"--diff-filter=D",
-			"--name-only",
-			"-z",
-			`${head}...HEAD`,
-			"--",
-			"quest",
-		])
-			.split("\0")
-			.filter(isQuest),
-	);
-}
-
 /**
  * A scratch worktree of `root` with the trusted quest merge driver, where PR heads are merged one after another, so a
  * candidate of many picks probes `quest` and sets up the worktree once. Close it when done.
@@ -830,7 +765,7 @@ export class MergeWorktree {
 		git(root, ["worktree", "prune"]);
 		git(root, ["worktree", "add", "--quiet", "--detach", this.dir, start]);
 		this.at = start;
-		this.epics = prunesEmptyEpics(root, start);
+		this.epics = prunesEmptyEpics((args) => git(root, args), start);
 	}
 
 	/**
@@ -865,11 +800,7 @@ export class MergeWorktree {
 		const settledDeleted = result.status !== 0 && mode ? settleDeleted(this.dir, onto, head) : [];
 		if (result.status !== 0 && !settledDeleted.length && !recovery?.settle?.(this.dir))
 			return { reason: "merge_conflict", detail: `${result.stdout}\n${result.stderr}`.trim() };
-		const pruned = prune(
-			this.dir,
-			recovery ? null : new Set([...finishedQuests(this.dir, head), ...settledDeleted]),
-			this.epics ? removedQuests(this.dir) : [],
-		);
+		const pruned = prune(this.dir, head, onto, settledDeleted, this.epics, recovery !== undefined);
 		const tree = git(this.dir, ["write-tree"]);
 		if (mode === "batch" && settledDeleted.length && !keepsTree(this.root, onto, tree))
 			return {
@@ -909,7 +840,7 @@ export function mergeBase(
 			...(merged.settledDeleted.length
 				? [`Keep the deletion of ${merged.settledDeleted.join(", ")} over edits to its links alone.`]
 				: []),
-			...(merged.pruned.length ? [`Apply quest check --fix to ${merged.pruned.join(", ")}.`] : []),
+			...(merged.pruned.length ? [`Repair quest links and headings in ${merged.pruned.join(", ")}.`] : []),
 			...(merged.emptied.length ? [`Remove the emptied epics ${merged.emptied.join(", ")}.`] : []),
 		];
 		const message = `quest land: merge tested base\n${notes.map((note) => `\n${note}\n`).join("")}`;

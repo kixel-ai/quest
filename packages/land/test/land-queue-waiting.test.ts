@@ -307,7 +307,7 @@ describe("the watcher's own queue's waiting picks", () => {
 		expect(pull.head).not.toBe(pin);
 		expect(git(forge.origin, "show", "-s", "--format=%P", pull.head!)).toBe(base);
 		expect(git(forge.origin, "show", "-s", "--format=%B", pull.head!)).toContain(
-			"Dropped links to quests the base finished from quest/m0/a.md, quest/m0/c.md.",
+			"Updated quest links in quest/m0/a.md, quest/m0/c.md.",
 		);
 	});
 
