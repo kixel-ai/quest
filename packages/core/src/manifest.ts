@@ -598,7 +598,7 @@ export function loadQuestManifest(readFile: ReadFile, givenFacts?: ManifestFacts
 	// Recipe entries are generated after explicit declarations so a repository can override one by declaring a test of
 	// the same name. Generated tasks are ordinary tests and therefore participate in selection and caching.
 	read.source = MANIFEST_FILE;
-	for (const task of recipeTasks(read, root.recipes, repo, facts, settle, shared)) {
+	for (const task of recipeTasks(read, root.recipes, repo, fmt, facts, settle, shared)) {
 		const existing = tasks.find((other) => other.name === task.name);
 		if (existing !== undefined) continue;
 		tasks.push(task);
@@ -1155,6 +1155,7 @@ function recipeTasks(
 	read: Reader,
 	value: unknown,
 	repo: ManifestRepo,
+	fmt: ManifestFmt | null,
 	facts: ManifestFacts,
 	settle: ManifestTask[],
 	shared: Set<ManifestTask>,
@@ -1204,7 +1205,8 @@ function recipeTasks(
 			if (config.cache === "remote") shared.add(task);
 		}
 	};
-	const add = (name: string, config: Table, run: string, defaults: Table = {}): void => {
+	/** Add the recipe's test, and its Windows variant unless `onWindows` is false because its command cannot run there. */
+	const add = (name: string, config: Table, run: string, defaults: Table = {}, onWindows = true): void => {
 		const withoutSelectors = ({ platforms: _platforms, os: _os, arch: _arch, ...rest }: Table): Table => rest;
 		const noted = read.problems.length;
 		const explicit = readPlatforms(read, `[tests.${name}]`, config, false, repo.platforms);
@@ -1239,7 +1241,8 @@ function recipeTasks(
 		}
 		if (portable.length > 0) addFor(name, withoutSelectors(config), portable, defaults);
 		// A recipe opts into Windows by naming it, or by having nowhere else to run in a repository that targets only it.
-		if (namesWindows || portable.length === 0) addFor(`windows-${name}`, windowsConfig(), windows, windowsDefaults);
+		if (onWindows && (namesWindows || portable.length === 0))
+			addFor(`windows-${name}`, windowsConfig(), windows, windowsDefaults);
 	};
 	const enabled = (name: RecipeName): Table | null => recipeConfig(read, name, value[name]);
 	const toggle = (config: Table, key: string, otherwise = true): boolean => {
@@ -1293,7 +1296,9 @@ function recipeTasks(
 			"ci",
 		]);
 		const base = common(lint);
-		if (toggle(lint, "format")) add("format", base, "quest fmt --check");
+		// The default treefmt runs only in a Nix dev shell, which Windows lacks, as does a `[fmt]` that uses Nix.
+		const windowsFormatter = fmt !== null && fmt.toolchain !== "nix" && fmt.os.includes("windows");
+		if (toggle(lint, "format")) add("format", base, "quest fmt --check", {}, windowsFormatter);
 		if (toggle(lint, "shellcheck"))
 			add(
 				"shellcheck",

@@ -96,7 +96,10 @@ function configProblem(config: Table): string | null {
 	const other = [
 		...Object.keys(config).filter((key) => !TABLES.includes(key)),
 		...(isTable(settings) ? settingNames(settings, "settings.") : ["settings"]).filter(
-			(name) => !SETTINGS.has(name.slice("settings.".length)),
+			(name) =>
+				!SETTINGS.has(name.slice("settings.".length)) &&
+				// The lock is needed, so only turning it off is refused.
+				!(name === "settings.lockfile" && isTable(settings) && settings.lockfile === true),
 		),
 	];
 	if (other.length > 0)

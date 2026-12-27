@@ -119,7 +119,9 @@ tests instead when no gate-tier test targets the host.
 A Nix task needs `nix` on `PATH`, or a shell that already holds its tools:
 `quest run` fails rather than run it on the host's own. An interactive one
 reuses the shell environment [`quest test` captured](caching.md#cached-passes),
-except under `[repo] shell_env_cache = false`.
+except under `[repo] shell_env_cache = false`. Set that if the shell hook acts
+on the checkout, such as by installing dependencies, or reads the caller's
+variables, since reuse skips the hook.
 
 Repositories can opt into portable language checks with explicit `[recipes]`
 values. `lint`, `rust`, `ts`, and `python` accept `true`, `false`, or a table
@@ -136,14 +138,17 @@ ts = { platforms = ["linux/x86_64", "windows/x86_64"] }
 
 The lint recipe checks formatting with `quest fmt --check`. The default
 `treefmt` then runs in a temporary Git worktree, while a `[fmt]` script gets
-`--check` as an argument and must write nothing itself. When the repository has a quest tree, it also generates an
-uncached `quest-check` test unless `quest_check = false`. Rust includes
-`cargo doc` by default and passes `-D warnings` to Clippy.
+`--check` as an argument and must write nothing itself. When the repository has
+a quest tree, it also generates an uncached `quest-check` test unless
+`quest_check = false`. Rust includes `cargo doc` by default and passes
+`-D warnings` to Clippy.
 
 Only a recipe that names Windows in `platforms` or `os`, or that has no other
-platform in a repository targeting only Windows, generates Windows tests. The example creates `tsc` for Linux and `windows-tsc` for Windows.
-Windows variants default to the nightly tier and use host tools in place
-of Nix. An explicit recipe tier applies to both variants.
+platform in a repository targeting only Windows, generates Windows tests. The
+example creates `tsc` for Linux and `windows-tsc` for Windows. Windows variants
+default to the nightly tier and use host tools in place of Nix. An explicit
+recipe tier applies to both variants. Formatting is checked on Windows only
+when a `[fmt]` that runs there without Nix is declared.
 
 ## Selecting tests
 

@@ -211,8 +211,9 @@ const CARGO_PATTERN = /\.rs$|(?:^|\/)(?:Cargo\.(?:toml|lock)|rust-toolchain(?:\.
 
 /**
  * Whether `task`, which reads `files`, may run Cargo, whose configuration its digest must then name: it says so through
- * its workspace, script, build cache, variables, or path patterns, or it reads the whole tree of a root Cargo workspace, whose
- * script may run Cargo through another. Any other task's digest would only tie its passes to a host's Cargo settings.
+ * its workspace, script, build cache, variables, or path patterns, or its script may run Cargo through another, since the
+ * paths it declares hold Rust sources or a Cargo.toml, or it declares none in a repository with a root one. Any other
+ * task's digest would only tie its passes to a host's Cargo settings.
  */
 export function usesCargo(task: ManifestTask, files: Iterable<TreeFile>): boolean {
 	if (task.workspace === "cargo" || task.caches.includes("mbx") || /\b(?:cargo|rustc|mbx)\b/.test(task.run))
@@ -220,9 +221,9 @@ export function usesCargo(task: ManifestTask, files: Iterable<TreeFile>): boolea
 	if ([...Object.keys(task.environment), ...task.pass].some((name) => /^CARGO_/i.test(name))) return true;
 	const patterns = [...(task.paths ?? []), ...task.inputs, ...Object.values(task.unitInputs).flat()];
 	if (patterns.some((pattern) => CARGO_PATTERN.test(pattern))) return true;
-	return (
-		task.paths === null && [...files].some(({ path }) => /^(?:Cargo\.toml|\.cargo\/config(?:\.toml)?)$/.test(path))
-	);
+	const read = task.paths === null ? /^(?:Cargo\.toml|\.cargo\/config(?:\.toml)?)$/ : /\.rs$|(?:^|\/)Cargo\.toml$/;
+	for (const { path } of files) if (read.test(path)) return true;
+	return false;
 }
 
 /** A file of the working tree as Git would store it. */

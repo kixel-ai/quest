@@ -43,11 +43,16 @@ test("recipes expand opt-in checks and explicit tests override generated names",
 	expect(parsed.tasks.find((task) => task.name === "tsc")?.run).toBe("custom tsc");
 });
 
+/** A formatter that runs on Windows, without which no recipe checks formatting there. */
+const WINDOWS_FMT = '[fmt]\nrun = "x"\nnix = false\nos = ["linux", "windows"]\n';
+
 test("Nix recipes normalize Windows targets into host tasks", () => {
 	const implicit = manifest(`[recipes]\nlint = true`, { hasQuest: true });
 	expect(implicit.tasks.map(({ name }) => name)).toEqual(["format", "shellcheck", "quest-check"]);
 	expect(implicit.tasks.every((task) => !task.os.includes("windows") && !task.scoped)).toBe(true);
-	const parsed = manifest(`[recipes]\nlint = { platforms = ["linux/x86_64", "windows/x86_64"] }`, { hasQuest: true });
+	const parsed = manifest(`${WINDOWS_FMT}[recipes]\nlint = { platforms = ["linux/x86_64", "windows/x86_64"] }`, {
+		hasQuest: true,
+	});
 	const windows = parsed.tasks.find((task) => task.name === "windows-format");
 	expect(windows).toMatchObject({
 		toolchain: "host",
@@ -72,7 +77,7 @@ test("Windows variants keep a non-Nix toolchain and nightly default", () => {
 });
 
 test("only the recipe's own Windows selectors opt in and an explicit tier wins", () => {
-	const parsed = manifest(`[repo]
+	const parsed = manifest(`${WINDOWS_FMT}[repo]
 platforms = ["linux/aarch64", "windows/x86_64"]
 [recipes]
 ts = { toolchain = "mise", arch = ["x86_64"] }
@@ -88,7 +93,7 @@ lint = { os = ["windows"], tier = "gate", nix = true, shellcheck = false }`);
 });
 
 test("recipes run as Windows host tasks in a repository that targets only Windows", () => {
-	const parsed = manifest(`[repo]
+	const parsed = manifest(`${WINDOWS_FMT}[repo]
 platforms = ["windows/x86_64"]
 primary = "windows/x86_64"
 [recipes]
@@ -99,6 +104,18 @@ ts = { toolchain = "mise", biome = false, test = false, tier = "gate" }`);
 	for (const task of parsed.tasks) expect(task).toMatchObject({ platforms: ["windows/x86_64"], scoped: false });
 	expect(parsed.tasks[0]).toMatchObject({ toolchain: "host", tier: "nightly", cache: false });
 	expect(parsed.tasks[1]).toMatchObject({ toolchain: "mise", tier: "gate", cache: "local" });
+});
+
+test("formatting is checked on Windows only by a [fmt] that runs there", () => {
+	const names = (fmt: string) =>
+		manifest(`${fmt}[recipes]\nlint = { platforms = ["linux/x86_64", "windows/x86_64"] }`).tasks.map(
+			({ name }) => name,
+		);
+	const without = ["format", "shellcheck", "windows-shellcheck"];
+	expect(names("")).toEqual(without);
+	expect(names('[fmt]\nrun = "x"\n')).toEqual(without);
+	expect(names('[fmt]\nrun = "x"\nnix = false\nos = ["linux"]\n')).toEqual(without);
+	expect(names(WINDOWS_FMT)).toEqual(["format", "windows-format", "shellcheck", "windows-shellcheck"]);
 });
 
 test("a recipe reports each bad platform selector once", () => {

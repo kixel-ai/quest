@@ -67,10 +67,10 @@ function pathPrefix(base: string, path: string): string | null {
 	return path.split(delimiter).slice(0, ahead).join(delimiter);
 }
 
-/** Where mise keeps the tools it installs under `env`, as its own documentation lists its defaults. */
-function dataDirectory(env: Record<string, string>): string {
-	if (env.MISE_DATA_DIR) return resolve(env.MISE_DATA_DIR);
-	if (env.XDG_DATA_HOME) return resolve(env.XDG_DATA_HOME, "mise");
+/** Where mise, run in `top`, keeps the tools it installs under `env`, as its own documentation lists its defaults. */
+function dataDirectory(top: string, env: Record<string, string>): string {
+	if (env.MISE_DATA_DIR) return resolve(top, env.MISE_DATA_DIR);
+	if (env.XDG_DATA_HOME) return resolve(top, env.XDG_DATA_HOME, "mise");
 	if (process.platform === "win32" && env.LOCALAPPDATA) return join(env.LOCALAPPDATA, "mise");
 	return join(env.HOME || homedir(), ".local", "share", "mise");
 }
@@ -108,7 +108,7 @@ export async function miseEnvironment(
 	const mise = requireProgram("mise", env);
 	const base = unshimmed(env);
 	const childEnv = isolated(top, base);
-	const run = (args: string[]): string => {
+	const attempt = (args: string[]) => {
 		const result = spawnSync(mise, args, {
 			cwd: top,
 			env: childEnv,
@@ -117,18 +117,24 @@ export async function miseEnvironment(
 			stdio: ["ignore", "pipe", "pipe"],
 		});
 		if (result.error) throw result.error;
+		return result;
+	};
+	const run = (args: string[]): string => {
+		const result = attempt(args);
 		if (result.status !== 0) throw new Error(`mise ${args.join(" ")} failed:\n${result.stderr.trim()}`);
 		return result.stdout;
 	};
 	const version = /^\d\S*/.exec(run(["--version"]))?.[0];
 	if (version === undefined) throw new Error(`${mise} --version printed no version`);
-	if (install) await installing(dataDirectory(childEnv), () => run(["install", "--locked"]));
-	else {
-		const missing = Object.keys(JSON.parse(run(["ls", "--missing", "--json"])) as object);
-		if (missing.length > 0)
+	// Writes nothing, and fails when a tool is missing here or from the lock, unlike `mise ls --missing`, which leaves
+	// out one the lock lacks.
+	const ready = attempt(["install", "--locked", "--dry-run-code"]);
+	if (ready.status !== 0) {
+		if (!install)
 			throw new InputError(
-				`mise has not installed ${missing.join(", ")} here, and explaining a key installs nothing; run a task that uses mise, or \`mise install --locked\`, first`,
+				`mise's locked tools are not all installed here, and explaining a key installs nothing; run a task that uses mise first:\n${`${ready.stdout}${ready.stderr}`.trim()}`,
 			);
+		await installing(dataDirectory(top, childEnv), () => run(["install", "--locked"]));
 	}
 	const set = foldPath(JSON.parse(run(["env", "--json"])) as Record<string, string>);
 	const stable = sanitizeShellBase(base);

@@ -1322,6 +1322,9 @@ test("a task's digest names Cargo's configuration only when the task may run Car
 	expect(uses("", ["Cargo.toml", "ci.sh"], "just ci")).toBe(true);
 	expect(uses("", [".cargo/config.toml", "ci.sh"], "just ci")).toBe(true);
 	expect(uses("", ["test/fixtures/rust/Cargo.toml", "ci.sh"], "just ci")).toBe(false);
+	// So may a task whose declared paths hold Rust sources.
+	for (const file of ["crates/a/src/lib.rs", "crates/a/Cargo.toml"])
+		expect(uses('paths = ["crates/"]', [file], "just test"), file).toBe(true);
 	expect(uses('paths = ["docs/"]', ["docs/a.md"], "biome check .")).toBe(false);
 	expect(uses('workspace = "js"\npaths = ["js/"]', ["js/a.ts"], "bun test")).toBe(false);
 	expect(uses('paths = ["src/cargo-notes.rst", "Cargo.toml.md"]')).toBe(false);

@@ -164,9 +164,9 @@ The digest a pass is recorded under covers:
   Unreadable configs and configs that include other files leave the task uncached.
   A Cargo lockfile override also leaves such a task uncached. A task may run Cargo when it sets
   `workspace = "cargo"` or `caches = ["mbx"]`, its `run` names `cargo`, `rustc`, or `mbx`, its `environment` or `pass`
-  names a `CARGO_*` variable, its `paths` or `inputs` name Rust sources or Cargo's files, or it declares no `paths` in
-  a repository with a root `Cargo.toml` or `.cargo/config.toml`. A script that runs Cargo through another, such as
-  `just lint`, declares one of these.
+  names a `CARGO_*` variable, its `paths` or `inputs` name or hold Rust sources or a `Cargo.toml`, or it declares no
+  `paths` in a repository with a root `Cargo.toml` or `.cargo/config.toml`. Any other script that runs Cargo through
+  another declares one of these.
 - the digests of the tasks it runs after, since it may read what they wrote
 - the Git ids and tracked state of the files it reads: its `paths` and `inputs`, or every file
   when it declares no `paths`, less `exclude`, plus `invalidate_all`

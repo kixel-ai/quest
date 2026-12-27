@@ -48,8 +48,12 @@ env | grep -E '^(__)?MISE_' | sort > ${quote(join(bin, "settings"))}
 echo "$*" >> ${quote(join(bin, "calls"))}
 case "$*" in
 --version) cat ${quote(join(bin, "version"))} ;;
-"ls --missing --json")
-	if [ -e ${quote(join(tools, "tool"))} ]; then echo '{}'; else echo '{"tool":[{"version":"1"}]}'; fi ;;
+"install --locked --dry-run-code")
+	if grep -q unlocked mise.lock; then echo "tool@1 is not in the lockfile" >&2; exit 1; fi
+	if [ -n "$STUB_MISSING" ] || ! grep -qF "$(cat mise.lock)" ${quote(join(tools, "tool"))} 2>/dev/null; then
+		echo "tool@1 would install"
+		exit 1
+	fi ;;
 "install --locked")
 	mkdir ${quote(join(bin, "installing"))} || exit 96
 	sleep "\${STUB_INSTALL_SECONDS:-0}"
@@ -385,7 +389,10 @@ test("quest check asks a mise task for its two files, in the shape a digest can 
 		expect(problems({ ...good, "mise.toml": `[tools]\ntool = ${value}\nother = "1"\n` })).toEqual([
 			expect.stringContaining("mise.toml takes tool from the host, which mise.lock does not pin"),
 		]);
-	const settings = "[settings]\nexperimental = true\njobs = 4\n[settings.aqua]\ncosign = true\n";
+	expect(problems({ ...good, "mise.toml": `${MISE_TOML}[settings]\nlockfile = false\n` })).toEqual([
+		expect.stringContaining("mise.toml sets settings.lockfile"),
+	]);
+	const settings = "[settings]\nexperimental = true\nlockfile = true\njobs = 4\n[settings.aqua]\ncosign = true\n";
 	expect(problems({ ...good, "mise.toml": MISE_TOML + settings })).toEqual([]);
 	// Both toolchains' problems at once.
 	expect(problems({}, `${miseTask("a", "x")}[tests.n]\ntier = "pr"\nrun = "x"\n`)).toEqual([
@@ -433,14 +440,23 @@ test.if(posix)("--explain-key installs nothing, and refuses to name a key withou
 	const dir = repository({ "mise.toml": MISE_TOML, "mise.lock": LOCK, "quest.toml": miseTask("a", "tool") });
 	const calls = () => readFileSync(join(bin, "calls"), "utf8").trim().split("\n");
 	const explain = () => run(dir, {}, { explainKey: "a" });
-	await expect(explain()).rejects.toThrow("mise has not installed tool here, and explaining a key installs nothing");
-	expect(calls()).toEqual(["--version", "ls --missing --json"]);
+	await expect(explain()).rejects.toThrow(/explaining a key installs nothing.*\ntool@1 would install$/s);
+	expect(calls()).toEqual(["--version", "install --locked --dry-run-code"]);
 	expect(existsSync(join(bin, "data"))).toBe(false);
 
 	expect((await run(dir)).code).toBe(0);
 	rmSync(join(bin, "calls"));
 	expect((await explain()).stdout).toMatch(/^a digest [0-9a-f]{64}$/m);
-	expect(calls()).toEqual(["--version", "ls --missing --json", "env --json"]);
+	expect(calls()).toEqual(["--version", "install --locked --dry-run-code", "env --json"]);
+	// Nor does a run install when there is nothing to, so its tools may be in a directory it cannot write.
+	rmSync(join(bin, "data"), { recursive: true });
+	rmSync(join(bin, "calls"));
+	expect((await run(dir, {}, { remoteCache: false })).code).toBe(0);
+	expect(calls()).not.toContain("install --locked");
+	expect(existsSync(join(bin, "data"))).toBe(false);
+
+	write(dir, { "mise.lock": "# unlocked\n" });
+	await expect(explain()).rejects.toThrow("tool@1 is not in the lockfile");
 });
 
 test.if(posix)("runs sharing a mise data directory install one at a time", async () => {
@@ -451,6 +467,8 @@ test.if(posix)("runs sharing a mise data directory install one at a time", async
 		PATH: `${bin}:${process.env.PATH}`,
 		MISE_DATA_DIR: join(bin, "data"),
 		STUB_INSTALL_SECONDS: "0.2",
+		// Every run finds the tool missing, even one that starts after another installed it.
+		STUB_MISSING: "1",
 	};
 	const script = `const { miseEnvironment } = await import(${JSON.stringify(new URL("../src/ci/mise.ts", import.meta.url).href)});
 await miseEnvironment(${JSON.stringify(top)}, ${JSON.stringify(env)});`;
