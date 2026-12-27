@@ -8,7 +8,7 @@
 # tree, then their medians. Every task the cache holds replays, so what remains is the engine's own work plus the
 # tasks that never cache (`cache = false`).
 #
-#   same   Every run tests this checkout, inside its dev shell, as `quest run test` runs there.
+#   same   Every run tests this checkout, inside its dev shell, as `just test` runs there.
 #   fresh  Every run tests a new detached worktree of HEAD, as an agent's worktree or `quest land watch`'s fix
 #          checkout is, outside its dev shell, which no run captured before.
 #
@@ -39,7 +39,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Nested gates and tasks run this checkout's quest from where `quest run test` puts it, so every run's PATH is the same.
+# Nested gates and tasks run this checkout's quest from where `just test` puts it, so every run's PATH is the same.
 mkdir -p "$root/.tmp/shim"
 printf '#!/bin/sh\nexec bun --no-env-file "%s/packages/cli/src/bin.ts" "$@"\n' "$root" >"$root/.tmp/shim/quest.$$"
 chmod +x "$root/.tmp/shim/quest.$$"

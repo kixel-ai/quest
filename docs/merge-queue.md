@@ -614,12 +614,12 @@ squashes its picks in order onto `main` (a `quest-sync/stable-to-main`
 back-sync instead lands alone as a merge commit) and pushes that candidate to
 `quest-queue/main/candidate`. `.github/workflows/queue.yml` runs on each push
 there, checking every pick's quest with the base's `quest check` and running
-`quest run gate` against the base once for the whole candidate (`Queue build /
+`just gate` against the base once for the whole candidate (`Queue build /
 Build`); the queue fast-forwards `main` to a candidate whose required checks
 pass; there, unlike on a PR head, a required check run passes only on
 `success`, so one a pick makes skip or conclude neutral fails it. An admin
 lands an emergency fix, such as one for a deploy that broke the queue, by
-merging its PR past the ruleset after running `quest run ci` on its head:
+merging its PR past the ruleset after running `just ci` on its head:
 `gh pr merge <pr> --squash --admin`. Admins bypass only through a pull request,
 so the queue's fast-forward stays the only direct push to `main`, and the merge
 deploys as any other does. Platform verification runs after pushes to `main`

@@ -68,4 +68,4 @@ bun run --cwd packages/cache check  # Generate the Worker's types, then type-che
 bun run --cwd packages/cache test
 ```
 
-`quest run check` and `quest run test` run the same when a change reaches `packages/cache` or `packages/protocol`. The cache contract tests run the Worker with its Wrangler config against faked GitHub, R2 and B2.
+`just check` and `just test` run the same when a change reaches `packages/cache` or `packages/protocol`. The cache contract tests run the Worker with its Wrangler config against faked GitHub, R2 and B2.

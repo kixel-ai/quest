@@ -77,7 +77,7 @@ function includes(run: TaskTier, task: TaskTier): boolean {
 /** A parsed `quest.toml`. */
 export interface Manifest {
 	repo: ManifestRepo;
-	/** The `[tests.*]`, `[setup.*]`, generated recipe, and `[tasks.*]` entries. */
+	/** The `[tests.*]` then the `[setup.*]` entries, each in the order the manifest declares them. */
 	tasks: ManifestTask[];
 	/** The `[fmt]` table that replaces treefmt for `quest fmt`, or null. */
 	fmt: ManifestFmt | null;
@@ -196,7 +196,7 @@ interface ManifestRepo {
 	platforms: Platform[];
 	/** The platform the portable gate runs on. */
 	primary: Platform;
-	/** Other manifests whose tasks join these, by path from the repository root. */
+	/** Other manifests whose tests and setup steps join these, by path from the repository root. */
 	include: string[];
 	/** What pins tasks that do not override their toolchain. */
 	toolchain: Toolchain;
@@ -211,11 +211,7 @@ const FLAKE_FILES = ["flake.nix", "flake.lock"];
  */
 export type ManifestTask = {
 	name: string;
-	kind: "test" | "setup" | "task";
-	/** A short description shown by `quest run`, when declared. */
-	description?: string | null;
-	/** Interactive tasks run with inherited stdio and are never part of `quest test`. */
-	interactive?: boolean;
+	kind: "test" | "setup";
 	/** A test's tier; null for a setup step, which runs in whatever tier pulls it in. */
 	tier: TaskTier | null;
 	/** A test's phase, `main` unless set; null for a setup step, which runs in the phase of the tests after it. */
@@ -298,15 +294,6 @@ export type ManifestTask = {
 /** A manifest, or every reason it cannot be read. */
 type ParsedManifest = { ok: true; manifest: Manifest } | { ok: false; problems: string[] };
 
-/** Facts about a repository used to keep recipe expansion pure and deterministic. */
-export interface ManifestFacts {
-	hasGithub?: boolean;
-	hasQuest?: boolean;
-	hasBiome?: boolean;
-	hasDenyToml?: boolean;
-	hasJsWorkspace?: boolean;
-}
-
 /** The variables `quest test` sets for every task, which a task's `environment` cannot replace. */
 const RESERVED = [
 	"QUEST_BASE",
@@ -365,14 +352,13 @@ const SETUP_KEYS = [
 	"cpu_features",
 ];
 const TEST_KEYS = [...SETUP_KEYS, "tier", "phase", "tags", "paths", "cache", "release_gate"];
-const TASK_KEYS = [...SETUP_KEYS, "desc", "interactive"];
 const FMT_KEYS = ["run", "nix", "toolchain", "os", "environment"];
 const GENERATED_KEYS = ["paths", "command", "on_failure_units"];
 const LANDING_CHECK_KEYS = ["workflow", "artifact", "file"];
 /** A landing check's name, which its quests' file names and branches carry. */
 const LANDING_CHECK = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 /** Each kind's table in quest.toml. */
-const TABLE = { test: "tests", setup: "setup", task: "tasks" } as const;
+const TABLE = { test: "tests", setup: "setup" } as const;
 
 /** Where a task's problems are noted: its table's header. */
 const header = (task: { kind: ManifestTask["kind"]; name: string }) => `[${TABLE[task.kind]}.${task.name}]`;
@@ -465,8 +451,8 @@ const textReader =
 		path === MANIFEST_FILE ? { kind: "file", text } : null;
 
 /** Parse a self-contained document. Includes require loadQuestManifest. */
-export function parseQuestManifest(text: string, facts?: ManifestFacts): ParsedManifest {
-	return loadQuestManifest(textReader(text), facts);
+export function parseQuestManifest(text: string): ParsedManifest {
+	return loadQuestManifest(textReader(text));
 }
 
 /** The TOML of `file`, or an empty table once its problem is noted. */
@@ -491,40 +477,18 @@ export function manifestIncludes(text: string): string[] {
 }
 
 /**
- * Parse and validate a repository's `quest.toml` and the manifests it includes, which hold tasks, tests and setup steps:
+ * Parse and validate a repository's `quest.toml` and the manifests it includes, which hold only tests and setup steps:
  * the TOML, every key and value, and that each `after` entry names a declared test a run of this one's tier includes, or
  * a setup step (the only kind a setup step may name), that declares `outputs` or runs on every platform this one does,
  * without a cycle, and that no release-gating test runs after a `release_gate = false` one.
  */
-export function loadQuestManifest(readFile: ReadFile, givenFacts?: ManifestFacts): ParsedManifest {
+export function loadQuestManifest(readFile: ReadFile): ParsedManifest {
 	const read = new Reader();
 	const root = document(read, readFile(MANIFEST_FILE));
-	read.keys("top level", root, ["repo", "tests", "setup", "tasks", "recipes", "fmt", "land"]);
+	read.keys("top level", root, ["repo", "tests", "setup", "fmt", "land"]);
 	const repo = readRepo(read, root.repo ?? {});
 	const fmt = root.fmt === undefined ? null : readFmt(read, root.fmt, repo.toolchain);
 	const land = readLand(read, root.land ?? {});
-	const facts =
-		root.recipes === undefined
-			? {}
-			: (givenFacts ?? {
-					hasGithub: readFile(".github") !== null,
-					hasQuest: readFile("quest") !== null,
-					hasBiome: readFile("biome.json") !== null || readFile("biome.jsonc") !== null,
-					hasDenyToml: readFile("deny.toml") !== null || readFile(".cargo/deny.toml") !== null,
-					hasJsWorkspace: (() => {
-						const packageJson = readFile("package.json");
-						if (packageJson?.kind !== "file") return false;
-						try {
-							const parsed = JSON.parse(packageJson.text) as { workspaces?: unknown };
-							return (
-								Array.isArray(parsed.workspaces) ||
-								(typeof parsed.workspaces === "object" && parsed.workspaces !== null)
-							);
-						} catch {
-							return false;
-						}
-					})(),
-				});
 	const tasks: ManifestTask[] = [];
 	/** The tests whose `cache` is the default, which depends on whether another task runs after them. */
 	const settle: ManifestTask[] = [];
@@ -534,10 +498,10 @@ export function loadQuestManifest(readFile: ReadFile, givenFacts?: ManifestFacts
 	for (const path of repo.include) {
 		read.source = path;
 		const part = document(read, readFile(path));
-		read.keys("top level", part, ["tests", "setup", "tasks"]);
+		read.keys("top level", part, ["tests", "setup"]);
 		files.set(path, part);
 	}
-	for (const kind of ["test", "setup", "task"] as const)
+	for (const kind of ["test", "setup"] as const)
 		for (const [source, file] of files) {
 			read.source = source;
 			const tables = file[TABLE[kind]] ?? {};
@@ -546,37 +510,21 @@ export function loadQuestManifest(readFile: ReadFile, givenFacts?: ManifestFacts
 				continue;
 			}
 			for (const [name, table] of Object.entries(tables)) {
-				const parsedTask = readTask(read, kind, name, table, repo, source);
-				if (parsedTask === null) continue;
-				// Included interactive tasks get a stable namespace derived from their manifest directory. Tests and setup
-				// steps retain their historical names so existing `after` chains and CI selections remain compatible.
-				const prefix = source === MANIFEST_FILE ? null : source.split("/").slice(0, -1).join(":");
-				const task =
-					kind === "task" && prefix !== null
-						? {
-								...parsedTask,
-								name: `${prefix}:${parsedTask.name}`,
-								after: parsedTask.after.map((item) =>
-									isTable(file.tasks) && Object.hasOwn(file.tasks, item) ? `${prefix}:${item}` : item,
-								),
-							}
-						: parsedTask;
+				const task = readTask(read, kind, name, table, repo, source);
+				if (task === null) continue;
 				// One name space, so an `after` entry names one task.
-				const previous = tasks.find((other) => other.name === task.name);
+				const previous = tasks.find((other) => other.name === name);
 				if (previous) {
 					read.problem(
 						header(task),
 						previous.sourceFile === source
-							? previous.kind === "test" && task.kind === "setup"
-								? `[tests.${name}] has the same name; a setup step needs its own`
-								: `${header(previous)} has the same name`
+							? `[tests.${name}] has the same name; a setup step needs its own`
 							: `duplicate task from ${previous.sourceFile}`,
 					);
 					continue;
 				}
 				tasks.push(task);
 				if ((table as Table).cache === "remote") shared.add(task);
-				if (task.kind === "task") continue;
 				if (task.cpuFeatures && task.toolchain === "host")
 					read.problem(`${header(task)} cpu_features`, "a host task has no digest to name the host's CPU features in");
 				if (task.cache && task.toolchain === "host")
@@ -595,19 +543,6 @@ export function loadQuestManifest(readFile: ReadFile, givenFacts?: ManifestFacts
 				else if (kind === "test" && (table as Table).cache === undefined) settle.push(task);
 			}
 		}
-	// Recipe entries are generated after explicit declarations so a repository can override one by declaring a test of
-	// the same name. Generated tasks are ordinary tests and therefore participate in selection and caching.
-	read.source = MANIFEST_FILE;
-	for (const task of recipeTasks(read, root.recipes, repo, facts, settle, shared)) {
-		const existing = tasks.find((other) => other.name === task.name);
-		if (existing !== undefined) continue;
-		tasks.push(task);
-		if (task.cache && task.tier === "weekly")
-			read.problem(
-				`[tests.${task.name}] cache`,
-				"a weekly test must run again on the same code, so its result cannot be reused",
-			);
-	}
 	for (const task of settle) if (tasks.some((other) => other.after.includes(task.name))) task.cache = false;
 	// What a mise prerequisite wrote came from a host no digest names in full, so its consumers' passes stay there too
 	// unless their own tables share them.
@@ -963,7 +898,7 @@ function readTask(
 		read.problem(where, "expected a table");
 		return null;
 	}
-	read.keys(where, table, kind === "test" ? TEST_KEYS : kind === "setup" ? SETUP_KEYS : TASK_KEYS);
+	read.keys(where, table, kind === "test" ? TEST_KEYS : SETUP_KEYS);
 	const field = (key: string) => `${where} ${key}`;
 
 	let tier: TaskTier | undefined;
@@ -971,11 +906,6 @@ function readTask(
 		if (table.tier === undefined) read.problem(where, "missing `tier`");
 		else if (TASK_TIERS.includes(table.tier as TaskTier)) tier = table.tier as TaskTier;
 		else read.problem(field("tier"), `expected one of ${TASK_TIERS.join(", ")}`);
-	}
-	if (kind === "task") {
-		if (table.tier !== undefined) read.problem(field("tier"), "does not apply to an interactive task");
-		if (table.tags !== undefined) read.problem(field("tags"), "does not apply to an interactive task");
-		if (table.paths !== undefined) read.problem(field("paths"), "does not apply to an interactive task");
 	}
 	let phase: TaskPhase = "main";
 	if (kind === "test" && table.phase !== undefined) {
@@ -1004,15 +934,8 @@ function readTask(
 	const task: ManifestTask = {
 		name,
 		kind,
-		...(kind === "task"
-			? {
-					description: table.desc === undefined ? null : (read.string(field("desc"), table.desc) ?? null),
-					interactive:
-						table.interactive === undefined ? true : (read.boolean(field("interactive"), table.interactive) ?? true),
-				}
-			: {}),
-		tier: kind === "setup" || kind === "task" ? null : (tier ?? "pr"),
-		phase: kind === "setup" || kind === "task" ? null : phase,
+		tier: kind === "setup" ? null : (tier ?? "pr"),
+		phase: kind === "setup" ? null : phase,
 		tags: list("tags", (where, value) => {
 			const tags = read.labels(where, value);
 			if (Array.isArray(value) && value.length === 0) read.problem(where, "expected at least one tag");
@@ -1021,12 +944,7 @@ function readTask(
 		run,
 		after: list("after", (where, value) => read.list(where, value, () => null)),
 		// A setup step's own inputs select only its consumers, through `after`.
-		paths:
-			kind === "setup" || kind === "task"
-				? []
-				: table.paths === undefined
-					? null
-					: read.patterns(field("paths"), table.paths),
+		paths: kind === "setup" ? [] : table.paths === undefined ? null : read.patterns(field("paths"), table.paths),
 		exclude: list("exclude", (where, value) => read.patterns(where, value)),
 		inputs: list("inputs", (where, value) => read.patterns(where, value)),
 		caches: list("caches", (where, value) => read.labels(where, value)),
@@ -1045,7 +963,7 @@ function readTask(
 		// reused pass would skip each. A deterministic nightly test may still opt in, so a `main` nightly's passes serve
 		// the release gate. A setup step writes files its consumers read, which a reused pass would not restore.
 		cache:
-			kind === "setup" || kind === "task"
+			kind === "setup"
 				? false
 				: readCache(
 						read,
@@ -1121,360 +1039,6 @@ function readTask(
 	return task;
 }
 
-type RecipeName = "lint" | "rust" | "ts" | "python";
-
-/** Parse one opt-in recipe value. `false` disables it, `true` keeps its defaults. */
-function recipeConfig(read: Reader, name: RecipeName, value: unknown): Table | null {
-	const where = `[recipes] ${name}`;
-	if (value === undefined) return null;
-	if (value === false) return null;
-	if (value === true) return {};
-	if (!isTable(value)) {
-		read.problem(where, "expected true, false, or a table");
-		return null;
-	}
-	return value;
-}
-
-/** Expand the small, portable language recipes into ordinary read-only tests. */
-function recipeTasks(
-	read: Reader,
-	value: unknown,
-	repo: ManifestRepo,
-	facts: ManifestFacts,
-	settle: ManifestTask[],
-	shared: Set<ManifestTask>,
-): ManifestTask[] {
-	if (value === undefined) return [];
-	if (!isTable(value)) {
-		read.problem("[recipes]", "expected a table of lint, rust, ts, and python recipes");
-		return [];
-	}
-	const names: RecipeName[] = ["lint", "rust", "ts", "python"];
-	read.keys("[recipes]", value, names);
-	const output: ManifestTask[] = [];
-	const dollar = "$";
-	const withInputs = (config: Table, extra: string[]): Table => ({
-		...config,
-		inputs:
-			config.inputs === undefined
-				? extra
-				: Array.isArray(config.inputs)
-					? [...new Set([...config.inputs, ...extra])]
-					: config.inputs,
-	});
-	const addOne = (name: string, config: Table, run: string, defaults: Table = {}): void => {
-		const table: Table = {
-			tier: "gate",
-			phase: "fast",
-			tags: ["check"],
-			...defaults,
-			...config,
-			run,
-		};
-		const effectiveToolchain =
-			table.toolchain ?? (table.nix === undefined ? repo.toolchain : table.nix ? "nix" : "host");
-		if (effectiveToolchain !== "nix") delete table.dev_shell;
-		// `nix = false` selects host tools, which cannot safely reuse a pass. A recipe can opt into mise explicitly when
-		// it needs a pinned non-Nix toolchain and cacheable Windows execution.
-		if (table.nix === false && config.cache === undefined) table.cache = false;
-		if (
-			(table.nix === false || (table.toolchain !== undefined && table.toolchain !== "nix")) &&
-			table.dev_shell !== undefined
-		)
-			delete table.dev_shell;
-		const task = readTask(read, "test", name, table, repo, MANIFEST_FILE);
-		if (task !== null) {
-			output.push(task);
-			if (config.cache === undefined && defaults.cache === undefined) settle.push(task);
-			if (config.cache === "remote") shared.add(task);
-		}
-	};
-	const add = (name: string, config: Table, run: string, defaults: Table = {}): void => {
-		const selectorsValid =
-			config.platforms !== undefined
-				? config.os === undefined &&
-					config.arch === undefined &&
-					Array.isArray(config.platforms) &&
-					config.platforms.every((item) => typeof item === "string" && validPlatform(item))
-				: ["os", "arch"].every((key) => {
-						const value = config[key];
-						if (value === undefined) return true;
-						if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) return false;
-						const choices = key === "os" ? HOST : TASK_ARCHES;
-						return value.every((item) => choices.includes(item as never));
-					});
-		if (!selectorsValid) {
-			addOne(name, config, run, defaults);
-			return;
-		}
-		const explicit = readPlatforms(read, `[tests.${name}]`, config, false, repo.platforms);
-		const effectiveToolchain =
-			config.toolchain ?? (config.nix === undefined ? repo.toolchain : config.nix ? "nix" : "host");
-		const namesWindows =
-			(Array.isArray(config.platforms) &&
-				config.platforms.some((platform) => typeof platform === "string" && platform.startsWith("windows/"))) ||
-			(Array.isArray(config.os) && config.os.includes("windows"));
-		const windows = explicit.filter((platform) => platform.startsWith("windows/"));
-		const portable = explicit.filter((platform) => !platform.startsWith("windows/"));
-		const withoutSelectors = ({ os: _os, arch: _arch, ...rest }: Table): Table => rest;
-		const windowsConfig = () => {
-			const without = withoutSelectors(config);
-			if (effectiveToolchain !== "nix") return without;
-			const { nix: _nix, toolchain: _toolchain, dev_shell: _devShell, ...host } = without;
-			return { ...host, toolchain: "host" };
-		};
-		const windowsDefaults = { ...defaults, tier: defaults.tier ?? "nightly" };
-		if (namesWindows && windows.length > 0 && portable.length > 0) {
-			addOne(name, { ...withoutSelectors(config), platforms: portable }, run, defaults);
-			addOne(`windows-${name}`, { ...windowsConfig(), platforms: windows }, run, windowsDefaults);
-		} else if (namesWindows && windows.length > 0) {
-			addOne(`windows-${name}`, { ...windowsConfig(), platforms: windows }, run, windowsDefaults);
-		} else if (windows.length > 0) {
-			addOne(name, { ...withoutSelectors(config), platforms: portable }, run, defaults);
-			if (config.platforms === undefined && config.os === undefined && config.arch === undefined)
-				output.at(-1)!.scoped = false;
-		} else addOne(name, config, run, defaults);
-	};
-	const enabled = (name: RecipeName): Table | null => recipeConfig(read, name, value[name]);
-	const toggle = (config: Table, key: string, otherwise = true): boolean => {
-		if (config[key] === undefined) return otherwise;
-		const result = read.boolean(`[recipes] ${key}`, config[key]);
-		return result ?? otherwise;
-	};
-	const common = (config: Table): Table => {
-		const allowed = [
-			"tier",
-			"phase",
-			"platforms",
-			"os",
-			"arch",
-			"dev_shell",
-			"nix",
-			"toolchain",
-			"exclude",
-			"inputs",
-			"paths",
-			"cache",
-			"environment",
-			"pass",
-			"ci",
-		];
-		const picked: Table = {};
-		for (const key of allowed) if (config[key] !== undefined) picked[key] = config[key];
-		return picked;
-	};
-	const lint = enabled("lint");
-	if (lint !== null) {
-		read.keys("[recipes] lint", lint, [
-			"format",
-			"shellcheck",
-			"actionlint",
-			"quest_check",
-			"tier",
-			"phase",
-			"platforms",
-			"os",
-			"arch",
-			"dev_shell",
-			"nix",
-			"toolchain",
-			"exclude",
-			"inputs",
-			"paths",
-			"cache",
-			"environment",
-			"pass",
-			"ci",
-		]);
-		const base = common(lint);
-		if (toggle(lint, "format")) add("format", base, "quest fmt --check");
-		if (toggle(lint, "shellcheck"))
-			add(
-				"shellcheck",
-				{ ...base, paths: base.paths ?? ["**/*.sh"] },
-				`files=(); while IFS= read -r -d '' file; do files+=("${dollar}file"); done < <(git ls-files -z -- '*.sh'); (( ${dollar}{#files[@]} == 0 )) || shellcheck "${dollar}{files[@]}"`,
-				{
-					dev_shell: "lint",
-				},
-			);
-		if (facts.hasGithub && toggle(lint, "actionlint"))
-			add("actionlint", base, "actionlint && zizmor --offline .github", { dev_shell: "lint", paths: [".github/"] });
-		if (facts.hasQuest && toggle(lint, "quest_check"))
-			add(
-				"quest-check",
-				{
-					...base,
-					inputs: [...(Array.isArray(base.inputs) ? base.inputs : []), "quest.toml"],
-					paths: ["quest/", "quest.toml"],
-					cache: false,
-				},
-				"quest check",
-			);
-	}
-	const rust = enabled("rust");
-	if (rust !== null) {
-		read.keys("[recipes] rust", rust, [
-			"clippy",
-			"nextest",
-			"deny",
-			"shear",
-			"sort",
-			"doc",
-			"tier",
-			"phase",
-			"platforms",
-			"os",
-			"arch",
-			"dev_shell",
-			"nix",
-			"toolchain",
-			"exclude",
-			"inputs",
-			"paths",
-			"cache",
-			"environment",
-			"pass",
-			"ci",
-		]);
-		const base = {
-			...common(rust),
-			dev_shell: rust.dev_shell ?? "rust",
-			paths: rust.paths ?? ["**/*.rs", "**/Cargo.toml", "**/Cargo.lock"],
-			inputs: rust.inputs ?? [
-				"Cargo.toml",
-				"Cargo.lock",
-				"rust-toolchain.toml",
-				"rust-toolchain",
-				".cargo/config.toml",
-				".cargo/config",
-				"deny.toml",
-				".cargo/deny.toml",
-				"clippy.toml",
-				".clippy.toml",
-				"rustfmt.toml",
-			],
-		};
-		const nextestBase = rust.inputs === undefined ? (({ inputs: _inputs, ...rest }) => rest)(base) : base;
-		if (toggle(rust, "clippy"))
-			add(
-				"clippy",
-				withInputs(base, ["**/clippy.toml", "**/.clippy.toml"]),
-				"cargo clippy --locked --workspace --all-targets --all-features -- -D warnings",
-			);
-		if (toggle(rust, "nextest"))
-			add(
-				"nextest",
-				{ ...nextestBase, tags: ["test"], phase: "main", workspace: "cargo", caches: ["mbx"] },
-				"cargo nextest run --locked $QUEST_CARGO_PACKAGES",
-			);
-		if (toggle(rust, "deny", facts.hasDenyToml ?? false))
-			add("deny", withInputs(base, ["deny.toml", ".cargo/deny.toml"]), "cargo deny check");
-		if (toggle(rust, "shear")) add("shear", base, "cargo shear");
-		if (toggle(rust, "sort")) add("sort", base, "cargo sort --workspace --check");
-		if (toggle(rust, "doc"))
-			add("doc", { ...base, tags: ["test"], phase: "main" }, "cargo doc --locked --workspace --no-deps");
-	}
-	const ts = enabled("ts");
-	if (ts !== null) {
-		read.keys("[recipes] ts", ts, [
-			"biome",
-			"tsc",
-			"test",
-			"tier",
-			"phase",
-			"platforms",
-			"os",
-			"arch",
-			"dev_shell",
-			"nix",
-			"toolchain",
-			"exclude",
-			"inputs",
-			"paths",
-			"cache",
-			"environment",
-			"pass",
-			"ci",
-		]);
-		const base = {
-			...common(ts),
-			dev_shell: ts.dev_shell ?? "js",
-			paths: ts.paths ?? [
-				"**/*.js",
-				"**/*.jsx",
-				"**/*.mjs",
-				"**/*.cjs",
-				"**/*.ts",
-				"**/*.tsx",
-				"**/*.mts",
-				"**/*.cts",
-				"**/*.json",
-				"**/*.jsonc",
-				"**/tsconfig.json",
-				"**/package.json",
-				"bun.lock",
-			],
-		};
-		if (toggle(ts, "biome", facts.hasBiome ?? true)) add("biome", base, "biome check --error-on-warnings .");
-		if (toggle(ts, "tsc")) add("tsc", base, "bun run tsc -b");
-		if (toggle(ts, "test"))
-			add(
-				"test-packages",
-				{ ...base, tags: ["test"], phase: "main", ...(facts.hasJsWorkspace ? { workspace: "js" } : {}) },
-				facts.hasJsWorkspace ? "bun run $QUEST_BUN_FILTERS test" : "bun test",
-			);
-	}
-	const python = enabled("python");
-	if (python !== null) {
-		read.keys("[recipes] python", python, [
-			"ruff",
-			"pyright",
-			"pytest",
-			"tier",
-			"phase",
-			"platforms",
-			"os",
-			"arch",
-			"dev_shell",
-			"nix",
-			"toolchain",
-			"exclude",
-			"inputs",
-			"paths",
-			"cache",
-			"environment",
-			"pass",
-			"ci",
-		]);
-		const base = {
-			...common(python),
-			dev_shell: python.dev_shell ?? "py",
-			paths: python.paths ?? ["**/*.py", "pyproject.toml", "uv.lock"],
-			inputs: python.inputs ?? [
-				"pyproject.toml",
-				"uv.lock",
-				"ruff.toml",
-				".ruff.toml",
-				"pyrightconfig.json",
-				"pytest.ini",
-				"tox.ini",
-				"setup.cfg",
-			],
-		};
-		if (toggle(python, "ruff"))
-			add("ruff", withInputs(base, ["**/ruff.toml", "**/.ruff.toml", "**/pyproject.toml"]), "ruff check .");
-		if (toggle(python, "pyright")) add("pyright", withInputs(base, ["pyrightconfig.json", "**/*.pyi"]), "pyright");
-		if (toggle(python, "pytest"))
-			add(
-				"pytest",
-				{ ...withInputs(base, ["pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg"]), tags: ["test"], phase: "main" },
-				"pytest",
-			);
-	}
-	return output;
-}
-
 /** Whether `name`, a unit's name, matches `pattern`, where `*` matches any run of characters and `?` any one. */
 export function unitMatches(pattern: string, name: string): boolean {
 	const source = pattern
@@ -1536,14 +1100,6 @@ function checkAfter(read: Reader, tasks: ManifestTask[]): void {
 			const first = byName.get(name);
 			if (first === undefined) {
 				read.problem(where, `no test or setup step is named \`${name}\``);
-				continue;
-			}
-			if (task.kind !== "task" && first.kind === "task") {
-				read.problem(where, `\`${name}\` is an interactive task, which a test or setup step cannot run after`);
-				continue;
-			}
-			if (task.kind === "task" && first.kind === "test") {
-				read.problem(where, `\`${name}\` is a test, which an interactive task cannot run after`);
 				continue;
 			}
 			// A setup step has no tier, so a test it pulled in could run outside its own.
@@ -1620,12 +1176,8 @@ function checkReleaseGate(read: Reader, tasks: ManifestTask[]): void {
 /** What a run picks from a manifest. */
 export interface TaskSelection {
 	tier: TaskTier;
-	/** The tests, setup steps, or explicitly allowed utility tasks to run whatever their tier or the change. */
+	/** The tests and setup steps to run whatever their tier or the change, or null to pick tests by tier. */
 	only: readonly string[] | null;
-	/** Permit an explicit utility task in `only`; ordinary test selection never includes interactive tasks. */
-	allowTasks?: boolean;
-	/** Prerequisites already run by an interactive task runner. */
-	completed?: readonly string[];
 	/** The tests and setup steps to leave out, which no picked task may run after. */
 	skip?: readonly string[];
 	/** Keep only the picked tasks carrying any of these tags, before adding what they run after, or null for all. */
@@ -1660,15 +1212,14 @@ export function redeclaredTasks(
 ): ReadonlySet<string> | null {
 	if (changed.some((path) => manifest.repo.invalidateAll.some((pattern) => matches(pattern, path)))) return null;
 	const names = new Set<string>();
-	const testedTasks = (value: Manifest): ManifestTask[] => value.tasks.filter((task) => task.kind !== "task");
-	for (const task of testedTasks(manifest))
+	for (const task of manifest.tasks)
 		if (task.sourceFile !== MANIFEST_FILE && changed.includes(task.sourceFile)) names.add(task.name);
 	if (changed.includes(MANIFEST_FILE)) {
 		// What `include` adds or moves shows in the tasks themselves.
 		const policy = (repo: ManifestRepo) => canonical({ ...repo, include: [] });
 		if (base === null || policy(base.repo) !== policy(manifest.repo)) return null;
-		const before = new Map(testedTasks(base).map((task) => [task.name, canonical(task)]));
-		for (const task of testedTasks(manifest)) if (before.get(task.name) !== canonical(task)) names.add(task.name);
+		const before = new Map(base.tasks.map((task) => [task.name, canonical(task)]));
+		for (const task of manifest.tasks) if (before.get(task.name) !== canonical(task)) names.add(task.name);
 	}
 	// A set visits the names added to it as it goes, so this walks on to indirect consumers.
 	for (const name of names) for (const task of manifest.tasks) if (task.after.includes(name)) names.add(task.name);
@@ -1754,7 +1305,6 @@ export function reachedPaths(
  */
 function selectTasks(manifest: Manifest, pick: TaskSelection, platforms: readonly Platform[]) {
 	const byName = new Map(manifest.tasks.map((task) => [task.name, task]));
-	const completed = new Set(pick.completed ?? []);
 	const runsHere = (task: ManifestTask) => task.platforms.some((platform) => platforms.includes(platform));
 	const declared = (name: string): ManifestTask => {
 		const task = byName.get(name);
@@ -1766,8 +1316,6 @@ function selectTasks(manifest: Manifest, pick: TaskSelection, platforms: readonl
 	if (pick.only !== null) {
 		chosen = pick.only.map((name) => {
 			const task = declared(name);
-			if (task.kind === "task" && !pick.allowTasks)
-				throw new InputError(`${MANIFEST_FILE} task ${name} is interactive; use quest run`);
 			if (skipped.has(name)) throw new InputError(`cannot both request and skip ${name}`);
 			if (!runsHere(task)) throw new InputError(`task ${name} runs only on ${task.platforms.join(", ")}`);
 			return task;
@@ -1795,12 +1343,10 @@ function selectTasks(manifest: Manifest, pick: TaskSelection, platforms: readonl
 	chosen = chosen.filter((task) => !skipped.has(task.name));
 	/** The tasks `task` runs after, failing on a skipped one. */
 	const before = (task: ManifestTask): ManifestTask[] =>
-		task.after
-			.filter((name) => !completed.has(name))
-			.map((name) => {
-				if (skipped.has(name)) throw new InputError(`cannot skip ${name}: ${task.name} runs after it`);
-				return byName.get(name)!;
-			});
+		task.after.map((name) => {
+			if (skipped.has(name)) throw new InputError(`cannot skip ${name}: ${task.name} runs after it`);
+			return byName.get(name)!;
+		});
 	return { chosen, before };
 }
 

@@ -28,16 +28,16 @@ test.each([
 			.map((id) => `{"content":"Command running in background with ID: ${id}. Output is being written to: x"}\n`)
 			.join(""),
 	);
-	const gate = shell("b1", "cd repo && quest gate quest run test > .tmp/test.log 2>&1");
+	const gate = shell("b1", "cd repo && quest gate just test > .tmp/test.log 2>&1");
 	const admit = shell("b4", "quest --root . admit");
 	const wait = shell("b5", "bun run --silent quest wait pr 806 --since 2026-11-21T00:00:00Z");
 	// The global --root, in each spelling, still names the command.
 	const rooted = shell("b9", "quest --root .worktrees/a --root='a b' --root a\\ b wait land 807");
 	const nested = shell("c2", "cd x && bash -c '/nix/store/q/bin/quest gate quest wait pr 808'");
-	const loop = shell("c3", 'for target in check test; do quest gate quest run "$target"; done');
+	const loop = shell("c3", 'for target in check test; do quest gate just "$target"; done');
 	const escaped = shell("c4", "/bin/bash -lc 'quest gate -- status'");
 
-	const pinned = shell("c6", "taskset -c 0 quest gate quest run test");
+	const pinned = shell("c6", "taskset -c 0 quest gate just test");
 	const stop = {
 		hook_event_name: event,
 		cwd,
@@ -48,7 +48,7 @@ test.each([
 		background_tasks: [
 			gate,
 			// Another agent's gate.
-			shell("b2", 'quest --root "a b" gate quest run check'),
+			shell("b2", 'quest --root "a b" gate just check'),
 
 			// This agent's commands that it need not block on.
 			shell("b3", "npm run dev"),
@@ -84,7 +84,7 @@ test.each([
 	]);
 	// Without a transcript, every running gate counts as the agent's, but no wait does.
 	const unowned = JSON.parse(hook({ ...stop, [key]: "" }, deps)).reason;
-	expect(unowned).toContain("quest run check");
+	expect(unowned).toContain("just check");
 	expect(unowned).toContain(nested.command);
 	expect(unowned).toContain(loop.command);
 	expect(unowned).toContain(pinned.command);

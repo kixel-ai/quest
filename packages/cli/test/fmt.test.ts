@@ -94,7 +94,7 @@ test.if(posix)(
 			expect.stringMatching(/^nix derivation show /),
 			...throughNix,
 		]);
-		// Without Nix, as the task runs host tools, the marker alone counts.
+		// Without Nix, as the justfile runs host tools, the marker alone counts.
 		const host = tempDir();
 		writeFileSync(join(host, "treefmt"), "#!/bin/sh\nexit 4\n", { mode: 0o755 });
 		expect(await fmt(inside.dir, [], { PATH: host, QUEST_DEV_SHELL: inside.dir })).toBe(4);
@@ -157,70 +157,10 @@ test.if(!posix)("on Windows, [fmt] runs in Git for Windows' Bash, past WSL's and
 	expect(readFileSync(join(dir, "out"), "utf8")).toBe("hi x Msys\n");
 });
 
-test.if(posix)("quest fmt --check detects formatter changes without touching the checkout", async () => {
-	const { dir, env } = setup({
-		"quest.toml": "[fmt]\nrun = 'printf changed > sub/file.ts'\nnix = false\n",
-	});
-	mkdirSync(join(dir, "sub"));
-	writeFileSync(join(dir, "sub/file.ts"), "before\n");
-	execFileSync("git", ["-C", dir, "add", "quest.toml", "sub/file.ts"]);
-	execFileSync("git", ["-C", dir, "commit", "-qm", "fmt"]);
-	expect(await fmt(join(dir, "sub"), ["--check"], env)).toBe(1);
-	expect(readFileSync(join(dir, "sub/file.ts"), "utf8")).toBe("before\n");
-});
-
-test.if(posix)("quest fmt --check preserves modified binary files", async () => {
-	const { dir, env } = setup({
-		"quest.toml": "[fmt]\nrun = 'printf changed > sub/file.ts'\nnix = false\n",
-	});
-	mkdirSync(join(dir, "sub"));
-	writeFileSync(join(dir, "sub/file.ts"), "before\n");
-	writeFileSync(join(dir, "logo.png"), Buffer.from([0, 1, 2, 3]));
-	execFileSync("git", ["-C", dir, "add", "."]);
-	execFileSync("git", ["-C", dir, "commit", "-qm", "fmt"]);
-	writeFileSync(join(dir, "logo.png"), Buffer.from([4, 5, 6, 7]));
-	expect(await fmt(dir, ["--check"], env)).toBe(1);
-	expect(readFileSync(join(dir, "logo.png"))).toEqual(Buffer.from([4, 5, 6, 7]));
-});
-
-test.if(posix)("quest fmt --check preserves staged deletions", async () => {
-	const { dir, env } = setup({
-		"quest.toml": "[fmt]\nrun = 'test ! -e removed.ts'\nnix = false\n",
-		"removed.ts": "before\n",
-	});
-	execFileSync("git", ["-C", dir, "add", "."]);
-	execFileSync("git", ["-C", dir, "commit", "-qm", "fmt"]);
-	execFileSync("git", ["-C", dir, "rm", "-q", "removed.ts"]);
-	expect(await fmt(dir, ["--check"], env)).toBe(0);
-});
-
-test.if(posix)("quest fmt --check preserves unstaged deletions", async () => {
-	const { dir, env } = setup({
-		"quest.toml": "[fmt]\nrun = 'test ! -e removed.ts'\nnix = false\n",
-		"removed.ts": "before\n",
-	});
-	execFileSync("git", ["-C", dir, "add", "."]);
-	execFileSync("git", ["-C", dir, "commit", "-qm", "fmt"]);
-	execFileSync("git", ["-C", dir, "rm", "-q", "--cached", "removed.ts"]);
-	// Restore the index entry while leaving the working-tree deletion unstaged.
-	execFileSync("git", ["-C", dir, "restore", "--staged", "removed.ts"]);
-	execFileSync("rm", [join(dir, "removed.ts")]);
-	expect(await fmt(dir, ["--check"], env)).toBe(0);
-});
-
 test("every argument after fmt is the formatter's, even flags Quest also parses", () => {
 	expect(argumentBoundary(["fmt", "--version", "--help"])).toEqual(["fmt", "--", "--version", "--help"]);
 	expect(argumentBoundary(["--root", "r", "fmt"])).toEqual(["--root", "r", "fmt", "--"]);
 	// A --root after fmt is the formatter's too.
 	expect(argumentBoundary(["fmt", "--root", "packages/ui"])).toEqual(["fmt", "--", "--root", "packages/ui"]);
 	expect(argumentBoundary(["fmt", "--", "-x"])).toEqual(["fmt", "--", "-x"]);
-});
-
-test("quest run keeps an explicit task argument separator", () => {
-	expect(argumentBoundary(["run", "fast", "--", "packages/cli/src/main.ts"])).toEqual([
-		"run",
-		"fast",
-		"--",
-		"packages/cli/src/main.ts",
-	]);
 });

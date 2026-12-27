@@ -82,14 +82,6 @@ export function argumentBoundary(argv: string[]): string[] {
 	// Every argument after fmt is the formatter's, a --root included; Quest's own goes before fmt.
 	if (argv[index] === "fmt")
 		return argv[index + 1] === "--" ? argv : [...argv.slice(0, index + 1), "--", ...argv.slice(index + 1)];
-	if (argv[index] === "run") {
-		let task = index + 1;
-		while (argv[task] === "--list" || argv[task] === "--json") task++;
-		if (argv[task] && argv[task] !== "--" && !argv[task]!.startsWith("-")) if (argv[task + 1] === "--") return argv;
-		if (argv[task] && argv[task] !== "--" && !argv[task]!.startsWith("-"))
-			return [...argv.slice(0, task + 1), "--", ...argv.slice(task + 1)];
-		return argv;
-	}
 	if (argv[index] !== "gate") return argv;
 	const command = gateBoundary(argv, index + 1);
 	if (command === null || !argv[command] || argv[command].startsWith("-")) return argv;

@@ -1,4 +1,4 @@
-// The CLIs `quest run review-sandbox` covers, and the summary it ends with, so a host timer's alert names the CLI and
+// The CLIs `just review-sandbox` covers, and the summary it ends with, so a host timer's alert names the CLI and
 // release that broke. scripts/test.ts runs each CLI's live tests on its own, so one CLI's failure never hides
 // another's result.
 

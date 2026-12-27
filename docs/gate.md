@@ -19,7 +19,7 @@ Arguments, working directory, environment, terminal streams, and the exit
 status pass through. Quest never loads the working directory's `.env` files, as
 Bun otherwise would, so a repository's `.env.development` cannot override the
 variables a gated build was given. [`quest test`](ci.md) gates each of its tasks
-itself, so `quest run check` and `quest run test` need no gate around them.
+itself, so `just check` and `just test` need no gate around them.
 
 A nested gate, inside an already admitted command, runs at once.
 

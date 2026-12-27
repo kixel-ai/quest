@@ -11,7 +11,7 @@ export const GiB = 2 ** 30;
 
 export const bin = fileURLToPath(new URL("../src/bin.ts", import.meta.url));
 
-// Bun reads the checkout's config only from its working directory, which the shell wrapper preserves.
+// Bun reads the checkout's config only from its working directory, which Just changes.
 export const config = `--config=${fileURLToPath(new URL("../../../bunfig.toml", import.meta.url))}`;
 
 export const quote = (word: string) => JSON.stringify(word);
@@ -82,22 +82,15 @@ export function descendant(dir: string, rest: string, { leave = false } = {}) {
 
 export type Run = (command: string[], env: NodeJS.ProcessEnv, cancel: Cancellation) => Promise<number>;
 
-/** Runs a shell recipe in `dir` from a temporary script. */
-export function shell(dir: string, recipe: string): string[] {
-	const script = join(dir, "recipe.sh");
-	writeFileSync(
-		script,
-		`#!/bin/sh
-set -eu
-${recipe}
-`,
-		{ mode: 0o755 },
-	);
-	return [script];
+/** Just runs `recipe` in `dir`, from a justfile holding only that recipe. */
+export function just(dir: string, recipe: string): string[] {
+	const justfile = join(dir, "justfile");
+	writeFileSync(justfile, `phase:\n    ${recipe}\n`);
+	return ["just", "--justfile", justfile, "--working-directory", dir, "phase"];
 }
 
 /**
- * A check's phase: the shell wrapper runs a Bash script that traps SIGTERM and SIGHUP, which runs `leaf` under
+ * A check's phase: Just runs a Bash script that traps SIGTERM and SIGHUP, which runs `leaf` under
  * GNU time. Bash runs a trap only once its foreground command ends, and GNU time dies on either
  * signal without forwarding it, so only a signal delivered to every layer reaches the leaf.
  */
@@ -107,7 +100,7 @@ export function phase(dir: string, leaf: string): string[] {
 		script,
 		`trap 'exit 143' TERM\ntrap 'exit 129' HUP\ncommand time -o /dev/null ${quote(process.execPath)} ${quote(leaf)}\n`,
 	);
-	return shell(dir, `bash ${quote(script)}`);
+	return just(dir, `bash ${quote(script)}`);
 }
 
 export function running(pid: number): boolean {

@@ -35,12 +35,12 @@ export function canceller(): Canceller {
 
 /**
  * Follow Quest's own SIGINT, SIGTERM, and SIGHUP until closed: the first aborts `signal` with its
- * name, and any later one aborts `kill`. When the first is a SIGTERM that a shell may also forward (see
+ * name, and any later one aborts `kill`. When the first is a SIGTERM that Just may also forward (see
  * `relayedByJust`), one more SIGTERM is taken as that copy rather than as a second signal.
  */
 export function interrupts(): Interrupts {
 	const cancel = canceller();
-	let copy = false; // Whether one more SIGTERM may still be a shell's copy of the first.
+	let copy = false; // Whether one more SIGTERM may still be Just's copy of the first.
 	const handle = (name: NodeJS.Signals) => {
 		if (!cancel.signal.aborted) {
 			copy = name === "SIGTERM" && relayedByJust();
@@ -160,10 +160,14 @@ export function signalGroup(group: number, name: NodeJS.Signals | 0, probe = sys
 	}
 }
 
-/** Whether Just is this process's parent and shares its process group. */
+/**
+ * Whether Just is this process's parent and shares its process group. Just forwards each SIGTERM it
+ * gets to the command it runs, so a SIGTERM sent to that group reaches this process twice: once
+ * directly, and once as Just's copy.
+ */
 function relayedByJust(): boolean {
 	if (process.platform === "win32") return false;
 	const all = processes();
 	const parent = all.find(({ pid }) => pid === process.ppid);
-	return parent?.name === "just" && parent?.group === all.find(({ pid }) => pid === process.pid)?.group;
+	return parent?.name === "just" && parent.group === all.find(({ pid }) => pid === process.pid)?.group;
 }
