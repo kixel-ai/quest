@@ -43,5 +43,4 @@ Recurrence & exit criteria:
 ## Related
 
 - [Add arbitre to mkFlake and replace actionlint + zizmor in quest](/quest/m1/adopt-arbitre.md) - immediate adoption track from the same spike
-- [Harden quest-land Dependabot auto-landing defaults and move bot.ts into packages/land](/quest/m1/audit-remediation/harden-dependabot-and-move-bot.md) - overlaps with replacing Dependabot via `mise upgrade --pr`
 - [Adopt mise-backed Windows tasks and remote cache after rollout](/quest/m0/ci/mise-windows-toolchain-cache.md) - existing `mise` Windows toolchain rollout

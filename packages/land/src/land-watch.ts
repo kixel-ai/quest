@@ -24,6 +24,7 @@ import { manualPicked, pinned, type Reason } from "@kixel-ai/quest-github/land";
 import { lacksApproval } from "@kixel-ai/quest-github/merge";
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
 import type { QueueFailure as ProtocolQueueFailure } from "@kixel-ai/quest-protocol/queue";
+import type { BotRules } from "./bot";
 import {
 	baseRemote,
 	type CandidateCheck,
@@ -94,8 +95,8 @@ export interface WatchOptions {
 	candidateChecks?: readonly CandidateCheck[];
 	/** Where to post an alert for each outage the watcher cannot clear, such as a branch GitHub refuses to restore. */
 	alertUrl?: string;
-	/** Request landing for Dependabot's PRs, but for those changing a path a `deny` pattern matches. */
-	dependabot?: { deny: readonly string[] };
+	/** On the own queue, request landing for the Dependabot PRs these rules let through. */
+	dependabot?: BotRules;
 }
 
 /**
@@ -1041,8 +1042,8 @@ async function handle(
  * One pass over the base's open PRs: handle each removal from the merge queue since the last pass,
  * oldest first, and remember each one handled, so a restart neither misses nor repeats one. The
  * first pass starts `SETTLE` before it. A PR closed before a pass reads its removal is not read.
- * Then it requests landing for Dependabot's PRs, when the base opts in, and enqueues each armed pick GitHub left out of
- * the queue. Finally process pending drops.
+ * Then it ends the requests Dependabot's pushes left stale, when the base opts in, and enqueues each armed pick GitHub
+ * left out of the queue. Finally process pending drops.
  */
 export async function watchPass(
 	repository: Repository,
@@ -1461,7 +1462,7 @@ export async function watch(
 							repository,
 							base,
 							state: options.state,
-							deny: options.dependabot.deny,
+							rules: options.dependabot,
 							// The Git check needs only read permission, even when the queue can write.
 							check: async (head) => check({ ...head, token: await mint(own.read) }),
 						}),

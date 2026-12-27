@@ -6,12 +6,15 @@ import { tempDir } from "@kixel-ai/quest-cli/test/fixture";
 import type { Finding } from "@kixel-ai/quest-core/rules";
 import type { GitHubDependencies } from "@kixel-ai/quest-github/client";
 import { pin } from "@kixel-ai/quest-github/land";
+import type { BotRules } from "../src/bot";
 import { DEPENDABOT_STATE, Dependabot, REFUSAL_TTL } from "../src/land-dependabot";
 
 const REPOSITORY = { owner: "upstream", repo: "project" };
 const [A, B, C] = ["a", "b", "c"].map((digit) => digit.repeat(40)) as [string, string, string];
 const MINUTE = 60_000;
 const START = Date.parse("2026-12-01T12:00:00Z");
+/** The defaults: nothing denied, and nothing held allowed. */
+const RULES: BotRules = { deny: [], allow: [], allowMajor: false };
 
 interface Pull {
 	number: number;
@@ -23,6 +26,8 @@ interface Pull {
 	files: string[];
 	/** Who made its last commit. */
 	committer: string;
+	/** How big a bump that commit says it makes. */
+	bump: string;
 	labels: string[];
 	updated: number;
 	armed?: { at: number; body: string };
@@ -63,7 +68,8 @@ class Fake {
 			author: "dependabot[bot]",
 			draft: false,
 			state: "OPEN",
-			files: ["Cargo.lock"],
+			files: ["Cargo.toml"],
+			bump: "minor",
 			committer: "dependabot[bot]",
 			labels: [],
 			updated: this.now,
@@ -84,10 +90,10 @@ class Fake {
 		this.now += MINUTE;
 	}
 
-	/** A person's request on the current head. */
-	pick(pull: Pull): void {
+	/** A request on the current head, a person's by default. */
+	pick(pull: Pull, by = "maintainer"): void {
 		this.now += MINUTE;
-		this.arm(pull, this.mode === "own" ? pin(pull.head) : "", "maintainer");
+		this.arm(pull, this.mode === "own" ? pin(pull.head) : "", by);
 	}
 
 	/** An entry in GitHub's queue, which it makes of an armed PR in the name of whoever armed it. */
@@ -178,7 +184,10 @@ class Fake {
 					sha: pull.head,
 					author: { login: pull.committer },
 					committer: { login: "web-flow" },
-					commit: { verification: { verified: true } },
+					commit: {
+						message: `bump a\n\n---\nupdated-dependencies:\n- dependency-name: a\n  update-type: version-update:semver-${pull.bump}\n...\n`,
+						verification: { verified: true },
+					},
 				},
 			]);
 		return Response.json(this.row(pull));
@@ -312,10 +321,10 @@ class Fake {
 	}
 }
 
-describe.each(["github", "own"] as const)("on the %s queue", (mode) => {
+describe("on the own queue", () => {
 	let fake: Fake;
 	let state: string;
-	let deny: string[];
+	let rules: BotRules;
 	let step: Dependabot;
 	/** A daemon started on the same state. */
 	const restart = () => {
@@ -323,7 +332,7 @@ describe.each(["github", "own"] as const)("on the %s queue", (mode) => {
 			repository: REPOSITORY,
 			base: "main",
 			state,
-			deny,
+			rules,
 			check: async () => fake.findings,
 		});
 	};
@@ -335,9 +344,9 @@ describe.each(["github", "own"] as const)("on the %s queue", (mode) => {
 	const recorded = () => JSON.parse(readFileSync(join(state, DEPENDABOT_STATE), "utf8")).requested;
 
 	beforeEach(() => {
-		fake = new Fake(mode);
+		fake = new Fake("own");
 		state = tempDir();
-		deny = [];
+		rules = RULES;
 		restart();
 	});
 
@@ -348,7 +357,7 @@ describe.each(["github", "own"] as const)("on the %s queue", (mode) => {
 		fake.open({ draft: true });
 		fake.open({ base: "dev" });
 		expect(await pass()).toEqual([`dependabot 1 ${A}: armed`]);
-		expect(pull.armed?.body).toBe(mode === "own" ? pin(A) : "");
+		expect(pull.armed?.body).toBe(pin(A));
 		expect(await pass()).toEqual([]);
 		restart();
 		expect(await pass()).toEqual([]);
@@ -356,10 +365,10 @@ describe.each(["github", "own"] as const)("on the %s queue", (mode) => {
 	});
 
 	test("logs a handoff once and reads the PR again only once its head or the rules change", async () => {
-		deny = ["**/Cargo.lock"];
+		rules = { ...RULES, deny: ["**/Cargo.toml"] };
 		restart();
 		const pull = fake.open();
-		expect(await pass()).toEqual([expect.stringContaining("needs a maintainer: it changes Cargo.lock")]);
+		expect(await pass()).toEqual([expect.stringContaining("needs a maintainer: it changes Cargo.toml")]);
 		const reads = () => fake.requests.filter((path) => path.includes("/compare/")).length;
 		expect(await pass()).toEqual([]);
 		expect(reads()).toBe(1);
@@ -368,6 +377,20 @@ describe.each(["github", "own"] as const)("on the %s queue", (mode) => {
 		expect(reads()).toBe(2);
 		fake.push(pull, B, { files: ["package.json"] });
 		expect(await pass()).toEqual([`dependabot 1 ${B}: armed`]);
+	});
+
+	test.each<[string, Partial<Pull>, Partial<BotRules>]>([
+		["a lockfile", { files: ["Cargo.toml", "Cargo.lock"] }, { allow: ["**/Cargo.lock"] }],
+		["a flake input", { files: ["flake.lock"] }, { allow: ["flake.lock"] }],
+		["a major bump", { bump: "major" }, { allowMajor: true }],
+	])("requests %s only once the operator allows it", async (_, change, allowed) => {
+		fake.open(change);
+		expect(await pass()).toEqual([expect.stringContaining("needs a maintainer: ")]);
+		expect(fake.mutations).toEqual([]);
+		rules = { ...RULES, ...allowed };
+		restart();
+		expect(await pass()).toEqual([`dependabot 1 ${A}: armed`]);
+		expect(fake.mutations).toEqual(["arm 1 a"]);
 	});
 
 	test("one PR it cannot vouch for leaves the rest to go on", async () => {
@@ -404,7 +427,7 @@ describe.each(["github", "own"] as const)("on the %s queue", (mode) => {
 		fake.now += REFUSAL_TTL;
 		await pass();
 		await pass();
-		expect(fake.mutations).toEqual([mode === "own" ? "arm 1 a" : "enqueue 1 a"]);
+		expect(fake.mutations).toEqual(["arm 1 a"]);
 	});
 
 	test("a quest check finding is refused", async () => {
@@ -595,59 +618,95 @@ describe.each(["github", "own"] as const)("on the %s queue", (mode) => {
 	});
 });
 
-test("waits while GitHub cannot tell which head auto-merge was enabled on", async () => {
-	const fake = new Fake("github");
-	const pull = fake.open();
-	const options = { repository: REPOSITORY, base: "main", state: tempDir(), deny: [], check: async () => [] };
-	const step = new Dependabot(options);
-	fake.pick(pull);
-	fake.push(pull, B);
-	const pushed = pull.pushes.pop()!;
-	expect(await step.pass(fake.deps)).toEqual([expect.stringContaining("waiting for GitHub to tell")]);
-	expect(fake.mutations).toEqual([]);
-	pull.pushes.push(pushed);
-	await step.pass(fake.deps);
-	expect(fake.mutations).toEqual(["disarm 1", "arm 1 b"]);
-});
-
-describe("a pushed head GitHub queued before a pass turned the earlier head's request off", () => {
-	const queued = async (by: string, change: Partial<Pull>) => {
+describe("on GitHub's merge queue", () => {
+	const NATIVE = expect.stringContaining("needs a maintainer: its base lands through GitHub's merge queue");
+	const start = () => {
 		const fake = new Fake("github");
-		const pull = fake.open();
-		const options = { repository: REPOSITORY, base: "main", state: tempDir(), deny: [], check: async () => [] };
-		const step = new Dependabot(options);
-		await step.pass(fake.deps);
-		fake.push(pull, B, change);
-		fake.enqueue(pull, by);
-		fake.now += MINUTE;
-		await step.pass(fake.deps);
-		await step.pass(fake.deps);
-		return fake.mutations;
+		const rules = { ...RULES, allow: ["**"], allowMajor: true };
+		const step = new Dependabot({
+			repository: REPOSITORY,
+			base: "main",
+			state: tempDir(),
+			rules,
+			check: async () => [],
+		});
+		const pass = async () => {
+			fake.now += MINUTE;
+			return step.pass(fake.deps);
+		};
+		return { fake, pull: fake.open(), pass };
 	};
-	test.each<Partial<Pull>>([
-		{ reviewDecision: "CHANGES_REQUESTED" },
-		{ committer: "octocat" },
-		{ labels: ["quest:active"] },
-	])("leaves the queue when refused: %j", async (change) =>
-		expect(await queued("gate", change)).toEqual(["arm 1 a", "dequeue 1"]),
-	);
-	test("stays when eligible", async () => expect(await queued("gate", {})).toEqual(["arm 1 a"]));
-	test("stays when a person queued it", async () =>
-		expect(await queued("maintainer", { committer: "octocat" })).toEqual(["arm 1 a"]));
-	test("requests a refused queued head after removing the stale entry", async () => {
-		const fake = new Fake("github");
-		const pull = fake.open();
-		const options = { repository: REPOSITORY, base: "main", state: tempDir(), deny: [], check: async () => [] };
-		const step = new Dependabot(options);
-		await step.pass(fake.deps);
-		fake.push(pull, B, { labels: ["quest:active"] });
+
+	test("requests nothing, whatever is allowed, and says so once a head", async () => {
+		const { fake, pull, pass } = start();
+		// Even one ready to merge, which would otherwise be queued at once.
+		pull.checks[A] = "SUCCESS";
+		expect(await pass()).toEqual([NATIVE]);
+		expect(await pass()).toEqual([]);
+		fake.push(pull, B);
+		expect(await pass()).toEqual([NATIVE]);
+		expect(fake.mutations).toEqual([]);
+	});
+
+	test("requests nothing even where the base also requires the watcher's own check", async () => {
+		const { fake, pass } = start();
+		const parameters = { required_status_checks: [{ context: "quest land" }] };
+		fake.extra = [{ type: "required_status_checks", parameters }];
+		expect(await pass()).toEqual([NATIVE]);
+		expect(fake.mutations).toEqual([]);
+	});
+
+	test("leaves a person's request on the current head, and turns it off after a push", async () => {
+		const { fake, pull, pass } = start();
+		fake.pick(pull);
+		expect(await pass()).toEqual([]);
+		expect(fake.mutations).toEqual([]);
+		fake.push(pull, B);
+		expect(await pass()).toEqual([expect.stringContaining(`turned off the auto-merge enabled on ${A}`), NATIVE]);
+		await pass();
+		expect(fake.mutations).toEqual(["disarm 1"]);
+	});
+
+	test("waits while GitHub cannot tell which head auto-merge was enabled on", async () => {
+		const { fake, pull, pass } = start();
+		fake.pick(pull);
+		fake.push(pull, B);
+		const pushed = pull.pushes.pop()!;
+		expect(await pass()).toEqual([expect.stringContaining("waiting for GitHub to tell")]);
+		expect(fake.mutations).toEqual([]);
+		pull.pushes.push(pushed);
+		await pass();
+		expect(fake.mutations).toEqual(["disarm 1"]);
+	});
+
+	test("dequeues a pushed head GitHub queued for the watcher's request on an earlier one", async () => {
+		const { fake, pull, pass } = start();
+		// The watcher arms a head when it repairs a person's pick.
+		fake.pick(pull, "gate");
+		fake.push(pull, B);
 		fake.enqueue(pull, "gate");
-		fake.now += MINUTE;
-		await step.pass(fake.deps);
-		Object.assign(pull, { labels: [], updated: fake.now + MINUTE });
-		fake.now += MINUTE;
-		await step.pass(fake.deps);
-		expect(fake.mutations).toEqual(["arm 1 a", "dequeue 1", "arm 1 b"]);
+		const pushed = pull.pushes.pop()!;
+		expect(await pass()).toContainEqual(expect.stringContaining("waiting for GitHub to tell"));
+		expect(fake.mutations).toEqual([]);
+		pull.pushes.push(pushed);
+		expect(await pass()).toContainEqual(expect.stringContaining("took it out of the merge queue"));
+		await pass();
+		expect(fake.mutations).toEqual(["dequeue 1"]);
+	});
+
+	test.each([
+		["the watcher's request on this head put it there", "gate", "gate", false],
+		["a person queued it", "gate", "maintainer", true],
+		["a person armed it", "maintainer", "gate", true],
+	])("leaves a queued head when %s", async (_, armer, queuer, pushed) => {
+		const { fake, pull, pass } = start();
+		fake.pick(pull, armer);
+		if (pushed) fake.push(pull, B);
+		fake.enqueue(pull, queuer);
+		await pass();
+		await pass();
+		expect(fake.mutations).toEqual([]);
+		expect(pull.queued).toBeDefined();
 	});
 });
 
@@ -660,7 +719,7 @@ test("a base no queue tests gets no request", async () => {
 		String(input).includes("/rules/branches/")
 			? Response.json([check])
 			: deps.fetch(input, init)) as typeof globalThis.fetch;
-	const options = { repository: REPOSITORY, base: "main", state: tempDir(), deny: [], check: async () => [] };
+	const options = { repository: REPOSITORY, base: "main", state: tempDir(), rules: RULES, check: async () => [] };
 	expect(await new Dependabot(options).pass({ ...deps, fetch })).toEqual([]);
 	expect(fake.mutations).toEqual([]);
 });

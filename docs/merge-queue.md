@@ -116,16 +116,30 @@ to three times unless GitHub was down.
 
 `--dependabot` requests landing for the base's
 [eligible Dependabot PRs](pull-requests.md#land-dependabot-pull-requests) on
-each full pass of either queue. It is off by default, and needs no App key or
-workflow in the watched repository. Leave it off where a dependency bump
-deploys a live service.
+each full pass of the watcher's own queue. It is off by default, and needs no
+App key or workflow in the watched repository. Leave it off where a dependency
+bump deploys a live service.
 
 ```sh
-quest-land --app-id 1039466 --dependabot --deny '**/flake.lock'
+quest-land --app-id 1039466 --dependabot --allow '**/Cargo.lock' --deny 'fuzz/'
 ```
 
-`--deny <pattern>` (repeatable) leaves a PR changing a matching path to a
-maintainer, as for a lockfile that must change together with something else.
+By default it leaves a PR to a maintainer when it changes a Nix file or a
+lockfile whose packages can run code as they install or build, or makes a major
+bump. Each flag changes that:
+
+- `--allow <pattern>` (repeatable) lets a matching lockfile or Nix file land.
+- `--allow-major` lets major bumps land, and those Dependabot gives no semantic
+  version for, such as a flake input's.
+- `--deny <pattern>` (repeatable) holds any PR changing a matching path, even one
+  `--allow` matches.
+
+No flag lets a change to a workflow, an action, `CODEOWNERS`, or agent
+instructions land.
+
+GitHub's merge queue gets no request, since GitHub keeps auto-merge on across a
+push without pinning it to the head that was judged. The watcher's own queue
+pins each request to its head.
 
 - It requests each head at most once, and never one anybody already queued or
   armed. A head that failed or was dequeued stays out until a maintainer lands
@@ -134,16 +148,14 @@ maintainer, as for a lockfile that must change together with something else.
 - A refusal, such as a hold or a failed check, spends nothing. The watcher
   tries again once the PR changes, or within 15 minutes, as after a check's
   rerun.
-- GitHub can keep auto-merge on across a push. The watcher turns off a
-  Dependabot PR's request made for an earlier head, a person's included, and
-  judges the new head. If GitHub already queued a head the watcher refuses for
-  the watcher's own earlier request, it takes that head out of the queue. It
-  never touches a request made on the current head.
+- On either queue, the watcher turns off a Dependabot PR's request made for an
+  earlier head, a person's included. If GitHub's merge queue already took the new
+  head for the watcher's own earlier request, as after repairing a person's
+  pick, the watcher takes it out. It never touches a request made on the current
+  head.
 
 It logs each reason it leaves a head once. `dependabot.json` in the state
-directory holds each PR's requested heads until the PR merges. A stale queue
-entry the watcher successfully removes after a refusal is recorded separately,
-so that head can be requested again when the refusal clears.
+directory holds each PR's requested heads until the PR merges.
 
 ## Stop and restart
 

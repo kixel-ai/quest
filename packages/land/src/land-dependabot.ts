@@ -1,8 +1,8 @@
 // `quest-land --dependabot`: request landing at most once per head for each Dependabot PR `classifyBot` accepts, and
-// turn off a request GitHub kept armed across a push, on GitHub's merge queue and the watcher's own alike.
+// turn off a request GitHub kept armed across a push. Only the watcher's own queue pins a request to its head, so on
+// GitHub's merge queue it requests nothing, and only ends what a push left stale.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { classifyBot, DEPENDABOT } from "@kixel-ai/quest-cli/pr/bot";
 import { land } from "@kixel-ai/quest-cli/pr/hold";
 import type { LandingCheck } from "@kixel-ai/quest-cli/pr/landed";
 import { Refusal, type Repository } from "@kixel-ai/quest-core/forge";
@@ -16,17 +16,19 @@ import {
 	GitHubOutage,
 	type ObjectValue,
 	object,
+	type Requirements,
 	repositoryPath,
 	requirements,
 	string,
 	WRITE,
 } from "@kixel-ai/quest-github/client";
 import { fileTexts } from "@kixel-ai/quest-github/files";
+import { type BotRules, classifyBot, DEPENDABOT, NATIVE_QUEUE } from "./bot";
 import { unresolved } from "./land";
 import { interrupted, save, transient } from "./land-daemon";
 import { requeuedHeads } from "./land-recovery";
 
-/** The heads already requested, by PR number, whoever requested them; both queues share it. */
+/** The heads already requested, by PR number, whoever requested them. */
 export const DEPENDABOT_STATE = "dependabot.json";
 
 /**
@@ -73,8 +75,8 @@ export interface DependabotOptions {
 	base: string;
 	/** The daemon's state directory. */
 	state: string;
-	/** Path patterns whose PRs a maintainer lands. */
-	deny: readonly string[];
+	/** Which updates may land. */
+	rules: BotRules;
 	/** The quest check each head must pass. */
 	check: LandingCheck;
 }
@@ -85,7 +87,7 @@ class Unlisted extends Refusal {}
 /** A maintainer must land the head, so it is not judged again until the head or its base's rules change. */
 class Handoff extends Refusal {}
 
-/** What the base says of every PR into it, read once a pass. */
+/** What a base on the own queue says of every PR into it, read once a pass. */
 interface Base {
 	/** All of it, to tell when an outcome that rests on it is stale. */
 	key: string;
@@ -98,8 +100,6 @@ interface Base {
 /** The landing step one daemon runs on each full pass of either queue. */
 export class Dependabot {
 	private readonly requested: Record<number, string[]>;
-	/** Queue events the watcher removed, keyed by their timeline timestamp so a later retry can skip them. */
-	private readonly dequeuedAt: Record<number, string[]>;
 	/** Outcomes later passes reuse rather than read the PR again: what each rests on, and until when. */
 	private readonly settled = new Map<number, { key: string; until: number }>();
 	/** What was logged about each PR's head, so each reason is logged once. */
@@ -109,15 +109,9 @@ export class Dependabot {
 
 	constructor(private readonly options: DependabotOptions) {
 		const path = join(options.state, DEPENDABOT_STATE);
-		if (!existsSync(path)) {
-			this.requested = {};
-			this.dequeuedAt = {};
-		} else {
-			const state: unknown = JSON.parse(readFileSync(path, "utf8"));
-			const value = state as { requested: Record<number, string[]>; dequeued: Record<number, string[]> };
-			this.requested = value.requested;
-			this.dequeuedAt = value.dequeued;
-		}
+		this.requested = existsSync(path)
+			? (JSON.parse(readFileSync(path, "utf8")) as { requested: Record<number, string[]> }).requested
+			: {};
 	}
 
 	/** Visit the base's open, non-draft Dependabot PRs. What stops one is logged once and leaves the rest to go on. */
@@ -133,20 +127,7 @@ export class Dependabot {
 		const needs = await requirements(github, repository, base);
 		// Without a queue GitHub would merge around the watcher, and the own queue refuses such a base itself.
 		if (!needs.mergeQueue && needs.landApps.length === 0) return lines;
-		const root = (await fileTexts(github, repository, base, [MANIFEST_FILE])).get(MANIFEST_FILE) ?? null;
-		const manifests = new Map([
-			[MANIFEST_FILE, root],
-			...(await fileTexts(github, repository, base, root === null ? [] : manifestIncludes(root))),
-		]);
-		const optOut = autoMergeOptOut((path) => {
-			const text = manifests.get(path) ?? null;
-			return text === null ? null : { kind: "file", text };
-		});
-		const judged: Base = {
-			key: JSON.stringify([needs, optOut]),
-			optOut,
-			resolution: needs.resolvesThreads,
-		};
+		const judged = needs.mergeQueue ? null : await this.judge(github, needs);
 		for (const pull of pulls) {
 			if (pull.draft === true) continue;
 			const number = Number(pull.number);
@@ -172,36 +153,54 @@ export class Dependabot {
 		return lines;
 	}
 
+	/** The own queue's base, as its `quest.toml` and `needs` judge every PR into it. */
+	private async judge(github: GitHub, needs: Requirements): Promise<Base> {
+		const { repository, base } = this.options;
+		const root = (await fileTexts(github, repository, base, [MANIFEST_FILE])).get(MANIFEST_FILE) ?? null;
+		const manifests = new Map([
+			[MANIFEST_FILE, root],
+			...(await fileTexts(github, repository, base, root === null ? [] : manifestIncludes(root))),
+		]);
+		const optOut = autoMergeOptOut((path) => {
+			const text = manifests.get(path) ?? null;
+			return text === null ? null : { kind: "file", text };
+		});
+		return {
+			key: JSON.stringify([needs, optOut]),
+			optOut,
+			resolution: needs.resolvesThreads,
+		};
+	}
+
+	/** Visit one PR into `base`, or into one on GitHub's merge queue when null. */
 	private async visit(
 		github: GitHub,
 		deps: GitHubDependencies,
 		pull: ObjectValue,
-		{ number, head, base }: { number: number; head: string; base: Base },
+		{ number, head, base }: { number: number; head: string; base: Base | null },
 		say: (reason: string) => void,
 	): Promise<void> {
-		const { repository, state, deny, check } = this.options;
+		const { repository, state, rules, check } = this.options;
 		// The watcher pushed or re-enqueued this head for a pick it is still recovering.
 		if (requeuedHeads(state, number)?.heads.includes(head)) return;
 		const id = string(pull.node_id);
 		if (pull.auto_merge != null && !(await this.disarmed(github, number, id, head, say))) return;
-		if (this.requested[number]?.includes(head)) {
-			await this.dequeued(github, number, id, head, say, false, true);
+		if (base === null) {
+			if (await this.dequeued(github, id, head, say)) say(`needs a maintainer: ${NATIVE_QUEUE}`);
 			return;
 		}
+		if (this.requested[number]?.includes(head)) return;
 
 		const handoff = `${head} ${base.key}`;
 		const refusal = `${handoff} ${String(pull.updated_at)}`;
 		const settled = this.settled.get(number);
-		if (settled && (settled.key === handoff || settled.key === refusal) && deps.now() < settled.until) {
-			await this.dequeued(github, number, id, head, say, true);
-			return;
-		}
+		if (settled && (settled.key === handoff || settled.key === refusal) && deps.now() < settled.until) return;
 		const pr = { ...repository, number };
-		/** How far {@link claim} got: null until every gate passed, then whether it recorded the head. */
-		let claimed: boolean | null = null;
+		/** Whether {@link claim} recorded the head. */
+		let claimed = false;
 		try {
 			if (base.optOut !== null) throw new Handoff(base.optOut);
-			const action = await classifyBot(github, pr, { head, deny });
+			const action = await classifyBot(github, pr, head, rules);
 			if (action.action === "writer_handoff") throw new Handoff(action.reason);
 			// Retargeted since the listing: the watcher of its new base visits it.
 			if (action.base !== this.options.base) return;
@@ -221,7 +220,6 @@ export class Dependabot {
 					base: action.base,
 					check,
 					requesting: async () => {
-						claimed = false;
 						claimed = await this.claim(github, number, id, head, say);
 						if (!claimed) throw new Unlisted("cannot tell yet which head an earlier request was for");
 					},
@@ -236,8 +234,6 @@ export class Dependabot {
 			// GitHub's own refusal made no request, unlike a lost answer.
 			const refused = error instanceof Refusal || error instanceof GitHubGraphQLError;
 			if (claimed && refused) this.forget(number, head);
-			// Never requested, so what an earlier head's request queued goes too.
-			if (claimed === null && !(await this.dequeued(github, number, id, head, say, true))) return;
 			if (error instanceof Handoff) this.settled.set(number, { key: handoff, until: Number.POSITIVE_INFINITY });
 			else if (refused && !(error instanceof Unlisted))
 				this.settled.set(number, { key: refusal, until: deps.now() + REFUSAL_TTL });
@@ -287,46 +283,25 @@ export class Dependabot {
 	}
 
 	/**
-	 * Take a head the watcher will not land out of GitHub's merge queue when GitHub put it there for the watcher's own
-	 * request on an earlier head, which it can do before a pass turns that request off. GitHub credits that entry to
-	 * whoever armed the PR, so a person's entry, which may be a pick of this head, stays. False while GitHub cannot yet
-	 * tell which head the request was made on.
+	 * Take the PR out of GitHub's merge queue when GitHub put it there for the watcher's own request on an earlier head,
+	 * as its repair of a person's pick makes, before a pass turned that request off. GitHub credits the entry to whoever
+	 * armed the PR, so a person's entry, which may be a pick of this head, stays. False while GitHub cannot yet tell
+	 * which head the request was made on.
 	 */
-	private async dequeued(
-		github: GitHub,
-		number: number,
-		id: string,
-		head: string,
-		say: (reason: string) => void,
-		removeCurrent = false,
-		recorded = false,
-	): Promise<boolean> {
+	private async dequeued(github: GitHub, id: string, head: string, say: (reason: string) => void): Promise<boolean> {
 		const { pull, app, picks, entry, moved } = await readPicks(github, id, head, this.options.base);
 		if (moved || entry === null) return true;
 		const added = picks.filter(({ __typename }) => __typename === "AddedToMergeQueueEvent").at(-1);
 		const arm = picks.filter(({ __typename }) => __typename !== "AddedToMergeQueueEvent").at(-1);
 		if (!added || !arm || login(added.actor) !== app || login(arm.actor) !== app) return true;
-		if (string(added.createdAt) < string(arm.createdAt)) return true;
-		const at = string(added.createdAt);
-		const queued = await headBefore(github, pull, Date.parse(at), `the head was queued at ${at}`, say);
-		if (queued === null) {
-			say("waiting for GitHub to tell which head put it in the merge queue");
-			return false;
-		}
-		const armedAt = string(arm.createdAt);
-		const armed = await headBefore(
-			github,
-			pull,
-			Date.parse(armedAt),
-			`the head auto-merge was enabled on at ${armedAt}`,
-			say,
-		);
+		const at = string(arm.createdAt);
+		if (string(added.createdAt) < at) return true;
+		const armed = await headBefore(github, pull, Date.parse(at), `the head auto-merge was enabled on at ${at}`, say);
 		if (armed === null) {
 			say("waiting for GitHub to tell which head auto-merge was enabled on");
 			return false;
 		}
-		const latestRecorded = this.requested[number]?.at(-1) === head;
-		if (queued === head && !removeCurrent && (latestRecorded || !recorded || armed === head)) return true;
+		if (armed === head) return true;
 		const now = await readPicks(github, id, head, this.options.base);
 		if (now.moved || now.entry !== entry) return true;
 		try {
@@ -340,14 +315,8 @@ export class Dependabot {
 				throw error;
 			return true;
 		}
-		this.rememberDequeued(number, at);
 		say(`took it out of the merge queue, where the auto-merge enabled on ${armed} had put it`);
 		return true;
-	}
-
-	private rememberDequeued(number: number, at: string): void {
-		this.dequeuedAt[number] = [...new Set([...(this.dequeuedAt[number] ?? []), at])];
-		this.save();
 	}
 
 	/**
@@ -366,7 +335,6 @@ export class Dependabot {
 		if (live.picks.length > 0) {
 			const { pull, picks } = live;
 			for (const at of new Set(picks.map(({ createdAt }) => string(createdAt)))) {
-				if (this.dequeuedAt[number]?.includes(at)) continue;
 				const picked = await headBefore(github, pull, Date.parse(at), `the head picked at ${at}`, say);
 				if (picked === null) return false;
 				this.record(number, picked);
@@ -399,7 +367,7 @@ export class Dependabot {
 	}
 
 	private save(): void {
-		save(join(this.options.state, DEPENDABOT_STATE), { requested: this.requested, dequeued: this.dequeuedAt }, true);
+		save(join(this.options.state, DEPENDABOT_STATE), { requested: this.requested }, true);
 	}
 
 	/** Forget what earlier passes learned of PRs no longer in `open`, but the heads requested only once a PR merges. */
@@ -416,7 +384,6 @@ export class Dependabot {
 				continue;
 			}
 			delete this.requested[number];
-			delete this.dequeuedAt[number];
 			this.save();
 		}
 	}
