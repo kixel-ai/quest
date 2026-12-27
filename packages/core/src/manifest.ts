@@ -89,6 +89,10 @@ export interface Manifest {
 export const TOOLCHAINS = ["nix", "mise", "host"] as const;
 export type Toolchain = (typeof TOOLCHAINS)[number];
 
+/** Where passes are reused: on the host that recorded them, or also through `[repo] task_cache`'s remote cache. */
+const CACHE_SCOPES = ["local", "remote"] as const;
+type CacheScope = (typeof CACHE_SCOPES)[number];
+
 /** Root files that pin mise tasks. */
 export const MISE_FILES = ["mise.toml", "mise.lock"] as const;
 
@@ -255,11 +259,13 @@ export type ManifestTask = {
 	/** Extra input patterns by workspace member, also read by its dependents. */
 	unitInputs: Record<string, string[]>;
 	/**
-	 * Whether a passing result may be reused for the same inputs: by default a Nix or mise test's that no task runs after,
-	 * since a reused result restores no files another task could read, that declares no metrics and is outside the
-	 * nightly and weekly tiers, and never a weekly test's, a setup step's, or a host task, whose tools nothing pins.
+	 * Where a passing result may be reused for the same inputs, or false for nowhere: by default a Nix or mise test's
+	 * that no task runs after, since a reused result restores no files another task could read, that declares no metrics
+	 * and is outside the nightly and weekly tiers, and never a weekly test's, a setup step's, or a host task, whose tools
+	 * nothing pins. Unless the table names a scope, a Nix task's is `remote` and one that uses mise, or runs after a task
+	 * that does, is `local`, since mise leaves the host's other tools on `PATH`.
 	 */
-	cache: boolean;
+	cache: CacheScope | false;
 	/**
 	 * Whether the task's digest also names this host's CPU instruction-set features, so a pass replays only on hosts
 	 * taking the same runtime-dispatched code paths, not on every host of the same architecture and OS; never set on a
@@ -522,6 +528,8 @@ export function loadQuestManifest(readFile: ReadFile, givenFacts?: ManifestFacts
 	const tasks: ManifestTask[] = [];
 	/** The tests whose `cache` is the default, which depends on whether another task runs after them. */
 	const settle: ManifestTask[] = [];
+	/** The tests whose own table sets `cache = "remote"`. */
+	const shared = new Set<ManifestTask>();
 	const files = new Map([[MANIFEST_FILE, root]]);
 	for (const path of repo.include) {
 		read.source = path;
@@ -567,6 +575,7 @@ export function loadQuestManifest(readFile: ReadFile, givenFacts?: ManifestFacts
 					continue;
 				}
 				tasks.push(task);
+				if ((table as Table).cache === "remote") shared.add(task);
 				if (task.kind === "task") continue;
 				if (task.cpuFeatures && task.toolchain === "host")
 					read.problem(`${header(task)} cpu_features`, "a host task has no digest to name the host's CPU features in");
@@ -589,7 +598,7 @@ export function loadQuestManifest(readFile: ReadFile, givenFacts?: ManifestFacts
 	// Recipe entries are generated after explicit declarations so a repository can override one by declaring a test of
 	// the same name. Generated tasks are ordinary tests and therefore participate in selection and caching.
 	read.source = MANIFEST_FILE;
-	for (const task of recipeTasks(read, root.recipes, repo, facts, settle)) {
+	for (const task of recipeTasks(read, root.recipes, repo, facts, settle, shared)) {
 		const existing = tasks.find((other) => other.name === task.name);
 		if (existing !== undefined) continue;
 		tasks.push(task);
@@ -599,7 +608,19 @@ export function loadQuestManifest(readFile: ReadFile, givenFacts?: ManifestFacts
 				"a weekly test must run again on the same code, so its result cannot be reused",
 			);
 	}
-	for (const task of settle) task.cache &&= !tasks.some((other) => other.after.includes(task.name));
+	for (const task of settle) if (tasks.some((other) => other.after.includes(task.name))) task.cache = false;
+	// What a mise prerequisite wrote came from a host no digest names in full, so its consumers' passes stay there too
+	// unless their own tables share them.
+	const byName = new Map(tasks.map((task) => [task.name, task]));
+	const usesMise = (task: ManifestTask, seen = new Set<string>()): boolean =>
+		task.toolchain === "mise" ||
+		task.after.some((name) => {
+			const before = byName.get(name);
+			if (before === undefined || seen.has(name)) return false;
+			seen.add(name);
+			return usesMise(before, seen);
+		});
+	for (const task of tasks) if (task.cache === "remote" && !shared.has(task) && usesMise(task)) task.cache = "local";
 	checkAfter(read, tasks);
 	checkReleaseGate(read, tasks);
 	checkReports(read, tasks);
@@ -770,6 +791,14 @@ function readToolchain(read: Reader, where: string, table: Table, otherwise: Too
 	else if (nix !== undefined && nix !== (toolchain === "nix"))
 		read.problem(`${where} nix`, `\`nix = ${nix}\` conflicts with \`toolchain = "${toolchain}"\``);
 	return toolchain ?? short ?? otherwise;
+}
+
+/** A test's `cache`: a scope, or true for its toolchain's default one. */
+function readCache(read: Reader, where: string, value: unknown, toolchain: Toolchain): CacheScope | false {
+	if (typeof value === "boolean") return value && (toolchain === "mise" ? "local" : "remote");
+	const scope = CACHE_SCOPES.find((each) => each === value);
+	if (scope === undefined) read.problem(where, 'expected true, false, "local", or "remote"');
+	return scope ?? false;
 }
 
 /** The keys a task and `[fmt]` share: its script, toolchain, where, and variables. */
@@ -1018,13 +1047,17 @@ function readTask(
 		cache:
 			kind === "setup" || kind === "task"
 				? false
-				: table.cache === undefined
-					? toolchain !== "host" &&
-						tier !== "nightly" &&
-						tier !== "weekly" &&
-						table.metrics === undefined &&
-						(table.outputs === undefined || (Array.isArray(table.outputs) && table.outputs.length === 0))
-					: (read.boolean(field("cache"), table.cache) ?? false),
+				: readCache(
+						read,
+						field("cache"),
+						table.cache ??
+							(toolchain !== "host" &&
+								tier !== "nightly" &&
+								tier !== "weekly" &&
+								table.metrics === undefined &&
+								(table.outputs === undefined || (Array.isArray(table.outputs) && table.outputs.length === 0))),
+						toolchain,
+					),
 		cpuFeatures:
 			table.cpu_features === undefined ? false : (read.boolean(field("cpu_features"), table.cpu_features) ?? false),
 		releaseGate: kind === "test" && tier !== "weekly",
@@ -1110,6 +1143,7 @@ function recipeTasks(
 	repo: ManifestRepo,
 	facts: ManifestFacts,
 	settle: ManifestTask[],
+	shared: Set<ManifestTask>,
 ): ManifestTask[] {
 	if (value === undefined) return [];
 	if (!isTable(value)) {
@@ -1153,6 +1187,7 @@ function recipeTasks(
 		if (task !== null) {
 			output.push(task);
 			if (config.cache === undefined && defaults.cache === undefined) settle.push(task);
+			if (config.cache === "remote") shared.add(task);
 		}
 	};
 	const add = (name: string, config: Table, run: string, defaults: Table = {}): void => {

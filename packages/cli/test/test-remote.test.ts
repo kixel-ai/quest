@@ -798,3 +798,37 @@ test.if(posix)(
 		expect(allDown.stderr.split(fallbackWarning)).toHaveLength(2);
 	},
 );
+
+test.if(process.platform === "linux")(
+	"an armv7 pass is reused on its host and never asked of the remote cache",
+	async () => {
+		const { dir, calls, fetch, producer } = remoteFixture("public", {
+			"quest.toml": `[repo]
+task_cache = "public"
+[tests.check]
+tier = "pr"
+platforms = ["linux/aarch64", "linux/armv7"]
+run = "echo $QUEST_PLATFORM"
+`,
+		});
+		const { bin } = stubs();
+		writeFileSync(join(bin, "setarch"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+		const env = { PATH: `${bin}:${process.env.PATH}`, XDG_CACHE_HOME: tempDir(), ...producer };
+		const go = (options: Partial<TestOptions>) => runIn(dir, { all: true, cache: true, ...options }, env, fetch);
+		const armv7: Partial<TestOptions> = { platforms: ["linux/armv7"] };
+		const arch = Object.getOwnPropertyDescriptor(process, "arch")!;
+		Object.defineProperty(process, "arch", { ...arch, value: "arm64" });
+		try {
+			expect((await go(armv7)).stdout).toContain("linux/armv7");
+			expect((await go(armv7)).stderr).toContain("cached (hit) check");
+			// Nor does a run with no disk cache fall back to it.
+			expect((await go({ ...armv7, localCache: false })).stdout).toContain("linux/armv7");
+			expect(calls).toEqual([]);
+			// The 64-bit host's own pass is another, and shared.
+			expect((await go({})).stdout).toContain("linux/aarch64");
+			expect(calls.map(({ op }) => op)).toEqual(["lookup", "upload"]);
+		} finally {
+			Object.defineProperty(process, "arch", arch);
+		}
+	},
+);

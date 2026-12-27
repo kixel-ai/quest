@@ -4,7 +4,7 @@
 
 Revert [kixel-ai/quest#2769](https://github.com/kixel-ai/quest/pull/2769) (`quest run`, `[tasks.*]`, built-in `[recipes]`, and `quest fmt --check` detached-worktree copying) so `justfile` remains the interactive task runner, `quest.toml` stays focused on CI tests/setup, and `packages/cli` + `packages/core` drop ~1,350 lines of task-runner and recipe machinery.
 
-Non-goals: reverting `mise` Windows toolchain caching ([#2689](https://github.com/kixel-ai/quest/pull/2689)) or changing `mise`/Cargo/`armv7` cache-key fixes (owned by [fix-mise-and-task-cache-keys.md](/quest/m0/audit-remediation/fix-mise-and-task-cache-keys.md)).
+Non-goals: reverting `mise` Windows toolchain caching ([#2689](https://github.com/kixel-ai/quest/pull/2689)) or changing `mise`/Cargo/`armv7` cache-key fixes, including the `await` they add to `packages/cli/src/ci/fmt.ts` and `packages/cli/src/commands/fmt.ts`.
 
 ## Plan
 
@@ -18,7 +18,3 @@ Implementation:
 - Restore the 3 `relayedByJust()` tests that `#2769` deleted from `packages/cli/test/gate-signals.test.ts` while `relayedByJust()` remains active in `packages/cli/src/sys/interrupt.ts`.
 - Ensure no downstream files or tests reference `quest run` or `[recipes]`, and preserve `quest/m0/ci/quest-run-and-language-recipes.md`'s already-completed deletion from the scope-reset plan PR.
 - Verification: `just check` (including `docs` and `quest-check`) and `just test` pass.
-
-## Related
-
-- [Fix mise caching boundary, non-Cargo cache keys, and armv7 remote cache skip](/quest/m0/audit-remediation/fix-mise-and-task-cache-keys.md) - handles the remaining non-`#2769` `mise` and cache-key fixes from the December 27 audit

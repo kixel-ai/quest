@@ -39,7 +39,7 @@ export interface RunIO {
 	env: NodeJS.ProcessEnv;
 }
 
-function shellTask(top: string, task: ManifestTask, args: string[], io: RunIO): number {
+async function shellTask(top: string, task: ManifestTask, args: string[], io: RunIO): Promise<number> {
 	let env = { ...io.env, ...task.environment };
 	if (!task.ci) for (const key of Object.keys(env)) if (key.toUpperCase() === "CI") delete env[key];
 	for (const key of task.pass) if (io.env[key] !== undefined) env[key] = io.env[key];
@@ -66,7 +66,7 @@ function shellTask(top: string, task: ManifestTask, args: string[], io: RunIO): 
 	} else if (task.toolchain === "mise") {
 		const problem = miseProblem(workingTree(top), [task.name]);
 		if (problem !== null) throw new InputError(problem);
-		env = applyShellEnvironmentDelta(unshimmed(env), miseEnvironment(top, env).delta, top);
+		env = applyShellEnvironmentDelta(unshimmed(env), (await miseEnvironment(top, env)).delta, top);
 		command = [resolveBash(env), "-eo", "pipefail", "-c", script, "quest-run", ...args];
 	} else {
 		command[0] = resolveBash(env);

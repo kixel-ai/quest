@@ -16,7 +16,7 @@ import { applyShellEnvironmentDelta, unshimmed } from "./task-cache";
 import { inDevShell } from "./test";
 
 /** Format the repository holding `root`, passing `args` on, and return the formatter's exit status. */
-export function fmt(root: string, args: string[], env: NodeJS.ProcessEnv): number {
+export async function fmt(root: string, args: string[], env: NodeJS.ProcessEnv): Promise<number> {
 	const top = git(root, ["rev-parse", "--show-toplevel"]);
 	if (args.includes("--check")) {
 		const isolated = mkdtempSync(join(tmpdir(), "quest-fmt-"));
@@ -59,7 +59,7 @@ export function fmt(root: string, args: string[], env: NodeJS.ProcessEnv): numbe
 			const rootPath = relative(top, originalRoot);
 			if (rootPath.startsWith(".."))
 				throw new InputError(`quest fmt --check cannot isolate a root outside ${top}: ${originalRoot}`);
-			const status = fmt(rootPath === "" ? isolated : join(isolated, rootPath), mapped, {
+			const status = await fmt(rootPath === "" ? isolated : join(isolated, rootPath), mapped, {
 				...env,
 				QUEST_DEV_SHELL: isolated,
 			});
@@ -105,7 +105,7 @@ export function fmt(root: string, args: string[], env: NodeJS.ProcessEnv): numbe
 		if (toolchain === "mise") {
 			const problem = miseProblem(workingTree(top), ["[fmt]"]);
 			if (problem !== null) throw new InputError(problem);
-			childEnv = applyShellEnvironmentDelta(unshimmed(env), miseEnvironment(top, env).delta, top);
+			childEnv = applyShellEnvironmentDelta(unshimmed(env), (await miseEnvironment(top, env)).delta, top);
 		}
 		argv = [task === null ? requireProgram(program!, childEnv) : resolveBash(childEnv), ...rest];
 		childEnv = { ...childEnv, ...Object.fromEntries(variables) };

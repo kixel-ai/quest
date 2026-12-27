@@ -192,8 +192,8 @@ metrics = "out/bench.json"
 `);
 	expect(parsed.tasks.map(({ name, cache, workspace }) => ({ name, cache, workspace }))).toEqual([
 		{ name: "build", cache: false, workspace: null },
-		{ name: "test", cache: true, workspace: "cargo" },
-		{ name: "kept", cache: true, workspace: null },
+		{ name: "test", cache: "remote", workspace: "cargo" },
+		{ name: "kept", cache: "remote", workspace: null },
 		{ name: "host", cache: false, workspace: null },
 		// A reused pass would skip a live suite's rerun or fresh metrics.
 		{ name: "interop", cache: false, workspace: null },
@@ -857,9 +857,9 @@ inputs = ["assets/"]
 test("a setup step takes no tier, paths, or cache and is never cached", () => {
 	const parsed = manifest(setups);
 	expect(parsed.tasks.map(({ name, kind, tier, paths, cache }) => ({ name, kind, tier, paths, cache }))).toEqual([
-		{ name: "check", kind: "test", tier: "pr", paths: ["src/"], cache: true },
-		{ name: "unit", kind: "test", tier: "gate", paths: ["test/"], cache: true },
-		{ name: "lint", kind: "test", tier: "pr", paths: ["lint/"], cache: true },
+		{ name: "check", kind: "test", tier: "pr", paths: ["src/"], cache: "remote" },
+		{ name: "unit", kind: "test", tier: "gate", paths: ["test/"], cache: "remote" },
+		{ name: "lint", kind: "test", tier: "pr", paths: ["lint/"], cache: "remote" },
 		{ name: "types", kind: "setup", tier: null, paths: [], cache: false },
 		{ name: "assets", kind: "setup", tier: null, paths: [], cache: false },
 	]);
@@ -1089,8 +1089,8 @@ run = "x"
 `);
 	expect(parsed.tasks.map(({ name, cache }) => ({ name, cache }))).toEqual([
 		{ name: "interop", cache: false },
-		{ name: "matrix", cache: true },
-		{ name: "package", cache: true },
+		{ name: "matrix", cache: "remote" },
+		{ name: "package", cache: "remote" },
 		{ name: "bench", cache: false },
 		{ name: "fuzz", cache: false },
 	]);
@@ -1304,18 +1304,85 @@ test("toolchain names what pins a task's tools, with nix as its shorthand and [r
 	]);
 });
 
-test("a mise task runs on every OS and caches as a Nix one does, and a host task never caches", () => {
+test("a mise task runs on every OS and caches on its own host, and a host task never caches", () => {
 	const only = (extra: string, tier = "pr") => manifest(`[tests.a]\ntier = "${tier}"\nrun = "x"\n${extra}\n`).tasks[0]!;
-	expect(only('toolchain = "mise"')).toMatchObject({ os: ["linux", "macos", "windows"], cache: true });
+	expect(only('toolchain = "mise"')).toMatchObject({ os: ["linux", "macos", "windows"], cache: "local" });
 	expect(only('toolchain = "mise"', "nightly").cache).toBe(false);
 	expect(only('toolchain = "mise"\ncache = true\ncpu_features = true', "nightly")).toMatchObject({
-		cache: true,
+		cache: "local",
 		cpuFeatures: true,
 	});
 	expect(only('toolchain = "host"').cache).toBe(false);
 	expect(problems('[tests.a]\ntier = "pr"\nrun = "x"\ntoolchain = "host"\ncache = true\n')).toEqual([
 		"quest.toml: [tests.a] cache: nothing pins the host's own tools, so its result cannot be reused; pin them with Nix or mise",
 	]);
+});
+
+test("cache names where passes are reused, true and unset taking the toolchain's own scope", () => {
+	const scope = (toolchain: string, extra = "") =>
+		manifest(`[tests.a]\ntier = "pr"\nrun = "x"\ntoolchain = "${toolchain}"\n${extra}\n`).tasks[0]!.cache;
+	for (const [toolchain, own] of [
+		["nix", "remote"],
+		["mise", "local"],
+	] as const) {
+		expect(scope(toolchain)).toBe(own);
+		expect(scope(toolchain, "cache = true")).toBe(own);
+		expect(scope(toolchain, "cache = false")).toBe(false);
+		expect(scope(toolchain, 'cache = "local"')).toBe("local");
+		expect(scope(toolchain, 'cache = "remote"')).toBe("remote");
+	}
+	expect(scope("host")).toBe(false);
+	const table = (extra: string, tier = "pr") => `[tests.a]\ntier = "${tier}"\nrun = "x"\n${extra}\n`;
+	for (const value of ['"shared"', "1", "[]"])
+		expect(problems(table(`cache = ${value}`))).toEqual([
+			'quest.toml: [tests.a] cache: expected true, false, "local", or "remote"',
+		]);
+	// Naming a scope lifts none of the reasons a pass cannot be reused at all.
+	for (const value of ['"local"', '"remote"']) {
+		expect(problems(table(`toolchain = "host"\ncache = ${value}`))).toHaveLength(1);
+		expect(problems(table(`cache = ${value}`, "weekly"))).toHaveLength(1);
+		expect(problems(table(`outputs = ["out/"]\ncache = ${value}`))).toHaveLength(1);
+	}
+});
+
+test("a Nix test that runs after a mise task keeps its passes on the host unless its own table shares them", () => {
+	const parsed = manifest(`
+[setup.install]
+toolchain = "mise"
+run = "x"
+[setup.generate]
+after = ["install"]
+run = "x"
+[tests.direct]
+tier = "pr"
+run = "x"
+after = ["install"]
+[tests.indirect]
+tier = "pr"
+run = "x"
+after = ["generate"]
+cache = true
+[tests.shared]
+tier = "pr"
+run = "x"
+after = ["generate"]
+cache = "remote"
+[tests.apart]
+tier = "pr"
+run = "x"
+`);
+	expect(Object.fromEntries(parsed.tasks.map(({ name, cache }) => [name, cache]))).toEqual({
+		install: false,
+		generate: false,
+		direct: "local",
+		indirect: "local",
+		shared: "remote",
+		apart: "remote",
+	});
+	// A cycle is reported, not walked forever.
+	expect(
+		problems('[tests.a]\ntier = "pr"\nrun = "x"\nafter = ["b"]\n[tests.b]\ntier = "pr"\nrun = "x"\nafter = ["a"]\n'),
+	).toHaveLength(1);
 });
 
 test("mise.toml and mise.lock select every mise task and its consumers, whatever their paths, and no other", () => {
@@ -1433,7 +1500,7 @@ test("the repository must target its primary platform, including the default", (
 
 test("a task that hands over outputs is never cached, and each names a path inside the repository", () => {
 	expect(manifest(pr("a", 'outputs = ["out/"]')).tasks[0]!.cache).toBe(false);
-	expect(manifest(pr("a")).tasks[0]!.cache).toBe(true);
+	expect(manifest(pr("a")).tasks[0]!.cache).toBe("remote");
 	expect(problems(pr("a", 'outputs = ["out/"]\ncache = true'))).toEqual([
 		"quest.toml: [tests.a] cache: a reused result would leave its `outputs` unwritten",
 	]);
