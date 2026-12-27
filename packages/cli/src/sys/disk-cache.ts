@@ -48,8 +48,6 @@ export function sqliteCache<T>(
 	let recoverCorrupt: (() => void) | undefined;
 	const corrupt = (error: unknown) =>
 		/malformed|not a database|database disk image/i.test(error instanceof Error ? error.message : String(error));
-	const busy = (error: unknown) =>
-		/database is locked|SQLITE_BUSY/i.test(error instanceof Error ? error.message : String(error));
 	const open = (): SqliteOperations<T> => {
 		if (operations !== undefined) return operations;
 		const initialize = (): SqliteOperations<T> => {
@@ -144,22 +142,17 @@ export function sqliteCache<T>(
 		};
 		try {
 			mkdirSync(dirname(databasePath), { recursive: true, mode: 0o700 });
-			try {
-				operations = initialize();
-			} catch (error) {
-				if (!corrupt(error) && !busy(error)) throw error;
-				operations = lockedSync(`${databasePath}.init`, "the SQLite cache", () => {
-					try {
-						return initialize();
-					} catch (error) {
-						if (!corrupt(error)) throw error;
-						rmSync(`${databasePath}-wal`, { force: true });
-						rmSync(`${databasePath}-shm`, { force: true });
-						rmSync(databasePath, { force: true });
-						return initialize();
-					}
-				});
-			}
+			operations = lockedSync(`${databasePath}.init`, "the SQLite cache", () => {
+				try {
+					return initialize();
+				} catch (error) {
+					if (!corrupt(error)) throw error;
+					rmSync(`${databasePath}-wal`, { force: true });
+					rmSync(`${databasePath}-shm`, { force: true });
+					rmSync(databasePath, { force: true });
+					return initialize();
+				}
+			});
 		} catch (error) {
 			operations = undefined;
 			throw error;

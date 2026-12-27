@@ -436,11 +436,21 @@ describe("disk cache", () => {
 			}
 		`;
 		const children = Array.from({ length: 4 }, (_, writer) =>
-			spawn(process.execPath, ["-e", script, module, path, String(writer)], { stdio: "inherit" }),
+			spawn(process.execPath, ["-e", script, module, path, String(writer)], { stdio: ["ignore", "ignore", "pipe"] }),
 		);
-		expect(await Promise.all(children.map(async (child) => (await once(child, "exit"))[0]))).toEqual(
-			children.map(() => 0),
+		const results = await Promise.all(
+			children.map(async (child) => {
+				let stderr = "";
+				child.stderr!.setEncoding("utf8");
+				const output = (async () => {
+					for await (const chunk of child.stderr!) stderr += chunk;
+				})();
+				const [code] = (await once(child, "close")) as [number | null];
+				await output;
+				return { code, stderr };
+			}),
 		);
+		for (const [writer, result] of results.entries()) expect(result.code, `writer ${writer}: ${result.stderr}`).toBe(0);
 		const database = new Database(path);
 		try {
 			expect(database.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()!.journal_mode).toBe("wal");
