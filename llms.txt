@@ -64,6 +64,6 @@ Quest has two parts, and most repositories need only the first:
 - [CI](https://github.com/kixel-ai/quest/blob/main/docs/ci.md): `quest.toml` tasks, `quest test`, and `quest changed`
 - [Nix](https://github.com/kixel-ai/quest/blob/main/docs/nix.md): `quest.lib.mkFlake` and `quest fmt`
 - [Merge queue](https://github.com/kixel-ai/quest/blob/main/docs/merge-queue.md): running `quest-land`
-- [Caching](https://github.com/kixel-ai/quest/blob/main/docs/caching.md): cached test passes and the Nix binary cache
+- [Caching](https://github.com/kixel-ai/quest/blob/main/docs/caching.md): cached test passes and the Nix binary cache. Task-cache fallbacks accept `https://kixel.quest` or loopback servers only, and a server started with `--read-token-file` requires a token for every read.
 - [GitHub Actions](https://github.com/kixel-ai/quest/blob/main/docs/github-actions.md): posting CI results, and shared workflows
 - [Telemetry](https://github.com/kixel-ai/quest/blob/main/docs/telemetry.md): session records, `quest query`, and the server

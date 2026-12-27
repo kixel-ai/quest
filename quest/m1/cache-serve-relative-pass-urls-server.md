@@ -4,7 +4,7 @@
 
 Switch `quest cache serve` (`packages/cli/src/ci/cache-serve.ts:251`) to return root-relative `/tasks/pass/${visibility}/${id}` hit URLs instead of `${url.origin}/tasks/pass/...` and update `docs/caching.md`, so a single `quest cache serve` instance works cleanly behind HTTPS reverse proxies (such as `tailscale serve --https`) and direct loopback/tailnet HTTP clients simultaneously with zero server URL configuration.
 
-Non-goals: relaxing the protocol schema or client resolver (shipped first in [the client PR](https://github.com/kixel-ai/quest/pull/2773)), adding a `--public-url` flag, refusing anonymous public reads under `--read-token-file` (owned by [cache-serve-require-token-on-read-file.md](/quest/m1/cache-serve-require-token-on-read-file.md)), or changing the hosted Cloudflare Worker (`packages/cache`).
+Non-goals: relaxing the protocol schema or client resolver (shipped first in [the client PR](https://github.com/kixel-ai/quest/pull/2773)), adding a `--public-url` flag, or changing the hosted Cloudflare Worker (`packages/cache`).
 
 ## Plan
 
@@ -30,6 +30,3 @@ Implementation:
 
 - [#2737](https://github.com/kixel-ai/quest/issues/2737)
 
-## Related
-
-- [Refuse anonymous public reads in quest cache serve when --read-token-file is set](/quest/m1/cache-serve-require-token-on-read-file.md) - companion `cache serve` HTTPS-proxy hardening (#2680)

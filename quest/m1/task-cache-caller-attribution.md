@@ -40,6 +40,3 @@ Implementation:
 
 - [#2757](https://github.com/kixel-ai/quest/issues/2757)
 
-## Related
-
-- [Refuse anonymous public reads in quest cache serve when --read-token-file is set](/quest/m1/cache-serve-require-token-on-read-file.md) - companion anonymous-read policy on self-hosted `quest cache serve`

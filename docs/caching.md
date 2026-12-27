@@ -346,13 +346,17 @@ or plain HTTP to `127.0.0.1`, `[::1]`, or a Tailscale address (`100.64.0.0/10`,
 `fd7a:115c:a1e0::/48`). Use `QUEST_TASK_CACHE_URL_TOKEN` for reads or
 `QUEST_TASK_CACHE_URL_WRITE_TOKEN` to read and upload passes. `--no-local-cache`
 disables uploads. A local disk hit skips execution and never uploads the cached pass.
-Without a token, public repositories read anonymously and
-private ones skip the lookup. Give a write token only to accounts that never
-run unreviewed code. Only the configured server gets its token. A presigned
-Kixel Quest storage URL gets none. `QUEST_TASK_CACHE_FALLBACK_URL`, such as
-`https://kixel.quest`, is looked up read-only for what the first server misses,
-and its hits are not copied back. A fallback other than Kixel Quest gets no
-token, so it serves only public repositories, anonymously.
+Without a token, private repositories skip the lookup. Public repositories read
+anonymously on `https://kixel.quest` or a loopback `quest cache serve` without
+`--read-token-file`. Any server started with `--read-token-file` requires a token
+for all reads, including public repositories. Give a write token only to
+accounts that never run unreviewed code. Only the configured server gets its
+token. A presigned Kixel Quest storage URL gets none.
+`QUEST_TASK_CACHE_FALLBACK_URL`, such as `https://kixel.quest`, is looked up
+read-only for what the first server misses, and its hits are not copied back.
+It accepts only `https://kixel.quest` or a loopback `quest cache serve` without
+`--read-token-file`, which gets no token. Other fallback URLs are rejected
+because a non-loopback `quest cache serve` requires authentication.
 
 Instead of the variables, a host can keep these settings in
 `$XDG_CONFIG_HOME/quest/task-cache.json` (`~/.config/quest/task-cache.json`),

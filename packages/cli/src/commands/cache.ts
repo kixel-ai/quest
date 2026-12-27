@@ -13,7 +13,8 @@ export function registerCache(cli: Cli): void {
 		.description(
 			"Serve task results on a loopback or Tailscale IP, printing the URL for clients' " +
 				"QUEST_TASK_CACHE_URL. Each token file holds one base64url token; uploads need the write token, " +
-				"private reads either one, and an address outside loopback both files. SIGINT, SIGTERM, and SIGHUP " +
+				"private reads either one, public reads require a token when --read-token-file is set, and an address " +
+				"outside loopback needs both files. SIGINT, SIGTERM, and SIGHUP " +
 				"drain uploads before exit.\n\n" +
 				`${DOCS}/caching.md`,
 		)

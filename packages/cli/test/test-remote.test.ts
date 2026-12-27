@@ -428,10 +428,10 @@ test.if(posix)(
 		expect(server.calls).toEqual([]);
 		// Nor does a fallback, which never gets a host token, and the skip names it.
 		const skipped = await run(
-			host({ QUEST_TASK_CACHE_URL_TOKEN: "r", QUEST_TASK_CACHE_FALLBACK_URL: "https://cache.example" }),
+			host({ QUEST_TASK_CACHE_URL_TOKEN: "r", QUEST_TASK_CACHE_FALLBACK_URL: "http://[::1]:8124" }),
 		);
 		expect(skipped.stderr).toContain(
-			"quest: skipping the fallback task cache at https://cache.example, since this run has no credential to read it with\n",
+			"quest: skipping the fallback task cache at http://[::1]:8124, since this run has no credential to read it with\n",
 		);
 		server.calls.length = 0;
 		expect((await run(host({ QUEST_TASK_CACHE_URL_TOKEN: "r" }))).stdout).toContain("ran");
@@ -483,7 +483,7 @@ test.if(posix)(
 		// With a write token it publishes, and a read-only run reads with the read token.
 		writeObject(file, {
 			url: HOST_CACHE,
-			fallback_url: "https://cache.example",
+			fallback_url: "http://localhost:8124",
 			read_token: "r",
 			write_token: "w",
 		});
@@ -493,7 +493,7 @@ test.if(posix)(
 		expect(writer.code, writer.stderr).toBe(0);
 		expect(ops()).toEqual(["lookup Bearer w", "upload Bearer w"]);
 		// The file's fallback gets no host token, so this private repository skips it.
-		expect(writer.stderr).toContain("skipping the fallback task cache at https://cache.example");
+		expect(writer.stderr).toContain("skipping the fallback task cache at http://localhost:8124");
 
 		// Any variable makes the environment the only source: no file token, fallback, or write access.
 		const url = await run({ QUEST_TASK_CACHE_URL: HOST_CACHE });
@@ -520,6 +520,10 @@ test.if(posix)(
 		await refused({ url: HOST_CACHE, read_token: "s3cret!" }, `${file}: read_token must be a base64url bearer token`);
 		await refused({ url: "http://cache.example" }, `${file}: url must use HTTPS, or HTTP to a loopback`);
 		await refused(
+			{ url: HOST_CACHE, fallback_url: "https://cache.example" },
+			`${file}: fallback_url must be https://kixel.quest or a loopback HTTP(S) URL`,
+		);
+		await refused(
 			{ url: HOST_CACHE, fallback_url: `${HOST_CACHE}/` },
 			`${file}: fallback_url names the same server as ${file}: url`,
 		);
@@ -528,6 +532,39 @@ test.if(posix)(
 		await expect(run()).rejects.toThrow(`${file} is accessible by other users`);
 	},
 );
+
+test.if(posix)("only loopback servers can serve anonymous fallbacks outside Kixel Quest", async () => {
+	const { dir, fetch: inner } = remoteFixture("public");
+	const primary = hostCache(inner, "https://cache.example");
+	const run = (url: string, fetch = primary.fetch) =>
+		runIn(
+			dir,
+			{ all: true, cache: true },
+			{
+				XDG_CACHE_HOME: tempDir(),
+				QUEST_TASK_CACHE_URL: "https://cache.example",
+				QUEST_TASK_CACHE_URL_TOKEN: "r",
+				QUEST_TASK_CACHE_FALLBACK_URL: url,
+			},
+			fetch,
+		);
+	for (const url of [
+		"http://100.64.0.7:8080",
+		"https://remote.example",
+		"https://kixel.quest/cache",
+		"ftp://localhost",
+	])
+		await expect(run(url)).rejects.toThrow(
+			"QUEST_TASK_CACHE_FALLBACK_URL must be https://kixel.quest or a loopback HTTP(S) URL. Non-loopback quest cache serve requires authentication.",
+		);
+	expect(primary.calls).toEqual([]);
+	for (const url of ["http://127.0.0.1:8124", "http://[::1]:8124", "http://localhost:8124"]) {
+		const fallback = hostCache(primary.fetch, url);
+		const out = await run(url, fallback.fetch);
+		expect(out.code, out.stderr).toBe(0);
+		expect(fallback.calls).toEqual([{ op: "lookup", url: `${url}/tasks/lookup`, auth: null, visibility: "public" }]);
+	}
+});
 
 test.if(posix)(
 	"a primary cache miss falls back read-only, and presigned storage URLs never get the host token",

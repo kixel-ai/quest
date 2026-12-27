@@ -215,7 +215,7 @@ export async function serveCache(options: CacheOptions, print: (line: string) =>
 			async fetch(request) {
 				const url = new URL(request.url);
 				const role = access(request.headers.get("authorization"), read, write);
-				if (role === "invalid") return unauthorized();
+				if (role === "invalid" || (read !== null && role === "anonymous")) return unauthorized();
 				if (request.method === "GET") {
 					const [, visibility, id] = /^\/tasks\/pass\/(public|private)\/([^/]+)$/.exec(url.pathname) ?? [];
 					if (!id || !DIGEST.test(id)) return missing();

@@ -86,8 +86,18 @@ test("a non-loopback listener needs both token files and every configured token 
 test.if(posix)("an unconfigured loopback server grants only public reads", async () => {
 	const { base } = await start(tempDir(), []);
 	expect(await hits(base, { ...lookup, visibility: "public" })).toEqual([null]);
+	expect((await post(base, "lookup", lookup)).status).toBe(401);
 	expect((await post(base, "lookup", lookup, "read_token")).status).toBe(401);
 	expect((await post(base, "upload", { ...upload, visibility: "public" }, "write-token")).status).toBe(401);
+});
+
+test.if(posix)("loopback with only a write token serves public passes anonymously", async () => {
+	const { base } = await start(tempDir(), tokens().slice(2));
+	expect((await post(base, "lookup", lookup)).status).toBe(401);
+	const published = { ...upload, visibility: "public" };
+	expect((await post(base, "upload", published, "write-token")).status).toBe(200);
+	const [hit] = await hits(base, { ...lookup, visibility: "public" });
+	expect(await (await fetch(hit!.url)).json()).toEqual(result);
 });
 
 test.if(posix)(
@@ -152,7 +162,7 @@ esac
 );
 
 test.if(posix)(
-	"only writers publish, private passes require either token and public ones work anonymously",
+	"only writers publish, and --read-token-file requires either token for private and public passes",
 	async () => {
 		const { base } = await start();
 		expect((await post(base, "upload", upload)).status).toBe(401);
@@ -167,14 +177,23 @@ test.if(posix)(
 		expect(new URL(url).origin).toBe(base);
 		expect(new URL(url).pathname).toMatch(/^\/tasks\/pass\/private\/[a-f0-9]{64}$/);
 		expect((await fetch(url)).status).toBe(401);
-		expect((await fetch(url.replace("/private/", "/public/"))).status).toBe(404);
+		expect((await fetch(url.replace("/private/", "/public/"), { headers: auth("read_token") })).status).toBe(404);
 		for (const token of ["read_token", "write-token"])
 			expect(await (await fetch(url, { headers: auth(token) })).json()).toEqual(result);
 		const published = { ...lookup, visibility: "public" };
-		expect(await hits(base, published)).toEqual([null]);
+		expect(await hits(base, published, "read_token")).toEqual([null]);
 		expect((await post(base, "upload", { ...upload, visibility: "public" }, "write-token")).status).toBe(200);
-		const [publicHit] = await hits(base, published);
-		expect(await (await fetch(publicHit!.url)).json()).toEqual(result);
+		const [publicHit] = await hits(base, published, "read_token");
+		for (const response of [await post(base, "lookup", published), await fetch(publicHit!.url)]) {
+			expect(response.status).toBe(401);
+			expect(response.headers.get("WWW-Authenticate")).toBe("Bearer");
+		}
+		expect(await hits(base, published, "write-token")).toEqual([publicHit]);
+		for (const token of ["read_token", "write-token"]) {
+			const response = await fetch(publicHit!.url, { headers: auth(token) });
+			expect(response.status).toBe(200);
+			expect(await response.json()).toEqual(result);
+		}
 		for (const change of [{ repository: "owner/other" }, { os: "darwin" }, { arch: "aarch64" }])
 			expect(await hits(base, { ...lookup, ...change }, "read_token")).toEqual([null]);
 		const others = [
@@ -194,7 +213,7 @@ test.if(posix)("cache serve enforces the wire limits and supports no listing", a
 	])
 		expect((await post(base, "lookup", { ...lookup, units }, "read_token")).status).toBe(400);
 	expect((await post(base, "upload", { ...upload, visibility: "other" }, "write-token")).status).toBe(400);
-	expect((await post(base, "lookup", "x".repeat(TASK_LOOKUP_BODY_LIMIT))).status).toBe(413);
+	expect((await post(base, "lookup", "x".repeat(TASK_LOOKUP_BODY_LIMIT), "read_token")).status).toBe(413);
 	expect((await post(base, "upload", "x".repeat(TASK_UPLOAD_LIMIT), "write-token")).status).toBe(413);
 	for (const path of [
 		"/tasks/pass",
@@ -202,7 +221,7 @@ test.if(posix)("cache serve enforces the wire limits and supports no listing", a
 		"/tasks/pass/public/x",
 		`/tasks/pass/public/${"0".repeat(65)}`,
 	])
-		expect((await fetch(base + path)).status).toBe(404);
+		expect((await fetch(base + path, { headers: auth("read_token") })).status).toBe(404);
 });
 
 test.if(posix)(
@@ -229,7 +248,7 @@ test.if(posix)(
 		const restarted = await start(dir, args);
 		expect((await hits(restarted.base, lookup, "read_token"))[0]?.seconds).toBe(result.seconds);
 		const units = ["b", "c"].map((digit) => ({ ...unit, digest: digit.repeat(64) }));
-		const [b, c] = await hits(restarted.base, { ...scope, visibility: "public", units });
+		const [b, c] = await hits(restarted.base, { ...scope, visibility: "public", units }, "read_token");
 		expect(b).toBeNull();
 		expect(c?.seconds).toBe(result.seconds);
 		expect(await hits(restarted.base, { ...lookup, units: [{ ...unit, digest: large.digest }] }, "read_token")).toEqual(

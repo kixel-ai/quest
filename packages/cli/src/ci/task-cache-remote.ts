@@ -125,14 +125,20 @@ interface Endpoint {
 	label: string;
 }
 
-function endpoint(name: string, value: string): Endpoint {
+function endpoint({ name, value }: Setting, role: "primary" | "fallback"): Endpoint {
 	if (!URL.canParse(value)) throw new Error(`${name} is not a URL`);
 	const url = new URL(value);
 	if (url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "")
 		throw new Error(`${name} must not carry credentials, a query, or a fragment`);
-	if (url.protocol !== "https:" && !(url.protocol === "http:" && taskCacheHttpAllowed(url)))
-		throw new Error(`${name} must use HTTPS, or HTTP to a loopback or Tailscale address`);
 	const base = `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+	if (role === "fallback") {
+		const loopback = ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
+		if (base !== ORIGIN && !(loopback && (url.protocol === "http:" || url.protocol === "https:")))
+			throw new Error(
+				`${name} must be ${ORIGIN} or a loopback HTTP(S) URL. Non-loopback quest cache serve requires authentication.`,
+			);
+	} else if (url.protocol !== "https:" && !(url.protocol === "http:" && taskCacheHttpAllowed(url)))
+		throw new Error(`${name} must use HTTPS, or HTTP to a loopback or Tailscale address`);
 	return { base, url, label: base === ORIGIN ? "Kixel Quest task cache" : `task cache at ${base}` };
 }
 
@@ -514,8 +520,8 @@ export async function remoteTaskCache(
 	const repository = `${origin.owner}/${origin.repo}`.toLowerCase();
 	const scope: TaskScope = { repository, ...taskSystem() };
 	const host = hostSettings(io.env);
-	const first = host.url === null ? endpoint(PRIMARY_URL, ORIGIN) : endpoint(host.url.name, host.url.value);
-	const second = host.fallback === null ? null : endpoint(host.fallback.name, host.fallback.value);
+	const first = endpoint(host.url ?? { name: PRIMARY_URL, value: ORIGIN }, "primary");
+	const second = host.fallback === null ? null : endpoint(host.fallback, "fallback");
 	if (second?.base === first.base)
 		throw new Error(`${host.fallback!.name} names the same server as ${host.url?.name ?? PRIMARY_URL}`);
 	const send: Send = async (label, operation, url, init) => {
