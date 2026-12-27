@@ -1,6 +1,10 @@
 # Ban Codex/Astra from advice routing and restore the advice ladder
 
-Status: Current
+Status: Partly superseded
+
+Superseded by:
+
+- [Scope reset: public `/quest-run`, frozen internal infra, drop fleet CI & `quest run`, externalize routing & pricing](2026-12-27-scope-reset-and-routing-config.md)
 
 Supersedes:
 

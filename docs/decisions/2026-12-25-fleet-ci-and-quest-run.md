@@ -1,6 +1,10 @@
 # Direct fleet CI execution, native multi-platform hardware, `quest run`, and `mise` Windows toolchains
 
-Status: Current
+Status: Superseded
+
+Superseded by:
+
+- [Scope reset: public `/quest-run`, frozen internal infra, drop fleet CI & `quest run`, externalize routing & pricing](2026-12-27-scope-reset-and-routing-config.md)
 
 Supersedes:
 

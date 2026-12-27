@@ -2,9 +2,9 @@
 
 ## Goal
 
-Prevent broken CLI releases and wire-skew telemetry data loss by gating `.github/workflows/release.yml` on zero open `quest/*/red/*.md` suites on `main` (with an explicit manual override), pinning `server-skew` to a deploy-updated `server-deployed` git tag (falling back to the latest `v*` release tag locally) and expanding its contract coverage, and running targeted Windows CI checks on PRs/candidates touching Windows-sensitive paths until fleet CI lands.
+Prevent broken CLI releases and wire-skew telemetry data loss by gating `.github/workflows/release.yml` on zero open `quest/*/red/*.md` suites on `main` (with an explicit manual override), pinning `server-skew` to a deploy-updated `server-deployed` git tag (falling back to the latest `v*` release tag locally) and expanding its contract coverage, and running targeted Windows CI checks on PRs/candidates touching Windows-sensitive paths.
 
-Non-goals: building the full `stable` promotion pipeline ([`release-check-target.md`](/quest/m0/ci/release-check-target.md)), modifying server deploy host configs here (file the `server-deployed` tag update in `kixel-ai/dotfiles`), or replacing GitHub Actions with the fleet CI scheduler ([`fleet-ci-schedules-and-retire-gha.md`](/quest/m0/ci/fleet-ci-schedules-and-retire-gha.md)).
+Non-goals: building the full `stable` promotion pipeline ([`release-check-target.md`](/quest/m0/ci/release-check-target.md)), modifying server deploy host configs here (file the `server-deployed` tag update in `kixel-ai/dotfiles`), or evaluating alternative CI runners ([`spike-buildkite-vs-gha.md`](/quest/m1/spike-buildkite-vs-gha.md)).
 
 ## Plan
 
@@ -33,4 +33,4 @@ Implementation:
 ## Related
 
 - [Uniform main/stable promotion, release-gate queue, and back-sync contract](/quest/m0/ci/release-check-target.md) - eventual `stable` release promotion target
-- [Move nightly/weekly schedules and promotion refreshes to fleet CI and retire self-hosted GHA callers](/quest/m0/ci/fleet-ci-schedules-and-retire-gha.md) - supersedes GHA Windows path gating once fleet CI runs Windows natively
+- [Spike: evaluate Buildkite vs staying on GitHub Actions for multi-platform CI](/quest/m1/spike-buildkite-vs-gha.md) - evaluates off-the-shelf CI runner alternatives separately

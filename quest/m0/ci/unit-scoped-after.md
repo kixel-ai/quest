@@ -4,7 +4,7 @@
 
 Allow `workspace = "cargo" | "js"` tasks in `quest.toml` to declare per-unit `after` dependencies via `[tests.<name>.unit_after]` that inherit transitively across workspace dependencies (`unit.member.units`), so unrelated workspace units neither pull in, lose diff-scoping (`reachedWhole`) from, nor fold cache-key digests (`KeyMaterial.after`) of unit-specific producer tasks, while keeping static manifest planning (`planTasks` / `quest test --json`) free of `cargo metadata` and preserving Quest's cache-soundness invariant (`docs/caching.md:154`).
 
-Non-goals: adding an ordering-only `prepare` hook that omits producer digests from downstream cache keys (weakens `docs/caching.md:154` soundness and still runs on unrelated units unless unit-scoped), splitting downstream Cargo tasks per crate in `moq-dev/kodecs` (duplicates 5+ tasks and breaks Cargo workspace feature unification), or running `cargo metadata` inside `packages/core/src/manifest.ts` / the fleet CI scheduler.
+Non-goals: adding an ordering-only `prepare` hook that omits producer digests from downstream cache keys (weakens `docs/caching.md:154` soundness and still runs on unrelated units unless unit-scoped), splitting downstream Cargo tasks per crate in `moq-dev/kodecs` (duplicates 5+ tasks and breaks Cargo workspace feature unification), or running `cargo metadata` inside `packages/core/src/manifest.ts` / static manifest planners.
 
 ## Plan
 
@@ -26,8 +26,8 @@ Implementation:
 - **Transitive inheritance (`packages/cli/src/ci/task-cache.ts` & `packages/cli/src/ci/test.ts`):**
   - Mirror `unit_inputs` inheritance (`packages/cli/src/ci/task-cache.ts:1471`): for any workspace unit, compute its effective `unit_after` producers as the deduplicated union of `task.unitAfter[name]` across every `name` in `unit.member.units` (the unit itself plus its transitive workspace dependencies), in stable order.
 - **Conservative static planning, `--json` edges, and runtime pruning (`packages/core/src/manifest.ts:1676-1828`, `packages/cli/src/ci/test.ts`):**
-  - Keep `selectTasks()`, `expand()`, `planTasks()`, and `pickTasks()` (`manifest.ts:1720-1828`, used by `quest test --json` and fleet CI's pure manifest planner) free of `cargo metadata` and workspace inspection by conservatively including `unit_after` producers in static `reachedPaths().all(task)` and `before(task)`.
-  - **Expose `unit_after` edges in `quest test --json` (`packages/cli/src/ci/test.ts:494-513`):** emit the conservative deduplicated union of `task.after` and all `task.unitAfter` producer names in each entry's `after` array in `testOutput`, so external dispatchers and the fleet CI scheduler order cross-platform `outputs` producers ahead of the workspace task and hand over their artifacts before the consumer leg runs.
+  - Keep `selectTasks()`, `expand()`, `planTasks()`, and `pickTasks()` (`manifest.ts:1720-1828`, used by `quest test --json` and other pure manifest planners) free of `cargo metadata` and workspace inspection by conservatively including `unit_after` producers in static `reachedPaths().all(task)` and `before(task)`.
+  - **Expose `unit_after` edges in `quest test --json` (`packages/cli/src/ci/test.ts:494-513`):** emit the conservative deduplicated union of `task.after` and all `task.unitAfter` producer names in each entry's `after` array in `testOutput`, so external dispatchers order cross-platform `outputs` producers ahead of the workspace task and hand over their artifacts before the consumer leg runs.
   - Keep `viaProducers(task)` (`manifest.ts:1691-1698`) scoped to task-wide `task.after` (which still triggers `reachedWhole(task)` in `test.ts:731-736`), and expose per-producer reachability (e.g. `reached.all(producer).size > 0` past `task.exclude`) so a change reaching only a `unit_after` producer selects **only** the workspace units whose transitive `unitAfter` closure includes that producer — never forcing `reachedWhole(task) == true` for unrelated units.
   - In `packages/cli/src/ci/test.ts`:
     - Do not treat a `unit_after`-only producer as a whole-task prerequisite in `prerequisites` (`test.ts:523`) unless selected units need it; ensure `--unit` and `--task-unit` work cleanly on workspace tasks declaring `unit_after`.
@@ -47,7 +47,3 @@ Implementation:
 ## Closes
 
 - https://github.com/kixel-ai/quest/issues/2832
-
-## Related
-
-- [Ship central fleet CI scheduler and outbound pull-based quest workers](/quest/m0/ci/fleet-ci-scheduler-and-workers.md) - fleet CI scheduler relies on `planTasks` / `--json` staying free of `cargo metadata`

@@ -7,6 +7,7 @@ Superseded by:
 - [Add `quest advise` and trial writer advisors](2026-11-26-advise-and-advisor-ab.md)
 - [Rank reviewers, writers, and advisors by review level](2026-11-28-review-levels.md)
 - [Delete risk tiers and shipped audits, then the diff-size bump](2026-12-10-delete-risk-tiers.md)
+- [Scope reset: public `/quest-run`, frozen internal infra, drop fleet CI & `quest run`, externalize routing & pricing](2026-12-27-scope-reset-and-routing-config.md)
 
 ## Record
 

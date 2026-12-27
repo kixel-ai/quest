@@ -19,11 +19,19 @@ that links the old one under `Supersedes:`, and update only the old file's
 `Status:` and `Superseded by:` lines. Edit this summary only when it stops being
 true.
 
-- **CLI:** `quest` is public and generic, ships one model ladder per quest size
-  with nothing to configure, and is [installed once per host](/docs/decisions/2026-12-13-host-installed-cli.md).
+- **CLI:** `quest` is public so external users can run `/quest-run` (quest tree,
+  PR workflow, `quest next`, `quest review`, `quest gate`, skills, and hooks),
+  [installed once per host](/docs/decisions/2026-12-13-host-installed-cli.md).
+  Internal factory packages (`packages/server`, `packages/land`, `packages/cache`,
+  and `quest test` / `mkFlake`) stay in this monorepo under a feature freeze
+  (bug, security, and scaling fixes only; see
+  [2026-12-27-scope-reset-and-routing-config.md](/docs/decisions/2026-12-27-scope-reset-and-routing-config.md)).
 - **Routing and review:** [routing](/docs/routing.md) and [review](/docs/review.md)
-  describe the shipped ladders. Claude Opus writes first, and Claude Code and
-  Codex are the only reviewers. The [review decision](/docs/decisions/2026-12-25-opus-first-reviews.md)
+  describe the default ladders; model routing is moving to a host-level config
+  file (`~/.config/quest/models.json`) over clean built-in defaults, and
+  model price catalogs are moving to `packages/server` (`GET /ingest/prices`)
+  ([2026-12-27-scope-reset-and-routing-config.md](/docs/decisions/2026-12-27-scope-reset-and-routing-config.md)).
+  The [review decision](/docs/decisions/2026-12-25-opus-first-reviews.md)
   explains how reviewers are chosen. Changes are judged on real PRs, [never evals](/docs/decisions/2026-11-23-stop-evals.md).
 - **Autonomy:** clean PRs land automatically, except
   [irreversible or direction-changing ones](/docs/decisions/2026-11-28-decision-and-review-bar.md),
@@ -31,11 +39,11 @@ true.
 - **Visibility:** `kixel.quest` is a [read-only ClickHouse metrics layer](/docs/decisions/2026-12-01-clickhouse-visibility.md)
   in `packages/server`; `packages/cache` is the stateless cache Worker, and both
   share `packages/core` with the CLI. Transcripts stay on their hosts.
-- **CI:** Nix-backed tasks in `quest.toml` run in the self-hosted `quest land`
-  merge queue with no PR CI (`main` development branch, `stable` release branch);
-  the [CI epic](/quest/m0/ci/README.md) carries the planned
-  [hardware-native fleet CI, `quest run` (replacing `just`), and `mise` Windows toolchain](/docs/decisions/2026-12-25-fleet-ci-and-quest-run.md)
-  redesign still to land.
+- **CI:** Nix-backed tasks in `quest.toml` (with `mise` for Windows toolchains
+  and `justfile` kept for interactive dev tasks) run in the self-hosted
+  `quest land` merge queue on GitHub Actions with no PR CI (`main` development
+  branch, `stable` release branch); custom fleet CI and `quest run` were
+  cancelled in [2026-12-27-scope-reset-and-routing-config.md](/docs/decisions/2026-12-27-scope-reset-and-routing-config.md).
 - **Milestones:** they [rank work and gate nothing](/docs/decisions/2026-12-01-milestones.md);
   `m0` holds urgent breakage, visibility, and CI velocity.
 - **Hosts:** they are [trusted](/docs/decisions/2026-11-08-trusted-hosts.md), with
