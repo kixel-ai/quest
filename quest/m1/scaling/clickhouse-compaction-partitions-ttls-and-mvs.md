@@ -31,5 +31,5 @@ Implementation:
 
 ## Related
 
-- [Match unattributed session branches server-side in ClickHouse and drop host updatedPulls()](/quest/m1/scaling/server-side-session-pull-attribution.md) - updates `v_sessions`
+- [Send reached branches with each session and drop host updatedPulls()](/quest/m1/scaling/server-side-session-pull-attribution.md) - updates `v_sessions`
 - [Contract the host-metrics wire to gate runs and admission waits once every sender has upgraded](/quest/m1/slim-quest/slim-host-metrics-and-sender.md) - drops `ui_writer_pulls`'s `plan_advice` and `advice_size`

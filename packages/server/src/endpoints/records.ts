@@ -39,7 +39,18 @@ function session(r: SessionRecord, host: string, repositoryId: number, namedAt: 
 		branch: r.branch,
 		quest: r.quest,
 		pulls: r.pulls,
+		// Left out, each takes its column's default for a sender that resolved its own.
+		...(r.reachedBranches && {
+			reached_branches: r.reachedBranches.map((b) => ({
+				name: b.name,
+				first: b.first,
+				last: b.last,
+				head_repository: b.headRepository,
+				pull: b.pull,
+			})),
+		}),
 		role: r.role,
+		...(r.roleExplicit !== undefined && { role_explicit: r.roleExplicit }),
 		size: r.routing?.size ?? null,
 		model: r.routing?.picked.model ?? null,
 		effort: r.routing?.picked.effort ?? null,

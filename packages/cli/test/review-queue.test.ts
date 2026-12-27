@@ -29,19 +29,21 @@ function host(answer: (path: string) => Response | null) {
 		});
 	const clock = { now: Date.parse("2026-11-06T12:00:00Z") };
 	const requests: string[] = [];
+	const bodies: unknown[] = [];
 	const deps = {
 		env,
 		now: () => clock.now,
-		fetch: (async (input: string) => {
+		fetch: (async (input: string, init?: RequestInit) => {
 			const path = new URL(input).pathname;
 			requests.push(path);
+			if (init?.body) bodies.push(JSON.parse(String(init.body)));
 			return answer(path) ?? Response.json({ repositories: ["acme/proj"] });
 		}) as unknown as typeof fetch,
 	};
 	const records = join(env.XDG_STATE_HOME!, "quest", "records");
 	const dir = join(records, "reviews", digest(ORIGIN));
 	const queued = () => readdirSync(dir).filter((name) => name.endsWith(".json"));
-	return { env, deps, clock, requests, records, dir, queued };
+	return { env, deps, clock, requests, bodies, records, dir, queued };
 }
 
 test.each(["/ingest/repositories", "/ingest/merges"])(
@@ -87,6 +89,31 @@ test.each(["/ingest/repositories", "/ingest/merges"])(
 		expect(queued()).toEqual([]);
 	},
 );
+
+test("a drain reads the repositories served once and sends each repository's picks in one post", async () => {
+	const { env, deps, dir, requests, bodies, queued } = host((path) =>
+		path === "/ingest/repositories" ? Response.json({ repositories: ["acme/proj", "acme/other"] }) : null,
+	);
+	const pick = { head: "a".repeat(40), mode: "manual", at: "2026-11-06T12:00:00.000Z", rulesVersion: "dev" } as const;
+	queueMerge(env, 2, { ...pick, repository: "acme/other", number: 3 });
+	queueMerge(env, 3, { ...pick, repository: "acme/unserved", number: 4 });
+	// Another version's pick waits without holding back its repository's others.
+	writeFileSync(join(dir, "0-merge1-1-a.json"), "{}", { mode: 0o600 });
+	await expect(flushReviews(deps)).rejects.toThrow("merge1: ");
+	expect(requests).toEqual(["/ingest/repositories", "/ingest/merges", "/ingest/merges"]);
+	const sent = bodies as { repositoryId: number; picks: { repository: string; number: number }[] }[];
+	expect(sent.map(({ repositoryId, picks }) => [repositoryId, picks.map((p) => [p.repository, p.number])])).toEqual([
+		[
+			1,
+			[
+				["acme/proj", 1],
+				["acme/proj", 2],
+			],
+		],
+		[2, [["acme/other", 3]]],
+	]);
+	expect(queued()).toEqual(["0-merge1-1-a.json"]);
+});
 
 test("a file that is not JSON is moved aside with a warning, and those behind it are sent", async () => {
 	const { deps, dir, queued } = host(() => null);

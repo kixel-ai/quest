@@ -71,7 +71,9 @@ CREATE OR REPLACE VIEW v_host_gate_runs AS
 SELECT g.* EXCEPT (repository, ingested_at), ifNull(g.repository, nullIf(s.repository, '')) AS repository,
 	if(g.repository IS NULL OR g.repository = s.repository, s.pulls, []) AS pulls
 FROM host_gate_runs AS g FINAL
-LEFT JOIN sessions AS s FINAL ON g.harness = s.harness AND g.session = s.session;
+-- Each names the ID its session had then, which a resume may since have replaced.
+LEFT JOIN (SELECT harness, arrayJoin(snapshots) AS session, repository, pulls FROM v_sessions) AS s
+	ON g.harness = s.harness AND g.session = s.session;
 
 CREATE OR REPLACE VIEW v_host_observations AS
 SELECT * EXCEPT(first_delivery) FROM host_observations FINAL
@@ -198,7 +200,9 @@ UNION ALL
 SELECT w.host, w.person, w.start, 'agent', nullIf(s.repository, ''), w.harness, w.session, s.pulls,
 	NULL, NULL, NULL, NULL, 'agent-admit', w.wait_reason, dateDiff('millisecond', w.start, w.end), NULL, NULL, NULL
 FROM host_admit_waits AS w FINAL
-LEFT JOIN sessions AS s FINAL ON w.harness = s.harness AND w.session = s.session;
+-- Each names the ID its session had then, which a resume may since have replaced.
+LEFT JOIN (SELECT harness, arrayJoin(snapshots) AS session, repository, pulls FROM v_sessions) AS s
+	ON w.harness = s.harness AND w.session = s.session;
 
 CREATE OR REPLACE VIEW ui_host_overview AS
 SELECT days, if(days = 30, toStartOfDay(h.hour), h.hour) AS hour, host,

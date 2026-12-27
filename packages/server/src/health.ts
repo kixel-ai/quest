@@ -241,6 +241,8 @@ export interface Health {
 					expiredCount: number;
 			  };
 		treeSync: { ok: boolean; pending: number; stuck: number; oldest: string | null } | { ok: false; error: string };
+		/** When sessions were last matched to PRs, null when none has needed it. */
+		sessionAttribution: { ok: boolean; refreshedAt: string | null } | { ok: false; error: string };
 		cacheHitRate: { ok: boolean; remote: CacheRate; host: CacheRate } | { ok: false; error: string };
 		/**
 		 * Reviewer sessions the last day's review rounds name but no host sent, though one flush posts both. Degrades
@@ -1068,6 +1070,21 @@ async function treeSyncs(db: Connection, at: number, stallMinutes: number, signa
 	};
 }
 
+/** A refresh that fails keeps the last one's rows, so only their age shows it. */
+async function sessionAttribution(db: Connection, at: number, stallMinutes: number, signal: AbortSignal) {
+	const [row] = await select<{ refreshed: string | null }>(
+		db,
+		"SELECT toUnixTimestamp64Milli(maxOrNull(refreshed_at)) AS refreshed FROM session_attribution",
+		{},
+		signal,
+	);
+	const refreshed = row?.refreshed == null ? null : Number(row.refreshed);
+	return {
+		ok: refreshed === null || at - refreshed < stallMinutes * 60_000,
+		refreshedAt: refreshed === null ? null : new Date(refreshed).toISOString(),
+	};
+}
+
 function webhookRedelivery(state: RedeliveryState): Health["checks"]["webhookRedelivery"] {
 	switch (state.status) {
 		case "unconfigured":
@@ -1123,6 +1140,7 @@ async function evaluate(
 		unpriced,
 		escalated,
 		treeSync,
+		attribution,
 	] = await Promise.all([
 		select(readonly, "SELECT 1", {}, signal).then(
 			() => ({ ok: true as const }),
@@ -1149,6 +1167,7 @@ async function evaluate(
 		unpricedModels(readonly, at, informational).catch(unread),
 		alertEscalations(readonly, at, informational).catch(unread),
 		treeSyncs(readonly, at, policy.stallMinutes, signal).catch(failed),
+		sessionAttribution(readonly, at, policy.stallMinutes, signal).catch(failed),
 	]);
 	const checks = {
 		clickhouse,
@@ -1164,6 +1183,7 @@ async function evaluate(
 		unpricedModels: unpriced,
 		alertEscalations: escalated,
 		treeSync,
+		sessionAttribution: attribution,
 	};
 	// Report read failures once per evaluation, even when no dashboard is open.
 	for (const [name, check] of Object.entries(clickhouse.ok ? checks : { clickhouse })) {

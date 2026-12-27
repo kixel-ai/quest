@@ -19,6 +19,16 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   it, with its sub-agents, once one opens: with the next session it sends from
   that repository, since only then does it read the repository's PRs. It
   forgets the session once the harness prunes its transcript.
+  Within a minute the server names the PRs of a session sent without any, from
+  the branches it reached or its sub-agents' or parent's PRs, by the same rules,
+  so one whose PR opens later needs no resend. `v_sessions` and every view over
+  it read the result, and `sessions` keeps what was sent.
+- `reachedBranches`, which no `quest` sends yet, lists each branch the session
+  reached: its `name`, when it was `first` and `last` on it, the
+  `headRepository` its checkout pushed to, and the `pull` it recorded taking on
+  it, or null. A checkout that pushes to two repositories lists the branch once
+  for each, at the same times, and PRs from both name neither. A record without it counts as having spent its whole time on
+  `branch`, in its own repository.
 - `models`, `cost`, and `complete` are token-max's price at API list rates;
   `complete` is false when a request went unpriced, as when the catalog lacked a
   model's rates, and each model's `unpricedCodes` names why. `catalogRevision`
@@ -53,7 +63,9 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   branch is planning. One with a PR is implementing if its first request came
   before the PR opened, otherwise iterating. One without a PR is implementing
   on a `quest/` branch, coordinating when its sub-agents have PRs, and
-  interactive elsewhere.
+  interactive elsewhere. `roleExplicit`, which no `quest` sends yet, is false
+  for a role the host guessed this way, which the server then guesses again as
+  PRs open. A role without it stands.
 - `waits` holds each wait a tool timed: `gate-queue` and `gate-run` for an
   outermost `quest gate`, `pull` for `quest wait pr` with the first activity it
   printed as `until` (null on timeout), `merge-queue` for `quest wait land`

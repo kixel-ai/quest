@@ -1,3 +1,90 @@
+-- Which PRs each session worked on and what it did for them, where its host could not say: a branch may head its PR only
+-- after the session was sent. session_attribution keeps the result, refreshed every minute, so no reader repeats this.
+--
+-- A session's own PR heads the branch it reached last that heads one, which must come from the repository the session
+-- pushed to and not have closed before it got there. Such PRs from two repositories name neither, since a checkout of
+-- both cannot say whose branch it was on. The oldest wins otherwise. A session under a review keeps the review's target
+-- whatever its checkout heads.
+--
+-- One without its own takes those of its descendants, else those its nearest ancestor with any has. PR numbers only mean
+-- something within a repository, so neither crosses into another.
+CREATE OR REPLACE VIEW v_session_attribution AS
+WITH RECURSIVE (SELECT aliases FROM v_alias_lookup) AS aliases,
+	(name, at) -> tupleElement(arrayLast(x -> tupleElement(x, 1) <= at, aliases[name]), 2) AS resolve,
+source AS (
+	SELECT harness, session, host, ifNull(parent, '') AS parent, ifNull(branch, '') AS last_branch, pulls, role, role_explicit,
+		reached_branches, start, named_at,
+		(if(repository_id != 0, repository_id, resolve(repository, named_at)) AS id, if(id = 0, repository, '')) AS base
+	FROM sessions FINAL
+), heads AS (
+	SELECT (repository_id, if(repository_id = 0, repository, '')) AS base, number, head_ref, head_repository,
+		head_repository_id, opened_at, closed_at
+	FROM pulls FINAL
+), matched AS (
+	SELECT harness, session, argMax(number, (last, -place)) AS number
+	FROM (
+		SELECT harness, session, reached.last AS last, toInt64(place) AS place, assumeNotNull(reached.pull) AS number
+		FROM source ARRAY JOIN reached_branches AS reached, arrayEnumerate(reached_branches) AS place
+		WHERE empty(pulls) AND reached.pull IS NOT NULL
+		UNION ALL
+		SELECT r.harness, r.session, r.last, min(r.place), argMin(h.number, (h.opened_at, h.number))
+		FROM (
+			SELECT harness, session, base, reached.name AS name, reached.first AS first, reached.last AS last,
+				reached.head_repository AS pushed, resolve(pushed, named_at) AS pushed_id, toInt64(place) AS place
+			FROM source ARRAY JOIN reached_branches AS reached, arrayEnumerate(reached_branches) AS place
+			WHERE empty(pulls) AND reached.pull IS NULL AND name NOT IN ('main', 'master', 'stable')
+		) AS r INNER JOIN heads AS h ON h.base = r.base AND h.head_ref = r.name
+		WHERE (h.closed_at IS NULL OR h.closed_at >= r.first)
+			AND if(h.head_repository_id != 0 AND r.pushed_id != 0, h.head_repository_id = r.pushed_id, h.head_repository = r.pushed)
+		GROUP BY r.harness, r.session, r.name, r.first, r.last
+		HAVING uniqExact(if(h.head_repository_id != 0, toString(h.head_repository_id), h.head_repository)) = 1
+	)
+	GROUP BY harness, session
+), nodes AS (
+	SELECT s.harness AS harness, s.session AS session, s.base AS base, s.pulls AS sent, s.role AS role,
+		s.role_explicit AS explicit, s.start AS start, if(notEmpty(sent) OR m.number = 0, sent, [m.number]) AS candidate,
+		if(h.head_ref = '', s.last_branch, h.head_ref) AS branch, if(h.number = 0, NULL, h.opened_at) AS opened_at
+	FROM source AS s
+	LEFT JOIN matched AS m ON m.harness = s.harness AND m.session = s.session
+	LEFT JOIN heads AS h ON h.base = s.base AND h.number = if(notEmpty(s.pulls), s.pulls[1], m.number)
+), lineage AS (
+	SELECT harness, host, session, session AS node, parent, base, true AS unbroken, [session] AS path FROM source
+	UNION ALL
+	-- Reported lineage may loop, and nothing bounds its depth.
+	SELECT l.harness, l.host, l.session, s.session, s.parent, l.base, l.unbroken AND s.base = l.base, arrayPushBack(l.path, s.session)
+	FROM lineage AS l INNER JOIN source AS s ON s.harness = l.harness AND s.host = l.host AND s.session = l.parent
+	WHERE l.parent != '' AND NOT has(l.path, s.session) AND length(l.path) < 64
+), chains AS (
+	SELECT harness, session, arraySort(x -> x.depth, groupArray(CAST(
+			(length(l.path), l.node, l.unbroken, n.base, n.sent, n.candidate, n.role, n.explicit, n.start, n.opened_at, n.branch),
+			'Tuple(depth UInt64, node String, unbroken Bool, base Tuple(UInt64, String), sent Array(UInt32), candidate Array(UInt32),
+				role String, explicit Bool, start DateTime64(3, \'UTC\'), opened_at Nullable(DateTime64(3, \'UTC\')), branch String)'))) AS chain,
+		arrayMap(i -> if(arrayExists(above -> above.explicit AND above.role IN ('reviewing', 'advising'), arraySlice(chain, i + 1)),
+			chain[i].sent, chain[i].candidate), arrayEnumerate(chain)) AS owns
+	FROM lineage AS l INNER JOIN nodes AS n ON n.harness = l.harness AND n.session = l.node
+	GROUP BY l.harness AS harness, l.session AS session
+), hops AS (
+	SELECT harness, session, hop, own,
+		arraySort(groupUniqArrayArray(if(hop.depth > 1 AND hop.base = chain[1].base, owns[1], [])) OVER (PARTITION BY harness, hop.node)) AS below,
+		multiIf(match(hop.branch, '^quest-(plan|import)/'), 'planning',
+			notEmpty(own) AND hop.opened_at IS NOT NULL, if(hop.start < hop.opened_at, 'implementing', 'iterating'),
+			startsWith(hop.branch, 'quest/'), 'implementing', notEmpty(own), 'iterating',
+			notEmpty(below), 'coordinating', 'interactive') AS implied
+	FROM chains ARRAY JOIN chain AS hop, owns AS own
+), resolved AS (
+	SELECT harness, session, arraySort(x -> x.1, groupArray((hop.depth, own, below, hop.unbroken, hop.explicit, hop.role, implied))) AS line,
+		arrayFirst(x -> notEmpty(x.2) OR notEmpty(x.3), line) AS from,
+		multiIf(notEmpty(from.2), from.2, from.3) AS found,
+		if(from.4, found, []) AS pulls,
+		-- A sub-agent works for its parent, unless that parent hands out whole PRs.
+		arrayFold((above, x) -> multiIf(x.5, x.6, above NOT IN ('', 'coordinating'), above, x.7), arrayReverse(line), '') AS role
+	FROM hops GROUP BY harness, session
+)
+SELECT r.harness AS harness, r.session AS session, r.pulls AS pulls, r.role AS role
+FROM resolved AS r INNER JOIN source AS s ON s.harness = r.harness AND s.session = r.session
+WHERE NOT s.role_explicit OR (empty(s.pulls) AND notEmpty(r.pulls))
+COMMENT 'The PRs and role of each session whose host could not name them, from its branches and lineage; read v_sessions';
+
 -- Claude Code can resume a session by rewriting its whole transcript under a new ID, unmarked, and removing the old
 -- file, so token-max prices the copied prefix again. A shared lineage distinguishes resumes from parallel sessions
 -- starting in the same millisecond. A fork can copy the lineage, but token-max gives it a new start. Older records
@@ -10,12 +97,18 @@
 -- the session had, for joins on an earlier ID and for work done before its role changed.
 CREATE OR REPLACE VIEW v_sessions AS
 WITH source AS (
-	SELECT * REPLACE (if(notEmpty(experiments), experiments,
-			if(cohort IS NOT NULL AND arm IS NOT NULL, map(assumeNotNull(cohort), assumeNotNull(arm)), map())) AS experiments),
-		duration_ms, harness = 'claude' AND parent IS NULL AS resumable, [session] AS snapshots, [role] AS roles,
-		(JSONExtract(raw, 'routing', 'planAdvice', 'Nullable(Bool)'), size, rules_version) AS plan_advice,
-		(JSONLength(raw, 'routing', 'passed') > 0)::Bool AS fell_through
-	FROM sessions FINAL
+	-- What the host sent stands, and until the next refresh so does the role it guessed.
+	SELECT s.* REPLACE (if(empty(s.pulls), a.pulls, s.pulls) AS pulls, if(s.role_explicit OR a.role = '', s.role, a.role) AS role),
+		[if(s.role_explicit OR a.role = '', s.role, a.role)] AS roles
+	FROM (
+		-- Read the raw record before the join, which would otherwise hold a copy of every one.
+		SELECT * REPLACE (if(notEmpty(experiments), experiments,
+				if(cohort IS NOT NULL AND arm IS NOT NULL, map(assumeNotNull(cohort), assumeNotNull(arm)), map())) AS experiments),
+			duration_ms, harness = 'claude' AND parent IS NULL AS resumable, [session] AS snapshots,
+			(JSONExtract(raw, 'routing', 'planAdvice', 'Nullable(Bool)'), size, rules_version) AS plan_advice,
+			(JSONLength(raw, 'routing', 'passed') > 0)::Bool AS fell_through
+		FROM sessions FINAL
+	) AS s LEFT JOIN session_attribution AS a ON a.harness = s.harness AND a.session = s.session
 ), grouped AS (
 	SELECT *,
 		arraySort(groupArray((end, [input_tokens, cache_write_tokens, cache_read_tokens, output_tokens])) OVER starts) AS history,

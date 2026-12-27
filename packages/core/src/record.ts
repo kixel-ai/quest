@@ -171,6 +171,22 @@ const gated = s.refine(gatedRun, ({ start, admitted, end, cpu }, at) => {
 	if (admitted === null && cpu !== null) at.fail("used CPU though it never started");
 });
 
+const reachedBranch = s.refine(
+	s.object({
+		name: s.text,
+		/** When the session first and last saw it checked out. */
+		first: s.stored,
+		last: s.stored,
+		/** The repository its checkout pushes to, whose PRs alone it can head. A checkout of several names it once for each. */
+		headRepository: s.repository,
+		/** The PR the session recorded taking on it, which it then heads alone, else null. */
+		pull: s.nullable(s.pull),
+	}),
+	({ first, last }, at) => {
+		if (Date.parse(last) < Date.parse(first)) at.fail("was last seen before it was first");
+	},
+);
+
 const recordFields = s.object({
 	/** `claude`, `codex`, or `agy`, the CLI that ran the session. */
 	harness: s.text,
@@ -194,7 +210,14 @@ const recordFields = s.object({
 	 * Its cost counts equally toward each, so a PR's cost is the sum of each record's cost over its PR count.
 	 */
 	pulls: s.array(s.pull, { unique: (number) => number }),
+	/**
+	 * The branches it reached, which the server matches to PRs when `pulls` names none; absent from a sender that matched
+	 * them itself, whose `branch` stands in for them.
+	 */
+	reachedBranches: s.optional(s.array(reachedBranch)),
 	role: s.enum(ROLES),
+	/** Whether a review or `quest records route --role` set `role`. False lets the server infer it; absent reads as true. */
+	roleExplicit: s.optional(s.boolean),
 	models: s.array(modelSpend),
 	/** Digest of the token-max catalog and pricing rules used for this session. */
 	catalogRevision: s.optional(s.string({ pattern: CATALOG_REVISION, expected: "a catalog revision" })),

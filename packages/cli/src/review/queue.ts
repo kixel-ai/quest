@@ -80,7 +80,7 @@ export async function queueReview(
 	return null;
 }
 
-/** Drain each PR in order, including when a decision hold races the scheduled pass. */
+/** Drain each PR's reviews in order, including when a decision hold races the scheduled pass. */
 export async function flushReviews(deps: PostingDependencies): Promise<string[]> {
 	if (!existsSync(join(stateDirectory(deps.env), "reviews"))) return [];
 	const target = ingestTarget(deps.env);
@@ -97,7 +97,9 @@ async function drain(deps: PostingDependencies, target: Target, only?: { group: 
 	const groups = new Map<string, string[]>();
 	for (const name of readdirSync(dir).sort()) {
 		if (!name.endsWith(".json")) continue;
-		const group = name.split("-").slice(1, 3).join("-");
+		const [, id, number] = name.split("-");
+		// Picks replace no other row, so a repository's go in one post, while each PR's reviews go in order.
+		const group = id!.startsWith("merge") ? id! : `${id}-${number}`;
 		if (only && group !== only.group) continue;
 		const paths = groups.get(group) ?? [];
 		paths.push(join(dir, name));
@@ -128,27 +130,18 @@ async function drain(deps: PostingDependencies, target: Target, only?: { group: 
 			}
 			if (!release) continue;
 			try {
+				if (group.startsWith("merge")) {
+					await sendMerges(paths, target, served, deps, warnings);
+					continue;
+				}
 				for (const path of paths) {
 					if (!existsSync(path)) continue;
-					let body: unknown;
-					try {
-						body = readPrivateJson(path);
-					} catch (error) {
-						// JSON of another shape stays queued, since the newer quest that wrote it can send it.
-						if (!(error instanceof MalformedJson)) throw error;
+					const body = readQueued(path, warnings);
+					if (body === undefined) {
 						if (path === only?.path) delivery = "skipped";
-						warnings.push(quarantine(path, error));
 						continue;
 					}
 					try {
-						if (group.startsWith("merge")) {
-							const upload = parseMerges(body);
-							const { repository } = upload.picks[0]!;
-							if (!served.has(repository)) throw new PostFailure(`${target.url} does not serve ${repository}`, true);
-							await post(`${target.url}/ingest/merges`, target.token, deps, upload);
-							rmSync(path);
-							continue;
-						}
 						const upload = parseReviews(body);
 						const { dropped, pending } = await deliver(upload, target, served, deps);
 						if (path === only?.path && upload.runs.length) delivery = "uploaded";
@@ -161,7 +154,7 @@ async function drain(deps: PostingDependencies, target: Target, only?: { group: 
 					} catch (error) {
 						if (!(error instanceof PostFailure) || !error.permanent) throw error;
 						if (path === only?.path) delivery = "skipped";
-						warnings.push(`${group.startsWith("merge") ? "merge" : "review"} upload skipped: ${error.message}`);
+						warnings.push(`review upload skipped: ${error.message}`);
 						rmSync(path);
 					}
 				}
@@ -194,6 +187,59 @@ async function drain(deps: PostingDependencies, target: Target, only?: { group: 
 		writeFailure(deps.env, message);
 		throw new Error(message);
 	}
+}
+
+/** The upload queued at `path`, or undefined once one that is not JSON is moved aside with a warning. */
+function readQueued(path: string, warnings: string[]): unknown {
+	try {
+		return readPrivateJson(path);
+	} catch (error) {
+		// JSON of another shape stays queued, since the newer quest that wrote it can send it.
+		if (!(error instanceof MalformedJson)) throw error;
+		warnings.push(quarantine(path, error));
+		return undefined;
+	}
+}
+
+/** Send one repository's queued picks in a post for each name it was queued under, which is one unless it was renamed. */
+async function sendMerges(
+	paths: string[],
+	target: Target,
+	served: Coverage,
+	deps: PostingDependencies,
+	warnings: string[],
+): Promise<void> {
+	const batches = new Map<string, { upload: MergeUpload; paths: string[] }>();
+	const unread: string[] = [];
+	for (const path of paths) {
+		if (!existsSync(path)) continue;
+		const body = readQueued(path, warnings);
+		if (body === undefined) continue;
+		let upload: MergeUpload;
+		try {
+			upload = parseMerges(body);
+		} catch (error) {
+			unread.push(String(error));
+			continue;
+		}
+		const { repository } = upload.picks[0]!;
+		const batch = batches.get(repository);
+		if (batch) {
+			batch.upload.picks.push(...upload.picks);
+			batch.paths.push(path);
+		} else batches.set(repository, { upload, paths: [path] });
+	}
+	for (const [repository, batch] of batches) {
+		try {
+			if (!served.has(repository)) throw new PostFailure(`${target.url} does not serve ${repository}`, true);
+			await post(`${target.url}/ingest/merges`, target.token, deps, batch.upload);
+		} catch (error) {
+			if (!(error instanceof PostFailure) || !error.permanent) throw error;
+			warnings.push(`merge upload skipped: ${error.message}`);
+		}
+		for (const path of batch.paths) rmSync(path);
+	}
+	if (unread.length) throw new Error(unread.join("\n"));
 }
 
 /**

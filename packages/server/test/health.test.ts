@@ -1219,3 +1219,26 @@ test("a default-branch or scheduled workflow stays red until a green run, whatev
 		for (const table of [...tables, "quest_snapshots"]) await exec(db, `TRUNCATE TABLE ${table}`);
 	}
 });
+
+test("a stopped refresh of sessions' PRs degrades, and one with nothing to store yet does not", async () => {
+	const check = async () => {
+		const response = await get(app(), "/api/health");
+		return { status: response.status, check: ((await response.json()) as Health).checks.sessionAttribution };
+	};
+	const refreshed = async (minutes: number) => {
+		await exec(db, "TRUNCATE TABLE session_attribution");
+		const refreshed_at = new Date(Date.now() - minutes * 60_000).toISOString();
+		const row = { harness: "claude", session: "s", pulls: [1], role: "iterating", refreshed_at };
+		await insert(db, "session_attribution", [row]);
+		return refreshed_at;
+	};
+	try {
+		expect(await check()).toEqual({ status: 200, check: { ok: true, refreshedAt: null } });
+		const fresh = await refreshed(2);
+		expect(await check()).toEqual({ status: 200, check: { ok: true, refreshedAt: fresh } });
+		const stale = await refreshed(24 * 60);
+		expect(await check()).toEqual({ status: 503, check: { ok: false, refreshedAt: stale } });
+	} finally {
+		await exec(db, "TRUNCATE TABLE session_attribution");
+	}
+});

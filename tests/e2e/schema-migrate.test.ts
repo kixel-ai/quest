@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { DATABASE, migrate, migrations, READONLY_USER, statements } from "@kixel-ai/quest-server/migrate";
 import { ClickHouseError, type Connection, exec, insert, rows } from "@kixel-ai/quest-server/shared/clickhouse";
 import { startClickHouse, type TestServer } from "@kixel-ai/quest-server/test/clickhouse";
-import { finding, reviewRun, round, session } from "@kixel-ai/quest-server/test/seed";
+import { finding, pull, reviewRun, round, session } from "@kixel-ai/quest-server/test/seed";
 
 // One relative literal, so `workspace = "js"` reads the server's migrations into this package's digest.
 const MIGRATIONS = join(import.meta.dir, "../../packages/server/migrations");
@@ -204,4 +204,22 @@ test("the read-only user can neither write, change its limits, nor reach outside
 		{ name: "max_memory_usage", value: "1000000000" },
 		{ name: "readonly", value: "1" },
 	]);
+});
+
+test("the server's own refresh matches a stored session to a PR that opens later, and survives a restart", async () => {
+	const at = "2030-03-04 12:00:00.000";
+	await insert(db, "sessions", [
+		session({ repository: "refresh/repo", session: "waiting", branch: "fix", start: at, end: at }),
+	]);
+	const refresh = async () => {
+		await exec(db, "SYSTEM REFRESH VIEW session_attribution_refresh");
+		await exec(db, "SYSTEM WAIT VIEW session_attribution_refresh");
+		return read("SELECT pulls FROM v_sessions WHERE session = 'waiting'");
+	};
+	expect(await refresh()).toEqual([{ pulls: [] }]);
+	await insert(db, "pulls", [
+		pull({ repository: "refresh/repo", number: 5, head_ref: "fix", head_repository: "refresh/repo" }),
+	]);
+	expect(await migrate(server.admin, PASSWORD)).toEqual({ applied: [] });
+	expect(await refresh()).toEqual([{ pulls: [5] }]);
 });

@@ -44,7 +44,7 @@ interface KeptStart extends Started {
 	transcript: string;
 }
 
-/** How often a new start sweeps the starts whose transcripts are gone. */
+/** How often a write sweeps what its directory no longer needs. */
 const SWEEP = 24 * 3_600_000;
 
 type Kind = "routing" | "role" | "started";
@@ -67,7 +67,17 @@ function read(env: NodeJS.ProcessEnv, kind: Kind, harness: string, session: stri
 	return JSON.parse(text);
 }
 
-/** Keep `value` for the session, replacing any earlier one, and drop every session's older than {@link ROUTING_AGE}. */
+/** Pass each session's file in `dir` to `sweep`, at most once each {@link SWEEP}, so other writes read no directory. */
+function sweepDaily(dir: string, now: number, sweep: (file: string) => void): void {
+	const marker = join(dir, ".swept");
+	const swept = statSync(marker, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+	if (now - swept <= SWEEP) return;
+	writeFileSync(marker, "");
+	utimesSync(marker, now / 1000, now / 1000);
+	for (const name of readdirSync(dir)) if (name.endsWith(".json")) sweep(join(dir, name));
+}
+
+/** Keep `value` for the session, replacing any earlier one. At most daily, drops those older than {@link ROUTING_AGE}. */
 function keep(
 	env: NodeJS.ProcessEnv,
 	kind: "routing" | "role",
@@ -78,14 +88,11 @@ function keep(
 ): void {
 	const dir = logDirectory(kind, env);
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	for (const name of readdirSync(dir)) {
-		const each = join(dir, name);
-		try {
-			if (now - statSync(each).mtimeMs > ROUTING_AGE) rmSync(each, { force: true });
-		} catch {
-			// Removed meanwhile by another writer's sweep.
-		}
-	}
+	sweepDaily(dir, now, (file) => {
+		// Gone when another writer's sweep removed it meanwhile.
+		const kept = statSync(file, { throwIfNoEntry: false });
+		if (kept && now - kept.mtimeMs > ROUTING_AGE) rmSync(file, { force: true });
+	});
 	writeObject(path(env, kind, harness, session), value);
 }
 
@@ -147,28 +154,15 @@ export function saveStarted(
 	if (value === null) throw new Error(`malformed session start: ${JSON.stringify(started)}`);
 	const dir = logDirectory("started", env);
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	const marker = join(dir, ".swept");
-	let swept = 0;
-	try {
-		swept = statSync(marker).mtimeMs;
-	} catch {
-		// Never swept.
-	}
-	if (now - swept > SWEEP) {
-		writeFileSync(marker, "");
-		utimesSync(marker, now / 1000, now / 1000);
-		for (const name of readdirSync(dir)) {
-			if (!name.endsWith(".json")) continue;
-			const each = join(dir, name);
-			try {
-				const kept = parseStarted(JSON.parse(readFileSync(each, "utf8")));
-				if (kept === null || !transcriptStays(kept.transcript)) rmSync(each, { force: true });
-			} catch {
-				// Removed meanwhile by another writer's sweep, or unreadable JSON, which goes too.
-				rmSync(each, { force: true });
-			}
+	sweepDaily(dir, now, (file) => {
+		try {
+			const kept = parseStarted(JSON.parse(readFileSync(file, "utf8")));
+			if (kept === null || !transcriptStays(kept.transcript)) rmSync(file, { force: true });
+		} catch {
+			// Removed meanwhile by another writer's sweep, or unreadable JSON, which goes too.
+			rmSync(file, { force: true });
 		}
-	}
+	});
 	writeStart(env, harness, session, value);
 }
 

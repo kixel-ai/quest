@@ -175,6 +175,17 @@ async function migrateShared({ admin, db }: SharedClickHouse): Promise<void> {
 	// These suites check results, and a busy host can stretch any query past production's wall-clock limit, which
 	// tests/e2e/schema-migrate.test.ts asserts on its own server.
 	await exec(db, `ALTER SETTINGS PROFILE ${database}_reader MODIFY SETTINGS max_execution_time = 0 CONST`);
+	// A refresh on the minute would change what a test reads midway; attributeSessions stands in for it.
+	await exec(db, "SYSTEM STOP VIEW session_attribution_refresh");
+}
+
+/** Resolve the PRs and roles of the sessions stored so far, as the server's refresh does every minute. */
+export async function attributeSessions(db: Connection): Promise<void> {
+	await exec(db, "TRUNCATE TABLE session_attribution");
+	await exec(
+		db,
+		"INSERT INTO session_attribution (harness, session, pulls, role) SELECT harness, session, pulls, role FROM v_session_attribution",
+	);
 }
 
 async function clear({ db }: SharedClickHouse): Promise<void> {

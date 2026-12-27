@@ -292,3 +292,43 @@ test("Claude resumes that rewrite a transcript collapse, while forks with their 
 		{ session: "rewrite-b", role: "coordinating" },
 	]);
 });
+
+test("a session's reached branches and whether its role was set are stored, or read as one it spent whole on its branch", async () => {
+	const sent = [
+		{ name: "fix", first: iso(NOW - 120_000), last: iso(NOW - 60_000), headRepository: "me/quest", pull: null },
+		{ name: "quest/m0/a", first: iso(NOW - 60_000), last: iso(NOW), headRepository: "kixel-ai/quest", pull: 9 },
+	];
+	const upload = (fields: Parameters<typeof record>[0]) => ({
+		repositoryId: QUEST_ID,
+		records: [record(fields)],
+		breakages: [],
+	});
+	await postTwice(INGEST.records.path, upload({ session: "reached", reachedBranches: sent, roleExplicit: false }));
+	await postTwice(INGEST.records.path, upload({ session: "reached-none", reachedBranches: [], roleExplicit: true }));
+	await postTwice(INGEST.records.path, upload({ session: "reached-older", branch: "fix" }));
+	const stored = await select(
+		`SELECT session, role_explicit, arrayMap(b -> (b.name, b.head_repository, b.pull), reached_branches) AS branches,
+			arrayMap(b -> dateDiff('second', b.first, b.last), reached_branches) AS seconds
+			FROM sessions FINAL WHERE startsWith(session, 'reached') ORDER BY session`,
+	);
+	expect(stored).toEqual([
+		{
+			session: "reached",
+			role_explicit: false,
+			branches: [
+				["fix", "me/quest", null],
+				["quest/m0/a", "kixel-ai/quest", 9],
+			],
+			seconds: [60, 60],
+		},
+		{ session: "reached-none", role_explicit: true, branches: [], seconds: [] },
+		{
+			session: "reached-older",
+			role_explicit: true,
+			branches: [["fix", "kixel-ai/quest", null]],
+			seconds: [3540],
+		},
+	]);
+	const backwards = { ...sent[0]!, last: iso(NOW - 180_000) };
+	expect((await post(INGEST.records.path, upload({ reachedBranches: [backwards] }))).status).toBe(400);
+});
