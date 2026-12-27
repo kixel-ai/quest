@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { tempDir } from "../src/teardown";
 import { create, type Remover, remove, sweep } from "../src/temp";
@@ -66,5 +66,12 @@ describe("run parents", () => {
 		// This process owns the new run, so a second sweep spares it.
 		sweep(parent);
 		expect(existsSync(own)).toBe(true);
+	});
+
+	// Any volume has a second spelling in another case, while only some keep 8.3 short names. Only the native real
+	// path resolves either.
+	test.skipIf(process.platform !== "win32")("a run under another spelling of its parent gets the real path", () => {
+		const parent = tempDir();
+		expect(dirname(create(parent.toUpperCase()))).toBe(parent);
 	});
 });

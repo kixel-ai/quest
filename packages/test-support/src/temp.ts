@@ -84,7 +84,7 @@ export function sweep(parent = tmpdir()): void {
 /** Make a run parent in `parent`, owned by this process, after sweeping those of runs that exited. */
 export function create(parent = tmpdir()): string {
 	sweep(parent);
-	return realpathSync(mkdtempSync(join(parent, `quest-run-${process.pid}-`)));
+	return realpathSync.native(mkdtempSync(join(parent, `quest-run-${process.pid}-`)));
 }
 
 /**
@@ -103,11 +103,14 @@ function own(): () => void {
 /** Removes the run parent this process made for itself, for a bare `bun test` without the runner's. */
 let fallback: (() => void) | undefined;
 
-/** A fresh directory under the run's parent, by its real path, that the caller removes. */
+/**
+ * A fresh directory under the run's parent, by its real path, that the caller removes. The native real path expands a
+ * Windows short name, such as the `RUNNER~1` in a GitHub runner's `TEMP`, as Git does in the paths it prints.
+ */
 export function makeTemp(prefix: string): string {
 	// A bare `bun test` has no runner to make the run's parent, so this process makes its own.
 	if (!process.env[RUN_TEMP]) fallback = own();
-	return realpathSync(mkdtempSync(join(process.env[RUN_TEMP]!, prefix)));
+	return realpathSync.native(mkdtempSync(join(process.env[RUN_TEMP]!, prefix)));
 }
 
 /**
