@@ -163,11 +163,20 @@ function flaggedLines(decisions: (Decision & { seats?: readonly string[] })[], a
 	for (const decision of decisions)
 		lines.push(
 			"",
-			`- ${decision.seats ? `${decision.seats.join(",")} ` : ""}${located(decision)} ${decision.title}`,
+			`- ${decision.seats ? `${decision.seats.join(",")} ` : ""}${codeSpan(located(decision))} ${decision.title}`,
 			...decision.body.split("\n").map((l) => `  ${l}`),
 		);
 	if (askFirst !== undefined) lines.push("", `ask-first ${askFirst.join(" ") || "none"}`);
 	return lines;
+}
+
+/** Render a location as a CommonMark code span, preserving any backticks in a path. */
+function codeSpan(value: string): string {
+	let length = 1;
+	for (const [run] of value.matchAll(/`+/g)) length = Math.max(length, run.length + 1);
+	const fence = "`".repeat(length);
+	const padding = /^[` ]|[` ]$/.test(value) ? " " : "";
+	return `${fence}${padding}${value}${padding}${fence}`;
 }
 
 /** The report of an audit of `base..head`, which no branch or PR holds. */

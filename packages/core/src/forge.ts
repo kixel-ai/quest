@@ -117,6 +117,9 @@ const starterHold = s.object({
 /** A draft its starter still holds: one not handed back with `## Waiting`. */
 export type StarterHold = Infer<typeof starterHold>;
 
+/** The account GitHub says holds the PR and the session recorded for that acquisition, if known. */
+const holder = s.object({ owner: s.nullable(s.string()), session: s.nullable(s.string()) });
+
 /** A contributor PR's security pass on its head and current body, as `quest pr status` reports it. */
 const SECURITY_PASSES = ["clear", "failed", "stale-body", "missing"] as const;
 export type SecurityPass = (typeof SECURITY_PASSES)[number];
@@ -141,10 +144,19 @@ export const status = s.object({
 	mergeQueue: s.nullable(s.object({ state: s.string(), position: s.number(), enqueuedAt: s.string() })),
 	/**
 	 * The latest exit from the merge queue, auto-merge, or `quest land`'s queue, and the reason for it;
-	 * null once the PR is queued again. `answered` is whether an open PR saw a push or other work since, by the times
-	 * GitHub assigns, so a commit's own date never counts; a push GitHub has not listed yet reads as none.
+	 * null once the PR is queued again. A manual exit requires a new pick.
 	 */
-	landingStopped: s.nullable(s.object({ reason: s.string(), actor: s.string(), at: s.string(), answered: s.boolean })),
+	landingStopped: s.nullable(
+		s.object({
+			reason: s.string(),
+			actor: s.string(),
+			at: s.string(),
+			/** The head at the stop, or null when GitHub's push activity cannot establish it. */
+			head: s.nullable(s.string()),
+			/** A required check (or verified review for a review stop) passed on this head after the stop. */
+			rerun: s.boolean,
+		}),
+	),
 	checks: s.object({
 		state: s.nullable(s.string()),
 		passed: s.number(),
@@ -201,6 +213,7 @@ export const status = s.object({
 	awaitingPick: s.optional(s.boolean),
 	holds: s.array(holdFact),
 	starterHold: s.nullable(starterHold),
+	holder: s.optional(holder),
 	/** When work last happened on an open PR, as {@link PullTriage.idleSince} gives it, and how long ago; null once closed. */
 	idleSince: s.nullable(s.string()),
 	idleAge: s.nullable(s.string()),
@@ -326,6 +339,7 @@ const pullTriage = s.object({
 	 * so a later comment or edit never makes a stale hold look fresh.
 	 */
 	holdTakenAt: s.nullable(s.string()),
+	holder: s.optional(holder),
 	/** Auto-merge is enabled, as `quest pr land` does when the base has no merge queue. */
 	autoMerge: s.boolean,
 	/** It is in its base's native merge queue. */

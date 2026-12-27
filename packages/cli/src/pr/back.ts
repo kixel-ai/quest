@@ -40,7 +40,8 @@ export function back(
 	const has = (item: NextAction, ...codes: Reason[]) => item.reasons.some(({ code }) => codes.includes(code));
 	const unsure = (item: NextAction) => item.pr !== null && undecided.has(item.pr);
 	const ready = (item: NextAction) =>
-		item.action === "merge_candidate" || has(item, "auto_merge_off", "awaiting_pick", "agent_rules");
+		item.action === "merge_candidate" ||
+		has(item, "manual_dequeue", "ask_first", "auto_merge_off", "awaiting_pick", "agent_rules");
 	return {
 		afkUnsure: actions.filter(unsure),
 		heldReady: actions.filter((item) => ready(item) && !unsure(item)),

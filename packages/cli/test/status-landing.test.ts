@@ -1,7 +1,8 @@
 // How `quest pr status` reports auto-merge and why a landing stopped.
 
 import { describe, expect, test } from "bun:test";
-import { A, B, type Node, page, pr, pull, setup } from "@kixel-ai/quest-github/test/status-fakes";
+import { bodyDigest } from "@kixel-ai/quest-github/review-trust";
+import { A, B, type Node, page, pr, pull, reviewStatus, run, setup } from "@kixel-ai/quest-github/test/status-fakes";
 import { statusLines } from "../src/pr/status";
 import { pullRequestStatus } from "./status-fixture";
 
@@ -247,13 +248,18 @@ describe("a landing exit on a busy PR", () => {
 	});
 });
 
-describe("whether a landing exit was answered", () => {
+describe("whether a landing exit has a known repair", () => {
 	const at = "2026-10-07T12:00:00Z";
 	const later = "2026-10-07T12:10:00Z";
 	const fork = { headRepository: { id: "R_fork", nameWithOwner: "fork/project" } };
 	const push = (after: string, timestamp: string) => ({ activity_type: "push", after, timestamp });
-	const answered = async (fields: Node, rows: Node[] = [push(A, "2026-10-07T11:00:00Z")]) => {
-		const nodes = [{ __typename: "RemovedFromMergeQueueEvent", createdAt: at, reason: "MANUAL", actor: null }];
+	const stopped = async (
+		fields: Node,
+		rows: Node[] = [push(A, "2026-10-07T11:00:00Z")],
+		reason = "FAILED_CHECKS",
+		statuses?: Record<string, Node>,
+	) => {
+		const nodes = [{ __typename: "RemovedFromMergeQueueEvent", createdAt: at, reason, actor: null }];
 		const body = pull({
 			checks: null,
 			reviews: page([]),
@@ -263,7 +269,7 @@ describe("whether a landing exit was answered", () => {
 			...fork,
 			...fields,
 		});
-		return (await pullRequestStatus(pr, setup([body], { activity: [{ rows }] }).deps)).landingStopped?.answered;
+		return (await pullRequestStatus(pr, setup([body], { activity: [{ rows }], statuses }).deps)).landingStopped;
 	};
 	const commit = (extra: Node) => ({
 		commits: {
@@ -272,24 +278,101 @@ describe("whether a landing exit was answered", () => {
 	});
 
 	test("never by a commit date its author set past the exit", async () => {
-		expect(await answered(commit({ committedDate: "2030-01-01T00:00:00Z" }))).toBe(false);
+		expect(await stopped(commit({ committedDate: "2030-01-01T00:00:00Z" }))).toMatchObject({ head: A, rerun: false });
 	});
 
 	test("by a push GitHub dates after it, however old the commit", async () => {
-		expect(await answered({}, [push(A, later), push(B, "2026-10-07T11:00:00Z")])).toBe(true);
+		expect(await stopped({}, [push(A, later), push(B, "2026-10-07T11:00:00Z")])).toMatchObject({
+			head: B,
+			rerun: false,
+		});
 		// A push GitHub has not listed yet is not known to be one.
-		expect(await answered({}, [push(B, "2026-10-07T11:00:00Z")])).toBe(false);
+		expect(await stopped({}, [push(B, "2026-10-07T11:00:00Z")])).toMatchObject({ head: null, rerun: false });
 	});
 
-	test("by a review of the head or a maintainer's comment since", async () => {
-		expect(await answered(commit({ status: { context: { createdAt: later } } }))).toBe(true);
-		const comment = (createdAt: string) => ({
-			work: {
-				nodes: [{ __typename: "IssueComment", createdAt, authorAssociation: "OWNER", author: { __typename: "User" } }],
-			},
+	test("a comment or unrelated review cannot repair a queue failure", async () => {
+		const work = {
+			nodes: [
+				{ __typename: "IssueComment", createdAt: later, authorAssociation: "OWNER", author: { __typename: "User" } },
+			],
+		};
+		expect(await stopped({ work })).toMatchObject({ head: A, rerun: false });
+		expect(await stopped(commit({ status: { context: { createdAt: later } } }))).toMatchObject({
+			head: A,
+			rerun: false,
 		});
-		expect(await answered(comment(later))).toBe(true);
-		expect(await answered(comment(at))).toBe(false);
+	});
+
+	test("only a current success strictly after the drop counts", async () => {
+		const green = { ...run("CI", "COMPLETED", "SUCCESS", true), databaseId: 1, completedAt: later };
+		const status = { __typename: "StatusContext", context: "CI", state: "SUCCESS", createdAt: later, isRequired: true };
+		const rerun = async (...contexts: Node[]) => (await stopped({ checks: page(contexts) }))?.rerun;
+		expect(await rerun(green)).toBe(true);
+		expect(await rerun(status)).toBe(true);
+		expect(await rerun({ ...status, createdAt: at })).toBe(false);
+		for (const changed of [
+			{ completedAt: at },
+			{ completedAt: null },
+			{ isRequired: false },
+			{ conclusion: "NEUTRAL" },
+			{ conclusion: "SKIPPED" },
+			{ name: "quest queue" },
+			{ name: "quest land" },
+			{ name: "quest review" },
+		])
+			expect(await rerun({ ...green, ...changed })).toBe(false);
+		expect(await rerun(green, { ...green, databaseId: 2, conclusion: "FAILURE" })).toBe(false);
+	});
+
+	test("only a fresh verified review answers a review stop", async () => {
+		const green = { ...run("CI", "COMPLETED", "SUCCESS", true), completedAt: later };
+		const passed = { ...reviewStatus("SUCCESS", "Review: passed", A), createdAt: later };
+		const read = (status?: Node) =>
+			stopped({ checks: page([green]) }, undefined, "UNREVIEWED", status && { [A]: status });
+		expect((await read())?.rerun).toBe(false);
+		expect((await read({ ...passed, createdAt: at }))?.rerun).toBe(false);
+		expect((await read(passed))?.rerun).toBe(true);
+	});
+
+	test("a security stop requires a fresh clear security pass", async () => {
+		const green = { ...run("CI", "COMPLETED", "SUCCESS", true), completedAt: later };
+		const digest = await bodyDigest("Summary.");
+		const review = (security: "clear" | "failed") =>
+			({
+				...reviewStatus("SUCCESS", `Review, body ${digest}, security ${security}: passed`, A),
+				createdAt: later,
+			}) satisfies Node;
+		const read = (status?: Node, access: "read" | "write" = "read") => {
+			const body = pull({
+				checks: page([green]),
+				reviews: page([]),
+				threads: page([]),
+				timelineItems: {
+					nodes: [{ __typename: "RemovedFromMergeQueueEvent", createdAt: at, reason: "SECURITY_PASS", actor: null }],
+				},
+				author: { __typename: "User", login: "stranger" },
+				authorAssociation: "NONE",
+			});
+			return pullRequestStatus(
+				pr,
+				setup([body], {
+					author: "stranger",
+					permissions: { maintainer: "admin", stranger: access },
+					statuses: status ? { [A]: status } : {},
+				}).deps,
+			);
+		};
+		expect((await read())?.landingStopped?.rerun).toBe(false);
+		expect((await read(review("failed")))?.landingStopped?.rerun).toBe(false);
+		expect((await read(review("clear")))?.landingStopped?.rerun).toBe(true);
+		const passed = { ...reviewStatus("SUCCESS", "Review: passed", A), createdAt: later };
+		expect((await read(passed)).landingStopped?.rerun).toBe(false);
+		expect((await read({ ...passed, createdAt: at }, "write")).landingStopped?.rerun).toBe(false);
+		expect(await read(passed, "write")).toMatchObject({
+			author: { access: "write" },
+			securityPass: null,
+			landingStopped: { rerun: true },
+		});
 	});
 });
 

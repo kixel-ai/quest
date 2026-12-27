@@ -3,8 +3,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
+import { settlesReview } from "@kixel-ai/quest-core/pr-body";
 import { boundComments, WRITER_COMMENT_BUDGET } from "@kixel-ai/quest-github/review-trust";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
+import { roundLines } from "../src/review/report";
 import type { Round } from "../src/review/types";
 import { implementer, recorded, sameModel } from "../src/telemetry/models-record";
 import { accept, FINDING, fakes, git, KIXEL, quest, reviewed, setup, UNRECORDED, write } from "./review-fakes";
@@ -12,6 +14,33 @@ import { codex, type FakePull, onGitHub } from "./review-shared";
 
 afterEach(() => {
 	unstubAllEnvs();
+});
+
+test.each([
+	["src/a`b.ts", 1, "``src/a`b.ts:1``"],
+	["`src/a``b.ts`", null, "``` `src/a``b.ts` ```"],
+] as const)("reported decision locations round-trip through Markdown for %s", (file, line, citation) => {
+	const head = "a".repeat(40);
+	const lines = roundLines({
+		rounds: [],
+		level: "M",
+		skipped: [],
+		head,
+		branch: "topic",
+		tallies: [],
+		state: { branch: "topic", sessions: [], tallies: [], floor: { level: "M", head } },
+		posts: [],
+		outcomes: [],
+		base: { ref: "main", sha: "b".repeat(40) },
+		sized: { size: "M", from: "--size" },
+		decisions: [{ file, line, seats: ["pick"], title: "Keeps the path", body: "Use this location." }],
+	});
+	const item = lines.find((line) => line.startsWith("- pick "));
+	expect(item).toBe(`- pick ${citation} Keeps the path`);
+	const settles = (place: string) =>
+		settlesReview(`## Review\n\n${item}\n\n## Decisions\n\n- Maintainer: keep ${place}`);
+	expect(settles(citation)).toBe(true);
+	expect(settles("`src/a`")).toBe(false);
 });
 
 fakes("a round on the head the last round passed runs no reviewer and repeats that round", async () => {
@@ -140,7 +169,7 @@ fakes("a flagged decision passes the head, stays on the branch, and marks every 
 		const first = await quest("--root", s.repo, "review");
 		expect(first.code, first.stderr).toBe(0);
 		expect(first.stdout).toContain(
-			"\ndecisions 1\n\n- pick,second src/lib.ts:1 Adds a public --fast flag\n  The Plan names no flag; a config key would do.\n",
+			"\ndecisions 1\n\n- pick,second `src/lib.ts:1` Adds a public --fast flag\n  The Plan names no flag; a config key would do.\n",
 		);
 		expect(first.stdout).toMatch(
 			/\nnext done: no findings remain on this head; the maintainer settles the 1 flagged decision\(s\)/,
@@ -161,7 +190,7 @@ fakes("a flagged decision passes the head, stays on the branch, and marks every 
 		expect(reviewed(s.calls(), "claude").at(-1)!.stdin).toContain(
 			"<earlier-decisions>\n- src/lib.ts:1 Adds a public --fast flag\n</earlier-decisions>",
 		);
-		expect(second.stdout).toContain("\ndecisions 1\n\n- pick,second src/lib.ts:1 Adds a public --fast flag\n");
+		expect(second.stdout).toContain("\ndecisions 1\n\n- pick,second `src/lib.ts:1` Adds a public --fast flag\n");
 		expect(writes.statuses.at(-1)).toMatchObject({
 			sha: git(s.repo, "rev-parse", "HEAD"),
 			state: "success",

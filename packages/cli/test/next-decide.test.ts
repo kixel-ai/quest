@@ -5,7 +5,6 @@ import { handBackWaits } from "@kixel-ai/quest-core/pr-body";
 import { reporter } from "../src/pr/next/checks";
 import type { PullState } from "../src/pr/next/gather";
 import {
-	ALWAYS,
 	AT,
 	armed,
 	check,
@@ -36,7 +35,7 @@ const bot = { author: { login: "dependabot", access: "read" as const }, security
 test("a PR that passes every mechanical gate is a merge candidate, never an approved merge", () => {
 	const [item] = plan(facts({ pulls: [pull()] }));
 	expect(item).toMatchObject({ action: "merge_candidate", quest: "quest/m0/a.md", head: HEAD });
-	expect(item!.judge.map(({ gate }) => gate)).toEqual(ALWAYS);
+	expect(item!.judge.map(({ gate }) => gate)).toEqual([]);
 	expect(item!.judge.every(({ question }) => question.endsWith("?") || question.includes("?"))).toBe(true);
 });
 
@@ -83,11 +82,11 @@ const cases: [string, Given, string][] = [
 	["armed on the head with a signal", { autoMerge: armed(HEAD), signals: [signal] }, "wait: queued"],
 	["armed on an older head", { autoMerge: armed(OLD) }, "merge_candidate: gates_passed"],
 	["armed but conflicting", { autoMerge: armed(HEAD), mergeable: "conflicting" }, "dispatch_iterate: conflict"],
-	["held", { holds: [hold], idleReason: "held" }, "wait: held [stale_hold]"],
+	["held", { holds: [hold], idleReason: "held" }, "wait: held"],
 	[
 		"a draft its starter holds",
 		{ draft: true, starterHold: { lastActive: AT, age: "1 day ago", url: "" }, idleReason: "held" },
-		"wait: held [stale_hold]",
+		"wait: held",
 	],
 	["moved since the sweep", { head: OLD }, "wait: head_moved"],
 	["a required check running", { checks: { pending: [check("CI")] } }, "wait: checks_pending"],
@@ -155,7 +154,7 @@ const cases: [string, Given, string][] = [
 	[
 		"edits since the review proven trivial",
 		{ reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] }, trivial: true },
-		"merge_candidate: gates_passed",
+		"merge_candidate: gates_passed [plan_override pivot trust_boundary irreversible]",
 	],
 	[
 		"edits since the review of a workflow PR",
@@ -207,18 +206,10 @@ const cases: [string, Given, string][] = [
 	["a release", { ...bot, branch: "release-plz-2026-12-20" }, "ask_human: release"],
 	// Landing stops
 	["a manual dequeue", stopped("manual"), "ask_human: manual_dequeue"],
-	[
-		"activity since a manual dequeue",
-		stopped("manually_disabled", AT),
-		"merge_candidate: gates_passed manual_dequeue [manual_dequeue]",
-	],
-	["a queue failure", stopped("failed_checks"), "dispatch_iterate: landing_stopped"],
-	[
-		"activity since a queue failure",
-		stopped("failed_checks", AT),
-		"merge_candidate: gates_passed landing_stopped [landing_stopped]",
-	],
-	["a conflict the queue found, since fixed", stopped("merge_conflict", AT), "merge_candidate: gates_passed"],
+	["a push and rerun since a manual dequeue", stopped("manually_disabled", OLD, true), "ask_human: manual_dequeue"],
+	["a comment since a queue failure", stopped("failed_checks"), "dispatch_iterate: landing_stopped"],
+	["a rerun since a queue failure", stopped("failed_checks", HEAD, true), "merge_candidate: gates_passed"],
+	["a conflict the queue found, since fixed", stopped("merge_conflict", OLD), "merge_candidate: gates_passed"],
 	["a queue that found no review", stopped("unreviewed"), "dispatch_review: landing_stopped"],
 	["a stop with no known repair", stopped("tree_mismatch"), "ask_human: landing_stopped"],
 	["a fixed Caused by drop", stopped("caused_by"), "merge_candidate: gates_passed"],
@@ -231,9 +222,9 @@ const cases: [string, Given, string][] = [
 		"ask_human: decisions_pending",
 	],
 	[
-		"flagged with a settling entry",
+		"flagged with an uncited maintainer entry",
 		{ decisions: "pending", body: "## Review\n\n- pick: a\n\n## Decisions\n\n- Maintainer: keep — fine\n" },
-		"merge_candidate: gates_passed [flagged_decisions]",
+		"ask_human: decisions_pending",
 	],
 	[
 		"flagged with a settling entry for each cited place",
@@ -347,7 +338,7 @@ const cases: [string, Given, string][] = [
 	[
 		"an import flagged by a reviewer",
 		{ branch: "quest-import/x", decisions: "pending" },
-		"ask_human: unsettled_choices",
+		"dispatch_review: decisions_pending",
 	],
 	[
 		"an add-only plan with a choice nobody picked",
@@ -357,7 +348,7 @@ const cases: [string, Given, string][] = [
 	[
 		"an add-only plan flagged by a reviewer",
 		{ branch: "quest-plan/x", routine: "plan", decisions: "pending" },
-		"ask_human: unsettled_choices",
+		"dispatch_review: decisions_pending",
 	],
 	[
 		"an add-only plan nobody reviewed",
@@ -367,7 +358,7 @@ const cases: [string, Given, string][] = [
 	[
 		"a parked quest, which needs no review",
 		{ branch: "quest-park/x", routine: "park", reviewRecord: null, decisions: undefined },
-		"merge_candidate: gates_passed",
+		"merge_candidate: gates_passed [plan_override pivot trust_boundary irreversible]",
 	],
 	[
 		"a parked quest with a wait of its own",
@@ -395,9 +386,9 @@ const cases: [string, Given, string][] = [
 			awaitingPick: true,
 			reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] },
 			trivial: true,
-			...stopped("manual", AT),
+			...stopped("manual", OLD),
 		},
-		"ask_human: awaiting_pick manual_dequeue [manual_dequeue]",
+		"ask_human: manual_dequeue awaiting_pick [plan_override pivot trust_boundary irreversible]",
 	],
 	[
 		"an unpicked PR changed since its review",
@@ -500,7 +491,9 @@ test("a required check nothing reported is queue-only, awaited, or the coordinat
 	expect(expected("Other", [], false)).toBe("merge_candidate: gates_passed");
 	const runs = (name: string, workflows: string[], branch = "feat/x") =>
 		reporter(name, workflows, { base: "main", branch });
-	expect(runs(queue, ["on: merge_group\njobs:\n  a:\n    name: Queue build\n"])).toBe("queue");
+	expect(
+		runs(queue, ["on: merge_group\njobs:\n  a:\n    name: Queue build\n    uses: ./.github/workflows/build.yml\n"]),
+	).toBe("queue");
 	expect(runs("a (linux)", ["on: [merge_group, pull_request]\njobs:\n  a:\n    strategy: {}\n"])).toBe("pull");
 	// Another app's check, an unreadable workflow, or a computed job name on PRs leaves it open.
 	expect(runs("Queue build / Build (from app 7)", [QUEUE_WORKFLOW])).toBe("unknown");
@@ -509,7 +502,7 @@ test("a required check nothing reported is queue-only, awaited, or the coordinat
 	expect(runs(queue, [QUEUE_WORKFLOW, computed])).toBe("unknown");
 	// A push runs on the branches it names, and on every branch when it names none but not when it names only tags.
 	const on = (event: string, filter: string) => [
-		`on:\n  ${event}:${filter}\njobs:\n  a:\n    name: Queue build\n`,
+		`on:\n  ${event}:${filter}\njobs:\n  a:\n    name: Queue build\n    uses: ./.github/workflows/build.yml\n`,
 		QUEUE_WORKFLOW,
 	];
 	expect(runs(queue, on("push", "\n    branches: [main]"))).toBe("queue");

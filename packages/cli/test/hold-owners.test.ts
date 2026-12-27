@@ -148,6 +148,18 @@ test("a lookup that cannot be made is an unknown, not an error", async () => {
 	expect(await refused(held)).toEqual([{ unknown: expect.stringContaining("malformed PR state request") }]);
 });
 
+test("the session belongs to a hold only when its recorded account matches GitHub's", async () => {
+	const env = { QUEST_INGEST_URL: "https://kixel.example", QUEST_INGEST_TOKEN: "ingest" };
+	const owner = { harness: "codex", session: "s", person: "Writer", host: "desk" };
+	const holds = ["unknown", "unknown", "foreign"].map((state) => ({ state, owner }));
+	const fetch = async () => Response.json({ holds, writers: [], progress: [] });
+	const read = holdEnds({ env, fetch: fetch as unknown as typeof globalThis.fetch }, async () => "me");
+	const found = await read(
+		["writer", "other", "Writer"].map((login, i) => ({ repositoryId: 1, number: i + 1, key: "L", login })),
+	);
+	expect(found.map((result) => "unknown" in result && result.session)).toEqual(["s", undefined, "s"]);
+});
+
 test("holds are looked up 100 at a time, and a refused repository leaves the others answered", async () => {
 	const env = { QUEST_INGEST_URL: "https://kixel.example", QUEST_INGEST_TOKEN: "ingest" };
 	const owner = { harness: "claude", session: "s", person: "Me", host: "desk" };

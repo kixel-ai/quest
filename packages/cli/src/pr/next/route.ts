@@ -33,9 +33,6 @@ export function iterateSize(
 	// Nothing says how many findings there are, or how severe.
 	if (has("open_findings") && findings.length === 0) return DEFAULT_SIZE;
 	const checks = brokenChecks(status);
-	const stops = reasons.filter(
-		({ code, detail }) => code === "landing_stopped" && !detail?.startsWith("merge_conflict"),
-	);
 	// A required reviewer's unresolved thread is also a signal, so it counts once.
 	const threads = has("unresolved_threads") || has("changes_requested") ? status.threads : [];
 	const signals = status.signals.filter(({ url }) => !threads.some((thread) => thread.url === url));
@@ -44,7 +41,7 @@ export function iterateSize(
 		findings.length +
 		signals.length +
 		threads.length +
-		stops.length +
+		(has("landing_stopped") ? 1 : 0) +
 		(has("cleared_wait") ? 1 : 0);
 	return fixes === 0 ? "XS" : fixes <= 2 ? "S" : rework;
 }

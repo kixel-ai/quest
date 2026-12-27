@@ -36,7 +36,9 @@ counts flagged decisions (`decisions pending`) that `## Review` does not list
 or no `Maintainer:` (or `Orchestrator:`, when no `Ask first` gate tripped or when the base's `quest.toml` sets `[repo] decisions = "orchestrator"`) entry in `## Decisions` settles, and always when the PR's
 author cannot push; a user pick still lands it. A PR that only parks a quest
 (`quest-park/*`) skips this. One `Maintainer:` entry is enough here; `quest next`
-still asks `flagged_decisions` until an entry names each item's `path:line`. With ingest configured, successful picks queue for
+still asks the maintainer until an entry names each item's `path:line` or a
+code span or link around the path for a whole-file decision.
+With ingest configured, successful picks queue for
 `quest records flush` at `/ingest/merges`. Upload failures never block landing.
 
 `quest pr ready` refuses while another session holds the PR. It works for a
@@ -98,8 +100,8 @@ the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
     `Maintainer:` decision in its own `## Waiting`, with no plain `Maintainer:`
     wait on `quest-import/*` (where `quest check` refuses them), and whose
     `## Decisions` has no `Agent:` or `AFK:` entry (or
-    `Orchestrator:` entry on a maintainer-decides base unless it cites a
-    flagged `## Review` `path:line` when the review attests `asks none`);
+    `Orchestrator:` entry on a maintainer-decides base unless it cites a flagged
+    `## Review` location when the review attests no Ask first gate tripped);
   - a `quest-park/*` branch that changes one quest, only to add `## Waiting` or
     `## Scheduled` and name its `parked/<path>` ref (a `Parked:` line must pin the
     draft's head), keeping every `Maintainer:`
@@ -116,8 +118,9 @@ the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
   [`Ask first` gate](../review.md) was tripped (under
   `[repo] decisions = "orchestrator"`, only `trust_boundary` gates block here),
   with no decision flagged there or listed in the PR's `## Review` unless
-  settled by `Maintainer:` or `Orchestrator:` entries naming each `path:line`
-  (when no `Ask first` gate tripped or on an orchestrator-decides base). A `quest-park/*` PR skips only this.
+  settled by `Maintainer:` or `Orchestrator:` entries naming each `path:line` or a
+  code span or link around the path for a whole-file decision when the review
+  attests no Ask first gate tripped or on an orchestrator-decides base. A `quest-park/*` PR skips only this.
 - Nothing is open on it: no `## Waiting` (even one this call just dropped,
   unless the base sets `[repo] decisions = "orchestrator"` and no dropped wait
   was `Maintainer (action)` or `(PC)`), `quest:awaiting-pick`, `AFK (unsure)`,

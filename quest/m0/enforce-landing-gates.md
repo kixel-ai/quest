@@ -4,7 +4,7 @@
 
 Enforce `quest review`'s attested `askFirst` gates (and `BREAKING` titles, respecting `[repo] decisions = "orchestrator"`), open `## Waiting` sections, and strict per-item `## Review` settlement mechanically in `quest pr land --auto` (`auto_land`) and `quest-land` (`queue_tick` and recovery requeues), cleared on the forge by a verified writer `Maintainer decision: land <40-char sha>` comment, plus a local PreToolUse hook guarding bare `quest pr land` (without `--auto`) and posting landing-approval comments behind `QUEST_USER_ASKED=1`.
 
-Non-goals: global unresolved-thread blocking (already settled/rejected in [kixel-ai/quest#2813](https://github.com/kixel-ai/quest/issues/2813); `resolvesThreads` is already enforced where the base requires it in `packages/core/src/pr-policy.ts:547-549` and `packages/land/src/land-queue.ts:1219`), post-merge `quest review: FAILURE` detection (`moq-dev/kodecs#673`; pre-merge `failedReview()` / `failedChecks()` already exist and missing-review coverage is owned by [require-review-status-on-land.md](/quest/m0/require-review-status-on-land.md)), `quest next` / AFK triage gating (owned by [deterministic-next-gates.md](/quest/m1/orchestrator/deterministic-next-gates.md) / open PR [kixel-ai/quest#2812](https://github.com/kixel-ai/quest/pull/2812)), or gating `quest-land` on telemetry (`kixel.quest` violates `AGENTS.md`'s forge-truth invariant).
+Non-goals: global unresolved-thread blocking (already settled/rejected in [kixel-ai/quest#2813](https://github.com/kixel-ai/quest/issues/2813); `resolvesThreads` is already enforced where the base requires it in `packages/core/src/pr-policy.ts:547-549` and `packages/land/src/land-queue.ts:1219`), post-merge `quest review: FAILURE` detection (`moq-dev/kodecs#673`; pre-merge `failedReview()` / `failedChecks()` already exist and missing-review coverage is owned by [require-review-status-on-land.md](/quest/m0/require-review-status-on-land.md)), `quest next` / AFK triage gating (owned by deterministic-next-gates.md / open PR [kixel-ai/quest#2812](https://github.com/kixel-ai/quest/pull/2812)), or gating `quest-land` on telemetry (`kixel.quest` violates `AGENTS.md`'s forge-truth invariant).
 
 ## Plan
 
@@ -55,7 +55,6 @@ Implementation:
 ## Related
 
 - [Require verified quest review coverage on all non-exempt PR landings](/quest/m0/require-review-status-on-land.md) - sibling landing-gate quest closing unreviewed heads
-- [Honor review askFirst and close remaining mechanical judge gates in quest next](/quest/m1/orchestrator/deterministic-next-gates.md) - `quest next` triage half (implemented in PR #2812)
 - [kixel-ai/quest#2833](https://github.com/kixel-ai/quest/issues/2833) - closed duplicate whose `kixel-ai/klaw#183` evidence is folded here
 - [kixel-ai/quest#2813](https://github.com/kixel-ai/quest/issues/2813) - settled rejection of global unresolved-thread / `RISK.md` gates
 - [kixel-ai/quest#2812](https://github.com/kixel-ai/quest/pull/2812) - deterministic `quest next` triage gates

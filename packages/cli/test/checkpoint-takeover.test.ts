@@ -126,6 +126,8 @@ test("next --back sorts what afk left into decisions, picks, and other questions
 				action(6, ask("awaiting_pick")),
 				action(7, ask("auto_merge_off")),
 				action(9, ask("agent_rules")),
+				action(10, ask("ask_first")),
+				action(11, ask("manual_dequeue")),
 				action(4, { action: "wait", reasons: [{ code: "held", detail: null }] }),
 				action(8, { action: "wait", reasons: [{ code: "checks_pending", detail: null }] }),
 			],
@@ -133,7 +135,7 @@ test("next --back sorts what afk left into decisions, picks, and other questions
 			[{ pr: "https://github.com/o/r/pull/5", title: "Merged", decisions: ["picked A"] }],
 		),
 	);
-	expect([found.afkUnsure, found.heldReady, found.blockers].map(pulls)).toEqual([[1, 8], [2, 6, 7, 9], [3]]);
+	expect([found.afkUnsure, found.heldReady, found.blockers].map(pulls)).toEqual([[1, 8], [2, 6, 7, 9, 10, 11], [3]]);
 	expect(found.mergedAfk).toHaveLength(1);
 });
 

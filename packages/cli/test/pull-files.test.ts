@@ -391,7 +391,7 @@ describe("GitHub's files", () => {
 			asked.push(holds);
 			return holds.map(({ key }) =>
 				key === "live"
-					? { unknown: "not found gone" }
+					? { unknown: "not found gone", session: "live-session" }
 					: { ended: { harness: "claude", session: "s", host: "h", at: OPENED } },
 			);
 		};
@@ -417,6 +417,7 @@ describe("GitHub's files", () => {
 				{ repositoryId: 1, number: 3, key: "claim3", login: "agent" },
 			],
 		]);
+		expect(pulls[1]!.holder).toEqual({ owner: "agent", session: "live-session" });
 		expect(pulls.map(({ idleReason }) => idleReason)).toEqual(["abandoned", "held", "abandoned", "held", "actionable"]);
 	});
 
@@ -515,12 +516,22 @@ describe("GitHub's files", () => {
 				},
 			],
 			[2, { ...base(2), draft: true, author: null, handedBack: true, idleReason: "maintainer" }],
-			[3, { ...base(3), draft: true, mergeable: "conflicting", idleReason: "held" }],
+			[
+				3,
+				{
+					...base(3),
+					draft: true,
+					mergeable: "conflicting",
+					idleReason: "held",
+					holder: { owner: "agent", session: null },
+				},
+			],
 			[
 				4,
 				{
 					...base(4),
 					hold: "quest:active",
+					holder: { owner: "agent", session: null },
 					holdTakenAt: "2026-11-02T00:00:00Z",
 					autoMerge: true,
 					idleReason: "held",

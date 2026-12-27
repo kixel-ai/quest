@@ -333,8 +333,10 @@ export function holdEnds(deps: PrStateDependencies, viewer: () => Promise<string
 		if (found.state === "unrecorded") return { unknown: "no session is recorded as holding it" };
 		const { harness, session, host, person } = found.owner;
 		const who = `${harness} session ${session} on host ${host}`;
-		if (found.state === "unknown") return { unknown: `${who} has not been found gone` };
-		const another = { unknown: `${who} is ${person}'s, not yours` };
+		// Never associate another account's telemetry with the person who took the hold.
+		const recorded = login?.toLowerCase() === person.toLowerCase() ? { session } : {};
+		if (found.state === "unknown") return { unknown: `${who} has not been found gone`, ...recorded };
+		const another = { unknown: `${who} is ${person}'s, not yours`, ...recorded };
 		if (found.state !== "ended") return another;
 		const reader = (await viewer()).toLowerCase();
 		if (person.toLowerCase() !== reader) return another;

@@ -14,10 +14,10 @@ afterEach(() => {
 test("an unflagged Triage: pick settles an import, as it does today", () => {
 	const body = "## Decisions\n\n- Triage: Plan — worth it (alternatives: Close)\n";
 	expect(decide({ branch: "quest-import/x", body })).toBe("merge_candidate: gates_passed [plan_choices]");
-	expect(decide({ branch: "quest-import/x", body, decisions: "pending" })).toBe("ask_human: unsettled_choices");
-	const settled = `## Review\n\n- pick: a\n\n${body}- Maintainer: a\n`;
+	expect(decide({ branch: "quest-import/x", body, decisions: "pending" })).toBe("dispatch_review: decisions_pending");
+	const settled = `## Review\n\n- pick: a.ts:7 needs a pick\n\n${body}- Maintainer: keep a.ts:7\n`;
 	expect(decide({ branch: "quest-import/x", body: settled, decisions: "pending" })).toBe(
-		"merge_candidate: gates_passed [plan_choices flagged_decisions]",
+		"merge_candidate: gates_passed [plan_choices]",
 	);
 });
 const PARKED = (sha: string) =>
@@ -143,7 +143,7 @@ test("the sweep settles held and queued PRs without a status, and a closed PR dr
 	const of = (state: PullState) => plan(facts({ pulls: [state] })).map(nextLine);
 	expect(of(bare({ inMergeQueue: true }))).toEqual(["wait\thttps://github.com/o/r/pull/1\tqueued\t-"]);
 	expect(of(bare({ idleReason: "held", hold: "quest:active", holdTakenAt: AT }))).toEqual([
-		`wait\thttps://github.com/o/r/pull/1\theld (quest:active since ${AT})\tjudge stale_hold`,
+		`wait\thttps://github.com/o/r/pull/1\theld (quest:active since ${AT})\t-`,
 	]);
 	expect(of(bare({ idleReason: "held", hold: null }))[0]).toContain(`held (draft, last active ${LATER})`);
 	expect(of(pull({ state: "merged" }))).toEqual([]);

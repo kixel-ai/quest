@@ -149,13 +149,11 @@ export function facts(given: Partial<NextFacts> = {}): NextFacts {
 export function decide(given: Given, context: Partial<NextFacts> = {}): string {
 	const [item, ...rest] = plan(facts({ pulls: [pull(given)], ...context })).filter(({ pr }) => pr !== null);
 	expect(rest).toEqual([]);
-	const judge = item!.judge.map(({ gate }) => gate).filter((gate) => !ALWAYS.includes(gate));
+	const judge = item!.judge.map(({ gate }) => gate);
 	const afk = item!.action === "ask_human" && item!.afk !== null ? ` ${item!.afk}` : "";
 	return `${item!.action}: ${item!.reasons.map(({ code }) => code).join(" ")}${afk}${judge.length ? ` [${judge.join(" ")}]` : ""}`;
 }
 
-/** The gates every merge candidate leaves to the coordinator. */
-export const ALWAYS = ["plan_override", "pivot", "trust_boundary", "irreversible"];
 export const thread = {
 	id: "T",
 	path: "a.ts",
@@ -171,8 +169,8 @@ export const signal = {
 	text: "Maintainer decision",
 };
 export const hold = { label: "quest:active", token: "L", takenAt: AT, age: "3 hours ago", eventUrl: null };
-export const stopped = (reason: string, at = LATER) => ({
-	landingStopped: { reason, actor: "queue", at, answered: at !== LATER },
+export const stopped = (reason: string, head: string | null = HEAD, rerun = false) => ({
+	landingStopped: { reason, actor: "queue", at: AT, head, rerun },
 });
 export const waits = (items: string) => ({ draft: true, body: `## Waiting\n\n${items}\n` });
 export const DECISION = "- Maintainer: which?\n  - One (Recommended) - why\n  - Two - why not";

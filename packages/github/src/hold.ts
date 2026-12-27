@@ -1,7 +1,7 @@
 // Reading who holds a PR: its `quest:*` labels, the events that added them, and a draft its starter still holds.
 // Taking and releasing holds stays in the CLI.
 
-import type { HoldFact, PullRequest, StarterHold } from "@kixel-ai/quest-core/forge";
+import type { HoldFact, PullRequest, StarterHold, Status } from "@kixel-ai/quest-core/forge";
 import {
 	ACTIVE_LABEL,
 	AWAITING_PICK_LABEL,
@@ -100,7 +100,7 @@ interface HoldReport {
 	awaitingPick: boolean;
 	holds: HoldFact[];
 	starter: StarterHold | null;
-	/** The hold itself, for {@link abandoned}. */
+	/** The hold itself, for {@link holdStates}. */
 	held: HeldPull | null;
 }
 
@@ -256,12 +256,21 @@ export function heldPull(row: ObjectValue): HeldPull | null {
 
 const login = (actor: unknown) => (actor == null ? null : string(object(actor).login));
 
-/** Whether each hold's session has ended, in order; a PR without a hold is not abandoned. */
-export async function abandoned(holds: (HeldPull | null)[], ends: HoldEnds | undefined): Promise<boolean[]> {
+export interface HoldState extends Pick<Status, "holder"> {
+	abandoned: boolean;
+}
+
+/** The recorded owner and whether their session is proven ended, in PR order. */
+export async function holdStates(holds: (HeldPull | null)[], ends: HoldEnds | undefined): Promise<HoldState[]> {
 	const held = holds.filter((hold) => hold !== null);
-	if (ends === undefined || held.length === 0) return holds.map(() => false);
-	const found = await ends(held);
-	return holds.map((hold) => hold !== null && "ended" in found[held.indexOf(hold)]!);
+	const found = ends && held.length ? await ends(held) : [];
+	let index = 0;
+	return holds.map((hold) => {
+		if (!hold) return { abandoned: false };
+		const result = found[index++];
+		if (result && "ended" in result) return { abandoned: true };
+		return { abandoned: false, holder: { owner: hold.login, session: result?.session ?? null } };
+	});
 }
 
 /** Whether a PR is an open draft its starter still holds: one not handed back with `## Waiting`. */

@@ -47,7 +47,7 @@ export interface EndedHold {
 }
 
 /** Whether a hold's session is proven ended, or why that is unknown. Unknown never means alive. */
-export type HoldEnd = { ended: EndedHold } | { unknown: string };
+export type HoldEnd = { ended: EndedHold } | { unknown: string; session?: string };
 
 /** Look up whether the session behind each hold has ended, in order. A failed lookup is an unknown, never an error. */
 export type HoldEnds = (holds: HeldPull[]) => Promise<HoldEnd[]>;

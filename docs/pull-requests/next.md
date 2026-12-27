@@ -7,10 +7,10 @@ nothing:
 
 ```console
 $ quest next
-merge_candidate	https://github.com/kixel-ai/quest/pull/128	gates_passed	judge plan_override, pivot, trust_boundary, irreversible
+merge_candidate	https://github.com/kixel-ai/quest/pull/128	gates_passed	-
 dispatch_iterate	https://github.com/kixel-ai/quest/pull/131	conflict, failed_checks (Lint)	-
 dispatch_start	quest/m1/price-catalog.md	ready_quest	-
-wait	https://github.com/kixel-ai/quest/pull/140	held (quest:active since 2026-12-20T00:00:00Z)	judge stale_hold
+wait	https://github.com/kixel-ai/quest/pull/140	held (quest:active since 2026-12-20T00:00:00Z)	-
 ```
 
 Actions print in this order, PRs longest idle first, and quests as
@@ -23,17 +23,29 @@ other quests ahead of every other ask:
 | `dispatch_iterate` | Work an agent can do: a conflict, failed check, open finding, stale outside wait, a hold whose session is proven ended, a draft with settled `## Waiting`, or a draft [to park](../pull-requests.md#park-a-blocked-draft) (`stale_blocked_draft`). |
 | `dispatch_review` | A review is missing, or a counted review follows settled `## Waiting`: a contributor's security pass, a review that counts for the head, or `cleared_wait` before `quest pr ready` drops the section. |
 | `decide` | Only when the base's `quest.toml` sets `[repo] decisions = "orchestrator"`: a wait (`Maintainer:` decision, not `(action)` or `(PC)`), flagged `## Review` decision, unsettled `quest-plan/*` or `quest-import/*` choice, online reviewer lock, or `review_stall` that the coordinator settles directly without prompting the user. |
-| `ask_human` | Only the maintainer can settle it: their wait, a decision the review flagged, an online reviewer's lock, an unsettled `quest-plan/*` or `quest-import/*` choice, a contributor's PR, a release, a manual dequeue, a review that [stopped converging](../review.md#review-locally) (`review_stall`), a base that opts out of auto-merge (`auto_merge_off`), a PR labeled `quest:awaiting-pick` (`awaiting_pick`), or a PR changing agent rules, skills, or context (`agent_rules`) that passed every other gate. Under `[repo] decisions = "orchestrator"`, only security (`contributor_pick`, `security_pass_failed`), physical steps (`Maintainer (action)`/`(PC)`), `agent_rules`, `release`, and explicit human stops (`manual_dequeue`, `changes_requested`, `auto_merge_off`, `awaiting_pick`, `afk_unsure`) stay here. |
+| `ask_human` | Only the maintainer can settle it: their wait, a decision the review flagged, an online reviewer's lock, an unsettled `quest-plan/*` or `quest-import/*` choice, a contributor's PR, a release, a manual dequeue, a review that [stopped converging](../review.md#review-locally) (`review_stall`), a base that opts out of auto-merge (`auto_merge_off`), a PR labeled `quest:awaiting-pick` (`awaiting_pick`), or a PR changing agent rules, skills, or context (`agent_rules`) that passed every other gate. Under `[repo] decisions = "orchestrator"`, only security (`contributor_pick`, `security_pass_failed`), trust-boundary Ask first gates (`ask_first`), physical steps (`Maintainer (action)`/`(PC)`), `agent_rules`, `release`, and explicit human stops (`manual_dequeue`, `changes_requested`, `auto_merge_off`, `awaiting_pick`, `afk_unsure`) stay here. |
 | `dispatch_start` | A ready quest nobody holds, with the `models` that run it. `cleared` means its outside waits all look stale, so it starts with `quest start --cleared`. |
 | `wait` | Someone or something else moves it: a queue, running checks, a held PR, or an outside party. |
 
 `reasons` says why, each a `code` and a `detail`. `judge` names each gate the
 command cannot decide, as a `gate` and a `question`: settle them all before
-acting. `flagged_decisions` is left out once every `## Review` item cites a
-`path:line` that its own `Maintainer:` (or `Orchestrator:`, when no `Ask first` gate tripped or under `[repo] decisions = "orchestrator"`) entry in `## Decisions` names, and `untracked_feature`
-for a PR that changes only `docs/` and the root `README.md`, but not agent
-instructions (and for writer PRs when `[repo] decisions = "orchestrator"`). A `merge_candidate` carries `plan_override`, `pivot`,
-`trust_boundary`, and `irreversible` (or only `trust_boundary` under `[repo] decisions = "orchestrator"`), so it is never an approval to merge.
+acting. A flagged review with no decisions listed in `## Review` dispatches
+a review. Each listed decision needs a matching `Maintainer:` entry in
+`## Decisions` naming its `path:line`, or a code span or link around its path
+for a whole-file decision.
+An unsettled item stays `ask_human`. `Orchestrator:` also counts when the
+review attests no Ask first gate tripped, or on an orchestrator-decides base,
+where unsettled writer decisions go to `decide`.
+
+`quest next` omits `untracked_feature` for changes confined to documentation
+under `docs/` and the root `README.md` unless they include agent instructions.
+It also omits it for security-pass-exempt bots and for writers when
+`[repo] decisions = "orchestrator"`. Without a counting review that attests
+the Ask first gates, `judge` includes `plan_override`, `pivot`,
+`trust_boundary`, and `irreversible`. An attestation of `askFirst: []` clears
+them. A tripped gate is an `ask_first` blocker. For writers and exempt bots
+on an orchestrator-decides base, only `trust_boundary` can appear as an
+Ask first question or blocker.
 `quest pr land` still runs its own checks, including `quest check` on the
 head, which `quest next` does not.
 
@@ -63,15 +75,21 @@ is `stale_blocked_draft` again.
 without one, or without an answer, open findings stay `dispatch_iterate`. A PR
 comment by an account with write access or an acceptance clears it, and `--afk` always marks it `hold`.
 
-A hold counts as over only when its session is proven ended. Any other is
-`wait` with its age and `stale_hold`, since how old is too old is the user's
-choice. A required check nothing reported passes when the base's workflow
+A hold counts as over only when its session is proven ended. Any other is a
+`wait` with structured `hold` metadata containing its label, recorded owner
+and session, acquisition time, and whether it is a starter draft hold. A
+required check nothing reported passes when the base's workflow
 triggers show it runs only on queue candidates (`merge_group` or
 `quest-queue/**`), waits when a pull request runs it, and is `queue_only_checks`
 otherwise. Nothing an untrusted contributor writes in their PR's body changes
 its action. Without write access to the upstream, only your own PRs advance.
-A PR that saw activity since the queue dropped it is a `merge_candidate` that
-still names the stop, with `landing_stopped` or `manual_dequeue` to judge.
+A manual dequeue requires a new maintainer pick once independent repairs,
+reviews and waits are complete. A push or check rerun cannot renew the pick.
+For other stops, live gates verify changes such as a resolved thread or a
+cleared conflict. If the head moved while queued, triage checks the new head
+directly, including its review. A new head or a fresh required check passing on the stopped
+head clears a check failure. A review stop requires a new head or a fresh
+verified pass. Comment activity and `idleSince` alone never answer a stop.
 
 When `quest check` fails on the default branch, `quest next` prints the findings
 to stderr, plans the PRs alone without their quests, and exits 1, so the PR that

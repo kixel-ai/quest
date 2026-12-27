@@ -78,7 +78,7 @@ test.each<[string, Given]>([
 	["one whose last pick failed in the queue", { checks: { failing: [check("quest queue", false)] } }],
 	[
 		"one the queue dropped for a cause since fixed",
-		{ status: { landingStopped: { reason: "failed_checks", actor: "queue", at: AT, answered: false } } },
+		{ status: { landingStopped: { reason: "failed_checks", actor: "queue", at: AT, head: null, rerun: false } } },
 	],
 	["a settled add-only plan", { ...untracked, routine: "plan" }],
 	[
@@ -140,7 +140,7 @@ test.each<[string, Given, string]>([
 	["a failed optional check", { checks: { failing: [check("CI", false)] } }, "checks failed: CI"],
 	[
 		"a manual dequeue",
-		{ status: { landingStopped: { reason: "manual", actor: "writer", at: AT, answered: false } } },
+		{ status: { landingStopped: { reason: "manual", actor: "writer", at: AT, head: null, rerun: false } } },
 		"took it out",
 	],
 	["no review", { status: { reviewRecord: null } }, "no passing quest review"],

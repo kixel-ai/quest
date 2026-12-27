@@ -105,6 +105,7 @@ fakes("--if-needed skips a round only for a head a counting review covers", asyn
 		reviewRecord: { state: "current", head, localReview: true, askFirst: [] },
 		securityPass: "clear",
 		securityPassExempt: false,
+		landingStopped: null,
 		decisions: "clear",
 		checks: { failing: [] },
 	};
@@ -122,6 +123,19 @@ fakes("--if-needed skips a round only for a head a counting review covers", asyn
 	const writer = { author: { login: "stranger", access: "write" }, securityPass: null };
 	expect(await why()).toBe(`the review of ${head} counts on this head`);
 	expect(await why(writer)).toContain("counts on this head");
+	const stopped = { reason: "unreviewed", head, rerun: false };
+	expect(await why({ ...writer, landingStopped: stopped })).toBeNull();
+	expect(await why({ ...writer, landingStopped: { ...stopped, head: "b".repeat(40) } })).toContain("counts");
+	expect(await why({ landingStopped: { ...stopped, reason: "security_pass" } })).toBeNull();
+	expect(await why({ landingStopped: { ...stopped, reason: "security_pass", rerun: true } })).toContain("counts");
+	expect(await why({ landingStopped: { ...stopped, reason: "failed_checks" } })).toContain("counts");
+	expect(
+		await why({
+			...writer,
+			landingStopped: { ...stopped, head: null },
+			reviewRecord: { ...counts.reviewRecord, state: "diff-identical", head: "b".repeat(40) },
+		}),
+	).toBeNull();
 	for (const change of [
 		{ head: "b".repeat(40) },
 		{ reviewRecord: null },
@@ -137,6 +151,8 @@ fakes("--if-needed skips a round only for a head a counting review covers", asyn
 	const pending = { ...writer, decisions: "pending" };
 	expect(await why(pending, false, flagged)).toBeNull();
 	expect(await why(pending, false, settled)).toContain("counts on this head");
+	const orchestrated = settled.replace("Maintainer:", "Orchestrator:");
+	expect(await why(pending, false, orchestrated)).toContain("counts on this head");
 	expect(await why({ decisions: "pending" }, false, settled)).toBeNull();
 	// A stale review covers a writer's later edit to documentation alone, never a contributor's.
 	git(repo, "checkout", "-q", "--detach", head);
@@ -147,6 +163,7 @@ fakes("--if-needed skips a round only for a head a counting review covers", asyn
 	git(repo, "push", "-q", "upstream", "HEAD:refs/pull/7/head");
 	const stale = { head: pull.sha, reviewRecord: { ...counts.reviewRecord, state: "stale" } };
 	expect(await why({ ...writer, ...stale })).toContain("only documentation or comments changed");
+	expect(await why({ ...pending, ...stale }, false, orchestrated)).toBeNull();
 	expect(await why(stale)).toBeNull();
 	// Nor once a newer round failed, whose findings the edit may leave open.
 	expect(await why({ ...writer, ...stale }, true)).toBeNull();

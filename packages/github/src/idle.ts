@@ -47,14 +47,6 @@ function datedWork(pull: ObjectValue): string[] {
 }
 
 /**
- * Whether work happened on `pull` after `time`, by the times GitHub assigns alone: a commit's date is its author's to
- * set, so a push counts here only once it is reviewed or forced.
- */
-export function workedSince(pull: ObjectValue, time: number): boolean {
-	return datedWork(pull).some((at) => Date.parse(at) > time);
-}
-
-/**
  * When work last happened on `pull`, selected with {@link IDLE_WORK} and {@link IDLE_COMMIT}: its opening, latest
  * push, hold change, `quest review` status on the head, or comment or review by a person with a role in the
  * repository. GitHub does not say when a commit was pushed, so its commit date stands in, capped at the PR's last

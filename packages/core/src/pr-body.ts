@@ -280,42 +280,93 @@ function decider(item: ListItem): Decider | null {
 /** How many unsettled `AFK (unsure):` items `body`'s `## Decisions` holds; any keeps its PR from landing. */
 export const afkUnsure = (body: string): number => decisions(body).filter(({ by }) => by === "afk-unsure").length;
 
-/** The place a flagged decision cites, as in `` `pick` `docs/a.md:12`: what it changes ``. */
-const CITED = /(?<![\w./-])((?:[\w.@+-]+\/)*[\w.@+-]+\.\w+:\d+)/;
-
-/** Whether `text` names the exact `path:line` citation `place`. */
-export const namesReviewPlace = (text: string, place: string): boolean =>
-	new RegExp(`(?<![\\w./-])${place.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\d)`).test(text);
-
-/** Every `path:line` cited by a leaf item of `body`'s `## Review`. */
-export function reviewPlaces(body: string): string[] {
-	return items(body, "Review")
-		.filter(({ node }) => !node.children.some(({ type }) => type === "list"))
-		.flatMap(({ text }) => {
-			const place = CITED.exec(text)?.[1];
-			return place === undefined ? [] : [place];
-		});
+interface Citation {
+	value: string;
+	explicit: boolean;
 }
 
-/**
- * Whether a `Maintainer:` (or `Orchestrator:`, when `orchestrator` is true) entry in `body`'s `## Decisions` plainly
- * settles each item in its `## Review`: every item cites a `path:line`, and at least as many entries name it as items
- * cite it. The path alone would let an older entry about the same file answer a new item. False says only that a
- * person (or the orchestrator, when enabled) must judge.
- */
-export function settlesReview(body: string, { orchestrator = false }: { orchestrator?: boolean } = {}): boolean {
-	const flagged = items(body, "Review").filter(({ node }) => !node.children.some(({ type }) => type === "list"));
-	if (flagged.length === 0) return false;
-	const cited = new Map<string, number>();
-	for (const { text } of flagged) {
-		const place = CITED.exec(text)?.[1];
-		if (place === undefined) return false;
-		cited.set(place, (cited.get(place) ?? 0) + 1);
+// Read visible text across emphasis, keeping code spans and link labels intact even when they contain spaces.
+function citationTokens(item: ListItem): Citation[] {
+	const found: Citation[] = [];
+	let text = "";
+	const flush = () => {
+		const previous = found.at(-1);
+		const suffix = previous?.explicit && /^:\d+(?:-\d+)?/.exec(text);
+		if (suffix) {
+			previous.value += suffix[0];
+			text = text.slice(suffix[0].length);
+		}
+		const words = text.matchAll(/(?:^|\s)\(?(?:"([^"]+)"|'([^']+)'|([^\s"']+?))\)?[.,:;]?(?=\s|$)/g);
+		for (const word of words) found.push({ value: (word[1] ?? word[2] ?? word[3])!, explicit: false });
+		text = "";
+	};
+	const visit = (node: Nodes): void => {
+		if (node.type === "link" || node.type === "linkReference" || node.type === "inlineCode") {
+			flush();
+			const value = oneLine(rendered(node));
+			if (value !== "") found.push({ value, explicit: true });
+		} else if (node.type === "text") text += node.value;
+		else if (node.type === "break") text += " ";
+		else if ("children" in node) for (const child of node.children) visit(child);
+	};
+	for (const child of item.children) {
+		if (child.type === "list" || child.type === "code") continue;
+		text += " ";
+		visit(child);
 	}
-	const settled = decisions(body).filter(({ by }) => by === "maintainer" || (orchestrator && by === "orchestrator"));
-	return [...cited].every(
-		([place, count]) => settled.filter(({ text }) => namesReviewPlace(text, place)).length >= count,
+	flush();
+	return found;
+}
+
+const REVIEW_SEATS = /^`?(?:pick|second|third)(?:,(?:pick|second|third))*`?\s+/;
+const LINE = /:\d+(?:-\d+)?$/;
+
+/** Prefer the report's seat and location, including a whole file. Prose must cite a line explicitly. */
+function reviewPlace({ text, node }: Item): string | undefined {
+	const tokens = citationTokens(node);
+	if (REVIEW_SEATS.test(text)) {
+		const [, first, next] = tokens;
+		if (!first) return undefined;
+		if (first.explicit || LINE.test(first.value)) return first.value;
+		// An unquoted path with spaces could otherwise settle on its suffix alone.
+		if (next && /[./]/.test(first.value) && /[./]/.test(next.value)) return undefined;
+	}
+	return tokens.find(({ value }) => LINE.test(value))?.value;
+}
+
+/** The location of each leaf review item, or none if even one lacks an unambiguous path. */
+export function reviewPlaces(body: string): string[] {
+	const places: string[] = [];
+	for (const item of items(body, "Review")) {
+		if (item.node.children.some(({ type }) => type === "list")) continue;
+		const place = reviewPlace(item);
+		if (!place || /^:\d+(?:-\d+)?$/.test(place)) return [];
+		places.push(place);
+	}
+	return places;
+}
+
+/** Count each location once per decision. A whole file needs a code span or link on both sides. */
+export function decisionCitations(body: string) {
+	return items(body, "Decisions").map(({ node }) => ({
+		by: decider(node),
+		places: new Set(
+			citationTokens(node)
+				.filter(({ value, explicit }) => explicit || LINE.test(value))
+				.map(({ value }) => value),
+		),
+	}));
+}
+
+/** Each flagged location needs at least as many settling entries as there are items citing it. */
+export function settlesReview(body: string, { orchestrator = false }: { orchestrator?: boolean } = {}): boolean {
+	const cited = new Map<string, number>();
+	for (const place of reviewPlaces(body)) cited.set(place, (cited.get(place) ?? 0) + 1);
+	if (!cited.size) return false;
+	const settled = decisionCitations(body).filter(
+		({ by }) => by === "maintainer" || (orchestrator && by === "orchestrator"),
 	);
+	return [...cited].every(([place, count]) => settled.filter(({ places }) => places.has(place)).length >= count);
 }
 
 /** What `body`'s `## Models` records: each `Size:` line's value, even a blank one, and each `Implementer:` line whole. */

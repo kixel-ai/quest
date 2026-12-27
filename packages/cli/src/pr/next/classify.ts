@@ -30,7 +30,7 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 		if (sweep.inMergeQueue) return wait;
 		const since =
 			sweep.hold == null ? `draft, last active ${sweep.idleSince}` : `${sweep.hold} since ${sweep.holdTakenAt}`;
-		return { ...wait, reasons: [reason("held", since)], judge: ["stale_hold"] };
+		return { ...wait, reasons: [reason("held", since)] };
 	}
 	if (status.state !== "open") return null;
 	const verdict = evaluatePr(

@@ -17,8 +17,8 @@ const OLD = "b".repeat(40);
 const AT = "2026-12-20T00:00:00Z";
 const check = (name: string, required = true) => ({ name, required, result: "failure", url: null });
 const signal = { kind: "decision" as const, url: "https://github.com/o/r/pull/1#c", author: "w", text: "no" };
-const LISTED = "## Review\n\n- pick: a\n";
-const SETTLED = `${LISTED}\n## Decisions\n\n- Maintainer: a\n`;
+const LISTED = "## Review\n\n- `pick` `a.ts:1`: a\n";
+const SETTLED = `${LISTED}\n## Decisions\n\n- Maintainer: a.ts:1 stays\n`;
 
 /** A writer's reviewed quest PR nothing blocks, in any mode. */
 const clean = {
@@ -83,6 +83,141 @@ test("a clean PR passes every mode", () => {
 	expect(enqueue()).toMatchObject({ action: "land", blockers: [] });
 	for (const mode of ["manual_land", "auto_land", "queue_tick"] as const)
 		expect(land(mode)).toEqual({ action: "land", blockers: [], judge: [], idleReason: "actionable" });
+});
+
+test.each(["current", "diff-identical"] as const)("a %s local review answers Ask first", (state) => {
+	const record = { ...clean.reviewRecord, state, head: state === "current" ? HEAD : OLD };
+	expect(triage({ reviewRecord: record })).toMatchObject({ action: "merge_candidate", judge: [] });
+	const reviewRecord: TriageFacts["reviewRecord"] = { ...record, askFirst: ["pivot", "trust_boundary"] };
+	expect(triage({ reviewRecord })).toMatchObject({
+		action: "ask_human",
+		decidable: false,
+		judge: [],
+		blockers: [{ code: "ask_first", detail: expect.stringContaining("pivot, trust_boundary") }],
+	});
+	expect(triage({ reviewRecord, orchestratorDecisions: true }).blockers).toEqual([
+		{ code: "ask_first", detail: "its review tripped Ask first gates: trust_boundary" },
+	]);
+});
+
+test("a missing attestation, trivial edits or an unreviewed park leave Ask first to the coordinator", () => {
+	for (const given of [
+		{ reviewRecord: { ...clean.reviewRecord, askFirst: null } },
+		{ reviewRecord: { ...clean.reviewRecord, state: "stale", head: OLD, askFirst: ["pivot"] }, trivial: true },
+		{ routine: "park", reviewRecord: null },
+	] satisfies Changes[]) {
+		expect(triage(given)).toMatchObject({
+			action: "merge_candidate",
+			judge: ["plan_override", "pivot", "trust_boundary", "irreversible"],
+		});
+		expect(triage({ ...given, orchestratorDecisions: true }).judge).toEqual(["trust_boundary"]);
+	}
+});
+
+test("only a new pick clears a manual dequeue, even after repairs and a fresh review", () => {
+	for (const reason of ["manual", "manually_disabled"]) {
+		for (const head of [null, HEAD, OLD])
+			for (const rerun of [true, false]) {
+				const landingStopped = { reason, actor: "writer", at: AT, head, rerun };
+				expect(triage({ landingStopped })).toMatchObject({
+					action: "ask_human",
+					decidable: false,
+					blockers: [{ code: "manual_dequeue" }],
+					judge: [],
+				});
+				expect(codes(enqueue({ landingStopped }))).toContain("manual_dequeue");
+			}
+	}
+});
+
+test("a disabled pick leaves repairs, review and open waits visible before the maintainer picks again", () => {
+	const landingStopped = { reason: "manually_disabled", actor: "writer", at: AT, head: OLD, rerun: true };
+	const waits = handBackWaits("## Waiting\n\n- Maintainer: pick one?\n  - A (Recommended) - fast\n  - B - slow\n");
+	expect(triage({ landingStopped, waits })).toMatchObject({
+		action: "ask_human",
+		decidable: true,
+		blockers: [{ code: "maintainer_wait" }],
+		waits,
+	});
+	expect(triage({ landingStopped, waits, orchestratorDecisions: true })).toMatchObject({ action: "decide", waits });
+	expect(triage({ landingStopped, locked: true })).toMatchObject({
+		action: "ask_human",
+		blockers: [{ code: "review_lock" }],
+	});
+	expect(triage({ landingStopped, mergeable: "conflicting" })).toMatchObject({
+		action: "dispatch_iterate",
+		blockers: [{ code: "conflict" }],
+	});
+	expect(triage({ landingStopped, reviewRecord: null })).toMatchObject({
+		action: "dispatch_review",
+		blockers: [{ code: "missing_review" }],
+	});
+	expect(
+		triage({ landingStopped, reviewRecord: { ...clean.reviewRecord, askFirst: ["trust_boundary"] } }),
+	).toMatchObject({
+		action: "ask_human",
+		decidable: false,
+		blockers: [{ code: "manual_dequeue" }, { code: "ask_first" }],
+	});
+});
+
+test("live gates can verify a repair on an unchanged head without a check rerun", () => {
+	for (const reason of [
+		"head_moved",
+		"unanswered_signal",
+		"unresolved_conversations",
+		"changes_requested",
+		"merge_conflict",
+		"caused_by",
+		"afk_unsure",
+	]) {
+		const landingStopped = { reason, actor: "queue", at: AT, head: HEAD, rerun: false };
+		expect(triage({ landingStopped })).toMatchObject({ action: "merge_candidate", judge: [] });
+	}
+	const landingStopped = { reason: "unanswered_signal", actor: "queue", at: AT, head: HEAD, rerun: false };
+	expect(triage({ landingStopped, signals: [signal] })).toMatchObject({
+		action: "dispatch_iterate",
+		blockers: [{ code: "signal" }],
+	});
+	expect(triage({ landingStopped: { ...landingStopped, reason: "head_moved" }, reviewRecord: null })).toMatchObject({
+		action: "dispatch_review",
+		blockers: [{ code: "missing_review" }],
+	});
+});
+
+test("a mechanical fix record in Review lists no flagged decision", () => {
+	const body = `## Review\n\nmechanical fix by quest-land: \`merge main\` (head ${HEAD})\n`;
+	expect(triage({ body }).action).toBe("merge_candidate");
+	expect(enqueue({ body })).toMatchObject({ action: "land", blockers: [] });
+	for (const mode of ["manual_land", "auto_land", "queue_tick"] as const)
+		expect(land(mode, { body })).toMatchObject({ action: "land", blockers: [] });
+	expect(triage({ body, decisions: "pending" }).action).toBe("dispatch_review");
+	expect(triage({ body: `${body}\n- pick justfile:5 choose\n` }).action).toBe("ask_human");
+});
+
+test.each([
+	["failed_checks", "dispatch_iterate"],
+	["unreviewed", "dispatch_review"],
+	["security_pass", "dispatch_review"],
+	["tree_mismatch", "ask_human"],
+])("a %s drop requires a known change of head or a fresh success", (reason, action) => {
+	for (const head of [HEAD, null, OLD])
+		for (const rerun of [true, false]) {
+			const landingStopped = { reason, actor: "queue", at: AT, head, rerun };
+			const fixed = head === OLD || rerun;
+			expect(triage({ landingStopped })).toMatchObject({
+				action: fixed ? "merge_candidate" : action,
+				judge: [],
+				blockers: fixed ? [] : [{ code: "landing_stopped" }],
+			});
+			if (action === "dispatch_review") {
+				const contributor = { author: { login: "guest", access: "read" }, securityPass: "clear" } as const;
+				expect(triage({ ...contributor, landingStopped })).toMatchObject({
+					action: fixed ? "ask_human" : "dispatch_review",
+					blockers: [{ code: fixed ? "contributor_pick" : "landing_stopped" }],
+				});
+			}
+		}
 });
 
 test("a checked-off draft goes back to its writer before its first review", () => {
@@ -173,7 +308,7 @@ test.each<[string, Changes, string, [string | null, string | null, string | null
 		"flagged decisions the maintainer settled",
 		{ decisions: "pending", body: SETTLED },
 		"merge_candidate",
-		[null, null, null, "decisions_pending"],
+		[null, null, null, null],
 	],
 	[
 		"agent rules, skills, or context",
@@ -251,7 +386,7 @@ test("agent rules, skills, and context require a human pick in triage, ready, an
 		const triaged = triage({}, [path]);
 		expect(triaged).toMatchObject({ action: "ask_human", decidable: false });
 		expect(codes(triaged)).toEqual(["agent_rules"]);
-		expect(triaged.judge).toContain("trust_boundary");
+		expect(triaged.judge).toEqual([]);
 		expect(codes(enqueue({}, [path]))).toEqual(["agent_rules"]);
 	}
 	// Untracked docs under docs/ skip untracked_feature, while docs/REVIEW.md still carries it.
@@ -394,7 +529,7 @@ test("blockers come in one order, most pressing first", () => {
 	);
 });
 
-test("a body that settles every cited item passes --auto, and any other settled one still leaves its coordinator to judge", () => {
+test("triage requires a settling entry for each citation before an automatic pick", () => {
 	const review = "## Review\n\n- `pick` `docs/a.md:3`: a\n- `pick` `b.ts:9`: b\n";
 	const entries = [
 		"",
@@ -409,9 +544,9 @@ test("a body that settles every cited item passes --auto, and any other settled 
 				const body = `${listed}\n## Decisions\n\n${first}${second}`;
 				const lands = land("auto_land", { decisions: "pending", body }).action === "land";
 				const { action, judge } = triage({ decisions: "pending", body });
-				expect(action === "merge_candidate").toBe(lands);
+				expect(action).toBe(!listed ? "dispatch_review" : settlesReview(body) ? "merge_candidate" : "ask_human");
 				if (settlesReview(body)) expect(lands).toBe(true);
-				if (lands) expect(judge.includes("flagged_decisions")).toBe(!settlesReview(body));
+				expect(judge).toEqual([]);
 				seen.add(`${lands} ${settlesReview(body)}`);
 			}
 	expect([...seen].sort()).toEqual(["false false", "true false", "true true"]);
@@ -447,14 +582,14 @@ test('[repo] decisions = "orchestrator" routes decidable gates to decide while k
 	const orchSettled = "## Review\n\n- `pick` `a.ts:1`: choose\n\n## Decisions\n\n- Orchestrator: `a.ts:1` stays\n";
 	expect(triage({ ...orch, decisions: "pending", body: orchSettled })).toMatchObject({
 		action: "merge_candidate",
-		judge: ["trust_boundary"],
+		judge: [],
 	});
 	expect(land("auto_land", { ...orch, decisions: "pending", body: orchSettled }).action).toBe("land");
 	expect(enqueue({ ...orch, decisions: "pending", body: orchSettled }).action).toBe("land");
 	// Maintainer repo, no Ask first gate tripped (`askFirst: []`): `Orchestrator:` settles minor flagged items
 	expect(triage({ decisions: "pending", body: orchSettled })).toMatchObject({
 		action: "merge_candidate",
-		judge: ["plan_override", "pivot", "trust_boundary", "irreversible"],
+		judge: [],
 	});
 	expect(land("auto_land", { decisions: "pending", askFirst: [], body: orchSettled }).action).toBe("land");
 	expect(enqueue({ decisions: "pending", body: orchSettled }).action).toBe("land");
@@ -463,6 +598,12 @@ test('[repo] decisions = "orchestrator" routes decidable gates to decide while k
 	const unattested = { ...clean.reviewRecord, askFirst: null };
 	expect(triage({ decisions: "pending", reviewRecord: pivoted, body: orchSettled }).action).toBe("ask_human");
 	expect(triage({ decisions: "pending", reviewRecord: unattested, body: orchSettled }).action).toBe("ask_human");
+	expect(
+		triage({ body: orchSettled, reviewRecord: { ...clean.reviewRecord, state: "stale", head: OLD }, trivial: true }),
+	).toMatchObject({
+		action: "ask_human",
+		blockers: [{ code: "decisions_pending" }],
+	});
 	expect(codes(land("auto_land", { decisions: "pending", askFirst: ["pivot"], body: orchSettled }))).toEqual([
 		"decisions_pending",
 	]);
@@ -479,6 +620,19 @@ test('[repo] decisions = "orchestrator" routes decidable gates to decide while k
 		"land",
 	);
 	const planOrchExtra = `${planOrchReview}- Orchestrator: dropped Windows support\n`;
+	const wholeFile = planOrchReview.replaceAll("a.md:1", "docs/[plan] file.md");
+	const plan = { branch: "quest-plan/x", routine: "plan", body: wholeFile } as const;
+	expect(triage(plan).action).toBe("merge_candidate");
+	expect(enqueue(plan).action).toBe("land");
+	const unrelated = { ...plan, body: `${wholeFile}- Orchestrator: \`docs/[plan] file.md:10\` other\n` };
+	expect(codes(triage(unrelated))).toEqual(["unsettled_choices"]);
+	expect(codes(enqueue(unrelated))).toEqual(["unsettled_choices"]);
+	const mention = {
+		...plan,
+		body: "## Review\n\n- pick `quest/m0/new.md` minor\n\n## Decisions\n\n- Maintainer: add the quest\n- Orchestrator: drop Windows support from quest/m0/new.md\n",
+	};
+	expect(codes(triage(mention))).toEqual(["decisions_pending"]);
+	expect(codes(enqueue(mention))).toEqual(["decisions_pending", "unsettled_choices"]);
 	expect(triage({ branch: "quest-plan/x", routine: "plan", decisions: "pending", body: planOrchExtra })).toMatchObject({
 		action: "ask_human",
 		blockers: [{ code: "unsettled_choices" }],
@@ -491,7 +645,7 @@ test('[repo] decisions = "orchestrator" routes decidable gates to decide while k
 	);
 
 	// Semantic Ask first narrows to trust_boundary alone; breaking & destructive migrations pass cli_auto_enqueue
-	expect(triage({ ...orch, tracked: false }).judge).toEqual(["trust_boundary"]);
+	expect(triage({ ...orch, tracked: false }).judge).toEqual([]);
 	expect(
 		enqueue(
 			{
@@ -571,6 +725,6 @@ test('[repo] decisions = "orchestrator" routes decidable gates to decide while k
 		blockers: [{ code: "awaiting_pick" }],
 	});
 	expect(
-		triage({ ...orch, landingStopped: { reason: "manual", actor: "alice", at: AT, answered: false } }),
+		triage({ ...orch, landingStopped: { reason: "manual", actor: "alice", at: AT, head: OLD, rerun: true } }),
 	).toMatchObject({ action: "ask_human", blockers: [{ code: "manual_dequeue" }] });
 });

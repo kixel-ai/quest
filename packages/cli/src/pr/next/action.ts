@@ -27,13 +27,8 @@ export const JUDGE = {
 	untracked_feature:
 		"No base quest covers it: is it more than a clear bug, test, or docs fix, with no maintainer pick?",
 	plan_choices: "Was every kept quest and choice in it picked, as Merge picks requires?",
-	flagged_decisions:
-		'Does a Maintainer: (or Orchestrator:, when no Ask first gate tripped or under [repo] decisions = "orchestrator") entry in ## Decisions settle each item in ## Review?',
 	queue_only_checks: "Do the workflow triggers show that each unreported required check runs only on queue candidates?",
-	landing_stopped: "Did a push or rerun since the queue dropped it fix why? If not, run /quest-iterate.",
-	manual_dequeue: "Did the maintainer take it out of the queue? If so, it needs their new pick.",
 	wait_cleared: "Has the whole condition cleared? Evidence shows only that a reference went stale.",
-	stale_hold: "Is the hold stale (ask before taking it over), or your own delegate's finished draft?",
 	implemented_elsewhere: "Does an open PR that changes this quest's file already implement it?",
 } as const;
 export type JudgeGate = keyof typeof JUDGE;
@@ -88,8 +83,22 @@ const routed = {
 /** What `quest next --json` prints of each action. */
 export const nextAction = s.union(
 	s.object({
-		action: s.enum(["merge_candidate", "dispatch_review", "wait"]),
+		action: s.enum(["merge_candidate", "dispatch_review"]),
 		...common,
+	}),
+	s.object({
+		action: s.literal("wait"),
+		...common,
+		/** The active hold that made this a held wait, including the starter draft hold. */
+		hold: s.optional(
+			s.object({
+				label: s.nullable(s.string()),
+				owner: s.nullable(s.string()),
+				session: s.nullable(s.string()),
+				takenAt: s.nullable(s.string()),
+				starterHold: s.boolean,
+			}),
+		),
 	}),
 	// Its size is the work left on the PR, not its quest's.
 	s.object({ action: s.literal("dispatch_iterate"), ...common, ...routed }),

@@ -40,7 +40,7 @@ test("a draft blocked for over a week is parked, unless it waits on a decision o
 	expect(decide({ ...waits(ACTION), from: "me/r" }, { now })).toBe("ask_human: maintainer_wait");
 	expect(decide({ ...waits(ACTION), branch: "feat/x" }, { now })).toBe("ask_human: maintainer_wait");
 	expect(decide({ ...waits(ACTION), parkable: false }, { now })).toBe("ask_human: maintainer_wait");
-	expect(decide({ ...waits(ACTION), holds: [hold], idleReason: "held" }, { now })).toBe("wait: held [stale_hold]");
+	expect(decide({ ...waits(ACTION), holds: [hold], idleReason: "held" }, { now })).toBe("wait: held");
 
 	const parking = pull({ branch: "quest-park/m0-a-1", body: `Supersedes: #1 (head ${HEAD})`, routine: "park" }, 2);
 	const actions = plan(facts({ now, pulls: [pull(waits(ACTION)), parking] }));

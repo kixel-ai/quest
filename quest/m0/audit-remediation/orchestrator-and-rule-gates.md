@@ -4,7 +4,7 @@
 
 Keep `BREAKING`, `plan_override`, `pivot`, and destructive migrations auto-landable under `[repo] decisions = "orchestrator"` (and inject pre-production breaking-changes-welcome context when set), while closing the fail-closed contributor check and `trust_boundary` gap in `quest review accept --orchestrator`, syncing `packages/cli/assets/AGENTS.md:77`, and enforcing `agent_rules` inside `quest-land` so stale host CLIs cannot land unapproved rule edits (`#2803`, `#2740`, `#2788`).
 
-Non-goals: emitting `acceptedBy: "orchestrator"` from `record.ts` (already tracked in [`emit-orchestrator-accepted-by.md`](/quest/m1/emit-orchestrator-accepted-by.md)), renaming `[repo] decisions`, or duplicating deterministic `quest next` triage work in [`deterministic-next-gates.md`](/quest/m1/orchestrator/deterministic-next-gates.md).
+Non-goals: emitting `acceptedBy: "orchestrator"` from `record.ts` (already tracked in [`emit-orchestrator-accepted-by.md`](/quest/m1/emit-orchestrator-accepted-by.md)), renaming `[repo] decisions`, or duplicating deterministic `quest next` triage work in `deterministic-next-gates.md`.
 
 ## Plan
 
@@ -28,4 +28,3 @@ Implementation:
 ## Related
 
 - [Emit acceptedBy = "orchestrator" on accepted review uploads](/quest/m1/emit-orchestrator-accepted-by.md) - telemetry emission once server deploys
-- [Honor review askFirst and close remaining mechanical judge gates in quest next](/quest/m1/orchestrator/deterministic-next-gates.md) - touches `packages/core/src/pr-policy.ts`

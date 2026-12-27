@@ -24,7 +24,7 @@ import {
 	string,
 } from "./client";
 import { history, recursiveTree } from "./history";
-import { abandoned, HOLD_FIELDS, heldPull, readHoldEvents } from "./hold";
+import { HOLD_FIELDS, type HoldState, heldPull, holdStates, readHoldEvents } from "./hold";
 import { IDLE_WORK, idleSince } from "./idle";
 import { LAND_CHECK } from "./land";
 import { login } from "./online-review";
@@ -130,12 +130,12 @@ function changed(changes: [string, FileChange][]): Pick<PullFiles, "files" | "ch
 	return { files: changes.map(([path]) => path), changes: Object.fromEntries(changes) };
 }
 
-/** The triage state of one `OPEN` node, whose hold is {@link abandoned} or not. */
+/** The triage state of one `OPEN` node. */
 async function triage(
 	github: GitHubReader,
 	repository: Repository,
 	node: ObjectValue,
-	ended: boolean,
+	{ abandoned, holder }: HoldState,
 ): Promise<PullTriage> {
 	const headSha = string(node.headRefOid);
 	const hold =
@@ -170,7 +170,7 @@ async function triage(
 		idleReason: idleReason({
 			holds: hold === null ? [] : [{ label: hold }],
 			starterHold: draft && !back ? {} : null,
-			abandoned: ended,
+			abandoned,
 			mergeQueue: node.mergeQueueEntry == null ? null : object(node.mergeQueueEntry),
 			// This read does not say which head it was enabled on.
 			autoMerge: autoMerge ? { head: null } : null,
@@ -185,6 +185,7 @@ async function triage(
 		afkUnsure: afkUnsure(body),
 		hold,
 		holdTakenAt: hold !== null && added !== undefined ? string(added.createdAt) : null,
+		...(holder && { holder }),
 		autoMerge,
 		inMergeQueue,
 		reviewStatus:
@@ -267,12 +268,12 @@ async function pullFiles(
 	repository: Repository,
 	node: ObjectValue,
 	number: number,
-	ended: boolean,
+	holding: HoldState,
 	ends: HoldEnds | undefined,
 ): Promise<PullFiles> {
 	for (let attempt = 0; ; attempt++) {
 		const files = object(node.files);
-		const state = await triage(github, repository, node, ended);
+		const state = await triage(github, repository, node, holding);
 		const pull = { number, url: string(node.url), ...state };
 		const capped = Number(node.changedFiles) >= REST_LIMIT;
 		if (!capped && object(files.pageInfo).hasNextPage !== true)
@@ -290,9 +291,9 @@ async function pullFiles(
 		const live = await github.graphql(SNAPSHOT, { owner: repository.owner, repo: repository.repo, number });
 		node = object(object(live.repository).pullRequest);
 		await readHoldEvents(github, { ...repository, number }, node);
-		[ended] = (await abandoned([heldPull(node)], ends)) as [boolean];
 		if (node.headRefOid === state.headSha && node.baseRefOid === baseSha) return { ...pull, ...changed(found) };
 		if (attempt > 0) throw new ChangedWhileReading("changed while listing files");
+		holding = (await holdStates([heldPull(node)], ends))[0]!;
 	}
 }
 
@@ -413,12 +414,12 @@ async function filesOf(github: GitHubReader, repository: Repository, nodes: Obje
 	for (const node of nodes) {
 		await readHoldEvents(github, { ...repository, number: Number(node.number) }, node);
 	}
-	const ended = await abandoned(nodes.map(heldPull), ends);
+	const holding = await holdStates(nodes.map(heldPull), ends);
 	const pulls: PullFiles[] = [];
 	for (const [index, node] of nodes.entries()) {
 		const number = Number(node.number);
 		try {
-			pulls.push(await pullFiles(github, repository, node, number, ended[index]!, ends));
+			pulls.push(await pullFiles(github, repository, node, number, holding[index]!, ends));
 		} catch (cause) {
 			throw new Error(`PR #${number} ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
 		}

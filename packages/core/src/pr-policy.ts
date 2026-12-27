@@ -2,7 +2,7 @@
 // reason, `quest pr land`'s preflight, `quest pr ready`'s unpicked landing, and `quest-land`'s queue all read the same gates
 // here, each in its own mode. Everything is a pure function of facts its caller read.
 
-import type { AskFirst } from "@kixel-ai/quest-protocol/constants";
+import { ASK_FIRST_GATES, type AskFirst } from "@kixel-ai/quest-protocol/constants";
 import { refused as causedByRefused } from "./caused";
 import type { FileChange, SecurityPass, Status } from "./forge";
 import { AWAITING_PICK_LABEL } from "./hold";
@@ -10,9 +10,9 @@ import { IDLE_REASONS, type IdleReason, reviewerOutage } from "./idle";
 import { changesCodeowners, instructionHits, instructionReason, protectedHits, protectedReason } from "./paths";
 import {
 	type Decider,
+	decisionCitations,
 	decisions,
 	handedBack,
-	namesReviewPlace,
 	reviewPlaces,
 	sectionText,
 	settlesReview,
@@ -43,6 +43,7 @@ export const TRIAGE_BLOCKERS = [
 	"abandoned_hold",
 	"afk_unsure",
 	"agent_rules",
+	"ask_first",
 	"auto_merge_off",
 	"auto_merge_unverified",
 	"awaiting_pick",
@@ -87,7 +88,6 @@ type PrBlockerCode =
 	| TriageCode
 	| "ambiguous_method"
 	| "armed"
-	| "ask_first"
 	| "breaking"
 	| "destructive_migration"
 	| "not_open"
@@ -103,16 +103,7 @@ export interface PrBlocker<Code extends PrBlockerCode = PrBlockerCode> {
 }
 
 /** A gate no program can decide, which the coordinator settles before acting. */
-export type PrJudgeGate =
-	| AskFirst
-	| "untracked_feature"
-	| "plan_choices"
-	| "flagged_decisions"
-	| "queue_only_checks"
-	| "landing_stopped"
-	| "manual_dequeue"
-	| "wait_cleared"
-	| "stale_hold";
+export type PrJudgeGate = AskFirst | "untracked_feature" | "plan_choices" | "queue_only_checks" | "wait_cleared";
 
 /** One file of a PR's diff. */
 export interface ChangedFile {
@@ -249,7 +240,7 @@ interface PrVerdict<Action, Code extends PrBlockerCode = PrBlockerCode> {
 	action: Action;
 	/** What it waits on, from the same facts. */
 	idleReason: IdleReason;
-	/** Why, most pressing first; a landing has none, and a `merge_candidate` only stops its coordinator must judge. */
+	/** Why, most pressing first; a landing or a `merge_candidate` has none. */
 	blockers: PrBlocker<Code>[];
 	/** The gates left to the coordinator, only in `triage`. */
 	judge: PrJudgeGate[];
@@ -270,24 +261,14 @@ const DOCUMENT = /^(?:docs\/.+|README)\.md$/;
 const RELEASE_BRANCH = /^release-plz-/;
 /** Landing stops a person made, which end the merge pick. */
 const MANUAL = ["manual", "manually_disabled"];
-/** Landing stops whose cause the PR's own state shows, so one it no longer shows is over. */
-const SHOWN = [
+/** Live gates in triage verify these repairs directly, even without a push or check run. */
+const LIVE_STOPS = [
 	"afk_unsure",
 	"caused_by",
 	"changes_requested",
+	"head_moved",
 	"merge_conflict",
-	"security_pass",
 	"unanswered_signal",
-	"unresolved_conversations",
-	"unreviewed",
-];
-/** Landing stops an iterate repairs. */
-const REPAIRS = [
-	"merge_conflict",
-	"failed_checks",
-	"checks_timed_out",
-	"unanswered_signal",
-	"changes_requested",
 	"unresolved_conversations",
 ];
 /** A title that marks a breaking change, as `feat!:` or `feat(api)!:` does. */
@@ -309,22 +290,20 @@ export const orchestratorSettlesReview = (
 /**
  * Whether `body`'s `## Decisions` holds an entry that leaves a `quest-plan/*` or `quest-import/*` choice unpicked:
  * always `agent`, `afk`, or `afk-unsure`; on a maintainer-decides repo, also any `orchestrator` entry that does not
- * name a `path:line` cited in `## Review` under {@link orchestratorSettlesReview}.
+ * name a location cited in `## Review` under {@link orchestratorSettlesReview}.
  */
 function hasUnpickedDecision(
 	body: string,
 	{ orchestrator, reviewOrch }: { orchestrator: boolean; reviewOrch: boolean },
 ): boolean {
-	const places = !orchestrator && reviewOrch ? reviewPlaces(body) : [];
-	return decisions(body).some(({ by, text }) => {
-		if (by === null) return false;
+	const flagged = !orchestrator && reviewOrch ? reviewPlaces(body) : [];
+	return decisionCitations(body).some(({ by, places }) => {
 		if (by === "agent" || by === "afk" || by === "afk-unsure") return true;
-		if (by === "orchestrator" && !orchestrator) return !places.some((place) => namesReviewPlace(text, place));
-		return false;
+		return by === "orchestrator" && !orchestrator && !flagged.some((place) => places.has(place));
 	});
 }
 
-/** Who may settle flagged review decisions and plan choices. */
+/** Who may record a settling decision for an auto pick. */
 const settlers = (orchestrator = false): readonly Decider[] =>
 	orchestrator ? ["maintainer", "orchestrator"] : ["maintainer"];
 
@@ -334,14 +313,17 @@ const decided = (body: string, deciders: readonly Decider[]): boolean =>
 
 /**
  * Whether `body`'s `## Review` lists a decision a review flagged. A pass from another clone does not know what the PR's
- * earlier rounds flagged, so this counts beside its status.
+ * earlier rounds flagged, so this counts beside its status. A mechanical repair from quest-land is no decision in any
+ * mode that checks this section.
  */
-const listsReview = (body: string): boolean => (sectionText(body, "Review") ?? "").trim() !== "";
+const listsReview = (body: string): boolean =>
+	(sectionText(body, "Review") ?? "")
+		.split("\n")
+		.some((line) => line.trim() !== "" && !/^mechanical fix by .+: `.*` \(head [a-f0-9]{40}\)$/.test(line.trim()));
 
 /**
  * Whether `body` lists what a review flagged and records a settling decision, without which nothing lands unattended.
- * {@link settlesReview} asks more, that an entry name each item's place, and so always implies this: a body that passes
- * only this one is a candidate whose coordinator must still judge `flagged_decisions`.
+ * Triage additionally checks each citation with {@link settlesReview}.
  */
 const settled = (body: string, orchestrator = false): boolean =>
 	listsReview(body) && decided(body, settlers(orchestrator));
@@ -351,6 +333,10 @@ const blocker = <Code extends PrBlockerCode>(code: Code, detail: string | null =
 	detail,
 });
 const named = (checks: readonly { name: string }[]): string => checks.map(({ name }) => name).join(", ");
+/** On an orchestrator-decides base only a wider trust boundary requires a human pick. */
+const humanGates = (gates: AskFirst[], orchestrator: boolean) =>
+	orchestrator ? gates.filter((gate) => gate === "trust_boundary") : gates;
+const askFirst = (gates: AskFirst[]) => blocker("ask_first", `its review tripped Ask first gates: ${gates.join(", ")}`);
 const held = ({ holds, starterHold }: Pick<IdleFacts, "holds" | "starterHold">) =>
 	holds.length > 0 || starterHold !== null;
 /** The failed checks that say something about the head, unlike the queue's report. */
@@ -372,6 +358,16 @@ const queued = (facts: Pick<IdleFacts, "mergeQueue" | "autoMerge" | "head" | "me
 /** Whether a local review counts for the head. */
 export const reviewCounts = ({ reviewRecord }: Pick<Status, "reviewRecord">): boolean =>
 	reviewRecord?.localReview === true && (reviewRecord.state === "current" || reviewRecord.state === "diff-identical");
+
+/** A review stop needs a new pass unless GitHub proves the head changed. */
+export function needsFreshReview({ head, landingStopped: stop }: Pick<Status, "head" | "landingStopped">): boolean {
+	return (
+		stop !== null &&
+		(stop.reason === "unreviewed" || stop.reason === "security_pass") &&
+		(stop.head === null || stop.head === head) &&
+		!stop.rerun
+	);
+}
 
 /** The first of {@link IDLE_REASONS} that applies. A wait recording a reviewer outage counts only as `outage`. */
 export function idleReason(facts: IdleFacts): IdleReason {
@@ -520,13 +516,13 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 	const destroys = migrations.find(({ added }) => added !== null && DESTRUCTIVE.test(added));
 	const orchestrator = facts.orchestratorDecisions === true;
 	const reviewOrch = orchestratorSettlesReview(orchestrator, record?.askFirst);
-	const flagged = (facts.decisions !== "clear" && !parks) || listsReview(body);
+	const flagged = !parks && (facts.decisions !== "clear" || listsReview(body));
 	const unattested = (): PrBlocker | false => {
 		if (record?.state !== "current" || !record.localReview)
 			return blocker("missing_review", "no passing quest review is on its exact head");
 		if (record.askFirst === null) return blocker("ask_first", "its review attests nothing about the Ask first gates");
-		const tripped = orchestrator ? record.askFirst.filter((gate) => gate === "trust_boundary") : record.askFirst;
-		return tripped.length > 0 && blocker("ask_first", `its review tripped Ask first gates: ${tripped.join(", ")}`);
+		const tripped = humanGates(record.askFirst, orchestrator);
+		return tripped.length > 0 && askFirst(tripped);
 	};
 	const gates: (PrBlocker | false)[] = [
 		facts.optOut !== null && blocker("auto_merge_off", facts.optOut),
@@ -560,9 +556,9 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 		landingStopped !== null &&
 			MANUAL.includes(landingStopped.reason) &&
 			blocker("manual_dequeue", `${landingStopped.actor} took it out of the queue`),
+		needsFreshReview(facts) && blocker("landing_stopped", "a fresh review is required after landing stopped"),
 		!parks && unattested(),
-		!parks &&
-			(facts.decisions !== "clear" || listsReview(body)) &&
+		flagged &&
 			!(reviewOrch && settlesReview(body, { orchestrator: true })) &&
 			blocker("decisions_pending", "its reviews flagged decisions"),
 		facts.locked === true && blocker("review_lock", "an online reviewer's checkpoint locks it"),
@@ -615,7 +611,7 @@ function triage(facts: TriageFacts): Triage {
 		const since = hold
 			? `${hold.label}, ${hold.age ?? "unknown age"}`
 			: `draft, last active ${facts.starterHold!.age ?? "unknown age"}`;
-		return { action: "wait", blockers: [blocker("held", since)], judge: ["stale_hold"] };
+		return { action: "wait", blockers: [blocker("held", since)] };
 	}
 
 	const broken = failing(facts.checks).filter(({ name }) => name !== REVIEW_CONTEXT);
@@ -649,6 +645,8 @@ function triage(facts: TriageFacts): Triage {
 	});
 	const decide = (...blockers: PrBlocker<TriageCode>[]): Triage => ({ action: "decide", blockers });
 	const ask = (...blockers: PrBlocker<TriageCode>[]): Triage => ({ action: "ask_human", blockers });
+	const detail = stopped === null ? null : `${stopped.reason} by ${stopped.actor} at ${stopped.at}`;
+	const freshReview = needsFreshReview(facts) ? review(blocker("landing_stopped", detail)) : null;
 
 	if (!viewer.push && !own) return { action: "wait", blockers: [blocker("no_write_access")] };
 	if (!writer && !own && !facts.securityPassExempt) {
@@ -657,6 +655,7 @@ function triage(facts: TriageFacts): Triage {
 		if (facts.securityPass === "failed") return ask(blocker("security_pass_failed"), ...faults);
 		if (facts.securityPass !== "clear") return review(blocker("security_pass", facts.securityPass ?? "missing"));
 		if (unread !== null && !findings) return { action: "wait", blockers: [blocker("review_unverified", unread)] };
+		if (freshReview && !findings) return freshReview;
 		if (!counted && !findings) return review(blocker("missing_review"));
 		return { ...ask(blocker("contributor_pick"), ...faults), judge: untracked };
 	}
@@ -735,36 +734,35 @@ function triage(facts: TriageFacts): Triage {
 		return review(blocker("stale_review", record.head));
 
 	if (unsure !== null) return ask(unsure);
+	// Only a pass covering this diff can answer Ask first. Older reviews attest nothing.
+	const attested = counted ? record?.askFirst : null;
 	const listed = writer && listsReview(body);
-	const flagged = (facts.decisions !== "clear" && !parks) || listed;
-	const reviewOrch = orchestrator || (writer && orchestratorSettlesReview(false, record?.askFirst));
-	if (
-		planning &&
-		((flagged && !decided(body, settlers(reviewOrch))) ||
-			hasUnpickedDecision(body, { orchestrator, reviewOrch: flagged && reviewOrch }))
-	)
+	const reviewOrch = orchestratorSettlesReview(orchestrator, attested);
+	if (listed || (!parks && facts.decisions !== "clear")) {
+		if (!writer) return ask(blocker("decisions_pending"));
+		if (!listed) return review(blocker("decisions_pending", "## Review names none"));
+		if (!settlesReview(body, { orchestrator: reviewOrch }))
+			return orchestrator ? decide(blocker("decisions_pending")) : ask(blocker("decisions_pending"));
+	}
+	if (planning && hasUnpickedDecision(body, { orchestrator, reviewOrch: listed && reviewOrch }))
 		return orchestrator ? decide(blocker("unsettled_choices")) : ask(blocker("unsettled_choices"));
-	if (flagged && !(writer && settled(body, reviewOrch)))
-		return writer && !listed
-			? review(blocker("decisions_pending", "## Review names none"))
-			: writer && orchestrator
-				? decide(blocker("decisions_pending"))
-				: ask(blocker("decisions_pending"));
 	const caused = LAND_GATES.caused_by(facts);
 	if (caused !== null) return iterate(caused);
 	if (RELEASE_BRANCH.test(facts.branch)) return ask(blocker("release"));
 
+	// A manual exit ends the pick. Resolve independent waits, repairs and reviews before asking for a new one.
 	const manual = stopped !== null && MANUAL.includes(stopped.reason);
-	const detail = stopped === null ? null : `${stopped.reason} by ${stopped.actor} at ${stopped.at}`;
-	// Any activity since a stop, even a comment, may answer it, so a later candidate still asks.
-	if (stopped !== null && !stopped.answered) {
-		if (manual) return ask(blocker("manual_dequeue", detail));
-		if (REPAIRS.includes(stopped.reason)) return iterate(blocker("landing_stopped", detail));
-		if (stopped.reason === "unreviewed" || stopped.reason === "security_pass")
-			return review(blocker("landing_stopped", detail));
-		// The body check above already cleared these two.
-		if (stopped.reason !== "caused_by" && stopped.reason !== "afk_unsure")
-			return ask(blocker("landing_stopped", detail));
+	if (freshReview) return freshReview;
+	if (
+		stopped &&
+		!LIVE_STOPS.includes(stopped.reason) &&
+		!manual &&
+		(stopped.head === null || stopped.head === facts.head) &&
+		!stopped.rerun
+	) {
+		const stop = blocker("landing_stopped", detail);
+		if (stopped.reason === "failed_checks" || stopped.reason === "checks_timed_out") return iterate(stop);
+		return ask(stop);
 	}
 	if (facts.mergeable !== "mergeable")
 		return { action: "wait", blockers: [blocker("mergeability_unknown", "run quest next again")] };
@@ -774,27 +772,22 @@ function triage(facts: TriageFacts): Triage {
 	// Only a person's pick lands these, and whoever picks still settles every gate a candidate leaves to judge.
 	const awaiting = LAND_GATES.awaiting_pick(facts);
 	const rules = facts.agentRules ?? instructionReason(facts.files);
+	const tripped = humanGates(attested ?? [], orchestrator);
 	const picks = [
+		...(manual ? [blocker("manual_dequeue", detail)] : []),
+		...(tripped.length ? [askFirst(tripped)] : []),
 		...(facts.optOut === null ? [] : [blocker("auto_merge_off", facts.optOut)]),
 		...(awaiting === null ? [] : [awaiting]),
 		...(rules === null ? [] : [blocker("agent_rules", rules)]),
 	];
-	const unanswered =
-		stopped === null || SHOWN.includes(stopped.reason)
-			? []
-			: ([manual ? "manual_dequeue" : "landing_stopped"] as const);
 	return {
 		action: picks.length > 0 ? "ask_human" : "merge_candidate",
-		blockers: [...picks, ...unanswered.map((code) => blocker(code, detail))],
+		blockers: picks,
 		judge: [
-			...(orchestrator
-				? (["trust_boundary"] as const)
-				: (["plan_override", "pivot", "trust_boundary", "irreversible"] as const)),
+			...(attested == null ? humanGates(ASK_FIRST_GATES, orchestrator) : []),
 			...untracked,
 			...(planning && routine !== "plan" && !orchestrator ? (["plan_choices"] as const) : []),
-			...(flagged && !settlesReview(body, { orchestrator: reviewOrch }) ? (["flagged_decisions"] as const) : []),
 			...(expected.some(({ runs }) => runs === "unknown") ? (["queue_only_checks"] as const) : []),
-			...unanswered,
 		],
 	};
 }

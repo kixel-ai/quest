@@ -11,7 +11,7 @@ import type {
 	Thread,
 } from "@kixel-ai/quest-core/forge";
 import { afkUnsure, handBackWaits } from "@kixel-ai/quest-core/pr-body";
-import { idleReason } from "@kixel-ai/quest-core/pr-policy";
+import { idleReason, QUEUE_CHECK, REVIEW_CONTEXT } from "@kixel-ai/quest-core/pr-policy";
 import { headBefore, reportedHead } from "./activity";
 import { eachPull } from "./batch";
 import {
@@ -40,8 +40,8 @@ import {
 	string,
 	unanswered,
 } from "./client";
-import { abandoned, ago, readHoldFromNode } from "./hold";
-import { IDLE_COMMIT, IDLE_WORK, idleSince, workedSince } from "./idle";
+import { ago, type HoldState, holdStates, readHoldFromNode } from "./hold";
+import { IDLE_COMMIT, IDLE_WORK, idleSince } from "./idle";
 import { EJECTED, LAND_CHECK } from "./land";
 import { isBot, login } from "./online-review";
 import {
@@ -168,8 +168,8 @@ interface Known {
 	reviews?: ReviewStatus[];
 	/** The PR's signals and the head they were read on, read again when the head has moved since. */
 	signals?: { head: string; signals: Signal[] };
-	/** Whether the PR's hold is {@link abandoned}. */
-	abandoned?: boolean;
+	/** The session behind the hold, when read in a batch. */
+	holding?: HoldState;
 }
 
 /** Read the paged PR state and its hold ownership, reusing what `known` holds. */
@@ -312,12 +312,30 @@ export async function pullRequestStatus(
 		status.checkpoints = status.checkpoints.filter((due) => required.has(poster(due)) || named.has(poster(due)));
 	}
 	if (status.state === "open") {
-		const [ended] =
-			known.abandoned === undefined ? await abandoned([ownership.held], deps.holdEnds) : [known.abandoned];
+		const { abandoned, holder } = known.holding ?? (await holdStates([ownership.held], deps.holdEnds))[0]!;
+		if (holder) status.holder = holder;
 		const stopped = status.landingStopped;
 		if (stopped !== null) {
 			const at = Date.parse(stopped.at);
-			stopped.answered = workedSince(first!, at) || (await pushedSince(github, first!, at, deps.warn));
+			stopped.head = await stoppedHead(github, first!, at, deps.warn);
+			if (stopped.reason === "unreviewed" || stopped.reason === "security_pass") {
+				// Both stops require a fresh verified review. Check whether the author still needs a security pass
+				// using their current access, just as landing does.
+				const fresh =
+					counted?.state === "current" && counted.passed && Date.parse(string(counted.status.createdAt)) > at;
+				const cleared =
+					status.author?.access === "write" || status.securityPassExempt || status.securityPass === "clear";
+				stopped.rerun = fresh && (stopped.reason === "unreviewed" || cleared);
+			} else {
+				stopped.rerun = current.some((context) => {
+					const { check, outcome } = classifyCheck(context);
+					if (outcome !== "passed" || check.result !== "success") return false;
+					if (!requiredContext(reported(context), needs, check.required)) return false;
+					if ([QUEUE_CHECK, LAND_CHECK, REVIEW_CONTEXT].includes(check.name)) return false;
+					const time = context.__typename === "CheckRun" ? context.completedAt : context.createdAt;
+					return typeof time === "string" && Date.parse(time) > at;
+				});
+			}
 		}
 		status.idleSince = idleSince(first!);
 		status.idleAge = ago(deps.now(), Date.parse(status.idleSince));
@@ -326,7 +344,7 @@ export async function pullRequestStatus(
 			...status,
 			holds: ownership.holds,
 			starterHold: ownership.starter,
-			abandoned: ended!,
+			abandoned,
 			waits: handBackWaits(typeof first!.body === "string" ? first!.body : ""),
 		});
 	}
@@ -355,7 +373,7 @@ export async function pullRequestStatuses(pulls: PullRequest[], deps: GitHubRead
 	const ownership: HoldReport[] = await boundedMap(pulls, 8, (pull, index) =>
 		readHoldFromNode(github, pull, states[index]!),
 	);
-	const ended = await abandoned(
+	const holding = await holdStates(
 		ownership.map(({ held }, index) => (states[index]!.state === "OPEN" ? held : null)),
 		deps.holdEnds,
 	);
@@ -378,7 +396,7 @@ export async function pullRequestStatuses(pulls: PullRequest[], deps: GitHubRead
 			hold: ownership[index]!,
 			access,
 			required,
-			abandoned: ended[index]!,
+			holding: holding[index]!,
 			reviews: reviews[index]!,
 			signals: signals.get(`${pull.owner}/${pull.repo}`.toLowerCase())!.get(pull.number)!,
 		};
@@ -614,21 +632,20 @@ function ejection(node: ObjectValue): string | null {
 	return node.__typename === "IssueComment" ? (EJECTED.exec(String(node.body ?? ""))?.[1] ?? null) : null;
 }
 
-/** Whether `pull`'s head changed after `time`, as GitHub dates pushes; false while it cannot tell. */
-async function pushedSince(
+/** The head when landing stopped, by GitHub's push timestamps, never commit or comment dates. */
+async function stoppedHead(
 	github: GitHubReader,
 	pull: ObjectValue,
 	time: number,
 	warn: (message: string) => void,
-): Promise<boolean> {
+): Promise<string | null> {
 	const what = "the head its landing stopped at";
 	try {
-		const before = await headBefore(github, pull, time, what, warn);
-		return before !== null && before !== pull.headRefOid;
+		return await headBefore(github, pull, time, what, warn);
 	} catch (error) {
 		if (!unanswered(error)) throw error;
 		warn(`cannot read the push activity, so ${what} is unknown: ${(error as Error).message}`);
-		return false;
+		return null;
 	}
 }
 
@@ -682,7 +699,8 @@ async function landingStoppedOf(
 		reason: lower(latest.reason),
 		actor: actor(latest.node.actor ?? latest.node.author),
 		at: string(latest.node.createdAt),
-		answered: false,
+		head: null,
+		rerun: false,
 	};
 }
 /**

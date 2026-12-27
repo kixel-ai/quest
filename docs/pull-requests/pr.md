@@ -68,7 +68,11 @@ PR's triage state beside its files, so one call triages every open PR:
 `mergeable` (`mergeable`, `conflicting`, or `unknown`), `handedBack`
 (its body has `## Waiting`), `afkUnsure` (how many unsettled `AFK (unsure):`
 items its body's `## Decisions` holds, which `quest pr land` refuses), `hold` (`quest:active` or null), `holdTakenAt`
-(when that label was last added, null if unread), `autoMerge`, `inMergeQueue`,
+(when that label was last added, null if unread), and optional `holder` for a
+label or starter hold. Its `owner` is the GitHub login when known and `session`
+is the recorded session when the account matches. Each can be null. The object
+is absent without a known acquisition or when the holder is proven gone.
+The list also includes `autoMerge`, `inMergeQueue`,
 `reviewStatus` (the head's raw `quest review` commit status, `{state,
 description}` or null, advisory only: `quest pr status` decides whether a review
 counts), `files`, and `changes` (what the PR does to each path: `added`, `modified`,

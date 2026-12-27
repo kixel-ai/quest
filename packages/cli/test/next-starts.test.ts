@@ -160,7 +160,7 @@ test("an iterate is sized by the work left on its PR, never above L", () => {
 			"L",
 			"L",
 		],
-		["a landing stopped by a conflict", stopped("merge_conflict"), "L", "XS"],
+		["a landing stopped by a conflict", { ...stopped("merge_conflict"), mergeable: "conflicting" }, "L", "XS"],
 		["a landing stopped by a check", stopped("failed_checks"), "L", "S"],
 	];
 	expect(sizes.map(([name, given, quest]) => [name, iterate(given, quest).size])).toEqual(

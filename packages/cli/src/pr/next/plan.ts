@@ -67,6 +67,20 @@ export function plan(facts: NextFacts): NextAction[] {
 			waits: [...waits],
 			...(state.shown && { status: state.shown }),
 		};
+		if (action === "wait" && reasons[0]?.code === "held") {
+			// Use the snapshot that decided the wait. A draft's last activity is no acquisition time.
+			const label = status ? (status.holds[0]?.label ?? null) : (sweep.hold ?? null);
+			const holder = (status ?? sweep).holder;
+			const author = status ? status.author?.login : sweep.author;
+			const hold = {
+				label,
+				owner: holder?.owner ?? (label === null ? (author ?? null) : null),
+				session: holder?.session ?? null,
+				takenAt: status ? (status.holds[0]?.takenAt ?? null) : (sweep.holdTakenAt ?? null),
+				starterHold: label === null,
+			};
+			return [{ ...item, action, hold }];
+		}
 		if (action === "dispatch_iterate") {
 			const doc = byPath.get(named);
 			// `classify` sends only a PR whose status was read to an iterate.

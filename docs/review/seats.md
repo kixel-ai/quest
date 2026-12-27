@@ -83,7 +83,8 @@ findings of the one it replaces.
 
 `--if-needed` first asks whether a round is due, and otherwise prints why not and `next done`.
 None is when a review with nothing open counts on the pushed head, and nothing it flagged awaits a `Maintainer:`
-entry in `## Decisions` naming each `## Review` item's `path:line` (a contributor's PR must have nothing flagged), or when such a
+entry in `## Decisions` naming each `## Review` item's `path:line` or a code span or link around the path for a whole-file decision
+(a contributor's PR must have nothing flagged), or when such a
 writer's PR has since gained only edits proven inert: documentation (`docs/`, a README, a
 changelog, none of them under a fixture or template directory), or whole-line prose comments and blank lines in a script whose compiled output is
 unchanged. Anything else runs the round, such as a comment a tool reads (`@ts-ignore`,

@@ -13,7 +13,8 @@ Plan, a pick between competing designs, or a policy or default shift that no
 base quest Plan or writer comment settles; with push access, quest reads the PR's comments,
 review bodies, and inline review comments by accounts with write access before
 any reviewer runs and gives them to every prompt) as `- <seats> path:line title` over
-its body, the seats that flagged it comma-separated (`pick`, `second`).
+its body, the seats that flagged it comma-separated (`pick`, `second`). Locations are printed as code spans, so a
+whole-file path or a `path:line` stays unambiguous beside the decision title.
 Decisions take no number or answer and never fail the review; they stay listed
 on later runs in this checkout, `--new` included. Another clone does not know
 them, so keep them in a writer PR's `## Review`, which `quest next` holds until a
@@ -46,10 +47,12 @@ and the land gate accepts as a pass. On a writer's PR it then names the
 `trust_boundary`, and `irreversible`. Each reviewer reports them in `askFirst`,
 the report prints them as `ask-first`, and one tripped in any round stays with
 the branch's review state in that clone. The suffix is missing when a reviewer
-of the head judged none, which attests nothing. The gates hold only what lands
-with no pick, by [`quest pr ready`](../pull-requests.md#land-without-a-pick), and
-`quest pr status --json` gives them as `reviewRecord.askFirst`, null when
-unattested. An older `quest` or `quest-land` reads no review in a status that
+of the head judged none, which attests nothing. `quest pr status --json` gives
+them as `reviewRecord.askFirst`, null when unattested.
+[`quest pr ready`](../pull-requests.md#land-without-a-pick) leaves a tripped or
+unattested gate for a pick. [`quest next`](../pull-requests/next.md) asks the
+maintainer about tripped gates and leaves unattested gates to the coordinator.
+On an orchestrator-decides base, only `trust_boundary` requires a human pick. An older `quest` or `quest-land` reads no review in a status that
 names them.
 Open findings keep the unsuffixed failure
 format. Choices first flagged in a failed round mark the next pass. The land gate still
