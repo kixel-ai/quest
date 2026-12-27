@@ -10,6 +10,14 @@ Use [`quest query`](telemetry/query.md) for warehouse analytics and `token-max s
 - [Ingest endpoints](telemetry/ingest.md): what the server's `/ingest/*` routes take and answer
 - [Report an incident](telemetry/incidents.md): `quest records incident`
 
+## GitHub App webhooks
+
+The App must subscribe to `member`, `membership`, `team`, and `organization` in addition to repository, installation, and
+installation-repositories events. These access-control deliveries invalidate the server's cached writer grants. Until
+the subscriptions are enabled, a grant can remain usable for at most 15 minutes. Member and membership deliveries are
+scoped by the affected member ID, while team, organization, repository, and installation changes clear the affected
+repository or installation.
+
 ## Prices
 
 [The price catalog](telemetry/prices.md) Quest passes to `token-max`, and how to refresh it.

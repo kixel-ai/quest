@@ -240,6 +240,7 @@ export interface Health {
 					/** Deliveries lately given up as lost, which never degrade. */
 					expiredCount: number;
 			  };
+		treeSync: { ok: boolean; pending: number; stuck: number; oldest: string | null } | { ok: false; error: string };
 		cacheHitRate: { ok: boolean; remote: CacheRate; host: CacheRate } | { ok: false; error: string };
 		/**
 		 * Reviewer sessions the last day's review rounds name but no host sent, though one flush posts both. Degrades
@@ -1049,6 +1050,24 @@ async function alertEscalations(readonly: Connection, at: number, signal: AbortS
 	};
 }
 
+/** Count even jobs backing off or blocked by another push. Only time since admission counts against the queue. */
+async function treeSyncs(db: Connection, at: number, stallMinutes: number, signal: AbortSignal) {
+	const [row] = await select<{ pending: string; stuck: string; oldest: string | null }>(
+		db,
+		`SELECT count() AS pending, countIf(queued_at < fromUnixTimestamp64Milli({cutoff:Int64})) AS stuck,
+			toUnixTimestamp64Milli(minOrNull(queued_at)) AS oldest FROM pending_tree_syncs FINAL`,
+		{ param_cutoff: String(at - stallMinutes * 60_000) },
+		signal,
+	);
+	const stuck = Number(row?.stuck ?? 0);
+	return {
+		ok: stuck === 0,
+		pending: Number(row?.pending ?? 0),
+		stuck,
+		oldest: row?.oldest == null ? null : new Date(Number(row.oldest)).toISOString(),
+	};
+}
+
 function webhookRedelivery(state: RedeliveryState): Health["checks"]["webhookRedelivery"] {
 	switch (state.status) {
 		case "unconfigured":
@@ -1090,33 +1109,47 @@ async function evaluate(
 	const failed = (error: unknown) => ({ ok: false as const, error: message(error) });
 	const unread = (error: unknown) => ({ ok: true as const, error: message(error) });
 	const policy = streamPolicy(config, at);
-	const [clickhouse, beats, caches, reviewed, backlog, streaks, spend, escapes, reports, runaway, unpriced, escalated] =
-		await Promise.all([
-			select(readonly, "SELECT 1", {}, signal).then(
-				() => ({ ok: true as const }),
-				(error: unknown) => {
-					// Nothing slower will answer either, so report the outage now.
-					unanswered.abort(error);
-					return failed(error);
-				},
-			),
-			heartbeats(readonly, config, threshold, at, signal).catch((error: unknown) => ({
-				...failed(error),
-				ok: config.expectedHosts.length === 0,
-			})),
-			cacheHitRate(readonly, signal).catch(failed),
-			reviewSessions(readonly, threshold, at, signal).catch(failed),
-			policy.disabled.includes("queue_snapshots")
-				? { ok: true as const, status: "disabled" as const }
-				: queue(readonly, config.queueStallMinutes, at, signal).catch(failed),
-			workflowRedStreaks(readonly, at, informational).catch(unread),
-			spendAnomaly(readonly, at, informational).catch(unread),
-			escapeRate(readonly, at, informational).catch(unread),
-			streams(readonly, policy, informational).then((list) => ({ ok: true as const, streams: list }), unread),
-			readRunaways(informational),
-			unpricedModels(readonly, at, informational).catch(unread),
-			alertEscalations(readonly, at, informational).catch(unread),
-		]);
+	const [
+		clickhouse,
+		beats,
+		caches,
+		reviewed,
+		backlog,
+		streaks,
+		spend,
+		escapes,
+		reports,
+		runaway,
+		unpriced,
+		escalated,
+		treeSync,
+	] = await Promise.all([
+		select(readonly, "SELECT 1", {}, signal).then(
+			() => ({ ok: true as const }),
+			(error: unknown) => {
+				// Nothing slower will answer either, so report the outage now.
+				unanswered.abort(error);
+				return failed(error);
+			},
+		),
+		heartbeats(readonly, config, threshold, at, signal).catch((error: unknown) => ({
+			...failed(error),
+			ok: config.expectedHosts.length === 0,
+		})),
+		cacheHitRate(readonly, signal).catch(failed),
+		reviewSessions(readonly, threshold, at, signal).catch(failed),
+		policy.disabled.includes("queue_snapshots")
+			? { ok: true as const, status: "disabled" as const }
+			: queue(readonly, config.queueStallMinutes, at, signal).catch(failed),
+		workflowRedStreaks(readonly, at, informational).catch(unread),
+		spendAnomaly(readonly, at, informational).catch(unread),
+		escapeRate(readonly, at, informational).catch(unread),
+		streams(readonly, policy, informational).then((list) => ({ ok: true as const, streams: list }), unread),
+		readRunaways(informational),
+		unpricedModels(readonly, at, informational).catch(unread),
+		alertEscalations(readonly, at, informational).catch(unread),
+		treeSyncs(readonly, at, policy.stallMinutes, signal).catch(failed),
+	]);
 	const checks = {
 		clickhouse,
 		heartbeats: beats,
@@ -1130,6 +1163,7 @@ async function evaluate(
 		runawaySessions: runaway,
 		unpricedModels: unpriced,
 		alertEscalations: escalated,
+		treeSync,
 	};
 	// Report read failures once per evaluation, even when no dashboard is open.
 	for (const [name, check] of Object.entries(clickhouse.ok ? checks : { clickhouse })) {

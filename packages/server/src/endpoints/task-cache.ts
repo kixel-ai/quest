@@ -74,7 +74,6 @@ export async function taskCacheEvent(request: Request, config: IngestConfig): Pr
 				requests: 1,
 				...counts,
 			})),
-			true,
 		);
 	} catch (error) {
 		console.error("task cache event recording failed", error);

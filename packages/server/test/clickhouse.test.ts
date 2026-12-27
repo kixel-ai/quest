@@ -13,6 +13,31 @@ import { lease, POOL_URL, sharedFixture, startClickHouse } from "./clickhouse";
 import { pull } from "./seed";
 import { NOW } from "./wire/shared";
 
+test("application inserts use acknowledged async buffering by default and permit a sync opt-out", async () => {
+	const seen: URL[] = [];
+	const server = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch: (request) => {
+			seen.push(new URL(request.url));
+			return new Response("");
+		},
+	});
+	try {
+		const db = { url: server.url.href, user: "default", password: "" };
+		await insert(db, "pulls", [{ repository: "async/a", repository_id: 1, number: 1 }]);
+		await insert(db, "pulls", [{ repository: "async/a", repository_id: 1, number: 2 }], false);
+		expect(
+			seen.map((url) => [url.searchParams.get("async_insert"), url.searchParams.get("wait_for_async_insert")]),
+		).toEqual([
+			["1", "1"],
+			["0", "1"],
+		]);
+	} finally {
+		await server.stop(true);
+	}
+});
+
 test("a failed shared startup retains its error and leaves no directory behind", async () => {
 	const root = mkdtempSync(join(tmpdir(), "quest-clickhouse-fake-"));
 	try {

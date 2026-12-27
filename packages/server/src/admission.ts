@@ -108,12 +108,13 @@ export function unconfirmed(error: Unconfirmed): Response {
 	return refuse(503, "GitHub could not confirm push access; retry later", { "Retry-After": "60" });
 }
 
-/** Refuse `poster` unless GitHub says now that they can push to `admitted`, a repository of {@link repositories}. */
+/** Refuse `poster` unless GitHub confirms that they can push to `admitted`, a repository of {@link repositories}. */
 export async function writerAccess(
 	poster: Poster,
 	admitted: Admitted | undefined,
 	config: IngestConfig,
 	brokerRepository?: string,
+	fresh = true,
 ): Promise<Response | null> {
 	if (!admitted || poster.kind !== "token") return refuse(403, "writer access required");
 	if (!config.canPush) return refuse(503, "GitHub App unavailable");
@@ -124,7 +125,7 @@ export async function writerAccess(
 			...(brokerRepository === undefined ? {} : { repositoryName: brokerRepository }),
 			sender: poster.sender.githubId,
 			now: config.now(),
-			fresh: true,
+			fresh,
 		});
 		return verified ? null : refuse(403, "writer access required");
 	} catch (error) {

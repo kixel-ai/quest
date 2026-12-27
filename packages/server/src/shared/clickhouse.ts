@@ -80,12 +80,13 @@ export async function rows<T = Record<string, unknown>>(
 		.map((line) => JSON.parse(line) as T);
 }
 
-/** Insert `values` as `JSONEachRow`, optionally sharing an acknowledged server-side batch with other posts. */
+/** Insert `values` as `JSONEachRow`, by default sharing an acknowledged server-side batch with other posts. */
 export async function insert(
 	connection: Connection,
 	table: string,
 	values: Record<string, unknown>[],
-	buffered = false,
+	/** Pass false to create a separate part immediately. */
+	buffered = true,
 ): Promise<void> {
 	if (!/^[a-z_][a-z0-9_]*$/.test(table)) throw new Error(`not a table name: ${table}`);
 	const body = values.map((value) => JSON.stringify(value)).join("\n");

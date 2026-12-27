@@ -80,8 +80,10 @@ export async function startClickHouse(): Promise<TestServer> {
 			"  default:",
 			"    fsync_metadata: 0",
 			// Each migration waits for its own ledger row, so batching only adds a flush wait per file.
-			// Buffered writers still explicitly request async_insert=1.
 			"    async_insert: 0",
+			// Exercise the async path with the shortest flush wait for sequential fixture inserts.
+			"    async_insert_use_adaptive_busy_timeout: 0",
+			"    async_insert_busy_timeout_ms: 1",
 			"    max_threads: 1",
 			"users:",
 			"  default:",

@@ -1,5 +1,6 @@
 import { array, link, string } from "@kixel-ai/quest-github/client";
 import { type Loop, repeat } from "./shared/background";
+import { type Connection, insert, rows } from "./shared/clickhouse";
 
 /** How much of a sweep's error `/api/health` reports. */
 const ERROR_LIMIT = 500;
@@ -129,7 +130,7 @@ export type RedeliveryState =
 	  };
 
 /**
- * The sweeps and their latest outcome. Once started, they sweep the retained history and the elapsed window each hour
+ * The sweeps and their latest outcome. They resume the last saved window (initially the retained history) and sweep hourly
  * thereafter. A sweep that fails or leaves a GUID unresolved is followed up after 30 s, doubling up to the hour while
  * that lasts.
  */
@@ -149,8 +150,10 @@ const summary = (error: unknown): string => {
 export function recovery(
 	request: (path: string, method: string) => Promise<Response>,
 	now: () => number = Date.now,
+	store?: { db: Connection; appId: number },
 ): Recovery {
 	let since = 0;
+	let loaded = false;
 	let state: RedeliveryState = { status: "pending" };
 	// Each GUID's earliest attempt, carried across sweeps: one leaves only once a sweep sees it succeed or it expires,
 	// even if its failures fall out of the window.
@@ -159,10 +162,25 @@ export function recovery(
 	// remembered until GitHub can no longer list any attempt, which also bounds the map.
 	const expired = new Map<string, number>();
 	let failures = 0;
+	async function load() {
+		if (!store || loaded) return;
+		const [saved] = await rows<{ since: number; unresolved: Record<string, number>; expired: Record<string, number> }>(
+			store.db,
+			"SELECT since, unresolved, expired FROM webhook_redelivery_state FINAL WHERE app_id = {app:UInt64}",
+			{ param_app: String(store.appId), output_format_json_quote_64bit_integers: "0" },
+		);
+		if (saved) {
+			since = saved.since;
+			for (const [guid, at] of Object.entries(saved.unresolved)) unresolved.set(guid, at);
+			for (const [guid, seen] of Object.entries(saved.expired)) expired.set(guid, seen);
+		}
+		loaded = true;
+	}
 	async function sweep() {
 		const start = now();
 		const sweptAt = new Date(start).toISOString();
 		try {
+			await load();
 			const cutoff = start - RETENTION_MS;
 			const first = (guid: string, at: number) => Math.min(unresolved.get(guid) ?? at, at);
 			const { failed, succeeded, refused } = await redeliver(
@@ -184,11 +202,21 @@ export function recovery(
 				console.error(`giving up webhook delivery ${guid}, which failed until GitHub's redelivery window closed`);
 			}
 			for (const [guid, seen] of expired) if (seen <= cutoff) expired.delete(guid);
-			// A refused retry keeps the window open, so the next sweep lists and retries it again.
+			// Persist even a refused retry's earliest attempt, keeping its listing window open. Otherwise
+			// overlap GitHub's 10 s delivery timeout and clock skew so attempts in flight are seen next time.
+			const next = refused.length ? since : start - 300_000;
+			if (store)
+				await insert(store.db, "webhook_redelivery_state", [
+					{
+						app_id: store.appId,
+						since: next,
+						unresolved: Object.fromEntries(unresolved),
+						expired: Object.fromEntries(expired),
+						version: start,
+					},
+				]);
 			if (refused.length) throw new AggregateError(refused, "GitHub refused redelivery attempts");
-			// Overlap the next window past GitHub's 10 s delivery timeout and clock skew, so an attempt still in flight
-			// when this sweep listed is seen next time; a GUID that since succeeded is skipped.
-			since = start - 300_000;
+			since = next;
 			failures = 0;
 			state = { status: "ok", sweptAt, unresolved: [...unresolved.keys()], expiredCount: expired.size };
 		} catch (error) {

@@ -63,7 +63,8 @@ import { github } from "./shared/github";
 import { limiter } from "./shared/limits";
 import { parseReadApps } from "./shared/read-token-pool";
 import { tracker } from "./shared/repositories";
-import { snapshot, syncTree } from "./shared/sync-tree";
+import { syncTree } from "./shared/sync-tree";
+import { treeSyncQueue } from "./shared/tree-sync-worker";
 import { handleWebhook, WEBHOOK_LIMIT, type Webhook } from "./shared/webhook";
 import { shutdown } from "./shutdown";
 
@@ -177,10 +178,10 @@ if (import.meta.main) {
 	if (missing.length > 0 && missing.length < app.length) throw new Error(`${missing.join(", ")} not set`);
 	const extraReadAppsList = process.env.GITHUB_READ_APPS?.trim() ?? "";
 	if (missing.length > 0 && extraReadAppsList !== "") throw new Error("GITHUB_READ_APPS requires GITHUB_APP_ID");
+	const appId = Number(process.env.GITHUB_APP_ID);
 	const gh =
 		missing.length === 0
 			? await (async () => {
-					const appId = Number(required("GITHUB_APP_ID"));
 					const readApps = parseReadApps(extraReadAppsList, appId).map(({ id, pemPath }) => ({
 						id,
 						pem: readFileSync(pemPath, "utf8"),
@@ -197,9 +198,10 @@ if (import.meta.main) {
 		: null;
 	const culprits = gh ? lookups(db, gh.pull) : null;
 	const breakages = culprits && breakageSync(db, () => void culprits.schedule());
-	const redelivery: Recovery | null = gh ? recovery(gh.app) : null;
+	const redelivery: Recovery | null = gh ? recovery(gh.app, Date.now, { db, appId }) : null;
+	const treeSync = gh ? treeSyncQueue(db, gh) : null;
 	const webhook: Webhook | undefined =
-		gh && repositories && culprits && breakages
+		gh && repositories && culprits && breakages && treeSync
 			? {
 					secret: required("GITHUB_WEBHOOK_SECRET"),
 					db,
@@ -210,9 +212,9 @@ if (import.meta.main) {
 					tagCommit: gh.tagCommit,
 					culprits: () => void culprits.schedule(),
 					breakages: () => void breakages.schedule(),
-					onRef: refEvents(db, gh.tip, async (repository, sha, at, id) =>
-						snapshot(db, repository, sha, at, await gh.token(id), { read: gh.fetchTree }),
-					),
+					onRef: refEvents(db, gh.tip, treeSync.enqueue),
+					invalidateGrants: gh.invalidateGrants,
+					names: repositories.names,
 				}
 			: undefined;
 	const { applied } = await migrate(admin, readonlyPassword);
@@ -255,7 +257,7 @@ if (import.meta.main) {
 		maxRequestBodySize: Math.max(WEBHOOK_LIMIT, ...Object.values(INGEST).map((e) => e.limit)),
 		...handlers,
 	});
-	const loops = [healthLoop, redelivery, repositories, culprits, breakages].filter((loop) => loop !== null);
+	const loops = [healthLoop, redelivery, repositories, culprits, breakages, treeSync].filter((loop) => loop !== null);
 	for (const loop of loops) loop.start();
 	const signals = ["SIGTERM", "SIGINT"] as const;
 	const exit = async () => {

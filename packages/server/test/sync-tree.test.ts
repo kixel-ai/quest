@@ -44,6 +44,7 @@ const gitHub = (overrides: Partial<GitHub> = {}): GitHub => ({
 	fetchTree: unexpected,
 	app: unexpected,
 	canPush: unexpected,
+	invalidateGrants: () => {},
 	pull: unexpected,
 	resolve: unexpected,
 	tagCommit: unexpected,

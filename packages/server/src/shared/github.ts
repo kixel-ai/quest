@@ -165,26 +165,38 @@ export async function github(
 	const getAs = async (installation: number, path: string) => body(path, await readAs(installation, path));
 	// Every upload checks its sender, so answers are cached and concurrent checks share one lookup.
 	// Keys come from admitted installations and configured token holders, never posted names.
-	const pushes = new Map<string, { at: number; allowed: boolean }>();
-	const checks = flights<string, boolean>();
+	const pushes = new Map<string, { check: PushCheck; answer: Promise<boolean>; allowed?: boolean }>();
 	const logins = flights<string, string>();
-	/** Whether `sender` can push to `repository`, never from the cache nor a lookup already in flight when `fresh`. */
+	/** Fresh checks always start a lookup. Only the latest lookup remains reachable after a refresh or revocation. */
 	async function canPush(check: PushCheck): Promise<boolean> {
 		const { installation, repository, sender, now, fresh } = check;
 		const key = `${installation}:${repository}:${sender}`;
-		const look = async () => {
-			const allowed = await pushAccess(check);
-			// A slower, older lookup never replaces a newer answer.
-			if ((pushes.get(key)?.at ?? now) <= now) pushes.set(key, { at: now, allowed });
-			return allowed;
-		};
-		if (fresh) {
-			pushes.delete(key);
-			return look();
-		}
 		const known = pushes.get(key);
-		if (known && known.at <= now && known.at > now - (known.allowed ? GRANT_TTL : DENIAL_TTL)) return known.allowed;
-		return checks(key, look);
+		if (
+			!fresh &&
+			known &&
+			(known.allowed === undefined ||
+				(known.check.now <= now && known.check.now > now - (known.allowed ? GRANT_TTL : DENIAL_TTL)))
+		)
+			return known.answer;
+		const entry = { check, answer: pushAccess(check) };
+		pushes.set(key, entry);
+		try {
+			const allowed = await entry.answer;
+			if (pushes.get(key) === entry) pushes.set(key, { ...entry, allowed });
+			return allowed;
+		} catch (error) {
+			if (pushes.get(key) === entry) pushes.delete(key);
+			throw error;
+		}
+	}
+	/** Evict both settled and in-flight answers, including denials after a grant. */
+	function invalidateGrants(scope: { repository: number } | { installation: number }, member?: number) {
+		for (const [key, { check }] of pushes) {
+			if (member !== undefined && check.sender !== member) continue;
+			if ("repository" in scope ? check.repository === scope.repository : check.installation === scope.installation)
+				pushes.delete(key);
+		}
 	}
 	async function pushRead(app: PoolInstallation, path: string) {
 		let reset: number | null = null;
@@ -405,6 +417,7 @@ export async function github(
 		fetchTree,
 		queued,
 		canPush,
+		invalidateGrants,
 		tagCommit,
 		latestRelease,
 		app,

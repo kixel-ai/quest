@@ -95,8 +95,8 @@ test("only an ingest token whose holder can push to every repository named is an
 		writers: Array(3).fill({ models: [], arm: null, cohort: null }),
 		progress: Array(3).fill({ attempts: [], skipped: false, replay: null }),
 	});
-	// Never from a cached grant, and once a repository.
-	expect(checks).toEqual([{ installation: 1, repository: open, sender: 1, now: NOW, fresh: true }]);
+	// Allow a cached grant, once per repository.
+	expect(checks).toEqual([{ installation: 1, repository: open, sender: 1, now: NOW, fresh: false }]);
 });
 
 test("writer checks refuse a denial with 403 even when another repository runs out of REST quota", async () => {

@@ -215,6 +215,7 @@ export async function migrate(
 		await exec(
 			db,
 			`INSERT INTO schema_migrations (version, name, checksum) VALUES (${migration.version}, '${migration.name}', '${migration.checksum}')`,
+			{ async_insert: "0" },
 		);
 		applied.push(migration.version);
 	}

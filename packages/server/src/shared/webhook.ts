@@ -4,9 +4,18 @@ import { afkUnsure, handBackWaits, recordedSize } from "@kixel-ai/quest-core/pr-
 import { type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
 import { boundedBytes, text } from "@kixel-ai/quest-protocol/http";
 import { budgeted, type Connection, insert } from "./clickhouse";
+import type { GitHub } from "./github";
 import { issueEvent } from "./issues";
 import { releaseEvent } from "./releases";
-import { formerOwner, id, identity, observation, type Resolve, repositoryEvent } from "./repositories";
+import {
+	formerOwner,
+	id,
+	identity,
+	observation,
+	type RepositoryNames,
+	type Resolve,
+	repositoryEvent,
+} from "./repositories";
 import { waitItem } from "./tree";
 
 /** GitHub’s maximum delivery size in bytes. */
@@ -21,7 +30,7 @@ export interface Webhook {
 	/** Whether the App admits the repository with this ID, from memory. */
 	admitted: (repository: number) => boolean;
 	tagCommit: (repository: number, tag: string, installation: number) => Promise<string>;
-	onRef: (event: string, payload: ObjectValue, delivery: string) => Promise<void>;
+	onRef: (event: string, payload: ObjectValue, delivery: string) => Promise<"queued" | undefined>;
 	/** Seed the App's repositories from its own listing, as a membership delivery says they changed. */
 	seed(): Promise<void>;
 	/** Which repository GitHub serves a name as, to check a transferred repository's former name. */
@@ -33,6 +42,10 @@ export interface Webhook {
 	culprits: () => void;
 	/** Record, after the delivery is answered, the breakages of a fix a closed PR's delivery shows landed. */
 	breakages: () => void;
+	/** Invalidate cached writer grants after an access-control webhook. */
+	invalidateGrants?: GitHub["invalidateGrants"];
+	/** Latest repository-name evidence, when the server has loaded it at startup. */
+	names?: RepositoryNames;
 }
 
 /** The PR row used by both the initial seed and signed updates, in the repository with ID `repositoryId`. */
@@ -73,7 +86,13 @@ export function pullRow(repository: string, repositoryId: number, pull: ObjectVa
 	};
 }
 
-async function pullEvent(db: Connection, payload: ObjectValue, event: string, delivery: string) {
+async function pullEvent(
+	db: Connection,
+	payload: ObjectValue,
+	event: string,
+	delivery: string,
+	names?: RepositoryNames,
+) {
 	const signed = identity(payload.repository);
 	const repository = signed.name;
 	const pull = object(payload.pull_request);
@@ -93,7 +112,8 @@ async function pullEvent(db: Connection, payload: ObjectValue, event: string, de
 		(latest, at) => (typeof at === "string" && Date.parse(at) > Date.parse(latest) ? at : latest),
 		string(row.updated_at),
 	);
-	await insert(db, "repository_names", [observation(signed, held, event)]);
+	if (names) await names.pull(db, observation(signed, held, event));
+	else await insert(db, "repository_names", [observation(signed, held, event)]);
 	await insert(db, "pull_events", [
 		{
 			repository,
@@ -199,7 +219,15 @@ const REPOSITORY_EVENTS = [
 	"workflow_job",
 	"workflow_run",
 ];
-const EVENTS = new Set([...REPOSITORY_EVENTS, "issues", "repository", "installation", "installation_repositories"]);
+const ACCESS_EVENTS = ["member", "membership", "team", "organization"];
+const EVENTS = new Set([
+	...REPOSITORY_EVENTS,
+	"issues",
+	"repository",
+	"installation",
+	"installation_repositories",
+	...ACCESS_EVENTS,
+]);
 
 /**
  * Whether a delivery is about an internal owner's installation or an admitted repository. Anyone may install the App,
@@ -209,6 +237,10 @@ function admits(event: string, payload: ObjectValue, { owners, admitted }: Webho
 	const internal = (login: string) => owners.includes(login.toLowerCase());
 	if (event === "installation" || event === "installation_repositories")
 		return internal(string(object(object(payload.installation).account).login));
+	if (ACCESS_EVENTS.includes(event) && payload.repository == null) {
+		const owner = payload.organization ?? object(payload.installation).account;
+		return internal(string(object(owner).login));
+	}
 	const repository = identity(payload.repository);
 	if (admitted(repository.id) || internal(repository.name.split("/")[0]!)) return true;
 	// A repository leaving an internal owner is already its new owner's in the payload, but must still be withdrawn.
@@ -223,7 +255,19 @@ async function apply(headers: Headers, bytes: Uint8Array, config: Webhook): Prom
 	if (!EVENTS.has(event)) return null;
 	const payload = object(JSON.parse(new TextDecoder().decode(bytes)));
 	if (!admits(event, payload, config)) return null;
-	if (REPOSITORY_EVENTS.includes(event)) {
+	if (ACCESS_EVENTS.includes(event)) {
+		// The sender is the administrator. Team and organization events can affect every collaborator,
+		// including nested teams. Organization removals carry membership.user rather than member.
+		const member =
+			(event === "member" || event === "membership") && payload.member != null
+				? id(object(payload.member).id)
+				: undefined;
+		if (event === "member" && payload.repository != null)
+			config.invalidateGrants?.({ repository: id(object(payload.repository).id) }, member);
+		else if (payload.installation != null)
+			config.invalidateGrants?.({ installation: id(object(payload.installation).id) }, member);
+		else if (payload.repository != null) config.invalidateGrants?.({ repository: id(object(payload.repository).id) });
+	} else if (REPOSITORY_EVENTS.includes(event)) {
 		const delivery = headers.get("x-github-delivery");
 		if (!delivery) return text(400, "missing GitHub delivery");
 		if (event === "workflow_job" || event === "workflow_run") await workflowEvent(config.db, event, payload, delivery);
@@ -232,26 +276,29 @@ async function apply(headers: Headers, bytes: Uint8Array, config: Webhook): Prom
 			await releaseEvent(config.db, repo, string(payload.action), object(payload.release), (tag) =>
 				config.tagCommit(repo.id, tag, Number(object(payload.installation).id)),
 			);
-		} else if (event === "push" || event === "delete") await config.onRef(event, payload, delivery);
-		else {
-			await pullEvent(config.db, payload, event, delivery);
+		} else if (event === "push" || event === "delete") {
+			if (await config.onRef(event, payload, delivery)) return new Response(null, { status: 202 });
+		} else {
+			await pullEvent(config.db, payload, event, delivery, config.names);
 			config.culprits();
 			if (event === "pull_request" && payload.action === "closed") config.breakages();
 		}
 	} else if (event === "issues") {
 		await issueEvent(config.db, payload);
 	} else if (event === "repository") {
+		config.invalidateGrants?.({ repository: id(object(payload.repository).id) });
 		// An installation on all of an owner's repositories gains or loses one without an installation_repositories
 		// delivery when it is created, transferred or deleted, and only the listing records archiving. Seed even when recording names fails (such as a
 		// transfer's former-name lookup), which still fails the delivery so GitHub redelivers it.
 		try {
-			await repositoryEvent(config.db, payload, config.resolve);
+			await repositoryEvent(config.db, payload, config.resolve, config.names);
 		} finally {
 			if (["created", "transferred", "deleted", "archived", "unarchived"].includes(String(payload.action)))
 				await config.seed();
 		}
 		config.culprits();
 	} else {
+		config.invalidateGrants?.({ installation: id(object(payload.installation).id) });
 		await config.seed();
 		config.culprits();
 	}

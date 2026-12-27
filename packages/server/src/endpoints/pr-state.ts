@@ -481,7 +481,9 @@ export async function answerPrState(body: unknown, poster: Poster, config: Inges
 	const uncovered = [...named].some((id) => !admitted.has(id));
 	const refusals = uncovered
 		? [refuse(403, "writer access required")]
-		: await Promise.all([...named].map((id) => checks(() => writerAccess(poster, admitted.get(id), config))));
+		: await Promise.all(
+				[...named].map((id) => checks(() => writerAccess(poster, admitted.get(id), config, undefined, false))),
+			);
 	// Refused for good before refused for now, so a caller never retries what cannot succeed.
 	const refused = refusals.find((r) => r?.status === 403) ?? refusals.find((r) => r !== null);
 	if (refused) return refused;

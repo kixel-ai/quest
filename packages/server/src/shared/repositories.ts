@@ -54,6 +54,51 @@ export function observation(repository: Identity, at: string, source: string) {
 	};
 }
 
+type Name = Pick<ReturnType<typeof observation>, "repository_id" | "name" | "default_branch" | "at">;
+
+/** Only PR deliveries can omit repeated evidence. Rename boundaries and dated installation listings always stand. */
+export class RepositoryNames {
+	private latest = new Map<number, Name>();
+	private writing = new Map<number, Promise<void>>();
+
+	async load(db: Connection) {
+		const known = await rows<Name>(
+			db,
+			`SELECT repository_id, name, default_branch, latest_at AS at FROM v_repositories
+			INNER JOIN (
+				SELECT repository_id, argMax(default_branch, at) AS default_branch,
+					formatDateTime(max(at), '%FT%T.%fZ', 'UTC') AS latest_at
+				FROM repository_names FINAL GROUP BY repository_id
+			) AS evidence USING (repository_id)`,
+			{ output_format_json_quote_64bit_integers: "0" },
+		);
+		for (const row of known) this.record(row);
+	}
+
+	record(row: Name) {
+		const prior = this.latest.get(row.repository_id);
+		if (!prior || Date.parse(prior.at) <= Date.parse(row.at)) this.latest.set(row.repository_id, row);
+	}
+
+	/** Serialize the comparison with its write. Never suppress a retry of a failed insert. */
+	async pull(db: Connection, row: ReturnType<typeof observation>) {
+		const key = row.repository_id;
+		const save = async () => {
+			const prior = this.latest.get(key);
+			if (prior && prior.name === row.name && prior.default_branch === row.default_branch) return;
+			await insert(db, "repository_names", [row]);
+			this.record(row);
+		};
+		const done = (this.writing.get(key) ?? Promise.resolve()).catch(() => {}).then(save);
+		this.writing.set(key, done);
+		try {
+			await done;
+		} finally {
+			if (this.writing.get(key) === done) this.writing.delete(key);
+		}
+	}
+}
+
 /** The ID of the repository GitHub serves `name` as to an installation, or null where it serves none. */
 export type Resolve = (name: string, installation: number) => Promise<number | null>;
 
@@ -65,7 +110,7 @@ export function formerOwner(payload: ObjectValue): string | null {
 }
 
 /** Record the names a `repository` delivery shows, at the instant its payload dates them. */
-export async function repositoryEvent(db: Connection, payload: ObjectValue, resolve: Resolve) {
+export async function repositoryEvent(db: Connection, payload: ObjectValue, resolve: Resolve, cache?: RepositoryNames) {
 	const repository = identity(payload.repository);
 	// The payload's repository is as the event left it, so its last update is when it took this name.
 	const since = string(object(payload.repository).updated_at);
@@ -82,6 +127,7 @@ export async function repositoryEvent(db: Connection, payload: ObjectValue, reso
 	}
 	// Record what the payload signs before asking GitHub anything, so a failed lookup loses only the former name.
 	await insert(db, "repository_names", names);
+	cache?.record(names[0]!);
 	// A transfer names only the old owner and may rename too, so the old owner with the current name is the old name
 	// only while GitHub still serves it as this repository.
 	const previous = formerOwner(payload);
@@ -110,6 +156,7 @@ export async function seed(
 	listing: Listing,
 	owners: string[],
 	now: () => number,
+	cache?: RepositoryNames,
 ): Promise<ReadonlySet<number>> {
 	const began = new Date(now()).toISOString();
 	const names = [];
@@ -158,6 +205,7 @@ export async function seed(
 				at: withdrawn,
 			});
 	if (names.length > 0) await insert(db, "repository_names", names);
+	for (const row of names) cache?.record(row);
 	if (members.length > 0) await insert(db, "app_repositories", members);
 	return recorded;
 }
@@ -187,6 +235,7 @@ async function syncUnseeded(db: Connection, sync: Sync, stopping: AbortSignal) {
 
 /** Seeds of the App's repositories, one at a time, each then syncing newly admitted repositories in the background. */
 interface Tracker extends Loop {
+	names: RepositoryNames;
 	/**
 	 * Seed after any seed already running, failing as it fails, in one run shared by every call made before it starts.
 	 * Never waits for a sync.
@@ -204,6 +253,7 @@ export function tracker(db: Connection, listing: Listing, owners: string[], now:
 		(stopping) => syncUnseeded(db, sync, stopping),
 		"finding repositories to seed failed",
 	);
+	const names = new RepositoryNames();
 	let admitted: ReadonlySet<number> = new Set();
 	let last: Promise<void> = Promise.resolve();
 	/** The run not yet started, which reads the listing after every call that joins it. */
@@ -213,7 +263,7 @@ export function tracker(db: Connection, listing: Listing, owners: string[], now:
 			.catch(() => {})
 			.then(async () => {
 				waiting = null;
-				admitted = await seed(db, listing, owners, now);
+				admitted = await seed(db, listing, owners, now, names);
 				void schedule();
 			});
 		return waiting;
@@ -228,8 +278,10 @@ export function tracker(db: Connection, listing: Listing, owners: string[], now:
 		return 3_600_000;
 	});
 	return {
+		names,
 		seed: run,
 		async load() {
+			await names.load(db);
 			const found = await rows<{ repository_id: number }>(
 				db,
 				"SELECT DISTINCT repository_id FROM app_repositories FINAL WHERE admitted",

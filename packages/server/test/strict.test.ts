@@ -88,15 +88,15 @@ test("an insert refuses a field its table lacks, plain or buffered, and stores n
 	}
 	expect(await count("pulls")).toBe(0);
 	// `pulls` defaults `ingested_at`, `body`, and the rest a sender may leave out.
-	await insert(db, "pulls", [{ repository: "strict/a", repository_id: repositoryId("strict/a"), number: 3 }]);
-	await insert(db, "pulls", [{ repository: "strict/a", repository_id: repositoryId("strict/a"), number: 4 }], true);
+	await insert(db, "pulls", [{ repository: "strict/a", repository_id: repositoryId("strict/a"), number: 3 }], false);
+	await insert(db, "pulls", [{ repository: "strict/a", repository_id: repositoryId("strict/a"), number: 4 }]);
 	expect(await rows(db, "SELECT number, body FROM pulls ORDER BY number")).toEqual([
 		{ number: 3, body: "" },
 		{ number: 4, body: "" },
 	]);
 });
 
-test("sync ingest answers 502 to a mapped column its table lacks and stores none of the row", async () => {
+test("buffered ingest answers 502 to a mapped column its table lacks and stores none of the row", async () => {
 	await drop("decisions", "title");
 	const response = await post(ENDPOINTS.decisions.path, INGEST, decisions[0]);
 	expect(response.status).toBe(502);

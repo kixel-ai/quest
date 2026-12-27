@@ -2,21 +2,21 @@
 // its next version, and consult GitHub whenever the stored and incoming transitions cannot be linked.
 import { array, type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
 import { type Connection, exec, insert } from "./shared/clickhouse";
-import { type Identity, identity } from "./shared/repositories";
+import { type Identity, id, identity } from "./shared/repositories";
 
 const ZERO = "0".repeat(40);
 type ReadTip = (repository: number, branch: string, installation: number) => Promise<string | null>;
-type ReadTree = (repository: Identity, sha: string, at: string, installation: number) => Promise<void>;
+type EnqueueTree = (repository: Identity, sha: string, at: string, installation: number) => Promise<void>;
 
 /** Handle pushes and deletes using the current upstream tip only to resolve ambiguous transitions. */
-export function refEvents(db: Connection, readTip: ReadTip, snapshot: ReadTree) {
+export function refEvents(db: Connection, readTip: ReadTip, enqueueTree: EnqueueTree) {
 	const pending = new Map<string, Promise<void>>();
 	return async (event: string, payload: ObjectValue, delivery: string) => {
 		const repo = object(payload.repository);
 		const self = identity(repo);
 		const repository = self.name;
 		const ref = string(payload.ref);
-		const installation = Number(object(payload.installation).id);
+		const installation = id(object(payload.installation).id);
 		const deletion = event === "delete";
 		if (deletion ? payload.ref_type !== "branch" : !ref.startsWith("refs/heads/")) return;
 		const branch = deletion ? ref : ref.slice("refs/heads/".length);
@@ -74,6 +74,7 @@ export function refEvents(db: Connection, readTip: ReadTip, snapshot: ReadTree) 
 		const pushed = repo.pushed_at;
 		if (typeof pushed !== "number" || !Number.isFinite(pushed))
 			throw new Error("push payload lacks repository.pushed_at");
-		await snapshot(self, string(payload.after), new Date(pushed * 1000).toISOString(), installation);
+		await enqueueTree(self, string(payload.after), new Date(pushed * 1000).toISOString(), installation);
+		return "queued" as const;
 	};
 }
