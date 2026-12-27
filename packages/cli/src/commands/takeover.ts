@@ -26,20 +26,29 @@ export function registerTakeover(cli: Cli): void {
 			const { noteBranch } = await import("../review/routing");
 			const { holdOf, forget } = await import("./pr/ownership");
 
-			const work = located(value).then(({ pull, writes }) => {
+			const work = located(value).then(async ({ pull, writes }) => {
 				const own = holdOf(pull, options.token);
 				const branch = options.branch ?? `takeover/pr-${pull.number}`;
-				return takeover(root(), pull, own.token, claimDependencies().github(), writes, {
-					remote: options.remote,
-					branch,
-					released: () => {
-						if (own.token !== null) forget(cli, own.record, own.token);
+				const claims = claimDependencies();
+				return takeover(
+					root(),
+					pull,
+					own.token,
+					claims.github(),
+					writes,
+					{
+						remote: options.remote,
+						branch,
+						released: () => {
+							if (own.token !== null) forget(cli, own.record, own.token);
+						},
+						taken: async ({ repositoryId, number, key }) => {
+							noteBranch({ branch }, warn);
+							await record({ repository: `${pull.owner}/${pull.repo}`, repositoryId, number, key });
+						},
 					},
-					taken: async ({ repositoryId, number, key }) => {
-						noteBranch({ branch }, warn);
-						await record({ repository: `${pull.owner}/${pull.repo}`, repositoryId, number, key });
-					},
-				});
+					await claims.reader(pull),
+				);
 			});
 			settle(work, ({ url, path }) => {
 				print(url);

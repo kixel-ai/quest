@@ -59,7 +59,7 @@ function github(world: {
 			return new Response("not found", { status: 404 });
 		},
 	};
-	return { client: new GitHub(deps), requested };
+	return { client: new GitHub(deps), requested, deps };
 }
 
 const pull = (n: number, ref: string, created: string) => ({
@@ -119,6 +119,51 @@ test("held reads both sources' quest branches through GitHub when the caller pas
 	expect(found.landed).toEqual(new Map());
 	expect(requested).toContain("/repos/example/project/git/matching-refs/heads/quest/");
 	expect(requested).toContain("/repos/someone/project/git/matching-refs/heads/quest/");
+});
+
+test("held checks a fork branch's closed PR with the upstream repository reader", async () => {
+	const branch = "quest/m0/landed";
+	const tip = "c".repeat(40);
+	const { client, deps } = github({
+		refs: { "someone/project": { [`refs/heads/${branch}`]: tip } },
+		open: { "example/project": [], "someone/project": [] },
+		closed: {
+			"example/project": [
+				{
+					headRefName: branch,
+					headRepository: { nameWithOwner: "someone/project" },
+					headRefOid: tip,
+					baseRefName: "main",
+					state: "MERGED",
+					mergeCommit: { oid: "d".repeat(40) },
+					url: "https://github.com/example/project/pull/3",
+				},
+			],
+		},
+	});
+	const used: { token: string; query: string }[] = [];
+	const reader = async (repository: { owner: string; repo: string }) =>
+		new GitHub({
+			...deps,
+			token: repository.owner === "example" ? "upstream-app" : "fork-app",
+			fetch: async (input, init) => {
+				const body = init?.body === undefined ? {} : (JSON.parse(String(init.body)) as { query?: unknown });
+				used.push({
+					token: repository.owner === "example" ? "upstream-app" : "fork-app",
+					query: String(body.query ?? ""),
+				});
+				return deps.fetch(input, init);
+			},
+		});
+	const found = await held(
+		client,
+		{ upstream: { repository: upstream }, fork: { repository: fork } },
+		[branch],
+		reader,
+	);
+	expect(found.claims).toEqual([]);
+	expect(found.landed).toEqual(new Map([[branch, tip]]));
+	expect(used.filter(({ query }) => query.includes("ClosedPulls")).map(({ token }) => token)).toEqual(["upstream-app"]);
 });
 
 test("held reads no branches the caller already passed", async () => {

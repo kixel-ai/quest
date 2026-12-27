@@ -14,6 +14,7 @@ import { type AuthoredPull, held as heldOn, openPullRequests, questBranches } fr
 import {
 	GitHub,
 	type GitHubDependencies,
+	GitHubRateLimitError,
 	type GitHubReader,
 	METADATA_TTL,
 	object,
@@ -159,9 +160,18 @@ async function walk<Info extends RepoInfo>(
 }
 
 /** Read each repository over REST with what `reader` gives for it, its metadata up to `ttl` old, or live without one. */
-function restSource(reader: ReaderOf, ttl: number | undefined): RepoSource<RestInfo> {
+function restSource(
+	reader: ReaderOf,
+	ttl: number | undefined,
+	push?: (repository: Repository, read: GitHubReader, info: RestInfo) => Promise<boolean | null | undefined>,
+): RepoSource<RestInfo> {
 	return {
-		info: async (repository) => repositoryInfo(await reader(repository), repository, ttl),
+		info: async (repository) => {
+			const readClient = await reader(repository);
+			const info = await repositoryInfo(readClient, repository, ttl);
+			const permission = push === undefined ? undefined : await push(repository, readClient, info);
+			return permission === undefined ? info : { ...info, push: permission };
+		},
 		has: async (repository, path) => {
 			const encoded = path.split("/").map(encodeURIComponent).join("/");
 			const github = await reader(repository);
@@ -210,10 +220,23 @@ async function originUpstream(root: string, reader: ReaderOf): Promise<Repositor
  * only finds the repository allows metadata up to `ttl` old, such as {@link METADATA_TTL}.
  */
 export async function upstream(root: string, remote: Remote, deps: ClaimDependencies, ttl?: number): Promise<Upstream> {
-	// Read with the person's own token, whose push permission this reports.
+	// Read repository data with its scoped App token. The person's REST metadata lookup only supplies push permission.
 	let client: GitHub | undefined;
 	const own = async () => (client ??= new GitHub(deps.github()));
-	const context = await resolveRepo(root, remote, restSource(own, ttl));
+	const source = restSource(deps.reader, ttl, async (repository, read) => {
+		if (ttl !== undefined) return undefined;
+		if (typeof read.deps.readToken === "string" && read.deps.readToken === deps.github().token) return undefined;
+		try {
+			const row = object(await (await (await own()).request(repositoryPath(repository))).json());
+			const permissions = row.permissions;
+			const push = permissions != null && typeof permissions === "object" ? object(permissions).push : undefined;
+			return typeof push === "boolean" ? push : null;
+		} catch (error) {
+			if (error instanceof GitHubRateLimitError) return null;
+			throw error;
+		}
+	});
+	const context = await resolveRepo(root, remote, source);
 	if (context === null) {
 		return {
 			git: remote.name,
@@ -277,19 +300,18 @@ export async function destination(
 	client: GitHub,
 	repository: Repository,
 	prefix: string,
-	{ pushed, served }: { pushed?: Repository; served?: Repository } = {},
+	{ pushed, served, reader }: { pushed?: Repository; served?: Repository; reader?: ReaderOf } = {},
 ): Promise<{ repository: Repository; id: number; fixed: boolean; isolated: boolean }> {
 	if (served && !pushed) {
-		const cached = await repositoryInfo(client, repository, RENAME_TTL);
+		const cached = await repositoryInfo(
+			reader === undefined ? client : await reader(repository),
+			repository,
+			RENAME_TTL,
+		);
 		if (cached.parent === null && same(cached.repository, served))
 			return { repository: cached.repository, id: cached.id, fixed: true, isolated: false };
 	}
-	const { fetched, up } = await walk(
-		restSource(async () => client, undefined),
-		repository,
-		pushed,
-		prefix,
-	);
+	const { fetched, up } = await walk(restSource(reader ?? (async () => client), undefined), repository, pushed, prefix);
 	return { repository: up.repository, id: up.id, fixed: fetched.parent === null && !pushed, isolated: up.isolated };
 }
 
@@ -306,7 +328,7 @@ export async function isolatedFrom(client: GitHub, repository: Repository, desti
 
 /** `repository` as GitHub names it now, following a rename or transfer, with its ID. */
 export async function currentRepository(
-	client: GitHub,
+	client: GitHubReader,
 	repository: Repository,
 ): Promise<{ repository: Repository; id: number }> {
 	const { repository: named, id } = await repositoryInfo(client, repository, METADATA_TTL);
@@ -419,10 +441,10 @@ export async function held(
 		};
 	const { client, repository, head } = up.github;
 	if (same(head, repository))
-		return heldOn(await deps.reader(repository), { upstream: { repository, tips, pulls } }, branches);
+		return heldOn(await deps.reader(repository), { upstream: { repository, tips, pulls } }, branches, deps.reader);
 	// A read token covers one repository, so two are read with the person's own.
 	const fork = { repository: head, tips: remoteBranches(root, up.push) };
-	return heldOn(client, { upstream: { repository, tips, pulls }, fork }, branches);
+	return heldOn(client, { upstream: { repository, tips, pulls }, fork }, branches, deps.reader);
 }
 
 /**

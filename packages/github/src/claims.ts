@@ -147,18 +147,29 @@ async function claimBranches(github: GitHubReader, repository: Repository): Prom
  * since that work may be wanted back. A fork's own branches and PRs
  * count, so a claim pushed there is seen before its PR opens. Tips a source leaves out are read here.
  */
-export async function held(github: GitHubReader, sources: ClaimSources, branches: string[]): Promise<Holdings> {
+export async function held(
+	github: GitHubReader,
+	sources: ClaimSources,
+	branches: string[],
+	reader: (repository: Repository) => Promise<GitHubReader> = async () => github,
+): Promise<Holdings> {
 	const { upstream, fork } = sources;
-	const read = async (source: ClaimSource) => ({
-		repository: source.repository,
-		tips: source.tips ?? (await claimBranches(github, source.repository)),
-	});
+	const read = async (source: ClaimSource) => {
+		const readClient = await reader(source.repository);
+		return {
+			repository: source.repository,
+			reader: readClient,
+			tips: source.tips ?? (await claimBranches(readClient, source.repository)),
+		};
+	};
 	const listed = fork ? [upstream, fork] : [upstream];
 	const [all, rows] = await Promise.all([
 		Promise.all(listed.map(read)),
 		Promise.all(
 			listed.map((source) =>
-				source.pulls === undefined ? authoredPullRequests(github, source.repository) : source.pulls,
+				source.pulls === undefined
+					? reader(source.repository).then((read) => authoredPullRequests(read, source.repository))
+					: source.pulls,
 			),
 		).then((each) => each.flat()),
 	]);
@@ -170,7 +181,7 @@ export async function held(github: GitHubReader, sources: ClaimSources, branches
 		if (author === null) return null;
 		let writes = access.get(author);
 		if (writes === undefined) {
-			writes = permission(github, upstream.repository, author);
+			writes = permission(all[0]!.reader, upstream.repository, author);
 			access.set(author, writes);
 		}
 		const result = await writes;
@@ -179,7 +190,7 @@ export async function held(github: GitHubReader, sources: ClaimSources, branches
 	const pushTo = all[all.length - 1];
 	const landed = new Map<string, string>();
 	let trunk: Promise<string> | undefined;
-	const defaultBranch = () => (trunk ??= defaultBranchOf(github, upstream.repository));
+	const defaultBranch = () => (trunk ??= defaultBranchOf(all[0]!.reader, upstream.repository));
 	const holds = async (branch: string): Promise<Claim | null> => {
 		const pull = pullsFrom(pulls, branch)[0] ?? pullsFrom(pulls, retireBranch(branch))[0] ?? null;
 		if (pull !== null) return { branch, url: pull.url, pull, contributor: await contributor(pull) };
@@ -188,7 +199,9 @@ export async function held(github: GitHubReader, sources: ClaimSources, branches
 			const tip = source.tips.get(branch);
 			if (tip === undefined) continue;
 			const into = await defaultBranch();
-			if ((await mergedPull(github, upstream.repository, source.repository, branch, tip, into)) !== null) {
+			// Closed PRs are listed in the upstream repository, even when the branch came from its fork. Keep using
+			// the upstream reader here, since the fork reader may be unable to see upstream's private history.
+			if ((await mergedPull(all[0]!.reader, upstream.repository, source.repository, branch, tip, into)) !== null) {
 				if (source === pushTo) landed.set(branch, tip);
 			} else {
 				holding = true;

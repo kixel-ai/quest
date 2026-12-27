@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { InputError, type PullRequest, Refusal } from "@kixel-ai/quest-core/forge";
 import { handBackWaits, type PrBodyOp, patchPrBody } from "@kixel-ai/quest-core/pr-body";
-import { GitHub, type GitHubDependencies } from "@kixel-ai/quest-github/client";
+import { GitHub, type GitHubDependencies, GitHubReader, reading } from "@kixel-ai/quest-github/client";
 import { readSnapshot } from "@kixel-ai/quest-github/hold";
 import { git } from "../sys/git";
 import { patchBody } from "./body";
@@ -97,19 +97,21 @@ export async function checkpoint(
 	waiting: string,
 	deps: GitHubDependencies,
 	{ remote, takeover }: { remote: string; takeover: boolean },
+	reader?: GitHubReader,
 ): Promise<Checkpoint> {
 	const top = git(root, ["rev-parse", "--show-toplevel"]);
 	// A malformed item fails here, before anything is written.
 	patchPrBody("", [waitingOp(waiting, top)]);
 	const github = new GitHub(deps);
-	const snapshot = await readSnapshot(github, pr);
+	const read = reader ?? new GitHubReader(reading(deps));
+	const snapshot = await readSnapshot(read, pr);
 	const { url, state, branch, head } = snapshot;
 	if (state !== "OPEN") throw new Refusal(`${url} is ${state.toLowerCase()}`);
 	if (token !== null) keep(snapshot, token, deps.now());
 	else {
 		unheld(snapshot, undefined, deps.now(), takeover);
 		// Taking a hold already asked this.
-		await untested(github, pr, snapshot);
+		await untested(read, pr, snapshot);
 	}
 
 	// Only a push to the head's own repository updates the PR; one anywhere else would create a stray branch there.
@@ -174,7 +176,7 @@ export async function checkpoint(
 		skipped: " (pushed with QUEST_DRAFT_CHECKPOINT=1, so its checks fail)",
 		blocked: ` (push blocked, so commit ${commit.slice(0, 12)} is only local)`,
 	}[result.push];
-	await patchBody(github, pr, (body) => patchPrBody(body, [waitingOp(waiting, top, `${refused}${note}`)]));
-	if (token !== null) await release(pr, token, deps);
+	await patchBody(github, pr, (body) => patchPrBody(body, [waitingOp(waiting, top, `${refused}${note}`)]), read);
+	if (token !== null) await release(pr, token, deps, async () => read);
 	return result;
 }

@@ -5,7 +5,15 @@ import { type PullRequest, Refusal } from "@kixel-ai/quest-core/forge";
 import type { HeldPull } from "@kixel-ai/quest-core/hold";
 import { patchPrBody } from "@kixel-ai/quest-core/pr-body";
 import { supersededPulls } from "@kixel-ai/quest-core/supersedes";
-import { GitHub, type GitHubDependencies, object, repositoryPath, string } from "@kixel-ai/quest-github/client";
+import {
+	GitHub,
+	type GitHubDependencies,
+	GitHubReader,
+	object,
+	reading,
+	repositoryPath,
+	string,
+} from "@kixel-ai/quest-github/client";
 import { readSnapshot } from "@kixel-ai/quest-github/hold";
 import { contributorClearance } from "@kixel-ai/quest-github/review-trust";
 import { tookOver } from "@kixel-ai/quest-github/signals";
@@ -57,9 +65,11 @@ export async function takeover(
 		taken,
 		released,
 	}: { remote: string; branch: string; taken?: (held: HeldPull) => Promise<void>; released?: () => void },
+	reader?: GitHubReader,
 ): Promise<{ url: string; path: string }> {
 	const github = new GitHub(deps);
-	const snapshot = await readSnapshot(github, pr);
+	const read = reader ?? new GitHubReader(reading(deps));
+	const snapshot = await readSnapshot(read, pr);
 	const { url, head, base } = snapshot;
 	if (snapshot.state !== "OPEN") throw new Refusal(`${url} is ${snapshot.state.toLowerCase()}`);
 	if (token !== null) keep(snapshot, token, deps.now());
@@ -67,16 +77,16 @@ export async function takeover(
 	else {
 		unheld(snapshot, undefined, deps.now(), true);
 		// Taking a hold already asked this.
-		await untested(github, pr, snapshot);
+		await untested(read, pr, snapshot);
 	}
-	if (!(await tookOver(github, pr, pr.number)))
+	if (!(await tookOver(read, pr, pr.number)))
 		throw new Refusal(`${url} has no writer's \`Maintainer decision: takeover\` comment, so ask the maintainer first`);
-	const clearance = await contributorClearance(github, { ...pr, base }, head);
+	const clearance = await contributorClearance(read, { ...pr, base }, head);
 	const uncleared = clearance.trusted ? null : clearance.uncleared;
 	if (uncleared !== null)
 		throw new Refusal(`${url} head ${uncleared}; run quest --root <clean-base> review ${url} first`);
 
-	const row = object(await (await github.request(`${repositoryPath(pr)}/pulls/${pr.number}`)).json());
+	const row = object(await (await read.request(`${repositoryPath(pr)}/pulls/${pr.number}`)).json());
 	const author = string(object(row.user).login);
 	const original = clearance.trusted ? snapshot.body : clearance.body;
 	const body = takeoverBody(pr, author, head, original);
@@ -96,12 +106,12 @@ export async function takeover(
 	// Otherwise GitHub could land the original while its replacement is in progress.
 	await disarm(github, snapshot, deps.warn);
 	// It could still have landed, moved, or started testing before that.
-	const now = await readSnapshot(github, pr);
+	const now = await readSnapshot(read, pr);
 	if (now.state !== "OPEN" || now.head !== head)
 		throw new Refusal(
 			`${url} ${now.state === "OPEN" ? `moved to ${now.head}` : `became ${now.state.toLowerCase()}`} while this checked it`,
 		);
-	if (token === null) await untested(github, pr, now);
+	if (token === null) await untested(read, pr, now);
 	if (location.insideMain) exclude(main, dirname(path));
 	git(main, ["worktree", "add", "--quiet", "-b", branch, path, head]);
 	let pushed = false;
@@ -141,7 +151,7 @@ export async function takeover(
 	};
 	if (taken)
 		await after("record who holds it", async () => {
-			const { held } = await readSnapshot(github, parsePull(opened)!);
+			const { held } = await readSnapshot(read, parsePull(opened)!);
 			if (held === null) throw new Error("GitHub shows no hold on it");
 			await taken(held);
 		});
@@ -149,7 +159,7 @@ export async function takeover(
 	await after(`link it on ${url}`, () => writes.comment(pr, { body: link, thread: null }));
 	if (token !== null)
 		await after(`release the hold on ${url}`, async () => {
-			await release(pr, token, deps);
+			await release(pr, token, deps, async () => read);
 			released?.();
 		});
 	return { url: opened, path };

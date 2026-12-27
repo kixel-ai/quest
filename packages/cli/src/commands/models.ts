@@ -69,7 +69,6 @@ export function registerModels(cli: Cli): void {
 		.addOption(new JsonOption(() => modelsOutput, "Print a JSON array"))
 		.action(async (size: Size, options: ModelsOptions) => {
 			const { claimDependencies, pulls } = await cli.forge();
-			const { GitHub } = await import("@kixel-ai/quest-github/client");
 			const { currentRepository } = await import("../pr/claims");
 			const { iterateWriters } = await import("../pr/writers");
 			const { ADVICE, armEntry, REVIEWS, sameEntry, WRITER_MODELS, WRITERS } = await import("../review/models");
@@ -78,7 +77,7 @@ export function registerModels(cli: Cli): void {
 			/** The entries an iterate of `size` on the PR `value` names runs, its running writer A/B arm's first. */
 			const iterating = async (value: string, size: Size) => {
 				const [pull] = (await pulls([value])) as [PullRequest];
-				const { id } = await currentRepository(new GitHub(claimDependencies().github()), pull);
+				const { id } = await currentRepository(await claimDependencies().reader(pull), pull);
 				const [state] = await pullStates([{ repositoryId: id, number: pull.number }], {
 					env: process.env,
 					fetch,

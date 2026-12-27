@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { InputError } from "@kixel-ai/quest-core/forge";
-import type { GitHubDependencies } from "@kixel-ai/quest-github/client";
+import { type GitHubDependencies, GitHubReader } from "@kixel-ai/quest-github/client";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { main } from "../src/main";
 import { resolvePulls, upstream } from "../src/pr/claims";
@@ -70,11 +70,45 @@ describe("GitHub's writes", () => {
 	function github(node: unknown, lost = false) {
 		// biome-ignore lint/suspicious/noExplicitAny: untyped JSON the test reads or breaks
 		const requests: { path: string; body: any }[] = [];
+		const closed = typeof node === "object" && node !== null && "closed" in node && node.closed === true;
+		const pullState = { title: "Old", body: "", state: closed ? "closed" : "open" };
+		const comments: Record<string, unknown>[] = [];
+		let droppedPatch = false;
+		let droppedComment = false;
 		const deps: GitHubDependencies = {
 			fetch: async (input, init) => {
 				const url = new URL(String(input));
 				const body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
 				requests.push({ path: `${init?.method ?? "GET"} ${url.pathname}`, body });
+				const method = init?.method ?? "GET";
+				if (url.pathname === "/user") return Response.json({ login: "maintainer" });
+				if (url.pathname === "/repos/example/project/pulls/3" && method === "GET")
+					return Response.json({ number: 3, full_name: "example/project", ...pullState });
+				if (url.pathname === "/repos/example/project/pulls/3" && method === "PATCH") {
+					Object.assign(pullState, body);
+					if (lost && !droppedPatch) {
+						droppedPatch = true;
+						throw new TypeError("connection dropped after PATCH");
+					}
+					return Response.json(pullState);
+				}
+				if (url.pathname === "/repos/example/project/issues/3/comments" && method === "GET")
+					return Response.json(comments);
+				if (url.pathname === "/repos/example/project/issues/3/comments" && method === "POST") {
+					const comment = {
+						id: comments.length + 1,
+						body: body.body,
+						user: { login: "maintainer" },
+						created_at: new Date().toISOString(),
+						html_url: "https://github.com/example/project/pull/3#issuecomment-1",
+					};
+					comments.push(comment);
+					if (lost && !droppedComment) {
+						droppedComment = true;
+						throw new TypeError("connection dropped after POST");
+					}
+					return Response.json(comment, { status: 201 });
+				}
 				if (url.pathname === "/graphql") {
 					const query = String(body.query);
 					if (query.includes("WriteTarget"))
@@ -93,7 +127,6 @@ describe("GitHub's writes", () => {
 								},
 							},
 						});
-					if (lost && query.startsWith("mutation")) return new Response("", { status: 502 });
 					if (query.includes("addComment("))
 						return Response.json({ data: { addComment: { commentEdge: { node: comment } } } });
 					if (query.includes("node(id")) return Response.json({ data: { node } });
@@ -127,23 +160,95 @@ describe("GitHub's writes", () => {
 		await writes.resolve(pull(), "T");
 		await writes.edit(pull(), { title: null, body: "New" });
 		await writes.close(pull());
-		expect(requests.every(({ path }) => path === "POST /graphql")).toBe(true);
-		const mutations = requests.filter((r) => r.body.query.startsWith("mutation"));
-		expect(mutations.map((r) => r.body.variables)).toEqual([
-			{ id: "PR", body: "Hi" },
-			{ id: "T", body: "Fixed" },
-			{ id: "T" },
-			{ id: "PR", body: "New" },
-			{ id: "PR" },
+		expect(requests.map(({ path }) => path)).toEqual([
+			"GET /repos/example/project/pulls/3",
+			"GET /repos/example/project/issues/3/comments",
+			"GET /user",
+			"POST /repos/example/project/issues/3/comments",
+			"POST /graphql",
+			"POST /graphql",
+			"POST /graphql",
+			"POST /graphql",
+			"POST /graphql",
+			"PATCH /repos/example/project/pulls/3",
+			"PATCH /repos/example/project/pulls/3",
 		]);
-		expect(mutations.at(-1)!.body.query).toContain("closePullRequest");
 	});
 	test("confirms dropped comment, edit and close replies without writing twice", async () => {
 		const { writes, requests } = github({ title: "New", body: "", closed: true }, true);
 		expect(await writes.comment(pull(), { body: "Hi", thread: null })).toEndWith("#issuecomment-1");
 		await writes.edit(pull(), { title: "New", body: "" });
 		await writes.close(pull());
-		expect(requests.filter((r) => r.body.query.startsWith("mutation"))).toHaveLength(3);
+		expect(requests.filter(({ path }) => path.startsWith("PATCH ") || path.startsWith("POST /repos/")).length).toBe(3);
+	});
+	test("uses personal REST for PR edits, close, and top-level comments, confirming lost replies", async () => {
+		const now = Date.parse("2026-12-26T00:00:00Z");
+		const calls: string[] = [];
+		const pullState = { title: "Old", body: "Old body", state: "open" };
+		const comments: Record<string, unknown>[] = [];
+		const drop = new Set(["PATCH /repos/example/project/pulls/3", "POST /repos/example/project/issues/3/comments"]);
+		const fetch: typeof globalThis.fetch = async (input, init) => {
+			const url = new URL(String(input));
+			const method = init?.method ?? "GET";
+			const key = `${method} ${url.pathname}`;
+			calls.push(`${String(new Headers(init?.headers).get("Authorization"))} ${key}`);
+			const body = init?.body === undefined ? {} : (JSON.parse(String(init.body)) as Record<string, unknown>);
+			if (key === "GET /repos/example/project/pulls/3") return Response.json(pullState);
+			if (key === "GET /repos/example/project/issues/3/comments") return Response.json(comments);
+			if (key === "PATCH /repos/example/project/pulls/3") {
+				Object.assign(pullState, body);
+				if (body.state === "closed" && drop.delete(key)) throw new TypeError("connection dropped after PATCH");
+				return Response.json(pullState);
+			}
+			if (key === "POST /repos/example/project/issues/3/comments") {
+				const comment = {
+					id: comments.length + 1,
+					body: body.body,
+					created_at: new Date(now).toISOString(),
+					html_url: "https://github.com/example/project/pull/3#issuecomment-1",
+				};
+				comments.push(comment);
+				if (drop.delete(key)) throw new TypeError("connection dropped after POST");
+				return Response.json(comment, { status: 201 });
+			}
+			return Response.json({ message: `unexpected ${key}` }, { status: 404 });
+		};
+		const deps: GitHubDependencies = {
+			fetch,
+			now: () => now,
+			sleep: async () => undefined,
+			token: "personal",
+			quota: "fail",
+			warn: () => undefined,
+		};
+		const app = new GitHubReader({
+			fetch,
+			now: () => now,
+			sleep: async () => undefined,
+			readToken: "app",
+			quota: "fail",
+			warn: () => undefined,
+		});
+		const writes = new GitHubWrites(
+			deps,
+			async () => [],
+			async () => app,
+		);
+		const pull = { ...REPOSITORY, number: 3 };
+		await writes.edit(pull, { title: "New", body: null });
+		await writes.close(pull);
+		expect(await writes.comment(pull, { body: "Hi", thread: null })).toBe(
+			"https://github.com/example/project/pull/3#issuecomment-1",
+		);
+		expect(pullState).toEqual({ title: "New", body: "Old body", state: "closed" });
+		expect(calls).toEqual([
+			"Bearer personal PATCH /repos/example/project/pulls/3",
+			"Bearer personal PATCH /repos/example/project/pulls/3",
+			"Bearer app GET /repos/example/project/pulls/3",
+			"Bearer app GET /repos/example/project/pulls/3",
+			"Bearer personal POST /repos/example/project/issues/3/comments",
+			"Bearer app GET /repos/example/project/issues/3/comments",
+		]);
 	});
 
 	test.each([
@@ -183,23 +288,46 @@ describe("quest pr decide and caused-by", () => {
 		const edits = [body];
 		stubEnv("GH_TOKEN", "token");
 		stubGlobal("fetch", (async (_: unknown, init?: RequestInit) => {
-			const { query, variables } = JSON.parse(String(init?.body));
-			if (query.includes("BodyTarget"))
-				return Response.json({ data: { repository: { pullRequest: { id: "PR", body } } } });
-			if (query.includes("WriteTarget")) return Response.json({ data: { repository: { pullRequest: { id: "PR" } } } });
-			if (query.includes("updatePullRequest")) {
+			const url = new URL(String(_));
+			const method = init?.method ?? "GET";
+			const request = init?.body === undefined ? {} : JSON.parse(String(init.body));
+			if (url.pathname === "/repos/example/project/pulls/3" && method === "GET")
+				return Response.json({ number: 3, full_name: "example/project", body, title: "title", state: "open" });
+			if (url.pathname === "/repos/example/project/pulls/3" && method === "PATCH") {
 				writes++;
-				// Each race is another session's edit of the body as it stands, just before this write.
 				const race = races.shift();
 				if (race !== undefined) edits.unshift(body + race);
-				body = variables.body;
+				body = request.body;
 				edits.unshift(body);
-				const userContentEdits = { nodes: edits.map((diff) => ({ diff })) };
-				return Response.json({ data: { updatePullRequest: { pullRequest: { userContentEdits } } } });
+				return Response.json({ body });
 			}
+			if (url.pathname === "/repos/example/project/issues/3/comments" && method === "GET")
+				return Response.json(comments.map((text, id) => ({ id, body: text, user: { login: "maintainer" } })));
+			if (url.pathname === "/repos/example/project/issues/3/comments" && method === "POST") {
+				if (commentFails) return Response.json({ message: "locked" }, { status: 403 });
+				comments.push(request.body);
+				return Response.json(
+					{
+						id: comments.length,
+						body: request.body,
+						user: { login: "maintainer" },
+						created_at: new Date().toISOString(),
+						html_url: `${URL_}#c`,
+					},
+					{ status: 201 },
+				);
+			}
+			if (url.pathname === "/user") return Response.json({ login: "maintainer" });
+			if (url.pathname !== "/graphql")
+				return Response.json({ message: `unexpected ${method} ${url.pathname}` }, { status: 404 });
+			const { query, variables } = request as { query: string; variables: Record<string, unknown> };
+			if (query.includes("BodyEdits"))
+				return Response.json({
+					data: { repository: { pullRequest: { userContentEdits: { nodes: edits.map((diff) => ({ diff })) } } } },
+				});
 			if (query.includes("addComment(")) {
 				if (commentFails) return Response.json({ errors: [{ type: "FORBIDDEN", message: "locked" }] });
-				comments.push(variables.body);
+				comments.push(variables.body as string);
 				return Response.json({ data: { addComment: { commentEdge: { node: { url: `${URL_}#c` } } } } });
 			}
 			return Response.json({

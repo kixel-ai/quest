@@ -31,11 +31,17 @@ export function registerIncident(cli: Cli, parent: Command): void {
 				throw new UsageError(
 					`--at ${options.at} is not an ISO 8601 date and time with a Z or offset, on a real calendar day`,
 				);
-			const { github } = await forge();
+			const { github, readDeps } = await forge();
+			const { GitHubReader } = await import("@kixel-ai/quest-github/client");
 			settle(
 				reportIncident(
 					{ cwd: root(), id, found: options.found, pull: options.pr ?? null, at },
-					{ env: process.env, github, fetch: globalThis.fetch },
+					{
+						env: process.env,
+						github,
+						fetch: globalThis.fetch,
+						reader: async (repository) => new GitHubReader(await readDeps(repository)),
+					},
 				),
 				(breakage) =>
 					print(

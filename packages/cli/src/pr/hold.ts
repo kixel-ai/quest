@@ -7,7 +7,14 @@
 
 import { randomUUID } from "node:crypto";
 import { refused as causedByRefused } from "@kixel-ai/quest-core/caused";
-import { type Hold, type LandingReceipt, type Method, type PullRequest, Refusal } from "@kixel-ai/quest-core/forge";
+import {
+	type Hold,
+	type LandingReceipt,
+	type Method,
+	type PullRequest,
+	Refusal,
+	type Repository,
+} from "@kixel-ai/quest-core/forge";
 import {
 	ACTIVE_LABEL,
 	AWAITING_PICK_LABEL,
@@ -34,19 +41,18 @@ import {
 	GitHub,
 	type GitHubDependencies,
 	GitHubGraphQLError,
+	type GitHubReader,
 	type ObjectValue,
 	object,
 	repositoryPath,
 	requirements,
 	string,
-	WRITE,
 } from "@kixel-ai/quest-github/client";
 import { fileChange, headFiles, headTreePaths } from "@kixel-ai/quest-github/files";
 import {
 	ago,
 	type LabelEvent,
 	type LabelIds,
-	labelEvents,
 	readSnapshot,
 	type Snapshot,
 	starterHeld,
@@ -62,6 +68,8 @@ import type { LandingCheck, LandingHead } from "./landed";
 import { retire } from "./retire";
 import { PARKING, readRoutine } from "./routine";
 import type { SessionHold, SessionRecord } from "./session-holds";
+
+export type RepositoryReader = (repository: Repository) => Promise<GitHubReader>;
 
 /** How {@link take} takes a PR it holds no token for. */
 export interface TakeOptions {
@@ -83,9 +91,10 @@ export async function take(
 	token: string | null,
 	deps: GitHubDependencies,
 	options: TakeOptions = {},
+	reader?: RepositoryReader,
 ): Promise<Hold | null> {
 	const { record = null, taken } = options;
-	const labels = new Labels(pr, deps);
+	const labels = new Labels(pr, deps, true, reader === undefined ? undefined : await reader(pr), reader);
 	const snapshot = await labels.read();
 	open(snapshot);
 	let kept = record?.read() ?? null;
@@ -99,7 +108,7 @@ export async function take(
 	const mine = token ?? (kept?.handedOff ? null : (kept?.token ?? null));
 	if (mine !== null) {
 		const hold = keep(snapshot, mine, deps.now());
-		if (!options.interruptQueue) await untested(labels.github, pr, snapshot, token === null ? "" : " --token <token>");
+		if (!options.interruptQueue) await untested(labels.reader, pr, snapshot, token === null ? "" : " --token <token>");
 		await disarm(labels.github, snapshot, deps.warn);
 		// A session and its sub-agents share this record, so a hold given to one stays only its token's.
 		const handedOff = kept?.handedOff ?? false;
@@ -155,7 +164,7 @@ async function claim(
 		pending && !pending.voided && snapshot.labels.length > 0 ? latestHold(snapshot.events, ACTIVE_LABEL) : undefined;
 	if (ours?.id === pending?.after) ours = undefined;
 	if (ours === undefined) {
-		if (!interruptQueue) await untested(labels.github, labels.pr, snapshot);
+		if (!interruptQueue) await untested(labels.reader, labels.pr, snapshot);
 		if (ended) {
 			const previous = await endedHold(snapshot, ended);
 			// Reread, since the lookup took time in which another session may have taken it.
@@ -229,7 +238,7 @@ async function claim(
 	}
 	record?.save({ token, nonce: null, after: null, handedOff: false });
 	if (pending) {
-		if (!interruptQueue) await untested(labels.github, labels.pr, current);
+		if (!interruptQueue) await untested(labels.reader, labels.pr, current);
 		await disarm(labels.github, current, deps.warn);
 	}
 	taken?.(current);
@@ -246,7 +255,7 @@ const TESTING = ["AWAITING_CHECKS", "MERGEABLE", "LOCKED"];
  * Refuse a PR its queue is testing, whether the base's merge queue or `quest land`'s, since the push or disabled
  * auto-merge that follows a hold cancels the build. One whose head already failed a check needs the fix instead.
  */
-export async function untested(github: GitHub, pr: PullRequest, snapshot: Snapshot, token = ""): Promise<void> {
+export async function untested(github: GitHubReader, pr: PullRequest, snapshot: Snapshot, token = ""): Promise<void> {
 	const { url, head, queueState, autoMerge } = snapshot;
 	const native = queueState !== null && TESTING.includes(queueState);
 	if (!native && !autoMerge) return;
@@ -311,8 +320,9 @@ export async function finish(
 	token: string | null,
 	deps: GitHubDependencies,
 	check: LandingCheck,
+	reader?: RepositoryReader,
 ): Promise<{ hold: Hold | null; cleared: boolean }> {
-	const labels = new Labels(pr, deps);
+	const labels = new Labels(pr, deps, true, reader === undefined ? undefined : await reader(pr), reader);
 	const ownership = (pull: Snapshot) => {
 		open(pull);
 		if (token !== null) return keep(pull, token, deps.now());
@@ -363,10 +373,15 @@ export async function finish(
 		if (!handedBack(fresh.body)) return;
 		// A fork author who cannot label cannot land it either.
 		if (!fresh.awaitingPick && !fresh.forkAuthorWithoutLabels) await labels.add(fresh, AWAITING_PICK_LABEL);
-		await patchBody(labels.github, pr, (body) => {
-			settled(body);
-			return withoutHandBack(body);
-		});
+		await patchBody(
+			labels.github,
+			pr,
+			(body) => {
+				settled(body);
+				return withoutHandBack(body);
+			},
+			labels.reader,
+		);
 		cleared = true;
 	};
 	if (hold) await holding(hold, ready);
@@ -468,9 +483,21 @@ export interface LandRequest {
  * A quest branch's PR into another base first opens its quest's retirement PR, and a retirement PR waits for that
  * PR to merge ({@link retire}).
  */
-export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDependencies): Promise<LandingReceipt> {
+export async function land(
+	pr: PullRequest,
+	request: LandRequest,
+	deps: GitHubDependencies,
+	reader?: RepositoryReader,
+	repositoryReader: RepositoryReader | undefined = reader,
+): Promise<LandingReceipt> {
 	const { sha, method: named, direct = false, auto = false, prefix = "", token = null } = request;
-	const labels = new Labels(pr, deps, request.retryMutations !== false);
+	const labels = new Labels(
+		pr,
+		deps,
+		request.retryMutations !== false,
+		reader === undefined ? undefined : await reader(pr),
+		repositoryReader,
+	);
 	const holds = (snapshot: Snapshot) => token !== null && heldToken(snapshot, ACTIVE_LABEL) === token;
 	let facts: Partial<LandFacts> = { picked: sha };
 	/** Refuse what the policy blocks on `snapshot`, given every fact read so far and `read` now. */
@@ -484,7 +511,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		if (blocker !== undefined) throw refusal(snapshot, seen, blocker, mine, deps.now());
 	};
 	const unsignaled = async (snapshot: Snapshot) => {
-		const read = (await readSignals(labels.github, pr, [pr.number])).get(pr.number)!;
+		const read = (await readSignals(labels.reader, pr, [pr.number])).get(pr.number)!;
 		permit({ ...snapshot, head: read.head }, { signals: read.signals });
 	};
 	const snapshot = await labels.read();
@@ -516,12 +543,12 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 			);
 		return fresh;
 	};
-	permit(snapshot, { checks: { failing: await failedChecks(labels.github, pr, sha), pending: [] } });
+	permit(snapshot, { checks: { failing: await failedChecks(labels.reader, pr, sha), pending: [] } });
 	await unsignaled(snapshot);
 	const target = { ...pr, base: snapshot.base, baseSha: snapshot.baseSha };
-	permit(snapshot, { unreviewed: await unreviewedProtected(labels.github, target, sha) });
+	permit(snapshot, { unreviewed: await unreviewedProtected(labels.reader, target, sha) });
 	// A contributor's head lands only once a security pass read it and the PR body as GitHub holds it now.
-	const clearance = await contributorClearance(labels.github, target, sha);
+	const clearance = await contributorClearance(labels.reader, target, sha);
 	permit(snapshot, { trusted: clearance.trusted, uncleared: clearance.trusted ? null : clearance.uncleared });
 	if (!clearance.trusted) {
 		cleared = clearance.body;
@@ -532,12 +559,12 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 	}
 	if (auto) {
 		const [decisions, compared] = await Promise.all([
-			reviewDecisions(labels.github, target, sha),
-			headFiles(labels.github, pr, snapshot.base, sha),
+			reviewDecisions(labels.reader, target, sha),
+			headFiles(labels.reader, pr, snapshot.base, sha),
 		]);
 		const paths =
 			compared === null
-				? await headTreePaths(labels.github, pr, snapshot.baseSha, sha)
+				? await headTreePaths(labels.reader, pr, snapshot.baseSha, sha)
 				: compared.flatMap((file) => [
 						string(file.filename),
 						...(typeof file.previous_filename === "string" ? [file.previous_filename] : []),
@@ -545,12 +572,12 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		const agentRules = paths === null ? "it changes more files than GitHub lists" : instructionReason(paths);
 		let routine: LandFacts["routine"] = null;
 		if (agentRules === null && decisions === "pending" && PARKING.test(snapshot.branch)) {
-			const pull = object(await (await labels.github.request(`${repositoryPath(pr)}/pulls/${pr.number}`)).json());
+			const pull = object(await (await labels.reader.request(`${repositoryPath(pr)}/pulls/${pr.number}`)).json());
 			const changes = (compared ?? []).map((file) => ({
 				path: string(file.filename),
 				change: fileChange(file.status),
 			}));
-			routine = await readRoutine(labels.github, pr, pull, changes, prefix);
+			routine = await readRoutine(labels.reader, pr, pull, changes, prefix);
 		}
 		permit(snapshot, { decisions, routine, agentRules });
 	}
@@ -571,7 +598,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 			});
 		return receipt;
 	};
-	const needs = await requirements(labels.github, pr, snapshot.base);
+	const needs = await requirements(labels.reader, pr, snapshot.base);
 	const gated = needs.checks.some((check) => check.name === LAND_CHECK);
 	const readyToLand = async () => {
 		const fresh = await unchanged();
@@ -585,20 +612,28 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 	const prepare = async () => {
 		const fresh = await readyToLand();
 		// Opening the retirement PR writes to GitHub. Finish preflight first and recheck after the round trips.
-		const kind = await retire(labels.github, pr, fresh, sha, trunk, async (branch, tip, path) => {
-			const problems = await request.check({
-				...head,
-				branch,
-				base: trunk,
-				sha: tip,
-				closing: new Set(),
-				retire: path,
-			});
-			if (problems.length)
-				throw new Refusal(
-					`Deleting ${path} would break quest check on ${trunk}. Fix these on ${trunk} before landing:\n${problems.map(formatFinding).join("\n")}`,
-				);
-		});
+		const kind = await retire(
+			labels.github,
+			pr,
+			fresh,
+			sha,
+			trunk,
+			async (branch, tip, path) => {
+				const problems = await request.check({
+					...head,
+					branch,
+					base: trunk,
+					sha: tip,
+					closing: new Set(),
+					retire: path,
+				});
+				if (problems.length)
+					throw new Refusal(
+						`Deleting ${path} would break quest check on ${trunk}. Fix these on ${trunk} before landing:\n${problems.map(formatFinding).join("\n")}`,
+					);
+			},
+			labels.reader,
+		);
 		const last = kind === "none" ? fresh : await readyToLand();
 		await request.requesting?.();
 		if (holds(last)) {
@@ -613,7 +648,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		if (named !== undefined) deps.warn(`${snapshot.url} lands through quest land, which applies its own merge method`);
 		const method = signalMethod(repository, needs.rules, named, snapshot.url, snapshot.base);
 		await prepare();
-		return picked(await enqueue(labels.github, snapshot.id, snapshot.head, method));
+		return picked(await enqueue(labels.github, snapshot.id, snapshot.head, method, labels.reader));
 	}
 	// A merge queue is the repository's own gate: it applies its own method and needs no auto-merge setting.
 	if (snapshot.queue) {
@@ -638,7 +673,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 	// A merge queue tests the current base itself. Here nothing does, so the head must contain it.
 	const comparison = object(
 		await (
-			await labels.github.request(
+			await labels.reader.request(
 				`${repositoryPath(pr)}/compare/${encodeURIComponent(snapshot.base)}...${snapshot.head}?per_page=1`,
 			)
 		).json(),
@@ -650,7 +685,8 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		);
 	}
 	const fresh = await prepare();
-	const submit = (action: "merge" | "arm") => labels.github.land({ action, id: fresh.id, head: fresh.head, method });
+	const submit = (action: "merge" | "arm") =>
+		labels.github.land({ action, id: fresh.id, head: fresh.head, method }, labels.reader, labels.repositoryReader);
 	// Only --direct reaches here without auto-merge on; it merges at once rather than arm what GitHub refuses.
 	if (!fresh.unapproved && (repository.allow_auto_merge !== true || immediateMerge(fresh.mergeState, fresh.queue)))
 		return picked(await submit("merge"));
@@ -667,7 +703,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 			fresh.unapproved ||
 			fresh.base !== snapshot.base ||
 			!immediateMerge(fresh.mergeState, fresh.queue) ||
-			(await requirements(labels.github, pr, fresh.base)).checks.some((check) => check.name === LAND_CHECK)
+			(await requirements(labels.reader, pr, fresh.base)).checks.some((check) => check.name === LAND_CHECK)
 		)
 			throw error;
 		sameClosingInput(fresh);
@@ -678,7 +714,11 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 }
 
 /** The current checks that failed on `sha`, required or not: landing it would spend a queue build on a known failure. */
-async function failedChecks(github: GitHub, pr: PullRequest, sha: string): Promise<LandFacts["checks"]["failing"]> {
+async function failedChecks(
+	github: GitHubReader,
+	pr: PullRequest,
+	sha: string,
+): Promise<LandFacts["checks"]["failing"]> {
 	return (await currentChecks(github, pr, sha, await contexts(github, pr, sha))).checks
 		.map(classifyCheck)
 		.filter(({ outcome }) => outcome === "failing")
@@ -774,13 +814,18 @@ export const UNREFUSED = ["FORBIDDEN", "NOT_FOUND", "INSUFFICIENT_SCOPES", "INTE
 async function pick(labels: Labels, snapshot: Snapshot, method: Method): Promise<LandingReceipt> {
 	if (snapshot.queued) return { head: snapshot.head, outcome: "queued" };
 	try {
-		return await queueHead(labels.github, {
-			id: snapshot.id,
-			head: snapshot.head,
-			mergeState: snapshot.mergeState,
-			unapproved: snapshot.unapproved,
-			method,
-		});
+		return await queueHead(
+			labels.github,
+			{
+				id: snapshot.id,
+				head: snapshot.head,
+				mergeState: snapshot.mergeState,
+				unapproved: snapshot.unapproved,
+				method,
+			},
+			labels.reader,
+			labels.repositoryReader,
+		);
 	} catch (error) {
 		if (!(error instanceof GitHubGraphQLError) || error.types.some((type) => UNREFUSED.includes(type ?? "")))
 			throw error;
@@ -812,8 +857,13 @@ async function holding(hold: Hold, work: () => Promise<void>): Promise<Hold> {
 }
 
 /** Remove the label `token` holds. A label already gone is released; one added again since is not ours. */
-export async function release(pr: PullRequest, token: string, deps: GitHubDependencies): Promise<Hold> {
-	const labels = new Labels(pr, deps);
+export async function release(
+	pr: PullRequest,
+	token: string,
+	deps: GitHubDependencies,
+	reader?: RepositoryReader,
+): Promise<Hold> {
+	const labels = new Labels(pr, deps, true, reader === undefined ? undefined : await reader(pr), reader);
 	const snapshot = await labels.read();
 	const event = added(snapshot, token);
 	if (!snapshot.labels.includes(event.label)) {
@@ -926,42 +976,95 @@ function holder(snapshot: Snapshot, label: string, now: number): string {
 /** One PR's labels on GitHub. */
 class Labels {
 	readonly github: GitHub;
+	readonly reader: GitHubReader;
+	readonly repositoryReader?: RepositoryReader;
+	readonly #appReader: boolean;
 
 	constructor(
 		readonly pr: PullRequest,
 		private readonly deps: GitHubDependencies,
 		retryMutations = true,
+		reader?: GitHubReader,
+		repositoryReader?: RepositoryReader,
 	) {
 		this.github = new GitHub(deps, Infinity, retryMutations);
+		this.#appReader =
+			reader !== undefined && !(typeof reader.deps.readToken === "string" && reader.deps.readToken === deps.token);
+		this.reader = reader ?? this.github;
+		this.repositoryReader = repositoryReader;
 	}
 
 	read() {
-		return readSnapshot(this.github, this.pr);
+		return readSnapshot(this.reader, this.pr);
+	}
+
+	private has(snapshot: Awaited<ReturnType<typeof readSnapshot>>, name: keyof LabelIds): boolean {
+		return name === AWAITING_PICK_LABEL ? snapshot.awaitingPick : snapshot.labels.includes(name);
 	}
 
 	/** Add a label and return the label events GitHub's reply lists, which may lack the new one. */
 	async add(snapshot: Awaited<ReturnType<typeof readSnapshot>>, name: keyof LabelIds): Promise<LabelEvent[]> {
-		let label = snapshot.labelIds[name];
-		if (label === null) {
-			const data = await this.github.graphql(WRITE.createLabel, { repository: snapshot.repositoryNode, name });
-			label = string(object(object(data.createLabel).label).id);
+		const repository = repositoryPath(this.pr);
+		if (snapshot.labelIds[name] === null) {
+			await this.github.request(`${repository}/labels`, {
+				body: { name, color: "5319E7" },
+				allow: [422],
+				repeat: async () => {
+					const response = await this.reader.request(`${repository}/labels/${encodeURIComponent(name)}`, {
+						allow: [404],
+					});
+					return response.status === 404 ? undefined : response;
+				},
+			});
 		}
-		const data = await this.github.graphql(WRITE.addLabelsToLabelable, { id: snapshot.id, label });
-		const { labelable } = object(data.addLabelsToLabelable);
-		return labelable == null ? [] : labelEvents(object(labelable));
+		await this.github.request(`${repository}/issues/${this.pr.number}/labels`, {
+			body: { labels: [name] },
+			repeat: async () => {
+				const current = await this.read();
+				if (!this.has(current, name)) return undefined;
+				return Response.json({ labels: current.labels.map((label) => ({ name: label })) });
+			},
+		});
+		const before = new Set(snapshot.events.map(({ id }) => id));
+		for (let reads = 0; ; reads++) {
+			const current = await this.read();
+			if (current.events.some((event) => event.label === name && !before.has(event.id))) return current.events;
+			if (reads === CLAIM_READS - 1)
+				throw new Error(
+					`added ${name} to ${snapshot.url}, but GitHub does not list its label event; run the same command again`,
+				);
+			await this.deps.sleep(CLAIM_POLL_MS);
+		}
 	}
 
 	async remove(snapshot: Awaited<ReturnType<typeof readSnapshot>>, name: keyof LabelIds): Promise<void> {
-		const label = snapshot.labelIds[name];
-		if (label === null) throw new Error(`label ${name} missing from repository`);
-		// A lost reply can hide a successful removal followed by a new session taking the same label.
+		if (snapshot.labelIds[name] === null) throw new Error(`label ${name} missing from repository`);
+		// A lost reply can hide a successful removal followed by a new session taking the same label. The repeat
+		// callback rereads ownership before every resend, including after a rate-limit wait.
 		const token = name === ACTIVE_LABEL ? heldToken(snapshot, name) : undefined;
-		await this.github.graphql(WRITE.removeLabelsFromLabelable, { id: snapshot.id, label }, async () => {
-			if (token === undefined) return;
+		const currentAfterRetry = async () => {
 			const current = await this.read();
-			if (heldToken(current, name) !== token) await this.retract(snapshot.url, added(snapshot, token));
-			held(current, token);
-		});
+			if (token !== undefined && this.has(current, name)) {
+				const currentToken = heldToken(current, name);
+				if (currentToken !== token) await this.retract(snapshot.url, added(snapshot, token));
+				held(current, token);
+			}
+			return current;
+		};
+		await this.github.request(
+			`${repositoryPath(this.pr)}/issues/${this.pr.number}/labels/${encodeURIComponent(name)}`,
+			{
+				method: "DELETE",
+				allow: [404],
+				repeat: async () => {
+					const current = await currentAfterRetry();
+					return this.has(current, name) ? undefined : new Response(null, { status: 204 });
+				},
+				resend: async () => {
+					await currentAfterRetry();
+				},
+			},
+		);
 	}
 
 	/**
@@ -973,7 +1076,14 @@ class Labels {
 		const mine = `${subject}.${nonce}`;
 		let claims = await this.claims(subject, since);
 		if (claims.length === 0) {
-			await this.github.request(`${this.path}/${this.pr.number}/comments`, { body: { body: holdClaim(mine) } });
+			const body = holdClaim(mine);
+			await this.github.request(`${this.path}/${this.pr.number}/comments`, {
+				body: { body },
+				repeat: async () => {
+					const found = (await this.claims(subject, since)).find((claim) => claim.nonce === mine);
+					return found === undefined ? undefined : Response.json({ id: found.id }, { status: 201 });
+				},
+			});
 			// A listing can lag the write. Until it shows this claim, it may hide an earlier one too.
 			for (let reads = 1; ; reads++) {
 				claims = await this.claims(subject, since);
@@ -1019,8 +1129,10 @@ class Labels {
 	private async claims(subject: string, since: number): Promise<{ id: number; nonce: string }[]> {
 		const from = new Date(since - 1000).toISOString();
 		const [rows, viewer] = await Promise.all([
+			// A repository-scoped App token can report organization members as CONTRIBUTOR or NONE. Claim ordering is
+			// a safety check for concurrent holds, so list comments with the personal REST credential that posts them.
 			this.github.all(`${this.path}/${this.pr.number}/comments?since=${from}&per_page=100`),
-			this.github.viewer(),
+			this.#appReader ? this.personalViewer() : this.github.viewer(),
 		]);
 		return rows
 			.flatMap((row) => {
@@ -1034,7 +1146,23 @@ class Labels {
 	}
 
 	private async delete({ id }: { id: number }): Promise<void> {
-		await this.github.request(`${this.path}/comments/${id}`, { method: "DELETE", allow: [404] });
+		await this.github.request(`${this.path}/comments/${id}`, {
+			method: "DELETE",
+			allow: [404],
+			...(this.#appReader && {
+				repeat: async () => {
+					const found = (await this.reader.all(`${this.path}/${this.pr.number}/comments?per_page=100`)).some(
+						(row) => Number(row.id) === id,
+					);
+					return found ? undefined : new Response(null, { status: 204 });
+				},
+			}),
+		});
+	}
+
+	private async personalViewer(): Promise<string> {
+		const data = object(await (await this.github.request("/user")).json());
+		return string(data.login);
 	}
 }
 

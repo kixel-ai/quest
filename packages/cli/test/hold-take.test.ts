@@ -5,7 +5,7 @@ import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Refusal } from "@kixel-ai/quest-core/forge";
 import { type HeldPull, type HoldEnds, holdClaim, holdClaimNonce } from "@kixel-ai/quest-core/hold";
-import type { ObjectValue } from "@kixel-ai/quest-github/client";
+import { GitHubReader, type ObjectValue } from "@kixel-ai/quest-github/client";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
@@ -167,6 +167,100 @@ describe("taking a PR", () => {
 		const hold = await take(PR, null, pull.deps());
 		await release(PR, hold!.token, pull.deps());
 		expect(pull.writes).toEqual(["add quest:active", "remove quest:active"]);
+	});
+	test("an App reader keeps hold reads and label confirmations off personal GraphQL", async () => {
+		const pull = new FakePull();
+		const base = pull.deps();
+		let dropAdd = true;
+		let dropRemove = true;
+		const graphqlTokens: string[] = [];
+		const fetch: typeof globalThis.fetch = async (input, init) => {
+			const url = new URL(String(input));
+			const method = init?.method ?? "GET";
+			const token = String(new Headers(init?.headers).get("Authorization"));
+			if (url.pathname === "/graphql") graphqlTokens.push(token);
+			if (url.pathname === "/user") return Response.json({ login: "maintainer" });
+			if (url.pathname === "/repos/example/project/issues/7/labels" && method === "POST") {
+				const body = JSON.parse(String(init?.body)) as ObjectValue;
+				pull.label(String((body.labels as string[])[0]));
+				pull.writes.push("add quest:active");
+				if (dropAdd) {
+					dropAdd = false;
+					throw new TypeError("connection dropped after label add");
+				}
+				return Response.json({ labels: [{ name: "quest:active" }] });
+			}
+			if (url.pathname === "/repos/example/project/issues/7/labels/quest%3Aactive" && method === "DELETE") {
+				pull.labels = [];
+				pull.writes.push("remove quest:active");
+				if (dropRemove) {
+					dropRemove = false;
+					throw new TypeError("connection dropped after label removal");
+				}
+				return new Response(null, { status: 204 });
+			}
+			return base.fetch(input, init);
+		};
+		const deps = { ...base, fetch };
+		const app = new GitHubReader({
+			fetch,
+			now: base.now,
+			sleep: base.sleep,
+			readToken: "app",
+			quota: "wait",
+			warn: () => undefined,
+			viewer: async () => "maintainer",
+			viewerCanLabel: async () => true,
+		});
+		const reader = async () => app;
+		const hold = await take(PR, null, deps, {}, reader);
+		expect(hold).toEqual({ label: "quest:active", token: "LabeledEvent_1" });
+		await release(PR, hold!.token, deps, reader);
+		expect(pull.writes).toEqual(["add quest:active", "remove quest:active"]);
+		expect(graphqlTokens.every((token) => token === "Bearer app")).toBe(true);
+	});
+	test("rechecks the hold token before a rate-limited REST label resend", async () => {
+		const pull = new FakePull();
+		const token = pull.label("quest:active")!;
+		const base = pull.deps();
+		let limited = true;
+		const fetch: typeof globalThis.fetch = async (input, init) => {
+			const url = new URL(String(input));
+			if (
+				url.pathname === "/repos/example/project/issues/7/labels/quest%3Aactive" &&
+				init?.method === "DELETE" &&
+				limited
+			) {
+				limited = false;
+				return new Response(JSON.stringify({ message: "secondary limit" }), {
+					status: 429,
+					headers: { "retry-after": "1" },
+				});
+			}
+			return base.fetch(input, init);
+		};
+		const deps = {
+			...base,
+			fetch,
+			quota: "wait" as const,
+			sleep: async () => {
+				pull.labels = [];
+				pull.label("quest:active");
+			},
+		};
+		const app = new GitHubReader({
+			fetch,
+			now: base.now,
+			sleep: deps.sleep,
+			readToken: "app",
+			quota: "wait",
+			warn: () => undefined,
+			viewer: async () => "maintainer",
+			viewerCanLabel: async () => true,
+		});
+		await expect(release(PR, token, deps, async () => app)).rejects.toThrow("was added to");
+		expect(pull.labels).toEqual(["quest:active"]);
+		expect(pull.writes).toEqual([]);
 	});
 
 	/** A PR held once before, on which every read after a label is added hits the rate limit. */
@@ -527,6 +621,23 @@ describe("sharing one account", () => {
 		expect(hold!.token).toBe("LabeledEvent_2");
 		await release(PR, hold!.token, pull.deps());
 		expect(nonces(pull)).toEqual(["LabeledEvent_1.stale", "LabeledEvent_2.forged"]);
+	});
+
+	test("lists competing claims with personal REST when an App masks organization membership", async () => {
+		const pull = new FakePull();
+		pull.before.addLabelsToLabelable = () => void pull.comment(holdClaim("LabeledEvent_1.other"));
+		const base = pull.deps();
+		const fetch: typeof globalThis.fetch = async (input, init) => {
+			const url = new URL(String(input));
+			if (url.pathname.endsWith("/comments") && new Headers(init?.headers).get("authorization") === "Bearer app")
+				return Response.json(pull.comments.map((row) => ({ ...row, author_association: "CONTRIBUTOR" })));
+			return base.fetch(input, init);
+		};
+		const deps = { ...base, fetch };
+		const app = new GitHubReader({ ...base, fetch, readToken: "app" });
+		await expect(take(PR, null, deps, {}, async () => app)).rejects.toThrow("held by quest:active");
+		expect(nonces(pull)).toEqual(["LabeledEvent_1.other"]);
+		expect(pull.writes).toEqual(["add quest:active"]);
 	});
 
 	test("a take that failed after adding the label is finished by the same session, not another", async () => {

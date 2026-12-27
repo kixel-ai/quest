@@ -8,6 +8,7 @@ import { type ChangedFile, type EnqueueFacts, evaluatePr } from "@kixel-ai/quest
 import {
 	GitHub,
 	type GitHubDependencies,
+	GitHubReader,
 	type ObjectValue,
 	object,
 	reading,
@@ -19,6 +20,7 @@ import { fileChange, fileTexts, headFiles } from "@kixel-ai/quest-github/files";
 import { LAND_CHECK } from "@kixel-ai/quest-github/land";
 import { pullRequestStatus } from "@kixel-ai/quest-github/status";
 import { OWN_MERGE } from "../ci/own-build";
+import type { RepositoryReader } from "./hold";
 import { type LandRequest, land } from "./hold";
 import { readRoutine } from "./routine";
 
@@ -38,19 +40,21 @@ export async function enqueue(
 	pr: PullRequest,
 	{ prefix, own, check, picked }: EnqueueOptions,
 	deps: GitHubDependencies,
+	reader?: RepositoryReader,
 ): Promise<LandingReceipt | { skipped: string }> {
 	const github = new GitHub(deps);
 	const repository = object(await (await github.request(repositoryPath(pr))).json());
 	// Asked first, since GitHub hides what the rest reads from anyone else.
 	if (repository.permissions == null || object(repository.permissions).push !== true)
 		return { skipped: "you cannot push to the base repository" };
-	const facts = await enqueueFacts(github, pr, repository, prefix, deps);
+	const read = reader === undefined ? new GitHubReader(reading(deps)) : await reader(pr);
+	const facts = await enqueueFacts(github, read, pr, repository, prefix);
 	const { head } = facts;
 	if (own(head)) return { skipped: OWN_MERGE };
 	const refusal = enqueueRefusal(facts);
 	if (refusal !== null) return { skipped: refusal };
 	try {
-		return await land(pr, { sha: head, auto: true, prefix, check, picked }, deps);
+		return await land(pr, { sha: head, auto: true, prefix, check, picked }, deps, async () => read, reader);
 	} catch (error) {
 		if (error instanceof Refusal) return { skipped: error.message };
 		throw error;
@@ -60,19 +64,19 @@ export async function enqueue(
 /** Read `pr` as {@link enqueueRefusal} judges it, live from GitHub. */
 async function enqueueFacts(
 	github: GitHub,
+	reader: GitHubReader,
 	pr: PullRequest,
 	repository: ObjectValue,
 	prefix: string,
-	deps: GitHubDependencies,
 ): Promise<EnqueueFacts> {
 	const json = async (path: string) => object(await (await github.request(path)).json());
 	const pull = await json(`${repositoryPath(pr)}/pulls/${pr.number}`);
 	const [base, head] = [object(pull.base), object(pull.head)];
 	const [target, branch, sha] = [string(base.ref), string(head.ref), string(head.sha)];
 	const [status, needs, rows] = await Promise.all([
-		pullRequestStatus(pr, reading(deps)),
-		requirements(github, pr, target),
-		headFiles(github, pr, target, sha),
+		pullRequestStatus(pr, reader.deps),
+		requirements(reader, pr, target),
+		headFiles(reader, pr, target, sha),
 	]);
 	if (status.head !== sha)
 		throw new Error(`the head of ${status.url} moved while it was read; run quest pr ready again`);
@@ -83,11 +87,11 @@ async function enqueueFacts(
 	const queue = needs.rules.some((rule) => rule.type === "merge_queue");
 	const landed = needs.checks.some(({ name }) => name === LAND_CHECK);
 	const methods = ["allow_merge_commit", "allow_squash_merge", "allow_rebase_merge"];
-	const read = await fileTexts(github, pr, target, [MANIFEST_FILE, quest]);
+	const read = await fileTexts(reader, pr, target, [MANIFEST_FILE, quest]);
 	const root = read.get(MANIFEST_FILE) ?? null;
 	const manifests = new Map([
 		[MANIFEST_FILE, root],
-		...(await fileTexts(github, pr, target, root === null ? [] : manifestIncludes(root))),
+		...(await fileTexts(reader, pr, target, root === null ? [] : manifestIncludes(root))),
 	]);
 	return {
 		...status,
@@ -100,7 +104,7 @@ async function enqueueFacts(
 			return text === null ? null : { kind: "file", text };
 		}),
 		tracked: branch.startsWith("quest/") && read.get(quest) != null,
-		routine: files === null ? null : await readRoutine(github, pr, pull, files, prefix),
+		routine: files === null ? null : await readRoutine(reader, pr, pull, files, prefix),
 		files,
 		resolvesThreads: needs.rules.some(
 			(rule) => rule.type === "pull_request" && object(rule.parameters).required_review_thread_resolution === true,

@@ -64,10 +64,16 @@ export function registerHold(cli: Cli, pr: Command): void {
 						throw new InputError("--checkpoint cannot combine with --takeover=ended or --interrupt-queue");
 					const saved = located(value).then(async ({ pull }) => {
 						const { token, record } = holdOf(pull, options.token);
-						const result = await checkpoint(root(), pull, token, options.checkpoint!, claimDependencies().github(), {
-							remote: options.remote ?? "origin",
-							takeover: options.takeover === "starter",
-						});
+						const claims = claimDependencies();
+						const result = await checkpoint(
+							root(),
+							pull,
+							token,
+							options.checkpoint!,
+							claims.github(),
+							{ remote: options.remote ?? "origin", takeover: options.takeover === "starter" },
+							await claims.reader(pull),
+						);
 						if (token !== null) forget(cli, record, token);
 						return result;
 					});

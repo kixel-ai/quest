@@ -9,6 +9,7 @@ import {
 	CLOCK_SKEW,
 	GitHub,
 	GitHubGraphQLError,
+	GitHubHttpError,
 	GitHubRateLimitError,
 	type GitHubReader,
 	type ObjectValue,
@@ -157,13 +158,13 @@ function notFound(error: unknown) {
  * REST quota never stops a review, with its PR numbered `selection` or its branch of that name.
  */
 async function reviewRemote(top: string, name: string, deps: ClaimDependencies, selection: number | string) {
-	let opened: GitHub | undefined;
-	const client = () => (opened ??= new GitHub(deps.github()));
+	const client = () => new GitHub(deps.github());
 	const pull = typeof selection === "number";
 	const source = {
 		async info({ owner, repo }: Repository) {
+			const reader = await deps.reader({ owner, repo });
 			const query = (include: boolean) =>
-				client().graphql(PREFLIGHT, {
+				reader.graphql(PREFLIGHT, {
 					owner,
 					name: repo,
 					pull: include,
@@ -184,6 +185,16 @@ async function reviewRemote(top: string, name: string, deps: ClaimDependencies, 
 			const parent = info.isFork === true && info.parent != null ? object(info.parent) : null;
 			const pr = info.pullRequest == null ? null : object(info.pullRequest);
 			const ref = pr ? pr.baseRef : info.ref;
+			let push: boolean | null = null;
+			try {
+				const permissions = object(await (await client().request(repositoryPath({ owner, repo }))).json()).permissions;
+				const pushPermission =
+					permissions != null && typeof permissions === "object" ? object(permissions).push : undefined;
+				push = typeof pushPermission === "boolean" ? pushPermission : null;
+			} catch (error) {
+				if (!(error instanceof GitHubRateLimitError) && !(error instanceof GitHubHttpError && error.status === 403))
+					throw error;
+			}
 			return {
 				repository: named(info),
 				id,
@@ -192,12 +203,11 @@ async function reviewRemote(top: string, name: string, deps: ClaimDependencies, 
 				tip: ref == null ? null : string(object(object(ref).target).oid),
 				parent: parent && named(parent),
 				isolated: info.isPrivate === true && parent !== null && parent.isPrivate !== true,
-				push:
-					info.viewerPermission == null ? null : ["ADMIN", "MAINTAIN", "WRITE"].includes(string(info.viewerPermission)),
+				push,
 			};
 		},
 		async has(repository: Repository, path: string) {
-			const data = await client()
+			const data = await (await deps.reader(repository))
 				.graphql(
 					`query QuestParent($owner:String!, $repo:String!, $file:String!) {
 				repository(owner:$owner,name:$repo) { object(expression:$file) { oid } }

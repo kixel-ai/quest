@@ -96,7 +96,7 @@ export async function startQuest(
 		throw new Refusal(
 			`local branch ${conflict} conflicts with ${branch}; stop and report this without deleting or renaming it`,
 		);
-	const stale = await staleLocal(root, target, branch, parked);
+	const stale = await staleLocal(root, target, branch, parked, deps);
 	const holder = checkedOut(root).get(`refs/heads/${branch}`);
 	if (holder !== undefined && !existsSync(holder))
 		throw new Refusal(
@@ -141,7 +141,7 @@ export async function startQuest(
 		);
 	} catch (error) {
 		if (error instanceof Refusal) throw error;
-		const message = await obstructed(root, up, remote, path, branch);
+		const message = await obstructed(root, up, remote, path, branch, deps);
 		throw message === null ? error : new Refusal(message);
 	}
 
@@ -223,6 +223,7 @@ async function staleLocal(
 	{ up, base, onto }: Target,
 	branch: string,
 	parked: Parked | null,
+	deps: ClaimDependencies,
 ): Promise<string | null> {
 	const ref = `refs/heads/${branch}`;
 	if (!succeeds(root, ["rev-parse", "--verify", "--quiet", ref])) return null;
@@ -243,15 +244,15 @@ async function staleLocal(
 		return tip;
 	const github = up.github;
 	if (github === null) return null;
-	const merged = (await mergedPulls(github.client, github.repository, github.head, branch)).filter(
+	const reader = await deps.reader(github.repository);
+	const merged = (await mergedPulls(reader, github.repository, github.head, branch)).filter(
 		({ base: landed }) => landed === github.defaultBranch || landed === onto?.branch,
 	);
 	const local = merged.filter(({ head }) => succeeds(root, ["cat-file", "-e", `${head}^{commit}`]));
 	if (local.some(({ head }) => succeeds(root, ["merge-base", "--is-ancestor", tip, head]))) return tip;
 	// A head this clone never fetched, as when the queue pushed a fix before merging, is compared on the forge.
 	for (const { head } of merged) {
-		if (!local.some((each) => each.head === head) && (await reaches(github.client, github.repository, tip, head)))
-			return tip;
+		if (!local.some((each) => each.head === head) && (await reaches(reader, github.repository, tip, head))) return tip;
 	}
 	const beyond = local.find(({ head }) => succeeds(root, ["merge-base", "--is-ancestor", head, tip]));
 	if (beyond) {
@@ -304,6 +305,7 @@ async function obstructed(
 	remote: string,
 	path: string,
 	branch: string,
+	deps: ClaimDependencies,
 ): Promise<string | null> {
 	const parts = branch.split("/");
 	const patterns = parts.slice(1).map((_, i) => `refs/heads/${parts.slice(0, i + 1).join("/")}`);
@@ -327,7 +329,14 @@ async function obstructed(
 	const states = await Promise.all(
 		found.map(async ({ tip, name }) => {
 			if (github === null) return `- ${name}: whether it is a merged PR's head is unknown off GitHub`;
-			const url = await mergedPull(github.client, github.repository, github.head, name, tip, github.defaultBranch);
+			const url = await mergedPull(
+				await deps.reader(github.repository),
+				github.repository,
+				github.head,
+				name,
+				tip,
+				github.defaultBranch,
+			);
 			return `- ${name}: ${url === null ? "not a merged PR's head" : `the head of ${url}, which merged`}`;
 		}),
 	);
@@ -492,7 +501,7 @@ async function openDraft(
 		parked === null ? "" : `\n\nResumes ${parked.pull ?? `\`${parked.branch}\``}, parked at ${parked.sha}.`;
 	const models = size === null ? "" : `\n\n## Models\n\n- Size: ${size}`;
 	const body = `Claims [${path}](${hosting.link(path)}).${resumes}${models}`;
-	const writes = new GitHubWrites(deps.github(), landingCheck(root));
+	const writes = new GitHubWrites(deps.github(), landingCheck(root), deps.reader);
 	/** Take the claim back, each step whatever became of the other, and say what is left of it for the user to undo. */
 	const takeBack = async (created: OpenPull | null): Promise<string> => {
 		const failed: string[] = [];
@@ -626,7 +635,7 @@ export async function abortQuest(
 	// Deleting first means the lease decides: a push since the check keeps both the branch and its PR.
 	if (pushed !== undefined) deleteBranch(root, remote, branch, tip);
 	if (hosting) {
-		const writes = new GitHubWrites(deps.github(), landingCheck(root));
+		const writes = new GitHubWrites(deps.github(), landingCheck(root), deps.reader);
 		for (const pull of closing) await writes.close({ ...hosting.repository, number: pull.number });
 	}
 	return { branch, closed: closing.map((pull) => pull.url) };

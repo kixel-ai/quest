@@ -4,7 +4,7 @@
 
 Establish a single source of truth in `packages/github` for commit `statusCheckRollup` querying, pagination, and required-check/workflow matching, plus parsed branch ruleset capabilities on `requirements()`, eliminating four duplicated check-rollup implementations and seven inline ruleset parsers across `packages/github`, `packages/cli`, and `packages/land`.
 
-Non-goals: changing the public `Check` JSON schema or plain-line output format of `quest pr status` (`docs/pull-requests.md`), replacing `PULL_MUTATIONS` or moving edit/comment/close writes to REST (tracked separately in [cli-app-reads-and-rest-writes.md](/quest/m0/scaling/cli-app-reads-and-rest-writes.md)), or altering merge-queue / check-gating policy.
+Non-goals: changing the public `Check` JSON schema or plain-line output format of `quest pr status` (`docs/pull-requests.md`), replacing `PULL_MUTATIONS` or moving edit/comment/close writes to REST (tracked separately in [cli-app-reads-and-rest-writes.md](https://github.com/kixel-ai/quest/pull/2775)), or altering merge-queue / check-gating policy.
 
 ## Plan
 
@@ -25,4 +25,4 @@ Non-goals: changing the public `Check` JSON schema or plain-line output format o
 ## Related
 
 - [Split core into manifest and decouple land from cli](/quest/m1/conflict-decoupling/split-core-and-decouple-land-from-cli.md) - moves `packages/cli/src/pr/land.ts` into `packages/local/src/pr/land.ts`; placing shared rollup and ruleset helpers in `packages/github` shrinks both packages
-- [Move CLI GitHub reads to App tokens and non-GraphQL writes to REST](/quest/m0/scaling/cli-app-reads-and-rest-writes.md) - handles CLI write transport separately without colliding with this read/ruleset consolidation
+- [Move CLI GitHub reads to App tokens and non-GraphQL writes to REST](https://github.com/kixel-ai/quest/pull/2775) - handles CLI write transport separately without colliding with this read/ruleset consolidation

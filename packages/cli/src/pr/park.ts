@@ -12,7 +12,7 @@ import { questItems } from "@kixel-ai/quest-core/pr-body";
 import { check, formatFinding } from "@kixel-ai/quest-core/rules";
 import { supersededPulls } from "@kixel-ai/quest-core/supersedes";
 import { mergedPull } from "@kixel-ai/quest-github/claims";
-import { GitHub, type ObjectValue, object, repositoryPath, requirements, string } from "@kixel-ai/quest-github/client";
+import { type ObjectValue, object, repositoryPath, requirements, string } from "@kixel-ai/quest-github/client";
 import { readSnapshot, starterHeld } from "@kixel-ai/quest-github/hold";
 import { snapshot } from "../quest/tree";
 import { git } from "../sys/git";
@@ -87,10 +87,10 @@ export async function parkPull(
 	if (!same(hosting.head, repository))
 		throw new Refusal(`${at.remote} pushes to a fork; park ${url} from a clone that pushes to ${name}`);
 
-	const github = new GitHub(deps.github());
-	const writes = new GitHubWrites(deps.github(), landingCheck(root));
+	const reader = await deps.reader(repository);
+	const writes = new GitHubWrites(deps.github(), landingCheck(root), deps.reader);
 	const path = repositoryPath(repository);
-	const read = async (number: number) => pullOf(object(await (await github.request(`${path}/pulls/${number}`)).json()));
+	const read = async (number: number) => pullOf(object(await (await reader.request(`${path}/pulls/${number}`)).json()));
 	const draft = await read(pull.number);
 	if (draft.from?.toLowerCase() !== name.toLowerCase())
 		throw new Refusal(`${url} is from a fork, whose branch is not yours to park`);
@@ -104,13 +104,13 @@ export async function parkPull(
 	// Its number keeps each draft's parking PR apart, and finds it again.
 	const branch = `quest-park/${claim.slice("quest/".length).replaceAll("/", "-")}-${pull.number}`;
 	const query = new URLSearchParams({ state: "all", head: `${repository.owner}:${branch}`, per_page: "100" });
-	const earlier = (await github.all(`${path}/pulls?${query}`)).map(pullOf).filter(({ base }) => base === defaultBranch);
+	const earlier = (await reader.all(`${path}/pulls?${query}`)).map(pullOf).filter(({ base }) => base === defaultBranch);
 	const pins = (parking: Pull) =>
 		supersededPulls(parking.body, name, parking.number).some(
 			({ number, head }) => number === pull.number && head === draft.sha,
 		);
 	for (const parking of earlier.filter((each) => each.state !== "open" && pins(each))) {
-		const by = await mergedPull(github, repository, repository, branch, parking.sha, defaultBranch);
+		const by = await mergedPull(reader, repository, repository, branch, parking.sha, defaultBranch);
 		if (by !== null) return retire(root, at.remote, writes, read, repository, draft, by);
 	}
 
@@ -118,14 +118,14 @@ export async function parkPull(
 	if (!draft.draft) throw new Refusal(`${url} is ready for review, so land it or hand it back first`);
 	if (draft.base !== defaultBranch)
 		throw new Refusal(`${url} is into ${draft.base}, and only a draft into ${defaultBranch} can be parked`);
-	const held = await readSnapshot(github, pull);
+	const held = await readSnapshot(reader, pull);
 	if (held.labels.length > 0)
 		throw new Refusal(`${url} is held by ${held.labels[0]}; if the hold is yours, run quest pr release first`);
 	if (starterHeld(held))
 		throw new Refusal(
 			`${url} is a draft its starter still holds; say what blocks it under ## Waiting in its body first`,
 		);
-	const landing = parkedLanding(await requirements(github, repository, defaultBranch));
+	const landing = parkedLanding(await requirements(reader, repository, defaultBranch));
 	if (landing === null)
 		throw new Refusal(
 			`${defaultBranch} lands PRs later through GitHub's auto-merge, with no quest-land to close ${url} and free its claim then; run quest-land there, or close the draft by hand`,
@@ -133,7 +133,7 @@ export async function parkPull(
 
 	const open = earlier.find(({ state }) => state === "open");
 	if (open !== undefined && pins(open)) {
-		const { autoMerge, queued } = await readSnapshot(github, { ...repository, number: open.number });
+		const { autoMerge, queued } = await readSnapshot(reader, { ...repository, number: open.number });
 		if (autoMerge || queued) return [open.url, `already landing ${open.sha}`];
 	}
 

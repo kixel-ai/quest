@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { commit, git } from "@kixel-ai/quest-core/test/git-history";
+import { GitHubReader } from "@kixel-ai/quest-github/client";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
@@ -15,6 +16,27 @@ import { GitHubWrites } from "../src/pr/writes";
 import { clone, tip, UPSTREAM, upstream } from "./claim-fakes";
 import { clean, FakePull, FORK, HEAD, PR, realCheck, refused, URL_ } from "./hold-fixture";
 import { repository } from "./quest-repository";
+
+/** A repository App reader, while read GraphQL on the personal writer token is unavailable. */
+function splitPersonalAndApp(pull: FakePull) {
+	const base = pull.deps();
+	const route: typeof globalThis.fetch = async (input, init) => {
+		const headers = new Headers(init?.headers);
+		const query =
+			init?.body === undefined ? "" : String((JSON.parse(String(init.body)) as { query?: unknown }).query ?? "");
+		if (
+			new URL(String(input)).pathname === "/graphql" &&
+			headers.get("authorization") === "Bearer personal" &&
+			query.trimStart().startsWith("query")
+		)
+			return Response.json({ errors: [{ message: "personal GraphQL quota exhausted" }] }, { status: 403 });
+		return base.fetch(input, init);
+	};
+	return {
+		personal: { ...base, token: "personal", fetch: route },
+		reader: new GitHubReader({ ...base, readToken: "app", fetch: route }),
+	};
+}
 
 describe("pr hold --checkpoint", () => {
 	/** A held PR whose branch is checked out with `hook` as its pre-push hook, and one new file staged. */
@@ -58,6 +80,15 @@ describe("pr hold --checkpoint", () => {
 			unstubAllEnvs();
 			unstubAllGlobals();
 		}
+	});
+
+	test("checkpoint keeps read GraphQL on the repository App when the personal quota is exhausted", async () => {
+		const { dir, pull } = work();
+		const token = pull.label("quest:active")!;
+		const { personal, reader } = splitPersonalAndApp(pull);
+		const result = await checkpoint(dir, PR, token, "stuck", personal, { remote: "origin", takeover: false }, reader);
+		expect(result).toMatchObject({ commit: "created", push: "pushed" });
+		expect(pull.body).toContain("- Maintainer: stuck");
 	});
 
 	test("commits all but .tmp, drafts, pushes, records the wait, and gives up the hold", async () => {
@@ -342,7 +373,11 @@ describe("ready", () => {
 			expect(receipt).toEqual({ head: HEAD, outcome: "armed" });
 			expect(pull.labels).toEqual(fails ? ["quest:awaiting-pick"] : []);
 			expect(warnings).toEqual(
-				fails ? [`${URL_} was picked, but quest:awaiting-pick is still on it: GitHub GraphQL error: no`] : [],
+				fails
+					? [
+							`${URL_} was picked, but quest:awaiting-pick is still on it: GitHub HTTP 403 for /repos/example/project/issues/7/labels/quest%3Aawaiting-pick; no`,
+						]
+					: [],
 			);
 		}
 	});
@@ -367,6 +402,61 @@ describe("ready", () => {
 		};
 		await finish(PR, pull.label("quest:active")!, pull.deps(), clean);
 		expect(pull.body).toBe("Summary.\n\n## Decisions\n\n- Agent: kept x");
+	});
+
+	test("ready keeps read GraphQL on the repository App when the personal quota is exhausted", async () => {
+		const pull = new FakePull();
+		pull.draft = true;
+		pull.body = "Summary.\n\n## Waiting\n\n- [x] Pick one.";
+		const token = pull.label("quest:active")!;
+		const { personal, reader } = splitPersonalAndApp(pull);
+		const writes = new GitHubWrites(personal, clean, async () => reader);
+		expect(await writes.ready(PR, token)).toMatchObject({ cleared: true });
+		expect(pull.draft).toBe(false);
+		expect(pull.body).toBe("Summary.");
+	});
+
+	test("automatic landing keeps read GraphQL on the repository App when the personal quota is exhausted", async () => {
+		const pull = new FakePull();
+		pull.allowAutoMerge = null;
+		const { personal, reader } = splitPersonalAndApp(pull);
+		const writes = new GitHubWrites(personal, clean, async () => reader);
+		expect(await writes.pick(PR, { head: pull.head, method: "merge", direct: true })).toMatchObject({
+			outcome: "merged",
+		});
+	});
+
+	test("automatic landing reads existing auto-merge activity with the head repository reader", async () => {
+		const pull = new FakePull();
+		pull.allowAutoMerge = null;
+		pull.headRepository = "stranger/project";
+		pull.fork = true;
+		pull.autoMerge = { enabledAt: "2026-10-21T12:00:00Z" };
+		const base = pull.deps();
+		const fetch: typeof globalThis.fetch = async (input, init) => {
+			const url = new URL(String(input));
+			const token = new Headers(init?.headers).get("authorization");
+			if (url.pathname === "/repos/stranger/project/activity") {
+				if (token === "Bearer base") return Response.json({ message: "Not Found" }, { status: 404 });
+				if (token === "Bearer fork")
+					return Response.json([
+						{
+							activity_type: "push",
+							after: pull.head,
+							timestamp: "2026-10-21T11:00:00Z",
+						},
+					]);
+			}
+			return base.fetch(input, init);
+		};
+		const baseReader = new GitHubReader({ ...base, fetch, readToken: "base" });
+		const forkReader = new GitHubReader({ ...base, fetch, readToken: "fork" });
+		const writes = new GitHubWrites({ ...base, token: "personal", fetch }, clean, async (repository) =>
+			repository.owner === "stranger" ? forkReader : baseReader,
+		);
+		expect(await writes.pick(PR, { head: pull.head, method: "merge", direct: true })).toMatchObject({
+			outcome: "merged",
+		});
 	});
 
 	test("a draft its starter holds without a token loses its settled Waiting section too", async () => {

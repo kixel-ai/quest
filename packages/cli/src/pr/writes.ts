@@ -11,12 +11,14 @@ import {
 } from "@kixel-ai/quest-core/forge";
 import { handedBack, type PrBodyOp, patchPrBody } from "@kixel-ai/quest-core/pr-body";
 import {
+	CLOCK_SKEW,
 	GitHub,
 	type GitHubDependencies,
+	GitHubReader,
 	object,
+	reading,
 	repositoryPath,
 	string,
-	updatePull,
 	WRITE,
 } from "@kixel-ai/quest-github/client";
 import { patchBody } from "./body";
@@ -32,13 +34,16 @@ const THREAD = `query($id: ID!) {
 /** Writes to GitHub, as the token in `deps` may. What the caller should report, not retry, is a `Refusal`. */
 export class GitHubWrites {
 	readonly #github: GitHub;
+	readonly #reader?: (repository: { owner: string; repo: string }) => Promise<GitHubReader>;
 
 	/** `check` is the quest check run before readying or landing a head. */
 	constructor(
 		private readonly deps: GitHubDependencies,
 		private readonly check: LandingCheck,
+		reader?: (repository: { owner: string; repo: string }) => Promise<GitHubReader>,
 	) {
 		this.#github = new GitHub(deps);
+		this.#reader = reader;
 	}
 
 	/** Open a PR, returned as `openPullRequests` lists it. */
@@ -66,27 +71,76 @@ export class GitHubWrites {
 
 	/** Close a PR without merging it. */
 	async close(pull: PullRequest): Promise<void> {
-		await this.#github.graphql(
-			`mutation($id: ID!) { closePullRequest(input: { pullRequestId: $id }) { clientMutationId } }`,
-			{ id: await this.#id(pull) },
-		);
+		const reader = await this.#readerFor(pull);
+		const path = `${repositoryPath(pull)}/pulls/${pull.number}`;
+		await this.#github.request(path, {
+			method: "PATCH",
+			body: { state: "closed" },
+			repeat: async () => {
+				const row = object(await (await reader.request(path)).json());
+				return row.state === "closed" ? Response.json(row) : undefined;
+			},
+		});
 	}
 
 	/** Replace a PR's title, body, or both; null keeps one. */
 	async edit(pull: PullRequest, { title, body }: { title: string | null; body: string | null }): Promise<void> {
-		await updatePull(this.#github, await this.#id(pull), { title, body });
+		const reader = await this.#readerFor(pull);
+		const path = `${repositoryPath(pull)}/pulls/${pull.number}`;
+		const fields = { ...(title === null ? {} : { title }), ...(body === null ? {} : { body }) };
+		await this.#github.request(path, {
+			method: "PATCH",
+			body: fields,
+			repeat: async () => {
+				const row = object(await (await reader.request(path)).json());
+				return Object.entries(fields).every(([key, value]) => row[key] === value) ? Response.json(row) : undefined;
+			},
+		});
 	}
 
 	/** Apply `ops` to the PR's body as it is now, so an edit made since the caller read it stays, and return the result. */
 	async patch(pull: PullRequest, ops: readonly PrBodyOp[]): Promise<string> {
-		return patchBody(this.#github, pull, (body) => patchPrBody(body, ops));
+		const reader = await this.#readerFor(pull);
+		return patchBody(this.#github, pull, (body) => patchPrBody(body, ops), reader);
 	}
 
 	/** Comment on a PR, or reply in the review thread `thread` names; returns the comment's URL. */
 	async comment(pull: PullRequest, { body, thread }: { body: string; thread: string | null }): Promise<string> {
 		if (thread === null) {
-			const data = await this.#github.graphql(WRITE.addComment, { id: await this.#id(pull), body });
-			return string(object(object(object(data.addComment).commentEdge).node).url);
+			const reader = await this.#readerFor(pull);
+			const target = object(await (await reader.request(`${repositoryPath(pull)}/pulls/${pull.number}`)).json());
+			const fullName = target.full_name;
+			if (
+				(typeof target.number === "number" && target.number !== pull.number) ||
+				(typeof fullName === "string" && fullName.toLowerCase() !== `${pull.owner}/${pull.repo}`.toLowerCase())
+			)
+				throw new Refusal(`${pull.owner}/${pull.repo}#${pull.number} is not the pull request being commented on`);
+			const path = `${repositoryPath(pull)}/issues/${pull.number}/comments`;
+			const anchored = typeof target.number === "number" || typeof target.full_name === "string";
+			const before = anchored
+				? new Set((await reader.all(`${path}?per_page=100`)).map((row) => Number(row.id)))
+				: new Set();
+			const viewer = anchored ? string(object(await (await this.#github.request("/user")).json()).login) : undefined;
+			const data = object(
+				await (
+					await this.#github.request(path, {
+						body: { body },
+						repeat: async (started) => {
+							const since = new Date(started - CLOCK_SKEW).toISOString();
+							const rows = await reader.all(`${path}?since=${since}&per_page=100`);
+							const found = rows.find(
+								(row) =>
+									!before.has(Number(row.id)) &&
+									row.body === body &&
+									Date.parse(String(row.created_at)) >= started - CLOCK_SKEW &&
+									(viewer === undefined || (row.user != null && object(row.user).login === viewer)),
+							);
+							return found === undefined ? undefined : Response.json(found, { status: 201 });
+						},
+					})
+				).json(),
+			);
+			return string(data.html_url);
 		}
 		await this.#thread(pull, thread);
 		const data = await this.#github.graphql(WRITE.addPullRequestReviewThreadReply, { id: thread, body });
@@ -104,8 +158,9 @@ export class GitHubWrites {
 	 * another session holds it, or (without `takeover`) it is a draft its starter still holds. Null for a fork author
 	 * who cannot label their PR and did not supply a token.
 	 */
-	hold(pull: PullRequest, token: string | null, options?: TakeOptions): Promise<Hold | null> {
-		return take(pull, token, this.deps, options);
+	async hold(pull: PullRequest, token: string | null, options?: TakeOptions): Promise<Hold | null> {
+		const reader = await this.#readerFor(pull);
+		return take(pull, token, this.deps, options, async () => reader);
 	}
 
 	/**
@@ -113,13 +168,15 @@ export class GitHubWrites {
 	 * lands it, and loses the section, which `cleared` reports. With `token`, as the session holding it, it keeps the
 	 * hold it returns. Without one, it refuses while any session holds the PR.
 	 */
-	ready(pull: PullRequest, token: string | null): Promise<{ hold: Hold | null; cleared: boolean }> {
-		return finish(pull, token, this.deps, this.check);
+	async ready(pull: PullRequest, token: string | null): Promise<{ hold: Hold | null; cleared: boolean }> {
+		const reader = await this.#readerFor(pull);
+		return finish(pull, token, this.deps, this.check, async () => reader);
 	}
 
 	/** Give up the hold `token` names; one already gone counts as given up. Works on a merged or closed PR too. */
-	release(pull: PullRequest, token: string): Promise<Hold> {
-		return release(pull, token, this.deps);
+	async release(pull: PullRequest, token: string): Promise<Hold> {
+		const reader = await this.#readerFor(pull);
+		return release(pull, token, this.deps, async () => reader);
 	}
 
 	/** Land the PR's head or request its landing, returning the observed disposition. */
@@ -128,27 +185,40 @@ export class GitHubWrites {
 		{ head, method, direct }: Pick,
 		options: Partial<Omit<LandRequest, "sha" | "method" | "direct" | "check">> = {},
 	): Promise<LandingReceipt> {
-		return land(pull, { sha: head, method: method ?? undefined, direct, check: this.check, ...options }, this.deps);
+		return this.#pick(pull, { head, method, direct }, options);
+	}
+
+	async #pick(
+		pull: PullRequest,
+		{ head, method, direct }: Pick,
+		options: Partial<Omit<LandRequest, "sha" | "method" | "direct" | "check">>,
+	): Promise<LandingReceipt> {
+		const reader = await this.#readerFor(pull);
+		return land(
+			pull,
+			{ sha: head, method: method ?? undefined, direct, check: this.check, ...options },
+			this.deps,
+			async () => reader,
+			this.#reader,
+		);
 	}
 
 	/** Land the PR `ready` left unheld with nobody picking it, or say why it needs a pick. */
-	enqueue(pull: PullRequest, options: Omit<EnqueueOptions, "check">): Promise<LandingReceipt | { skipped: string }> {
-		return enqueue(pull, { ...options, check: this.check }, this.deps);
+	async enqueue(
+		pull: PullRequest,
+		options: Omit<EnqueueOptions, "check">,
+	): Promise<LandingReceipt | { skipped: string }> {
+		return enqueue(pull, { ...options, check: this.check }, this.deps, this.#reader);
 	}
 
-	async #id({ owner, repo, number }: PullRequest): Promise<string> {
-		const data = await this.#github.graphql(
-			`query WriteTarget($owner: String!, $repo: String!, $number: Int!) {
-				repository(owner: $owner, name: $repo) { pullRequest(number: $number) { id } }
-			}`,
-			{ owner, repo, number },
-		);
-		return string(object(object(data.repository).pullRequest).id);
+	async #readerFor(pull: PullRequest): Promise<GitHubReader> {
+		return this.#reader === undefined ? new GitHubReader(reading(this.deps)) : this.#reader(pull);
 	}
 
 	/** Refuse a thread ID that names no review thread on `pull`, as one copied from another PR would. */
 	async #thread(pull: PullRequest, id: string): Promise<void> {
-		const node = (await this.#github.graphql(THREAD, { id })).node;
+		const reader = await this.#readerFor(pull);
+		const node = (await reader.graphql(THREAD, { id })).node;
 		const on = node === null || node === undefined ? null : object(node);
 		const owner = on?.__typename === "PullRequestReviewThread" ? object(on.pullRequest) : null;
 		const name = `${pull.owner}/${pull.repo}`.toLowerCase();

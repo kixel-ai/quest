@@ -37,7 +37,7 @@ const FIELDS = `{
 	${HOLD_FIELDS}
 	id url state updatedAt baseRefName baseRefOid headRefName headRefOid mergeStateStatus reviewDecision isMergeQueueEnabled isInMergeQueue
 	mergeQueueEntry { state } autoMergeRequest { enabledAt }
-	isCrossRepository headRepository { nameWithOwner } viewerDidAuthor viewerCanLabel
+	isCrossRepository headRepository { nameWithOwner }
 }`;
 
 const READ = `query HoldOwnership($owner: String!, $repo: String!, $number: Int!) {
@@ -125,10 +125,18 @@ export async function readSnapshot(
 	const pull = object(repository).pullRequest;
 	if (pull === null) throw new Error(`${pr.owner}/${pr.repo}#${pr.number} is not a pull request`);
 	const { id, databaseId, active, awaitingPick } = object(repository);
-	await readHoldEvents(github, pr, object(pull));
+	const row = object(pull);
+	await readHoldEvents(github, pr, row);
 	const labelId = (label: unknown) => (label === null ? null : string(object(label).id));
+	const snapshot = snapshotOf(row);
+	if (snapshot.crossRepository && (github.deps.viewer !== undefined || github.deps.viewerCanLabel !== undefined)) {
+		const author = row.author == null ? null : object(row.author).login;
+		const viewer = await github.viewer();
+		const canLabel = github.deps.viewerCanLabel ? await github.deps.viewerCanLabel(pr) : true;
+		snapshot.forkAuthorWithoutLabels = author === viewer && canLabel === false;
+	}
 	return {
-		...snapshotOf(object(pull)),
+		...snapshot,
 		repositoryId: Number(databaseId),
 		repositoryNode: string(id),
 		labelIds: { [ACTIVE_LABEL]: labelId(active), [AWAITING_PICK_LABEL]: labelId(awaitingPick) },
@@ -176,8 +184,7 @@ function snapshotOf(row: ObjectValue): Snapshot {
 		autoMerge: row.autoMergeRequest != null,
 		crossRepository: row.isCrossRepository === true,
 		headRepository: row.headRepository == null ? null : string(object(row.headRepository).nameWithOwner),
-		forkAuthorWithoutLabels:
-			row.isCrossRepository === true && row.viewerDidAuthor === true && row.viewerCanLabel === false,
+		forkAuthorWithoutLabels: false,
 		labels: labels.filter(isHoldLabel),
 		awaitingPick: labels.includes(AWAITING_PICK_LABEL),
 		events: labelEvents(row),

@@ -13,6 +13,9 @@ import { pinned } from "./land";
 const API = "https://api.github.com";
 const MAX_SLEEP = 2_147_483_647;
 
+/** Resolve a repository to the read credential that may see its private data. */
+export type RepositoryReader = (repository: Repository) => Promise<GitHubReader>;
+
 /**
  * Where a client's credential came from, which 401, 403, and 404 errors name. `cached` is an App token read from disk
  * and `fresh` one this process obtained.
@@ -87,6 +90,8 @@ export interface GitHubReadDependencies {
 	holdEnds?: HoldEnds;
 	/** Names the person reading when `readToken` is not theirs, such as an App installation's. */
 	viewer?: () => Promise<string>;
+	/** Whether that person may label a repository, read from the person's REST token. */
+	viewerCanLabel?: (repository: Repository) => Promise<boolean | null>;
 }
 
 /**
@@ -117,6 +122,7 @@ export function reading(deps: GitHubDependencies): GitHubReadDependencies {
 		baseMergeReaches: deps.baseMergeReaches,
 		holdEnds: deps.holdEnds,
 		viewer: deps.viewer,
+		viewerCanLabel: deps.viewerCanLabel,
 		quota: deps.quota,
 		...(deps.cache === undefined ? {} : { cache: deps.cache }),
 	};
@@ -1052,18 +1058,28 @@ export class GitHub extends GitHubReader {
 	}
 
 	/** Verify any existing auto-merge request, then report the pinned landing outcome. */
-	async land({ id, head, ...pick }: LandingMutation): Promise<LandingReceipt> {
+	async land(
+		{ id, head, ...pick }: LandingMutation,
+		reader: GitHubReader = this,
+		repositoryReader: RepositoryReader = async () => reader,
+	): Promise<LandingReceipt> {
 		const action = pick.action;
 		const { mutation, query, fields } = LAND_MUTATIONS[action];
 		const body = action === "arm" ? pick.body : undefined;
-		const pull = object((await this.graphql(LANDING_STATE, { id })).node, `pull request ${id}`);
+		const pull = object((await reader.graphql(LANDING_STATE, { id })).node, `pull request ${id}`);
 		if (pull.headRefOid !== head)
 			throw new Refusal(`GitHub pull request head moved to ${string(pull.headRefOid, "headRefOid")}`);
 		if (pull.merged === true) return { head, outcome: "merged" };
 		if (action !== "merge" && pull.mergeQueueEntry != null) return { head, outcome: "queued" };
 		if (pull.autoMergeRequest != null) {
 			// GitHub can return the current head alongside a request that survived a writer's push.
-			const armed = await enabledHead(this, pull, (warning) => this.deps.warn(warning));
+			const headRepository = pull.headRepository == null ? null : string(object(pull.headRepository).nameWithOwner);
+			const slash = headRepository?.indexOf("/") ?? -1;
+			const headReader =
+				slash <= 0 || slash === headRepository!.length - 1
+					? reader
+					: await repositoryReader({ owner: headRepository!.slice(0, slash), repo: headRepository!.slice(slash + 1) });
+			const armed = await enabledHead(headReader, pull, (warning) => this.deps.warn(warning));
 			const hint = "disarm auto-merge and land it again";
 			if (armed === null) throw new Refusal(`cannot verify which head has auto-merge enabled; ${hint}`);
 			if (armed !== head) throw new Refusal(`auto-merge was enabled on ${armed}, but the pick is for ${head}; ${hint}`);
@@ -1076,10 +1092,16 @@ export class GitHub extends GitHubReader {
 			action === "enqueue" ? { id, sha: head } : { id, sha: head, method: pick.method.toUpperCase(), body };
 		const observe = (pull: ObjectValue) => landingOutcome(pull, head, action, body);
 		let confirmed: LandingReceipt["outcome"] | undefined;
-		const repeat = this.confirmPull(id, fields, (pull) => {
-			confirmed = observe(pull);
-			return confirmed !== undefined;
-		});
+		const repeat = this.confirmPull(
+			id,
+			fields,
+			(pull) => {
+				confirmed = observe(pull);
+				return confirmed !== undefined;
+			},
+			undefined,
+			reader,
+		);
 		const data = await this.operate(query, variables, this.retryMutations ? repeat : false);
 		const result = data[mutation];
 		let outcome = confirmed;
@@ -1156,16 +1178,6 @@ export class GitHub extends GitHubReader {
 				(pull) => (query === WRITE.addLabelsToLabelable ? { addLabelsToLabelable: { labelable: pull } } : {}),
 			);
 		}
-		if (query === WRITE.updatePullRequest) {
-			return this.confirmPull(
-				string(variables.id, "pull request ID"),
-				`title body ${BODY_EDITS}`,
-				(pull) =>
-					(variables.title === undefined || pull.title === variables.title) &&
-					(variables.body === undefined || pull.body === variables.body),
-				(pull) => ({ updatePullRequest: { pullRequest: pull } }),
-			);
-		}
 		const call = /^\s*mutation\b[^{]*\{\s*(\w+)\s*\(\s*input:\s*\{\s*pullRequestId:\s*\$(\w+)\b/.exec(query);
 		const effect = call && Object.hasOwn(PULL_MUTATIONS, call[1]) ? PULL_MUTATIONS[call[1]] : undefined;
 		const id = call && variables[call[2]];
@@ -1221,17 +1233,16 @@ export class GitHub extends GitHubReader {
 		fields: string,
 		landed: (pull: ObjectValue) => boolean,
 		payload: (pull: ObjectValue) => ObjectValue = () => ({}),
+		reader: GitHubReader = this,
 	): Repeat {
 		const read = `query($id: ID!) { node(id: $id) { ... on PullRequest { headRefOid ${fields} } } }`;
 		return async () => {
-			const pull = object((await this.graphql(read, { id })).node, `pull request ${id}`);
+			const pull = object((await reader.graphql(read, { id })).node, `pull request ${id}`);
 			return landed(pull) ? Response.json({ data: payload(pull) }) : undefined;
 		};
 	}
 }
 
-/** The newest body edits, newest first. Despite its name, `diff` is the whole body as that edit left it. */
-const BODY_EDITS = "userContentEdits(first: 20) { nodes { diff } }";
 /** The newest events that added a label to a `PullRequest`, oldest first, up to the cursor `before` places. */
 export const labelEventsPage = (before = "") => `timelineItems(last: 100${before}, itemTypes: [LABELED_EVENT]) {
 	pageInfo { hasPreviousPage startCursor }
@@ -1263,33 +1274,7 @@ export const WRITE = {
 	dequeuePullRequest: `mutation($id: ID!) {
 		dequeuePullRequest(input: { id: $id }) { clientMutationId }
 	}`,
-	updatePullRequest: `mutation($id: ID!, $title: String, $body: String) {
-		updatePullRequest(input: { pullRequestId: $id, title: $title, body: $body }) { pullRequest { ${BODY_EDITS} } }
-	}`,
 };
-
-/**
- * Update only the supplied fields, leaving omitted fields unchanged. Returns the body a new `body` replaced and the one
- * now live, which a later edit may already have changed, or null when GitHub does not say.
- */
-export async function updatePull(
-	github: GitHub,
-	id: string,
-	{ title, body }: { title: string | null; body: string | null },
-): Promise<{ replaced: string; live: string } | null> {
-	const data = await github.graphql(WRITE.updatePullRequest, {
-		id,
-		title: title ?? undefined,
-		body: body ?? undefined,
-	});
-	const pull = data.updatePullRequest == null ? null : object(data.updatePullRequest, "updatePullRequest").pullRequest;
-	const edits = pull == null ? null : object(pull, "updatePullRequest.pullRequest").userContentEdits;
-	if (body === null || edits == null) return null;
-	const bodies = array(object(edits, "userContentEdits").nodes, "userContentEdits.nodes").map(({ diff }) => diff);
-	const ours = bodies.indexOf(body);
-	const [live, replaced] = [bodies[0], bodies[ours + 1]];
-	return ours >= 0 && typeof live === "string" && typeof replaced === "string" ? { replaced, live } : null;
-}
 
 /** The head and method of a landing mutation, with a custom commit body for a Quest queue signal. */
 type LandingMutation = { id: string; head: string } & (

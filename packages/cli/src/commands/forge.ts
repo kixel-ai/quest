@@ -5,9 +5,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { PullRequest, Repository } from "@kixel-ai/quest-core/forge";
 import {
 	type GitHubDependencies,
+	GitHubRateLimitError,
 	type GitHubReadDependencies,
 	GitHubReader,
+	object,
 	reading,
+	repositoryPath,
+	string,
 } from "@kixel-ai/quest-github/client";
 import { baseMergeReaches, tokenFetch } from "../pr/base-merge";
 import { type ClaimDependencies, resolvePulls } from "../pr/claims";
@@ -22,6 +26,20 @@ interface Host {
 	postingDeps: { env: NodeJS.ProcessEnv; fetch: typeof globalThis.fetch; now(): number };
 	root(): string;
 	warn(line: string): void;
+}
+
+/** Read the caller's push permission from personal REST, keeping viewer-dependent checks off GraphQL. */
+async function personalCanLabel(deps: GitHubDependencies, repository: Repository): Promise<boolean | null> {
+	try {
+		const row = object(await (await new GitHubReader(reading(deps)).request(repositoryPath(repository))).json());
+		const permissions = row.permissions;
+		if (permissions == null || typeof permissions !== "object") return null;
+		const values = object(permissions);
+		return ["push", "triage", "maintain", "admin"].some((name) => values[name] === true);
+	} catch (error) {
+		if (error instanceof GitHubRateLimitError) return null;
+		throw error;
+	}
 }
 
 /** The clients of one command line, sharing its tokens and lookups. */
@@ -41,10 +59,13 @@ export function createForge({ postingDeps, root, warn }: Host) {
 	const personalViewer = (quota: GitHubDependencies["quota"] = "fail", signal?: AbortSignal) => {
 		if (knownViewer !== undefined) return Promise.resolve(knownViewer);
 		if (quota === "fail" && signal === undefined && personalViewerPromise !== undefined) return personalViewerPromise;
-		const read = new GitHubReader(reading(personal(quota, signal))).viewer().then((login) => {
-			knownViewer = login;
-			return login;
-		});
+		const read = new GitHubReader(reading(cancellable(github(quota), signal)))
+			.request("/user")
+			.then(async (response) => string(object(await response.json()).login))
+			.then((login) => {
+				knownViewer = login;
+				return login;
+			});
 		if (quota === "fail" && signal === undefined) {
 			personalViewerPromise = read;
 			read.catch(() => {
@@ -59,6 +80,8 @@ export function createForge({ postingDeps, root, warn }: Host) {
 		...cancellable(github(quota), signal),
 		baseMergeReaches: mergesRead(github().token),
 		holdEnds: ends,
+		viewer: () => personalViewer(quota, signal),
+		viewerCanLabel: (repository) => personalCanLabel(cancellable(github(quota), signal), repository),
 	});
 	const scoped = (
 		repository: Repository,
@@ -135,6 +158,7 @@ export function createForge({ postingDeps, root, warn }: Host) {
 				baseMergeReaches: mergesRead(readToken),
 				holdEnds: ends,
 				viewer: async () => current?.viewer ?? personalViewer(quota, signal),
+				viewerCanLabel: (repository) => personalCanLabel(cancellable(github(quota), signal), repository),
 			},
 			signal,
 		);
@@ -190,7 +214,14 @@ export function createForge({ postingDeps, root, warn }: Host) {
 	/** The PR `value` names, with what writes to it. */
 	const located = async (value: string): Promise<{ pull: PullRequest; writes: GitHubWrites }> => {
 		const [pull] = await pulls([value]);
-		return { pull: pull!, writes: new GitHubWrites(personal(), landingCheck(root())) };
+		return {
+			pull: pull!,
+			writes: new GitHubWrites(
+				personal(),
+				landingCheck(root()),
+				async (repository) => new GitHubReader(await readDeps(repository)),
+			),
+		};
 	};
 
 	return { github, readDeps, pulls, ends, record, claimDependencies, located };

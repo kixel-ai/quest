@@ -144,15 +144,19 @@ fakes("a named PR selects the repository, permission, PR and base tip in one Gra
 		head,
 	});
 	expect(await selected.body()).toBe(pull.body!);
-	// One ReviewPreflight GraphQL request plus REST collaborator permission check for the non-OWNER author.
-	expect(requests).toEqual(["/graphql", "/repos/upstream/widget/collaborators/stranger/permission"]);
+	// One ReviewPreflight GraphQL request plus personal REST repository and collaborator permission checks for the non-OWNER author.
+	expect(requests).toEqual([
+		"/graphql",
+		"/repos/upstream/widget",
+		"/repos/upstream/widget/collaborators/stranger/permission",
+	]);
 	pull.body = "edited";
 	await expect(selected.verify("PR body for security review")).rejects.toThrow("body changed");
-	expect(requests.slice(2)).toEqual(["/graphql"]);
+	expect(requests.slice(2)).toEqual(["/repos/upstream/widget/collaborators/stranger/permission", "/graphql"]);
 	pull.author = { login: "upstream", association: "OWNER" };
 	requests.length = 0;
 	await select();
-	expect(requests).toEqual(["/graphql"]);
+	expect(requests).toEqual(["/graphql", "/repos/upstream/widget"]);
 	pull.author = { login: "stranger", association: "NONE" };
 	pull.sha = "e".repeat(40);
 	await expect(selected.verify(undefined)).rejects.toThrow("changed head or base");
@@ -199,6 +203,37 @@ fakes("a named PR selects the repository, permission, PR and base tip in one Gra
 	git(repo, "remote", "set-url", "--push", "upstream", "https://github.com/acme/widget.git");
 	writes.privateFork = true;
 	expect(await select()).toMatchObject({ repository: "upstream/widget", head });
+});
+
+fakes("a named PR keeps GraphQL reads on its repository reader when the personal quota is exhausted", async () => {
+	const { repo, writes, head, pull } = fixture();
+	writes.pushAccess["upstream/widget"] = true;
+	const baseFetch = globalThis.fetch;
+	let personalGraphQL = 0;
+	let appGraphQL = 0;
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		const url = new URL(String(input));
+		const auth = new Headers(init?.headers).get("authorization");
+		if (url.pathname === "/graphql") {
+			if (auth === "Bearer personal") {
+				personalGraphQL++;
+				return Response.json({ errors: [{ message: "personal GraphQL quota exhausted" }] }, { status: 403 });
+			}
+			if (auth === "Bearer app") appGraphQL++;
+		}
+		return baseFetch(input, init);
+	};
+	const common = { fetch, now: Date.now, sleep: async () => {}, warn: () => {}, quota: "fail" as const };
+	const deps = {
+		github: () => ({ ...common, token: "personal" }),
+		reader: async () => new GitHub({ ...common, token: "app" }),
+		warn: () => {},
+	};
+	const selected = await selectPull(repo, url, undefined, deps);
+	expect(selected).toMatchObject({ repository: "upstream/widget", head });
+	expect(await selected.body()).toBe(pull.body);
+	expect(personalGraphQL).toBe(0);
+	expect(appGraphQL).toBeGreaterThan(0);
 });
 
 fakes("a named PR reviews a fork's main in isolation, using the exact upstream head and body", async () => {

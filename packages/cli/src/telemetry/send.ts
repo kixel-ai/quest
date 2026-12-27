@@ -18,7 +18,7 @@ import {
 	type RecordUpload,
 	type SessionRecord,
 } from "@kixel-ai/quest-core/record";
-import { CLOCK_SKEW, GitHub, type GitHubDependencies } from "@kixel-ai/quest-github/client";
+import { CLOCK_SKEW, GitHub, type GitHubDependencies, type GitHubReader } from "@kixel-ai/quest-github/client";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { destination, isolatedFrom } from "../pr/claims";
 import { readRemote, remoteRepository } from "../pr/github";
@@ -77,6 +77,8 @@ type PendingFile = Pending & { retriedRead?: boolean };
 export interface SendDependencies {
 	env: NodeJS.ProcessEnv;
 	github(): GitHubDependencies;
+	/** Read each repository with its brokered App token when one covers it. */
+	reader?: (repository: Repository) => Promise<GitHubReader>;
 	/** token-max's sessions on this host since an instant, or null when it is not installed. */
 	sessions(since: Date, only?: { roots: readonly string[] }): Session[] | null;
 	/** What `sessions` prices with, its token-max version and price catalog, or null when token-max is not installed. */
@@ -499,6 +501,7 @@ async function prepare(
 				: await destination(client, { owner, repo }, prefix, {
 						pushed: pushed === undefined ? undefined : ownerRepo(pushed),
 						served: served && (await repositories()).has(key(served)) ? served : undefined,
+						reader: deps.reader,
 					});
 			if ((await repositories()).has(key(repository))) {
 				if (fixed) writeServed(deps.env, id, key(repository));
@@ -769,6 +772,7 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 					? null
 					: await destination(client, ownerRepo(origin), prefix, {
 							pushed: pushed === undefined ? undefined : ownerRepo(pushed),
+							reader: deps.reader,
 						});
 				const moved = live !== null && (live.id !== repositoryId || key(live.repository) !== key(repository));
 				for (const q of group) {
@@ -917,7 +921,7 @@ interface Incident {
  */
 export async function reportIncident(
 	incident: Incident,
-	deps: Pick<SendDependencies, "env" | "github" | "fetch">,
+	deps: Pick<SendDependencies, "env" | "github" | "fetch" | "reader">,
 ): Promise<BreakageRecord> {
 	const root = questRoot(resolve(incident.cwd));
 	if (root === null) throw new Error(`${incident.cwd} is not in a checkout that uses Quest`);
@@ -932,7 +936,10 @@ export async function reportIncident(
 		env: discoveryEnv(),
 	}).stdout.trim();
 	const pushed = remote && remoteRepository(remote, true).repository;
-	const { repository, id: repositoryId } = await destination(client, origin, prefix, { pushed: pushed ?? undefined });
+	const { repository, id: repositoryId } = await destination(client, origin, prefix, {
+		pushed: pushed ?? undefined,
+		reader: deps.reader,
+	});
 	let culprit: BreakageRecord["culprit"] = null;
 	if (incident.pull !== null) {
 		const found = await readPull(client, repository, incident.pull);

@@ -1,7 +1,7 @@
 // GitHub-specific landing decisions.
 // Keep these outside the tracker-independent quest core.
 import type { LandingReceipt, Method } from "@kixel-ai/quest-core/forge";
-import type { GitHub } from "./client";
+import type { GitHub, GitHubReader, RepositoryReader } from "./client";
 
 /** GitHub merges these states at once and refuses auto-merge because the PR is clean. */
 export function immediateMerge(state: string, queue: boolean): boolean {
@@ -44,12 +44,17 @@ interface QueuePick {
  * often leaves an armed PR that is already ready out of the queue
  * (https://github.com/orgs/community/discussions/209348). A refusal throws GitHub's error.
  */
-export async function queueHead(github: GitHub, pick: QueuePick): Promise<LandingReceipt> {
+export async function queueHead(
+	github: GitHub,
+	pick: QueuePick,
+	reader: GitHubReader = github,
+	repositoryReader: RepositoryReader = async () => reader,
+): Promise<LandingReceipt> {
 	const { id, head, mergeState, method } = pick;
-	const enqueue = () => github.land({ action: "enqueue", id, head });
+	const enqueue = () => github.land({ action: "enqueue", id, head }, reader, repositoryReader);
 	if (!pick.unapproved && !PENDING.includes(mergeState)) return enqueue();
 	try {
-		return await github.land({ action: "arm", id, head, method });
+		return await github.land({ action: "arm", id, head, method }, reader, repositoryReader);
 	} catch (error) {
 		// An UNKNOWN state GitHub finished computing as ready: nothing is left to wait for.
 		if (pick.unapproved || !cleanAutoMergeRefusal(error instanceof Error ? error.message : null)) throw error;

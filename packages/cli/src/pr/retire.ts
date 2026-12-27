@@ -6,11 +6,24 @@ import { type PullRequest, Refusal } from "@kixel-ai/quest-core/forge";
 import { issueOwners } from "@kixel-ai/quest-core/issues";
 import { retirementBody, retires } from "@kixel-ai/quest-core/pr-body";
 import { landedHeads } from "@kixel-ai/quest-github/claims";
-import { type GitHub, type ObjectValue, object, repositoryPath, string } from "@kixel-ai/quest-github/client";
+import {
+	type GitHub,
+	type GitHubReader,
+	type ObjectValue,
+	object,
+	repositoryPath,
+	string,
+} from "@kixel-ai/quest-github/client";
 import { fileTexts } from "@kixel-ai/quest-github/files";
 
 /** Whether `head` changes nothing on `trunk` but deleting `quest`, as its diff from their merge base shows. */
-async function deletesOnly(github: GitHub, path: string, trunk: string, head: string, quest: string): Promise<boolean> {
+async function deletesOnly(
+	github: GitHubReader,
+	path: string,
+	trunk: string,
+	head: string,
+	quest: string,
+): Promise<boolean> {
 	const compared = object(
 		await (await github.request(`${path}/compare/${encodeURIComponent(trunk)}...${head}`)).json(),
 	);
@@ -23,7 +36,7 @@ async function deletesOnly(github: GitHub, path: string, trunk: string, head: st
  * the root or in one below it, as `quest start` from a nested tree names its branch without the tree's directory, or
  * `null` when no tree there has it. A tree is a directory holding `quest/README.md`.
  */
-async function located(github: GitHub, path: string, sha: string, branch: string): Promise<string | null> {
+async function located(github: GitHubReader, path: string, sha: string, branch: string): Promise<string | null> {
 	const quest = branchQuest(branch);
 	const listed = object(await (await github.request(`${path}/git/trees/${sha}?recursive=1`)).json());
 	if (listed.truncated === true)
@@ -59,15 +72,17 @@ export async function retire(
 	sha: string,
 	trunk: string,
 	checkDeletion: CheckDeletion,
+	reader: GitHubReader = github,
 ) {
 	const needs = retirement(branch, base, trunk);
-	if (needs.kind === "backport") await prepare(github, pull, url, needs.branch, base, trunk, checkDeletion);
-	if (needs.kind === "retirement") await merged(github, pull, url, body, sha, needs.branch, base, trunk);
+	if (needs.kind === "backport") await prepare(github, reader, pull, url, needs.branch, base, trunk, checkDeletion);
+	if (needs.kind === "retirement") await merged(reader, pull, url, body, sha, needs.branch, base, trunk);
 	return needs.kind;
 }
 
 async function prepare(
 	github: GitHub,
+	reader: GitHubReader,
 	pull: PullRequest,
 	url: string,
 	branch: string,
@@ -76,14 +91,14 @@ async function prepare(
 	checkDeletion: CheckDeletion,
 ): Promise<void> {
 	const path = repositoryPath(pull);
-	const tip = object(await (await github.request(`${path}/commits/${encodeURIComponent(trunk)}`)).json());
+	const tip = object(await (await reader.request(`${path}/commits/${encodeURIComponent(trunk)}`)).json());
 	const sha = string(tip.sha);
-	const quest = await located(github, path, sha, branch);
+	const quest = await located(reader, path, sha, branch);
 	// Already retired: no quest is left on the default branch for anyone to claim.
 	if (quest === null) return;
 	const head = retireBranch(branch);
 	await checkDeletion(branch, sha, quest);
-	const text = (await fileTexts(github, pull, sha, [quest])).get(quest);
+	const text = (await fileTexts(reader, pull, sha, [quest])).get(quest);
 	if (text == null) throw new Refusal(`${url}: GitHub shows no text for ${quest} at ${sha}; land it again`);
 	const issues = issueOwners(parse(quest, text)).map(({ issue }) => issue);
 	const link = `https://github.com/${pull.owner}/${pull.repo}/blob/${trunk}/${quest}`;
@@ -95,13 +110,13 @@ async function prepare(
 			base: trunk,
 			per_page: "100",
 		});
-		return (await github.all(`${path}/pulls?${query}`))[0] ?? null;
+		return (await reader.all(`${path}/pulls?${query}`))[0] ?? null;
 	};
 	const found = await open();
 	if (found !== null) {
 		const number = Number(found.number);
 		// The open PR holds the claim only while it still just deletes the quest, whoever pushed to it since.
-		if (!(await deletesOnly(github, path, trunk, string(object(found.head).sha), quest)))
+		if (!(await deletesOnly(reader, path, trunk, string(object(found.head).sha), quest)))
 			throw new Refusal(
 				`${url} lands only once ${head} retires ${quest} on ${trunk}, but its open PR #${number} changes more ` +
 					`than deleting it; fix or close that PR, then land it again`,
@@ -110,13 +125,20 @@ async function prepare(
 		// the PR and base landing now.
 		const named = retires(String(found.body ?? ""), pull);
 		if (named?.number !== pull.number || named.base !== base)
-			await github.request(`${path}/pulls/${number}`, { method: "PATCH", body: { body } });
+			await github.request(`${path}/pulls/${number}`, {
+				method: "PATCH",
+				body: { body },
+				repeat: async () => {
+					const current = object(await (await reader.request(`${path}/pulls/${number}`)).json());
+					return current.body === body ? Response.json(current) : undefined;
+				},
+			});
 		return;
 	}
-	const ref = await github.request(`${path}/git/ref/heads/${head}`, { allow: [404] });
+	const ref = await reader.request(`${path}/git/ref/heads/${head}`, { allow: [404] });
 	// A branch left by an earlier attempt, or pushed by another one since, is reused only while it just deletes the quest.
 	const reuse = async () => {
-		if (!(await deletesOnly(github, path, trunk, head, quest)))
+		if (!(await deletesOnly(reader, path, trunk, head, quest)))
 			throw new Refusal(
 				`${url} lands only once ${head} retires ${quest} on ${trunk}, but that branch changes more than deleting it; ` +
 					`delete or fix the branch, then land it again`,
@@ -161,7 +183,7 @@ async function prepare(
 }
 
 async function merged(
-	github: GitHub,
+	reader: GitHubReader,
 	pull: PullRequest,
 	url: string,
 	body: string,
@@ -176,12 +198,12 @@ async function merged(
 	if (target === null || target.base === trunk)
 		throw new Refusal(`${url} retires ${quest} but names no PR of ${branch} that must merge into another base first`);
 	const path = repositoryPath(pull);
-	const tip = string(object(await (await github.request(`${path}/commits/${encodeURIComponent(trunk)}`)).json()).sha);
-	const file = await located(github, path, tip, branch);
+	const tip = string(object(await (await reader.request(`${path}/commits/${encodeURIComponent(trunk)}`)).json()).sha);
+	const file = await located(reader, path, tip, branch);
 	if (file === null) throw new Refusal(`${url} retires ${quest}, but ${trunk} has no such quest left to delete`);
-	if (!(await deletesOnly(github, path, trunk, sha, file)))
+	if (!(await deletesOnly(reader, path, trunk, sha, file)))
 		throw new Refusal(`${url} retires ${quest} only by deleting it, but head ${sha} changes more than that`);
-	const data = await github.graphql(
+	const data = await reader.graphql(
 		`query Backport($owner:String!, $repo:String!, $number:Int!) {
 			repository(owner:$owner, name:$repo) {
 				pullRequest(number:$number) {
@@ -199,6 +221,6 @@ async function merged(
 		throw new Refusal(
 			`${url} retires ${quest}, but ${named} is from ${from} into ${into}, not ${branch} into ${target.base}`,
 		);
-	if ((await landedHeads(github, pull, row)).length === 0)
+	if ((await landedHeads(reader, pull, row)).length === 0)
 		throw new Refusal(`${url} retires ${quest} only once ${named} merges into ${into}; it has not`);
 }

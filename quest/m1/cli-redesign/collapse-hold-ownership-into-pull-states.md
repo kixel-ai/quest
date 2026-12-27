@@ -21,4 +21,4 @@ Non-goals: changing write-side `readSnapshot()` used by CLI hold/ready/land muta
 
 ## Related
 
-- [Move CLI GitHub reads to App tokens and non-GraphQL writes to REST](/quest/m0/scaling/cli-app-reads-and-rest-writes.md) - reduces CLI GitHub quota pressure alongside this query consolidation
+- [Move CLI GitHub reads to App tokens and non-GraphQL writes to REST](https://github.com/kixel-ai/quest/pull/2775) - reduces CLI GitHub quota pressure alongside this query consolidation

@@ -31,7 +31,8 @@ export function registerFlush(cli: Cli, parent: Command): void {
 			).hideHelp(),
 		)
 		.action(async (options: { schedule?: boolean }) => {
-			const { github } = await forge();
+			const { github, readDeps } = await forge();
+			const { GitHubReader } = await import("@kixel-ai/quest-github/client");
 			const { lockFile } = await import("../../sys/lock");
 			const { flush, schedule } = await import("../../telemetry/flush");
 			const { BACKOFF_START, background } = await import("../../telemetry/send");
@@ -42,6 +43,7 @@ export function registerFlush(cli: Cli, parent: Command): void {
 			const deps: FlushDependencies = {
 				env: process.env,
 				github,
+				reader: async (repository) => new GitHubReader(await readDeps(repository)),
 				sessions: runTokenMax,
 				pricingKey,
 				waits: (since) => readWaits(since),

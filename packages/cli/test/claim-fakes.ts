@@ -195,6 +195,7 @@ export class FakeGitHub {
 			const repo = this.repos.get(match[1]);
 			return repo ? json(200, repo) : json(404, { message: "Not Found" });
 		}
+		if (url.pathname === "/user" && method === "GET") return json(200, { login: "writer" });
 		if (/\/rules\/branches\/[^/]+$/.test(url.pathname)) return json(200, this.rules);
 		if (/\/branches\/[^/]+$/.test(url.pathname)) return json(200, { protected: false });
 		match = /^\/repos\/([^/]+\/[^/]+)\/contents\/(.+)$/.exec(url.pathname);
@@ -226,6 +227,20 @@ export class FakeGitHub {
 		if (match && method === "GET") {
 			const pull = this.pulls.find((p) => p.base === match![1] && p.number === Number(match![2]));
 			return pull ? json(200, pull.comments ?? []) : json(404, { message: "Not Found" });
+		}
+		if (match && method === "POST") {
+			const pull = this.pulls.find((p) => p.base === match![1] && p.number === Number(match![2]));
+			if (pull === undefined) return json(404, { message: "Not Found" });
+			const id = 1 + Math.max(0, ...(pull.comments ?? []).map((comment) => Number(comment.id)));
+			const comment = {
+				id,
+				body: String(body.body),
+				user: { login: "writer", type: "User" },
+				created_at: new Date().toISOString(),
+				html_url: `${pull.html_url}#issuecomment-${id}`,
+			};
+			pull.comments = [...(pull.comments ?? []), comment];
+			return json(201, comment);
 		}
 		match = /^\/repos\/([^/]+\/[^/]+)\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40}|[\w./-]+)$/.exec(url.pathname);
 		if (match && method === "GET")
@@ -324,6 +339,13 @@ export class FakeGitHub {
 			return json(200, { data: { repository }, ...(errors.length > 0 ? { errors } : {}) });
 		}
 		match = /^\/repos\/([^/]+\/[^/]+)\/pulls\/(\d+)$/.exec(url.pathname);
+		if (match && method === "PATCH") {
+			const pull = this.pulls.find((p) => p.base === match![1] && p.number === Number(match![2]));
+			if (pull === undefined) return json(404, { message: "Not Found" });
+			if (body.state === "closed") pull.state = "closed";
+			if (typeof body.body === "string") pull.body = body.body;
+			return json(200, { ...pull, number: pull.number, full_name: match[1], state: pull.state });
+		}
 		if (match && method === "GET") {
 			const pull = this.pulls.find((p) => p.base === match![1] && p.number === Number(match![2]));
 			return pull
@@ -363,28 +385,6 @@ export class FakeGitHub {
 					},
 				},
 			});
-		}
-		if (url.pathname === "/graphql") {
-			const { owner, repo, number, id } = body.variables as ObjectValue;
-			if (String(body.query).includes("WriteTarget")) {
-				const index = this.pulls.findIndex((p) => p.base === `${owner}/${repo}` && p.number === number);
-				return json(200, { data: { repository: { pullRequest: index < 0 ? null : { id: String(index) } } } });
-			}
-			if (String(body.query).includes("comments(last: 1)"))
-				return json(200, { data: { node: { comments: { pageInfo: { endCursor: null } } } } });
-			if (String(body.query).includes("addComment")) {
-				const pull = this.pulls[Number(id)]!;
-				pull.comments = [...(pull.comments ?? []), { body: (body.variables as ObjectValue).body }];
-				return json(200, { data: { addComment: { commentEdge: { node: { url: `${pull.html_url}#c` } } } } });
-			}
-			if (String(body.query).includes("updatePullRequest")) {
-				this.pulls[Number(id)]!.body = String((body.variables as ObjectValue).body);
-				return json(200, { data: {} });
-			}
-			if (String(body.query).includes("closePullRequest")) {
-				this.pulls[Number(id)]!.state = "closed";
-				return json(200, { data: {} });
-			}
 		}
 		return json(404, { message: `no route for ${method} ${url.pathname} ${String(body.query ?? "").slice(0, 80)}` });
 	}

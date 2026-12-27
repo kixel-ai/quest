@@ -43,6 +43,11 @@ export class FakePull {
 	fork = false;
 	/** The head's fork was deleted; GitHub then shows no head repository. */
 	headDeleted = false;
+	/** The repository that owns the PR's head, as the landing node reports it. */
+	headRepository = "example/project";
+	private get reportedHeadRepository(): string {
+		return this.fork && this.headRepository === "example/project" ? "stranger/project" : this.headRepository;
+	}
 	viewerDidAuthor = false;
 	viewerCanLabel = true;
 	head = HEAD;
@@ -177,6 +182,8 @@ export class FakePull {
 			quota: "wait",
 			warn: (message) => warnings.push(message),
 			baseMergeReaches: (merges) => this.baseMergeReaches(merges),
+			viewer: async () => (this.viewerDidAuthor ? this.author.login : "other"),
+			viewerCanLabel: async () => this.viewerCanLabel,
 		};
 	}
 
@@ -189,9 +196,80 @@ export class FakePull {
 				id: 123,
 				full_name: "Example/Renamed",
 				default_branch: "main",
+				permissions: { push: false },
 				...(this.allowAutoMerge === null ? {} : { allow_auto_merge: this.allowAutoMerge }),
 				...this.methods,
 			});
+		if (url.pathname === "/repos/example/project/pulls/7" && method === "PATCH") {
+			try {
+				this.before[body.state === "closed" ? "closePullRequest" : "updatePullRequest"]?.();
+			} catch (error) {
+				return json(403, { message: (error as Error).message });
+			}
+			if (typeof body.body === "string") this.edit(body.body);
+			if (typeof body.state === "string") this.state = body.state.toUpperCase();
+			if (typeof body.title === "string") this.writes.push("edit title");
+			if (typeof body.body === "string") this.writes.push("edit body");
+			if (body.state === "closed") this.writes.push("closePullRequest");
+			return json(200, {
+				number: 7,
+				title: "fix: it",
+				body: this.body,
+				state: this.state.toLowerCase(),
+			});
+		}
+		if (url.pathname === "/repos/example/project/labels" && method === "POST") {
+			try {
+				this.before.createLabel?.();
+			} catch (error) {
+				return json(403, { message: (error as Error).message });
+			}
+			const name = String(body.name);
+			if (
+				(name === "quest:active" && this.labelId !== null) ||
+				(name === "quest:awaiting-pick" && this.pickLabelId !== null)
+			)
+				return json(422, { message: "Validation Failed" });
+			if (name === "quest:active") this.labelId = "created";
+			if (name === "quest:awaiting-pick") this.pickLabelId = "P";
+			return json(201, { id: name === "quest:active" ? "created" : "P", name });
+		}
+		const labelPath = /^\/repos\/example\/project\/labels\/([^/]+)$/.exec(url.pathname);
+		if (labelPath && method === "GET") {
+			const name = decodeURIComponent(labelPath[1]!);
+			const id = name === "quest:active" ? this.labelId : name === "quest:awaiting-pick" ? this.pickLabelId : null;
+			return id === null ? json(404, { message: "Not Found" }) : json(200, { id, name });
+		}
+		if (url.pathname === "/repos/example/project/issues/7/labels" && method === "POST") {
+			try {
+				this.before.addLabelsToLabelable?.();
+			} catch (error) {
+				return json(403, { message: (error as Error).message });
+			}
+			if (!this.viewerCanLabel) return json(403, { message: "Must have triage access" });
+			for (const name of (body.labels as string[] | undefined) ?? []) this.label(name);
+			const names = ((body.labels as string[] | undefined) ?? []).join(", ");
+			for (const name of (body.labels as string[] | undefined) ?? []) this.writes.push(`add ${name}`);
+			return json(200, { labels: names ? names.split(", ").map((name) => ({ name })) : [] });
+		}
+		const removeLabel = /^\/repos\/example\/project\/issues\/7\/labels\/([^/]+)$/.exec(url.pathname);
+		if (removeLabel && method === "DELETE") {
+			try {
+				this.before.removeLabelsFromLabelable?.();
+			} catch (error) {
+				return json(403, { message: (error as Error).message });
+			}
+			if (!this.viewerCanLabel) return json(403, { message: "Must have triage access" });
+			const name = decodeURIComponent(removeLabel[1]!);
+			if (!this.labels.includes(name)) return json(404, { message: "Not Found" });
+			this.labels = this.labels.filter((each) => each !== name);
+			this.writes.push(`remove ${name}`);
+			if (this.dropLabelReply) {
+				this.dropLabelReply = false;
+				throw new TypeError("connection dropped after label removal");
+			}
+			return new Response(null, { status: 204 });
+		}
 		if (url.pathname === "/repos/example/project/issues/7/comments") {
 			if (method === "GET") return json(200, this.comments);
 			const posted = this.comment(String(body.body));
@@ -243,6 +321,7 @@ export class FakePull {
 			const login = decodeURIComponent(collaboratorMatch[1]!);
 			return collaboratorPermission(this.forbidden.has(login) ? 403 : login === "maintainer" ? "write" : 404);
 		}
+		if (url.pathname === "/user" && method === "GET") return json(200, { login: "maintainer" });
 		if (/^\/repos\/example\/project\/branches\/[\w-]+$/.test(url.pathname)) return json(200, { protection: {} });
 		if (url.pathname === "/repos/example/project/activity") return json(200, this.pushes);
 		if (url.pathname === "/repos/example/project/actions/runs" && url.searchParams.get("head_sha") === this.head)
@@ -289,7 +368,7 @@ export class FakePull {
 				user: { login: this.author.login, type: this.author.login.endsWith("[bot]") ? "Bot" : "User" },
 				author_association: this.author.association,
 				base: { ref: this.baseRef, repo: { id: 1 } },
-				head: { sha: this.head, repo: this.headDeleted ? null : { id: this.fork ? 2 : 1 } },
+				head: { ref: this.branch, sha: this.head, repo: this.headDeleted ? null : { id: this.fork ? 2 : 1 } },
 			});
 		return json(404, { message: `no route for ${method} ${url.pathname}` });
 	}
@@ -311,12 +390,6 @@ export class FakePull {
 				return { data: { createLabel: { label: { id } } } };
 			}
 			if (variables.id !== "PR_7") throw new Error("mutation on the wrong PR");
-			if (name === "updatePullRequest") {
-				this.edit(String(variables.body));
-				this.writes.push("edit body");
-				const nodes = this.edits.map((diff) => ({ diff }));
-				return { data: { updatePullRequest: { pullRequest: { userContentEdits: { nodes } } } } };
-			}
 			if (name === "addLabelsToLabelable" || name === "removeLabelsFromLabelable") {
 				if (!this.viewerCanLabel) return { errors: [{ type: "FORBIDDEN", message: "Must have triage access" }] };
 				expect([this.labelId, this.pickLabelId]).toContain(variables.label as string);
@@ -356,6 +429,17 @@ export class FakePull {
 			}
 			return { data: { [name]: { pullRequest: this.landing(), mergeQueueEntry: this.queueEntry } } };
 		}
+		if (query.includes("userContentEdits"))
+			return {
+				data: {
+					repository: {
+						pullRequest: {
+							body: this.body,
+							userContentEdits: { nodes: this.edits.map((diff) => ({ diff })) },
+						},
+					},
+				},
+			};
 		if (query.includes("query BodyTarget"))
 			return { data: { repository: { pullRequest: { id: "PR_7", body: this.body } } } };
 		if (query.includes("query Backport") || query.includes("query LandingComments")) {
@@ -457,7 +541,7 @@ export class FakePull {
 						isDraft: this.draft,
 						body: this.body,
 						isCrossRepository: this.fork,
-						headRepository: { nameWithOwner: this.fork ? "stranger/project" : "example/project" },
+						headRepository: { nameWithOwner: this.reportedHeadRepository },
 						viewerDidAuthor: this.viewerDidAuthor,
 						viewerCanLabel: this.viewerCanLabel,
 						updatedAt: new Date(this.clock).toISOString(),
@@ -488,7 +572,7 @@ export class FakePull {
 		return {
 			headRefOid: this.head,
 			headRefName: this.branch,
-			headRepository: { nameWithOwner: "example/project" },
+			headRepository: { nameWithOwner: this.reportedHeadRepository },
 			merged: this.state === "MERGED",
 			autoMergeRequest: this.autoMerge,
 			mergeQueueEntry: this.queueEntry,

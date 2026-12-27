@@ -1,5 +1,5 @@
 import type { LandingReceipt, Method, Repository } from "@kixel-ai/quest-core/forge";
-import { array, type GitHub, type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
+import { array, type GitHub, type GitHubReader, type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
 import { pin } from "@kixel-ai/quest-github/land";
 import { git } from "../sys/git";
 
@@ -21,8 +21,14 @@ export const METHOD_NAMES: Record<Method, string> = {
  * Queue `head` for the gate: auto-merge with `method`, a method the base allows, whose commit body
  * pins it. The request only signals the queue, so its method never decides how the gate lands.
  */
-export function enqueue(github: GitHub, id: string, head: string, method: Method): Promise<LandingReceipt> {
-	return github.land({ action: "arm", id, head, method, body: pin(head) });
+export function enqueue(
+	github: GitHub,
+	id: string,
+	head: string,
+	method: Method,
+	reader?: GitHubReader,
+): Promise<LandingReceipt> {
+	return github.land({ action: "arm", id, head, method, body: pin(head) }, reader);
 }
 
 export const CONTEXTS = `pageInfo { hasNextPage endCursor }
@@ -43,7 +49,7 @@ const MORE_CONTEXTS = `query($owner: String!, $name: String!, $oid: GitObjectID!
  * when there is one, then the rest by the SHA.
  */
 export async function contexts(
-	github: GitHub,
+	github: GitHubReader,
 	repository: Repository,
 	head: string,
 	rollup?: unknown,
