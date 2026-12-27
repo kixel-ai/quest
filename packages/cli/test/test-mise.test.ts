@@ -2,12 +2,15 @@
 // `env` succeeds with a warning when a tool is not locked, so only `install --locked` refuses it.
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join, sep } from "node:path";
 import { fmt } from "../src/ci/fmt";
 import { manifestProblems } from "../src/ci/manifest";
+import { miseEnvironment } from "../src/ci/mise";
 import { miseProblem } from "../src/ci/mise-problem";
+import { applyShellEnvironmentDelta } from "../src/ci/task-cache";
 import type { RootFile, TestOptions } from "../src/ci/test";
+import { which } from "../src/sys/program";
 import { tempDir } from "./fixture";
 import { posix, quote, ran, repository, runIn, SH, write } from "./test-shared";
 
@@ -209,6 +212,111 @@ test.if(posix)("[fmt] runs on mise's tools", () => {
 	expect(() => fmt(dir, [], env)).toThrow("mise is needed by [fmt], but there is no mise.lock");
 	symlinkSync("mise.toml", join(dir, "mise.lock"));
 	expect(() => fmt(dir, [], env)).toThrow("mise.lock is a symlink");
+});
+
+/**
+ * A directory with a `mise` that runs on every platform, and answers `env` as mise 2026.12.0 was seen to: `tools` first
+ * on PATH, then the caller's entries without repeats or trailing slashes, less `STUB_DROP`. On Windows it names the
+ * variable `Path` and changes its case. It writes its environment to `seen`.
+ */
+function nativeMise(): { bin: string; tools: string; seen(): Record<string, string> } {
+	const bin = tempDir();
+	const tools = join(bin, "installs");
+	mkdirSync(tools);
+	const seen = join(bin, "seen.json");
+	const script = join(bin, "mise.js");
+	writeFileSync(
+		script,
+		`#!${process.execPath}
+const { writeFileSync } = require("node:fs");
+const { delimiter } = require("node:path");
+const win32 = process.platform === "win32";
+const args = process.argv.slice(2).join(" ");
+if (args === "--version") console.log("2026.12.0 (2026-12-01)");
+else if (args === "env --json") {
+	writeFileSync(${JSON.stringify(seen)}, JSON.stringify(process.env));
+	const tools = ${JSON.stringify(tools)};
+	const trimmed = process.env.PATH.split(delimiter).map((entry) => entry.replace(/[\\\\/]+$/, ""));
+	const rest = [...new Set(trimmed)].filter((entry) => entry !== tools && entry !== process.env.STUB_DROP);
+	const path = [tools, ...rest.map((entry) => (win32 ? entry.toUpperCase() : entry))].join(delimiter);
+	console.log(JSON.stringify({ [win32 ? "Path" : "PATH"]: path }));
+} else if (args !== "install --locked") process.exit(97);
+`,
+		{ mode: 0o755 },
+	);
+	// Windows starts no script, and Node no batch file.
+	if (posix) symlinkSync("mise.js", join(bin, "mise"));
+	else
+		execFileSync(process.execPath, ["build", "--compile", script, "--outfile", join(bin, "mise.exe")], {
+			cwd: bin,
+			stdio: "ignore",
+		});
+	return { bin, tools, seen: () => JSON.parse(readFileSync(seen, "utf8")) };
+}
+
+/** This process's environment with `path` as its only PATH, under the name Windows shells give it there. */
+function callerWith(path: string[]): Record<string, string> {
+	const env = Object.entries(process.env).filter(([name]) => name.toUpperCase() !== "PATH");
+	return { ...(Object.fromEntries(env) as Record<string, string>), [posix ? "PATH" : "Path"]: path.join(delimiter) };
+}
+
+/** The names under which `env` holds a PATH. */
+const pathNames = (env: Record<string, string>) => Object.keys(env).filter((name) => name.toUpperCase() === "PATH");
+
+test("mise reads no configuration of the host's, in a main checkout or a linked worktree", () => {
+	const mise = nativeMise();
+	const main = repository({ "mise.toml": MISE_TOML, "mise.lock": LOCK });
+	const linked = join(tempDir(), "linked");
+	execFileSync("git", ["-C", main, "worktree", "add", "-q", linked], { stdio: "ignore" });
+	expect(statSync(join(linked, ".git")).isFile()).toBe(true);
+	for (const [top, gitDir] of [
+		[main, join(main, ".git")],
+		[linked, join(main, ".git", "worktrees", "linked")],
+	] as const) {
+		miseEnvironment(top, callerWith([mise.bin]));
+		const { MISE_CONFIG_DIR, MISE_SYSTEM_CONFIG_DIR, MISE_GLOBAL_CONFIG_FILE } = mise.seen();
+		expect(MISE_SYSTEM_CONFIG_DIR).toBe(MISE_CONFIG_DIR!);
+		expect(dirname(MISE_GLOBAL_CONFIG_FILE!)).toBe(MISE_CONFIG_DIR!);
+		// Its parent is a directory, so mise finds nothing there, rather than failing to look inside a file.
+		expect(realpathSync(dirname(MISE_CONFIG_DIR!))).toBe(realpathSync(gitDir));
+		expect(() => statSync(MISE_CONFIG_DIR!)).toThrow("ENOENT");
+	}
+});
+
+test("a tool directory mise moves ahead of the host's is prepended to the caller's one PATH", () => {
+	const { bin, tools } = nativeMise();
+	const [host, last] = [tempDir(), tempDir()];
+	const tool = posix ? "tool" : "tool.exe";
+	for (const dir of [host, tools]) writeFileSync(join(dir, tool), "", { mode: 0o755 });
+	const top = repository({ "mise.toml": MISE_TOML, "mise.lock": LOCK });
+	// `host` repeats, and `last` ends in a slash, neither of which mise keeps.
+	const caller = callerWith([host, bin, host, tools, `${last}${sep}`]);
+	expect(dirname(which("tool", caller)!)).toBe(realpathSync(host));
+
+	const { delta } = miseEnvironment(top, caller);
+	expect(pathNames(delta.set)).toEqual([]);
+	const same = (entry: string) => (posix ? entry : entry.toUpperCase());
+	expect(delta.prepend.PATH!.split(delimiter)).toEqual([tools, same(host), same(bin)]);
+	const env = applyShellEnvironmentDelta(caller, delta, top);
+	expect(pathNames(env)).toEqual(["PATH"]);
+	expect(dirname(which("tool", env)!)).toBe(realpathSync(tools));
+});
+
+test("a PATH mise drops an entry from, or whose last entry it moves, replaces the caller's", () => {
+	const { bin, tools } = nativeMise();
+	const [host, last] = [tempDir(), tempDir()];
+	const top = repository({ "mise.toml": MISE_TOML, "mise.lock": LOCK });
+	const same = (entry: string) => (posix ? entry : entry.toUpperCase());
+	for (const [caller, expected] of [
+		[{ ...callerWith([host, bin, last]), STUB_DROP: host }, [tools, same(bin), same(last)]],
+		[callerWith([host, bin, tools]), [tools, same(host), same(bin)]],
+	] as const) {
+		const { delta } = miseEnvironment(top, caller);
+		expect(delta.prepend).toEqual({});
+		const env = applyShellEnvironmentDelta(caller, delta, top);
+		expect(pathNames(env)).toEqual(["PATH"]);
+		expect(env.PATH!.split(delimiter)).toEqual([...expected]);
+	}
 });
 
 test("quest check asks a mise task for its two files, in the shape a digest can name, and not for Nix", () => {

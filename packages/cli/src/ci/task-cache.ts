@@ -905,6 +905,17 @@ export function sanitizeShellBase(env: NodeJS.ProcessEnv): Record<string, string
 }
 
 /**
+ * `env` with `PATH` under that one name. PowerShell and cmd name it `Path`, beside which a `PATH` set later would be a
+ * second variable.
+ */
+export function foldPath(env: Record<string, string>): Record<string, string> {
+	if (process.platform !== "win32") return env;
+	return Object.fromEntries(
+		Object.entries(env).map(([name, value]) => [name.toUpperCase() === "PATH" ? "PATH" : name, value]),
+	);
+}
+
+/**
  * The variables of `env` that `keep` keeps, with the `MBX_CARGO_SHIM_DIR` entry `env` names stripped from `PATH`,
  * since Quest puts mbx's Cargo shim back in front of the dev shell's tools itself.
  */
@@ -912,12 +923,11 @@ export function unshimmed(
 	env: NodeJS.ProcessEnv,
 	keep: (name: string) => boolean = () => true,
 ): Record<string, string> {
-	const base: Record<string, string> = {};
+	const kept: Record<string, string> = {};
 	for (const [name, value] of Object.entries(env)) {
-		if (value === undefined || !keep(name)) continue;
-		// PowerShell and cmd name it `Path`, beside which a `PATH` set later would be a second variable.
-		base[process.platform === "win32" && name.toUpperCase() === "PATH" ? "PATH" : name] = value;
+		if (value !== undefined && keep(name)) kept[name] = value;
 	}
+	const base = foldPath(kept);
 	const shim = env.MBX_CARGO_SHIM_DIR?.replace(/[\\/]+$/, "");
 	if (shim && base.PATH !== undefined) {
 		const cleaned = base.PATH.split(delimiter)
@@ -992,9 +1002,9 @@ export function applyShellEnvironmentDelta(
 	delta: DevShellEnvDelta,
 	top: string,
 ): Record<string, string> {
-	const merged: Record<string, string> = { ...liveCarried };
+	const merged: Record<string, string> = { ...foldPath(liveCarried) };
 	for (const name of delta.unset) delete merged[name];
-	Object.assign(merged, delta.set);
+	Object.assign(merged, foldPath(delta.set));
 	for (const name of delta.rooted) merged[name] = rootedValue(top, name);
 	for (const [name, prefix] of Object.entries(delta.prepend)) {
 		const current = merged[name];
