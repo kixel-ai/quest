@@ -6,8 +6,8 @@
  * Runs as `<Bun> --no-env-file -e STUB`, with `BUN_BE_BUN=1` so a compiled Quest runs it as Bun
  * would, but without loading the working directory's `.env` files into the command. The command
  * and the caller's `BUN_BE_BUN` arrive as JSON in `QUEST_GATE_JOB`, since Bun's `process.argv` for
- * `-e` differs between platforms; the stub restores the caller's environment before the command
- * starts.
+ * `-e` differs between platforms; the stub restores the caller's environment, then sets the variables
+ * meant for the command alone, before the command starts.
  *
  * On Windows it creates a job that kills every process left in it once its last handle closes, and
  * joins it. Only the stub holds that handle, so the job ends with the stub: when the command exits,
@@ -24,7 +24,7 @@
  */
 const STUB = [
 	"const { spawn } = require('node:child_process');",
-	"const { keep: original, command: [file, ...args] } = JSON.parse(process.env.QUEST_GATE_JOB);",
+	"const { keep: original, childEnv, command: [file, ...args] } = JSON.parse(process.env.QUEST_GATE_JOB);",
 	"delete process.env.QUEST_GATE_JOB;",
 	"if (original === null) delete process.env.BUN_BE_BUN; else process.env.BUN_BE_BUN = original;",
 	"if (process.platform === 'win32') {",
@@ -54,6 +54,7 @@ const STUB = [
 	"  }",
 	"}",
 	"for (const name of ['SIGINT', 'SIGBREAK', 'SIGHUP']) process.on(name, () => {});",
+	"Object.assign(process.env, childEnv);",
 	"const child = spawn(file, args, { stdio: 'inherit' });",
 	"child.once('error', (error) => {",
 	"  process.stderr.write('quest gate: ' + error.message + String.fromCharCode(10));",
@@ -66,10 +67,17 @@ const STUB = [
 	.map((line) => line.trim())
 	.join(" ");
 
-/** The stub's command line and environment for running `command` with `env` in a job of its own. */
-export function stubbed(command: string[], env: NodeJS.ProcessEnv): [string[], NodeJS.ProcessEnv] {
+/**
+ * The stub's command line and environment for running `command` with `env`, and `childEnv` set over it for the command
+ * alone, in a job of its own.
+ */
+export function stubbed(
+	command: string[],
+	env: NodeJS.ProcessEnv,
+	childEnv: Record<string, string> = {},
+): [string[], NodeJS.ProcessEnv] {
 	return [
 		[process.execPath, "--no-env-file", "-e", STUB],
-		{ ...env, BUN_BE_BUN: "1", QUEST_GATE_JOB: JSON.stringify({ keep: env.BUN_BE_BUN ?? null, command }) },
+		{ ...env, BUN_BE_BUN: "1", QUEST_GATE_JOB: JSON.stringify({ keep: env.BUN_BE_BUN ?? null, childEnv, command }) },
 	];
 }

@@ -47,7 +47,7 @@ import { type TaskResult, type TaskUnit, taskNamesFit } from "@kixel-ai/quest-pr
 import { unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
 import { GitError, git } from "../sys/git";
 import { type Canceller, cancelled, canceller, follow, interrupts, requested } from "../sys/interrupt";
-import { requireProgram, which } from "../sys/program";
+import { requireProgram, resolveBash, which } from "../sys/program";
 import { CANCEL_GRACE } from "../sys/supervise";
 import { gateContext } from "../telemetry/host-runs";
 import { decode, junitReport, reportProblem } from "../telemetry/reports";
@@ -80,6 +80,7 @@ import {
 	isTestEntry,
 	type LockReach,
 	lockReach,
+	regularMode,
 	SHELL_LIVE_PREFIXES,
 	SHELL_LIVE_VARIABLES,
 	SHELL_STABLE_VARIABLES,
@@ -627,7 +628,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			env,
 			variables: keyedVariables(env),
 			delta,
-			bash: requireProgram("bash", env),
+			bash: resolveBash(env),
 		});
 	}
 	// An entered shell may hold only some of the selected toolchains.
@@ -652,7 +653,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				}
 			}),
 		);
-	const bash = requireProgram("bash", io.env);
+	const bash = resolveBash(io.env);
 	// `nix develop` puts the dev shell's tools first on PATH, so mbx's Cargo shim goes back in front there too.
 	const inShell = (name: string, argv: string[]): string[] => [
 		nixProgram(),
@@ -1000,7 +1001,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// when available, otherwise let Nix enter this particular shell. Resolve programs before starting tasks.
 	type Runtime = { env: NodeJS.ProcessEnv } & ({ bash: string } | { develop: string });
 	const unkeyed = new Map<string | null, Runtime>([[null, { env: callers, bash }]]);
-	if (miseCallers !== null) unkeyed.set(MISE_SHELL, { env: miseCallers, bash: requireProgram("bash", miseCallers) });
+	if (miseCallers !== null) unkeyed.set(MISE_SHELL, { env: miseCallers, bash: resolveBash(miseCallers) });
 	for (const unit of units) {
 		if (omitSetup(unit)) continue;
 		const { environment } = unit.task;
@@ -1018,7 +1019,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		}
 		if (Object.keys(environment).length > 0) {
 			const runtime = keyed.has(unit) ? shells.get(shell!)! : unkeyed.get(shell)!;
-			if ("bash" in runtime) requireProgram("env", runtime.env);
+			if ("bash" in runtime && process.platform !== "win32") requireProgram("env", runtime.env);
 		}
 	}
 	// A directory this run creates, so no other run's or earlier run's report passes for this one's, and nothing
@@ -1072,7 +1073,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		const script = ["-eo", "pipefail", "-c", task.run];
 		const assigned = Object.entries(task.environment).map(([name, value]) => `${name}=${value}`);
 		const launch = assigned.length === 0 ? [] : ["env", ...assigned];
-		if (!("develop" in runtime)) return [...launch, runtime.bash, ...script];
+		// Git for Windows leaves env.exe off PATH, so there the gate's stub sets the environment, from `childEnv`.
+		if (!("develop" in runtime)) return [...(process.platform === "win32" ? [] : launch), runtime.bash, ...script];
 		// `envOf` stripped the caller's CI, but the dev shell may set it again.
 		const unset = task.ci ? [] : ["env", "-u", "CI"];
 		return inShell(runtime.develop, [...unset, ...launch, "bash", ...script]);
@@ -1252,7 +1254,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				const rehash = moved.filter(({ file }) => {
 					if (!file.mode.startsWith("100") || file.path.includes("\n")) return false;
 					const info = lstatSync(join(top, file.path), { throwIfNoEntry: false });
-					return info?.isFile() === true && (info.mode & 0o100 ? "100755" : "100644") === file.mode;
+					return info?.isFile() === true && regularMode(info.mode, file.mode) === file.mode;
 				});
 				if (rehash.length > 0) {
 					const paths = rehash.map(({ file }) => file.path).join("\n");
@@ -1352,6 +1354,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					run: {
 						cwd: top,
 						env: envOf(batch, runtime),
+						...(process.platform === "win32" && !("develop" in runtime) ? { childEnv: task.environment } : {}),
 						cancel,
 						tree: () => worktree(top),
 						say: (text) => {
@@ -1674,7 +1677,8 @@ function attribute(
 	const dirs = packages.map(({ dir, name }) => [dir, name] as const);
 	const owner = (suite: string): string | typeof CARGO_SETUP_SCRIPT => {
 		if (!js) return isCargoSetupScript(suite) ? CARGO_SETUP_SCRIPT : suite.split("::")[0]!;
-		const path = suite.replace(/^\.\//, "");
+		// Windows runners name test files with backslashes, which elsewhere may be part of a name.
+		const path = (process.platform === "win32" ? suite.replaceAll("\\", "/") : suite).replace(/^\.\//, "");
 		let found: (typeof dirs)[number] | undefined;
 		for (const each of dirs)
 			if (path.startsWith(`${each[0]}/`) && (found === undefined || each[0].length > found[0].length)) found = each;

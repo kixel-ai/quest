@@ -18,7 +18,7 @@ import { main } from "../src/main";
 import { processStart } from "../src/pr/hold-owners";
 import { readWaits } from "../src/pr/waits";
 import { type GroupProbe, signalGroup, statProcess } from "../src/sys/interrupt";
-import { alive, CANCEL_GRACE, job } from "../src/sys/supervise";
+import { alive, CANCEL_GRACE, job, supervise } from "../src/sys/supervise";
 import { created, pipeReceipt, run, tempDir } from "./fixture";
 import {
 	bin,
@@ -203,6 +203,18 @@ describe("the Windows job stub", () => {
 		);
 		if (process.platform !== "win32") expect(expected).toEqual(args);
 		expect(await argv(job, "job")).toEqual(expected);
+	});
+
+	test("sets variables for the command alone last, over the caller's and its own", async () => {
+		const script = "process.exit(process.env.BUN_BE_BUN === 'child' && process.env.PATH === 'child-path' ? 7 : 1)";
+		const command = [process.execPath, "-e", script];
+		const childEnv = { BUN_BE_BUN: "child", PATH: "child-path" };
+		const env = { ...process.env, BUN_BE_BUN: "caller" };
+		expect(await job(command, env, cancellation().cancel, {}, undefined, childEnv)).toBe(7);
+		// Without the stub to set them, they are refused rather than dropped.
+		if (process.platform === "win32")
+			expect(await supervise(command, env, cancellation().cancel, { childEnv })).toBe(7);
+		else await expect(supervise(command, env, cancellation().cancel, { childEnv })).rejects.toThrow("only for Windows");
 	});
 
 	test("reports a command that cannot start as a shell would", async () => {

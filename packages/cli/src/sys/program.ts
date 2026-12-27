@@ -122,12 +122,13 @@ function findProgram(
 	env: NodeJS.ProcessEnv,
 	extensions: string[],
 	platform: NodeJS.Platform = process.platform,
+	accept: (path: string) => boolean = () => true,
 ): string | undefined {
 	const path = platform === "win32" ? win32 : posix;
 	for (const entry of absoluteEntries(variable(env, "PATH", platform) ?? "", platform)) {
 		for (const ext of extensions) {
 			const candidate = path.join(directory(entry, platform), name + ext);
-			if (launchable(candidate, platform)) return candidate;
+			if (accept(candidate) && launchable(candidate, platform)) return candidate;
 		}
 	}
 	return undefined;
@@ -212,6 +213,48 @@ export function requireProgram(name: string, env: NodeJS.ProcessEnv): string {
 	const found = which(name, env);
 	if (found === undefined) throw new Error(`${name} is not installed: no ${name} on PATH`);
 	return found;
+}
+
+/** Whether `path` is a Windows launcher that starts WSL's Bash, whose Linux tools and paths no Windows task can use. */
+function startsWsl(path: string, env: NodeJS.ProcessEnv): boolean {
+	const dir = win32.dirname(win32.normalize(path)).toLowerCase();
+	const system = win32.normalize(system32(env, "bash.exe")).toLowerCase();
+	return (
+		dir === win32.dirname(system) ||
+		dir === win32.join(win32.dirname(system), "..", "sysnative") ||
+		win32.basename(dir) === "windowsapps"
+	);
+}
+
+/**
+ * The Bash that runs tasks: the one on PATH, except that on Windows WSL's launchers do not count. Git for Windows puts
+ * only its `cmd` directory on PATH by default, so its Bash is then found from its `git.exe`. Its `bin\bash.exe` comes
+ * first, since that one also puts the installation's Unix tools on PATH.
+ */
+export function resolveBash(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string {
+	if (platform !== "win32") return requireProgram("bash", env);
+	const onPath = findProgram("bash", env, [".exe"], platform, (path) => !startsWsl(path, env));
+	if (onPath !== undefined) return realpathSync(onPath);
+	const install = "install Git for Windows (https://gitforwindows.org), whose Bash runs tasks on Windows";
+	const git = pathExecutable("git", env, platform);
+	if (git === undefined) throw new Error(`bash is not installed: no bash.exe but WSL's or git.exe on PATH; ${install}`);
+	const beside = (dir: string) =>
+		["bin\\bash.exe", "usr\\bin\\bash.exe"]
+			.map((path) => win32.join(dir, path))
+			.find((path) => launchable(path, platform));
+	const target = realpathSync(git);
+	let found = beside(win32.join(win32.dirname(target), ".."));
+	if (found === undefined) {
+		// A package manager's shim, or the git.exe beside Git's own libraries, sits elsewhere, while Git's commands always
+		// live in <installation>\<mingw64 or similar>\libexec\git-core.
+		const result = spawnSync(target, ["--exec-path"], { env, encoding: "utf8", windowsHide: true });
+		if (result.error) throw result.error;
+		const core = result.stdout.trim();
+		if (result.status === 0 && /^[a-z]:[\\/]/i.test(core)) found = beside(win32.join(core, "..", "..", ".."));
+	}
+	if (found === undefined)
+		throw new Error(`bash is not installed: ${target} belongs to no Git with a Bash; ${install}`);
+	return realpathSync(found);
 }
 
 /** A file in Windows' System32, found from SystemRoot rather than searched for. */

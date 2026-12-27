@@ -524,6 +524,8 @@ export interface GateRun extends Required<Placement> {
 	admitted(): NodeJS.ProcessEnv;
 	/** The checkout as `worktree` names it for repeated-failure notices. */
 	tree(): string | null;
+	/** Variables only the command gets, not what launches it; Windows only (see `SuperviseOptions`). */
+	childEnv?: Record<string, string>;
 }
 
 /** What one gate observed of its run, for its logs. */
@@ -597,7 +599,10 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 	// A command cancelled for another reason than its deadline neither passed nor failed.
 	if (observed.tree !== undefined && (!cancel.signal.aborted || cancel.signal.reason === EXPIRED)) {
 		try {
-			const notice = await repeated(command, directory, observed.tree, status, { env });
+			const { childEnv } = options.run ?? {};
+			// Tasks may share a script and differ only in the environment each declares.
+			const identity = childEnv === undefined ? command : [JSON.stringify(childEnv), ...command];
+			const notice = await repeated(identity, directory, observed.tree, status, { env });
 			if (notice !== undefined) say(`quest gate: ${notice}`);
 		} catch (error) {
 			say(`quest gate: cannot track repeated failures: ${message(error)}`);
@@ -659,6 +664,7 @@ async function gated(
 				cwd: run?.cwd,
 				output: output === undefined ? run?.output : undefined,
 				outputFile: output,
+				childEnv: run?.childEnv,
 				nested,
 				unit,
 				timeout,

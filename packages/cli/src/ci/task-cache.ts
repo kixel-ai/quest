@@ -217,6 +217,15 @@ export interface TreeFile {
 	oid: string;
 }
 
+/**
+ * Git's mode for a regular file: its owner's execute bit, the only one Git records, or on Windows, whose files have
+ * none, the mode `recorded` for it.
+ */
+export function regularMode(mode: number, recorded: string | undefined): string {
+	if (process.platform === "win32") return recorded?.startsWith("100") ? recorded : "100644";
+	return mode & 0o100 ? "100755" : "100644";
+}
+
 /** A task digest entry, preserving the original encoding for tracked files. */
 export function fileKey({ path, mode, oid, untracked }: TreeFile): string[] {
 	return untracked ? [path, mode, oid, "untracked"] : [path, mode, oid];
@@ -309,8 +318,7 @@ export function treeFiles(top: string, { tracked = false }: { tracked?: boolean 
 			if (indexed.get(path)?.mode === "160000") files.set(path, { path, mode: "160000", oid: DIRTY });
 		} else {
 			if (path.includes("\n")) throw new Error(`cannot hash ${JSON.stringify(path)}, whose name holds a newline`);
-			// Git records only the owner's execute bit.
-			const file = { path, mode: info.mode & 0o100 ? "100755" : "100644", oid: "" };
+			const file = { path, mode: regularMode(info.mode, indexed.get(path)?.mode), oid: "" };
 			regular.push(file);
 			files.set(path, file);
 		}

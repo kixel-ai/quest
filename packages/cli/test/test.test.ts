@@ -13,7 +13,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readJunit } from "@kixel-ai/quest-core/ci-reports";
 import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
@@ -24,6 +24,7 @@ import { manifestProblems, nativeOs } from "../src/ci/manifest";
 import { nixSystem } from "../src/ci/task-cache";
 import { nativeArch, test as questTest, type TestOptions, targetPlatforms, testOutput } from "../src/ci/test";
 import { main } from "../src/main";
+import { which } from "../src/sys/program";
 import { hostLogsPass } from "../src/telemetry/host-logs";
 import { reportProblem } from "../src/telemetry/reports";
 import { CACHED_FLAKE, described, INTERRUPTS, onTerminal, tempDir } from "./fixture";
@@ -343,6 +344,86 @@ test.if(posix)("tasks get the tier, the merge base, and their environment inside
 	expect(readFileSync(counter, "utf8")).toBe("ran\nran\n");
 	// --all sets no base, even one a run around this one set.
 	expect((await runIn(dir, { all: true }, { QUEST_BASE: "outer" })).stdout).toBe("env | pr  it's /elsewhere hello\n");
+});
+
+/** The variables of a Windows host with a default Git for Windows, whose Bash and `env` are not on PATH, but WSL's is. */
+function windowsHost(): NodeJS.ProcessEnv {
+	const wsl = join(tempDir(), "WindowsApps");
+	mkdirSync(wsl);
+	writeFileSync(join(wsl, "bash.exe"), "");
+	const core = execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim();
+	const path = [wsl, win32.join(core, "..", "..", "..", "cmd")];
+	const { PATH: _, ...env } = Object.fromEntries(
+		Object.entries(process.env).map(([name, value]) => [name.toUpperCase() === "PATH" ? "PATH" : name, value]),
+	);
+	return { ...env, PATH: path.join(win32.delimiter) };
+}
+
+test.if(!posix)("a Windows task's environment reaches its Bash alone, with neither it nor env on PATH", async () => {
+	const dir = repository({
+		"quest.toml":
+			task(
+				"env",
+				'echo "$FOO|$QUEST_WORKERS|$PATH|$(greet)"',
+				`environment = { FOO = "it's", QUEST_WORKERS = "7", PATH = 'C:\\elsewhere', BASH_ENV = "setup.sh" }`,
+			) + task("plain", 'echo "$FOO|$QUEST_WORKERS|$(uname -o)"'),
+		"setup.sh": "greet() { echo hello; }\n",
+	});
+	const env = { ...windowsHost(), QUEST_WORKERS: "1" };
+	const out = await runIn(dir, { all: true }, env, undefined, undefined, undefined, gate);
+	expect(out.code, out.stderr).toBe(0);
+	const [own, plain] = ran(out);
+	expect(own).toMatch(/^env {3}\| it's\|7\|\S*\/c\/elsewhere\|hello$/);
+	expect(plain).toBe("plain | |1|Msys");
+});
+
+test.if(!posix)("a JS report's Windows paths belong to the packages holding them", async () => {
+	const suite = (path: string) => `<testsuite name="${path}"><testcase name="t"/></testsuite>`;
+	const dir = repository({
+		...jsFiles({ "packages/a": { name: "@s/a" }, "packages/b": { name: "b" } }, {}),
+		"packages/a/src/index.ts": "",
+		"packages/b/src/index.ts": "",
+		"suites.xml": `<testsuites>${suite("packages\\a\\x.test.ts")}${suite(".\\packages\\b\\y.test.ts")}</testsuites>`,
+		".gitignore": "out.xml\n",
+		"quest.toml": task("test", 'echo "$(< suites.xml)" > out.xml', 'workspace = "js"\njunit = "out.xml"'),
+	});
+	const report = join(tempDir(), "report");
+	const go = () => runIn(dir, { all: true, report }, windowsHost(), undefined, undefined, undefined, gate);
+	const out = await go();
+	expect(out.code, out.stderr).toBe(0);
+	const suites = readdirSync(join(report, "test"))
+		.sort()
+		.map((name) => readJunit(readFileSync(join(report, "test", name, "junit.xml"), "utf8")).map((each) => each.suite));
+	expect(suites).toEqual([["packages\\a\\x.test.ts"], [".\\packages\\b\\y.test.ts"]]);
+	rmSync(report, { recursive: true });
+	write(dir, { "suites.xml": `<testsuites>${suite("shared\\z.test.ts")}</testsuites>` });
+	expect((await go()).stderr).toContain("outside the packages it was asked to run");
+});
+
+test.if(!posix)("a Windows pass that rewrites a tracked executable script unchanged is cached", async () => {
+	const dir = repository({
+		"mise.toml": "[tools]\n",
+		"mise.lock": "",
+		"run.sh": "echo ran\n",
+		"quest.toml":
+			'[tests.a]\ntier = "pr"\ntoolchain = "mise"\nrun = \'text=$(< run.sh); echo "$text" > run.sh; source ./run.sh\'\npaths = ["run.sh"]\n',
+	});
+	const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { stdio: "ignore" });
+	git("update-index", "--chmod=+x", "run.sh");
+	git("commit", "-q", "-m", "executable");
+	git("config", "core.autocrlf", "true");
+	const mise = which("mise", process.env)!;
+	const host = windowsHost();
+	const env = { ...host, PATH: `${host.PATH};${win32.dirname(mise)}`, XDG_CACHE_HOME: tempDir() };
+	const go = () =>
+		runIn(dir, { all: true, cache: true, remoteCache: false }, env, undefined, undefined, undefined, gate);
+	const first = await go();
+	expect(first.code, first.stderr).toBe(0);
+	expect(first.stderr).not.toContain("is not cached");
+	expect(ran(first)).toEqual(["a | ran"]);
+	const second = await go();
+	expect(second.stderr).toContain("quest: a passed, cached (hit)\n");
+	expect(ran(second)).toEqual([]);
 });
 
 test.if(posix)("the base is --base, else QUEST_LAND_BASE, else origin and [repo] merge", async () => {

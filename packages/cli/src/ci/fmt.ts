@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { InputError } from "@kixel-ai/quest-core/forge";
 import { MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
 import { git } from "../sys/git";
-import { requireProgram, which } from "../sys/program";
+import { requireProgram, resolveBash, which } from "../sys/program";
 import { nativeOs, rootManifest, workingTree } from "./manifest";
 import { miseEnvironment } from "./mise";
 import { miseProblem } from "./mise-problem";
@@ -48,7 +48,7 @@ export function fmt(root: string, args: string[], env: NodeJS.ProcessEnv): numbe
 			if (problem !== null) throw new InputError(problem);
 			childEnv = applyShellEnvironmentDelta(unshimmed(env), miseEnvironment(top, env).delta, top);
 		}
-		argv = [requireProgram(program!, childEnv), ...rest];
+		argv = [task === null ? requireProgram(program!, childEnv) : resolveBash(childEnv), ...rest];
 		childEnv = { ...childEnv, ...Object.fromEntries(variables) };
 	}
 	// treefmt finds the root itself and resolves paths from where it runs; [fmt] runs from the root, as a task does in quest test.

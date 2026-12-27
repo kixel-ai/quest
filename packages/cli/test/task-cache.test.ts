@@ -580,6 +580,25 @@ test.if(posix)("a clean file that checkout writes with CRLF endings counts as it
 	expect(oids()).toEqual(lf);
 });
 
+test.if(!posix)("Windows, whose files have no execute bit, keeps the mode Git tracks for each", () => {
+	const dir = initRepository(tempDir());
+	const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { stdio: "ignore" });
+	for (const name of ["converted.sh", "edited.sh", "plain"]) writeFileSync(join(dir, name), "#!/bin/sh\n");
+	git("add", "-A");
+	git("update-index", "--chmod=+x", "converted.sh", "edited.sh");
+	git("commit", "-q", "-m", "scripts");
+	// Every checkout may convert line endings, so none takes its entry from the index.
+	git("config", "core.autocrlf", "true");
+	writeFileSync(join(dir, "edited.sh"), "#!/bin/sh\necho\n");
+	writeFileSync(join(dir, "new.sh"), "#!/bin/sh\n");
+	expect(treeFiles(dir).files.map(({ path, mode }) => `${mode} ${path}`)).toEqual([
+		"100755 converted.sh",
+		"100755 edited.sh",
+		"100644 new.sh",
+		"100644 plain",
+	]);
+});
+
 test.if(posix)("a submodule with uncommitted changes has no id, and an untracked nested repository is left out", () => {
 	const inner = initRepository(tempDir());
 	writeFileSync(join(inner, "file"), "1");

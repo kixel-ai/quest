@@ -2,8 +2,9 @@
 // [fmt] table quest.toml declares instead.
 
 import { expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 
 import { fmt } from "../src/ci/fmt";
 import { nativeOs } from "../src/ci/manifest";
@@ -139,6 +140,21 @@ test.if(posix)("quest.toml's [fmt] replaces treefmt, with its environment and th
 	});
 	expect(() => fmt(elsewhere.dir, [], elsewhere.env)).toThrow("quest.toml: [fmt] runs only on");
 	expect(elsewhere.log()).toEqual([]);
+});
+
+test.if(!posix)("on Windows, [fmt] runs in Git for Windows' Bash, past WSL's and without it on PATH", () => {
+	const dir = initRepository(tempDir());
+	writeFileSync(
+		join(dir, "quest.toml"),
+		`[fmt]\nrun = 'echo "$GREETING $1 $(uname -o)" > out'\nenvironment = { GREETING = "hi" }\nnix = false\n`,
+	);
+	const wsl = join(tempDir(), "WindowsApps");
+	mkdirSync(wsl);
+	writeFileSync(join(wsl, "bash.exe"), "");
+	const core = execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim();
+	const env = { SystemRoot: process.env.SystemRoot, Path: `${wsl};${win32.join(core, "..", "..", "..", "cmd")}` };
+	expect(fmt(dir, ["x"], env)).toBe(0);
+	expect(readFileSync(join(dir, "out"), "utf8")).toBe("hi x Msys\n");
 });
 
 test("every argument after fmt is the formatter's, even flags Quest also parses", () => {

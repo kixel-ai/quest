@@ -268,6 +268,8 @@ export interface SuperviseOptions extends Placement {
 	outputFile?: number;
 	/** How many milliseconds what outlives a Ctrl-C has to finish. */
 	grace?: number;
+	/** Variables only the command gets, not what launches it. Windows only: elsewhere, `env` sets them in the command. */
+	childEnv?: Record<string, string>;
 }
 
 /**
@@ -287,9 +289,10 @@ export async function supervise(
 	command: string[],
 	env: NodeJS.ProcessEnv,
 	cancel: Cancellation,
-	{ nested = false, unit, timeout, outputFile, grace = CANCEL_GRACE, ...placement }: SuperviseOptions = {},
+	{ nested = false, unit, timeout, outputFile, grace = CANCEL_GRACE, childEnv, ...placement }: SuperviseOptions = {},
 ): Promise<number> {
-	if (process.platform === "win32") return job(command, env, cancel, placement, outputFile);
+	if (process.platform === "win32") return job(command, env, cancel, placement, outputFile, childEnv);
+	if (childEnv !== undefined) throw new Error("childEnv is only for Windows; run the command through env instead");
 	const enclosing = env[SCOPE] && basename(env[SCOPE]);
 	const scope = ["systemd-run", "--user", "--scope", "--quiet", "--collect", `--unit=${basename(unit ?? "")}`].concat(
 		["--slice=background.slice", "--property=CPUWeight=100", "--property=KillSignal=SIGKILL"],
@@ -364,8 +367,9 @@ export async function job(
 	cancel: Cancellation,
 	placement: Placement = {},
 	outputFile?: number,
+	childEnv?: Record<string, string>,
 ): Promise<number> {
-	const [[file, ...args], stub] = stubbed(command, env);
+	const [[file, ...args], stub] = stubbed(command, env, childEnv);
 	const child = spawn(file!, args, {
 		...placed(placement),
 		env: stub,
