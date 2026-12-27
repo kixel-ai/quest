@@ -15,7 +15,7 @@ function namespace(main: string): string {
 describe("worktree root", () => {
 	test("uses the default root and stable branch name", () => {
 		const main = initRepository();
-		const location = worktreeLocation(main, BRANCH, {});
+		const location = worktreeLocation(main, BRANCH, { XDG_CONFIG_HOME: tempDir() });
 		expect(location).toEqual({ path: join(main, ".worktrees", branchCheckout(BRANCH)), insideMain: true });
 	});
 

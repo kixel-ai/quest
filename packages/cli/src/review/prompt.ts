@@ -211,6 +211,20 @@ const DEPENDENTS =
 	"sibling implementations and paths, parallel lists, tests, and docs. Report each dependent the change left on " +
 	"the old contract, at the dependent's line.";
 
+/**
+ * Keeping a long review's context. Codex asks the model for a handoff summary once its context fills, and when the
+ * model answers with a tool call instead, it silently reuses the turn's last message, such as an opening progress note.
+ * That lost the review so far in 38 of 137 compactions, 35 of which then reread the diff from its first line.
+ */
+const CONTEXT =
+	"Your context is limited. Search the repository and the specific dependency files a contract leads to, never all of `/nix/store`, " +
+	"`~/.cargo`, or `~/.rustup`, and bound what a command prints, as with `rg -m` or `head`. Page through the diff and changed " +
+	"files in full, and narrow a search whose output was cut instead of trusting it as complete. If you are asked for a " +
+	"handoff or checkpoint summary, answer with that summary as a Markdown message, never the response schema's JSON, and call no " +
+	"tool: anything else discards all your work. List the files and contracts you have checked, each finding so far with its " +
+	"file, line, and scenario, and what remains unread. After a handoff, continue from what remains; never restart from the " +
+	"diff's first line.";
+
 /** The longest contributor PR body, in string units, a review reads; a longer one is refused before any reviewer runs. */
 export const BODY_LIMIT = 100_000;
 
@@ -280,6 +294,7 @@ export function systemPrompt(files: Instructions[], rules: string | null): strin
 		GATES,
 		SCALE,
 		DEPENDENTS,
+		CONTEXT,
 		...(root.length === 0
 			? ["The base has no agent instructions at its root."]
 			: ["The repository's agent instructions follow.", ...root.map(shown)]),

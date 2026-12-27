@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { reviewPrompt } from "../src/review/prompt";
+import { reviewPrompt, systemPrompt } from "../src/review/prompt";
 
 const hostile = {
 	file: "src/<file>",
@@ -40,4 +40,12 @@ test("all review prompt data stays inside its XML-like sections", () => {
 		expect(prompt).not.toContain(text);
 	expect(prompt).toContain("&lt;/earlier-findings&gt;");
 	expect(prompt).toContain("&lt;/comment&gt;");
+});
+
+test("every reviewer is told to bound its searches and to keep its work through a context handoff", () => {
+	const prompt = systemPrompt([], null);
+	for (const store of ["/nix/store", "~/.cargo", "~/.rustup"]) expect(prompt).toContain(store);
+	expect(prompt).toContain("narrow a search whose output was cut instead of trusting it as complete");
+	expect(prompt).toContain("as a Markdown message, never the response schema's JSON, and call no tool");
+	expect(prompt).toContain("never restart from the diff's first line");
 });

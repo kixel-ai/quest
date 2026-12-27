@@ -25,7 +25,8 @@ prompt cache keeps it from one review to the next: Quest's shared review rules
 (`packages/cli/assets/REVIEW.md`), the rating scales, the base's root `AGENTS.md` and `CLAUDE.md`, and its
 `REVIEW.md`, if any (which adds to the shared rules and takes precedence). They
 also ask the reviewer to name each contract the change alters and search past
-the diff for the dependents left on the old one. `codex exec --output-schema`
+the diff for the dependents left on the old one, bound its searches, and keep its
+progress through a context handoff. `codex exec --output-schema`
 reads the change and reports the verdict in the same turn. Claude Code runs
 `/code-review <effort> <merge-base>...HEAD`, which Claude Code (2.1.261 or later) runs in a sub-agent given the
 same instructions, then reports in the same session without reading the change again. Both must confirm they reviewed this head.
