@@ -55,6 +55,7 @@ import {
 import { handleIngest, ingestLimits, isIngest } from "./ingest";
 import { DATABASE, migrate, READONLY_USER } from "./migrate";
 import { verifier } from "./oidc";
+import { priceCatalog } from "./prices";
 import { handleQuery, type QueryConfig } from "./query";
 import { type Recovery, recovery } from "./redelivery";
 import { refEvents } from "./refs";
@@ -216,6 +217,8 @@ if (import.meta.main) {
 					names: repositories.names,
 				}
 			: undefined;
+	// A catalog that does not load stops the start rather than failing each request for it.
+	priceCatalog(Date.now());
 	const { applied } = await migrate(admin, readonlyPassword);
 	console.log(applied.length === 0 ? "schema is current" : `applied migrations ${applied.join(", ")}`);
 	const { healthLoop, ...handlers } = routes({

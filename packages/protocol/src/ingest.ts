@@ -41,6 +41,12 @@ export type IngestKind = keyof typeof INGEST;
  */
 export const INGEST_REPOSITORIES = "/ingest/repositories";
 
+/**
+ * The ingest endpoint answering `GET` with the model price catalog `token-max --prices-file` reads, under a strong
+ * `ETag` that `If-None-Match` revalidates.
+ */
+export const INGEST_PRICES = "/ingest/prices";
+
 /** Writer-only verified decision lists for one repository ID and PR number, plus any review statuses named. */
 export const REVIEW_DECISIONS = "/ingest/review-decisions";
 

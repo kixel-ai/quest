@@ -275,11 +275,12 @@ describe("trees", () => {
 	}
 
 	test("extracts a merge base holding both modules", () => {
-		const { root, sha } = repo([LEGACY_PARSERS, LEGACY_PAYLOADS]);
+		// The server reads its catalog from disk, so a baseline without it could not serve /ingest/prices.
+		const files = [LEGACY_PARSERS, LEGACY_PAYLOADS, "packages/server/assets/prices/models.json"];
+		const { root, sha } = repo(files);
 		const tree = extract(root, sha, join(root, ".tmp"));
 		try {
-			expect(existsSync(join(tree.dir, LEGACY_PARSERS))).toBe(true);
-			expect(existsSync(join(tree.dir, LEGACY_PAYLOADS))).toBe(true);
+			for (const file of files) expect(existsSync(join(tree.dir, file)), file).toBe(true);
 		} finally {
 			tree.remove();
 		}

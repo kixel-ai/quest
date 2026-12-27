@@ -211,8 +211,8 @@ export function extract(root: string, sha: string, parent: string): { dir: strin
 			git(root, "show", `${sha}:bun.lock`) !== readFileSync(join(root, "bun.lock"), "utf8");
 		// A frozen install reads every workspace's manifest.
 		const manifests = relocked ? files.filter((path) => /^(.*\/)?package\.json$|^bun\.lock$/.test(path)) : [];
-		// main.ts loads dashboard assets when its HTTP dispatcher is imported.
-		const assets = ["packages/server/dashboards/", "design/theme/logo.svg"].filter((path) =>
+		// main.ts loads dashboard assets when its HTTP dispatcher is imported, and prices.ts the catalog when asked for it.
+		const assets = ["packages/server/dashboards/", "packages/server/assets/", "design/theme/logo.svg"].filter((path) =>
 			files.some((file) => file.startsWith(path)),
 		);
 		const paths = [...own.map(([path]) => path), ...wire, ...assets, ...manifests];

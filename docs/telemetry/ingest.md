@@ -116,6 +116,13 @@ minute when not. When GitHub does not answer, a post gets a 503, and the list
 adds `"incomplete": true`, never naming what is missing. Either keeps the
 records of those repositories queued and holds back no other's.
 
+With the same ingest bearer token, `GET /ingest/prices` returns [the price
+catalog](prices.md) as `token-max --prices-file` reads it, with the dated rates in
+force and the aliases applied. Its strong `ETag` is the SHA-256 of the body, so it
+changes with a deployed refresh or when a dated rate ends, and a request naming it
+in `If-None-Match` gets an empty 304. It takes no OIDC, broker or query token,
+reads neither ClickHouse nor GitHub, and spends no rate limit.
+
 The server still takes `POST /ingest/decisions` from an older `quest`, which
 read each answered question and unasked `Agent:` choice from the transcript.
 This one posts none. For these batches and `POST /ingest/ci` with a static

@@ -30,6 +30,7 @@ stdenvNoCC.mkDerivation {
       ../packages/server/package.json
       ../packages/server/tsconfig.json
       ../packages/server/src
+      ../packages/server/assets
       ../design/theme/logo.svg
       ../packages/server/dashboards
       ../packages/server/migrations

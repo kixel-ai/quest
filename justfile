@@ -104,9 +104,9 @@ compile:
 run *args:
     bun --no-env-file packages/cli/src/bin.ts {{args}}
 
-# Refresh the shipped price catalog from models.dev, one model per line so a refresh diffs by model. A model the fetch
+# Refresh the served price catalog from models.dev, one model per line so a refresh diffs by model. A model the fetch
 # drops keeps its last known rates, marked deprecated, and a fetch that looks broken fails unless
-# packages/cli/assets/prices/accepted.json names the change. The new files replace the old only once token-max accepts
+# packages/server/assets/prices/accepted.json names the change. The new files replace the old only once token-max accepts
 # the catalog.
 prices:
     #!/usr/bin/env bash
@@ -116,11 +116,13 @@ prices:
     trap 'rm -rf "$stage"' EXIT
     curl --fail --silent --show-error --proto =https --max-redirs 0 -o "$stage/api.json" https://models.dev/api.json
     date -u +%Y-%m-%dT%H:%M:%S.000Z >"$stage/fetched"
-    just prices-merge packages/cli/assets/prices "$stage/api.json" "$stage"
+    just prices-merge packages/server/assets/prices "$stage/api.json" "$stage"
     # Pricing an empty profile still loads and validates the whole catalog.
     mkdir "$stage/home"
     HOME="$stage/home" token-max sessions --claude-dir "$stage/home" --prices-file "$stage/models.json" >/dev/null
-    for file in models.json retired.json fetched; do mv "$stage/$file" "packages/cli/assets/prices/$file"; done
+    for file in models.json retired.json fetched; do mv "$stage/$file" "packages/server/assets/prices/$file"; done
+    # The CLI ships its own copy until it fetches the server's.
+    cp packages/server/assets/prices/* packages/cli/assets/prices/
 
 # Merge a models.dev fetch into the catalog in dir, writing the new models.json and retired.json to out.
 [private]
@@ -130,5 +132,5 @@ prices-merge dir api out:
     for file in models retired; do
         jq -n -r --slurpfile api "{{api}}" --slurpfile snapshot "{{dir}}/models.json" \
             --slurpfile retired "{{dir}}/retired.json" --slurpfile accepted "{{dir}}/accepted.json" \
-            --rawfile fetched "{{dir}}/fetched" --arg out "$file" -f packages/cli/assets/prices/refresh.jq >"{{out}}/$file.json"
+            --rawfile fetched "{{dir}}/fetched" --arg out "$file" -f packages/server/assets/prices/refresh.jq >"{{out}}/$file.json"
     done

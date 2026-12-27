@@ -3,7 +3,7 @@
 // ReplacingMergeTree on its natural key, so a retried post replaces its earlier copy, except a heartbeat, which the
 // server times on receipt, so a retried one is a second beat naming the same ended sessions, and a hold, whose copies
 // merge to their latest times in any order. `POST /ingest/pr-state` stores nothing: it answers what `quest` asks before
-// acting on PRs (src/endpoints/pr-state.ts).
+// acting on PRs (src/endpoints/pr-state.ts). `GET /ingest/prices` answers the model price catalog (src/prices.ts).
 //
 // Each holds a static ingest token naming its person and host; `/ingest/ci` also takes a GitHub Actions OIDC token,
 // for its own run attempt in a repository of an allowed owner. For static tokens the App must admit the repositories
@@ -14,6 +14,7 @@ import type { FindingOutcome, OutcomesRefused } from "@kixel-ai/quest-core/revie
 import { boundedBytes, json } from "@kixel-ai/quest-protocol/http";
 import {
 	INGEST,
+	INGEST_PRICES,
 	INGEST_REPOSITORIES,
 	type IngestKind,
 	REVIEW_DECISION_STATUSES,
@@ -44,6 +45,7 @@ import type { Post, Poster, TokenPoster } from "./endpoint";
 import { answerPrState, type DecisionLookupRef, recordedDecisions } from "./endpoints/pr-state";
 import { taskCacheEvent } from "./endpoints/task-cache";
 import { type Claims, isJwt, Refused } from "./oidc";
+import { answerPrices } from "./prices";
 import { type Rows, Unfit } from "./rows";
 import { budgeted, type Connection, insert, rows as query } from "./shared/clickhouse";
 import { type Limiter, limiter, PoolFull } from "./shared/limits";
@@ -79,13 +81,14 @@ export const isIngest = (path: string): boolean =>
 	path === GITHUB_READ_TOKEN ||
 	path === REVIEW_DECISIONS ||
 	path === INGEST_REPOSITORIES ||
+	path === INGEST_PRICES ||
 	path === PR_STATE.path ||
 	path === TASK_CACHE_EVENTS_PATH ||
 	KINDS.has(path);
 
 async function authorize(
 	request: Request,
-	kind: IngestKind | "repositories" | "pr-state",
+	kind: IngestKind | "repositories" | "pr-state" | "prices",
 	config: IngestConfig,
 	limits: ReturnType<typeof ingestLimits>,
 ): Promise<(TokenPoster & { rateKey: string }) | { kind: "oidc"; claims: Claims } | Response> {
@@ -97,7 +100,8 @@ async function authorize(
 		config.tokens.map((t) => t.digest),
 	);
 	if (found >= 0) {
-		const rateLimit = kind === "repositories" ? "github" : ENDPOINTS[kind].rateLimit;
+		// The catalog is served from memory, so it spends no budget.
+		const rateLimit = kind === "repositories" ? "github" : kind === "prices" ? "none" : ENDPOINTS[kind].rateLimit;
 		const rateKey = `${kind}:${found}`;
 		if (rateLimit === "github" && !limits.github(rateKey, config.now())) return rateLimited();
 		return { kind: "token", sender: config.tokens[found]!.sender, rateKey };
@@ -361,9 +365,11 @@ export async function handleIngest(
 			? "repositories"
 			: path === PR_STATE.path
 				? "pr-state"
-				: KINDS.get(path);
+				: path === INGEST_PRICES
+					? "prices"
+					: KINDS.get(path);
 	if (kind === undefined) return refuse(404, "not an ingest endpoint");
-	const method = kind === "repositories" ? "GET" : "POST";
+	const method = kind === "repositories" || kind === "prices" ? "GET" : "POST";
 	if (request.method !== method) return refuse(405, `use ${method}`, { Allow: method });
 	if (path === GITHUB_READ_TOKEN)
 		return githubReadToken(request, { ...config, db: budgeted(config.db) }, limits.github).catch((e) =>
@@ -371,6 +377,7 @@ export async function handleIngest(
 		);
 	const poster = await authorize(request, kind, config, limits);
 	if (poster instanceof Response) return poster;
+	if (kind === "prices") return answerPrices(request, config.now());
 	if (kind !== "repositories" && ENDPOINTS[kind].rateLimit === "ci") {
 		const from =
 			poster.kind === "token"

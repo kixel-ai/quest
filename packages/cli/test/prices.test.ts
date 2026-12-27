@@ -1,6 +1,5 @@
-import { describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { expect, test } from "bun:test";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import dated from "../assets/prices/dated.json";
@@ -88,28 +87,4 @@ test("the catalog is written once and leaves no draft", () => {
 	expect(catalogFile(env, 0)).toBe(path);
 	expect(readFileSync(path, "utf8")).toBe("kept");
 	expect(readdirSync(join(env.XDG_CACHE_HOME, "quest", "prices"))).toHaveLength(1);
-});
-
-// Each case merges into the expected models.json and retired.json, or fails with each line of its `error`.
-describe.skipIf(process.platform === "win32")("just prices-merge", () => {
-	const cases = join(import.meta.dirname, "fixtures/prices");
-	for (const name of readdirSync(cases))
-		test(name, () => {
-			const dir = join(cases, name);
-			const out = tempDir();
-			const ran = spawnSync("just", ["prices-merge", dir, join(dir, "api.json"), out], {
-				cwd: join(import.meta.dirname, "../../.."),
-				encoding: "utf8",
-			});
-			if (ran.error) throw ran.error;
-			const error = join(dir, "error");
-			if (existsSync(error)) {
-				expect(ran.status).not.toBe(0);
-				for (const line of readFileSync(error, "utf8").trimEnd().split("\n")) expect(ran.stderr).toContain(line);
-				return;
-			}
-			expect(ran.stderr).toBe("");
-			for (const file of ["models.json", "retired.json"])
-				expect(readFileSync(join(out, file), "utf8")).toBe(readFileSync(join(dir, "expect", file), "utf8"));
-		});
 });

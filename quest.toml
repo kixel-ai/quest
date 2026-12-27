@@ -202,7 +202,7 @@ nix flake check --no-build
 tags = ["check"]
 dev_shell = "js"
 tier = "gate"
-paths = ["packages/core/", "packages/github/", "packages/protocol/", "packages/server/src/", "packages/server/test/wire/", "packages/server/scripts/", "packages/cli/src/pr/read-token.ts", "packages/cli/src/telemetry/health.ts", "packages/cli/src/telemetry/pr-state.ts", "packages/cli/src/telemetry/tokens.ts"]
+paths = ["packages/core/", "packages/github/", "packages/protocol/", "packages/server/src/", "packages/server/assets/", "packages/server/test/wire/", "packages/server/scripts/", "packages/cli/src/pr/read-token.ts", "packages/cli/src/telemetry/health.ts", "packages/cli/src/telemetry/pr-state.ts", "packages/cli/src/telemetry/tokens.ts"]
 exclude = ["packages/core/test/", "packages/github/test/", "packages/protocol/test/"]
 inputs = ["package.json", "bun.lock"]
 cache = false
@@ -246,10 +246,11 @@ workspace = "js"
 inputs = ["packages/test-support/src/"]
 run = 'bun run --elide-lines=0 $QUEST_BUN_FILTERS test'
 
-# What the CLI's suite reads through paths no relative literal names: its runner, which packages/land's shares, the
-# installed skill stubs, and the price recipe.
+# What suites read through paths no relative literal names. The CLI's: its runner, which packages/land's shares, and the
+# installed skill stubs. The server's: the price recipe.
 [tests.test-packages.unit_inputs]
-"@kixel-ai/quest-cli" = ["scripts/test.ts", ".claude/skills/", ".agents/skills/", "justfile"]
+"@kixel-ai/quest-cli" = ["scripts/test.ts", ".claude/skills/", ".agents/skills/"]
+"@kixel-ai/quest-server" = ["justfile"]
 "@kixel-ai/quest-protocol" = ["scripts/package-test.ts"]
 
 # The native Windows suite, which .github/workflows/windows.yml runs nightly through platform.yml, whose Bun, the one

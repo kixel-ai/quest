@@ -20,15 +20,12 @@ Implementation:
   - Keep `pricingKey()` combining `tokenMaxVersion()` with the fetched catalog's `ETag` digest so catalog refreshes automatically trigger repricing of incomplete local sessions through existing `send.ts` logic without needing a CLI release.
   - Pass the cached catalog path to `token-max sessions --prices-file <path>`, keeping `token-max` as the sole pricing engine and preserving host-side `complete` and `unpricedCodes`.
 - **Delete CLI catalog assets (`packages/cli/assets/prices/`, `quest.toml`, `justfile`):**
-  - Delete `packages/cli/assets/prices/`, `packages/cli/src/telemetry/prices-pack.ts`, and `packages/cli/src/telemetry/prices-packed.ts`, and update `quest.toml` (`[tests.test-packages.unit_inputs]`) and `justfile`.
+  - Delete `packages/cli/assets/prices/`, `packages/cli/src/telemetry/prices-pack.ts`, and `packages/cli/src/telemetry/prices-packed.ts`, and update `biome.jsonc`, `packages/cli/tsconfig.json`, `docs/telemetry/prices.md`, and the copy step of `just prices` in `justfile`.
 - **Tests (`packages/cli/test/`):**
   - Unit tests covering cold `200` fetch + atomic cache write, warm `304 Not Modified` reuse, transient offline fallback to cached catalog, fail-loud on cold unreachable/401, and `pricingKey()` changing when the server `ETag` changes.
+  - Add the `GET /ingest/prices` probe to `packages/server/test/wire/http.ts` now that a sender uses it, drop the CLI parity tests in `tests/e2e/ingest/prices.test.ts`, and check there that the server's catalog prices every routed model.
   - Verify `just check` and `just test` pass.
 
 ## Waiting
 
-- kixel.quest: deploy `packages/server` containing [server-side-session-pricing.md](/quest/m1/slim-quest/server-side-session-pricing.md) (verify `GET /ingest/prices` returns `200` with `ETag` using a valid ingest token and `server-deployed` includes the commit).
-
-## Required
-
-- [Serve model price catalog from packages/server (GET /ingest/prices)](/quest/m1/slim-quest/server-side-session-pricing.md) - server must serve the catalog before the CLI removes its bundled copy
+- kixel.quest: deploy `packages/server` containing [kixel-ai/quest#2857](https://github.com/kixel-ai/quest/pull/2857) (verify `GET /ingest/prices` returns `200` with `ETag` using a valid ingest token and `server-deployed` includes the commit).

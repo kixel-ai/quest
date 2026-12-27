@@ -1,9 +1,9 @@
-# Merges a models.dev fetch ($api) into the bundled catalog: the snapshot it replaces
+# Merges a models.dev fetch ($api) into the served catalog: the snapshot it replaces
 # ($snapshot, models.json), the retired rows ($retired), the accepted upstream changes
 # ($accepted) and the snapshot's fetch time ($fetched). $out picks the file to print:
 # "models" for the new models.json, "retired" for the new retired.json. Fails, naming each
 # suspect change, rather than print a catalog built from a fetch that looks broken.
-# See docs/telemetry.md#prices.
+# See docs/telemetry/prices.md.
 
 # The fields pricing reads.
 def keep: {family, release_date, tool_call, status, modalities: (.modalities | if . == null then null else {output} end), limit: (.limit | if . == null then null else {context} end), cost}
@@ -42,20 +42,20 @@ def max_removed_share: 0.1;
     | {p: $o.p, m: $o.m, field: ($path | map(tostring) | join("."))}] as $zeroed
 
 | ([$vanished[] | select(accepted(.; null; "removed") | not)
-    | "provider \(.) vanished; accept its removal in packages/cli/assets/prices/accepted.json or refetch"]
+    | "provider \(.) vanished; accept its removal in packages/server/assets/prices/accepted.json or refetch"]
   + (if ($live | length) > 0 and ($kept | length) > max_removed_share * ($live | length)
-     then ["\($kept | length) of \($live | length) rows vanished, more than \(max_removed_share * 100)%; accept the genuine removals in packages/cli/assets/prices/accepted.json or refetch:"]
+     then ["\($kept | length) of \($live | length) rows vanished, more than \(max_removed_share * 100)%; accept the genuine removals in packages/server/assets/prices/accepted.json or refetch:"]
        + [$kept[] | "  \(.p)/\(.m)"]
      else [] end)
   + [$zeroed[] | select(accepted(.p; .m; "zeroed") | not)
-    | "\(.p)/\(.m): cost.\(.field) changed to 0; accept it in packages/cli/assets/prices/accepted.json or refetch"]
+    | "\(.p)/\(.m): cost.\(.field) changed to 0; accept it in packages/server/assets/prices/accepted.json or refetch"]
   + [$acc[] | . as $a
     | select(if $a.change == "removed" then
           if $a.model == null then $a.provider | IN($vanished[]) | not
           else any($pruned[]; .p == $a.provider and .m == $a.model) | not end
         elif $a.change == "zeroed" then any($zeroed[]; .p == $a.provider and ($a.model == null or .m == $a.model)) | not
         else true end)
-    | "packages/cli/assets/prices/accepted.json: \($a | tojson) \(if $a.change | IN("removed", "zeroed") then "matches no change in this fetch; remove it" else "needs a change of \"removed\" or \"zeroed\"" end)"])
+    | "packages/server/assets/prices/accepted.json: \($a | tojson) \(if $a.change | IN("removed", "zeroed") then "matches no change in this fetch; remove it" else "needs a change of \"removed\" or \"zeroed\"" end)"])
   as $errors
 | if $errors != [] then error($errors | join("\n")) else . end
 

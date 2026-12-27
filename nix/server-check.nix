@@ -118,6 +118,9 @@ runCommand "kixel-quest-server-check"
     runaways=$(curl -sf -H 'Authorization: Bearer query-token' http://127.0.0.1:18080/api/runaways) ||
       fail "the authenticated runaway sessions read failed"
     [ "$runaways" = '{"count":0,"sessions":[]}' ] || fail "the runaway sessions read answered $runaways"
+    # The price catalog is read from the package's assets.
+    expect 401 http://127.0.0.1:18080/ingest/prices
+    expect 200 -H 'Authorization: Bearer ingest-token' http://127.0.0.1:18080/ingest/prices
     expect 401 http://127.0.0.1:18080/
     expect 401 http://127.0.0.1:18080/dashboard.js
     expect 401 http://127.0.0.1:18080/dashboard/attention
