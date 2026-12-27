@@ -89,6 +89,10 @@ export interface Manifest {
 export const TOOLCHAINS = ["nix", "mise", "host"] as const;
 export type Toolchain = (typeof TOOLCHAINS)[number];
 
+/** Where passes are reused: on the host that recorded them, or also through `[repo] task_cache`'s remote cache. */
+const CACHE_SCOPES = ["local", "remote"] as const;
+type CacheScope = (typeof CACHE_SCOPES)[number];
+
 /** Root files that pin mise tasks. */
 export const MISE_FILES = ["mise.toml", "mise.lock"] as const;
 
@@ -255,11 +259,13 @@ export type ManifestTask = {
 	/** Extra input patterns by workspace member, also read by its dependents. */
 	unitInputs: Record<string, string[]>;
 	/**
-	 * Whether a passing result may be reused for the same inputs: by default a Nix or mise test's that no task runs after,
-	 * since a reused result restores no files another task could read, that declares no metrics and is outside the
-	 * nightly and weekly tiers, and never a weekly test's, a setup step's, or a host task, whose tools nothing pins.
+	 * Where a passing result may be reused for the same inputs, or false for nowhere: by default a Nix or mise test's
+	 * that no task runs after, since a reused result restores no files another task could read, that declares no metrics
+	 * and is outside the nightly and weekly tiers, and never a weekly test's, a setup step's, or a host task, whose tools
+	 * nothing pins. Unless the table names a scope, a Nix task's is `remote` and one that uses mise, or runs after a task
+	 * that does, is `local`, since mise leaves the host's other tools on `PATH`.
 	 */
-	cache: boolean;
+	cache: CacheScope | false;
 	/**
 	 * Whether the task's digest also names this host's CPU instruction-set features, so a pass replays only on hosts
 	 * taking the same runtime-dispatched code paths, not on every host of the same architecture and OS; never set on a
@@ -522,6 +528,8 @@ export function loadQuestManifest(readFile: ReadFile, givenFacts?: ManifestFacts
 	const tasks: ManifestTask[] = [];
 	/** The tests whose `cache` is the default, which depends on whether another task runs after them. */
 	const settle: ManifestTask[] = [];
+	/** The tests whose own table sets `cache = "remote"`. */
+	const shared = new Set<ManifestTask>();
 	const files = new Map([[MANIFEST_FILE, root]]);
 	for (const path of repo.include) {
 		read.source = path;
@@ -567,6 +575,7 @@ export function loadQuestManifest(readFile: ReadFile, givenFacts?: ManifestFacts
 					continue;
 				}
 				tasks.push(task);
+				if ((table as Table).cache === "remote") shared.add(task);
 				if (task.kind === "task") continue;
 				if (task.cpuFeatures && task.toolchain === "host")
 					read.problem(`${header(task)} cpu_features`, "a host task has no digest to name the host's CPU features in");
@@ -589,7 +598,7 @@ export function loadQuestManifest(readFile: ReadFile, givenFacts?: ManifestFacts
 	// Recipe entries are generated after explicit declarations so a repository can override one by declaring a test of
 	// the same name. Generated tasks are ordinary tests and therefore participate in selection and caching.
 	read.source = MANIFEST_FILE;
-	for (const task of recipeTasks(read, root.recipes, repo, facts, settle)) {
+	for (const task of recipeTasks(read, root.recipes, repo, facts, settle, shared)) {
 		const existing = tasks.find((other) => other.name === task.name);
 		if (existing !== undefined) continue;
 		tasks.push(task);
@@ -599,7 +608,19 @@ export function loadQuestManifest(readFile: ReadFile, givenFacts?: ManifestFacts
 				"a weekly test must run again on the same code, so its result cannot be reused",
 			);
 	}
-	for (const task of settle) task.cache &&= !tasks.some((other) => other.after.includes(task.name));
+	for (const task of settle) if (tasks.some((other) => other.after.includes(task.name))) task.cache = false;
+	// What a mise prerequisite wrote came from a host no digest names in full, so its consumers' passes stay there too
+	// unless their own tables share them.
+	const byName = new Map(tasks.map((task) => [task.name, task]));
+	const usesMise = (task: ManifestTask, seen = new Set<string>()): boolean =>
+		task.toolchain === "mise" ||
+		task.after.some((name) => {
+			const before = byName.get(name);
+			if (before === undefined || seen.has(name)) return false;
+			seen.add(name);
+			return usesMise(before, seen);
+		});
+	for (const task of tasks) if (task.cache === "remote" && !shared.has(task) && usesMise(task)) task.cache = "local";
 	checkAfter(read, tasks);
 	checkReleaseGate(read, tasks);
 	checkReports(read, tasks);
@@ -727,23 +748,37 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 }
 
 /**
+ * A tree with everything a recipe probes for. A base's policy is often read through a few files fetched from the forge,
+ * where a missing `quest/` says nothing about the base, so its readers let `after` name any check a recipe can generate.
+ */
+const EVERY_FACT: Required<ManifestFacts> = {
+	hasGithub: true,
+	hasQuest: true,
+	hasBiome: true,
+	hasDenyToml: true,
+	hasJsWorkspace: true,
+};
+
+/**
  * Why the base whose tree `readFile` reads lands no PR without a maintainer's pick, or null when it does or has no
- * `quest.toml`. An invalid manifest may hide the opt-out, so it counts as one.
+ * `quest.toml`. An invalid manifest may hide the opt-out, so it counts as one. `readFile` need find only the root
+ * manifest and those it includes.
  */
 export function autoMergeOptOut(readFile: ReadFile): string | null {
 	if (readFile(MANIFEST_FILE) === null) return null;
-	const parsed = loadQuestManifest(readFile);
+	const parsed = loadQuestManifest(readFile, EVERY_FACT);
 	if (!parsed.ok) return `the base's ${MANIFEST_FILE} is invalid: ${parsed.problems.join("; ")}`;
 	return parsed.manifest.repo.autoMerge ? null : `the base's ${MANIFEST_FILE} sets [repo] auto_merge = false`;
 }
 
 /**
  * Whether the base whose tree `readFile` reads delegates open quest and PR decisions to the orchestrator
- * (`[repo] decisions = "orchestrator"`). A missing or invalid `quest.toml` fails closed to false.
+ * (`[repo] decisions = "orchestrator"`). A missing or invalid `quest.toml` fails closed to false. `readFile` need find
+ * only the root manifest and those it includes.
  */
 export function orchestratorDecisions(readFile: ReadFile): boolean {
 	if (readFile(MANIFEST_FILE) === null) return false;
-	const parsed = loadQuestManifest(readFile);
+	const parsed = loadQuestManifest(readFile, EVERY_FACT);
 	return parsed.ok && parsed.manifest.repo.decisions === "orchestrator";
 }
 
@@ -770,6 +805,14 @@ function readToolchain(read: Reader, where: string, table: Table, otherwise: Too
 	else if (nix !== undefined && nix !== (toolchain === "nix"))
 		read.problem(`${where} nix`, `\`nix = ${nix}\` conflicts with \`toolchain = "${toolchain}"\``);
 	return toolchain ?? short ?? otherwise;
+}
+
+/** A test's `cache`: a scope, or true for its toolchain's default one. */
+function readCache(read: Reader, where: string, value: unknown, toolchain: Toolchain): CacheScope | false {
+	if (typeof value === "boolean") return value && (toolchain === "mise" ? "local" : "remote");
+	const scope = CACHE_SCOPES.find((each) => each === value);
+	if (scope === undefined) read.problem(where, 'expected true, false, "local", or "remote"');
+	return scope ?? false;
 }
 
 /** The keys a task and `[fmt]` share: its script, toolchain, where, and variables. */
@@ -1018,13 +1061,17 @@ function readTask(
 		cache:
 			kind === "setup" || kind === "task"
 				? false
-				: table.cache === undefined
-					? toolchain !== "host" &&
-						tier !== "nightly" &&
-						tier !== "weekly" &&
-						table.metrics === undefined &&
-						(table.outputs === undefined || (Array.isArray(table.outputs) && table.outputs.length === 0))
-					: (read.boolean(field("cache"), table.cache) ?? false),
+				: readCache(
+						read,
+						field("cache"),
+						table.cache ??
+							(toolchain !== "host" &&
+								tier !== "nightly" &&
+								tier !== "weekly" &&
+								table.metrics === undefined &&
+								(table.outputs === undefined || (Array.isArray(table.outputs) && table.outputs.length === 0))),
+						toolchain,
+					),
 		cpuFeatures:
 			table.cpu_features === undefined ? false : (read.boolean(field("cpu_features"), table.cpu_features) ?? false),
 		releaseGate: kind === "test" && tier !== "weekly",
@@ -1110,6 +1157,7 @@ function recipeTasks(
 	repo: ManifestRepo,
 	facts: ManifestFacts,
 	settle: ManifestTask[],
+	shared: Set<ManifestTask>,
 ): ManifestTask[] {
 	if (value === undefined) return [];
 	if (!isTable(value)) {
@@ -1153,27 +1201,18 @@ function recipeTasks(
 		if (task !== null) {
 			output.push(task);
 			if (config.cache === undefined && defaults.cache === undefined) settle.push(task);
+			if (config.cache === "remote") shared.add(task);
 		}
 	};
 	const add = (name: string, config: Table, run: string, defaults: Table = {}): void => {
-		const selectorsValid =
-			config.platforms !== undefined
-				? config.os === undefined &&
-					config.arch === undefined &&
-					Array.isArray(config.platforms) &&
-					config.platforms.every((item) => typeof item === "string" && validPlatform(item))
-				: ["os", "arch"].every((key) => {
-						const value = config[key];
-						if (value === undefined) return true;
-						if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) return false;
-						const choices = key === "os" ? HOST : TASK_ARCHES;
-						return value.every((item) => choices.includes(item as never));
-					});
-		if (!selectorsValid) {
-			addOne(name, config, run, defaults);
+		const withoutSelectors = ({ platforms: _platforms, os: _os, arch: _arch, ...rest }: Table): Table => rest;
+		const noted = read.problems.length;
+		const explicit = readPlatforms(read, `[tests.${name}]`, config, false, repo.platforms);
+		if (read.problems.length > noted) {
+			// Its selectors' problems are noted, so read only the rest of it.
+			addOne(name, withoutSelectors(config), run, defaults);
 			return;
 		}
-		const explicit = readPlatforms(read, `[tests.${name}]`, config, false, repo.platforms);
 		const effectiveToolchain =
 			config.toolchain ?? (config.nix === undefined ? repo.toolchain : config.nix ? "nix" : "host");
 		const namesWindows =
@@ -1182,7 +1221,6 @@ function recipeTasks(
 			(Array.isArray(config.os) && config.os.includes("windows"));
 		const windows = explicit.filter((platform) => platform.startsWith("windows/"));
 		const portable = explicit.filter((platform) => !platform.startsWith("windows/"));
-		const withoutSelectors = ({ os: _os, arch: _arch, ...rest }: Table): Table => rest;
 		const windowsConfig = () => {
 			const without = withoutSelectors(config);
 			if (effectiveToolchain !== "nix") return without;
@@ -1190,16 +1228,18 @@ function recipeTasks(
 			return { ...host, toolchain: "host" };
 		};
 		const windowsDefaults = { ...defaults, tier: defaults.tier ?? "nightly" };
-		if (namesWindows && windows.length > 0 && portable.length > 0) {
-			addOne(name, { ...withoutSelectors(config), platforms: portable }, run, defaults);
-			addOne(`windows-${name}`, { ...windowsConfig(), platforms: windows }, run, windowsDefaults);
-		} else if (namesWindows && windows.length > 0) {
-			addOne(`windows-${name}`, { ...windowsConfig(), platforms: windows }, run, windowsDefaults);
-		} else if (windows.length > 0) {
-			addOne(name, { ...withoutSelectors(config), platforms: portable }, run, defaults);
-			if (config.platforms === undefined && config.os === undefined && config.arch === undefined)
-				output.at(-1)!.scoped = false;
-		} else addOne(name, config, run, defaults);
+		const inherited = config.platforms === undefined && config.os === undefined && config.arch === undefined;
+		const addFor = (name: string, config: Table, platforms: Platform[], defaults: Table): void => {
+			addOne(name, { ...config, platforms }, run, defaults);
+			if (inherited) output.at(-1)!.scoped = false;
+		};
+		if (windows.length === 0) {
+			addOne(name, config, run, defaults);
+			return;
+		}
+		if (portable.length > 0) addFor(name, withoutSelectors(config), portable, defaults);
+		// A recipe opts into Windows by naming it, or by having nowhere else to run in a repository that targets only it.
+		if (namesWindows || portable.length === 0) addFor(`windows-${name}`, windowsConfig(), windows, windowsDefaults);
 	};
 	const enabled = (name: RecipeName): Table | null => recipeConfig(read, name, value[name]);
 	const toggle = (config: Table, key: string, otherwise = true): boolean => {

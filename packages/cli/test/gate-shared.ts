@@ -82,6 +82,13 @@ export function descendant(dir: string, rest: string, { leave = false } = {}) {
 
 export type Run = (command: string[], env: NodeJS.ProcessEnv, cancel: Cancellation) => Promise<number>;
 
+/** Just runs `recipe` in `dir`, from a justfile holding only that recipe. */
+export function just(dir: string, recipe: string): [string, ...string[]] {
+	const justfile = join(dir, "justfile");
+	writeFileSync(justfile, `phase:\n    ${recipe}\n`);
+	return ["just", "--justfile", justfile, "--working-directory", dir, "phase"];
+}
+
 /** Runs a shell recipe in `dir` from a temporary script. */
 export function shell(dir: string, recipe: string): string[] {
 	const script = join(dir, "recipe.sh");

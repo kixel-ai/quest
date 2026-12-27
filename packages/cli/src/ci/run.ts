@@ -2,15 +2,23 @@
 import { spawnSync } from "node:child_process";
 import { constants } from "node:os";
 import { InputError } from "@kixel-ai/quest-core/forge";
-import type { ManifestTask, Platform } from "@kixel-ai/quest-core/manifest";
+import { type Manifest, type ManifestTask, type Platform, shellPatterns } from "@kixel-ai/quest-core/manifest";
+import { SHIM_FIRST } from "@kixel-ai/quest-core/wrappers";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { git } from "../sys/git";
-import { resolveBash, which } from "../sys/program";
+import { requireProgram, resolveBash } from "../sys/program";
 import { fmt } from "./fmt";
 import { nativeOs, rootManifest, workingTree } from "./manifest";
 import { miseEnvironment } from "./mise";
 import { miseProblem } from "./mise-problem";
-import { applyShellEnvironmentDelta, shellInstallable, unshimmed } from "./task-cache";
+import {
+	applyShellEnvironmentDelta,
+	cachedDevShell,
+	cachedShellDelta,
+	shellInstallable,
+	shimFirst,
+	unshimmed,
+} from "./task-cache";
 import { inDevShell } from "./test";
 
 const BUILTINS = [
@@ -39,37 +47,67 @@ export interface RunIO {
 	env: NodeJS.ProcessEnv;
 }
 
-function shellTask(top: string, task: ManifestTask, args: string[], io: RunIO): number {
-	let env = { ...io.env, ...task.environment };
-	if (!task.ci) for (const key of Object.keys(env)) if (key.toUpperCase() === "CI") delete env[key];
-	for (const key of task.pass) if (io.env[key] !== undefined) env[key] = io.env[key];
-	const script = `${task.run}\n`;
-	let command = ["bash", "-eo", "pipefail", "-c", script, "quest-run", ...args];
-	if (task.toolchain === "nix") {
-		if (!inDevShell(env, top, { name: task.devShell })) {
-			const launch = Object.entries(task.environment).map(([name, value]) => `${name}=${value}`);
+/**
+ * `env` inside the dev shell `name` of the checkout at `top`, from the capture `quest test` shares, or null when only
+ * `nix develop` can enter it: `repo` or the caller opts out of captures, or the shell cannot be captured.
+ */
+async function capturedShell(
+	top: string,
+	repo: Manifest["repo"],
+	name: string,
+	env: NodeJS.ProcessEnv,
+	io: RunIO,
+): Promise<Record<string, string> | null> {
+	if (!repo.shellEnvCache || env.QUEST_NO_SHELL_ENV_CACHE === "1") return null;
+	const shell = { nix: requireProgram("nix", env), top, name, env };
+	try {
+		const drvPath = await cachedDevShell({ ...shell, patterns: shellPatterns(repo), useCache: true });
+		const delta = await cachedShellDelta({ ...shell, drvPath });
+		return delta && shimFirst(applyShellEnvironmentDelta(unshimmed(env), delta, top), env);
+	} catch (error) {
+		io.stderr(
+			`quest: could not cache ${name}'s shell environment, using nix develop: ${error instanceof Error ? error.message : String(error)}\n`,
+		);
+		return null;
+	}
+}
+
+async function shellTask(top: string, manifest: Manifest, task: ManifestTask, args: string[], io: RunIO) {
+	/** What the task's Bash gets over `env`: its own variables, and no `CI` under `ci = false`, even a dev shell's. */
+	const own = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({
+		...(task.ci ? env : Object.fromEntries(Object.entries(env).filter(([name]) => name.toUpperCase() !== "CI"))),
+		...task.environment,
+	});
+	const script = ["-eo", "pipefail", "-c", `${task.run}\n`, "quest-run", ...args];
+	let env = own(io.env);
+	let command: string[];
+	if (task.toolchain === "nix" && !inDevShell(io.env, top, { name: task.devShell })) {
+		const captured = await capturedShell(top, manifest.repo, task.devShell, io.env, io);
+		if (captured !== null) {
+			env = own(captured);
+			command = [requireProgram("bash", env), ...script];
+		} else {
+			const assigned = Object.entries(task.environment).map(([name, value]) => `${name}=${value}`);
+			const launch = [...(task.ci ? [] : ["-u", "CI"]), ...assigned];
 			command = [
-				"nix",
+				requireProgram("nix", io.env),
 				"develop",
 				shellInstallable(top, task.devShell),
 				"--command",
+				...(io.env.MBX_CARGO_SHIM_DIR ? ["sh", "-c", SHIM_FIRST, "sh"] : []),
 				...(launch.length === 0 ? [] : ["env", ...launch]),
 				"bash",
-				"-eo",
-				"pipefail",
-				"-c",
-				script,
-				"quest-run",
-				...args,
+				...script,
 			];
 		}
-	} else if (task.toolchain === "mise") {
-		const problem = miseProblem(workingTree(top), [task.name]);
-		if (problem !== null) throw new InputError(problem);
-		env = applyShellEnvironmentDelta(unshimmed(env), miseEnvironment(top, env).delta, top);
-		command = [resolveBash(env), "-eo", "pipefail", "-c", script, "quest-run", ...args];
 	} else {
-		command[0] = resolveBash(env);
+		if (task.toolchain === "mise") {
+			const problem = miseProblem(workingTree(top), [task.name]);
+			if (problem !== null) throw new InputError(problem);
+			const { delta } = await miseEnvironment(top, io.env);
+			env = own(shimFirst(applyShellEnvironmentDelta(unshimmed(io.env), delta, top), io.env));
+		}
+		command = [resolveBash(env), ...script];
 	}
 	const result = spawnSync(command[0]!, command.slice(1), { cwd: top, env, stdio: "inherit" });
 	if (result.error) throw result.error;
@@ -187,7 +225,7 @@ export async function runTask(top: string, name: string, args: string[], io: Run
 			for (const before of scheduled) mark(before);
 		}
 		mark(current);
-		return shellTask(top, current, currentArgs, io);
+		return shellTask(top, manifest, current, currentArgs, io);
 	};
 	return visit(task, args);
 }
@@ -241,22 +279,13 @@ export async function run(
 				task.platforms.includes(nativePlatform()) &&
 				(tags === null || tags.some((tag) => task.tags.includes(tag))),
 		);
-		// Native Windows tasks stand in for the Nix gate, whose tests cannot run there. On Unix without Nix, keep the
-		// host-tool fallback used by the old task runner and leave evaluator-only package checks out.
-		const windowsNightly = !hasNativeCi;
-		const hostFallback =
-			process.platform !== "win32" && which("nix", io.env) === undefined && io.env.QUEST_DEV_SHELL === undefined;
-		const environment = hostFallback ? { ...io.env, QUEST_DEV_SHELL: top } : io.env;
-		const skip = hostFallback
-			? (manifest?.tasks ?? [])
-					.filter((task) => task.kind === "test" && task.name.startsWith("package-"))
-					.map((task) => task.name)
-			: [];
+		// Native Windows tasks stand in for the Nix gate, whose tests cannot run there.
+		const windowsNightly = process.platform === "win32" && !hasNativeCi;
 		let all = false;
 		let base: string | undefined;
 		let failFast = false;
 		let phases = true;
-		let cache = !hostFallback;
+		let cache = true;
 		let localCache = true;
 		let remoteCache = true;
 		for (let index = 0; index < args.length; index++) {
@@ -271,17 +300,6 @@ export async function run(
 			else if (arg.startsWith("--base=")) base = arg.slice("--base=".length);
 			else if (arg !== "--") throw new InputError(`unknown quest run gate option ${arg}`);
 		}
-		if (hostFallback) {
-			const possible = (manifest?.tasks ?? []).filter(
-				(task) =>
-					task.kind === "test" &&
-					task.platforms.includes(nativePlatform()) &&
-					(windowsNightly ? task.tier === "nightly" : task.tier === "pr" || task.tier === "gate") &&
-					(tags === null || tags.some((tag) => task.tags.includes(tag))),
-			);
-			if (possible.length === 0 || possible.every((task) => skip.includes(task.name)))
-				throw new InputError("quest run needs Nix for the selected package checks; install Nix or declare host tasks");
-		}
 		return test(
 			{
 				root: top,
@@ -291,7 +309,7 @@ export async function run(
 				taskUnits: new Map(),
 				environment: undefined,
 				only: null,
-				skip,
+				skip: [],
 				tags,
 				base,
 				os: undefined,
@@ -305,7 +323,7 @@ export async function run(
 				localCache,
 				remoteCache,
 			},
-			{ stdout: io.stdout, stderr: io.stderr, env: environment, now: Date.now },
+			{ stdout: io.stdout, stderr: io.stderr, env: io.env, now: Date.now },
 		);
 	}
 	if (declared !== undefined) return runTask(top, name, args, io);

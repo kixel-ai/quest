@@ -67,6 +67,8 @@ test("Windows variants keep a non-Nix toolchain and nightly default", () => {
 		tier: "nightly",
 		platforms: ["windows/x86_64"],
 	});
+	const shared = manifest('[recipes]\nts = { toolchain = "mise", cache = "remote", biome = false, test = false }');
+	expect(shared.tasks.map(({ cache }) => cache)).toEqual(["remote"]);
 });
 
 test("only the recipe's own Windows selectors opt in and an explicit tier wins", () => {
@@ -83,6 +85,41 @@ lint = { os = ["windows"], tier = "gate", nix = true, shellcheck = false }`);
 		cache: false,
 	});
 	for (const task of parsed.tasks.slice(1)) expect(task.platforms).toEqual(["linux/x86_64"]);
+});
+
+test("recipes run as Windows host tasks in a repository that targets only Windows", () => {
+	const parsed = manifest(`[repo]
+platforms = ["windows/x86_64"]
+primary = "windows/x86_64"
+[recipes]
+lint = { shellcheck = false }
+ts = { toolchain = "mise", biome = false, test = false, tier = "gate" }`);
+	expect(parsed.tasks.map(({ name }) => name)).toEqual(["windows-format", "windows-tsc"]);
+	// Their platforms are the repository's, not their own.
+	for (const task of parsed.tasks) expect(task).toMatchObject({ platforms: ["windows/x86_64"], scoped: false });
+	expect(parsed.tasks[0]).toMatchObject({ toolchain: "host", tier: "nightly", cache: false });
+	expect(parsed.tasks[1]).toMatchObject({ toolchain: "mise", tier: "gate", cache: "local" });
+});
+
+test("a recipe reports each bad platform selector once", () => {
+	const problems = (config: string) => {
+		const parsed = parseQuestManifest(
+			`[recipes]\nrust = false\nts = { biome = true, tsc = false, test = false, ${config} }`,
+		);
+		return parsed.ok ? [] : parsed.problems;
+	};
+	expect(problems('os = ["macos"], arch = ["armv7"]')).toEqual([
+		"quest.toml: [tests.biome]: unsupported platform macos/armv7",
+	]);
+	expect(problems('os = ["linux", "windows"], arch = ["x86_64", "armv7"]')).toEqual([
+		"quest.toml: [tests.biome]: unsupported platform windows/armv7",
+	]);
+	expect(problems('os = ["bogus"]')).toEqual([
+		"quest.toml: [tests.biome] os: `bogus`: expected one of linux, macos, windows",
+	]);
+	expect(problems('platforms = ["linux/x86_64"], os = ["linux"]')).toEqual([
+		"quest.toml: [tests.biome]: cannot mix platforms with os or arch",
+	]);
 });
 
 test("Rust documentation is enabled by default and can be opted out", () => {

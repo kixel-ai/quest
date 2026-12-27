@@ -47,7 +47,7 @@ cpu_features = true               # key passes on this host's CPU instruction-se
 dev_shell = "rust"                # use devShells.<system>.rust (default: "default")
 workspace = "cargo"               # cache the selected Cargo batch; or "js"
 exclude_units = ["*-fuzz"]        # crates or packages it never runs
-cache = true                      # reuse a pass for the same inputs; see caching.md for the default
+cache = true                      # reuse a pass for the same inputs: true, false, "local", or "remote"; see caching.md
 junit = "target/nextest/ci/junit.xml"
 
 [tests.test.unit_inputs]
@@ -112,7 +112,14 @@ quest schema run
 
 The built-in `check`, `test`, and `gate` names run the corresponding gate-tier
 selection. `fix` and `fmt` invoke `quest fmt`. An explicit `[tasks.check]` or
-other task entry takes precedence over a shorthand with the same name.
+other task entry takes precedence over a shorthand with the same name. On
+Windows, where no Nix test runs, `check`, `test`, and `gate` run the nightly
+tests instead when no gate-tier test targets the host.
+
+A Nix task needs `nix` on `PATH`, or a shell that already holds its tools:
+`quest run` fails rather than run it on the host's own. An interactive one
+reuses the shell environment [`quest test` captured](caching.md#cached-passes),
+except under `[repo] shell_env_cache = false`.
 
 Repositories can opt into portable language checks with explicit `[recipes]`
 values. `lint`, `rust`, `ts`, and `python` accept `true`, `false`, or a table
@@ -127,13 +134,14 @@ rust = { doc = false }
 ts = { platforms = ["linux/x86_64", "windows/x86_64"] }
 ```
 
-The lint recipe checks formatting with `quest fmt --check` in a temporary
-Git worktree. When the repository has a quest tree, it also generates an
+The lint recipe checks formatting with `quest fmt --check`. The default
+`treefmt` then runs in a temporary Git worktree, while a `[fmt]` script gets
+`--check` as an argument and must write nothing itself. When the repository has a quest tree, it also generates an
 uncached `quest-check` test unless `quest_check = false`. Rust includes
 `cargo doc` by default and passes `-D warnings` to Clippy.
 
-Only a recipe that names Windows in `platforms` or `os` generates Windows
-tests. The example creates `tsc` for Linux and `windows-tsc` for Windows.
+Only a recipe that names Windows in `platforms` or `os`, or that has no other
+platform in a repository targeting only Windows, generates Windows tests. The example creates `tsc` for Linux and `windows-tsc` for Windows.
 Windows variants default to the nightly tier and use host tools in place
 of Nix. An explicit recipe tier applies to both variants.
 
@@ -338,7 +346,21 @@ Failures from retries that eventually passed do not fail the task.
 
 Set `[repo] toolchain = "mise"` or `toolchain = "mise"` on a task to run it with the versions in the repository's
 `mise.toml` and `mise.lock`. Use `toolchain = "host"` (or `nix = false`) only for tasks that intentionally use the
-host's own tools. Mise tasks run on every supported operating system and can reuse cache passes keyed by the lockfiles.
+host's own tools. Mise tasks run on every supported operating system and reuse passes keyed by the two files, on the
+host that recorded them unless the task sets [`cache = "remote"`](caching.md#cached-passes).
+
+Before a run, Quest installs what the lock names, one process at a time for each mise data directory. mise then reads
+only those two files: no other configuration, and no version file such as `.node-version`. `quest check` and every run
+refuse what would let a tool depend on more than they pin:
+
+- a `mise.toml` table besides `min_version`, `settings`, `tasks`, `tool_alias`, and `tools`
+- a setting that does more than shape how mise downloads, verifies, or prints, such as `experimental` or `jobs`
+- a template, which can read variables and run commands, in `settings`, `tool_alias`, or `tools`
+- a tool's `postinstall` or `virtualenv` option, or one taken from the host with `system` or `path:`
+- a backend whose downloads `mise.lock` holds no checksum for, such as `npm:`, `cargo:`, or `pipx:`, even behind a bare
+  name: `mise.lock` lists each tool's `backend`. Rust is allowed, since rustup verifies what it downloads.
+
+Install such a tool in a `[setup.*]` step instead.
 
 ## Platforms
 
@@ -361,7 +383,7 @@ linux/armv7` runs that one's instead, on 64-bit Arm Linux whose CPU and kernel
 execute 32-bit programs, which `setarch linux32 true` must confirm. Those
 tasks still use the 64-bit `quest` and the `aarch64-linux` dev shell, so a task
 that builds for more than one platform picks its target from `QUEST_PLATFORM`.
-Their passes are cached apart from the host's own.
+Their passes are cached apart from the host's own, and only on that host.
 
 A task can run after one on another platform when that one declares `outputs`,
 the files and directories it leaves, as path patterns:

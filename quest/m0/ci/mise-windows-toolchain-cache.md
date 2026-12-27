@@ -6,7 +6,7 @@ After the task-cache Worker accepts `os: "windows"` and every Windows host runs 
 
 ## Plan
 
-- Set `quest.toml`'s `windows-install`, `windows-check`, and `windows-test` tasks to `toolchain = "mise"` with `cache = "remote"` on cacheable tasks (per [`fix-fmt-run-and-mise-cache.md`](/quest/m0/audit-remediation/fix-fmt-run-and-mise-cache.md), where `mise` tasks default to local-only caching unless explicitly opted into `"remote"`).
+- Set `quest.toml`'s `windows-install`, `windows-check`, and `windows-test` tasks to `toolchain = "mise"` with `cache = "remote"` on cacheable tasks (per [the decision](/docs/decisions/2026-12-27-quest-run-and-mise-cache.md), where `mise` tasks default to local-only caching unless explicitly opted into `"remote"`).
 - Enable the Windows cache switches in `.github/workflows/windows.yml` and `.github/workflows/platform.yml` so hosted Windows runs read the public task cache.
 - Verify the Worker responds 200 to a Windows task lookup, upgrade the Windows hosts, and run the Windows suite twice to prove cache reuse.
 - Remove this quest after the adoption and verification land.

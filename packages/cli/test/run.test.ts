@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { run as executeRun } from "../src/ci/run";
 import { initRepository, run, tempDir } from "./fixture";
+import { stubs } from "./test-shared";
 
 function repository(manifest: string): string {
 	const root = tempDir();
@@ -101,17 +102,83 @@ test("quest schema run describes the listing", async () => {
 	expect(JSON.parse(result.stdout)).toMatchObject({ properties: { tasks: { type: "array" } } });
 });
 
-test.if(process.platform !== "win32")("no-Nix fallback matches the full native platform", async () => {
-	const other = process.arch === "x64" ? "linux/aarch64" : "linux/x86_64";
+const posix = process.platform !== "win32";
+
+/** Runs `quest run` in the repository at `root` with only `env`, returning its status and what it reported. */
+async function runWith(root: string, env: NodeJS.ProcessEnv, name: string, args: string[] = []) {
+	let stderr = "";
+	const io = {
+		stdout: () => {},
+		stderr: (text: string) => {
+			stderr += text;
+		},
+		env,
+	};
+	return { code: await executeRun(root, name, args, io), stderr };
+}
+
+/** A committed repository with a flake and `manifest`. */
+function flakeRepository(manifest: string): string {
 	const root = initRepository(tempDir());
-	writeFileSync(
-		join(root, "quest.toml"),
-		`[tests.other-arch]\ntier = "gate"\ntags = ["check"]\nnix = false\nplatforms = ["${other}"]\nrun = "true"\n`,
-	);
-	execFileSync("git", ["-C", root, "add", "quest.toml"]);
+	writeFileSync(join(root, "flake.nix"), "{}");
+	writeFileSync(join(root, "quest.toml"), manifest);
+	execFileSync("git", ["-C", root, "add", "."]);
 	execFileSync("git", ["-C", root, "commit", "-qm", "manifest"]);
-	const env: NodeJS.ProcessEnv = { ...process.env, PATH: tempDir() };
-	delete env.QUEST_DEV_SHELL;
-	const output = { stdout: () => {}, stderr: () => {}, env };
-	await expect(executeRun(root, "check", ["--all"], output)).rejects.toThrow("needs Nix");
+	return root;
+}
+
+test.if(posix)("off Windows, no built-in runs nightly tests in place of missing gate ones", async () => {
+	const root = flakeRepository(
+		'[tests.bench]\ntier = "nightly"\ntags = ["check"]\nnix = false\nrun = "touch nightly"\n',
+	);
+	for (const name of ["check", "gate"]) {
+		const { code, stderr } = await runWith(root, { ...process.env, XDG_CACHE_HOME: tempDir() }, name, ["--all"]);
+		expect(code).toBe(0);
+		expect(stderr).toContain("quest: no task to run");
+	}
+	expect(existsSync(join(root, "nightly"))).toBe(false);
+});
+
+test.if(posix)("a Nix task without Nix fails rather than run on the host's tools or be skipped", async () => {
+	const root = flakeRepository(`[tests.package-cli]
+tier = "gate"
+tags = ["check"]
+run = "touch ran"
+[tests.host]
+tier = "gate"
+tags = ["check"]
+nix = false
+run = "touch ran"
+[tasks.dev]
+run = "touch ran"
+`);
+	const env = { PATH: tempDir(), XDG_CACHE_HOME: tempDir() };
+	for (const [name, args] of [
+		["check", ["--all"]],
+		["dev", []],
+	] as const)
+		await expect(runWith(root, env, name, [...args])).rejects.toThrow("nix is not installed");
+	expect(existsSync(join(root, "ran"))).toBe(false);
+});
+
+test.if(posix)("an interactive Nix task reuses the captured shell, and gets its own variables over it", async () => {
+	const task = (repo: string, extra: string) =>
+		`[repo]\n${repo}\n[tasks.dev]\n${extra}\nenvironment = { RUSTFLAGS = "own" }\nrun = 'echo "$RUSTFLAGS \${CI-unset} $1 $QUEST_DEV_SHELL" > seen'\n`;
+	for (const [repo, extra, ci, develops] of [
+		["", "ci = false", "unset", 1],
+		["", "", "shell", 1],
+		["shell_env_cache = false", "ci = false", "unset", 2],
+		["shell_env_cache = false", "", "shell", 2],
+	] as const) {
+		const root = flakeRepository(task(repo, extra));
+		// The shell sets CI itself, after the caller's was stripped.
+		writeFileSync(join(root, ".git", "stub-hook"), "export CI=shell\n");
+		const { bin, log } = stubs();
+		const env = { PATH: `${bin}:${process.env.PATH}`, XDG_CACHE_HOME: tempDir(), CI: "caller" };
+		for (let i = 0; i < 2; i++) {
+			expect((await runWith(root, env, "dev", ["a b"])).code).toBe(0);
+			expect(readFileSync(join(root, "seen"), "utf8")).toBe(`own ${ci} a b ${root}\n`);
+		}
+		expect(readFileSync(log, "utf8").match(/^nix develop /gm)).toHaveLength(develops);
+	}
 });

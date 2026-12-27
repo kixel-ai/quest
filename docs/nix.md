@@ -129,17 +129,23 @@ quest fmt --fail-on-change src/  # treefmt's own arguments
 
 `quest fmt` passes every argument after `fmt` on, `--help` and `--root`
 included (`quest help fmt` prints its own help, and Quest's `--root` goes
-before `fmt`). `quest fmt --check` runs the formatter in a temporary Git worktree and fails when it changes the
-tracked or untracked tree, so it never rewrites the checkout. Other arguments are passed to that formatter, which
+before `fmt`), except `--check`, which treefmt lacks: `quest fmt --check` runs treefmt in a temporary Git worktree and
+fails when it changes the tracked or untracked tree, so it never rewrites the checkout. Quest passes treefmt's other
+arguments on, with absolute paths in the checkout mapped into that worktree. treefmt
 finds the repository root itself and reads paths from the current directory: directly inside the dev shell, after
 one cached Nix evaluation confirms its toolchain, and through `nix develop --command` outside it. A
 `[fmt]` table in `quest.toml` replaces it: `quest fmt` runs its `run` script
 from the repository root, with its `environment`, the arguments as `$1`
 onward, and the dev shell unless it sets `nix = false` or `toolchain`, on the `os` it lists
-(Linux and macOS by default, or all three without Nix):
+(Linux and macOS by default, or all three without Nix). It gets `--check` too, in the checkout itself, where ignored
+files such as `node_modules/` are, so the script must handle it without writing:
 
 ```toml
 [fmt]
-run = 'prettier --write "${@:-.}"'
+run = '''
+mode=--write
+if [[ ${1:-} == --check ]]; then mode=--check; shift; fi
+prettier "$mode" "${@:-.}"
+'''
 nix = false
 ```

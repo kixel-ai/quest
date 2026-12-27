@@ -13,7 +13,6 @@ import {
 	TASK_UPLOAD_LIMIT,
 	type TaskUnit,
 } from "@kixel-ai/quest-protocol/task-cache";
-import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
 import { initRepository, onTestEnd, tempDir } from "./fixture";
 import { remoteFixture, runIn } from "./test-shared";
 
@@ -127,11 +126,9 @@ junit = "junit.xml"
 		git("add", ".");
 		git("commit", "-qm", "fixture");
 		git("worktree", "add", "--quiet", "--detach", other);
-		// A runner's Cargo flags can tie a cache key to the checkout, even for a task that never runs Cargo.
-		const runnerCargoHome = tempDir();
-		writeFileSync(join(runnerCargoHome, "config.toml"), '[build]\nrustflags = ["-C", "link-arg=-fuse-ld=mold"]\n');
-		stubEnv("CARGO_HOME", runnerCargoHome);
+		// A host's Cargo flags would tie a Cargo task's cache key to its checkout, but this task never runs Cargo.
 		const cargoHome = tempDir();
+		writeFileSync(join(cargoHome, "config.toml"), '[build]\nrustflags = ["-C", "link-arg=-fuse-ld=mold"]\n');
 		const bin = tempDir();
 		writeFileSync(
 			join(bin, "nix"),

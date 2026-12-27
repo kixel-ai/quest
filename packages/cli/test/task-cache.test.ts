@@ -16,7 +16,13 @@ import {
 } from "node:fs";
 import { delimiter, join } from "node:path";
 import { readJunit, splitJunit } from "@kixel-ai/quest-core/ci-reports";
-import { type ManifestTask, WORKSPACE_LOCKS, WORKSPACE_SHARED, workspaceRoot } from "@kixel-ai/quest-core/manifest";
+import {
+	type ManifestTask,
+	parseQuestManifest,
+	WORKSPACE_LOCKS,
+	WORKSPACE_SHARED,
+	workspaceRoot,
+} from "@kixel-ai/quest-core/manifest";
 import { matches } from "@kixel-ai/quest-core/paths";
 import {
 	parseTaskLookup,
@@ -46,6 +52,7 @@ import {
 	sanitizeShellBase,
 	treeFiles,
 	unitSelected,
+	usesCargo,
 	type WorkspaceUnit,
 } from "../src/ci/task-cache";
 import { remoteTaskCache, taskCacheHttpAllowed } from "../src/ci/task-cache-remote";
@@ -1284,4 +1291,38 @@ test("every unit reads exactly the files it reads without memoizing the task's p
 						);
 			}
 	}
+});
+
+test("a task's digest names Cargo's configuration only when the task may run Cargo", () => {
+	const uses = (extra: string, files: string[] = [], run = "x") => {
+		const text = `[tests.a]\ntier = "pr"\nrun = ${JSON.stringify(run)}\n${extra}\n`;
+		const parsed = parseQuestManifest(text);
+		if (!parsed.ok) throw new Error(parsed.problems.join("\n"));
+		return usesCargo(
+			parsed.manifest.tasks[0]!,
+			files.map((path) => ({ path, mode: "100644", oid: "0" })),
+		);
+	};
+	for (const paths of [
+		"**/*.rs",
+		"Cargo.lock",
+		"crates/*/Cargo.toml",
+		".cargo/",
+		".cargo/config.toml",
+		"rust-toolchain.toml",
+	])
+		for (const key of ["paths", "inputs"]) expect(uses(`${key} = ["${paths}"]`), `${key} ${paths}`).toBe(true);
+	expect(uses('workspace = "cargo"')).toBe(true);
+	expect(uses('paths = ["crates/"]\ncaches = ["mbx"]')).toBe(true);
+	expect(uses('paths = ["crates/"]\npass = ["CARGO_HOME"]')).toBe(true);
+	expect(uses('paths = ["crates/"]\nenvironment = { CARGO_NET_OFFLINE = "1" }')).toBe(true);
+	for (const run of ["cargo fmt --check", "env A=1 cargo nextest run", "mbx test"])
+		expect(uses('paths = ["crates/"]', [], run), run).toBe(true);
+	// A whole-tree task may run Cargo through another script, where there is a root workspace to run it in.
+	expect(uses("", ["Cargo.toml", "ci.sh"], "just ci")).toBe(true);
+	expect(uses("", [".cargo/config.toml", "ci.sh"], "just ci")).toBe(true);
+	expect(uses("", ["test/fixtures/rust/Cargo.toml", "ci.sh"], "just ci")).toBe(false);
+	expect(uses('paths = ["docs/"]', ["docs/a.md"], "biome check .")).toBe(false);
+	expect(uses('workspace = "js"\npaths = ["js/"]', ["js/a.ts"], "bun test")).toBe(false);
+	expect(uses('paths = ["src/cargo-notes.rst", "Cargo.toml.md"]')).toBe(false);
 });

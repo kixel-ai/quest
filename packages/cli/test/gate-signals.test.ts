@@ -6,15 +6,18 @@ import { once } from "node:events";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
 import { basename, join } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import * as interrupt from "../src/sys/interrupt";
 import { reap, type SuperviseOptions, scopeUnit, supervise } from "../src/sys/supervise";
-import { INTERRUPTS, onTerminal, pipeReceipt, signalled, tempDir } from "./fixture";
+import { INTERRUPTS, onTerminal, onTestEnd, pipeReceipt, signalled, tempDir } from "./fixture";
 import {
 	bin,
 	cancellation,
 	config,
 	descendant,
+	just,
 	numbers,
 	phase,
 	quote,
@@ -205,6 +208,97 @@ test.if(process.platform === "darwin")("reaps a pipe holder missed by ps and the
 		signal.mockRestore();
 		snapshot.mockRestore();
 	}
+});
+
+/**
+ * Just, as a recipe like `[script("quest", "gate", "--", "bash")]` has it, runs an outermost gate
+ * that owns `command` through a process group, as on macOS or Linux without a systemd user
+ * manager: a Bun script that follows its own signals as `quest gate` does, short of admission, and
+ * prints the number of signals it has handled. Just leads a process group of its own,
+ * as under a terminal or a CI runner.
+ */
+function outermostUnderJust(dir: string, command: string[]) {
+	const script = join(dir, "outermost.ts");
+	const pid = join(dir, "gate");
+	const owner = fileURLToPath(new URL("../src/sys/supervise.ts", import.meta.url));
+	const interrupt = fileURLToPath(new URL("../src/sys/interrupt.ts", import.meta.url));
+	writeFileSync(
+		script,
+		`import { writeFileSync, writeSync } from "node:fs";
+		import { supervise } from ${JSON.stringify(owner)};
+		import { cancelled, interrupts } from ${JSON.stringify(interrupt)};
+		const cancel = interrupts();
+		let handled = 0;
+		for (const name of ["SIGINT", "SIGTERM", "SIGHUP"])
+			process.on(name, () => writeSync(1, ++handled + "\\n"));
+		writeFileSync(${JSON.stringify(pid)}, String(process.pid));
+		const status = await supervise(${JSON.stringify(command)}, process.env, cancel);
+		cancel.close();
+		process.exit(cancel.signal.aborted ? cancelled(cancel.signal) : status);`,
+	);
+	const env = { ...process.env };
+	delete env.QUEST_GATE_ADMITTED;
+	const [file, ...args] = just(dir, [process.execPath, config, script].map(quote).join(" "));
+	const child = spawn(file, args, { env, stdio: ["inherit", "pipe", "inherit"], detached: true });
+	const lines = createInterface({ input: child.stdout });
+	const receipts = lines[Symbol.asyncIterator]();
+	onTestEnd(async () => lines.close());
+	return {
+		/** Signal Just alone, which forwards SIGTERM to the gate. */
+		just: (name: NodeJS.Signals) => process.kill(child.pid!, name),
+		/** Signal the gate alone. */
+		gate: (name: NodeJS.Signals) => process.kill(Number(readFileSync(pid, "utf8")), name),
+		/** Signal Just's whole process group, which holds the gate too. */
+		group: (name: NodeJS.Signals) => process.kill(-child.pid!, name),
+		/** Resolves once the gate has handled its nth signal. */
+		handled: async (n: number) => expect(await receipts.next()).toMatchObject({ value: String(n), done: false }),
+		exited: once(child, "exit"),
+	};
+}
+
+describe.skipIf(process.platform === "win32")("an outermost gate owning a process group under Just", () => {
+	test("takes Just's copy of a SIGTERM it already handled as the same cancellation", async () => {
+		const dir = tempDir();
+		const leaf = signalled(dir, ["SIGTERM"], 200);
+		const run = outermostUnderJust(dir, [process.execPath, leaf.script]);
+		await leaf.ready;
+		// A SIGTERM to Just's process group reaches the gate directly and again through Just, whose
+		// copy may come only after the gate handled the first.
+		run.gate("SIGTERM");
+		await run.handled(1);
+		run.just("SIGTERM");
+		await run.handled(2);
+		await run.exited;
+		expect(leaf.log()).toEqual(["SIGTERM"]);
+		// The leaf finished its own cleanup: the gate did not take Just's copy as a second signal.
+		expect(existsSync(leaf.done)).toBe(true);
+	});
+
+	test("a SIGTERM beyond Just's copy kills a command still cleaning up", async () => {
+		const dir = tempDir();
+		const leaf = signalled(dir, ["SIGTERM"]);
+		const run = outermostUnderJust(dir, [process.execPath, leaf.script]);
+		const pid = Number(await leaf.ready);
+		run.gate("SIGTERM");
+		await run.handled(1);
+		run.just("SIGTERM");
+		await run.handled(2);
+		run.gate("SIGTERM");
+		await run.exited;
+		await expectStopped(pid);
+	});
+
+	test("a repeated SIGINT, which Just does not forward, kills a command still cleaning up", async () => {
+		const dir = tempDir();
+		const leaf = signalled(dir, ["SIGINT"]);
+		const run = outermostUnderJust(dir, [process.execPath, leaf.script]);
+		const pid = Number(await leaf.ready);
+		run.group("SIGINT");
+		await run.handled(1);
+		run.group("SIGINT");
+		await run.exited;
+		await expectStopped(pid);
+	});
 });
 
 /** Leaves this process a user bus that fails every call. */

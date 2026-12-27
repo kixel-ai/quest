@@ -86,6 +86,7 @@ import {
 	SHELL_STABLE_VARIABLES,
 	shellInstallable,
 	shellVariables,
+	shimFirst,
 	stamp,
 	type Tree,
 	type TreeFile,
@@ -93,6 +94,7 @@ import {
 	treeFiles,
 	unitSelected,
 	unshimmed,
+	usesCargo,
 	type WorkspaceMember,
 	type WorkspaceUnit,
 } from "./task-cache";
@@ -574,7 +576,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	if (missing.size > 0) throw new Error([...missing].join("\n"));
 	const local = options.cache && options.localCache !== false;
 	const remote = options.cache && options.remoteCache !== false && manifest.repo.taskCache !== null;
-	const caching = explained !== undefined || ((local || remote) && tasks.some((task) => task.cache));
+	// The remote cache's wire format has no 32-bit Arm, so an armv7 pass stays on the 64-bit host that ran it.
+	const shares = (task: ManifestTask) => remote && task.cache === "remote" && target !== "linux/armv7";
+	const caching = explained !== undefined || tasks.some((task) => task.cache !== false && (local || shares(task)));
 	// No child process, cached or not, can read the cache token or mint an Actions OIDC token.
 	const taskEnv = taskCacheEnvironment(io.env);
 	delete taskEnv.QUEST_NIGHTLY_CHECKPOINT;
@@ -588,9 +592,6 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			}
 	const callers: NodeJS.ProcessEnv = { ...taskEnv };
 	delete callers.QUEST_BASE;
-	// mbx's Cargo shim, which Quest's setup-mbx action names, goes back in front of the shell's Cargo.
-	const shimFirst = (env: Record<string, string>): Record<string, string> =>
-		io.env.MBX_CARGO_SHIM_DIR ? { ...env, PATH: `${io.env.MBX_CARGO_SHIM_DIR}${delimiter}${env.PATH ?? ""}` } : env;
 	let nixExe: string | undefined;
 	const nixProgram = () => (nixExe ??= requireProgram("nix", io.env));
 	// A remote-only run neither trusts nor leaves a local shell delta. Credentials and session variables
@@ -611,7 +612,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			liveCarried: carried,
 			useCache,
 		});
-		const env = { ...shimFirst(keyed), ...overrides };
+		const env = { ...shimFirst(keyed, io.env), ...overrides };
 		return { drv, env, variables: keyedVariables(env), delta, bash: requireProgram("bash", env) };
 	};
 	const shellNames = (wanted: (task: ManifestTask) => boolean) => [
@@ -627,8 +628,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const shells = new Map<string, Awaited<ReturnType<typeof captureShell>>>(capturedShells);
 	let miseCallers: NodeJS.ProcessEnv | null = null;
 	if (tasks.some((task) => task.toolchain === "mise")) {
-		const { version, delta } = miseEnvironment(top, taskEnv);
-		const over = (env: NodeJS.ProcessEnv) => shimFirst(applyShellEnvironmentDelta(unshimmed(env), delta, top));
+		const { version, delta } = await miseEnvironment(top, taskEnv, { install: explained === undefined });
+		const over = (env: NodeJS.ProcessEnv) => shimFirst(applyShellEnvironmentDelta(unshimmed(env), delta, top), io.env);
 		miseCallers = over(callers);
 		const env = { ...over(carried), ...overrides };
 		shells.set(MISE_SHELL, {
@@ -859,15 +860,16 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			const [foreign] = handedOver(manifest, task, target);
 			if (foreign !== undefined)
 				return { uncached: `it reads what ${foreign.name} wrote on another platform, which no digest names` };
+			const shell = shells.get(shellOf(task)!)!;
 			// Cargo reads its configuration from the Cargo home the task runs with: the keyed environment's, then its
 			// pass list's, then its environment table's.
-			const shell = shells.get(shellOf(task)!)!;
-			const effective: NodeJS.ProcessEnv = {
-				...shell.env,
-				...Object.fromEntries(variables(taskEnv, task.pass)),
-				...task.environment,
-			};
-			const cargoConfig = cargoConfigs(top, effective, files === tree!.files ? cargoHomes : undefined);
+			const cargoConfig = usesCargo(task, read)
+				? cargoConfigs(
+						top,
+						{ ...shell.env, ...Object.fromEntries(variables(taskEnv, task.pass)), ...task.environment },
+						files === tree!.files ? cargoHomes : undefined,
+					)
+				: [];
 			if ("uncached" in cargoConfig) return cargoConfig;
 			const uncachedBefore = before.find((each) => (prior.get(each) ?? null) === null);
 			if (uncachedBefore !== undefined)
@@ -950,7 +952,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				for (const [at, unit] of group.entries()) hits.set(unit, { result: results[at]!, remote: false });
 				continue;
 			}
-			if (!remote) continue;
+			if (!shares(group[0]!.task)) continue;
 			const keys = group.map((unit) => taskKey(unit, cacheKey(unit)));
 			const unfit = group.find((_, index) => !taskNamesFit(keys[index]!));
 			if (unfit === undefined) remoteMisses.push({ group, keys });
@@ -1018,7 +1020,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			const delta = deltas.get(shell);
 			if (direct(shell)) unkeyed.set(shell, { env: callers, bash });
 			else if (delta) {
-				const env = shimFirst(applyShellEnvironmentDelta(unshimmed(callers), delta, top));
+				const env = shimFirst(applyShellEnvironmentDelta(unshimmed(callers), delta, top), io.env);
 				unkeyed.set(shell, { env, bash: requireProgram("bash", env) });
 			} else {
 				nixProgram();
@@ -1114,7 +1116,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const publishPass = async (unit: Unit, key: string, pass: TaskResult) => {
 		// Upload before writing locally so a refused publication leaves the pass uncached on disk for a retry (an
 		// unavailable server only warns, so the pass still lands on disk).
-		await remoteCache?.upload?.(taskKey(unit, key), pass);
+		if (shares(unit.task)) await remoteCache?.upload?.(taskKey(unit, key), pass);
 		await cache?.set(key, pass);
 	};
 	let stopping = false;
@@ -1447,7 +1449,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					io.stderr(`quest: ${label} left out ${each}\n`);
 				}
 				if (passed) {
-					const writable = cache !== null || remoteCache?.upload !== undefined;
+					const writable = cache !== null || (shares(task) && remoteCache?.upload !== undefined);
 					const record = (unit: Unit) => writable && task.cache && unit.digest !== null && malformed.length === 0;
 					// Read once for the whole batch: a pass counts for the inputs the digest named only while nothing
 					// changed them as the task ran, such as an edit saved meanwhile. Caught here, since a throw from

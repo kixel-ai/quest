@@ -1,10 +1,14 @@
 # Direct fleet CI execution, native multi-platform hardware, `quest run`, and `mise` Windows toolchains
 
-Status: Current
+Status: Partly superseded
 
 Supersedes:
 
 - [Unify CI on Nix with shared caches and a `main` + `stable` flow](2026-11-26-nix-ci-and-caches.md)
+
+Superseded by:
+
+- [`quest run` without a host fallback, and mise passes local by default](2026-12-27-quest-run-and-mise-cache.md)
 
 ## Record
 

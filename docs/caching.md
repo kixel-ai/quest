@@ -32,6 +32,19 @@ terminal JUnit failure or error is a cache miss.
 - a test reading another platform's outputs, which bypasses the cache even
   with `cache = true` because the digest doesn't cover those files
 
+`cache` also says where a pass is reused:
+
+| `cache` | Reused by |
+| --- | --- |
+| `"remote"` | every host, through the remote cache `[repo] task_cache` opts into, and this one |
+| `"local"` | this host alone |
+| `true`, or on by default | as `"remote"` for a Nix test, and as `"local"` for a mise test or one that runs after a mise task |
+| `false` | nothing |
+
+A mise test defaults to `"local"` because mise pins only its own tools: the
+rest of the host's `PATH` stays in reach, and the digest names none of it. Set
+`cache = "remote"` on one whose script uses nothing else.
+
 A setup step is never cached.
 
 A pass names the host's CPU architecture and OS. A task whose code picks
@@ -43,10 +56,9 @@ taking the same paths. Its pass then replays only on such hosts, and `quest
 test` fails when it cannot read them. A host task cannot set it. Mise tasks may
 set it because their pinned tools are part of the cache key.
 
-A host task is never cached, since nothing pins the host's toolchain. Mise tasks
-are cached with the versions in `mise.toml` and `mise.lock`.
-A mise task's cache key includes the resolved mise version and both of those
-root files.
+A host task is never cached, since nothing pins the host's toolchain. A mise
+task's cache key includes the resolved mise version and the root `mise.toml` and
+`mise.lock`.
 A cached task, and every task its digest covers through `after`, is keyed: it
 runs with only the variables its digest names or the dev shell sets, so nothing
 outside the digest reaches it, such as a `SECRET` the caller sets. A host task
@@ -145,12 +157,16 @@ The digest a pass is recorded under covers:
 - the derivation of the task's `dev_shell`, from `nix path-info --derivation`
 - the task's `run`, `environment` with its `--env` variables, and report paths, and the host's OS and CPU
 - the caller's keyed variables above
-- the name and text of each Cargo configuration file, keyed by its origin at
+- for a task that may run Cargo, the name and text of each Cargo configuration file, keyed by its origin at
   the repository root, its distance above the root, or its place in Cargo
   home. Relative paths and opaque compiler flags can tie the key to the
   checkout and config directory.
   Unreadable configs and configs that include other files leave the task uncached.
-  A Cargo lockfile override also leaves a keyed task uncached.
+  A Cargo lockfile override also leaves such a task uncached. A task may run Cargo when it sets
+  `workspace = "cargo"` or `caches = ["mbx"]`, its `run` names `cargo`, `rustc`, or `mbx`, its `environment` or `pass`
+  names a `CARGO_*` variable, its `paths` or `inputs` name Rust sources or Cargo's files, or it declares no `paths` in
+  a repository with a root `Cargo.toml` or `.cargo/config.toml`. A script that runs Cargo through another, such as
+  `just lint`, declares one of these.
 - the digests of the tasks it runs after, since it may read what they wrote
 - the Git ids and tracked state of the files it reads: its `paths` and `inputs`, or every file
   when it declares no `paths`, less `exclude`, plus `invalidate_all`
@@ -175,7 +191,8 @@ reading a submodule with uncommitted changes runs uncached, as do the tasks
 after it.
 
 When two hosts miss each other's passes, run `quest test --explain-key <task>`
-on each and `diff` the output. Without running a task or reading a pass, it
+on each and `diff` the output. Without running a task, reading a pass, or
+installing a mise tool, which must already be there, it
 prints `<unit> <part> <hash>` for the digest and each part of it, with a line
 for each keyed variable (`variables:RUSTFLAGS`), `environment` or `--env`
 variable (`environment:NEXTEST_PROFILE`), and Cargo configuration file

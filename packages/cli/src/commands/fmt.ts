@@ -16,6 +16,6 @@ export function registerFmt(cli: Cli): void {
 		.action(async (args: string[]) => {
 			const { fmt } = await import("../ci/fmt");
 
-			outcome.code = fmt(root(), args, process.env);
+			outcome.code = await fmt(root(), args, process.env);
 		});
 }

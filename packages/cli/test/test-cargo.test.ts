@@ -616,11 +616,11 @@ test.if(posix)("a Cargo lockfile override runs the selected batch uncached", asy
 	expect(ran(fromFile)).toEqual(["test | testing a"]);
 });
 
-test.if(posix)("a Cargo lockfile override leaves an ordinary task uncached", async () => {
+test.if(posix)("a Cargo lockfile override leaves a task outside the workspace uncached", async () => {
 	const dir = repository({
 		"flake.nix": "{}",
 		".gitignore": "generated/\n",
-		"quest.toml": `[tests.test]\ntier = "pr"\nrun = 'cat "$CARGO_RESOLVER_LOCKFILE_PATH"'\n`,
+		"quest.toml": `[tests.test]\ntier = "pr"\nrun = 'cat "$CARGO_RESOLVER_LOCKFILE_PATH"'\ninputs = ["Cargo.lock"]\n`,
 	});
 	const env = { XDG_CACHE_HOME: tempDir(), CARGO_RESOLVER_LOCKFILE_PATH: "generated/Cargo.lock" };
 	for (const version of ["version = 3", "version = 4"]) {
@@ -709,3 +709,26 @@ test.if(posix)("a pass is not recorded when a file it reads appears or comes bac
 	expect((await runIn(dir, { all: true, cache: true }, env)).stderr).toContain("quest: odd passed in");
 	expect((await runIn(dir, { all: true, cache: true }, env)).stdout).toBe("");
 });
+
+test.if(posix)(
+	"a Cargo configuration no digest can name leaves only the tasks that may run Cargo uncached",
+	async () => {
+		const dir = repository({
+			"flake.nix": "{}",
+			// Cargo reads the included file, which the digest cannot follow.
+			".cargo/config.toml": 'include = ["other.toml"]\n',
+			"docs/a": "",
+			"src/a": "",
+			"quest.toml":
+				'[tests.docs]\ntier = "pr"\nrun = "echo docs"\npaths = ["docs/"]\n' +
+				'[tests.lint]\ntier = "pr"\nrun = "echo cargo"\npaths = ["src/"]\n',
+		});
+		const env = { XDG_CACHE_HOME: tempDir() };
+		const go = () => runIn(dir, { all: true, cache: true }, env);
+		expect(ran(await go())).toEqual(["docs | docs", "lint | cargo"]);
+		const again = await go();
+		expect(ran(again)).toEqual(["lint | cargo"]);
+		expect(again.stderr).toContain("cached (hit) docs");
+		expect(again.stderr).toMatch(/lint is not cached, since the Cargo configuration .* includes other files/);
+	},
+);

@@ -1,8 +1,13 @@
 // The tools mise pins for `quest test` and `quest fmt`: a task with `toolchain = "mise"` runs with exactly the versions
 // the repository's root mise.toml names and its mise.lock locks, ahead of the host's own on PATH.
 import { spawnSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { InputError } from "@kixel-ai/quest-core/forge";
 import { git } from "../sys/git";
+import { lockFile } from "../sys/lock";
 import { requireProgram } from "../sys/program";
 import { diffShellEnvironment, foldPath, sanitizeShellBase, unshimmed } from "./task-cache";
 
@@ -31,6 +36,8 @@ function isolated(top: string, env: Record<string, string>): Record<string, stri
 		MISE_TRUSTED_CONFIG_PATHS: root,
 		MISE_OVERRIDE_CONFIG_FILENAMES: "mise.toml",
 		MISE_OVERRIDE_TOOL_VERSIONS_FILENAMES: "none",
+		// Nor a version from another tool's own file, such as .node-version. No tool has this name.
+		MISE_IDIOMATIC_VERSION_FILE_ENABLE_TOOLS: "none",
 		MISE_CEILING_PATHS: dirname(root),
 		MISE_CONFIG_DIR: none,
 		MISE_GLOBAL_CONFIG_FILE: join(none, "config.toml"),
@@ -60,18 +67,44 @@ function pathPrefix(base: string, path: string): string | null {
 	return path.split(delimiter).slice(0, ahead).join(delimiter);
 }
 
+/** Where mise keeps the tools it installs under `env`, as its own documentation lists its defaults. */
+function dataDirectory(env: Record<string, string>): string {
+	if (env.MISE_DATA_DIR) return resolve(env.MISE_DATA_DIR);
+	if (env.XDG_DATA_HOME) return resolve(env.XDG_DATA_HOME, "mise");
+	if (process.platform === "win32" && env.LOCALAPPDATA) return join(env.LOCALAPPDATA, "mise");
+	return join(env.HOME || homedir(), ".local", "share", "mise");
+}
+
+/** Run `work` while no other Quest process on this host installs tools into `directory`, waiting for one that does. */
+async function installing(directory: string, work: () => void): Promise<void> {
+	mkdirSync(directory, { recursive: true });
+	const lock = join(directory, "quest-install.lock");
+	let release = await lockFile(lock);
+	for (let delay = 50; release === null; delay = Math.min(delay * 2, 1000)) {
+		await sleep(delay);
+		release = await lockFile(lock);
+	}
+	try {
+		work();
+	} finally {
+		await release();
+	}
+}
+
 /**
  * Install what the mise.lock at `top` locks and this host lacks, and return what those tools add to `env`, less any
  * secret, and the mise that resolved them. Throws when a tool is not locked, has no entry for this platform, or does
- * not match its checksum, since `mise env` alone would only warn and leave the host's own tool in its place.
+ * not match its checksum, since `mise env` alone would only warn and leave the host's own tool in its place. With
+ * `install` false it writes nothing, so it throws when a tool is not installed here yet.
  *
  * Resolved afresh each run rather than cached on disk: mise answers in about 15 ms once its tools are installed, and a
  * stored answer could outlive them.
  */
-export function miseEnvironment(
+export async function miseEnvironment(
 	top: string,
 	env: NodeJS.ProcessEnv,
-): { version: string; delta: ReturnType<typeof diffShellEnvironment> } {
+	{ install = true }: { install?: boolean } = {},
+): Promise<{ version: string; delta: ReturnType<typeof diffShellEnvironment> }> {
 	const mise = requireProgram("mise", env);
 	const base = unshimmed(env);
 	const childEnv = isolated(top, base);
@@ -89,7 +122,14 @@ export function miseEnvironment(
 	};
 	const version = /^\d\S*/.exec(run(["--version"]))?.[0];
 	if (version === undefined) throw new Error(`${mise} --version printed no version`);
-	run(["install", "--locked"]);
+	if (install) await installing(dataDirectory(childEnv), () => run(["install", "--locked"]));
+	else {
+		const missing = Object.keys(JSON.parse(run(["ls", "--missing", "--json"])) as object);
+		if (missing.length > 0)
+			throw new InputError(
+				`mise has not installed ${missing.join(", ")} here, and explaining a key installs nothing; run a task that uses mise, or \`mise install --locked\`, first`,
+			);
+	}
 	const set = foldPath(JSON.parse(run(["env", "--json"])) as Record<string, string>);
 	const stable = sanitizeShellBase(base);
 	const delta = diffShellEnvironment(stable, { ...stable, ...set }, top);

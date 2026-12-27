@@ -206,6 +206,25 @@ function discoverCargoConfigs(top: string, home: string | null): CargoConfigs {
 	return found;
 }
 
+/** A path pattern that names Rust sources or a file only Cargo and its toolchain read. */
+const CARGO_PATTERN = /\.rs$|(?:^|\/)(?:Cargo\.(?:toml|lock)|rust-toolchain(?:\.toml)?|\.cargo(?:\/.*)?)$/;
+
+/**
+ * Whether `task`, which reads `files`, may run Cargo, whose configuration its digest must then name: it says so through
+ * its workspace, script, build cache, variables, or path patterns, or it reads the whole tree of a root Cargo workspace, whose
+ * script may run Cargo through another. Any other task's digest would only tie its passes to a host's Cargo settings.
+ */
+export function usesCargo(task: ManifestTask, files: Iterable<TreeFile>): boolean {
+	if (task.workspace === "cargo" || task.caches.includes("mbx") || /\b(?:cargo|rustc|mbx)\b/.test(task.run))
+		return true;
+	if ([...Object.keys(task.environment), ...task.pass].some((name) => /^CARGO_/i.test(name))) return true;
+	const patterns = [...(task.paths ?? []), ...task.inputs, ...Object.values(task.unitInputs).flat()];
+	if (patterns.some((pattern) => CARGO_PATTERN.test(pattern))) return true;
+	return (
+		task.paths === null && [...files].some(({ path }) => /^(?:Cargo\.toml|\.cargo\/config(?:\.toml)?)$/.test(path))
+	);
+}
+
 /** A file of the working tree as Git would store it. */
 export interface TreeFile {
 	path: string;
@@ -946,6 +965,13 @@ export function unshimmed(
 		else base.PATH = cleaned;
 	}
 	return base;
+}
+
+/** `env` with mbx's Cargo shim, which the `caller`'s `MBX_CARGO_SHIM_DIR` names, in front of its `PATH`. */
+export function shimFirst(env: Record<string, string>, caller: NodeJS.ProcessEnv): Record<string, string> {
+	return caller.MBX_CARGO_SHIM_DIR
+		? { ...env, PATH: `${caller.MBX_CARGO_SHIM_DIR}${delimiter}${env.PATH ?? ""}` }
+		: env;
 }
 
 /**

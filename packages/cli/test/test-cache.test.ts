@@ -105,7 +105,7 @@ test.if(posix)(
 			"flake.nix": "{}",
 			"quest.toml": [
 				`[tests.build]\ntier = "pr"\nrun = '${show("build")}'\n`,
-				`[tests.test]\ntier = "pr"\nrun = '${show("test")}'\nafter = ["build"]\npass = ["TOKEN"]\n`,
+				`[tests.test]\ntier = "pr"\nrun = '${show("test")}'\nafter = ["build"]\npass = ["TOKEN"]\ninputs = ["Cargo.toml"]\n`,
 				`[tests.lint]\ntier = "pr"\nrun = '${show("lint")}'\ncache = false\n`,
 			].join(""),
 		});

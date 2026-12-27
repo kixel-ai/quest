@@ -1,9 +1,20 @@
 // `quest test` and `quest fmt` with `toolchain = "mise"`, against a stub mise that behaves as mise 2026.11.6 was seen to:
 // `env` succeeds with a warning when a tool is not locked, so only `install --locked` refuses it.
 import { expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import {
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { delimiter, dirname, join, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { fmt } from "../src/ci/fmt";
 import { manifestProblems } from "../src/ci/manifest";
 import { miseEnvironment } from "../src/ci/mise";
@@ -12,10 +23,16 @@ import { applyShellEnvironmentDelta } from "../src/ci/task-cache";
 import type { RootFile, TestOptions } from "../src/ci/test";
 import { which } from "../src/sys/program";
 import { tempDir } from "./fixture";
-import { posix, quote, ran, repository, runIn, SH, write } from "./test-shared";
+import { posix, quote, ran, remoteFixture, repository, runIn, SH, write } from "./test-shared";
 
 const MISE_TOML = '[tools]\ntool = "1"\n';
 const LOCK = "# locked 1\n";
+
+/** A mise.lock entry for `tool`, as mise 2026.11.6 was seen to write it: a checksum per platform where it pins one. */
+const locked = (tool: string, backend: string, checksum = true) =>
+	`[[tools."${tool}"]]\nversion = "1"\nbackend = "${backend}"\n${
+		checksum ? `[tools."${tool}"."platforms.linux-x64"]\nchecksum = "sha256:0"\nurl = "https://example.com"\n` : ""
+	}`;
 
 /** A PATH directory whose `mise` installs a `tool` printing the lock's text, unless the lock says `unlocked`. */
 function miseStub(): { bin: string; tools: string; version(text: string): void } {
@@ -28,9 +45,15 @@ function miseStub(): { bin: string; tools: string; version(text: string): void }
 		join(bin, "mise"),
 		`${SH}
 env | grep -E '^(__)?MISE_' | sort > ${quote(join(bin, "settings"))}
+echo "$*" >> ${quote(join(bin, "calls"))}
 case "$*" in
 --version) cat ${quote(join(bin, "version"))} ;;
+"ls --missing --json")
+	if [ -e ${quote(join(tools, "tool"))} ]; then echo '{}'; else echo '{"tool":[{"version":"1"}]}'; fi ;;
 "install --locked")
+	mkdir ${quote(join(bin, "installing"))} || exit 96
+	sleep "\${STUB_INSTALL_SECONDS:-0}"
+	rmdir ${quote(join(bin, "installing"))}
 	if grep -q unlocked mise.lock; then echo "tool@1 is not in the lockfile" >&2; exit 1; fi
 	printf '#!/bin/sh\\necho "tool %s"\\n' "$(cat mise.lock)" > ${quote(join(tools, "tool"))}
 	chmod +x ${quote(join(tools, "tool"))} ;;
@@ -63,7 +86,12 @@ function harness() {
 			runIn(
 				dir,
 				{ all: true, cache: true, remoteCache: false, ...options },
-				{ PATH: `${mise.bin}:${process.env.PATH}`, XDG_CACHE_HOME: cache, ...env },
+				{
+					PATH: `${mise.bin}:${process.env.PATH}`,
+					XDG_CACHE_HOME: cache,
+					MISE_DATA_DIR: join(mise.bin, "data"),
+					...env,
+				},
 			),
 	};
 }
@@ -139,7 +167,7 @@ test.if(posix)("a tool the lock lacks, or no mise, fails the run before any task
 	const { run } = harness();
 	const dir = repository({
 		"mise.toml": MISE_TOML,
-		"mise.lock": "unlocked\n",
+		"mise.lock": "# unlocked\n",
 		"quest.toml": miseTask("a", "echo ran"),
 	});
 	for (const cache of [true, false])
@@ -170,12 +198,14 @@ test.if(posix)(
 			"mise.lock": LOCK,
 			"quest.toml": miseTask("a", 'echo "secret=$SECRET"'),
 		});
-		const env = { SECRET: "s", MISE_TOOL_VERSION: "2", __MISE_DIFF: "x", MISE_ENV: "prod", MISE_DATA_DIR: "/data" };
+		const data = join(bin, "elsewhere");
+		const env = { SECRET: "s", MISE_TOOL_VERSION: "2", __MISE_DIFF: "x", MISE_ENV: "prod", MISE_DATA_DIR: data };
 		expect(ran(await run(dir, env))).toEqual(["a | secret="]);
 		// Nor does mise get the caller's settings, which could name another version.
 		const settings = readFileSync(join(bin, "settings"), "utf8");
 		expect(settings).not.toMatch(/MISE_TOOL_VERSION|__MISE_DIFF|MISE_ENV/);
-		expect(settings).toContain("MISE_DATA_DIR=/data\n");
+		expect(settings).toContain(`MISE_DATA_DIR=${data}\n`);
+		expect(settings).toContain("MISE_IDIOMATIC_VERSION_FILE_ENABLE_TOOLS=none\n");
 		expect(settings).toContain("MISE_LOCKED=1\n");
 		expect(ran(await run(dir, env, { cache: false }))).toEqual(["a | secret=s"]);
 	},
@@ -198,20 +228,20 @@ test.if(posix)("a mise task is not cached while Git does not track its lock, and
 	expect(why.stdout).toBe("h uncached it runs on the host's own tools, which nothing pins\n");
 });
 
-test.if(posix)("[fmt] runs on mise's tools", () => {
+test.if(posix)("[fmt] runs on mise's tools", async () => {
 	const { bin } = miseStub();
 	const dir = repository({
 		"mise.toml": MISE_TOML,
 		"mise.lock": LOCK,
 		"quest.toml": '[fmt]\ntoolchain = "mise"\nrun = "tool > out"\n',
 	});
-	const env = { PATH: `${bin}:${process.env.PATH}` };
-	expect(fmt(dir, [], env)).toBe(0);
+	const env = { PATH: `${bin}:${process.env.PATH}`, MISE_DATA_DIR: join(bin, "data") };
+	expect(await fmt(dir, [], env)).toBe(0);
 	expect(readFileSync(join(dir, "out"), "utf8")).toBe("tool # locked 1\n");
 	rmSync(join(dir, "mise.lock"));
-	expect(() => fmt(dir, [], env)).toThrow("mise is needed by [fmt], but there is no mise.lock");
+	await expect(fmt(dir, [], env)).rejects.toThrow("mise is needed by [fmt], but there is no mise.lock");
 	symlinkSync("mise.toml", join(dir, "mise.lock"));
-	expect(() => fmt(dir, [], env)).toThrow("mise.lock is a symlink");
+	await expect(fmt(dir, [], env)).rejects.toThrow("mise.lock is a symlink");
 });
 
 /**
@@ -257,13 +287,14 @@ else if (args === "env --json") {
 /** This process's environment with `path` as its only PATH, under the name Windows shells give it there. */
 function callerWith(path: string[]): Record<string, string> {
 	const env = Object.entries(process.env).filter(([name]) => name.toUpperCase() !== "PATH");
-	return { ...(Object.fromEntries(env) as Record<string, string>), [posix ? "PATH" : "Path"]: path.join(delimiter) };
+	const own = Object.fromEntries(env) as Record<string, string>;
+	return { ...own, MISE_DATA_DIR: join(path[0]!, "mise-data"), [posix ? "PATH" : "Path"]: path.join(delimiter) };
 }
 
 /** The names under which `env` holds a PATH. */
 const pathNames = (env: Record<string, string>) => Object.keys(env).filter((name) => name.toUpperCase() === "PATH");
 
-test("mise reads no configuration of the host's, in a main checkout or a linked worktree", () => {
+test("mise reads no configuration of the host's, in a main checkout or a linked worktree", async () => {
 	const mise = nativeMise();
 	const main = repository({ "mise.toml": MISE_TOML, "mise.lock": LOCK });
 	const linked = join(tempDir(), "linked");
@@ -273,7 +304,7 @@ test("mise reads no configuration of the host's, in a main checkout or a linked 
 		[main, join(main, ".git")],
 		[linked, join(main, ".git", "worktrees", "linked")],
 	] as const) {
-		miseEnvironment(top, callerWith([mise.bin]));
+		await miseEnvironment(top, callerWith([mise.bin]));
 		const { MISE_CONFIG_DIR, MISE_SYSTEM_CONFIG_DIR, MISE_GLOBAL_CONFIG_FILE } = mise.seen();
 		expect(MISE_SYSTEM_CONFIG_DIR).toBe(MISE_CONFIG_DIR!);
 		expect(dirname(MISE_GLOBAL_CONFIG_FILE!)).toBe(MISE_CONFIG_DIR!);
@@ -283,7 +314,7 @@ test("mise reads no configuration of the host's, in a main checkout or a linked 
 	}
 });
 
-test("a tool directory mise moves ahead of the host's is prepended to the caller's one PATH", () => {
+test("a tool directory mise moves ahead of the host's is prepended to the caller's one PATH", async () => {
 	const { bin, tools } = nativeMise();
 	const [host, last] = [tempDir(), tempDir()];
 	const tool = posix ? "tool" : "tool.exe";
@@ -293,7 +324,7 @@ test("a tool directory mise moves ahead of the host's is prepended to the caller
 	const caller = callerWith([host, bin, host, tools, `${last}${sep}`]);
 	expect(dirname(which("tool", caller)!)).toBe(realpathSync(host));
 
-	const { delta } = miseEnvironment(top, caller);
+	const { delta } = await miseEnvironment(top, caller);
 	expect(pathNames(delta.set)).toEqual([]);
 	const same = (entry: string) => (posix ? entry : entry.toUpperCase());
 	expect(delta.prepend.PATH!.split(delimiter)).toEqual([tools, same(host), same(bin)]);
@@ -302,7 +333,7 @@ test("a tool directory mise moves ahead of the host's is prepended to the caller
 	expect(dirname(which("tool", env)!)).toBe(realpathSync(tools));
 });
 
-test("a PATH mise drops an entry from, or whose last entry it moves, replaces the caller's", () => {
+test("a PATH mise drops an entry from, or whose last entry it moves, replaces the caller's", async () => {
 	const { bin, tools } = nativeMise();
 	const [host, last] = [tempDir(), tempDir()];
 	const top = repository({ "mise.toml": MISE_TOML, "mise.lock": LOCK });
@@ -311,7 +342,7 @@ test("a PATH mise drops an entry from, or whose last entry it moves, replaces th
 		[{ ...callerWith([host, bin, last]), STUB_DROP: host }, [tools, same(bin), same(last)]],
 		[callerWith([host, bin, tools]), [tools, same(host), same(bin)]],
 	] as const) {
-		const { delta } = miseEnvironment(top, caller);
+		const { delta } = await miseEnvironment(top, caller);
 		expect(delta.prepend).toEqual({});
 		const env = applyShellEnvironmentDelta(caller, delta, top);
 		expect(pathNames(env)).toEqual(["PATH"]);
@@ -339,8 +370,14 @@ test("quest check asks a mise task for its two files, in the shape a digest can 
 		['[settings]\nenv_file = ".env"\n', "settings.env_file"],
 		["[settings.python]\nuv_venv_auto = true\n", "settings.python.uv_venv_auto"],
 		['[hooks]\nenter = "x"\n', "hooks"],
+		// Each takes a version, tool, or variable from what no digest names, though none is spelled like it.
+		['[settings]\nidiomatic_version_file_enable_tools = ["node"]\n', "settings.idiomatic_version_file_enable_tools"],
+		["[settings]\nall_compile = true\n", "settings.all_compile"],
+		['[settings.python]\ndefault_packages_file = "a"\n', "settings.python.default_packages_file"],
+		["[settings]\nmade_up_later = 1\n", "settings.made_up_later"],
+		["settings = 1\n", "settings"],
 	] as const)
-		expect(problems({ ...good, "mise.toml": MISE_TOML + extra })).toEqual([
+		expect(problems({ ...good, "mise.toml": extra.startsWith("[") ? MISE_TOML + extra : extra })).toEqual([
 			expect.stringContaining(`mise.toml sets ${name}, which no digest names`),
 		]);
 	// Even locked, mise 2026.11.6 takes these from the host.
@@ -348,10 +385,110 @@ test("quest check asks a mise task for its two files, in the shape a digest can 
 		expect(problems({ ...good, "mise.toml": `[tools]\ntool = ${value}\nother = "1"\n` })).toEqual([
 			expect.stringContaining("mise.toml takes tool from the host, which mise.lock does not pin"),
 		]);
-	expect(problems({ ...good, "mise.toml": `${MISE_TOML}[settings]\nexperimental = true\n` })).toEqual([]);
+	const settings = "[settings]\nexperimental = true\njobs = 4\n[settings.aqua]\ncosign = true\n";
+	expect(problems({ ...good, "mise.toml": MISE_TOML + settings })).toEqual([]);
 	// Both toolchains' problems at once.
 	expect(problems({}, `${miseTask("a", "x")}[tests.n]\ntier = "pr"\nrun = "x"\n`)).toEqual([
 		expect.stringContaining("mise is needed by a,"),
 		expect.stringContaining("Nix is needed by n,"),
 	]);
+});
+
+test("quest check refuses what mise.lock does not pin: hooks, templates, and backends without checksums", () => {
+	const problem = (toml: string, lock = LOCK) =>
+		miseProblem((path) => ({ kind: "file", text: path === "mise.toml" ? toml : lock }), ["a"]);
+	expect(problem(MISE_TOML, locked("tool", "aqua:o/tool"))).toBeNull();
+	// This repository's own files, which name real backends.
+	const root = fileURLToPath(new URL("../../..", import.meta.url));
+	expect(miseProblem((path) => ({ kind: "file", text: readFileSync(join(root, path), "utf8") }), ["a"])).toBeNull();
+
+	for (const [value, key] of [
+		['{ version = "1", postinstall = "curl example.com | sh" }', "postinstall"],
+		['["1", { version = "2", postinstall = "x" }]', "postinstall"],
+		['{ version = "1", virtualenv = ".venv" }', "virtualenv"],
+	])
+		expect(problem(`[tools]\ntool = ${value}\n`)).toContain(`mise.toml sets tool.${key}, which mise.lock does not pin`);
+	expect(problem("[tools]\ntool = \"{{ exec(command='date') }}\"\n")).toContain("uses a template in tools");
+	expect(problem(`${MISE_TOML}[tool_alias]\ntool = "{% if true %}a{% endif %}"\n`)).toContain("in tool_alias");
+	// A [tasks] table's templates render only under `mise run`.
+	expect(problem(`${MISE_TOML}[tasks.x]\nrun = "{{ env.HOME }}"\n`)).toBeNull();
+
+	for (const backend of ["npm", "cargo", "pipx", "go", "gem", "asdf", "vfox", "ubi"]) {
+		expect(problem(`[tools]\n"${backend}:x" = "1"\n`)).toContain(`mise.toml takes ${backend}:x from a backend`);
+		expect(problem(`${MISE_TOML}[tool_alias]\ntool = "${backend}:x"\n`)).toContain(`takes ${backend}:x from`);
+		// A bare name, such as prettier, tells its backend only in the lock.
+		expect(problem(MISE_TOML, locked("tool", `${backend}:x`))).toContain(`mise.lock takes tool (${backend}:x) from`);
+	}
+	for (const backend of ["core:node", "aqua:o/r", "github:o/r"]) {
+		expect(problem(MISE_TOML, locked("tool", backend))).toBeNull();
+		expect(problem(MISE_TOML, locked("tool", backend, false))).toContain("mise.lock takes tool (");
+	}
+	// rustup, not mise, downloads and verifies Rust.
+	expect(problem(MISE_TOML, locked("rust", "core:rust", false))).toBeNull();
+	expect(problem(MISE_TOML, "[[tools")).toContain("mise.lock does not parse");
+});
+
+test.if(posix)("--explain-key installs nothing, and refuses to name a key without the locked tools", async () => {
+	const { run, bin } = harness();
+	const dir = repository({ "mise.toml": MISE_TOML, "mise.lock": LOCK, "quest.toml": miseTask("a", "tool") });
+	const calls = () => readFileSync(join(bin, "calls"), "utf8").trim().split("\n");
+	const explain = () => run(dir, {}, { explainKey: "a" });
+	await expect(explain()).rejects.toThrow("mise has not installed tool here, and explaining a key installs nothing");
+	expect(calls()).toEqual(["--version", "ls --missing --json"]);
+	expect(existsSync(join(bin, "data"))).toBe(false);
+
+	expect((await run(dir)).code).toBe(0);
+	rmSync(join(bin, "calls"));
+	expect((await explain()).stdout).toMatch(/^a digest [0-9a-f]{64}$/m);
+	expect(calls()).toEqual(["--version", "ls --missing --json", "env --json"]);
+});
+
+test.if(posix)("runs sharing a mise data directory install one at a time", async () => {
+	const { bin } = miseStub();
+	const top = repository({ "mise.toml": MISE_TOML, "mise.lock": LOCK });
+	// The stub fails an install that starts during another.
+	const env = {
+		PATH: `${bin}:${process.env.PATH}`,
+		MISE_DATA_DIR: join(bin, "data"),
+		STUB_INSTALL_SECONDS: "0.2",
+	};
+	const script = `const { miseEnvironment } = await import(${JSON.stringify(new URL("../src/ci/mise.ts", import.meta.url).href)});
+await miseEnvironment(${JSON.stringify(top)}, ${JSON.stringify(env)});`;
+	await Promise.all(Array.from({ length: 3 }, () => promisify(execFile)(process.execPath, ["-e", script])));
+	expect(readFileSync(join(bin, "calls"), "utf8").match(/^install --locked$/gm)).toHaveLength(3);
+});
+
+test.if(posix)('mise passes reach the remote cache only under cache = "remote"', async () => {
+	for (const [scope, operations] of [
+		["", []],
+		["cache = true", []],
+		['cache = "local"', []],
+		['cache = "remote"', ["lookup", "upload", "lookup", "download"]],
+	] as const) {
+		const mise = miseStub();
+		const { dir, calls, fetch, producer } = remoteFixture("public", {
+			"mise.toml": MISE_TOML,
+			"mise.lock": LOCK,
+			"quest.toml": `[repo]\ntask_cache = "public"\n${miseTask("a", "tool", scope)}`,
+		});
+		const run = (cache: string) =>
+			runIn(
+				dir,
+				{ all: true, cache: true },
+				{
+					PATH: `${mise.bin}:${process.env.PATH}`,
+					MISE_DATA_DIR: join(mise.bin, "data"),
+					XDG_CACHE_HOME: cache,
+					...producer,
+				},
+				fetch,
+			);
+		const cache = tempDir();
+		expect(ran(await run(cache)), scope).toEqual(["a | tool # locked 1"]);
+		// This host replays its own pass whatever the scope, and another only a shared one.
+		expect((await run(cache)).stderr).toContain("cached (hit) a");
+		const other = await run(tempDir());
+		expect(other.stderr.includes("cached (hit) a"), scope).toBe(scope === 'cache = "remote"');
+		expect(calls.map(({ op }) => op)).toEqual([...operations]);
+	}
 });
