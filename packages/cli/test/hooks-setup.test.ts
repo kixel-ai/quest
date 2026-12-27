@@ -298,26 +298,19 @@ test("quest hook --harness agy prints nothing to let a call through, since Antig
 			input: agyInput(cwd, "run_command", { CommandLine: command }),
 			encoding: "utf8",
 		});
-	// Hooks an earlier setup installed still run --agy.
-	for (const flags of [["--harness", "agy"], ["--agy"]]) {
-		const allowed = hookRun("ls", ...flags);
-		expect([allowed.status, allowed.stdout, allowed.stderr]).toEqual([0, "", ""]);
-		const denied = hookRun("pkill node", ...flags);
-		expect(denied.status).toBe(0);
-		expect(JSON.parse(denied.stdout)).toEqual({ decision: "deny", reason: RULES.pkill });
-	}
+	const allowed = hookRun("ls", "--harness", "agy");
+	expect([allowed.status, allowed.stdout, allowed.stderr]).toEqual([0, "", ""]);
+	const denied = hookRun("pkill node", "--harness", "agy");
+	expect(denied.status).toBe(0);
+	expect(JSON.parse(denied.stdout)).toEqual({ decision: "deny", reason: RULES.pkill });
 	for (const flags of [
-		["--agy", "--codex"],
-		["--agy", "--harness", "agy"],
-		["--codex", "--harness", "claude"],
 		["--harness", "codex", "--packs"],
-		["--codex", "--packs"],
 		["--harness", "gemini"],
 	])
 		expect([flags, hookRun("ls", ...flags).status]).toEqual([flags, 2]);
 });
 
-test("quest hook takes Codex's events by --harness codex or the older --codex, and Claude Code's by default", () => {
+test("quest hook takes Codex's events by --harness codex and Claude Code's by default", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const input = {
 		hook_event_name: "PreToolUse",
@@ -338,7 +331,6 @@ test("quest hook takes Codex's events by --harness codex or the older --codex, a
 	};
 	// Only Codex's hook saves the role itself.
 	expect(hookRun("--harness", "codex")).toEqual([0, "coordinating"]);
-	expect(hookRun("--codex")).toEqual([0, "coordinating"]);
 	expect(hookRun()).toEqual([0, null]);
 	expect(hookRun("--harness", "claude")).toEqual([0, null]);
 });

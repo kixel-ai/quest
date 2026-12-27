@@ -24,15 +24,12 @@ export function registerHook(cli: Cli): void {
 				.choices(["claude", "codex", "agy"])
 				.default("claude"),
 		)
-		.addOption(new Option("--codex").hideHelp().conflicts(["harness", "agy"]))
-		.addOption(new Option("--agy").hideHelp().conflicts("harness"))
-		.action(async (options: { harness: "claude" | "codex" | "agy"; codex?: boolean; agy?: boolean }) => {
+		.action(async ({ harness }: { harness: "claude" | "codex" | "agy" }) => {
 			const { resumeHolds } = await import("../pr/hold-owners");
 			const { agyHook } = await import("../quest/hooks/agy");
 			const { hook: handleHook } = await import("../quest/hooks/dispatch");
 			const { callingSession } = await import("../sys/session");
 
-			const harness = options.codex ? "codex" : options.agy ? "agy" : options.harness;
 			if (harness === "agy") {
 				out.stdout(agyHook(readFileSync(0, "utf8"), process.env, flushRecords));
 				return;
