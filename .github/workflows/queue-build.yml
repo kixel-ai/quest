@@ -17,10 +17,9 @@ permissions:
   pull-requests: read
 
 jobs:
-  # Its context, `Queue build / Build`, is required by `main`'s ruleset, so a
-  # failed, cancelled, or timed-out build fails the candidate directly.
-  build:
-    name: Build
+  # Linux runs first so it can decide whether the native Windows gate is needed.
+  linux:
+    name: Linux
     # GitHub's allowlist matches this called workflow, not its caller, and the
     # `public-linux-arm64` pool also serves other repositories, so this admits only this
     # repository's protected candidate branch. A caller's own event and ref
@@ -33,6 +32,8 @@ jobs:
     runs-on: [self-hosted, public-linux-arm64]
     # Backstop a hang so Kixel Quest's queue drops a stalled candidate.
     timeout-minutes: 60
+    outputs:
+      windows: ${{ steps.windows.outputs.windows }}
     steps:
       # Validate quest completion with the CLI of `main`'s copy of this workflow, which the PR cannot weaken.
       - name: Check out main
@@ -50,6 +51,7 @@ jobs:
       # shell has no ClickHouse; `test-packages` enters its own shell for it. Landing goes ahead of other work on the
       # host, waiting only for memory.
       - name: Check and test
+        id: candidate
         uses: $/.github/actions/queue-run
         with:
           mbx: "false"
@@ -58,3 +60,50 @@ jobs:
           command: >-
             QUEST_GATE_PRIORITY=1 nix develop .#test --command bash -eo pipefail -c
             'bun install --frozen-lockfile && just gate --base "$BASE" --fail-fast --no-phases'
+      - name: Select the Windows gate
+        id: windows
+        shell: bash
+        env:
+          BASE: ${{ steps.candidate.outputs.base }}
+        run: |
+          [[ -n "$BASE" ]] || { echo "::error::queue-run did not report the candidate base" >&2; exit 1; }
+          git diff -z --no-renames --name-only "$BASE" "$GITHUB_SHA" |
+            nix develop .#js --command bun --no-env-file scripts/queue-build.ts windows
+
+  windows:
+    name: Windows
+    needs: linux
+    if: needs.linux.outputs.windows == 'true'
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: ./.github/workflows/platform.yml # zizmor: ignore[self-repository] actionlint cannot read `$/`.
+    with:
+      # Windows nightly includes windows-check and windows-test. No suite, head or only means no checkpoint.
+      tier: nightly
+      os: '["windows"]'
+      windows-runner: windows-2022
+      timeout-minutes: 20
+
+  # Its context, `Queue build / Build`, is required by `main`'s ruleset. It is
+  # the only result the queue needs, and includes the optional Windows gate.
+  build:
+    name: Build
+    needs: [linux, windows]
+    if: always() && needs.linux.result != 'skipped'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Require every selected gate
+        env:
+          LINUX: ${{ needs.linux.result }}
+          SELECTED: ${{ needs.linux.outputs.windows }}
+          WINDOWS: ${{ needs.windows.result }}
+        run: |
+          [[ "$LINUX" == success ]] || { echo "Linux queue gate ended with $LINUX" >&2; exit 1; }
+          [[ "$SELECTED:$WINDOWS" == true:success || "$SELECTED:$WINDOWS" == false:skipped ]] || {
+            echo "Windows queue gate ended with $WINDOWS" >&2
+            exit 1
+          }

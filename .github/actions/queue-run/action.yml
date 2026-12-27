@@ -30,6 +30,10 @@ inputs:
   quest-bin:
     description: The quest `check-picks` runs, as an absolute path or a name on `PATH`. Never build it from the candidate.
     default: quest
+outputs:
+  base:
+    description: The merge base of the candidate and its target branch when check-picks is enabled.
+    value: ${{ steps.picks.outputs.base }}
 
 runs:
   using: composite
@@ -64,6 +68,7 @@ runs:
       with:
         persist-credentials: false
         submodules: ${{ inputs.submodules }}
+        fetch-tags: ${{ inputs.check-picks == 'true' }}
         fetch-depth: ${{ inputs.check-picks == 'true' && '0' || inputs.fetch-depth }}
     # Outside the checkout, whose files could configure the tools this runs.
     - name: Check that each pick leaves its quest accurate

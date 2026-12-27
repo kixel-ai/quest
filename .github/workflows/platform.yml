@@ -180,6 +180,7 @@ jobs:
           ref: ${{ inputs.head || github.sha }}
           persist-credentials: false
           # Both the merge base and a writer's previous Cargo.lock revisions need full history.
+          fetch-tags: ${{ github.repository == job.workflow_repository }}
           fetch-depth: ${{ inputs.suite == '' && inputs.base == '' && !inputs.mbx-write && 1 || 0 }}
       # Testing quest at this workflow's own commit needs no second copy: `quest` runs from the tested tree.
       - name: Choose quest's checkout
@@ -354,6 +355,7 @@ jobs:
           path: repo
           ref: ${{ inputs.head || github.sha }}
           persist-credentials: false
+          fetch-tags: ${{ github.repository == job.workflow_repository }}
           fetch-depth: ${{ inputs.suite == '' && inputs.base == '' && !inputs.mbx-write && 1 || 0 }}
       # Testing quest at this workflow's own commit needs no second copy: `quest` runs from the tested tree.
       - name: Choose quest's checkout

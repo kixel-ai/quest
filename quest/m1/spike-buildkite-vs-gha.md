@@ -26,4 +26,4 @@ Evaluation criteria (report findings and recommendation in the PR body / a decis
 ## Related
 
 - [Uniform main/stable promotion, release-gate queue, and back-sync contract](/quest/m0/ci/release-check-target.md) - remains on GitHub Actions regardless of this spike's outcome until explicitly migrated
-- [Gate releases on red suites, pin server-skew to deployed baseline, and add targeted Windows CI](/quest/m0/audit-remediation/release-skew-and-windows-gates.md) - covers immediate Windows CI gating on GHA
+- [PR #2845](https://github.com/kixel-ai/quest/pull/2845) adds targeted Windows checks to the GitHub Actions queue.

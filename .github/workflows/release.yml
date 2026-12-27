@@ -19,6 +19,8 @@ name: Release
 # fails before publishing, or a pending one a newer run replaces, must be
 # re-dispatched with the same `-f bump=` before the next scheduled run, which
 # would cut a patch instead.
+# Releases on `main` refuse while an open red-suite quest exists. An emergency
+# dispatch may pass `-f allow_red_suites=true`.
 on:
   schedule:
     - cron: "17 6 * * *"
@@ -32,6 +34,10 @@ on:
           - patch
           - minor
           - major
+      allow_red_suites:
+        description: Emergency release override when open quest/*/red/*.md suites remain on main
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -59,6 +65,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          fetch-tags: true
           persist-credentials: false
       - uses: $/.github/actions/setup-bun
         with:
@@ -70,13 +77,20 @@ jobs:
           GH_REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
           BUMP: ${{ inputs.bump }}
+          ALLOW_RED_SUITES: ${{ inputs.allow_red_suites }}
         run: |
           # The latest published release; drafts and prereleases don't count.
           if ! released=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2>"$RUNNER_TEMP/latest"); then
             grep -q 'HTTP 404' "$RUNNER_TEMP/latest" || { cat "$RUNNER_TEMP/latest" >&2; exit 1; }
             released=
           fi
-          plan=$(bun --no-env-file scripts/release/release-plan.ts next "$released" "$GITHUB_SHA" "${BUMP:-patch}")
+          plan_args=(next "$released" "$GITHUB_SHA" "${BUMP:-patch}")
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            plan_args+=(--skip-red-suite-gate)
+          elif [[ "$EVENT" == workflow_dispatch && "$ALLOW_RED_SUITES" == true ]]; then
+            plan_args+=(--allow-red-suites)
+          fi
+          plan=$(bun --no-env-file scripts/release/release-plan.ts "${plan_args[@]}")
           echo "$plan"
           version=$(sed -n 's/^version=//p' <<<"$plan")
           ships=$(sed -n 's/^release=//p' <<<"$plan")

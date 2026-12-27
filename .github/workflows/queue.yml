@@ -44,15 +44,19 @@ permissions:
 jobs:
   # The build, whose `Queue build / Build` context `main`'s ruleset requires,
   # runs in queue-build.yml so the `public` runner group's allowlist can admit
-  # that workflow alone; see that file. Only post needs a GitHub-hosted runner,
-  # so landing never waits on one. It calls `main`'s copy, not the candidate's,
+  # that workflow alone. It calls `main`'s copy,
   # since the allowlist admits that workflow only at refs/heads/main: a PR's
   # edit to queue-build.yml runs only after it lands.
   build:
     name: Queue build
     uses: kixel-ai/quest/.github/workflows/queue-build.yml@main # zizmor: ignore[unpinned-uses] the `public` group's allowlist admits only main's copy; see above.
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      id-token: write
 
-  # Only this ephemeral job has an OIDC token. Take code from main and the
+  # Only telemetry jobs have an OIDC token. Take code from main and the
   # outcome from Actions.
   post:
     needs: build
@@ -80,8 +84,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           QUEST_INGEST_URL: https://kixel.quest
         run: |
+          # jq uses its own $jobs variable here.
+          # shellcheck disable=SC2016
           job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
-            --jq '.jobs[] | select(.name == "Queue build / Build")')
+            --jq '.jobs as $jobs | ($jobs[] | select(.name == "Queue build / Build" and .conclusion != "skipped"))
+              | .started_at = ([$jobs[] | select(.name == "Queue build / Linux" or (.name | startswith("Queue build / Windows / ")))
+                | select(.conclusion != "skipped") | .started_at] | min // .started_at)')
           # A post-only rerun has no build in this attempt.
           [[ -n "$job" ]] || exit 0
           bun run --silent quest ci post --job build --status "$(jq -er .conclusion <<<"$job")" \

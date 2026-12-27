@@ -9,8 +9,8 @@ import { parseQueue, type QueueEvent } from "@kixel-ai/quest-protocol/queue";
 import { IDLE_DELAY } from "../src/land-daemon";
 import { queueReporter } from "../src/land-events";
 import { type Recovery, readRemoval } from "../src/land-recovery";
-import { observeQueue, SETTLE, watchPass, watchPermissions } from "../src/land-watch";
-import { clip } from "../src/land-watch-flaky";
+import { failingJobs, observeQueue, SETTLE, watchPass, watchPermissions } from "../src/land-watch";
+import { clip, runnerShutdown } from "../src/land-watch-flaky";
 import {
 	APP,
 	at,
@@ -25,6 +25,38 @@ import {
 	type World,
 	world,
 } from "./land-watch-shared";
+
+test("a failed aggregate does not mask the queue runner shutting down", async () => {
+	const run = failedRun(5, at(3));
+	run.name = "Queue";
+	const failed = { status: "completed", conclusion: "failure", log: "incomplete" };
+	run.jobs = [
+		{
+			...failed,
+			id: 71,
+			name: "Queue build / Linux",
+			log: "linux log",
+			steps: [{ name: "Check and test", conclusion: "cancelled" }],
+		},
+		{
+			...failed,
+			id: 72,
+			name: "Queue build / Build",
+			steps: [{ name: "Require every selected gate", conclusion: "failure" }],
+		},
+	];
+	const read = () => failingJobs(new GitHub(deps(world([], [run]))), "upstream/project", [{ ...run }], false);
+	const shutdown = await read();
+	expect(runnerShutdown(shutdown)).toContain("shut down during Check and test");
+	expect(shutdown).toEqual([expect.objectContaining({ name: "Queue build / Linux", cutOff: true })]);
+	run.jobs[0]!.conclusion = "cancelled";
+	expect(await read()).toEqual([
+		expect.objectContaining({ name: "Queue build / Linux", conclusion: "cancelled", log: "linux log" }),
+	]);
+	expect(runnerShutdown(await read())).toBeUndefined();
+	run.jobs.shift();
+	expect((await read()).map((job) => job.name)).toEqual(["Queue build / Build"]);
+});
 
 const PUSHED = "d".repeat(40);
 

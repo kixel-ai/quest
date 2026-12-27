@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { scratchDir } from "../../packages/test-support/src/state";
 import { run } from "../shell";
-import { type Bump, next, ships } from "./release-plan";
+import { type Bump, next, redSuites, ships } from "./release-plan";
 
 test("ships what a release builds, checks, or publishes", () => {
 	for (const path of [
@@ -212,5 +212,16 @@ describe("next", () => {
 			["next", "v1.4.2", "HEAD", "patch", "extra"],
 		])
 			expect([args, cli(...args).status]).toEqual([args, 2]);
+	});
+
+	test("blocks an open red suite unless explicitly overridden", () => {
+		commit("packages/cli/src/red-suite-gate.ts", "fix: ship a release change");
+		commit("quest/m0/red/windows-test.md", "test: record a red suite");
+		expect(redSuites("HEAD", repo)).toEqual(["quest/m0/red/windows-test.md"]);
+		expect(() => next("", "HEAD", "patch", repo)).toThrow("windows-test.md");
+		expect(next("", "HEAD", "patch", repo, { allowRedSuites: true })).toEqual({ version: "0.0.1", release: true });
+		expect(next("", "HEAD", "patch", repo, { enforceRedSuites: false })).toEqual({ version: "0.0.1", release: true });
+		commit("quest/m0/red/README.md", "docs: describe the red suite");
+		expect(redSuites("HEAD", repo)).toEqual(["quest/m0/red/windows-test.md"]);
 	});
 });

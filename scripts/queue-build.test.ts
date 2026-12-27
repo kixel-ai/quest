@@ -1,11 +1,13 @@
 // The queue-run action's steps, run in real shells: pick discovery against a mocked `gh`, the rest against mocked tools.
 
 import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { scratchDir } from "../packages/test-support/src/state";
+import { WINDOWS_SENSITIVE_PATHS, windowsNeeded, windowsPathMatches } from "./queue-build";
 import { mock, run } from "./shell";
 
 // Importing all of Bun's types would change the Node suite's global fetch signature.
@@ -16,6 +18,41 @@ const { steps } = (
 		runs: { steps: { name: string; run?: string }[] };
 	}
 ).runs;
+
+test.each([
+	"packages/cli/src/ci/mise.ts",
+	"packages/cli/src/ci/mise-lock.ts",
+	"packages/cli/src/review/claude-sandbox.ts",
+	"packages/cli/src/review/harnesses/codex.ts",
+	"packages/cli/src/pr/worktree-root.ts",
+	"packages/cli/src/quest/hooks/settings.ts",
+	"packages/cli/src/quest/rules.ts",
+	"packages/cli/src/quest/codex-hooks.ts",
+	"packages/core/src/wrappers.ts",
+	"packages/cli/src/sys/disk-cache.ts",
+	"packages/cli/src/ci/job.ts",
+	"packages/cli/src/sys/job-win.ts",
+	"packages/test-support/src/temp.ts",
+])("selects the Windows gate for %s", (path) => {
+	expect(windowsNeeded([path])).toBe(true);
+});
+
+test("every Windows-sensitive pattern matches a tracked file", () => {
+	const result = spawnSync("git", ["ls-files"], {
+		cwd: fileURLToPath(new URL("..", import.meta.url)),
+		encoding: "utf8",
+	});
+	expect(result.status).toBe(0);
+	const tracked = result.stdout.split(/\r?\n/).filter(Boolean);
+	// The planned sys/job* location is also covered while job.ts lives in ci/.
+	for (const pattern of WINDOWS_SENSITIVE_PATHS.filter((path) => path !== "packages/cli/src/sys/job*"))
+		expect(tracked.some((path) => windowsPathMatches(path, pattern))).toBe(true);
+});
+
+test.each(["README.md", "packages/cli/src/main.ts", "packages/server/src/ingest.ts", "packages/cli/test/main.test.ts"])(
+	"keeps unrelated changes on the Linux path (%s)",
+	(path) => expect(windowsNeeded([path])).toBe(false),
+);
 
 /** Run the action's step `name` as GitHub runs `shell: bash`. */
 function step(name: string, env: Record<string, string>, cwd = scratchDir("queue-run-")) {

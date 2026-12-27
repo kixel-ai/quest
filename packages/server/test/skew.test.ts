@@ -75,7 +75,7 @@ describe("payloads", () => {
 	test("every endpoint is registered and has a payload module, and the reverse", () => {
 		const registered = Object.keys(ENDPOINTS).sort();
 		expect(kinds("src/endpoints")).toEqual(registered);
-		expect(kinds("test/wire").filter((name) => name !== "shared")).toEqual(registered);
+		expect(kinds("test/wire").filter((name) => name !== "shared" && name !== "http")).toEqual(registered);
 		const paths = Object.values(ENDPOINTS)
 			.map(({ path }) => path)
 			.sort();

@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import type { Directions } from "./baselines";
 
 /** The directories holding a tree's endpoints and their canonical payloads, one module per kind of post in each. */
 export const ENDPOINTS_DIR = "packages/server/src/endpoints/";
@@ -76,10 +77,10 @@ function refusals(sender: Wire, server: Wire, from: string, to: string): string[
  * Why deploying tree `head` over tree `base` would refuse posts while senders and the server run different versions;
  * empty when it would not.
  */
-export function skew(base: Wire, head: Wire): string[] {
+export function skew(base: Wire, head: Wire, directions: Directions = { newSender: true, newServer: true }): string[] {
 	return [
-		...refusals(head, base, "the new sender", "the old server"),
-		...refusals(base, head, "the old sender", "the new server"),
+		...(directions.newSender ? refusals(head, base, "the new sender", "the old server") : []),
+		...(directions.newServer ? refusals(base, head, "the old sender", "the new server") : []),
 	];
 }
 
@@ -95,7 +96,7 @@ function kinds(files: string[], where: string): string[] | null {
 		files.filter((path) => path.startsWith(dir) && /^[^/]+\.ts$/.test(path.slice(dir.length)));
 	const names = (dir: string) => modules(dir).map((path) => path.slice(dir.length, -".ts".length));
 	const endpoints = names(ENDPOINTS_DIR);
-	const payloads = names(PAYLOADS_DIR).filter((name) => name !== SHARED);
+	const payloads = names(PAYLOADS_DIR).filter((name) => name !== SHARED && name !== "http");
 	const legacy = [LEGACY_PARSERS, LEGACY_PAYLOADS].filter((path) => !files.includes(path));
 	let missing: string[];
 	if (endpoints.length > 0 && payloads.length > 0)
@@ -210,7 +211,11 @@ export function extract(root: string, sha: string, parent: string): { dir: strin
 			git(root, "show", `${sha}:bun.lock`) !== readFileSync(join(root, "bun.lock"), "utf8");
 		// A frozen install reads every workspace's manifest.
 		const manifests = relocked ? files.filter((path) => /^(.*\/)?package\.json$|^bun\.lock$/.test(path)) : [];
-		const paths = [...own.map(([path]) => path), ...wire, ...manifests];
+		// main.ts loads dashboard assets when its HTTP dispatcher is imported.
+		const assets = ["packages/server/dashboards/", "design/theme/logo.svg"].filter((path) =>
+			files.some((file) => file.startsWith(path)),
+		);
+		const paths = [...own.map(([path]) => path), ...wire, ...assets, ...manifests];
 		git(root, "archive", `--output=${tar}`, sha, "--", ...paths);
 		// Relative, since GNU tar reads a drive-letter path such as `D:\…` as a remote `host:path`.
 		const unpacked = spawnSync("tar", ["-xf", "tree.tar"], { cwd: dir, encoding: "utf8" });

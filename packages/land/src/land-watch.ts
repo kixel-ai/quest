@@ -782,7 +782,24 @@ export async function failingJobs(
 	const cancelled: { run: ObjectValue; job: ObjectValue }[] = [];
 	for (const run of runs) {
 		const path = `/repos/${repository}/actions/runs/${Number(run.id)}/jobs?filter=latest&per_page=100`;
-		for (const job of await listed(github, path, "jobs")) {
+		const listedJobs = await listed(github, path, "jobs");
+		// The queue's final status only repeats a failed gate. Classify the cause once, in the job that ran it.
+		const gateFailed = listedJobs.some(
+			(job) =>
+				(job.name === "Queue build / Linux" || String(job.name).startsWith("Queue build / Windows / ")) &&
+				typeof job.conclusion === "string" &&
+				job.conclusion !== "success" &&
+				job.conclusion !== "skipped",
+		);
+		for (const job of listedJobs) {
+			if (
+				gateFailed &&
+				job.name === "Queue build / Build" &&
+				array(job.steps ?? []).some(
+					(step) => step.name === "Require every selected gate" && step.conclusion === "failure",
+				)
+			)
+				continue;
 			const conclusion = typeof job.conclusion === "string" ? job.conclusion : null;
 			if (
 				(conclusion !== null && FAILED.includes(conclusion)) ||
