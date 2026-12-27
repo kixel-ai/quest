@@ -21,6 +21,8 @@ import { initRepository, tempDir } from "./fixture";
 
 const askable = (rule: string) =>
 	`${rule} If the user asked for this in their own words, prefix the command with \`${USER_ASKED}\`.`;
+const agyDenial = (rule: string) =>
+	askable(rule).replace(USER_ASKED, process.platform === "win32" ? POWERSHELL_USER_ASKED : USER_ASKED);
 const DENIED_REWRITE = askable(RULES.rewrite);
 /** Outside any repository, where the default branch falls back to `main`. */
 const outside = tempDir();
@@ -104,7 +106,7 @@ test.each([
 	const check = (command: string) => brokenIn({ tool: "Bash", input: { command } }, dir);
 	expect(check(command)).toEqual([askable(RULES.base)]);
 	expect(brokenIn({ tool: "run_command", input: { CommandLine: command, Cwd: dir } }, outside)).toEqual([
-		askable(RULES.base),
+		agyDenial(RULES.base),
 	]);
 	expect(check(`${USER_ASKED} ${command}`)).toEqual([]);
 });
@@ -239,7 +241,7 @@ test("a rebase is blocked unless the user asked, or it ends one", () => {
 
 const denies = (rule: string, command: string) => {
 	expect(bash(command)).toEqual([askable(rule)]);
-	expect(broken({ tool: "run_command", input: { CommandLine: command } })).toEqual([askable(rule)]);
+	expect(broken({ tool: "run_command", input: { CommandLine: command } })).toEqual([agyDenial(rule)]);
 	expect(bash(`${USER_ASKED} ${command}`)).toEqual([]);
 };
 
@@ -294,7 +296,7 @@ test("a global install is pointed at Nix only where the checkout's root has a fl
 	expect(check(nested)).toEqual([askable(GLOBAL_INSTALL.flake)]);
 	expect(check(outside, dir)).toEqual([askable(GLOBAL_INSTALL.flake)]);
 	expect(brokenIn({ tool: "run_command", input: { CommandLine: command, Cwd: nested } }, outside)).toEqual([
-		askable(GLOBAL_INSTALL.flake),
+		agyDenial(GLOBAL_INSTALL.flake),
 	]);
 	expect(GLOBAL_INSTALL.other).not.toMatch(/dev shell|nix shell|flake/);
 });
@@ -491,7 +493,9 @@ test("a command substitution's commands are checked, and quoted text runs nothin
 });
 
 test("Antigravity's shell is checked as Claude Code's", () => {
-	expect(broken({ tool: "run_command", input: { CommandLine: "git rebase main" } })).toEqual([DENIED_REWRITE]);
+	expect(broken({ tool: "run_command", input: { CommandLine: "git rebase main" } })).toEqual([
+		agyDenial(RULES.rewrite),
+	]);
 });
 
 /** What `command` breaks in PowerShell, its override hints as a POSIX shell's, so one expectation serves both. */
@@ -503,7 +507,7 @@ const powershell = (command: string, cwd = outside) =>
 test("PowerShell is Claude Code's tool of that name and Codex's shell on native Windows alone", () => {
 	expect(callSyntax("PowerShell", false, "linux")).toBe("powershell");
 	expect(callSyntax("Bash", false, "win32")).toBe("posix");
-	expect(callSyntax("run_command", false, "win32")).toBe("posix");
+	expect(callSyntax("run_command", false, "win32")).toBe("powershell");
 	expect(callSyntax("Bash", true, "win32")).toBe("powershell");
 	expect(callSyntax("Bash", true, "darwin")).toBe("posix");
 });
@@ -578,6 +582,7 @@ test.each<[command: string, pinned: string | null]>([
 	["Git.exe push -u origin HEAD\r\nls", "Git.exe push -u origin @\r\nls"],
 	["git push 2>&1 | Select-Object -Last 5", "git push origin @ 2>&1 | Select-Object -Last 5"],
 	["$env:QUEST_USER_ASKED='1'; git push; ls", "$env:QUEST_USER_ASKED='1'; git push origin @; ls"],
+	[`\${env:QUEST_USER_ASKED} = '1'; git push`, `\${env:QUEST_USER_ASKED} = '1'; git push origin @`],
 	["$env:GIT_DIR='C:\\b'; git push", null],
 	["cd C:\\b; git push", null],
 	["$out = git push", null],
@@ -598,4 +603,28 @@ test("Bash reads a CRLF script's rules, pins its push in place, and follows quot
 	expect(bash("git push origin a:a --no-verify\r\nls")).toEqual([askable(RULES.noVerify)]);
 	expect(bash("cat <<'EOF'\r\ngit rebase main\r\nEOF\r\ngit status\r\n")).toEqual([]);
 	expect(bash("git -C '\\tmp' clone https://example.com/a.git")).toEqual([askable(RULES.tempClone)]);
+});
+
+test.each([
+	"pwsh -Command 'git rebase main'",
+	"pwsh -NoProfile -c git rebase main",
+	"powershell -Command git --config-env key=NAME rebase main",
+	"powershell.exe -c 'if ($true) {git rebase main}'",
+	"cmd /c git rebase main",
+	"cmd //c git rebase main",
+	'cmd.exe /d /s /C "git rebase main"',
+	"pwsh -Command 'cmd /c git rebase main'",
+	"cmd /c pwsh -c git rebase main",
+	"git --config-env key=NAME rebase main",
+])("nested command is checked under either parent shell: %s", (line) => {
+	expect(bash(line)).toEqual([DENIED_REWRITE]);
+	expect(powershell(line)).toEqual([DENIED_REWRITE]);
+});
+
+test("PowerShell braced assignment attests only the next command and file arguments stay data", () => {
+	const asked = "$" + "{env:QUEST_USER_ASKED}";
+	expect(powershell(`${asked} = '1'; git rebase main`)).toEqual([]);
+	expect(powershell(`${asked} = '1'; git status; git rebase main`)).toEqual([DENIED_REWRITE]);
+	expect(powershell("pwsh -File a.ps1 -Command 'git rebase main'")).toEqual([]);
+	expect(bash("git -C/tmp clone project")).toEqual([askable(RULES.tempClone)]);
 });

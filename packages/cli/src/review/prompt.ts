@@ -381,7 +381,7 @@ export function reportPrompt(head: string, earlier: Finding[] = []): string {
 export function repairPrompt(error: string, schema: object, earlier: number): string {
 	const numbers = Array.from({ length: earlier }, (_, i) => i + 1).join(", ");
 	return [
-		`Your last reply does not match the response schema:\n\n<validation-error>\n${error}\n</validation-error>`,
+		`Your last reply does not match the response schema:\n\n<validation-error>\n${escapeTag(error)}\n</validation-error>`,
 		CONFIRM_PRIOR,
 		"Read no files, run no commands, and do not review again. Preserve any refusal or inability to review. Report as JSON " +
 			"matching exactly this schema, with its field names as given:\n\n" +

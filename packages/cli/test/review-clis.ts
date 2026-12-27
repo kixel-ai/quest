@@ -306,7 +306,9 @@ async function codex(call: Invocation): Promise<void> {
 		const command = args.at(-1);
 		if (command === "exit 0") exit(0);
 		if (env.FAKE_SANDBOX === "incomplete") exit(0);
-		if (env.FAKE_SANDBOX === "readable") exit(11);
+		if (env.FAKE_SANDBOX === "readable") exit(20);
+		if (env.FAKE_SANDBOX === "runtime") exit(23);
+		if (env.FAKE_SANDBOX === "temporary") exit(24);
 		if (env.FAKE_SANDBOX === "leaky") exit(12);
 		exit(command?.includes("QUEST_REVIEW_PROBE_SECRET") && /exit (?:\/b )?42/.test(command) ? 42 : 1);
 	}

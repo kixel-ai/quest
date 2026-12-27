@@ -4,8 +4,8 @@
 // rather than recomputing Codex's hashes from `config.toml`.
 
 import { spawn } from "node:child_process";
-import { realpathSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { nativeRealpath } from "../sys/path";
 import { directProgram, pathProgram, programCommand, programEnvironment, signalProcess } from "../sys/program";
 import { version } from "../sys/version";
 import { CODEX_HOOK_COMMAND } from "./hooks/codex";
@@ -121,20 +121,9 @@ function samePath(a: string, b: string): boolean {
 
 /** `path` with links resolved and, on Windows, neither case nor the `\\?\` that Rust's `canonicalize` adds. */
 function canonical(path: string): string {
-	if (process.platform !== "win32") return realpathSync(path);
-	const plain = withoutPrefix(path);
-	let real: string;
-	try {
-		real = realpathSync.native(plain);
-	} catch {
-		// Windows cannot name the final path on some mounted volumes, where Node's own walk of the links still can.
-		real = realpathSync(plain);
-	}
-	return withoutPrefix(real).toLowerCase();
+	const real = nativeRealpath(path);
+	return process.platform === "win32" ? real.toLowerCase() : real;
 }
-
-/** A Windows path without its extended-length prefix. */
-const withoutPrefix = (path: string) => path.replace(/^\\\\\?\\(?:(UNC)\\)?/i, (_, unc) => (unc ? "\\\\" : ""));
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 

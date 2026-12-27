@@ -6,7 +6,14 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { type ShellSyntax, type SimpleCommand, simpleCommands } from "@kixel-ai/quest-core/command";
 import { isReference, lines } from "@kixel-ai/quest-core/init";
-import { gateBoundary, programName, questCommand, shellScript, unwrap } from "@kixel-ai/quest-core/wrappers";
+import {
+	gateBoundary,
+	programName,
+	questCommand,
+	shellScript,
+	shellScriptSyntax,
+	unwrap,
+} from "@kixel-ai/quest-core/wrappers";
 import { GitError, git as runGit } from "../sys/git";
 
 /**
@@ -163,12 +170,12 @@ export function runningTasks(input: StopInput): string[] {
  * runs in turn. Words are matched once the shell's quoting is removed, so a
  * quoted argument, such as a `grep` pattern, runs nothing.
  */
-function questCalls(line: string): string[][] {
+function questCalls(line: string, syntax: ShellSyntax = "posix"): string[][] {
 	const calls: string[][] = [];
-	for (const simple of simpleCommands(line)) {
+	for (const simple of simpleCommands(line, syntax)) {
 		const command = unwrap(simple.argv, { quest: (args) => calls.push(args) });
 		const script = shellScript(command.argv);
-		if (script !== undefined) calls.push(...questCalls(script));
+		if (script !== undefined) calls.push(...questCalls(script, shellScriptSyntax(command.argv)));
 	}
 	return calls;
 }
@@ -231,7 +238,7 @@ export interface ToolCall {
  * PowerShell on native Windows.
  */
 export function callSyntax(tool: string, codex = false, platform: NodeJS.Platform = process.platform): ShellSyntax {
-	return tool === "PowerShell" || (codex && platform === "win32") ? "powershell" : "posix";
+	return tool === "PowerShell" || (platform === "win32" && (codex || tool === "run_command")) ? "powershell" : "posix";
 }
 
 /** A shell tool's command line, the shell it is written for, and the directory it starts in. */
@@ -293,7 +300,7 @@ function collectTargets(line: string, syntax: ShellSyntax, cwd: string, targets:
 		});
 		const script = shellScript(argv);
 		if (script !== undefined) {
-			collectTargets(script, "posix", cwd, targets);
+			collectTargets(script, shellScriptSyntax(argv), cwd, targets);
 			continue;
 		}
 		const [name = "", ...args] = argv;
@@ -397,7 +404,16 @@ function shell(
 		if (script !== undefined) {
 			const nestedDir = cwd === "" ? start : locate(start, cwd);
 			const known = cwd !== "" && existsSync(nestedDir);
-			shell(script, "posix", found, known ? nestedDir : start, repo, env, known ? nestedDir : cwd, globalInstallDirs);
+			shell(
+				script,
+				shellScriptSyntax(argv),
+				found,
+				known ? nestedDir : start,
+				repo,
+				env,
+				known ? nestedDir : cwd,
+				globalInstallDirs,
+			);
 			continue;
 		}
 		const [name, ...args] = argv;
@@ -435,7 +451,7 @@ function assignsValue(argv: string[]): boolean {
 
 /** Whether a PowerShell assignment is `POWERSHELL_USER_ASKED`; Windows ignores a variable's case. */
 function attests([variable, , value]: string[]): boolean {
-	return /^\$env:QUEST_USER_ASKED$/i.test(variable!) && value === "1";
+	return /^(?:\$env:QUEST_USER_ASKED|\$\{env:QUEST_USER_ASKED\})$/i.test(variable!) && value === "1";
 }
 
 /** The directory a `cd` names, or "" for none. PowerShell may name its parameter first, as in `-LiteralPath C:\a`. */
@@ -574,14 +590,24 @@ function ghIgnoresStdin(args: string[], stdin: SimpleCommand["stdin"]): boolean 
 }
 
 /** Options of `git` itself that take the next word. */
-const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]);
+const GIT_VALUE_OPTIONS = new Set([
+	"-C",
+	"-c",
+	"--git-dir",
+	"--work-tree",
+	"--namespace",
+	"--exec-path",
+	"--config-env",
+]);
 
 /** Where `git argv`, run from `cwd`, works once its `-C` options apply, and its arguments from the subcommand on. */
 function gitDirectory(argv: string[], cwd: string): { cwd: string; rest: string[] } {
 	let i = 0;
 	while (i < argv.length && argv[i]!.startsWith("-")) {
-		if (argv[i] === "-C" && argv[i + 1] !== undefined) cwd = within(cwd, argv[i + 1]!);
-		i += GIT_VALUE_OPTIONS.has(argv[i]!) ? 2 : 1;
+		const option = argv[i]!;
+		if (option === "-C" && argv[i + 1] !== undefined) cwd = within(cwd, argv[i + 1]!);
+		else if (option.startsWith("-C") && option.length > 2) cwd = within(cwd, option.slice(2));
+		i += GIT_VALUE_OPTIONS.has(option) ? 2 : 1;
 	}
 	return { cwd, rest: argv.slice(i) };
 }
@@ -692,7 +718,7 @@ interface PinnedPush {
 const LEADING_PUSH: Record<ShellSyntax, RegExp> = {
 	posix: /^\s*(?:QUEST_\w+=[\w./-]*[ \t]+)*(?i:git(?:\.exe)?)[ \t]+push(?![^\s;&|)<>])/,
 	powershell:
-		/^\s*(?:(?i:\$env:QUEST_\w+)[ \t]*=[ \t]*(['"]?)[\w./-]+\1[ \t]*(?:;|\r?\n)\s*)*(?i:git(?:\.exe)?)[ \t]+push(?![^\s;&|)<>])/,
+		/^\s*(?:(?i:\$env:QUEST_\w+|\$\{env:QUEST_\w+\})[ \t]*=[ \t]*(['"]?)[\w./-]+\1[ \t]*(?:;|\r?\n)\s*)*(?i:git(?:\.exe)?)[ \t]+push(?![^\s;&|)<>])/,
 };
 
 /** `git push` options that take no value and change no target. */

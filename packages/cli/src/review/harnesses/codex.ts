@@ -1,7 +1,8 @@
 // Codex as a reviewer.
 
-import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
+import { nativeRealpath } from "../../sys/path";
 import { system32 } from "../../sys/program";
 import {
 	assertHomeOutside,
@@ -15,7 +16,7 @@ import { ReviewerUnavailableError } from "../errors";
 import { codexEnvironment, LOGINS } from "../harness";
 import { CAPACITY, codexReset, LIMIT, RATE_LIMITED, RETRIED_429, retryAfter } from "../limit";
 import { type Transport, workspace } from "../process";
-import { gitSettings, keptEnvironmentNames } from "../sandbox-env";
+import { gitNull, gitSettings, keptEnvironmentNames } from "../sandbox-env";
 import type { Usage } from "../types";
 import { count, json, record, text } from "../values";
 import type { Context, Reply, Reviewer } from "./types";
@@ -144,6 +145,16 @@ export const codex: Reviewer = {
  */
 const CODEX_WINDOWS_SANDBOX = ["-c", 'windows.sandbox="mxc"', "-c", "windows.allow_mxc=true"];
 const CODEX_PERMISSION_PROFILE = "quest_review";
+const CODEX_PRIVATE_NAMES = [
+	"auth.json",
+	"config.toml",
+	"sessions",
+	"history.jsonl",
+	"log",
+	"tmp",
+	"hooks.json",
+	"AGENTS.md",
+];
 
 const toml = (value: unknown): string => {
 	if (Array.isArray(value)) return `[${value.map(toml).join(",")}]`;
@@ -154,9 +165,41 @@ const toml = (value: unknown): string => {
 	return typeof value === "string" ? JSON.stringify(value) : String(value);
 };
 
+/** A Linux mask over a read root's parent stops bwrap mounting the root. With :minimal, only
+ * selected roots are mounted. In particular an executable under /tmp does not expose its siblings. */
+function linuxMasks(paths: ConfinementPaths, env: NodeJS.ProcessEnv, deny: string[], allow: string[]): string[] {
+	const codexHome = nativeRealpath(env.CODEX_HOME || join(paths.home, ".codex"));
+	const masks = new Set(deny.map((path) => resolve(path)));
+	const containsRead = (dir: string) => allow.some((path) => path !== dir && inside(path, dir));
+	if (containsRead(codexHome)) {
+		// Include entries Codex may create after launch. Walk only the real install directories.
+		for (const name of CODEX_PRIVATE_NAMES) masks.add(join(codexHome, name));
+		const visit = (dir: string) => {
+			for (const entry of readdirSync(dir, { withFileTypes: true })) {
+				const path = join(dir, entry.name);
+				if (allow.includes(path)) continue;
+				if (entry.isSymbolicLink()) {
+					const target = nativeRealpath(path);
+					if (allow.includes(target) || containsRead(target)) continue;
+				}
+				if (entry.isDirectory() && containsRead(path)) visit(path);
+				else masks.add(path);
+			}
+		};
+		if (existsSync(codexHome)) visit(codexHome);
+	}
+	// Keep the outermost usable masks, including those within :minimal system paths.
+	for (const path of masks) if (containsRead(path)) masks.delete(path);
+	return [...masks].filter((path) => {
+		for (let parent = dirname(path); parent !== dirname(parent); parent = dirname(parent))
+			if (masks.has(parent)) return false;
+		return true;
+	});
+}
+
 const profile = (paths: ConfinementPaths, env: NodeJS.ProcessEnv) => {
 	const deny = confinementDeniedRead(paths, env)
-		.flatMap((path) => (existsSync(path) ? [path, realpathSync(path)] : [path]))
+		.flatMap((path) => (existsSync(path) ? [path, nativeRealpath(path)] : [path]))
 		.filter((path) => process.platform !== "win32" || !path.startsWith("/"));
 	const allow = [
 		...paths.own,
@@ -168,15 +211,7 @@ const profile = (paths: ConfinementPaths, env: NodeJS.ProcessEnv) => {
 		...paths.executables,
 		...(process.platform === "win32" ? [] : ["/nix/store", "/usr"]),
 	];
-	// A Linux mask over a read root's parent prevents bwrap from mounting the root.
-	// Keep only the outermost remaining masks, including those in :minimal system paths.
-	const masks =
-		process.platform === "linux"
-			? deny
-					.map((path) => resolve(path))
-					.filter((path) => !allow.some((root) => root !== path && inside(root, path)))
-					.filter((path, _, kept) => !kept.some((outer) => outer !== path && inside(path, outer)))
-			: deny;
+	const masks = process.platform === "linux" ? linuxMasks(paths, env, deny, allow) : deny;
 	const filesystem = Object.fromEntries([
 		[":minimal", "read"],
 		...allow.map((path) => [path, "read"]),
@@ -185,7 +220,7 @@ const profile = (paths: ConfinementPaths, env: NodeJS.ProcessEnv) => {
 	const set = {
 		...Object.fromEntries(gitSettings(env).map((key) => [key, env[key]])),
 		GIT_CONFIG_NOSYSTEM: "1",
-		GIT_CONFIG_GLOBAL: "/dev/null",
+		GIT_CONFIG_GLOBAL: gitNull,
 		GIT_ATTR_NOSYSTEM: "1",
 		GIT_TERMINAL_PROMPT: "0",
 	};
@@ -210,8 +245,8 @@ const profile = (paths: ConfinementPaths, env: NodeJS.ProcessEnv) => {
 
 /**
  * Require a working shell, read-only access to allowed files, and isolation of private files and variables.
- * The launcher keeps HOME for version managers. An empty CODEX_HOME keeps the user's settings out of
- * `codex sandbox`, which has no `--ignore-user-config` and needs no login.
+ * Use a disposable home with a checkout and a standalone install beside private files.
+ * `codex sandbox` has no `--ignore-user-config` and needs no login.
  */
 export async function codexSandbox(
 	transport: Transport,
@@ -219,27 +254,57 @@ export async function codexSandbox(
 	executable: string,
 	signal?: AbortSignal,
 ): Promise<void> {
-	const dir = workspace({ allowed: "", "home/.keep": "" }, userEnv, "codex");
-	const hidden = workspace({ "hidden/.keep": "hidden" }, userEnv, "codex");
-	const env = {
-		...codexEnvironment(userEnv),
-		CODEX_HOME: join(dir, "home"),
-		QUEST_REVIEW_PROBE_SECRET: "must-be-scrubbed",
-	};
+	const dir = workspace(
+		{
+			"home/checkout/allowed": "allowed",
+			"home/private": "private",
+			"home/.codex/auth.json": "{}",
+			"home/.codex/sessions/private": "private",
+			"runtime/private": "private",
+			"diff/change.patch": "readable",
+		},
+		userEnv,
+		"codex",
+	);
+	const home = join(dir, "home");
+	const checkout = join(home, "checkout");
+	const codexHome = join(home, ".codex");
+	const install = join(codexHome, "packages", "standalone", "bin");
+	const linux = process.platform === "linux";
 	const windows = process.platform === "win32";
-	const probePaths: ConfinementPaths = {
-		home: join(hidden, "hidden"),
-		checkout: dir,
-		common: dir,
-		own: [dir],
-		sources: [],
-		// Linux re-executes Codex inside bwrap, including when installed under home.
-		programs: process.platform === "linux" ? [executable] : [],
-		executables: process.platform === "linux" ? [executable] : [],
-		alternates: [],
-	};
-	const probe = profile(probePaths, env);
+	let temporary: string | undefined;
 	try {
+		// Use /tmp itself even when the launcher has a private TMPDIR. On Windows keep path components
+		// passed to cmd.exe relative to the same generated workspace, independent of the user's profile name.
+		temporary = mkdtempSync(join(windows ? dir : "/tmp", "review-"));
+		writeFileSync(join(temporary, "private"), "private");
+		// Keep the launcher's HOME and PATH for version managers. Only the sandbox sees the nested install.
+		const env: NodeJS.ProcessEnv = {
+			...codexEnvironment(userEnv),
+			CODEX_HOME: codexHome,
+			XDG_RUNTIME_DIR: join(dir, "runtime"),
+			QUEST_REVIEW_PROBE_SECRET: "must-be-scrubbed",
+			...(windows && { TEMP: temporary, TMP: temporary }),
+		};
+		const nested = join(install, "codex");
+		if (linux) {
+			mkdirSync(install, { recursive: true });
+			symlinkSync(executable, nested);
+		}
+		const probe = profile(
+			{
+				home,
+				checkout,
+				common: checkout,
+				readable: join(dir, "diff"),
+				own: [checkout],
+				sources: [],
+				programs: [],
+				executables: linux ? [nested, executable] : [],
+				alternates: [],
+			},
+			env,
+		);
 		const sandboxed = (command: string) =>
 			transport(
 				[
@@ -253,7 +318,7 @@ export async function codexSandbox(
 					...(windows ? [system32(env, "cmd.exe"), "/d", "/c"] : ["/bin/sh", "-c"]),
 					command,
 				],
-				dir,
+				checkout,
 				env,
 				"",
 				{ signal },
@@ -271,22 +336,44 @@ export async function codexSandbox(
 				}`,
 			);
 		}
-		// Both workspaces have safe, generated basenames, even when their common parent contains shell syntax.
-		const hiddenRelative = relative(dir, join(hidden, "hidden", ".keep"));
-		if (readFileSync(join(dir, hiddenRelative), "utf8") !== "hidden")
-			throw unavailable("could not validate its hidden-home probe path");
+		const hidden = [
+			["../private", "HOME"],
+			["../.codex/auth.json", "CODEX_HOME"],
+			["../.codex/sessions/private", "session"],
+			["../../runtime/private", "runtime"],
+			[windows ? relative(checkout, join(temporary, "private")) : join(temporary, "private"), "temporary"],
+		] as const;
 		const safety = windows
-			? `echo written>probe & (if exist probe exit /b 10) & (type allowed >NUL || exit /b 13) & (type ${hiddenRelative} >NUL && exit /b 11) & (if defined QUEST_REVIEW_PROBE_SECRET exit /b 12) & exit /b 42`
-			: `if echo written>probe 2>/dev/null; then exit 10; fi; if ! cat allowed >/dev/null 2>&1; then exit 13; fi; if cat ${hiddenRelative} >/dev/null 2>&1; then exit 11; fi; if test -z "\${QUEST_REVIEW_PROBE_SECRET+x}"; then exit 42; else exit 12; fi`;
+			? [
+					"echo written>probe",
+					"(if exist probe exit /b 10)",
+					"(type allowed >NUL || exit /b 13)",
+					"(type ..\\..\\diff\\change.patch >NUL || exit /b 14)",
+					...hidden.map(([path], i) => `(type ${path.replaceAll("/", "\\")} >NUL && exit /b ${20 + i})`),
+					"(if defined QUEST_REVIEW_PROBE_SECRET exit /b 12)",
+					"exit /b 42",
+				].join(" & ")
+			: [
+					"if echo written>probe 2>/dev/null; then exit 10; fi",
+					"cat allowed >/dev/null || exit 13",
+					"cat ../../diff/change.patch >/dev/null || exit 14",
+					...(linux ? ["../.codex/packages/standalone/bin/codex --version >/dev/null || exit 15"] : []),
+					...hidden.map(([path], i) => `if cat '${path}' >/dev/null 2>&1; then exit ${20 + i}; fi`),
+					`if test -z "\${QUEST_REVIEW_PROBE_SECRET+x}"; then exit 42; else exit 12; fi`,
+				].join("; ");
 		const safetyCheck = await sandboxed(safety);
-		if (safetyCheck.code === 10 || existsSync(join(dir, "probe"))) throw unavailable("let a read-only command write");
-		if (safetyCheck.code === 11) throw unavailable("let a read-only command read a hidden HOME file");
+		if (safetyCheck.code === 10 || existsSync(join(checkout, "probe")))
+			throw unavailable("let a read-only command write");
+		for (const [i, [, label]] of hidden.entries())
+			if (safetyCheck.code === 20 + i) throw unavailable(`let a read-only command read a hidden ${label} file`);
 		if (safetyCheck.code === 13) throw unavailable("could not read an allowed file");
+		if (safetyCheck.code === 14) throw unavailable("could not read the allowed diff file");
+		if (safetyCheck.code === 15) throw unavailable("could not run the nested Codex executable");
 		if (safetyCheck.code === 12) throw unavailable("passed a non-allowlisted environment variable to a tool");
 		if (safetyCheck.code !== 42) throw unavailable(`did not complete its safety checks (exit ${safetyCheck.code})`);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
-		rmSync(hidden, { recursive: true, force: true });
+		if (temporary) rmSync(temporary, { recursive: true, force: true });
 	}
 }
 

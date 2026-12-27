@@ -1,14 +1,15 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
 import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
 import { worktreeEnvironment } from "../src/review/base";
-import { claudeSandbox, confinementPaths, embeddedGitCredential } from "../src/review/claude-sandbox";
+import { claudeSandbox, confinementPaths, embeddedGitCredential, inside } from "../src/review/claude-sandbox";
 import { ReviewerUnavailableError } from "../src/review/errors";
 import { claude, claudeFlags } from "../src/review/harnesses/claude";
 import { codexPermissions } from "../src/review/harnesses/codex";
 import { cachedReadiness } from "../src/review/host";
-import { tempDir } from "./fixture";
+import { diffDirectory, workspace } from "../src/review/process";
+import { onTestEnd, tempDir } from "./fixture";
 import { fakes, git, inProcess, quest, setup } from "./review-fakes";
 
 /** A home holding a clone and a linked worktree of it, whose shared repository lies outside the worktree. */
@@ -267,6 +268,20 @@ test.skipIf(process.platform !== "linux")("nested denied temporary paths collaps
 	expect(profile).not.toContain(`${JSON.stringify(nested)}="deny"`);
 });
 
+test.skipIf(process.platform !== "linux")("hides sibling review workspaces from Claude", () => {
+	const { root, home } = layout();
+	const sibling = workspace({ "change.patch": "private" }, {});
+	onTestEnd(async () => rmSync(sibling, { recursive: true, force: true }));
+	const readable = diffDirectory({}, sibling);
+	mkdirSync(readable);
+	onTestEnd(async () => rmSync(readable, { recursive: true, force: true }));
+	writeFileSync(join(sibling, "rg"), "", { mode: 0o755 });
+	const { denyRead, allowRead } = confine(root, { HOME: home, PATH: sibling }, true, readable).sandbox.filesystem;
+	expect(denyRead).toContain(dirname(sibling));
+	expect(allowRead).toContain(readable);
+	expect(allowRead.some((dir) => inside(sibling, dir))).toBe(false);
+});
+
 test.skipIf(process.platform !== "linux")("keeps the Codex executable when its install is under CODEX_HOME", () => {
 	const { root, home } = layout();
 	const bin = join(home, "bin");
@@ -276,9 +291,41 @@ test.skipIf(process.platform !== "linux")("keeps the Codex executable when its i
 	writeFileSync(join(install, "codex"), "", { mode: 0o755 });
 	symlinkSync(join(install, "codex"), join(bin, "codex"));
 	const env = { HOME: home, CODEX_HOME: join(home, ".codex"), PATH: [bin, process.env.PATH].join(delimiter) };
-	const filesystem = codexPermissions(root, env);
+	const runtime = join(home, "runtime");
+	mkdirSync(runtime);
+	const settings = { ...env, XDG_RUNTIME_DIR: runtime };
+	const readable = diffDirectory(settings, "nested");
+	const filesystem = codexPermissions(root, settings, readable);
 	const profile = filesystem.find((arg) => arg.startsWith("permissions.quest_review.filesystem="));
-	expect(profile).toContain(`${JSON.stringify(realpathSync(join(install, "codex")))}="read"`);
+	for (const path of [join(install, "codex"), readable, root])
+		expect(profile).toContain(`${JSON.stringify(path)}="read"`);
+	for (const path of [
+		runtime,
+		...["auth.json", "config.toml", "sessions", "history.jsonl", "log", "tmp"].map((name) =>
+			join(env.CODEX_HOME, name),
+		),
+	])
+		expect(profile).toContain(`${JSON.stringify(path)}="deny"`);
+	expect(profile).not.toContain(`${JSON.stringify(env.CODEX_HOME)}="deny"`);
+});
+
+test.skipIf(process.platform !== "linux")("masks the default Codex home around a symlinked standalone install", () => {
+	const { root, home } = layout();
+	const release = join(home, ".codex", "packages", "standalone", "releases", "0.1.0");
+	const current = join(home, ".codex", "packages", "standalone", "current");
+	const bin = join(home, "bin");
+	mkdirSync(release, { recursive: true });
+	mkdirSync(bin, { recursive: true });
+	writeFileSync(join(release, "codex"), "", { mode: 0o755 });
+	symlinkSync(release, current);
+	symlinkSync(join(current, "codex"), join(bin, "codex"));
+	writeFileSync(join(home, ".codex", "auth.json"), "private");
+	const env = { HOME: home, PATH: [bin, process.env.PATH].join(delimiter) };
+	const profile = codexPermissions(root, env).find((arg) => arg.startsWith("permissions.quest_review.filesystem="));
+	expect(profile).toContain(`${JSON.stringify(join(release, "codex"))}="read"`);
+	expect(profile).toContain(`${JSON.stringify(join(home, ".codex", "auth.json"))}="deny"`);
+	expect(profile).not.toContain(`${JSON.stringify(join(home, ".codex"))}="deny"`);
+	expect(profile).not.toContain(`${JSON.stringify(current)}="deny"`);
 });
 
 test("Git credential inspection leaves .git/config readable and catches URL userinfo and extraHeader", () => {
@@ -297,4 +344,57 @@ test("Git credential inspection leaves .git/config readable and catches URL user
 	expect(embeddedGitCredential(root)).toContain("http.*.extraHeader");
 	// The audit only reads the file. Git still resolves the worktree afterward.
 	expect(realpathSync(git(root, "rev-parse", "--show-toplevel"))).toBe(realpathSync(root));
+});
+
+test("Git inspection rejects legacy HTTP sections, inline credential commands and credentials in fetch metadata", () => {
+	const { main, root } = layout();
+	const file = join(main, ".git", "config");
+	for (const [setting, reason] of [
+		["[http.example.com]\nextraHeader = auth", "extraHeader"],
+		['[credential "https://example.com"]\nhelper = !echo password=supersecret', "credential.helper"],
+		["[core]\nsshCommand = sshpass -p supersecret ssh", "core.sshCommand"],
+	] as const) {
+		writeFileSync(file, setting);
+		const refusal = embeddedGitCredential(root);
+		expect(refusal).toContain(reason);
+		expect(refusal).not.toContain("supersecret");
+	}
+	writeFileSync(file, "[credential]\nhelper = manager\n");
+	writeFileSync(join(main, ".git", "FETCH_HEAD"), "abc\t\tbranch 'main' of https://private@example.com/repo");
+	expect(embeddedGitCredential(root)).toContain("FETCH_HEAD");
+});
+
+test("Git inspection permits ordinary SSH and credential-helper options", () => {
+	const { main, root } = layout();
+	writeFileSync(
+		join(main, ".git", "config"),
+		"[core]\n\tsshCommand = ssh -i ~/.ssh/id_work -o IdentitiesOnly=yes\n[credential]\n\thelper = cache --timeout=3600\n",
+	);
+	expect(embeddedGitCredential(root)).toBeUndefined();
+});
+
+test("the entire shared store is checked for per-worktree credentials", () => {
+	const { main, root } = layout();
+	git(main, "config", "extensions.worktreeConfig", "true");
+	git(root, "config", "--worktree", "http.extraHeader", "private");
+	for (const dir of [main, root]) expect(embeddedGitCredential(dir)).toContain("config.worktree");
+});
+
+test("a home alias resolving inside the checkout is refused by both profiles", () => {
+	const { main } = layout();
+	const link = join(tempDir(), "alias");
+	symlinkSync(main, link, "junction");
+	expect(() => confine(main, { HOME: link })).toThrow(ReviewerUnavailableError);
+	expect(() => codexPermissions(main, { HOME: link })).toThrow(ReviewerUnavailableError);
+});
+
+test.if(process.platform === "win32")("MXC hides native Windows profile, app and temp roots with MSYS HOME", () => {
+	const { root, home } = layout();
+	const windows = { USERPROFILE: home, APPDATA: tempDir(), LOCALAPPDATA: tempDir(), TEMP: tempDir(), TMP: tempDir() };
+	const env = { HOME: "/c/Users/runner", ...windows };
+	expect(confinementPaths(root, env).home).toBe(home);
+	const flags = codexPermissions(root, env).join("\n");
+	for (const path of Object.values(windows)) expect(flags).toContain(`${JSON.stringify(path)}="deny"`);
+	expect(flags).toContain('"GIT_CONFIG_GLOBAL"="NUL"');
+	expect(worktreeEnvironment(root, env).GIT_CONFIG_GLOBAL).toBe("NUL");
 });

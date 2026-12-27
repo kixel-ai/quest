@@ -8,7 +8,7 @@ import { languageContext } from "../context";
 import { attended, broken, callSyntax, pinPush, questRoot, reachedRoot, runningTasks, type StopInput } from "../rules";
 import { checkout, stubFindings } from "../setup";
 import { CONTEXT } from "../skills";
-import { CLAUDE_DELEGATE, claudeRoute } from "./claude";
+import { CLAUDE_DELEGATE, claudeRoute, routeCalls } from "./claude";
 import { CODEX_DELEGATE, CODEX_POLL_RULE, codexRoute, reachHead } from "./codex";
 import { delegationDenied, keepStart } from "./shared";
 import type { HookDependencies, HookInput } from "./types";
@@ -125,15 +125,21 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				// Both harnesses send the directory the call runs in as `cwd`, a Codex call's own `workdir` included.
 				const { command } = value.tool_input;
 				const shell = value.tool_name === "Bash" || value.tool_name === "PowerShell";
-				const pinned = shell && typeof command === "string" ? pinPush(command, value.cwd, syntax) : null;
-				if (pinned !== null) {
-					const updatedInput = { ...value.tool_input, command: pinned.command };
-					// Codex takes a rewrite only beside an allow, which skips none of its own approvals.
-					if (deps.codex) return respond({ permissionDecision: "allow", updatedInput });
-					return respond(claudeRoute({ ...value, tool_input: updatedInput }) ?? { updatedInput });
+				if (shell && typeof command === "string") {
+					const pinned = pinPush(command, value.cwd, syntax);
+					const input = pinned ? { ...value.tool_input, command: pinned.command } : value.tool_input;
+					if (deps.codex) {
+						if (pinned && routeCalls(pinned.command, syntax).length)
+							return deny("Give the briefed routing command as one Bash call with literal arguments.");
+						// Codex takes a rewrite only beside an allow, which skips none of its own approvals.
+						return respond(
+							pinned
+								? { permissionDecision: "allow", updatedInput: input }
+								: codexRoute(input, command, value.session_id, deps.env),
+						);
+					}
+					if (pinned) return respond(claudeRoute({ ...value, tool_input: input }) ?? { updatedInput: input });
 				}
-				if (deps.codex && value.tool_name === "Bash" && typeof value.tool_input.command === "string")
-					return respond(codexRoute(value.tool_input, value.tool_input.command, value.session_id, deps.env));
 			}
 			// A call such as `quest --root <checkout> records route` from outside any checkout still names its session.
 			return deps.codex ? respond(undefined) : respond(claudeRoute(value));

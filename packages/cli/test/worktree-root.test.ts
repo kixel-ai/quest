@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { branchCheckout, worktreeLocation } from "../src/pr/worktree-root";
 import { configDirectory } from "../src/sys/user-config";
@@ -13,6 +13,17 @@ function namespace(main: string): string {
 }
 
 describe("worktree root", () => {
+	test("a checkout alias and its native path share the same worktree namespace", () => {
+		const main = initRepository();
+		const alias = join(tempDir(), "alias");
+		symlinkSync(main, alias, "junction");
+		const root = join(main, "worktrees");
+		mkdirSync(root);
+		const location = worktreeLocation(alias, BRANCH, { QUEST_WORKTREES_DIR: join(alias, "worktrees") });
+		expect(location).toEqual(worktreeLocation(main, BRANCH, { QUEST_WORKTREES_DIR: root }));
+		expect(location.insideMain).toBe(true);
+	});
+
 	test("uses the default root and stable branch name", () => {
 		const main = initRepository();
 		const location = worktreeLocation(main, BRANCH, { XDG_CONFIG_HOME: tempDir() });

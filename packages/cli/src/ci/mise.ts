@@ -8,6 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { InputError } from "@kixel-ai/quest-core/forge";
 import { git } from "../sys/git";
 import { lockFile } from "../sys/lock";
+import { nativeRealpath } from "../sys/path";
 import { requireProgram } from "../sys/program";
 import { diffShellEnvironment, foldPath, sanitizeShellBase, unshimmed } from "./task-cache";
 
@@ -23,9 +24,12 @@ function isolated(top: string, env: Record<string, string>): Record<string, stri
 		const upper = name.toUpperCase();
 		return KEPT.includes(upper) || !/^(?:__)?MISE_/.test(upper);
 	});
-	const root = resolve(top);
+	const root = nativeRealpath(top);
 	// Under the real Git directory, since a linked worktree's or submodule's `.git` is a file, which mise fails to look in.
-	const none = join(git(top, ["rev-parse", "--path-format=absolute", "--git-dir"]), "quest-no-mise-config");
+	const none = join(
+		nativeRealpath(git(top, ["rev-parse", "--path-format=absolute", "--git-dir"])),
+		"quest-no-mise-config",
+	);
 	return {
 		...Object.fromEntries(kept),
 		MISE_LOCKED: "1",

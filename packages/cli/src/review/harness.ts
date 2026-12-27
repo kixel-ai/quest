@@ -119,6 +119,10 @@ export function agentDirectory(env = process.env): string {
 	return join(tmpdir(), uid === undefined ? "quest-agent" : `quest-agent-${uid}`);
 }
 
+/** bwrap cannot mount a checkout or patch beneath a masked /tmp or XDG_RUNTIME_DIR. */
+export const linuxReviewDirectory =
+	process.platform === "linux" ? join("/var/tmp", `quest-review-${process.getuid!()}`) : undefined;
+
 /** The longest line of agent output read; a longer one is dropped rather than held. */
 export const LINE_LIMIT = 16 * 1024 * 1024;
 

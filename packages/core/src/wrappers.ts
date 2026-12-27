@@ -13,6 +13,7 @@ export function programName(path: string): string {
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const KEYWORDS = new Set(["!", "{", "}", "if", "then", "elif", "else", "while", "until", "do"]);
 const SHELLS = new Set(["bash", "sh", "zsh", "dash"]);
+const POWERSHELL_SHELLS = new Set(["pwsh", "powershell"]);
 const PREFIXES = new Set(["command", "exec", "nohup", "setsid", "time", "builtin", "env", "nice", "sudo"]);
 const OPTION_VALUES: Record<string, string[]> = {
 	bun: ["-C", "--cwd"],
@@ -24,22 +25,36 @@ const OPTION_VALUES: Record<string, string[]> = {
 	timeout: ["-s", "-k", "--signal", "--kill-after"],
 };
 
-/** A recognized shell's script flag, stopping at a script filename or the option boundary. */
-function shellFlag(argv: string[]): number {
-	if (!SHELLS.has(programName(argv[0] ?? ""))) return -1;
+/** Windows shells consume the rest of the command line, POSIX shells take one script argument. */
+export function shellScript(argv: string[]): string | undefined {
+	const name = programName(argv[0] ?? "");
+	const powershell = POWERSHELL_SHELLS.has(name);
+	if (!powershell && name !== "cmd" && !SHELLS.has(name)) return undefined;
 	for (let i = 1; i < argv.length; i++) {
 		const option = argv[i]!;
+		if (name === "cmd") {
+			if (/^\/{1,2}[ck]$/i.test(option)) return argv.slice(i + 1).join(" ");
+			if (!option.startsWith("/")) break;
+			continue;
+		}
 		if (!option.startsWith("-") || option === "--" || option === "-") break;
-		if (/^-[a-z]*c[a-z]*$/.test(option)) return i;
-		if (/^-[a-z]*[oO]$/.test(option) || option === "--rcfile" || option === "--init-file") i++;
+		if (powershell) {
+			if (/^--?(?:command|c)$/i.test(option)) return argv.slice(i + 1).join(" ");
+			if (/^-(?:file|f)$/i.test(option)) break;
+			if (/^-(?:executionpolicy|ep|windowstyle|inputformat|outputformat|workingdirectory|wd|version)$/i.test(option))
+				i++;
+		} else {
+			if (/^-[a-z]*c[a-z]*$/.test(option)) return argv[i + 1];
+			if (/^-[a-z]*[oO]$/.test(option) || option === "--rcfile" || option === "--init-file") i++;
+		}
 	}
-	return -1;
+	return undefined;
 }
 
-/** The script a shell executes via `-c`, when present. */
-export function shellScript(argv: string[]): string | undefined {
-	const flag = shellFlag(argv);
-	return flag < 0 ? undefined : argv[flag + 1];
+/** Windows paths keep their backslashes in both PowerShell and cmd. */
+export function shellScriptSyntax(argv: string[]): "posix" | "powershell" {
+	const name = programName(argv[0] ?? "");
+	return POWERSHELL_SHELLS.has(name) || name === "cmd" ? "powershell" : "posix";
 }
 
 /** The command after wrappers, with any wrapper options the caller collects; `quest` gets its arguments past the global options, then all of them. */

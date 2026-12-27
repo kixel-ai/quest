@@ -32,6 +32,7 @@ import { parseToml } from "@kixel-ai/quest-core/toml";
 import { parseTaskResult, type TaskResult } from "@kixel-ai/quest-protocol/task-cache";
 import { type DiskCache, diskCache } from "../sys/disk-cache";
 import { GitError, git } from "../sys/git";
+import { nativeRealpath } from "../sys/path";
 import { pathExecutable } from "../sys/program";
 
 // Cargo resolves these paths even when they are bare names, unlike executables, which Cargo finds on PATH.
@@ -696,7 +697,7 @@ export async function cachedDevShell(
 	const { nix, env, patterns } = options;
 	if (!options.useCache || ["NIX_CONFIG", "NIX_USER_CONF_FILES", "NIX_REMOTE"].some((name) => env[name] !== undefined))
 		return devShellAsync(options);
-	const top = canonicalPath(options.top);
+	const top = nativeRealpath(options.top);
 	const inputs = shellInputs(top, patterns);
 	if (!inputs) return devShellAsync(options);
 	const { files, present, paths } = inputs;
@@ -705,8 +706,8 @@ export async function cachedDevShell(
 	const repository = git(top, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	const key = digest({
 		version: 3,
-		repository: canonicalPath(repository),
-		nix: canonicalPath(nix),
+		repository: nativeRealpath(repository),
+		nix: nativeRealpath(nix),
 		// NixOS sets it on every host. Pure flake evaluation ignores it, but keying on it costs nothing.
 		nixPath: env.NIX_PATH ?? null,
 		system: nixSystem(),
@@ -731,7 +732,7 @@ export async function cachedDevShell(
 
 	const drv = await devShellAsync(options);
 	// Nix can reject a path: flake with a symlinked ancestor, such as /tmp on macOS.
-	const dir = canonicalPath(mkdtempSync(join(tmpdir(), "quest-flake-")));
+	const dir = nativeRealpath(mkdtempSync(join(tmpdir(), "quest-flake-")));
 	try {
 		for (const [path, kind] of present) {
 			if (files.has(path) || paths.has(path)) continue;
@@ -920,14 +921,6 @@ function rootedValue(top: string, name: string): string {
 	return name === DEV_SHELL ? top : join(top, "outputs", name);
 }
 
-function canonicalPath(path: string): string {
-	try {
-		return realpathSync(path);
-	} catch {
-		return resolve(path);
-	}
-}
-
 /**
  * Minimal non-secret base environment passed to `nix develop` for shell capture: only {@link SHELL_STABLE_VARIABLES},
  * with any ephemeral `MBX_CARGO_SHIM_DIR` entry stripped from `PATH`.
@@ -1006,7 +999,7 @@ export function diffShellEnvironment(
 		if (isSensitiveOrEphemeralEnv(name)) continue;
 		if (!(name in captured)) unset.push(name);
 	}
-	const tops = new Set([top, canonicalPath(top)]);
+	const tops = new Set([top, nativeRealpath(top)]);
 	const rooted = [DEV_SHELL, ...(set.outputs ?? "out").split(" ")].filter(
 		(name) => set[name] !== undefined && [...tops].some((each) => set[name] === rootedValue(each, name)),
 	);
@@ -1021,7 +1014,7 @@ export function diffShellEnvironment(
  */
 function sharedShellEnvironment(delta: DevShellEnvDelta, top: string): boolean {
 	if ("PATH" in delta.set || delta.unset.includes("PATH")) return false;
-	const tops = [top, canonicalPath(top)];
+	const tops = [top, nativeRealpath(top)];
 	return [...Object.values(delta.set), ...Object.values(delta.prepend)].every(
 		(value) => !tops.some((each) => value.includes(each)),
 	);
@@ -1052,12 +1045,12 @@ export function applyShellEnvironmentDelta(
  * checkout for one every checkout shares.
  */
 export function devShellEnvKey(drvPath: string, top: string | null, sanitizedBase: Record<string, string>): string {
-	const canonicalTop = top === null ? null : canonicalPath(top);
+	const canonicalTop = top === null ? null : nativeRealpath(top);
 	const stableEntries = Object.keys(sanitizedBase)
 		.sort()
 		.map((name) => {
 			const value = sanitizedBase[name]!;
-			return name === "HOME" ? [name, value, canonicalPath(value)] : [name, value];
+			return name === "HOME" ? [name, value, nativeRealpath(value)] : [name, value];
 		});
 	const stableNonSecretHash = digest({
 		platform: process.platform,

@@ -75,7 +75,7 @@ export function boundIssueComments(
 	return { comments: bounded, truncated };
 }
 
-const COMMENT_FIELDS = "url body createdAt author { __typename login }";
+const COMMENT_FIELDS = "url body createdAt author { __typename login } authorAssociation";
 const ISSUE_FIELDS = `__typename number url title body state author { __typename login } authorAssociation comments(first: 100) { pageInfo { hasNextPage } nodes { ${COMMENT_FIELDS} } }`;
 
 function accessFromPermission(value: unknown): IssueAuthorAccess {
@@ -83,17 +83,34 @@ function accessFromPermission(value: unknown): IssueAuthorAccess {
 	return ["admin", "maintain", "write"].includes(permission) ? "write" : "read";
 }
 
-function collaboratorAccess(value: unknown): Map<string, IssueAuthorAccess> {
+const COLLABORATORS =
+	"collaborators(first: 100, after: $after) { pageInfo { hasNextPage endCursor } edges { permission node { __typename login } } }";
+
+/** Only the first page travels with issue bodies. A permission fallback has no collaborator query or cursor. */
+async function collaboratorAccess(github: GitHubReader, repository: Repository, value: unknown) {
 	const found = new Map<string, IssueAuthorAccess>();
+	const seen = new Set<string>();
 	if (value == null) return found;
-	for (const edge of array(object(value).edges ?? [])) {
-		const row = object(edge);
-		const actor = row.node == null ? null : object(row.node);
-		const name = login(actor);
-		if (name === null || isBot(actor)) continue;
-		found.set(name.toLowerCase(), accessFromPermission(row.permission));
+	let page = object(value);
+	for (;;) {
+		for (const edge of array(page.edges)) {
+			const row = object(edge);
+			const actor = row.node == null ? null : object(row.node);
+			const name = login(actor);
+			if (name === null || isBot(actor)) continue;
+			found.set(name.toLowerCase(), accessFromPermission(row.permission));
+		}
+		const info = object(page.pageInfo);
+		if (info.hasNextPage !== true) return found;
+		const after = string(info.endCursor);
+		if (!after || seen.has(after)) throw new Error("GitHub collaborators pagination did not advance");
+		seen.add(after);
+		const data = await github.graphql(
+			`query TriageCollaborators($owner: String!, $repo: String!, $after: String!) { repository(owner: $owner, name: $repo) { ${COLLABORATORS} } }`,
+			{ ...repository, after },
+		);
+		page = object(object(data.repository).collaborators);
 	}
-	return found;
 }
 
 function associationAccess(
@@ -115,20 +132,21 @@ export async function readIssueSnapshots(
 	numbers: readonly number[],
 ): Promise<IssueSnapshot[]> {
 	const found = new Map<number, IssueSnapshot>();
+	let collaborators: Map<string, IssueAuthorAccess> | undefined;
 	for (let start = 0; start < numbers.length; start += CHUNK) {
 		const batch = numbers.slice(start, start + CHUNK);
 		const fields = batch.map((number) => `i${number}: issue(number: ${number}) { ${ISSUE_FIELDS} }`).join(" ");
 		const read = (withCollaborators: boolean) =>
 			github.graphql(
-				`query TriageIssues($owner: String!, $repo: String!) { repository(owner: $owner, name: $repo) { ${withCollaborators ? "collaborators(first: 100) { edges { permission node { __typename login } } }" : ""} ${fields} } }`,
+				`query TriageIssues($owner: String!, $repo: String!${withCollaborators ? ", $after: String" : ""}) { repository(owner: $owner, name: $repo) { ${withCollaborators ? COLLABORATORS : ""} ${fields} } }`,
 				{ owner: repository.owner, repo: repository.repo },
 			);
 		let data: ObjectValue;
 		try {
-			data = await read(true);
+			data = await read(!collaborators);
 		} catch (error) {
-			// A read token may be allowed to read issues but forbidden from listing collaborators. Retry the same issue
-			// batch without that optional field and leave every unlisted author unknown.
+			if (collaborators) throw error;
+			// A read token may read issues without permission to list collaborators.
 			try {
 				data = await read(false);
 			} catch {
@@ -136,7 +154,8 @@ export async function readIssueSnapshots(
 			}
 		}
 		const repo = object(data.repository, `${repository.owner}/${repository.repo}`);
-		const collaborators = collaboratorAccess(repo.collaborators);
+		if (collaborators === undefined) collaborators = await collaboratorAccess(github, repository, repo.collaborators);
+		const access = collaborators;
 		for (const number of batch) {
 			const value = repo[`i${number}`];
 			if (value == null) throw new Error(`GitHub has no issue #${number} in ${repository.owner}/${repository.repo}`);
@@ -154,18 +173,13 @@ export async function readIssueSnapshots(
 					body: comment.body == null ? "" : String(comment.body),
 					createdAt: string(comment.createdAt),
 					author: login(author),
+					authorAccess: associationAccess(author, comment.authorAssociation, access),
 				};
 			});
 			const bounded = boundIssueComments(comments);
 			const author = issue.author == null ? null : object(issue.author);
 			const authorAssociation = issue.authorAssociation == null ? null : String(issue.authorAssociation);
-			const authorAccess = associationAccess(author, authorAssociation, collaborators);
-			for (const comment of bounded.comments) {
-				const commentAuthor = comments.find((candidate) => candidate.url === comment.url)?.author ?? null;
-				const commentAccess =
-					commentAuthor === null ? "unknown" : (collaborators.get(commentAuthor.toLowerCase()) ?? "unknown");
-				comment.authorAccess = commentAccess;
-			}
+			const authorAccess = associationAccess(author, authorAssociation, access);
 			found.set(number, {
 				repository,
 				number,

@@ -1,16 +1,21 @@
 # Reviewer sandbox
 
 Git needs the common `.git/config` to read the checkout. Before starting any reviewer,
-Quest refuses the review if that file contains HTTP(S) URL userinfo (even a username
-alone, which could be a token) or an HTTP `extraHeader`. Remove these entries from the
-common config and use a credential helper. The check does not follow includes or inspect
-submodule configs.
+Quest checks that file and each worktree's `config.worktree` for HTTP(S) URL
+userinfo (even a username alone, which could be a token), HTTP `extraHeader`,
+shell credential helpers and inline secrets in helper or SSH commands. It also
+checks each `FETCH_HEAD` for HTTP(S) URL userinfo. Remove any such entries
+and use a named credential helper. The check skips includes and submodule configs.
 
 Codex uses a native permission profile with read-only access to selected paths,
 `network.enabled = false`, and an explicit shell environment allowlist. It ignores
-execpolicy rules. Before each review, the sandbox must start a command, read an
-allowed file, block a write, hide a private file and strip a test variable. If any
-check fails, Codex is unavailable. Claude Code uses only read tools and
+execpolicy rules. Before each review, the sandbox must read a checkout under
+`HOME` and its separate patch, block a write, strip a test variable and hide
+files in the home, login, runtime and temporary directories. On Linux it must
+also run Codex from inside the login directory. Quest stages detached Linux
+checkouts and patches under a private directory in `/var/tmp` so the sandbox
+can keep `/tmp` and the runtime directory masked. If any check fails, Codex
+is unavailable. Claude Code uses only read tools and
 [Bash in a sandbox](../review.md#claude-codes-sandbox). Its instructions say the base's files and
 `REVIEW.md` are all it needs, and that it runs no builds, tests, or `quest`
 commands. Codex leaves out its skills catalog; it still loads the user's

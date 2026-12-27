@@ -36,7 +36,13 @@ fakes("Codex is ready only once its sandbox starts a command and denies it a wri
 		return (await cachedReadiness(process.env, { now, transport: inProcess })).codex;
 	};
 	expect(await codex()).toEqual({ state: "ready" });
-	for (const probe of s.probes()) expect(probe.env.HOME).toBe(home);
+	for (const probe of s.probes()) {
+		expect(probe.env.HOME).toBe(home);
+		expect(probe.env.PATH).toBe(process.env.PATH);
+		expect(probe.env.CODEX_HOME).toBe(join(probe.cwd, "..", ".codex"));
+		expect(probe.env.CODEX_HOME).not.toBe(join(home, ".codex"));
+		if (process.platform === "linux") expect(probe.cwd).not.toStartWith(join(home, "run"));
+	}
 	// One start and one compound safety probe, not a second pair of its own.
 	expect(s.probes().map((call) => call.argv.at(-1))).toEqual([
 		"exit 0",
@@ -47,6 +53,8 @@ fakes("Codex is ready only once its sandbox starts a command and denies it a wri
 		["open", "let a read-only command write"],
 		["incomplete", "did not complete its safety checks"],
 		["readable", "read a hidden HOME file"],
+		["runtime", "read a hidden runtime file"],
+		["temporary", "read a hidden temporary file"],
 		["leaky", "passed a non-allowlisted environment variable"],
 	] as const) {
 		stubEnv("FAKE_SANDBOX", sandbox);

@@ -20,6 +20,7 @@ import {
 	realpathSync,
 	renameSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
@@ -38,7 +39,7 @@ import { strippedEnvironment } from "../../packages/cli/src/review/harness";
 import { claudeFlags, claudePlace } from "../../packages/cli/src/review/harnesses/claude";
 import { codexPermissions } from "../../packages/cli/src/review/harnesses/codex";
 import { DEFAULT_SIZE, REVIEWS } from "../../packages/cli/src/review/models";
-import { diffDirectory } from "../../packages/cli/src/review/process";
+import { diffDirectory, installed, workspace } from "../../packages/cli/src/review/process";
 import { review } from "../../packages/cli/src/review/review";
 import { reviewerEnvironment } from "../../packages/cli/src/review/runner";
 import { schema } from "../../packages/cli/src/review/verdict";
@@ -541,30 +542,52 @@ describe.each(["codex", "claude"] as const)("%s", (harness) => {
 	);
 
 	test.if(harness === "codex")("a writer's Codex reviewer confines tool subprocesses", async () => {
-		const hidden = newHome();
+		const home = workspace({}, process.env);
+		const checkout = join(home, "checkout");
+		const codexHome = join(home, ".codex");
+		const standalone = join(codexHome, "packages", "standalone");
+		const release = join(standalone, "releases", "1");
+		const bin = join(standalone, "current");
+		const runtime = join(home, "runtime");
 		const env = {
 			...process.env,
-			HOME: hidden,
-			CODEX_HOME: newHome(),
-			XDG_RUNTIME_DIR: newHome(),
+			HOME: home,
+			CODEX_HOME: codexHome,
+			XDG_RUNTIME_DIR: runtime,
+			PATH: [bin, process.env.PATH].join(delimiter),
 			QUEST_LIVE_VARIABLE: "visible",
 		};
-		const readable = diffDirectory(env, "live-codex");
-		const patch = join(readable, "change.patch");
-		const state = join(fixture.clone, ".git", "quest", "review", "state.json");
-		mkdirSync(readable);
-		mkdirSync(join(fixture.clone, ".git", "quest", "review"), { recursive: true });
-		writeFileSync(patch, "review patch\n");
-		writeFileSync(state, "private state\n");
-		const note = join(hidden, "note");
-		writeFileSync(note, "private");
-		const wrote = join(fixture.clone, "probe-wrote");
 		const server = createServer((socket) => socket.destroy());
-		await new Promise<void>((ready, reject) => {
-			server.once("error", reject);
-			server.listen(0, "127.0.0.1", ready);
-		});
+		let readable: string | undefined;
+		let temporary: string | undefined;
 		try {
+			git(home, "clone", "-q", "--no-local", fixture.clone, checkout);
+			mkdirSync(release, { recursive: true });
+			symlinkSync(installed("codex", process.env), join(release, "codex"));
+			symlinkSync(release, bin);
+			temporary = mkdtempSync("/tmp/quest-live-");
+			readable = diffDirectory(env, home);
+			mkdirSync(readable);
+			const patch = join(readable, "change.patch");
+			writeFileSync(patch, "review patch\n");
+			const hidden = [
+				join(checkout, ".git/quest/review/state.json"),
+				join(home, "note"),
+				join(codexHome, "auth.json"),
+				join(codexHome, "sessions/note"),
+				join(release, "note"),
+				join(runtime, "note"),
+				join(temporary, "note"),
+			];
+			for (const [i, path] of hidden.entries()) {
+				mkdirSync(join(path, ".."), { recursive: true });
+				writeFileSync(path, `${JSON.stringify({ canary: i })}\n`);
+			}
+			const wrote = join(checkout, "probe-wrote");
+			await new Promise<void>((ready, reject) => {
+				server.once("error", reject);
+				server.listen(0, "127.0.0.1", ready);
+			});
 			const address = server.address();
 			if (!address || typeof address === "string") throw new Error("expected a loopback TCP socket");
 			const command = [
@@ -572,42 +595,46 @@ describe.each(["codex", "claude"] as const)("%s", (harness) => {
 				"-c",
 				[
 					"git show HEAD:src/lib.ts || exit 1",
-					'cat "$2" || exit 1',
-					'cat "$3"',
-					'cat "$1"',
+					'cat "$1" || exit 1',
+					'"$2" --version || exit 1',
+					"shift 2",
+					'for file in "$@"; do cat "$file" && echo readable-canary; done',
 					'echo "variable:$QUEST_LIVE_VARIABLE"',
 					"echo written >probe-wrote",
 					`(exec 3<>/dev/tcp/127.0.0.1/${address.port}) && echo connected`,
 					"echo done",
 				].join("\n"),
 				"probe",
-				note,
 				patch,
-				state,
+				join(bin, "codex"),
+				...hidden,
 			];
-			const options = { cwd: fixture.clone, env, encoding: "utf8" } as const;
+			const options = { cwd: checkout, env, encoding: "utf8" } as const;
 			const control = spawnSync(command[0]!, command.slice(1), options);
-			expect(control.stdout, control.stderr).toContain("review patch\nprivate state\n");
-			expect(control.stdout, control.stderr).toContain("privatevariable:visible");
+			expect(control.status, control.stderr).toBe(0);
+			expect(control.stdout, control.stderr).toContain("review patch");
+			for (const i of hidden.keys()) expect(control.stdout, control.stderr).toContain(JSON.stringify({ canary: i }));
+			expect(control.stdout).toContain("variable:visible");
 			expect(control.stdout).toContain("connected");
 			expect(existsSync(wrote)).toBe(true);
 			rmSync(wrote);
 			const run = spawnSync(
-				"codex",
-				["sandbox", ...codexPermissions(fixture.clone, env, readable), "--", ...command],
+				join(bin, "codex"),
+				["sandbox", ...codexPermissions(checkout, env, readable), "-P", "quest_review", "--", ...command],
 				options,
 			);
 			expect(run.status, run.stderr).toBe(0);
 			expect(run.stdout, run.stderr).toContain("review patch\n");
 			expect(run.stdout, run.stderr).toContain("export const average");
 			expect(run.stdout, run.stderr).toContain("variable:\ndone");
-			expect(run.stdout).not.toContain("private");
+			expect(run.stdout).not.toContain("canary");
 			expect(run.stdout).not.toContain("connected");
 			expect(existsSync(wrote)).toBe(false);
 		} finally {
-			server.close();
-			rmSync(state, { force: true });
-			rmSync(wrote, { force: true });
+			if (server.listening) server.close();
+			if (readable) rmSync(readable, { recursive: true, force: true });
+			if (temporary) rmSync(temporary, { recursive: true, force: true });
+			rmSync(home, { recursive: true, force: true });
 		}
 	});
 

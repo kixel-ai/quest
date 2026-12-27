@@ -1,3 +1,8 @@
+import { devNull } from "node:os";
+
+/** Git for Windows rejects the device namespace path Node returns for devNull. */
+export const gitNull = process.platform === "win32" ? "NUL" : devNull;
+
 /** Environment variables that a reviewer's tool subprocess may inherit by default. */
 export const KEPT_ENVIRONMENT =
 	/^(?:PATH|HOME|USER|LOGNAME|SHELL|TERM|TZ|LANG|LANGUAGE|LC_[A-Z]+|TMPDIR|LOCALE_ARCHIVE|GIT_CONFIG_NOSYSTEM|GIT_CONFIG_GLOBAL|GIT_ATTR_NOSYSTEM|GIT_TERMINAL_PROMPT)$/;

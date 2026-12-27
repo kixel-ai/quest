@@ -134,24 +134,8 @@ function checkRecommendations(
 		if (!expected.has(recommendation.url))
 			throw new Error(`triage response named an unknown issue ${recommendation.url}`);
 		if (found.has(recommendation.url)) throw new Error(`triage response repeated ${recommendation.url}`);
-		const evidence = recommendation.evidence.filter((item) => {
-			try {
-				verifyTriageEvidence(root, [item]);
-				return true;
-			} catch {
-				return false;
-			}
-		});
-		found.set(
-			recommendation.url,
-			evidence.length === recommendation.evidence.length
-				? recommendation
-				: {
-						...recommendation,
-						evidence,
-						rationale: `${recommendation.rationale} Unverifiable evidence was omitted.`,
-					},
-		);
+		verifyTriageEvidence(root, recommendation.evidence);
+		found.set(recommendation.url, recommendation);
 	}
 	if (found.size !== expected.size)
 		throw new Error(`triage response covered ${found.size} issues, but ${expected.size} were requested`);

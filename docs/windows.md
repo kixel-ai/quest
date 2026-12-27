@@ -87,8 +87,9 @@ Quest does not bundle or start an agent. Install the native tools separately:
   enterprise-policy requirements.
 
 [Quest's hooks](agents.md#configure-your-agent) check PowerShell commands from
-both, as they do Bash's. They do not look inside `cmd /c`, `pwsh -Command`, or
-`Invoke-Expression`. Rerun `quest setup` after upgrading to cover Claude Code's
+both and from Antigravity. They also check commands inside `cmd /c`, Git Bash's
+`cmd //c`, and `pwsh` or `powershell` with `-Command` or `-c`. They do not
+evaluate `Invoke-Expression`. Rerun `quest setup` after upgrading to cover Claude Code's
 `PowerShell` tool.
 
 The skills remain the same workflows. Claims and PR work need Git for Windows

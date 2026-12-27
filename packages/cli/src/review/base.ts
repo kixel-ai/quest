@@ -6,6 +6,7 @@ import { discoveryEnv, git } from "../sys/git";
 import { signalProcess, spawnPiped } from "../sys/program";
 import { ReviewFailure, ReviewInputError } from "./errors";
 import { ABORT_GRACE_MS } from "./process";
+import { gitNull } from "./sandbox-env";
 import type { ReviewOptions } from "./types";
 
 /** `env` for the review directory, where no shell launched should source a hook from the calling shell. */
@@ -114,7 +115,7 @@ export async function fetchBase(
 	}
 }
 
-const NO_HOOKS = { "core.hooksPath": "/dev/null", "core.fsmonitor": "false", "submodule.recurse": "false" };
+const NO_HOOKS = { "core.hooksPath": gitNull, "core.fsmonitor": "false", "submodule.recurse": "false" };
 
 /** Fetch the two refs together. Publish only the head GitHub named, even across a concurrent force-push. */
 export async function fetchPull(
@@ -170,7 +171,7 @@ export function worktreeEnvironment(root: string, env: NodeJS.ProcessEnv) {
 	const clean: NodeJS.ProcessEnv = {
 		...Object.fromEntries(Object.entries(withoutHooks(env)).filter(([key]) => !/^GIT_/i.test(key))),
 		GIT_CONFIG_NOSYSTEM: "1",
-		GIT_CONFIG_GLOBAL: "/dev/null",
+		GIT_CONFIG_GLOBAL: gitNull,
 		GIT_ATTR_NOSYSTEM: "1",
 		GIT_TERMINAL_PROMPT: "0",
 	};
@@ -182,7 +183,7 @@ export function worktreeEnvironment(root: string, env: NodeJS.ProcessEnv) {
 	const settings: Record<string, string> = {
 		...NO_HOOKS,
 		"core.symlinks": "false",
-		"core.attributesFile": "/dev/null",
+		"core.attributesFile": gitNull,
 		"core.sparseCheckout": "false",
 		"core.autocrlf": "false",
 	};

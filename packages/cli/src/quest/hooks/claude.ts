@@ -2,7 +2,7 @@
 
 import { join } from "node:path";
 import { type ShellSyntax, simpleCommands } from "@kixel-ai/quest-core/command";
-import { programName, questCommand, shellScript, unwrap } from "@kixel-ai/quest-core/wrappers";
+import { programName, questCommand, shellScript, shellScriptSyntax, unwrap } from "@kixel-ai/quest-core/wrappers";
 import { callSyntax } from "../rules";
 import { home, SESSION } from "./shared";
 import type { HookEntry, HookInput } from "./types";
@@ -83,12 +83,12 @@ export function claudeRoute(value: Partial<HookInput>) {
 }
 
 /** Where the arguments of each `quest records route` that `line` runs end, null for one in an `sh -c` script. */
-function routeCalls(line: string, syntax: ShellSyntax): (number | null)[] {
+export function routeCalls(line: string, syntax: ShellSyntax): (number | null)[] {
 	const found: (number | null)[] = [];
 	for (const simple of simpleCommands(line, syntax)) {
 		const { argv } = unwrap(simple.argv);
 		const script = shellScript(argv);
-		if (script !== undefined) found.push(...routeCalls(script, "posix").map(() => null));
+		if (script !== undefined) found.push(...routeCalls(script, shellScriptSyntax(argv)).map(() => null));
 		if (programName(argv[0] ?? "") !== "quest") continue;
 		const end = argv.indexOf("--");
 		const options = end === -1 ? argv : argv.slice(0, end);

@@ -4,6 +4,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer } from "node:net";
 import { join } from "node:path";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
+import { codexSandbox } from "../src/review/harnesses/codex";
 import { alive, signalProcess } from "../src/sys/program";
 import { onTestEnd } from "./fixture";
 import { quest, review, script, setup, UNRECORDED, write } from "./review-fakes";
@@ -121,6 +122,29 @@ windows("Claude can review locally but refuses a contributor without a native sa
 	expect(s.calls()).toEqual(before);
 });
 
+windows("cmd can read every probe file before MXC restricts it", async () => {
+	await codexSandbox(
+		async (argv, cwd, env) => {
+			const [cmd, ...args] = argv.slice(argv.indexOf("--") + 1);
+			const command = args.pop();
+			const start = command === "exit 0";
+			if (!start) {
+				// The two allowed reads and five private reads must be valid cmd paths. Quoting these
+				// generated relative paths would make cmd.exe pass a literal quote to `type`.
+				const reads = command!.match(/type [^>]+>NUL/g);
+				expect(reads).toHaveLength(7);
+				expect(command).not.toContain('type "');
+				expect(command).toContain("type allowed >NUL");
+				expect(command).toContain("type ..\\..\\diff\\change.patch >NUL");
+				for (const read of reads!) execFileSync(cmd!, [...args, read], { cwd, env, stdio: "ignore" });
+			}
+			return { code: start ? 0 : 42, stderr: "", signal: null, forwarded: false };
+		},
+		process.env,
+		process.execPath,
+	);
+});
+
 windows("review runs Codex in its MXC sandbox once the sandbox starts and denies a write", async () => {
 	const s = shimmed();
 	const result = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", "codex");
@@ -130,8 +154,7 @@ windows("review runs Codex in its MXC sandbox once the sandbox starts and denies
 	for (const probe of probes) {
 		expect(probe.argv).toContain('windows.sandbox="mxc"');
 		expect(probe.cwd).not.toBe(s.repo);
-		// An empty home, so no user config of Codex's reaches the check.
-		expect(probe.env.CODEX_HOME).toBe(join(probe.cwd, "home"));
+		expect(probe.env.CODEX_HOME).toBe(join(probe.cwd, "..", ".codex"));
 	}
 	const turns = s.calls().filter((call) => call.argv[0] === "exec");
 	expect(turns.length).toBeGreaterThan(0);

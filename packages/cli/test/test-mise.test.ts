@@ -304,11 +304,17 @@ test("mise reads no configuration of the host's, in a main checkout or a linked 
 	const linked = join(tempDir(), "linked");
 	execFileSync("git", ["-C", main, "worktree", "add", "-q", linked], { stdio: "ignore" });
 	expect(statSync(join(linked, ".git")).isFile()).toBe(true);
+	const alias = join(tempDir(), "alias");
+	symlinkSync(linked, alias, "junction");
 	for (const [top, gitDir] of [
 		[main, join(main, ".git")],
 		[linked, join(main, ".git", "worktrees", "linked")],
+		[alias, join(main, ".git", "worktrees", "linked")],
 	] as const) {
 		await miseEnvironment(top, callerWith([mise.bin]));
+		const canonical = top === alias ? linked : top;
+		expect(mise.seen().MISE_TRUSTED_CONFIG_PATHS).toBe(canonical);
+		expect(mise.seen().MISE_CEILING_PATHS).toBe(dirname(canonical));
 		const { MISE_CONFIG_DIR, MISE_SYSTEM_CONFIG_DIR, MISE_GLOBAL_CONFIG_FILE } = mise.seen();
 		expect(MISE_SYSTEM_CONFIG_DIR).toBe(MISE_CONFIG_DIR!);
 		expect(dirname(MISE_GLOBAL_CONFIG_FILE!)).toBe(MISE_CONFIG_DIR!);

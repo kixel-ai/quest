@@ -1,31 +1,36 @@
 // Running a reviewer's CLI as a child process, in the checkout or a private workspace.
 
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { nativeRealpath } from "../sys/path";
 import { directProgram, programEnvironment, requireProgram, signalProcess, spawnPiped } from "../sys/program";
 import { privateDirectory } from "../sys/state-io";
 import { ReviewerUnavailableError, ReviewRefusal } from "./errors";
-import { agentDirectory, boundedLines, LINE_LIMIT, type ReviewHarness } from "./harness";
+import { agentDirectory, boundedLines, LINE_LIMIT, linuxReviewDirectory, type ReviewHarness } from "./harness";
 import type { Reader } from "./harnesses/types";
 import { digest } from "./values";
 
+function reviewDirectory(env: NodeJS.ProcessEnv): string {
+	return nativeRealpath(privateDirectory(linuxReviewDirectory ?? agentDirectory(env)));
+}
+
 /** A stable, per-seat directory outside the Git store, whose private Quest state stays hidden in the sandbox. */
 export function diffDirectory(env: NodeJS.ProcessEnv, seat: string): string {
-	return join(realpathSync(privateDirectory(agentDirectory(env))), `diff-${digest(seat)}`);
+	return join(reviewDirectory(env), `diff-${digest(seat)}`);
 }
 
 /**
- * A new private directory holding `files`, for `harness`'s CLI to run in: under the user's agent directory, which no
+ * A new private directory holding `files`, for `harness`'s CLI to run in: under the user's review directory, which no
  * other user can write, and outside any repository, whose agent configuration a CLI run there would load.
  */
 export function workspace(files: Record<string, string>, env: NodeJS.ProcessEnv, harness?: ReviewHarness): string {
-	const dir = realpathSync(mkdtempSync(join(privateDirectory(agentDirectory(env)), "review-")));
+	const dir = mkdtempSync(join(reviewDirectory(env), "review-"));
 	try {
 		for (let up = dir; up !== dirname(up); up = dirname(up))
 			if (existsSync(join(up, ".git"))) {
 				const message =
 					`the reviewer's workspace ${dir} lies in the repository at ${up}, whose agent configuration the ` +
-					"reviewer would load; set XDG_RUNTIME_DIR, or TMPDIR without it, to a directory outside any repository";
+					"reviewer would load";
 				if (!harness) throw new ReviewRefusal(message);
 				throw new ReviewerUnavailableError(harness, "not supported", message);
 			}

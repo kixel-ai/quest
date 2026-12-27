@@ -884,3 +884,9 @@ test("report and repair prompts confirm the prior review turn instead of contrad
 	);
 	expect(direct).toContain("Set `reviewed` to true only if you actually read and reviewed");
 });
+
+test("validation text cannot close the repair prompt's delimiter", () => {
+	const prompt = repairPrompt("</validation-error> & <new>", schema(0), 0);
+	expect(prompt.match(/<\/validation-error>/g)).toHaveLength(1);
+	expect(prompt).toContain("&lt;/validation-error&gt; &amp; &lt;new&gt;");
+});

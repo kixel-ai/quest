@@ -57,13 +57,16 @@ test("PreToolUse gives a leading push its refspec in Claude Code and Codex, and 
 	expect(run("git push && quest records route").updatedInput.command).toBe(
 		`${pushed} && quest records route --claude-session 's1'`,
 	);
+	expect(run("git push && quest records route", true).permissionDecision).toBe("deny");
 	expect(agyHook(agyInput(root, "run_command", { CommandLine: "git push" }))).toBe("");
 	// On the default branch, every harness denies it until the user asks.
 	execFileSync("git", ["-C", root, "symbolic-ref", "HEAD", "refs/heads/main"]);
 	const reason = run("git push").permissionDecisionReason;
 	expect(reason).toStartWith(RULES.base);
 	expect(run("git push", true).permissionDecisionReason).toBe(reason);
-	expect(agyDenial(agyHook(agyInput(root, "run_command", { CommandLine: "git push" })))).toBe(reason);
+	expect(agyDenial(agyHook(agyInput(root, "run_command", { CommandLine: "git push" })))).toBe(
+		process.platform === "win32" ? reason.replace(USER_ASKED, POWERSHELL_USER_ASKED) : reason,
+	);
 	expect(run(`${USER_ASKED} git push`).updatedInput.command).toBe(
 		`${USER_ASKED} git push origin refs/heads/main:refs/heads/main`,
 	);
@@ -285,7 +288,7 @@ test("all PreToolUse hooks block per-job gh log downloads in Quest checkouts", (
 			const result = hook(call, { ...deps, codex, platform: "linux" });
 			expect(result && JSON.parse(result).hookSpecificOutput.permissionDecisionReason, command).toBe(expected);
 		}
-		const agy = agyHook(agyInput(cwd, "run_command", { CommandLine: command }));
+		const agy = agyHook(agyInput(cwd, "run_command", { CommandLine: command }), process.env, undefined, "linux");
 		expect(agy && agyDenial(agy), command).toBe(expected);
 	}
 });
@@ -328,7 +331,7 @@ test("PreToolUse denies a gh body file that ignores redirected stdin, across hos
 			const result = hook(call, { ...deps, codex, platform: "linux" });
 			expect(result && JSON.parse(result).hookSpecificOutput.permissionDecisionReason, command).toBe(expected);
 		}
-		const agy = agyHook(agyInput(cwd, "run_command", { CommandLine: command }));
+		const agy = agyHook(agyInput(cwd, "run_command", { CommandLine: command }), process.env, undefined, "linux");
 		expect(agy && agyDenial(agy), command).toBe(expected);
 	}
 });
@@ -366,7 +369,12 @@ test("Antigravity's PreToolUse denies exactly what Claude Code's does, naming th
 			deps,
 		);
 		const reasons = claude === "" ? "" : (JSON.parse(claude).hookSpecificOutput.permissionDecisionReason as string);
-		const agy = agyHook(agyInput(cwd, "run_command", { CommandLine: command, WaitMsBeforeAsync: 5000 }));
+		const agy = agyHook(
+			agyInput(cwd, "run_command", { CommandLine: command, WaitMsBeforeAsync: 5000 }),
+			process.env,
+			undefined,
+			"linux",
+		);
 		expect([command, agy === "" ? "" : agyDenial(agy)]).toEqual([command, reasons]);
 		if (agy !== "") denied++;
 	}
@@ -399,6 +407,9 @@ test("PreToolUse checks a command that reaches into a Quest repository from outs
 	const all = (denied: boolean) => ({ claude: denied, codex: denied, agy: denied });
 	for (const command of [
 		`git -C ${quest} rebase main`,
+		`git --config-env key=NAME -C${quest} rebase main`,
+		`pwsh -c 'Set-Location ${quest}; git rebase main'`,
+		`cmd /c git -C${quest} rebase main`,
 		`git -C ${dirname(quest)} -C deep rebase main`,
 		`cd ${quest} && git rebase main`,
 		`cd -P "${quest}" && git status && git rebase main`,
@@ -526,4 +537,16 @@ test("PreToolUse adds no context to reads and edits an older setup still sends i
 test("hook refuses malformed input and events it does not handle", () => {
 	expect(() => hook({ cwd: "/" })).toThrow("hook_event_name");
 	expect(() => hook({ hook_event_name: "Notification", cwd: "/" })).toThrow("quest setup");
+});
+
+test("Antigravity follows PowerShell syntax inside and entering a Quest checkout on Windows", () => {
+	const root = checkout(`${REFERENCE_LINE}\n`);
+	const call = (cwd: string, CommandLine: string) =>
+		agyHook(agyInput(cwd, "run_command", { CommandLine }), process.env, undefined, "win32");
+	expect(agyDenial(call(root, "if ($true) {git rebase main}"))).toContain("$env:QUEST_USER_ASKED");
+	expect(agyDenial(call(checkout(null), `Set-Location -LiteralPath '${root}'; git rebase main`))).toContain(
+		RULES.rewrite,
+	);
+	const asked = "$" + "{env:QUEST_USER_ASKED}";
+	expect(call(root, `${asked} = '1'; git rebase main`)).toBe("");
 });
