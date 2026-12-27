@@ -38,6 +38,10 @@ prints on-demand topic packs (`--list` lists them), and `quest guide`
 prints the quest format and workflow agents read before working on a quest outside a skill;
 `quest guide prompting` prints one section.
 
+A repository's optional root `VISION.md` holds long-term vision and strategic context not worth loading into every
+session. `quest skill` appends it automatically for `plan`, `brainstorm`, and `import`, and `quest context` points
+agents to it when weighing direction.
+
 ## Configure your agent
 
 `quest setup` configures your own Claude Code, Codex, and Antigravity (`agy`)

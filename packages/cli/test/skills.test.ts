@@ -88,6 +88,11 @@ test("a skill that builds on nothing prints only its own instructions and guide 
 	expect(start.instructions).toBe(`${start.body.trim()}\n\n# Quest guide\n\n${guideSections(start.guide)}\n`);
 });
 
+test("only planning skills load the repository's VISION.md", () => {
+	const loading = SKILLS.filter((s) => s.loadsVision).map((s) => s.name);
+	expect(loading).toEqual(["brainstorm", "import", "plan"]);
+});
+
 /** The maintainer settles PR decisions (#2496), so an instruction to ask the advisor would name a missing command. */
 test("no shipped text names the retired advisor", () => {
 	const shipped = [

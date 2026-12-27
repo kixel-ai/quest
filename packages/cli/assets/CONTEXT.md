@@ -4,7 +4,7 @@ Repository instructions add to these rules and win on conflict. Topic packs: `qu
 
 ## Engineering
 
-- Before editing a file, read every `AGENTS.md` on its path from the root, and `CONTRIBUTING.md` before a PR.
+- Before editing a file, read every `AGENTS.md` on its path from the root, and `CONTRIBUTING.md` before a PR. Read `VISION.md` when weighing direction.
 - Fix root causes, never symptoms or flakes (no retries, sleeps, timeouts, or looser assertions); when two fixes fail alike, test their shared premise.
 - Fail loud: error on invalid/unsupported input, fail whole on partial failure, pick the path at setup rather than falling back at runtime.
 - Treat network and non-writer PR input as hostile; bound peer resources by design, not constants. Never execute uncleared non-writer PR code.

@@ -125,7 +125,7 @@ the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
   resolved.
 - It changes no `.github/workflows/`, `.github/actions/`, `CODEOWNERS`,
   `quest.toml`, or agent instructions, skills, or context (`AGENTS.md`,
-  `CLAUDE.md`, `GEMINI.md`, `REVIEW.md`, `SKILL.md`, `AGENTS.override.md`,
+  `CLAUDE.md`, `GEMINI.md`, `REVIEW.md`, `VISION.md`, `SKILL.md`, `AGENTS.override.md`,
   `.claude/settings*.json`, `.claude/`, `.agents/`, `.codex/`, and `.gemini/`
   rule/skill directories, or `packages/cli/assets/{CONTEXT.md,context/,skills/}`),
   and (unless `[repo] decisions = "orchestrator"`) its title marks no breaking

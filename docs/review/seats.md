@@ -11,7 +11,7 @@ reviewers, and refuses
 an older one, except when accepting the same head. `XS` and `S` seat one reviewer, and
 `M` and up two of different families. A PR that changes only `quest/` or `*.md` files seats one
 at every size, at its level's effort, unless it touches agent or review instructions such as
-`AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, `CONTRIBUTING.md`, rules, or skills. A contributor's PR, and one that touches
+`AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, `VISION.md`, `CONTRIBUTING.md`, rules, or skills. A contributor's PR, and one that touches
 `.github/workflows/`, `.github/actions/`, or a `CODEOWNERS` file GitHub reads, is
 guarded: it seats two at every size. Claude Code and Codex are the only reviewers.
 On a single seat, Astra fills in for an Opus that cannot run (missing, logged out, or at

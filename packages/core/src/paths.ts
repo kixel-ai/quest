@@ -115,6 +115,7 @@ export const INSTRUCTIONS: readonly string[] = [
 	"**/CLAUDE.md",
 	"**/GEMINI.md",
 	"**/REVIEW.md",
+	"**/VISION.md",
 	"**/SKILL.md",
 	"**/AGENTS.override.md",
 	"**/.claude/settings.json",

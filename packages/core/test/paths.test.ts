@@ -93,6 +93,8 @@ test("agent instructions, skills, and context match across harnesses and shipped
 		"nested/CLAUDE.md",
 		"docs/GEMINI.md",
 		"REVIEW.md",
+		"VISION.md",
+		"docs/VISION.md",
 		"skills/clean/SKILL.md",
 		"sub/AGENTS.override.md",
 		".claude/settings.json",
