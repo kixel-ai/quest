@@ -69,7 +69,7 @@ export interface Repositories {
 export interface MessagesDependencies {
 	env: NodeJS.ProcessEnv;
 	home: string;
-	/** Told, on stderr, of each Claude Code session whose malformed lines were skipped, and of the repositories left out. */
+	/** Reports missing T3 state, skipped Claude Code lines, and repositories left out. */
 	warn?: (line: string) => void;
 }
 
@@ -622,7 +622,7 @@ export function readT3Messages(path: string, since: number, repositories: Reposi
 		return rows.flatMap((row) => {
 			if (row.id.startsWith("async-answer:")) return [];
 			const payload = JSON.parse(row.payload) as Record<string, unknown>;
-			if (payload.createdBy === "agent") return [];
+			if (payload.createdBy === "agent" || payload.createdBy === "system") return [];
 			if (payload.createdBy !== "user")
 				throw new Error(`T3 Code message ${row.id} names an unknown sender: ${String(payload.createdBy)}`);
 			if (payload.creationSource === "server" || payload.scheduledTaskId !== undefined) return [];
@@ -651,12 +651,19 @@ export function readT3Messages(path: string, since: number, repositories: Reposi
 	}
 }
 
+/** Claude resumes can replay a dialog in another session, including one outside T3. */
+function answerKey(a: Answer): string {
+	if (a.harness !== "claude") return JSON.stringify([a.harness, a.session, a.dialogId, a.questionIndex]);
+	return JSON.stringify(
+		a.dialogId === null ? [a.harness, a.time, a.questionIndex, a.question] : [a.harness, a.dialogId, a.questionIndex],
+	);
+}
+
 /** Keep native answers and add only questions missing from their logs. */
 export function missingAnswers(native: Entry[], projected: Answer[]): Answer[] {
-	const key = (a: Answer) => JSON.stringify([a.harness, a.session, a.dialogId, a.questionIndex]);
-	const seen = new Set(native.flatMap((e) => (e.kind === "answer" ? [key(e)] : [])));
+	const seen = new Set(native.flatMap((e) => (e.kind === "answer" ? [answerKey(e)] : [])));
 	return projected.filter((a) => {
-		const id = key(a);
+		const id = answerKey(a);
 		if (seen.has(id)) return false;
 		seen.add(id);
 		return true;
@@ -806,16 +813,30 @@ export function messages(query: MessagesQuery, deps: MessagesDependencies): Entr
 	const from = new Date(`${query.since}T00:00:00`).getTime();
 	const t3 = deps.env.T3CODE_HOME || join(deps.home, ".t3");
 	const state = join(t3, "userdata", "statev2.sqlite");
-	if (existsSync(t3) && !existsSync(state))
-		throw new Error(`T3 Code is installed at ${t3} but keeps no state at ${state}, where quest reads its messages`);
-	const scope = repositories(existsSync(t3) ? readT3Projects(state) : undefined);
+	const hasState = existsSync(state);
+	if (!hasState && existsSync(t3)) deps.warn?.(`Skipping T3 Code messages and answers: no state at ${state}`);
+	const scope = repositories(hasState ? readT3Projects(state) : undefined);
 	const wanted = query.repository === null ? null : folded(query.repository);
 	const keep = (entry: Entry) => wanted === null || folded(entry.repository) === wanted;
 	const found: Entry[] = [];
+	const answers = new Map<string, number>();
 	for (const [session, path] of claudeLogs(deps)) {
 		if (statSync(path).mtimeMs < from) continue;
 		let skipped = 0;
-		found.push(...readClaudeMessages(path, session, from, scope, () => skipped++));
+		for (const entry of readClaudeMessages(path, session, from, scope, () => skipped++)) {
+			if (entry.kind === "message") {
+				found.push(entry);
+				continue;
+			}
+			const key = answerKey(entry);
+			const index = answers.get(key);
+			if (index === undefined) {
+				answers.set(key, found.length);
+				found.push(entry);
+			} else if (isAbsolute(found[index]!.repository) && !isAbsolute(entry.repository)) {
+				found[index] = entry;
+			}
+		}
 		// The note names a log, never its messages, so a scoped read gives it as an unscoped one does.
 		if (skipped)
 			deps.warn?.(`skipped ${skipped} malformed line${skipped === 1 ? "" : "s"} in session ${session} (${path})`);
@@ -832,7 +853,7 @@ export function messages(query: MessagesQuery, deps: MessagesDependencies): Entr
 		threads.add(thread);
 		found.push(...readCodexMessages(path, from, scope));
 	}
-	if (existsSync(t3)) {
+	if (hasState) {
 		found.push(...missingAnswers(found, readT3Answers(state, from, scope)));
 		found.push(...readT3Messages(state, from, scope));
 	}
