@@ -42,7 +42,7 @@ test("models --route prints each entry's routing command, dropping and naming th
 		expect((await tree.run("models", "M", ...args)).code).toBe(2);
 });
 
-test("models --pr ranks what an iterate runs, a running arm first, every entry keeping the PR's arm", async () => {
+test("models --pr ranks the size's writers for an iterate, keeping a running cohort's arm for attribution", async () => {
 	const url = "https://github.com/o/r/pull/7";
 	stubEnv("GH_TOKEN", "token");
 	spyOn(claims, "currentRepository").mockImplementation(async (_client, repository) => ({ repository, id: 9 }));
@@ -61,15 +61,16 @@ test("models --pr ranks what an iterate runs, a running arm first, every entry k
 	spyOn(models, "armEntry").mockReturnValue(entry);
 	read.mockImplementation(async () => [{ writers: { ...none, arm: "B", cohort: "m-try" }, progress: null as never }]);
 	const [first, second] = (await run2("models", "S", "--pr", url)).stdout.split("\n");
-	expect(first).toBe([entry.harness, entry.model, entry.effort, "B", "m-try"].join("\t"));
-	expect(second).toEndWith("\tB\tm-try");
+	const [top, backup] = WRITERS.S;
+	expect(first).toBe([top!.harness, top!.model, top!.effort, "B", "m-try"].join("\t"));
+	expect(second).toBe([backup!.harness, backup!.model, backup!.effort, "B", "m-try"].join("\t"));
 	const routed = JSON.parse((await run2("models", "S", "--pr", url, "--route", "--json")).stdout);
-	expect(routed[0]).toMatchObject({ ...entry, arm: "B", cohort: "m-try" });
+	expect(routed[0]).toMatchObject({ ...top, arm: "B", cohort: "m-try" });
 	expect(routed[0].routeCommand).toEndWith("--role iterating --arm B --cohort m-try");
-	expect(routed[1]).toMatchObject({ arm: "B", cohort: "m-try" });
+	expect(routed[1]).toMatchObject({ ...backup, arm: "B", cohort: "m-try" });
 	expect(routed[1].routeCommand).toEndWith("--role iterating --arm B --cohort m-try");
-	// The PR stays in the arm it drew when that arm's entry is passed over.
-	const passed = `${entry.harness}/${entry.model}/${entry.effort}=limited`;
+	// The PR stays in the arm it drew when the leading iterate entry is passed over.
+	const passed = `${top!.harness}/${top!.model}/${top!.effort}=limited`;
 	const [next] = (await run2("models", "S", "--pr", url, "--route", "--passed", passed)).stdout.split("\n");
 	expect(next).toEndWith(`--role iterating --arm B --cohort m-try --passed ${passed}`);
 	// An advice PR iterate uses the advice ladder with no arm, never Codex/Astra.

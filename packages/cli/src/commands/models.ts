@@ -45,8 +45,8 @@ export function registerModels(cli: Cli): void {
 				"Codex/Astra). Review entries fill the " +
 				"seats of a PR in order; `quest review --help` says how many it has. --arm with --cohort prints a writer A/B arm's entry at the " +
 				"size its cohort enrolls, and refuses an ended cohort.\n\n" +
-				"--pr prints what an iterate of that PR runs: the size's code entries, after the entry of the writer A/B " +
-				"arm Kixel Quest records for the PR while its cohort runs (or the advice list with --role advice, never armed). Every line then ends in the arm and cohort, which the PR keeps whichever runs. It needs a " +
+				"--pr prints what an iterate of that PR runs: the size's code entries (or the advice list with --role advice, never armed), " +
+				"ending every line in the writer A/B arm and cohort Kixel Quest records for the PR while its cohort runs for attribution. It needs a " +
 				"GitHub token for --role code, and warns and leaves the arm out when the PR's record cannot be read.\n\n" +
 				"Prints harness, model, and effort per line, tab-separated; `quest schema models` " +
 				"prints the fields of --json. --route prints each entry's `quest records route` command instead, for the " +
@@ -76,7 +76,7 @@ export function registerModels(cli: Cli): void {
 			const { armEntry, ladders, sameEntry, WRITER_MODELS } = await import("../review/models");
 			const { pullStates } = await import("../telemetry/pr-state");
 
-			/** The entries an iterate of `size` on the PR `value` names runs, its running writer A/B arm's first. */
+			/** The entries an iterate of `size` on the PR `value` names runs, with its running writer A/B arm for attribution. */
 			const iterating = async (value: string, size: Size) => {
 				const [pull] = (await pulls([value])) as [PullRequest];
 				const { id } = await currentRepository(await claimDependencies().reader(pull), pull);

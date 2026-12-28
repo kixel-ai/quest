@@ -46,7 +46,7 @@ const ASTRA_DOWN_START = "2026-12-28";
 
 export { EXCLUDED } from "@kixel-ai/quest-protocol/constants";
 
-/** Each writer pilot enrolls one size, retaining that assignment on smaller iterates. */
+/** Each writer pilot enrolls one size at start; iterates run their size's writer ladder while keeping the cohort for attribution. */
 export const WRITER_EXPERIMENTS: readonly Experiment<"A" | "B">[] = [
 	writer("s-astra-high-opus-base", "astra-high-opus-base", "S", "Astra high", "Opus 5.6 medium", ASTRA_DOWN_START),
 	writer("m-astra-high-opus-base", "astra-high-opus-base", "M", "Astra high", "Opus 5.6 medium", ASTRA_DOWN_START),

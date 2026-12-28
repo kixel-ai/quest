@@ -26,11 +26,11 @@ the same worktree.
 
 The `s-astra-high-opus-base` through `xl-astra-high-opus-base` writer split starts three quarters of
 `S`–`XL` code quests on Astra `high` (`A`) and one quarter on Claude
-Opus 5.6 (`B`: `S`/`M` `medium`, `L`/`XL` `high`), ahead of the size's list above, keeping the drawn arm across
-iterates. PRs in ended cohorts,
+Opus 5.6 (`B`: `S`/`M` `medium`, `L`/`XL` `high`), ahead of the size's list above; iterates run the
+size's own writer ladder (Opus 5.6 first) while keeping the drawn arm for attribution. PRs in ended cohorts,
 such as `s-astra-opus-base` through `xl-astra-opus-base`, `s-astra-opus` through `xl-astra-opus`, `s-opus-effort-down` through `xl-opus-effort-down`, and `m-opus-astra`,
-retain their recorded arms for attribution; iterates on those PRs use the
-current size's ladder.
+retain their recorded arms for attribution; iterates on those PRs run the
+current size's ladder without an arm.
 
 ### Configure a host's models
 
@@ -113,11 +113,9 @@ codex	gpt-6.3-astra	medium
 agy	gemini-4-neon	medium
 ```
 
-An iterate on a PR whose first armed writing session ran a writer A/B cohort
-that still runs tries that arm's entry first, even after the PR is resized, unless the host is out of the writer A/B:
-`quest next` lists it first, and so does `quest models <size> --pr <pr>`, for an
-iterate sized by hand, ending every line in the arm and cohort, which the PR keeps
-whichever entry runs:
+An iterate runs its size's code entries (`WRITERS`, Opus 5.6 first by default), even on a PR whose
+first armed writing session ran an active writer A/B cohort. While that cohort still runs and this host draws writer A/Bs,
+`quest next` and `quest models <size> --pr <pr>` (for an iterate sized by hand) still carry the PR's arm and cohort on every entry for attribution:
 
 ```sh
 quest models S --pr 128
@@ -128,9 +126,8 @@ entry's routing command with `--role iterating`. It reads the PR's
 sessions as Kixel Quest records them, through the visibility server's
 `/ingest/pr-state` with this host's ingest token, by the repository's GitHub ID, which it looks
 up on GitHub first (with `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`), so
-sessions recorded under a former name count. The arm's entry is the one at the
-cohort's enrollment size whatever `<size>` is, as after a resize. Without a running
-arm, or a record it can read, which it warns of, it prints the size's list.
+sessions recorded under a former name count. Without a running
+arm, or a record it can read, which it warns of, it prints the size's list without an arm.
 
 `quest models <size> --arm <arm> --cohort <cohort>` prints just an arm's entry
 in `quest models`' format, refusing an ended cohort. `quest review` still reviews the whole

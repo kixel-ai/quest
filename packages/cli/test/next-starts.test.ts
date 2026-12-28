@@ -168,10 +168,10 @@ test("an iterate is sized by the work left on its PR, never above L", () => {
 	);
 });
 
-test("an iterate lists its size's models, a running arm's entry first with its cohort", () => {
+test("an iterate lists its size's models while keeping a running cohort's arm for attribution", () => {
 	const conflict = { mergeable: "conflicting" as const };
 	const plain = iterate({ ...conflict, recorded: recorded([], "B") });
-	// An ended cohort's arm runs the size's own list.
+	// An ended cohort's arm runs the size's own list without an arm.
 	expect(plain).toMatchObject({ size: "XS", arm: null, cohort: null });
 	expect(plain.models).toEqual(
 		models.WRITERS.XS.map((each) => ({ ...each, routeCommand: routeLine("XS", each, { role: "iterating" }) })),
@@ -180,12 +180,8 @@ test("an iterate lists its size's models, a running arm's entry first with its c
 	spyOn(models, "armEntry").mockReturnValue(entry);
 	const armed = iterate({ ...conflict, recorded: recorded([], "B") });
 	expect(armed).toMatchObject({ size: "XS", arm: "B", cohort: "m-try" });
-	const [first, ...rest] = armed.models.map(({ routeCommand }) => routeCommand);
-	expect(first).toBe(routeLine("XS", entry, { role: "iterating", arm: "B", cohort: "m-try" }));
-	expect(rest).toEqual(
-		models.WRITERS.XS.filter((each) => !models.sameEntry(each, entry)).map((each) =>
-			routeLine("XS", each, { role: "iterating", arm: "B", cohort: "m-try" }),
-		),
+	expect(armed.models.map(({ routeCommand }) => routeCommand)).toEqual(
+		models.WRITERS.XS.map((each) => routeLine("XS", each, { role: "iterating", arm: "B", cohort: "m-try" })),
 	);
 	expect(iterate(conflict)).toMatchObject({ arm: null, cohort: null });
 	// An iterate on an advice quest stays on the advice ladder with no arm, never Codex/Astra.

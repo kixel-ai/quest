@@ -63,7 +63,7 @@ test("a config replaces each size it names, and its writers stop the writer A/Bs
 	for (const size of SIZES)
 		for (let i = 0; i < 8; i++)
 			expect(quest(size, i)).toEqual({ role: "code", arm: null, cohort: null, models: ladders().writers[size] });
-	// Nor does an iterate on a PR another host drew into an arm lead with that arm's model.
+	// Nor does an iterate on a PR another host drew into an arm carry that arm when this host opts out.
 	expect(iterateWriters("M", { arm: "B", cohort: "m-astra-high-opus-base" })).toEqual({
 		arm: null,
 		cohort: null,

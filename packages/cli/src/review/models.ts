@@ -148,7 +148,7 @@ export const fill = <T extends Model>(ladder: Ladder<T>, runs: (entry: T) => boo
 export type Arm = "A" | "B";
 export const ARM_NAMES: readonly Arm[] = ["A", "B"];
 
-/** The CLI entries for each enrolled arm, independent of the current iterate size. */
+/** The CLI entries for each enrolled writer A/B arm at start. */
 export const WRITER_MODELS: Readonly<Record<string, Record<Arm, Model>>> = {
 	"s-astra-high-opus-base": { A: astra("high"), B: opus("medium") },
 	"m-astra-high-opus-base": { A: astra("high"), B: opus("medium") },
@@ -157,8 +157,8 @@ export const WRITER_MODELS: Readonly<Record<string, Record<Arm, Model>>> = {
 };
 
 /**
- * Writer A/B `arm`'s entry in `cohort`, at the cohort's enrollment size whatever size an iterate runs at, or why it
- * has none: an iterate on a PR an earlier arm wrote runs its size's first entry that can run.
+ * Writer A/B `arm`'s entry in `cohort`, at the cohort's enrollment size, or why it has none: an ended cohort carries
+ * no arm.
  */
 export function armEntry(arm: Arm, cohort: string): Model | string {
 	const found = WRITER_EXPERIMENTS.find((each) => each.id === cohort);
