@@ -29,6 +29,11 @@ name: Queue
 # in commits that are no picks. Take the diff base from `git merge-base <base> HEAD` (or `compare/<base>...$SHA`), not
 # `HEAD^2`. The base's required checks besides `quest land`, reported on the
 # candidate's tip, decide whether its picks land.
+#
+# No concurrency group: every candidate shares one ref, where a rerun of an old
+# candidate's run would cancel the current one's build, so Kixel Quest cancels
+# the runs of a candidate it gave up on by their commit instead.
+# arbitre ignore=concurrency-limits
 on:
   push:
     branches: [quest-queue/main/candidate]
@@ -36,10 +41,6 @@ on:
 permissions:
   contents: read
   pull-requests: read
-
-# No concurrency group: every candidate shares one ref, where a rerun of an old
-# candidate's run would cancel the current one's build, so Kixel Quest cancels
-# the runs of a candidate it gave up on by their commit instead.
 
 jobs:
   # The build, whose `Queue build / Build` context `main`'s ruleset requires,

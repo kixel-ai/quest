@@ -72,16 +72,13 @@ bun run --silent quest check
 bun run --silent quest --root examples/export check
 """
 
-[tests.actionlint]
+[tests.arbitre]
 tags = ["check"]
 dev_shell = "lint"
 tier = "gate"
 phase = "fast"
 paths = [".github/"]
-run = """
-actionlint
-zizmor --offline .github
-"""
+run = "arbitre --no-hints"
 
 [tests.shellcheck]
 tags = ["check"]
@@ -190,7 +187,7 @@ run = 'nix build --no-link --print-build-logs ".#checks.$(nix config show system
 tags = ["test"]
 dev_shell = "js"
 tier = "gate"
-paths = ["test/fixtures/mk-flake/", "nix/checks/mk-flake.nix", "nix/mk-flake.nix", "nix/mbx-shell-hook.sh", "flake.nix", "flake.lock", "quest.toml"]
+paths = ["test/fixtures/mk-flake/", "nix/checks/mk-flake.nix", "nix/arbitre.nix", "nix/mk-flake.nix", "nix/mbx-shell-hook.sh", "flake.nix", "flake.lock", "quest.toml"]
 run = """
 nix build --no-link --print-build-logs ".#checks.$(nix config show system).mk-flake"
 nix flake check --no-build

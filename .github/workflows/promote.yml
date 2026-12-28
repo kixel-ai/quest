@@ -39,6 +39,8 @@ jobs:
     name: __promote__ / prepare
     if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.ref_protected
     runs-on: ubuntu-latest
+    # A caller's `cut` may build a release here.
+    timeout-minutes: 60
     outputs:
       action: ${{ steps.plan.outputs.action }}
       plan: ${{ steps.plan.outputs.plan }}
@@ -77,6 +79,7 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.action != 'nothing'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment: promotion
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -110,6 +113,7 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.action == 'nothing' && inputs.pending == '[]'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       actions: write
     steps:

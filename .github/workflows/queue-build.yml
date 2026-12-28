@@ -93,6 +93,7 @@ jobs:
     needs: [linux, windows]
     if: always() && needs.linux.result != 'skipped'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:

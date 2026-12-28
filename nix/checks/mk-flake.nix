@@ -97,6 +97,7 @@ let
           };
         };
     }).devShells.${system}.extra;
+  arbitre = pkgs.callPackage ../arbitre.nix { };
   bunCheck = f: f.checks.${system}.bun-version;
   bunMismatch = fixtureOf bunMismatchSrc { };
   # A repo's own `just` replaces the preset rather than joining it.
@@ -138,6 +139,14 @@ assert builtins.elem (pkgs.lib.getName pkgs.shellcheck) (
 );
 assert builtins.elem "uv" (map pkgs.lib.getName pyFixture.devShells.${system}.py.nativeBuildInputs);
 assert !(rustDisabled.devShells.${system} ? rust);
+# A repository with `.github/` lints its workflows; one without holds no workflow linter.
+assert pkgs.lib.all
+  (name: builtins.elem arbitre fixture.devShells.${system}.${name}.nativeBuildInputs)
+  [
+    "default"
+    "lint"
+  ];
+assert !(builtins.elem arbitre languages.lint.nativeBuildInputs);
 # Auto-detection wires language tools and respects explicit overrides.
 assert builtins.elem "rust-minimal" rustNames;
 assert builtins.elem "rust-default" rustDefaultNames;
@@ -157,6 +166,7 @@ pkgs.runCommand "mk-flake" { nativeBuildInputs = shell.nativeBuildInputs; } ''
   # A matching Bun pin passes, as does none; a stale one fails its check.
   : ${bunCheck fixture} ${bunCheck tsBiomeFixture}
   grep -q "package.json pins bun@0.0.0" ${pkgs.testers.testBuildFailure (bunCheck bunMismatch)}/testBuildFailure.log
+  arbitre --version
   treefmt --version
   [ "$(${pkgs.lib.getExe fixture.formatter.${system}} --version)" = "$(treefmt --version)" ]
   # Treefmt's Biome wrapper must configure Biome without --config-path and preserve defaults when a repo customizes one field.

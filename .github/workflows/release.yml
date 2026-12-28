@@ -329,6 +329,7 @@ jobs:
           merge-multiple: true
           path: release
       - name: Publish the GitHub release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

@@ -4,7 +4,7 @@
 
 Re-run the empirical 2026-12-27 spike on `jdx/mise` and `jdx/jdix` one month after filing upstream blockers, and deliver a clear adopt-vs-drop decision for the remaining four tracks (`mise x --flake` / `jdix`, `mise deps upgrade` / `--pr`, `mise bootstrap`, and `mise dot`) without migrating any repository during this spike.
 
-Non-goals: adopting tools that regress NixOS/Windows compatibility or warm dev-shell latency, replacing `arbitre` (already planned in [/quest/m1/adopt-arbitre.md](/quest/m1/adopt-arbitre.md)), or setting up a standing recurring monitor.
+Non-goals: adopting tools that regress NixOS/Windows compatibility or warm dev-shell latency, replacing `arbitre` (adopted per [the decision record](/docs/decisions/2026-12-27-arbitre-in-mkflake.md)), or setting up a standing recurring monitor.
 
 ## Plan
 
@@ -42,5 +42,4 @@ Recurrence & exit criteria:
 
 ## Related
 
-- [Add arbitre to mkFlake and replace actionlint + zizmor in quest](/quest/m1/adopt-arbitre.md) - immediate adoption track from the same spike
 - [Adopt mise-backed Windows tasks and remote cache after rollout](/quest/m0/ci/mise-windows-toolchain-cache.md) - existing `mise` Windows toolchain rollout

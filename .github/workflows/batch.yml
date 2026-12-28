@@ -46,6 +46,7 @@ permissions:
 jobs:
   select:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read
@@ -96,6 +97,7 @@ jobs:
     needs: select
     if: github.event_name == 'schedule' && !inputs.promote && needs.select.outputs.pending == '[]'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       actions: write
     steps:

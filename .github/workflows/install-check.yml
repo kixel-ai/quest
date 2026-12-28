@@ -1,5 +1,7 @@
 name: Check release installs
 
+# No concurrency group: Release already serializes its own runs.
+# arbitre ignore=concurrency-limits
 on:
   # The Release workflow calls this after publishing; dispatch it to recheck a tag.
   workflow_call:

@@ -48,8 +48,8 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
 - `devShells.default`, `mkShell` called with `shell`, holding `shell.packages`
   (each replacing the preset of the same name) ahead of
   the repository's `treefmt`, base developer tools (`just`, `jq`, `git`,
-  `gh`, `direnv`, `shellcheck`, `shfmt`, `nixfmt`, `taplo`, plus `actionlint`
-  and `zizmor` when `.github/` exists, and `util-linux` on Linux for `flock`),
+  `gh`, `direnv`, `shellcheck`, `shfmt`, `nixfmt`, `taplo`, plus `arbitre`,
+  `actionlint` and `zizmor` when `.github/` exists, and `util-linux` on Linux for `flock`),
   and auto-detected language presets:
   - **Rust** (`Cargo.toml`, override with `rust = false` or `{ toolchain, profile, extensions, targets, tools }`):
     adds `rust-overlay`'s toolchain from `rust-toolchain.toml` (defaulting to

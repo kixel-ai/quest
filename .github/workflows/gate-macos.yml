@@ -3,6 +3,9 @@ name: Gate (macOS)
 # The gate owns commands through a process group on macOS, which the merge
 # queue's Linux suite does not reach. Release calls this before publishing a
 # release that changes what ships; dispatch it to check a branch.
+#
+# No concurrency group: Release already serializes its own runs.
+# arbitre ignore=concurrency-limits
 on:
   workflow_call:
   workflow_dispatch:

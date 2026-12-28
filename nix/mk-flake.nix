@@ -180,6 +180,7 @@ let
         pkgs.taplo
       ]
       ++ lib.optionals hasGithub [
+        (pkgs.callPackage ./arbitre.nix { })
         pkgs.actionlint
         pkgs.zizmor
       ];

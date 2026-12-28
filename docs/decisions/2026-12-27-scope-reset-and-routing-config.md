@@ -1,6 +1,10 @@
 # Scope reset: public `/quest-run`, frozen internal infra, drop fleet CI & `quest run`, externalize routing & pricing
 
-Status: Current
+Status: Partly superseded
+
+Superseded by:
+
+- [Add arbitre to mkFlake as an exception to its freeze](2026-12-27-arbitre-in-mkflake.md)
 
 Supersedes:
 

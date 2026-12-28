@@ -2,6 +2,10 @@ name: Alert
 
 # Sends failed main runs that no pull request or queue shows to t3-alerts, or to
 # Discord when it does not take them. List workflows by `name:`.
+#
+# No concurrency group: a newer pending run would replace a queued one, dropping
+# an alert when several workflows fail close together.
+# arbitre ignore=concurrency-limits
 on:
   workflow_run: # zizmor: ignore[dangerous-triggers] never runs the failed run's code
     workflows: [nix-cache, Release, Windows]
