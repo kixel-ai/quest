@@ -2,10 +2,11 @@
 // agent's tool calls and turn ends by `quest hook` instead of read as prose.
 // Each check judges only what the call or stop itself shows.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { type ShellSyntax, type SimpleCommand, simpleCommands } from "@kixel-ai/quest-core/command";
 import { isReference, lines } from "@kixel-ai/quest-core/init";
+import { typesLandDecision, typesLandPick } from "@kixel-ai/quest-core/land-pick";
 import {
 	gateBoundary,
 	programName,
@@ -53,6 +54,8 @@ export const RULES = {
 		"Stop a process you started by its PID or process group, never by name with `pkill` or `killall`: other agents share the host.",
 	load: "Never load the host's CPU to reproduce a flake, as with `stress-ng` or `stress`: other agents share it. Slow only the code under test instead, such as by pinning it to one core with `taskset` or injecting delays.",
 	ghJobLogs: ghJobLogsRule("posix"),
+	landPick:
+		"Land an autonomous pick with `quest pr land --auto`, whose gates leave the rest to the maintainer. `quest pr land` without `--auto`, and a `Maintainer decision: land <sha>` or `land unreviewed <sha>` comment, record the user's own pick, so never run or post either unasked.",
 	ghBodyFile:
 		"`gh` reads `--body-file <path>` from that file and ignores stdin, so a here-document or `<` beside it is lost and whatever the file held is posted. Pass `--body-file -` to post stdin, or drop the redirection to post the file.",
 	globalInstall: `${NO_GLOBAL_INSTALL} With a \`flake.nix\`, use its dev shell, adding tools builds need, or \`nix shell nixpkgs#<tool>\` for a one-off; otherwise use the repository's local toolchain, or ask the user first.`,
@@ -219,7 +222,14 @@ function unrecommended(input: Record<string, unknown>): boolean {
 }
 
 /** The rules whose denial adds `asked`. */
-const ASKABLE: ReadonlySet<Rule> = new Set<Rule>(["base", "rewrite", "noVerify", "globalInstall", "tempClone"]);
+const ASKABLE: ReadonlySet<Rule> = new Set<Rule>([
+	"base",
+	"rewrite",
+	"noVerify",
+	"landPick",
+	"globalInstall",
+	"tempClone",
+]);
 
 /** The way through a denial, for a command written in `syntax` that the user asked for. */
 const asked = (syntax: ShellSyntax) =>
@@ -393,12 +403,16 @@ function shell(
 			continue;
 		}
 		const wrappers = new Set<string>();
+		const quests: string[][] = [];
 		const { argv } = unwrap(simple.argv, {
 			wrappers,
+			quest: (args) => quests.push(args),
 			// PowerShell runs `NAME=value` as a program, so it attests nothing there.
 			...(syntax === "posix" && { env }),
 		});
 		const cwd = entered;
+		if (!env.has(USER_ASKED) && quests.some((args) => questLandPick(args, simple.stdin, line, locate(start, cwd))))
+			found.add("landPick");
 		entered = CHANGES_DIRECTORY[syntax].includes(programName(argv[0] ?? "")) ? enteredDirectory(argv, syntax) : "";
 		const script = shellScript(argv);
 		if (script !== undefined) {
@@ -428,6 +442,7 @@ function shell(
 		} else if (program === "gh") {
 			if (help()) continue;
 			if (!asked && ghJobLogs(args)) found.add("ghJobLogs");
+			if (!asked && ghLandPick(args, simple.stdin, line, locate(start, cwd))) found.add("landPick");
 			// `xargs` reads the redirected stdin itself, for arguments.
 			if (!wrappers.has("xargs") && ghIgnoresStdin(args, simple.stdin)) found.add("ghBodyFile");
 			if (!asked && args[0] === "repo" && args[1] === "clone" && clonesToTemp(args.slice(2), cwd))
@@ -566,6 +581,76 @@ function ghJobLogs(args: string[]): boolean {
 		if (/^(--(repo|job|attempt|jq|json|template)|-[vw]*[Rjaqt])$/.test(arg)) i++;
 	}
 	return commands[0] === "run" && commands[1] === "view" && job && log;
+}
+
+/**
+ * Whether `quest args` lands a person's pick of a PR, or posts the comment that records one, with `stdin` redirected as
+ * the command line `line` shows and files read from `dir`.
+ */
+function questLandPick(args: string[], stdin: SimpleCommand["stdin"], line: string, dir: string): boolean {
+	const [group, command, ...rest] = args;
+	if (group !== "pr" || rest.includes("--help") || rest.includes("-h")) return false;
+	if (command === "land") return !rest.includes("--auto");
+	if (command === "decide") {
+		if (!rest.includes("--comment")) return false;
+		// Settling a choice without new text posts what the body holds, which the command line never shows.
+		const text = optionValues(rest, /^--text$/, /^--text=(.*)$/s);
+		return text.some(typesLandDecision);
+	}
+	return command === "comment" && postsLandPick(rest, stdin, line, dir);
+}
+
+/** Whether `gh args` posts the comment that records a person's pick of a PR, as {@link questLandPick} says. */
+function ghLandPick(args: string[], stdin: SimpleCommand["stdin"], line: string, dir: string): boolean {
+	const repo = /^(?:-R|--repo)$/;
+	// gh accepts options before either subcommand.
+	const [group, command] = args.filter((arg, i) => !arg.startsWith("-") && !repo.test(args[i - 1] ?? ""));
+	const comments =
+		group === "api"
+			? args.some((arg) => /(?:^|\/)comments(?:[/?]|$)|^graphql$/.test(arg))
+			: (group === "pr" || group === "issue") && command === "comment";
+	if (!comments) return false;
+	return args.some((arg) => arg.startsWith("query=") && written(arg)) || postsLandPick(args, stdin, line, dir);
+}
+
+/** Whether a line or quoted string in `text`, such as a here-document, a pipe's first command, or JSON, is such a comment. */
+const written = (text: string): boolean => text.split(/["'\n]/).some(typesLandPick);
+
+/** The most UTF-8 bytes of a comment's body, which GitHub cuts off at 65,536 characters. */
+const BODY_LIMIT = 4 * 65_536;
+
+/** Whether a comment's body, in an argument, a file one names, or a redirection, records a person's pick of a PR. */
+function postsLandPick(args: string[], stdin: SimpleCommand["stdin"], line: string, dir: string): boolean {
+	const field = /^(?:-[a-zA-Z]|--[a-z-]+=)?(?:body=)?/;
+	if (args.some((arg) => typesLandPick(arg.replace(field, "")))) return true;
+	const named = [
+		...optionValues(args, /^(?:--body-file|--input|-F)$/, /^(?:--body-file=|--input=|-F=?(?!body=))(.+)$/s),
+		...args.flatMap((arg) => /(?:^|-F|=)body=@(.+)$/s.exec(arg)?.[1] ?? []),
+	];
+	if ((stdin === "text" || named.some((file) => ["-", "/dev/stdin"].includes(file))) && written(line)) return true;
+	return [...named, ...(stdin === undefined || stdin === "text" ? [] : [stdin.file])].some((file) => {
+		let text: string;
+		try {
+			const path = resolve(dir, file);
+			const { size } = statSync(path);
+			// A device or pipe reports no size, and could block the hook; GitHub takes no body of more bytes than this.
+			if (size === 0 || size > BODY_LIMIT) return false;
+			text = readFileSync(path, "utf8");
+		} catch {
+			return false;
+		}
+		// `gh api --input` reads JSON.
+		return text.startsWith("{") ? written(text) : typesLandPick(text);
+	});
+}
+
+/** The values of the option `flag` matches alone, or `joined` captures with its value attached, in `args`. */
+function optionValues(args: string[], flag: RegExp, joined: RegExp): string[] {
+	return args.flatMap((arg, i) => {
+		if (flag.test(arg)) return args[i + 1] === undefined ? [] : [args[i + 1]!];
+		const value = joined.exec(arg)?.[1];
+		return value === undefined ? [] : [value];
+	});
 }
 
 /** Whether a `gh pr` or `gh issue` command reads its body from a file while a redirection gives it text on stdin. */

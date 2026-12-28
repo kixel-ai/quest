@@ -14,6 +14,7 @@ import {
 	planTasks,
 	reachedPaths,
 	redeclaredTasks,
+	repoBranches,
 	type TaskPick,
 	unitMatches,
 } from "../src/manifest";
@@ -1722,4 +1723,14 @@ test("an edit to an included manifest picks its tasks and their consumers alone"
 		"rs/quest.toml": files["rs/quest.toml"],
 	});
 	expect(picked(["quest.toml", "js/quest.toml"], before)).toEqual(["any", "js"]);
+});
+
+test("repoBranches reads only the two branch names, so another release's manifest still names them", () => {
+	const defaults = { merge: "main", stable: "stable" };
+	expect(repoBranches(null)).toEqual(defaults);
+	expect(repoBranches("")).toEqual(defaults);
+	expect(repoBranches('[repo]\nmerge = "dev"\nunheard-of = 1\n')).toEqual({ ...defaults, merge: "dev" });
+	expect(repoBranches('[repo]\nmerge = "dev"\nstable = "main"\n')).toEqual({ merge: "dev", stable: "main" });
+	for (const broken of ["[repo", "[repo]\nmerge = 1\n", '[repo]\nstable = " "\n'])
+		expect(repoBranches(broken)).toBeNull();
 });

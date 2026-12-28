@@ -31,10 +31,21 @@ interface Event {
 	actor?: { login: string };
 }
 
+/** The maintainer's `quest review` status on `sha`: a pass whose description ends in `rest`. */
+export const reviewed = (sha: string, rest = ", asks none"): ObjectValue => ({
+	id: `SC_${sha.slice(0, 8)}`,
+	state: "SUCCESS",
+	description: `Review: passed${rest}`,
+	targetUrl: `https://github.com/example/project/compare/${FORK}...${sha}`,
+	createdAt: "2026-10-21T11:30:00Z",
+	creator: { __typename: "User", login: "maintainer" },
+});
+
 /** One PR on GitHub: its labels, timeline, and landing state. */
 export class FakePull {
 	state = "OPEN";
 	draft = false;
+	title = "fix: it";
 	body = "Summary.";
 	/** The claimed quest on the default branch. */
 	questText = "# [S] Example\n\n## Goal\n\nShip.\n";
@@ -66,10 +77,9 @@ export class FakePull {
 	/** Runs after each pull request read, to change it between reads. */
 	afterRead?: () => void;
 	comparison = "ahead";
-	/** Runs on each base comparison, the last request before landing. */
+	/** Runs on each comparison of the head with the base, whose last is the last request before landing. */
 	afterCompare?: () => void;
 	base = BASE;
-	readonly comparisons: string[] = [];
 	/** Check names the base branch's rulesets require. */
 	required: string[] = [];
 	/** The base branch's other ruleset rules. */
@@ -125,8 +135,18 @@ export class FakePull {
 	unrenderable = new Set<string>();
 	/** The accounts whose repository permission GitHub refuses to show. */
 	forbidden = new Set<string>();
-	/** The `quest review` status on each commit, as GraphQL's `StatusContext` gives it. */
+	/**
+	 * The `quest review` status on each commit, as GraphQL's `StatusContext` gives it. Unless it is `unreviewed`, a PR
+	 * without any has a passing one on its head, which trips no `Ask first` gate.
+	 */
 	statuses: Record<string, ObjectValue> = {};
+	unreviewed = false;
+	/** The bot the token belongs to, if not a person. */
+	bot?: string;
+	private get reviews(): Record<string, ObjectValue> {
+		if (this.unreviewed || Object.keys(this.statuses).length > 0) return this.statuses;
+		return { [this.head]: reviewed(this.head) };
+	}
 	backport = {
 		number: 4,
 		url: "https://github.com/example/project/pull/4",
@@ -184,7 +204,7 @@ export class FakePull {
 			quota: "wait",
 			warn: (message) => warnings.push(message),
 			baseMergeReaches: (merges) => this.baseMergeReaches(merges),
-			viewer: async () => (this.viewerDidAuthor ? this.author.login : "other"),
+			viewer: async () => this.bot ?? (this.viewerDidAuthor ? this.author.login : "other"),
 			viewerCanLabel: async () => this.viewerCanLabel,
 		};
 	}
@@ -215,7 +235,7 @@ export class FakePull {
 			if (body.state === "closed") this.writes.push("closePullRequest");
 			return json(200, {
 				number: 7,
-				title: "fix: it",
+				title: this.title,
 				body: this.body,
 				state: this.state.toLowerCase(),
 			});
@@ -352,9 +372,8 @@ export class FakePull {
 				...(this.removed.has(filename) ? { status: "removed" } : {}),
 				...(this.renamed[filename] ? { status: "renamed", previous_filename: this.renamed[filename] } : {}),
 			}));
-			// Only `quest pr land`'s own check of the head against the base, which asks for one commit.
+			// Those that ask for one commit: a review status's, and `quest pr land`'s own check of the head.
 			if (compared[1] === this.head && url.search === "?per_page=1") {
-				this.comparisons.push(`${url.pathname}${url.search}`);
 				this.afterCompare?.();
 			}
 			return json(200, {
@@ -374,11 +393,11 @@ export class FakePull {
 		if (url.pathname === "/repos/example/project/pulls/7" && method === "GET")
 			return json(200, {
 				number: 7,
-				title: "fix: it",
+				title: this.title,
 				body: this.body,
 				user: { login: this.author.login, type: this.author.login.endsWith("[bot]") ? "Bot" : "User" },
 				author_association: this.author.association,
-				base: { ref: this.baseRef, repo: { id: 1 } },
+				base: { ref: this.baseRef, repo: { id: 1, default_branch: "main" } },
 				head: { ref: this.branch, sha: this.head, repo: this.headDeleted ? null : { id: this.fork ? 2 : 1 } },
 			});
 		return json(404, { message: `no route for ${method} ${url.pathname}` });
@@ -469,7 +488,7 @@ export class FakePull {
 						pullRequest: {
 							commits: {
 								pageInfo: { hasPreviousPage: false, startCursor: null },
-								nodes: Object.entries(this.statuses).map(([oid, context]) => ({
+								nodes: Object.entries(this.reviews).map(([oid, context]) => ({
 									commit: { oid, status: { context } },
 								})),
 							},
@@ -478,7 +497,7 @@ export class FakePull {
 				},
 			};
 		if (query.includes("query ReviewStatus")) {
-			const status = this.statuses[String(variables.sha)];
+			const status = this.reviews[String(variables.sha)];
 			return {
 				data: {
 					repository: { object: { status: status === undefined ? null : { context: status } } },
@@ -495,7 +514,16 @@ export class FakePull {
 							commits: { nodes: [{ commit: { oid: this.head, committedDate: this.committed } }] },
 							reviews: empty,
 							reviewThreads: empty,
-							comments: empty,
+							comments: {
+								...empty,
+								nodes: this.comments.map(({ id, body, user, author_association, created_at }) => ({
+									url: `${URL_}#issuecomment-${id}`,
+									body,
+									author: { __typename: "User", ...(user as ObjectValue) },
+									authorAssociation: author_association,
+									createdAt: created_at,
+								})),
+							},
 							...this.activity,
 						},
 					},
@@ -553,6 +581,7 @@ export class FakePull {
 						url: URL_,
 						state: this.state,
 						isDraft: this.draft,
+						title: this.title,
 						body: this.body,
 						isCrossRepository: this.fork,
 						headRepository: { nameWithOwner: this.reportedHeadRepository },

@@ -38,6 +38,8 @@ interface Pull {
 	pushes: { sha: string; at: number }[];
 	/** The conclusion of each head's one check; it is still running when absent. */
 	checks: Record<string, "SUCCESS" | "FAILURE">;
+	/** A maintainer's `quest review` passed its head. */
+	reviewed?: boolean;
 }
 
 /** One base's GitHub, on GitHub's merge queue or the watcher's own. */
@@ -147,6 +149,8 @@ class Fake {
 						},
 				...this.extra,
 			]);
+		if (tail.startsWith("/collaborators/maintainer/"))
+			return Response.json({ permission: "admin", role_name: "admin" });
 		if (tail.startsWith("/collaborators/")) return Response.json({ permission: "none", role_name: "none" });
 		if (tail === "/pulls")
 			return Response.json(
@@ -155,11 +159,15 @@ class Fake {
 					.map((pull) => this.row(pull)),
 			);
 		if (tail === "/activity") {
-			const pull = this.pulls.find((each) => `topic-${each.number}` === url.searchParams.get("ref"))!;
+			const pull = this.pulls.find(
+				(each) => `topic-${each.number}` === url.searchParams.get("ref")?.replace("refs/heads/", ""),
+			)!;
 			return Response.json(
-				[...pull.pushes].reverse().map(({ sha, at }) => ({
-					activity_type: "force_push",
+				[...pull.pushes].reverse().map(({ sha, at }, index, { length }) => ({
+					activity_type: index === length - 1 ? "branch_creation" : "force_push",
+					before: [...pull.pushes].reverse()[index + 1]?.sha ?? "0".repeat(40),
 					after: sha,
+					actor: { login: pull.author, type: "Bot" },
 					timestamp: new Date(at).toISOString(),
 				})),
 			);
@@ -194,7 +202,7 @@ class Fake {
 	}
 
 	private row(pull: Pull) {
-		const repo = { id: 1, full_name: "upstream/project" };
+		const repo = { id: 1, full_name: "upstream/project", default_branch: "main" };
 		return {
 			number: pull.number,
 			node_id: `PR_${pull.number}`,
@@ -221,6 +229,7 @@ class Fake {
 			number: pull.number,
 			id: `PR_${pull.number}`,
 			url: `https://github.com/upstream/project/pull/${pull.number}`,
+			title: "bump a",
 			body: "",
 			isDraft: pull.draft,
 			author: { __typename: "Bot", login: "dependabot" },
@@ -270,8 +279,17 @@ class Fake {
 			case "DependabotPicks":
 			case "LandingState":
 				return { data: { viewer: { login: "gate[bot]" }, node: live() } };
-			case "ReviewStatuses":
-				return { data: { repository: { pullRequest: { commits: empty } } } };
+			case "ReviewStatuses": {
+				const context = {
+					state: "SUCCESS",
+					description: "Review: passed, asks none",
+					targetUrl: `https://github.com/upstream/project/compare/${C}...${pull.head}`,
+					createdAt: new Date(START).toISOString(),
+					creator: { __typename: "User", login: "maintainer" },
+				};
+				const nodes = pull.reviewed ? [{ commit: { oid: pull.head, status: { context } } }] : [];
+				return { data: { repository: { pullRequest: { commits: { ...empty, nodes } } } } };
+			}
 			case "disablePullRequestAutoMerge":
 				if (!pull.armed) return { errors: [{ type: "UNPROCESSABLE", message: "auto-merge is not enabled" }] };
 				pull.armed = undefined;
@@ -557,6 +575,7 @@ describe("on the own queue", () => {
 		fake.pick(pull);
 		pull.armed = undefined;
 		fake.push(pull, B);
+		pull.reviewed = true;
 		const pushed = pull.pushes.pop()!;
 		expect(await pass()).toEqual([expect.stringContaining("cannot tell yet")]);
 		pull.pushes.push(pushed);

@@ -18,6 +18,7 @@ import {
 	git,
 	LAUNCH,
 	NIX_503,
+	passed,
 	queueRun,
 	REPOSITORY,
 	type Run,
@@ -289,6 +290,7 @@ describe("the watcher's recovery of a failed build", () => {
 			[5, 6].map((n) => waitingRun(n, repo.main())),
 		);
 		github.origin = repo.origin;
+		github.reviews = { [signal.head]: [passed(github, signal.head)] };
 		github.now = Date.parse(at(6));
 		await watchPass(REPOSITORY, { state }, deps(github), context);
 		expect(EJECTED.exec(github.comments[5].at(-1)!.body)?.[1]).toBe("unanswered_signal");

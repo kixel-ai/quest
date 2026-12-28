@@ -1,0 +1,125 @@
+// What a landing asks of a head beyond its reviews' coverage: what the review that counts attested, who the base lets
+// settle it, and whether any review judges a PR of its kind. `quest pr land` and `quest-land` both read it here.
+
+import type { PullRequest, Repository } from "@kixel-ai/quest-core/forge";
+import {
+	BACK_SYNC,
+	MANIFEST_FILE,
+	manifestIncludes,
+	orchestratorDecisions,
+	PROMOTION,
+	repoBranches,
+} from "@kixel-ai/quest-core/manifest";
+import { protectedReason } from "@kixel-ai/quest-core/paths";
+import type { LandFacts } from "@kixel-ai/quest-core/pr-policy";
+import { pushedOnlyBy } from "@kixel-ai/quest-github/activity";
+import { type GitHubReader, type ObjectValue, object, repositoryPath, string } from "@kixel-ai/quest-github/client";
+import { fileChange, fileTexts } from "@kixel-ai/quest-github/files";
+import {
+	passExempt,
+	type Regeneration,
+	reviewAttestation,
+	UnreadableReview,
+} from "@kixel-ai/quest-github/review-trust";
+import { retiring } from "./retire";
+import { PARKING, readRoutine } from "./routine";
+
+/** What {@link readGates} reads of a head. */
+export type Gates = Required<Pick<LandFacts, "decisions" | "askFirst" | "orchestratorDecisions" | "exempt">>;
+
+/** A head as {@link readGates} judges it. */
+export interface GatedHead {
+	sha: string;
+	/** The base commit or branch whose `quest.toml` decides. */
+	at: string;
+	/** The files it changes, as `headFiles` lists them, or null past GitHub's limit. */
+	files: readonly ObjectValue[] | null;
+	/** The folder the quest tree sits in, such as `app/`; a parked quest's own when absent. */
+	prefix?: string;
+	/** The regeneration the caller proved the head is, if any. */
+	regenerated?: Regeneration;
+	/** The head the caller's own regenerations of it began from, which its author pushed; the head itself by default. */
+	origin?: string;
+	/** The caller wrote it itself. */
+	own?: boolean;
+	/** Read a review nobody can tell counts as one that flagged everything, instead of throwing. */
+	closed?: boolean;
+}
+
+/** The text of `quest.toml` at `ref`, null without one, and whether it sets `[repo] decisions = "orchestrator"`. */
+export async function baseDecisions(
+	github: GitHubReader,
+	repository: Repository,
+	ref: string,
+): Promise<{ root: string | null; orchestrator: boolean }> {
+	const root = (await fileTexts(github, repository, ref, [MANIFEST_FILE])).get(MANIFEST_FILE) ?? null;
+	if (root === null) return { root, orchestrator: false };
+	const manifests = new Map([
+		[MANIFEST_FILE, root],
+		...(await fileTexts(github, repository, ref, manifestIncludes(root))),
+	]);
+	const orchestrator = orchestratorDecisions((path) => {
+		const text = manifests.get(path) ?? null;
+		return text === null ? null : { kind: "file", text };
+	});
+	return { root, orchestrator };
+}
+
+/** Read what decides whether landing `head` of `pr` takes a person's pick, but for whether it has one. */
+export async function readGates(
+	github: GitHubReader,
+	pr: PullRequest & { base: string },
+	head: GatedHead,
+): Promise<Gates> {
+	const { root, orchestrator } = await baseDecisions(github, pr, head.at);
+	const none = { decisions: null, askFirst: null, orchestratorDecisions: orchestrator };
+	if (await exempt(github, pr, head, root, orchestrator)) return { ...none, exempt: true };
+	try {
+		const attested = await reviewAttestation(github, pr, head.sha, head.regenerated);
+		return { ...none, ...attested, exempt: false };
+	} catch (error) {
+		if (!(head.closed && error instanceof UnreadableReview)) throw error;
+		return { ...none, decisions: "pending", exempt: false };
+	}
+}
+
+/**
+ * Whether no review judges `head`: the caller's own filing, a branch sync, a parked or retired quest, or a bot's PR that
+ * nobody else pushed to, from this repository itself and touching no protected path.
+ */
+async function exempt(
+	github: GitHubReader,
+	pr: PullRequest & { base: string },
+	{ sha, files, prefix, origin = sha, own = false }: GatedHead,
+	manifest: string | null,
+	orchestrator: boolean,
+): Promise<boolean> {
+	if (files === null) return false;
+	const paths = files.flatMap((file) => [
+		string(file.filename),
+		...(typeof file.previous_filename === "string" ? [file.previous_filename] : []),
+	]);
+	if (protectedReason(paths) !== null) return false;
+	if (own) return true;
+	const pull = object(await (await github.request(`${repositoryPath(pr)}/pulls/${pr.number}`)).json());
+	const [base, head] = [object(pull.base), object(pull.head)];
+	// A head that moved while it was read is another one to judge.
+	if (head.repo == null || object(head.repo).id !== object(base.repo).id || head.sha !== sha) return false;
+	const branch = string(head.ref);
+	const branches = repoBranches(manifest);
+	if (branches !== null && branch === PROMOTION && pr.base === branches.stable) return true;
+	if (branches !== null && branch === BACK_SYNC && pr.base === branches.merge) return true;
+	if (PARKING.test(branch)) {
+		const changes = files.map((file) => ({ path: string(file.filename), change: fileChange(file.status) }));
+		const folder = prefix ?? /^(?:.*?\/)??(?=quest\/)/.exec(paths[0] ?? "")?.[0] ?? "";
+		return (await readRoutine(github, pr, pull, changes, folder, orchestrator)) === "park";
+	}
+	const body = typeof pull.body === "string" ? pull.body : "";
+	const url = `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`;
+	const trunk = object(base.repo).default_branch;
+	if (typeof trunk === "string" && (await retiring(github, pr, { url, branch, base: pr.base, body }, sha, trunk)))
+		return true;
+	const author = pull.user == null ? {} : object(pull.user);
+	if (!passExempt({ bot: author.type === "Bot", inBase: true })) return false;
+	return pushedOnlyBy(github, pr, branch, origin, string(author.login));
+}

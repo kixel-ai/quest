@@ -1,0 +1,91 @@
+// Which picks only a person's may land, as `quest pr land` judges them, on the heads the watcher itself regenerates.
+
+import { type Gates, readGates } from "@kixel-ai/quest-cli/pr/landing-gates";
+import type { PullRequest } from "@kixel-ai/quest-core/forge";
+import { type PrBlocker, pickNeeded, UNATTESTED } from "@kixel-ai/quest-core/pr-policy";
+import type { GitHub, ObjectValue } from "@kixel-ai/quest-github/client";
+import { headFiles } from "@kixel-ai/quest-github/files";
+import type { Reason } from "@kixel-ai/quest-github/land";
+import { contributorClearance } from "@kixel-ai/quest-github/review-trust";
+import { landPicked } from "@kixel-ai/quest-github/signals";
+import { described } from "./land";
+import { generatedBy } from "./land-generated";
+import { carriedBy } from "./land-publish";
+import { regeneratedFrom } from "./land-regenerate";
+import { readLanding } from "./land-watch-landing";
+import { readRed } from "./land-watch-red";
+
+/** What {@link headGates} reads of a head, which only its base and its reviews change. */
+export interface HeadGates extends Gates {
+	/** Whether its author's `## Decisions` are to be believed. */
+	trusted: boolean;
+	/** The head, then each one the watcher proved it only regenerates, newest first: a pick of any picks it. */
+	heads: string[];
+	/** Whether a person picked one of `heads`, once something needed it. */
+	landPick?: boolean;
+}
+
+/**
+ * Read the gates of `head` of `pr` against its base at `at`, a commit or branch: its own review's, or that of the head
+ * it regenerates, by the watcher's records in `state` or a replay in `root`, which holds it.
+ */
+export async function headGates(
+	github: GitHub,
+	pr: PullRequest & { base: string },
+	head: string,
+	at: string,
+	state: string,
+	root: string,
+): Promise<HeadGates> {
+	const heads = [head];
+	const carry = (from: string) => heads.push(...[...(carriedBy(state, pr.number, from)?.heads ?? [])].reverse());
+	carry(head);
+	const [files, clearance] = await Promise.all([
+		headFiles(github, pr, at, head),
+		contributorClearance(github, pr, head),
+	]);
+	const own = [...readRed(state).filings, ...readLanding(state).filings].some((filing) => filing.head === head);
+	const read = (regenerated = generatedBy(state, pr.number, head)) =>
+		readGates(github, pr, { sha: head, at, files, regenerated, origin: heads.at(-1), own, closed: true });
+	let gates = await read();
+	if (!gates.exempt && gates.askFirst === null) {
+		const replayed = regeneratedFrom(root, state, head);
+		if (!("not" in replayed) && replayed.kind === "check-fix") {
+			if (!heads.includes(replayed.parent)) {
+				heads.push(replayed.parent);
+				carry(replayed.parent);
+			}
+			gates = await read(replayed);
+		}
+	}
+	return { ...gates, trusted: clearance.trusted, heads };
+}
+
+/** Why landing the live `pull` still takes a person's pick, given its head's `gates`, or null when it does not. */
+export async function unpicked(
+	github: GitHub,
+	pr: PullRequest,
+	pull: ObjectValue,
+	gates: HeadGates,
+): Promise<{ reason: Reason; detail: string } | null> {
+	const facts = { ...gates, ...described(pull) };
+	const [first] = pickNeeded(facts);
+	if (first === undefined) return null;
+	gates.landPick ??= await landPicked(github, pr, pr.number, gates.heads);
+	return gates.landPick ? null : asked(first, gates.trusted);
+}
+
+/** `blocker` as the watcher hands it back. A writer's head no review attests gets one; anything else takes a person. */
+function asked({ code, detail }: PrBlocker, trusted: boolean): { reason: Reason; detail: string } {
+	const pick = "a person picks it with quest pr land, without --auto";
+	if (code === "decisions_pending")
+		return {
+			reason: code,
+			// Nothing in the body of an author who cannot push settles one.
+			detail: `its review flagged decisions nobody settled; ${trusted ? "settle each in ## Decisions, or " : ""}${pick}`,
+		};
+	if (code === "breaking") return { reason: code, detail: `${detail}; ${pick}` };
+	if (detail === UNATTESTED && trusted)
+		return { reason: "unreviewed", detail: `${detail}; run quest review on it, or ${pick}` };
+	return { reason: "ask_first", detail: `${detail}; ${pick}` };
+}

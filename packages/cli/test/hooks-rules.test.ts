@@ -353,6 +353,8 @@ test("Antigravity's PreToolUse denies exactly what Claude Code's does, naming th
 		"echo x > /tmp/notes.txt",
 		`git commit -m "a ${EM_DASH} b"`,
 		"quest admit &",
+		"quest pr land 5 abc",
+		"quest pr land 5 abc --auto",
 		"cargo test",
 	];
 	let denied = 0;

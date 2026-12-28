@@ -127,6 +127,12 @@ before one command replaces the `QUEST_USER_ASKED=1` prefix below:
   `npm -g`, `pip --user`, or `nix profile`), or a `git clone` or `gh repo clone`
   into a system temp directory such as `/tmp` or `$TMPDIR`, with the same
   `QUEST_USER_ASKED=1` way through;
+- `quest pr land` without `--auto`, and a comment that opens with
+  `Maintainer decision: land <sha>` or `land unreviewed <sha>`, posted by
+  `quest pr decide --comment`, `quest pr comment`, `gh pr comment`,
+  `gh issue comment`, or `gh api`, from an argument, a file, or stdin. Both
+  record [the user's own pick](pull-requests/own.md#what-only-a-person-may-land),
+  with the same `QUEST_USER_ASKED=1` way through;
 - killing processes by name with `pkill` or `killall`, which can hit sibling agents;
 - loading the CPU with `stress` or `stress-ng`, which starves sibling agents;
 - `gh run view --job` (or `-j`) with `--log` or `--log-failed`, which can drain

@@ -3,8 +3,10 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { landPickComment } from "@kixel-ai/quest-core/land-pick";
 import { commit, git, gitRoutes } from "@kixel-ai/quest-core/test/git-history";
 import { attestation, bodyDigest, reviewTarget } from "@kixel-ai/quest-github/review-trust";
+import { ASK_FIRST_GATES } from "@kixel-ai/quest-protocol/constants";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { baseMergeReaches } from "../src/pr/base-merge";
 import { land } from "../src/pr/hold";
@@ -14,7 +16,7 @@ import { branchCheckout } from "../src/pr/worktree-root";
 import type { GitHubWrites } from "../src/pr/writes";
 import { clone, tip, UPSTREAM, upstream } from "./claim-fakes";
 import { tempDir } from "./fixture";
-import { clean, FakePull, FORK, HEAD, PR, refused, URL_ } from "./hold-fixture";
+import { clean, FakePull, FORK, HEAD, PR, refused, reviewed, URL_ } from "./hold-fixture";
 import { repository } from "./quest-repository";
 
 describe("merge --land of a head changing a protected path", () => {
@@ -48,11 +50,11 @@ describe("merge --land of a head changing a protected path", () => {
 	});
 
 	describe("whose review flagged decisions", () => {
-		const LISTED = "## Review\n\n- pick: a\n";
-		const SETTLED = `${LISTED}\n## Decisions\n\n- Maintainer: a\n`;
+		const LISTED = "## Review\n\n- `pick` `a.ts:1`: a\n";
+		const SETTLED = `${LISTED}\n## Decisions\n\n- Maintainer: \`a.ts:1\` a\n`;
 		const flagged = (body: string, reviewed = HEAD) => {
 			const pull = guarded();
-			review(pull, reviewed, "Review: passed, decisions");
+			review(pull, reviewed, "Review: passed, decisions, asks none");
 			pull.body = body;
 			return pull;
 		};
@@ -62,19 +64,25 @@ describe("merge --land of a head changing a protected path", () => {
 		test.each([
 			["lists none", ""],
 			["leaves them open", LISTED],
-			["lets an agent settle them", `${LISTED}\n## Decisions\n\n- Agent: a\n`],
+			["lets an agent settle them", `${LISTED}\n## Decisions\n\n- Agent: \`a.ts:1\` a\n`],
 		])("is refused to --auto while its body %s, and lands by a person's pick", async (_, body) => {
 			const pull = flagged(body);
-			expect(await refused(pick(pull, true))).toContain("flagged decisions the maintainer has not settled");
+			expect(await refused(pick(pull, true))).toContain(
+				"flagged decisions the maintainer or orchestrator has not settled",
+			);
 			expect(pull.writes).toEqual([]);
 			await pick(pull, false);
 			expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+			expect(pull.comments.map(({ body }) => body)).toEqual([
+				landPickComment(HEAD, "Picked with `quest pr land`, although its review flagged decisions nobody settled."),
+			]);
 		});
 
 		test('lands by --auto with an Orchestrator: entry when no Ask first tripped or [repo] decisions = "orchestrator"', async () => {
-			const settledByOrch = `${LISTED}\n## Decisions\n\n- Orchestrator: pick stays\n`;
+			const settledByOrch = `${LISTED}\n## Decisions\n\n- Orchestrator: \`a.ts:1\` stays\n`;
 			// Unattested askFirst (older status) or a tripped Ask first gate still requires Maintainer: on a maintainer repo.
 			const denied = flagged(settledByOrch);
+			review(denied, HEAD, "Review: passed, decisions");
 			expect(await refused(pick(denied, true))).toContain("flagged decisions");
 			expect(denied.writes).toEqual([]);
 
@@ -163,7 +171,7 @@ describe("merge --land of a head changing a protected path", () => {
 			for (const doubt of ["who set it", "its diff"]) {
 				const pull = flagged("", OLD);
 				pull.files = ["src/a.ts"];
-				pull.statuses[OLD]!.description = "Review: passed";
+				pull.statuses[OLD]!.description = "Review: passed, asks none";
 				pull.diffs = { [OLD]: "diff", [HEAD]: "diff" };
 				await pick(pull, true);
 				pull.writes.length = 0;
@@ -304,6 +312,23 @@ describe("merge --land of a head changing a protected path", () => {
 			const pull = new FakePull();
 			await contributor(pull, "clear");
 			await land_(pull);
+			expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+			// Its review attests nothing about the gates, so the queue honors the maintainer's pick by its comment.
+			expect(pull.comments).toMatchObject([{ body: expect.stringContaining(`Maintainer decision: land ${HEAD}\n`) }]);
+		});
+
+		test("lands by --auto only once a maintainer's comment picks its head", async () => {
+			const pull = new FakePull();
+			await contributor(pull, "clear");
+			const auto = () => land(PR, { sha: HEAD, method: "merge", auto: true, check: clean }, pull.deps());
+			expect(await refused(auto())).toContain("its review attests nothing about the Ask first gates");
+			pull.comment(`Maintainer decision: land ${HEAD}`, "stranger", "NONE");
+			expect(await refused(auto())).toContain("its review attests nothing about the Ask first gates");
+			pull.comment(`Maintainer decision: land ${OLD}`);
+			expect(await refused(auto())).toContain("its review attests nothing about the Ask first gates");
+			expect(pull.writes).toEqual([]);
+			pull.comment(`Maintainer decision: land ${HEAD}`);
+			await auto();
 			expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
 		});
 
@@ -571,6 +596,185 @@ describe("merge --land of a head changing a protected path", () => {
 		pull.forbidden.add("other");
 		expect(await refused(land_(pull))).toContain("needs a review of its own");
 		expect(pull.writes).toEqual([]);
+	});
+});
+
+describe("merge --land of what only a person may land", () => {
+	const ARM = `enablePullRequestAutoMerge ${HEAD} SQUASH`;
+	const ORCHESTRATOR = '[repo]\ndecisions = "orchestrator"\n';
+	const pick = (pull: FakePull, auto = false) =>
+		land(PR, { sha: HEAD, method: "squash", auto, check: clean }, pull.deps());
+	const asking = (rest: string) => {
+		const pull = new FakePull();
+		pull.statuses[HEAD] = reviewed(HEAD, rest);
+		return pull;
+	};
+
+	const NEEDS: [string, () => FakePull, string][] = [
+		...ASK_FIRST_GATES.map((gate): [string, () => FakePull, string] => [
+			gate,
+			() => asking(`, asks ${gate}`),
+			`its review tripped Ask first gates: ${gate}`,
+		]),
+		["a review attesting nothing", () => asking(""), "its review attests nothing about the Ask first gates"],
+		[
+			"no review",
+			() => Object.assign(new FakePull(), { unreviewed: true }),
+			"its review attests nothing about the Ask first gates",
+		],
+		[
+			"a breaking title",
+			() => Object.assign(new FakePull(), { title: "feat(api)!: it" }),
+			"its title marks a breaking change",
+		],
+	];
+
+	test.each(NEEDS)("%s: --auto refuses it, and a person's pick records itself first", async (_, make, why) => {
+		const pull = make();
+		const refusal = await refused(pick(pull, true));
+		expect(refusal).toContain(`cannot land with --auto because ${why}`);
+		expect(refusal).toContain("a person picks it with quest pr land, without --auto");
+		expect([pull.writes, pull.comments]).toEqual([[], []]);
+		// The queue may read the pick as soon as it is armed.
+		pull.afterClaim = () => expect(pull.writes).toEqual([]);
+		await pick(pull);
+		expect(pull.writes).toEqual([ARM]);
+		expect(pull.comments.map(({ body }) => body)).toEqual([
+			landPickComment(HEAD, `Picked with \`quest pr land\`, although ${why}.`),
+		]);
+		// The recorded pick stands for this head, so neither landing asks again nor repeats it.
+		for (const auto of [true, false]) {
+			pull.autoMerge = null;
+			await pick(pull, auto);
+		}
+		expect([pull.writes, pull.comments.length]).toEqual([[ARM, ARM, ARM], 1]);
+	});
+
+	test("a pick names every reason, and a clean head's needs none", async () => {
+		const pull = asking(", asks pivot");
+		pull.title = "feat!: it";
+		await pick(pull);
+		expect(pull.comments).toMatchObject([
+			{ body: expect.stringContaining("Ask first gates: pivot; its title marks a breaking change.") },
+		]);
+		const plain = new FakePull();
+		await pick(plain);
+		expect([plain.writes, plain.comments]).toEqual([[ARM], []]);
+	});
+
+	test("nothing lands when the pick cannot be recorded", async () => {
+		const pull = asking(", asks pivot");
+		const token = pull.label("quest:active")!;
+		pull.afterClaim = () => {
+			pull.comments.length = 0;
+			throw new Error("GitHub is down");
+		};
+		const landing = land(PR, { sha: HEAD, method: "squash", token, check: clean }, pull.deps());
+		await expect(landing).rejects.toThrow("GitHub is down");
+		expect([pull.writes, pull.labels]).toEqual([[], ["quest:active"]]);
+	});
+
+	test("a bot's token cannot make a person's pick", async () => {
+		const pull = asking(", asks pivot");
+		pull.bot = "helper[bot]";
+		expect(await refused(pick(pull))).toContain("needs a person's pick, and this token is a bot's");
+		expect([pull.writes, pull.comments]).toEqual([[], []]);
+		const plain = new FakePull();
+		plain.bot = "helper[bot]";
+		await pick(plain);
+		expect(plain.writes).toEqual([ARM]);
+	});
+
+	test("an orchestrator's base leaves only trust_boundary and an unattested review to a person", async () => {
+		for (const [, make, why] of NEEDS) {
+			const pull = make();
+			pull.manifestText = ORCHESTRATOR;
+			if (/trust_boundary|attests nothing/.test(why)) expect(await refused(pick(pull, true))).toContain(why);
+			else {
+				await pick(pull, true);
+				expect(pull.writes).toEqual([ARM]);
+			}
+			expect(pull.comments).toEqual([]);
+		}
+	});
+
+	test("a review an edit since left stale attests no gate of the edit", async () => {
+		const old = "c".repeat(40);
+		const pull = new FakePull();
+		pull.statuses[old] = reviewed(old);
+		pull.diffs = { [old]: "diff", [HEAD]: "another diff" };
+		expect(await refused(pick(pull, true))).toContain("attests nothing about the Ask first gates");
+		pull.diffs = { [old]: "diff", [HEAD]: "diff" };
+		await pick(pull, true);
+		expect(pull.writes).toEqual([ARM]);
+	});
+
+	test("any other maintainer decision still holds the PR and picks nothing", async () => {
+		const pull = asking(", asks pivot");
+		pull.comment("Maintainer decision: rename the flag before landing");
+		for (const auto of [true, false]) expect(await refused(pick(pull, auto))).toContain("rename the flag");
+		expect(pull.writes).toEqual([]);
+	});
+
+	describe("without a review to ask for", () => {
+		const push = (type: string, before: string, after: string, login = "renovate[bot]", kind = "Bot") => ({
+			activity_type: type,
+			before,
+			after,
+			timestamp: "2026-10-21T11:00:00Z",
+			actor: { login, type: kind },
+		});
+		const NONE = "0".repeat(40);
+		const make = (change: Partial<FakePull>) => Object.assign(new FakePull(), { unreviewed: true }, change);
+		const bot = { author: { login: "renovate[bot]", association: "NONE" } };
+		const own = { ...bot, pushes: [push("branch_creation", NONE, HEAD)] };
+
+		test.each<[string, Partial<FakePull>]>([
+			["a bot's branch it alone pushed", own],
+			["a promotion", { branch: "quest-sync/main-to-stable", baseRef: "stable" }],
+			["a back sync", { branch: "quest-sync/stable-to-main" }],
+			[
+				"a back sync between the branches quest.toml names",
+				{
+					branch: "quest-sync/stable-to-main",
+					baseRef: "dev",
+					manifestText: '[repo]\nmerge = "dev"\nstable = "main"\n',
+				},
+			],
+		])("%s lands by --auto", async (_, change) => {
+			const pull = make(change);
+			await pick(pull, true);
+			expect([pull.writes, pull.comments]).toEqual([[ARM], []]);
+		});
+
+		test.each<[string, Partial<FakePull>]>([
+			[
+				"a bot's branch a person pushed to",
+				{ ...bot, pushes: [push("push", FORK, HEAD, "octocat", "User"), push("branch_creation", NONE, FORK)] },
+			],
+			["a bot's branch GitHub lists no push of", bot],
+			["a promotion into another branch", { branch: "quest-sync/main-to-stable", baseRef: "release" }],
+			["a back sync into another branch", { branch: "quest-sync/stable-to-main", baseRef: "stable" }],
+			["a park of nothing", { branch: "quest-park/m0/example" }],
+			["a retirement of nothing", { branch: "retire/quest/m0/example" }],
+		])("%s does not", async (_, change) => {
+			const pull = make(change);
+			expect(await refused(pick(pull, true))).toMatch(/attests nothing about the Ask first gates|names no PR of/);
+			expect(pull.writes).toEqual([]);
+		});
+
+		test("a protected path is reviewed whoever changed it", async () => {
+			for (const change of [own, { branch: "quest-sync/stable-to-main" }]) {
+				const pull = make({ ...change, files: [".github/workflows/ci.yml"] });
+				expect(await refused(pick(pull, true))).toContain("needs a review of its own");
+				expect(pull.writes).toEqual([]);
+			}
+		});
+
+		test("a breaking title still takes a person", async () => {
+			const pull = make({ ...own, title: "chore!: bump" });
+			expect(await refused(pick(pull, true))).toContain("its title marks a breaking change");
+		});
 	});
 });
 

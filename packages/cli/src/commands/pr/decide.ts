@@ -18,7 +18,8 @@ export function registerDecide(cli: Cli, parent: Command): void {
 				"maintainer's, and print the line. It edits the live body and leaves the rest of it alone.\n\n" +
 				"--comment also posts it as a `Maintainer decision:` or `Orchestrator decision:` comment and prints its URL. " +
 				"That comment holds the PR from landing until a new head or a reply answers it, so leave it off for a choice " +
-				`the head already implements.\n\n${WRITE_EXITS}`,
+				"the head already implements. Only `land <sha>` holds nothing: it is the maintainer's pick of that head.\n\n" +
+				WRITE_EXITS,
 		)
 		.argument("<pr>", PR_ARGUMENT)
 		.addOption(

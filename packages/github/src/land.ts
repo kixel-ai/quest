@@ -21,7 +21,13 @@ export type Reason =
 	| "unreviewed"
 	| "security_pass"
 	| "agent_rules"
-	| "caused_by";
+	| "caused_by"
+	// What a person decides by picking the head: a `## Review` item nobody settled, an `Ask first` gate, a breaking title.
+	| "decisions_pending"
+	| "ask_first"
+	| "breaking"
+	// A `## Waiting` section is still in its body.
+	| "maintainer_wait";
 
 /** The hidden line an ejection comment carries, which `quest pr status` reads. */
 export const EJECTED = /^<!-- quest land: ([a-z_]+) -->$/m;

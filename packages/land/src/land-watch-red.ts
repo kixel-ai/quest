@@ -8,10 +8,10 @@ import {
 	loadQuestManifest,
 	MANIFEST_FILE,
 	type Manifest,
-	parseQuestManifest,
+	type RepoBranches,
+	repoBranches,
 } from "@kixel-ai/quest-core/manifest";
 import { comparePaths } from "@kixel-ai/quest-core/path";
-import { parseToml, TomlError } from "@kixel-ai/quest-core/toml";
 import { array, type GitHub, link, type ObjectValue, string } from "@kixel-ai/quest-github/client";
 import { BOT } from "./land";
 import { cleanLog } from "./land-checks";
@@ -50,35 +50,14 @@ export function firstMilestone(root: string, commit: string): string | null {
 	return milestones.length > 0 ? posix.dirname(milestones[0]) : null;
 }
 
-/** The branch PRs merge into, and the one it promotes into. */
-interface RepoBranches {
-	merge: string;
-	stable: string;
-}
-
-const DEFAULT_BRANCHES = (parseQuestManifest("") as { ok: true; manifest: { repo: RepoBranches } }).manifest.repo;
-
-/**
- * The branches `[repo] merge` and `[repo] stable` in `quest.toml` at `commit` name (`main` and `stable` without them),
- * or null when that file is not TOML or either is not a branch name. Only these keys are read, so a manifest written
- * for another quest release still names them.
- */
-export function repoBranches(root: string, commit: string): RepoBranches | null {
+/** The branches `quest.toml` at `commit` names, as {@link repoBranches} reads them. */
+export function branchesAt(root: string, commit: string): RepoBranches | null {
 	const shown = tryGit(root, ["show", `${commit}:${MANIFEST_FILE}`]);
-	let repo: unknown;
-	try {
-		repo = shown.status === 0 ? parseToml(shown.stdout).repo : undefined;
-	} catch (error) {
-		if (error instanceof TomlError) return null;
-		throw error;
-	}
-	const { merge = DEFAULT_BRANCHES.merge, stable = DEFAULT_BRANCHES.stable } = (repo ?? {}) as Record<string, unknown>;
-	const named = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
-	return named(merge) && named(stable) ? { merge, stable } : null;
+	return repoBranches(shown.status === 0 ? shown.stdout : null);
 }
 
-/** The branch PRs merge into, as {@link repoBranches} reads it. */
-export const mergeBranch = (root: string, commit: string): string | null => repoBranches(root, commit)?.merge ?? null;
+/** The branch PRs merge into, as {@link branchesAt} reads it. */
+export const mergeBranch = (root: string, commit: string): string | null => branchesAt(root, commit)?.merge ?? null;
 
 /** A quest the watcher files: the bot commit that adds or updates it, and how far its pull request has come. */
 export interface Filing {

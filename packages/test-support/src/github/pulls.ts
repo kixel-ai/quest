@@ -131,6 +131,22 @@ export function pullRoutes({ world, repo, tail, method, url, body, writes }: Rou
 		repo.pulls.push(pull);
 		return json(restPull(repo, pull), 201);
 	}
+	// A branch as its pull request's author created it, unless the world lists its pushes.
+	if (tail === "/activity" && method === "GET") {
+		const branch = url.searchParams.get("ref")?.replace("refs/heads/", "");
+		const pull = repo.pulls.find((each) => each.branch === branch && !each.contributor);
+		if (!pull) return json([]);
+		const created = { type: "branch_creation", before: "0".repeat(40), after: headOf(repo, pull), by: pull.author };
+		return json(
+			(pull.pushes ?? [created]).map(({ type, before, after, by }) => ({
+				activity_type: type,
+				before,
+				after,
+				timestamp: updatedAt,
+				actor: { login: by, type: actor(by).__typename },
+			})),
+		);
+	}
 	const item = tail.match(/^\/pulls\/(\d+)$/);
 	if (item) {
 		const pull = repo.pulls.find((p) => String(p.number) === item[1]);
@@ -194,6 +210,7 @@ export function pullNodes({ world, scope, writes, query, variables }: Query): Re
 						data: {
 							node: {
 								number: pull.number,
+								title: pull.title,
 								body: pull.body ?? "",
 								author: pull.author
 									? {

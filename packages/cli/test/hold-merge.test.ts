@@ -314,7 +314,7 @@ describe("merge --land", () => {
 	});
 
 	test.each(["CLEAN", "HAS_HOOKS", "UNSTABLE", "BEHIND", "DIRTY"])(
-		"enqueues a %s head on a queue base without comparing it to the base",
+		"enqueues a %s head on a queue base even when it lacks the base",
 		async (state) => {
 			const pull = new FakePull();
 			pull.queue = true;
@@ -324,7 +324,6 @@ describe("merge --land", () => {
 			await land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps(warnings));
 			expect(pull.writes).toEqual([`enqueuePullRequest ${HEAD}`]);
 			expect(pull.queueEntry).not.toBeNull();
-			expect(pull.comparisons).toEqual([]);
 			expect(warnings).toEqual([]);
 		},
 	);
@@ -697,7 +696,6 @@ describe("merge --land", () => {
 			`enablePullRequestAutoMerge ${HEAD} MERGE Quest-Land-Head: ${HEAD}\n<!-- quest land: manual-pick -->`,
 		]);
 		expect(warnings).toEqual([`${URL_} lands through quest land, which applies its own merge method`]);
-		expect(pull.comparisons).toEqual([]);
 	});
 
 	test("upgrades an already armed unmarked request when a person picks the same head", async () => {

@@ -38,11 +38,18 @@ interface Section {
 /** Where a node parsed from text starts and ends. */
 const span = (node: Nodes): [number, number] => [node.position?.start.offset ?? 0, node.position?.end.offset ?? 0];
 
+let last: { body: string; tree: Root } | undefined;
+/** The body's tree, read only. The gates of one PR each read the same body, so the last one is kept. */
+function parsed(body: string): Root {
+	if (last?.body !== body) last = { body, tree: markdown(body) };
+	return last.tree;
+}
+
 /**
  * Each section titled `title`, whatever its case or markup. Only top-level headings count, as Markdown parses them, so
  * one inside a code fence, a list, or a quote is text.
  */
-function sections(body: string, title: PrSection, tree: Root = markdown(body)): Section[] {
+function sections(body: string, title: PrSection, tree: Root = parsed(body)): Section[] {
 	const found: Section[] = [];
 	let open: Omit<Section, "end"> | undefined;
 	for (const node of tree.children) {

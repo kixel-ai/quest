@@ -4,6 +4,7 @@
 // checks, are suggestions and hold nothing.
 import type { Repository, Signal } from "@kixel-ai/quest-core/forge";
 import { holdClaimNonce } from "@kixel-ai/quest-core/hold";
+import { LAND_PICK } from "@kixel-ai/quest-core/land-pick";
 import { ACTIONS_APP } from "./checks";
 import {
 	array,
@@ -152,6 +153,8 @@ export function signals(pull: Activity, writers: ReadonlySet<string>, carried?: 
 	const committed = Math.min(Date.parse(pull.committed), carried ? Date.parse(carried.picked) : Infinity);
 	for (const decision of comments) {
 		if (!decision.writer || !DECISION.test(decision.body) || decision.at <= committed) continue;
+		// It names the head it approves, so it asks nothing of one.
+		if (LAND_PICK.test(decision.body)) continue;
 		if (comments.some((reply) => reply.writer && reply.at > decision.at && links(reply.body, decision.url))) continue;
 		found.push({
 			kind: "decision",
@@ -510,9 +513,35 @@ export function describe(found: Signal[]): string {
 const TAKEOVER = /^ {0,3}(?![ \t])[^A-Za-z>`~\n]*Maintainer decision\b[*_ \t]*:?[*_ \t]*take ?over[*_ \t]*(?:\r?\n|$)/i;
 
 /** Whether an account that can push to `repository` recorded a takeover of PR `number` in a comment. */
-export async function tookOver(client: GitHubReader, repository: Repository, number: number): Promise<boolean> {
+export const tookOver = (client: GitHubReader, repository: Repository, number: number): Promise<boolean> =>
+	writerSaid(client, repository, number, (body) => TAKEOVER.test(body));
+
+/**
+ * Whether an account that can push to `repository` picked one of `heads` of PR `number` to land in a comment: the head
+ * itself, or one the caller proved it only regenerates.
+ */
+export const landPicked = (
+	client: GitHubReader,
+	repository: Repository,
+	number: number,
+	heads: readonly string[],
+): Promise<boolean> => {
+	const picked = new Set(heads.map((head) => head.toLowerCase()));
+	return writerSaid(client, repository, number, (body) => {
+		const [, unreviewed, sha] = LAND_PICK.exec(body) ?? [];
+		return sha !== undefined && unreviewed === undefined && picked.has(sha.toLowerCase());
+	});
+};
+
+/** Whether a comment on PR `number` that `says` accepts is by an account that can push to `repository`, never a bot. */
+async function writerSaid(
+	client: GitHubReader,
+	repository: Repository,
+	number: number,
+	says: (body: string) => boolean,
+): Promise<boolean> {
 	const pull = (await readActivity(client, repository, [number])).get(number)!;
-	const picks = pull.comments.filter((comment) => TAKEOVER.test(String(comment.body ?? "")));
+	const picks = pull.comments.filter((comment) => says(String(comment.body ?? "")));
 	const writers = await writersOf(
 		client,
 		repository,

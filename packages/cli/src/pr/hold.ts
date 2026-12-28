@@ -26,7 +26,7 @@ import {
 	latestHold,
 } from "@kixel-ai/quest-core/hold";
 import { issueReferences } from "@kixel-ai/quest-core/issues";
-import { MANIFEST_FILE, manifestIncludes, orchestratorDecisions } from "@kixel-ai/quest-core/manifest";
+import { landPickComment } from "@kixel-ai/quest-core/land-pick";
 import { instructionReason } from "@kixel-ai/quest-core/paths";
 import {
 	afkUnsure,
@@ -40,8 +40,10 @@ import {
 	type LandFacts,
 	orchestratorSettlesReview,
 	type PrBlocker,
+	pickNeeded,
 	QUEUE_CHECK,
 	REVIEW_CONTEXT,
+	UNATTESTED,
 } from "@kixel-ai/quest-core/pr-policy";
 import { formatFinding } from "@kixel-ai/quest-core/rules";
 import { commitCheckContexts, currentChecks } from "@kixel-ai/quest-github/checks";
@@ -58,7 +60,7 @@ import {
 	requirements,
 	string,
 } from "@kixel-ai/quest-github/client";
-import { fileChange, fileTexts, headFiles, headTreePaths } from "@kixel-ai/quest-github/files";
+import { headFiles, headTreePaths } from "@kixel-ai/quest-github/files";
 import {
 	ago,
 	type LabelEvent,
@@ -68,15 +70,15 @@ import {
 	starterHeld,
 } from "@kixel-ai/quest-github/hold";
 import { cleanAutoMergeRefusal, immediateMerge, queueHead } from "@kixel-ai/quest-github/merge";
-import { contributorClearance, reviewAttestation, unreviewedProtected } from "@kixel-ai/quest-github/review-trust";
-import { describe, readSignals } from "@kixel-ai/quest-github/signals";
+import { contributorClearance, unreviewedProtected } from "@kixel-ai/quest-github/review-trust";
+import { describe, landPicked, readSignals } from "@kixel-ai/quest-github/signals";
 import { classifyCheck } from "@kixel-ai/quest-github/status";
 import { patchBody } from "./body";
 import { gitHubWriteToken } from "./github";
 import { enqueue } from "./land";
 import type { LandingCheck, LandingHead } from "./landed";
+import { baseDecisions, readGates } from "./landing-gates";
 import { retire } from "./retire";
-import { PARKING, readRoutine } from "./routine";
 import type { SessionHold, SessionRecord } from "./session-holds";
 
 export type RepositoryReader = (repository: Repository) => Promise<GitHubReader>;
@@ -381,7 +383,7 @@ export async function finish(
 				{ id: fresh.id },
 			);
 		if (!handedBack(fresh.body)) return;
-		const delegate = !hasActionWait(fresh.body) && (await baseOrchestratorDecisions(labels.reader, pr, fresh.base));
+		const delegate = !hasActionWait(fresh.body) && (await baseDecisions(labels.reader, pr, fresh.base)).orchestrator;
 		// A fork author who cannot label cannot land it either.
 		if (!delegate && !fresh.awaitingPick && !fresh.forkAuthorWithoutLabels)
 			await labels.add(fresh, AWAITING_PICK_LABEL);
@@ -459,8 +461,9 @@ export interface LandRequest {
 	/** Merge at once on an ungated base with auto-merge disabled. */
 	direct?: boolean;
 	/**
-	 * No person picked it, so refuse a PR with a `## Waiting` section, one that carries {@link AWAITING_PICK_LABEL},
-	 * which a person's pick removes, or one whose review flagged decisions the maintainer has not settled.
+	 * No person picked it, so refuse a PR that carries {@link AWAITING_PICK_LABEL}, which a person's pick removes, or
+	 * one only a person may land: its review flagged decisions the maintainer has not settled, tripped an `Ask first`
+	 * gate, or attests none, or its title marks a breaking change. A person's pick records itself on the PR instead.
 	 */
 	auto?: boolean;
 	/** The folder the quest tree sits in, such as `app/`, by which `auto` tells a parked quest; the top level by default. */
@@ -563,13 +566,18 @@ export async function land(
 				`${snapshot.url}'s PR body changed while landing was checked; run quest review on it, then land it again`,
 			);
 	}
+	const compared = await headFiles(labels.reader, pr, snapshot.base, sha);
+	const gates = await readGates(labels.reader, target, {
+		sha,
+		at: snapshot.base,
+		files: compared,
+		prefix,
+		// A person may pick what nobody can tell the review of; nothing else may.
+		closed: !auto,
+	});
+	/** What of the PR as `fresh` shows it only a person's recorded pick of the head may land. */
+	const needed = (fresh: Snapshot) => pickNeeded({ ...facts, ...gates, title: fresh.title, body: fresh.body });
 	if (auto) {
-		const [attested, compared] = await Promise.all([
-			reviewAttestation(labels.reader, target, sha),
-			headFiles(labels.reader, pr, snapshot.base, sha),
-		]);
-		const decisions = attested?.decisions ?? null;
-		const askFirst = attested?.askFirst ?? null;
 		const paths =
 			compared === null
 				? await headTreePaths(labels.reader, pr, snapshot.baseSha, sha)
@@ -578,19 +586,21 @@ export async function land(
 						...(typeof file.previous_filename === "string" ? [file.previous_filename] : []),
 					]);
 		const agentRules = paths === null ? "it changes more files than GitHub lists" : instructionReason(paths);
-		const allowOrchestrator =
-			decisions === "pending" ? await baseOrchestratorDecisions(labels.reader, pr, snapshot.base) : false;
-		let routine: LandFacts["routine"] = null;
-		if (agentRules === null && decisions === "pending" && PARKING.test(snapshot.branch)) {
-			const pull = object(await (await labels.reader.request(`${repositoryPath(pr)}/pulls/${pr.number}`)).json());
-			const changes = (compared ?? []).map((file) => ({
-				path: string(file.filename),
-				change: fileChange(file.status),
-			}));
-			routine = await readRoutine(labels.reader, pr, pull, changes, prefix, allowOrchestrator);
-		}
-		permit(snapshot, { decisions, askFirst, routine, agentRules, orchestratorDecisions: allowOrchestrator });
+		const picked = needed(snapshot).length > 0 && (await landPicked(labels.reader, pr, pr.number, [sha]));
+		permit(snapshot, { ...gates, agentRules, landPick: picked });
 	}
+	/** Record a person's pick of what only they may land, so every later gate, such as the queue's, honors it. */
+	const recordPick = async (fresh: Snapshot) => {
+		const asks = auto ? [] : needed(fresh);
+		if (asks.length === 0 || (await landPicked(labels.reader, pr, pr.number, [sha]))) return;
+		// Only a person picks a head, so a bot's comment would arm what the queue then ejects.
+		if ((await labels.commenter()).endsWith("[bot]"))
+			throw new Refusal(
+				`${fresh.url} needs a person's pick, and this token is a bot's; run quest pr land with a person's token`,
+			);
+		const why = asks.map(({ detail }) => detail ?? "its review flagged decisions nobody settled").join("; ");
+		await labels.comment(landPickComment(sha, `Picked with \`quest pr land\`, although ${why}.`));
+	};
 	const findings = await request.check(head);
 	if (findings.length > 0)
 		throw new Refusal(
@@ -646,6 +656,7 @@ export async function land(
 		);
 		const last = kind === "none" ? fresh : await readyToLand();
 		await request.requesting?.();
+		await recordPick(last);
 		if (holds(last)) {
 			await letGo(labels, last, token!);
 			deps.warn(`released this session's hold on ${snapshot.url} to land it`);
@@ -723,17 +734,6 @@ export async function land(
 	}
 }
 
-/** Whether `ref` in `pr`'s base repository sets `[repo] decisions = "orchestrator"` in its `quest.toml`. */
-async function baseOrchestratorDecisions(reader: GitHubReader, pr: PullRequest, ref: string): Promise<boolean> {
-	const root = (await fileTexts(reader, pr, ref, [MANIFEST_FILE])).get(MANIFEST_FILE) ?? null;
-	if (root === null) return false;
-	const manifests = new Map([[MANIFEST_FILE, root], ...(await fileTexts(reader, pr, ref, manifestIncludes(root)))]);
-	return orchestratorDecisions((path) => {
-		const text = manifests.get(path) ?? null;
-		return text === null ? null : { kind: "file", text };
-	});
-}
-
 /** The current checks that failed on `sha`, required or not: landing it would spend a queue build on a known failure. */
 async function failedChecks(
 	github: GitHubReader,
@@ -753,6 +753,7 @@ const landFacts = (snapshot: Snapshot, mine: boolean) => ({
 	holds: snapshot.labels.filter((label) => !mine || label !== ACTIVE_LABEL).map((label) => ({ label })),
 	starterHold: starterHeld(snapshot) ? {} : null,
 	awaitingPick: snapshot.awaitingPick,
+	title: snapshot.title,
 	body: snapshot.body,
 	afkUnsure: afkUnsure(snapshot.body),
 });
@@ -783,7 +784,7 @@ function refusal(
 			);
 		case "maintainer_wait":
 			return new Refusal(
-				`${url} still has a ## Waiting section; run quest pr ready ${url} once it is settled, or a person picks it with quest pr land, without --auto`,
+				`${url} still has a ## Waiting section, which no pick lands; run quest pr ready ${url} once it is settled, then land it again`,
 			);
 		case "afk_unsure":
 			return new Refusal(
@@ -815,6 +816,11 @@ function refusal(
 					: `${url}'s review flagged decisions, and its author cannot push, so nothing in its body settles them; a person picks it with quest pr land, without --auto`,
 			);
 		}
+		case "ask_first":
+		case "breaking":
+			return new Refusal(
+				`${url} cannot land with --auto because ${detail}; ${detail === UNATTESTED ? "run quest review on its head, or " : ""}a person picks it with quest pr land, without --auto`,
+			);
 		case "agent_rules":
 			return new Refusal(
 				`${url} cannot land with --auto because ${detail}; a person picks it with quest pr land, without --auto`,
@@ -1025,6 +1031,26 @@ class Labels {
 		return name === AWAITING_PICK_LABEL ? snapshot.awaitingPick : snapshot.labels.includes(name);
 	}
 
+	/** The login {@link comment} posts as. */
+	commenter(): Promise<string> {
+		return this.#appReader ? this.personalViewer() : this.github.viewer();
+	}
+
+	/** Comment `body` on the PR once: a retry finds the comment an answer was lost for. */
+	async comment(body: string): Promise<void> {
+		const path = `${repositoryPath(this.pr)}/issues/${this.pr.number}/comments`;
+		const viewer = await this.commenter();
+		await this.github.request(path, {
+			body: { body },
+			repeat: async () => {
+				const found = (await this.reader.all(`${path}?per_page=100`)).find(
+					(row) => row.body === body && row.user != null && object(row.user).login === viewer,
+				);
+				return found === undefined ? undefined : Response.json(found, { status: 201 });
+			},
+		});
+	}
+
 	/** Add a label and return the label events GitHub's reply lists, which may lack the new one. */
 	async add(snapshot: Awaited<ReturnType<typeof readSnapshot>>, name: keyof LabelIds): Promise<LabelEvent[]> {
 		const repository = repositoryPath(this.pr);
@@ -1155,7 +1181,7 @@ class Labels {
 			// A repository-scoped App token can report organization members as CONTRIBUTOR or NONE. Claim ordering is
 			// a safety check for concurrent holds, so list comments with the personal REST credential that posts them.
 			this.github.all(`${this.path}/${this.pr.number}/comments?since=${from}&per_page=100`),
-			this.#appReader ? this.personalViewer() : this.github.viewer(),
+			this.commenter(),
 		]);
 		return rows
 			.flatMap((row) => {

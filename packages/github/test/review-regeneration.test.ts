@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { GitHubReader } from "../src/client";
-import { contributorClearance, failedSince, unreviewedProtected } from "../src/review-trust";
+import { contributorClearance, failedSince, reviewAttestation, unreviewedProtected } from "../src/review-trust";
 import { A, B, CI, MERGE_BASE, pr, reviewStatus, setup as statusSetup } from "./status-fakes";
 
 describe("the land gate's trust", () => {
@@ -137,5 +137,42 @@ describe("the land gate's trust", () => {
 			files: ["src/a.ts", "RISK.md"],
 		});
 		expect(await unreviewedProtected(new GitHubReader(deps), base, B)).toBeNull();
+	});
+
+	const asks = (rest: string, sha: string) => reviewStatus("SUCCESS", `Review: passed${rest}`, sha);
+
+	test("the head's own review attests its gates, and one naming none attests nothing", async () => {
+		const own = (rest: string) => reviewAttestation(gate({ [B]: asks(rest, B) }), base, B);
+		expect(await own(", asks none")).toEqual({ decisions: "clear", askFirst: [] });
+		expect(await own(", decisions, asks plan_override+pivot")).toEqual({
+			decisions: "pending",
+			askFirst: ["plan_override", "pivot"],
+		});
+		expect(await own("")).toEqual({ decisions: "clear", askFirst: null });
+	});
+
+	test("a review an edit since left stale keeps its decisions but attests no gate of the edit", async () => {
+		const stale = { [A]: asks(", decisions, asks none", A) };
+		expect(await reviewAttestation(gate(stale), base, B)).toEqual({ decisions: "pending", askFirst: null });
+		expect(await reviewAttestation(gate({}), base, B)).toBeNull();
+	});
+
+	test("a proven regeneration attests what the head it regenerates does, and no other commit does", async () => {
+		const passed = { [A]: asks(", asks pivot", A) };
+		const pivot = { decisions: "clear" as const, askFirst: ["pivot" as const] };
+		const stale = { decisions: "clear" as const, askFirst: null };
+		expect(await reviewAttestation(gate(passed), base, B, fix(A))).toEqual(pivot);
+		// GitHub names another parent, so the caller's proof is of another commit.
+		expect(await reviewAttestation(gate(passed, C), base, B, fix(A))).toEqual(stale);
+		const both = [A, MERGE_BASE];
+		expect(await reviewAttestation(merged(passed, both), base, B, generated(both))).toEqual(pivot);
+		const chain = [REGENERATED, MERGE_BASE];
+		expect(await reviewAttestation(merged(passed, chain), base, B, generated(chain, [A]))).toEqual(pivot);
+		expect(await reviewAttestation(merged(passed, chain), base, B, generated(chain))).toEqual(stale);
+		// A failed review between them, or of the head itself, outranks the older pass.
+		const failed = { ...passed, [REGENERATED]: reviewStatus("FAILURE", open, REGENERATED) };
+		expect(await reviewAttestation(merged(failed, chain), base, B, generated(chain, [A]))).toEqual(stale);
+		const own = { ...passed, [B]: reviewStatus("FAILURE", open, B) };
+		expect(await reviewAttestation(gate(own), base, B, fix(A))).toBeNull();
 	});
 });

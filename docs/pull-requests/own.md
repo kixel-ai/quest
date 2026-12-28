@@ -29,15 +29,11 @@ sub-agents count as one session, so hand a hold off before a sub-agent uses it.
 
 Pass `--auto` to `quest pr land` for a coordinator auto-merge pick. A user pick
 defaults to manual. This records how the PR was picked, independently of how
-GitHub lands it. A coordinator's pick is refused while the PR has a
-`## Waiting` section or `quest:awaiting-pick`, while it changes agent
-instructions, skills, or context (or more files than GitHub lists), and while the review that
-counts flagged decisions (`decisions pending`) that `## Review` does not list
-or no `Maintainer:` (or `Orchestrator:`, when no `Ask first` gate tripped or when the base's `quest.toml` sets `[repo] decisions = "orchestrator"`) entry in `## Decisions` settles, and always when the PR's
-author cannot push; a user pick still lands it. A PR that only parks a quest
-(`quest-park/*`) skips this. One `Maintainer:` entry is enough here; `quest next`
-still asks the maintainer until an entry names each item's `path:line` or a
-code span or link around the path for a whole-file decision.
+GitHub lands it. A `## Waiting` section refuses either, until `quest pr ready`
+removes it. A coordinator's pick is also refused while the PR has
+`quest:awaiting-pick`, while it changes agent instructions, skills, or context
+(or more files than GitHub lists), and for
+[what only a person may land](#what-only-a-person-may-land).
 With ingest configured, successful picks queue for
 `quest records flush` at `/ingest/merges`. Upload failures never block landing.
 
@@ -58,6 +54,32 @@ at any step: the section or the label is still there, so the rerun does not land
 the PR either. The label is no hold, and pushes keep it. `quest pr land` removes it
 when a person picks the PR, or they remove it on GitHub; `quest pr land --auto`
 refuses the PR while it is on.
+
+### What only a person may land
+
+`quest pr land --auto` and [`quest-land`](../merge-queue.md) both refuse a PR,
+until a person picks its head, when:
+
+| Refusal | Why |
+| --- | --- |
+| `decisions_pending` | `## Review` lists an item, or the review that counts flagged decisions, and `## Decisions` does not settle each one. An entry settles an item by naming its `path:line`, or a code span or link around the path for a whole-file decision. It is a `Maintainer:` entry, or an `Orchestrator:` one when no `Ask first` gate tripped or the base's `quest.toml` sets `[repo] decisions = "orchestrator"`. Nothing in the body of an author who cannot push settles one. |
+| `ask_first` | The review that counts attested a tripped `Ask first` gate (`plan_override`, `pivot`, `trust_boundary`, or `irreversible`), or attests none at all, as when none counts for the head or it is a contributor's. With `decisions = "orchestrator"`, of the four only `trust_boundary` does. |
+| `breaking` | Its title marks a breaking change (`feat!:`), unless the base sets `decisions = "orchestrator"`. |
+
+A person's pick is a comment whose first line is exactly
+`Maintainer decision: land <40-character SHA>`, by an account that can push and
+is no bot, with any reason on the lines below. `quest pr land` without `--auto`
+posts it before landing a head that needs one, and lands nothing if it cannot.
+It picks that head and any the watcher proves it only
+[regenerated](../merge-queue.md#signals-that-hold-a-head) from it, and no later push. It clears these
+three refusals alone, never a missing review of a protected path, a security
+pass, a `## Waiting` section, or a [signal](../merge-queue.md#signals-that-hold-a-head).
+
+The first two never apply to a PR no review judges, as long as it comes from the
+repository itself and touches no [protected path](../review.md#protected-paths):
+a valid `quest-park/*` or `retire/*` one, a `quest-sync/*` one between the
+branches the base's `quest.toml` names, and a bot's whose branch GitHub's push
+activity shows only that bot pushed.
 
 ### Checkpoint unfinished work
 

@@ -204,31 +204,56 @@ export async function unreviewedProtected(
 	if (own.uncovered === null) return null;
 	let carried = "";
 	if (regenerated !== undefined) {
-		const expected = (regenerated.kind === "check-fix" ? [regenerated.parent] : regenerated.parents).map((parent) =>
-			parent.toLowerCase(),
-		);
-		const parent = expected[0]!;
-		const parents = await commitParents(github, pr, head);
-		if (own.counted !== null) carried = `; a review of its own diff outranks its regeneration of ${parent}`;
-		else if (parents.join(" ") !== expected.join(" "))
-			carried =
-				regenerated.kind === "check-fix"
-					? `; ${parent} is not its only parent, so its regeneration carries nothing`
-					: `; its parents are not ${expected.join(" then ")}, so its [land.generated] regeneration carries nothing`;
+		if (own.counted !== null)
+			carried = `; a review of its own diff outranks its regeneration of ${origins(regenerated)[0]}`;
 		else {
-			// Along a chain of regenerations the nearest head any review rated decides, else the first head's coverage.
-			let link = parent;
-			let before = await coverage(github, pr, link, statuses);
-			for (const earlier of regenerated.kind === "generated" ? regenerated.earlier : []) {
-				if (before.counted !== null) break;
-				const next = await coverage(github, pr, earlier, statuses);
-				if (next.counted !== null) [link, before] = [earlier, next];
-			}
-			if (before.uncovered === null) return null;
-			carried = `; it regenerates ${link}, but for that commit ${before.uncovered}`;
+			const before = await regeneratedCoverage(github, pr, head, statuses, regenerated);
+			if ("not" in before) carried = `; ${before.not}`;
+			else if (before.uncovered === null) return null;
+			else carried = `; it regenerates ${before.link}, but for that commit ${before.uncovered}`;
 		}
 	}
 	return `${sha} needs a review of its own, since ${reason}, and ${own.uncovered}${carried}`;
+}
+
+/** The parents `regenerated` says its head has, the commit it regenerates first. */
+const origins = (regenerated: Regeneration): string[] =>
+	(regenerated.kind === "check-fix" ? [regenerated.parent] : regenerated.parents).map((parent) => parent.toLowerCase());
+
+/**
+ * The coverage `head` carries as the caller's proven `regenerated`: that of `link`, the nearest head any review rated
+ * along a chain of regenerations, else the first one's. `not` says why it carries nothing.
+ */
+async function regeneratedCoverage(
+	github: GitHubReader,
+	pr: PullRequest & { base: string },
+	head: string,
+	statuses: ReviewStatus[],
+	regenerated: Regeneration,
+): Promise<(Coverage & { link: string }) | { not: string }> {
+	const expected = origins(regenerated);
+	const parents = await commitParents(github, pr, head);
+	if (parents.join(" ") !== expected.join(" "))
+		return {
+			not:
+				regenerated.kind === "check-fix"
+					? `${expected[0]} is not its only parent, so its regeneration carries nothing`
+					: `its parents are not ${expected.join(" then ")}, so its [land.generated] regeneration carries nothing`,
+		};
+	let link = expected[0]!;
+	let before = await coverage(github, pr, link, statuses);
+	for (const earlier of regenerated.kind === "generated" ? regenerated.earlier : []) {
+		if (before.counted !== null) break;
+		const next = await coverage(github, pr, earlier, statuses);
+		if (next.counted !== null) [link, before] = [earlier, next];
+	}
+	return { ...before, link };
+}
+
+/** The review that counts for a head, and why it leaves the head uncovered, or null when it covers it. */
+interface Coverage {
+	counted: Counted | null;
+	uncovered: string | null;
 }
 
 /** The review that counts for `head`, and why it leaves `head` uncovered, or null when it covers it. */
@@ -237,7 +262,7 @@ async function coverage(
 	pr: PullRequest & { base: string },
 	head: string,
 	statuses: ReviewStatus[],
-): Promise<{ counted: Counted | null; uncovered: string | null }> {
+): Promise<Coverage> {
 	// `skipped` also says why reading the head's merges of the base failed, when it did.
 	const reading = { report: false, merged: false };
 	const { counted, skipped } = await countedReview(github, pr, head, statuses, reading);
@@ -425,23 +450,28 @@ export async function countedReview(
 	return { counted: null, skipped, unread };
 }
 
+/** Which review counts for a head cannot be told, so nor can what it flagged. */
+export class UnreadableReview extends Error {}
+
 /**
  * Whether the passing review that counts for `head` flagged decisions, `pending` or `clear`, and the `askFirst` gates
- * its status attested (null when unattested), else the newest one an edit since left stale, as `quest pr status` reads
- * it; null when no review passed. Unlike that report it gates, so a failed read throws rather than reading as nothing
- * flagged.
+ * its status attested, null when unattested. A head no review counts for has those of the commit its proven
+ * `regenerated` carries, else the decisions of the newest pass an edit since left stale, as `quest pr status` reads it,
+ * which attests no gate of the edit; null when no review passed. Unlike that report it gates, so a failed read throws
+ * rather than reading as nothing flagged.
  */
 export async function reviewAttestation(
 	github: GitHubReader,
 	pr: PullRequest & { base: string },
 	head: string,
+	regenerated?: Regeneration,
 ): Promise<{ decisions: "pending" | "clear"; askFirst: AskFirst[] | null } | null> {
 	const read = ({ decisions, askFirst }: Attested) => ({
 		decisions: (decisions ? "pending" : "clear") as "pending" | "clear",
 		askFirst,
 	});
 	const statuses = await reviewStatuses(github, pr);
-	const unknown = (why: string) => new Error(`cannot tell whether a review flagged decisions: ${why}`);
+	const unknown = (why: string) => new UnreadableReview(`cannot tell whether a review flagged decisions: ${why}`);
 	// Any of them may be the one that counts, so none is skipped for want of knowing who set it.
 	for (const { oid, status } of statuses) {
 		const fault = await writerFault(github, pr, oid, status);
@@ -452,10 +482,14 @@ export async function reviewAttestation(
 	if (counted?.state === "unknown")
 		throw unknown(`a newer review than the one on ${counted.oid} has a diff GitHub cannot compare with ${head}'s`);
 	if (counted !== null) return counted.passed ? read(counted.attested) : null;
+	if (regenerated !== undefined) {
+		const before = await regeneratedCoverage(github, pr, head.toLowerCase(), statuses, regenerated);
+		if (!("not" in before) && before.uncovered === null) return read(before.counted!.attested);
+	}
 	for (const { oid, status } of statuses) {
 		if (status.state !== "SUCCESS") continue;
 		const bound = await boundStatus(github, pr, oid, status, { bind: true, report: false });
-		if (typeof bound !== "string" && !bound.interim) return read(bound);
+		if (typeof bound !== "string" && !bound.interim) return { ...read(bound), askFirst: null };
 	}
 	return null;
 }

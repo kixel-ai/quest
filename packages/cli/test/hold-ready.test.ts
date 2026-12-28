@@ -350,12 +350,16 @@ describe("ready", () => {
 		},
 	);
 
-	test("a checked-off ## Waiting section still needs a person's pick, before quest pr ready labels it", async () => {
+	test("a checked-off ## Waiting section keeps anyone from landing it until quest pr ready removes it", async () => {
 		const pull = new FakePull();
 		pull.body = "Summary.\n\n## Waiting\n\n- [x] Pick one.";
 		const request = { sha: pull.head, check: clean };
-		expect(await refused(land(PR, { ...request, auto: true }, pull.deps()))).toContain("## Waiting");
-		expect(pull.autoMerge).toBeNull();
+		for (const auto of [true, false])
+			expect(await refused(land(PR, { ...request, auto }, pull.deps()))).toContain(
+				`still has a ## Waiting section, which no pick lands; run quest pr ready ${URL_}`,
+			);
+		expect([pull.writes, pull.comments, pull.autoMerge]).toEqual([[], [], null]);
+		pull.body = "Summary.";
 		expect(await land(PR, request, pull.deps())).toMatchObject({ outcome: "armed" });
 	});
 

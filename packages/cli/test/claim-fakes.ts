@@ -368,6 +368,7 @@ export class FakeGitHub {
 							id: String(this.pulls.indexOf(pull)),
 							url: pull.html_url,
 							state: pull.merged_at ? "MERGED" : pull.state.toUpperCase(),
+							title: "Work",
 							isDraft: pull.draft,
 							body: pull.body,
 							updatedAt: pull.updated_at,

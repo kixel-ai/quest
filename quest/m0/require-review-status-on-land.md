@@ -4,7 +4,7 @@
 
 Require verified `quest review` coverage on every non-exempt PR head before `quest pr land` (`manual_land` and `auto_land`) or `quest-land` (`queue_tick` and recovery requeues) admits, queues, or lands it, preserving diff-identical, clean base-merge, `#2751` quest-pruning, and `Regeneration` (`check-fix` / `[land.generated]`) carryover while exempting validated sync PRs, `passExempt` bot PRs (with bot-only commits below any watcher-proven regeneration), `quest-park/*`, and `retire/*` PRs **only when `pathProtected()` returns `null`** (preserving the existing protected-path review gate for all PRs), and keeping an explicit human emergency override for hotfixes and reverts.
 
-Non-goals: reintroducing `RISK.md` tiers or `## Review` prose enforcement (rejected in [kixel-ai/quest#2813](https://github.com/kixel-ai/quest/issues/2813)), gating on raw commit status on the exact head SHA (which would break clean base merges, `#2751` quest-pruning, and `[land.generated]` carryover), or enforcing `askFirst` / `## Waiting` / `## Review` settlement (owned by [enforce-landing-gates.md](/quest/m0/enforce-landing-gates.md)).
+Non-goals: reintroducing `RISK.md` tiers or `## Review` prose enforcement (rejected in [kixel-ai/quest#2813](https://github.com/kixel-ai/quest/issues/2813)), gating on raw commit status on the exact head SHA (which would break clean base merges, `#2751` quest-pruning, and `[land.generated]` carryover), or enforcing `askFirst` / `## Waiting` / `## Review` settlement (owned by PR #2869).
 
 ## Plan
 
@@ -24,7 +24,7 @@ Implementation:
     - Other `passExempt(author)` bots (`author.bot && author.inBase` at `packages/github/src/review-trust.ts:694-696` — installed GitHub Apps pushing branches in the base repository, including Dependabot, `moq-bot`, and `quest-land/red-*`) **only when every commit below any watcher-proven regeneration** (`Regeneration` / `carriedBy()` lineage) was made by that bot — refusing if a person pushed a commit onto the bot branch (matching `docs/pull-requests/bots.md`), while carrying the bot exemption cleanly across watcher-authored base merges, `quest check --fix`, and `[land.generated]` regenerations in `requeue()`. Never exempt external forks or deleted forks.
     - Validated `quest-park/*` PRs (matching `PARKING` / `readRoutine() === "park"` in `packages/core/src/pr-policy.ts:529` and `packages/cli/src/pr/hold.ts:575-583`).
     - Validated `retire/*` PRs (where `retirement()` + `deletesOnly()` in `packages/cli/src/pr/retire.ts:18-28,66-78` / `packages/cli/src/pr/hold.ts:624-643` prove the PR only deletes the retired quest on the default branch after its base PR merged).
-- **Human emergency override (head-bound forge comment, unified with [enforce-landing-gates.md](/quest/m0/enforce-landing-gates.md)):**
+- **Human emergency override (head-bound forge comment, unified with PR #2869):**
   - Add an explicit `--allow-unreviewed` flag on `quest pr land` (`packages/cli/src/commands/pr/land.ts:31-42`) for urgent hotfixes and reverts:
     - Refuse `--allow-unreviewed` whenever `--auto` is set, and never expose it in `quest pr ready`.
     - Guard `--allow-unreviewed` (and posting `Maintainer decision: land unreviewed <40-char sha>` via `quest pr decide --comment` or `gh pr comment`) locally in the PreToolUse hook (`packages/cli/src/quest/rules.ts`) behind `QUEST_USER_ASKED=1` (and `$env:QUEST_USER_ASKED = '1';` in PowerShell) so autonomous agents cannot silently skip review.
@@ -48,7 +48,6 @@ Implementation:
 
 ## Related
 
-- [Enforce askFirst, waiting, and review-settlement landing gates](/quest/m0/enforce-landing-gates.md) - sibling landing-gate quest sharing the head-bound `Maintainer decision: land` override pattern
 - [Mistake audit](/quest/m1/mistake-audit.md) - measured 80/2,378 landings (3.4%) with `none` review coverage
 - [kixel-ai/quest#2830](https://github.com/kixel-ai/quest/pull/2830) - December 27 audit remediation quests
 - [kixel-ai/quest#2813](https://github.com/kixel-ai/quest/issues/2813) - settled rejection of `RISK.md` tiers and `## Review` prose enforcement

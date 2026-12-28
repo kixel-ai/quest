@@ -10,7 +10,7 @@ import type { Pull } from "@kixel-ai/quest-test-support/github";
 import { resolveQueue } from "../src/land";
 import { LOST_PUSH_GRACE } from "../src/land-queue";
 import { readRemoval } from "../src/land-recovery";
-import { repoBranches } from "../src/land-watch-red";
+import { branchesAt } from "../src/land-watch-red";
 import { git, members, QUEST, questOnPath, queued, queueSetup, REPOSITORY, report, shown } from "./land-shared";
 
 questOnPath();
@@ -202,11 +202,7 @@ describe("a sync pull request in a squash queue", () => {
 	test("asks for a workflows token when only the second parent's history changes one", async () => {
 		const { forge, pass, hooks } = queueSetup({}, true);
 		const workflow = { ".github/workflows/one.yml": "one" };
-		forge.pull(
-			"Sync",
-			{ ...workflow, "sync.txt": "1\n" },
-			{ branch: BACK_SYNC, pull: { security: { pass: "clear" } } },
-		);
+		forge.pull("Sync", { ...workflow, "sync.txt": "1\n" }, { branch: BACK_SYNC });
 		// The base has the same workflow already, as after a backport, so the merge changes none.
 		forge.advance(workflow);
 		const grants: boolean[] = [];
@@ -339,7 +335,7 @@ test("reads a commit's merge and stable branches, or null when its quest.toml na
 	const at = (manifest: string | null) => {
 		if (manifest !== null) forge.advance({ "quest.toml": manifest });
 		git(queue.root, "fetch", "--quiet", "origin");
-		return repoBranches(queue.root, forge.main());
+		return branchesAt(queue.root, forge.main());
 	};
 	const defaults = { merge: "main", stable: "stable" };
 	expect(at(null)).toEqual(defaults);

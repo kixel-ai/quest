@@ -66,6 +66,7 @@ export function pull(
 					headRefName: "quest/m0/example",
 					isMergeQueueEnabled: false,
 					labels: { nodes: [] },
+					title: "fix: it",
 					state: "OPEN",
 					isDraft: false,
 					headRefOid: head,

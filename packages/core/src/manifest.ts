@@ -716,6 +716,36 @@ export function orchestratorDecisions(readFile: ReadFile): boolean {
 	return parsed.ok && parsed.manifest.repo.decisions === "orchestrator";
 }
 
+/** The branch PRs merge into, and the one it promotes into. */
+export interface RepoBranches {
+	merge: string;
+	stable: string;
+}
+
+/** The branch promoting `[repo] merge` into `[repo] stable`, which only its refresh job writes. */
+export const PROMOTION = "quest-sync/main-to-stable";
+/** The branch syncing `[repo] stable` back into `[repo] merge`. */
+export const BACK_SYNC = "quest-sync/stable-to-main";
+
+/**
+ * The branches `[repo] merge` and `[repo] stable` name in the `quest.toml` text `manifest` (`main` and `stable` without
+ * them, or without a file), or null when it is not TOML or either is not a branch name. Only these keys are read, so a
+ * manifest written for another quest release still names them.
+ */
+export function repoBranches(manifest: string | null): RepoBranches | null {
+	let repo: unknown;
+	try {
+		repo = manifest === null ? undefined : parseToml(manifest).repo;
+	} catch (error) {
+		if (error instanceof TomlError) return null;
+		throw error;
+	}
+	const defaults = (parseQuestManifest("") as { ok: true; manifest: { repo: RepoBranches } }).manifest.repo;
+	const { merge = defaults.merge, stable = defaults.stable } = (repo ?? {}) as Record<string, unknown>;
+	const named = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
+	return named(merge) && named(stable) ? { merge, stable } : null;
+}
+
 /** Why a command cannot set the variable `name` in its environment, or null when it can. */
 const nameProblem = (name: string, reserved: readonly string[]): string | null =>
 	!VARIABLE.test(name)

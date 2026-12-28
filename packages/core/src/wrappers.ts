@@ -57,6 +57,9 @@ export function shellScriptSyntax(argv: string[]): "posix" | "powershell" {
 	return POWERSHELL_SHELLS.has(name) || name === "cmd" ? "powershell" : "posix";
 }
 
+/** The installable `nix run` runs `quest` from: this repository's flake at any revision, or a flake's `quest` output. */
+const QUEST_FLAKE = /^github:kixel-ai\/quest(?:[/?#]|$)|#quest$/i;
+
 /** The command after wrappers, with any wrapper options the caller collects; `quest` gets its arguments past the global options, then all of them. */
 export function unwrap(
 	argv: string[],
@@ -103,6 +106,12 @@ export function unwrap(
 			const at = nixCommand(args, false);
 			if (at < 0 || args[at + 1] === undefined) break;
 			rest = args.slice(at + 1);
+		} else if (name === "nix" && args[0] === "run") {
+			const at = args.findIndex((arg) => arg === "--" || QUEST_FLAKE.test(arg));
+			if (at < 0 || args[at] === "--") break;
+			// Nix takes its own options up to a `--`.
+			const end = args.indexOf("--", at);
+			rest = ["quest", ...args.slice((end < 0 ? at : end) + 1)];
 		} else if (name === "nix-shell") {
 			const at = nixCommand(args, true);
 			if (at < 0 || args[at + 1] === undefined) break;

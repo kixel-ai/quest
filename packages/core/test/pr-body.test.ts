@@ -209,6 +209,13 @@ test.each<[string, string, string, boolean]>([
 	["an agent's entry", "- a.ts:1 x", "- Agent: a.ts:1 stays", false],
 	["an item citing nothing", "- a.ts:1 x\n- the new flag", "- Maintainer: a.ts:1 and the new flag", false],
 	["no items", "Prose about a.ts:1.", "- Maintainer: a.ts:1 stays", false],
+	...["justfile:12", "docker/Dockerfile:3", ".github/CODEOWNERS:4", "app/[id]/page.tsx:3"].flatMap(
+		(place): [string, string, string, boolean][] => [
+			[`${place} bare`, `- pick ${place} choose`, `- Maintainer: ${place} stays`, true],
+			[`${place} in code`, `- \`pick\` \`${place}\`: choose`, `- Maintainer: \`${place}\` stays`, true],
+			[`${place} at another line`, `- \`pick\` \`${place}\`: choose`, `- Maintainer: \`${place}9\` stays`, false],
+		],
+	),
 ])("settlesReview: %s", (_, review, decided, expected) => {
 	expect(settlesReview(`## Review\n\n${review}\n\n## Decisions\n\n${decided}\n`)).toBe(expected);
 });

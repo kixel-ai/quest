@@ -66,6 +66,15 @@ export type Pull = Issue & {
 	 * PR's current body unless named; no status when absent.
 	 */
 	security?: { pass: "clear" | "failed"; body?: string };
+	/**
+	 * What the maintainer's passing `quest review` status on the head of a writer's PR attests, after `Review: passed`:
+	 * no `Ask first` gate tripped by default, or null for a head without one.
+	 */
+	reviewed?: string | null;
+	/** A contributor's PR nobody picked: by default the maintainer's comment picks its head, as `quest pr land` posts it. */
+	unpicked?: boolean;
+	/** The pushes of its branch, newest first; by default its author created it at its head. */
+	pushes?: { type: string; before: string; after: string; by: string }[];
 	/** Who last edited the body; never edited when absent. */
 	editor?: string;
 	/** Closed by merging it; set with `closed`. */

@@ -35,7 +35,7 @@ claim: commits(first: 1) { nodes { commit { oid } } }`;
 /** The PR, its `quest:*` labels, and the timeline events that add a label. */
 const FIELDS = `{
 	${HOLD_FIELDS}
-	id url state updatedAt baseRefName baseRefOid headRefName headRefOid mergeStateStatus reviewDecision isMergeQueueEnabled isInMergeQueue
+	id url title state updatedAt baseRefName baseRefOid headRefName headRefOid mergeStateStatus reviewDecision isMergeQueueEnabled isInMergeQueue
 	mergeQueueEntry { state } autoMergeRequest { enabledAt }
 	isCrossRepository headRepository { nameWithOwner }
 }`;
@@ -58,6 +58,7 @@ export interface Snapshot {
 	url: string;
 	state: "OPEN" | "CLOSED" | "MERGED";
 	draft: boolean;
+	title: string;
 	body: string;
 	updatedAt: string;
 	base: string;
@@ -222,6 +223,7 @@ function snapshotOf(row: ObjectValue): Snapshot {
 		url: string(row.url),
 		state: string(row.state) as Snapshot["state"],
 		draft: row.isDraft === true,
+		title: string(row.title),
 		body: typeof row.body === "string" ? row.body : "",
 		updatedAt: string(row.updatedAt),
 		base: string(row.baseRefName),

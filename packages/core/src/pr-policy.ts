@@ -8,15 +8,7 @@ import type { FileChange, SecurityPass, Status } from "./forge";
 import { AWAITING_PICK_LABEL } from "./hold";
 import { IDLE_REASONS, type IdleReason, reviewerOutage } from "./idle";
 import { changesCodeowners, instructionHits, instructionReason, protectedHits, protectedReason } from "./paths";
-import {
-	type Decider,
-	decisionCitations,
-	decisions,
-	handedBack,
-	reviewPlaces,
-	sectionText,
-	settlesReview,
-} from "./pr-body";
+import { decisionCitations, handedBack, reviewPlaces, sectionText, settlesReview } from "./pr-body";
 import type { CheckedWait } from "./unblocked";
 import { isPhysicalWait, onMaintainer, type Wait } from "./waiting";
 
@@ -166,8 +158,11 @@ export interface LandFacts extends IdleFacts {
 	askFirst?: readonly AskFirst[] | null;
 	/** Whoever wrote its body can push, or is an installed App, so its `## Decisions` are to be believed. */
 	trusted: boolean;
-	/** `park` for one that only parks a quest, which no review judges. */
-	routine?: "plan" | "park" | null;
+	/** No review judges a PR of its kind, such as one that only parks a quest, so the gates a review decides pass. */
+	exempt?: boolean;
+	title?: string;
+	/** A writer's `Maintainer decision: land <sha>` comment picks this head, which clears {@link PICK_CLEARS}. */
+	landPick?: boolean;
 	/** Why changing agent instructions, skills, or context needs a person's pick, or null. */
 	agentRules?: string | null;
 	/** Whether the active queue request pins this exact head with a manual `quest pr land` marker. */
@@ -177,7 +172,8 @@ export interface LandFacts extends IdleFacts {
 }
 
 /** Everything any mode decides from. */
-export interface PrFacts extends Omit<LandFacts, "unreviewed" | "uncleared" | "trusted" | "waits" | "routine"> {
+export interface PrFacts
+	extends Omit<LandFacts, "unreviewed" | "uncleared" | "trusted" | "waits" | "exempt" | "title" | "landPick"> {
 	draft: boolean;
 	branch: string;
 	author: Status["author"];
@@ -268,7 +264,9 @@ const LIVE_STOPS = [
 	"afk_unsure",
 	"caused_by",
 	"changes_requested",
+	"decisions_pending",
 	"head_moved",
+	"maintainer_wait",
 	"merge_conflict",
 	"unanswered_signal",
 	"unresolved_conversations",
@@ -305,14 +303,6 @@ function hasUnpickedDecision(
 	});
 }
 
-/** Who may record a settling decision for an auto pick. */
-const settlers = (orchestrator = false): readonly Decider[] =>
-	orchestrator ? ["maintainer", "orchestrator"] : ["maintainer"];
-
-/** Whether `body`'s `## Decisions` has an item by one of `deciders`. */
-const decided = (body: string, deciders: readonly Decider[]): boolean =>
-	decisions(body).some(({ by }) => by !== null && deciders.includes(by));
-
 /**
  * Whether `body`'s `## Review` lists a decision a review flagged. A pass from another clone does not know what the PR's
  * earlier rounds flagged, so this counts beside its status. A mechanical repair from quest-land is no decision in any
@@ -323,22 +313,18 @@ const listsReview = (body: string): boolean =>
 		.split("\n")
 		.some((line) => line.trim() !== "" && !/^mechanical fix by .+: `.*` \(head [a-f0-9]{40}\)$/.test(line.trim()));
 
-/**
- * Whether `body` lists what a review flagged and records a settling decision, without which nothing lands unattended.
- * Triage additionally checks each citation with {@link settlesReview}.
- */
-const settled = (body: string, orchestrator = false): boolean =>
-	listsReview(body) && decided(body, settlers(orchestrator));
-
 const blocker = <Code extends PrBlockerCode>(code: Code, detail: string | null = null): PrBlocker<Code> => ({
 	code,
 	detail,
 });
 const named = (checks: readonly { name: string }[]): string => checks.map(({ name }) => name).join(", ");
+/** What `ask_first` says of a head whose tripped gates nobody attested, which fails closed. */
+export const UNATTESTED = "its review attests nothing about the Ask first gates";
 /** On an orchestrator-decides base only a wider trust boundary requires a human pick. */
-const humanGates = (gates: AskFirst[], orchestrator: boolean) =>
+const humanGates = (gates: readonly AskFirst[], orchestrator: boolean) =>
 	orchestrator ? gates.filter((gate) => gate === "trust_boundary") : gates;
-const askFirst = (gates: AskFirst[]) => blocker("ask_first", `its review tripped Ask first gates: ${gates.join(", ")}`);
+const askFirst = (gates: readonly AskFirst[]) =>
+	blocker("ask_first", `its review tripped Ask first gates: ${gates.join(", ")}`);
 const held = ({ holds, starterHold }: Pick<IdleFacts, "holds" | "starterHold">) =>
 	holds.length > 0 || starterHold !== null;
 /** The failed checks that say something about the head, unlike the queue's report. */
@@ -423,11 +409,23 @@ const LAND_GATES = {
 		signals.length > 0 ? blocker("signal", signals.map(({ url }) => url).join(", ")) : null,
 	unreviewed: ({ unreviewed = null }) => (unreviewed !== null ? blocker("unreviewed", unreviewed) : null),
 	security_pass: ({ uncleared = null }) => (uncleared !== null ? blocker("security_pass", uncleared) : null),
-	// A contributor could write the entry that settles it themselves.
-	decisions_pending: ({ decisions, askFirst, body = "", trusted = false, routine, orchestratorDecisions = false }) =>
-		decisions === "pending" &&
-		!(trusted && (routine === "park" || settled(body, orchestratorSettlesReview(orchestratorDecisions, askFirst))))
-			? blocker("decisions_pending")
+	decisions_pending: ({ decisions, body = "", trusted = false, exempt, landPick, ...facts }) => {
+		if (decisions === undefined || exempt || landPick) return null;
+		if (decisions !== "pending" && !listsReview(body)) return null;
+		const orchestrator = orchestratorSettlesReview(facts.orchestratorDecisions, facts.askFirst);
+		// A contributor could write the entry that settles it themselves.
+		return trusted && settlesReview(body, { orchestrator }) ? null : blocker("decisions_pending");
+	},
+	ask_first: ({ askFirst: gates, orchestratorDecisions = false, exempt, landPick }) => {
+		if (gates === undefined || exempt || landPick) return null;
+		if (gates === null) return blocker("ask_first", UNATTESTED);
+		const tripped = humanGates(gates, orchestratorDecisions);
+		return tripped.length > 0 ? askFirst(tripped) : null;
+	},
+	// Who decides a breaking change is the base's to say, so a title alone tells nothing yet.
+	breaking: ({ title = "", orchestratorDecisions, landPick }) =>
+		orchestratorDecisions === false && !landPick && BREAKING.test(title)
+			? blocker("breaking", "its title marks a breaking change")
 			: null,
 	agent_rules: ({ agentRules = null, manualPick = false, head, picked }) =>
 		agentRules === null || (manualPick && head !== undefined && picked !== undefined && head === picked)
@@ -435,9 +433,17 @@ const LAND_GATES = {
 			: blocker("agent_rules", agentRules),
 } satisfies Record<string, (facts: Partial<LandFacts>) => PrBlocker | null>;
 
+/** The gates a recorded `Maintainer decision: land <sha>` clears: what a person decides by picking the head. */
+const PICK_CLEARS = ["decisions_pending", "ask_first", "breaking"] as const;
+
+/** What of `facts` only a person's recorded pick of the head may land. */
+export const pickNeeded = (facts: Partial<LandFacts>): PrBlocker[] =>
+	PICK_CLEARS.flatMap((gate) => LAND_GATES[gate](facts) ?? []);
+
 const PICK_GATES = [
 	"not_open",
 	"head_moved",
+	"maintainer_wait",
 	"held",
 	"caused_by",
 	"afk_unsure",
@@ -450,24 +456,18 @@ const PICK_GATES = [
 /** The gates each landing mode applies, in the order its caller reports them. */
 const LAND_ORDER: Record<"manual_land" | "auto_land" | "queue_tick", readonly (keyof typeof LAND_GATES)[]> = {
 	manual_land: PICK_GATES,
-	auto_land: [
-		"not_open",
-		"head_moved",
-		"awaiting_pick",
-		"maintainer_wait",
-		...PICK_GATES.slice(2),
-		"decisions_pending",
-		"agent_rules",
-	],
+	auto_land: ["not_open", "head_moved", "awaiting_pick", ...PICK_GATES.slice(2), ...PICK_CLEARS, "agent_rules"],
 	// The pick already passed the rest, or the queue's own required checks decide them.
 	queue_tick: [
 		"held",
+		"maintainer_wait",
 		"afk_unsure",
 		"changes_requested",
 		"caused_by",
 		"signal",
 		"unreviewed",
 		"security_pass",
+		...PICK_CLEARS,
 		"agent_rules",
 	],
 };
@@ -542,7 +542,7 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 	const unattested = (): PrBlocker | false => {
 		if (record?.state !== "current" || !record.localReview)
 			return blocker("missing_review", "no passing quest review is on its exact head");
-		if (record.askFirst === null) return blocker("ask_first", "its review attests nothing about the Ask first gates");
+		if (record.askFirst === null) return blocker("ask_first", UNATTESTED);
 		const tripped = humanGates(record.askFirst, orchestrator);
 		return tripped.length > 0 && askFirst(tripped);
 	};

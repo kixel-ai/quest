@@ -5,6 +5,7 @@ import { UNREFUSED } from "@kixel-ai/quest-cli/pr/hold";
 import { contains, enqueue, type RemoteRead } from "@kixel-ai/quest-cli/pr/land";
 import { PREEXISTING, treeCheck } from "@kixel-ai/quest-cli/pr/landed";
 import { type LandingReceipt, Refusal } from "@kixel-ai/quest-core/forge";
+import { PROMOTION } from "@kixel-ai/quest-core/manifest";
 import { evaluatePr } from "@kixel-ai/quest-core/pr-policy";
 import { DANGLING, UNSIZED } from "@kixel-ai/quest-core/rules";
 import {
@@ -20,9 +21,10 @@ import type { Reason } from "@kixel-ai/quest-github/land";
 import { lacksApproval, queueHead } from "@kixel-ai/quest-github/merge";
 import { contributorClearance, unreviewedProtected } from "@kixel-ai/quest-github/review-trust";
 import { describe, readSignals, tookOver } from "@kixel-ai/quest-github/signals";
-import { baseRemote, type Entry, isHeld, type LandMethod, mergeBase, PROMOTION, readPull } from "./land";
+import { baseRemote, described, type Entry, isHeld, type LandMethod, mergeBase, readPull } from "./land";
 import { IDLE_DELAY, interrupted, save, transient } from "./land-daemon";
 import type { Dependabot } from "./land-dependabot";
+import { headGates, unpicked } from "./land-gates";
 import { GenerateRefusal, generatedBy, generation, regenerate } from "./land-generated";
 import { type PushToken, pinBase, tryGit } from "./land-git";
 import { push, remoteHead } from "./land-head";
@@ -45,6 +47,15 @@ import { type Filing, type RedFiling, readRed, saveRed, scanRed, suiteName } fro
 
 class ReviewRefusal extends Handback {}
 class SignalRefusal extends Handback {}
+/** Its author, or a person's pick, must settle `reason` first. */
+class PickRefusal extends Handback {
+	constructor(
+		readonly reason: Reason,
+		message: string,
+	) {
+		super(message);
+	}
+}
 /** A hold ends the pick: it is said, but asks the author for nothing. */
 class HeldRefusal extends Handback {}
 
@@ -527,7 +538,9 @@ export async function advanceRemovals(
 					? "unreviewed"
 					: error instanceof SignalRefusal
 						? "unanswered_signal"
-						: failure.reason;
+						: error instanceof PickRefusal
+							? error.reason
+							: failure.reason;
 			const action = reason === "unreviewed" ? "/quest-review" : "/quest-iterate";
 			const output = error instanceof GenerateRefusal ? error.output : "";
 			// Each line is marked as quoted, so none can pass for the watcher's own.
@@ -595,8 +608,13 @@ async function requeue(
 	const clearance =
 		held.signals.length > 0 || unreviewed !== null ? null : await contributorClearance(github, pr, head);
 	const uncleared = clearance === null || clearance.trusted ? null : clearance.uncleared;
-	const [blocked] = evaluatePr({ signals: held.signals, unreviewed, uncleared }, "queue_tick").blockers;
-	if (blocked !== undefined) {
+	const { body } = described(pull);
+	const [blocked] = evaluatePr({ body, signals: held.signals, unreviewed, uncleared }, "queue_tick").blockers;
+	const needs =
+		blocked !== undefined
+			? null
+			: await unpicked(github, pr, pull, await headGates(github, pr, head, base, state, root));
+	if (blocked !== undefined || needs !== null) {
 		// A workflow may have queued the head while the checks above ran, so act on the PR as it is now.
 		pull = await readPull(github, id);
 		if (string(pull.headRefOid) !== head) throw new Handback("head moved before it was re-enqueued");
@@ -613,8 +631,19 @@ async function requeue(
 				"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
 				{ id },
 			);
-		if (blocked.code === "signal") throw new SignalRefusal(`its head is held by ${describe(held.signals)}`);
-		throw new ReviewRefusal(`its head ${blocked.detail}`);
+		if (needs !== null)
+			throw needs.reason === "unreviewed"
+				? new ReviewRefusal(needs.detail)
+				: new PickRefusal(needs.reason, needs.detail);
+		switch (blocked!.code) {
+			case "signal":
+				throw new SignalRefusal(`its head is held by ${describe(held.signals)}`);
+			case "maintainer_wait":
+			case "caused_by":
+				throw new PickRefusal(blocked!.code, blocked!.detail!);
+			default:
+				throw new ReviewRefusal(`its head ${blocked!.detail}`);
+		}
 	}
 	if (!queued(pull, dropped)) {
 		try {

@@ -2,7 +2,7 @@
 // `bun test --parallel` runs its files in separate workers.
 
 import { expect } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { committedSources } from "@kixel-ai/quest-cli/quest/tree";
@@ -87,6 +87,8 @@ export interface Pull {
 	fork?: string;
 	/** Its author's login and association with the base, a maintainer who owns it by default. */
 	author?: { login: string; association: string; bot?: boolean };
+	/** The person who pushed its branch, its author by default. */
+	pusher?: string;
 	/** Its reviews, threads, and comments as the signal reader reads them; none by default. */
 	activity?: Record<string, unknown>;
 	/** Its `updatedAt` timestamp in OPEN, when testing signal caching across passes. */
@@ -158,7 +160,10 @@ export interface World {
 	/** Called on each read of a PR's queue state, as a change GitHub makes while the watcher reads it. */
 	onPull?: (pull: Pull) => void;
 	onLandingState?: (pull: Pull) => void;
-	/** The `quest review` statuses set on each commit, oldest first; GitHub's listing keeps only each commit's newest. */
+	/**
+	 * The `quest review` statuses set on each commit, oldest first; GitHub's listing keeps only each commit's newest. By
+	 * default a passing one, which trips no `Ask first` gate, is on each PR's head.
+	 */
 	reviews?: Record<string, Record<string, unknown>[]>;
 }
 
@@ -179,6 +184,26 @@ export const labelsOf = (pull: Pull) => ({ nodes: (pull.labels ?? []).map((name)
 
 export function git(cwd: string, ...args: string[]): string {
 	return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+}
+
+/** GitHub's compare of the base `ref` with `head`: their merge base. */
+const forkOf = (world: World, ref: string, head: string) =>
+	world.origin ? git(world.origin, "merge-base", /^[0-9a-f]{40}$/.test(ref) ? ref : `refs/heads/${ref}`, head) : GROUP;
+
+/** The maintainer's passing `quest review` status on `head`, whose description ends in `rest`. */
+export const passed = (world: World, head: string, rest = ", asks none", base = "main") => ({
+	id: `SC_${head.slice(0, 8)}`,
+	state: "SUCCESS",
+	description: `Review: passed${rest}`,
+	targetUrl: `https://github.com/upstream/project/compare/${forkOf(world, base, head)}...${head}`,
+	createdAt: at(-90),
+	creator: { __typename: "User", login: "maintainer" },
+});
+
+function passing(world: World, number: number): NonNullable<World["reviews"]> {
+	const pull = world.pulls.find((item) => item.number === number)!;
+	const head = headOf(world, pull);
+	return { [head]: [passed(world, head, undefined, pull.base)] };
 }
 
 export function removalNode(event: Removed) {
@@ -300,7 +325,7 @@ export function deps(world: World): GitHubDependencies {
 				if (query.includes("defaultBranchRef"))
 					return Response.json({ data: { repository: { defaultBranchRef: { name: "main" } } } });
 				if (query.includes("query ReviewStatuses")) {
-					const nodes = Object.entries(world.reviews ?? {}).map(([oid, set]) => ({
+					const nodes = Object.entries(world.reviews ?? passing(world, variables.number)).map(([oid, set]) => ({
 						commit: { oid, status: { context: set.at(-1) ?? null } },
 					}));
 					return Response.json({
@@ -312,6 +337,17 @@ export function deps(world: World): GitHubDependencies {
 							},
 						},
 					});
+				}
+				if (query.includes("query FileTexts(")) {
+					const { origin } = world;
+					const text = (path: string) => {
+						if (!origin) return null;
+						const { status, stdout } = spawnSync("git", ["-C", origin, "show", path], { encoding: "utf8" });
+						return status === 0 ? { text: stdout, isTruncated: false } : null;
+					};
+					const files = Object.entries(variables).filter(([name]) => /^f\d+$/.test(name));
+					const repository = Object.fromEntries(files.map(([name, path]) => [name, text(String(path))]));
+					return Response.json({ data: { repository } });
 				}
 				const pullOf = () => world.pulls.find((item) => `PR_${item.number}` === variables.id)!;
 				const aliases = [...query.matchAll(/\bp(\d+): pullRequest\(number: \d+\)/g)].map((m) => Number(m[1]));
@@ -439,6 +475,7 @@ export function deps(world: World): GitHubDependencies {
 						data: {
 							node: {
 								number: pull.number,
+								title: pull.title ?? `PR ${pull.number}`,
 								body: pull.body ?? "",
 								repository: { nameWithOwner: "upstream/project" },
 								state: pull.state ?? "OPEN",
@@ -622,7 +659,7 @@ export function deps(world: World): GitHubDependencies {
 			const compared = /^\/repos\/upstream\/project\/compare\/([^/]+)\.\.\.(\w+)$/.exec(path);
 			if (compared) {
 				const [, base, head] = compared;
-				const from = world.origin ? git(world.origin, "merge-base", `refs/heads/${base}`, head!) : GROUP;
+				const from = forkOf(world, base!, head!);
 				const changed = world.origin ? git(world.origin, "diff", "--name-only", "--no-renames", from, head!) : "";
 				const files = changed
 					.split("\n")
@@ -674,9 +711,22 @@ export function deps(world: World): GitHubDependencies {
 			}
 			const activity = /^\/repos\/upstream\/project\/activity$/.exec(path);
 			if (activity) {
-				const pull = world.pulls.find((item) => branchOf(item) === url.searchParams.get("ref"))!;
+				const pull = world.pulls.find(
+					(item) => branchOf(item) === url.searchParams.get("ref")?.replace("refs/heads/", ""),
+				)!;
 				world.onActivity?.(pull);
-				return Response.json(world.unlisted?.includes(pull.number) ? [] : pushes(world, pull));
+				if (world.unlisted?.includes(pull.number)) return Response.json([]);
+				const actor = pull.pusher
+					? { login: pull.pusher, type: "User" }
+					: { login: pull.author?.login ?? "maintainer", type: pull.author?.bot ? "Bot" : "User" };
+				return Response.json(
+					pushes(world, pull).map((row, index, rows) => ({
+						...row,
+						...(index === rows.length - 1 && { activity_type: "branch_creation" }),
+						before: rows[index + 1]?.after ?? "0".repeat(40),
+						actor,
+					})),
+				);
 			}
 			throw new Error(`unexpected request: ${path}`);
 		}) as typeof fetch,

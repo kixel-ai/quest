@@ -1,4 +1,15 @@
-import { array, GitHubDeadline, type GitHubReader, link, type ObjectValue, object, string, unanswered } from "./client";
+import type { Repository } from "@kixel-ai/quest-core/forge";
+import {
+	array,
+	GitHubDeadline,
+	type GitHubReader,
+	link,
+	type ObjectValue,
+	object,
+	repositoryPath,
+	string,
+	unanswered,
+} from "./client";
 import { pinned } from "./land";
 
 /** Repository activity types that move a branch to a new head, including merges into it. */
@@ -82,4 +93,41 @@ export async function headBefore(
 	// GitHub lists a push seconds to minutes late; until the current head's is listed, an earlier one may be missing.
 	if (!pushes.some((push) => push.sha === head) || pushes.some((push) => push.time === time)) return null;
 	return pushes.find((push) => push.time < time)?.sha ?? null;
+}
+
+/**
+ * Whether bot `login` made every push that led `branch` of `repository` to `head`, back to the one that created it. A
+ * commit names whatever author its pusher wrote, so only GitHub's own push activity tells a bot's branch from one a
+ * person pushed to. A listing the token cannot read, or that does not show `head`'s push yet, proves nothing.
+ */
+export async function pushedOnlyBy(
+	github: GitHubReader,
+	repository: Repository,
+	branch: string,
+	head: string,
+	login: string,
+): Promise<boolean> {
+	let path: string | undefined =
+		`${repositoryPath(repository)}/activity?ref=${encodeURIComponent(`refs/heads/${branch}`)}&per_page=100`;
+	let cursor = head.toLowerCase();
+	while (path) {
+		let response: Response;
+		try {
+			response = await github.request(path, { allow: [403, 404] });
+		} catch (error) {
+			if (error instanceof GitHubDeadline || unanswered(error) || !(error instanceof Error)) throw error;
+			return false;
+		}
+		if (!response.ok) return false;
+		// Newest first, so each push that `cursor` names is followed to the one before it.
+		for (const row of array(await response.json())) {
+			if (!BRANCH_UPDATES.includes(string(row.activity_type)) || string(row.after).toLowerCase() !== cursor) continue;
+			const actor = row.actor == null ? {} : object(row.actor);
+			if (actor.type !== "Bot" || actor.login !== login) continue;
+			if (row.activity_type === "branch_creation") return true;
+			cursor = string(row.before).toLowerCase();
+		}
+		path = link(response, "next");
+	}
+	return false;
 }

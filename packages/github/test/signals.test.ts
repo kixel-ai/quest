@@ -2,10 +2,13 @@ import { expect, describe as group, test } from "bun:test";
 import { collaboratorPermission } from "@kixel-ai/quest-test-support/collaborator";
 import { GitHubReader } from "../src/client";
 import type { Activity } from "../src/online-review";
-import { authorOf, canPush, readSignals, signals, tookOver } from "../src/signals";
+import { authorOf, canPush, landPicked, readSignals, signals, tookOver } from "../src/signals";
 
 const HEAD = "h".repeat(40);
 const OLD = "o".repeat(40);
+/** Heads as a comment names them. */
+const HEX = "a1".repeat(20);
+const OTHER = "b2".repeat(20);
 const URL_ = "https://github.com/acme/proj/pull/1";
 const WRITERS = new Set(["maintainer"]);
 const bot = (login: string) => ({ __typename: "Bot", login });
@@ -479,6 +482,50 @@ group("canPush and writersOf", () => {
 			},
 		});
 		expect(await tookOver(client, repo, 1)).toBe(false);
+	});
+
+	const picks = (...bodies: [author: object, association: string, body: string][]) =>
+		fakeGitHub({
+			rest: { outsider: "read" },
+			pull: {
+				comments: bodies.map(([author, authorAssociation, body], index) => ({
+					...comment(author, body, `2026-11-10T17:1${index}:00Z`, String(index)),
+					authorAssociation,
+				})),
+			},
+		}).client;
+
+	test("a pick of a head to land holds nothing, while every other decision still does and picks nothing", async () => {
+		const picked = picks([person, "OWNER", `Maintainer decision: land ${HEX}\n\nWorth the break.`]);
+		expect((await readSignals(picked, repo, [1])).get(1)!.signals).toEqual([]);
+		expect(await landPicked(picked, repo, 1, [HEX])).toBe(true);
+		expect(await landPicked(picked, repo, 1, [OTHER, HEX.toUpperCase()])).toBe(true);
+		expect(await landPicked(picked, repo, 1, [OTHER])).toBe(false);
+		expect(await landPicked(picked, repo, 1, [])).toBe(false);
+		for (const body of [
+			"Maintainer decision: rename the flag before landing",
+			`Maintainer decision: land ${HEX} once the flag is renamed`,
+			`Maintainer decision: land ${HEX.slice(0, 12)}`,
+		]) {
+			const held = picks([person, "OWNER", body]);
+			expect((await readSignals(held, repo, [1])).get(1)!.signals).toMatchObject([{ kind: "decision" }]);
+			expect(await landPicked(held, repo, 1, [HEX])).toBe(false);
+		}
+	});
+
+	test("a pick of an unreviewed head holds nothing and settles nothing a review asks", async () => {
+		const client = picks([person, "OWNER", `Maintainer decision: land unreviewed ${HEX}`]);
+		expect((await readSignals(client, repo, [1])).get(1)!.signals).toEqual([]);
+		expect(await landPicked(client, repo, 1, [HEX])).toBe(false);
+	});
+
+	test("only a person who can push picks a head", async () => {
+		const body = `Maintainer decision: land ${HEX}`;
+		const outsider = { __typename: "User", login: "outsider" };
+		for (const association of ["NONE", "CONTRIBUTOR"])
+			expect(await landPicked(picks([outsider, association, body]), repo, 1, [HEX])).toBe(false);
+		expect(await landPicked(picks([bot("helper"), "COLLABORATOR", body]), repo, 1, [HEX])).toBe(false);
+		expect(await landPicked(picks([outsider, "NONE", body], [person, "OWNER", body]), repo, 1, [HEX])).toBe(true);
 	});
 
 	test("a finding posted before its required check starts holds when the base's rules name its app", async () => {

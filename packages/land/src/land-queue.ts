@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { contains } from "@kixel-ai/quest-cli/pr/land";
 import { holds, isQuest } from "@kixel-ai/quest-core/doc";
 import type { Repository } from "@kixel-ai/quest-core/forge";
+import { BACK_SYNC, PROMOTION } from "@kixel-ai/quest-core/manifest";
 import { landedComment } from "@kixel-ai/quest-github/claims";
 import {
 	array,
@@ -25,7 +26,6 @@ import { pathProtected } from "@kixel-ai/quest-github/review-trust";
 import { readSignals } from "@kixel-ai/quest-github/signals";
 import type { QueueEvent, QueueFailure } from "@kixel-ai/quest-protocol/queue";
 import {
-	BACK_SYNC,
 	BOT,
 	baseRemote,
 	type CandidateCheck,
@@ -40,7 +40,6 @@ import {
 	type LandMethod,
 	MergeWorktree,
 	type Plan,
-	PROMOTION,
 	pickBlockers,
 	readPull,
 	requiredChecks,
@@ -53,6 +52,7 @@ import {
 import { type Alerts, alertBody } from "./land-alerts";
 import { IDLE_DELAY, type PassState, PermissionRefused, QUEUE_STATE, save, transient } from "./land-daemon";
 import { requiredCheckFailures } from "./land-events";
+import { type HeadGates, headGates, unpicked } from "./land-gates";
 import { git, pinBase, tryGit } from "./land-git";
 import { deleteRef, push, pushForbidden, remoteHead } from "./land-head";
 import { carriedBy, post, quoted } from "./land-publish";
@@ -81,7 +81,7 @@ import {
 	removalLog,
 } from "./land-watch";
 import { runnerFailure, runnerShutdown, transientInfraFailure } from "./land-watch-flaky";
-import { repoBranches } from "./land-watch-red";
+import { branchesAt } from "./land-watch-red";
 
 /** Whether a pick is a release-plz release PR, which lands alone so GitHub ties its release commit to it alone. */
 const isRelease = ({ branch }: Entry) => branch.startsWith("release-plz-") || branch.startsWith("release-plz/");
@@ -140,6 +140,8 @@ export interface OwnQueue extends Recovery {
 	 * a review covered it when this process last asked, so an idle pass asks GitHub nothing.
 	 */
 	reviewed?: Map<number, { key: string; protects: boolean; covered: boolean }>;
+	/** Each queued pick's {@link headGates} at `enabledAt base head`, read again before a landing. */
+	gates?: Map<number, { key: string; gates: HeadGates }>;
 	/** Unresolved candidate-check warnings emitted on the last pass, so unchanged misconfigurations log once. */
 	warnedChecks?: Set<string>;
 	/** Agent-rule checks cached for each exact queued head and base. */
@@ -459,7 +461,7 @@ class Queue {
 		if (tryGit(root, ["cat-file", "-e", `${sha}^{commit}`]).status !== 0)
 			await read(root, ["fetch", "--quiet", "--no-tags", this.remote, sha]);
 		pinBase(root, plan.base.ref, sha);
-		const branches = repoBranches(root, sha);
+		const branches = branchesAt(root, sha);
 		if (branches === null) return `${this.base}'s quest.toml at ${sha} does not name its merge and stable branches`;
 		if (this.base !== (branch === PROMOTION ? branches.stable : branches.merge)) return false;
 		return plan.mergeRefusal ?? true;
@@ -1010,7 +1012,7 @@ class Queue {
 		// the commit a head moves to has none, so the verdict on the tested head carries to it.
 		for (const member of active.members) {
 			const [stands, unreviewed] = await Promise.all([
-				this.standsAt(member, member.entry.approved, resolvesThreads),
+				this.standsAt(member, member.entry.approved, resolvesThreads, true),
 				this.unreviewed(member.entry, active.base, true),
 			]);
 			if (!stands || unreviewed !== null) return this.giveUp(member.entry);
@@ -1078,10 +1080,16 @@ class Queue {
 	/**
 	 * Whether `member` may still land with GitHub showing its PR at `head`: open, armed by the same request, with no
 	 * changes requested, no failed review, unanswered signal, or, when the base `resolvesThreads`, unresolved thread,
-	 * unheld, cleared, linking the issues its commit closes, and, landing as a merge commit in a squash queue, still from
-	 * the sync branch it was built from.
+	 * unheld, cleared, waiting on nothing, needing no person's pick it lacks, linking the issues its commit closes, and,
+	 * landing as a merge commit in a squash queue, still from the sync branch it was built from. `again` reads anew what
+	 * only {@link unpicked} keeps.
 	 */
-	async standsAt({ entry, closes, method }: Member, head: string, resolvesThreads: boolean): Promise<boolean> {
+	async standsAt(
+		{ entry, closes, method }: Member,
+		head: string,
+		resolvesThreads: boolean,
+		again = false,
+	): Promise<boolean> {
 		const pull = await readPull(this.github, entry.id);
 		const request = pull.autoMergeRequest == null ? null : object(pull.autoMergeRequest);
 		if (
@@ -1100,17 +1108,19 @@ class Queue {
 			entry.enabledAt,
 			carriedBy(this.queue.state, entry.number, entry.approved),
 		);
-		const [held, threads, uncleared, closing] = await Promise.all([
+		const [held, threads, uncleared, closing, unpicked] = await Promise.all([
 			readSignals(this.github, this.repository, [entry.number], carried && new Map([[entry.number, carried]])),
 			resolvesThreads ? unresolved(this.github, entry.id) : 0,
 			// The PR body may have changed since this pass's check, and a contributor's lands only as its pass read it.
 			this.uncleared(entry),
 			this.closing(entry),
+			this.unpicked(entry, pull, this.data.active!.base, again),
 		]);
 		const read = held.get(entry.number)!;
 		return (
 			read.head === head &&
 			threads === 0 &&
+			unpicked === null &&
 			pickBlockers(pull, { signals: read.signals, uncleared }).length === 0 &&
 			// The issues it closes are in its commit, so a change since gives the candidate up for one that names them.
 			closing.join("\n") === closes.join("\n")
@@ -1510,7 +1520,7 @@ class Queue {
 	 */
 	async unreviewed({ number, approved }: Entry, base: string, again = false): Promise<string | null> {
 		this.queue.reviewed ??= new Map();
-		const { reviewed, root, state, read } = this.queue;
+		const { reviewed, root, state } = this.queue;
 		const key = `${base} ${approved}`;
 		const pr = { ...this.repository, number, base: this.base };
 		let known = reviewed.get(number);
@@ -1520,12 +1530,36 @@ class Queue {
 			reviewed.set(number, known);
 		}
 		if (!known.protects || (known.covered && !again)) return null;
-		// A regeneration is proven by replaying it, which needs the head here, before any candidate fetched it.
-		if (tryGit(root, ["cat-file", "-e", `${approved}^{commit}`]).status !== 0)
-			await read(root, ["fetch", "--quiet", "--no-tags", this.remote, approved]);
+		await this.fetchHead(approved);
 		const why = await unreviewedHead(this.github, pr, approved, state, root);
 		known.covered = why === null;
 		return why;
+	}
+
+	/** Fetch the pinned head `sha`: a regeneration is proven by replaying it, which needs it before any candidate has. */
+	async fetchHead(sha: string): Promise<void> {
+		const { root, read } = this.queue;
+		if (tryGit(root, ["cat-file", "-e", `${sha}^{commit}`]).status !== 0)
+			await read(root, ["fetch", "--quiet", "--no-tags", this.remote, sha]);
+	}
+
+	/**
+	 * Why landing `entry`, as the live `pull` shows it, on commit `base` still takes a person's pick, as {@link unpicked}
+	 * says; null when it may land. What its reviews attest and who picked it hold until a landing asks `again`.
+	 */
+	async unpicked({ number, approved, enabledAt }: Entry, pull: ObjectValue, base: string, again = false) {
+		this.queue.gates ??= new Map();
+		const { gates, state, root } = this.queue;
+		// A pick made again may follow a comment this one lacked.
+		const key = `${enabledAt} ${base} ${approved}`;
+		const pr = { ...this.repository, number, base: this.base };
+		let known = gates.get(number);
+		if (known?.key !== key || again) {
+			await this.fetchHead(approved);
+			known = { key, gates: await headGates(this.github, pr, approved, base, state, root) };
+			gates.set(number, known);
+		}
+		return unpicked(this.github, pr, pull, known.gates);
 	}
 
 	/** Where the active candidate's required checks stand on its tip, and the runs on the candidate branch. */
@@ -1635,6 +1669,8 @@ export async function ownPass(
 	for (const item of plan.eject) await own.disarm(plan, item);
 	for (const number of queue.reviewed?.keys() ?? [])
 		if (!plan.queue.some((entry) => entry.number === number)) queue.reviewed!.delete(number);
+	for (const number of queue.gates?.keys() ?? [])
+		if (!plan.queue.some((entry) => entry.number === number)) queue.gates!.delete(number);
 	const held = new Set<number>();
 	for (const entry of plan.queue) {
 		if (own.ended.has(entry.number)) continue;
@@ -1645,9 +1681,11 @@ export async function ownPass(
 		}
 		const fork = queue.refuseForks && isFork(pull, own.name);
 		const caused = fork ? null : causedByRefusal(pull);
-		const failed = fork || caused !== null ? null : failedReview(pull, entry.approved);
+		const waiting = pickBlockers(pull).find(({ code }) => code === "maintainer_wait")?.detail ?? null;
+		const barred = fork || caused !== null || waiting !== null;
+		const failed = barred ? null : failedReview(pull, entry.approved);
 		// A contributor's head builds on the runner, so it waits for a security pass of it and its PR body as they are now.
-		const refused = fork || caused !== null || failed !== null;
+		const refused = barred || failed !== null;
 		const uncleared = refused ? null : await own.uncleared(entry);
 		// Judging a regeneration may fetch and replay the head, so an uncleared one is refused first.
 		const unreviewed = refused || uncleared !== null ? failed : await own.unreviewed(entry, plan.base.sha);
@@ -1655,10 +1693,18 @@ export async function ownPass(
 			? "fork_head"
 			: caused !== null
 				? "caused_by"
-				: unreviewed !== null
-					? "unreviewed"
-					: "security_pass";
-		let detail = fork ? "fork pull requests cannot use the private runner" : (caused ?? unreviewed ?? uncleared);
+				: waiting !== null
+					? "maintainer_wait"
+					: unreviewed !== null
+						? "unreviewed"
+						: "security_pass";
+		let detail = fork
+			? "fork pull requests cannot use the private runner"
+			: (caused ?? waiting ?? unreviewed ?? uncleared);
+		if (detail === null) {
+			const unpicked = await own.unpicked(entry, pull, plan.base.sha);
+			if (unpicked !== null) ({ reason, detail } = unpicked);
+		}
 		if (detail === null) {
 			const sync = await own.sync(plan, entry, pull);
 			if (sync === true) own.syncs.add(entry.number);

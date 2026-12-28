@@ -48,7 +48,7 @@ import { classifyCheck } from "@kixel-ai/quest-github/status";
 import { git, mergeConflicts, tryGit, unmerged } from "./land-git";
 
 const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
-	number body repository { nameWithOwner } state baseRefName headRefOid mergeStateStatus reviewDecision mergeQueueEntry { enqueuedAt } autoMergeRequest { enabledAt commitBody }
+	number title body repository { nameWithOwner } state baseRefName headRefOid mergeStateStatus reviewDecision mergeQueueEntry { enqueuedAt } autoMergeRequest { enabledAt commitBody }
 	labels(first: 100) { nodes { name } }
 	headRefName headRepository { nameWithOwner }
 	commits(last: 1) { nodes { commit { oid status { context(name: "${REVIEW_CONTEXT}") { state description } } } } }
@@ -63,15 +63,22 @@ export async function readPull(github: GitHub, id: string): Promise<ObjectValue>
 const decisionOf = ({ reviewDecision }: ObjectValue): string | null =>
 	typeof reviewDecision === "string" ? reviewDecision.toLowerCase() : null;
 
+/** The title and body of a live `pull`, which every gate that judges them reads; the body may be empty. */
+export function described({ title, body }: ObjectValue): { title: string; body: string } {
+	if (typeof title !== "string" || typeof body !== "string")
+		throw new Error("invalid GitHub response: expected a pull request title and body");
+	return { title, body };
+}
+
 /** Why the pick of a live `pull` no longer stands, most pressing first, by what it says and what `read` adds. */
 export function pickBlockers(pull: ObjectValue, read: Partial<LandFacts> = {}): PrBlocker[] {
-	const { body } = pull;
-	if (typeof body !== "string") throw new Error("invalid GitHub response: expected a pull request body");
+	const { title, body } = described(pull);
 	return evaluatePr(
 		{
 			holds: array(object(pull.labels).nodes)
 				.map(({ name }) => ({ label: string(name) }))
 				.filter(({ label }) => isHoldLabel(label)),
+			title,
 			body,
 			afkUnsure: afkUnsure(body),
 			reviewDecision: decisionOf(pull),
@@ -116,11 +123,6 @@ export async function unclearedPick(
 	const clearance = await contributorClearance(github, { ...repository, number: entry.number, base }, entry.approved);
 	return clearance.trusted ? null : clearance.uncleared;
 }
-
-/** The branch promoting `[repo] merge` into `[repo] stable`, which only its refresh job writes. */
-export const PROMOTION = "quest-sync/main-to-stable";
-/** The branch syncing `[repo] stable` back into `[repo] merge`. */
-export const BACK_SYNC = "quest-sync/stable-to-main";
 
 /** How the watcher's own queue lands each PR: as a squash commit, or as a merge commit keeping its ancestry. */
 export type LandMethod = "squash" | "merge";

@@ -20,6 +20,7 @@ import {
 	headOf,
 	LAUNCH,
 	type Pull,
+	passed,
 	REPOSITORY,
 	recoverySetup,
 	type upstream,
@@ -53,7 +54,7 @@ function reviewed(repo: ReturnType<typeof upstream>, head: string) {
 		[head]: [
 			{
 				state: "SUCCESS",
-				description: "Review: passed",
+				description: "Review: passed, asks none",
 				targetUrl: target,
 				createdAt: at(0),
 				creator: { __typename: "User", login: "maintainer" },
@@ -497,5 +498,63 @@ exit 1
 		expect(next).toContain(`requeued 5 ${fixed()}`);
 		expect(git(repo.origin, "rev-parse", `${fixed()}^1`, `${fixed()}^2`).split("\n")).toEqual([first, newer]);
 		expect(carriedBy(state, 5, fixed())).toEqual({ heads: [head, first], picked: at(1) });
+	});
+
+	/** The watcher's requeue of a pick it regenerated the head of, given the PR's `change` and its reviews. */
+	async function regenerated(change: (head: string) => Partial<Pull>, asks: string | null) {
+		const { repo, state, context } = recoverySetup();
+		repo.advance(GENERATED);
+		const head = repo.pull(5, { lock: "2\n", "nix/hash": "2\n" });
+		repo.advance({ "nix/hash": "base\n" });
+		const pull: Pull = {
+			number: 5,
+			head,
+			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+			removals: [{ id: "R1", createdAt: at(5), reason: "merge_conflict", actor: "github-merge-queue", before: head }],
+			mergeState: "BLOCKED",
+			...change(head),
+		};
+		const github = { ...world([pull]), origin: repo.origin };
+		github.reviews = asks === null ? {} : { [head]: [passed(github, head, `, asks ${asks}`)] };
+		github.now = Date.parse(at(6));
+		context.generator = join(state, "generator");
+		writeFileSync(context.generator, '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
+		const watch = () => watchPass(REPOSITORY, { state }, deps(github), context);
+		expect(await watch()).toEqual(["removed 5 merge_conflict fix"]);
+		await context.running!.done;
+		const [result] = await watch();
+		const fixed = git(repo.origin, "rev-parse", "refs/heads/branch-5");
+		expect(fixed).not.toBe(head);
+		return {
+			requeued: result === `requeued 5 ${fixed}`,
+			ejected: EJECTED.exec(github.comments[5]?.at(-1)?.body ?? "")?.[1],
+		};
+	}
+	const picked = (sha: string): Partial<Pull> => ({
+		activity: {
+			comments: {
+				pageInfo: { hasNextPage: false, endCursor: null },
+				nodes: [
+					{
+						url: "https://github.com/upstream/project/pull/5#issuecomment-1",
+						author: { __typename: "User", login: "maintainer" },
+						authorAssociation: "OWNER",
+						body: `Maintainer decision: land ${sha}`,
+						createdAt: at(0),
+					},
+				],
+			},
+		},
+	});
+
+	test("a person's pick carries to the head the watcher regenerated from the one it names", async () => {
+		expect(await regenerated(picked, "pivot")).toMatchObject({ requeued: true });
+		expect(await regenerated(() => picked("e".repeat(40)), "pivot")).toEqual({ requeued: false, ejected: "ask_first" });
+	});
+
+	test("a bot's update the watcher regenerated needs no review unless a person pushed to it", async () => {
+		const author = { login: "dependabot[bot]", association: "NONE", bot: true };
+		expect(await regenerated(() => ({ author }), null)).toMatchObject({ requeued: true });
+		expect(await regenerated(() => ({ author, pusher: "octocat" }), null)).toMatchObject({ requeued: false });
 	});
 });

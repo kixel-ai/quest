@@ -53,7 +53,9 @@ what it says. `--by` then defaults to `maintainer`, the only value it takes. Ite
 no other; without `--index` it exits 3 and lists the unsettled ones. `--comment`
 also posts a maintainer or orchestrator decision as a `Maintainer decision:` or
 `Orchestrator decision:` comment, which
-[holds the head](../merge-queue.md#signals-that-hold-a-head) until answered.
+[holds the head](../merge-queue.md#signals-that-hold-a-head) until answered. Only a
+maintainer's `land <sha>` holds nothing: it
+[picks that head](own.md#what-only-a-person-may-land).
 
 `--found` takes `check`, `reviewer` (with `--reviewer <name>`), `queue`,
 `canary`, `person`, or `customer`. `--replaces <pr-url>` names a closed,

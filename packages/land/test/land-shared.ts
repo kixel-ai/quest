@@ -410,6 +410,18 @@ export class Forge {
 		return found;
 	}
 
+	/** The files a `FileTexts` query names, from the real commits; null when `init` asks anything else. */
+	private texts(init: RequestInit | undefined): Response | null {
+		const { query = "", variables = {} } = init?.body ? JSON.parse(String(init.body)) : {};
+		if (!query.includes("query FileTexts(")) return null;
+		const files = Object.entries(variables as Record<string, string>).filter(([name]) => /^f\d+$/.test(name));
+		const repository = files.map(([name, path]) => {
+			const { status, stdout } = spawnSync("git", ["-C", this.origin, "show", path], { encoding: "utf8" });
+			return [name, status === 0 ? { text: stdout, isTruncated: false } : null];
+		});
+		return Response.json({ data: { repository: Object.fromEntries(repository) } });
+	}
+
 	/** GitHub's compare of a base with a head, given the changes the real commits hold, which the fake's world does not. */
 	private async compared(
 		input: Parameters<typeof fetch>[0],
@@ -423,11 +435,24 @@ export class Forge {
 			return new Response(git(this.origin, "diff", range));
 		// The world lacks a head pushed since its last read, and compares a base named by commit another way.
 		const known = response.ok && !/^[0-9a-f]{40}$/.test(from);
-		const compared = known
-			? ((await response.json()) as object)
-			: { merge_base_commit: { sha: git(this.origin, "merge-base", decodeURIComponent(from), head) } };
+		const compared = {
+			...(known && ((await response.json()) as object)),
+			merge_base_commit: { sha: git(this.origin, "merge-base", decodeURIComponent(from), head) },
+		};
 		const files = git(this.origin, "diff", "--no-renames", "--name-only", range).split("\n").filter(Boolean);
 		return Response.json({ ...compared, files: files.map((filename) => ({ filename })) });
+	}
+
+	/** The `quest review` statuses the world lists, each targeting its head's diff between the real commits. */
+	private async bound(init: RequestInit | undefined, response: Response): Promise<Response> {
+		const { query = "", variables = {} } = init?.body ? JSON.parse(String(init.body)) : {};
+		if (!query.includes("query ReviewStatuses")) return response;
+		const base = this.repo.pulls.find((pull) => pull.number === variables.number)?.base ?? "main";
+		const text = (await response.text()).replaceAll(
+			/\/compare\/\w+\.\.\.([0-9a-f]{40})/g,
+			(_, head) => `/compare/${git(this.origin, "merge-base", base, head)}...${head}`,
+		);
+		return new Response(text, response);
 	}
 
 	readonly merges: { number: number; body: Record<string, unknown>; authorization: string | null }[] = [];
@@ -518,7 +543,9 @@ export class Forge {
 						}
 					}
 				}
-				const response = await this.compared(input, init, await fetch(input, init));
+				const texts = this.texts(init);
+				if (texts) return texts;
+				const response = await this.bound(init, await this.compared(input, init, await fetch(input, init)));
 				if (base && response.ok && ((await response.clone().json()) as { merged?: boolean }).merged) {
 					const pull = this.repo.pulls.find((pull) => pull.number === Number(number))!;
 					// A fast-forward, as the push of a squash on main was: it fails if main moved.

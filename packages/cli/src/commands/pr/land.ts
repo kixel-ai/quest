@@ -29,9 +29,9 @@ export function registerLand(cli: Cli, pr: Command): void {
 		.option("--rebase", "Rebase and merge")
 		.option(
 			"--auto",
-			"Record a coordinator auto-merge pick (default: manual). Refuses a PR labeled quest:awaiting-pick, with a " +
-				"## Waiting section, or whose review flagged decisions no Maintainer: entry in ## Decisions settles, " +
-				"unless it only parks a quest",
+			"Record a coordinator auto-merge pick (default: the user's own, which it comments on the PR when only they " +
+				"may land it). Refuses a PR labeled quest:awaiting-pick, one that changes agent rules, and one whose " +
+				"review tripped an Ask first gate or flagged unsettled decisions, or whose title marks a breaking change",
 		)
 		.option("--direct", "Merge at once when repository auto-merge is disabled; wait for checks to pass first")
 		.action(

@@ -182,6 +182,28 @@ async function prepare(
 		throw new Refusal(`${url}: the retirement PR from ${head} is not listed open yet; land it again`);
 }
 
+/**
+ * Whether `pull` is a valid retirement PR now: from this repository's own `retire/*` branch, only deleting its quest,
+ * once the claim's PR its body names merged into the base it names.
+ */
+export async function retiring(
+	reader: GitHubReader,
+	pull: PullRequest,
+	{ url, branch, base, body }: { url: string; branch: string; base: string; body: string },
+	sha: string,
+	trunk: string,
+): Promise<boolean> {
+	const needs = retirement(branch, base, trunk);
+	if (needs.kind !== "retirement") return false;
+	try {
+		await merged(reader, pull, url, body, sha, needs.branch, base, trunk);
+		return true;
+	} catch (error) {
+		if (error instanceof Refusal) return false;
+		throw error;
+	}
+}
+
 async function merged(
 	reader: GitHubReader,
 	pull: PullRequest,

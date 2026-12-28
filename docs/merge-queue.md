@@ -405,10 +405,14 @@ watcher is the base's only writer outside an admin's emergency bypass.
 Its picks are the open PRs whose auto-merge `quest pr land` armed, pinned
 to their head, in the order they were armed. It ejects, with a comment, a pick
 whose head moved since its pin, that lacks a pin, that has a requested change
-or unresolved conversations, or whose required check failed. It ejects as
-`unreviewed` a pick whose head has a failing `quest review` status, or changes a
-[protected path](review.md#protected-paths) no passing review covers; a review
-carries to a head the watcher regenerated from the reviewed one. Pins, required
+or unresolved conversations, a `## Waiting` section (`maintainer_wait`), or
+[what only a person may land](pull-requests/own.md#what-only-a-person-may-land)
+without their pick (`ask_first`, `breaking`, or `decisions_pending`), or whose
+required check failed. It ejects as
+`unreviewed` a pick whose head has a failing `quest review` status, changes a
+[protected path](review.md#protected-paths) no passing review covers, or has no
+review attesting the `Ask first` gates though its author can push; a review and
+a person's pick carry to a head the watcher regenerated from the one they name. Pins, required
 checks, reviews, conversations, and rulesets stay enforced, and ruleset rules
 it cannot uphold refuse the queue, as does, every pass, classic branch
 protection or a ruleset that refuses a direct push without letting the App
@@ -612,6 +616,9 @@ merge ends the pick. There are two kinds:
 - `decision`: a writer's comment that opens with `Maintainer decision` or `Orchestrator decision`, not in
   a quote or code block, posted after the head's commit, which therefore cannot apply it. A
   newer commit answers it, as does a writer's later comment that links it.
+  `Maintainer decision: land <sha>` alone on its line, or `land unreviewed <sha>`,
+  is [a person's pick](pull-requests/own.md#what-only-a-person-may-land) of that
+  head and holds nothing.
 
 A deterministic merge or regeneration carries the replaced heads' findings
 and decisions since the original pick. The watcher records these before

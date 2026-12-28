@@ -10,8 +10,6 @@ import { git, questOnPath, queued, queueSetup, report } from "./land-shared";
 questOnPath();
 
 const WORKFLOW = { ".github/workflows/ci.yml": "on: push\n" };
-/** A maintainer's passing `quest review` of the head. */
-const REVIEWED: Partial<Pull> = { security: { pass: "clear" } };
 
 /** Change the world once the pass reads the candidate's checks, after it checked each pick. */
 function whileBuilding({ intercept, forge }: ReturnType<typeof queueSetup>, change: () => void): void {
@@ -29,8 +27,8 @@ function whileBuilding({ intercept, forge }: ReturnType<typeof queueSetup>, chan
 describe("the own queue's reviews", () => {
 	test("ejects a writer's protected pick no review covers, and lands a reviewed one whose head it moves", async () => {
 		const { forge, pass } = queueSetup();
-		const bare = forge.pull("Bare", WORKFLOW);
-		const covered = forge.pull("Covered", WORKFLOW, { pull: REVIEWED });
+		const bare = forge.pull("Bare", WORKFLOW, { pull: { reviewed: null } });
+		const covered = forge.pull("Covered", WORKFLOW);
 		expect(await pass()).toEqual(["ejected 1", "building 2"]);
 		expect(bare.landing).toBe(false);
 		expect(forge.comment(1)).toContain(
@@ -46,7 +44,7 @@ describe("the own queue's reviews", () => {
 	test("reads a pick's changed paths and its review once while neither commit moves", async () => {
 		const { forge, pass, intercept } = queueSetup();
 		forge.pull("Plain", { "one.txt": "1\n" });
-		forge.pull("Protected", WORKFLOW, { pull: REVIEWED });
+		forge.pull("Protected", WORKFLOW);
 		let compares = 0;
 		intercept.push((url) => {
 			if (url.includes("/compare/")) compares++;
@@ -62,12 +60,12 @@ describe("the own queue's reviews", () => {
 	test("a review withdrawn while the candidate builds gives it up, and the next pass ejects the pick", async () => {
 		const context = queueSetup();
 		const { forge, pass } = context;
-		const pull = forge.pull("Protected", WORKFLOW, { pull: REVIEWED });
+		const pull = forge.pull("Protected", WORKFLOW);
 		await pass();
 		const base = forge.main();
 		report(forge, "SUCCESS");
 		whileBuilding(context, () => {
-			pull.security = undefined;
+			pull.reviewed = null;
 		});
 		expect(await pass()).toEqual(["refused 1"]);
 		expect(await pass()).toEqual(["ejected 1"]);
@@ -167,7 +165,7 @@ describe("the own queue's reviews", () => {
 			lock: "1\n",
 			"nix/hash": "1\n",
 		});
-		const pull = forge.pull("Bump", { ...WORKFLOW, lock: "2\n", "nix/hash": "2\n" }, { pull: REVIEWED });
+		const pull = forge.pull("Bump", { ...WORKFLOW, lock: "2\n", "nix/hash": "2\n" });
 		const reviewed = pull.head!;
 		forge.advance({ "nix/hash": "base\n" });
 		// The review stays on the head it read, and GitHub answers for the commit the watcher wrote.

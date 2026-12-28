@@ -1,5 +1,6 @@
 // The one landing policy: what each mode refuses, in which order, and that no two modes disagree on a shared gate.
 import { expect, test } from "bun:test";
+import { ASK_FIRST_GATES } from "@kixel-ai/quest-protocol/constants";
 
 import { handBackWaits, settlesReview } from "../src/pr-body";
 import {
@@ -7,6 +8,7 @@ import {
 	evaluatePr,
 	idleReason,
 	type LandFacts,
+	pickNeeded,
 	QUEUE_CHECK,
 	REVIEW_CONTEXT,
 	type TriageFacts,
@@ -53,7 +55,10 @@ const clean = {
 	routine: null,
 	tracked: true,
 } satisfies Partial<TriageFacts> & Partial<EnqueueFacts>;
-type Changes = Partial<Omit<TriageFacts, "files"> & Pick<LandFacts, "unreviewed" | "uncleared" | "trusted" | "state">>;
+type Changes = Partial<
+	Omit<TriageFacts, "files"> &
+		Pick<LandFacts, "unreviewed" | "uncleared" | "trusted" | "state" | "exempt" | "title" | "landPick">
+>;
 
 const triage = (given: Changes = {}, files = ["src/a.ts"]) =>
 	evaluatePr(
@@ -170,6 +175,8 @@ test("live gates can verify a repair on an unchanged head without a check rerun"
 		"merge_conflict",
 		"caused_by",
 		"afk_unsure",
+		"maintainer_wait",
+		"decisions_pending",
 	]) {
 		const landingStopped = { reason, actor: "queue", at: AT, head: HEAD, rerun: false };
 		expect(triage({ landingStopped })).toMatchObject({ action: "merge_candidate", judge: [] });
@@ -291,7 +298,7 @@ test.each<[string, Changes, string, [string | null, string | null, string | null
 		"a settled ## Waiting section",
 		{ body: "## Waiting\n\n- [x] Maintainer: which?\n" },
 		"dispatch_review cleared_wait",
-		[null, "maintainer_wait", null, "maintainer_wait"],
+		["maintainer_wait", "maintainer_wait", "maintainer_wait", "maintainer_wait"],
 	],
 	[
 		"an AFK (unsure) decision",
@@ -335,19 +342,19 @@ test.each<[string, Changes, string, [string | null, string | null, string | null
 		"flagged decisions no Review section lists",
 		{ decisions: "pending" },
 		"dispatch_review decisions_pending",
-		[null, "decisions_pending", null, "decisions_pending"],
+		[null, "decisions_pending", "decisions_pending", "decisions_pending"],
 	],
 	[
 		"flagged decisions nobody settled",
 		{ decisions: "pending", body: LISTED },
 		"ask_human decisions_pending",
-		[null, "decisions_pending", null, "decisions_pending"],
+		[null, "decisions_pending", "decisions_pending", "decisions_pending"],
 	],
 	[
 		"flagged decisions only an agent settled",
 		{ decisions: "pending", body: `${LISTED}\n## Decisions\n\n- Advisor: a\n- Agent: b\n` },
 		"ask_human decisions_pending",
-		[null, "decisions_pending", null, "decisions_pending"],
+		[null, "decisions_pending", "decisions_pending", "decisions_pending"],
 	],
 	[
 		"flagged decisions the maintainer settled",
@@ -394,11 +401,12 @@ test("an author who cannot push settles no flagged decision of their own PR", ()
 });
 
 test("a parked quest lands past the flagged decisions no review judges it by, in every mode", () => {
-	const parks: Changes = { decisions: "pending", routine: "park", branch: "quest-park/m0/a" };
+	const parks: Changes = { decisions: "pending", routine: "park", branch: "quest-park/m0/a", exempt: true };
 	expect(triage(parks).action).toBe("merge_candidate");
 	expect(enqueue(parks).action).toBe("land");
-	expect(land("auto_land", parks).action).toBe("land");
-	expect(codes(land("auto_land", { ...parks, trusted: false }))).toEqual(["decisions_pending"]);
+	for (const mode of ["manual_land", "auto_land", "queue_tick"] as const)
+		expect(land(mode, parks)).toMatchObject({ action: "land", blockers: [] });
+	expect(codes(land("auto_land", { ...parks, exempt: false }))).toEqual(["decisions_pending"]);
 });
 
 test("only a review of its own diff or an unpicked landing guards a protected path", () => {
@@ -487,12 +495,12 @@ function checkNesting(cases: readonly Changes[], files: string[]): number {
 		if (ready && !given.awaitingPick)
 			expect([auto, candidate || codes(triaged)[0] === "checks_pending"]).toEqual([true, true]);
 		if (auto) expect(manual).toBe(true);
-		if (manual && !given.agentRules) expect(queue).toBe(true);
-		// What --auto adds is exactly the label, the ## Waiting section, the unsettled decisions, and agent rules.
-		const unsettled = given.decisions === "pending" && given.body !== SETTLED;
-		expect(auto).toBe(
-			manual && !given.awaitingPick && !given.body?.includes("## Waiting") && !unsettled && !given.agentRules,
-		);
+		// The queue refuses only what a manual pick records itself for, which clears it there.
+		const unsettled = (given.decisions === "pending" || given.body === LISTED) && given.body !== SETTLED;
+		if (manual) expect(queue).toBe(!unsettled && !given.agentRules);
+		if (manual && !given.agentRules) expect(land("queue_tick", { ...given, landPick: true }).action).toBe("land");
+		// What --auto adds is exactly the label, the unsettled decisions, and agent rules.
+		expect(auto).toBe(manual && !given.awaitingPick && !unsettled && !given.agentRules);
 		if (candidate) landed++;
 	}
 	return landed;
@@ -551,6 +559,9 @@ test("blockers come in one order, most pressing first", () => {
 		unreviewed: "x",
 		uncleared: "y",
 		decisions: "pending",
+		askFirst: null,
+		title: "feat!: x",
+		orchestratorDecisions: false,
 		agentRules: "it changes AGENTS.md, which steers agents",
 	};
 	const auto = codes(land("auto_land", all));
@@ -567,11 +578,15 @@ test("blockers come in one order, most pressing first", () => {
 		"unreviewed",
 		"security_pass",
 		"decisions_pending",
+		"ask_first",
+		"breaking",
 		"agent_rules",
 	]);
+	const picks = ["decisions_pending", "ask_first", "breaking"];
 	expect(codes(land("manual_land", all))).toEqual(
-		auto.filter((code) => !["awaiting_pick", "maintainer_wait", "decisions_pending", "agent_rules"].includes(code)),
+		auto.filter((code) => !["awaiting_pick", ...picks, "agent_rules"].includes(code)),
 	);
+	expect(pickNeeded({ ...clean, trusted: true, ...all }).map(({ code }) => code as string)).toEqual(picks);
 });
 
 test("triage requires a settling entry for each citation before an automatic pick", () => {
@@ -590,11 +605,11 @@ test("triage requires a settling entry for each citation before an automatic pic
 				const lands = land("auto_land", { decisions: "pending", body }).action === "land";
 				const { action, judge } = triage({ decisions: "pending", body });
 				expect(action).toBe(!listed ? "dispatch_review" : settlesReview(body) ? "merge_candidate" : "ask_human");
-				if (settlesReview(body)) expect(lands).toBe(true);
+				expect(lands).toBe(settlesReview(body));
 				expect(judge).toEqual([]);
 				seen.add(`${lands} ${settlesReview(body)}`);
 			}
-	expect([...seen].sort()).toEqual(["false false", "true false", "true true"]);
+	expect([...seen].sort()).toEqual(["false false", "true true"]);
 });
 
 test('[repo] decisions = "orchestrator" routes decidable gates to decide while keeping security, physical, agent_rules, and releases human-only', () => {
@@ -651,6 +666,7 @@ test('[repo] decisions = "orchestrator" routes decidable gates to decide while k
 	});
 	expect(codes(land("auto_land", { decisions: "pending", askFirst: ["pivot"], body: orchSettled }))).toEqual([
 		"decisions_pending",
+		"ask_first",
 	]);
 	expect(codes(land("auto_land", { decisions: "pending", body: orchSettled }))).toEqual(["decisions_pending"]);
 	expect(codes(enqueue({ decisions: "pending", reviewRecord: pivoted, body: orchSettled }))).toEqual([
@@ -772,4 +788,78 @@ test('[repo] decisions = "orchestrator" routes decidable gates to decide while k
 	expect(
 		triage({ ...orch, landingStopped: { reason: "manual", actor: "alice", at: AT, head: OLD, rerun: true } }),
 	).toMatchObject({ action: "ask_human", blockers: [{ code: "manual_dequeue" }] });
+});
+
+const UNPICKED = ["auto_land", "queue_tick"] as const;
+
+test("a tripped Ask first gate takes a person's pick, and only trust_boundary where the orchestrator decides", () => {
+	for (const mode of UNPICKED)
+		for (const orchestratorDecisions of [false, true]) {
+			for (const gate of ASK_FIRST_GATES) {
+				const given: Changes = { askFirst: [gate], orchestratorDecisions };
+				const stops = !orchestratorDecisions || gate === "trust_boundary";
+				expect(land(mode, given).blockers).toEqual(
+					stops ? [{ code: "ask_first", detail: `its review tripped Ask first gates: ${gate}` }] : [],
+				);
+				expect(land(mode, { ...given, landPick: true }).action).toBe("land");
+				expect(land(mode, { ...given, exempt: true }).action).toBe("land");
+				expect(land("manual_land", given).action).toBe("land");
+			}
+			// A review that attests nothing fails closed under either, and one nobody has read yet says nothing.
+			expect(codes(land(mode, { askFirst: null, orchestratorDecisions }))).toEqual(["ask_first"]);
+			expect(land(mode, { askFirst: null, orchestratorDecisions, landPick: true }).action).toBe("land");
+			expect(land(mode, { askFirst: [], orchestratorDecisions }).action).toBe("land");
+			expect(land(mode, { orchestratorDecisions }).action).toBe("land");
+		}
+});
+
+test("a breaking title takes a person's pick unless the orchestrator decides, whoever wrote the PR", () => {
+	for (const mode of UNPICKED) {
+		for (const title of ["feat!: x", "feat(api)!: x", "feat!(api): x"]) {
+			expect(codes(land(mode, { title, orchestratorDecisions: false }))).toEqual(["breaking"]);
+			// No review judges an exempt PR, but its title still says what it breaks.
+			expect(codes(land(mode, { title, orchestratorDecisions: false, exempt: true }))).toEqual(["breaking"]);
+			expect(land(mode, { title, orchestratorDecisions: false, landPick: true }).action).toBe("land");
+			expect(land(mode, { title, orchestratorDecisions: true }).action).toBe("land");
+		}
+		expect(land(mode, { title: "fix: stop! now", orchestratorDecisions: false }).action).toBe("land");
+	}
+});
+
+test("no pick lands a ## Waiting section", () => {
+	const body = "## Waiting\n\n- [x] Maintainer: which?\n";
+	for (const mode of ["manual_land", ...UNPICKED] as const)
+		expect(codes(land(mode, { body, landPick: true, exempt: true }))).toEqual(["maintainer_wait"]);
+});
+
+test("a ## Review item lands once its own entry or a person's pick settles it, even beside a clear review", () => {
+	const decided = "\n## Decisions\n\n- Maintainer: `justfile:12` stays\n";
+	const listed = (item: string) => `## Review\n\n${item}\n${decided}`;
+	for (const mode of UNPICKED)
+		for (const decisions of ["pending", "clear"] as const) {
+			expect(land(mode, { decisions, body: listed("- pick `justfile:12`: keep it?") }).action).toBe("land");
+			for (const item of ["- pick `other:3`: keep it?", "- pick keep the flag?", "Keep the flag?"]) {
+				expect(codes(land(mode, { decisions, body: listed(item) }))).toEqual(["decisions_pending"]);
+				expect(land(mode, { decisions, body: listed(item), landPick: true }).action).toBe("land");
+			}
+		}
+});
+
+test("a pick clears only what a person decides by making it", () => {
+	const given: Changes = {
+		landPick: true,
+		signals: [signal],
+		unreviewed: "x",
+		uncleared: "y",
+		afkUnsure: 1,
+		agentRules: "z",
+	};
+	expect(codes(land("queue_tick", given))).toEqual([
+		"afk_unsure",
+		"signal",
+		"unreviewed",
+		"security_pass",
+		"agent_rules",
+	]);
+	expect(pickNeeded({ ...clean, ...given, trusted: true })).toEqual([]);
 });
