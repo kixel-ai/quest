@@ -1,7 +1,9 @@
 // A populated store for measuring the dashboards: about 90 days of telemetry across four repositories and four hosts,
 // generated inside ClickHouse so the volume costs no client round trips. `scale` multiplies the per-day volume.
 
+import { migrations, statements as split } from "../src/migrate";
 import { type Connection, exec } from "../src/shared/clickhouse";
+import { refreshViews } from "./clickhouse";
 import { admit, repositoryId } from "./seed";
 
 /** An ended writer cohort the dashboard still reads out. */
@@ -29,8 +31,17 @@ const ids = `[${names.map(repositoryId).join(", ")}]`;
 const hosts = "['workstation', 'build', 'laptop', 'runner']";
 /** Quest builds, `unknown` standing for a post that named none. */
 const BUILDS = "['0.39.13', '0.40.0', 'unknown']";
-/** Insert the populated fixture, its instants relative to now. `scale` scales per-day volume across tables. */
+/** Insert the populated fixture, its instants relative to now, and store the views that keep their rows. */
 export async function populate(db: Connection, scale = 1, days = 90): Promise<void> {
+	await telemetry(db, scale, days);
+	// The tables the server reads quests from, as its migration derives them.
+	for (const sql of split(migrations().find(({ name }) => name === "quest_history")!.sql))
+		if (/^INSERT INTO/m.test(sql)) await exec(db, sql);
+	await refreshViews(db);
+}
+
+/** Insert the fixture's rows alone, which any schema since 0018 takes. `scale` scales per-day volume across tables. */
+export async function telemetry(db: Connection, scale: number, days: number): Promise<void> {
 	const treesPerRepoDay = Math.max(1, Math.round(4 * scale));
 	const questsPerTree = Math.max(15, Math.round(150 * scale));
 	const taskDays = Math.min(31, days);
@@ -80,8 +91,7 @@ export async function populate(db: Connection, scale = 1, days = 90): Promise<vo
 			(number % 97) / 10, number % 11 != 0,
 			${ago(`(number * ${Math.floor((days * day) / sessions)})`)}, ${ago(`(number * ${Math.floor((days * day) / sessions)}) - 600000`)},
 			[('gate-queue', ${ago(`(number * ${Math.floor((days * day) / sessions)})`)}, ${ago(`(number * ${Math.floor((days * day) / sessions)}) - 5000`)}, NULL)],
-			${pick(hosts, "number")}, multiIf(number % 13 = 0, '{"routing":{"passed":[{"harness":"codex"}]}}',
-				number % 10 = 2, concat('{"routing":{"planAdvice":', if(number % 20 = 2, 'true', 'false'), '}}'), '{}'),
+			${pick(hosts, "number")}, if(number % 13 = 0, '{"routing":{"passed":[{"harness":"codex"}]}}', '{}'),
 			[(NULL, 250., false, [('git status', ${ago(`(number * ${Math.floor((days * day) / sessions)})`)},
 				${ago(`(number * ${Math.floor((days * day) / sessions)}) - 5000`)}, toInt64(0))])]
 		FROM numbers(${sessions})`,

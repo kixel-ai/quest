@@ -154,8 +154,9 @@ LEFT ARRAY JOIN models AS m
 WHERE hasAny(roles, ['implementing', 'iterating'])
 COMMENT 'Implementing and iterating sessions'' spend per model, by resolved repository ID (`id`, else its name as `unresolved`); `cost` is the session''s whole spend on the model, over all its `pulls`';
 
--- 0056's ui_spend split by each session's v_sized_sessions size.
-CREATE OR REPLACE VIEW ui_spend AS
+-- Sizing every session joins them all to their quests and PRs, so spend_windows keeps the result, refreshed every five
+-- minutes from whole deduplicated sessions: adding up arrivals instead would count a resent or resumed one again.
+CREATE OR REPLACE VIEW v_spend_windows AS
 WITH (SELECT multipliers FROM v_subscription_multipliers) AS multipliers,
 	(SELECT names FROM v_repository_lookup) AS names,
 	(SELECT holders FROM v_repository_lookup) AS holders
@@ -191,7 +192,11 @@ ARRAY JOIN [1, 7, 30] AS days
 WHERE start BETWEEN now64(3) - toIntervalDay(days) AND now64(3)
 	AND (i < length(parts) OR i = 1 OR tupleElement(part, 3) > 1e-9 OR NOT tupleElement(part, 4))
 GROUP BY days, day, repository, role, size, harness, model, effort, host
-COMMENT 'Dashboard: session API list-price and $200 subscription-effective spend per window, day, repository, role, size (v_sized_sessions), harness, model, effort, and host';
+COMMENT 'Session API list-price and $200 subscription-effective spend per window, day, repository, role, size (v_sized_sessions), harness, model, effort, and host, computed now; read ui_spend';
+
+CREATE OR REPLACE VIEW ui_spend AS
+SELECT * EXCEPT refreshed_at FROM spend_windows
+COMMENT 'Dashboard: session API list-price and $200 subscription-effective spend per window, day, repository, role, size (v_sized_sessions), harness, model, effort, and host, as of the last five-minute refresh';
 
 -- One row per ended PR and model, including a missing model for unexplained spend or absent telemetry.
 CREATE OR REPLACE VIEW v_wasted_spend AS

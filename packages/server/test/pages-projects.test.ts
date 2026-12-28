@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { pages } from "../dashboards/pages";
 import { insert } from "../src/shared/clickhouse";
 import { issueEvent, seedIssues } from "../src/shared/issues";
-import { admit, DAY, iso, pull, repositoryId, reviewRun, session, snapshot } from "./seed";
+import { admit, DAY, iso, pull, repositoryId, reviewRun, session, snapshot, storeSnapshots } from "./seed";
 import { clock, db, get, id, repository, servePages, site } from "./site";
 
 servePages();
@@ -75,8 +75,7 @@ test("attention separates hand-backs and merge picks from queued work", async ()
 	const now = Date.now();
 	const wait_items = [{ party: "Maintainer", kind: "action", pc: true, text: "Connect device", choices: "[]" }];
 	const tree = snapshot(repository, 1, now, [{ path: "quest/m0/a.md", wait_items, state: "waiting" }]);
-	await insert(db, "quest_trees", [tree.tree]);
-	await insert(db, "quest_snapshots", tree.quests);
+	await storeSnapshots(db, tree);
 	const pulls = [
 		{ draft: true, wait_items },
 		{ afk_unsure: true },

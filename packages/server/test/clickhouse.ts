@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { onProcessEnd } from "@kixel-ai/quest-test-support/teardown";
-import { DATABASE, migrate, migrations, readonlyUser } from "../src/migrate";
-import { type Connection, exec } from "../src/shared/clickhouse";
+import { applyMigrations, DATABASE, migrate, migrations, readonlyUser } from "../src/migrate";
+import { type Connection, exec, rows } from "../src/shared/clickhouse";
 
 /** A running server, and how to stop it. */
 export interface TestServer {
@@ -175,8 +175,67 @@ async function migrateShared({ admin, db }: SharedClickHouse): Promise<void> {
 	// These suites check results, and a busy host can stretch any query past production's wall-clock limit, which
 	// tests/e2e/schema-migrate.test.ts asserts on its own server.
 	await exec(db, `ALTER SETTINGS PROFILE ${database}_reader MODIFY SETTINGS max_execution_time = 0 CONST`);
-	// A refresh on the minute would change what a test reads midway; attributeSessions stands in for it.
-	await exec(db, "SYSTEM STOP VIEW session_attribution_refresh");
+	await stopRefreshes(db);
+	// A row dated for one test must not expire under it once the calendar passes its year.
+	await exec(db, "SYSTEM STOP TTL MERGES");
+}
+
+/**
+ * Stop every scheduled refresh, which would change what a test reads midway, and wait out one underway.
+ * {@link attributeSessions} and {@link refreshViews} stand in for them.
+ */
+export async function stopRefreshes(db: Connection): Promise<void> {
+	const views = await rows<{ view: string }>(
+		db,
+		"SELECT view FROM system.view_refreshes WHERE database = currentDatabase()",
+	);
+	for (const { view } of views) {
+		// The one a migration starts must finish, or health would report it cancelled.
+		await exec(db, `SYSTEM WAIT VIEW ${view}`);
+		await exec(db, `SYSTEM STOP VIEW ${view}`);
+		await exec(db, `SYSTEM WAIT VIEW ${view}`);
+	}
+}
+
+/** The views that store their rows, as readers name them, each with the table that holds them. */
+const STORED = {
+	ui_ingestion_health: "stream_freshness",
+	ui_spend: "spend_windows",
+	workflow_red_streaks: "workflow_red_streaks",
+} as const;
+
+/**
+ * An empty database beside those `migrated` holds, with only the tables `list` creates: none of the views and readers
+ * that {@link migrate} defines for the latest schema. The caller drops it, or stops the server.
+ */
+export async function schemaBefore(
+	migrated: Connection & { database: string },
+	database: string,
+	list: ReturnType<typeof migrations>,
+): Promise<Connection & { database: string }> {
+	const db = { ...migrated, database };
+	await exec(migrated, `CREATE DATABASE ${database}`);
+	await exec(db, `CREATE TABLE schema_migrations AS ${migrated.database}.schema_migrations`);
+	await applyMigrations(db, list);
+	await stopRefreshes(db);
+	await exec(db, "SYSTEM STOP TTL MERGES");
+	return db;
+}
+
+let refreshing: Promise<void> = Promise.resolve();
+
+/** Run the server's own refresh of each stored view `sql` reads, by default all of them, one caller at a time. */
+export function refreshViews(db: Connection, sql = Object.keys(STORED).join(" ")): Promise<void> {
+	const refresh = async () => {
+		for (const [name, table] of Object.entries(STORED)) {
+			if (!sql.includes(name)) continue;
+			// A stopped view ignores a refresh.
+			for (const step of ["START", "REFRESH", "WAIT", "STOP"]) await exec(db, `SYSTEM ${step} VIEW ${table}_refresh`);
+		}
+	};
+	const turn = refreshing.then(refresh);
+	refreshing = turn.catch(() => {});
+	return turn;
 }
 
 /** Resolve the PRs and roles of the sessions stored so far, as the server's refresh does every minute. */

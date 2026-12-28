@@ -1,4 +1,5 @@
-CREATE OR REPLACE VIEW ui_ingestion_health AS
+-- Counting arrivals reads every stream whole, so stream_freshness keeps the result, refreshed every minute.
+CREATE OR REPLACE VIEW v_stream_freshness AS
 WITH (SELECT uniqExactIf(repository_id, admitted) FROM app_repositories FINAL) AS admitted,
 	toDateTime64('2000-01-01', 3, 'UTC') AS live
 SELECT days, stream,
@@ -40,7 +41,11 @@ FROM (
 	) ARRAY JOIN [1, 7, 30] AS days
 )
 GROUP BY days, stream
-COMMENT 'Dashboard: each ingestion stream''s latest arrival and observation, arrivals per window, and status with its reason';
+COMMENT 'Each ingestion stream''s latest arrival and observation, arrivals per window, and status with its reason, computed now; read ui_ingestion_health';
+
+CREATE OR REPLACE VIEW ui_ingestion_health AS
+SELECT * EXCEPT refreshed_at FROM stream_freshness
+COMMENT 'Dashboard: each ingestion stream''s latest arrival and observation, arrivals per window, and status with its reason, as of the last minute''s refresh';
 
 CREATE OR REPLACE VIEW v_alert_funnel AS
 SELECT c.*,

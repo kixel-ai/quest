@@ -3,7 +3,20 @@
 import { expect, test } from "bun:test";
 import { exec, insert, rows } from "../src/shared/clickhouse";
 import { data, db, servePanels } from "./panels";
-import { admit, breakage, DAY, finding, iso, pull, repositoryId, round, session, sha, snapshot } from "./seed";
+import {
+	admit,
+	breakage,
+	DAY,
+	finding,
+	iso,
+	pull,
+	repositoryId,
+	round,
+	session,
+	sha,
+	snapshot,
+	storeSnapshots,
+} from "./seed";
 
 servePanels();
 
@@ -175,8 +188,7 @@ test("quest spend retains only the unmatched PR shares, windows exclude future r
 	const midnight = Math.floor(now / DAY) * DAY;
 	const first = snapshot(repository, 1, midnight, [{ path: claimed }]);
 	const last = snapshot(repository, 2, Math.max(now, midnight + 1), [{ path: claimed }, { path: recorded }]);
-	await insert(db, "quest_trees", [first.tree, last.tree]);
-	await insert(db, "quest_snapshots", [...first.quests, ...last.quests]);
+	await storeSnapshots(db, first, last);
 	await insert(db, "pulls", [
 		pull({
 			repository,

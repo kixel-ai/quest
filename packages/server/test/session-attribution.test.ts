@@ -5,7 +5,7 @@ import { beforeAll, expect, test } from "bun:test";
 
 import { experiments } from "../dashboards/routing";
 import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
-import { attributeSessions, sharedClickHouse } from "./clickhouse";
+import { attributeSessions, refreshViews, sharedClickHouse } from "./clickhouse";
 import { admit, DAY, iso, pull, repositoryId, session } from "./seed";
 
 const HOUR = DAY / 24;
@@ -289,6 +289,7 @@ test("spend, writers and the routing dashboard count a session once its PR is kn
 	});
 	await insert(db, "sessions", [writer]);
 	await attributeSessions(db);
+	await refreshViews(db, "ui_spend");
 	expect(await read()).toEqual({
 		pulls: [],
 		writers: [],
@@ -298,6 +299,7 @@ test("spend, writers and the routing dashboard count a session once its PR is kn
 	// The PR opens after the session was sent, which nothing resends.
 	await insert(db, "pulls", [pr(repo, 1, "quest/m0/a", 3, { quest: "quest/m0/a.md", size: "M" })]);
 	await attributeSessions(db);
+	await refreshViews(db, "ui_spend");
 	expect(await read()).toEqual({
 		pulls: [{ number: 1, cost: 3, role: "implementing" }],
 		writers: [{ number: 1, model, total_cost: 3 }],

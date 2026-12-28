@@ -5,7 +5,7 @@ import { tokenDigests } from "../src/auth";
 import { classify, type Health, type HealthConfig, QUEUE_STALL_MINUTES } from "../src/health";
 import { routes } from "../src/main";
 import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
-import { sharedClickHouse } from "./clickhouse";
+import { refreshViews, sharedClickHouse } from "./clickhouse";
 import { iso, session } from "./seed";
 
 const TOKEN = "query-token";
@@ -35,6 +35,7 @@ beforeEach(async () => {
 
 /** Each named stream's status and reason in the `days` window. */
 async function statuses(days: number, ...streams: string[]) {
+	await refreshViews(db, "ui_ingestion_health");
 	const list = await rows<{ stream: string; status: string; reason: string }>(
 		reader,
 		`SELECT stream, status, reason FROM ui_ingestion_health WHERE days = ${days} ORDER BY stream`,
@@ -50,6 +51,7 @@ async function reported(config: Partial<HealthConfig> = {}) {
 }
 
 async function health(config: Partial<HealthConfig> = {}) {
+	await refreshViews(db, "ui_ingestion_health");
 	const handler = routes({
 		query: { readonly: reader, tokens },
 		// The signal never expires, so a busy host cannot fail a check by outlasting the real deadline.
@@ -185,6 +187,7 @@ test("an event-driven stream with no recent work is quiet, and a late upload of 
 	// Sessions too: a late flush arrives without freshening the stream.
 	const old = iso(Date.now() - 3 * 24 * 60 * MINUTE);
 	await insert(db, "sessions", [{ ...session({ start: old, end: old }), ingested_at: ago(0) }]);
+	await refreshViews(db, "ui_ingestion_health");
 	const [row] = await rows<{ status: string; arrived: number }>(
 		reader,
 		"SELECT status, latest_at > now64(3) - INTERVAL 1 MINUTE AS arrived FROM ui_ingestion_health WHERE days = 1 AND stream = 'sessions'",

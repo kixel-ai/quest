@@ -60,9 +60,16 @@ test("migration files are numbered from 1 without gaps and split into statements
 	// Every shipped migration splits cleanly, each statement idempotent so a failed run can run again; a guard only reads.
 	for (const file of readdirSync(MIGRATIONS).filter((name) => name.endsWith(".sql"))) {
 		const sql = readFileSync(join(MIGRATIONS, file), "utf8");
-		for (const statement of statements(sql))
+		// A run starting over also starts these tables over, so filling and swapping them in repeats safely.
+		const rebuilt = new Set<string>();
+		for (const statement of statements(sql)) {
+			const table = /\bCREATE OR REPLACE TABLE (\w+)/.exec(statement)?.[1];
+			if (table !== undefined) rebuilt.add(table);
+			const filled = /^(?:--.*\n)*(?:INSERT INTO|EXCHANGE TABLES \w+ AND) (\w+)/.exec(statement)?.[1];
+			if (filled !== undefined && rebuilt.has(filled)) continue;
 			expect(statement).toMatch(
-				/\b(IF NOT EXISTS|IF EXISTS|OR REPLACE|GRANT|REVOKE|ALTER USER|MATERIALIZE COLUMN|UPDATE \w+ = true|throwIf|INSERT INTO (\w+)\s[^;]*NOT IN \(\s*SELECT [^;]* FROM \2)\b/,
+				/\b(IF NOT EXISTS|IF EXISTS|OR REPLACE|GRANT|REVOKE|ALTER USER|MATERIALIZE COLUMN|MODIFY TTL|MODIFY COLUMN|MODIFY COMMENT|UPDATE \w+ = true|throwIf|INSERT INTO (\w+)\s[^;]*NOT IN \(\s*SELECT [^;]* FROM \2)\b/,
 			);
+		}
 	}
 });

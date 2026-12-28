@@ -5,8 +5,8 @@ import { beforeAll, expect, test } from "bun:test";
 
 import { parameters, queries } from "../dashboards/queries";
 import { type Connection, insert, rows } from "../src/shared/clickhouse";
-import { sharedClickHouse } from "./clickhouse";
-import { admit, DAY, iso, pull, session, sha, snapshot } from "./seed";
+import { refreshViews, sharedClickHouse } from "./clickhouse";
+import { admit, DAY, iso, pull, session, sha, snapshot, storeSnapshots } from "./seed";
 
 const REPOSITORY = "sizes/view";
 const QUEST = "quest/m0/a.md";
@@ -47,8 +47,7 @@ beforeAll(async () => {
 		{ path: DELETED, size: "XL" },
 	]);
 	const after = snapshot(REPOSITORY, 2, NOW - 2 * DAY, [{ path: QUEST, size: "L" }]);
-	await insert(db, "quest_trees", [before.tree, after.tree]);
-	await insert(db, "quest_snapshots", [...before.quests, ...after.quests]);
+	await storeSnapshots(db, before, after);
 	await insert(db, "pulls", [
 		pull({ repository: REPOSITORY, number: 7, head_sha: sha(7), size: "XS" }),
 		pull({ repository: REPOSITORY, number: 8, head_sha: sha(8), size: "XL" }),
@@ -118,6 +117,7 @@ test("routing evidence stays routed-only", async () => {
 
 test("the spend breakdown splits by resolved size", async () => {
 	const params = parameters(new URLSearchParams({ days: "30", repo: REPOSITORY, dimension: "size" }));
+	await refreshViews(db, "ui_spend");
 	const breakdown = await rows<{ series: string | null; spend_usd: number }>(reader, queries.breakdown.sql, {
 		...params,
 		use_query_cache: "0",

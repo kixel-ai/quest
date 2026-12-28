@@ -26,6 +26,8 @@ const SHARED_THRESHOLDS = 8;
 export const STALE_MINUTES = 120;
 /** How long a queue may wait for progress or a fresh snapshot, in minutes; {@link classify} calls snapshots stale past it. */
 export const QUEUE_STALL_MINUTES = 60;
+/** How long a stored view may go without a refresh, in minutes: many turns of the slowest, every five minutes. */
+const REFRESH_STALE_MINUTES = 60;
 /** How recently a high-spend open PR must have activity to be marked active in `/api/health`. */
 export const PR_SPEND_ACTIVE_MINUTES = 60;
 /** Rolling 24h spend ratio over the prior 7-day daily average that flags a spend spike (calibrated on 30d live history: steady days 0.57–1.79×, true spikes 2.51×/2.94×). */
@@ -243,6 +245,8 @@ export interface Health {
 		treeSync: { ok: boolean; pending: number; stuck: number; oldest: string | null } | { ok: false; error: string };
 		/** When sessions were last matched to PRs, null when none has needed it. */
 		sessionAttribution: { ok: boolean; refreshedAt: string | null } | { ok: false; error: string };
+		/** Stored views past {@link REFRESH_STALE_MINUTES} without a refresh, which still answer with their last rows. */
+		storedViews: StoredViews | { ok: false; error: string };
 		cacheHitRate: { ok: boolean; remote: CacheRate; host: CacheRate } | { ok: false; error: string };
 		/**
 		 * Reviewer sessions the last day's review rounds name but no host sent, though one flush posts both. Degrades
@@ -269,6 +273,13 @@ export interface Health {
 		/** Informational: alerts automated remediation handed to a person that nothing has resolved since. */
 		alertEscalations: AlertEscalations;
 	};
+}
+
+/** The stored views whose rows are out of date. */
+interface StoredViews {
+	ok: boolean;
+	/** `refreshedAt` is null when none has succeeded since ClickHouse started; `reason` is why the last one failed, or empty. */
+	stale: { view: string; refreshedAt: string | null; reason: string }[];
 }
 
 /** One failure's latest unresolved escalation. */
@@ -504,69 +515,16 @@ export async function workflowRedStreaks(
 		quests: [string, string, string | null][];
 	}>(
 		readonly,
-		// A run counts by its latest completed attempt, so a rerun can clear it but one in progress cannot. GitHub's run
-		// IDs ascend, so rerunning an old run never reorders it past newer ones. Attempts stored without a conclusion
-		// predate its recording and take one from their jobs. GitHub blames an invalid workflow file on a push whatever
-		// the workflow's own triggers, so any later green run of that file clears a failure without jobs.
-		`WITH completed AS (
-			SELECT * FROM workflow_runs FINAL WHERE status = 'completed' AND event IN ('push', 'schedule')
-		), runs AS (
-			SELECT * FROM (
-				SELECT repository_id, run_id, run_attempt, name, workflow_path AS path, event AS trigger,
-					head_branch AS branch, coalesce(updated_at, created_at) AS finished, url,
-					conclusion IN ('failure', 'timed_out', 'startup_failure') AS red, conclusion = 'success' AS green
-				FROM completed WHERE conclusion IS NOT NULL
-				UNION ALL
-				SELECT repository_id, run_id, run_attempt, any(workflow_name) AS name, any(workflow_path) AS path,
-					any(event) AS trigger, any(head_branch) AS branch, max(completed_at) AS finished,
-					extract(any(html_url), '^(.*/actions/runs/[0-9]+)') AS url,
-					countIf(conclusion IN ('failure', 'timed_out')) > 0 AS red,
-					NOT red AND countIf(conclusion = 'cancelled') = 0 AND countIf(conclusion = 'success') > 0 AS green
-				FROM v_workflow_jobs
-				WHERE workflow_name IS NOT NULL AND (repository_id, run_id, run_attempt) IN (
-					SELECT repository_id, run_id, run_attempt FROM completed WHERE conclusion IS NULL
-				)
-				GROUP BY repository_id, run_id, run_attempt
-			)
-			ORDER BY run_attempt DESC
-			LIMIT 1 BY repository_id, run_id
-		), settled AS (
-			SELECT r.repository_id AS repository_id, r.run_id AS run_id, r.name AS name, r.trigger AS trigger,
-				r.finished AS finished, r.url AS url, r.red AS red, r.green AS green, t.repository AS repository,
-				coalesce(r.path, r.name, '') AS key,
-				greatest(maxIf(run_id, green) OVER (PARTITION BY repository_id, key, trigger),
-					if((repository_id, run_id, run_attempt) IN (SELECT repository_id, run_id, run_attempt FROM workflow_jobs),
-						0, g.last)) AS last_green
-			FROM runs AS r
-			LEFT JOIN (
-				SELECT repository_id, workflow_path AS path, max(run_id) AS last FROM workflow_runs FINAL
-				WHERE status = 'completed' AND conclusion = 'success' GROUP BY repository_id, path
-			) AS g ON r.repository_id = g.repository_id AND r.path = g.path
-			INNER JOIN (
-				SELECT n.repository_id AS repository_id, any(v.shown) AS repository, argMax(n.default_branch, n.at) AS trunk
-				FROM repository_names AS n FINAL
-				INNER JOIN v_repositories AS v ON n.repository_id = v.repository_id
-				WHERE n.default_branch IS NOT NULL AND v.admitted AND NOT v.archived
-				GROUP BY n.repository_id
-			) AS t ON r.repository_id = t.repository_id
-			WHERE (red OR green) AND (trigger = 'schedule' OR branch = trunk)
-		)
-		SELECT s.repository AS repository, s.workflow AS workflow, s.trigger AS event, s.failures AS failures,
-			toUnixTimestamp64Milli(s.since) AS red_since, s.url AS url, q.quests AS quests
-		FROM (
-			SELECT repository_id, any(repository) AS repository, ifNull(argMax(name, run_id), key) AS workflow, trigger,
-				count() AS failures, argMin(finished, run_id) AS since, argMax(url, run_id) AS url, max(finished) AS latest,
-				match(concat(workflow, ' ', key), '(?i)release|deploy') AS ships
-			FROM settled WHERE red AND run_id > last_green
-			GROUP BY repository_id, key, trigger
-			HAVING (failures >= {runs:UInt32} OR ships)
-				AND latest >= fromUnixTimestamp64Milli({at:Int64}) - toIntervalDay({days:UInt32})
-		) AS s
+		`SELECT s.repository AS repository, s.workflow AS workflow, s.event AS event, s.failures AS failures,
+			toUnixTimestamp64Milli(s.red_since) AS red_since, s.url AS url, q.quests AS quests
+		FROM workflow_red_streaks AS s
 		LEFT JOIN (
 			SELECT repository_id, arraySort(groupArray((path, title, url))) AS quests FROM v_quests
 			WHERE kind = 'quest' AND position(path, '/red/') > 0 GROUP BY repository_id
 		) AS q ON q.repository_id = s.repository_id
-		ORDER BY s.since, repository, workflow, event`,
+		WHERE (s.failures >= {runs:UInt32} OR s.ships)
+			AND s.latest_at >= fromUnixTimestamp64Milli({at:Int64}) - toIntervalDay({days:UInt32})
+		ORDER BY s.red_since, repository, workflow, event`,
 		{ param_at: String(at), param_runs: String(RED_STREAK_RUNS), param_days: String(RED_STREAK_ACTIVE_DAYS) },
 		signal,
 	);
@@ -991,17 +949,12 @@ export async function runawaySessions(readonly: Connection, signal: AbortSignal,
 
 /** The models whose sessions of the last 24 hours the price catalog could not price. */
 async function unpricedModels(readonly: Connection, at: number, signal: AbortSignal): Promise<UnpricedModels> {
-	// Only the raw record says which of a session's models lacks its price. Read it for just the sessions v_sessions
-	// keeps, since its windows would hold every raw record at once, past the reader's memory limit.
-	const unpriced = `end > fromUnixTimestamp64Milli({until:Int64}) - INTERVAL 1 DAY
-			AND end <= fromUnixTimestamp64Milli({until:Int64}) AND has(unpriced_codes, 'missing_catalog_rate')`;
 	const rows = await select<{ model: string; sessions: string }>(
 		readonly,
-		`SELECT coalesce(nullIf(JSONExtractString(m, 'model'), ''), 'unknown') AS model,
-			uniqExact(harness, session) AS sessions
-		FROM sessions FINAL ARRAY JOIN JSONExtractArrayRaw(raw, 'models') AS m
-		WHERE ${unpriced} AND (harness, session) IN (SELECT harness, session FROM v_sessions WHERE ${unpriced})
-			AND has(JSONExtract(m, 'unpricedCodes', 'Array(String)'), 'missing_catalog_rate')
+		`SELECT coalesce(nullIf(m.model, ''), 'unknown') AS model, uniqExact(harness, session) AS sessions
+		FROM v_sessions ARRAY JOIN model_unpriced_codes AS m
+		WHERE end > fromUnixTimestamp64Milli({until:Int64}) - INTERVAL 1 DAY
+			AND end <= fromUnixTimestamp64Milli({until:Int64}) AND has(m.codes, 'missing_catalog_rate')
 		GROUP BY model ORDER BY sessions DESC, model`,
 		{ param_until: String(at) },
 		signal,
@@ -1085,6 +1038,34 @@ async function sessionAttribution(db: Connection, at: number, stallMinutes: numb
 	};
 }
 
+/**
+ * ClickHouse's own word on each refresh, since a stored view may rightly hold no rows to tell its age by. None has
+ * succeeded for a moment after ClickHouse starts either, when only a failure tells.
+ */
+export async function storedViews(
+	readonly: Connection,
+	signal: AbortSignal,
+	staleMinutes = REFRESH_STALE_MINUTES,
+): Promise<StoredViews> {
+	const stale = await select<{ view: string; refreshed: string | null; exception: string }>(
+		readonly,
+		`SELECT view, toUnixTimestamp(last_success_time) AS refreshed, exception FROM system.view_refreshes
+		WHERE database = currentDatabase()
+			AND if(last_success_time IS NULL, exception != '', last_success_time <= now() - toIntervalMinute({minutes:UInt32}))
+		ORDER BY view`,
+		{ param_minutes: String(staleMinutes) },
+		signal,
+	);
+	return {
+		ok: stale.length === 0,
+		stale: stale.map(({ view, refreshed, exception }) => ({
+			view,
+			refreshedAt: refreshed === null ? null : new Date(Number(refreshed) * 1000).toISOString(),
+			reason: exception.slice(0, 500),
+		})),
+	};
+}
+
 function webhookRedelivery(state: RedeliveryState): Health["checks"]["webhookRedelivery"] {
 	switch (state.status) {
 		case "unconfigured":
@@ -1141,6 +1122,7 @@ async function evaluate(
 		escalated,
 		treeSync,
 		attribution,
+		stored,
 	] = await Promise.all([
 		select(readonly, "SELECT 1", {}, signal).then(
 			() => ({ ok: true as const }),
@@ -1168,6 +1150,7 @@ async function evaluate(
 		alertEscalations(readonly, at, informational).catch(unread),
 		treeSyncs(readonly, at, policy.stallMinutes, signal).catch(failed),
 		sessionAttribution(readonly, at, policy.stallMinutes, signal).catch(failed),
+		storedViews(readonly, signal).catch(failed),
 	]);
 	const checks = {
 		clickhouse,
@@ -1184,6 +1167,7 @@ async function evaluate(
 		alertEscalations: escalated,
 		treeSync,
 		sessionAttribution: attribution,
+		storedViews: stored,
 	};
 	// Report read failures once per evaluation, even when no dashboard is open.
 	for (const [name, check] of Object.entries(clickhouse.ok ? checks : { clickhouse })) {

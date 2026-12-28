@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { dashboard } from "../dashboards/server";
 import { sharedHealth } from "../src/health";
 import { insert, rows } from "../src/shared/clickhouse";
+import { refreshViews } from "./clickhouse";
 import { admit, breakage, DAY, iso, pull, session } from "./seed";
 import { clock, db, get, META_REPO, servePages } from "./site";
 
@@ -67,6 +68,7 @@ test("Quality counts a repository's escapes and merges by week, and Spend its mo
 		});
 	// Costly enough to stay among the landings the panel lists.
 	await insert(db, "sessions", [spent("quality-write", 1, 30_000, 2), spent("quality-fix", 3, 40_000, 1)]);
+	await refreshViews(db, "ui_spend");
 	clock.at += 60_000;
 	const { data, people } = await trend();
 	expect(people).toBe(before + 1);
@@ -151,6 +153,7 @@ test("efficiency splits every day's spend into disjoint buckets that sum to its 
 	}
 	expect(added("unmapped")).toBeCloseTo(10, 4);
 	// ui_spend totals the same sessions by another path. Its window opens partway through the oldest day.
+	await refreshViews(db, "ui_spend");
 	const totals = await rows<{ x: string; usd: number; sub: number }>(
 		db,
 		"SELECT toString(day) AS x, sum(spend) AS usd, sum(sub_spend) AS sub FROM ui_spend WHERE days = 30 GROUP BY x",

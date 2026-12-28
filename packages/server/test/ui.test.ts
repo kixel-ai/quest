@@ -19,6 +19,7 @@ import {
 	session,
 	sha,
 	snapshot,
+	storeSnapshots,
 } from "./seed";
 
 servePanels();
@@ -57,8 +58,7 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 		quest = "quest/m0/a.md";
 	const seed = snapshot(repository, 2, now, [{ path: quest, state: "waiting", waits: ["choose"] }]);
 	const past = snapshot(repository, 1, now - 8 * DAY, [{ path: quest }, { path: "quest/m0/b.md" }]);
-	await insert(db, "quest_trees", [past.tree, seed.tree]);
-	await insert(db, "quest_snapshots", [...past.quests, ...seed.quests]);
+	await storeSnapshots(db, past, seed);
 	await insert(db, "sessions", [
 		session({ pulls: [1], quest, cost: 3, start: at, model: "writer" }),
 		session({ session: "fix", repository: "kixel-ai/other", pulls: [2], cost: 2, start: at }),
@@ -253,8 +253,7 @@ test("milestone panels sort milestones in path order, numbers by value", async (
 		Date.now(),
 		milestones.map((milestone) => ({ path: `quest/${milestone}/a.md`, milestone })),
 	);
-	await insert(db, "quest_trees", [tree.tree]);
-	await insert(db, "quest_snapshots", tree.quests);
+	await storeSnapshots(db, tree);
 	const sorted = ["0.3.0", "0.22.x", "0.23.0", "backlog", "m9", "m10"];
 	for (const id of ["milestones", "quests"] as const)
 		expect((await data(id, "?repo=example%2Fmilestones")).rows.map((row) => row.milestone)).toEqual(sorted);
@@ -268,8 +267,7 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 		{ path: "quest/m0/pr.md" },
 		{ path: "quest/m0/live.md", state: "waiting", waits: ["now"] },
 	]);
-	await insert(db, "quest_trees", [tree.tree]);
-	await insert(db, "quest_snapshots", tree.quests);
+	await storeSnapshots(db, tree);
 	await insert(db, "claim_branches", [
 		{
 			repository,

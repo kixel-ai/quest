@@ -18,6 +18,7 @@ import {
 	session,
 	sha,
 	snapshot,
+	storeSnapshots,
 } from "@kixel-ai/quest-server/test/seed";
 
 import { db, digest, origin, read, reader, serveStore, TOKEN } from "./store";
@@ -117,16 +118,7 @@ test("v_sessions totals each wait kind", async () => {
 	]);
 });
 
-/** Insert snapshots, each as its tree row and its quests. */
-async function snapshots(list: ReturnType<typeof snapshot>[]) {
-	await insert(
-		db,
-		"quest_trees",
-		list.map((s) => s.tree),
-	);
-	const quests = list.flatMap((s) => s.quests);
-	if (quests.length > 0) await insert(db, "quest_snapshots", quests);
-}
+const snapshots = (list: ReturnType<typeof snapshot>[]) => storeSnapshots(db, ...list);
 
 test("v_quests holds exactly each repository's latest snapshot, a retried batch and an emptied tree included", async () => {
 	const now = Date.now();

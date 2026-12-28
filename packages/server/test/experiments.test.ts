@@ -33,7 +33,11 @@ const spent = (model: keyof typeof perSub, sub: number) => {
 	return { model, cost, models: [{ model, effort: "high", ...tokens, cost, complete: true }] };
 };
 
-const at = (days: number) => ({ start: iso(Date.now() - days * DAY), end: iso(Date.now() - days * DAY + 60_000) });
+/** One clock read, so sessions dated alike end alike: one ending a tick later would read as the others' resume. */
+const at = (days: number) => {
+	const start = Date.now() - days * DAY;
+	return { start: iso(start), end: iso(start + 60_000) };
+};
 const placed = async (repository: string) =>
 	Object.fromEntries(
 		(

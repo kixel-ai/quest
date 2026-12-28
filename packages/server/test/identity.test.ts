@@ -14,8 +14,8 @@ import { routes } from "../src/main";
 import { refEvents } from "../src/refs";
 import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { type Listing, repositoryEvent, seed, tracker } from "../src/shared/repositories";
-import { sharedClickHouse } from "./clickhouse";
-import { breakage, DAY, finding, iso, pull, round, session, sha, snapshot } from "./seed";
+import { refreshViews, sharedClickHouse } from "./clickhouse";
+import { breakage, DAY, finding, iso, pull, round, session, sha, snapshot, storeSnapshots } from "./seed";
 
 let db: Connection;
 let reader: Connection;
@@ -624,14 +624,11 @@ test("a PR, quest branch, tree and landing keep one row by ID across a rename, a
 		{ path: "quest/claimed-after-rename.md" },
 		{ path: "quest/other.md" },
 	]);
-	await insert(db, "quest_trees", [
-		{ ...before.tree, repository_id: ID.a },
-		{ ...reused.tree, repository_id: ID.reuser },
-	]);
-	await insert(db, "quest_snapshots", [
-		...before.quests.map((q) => ({ ...q, repository_id: ID.a })),
-		...reused.quests.map((q) => ({ ...q, repository_id: ID.reuser })),
-	]);
+	await storeSnapshots(
+		db,
+		{ ...before, tree: { ...before.tree, repository_id: ID.a } },
+		{ ...reused, tree: { ...reused.tree, repository_id: ID.reuser } },
+	);
 	await insert(db, "pulls", [
 		pull({
 			repository: "kq/renamed",
@@ -1335,6 +1332,7 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 			}),
 		),
 	);
+	await refreshViews(db, "ui_spend");
 	expect(
 		await rows(
 			reader,

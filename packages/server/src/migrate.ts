@@ -157,6 +157,8 @@ function readerStatements(database: string, passwordHash: string): string[] {
 			compile_sort_description = 0 CONST`,
 		`CREATE ROLE OR REPLACE ${role}`,
 		`GRANT SELECT ON ${database}.* TO ${role}`,
+		// Whether each stored view still refreshes, for /api/health.
+		`GRANT SELECT ON system.view_refreshes TO ${role}`,
 		`CREATE USER OR REPLACE ${user}
 			IDENTIFIED WITH sha256_hash BY '${passwordHash}'
 			DEFAULT DATABASE ${database}
@@ -185,7 +187,7 @@ export async function migrate(
 	if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(database)) throw new Error(`not a database name: ${database}`);
 	if (readonlyPassword === "") throw new Error("the read-only user needs a password");
 	await exec(admin, `CREATE DATABASE IF NOT EXISTS ${database}`);
-	const db: Connection = { ...admin, database };
+	const db = { ...admin, database };
 	await exec(
 		db,
 		`CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -206,12 +208,35 @@ export async function migrate(
 		if (migration.checksum !== checksum)
 			throw new Error(`migration ${version}_${migration.name} changed after it was applied; add a new migration`);
 	}
+	const applied = await applyMigrations(db, list, (version) => done.has(version));
+	await applyViews(db, views());
+	// Keep the password out of both the statement and ClickHouse's query log.
+	const hash = createHash("sha256").update(readonlyPassword).digest("hex");
+	for (const statement of readerStatements(database, hash)) await exec(db, statement);
+	// Stored views otherwise keep what an older definition computed, or nothing at all, until their next turn.
+	for (const { view } of await rows<{ view: string }>(
+		db,
+		"SELECT view FROM system.view_refreshes WHERE database = currentDatabase()",
+	))
+		await exec(db, `SYSTEM REFRESH VIEW ${view}`);
+	return { applied };
+}
+
+/** Apply each of `list` not yet `done` to `db`, which must be migrated so far, and record it. */
+export async function applyMigrations(
+	db: Connection & { database: string },
+	list: Migration[],
+	done: (version: number) => boolean = () => false,
+): Promise<number[]> {
 	const applied: number[] = [];
 	for (const migration of list) {
-		if (done.has(migration.version)) continue;
+		if (done(migration.version)) continue;
 		// The baseline's materialized views read `quest.` tables by name. Its checksum still covers the file's own bytes.
 		for (const statement of statements(migration.sql))
-			await exec(db, database === DATABASE ? statement : statement.replace(/\bFROM quest\./g, `FROM ${database}.`));
+			await exec(
+				db,
+				db.database === DATABASE ? statement : statement.replace(/\bFROM quest\./g, `FROM ${db.database}.`),
+			);
 		await exec(
 			db,
 			`INSERT INTO schema_migrations (version, name, checksum) VALUES (${migration.version}, '${migration.name}', '${migration.checksum}')`,
@@ -219,9 +244,5 @@ export async function migrate(
 		);
 		applied.push(migration.version);
 	}
-	await applyViews(db, views());
-	// Keep the password out of both the statement and ClickHouse's query log.
-	const hash = createHash("sha256").update(readonlyPassword).digest("hex");
-	for (const statement of readerStatements(database, hash)) await exec(db, statement);
-	return { applied };
+	return applied;
 }

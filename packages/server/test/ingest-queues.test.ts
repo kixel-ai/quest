@@ -347,7 +347,7 @@ test("an acknowledged push survives failure and restart, blocks newer pushes, an
 			{ commit_sha: sha(2), pins: 1, at: String(start + 2000) },
 			{ commit_sha: sha(1), pins: 1, at: String(start + 3000) },
 		]);
-		expect(await rows(db, "SELECT DISTINCT path FROM quest_snapshots WHERE repository_id=101")).toEqual([
+		expect(await rows(db, "SELECT path FROM quest_changes FINAL WHERE repository_id=101")).toEqual([
 			{ path: "quest/m0/work.md" },
 		]);
 		expect(await rows(db, "SELECT DISTINCT upstream_repository FROM repo_pins WHERE repository_id=101")).toEqual([

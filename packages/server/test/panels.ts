@@ -7,7 +7,7 @@ import { parameters, type QueryId, queries } from "../dashboards/queries";
 import { ingestTokens } from "../src/auth";
 import { routes } from "../src/main";
 import { type Connection, send } from "../src/shared/clickhouse";
-import { sharedClickHouse } from "./clickhouse";
+import { refreshViews, sharedClickHouse } from "./clickhouse";
 import { admit } from "./seed";
 
 /** Every stream ui_ingestion_health reports, as the stream freshness table lists them with none arrived: never-seen
@@ -49,6 +49,7 @@ export const postCacheEvent = (body: unknown, token = cacheToken, path = TASK_CA
 
 /** Run the same filters and defaults the dashboard binds. */
 export async function data(id: QueryId, query = "") {
+	await refreshViews(db, queries[id].sql);
 	const response = await send(reader, queries[id].sql, {
 		...parameters(new URLSearchParams(query)),
 		default_format: "JSONCompact",

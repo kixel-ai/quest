@@ -68,14 +68,6 @@ beforeAll(async () => {
 	reader = clickhouse.reader;
 	db = clickhouse.db;
 	await admit(db, REPOSITORY);
-	await insert(db, "quest_trees", [
-		{
-			repository: "kixel-ai/quest",
-			commit: "2885eff9b93dbeef9d32e7931747d699e6f4418a",
-			pushed_at: "2026-12-13 20:19:35",
-			quests: 1,
-		},
-	]);
 	const merged = (number: number, fields: Record<string, unknown> = {}) =>
 		pull({
 			repository: REPOSITORY,
@@ -114,7 +106,7 @@ beforeAll(async () => {
 			models: [spend(SOL.model, "xhigh", 2)],
 		}),
 		writer("w2", 2, 4),
-		writer("w3", 3, 2, { raw: routed({ planAdvice: true }) }),
+		writer("w3", 3, 2),
 		writer("w4", 4, 2, { experiments: { [WRITER_COHORT]: "A", [ENDED_WRITER]: "B" } }),
 		// PR 4's iterate fell back past a routed entry after its first writer ran normally.
 		writer("w4i", 4, 0, {
@@ -131,15 +123,14 @@ beforeAll(async () => {
 			models: [],
 			arm: "B",
 			cohort: WRITER_COHORT,
-			raw: routed({ arm: "B", cohort: WRITER_COHORT, planAdvice: true }),
+			raw: routed({ arm: "B", cohort: WRITER_COHORT }),
 		}),
 		writer("w7", 7, 1, {
 			rules_version: "0.39.13",
 			models: [spend("claude-haiku-5-5", "low", 1)],
-			raw: routed({ planAdvice: false }),
 		}),
-		writer("w7i", 7, 0.5, { role: "iterating", start: iso(NOW - 39 * DAY), raw: routed({ planAdvice: true }) }),
-		writer("w9", 9, 1, { rules_version: "2885eff", start: iso(NOW) }),
+		writer("w7i", 7, 0.5, { role: "iterating", start: iso(NOW - 39 * DAY) }),
+		writer("w9", 9, 1, { start: iso(NOW) }),
 		session({
 			repository: REPOSITORY,
 			session: "rv1",

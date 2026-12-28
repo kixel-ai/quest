@@ -251,23 +251,15 @@ FROM (
 )
 COMMENT 'Each written PR''s one writer: the harness, model and effort its implementing and iterating sessions spent most on (`unknown` when none was recorded), by resolved repository ID (`id`, else its name as `unresolved`)';
 
--- Each written PR's writer (v_pr_writers) and when its first writing session started; the plan-advice draw
--- (`plan_advice`, null where no writing session recorded one) of its first writing session to record one, at that
--- session's routed size; whether any of its writing sessions fell past a routed entry; and its lifetime cost, reviews,
--- and escapes. A PR is mature for a window once it landed that many days ago; it
--- escaped within it when a breakage, as maintainer corrections leave it, names it in that many days after landing.
+-- Each written PR's writer (v_pr_writers) and when its first writing session started; whether any of its writing
+-- sessions fell past a routed entry; and its lifetime cost, reviews, and escapes. A PR is mature for a window once it
+-- landed that many days ago; it escaped within it when a breakage, as maintainer corrections leave it, names it in that
+-- many days after landing.
 CREATE OR REPLACE VIEW ui_writer_pulls AS
 WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
 	(SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders,
--- Releases embed X.Y.Z (0.39.13 was the last tag before the M share changed). Flakes embed a short
--- main commit. Resolve those against Quest's push history, never the date a session ran an old build.
-builds AS (
-	SELECT left(commit, 7) AS rev, min(pushed_at) AS pushed
-	FROM quest_trees WHERE repository = 'kixel-ai/quest' GROUP BY rev HAVING uniqExact(commit) = 1
-),
 writing AS (
-	SELECT harness, session, start, roles, size, arm, cohort, repository, pulls, experiments AS assignments, plan_advice,
-		fell_through,
+	SELECT harness, session, start, roles, size, arm, cohort, repository, pulls, experiments AS assignments, fell_through,
 		if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
 		if(id = 0, repository, '') AS unresolved
 	FROM v_sessions
@@ -279,8 +271,7 @@ firsts AS (
 		mapApply((k, v) -> (k, v.4), minMap(mapApply((k, v) -> (k, (start, harness, session, v)), assignments))) AS experiments,
 		argMinIf(arm, start, arm IS NOT NULL) AS first_arm,
 		argMinIf(cohort, start, arm IS NOT NULL) AS first_cohort, max(fell_through) AS any_fell,
-		argMinIf(size, start, has(roles, 'implementing')) AS routed_size,
-		argMin(plan_advice, (tupleElement(plan_advice, 1) IS NULL, start, harness, session)) AS draw
+		argMinIf(size, start, has(roles, 'implementing')) AS routed_size
 	FROM writing ARRAY JOIN pulls AS number
 	GROUP BY id, unresolved, number
 ),
@@ -310,13 +301,8 @@ SELECT multiIf(w.id = 0, w.unresolved, mapContains(names, w.id), names[w.id],
 	if(position(repository, ' ') = 0, concat('https://github.com/', repository, '/pull/', toString(w.number)), NULL) AS pr_url,
 	coalesce(p.size, f.routed_size) AS size, w.harness AS harness, w.model AS model, w.effort AS effort,
 	concat('writer:', ifNull(size, '-'), ':', harness, ':', model, ':', effort) AS cell,
-	nullIf(f.first_arm, '') AS arm, nullIf(f.first_cohort, '') AS cohort, f.experiments AS experiments, f.draw.1 AS plan_advice,
-	multiIf(match(f.draw.3, '^[0-9]+[.][0-9]+[.][0-9]+$'),
-		multiIf(arrayMap(n -> toUInt32OrZero(n), splitByChar('.', f.draw.3)) > [0, 39, 13], 2,
-			arrayMap(n -> toUInt32OrZero(n), splitByChar('.', f.draw.3)) >= [0, 39, 3], 1, 0),
-		b.pushed >= toDateTime('2026-12-13 20:19:35', 'UTC'), 2,
-		b.pushed >= toDateTime('2026-12-09 20:17:47', 'UTC'), 1, 0) AS advice_phase,
-	if(plan_advice IS NULL, NULL, f.draw.2) AS advice_size, f.any_fell::Bool AS fell_through,
+	nullIf(f.first_arm, '') AS arm, nullIf(f.first_cohort, '') AS cohort, f.experiments AS experiments,
+	f.any_fell::Bool AS fell_through,
 	f.started_at AS started_at, (r.rounds > 0)::Bool AS reviewed, r.rounds AS rounds,
 	r.first_round_findings AS first_round_findings,
 	if(l.landed_at = toDateTime64(0, 3, 'UTC'), NULL, l.landed_at) AS landed_at,
@@ -325,10 +311,9 @@ SELECT multiIf(w.id = 0, w.unresolved, mapContains(names, w.id), names[w.id],
 	ifNull(landed_at <= now64(3) - INTERVAL 28 DAY, false)::Bool AS mature_28d, (mature_28d AND e.escaped_28d)::Bool AS escaped_28d
 FROM v_pr_writers AS w
 INNER JOIN firsts AS f ON (f.id, f.unresolved, f.number) = (w.id, w.unresolved, w.number)
-LEFT JOIN builds AS b ON b.rev = f.draw.3
 LEFT JOIN v_pr_rounds AS r ON (r.id, r.unresolved, r.number) = (w.id, w.unresolved, w.number)
 LEFT JOIN pulls AS p ON (p.id, p.unresolved, p.number) = (w.id, w.unresolved, w.number)
 LEFT JOIN landed AS l ON (l.id, l.unresolved, l.number) = (w.id, w.unresolved, w.number)
 LEFT JOIN escapes AS e ON (e.id, e.number) = (w.id, w.number)
 LEFT JOIN costs AS c ON (c.id, c.unresolved, c.number) = (w.id, w.unresolved, w.number)
-COMMENT 'Dashboard: each written PR''s writer that ran (most writing spend), first arm, recorded plan-advice draw, fall-through, lifetime cost with later fixes, review rounds, first-round findings, and mature 7- and 28-day escapes';
+COMMENT 'Dashboard: each written PR''s writer that ran (most writing spend), first arm, fall-through, lifetime cost with later fixes, review rounds, first-round findings, and mature 7- and 28-day escapes';

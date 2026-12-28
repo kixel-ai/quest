@@ -18,7 +18,8 @@ interface Fix {
 
 // Editing a landed PR's body takes no write access, so only the body its close carried counts: the close nearest the
 // landing, as a PR can reopen. A close from before bodies were recorded falls back to the current body unless an edit
-// followed it.
+// followed it. pull_events expires both after 365 days, so a landing about to outlive them is past recording: its body
+// could have been edited unseen.
 const UNREPORTED = String.raw`
 -- Whether causedBy() may read a culprit in a body, so none it cannot is read out on every sync.
 WITH body -> match(body, '(?is)caused\\s+by.*\\s\\[?[\\w.-]+/[\\w.-]+#\\d') AS names,
@@ -26,7 +27,7 @@ WITH body -> match(body, '(?is)caused\\s+by.*\\s\\[?[\\w.-]+/[\\w.-]+#\\d') AS n
 arraySort(c -> (abs(dateDiff('millisecond', c.1, l.landed_at)), c.2), e.closes)[1] AS close,
 landed AS (
 	SELECT repository_id, number, landed_at FROM v_landed
-	WHERE repository_id != 0
+	WHERE repository_id != 0 AND landed_at > now64(3) - INTERVAL 364 DAY
 		AND (repository_id, number) NOT IN (SELECT fix_repository_id, fix FROM v_breakage_references WHERE sender = 0)
 ), events AS (
 	-- A body naming no culprit reads as empty, so no other is held in memory.

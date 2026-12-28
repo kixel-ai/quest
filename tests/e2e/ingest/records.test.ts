@@ -116,21 +116,33 @@ test("a breaking session lands with its outcome, read back through v_priced_sess
 	expect(await refused.text()).toContain("breakerVerdict is set on role implementing");
 });
 
-test("a writing session's plan-advice draw lands in its routing and reads back as the PR's draw", async () => {
-	const routing = (planAdvice: unknown) => ({ ...record().routing, planAdvice });
+test("a record's passed-over entries and per-model pricing gaps land in columns of their own", async () => {
+	const { models, routing } = record();
+	const gaps = ["missing_catalog_rate", "unsupported_speed"];
 	await postTwice(INGEST.records.path, {
 		repositoryId: QUEST_ID,
-		records: [record({ session: "pa1", pulls: [71], routing: routing(false) })],
+		records: [
+			record({
+				harness: "codex",
+				session: "typed",
+				models: [models[0], { ...models[0], model: null, unpricedCodes: gaps }],
+				routing: { ...routing, passed: [{ harness: "codex", model: "gpt", effort: "high", reason: "limited" }] },
+			}),
+			record({ harness: "codex", session: "plain" }),
+		],
 		breakages: [],
 	});
 	expect(
 		await select(
-			`SELECT plan_advice, advice_size FROM ui_writer_pulls WHERE repository_id = ${QUEST_ID} AND number = 71`,
+			"SELECT session, fell_through, model_unpriced_codes FROM v_sessions WHERE session IN ('typed', 'plain') ORDER BY session",
 		),
-	).toEqual([{ plan_advice: false, advice_size: "L" }]);
+	).toEqual([
+		{ session: "plain", fell_through: false, model_unpriced_codes: [] },
+		{ session: "typed", fell_through: true, model_unpriced_codes: [{ model: null, codes: gaps }] },
+	]);
 	const refused = await post(INGEST.records.path, {
 		repositoryId: QUEST_ID,
-		records: [record({ session: "pa2", routing: routing("yes") })],
+		records: [record({ session: "pa2", routing: { ...routing, planAdvice: "yes" } })],
 		breakages: [],
 	});
 	expect(refused.status).toBe(400);

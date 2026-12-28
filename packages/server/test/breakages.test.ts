@@ -9,7 +9,7 @@ import { type Breakages, breakageSync } from "../src/breakages";
 import { routes } from "../src/main";
 import { type Connection, insert, rows } from "../src/shared/clickhouse";
 import { sharedClickHouse } from "./clickhouse";
-import { admit, breakage, DAY, iso, pull, repositoryId, round, session, sha } from "./seed";
+import { admit, breakage, DAY, iso, pull, repositoryId, round, session, sha, stored } from "./seed";
 
 const repository = "org/landed";
 const id = repositoryId(repository);
@@ -67,7 +67,8 @@ afterAll(async () => {
 	await api?.stop(true);
 });
 
-const CLOSED = Date.parse("2026-06-02T00:00:00Z");
+// Recent, since a landing whose events have expired is never recorded.
+const CLOSED = Date.now() - 200 * DAY;
 const OPENED = CLOSED - DAY;
 const cause = (culprit: number) => `## Caused by\n- ${repository}#${culprit} - wrong (found by check; severity high)`;
 
@@ -147,8 +148,8 @@ async function reported(number: number) {
 const own = (culprit: number) => ({
 	culprit,
 	severity: "high",
-	at: "2026-06-01 00:00:00.000",
-	named_at: "2026-06-02 00:00:02.000",
+	at: stored(iso(OPENED)),
+	named_at: stored(iso(CLOSED + 2000)),
 });
 
 test("a fork's fix the queue closes is recorded once, whether its close or its landing arrives first", async () => {
@@ -199,6 +200,23 @@ test("an edit after the landing neither adds nor changes what the fix names", as
 	await deliver("closed", fork(32, { ...closed, ...later, body: cause(3) }));
 	await land(32);
 	expect(await reported(32)).toEqual([own(1)]);
+});
+
+test("a landing whose events have expired records nothing, since an edit to its body would go unseen", async () => {
+	const merged = (number: number, at: number) =>
+		pull({
+			repository,
+			number,
+			state: "merged",
+			body: cause(1),
+			opened_at: iso(at - DAY),
+			merged_at: iso(at),
+			closed_at: iso(at),
+			updated_at: iso(at),
+		});
+	await insert(db, "pulls", [merged(50, Date.now() - 365 * DAY), merged(51, CLOSED)]);
+	expect(await reported(50)).toEqual([]);
+	expect(await reported(51)).toHaveLength(1);
 });
 
 test("a landing from before closes recorded their body counts unless the PR was edited since", async () => {

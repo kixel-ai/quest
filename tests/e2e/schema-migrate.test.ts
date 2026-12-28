@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DATABASE, migrate, migrations, READONLY_USER, statements } from "@kixel-ai/quest-server/migrate";
 import { ClickHouseError, type Connection, exec, insert, rows } from "@kixel-ai/quest-server/shared/clickhouse";
-import { startClickHouse, type TestServer } from "@kixel-ai/quest-server/test/clickhouse";
+import { startClickHouse, stopRefreshes, type TestServer } from "@kixel-ai/quest-server/test/clickhouse";
 import { finding, pull, reviewRun, round, session } from "@kixel-ai/quest-server/test/seed";
 
 // One relative literal, so `workspace = "js"` reads the server's migrations into this package's digest.
@@ -24,8 +24,7 @@ beforeAll(async () => {
 	await server.phase("migrate", async () => {
 		expect(await migrate(server.admin, PASSWORD)).toEqual({ applied: migrations().map((m) => m.version) });
 	});
-	await exec(db, "SYSTEM STOP VIEW session_attribution_refresh");
-	await exec(db, "SYSTEM WAIT VIEW session_attribution_refresh");
+	await stopRefreshes(db);
 	await insert(db, "sessions", [session({ session: "kept" })]);
 });
 
@@ -96,6 +95,12 @@ test("a restart recreates a missing read-only role and user, and resets drifted 
 	expect(await readerGrants()).toEqual(grants);
 	expect(grants).toEqual([
 		expect.objectContaining({ role_name: "quest_reader", access_type: "SELECT", database: DATABASE, table: null }),
+		expect.objectContaining({
+			role_name: "quest_reader",
+			access_type: "SELECT",
+			database: "system",
+			table: "view_refreshes",
+		}),
 	]);
 	await refusedToReader("INSERT INTO sessions (harness, session) VALUES ('x', 'y')");
 	await refusedToReader("CREATE TABLE t (a UInt8) ENGINE = Memory");

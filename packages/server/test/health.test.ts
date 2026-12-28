@@ -10,12 +10,14 @@ import {
 	MIN_LOOKUPS,
 	runawaySessions,
 	sharedHealth,
+	storedViews,
 	workflowRedStreaks,
 } from "../src/health";
 import { routes } from "../src/main";
 import { recovery } from "../src/redelivery";
 import { type Connection, exec, insert } from "../src/shared/clickhouse";
-import { sharedClickHouse } from "./clickhouse";
+import { storeTree } from "../src/shared/tree";
+import { refreshViews, sharedClickHouse } from "./clickhouse";
 import { admit, breakage, pull } from "./seed";
 
 const TOKEN = "query-token";
@@ -1063,7 +1065,17 @@ test("a default-branch or scheduled workflow stays red until a green run, whatev
 	const ago = (hours: number) => new Date(Date.now() - hours * HOUR).toISOString();
 	const [ACTIVE, ARCHIVED, STRANGER] = [8101, 8102, 8103];
 	let id = 9000;
-	const tables = ["workflow_jobs", "workflow_runs", "repository_names", "app_repositories", "quest_trees"];
+	const tables = [
+		"workflow_jobs",
+		"workflow_runs",
+		"workflow_red_streaks",
+		"repository_names",
+		"app_repositories",
+		"quest_trees",
+		"quest_changes",
+		"quest_current",
+		"quest_daily_counts",
+	];
 	/**
 	 * Store one attempt of a run and its jobs' conclusions, and return its run ID. Without its own `conclusion`, it is a
 	 * row from before those were recorded.
@@ -1117,7 +1129,10 @@ test("a default-branch or scheduled workflow stays red until a green run, whatev
 		);
 		return run_id;
 	};
-	const read = () => workflowRedStreaks(readonly, Date.now(), signal());
+	const read = async () => {
+		await refreshViews(db, "workflow_red_streaks");
+		return workflowRedStreaks(readonly, Date.now(), signal());
+	};
 	const names = async () => (await read()).streaks.map((streak) => streak.workflow);
 	try {
 		const repositories = { active: ACTIVE, archived: ARCHIVED, stranger: STRANGER };
@@ -1166,6 +1181,7 @@ test("a default-branch or scheduled workflow stays red until a green run, whatev
 			await run("stranger", ["failure"], { repository: STRANGER });
 		}
 		// A streak is reported without degrading health.
+		await refreshViews(db, "workflow_red_streaks");
 		const response = await get(app(), "/api/health");
 		expect(response.status).toBe(200);
 		const found = ((await response.json()) as Health).checks.workflowRedStreaks;
@@ -1185,22 +1201,23 @@ test("a default-branch or scheduled workflow stays red until a green run, whatev
 		expect(Math.round((Date.now() - Date.parse(found.streaks[0]!.redSince)) / HOUR)).toBe(80);
 
 		// An open red quest is listed beside every streak in its repository and hides none.
-		const tree = { repository: "red/active", repository_id: ACTIVE, commit: "c".repeat(40), pushed_at: ago(1) };
-		await insert(db, "quest_trees", [{ ...tree, quests: 3 }]);
-		await insert(
+		const commit = "c".repeat(40);
+		await storeTree(
 			db,
-			"quest_snapshots",
+			{ id: ACTIVE, name: "red/active" },
+			commit,
+			ago(1),
 			["m0/red/unrelated.md", "m0/red/README.md", "m0/redo.md"].map((path) => ({
-				...tree,
 				path: `quest/${path}`,
 				milestone: "m0",
 				title: path,
+				size: null,
 				kind: path.endsWith("README.md") ? "epic" : "quest",
 				state: "ready",
 				state_after_schedule: "ready",
+				scheduled_until: null,
 				requires: [],
 				waits: [],
-				claimed: false,
 				wait_items: [],
 			})),
 		);
@@ -1260,7 +1277,7 @@ test("a default-branch or scheduled workflow stays red until a green run, whatev
 		await run("shared", ["failure"], { path: ".github/workflows/b.yml", conclusion: "failure" });
 		expect((await read()).streaks).toMatchObject([{ workflow: "after", failures: 2 }]);
 	} finally {
-		for (const table of [...tables, "quest_snapshots"]) await exec(db, `TRUNCATE TABLE ${table}`);
+		for (const table of tables) await exec(db, `TRUNCATE TABLE ${table}`);
 	}
 });
 
@@ -1284,5 +1301,31 @@ test("a stopped refresh of sessions' PRs degrades, and one with nothing to store
 		expect(await check()).toEqual({ status: 503, check: { ok: false, refreshedAt: stale } });
 	} finally {
 		await exec(db, "TRUNCATE TABLE session_attribution");
+	}
+});
+
+test("a stored view that stops refreshing, or never succeeds, is named with why", async () => {
+	await refreshViews(db);
+	expect(await storedViews(readonly, signal())).toEqual({ ok: true, stale: [] });
+	const { ok, stale } = await storedViews(readonly, signal(), 0);
+	expect(ok).toBe(false);
+	expect(stale.map(({ view }) => view)).toEqual([
+		"session_attribution_refresh",
+		"spend_windows_refresh",
+		"stream_freshness_refresh",
+		"workflow_red_streaks_refresh",
+	]);
+	for (const { refreshedAt } of stale) expect(Date.now() - Date.parse(refreshedAt!)).toBeLessThan(HOUR);
+	await exec(
+		db,
+		"CREATE MATERIALIZED VIEW broken_refresh REFRESH EVERY 1 YEAR ENGINE = Memory AS SELECT throwIf(1, 'out of order') AS x",
+	);
+	try {
+		await expect(exec(db, "SYSTEM WAIT VIEW broken_refresh")).rejects.toThrow("out of order");
+		const broken = await storedViews(readonly, signal());
+		expect(broken).toMatchObject({ ok: false, stale: [{ view: "broken_refresh", refreshedAt: null }] });
+		expect(broken.stale[0]!.reason).toContain("out of order");
+	} finally {
+		await exec(db, "DROP VIEW broken_refresh SYNC");
 	}
 });

@@ -77,7 +77,7 @@ test("a resume keeps the routing, draws, PRs and role its earlier snapshots reco
 			cohort: "writer-ab",
 			experiments: { "writer-ab": "A", breaker: "excluded" },
 			rules_version: "0.50.0",
-			raw: routed({ planAdvice: true, passed: [{ harness: "codex" }] }),
+			raw: routed({ passed: [{ harness: "codex" }] }),
 			cost: 1,
 		}),
 		// Drew again in the shared experiment, and joined one that had excluded it.
@@ -99,7 +99,7 @@ test("a resume keeps the routing, draws, PRs and role its earlier snapshots reco
 	expect(
 		await read(
 			`SELECT session, role, roles, size, model, effort, arm, cohort, experiments, rules_version, pulls, snapshots,
-				plan_advice, fell_through, cost, raw, idle_ms, tupleElement(timing, 'unknown_ms') AS unknown_ms
+				fell_through, cost, idle_ms, tupleElement(timing, 'unknown_ms') AS unknown_ms
 			FROM v_sessions WHERE repository = {repo:String}`,
 			repository,
 		),
@@ -117,10 +117,8 @@ test("a resume keeps the routing, draws, PRs and role its earlier snapshots reco
 			rules_version: "0.51.0",
 			pulls: [1, 2],
 			snapshots: ["a-last", "m-second", "z-first"],
-			plan_advice: [true, "M", "0.50.0"],
 			fell_through: true,
 			cost: 3,
-			raw: "{}",
 			idle_ms: 5,
 			unknown_ms: 3 * HOUR,
 		},
@@ -544,7 +542,6 @@ test("every view over sessions counts a resumed one once, under what it did befo
 			rules_version: "0.50.0",
 			models: [part(OPUS, 1, million)],
 			cost: 1,
-			raw: routed({ planAdvice: false }),
 		}),
 		// Resumed to merge what it wrote.
 		resumed(repository, "merged", start, 1, 2 * million, {
@@ -582,16 +579,12 @@ test("every view over sessions counts a resumed one once, under what it did befo
 		await read("SELECT recent_sessions, recent_p50 FROM v_model_durations WHERE model = 'resume-model'", repository),
 	).toEqual([{ recent_sessions: 1, recent_p50: HOUR }]);
 	expect(
-		await read(
-			`SELECT number, model, size, plan_advice, started_at, total_cost FROM ui_writer_pulls ${where}`,
-			repository,
-		),
+		await read(`SELECT number, model, size, started_at, total_cost FROM ui_writer_pulls ${where}`, repository),
 	).toEqual([
 		{
 			number: 1,
 			model: OPUS,
 			size: "M",
-			plan_advice: false,
 			started_at: iso(start).replace("T", " ").replace("Z", ""),
 			total_cost: 2,
 		},

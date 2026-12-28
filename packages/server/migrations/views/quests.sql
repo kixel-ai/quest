@@ -3,20 +3,13 @@ CREATE OR REPLACE VIEW v_burndown AS
 WITH (SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders,
 daily AS (
 	SELECT repository_id, if(repository_id = 0, repository, '') AS unresolved, any(repository) AS seen,
-		toDate(pushed_at) AS day, argMax(commit, pushed_at) AS commit, max(pushed_at) AS at
+		toDate(pushed_at) AS day
 	FROM quest_trees FINAL
 	WHERE repository_id NOT IN (SELECT repository_id FROM v_archived_repositories)
 	GROUP BY repository_id, unresolved, day
 ),
 counts AS (
-	SELECT d.repository_id AS repository_id, d.unresolved AS unresolved, q.milestone AS milestone, d.day AS day,
-		count() AS quests, countIf(q.state = 'ready') AS ready, countIf(q.state = 'claimed') AS claimed
-	FROM daily AS d
-	INNER JOIN quest_snapshots AS q FINAL
-		ON q.repository_id = d.repository_id AND if(q.repository_id = 0, q.repository, '') = d.unresolved
-			AND q.commit = d.commit AND q.pushed_at = d.at
-	WHERE q.kind = 'quest'
-	GROUP BY repository_id, unresolved, milestone, day
+	SELECT repository_id, unresolved, milestone, day, quests, ready, claimed FROM quest_daily_counts FINAL WHERE quests > 0
 ),
 -- Every day with a push from each milestone's first, so a day it has no quests reads as 0 rather than missing.
 grid AS (
@@ -109,14 +102,14 @@ COMMENT 'Dashboard: open quests per window, milestone, and day';
 CREATE OR REPLACE VIEW v_quests AS
 WITH (SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders,
 latest AS (
-	SELECT repository_id, if(repository_id = 0, repository, '') AS unresolved, argMax(commit, pushed_at) AS commit,
-		max(pushed_at) AS at
+	SELECT repository_id, if(repository_id = 0, repository, '') AS unresolved, argMax(repository, (pushed_at, ingested_at)) AS seen,
+		argMax(commit, (pushed_at, ingested_at)) AS commit, max(pushed_at) AS at
 	FROM quest_trees FINAL
 	GROUP BY repository_id, unresolved
 )
 SELECT
-	multiIf(q.repository_id = 0, q.repository, mapContains(names, q.repository_id), names[q.repository_id],
-			holders[q.repository] IN (0, q.repository_id), q.repository, concat(q.repository, ' (id ', toString(q.repository_id), ')')) AS repository,
+	multiIf(q.repository_id = 0, l.seen, mapContains(names, q.repository_id), names[q.repository_id],
+			holders[l.seen] IN (0, q.repository_id), l.seen, concat(l.seen, ' (id ', toString(q.repository_id), ')')) AS repository,
 	q.repository_id AS repository_id, q.path AS path, q.milestone AS milestone, q.title AS title, q.size AS size,
 	q.kind AS kind, multiIf(q.scheduled_until > today(), 'scheduled',
 		q.state_after_schedule = 'blocked', 'blocked', c.quest != '', 'claimed', q.state_after_schedule) AS state,
@@ -125,15 +118,13 @@ SELECT
 	if(empty(q.wait_items), q.waits, arrayMap(w -> tupleElement(w, 'text'), q.wait_items)) AS waits,
 	length(waits) AS waiting,
 	state = 'claimed' AS claimed,
-	if(claimed, c.claim_url, NULL) AS claim_url, q.commit AS commit, q.pushed_at AS pushed_at,
-	if(position(repository, ' ') = 0, concat('https://github.com/', repository, '/blob/', q.commit, '/', q.path), NULL) AS url
-FROM quest_snapshots AS q FINAL
-INNER JOIN latest AS l ON q.repository_id = l.repository_id AND if(q.repository_id = 0, q.repository, '') = l.unresolved
-	AND q.commit = l.commit AND q.pushed_at = l.at
-LEFT JOIN v_claims AS c ON c.repository_id = q.repository_id
-	AND c.unresolved = if(q.repository_id = 0, q.repository, '') AND c.quest = q.path
-WHERE q.repository_id NOT IN (SELECT repository_id FROM v_archived_repositories)
-COMMENT 'Current quests per unarchived repository (latest main snapshot), by repository ID under its current name';
+	if(claimed, c.claim_url, NULL) AS claim_url, l.commit AS commit, l.at AS pushed_at,
+	if(position(repository, ' ') = 0, concat('https://github.com/', repository, '/blob/', l.commit, '/', q.path), NULL) AS url
+FROM quest_current AS q FINAL
+INNER JOIN latest AS l ON q.repository_id = l.repository_id AND q.unresolved = l.unresolved
+LEFT JOIN v_claims AS c ON c.repository_id = q.repository_id AND c.unresolved = q.unresolved AND c.quest = q.path
+WHERE NOT q.deleted AND q.repository_id NOT IN (SELECT repository_id FROM v_archived_repositories)
+COMMENT 'Current quests per unarchived repository (latest main push), by repository ID under its current name';
 
 CREATE OR REPLACE VIEW ui_quests AS
 WITH p -> arrayStringConcat(arrayMap(segment -> encodeURLComponent(segment), splitByChar('/', p)), '/') AS encode_path
@@ -148,22 +139,25 @@ COMMENT 'Dashboard: current quests and epics';
 CREATE OR REPLACE VIEW v_milestones AS
 WITH (SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders,
 past AS (
-	SELECT repository_id, if(repository_id = 0, repository, '') AS unresolved, any(repository) AS seen,
-		argMax(commit, pushed_at) AS commit, max(pushed_at) AS at
+	SELECT repository_id, if(repository_id = 0, repository, '') AS unresolved, any(repository) AS seen
 	FROM quest_trees FINAL
 	WHERE pushed_at <= now64(3) - INTERVAL 7 DAY
 		AND repository_id NOT IN (SELECT repository_id FROM v_archived_repositories)
 	GROUP BY repository_id, unresolved
 ),
+-- Each quest as it was 7 days ago to the instant, which a day's count cannot say when a push followed later that day.
 before AS (
 	SELECT p.repository_id AS repository_id, p.unresolved AS unresolved,
 		multiIf(repository_id = 0, any(p.seen), mapContains(names, repository_id), names[repository_id],
 			holders[any(p.seen)] IN (0, repository_id), any(p.seen), concat(any(p.seen), ' (id ', toString(repository_id), ')')) AS shown,
-		q.milestone AS milestone, count() AS quests
-	FROM quest_snapshots AS q FINAL
-	INNER JOIN past AS p ON q.repository_id = p.repository_id AND if(q.repository_id = 0, q.repository, '') = p.unresolved
-		AND q.commit = p.commit AND q.pushed_at = p.at
-	WHERE q.kind = 'quest'
+		tupleElement(q.was, 1) AS milestone, count() AS quests
+	FROM (
+		SELECT repository_id, unresolved, path, argMax((milestone, kind, deleted), (pushed_at, ingested_at)) AS was
+		FROM quest_changes FINAL WHERE pushed_at <= now64(3) - INTERVAL 7 DAY
+		GROUP BY repository_id, unresolved, path
+	) AS q
+	INNER JOIN past AS p ON q.repository_id = p.repository_id AND q.unresolved = p.unresolved
+	WHERE tupleElement(q.was, 2) = 'quest' AND NOT tupleElement(q.was, 3)
 	GROUP BY repository_id, unresolved, milestone
 ),
 now AS (

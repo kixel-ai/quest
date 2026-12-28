@@ -16,8 +16,19 @@ import { identity, observation } from "../src/shared/repositories";
 import { snapshot as syncSnapshot } from "../src/shared/sync-tree";
 import { writeTree } from "../src/shared/tree";
 import { handleWebhook, pullRow } from "../src/shared/webhook";
-import { sharedClickHouse } from "./clickhouse";
-import { admit, repositoryId, pull as seedPull, snapshot as seedSnapshot, session, sha } from "./seed";
+import { refreshViews, sharedClickHouse } from "./clickhouse";
+import {
+	admit,
+	DAY,
+	iso,
+	repositoryId,
+	pull as seedPull,
+	snapshot as seedSnapshot,
+	session,
+	sha,
+	stored,
+	storeSnapshots,
+} from "./seed";
 
 let db: Connection;
 let reader: Connection;
@@ -387,6 +398,7 @@ test("workflow deliveries fold sparse states across merges and join only the exa
 		{ repository: "org/base", jobs: 0, runs: 0 },
 		{ repository: "org/new", jobs: 1, runs: 1 },
 	]);
+	await refreshViews(db, "ui_ingestion_health");
 	expect(
 		await rows(
 			reader,
@@ -405,8 +417,10 @@ test("workflow deliveries fold sparse states across merges and join only the exa
 });
 
 const repo = "org/base";
-const old = "2026-01-01T00:00:00Z";
-const newer = "2026-01-02T00:00:00Z";
+/** Midnight `n` days after a day 300 days ago: a landing older than a year records no breakage. */
+const day = (n: number) => iso((Math.floor(Date.now() / DAY) - 300 + n) * DAY);
+const old = day(0);
+const newer = day(1);
 const fix = {
 	number: 9,
 	title: "fix",
@@ -447,7 +461,7 @@ test("PR and review deliveries deduplicate, older payloads lose and a merged cro
 			repository: "other/project",
 			sender: 2,
 			culprit: 3,
-			culprit_merged: "2025-12-01T00:00:00Z",
+			culprit_merged: day(-31),
 			culprit_size: "S",
 			culprit_writers: [{ harness: "claude", model: "m", effort: "high" }],
 			fix_repository: repo,
@@ -501,7 +515,7 @@ test("PR and review deliveries deduplicate, older payloads lose and a merged cro
 		{
 			repository: repo,
 			culprit: 5,
-			culprit_merged: "2026-01-01 00:00:00.000",
+			culprit_merged: stored(day(0)),
 			culprit_size: "L",
 			writers: 0,
 			fix_repository: repo,
@@ -513,7 +527,7 @@ test("PR and review deliveries deduplicate, older payloads lose and a merged cro
 		{
 			repository: "other/project",
 			culprit: 3,
-			culprit_merged: "2025-12-01 00:00:00.000",
+			culprit_merged: stored(day(-31)),
 			culprit_size: "S",
 			writers: 1,
 			fix_repository: repo,
@@ -538,10 +552,10 @@ test("a merged fix's culprit no merged PR row holds is read from GitHub once, ou
 					head: { ref: "fix", sha: sha(number), repo: { id, full_name: repository } },
 					body,
 					state: "closed",
-					created_at: "2026-04-10T00:00:00Z",
-					updated_at: "2026-04-11T00:00:00Z",
-					merged_at: "2026-04-11T00:00:00Z",
-					closed_at: "2026-04-11T00:00:00Z",
+					created_at: day(99),
+					updated_at: day(100),
+					merged_at: day(100),
+					closed_at: day(100),
 				},
 				repository: { id, full_name: repository },
 				sender: { login: "actor" },
@@ -550,7 +564,7 @@ test("a merged fix's culprit no merged PR row holds is read from GitHub once, ou
 	// #61 merged before the App saw org/c, #62 is an issue, and #63 merged where the webhook recorded it.
 	culpritPulls.set(`${id}#61`, {
 		number: 61,
-		merged_at: "2026-04-04T00:00:00Z",
+		merged_at: day(93),
 		body: `## Models\n\n- Size: L\n\n## Review\n\n- Head: ${"a".repeat(40)}\n- Risk: high, \`schema\`\n- Classified: medium by default\n`,
 	});
 	culpritPulls.set(`${id}#62`, null);
@@ -563,8 +577,8 @@ test("a merged fix's culprit no merged PR row holds is read from GitHub once, ou
 			head_ref: "x",
 			head_sha: sha(63),
 			size: "S",
-			merged_at: "2026-04-05T00:00:00Z",
-			updated_at: "2026-04-05T00:00:00Z",
+			merged_at: day(94),
+			updated_at: day(94),
 		},
 	]);
 	const body = [61, 62, 63].map((n) => `- ${repository}#${n} - wrong (found by check)`).join("\n");
@@ -582,8 +596,8 @@ test("a merged fix's culprit no merged PR row holds is read from GitHub once, ou
 			{ param_repository: repository },
 		);
 	const expected = [
-		{ culprit: 61, merged: "2026-04-04 00:00:00.000", tier: null, size: "L", days_to_find: 6 },
-		{ culprit: 63, merged: "2026-04-05 00:00:00.000", tier: null, size: "S", days_to_find: 5 },
+		{ culprit: 61, merged: stored(day(93)), tier: null, size: "L", days_to_find: 6 },
+		{ culprit: 63, merged: stored(day(94)), tier: null, size: "S", days_to_find: 5 },
 	];
 	expect(await bugs()).toEqual(expected);
 	// Routing counts only landings v_landed observed, since only culprits get read and counting them would bias the rate.
@@ -611,16 +625,16 @@ test("a reference admitted after its fix merged has its culprit read once, as th
 				head: { ref: "fix", sha: sha(80), repo: { id: repositoryId(repo), full_name: repo } },
 				body: `## Caused by\n- ${culprit}#4 - wrong (found by person)`,
 				state: "closed",
-				created_at: "2026-05-02T00:00:00Z",
-				updated_at: "2026-05-03T00:00:00Z",
-				merged_at: "2026-05-03T00:00:00Z",
-				closed_at: "2026-05-03T00:00:00Z",
+				created_at: day(121),
+				updated_at: day(122),
+				merged_at: day(122),
+				closed_at: day(122),
 			},
 			repository: { id: repositoryId(repo), full_name: repo },
 			sender: { login: "actor" },
 		}),
 	);
-	culpritPulls.set(`${id}#4`, { number: 4, merged_at: "2026-05-01T00:00:00Z", body: "## Models\n\n- Size: XS\n" });
+	culpritPulls.set(`${id}#4`, { number: 4, merged_at: day(120), body: "## Models\n\n- Size: XS\n" });
 	const before = culpritReads.length;
 	const read = () => culpritReads.slice(before).filter((key) => key.startsWith(`${id}#`));
 	expect((await deliver("pull_request", merged, "deferred")).status).toBe(204);
@@ -641,7 +655,7 @@ test("a reference admitted after its fix merged has its culprit read once, as th
 			WHERE culprit_repository = {culprit:String}`,
 			{ param_culprit: culprit },
 		),
-	).toEqual([{ culprit: 4, merged: "2026-05-01 00:00:00.000", size: "XS", days_to_find: 1 }]);
+	).toEqual([{ culprit: 4, merged: stored(day(120)), size: "XS", days_to_find: 1 }]);
 });
 
 test("a named incident keeps only its latest-merged fix's replacement, in either delivery order", async () => {
@@ -669,12 +683,12 @@ test("a named incident keeps only its latest-merged fix's replacement, in either
 		merge(
 			"org/a",
 			number,
-			"2026-02-01T00:00:00Z",
-			"2026-02-02T00:00:00Z",
+			day(31),
+			day(32),
 			`found by check; incident ${incident}; replaces https://github.com/third/c/pull/2`,
 		);
 	const second = (incident: string, number: number, line: string) =>
-		merge("org/b", number, "2026-03-01T00:00:00Z", "2026-03-02T00:00:00Z", `incident ${incident}${line}`);
+		merge("org/b", number, day(59), day(60), `incident ${incident}${line}`);
 	const row = (incident: string) =>
 		rows(
 			db,
@@ -689,7 +703,7 @@ test("a named incident keeps only its latest-merged fix's replacement, in either
 			found: "check",
 			replaces_repository,
 			replaces,
-			at: "2026-02-01 00:00:00.000",
+			at: stored(day(31)),
 		},
 	];
 	let id = 0;
@@ -710,7 +724,7 @@ test("a named incident keeps only its latest-merged fix's replacement, in either
 				found: "check",
 				replaces_repository: "third/c",
 				replaces: 2,
-				at: "2026-02-01 00:00:00.000",
+				at: stored(day(31)),
 			},
 		]);
 		await send(second(`in-order-${suffix}`, number, line));
@@ -1256,8 +1270,7 @@ test("structured waits refresh open PRs and a previously stored tree at the same
 	const self = { name, id: repositoryId(name), created: null };
 	const path = "quest/m0/a.md";
 	const legacy = seedSnapshot(name, 1, Date.parse(old), [{ path, waits: ["legacy"] }]);
-	await insert(db, "quest_trees", [legacy.tree]);
-	await insert(db, "quest_snapshots", legacy.quests);
+	await storeSnapshots(db, legacy);
 	const read = async () => new Map([[path, waitingBody]]);
 	const args = [db, self, sha(1), old, "test"] as const;
 	await syncSnapshot(...args, { read });

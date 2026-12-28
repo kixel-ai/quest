@@ -1,10 +1,13 @@
 // Row builders for the schema's tables, each filling what a test leaves out.
 
 import { type Connection, insert } from "../src/shared/clickhouse";
+import { type QuestState, storeTree } from "../src/shared/tree";
 
 const sha = (n: number | string): string => String(n).padStart(40, "0");
 
 const iso = (ms: number): string => new Date(ms).toISOString();
+/** An ISO instant as ClickHouse prints it. */
+export const stored = (at: string): string => at.replace("T", " ").replace("Z", "");
 
 export const DAY = 24 * 60 * 60 * 1000;
 
@@ -75,6 +78,18 @@ export function snapshot(
 			...quest,
 		})),
 	};
+}
+
+/** Store each snapshot in turn, as the server does a main push. */
+export async function storeSnapshots(db: Connection, ...snapshots: ReturnType<typeof snapshot>[]): Promise<void> {
+	for (const { tree, quests } of snapshots)
+		await storeTree(
+			db,
+			{ id: Number(tree.repository_id), name: String(tree.repository) },
+			String(tree.commit),
+			String(tree.pushed_at),
+			quests.map((quest) => ({ scheduled_until: null, wait_items: [], ...quest }) as unknown as QuestState),
+		);
 }
 
 export function pull(fields: Record<string, unknown>): Record<string, unknown> {

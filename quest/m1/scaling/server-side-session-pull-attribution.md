@@ -32,4 +32,3 @@ The server half is in place: `/ingest/records` takes `reachedBranches` and `role
 ## Related
 
 - [kixel-ai/quest#2358](https://github.com/kixel-ai/quest/issues/2358) - `token-max` session reading migration into `quest`
-- [Compact quest_snapshots, partition hot ClickHouse tables with TTLs, and back ui_* views with Materialized Views](/quest/m1/scaling/clickhouse-compaction-partitions-ttls-and-mvs.md) - partitions `sessions` and `pulls` read by `v_session_pulls`

@@ -102,12 +102,10 @@ WITH source AS (
 	SELECT s.* REPLACE (if(empty(s.pulls), a.pulls, s.pulls) AS pulls, if(s.role_explicit OR a.role = '', s.role, a.role) AS role),
 		[if(s.role_explicit OR a.role = '', s.role, a.role)] AS roles
 	FROM (
-		-- Read the raw record before the join, which would otherwise hold a copy of every one.
-		SELECT * REPLACE (if(notEmpty(experiments), experiments,
+		-- Nothing reads the record itself, whose size would dwarf every other column.
+		SELECT * EXCEPT (raw) REPLACE (if(notEmpty(experiments), experiments,
 				if(cohort IS NOT NULL AND arm IS NOT NULL, map(assumeNotNull(cohort), assumeNotNull(arm)), map())) AS experiments),
-			duration_ms, harness = 'claude' AND parent IS NULL AS resumable, [session] AS snapshots,
-			(JSONExtract(raw, 'routing', 'planAdvice', 'Nullable(Bool)'), size, rules_version) AS plan_advice,
-			(JSONLength(raw, 'routing', 'passed') > 0)::Bool AS fell_through
+			duration_ms, harness = 'claude' AND parent IS NULL AS resumable, [session] AS snapshots
 		FROM sessions FINAL
 	) AS s LEFT JOIN session_attribution AS a ON a.harness = s.harness AND a.session = s.session
 ), grouped AS (
@@ -127,8 +125,7 @@ WITH source AS (
 		-- A later snapshot can join an experiment that excluded this session at first.
 		minMap(mapApply((k, v) -> (k, (v = 'excluded', end, session, v)), experiments)) OVER resumes AS draws,
 		argMaxIf(rules_version, end, rules_version NOT IN ('', 'unknown')) OVER resumes AS known_rules,
-		argMin(plan_advice, (tupleElement(plan_advice, 1) IS NULL, end, session)) OVER resumes AS first_advice,
-		max(fell_through) OVER resumes AS ever_fell,
+		max(fell) OVER resumes AS ever_fell,
 		max(cost) OVER resumes AS known_cost,
 		groupUniqArrayArray(pulls) OVER resumes AS all_pulls,
 		groupArray(session) OVER resumes AS all_snapshots,
@@ -136,14 +133,14 @@ WITH source AS (
 	FROM grouped
 	WINDOW resumes AS (PARTITION BY survivor)
 ), kept AS (
-	SELECT * EXCEPT (tokens, later, survivor, known_role, route, draw, draws, known_rules, first_advice, ever_fell,
+	SELECT * EXCEPT (tokens, later, survivor, known_role, route, draw, draws, known_rules, ever_fell,
 			known_cost, all_pulls, all_snapshots, all_roles)
 		REPLACE (if(role = 'interactive' AND known_role != '', known_role, role) AS role,
 			tupleElement(route, 1) AS size, tupleElement(route, 2) AS model, tupleElement(route, 3) AS effort,
 			tupleElement(draw, 1) AS arm, tupleElement(draw, 2) AS cohort,
 			mapApply((k, v) -> (k, tupleElement(v, 4)), draws) AS experiments,
 			if(known_rules = '', rules_version, known_rules) AS rules_version,
-			first_advice AS plan_advice, ever_fell AS fell_through,
+			ever_fell AS fell,
 			-- A lower bound never falls below what an earlier snapshot of the same requests already priced.
 			if(complete, cost, known_cost) AS cost,
 			arraySort(all_pulls) AS pulls, arraySort(all_snapshots) AS snapshots, arraySort(all_roles) AS roles)
@@ -159,7 +156,7 @@ SELECT
 	arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'merge-queue'), waits) AS merge_queue_wait_ms,
 	-- Only an older `quest` sent person waits, so none is unknown, not zero.
 	if(arrayExists(w -> tupleElement(w, 'kind') = 'person', waits), arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'person'), waits), NULL) AS person_wait_ms,
-	models, waits, host, experiments, raw, timing, idle_ms, snapshots, roles, plan_advice, fell_through, ingested_at
+	models, waits, host, experiments, timing, idle_ms, snapshots, roles, fell AS fell_through, model_unpriced_codes, ingested_at
 FROM kept
 COMMENT 'One row per agent session, collapsing cumulative Claude resume snapshots';
 
@@ -266,17 +263,13 @@ LEFT JOIN (
 	FROM v_pulls
 ) AS p ON p.pull_id = s.id AND p.pull_unresolved = s.unresolved AND p.pull_number = s.number
 ASOF LEFT JOIN (
-	SELECT repository_id AS tree_id, if(tree_id = 0, repository, '') AS tree_unresolved, commit AS tree_commit,
-		pushed_at AS tree_pushed_at
-	FROM quest_trees FINAL
-) AS t ON t.tree_id = s.id AND t.tree_unresolved = s.unresolved AND s.start >= t.tree_pushed_at
-LEFT JOIN (
-	SELECT repository_id AS quest_id, if(quest_id = 0, repository, '') AS quest_unresolved, commit AS quest_commit,
-		pushed_at AS quest_pushed_at, path AS quest_path, size AS quest_size
-	FROM quest_snapshots FINAL
-	WHERE kind = 'quest'
-) AS q ON q.quest_id = s.id AND q.quest_unresolved = s.unresolved AND q.quest_commit = t.tree_commit
-	AND q.quest_pushed_at = t.tree_pushed_at AND q.quest_path = coalesce(s.quest, p.pull_quest, '')
+	-- The last word of each push instant: a removed quest, or an epic, has no size of its own from then on.
+	SELECT repository_id AS quest_id, unresolved AS quest_unresolved, path AS quest_path, pushed_at AS quest_pushed_at,
+		tupleElement(argMax((if(deleted OR kind != 'quest', NULL, size), 0), ingested_at), 1) AS quest_size
+	FROM quest_changes FINAL
+	GROUP BY quest_id, quest_unresolved, quest_path, quest_pushed_at
+) AS q ON q.quest_id = s.id AND q.quest_unresolved = s.unresolved
+	AND q.quest_path = coalesce(s.quest, p.pull_quest, '') AND s.start >= q.quest_pushed_at
 COMMENT 'Priced sessions with size resolved for spend: routed, else its quest''s size in the tree when it started, else its only PR''s size (size_source says which; routed_size keeps sessions.size; NULL when unknown or ambiguous)';
 
 CREATE OR REPLACE VIEW v_model_durations AS
