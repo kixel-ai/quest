@@ -51,7 +51,9 @@ of the head judged none, which attests nothing. `quest pr status --json` gives
 them as `reviewRecord.askFirst`, null when unattested.
 [`quest pr ready`](../pull-requests.md#land-without-a-pick) leaves a tripped or
 unattested gate for a pick. [`quest next`](../pull-requests/next.md) asks the
-maintainer about tripped gates and leaves unattested gates to the coordinator.
+maintainer about tripped gates and dispatches a fresh review for a missing
+writer attestation unless the head is exempt or already picked.
+Bot and contributor statuses bind the PR body and omit Ask first gates.
 On an orchestrator-decides base, only `trust_boundary` requires a human pick. An older `quest` or `quest-land` reads no review in a status that
 names them.
 Open findings keep the unsuffixed failure

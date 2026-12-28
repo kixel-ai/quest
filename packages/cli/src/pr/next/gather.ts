@@ -10,14 +10,23 @@ import {
 	type Status,
 } from "@kixel-ai/quest-core/forge";
 import { issueReferences } from "@kixel-ai/quest-core/issues";
-import { autoMergeOptOut, commitReader, orchestratorDecisions } from "@kixel-ai/quest-core/manifest";
+import {
+	autoMergeOptOut,
+	BACK_SYNC,
+	commitReader,
+	MANIFEST_FILE,
+	orchestratorDecisions,
+	PROMOTION,
+} from "@kixel-ai/quest-core/manifest";
 import { handedBack } from "@kixel-ai/quest-core/pr-body";
+import { PICK_CLEARS } from "@kixel-ai/quest-core/pr-policy";
 import { ready } from "@kixel-ai/quest-core/ready";
 import type { CheckedWait, WaitingQuest } from "@kixel-ai/quest-core/unblocked";
 import { namedPullRequests, pullsBetween } from "@kixel-ai/quest-github/claims";
 import { GitHubGraphQLError, type GitHubReader, repositoryPath, requirements } from "@kixel-ai/quest-github/client";
 import { fileTexts, headFiles, headPaths, namedPullFiles, openPullFilesAndPulls } from "@kixel-ai/quest-github/files";
 import { failedSince, REVIEW_CONTEXT, reviewStatuses, writerComments } from "@kixel-ai/quest-github/review-trust";
+import { landPicked } from "@kixel-ai/quest-github/signals";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
 import type { ReviewAttempt } from "@kixel-ai/quest-protocol/pr-state";
 import { attemptStall } from "../../review/stall";
@@ -27,8 +36,10 @@ import { type PrStateDependencies, pullStates, type PullState as RecordedPull } 
 import { type ClaimDependencies, ensure, held, same, type Upstream, upstreamTip } from "../claims";
 import { gitHubWriteToken } from "../github";
 import { landingCheck } from "../landed";
+import { exempt } from "../landing-gates";
 import { checkWaits } from "../liveness";
 import { PARKING, parkedLanding, type Routine, routine, supersededDraft } from "../routine";
+import { classify } from "./classify";
 
 /** One open PR as `plan` reads it. */
 export interface PullState {
@@ -36,7 +47,11 @@ export interface PullState {
 	sweep: PullFiles;
 	/** Previous paths of renamed files, read only when the sweep reports a rename; null when they could not all be listed. */
 	renamedFrom?: readonly string[] | null;
-	pull: Pick<OpenPull, "branch" | "head" | "sha" | "body">;
+	pull: Pick<OpenPull, "branch" | "head" | "sha" | "body" | "title">;
+	/** Verified only when a recorded pick would clear a blocker on this head. */
+	landPick?: boolean;
+	/** Non-park review exemption, checked only when the review would otherwise be required. */
+	exempt?: boolean;
 	/** Null when the sweep already settles it: held, or in the merge queue. */
 	status: Status | null;
 	/** Its `## Waiting` items. */
@@ -57,7 +72,7 @@ export interface PullState {
 	recorded: RecordedPull | null;
 	/** Its status for its action to carry, read even when the sweep settles it; only for a PR asked for by name. */
 	shown?: Status;
-	/** Whether every edit since a stale review is proven trivial, so the review still covers the head. */
+	/** Whether a recorded pick can still settle Ask first after a writer's trivial edits. */
 	trivial: boolean;
 	/** Why its failing review stopped converging since a writer last commented, or null while it has not. */
 	stall: string | null;
@@ -291,7 +306,7 @@ export async function gather(
 	);
 	const defaultOrchestrator =
 		required.get(defaultBranch)?.orchestrator ?? orchestratorDecisions(commitReader((args) => git(root, args), base));
-	return {
+	const facts: NextFacts = {
 		repository: name,
 		viewer,
 		push: push === true,
@@ -324,6 +339,49 @@ export async function gather(
 		...options,
 		only,
 	};
+	// Ask the policy first. Tracking changes only the judge questions, never which gate needs a read.
+	await Promise.all(
+		facts.pulls.map(async (state) => {
+			const { sweep, pull, status } = state;
+			if (!status || !facts.push || (only && !only.includes(sweep.number))) return;
+			const probe = () => classify(state, facts, true);
+			let verdict = probe();
+			const { branch } = pull;
+			const needsReview =
+				verdict?.action === "dispatch_review" &&
+				verdict.reasons.some(
+					({ code }) => code === "missing_review" || code === "stale_review" || code === "ask_first",
+				);
+			// A writer can get an attestation with a new round. An in-base bot can only get a pick or an exemption.
+			const needsBotPick =
+				status.securityPassExempt &&
+				status.reviewRecord?.askFirst == null &&
+				verdict?.reasons.some(({ code }) => code === "ask_first" || code === "decisions_pending");
+			if (
+				(needsReview || needsBotPick) &&
+				pull.head?.toLowerCase() === name.toLowerCase() &&
+				(branch === PROMOTION ||
+					branch === BACK_SYNC ||
+					branch.startsWith("retire/") ||
+					(status.securityPassExempt && !PARKING.test(branch)))
+			) {
+				const base = sweep.base!;
+				const { tip, orchestrator } = required.get(base)!;
+				const manifest = commitReader((args) => git(root, args), tip)(MANIFEST_FILE);
+				state.exempt = await exempt(
+					reader,
+					{ ...repository, number: sweep.number, base },
+					{ sha: status.head, at: tip, files: await headFiles(reader, repository, base, status.head), prefix },
+					manifest?.kind === "file" ? manifest.text : null,
+					orchestrator,
+				);
+				if (state.exempt) verdict = probe();
+			}
+			if (verdict?.reasons.some(({ code }) => PICK_CLEARS.some((gate) => code === gate)))
+				state.landPick = await landPicked(reader, repository, sweep.number, [status.head]);
+		}),
+	);
+	return facts;
 }
 
 /**

@@ -946,6 +946,7 @@ test("open pull requests come from every page, by head branch", async () => {
 				nodes: [
 					{
 						number: n,
+						title: `PR ${n}`,
 						headRefName: first ? "quest/m0/a" : "feature",
 						headRefOid: String(n).repeat(40),
 						headRepository: first ? { nameWithOwner: "someone/project" } : null,
@@ -966,6 +967,7 @@ test("open pull requests come from every page, by head branch", async () => {
 		{
 			number: 1,
 			sha: "1".repeat(40),
+			title: "PR 1",
 			url: "https://github.com/example/project/pull/1",
 			branch: "quest/m0/a",
 			base: "main",
@@ -978,6 +980,7 @@ test("open pull requests come from every page, by head branch", async () => {
 		{
 			number: 2,
 			sha: "2".repeat(40),
+			title: "PR 2",
 			url: "https://github.com/example/project/pull/2",
 			branch: "feature",
 			base: "main",

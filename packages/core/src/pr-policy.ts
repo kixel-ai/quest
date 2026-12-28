@@ -2,7 +2,7 @@
 // reason, `quest pr land`'s preflight, `quest pr ready`'s unpicked landing, and `quest-land`'s queue all read the same gates
 // here, each in its own mode. Everything is a pure function of facts its caller read.
 
-import { ASK_FIRST_GATES, type AskFirst } from "@kixel-ai/quest-protocol/constants";
+import type { AskFirst } from "@kixel-ai/quest-protocol/constants";
 import { refused as causedByRefused } from "./caused";
 import type { FileChange, SecurityPass, Status } from "./forge";
 import { AWAITING_PICK_LABEL } from "./hold";
@@ -39,6 +39,7 @@ export const TRIAGE_BLOCKERS = [
 	"auto_merge_off",
 	"auto_merge_unverified",
 	"awaiting_pick",
+	"breaking",
 	"caused_by",
 	"changes_requested",
 	"checks_pending",
@@ -80,7 +81,6 @@ type PrBlockerCode =
 	| TriageCode
 	| "ambiguous_method"
 	| "armed"
-	| "breaking"
 	| "destructive_migration"
 	| "not_open"
 	| "protected_path"
@@ -95,7 +95,7 @@ export interface PrBlocker<Code extends PrBlockerCode = PrBlockerCode> {
 }
 
 /** A gate no program can decide, which the coordinator settles before acting. */
-export type PrJudgeGate = AskFirst | "untracked_feature" | "plan_choices" | "queue_only_checks" | "wait_cleared";
+export type PrJudgeGate = "untracked_feature" | "plan_choices" | "queue_only_checks" | "wait_cleared";
 
 /** One file of a PR's diff. */
 export interface ChangedFile {
@@ -199,7 +199,8 @@ export interface PrFacts
 }
 
 /** What `triage` needs of an open PR beyond {@link PrFacts}. */
-export interface TriageFacts extends Omit<PrFacts, "state"> {
+export interface TriageFacts extends Omit<PrFacts, "state">, Pick<LandFacts, "landPick" | "exempt"> {
+	title: string;
 	/** Auto-merge as {@link IdleFacts} has it, with when it was enabled. */
 	autoMerge: Pick<NonNullable<Status["autoMerge"]>, "enabledAt" | "head"> | null;
 	/** The paths it changes. */
@@ -208,7 +209,7 @@ export interface TriageFacts extends Omit<PrFacts, "state"> {
 	viewer: { login: string; push: boolean };
 	/** Why its failing review stopped converging since a writer last commented, or null while it has not. */
 	stall: string | null;
-	/** Every edit since a stale review is proven trivial and no later round failed, so it still covers the head. */
+	/** A writer's edits since a stale pass are trivial and no later round failed. A pick can still clear Ask first. */
 	trivial: boolean;
 	/** What parking a draft its waits have long blocked comes to: running it, or waiting for the PR already doing so. */
 	parking: { code: "stale_blocked_draft" | "parking"; detail: string } | null;
@@ -259,12 +260,14 @@ const DOCUMENT = /^(?:docs\/.+|README)\.md$/;
 const RELEASE_BRANCH = /^release-plz-/;
 /** Landing stops a person made, which end the merge pick. */
 const MANUAL = ["manual", "manually_disabled"];
+/** The gates a recorded `Maintainer decision: land <sha>` clears: what a person decides by picking the head. */
+export const PICK_CLEARS = ["decisions_pending", "ask_first", "breaking"] as const;
 /** Live gates in triage verify these repairs directly, even without a push or check run. */
 const LIVE_STOPS = [
 	"afk_unsure",
 	"caused_by",
 	"changes_requested",
-	"decisions_pending",
+	...PICK_CLEARS,
 	"head_moved",
 	"maintainer_wait",
 	"merge_conflict",
@@ -432,9 +435,6 @@ const LAND_GATES = {
 			? null
 			: blocker("agent_rules", agentRules),
 } satisfies Record<string, (facts: Partial<LandFacts>) => PrBlocker | null>;
-
-/** The gates a recorded `Maintainer decision: land <sha>` clears: what a person decides by picking the head. */
-const PICK_CLEARS = ["decisions_pending", "ask_first", "breaking"] as const;
 
 /** What of `facts` only a person's recorded pick of the head may land. */
 export const pickNeeded = (facts: Partial<LandFacts>): PrBlocker[] =>
@@ -689,7 +689,7 @@ function triage(facts: TriageFacts): Triage {
 	const planning = PLANNING.test(facts.branch);
 	// Neither kind is routine from an author who cannot push.
 	const routine = writer ? facts.routine : null;
-	const parks = routine === "park";
+	const exempt = routine === "park" || facts.exempt === true;
 	// `/quest-afk` settles an online reviewer's lock once, recorded as `AFK (unsure)`; a second is the user's.
 	// On an orchestrator-decides repo, the orchestrator settles locks directly.
 	if (facts.locked)
@@ -750,25 +750,38 @@ function triage(facts: TriageFacts): Triage {
 			? { action: "wait", blockers: [blocker("writer_steps")] }
 			: { ...review(blocker("missing_review")), judge: [] };
 	}
-	if (unread !== null && !parks) return { action: "wait", blockers: [blocker("review_unverified", unread)] };
-	const edits = record?.localReview === true && record.state === "stale" && !parks;
+	if (unread !== null && !exempt) return { action: "wait", blockers: [blocker("review_unverified", unread)] };
+	const edits = record?.localReview === true && record.state === "stale" && !exempt;
 	if (!counted && facts.draft && LAND_GATES.maintainer_wait(facts))
 		return iterate(blocker("cleared_wait", "quest pr ready drops the settled ## Waiting"));
-	if (!counted && !edits && !parks) return review(blocker("missing_review"));
+	if (!counted && !edits && !exempt) return review(blocker("missing_review"));
 	// A protected path takes a new review for every edit, trivial or not.
 	if (edits && !(writer && facts.trivial && protectedHits(facts.files).length === 0))
 		return review(blocker("stale_review", record.head));
 
 	if (unsure !== null) return ask(unsure);
 	// Only a pass covering this diff can answer Ask first. Older reviews attest nothing.
-	const attested = counted ? record?.askFirst : null;
+	const attested = counted ? (record?.askFirst ?? null) : null;
+	const gates = {
+		title: facts.title,
+		landPick: facts.landPick,
+		orchestratorDecisions: orchestrator,
+		exempt,
+		askFirst: attested,
+		trusted: writer,
+		body: writer ? body : "",
+		decisions: facts.decisions ?? "pending",
+	} as const;
+	const askGate = LAND_GATES.ask_first(gates);
+	// Only a writer's review can attest these gates. A bot's body-bound status always omits them.
+	if (writer && askGate && attested === null) return review(askGate);
 	const listed = writer && listsReview(body);
 	const reviewOrch = orchestratorSettlesReview(orchestrator, attested);
-	if (listed || (!parks && facts.decisions !== "clear")) {
-		if (!writer) return ask(blocker("decisions_pending"));
+	const pendingDecision = LAND_GATES.decisions_pending(gates);
+	if (pendingDecision) {
+		if (!writer) return ask(pendingDecision);
 		if (!listed) return review(blocker("decisions_pending", "## Review names none"));
-		if (!settlesReview(body, { orchestrator: reviewOrch }))
-			return orchestrator ? decide(blocker("decisions_pending")) : ask(blocker("decisions_pending"));
+		return orchestrator ? decide(pendingDecision) : ask(pendingDecision);
 	}
 	if (planning && hasUnpickedDecision(body, { orchestrator, reviewOrch: listed && reviewOrch }))
 		return orchestrator ? decide(blocker("unsettled_choices")) : ask(blocker("unsettled_choices"));
@@ -798,10 +811,11 @@ function triage(facts: TriageFacts): Triage {
 	// Only a person's pick lands these, and whoever picks still settles every gate a candidate leaves to judge.
 	const awaiting = LAND_GATES.awaiting_pick(facts);
 	const rules = facts.agentRules ?? instructionReason(facts.files);
-	const tripped = humanGates(attested ?? [], orchestrator);
+	const breaking = LAND_GATES.breaking(gates);
 	const picks = [
 		...(manual ? [blocker("manual_dequeue", detail)] : []),
-		...(tripped.length ? [askFirst(tripped)] : []),
+		...(askGate ? [askGate] : []),
+		...(breaking ? [breaking] : []),
 		...(facts.optOut === null ? [] : [blocker("auto_merge_off", facts.optOut)]),
 		...(awaiting === null ? [] : [awaiting]),
 		...(rules === null ? [] : [blocker("agent_rules", rules)]),
@@ -810,7 +824,6 @@ function triage(facts: TriageFacts): Triage {
 		action: picks.length > 0 ? "ask_human" : "merge_candidate",
 		blockers: picks,
 		judge: [
-			...(attested == null ? humanGates(ASK_FIRST_GATES, orchestrator) : []),
 			...untracked,
 			...(planning && routine !== "plan" && !orchestrator ? (["plan_choices"] as const) : []),
 			...(expected.some(({ runs }) => runs === "unknown") ? (["queue_only_checks"] as const) : []),

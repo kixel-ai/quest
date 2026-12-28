@@ -34,7 +34,7 @@ import { REVIEW_CONTEXT } from "./review-trust";
 const REST_LIMIT = 3000;
 
 const FIELDS = `${HOLD_FIELDS}
-url changedFiles baseRefName baseRefOid headRefName headRefOid headRepository { nameWithOwner } createdAt updatedAt mergeable
+url title changedFiles baseRefName baseRefOid headRefName headRefOid headRepository { nameWithOwner } createdAt updatedAt mergeable
 autoMergeRequest { enabledAt }
 mergeQueueEntry { id }
 commits(last: 1) {
@@ -459,6 +459,7 @@ export async function openPullFilesAndPulls(
 				pull: {
 					number: Number(node.number),
 					url: string(node.url),
+					title: string(node.title),
 					branch: string(node.headRefName),
 					base: string(node.baseRefName),
 					head: headRepository == null ? null : string(headRepository),

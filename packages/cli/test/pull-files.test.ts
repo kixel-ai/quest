@@ -108,6 +108,7 @@ describe("quest pr list in a fork on GitHub", () => {
 						? [
 								{
 									number: 7,
+									title: "Work",
 									url: "https://github.com/example/project/pull/7",
 									isDraft: false,
 									baseRefName: "main",
@@ -231,6 +232,7 @@ describe("GitHub's files", () => {
 	});
 	const node = (number: number, files: [string, string][], more = false, extra: object = {}) => ({
 		number,
+		title: "Work",
 		url: `https://github.com/acme/proj/pull/${number}`,
 		isDraft: false,
 		baseRefName: "main",

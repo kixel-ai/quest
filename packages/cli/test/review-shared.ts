@@ -217,6 +217,7 @@ export function onGitHub(
 				}
 				const row = (p: FakePull) => ({
 					number: p.number,
+					title: "Work",
 					body: p.body ?? "",
 					url: `https://github.com/${at}/widget/pull/${p.number}`,
 					headRefName: p.branch ?? "feature",

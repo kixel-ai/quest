@@ -154,7 +154,7 @@ const cases: [string, Given, string][] = [
 	[
 		"edits since the review proven trivial",
 		{ reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] }, trivial: true },
-		"merge_candidate: gates_passed [plan_override pivot trust_boundary irreversible]",
+		"dispatch_review: ask_first",
 	],
 	[
 		"edits since the review of a workflow PR",
@@ -368,7 +368,7 @@ const cases: [string, Given, string][] = [
 	[
 		"a parked quest, which needs no review",
 		{ branch: "quest-park/x", routine: "park", reviewRecord: null, decisions: undefined },
-		"merge_candidate: gates_passed [plan_override pivot trust_boundary irreversible]",
+		"merge_candidate: gates_passed",
 	],
 	[
 		"a parked quest with a wait of its own",
@@ -398,7 +398,7 @@ const cases: [string, Given, string][] = [
 			trivial: true,
 			...stopped("manual", OLD),
 		},
-		"ask_human: manual_dequeue awaiting_pick [plan_override pivot trust_boundary irreversible]",
+		"dispatch_review: ask_first",
 	],
 	[
 		"an unpicked PR changed since its review",
@@ -593,10 +593,7 @@ test("no combination of facts makes a merge candidate past a mechanical gate", (
 		};
 		states.push(pull(given, states.length + 1));
 		// The gates as /quest-merge and Merge picks state them, written apart from the planner's order.
-		const reviewed =
-			at.record === "current" ||
-			at.record === "diff-identical" ||
-			(at.record === "trivial since" && at.author === "writer");
+		const reviewed = at.record === "current" || at.record === "diff-identical";
 		landable.push(
 			at.author !== "stranger" &&
 				at.mergeable === "mergeable" &&

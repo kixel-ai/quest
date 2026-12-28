@@ -190,6 +190,8 @@ export type ReviewOptions = BaseOptions & {
 	responses?: string;
 	/** Start a new session instead of resuming the branch's last one. */
 	fresh?: boolean;
+	/** The coverage check requested a round, which must be able to supply a missing writer attestation. */
+	ifNeeded?: boolean;
 	/**
 	 * The branch whose session the round continues, instead of the checked-out
 	 * one or its upstream; required on a detached `HEAD`.

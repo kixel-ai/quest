@@ -1,6 +1,8 @@
-import { afterEach, expect } from "bun:test";
+import { afterEach, expect, spyOn } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import type { Status } from "@kixel-ai/quest-core/forge";
+import * as status from "@kixel-ai/quest-github/status";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { FINDING, fakes, git, quest, setup, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
@@ -113,6 +115,35 @@ fakes("quest review only needs REST for the status writes on an uncontested head
 	const run = await quest("--root", repo, "review");
 	expect(run.code, run.stderr).toBe(0);
 	expect(writes.statuses.map((row) => row.state)).toEqual(["success"]);
+});
+
+fakes("--if-needed replaces a clean stored writer round that attested no gates", async () => {
+	const { repo } = setup();
+	const { statuses } = onGitHub(repo, [{ number: 7, body: "" }]);
+	const head = git(repo, "rev-parse", "HEAD");
+	const clean = { score: 9, rationale: "Lands.", findings: [] };
+	stubEnv("FAKE_REPLY", JSON.stringify(clean));
+	const first = await quest("--root", repo, "review");
+	expect(first.code, first.stderr).toBe(0);
+	expect(statuses.at(-1)?.description).toBe("Review: passed");
+	const read = spyOn(status, "pullRequestStatuses").mockResolvedValue([
+		{
+			head,
+			author: { login: "acme", access: "write" },
+			landingStopped: null,
+			reviewRecord: { state: "current", head, localReview: true, askFirst: null },
+			checks: { failing: [] },
+			decisions: "clear",
+		} as unknown as Status,
+	]);
+	try {
+		stubEnv("FAKE_REPLY", JSON.stringify({ ...clean, askFirst: [] }));
+		const next = await quest("--root", repo, "review", "--if-needed");
+		expect(next.code, next.stderr).toBe(0);
+		expect(statuses.at(-1)?.description).toBe("Review: passed, asks none");
+	} finally {
+		read.mockRestore();
+	}
 });
 
 fakes("a passing status attests the Ask first gates every reviewer judged, and keeps one tripped earlier", async () => {

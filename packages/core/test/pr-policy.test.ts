@@ -29,6 +29,7 @@ const clean = {
 	head: HEAD,
 	picked: HEAD,
 	branch: "quest/m0/a",
+	title: "fix: work",
 	author: { login: "writer", access: "write" },
 	mergeable: "mergeable",
 	reviewDecision: null,
@@ -105,18 +106,56 @@ test.each(["current", "diff-identical"] as const)("a %s local review answers Ask
 	]);
 });
 
-test("a missing attestation, trivial edits or an unreviewed park leave Ask first to the coordinator", () => {
-	for (const given of [
-		{ reviewRecord: { ...clean.reviewRecord, askFirst: null } },
-		{ reviewRecord: { ...clean.reviewRecord, state: "stale", head: OLD, askFirst: ["pivot"] }, trivial: true },
-		{ routine: "park", reviewRecord: null },
-	] satisfies Changes[]) {
-		expect(triage(given)).toMatchObject({
-			action: "merge_candidate",
-			judge: ["plan_override", "pivot", "trust_boundary", "irreversible"],
-		});
-		expect(triage({ ...given, orchestratorDecisions: true }).judge).toEqual(["trust_boundary"]);
-	}
+test.each([false, true])(
+	"unattested reviews need a fresh round even with orchestrator decisions = %s",
+	(orchestratorDecisions) => {
+		for (const given of [
+			{ reviewRecord: { ...clean.reviewRecord, askFirst: null } },
+			{ reviewRecord: { ...clean.reviewRecord, state: "diff-identical", head: OLD, askFirst: null } },
+			{ reviewRecord: { ...clean.reviewRecord, state: "stale", head: OLD, askFirst: ["pivot"] }, trivial: true },
+		] satisfies Changes[]) {
+			expect(triage({ ...given, orchestratorDecisions })).toMatchObject({
+				action: "dispatch_review",
+				blockers: [{ code: "ask_first" }],
+				judge: [],
+			});
+			for (const exception of [{ routine: "park" as const }, { exempt: true }, { landPick: true }])
+				expect(triage({ ...given, ...exception, orchestratorDecisions })).toMatchObject({
+					action: "merge_candidate",
+					judge: [],
+				});
+		}
+	},
+);
+
+test("a body-bound bot review cannot supply an attestation on another round", () => {
+	const bot = {
+		author: { login: "helper", access: "read" as const },
+		securityPassExempt: true,
+		reviewRecord: { ...clean.reviewRecord, askFirst: null },
+	};
+	expect(triage(bot)).toMatchObject({ action: "ask_human", blockers: [{ code: "ask_first" }] });
+	expect(triage({ ...bot, exempt: true }).action).toBe("merge_candidate");
+	expect(triage({ ...bot, landPick: true }).action).toBe("merge_candidate");
+});
+
+test("triage and automatic landing agree on breaking titles, review gates and recorded picks", () => {
+	for (const title of ["feat!: x", "feat(api)!: x", "feat!(api): x", "fix: x!"])
+		for (const orchestratorDecisions of [false, true])
+			for (const landPick of [false, true])
+				for (const askFirst of [[], ["trust_boundary"], ["pivot"], null] satisfies LandFacts["askFirst"][])
+					for (const body of ["", LISTED, SETTLED]) {
+						const facts = { title, orchestratorDecisions, landPick, body };
+						const automatic = land("auto_land", { ...facts, askFirst });
+						const next = triage({ ...facts, reviewRecord: { ...clean.reviewRecord, askFirst } });
+						expect(next.action === "merge_candidate").toBe(automatic.action === "land");
+						if (automatic.action === "land") expect(next.judge).toEqual([]);
+					}
+	const title = "feat(api)!: x";
+	expect(triage({ title })).toMatchObject({ action: "ask_human", blockers: [{ code: "breaking" }] });
+	expect(triage({ title, orchestratorDecisions: true }).action).toBe("merge_candidate");
+	expect(codes(triage({ title, landPick: true, awaitingPick: true }))).toEqual(["awaiting_pick"]);
+	expect(codes(triage({ title, landPick: true, reviewRecord: null }))).toEqual(["missing_review"]);
 });
 
 test("only a new pick clears a manual dequeue, even after repairs and a fresh review", () => {
@@ -177,6 +216,8 @@ test("live gates can verify a repair on an unchanged head without a check rerun"
 		"afk_unsure",
 		"maintainer_wait",
 		"decisions_pending",
+		"ask_first",
+		"breaking",
 	]) {
 		const landingStopped = { reason, actor: "queue", at: AT, head: HEAD, rerun: false };
 		expect(triage({ landingStopped })).toMatchObject({ action: "merge_candidate", judge: [] });
@@ -416,7 +457,7 @@ test("only a review of its own diff or an unpicked landing guards a protected pa
 	expect(triage({}, workflow).action).toBe("merge_candidate");
 	expect(codes(triage({ ...stale, trivial: true }, workflow))).toEqual(["stale_review"]);
 	expect(codes(triage(stale))).toEqual(["stale_review"]);
-	expect(triage({ ...stale, trivial: true })).toMatchObject({ action: "merge_candidate", blockers: [] });
+	expect(triage({ ...stale, trivial: true }).action).toBe("dispatch_review");
 	for (const mode of ["manual_land", "auto_land", "queue_tick"] as const) {
 		expect(codes(land(mode, { unreviewed: "needs a review" }))).toEqual(["unreviewed"]);
 		expect(codes(land(mode, { uncleared: "has no pass" }))).toEqual(["security_pass"]);
@@ -657,12 +698,12 @@ test('[repo] decisions = "orchestrator" routes decidable gates to decide while k
 	const pivoted = { ...clean.reviewRecord, askFirst: ["pivot" as const] };
 	const unattested = { ...clean.reviewRecord, askFirst: null };
 	expect(triage({ decisions: "pending", reviewRecord: pivoted, body: orchSettled }).action).toBe("ask_human");
-	expect(triage({ decisions: "pending", reviewRecord: unattested, body: orchSettled }).action).toBe("ask_human");
+	expect(triage({ decisions: "pending", reviewRecord: unattested, body: orchSettled }).action).toBe("dispatch_review");
 	expect(
 		triage({ body: orchSettled, reviewRecord: { ...clean.reviewRecord, state: "stale", head: OLD }, trivial: true }),
 	).toMatchObject({
-		action: "ask_human",
-		blockers: [{ code: "decisions_pending" }],
+		action: "dispatch_review",
+		blockers: [{ code: "ask_first" }],
 	});
 	expect(codes(land("auto_land", { decisions: "pending", askFirst: ["pivot"], body: orchSettled }))).toEqual([
 		"decisions_pending",

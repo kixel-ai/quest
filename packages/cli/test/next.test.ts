@@ -1,11 +1,12 @@
 // The evidence that lets a coordinator act directly on quest next's JSON.
 import { expect, test } from "bun:test";
+import { back } from "../src/pr/back";
 import { reporter } from "../src/pr/next/checks";
 import { AT, check, decide, facts, HEAD, hold, LATER, OLD, plan, pull, QUEUE_WORKFLOW, stopped } from "./next-fixture";
 
 test("only a counting attestation answers Ask first, and a tripped gate stays human under --afk", () => {
 	const record = { state: "current", head: HEAD, localReview: true } as const;
-	const fallback = "merge_candidate: gates_passed [plan_override pivot trust_boundary irreversible]";
+	const fallback = "dispatch_review: ask_first";
 	expect(decide({ reviewRecord: { ...record, askFirst: [] } })).toBe("merge_candidate: gates_passed");
 	expect(decide({ reviewRecord: { ...record, askFirst: ["irreversible"] } }, { afk: true })).toBe(
 		"ask_human: ask_first hold",
@@ -14,6 +15,18 @@ test("only a counting attestation answers Ask first, and a tripped gate stays hu
 	expect(decide({ reviewRecord: { ...record, state: "stale", head: OLD, askFirst: [] }, trivial: true })).toBe(
 		fallback,
 	);
+});
+
+test("--back keeps breaking PRs awaiting a pick and omits PRs that need a fresh review", () => {
+	const title = "feat(api)!: change";
+	const breaking = pull({ title });
+	const unattested = pull({ reviewRecord: { state: "current", head: HEAD, localReview: true, askFirst: null } }, 2);
+	const actions = plan(facts({ pulls: [breaking, unattested] }));
+	expect(back(actions, new Set(), [])).toMatchObject({
+		heldReady: [{ action: "ask_human", reasons: [{ code: "breaking" }] }],
+		blockers: [],
+	});
+	expect(plan(facts({ pulls: [{ ...breaking, orchestratorDecisions: true }] }))[0]!.action).toBe("merge_candidate");
 });
 
 test("later activity never renews a manual pick, and only a new head or rerun repairs a queue failure", () => {

@@ -1,7 +1,6 @@
 import type { Size } from "@kixel-ai/quest-core/doc";
 import { ASK_FIRST_GATES } from "@kixel-ai/quest-core/reviews";
 import { readSnapshots } from "@kixel-ai/quest-github/hold";
-import { failedSince } from "@kixel-ai/quest-github/review-trust";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
 import { SIZES } from "@kixel-ai/quest-protocol/constants";
 import { s } from "@kixel-ai/quest-protocol/schema";
@@ -147,7 +146,6 @@ export async function runReview(cli: Cli, options: RunOptions, signal: AbortSign
 			options,
 			github,
 			async (pull) => (await pullRequestStatuses([named(pull)], await readDeps(named(pull), undefined, signal)))[0]!,
-			async (pull, reviewed) => failedSince(await deps.reader(named(pull)), named(pull), reviewed),
 			async (pull) => (await readSnapshots(await deps.reader(named(pull)), [named(pull)]))[0]!.body,
 			signal,
 		);

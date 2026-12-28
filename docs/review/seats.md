@@ -78,15 +78,12 @@ A seat's new model, as when a higher level seats another, settles the open
 findings of the one it replaces.
 
 `--if-needed` first asks whether a round is due, and otherwise prints why not and `next done`.
-None is when a review with nothing open counts on the pushed head, and nothing it flagged awaits a `Maintainer:`
-entry in `## Decisions` naming each `## Review` item's `path:line` or a code span or link around the path for a whole-file decision
-(a contributor's PR must have nothing flagged), or when such a
-writer's PR has since gained only edits proven inert: documentation (`docs/`, a README, a
-changelog, none of them under a fixture or template directory), or whole-line prose comments and blank lines in a script whose compiled output is
-unchanged. Anything else runs the round, such as a comment a tool reads (`@ts-ignore`,
-`biome-ignore`), another language's comments, whitespace, rules, skills, quests, and agent instructions such as `docs/AGENTS.md`, and every
-edit to a PR that touches `.github/workflows/` or `.github/actions/`, and any edit after a later round failed. `quest next` takes the
-same proof as a `merge_candidate`.
+It skips a round only when a review that counts on the pushed head has no
+open findings and leaves no flagged decision [unsettled](../pull-requests/next.md).
+On a writer's PR, a saved round must attest the Ask first gates to count or
+repeat. A contributor's PR must have nothing flagged and a clear security
+pass unless exempt. A stale review cannot attest a new diff, even if the push changed
+only documentation or comments.
 
 A quest branch takes its quest's size, read from the base branch's tip so a
 change cannot lower its own review; any other PR, such as a skill's own, takes

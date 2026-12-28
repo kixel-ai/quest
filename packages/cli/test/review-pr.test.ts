@@ -102,25 +102,28 @@ fakes("--if-needed skips a round only for a head a counting review covers", asyn
 	const counts = {
 		head,
 		author: { login: "stranger", access: "read" },
-		reviewRecord: { state: "current", head, localReview: true, askFirst: [] },
+		reviewRecord: { state: "current", head, localReview: true, askFirst: null },
 		securityPass: "clear",
 		securityPassExempt: false,
 		landingStopped: null,
 		decisions: "clear",
 		checks: { failing: [] },
 	};
-	const why = async (change: object = {}, failed = false, body = "") => {
+	const why = async (change: object = {}, body = "") => {
 		const selected = await selectPull(repo, url, undefined, deps);
 		return covered(
 			selected.context,
 			{},
 			{ ...deps, selected },
 			async () => ({ ...counts, ...change }) as unknown as Status,
-			async () => failed,
 			async () => body,
 		);
 	};
-	const writer = { author: { login: "stranger", access: "write" }, securityPass: null };
+	const writer = {
+		author: { login: "stranger", access: "write" },
+		securityPass: null,
+		reviewRecord: { ...counts.reviewRecord, askFirst: [] },
+	};
 	expect(await why()).toBe(`the review of ${head} counts on this head`);
 	expect(await why(writer)).toContain("counts on this head");
 	const stopped = { reason: "unreviewed", head, rerun: false };
@@ -133,13 +136,15 @@ fakes("--if-needed skips a round only for a head a counting review covers", asyn
 		await why({
 			...writer,
 			landingStopped: { ...stopped, head: null },
-			reviewRecord: { ...counts.reviewRecord, state: "diff-identical", head: "b".repeat(40) },
+			reviewRecord: { ...writer.reviewRecord, state: "diff-identical", head: "b".repeat(40) },
 		}),
 	).toBeNull();
 	for (const change of [
 		{ head: "b".repeat(40) },
 		{ reviewRecord: null },
 		{ reviewRecord: { ...counts.reviewRecord, localReview: false } },
+		{ ...writer, reviewRecord: counts.reviewRecord },
+		{ ...writer, reviewRecord: { ...counts.reviewRecord, state: "diff-identical", askFirst: null } },
 		{ decisions: "pending" },
 		{ checks: { failing: [{ name: "quest review" }] } },
 		{ securityPass: "stale-body" },
@@ -149,24 +154,22 @@ fakes("--if-needed skips a round only for a head a counting review covers", asyn
 	const flagged = "## Review\n\n- `pick` `src/a.ts:3`: retries\n";
 	const settled = `${flagged}\n## Decisions\n\n- Maintainer: \`src/a.ts:3\` keep it\n`;
 	const pending = { ...writer, decisions: "pending" };
-	expect(await why(pending, false, flagged)).toBeNull();
-	expect(await why(pending, false, settled)).toContain("counts on this head");
+	expect(await why(pending, flagged)).toBeNull();
+	expect(await why(pending, settled)).toContain("counts on this head");
 	const orchestrated = settled.replace("Maintainer:", "Orchestrator:");
-	expect(await why(pending, false, orchestrated)).toContain("counts on this head");
-	expect(await why({ decisions: "pending" }, false, settled)).toBeNull();
-	// A stale review covers a writer's later edit to documentation alone, never a contributor's.
+	expect(await why(pending, orchestrated)).toContain("counts on this head");
+	expect(await why({ decisions: "pending" }, settled)).toBeNull();
+	// Even a writer's documentation-only edit leaves the new diff unattested.
 	git(repo, "checkout", "-q", "--detach", head);
 	write(repo, "README.md", "# Widget\n");
 	git(repo, "add", ".");
 	git(repo, "commit", "-qm", "docs");
 	pull.sha = git(repo, "rev-parse", "HEAD");
 	git(repo, "push", "-q", "upstream", "HEAD:refs/pull/7/head");
-	const stale = { head: pull.sha, reviewRecord: { ...counts.reviewRecord, state: "stale" } };
-	expect(await why({ ...writer, ...stale })).toContain("only documentation or comments changed");
-	expect(await why({ ...pending, ...stale }, false, orchestrated)).toBeNull();
+	const stale = { head: pull.sha, reviewRecord: { ...writer.reviewRecord, state: "stale" } };
+	expect(await why({ ...writer, ...stale })).toBeNull();
+	expect(await why({ ...pending, ...stale }, orchestrated)).toBeNull();
 	expect(await why(stale)).toBeNull();
-	// Nor once a newer round failed, whose findings the edit may leave open.
-	expect(await why({ ...writer, ...stale }, true)).toBeNull();
 });
 
 fakes("a named PR selects the repository, permission, PR and base tip in one GraphQL request", async () => {

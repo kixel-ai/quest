@@ -1,6 +1,8 @@
 // The order of `quest next`'s actions, and what it reads.
 
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { BACK_SYNC } from "@kixel-ai/quest-core/manifest";
+import { retirementBody } from "@kixel-ai/quest-core/pr-body";
 import { commit } from "@kixel-ai/quest-core/test/git-history";
 import * as github from "@kixel-ai/quest-github/claims";
 import * as files from "@kixel-ai/quest-github/files";
@@ -15,6 +17,7 @@ import {
 	AT,
 	check,
 	facts,
+	type Given,
 	HEAD,
 	LATER,
 	listed,
@@ -78,6 +81,144 @@ test("a body read before the head moved never decides with the newer head's stat
 	expect(plan(facts({ pulls: [state] }))[0]).toMatchObject({ action: "wait", reasons: [{ code: "head_moved" }] });
 });
 
+test("named triage verifies picks and review exemptions only for the heads that need them", async () => {
+	const repo = Tree.committed();
+	const base = commit(repo.path, { "quest.toml": "[repo]\n" });
+	const repository = { owner: "o", repo: "r" };
+	const env = { XDG_CONFIG_HOME: tempDir() };
+	const empty = { nodes: [], pageInfo: { hasNextPage: false } };
+	const bot = { type: "Bot", login: "helper[bot]" };
+	const path = "quest/m0/a.md";
+	const backport = "https://github.com/o/r/pull/7";
+	const retiring = { branch: "retire/quest/m0/a", body: retirementBody("link", path, backport, "stable") };
+	const reads: string[] = [];
+	let state = pull();
+	let picked = OLD;
+	let pushedBy = bot;
+	const client = {
+		viewer: async () => "writer",
+		graphql: async (query: string) => {
+			if (query.includes("NamedPulls")) {
+				expect(query).toContain("title");
+				return {
+					repository: {
+						p1: {
+							number: 1,
+							state: "OPEN",
+							url: state.sweep.url,
+							title: state.pull.title,
+							body: state.pull.body,
+							headRefName: state.pull.branch,
+							headRepository: { nameWithOwner: "o/r" },
+							baseRefName: "main",
+							headRefOid: HEAD,
+							createdAt: AT,
+							updatedAt: LATER,
+						},
+					},
+				};
+			}
+			if (query.includes("query Backport"))
+				return {
+					repository: {
+						pullRequest: {
+							number: 7,
+							state: "MERGED",
+							url: backport,
+							baseRefName: "stable",
+							headRefName: "quest/m0/a",
+							headRefOid: OLD,
+							mergeCommit: { oid: HEAD },
+						},
+					},
+				};
+			reads.push("comments");
+			const comment = {
+				author: { __typename: "User", login: "writer" },
+				authorAssociation: "OWNER",
+				body: `Maintainer decision: land ${picked}`,
+			};
+			return {
+				repository: {
+					p1: {
+						headRefOid: HEAD,
+						commits: { nodes: [{ commit: { oid: HEAD, committedDate: AT } }] },
+						reviews: empty,
+						reviewThreads: empty,
+						comments: { ...empty, nodes: [comment] },
+					},
+				},
+			};
+		},
+		request: async (url: string) => {
+			if (url.includes("/rules/branches/")) return Response.json([]);
+			if (url.endsWith("/branches/main")) return Response.json({ protected: false });
+			if (url.includes("/compare/")) {
+				reads.push("compare");
+				return Response.json({ files: state.sweep.files.map((filename) => ({ filename, status: "removed" })) });
+			}
+			if (url.endsWith("/pulls/1"))
+				return Response.json({
+					head: { repo: { id: 1 }, sha: HEAD, ref: state.pull.branch },
+					base: { repo: { id: 1, default_branch: "main" } },
+					body: state.pull.body,
+					user: state.status!.securityPassExempt ? bot : null,
+				});
+			if (url.includes("/activity?"))
+				return Response.json([{ activity_type: "branch_creation", after: HEAD, actor: pushedBy }]);
+			if (url.endsWith("/commits/main")) return Response.json({ sha: base });
+			if (url.includes("/git/trees/"))
+				return Response.json({ tree: ["quest/README.md", path].map((path) => ({ type: "blob", path })) });
+			throw new Error(url);
+		},
+	};
+	spyOn(files, "namedPullFiles").mockImplementation(async () => [state.sweep]);
+	spyOn(status, "pullRequestStatuses").mockImplementation(async () => [state.status!]);
+	const next = async (given: Given) => {
+		state = pull(given);
+		const found = await gather(
+			repo.path,
+			{ github: { repository, defaultBranch: "main", push: true, prefix: "", client } } as unknown as Upstream,
+			{ base, branches: new Map(), docs: facts().docs },
+			{ afk: false, today: TODAY, now: Date.parse(LATER), host: facts().host, only: [{ ...repository, number: 1 }] },
+			{ env, reader: async () => client, warn: () => {} } as never,
+		);
+		const [item] = plan(found);
+		return [item!.action, item!.reasons[0]!.code];
+	};
+	const candidate = ["merge_candidate", "gates_passed"];
+	const title = "feat!: change";
+	const record = state.status!.reviewRecord!;
+	const tripped = { reviewRecord: { ...record, askFirst: ["trust_boundary" as const] } };
+	const pending = { decisions: "pending" as const, body: "## Review\n\n- pick src/a.ts:3\n" };
+	const unattested = { reviewRecord: { ...record, askFirst: null } };
+	expect(await next({})).toEqual(candidate);
+	expect(await next({ branch: BACK_SYNC })).toEqual(candidate);
+	expect(await next({ title, mergeable: "conflicting" })).toEqual(["dispatch_iterate", "conflict"]);
+	expect(await next({ reviewRecord: null })).toEqual(["dispatch_review", "missing_review"]);
+	expect(reads).toEqual([]);
+	expect(await next({ title })).toEqual(["ask_human", "breaking"]);
+	expect(await next(unattested)).toEqual(["dispatch_review", "ask_first"]);
+	picked = HEAD;
+	for (const given of [{ title }, tripped, pending, unattested, { title, ...tripped, ...pending }])
+		expect(await next(given)).toEqual(candidate);
+	expect(reads).toEqual(Array(7).fill("comments"));
+	reads.length = 0;
+	const automated = { author: { login: bot.login, access: "read" as const }, securityPassExempt: true };
+	expect(await next({ branch: BACK_SYNC, reviewRecord: null })).toEqual(candidate);
+	expect(await next({ ...retiring, files: [path], ...unattested })).toEqual(candidate);
+	expect(await next({ ...automated, ...unattested })).toEqual(candidate);
+	expect(reads).not.toContain("comments");
+	const protectedBot = { ...automated, files: [".github/workflows/x.yml"] };
+	expect(await next({ ...protectedBot, reviewRecord: null })).toEqual(["dispatch_review", "missing_review"]);
+	expect(await next({ ...protectedBot, ...unattested })).toEqual(candidate);
+	picked = OLD;
+	expect(await next({ ...protectedBot, ...unattested })).toEqual(["ask_human", "ask_first"]);
+	pushedBy = { type: "User", login: "someone" };
+	expect(await next({ ...automated, reviewRecord: null })).toEqual(["dispatch_review", "missing_review"]);
+	expect(await next({ ...automated, ...unattested })).toEqual(["ask_human", "ask_first"]);
+});
+
 test("plain output keeps one line per action", () => {
 	const [item] = plan(facts({ pulls: [pull({ checks: { failing: [check("a\nb")] } })] }));
 	expect(nextLine(item!)).toBe("dispatch_iterate\thttps://github.com/o/r/pull/1\tfailed_checks (a\\nb)\t-");
@@ -126,6 +267,8 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 	// PR 5 closed between the two reads.
 	const open = [1, 2, 3, 4].map((number) => ({
 		number,
+		title: "Work",
+		sha: HEAD,
 		url: `https://github.com/o/r/pull/${number}`,
 		branch: `feat/${number}`,
 		base: "main",

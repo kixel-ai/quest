@@ -1,6 +1,5 @@
-// Whether the commits since a passing review change nothing a reviewer reads for, so `quest next` and
-// `quest review --if-needed` take that review as covering the head. It proves a few cases and leaves every other edit
-// to a new review.
+// Whether a writer's edits since a passing review are trivial. In that case `quest next` can honor a pick
+// of the new head, but the stale review cannot attest its Ask first gates.
 import { instructionHits, protectedHits } from "@kixel-ai/quest-core/paths";
 import { git } from "../sys/git";
 

@@ -39,6 +39,7 @@ export const check = (name: string, required = true, result = "failure") => ({ n
 export type Given = Partial<Omit<Status, "checks">> & {
 	checks?: Partial<Status["checks"]>;
 	branch?: string;
+	title?: string;
 	/** The head repository, the upstream unless a fork. */
 	from?: string;
 	body?: string;
@@ -60,6 +61,7 @@ export type Given = Partial<Omit<Status, "checks">> & {
 export function pull(given: Given = {}, number = 1): PullState {
 	const {
 		branch = "quest/m0/a",
+		title = "fix: work",
 		from = "o/r",
 		body = "",
 		files = ["src/a.ts"],
@@ -82,7 +84,7 @@ export function pull(given: Given = {}, number = 1): PullState {
 	return {
 		sweep: { number, url, files, changes: {}, headSha: HEAD, base: "main", idleSince: LATER, ...sweep },
 		...(renamedFrom !== undefined && { renamedFrom }),
-		pull: { branch, head: from, sha: HEAD, body },
+		pull: { branch, head: from, sha: HEAD, title, body },
 		waits,
 		resolvesThreads,
 		workflows,

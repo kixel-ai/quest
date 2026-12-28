@@ -87,7 +87,7 @@ export async function readGates(
  * Whether no review judges `head`: the caller's own filing, a branch sync, a parked or retired quest, or a bot's PR that
  * nobody else pushed to, from this repository itself and touching no protected path.
  */
-async function exempt(
+export async function exempt(
 	github: GitHubReader,
 	pr: PullRequest & { base: string },
 	{ sha, files, prefix, origin = sha, own = false }: GatedHead,

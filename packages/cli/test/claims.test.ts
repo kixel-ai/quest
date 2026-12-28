@@ -64,6 +64,7 @@ function github(world: {
 
 const pull = (n: number, ref: string, created: string) => ({
 	number: n,
+	title: "Work",
 	headRefName: ref,
 	headRepository: { nameWithOwner: "someone/project" },
 	headRefOid: "a".repeat(40),
@@ -265,6 +266,7 @@ test("skipped lists writers' claims alone, then each contributor's quests under 
 	const now = 30 * day;
 	const open = (number: number, branch: string, updated: number): OpenPull => ({
 		number,
+		title: "Work",
 		url: `https://github.com/example/project/pull/${number}`,
 		branch,
 		base: "main",

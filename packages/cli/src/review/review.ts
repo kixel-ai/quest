@@ -384,6 +384,7 @@ export async function runReviewEngine(
 		contributor,
 		// An author nobody could look up, as with no PR, is not taken for one who can push.
 		trusted: author?.writer === true,
+		requireAttestation: options.ifNeeded === true && writerPR,
 		dir: dirname(prefix),
 		diffs: prefix,
 		env: deps.env,

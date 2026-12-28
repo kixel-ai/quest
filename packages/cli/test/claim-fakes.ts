@@ -277,6 +277,7 @@ export class FakeGitHub {
 						pulls.map((p) => ({
 							number: p.number,
 							url: p.html_url,
+							title: "Work",
 							state: p.merged_at ? "MERGED" : p.state.toUpperCase(),
 							headRefName: p.head.ref,
 							headRefOid: p.head.sha ?? "0".repeat(40),

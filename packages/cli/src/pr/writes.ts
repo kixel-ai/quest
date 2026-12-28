@@ -58,6 +58,7 @@ export class GitHubWrites {
 		return {
 			number: Number(row.number),
 			url: string(row.html_url),
+			title,
 			branch,
 			base,
 			head: `${head.owner}/${head.repo}`,

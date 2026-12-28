@@ -7,6 +7,7 @@ import * as wait from "./wait-fakes";
 function claimsGitHub(): GitHubReadDependencies {
 	const pull = (number: number, ref: string, extra: Record<string, unknown> = {}) => ({
 		number,
+		title: "Work",
 		url: `https://github.com/example/project/pull/${number}`,
 		headRefName: ref,
 		headRefOid: "c".repeat(40),

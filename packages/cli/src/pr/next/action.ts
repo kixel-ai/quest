@@ -4,7 +4,6 @@ import { hostsNamed, QUEST_ROLES, SIZES } from "@kixel-ai/quest-core/doc";
 import { status as shownStatus } from "@kixel-ai/quest-core/forge";
 import { TRIAGE_BLOCKERS } from "@kixel-ai/quest-core/pr-policy";
 import { ARMS } from "@kixel-ai/quest-core/record";
-import { ASK_FIRST } from "@kixel-ai/quest-core/reviews";
 import { checkedWait, gate } from "@kixel-ai/quest-core/unblocked";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { model } from "../../review/models";
@@ -23,7 +22,6 @@ export const ACTIONS = [
 
 /** Each gate `quest next` cannot decide, as the question the coordinator settles before acting. */
 export const JUDGE = {
-	...ASK_FIRST,
 	untracked_feature:
 		"No base quest covers it: is it more than a clear bug, test, or docs fix, with no maintainer pick?",
 	plan_choices: "Was every kept quest and choice in it picked, as Merge picks requires?",

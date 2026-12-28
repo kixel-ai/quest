@@ -41,7 +41,8 @@ export function back(
 	const unsure = (item: NextAction) => item.pr !== null && undecided.has(item.pr);
 	const ready = (item: NextAction) =>
 		item.action === "merge_candidate" ||
-		has(item, "manual_dequeue", "ask_first", "auto_merge_off", "awaiting_pick", "agent_rules");
+		(item.action === "ask_human" &&
+			has(item, "manual_dequeue", "ask_first", "breaking", "auto_merge_off", "awaiting_pick", "agent_rules"));
 	return {
 		afkUnsure: actions.filter(unsure),
 		heldReady: actions.filter((item) => ready(item) && !unsure(item)),

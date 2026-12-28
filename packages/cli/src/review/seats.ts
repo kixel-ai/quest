@@ -290,6 +290,8 @@ interface Shared {
 	contributor: Contributor | null;
 	/** Whether the PR's author is known to be able to push to the base; see `Context.trusted`. */
 	trusted: boolean;
+	/** A replay without Ask first would leave `--if-needed` asking for the same review again. */
+	requireAttestation?: boolean;
 	/** What the branch's earlier rounds settled without a fix, which no reviewer reports again as new. */
 	past: Past[];
 	/** The decisions the branch's earlier rounds flagged, which no reviewer lists again. */
@@ -334,7 +336,9 @@ export interface Seated {
 	session: Session;
 }
 
-export function matchesSeat(shared: Pick<Shared, "root" | "given" | "base">, seat: Seat): boolean {
+type Settings = Pick<Shared, "root" | "given" | "base" | "change" | "requireAttestation">;
+
+export function matchesSeat(shared: Omit<Settings, "change">, seat: Seat): boolean {
 	const { reviewer: picked, session: stored, seat: role } = seat;
 	const { root, given } = shared;
 	const previous = stored?.rounds.at(-1);
@@ -343,6 +347,7 @@ export function matchesSeat(shared: Pick<Shared, "root" | "given" | "base">, sea
 		previous !== undefined &&
 		last !== undefined &&
 		!unread(last) &&
+		(!shared.requireAttestation || last.askFirst !== undefined) &&
 		sameSeat(stored!, { reviewer: picked.harness, seat: role }) &&
 		stored!.given.instructions === given.instructions &&
 		stored!.given.rules === given.rules &&
@@ -352,8 +357,6 @@ export function matchesSeat(shared: Pick<Shared, "root" | "given" | "base">, sea
 		present(root, previous.head)
 	);
 }
-
-type Settings = Pick<Shared, "root" | "given" | "base" | "change">;
 
 /**
  * Whether `seat`'s round continues its session, checking only what changed since the last: the same reviewer, base,

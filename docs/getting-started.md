@@ -118,9 +118,8 @@ changes (releases, destructive production data/schema changes, `CODEOWNERS` or
 merge-gate/workflow-permission widenings), dramatic changes in direction
 (overriding a settled plan/goal, major API/wire/architecture pivots, untracked
 feature/API PRs), non-bot external PRs, review locks, or unsettled
-decisions. A push after the review that changes only documentation or comments
-needs no new one, except on a PR changing `.github/workflows/` or
-`.github/actions/`.
+decisions. If a push leaves the review stale, even a documentation or
+comment edit needs a fresh review to attest the Ask first gates.
 The quest is complete, its plan leaves the tree, and the quests that required it
 can become ready.
 

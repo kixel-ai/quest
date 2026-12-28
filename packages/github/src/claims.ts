@@ -12,7 +12,7 @@ import { login } from "./online-review";
 import { permission } from "./permission";
 
 /** What {@link openPull} reads of a PR, and its author. */
-const OPEN_FIELDS = `number url headRefName baseRefName headRefOid headRepository { nameWithOwner }
+const OPEN_FIELDS = `number url title headRefName baseRefName headRefOid headRepository { nameWithOwner }
 isDraft createdAt updatedAt body author { __typename login }`;
 
 /** A PR node of {@link OPEN_FIELDS}. */
@@ -21,6 +21,7 @@ function openPull(row: ObjectValue): OpenPull {
 	return {
 		number: Number(row.number),
 		url: string(row.url),
+		title: string(row.title),
 		branch: string(row.headRefName),
 		base: string(row.baseRefName),
 		head: row.headRepository === null ? null : string(object(row.headRepository).nameWithOwner),

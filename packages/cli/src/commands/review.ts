@@ -42,7 +42,7 @@ export function registerReview(cli: Cli): void {
 				"each finding, then checks those and what changed, skipping the second reviewer while the " +
 				"diff touches no file it has not read, unless the PR is a contributor's or changes " +
 				"workflows, actions, or CODEOWNERS. High and medium findings hold the head; notes do not. " +
-				"--if-needed first asks whether a round is due. None is when a review with nothing open or flagged counts on the pushed head, or when a writer's PR has since gained only documentation or comments.\n\n" +
+				"--if-needed skips a round when a settled review covers the pushed head. On a writer's PR the review must attest the Ask first gates.\n\n" +
 				"Reviews of one branch or PR take turns, and a rerun reuses each round a stopped run finished on the same head.\n\n" +
 				"The last line names your next step, which --json gives as disposition:\n" +
 				"  next respond   Fix or refute the findings, then run again with --responses\n" +
@@ -78,10 +78,10 @@ export function registerReview(cli: Cli): void {
 		.option("--responses <file>", "The author's responses to the last round's findings; - reads stdin")
 		.option("--new", "Start a new review session instead of resuming the branch's")
 		.addOption(
-			new Option(
-				"--if-needed",
-				"Run no round when a review counts on the pushed head, or only trivial edits follow one",
-			).conflicts(["new", "responses"]),
+			new Option("--if-needed", "Skip a round when a settled review covers the pushed head").conflicts([
+				"new",
+				"responses",
+			]),
 		)
 		.option(
 			"--branch <name>",

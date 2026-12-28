@@ -8,12 +8,12 @@ import type { GitContext } from "../pr/github";
 import { git } from "../sys/git";
 import { fetchBase, fetchPull, parseBase, sessionBranch } from "./base";
 import { pullOn, type ReviewSource } from "./record";
-import { trivialEdits } from "./trivial";
 import type { PostedOn } from "./types";
 
 /**
  * Why the head of `selected`, or of `root`'s checkout, needs no new round, or null when it does: a review with nothing
- * open, and nothing flagged that a writer's PR body has not {@link settlesReview settled}, counts on it, or a writer's PR gained only {@link trivialEdits} since one and no round `failed` since.
+ * open and nothing flagged that a writer's PR body has not {@link settlesReview settled} counts on it.
+ * Only writer statuses can attest Ask first. A contributor's status binds the security pass to the body instead.
  * A head that is not the PR's pushed one, and a contributor's without a clear security pass, always need a round.
  */
 export async function covered(
@@ -21,7 +21,6 @@ export async function covered(
 	{ base, branch }: { base?: string; branch?: string },
 	source: ReviewSource,
 	read: (pull: PostedOn) => Promise<Status>,
-	failed: (pull: PostedOn, reviewed: string) => Promise<boolean>,
 	bodyOf: (pull: PostedOn) => Promise<string>,
 	signal?: AbortSignal,
 ): Promise<string | null> {
@@ -40,21 +39,16 @@ export async function covered(
 	if (
 		status.head !== head ||
 		needsFreshReview(status) ||
-		!record?.localReview ||
+		!reviewCounts(status) ||
+		!record ||
+		(writer && record.askFirst == null) ||
 		status.checks.failing.some((check) => check.name === REVIEW_CONTEXT) ||
 		!(writer || securityPassExempt || securityPass === "clear")
 	)
 		return null;
 	const orchestrator = orchestratorDecisions(commitReader((args) => git(top, args), sha));
-	const reviewOrch = orchestratorSettlesReview(orchestrator, reviewCounts(status) ? record.askFirst : null);
+	const reviewOrch = orchestratorSettlesReview(orchestrator, record.askFirst);
 	if (status.decisions !== "clear" && !(writer && settlesReview(await bodyOf(pull), { orchestrator: reviewOrch })))
 		return null;
-	if (record.state === "current" || record.state === "diff-identical")
-		return `the review of ${record.head} counts on this head`;
-	return record.state === "stale" &&
-		writer &&
-		trivialEdits(top, record.head, head, sha) &&
-		!(await failed(pull, record.head))
-		? `only documentation or comments changed since the review of ${record.head}`
-		: null;
+	return `the review of ${record.head} counts on this head`;
 }

@@ -291,6 +291,7 @@ export type PullView = Infer<typeof pullView>;
 export interface OpenPull {
 	number: number;
 	url: string;
+	title: string;
 	branch: string;
 	/** The branch it merges into. */
 	base: string;
