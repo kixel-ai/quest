@@ -117,6 +117,37 @@ fakes(
 	},
 );
 
+fakes("orchestrator acceptances upload who accepted, on the reviewed head and carried past a base merge", async () => {
+	for (const carried of [false, true]) {
+		const s = setup();
+		moveBase(s.repo, (dir) => write(dir, "quest.toml", '[repo]\ndecisions = "orchestrator"\n'));
+		git(s.repo, "merge", "-q", "--no-edit", "origin/main");
+		const writes = onGitHub(s.repo, [{ number: 12, body: "" }]);
+		try {
+			expect((await quest("--root", s.repo, "review")).code).toBe(0);
+			const from = git(s.repo, "rev-parse", "HEAD");
+			if (carried) {
+				moveBase(s.repo, (dir) => write(dir, "notes.md", "new note\n"));
+				git(s.repo, "merge", "-q", "--no-edit", "origin/main");
+			}
+			const res = await quest("--root", s.repo, "review", "accept", "--reason", "Low risk.", "--orchestrator");
+			expect(res.code, res.stderr).toBe(0);
+			const run = { outcome: "findings accepted", acceptedBy: "orchestrator" };
+			const head = git(s.repo, "rev-parse", "HEAD");
+			expect(writes.posts.at(-1)!.runs).toMatchObject(
+				carried
+					? [
+							{ ...run, head, rounds: [], carried: { from, reason: "Low risk." } },
+							{ ...run, head: from },
+						]
+					: [{ ...run, head: from }],
+			);
+		} finally {
+			unstubAllGlobals();
+		}
+	}
+});
+
 fakes("orchestrator acceptance fails closed without writer access and on trust boundaries", async () => {
 	const missing = setup();
 	moveBase(missing.repo, (dir) => write(dir, "quest.toml", '[repo]\ndecisions = "orchestrator"\n'));

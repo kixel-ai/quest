@@ -645,7 +645,7 @@ export async function commitReview(
 			mergeBase: moved?.mergeBase ?? mergeBase,
 			...(order !== undefined && { order }),
 		}),
-		...(accepted && { acceptedBy: "maintainer" as const }),
+		...(accepted && { acceptedBy: reviewed.acceptedBy ?? "maintainer" }),
 	};
 	const hold = attested && outcome !== "findings open" && decisions;
 	const recorded: Pick<ReviewedRun, "status" | "decisions"> = attested ? { status: verdict.node } : {};
@@ -669,7 +669,7 @@ export async function commitReview(
 						...reviewMetadata(root, reviewed, mergeBase, reviewed.head),
 						base: { ref: pull.base, sha: mergeBase },
 						outcome: accepted ? "findings accepted" : "passed",
-						...(accepted && { acceptedBy: "maintainer" as const }),
+						...(accepted && { acceptedBy: reviewed.acceptedBy ?? "maintainer" }),
 						rulesVersion: version,
 						rounds: [],
 						carried: {

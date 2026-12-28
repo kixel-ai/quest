@@ -6,10 +6,8 @@ type Body = ReturnType<typeof parse>;
 // Older senders may still post risk tiers and replay digests.
 type Unsent = "risk" | "diffDigest" | "rulesDigest";
 
-// The parser refuses a note above low severity. quest classifies no risk tier, and does not emit orchestrator
-// acceptances until the server that accepts them is deployed.
+// The parser refuses a note above low severity. quest classifies no risk tier.
 type Unemitted =
-	| "runs.acceptedBy=orchestrator"
 	| "runs.rounds.notes.severity=medium"
 	| "runs.rounds.notes.severity=high"
 	| `runs.risk.tier=${string}`
@@ -180,7 +178,7 @@ export const payloads = bodies<Body, Unsent, Unemitted>(canonical, {
 		passed: refuted,
 		"passed with no local reviewer": unreviewed,
 	},
-	"runs.acceptedBy": { advisor: null, maintainer: null },
+	"runs.acceptedBy": { advisor: null, maintainer: null, orchestrator: null },
 	"runs.rounds.seat": { pick: null, second: seated, third: null, shadow: unreviewed },
 	"runs.rounds.findings.severity": TIERS,
 	"runs.rounds.notes.severity": { low: null },
