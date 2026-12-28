@@ -375,7 +375,13 @@ test("a declared path dependency the resolve graph has no edge to still joins th
 	const workspace = cargoWorkspace(alone, top);
 	expect(workspace.crates[0]).toMatchObject({ dirs: ["a", "b"], unlisted: ["c"] });
 	// An edit to the unlisted crate still selects the crate that may build it.
-	const task = { paths: null, inputs: [], unitInputs: {}, exclude: ["c/README.md"] } as unknown as ManifestTask;
+	const task = {
+		paths: null,
+		inputs: [],
+		unitInputs: {},
+		unitAfter: {},
+		exclude: ["c/README.md"],
+	} as unknown as ManifestTask;
 	expect(unitSelected(task, [], cargoUnit(workspace.crates[0]!, workspace), ["c/src/lib.rs"])).toBe(true);
 	expect(unitSelected(task, [], cargoUnit(workspace.crates[0]!, workspace), ["c/README.md"])).toBe(false);
 });
@@ -430,7 +436,7 @@ test("a target outside its crate's directory belongs to it, and only the crate's
 		dirs: ["rs/base", "shared/base"],
 		local: ["rs/base/benches", "test/interop/clients/rust"],
 	});
-	const task = { paths: null, inputs: [], unitInputs: {}, exclude: [] } as unknown as ManifestTask;
+	const task = { paths: null, inputs: [], unitInputs: {}, unitAfter: {}, exclude: [] } as unknown as ManifestTask;
 	const selects = (path: string) =>
 		workspace.crates
 			.filter((crate) => unitSelected(task, [], cargoUnit(crate, workspace), [path]))
@@ -478,7 +484,7 @@ test("a target inside another crate's directory leaves that crate its own files"
 		}),
 		"/repo",
 	);
-	const task = { paths: null, inputs: [], unitInputs: {}, exclude: [] } as unknown as ManifestTask;
+	const task = { paths: null, inputs: [], unitInputs: {}, unitAfter: {}, exclude: [] } as unknown as ManifestTask;
 	const selects = (path: string) =>
 		workspace.crates
 			.filter((crate) => unitSelected(task, [], cargoUnit(crate, workspace), [path]))
@@ -512,7 +518,7 @@ test("a batch's JUnit report splits into each crate's testsuites", () => {
 test("a crate inside a submodule reads the submodule's commit", () => {
 	const crate = crateOf("a", ["a", "vendor/lib"]);
 	const workspace = { dirs: ["a", "vendor/lib"] };
-	const task = { paths: null, inputs: [], unitInputs: {}, exclude: [] } as unknown as ManifestTask;
+	const task = { paths: null, inputs: [], unitInputs: {}, unitAfter: {}, exclude: [] } as unknown as ManifestTask;
 	const files = [
 		{ path: "a/src/lib.rs", mode: "100644", oid: "1" },
 		{ path: "other", mode: "160000", oid: "2" },
@@ -534,6 +540,7 @@ test("a crate reads shared Cargo files and the task's selected files even where 
 		paths: ["rs/", "Cargo.*", "tests/"],
 		inputs: [],
 		unitInputs: {},
+		unitAfter: {},
 		exclude: [],
 	} as unknown as ManifestTask;
 	const files = [

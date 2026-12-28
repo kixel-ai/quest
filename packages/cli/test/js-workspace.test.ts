@@ -212,7 +212,7 @@ test("a package reads the files its sources name outside its tree, and the sourc
 	expect(byName.server!.packages).toEqual(["commander\0commander@1.0.0 sha512-commander@1.0.0"]);
 	expect(byName.other!.reads).toEqual([]);
 
-	const task = { paths: null, inputs: [], unitInputs: {}, exclude: [] } as unknown as ManifestTask;
+	const task = { paths: null, inputs: [], unitInputs: {}, unitAfter: {}, exclude: [] } as unknown as ManifestTask;
 	const unit: WorkspaceUnit = {
 		kind: "js",
 		member: byName.cli!,
@@ -262,7 +262,7 @@ test("a dependent reads what its workspace dependencies' sources read outside th
 	// Deleting the TypeScript source still reaches its importers, through the specifier's stem.
 	const { "shared/util.ts": _, ...deleted } = files;
 	const c = discover(deleted).packages.find(({ name }) => name === "c")!;
-	const task = { paths: null, inputs: [], unitInputs: {}, exclude: [] } as unknown as ManifestTask;
+	const task = { paths: null, inputs: [], unitInputs: {}, unitAfter: {}, exclude: [] } as unknown as ManifestTask;
 	const unit: WorkspaceUnit = { kind: "js", member: c, dirs: ["packages/a", "packages/c"] };
 	expect(unitSelected(task, [], unit, ["shared/util.ts"])).toBe(true);
 });
@@ -307,7 +307,14 @@ test("a package's test entry files, and what only they read, reach no other pack
 
 	/** The packages that read `path`, agreeing whether it changed or enters the digest. */
 	const readers = (path: string, declared: Partial<ManifestTask> = {}) => {
-		const task = { paths: null, inputs: [], unitInputs: {}, exclude: [], ...declared } as unknown as ManifestTask;
+		const task = {
+			paths: null,
+			inputs: [],
+			unitInputs: {},
+			unitAfter: {},
+			exclude: [],
+			...declared,
+		} as unknown as ManifestTask;
 		return workspace.packages.flatMap((member) => {
 			const unit: WorkspaceUnit = { kind: "js", member, dirs: workspace.dirs };
 			const digested = inputFiles(task, [{ path, mode: "100644", oid: "" }], [], unit).length > 0;

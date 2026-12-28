@@ -167,7 +167,8 @@ The digest a pass is recorded under covers:
   names a `CARGO_*` variable, its `paths`, `inputs`, or workspace packages name or hold Rust sources or a `Cargo.toml`,
   or it reads the whole tree of a repository with a `Cargo.lock`, a root `Cargo.toml`, or a root `.cargo/config.toml`.
   Any other script that runs Cargo through another declares one of these.
-- the digests of the tasks it runs after, since it may read what they wrote
+- the digests of the tasks it runs after, since it may read what they wrote,
+  which for a workspace task's units are its `after` and their own `unit_after`
 - the Git ids and tracked state of the files it reads: its `paths` and `inputs`, or every file
   when it declares no `paths`, less `exclude`, plus `invalidate_all`
 
@@ -222,7 +223,8 @@ has no lockfile, either side does not parse as format 3 or 4, tables besides
 the packages differ, or the lockfile and `cargo metadata` disagree. So
 does a task another task runs after, which needs all its work, and a task a
 change reaches through a task it runs after, such as generated code no crate's
-files hold.
+files hold. One it reaches only through a [`unit_after`](ci.md) task selects the
+crates that inherit that entry, their own or a dependency's.
 
 The cache reuses passes only for the same complete selection and build inputs.
 Cargo unifies dependency features across the crates it builds together, so a
@@ -256,7 +258,9 @@ The batch digest reads:
 - files outside the member crates that the task's `paths` select
 - the commit of a submodule holding any of those crates
 - the task's `inputs` and the selected crates' and their dependencies' `unit_inputs`
-- the digests of the tasks it runs `after`
+- the digests of the tasks it runs `after`, and of the selected crates' and their
+  dependencies' `unit_after` tasks, so a batch without such a crate keeps its passes
+  when those change
 
 A batch runs uncached if any selected crate's closure declares a path crate
 that `cargo metadata` lists nowhere, such as an optional one enabled only by
@@ -311,7 +315,8 @@ Each package's digest reads:
 - files outside the member packages that the task's `paths` select
 - the task's `inputs`, such as a preload `bunfig.toml` names, and the package's and
   its dependencies' `unit_inputs`, including their owners' runtime resolutions
-- the digests of the tasks it runs `after`
+- the digests of the tasks it runs `after`, and of the package's and its dependencies'
+  `unit_after` tasks
 
 A file a test reads only through a path its source builds at runtime, such as
 `join(dir, "..", "cli")`, is no literal, so name it in `inputs` or spell it as

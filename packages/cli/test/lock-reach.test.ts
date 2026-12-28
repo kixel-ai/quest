@@ -159,7 +159,7 @@ test("a Cargo.lock change reaches every crate where its base, format, or agreeme
 
 test("unitSelected selects on a lockfile only the units its reach names, and on the root manifest every unit", () => {
 	const workspace = cargoWorkspace(metadata(GRAPH), "/repo");
-	const task = { paths: null, inputs: [], unitInputs: {}, exclude: [] } as unknown as ManifestTask;
+	const task = { paths: null, inputs: [], unitInputs: {}, unitAfter: {}, exclude: [] } as unknown as ManifestTask;
 	const lock: LockReach = { kind: "units", names: new Set(["tool"]) };
 	const selects = (path: string, reach?: LockReach) =>
 		workspace.crates
@@ -269,7 +269,7 @@ function jsReach(
 ): string[] | "all" {
 	const { top, listed } = checkout(head ?? base);
 	const workspace = jsWorkspace(top, listed);
-	const task = { unitInputs, exclude: [] };
+	const task = { unitInputs, unitAfter: {}, exclude: [] };
 	return names(
 		lockReach(workspace.forTask(task), bunLockBase(top, listed, base["bun.lock"] ?? null)?.forTask(task) ?? null),
 	);

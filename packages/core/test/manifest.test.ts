@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 
 import {
 	autoMergeOptOut,
+	chosenTasks,
 	handedOver,
 	loadQuestManifest,
 	type Manifest,
@@ -11,6 +12,8 @@ import {
 	parseQuestManifest,
 	pickTasks,
 	planTasks,
+	reachedPaths,
+	redeclaredTasks,
 	type TaskPick,
 	unitMatches,
 } from "../src/manifest";
@@ -103,6 +106,7 @@ nix = false
 		workspace: null,
 		excludeUnits: [],
 		unitInputs: {},
+		unitAfter: {},
 		// test runs after it, and a reused pass would restore none of its files.
 		cache: false,
 		cpuFeatures: false,
@@ -240,6 +244,109 @@ paths = []
 	expect(problems(`${js}unit_inputs = []`).join()).toContain("expected a table");
 	expect(problems(`${js}unit_inputs.a = "schema"`).join()).toContain("expected a list of strings");
 	expect(problems(`${js}unit_inputs.a = ["../schema"]`).join()).toContain("segment");
+});
+
+const UNITS = '[tests.t]\ntier = "pr"\nrun = "test"\nworkspace = "cargo"\npaths = ["src/"]\n';
+
+test("unit_after takes task names by unit, on a workspace task alone", () => {
+	const [first, , t] = manifest(
+		`${pr("gen")}${pr("lint")}${UNITS}[tests.t.unit_after]\na = ["gen"]\n"@s/b" = ["gen"]\n`,
+	).tasks;
+	expect({ ...t!.unitAfter }).toEqual({ a: ["gen"], "@s/b": ["gen"] });
+	expect(t!.after).toEqual([]);
+	// A reused pass would leave what the units read unwritten.
+	expect(first!.cache).toBe(false);
+	expect(problems(`${pr("t")}unit_after = {}\n`)).toEqual([
+		"quest.toml: [tests.t] unit_after: applies only to a task with `workspace`",
+	]);
+	expect(problems(`${UNITS}unit_after = ["gen"]\n`)).toEqual([
+		"quest.toml: [tests.t] unit_after: expected a table of task names by unit name",
+	]);
+	expect(problems(`${UNITS}unit_after.a = "gen"\n`)).toEqual([
+		"quest.toml: [tests.t] unit_after a: expected a list of strings",
+	]);
+	expect(problems(`${UNITS}unit_after.a = []\n`)).toEqual([
+		"quest.toml: [tests.t] unit_after a: expected at least one task",
+	]);
+	expect(problems(`${pr("gen")}${UNITS}unit_after.a = ["gen", "gen"]\n`)).toEqual([
+		"quest.toml: [tests.t] unit_after a: `gen` is listed twice",
+	]);
+});
+
+test("unit_after entries follow the rules of after", () => {
+	const refused = (producer: string, consumer = "") =>
+		problems(`${producer}${UNITS}${consumer}unit_after.a = ["gen"]\n`);
+	const at = "quest.toml: [tests.t] unit_after a:";
+	expect(refused("")).toEqual([`${at} no test or setup step is named \`gen\``]);
+	expect(refused('[tests.gen]\ntier = "gate"\nrun = "x"\n')).toEqual([
+		`${at} \`gen\` is a gate test, which a pr run must not pull in`,
+	]);
+	expect(refused(pr("gen"), 'phase = "fast"\n')).toEqual([
+		`${at} \`gen\` is a main-phase test, which a fast-phase test cannot run after`,
+	]);
+	const elsewhere = pr("gen", 'platforms = ["linux/x86_64"]');
+	expect(refused(elsewhere, 'platforms = ["linux/aarch64"]\n')).toEqual([
+		`${at} \`gen\` does not run on linux/aarch64`,
+	]);
+	expect(refused(`${elsewhere}outputs = ["out/"]\n`, 'platforms = ["linux/aarch64"]\n')).toEqual([]);
+	expect(problems(`${pr("gen")}[setup.s]\nrun = "x"\nworkspace = "js"\nunit_after.a = ["gen"]\n`)).toEqual([
+		"quest.toml: [setup.s] unit_after a: `gen` is a test; a setup step runs after only other setup steps",
+	]);
+	expect(refused(pr("gen", 'after = ["t"]'))).toEqual(["quest.toml: [tests.gen] after: cycle `gen` -> `t` -> `gen`"]);
+	expect(problems(`${UNITS}unit_after.a = ["t"]\n`)).toEqual(["quest.toml: [tests.t] unit_after: cycle `t` -> `t`"]);
+	const nightly = (name: string, extra = "") => `[tests.${name}]\ntier = "nightly"\nrun = "x"\n${extra}`;
+	expect(
+		problems(
+			`${nightly("soak", "release_gate = false\n")}${nightly("mid", 'workspace = "js"\nunit_after.a = ["soak"]\n')}${nightly("end", 'after = ["mid"]\n')}`,
+		),
+	).toEqual([
+		"quest.toml: [tests.mid] unit_after: runs after `soak`, which sets `release_gate = false`, so a release-gate run would pull it in",
+		"quest.toml: [tests.end] after: runs after `soak`, which sets `release_gate = false`, through `mid`, so a release-gate run would pull it in",
+	]);
+});
+
+test("tasks ordered only for some units cannot share a report, and a mise producer keeps passes local", () => {
+	const report = 'junit = "out/junit.xml"\n';
+	const consumer = (key: string) => `${pr("gen", report)}${UNITS}${report}${key}\n`;
+	expect(problems(consumer('after = ["gen"]'))).toEqual([]);
+	expect(problems(consumer('unit_after.a = ["gen"]'))).toEqual([
+		"quest.toml: [tests.t] junit: `gen` may run at the same time and also writes `out/junit.xml`",
+	]);
+	const cache = (toolchain: string) =>
+		manifest(`${pr("gen", `toolchain = "${toolchain}"`)}${UNITS}unit_after.a = ["gen"]\n`).tasks[1]!.cache;
+	expect([cache("nix"), cache("mise")]).toEqual(["remote", "local"]);
+});
+
+test("planning counts every unit_after producer, while only after reaches every unit", () => {
+	const text = `${pr("gen", 'paths = ["rt/"]')}${pr("all", 'paths = ["all/"]')}${UNITS}after = ["all"]\nexclude = ["rt/doc"]\nunit_after.a = ["gen"]\n${pr("late", 'after = ["t"]\npaths = []')}`;
+	const parsed = manifest(text);
+	const [, , t] = parsed.tasks;
+	const selection = { tier: "pr", only: null, tags: null, base: null, platform: "linux/aarch64" } as const;
+	const names = (changed: string[]) => pickTasks(parsed, { ...selection, changed }).map(({ name }) => name);
+	expect(names(["src/a"])).toEqual(["all", "gen", "t", "late"]);
+	expect(names(["rt/x"])).toEqual(["gen", "all", "t", "late"]);
+	expect([...chosenTasks(parsed, { ...selection, changed: ["src/a"] })]).toEqual(["t", "late"]);
+	expect(() => pickTasks(parsed, { ...selection, changed: ["src/a"], skip: ["gen"] })).toThrow(
+		"cannot skip gen: t runs after it",
+	);
+
+	const reached = reachedPaths(parsed.tasks, ["rt/x", "rt/doc", "all/x"], []);
+	expect([...reached.all(t!)]).toEqual(["all/x", "rt/x"]);
+	expect([...reached.viaProducers(t!)]).toEqual(["all/x"]);
+	expect([...reached.viaProducers(t!, ["gen"])]).toEqual(["rt/x"]);
+
+	const redeclared = (from: string, to: string) => {
+		const { all, whole } = redeclaredTasks(manifest(text.replace(from, to)), ["quest.toml"], parsed)!;
+		return { all: [...all].sort(), whole: [...whole].sort() };
+	};
+	expect(redeclared('paths = ["rt/"]', 'paths = ["rt2/"]')).toEqual({
+		all: ["gen", "late", "t"],
+		whole: ["gen", "late"],
+	});
+	expect(redeclared('unit_after.a = ["gen"]', 'unit_after.b = ["gen"]')).toEqual({
+		all: ["late", "t"],
+		whole: ["late", "t"],
+	});
 });
 
 test("a workspace test runs its selected units at once, so per-unit metrics are refused", () => {
@@ -1550,7 +1657,8 @@ platforms = ["linux/aarch64"]
 	const report = pickTasks(relay, { ...selection, only: ["report"], platform: "linux/aarch64" });
 	expect(report.map(({ name }) => name)).toEqual(["report"]);
 	expect(relay.tasks.map(({ scoped }) => scoped)).toEqual([true, true, true, false]);
-	const names = (platform: Platform) => handedOver(cross, cross.tasks.find(({ name }) => name === "arm")!, platform);
+	const names = (platform: Platform) =>
+		handedOver(cross, new Set(cross.tasks.find(({ name }) => name === "arm")!.after), platform);
 	expect(names("linux/armv7").map(({ name }) => name)).toEqual(["build"]);
 });
 

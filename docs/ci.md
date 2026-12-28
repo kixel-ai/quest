@@ -53,6 +53,9 @@ junit = "target/nextest/ci/junit.xml"
 [tests.test.unit_inputs]
 parser = ["fixtures/parser/*.json"]  # read by parser and crates that depend on it
 
+[tests.test.unit_after]
+parser = ["grammar"]              # what only parser and crates that depend on it run after
+
 [tests.windows]
 tier = "nightly"
 run = "cargo build --target x86_64-pc-windows-msvc"
@@ -178,6 +181,33 @@ Include every source tree the build reads, even a library's own workspace
 dependencies. If the tool also uses dev-dependencies whose versions affect
 the build, add `"bun.lock"` to this list. Any lockfile change will then
 invalidate the docs package and its dependents.
+
+`unit_after` likewise maps exact member names to the tasks that must pass
+before that unit and its dependents, on top of the task's own `after`. Use it
+when only some crates or packages read what a producer writes:
+
+```toml
+[tests.test]
+workspace = "cargo"
+after = ["codegen"]                    # every crate runs after codegen
+
+[tests.test.unit_after]
+interop = ["fixtures"]                 # interop and its dependents also run after fixtures
+```
+
+A run that selects neither `interop` nor a dependent leaves `fixtures` out, unless
+it selects that task for itself, and needs none of its `outputs` from another
+platform. A change to `fixtures` selects only the units that run after it, where
+one to `codegen` selects every unit. A Cargo batch waits for what any of its
+crates needs, as do JS packages that share a `junit` report, while any other JS
+package waits for its own producers alone. Each entry follows the rules of
+`after`, and Quest checks the unit names when it loads the workspace.
+
+Only a run reads the workspace. Planning from `quest.toml` alone assumes every
+unit: `--json` plans each `unit_after` task and lists it in the entry's `after`,
+so a dispatcher places it and its `outputs` first, and `--skip` refuses one while
+the workspace task is selected. A run also prepares the toolchain and dev shell of
+each before it knows which it needs.
 
 A `nightly` test that sets `release_gate = false` gives signal only: a
 nightly run runs it, but a `release-gate` run skips it, so its failure never

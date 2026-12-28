@@ -254,6 +254,8 @@ export type ManifestTask = {
 	excludeUnits: string[];
 	/** Extra input patterns by workspace member, also read by its dependents. */
 	unitInputs: Record<string, string[]>;
+	/** Tasks that must pass before the units of a workspace member or its dependents, on top of `after`, by member. */
+	unitAfter: Record<string, string[]>;
 	/**
 	 * Where a passing result may be reused for the same inputs, or false for nowhere: by default a Nix or mise test's
 	 * that no task runs after, since a reused result restores no files another task could read, that declares no metrics
@@ -343,6 +345,7 @@ const SETUP_KEYS = [
 	"workspace",
 	"exclude_units",
 	"unit_inputs",
+	"unit_after",
 	"environment",
 	"pass",
 	"ci",
@@ -359,6 +362,15 @@ const LANDING_CHECK_KEYS = ["workflow", "artifact", "file"];
 const LANDING_CHECK = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 /** Each kind's table in quest.toml. */
 const TABLE = { test: "tests", setup: "setup" } as const;
+
+/**
+ * Every task `task` may run after, for all its units or, through `unit_after`, for some of them. Which of a workspace's
+ * units a run takes is known only once Cargo or the root package.json is read, so planning from the manifest alone
+ * assumes each.
+ */
+export function possibleAfter(task: ManifestTask): string[] {
+	return [...new Set([...task.after, ...Object.values(task.unitAfter).flat()])];
+}
 
 /** Where a task's problems are noted: its table's header. */
 const header = (task: { kind: ManifestTask["kind"]; name: string }) => `[${TABLE[task.kind]}.${task.name}]`;
@@ -478,7 +490,7 @@ export function manifestIncludes(text: string): string[] {
 
 /**
  * Parse and validate a repository's `quest.toml` and the manifests it includes, which hold only tests and setup steps:
- * the TOML, every key and value, and that each `after` entry names a declared test a run of this one's tier includes, or
+ * the TOML, every key and value, and that each `after` and `unit_after` entry names a declared test a run of this one's tier includes, or
  * a setup step (the only kind a setup step may name), that declares `outputs` or runs on every platform this one does,
  * without a cycle, and that no release-gating test runs after a `release_gate = false` one.
  */
@@ -543,13 +555,14 @@ export function loadQuestManifest(readFile: ReadFile): ParsedManifest {
 				else if (kind === "test" && (table as Table).cache === undefined) settle.push(task);
 			}
 		}
-	for (const task of settle) if (tasks.some((other) => other.after.includes(task.name))) task.cache = false;
+	const producers = new Set(tasks.flatMap(possibleAfter));
+	for (const task of settle) if (producers.has(task.name)) task.cache = false;
 	// What a mise prerequisite wrote came from a host no digest names in full, so its consumers' passes stay there too
 	// unless their own tables share them.
 	const byName = new Map(tasks.map((task) => [task.name, task]));
 	const usesMise = (task: ManifestTask, seen = new Set<string>()): boolean =>
 		task.toolchain === "mise" ||
-		task.after.some((name) => {
+		possibleAfter(task).some((name) => {
 			const before = byName.get(name);
 			if (before === undefined || seen.has(name)) return false;
 			seen.add(name);
@@ -958,6 +971,7 @@ function readTask(
 		workspace: null,
 		excludeUnits: [],
 		unitInputs: Object.create(null),
+		unitAfter: Object.create(null),
 		// A test's default is settled once every task's `after` is known. A nightly or weekly test, such as a benchmark
 		// or a live interop suite, must run again on the same code, and metrics describe the run that wrote them: a
 		// reused pass would skip each. A deterministic nightly test may still opt in, so a `main` nightly's passes serve
@@ -1031,6 +1045,17 @@ function readTask(
 				if (read.string(at, name) !== undefined) task.unitInputs[name] = read.patterns(`${at} ${name}`, patterns);
 			}
 	}
+	if (table.unit_after !== undefined) {
+		const at = field("unit_after");
+		if (task.workspace === null) read.problem(at, "applies only to a task with `workspace`");
+		if (!isTable(table.unit_after)) read.problem(at, "expected a table of task names by unit name");
+		else
+			for (const [name, after] of Object.entries(table.unit_after)) {
+				if (read.string(at, name) === undefined) continue;
+				task.unitAfter[name] = read.list(`${at} ${name}`, after, () => null);
+				if (Array.isArray(after) && after.length === 0) read.problem(`${at} ${name}`, "expected at least one task");
+			}
+	}
 	if (task.workspace !== null) {
 		// Each unit's pass needs its own metrics, which one run of several units cannot attribute.
 		if (task.metrics !== null)
@@ -1054,7 +1079,7 @@ export function unitMatches(pattern: string, name: string): boolean {
  */
 function checkReports(read: Reader, tasks: ManifestTask[]): void {
 	const byName = new Map(tasks.map((task) => [task.name, task]));
-	/** Every task `task` runs after, directly or not. */
+	/** Every task `task` always runs after, directly or not: a run whose units need no `unit_after` task waits on none. */
 	const before = (task: ManifestTask, seen = new Set<string>()): Set<string> => {
 		for (const name of task.after) {
 			const first = byName.get(name);
@@ -1087,16 +1112,24 @@ function checkReports(read: Reader, tasks: ManifestTask[]): void {
 	}
 }
 
+/** The key of `task` that has it run after `name`, for a problem to name. */
+const afterKey = (task: ManifestTask, name: string) => (task.after.includes(name) ? "after" : "unit_after");
+
 /**
- * Note each `after` entry naming no task, a test a run of the task's tier excludes (a later tier's, or for a weekly
+ * Note each `after` or `unit_after` entry naming no task, a test a run of the task's tier excludes (a later tier's, or for a weekly
  * test any other tier's), a test from a setup step, or one on fewer platforms that hands over no `outputs`, and each cycle.
  */
 function checkAfter(read: Reader, tasks: ManifestTask[]): void {
 	const byName = new Map(tasks.map((task) => [task.name, task]));
 	for (const task of tasks) {
 		read.source = task.sourceFile;
-		const where = `${header(task)} after`;
-		for (const name of task.after) {
+		const entries = [
+			...task.after.map((name) => ({ name, where: `${header(task)} after` })),
+			...Object.entries(task.unitAfter).flatMap(([unit, after]) =>
+				after.map((name) => ({ name, where: `${header(task)} unit_after ${unit}` })),
+			),
+		];
+		for (const { name, where } of entries) {
 			const first = byName.get(name);
 			if (first === undefined) {
 				read.problem(where, `no test or setup step is named \`${name}\``);
@@ -1121,13 +1154,16 @@ function checkAfter(read: Reader, tasks: ManifestTask[]): void {
 	const state = new Map<string, "open" | "done">();
 	const visit = (task: ManifestTask, path: string[]) => {
 		state.set(task.name, "open");
-		for (const name of task.after) {
+		for (const name of possibleAfter(task)) {
 			const next = byName.get(name);
 			if (next === undefined) continue;
 			if (state.get(name) === "open") {
 				const cycle = [...path.slice(path.indexOf(name)), name];
 				read.source = next.sourceFile;
-				read.problem(`${header(next)} after`, `cycle ${cycle.map((each) => `\`${each}\``).join(" -> ")}`);
+				read.problem(
+					`${header(next)} ${afterKey(next, cycle[1]!)}`,
+					`cycle ${cycle.map((each) => `\`${each}\``).join(" -> ")}`,
+				);
 			} else if (!state.has(name)) visit(next, [...path, name]);
 		}
 		state.set(task.name, "done");
@@ -1147,7 +1183,7 @@ function checkReleaseGate(read: Reader, tasks: ManifestTask[]): void {
 		if (!task.releaseGate || (task.tier !== "nightly" && task.tier !== "release-gate")) continue;
 		// Breadth-first, so each signal-only test is named by its shortest chain.
 		const seen = new Set<string>();
-		const queue: string[][] = task.after.map((name) => [name]);
+		const queue: string[][] = possibleAfter(task).map((name) => [name]);
 		while (queue.length > 0) {
 			const chain = queue.shift()!;
 			const name = chain[chain.length - 1]!;
@@ -1163,12 +1199,12 @@ function checkReleaseGate(read: Reader, tasks: ManifestTask[]): void {
 								.join(" -> ")}`
 						: "";
 				read.problem(
-					`${header(task)} after`,
+					`${header(task)} ${afterKey(task, chain[0]!)}`,
 					`runs after \`${name}\`, which sets \`release_gate = false\`${via}, so a release-gate run would pull it in`,
 				);
 				continue;
 			}
-			for (const next of first.after) queue.push([...chain, next]);
+			for (const next of possibleAfter(first)) queue.push([...chain, next]);
 		}
 	}
 }
@@ -1199,9 +1235,17 @@ const canonical = (value: unknown): string =>
 		isTable(each) ? Object.fromEntries(Object.entries(each).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : each,
 	);
 
+/** The tasks a manifest's own change reaches, by name. */
+export interface RedeclaredTasks {
+	/** Every task reached, if only through what some of its units run after. */
+	all: ReadonlySet<string>;
+	/** Those reached for every unit: redeclared themselves, or always after a task in `all`. */
+	whole: ReadonlySet<string>;
+}
+
 /**
  * The tasks a change to `changed` reaches through the manifest itself: each whose declaration differs from the one in
- * `base`, the manifest at the change's base, and each that runs after one, directly or not, whatever its exclusions.
+ * `base`, the manifest at the change's base, and each that may run after one, directly or not, whatever its exclusions.
  * An edit to an included manifest reaches every task it declares. Null when the change reaches every task: it touches an
  * `invalidate_all` path, or changes `[repo]` other than its `include`, or a root manifest with no valid base.
  */
@@ -1209,21 +1253,26 @@ export function redeclaredTasks(
 	manifest: Manifest,
 	changed: readonly string[],
 	base: Manifest | null,
-): ReadonlySet<string> | null {
+): RedeclaredTasks | null {
 	if (changed.some((path) => manifest.repo.invalidateAll.some((pattern) => matches(pattern, path)))) return null;
-	const names = new Set<string>();
+	const whole = new Set<string>();
 	for (const task of manifest.tasks)
-		if (task.sourceFile !== MANIFEST_FILE && changed.includes(task.sourceFile)) names.add(task.name);
+		if (task.sourceFile !== MANIFEST_FILE && changed.includes(task.sourceFile)) whole.add(task.name);
 	if (changed.includes(MANIFEST_FILE)) {
 		// What `include` adds or moves shows in the tasks themselves.
 		const policy = (repo: ManifestRepo) => canonical({ ...repo, include: [] });
 		if (base === null || policy(base.repo) !== policy(manifest.repo)) return null;
 		const before = new Map(base.tasks.map((task) => [task.name, canonical(task)]));
-		for (const task of manifest.tasks) if (before.get(task.name) !== canonical(task)) names.add(task.name);
+		for (const task of manifest.tasks) if (before.get(task.name) !== canonical(task)) whole.add(task.name);
 	}
 	// A set visits the names added to it as it goes, so this walks on to indirect consumers.
-	for (const name of names) for (const task of manifest.tasks) if (task.after.includes(name)) names.add(task.name);
-	return names;
+	const all = new Set(whole);
+	for (const name of all)
+		for (const task of manifest.tasks) {
+			if (task.after.includes(name)) whole.add(task.name);
+			if (possibleAfter(task).includes(name)) all.add(task.name);
+		}
+	return { all, whole };
 }
 
 /**
@@ -1257,7 +1306,8 @@ export function shellPatterns(repo: ManifestRepo): string[] {
 
 /**
  * The changed paths that reach each of `tasks`: through its own paths and inputs, through the dev shell's files `shell`
- * when it runs in it, and through the tasks it runs after, past its own exclusions.
+ * when it runs in it, and through the tasks it runs after, past its own exclusions. `viaProducers` takes the producers of
+ * some units, and by default only those every unit runs after, while `all` counts each producer any unit may run after.
  */
 export function reachedPaths(
 	tasks: readonly ManifestTask[],
@@ -1266,7 +1316,7 @@ export function reachedPaths(
 ): {
 	all(task: ManifestTask): Set<string>;
 	viaShell(task: ManifestTask): Set<string>;
-	viaProducers(task: ManifestTask): Set<string>;
+	viaProducers(task: ManifestTask, names?: Iterable<string>): Set<string>;
 } {
 	const byName = new Map(tasks.map((task) => [task.name, task]));
 	const known = new Map<string, Set<string>>();
@@ -1275,9 +1325,9 @@ export function reachedPaths(
 	const miseChanged = changed.filter((path) => (MISE_FILES as readonly string[]).includes(path));
 	const viaShell = (task: ManifestTask): Set<string> =>
 		new Set(task.toolchain === "mise" ? miseChanged : task.toolchain === "nix" ? shellChanged : []);
-	const viaProducers = (task: ManifestTask): Set<string> => {
+	const viaProducers = (task: ManifestTask, names: Iterable<string> = task.after): Set<string> => {
 		const files = new Set<string>();
-		for (const name of task.after) {
+		for (const name of names) {
 			const producer = byName.get(name);
 			if (producer === undefined) continue;
 			for (const path of all(producer)) if (!task.exclude.some((pattern) => matches(pattern, path))) files.add(path);
@@ -1287,7 +1337,11 @@ export function reachedPaths(
 	const all = (task: ManifestTask): Set<string> => {
 		let files = known.get(task.name);
 		if (files === undefined) {
-			files = new Set([...changed.filter((path) => touches(task, path)), ...viaShell(task), ...viaProducers(task)]);
+			files = new Set([
+				...changed.filter((path) => touches(task, path)),
+				...viaShell(task),
+				...viaProducers(task, possibleAfter(task)),
+			]);
 			known.set(task.name, files);
 		}
 		return files;
@@ -1330,7 +1384,7 @@ function selectTasks(manifest: Manifest, pick: TaskSelection, platforms: readonl
 		if (changed === null || redeclared === null) chosen = eligible.filter(tested);
 		else {
 			const reached = reachedPaths(manifest.tasks, patternPaths(manifest, changed), shellPatterns(manifest.repo));
-			chosen = eligible.filter((task) => tested(task) && (redeclared.has(task.name) || reached.all(task).size > 0));
+			chosen = eligible.filter((task) => tested(task) && (redeclared.all.has(task.name) || reached.all(task).size > 0));
 		}
 	}
 	const tags = pick.tags;
@@ -1341,9 +1395,9 @@ function selectTasks(manifest: Manifest, pick: TaskSelection, platforms: readonl
 		chosen = chosen.filter((task) => task.tags.some((tag) => tags.includes(tag)));
 	}
 	chosen = chosen.filter((task) => !skipped.has(task.name));
-	/** The tasks `task` runs after, failing on a skipped one. */
+	/** The tasks `task` may run after, failing on a skipped one. */
 	const before = (task: ManifestTask): ManifestTask[] =>
-		task.after.map((name) => {
+		possibleAfter(task).map((name) => {
 			if (skipped.has(name)) throw new InputError(`cannot skip ${name}: ${task.name} runs after it`);
 			return byName.get(name)!;
 		});
@@ -1402,8 +1456,9 @@ export function planTasks(manifest: Manifest, pick: TaskSelection, platforms: re
 }
 
 /**
- * What one host runs of the tasks `pick` selects. A prerequisite that runs only on other platforms is left out with all
- * it runs after, so its consumer needs the {@link handedOver} outputs already in place.
+ * What one host may run of the tasks `pick` selects, prerequisites first. A prerequisite that runs only on other platforms
+ * is left out with all it runs after, so its consumer needs the {@link handedOver} outputs already in place. One only
+ * `unit_after` names is here whichever units the run takes, for the caller to drop once it knows them.
  */
 export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 	return expand(manifest, pick, [pick.platform], (first, platform) =>
@@ -1411,7 +1466,12 @@ export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 	).map(({ task }) => task);
 }
 
-/** The tasks `task` runs after that do not run on `platform`, whose outputs another platform's host hands over. */
-export function handedOver(manifest: Manifest, task: ManifestTask, platform: Platform): ManifestTask[] {
-	return manifest.tasks.filter((each) => task.after.includes(each.name) && !each.platforms.includes(platform));
+/** The names of the tasks `pick` selects in their own right, without what they run after. */
+export function chosenTasks(manifest: Manifest, pick: TaskPick): Set<string> {
+	return new Set(selectTasks(manifest, pick, [pick.platform]).chosen.map(({ name }) => name));
+}
+
+/** The tasks of `after`, what a task runs after, that do not run on `platform`, whose host another hands their outputs. */
+export function handedOver(manifest: Manifest, after: ReadonlySet<string>, platform: Platform): ManifestTask[] {
+	return manifest.tasks.filter((each) => after.has(each.name) && !each.platforms.includes(platform));
 }

@@ -1227,7 +1227,7 @@ export async function cachedShellDelta(options: ShellCapture): Promise<DevShellE
 /** One unit of a workspace task, a Cargo crate or a JS package, and what its tests read. */
 export interface WorkspaceMember {
 	name: string;
-	/** Workspace members in its dependency closure, including itself, whose unit_inputs it inherits. */
+	/** Workspace members in its dependency closure, including itself, whose unit_inputs and unit_after it inherits. */
 	units: string[];
 	/** The directories, from the workspace root, whose files it reads, its own and those it depends on. */
 	dirs: string[];
@@ -1517,6 +1517,15 @@ export function reads(
 		const flags = flagsOf(path);
 		return (flags & INVALIDATES) !== 0 || ((flags & EXCLUDED) === 0 && own(path, mode, flags));
 	};
+}
+
+/**
+ * The tasks that must pass before `task` runs `members`, its selected units, or a task without units: those it always
+ * runs after, then those `unit_after` names for a member or a workspace dependency of one.
+ */
+export function producersOf(task: ManifestTask, members: readonly (WorkspaceMember | null)[]): Set<string> {
+	const units = new Set(members.flatMap((member) => member?.units ?? []));
+	return new Set([...task.after, ...[...units].flatMap((name) => task.unitAfter[name] ?? [])]);
 }
 
 /** The files `task` reads, where `unit` names the crate or package of a workspace task's unit, from `files`. */

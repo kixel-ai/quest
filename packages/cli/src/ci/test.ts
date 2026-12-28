@@ -19,6 +19,7 @@ import { splitJunit } from "@kixel-ai/quest-core/ci-reports";
 import { HOST, type Host } from "@kixel-ai/quest-core/doc";
 import { InputError } from "@kixel-ai/quest-core/forge";
 import {
+	chosenTasks,
 	commitReader,
 	handedOver,
 	MANIFEST_FILE,
@@ -29,6 +30,7 @@ import {
 	pickTasks,
 	planTasks,
 	platformParts,
+	possibleAfter,
 	reachedPaths,
 	redeclaredTasks,
 	shellPatterns,
@@ -80,6 +82,7 @@ import {
 	isTestEntry,
 	type LockReach,
 	lockReach,
+	producersOf,
 	regularMode,
 	SHELL_LIVE_PREFIXES,
 	SHELL_LIVE_VARIABLES,
@@ -386,7 +389,7 @@ function uncachedTask(task: ManifestTask, tasks: ManifestTask[]): string {
 	if (task.tier === "nightly") return "it is a nightly test that does not set cache = true";
 	if (task.metrics !== null) return "it declares metrics and does not set cache = true";
 	if (task.outputs.length > 0) return "it declares outputs, which a reused pass would not write";
-	const later = tasks.find((each) => each.after.includes(task.name));
+	const later = tasks.find((each) => possibleAfter(each).includes(task.name));
 	if (later !== undefined) return `${later.name} runs after it and it does not set cache = true`;
 	return "it sets cache = false";
 }
@@ -422,6 +425,7 @@ export const testOutput = s.object({
 			/** Null for a setup step. */
 			tier: s.nullable(s.enum(TASK_TIERS)),
 			tags: s.array(s.string()),
+			/** Every task it may run after, whichever units it takes. */
 			after: s.array(s.string()),
 			toolchain: s.enum(TOOLCHAINS),
 			capabilities: s.array(s.string()),
@@ -494,7 +498,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				scoped: task.scoped,
 				tier: task.tier,
 				tags: task.tags,
-				after: task.after,
+				after: possibleAfter(task),
 				toolchain: task.toolchain,
 				capabilities: task.capabilities,
 				caches: task.caches,
@@ -505,7 +509,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		return 0;
 	}
 	const target = targets[0]!;
-	const picked = pickTasks(manifest, { ...selection, platform: target });
+	const pick = { ...selection, platform: target };
+	const picked = pickTasks(manifest, pick);
 	// Set only now, since a variable given for this run is no change to the task's declaration.
 	const tasks = picked.map((task): ManifestTask => {
 		const scoped = options.environment?.get(task.name);
@@ -513,13 +518,32 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			? task
 			: { ...task, environment: { ...task.environment, ...Object.fromEntries(scoped) } };
 	});
-	const prerequisites = new Set(tasks.flatMap((task) => task.after));
+	// The tasks to run: at first the chosen ones and all they run after whatever their units. Choosing units, below, adds
+	// what those run after too, and any other pick only `unit_after` names stays out.
+	const kept = chosenTasks(manifest, pick);
+	/** The kept tasks another runs after, which needs all their work. */
+	const prerequisites = new Set<string>();
+	const require = (names: Iterable<string>) => {
+		for (const name of names) {
+			kept.add(name);
+			prerequisites.add(name);
+		}
+	};
+	const inFull = (name: string) =>
+		new InputError(`cannot select units of ${name}: another requested task needs it in full`);
 	if (options.units !== undefined) {
 		if (tasks.length === 0) throw new InputError("explicit units need a workspace task");
+		// Exact units take of the tier's tests without units only what they run after.
+		const producers = new Set(tasks.flatMap(possibleAfter));
+		for (const { name, workspace } of tasks)
+			if (workspace === null && producers.has(name) && !options.only?.includes(name)) kept.delete(name);
+	}
+	for (const task of [...tasks].reverse()) if (kept.has(task.name)) require(task.after);
+	if (options.units !== undefined) {
 		for (const task of tasks) {
+			if (!kept.has(task.name)) continue;
 			if (prerequisites.has(task.name)) {
-				if (options.only?.includes(task.name))
-					throw new InputError(`cannot select units of ${task.name}: another requested task needs it in full`);
+				if (options.only?.includes(task.name)) throw inFull(task.name);
 			} else if (task.workspace === null)
 				throw new InputError(`cannot select units of ${task.name}: it has no workspace`);
 		}
@@ -528,12 +552,14 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			return 0;
 		}
 	}
+	const refuseUnits = (name: string, why: string) => new InputError(`cannot select units of ${name}: ${why}`);
+	const unselected = "this run does not select it; name it with --only";
 	for (const name of options.taskUnits?.keys() ?? []) {
-		const refuse = (why: string) => new InputError(`cannot select units of ${name}: ${why}`);
+		const refuse = (why: string) => refuseUnits(name, why);
 		if (!manifest.tasks.some((task) => task.name === name))
 			throw refuse(`${MANIFEST_FILE} declares no test or setup step of that name`);
 		const task = tasks.find((each) => each.name === name);
-		if (task === undefined) throw refuse("this run does not select it; name it with --only");
+		if (task === undefined) throw refuse(unselected);
 		if (task.workspace === null) throw refuse("it has no workspace");
 		if (prerequisites.has(name)) throw refuse("another selected task needs it in full");
 	}
@@ -550,21 +576,23 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const problem = toolchainProblem(workingTree(top), tasks);
 	if (problem !== null) throw new Error(problem);
 	// What another platform's host hands over must already be here, except to explain a key, which runs nothing.
-	const missing = new Set(
-		explained !== undefined
-			? []
-			: tasks.flatMap((task) =>
-					handedOver(manifest, task, target).flatMap((producer) =>
-						producer.outputs
-							.filter((output) => !present(top, output))
-							.map(
-								(output) =>
-									`${task.name} runs after ${producer.name}, which runs only on ${producer.platforms.join(", ")}: copy its output ${output} here from there first`,
-							),
-					),
+	const requireOutputs = (producers: (task: ManifestTask) => ReadonlySet<string>) => {
+		if (explained !== undefined) return;
+		const missing = tasks
+			.filter((task) => kept.has(task.name))
+			.flatMap((task) =>
+				handedOver(manifest, producers(task), target).flatMap((producer) =>
+					producer.outputs
+						.filter((output) => !present(top, output))
+						.map(
+							(output) =>
+								`${task.name} runs after ${producer.name}, which runs only on ${producer.platforms.join(", ")}: copy its output ${output} here from there first`,
+						),
 				),
-	);
-	if (missing.size > 0) throw new Error([...missing].join("\n"));
+			);
+		if (missing.length > 0) throw new Error([...new Set(missing)].join("\n"));
+	};
+	requireOutputs((task) => new Set(task.after));
 	const local = options.cache && options.localCache !== false;
 	const remote = options.cache && options.remoteCache !== false && manifest.repo.taskCache !== null;
 	// The remote cache's wire format has no 32-bit Arm, so an armv7 pass stays on the 64-bit host that ran it.
@@ -573,13 +601,14 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// No child process, cached or not, can read the cache token or mint an Actions OIDC token.
 	const taskEnv = taskCacheEnvironment(io.env);
 	delete taskEnv.QUEST_NIGHTLY_CHECKPOINT;
-	// Walk back through prerequisites. Only shells that can contribute to a pass need a fingerprint.
+	// Walk back through prerequisites. Only shells that can contribute to a pass need a fingerprint. Reading a Cargo
+	// workspace takes one of them, so this counts what any unit may run after.
 	const fingerprint = new Set<string>();
 	if (caching)
 		for (const task of [...tasks].reverse())
 			if (task.cache || task.name === explained || fingerprint.has(task.name)) {
 				fingerprint.add(task.name);
-				for (const before of task.after) fingerprint.add(before);
+				for (const before of possibleAfter(task)) fingerprint.add(before);
 			}
 	const callers: NodeJS.ProcessEnv = { ...taskEnv };
 	delete callers.QUEST_BASE;
@@ -726,9 +755,14 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const reached = paths === null ? null : reachedPaths(manifest.tasks, paths, shellPatterns(manifest.repo));
 	const reachedWhole = (task: ManifestTask) =>
 		redeclared === null ||
-		redeclared.has(task.name) ||
+		redeclared.whole.has(task.name) ||
 		reached!.viaShell(task).size > 0 ||
 		reached!.viaProducers(task).size > 0;
+	// One that reached it through what only some units run after selects those.
+	const reachedAfter = (task: ManifestTask, member: WorkspaceMember) => {
+		const producers = producersOf(task, [member]);
+		return [...producers].some((name) => redeclared!.all.has(name)) || reached!.viaProducers(task, producers).size > 0;
+	};
 	const atHead = (path: string): string | null =>
 		existsSync(join(top, path)) ? readFileSync(join(top, path), "utf8") : null;
 	// A changed lockfile selects only the units whose locked packages it changes, read once for each workspace.
@@ -748,12 +782,19 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		if (jsBase === undefined) jsBase = bunLockBase(top, listed!, atBase("bun.lock"));
 		return lockReach(members, jsBase?.forTask(task) ?? null);
 	};
-	const selections = tasks.flatMap<Unit[]>((task) => {
-		if (task.workspace === null) return [[{ task, member: null, name: task.name, digest: null }]];
+	/** The units each kept task runs, one batch for a workspace task, which may have none. */
+	const chosenUnits = new Map<string, Unit[]>();
+	/** What each kept task's units run after. */
+	const taskProducers = new Map<string, ReadonlySet<string>>();
+	const selectUnits = (task: ManifestTask): Unit[] => {
+		if (task.workspace === null) return [{ task, member: null, name: task.name, digest: null }];
 		const all = task.workspace === "js" ? js!.forTask(task) : workspaces.get(shellOf(task))!.crates;
-		for (const name of Object.keys(task.unitInputs))
-			if (!all.some((member) => member.name === name))
-				throw new Error(`${MANIFEST_FILE}: ${task.name} unit_inputs names unknown unit ${name}`);
+		for (const key of ["unitInputs", "unitAfter"] as const)
+			for (const name of Object.keys(task[key]))
+				if (!all.some((member) => member.name === name))
+					throw new Error(
+						`${MANIFEST_FILE}: ${task.name} ${key === "unitInputs" ? "unit_inputs" : "unit_after"} names unknown unit ${name}`,
+					);
 		const members = all.filter((member) => !task.excludeUnits.some((pattern) => unitMatches(pattern, member.name)));
 		const explicit = prerequisites.has(task.name) ? undefined : (options.units ?? options.taskUnits?.get(task.name));
 		let selected: WorkspaceMember[] = members;
@@ -766,24 +807,48 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		} else if (!prerequisites.has(task.name) && task.outputs.length === 0 && !reachedWhole(task)) {
 			// A task with outputs may supply another host's run, which needs all its work.
 			const lock = lockFor(task, members);
-			selected = members.filter((member) =>
-				unitSelected(task, manifest.repo.invalidateAll, workspaceUnit(task, member), paths!, lock),
+			selected = members.filter(
+				(member) =>
+					unitSelected(task, manifest.repo.invalidateAll, workspaceUnit(task, member), paths!, lock) ||
+					reachedAfter(task, member),
 			);
 		}
 		if (selected.length < members.length) {
 			const kind = task.workspace === "cargo" ? "crates" : "packages";
 			io.stderr(`quest: ${task.name} selects ${selected.length} of ${members.length} ${kind}\n`);
 		}
-		return selected.length === 0
-			? []
-			: [selected.map((member) => ({ task, member, name: `${task.name}:${member.name}`, digest: null }))];
-	});
+		return selected.map((member) => ({ task, member, name: `${task.name}:${member.name}`, digest: null }));
+	};
+	// Tasks come after those they run after, so going back, each is reached once every unit that may need it is chosen.
+	for (const task of [...tasks].reverse()) {
+		const { name } = task;
+		if (!kept.has(name)) {
+			if (options.taskUnits?.has(name)) throw refuseUnits(name, unselected);
+			continue;
+		}
+		if (prerequisites.has(name)) {
+			if (options.units !== undefined && options.only?.includes(name)) throw inFull(name);
+			if (options.taskUnits?.has(name)) throw refuseUnits(name, "another selected task needs it in full");
+		}
+		const chosen = selectUnits(task);
+		const producers = producersOf(
+			task,
+			chosen.map(({ member }) => member),
+		);
+		require(producers);
+		chosenUnits.set(name, chosen);
+		taskProducers.set(name, producers);
+	}
+	requireOutputs((task) => taskProducers.get(task.name)!);
+	const selections = tasks.map((task) => chosenUnits.get(task.name) ?? []).filter((batch) => batch.length > 0);
 	const units = selections.flat();
 	if (units.length === 0) {
 		if (nightly) throw new Error("Empty nightly suite");
 		io.stderr("quest: no unit to run\n");
 		return 0;
 	}
+	/** What each unit runs after. */
+	const unitProducers = new Map(units.map((unit) => [unit, producersOf(unit.task, [unit.member])]));
 	// Each package ID goes to Cargo as one word of QUEST_CARGO_PACKAGES.
 	for (const unit of units)
 		if (unit.task.workspace === "cargo" && /\s/.test((unit.member as CargoCrate).id))
@@ -802,6 +867,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// The build key is shared, while the cache still stores each crate's report and metrics individually.
 	const cacheKey = (unit: Unit) =>
 		unit.task.workspace === "cargo" ? digest([unit.digest, unit.member!.name]) : unit.digest!;
+	/** What a cache group's units run after: a Cargo task's whole selection, or a unit of its own. */
+	const groupProducers = ([unit]: Unit[]) =>
+		unit!.task.workspace === "cargo" ? taskProducers.get(unit!.task.name)! : unitProducers.get(unit!)!;
 	/**
 	 * The digest of everything a cache group reads in `files`, including the digests of the groups it runs after. For
 	 * any listing but the run's start, as when checking a pass against what changed since, the Cargo configuration is
@@ -834,7 +902,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				))
 					read.add(file);
 			// Tasks come after those they run after, whose digests each covers, since it may read what they wrote.
-			const before = units.filter((each) => task.after.includes(each.task.name));
+			const producers = groupProducers(group);
+			const before = units.filter((each) => producers.has(each.task.name));
 			const after = before.map((each) => prior.get(each) ?? null);
 			if ([...read].some((file) => file.oid === DIRTY))
 				return { uncached: "it reads a submodule with uncommitted changes" };
@@ -851,7 +920,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					if (file === undefined || file.untracked) return { uncached: `Git does not track ${path}` };
 					read.add(file);
 				}
-			const [foreign] = handedOver(manifest, task, target);
+			const [foreign] = handedOver(manifest, producers, target);
 			if (foreign !== undefined)
 				return { uncached: `it reads what ${foreign.name} wrote on another platform, which no digest names` };
 			const shell = shells.get(shellOf(task)!)!;
@@ -971,10 +1040,11 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// Walk back from misses and explicit setup requests. A miss may read what an indirect prerequisite
 	// writes, even when the test in between replays a cached pass.
 	const needed = new Set<string>();
-	for (const unit of units) if (unit.task.kind === "test" && !hits.has(unit)) needed.add(unit.task.name);
+	for (const unit of units)
+		if (unit.task.kind === "test" && !hits.has(unit)) for (const name of unitProducers.get(unit)!) needed.add(name);
 	for (const task of [...tasks].reverse()) {
 		if (task.kind === "setup" && options.only?.includes(task.name)) needed.add(task.name);
-		if (needed.has(task.name)) for (const name of task.after) needed.add(name);
+		if (needed.has(task.name)) for (const name of taskProducers.get(task.name) ?? []) needed.add(name);
 	}
 	const omitSetup = (unit: Unit) => unit.task.kind === "setup" && !needed.has(unit.task.name);
 	// The fast phase: the fast tests and the setup steps they run after, which a pr or gate run finishes first, each main
@@ -986,7 +1056,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		for (const task of [...tasks].reverse())
 			if (task.phase === "fast" || fast.has(task.name)) {
 				fast.add(task.name);
-				for (const name of task.after) fast.add(name);
+				for (const name of taskProducers.get(task.name) ?? []) fast.add(name);
 			}
 	// Fast units first, which keeps `after`'s order, since a fast test runs after no main one: a fast hit replays before
 	// the scan reaches the main units it releases.
@@ -998,7 +1068,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	for (const unit of [...units].reverse())
 		if (
 			unit.digest !== null &&
-			(unit.task.cache || [...keyed].some((each) => each.task.after.includes(unit.task.name)))
+			(unit.task.cache || [...keyed].some((each) => unitProducers.get(each)!.has(unit.task.name)))
 		)
 			keyed.add(unit);
 	// Unkeyed units keep the caller's environment. Reuse a matching entered shell or captured delta
@@ -1132,8 +1202,12 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				for (const unit of scheduled) {
 					if (outcomes.has(unit) || running.has(unit)) continue;
 					const { task } = unit;
+					// A JS package's pass is its own run's exit, so it waits on its own producers and a failing sibling costs
+					// it nothing. A task that declares a report runs one batch, since concurrent runs would write over its one file.
+					const alone = task.workspace === "js" && declared(task).length === 0;
+					const producers = (alone ? unitProducers.get(unit) : taskProducers.get(task.name))!;
 					const before = units.filter(
-						(each) => task.after.includes(each.task.name) || (!fast.has(task.name) && fastUnits.includes(each)),
+						(each) => producers.has(each.task.name) || (!fast.has(task.name) && fastUnits.includes(each)),
 					);
 					const blocker = before.find((each) => {
 						const outcome = outcomes.get(each);
@@ -1152,16 +1226,13 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						// A Cargo task has either all hits or all misses, preserving its package selection.
 						if (task.workspace !== null && !clearReports(unit)) continue;
 						const misses: Unit[] = [];
-						for (const each of units) {
-							if (each.task !== task || outcomes.has(each)) continue;
+						for (const each of alone ? [unit] : chosenUnits.get(task.name)!) {
+							if (outcomes.has(each)) continue;
 							const hit = hits.get(each);
 							if (hit === undefined) misses.push(each);
 							else replay(each, hit);
 						}
-						// A JS package's pass is its own run's exit, so a failing sibling costs it nothing. A task that
-						// declares a report runs one batch, since concurrent runs would write over its one file.
-						if (task.workspace === "js" && declared(task).length === 0) for (const miss of misses) start([miss]);
-						else if (misses.length > 0) start(misses);
+						if (misses.length > 0) start(misses);
 					}
 				}
 				ask();
@@ -1279,12 +1350,13 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			/** Why a unit's inputs no longer match its digest, including its prerequisites' inputs. */
 			const changedSince = (unit: Unit, files: TreeFile[]): string | null => {
 				const fresh = new Map<Unit, string | null>();
-				const prerequisites = new Set<string>([unit.task.name]);
+				const own = cacheGroups.find((group) => group.includes(unit))!;
+				const prerequisites = new Set(groupProducers(own));
 				for (const each of [...tasks].reverse())
-					if (prerequisites.has(each.name)) for (const before of each.after) prerequisites.add(before);
+					if (prerequisites.has(each.name))
+						for (const before of taskProducers.get(each.name)!) prerequisites.add(before);
 				for (const group of cacheGroups) {
-					const { task } = group[0]!;
-					if (!prerequisites.has(task.name) || (task === unit.task && !group.includes(unit))) continue;
+					if (group !== own && !prerequisites.has(group[0]!.task.name)) continue;
 					const again = digestOf!(group, files, fresh);
 					for (const each of group) fresh.set(each, "digest" in again ? again.digest : null);
 				}
