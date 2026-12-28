@@ -8,10 +8,11 @@ import { hostMetricsConsent, warnHostMetrics } from "../telemetry/telemetry-conf
 import { COMMAND_CPUS, commandMemory, type Host, Line, reserved, sustainedSaturated, thisHost } from "./gate";
 
 /**
- * How long an admitted agent counts against the host's memory, less as it ages: it adds no gated work until its first
- * build, whose own memory the gate then waits for. Of 263 sub-agents on one host over three weeks, the 126 that gated anything
- * reached their first gated command in a median of 133 seconds, when 56% of the reservation is left, and three quarters
- * within 265, when 12% is; the rest never gated, so no later event ends the count.
+ * How long an admitted agent counts against the host's memory and CPU slots, less as it ages: it adds no gated work
+ * until its first build, whose own memory and slot the gate then waits for. Of 263 sub-agents on one host over three
+ * weeks, the 126 that gated anything reached their first gated command in a median of 133 seconds, when 56% of the
+ * reservation is left, and three quarters within 265, when 12% is; the rest never gated, so no later event ends the
+ * count.
  */
 export const PENDING_MS = 5 * 60_000;
 
@@ -62,13 +63,17 @@ function capacity({ host, commands, agents }: AdmissionDependencies, own = Infin
 	const tickets = commands.tickets();
 	const running = tickets.filter(({ admitted }) => admitted !== undefined).length;
 	const queued = tickets.length - running;
+	const budget = host.slots * COMMAND_CPUS;
+	const runningCpu = running * COMMAND_CPUS;
+	const queuedCpu = queued * COMMAND_CPUS;
+	const pendingCpu = Math.round(share * COMMAND_CPUS);
 	const cpu = {
-		budget: host.slots * COMMAND_CPUS,
+		budget,
 		running,
-		runningCpu: running * COMMAND_CPUS,
+		runningCpu,
 		queued,
-		queuedCpu: queued * COMMAND_CPUS,
-		backlog: tickets.length >= host.slots,
+		queuedCpu,
+		backlog: runningCpu + queuedCpu + pendingCpu >= budget,
 		pressure: host.pressure(),
 	};
 	const memory = (!host.idleFloor && pending === 0) || headroom >= need;
@@ -78,9 +83,10 @@ function capacity({ host, commands, agents }: AdmissionDependencies, own = Infin
 
 /**
  * Claim room for one agent and return true. On a busy host, return false with `tryOnly`, otherwise wait. The host has
- * room while its CPUs are not saturated, a gate slot is free, and its available memory leaves one agent's need
- * after reserving that much for each agent just admitted, shrinking linearly to nothing over PENDING_MS. With none
- * pending, the memory check passes where `host.idleFloor` is false.
+ * room while its CPUs are not saturated, running/queued commands plus pending agents' decaying slot reservations leave
+ * a gate slot free, and its available memory leaves one agent's need after reserving that much for each agent just
+ * admitted, shrinking linearly to nothing over PENDING_MS. With none pending, the memory check passes where
+ * `host.idleFloor` is false.
  */
 export async function admit(
 	deps: AdmissionDependencies,

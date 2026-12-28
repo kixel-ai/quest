@@ -228,8 +228,9 @@ Before dispatch, run `quest admit --try` on the target host. On busy
 (exit 3), leave one `quest admit` waiting in the background there while
 other work continues. Each success admits one dispatch, which stays `pending` for
 five minutes, about as long as an agent takes to start its first build, and
-reserves one command's memory that shrinks linearly to nothing over them.
-Admission waits for the CPUs not to be saturated, a free gate slot, and one
-command's memory on top of those reservations; on macOS, with no agent pending,
-it skips the memory check. Running agents continue and their builds queue independently. Use
-`quest gate -- status` to run an executable named `status`.
+reserves one command's memory and one gate slot share that shrink linearly to
+nothing over them. Admission waits for the CPUs not to be saturated, a free gate
+slot on top of those reservations, and one command's memory on top of them; on
+macOS, with no agent pending, it skips the memory check. Running agents continue
+and their builds queue independently. Use `quest gate -- status` to run an
+executable named `status`.

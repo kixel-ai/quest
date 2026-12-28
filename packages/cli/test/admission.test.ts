@@ -94,7 +94,7 @@ test("where the host has no idle floor, as on macOS, the first agent starts what
 
 test("a full set of gate slots pauses admission until one frees", async () => {
 	const { state, deps, gated, notices, atOnce } = host();
-	gated(7, 7);
+	gated(6, 6);
 	expect(await atOnce()).toBe(true);
 	gated(1);
 	expect(await atOnce()).toBe(false);
@@ -110,6 +110,44 @@ test("a full set of gate slots pauses admission until one frees", async () => {
 	expect(await admit(deps, signal)).toBe(true);
 	expect(notices).toEqual(["busy (queue)", "waiting for a free gate slot before starting an agent"]);
 	expect(waits).toEqual([[start, start + 5000, "queue"]]);
+});
+
+test("pending agents reserve CPU slots up to the host's slot budget, decaying over PENDING_MS", async () => {
+	const { state, deps, gated, notices, atOnce } = host();
+	// Plenty of memory (Infinity), 8 slots (32 CPUs): a burst of 8 dispatches fills all slots and stops the 9th.
+	const burst = [];
+	for (let i = 0; i < 9; i++) burst.push(await atOnce());
+	expect(burst).toEqual([true, true, true, true, true, true, true, true, false]);
+	expect(notices).toEqual(["busy (queue)"]);
+	expect(probe(deps)).toMatchObject({ pending: 8, cpu: { backlog: true }, ready: false, reason: "queue" });
+
+	// Once reservations decay past 1/8 of PENDING_MS, 8 * (7/8) * 4 = 28 < 32 CPUs remain held and a 9th fits.
+	state.now += PENDING_MS / 8;
+	expect(probe(deps)).toMatchObject({ pending: 8, cpu: { backlog: false }, ready: true, reason: null });
+	expect(await atOnce()).toBe(true);
+
+	// Running/queued commands combine with pending reservations against host.slots.
+	state.now += PENDING_MS;
+	gated(6, 5);
+	expect([await atOnce(), await atOnce(), await atOnce()]).toEqual([true, true, false]);
+	expect(probe(deps)).toMatchObject({
+		pending: 2,
+		cpu: { running: 5, queued: 1, backlog: true },
+		ready: false,
+		reason: "queue",
+	});
+});
+
+test("concurrent admission rechecks CPU slot capacity behind an earlier ticket", async () => {
+	const { deps, gated, atOnce } = host();
+	gated(7, 7);
+	const { take } = deps.agents;
+	deps.agents.take = function () {
+		take.call(this);
+		return take.call(this);
+	};
+	expect(await atOnce()).toBe(false);
+	expect(deps.agents.tickets()).toHaveLength(1);
 });
 
 test.each<Pressure>([
