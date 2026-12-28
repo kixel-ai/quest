@@ -35,7 +35,7 @@ test("without a config, the built-in ladders run and every built-in A/B draws", 
 	});
 	const arms = new Set(Array.from({ length: 64 }, (_, i) => quest("M", i).arm));
 	expect(arms).toEqual(new Set(["A", "B"]));
-	expect(iterateWriters("M", { arm: "B", cohort: "m-astra-opus-base" }).arm).toBe("B");
+	expect(iterateWriters("M", { arm: "B", cohort: "m-astra-high-opus-base" }).arm).toBe("B");
 	// Codex/Astra never runs advice unless a host's own config names it.
 	for (const { harness, model } of Object.values(ADVICE).flat()) {
 		expect(harness).not.toBe("codex");
@@ -64,7 +64,7 @@ test("a config replaces each size it names, and its writers stop the writer A/Bs
 		for (let i = 0; i < 8; i++)
 			expect(quest(size, i)).toEqual({ role: "code", arm: null, cohort: null, models: ladders().writers[size] });
 	// Nor does an iterate on a PR another host drew into an arm lead with that arm's model.
-	expect(iterateWriters("M", { arm: "B", cohort: "m-astra-opus-base" })).toEqual({
+	expect(iterateWriters("M", { arm: "B", cohort: "m-astra-high-opus-base" })).toEqual({
 		arm: null,
 		cohort: null,
 		models: [fable, sol],

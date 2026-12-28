@@ -111,7 +111,7 @@ test("models ranks each role's list and rejects ended writer cohorts", async () 
 	]);
 	expect(JSON.parse((await tree.run("models", "XL", "--json")).stdout)).toEqual([
 		{ harness: "claude", model: "claude-opus-5-6", effort: "high" },
-		{ harness: "codex", model: "gpt-6.3-astra", effort: "xhigh" },
+		{ harness: "codex", model: "gpt-6.3-astra", effort: "high" },
 		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
 	]);
 	expect((await tree.run("models", "XXL")).code).toBe(2);
@@ -139,7 +139,16 @@ test("models ranks each role's list and rejects ended writer cohorts", async () 
 		code: 2,
 		stderr: expect.stringContaining("cohort m-astra-opus has ended"),
 	});
-	expect(await arm("M", "B", "m-astra-opus-base")).toEqual({
+	expect(await arm("M", "B", "m-astra-opus-base")).toMatchObject({
+		code: 2,
+		stderr: expect.stringContaining("cohort m-astra-opus-base has ended"),
+	});
+	expect(await arm("M", "A", "m-astra-high-opus-base")).toEqual({
+		code: 0,
+		stdout: "codex\tgpt-6.3-astra\thigh\n",
+		stderr: "",
+	});
+	expect(await arm("M", "B", "m-astra-high-opus-base")).toEqual({
 		code: 0,
 		stdout: "claude\tclaude-opus-5-6\tmedium\n",
 		stderr: "",

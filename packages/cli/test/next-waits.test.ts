@@ -120,7 +120,7 @@ test("base waits ask, wait, or start once every reference on the quest and its e
 		cohort: null,
 		models: expect.arrayContaining([
 			expect.objectContaining({
-				routeCommand: expect.stringMatching(/ --role implementing --excluded s-astra-opus-base$/),
+				routeCommand: expect.stringMatching(/ --role implementing --excluded s-astra-high-opus-base$/),
 			}),
 		]),
 		judge: [{ gate: "wait_cleared" }],

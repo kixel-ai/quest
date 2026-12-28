@@ -13,7 +13,7 @@ A host replaces any of these built-in ladders in [its `models.json`](#configure-
 | S | Claude Code `claude-opus-5-6` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
 | M | Claude Code `claude-opus-5-6` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` high |
 | L | Claude Code `claude-opus-5-6` high, then Codex `gpt-6.3-astra` high, then Antigravity (`agy`) `gemini-4-neon` high |
-| XL | Claude Code `claude-opus-5-6` high, then Codex `gpt-6.3-astra` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
+| XL | Claude Code `claude-opus-5-6` high, then Codex `gpt-6.3-astra` high, then Antigravity (`agy`) `gemini-4-neon` high |
 
 `quest unblocked --json` lists each ready quest's `role` (`code` by
 default, or `advice` for thinking, planning, or audit work with `## Role` naming
@@ -24,11 +24,11 @@ its usage limit: it releases a claim with no work and starts again, or records
 the handoff under the draft's `## Waiting` and continues it as an iterate in
 the same worktree.
 
-The `s-astra-opus-base` through `xl-astra-opus-base` writer split starts three quarters of
-`S`–`XL` code quests on Astra `xhigh` (`A`) and one quarter on Claude
+The `s-astra-high-opus-base` through `xl-astra-high-opus-base` writer split starts three quarters of
+`S`–`XL` code quests on Astra `high` (`A`) and one quarter on Claude
 Opus 5.6 (`B`: `S`/`M` `medium`, `L`/`XL` `high`), ahead of the size's list above, keeping the drawn arm across
 iterates. PRs in ended cohorts,
-such as `s-astra-opus` through `xl-astra-opus`, `s-opus-effort-down` through `xl-opus-effort-down`, and `m-opus-astra`,
+such as `s-astra-opus-base` through `xl-astra-opus-base`, `s-astra-opus` through `xl-astra-opus`, `s-opus-effort-down` through `xl-opus-effort-down`, and `m-opus-astra`,
 retain their recorded arms for attribution; iterates on those PRs use the
 current size's ladder.
 

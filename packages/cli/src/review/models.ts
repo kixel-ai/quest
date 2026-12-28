@@ -34,7 +34,7 @@ export const WRITERS: Record<Size, readonly Model[]> = {
 	S: [opus("medium"), astra("medium"), neon("medium")],
 	M: [opus("medium"), astra("medium"), neon("high")],
 	L: [opus("high"), astra("high"), neon("high")],
-	XL: [opus("high"), astra("xhigh"), neon("high")],
+	XL: [opus("high"), astra("high"), neon("high")],
 };
 
 const ADVICE_SMALL: readonly Model[] = [neon("medium"), opus("medium")];
@@ -150,10 +150,10 @@ export const ARM_NAMES: readonly Arm[] = ["A", "B"];
 
 /** The CLI entries for each enrolled arm, independent of the current iterate size. */
 export const WRITER_MODELS: Readonly<Record<string, Record<Arm, Model>>> = {
-	"s-astra-opus-base": { A: astra("xhigh"), B: opus("medium") },
-	"m-astra-opus-base": { A: astra("xhigh"), B: opus("medium") },
-	"l-astra-opus-base": { A: astra("xhigh"), B: opus("high") },
-	"xl-astra-opus-base": { A: astra("xhigh"), B: opus("high") },
+	"s-astra-high-opus-base": { A: astra("high"), B: opus("medium") },
+	"m-astra-high-opus-base": { A: astra("high"), B: opus("medium") },
+	"l-astra-high-opus-base": { A: astra("high"), B: opus("high") },
+	"xl-astra-high-opus-base": { A: astra("high"), B: opus("high") },
 };
 
 /**

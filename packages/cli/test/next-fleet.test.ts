@@ -113,7 +113,8 @@ test("a host is excluded when its review sandbox is broken or too few reviewers 
 		"",
 		"M",
 	);
-	expect(names).toEqual(["sound", "older", "backed up", "limited"]);
+	// Inclusion only: relative order between `older` and Codex-less hosts depends on `c.md`'s writer A/B draw.
+	expect([...names].sort()).toEqual(["backed up", "limited", "older", "sound"]);
 	expect(excluded).toEqual([
 		"broken: codex cannot review there: why",
 		"alone: too few reviewers can run: codex missing, agy missing",

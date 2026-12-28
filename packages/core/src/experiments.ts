@@ -42,15 +42,16 @@ const writer = <const Id extends string>(
 const START = "2026-12-25";
 const SPLIT_START = "2026-12-26";
 const EFFORT_DOWN_START = "2026-12-27";
+const ASTRA_DOWN_START = "2026-12-28";
 
 export { EXCLUDED } from "@kixel-ai/quest-protocol/constants";
 
 /** Each writer pilot enrolls one size, retaining that assignment on smaller iterates. */
 export const WRITER_EXPERIMENTS: readonly Experiment<"A" | "B">[] = [
-	writer("s-astra-opus-base", "astra-opus-base", "S", "Astra xhigh", "Opus 5.6 medium", EFFORT_DOWN_START),
-	writer("m-astra-opus-base", "astra-opus-base", "M", "Astra xhigh", "Opus 5.6 medium", EFFORT_DOWN_START),
-	writer("l-astra-opus-base", "astra-opus-base", "L", "Astra xhigh", "Opus 5.6 high", EFFORT_DOWN_START),
-	writer("xl-astra-opus-base", "astra-opus-base", "XL", "Astra xhigh", "Opus 5.6 high", EFFORT_DOWN_START),
+	writer("s-astra-high-opus-base", "astra-high-opus-base", "S", "Astra high", "Opus 5.6 medium", ASTRA_DOWN_START),
+	writer("m-astra-high-opus-base", "astra-high-opus-base", "M", "Astra high", "Opus 5.6 medium", ASTRA_DOWN_START),
+	writer("l-astra-high-opus-base", "astra-high-opus-base", "L", "Astra high", "Opus 5.6 high", ASTRA_DOWN_START),
+	writer("xl-astra-high-opus-base", "astra-high-opus-base", "XL", "Astra high", "Opus 5.6 high", ASTRA_DOWN_START),
 ];
 
 const reviewer = <const Id extends string>(
@@ -96,6 +97,22 @@ const UNPREFIXED = { hashPrefix: "", end: "2026-12-22" };
 
 /** Pilots no longer drawn, kept so the readouts still name and size their recorded arms. */
 export const ENDED_EXPERIMENTS: readonly (Experiment & { end: string })[] = [
+	{
+		...writer("s-astra-opus-base", "astra-opus-base", "S", "Astra xhigh", "Opus 5.6 medium", EFFORT_DOWN_START),
+		end: ASTRA_DOWN_START,
+	},
+	{
+		...writer("m-astra-opus-base", "astra-opus-base", "M", "Astra xhigh", "Opus 5.6 medium", EFFORT_DOWN_START),
+		end: ASTRA_DOWN_START,
+	},
+	{
+		...writer("l-astra-opus-base", "astra-opus-base", "L", "Astra xhigh", "Opus 5.6 high", EFFORT_DOWN_START),
+		end: ASTRA_DOWN_START,
+	},
+	{
+		...writer("xl-astra-opus-base", "astra-opus-base", "XL", "Astra xhigh", "Opus 5.6 high", EFFORT_DOWN_START),
+		end: ASTRA_DOWN_START,
+	},
 	{ ...writer("s-astra-opus", "astra-opus", "S", "Astra xhigh", "Opus 5.6 high", SPLIT_START), end: EFFORT_DOWN_START },
 	{ ...writer("m-astra-opus", "astra-opus", "M", "Astra xhigh", "Opus 5.6 high", SPLIT_START), end: EFFORT_DOWN_START },
 	{

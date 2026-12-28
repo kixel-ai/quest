@@ -96,12 +96,12 @@ test("registry partitions each byte exactly once and every writer arm resolves t
 	expect(Object.keys(WRITER_MODELS).sort()).toEqual(WRITER_EXPERIMENTS.map((e) => e.id).sort());
 });
 
-test("astra-opus-base enrolls S-XL in a 75/25 Astra/Opus split at WRITERS Opus efforts and leaves XS and advice out", () => {
+test("astra-high-opus-base enrolls S-XL in a 75/25 Astra high/Opus split at WRITERS Opus efforts and leaves XS and advice out", () => {
 	expect(WRITER_EXPERIMENTS.map(({ id }) => id)).toEqual([
-		"s-astra-opus-base",
-		"m-astra-opus-base",
-		"l-astra-opus-base",
-		"xl-astra-opus-base",
+		"s-astra-high-opus-base",
+		"m-astra-high-opus-base",
+		"l-astra-high-opus-base",
+		"xl-astra-high-opus-base",
 	]);
 	expect(questWriters(parse("quest/m1/xs.md", "# [XS] Test\n"))).toMatchObject({ arm: null, cohort: null });
 	expect(questWriters(parse("quest/m1/adv.md", "# [M] Test\n\n## Role\n\n- advice\n"))).toMatchObject({
@@ -114,10 +114,10 @@ test("astra-opus-base enrolls S-XL in a 75/25 Astra/Opus split at WRITERS Opus e
 	let seenB = false;
 	for (let i = 0; !(seenA && seenB); i++) {
 		const drawn = questWriters(parse(`quest/m1/m-${i}.md`, "# [M] Test\n"));
-		expect(drawn.cohort).toBe("m-astra-opus-base");
+		expect(drawn.cohort).toBe("m-astra-high-opus-base");
 		if (drawn.arm === "A") {
 			seenA = true;
-			expect(drawn.models).toEqual([{ harness: "codex", model: "gpt-6.3-astra", effort: "xhigh" }, ...WRITERS.M]);
+			expect(drawn.models).toEqual([{ harness: "codex", model: "gpt-6.3-astra", effort: "high" }, ...WRITERS.M]);
 		} else {
 			seenB = true;
 			expect(drawn.models).toEqual(WRITERS.M);
@@ -135,5 +135,7 @@ test("each surface asks at most one question at a time", () => {
 	expect(ENDED_EXPERIMENTS.find(({ id }) => id === "review-m-single-opus")).toMatchObject({ end: "2026-12-27" });
 	for (const id of ["s-astra-opus", "m-astra-opus", "l-astra-opus", "xl-astra-opus"])
 		expect(ENDED_EXPERIMENTS.find((e) => e.id === id)).toMatchObject({ end: "2026-12-27" });
+	for (const id of ["s-astra-opus-base", "m-astra-opus-base", "l-astra-opus-base", "xl-astra-opus-base"])
+		expect(ENDED_EXPERIMENTS.find((e) => e.id === id)).toMatchObject({ end: "2026-12-28" });
 	expect(EXPERIMENTS.find(({ id }) => id === "review-opus-medium")).toEqual(REVIEW_OPUS_MEDIUM);
 });
