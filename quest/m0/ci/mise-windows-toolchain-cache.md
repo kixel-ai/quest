@@ -11,10 +11,11 @@ After the task-cache Worker accepts `os: "windows"` and every Windows host runs 
 - Verify the Worker responds 200 to a Windows task lookup, upgrade the Windows hosts, and run the Windows suite twice to prove cache reuse.
 - Remove this quest after the adoption and verification land.
 
+Decided 2026-12-27 (maintainer, /quest-run): ✅ replace the manual task-cache Worker deploy wait with the existing dotfiles rollout ([kixel-ai/dotfiles#1725](https://github.com/kixel-ai/dotfiles/pull/1725)), which gates deploying `packages/cache` from `main` on the remaining public Quest `>= v0.39.35` pins so anonymous lookup rate limits do not break older clients, and drop the already-cleared Windows host `quest` upgrade wait (the Windows host runs `quest 0.39.39`, ahead of [#2689](https://github.com/kixel-ai/quest/pull/2689) / `v0.39.36`) (rejected: deploying `packages/cache` manually ahead of the dotfiles rollout gate or keeping stale `Maintainer (action)` waits).
+
 ## Waiting
 
-- Maintainer (action): deploy the task-cache Worker containing Windows support. Verify `POST https://kixel.quest/tasks/lookup` with `os` set to `windows` answers 200 before enabling the workflow switches.
-- Maintainer (action): upgrade the Windows hosts to a quest binary that accepts `toolchain` in `quest.toml`; verify the upgraded binary parses a manifest containing `toolchain = "mise"` before enabling this quest's switches.
+- kixel-ai/dotfiles: deploy the task-cache Worker containing Windows support (tracked in [kixel-ai/dotfiles#1725](https://github.com/kixel-ai/dotfiles/pull/1725), gated on remaining public Quest `>= v0.39.35` pins). Verify `POST https://kixel.quest/tasks/lookup` with `os` set to `windows` answers 200 before enabling the workflow switches.
 
 ## Closes
 
