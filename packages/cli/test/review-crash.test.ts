@@ -96,8 +96,13 @@ fakes("a checkpoint counts only for the head it read, and never under --new", as
 	const s = spawned(setup());
 	onGitHub(s.repo, [{ number: 11, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);
+	// Codex fails once Claude's checkpoint is for the current head: an earlier head's stays on disk until then.
 	const fail = () =>
-		intercept(s, "codex", `until ls "${store(s)}"/*.seats.json >/dev/null 2>&1; do sleep 0.01; done; exit 1`);
+		intercept(
+			s,
+			"codex",
+			`head=$(git -C "${s.repo}" rev-parse HEAD); until grep -qs "$head" "${store(s)}"/*.seats.json; do sleep 0.01; done; exit 1`,
+		);
 	const claude = async (...args: string[]) => {
 		const calls = s.calls().length;
 		const result = await quest("--root", s.repo, "review", ...args);
