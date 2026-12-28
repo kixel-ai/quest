@@ -201,13 +201,14 @@ const recordFields = s.object({
 	resumeLineage: s.optional(s.nullable(s.text)),
 	/** The base repository as lowercase `owner/repo`. */
 	repository: s.repository,
-	/** Its PR's head branch, else the branch it last named, so a session before its PR opens joins it later. */
+	/** The branch it reviewed, else the one it reached last, else the one it started on. */
 	branch: s.nullable(s.text),
 	/** The quest file its branch claims, as `quest/m0/foo.md`. */
 	quest: s.nullable(s.string({ pattern: /^quest\/.+\.md$/, expected: "a quest path" })),
 	/**
-	 * The PRs it worked on: its own, else its parent's, else, for a coordinator, every PR its sub-agents worked on.
-	 * Its cost counts equally toward each, so a PR's cost is the sum of each record's cost over its PR count.
+	 * The PRs its host knew it worked on: the one a review recorded on, or, from an older sender, those it matched. Empty,
+	 * the server names them. Its cost counts equally toward each, so a PR's cost is the sum of each session's cost over its
+	 * PR count.
 	 */
 	pulls: s.array(s.pull, { unique: (number) => number }),
 	/**

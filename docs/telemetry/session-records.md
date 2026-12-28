@@ -8,32 +8,33 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
 `parseUpload`, which refuse a malformed record whole:
 
 ```json
-{"harness":"claude","session":"7ef44bda-fb9b-436f-9ed8-9013d0f38d46","parent":null,"repository":"acme/app","branch":"quest/m0/login","quest":"quest/m0/login.md","pulls":[42],"role":"implementing","models":[{"model":"claude-opus-5-5","effort":"high","input":230,"cacheWrite":211500,"cacheRead":15800000,"output":88800,"cost":6.64,"complete":true}],"cost":6.64,"complete":true,"start":"2026-11-14T00:06:12.270Z","end":"2026-11-14T00:31:40.120Z","waits":[{"kind":"gate-queue","start":"2026-11-14T00:22:07.386Z","end":"2026-11-14T00:22:07.402Z","until":null},{"kind":"gate-run","start":"2026-11-14T00:22:07.402Z","end":"2026-11-14T00:24:51.020Z","until":null}],"gated":[{"command":"just test","start":"2026-11-14T00:22:07.386Z","admitted":"2026-11-14T00:22:07.402Z","end":"2026-11-14T00:24:51.020Z","cpu":1214300}],"shell":null,"split":null,"routing":null,"rulesVersion":"v0.37.0"}
+{"harness":"claude","session":"7ef44bda-fb9b-436f-9ed8-9013d0f38d46","parent":null,"repository":"acme/app","branch":"quest/m0/login","quest":"quest/m0/login.md","pulls":[],"reachedBranches":[{"name":"quest/m0/login","first":"2026-11-14T00:06:12.270Z","last":"2026-11-14T00:31:40.120Z","headRepository":"acme/app","pull":null}],"role":"implementing","roleExplicit":false,"models":[{"model":"claude-opus-5-5","effort":"high","input":230,"cacheWrite":211500,"cacheRead":15800000,"output":88800,"cost":6.64,"complete":true}],"cost":6.64,"complete":true,"start":"2026-11-14T00:06:12.270Z","end":"2026-11-14T00:31:40.120Z","waits":[{"kind":"gate-queue","start":"2026-11-14T00:22:07.386Z","end":"2026-11-14T00:22:07.402Z","until":null},{"kind":"gate-run","start":"2026-11-14T00:22:07.402Z","end":"2026-11-14T00:24:51.020Z","until":null}],"gated":[{"command":"just test","start":"2026-11-14T00:22:07.386Z","admitted":"2026-11-14T00:22:07.402Z","end":"2026-11-14T00:24:51.020Z","cpu":1214300}],"shell":null,"split":null,"routing":null,"rulesVersion":"v0.37.0"}
 ```
 
-- `pulls` are the PRs the session worked on, matched by repository and branch.
-  A session with none yet, such as planning before its PR opens, keeps
-  its `branch`, and the next record names the PR. A flush remembers a sent
-  session while its latest branch or the one it started on, or a sub-agent's,
-  heads no PR, and resends
-  it, with its sub-agents, once one opens: with the next session it sends from
-  that repository, since only then does it read the repository's PRs. It
-  forgets the session once the harness prunes its transcript.
-  Within a minute the server names the PRs of a session sent without any, from
-  the branches it reached or its sub-agents' or parent's PRs, by the same rules,
-  so one whose PR opens later needs no resend. `v_sessions` and every view over
-  it read the result, and `sessions` keeps what was sent.
-- `reachedBranches`, which no `quest` sends yet, lists each branch the session
+- `pulls` holds only a PR this host knew: the one a `quest review` round
+  recorded on. It is empty for every other session, and an older `quest` sent
+  those it matched itself. Within a minute the server names the PRs of a session
+  sent without any, from the branches it reached or its sub-agents' or parent's
+  PRs, so one whose PR opens later needs no resend. `v_sessions` and every view
+  over it read the result, and `sessions` keeps what was sent.
+  Such a session's `quest` is null in `v_sessions`, since the one it sent is that of
+  the branch it reached last. Join its PRs in `v_pulls` for theirs.
+- `reachedBranches` lists each branch the session
   reached: its `name`, when it was `first` and `last` on it, the
   `headRepository` its checkout pushed to, and the `pull` it recorded taking on
-  it, or null. A checkout that pushes to two repositories lists the branch once
-  for each, at the same times, and PRs from both name neither. A record without it counts as having spent its whole time on
-  `branch`, in its own repository.
+  it, or null. The branch it started on is listed at the session's start. A
+  checkout that pushes to two repositories lists each branch once
+  for each, at the same times, and PRs from both name neither. A branch taken
+  with another repository's PR is left out, and a session whose repository is
+  unknown lists none. A review that recorded on no PR lists the branch it
+  reviewed as its last, only where its checkout pushes, so a stranger fork's PR of
+  the same name never counts. A record without the field, from an older `quest`,
+  counts as having spent its whole time on `branch`, in its own repository.
 - `models`, `cost`, and `complete` are token-max's price at API list rates;
   `complete` is false when a request went unpriced, as when the catalog lacked a
   model's rates, and each model's `unpricedCodes` names why. `catalogRevision`
   identifies the price catalog and rules that priced it (both absent from
-  token-max before 0.2.0). A flush also remembers a session whose record, or a
+  token-max before 0.2.0). A flush remembers a session whose record, or a
   sub-agent's, was incomplete, and resends it, rebuilt from its stop, once by
   the first pass after a different token-max package version or
   Quest [price catalog](../telemetry.md#prices) is installed. Automatic repricing stops 90
@@ -58,14 +59,15 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   Codex marks it a review, else the one the session recorded for itself with
   [`quest records route --role`](../routing.md#headless-agents): implementing,
   iterating, reviewing, planning, or coordinating, so a writer that also runs
-  `/quest-review` keeps its own. Without one, a sub-agent takes its parent's role
+  `/quest-review` keeps its own. `roleExplicit` is true for these. It is false
+  for any other, whose role the host only guesses, from its parent's or its
+  branch, and the server guesses again as PRs open. A role without it stands.
+  The server gives a sub-agent its parent's role
   unless that is coordinating. A session on a `quest-plan/` or `quest-import/`
   branch is planning. One with a PR is implementing if its first request came
   before the PR opened, otherwise iterating. One without a PR is implementing
   on a `quest/` branch, coordinating when its sub-agents have PRs, and
-  interactive elsewhere. `roleExplicit`, which no `quest` sends yet, is false
-  for a role the host guessed this way, which the server then guesses again as
-  PRs open. A role without it stands.
+  interactive elsewhere.
 - `waits` holds each wait a tool timed: `gate-queue` and `gate-run` for an
   outermost `quest gate`, `pull` for `quest wait pr` with the first activity it
   printed as `until` (null on timeout), `merge-queue` for `quest wait land`
@@ -120,5 +122,6 @@ beside the writer's. A round that reuses its sessions runs no turn and queues no
 fresh CLI session and queues it. A failure to queue is said on stderr and never fails the round.
 Each carries the PR the round recorded on, the branch it reviewed, and its role, reviewing, which a
 flush takes over what it infers, so a session from the runner's review checkout or a detached one is sent on that PR, a
-fork's included, and sent on the fork itself for a fork's own PR, as is a sub-agent it starts anywhere in that checkout. A round that recorded on no PR is sent on a PR its branch heads in the checkout's own repository, never
-on a stranger fork's of the same name.
+fork's included, and sent on the fork itself for a fork's own PR. The server gives a sub-agent it starts the same PR,
+whichever checkout it runs in. A round that recorded on no PR counts toward a PR its branch heads in the repository the
+checkout pushes to, never one on a stranger fork's of the same name.

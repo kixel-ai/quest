@@ -19,7 +19,6 @@ import {
 	home,
 	pending,
 	quarantined,
-	remembered,
 	sender,
 	session,
 	stopped,
@@ -59,7 +58,6 @@ test("a refusal at upload stops the pass's other repositories and keeps what is 
 		401,
 		[session("s1", "quest/m0/a"), session("s2", "main", { repositories: ["acme/other"] })],
 		undefined,
-		[],
 		["acme/proj", "acme/other"],
 	);
 	expect(await sendPass(refusing.deps)).toHaveLength(1);
@@ -250,14 +248,10 @@ test("a failing group backs off, doubling, without widening the others' window",
 	execFileSync("git", ["-C", other, "remote", "set-url", "origin", "https://github.com/acme/other.git"]);
 	writeFileSync(join(other, "later.jsonl"), `{"type":"user","timestamp":"2026-11-06T11:00:00Z"}\n`);
 	queue({ ...stopped(other), session: "s2", transcript: join(other, "later.jsonl") }, env);
-	const others = sender(
-		env,
-		200,
-		[session("s2", "main", { repositories: ["acme/other"] })],
-		undefined,
-		[],
-		["acme/proj", "acme/other"],
-	);
+	const others = sender(env, 200, [session("s2", "main", { repositories: ["acme/other"] })], undefined, [
+		"acme/proj",
+		"acme/other",
+	]);
 	expect(await sendPass(others.deps)).toHaveLength(1);
 	expect(others.windows).toEqual([new Date("2026-11-06T11:00:00Z")]);
 	// Once its wait ends, the first group is tried again and sent.
@@ -379,7 +373,7 @@ test("an ingest 422 for one repository's coverage drops only its group and keeps
 	execFileSync("git", ["-C", other, "remote", "set-url", "origin", "https://github.com/acme/other.git"]);
 	queue({ ...stopped(other), session: "s2" }, env);
 	const sessions = [session("s1", "quest/m0/a"), session("s2", "main", { repositories: ["acme/other"] })];
-	const { deps, asked } = sender(env, 200, sessions, undefined, [], ["acme/proj", "acme/other"]);
+	const { deps, asked } = sender(env, 200, sessions, undefined, ["acme/proj", "acme/other"]);
 	const worker = deps.fetch;
 	const stored: number[] = [];
 	deps.fetch = (async (input, init) => {
@@ -447,7 +441,6 @@ test("a refused ingest post drops only its own sessions", async () => {
 		records.limit = limit;
 	}
 	expect(posted.sort()).toEqual(["s1", "s2"]);
-	expect(remembered(env)).toEqual(["s1"]);
 	expect(sent).toEqual([expect.objectContaining({ records: 1, refused: false })]);
 	expect(pending(env)).toEqual([]);
 	expect(queue({ ...stopped(root), session: "s3" }, env).notices).toEqual([

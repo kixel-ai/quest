@@ -2,13 +2,14 @@
 
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseUpload, type Routing } from "@kixel-ai/quest-core/record";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { agyHook } from "../src/quest/hooks/agy";
-import { readRole, saveRouting, saveStarted } from "../src/review/routing";
-import { type Pending, queue } from "../src/telemetry/queue";
+import { hook } from "../src/quest/hooks/dispatch";
+import { reachBranch, readRole, saveRouting, saveStarted } from "../src/review/routing";
+import { queue } from "../src/telemetry/queue";
 import { HEARTBEAT_INTERVAL, heartbeat, sendPass } from "../src/telemetry/send";
 import { claudeResumeLineage } from "../src/telemetry/session-logs";
 import type { Session } from "../src/telemetry/sessions";
@@ -18,9 +19,8 @@ import {
 	ENDPOINT,
 	forkOfAcme,
 	home,
-	opened,
 	pending,
-	remembered,
+	reached,
 	sender,
 	session,
 	stopped,
@@ -143,9 +143,9 @@ test("the sender posts each queued session with its sub-agents, from its transcr
 	expect(uploads).toHaveLength(1);
 	expect(uploads[0]!.token).toBe("Bearer secret");
 	const { records } = parseUpload(uploads[0]!.body);
-	expect(records.map((r) => [r.session, r.pulls, r.role, r.quest])).toEqual([
-		["s1", [7], "implementing", "quest/m0/a.md"],
-		["sub", [7], "implementing", "quest/m0/a.md"],
+	expect(records.map((r) => [r.session, r.pulls, reached(r), r.role, r.quest])).toEqual([
+		["s1", [], ["acme/proj:quest/m0/a"], "implementing", "quest/m0/a.md"],
+		["sub", [], ["acme/proj:quest/m0/a"], "implementing", "quest/m0/a.md"],
 	]);
 	expect(pending(env)).toEqual([]);
 });
@@ -248,7 +248,6 @@ test.each(["known", "deleted", "private"])("child-only exports match the window 
 	for (const record of expected)
 		expect(record).toMatchObject({
 			repository: "acme/proj",
-			pulls: [7],
 			role: "implementing",
 			rulesVersion: "dev",
 		});
@@ -300,73 +299,145 @@ test("a session `quest review` queued is sent on the PR it recorded on, as the r
 	const start = Date.parse("2026-11-06T10:00:00Z");
 	const reviewed = (session: string, pull: string | null, branch: string, role: "advising" | "reviewing") =>
 		queue({ harness: "claude", session, cwd: root, start, pull, branch, role }, env);
-	// A round that recorded on no PR, as one whose PR had not opened, pins its branch alone.
-	reviewed("rev", null, "quest/m0/a", "reviewing");
-	queue({ ...stopped(root), session: "impl" }, env);
-	// A fork's PR heads a repository other than the checkout's origin.
 	// Resumed after its PR opened, so only its later queue names the PR, whichever pending file is read last.
 	reviewed("cls", null, "fix/y", "advising");
 	reviewed("cls", "https://github.com/acme/proj/pull/8", "fix/y", "advising");
 	reviewed("cls", null, "fix/y", "advising");
-	// Reviewed before its PR opens.
+	// Reviewed before its PR opens, so its round pins its branch alone.
 	reviewed("early", null, "feature/z", "reviewing");
-	// Its round skipped the only PR on its branch, a stranger fork's whose head the checkout lacks.
-	reviewed("skipped", null, "patch-1", "reviewing");
-	// Its round recorded on another repository's PR of the same number as this one's.
+	// Its round recorded on another repository's PR.
 	reviewed("elsewhere", "https://github.com/other/proj/pull/7", "quest/m0/a", "reviewing");
-	// The runner's review checkout names its own branch, and a detached one names none. A sub-agent anywhere in the
-	// same checkout follows its parent onto the fork's PR.
 	const sessions = [
-		session("rev", "kix-review/1"),
+		// The runner's review checkout names its own branch, and a detached one names none.
 		session("cls", "x", { branches: [], cwd: root }),
-		session("sub", "x", { branches: [], parent: "cls", cwd: root }),
-		session("deep", "x", { branches: [], parent: "cls", cwd: `${root}/src` }),
-		session("deeper", "x", { branches: [], parent: "sub", cwd: `${root}/src` }),
-		// One whose checkout's own branch heads another PR, as under `quest review --branch`, still follows the review.
 		session("aside", "quest/m0/a", { parent: "cls", cwd: root }),
-		// One in another checkout on a branch no PR heads yet keeps its parent, and the PR its parent recorded on, waiting.
-		session("later", "wip/q", { parent: "cls", repositories: ["acme/proj"], cwd: "/other" }),
 		session("early", "kix-review/2"),
-		session("skipped", "kix-review/3"),
 		session("elsewhere", "kix-review/4"),
-		// An implementer's sub-agent in another checkout keeps out of the fork's PR.
-		session("impl", "fix/y", { repositories: ["ann/proj"], cwd: "/fork" }),
-		session("away", "x", { branches: [], parent: "impl", cwd: "/up" }),
 	];
-	const fork = {
-		...opened(8, "fix/y", "2026-11-06T11:30:00Z"),
-		head: { ref: "fix/y", repo: { full_name: "ann/proj" } },
-	};
-	const stranger = {
-		...opened(9, "patch-1", "2026-11-06T11:30:00Z"),
-		head: { ref: "patch-1", repo: { full_name: "eve/proj" } },
-	};
-	const { deps, uploads } = sender(env, 200, sessions, () => {}, [fork, stranger]);
+	const { deps, uploads } = sender(env, 200, sessions);
 	await sendPass(deps);
-	expect(parseUpload(uploads[0]!.body).records.map((r) => [r.session, r.pulls, r.role, r.branch])).toEqual([
-		["rev", [7], "reviewing", "quest/m0/a"],
-		["cls", [8], "advising", "fix/y"],
-		["sub", [8], "advising", "fix/y"],
-		["deep", [8], "advising", "fix/y"],
-		["deeper", [8], "advising", "fix/y"],
-		["aside", [8], "advising", "fix/y"],
-		["later", [], "advising", "wip/q"],
-		["early", [], "reviewing", "feature/z"],
-		["skipped", [], "reviewing", "patch-1"],
-		["elsewhere", [], "reviewing", "quest/m0/a"],
-		["impl", [8], "implementing", "fix/y"],
-		["away", [], "implementing", null],
+	expect(
+		parseUpload(uploads[0]!.body).records.map((r) => [
+			r.session,
+			r.pulls,
+			r.role,
+			r.roleExplicit,
+			r.branch,
+			reached(r),
+		]),
+	).toEqual([
+		["cls", [8], "advising", true, "fix/y", []],
+		// Kixel Quest gives it the review's PR, whatever its checkout heads.
+		["aside", [], "advising", false, "quest/m0/a", ["acme/proj:quest/m0/a"]],
+		["early", [], "reviewing", true, "feature/z", ["acme/proj:feature/z", "acme/proj:kix-review/2"]],
+		["elsewhere", [], "reviewing", true, "quest/m0/a", ["acme/proj:kix-review/4"]],
 	]);
-	// Each waits for a PR on the branch it reviewed, not its checkout's.
-	expect(remembered(env)).toEqual(["cls", "early", "skipped"]);
-	// The advisor is remembered with the copy naming its PR, so a resend still credits it.
-	const dir = join(env.XDG_STATE_HOME!, "quest", "records", "remembered");
-	const pins = readdirSync(dir).flatMap((group) =>
-		readdirSync(join(dir, group)).map(
-			(name) => (JSON.parse(readFileSync(join(dir, group, name), "utf8")) as { pending: Pending }).pending,
-		),
-	);
-	expect(pins.find((p) => p.session === "cls")?.reviewed?.pull).toBe("https://github.com/acme/proj/pull/8");
+});
+
+test("a review on no PR is sent on its branch in the fork its checkout pushes to", async () => {
+	const env = home();
+	const root = checkout();
+	execFileSync("git", ["-C", root, "remote", "set-url", "--push", "origin", "https://github.com/me/proj.git"]);
+	const start = Date.parse("2026-11-06T10:00:00Z");
+	queue({ harness: "claude", session: "rev", cwd: root, start, pull: null, branch: "fix/y", role: "reviewing" }, env);
+	const { deps, uploads } = sender(env, 200, [session("rev", "fix/y")]);
+	forkOfAcme(deps);
+	await sendPass(deps);
+	expect(parseUpload(uploads[0]!.body).records.map(reached)).toEqual([["me/proj:fix/y"]]);
+});
+
+test("a session whose checkout is deleted names the repository and branch it started on", async () => {
+	// Whether the fork a sub-agent's origin pushed to is private, of this public repository.
+	for (const fork of [false, true]) {
+		const env = home();
+		const root = checkout();
+		execFileSync("git", ["-C", root, "symbolic-ref", "HEAD", "refs/heads/fix/y"]);
+		// s2's start names the repository's former name, which GitHub now serves as acme/proj.
+		saveStarted(env, "claude", "s2", {
+			origin: "old/proj",
+			repositories: ["old/proj"],
+			branch: "fix/y",
+			transcript: transcript(),
+		});
+		for (const id of ["s1"])
+			hook(
+				{
+					hook_event_name: "SessionStart",
+					cwd: root,
+					session_id: id,
+					source: "startup",
+					transcript_path: transcript(),
+				},
+				{ env },
+			);
+		for (const id of ["s1", "s2", "s3"]) queue({ ...stopped(root), session: id }, env);
+		rmSync(root, { recursive: true });
+		// token-max resolves no repository for a deleted checkout.
+		const gone = { cwd: root, repositories: null, files: [transcript()] };
+		const sessions = [
+			// Its transcript names the branch it moved to; its start names the repository.
+			session("s1", "fix/x", gone),
+			// Its transcript names no branch, so it is sent on the one it started on.
+			session("s2", "fix/y", { ...gone, branches: [] }),
+			// It started before Quest's hooks kept starts, in a folder no other session's start names.
+			session("s3", "fix/x", { ...gone, cwd: join(root, "elsewhere") }),
+			// Its parent's sub-agent in the same deleted folder, which no stop names, goes with it.
+			session("sub", "HEAD", { ...gone, parent: "s1" }),
+			// A sub-agent in a deleted checkout of its own, whose origin pushes to a fork, goes by the origin it fetched from.
+			session("pushedToFork", "fix/x", { ...gone, parent: "s1", cwd: join(root, "isolated") }),
+			// One there with no start of its own borrows only the origin that one fetched from, not the fork it pushed to.
+			session("borrower", "fix/x", { ...gone, parent: "s1", cwd: join(root, "isolated") }),
+			// One whose origin fetched from a mirror off GitHub has no origin to route by, as its live checkout had none.
+			session("mirrored", "fix/x", { ...gone, parent: "s1", cwd: join(root, "mirrored") }),
+		];
+		saveStarted(env, "claude", "pushedToFork", {
+			origin: "acme/proj",
+			repositories: ["acme/proj", "me/proj"],
+			branch: "fix/x",
+			transcript: transcript(),
+		});
+		saveStarted(env, "claude", "mirrored", {
+			origin: null,
+			repositories: ["acme/proj"],
+			branch: "fix/x",
+			transcript: transcript(),
+		});
+		const { deps, uploads } = sender(env, 200, sessions);
+		forkOfAcme(deps, { fork, parent: false });
+		await sendPass(deps);
+		expect(parseUpload(uploads[0]!.body).records.map((r) => [r.session, r.branch, reached(r)])).toEqual([
+			["s1", "fix/x", ["acme/proj:fix/x", "acme/proj:fix/y"]],
+			["s2", "fix/y", ["acme/proj:fix/y"]],
+			["s3", "fix/x", []],
+			["sub", "HEAD", ["acme/proj:HEAD"]],
+			// A private fork of this public repository keeps its sub-agent's session to itself.
+			...(fork
+				? []
+				: [
+						["pushedToFork", "fix/x", ["acme/proj:fix/x", "me/proj:fix/x", "acme/proj:fix/x", "me/proj:fix/x"]],
+						["borrower", "fix/x", ["acme/proj:fix/x"]],
+					]),
+		]);
+	}
+});
+
+test("a session that took a PR names it on its branch", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	saveStarted(env, "claude", "s1", {
+		origin: "acme/proj",
+		repositories: ["acme/proj"],
+		branch: "main",
+		transcript: transcript(),
+	});
+	const at = Date.parse("2026-11-06T10:10:00Z");
+	reachBranch(env, "claude", "s1", "patch-1", at, "https://github.com/Acme/proj/pull/40");
+	const { deps, uploads } = sender(env, 200, [session("s1", "main", { files: [transcript()] })]);
+	await sendPass(deps);
+	expect(parseUpload(uploads[0]!.body).records.map((r) => [r.session, reached(r)])).toEqual([
+		["s1", ["acme/proj:main", "acme/proj:patch-1#40", "acme/proj:main"]],
+	]);
 });
 
 test("a sub-agent is sent only where its own checkout routes it", async () => {
@@ -436,7 +507,7 @@ test("a sub-agent is sent only where its own checkout routes it", async () => {
 	]);
 });
 
-test("an Antigravity conversation its hooks kept is sent on its PR from token-max's record", async () => {
+test("an Antigravity conversation its hooks kept is sent on its branch from token-max's record", async () => {
 	const env = home();
 	const root = checkout();
 	execFileSync("git", [
@@ -493,19 +564,16 @@ test("an Antigravity conversation its hooks kept is sent on its PR from token-ma
 		cost: 0,
 		complete: false,
 	};
-	const { deps, uploads } = sender(
-		env,
-		200,
-		[agy("c1", { cost: 7 }), agy("child", { parent: "c1", models: [unpriced], cost: 0, complete: false })],
-		() => {},
-		[opened(7, "quest/m0/a", "2026-11-06T10:30:00Z")],
-	);
+	const { deps, uploads } = sender(env, 200, [
+		agy("c1", { cost: 7 }),
+		agy("child", { parent: "c1", models: [unpriced], cost: 0, complete: false }),
+	]);
 	await sendPass(deps);
 	const records = parseUpload(uploads[0]!.body).records;
-	expect(records.map((r) => [r.harness, r.session, r.pulls, r.branch, r.cost, r.complete, r.routing])).toEqual([
-		["agy", "c1", [7], "quest/m0/a", 7, true, routing],
+	expect(records.map((r) => [r.harness, r.session, reached(r), r.branch, r.cost, r.complete, r.routing])).toEqual([
+		["agy", "c1", ["acme/proj:quest/m0/a", "acme/proj:t3code/start"], "quest/m0/a", 7, true, routing],
 		// A model token-max cannot price leaves the child's cost a lower bound.
-		["agy", "child", [7], "quest/m0/a", 0, false, null],
+		["agy", "child", ["acme/proj:quest/m0/a", "acme/proj:quest/m0/a"], "quest/m0/a", 0, false, null],
 	]);
 });
 

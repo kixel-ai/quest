@@ -13,7 +13,7 @@ import { writeObject } from "../sys/user-config";
 import type { routeOptions } from "../telemetry/route-command";
 import { SESSION_ROLES, type SessionRole } from "./roles";
 
-/** How long a session's routing and role are kept: longer than any record waits for its PR to open and be resent. */
+/** How long a session's routing and role are kept, past which its record can no longer be rebuilt to reprice it. */
 export const ROUTING_AGE = 90 * 24 * 3_600_000;
 
 /** A branch a session had checked out as `HEAD`, with when it first and last saw it, epoch ms. */

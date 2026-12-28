@@ -98,8 +98,10 @@ COMMENT 'The PRs and role of each session whose host could not name them, from i
 -- the session had, for joins on an earlier ID and for work done before its role changed.
 CREATE OR REPLACE VIEW v_sessions AS
 WITH source AS (
-	-- What the host sent stands, and until the next refresh so does the role it guessed.
-	SELECT s.* REPLACE (if(empty(s.pulls), a.pulls, s.pulls) AS pulls, if(s.role_explicit OR a.role = '', s.role, a.role) AS role),
+	-- What the host sent stands, and until the next refresh so does the role it guessed. Its quest is that of the branch it
+	-- reached last, which may not head the PRs named here, so those PRs name it instead.
+	SELECT s.* REPLACE (if(empty(s.pulls), a.pulls, s.pulls) AS pulls,
+			if(empty(s.pulls) AND notEmpty(a.pulls), NULL, s.quest) AS quest, if(s.role_explicit OR a.role = '', s.role, a.role) AS role),
 		[if(s.role_explicit OR a.role = '', s.role, a.role)] AS roles
 	FROM (
 		-- Nothing reads the record itself, whose size would dwarf every other column.

@@ -1,5 +1,5 @@
 // Matching sessions to PRs on the server: which PRs and role v_sessions, and what reads it, gives a session its host sent
-// without any. tests/e2e/attribution.test.ts holds the same view to the CLI's own matcher over random session trees.
+// without any. tests/e2e/attribution.test.ts holds the same view to a second matcher over random session trees.
 
 import { beforeAll, expect, test } from "bun:test";
 
@@ -320,5 +320,41 @@ test("a gate run under an ID a resume replaced still names its session's PRs", a
 	]);
 	expect(await rows(reader, `SELECT repository, pulls FROM v_host_gate_runs WHERE event_id = 'g1'`)).toEqual([
 		{ repository: repo, pulls: [1] },
+	]);
+});
+
+test("a session's spend follows the quest of the PR it is given, not of the branch it ended on", async () => {
+	const repo = "attribution/quests";
+	await admit(db, repo);
+	const [a, b] = ["quest/m0/a.md", "quest/m0/b.md"];
+	const ended = { quest: b, size: null, model: null, effort: null, cost: 2 };
+	const branches = [reached(repo, "quest/m0/a", 1, 2), reached(repo, "quest/m0/b", 3, 4)];
+	await resolve(
+		repo,
+		[pr(repo, 1, "quest/m0/a", 2, { quest: a, size: "S" }), pr(repo, 2, "fix", 0, { quest: null, size: "XS" })],
+		[
+			guessed(repo, "moved-on", 1, 4, { ...ended, reached_branches: branches }),
+			guessed(repo, "unopened", 1, 4, { ...ended, reached_branches: branches.slice(1) }),
+			guessed(repo, "reviewer", 1, 4, { pulls: [2], role: "reviewing", role_explicit: true, size: "M", cost: 1 }),
+			guessed(repo, "probe", 1, 2, { ...ended, parent: "reviewer", reached_branches: branches.slice(1) }),
+		],
+	);
+	expect(
+		await rows(
+			reader,
+			`SELECT session, quest, size FROM v_sized_sessions WHERE repository = '${repo}' ORDER BY session`,
+		),
+	).toEqual([
+		{ session: "moved-on", quest: null, size: "S" },
+		{ session: "probe", quest: null, size: "XS" },
+		{ session: "reviewer", quest: null, size: "M" },
+		{ session: "unopened", quest: b, size: null },
+	]);
+	// Only the session on no PR is charged to the quest it ended on.
+	expect(
+		await rows(reader, `SELECT quest, spend_usd FROM ui_quest_cost WHERE repository = '${repo}' ORDER BY quest`),
+	).toEqual([
+		{ quest: a, spend_usd: 2 },
+		{ quest: b, spend_usd: 2 },
 	]);
 });

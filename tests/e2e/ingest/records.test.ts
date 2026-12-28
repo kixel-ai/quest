@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
+import { buildRecords } from "@kixel-ai/quest-cli/telemetry/records";
+import type { Session } from "@kixel-ai/quest-cli/telemetry/sessions";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
-import { admit, repositoryId } from "@kixel-ai/quest-server/test/seed";
+import { insert } from "@kixel-ai/quest-server/shared/clickhouse";
+import { attributeSessions } from "@kixel-ai/quest-server/test/clickhouse";
+import { admit, pull, repositoryId } from "@kixel-ai/quest-server/test/seed";
 import { ingestServer, iso, NOW, QUEST_ID, record } from "./server";
 
 const server = ingestServer();
@@ -343,4 +347,62 @@ test("a session's reached branches and whether its role was set are stored, or r
 	]);
 	const backwards = { ...sent[0]!, last: iso(NOW - 180_000) };
 	expect((await post(INGEST.records.path, upload({ reachedBranches: [backwards] }))).status).toBe(400);
+});
+
+test("a session quest sent before its PR opened reads that PR from v_sessions, with no resend", async () => {
+	const hour = 3_600_000;
+	const sent = (id: string, extra: Partial<Session> = {}): Session => ({
+		host: null,
+		harness: "claude",
+		id,
+		parent: null,
+		review: false,
+		cwd: null,
+		repositories: ["kixel-ai/quest"],
+		branches: [],
+		start: NOW - 2 * hour,
+		end: NOW - hour,
+		models: [],
+		cost: 0,
+		complete: true,
+		skippedLines: 0,
+		deferredBytes: 0,
+		files: [],
+		...extra,
+	});
+	const sessions = [
+		sent("late-writer", { branches: [{ name: "quest/m0/late", first: NOW - 2 * hour, last: NOW - hour }] }),
+		sent("late-helper", { parent: "late-writer" }),
+	];
+	const records = buildRecords({
+		repository: "kixel-ai/quest",
+		sessions,
+		emit: new Set(sessions),
+		known: (s) => s.repositories,
+		waits: [],
+		since: 0,
+	});
+	await postTwice(INGEST.records.path, { repositoryId: QUEST_ID, records: [...records.values()], breakages: [] });
+	const read = async () => {
+		await attributeSessions(server.db);
+		return select("SELECT session, pulls, role FROM v_sessions WHERE startsWith(session, 'late-') ORDER BY session");
+	};
+	expect(await read()).toEqual([
+		{ session: "late-helper", pulls: [], role: "implementing" },
+		{ session: "late-writer", pulls: [], role: "implementing" },
+	]);
+	await insert(server.db, "pulls", [
+		pull({
+			repository: "kixel-ai/quest",
+			number: 96,
+			head_ref: "quest/m0/late",
+			head_repository: "kixel-ai/quest",
+			head_repository_id: QUEST_ID,
+			opened_at: iso(NOW),
+		}),
+	]);
+	expect(await read()).toEqual([
+		{ session: "late-helper", pulls: [96], role: "implementing" },
+		{ session: "late-writer", pulls: [96], role: "implementing" },
+	]);
 });

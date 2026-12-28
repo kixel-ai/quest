@@ -40,11 +40,8 @@ export interface Pending {
 	reviewed?: Reviewed;
 	/** The version of the `quest` that queued it, whose rules its session ran under; absent from an older stop. */
 	rules?: string;
-	/**
-	 * On a resend, the instant, epoch ms, its earlier upload read PRs from, so the resend reads at least as far back and
-	 * names every PR that upload did.
-	 */
-	read?: number;
+	/** Set on a stop whose session was already sent, which a heartbeat named then. */
+	resent?: true;
 }
 
 /** Where the records queue and what was said about it are kept. */

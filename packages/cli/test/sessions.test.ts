@@ -4,7 +4,7 @@ import { delimiter, join } from "node:path";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { implementer } from "../src/telemetry/models-record";
 import { catalogDigest, catalogFile } from "../src/telemetry/prices";
-import { fold, type Pull, parseSessions, pricingKey, runTokenMax, unheaded } from "../src/telemetry/sessions";
+import { fold, parseSessions, pricingKey, runTokenMax } from "../src/telemetry/sessions";
 import { tempDir } from "./fixture";
 
 const THREAD = "01a1b8e8-8fca-7793-99d1-062f41f8a7b0";
@@ -240,31 +240,5 @@ describe("PR records", () => {
 			advisor: null,
 		});
 		expect(implementer("Implementer: someone")).toBeNull();
-	});
-});
-
-describe("unheaded", () => {
-	test("keeps waiting on the recorded upstream for a branch only the fork's PR heads", () => {
-		const branches = [{ name: "quest/m0/fork", first: "2026-11-06T10:05:00Z", last: "2026-11-06T10:06:00Z" }];
-		// A Codex log records the upstream origin fetches from; its start names the fork origin pushes to.
-		const [session] = parse(exported(THREAD, "gpt-6.2-sol", "high", 1, { repositoriesSource: "recorded", branches }));
-		const started = () => ({ origin: "acme/proj", repositories: ["acme/proj", "fork/proj"], branch: null });
-		const fork: Pull = {
-			number: 20,
-			url: "https://github.com/acme/proj/pull/20",
-			branch: "quest/m0/fork",
-			repository: "fork/proj",
-			state: "open",
-			created: Date.parse("2026-11-06T09:00:00Z"),
-			closed: null,
-			body: "",
-		};
-		const waiting = (pulls: Pull[]) => unheaded([session!], [session!], pulls, undefined, started).get(session!);
-		// Credited to the fork's PR, it still waits on the upstream, whose PR on the same branch would win.
-		expect(waiting([fork])).toEqual([
-			{ name: "quest/m0/fork", first: Date.parse("2026-11-06T10:05:00Z"), repositories: ["acme/proj"] },
-		]);
-		// Once the upstream's PR opens there, nothing ranks above it.
-		expect(waiting([fork, { ...fork, number: 21, repository: "acme/proj" }])).toBeUndefined();
 	});
 });

@@ -5,9 +5,14 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
-import { type Heartbeat, parseHeartbeat, parseUpload, type RecordUpload } from "@kixel-ai/quest-core/record";
+import {
+	type Heartbeat,
+	parseHeartbeat,
+	parseUpload,
+	type RecordUpload,
+	type SessionRecord,
+} from "@kixel-ai/quest-core/record";
 import { type FlushDependencies, flush, schedule } from "../src/telemetry/flush";
-import { queue } from "../src/telemetry/queue";
 import type { SendDependencies } from "../src/telemetry/send";
 import type { Session } from "../src/telemetry/sessions";
 import { tempDir } from "./fixture";
@@ -77,7 +82,6 @@ export function sender(
 	status: number | (() => number),
 	sessions: Session[] | null,
 	during: () => void = () => {},
-	pulls: object[] = [],
 	served: string[] = ["acme/proj"],
 ) {
 	const uploads: { token: string; body: unknown }[] = [];
@@ -89,7 +93,7 @@ export function sender(
 	const clock = clockOf(env);
 	const json = (value: unknown) =>
 		new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
-	const github = async (input: string | URL | Request, init?: RequestInit) => {
+	const github = async (input: string | URL | Request) => {
 		const url = new URL(String(input));
 		// A transferred repository: GitHub redirects its former name to the current one.
 		const named = /^\/repos\/(?:acme|old)\/(proj|other)$/.exec(url.pathname)?.[1];
@@ -104,36 +108,9 @@ export function sender(
 				fork: false,
 				private: false,
 			});
-		// No PR body was ever edited, so each reads as it stands.
-		if (url.pathname === "/graphql") {
-			const { query } = JSON.parse(String(init?.body)) as { query: string };
-			const unedited = (number: number) => ({
-				body: (pulls as { number: number; body?: string }[]).find((pull) => pull.number === number)?.body ?? "",
-				lastEditedAt: null,
-				userContentEdits: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
-			});
-			const nodes = [...query.matchAll(/p(\d+): pullRequest/g)].map((m) => [`p${m[1]}`, unedited(Number(m[1]))]);
-			return json({ data: { repository: Object.fromEntries(nodes) } });
-		}
-		if (url.pathname === "/repos/acme/other/pulls") return json([]);
 		if (url.pathname === "/repos/acme/proj/pulls/3") return json(CULPRIT);
-		if (url.pathname === "/repos/acme/proj/pulls")
-			return json([
-				...pulls,
-				{
-					number: 7,
-					html_url: "https://github.com/acme/proj/pull/7",
-					title: "A",
-					head: { ref: "quest/m0/a", repo: { full_name: "acme/proj" } },
-					state: "open",
-					draft: true,
-					merged_at: null,
-					created_at: "2026-11-06T10:10:00Z",
-					updated_at: "2026-11-06T11:00:00Z",
-					closed_at: null,
-					body: "",
-				},
-			]);
+		// Kixel Quest matches sessions to PRs, so a flush lists none.
+		if (url.pathname.endsWith("/pulls")) throw new Error(`the sender listed PRs: ${url}`);
 		return new Response("not found", { status: 404 });
 	};
 	const deps: SendDependencies = {
@@ -284,20 +261,9 @@ export function flushing(
 	return { deps, locks, log, passes, waits, run: noting(schedule), once: noting(flush) };
 }
 
-/** A PR of acme/proj from `branch`, opened and last updated at `at`. */
-export const opened = (number: number, branch: string, at: string) => ({
-	number,
-	html_url: `https://github.com/acme/proj/pull/${number}`,
-	title: "B",
-	head: { ref: branch, repo: { full_name: "acme/proj" } },
-	state: "open",
-	draft: true,
-	merged_at: null,
-	created_at: at,
-	updated_at: at,
-	closed_at: null,
-	body: "",
-});
+/** Each branch a record sent, by repository and any PR taken on it. */
+export const reached = (record: SessionRecord) =>
+	record.reachedBranches!.map((b) => `${b.headRepository}:${b.name}${b.pull === null ? "" : `#${b.pull}`}`);
 
 export const remembered = (env: NodeJS.ProcessEnv) => {
 	const dir = join(env.XDG_STATE_HOME!, "quest", "records", "remembered");
@@ -316,19 +282,6 @@ export const unpriced = (s: Session): Session => ({
 	cost: 0,
 	complete: false,
 });
-
-/** A later session on main in `root`, queued, which only brings its group's next pass. */
-export function later(env: NodeJS.ProcessEnv, root: string, id: string): Session {
-	writeFileSync(join(root, `${id}.jsonl`), `{"type":"user","timestamp":"2026-11-06T13:00:00Z"}\n`);
-	queue({ ...stopped(root), session: id, transcript: join(root, `${id}.jsonl`) }, env);
-	const at = Date.parse("2026-11-06T13:00:00Z");
-	return session(id, "main", {
-		start: at,
-		end: at + 60_000,
-		branches: [{ name: "main", first: at, last: at + 60_000 }],
-		files: [join(root, `${id}.jsonl`)],
-	});
-}
 
 /** Each quarantined session's refusal, by session. */
 export const quarantined = (env: NodeJS.ProcessEnv) => {

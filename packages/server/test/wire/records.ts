@@ -17,9 +17,6 @@ import {
 
 type Body = ReturnType<typeof parse>;
 
-// quest matches its sessions to PRs itself until the server that does so is deployed.
-type Unsent = "reachedBranches" | "roleExplicit";
-
 // quest reads no culprit's tier.
 type Unemitted = `breakages.culprit.tier=${string}`;
 
@@ -36,7 +33,17 @@ export const canonical = [
 				branch: "quest/m0/a",
 				quest: "quest/m0/a.md",
 				pulls: [7],
+				reachedBranches: [
+					{
+						name: "quest/m0/a",
+						first: iso(NOW - HOUR),
+						last: iso(NOW - MINUTE),
+						headRepository: REPOSITORY,
+						pull: 7,
+					},
+				],
 				role: "implementing",
+				roleExplicit: false,
 				breakerVerdict: null,
 				models: [
 					{
@@ -158,7 +165,7 @@ export const canonical = [
 			},
 		],
 	},
-] satisfies Canonical<Body, Unsent>;
+] satisfies Canonical<Body>;
 
 const [records, unfound] = canonical;
 const [record] = records.records;
@@ -166,7 +173,7 @@ const breaking: Body = { ...records, records: [{ ...record, role: "breaking", ro
 /** The first records body with its wait naming nothing that ended it, as only a pull or merge-queue wait does. */
 const unended = { ...records, records: [{ ...record, waits: record.waits.map((w) => ({ ...w, until: null })) }] };
 
-export const payloads = bodies<Body, Unsent, Unemitted>(canonical, {
+export const payloads = bodies<Body, never, Unemitted>(canonical, {
 	"records.role": { ...ROLES, breaking: null },
 	"records.breakerVerdict": { clean: breaking, reproduced: breaking, outage: breaking },
 	"records.routing.arm": { A: null, B: null },

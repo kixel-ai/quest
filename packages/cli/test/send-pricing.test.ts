@@ -7,7 +7,7 @@ import { parseUpload } from "@kixel-ai/quest-core/record";
 import { ROUTING_AGE } from "../src/review/routing";
 import { catalogDigest } from "../src/telemetry/prices";
 import { type Pending, queue } from "../src/telemetry/queue";
-import { sendPass } from "../src/telemetry/send";
+import { HEARTBEAT_INTERVAL, heartbeat, sendPass } from "../src/telemetry/send";
 import type { Session } from "../src/telemetry/sessions";
 import { tempDir } from "./fixture";
 import { checkout, home, pending, remembered, sender, session, stopped, transcript, unpriced } from "./send-fixture";
@@ -82,10 +82,7 @@ test("a session priced incompletely is sent again once per new token-max, keepin
 		incomplete: "0.1.0",
 		pending: { reviewed: { pull: "https://github.com/acme/proj/pull/7", branch: "quest/m0/a", role: "reviewing" } },
 	});
-	for (const each of kept.values()) {
-		expect(each.pending.rules).toBeString();
-		expect(each.pending.read).toBeNumber();
-	}
+	for (const each of kept.values()) expect(each.pending.rules).toBeString();
 
 	// The same token-max sends nothing again.
 	const same = sender(env, 200, old);
@@ -99,7 +96,7 @@ test("a session priced incompletely is sent again once per new token-max, keepin
 	await sendPass(upgraded.deps);
 	expect(sent(upgraded).sort()).toEqual([
 		["rev", "reviewing", [7], 3, true],
-		["stuck", "implementing", [7], 0, false],
+		["stuck", "implementing", [], 0, false],
 	]);
 	expect(upgraded.windows).toEqual([new Date(start)]);
 	expect(pending(env)).toEqual([]);
@@ -122,7 +119,7 @@ test("a session priced incompletely is sent again once per new token-max, keepin
 	}
 });
 
-test("automatic repricing keeps archived rollouts until attribution expires and preserves independent PR waits", async () => {
+test("automatic repricing keeps archived rollouts until attribution expires", async () => {
 	const env = home();
 	const root = checkout();
 	const dir = tempDir();
@@ -131,12 +128,8 @@ test("automatic repricing keeps archived rollouts until attribution expires and 
 	const path = join(dir, "sessions", "rollout-old.jsonl");
 	const archive = join(dir, "archived_sessions", "rollout-old.jsonl");
 	writeFileSync(path, readFileSync(transcript()));
-	const sessions = (file: string) => [
-		unpriced(session("s1", "quest/m0/a", { files: [file] })),
-		unpriced(session("waiting", "fix/x", { files: [file] })),
-	];
+	const sessions = (file: string) => [unpriced(session("s1", "quest/m0/a", { files: [file] }))];
 	queue(stopped(root), env);
-	queue({ ...stopped(root), session: "waiting" }, env);
 	await sendPass(sender(env, 200, sessions(path)).deps);
 	renameSync(path, archive);
 	const next = sender(env, 200, sessions(archive));
@@ -147,8 +140,43 @@ test("automatic repricing keeps archived rollouts until attribution expires and 
 	next.deps.pricingKey = () => "newer";
 	await sendPass(next.deps);
 	expect(next.uploads).toHaveLength(1);
-	expect(remembered(env)).toEqual(["waiting"]);
-	expect(rememberedFiles(env).get("waiting")!.incomplete).toBeUndefined();
+	expect(remembered(env)).toEqual([]);
+});
+
+test("a heartbeat names a session once, not again for its repricing", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	const s = session("s1", "quest/m0/a", { files: [transcript()] });
+	const first = sender(env, 200, [unpriced(s)]);
+	await sendPass(first.deps);
+	await heartbeat(first.deps);
+	expect(first.beats[0]!.body.ended.map((e) => e.session)).toEqual(["s1"]);
+	const upgraded = sender(env, 200, [repriced(s)]);
+	upgraded.deps.pricingKey = () => "0.2.0";
+	await sendPass(upgraded.deps);
+	expect(upgraded.uploads).toHaveLength(1);
+	upgraded.clock.now += HEARTBEAT_INTERVAL;
+	await heartbeat(upgraded.deps);
+	expect(upgraded.beats[0]!.body.ended).toEqual([]);
+});
+
+test("a session an older quest kept only until its PR opened is forgotten, not resent or reported", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	const s = unpriced(session("s1", "quest/m0/a", { files: [transcript()] }));
+	await sendPass(sender(env, 200, [s]).deps);
+	const dir = join(env.XDG_STATE_HOME!, "quest", "records", "remembered");
+	const [path] = readdirSync(dir).flatMap((group) =>
+		readdirSync(join(dir, group)).map((name) => join(dir, group, name)),
+	);
+	const { incomplete: _, ...older } = JSON.parse(readFileSync(path!, "utf8"));
+	writeFileSync(path!, JSON.stringify({ ...older, waiting: [] }));
+	const next = sender(env, 200, [s]);
+	next.deps.pricingKey = () => "0.2.0";
+	expect(await sendPass(next.deps)).toEqual([]);
+	expect([next.uploads, pending(env), remembered(env)]).toEqual([[], [], []]);
 });
 
 test("a broken pricing index or version probe reports failure without blocking queued uploads", async () => {

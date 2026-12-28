@@ -5,7 +5,7 @@ import { type BreakageRecord, parseBreakage } from "@kixel-ai/quest-core/breakag
 import { parseRecord, parseUpload, type Role, type SessionRecord, type SessionWait } from "@kixel-ai/quest-core/record";
 import { type LoggedWait, logWait, pullWaitKind, readWaits, waitsDirectory } from "../src/pr/waits";
 import { buildRecords } from "../src/telemetry/records";
-import { type Pull, type Session, sessionRecords } from "../src/telemetry/sessions";
+import type { Session } from "../src/telemetry/sessions";
 import { tempDir } from "./fixture";
 
 const record = (extra: Partial<SessionRecord> = {}): SessionRecord => ({
@@ -384,15 +384,30 @@ describe("buildRecords", () => {
 		files: [],
 		...extra,
 	});
-	const pull = (number: number, branch: string, created: string): Pull => ({
-		number,
-		url: `https://github.com/acme/proj/pull/${number}`,
-		branch,
-		repository: "acme/proj",
-		state: "open",
-		created: at(created),
-		closed: null,
-		body: "",
+	/** The records of `sessions`, each in the repositories token-max resolved for it. */
+	const build = (sessions: Session[], extra: Partial<Parameters<typeof buildRecords>[0]> = {}) =>
+		buildRecords({
+			repository: "acme/proj",
+			sessions,
+			emit: new Set(sessions),
+			known: (s) => s.repositories,
+			waits: [],
+			since: 0,
+			...extra,
+		});
+	const branch = (name: string, first = "10:00:00", last = "10:10:00") => ({ name, first: at(first), last: at(last) });
+	const sent = (
+		name: string,
+		first: string,
+		last: string,
+		headRepository = "acme/proj",
+		pull: number | null = null,
+	) => ({
+		name,
+		first: `2026-11-06T${first}.000Z`,
+		last: `2026-11-06T${last}.000Z`,
+		headRepository,
+		pull,
 	});
 	const logged = (kind: SessionWait["kind"], start: string, sessions: string[], directory = "/w"): LoggedWait => ({
 		kind,
@@ -405,41 +420,23 @@ describe("buildRecords", () => {
 
 	test("ad-hoc investigations are interactive while quest writers implement before opening a PR", () => {
 		const ops = session("ops");
-		const writer = session("writer", {
-			branches: [{ name: "quest/m0/a", first: at("10:00:00"), last: at("10:01:00") }],
-		});
+		const writer = session("writer", { branches: [branch("quest/m0/a")] });
 		const helper = session("helper", { parent: "writer" });
-		const sessions = [ops, writer, helper];
-		const records = buildRecords({
-			repository: "acme/proj",
-			sessions,
-			own: new Map(),
-			waits: [],
-			emit: new Set(sessions),
-			since: 0,
-		});
-		expect(parseRecord(records.get(ops))).toMatchObject({ role: "interactive", pulls: [] });
-		expect(parseRecord(records.get(writer))).toMatchObject({ role: "implementing", pulls: [] });
-		expect(records.get(helper)?.role).toBe("implementing");
+		const planner = session("planner", { branches: [branch("quest-plan/x")] });
+		const records = build([ops, writer, helper, planner]);
+		// The server guesses each again as PRs open, so none is explicit.
+		const guess = { pulls: [], roleExplicit: false };
+		expect(parseRecord(records.get(ops))).toMatchObject({ role: "interactive", reachedBranches: [], ...guess });
+		expect(parseRecord(records.get(writer))).toMatchObject({ role: "implementing", quest: "quest/m0/a.md", ...guess });
+		expect(records.get(helper)).toMatchObject({ role: "implementing", branch: null, ...guess });
+		expect(records.get(planner)).toMatchObject({ role: "planning", branch: "quest-plan/x", quest: null, ...guess });
 	});
 
-	test("a coordinator shares its sub-agents' PRs, and a helper sub-agent its parent's", () => {
+	test("a wait goes to the one sub-agent running where it ran, else stays with its parent", () => {
 		const coordinator = session("run");
 		const a = session("a", { parent: "run", cwd: "/w/.worktrees/a", start: at("10:10:00"), end: at("10:50:00") });
 		const b = session("b", { parent: "run", cwd: "/w/.worktrees/b", start: at("10:20:00"), end: at("11:00:00") });
-		const helper = session("h", { parent: "a", start: at("10:15:00"), end: at("10:16:00") });
-		const loose = session("loose", {
-			branches: [{ name: "quest-plan/x", first: at("10:00:00"), last: at("10:01:00") }],
-		});
-		const p1 = pull(1, "quest/m0/a", "10:30:00");
-		const p2 = pull(2, "quest/m0/b", "10:05:00");
-		const records = buildRecords({
-			repository: "acme/proj",
-			sessions: [coordinator, a, b, helper, loose],
-			own: new Map([
-				[a, p1],
-				[b, p2],
-			]),
+		const records = build([coordinator, a, b], {
 			waits: [
 				logged("gate-run", "10:40:00", ["run"], "/w/.worktrees/a/src"),
 				logged("gate-queue", "10:25:00", ["run"], "/w"),
@@ -447,15 +444,8 @@ describe("buildRecords", () => {
 				// Outside any session's window that is running there, it stays with the coordinator.
 				logged("gate-run", "11:30:00", ["run"], "/w/.worktrees/b"),
 			],
-			emit: new Set([coordinator, a, b, helper, loose]),
-			since: 0,
 		});
 		const of = (s: Session) => records.get(s)!;
-		expect(of(coordinator)).toMatchObject({ pulls: [1, 2], role: "coordinating", branch: null, quest: null });
-		expect(of(a)).toMatchObject({ pulls: [1], role: "implementing", branch: "quest/m0/a", quest: "quest/m0/a.md" });
-		expect(of(b)).toMatchObject({ pulls: [2], role: "iterating" });
-		expect(of(helper)).toMatchObject({ pulls: [1], role: "implementing", parent: "a" });
-		expect(of(loose)).toMatchObject({ pulls: [], role: "planning", branch: "quest-plan/x", quest: null });
 		expect(of(a).waits!.map((w) => w.kind)).toEqual(["gate-run"]);
 		expect(of(b).waits).toEqual([]);
 		// Two sub-agents are running where the wait ran, so the coordinator keeps it.
@@ -476,14 +466,7 @@ describe("buildRecords", () => {
 		const idle = session("a2", { harness: "agy" });
 		const remote = session("a3", { harness: "agy", host: "elsewhere" });
 		const sessions = [agy, idle, remote];
-		const records = buildRecords({
-			repository: "acme/proj",
-			sessions,
-			own: new Map(),
-			waits: readWaits(0, env),
-			emit: new Set(sessions),
-			since: 0,
-		});
+		const records = build(sessions, { waits: readWaits(0, env) });
 		const { waits, gated } = parseRecord(records.get(agy));
 		expect(waits!.map(({ kind, until }) => [kind, until])).toEqual([
 			["pull", "checks:passed"],
@@ -495,54 +478,87 @@ describe("buildRecords", () => {
 		expect(records.get(remote)!.waits).toBeNull();
 	});
 
-	test("a Codex session counts toward the PR of a branch its kept start noted after it started", () => {
+	test("a Codex session sends the branches its kept start noted after it started, and the one it started on last", () => {
 		// Its rollout names only the branch it started on; Quest's stop hook and `quest start` noted the rest.
-		const began = [{ name: "t3code/x", first: at("10:00:00"), last: at("10:00:00") }];
-		const writer = session("w", { harness: "codex", branches: began });
-		const planner = session("p", { harness: "codex", branches: began });
-		const p1 = pull(1, "quest/m0/a", "10:30:00");
-		const kept = (s: Session) => ({
+		const writer = session("w", { harness: "codex", branches: [branch("t3code/x", "10:00:00", "10:00:00")] });
+		const started = () => ({
 			origin: "acme/proj",
 			repositories: ["acme/proj"],
 			branch: "t3code/x",
-			branches: [
-				...began,
-				{ name: s === writer ? "quest/m0/a" : "quest-plan/x", first: at("10:10:00"), last: at("10:50:00") },
+			branches: [branch("t3code/x", "10:00:00", "10:05:00"), branch("quest/m0/a", "10:10:00", "10:50:00")],
+		});
+		expect(build([writer], { started }).get(writer)).toMatchObject({
+			role: "implementing",
+			branch: "quest/m0/a",
+			reachedBranches: [
+				sent("quest/m0/a", "10:10:00", "10:50:00"),
+				sent("t3code/x", "10:00:00", "10:05:00"),
+				sent("t3code/x", "10:00:00", "10:00:00"),
 			],
 		});
-		const build = (started?: (harness: string, session: string) => ReturnType<typeof kept> | null) =>
-			sessionRecords({
-				repository: "acme/proj",
-				sessions: [writer, planner],
-				evidence: [writer, planner],
-				pulls: [p1],
-				waits: [],
-				emit: new Set([writer, planner]),
-				since: 0,
-				started,
-			});
-		const records = build((_harness, id) => kept(id === "w" ? writer : planner));
-		expect(records.get(writer)).toMatchObject({ pulls: [1], role: "implementing", branch: "quest/m0/a" });
-		expect(records.get(planner)).toMatchObject({ pulls: [], role: "planning", branch: "quest-plan/x" });
-		// Without them, neither names more than the branch it started on.
-		const without = build();
-		expect(without.get(writer)).toMatchObject({ pulls: [], branch: "t3code/x" });
-		expect(without.get(planner)).toMatchObject({ pulls: [], branch: "t3code/x" });
+		expect(build([writer]).get(writer)).toMatchObject({
+			branch: "t3code/x",
+			reachedBranches: [sent("t3code/x", "10:00:00", "10:00:00")],
+		});
+	});
+
+	test("a branch is sent once per repository at the same instants, and none where the repository is unknown", () => {
+		const both = session("both", { branches: [branch("fix")], repositories: ["acme/proj", "me/proj"] });
+		const unknown = session("unknown", { branches: [branch("fix")], repositories: null });
+		const records = build([both, unknown]);
+		expect(records.get(both)!.reachedBranches).toEqual([
+			sent("fix", "10:00:00", "10:10:00"),
+			sent("fix", "10:00:00", "10:10:00", "me/proj"),
+		]);
+		expect(records.get(unknown)).toMatchObject({ branch: "fix", reachedBranches: [] });
+	});
+
+	test("a branch taken with its PR names it once, and is left out when the PR is another repository's", () => {
+		const s = session("s", { repositories: ["acme/proj", "me/proj"] });
+		const taken = (pull: string) => () => ({
+			origin: "acme/proj",
+			repositories: ["acme/proj", "me/proj"],
+			branch: null,
+			branches: [{ ...branch("patch-1"), pull }],
+		});
+		const reached = (pull: string) => build([s], { started: taken(pull) }).get(s)!.reachedBranches;
+		expect(reached("https://github.com/acme/proj/pull/40")).toEqual([
+			sent("patch-1", "10:00:00", "10:10:00", "acme/proj", 40),
+		]);
+		for (const other of ["https://github.com/other/proj/pull/40", "https://github.com/acme/proj/pull/40/files"])
+			expect(reached(other)).toEqual([]);
+	});
+
+	test("a review names the PR it recorded on, or first the branch it reviewed where its checkout pushes", () => {
+		const branches = [branch("fix", "10:00:00", "12:30:00"), branch("kix-review/1")];
+		const pin = { branch: "fix", role: "reviewing" as const, pushed: "me/proj" };
+		const [on, elsewhere, none] = ["on", "elsewhere", "none"].map((name) => session(name, { branches }));
+		const child = session("child", { parent: "on", cwd: "/elsewhere" });
+		const records = build([on!, elsewhere!, none!, child], {
+			pins: new Map([
+				["claude\0on", { ...pin, pull: "https://github.com/Acme/proj/pull/7" }],
+				["claude\0elsewhere", { ...pin, pull: "https://github.com/other/proj/pull/7" }],
+				["claude\0none", { ...pin, pull: null }],
+			]),
+		});
+		const explicit = { branch: "fix", role: "reviewing", roleExplicit: true };
+		expect(records.get(on!)).toMatchObject({ ...explicit, pulls: [7] });
+		expect(records.get(elsewhere!)).toMatchObject({ ...explicit, pulls: [] });
+		// Left last, so the server tries it first, and never on a same-named branch of the repository it fetched from.
+		expect(records.get(none!)).toMatchObject({
+			...explicit,
+			pulls: [],
+			reachedBranches: [sent("fix", "10:00:00", "12:30:00", "me/proj"), sent("kix-review/1", "10:00:00", "10:10:00")],
+		});
+		// The server gives it its parent's PR.
+		expect(records.get(child)).toMatchObject({ pulls: [], role: "reviewing", roleExplicit: false });
 	});
 
 	test("reviewers, and the innermost of several sessions a wait names", () => {
-		const outer = session("m", { start: at("08:00:00") });
+		const outer = session("m", { start: at("08:00:00"), branches: [branch("quest/m0/c")] });
 		const reviewer = session("r", { harness: "codex", start: at("10:30:00"), review: true });
 		const remote = session("far", { host: "box", review: true });
-		const p = pull(3, "quest/m0/c", "09:00:00");
-		const records = buildRecords({
-			repository: "acme/proj",
-			sessions: [outer, reviewer, remote],
-			own: new Map([
-				[outer, p],
-				[reviewer, p],
-				[remote, p],
-			]),
+		const records = build([outer, reviewer, remote], {
 			waits: [
 				{
 					...logged("gate-run", "10:40:00", []),
@@ -552,61 +568,24 @@ describe("buildRecords", () => {
 					],
 				},
 			],
-			since: 0,
 		});
-		expect(records.get(outer)).toMatchObject({ role: "implementing", waits: [] });
-		expect(records.get(remote)!.role).toBe("reviewing");
-		expect(records.get(reviewer)!.role).toBe("reviewing");
+		expect(records.get(outer)).toMatchObject({ role: "implementing", roleExplicit: false, waits: [] });
+		expect(records.get(remote)).toMatchObject({ role: "reviewing", roleExplicit: true, waits: null });
+		expect(records.get(reviewer)).toMatchObject({ role: "reviewing", roleExplicit: true });
 		expect(records.get(reviewer)!.waits!.map((w) => w.kind)).toEqual(["gate-run"]);
-		expect(records.get(remote)!.waits).toBeNull();
 		for (const r of records.values()) expect(parseRecord(JSON.parse(JSON.stringify(r)))).toEqual(r);
 	});
 
-	test("a sub-agent known to be in another repository keeps out of its parent's PR", () => {
-		const parent = session("p");
-		const here = session("h", { parent: "p" });
-		const elsewhere = session("e", { parent: "p" });
-		const records = buildRecords({
-			repository: "acme/proj",
-			sessions: [parent, here, elsewhere],
-			own: new Map([[parent, pull(1, "quest/m0/a", "09:00:00")]]),
-			known: (s) => (s === elsewhere ? ["acme/other"] : s === here ? null : ["acme/proj"]),
-			waits: [],
-			since: 0,
-		});
-		expect(records.get(here)!.pulls).toEqual([1]);
-		expect(records.has(elsewhere)).toBe(false);
-	});
-
-	test("without emit, only sessions on a PR get a record", () => {
-		const on = session("on");
-		const off = session("off");
-		const records = buildRecords({
-			repository: "acme/proj",
-			sessions: [on, off],
-			own: new Map([[on, pull(1, "quest/m0/a", "09:00:00")]]),
-			waits: [],
-			since: 0,
-		});
-		expect([...records.keys()]).toEqual([on]);
-	});
-
-	test("a session with no ID keeps its PR, and a wait begun before the window still counts", () => {
+	test("a wait begun before the window still counts, and a session with no ID gets a record", () => {
 		const anonymous = { ...session("x"), id: null };
 		// Its first request in the window comes after the wait ended.
 		const named = session("n", { start: at("10:45:00") });
-		const records = buildRecords({
-			repository: "acme/proj",
-			sessions: [anonymous, named],
-			own: new Map([
-				[anonymous, pull(1, "quest/m0/a", "09:00:00")],
-				[named, pull(1, "quest/m0/a", "09:00:00")],
-			]),
+		const records = build([anonymous, named], {
 			// Begun at 10:10, before the window opened at 10:20 and before the session's first request in it.
 			waits: [{ ...logged("pull", "10:10:00", ["n"]), end: "2026-11-06T10:40:00.000Z" }],
 			since: at("10:20:00"),
 		});
-		expect(records.get(anonymous)).toMatchObject({ session: null, pulls: [1] });
+		expect(records.get(anonymous)).toMatchObject({ session: null });
 		expect(records.get(named)!.waits!.map((w) => w.kind)).toEqual(["pull"]);
 	});
 
@@ -624,17 +603,10 @@ describe("buildRecords", () => {
 			sessions: [{ harness: "claude", session: "s" }],
 			directory: "/elsewhere",
 		});
-		const input: Parameters<typeof buildRecords>[0] = {
-			repository: "acme/proj",
-			sessions: [main, sub, remote],
-			own: new Map([
-				[main, pull(1, "quest/m0/a", "09:00:00")],
-				[remote, pull(1, "quest/m0/a", "09:00:00")],
-			]),
+		const records = build([main, sub, remote], {
 			waits: [gate("10:20:00", "10:21:00", "10:30:00", 1500), gate("10:40:00", null, "10:41:00", null)],
 			since: at("10:00:00"),
-		};
-		const records = buildRecords(input);
+		});
 		const of = (s: Session) => records.get(s)!;
 		expect(of(main).waits!.map((w) => [w.kind, w.start.slice(11, 16), w.end.slice(11, 16)])).toEqual([
 			["gate-queue", "10:20", "10:21"],
@@ -663,104 +635,52 @@ describe("buildRecords", () => {
 		expect(() => parseRecord(JSON.parse(JSON.stringify(of(main))))).not.toThrow();
 	});
 
-	test("a branch-only pin keeps planning, implementing, and iterating roles", () => {
-		const plan = session("plan", { harness: "agy", start: at("10:00:00") });
-		const impl = session("impl", { harness: "agy", start: at("10:00:00") });
-		const iter = session("iter", { harness: "agy", start: at("10:40:00") });
-		const pr = pull(10, "quest/m1/audit", "10:30:00");
-		const records = buildRecords({
-			repository: "acme/proj",
-			sessions: [plan, impl, iter],
-			own: new Map([
-				[impl, pr],
-				[iter, pr],
-			]),
+	test("a pin without a role leaves it guessed from the branch it names", () => {
+		const plan = session("plan", { harness: "agy" });
+		const impl = session("impl", { harness: "agy" });
+		const pin = (name: string) => ({ pull: null, branch: name, pushed: "acme/proj" });
+		const records = build([plan, impl], {
 			pins: new Map([
-				["agy\0plan", { pull: null, branch: "quest-import/issue-1", origin: "acme/proj" }],
-				["agy\0impl", { pull: null, branch: "quest/m1/audit", origin: "acme/proj" }],
-				["agy\0iter", { pull: null, branch: "quest/m1/audit", origin: "acme/proj" }],
+				["agy\0plan", pin("quest-import/issue-1")],
+				["agy\0impl", pin("quest/m1/audit")],
 			]),
-			waits: [],
-			emit: new Set([plan, impl, iter]),
-			since: 0,
 		});
-		expect(records.get(plan)).toMatchObject({ role: "planning", branch: "quest-import/issue-1" });
-		expect(records.get(impl)).toMatchObject({ role: "implementing", pulls: [10] });
-		expect(records.get(iter)).toMatchObject({ role: "iterating", pulls: [10] });
+		expect(records.get(plan)).toMatchObject({ role: "planning", roleExplicit: false, branch: "quest-import/issue-1" });
+		expect(records.get(impl)).toMatchObject({ role: "implementing", roleExplicit: false, quest: "quest/m1/audit.md" });
 	});
 
 	test("the role a session recorded wins over its branch and its parent's, and only a review's pin over it", () => {
 		const on = (name: string, extra: Partial<Session> = {}) =>
-			session(name, { branches: [{ name: "quest/m0/a", first: at("10:00:00"), last: at("10:10:00") }], ...extra });
+			session(name, { branches: [branch("quest/m0/a")], ...extra });
 		// Writers that ran `/quest-review` on their own PR, and the reviewer seat one started.
-		const writer = on("writer", { start: at("10:00:00") });
-		const fixer = on("fixer", { start: at("11:00:00") });
 		const seat = on("seat", { harness: "codex" });
-		const reviewer = on("reviewer", { start: at("11:00:00") });
-		const planner = on("planner");
 		const coordinator = session("coordinator");
 		const child = session("child", { parent: "coordinator" });
 		const helper = session("helper", { parent: "planner" });
-		const sessions = [writer, fixer, seat, reviewer, planner, coordinator, child, helper];
-		const pr = pull(20, "quest/m0/a", "10:30:00");
+		const sessions = [on("fixer"), seat, on("reviewer"), on("planner"), on("plain"), coordinator, child, helper];
 		const recorded: Record<string, Role> = {
-			writer: "implementing",
 			fixer: "iterating",
 			seat: "implementing",
 			reviewer: "reviewing",
 			planner: "planning",
 			coordinator: "coordinating",
 		};
-		const records = buildRecords({
-			repository: "acme/proj",
-			sessions,
-			own: new Map([writer, fixer, seat, reviewer].map((s) => [s, pr])),
+		const records = build(sessions, {
 			pins: new Map([
-				["codex\0seat", { pull: pr.url, branch: "quest/m0/a", role: "reviewing" as const, origin: "acme/proj" }],
+				["codex\0seat", { pull: null, branch: "quest/m0/a", role: "reviewing" as const, pushed: "acme/proj" }],
 			]),
-			waits: [],
-			emit: new Set(sessions),
-			since: 0,
 			role: (s) => recorded[s.id!] ?? null,
 		});
-		expect(Object.fromEntries([...records].map(([s, r]) => [s.id, r.role]))).toEqual({
-			writer: "implementing",
-			fixer: "iterating",
-			seat: "reviewing",
-			reviewer: "reviewing",
-			planner: "planning",
-			// Recorded before it spawned anything on a PR.
-			coordinator: "coordinating",
+		expect(Object.fromEntries([...records].map(([s, r]) => [s.id, [r.role, r.roleExplicit]]))).toEqual({
+			fixer: ["iterating", true],
+			seat: ["reviewing", true],
+			reviewer: ["reviewing", true],
+			planner: ["planning", true],
+			plain: ["implementing", false],
+			coordinator: ["coordinating", true],
 			// A coordinator hands out whole PRs, so its children take none of its role.
-			child: "interactive",
-			helper: "planning",
-		});
-	});
-
-	test("with no recorded role, only descendants on PRs make a coordinator, and never one on its own branch", () => {
-		const branch = (name: string) => [{ name, first: at("10:00:00"), last: at("10:10:00") }];
-		const spawner = session("spawner");
-		const idle = session("idle", { parent: "spawner" });
-		const lead = session("lead");
-		const worker = session("worker", { parent: "lead" });
-		const wip = session("wip", { branches: branch("quest/m0/wip") });
-		const spike = session("spike", { parent: "wip" });
-		const sessions = [spawner, idle, lead, worker, wip, spike];
-		const records = buildRecords({
-			repository: "acme/proj",
-			sessions,
-			own: new Map([worker, spike].map((s) => [s, pull(20, "quest/m0/x", "10:30:00")])),
-			waits: [],
-			emit: new Set(sessions),
-			since: 0,
-		});
-		expect(Object.fromEntries([...records].map(([s, r]) => [s.id, r.role]))).toEqual({
-			spawner: "interactive",
-			idle: "interactive",
-			lead: "coordinating",
-			worker: "implementing",
-			wip: "implementing",
-			spike: "implementing",
+			child: ["interactive", false],
+			helper: ["planning", false],
 		});
 	});
 });

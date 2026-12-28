@@ -11,7 +11,18 @@ import { closeSqliteCaches } from "../src/sys/sqlite-caches";
 import { flushRequest, queue } from "../src/telemetry/queue";
 import { HEARTBEAT_INTERVAL, heartbeat, sendPass } from "../src/telemetry/send";
 import { onTestEnd, tempDir } from "./fixture";
-import { checkout, forkOfAcme, home, pending, sender, session, stopped, transcript, URL_ } from "./send-fixture";
+import {
+	checkout,
+	forkOfAcme,
+	home,
+	pending,
+	reached,
+	sender,
+	session,
+	stopped,
+	transcript,
+	URL_,
+} from "./send-fixture";
 
 beforeEach(() => onTestEnd(async () => closeSqliteCaches()));
 
@@ -19,7 +30,7 @@ test.each([true, false])("flush reuses resolved destinations with disk cache %p"
 	const env = home();
 	const root = checkout();
 	const served = ["acme/proj"];
-	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")], undefined, [], served);
+	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")], undefined, served);
 	const github = deps.github();
 	const cache = diskResponseCache(join(tempDir(), "github.sqlite"));
 	let clock = 0;
@@ -49,21 +60,21 @@ test.each([true, false])("flush reuses resolved destinations with disk cache %p"
 	expect(pending(env)).toEqual([]);
 });
 
-test("a session that recorded a transferred repository's former name is sent on the PR its branch heads now", async () => {
+test("a session that recorded a transferred repository's former name is sent under its current one", async () => {
 	const env = home();
 	const root = checkout();
 	queue(stopped(root), env);
 	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a", { repositories: ["old/proj"] })]);
 	await sendPass(deps);
 	const { records } = parseUpload(uploads[0]!.body);
-	expect(records.map((r) => [r.session, r.pulls])).toEqual([["s1", [7]]]);
+	expect(records.map((r) => [r.session, reached(r)])).toEqual([["s1", ["acme/proj:quest/m0/a"]]]);
 });
 
 test("a repository Kixel Quest does not serve is dropped, unsent and without token-max, and is said once", async () => {
 	const env = home();
 	const root = checkout();
 	queue(stopped(root), env);
-	const refusing = sender(env, 200, [session("s1", "quest/m0/a")], undefined, [], ["acme/other"]);
+	const refusing = sender(env, 200, [session("s1", "quest/m0/a")], undefined, ["acme/other"]);
 	expect(await sendPass(refusing.deps)).toEqual([]);
 	expect(refusing.asked).toEqual(["Bearer secret"]);
 	expect(refusing.uploads).toEqual([]);
@@ -101,16 +112,8 @@ test("a saved private fork follows its rename to the same served destination", a
 	});
 	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
 	queue(stopped(root), env);
-	const pass = sender(env, 200, [session("s1", "fix/x", { repositories: ["me/proj"] })], undefined, [], ["me/proj"]);
+	const pass = sender(env, 200, [session("s1", "fix/x", { repositories: ["me/proj"] })], undefined, ["me/proj"]);
 	forkOfAcme(pass.deps, { fork: true, parent: false });
-	const github = pass.deps.github;
-	pass.deps.github = () => ({
-		...github(),
-		fetch: (async (input, init) =>
-			new URL(String(input)).pathname === "/repos/me/proj/pulls"
-				? Response.json([])
-				: github().fetch(input, init)) as typeof fetch,
-	});
 	expect(await sendPass(pass.deps)).toMatchObject([{ repository: "me/proj", records: 1 }]);
 	await heartbeat(pass.deps);
 	expect(pass.beats[0]!.body.ended).toEqual([{ repository: "me/proj", harness: "claude", session: "s1" }]);
@@ -238,28 +241,11 @@ test("a fork's stops are named once its next attempt finds where they go, not wh
 	).toEqual(["acme/proj s1", "acme/proj s2"]);
 });
 
-/** A fork PR #3 on branch `fix/y` as GitHub lists it under `name`. */
-const forkPull = (name: string, number = 3) => ({
-	number,
-	html_url: `https://github.com/${name}/pull/${number}`,
-	title: "Y",
-	head: { ref: "fix/y", repo: { full_name: name } },
-	state: "open",
-	draft: false,
-	merged_at: null,
-	created_at: "2026-11-06T10:10:00Z",
-	updated_at: "2026-11-06T11:00:00Z",
-	closed_at: null,
-	body: "",
-});
-
 test.each([
-	{ now: "ann/proj", reuser: false },
-	// Renamed while the stop waited: its PR is read, and its record sent, under the name its ID goes by now.
-	{ now: "ann/renamed", reuser: false },
-	// Renamed, and another repository took its old name with a PR on the same branch: never credited.
-	{ now: "ann/renamed", reuser: true },
-])("a review recorded on a fork's own PR is sent on that fork by its queued ID: %p", async ({ now, reuser }) => {
+	{ now: "ann/proj" },
+	// Renamed while the stop waited: its record is sent under the name its ID goes by now.
+	{ now: "ann/renamed" },
+])("a review recorded on a fork's own PR is sent on that fork by its queued ID: %p", async ({ now }) => {
 	const env = home();
 	const root = checkout();
 	queue(
@@ -283,24 +269,18 @@ test.each([
 		},
 		env,
 	);
-	const pass = sender(env, 200, [session("rev", "kix-review/1")], undefined, [], [now]);
+	const pass = sender(env, 200, [session("rev", "kix-review/1")], undefined, [now]);
 	const github = pass.deps.github;
-	const read: string[] = [];
 	pass.deps.github = () => ({
 		...github(),
 		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
 			const path = new URL(String(input)).pathname;
-			read.push(path);
 			if (path === "/repositories/9") return Response.json({ id: 9, full_name: now });
-			if (path === `/repos/${now}/pulls`) return Response.json([forkPull(now)]);
-			if (reuser && path === "/repos/ann/proj/pulls") return Response.json([forkPull("ann/proj", 4)]);
 			return (github().fetch as typeof fetch)(input, init);
 		}) as typeof fetch,
 	});
 	const [sent] = await sendPass(pass.deps);
 	expect(sent).toMatchObject({ repository: now, records: 1 });
-	// Only the name its ID goes by is read, never whatever holds its old one.
-	if (now !== "ann/proj") expect(read).not.toContain("/repos/ann/proj/pulls");
 	const upload = parseUpload(pass.uploads[0]!.body);
 	expect(upload.repositoryId).toBe(9);
 	expect(upload.records[0]?.routing?.experiments).toEqual({ "review-shift": "nominal", "claude-ask": "B" });
@@ -311,7 +291,7 @@ test("a repository renamed behind a cached name keeps its records, sent under th
 	const env = home();
 	const root = checkout();
 	queue(stopped(root), env);
-	const { deps } = sender(env, 200, [session("s1", "quest/m0/a")], undefined, [], ["acme/proj", "acme/moved"]);
+	const { deps } = sender(env, 200, [session("s1", "quest/m0/a")], undefined, ["acme/proj", "acme/moved"]);
 	let name = "proj";
 	const github = deps.github;
 	deps.github = () => {
@@ -320,7 +300,6 @@ test("a repository renamed behind a cached name keeps its records, sent under th
 			...inner,
 			fetch: (async (input, init) => {
 				const url = new URL(String(input));
-				if (url.pathname === "/repos/acme/moved/pulls") return Response.json([]);
 				const response = await inner.fetch(input, init);
 				if (url.pathname !== "/repos/acme/proj") return response;
 				return Response.json({ ...((await response.json()) as object), name });

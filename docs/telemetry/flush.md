@@ -6,7 +6,7 @@ Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
 children. In Codex it queues the child. Each hook that queues a record,
 and `quest review` start `quest records flush`
 in the background at low priority. Passes start at least 15 minutes apart, since
-a pass runs token-max and reads GitHub. The background flush is the scheduler: one per user takes requests
+a pass runs token-max. The background flush is the scheduler: one per user takes requests
 from the others and waits out the interval. Run by hand or from a timer,
 `quest records flush` makes at most one pass and never waits for the next: when one is
 running or started less than 15 minutes ago, it says so, leaves its request for a later flush, and
@@ -68,17 +68,16 @@ backing off from a minute to six hours, and entries older than a week are
 dropped. A 401 stops uploads until the token changes, which sends what stayed queued.
 
 Each pass runs token-max on this host from the earliest queued session's first
-instant, reads the PRs updated since then, or since its last upload for that
-repository read them, if earlier, so a PR opened since on a sent session's
-branch is seen, and posts `{"repositoryId": <id>, "records": [...], "breakages": []}`
+instant and posts `{"repositoryId": <id>, "records": [...], "breakages": []}`
 with `Authorization: Bearer <token>`, one upload per repository, each
-queued session with its sub-agents. `repositoryId` is the repository's GitHub ID
+queued session with its sub-agents. It lists no PRs: each record carries the
+branches its session reached, and Kixel Quest [names the PRs](session-records.md)
+they head, including one that opens later. `repositoryId` is the repository's GitHub ID
 as a flush resolved its name, or for a review on a fork's own PR as `quest
 review` found it, so a name another repository takes before the upload arrives
-never moves its sessions. A fork review reads its PRs under the name
-GitHub gives that ID when it is sent, so a fork renamed while it waits keeps its
-own PRs; one whose fork GitHub no longer shows is dropped, and the next stop
-says so once.
+never moves its sessions. A fork review is sent under the name GitHub gives that
+ID then, so a fork renamed while it waits keeps its own PR; one whose fork
+GitHub no longer shows is dropped, and the next stop says so once.
 Breakages are left to Kixel Quest, which reads each landed PR's `## Caused by`
 from its body as it closed, whether GitHub merged it or the merge queue landed
 and closed it. An edit after the landing changes nothing.

@@ -1,29 +1,27 @@
-// Each session's record, as the stop hook sends it: its PRs, role, spend, and waits.
+// Each session's record, as the stop hook sends it: the branches it reached, its role, spend, and waits. The server names
+// the PRs those branches head, since a PR may open only after its session was sent.
 import { branchQuest } from "@kixel-ai/quest-core/doc";
 import { PLANNING } from "@kixel-ai/quest-core/pr-policy";
 import type { GatedRun, Role, Routing, SessionRecord, SessionWait } from "@kixel-ai/quest-core/record";
 import type { LoggedWait } from "../pr/waits";
-import { checkoutRoot } from "../quest/rules";
 import type { ReachedBranch, Started } from "../review/routing";
 import { claudeResumeLineage } from "./session-logs";
-import type { Pins, Pull, Session } from "./sessions";
+import type { Pins, Session } from "./sessions";
 
 /** What the records are built from. */
 interface RecordInput {
 	/** The base repository as lowercase `owner/repo`. */
 	repository: string;
-	/** The sessions to build records for, each once. */
+	/** Every session read, each once, since those not emitted still count for lineage and waits. */
 	sessions: Session[];
-	/** The PR each session's own branch heads, from `attribute`. */
-	own: Map<Session, Pull>;
-	/** The repositories a session is known to be in, or null when unknown. */
-	known?: (session: Session) => string[] | null;
+	/** The sessions to build records for. */
+	emit: Set<Session>;
+	/** The repositories a session's checkout pushes to, or null when unknown. */
+	known: (session: Session) => string[] | null;
 	/** The sessions `quest review` started, whose branch and role stand over every inference below. */
 	pins?: Pins;
 	/** The waits and gate runs logged on this host, which only its own sessions (host null) are given. */
 	waits: LoggedWait[];
-	/** The sessions to build records for; by default, those on a PR. Every session still counts for lineage. */
-	emit?: Set<Session>;
 	/** The window's start, epoch ms: a wait that ended before it is left out. */
 	since: number;
 	/** What `quest` routed a session for, as the host that ran it kept it, or null; by default, none. */
@@ -39,100 +37,49 @@ interface RecordInput {
 const id = (harness: string, session: string) => `${harness}\0${session}`;
 const iso = (ms: number) => new Date(ms).toISOString();
 
-/**
- * Emit requested sessions or those attributed to a PR. Pins and reached branches win, then the PRs of
- * descendants, then inherited PRs. Only local sessions supply waits.
- */
+/** The number of the PR at `url` when it is one of `repository`, else null. */
+function pullIn(repository: string, url: string): number | null {
+	const prefix = `https://github.com/${repository}/pull/`;
+	const number = url.toLowerCase().startsWith(prefix) ? url.slice(prefix.length) : "";
+	return /^[1-9]\d*$/.test(number) ? Number(number) : null;
+}
+
+/** Build the record of each session in `emit`. Only local sessions supply waits. */
 export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 	const named = input.sessions.filter((s): s is Session & { id: string } => s.id !== null);
 	const byId = new Map(named.map((s) => [id(s.harness, s.id), s]));
-	const children = new Map<Session, Session[]>();
-	for (const s of input.sessions) {
-		const parent = s.parent === null ? undefined : byId.get(id(s.harness, s.parent));
-		if (parent && parent !== s) children.set(parent, [...(children.get(parent) ?? []), s]);
-	}
 	const parentOf = (s: Session) => (s.parent === null ? undefined : byId.get(id(s.harness, s.parent)));
 	const pinOf = (s: Session) => (s.id === null ? undefined : input.pins?.get(id(s.harness, s.id)));
-	// The branch it reached last, as its transcript or kept start names it, else the one it started on.
-	const lastBranch = (s: Session) => {
-		const start = input.started?.(s) ?? null;
-		return reachedBranches(s, start)[0]?.name ?? start?.branch ?? null;
+	const startOf = (s: Session) => input.started?.(s) ?? null;
+	const branchOf = (s: Session): string | null => {
+		const start = startOf(s);
+		return pinOf(s)?.branch ?? reachedBranches(s, start)[0]?.name ?? start?.branch ?? null;
 	};
-
-	// Another host's directories cannot be looked up here, so its sessions compare their exact directories.
-	const rootOf = (s: Session) => (s.cwd === null ? null : s.host === null ? checkoutRoot(s.cwd) : s.cwd);
-	// Whether a chain of ancestors in this session's checkout reaches one `quest review` queued, so a grandchild keeps its
-	// PR as a child does. Bounded by the sessions' count, so a cycle in recorded lineage cannot loop.
-	const inReview = (s: Session, depth = 0): boolean => {
-		const parent = parentOf(s);
-		const root = rootOf(s);
-		if (!parent || root === null || root !== rootOf(parent) || depth >= input.sessions.length) return false;
-		return pinOf(parent)?.role !== undefined || inReview(parent, depth + 1);
-	};
-	// A review child inherits the queued target even when its checkout heads a different PR.
-	const ownOf = (s: Session) => (inReview(s) ? undefined : input.own.get(s));
-	const descendants = (s: Session, seen = new Set<Session>()): Pull[] => {
-		seen.add(s);
-		return (children.get(s) ?? []).flatMap((child) => {
-			if (seen.has(child)) return [];
-			const below = descendants(child, seen);
-			const own = ownOf(child);
-			return own ? [own, ...below] : below;
-		});
-	};
-	// Bounded by the sessions' count, so a cycle in recorded lineage cannot loop.
-	const pullsOf = (s: Session, depth = 0): { pulls: Pull[]; via: "own" | "parent" | "children" | "none" } => {
-		const own = ownOf(s);
-		if (own) return { pulls: [own], via: "own" };
-		const found = descendants(s);
-		if (found.length) {
-			const unique = [...new Map(found.map((p) => [p.number, p])).values()].sort((a, b) => a.number - b.number);
-			return { pulls: unique, via: "children" };
-		}
-		const parent = parentOf(s);
-		if (parent && depth < input.sessions.length) {
-			// A session known to be in another repository keeps out of its parent's PRs, as a sub-agent in another
-			// checkout does. One anywhere in the checkout `quest review` ran in keeps the PR it reviewed, a fork's included.
-			const known = input.known?.(s) ?? null;
-			const inherited = pullsOf(parent, depth + 1).pulls.filter(
-				(p) => known === null || inReview(s) || (p.repository !== null && known.includes(p.repository)),
-			);
-			if (inherited.length) return { pulls: inherited, via: "parent" };
-		}
-		return { pulls: [], via: "none" };
-	};
-
+	// A role the session kept itself counts below a review's, so a writer that runs its own review stays a writer.
+	const explicitRole = (s: Session): Role | null =>
+		pinOf(s)?.role ?? (s.review ? "reviewing" : (input.role?.(s) ?? null));
 	const roleOf = (s: Session, depth = 0): Role => {
-		const pinned = pinOf(s)?.role;
-		if (pinned) return pinned;
-		if (s.review) return "reviewing";
-		// Kept by the session itself, so a writer that runs its own review stays a writer.
-		const explicit = input.role?.(s);
+		const explicit = explicitRole(s);
 		if (explicit) return explicit;
-		const own = ownOf(s);
 		const parent = parentOf(s);
-		// A sub-agent with no role of its own works for its parent, unless that parent hands out whole PRs.
+		// A sub-agent with no role of its own works for its parent, unless that parent hands out whole PRs. Bounded by the
+		// sessions' count, so a cycle in recorded lineage cannot loop.
 		if (parent && depth < input.sessions.length) {
 			const inherited = roleOf(parent, depth + 1);
 			if (inherited !== "coordinating") return inherited;
 		}
-		const branch = own?.branch ?? pinOf(s)?.branch ?? lastBranch(s);
+		const branch = branchOf(s);
 		if (branch && PLANNING.test(branch)) return "planning";
-		if (own) return s.start < own.created ? "implementing" : "iterating";
-		if (branch?.startsWith("quest/")) return "implementing";
-		return pullsOf(s).via === "children" ? "coordinating" : "interactive";
+		return branch?.startsWith("quest/") ? "implementing" : "interactive";
 	};
 
 	const waits = assignWaits(named, input.waits, parentOf, input.since);
 	const records = new Map<Session, SessionRecord>();
 	for (const s of input.sessions) {
-		const { pulls, via } = pullsOf(s);
-		if (input.emit ? !input.emit.has(s) : pulls.length === 0) continue;
-		const own = ownOf(s);
-		const branch =
-			own?.branch ??
-			pinOf(s)?.branch ??
-			(via === "none" ? lastBranch(s) : pulls.length === 1 ? pulls[0]!.branch : null);
+		if (!input.emit.has(s)) continue;
+		const branch = branchOf(s);
+		const pin = pinOf(s);
+		const reviewed = pin?.pull ? pullIn(input.repository, pin.pull) : null;
 		const logged = waits.get(s) ?? [];
 		const timed: SessionWait[] | null =
 			s.host !== null
@@ -154,8 +101,10 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			repository: input.repository,
 			branch,
 			quest: branch?.startsWith("quest/") ? branchQuest(branch) : null,
-			pulls: pulls.map((p) => p.number),
+			pulls: reviewed === null ? [] : [reviewed],
+			reachedBranches: sentBranches(s, input.repository, input.known(s), pin, startOf(s)),
 			role: roleOf(s),
+			roleExplicit: explicitRole(s) !== null,
 			...spendOf(s),
 			start: iso(s.start),
 			end: iso(s.end),
@@ -169,6 +118,42 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 		});
 	}
 	return records;
+}
+
+/**
+ * The branches the server matches `session` to a PR by, once for each repository in `known`: those it reached, latest
+ * first, then the one it started on. The server prefers the branch left last, then the one listed first.
+ *
+ * A branch taken with its PR heads that one alone, so it is left out when the PR is in another repository. A review
+ * that recorded on no PR counts first on the branch it reviewed, and only from where its checkout pushes: a stranger
+ * fork's PR of the same name is one the review skipped.
+ */
+function sentBranches(
+	session: Session,
+	repository: string,
+	known: string[] | null,
+	pin: ReturnType<Pins["get"]>,
+	start: Started | null,
+): NonNullable<SessionRecord["reachedBranches"]> {
+	const at = (name: string, first: number, last: number, repositories: string[], pull: number | null = null) =>
+		repositories.map((headRepository) => ({ name, first: iso(first), last: iso(last), headRepository, pull }));
+	const reached = reachedBranches(session, start);
+	const pinned = pin && pin.pull === null ? pin : null;
+	const last = Math.max(session.end, ...reached.map((b) => b.last));
+	const others = [
+		...reached,
+		...(start?.branch ? [{ name: start.branch, first: session.start, last: session.start }] : []),
+	].filter((b) => b.name !== pinned?.branch);
+	return [
+		...(pinned ? at(pinned.branch, session.start, last, [pinned.pushed]) : []),
+		// Another repository may use the same branch name, so one counts only where its repository is known.
+		...others.flatMap((b: ReachedBranch) => {
+			if (known === null) return [];
+			if (b.pull === undefined) return at(b.name, b.first, b.last, known);
+			const pull = pullIn(repository, b.pull);
+			return pull === null ? [] : at(b.name, b.first, b.last, known.slice(0, 1), pull);
+		}),
+	];
 }
 
 /** A record's pricing and token fields, as token-max priced `s`. */
@@ -206,7 +191,7 @@ function timedWaits(w: LoggedWait): SessionWait[] {
  * The branches `session` reached, latest first: those its transcript named with those its kept start noted, which a
  * Codex rollout, naming only the branch it started on, otherwise misses.
  */
-export function reachedBranches(session: Session, start: Started | null): ReachedBranch[] {
+function reachedBranches(session: Session, start: Started | null): ReachedBranch[] {
 	const merged = new Map<string, ReachedBranch>(session.branches.map((b) => [b.name, b]));
 	for (const b of start?.branches ?? []) {
 		const named = merged.get(b.name);

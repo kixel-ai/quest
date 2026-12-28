@@ -1,7 +1,7 @@
 // Sending each session's record to Kixel Quest, for each repository it serves. The lifecycle hooks only queue it (see queue.ts);
 // `quest records flush` (see flush.ts) rebuilds each queued session's record, with its sub-agents', and posts them,
-// keeping what failed for the next flush, and queues a sent session again once a PR opens on a branch its record could
-// not name a PR for. A record replaces its earlier copy, so a resend never doubles.
+// keeping what failed for the next flush, and queues a sent session again once a new token-max or catalog may price
+// what its record could not. A record replaces its earlier copy, so a resend never doubles.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -18,7 +18,7 @@ import {
 	type RecordUpload,
 	type SessionRecord,
 } from "@kixel-ai/quest-core/record";
-import { CLOCK_SKEW, GitHub, type GitHubDependencies, type GitHubReader } from "@kixel-ai/quest-github/client";
+import { GitHub, type GitHubDependencies, type GitHubReader } from "@kixel-ai/quest-github/client";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { destination, isolatedFrom } from "../pr/claims";
 import { readRemote, remoteRepository } from "../pr/github";
@@ -27,39 +27,24 @@ import { questRoot } from "../quest/rules";
 import { ROUTING_AGE, readRole, readRouting, readStarted, transcriptStays } from "../review/routing";
 import { discoveryEnv } from "../sys/git";
 import type { EnvSession } from "../sys/session";
-import { quarantine, saveText } from "../sys/state-io";
+import { quarantine } from "../sys/state-io";
 import { digest, isObject, readObject, type Target, writeObject } from "../sys/user-config";
 import { culpritOf } from "./breakage";
-import {
-	enqueue,
-	once,
-	type Pending,
-	refusal,
-	refuse,
-	requestFlush,
-	setAside,
-	stateDirectory,
-	writeFailure,
-} from "./queue";
-import { priced } from "./records";
+import { once, type Pending, refusal, refuse, requestFlush, setAside, stateDirectory, writeFailure } from "./queue";
+import { buildRecords, priced } from "./records";
 import {
 	currentNamer,
 	currentNames,
 	currentStarts,
 	fold,
 	folderDestinations,
-	heading,
 	key,
 	owners,
 	ownRepositories,
 	type Pins,
-	type Pull,
-	type Reached,
 	readPull,
 	type Session,
-	sessionRecords,
-	unheaded,
-	updatedPulls,
+	startOf,
 } from "./sessions";
 import {
 	coverage,
@@ -188,7 +173,7 @@ function noteStops(env: NodeJS.ProcessEnv, url: string, repository: string, safe
 		env,
 		url,
 		[...bySession(safe).values()]
-			.filter((pending) => pending.read === undefined)
+			.filter((pending) => !pending.resent)
 			.map((pending) => ({
 				repository,
 				harness: pending.harness,
@@ -282,7 +267,7 @@ export async function sendPass(deps: SendDependencies, log: (line: string) => vo
 	}
 }
 
-// A fork's own PR adds the fork, so every other group keeps the ID its saved cursor, backoff, and resends are under.
+// A fork's own PR adds the fork, so every other group keeps the ID its backoff and resends are under.
 const groupId = (p: Pending) =>
 	JSON.stringify([
 		p.url,
@@ -573,7 +558,7 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 			"token-max is not installed, so no record can be priced; install it with `cargo install --locked token-max`",
 		);
 	// A resumed review can acquire a push remote. Only reunite its copies after both routes have
-	// resolved to the same repository, keeping unrelated stops under their own cursor and backoff.
+	// resolved to the same repository, keeping unrelated stops under their own backoff.
 	const duplicateKey = (id: number, p: Pending) =>
 		JSON.stringify([id, p.origin, p.prefix, p.reviewed?.base, p.harness, p.session]);
 	const pinnedGroups = new Map<string, { group: PreparedStop[] }>();
@@ -636,16 +621,6 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 				continue;
 			}
 			const roots = new Set(group.map((q) => q.pending.root));
-			// PRs are read from the last upload's read, if earlier, so a PR opened on a sent session's branch since
-			// then is seen and the session resent. A resend reads from its earlier upload's read too, if earlier, so it
-			// drops no PR that upload named.
-			const read = deps.now() - CLOCK_SKEW;
-			const from = Math.min(
-				since,
-				readCursor(deps.env, id) ?? since,
-				...group.map((q) => q.pending.read ?? Number.POSITIVE_INFINITY),
-			);
-			const pulls: Pull[] = await updatedPulls(client, repository, from);
 			const emit = new Set<Session>();
 			const missing: typeof group = [];
 			for (const q of group) {
@@ -655,8 +630,8 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 			}
 			// A session token-max does not list may have stopped before its harness wrote its transcript, so it gets one
 			// more pass. One still missing then, as when its transcript was deleted, can never be built: it is
-			// dropped and said, so it does not hold back the rest of its group forever. One remembered to name a PR
-			// later is dropped silently, since its first upload sent everything but that PR.
+			// dropped and said, so it does not hold back the rest of its group forever. One remembered to be repriced is
+			// dropped silently, since its first upload sent everything but that price.
 			const unlisted = new Set<QueuedStop>();
 			for (const q of missing) {
 				if (!q.retriedRead) {
@@ -670,33 +645,19 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 					`token-max lists no ${q.pending.harness} session ${q.pending.session} on this host, so its record was dropped`,
 				);
 			}
-			// Pinned under the origin's current name, so a repository renamed since the review still matches its PR, and a
-			// fork's own PR under the name its ID goes by now, as its PRs were read.
-			const pinned = (reviewed: NonNullable<Pending["reviewed"]>) => {
+			// Pinned under the pushed repository's current name, so one renamed since the review still matches its PR, and a
+			// fork's own PR under the name its ID goes by now.
+			const pinned = async (reviewed: NonNullable<Pending["reviewed"]>, pushed: string | undefined) => {
 				const queued = reviewed.base && `https://github.com/${reviewed.base.repository}/pull/`;
 				const pull =
 					queued && reviewed.pull?.toLowerCase().startsWith(queued)
 						? `https://github.com/${key(repository)}/pull/${reviewed.pull.slice(queued.length)}`
 						: reviewed.pull;
-				return { ...reviewed, pull, origin: here };
+				return { ...reviewed, pull, pushed: pushed === undefined ? here : await current(pushed) };
 			};
-			const pins: Pins = new Map(
-				[...bySession(group)].flatMap(([name, pending]) =>
-					pending.reviewed ? [[name, pinned(pending.reviewed)] as const] : [],
-				),
-			);
-			// A standalone check can postdate the last PR update, even on the first flush.
-			const prefixUrl = `https://github.com/${key(repository)}/pull/`;
-			const knownPulls = new Set(pulls.map((p) => p.number));
-			for (const pin of pins.values()) {
-				const url = pin.pull?.toLowerCase();
-				if (!url?.startsWith(prefixUrl)) continue;
-				const number = Number(url.slice(prefixUrl.length));
-				if (!Number.isSafeInteger(number) || number <= 0 || knownPulls.has(number)) continue;
-				knownPulls.add(number);
-				const found = await readPull(client, repository, number);
-				if (found) pulls.push(found);
-			}
+			const pins: Pins = new Map();
+			for (const [name, pending] of bySession(group))
+				if (pending.reviewed) pins.set(name, await pinned(pending.reviewed, pending.pushed));
 			// Each queued session brings its sub-agents, routed as its
 			// own checkout routes it, found from the nearest folder still there: a checkout must be a queued one's, or
 			// name the same origin. With no checkout left, every repository known for its folder (see `owners`)
@@ -742,23 +703,21 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 				continue;
 			}
 			const incomplete = incompleteTrees(emit, byId);
-			const records = sessionRecords({
+			const records = buildRecords({
 				repository: key(repository),
 				sessions: kept,
-				evidence: exported,
-				pulls,
-				waits,
 				emit,
+				known,
+				waits,
 				since,
 				pins,
 				routing: (s) => (s.host === null && s.id !== null ? readRouting(deps.env, s.harness, s.id) : null),
 				role: (s) => (s.host === null && s.id !== null ? readRole(deps.env, s.harness, s.id) : null),
 				rulesVersion: rulesOf(bySession(group), byId),
-				started,
+				started: (s) => startOf(s, started),
 			});
 			// Kixel Quest derives breakages from each merged fix's indexed body, so the upload carries none.
 			const upload: RecordUpload = { repositoryId, records: [...records.values()], breakages: [] };
-			const due = await resendsDue(deps.env, id, pulls, group, current);
 			const endpoint = `${url}/records`;
 			const { response, refused } = await postIngest(deps.fetch, endpoint, token, upload, INGEST.records.limit);
 			if (response?.status === 401) {
@@ -807,23 +766,9 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 				});
 				notes.push(`${record.harness} session ${record.session} was not stored and moved to ${path}: ${reason}`);
 			}
-			// A later PR on any branch resends the tree, even if this pass refused its parent's record.
 			const dropped = new Set([...records].flatMap(([s, record]) => (refused.has(record) ? [s] : [])));
 			clearBackoff(deps.env, id);
-			remember(deps.env, id, {
-				group,
-				emit,
-				byId,
-				from,
-				waiting: unheaded([...emit], exported, pulls, pins, started),
-				records,
-				pricing,
-			});
-			for (const path of due.forget) rmSync(path, { force: true });
-			for (const pending of due.resend) enqueue(deps.env, { ...pending, queued: randomUUID() });
-			// Only once every resend these PRs call for is queued, so a pass that fails before then reads them again, as
-			// does one that stored nothing.
-			if (response !== null) writeCursor(deps.env, id, read);
+			remember(deps.env, id, { group, emit, byId, records, pricing });
 			const exhausted = new Set<Session>();
 			for (const q of group) {
 				if (unlisted.has(q)) continue;
@@ -833,7 +778,7 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 					// Give the harness another pass to finish writing. Keep this per stop so a new hook event
 					// always gets a fresh read, and a corrupt line cannot force resends indefinitely.
 					if (!q.retriedRead) {
-						retryRead(deps.env, q, { read: from });
+						retryRead(deps.env, q, { resent: true });
 						continue;
 					}
 					exhausted.add(unread);
@@ -856,8 +801,8 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 }
 
 /** Keep `q` queued for one more pass, which drops what it still cannot read. */
-function retryRead(env: NodeJS.ProcessEnv, q: QueuedStop, resent: Pick<Pending, "read"> = {}): void {
-	writeObject(q.path, { ...q.pending, ...resent, retriedRead: true } satisfies PendingFile);
+function retryRead(env: NodeJS.ProcessEnv, q: QueuedStop, sent: Pick<Pending, "resent"> = {}): void {
+	writeObject(q.path, { ...q.pending, ...sent, retriedRead: true } satisfies PendingFile);
 	requestFlush(env);
 }
 
@@ -1060,24 +1005,6 @@ interface Backoff {
 	next: number;
 }
 
-const cursorPath = (env: NodeJS.ProcessEnv, id: string) => join(stateDirectory(env), "read", digest(id));
-
-/** When group `id`'s last successful upload read its PRs, epoch ms, or null. */
-function readCursor(env: NodeJS.ProcessEnv, id: string): number | null {
-	const path = cursorPath(env, id);
-	if (!existsSync(path)) return null;
-	const at = Number(readFileSync(path, "utf8"));
-	if (!Number.isFinite(at) || at <= 0) throw new Error(`${path} holds no read cursor`);
-	return at;
-}
-
-/** Record group `id`'s read cursor as a bare number, written whole and renamed. */
-function writeCursor(env: NodeJS.ProcessEnv, id: string, at: number): void {
-	const path = cursorPath(env, id);
-	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-	saveText(path, String(at));
-}
-
 const backoffPath = (env: NodeJS.ProcessEnv, id: string) => join(stateDirectory(env), "backoff", digest(id));
 
 /** A group's backoff, or null without one. */
@@ -1118,19 +1045,16 @@ export function clearBackoff(env: NodeJS.ProcessEnv, id: string): void {
 }
 
 /**
- * A sent session whose tree's records may yet change: the latest branch of it or a sub-agent sent with it headed no
- * PR, so it is queued again once one does, so that PR's cost and time count it; or a record in its tree was priced
- * incompletely, so it is queued again once a different token-max or price catalog, which may price it, is installed.
+ * A sent session with a record in its tree, its own or a sub-agent's sent with it, priced incompletely, so it is queued
+ * again once a different token-max or price catalog, which may price it, is installed.
  */
 interface Remembered {
-	/** Its stop as last queued, with where that upload read PRs from, queued again under a new ID to resend it. */
+	/** Its stop as last queued, queued again under a new ID to resend it. */
 	pending: Pending;
 	/** Its transcript's files: once none is left, token-max lists it no more, so it is forgotten. */
 	files: string[];
-	/** Each latest branch in its tree that headed no PR when it was last sent. */
-	waiting: Reached[];
-	/** The {@link SendDependencies.pricingKey} that last priced a record in its tree incompletely, null if unknown. Absent once exact. */
-	incomplete?: string | null;
+	/** The {@link SendDependencies.pricingKey} that last priced a record in its tree incompletely, null if unknown. */
+	incomplete: string | null;
 }
 
 /** Group `id`'s remembered sessions, a file each, so a pass reads only its own group's. */
@@ -1177,10 +1101,8 @@ function bySession(group: { pending: Pending }[]): Map<string, Pending> {
 }
 
 /**
- * Decide afresh, for each session of `group` the upload sent, whether to remember it: when the latest branch of any
- * session in the tree it was sent with, it and its sub-agents, headed no PR, or any of their records was priced
- * incompletely. The whole tree counts, since `buildRecords` passes PRs between parent and sub-agent, so a PR opening
- * on a sub-agent's branch changes its parent's record too, and a sub-agent queues no stop of its own to resend.
+ * Decide afresh, for each session of `group` the upload sent, whether to remember it: when any record of the tree it was
+ * sent with, its own and its sub-agents', was priced incompletely, since a sub-agent queues no stop of its own to resend.
  */
 function remember(
 	env: NodeJS.ProcessEnv,
@@ -1189,9 +1111,6 @@ function remember(
 		group: { pending: Pending }[];
 		emit: Set<Session>;
 		byId: Map<string, Session>;
-		/** Where the upload's PR read began. */
-		from: number;
-		waiting: Map<Session, Reached[]>;
 		records: Map<Session, SessionRecord>;
 		/** The {@link SendDependencies.pricingKey} that priced `records`. */
 		pricing: string | null;
@@ -1203,34 +1122,22 @@ function remember(
 		const parent = `${s.harness}\0${s.parent}`;
 		children.set(parent, [...(children.get(parent) ?? []), s]);
 	}
-	const roots = bySession(sent.group);
-	for (const [name, pending] of roots) {
+	for (const [name, pending] of bySession(sent.group)) {
 		const root = sent.byId.get(name);
 		if (root === undefined || !sent.emit.has(root)) continue;
 		const tree = new Set([root]);
 		for (const s of tree) for (const child of children.get(`${s.harness}\0${s.id}`) ?? []) tree.add(child);
-		const waiting = [
-			...new Map(
-				[...tree].flatMap((s) => {
-					return (sent.waiting.get(s) ?? []).map((reached) => [JSON.stringify(reached), reached] as const);
-				}),
-			).values(),
-		];
-		const incomplete = [...tree].some((s) => {
+		const exact = [...tree].every((s) => {
 			const record = sent.records.get(s);
-			return record !== undefined && !priced(record);
+			return record === undefined || priced(record);
 		});
-		const path = rememberedPath(env, id, pending);
-		if (waiting.length === 0 && !incomplete) {
-			rmSync(path, { force: true });
-			continue;
-		}
-		writeObject(path, {
-			pending: { ...pending, read: sent.from },
-			files: root.files,
-			waiting,
-			...(incomplete && { incomplete: sent.pricing }),
-		} satisfies Remembered);
+		if (exact) forget(env, id, pending);
+		else
+			writeObject(rememberedPath(env, id, pending), {
+				pending,
+				files: root.files,
+				incomplete: sent.pricing,
+			} satisfies Remembered);
 	}
 }
 
@@ -1240,43 +1147,6 @@ function forget(env: NodeJS.ProcessEnv, id: string, pending: Pending): boolean {
 	if (!existsSync(path)) return false;
 	rmSync(path, { force: true });
 	return true;
-}
-
-/**
- * What group `id`'s remembered sessions call for once `pulls` are read: each whose PR now heads one of its waiting
- * branches, to queue again so the group's next pass rebuilds its tree, and each whose transcript is gone, to forget.
- * The group's sessions in `sent` were just rebuilt, so they are left as `remember` decides. Read before the upload, so
- * a failed lookup fails before the store has the records, not after.
- */
-async function resendsDue(
-	env: NodeJS.ProcessEnv,
-	id: string,
-	pulls: Pull[],
-	sent: { pending: Pending }[],
-	current: (name: string) => Promise<string>,
-): Promise<{ forget: string[]; resend: Pending[] }> {
-	const due = { forget: [] as string[], resend: [] as Pending[] };
-	const dir = rememberedDir(env, id);
-	if (!existsSync(dir)) return due;
-	const fresh = new Set(sent.map((q) => rememberedPath(env, id, q.pending)));
-	const heads = heading(pulls);
-	for (const name of readdirSync(dir)) {
-		const path = join(dir, name);
-		if (!name.endsWith(".json") || fresh.has(path)) continue;
-		const kept = readRemembered(path);
-		if (!kept.files.some(transcriptStays)) due.forget.push(path);
-		else {
-			// A branch remembered before its repository moved names the old one, which GitHub's PRs no longer do.
-			const waiting = await Promise.all(
-				kept.waiting.map(async (reached) => ({
-					...reached,
-					repositories: [...new Set(await Promise.all(reached.repositories.map(current)))],
-				})),
-			);
-			if (waiting.some(heads)) due.resend.push(kept.pending);
-		}
-	}
-	return due;
 }
 
 /**
@@ -1314,18 +1184,9 @@ function requeueRepriced(deps: SendDependencies, out: Pass): void {
 
 	function requeue(path: string) {
 		const kept = readRemembered(path);
-		if (kept.incomplete === undefined) return;
-		if (!kept.files.some(transcriptStays)) {
-			rmSync(path, { force: true });
-			return;
-		}
 		// Rebuilding beyond routing and wait retention can erase attribution. Older records need the raw backfill.
-		if (kept.pending.start <= cutoff) {
-			if (kept.waiting.length === 0) rmSync(path, { force: true });
-			else {
-				delete kept.incomplete;
-				writeObject(path, kept);
-			}
+		if (kept === null || !kept.files.some(transcriptStays) || kept.pending.start <= cutoff) {
+			rmSync(path, { force: true });
 			return;
 		}
 		const pricing = deps.pricingKey();
@@ -1334,31 +1195,24 @@ function requeueRepriced(deps: SendDependencies, out: Pass): void {
 		writeObject(join(stateDirectory(deps.env), "pending", `${queued}.json`), {
 			...kept.pending,
 			queued,
+			resent: true,
 		} satisfies Pending);
 		writeObject(path, { ...kept, incomplete: pricing } satisfies Remembered);
 	}
 }
 
-function readRemembered(path: string): Remembered {
+/** The session remembered at `path`, or null for one an older `quest` kept only until its PR opened. */
+function readRemembered(path: string): Remembered | null {
 	const value = readObject(path) as Partial<Remembered>;
 	if (
-		typeof value.pending === "object" &&
-		value.pending !== null &&
-		Array.isArray(value.files) &&
-		value.files.every((file) => typeof file === "string") &&
-		Array.isArray(value.waiting) &&
-		value.waiting.every(
-			(each) =>
-				typeof each?.name === "string" &&
-				typeof each.first === "number" &&
-				Array.isArray(each.repositories) &&
-				each.repositories.every((r) => typeof r === "string") &&
-				(each.pull === undefined || typeof each.pull === "string"),
-		) &&
-		(value.incomplete === undefined || value.incomplete === null || typeof value.incomplete === "string")
+		typeof value.pending !== "object" ||
+		value.pending === null ||
+		!Array.isArray(value.files) ||
+		!value.files.every((file) => typeof file === "string") ||
+		(value.incomplete !== undefined && value.incomplete !== null && typeof value.incomplete !== "string")
 	)
-		return value as Remembered;
-	throw new Error(`${path} holds no remembered session`);
+		throw new Error(`${path} holds no remembered session`);
+	return value.incomplete === undefined ? null : (value as Remembered);
 }
 
 /** Whether a checkout still holds `dir` or the nearest of its parents that exists, as `questRoot` finds it. */
