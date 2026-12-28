@@ -5,6 +5,7 @@ Status: Partly superseded
 Superseded by:
 
 - [Ban Codex/Astra from advice routing and restore the advice ladder](2026-12-26-ban-astra-advice.md)
+- [Restore two-seat reviews from M and back them up with Neon](2026-12-27-restore-two-seats-and-neon.md)
 
 Supersedes:
 

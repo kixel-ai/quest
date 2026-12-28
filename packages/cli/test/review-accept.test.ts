@@ -15,19 +15,7 @@ import { parseState, sessionFile } from "../src/review/state";
 import type { Finding, ReviewResult, Round, Settled, Tally } from "../src/review/types";
 import { flaggedUnion, schema, verdict } from "../src/review/verdict";
 import { tempDir } from "./fixture";
-import {
-	accept,
-	FINDING,
-	fakes,
-	git,
-	quest,
-	questFrom,
-	reviewed,
-	seatTwo,
-	setup,
-	UNRECORDED,
-	write,
-} from "./review-fakes";
+import { accept, FINDING, fakes, git, quest, questFrom, reviewed, setup, UNRECORDED, write } from "./review-fakes";
 import { type FakePull, moveBase, onGitHub } from "./review-shared";
 
 afterEach(() => {
@@ -43,7 +31,6 @@ const next = (rounds: Round[], decisions: object[] = [], body?: string) =>
 	).next;
 
 fakes("accepting a round whose post failed defers its findings on the PR the acceptance posts it to", async () => {
-	seatTwo();
 	const s = setup();
 	const pulls = [{ number: 11, body: "" }];
 	const writes = onGitHub(s.repo, pulls);
@@ -720,7 +707,6 @@ fakes("--harness reviews alone, keeping the size pick's session for its next run
 });
 
 fakes("a default review replaces a saved older Opus seat and settles its findings", async () => {
-	seatTwo();
 	const s = setup();
 	// Seed the branch with an older ladder's model at the same effort.
 	expect((await quest("--root", s.repo, "review", "--model", "claude-opus-5-5")).code).toBe(UNRECORDED);

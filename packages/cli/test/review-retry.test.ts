@@ -4,7 +4,7 @@ import { afterEach, expect } from "bun:test";
 import { parseReviews } from "@kixel-ai/quest-core/reviews";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { flushReviews } from "../src/review/queue";
-import { FINDING, fakes, KIXEL, quest, questFrom, seatTwo, setup } from "./review-fakes";
+import { FINDING, fakes, KIXEL, quest, questFrom, setup } from "./review-fakes";
 import { type FakePull, onGitHub } from "./review-shared";
 
 afterEach(() => {
@@ -124,7 +124,6 @@ fakes("an unchanged clean round gets its first order when GitHub accepts the ret
 });
 
 fakes("a decision hold flushes synchronously with the choices and seats", async () => {
-	seatTwo();
 	const { repo } = setup();
 	const writes = onGitHub(repo, [{ number: 11, body: "## Models\n\n- Size: M\n" }]);
 	writes.permissions.acme = "write";

@@ -8,26 +8,24 @@ later PR that reuses the branch's name from the base, or any PR after one whose 
 `held` when that is why. It needs Git 2.41 or later, whose `--attr-source` keeps a head's
 `.gitattributes` from hiding its hunks from the diffs it writes for
 reviewers, and refuses
-an older one, except when accepting the same head. A writer's PR seats one reviewer at
-every size, whatever it changes, and a contributor's two of different families. A change to
-`.github/workflows/`, `.github/actions/`, or a `CODEOWNERS` file GitHub reads adds no seat, but keeps its other
-[gates](protected-paths.md). Claude Code and Codex are the only reviewers.
-On a single seat, Astra fills in for an Opus that cannot run (missing, logged out, or at
-its usage limit) or explicitly declines with `reviewed=false`. Two seats need both, so
-either one failing that way is an outage until it can run again. These are the built-in
+an older one, except when accepting the same head. `XS` and `S` seat one reviewer, and
+`M` and up two of different families. A PR that changes only `quest/` or `*.md` files seats one
+at every size, at its level's effort, unless it touches agent or review instructions such as
+`AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, `VISION.md`, `CONTRIBUTING.md`, rules, or skills. A contributor's PR, and one that touches
+`.github/workflows/`, `.github/actions/`, or a `CODEOWNERS` file GitHub reads, is
+guarded: it seats two at every size. Claude Code, Codex, and Antigravity review.
+The seats go in order to the first reviewers that can run. One that cannot (missing, logged out, unconfined, or at
+its usage limit) or explicitly declines with `reviewed=false` passes its seat to the next, so Antigravity's Neon
+reviews only while Opus or Astra is out. Too few left to fill the seats is an outage until another can run. These are the built-in
 reviewers; a host replaces a level's in [its `models.json`](../routing.md#configure-a-hosts-models):
 
-| Level | First | Backup, or a contributor's second |
-|---|---|---|
-| `XS` | Claude Code `claude-opus-5-6` medium | Codex `gpt-6.3-astra` medium |
-| `S` | Claude Code `claude-opus-5-6` medium | Codex `gpt-6.3-astra` medium |
-| `M` | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` medium |
-| `L` | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` medium |
-| `XL` | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` high |
-
-A host whose `models.json` seats two at a level seats both for writers' PRs too, except one that
-changes only `quest/` or `*.md` files and no agent or review instructions, such as
-`AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, `VISION.md`, `CONTRIBUTING.md`, rules, or skills.
+| Level | Seats | First | Second | Third |
+|---|---|---|---|---|
+| `XS` | 1, or 2 guarded | Claude Code `claude-opus-5-6` medium | Codex `gpt-6.3-astra` medium | Antigravity `gemini-4-neon` medium |
+| `S` | 1, or 2 guarded | Claude Code `claude-opus-5-6` medium | Codex `gpt-6.3-astra` medium | Antigravity `gemini-4-neon` medium |
+| `M` | 2, or 1 docs-only | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` medium | Antigravity `gemini-4-neon` medium |
+| `L` | 2, or 1 docs-only | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` medium | Antigravity `gemini-4-neon` high |
+| `XL` | 2, or 1 docs-only | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` high | Antigravity `gemini-4-neon` high |
 
 On a PR whose author cannot push to its base (a contributor's: `quest pr status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
@@ -53,12 +51,13 @@ Each reviewer reads the change alone and never sees the other's new findings, wh
 all go to the writer. Two seats run side by side when no earlier finding is left to
 settle; otherwise the second starts once the first settled them.
 
-The first seat reads every changed diff. On a level with two, a later round of a writer's PR skips the second seat while
+The first seat reads every changed diff. A later round skips the second seat while
 the PR's diff touches no file outside those its own last round's diff did, whatever
 either seat found, since the first settles the second's open findings too. The report's `not needed`
 line, `unneeded` in `--json`, and the posted run name the reviewer skipped. A new file in the diff brings the second
 seat back, and so does anything that starts it a new session, such as `--new`, changed
-base instructions, or a level that seats it at another model or effort. A contributor's PR never skips a seat. The first
+base instructions, or a level that seats it at another model or effort. A guarded PR never skips a seat. On a contributor's,
+a reviewer with a `Security pass:` finding open keeps a seat, even a backup, since no other settles it. The first
 reviewer to fail, such as on a usage limit, stops the other, and nothing is recorded, but a reviewer
 that had already finished keeps its round: a rerun on the same head and body, with the same flags and
 responses, reuses it and runs only the rest. A moved head, or `--new`, runs both again.

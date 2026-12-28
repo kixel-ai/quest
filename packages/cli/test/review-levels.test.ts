@@ -6,7 +6,7 @@ import type { Size } from "@kixel-ai/quest-core/doc";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { passed } from "../src/review/record";
 import type { Round } from "../src/review/types";
-import { accept, FINDING, fakes, git, quest, review, seatTwo, setup, UNRECORDED, write } from "./review-fakes";
+import { accept, FINDING, fakes, git, quest, review, setup, UNRECORDED, write } from "./review-fakes";
 import { onGitHub, reviewersOf } from "./review-shared";
 
 afterEach(() => {
@@ -14,7 +14,6 @@ afterEach(() => {
 });
 
 fakes("a branch's level holds for its work, and a later PR from a branch of the same name starts over", async () => {
-	seatTwo();
 	const s = setup();
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	const deps = (number: number) => ({
@@ -43,7 +42,6 @@ fakes("a branch's level holds for its work, and a later PR from a branch of the 
 	restart(4);
 	expect((await review({ root: s.repo, size: "L" }, deps(10))).rounds.map((r) => r.findings.length)).toEqual([1, 1]);
 	restart(5);
-	stubEnv("QUEST_MODELS_FILE", undefined);
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	const next = await review({ root: s.repo, size: "S" }, deps(11));
 	expect(next.level).toBe("S");
@@ -143,7 +141,7 @@ fakes(
 	},
 );
 
-fakes("a writer's PR passes on Claude alone at every size and round, protected paths included", async () => {
+fakes("a writer's XS or S PR passes on Claude alone, every round, until it touches a guarded path", async () => {
 	const s = setup();
 	const { posts, statuses } = onGitHub(s.repo, [{ number: 11, body: "" }]);
 	stubEnv("FAKE_REPLY", JSON.stringify({ reviewed: true, score: 10, rationale: "Ready.", findings: [] }));
@@ -172,25 +170,23 @@ fakes("a writer's PR passes on Claude alone at every size and round, protected p
 		expect(await run("S")).toEqual([alone]);
 		for (const path of [".github/workflows/a.yml", ".github/CODEOWNERS"]) {
 			commit(path);
-			expect(await run("S"), path).toEqual([alone]);
+			expect(await run("S"), path).toEqual([alone, ["codex", "medium", "second", false]]);
+			git(s.repo, "rm", "-q", path);
+			git(s.repo, "commit", "-qm", "drop");
 		}
-		for (const size of ["M", "L", "XL"] as const) {
-			commit("src/lib.ts");
-			expect(await run(size), size).toEqual([["claude", "high", undefined, false]]);
-		}
+		expect(await run("S")).toEqual([alone]);
 
 		// Codex takes the lone seat when Claude cannot run.
 		commit("src/lib.ts");
 		stubEnv("FAKE_FAILS", "claude");
 		stubEnv("FAKE_LOGGED_OUT", "1");
-		expect(await run("XL")).toEqual([["codex", "high", undefined, false]]);
+		expect(await run("S")).toEqual([["codex", "medium", undefined, false]]);
 	} finally {
 		unstubAllGlobals();
 	}
 });
 
 fakes("a finding on a stale dependent outside the diff holds the head while the second seat is skipped", async () => {
-	seatTwo();
 	const s = setup();
 	const { statuses } = onGitHub(s.repo, [{ number: 11, body: "" }]);
 	const reply = (...findings: object[]) => JSON.stringify({ reviewed: true, score: 6, rationale: "Read.", findings });
@@ -273,7 +269,6 @@ fakes("--new starts over from a branch's review the PR's head does not continue"
 });
 
 fakes("a second seat's open findings send a --harness run back to a run of the level's reviewers", async () => {
-	seatTwo();
 	const s = setup();
 	const first = await quest("--root", s.repo, "review", "--size", "M");
 	expect(first.code, first.stderr).toBe(UNRECORDED);
@@ -294,7 +289,6 @@ fakes("a second seat's open findings send a --harness run back to a run of the l
 fakes(
 	"level XL seats Opus and Astra, numbering findings across seats, and a smaller later head stays at XL",
 	async () => {
-		seatTwo();
 		const s = setup();
 		const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
 		try {
@@ -337,7 +331,6 @@ fakes(
 );
 
 fakes("too few models left to fill level XL's seats is an outage, which --harness runs past", async () => {
-	seatTwo();
 	const s = setup();
 	// Without Codex, Opus alone cannot fill two seats.
 	stubEnv("FAKE_FAILS", "codex");
@@ -419,7 +412,6 @@ fakes("accepting a level XL head's findings refuses a lower level's rounds", asy
 });
 
 fakes("open findings escalate once they stall, with no lock, until a writer comments", async () => {
-	seatTwo();
 	const { repo } = setup();
 	const github = onGitHub(repo, [{ number: 11, body: "" }]);
 	try {
@@ -464,7 +456,6 @@ fakes("open findings escalate once they stall, with no lock, until a writer comm
 });
 
 fakes("an acceptance needs the user's attestation", async () => {
-	seatTwo();
 	const s = setup();
 	const { repo } = s;
 	onGitHub(repo, [{ number: 11, body: "" }]);

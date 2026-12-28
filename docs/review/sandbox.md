@@ -21,17 +21,19 @@ is unavailable. Claude Code uses only read tools and
 commands. Codex leaves out its skills catalog; it still loads the user's
 `$CODEX_HOME/AGENTS.md`, which no setting skips and a separate home would
 split the login, so the reviewer is told to disregard it. Claude Code loads no settings files, so
-none, even the user's own, loosens its sandbox. Codex skips the user's config,
+none, even the user's own, loosens its sandbox. [Antigravity](#antigravitys-rules) has no shell. Codex skips the user's config,
 whose project trust would load the checkout's `.codex/config.toml` and start its
 MCP servers outside the sandbox. Whether those flags isolate is up to each
 CLI's release, so `just review-sandbox`, in this repository, plants project MCP
-servers and hooks for both CLIs on a head, and for Claude Code local settings,
-an allow rule, an `env` shell prefix, an API key helper, and a status line. It
+servers and hooks for each CLI on a head, for Claude Code local settings,
+an allow rule, an `env` shell prefix, an API key helper, and a status line, and for Antigravity an agent
+named as Quest's own. It
 runs `quest review` with the installed CLIs and copies of your logins, and
 fails if any of it runs, the review trusts a new directory, the reviewer's
 flags let the planted rule allow a command, or a planted script its Bash runs
 writes, reads a file under `HOME` or an environment variable, or reaches the
-network. Claude Code and Codex run with a fresh
+network. It also fails if Antigravity reads a file its rules hide, or writes or runs a command when handed the
+tools to. Antigravity runs on your own home, where its login is, while Claude Code and Codex run with a fresh
 `HOME` and disposable CLI profiles. A provider launcher must work in that environment,
 including its login status command. A launcher that withholds its
 key there can install a `claude-gateway` command, which the suite runs as `claude`; Claude and
@@ -39,7 +41,7 @@ anything planted that runs can then see that key. A successful `--version` alone
 can start. A login with no file to copy, such as one in the macOS keychain, needs the CLI's
 credential exported instead: `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, or `CODEX_API_KEY`. It spends real usage, so CI never
 runs it; run it after upgrading any of the CLIs, or from a timer on a signed-in host. It tests
-Claude Code and Codex, and that Antigravity obeys the [hook](../agents.md) `quest setup` installs, or only those `QUEST_SANDBOX_CLIS` names (comma-separated), fails
+all three, and that Antigravity obeys the [hook](../agents.md) `quest setup` installs, or only those `QUEST_SANDBOX_CLIS` names (comma-separated), fails
 if any of them is missing or fails, and ends with each one's exact `--version` and status. The base is fetched first, since
 the sandbox has no network. The reviewer follows the base's `AGENTS.md` and `CLAUDE.md`, at the
 root and in each directory holding a changed path, never the checkout's, so a
@@ -79,3 +81,20 @@ holds the home directory, Claude Code counts as unavailable and its seat passes 
 writer's local review can still use Claude Code in `dontAsk` mode, while a contributor PR fails closed and
 waits for a sandboxed seat. Codex's MXC sandbox is checked independently, so Codex remains available on
 Windows when MXC passes the same checks as on Linux and macOS.
+
+### Antigravity's rules
+
+Antigravity gets no shell, since `agy --sandbox` runs on unconfined where its sandbox cannot start. Its
+reviewer is an agent Quest writes for each turn, with one tool, which reads a file, and settings that replace yours. They:
+
+- let it read the checkout and the diff files, by where a symlink, `..`, or `file://` URI leads
+- refuse any other path. One in the places the other reviewers never see, such as your home and logins, only fails the
+  call, but any path no rule names ends the turn with no review
+- refuse every command, write, web request, and MCP call, should a release hand the agent more tools
+
+Each turn runs in a private directory outside the repository, so no agent, hook, rule, or MCP server the checkout
+holds loads. Your own rules and hooks do not reach the reviewer. Your own MCP servers still start, but it cannot
+call their tools. With no search tool, it finds files by a list of those the head tracks.
+
+Quest needs `agy` 1.6.1 or later, and passes over Antigravity on Windows, where nobody has tested these rules, and
+where the checkout holds the home directory.

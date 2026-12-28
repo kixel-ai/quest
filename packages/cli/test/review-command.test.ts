@@ -5,19 +5,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { sessionFile } from "../src/review/state";
-import {
-	accept,
-	FINDING,
-	fakes,
-	git,
-	quest,
-	questFrom,
-	reviewed,
-	seatTwo,
-	setup,
-	UNRECORDED,
-	write,
-} from "./review-fakes";
+import { accept, FINDING, fakes, git, quest, questFrom, reviewed, setup, UNRECORDED, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
 
 const PASS = JSON.stringify({ score: 10, rationale: "Ready.", findings: [] });
@@ -53,7 +41,7 @@ fakes("each form of the command refuses the others' flags, and runs no reviewer"
 
 		[["range", "--base", "main", "--head", "feature"], "--seat"],
 		[[...range.slice(0, -1), "claude"], "--seat"],
-		[[...range.slice(0, -1), "agy/gemini-3-pro/high"], "agy never reviews; use claude or codex"],
+		[[...range.slice(0, -1), "gemini/gemini-3-pro/high"], "--seat"],
 		[[...range.slice(0, -1), "claude/claude-opus-5-6/max"], "--seat"],
 		[[...range, "--responses", "-"], "unknown option '--responses'"],
 		[[...range, "7"], "too many arguments"],
@@ -142,7 +130,6 @@ fakes("a stalled review asks for the maintainer even where GitHub attests no rou
 });
 
 fakes("a round is saved before GitHub hears of it, so a run that fails to record it repeats it for free", async () => {
-	seatTwo();
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);

@@ -41,21 +41,34 @@ interface Lineup {
 
 /**
  * What a run at `level` seats from: `--harness`'s reviewer alone; the ladder with the reviewer `--model` or
- * `--effort` names first, in place of the entry it stands in for; or the ladder as it is. A `contributor`'s PR
- * seats two at every level, which a host's one-model ladder cannot fill, and a writer's `docsOnly` one seats one.
+ * `--effort` names first, in place of the entry it stands in for; or the ladder as it is. A `guarded` change seats two
+ * at every level, which a host's one-model ladder cannot fill, and any other `docsOnly` one seats one. The harnesses
+ * in `owed` hold findings only they settle, so they rank within the seats, a backup among them.
  */
-export function seating(level: Size, choice: Choice, contributor: boolean, docsOnly: boolean): Lineup {
-	const ladder = reviewLadder(level, contributor, docsOnly);
+export function seating(
+	level: Size,
+	choice: Choice,
+	guarded: boolean,
+	docsOnly: boolean,
+	owed: ReadonlySet<ReviewHarness> = new Set(),
+): Lineup {
+	const ladder = reviewLadder(level, guarded, docsOnly);
 	if (choice.harness !== undefined) {
 		const { picked } = pickReviewer(level, choice);
 		return { ladder: { seats: 1, models: [picked] }, named: picked };
 	}
 	if (ladder.models.length < ladder.seats)
 		throw new ReviewInputError(
-			`this change needs ${ladder.seats} reviewers, and this host's models.json lists ${ladder.models.length} at level ${level}; add the other harness's to its reviews.${level}`,
+			`this change needs ${ladder.seats} reviewers, and this host's models.json lists ${ladder.models.length} at level ${level}; add another harness's to its reviews.${level}`,
 		);
-	if (choice.model === undefined && choice.effort === undefined) return { ladder };
+	const ranked = (models: readonly ReviewModel[], named?: ReviewModel): Ladder<ReviewModel> => {
+		const must = models.filter((each) => each === named || owed.has(each.harness));
+		const rest = models.filter((each) => !must.includes(each));
+		const first = [...must, ...rest.splice(0, Math.max(0, ladder.seats - must.length))];
+		return { seats: ladder.seats, models: [...models.filter((each) => first.includes(each)), ...rest] };
+	};
+	if (choice.model === undefined && choice.effort === undefined) return { ladder: ranked(ladder.models) };
 	const { picked, at } = pickReviewer(level, choice);
 	const rest = ladder.models.filter((_, i) => i !== at);
-	return { ladder: { seats: ladder.seats, models: [picked, ...rest] }, named: picked };
+	return { ladder: ranked([picked, ...rest], picked), named: picked };
 }

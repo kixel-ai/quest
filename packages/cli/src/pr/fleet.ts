@@ -182,8 +182,7 @@ function remaining(probe: HostProbe, entry: Model): number | null {
  * keychain that holds a login, nor start Codex's Windows sandbox, either of which may work in the worker's session.
  */
 function obstacle({ host, probe }: { host: string; probe: HostProbe }, { harness }: Model) {
-	// No check covers a CLI that only writes.
-	const found = harness === "agy" ? undefined : probe.reviewers?.[harness];
+	const found = probe.reviewers?.[harness];
 	if (found === undefined || found.state === "ready") return undefined;
 	const sessionBound =
 		host !== LOCAL &&

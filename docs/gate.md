@@ -185,7 +185,7 @@ admitted agent does not build immediately; on macOS, `load1` at least 2 or both
 ready). `quest gate status` prints the same snapshot, whose fields
 `quest schema gate status` prints.
 
-`reviewers` says whether each reviewing CLI (`claude`, `codex`) can run
+`reviewers` says whether each reviewing CLI (`claude`, `codex`, `agy`) can run
 there, by the checks a round makes before its first turn, with no model call: a
 `state` of `ready`, `missing`, `logged-out`, `unsupported` (this host cannot
 confine it, such as when Codex's sandbox starts no command), or `unavailable`,

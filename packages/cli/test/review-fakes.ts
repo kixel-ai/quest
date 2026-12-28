@@ -1,4 +1,4 @@
-// How the review tests run the fake Codex and Claude Code CLIs (review-clis.ts), and the fixture clone they run in.
+// How the review tests run the fake reviewer CLIs (review-clis.ts), and the fixture clone they run in.
 import { test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
-import { REVIEWS } from "../src/review/models";
 import { installed, run, type Transport } from "../src/review/process";
 import { flushReviews } from "../src/review/queue";
 import { review as reviewWith } from "../src/review/review";
@@ -153,7 +152,7 @@ export function write(dir: string, path: string, text: string) {
 export interface Setup {
 	repo: string;
 	bin: string;
-	/** Every logged invocation of the fake Codex and Claude Code, less `probes`. */
+	/** Every logged invocation of the fake reviewers, less `probes`. */
 	calls(): Call[];
 	/** The fake Codex's sandbox checks, which run each time a review or readiness check prepares it. */
 	probes(): Call[];
@@ -170,6 +169,8 @@ export interface Call {
 	readable?: Record<string, string> | undefined;
 	/** The checkout's `src/lib.ts` as a Claude Code turn read it, if any. */
 	lib?: string;
+	/** The files of an Antigravity turn's workspace, as they stood. */
+	workspace?: Record<string, string>;
 }
 
 /** Credentials and routes the running session may hold, cleared so each test sets its own. */
@@ -285,6 +286,9 @@ export function setup(
 	];
 	for (const name of [
 		...unset,
+		"FAKE_AGY",
+		"FAKE_AGY_DENIED",
+		"FAKE_AGY_VERSION",
 		"FAKE_LOGGED_OUT",
 		"FAKE_REJECTED",
 		"FAKE_LIMITED",
@@ -395,11 +399,3 @@ export const UNRECORDED = 1;
 /** Accept `repo`'s open findings, or those of the PR `args` names, on the user's own pick. */
 export const accept = (repo: string, reason: string, ...args: string[]) =>
 	quest("--root", repo, "review", "accept", ...args, "--reason", reason, "--user-asked");
-
-/** Seat two reviewers at every size, as a host's models.json may and every contributor's PR does. */
-export function seatTwo(): void {
-	const reviews = Object.fromEntries(Object.entries(REVIEWS).map(([size, ladder]) => [size, { ...ladder, seats: 2 }]));
-	const path = join(tempDir(), "models.json");
-	writeFileSync(path, JSON.stringify({ reviews }));
-	stubEnv("QUEST_MODELS_FILE", path);
-}

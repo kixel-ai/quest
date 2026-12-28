@@ -3,9 +3,8 @@
 `quest` ranks the harnesses, models, and efforts that write work of each size,
 the same for every repository unless its `AGENTS.md` names others. Claude Opus
 5.6 leads every code size, followed by Codex Astra and then Antigravity's Neon,
-which only writes: Claude Code and Codex alone run [`quest review`](review.md). Opus
-reviews a writer's PR alone, with Astra as its backup, while a contributor's needs both, so it
-waits for the reset while either is at its usage limit.
+which also backs up both in [`quest review`](review/seats.md). A PR that needs two reviewers
+waits for a reset only while two of the three are at their usage limits.
 A host replaces any of these built-in ladders in [its `models.json`](#configure-a-hosts-models).
 
 | Size | Writers, in order |
@@ -55,7 +54,8 @@ change; every size you leave out keeps its built-in ladder:
       "seats": 2,
       "models": [
         { "harness": "claude", "model": "claude-opus-5-6", "effort": "high" },
-        { "harness": "codex", "model": "gpt-6.3-astra", "effort": "medium" }
+        { "harness": "codex", "model": "gpt-6.3-astra", "effort": "medium" },
+        { "harness": "agy", "model": "gemini-4-neon", "effort": "medium" }
       ]
     }
   },
@@ -70,11 +70,11 @@ change; every size you leave out keeps its built-in ladder:
 | `reviews` | By size, how many `seats` (1 or 2) review at once, and the `models` that fill them in order: at least one per seat, and at most one per harness, never the same model twice, since two seats take two of different families |
 | `experiments` | `false` keeps this host out of the built-in writer A/B; `true` by default |
 
-- `harness` is `claude`, `codex`, or `agy`, and only the first two review. `effort` is `low`,
+- `harness` is `claude`, `codex`, or `agy`. `effort` is `low`,
   `medium`, `high`, or `xhigh`, never `max`.
-- A contributor's PR seats two reviewers whatever `seats` says, and a writer's docs-only one
-  seats one ([Levels and seats](review/seats.md)). List a `claude` and a `codex` model at every size you
-  change, or `quest review` refuses a contributor's PR there.
+- A guarded PR seats two reviewers whatever `seats` says, and a docs-only one
+  seats one ([Levels and seats](review/seats.md)). List models of at least two harnesses at every size you
+  change, or `quest review` refuses a guarded PR there.
 - Replacing any size of `writers` keeps the host out of the writer A/B at every
   size, so your ladder always leads. Work kept out records `excluded`, so the
   experiments panel does not count it as a missing draw.

@@ -17,6 +17,7 @@ import {
 	TransientReviewFailure,
 	UnreviewedError,
 } from "./errors";
+import type { ReviewHarness } from "./harness";
 import type { Context } from "./harnesses/types";
 import { covers, present, roundDiff } from "./history";
 import { changedPaths } from "./instructions";
@@ -60,6 +61,10 @@ export interface Open {
 	at?: number;
 }
 
+/** The one reviewer that settles `open` on a contributor's PR: whichever raised a `Security pass:` finding. */
+export const soleSettler = ({ finding, holder }: Open): ReviewHarness | undefined =>
+	securityFinding(finding.title) ? (finding.raised ?? holder).reviewer : undefined;
+
 /** What picks a run's seats: the reviewers seated, pick first, whether the level picked them, and the branch's sessions. */
 interface Seating {
 	seated: ReviewModel[];
@@ -89,12 +94,12 @@ export function seatsFor({ seated, auto, contributor, sessions, opens, responses
 	kept: Session[];
 } {
 	const settler = (open: Open): number => {
-		if (!contributor || !securityFinding(open.finding.title)) return 0;
-		const { reviewer } = open.finding.raised ?? open.holder;
+		const reviewer = contributor ? soleSettler(open) : undefined;
+		if (reviewer === undefined) return 0;
 		const at = seated.findIndex((each) => each.harness === reviewer);
 		if (at < 0)
 			throw new ReviewInputError(
-				`${reviewer} raised a Security pass: finding only it settles, and this run does not seat it; run it, or pass --new to review the whole change again`,
+				`${reviewer} raised a Security pass: finding only it settles, and this run does not seat it; list it in this level of the host's models.json reviews, run on a host that does, or pass --new to review the whole change again`,
 			);
 		return at;
 	};

@@ -15,8 +15,10 @@ Check these first, and tell the user what is missing:
 - `git --version` is 2.41 or later, which `quest review` needs.
 - `gh auth status` succeeds, or `GH_TOKEN` is set. If neither, ask the user to
   run `gh auth login`.
-- Claude Code, Codex, or both are logged in. Either one can review a
-  writer's pull request; a contributor's needs both.
+- Claude Code, Codex, or both are logged in. Either one can review an `XS` or
+  `S` pull request; larger ones, contributors', and ones that change workflows,
+  actions, or `CODEOWNERS` need two of Claude Code, Codex, and Antigravity
+  (`agy` 1.6.1 or later).
 - On Linux, `bwrap` and `socat` are on `PATH`, for the sandbox of Claude Code
   reviews.
 - The GitHub repository allows auto-merge and the merge method the user wants

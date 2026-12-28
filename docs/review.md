@@ -4,7 +4,7 @@ Before you start, you need:
 
 - Git 2.41 or later
 - on Linux, `bwrap` (bubblewrap) and `socat` on `PATH` for [Claude Code's sandbox](review/sandbox.md#claude-codes-sandbox)
-- a logged-in Claude Code or Codex for a writer's PR, and both for a contributor's or where the host's `models.json` seats two
+- a logged-in Claude Code, Codex, or Antigravity (`agy` 1.6.1 or later) for a writer's `XS`, `S`, or docs-only PR, and two of them for any guarded PR and any other `M` and up
 
 `quest review` has other sessions review the checkout's committed and pushed branch before it is marked ready:
 
@@ -44,7 +44,7 @@ or use a full clone before reviewing.
 
 ## Protected paths
 
-[The paths](review/protected-paths.md) whose change never lands without a passing review.
+[The paths](review/protected-paths.md) whose change always needs two reviewers.
 
 ## Accept open findings
 

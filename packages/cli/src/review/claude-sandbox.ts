@@ -12,7 +12,7 @@ import { privateDirectory } from "../sys/state-io";
 import { queryPath } from "../telemetry/query";
 import { brokerPath, ingestPath } from "../telemetry/tokens";
 import { ReviewerUnavailableError } from "./errors";
-import { linuxReviewDirectory } from "./harness";
+import { linuxReviewDirectory, type ReviewHarness } from "./harness";
 import { gitSettings, KEPT_ENVIRONMENT } from "./sandbox-env";
 
 /** The variables a reviewer's commands keep; every other is withheld, since any may hold a credential. */
@@ -209,7 +209,7 @@ export function confinementDeniedRead(paths: ConfinementPaths, env: NodeJS.Proce
 	].filter((path): path is string => path !== undefined && path !== "" && isAbsolute(path));
 }
 
-export function assertHomeOutside(paths: ConfinementPaths, harness: "claude" | "codex"): void {
+export function assertHomeOutside(paths: ConfinementPaths, harness: ReviewHarness): void {
 	const home = present([paths.home]).find((dir) => paths.own.some((path) => inside(dir, path)));
 	if (home !== undefined)
 		throw new ReviewerUnavailableError(

@@ -3,12 +3,12 @@ import { join } from "node:path";
 import { gitSettings, keptEnvironmentNames } from "./sandbox-env";
 
 /** The CLIs that review PRs. */
-export const REVIEW_HARNESSES = ["claude", "codex"] as const;
+export const REVIEW_HARNESSES = ["claude", "codex", "agy"] as const;
 export type ReviewHarness = (typeof REVIEW_HARNESSES)[number];
 
-/** The CLIs that run interactive sessions, which adds one that writes but never reviews. */
-export const HARNESSES = [...REVIEW_HARNESSES, "agy"] as const;
-export type HarnessName = (typeof HARNESSES)[number];
+/** The CLIs that run interactive sessions, every one of which also reviews. */
+export const HARNESSES = REVIEW_HARNESSES;
+export type HarnessName = ReviewHarness;
 
 /** How a CLI's login is restored, and the errors it fails a turn with once the login is gone. */
 interface Login {
@@ -28,6 +28,11 @@ export const LOGINS = {
 	// Such as "unexpected status 401 Unauthorized: ..." or "Your access token could not be refreshed
 	// because your refresh token was revoked. Please log out and sign in again."
 	codex: { command: "codex login", unauthorized: /\b401 Unauthorized\b|sign in again/ },
+	// Such as "authentication failed or timed out", which it ends a headless turn with.
+	agy: {
+		command: "agy login",
+		unauthorized: /authentication (?:required|failed or timed out)|not logged into Antigravity|Please sign in/,
+	},
 } as const satisfies Record<ReviewHarness, Login>;
 
 /**

@@ -20,7 +20,7 @@ export interface ReviewModel extends Model {
 export const DEFAULT_SIZE: Size = "M";
 
 const opus = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-opus-5-6", effort });
-const neon = (effort: string): Model => ({ harness: "agy", model: "gemini-4-neon", effort });
+const neon = (effort: string): ReviewModel => ({ harness: "agy", model: "gemini-4-neon", effort });
 const astra = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-6.3-astra", effort });
 
 /**
@@ -66,20 +66,19 @@ export interface Ladder<T extends Model = Model> {
 }
 
 /**
- * The built-in review ladder. Opus reviews a writer's PR alone at every size (maintainer, 2026-12-27), since most of what
- * Astra raised beside it was refuted; {@link reviewLadder} seats both on a contributor's. A model past the seats backs up
- * one that cannot run (missing, logged out, or at its usage limit), so Astra covers for Opus on a single seat; fewer
- * runnable models than seats is an outage, so two seats wait until both families can run. M and up run Opus at `high`
- * (`xhigh` `/code-review` runs burned disproportionate quota), and Astra stays leaner than its writers on L/XL, where
- * `high`/`xhigh` reviews cost 5–10× Opus per subscription dollar without cutting escapes. Most of Sonnet's findings were
- * refuted, so it never reviews.
+ * The built-in review ladder. Opus reviews an XS or S PR alone, and Astra joins it from M up (maintainer, 2026-12-27);
+ * {@link reviewLadder} seats two on a guarded one. A model past the seats backs up one that cannot run (missing, logged
+ * out, or at its usage limit), so Neon takes the second seat while Codex waits for its reset; fewer runnable models than
+ * seats is an outage. M and up run Opus at `high` (`xhigh` `/code-review` runs burned disproportionate quota), and Astra
+ * stays leaner than its writers on L/XL, where `high`/`xhigh` reviews cost 5–10× Opus per subscription dollar without
+ * cutting escapes. Most of Sonnet's findings were refuted, so it never reviews.
  */
 export const REVIEWS: Record<Size, Ladder<ReviewModel>> = {
-	XS: { seats: 1, models: [opus("medium"), astra("medium")] },
-	S: { seats: 1, models: [opus("medium"), astra("medium")] },
-	M: { seats: 1, models: [opus("high"), astra("medium")] },
-	L: { seats: 1, models: [opus("high"), astra("medium")] },
-	XL: { seats: 1, models: [opus("high"), astra("high")] },
+	XS: { seats: 1, models: [opus("medium"), astra("medium"), neon("medium")] },
+	S: { seats: 1, models: [opus("medium"), astra("medium"), neon("medium")] },
+	M: { seats: 2, models: [opus("high"), astra("medium"), neon("medium")] },
+	L: { seats: 2, models: [opus("high"), astra("medium"), neon("high")] },
+	XL: { seats: 2, models: [opus("high"), astra("high"), neon("high")] },
 };
 
 /** The ladders this host runs, and whether it draws the built-in writer A/B. */
@@ -119,12 +118,12 @@ export function ladders(): Ladders {
 }
 
 /**
- * `level`'s ladder, seating two on a `contributor`'s PR, whose author cannot push to its base. A writer's of documents
- * alone (`docsOnly`) seats one, at the level's effort, even where this host's models.json seats two.
+ * `level`'s ladder, seating two when `guarded`: a contributor's PR, or a change to a protected path or the code owners.
+ * Any other of documents alone (`docsOnly`) seats one, at the level's effort.
  */
-export function reviewLadder(level: Size, contributor: boolean, docsOnly: boolean): Ladder<ReviewModel> {
+export function reviewLadder(level: Size, guarded: boolean, docsOnly: boolean): Ladder<ReviewModel> {
 	const ladder = ladders().reviews[level];
-	if (contributor) return { ...ladder, seats: 2 };
+	if (guarded) return { ...ladder, seats: 2 };
 	return docsOnly ? { ...ladder, seats: 1 } : ladder;
 }
 

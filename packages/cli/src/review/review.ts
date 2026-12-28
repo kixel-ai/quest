@@ -11,8 +11,8 @@
 //
 // The first seat settles every open finding, but a contributor's security
 // findings, which the reviewer that raised each settles. A level with a second
-// seat reviews there on its own, and later rounds of a writer's
-// PR skip it until the change touches a new file.
+// seat reviews there on its own, and later rounds of an
+// unguarded PR skip it until the change touches a new file.
 
 import { dirname } from "node:path";
 import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
@@ -57,6 +57,7 @@ import {
 	SeatFailure,
 	seatsFor,
 	sessionIn,
+	soleSettler,
 	sparable,
 } from "./seats";
 import { floorPlanned, postedLevel, recordedSize, reviewSize, type Sized } from "./size";
@@ -327,14 +328,17 @@ export async function runReviewEngine(
 
 	const { files, rules, guarded, docsOnly } = baseRules(root, baseSha, mergeBase, head);
 	const orchestrator = orchestratorDecisions(commitReader((args) => git(root, args), baseSha));
-	// Untrusted code needs both families. A writer's protected path instead keeps its gates and `--orchestrator` refusals.
-	const both = contributor !== null;
+	// Two reviewers read untrusted code and a protected path at every size, and no later round skips one.
+	const both = contributor !== null || guarded;
 
 	let level = levelAt(sized.size);
 
+	// The reviewers holding a contributor's security findings, which no other settles.
+	const owed = new Set(contributor === null ? [] : opens.flatMap((open) => soleSettler(open) ?? []));
+
 	// Accepting runs no reviewer, so it picks none. Otherwise the flags and missing `--responses` are
 	// checked before any reviewer starts.
-	if (options.accept === undefined) plan(fill(seating(level, options, both, docsOnly).ladder, () => true));
+	if (options.accept === undefined) plan(fill(seating(level, options, both, docsOnly, owed).ladder, () => true));
 
 	// Digests of content only, so a base that moved without changing them restates nothing.
 	const given = {
@@ -573,7 +577,7 @@ export async function runReviewEngine(
 		};
 	}
 
-	const lineup = seating(level, options, both, docsOnly);
+	const lineup = seating(level, options, both, docsOnly, owed);
 	const required = reviewLadder(level, both, docsOnly).seats;
 	const skipped: Skip[] = [];
 	const messages: string[] = [];

@@ -128,11 +128,14 @@ test("a config quest cannot read or accept fails, naming the file and field", as
 		[{ writers: { M: [{ ...fable, effort: "max" }] } }, "writers.M[0].effort is not one of low, medium, high, xhigh"],
 		[{ advice: { M: [{ ...fable, effort: "max" }] } }, "advice.M[0].effort is not one of low, medium, high, xhigh"],
 		[seats(1, { ...fable, effort: "max" }), "reviews.M.models[0].effort is not one of low, medium, high, xhigh"],
-		[seats(1, { ...fable, harness: "agy" }), "reviews.M.models[0].harness is not one of claude, codex"],
+		[seats(1, { ...fable, harness: "gemini" }), "reviews.M.models[0].harness is not one of claude, codex, agy"],
 		[seats(2, fable), "reviews.M.models holds fewer than 2 models"],
 		[seats(3, fable), "reviews.M.seats is not an integer from 1 to 2"],
 		[seats(2, fable, { ...fable, model: "claude-opus-5-6" }), "reviews.M.models[1] appears twice"],
-		[seats(1, fable, { ...sol, model: "anthropic/Claude-Fable-5.2" }), "reviews.M.models lists one model under both"],
+		[
+			seats(1, fable, { ...sol, model: "anthropic/Claude-Fable-5.2" }),
+			"reviews.M.models lists one model under two harnesses",
+		],
 	] as const) {
 		const path = configure(config);
 		const { code, stdout, stderr } = await run("models", "S");

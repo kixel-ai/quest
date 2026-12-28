@@ -78,7 +78,7 @@ fast *paths:
     @bun --no-env-file scripts/fast.ts "$@"
 
 # Check that `quest review` runs nothing a reviewed head plants, with the real
-# Codex and Claude Code CLIs, and that Antigravity obeys Quest's hook. Uses each CLI's login and spends its
+# Codex, Claude Code, and Antigravity CLIs, and that Antigravity obeys Quest's hook. Uses each CLI's login and spends its
 # usage; run it after upgrading any of them. Arguments go to `bun test`, such as
 # `-t codex`. Installs first, since it runs `bun test` directly, without the
 # setup steps `just test` runs.

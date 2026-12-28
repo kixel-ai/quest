@@ -16,7 +16,6 @@ import {
 	quest,
 	review,
 	reviewed,
-	seatTwo,
 	setup,
 	UNRECORDED,
 	write,
@@ -35,10 +34,10 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	const EFFORTS = ["low", "medium", "high", "xhigh"];
 	const rank = (e: Model) => EFFORTS.indexOf(e.effort);
 	for (const [i, level] of SIZES.entries()) {
-		// A contributor's PR seats two of different families at every size, and a writer's Opus alone.
+		// A guarded change seats two of different families at every size.
 		const { seats, models } = reviewLadder(level, true, false);
 		expect(seats).toBe(2);
-		expect(REVIEWS[level].seats).toBe(1);
+		expect(REVIEWS[level].seats).toBe(level === "XS" || level === "S" ? 1 : 2);
 		expect(new Set(models.map((e) => e.harness)).size).toBe(models.length);
 		if (i === 0) continue;
 		// No reviewer weakens as PR size increases.
@@ -46,27 +45,31 @@ test("review levels order by size, and their ladders fill seats left to right fr
 			expect(rank(models.find((e) => e.harness === lower.harness)!)).toBeGreaterThanOrEqual(rank(lower));
 	}
 
-	// With either family down, two seats leave one empty (outage), and a single one passes to the other family.
+	// Neon takes the seat of a family that is down. With two down, two seats leave one empty, an outage.
 	const withoutHarness =
 		(...harnesses: string[]) =>
 		(e: Model) =>
 			!harnesses.includes(e.harness);
-	const seated = (level: Size, runs: (e: Model) => boolean, contributor = true, docsOnly = false) =>
-		named(fill(reviewLadder(level, contributor, docsOnly), runs)).map((each) => each.split(" ")[1]);
+	const seated = (level: Size, runs: (e: Model) => boolean, guarded = true, docsOnly = false) =>
+		named(fill(reviewLadder(level, guarded, docsOnly), runs)).map((each) => each.split(" ")[1]);
 	for (const level of SIZES) {
-		expect(seated(level, withoutHarness("codex"))).toEqual(["claude-opus-5-6"]);
-		expect(seated(level, withoutHarness("claude"))).toEqual(["gpt-6.3-astra"]);
+		expect(seated(level, () => true)).toEqual(["claude-opus-5-6", "gpt-6.3-astra"]);
+		expect(seated(level, withoutHarness("codex"))).toEqual(["claude-opus-5-6", "gemini-4-neon"]);
+		expect(seated(level, withoutHarness("claude"))).toEqual(["gpt-6.3-astra", "gemini-4-neon"]);
+		expect(seated(level, withoutHarness("codex", "agy"))).toEqual(["claude-opus-5-6"]);
 	}
-	expect(seated("XL", () => true)).toEqual(["claude-opus-5-6", "gpt-6.3-astra"]);
-	// A writer's PR seats Opus, with Astra as its backup, documents alone or not.
-	for (const level of SIZES)
-		for (const docsOnly of [false, true]) {
-			expect(named(fill(reviewLadder(level, false, docsOnly), () => true))).toEqual([
-				`claude claude-opus-5-6 ${level === "XS" || level === "S" ? "medium" : "high"}`,
-			]);
-			expect(seated(level, withoutHarness("claude"), false, docsOnly)).toEqual(["gpt-6.3-astra"]);
-			expect(seated(level, () => true, true, docsOnly)).toHaveLength(2);
-		}
+	// Documents alone seat one, with the other families as its backups, unless guarded.
+	for (const level of ["M", "L", "XL"] as const) {
+		expect(seated(level, () => true, false)).toEqual(["claude-opus-5-6", "gpt-6.3-astra"]);
+		expect(named(fill(reviewLadder(level, false, true), () => true))).toEqual(["claude claude-opus-5-6 high"]);
+		expect(seated(level, withoutHarness("claude"), false, true)).toEqual(["gpt-6.3-astra"]);
+		expect(seated(level, () => true, true, true)).toHaveLength(2);
+	}
+	for (const level of ["XS", "S"] as const) {
+		expect(seated(level, () => true, false)).toEqual(["claude-opus-5-6"]);
+		expect(seated(level, withoutHarness("claude"), false)).toEqual(["gpt-6.3-astra"]);
+		expect(seated(level, withoutHarness("claude", "codex"), false)).toEqual(["gemini-4-neon"]);
+	}
 
 	const at = (level: Size) => {
 		const { harness, model, effort } = pickReviewer(level, {}).picked;
@@ -239,7 +242,6 @@ fakes.each([
 ] as const)(
 	"a missing or logged-out %s is an outage at two seats, though %s can run",
 	async (harness, other, loggedOut) => {
-		seatTwo();
 		const s = setup();
 		only(s, other);
 		const missing = await quest("--root", s.repo, "review");
@@ -276,7 +278,6 @@ fakes.each([
 ] as const)(
 	"a login the API rejects on %s names its profile, a usage limit its reset, and neither records a round",
 	async (harness, profile, rejection, loggedOut, limit, limited) => {
-		seatTwo();
 		const s = setup();
 		stubEnv(profile, "/work");
 		stubEnv("FAKE_FAILS", harness);
@@ -329,7 +330,6 @@ fakes(
 );
 
 fakes("a reviewer's first turn that hit its usage limit after its session opened is still queued", async () => {
-	seatTwo();
 	const s = setup(null);
 	stubEnv("FAKE_FAILS", "gpt-6.3-astra");
 	stubEnv("FAKE_LIMITED", "reset");
@@ -359,19 +359,18 @@ fakes.each([
 	["broken", "Codex's sandbox could not start a command (exit 3)"],
 	["open", "Codex's sandbox let a read-only command write"],
 ])("a Codex whose sandbox is %s gives up its seat before any turn", async (sandbox, error) => {
-	seatTwo();
 	const s = setup(null);
 	stubEnv("FAKE_SANDBOX", sandbox);
 	const run = (size: "S" | "M") => review({ root: s.repo, size }, { env: process.env, queue: () => {} });
-	// Two seats need both families, so the review is an outage that names why.
+	// With no backup signed in, the review is an outage that names why.
 	const failed = await run("M").catch((error: unknown) => error);
 	expect(failed).toBeInstanceOf(ReviewOutageError);
 	expect((failed as ReviewOutageError).message).toContain(error);
 	expect((failed as ReviewOutageError).skipped).toEqual([
 		expect.objectContaining({ harness: "codex", reason: "not supported" }),
+		expect.objectContaining({ harness: "agy", reason: "logged out" }),
 	]);
 	// One seat goes to Claude.
-	stubEnv("QUEST_MODELS_FILE", undefined);
 	expect((await run("S")).rounds.map((round) => round.reviewer)).toEqual(["claude"]);
 	expect(s.calls().filter((call) => call.argv[0] === "exec")).toEqual([]);
 });
@@ -395,7 +394,6 @@ fakes.each([
 });
 
 fakes("Codex reaches a gateway at OPENAI_BASE_URL, whose persistent 429 is the pool's usage limit", async () => {
-	seatTwo();
 	const s = setup();
 	stubEnv("FAKE_FAILS", "codex");
 	stubEnv("FAKE_LOGGED_OUT", "1");
@@ -428,7 +426,6 @@ fakes("Codex reaches a gateway at OPENAI_BASE_URL, whose persistent 429 is the p
 });
 
 fakes("a TPM rate limit that lifts within seconds is waited out in-process", async () => {
-	seatTwo();
 	const s = setup();
 	stubEnv("FAKE_FAILS", "codex");
 	stubEnv("FAKE_LIMITED", "tpm-once");

@@ -29,7 +29,7 @@ function probed(host: string, given: Partial<HostProbe> & { load?: number; headr
 		cpu: { budget: 40, running: 0, runningCpu: load, queued: 0, queuedCpu: 0, backlog: false, pressure: null },
 		ready: true,
 		reason: null,
-		reviewers: { claude: { state: "ready" }, codex: { state: "ready" } },
+		reviewers: all,
 		reviews: models.REVIEWS,
 		...rest,
 	};
@@ -92,29 +92,34 @@ test("hosts with room rank as listed, whatever their load or memory, and one tha
 	expect(ranked[0]).toMatchObject({ ready: true, load: 0.5, entry: 0, error: null });
 });
 
-/** The probe fields of a host whose own models.json seats both reviewers at M. */
-const seatsTwo = { reviews: { ...models.REVIEWS, M: { ...models.REVIEWS.M, seats: 2 } } };
+/** A host without Antigravity, whose two seats need both other reviewers. */
+const agyless = { ...all, agy: bad("missing") };
 
 test("a host is excluded when its review sandbox is broken or too few reviewers can run", () => {
 	const { names, excluded } = fleetOf(
 		[
-			probed("broken", { reviewers: { ...all, codex: bad("unsupported") }, ...seatsTwo }),
-			probed("alone", { reviewers: { ...all, codex: bad("missing") }, ...seatsTwo }),
-			probed("spent", { quota: { claude: percent(0) }, ...seatsTwo }),
-			probed("sound two", seatsTwo),
+			probed("broken", { reviewers: { ...all, codex: bad("unsupported") } }),
+			probed("alone", { reviewers: { ...agyless, codex: bad("missing") } }),
+			probed("spent", { reviewers: agyless, quota: { claude: percent(0) } }),
+			probed("exhausted", { quota: { codex: percent(0), agy: percent(0) } }),
 			probed("sound"),
+			// Antigravity takes the seat of a reviewer that is missing or out of quota.
+			probed("backed up", { reviewers: { ...all, codex: bad("missing") } }),
+			probed("limited", { quota: { codex: percent(0) } }),
 			// A quest there that reports no reviewers says nothing against it, and with no ladder it runs the built-in one.
 			probed("older", { reviewers: undefined as never }),
-			probed("unconfigured", { reviewers: { ...all, codex: bad("missing") }, reviews: undefined as never }),
+			probed("unconfigured", { reviewers: { ...agyless, codex: bad("missing") }, reviews: undefined as never }),
 		],
 		"",
 		"M",
 	);
-	expect(names).toEqual(["sound two", "sound", "older", "unconfigured"]);
+	expect(names).toEqual(["sound", "older", "backed up", "limited"]);
 	expect(excluded).toEqual([
 		"broken: codex cannot review there: why",
-		"alone: too few reviewers can run: codex missing",
-		"spent: too few reviewers can run: claude limited",
+		"alone: too few reviewers can run: codex missing, agy missing",
+		"spent: too few reviewers can run: claude limited, agy missing",
+		"exhausted: too few reviewers can run: codex limited, agy limited",
+		"unconfigured: too few reviewers can run: codex missing, agy missing",
 	]);
 	// A host's own review ladder decides, not this one's.
 	const own = (seats: number, ...ranked: models.ReviewModel[]) => ({ reviews: { M: { seats, models: ranked } } });
@@ -137,9 +142,9 @@ test("a host is excluded when its review sandbox is broken or too few reviewers 
 		"codex: too few reviewers can run: codex missing",
 		"prefixed: too few reviewers can run: codex limited",
 	]);
-	// Every built-in size seats Claude alone, so only a host where no reviewer runs, or Claude's sandbox is broken, is out.
-	const codexless = { ...all, codex: bad("missing") };
-	for (const size of ["XS", "S", "M", "L", "XL"] as const) {
+	// XS and S seat Claude alone, so only a host where no reviewer runs, or Claude's sandbox is broken, is out.
+	const codexless = { ...agyless, codex: bad("missing") };
+	for (const size of ["XS", "S"] as const) {
 		const built = fleetOf(
 			[
 				probed("alone", { reviewers: codexless }),
@@ -154,17 +159,21 @@ test("a host is excluded when its review sandbox is broken or too few reviewers 
 		expect([...built.names].sort(), size).toEqual(["alone", "backup", "spent"]);
 		expect(built.excluded, size).toEqual([
 			"broken: claude cannot review there: why",
-			"none: too few reviewers can run: claude logged-out, codex missing",
+			"none: too few reviewers can run: claude logged-out, codex missing, agy missing",
 		]);
 	}
 });
 
-test("a contributor's PR goes only to a host that can seat both reviewers, and a writer's to one with either", () => {
+test("a contributor's PR goes only to a host that can seat two reviewers, whatever its own ladder seats", () => {
 	const url = "https://github.com/o/r/pull/1";
 	const [opus] = models.REVIEWS.M.models;
 	const probes = [
-		probed("missing", { reviewers: { ...all, codex: bad("missing") } }),
-		probed("spent", { quota: { codex: percent(0) } }),
+		probed("missing", { reviewers: { ...agyless, codex: bad("missing") } }),
+		probed("one", {
+			reviewers: { ...agyless, codex: bad("missing") },
+			reviews: { M: { ...models.REVIEWS.M, seats: 1 } },
+		}),
+		probed("backup", { quota: { codex: percent(0) } }),
 		probed("single", { reviews: { M: { seats: 1, models: [opus!] } } }),
 		probed("both"),
 	];
@@ -174,20 +183,21 @@ test("a contributor's PR goes only to a host that can seat both reviewers, and a
 		const { ranked, excluded } = item!.fleet!;
 		return { names: ranked.map(({ host }) => host), excluded: excluded.map(({ host, why }) => `${host}: ${why}`) };
 	};
-	expect(place()).toEqual({ names: ["missing", "spent", "single", "both"], excluded: [] });
+	const missing = "too few reviewers can run: codex missing, agy missing";
+	expect(place()).toEqual({ names: ["one", "backup", "single", "both"], excluded: [`missing: ${missing}`] });
 	expect(place(new Set([url]))).toEqual({
-		names: ["both"],
+		names: ["backup", "both"],
 		excluded: [
-			"missing: too few reviewers can run: codex missing",
-			"spent: too few reviewers can run: codex limited",
+			`missing: ${missing}`,
+			`one: ${missing}`,
 			"single: its models.json lists too few reviewers at M for a contributor's PR",
 		],
 	});
 });
 
 test("SSH hides a macOS login and Codex's Windows sandbox, so neither excludes a remote host", () => {
-	const mac = { os: "macos" as const, reviewers: { ...all, claude: bad("logged-out") }, ...seatsTwo };
-	const windows = { os: "windows" as const, reviewers: { ...all, codex: bad("unsupported") }, ...seatsTwo };
+	const mac = { os: "macos" as const, reviewers: { ...agyless, claude: bad("logged-out") } };
+	const windows = { os: "windows" as const, reviewers: { ...agyless, codex: bad("unsupported") } };
 	expect(fleetOf([probed("mac", mac), probed("win", windows)], "", "M")).toMatchObject({
 		names: ["mac", "win"],
 		ranked: [{ entry: 0 }, { entry: 0 }],
@@ -210,7 +220,7 @@ test("a host runs the first entry it can, naming those passed over, and ranks be
 		probed("full", { ready: false, reason: "queue" }),
 		// Its model has quota left, whatever the provider's total says.
 		probed("model", { load: 35, quota: { codex: { ...percent(0), models: { [astra!.model]: percent(5) } } } }),
-		probed("none", { quota: { ...spent, claude: percent(0) } }),
+		probed("none", { quota: { ...spent, claude: percent(0), agy: percent(0) } }),
 	]);
 	expect(ranked.map(({ host, entry }) => [host, entry])).toEqual([
 		["model", 0],

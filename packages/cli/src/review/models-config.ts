@@ -36,9 +36,9 @@ const seated = s.refine(
 	}),
 	({ seats, models }, at) => {
 		if (models.length < seats) at.fail(`holds fewer than ${seats} models, one per seat`, "models");
-		// A gateway can serve one model to both harnesses, which would seat a single opinion twice.
+		// A gateway can serve one model to two harnesses, which would seat a single opinion twice.
 		if (new Set(models.map(({ model }) => modelKey(model))).size < models.length)
-			at.fail("lists one model under both harnesses", "models");
+			at.fail("lists one model under two harnesses", "models");
 	},
 );
 

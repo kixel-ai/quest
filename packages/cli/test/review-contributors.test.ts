@@ -190,6 +190,45 @@ fakes("only every reviewer's own clear on the exact head and body clears a contr
 	}
 });
 
+fakes("a backup that raised a contributor's Security pass finding keeps its seat until it settles it", async () => {
+	const s = setup();
+	const pull = { number: 12, body: "Fix it.", author: { login: "stranger", association: "NONE" } };
+	const writes = onGitHub(s.repo, [pull]);
+	const threat = { ...FINDING, title: "Security pass: runs a script" };
+	const reply = (...findings: object[]) => JSON.stringify({ reviewed: true, score: 5, rationale: "Read.", findings });
+	write(s.repo, ".tmp/responses.md", "1. Dropped it.\n2. Dropped it.\n");
+	const responses = ["--responses", join(s.repo, ".tmp", "responses.md")];
+	const run = (...args: string[]) => quest("--root", s.repo, "review", "--size", "M", "--json", ...args);
+	const seated = ({ code, stdout, stderr }: Awaited<ReturnType<typeof run>>) => {
+		expect(code, stderr).toBe(0);
+		return (JSON.parse(stdout) as { rounds: Round[] }).rounds.map(({ reviewer }) => reviewer);
+	};
+	try {
+		stubEnv("FAKE_AGY", "1");
+		stubEnv("FAKE_REPLY", reply(threat));
+		stubEnv("FAKE_LIMITED", "reset");
+		stubEnv("FAKE_FAILS", "codex");
+		expect(seated(await run())).toEqual(["claude", "agy"]);
+		// Codex is back, yet no other reviewer settles Neon's finding, so with Neon out the round waits.
+		write(s.repo, "src/lib.ts", "export const x = 5;\n");
+		git(s.repo, "commit", "-qam", "drop the script");
+		stubEnv("FAKE_REPLY", reply());
+		stubEnv("FAKE_FAILS", "agy");
+		const waits = await run(...responses);
+		expect(waits.code, waits.stderr).toBe(3);
+		expect(waits.stderr).toContain("gemini-4-neon medium");
+		stubEnv("FAKE_LIMITED", undefined);
+		expect(seated(await run(...responses))).toEqual(["claude", "agy"]);
+		expect(writes.statuses.at(-1)!.description).toContain("security clear: passed");
+		// With nothing left to settle, Codex takes its own seat back.
+		write(s.repo, "src/lib.ts", "export const x = 6;\n");
+		git(s.repo, "commit", "-qam", "edit");
+		expect(seated(await run())).toEqual(["claude", "codex"]);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
 fakes("only the reviewer that raised a contributor's Security pass finding settles it", async () => {
 	const s = setup();
 	const pull = { number: 12, body: "Fix it.", author: { login: "stranger", association: "NONE" } };

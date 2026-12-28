@@ -16,7 +16,6 @@ import {
 	quest,
 	questFrom,
 	reviewed,
-	seatTwo,
 	setup,
 	UNRECORDED,
 	write,
@@ -134,7 +133,6 @@ fakes("accepting a named PR takes the rounds read against its base through anoth
 });
 
 fakes("accept refuses the findings of a lone harness's level L round", async () => {
-	seatTwo();
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
 	const head = git(s.repo, "rev-parse", "HEAD");
@@ -156,7 +154,6 @@ fakes("accept refuses the findings of a lone harness's level L round", async () 
 });
 
 fakes("findings raised at a resized level are accepted at that level", async () => {
-	seatTwo();
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
 	try {
@@ -222,7 +219,6 @@ fakes("a refused upload cannot change a failure or an acceptance", async () => {
 });
 
 fakes("a deferral an acceptance could not post goes upstream with the round that carries its finding", async () => {
-	seatTwo();
 	const s = setup();
 	const upstream: FakePull[] = [{ number: 11, body: "" }];
 	const own: FakePull[] = [];
@@ -281,7 +277,6 @@ fakes("a deferral an acceptance could not post goes upstream with the round that
 });
 
 fakes("a carry on a fork's unposted PR holds the posted copy until an upstream acceptance settles it", async () => {
-	seatTwo();
 	const s = setup();
 	const upstream: FakePull[] = [{ number: 11, body: "" }];
 	const own: FakePull[] = [];
@@ -436,7 +431,6 @@ fakes("outcomes ingest refuses alone are dropped while the run posts again witho
 });
 
 fakes("incomplete coverage keeps unknown outcomes queued while the known run posts", async () => {
-	seatTwo();
 	const s = setup();
 	const own: FakePull[] = [{ number: 5, body: "" }];
 	const up: FakePull[] = [];
@@ -483,7 +477,6 @@ fakes("incomplete coverage keeps unknown outcomes queued while the known run pos
 fakes(
 	"the outcomes a failed post settled reach Kixel Quest with the round's repeat, on the PR that holds them",
 	async () => {
-		seatTwo();
 		const s = setup();
 		const pulls = [{ number: 11, body: "" }];
 		const writes = onGitHub(s.repo, pulls);
@@ -550,7 +543,6 @@ fakes(
 );
 
 fakes("the outcomes a failed post settled survive --new, which drops the sessions that settled them", async () => {
-	seatTwo();
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
 	try {
@@ -588,7 +580,6 @@ fakes("the outcomes a failed post settled survive --new, which drops the session
 });
 
 fakes("accepting a round posted on a since-replaced PR defers its findings on both PRs", async () => {
-	seatTwo();
 	const s = setup();
 	const pulls = [{ number: 11, body: "" }];
 	const writes = onGitHub(s.repo, pulls);

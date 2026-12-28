@@ -7,7 +7,7 @@ import type { PostedRound } from "@kixel-ai/quest-core/reviews";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { sessionFile } from "../src/review/state";
 import type { Round } from "../src/review/types";
-import { accept, FINDING, fakes, git, quest, reviewed, seatTwo, setup, UNRECORDED, write } from "./review-fakes";
+import { accept, FINDING, fakes, git, quest, reviewed, setup, UNRECORDED, write } from "./review-fakes";
 import { moveBase, onGitHub } from "./review-shared";
 
 afterEach(() => {
@@ -94,7 +94,6 @@ fakes("an explicit decline seats Astra on a single seat and reports the skip in 
 });
 
 fakes("Codex attests in the turn that sees the diff and an unread replacement cannot overwrite a pass", async () => {
-	seatTwo();
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
 	const run = () => quest("--root", s.repo, "review", "--new");
@@ -133,7 +132,6 @@ fakes("Codex attests in the turn that sees the diff and an unread replacement ca
 });
 
 fakes("Codex distinguishes missing and invalid confirmation and an empty zero without repairing them", async () => {
-	seatTwo();
 	const s = setup();
 	stubEnv("FAKE_REPLY", "   ");
 	stubEnv("FAKE_REPAIR", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
@@ -180,7 +178,6 @@ fakes("a clean lone seat cannot certify a contributor's head", async () => {
 });
 
 fakes("a finding carried forward then fixed has an outcome on both posted rounds and counts once", async () => {
-	seatTwo();
 	const { repo } = setup();
 	const { posts } = onGitHub(repo, [{ number: 11, body: "" }]);
 	const responses = join(repo, ".tmp", "responses.md");
@@ -230,7 +227,6 @@ fakes("a finding carried forward then fixed has an outcome on both posted rounds
 });
 
 fakes("--new with a lone clean seat defers superseding both posted seats until a full review", async () => {
-	seatTwo();
 	const { repo } = setup();
 	const { posts } = onGitHub(repo, [{ number: 11, body: "" }]);
 	try {
@@ -319,7 +315,6 @@ fakes("a change to the applicable instructions starts a new session that weighs 
 fakes(
 	"each run posts its rounds and the outcomes it settled to Kixel Quest, leaving the PR body as written",
 	async () => {
-		seatTwo();
 		const s = setup();
 		const body = [
 			"Fixes averaging.",

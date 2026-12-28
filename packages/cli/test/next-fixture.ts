@@ -226,4 +226,4 @@ export function recorded(severities: ("low" | "medium" | "high")[], arm: "A" | "
 }
 export const reader = { author: { login: "stranger", access: "read" as const } };
 export const armed = (head: string | null) => ({ method: "squash", enabledBy: "writer", enabledAt: AT, head });
-export const all = { claude: { state: "ready" }, codex: { state: "ready" } } as const;
+export const all = { claude: { state: "ready" }, codex: { state: "ready" }, agy: { state: "ready" } } as const;

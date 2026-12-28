@@ -1,4 +1,4 @@
-// The fake Codex and Claude Code CLIs. The review tests answer with them in-process (review-fakes.ts), and the tests of
+// The fake Codex, Claude Code, and Antigravity CLIs. The review tests answer with them in-process (review-fakes.ts), and the tests of
 // real child processes run the same code bundled into a script (review-cli-main.ts), so it imports only Node's modules.
 
 import { spawn, spawnSync } from "node:child_process";
@@ -141,7 +141,9 @@ function log(env: NodeJS.ProcessEnv, call: object): void {
 /** The variables a test may check that the CLI was given. */
 const shown = (env: NodeJS.ProcessEnv) =>
 	Object.fromEntries(
-		Object.entries(env).filter(([name]) => /^(CLAUDE|CODEX|ANTHROPIC|FAKE_HOST|PATH$|HOME$)/.test(name)),
+		Object.entries(env).filter(([name]) =>
+			/^(CLAUDE|CODEX|ANTHROPIC|AGY|ANTIGRAVITY|FAKE_HOST|PATH$|HOME$)/.test(name),
+		),
 	);
 
 /** The model `argv` names. */
@@ -441,6 +443,57 @@ async function codex(call: Invocation): Promise<void> {
 }
 
 /**
+ * Antigravity's print mode: the prompt is one stream-json line on stdin, and the turn's workspace is logged as it stood,
+ * since quest removes it after the turn. It is signed out, and logs nothing, unless FAKE_AGY is set.
+ */
+async function agy(call: Invocation): Promise<void> {
+	const { argv, env, cwd, exit } = call;
+	if (argv[0] === "--version") {
+		call.out(env.FAKE_AGY_VERSION ?? "1.6.1");
+		return;
+	}
+	const fake = failures("agy", call, argv[argv.indexOf("--effort") + 1]);
+	const loggedIn = env.FAKE_AGY && !fake("FAKE_LOGGED_OUT");
+	if (argv[0] === "login") exit(loggedIn ? 0 : 1);
+	const stdin: string = JSON.parse(call.stdin).message.content;
+	const files = readdirSync(cwd, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+	const workspace = Object.fromEntries(
+		files.map((entry) => {
+			const path = join(entry.parentPath, entry.name);
+			return [path.slice(cwd.length + 1), readFileSync(path, "utf8")];
+		}),
+	);
+	log(env, { argv, stdin, env: shown(env), cwd, workspace });
+	const resumed = argv.indexOf("--resume");
+	const conversation_id = resumed < 0 ? "conversation-1" : argv[resumed + 1];
+	const event = (value: object) => call.out(JSON.stringify(value));
+	const result = (fields: object) =>
+		event({ event: "result", result: { conversation_id, status: "SUCCESS", response: "", ...fields } });
+	const failed = (error: string): never => {
+		result({ status: "ERROR", error });
+		call.err(`error: ${error}`);
+		return exit(1);
+	};
+	event({ event: "init", conversation_id });
+	if (!loggedIn || fake("FAKE_REJECTED")) failed("authentication failed or timed out");
+	if (fake("FAKE_LIMITED"))
+		failed(
+			"Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[metadata:map[quotaResetTimeStamp:2030-03-17T17:46:40Z] reason:QUOTA_EXHAUSTED]]",
+		);
+	// A read no rule allows ends the turn as a success with no reply.
+	if (env.FAKE_AGY_DENIED) {
+		result({ denied_actions: [{ action: "read_file" }] });
+		return;
+	}
+	const usage = { input_tokens: 600, output_tokens: 90, cache_read_tokens: 400 };
+	// A step's update repeats as it streams.
+	for (const state of ["ACTIVE", "DONE"])
+		event({ event: "step_update", step_update: { conversation_id, step_index: 1, state, usage } });
+	const reply = findingsReply(stdin, env);
+	result({ response: reply, structured_output: env.FAKE_REPLY ? undefined : JSON.parse(reply) });
+}
+
+/**
  * Fake reviewer CLIs. Each logs its argv, stdin, and the variables it was
  * given, then answers as the FAKE_* variables say. FAKE_LOGGED_OUT removes the
  * stored login, so only a credential variable the real CLI reads, or Claude
@@ -455,7 +508,8 @@ async function codex(call: Invocation): Promise<void> {
  * its `tpm` fails each turn on a TPM rate limit that lifts in 0.05s, `tpm-once` only the first. FAKE_UNREACHABLE has
  * Codex's provider refuse connections, failing the turn once its retries are bounded. FAKE_FAILS limits these to the
  * harnesses and models it lists, comma-separated, so one reviewer fails while the next runs. FAKE_REPLY replaces the
- * findings reply, FAKE_CODEX_REPLY Codex's alone, and FAKE_REPAIR the reply to a schema repair turn.
+ * findings reply, FAKE_CODEX_REPLY Codex's alone, and FAKE_REPAIR the reply to a schema repair turn. Antigravity is signed
+ * out unless FAKE_AGY is set, so it backs up only the tests that ask for it.
  *
  * The FAKE_HANG variables synchronize with other processes, so only a CLI run as one (review-fakes.ts's `spawned`)
  * takes them. FAKE_HANG_CLAUDE and FAKE_HANG_CODEX name FIFOs that a hanging reviewer signals on before its peer reports
@@ -463,4 +517,4 @@ async function codex(call: Invocation): Promise<void> {
  * run; FAKE_HANG_READY names a FIFO that attempt then writes its PID to, once its SIGTERM handler is installed. Opening
  * the Codex FIFO pairs the two turns before the PID write, even when that write fails.
  */
-export const CLIS: Record<string, (call: Invocation) => Promise<void>> = { claude, codex };
+export const CLIS: Record<string, (call: Invocation) => Promise<void>> = { claude, codex, agy };

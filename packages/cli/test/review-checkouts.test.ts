@@ -17,7 +17,6 @@ import {
 	quest,
 	review,
 	reviewed,
-	seatTwo,
 	setup,
 	UNRECORDED,
 	write,
@@ -69,7 +68,6 @@ fakes("only a clean checkout is reviewed, and a detached one only for a named br
 });
 
 fakes("a detached checkout queues each session with the branch --branch names and its role", async () => {
-	seatTwo();
 	const s = setup();
 	write(s.repo, "AGENTS.md", `HEAD-ROOT rule\n${REFERENCE_LINE}\n`);
 	git(s.repo, "commit", "-qam", "use Quest");
@@ -143,7 +141,6 @@ fakes.each(["codex", "claude"] as const)(
 );
 
 fakes("codex reviews read-only with the base's instructions and reports in the same turn", async () => {
-	seatTwo();
 	const s = setup();
 	// The head's own instructions, which no reviewer reads.
 	write(s.repo, "AGENTS.md", "HEAD-ROOT rule\n");
@@ -218,7 +215,6 @@ fakes("codex reviews read-only with the base's instructions and reports in the s
 });
 
 fakes("--base reviews against another branch, fetched first, with that branch's instructions", async () => {
-	seatTwo();
 	const s = setup();
 	git(s.repo, "checkout", "-qb", "release", "main");
 	write(s.repo, "AGENTS.md", "RELEASE-ROOT rule\n");
@@ -527,7 +523,6 @@ fakes("a review is refused with a Git older than 2.41, which has no --attr-sourc
 fakes(
 	"a later round starts a fresh CLI session with the new head, rules, finding details, and the author's responses",
 	async () => {
-		seatTwo();
 		const s = setup();
 		expect((await quest("--root", s.repo, "review")).code).toBe(UNRECORDED);
 		const missing = await quest("--root", s.repo, "review");
@@ -581,7 +576,6 @@ fakes(
 );
 
 fakes("--new starts over, and a first round takes no responses", async () => {
-	seatTwo();
 	const s = setup();
 	expect((await quest("--root", s.repo, "review")).code).toBe(UNRECORDED);
 	write(s.repo, ".tmp/responses.md", "Fixed at src/lib.ts:1.\n");

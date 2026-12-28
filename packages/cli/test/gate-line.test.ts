@@ -582,7 +582,7 @@ test("admit --probe prints capacity without reserving, and excludes --try", asyn
 	});
 	expect(plain.json.quota).toBeUndefined();
 	const missing = { state: "missing", error: expect.stringContaining("is not installed") };
-	expect(plain.json.reviewers).toEqual({ claude: missing, codex: missing });
+	expect(plain.json.reviewers).toEqual({ claude: missing, codex: missing, agy: missing });
 	// Agents guess this name for it.
 	const status = await runProbe("gate", "status");
 	expect(status.code).toBe(0);

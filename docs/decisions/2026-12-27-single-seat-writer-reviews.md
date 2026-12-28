@@ -1,6 +1,10 @@
 # Review every writer PR with one seat
 
-Status: Current
+Status: Superseded
+
+Superseded by:
+
+- [Restore two-seat reviews from M and back them up with Neon](2026-12-27-restore-two-seats-and-neon.md)
 
 Supersedes:
 

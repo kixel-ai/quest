@@ -7,9 +7,11 @@ import { join } from "node:path";
 import { parseReviews } from "@kixel-ai/quest-core/reviews";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { rawDiff } from "../src/review/history";
+import { REVIEWS } from "../src/review/models";
 import { parseState, sessionFile } from "../src/review/state";
 import type { Round, Tally } from "../src/review/types";
-import { accept, FINDING, fakes, git, quest, seatTwo, setup, UNRECORDED, write } from "./review-fakes";
+import { tempDir } from "./fixture";
+import { accept, FINDING, fakes, git, quest, setup, UNRECORDED, write } from "./review-fakes";
 import { commit, moveBase, onGitHub, reviewersOf } from "./review-shared";
 
 afterEach(() => {
@@ -151,7 +153,6 @@ fakes("a contributor PR does not replay across a diff-identical rebase", async (
 const PASSING = JSON.stringify({ score: 10, rationale: "Ready.", findings: [] });
 
 fakes("a later round passes a writer PR's head without the second seat until a new session needs it", async () => {
-	seatTwo();
 	const s = setup();
 	const { repo } = s;
 	const { posts, statuses } = onGitHub(repo, [{ number: 11, body: "" }]);
@@ -211,7 +212,6 @@ fakes("a later round passes a writer PR's head without the second seat until a n
 });
 
 fakes("Claude repeats its clean round beside a new Codex session without holding it up", async () => {
-	seatTwo();
 	const s = setup();
 	stubEnv("FAKE_REPLY", PASSING);
 	const run = async (size: string) => {
@@ -232,7 +232,6 @@ fakes("Claude repeats its clean round beside a new Codex session without holding
 });
 
 fakes("a head Codex was not needed on keeps passing across retries, merges, and rebases", async () => {
-	seatTwo();
 	const s = setup();
 	const { repo } = s;
 	const { posts, statuses } = onGitHub(repo, [{ number: 11, body: "" }]);
@@ -284,7 +283,6 @@ fakes("a head Codex was not needed on keeps passing across retries, merges, and 
 });
 
 fakes("a lone Claude round is no Round 1, and never lets an acceptance skip Codex", async () => {
-	seatTwo();
 	const { repo } = setup();
 	const { statuses } = onGitHub(repo, [{ number: 11, body: "" }]);
 	const claude = (...args: string[]) => quest("--root", repo, "review", "--size", "M", "--harness", "claude", ...args);
@@ -318,49 +316,50 @@ fakes("a lone Claude round is no Round 1, and never lets an acceptance skip Code
 	}
 });
 
-fakes("changed base rules require Codex even after a clean M round, as does a new file, protected or not", async () => {
-	const { repo } = setup();
-	seatTwo();
-	onGitHub(repo, [{ number: 11, body: "" }]);
-	stubEnv("FAKE_REPLY", PASSING);
-	const reviewers = async () => {
-		const result = await quest("--root", repo, "review", "--size", "M", "--json");
-		expect(result.code, result.stderr).toBe(0);
-		return JSON.parse(result.stdout).rounds.length;
-	};
-	const LIB = "src/lib.ts";
-	try {
-		expect(await reviewers()).toBe(2);
-		for (const [path, seats, before] of [
-			// Both seats were clean, yet the changed diff still runs one.
-			[LIB, 1],
-			["new", 2],
-			["new", 1],
-			// Moving the base brings in a file the change does not touch.
-			[LIB, 1, () => moveBase(repo, (dir) => write(dir, "unrelated.txt", "x\n"))],
-			[LIB, 2, () => moveBase(repo, (dir) => write(dir, "REVIEW.md", "Check this.\n"))],
-			[".github/actions/a/action.yml", 2],
-			[LIB, 1],
-			[".github/workflows/a.yml", 2, () => git(repo, "rm", "-q", ".github/actions/a/action.yml")],
-			["CODEOWNERS", 2, () => git(repo, "rm", "-q", ".github/workflows/a.yml")],
-			[LIB, 1],
-			[LIB, 1, () => git(repo, "rm", "-q", "CODEOWNERS")],
-		] as [string, number, (() => void)?][]) {
-			before?.();
-			if (git(repo, "rev-list", "--count", "HEAD..origin/main") !== "0")
-				git(repo, "merge", "-q", "--no-edit", "origin/main");
-			write(repo, path, `change ${git(repo, "rev-parse", "HEAD")}\n`);
-			git(repo, "add", "-A");
-			git(repo, "commit", "-qm", "edit");
-			expect(await reviewers(), path).toBe(seats);
+fakes(
+	"protected paths and changed base rules require Codex even after a clean M round, as does a new file",
+	async () => {
+		const { repo } = setup();
+		onGitHub(repo, [{ number: 11, body: "" }]);
+		stubEnv("FAKE_REPLY", PASSING);
+		const reviewers = async () => {
+			const result = await quest("--root", repo, "review", "--size", "M", "--json");
+			expect(result.code, result.stderr).toBe(0);
+			return JSON.parse(result.stdout).rounds.length;
+		};
+		const LIB = "src/lib.ts";
+		try {
+			expect(await reviewers()).toBe(2);
+			for (const [path, seats, before] of [
+				// Both seats were clean, yet the changed diff still runs one.
+				[LIB, 1],
+				["new", 2],
+				["new", 1],
+				// Moving the base brings in a file the change does not touch.
+				[LIB, 1, () => moveBase(repo, (dir) => write(dir, "unrelated.txt", "x\n"))],
+				[LIB, 2, () => moveBase(repo, (dir) => write(dir, "REVIEW.md", "Check this.\n"))],
+				[".github/actions/a/action.yml", 2],
+				[LIB, 2],
+				[".github/workflows/a.yml", 2, () => git(repo, "rm", "-q", ".github/actions/a/action.yml")],
+				["CODEOWNERS", 2, () => git(repo, "rm", "-q", ".github/workflows/a.yml")],
+				[LIB, 2],
+				[LIB, 1, () => git(repo, "rm", "-q", "CODEOWNERS")],
+			] as [string, number, (() => void)?][]) {
+				before?.();
+				if (git(repo, "rev-list", "--count", "HEAD..origin/main") !== "0")
+					git(repo, "merge", "-q", "--no-edit", "origin/main");
+				write(repo, path, `change ${git(repo, "rev-parse", "HEAD")}\n`);
+				git(repo, "add", "-A");
+				git(repo, "commit", "-qm", "edit");
+				expect(await reviewers(), path).toBe(seats);
+			}
+		} finally {
+			unstubAllGlobals();
 		}
-	} finally {
-		unstubAllGlobals();
-	}
-});
+	},
+);
 
 fakes("a second seat with findings sits out while the first carries and settles them, until a new file", async () => {
-	seatTwo();
 	const s = setup();
 	const { repo } = s;
 	const { posts, statuses } = onGitHub(repo, [{ number: 11, body: "" }]);
@@ -430,20 +429,22 @@ fakes("a second seat with findings sits out while the first carries and settles 
 	}
 });
 
-fakes("a second seat sits out later rounds of a writer's protected path as of any other", async () => {
+fakes("a guarded PR's second seat runs every round, findings or none", async () => {
 	const { repo } = setup();
-	seatTwo();
 	onGitHub(repo, [{ number: 11, body: "" }]);
 	write(repo, ".github/workflows/a.yml", "name: a\n");
 	git(repo, "add", "-A");
 	git(repo, "commit", "-qm", "workflow");
-	stubEnv("FAKE_REPLY", PASSING);
+	write(repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n");
 	try {
-		for (const count of [2, 1]) {
-			const result = await quest("--root", repo, "review");
-			expect(result.code, result.stderr).toBe(0);
-			expect(reviewersOf(result.stdout)).toHaveLength(count);
-			commit(repo, `// ${count}\n`);
+		const first = await quest("--root", repo, "review");
+		expect(first.code, first.stderr).toBe(0);
+		stubEnv("FAKE_REPLY", PASSING);
+		for (const args of [["--responses", join(repo, ".tmp", "responses.md")], []]) {
+			commit(repo, `// ${args.length}\n`);
+			const later = await quest("--root", repo, "review", ...args);
+			expect(later.code, later.stderr).toBe(0);
+			expect(reviewersOf(later.stdout)).toHaveLength(2);
 		}
 	} finally {
 		unstubAllGlobals();
@@ -455,9 +456,9 @@ fakes("a lone seat's findings are accepted without a second reviewer", async () 
 	onGitHub(repo, [{ number: 11, body: "" }]);
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 6, rationale: "Fix it.", findings: [FINDING] }));
 	try {
-		const first = await quest("--root", repo, "review");
+		const first = await quest("--root", repo, "review", "--size", "S");
 		expect(first.code, first.stderr).toBe(0);
-		expect(reviewersOf(first.stdout)).toEqual(["reviewer claude claude-opus-5-6 high"]);
+		expect(reviewersOf(first.stdout)).toEqual(["reviewer claude claude-opus-5-6 medium"]);
 		const accepted = await accept(repo, "Known.");
 		expect(accepted.code, accepted.stderr).toBe(0);
 	} finally {
@@ -465,7 +466,7 @@ fakes("a lone seat's findings are accepted without a second reviewer", async () 
 	}
 });
 
-fakes("Opus alone settles what Astra left open before the built-in ladder dropped its seat", async () => {
+fakes("Opus alone settles what Astra left open before the host's ladder dropped its seat", async () => {
 	const { repo } = setup();
 	const { statuses } = onGitHub(repo, [{ number: 11, body: "" }]);
 	const run = async (...args: string[]) => {
@@ -473,7 +474,6 @@ fakes("Opus alone settles what Astra left open before the built-in ladder droppe
 		expect(result.code, result.stderr).toBe(0);
 		return (JSON.parse(result.stdout) as { rounds: Round[] }).rounds;
 	};
-	seatTwo();
 	stubEnv("FAKE_REPLY", PASSING);
 	stubEnv(
 		"FAKE_CODEX_REPLY",
@@ -481,7 +481,9 @@ fakes("Opus alone settles what Astra left open before the built-in ladder droppe
 	);
 	try {
 		expect(await run()).toMatchObject([{ findings: [] }, { reviewer: "codex", findings: [{}] }]);
-		stubEnv("QUEST_MODELS_FILE", undefined);
+		const path = join(tempDir(), "models.json");
+		writeFileSync(path, JSON.stringify({ reviews: { M: { ...REVIEWS.M, seats: 1 } } }));
+		stubEnv("QUEST_MODELS_FILE", path);
 		stubEnv("FAKE_DISPOSITION", "fixed");
 		commit(repo, "// fixed\n");
 		write(repo, ".tmp/responses.md", "1. Fixed.\n");
@@ -494,39 +496,36 @@ fakes("Opus alone settles what Astra left open before the built-in ladder droppe
 	}
 });
 
-fakes(
-	"on a host that seats two, a PR of quests or Markdown alone seats Opus at its level's effort, unless it steers agents",
-	async () => {
-		seatTwo();
-		const { repo } = setup();
-		const { posts } = onGitHub(repo, [{ number: 11, body: "" }]);
-		const opus = "reviewer claude claude-opus-5-6 high";
-		const both = [opus, "reviewer codex gpt-6.3-astra medium second"];
-		const run = async (path: string, ...args: string[]) => {
-			git(repo, "reset", "-q", "--hard", "origin/main");
-			for (const each of ["docs/guide.md", path]) write(repo, each, "# [L] New\n\n## Goal\n\nNew.\n");
-			git(repo, "add", "-A");
-			git(repo, "commit", "-qm", path);
-			const result = await quest("--root", repo, "review", "--new", ...args);
-			expect(result.code, result.stderr).toBe(0);
-			return reviewersOf(result.stdout);
-		};
-		try {
-			expect(await run("docs/OTHER.MD")).toEqual([opus]);
-			// The lone seat is all its level needs, to accept or to pass.
-			const accepted = await accept(repo, "Fine.");
-			expect(accepted.code, accepted.stderr).toBe(0);
-			stubEnv("FAKE_REPLY", PASSING);
-			for (const path of ["AGENTS.md", "docs/REVIEW.md", ".claude/skills/a/notes.md", "src/lib.ts"])
-				expect(await run(path), path).toEqual(both);
-			// A plan still lifts the level, and Astra covers an Opus that cannot run.
-			expect(await run("quest/m0/new.md")).toEqual([opus]);
-			expect(posts.at(-1)!.runs[0]).toMatchObject({ level: "L", outcome: "passed", rounds: [{ seat: "pick" }] });
-			stubEnv("FAKE_FAILS", "claude");
-			stubEnv("FAKE_LOGGED_OUT", "1");
-			expect(await run("docs/more.md")).toEqual(["reviewer codex gpt-6.3-astra medium"]);
-		} finally {
-			unstubAllGlobals();
-		}
-	},
-);
+fakes("a PR of quests or Markdown alone seats Opus at its level's effort, unless it steers agents", async () => {
+	const { repo } = setup();
+	const { posts } = onGitHub(repo, [{ number: 11, body: "" }]);
+	const opus = "reviewer claude claude-opus-5-6 high";
+	const both = [opus, "reviewer codex gpt-6.3-astra medium second"];
+	const run = async (path: string, ...args: string[]) => {
+		git(repo, "reset", "-q", "--hard", "origin/main");
+		for (const each of ["docs/guide.md", path]) write(repo, each, "# [L] New\n\n## Goal\n\nNew.\n");
+		git(repo, "add", "-A");
+		git(repo, "commit", "-qm", path);
+		const result = await quest("--root", repo, "review", "--new", ...args);
+		expect(result.code, result.stderr).toBe(0);
+		return reviewersOf(result.stdout);
+	};
+	try {
+		expect(await run("docs/OTHER.MD")).toEqual([opus]);
+		// The lone seat is all its level needs, to accept or to pass.
+		const accepted = await accept(repo, "Fine.");
+		expect(accepted.code, accepted.stderr).toBe(0);
+		stubEnv("FAKE_REPLY", PASSING);
+		for (const path of ["AGENTS.md", "docs/REVIEW.md", ".claude/skills/a/notes.md", "src/lib.ts"])
+			expect(await run(path), path).toEqual(both);
+		expect(await run(".github/workflows/a.md")).toEqual(both);
+		// A plan still lifts the level, and Astra covers an Opus that cannot run.
+		expect(await run("quest/m0/new.md")).toEqual([opus]);
+		expect(posts.at(-1)!.runs[0]).toMatchObject({ level: "L", outcome: "passed", rounds: [{ seat: "pick" }] });
+		stubEnv("FAKE_FAILS", "claude");
+		stubEnv("FAKE_LOGGED_OUT", "1");
+		expect(await run("docs/more.md")).toEqual(["reviewer codex gpt-6.3-astra medium"]);
+	} finally {
+		unstubAllGlobals();
+	}
+});

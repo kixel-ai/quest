@@ -74,6 +74,7 @@ fakes("a probe reuses one readiness check for its environment until it ages out,
 	const found = {
 		claude: { state: "unavailable", error: "disk full" },
 		codex: { state: "unsupported", error: "no sandbox" },
+		agy: { state: "ready" },
 	};
 	const read = (over: NodeJS.ProcessEnv, now: number) => cachedReadiness({ ...env, ...over }, { now, checked: check });
 	expect(await read({}, 0)).toEqual(found);
@@ -83,14 +84,14 @@ fakes("a probe reuses one readiness check for its environment until it ages out,
 	const sound = { ...found, claude: { state: "ready" } };
 	expect(await read({}, 0)).toEqual(sound);
 	expect(await read({ CLAUDE_CODE_SESSION_ID: "s" }, READINESS_TTL_MS - 1)).toEqual(sound);
-	expect(checks).toHaveLength(2);
+	expect(checks).toHaveLength(3);
 	await read({}, READINESS_TTL_MS);
-	expect(checks).toHaveLength(4);
+	expect(checks).toHaveLength(6);
 	// An SSH session may find other CLIs and logins, whatever its ports.
 	await read({ SSH_CONNECTION: "a 1 b 22" }, READINESS_TTL_MS);
-	expect(checks).toHaveLength(6);
+	expect(checks).toHaveLength(9);
 	await read({ SSH_CONNECTION: "a 2 b 22" }, READINESS_TTL_MS);
-	expect(checks).toHaveLength(6);
+	expect(checks).toHaveLength(9);
 });
 
 fakes("readiness tells a missing CLI from a logged-out one, with no model call", async () => {
@@ -101,6 +102,7 @@ fakes("readiness tells a missing CLI from a logged-out one, with no model call",
 	expect(await cachedReadiness(process.env, { now: 0, transport: inProcess })).toEqual({
 		claude: { state: "ready" },
 		codex: { state: "missing", error: expect.stringContaining("codex") },
+		agy: { state: "missing", error: expect.stringContaining("agy") },
 	});
 	// Only the login check ran.
 	expect(s.calls().map((call) => call.argv.slice(0, 2))).toEqual([["auth", "status"]]);
