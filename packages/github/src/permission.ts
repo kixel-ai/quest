@@ -1,5 +1,5 @@
 import type { Repository } from "@kixel-ai/quest-core/forge";
-import { type GitHubReader, object, repositoryPath, string } from "./client";
+import { GitHubRateLimitError, type GitHubReader, object, repositoryPath, string } from "./client";
 
 type Access = { kind: "write" } | { kind: "no-write"; role: string } | { unreadable: string };
 
@@ -20,4 +20,20 @@ export async function permission(github: GitHubReader, repository: Repository, l
 	);
 	if (response.status === 403) return { unreadable: string(object(await response.json()).message) };
 	return access(response.status === 404 ? "no" : object(await response.json()).permission);
+}
+
+/**
+ * Whether the account whose token `github` reads with may label `repository`, or null when GitHub does not say. Read
+ * from REST metadata, keeping viewer-dependent checks off GraphQL.
+ */
+export async function canLabel(github: GitHubReader, repository: Repository): Promise<boolean | null> {
+	try {
+		const { permissions } = object(await (await github.request(repositoryPath(repository))).json());
+		if (permissions == null || typeof permissions !== "object") return null;
+		const values = object(permissions);
+		return ["push", "triage", "maintain", "admin"].some((name) => values[name] === true);
+	} catch (error) {
+		if (error instanceof GitHubRateLimitError) return null;
+		throw error;
+	}
 }

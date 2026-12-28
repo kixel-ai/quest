@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { openSqliteCaches } from "./sqlite-caches";
-import { lockedSync } from "./state-io";
+import { lockedSync, shared } from "./state-io";
 
 /** A store of `T` by a hex SHA-256 key. */
 export interface DiskCache<T> {
@@ -23,15 +23,26 @@ interface SqliteEntry {
 
 interface SqliteOperations<T> {
 	database: Database;
+	/** The file it opened, or the one that file replaced, so recovery never removes a database another process made. */
 	identity: { dev: number; ino: number };
 	get: (key: string) => T | undefined;
 	set: (key: string, entry: T) => void;
 }
 
+/** The tables' layout. A database of any other version is emptied, since it only caches. */
+const SCHEMA_VERSION = 1;
+
+/** Wait up to five seconds for another connection's lock. */
+const WAIT = "PRAGMA busy_timeout = 5000";
+
+/** How stale a read entry's `accessed_at` may grow, so a hot entry costs its readers one write a minute, not one each. */
+const TOUCH_INTERVAL = 60_000;
+
 /**
- * A bounded SQLite cache of JSON entries. The database is shared by every
- * quest process on the host, so WAL and SQLite's busy timeout serialize the
- * short lookup, touch, and eviction transactions without directory scans.
+ * A bounded SQLite cache of JSON entries, whose database every quest process on the host shares. A read takes no write
+ * lock, so WAL lets any number run beside each other and one writer; SQLite's busy timeout orders the writers. Only
+ * creating or replacing the database takes the `.init` lock. A damaged database that Windows will not remove, since
+ * another process has it open, leaves this process without a cache.
  */
 export function sqliteCache<T>(
 	databasePath: string,
@@ -44,179 +55,229 @@ export function sqliteCache<T>(
 		return key;
 	};
 	let operations: SqliteOperations<T> | undefined;
-	let closeCache = () => {};
-	let recoverCorrupt: (() => void) | undefined;
+	let abandoned = false;
 	const corrupt = (error: unknown) =>
 		/malformed|not a database|database disk image/i.test(error instanceof Error ? error.message : String(error));
-	const open = (): SqliteOperations<T> => {
-		if (operations !== undefined) return operations;
-		const initialize = (): SqliteOperations<T> => {
-			mkdirSync(dirname(databasePath), { recursive: true, mode: 0o700 });
-			chmodSync(dirname(databasePath), 0o700);
-			if (legacyPath !== undefined) rmSync(legacyPath, { recursive: true, force: true });
-			const database = new Database(databasePath);
-			try {
-				chmodSync(databasePath, 0o600);
-				database.run("PRAGMA busy_timeout = 5000");
-				const mode = database.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()?.journal_mode;
-				if (mode !== "wal") database.run("PRAGMA journal_mode = WAL");
-				database.run("PRAGMA synchronous = NORMAL");
-				database.run(`
-					CREATE TABLE IF NOT EXISTS entries (
-						key TEXT PRIMARY KEY,
-						value TEXT NOT NULL,
-						accessed_at INTEGER NOT NULL,
-						size_bytes INTEGER NOT NULL
-					)
-				`);
-				database.run("CREATE INDEX IF NOT EXISTS entries_accessed_at ON entries(accessed_at)");
-				database.run("CREATE INDEX IF NOT EXISTS entries_size_bytes ON entries(size_bytes)");
-				database.run(
-					"CREATE TABLE IF NOT EXISTS cache_meta (id INTEGER PRIMARY KEY CHECK (id = 1), total_bytes INTEGER NOT NULL)",
-				);
-				database.run("INSERT OR IGNORE INTO cache_meta (id, total_bytes) VALUES (1, 0)");
-				if (database.query<{ changes: number }, []>("SELECT changes() AS changes").get()?.changes === 1) {
-					database.run(
-						"UPDATE cache_meta SET total_bytes = COALESCE((SELECT SUM(size_bytes) FROM entries), 0) WHERE id = 1",
-					);
-				}
-				const read = database.query<Pick<SqliteEntry, "value" | "size_bytes">, [string]>(
-					"SELECT value, size_bytes FROM entries WHERE key = ?",
-				);
-				const remove = database.query("DELETE FROM entries WHERE key = ?");
-				const touch = database.query("UPDATE entries SET accessed_at = ? WHERE key = ?");
-				const write = database.query(`
-					INSERT INTO entries (key, value, accessed_at, size_bytes) VALUES (?, ?, ?, ?)
-					ON CONFLICT(key) DO UPDATE SET value = excluded.value, accessed_at = excluded.accessed_at, size_bytes = excluded.size_bytes
-				`);
-				const existing = database.query<Pick<SqliteEntry, "size_bytes">, [string]>(
-					"SELECT size_bytes FROM entries WHERE key = ?",
-				);
-				const total = database.query<{ total_bytes: number }, []>("SELECT total_bytes FROM cache_meta WHERE id = 1");
-				const adjust = database.query("UPDATE cache_meta SET total_bytes = total_bytes + ? WHERE id = 1");
-				const oldest = database.query<Pick<SqliteEntry, "key" | "size_bytes">, []>(
-					"SELECT key, size_bytes FROM entries ORDER BY accessed_at ASC, key ASC LIMIT 64",
-				);
-				const get = database.transaction((key: string): T | undefined => {
-					const row = read.get(key);
-					if (row === null) return undefined;
-					let entry: T | undefined;
-					try {
-						entry = parse(JSON.parse(row.value));
-					} catch {
-						entry = undefined;
-					}
-					if (entry === undefined) {
-						remove.run(key);
-						adjust.run(-row.size_bytes);
-						return undefined;
-					}
-					touch.run(Date.now(), key);
-					return entry;
-				}).immediate;
-				const set = database.transaction((key: string, entry: T): void => {
-					const value = JSON.stringify(entry);
-					const size = Buffer.byteLength(value);
-					if (size > limit / 8) return;
-					const previous = existing.get(key)?.size_bytes ?? 0;
-					write.run(key, value, Date.now(), size);
-					adjust.run(size - previous);
-					let bytes = Number(total.get()?.total_bytes ?? 0);
-					while (bytes > limit) {
-						const entries = oldest.all();
-						if (entries.length === 0) break;
-						for (const oldestEntry of entries) {
-							if (bytes <= limit * 0.75) break;
-							remove.run(oldestEntry.key);
-							adjust.run(-oldestEntry.size_bytes);
-							bytes -= oldestEntry.size_bytes;
-						}
-					}
-				}).immediate;
-				const { dev, ino } = statSync(databasePath);
-				return { database, identity: { dev, ino }, get, set };
-			} catch (error) {
-				database.close();
-				throw error;
-			}
-		};
+	const busy = (error: unknown) => String((error as { code?: unknown }).code).startsWith("SQLITE_BUSY");
+	const initLocked = <R>(action: () => R): R => lockedSync(`${databasePath}.init`, "the SQLite cache", action);
+	const close = () => {
+		const current = operations;
+		operations = undefined;
+		openSqliteCaches.delete(close);
+		current?.database.close();
+	};
+	const discard = () => {
 		try {
-			mkdirSync(dirname(databasePath), { recursive: true, mode: 0o700 });
-			operations = lockedSync(`${databasePath}.init`, "the SQLite cache", () => {
-				try {
-					return initialize();
-				} catch (error) {
-					if (!corrupt(error)) throw error;
-					rmSync(`${databasePath}-wal`, { force: true });
-					rmSync(`${databasePath}-shm`, { force: true });
-					rmSync(databasePath, { force: true });
-					return initialize();
-				}
-			});
+			for (const suffix of ["-wal", "-shm", ""]) rmSync(`${databasePath}${suffix}`, { force: true });
 		} catch (error) {
-			operations = undefined;
+			// EBUSY names a file in use on any system; Windows also answers with other codes.
+			abandoned = (error as NodeJS.ErrnoException).code === "EBUSY" || shared(error);
 			throw error;
 		}
-		const close = () => {
-			operations?.database.close();
-			openSqliteCaches.delete(close);
-			operations = undefined;
+	};
+	const identify = () => {
+		const { dev, ino } = statSync(databasePath);
+		return { dev, ino };
+	};
+	const wal = (database: Database) =>
+		database.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()?.journal_mode === "wal";
+	const upToDate = (database: Database) =>
+		database.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version === SCHEMA_VERSION;
+	const connect = (create: boolean): Database => {
+		const database = new Database(databasePath, { readwrite: true, create });
+		try {
+			database.run(WAIT);
+			database.run("PRAGMA synchronous = NORMAL");
+			return database;
+		} catch (error) {
+			database.close();
+			throw error;
+		}
+	};
+	/** The database another process already set up, or undefined when it needs creating, upgrading, or recovery. */
+	const openReady = (): SqliteOperations<T> | undefined => {
+		let database: Database | undefined;
+		try {
+			const identity = identify();
+			database = connect(false);
+			if (wal(database) && upToDate(database)) return prepare(database, identity);
+		} catch {
+			// Creating it under the lock meets whatever failed here again, and says so.
+		}
+		database?.close();
+		return undefined;
+	};
+	const create = (): SqliteOperations<T> => {
+		chmodSync(dirname(databasePath), 0o700);
+		if (legacyPath !== undefined) rmSync(legacyPath, { recursive: true, force: true });
+		const database = connect(true);
+		try {
+			chmodSync(databasePath, 0o600);
+			// A filesystem without shared memory keeps its old mode, and its entries: only the version empties it.
+			if (!wal(database)) database.run("PRAGMA journal_mode = WAL");
+			if (!upToDate(database)) {
+				// In one transaction, so a process killed midway leaves no version on a partial schema.
+				database
+					.transaction(() => {
+						database.run("DROP TABLE IF EXISTS entries");
+						database.run("DROP TABLE IF EXISTS cache_meta");
+						database.run(`
+						CREATE TABLE entries (
+							key TEXT PRIMARY KEY,
+							value TEXT NOT NULL,
+							accessed_at INTEGER NOT NULL,
+							size_bytes INTEGER NOT NULL
+						)
+					`);
+						database.run("CREATE INDEX entries_accessed_at ON entries(accessed_at)");
+						database.run(
+							"CREATE TABLE cache_meta (id INTEGER PRIMARY KEY CHECK (id = 1), total_bytes INTEGER NOT NULL)",
+						);
+						database.run("INSERT INTO cache_meta (id, total_bytes) VALUES (1, 0)");
+						database.run(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+					})
+					.immediate();
+			}
+			return prepare(database, identify());
+		} catch (error) {
+			database.close();
+			throw error;
+		}
+	};
+	const prepare = (database: Database, identity: SqliteOperations<T>["identity"]): SqliteOperations<T> => {
+		const read = database.query<Omit<SqliteEntry, "key">, [string]>(
+			"SELECT value, accessed_at, size_bytes FROM entries WHERE key = ?",
+		);
+		const remove = database.query("DELETE FROM entries WHERE key = ?");
+		const touch = database.query("UPDATE entries SET accessed_at = ? WHERE key = ?");
+		const write = database.query(`
+			INSERT INTO entries (key, value, accessed_at, size_bytes) VALUES (?, ?, ?, ?)
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value, accessed_at = excluded.accessed_at, size_bytes = excluded.size_bytes
+		`);
+		const existing = database.query<Pick<SqliteEntry, "size_bytes">, [string]>(
+			"SELECT size_bytes FROM entries WHERE key = ?",
+		);
+		const total = database.query<{ total_bytes: number }, []>("SELECT total_bytes FROM cache_meta WHERE id = 1");
+		const adjust = database.query("UPDATE cache_meta SET total_bytes = total_bytes + ? WHERE id = 1");
+		const oldest = database.query<Pick<SqliteEntry, "key" | "size_bytes">, []>(
+			"SELECT key, size_bytes FROM entries ORDER BY accessed_at ASC, key ASC LIMIT 64",
+		);
+		const decode = (value: string): T | undefined => {
+			try {
+				return parse(JSON.parse(value));
+			} catch {
+				return undefined;
+			}
 		};
-		closeCache = close;
-		openSqliteCaches.add(close);
-		recoverCorrupt = () =>
-			lockedSync(`${databasePath}.init`, "the SQLite cache", () => {
-				const current = operations;
-				let unchanged = false;
-				if (current !== undefined) {
-					try {
-						const { dev, ino } = statSync(databasePath);
-						unchanged = dev === current.identity.dev && ino === current.identity.ino;
-					} catch {
-						// Another process already removed or replaced the damaged database.
-					}
-				}
-				operations = undefined;
+		const removeDamaged = database.transaction((key: string, value: string): void => {
+			const row = read.get(key);
+			// Another process may have replaced it since the read.
+			if (row === null || row.value !== value) return;
+			remove.run(key);
+			adjust.run(-row.size_bytes);
+		}).immediate;
+		const get = (key: string): T | undefined => {
+			const row = read.get(key);
+			if (row === null) return undefined;
+			const entry = decode(row.value);
+			if (entry === undefined) {
+				removeDamaged(key, row.value);
+				return undefined;
+			}
+			const now = Date.now();
+			// A clock set back must not leave an entry the newest for good.
+			if (Math.abs(now - row.accessed_at) >= TOUCH_INTERVAL) {
+				// Never wait for a writer: the entry is good either way, and a later read can note its use.
+				database.run("PRAGMA busy_timeout = 0");
 				try {
-					current?.database.close();
+					touch.run(now, key);
+				} catch (error) {
+					if (!busy(error)) throw error;
 				} finally {
-					if (unchanged) {
-						rmSync(`${databasePath}-wal`, { force: true });
-						rmSync(`${databasePath}-shm`, { force: true });
-						rmSync(databasePath, { force: true });
-					}
+					database.run(WAIT);
 				}
-				operations = initialize();
+			}
+			return entry;
+		};
+		const set = database.transaction((key: string, entry: T): void => {
+			const value = JSON.stringify(entry);
+			const size = Buffer.byteLength(value);
+			if (size > limit / 8) return;
+			const previous = existing.get(key)?.size_bytes ?? 0;
+			write.run(key, value, Date.now(), size);
+			adjust.run(size - previous);
+			let bytes = Number(total.get()?.total_bytes ?? 0);
+			while (bytes > limit) {
+				const entries = oldest.all();
+				if (entries.length === 0) break;
+				for (const oldestEntry of entries) {
+					if (bytes <= limit * 0.75) break;
+					remove.run(oldestEntry.key);
+					adjust.run(-oldestEntry.size_bytes);
+					bytes -= oldestEntry.size_bytes;
+				}
+			}
+		}).immediate;
+		return { database, identity, get, set };
+	};
+	const open = (): SqliteOperations<T> => {
+		if (operations !== undefined) return operations;
+		operations = openReady();
+		if (operations === undefined) {
+			mkdirSync(dirname(databasePath), { recursive: true, mode: 0o700 });
+			operations = initLocked(() => {
+				try {
+					return create();
+				} catch (error) {
+					if (!corrupt(error)) throw error;
+					discard();
+					return create();
+				}
 			});
+		}
+		openSqliteCaches.add(close);
 		return operations;
+	};
+	/** Remove the damaged database this process has open, unless another process already did, so the next open makes one. */
+	const recover = () =>
+		initLocked(() => {
+			const damaged = operations?.identity;
+			close();
+			let current: SqliteOperations<T>["identity"];
+			try {
+				current = identify();
+			} catch {
+				return;
+			}
+			if (current.dev === damaged?.dev && current.ino === damaged.ino) discard();
+		});
+	/** `action`'s result, retried once on a fresh database when this one is damaged; undefined once there is no cache. */
+	const run = <R>(action: (operations: SqliteOperations<T>) => R): R | undefined => {
+		for (let recovered = false; !abandoned; recovered = true) {
+			try {
+				return action(open());
+			} catch (error) {
+				if (abandoned) break;
+				if (recovered || !corrupt(error)) throw error;
+			}
+			try {
+				recover();
+			} catch (error) {
+				if (!abandoned) throw error;
+			}
+		}
+		return undefined;
 	};
 	return {
 		async get(key) {
 			const validKey = keyPath(key);
-			for (let attempt = 0; ; attempt++) {
-				try {
-					return open().get(validKey);
-				} catch (error) {
-					if (attempt > 0 || !corrupt(error)) throw error;
-					recoverCorrupt!();
-				}
-			}
+			return run((cache) => cache.get(validKey));
 		},
 		async set(key, entry) {
 			const validKey = keyPath(key);
-			for (let attempt = 0; ; attempt++) {
-				try {
-					open().set(validKey, entry);
-					return;
-				} catch (error) {
-					if (attempt > 0 || !corrupt(error)) throw error;
-					recoverCorrupt!();
-				}
-			}
+			run((cache) => cache.set(validKey, entry));
 		},
-		close() {
-			closeCache();
-		},
+		close,
 	};
 }
 

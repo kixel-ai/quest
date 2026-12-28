@@ -29,7 +29,9 @@ When queued sessions name a repository, each pass also prunes stale Git
 worktree metadata and runs `git maintenance run --auto` on its shared main
 repository at most once per day. The three-month expiry preserves recently
 moved or temporarily unavailable worktrees. Live worktree directories are
-never removed. Maintenance failures are logged and do not fail the flush.
+never removed. Maintenance runs beside later passes and holds no flush lock, but
+the flush exits only once it ends. Its failures are logged and do not fail the
+flush.
 
 No service runs: a host with no agent running sends nothing until the next
 session stops. Hosts that should report while idle, such as always-on servers,

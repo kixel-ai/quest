@@ -399,6 +399,17 @@ test.if(posix)("relative pass URLs stay under the configured host's pass directo
 		"/tasks/pass/../../other",
 		"/tasks/pass/%2e%2e/other",
 		"https://user@cache.example/cache/tasks/pass/x",
+		// Another service on the origin a reverse proxy shares, by itself, by query, or by an escape the proxy decodes.
+		`${base}/admin`,
+		`${base}/tasks/upload`,
+		`${base}/tasks/pass/../upload`,
+		`${base}/tasks/passes/x`,
+		`${base}${path}?next=/admin`,
+		`${base}${path}#x`,
+		`${path}?next=/admin`,
+		`${path}#x`,
+		"/tasks/pass/..%2f..%2fadmin",
+		`${base}/tasks/pass/..%5Cadmin`,
 	]) {
 		await expect(run(base, url)).rejects.toThrow("returned a download URL outside its task storage");
 		expect(calls).toEqual([{ url: `${base}/tasks/lookup`, auth: "Bearer r" }]);
@@ -542,7 +553,7 @@ test.if(posix)(
 		// With a write token it publishes, and a read-only run reads with the read token.
 		writeObject(file, {
 			url: HOST_CACHE,
-			fallback_url: "http://localhost:8124",
+			fallback_url: "http://127.0.0.1:8124",
 			read_token: "r",
 			write_token: "w",
 		});
@@ -552,7 +563,7 @@ test.if(posix)(
 		expect(writer.code, writer.stderr).toBe(0);
 		expect(ops()).toEqual(["lookup Bearer w", "upload Bearer w"]);
 		// The file's fallback gets no host token, so this private repository skips it.
-		expect(writer.stderr).toContain("skipping the fallback task cache at http://localhost:8124");
+		expect(writer.stderr).toContain("skipping the fallback task cache at http://127.0.0.1:8124");
 
 		// Any variable makes the environment the only source: no file token, fallback, or write access.
 		const url = await run({ QUEST_TASK_CACHE_URL: HOST_CACHE });
@@ -612,12 +623,13 @@ test.if(posix)("only loopback servers can serve anonymous fallbacks outside Kixe
 		"https://remote.example",
 		"https://kixel.quest/cache",
 		"ftp://localhost",
+		"http://localhost:8124",
 	])
 		await expect(run(url)).rejects.toThrow(
-			"QUEST_TASK_CACHE_FALLBACK_URL must be https://kixel.quest or a loopback HTTP(S) URL. Non-loopback quest cache serve requires authentication.",
+			"QUEST_TASK_CACHE_FALLBACK_URL must be https://kixel.quest or a loopback HTTP(S) URL, with HTTP to 127.0.0.1 or [::1]. Non-loopback quest cache serve requires authentication.",
 		);
 	expect(primary.calls).toEqual([]);
-	for (const url of ["http://127.0.0.1:8124", "http://[::1]:8124", "http://localhost:8124"]) {
+	for (const url of ["http://127.0.0.1:8124", "http://[::1]:8124", "https://localhost:8124"]) {
 		const fallback = hostCache(primary.fetch, url);
 		const out = await run(url, fallback.fetch);
 		expect(out.code, out.stderr).toBe(0);

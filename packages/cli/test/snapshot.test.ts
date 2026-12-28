@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { check, formatFinding } from "@kixel-ai/quest-core/rules";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
-import { checkout, parseCommitted, snapshot } from "../src/quest/tree";
+import { blobCache, checkout, committedSources, parseCommitted, snapshot, TREE_CACHE_LIMIT } from "../src/quest/tree";
 import { configure, GIT_SETTINGS, initRepository, run, Tree, tempDir, template } from "./fixture";
 
 function git(root: string, ...args: string[]): string {
@@ -162,6 +162,53 @@ describe("committed submodule links", () => {
 		expect(at.exists("dependency/new.md")).toBe(true);
 		expect(at.exists("dependency/missing.md")).toBe(true);
 		expect(seen).toEqual([`${SKIPPED} ${pin}; run git submodule update --init --recursive to check them`]);
+	});
+});
+
+describe("committed blobs", () => {
+	/** A repository whose quests are `docs`, by path. */
+	const repository = (docs: Record<string, string>) => {
+		const root = initRepository(tempDir());
+		mkdirSync(join(root, "quest"));
+		for (const [path, text] of Object.entries(docs)) writeFileSync(join(root, path), text);
+		return root;
+	};
+
+	test.skipIf(process.platform === "win32")("a followed link reads the commit a moved ref names now", () => {
+		const root = repository({ "target.md": "# [S] Before\n" });
+		symlinkSync("../target.md", join(root, "quest", "linked.md"));
+		const read = (ref: string) => committedSources(root, ref, null, "follow").sources.map(({ text }) => text);
+		const before = commit(root);
+		expect(read("HEAD")).toEqual(["# [S] Before\n"]);
+		writeFileSync(join(root, "target.md"), "# [S] After\n");
+		commit(root);
+		expect(read("HEAD")).toEqual(["# [S] After\n"]);
+		expect(read(before)).toEqual(["# [S] Before\n"]);
+	});
+
+	test("keeps copies, not the batch they were read in, and shares them between worktrees", () => {
+		const root = repository({ "quest/a.md": "# [S] A\n", "quest/b.md": `# [S] B\n${"b".repeat(5000)}\n` });
+		const head = commit(root);
+		const [a] = committedSources(root, head, null).sources;
+		const kept = blobCache.get(a!.oid!)!;
+		expect(kept.buffer.byteLength).toBe(kept.byteLength);
+		const linked = join(tempDir(), "linked");
+		git(root, "worktree", "add", "-q", linked);
+		committedSources(linked, head, null);
+		expect(blobCache.get(a!.oid!)).toBe(kept);
+	});
+
+	test("reads a tree larger than the cache whole, and keeps no more than its limit", () => {
+		const text = (name: string) => `# [S] ${name}\n\n${name.repeat(TREE_CACHE_LIMIT / 3)}\n`;
+		const names = ["a", "b", "c", "d"];
+		const root = repository(Object.fromEntries(names.map((name) => [`quest/${name}.md`, text(name)])));
+		const head = commit(root);
+		for (let read = 0; read < 2; read++)
+			expect(committedSources(root, head, null).sources.map((source) => source.text === text(source.path[6]!))).toEqual(
+				names.map(() => true),
+			);
+		expect(blobCache.weight).toBeLessThanOrEqual(TREE_CACHE_LIMIT);
+		expect(blobCache.weight).toBeGreaterThan(TREE_CACHE_LIMIT / 2);
 	});
 });
 

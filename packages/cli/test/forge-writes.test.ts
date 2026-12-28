@@ -323,7 +323,16 @@ describe("quest pr decide and caused-by", () => {
 			const { query, variables } = request as { query: string; variables: Record<string, unknown> };
 			if (query.includes("BodyEdits"))
 				return Response.json({
-					data: { repository: { pullRequest: { userContentEdits: { nodes: edits.map((diff) => ({ diff })) } } } },
+					data: {
+						repository: {
+							pullRequest: {
+								userContentEdits: {
+									pageInfo: { hasNextPage: false },
+									nodes: edits.map((diff) => ({ diff, deletedAt: null })),
+								},
+							},
+						},
+					},
 				});
 			if (query.includes("addComment(")) {
 				if (commentFails) return Response.json({ errors: [{ type: "FORBIDDEN", message: "locked" }] });

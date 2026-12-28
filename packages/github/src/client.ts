@@ -65,10 +65,10 @@ export interface GitHubReadDependencies {
 	/** Where the token came from, or how to look that up for one of several `readToken` returns. */
 	credentialSource?: CredentialSource | ((token: string) => CredentialSource | undefined);
 	/**
-	 * Stable identity for on-disk ETag cache keys when `readToken` rotates (e.g. hourly App installation tokens).
-	 * Defaults to the resolved token string.
+	 * Whose answers `token` reads, to key the ETag cache by while `readToken` rotates (e.g. hourly App installation
+	 * tokens). Tokens may share an identity only when GitHub answers them alike. The token itself when undefined.
 	 */
-	cacheIdentity?: string;
+	cacheIdentity?(token: string): string | undefined;
 	/** Observe the headers of each GitHub API response, including refusals and ETag revalidations. */
 	onRateLimit?(headers: Headers): void;
 	warn(message: string): void;
@@ -88,7 +88,10 @@ export interface GitHubReadDependencies {
 	holdEnds?: HoldEnds;
 	/** Names the person reading when `readToken` is not theirs, such as an App installation's. */
 	viewer?: () => Promise<string>;
-	/** Whether that person may label a repository, read from the person's REST token. */
+	/**
+	 * Whether that person may label a repository, or null when it cannot tell. Give it with `viewer`; without either,
+	 * the reading token is the person's and answers for itself.
+	 */
 	viewerCanLabel?: (repository: Repository) => Promise<boolean | null>;
 }
 
@@ -116,7 +119,7 @@ export function reading(deps: GitHubDependencies): GitHubReadDependencies {
 		warn: (message) => deps.warn(message),
 		readToken: typeof deps.token === "function" ? deps.token.bind(deps) : deps.token,
 		invalidateToken: deps.invalidateToken?.bind(deps),
-		cacheIdentity: deps.cacheIdentity,
+		cacheIdentity: deps.cacheIdentity?.bind(deps),
 		onRateLimit: deps.onRateLimit?.bind(deps),
 		credentialSource: deps.credentialSource,
 		isolation: deps.isolation,
@@ -626,52 +629,56 @@ export class GitHubReader {
 			const { credentialSource } = this.deps;
 			return typeof credentialSource === "function" ? credentialSource(token) : credentialSource;
 		};
-		const cacheOwner = this.deps.cacheIdentity ?? token;
-		// Consult only fresh metadata already on disk. A cache miss never adds a GitHub request.
-		if (this.cache && !advisory && get && named && !named.metadata && !this.isolation.has(named.key)) {
-			const metadata = new URL(
-				url.pathname
-					.split("/")
-					.slice(0, named.key.startsWith("#") ? 3 : 4)
-					.join("/"),
-				API,
-			);
-			const key = await cacheKey(cacheOwner, json, metadata.href);
-			const stored = await this.cached(() => this.cache!.get(key));
-			if (stored) {
-				const age = this.deps.now() - stored.cachedAt;
-				if (age >= 0 && age < METADATA_TTL) sensitive(metadata, this.isolation, stored.body);
+		const ownerOf = (token: string) => this.deps.cacheIdentity?.(token) ?? token;
+		/** Where `owner`'s answer to this GET is kept, and the kept answer if it may be revalidated. */
+		const lookUp = async (owner: string) => {
+			// Consult only fresh metadata already on disk. A cache miss never adds a GitHub request.
+			if (this.cache && !advisory && get && named && !named.metadata && !this.isolation.has(named.key)) {
+				const metadata = new URL(
+					url.pathname
+						.split("/")
+						.slice(0, named.key.startsWith("#") ? 3 : 4)
+						.join("/"),
+					API,
+				);
+				const key = await cacheKey(owner, json, metadata.href);
+				const stored = await this.cached(() => this.cache!.get(key));
+				if (stored) {
+					const age = this.deps.now() - stored.cachedAt;
+					if (age >= 0 && age < METADATA_TTL) sensitive(metadata, this.isolation, stored.body);
+				}
 			}
-		}
-		const persistent =
-			!named ||
-			(named.metadata ? !digest && this.isolation.get(named.key) !== true : this.isolation.get(named.key) === false);
-		const cache = !get || advisory ? undefined : persistent && this.cache ? this.cache : this.polling;
-		const memoryOnly = cache?.memoryOnly;
-		const key = cache && (await cacheKey(cacheOwner, digest ? `${accept}; sha256` : accept, url.href));
-		const stored = key === undefined ? undefined : await this.cached(() => cache!.get(key));
-		// Metadata kept before its repository was known private with a public parent marks it, and is reread.
-		// A day-old rename hint must not grant permission to persist other routes.
-		const age = stored && this.deps.now() - stored.cachedAt;
-		const visibility =
-			named?.metadata && age !== undefined && (age < 0 || age >= METADATA_TTL)
-				? new Map<string, boolean>()
-				: this.isolation;
-		const cached = stored && !memoryOnly && sensitive(url, visibility, stored.body) ? undefined : stored;
-		if (cached && age !== undefined && options.ttl !== undefined) {
-			// A clock set back leaves an age below zero, which proves nothing about freshness.
-			if (age >= 0 && age < options.ttl)
-				return new Response(cached.body, {
-					status: 200,
-					headers: cached.headers,
-				});
-		}
+			const persistent =
+				!named ||
+				(named.metadata ? !digest && this.isolation.get(named.key) !== true : this.isolation.get(named.key) === false);
+			const cache = !get || advisory ? undefined : persistent && this.cache ? this.cache : this.polling;
+			if (cache === undefined) return { owner };
+			const key = await cacheKey(owner, digest ? `${accept}; sha256` : accept, url.href);
+			const stored = await this.cached(() => cache.get(key));
+			// Metadata kept before its repository was known private with a public parent marks it, and is reread.
+			// A day-old rename hint must not grant permission to persist other routes.
+			const age = stored && this.deps.now() - stored.cachedAt;
+			const visibility =
+				named?.metadata && age !== undefined && (age < 0 || age >= METADATA_TTL)
+					? new Map<string, boolean>()
+					: this.isolation;
+			const cached = stored && !cache.memoryOnly && sensitive(url, visibility, stored.body) ? undefined : stored;
+			return { owner, cache, key, cached, age };
+		};
+		let kept: Awaited<ReturnType<typeof lookUp>> | undefined;
 		let limits = 0;
 		let failures = 0;
 		let invalidated = false;
 		let rotations = 0;
 		const exhaustedTokens = new Set<string>();
 		for (;;) {
+			// Another credential may be refused what the last one read, so it neither serves, revalidates, nor replaces it.
+			const owner = ownerOf(token);
+			if (kept?.owner !== owner) kept = await lookUp(owner);
+			const { cache, key, cached, age } = kept;
+			// A clock set back leaves an age below zero, which proves nothing about freshness.
+			if (cached && age !== undefined && options.ttl !== undefined && age >= 0 && age < options.ttl)
+				return new Response(cached.body, { status: 200, headers: cached.headers });
 			const remaining = this.deadline - this.deps.now();
 			if (remaining <= 0) throw new GitHubDeadline();
 			let response: Response | undefined;
@@ -735,7 +742,7 @@ export class GitHubReader {
 					// GitHub confirmed it, so a later read within its `ttl` may serve it unasked; a read that never serves
 					// unasked spares the disk write.
 					if (options.ttl !== undefined)
-						await this.cached(() => cache!.set(key!, { ...cached, cachedAt: this.deps.now() }));
+						await this.cached(() => cache.set(key, { ...cached, cachedAt: this.deps.now() }));
 					return new Response(cached.body, { status: 200, statusText: "OK", headers });
 				}
 				// A rate limit is waited out even when the caller allows its status, such as a 403 refusal.
@@ -747,20 +754,20 @@ export class GitHubReader {
 					const etag = headers.get("etag");
 					// Classifies the repository a metadata answer describes, whether or not it is kept.
 					const hidden =
-						!memoryOnly &&
+						!cache?.memoryOnly &&
 						"text" in read &&
 						response.ok &&
 						sensitive(url, this.isolation, digest ? undefined : read.text);
 					if (
 						"text" in read &&
-						key !== undefined &&
+						cache !== undefined &&
 						status === 200 &&
 						etag &&
 						!hidden &&
 						(digest || settled(response, url, read.text))
 					)
 						await this.cached(() =>
-							cache!.set(key, {
+							cache.set(key, {
 								etag,
 								cachedAt: this.deps.now(),
 								headers: [...headers],

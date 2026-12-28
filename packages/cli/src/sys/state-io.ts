@@ -121,7 +121,7 @@ export function saveText(path: string, text: string): void {
 }
 
 /** Whether Windows refused a file or directory another process has open, or is only now done deleting. */
-const shared = (error: unknown) =>
+export const shared = (error: unknown): boolean =>
 	process.platform === "win32" && ["EPERM", "EACCES", "EBUSY"].includes(code(error) ?? "");
 
 /** Rename `from` over `to`, which Windows refuses while any process has `to` open, even to read it. */

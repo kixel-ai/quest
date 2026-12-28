@@ -1,8 +1,9 @@
 import { Database } from "bun:sqlite";
-import { beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
+import * as fs from "node:fs";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +12,7 @@ import { history } from "@kixel-ai/quest-github/history";
 import { canPush } from "@kixel-ai/quest-github/signals";
 import { diskResponseCache } from "../src/sys/response-cache";
 import { closeSqliteCaches } from "../src/sys/sqlite-caches";
+import { acquire, unlock } from "../src/sys/state-io";
 import { onTestEnd, tempDir } from "./fixture";
 
 const repo = "/repos/example/project";
@@ -397,6 +399,9 @@ describe("disk cache", () => {
 			.query<unknown, [number, string]>("UPDATE entries SET accessed_at = ? WHERE key = ?")
 			.run(Date.now() - 120_000, key(0));
 		database.close();
+		// A read counts as a use once the last one noted is a minute old.
+		setSystemTime(Date.now() + 60_000);
+		onTestEnd(async () => void setSystemTime());
 		await cache.get(key(0));
 		// Nine entries pass the bound, so the three least recently used go.
 		for (let n = 4; n < 9; n++) await cache.set(key(n), entry(body));
@@ -464,6 +469,99 @@ describe("disk cache", () => {
 		} finally {
 			database.close();
 		}
+	});
+
+	test("reads run beside a writer, noting their use only when none holds the lock", async () => {
+		const path = directory();
+		const used = () =>
+			queryOne<{ accessed_at: number }>(path, "SELECT accessed_at FROM entries WHERE accessed_at > 0").accessed_at;
+		await diskResponseCache(path).set(key(1), entry("kept"));
+		const wrote = used();
+		const reader = diskResponseCache(path);
+		const writer = new Database(path);
+		onTestEnd(async () => {
+			setSystemTime();
+			writer.close();
+		});
+		writer.run("BEGIN IMMEDIATE");
+		// Waiting for the writer would fail these with SQLITE_BUSY.
+		expect((await reader.get(key(1)))?.body).toBe("kept");
+		expect(await reader.get(key(2))).toBeUndefined();
+		setSystemTime(wrote + 60_000);
+		expect((await reader.get(key(1)))?.body).toBe("kept");
+		expect(used()).toBe(wrote);
+		writer.run("COMMIT");
+		// Then once a minute at most.
+		await reader.get(key(1));
+		expect(used()).toBe(wrote + 60_000);
+		setSystemTime(wrote + 119_999);
+		await reader.get(key(1));
+		expect(used()).toBe(wrote + 60_000);
+	});
+
+	test("opening a database already set up takes no lock", async () => {
+		const path = directory();
+		await diskResponseCache(path).set(key(1), entry("kept"));
+		closeSqliteCaches();
+		const lock = `${path}.init`;
+		const token = acquire(lock, "the SQLite cache");
+		try {
+			expect((await diskResponseCache(path).get(key(1)))?.body).toBe("kept");
+		} finally {
+			unlock(lock, token);
+		}
+	});
+
+	test.each([
+		[
+			"another version's",
+			"CREATE TABLE entries (key TEXT PRIMARY KEY); CREATE INDEX entries_size_bytes ON entries(key)",
+		],
+		["a half-made", "CREATE TABLE cache_meta (id INTEGER PRIMARY KEY)"],
+	])("%s database is emptied and set up", async (_, sql) => {
+		const path = directory();
+		const database = new Database(path);
+		database.run("PRAGMA journal_mode = WAL");
+		database.run(sql);
+		database.close();
+		const cache = diskResponseCache(path);
+		await cache.set(key(1), entry("kept"));
+		expect((await cache.get(key(1)))?.body).toBe("kept");
+		expect(
+			queryOne<{ names: string }>(path, "SELECT group_concat(name) AS names FROM sqlite_schema").names,
+		).not.toContain("entries_size_bytes");
+	});
+
+	test("a database that lost or never got WAL keeps its entries", async () => {
+		const path = directory();
+		await diskResponseCache(path).set(key(1), entry("kept"));
+		closeSqliteCaches();
+		expect(queryOne<{ journal_mode: string }>(path, "PRAGMA journal_mode = DELETE").journal_mode).toBe("delete");
+		expect((await diskResponseCache(path).get(key(1)))?.body).toBe("kept");
+	});
+
+	test("a damaged database in use, as Windows keeps it from removal, leaves the process uncached", async () => {
+		const path = directory();
+		writeFileSync(path, "not sqlite");
+		const remove = fs.rmSync;
+		const removal = spyOn(fs, "rmSync").mockImplementation((target, options) => {
+			if ([path, `${path}-wal`, `${path}-shm`].includes(String(target)))
+				throw Object.assign(new Error("busy"), { code: "EBUSY" });
+			remove(target, options);
+		});
+		try {
+			const cache = diskResponseCache(path);
+			expect(await cache.get(key(1))).toBeUndefined();
+			await cache.set(key(1), entry("dropped"));
+			expect(await cache.get(key(1))).toBeUndefined();
+			expect(removal.mock.calls.filter(([target]) => target === `${path}-wal`)).toHaveLength(1);
+		} finally {
+			removal.mockRestore();
+		}
+		// A later process finds it removable and starts over.
+		const later = diskResponseCache(path);
+		await later.set(key(1), entry("kept"));
+		expect((await later.get(key(1)))?.body).toBe("kept");
 	});
 
 	test("a damaged entry is a miss, and is removed", async () => {

@@ -4,16 +4,43 @@ import { type GitHub, GitHubReader, object } from "@kixel-ai/quest-github/client
 
 const BODY_EDITS = `query BodyEdits($owner: String!, $repo: String!, $number: Int!) {
 	repository(owner: $owner, name: $repo) {
-		pullRequest(number: $number) { body userContentEdits(first: 20) { nodes { diff } } }
+		pullRequest(number: $number) { userContentEdits(first: 20) { pageInfo { hasNextPage } nodes { diff deletedAt } } }
 	}
 }`;
 
+/** What a revision says once its text is gone, as after a redaction. Never read it as an empty body. */
+const UNREADABLE = Symbol("unreadable revision");
+type Revision = string | typeof UNREADABLE;
+
+/**
+ * The body as each edit left it, newest first. GitHub lists a deleted revision with the text `deleted` and a
+ * `deletedAt`, and the revision a PR opened with, when its body was empty, as null. That is only ever the oldest, so
+ * any other null is a text it withholds.
+ */
+function revisions(edits: unknown): Revision[] {
+	if (edits === null || edits === undefined) return [];
+	const { nodes, pageInfo } = object(edits, "userContentEdits");
+	if (!Array.isArray(nodes)) return [];
+	const whole = object(pageInfo, "userContentEdits.pageInfo").hasNextPage === false;
+	return nodes.map((value, index): Revision => {
+		const { diff, deletedAt } = object(value, "userContentEdits.nodes");
+		if (deletedAt !== null) return UNREADABLE;
+		if (typeof diff === "string") return diff;
+		return whole && index === nodes.length - 1 ? "" : UNREADABLE;
+	});
+}
+
+/**
+ * Write `body` over the PR's, last read as `before`, and return the body it replaced and the one live now. A replaced
+ * revision that has since been deleted counts as `before`, since its text can neither be kept nor told apart.
+ */
 async function restBodyUpdate(
 	github: GitHub,
 	reader: GitHubReader,
 	pull: PullRequest,
+	before: string,
 	body: string,
-): Promise<{ replaced: string; live: string } | null> {
+): Promise<{ replaced: string; live: Revision }> {
 	const path = `/repos/${encodeURIComponent(pull.owner)}/${encodeURIComponent(pull.repo)}/pulls/${pull.number}`;
 	await github.request(path, {
 		method: "PATCH",
@@ -23,27 +50,21 @@ async function restBodyUpdate(
 			return (row.body === null ? "" : row.body) === body ? Response.json(row) : undefined;
 		},
 	});
-	const readEdits = async (): Promise<string[]> => {
+	const readEdits = async (): Promise<Revision[]> => {
 		const data = await reader.graphql(BODY_EDITS, { owner: pull.owner, repo: pull.repo, number: pull.number });
 		const row = object(object(data.repository, "repository").pullRequest, "pullRequest");
-		const edits = row.userContentEdits;
-		if (edits === null || edits === undefined) return [];
-		const nodes = object(edits, "userContentEdits").nodes;
-		if (!Array.isArray(nodes)) return [];
-		return nodes.flatMap((value) => {
-			const diff = object(value, "userContentEdits.nodes").diff;
-			return typeof diff === "string" ? [diff] : [];
-		});
+		return revisions(row.userContentEdits);
 	};
 	let values = await readEdits();
 	// GitHub can publish the REST body before its edit history. Reread once to distinguish that short window from a
 	// permission or retention gap, then fail loudly instead of treating an unverifiable write as safe.
 	if (!values.includes(body)) values = await readEdits();
-	const ours = values[0] === body ? 0 : values.indexOf(body);
-	const [live, replaced] = [values[0], values[ours + 1]];
-	if (ours < 0 || typeof live !== "string" || typeof replaced !== "string")
+	const ours = values.indexOf(body);
+	const live = values[0];
+	const replaced = values[ours + 1];
+	if (ours < 0 || live === undefined || replaced === undefined)
 		throw new Error(`GitHub did not publish the submitted body edit for ${pull.owner}/${pull.repo}#${pull.number}`);
-	return { replaced, live };
+	return { replaced: replaced === UNREADABLE ? before : replaced, live };
 }
 
 /**
@@ -65,10 +86,8 @@ export async function patchBody(
 	if (typeof body !== "string") throw new Error("GitHub returned a pull request without a body");
 	const edited = edit(body);
 	if (edited === body) return body;
-	const write = (next: string) => restBodyUpdate(github, read, pull, next);
-	const written = await write(edited);
-	if (written === null)
-		throw new Error(`GitHub did not confirm the body update for ${pull.owner}/${pull.repo}#${pull.number}`);
+	const write = (before: string, next: string) => restBodyUpdate(github, read, pull, before, next);
+	const written = await write(body, edited);
 	if (written.replaced === body) return edited;
 	const overlapped = new Error(
 		`several sessions edited the body of ${pull.owner}/${pull.repo}#${pull.number} at once, so one of their edits may be missing; compare it with the PR's edit history and add back what is gone`,
@@ -79,11 +98,11 @@ export async function patchBody(
 		both = edit(written.replaced);
 	} catch (error) {
 		// It no longer applies, as when the other session settled the same decision, so put that body back.
-		await write(written.replaced);
+		await write(edited, written.replaced);
 		throw error;
 	}
 	if (both === edited) return both;
-	const rewritten = await write(both);
-	if (rewritten !== null && rewritten.replaced !== edited) throw overlapped;
+	const rewritten = await write(edited, both);
+	if (rewritten.replaced !== edited) throw overlapped;
 	return both;
 }

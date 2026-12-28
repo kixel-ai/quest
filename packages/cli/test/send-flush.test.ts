@@ -5,10 +5,11 @@ import * as childProcess from "node:child_process";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { recordHold } from "../src/pr/hold-owners";
-import { flush, maintainRepositories, schedule } from "../src/telemetry/flush";
+import { flush, Maintenance, schedule } from "../src/telemetry/flush";
 import { flushRequest, queue } from "../src/telemetry/queue";
 import * as staleness from "../src/telemetry/release";
 import { HEARTBEAT_INTERVAL } from "../src/telemetry/send";
@@ -16,7 +17,16 @@ import { RECORDS_INTERVAL, startFlush } from "../src/telemetry/start-flush";
 import { tempDir } from "./fixture";
 import { checkout, flushing, home, pending, sender, session, stopped, URL_ } from "./send-fixture";
 
-test("repository maintenance runs once daily and keeps the shared checkout", () => {
+/** Maintain `roots` at `now` and return what it logged. */
+async function maintain(env: NodeJS.ProcessEnv, roots: string[], now: number): Promise<string[]> {
+	const lines: string[] = [];
+	const maintenance = new Maintenance((line) => lines.push(line));
+	maintenance.start(env, roots, now);
+	await maintenance.finish();
+	return lines;
+}
+
+test("repository maintenance runs once daily and keeps the shared checkout", async () => {
 	const env = home();
 	const root = tempDir();
 	execFileSync("git", ["init", "-q", root]);
@@ -30,38 +40,59 @@ test("repository maintenance runs once daily and keeps the shared checkout", () 
 	const at = Date.parse("2026-11-06T12:00:00Z");
 	mkdirSync(join(env.XDG_STATE_HOME!, "quest", "records", "flush"), { recursive: true });
 	writeFileSync(join(env.XDG_STATE_HOME!, "quest", "records", "flush", "maintenance.json"), "{");
-	expect(maintainRepositories(env, [join(root, "missing"), linked], at)).toHaveLength(1);
-	expect(maintainRepositories(env, [linked], at + 12 * 60 * 60_000)).toEqual([]);
+	expect(await maintain(env, [join(root, "missing"), linked], at)).toEqual([`ran git maintenance for ${root}`]);
+	expect(await maintain(env, [linked], at + 12 * 60 * 60_000)).toEqual([]);
 	execFileSync("git", ["-C", root, "config", "maintenance.auto", "false"]);
-	expect(maintainRepositories(env, [linked], at + 24 * 60 * 60_000)[0]).toContain("automatic maintenance is disabled");
+	expect((await maintain(env, [linked], at + 24 * 60 * 60_000))[0]).toContain("automatic maintenance is disabled");
 	expect(existsSync(linked)).toBe(true);
 });
 
-test("repository maintenance inherits PATH when omitted and respects an explicit PATH", () => {
+test("repository maintenance inherits PATH when omitted and respects an explicit PATH", async () => {
 	const env = home();
 	const root = checkout();
-	const seen: Array<string | undefined> = [];
-	const spawn = spyOn(childProcess, "spawnSync").mockImplementation(((
-		_command: string,
-		_args?: readonly string[],
-		options?: { env?: NodeJS.ProcessEnv },
-	) => {
-		seen.push(options?.env?.PATH);
-		return { pid: 0, output: [null, ".git\n", ""], stdout: ".git\n", stderr: "", status: 0, signal: null };
-	}) as unknown as typeof childProcess.spawnSync);
-	try {
-		maintainRepositories(env, [root], Date.parse("2026-11-06T12:00:00Z"));
-		expect(seen.length).toBeGreaterThan(0);
-		expect(seen.every((path) => typeof path === "string" && path.length > 0)).toBe(true);
-
-		seen.length = 0;
-		maintainRepositories({ ...env, PATH: "" }, [root], Date.parse("2026-11-07T12:00:00Z"));
-		expect(seen.length).toBeGreaterThan(0);
-		expect(seen.every((path) => path === "")).toBe(true);
-	} finally {
-		spawn.mockRestore();
-	}
+	const at = Date.parse("2026-11-06T12:00:00Z");
+	expect(await maintain(env, [root], at)).toEqual([`ran git maintenance for ${root}`]);
+	const [refused, ...rest] = await maintain({ ...env, PATH: tempDir() }, [root], at + 24 * 60 * 60_000);
+	expect(refused).toStartWith("cannot find the shared Git repository");
+	expect(rest).toEqual([]);
 });
+
+test.skipIf(process.platform === "win32")(
+	"a repack under way holds up neither the pass lock nor a later pass, and the flush outlives it",
+	async () => {
+		const bin = tempDir();
+		const [started, finish] = [join(bin, "started"), join(bin, "finish")];
+		execFileSync("mkfifo", [started, finish]);
+		// Stands in for Git, whose maintenance runs until the test says so.
+		writeFileSync(
+			join(bin, "git"),
+			`#!/bin/sh\ncase " $* " in *" maintenance run "*) echo >'${started}'; read -r _ <'${finish}'; exit 1;; esac\nPATH='${process.env.PATH}' exec git "$@"\n`,
+			{ mode: 0o755 },
+		);
+		const env = { ...home(), PATH: `${bin}:${process.env.PATH}` };
+		const root = checkout();
+		queue(stopped(root), env);
+		const sent = sender(env, 200, [session("s1", "quest/m0/a")]);
+		const { once, locks, log, passes } = flushing(sent);
+		let ended = false;
+		const first = once().finally(() => {
+			ended = true;
+		});
+		await readFile(started);
+		// The pass itself completes meanwhile, releasing its lock.
+		while (locks.size > 0) await new Promise((resolve) => setImmediate(resolve));
+		const later = sent.clock.now + RECORDS_INTERVAL;
+		sent.clock.now = later;
+		queue(stopped(root), env);
+		expect(await once()).toBe(true);
+		expect(passes).toEqual([later]);
+		expect(ended).toBe(false);
+		await writeFile(finish, "\n");
+		// A failed maintenance is logged and fails no flush.
+		expect(await first).toBe(true);
+		expect(log.at(-1)).toStartWith(`git maintenance run --auto failed in ${root}`);
+	},
+);
 
 test("a failing group never keeps the flush alive: the next trigger after its backoff retries it", async () => {
 	const env = home();

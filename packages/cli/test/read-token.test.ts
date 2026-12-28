@@ -446,7 +446,7 @@ describe("readTokenResolver", () => {
 			now: () => NOW,
 			sleep: async () => {},
 			readToken: async () => token,
-			cacheIdentity: "broker\0https://kixel.quest\0hash\0kixel-ai/quest",
+			cacheIdentity: () => "broker\0https://kixel.quest\0hash\0kixel-ai/quest",
 			isolation,
 			cache,
 			warn: () => {},
@@ -654,6 +654,25 @@ describe("readTokenResolver", () => {
 		// After direct2's reset passes, it is cleanly healthy again.
 		clock += 10 * 60_000;
 		expect((await resolver.resolve(repo))?.token).toBe("direct2");
+	});
+
+	test("the personal token a read falls back to never reads the App's cached answers", async () => {
+		stubEnv("XDG_CACHE_HOME", tempDir());
+		stubEnv("XDG_CONFIG_HOME", brokerConfig("broker-1"));
+		stubEnv("GH_TOKEN", "personal");
+		stubGlobal("fetch", async (input: string | URL | Request) => {
+			expect(new URL(String(input)).pathname).toBe(GITHUB_READ_TOKEN);
+			const expiresAt = new Date(Date.now() + 60 * 60_000).toISOString();
+			return Response.json({ token: "app", expiresAt, viewer: "kixelated" });
+		});
+		const cli = createCli([], { stdout: () => {}, stderr: () => {} });
+		const deps = await (await cli.forge()).readDeps(repo);
+		const read = deps.readToken as () => Promise<string>;
+		expect(await read()).toBe("app");
+		expect(deps.cacheIdentity?.("app")).toStartWith("broker\0");
+		deps.invalidateToken?.("app");
+		expect(await read()).toBe("personal");
+		expect(deps.cacheIdentity?.("personal")).toBeUndefined();
 	});
 
 	test("readDeps for quota=wait upgrades back to the broker after an initial 429 and clears expired exhaustion", async () => {

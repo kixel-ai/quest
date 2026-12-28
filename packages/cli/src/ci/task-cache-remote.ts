@@ -49,13 +49,16 @@ export function taskCacheEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv 
 	return child;
 }
 
+/** Whether `url` names this host by address. `localhost` does not count, since a resolver decides where it leads. */
+const loopback = (url: URL): boolean => url.hostname === "127.0.0.1" || url.hostname === "[::1]";
+
 /**
  * Whether a cache endpoint may speak plain HTTP: loopback (`127.0.0.1`, `[::1]`), or a Tailscale address
  * (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) whose traffic WireGuard already encrypts.
  */
 export function taskCacheHttpAllowed(url: URL): boolean {
 	const host = url.hostname;
-	if (host === "127.0.0.1" || host === "[::1]" || host.startsWith("[fd7a:115c:a1e0:")) return true;
+	if (loopback(url) || host.startsWith("[fd7a:115c:a1e0:")) return true;
 	// URL parsing canonicalizes IPv4 hosts, so a dotted quad here is the address itself.
 	const second = /^100\.(\d+)\.\d+\.\d+$/.exec(host)?.[1];
 	return second !== undefined && Number(second) >= 64 && Number(second) <= 127;
@@ -132,10 +135,11 @@ function endpoint({ name, value }: Setting, role: "primary" | "fallback"): Endpo
 		throw new Error(`${name} must not carry credentials, a query, or a fragment`);
 	const base = `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
 	if (role === "fallback") {
-		const loopback = ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
-		if (base !== ORIGIN && !(loopback && (url.protocol === "http:" || url.protocol === "https:")))
+		// HTTPS proves the name, so only it may reach `localhost`.
+		const local = loopback(url) || (url.protocol === "https:" && url.hostname === "localhost");
+		if (base !== ORIGIN && !(local && (url.protocol === "http:" || url.protocol === "https:")))
 			throw new Error(
-				`${name} must be ${ORIGIN} or a loopback HTTP(S) URL. Non-loopback quest cache serve requires authentication.`,
+				`${name} must be ${ORIGIN} or a loopback HTTP(S) URL, with HTTP to 127.0.0.1 or [::1]. Non-loopback quest cache serve requires authentication.`,
 			);
 	} else if (url.protocol !== "https:" && !(url.protocol === "http:" && taskCacheHttpAllowed(url)))
 		throw new Error(`${name} must use HTTPS, or HTTP to a loopback or Tailscale address`);
@@ -333,8 +337,9 @@ function refused(label: string, operation: string, status: number): Error {
 }
 
 /**
- * Fetch a presigned storage object without credentials, or a self-hosted pass below the server's base with its
- * bearer token. Relative paths must stay under that base's /tasks/pass/ directory after URL normalization.
+ * Fetch a presigned storage object without credentials, or a self-hosted pass with its server's bearer token. After URL
+ * normalization a self-hosted pass must be under the server's /tasks/pass/, with no query or fragment and no escape a
+ * reverse proxy could decode into another path, since other services may share its origin.
  */
 async function download(
 	send: Send,
@@ -346,10 +351,8 @@ async function download(
 ): Promise<TaskResult | null> {
 	const relative = hit.url.startsWith("/tasks/pass/");
 	const url = new URL(relative ? server.base + hit.url : hit.url);
-	const own =
-		server.base !== ORIGIN &&
-		url.origin === server.url.origin &&
-		url.href.startsWith(server.base + (relative ? "/tasks/pass/" : "/"));
+	const passes = `${server.base}/tasks/pass/`;
+	const own = server.base !== ORIGIN && url.href.startsWith(passes) && !/[?#]|%2f|%5c/i.test(url.href);
 	const storage = !relative && url.origin === TASK_STORAGE && url.pathname === taskObjectPath(visibility, key, key);
 	if ((!own && !storage) || url.username !== "" || url.password !== "")
 		throw new Error(`${server.label} returned a download URL outside its task storage`);

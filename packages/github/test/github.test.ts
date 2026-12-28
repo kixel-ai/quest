@@ -735,7 +735,7 @@ describe("credentials", () => {
 			...fixture([]).github.deps,
 			credentialSource: undefined,
 			token: async () => `token-${++issued}`,
-			cacheIdentity: "queue",
+			cacheIdentity: () => "queue",
 			cache: memoryResponseCache(),
 			fetch: (async (_input, init) => {
 				const tag = new Headers(init?.headers).get("if-none-match");
@@ -747,8 +747,58 @@ describe("credentials", () => {
 			(await new GitHubReader(reading(writer)).request(`${repo}/pulls/1`)).json();
 		expect(await get(deps)).toEqual({ issued: 1 });
 		expect(await get(deps)).toEqual({ issued: 1 });
-		expect(await get({ ...deps, cacheIdentity: "probe" })).toEqual({ issued: 3 });
+		expect(await get({ ...deps, cacheIdentity: () => "probe" })).toEqual({ issued: 3 });
 		expect(tags).toEqual([null, '"v1"', null]);
+	});
+
+	test.each([
+		["a 401", () => json({ message: "Bad credentials" }, 401)],
+		["a spent quota", () => json({ message: "API rate limit exceeded" }, 403, { "x-ratelimit-remaining": "0" })],
+	])("a credential that %s replaces midway neither lends nor takes cached answers", async (_, refuse) => {
+		const sent: [string, string | null][] = [];
+		let token = "app-1";
+		let refusing = false;
+		const fallBack = () => {
+			token = "personal";
+		};
+		const reader = new GitHubReader({
+			readToken: async () => token,
+			cacheIdentity: (value) => (value.startsWith("app-") ? "app" : undefined),
+			invalidateToken: fallBack,
+			exhaustToken: fallBack,
+			cache: memoryResponseCache(),
+			quota: "fail",
+			now: () => 0,
+			sleep: async () => {},
+			warn: () => {},
+			fetch: (async (_input, init) => {
+				const headers = new Headers(init?.headers);
+				const bearer = headers.get("authorization")!.slice("Bearer ".length);
+				const tag = headers.get("if-none-match");
+				sent.push([bearer, tag]);
+				if (refusing && bearer.startsWith("app-")) return refuse();
+				const own = bearer.startsWith("app-") ? "app" : bearer;
+				return tag === `"${own}"`
+					? new Response(null, { status: 304 })
+					: json({ seenBy: own }, 200, { etag: `"${own}"` });
+			}) as typeof fetch,
+		});
+		const get = async () => (await reader.request(`${repo}/pulls/1`)).json();
+		expect(await get()).toEqual({ seenBy: "app" });
+		refusing = true;
+		expect(await get()).toEqual({ seenBy: "personal" });
+		expect(await get()).toEqual({ seenBy: "personal" });
+		// The App's next token still revalidates what its last one read.
+		refusing = false;
+		token = "app-2";
+		expect(await get()).toEqual({ seenBy: "app" });
+		expect(sent).toEqual([
+			["app-1", null],
+			["app-1", '"app"'],
+			["personal", null],
+			["personal", '"personal"'],
+			["app-2", '"app"'],
+		]);
 	});
 
 	/** A reader on a token that rotates to `next` once invalidated, whose GitHub accepts only `accepted`. */

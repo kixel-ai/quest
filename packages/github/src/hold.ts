@@ -23,6 +23,7 @@ import {
 	string,
 } from "./client";
 import { lacksApproval } from "./merge";
+import { canLabel } from "./permission";
 import { readBack } from "./timeline";
 
 /** What {@link heldPull} reads of a `PullRequest`; a query may select the same fields again. */
@@ -82,8 +83,6 @@ export interface Snapshot {
 	crossRepository: boolean;
 	/** The `owner/repo` that holds its head branch, or null once deleted. */
 	headRepository: string | null;
-	/** The viewer authored this fork PR and cannot edit its labels. */
-	forkAuthorWithoutLabels: boolean;
 	/** The hold labels on the PR. */
 	labels: string[];
 	/** Whether it carries {@link AWAITING_PICK_LABEL}, so nothing lands it without a pick. */
@@ -107,11 +106,26 @@ interface HoldReport {
 /** The repository's node ID for each label quest adds, null for one it has not created. */
 export type LabelIds = Record<typeof ACTIVE_LABEL | typeof AWAITING_PICK_LABEL, string | null>;
 
+/** What {@link readSnapshot} also reads of one PR. */
+interface SingleSnapshot extends Snapshot {
+	repositoryId: number;
+	repositoryNode: string;
+	labelIds: LabelIds;
+	/** The person reading authored this fork PR and cannot edit its labels. */
+	forkAuthorWithoutLabels: boolean;
+}
+
+/** Whether the person reading as `github` opened `pr`, as `author` did, and is known to lack label access there. */
+async function authorWithoutLabels(github: GitHubReader, pr: PullRequest, author: string | null): Promise<boolean> {
+	if (author === null || author.toLowerCase() !== (await github.viewer()).toLowerCase()) return false;
+	const { viewer, viewerCanLabel } = github.deps;
+	if (viewerCanLabel) return (await viewerCanLabel(pr)) === false;
+	// A token that reads for someone else, as `viewer` says it does, knows only its own access.
+	return viewer === undefined && (await canLabel(github, pr)) === false;
+}
+
 /** Read `pr` and its hold labels. */
-export async function readSnapshot(
-	github: GitHubReader,
-	pr: PullRequest,
-): Promise<Snapshot & { repositoryId: number; repositoryNode: string; labelIds: LabelIds }> {
+export async function readSnapshot(github: GitHubReader, pr: PullRequest): Promise<SingleSnapshot> {
 	const data = await github.graphql(READ, {
 		owner: pr.owner,
 		repo: pr.repo,
@@ -128,17 +142,12 @@ export async function readSnapshot(
 	await readHoldEvents(github, pr, row);
 	const labelId = (label: unknown) => (label === null ? null : string(object(label).id));
 	const snapshot = snapshotOf(row);
-	if (snapshot.crossRepository && (github.deps.viewer !== undefined || github.deps.viewerCanLabel !== undefined)) {
-		const author = row.author == null ? null : object(row.author).login;
-		const viewer = await github.viewer();
-		const canLabel = github.deps.viewerCanLabel ? await github.deps.viewerCanLabel(pr) : true;
-		snapshot.forkAuthorWithoutLabels = author === viewer && canLabel === false;
-	}
 	return {
 		...snapshot,
 		repositoryId: Number(databaseId),
 		repositoryNode: string(id),
 		labelIds: { [ACTIVE_LABEL]: labelId(active), [AWAITING_PICK_LABEL]: labelId(awaitingPick) },
+		forkAuthorWithoutLabels: snapshot.crossRepository && (await authorWithoutLabels(github, pr, login(row.author))),
 	};
 }
 
@@ -227,7 +236,6 @@ function snapshotOf(row: ObjectValue): Snapshot {
 		autoMerge: row.autoMergeRequest != null,
 		crossRepository: row.isCrossRepository === true,
 		headRepository: row.headRepository == null ? null : string(object(row.headRepository).nameWithOwner),
-		forkAuthorWithoutLabels: false,
 		labels: labels.filter(isHoldLabel),
 		awaitingPick: labels.includes(AWAITING_PICK_LABEL),
 		events: labelEvents(row),

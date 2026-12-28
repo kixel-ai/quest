@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { remoteRepository, requireRemote } from "@kixel-ai/quest-cli/pr/github";
+import { closeSqliteCaches } from "@kixel-ai/quest-cli/sys/sqlite-caches";
 import { interrupted } from "./land-daemon";
 import { watch } from "./land-watch";
 import { HELP, parseOptions } from "./options";
@@ -37,6 +38,8 @@ if (parsed === null) {
 			process.exitCode = 1;
 		}
 	} finally {
+		// As the CLI does, since the watch runs its modules.
+		closeSqliteCaches();
 		for (const name of signals) process.off(name, halt);
 	}
 }

@@ -397,7 +397,8 @@ token. A presigned Kixel Quest storage URL gets none.
 read-only for what the first server misses, and its hits are not copied back.
 It accepts only `https://kixel.quest` or a loopback `quest cache serve` without
 `--read-token-file`, which gets no token. Other fallback URLs are rejected
-because a non-loopback `quest cache serve` requires authentication.
+because a non-loopback `quest cache serve` requires authentication. Over plain HTTP,
+name the loopback server `127.0.0.1` or `[::1]`, not `localhost`, in either variable.
 
 Instead of the variables, a host can keep these settings in
 `$XDG_CONFIG_HOME/quest/task-cache.json` (`~/.config/quest/task-cache.json`),

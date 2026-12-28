@@ -446,7 +446,10 @@ export class FakePull {
 					repository: {
 						pullRequest: {
 							body: this.body,
-							userContentEdits: { nodes: this.edits.map((diff) => ({ diff })) },
+							userContentEdits: {
+								pageInfo: { hasNextPage: false },
+								nodes: this.edits.map((diff) => ({ diff, deletedAt: null })),
+							},
 						},
 					},
 				},

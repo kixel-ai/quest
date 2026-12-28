@@ -4,6 +4,12 @@ import { decisions, handedBack, patchPrBody, withoutHandBack } from "@kixel-ai/q
 import { GitHub, GitHubReader, type ObjectValue } from "@kixel-ai/quest-github/client";
 import { patchBody } from "../src/pr/body";
 
+/** A PR's `userContentEdits` as GitHub lists them, newest first. */
+const revisionsOf = (...revisions: { diff: string | null; deletedAt?: string }[]) => ({
+	pageInfo: { hasNextPage: false },
+	nodes: revisions.map((revision) => ({ deletedAt: null, ...revision })),
+});
+
 /** A seeded generator of numbers in [0, 1) (mulberry32). */
 function random(seed: number): () => number {
 	return () => {
@@ -39,9 +45,9 @@ async function race(body: string, edits: ((body: string) => string)[], seed: num
 				return Response.json({ body: history[0] });
 			}
 			if (url.pathname === "/graphql") {
-				const nodes = history.slice(0, 20).map((diff) => ({ diff }));
+				const listed = revisionsOf(...history.slice(0, 20).map((diff) => ({ diff })));
 				await step();
-				return Response.json({ data: { repository: { pullRequest: { userContentEdits: { nodes } } } } });
+				return Response.json({ data: { repository: { pullRequest: { userContentEdits: listed } } } });
 			}
 			throw new Error(`unexpected ${method} ${url.pathname}`);
 		}) as typeof fetch,
@@ -113,7 +119,7 @@ test("normalizes a null REST body to an empty body", async () => {
 			if (path === "/repos/o/r/pulls/1" && init?.method === "PATCH") return Response.json({ body: null });
 			if (path === "/graphql")
 				return Response.json({
-					data: { repository: { pullRequest: { userContentEdits: { nodes: [{ diff: "Edited" }, { diff: "" }] } } } },
+					data: { repository: { pullRequest: { userContentEdits: revisionsOf({ diff: "Edited" }, { diff: null }) } } },
 				});
 			throw new Error(`unexpected ${init?.method ?? "GET"} ${path}`);
 		}) as typeof fetch,
@@ -162,7 +168,7 @@ test("an App reader supplies the body and edit history while personal REST perfo
 			if (body.query.includes("BodyEdits"))
 				return Response.json({
 					data: {
-						repository: { pullRequest: { userContentEdits: { nodes: [{ diff: "Edited." }, { diff: "Original." }] } } },
+						repository: { pullRequest: { userContentEdits: revisionsOf({ diff: "Edited." }, { diff: "Original." }) } },
 					},
 				});
 			throw new Error(`unexpected App query ${body.query}`);
@@ -205,7 +211,7 @@ test("an App reader's edit history rejects a concurrent REST body overwrite", as
 				data: {
 					repository: {
 						pullRequest: {
-							userContentEdits: { nodes: [{ diff: "Edited.\nTheirs." }, { diff: "Edited." }, { diff: "Other." }] },
+							userContentEdits: revisionsOf({ diff: "Edited.\nTheirs." }, { diff: "Edited." }, { diff: "Other." }),
 						},
 					},
 				},
@@ -221,4 +227,53 @@ test("an App reader's edit history rejects a concurrent REST body overwrite", as
 		"several sessions edited the body",
 	);
 	expect(calls).toEqual(["PATCH /repos/o/r/pulls/1"]);
+});
+
+/** A PR whose body reads `body`, and whose edit history then lists the write above `older`. */
+function historied(body: string | null, older: Parameters<typeof revisionsOf>, hasNextPage = false) {
+	/** Newest first. */
+	const writes: string[] = [];
+	const github = new GitHub({
+		fetch: (async (input, init) => {
+			if (new URL(String(input)).pathname === "/graphql") {
+				const listed = revisionsOf(...writes.map((diff) => ({ diff })), ...older);
+				listed.pageInfo.hasNextPage = hasNextPage;
+				return Response.json({ data: { repository: { pullRequest: { userContentEdits: listed } } } });
+			}
+			if (init?.method === "PATCH") writes.unshift(JSON.parse(String(init.body)).body);
+			return Response.json({ body: writes[0] ?? body });
+		}) as typeof fetch,
+		now: () => 0,
+		sleep: async () => undefined,
+		token: "token",
+		quota: "fail",
+		warn: () => undefined,
+	});
+	const append = () => patchBody(github, { owner: "o", repo: "r", number: 1 }, (text) => `${text}+x`);
+	return { append, writes };
+}
+
+test("a first edit of a PR opened with an empty body, which its history lists as null, stands", async () => {
+	const { append, writes } = historied(null, [{ diff: null }]);
+	expect(await append()).toBe("+x");
+	expect(writes).toEqual(["+x"]);
+});
+
+test("an edit racing the first one of a PR opened with an empty body keeps both", async () => {
+	// Read empty, but another session's edit landed before this one's write.
+	const { append, writes } = historied(null, [{ diff: "Theirs" }, { diff: null }]);
+	expect(await append()).toBe("Theirs+x");
+	expect(writes).toEqual(["Theirs+x", "+x"]);
+});
+
+test.each([
+	["deleted from the history", { diff: "deleted", deletedAt: "2026-12-27T06:50:34Z" }, false],
+	["deleted with no text", { diff: null, deletedAt: "2026-12-27T06:50:34Z" }, false],
+	["withheld, with older ones past the page", { diff: null }, true],
+])("a replaced revision %s never stands in for the body", async (_, revision, hasNextPage) => {
+	for (const older of [[revision], [revision, { diff: "Older" }]]) {
+		const { append, writes } = historied("Body", older, hasNextPage);
+		expect(await append()).toBe("Body+x");
+		expect(writes).toEqual(["Body+x"]);
+	}
 });

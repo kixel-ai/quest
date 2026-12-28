@@ -153,6 +153,27 @@ describe("taking a PR", () => {
 		expect(pull.writes).toEqual([]);
 	});
 
+	test("a client on the author's own token learns by itself that they cannot label", async () => {
+		const pull = Object.assign(new FakePull(), { fork: true, viewerDidAuthor: true, viewerCanLabel: false });
+		const base = pull.deps();
+		const fetch: typeof globalThis.fetch = async (input, init) => {
+			if (String(init?.body).includes("viewer { login }"))
+				return Response.json({ data: { viewer: { login: pull.author.login.toUpperCase() } } });
+			return base.fetch(input, init);
+		};
+		const warnings: string[] = [];
+		const deps = {
+			...base,
+			fetch,
+			viewer: undefined,
+			viewerCanLabel: undefined,
+			warn: (text: string) => warnings.push(text),
+		};
+		expect(await take(PR, null, deps)).toBeNull();
+		expect(warnings.join()).toContain("continuing without a hold");
+		expect(pull.writes).toEqual([]);
+	});
+
 	test.each([
 		{ fork: true, viewerDidAuthor: false },
 		{ fork: false, viewerDidAuthor: true },

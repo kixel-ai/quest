@@ -280,12 +280,13 @@ export function apiDependencies(
 	limits?: Map<string, RateLimit>,
 ): GitHubDependencies {
 	const cached = cachedToken(mint, () => base.now());
+	const identity = randomUUID();
 	return {
 		...base,
 		token: cached.token,
 		invalidateToken: cached.invalidate,
 		// Each permission scope owns one in-memory cache for the watcher's lifetime, across token rotations.
-		cacheIdentity: base.cacheIdentity ?? randomUUID(),
+		cacheIdentity: base.cacheIdentity ?? (() => identity),
 		onRateLimit: limits ? (headers) => recordRateLimit(limits, headers) : base.onRateLimit,
 	};
 }

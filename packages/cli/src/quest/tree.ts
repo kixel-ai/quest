@@ -9,6 +9,7 @@ import type { Source } from "@kixel-ai/quest-core/edit";
 import type { Checkout, Kind } from "@kixel-ai/quest-core/init";
 import { comparePaths } from "@kixel-ai/quest-core/path";
 import { discoveryEnv, GitInterrupted } from "../sys/git";
+import { Lru } from "../sys/lru";
 
 /**
  * `<root>/<path>` as a user would name it in an error: `./quest`, not the
@@ -107,13 +108,14 @@ export function snapshot(root: string, commit: string, note: Note | null): Snaps
 	return { docs: tree.sources.map(parseCommitted), exists: tree.exists };
 }
 
-/** Parse a committed blob once per process. A blob can occur at several paths, so preserve the caller's path. */
+/** Parse a committed blob once while {@link parsedDocs} keeps it. A blob can occur at several paths, so preserve the caller's path. */
 export function parseCommitted(source: CommittedSource): Doc {
 	if (source.oid !== undefined && source.mode !== "120000") {
 		const cached = parsedDocs.get(source.oid);
-		if (cached !== undefined) return cached.path === source.path ? cached : { ...cached, path: source.path };
+		if (cached !== undefined)
+			return cached.doc.path === source.path ? cached.doc : { ...cached.doc, path: source.path };
 		const doc = parse(source.path, source.text);
-		parsedDocs.set(source.oid, doc);
+		parsedDocs.set(source.oid, { doc, length: source.text.length });
 		return doc;
 	}
 	return parse(source.path, source.text);
@@ -127,28 +129,30 @@ export interface CommittedSource extends Source {
 }
 
 /**
- * Every quest document's source at `commit`, a commit or a tree, in tree order, read from git
+ * Every quest document's source at `ref`, a commit or a tree, in tree order, read from git
  * objects alone, and whether a repository-relative path exists there. For symlinks, `paths`
  * includes paths with empty text so edits cannot change the link. `follow` reads its target, and
- * a path exists as in a checkout, through any links on it.
+ * a path exists as in a checkout, through any links on it. A `ref` that later moves changes nothing already read.
  */
 export function committedSources(
 	root: string,
-	commit: string,
+	ref: string,
 	note: Note | null,
 	links: "skip" | "follow" | "paths" = "skip",
 ): { sources: CommittedSource[]; exists(path: string): boolean } {
 	const repo = { dir: root };
+	// `<commit>:<path>` starts at the repository's top level, which `root` may sit below.
+	const [rootPrefix, commit] = git(repo, ["rev-parse", "--show-prefix", `${ref}^{}`])
+		.toString("utf8")
+		.split("\n") as [string, string];
 	const tree = committed(repo, commit, note, "", ["--", "quest"]);
 	const quests = tree.entries.filter((entry) => questDocument(entry, links));
-	if (quests.length === 0) throw new Error(`no quest documents found under ${under(root, "quest")} at ${commit}`);
+	if (quests.length === 0) throw new Error(`no quest documents found under ${under(root, "quest")} at ${ref}`);
 
 	// Only Git resolves symbolic links, against this tree and never against the host.
 	const linked = ({ mode }: Entry) => links === "follow" && mode === "120000";
-	// `<commit>:<path>` starts at the repository's top level, which `root` may sit below.
-	const rootPrefix = "dir" in repo ? git(repo, ["rev-parse", "--show-prefix"]).toString("utf8").trimEnd() : "";
 	const objects = quests.map((entry) => (linked(entry) ? `${commit}:${rootPrefix}${entry.path}` : entry.oid));
-	const blobs = readBlobs(repo, objects, (index) => `${quests[index]!.path} at ${commit}`);
+	const blobs = readBlobs(repo, objects, (index) => `${quests[index]!.path} at ${ref}`);
 	const sources = quests.map(({ path, mode, oid }, index) => {
 		const text = decode(blobs[index]!, path);
 		return { path, mode, oid, text: links === "paths" && mode === "120000" ? "" : text };
@@ -183,11 +187,19 @@ export function committedSources(
 	return { sources, exists };
 }
 
-/** The blobs `objects` name, in order, with links followed; `name` says which one failed. */
+/**
+ * The blobs `objects` name, in order, with links followed; `name` says which one failed. Each object must name its
+ * content for good, by blob ID or as `<commit ID>:<path>`, since {@link blobCache} keeps what it held.
+ */
 function readBlobs(repo: Repo, objects: string[], name: (index: number) => string): Uint8Array[] {
-	const cache = blobCache.get(repoKey(repo)) ?? new Map<string, Uint8Array>();
-	blobCache.set(repoKey(repo), cache);
-	const missing = objects.filter((object) => !cache.has(object));
+	// Held here too, since reading the missing ones can evict the rest.
+	const blobs = new Map<string, Uint8Array>();
+	const missing: string[] = [];
+	for (const object of new Set(objects)) {
+		const bytes = blobCache.get(object);
+		if (bytes === undefined) missing.push(object);
+		else blobs.set(object, bytes);
+	}
 	if (missing.length > 0) {
 		// One `cat-file --batch` reads all new objects: `<oid> blob <size>\n<content>\n` each.
 		const batch = git(repo, ["cat-file", "--batch", "--follow-symlinks", "-z"], `${missing.join("\0")}\0`);
@@ -197,20 +209,25 @@ function readBlobs(repo: Repo, objects: string[], name: (index: number) => strin
 			const blob = /^([0-9a-f]+) blob (\d+)$/.exec(batch.toString("utf8", offset, header));
 			if (!blob) throw new Error(`cannot resolve ${name(objects.indexOf(object))}`);
 			const size = Number(blob[2]);
-			cache.set(object, batch.slice(header + 1, header + 1 + size));
+			// Copied, since a slice would keep the whole batch alive.
+			const bytes = Uint8Array.from(batch.subarray(header + 1, header + 1 + size));
+			blobs.set(object, bytes);
+			blobCache.set(object, bytes);
 			offset = header + size + 2;
 		});
 	}
-	return objects.map((object, index) => {
-		const bytes = cache.get(object);
-		if (bytes === undefined) throw new Error(`cannot resolve ${name(index)}`);
-		return bytes;
-	});
+	return objects.map((object) => blobs.get(object)!);
 }
 
-const blobCache = new Map<string, Map<string, Uint8Array>>();
-const parsedDocs = new Map<string, Doc>();
-const repoKey = (repo: Repo) => ("dir" in repo ? `dir:${repo.dir}` : `gitdir:${repo.gitdir}`);
+/**
+ * How many bytes of blobs, and of parsed documents' source, a process keeps for its next read. moq-dev/moq and moq.pro,
+ * the largest quest trees, hold 1.7 MB each, so this keeps about ten whole ones, or far more that share documents.
+ */
+export const TREE_CACHE_LIMIT = 16 * 1024 * 1024;
+/** Blobs by what names them for good, which is the same content in every repository and worktree. */
+export const blobCache = new Lru<string, Uint8Array>(TREE_CACHE_LIMIT, (bytes) => bytes.byteLength);
+/** Parsed documents by blob ID. */
+const parsedDocs = new Lru<string, { doc: Doc; length: number }>(TREE_CACHE_LIMIT, ({ length }) => length);
 
 /**
  * The files at `commit`, relative to `root`, as `quest init`'s plan reads them, so stub checks can judge a commit.

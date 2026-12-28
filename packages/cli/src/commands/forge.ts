@@ -5,14 +5,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { PullRequest, Repository } from "@kixel-ai/quest-core/forge";
 import {
 	type GitHubDependencies,
-	GitHubRateLimitError,
 	type GitHubReadDependencies,
 	GitHubReader,
 	object,
 	reading,
-	repositoryPath,
 	string,
 } from "@kixel-ai/quest-github/client";
+import { canLabel } from "@kixel-ai/quest-github/permission";
 import { baseMergeReaches, tokenFetch } from "../pr/base-merge";
 import { type ClaimDependencies, resolvePulls } from "../pr/claims";
 import { gitHubDependencies, gitHubReadDependencies } from "../pr/github";
@@ -26,20 +25,6 @@ interface Host {
 	postingDeps: { env: NodeJS.ProcessEnv; fetch: typeof globalThis.fetch; now(): number };
 	root(): string;
 	warn(line: string): void;
-}
-
-/** Read the caller's push permission from personal REST, keeping viewer-dependent checks off GraphQL. */
-async function personalCanLabel(deps: GitHubDependencies, repository: Repository): Promise<boolean | null> {
-	try {
-		const row = object(await (await new GitHubReader(reading(deps)).request(repositoryPath(repository))).json());
-		const permissions = row.permissions;
-		if (permissions == null || typeof permissions !== "object") return null;
-		const values = object(permissions);
-		return ["push", "triage", "maintain", "admin"].some((name) => values[name] === true);
-	} catch (error) {
-		if (error instanceof GitHubRateLimitError) return null;
-		throw error;
-	}
 }
 
 /** The clients of one command line, sharing its tokens and lookups. */
@@ -81,7 +66,7 @@ export function createForge({ postingDeps, root, warn }: Host) {
 		baseMergeReaches: mergesRead(github().token),
 		holdEnds: ends,
 		viewer: () => personalViewer(quota, signal),
-		viewerCanLabel: (repository) => personalCanLabel(cancellable(github(quota), signal), repository),
+		viewerCanLabel: (repository) => canLabel(new GitHubReader(reading(cancellable(github(quota), signal))), repository),
 	});
 	const scoped = (
 		repository: Repository,
@@ -93,8 +78,8 @@ export function createForge({ postingDeps, root, warn }: Host) {
 		let rejected: string | undefined;
 		const rejectedTokens = new Set<string>();
 		const exhaustedUntil = new Map<string, number>();
-		// A request may fail after a later one moved to another token, so each token keeps its source.
-		const sources = new Map<string, ReadCredential["source"]>(initial ? [[initial.token, initial.source]] : []);
+		// A request may fail after a later one moved to another token, so each token keeps the credential it came with.
+		const credentials = new Map<string, ReadCredential>(initial ? [[initial.token, initial]] : []);
 		const isUnavailable = (token: string): boolean => {
 			if (rejectedTokens.has(token)) return true;
 			const until = exhaustedUntil.get(token);
@@ -108,7 +93,7 @@ export function createForge({ postingDeps, root, warn }: Host) {
 			if (refreshed !== null && !isUnavailable(refreshed.token)) {
 				if (refreshed.viewer !== undefined) knownViewer = refreshed.viewer;
 				current = refreshed;
-				sources.set(current.token, current.source);
+				credentials.set(current.token, current);
 				return current.token;
 			}
 			// Keep an unexpired App token during a brief outage; once rejected, exhausted, or near expiry, fall back.
@@ -131,7 +116,7 @@ export function createForge({ postingDeps, root, warn }: Host) {
 		const invalidateToken = (token: string) => {
 			rejectedTokens.add(token);
 			// The personal token has no cached copy to evict.
-			if (!sources.has(token)) return;
+			if (!credentials.has(token)) return;
 			rejected = token;
 			readTokens.invalidate(repository, token);
 		};
@@ -142,15 +127,16 @@ export function createForge({ postingDeps, root, warn }: Host) {
 					? Math.min(info.resetAt, now + 65 * 60_000)
 					: now + 60_000;
 			exhaustedUntil.set(token, Math.max(exhaustedUntil.get(token) ?? 0, until));
-			if (!sources.has(token)) return;
+			if (!credentials.has(token)) return;
 			readTokens.exhaust(repository, token, info.resetAt);
 		};
 		return cancellable(
 			{
 				...gitHubReadDependencies(readToken, warn, quota, {
 					isolation,
-					cacheIdentity: initial?.cacheIdentity,
-					credentialSource: (token) => sources.get(token) ?? shared?.credentialSource,
+					// Undefined for the personal token, which sees other answers than the App's.
+					cacheIdentity: (token) => credentials.get(token)?.cacheIdentity,
+					credentialSource: (token) => credentials.get(token)?.source ?? shared?.credentialSource,
 					// A token the user set explicitly fails by name rather than giving way to another on 401.
 					...(initial?.source !== "direct_read_token" && { invalidateToken }),
 					exhaustToken,
@@ -158,7 +144,8 @@ export function createForge({ postingDeps, root, warn }: Host) {
 				baseMergeReaches: mergesRead(readToken),
 				holdEnds: ends,
 				viewer: async () => current?.viewer ?? personalViewer(quota, signal),
-				viewerCanLabel: (repository) => personalCanLabel(cancellable(github(quota), signal), repository),
+				viewerCanLabel: (repository) =>
+					canLabel(new GitHubReader(reading(cancellable(github(quota), signal))), repository),
 			},
 			signal,
 		);
