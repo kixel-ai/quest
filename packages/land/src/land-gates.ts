@@ -19,6 +19,8 @@ import { readRed } from "./land-watch-red";
 export interface HeadGates extends Gates {
 	/** Whether its author's `## Decisions` are to be believed. */
 	trusted: boolean;
+	/** Why a contributor's security pass does not clear this head, or null when it does. */
+	uncleared: string | null;
 	/** The head, then each one the watcher proved it only regenerates, newest first: a pick of any picks it. */
 	heads: string[];
 	/** Whether a person picked one of `heads`, once something needed it. */
@@ -58,7 +60,12 @@ export async function headGates(
 			gates = await read(replayed);
 		}
 	}
-	return { ...gates, trusted: clearance.trusted, heads };
+	return {
+		...gates,
+		trusted: clearance.trusted,
+		uncleared: clearance.trusted ? null : clearance.uncleared,
+		heads,
+	};
 }
 
 /** Why landing the live `pull` still takes a person's pick, given its head's `gates`, or null when it does not. */

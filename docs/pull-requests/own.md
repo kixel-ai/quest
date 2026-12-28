@@ -72,8 +72,15 @@ is no bot, with any reason on the lines below. `quest pr land` without `--auto`
 posts it before landing a head that needs one, and lands nothing if it cannot.
 It picks that head and any the watcher proves it only
 [regenerated](../merge-queue.md#signals-that-hold-a-head) from it, and no later push. It clears these
-three refusals alone, never a missing review of a protected path, a security
+three refusals alone, never a missing review of the current head, a security
 pass, a `## Waiting` section, or a [signal](../merge-queue.md#signals-that-hold-a-head).
+
+For an urgent hotfix or revert, a maintainer can run
+`QUEST_USER_ASKED=1 quest pr land <pr> <sha> --allow-unreviewed`. It records
+`Maintainer decision: land unreviewed <sha>` to waive missing review coverage
+for that head. All other gates still apply. The command refuses the flag with
+`--auto` or on a [protected head](../review/protected-paths.md). The queue
+also ignores the override if a regenerated head is protected.
 
 The first two never apply to a PR no review judges, as long as it comes from the
 repository itself and touches no [protected path](../review.md#protected-paths):
@@ -136,7 +143,10 @@ the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
   merge queue or `quest land`, and otherwise only those it requires, since
   landing waits for no other. A base that requires none also needs one reported,
   except for a `quest-park/*` PR.
-- A `quest review` of this exact head passed, attesting that no
+- A `quest review` of this exact head passed, or a writer's passing status covers its diff through a clean base merge or
+  watcher-proven regeneration. This applies to ordinary paths as well as protected ones. Validated in-base sync PRs,
+  bot-only branches from installed Apps, validated `quest-park/*` parking PRs, and validated `retire/*` deletion PRs
+  are exempt only when their diff is not protected. When review coverage is required, it must attest that no
   [`Ask first` gate](../review.md) was tripped (under
   `[repo] decisions = "orchestrator"`, only `trust_boundary` gates block here),
   with no decision flagged there or listed in the PR's `## Review` unless
@@ -233,11 +243,12 @@ PR its body names merges into another base. Kixel Quest's merge tap refuses
 both kinds of PR, and its queue never picks one on its own, leaving them to
 `quest pr land`. A head is protected when its change from its merge base with the
 base touches a [protected path](../review.md#protected-paths) or reaches GitHub's 300-file
-compare limit. A protected head lands only once the newest `quest review`
+compare limit. Every non-exempt head lands only once the newest `quest review`
 status, by when it was set, that a user with write access set on that head or on
 another of the PR's commits with an identical diff from the base, its target the
-diff from the head's merge base, passes. So any push after the last review that
-changes the diff, a person's or a helper's, waits for a new round.
+diff from the head's merge base, passes. A protected head additionally needs the
+protected-path review seats. So any push after the last review that changes the
+diff, a person's or a helper's, waits for a new round.
 It enables auto-merge bound to that SHA, or merges at once when nothing is
 left to wait for. `--squash` or `--rebase` picks the method, and it refuses one
 the repository disallows; otherwise it uses the only method the repository

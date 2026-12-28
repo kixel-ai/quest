@@ -25,15 +25,14 @@ import type { CheckedWait, WaitingQuest } from "@kixel-ai/quest-core/unblocked";
 import { namedPullRequests, pullsBetween } from "@kixel-ai/quest-github/claims";
 import { GitHubGraphQLError, type GitHubReader, repositoryPath, requirements } from "@kixel-ai/quest-github/client";
 import { fileTexts, headFiles, headPaths, namedPullFiles, openPullFilesAndPulls } from "@kixel-ai/quest-github/files";
-import { failedSince, REVIEW_CONTEXT, reviewStatuses, writerComments } from "@kixel-ai/quest-github/review-trust";
+import { REVIEW_CONTEXT, reviewStatuses, writerComments } from "@kixel-ai/quest-github/review-trust";
 import { landPicked } from "@kixel-ai/quest-github/signals";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
 import type { ReviewAttempt } from "@kixel-ai/quest-protocol/pr-state";
 import { attemptStall } from "../../review/stall";
-import { trivialEdits } from "../../review/trivial";
-import { GitError, git } from "../../sys/git";
+import { git } from "../../sys/git";
 import { type PrStateDependencies, pullStates, type PullState as RecordedPull } from "../../telemetry/pr-state";
-import { type ClaimDependencies, ensure, held, same, type Upstream, upstreamTip } from "../claims";
+import { type ClaimDependencies, held, same, type Upstream, upstreamTip } from "../claims";
 import { gitHubWriteToken } from "../github";
 import { landingCheck } from "../landed";
 import { exempt } from "../landing-gates";
@@ -72,8 +71,6 @@ export interface PullState {
 	recorded: RecordedPull | null;
 	/** Its status for its action to carry, read even when the sweep settles it; only for a PR asked for by name. */
 	shown?: Status;
-	/** Whether a recorded pick can still settle Ask first after a writer's trivial edits. */
-	trivial: boolean;
 	/** Why its failing review stopped converging since a writer last commented, or null while it has not. */
 	stall: string | null;
 }
@@ -262,25 +259,6 @@ export async function gather(
 			}),
 		),
 	);
-	/** Proven on the commits themselves, fetched when missing; one GitHub no longer serves proves nothing, nor does a review a later round failed. */
-	const trivial = async (sweep: PullFiles) => {
-		const { head, author, reviewRecord: record } = status.get(sweep.number) ?? {};
-		const tip = required.get(sweep.base!)?.tip;
-		if (!head || !tip || author?.access !== "write" || !record?.localReview || record.state !== "stale") return false;
-		try {
-			for (const sha of [record.head, head]) ensure(root, up.git, sha);
-		} catch (error) {
-			if (error instanceof GitError) return false;
-			throw error;
-		}
-		return (
-			trivialEdits(root, record.head, head, tip) &&
-			!(await failedSince(reader, { ...repository, number: sweep.number }, record.head))
-		);
-	};
-	const trivials = new Map(
-		await Promise.all(unsettled.map(async (each) => [each.number, await trivial(each)] as const)),
-	);
 	const stalls = new Map(
 		await Promise.all(
 			unsettled.map(async ({ number }, index) => {
@@ -329,7 +307,6 @@ export async function gather(
 				parkable: at?.parkable ?? false,
 				routine: routines.get(sweep.number) ?? null,
 				recorded: records.get(sweep.number) ?? null,
-				trivial: trivials.get(sweep.number) ?? false,
 				stall: stalls.get(sweep.number) ?? null,
 			};
 		}),

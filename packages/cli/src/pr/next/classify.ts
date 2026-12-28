@@ -65,24 +65,12 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 			tracked,
 			viewer: { login: facts.viewer, push: facts.push },
 			stall: state.stall,
-			trivial: state.trivial,
 			parking: parking(state, facts),
 		},
 		"triage",
 	);
 	const armedNote = armedElsewhere(status) ? `auto-merge is on ${status.autoMerge!.head}; disable it first` : null;
-	const passed =
-		verdict.action === "merge_candidate"
-			? [
-					reason(
-						"gates_passed",
-						[
-							...(armedNote === null ? [] : [armedNote]),
-							...(state.trivial ? [`only trivial edits follow the review of ${status.reviewRecord!.head}`] : []),
-						].join("; ") || null,
-					),
-				]
-			: [];
+	const passed = verdict.action === "merge_candidate" ? [reason("gates_passed", armedNote)] : [];
 	const blockers =
 		(verdict.action === "ask_human" || verdict.action === "decide") && armedNote !== null
 			? verdict.blockers.map((item, index) =>

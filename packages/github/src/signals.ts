@@ -2,7 +2,7 @@
 // online reviewer the base requires, and a maintainer decision recorded in a comment after the head was committed that
 // nothing has answered. An optional reviewer's findings, such as CodeRabbit's on a base that requires none of its
 // checks, are suggestions and hold nothing.
-import type { Repository, Signal } from "@kixel-ai/quest-core/forge";
+import type { PullRequest, Repository, Signal } from "@kixel-ai/quest-core/forge";
 import { holdClaimNonce } from "@kixel-ai/quest-core/hold";
 import { LAND_PICK } from "@kixel-ai/quest-core/land-pick";
 import { ACTIONS_APP } from "./checks";
@@ -13,6 +13,7 @@ import {
 	type ObjectValue,
 	object,
 	type Requirements,
+	repositoryPath,
 	requirements,
 	string,
 } from "./client";
@@ -30,7 +31,6 @@ export interface Carried {
  * `**` but not in a quote or code, which four leading spaces or a tab also start.
  */
 const DECISION = /^ {0,3}(?![ \t])[^A-Za-z>`~\n]*(?:Maintainer|Orchestrator) decision\b/i;
-
 /** A body's first line of prose, past markup such as a bot's HTML comments and images, cut short. */
 const firstLine = (body: string) =>
 	body
@@ -153,7 +153,7 @@ export function signals(pull: Activity, writers: ReadonlySet<string>, carried?: 
 	const committed = Math.min(Date.parse(pull.committed), carried ? Date.parse(carried.picked) : Infinity);
 	for (const decision of comments) {
 		if (!decision.writer || !DECISION.test(decision.body) || decision.at <= committed) continue;
-		// It names the head it approves, so it asks nothing of one.
+		// Head-bound land approvals are forge evidence, not unresolved signals.
 		if (LAND_PICK.test(decision.body)) continue;
 		if (comments.some((reply) => reply.writer && reply.at > decision.at && links(reply.body, decision.url))) continue;
 		found.push({
@@ -533,15 +533,51 @@ export const landPicked = (
 	});
 };
 
+/** Whether a writer's comment approves an unreviewed landing of one of the named heads. */
+export const landUnreviewed = (
+	client: GitHubReader,
+	pr: PullRequest,
+	sha: string,
+	carried: readonly string[] = [],
+	fallback = false,
+): Promise<boolean> => {
+	const wanted = new Set([sha, ...carried].map((head) => head.toLowerCase()));
+	return writerSaid(
+		client,
+		pr,
+		pr.number,
+		(body) => {
+			const [, unreviewed, sha] = LAND_PICK.exec(body) ?? [];
+			return unreviewed !== undefined && sha !== undefined && wanted.has(sha.toLowerCase());
+		},
+		fallback,
+	);
+};
+
 /** Whether a comment on PR `number` that `says` accepts is by an account that can push to `repository`, never a bot. */
 async function writerSaid(
 	client: GitHubReader,
 	repository: Repository,
 	number: number,
 	says: (body: string) => boolean,
+	fallback = false,
 ): Promise<boolean> {
 	const pull = (await readActivity(client, repository, [number])).get(number)!;
-	const picks = pull.comments.filter((comment) => says(String(comment.body ?? "")));
+	let picks = pull.comments.filter((comment) => says(String(comment.body ?? "")));
+	if (fallback && picks.length === 0) {
+		// Activity can lag a freshly posted comment. The REST fallback keeps the account type so a bot cannot impersonate a
+		// person's pick while the GraphQL connection catches up.
+		picks = (await client.all(`${repositoryPath(repository)}/issues/${number}/comments?per_page=100`))
+			.map((row) => {
+				const author = row.user == null ? null : object(row.user);
+				return {
+					author: author === null ? null : { ...author, __typename: author.type === "Bot" ? "Bot" : "User" },
+					authorAssociation: row.author_association,
+					body: row.body,
+				};
+			})
+			.filter((comment) => says(String(comment.body ?? "")));
+	}
 	const writers = await writersOf(
 		client,
 		repository,

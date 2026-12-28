@@ -12,8 +12,8 @@ test("only a counting attestation answers Ask first, and a tripped gate stays hu
 		"ask_human: ask_first hold",
 	);
 	expect(decide({ reviewRecord: { ...record, askFirst: null } })).toBe(fallback);
-	expect(decide({ reviewRecord: { ...record, state: "stale", head: OLD, askFirst: [] }, trivial: true })).toBe(
-		fallback,
+	expect(decide({ reviewRecord: { ...record, state: "stale", head: OLD, askFirst: [] } })).toBe(
+		"dispatch_review: stale_review",
 	);
 });
 

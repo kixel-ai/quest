@@ -70,8 +70,8 @@ import {
 	starterHeld,
 } from "@kixel-ai/quest-github/hold";
 import { cleanAutoMergeRefusal, immediateMerge, queueHead } from "@kixel-ai/quest-github/merge";
-import { contributorClearance, unreviewedProtected } from "@kixel-ai/quest-github/review-trust";
-import { describe, landPicked, readSignals } from "@kixel-ai/quest-github/signals";
+import { contributorClearance, pathProtected, unreviewedProtected } from "@kixel-ai/quest-github/review-trust";
+import { describe, landPicked, landUnreviewed, readSignals } from "@kixel-ai/quest-github/signals";
 import { classifyCheck } from "@kixel-ai/quest-github/status";
 import { patchBody } from "./body";
 import { gitHubWriteToken } from "./github";
@@ -466,6 +466,8 @@ export interface LandRequest {
 	 * gate, or attests none, or its title marks a breaking change. A person's pick records itself on the PR instead.
 	 */
 	auto?: boolean;
+	/** A maintainer-approved emergency landing of an unprotected head without review coverage. */
+	allowUnreviewed?: boolean;
 	/** The folder the quest tree sits in, such as `app/`, by which `auto` tells a parked quest; the top level by default. */
 	prefix?: string;
 	check: LandingCheck;
@@ -500,6 +502,10 @@ export async function land(
 	repositoryReader: RepositoryReader | undefined = reader,
 ): Promise<LandingReceipt> {
 	const { sha, method: named, direct = false, auto = false, prefix = "", token = null } = request;
+	if (auto && request.allowUnreviewed)
+		throw new Refusal(
+			"--allow-unreviewed cannot be combined with --auto; only a person's emergency landing may use it",
+		);
 	const labels = new Labels(
 		pr,
 		deps,
@@ -555,7 +561,25 @@ export async function land(
 	permit(snapshot, { checks: { failing: await failedChecks(labels.reader, pr, sha), pending: [] } });
 	await unsignaled(snapshot);
 	const target = { ...pr, base: snapshot.base, baseSha: snapshot.baseSha };
-	permit(snapshot, { unreviewed: await unreviewedProtected(labels.reader, target, sha) });
+	const compared = await headFiles(labels.reader, pr, snapshot.base, sha);
+	const gates = await readGates(labels.reader, target, {
+		sha,
+		at: snapshot.base,
+		files: compared,
+		prefix,
+		// A person may pick what nobody can tell the review of; nothing else may.
+		closed: !auto,
+	});
+	if (request.allowUnreviewed) {
+		const protectedBy = await pathProtected(labels.reader, target, sha);
+		if (protectedBy !== null)
+			throw new Refusal(
+				`${snapshot.url} head ${sha} cannot use --allow-unreviewed because ${protectedBy}. Run quest review and land without the flag`,
+			);
+	} else {
+		permit(snapshot, { unreviewed: await unreviewedProtected(labels.reader, target, sha, undefined, gates.exempt) });
+	}
+	const recordOverride = request.allowUnreviewed && !(await landUnreviewed(labels.reader, pr, sha));
 	// A contributor's head lands only once a security pass read it and the PR body as GitHub holds it now.
 	const clearance = await contributorClearance(labels.reader, target, sha);
 	permit(snapshot, { trusted: clearance.trusted, uncleared: clearance.trusted ? null : clearance.uncleared });
@@ -566,15 +590,6 @@ export async function land(
 				`${snapshot.url}'s PR body changed while landing was checked; run quest review on it, then land it again`,
 			);
 	}
-	const compared = await headFiles(labels.reader, pr, snapshot.base, sha);
-	const gates = await readGates(labels.reader, target, {
-		sha,
-		at: snapshot.base,
-		files: compared,
-		prefix,
-		// A person may pick what nobody can tell the review of; nothing else may.
-		closed: !auto,
-	});
 	/** What of the PR as `fresh` shows it only a person's recorded pick of the head may land. */
 	const needed = (fresh: Snapshot) => pickNeeded({ ...facts, ...gates, title: fresh.title, body: fresh.body });
 	if (auto) {
@@ -657,6 +672,13 @@ export async function land(
 		const last = kind === "none" ? fresh : await readyToLand();
 		await request.requesting?.();
 		await recordPick(last);
+		if (recordOverride) {
+			if ((await labels.commenter()).endsWith("[bot]"))
+				throw new Refusal("--allow-unreviewed needs a person's token to record its maintainer decision");
+			await labels.comment(`Maintainer decision: land unreviewed ${sha}`);
+			if (!(await landUnreviewed(labels.reader, pr, sha, [], true)))
+				throw new Refusal(`${snapshot.url} did not record the emergency landing decision for ${sha}`);
+		}
 		if (holds(last)) {
 			await letGo(labels, last, token!);
 			deps.warn(`released this session's hold on ${snapshot.url} to land it`);

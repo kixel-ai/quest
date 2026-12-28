@@ -55,7 +55,7 @@ export const RULES = {
 	load: "Never load the host's CPU to reproduce a flake, as with `stress-ng` or `stress`: other agents share it. Slow only the code under test instead, such as by pinning it to one core with `taskset` or injecting delays.",
 	ghJobLogs: ghJobLogsRule("posix"),
 	landPick:
-		"Land an autonomous pick with `quest pr land --auto`, whose gates leave the rest to the maintainer. `quest pr land` without `--auto`, and a `Maintainer decision: land <sha>` or `land unreviewed <sha>` comment, record the user's own pick, so never run or post either unasked.",
+		"Land an autonomous pick with `quest pr land --auto`, whose gates leave the rest to the maintainer. `quest pr land` without `--auto`, a `Maintainer decision: land <sha>` pick, and an emergency `land unreviewed <sha>` override record the user's decision, so never run or post any unasked.",
 	ghBodyFile:
 		"`gh` reads `--body-file <path>` from that file and ignores stdin, so a here-document or `<` beside it is lost and whatever the file held is posted. Pass `--body-file -` to post stdin, or drop the redirection to post the file.",
 	globalInstall: `${NO_GLOBAL_INSTALL} With a \`flake.nix\`, use its dev shell, adding tools builds need, or \`nix shell nixpkgs#<tool>\` for a one-off; otherwise use the repository's local toolchain, or ask the user first.`,

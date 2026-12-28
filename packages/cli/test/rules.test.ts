@@ -629,6 +629,21 @@ test("PowerShell braced assignment attests only the next command and file argume
 	expect(bash("git -C/tmp clone project")).toEqual([askable(RULES.tempClone)]);
 });
 
+test("emergency unreviewed landing and its forge decision need the user's explicit request", () => {
+	expect(bash("quest pr land 7 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --allow-unreviewed")).toEqual([
+		askable(RULES.landPick),
+	]);
+	expect(bash(`${USER_ASKED} quest pr land 7 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --allow-unreviewed`)).toEqual([]);
+	expect(
+		bash('gh pr comment 7 --body "Maintainer decision: land unreviewed aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'),
+	).toEqual([askable(RULES.landPick)]);
+	expect(
+		bash(
+			`${USER_ASKED} gh api repos/example/project/issues/7/comments -f body="Maintainer decision: land unreviewed aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`,
+		),
+	).toEqual([]);
+});
+
 const SHA = "a1".repeat(20);
 const PICK = `Maintainer decision: land ${SHA}`;
 

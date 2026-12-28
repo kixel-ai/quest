@@ -53,7 +53,6 @@ export type Given = Partial<Omit<Status, "checks">> & {
 	routine?: Routine | null;
 	parkable?: boolean;
 	recorded?: RecordedPull;
-	trivial?: boolean;
 	stall?: string;
 };
 
@@ -71,15 +70,7 @@ export function pull(given: Given = {}, number = 1): PullState {
 		...rest
 	} = given;
 	const { waits = handBackWaits(body), resolvesThreads = false, workflows = [QUEUE_WORKFLOW], ...others } = rest;
-	const {
-		optOut = null,
-		routine = null,
-		parkable = true,
-		recorded = null,
-		trivial = false,
-		stall = null,
-		...status
-	} = others;
+	const { optOut = null, routine = null, parkable = true, recorded = null, stall = null, ...status } = others;
 	const url = `https://github.com/o/r/pull/${number}`;
 	return {
 		sweep: { number, url, files, changes: {}, headSha: HEAD, base: "main", idleSince: LATER, ...sweep },
@@ -92,7 +83,6 @@ export function pull(given: Given = {}, number = 1): PullState {
 		routine,
 		parkable,
 		recorded,
-		trivial,
 		stall,
 		status: {
 			url,

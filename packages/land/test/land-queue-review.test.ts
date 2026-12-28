@@ -5,6 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Pull } from "@kixel-ai/quest-test-support/github";
+import { saveRed } from "../src/land-watch-red";
 import { git, questOnPath, queued, queueSetup, report } from "./land-shared";
 
 questOnPath();
@@ -203,5 +204,29 @@ describe("the own queue's reviews", () => {
 		// A restarted daemon remembers no verdict, so it proves the regeneration again.
 		queue.reviewed = undefined;
 		expect(await pass()).toEqual(["building 1"]);
+	});
+
+	test("a watcher filing is admitted without a review status", async () => {
+		const { forge, queue, pass } = queueSetup();
+		const pull = forge.pull(
+			"Filing",
+			{ "quest/m0/red/unit.md": "# [S] Red\n\n## Goal\n\nFix it.\n" },
+			{ branch: "quest-land/red-unit-123456789abc", pull: { reviewed: null } },
+		);
+		saveRed(queue.state, {
+			handled: {},
+			filings: [
+				{
+					suite: "unit",
+					quest: "quest/m0/red/unit.md",
+					head: pull.head!,
+					base: { ref: "main", sha: forge.main() },
+					branch: pull.branch,
+				},
+			],
+		});
+		expect(await pass()).toEqual(["building 1", "red filed"]);
+		report(forge, "SUCCESS");
+		expect(await pass()).toEqual(["landed 1"]);
 	});
 });

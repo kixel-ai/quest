@@ -20,7 +20,7 @@ import {
 import type { Reason } from "@kixel-ai/quest-github/land";
 import { lacksApproval, queueHead } from "@kixel-ai/quest-github/merge";
 import { contributorClearance, unreviewedProtected } from "@kixel-ai/quest-github/review-trust";
-import { describe, readSignals, tookOver } from "@kixel-ai/quest-github/signals";
+import { describe, landUnreviewed, readSignals, tookOver } from "@kixel-ai/quest-github/signals";
 import { baseRemote, described, type Entry, isHeld, type LandMethod, mergeBase, readPull } from "./land";
 import { IDLE_DELAY, interrupted, save, transient } from "./land-daemon";
 import type { Dependabot } from "./land-dependabot";
@@ -560,8 +560,8 @@ export async function advanceRemovals(
 }
 
 /**
- * Why `head` of `pr` touches a protected path without a passing review, or null when it may land: a review of its own
- * covers it, or one of the head it regenerates, by the watcher's records in `state` or a replay in `root`, which holds it.
+ * Why `head` of `pr` lacks review coverage, or null when it may land. An override can carry across a regeneration,
+ * but the current diff decides whether any exemption applies, both in the queue and on recovery.
  */
 export async function unreviewedHead(
 	github: GitHub,
@@ -569,11 +569,15 @@ export async function unreviewedHead(
 	head: string,
 	state: string,
 	root: string,
+	routineExempt: boolean,
 ): Promise<string | null> {
-	const unreviewed = await unreviewedProtected(github, pr, head);
+	const exemption = routineExempt || (await landUnreviewed(github, pr, head, carriedBy(state, pr.number, head)?.heads));
+	const unreviewed = await unreviewedProtected(github, pr, head, undefined, exemption);
 	if (unreviewed === null) return null;
 	const replayed = generatedBy(state, pr.number, head) ?? regeneratedFrom(root, state, head);
-	return "not" in replayed ? `${unreviewed}; ${replayed.not}` : unreviewedProtected(github, pr, head, replayed);
+	return "not" in replayed
+		? `${unreviewed}; ${replayed.not}`
+		: unreviewedProtected(github, pr, head, replayed, exemption);
 }
 
 async function requeue(
@@ -603,17 +607,13 @@ async function requeue(
 	).get(number)!;
 	if (held.head !== head) throw new Handback("head moved before it was re-enqueued");
 	const pr = { owner: owner!, repo: repo!, number, base };
-	const unreviewed = held.signals.length > 0 ? null : await unreviewedHead(github, pr, head, state, root);
+	const gates = await headGates(github, pr, head, base, state, root);
+	const unreviewed = held.signals.length > 0 ? null : await unreviewedHead(github, pr, head, state, root, gates.exempt);
 	// Even a deterministic merge changes a contributor's head and needs a fresh security pass.
-	const clearance =
-		held.signals.length > 0 || unreviewed !== null ? null : await contributorClearance(github, pr, head);
-	const uncleared = clearance === null || clearance.trusted ? null : clearance.uncleared;
+	const uncleared = held.signals.length > 0 || unreviewed !== null ? null : gates.uncleared;
 	const { body } = described(pull);
 	const [blocked] = evaluatePr({ body, signals: held.signals, unreviewed, uncleared }, "queue_tick").blockers;
-	const needs =
-		blocked !== undefined
-			? null
-			: await unpicked(github, pr, pull, await headGates(github, pr, head, base, state, root));
+	const needs = blocked !== undefined ? null : await unpicked(github, pr, pull, gates);
 	if (blocked !== undefined || needs !== null) {
 		// A workflow may have queued the head while the checks above ran, so act on the PR as it is now.
 		pull = await readPull(github, id);

@@ -179,8 +179,8 @@ export type Regeneration =
 
 /**
  * Why `sha`, the head of `pr` about to land, must wait for a new `quest review` round, or null when it may land.
- * For a diff touching a {@link protectedReason} path on either side of a rename, the newest writer's status
- * covering that diff decides. A clean merge of the base carries the review of its first parent. Extra edits
+ * A routine exemption or emergency override applies only to an unprotected diff. Otherwise the newest writer's
+ * status covering that diff decides. A clean merge of the base carries the review of its first parent. Extra edits
  * to generated files require a new review unless the watcher proved the regeneration.
  *
  * `regenerated` names a regeneration the caller proved: a head no status of its own diff covers is then covered by the
@@ -195,10 +195,12 @@ export async function unreviewedProtected(
 	pr: PullRequest & { base: string },
 	sha: string,
 	regenerated?: Regeneration,
+	exempt = false,
 ): Promise<string | null> {
 	const head = sha.toLowerCase();
 	const reason = await pathProtected(github, pr, head);
-	if (reason === null) return null;
+	if (reason === null && exempt) return null;
+	const scope = reason === null ? "" : `${reason}, and `;
 	const statuses = await reviewStatuses(github, pr);
 	const own = await coverage(github, pr, head, statuses);
 	if (own.uncovered === null) return null;
@@ -213,7 +215,7 @@ export async function unreviewedProtected(
 			else carried = `; it regenerates ${before.link}, but for that commit ${before.uncovered}`;
 		}
 	}
-	return `${sha} needs a review of its own, since ${reason}, and ${own.uncovered}${carried}`;
+	return `${sha} needs a review of its own, since ${scope}${own.uncovered}${carried}`;
 }
 
 /** The parents `regenerated` says its head has, the commit it regenerates first. */
@@ -548,20 +550,6 @@ async function statusesFrom(github: GitHubReader, pr: PullRequest, newest?: Obje
 	return found.sort((a, b) => set(b) - set(a));
 }
 
-/**
- * Whether a writer's `quest review` status newer than the one on commit `reviewed` failed, on whatever diff, so its
- * findings may still be open. One whose setter's permission GitHub does not show counts, as does a `reviewed` with no status.
- */
-export async function failedSince(github: GitHubReader, pr: PullRequest, reviewed: string): Promise<boolean> {
-	for (const { oid, status } of await reviewStatuses(github, pr)) {
-		if (oid === reviewed) return false;
-		if (status.state === "SUCCESS") continue;
-		const fault = await writerFault(github, pr, oid, status);
-		if (fault === null || fault.unreadable) return true;
-	}
-	return true;
-}
-
 /** The commit at the tip of `pr`'s base branch. */
 async function baseTip(github: GitHubReader, pr: PullRequest & { base: string }): Promise<string> {
 	const branch = pr.base.split("/").map(encodeURIComponent).join("/");
@@ -591,7 +579,7 @@ export async function pathProtected(
 		await (await github.request(`${repositoryPath(pr)}/compare/${encodeURIComponent(pr.base)}...${sha}`)).json(),
 	);
 	const files = array(compared.files);
-	if (files.length >= FILE_LIMIT) return `it changes at least ${FILE_LIMIT} files, more than GitHub lists`;
+	if (files.length >= FILE_LIMIT) return `it changes at least ${FILE_LIMIT} files, reaching GitHub's compare limit`;
 	return protectedReason(
 		files.flatMap((row) => [
 			string(row.filename),

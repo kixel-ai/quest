@@ -63,7 +63,7 @@ type Changes = Partial<
 
 const triage = (given: Changes = {}, files = ["src/a.ts"]) =>
 	evaluatePr(
-		{ ...clean, stall: null, trivial: false, viewer: { login: "writer", push: true }, ...given, files, parking: null },
+		{ ...clean, stall: null, viewer: { login: "writer", push: true }, ...given, files, parking: null },
 		"triage",
 	);
 const enqueue = (given: Changes = {}, files = ["src/a.ts"], title = "feat: x") =>
@@ -112,7 +112,6 @@ test.each([false, true])(
 		for (const given of [
 			{ reviewRecord: { ...clean.reviewRecord, askFirst: null } },
 			{ reviewRecord: { ...clean.reviewRecord, state: "diff-identical", head: OLD, askFirst: null } },
-			{ reviewRecord: { ...clean.reviewRecord, state: "stale", head: OLD, askFirst: ["pivot"] }, trivial: true },
 		] satisfies Changes[]) {
 			expect(triage({ ...given, orchestratorDecisions })).toMatchObject({
 				action: "dispatch_review",
@@ -455,9 +454,9 @@ test("only a review of its own diff or an unpicked landing guards a protected pa
 	const stale: Changes = { reviewRecord: { ...clean.reviewRecord, state: "stale", head: OLD } };
 	// Settled edits to one still land by a coordinator's pick, and any edit since the review takes another.
 	expect(triage({}, workflow).action).toBe("merge_candidate");
-	expect(codes(triage({ ...stale, trivial: true }, workflow))).toEqual(["stale_review"]);
+	expect(codes(triage(stale, workflow))).toEqual(["stale_review"]);
 	expect(codes(triage(stale))).toEqual(["stale_review"]);
-	expect(triage({ ...stale, trivial: true }).action).toBe("dispatch_review");
+	expect(codes(triage({ ...stale, landPick: true }))).toEqual(["stale_review"]);
 	for (const mode of ["manual_land", "auto_land", "queue_tick"] as const) {
 		expect(codes(land(mode, { unreviewed: "needs a review" }))).toEqual(["unreviewed"]);
 		expect(codes(land(mode, { uncleared: "has no pass" }))).toEqual(["security_pass"]);
@@ -700,10 +699,10 @@ test('[repo] decisions = "orchestrator" routes decidable gates to decide while k
 	expect(triage({ decisions: "pending", reviewRecord: pivoted, body: orchSettled }).action).toBe("ask_human");
 	expect(triage({ decisions: "pending", reviewRecord: unattested, body: orchSettled }).action).toBe("dispatch_review");
 	expect(
-		triage({ body: orchSettled, reviewRecord: { ...clean.reviewRecord, state: "stale", head: OLD }, trivial: true }),
+		triage({ body: orchSettled, reviewRecord: { ...clean.reviewRecord, state: "stale", head: OLD } }),
 	).toMatchObject({
 		action: "dispatch_review",
-		blockers: [{ code: "ask_first" }],
+		blockers: [{ code: "stale_review" }],
 	});
 	expect(codes(land("auto_land", { decisions: "pending", askFirst: ["pivot"], body: orchSettled }))).toEqual([
 		"decisions_pending",

@@ -22,7 +22,6 @@ import {
 	string,
 } from "@kixel-ai/quest-github/client";
 import { LAND_CHECK, QUEUE_CHECK, type Reason } from "@kixel-ai/quest-github/land";
-import { pathProtected } from "@kixel-ai/quest-github/review-trust";
 import { readSignals } from "@kixel-ai/quest-github/signals";
 import type { QueueEvent, QueueFailure } from "@kixel-ai/quest-protocol/queue";
 import {
@@ -136,10 +135,10 @@ export interface OwnQueue extends Recovery {
 	/** Each unbuilt pick's `arming head base` this process last checked, so it checks and logs once for each. */
 	triaged?: Map<number, string>;
 	/**
-	 * Whether each queued pick's head, at `base head`, changes a protected path, which those two commits fix, and whether
-	 * a review covered it when this process last asked, so an idle pass asks GitHub nothing.
+	 * Whether each queued pick's head, at `base head`, was covered by the verified review gate when this process last
+	 * asked, so an idle pass asks GitHub nothing. The gate applies to ordinary paths as well as protected ones.
 	 */
-	reviewed?: Map<number, { key: string; protects: boolean; covered: boolean }>;
+	reviewed?: Map<number, { key: string; covered: boolean }>;
 	/** Each queued pick's {@link headGates} at `enabledAt base head`, read again before a landing. */
 	gates?: Map<number, { key: string; gates: HeadGates }>;
 	/** Unresolved candidate-check warnings emitted on the last pass, so unchanged misconfigurations log once. */
@@ -1515,23 +1514,30 @@ class Queue {
 	}
 
 	/**
-	 * Why `entry`'s pinned head on commit `base` changes a protected path without a passing review, as
+	 * Why `entry`'s pinned head on commit `base` lacks required review coverage, as
 	 * {@link unreviewedHead} says; null when it may land. A review that covered it holds until a landing asks `again`.
 	 */
-	async unreviewed({ number, approved }: Entry, base: string, again = false): Promise<string | null> {
+	async unreviewed({ number, approved, enabledAt }: Entry, base: string, again = false): Promise<string | null> {
 		this.queue.reviewed ??= new Map();
 		const { reviewed, root, state } = this.queue;
 		const key = `${base} ${approved}`;
 		const pr = { ...this.repository, number, base: this.base };
 		let known = reviewed.get(number);
 		if (known?.key !== key) {
-			const protects = (await pathProtected(this.github, { ...pr, base }, approved)) !== null;
-			known = { key, protects, covered: false };
+			known = { key, covered: false };
 			reviewed.set(number, known);
 		}
-		if (!known.protects || (known.covered && !again)) return null;
+		// Coverage is deliberately sticky between head/base changes. Before a landing, `again` forces a fresh read.
+		if (known.covered && !again) return null;
 		await this.fetchHead(approved);
-		const why = await unreviewedHead(this.github, pr, approved, state, root);
+		this.queue.gates ??= new Map();
+		const gatesKey = `${enabledAt} ${base} ${approved}`;
+		let knownGates = this.queue.gates.get(number);
+		if (knownGates?.key !== gatesKey || again) {
+			knownGates = { key: gatesKey, gates: await headGates(this.github, pr, approved, base, state, root) };
+			this.queue.gates.set(number, knownGates);
+		}
+		const why = await unreviewedHead(this.github, pr, approved, state, root, knownGates.gates.exempt);
 		known.covered = why === null;
 		return why;
 	}
@@ -1687,6 +1693,7 @@ export async function ownPass(
 		// A contributor's head builds on the runner, so it waits for a security pass of it and its PR body as they are now.
 		const refused = barred || failed !== null;
 		const uncleared = refused ? null : await own.uncleared(entry);
+		const sync = refused ? false : await own.sync(plan, entry, pull);
 		// Judging a regeneration may fetch and replay the head, so an uncleared one is refused first.
 		const unreviewed = refused || uncleared !== null ? failed : await own.unreviewed(entry, plan.base.sha);
 		let reason: Reason = fork
@@ -1706,7 +1713,6 @@ export async function ownPass(
 			if (unpicked !== null) ({ reason, detail } = unpicked);
 		}
 		if (detail === null) {
-			const sync = await own.sync(plan, entry, pull);
 			if (sync === true) own.syncs.add(entry.number);
 			if (typeof sync !== "string") continue;
 			reason = "merge_refused";

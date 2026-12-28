@@ -152,11 +152,6 @@ const cases: [string, Given, string][] = [
 		"dispatch_review: stale_review",
 	],
 	[
-		"edits since the review proven trivial",
-		{ reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] }, trivial: true },
-		"dispatch_review: ask_first",
-	],
-	[
 		"edits since the review of a workflow PR",
 		{
 			reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] },
@@ -391,14 +386,13 @@ const cases: [string, Given, string][] = [
 		"ask_human: auto_merge_off awaiting_pick",
 	],
 	[
-		"an unpicked PR changed trivially since its review and a manual dequeue",
+		"an unpicked PR changed since its review and a manual dequeue",
 		{
 			awaitingPick: true,
 			reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] },
-			trivial: true,
 			...stopped("manual", OLD),
 		},
-		"dispatch_review: ask_first",
+		"dispatch_review: stale_review",
 	],
 	[
 		"an unpicked PR changed since its review",
@@ -555,7 +549,7 @@ test("no combination of facts makes a merge candidate past a mechanical gate", (
 		author: ["writer", "bot", "stranger"],
 		mergeable: ["mergeable", "conflicting", "unknown"],
 		failing: [null, "CI", "quest review"],
-		record: ["current", "no local reviewer", "diff-identical", "stale", "trivial since", "unknown", null],
+		record: ["current", "no local reviewer", "diff-identical", "stale", "unknown", null],
 		decisions: ["clear", "pending"],
 		body: bodies,
 		unsure: [0, 1],
@@ -575,12 +569,11 @@ test("no combination of facts makes a merge candidate past a mechanical gate", (
 					: at.record === "no local reviewer"
 						? { state: "current", head: HEAD, localReview: false, askFirst: [] }
 						: {
-								state: at.record === "trivial since" ? "stale" : at.record,
+								state: at.record,
 								head: OLD,
 								localReview: true,
 								askFirst: [],
 							},
-			trivial: at.record === "trivial since",
 			decisions: at.decisions,
 			body: at.body,
 			waits: waits.get(at.body)!,

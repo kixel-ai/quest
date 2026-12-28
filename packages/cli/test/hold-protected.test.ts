@@ -154,7 +154,7 @@ describe("merge --land of a head changing a protected path", () => {
 		test("counts those of a review an edit since left stale", async () => {
 			const pull = flagged(LISTED, OLD);
 			pull.files = ["src/a.ts"];
-			expect(await refused(pick(pull, true))).toContain("flagged decisions");
+			expect(await refused(pick(pull, true))).toContain("needs a review of its own");
 		});
 
 		test("reads the review a clean base merge carried, over a newer one of another diff", async () => {
@@ -199,20 +199,49 @@ describe("merge --land of a head changing a protected path", () => {
 		});
 	});
 
-	test("lands an unreviewed head that changes no protected path, RISK.md included", async () => {
+	test("refuses an unreviewed head that changes no protected path, RISK.md included", async () => {
 		for (const files of [["src/a.ts"], ["RISK.md"], [".github/dependabot.yml"]]) {
 			const pull = new FakePull();
 			pull.files = files;
-			await land_(pull);
-			expect(pull.writes, files.join()).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+			pull.unreviewed = true;
+			expect(await refused(land_(pull)), files.join()).toContain("needs a review of its own");
+			expect(pull.writes, files.join()).toEqual([]);
 		}
+	});
+
+	test.each<[string, string[], Record<string, string>]>([
+		["a workflow", [WORKFLOW], {}],
+		["an action", [".github/actions/setup/action.yml"], {}],
+		["a rename out of workflows", ["ci.yml"], { "ci.yml": WORKFLOW }],
+		["the compare limit", Array.from({ length: 300 }, (_, i) => `src/${i}.ts`), {}],
+	])("refuses --allow-unreviewed for %s before recording any pick", async (_, files, renamed) => {
+		const pull = new FakePull();
+		pull.files = files;
+		pull.renamed = renamed;
+		pull.unreviewed = true;
+		const emergency = () => land(PR, { sha: HEAD, check: clean, allowUnreviewed: true }, pull.deps());
+		expect(await refused(emergency())).toContain("--allow-unreviewed");
+		review(pull, HEAD);
+		expect(await refused(emergency())).toContain("--allow-unreviewed");
+		expect([pull.writes, pull.comments]).toEqual([[], []]);
+	});
+
+	test("records a maintainer emergency override for an unreviewed ordinary head", async () => {
+		const pull = new FakePull();
+		pull.files = Array.from({ length: 299 }, (_, i) => `src/${i}.ts`);
+		pull.unreviewed = true;
+		await land(PR, { sha: HEAD, method: "merge", check: clean, allowUnreviewed: true }, pull.deps());
+		expect(pull.comments.map((comment) => comment.body)).toEqual([
+			`Maintainer decision: land ${HEAD}\n\nPicked with \`quest pr land\`, although its review attests nothing about the Ask first gates.`,
+			`Maintainer decision: land unreviewed ${HEAD}`,
+		]);
+		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
 	});
 
 	describe("a contributor's head", () => {
 		const contributor = async (pull: FakePull, pass: "clear" | "failed", body = pull.body) => {
 			pull.author = { login: "stranger", association: "NONE" };
 			review(pull, pull.head);
-			pull.statuses[pull.head]!.state = "FAILURE";
 			pull.statuses[pull.head]!.description = attestation("findings open", {
 				body: await bodyDigest(body),
 				pass,
@@ -618,11 +647,6 @@ describe("merge --land of what only a person may land", () => {
 		]),
 		["a review attesting nothing", () => asking(""), "its review attests nothing about the Ask first gates"],
 		[
-			"no review",
-			() => Object.assign(new FakePull(), { unreviewed: true }),
-			"its review attests nothing about the Ask first gates",
-		],
-		[
 			"a breaking title",
 			() => Object.assign(new FakePull(), { title: "feat(api)!: it" }),
 			"its title marks a breaking change",
@@ -703,7 +727,7 @@ describe("merge --land of what only a person may land", () => {
 		const pull = new FakePull();
 		pull.statuses[old] = reviewed(old);
 		pull.diffs = { [old]: "diff", [HEAD]: "another diff" };
-		expect(await refused(pick(pull, true))).toContain("attests nothing about the Ask first gates");
+		expect(await refused(pick(pull, true))).toContain("needs a review of its own");
 		pull.diffs = { [old]: "diff", [HEAD]: "diff" };
 		await pick(pull, true);
 		expect(pull.writes).toEqual([ARM]);
@@ -759,7 +783,9 @@ describe("merge --land of what only a person may land", () => {
 			["a retirement of nothing", { branch: "retire/quest/m0/example" }],
 		])("%s does not", async (_, change) => {
 			const pull = make(change);
-			expect(await refused(pick(pull, true))).toMatch(/attests nothing about the Ask first gates|names no PR of/);
+			expect(await refused(pick(pull, true))).toMatch(
+				/attests nothing about the Ask first gates|needs a review of its own|names no PR of/,
+			);
 			expect(pull.writes).toEqual([]);
 		});
 

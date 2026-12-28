@@ -7,7 +7,7 @@ import { refused as causedByRefused } from "./caused";
 import type { FileChange, SecurityPass, Status } from "./forge";
 import { AWAITING_PICK_LABEL } from "./hold";
 import { IDLE_REASONS, type IdleReason, reviewerOutage } from "./idle";
-import { changesCodeowners, instructionHits, instructionReason, protectedHits, protectedReason } from "./paths";
+import { changesCodeowners, instructionHits, instructionReason, protectedReason } from "./paths";
 import { decisionCitations, handedBack, reviewPlaces, sectionText, settlesReview } from "./pr-body";
 import type { CheckedWait } from "./unblocked";
 import { isPhysicalWait, onMaintainer, type Wait } from "./waiting";
@@ -209,8 +209,6 @@ export interface TriageFacts extends Omit<PrFacts, "state">, Pick<LandFacts, "la
 	viewer: { login: string; push: boolean };
 	/** Why its failing review stopped converging since a writer last commented, or null while it has not. */
 	stall: string | null;
-	/** A writer's edits since a stale pass are trivial and no later round failed. A pick can still clear Ask first. */
-	trivial: boolean;
 	/** What parking a draft its waits have long blocked comes to: running it, or waiting for the PR already doing so. */
 	parking: { code: "stale_blocked_draft" | "parking"; detail: string } | null;
 }
@@ -755,9 +753,7 @@ function triage(facts: TriageFacts): Triage {
 	if (!counted && facts.draft && LAND_GATES.maintainer_wait(facts))
 		return iterate(blocker("cleared_wait", "quest pr ready drops the settled ## Waiting"));
 	if (!counted && !edits && !exempt) return review(blocker("missing_review"));
-	// A protected path takes a new review for every edit, trivial or not.
-	if (edits && !(writer && facts.trivial && protectedHits(facts.files).length === 0))
-		return review(blocker("stale_review", record.head));
+	if (edits) return review(blocker("stale_review", record.head));
 
 	if (unsure !== null) return ask(unsure);
 	// Only a pass covering this diff can answer Ask first. Older reviews attest nothing.

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { GitHubReader } from "../src/client";
-import { contributorClearance, failedSince, reviewAttestation, unreviewedProtected } from "../src/review-trust";
+import { contributorClearance, reviewAttestation, unreviewedProtected } from "../src/review-trust";
 import { A, B, CI, MERGE_BASE, pr, reviewStatus, setup as statusSetup } from "./status-fakes";
 
 describe("the land gate's trust", () => {
@@ -52,19 +52,6 @@ describe("the land gate's trust", () => {
 						: undefined,
 			}).deps,
 		);
-
-	test("only a writer's failure newer than a commit's review counts as a round failed since", async () => {
-		const status = (state: string, sha: string, login?: string) =>
-			reviewStatus(state, state === "SUCCESS" ? passing : open, sha, login);
-		// The fake sets each status later than those listed before it.
-		const since = (statuses: Record<string, ReturnType<typeof reviewStatus>>) => failedSince(gate(statuses), pr, C);
-		const pass = status("SUCCESS", C);
-		expect(await since({ [C]: pass })).toBe(false);
-		expect(await since({ [C]: pass, [B]: status("FAILURE", B) })).toBe(true);
-		expect(await since({ [B]: status("FAILURE", B), [C]: pass })).toBe(false);
-		expect(await since({ [C]: pass, [B]: status("FAILURE", B, "alice") })).toBe(false);
-		expect(await since({ [B]: status("SUCCESS", B) })).toBe(true);
-	});
 
 	test("carries the reviewed head's pass across a chain of [land.generated] regenerations", async () => {
 		// A passed; the watcher regenerated it as REGENERATED, then regenerated that as B on a newer base.
@@ -131,12 +118,17 @@ describe("the land gate's trust", () => {
 		});
 	});
 
-	test("holds no head that changes no protected path, reviewed or not", async () => {
+	test("requires review coverage on ordinary paths, while accepting a passing status", async () => {
 		const { deps } = statusSetup([{ data: { repository: { object: null } } }], {
-			statuses: {},
+			statuses: { [B]: reviewStatus("SUCCESS", passing, B) },
 			files: ["src/a.ts", "RISK.md"],
 		});
 		expect(await unreviewedProtected(new GitHubReader(deps), base, B)).toBeNull();
+		const missing = statusSetup([{ data: { repository: { object: null } } }], {
+			statuses: {},
+			files: ["src/a.ts", "RISK.md"],
+		});
+		expect(await unreviewedProtected(new GitHubReader(missing.deps), base, B)).toContain("needs a review of its own");
 	});
 
 	const asks = (rest: string, sha: string) => reviewStatus("SUCCESS", `Review: passed${rest}`, sha);

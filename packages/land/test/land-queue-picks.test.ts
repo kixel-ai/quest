@@ -5,6 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { BACK_SYNC } from "@kixel-ai/quest-core/manifest";
 import { ASK_FIRST_GATES } from "@kixel-ai/quest-protocol/constants";
 import type { Pull } from "@kixel-ai/quest-test-support/github";
+import { saveCarry } from "../src/land-publish";
 import { questOnPath, queueSetup, report } from "./land-shared";
 
 questOnPath();
@@ -16,6 +17,7 @@ const picks = (sha: string, author = "maintainer") => ({
 	body: `Maintainer decision: land ${sha}\n\nPicked with \`quest pr land\`.`,
 	at: "2026-11-07T11:59:00Z",
 });
+const emergency = (sha: string) => [picks(sha), { ...picks(sha), body: `Maintainer decision: land unreviewed ${sha}` }];
 const file = { "one.txt": "1\n" };
 
 /** What needs a person's pick, and the reason the queue ejects it for without one. */
@@ -45,6 +47,11 @@ describe("the own queue's picks only a person may land", () => {
 		// A bot's comment picks nothing.
 		bare.comments = [picks(bare.head!, "helper[bot]")];
 		picked.comments = [picks(picked.head!)];
+		if (pull.reviewed === null) {
+			expect(await pass()).toEqual(["ejected 1", "ejected 2"]);
+			expect(forge.comment(2)).toContain(`<!-- quest land: ${reason} -->`);
+			return;
+		}
 		expect(await pass()).toEqual(["ejected 1", "building 2"]);
 		expect(forge.comment(1)).toContain(`<!-- quest land: ${reason} -->`);
 		expect(bare.landing).toBe(false);
@@ -69,6 +76,31 @@ describe("the own queue's picks only a person may land", () => {
 		pull.autoMerge = { ...pull.autoMerge!, commitBody: pull.autoMerge!.commitBody.replace(/[0-9a-f]{40}/, pushed) };
 		expect(await pass()).toEqual(["ejected 1"]);
 		expect(forge.comment(1)).toContain("<!-- quest land: ask_first -->");
+	});
+
+	test("even a maintainer's emergency override cannot cover a protected head", async () => {
+		const { forge, pass } = queueSetup();
+		const pull = forge.pull("Protected", { ".github/workflows/ci.yml": "on: push\n" }, { pull: { reviewed: null } });
+		pull.comments = emergency(pull.head!);
+		expect(await pass()).toEqual(["ejected 1"]);
+		expect(forge.comment(1)).toContain("<!-- quest land: unreviewed -->");
+		expect(forge.comment(1)).toContain(".github/workflows/ci.yml");
+	});
+
+	test("an emergency override carries to an ordinary regenerated head, but not to a later push", async () => {
+		const { forge, queue, pass } = queueSetup();
+		const pull = forge.pull("One", file, { pull: { reviewed: null } });
+		const original = pull.head!;
+		pull.comments = emergency(original);
+		const regenerated = forge.push(pull, { "one.txt": "2\n" });
+		pull.autoMerge = { ...pull.autoMerge!, commitBody: pull.autoMerge!.commitBody.replace(original, regenerated) };
+		saveCarry(queue.state, pull.number, pull.autoMerge!.enabledAt, { before: original, after: regenerated });
+		expect(await pass()).toEqual(["building 1"]);
+
+		const pushed = forge.push(pull, { "one.txt": "3\n" });
+		pull.autoMerge = { ...pull.autoMerge!, commitBody: pull.autoMerge!.commitBody.replace(regenerated, pushed) };
+		expect(await pass()).toEqual(["ejected 1"]);
+		expect(forge.comment(1)).toContain("<!-- quest land: unreviewed -->");
 	});
 
 	test("the base's own quest.toml says whether the orchestrator decides", async () => {

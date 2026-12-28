@@ -501,10 +501,14 @@ exit 1
 	});
 
 	/** The watcher's requeue of a pick it regenerated the head of, given the PR's `change` and its reviews. */
-	async function regenerated(change: (head: string) => Partial<Pull>, asks: string | null) {
+	async function regenerated(
+		change: (head: string) => Partial<Pull>,
+		asks: string | null,
+		files: Record<string, string> = {},
+	) {
 		const { repo, state, context } = recoverySetup();
 		repo.advance(GENERATED);
-		const head = repo.pull(5, { lock: "2\n", "nix/hash": "2\n" });
+		const head = repo.pull(5, { lock: "2\n", "nix/hash": "2\n", ...files });
 		repo.advance({ "nix/hash": "base\n" });
 		const pull: Pull = {
 			number: 5,
@@ -530,19 +534,17 @@ exit 1
 			ejected: EJECTED.exec(github.comments[5]?.at(-1)?.body ?? "")?.[1],
 		};
 	}
-	const picked = (sha: string): Partial<Pull> => ({
+	const picked = (sha: string, emergency = false): Partial<Pull> => ({
 		activity: {
 			comments: {
 				pageInfo: { hasNextPage: false, endCursor: null },
-				nodes: [
-					{
-						url: "https://github.com/upstream/project/pull/5#issuecomment-1",
-						author: { __typename: "User", login: "maintainer" },
-						authorAssociation: "OWNER",
-						body: `Maintainer decision: land ${sha}`,
-						createdAt: at(0),
-					},
-				],
+				nodes: (emergency ? ["land", "land unreviewed"] : ["land"]).map((pick, i) => ({
+					url: `https://github.com/upstream/project/pull/5#issuecomment-${i + 1}`,
+					author: { __typename: "User", login: "maintainer" },
+					authorAssociation: "OWNER",
+					body: `Maintainer decision: ${pick} ${sha}`,
+					createdAt: at(0),
+				})),
 			},
 		},
 	});
@@ -550,6 +552,15 @@ exit 1
 	test("a person's pick carries to the head the watcher regenerated from the one it names", async () => {
 		expect(await regenerated(picked, "pivot")).toMatchObject({ requeued: true });
 		expect(await regenerated(() => picked("e".repeat(40)), "pivot")).toEqual({ requeued: false, ejected: "ask_first" });
+	});
+
+	test("recovery honors an emergency override only for an unprotected regenerated head", async () => {
+		const emergency = (sha: string) => picked(sha, true);
+		expect(await regenerated(emergency, null)).toMatchObject({ requeued: true });
+		expect(await regenerated(emergency, null, { ".github/actions/setup/action.yml": "new\n" })).toEqual({
+			requeued: false,
+			ejected: "unreviewed",
+		});
 	});
 
 	test("a bot's update the watcher regenerated needs no review unless a person pushed to it", async () => {

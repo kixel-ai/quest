@@ -128,10 +128,9 @@ before one command replaces the `QUEST_USER_ASKED=1` prefix below:
   into a system temp directory such as `/tmp` or `$TMPDIR`, with the same
   `QUEST_USER_ASKED=1` way through;
 - `quest pr land` without `--auto`, and a comment that opens with
-  `Maintainer decision: land <sha>` or `land unreviewed <sha>`, posted by
-  `quest pr decide --comment`, `quest pr comment`, `gh pr comment`,
-  `gh issue comment`, or `gh api`, from an argument, a file, or stdin. Both
-  record [the user's own pick](pull-requests/own.md#what-only-a-person-may-land),
+  `Maintainer decision: land <sha>`, posted by `quest pr decide --comment`,
+  `quest pr comment`, `gh pr comment`, `gh issue comment`, or `gh api`, from
+  an argument, a file, or stdin. It records [the user's own pick](pull-requests/own.md#what-only-a-person-may-land),
   with the same `QUEST_USER_ASKED=1` way through;
 - killing processes by name with `pkill` or `killall`, which can hit sibling agents;
 - loading the CPU with `stress` or `stress-ng`, which starves sibling agents;
@@ -214,3 +213,12 @@ It keeps your other settings, refuses a malformed file unchanged, writes each
 once, and prints each change. Rerun it after upgrading. `quest setup remove`
 takes the hooks out, and each timeout while it still holds Quest's value. It
 keeps the telemetry preferences.
+
+Every non-exempt PR head needs verified `quest review` coverage before it can be queued or landed, including ordinary
+source paths. Installed-bot branches, in-base sync PRs, validated parking PRs, and validated retirement deletions are
+exempt only on non-protected paths. A maintainer's emergency hotfix or revert can use
+`QUEST_USER_ASKED=1 quest pr land <pr> <sha> --allow-unreviewed`, which records a head-bound
+`Maintainer decision: land unreviewed <sha>` comment. The override never applies to
+[protected heads](review/protected-paths.md) or waives other landing and security checks.
+Autonomous agents must not set that variable or post that
+comment without the user's explicit request.
