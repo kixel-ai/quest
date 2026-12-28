@@ -16,6 +16,7 @@
 
 import { dirname } from "node:path";
 import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
+import { drawExperiment, EXCLUDED, REVIEW_OPUS_MEDIUM } from "@kixel-ai/quest-core/experiments";
 import { commitReader, orchestratorDecisions } from "@kixel-ai/quest-core/manifest";
 import { instructionReason } from "@kixel-ai/quest-core/paths";
 import type { Routing } from "@kixel-ai/quest-core/record";
@@ -43,7 +44,7 @@ import { DIFF_FLAGS, emptyTree, present, rawDiff, requireAttrSource } from "./hi
 import { merged, recordedTurns, recounted, requireAnswers, turnOf } from "./hydrate";
 import { baseRules, changedPaths, questOf } from "./instructions";
 import { seating } from "./lineup";
-import { fill, higher, type ReviewModel, reviewLadder } from "./models";
+import { fill, higher, ladders, type ReviewModel, reviewLadder } from "./models";
 import { copyOf, dropped, findingRef, mergeOutcomes, remembered, same, settledOutcomes, tallied } from "./outcomes";
 import { BODY_LIMIT, contributorPrompt } from "./prompt";
 import {
@@ -246,6 +247,8 @@ export async function runReviewEngine(
 	const resolved = reviewSize(root, baseSha, branch, options.size, recordedSize(record, options.size));
 	// A named reviewer runs alone, as for a repository whose instructions name its own.
 	const auto = options.harness === undefined;
+	// Drawn from the PR, so every host reviews it the same way; a branch with no PR yet draws none.
+	const drawKey = pull && `${pull.repository}#${pull.number}`;
 
 	const head = options.selected?.head ?? git(root, ["rev-parse", "HEAD"]);
 	// The saved state this run continues: the branch's until a run names its PR, then that PR's, or a PR's that replaced
@@ -332,13 +335,33 @@ export async function runReviewEngine(
 	const both = contributor !== null || guarded;
 
 	let level = levelAt(sized.size);
+	// Keep a PR whose saved Claude session already reviewed at high (pre-pilot, pre-PR, or replaced PR) out of both arms;
+	// genuine Arm A later rounds still stay in A via the earliest-real-draw rule in `reviews.sql`.
+	const alreadyHigh = saves.some((session) => session.reviewer === "claude" && session.last.effort === "high");
+	// Only identified PRs at a pilot level record a draw or a deliberate exclusion, as on a host that draws none.
+	const drawn = (at: Size) => {
+		if (drawKey === undefined || !REVIEW_OPUS_MEDIUM.sizes.includes(at)) return null;
+		const enrolled =
+			writerPR &&
+			!both &&
+			!docsOnly &&
+			!alreadyHigh &&
+			auto &&
+			options.model === undefined &&
+			options.effort === undefined &&
+			ladders().draws.reviewer;
+		return enrolled ? drawExperiment(REVIEW_OPUS_MEDIUM, drawKey) : EXCLUDED;
+	};
+	const arm = drawn(level);
+	const opusMedium = arm === "B";
 
 	// The reviewers holding a contributor's security findings, which no other settles.
 	const owed = new Set(contributor === null ? [] : opens.flatMap((open) => soleSettler(open) ?? []));
 
 	// Accepting runs no reviewer, so it picks none. Otherwise the flags and missing `--responses` are
 	// checked before any reviewer starts.
-	if (options.accept === undefined) plan(fill(seating(level, options, both, docsOnly, owed).ladder, () => true));
+	if (options.accept === undefined)
+		plan(fill(seating(level, options, both, docsOnly, owed, opusMedium).ladder, () => true));
 
 	// Digests of content only, so a base that moved without changing them restates nothing.
 	const given = {
@@ -578,8 +601,8 @@ export async function runReviewEngine(
 		};
 	}
 
-	const lineup = seating(level, options, both, docsOnly, owed);
-	const required = reviewLadder(level, both, docsOnly).seats;
+	const lineup = seating(level, options, both, docsOnly, owed, opusMedium);
+	const required = reviewLadder(level, both, docsOnly, opusMedium).seats;
 	const skipped: Skip[] = [];
 	const messages: string[] = [];
 	const failed = (entry: ReviewModel) => down.get(entry.harness) ?? passedOver.get(canonicalModel(entry.model));
@@ -607,6 +630,7 @@ export async function runReviewEngine(
 		picked: { harness: entry.harness, model: entry.model, effort: entry.effort },
 		arm: null,
 		cohort: null,
+		...(arm !== null && { experiments: { [REVIEW_OPUS_MEDIUM.id]: arm } }),
 		passed: order.slice(0, Math.max(0, order.indexOf(entry))).flatMap((each) => {
 			const reason = passedReason(failed(each));
 			return reason === null ? [] : [{ harness: each.harness, model: each.model, effort: each.effort, reason }];

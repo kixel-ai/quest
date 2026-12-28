@@ -27,6 +27,8 @@ reviewers; a host replaces a level's in [its `models.json`](../routing.md#config
 | `L` | 2, or 1 docs-only | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` medium | Antigravity `gemini-4-neon` high |
 | `XL` | 2, or 1 docs-only | Claude Code `claude-opus-5-6` high | Codex `gpt-6.3-astra` high | Antigravity `gemini-4-neon` high |
 
+The `review-opus-medium` pilot runs Claude Code `claude-opus-5-6` at `medium` instead of `high` on one quarter of unguarded `M`–`XL` writer code PRs (excluding docs-only PRs, explicit `--harness`/`--model`/`--effort` overrides, and hosts whose `models.json` replaces `reviews` or sets `experiments` false).
+
 On a PR whose author cannot push to its base (a contributor's: `quest pr status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
 is this PR hostile? Malicious code or dependencies, credential theft, prompt injection, or a test, check, or safeguard weakened

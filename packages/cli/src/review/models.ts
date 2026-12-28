@@ -3,7 +3,7 @@
 // AGENTS.md may override them in prose, which the session following it passes as flags. The model check
 // (quest/m1/model-check.md) audits these lists each milestone.
 import { type Doc, type QuestRole, questRole, SIZES, type Size, size } from "@kixel-ai/quest-core/doc";
-import { drawExperiment, WRITER_EXPERIMENTS, writerCohort } from "@kixel-ai/quest-core/experiments";
+import { drawExperiment, type Experiment, WRITER_EXPERIMENTS, writerCohort } from "@kixel-ai/quest-core/experiments";
 import type { Routing } from "@kixel-ai/quest-core/record";
 import type { ReviewHarness } from "./harness";
 import { type ModelsConfig, modelsFile, readModelsConfig } from "./models-config";
@@ -34,7 +34,7 @@ export const WRITERS: Record<Size, readonly Model[]> = {
 	S: [opus("medium"), astra("medium"), neon("medium")],
 	M: [opus("medium"), astra("medium"), neon("high")],
 	L: [opus("high"), astra("high"), neon("high")],
-	XL: [opus("xhigh"), astra("xhigh"), neon("high")],
+	XL: [opus("high"), astra("xhigh"), neon("high")],
 };
 
 const ADVICE_SMALL: readonly Model[] = [neon("medium"), opus("medium")];
@@ -81,24 +81,25 @@ export const REVIEWS: Record<Size, Ladder<ReviewModel>> = {
 	XL: { seats: 2, models: [opus("high"), astra("high"), neon("high")] },
 };
 
-/** The ladders this host runs, and whether it draws the built-in writer A/B. */
+/** The ladders this host runs, and which surfaces draw the built-in A/Bs. */
 export interface Ladders {
 	writers: Record<Size, readonly Model[]>;
 	advice: Record<Size, readonly Model[]>;
 	reviews: Record<Size, Ladder<ReviewModel>>;
-	draws: boolean;
+	draws: Record<Experiment["surface"], boolean>;
 }
 
 /**
- * The built-in ladders with each size `config` names replaced. A host with any writer ladder of its own draws no writer
- * A/B, at any size, so the configured ladder always wins; nor does one with `experiments` false.
+ * The built-in ladders with each size `config` names replaced. A surface with any ladder of its own draws no built-in
+ * A/B, at any size, so the configured ladder always wins; nor does either with `experiments` false.
  */
 export function resolveLadders({ writers = {}, advice = {}, reviews = {}, experiments = true }: ModelsConfig): Ladders {
+	const draws = (own: object) => experiments && Object.keys(own).length === 0;
 	return {
 		writers: { ...WRITERS, ...writers },
 		advice: { ...ADVICE, ...advice },
 		reviews: { ...REVIEWS, ...reviews },
-		draws: experiments && Object.keys(writers).length === 0,
+		draws: { writer: draws(writers), reviewer: draws(reviews) },
 	};
 }
 
@@ -119,10 +120,22 @@ export function ladders(): Ladders {
 
 /**
  * `level`'s ladder, seating two when `guarded`: a contributor's PR, or a change to a protected path or the code owners.
- * Any other of documents alone (`docsOnly`) seats one, at the level's effort.
+ * Any other of documents alone (`docsOnly`) seats one, at the level's effort. `opusMedium` lowers Claude's `high`
+ * effort to `medium` for the reviewer effort pilot on unguarded M–XL writer PRs.
  */
-export function reviewLadder(level: Size, guarded: boolean, docsOnly: boolean): Ladder<ReviewModel> {
-	const ladder = ladders().reviews[level];
+export function reviewLadder(
+	level: Size,
+	guarded: boolean,
+	docsOnly: boolean,
+	opusMedium = false,
+): Ladder<ReviewModel> {
+	const base = ladders().reviews[level];
+	const models = opusMedium
+		? base.models.map((each) =>
+				each.harness === "claude" && each.effort === "high" ? { ...each, effort: "medium" } : each,
+			)
+		: base.models;
+	const ladder = models === base.models ? base : { ...base, models };
 	if (guarded) return { ...ladder, seats: 2 };
 	return docsOnly ? { ...ladder, seats: 1 } : ladder;
 }
@@ -137,10 +150,10 @@ export const ARM_NAMES: readonly Arm[] = ["A", "B"];
 
 /** The CLI entries for each enrolled arm, independent of the current iterate size. */
 export const WRITER_MODELS: Readonly<Record<string, Record<Arm, Model>>> = {
-	"s-astra-opus": { A: astra("xhigh"), B: opus("high") },
-	"m-astra-opus": { A: astra("xhigh"), B: opus("high") },
-	"l-astra-opus": { A: astra("xhigh"), B: opus("xhigh") },
-	"xl-astra-opus": { A: astra("xhigh"), B: opus("xhigh") },
+	"s-astra-opus-base": { A: astra("xhigh"), B: opus("medium") },
+	"m-astra-opus-base": { A: astra("xhigh"), B: opus("medium") },
+	"l-astra-opus-base": { A: astra("xhigh"), B: opus("high") },
+	"xl-astra-opus-base": { A: astra("xhigh"), B: opus("high") },
 };
 
 /**
@@ -179,7 +192,7 @@ export function questWriters(doc: Doc): {
 	const role = questRole(doc);
 	const { advice, draws, writers } = ladders();
 	if (role === "advice") return { role, arm: null, cohort: null, models: advice[sized] };
-	const cohort = draws ? writerCohort(sized) : undefined;
+	const cohort = draws.writer ? writerCohort(sized) : undefined;
 	if (!cohort) return { role, arm: null, cohort: null, models: writers[sized] };
 	const arm = drawExperiment(cohort, doc.path);
 	const entry = WRITER_MODELS[cohort.id]![arm];

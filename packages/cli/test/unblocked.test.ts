@@ -109,13 +109,12 @@ test("a wait that alone stalls a quest is named on unblocked's stderr and counte
 test("unblocked prints ranked counts and paths, with deterministic JSON and a limit", async () => {
 	const tree = Tree.baseline();
 	expect(await tree.run("unblocked")).toEqual({ code: 0, stdout: "1\tquest/m0/epic/one.md\n", stderr: "" });
-	const astraXhigh = '{"harness":"codex","model":"gpt-6.3-astra","effort":"xhigh"}';
 	const opusMedium = '{"harness":"claude","model":"claude-opus-5-6","effort":"medium"}';
 	const astraMedium = '{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"}';
 	const neonMedium = '{"harness":"agy","model":"gemini-4-neon","effort":"medium"}';
 	expect(await tree.run("unblocked", "--json", "--limit", "1")).toEqual({
 		code: 0,
-		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":"A","cohort":"s-astra-opus","models":[${astraXhigh},${opusMedium},${astraMedium},${neonMedium}]}]\n`,
+		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":"B","cohort":"s-astra-opus-base","models":[${opusMedium},${astraMedium},${neonMedium}]}]\n`,
 		stderr: "",
 	});
 	tree.write("quest/m0/epic/two.md", "# [S] Two\n\n## Goal\n\nWork.\n");
@@ -141,9 +140,9 @@ test("unblocked leaves out a quest waiting on its own or an epic's ## Waiting, a
 	expect(JSON.parse((await tree.run("unblocked", "--json")).stdout)[0]).toMatchObject({
 		path: "quest/m0/epic/one.md",
 		size: "S",
-		arm: "A",
-		cohort: "s-astra-opus",
-		models: [armEntry("A", "s-astra-opus"), ...WRITERS.S],
+		arm: "B",
+		cohort: "s-astra-opus-base",
+		models: WRITERS.S,
 	});
 	tree.append("quest/m0/epic/one.md", "\n## Waiting\n\n- moq-dev/moq: a release.\n");
 	expect(await paths(tree)).toEqual([]);
@@ -190,8 +189,8 @@ test("unblocked starts advice quests on the advice ladder and code quests on wri
 	expect(byPath.get("quest/m0/epic/pilot.md")).toMatchObject({
 		role: "code",
 		arm: "A",
-		cohort: "s-astra-opus",
-		models: [armEntry("A", "s-astra-opus"), ...WRITERS.S],
+		cohort: "s-astra-opus-base",
+		models: [armEntry("A", "s-astra-opus-base"), ...WRITERS.S],
 	});
 });
 

@@ -1,11 +1,13 @@
 // The level a branch reviews at, the PR its saved state belongs to, and accepting a level's findings.
 
 import { afterEach, expect } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Size } from "@kixel-ai/quest-core/doc";
+import { EXCLUDED, REVIEW_OPUS_MEDIUM } from "@kixel-ai/quest-core/experiments";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { passed } from "../src/review/record";
-import type { Round } from "../src/review/types";
+import type { Round, Started } from "../src/review/types";
 import { accept, FINDING, fakes, git, quest, review, setup, UNRECORDED, write } from "./review-fakes";
 import { onGitHub, reviewersOf } from "./review-shared";
 
@@ -497,3 +499,114 @@ fakes("an acceptance needs the user's attestation", async () => {
 		unstubAllGlobals();
 	}
 });
+
+fakes(
+	"review-opus-medium runs Opus at medium on 25% of unguarded M-XL writer code PRs and excludes the rest",
+	async () => {
+		const s = setup();
+		stubEnv("FAKE_REPLY", JSON.stringify({ reviewed: true, score: 10, rationale: "Ready.", findings: [] }));
+		const run = async (size: Size, number: number, writer = true) => {
+			const queued: Started[] = [];
+			const result = await review(
+				{ root: s.repo, size, fresh: true },
+				{
+					env: process.env,
+					queue: (session) => queued.push(session),
+					posting: async () => ({ repository: "acme/widget", repositoryId: 1, number }),
+					author: async () => ({ writer, login: "acme", body: "", comments: [] }),
+				},
+			);
+			return {
+				efforts: result.rounds.map((r) => [r.reviewer, r.effort]),
+				experiments: queued.map((q) => q.routing?.experiments),
+			};
+		};
+
+		// S is outside the pilot, so it records no assignment (checked before lifting the PR's floor to M/L).
+		expect(await run("S", 4)).toEqual({
+			efforts: [["claude", "medium"]],
+			experiments: [undefined],
+		});
+		// acme/widget#4 draws arm B (medium); acme/widget#11 draws arm A (high).
+		expect(await run("M", 4)).toEqual({
+			efforts: [
+				["claude", "medium"],
+				["codex", "medium"],
+			],
+			experiments: [{ [REVIEW_OPUS_MEDIUM.id]: "B" }, { [REVIEW_OPUS_MEDIUM.id]: "B" }],
+		});
+		expect(await run("L", 4)).toEqual({
+			efforts: [
+				["claude", "medium"],
+				["codex", "medium"],
+			],
+			experiments: [{ [REVIEW_OPUS_MEDIUM.id]: "B" }, { [REVIEW_OPUS_MEDIUM.id]: "B" }],
+		});
+		expect(await run("M", 11)).toEqual({
+			efforts: [
+				["claude", "high"],
+				["codex", "medium"],
+			],
+			experiments: [{ [REVIEW_OPUS_MEDIUM.id]: "A" }, { [REVIEW_OPUS_MEDIUM.id]: "A" }],
+		});
+		// Contributor PRs and hosts with experiments disabled are explicitly excluded and keep Opus high.
+		expect(await run("M", 4, false)).toEqual({
+			efforts: [
+				["claude", "high"],
+				["codex", "medium"],
+			],
+			experiments: [{ [REVIEW_OPUS_MEDIUM.id]: EXCLUDED }, { [REVIEW_OPUS_MEDIUM.id]: EXCLUDED }],
+		});
+		const config = join(s.repo, "..", "models.json");
+		writeFileSync(config, JSON.stringify({ experiments: false }));
+		stubEnv("QUEST_MODELS_FILE", config);
+		expect(await run("M", 4)).toEqual({
+			efforts: [
+				["claude", "high"],
+				["codex", "medium"],
+			],
+			experiments: [{ [REVIEW_OPUS_MEDIUM.id]: EXCLUDED }, { [REVIEW_OPUS_MEDIUM.id]: EXCLUDED }],
+		});
+		stubEnv("QUEST_MODELS_FILE", undefined);
+		// Guarded paths (e.g. workflows) are excluded and keep Opus high.
+		write(s.repo, ".github/workflows/ci.yml", "name: ci\n");
+		git(s.repo, "add", "-A");
+		git(s.repo, "commit", "-qm", "workflow");
+		expect(await run("M", 4)).toEqual({
+			efforts: [
+				["claude", "high"],
+				["codex", "medium"],
+			],
+			experiments: [{ [REVIEW_OPUS_MEDIUM.id]: EXCLUDED }, { [REVIEW_OPUS_MEDIUM.id]: EXCLUDED }],
+		});
+		// A PR continuing a prior high Claude session (such as a pre-PR branch review) is excluded from both arms.
+		git(s.repo, "rm", "-q", ".github/workflows/ci.yml");
+		git(s.repo, "commit", "-qm", "drop workflow");
+		for (const number of [4, 11]) {
+			const seeded = setup();
+			await review({ root: seeded.repo, size: "M" }, { env: process.env, queue: () => {} });
+			write(seeded.repo, "src/lib.ts", `export const x = ${number};\n`);
+			git(seeded.repo, "commit", "-qam", "follow-up");
+			const queued: Started[] = [];
+			const continued = await review(
+				{ root: seeded.repo, size: "M" },
+				{
+					env: process.env,
+					queue: (session) => queued.push(session),
+					posting: async () => ({ repository: "acme/widget", repositoryId: 1, number }),
+					author: async () => ({ writer: true, login: "acme", body: "", comments: [] }),
+				},
+			);
+			expect(
+				{
+					efforts: continued.rounds.map((r) => [r.reviewer, r.effort]),
+					experiments: queued.map((q) => q.routing?.experiments),
+				},
+				`PR #${number}`,
+			).toEqual({
+				efforts: [["claude", "high"]],
+				experiments: [{ [REVIEW_OPUS_MEDIUM.id]: EXCLUDED }],
+			});
+		}
+	},
+);

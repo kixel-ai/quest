@@ -41,15 +41,16 @@ const writer = <const Id extends string>(
 
 const START = "2026-12-25";
 const SPLIT_START = "2026-12-26";
+const EFFORT_DOWN_START = "2026-12-27";
 
 export { EXCLUDED } from "@kixel-ai/quest-protocol/constants";
 
 /** Each writer pilot enrolls one size, retaining that assignment on smaller iterates. */
 export const WRITER_EXPERIMENTS: readonly Experiment<"A" | "B">[] = [
-	writer("s-astra-opus", "astra-opus", "S", "Astra xhigh", "Opus 5.6 high", SPLIT_START),
-	writer("m-astra-opus", "astra-opus", "M", "Astra xhigh", "Opus 5.6 high", SPLIT_START),
-	writer("l-astra-opus", "astra-opus", "L", "Astra xhigh", "Opus 5.6 xhigh", SPLIT_START),
-	writer("xl-astra-opus", "astra-opus", "XL", "Astra xhigh", "Opus 5.6 xhigh", SPLIT_START),
+	writer("s-astra-opus-base", "astra-opus-base", "S", "Astra xhigh", "Opus 5.6 medium", EFFORT_DOWN_START),
+	writer("m-astra-opus-base", "astra-opus-base", "M", "Astra xhigh", "Opus 5.6 medium", EFFORT_DOWN_START),
+	writer("l-astra-opus-base", "astra-opus-base", "L", "Astra xhigh", "Opus 5.6 high", EFFORT_DOWN_START),
+	writer("xl-astra-opus-base", "astra-opus-base", "XL", "Astra xhigh", "Opus 5.6 high", EFFORT_DOWN_START),
 ];
 
 const reviewer = <const Id extends string>(
@@ -74,18 +75,37 @@ const reviewer = <const Id extends string>(
 		],
 	}) as const satisfies Experiment;
 
+/** Whether an unguarded writer's M–XL PR reviews with Claude Opus 5.6 at `medium` instead of `high`. */
+export const REVIEW_OPUS_MEDIUM = reviewer(
+	"review-opus-medium",
+	["M", "L", "XL"],
+	"Opus 5.6 medium",
+	"Opus 5.6 high",
+	EFFORT_DOWN_START,
+);
+
 /** The writer cohort that enrolls quests of `size`, if one runs. */
 export const writerCohort = (size: Size): Experiment<"A" | "B"> | undefined =>
 	WRITER_EXPERIMENTS.find((each) => each.sizes.includes(size));
 
 /** All active draws, at most one question per surface. */
-export const EXPERIMENTS: readonly Experiment[] = WRITER_EXPERIMENTS;
+export const EXPERIMENTS: readonly Experiment[] = [...WRITER_EXPERIMENTS, REVIEW_OPUS_MEDIUM];
 
 /** These cohorts drew from the bare quest path, before each had its own hash prefix. */
 const UNPREFIXED = { hashPrefix: "", end: "2026-12-22" };
 
 /** Pilots no longer drawn, kept so the readouts still name and size their recorded arms. */
 export const ENDED_EXPERIMENTS: readonly (Experiment & { end: string })[] = [
+	{ ...writer("s-astra-opus", "astra-opus", "S", "Astra xhigh", "Opus 5.6 high", SPLIT_START), end: EFFORT_DOWN_START },
+	{ ...writer("m-astra-opus", "astra-opus", "M", "Astra xhigh", "Opus 5.6 high", SPLIT_START), end: EFFORT_DOWN_START },
+	{
+		...writer("l-astra-opus", "astra-opus", "L", "Astra xhigh", "Opus 5.6 xhigh", SPLIT_START),
+		end: EFFORT_DOWN_START,
+	},
+	{
+		...writer("xl-astra-opus", "astra-opus", "XL", "Astra xhigh", "Opus 5.6 xhigh", SPLIT_START),
+		end: EFFORT_DOWN_START,
+	},
 	{
 		...reviewer("review-m-single-opus", ["M"], "Opus alone", "Opus, then Astra", START),
 		end: "2026-12-27",

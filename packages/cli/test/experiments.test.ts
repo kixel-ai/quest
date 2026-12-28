@@ -2,10 +2,12 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { parse, SIZES } from "@kixel-ai/quest-core/doc";
 import {
+	drawExperiment,
 	ENDED_EXPERIMENTS,
 	EXCLUDED,
 	EXPERIMENTS,
 	type Experiment,
+	REVIEW_OPUS_MEDIUM,
 	WRITER_EXPERIMENTS,
 } from "@kixel-ai/quest-core/experiments";
 import { parseRouting } from "@kixel-ai/quest-core/record";
@@ -37,7 +39,7 @@ test("routing accepts independent assignments and rejects malformed maps", () =>
 		expect(() => parseRouting({ ...routing, experiments })).toThrow();
 });
 
-test("every first byte of its own prefixed hash decides each writer draw", () => {
+test("every first byte of its own prefixed hash decides each active draw", () => {
 	const byte = (key: string) => createHash("sha256").update(key).digest()[0]!;
 	const seen = new Map(EXPERIMENTS.map(({ id }) => [id, new Set<number>()]));
 	for (let i = 0; [...seen.values()].some((s) => s.size < 256); i++) {
@@ -49,6 +51,12 @@ test("every first byte of its own prefixed hash decides each writer draw", () =>
 			const { arm } = questWriters(parse(path, `# [${size}] Test\n`));
 			expect(arm).toBe(writer === undefined ? null : writer < 64 ? "B" : "A");
 			if (experiment) seen.get(experiment.id)!.add(writer!);
+		}
+		const prKey = `acme/widget#${i}`;
+		const revByte = byte(`${REVIEW_OPUS_MEDIUM.id}:${prKey}`);
+		if (!seen.get(REVIEW_OPUS_MEDIUM.id)!.has(revByte)) {
+			expect(drawExperiment(REVIEW_OPUS_MEDIUM, prKey)).toBe(revByte < 64 ? "B" : "A");
+			seen.get(REVIEW_OPUS_MEDIUM.id)!.add(revByte);
 		}
 	}
 });
@@ -88,12 +96,12 @@ test("registry partitions each byte exactly once and every writer arm resolves t
 	expect(Object.keys(WRITER_MODELS).sort()).toEqual(WRITER_EXPERIMENTS.map((e) => e.id).sort());
 });
 
-test("astra-opus enrolls S-XL in a 75/25 Astra/Opus split and leaves XS and advice out", () => {
+test("astra-opus-base enrolls S-XL in a 75/25 Astra/Opus split at WRITERS Opus efforts and leaves XS and advice out", () => {
 	expect(WRITER_EXPERIMENTS.map(({ id }) => id)).toEqual([
-		"s-astra-opus",
-		"m-astra-opus",
-		"l-astra-opus",
-		"xl-astra-opus",
+		"s-astra-opus-base",
+		"m-astra-opus-base",
+		"l-astra-opus-base",
+		"xl-astra-opus-base",
 	]);
 	expect(questWriters(parse("quest/m1/xs.md", "# [XS] Test\n"))).toMatchObject({ arm: null, cohort: null });
 	expect(questWriters(parse("quest/m1/adv.md", "# [M] Test\n\n## Role\n\n- advice\n"))).toMatchObject({
@@ -106,13 +114,13 @@ test("astra-opus enrolls S-XL in a 75/25 Astra/Opus split and leaves XS and advi
 	let seenB = false;
 	for (let i = 0; !(seenA && seenB); i++) {
 		const drawn = questWriters(parse(`quest/m1/m-${i}.md`, "# [M] Test\n"));
-		expect(drawn.cohort).toBe("m-astra-opus");
+		expect(drawn.cohort).toBe("m-astra-opus-base");
 		if (drawn.arm === "A") {
 			seenA = true;
 			expect(drawn.models).toEqual([{ harness: "codex", model: "gpt-6.3-astra", effort: "xhigh" }, ...WRITERS.M]);
 		} else {
 			seenB = true;
-			expect(drawn.models).toEqual([{ harness: "claude", model: "claude-opus-5-6", effort: "high" }, ...WRITERS.M]);
+			expect(drawn.models).toEqual(WRITERS.M);
 		}
 	}
 });
@@ -124,6 +132,8 @@ test("each surface asks at most one question at a time", () => {
 		expect([...questions].length, `${surface} questions: ${[...questions].join(", ")}`).toBeLessThanOrEqual(1);
 	}
 	expect(EXPERIMENTS.filter((e: Experiment) => e.end !== undefined)).toEqual([]);
-	// Every size seats one reviewer, so the single-seat pilot is over and its recorded arms stay readable.
 	expect(ENDED_EXPERIMENTS.find(({ id }) => id === "review-m-single-opus")).toMatchObject({ end: "2026-12-27" });
+	for (const id of ["s-astra-opus", "m-astra-opus", "l-astra-opus", "xl-astra-opus"])
+		expect(ENDED_EXPERIMENTS.find((e) => e.id === id)).toMatchObject({ end: "2026-12-27" });
+	expect(EXPERIMENTS.find(({ id }) => id === "review-opus-medium")).toEqual(REVIEW_OPUS_MEDIUM);
 });
