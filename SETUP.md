@@ -186,11 +186,9 @@ work or `/quest-import` to bring in open GitHub issues.
 ## Remove
 
 Releases before `quest records flush` ran a resident session-record sender. On
-a host where `quest records install` set one up, remove it before or after
-upgrading: run `quest records install` with the new release, which now only removes it,
-the retired `quest records uninstall` with the old one, or remove the systemd user unit
+a host that still has one, stop and remove it by hand: the systemd user unit
 `quest-records.service`, the launchd agent `dev.moq.quest.records`, or the
-Windows scheduled task `Quest Records <SID>` by hand.
+Windows scheduled task `Quest Records <SID>`.
 
 1. Run `quest uninstall`. It removes only unmodified stubs of any version,
    lines starting with `Quests: ` or naming `` `quest context` ``, and the merge
