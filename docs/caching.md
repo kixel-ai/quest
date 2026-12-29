@@ -99,6 +99,9 @@ Repositories whose custom `shellHook` reads mutable untracked files, mutates the
 checkout (such as installing dependencies), derives values from the checkout
 name (such as `basename "$PWD"`), or reads other caller variables should opt out
 with `[repo] shell_env_cache = false` or `QUEST_NO_SHELL_ENV_CACHE=1`.
+Processes that miss the same shell at once share one evaluation and one
+capture. The rest wait up to five minutes on a lock in `dev-shell-lock`, then
+do the work themselves.
 `--no-local-cache` neither reads nor writes `dev-shell-env.sqlite`, capturing fresh
 with the original carried inputs. Quest also recaptures if the cached Nix shell
 was garbage-collected or the stock mbx Cargo shim changes. A capture that

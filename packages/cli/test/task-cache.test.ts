@@ -2,11 +2,12 @@
 
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import {
 	chmodSync,
 	existsSync,
 	mkdirSync,
+	readdirSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
@@ -15,6 +16,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { delimiter, join } from "node:path";
+import { promisify } from "node:util";
 import { readJunit, splitJunit } from "@kixel-ai/quest-core/ci-reports";
 import {
 	type ManifestTask,
@@ -37,6 +39,7 @@ import {
 	type CargoCrate,
 	type CargoWorkspace,
 	cachedDevShell,
+	cachedShellDelta,
 	cargoConfigs,
 	cargoWorkspace,
 	DEV_SHELL_ENV_SCHEMA_VERSION,
@@ -963,6 +966,97 @@ test.if(posix)("dev-shell lookup stays live for path inputs no copy of the check
 	writeFileSync(join(unborn, "flake.lock"), readFileSync(join(nested.top, "flake.lock")));
 	chained.git(unborn, "add", "-A");
 	await twice(unborn, "a checkout with no commit");
+});
+
+/**
+ * A checkout, and a stand-in for Nix that logs each call. After `hold()`, the next call blocks from when `held()`
+ * resolves until `release()`.
+ */
+function shellRace(flake = "{}") {
+	const top = initRepository(tempDir());
+	for (const [path, text] of [
+		["flake.nix", flake],
+		["flake.lock", "{}"],
+	] as const)
+		writeFileSync(join(top, path), text);
+	execFileSync("git", ["-C", top, "add", "-A"]);
+	const bin = tempDir();
+	const [nix, drvPath, log, hold, held, release] = ["nix", "shell.drv", "log", "hold", "held", "release"].map((name) =>
+		join(bin, name),
+	) as [string, string, string, string, string, string];
+	execFileSync("mkfifo", [held, release]);
+	writeFileSync(drvPath, "");
+	writeFileSync(
+		nix,
+		`#!/bin/sh
+echo "$1" >> '${log}'
+if rm '${hold}' 2>/dev/null; then echo > '${held}'; read -r _ < '${release}'; fi
+if [ "$1" = develop ]; then printf '\\0quest-env\\0NIX_GCROOT=${drvPath}\\0TOOL=1\\0'; else echo '${drvPath}'; fi
+`,
+		{ mode: 0o755 },
+	);
+	const env = { PATH: process.env.PATH, XDG_CACHE_HOME: join(bin, "cache") };
+	const shell = { top, nix, name: "default", env };
+	const run = promisify(execFile);
+	return {
+		drvPath,
+		resolve: (lockTimeoutMs?: number) =>
+			cachedDevShell({ ...shell, patterns: ["flake.nix", "flake.lock"], useCache: true, lockTimeoutMs }),
+		capture: (lockTimeoutMs?: number) => cachedShellDelta({ ...shell, drvPath, lockTimeoutMs }),
+		hold: () => writeFileSync(hold, ""),
+		held: () => run("cat", [held]),
+		release: () => run("sh", ["-c", 'echo > "$1"', "sh", release]),
+		calls: () => readFileSync(log, "utf8").trim().split("\n"),
+		clear: () => rmSync(join(bin, "cache"), { recursive: true }),
+		locks: () => readdirSync(join(bin, "cache/quest/dev-shell-lock")),
+	};
+}
+
+test.if(posix)("concurrent misses of one dev shell share an evaluation and a capture", async () => {
+	const race = shellRace();
+	expect(await Promise.all([1, 2, 3].map(() => race.resolve()))).toEqual(Array(3).fill(race.drvPath));
+	// The live flake and its filtered copy.
+	expect(race.calls()).toEqual(["path-info", "path-info"]);
+	const deltas = await Promise.all([1, 2, 3].map(() => race.capture()));
+	expect(deltas.map((delta) => delta?.set.TOOL)).toEqual(["1", "1", "1"]);
+	expect(race.calls().slice(2)).toEqual(["develop"]);
+	expect(race.locks()).toEqual([]);
+});
+
+test.if(posix)("a dev shell whose lock stays held is evaluated and captured without it", async () => {
+	const race = shellRace();
+	for (const lookup of [race.resolve, race.capture]) {
+		race.hold();
+		const holder = lookup();
+		await race.held();
+		const waiter = await lookup(1);
+		expect(waiter).not.toBeNull();
+		expect(race.locks()).toHaveLength(1);
+		await race.release();
+		expect(await holder).toEqual(waiter);
+		expect(race.locks()).toEqual([]);
+	}
+	expect(race.calls()).toEqual(["path-info", "path-info", "path-info", "path-info", "develop", "develop"]);
+});
+
+test.if(posix)("clearing the cache during an evaluation fails nothing", async () => {
+	const race = shellRace();
+	race.hold();
+	const holder = race.resolve();
+	await race.held();
+	race.clear();
+	await race.release();
+	expect(await holder).toBe(race.drvPath);
+});
+
+test.if(posix)("a dev shell the cache can never keep takes no turns", async () => {
+	const race = shellRace("{ x = builtins.pathExists ./x; }");
+	race.hold();
+	const holder = race.resolve();
+	await race.held();
+	expect(await race.resolve()).toBe(race.drvPath);
+	await race.release();
+	expect(await holder).toBe(race.drvPath);
 });
 
 test.if(posix)("worktrees of one clone share a verified dev shell, and other clones do not", async () => {

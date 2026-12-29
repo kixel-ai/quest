@@ -95,12 +95,6 @@
             default = quest;
           };
           apps.default = flake-utils.lib.mkApp { drv = quest; };
-          devShells.format = jsShell {
-            packages = [
-              pkgs.shfmt
-              pkgs.nixfmt
-            ];
-          };
           devShells.test = jsShell {
             # Gate cancellation runs Just recipes and the setup-mbx tests parse responses with jq.
             packages = testTools ++ [

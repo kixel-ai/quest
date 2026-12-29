@@ -3,7 +3,7 @@
 
 import { expect, test } from "bun:test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -91,6 +91,39 @@ test.if(posix)("a failed install warns without failing the shell and retries on 
 	expect(installs()).toHaveLength(3);
 	enter(env, root);
 	expect(installs()).toHaveLength(3);
+});
+
+test.if(posix)("a new lock drops the packages it no longer names, and a failed install keeps the old ones", () => {
+	const { root, env } = setup();
+	const stale = join(root, "node_modules/stale");
+	const old = join(root, ".tmp/node_modules.old");
+	enter(env, root);
+	mkdirSync(stale);
+	writeFileSync(join(root, "bun.lock"), "{ lock: 2 }\n");
+
+	expect(enter({ ...env, BUN_FAIL: "1" }, root).stdout).toBe("status 0\n");
+	expect(existsSync(stale)).toBe(true);
+	expect(existsSync(join(root, "node_modules/commander"))).toBe(true);
+	expect(readFileSync(join(root, "node_modules/.quest-bun.lock"), "utf8")).toBe("{ lock: 1 }\n");
+	expect(existsSync(old)).toBe(false);
+
+	enter(env, root);
+	expect(existsSync(stale)).toBe(false);
+	expect(existsSync(join(root, "node_modules/commander"))).toBe(true);
+	expect(existsSync(old)).toBe(false);
+});
+
+test.if(posix)("an install killed midway still leaves the old packages to restore", () => {
+	const { root, env } = setup();
+	enter(env, root);
+	const old = join(root, ".tmp/node_modules.old");
+	// What the kill leaves: the whole tree aside, and part of a new one with no recorded lock.
+	renameSync(join(root, "node_modules"), old);
+	mkdirSync(join(root, "node_modules/partial"), { recursive: true });
+	writeFileSync(join(root, "bun.lock"), "{ lock: 2 }\n");
+	enter({ ...env, BUN_FAIL: "1" }, root);
+	expect(readdirSync(join(root, "node_modules")).sort()).toEqual([".quest-bun.lock", "commander"]);
+	expect(existsSync(old)).toBe(false);
 });
 
 test.if(posix)("an install Bun's cache cannot complete falls back to the network", () => {

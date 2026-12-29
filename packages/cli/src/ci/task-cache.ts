@@ -34,6 +34,7 @@ import { type DiskCache, sqliteCache } from "../sys/disk-cache";
 import { GitError, git } from "../sys/git";
 import { nativeRealpath } from "../sys/path";
 import { pathExecutable } from "../sys/program";
+import { acquire, privateDirectory, unlock, waiting } from "../sys/state-io";
 
 // Cargo resolves these paths even when they are bare names, unlike executables, which Cargo finds on PATH.
 const CARGO_PATH_KEYS = new Set([
@@ -423,6 +424,66 @@ export function shellInstallable(top: string, name: string): string {
 type ShellLookup = ShellTarget & { env: NodeJS.ProcessEnv };
 
 /**
+ * How long to wait for another process to evaluate or capture the same shell, which can download its whole closure,
+ * before doing it here too; 0 to never take turns.
+ */
+interface ShellPatience {
+	lockTimeoutMs?: number;
+}
+
+const SHELL_LOCK_TIMEOUT_MS = 5 * 60_000;
+
+/**
+ * Run `lookup`, which checks the cache before filling it, while no other process fills `key`, so agents missing at once
+ * share one evaluation. The lock only saves work: a process that had to wait reads the cache once it is free, and
+ * should the holder have left nothing there, as for a shell no cache can keep, does its own work beside the other
+ * waiters rather than in a queue. One that cannot take the lock does the same.
+ */
+async function shellTurn<T>(
+	{ name, env, lockTimeoutMs = SHELL_LOCK_TIMEOUT_MS }: ShellLookup & ShellPatience,
+	key: string,
+	lookup: () => Promise<T>,
+): Promise<T> {
+	const root = privateCacheRoot(env, "quest test waits on the locks it holds");
+	const lock = join(privateDirectory(join(root, "dev-shell-lock")), key);
+	let waited = false;
+	let token: string;
+	try {
+		token = await waiting(
+			() => {
+				try {
+					return acquire(lock, `the ${name} dev shell`);
+				} catch (error) {
+					waited = true;
+					throw error;
+				}
+			},
+			{ timeoutMs: lockTimeoutMs },
+		);
+	} catch (error) {
+		process.stderr.write(`quest: loading the ${name} dev shell without its lock: ${(error as Error).message}\n`);
+		return lookup();
+	}
+	const release = () => {
+		try {
+			unlock(lock, token);
+		} catch (error) {
+			// Someone cleared the cache directory meanwhile, and the lookup stands without the lock.
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
+	};
+	if (waited) {
+		release();
+		return lookup();
+	}
+	try {
+		return await lookup();
+	} finally {
+		release();
+	}
+}
+
+/**
  * The store path of the derivation of the flake's shell `name`, which pins every tool a Nix task in it runs with and
  * tells whether an entered shell is that one; for `default`, trying the outputs `nix develop` tries in its order. `path-info
  * --derivation` answers from Nix's evaluation cache like `nix develop` does, about 60 ms warm, where `nix eval
@@ -686,10 +747,11 @@ async function devShellAsync({ nix, top, name, env, flake = top }: ShellLookup &
 
 /** Reuse a checkout's shell derivation only after its declared sources alone reproduced it. */
 export async function cachedDevShell(
-	options: ShellLookup & {
-		patterns: string[];
-		useCache: boolean;
-	},
+	options: ShellLookup &
+		ShellPatience & {
+			patterns: string[];
+			useCache: boolean;
+		},
 ): Promise<string> {
 	const { nix, env, patterns } = options;
 	if (!options.useCache || ["NIX_CONFIG", "NIX_USER_CONF_FILES", "NIX_REMOTE"].some((name) => env[name] !== undefined))
@@ -728,6 +790,12 @@ export async function cachedDevShell(
 	);
 	const hit = await cache.get(key);
 	if (hit && existsSync(hit)) return hit;
+	const reusable = ![...files].some(([path, { bytes }]) => customProbe(path, bytes));
+	// Its turn reads the files again, since the checkout can change during the wait.
+	if (reusable && options.lockTimeoutMs !== 0) {
+		cache.close?.();
+		return shellTurn(options, key, () => cachedDevShell({ ...options, lockTimeoutMs: 0 }));
+	}
 
 	const drv = await devShellAsync(options);
 	// Nix can reject a path: flake with a symlinked ancestor, such as /tmp on macOS.
@@ -777,7 +845,7 @@ export async function cachedDevShell(
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
-	if (![...files].some(([path, { bytes }]) => customProbe(path, bytes))) await cache.set(key, drv);
+	if (reusable) await cache.set(key, drv);
 	return drv;
 }
 
@@ -1187,7 +1255,7 @@ export async function cachedShellEnvironment(
  * reproduces it. A delta that names no checkout is kept for every checkout of the shell, such as each agent's worktree,
  * under a key without the checkout or the caller's `PATH`; one that does is kept for its checkout alone.
  */
-export async function cachedShellDelta(options: ShellCapture): Promise<DevShellEnvDelta | null> {
+export async function cachedShellDelta(options: ShellCapture & ShellPatience): Promise<DevShellEnvDelta | null> {
 	// Inline Nix config can contain credentials.
 	if (options.env.NIX_CONFIG !== undefined) return null;
 	const sanitizedBase = sanitizeShellBase(options.env);
@@ -1203,6 +1271,10 @@ export async function cachedShellDelta(options: ShellCapture): Promise<DevShellE
 	if (hit?.set.NIX_GCROOT && existsSync(hit.set.NIX_GCROOT)) {
 		const shell = applyShellEnvironmentDelta(sanitizedBase, hit, options.top);
 		if (!usesMbxHook(shell) || installedMbxShim(options.top, shell) === hit.mbxShim) return hit;
+	}
+	if (options.lockTimeoutMs !== 0) {
+		cache.close?.();
+		return shellTurn(options, keys.shared, () => cachedShellDelta({ ...options, lockTimeoutMs: 0 }));
 	}
 
 	const before = installedMbxShim(options.top, sanitizedBase);
