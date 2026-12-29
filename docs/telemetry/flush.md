@@ -17,7 +17,7 @@ last pass, resend, or partly read transcript asks for another pass, so a queued
 record waits at most 15 minutes with no other trigger. A resend or partly read
 transcript from a pass run by hand or a timer waits for the next flush. The scheduler never stays to wait
 out a failing group's backoff: the first flush a stop or timer starts after it
-tries that group again.
+tries that group again. Heartbeats use an independent lock, so an hourly timer sends a due heartbeat even while a records pass holds the pass lock or waits out the 15-minute interval.
 
 ```console
 $ quest records flush
@@ -67,8 +67,8 @@ Gate runs leave every resource null, since the gate measures none. Uploads stay 
 backing off from a minute to six hours, and entries older than a week are
 dropped. A 401 stops uploads until the token changes, which sends what stayed queued.
 
-Each pass runs token-max on this host from the earliest queued session's first
-instant and posts `{"repositoryId": <id>, "records": [...], "breakages": []}`
+Each pass runs token-max asynchronously on this host from the earliest queued session's first
+instant. The scan has a ten-minute bound, captures at most 1 GiB, forwards interrupts, and reaps its complete process tree on POSIX and Windows. A timed-out scan fails the affected groups, retains their pending files for backoff retry, and never posts an empty session list. It then posts `{"repositoryId": <id>, "records": [...], "breakages": []}`
 with `Authorization: Bearer <token>`, one upload per repository, each
 queued session with its sub-agents. It lists no PRs: each record carries the
 branches its session reached, and Kixel Quest [names the PRs](session-records.md)

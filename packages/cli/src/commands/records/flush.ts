@@ -20,6 +20,8 @@ export function registerFlush(cli: Cli, parent: Command): void {
 				"git maintenance at most daily for repositories named by queued sessions.\n\n" +
 				`Passes start at least ${RECORDS_INTERVAL / 60_000} minutes apart. This makes at most one: when one is ` +
 				"running or started more recently, it says so, leaves the queue for a later flush, and exits 0. " +
+				"The hourly timer can still send a due heartbeat while another pass holds the records lock. " +
+				"token-max scans are asynchronous, bounded, and reap their descendants when they time out. " +
 				"Outages stay queued and back off up to six hours; uploads the server rejects are dropped.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 1 when any step failed; Git maintenance failures are logged only.\n\n" +
 				`${DOCS}/telemetry/flush.md`,

@@ -90,7 +90,7 @@ export async function resendMissing(
 	const served = await coverage(target, deps.fetch)();
 	for (const repository of missing.repositories)
 		if (!served.has(repository)) throw new Error(`${url} does not serve ${repository}`);
-	const exported = deps.sessions(new Date(missing.since));
+	const exported = await deps.sessions(new Date(missing.since));
 	if (exported === null) throw new Error("token-max is not installed, so no record can be priced");
 	// A clone may still name a repository from before its rename, as the flush that sends these resolves.
 	const current = currentNamer(new GitHub(deps.github()), [], async () => served);

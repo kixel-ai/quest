@@ -87,7 +87,7 @@ test.each([`${URL_}/ingest/repositories`, ENDPOINT, `${URL_}/ingest/heartbeats`]
 		expect(pending(env)).toHaveLength(1);
 		expect(queue({ ...stopped(root), session: "s2" }, env).queued).toBe(true);
 		clock.now += 60_000;
-		await sendPass({ ...deps, sessions: () => [session("s1", "quest/m0/a"), session("s2", "quest/m0/a")] });
+		await sendPass({ ...deps, sessions: async () => [session("s1", "quest/m0/a"), session("s2", "quest/m0/a")] });
 		await heartbeat(deps);
 		expect(pending(env)).toEqual([]);
 		expect(
@@ -262,6 +262,26 @@ test("a failing group backs off, doubling, without widening the others' window",
 	expect(pending(env)).toEqual([]);
 });
 
+test("a fallback token-max timeout only backs off the group needing unfiltered context", async () => {
+	const env = home();
+	const first = checkout();
+	const second = checkout();
+	execFileSync("git", ["-C", second, "remote", "set-url", "origin", "https://github.com/acme/other.git"]);
+	queue(stopped(first), env);
+	queue({ ...stopped(second), session: "s2" }, env);
+	const selfSufficient = session("s1", "quest/m0/a");
+	const needsFallback = session("s2", "quest/m0/b", { repositories: ["acme/other"], parent: "missing" });
+	const pass = sender(env, 200, [selfSufficient, needsFallback], undefined, ["acme/proj", "acme/other"]);
+	pass.deps.sessions = async (_, only) => {
+		if (only) return [selfSufficient, needsFallback];
+		throw new Error("token-max sessions timed out after 0.1s");
+	};
+	await expect(sendPass(pass.deps)).rejects.toThrow("token-max sessions timed out after 0.1s");
+	expect(pass.uploads).toHaveLength(1);
+	expect(parseUpload(pass.uploads[0]!.body).records.map((record) => record.session)).toEqual(["s1"]);
+	expect(pending(env)).toHaveLength(1);
+});
+
 test.each([
 	["cost", { cost: -1 }],
 	["models[0].input", { models: [{ ...session("s", "b").models[0]!, input: 1.5 }] }],
@@ -304,6 +324,11 @@ test("a session token-max no longer lists is dropped and said by its second pass
 	queue(stopped(root), env);
 	queue({ ...stopped(root), session: "gone" }, env);
 	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const targeted = deps.sessions;
+	deps.sessions = async (since, only) => {
+		if (only) return targeted(since, only);
+		throw new Error("unfiltered scan should not run");
+	};
 	expect(await sendPass(deps)).toEqual([{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, refused: false }]);
 	expect(parseUpload(uploads[0]!.body).records.map((r) => r.session)).toEqual(["s1"]);
 	expect(pending(env)).toHaveLength(1);

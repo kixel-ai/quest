@@ -92,7 +92,7 @@ test("a session priced incompletely is sent again once per new token-max, keepin
 	// A new one requeues each once: the review keeps its PR and role, priced exactly now, and is forgotten.
 	const fresh = [repriced(at("rev")), unpriced(at("stuck", "quest/m0/a")), at("exact", "quest/m0/a")];
 	const upgraded = sender(env, 200, fresh);
-	upgraded.deps.pricingKey = () => "0.2.0";
+	upgraded.deps.pricingKey = async () => "0.2.0";
 	await sendPass(upgraded.deps);
 	expect(sent(upgraded).sort()).toEqual([
 		["rev", "reviewing", [7], 3, true],
@@ -106,14 +106,14 @@ test("a session priced incompletely is sent again once per new token-max, keepin
 
 	// Still incomplete under it, they are not retried on every pass.
 	const again = sender(env, 200, fresh);
-	again.deps.pricingKey = () => "0.2.0";
+	again.deps.pricingKey = async () => "0.2.0";
 	await sendPass(again.deps);
 	expect(again.uploads).toEqual([]);
 
 	// Quest's own catalog changing under the same token-max requeues them once too.
 	for (const uploads of [1, 0]) {
 		const refreshed = sender(env, 200, fresh);
-		refreshed.deps.pricingKey = () => `0.2.0 ${catalogDigest(0)}`;
+		refreshed.deps.pricingKey = async () => `0.2.0 ${catalogDigest(0)}`;
 		await sendPass(refreshed.deps);
 		expect(refreshed.uploads).toHaveLength(uploads);
 	}
@@ -133,11 +133,11 @@ test("automatic repricing keeps archived rollouts until attribution expires", as
 	await sendPass(sender(env, 200, sessions(path)).deps);
 	renameSync(path, archive);
 	const next = sender(env, 200, sessions(archive));
-	next.deps.pricingKey = () => "new";
+	next.deps.pricingKey = async () => "new";
 	await sendPass(next.deps);
 	expect(next.uploads).toHaveLength(1);
 	next.clock.now += ROUTING_AGE;
-	next.deps.pricingKey = () => "newer";
+	next.deps.pricingKey = async () => "newer";
 	await sendPass(next.deps);
 	expect(next.uploads).toHaveLength(1);
 	expect(remembered(env)).toEqual([]);
@@ -153,7 +153,7 @@ test("a heartbeat names a session once, not again for its repricing", async () =
 	await heartbeat(first.deps);
 	expect(first.beats[0]!.body.ended.map((e) => e.session)).toEqual(["s1"]);
 	const upgraded = sender(env, 200, [repriced(s)]);
-	upgraded.deps.pricingKey = () => "0.2.0";
+	upgraded.deps.pricingKey = async () => "0.2.0";
 	await sendPass(upgraded.deps);
 	expect(upgraded.uploads).toHaveLength(1);
 	upgraded.clock.now += HEARTBEAT_INTERVAL;
@@ -174,7 +174,7 @@ test("a session an older quest kept only until its PR opened is forgotten, not r
 	const { incomplete: _, ...older } = JSON.parse(readFileSync(path!, "utf8"));
 	writeFileSync(path!, JSON.stringify({ ...older, waiting: [] }));
 	const next = sender(env, 200, [s]);
-	next.deps.pricingKey = () => "0.2.0";
+	next.deps.pricingKey = async () => "0.2.0";
 	expect(await sendPass(next.deps)).toEqual([]);
 	expect([next.uploads, pending(env), remembered(env)]).toEqual([[], [], []]);
 });
@@ -192,7 +192,7 @@ test("a broken pricing index or version probe reports failure without blocking q
 	await expect(sendPass(sent.deps)).rejects.toThrow("holds no remembered session");
 	expect(sent.uploads).toHaveLength(2);
 	rmSync(stray, { recursive: true });
-	sent.deps.pricingKey = () => {
+	sent.deps.pricingKey = async () => {
 		throw new Error("version failed");
 	};
 	queue(stopped(root), env);
@@ -210,7 +210,7 @@ test("an incomplete session whose transcript is gone is forgotten, not queued, o
 	expect(remembered(env)).toEqual(["s1"]);
 	rmSync(file);
 	const upgraded = sender(env, 200, []);
-	upgraded.deps.pricingKey = () => "0.2.0";
+	upgraded.deps.pricingKey = async () => "0.2.0";
 	await sendPass(upgraded.deps);
 	expect(upgraded.uploads).toEqual([]);
 	expect(pending(env)).toEqual([]);

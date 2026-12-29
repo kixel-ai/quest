@@ -21,6 +21,15 @@ export interface Interrupts extends Canceller {
 	close(): void;
 }
 
+/** A command stopped because Quest received an operating-system signal. */
+export class Interrupted extends Error {
+	override readonly name = "AbortError";
+
+	constructor(readonly signal: NodeJS.Signals) {
+		super(`interrupted by ${signal}`);
+	}
+}
+
 /** A cancellation nothing has requested yet. */
 export function canceller(): Canceller {
 	const signal = new AbortController();
@@ -80,8 +89,10 @@ export function requested(signal: AbortSignal): NodeJS.Signals {
 }
 
 /** The status a shell reports for a command that the requested signal stopped. */
-export function cancelled(signal: AbortSignal): number {
-	return 128 + constants.signals[requested(signal)];
+export function cancelled(signal: AbortSignal): number;
+export function cancelled(signal: NodeJS.Signals): number;
+export function cancelled(signal: AbortSignal | NodeJS.Signals): number {
+	return 128 + constants.signals[typeof signal === "string" ? signal : requested(signal)];
 }
 
 /** A running process, by the fields that say who started it and which signals reach it. */

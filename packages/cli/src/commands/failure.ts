@@ -16,6 +16,7 @@ import { CredentialError } from "../pr/github";
 import { WaitTimeout } from "../pr/wait";
 import { ProviderRefusal, ReviewerUnavailableError, ReviewInputError, ReviewOutageError } from "../review/errors";
 import { GitError, unreachable } from "../sys/git";
+import { cancelled, Interrupted } from "../sys/interrupt";
 import { UsageError } from "./cli";
 import { InvalidTree } from "./tree";
 
@@ -99,8 +100,13 @@ function refused(status: number, source: CredentialSource | undefined): Omit<Fai
 }
 
 /** The exit code `error` leaves, and how a `--json` command describes it. */
-export function describeFailure(error: unknown): { exit: 1 | 2 | 3; failure: Failure } {
+export function describeFailure(error: unknown): { exit: number; failure: Failure } {
 	const message = error instanceof Error ? error.message : String(error);
+	if (error instanceof Interrupted)
+		return {
+			exit: cancelled(error.signal),
+			failure: { ...REPORTED, code: "interrupted", category: "failure", message },
+		};
 	if (
 		error instanceof UsageError ||
 		error instanceof InputError ||

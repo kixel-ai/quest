@@ -17,9 +17,12 @@ import { readWaits } from "../../packages/cli/src/pr/waits";
 import { lockFile } from "../../packages/cli/src/sys/lock";
 import { withPassLock } from "../../packages/cli/src/telemetry/flush";
 import { BACKOFF_START, background, type SendDependencies } from "../../packages/cli/src/telemetry/send";
-import { pricingKey, runTokenMax } from "../../packages/cli/src/telemetry/sessions";
+import { pricingKey, runTokenMax, TOKEN_MAX_TIMEOUT } from "../../packages/cli/src/telemetry/sessions";
 import { repriceIncomplete } from "./reprice";
 import { resendLines, resendMissing } from "./resend";
+
+// Manual backfills may scan the full transcript history. This three-hour budget is above the observed 1h 43m scan.
+const BACKFILL_TOKEN_MAX_TIMEOUT = TOKEN_MAX_TIMEOUT * 18;
 
 /** What to backfill, as the command line names it. */
 export type Backfill =
@@ -54,8 +57,8 @@ async function run(backfill: Backfill): Promise<void> {
 	const deps: SendDependencies = {
 		env: process.env,
 		github: () => gitHubDependencies((message) => console.error(message)),
-		sessions: runTokenMax,
-		pricingKey,
+		sessions: (since, only) => runTokenMax(since, only, { timeout: BACKFILL_TOKEN_MAX_TIMEOUT }),
+		pricingKey: () => pricingKey({ timeout: BACKFILL_TOKEN_MAX_TIMEOUT }),
 		waits: (since) => readWaits(since),
 		fetch: globalThis.fetch,
 		now: Date.now,

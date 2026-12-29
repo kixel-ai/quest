@@ -26,6 +26,7 @@ import type { LoggedWait } from "../pr/waits";
 import { questRoot } from "../quest/rules";
 import { ROUTING_AGE, readRole, readRouting, readStarted, transcriptStays } from "../review/routing";
 import { discoveryEnv } from "../sys/git";
+import { Interrupted } from "../sys/interrupt";
 import type { EnvSession } from "../sys/session";
 import { quarantine } from "../sys/state-io";
 import { digest, isObject, readObject, type Target, writeObject } from "../sys/user-config";
@@ -65,9 +66,9 @@ export interface SendDependencies {
 	/** Read each repository with its brokered App token when one covers it. */
 	reader?: (repository: Repository) => Promise<GitHubReader>;
 	/** token-max's sessions on this host since an instant, or null when it is not installed. */
-	sessions(since: Date, only?: { roots: readonly string[] }): Session[] | null;
+	sessions(since: Date, only?: { roots: readonly string[] }): Promise<Session[] | null>;
 	/** What `sessions` prices with, its token-max version and price catalog, or null when token-max is not installed. */
-	pricingKey(): string | null;
+	pricingKey(): Promise<string | null>;
 	waits(since: number): LoggedWait[];
 	fetch: typeof globalThis.fetch;
 	now(): number;
@@ -100,20 +101,41 @@ interface Beat {
 	ended: EndedSession[];
 }
 
-const beatDirectory = (env: NodeJS.ProcessEnv) => join(stateDirectory(env), "heartbeat");
-const beatPath = (env: NodeJS.ProcessEnv, url: string) => join(beatDirectory(env), `${digest(url)}.json`);
+const beatDirectory = (env: NodeJS.ProcessEnv, url: string) => join(stateDirectory(env), "heartbeat", digest(url));
+const beatLastPath = (env: NodeJS.ProcessEnv, url: string) => join(beatDirectory(env, url), "last.json");
+const beatEndedDirectory = (env: NodeJS.ProcessEnv, url: string) => join(beatDirectory(env, url), "ended");
+const beatEndedPath = (env: NodeJS.ProcessEnv, url: string, ended: EndedSession) =>
+	join(beatEndedDirectory(env, url), `${digest(endedKey(ended))}.json`);
 
 function readBeat(env: NodeJS.ProcessEnv, url: string): Beat {
+	let last: number | null = null;
 	try {
-		return JSON.parse(readFileSync(beatPath(env, url), "utf8")) as Beat;
+		const value = JSON.parse(readFileSync(beatLastPath(env, url), "utf8")) as { last?: unknown };
+		if (typeof value.last !== "number" || !Number.isFinite(value.last))
+			throw new Error(`${beatLastPath(env, url)} holds no timestamp`);
+		last = value.last;
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { url, last: null, ended: [] };
-		throw error;
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}
+	let ended: EndedSession[] = [];
+	try {
+		ended = readdirSync(beatEndedDirectory(env, url))
+			.filter((name) => name.endsWith(".json"))
+			.map((name) => {
+				const path = join(beatEndedDirectory(env, url), name);
+				return { at: statSync(path).mtimeMs, ended: JSON.parse(readFileSync(path, "utf8")) as EndedSession };
+			})
+			.sort((a, b) => a.at - b.at)
+			.map(({ ended: each }) => each);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+	}
+	return { url, last, ended };
 }
 
-function writeBeat(env: NodeJS.ProcessEnv, beat: Beat): void {
-	writeObject(beatPath(env, beat.url), beat);
+function writeBeatLast(env: NodeJS.ProcessEnv, beat: Beat): void {
+	if (beat.last === null) return;
+	writeObject(beatLastPath(env, beat.url), { last: beat.last });
 }
 
 /**
@@ -192,9 +214,12 @@ const endedKey = (e: EndedSession) => `${e.harness}\0${e.session}`;
 /** Add `ended`, whose records go to `url`, to its next heartbeat, each session once. */
 function noteEnded(env: NodeJS.ProcessEnv, url: string, ended: EndedSession[]): void {
 	if (ended.length === 0) return;
-	const beat = readBeat(env, url);
-	const seen = new Set(beat.ended.map(endedKey));
-	writeBeat(env, { ...beat, ended: [...beat.ended, ...ended.filter((e) => !seen.has(endedKey(e)))] });
+	const seen = new Set(readBeat(env, url).ended.map(endedKey));
+	for (const each of ended) {
+		if (seen.has(endedKey(each))) continue;
+		writeObject(beatEndedPath(env, url, each), each);
+		seen.add(endedKey(each));
+	}
 }
 
 /**
@@ -234,9 +259,17 @@ export async function heartbeat(
 		if (!response.ok && response.status !== 400 && response.status !== 413)
 			throw new Error(`${endpoint} answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
 		// Sessions noted while it was posted wait for the next.
-		const named = new Set(body.ended.map(endedKey));
 		const now = readBeat(deps.env, url);
-		writeBeat(deps.env, { url, last: deps.now(), ended: now.ended.filter((e) => !named.has(endedKey(e))) });
+		writeBeatLast(deps.env, { url, last: deps.now(), ended: now.ended });
+		for (const each of body.ended) {
+			const path = beatEndedPath(deps.env, url, each);
+			try {
+				const current = JSON.parse(readFileSync(path, "utf8")) as EndedSession;
+				if (JSON.stringify(current) === JSON.stringify(each)) rmSync(path, { force: true });
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+			}
+		}
 		if (!response.ok)
 			throw new Error(
 				`${endpoint} refused the heartbeat (${response.status}); dropped: ${(await response.text()).slice(0, 500)}`,
@@ -259,6 +292,7 @@ export async function sendPass(deps: SendDependencies, log: (line: string) => vo
 	try {
 		return await sendOnce(deps, dir, log);
 	} catch (error) {
+		if (error instanceof Interrupted) throw error;
 		writeFailure(
 			deps.env,
 			`session record processing failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -338,18 +372,19 @@ async function sendOnce(deps: SendDependencies, dir: string, log: (line: string)
 	let due = false;
 	// A failed pricing probe must not prevent an otherwise working sessions export.
 	let installed: string | null | undefined;
-	const pricingKey = () => {
+	const pricingKey = async () => {
 		if (installed === undefined) {
 			try {
-				installed = deps.pricingKey();
+				installed = await deps.pricingKey();
 			} catch (error) {
+				if (error instanceof Interrupted) throw error;
 				out.failures.push(String(error));
 				installed = null;
 			}
 		}
 		return installed;
 	};
-	requeueRepriced({ ...deps, pricingKey }, out);
+	await requeueRepriced({ ...deps, pricingKey }, out);
 	const { byUrl: queued, corrupt } = queuedByUrl(dir);
 	out.notes.push(...corrupt);
 	// One read of the ingest settings routes and authorizes the whole pass, so an `ingest.json` edit mid-pass cannot
@@ -369,6 +404,7 @@ async function sendOnce(deps: SendDependencies, dir: string, log: (line: string)
 				await sendTo({ ...deps, pricingKey }, ready, out);
 			}
 		} catch (error) {
+			if (error instanceof Interrupted) throw error;
 			out.failures.push(`${url}: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
@@ -531,25 +567,72 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 	let pricing: string | null;
 	try {
 		// Read first, so a token-max or Quest upgraded during the run only retries its incomplete sessions once more.
-		pricing = deps.pricingKey();
+		pricing = await deps.pricingKey();
 		const roots = [
 			...new Set([...groups.values()].flatMap(({ group }) => group.map(({ pending }) => pending.session))),
 		];
-		sessions = deps.sessions(new Date(since), { roots });
-		const selected = new Set((sessions ?? []).flatMap((s) => (s.id === null ? [] : [`${s.harness}\0${s.id}`])));
+		const targeted = await deps.sessions(new Date(since), { roots });
+		sessions = targeted;
+		const listed = targeted ?? [];
+		const selected = new Set(listed.flatMap((s) => (s.id === null ? [] : [`${s.harness}\0${s.id}`])));
 		// Attribution can depend on an ancestor, another session in the same folder, or
 		// a later-starting session named by the same wait in another harness.
 		const included = ({ harness, session }: EnvSession) => selected.has(`${harness}\0${session}`);
-		if (
-			sessions?.some(
-				(s) =>
-					(s.parent !== null && !selected.has(`${s.harness}\0${s.parent}`)) ||
-					(s.cwd !== null && ownRepositories(s, (h, id) => readStarted(deps.env, h, id)) === null),
-			) ||
-			waits.some((w) => w.sessions.some(included) && !w.sessions.every(included))
-		)
-			sessions = deps.sessions(new Date(since));
+		const fallbackGroups = new Set<string>();
+		const missingRoots = new Set<string>();
+		for (const [id, found] of groups)
+			if (found.group.some(({ pending }) => !selected.has(`${pending.harness}\0${pending.session}`)))
+				missingRoots.add(id);
+		const markGroupFor = (session: Session | undefined) => {
+			if (session?.id === null || session?.id === undefined) return;
+			for (const [id, found] of groups) {
+				for (const queued of found.group) {
+					if (queued.pending.harness !== session.harness) continue;
+					let at: Session | undefined = session;
+					for (let depth = 0; at !== undefined && depth <= listed.length; depth++) {
+						if (at.id === queued.pending.session) {
+							fallbackGroups.add(id);
+							break;
+						}
+						at =
+							at.parent === null
+								? undefined
+								: listed.find((candidate) => candidate.harness === at!.harness && candidate.id === at!.parent);
+					}
+					if (fallbackGroups.has(id)) break;
+				}
+			}
+		};
+		const missingContext = listed.filter(
+			(s) =>
+				(s.parent !== null && !selected.has(`${s.harness}\0${s.parent}`)) ||
+				(s.cwd !== null && ownRepositories(s, (h, id) => readStarted(deps.env, h, id)) === null),
+		);
+		for (const each of missingContext ?? []) markGroupFor(each);
+		for (const wait of waits)
+			if (wait.sessions.some(included) && !wait.sessions.every(included))
+				for (const each of wait.sessions)
+					if (included(each)) markGroupFor(listed.find((s) => s.harness === each.harness && s.id === each.session));
+		for (const id of missingRoots) fallbackGroups.add(id);
+		const needsFallback =
+			(missingContext?.length ?? 0) > 0 || waits.some((w) => w.sessions.some(included) && !w.sessions.every(included));
+		if (needsFallback) {
+			try {
+				sessions = await deps.sessions(new Date(since));
+			} catch (error) {
+				if (error instanceof Interrupted) throw error;
+				const affected = fallbackGroups.size === 0 ? new Set(groups.keys()) : fallbackGroups;
+				for (const id of affected) {
+					const found = groups.get(id);
+					if (!found) continue;
+					failed(id, found.group[0]!.pending.origin, error);
+					groups.delete(id);
+				}
+				sessions = targeted;
+			}
+		}
 	} catch (error) {
+		if (error instanceof Interrupted) throw error;
 		for (const [id, { group }] of groups) failed(id, group[0]!.pending.origin, error);
 		return;
 	}
@@ -1155,7 +1238,7 @@ function forget(env: NodeJS.ProcessEnv, id: string, pending: Pending): boolean {
  * pass under them leaves the session be. One whose transcript is gone, so token-max cannot price it again, is forgotten
  * instead. Asks token-max nothing when none is remembered so.
  */
-function requeueRepriced(deps: SendDependencies, out: Pass): void {
+async function requeueRepriced(deps: SendDependencies, out: Pass): Promise<void> {
 	const dir = join(stateDirectory(deps.env), "remembered");
 	if (!existsSync(dir)) return;
 	const cutoff = deps.now() - ROUTING_AGE;
@@ -1175,21 +1258,22 @@ function requeueRepriced(deps: SendDependencies, out: Pass): void {
 			if (!file.name.endsWith(".json")) continue;
 			const path = join(folder, file.name);
 			try {
-				requeue(path);
+				await requeue(path);
 			} catch (error) {
+				if (error instanceof Interrupted) throw error;
 				out.failures.push(`${path}: ${String(error)}`);
 			}
 		}
 	}
 
-	function requeue(path: string) {
+	async function requeue(path: string) {
 		const kept = readRemembered(path);
 		// Rebuilding beyond routing and wait retention can erase attribution. Older records need the raw backfill.
 		if (kept === null || !kept.files.some(transcriptStays) || kept.pending.start <= cutoff) {
 			rmSync(path, { force: true });
 			return;
 		}
-		const pricing = deps.pricingKey();
+		const pricing = await deps.pricingKey();
 		if (pricing === null || kept.incomplete === pricing) return;
 		const queued = randomUUID();
 		writeObject(join(stateDirectory(deps.env), "pending", `${queued}.json`), {

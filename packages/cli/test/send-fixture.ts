@@ -123,12 +123,12 @@ export function sender(
 			quota: "wait",
 			warn: () => {},
 		}),
-		sessions: (since, selection) => {
+		sessions: async (since, selection) => {
 			windows.push(since);
 			if (selection) selections.push(selection.roots);
 			return sessions;
 		},
-		pricingKey: () => (sessions === null ? null : "0.1.0"),
+		pricingKey: async () => (sessions === null ? null : "0.1.0"),
 		waits: () => [],
 		now: () => clock.now,
 		interval: 60_000,

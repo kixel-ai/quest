@@ -113,7 +113,7 @@ WHERE session != '' AND ${INCOMPLETE}${
 	const result: Repriced = { stored: stored.length, local: 0, sent: 0, exact: 0, unread: [] };
 	if (stored.length === 0) return result;
 
-	const sessions = deps.sessions(new Date(stored.reduce((first, s) => Math.min(first, s.start), Infinity)));
+	const sessions = await deps.sessions(new Date(stored.reduce((first, s) => Math.min(first, s.start), Infinity)));
 	if (sessions === null) throw new Error("token-max is not installed, so no record can be priced");
 	const local = new Map<string, Session>();
 	for (const s of fold(sessions).kept) if (s.host === null && s.id !== null) local.set(name(s.harness, s.id), s);

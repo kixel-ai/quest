@@ -9,6 +9,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { recordHold } from "../src/pr/hold-owners";
+import { Interrupted } from "../src/sys/interrupt";
 import { flush, Maintenance, schedule } from "../src/telemetry/flush";
 import { flushRequest, queue } from "../src/telemetry/queue";
 import * as staleness from "../src/telemetry/release";
@@ -196,6 +197,41 @@ test("a failed step without a backoff is retried by a flush run by hand, while t
 	expect(passes).toEqual([start, start + 1000, start + 1000 + RECORDS_INTERVAL]);
 });
 
+test("a timed-out token-max scan keeps pending records and still sends its heartbeat", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	const sent = sender(env, 200, [session("s1", "quest/m0/a")]);
+	sent.deps.sessions = async () => {
+		throw new Error("token-max sessions timed out after 0.1s");
+	};
+	const { once } = flushing(sent);
+	expect(await once()).toBe(false);
+	expect(sent.uploads).toEqual([]);
+	expect(sent.beats).toHaveLength(1);
+	expect(sent.beats[0]!.body.ended).toEqual([{ repository: "acme/proj", harness: "claude", session: "s1" }]);
+	expect(pending(env)).toHaveLength(1);
+});
+
+test("an interrupted token-max scan leaves the pass request untouched for replay", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	const sent = sender(env, 200, [session("s1", "quest/m0/a")]);
+	sent.deps.sessions = async () => {
+		throw new Interrupted("SIGTERM");
+	};
+	const { once, locks } = flushing(sent);
+	await expect(once()).rejects.toBeInstanceOf(Interrupted);
+	expect(pending(env)).toHaveLength(1);
+	expect(sent.uploads).toEqual([]);
+	expect(sent.beats).toEqual([]);
+	expect(locks).toEqual(new Set());
+	expect(existsSync(join(env.XDG_STATE_HOME!, "quest", "records", "flush", "passing"))).toBe(true);
+	expect(existsSync(join(env.XDG_STATE_HOME!, "quest", "records", "failure"))).toBe(false);
+	expect(existsSync(join(env.XDG_STATE_HOME!, "quest", "records", "flush", "failed"))).toBe(false);
+});
+
 test("a flush that finds another running leaves it the request, which it takes up an interval later", async () => {
 	const env = home();
 	const root = checkout();
@@ -358,9 +394,34 @@ test("a flush run by hand or a timer never waits for a running pass", async () =
 	const { once, waits, log, locks, passes } = flushing(sent);
 	locks.add(join(flushRequest(env), "..", "lock"));
 	expect(await once()).toBe(true);
-	expect(log).toEqual(["another flush is sending, so this one leaves its request for a later flush"]);
+	expect(log).toEqual([
+		"another flush is sending, so this one leaves its request for a later flush",
+		"sent a heartbeat naming 0 ended sessions to https://kixel.example/ingest/heartbeats",
+	]);
 	expect([waits, passes]).toEqual([[], []]);
 	expect(existsSync(flushRequest(env))).toBe(true);
+});
+
+test("an interval-deferred flush sends a due heartbeat, and a held heartbeat lock skips it", async () => {
+	const env = home();
+	const root = checkout();
+	const sent = sender(env, 200, []);
+	const { once } = flushing(sent);
+	expect(await once()).toBe(true);
+	sent.clock.now += HEARTBEAT_INTERVAL + 1;
+	writeFileSync(
+		join(env.XDG_STATE_HOME!, "quest", "records", "flush", "passed"),
+		String(sent.clock.now - RECORDS_INTERVAL + 1_000),
+	);
+	queue(stopped(root), env);
+	expect(await once()).toBe(true);
+	expect(sent.beats).toHaveLength(2);
+
+	const held = sender(home(), 200, []);
+	const locks = flushing(held);
+	locks.locks.add(join(flushRequest(held.deps.env), "..", "heartbeat.lock"));
+	expect(await locks.once()).toBe(true);
+	expect(held.beats).toEqual([]);
 });
 
 // Intercepts one spawn, without starting a process to wait for. Bun applies a module mock to the modules that already

@@ -9,6 +9,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { flushHolds } from "../pr/hold-owners";
 import { flushReviews } from "../review/queue";
 import { discoveryEnv, gitAsync } from "../sys/git";
+import { Interrupted } from "../sys/interrupt";
 import { commandEnvironment } from "../sys/program";
 import { saveText } from "../sys/state-io";
 import { runawaySessionSignal } from "./health";
@@ -22,6 +23,7 @@ const MAINTENANCE_INTERVAL = 24 * 60 * 60_000;
 
 const flushDirectory = (env: NodeJS.ProcessEnv) => join(stateDirectory(env), "flush");
 const passLock = (env: NodeJS.ProcessEnv) => join(flushDirectory(env), "lock");
+const heartbeatLock = (env: NodeJS.ProcessEnv) => join(flushDirectory(env), "heartbeat.lock");
 const passedPath = (env: NodeJS.ProcessEnv) => join(flushDirectory(env), "passed");
 
 /**
@@ -88,6 +90,7 @@ async function recordingFailure(
 			mkdirSync(dir, { recursive: true, mode: 0o700 });
 		return await work(maintenance);
 	} catch (error) {
+		if (error instanceof Interrupted) throw error;
 		writeFailure(
 			deps.env,
 			`a records flush failed, so queued records wait: ${error instanceof Error ? error.message : String(error)}`,
@@ -111,17 +114,40 @@ async function duePass(
 	const release = await deps.lock(passLock(deps.env));
 	if (release === null) {
 		log("another flush is sending, so this one leaves its request for a later flush");
-		return true;
+		return heartbeatPass(deps, log);
+	}
+	const at = nextPass(deps);
+	// Another pass took up the request before the lock was ours.
+	if (at === null) {
+		await release();
+		return heartbeatPass(deps, log);
+	}
+	if (at > deps.now() && !existsSync(failedPath(deps.env))) {
+		log(`the next pass is due at ${new Date(at).toISOString()}, so this request waits for a later flush`);
+		await release();
+		return heartbeatPass(deps, log);
 	}
 	try {
-		const at = nextPass(deps);
-		// Another pass took up the request before the lock was ours.
-		if (at === null) return true;
-		if (at > deps.now() && !existsSync(failedPath(deps.env))) {
-			log(`the next pass is due at ${new Date(at).toISOString()}, so this request waits for a later flush`);
-			return true;
-		}
 		return await pass(deps, log, maintenance);
+	} finally {
+		await release();
+	}
+}
+
+/** Send a due heartbeat without waiting for the records pass lock. */
+async function heartbeatPass(deps: FlushDependencies, log: (line: string) => void): Promise<boolean> {
+	const release = await deps.lock(heartbeatLock(deps.env));
+	if (release === null) return true;
+	try {
+		try {
+			for (const each of await heartbeat(deps))
+				log(`sent a heartbeat naming ${each.ended} ended sessions to ${each.endpoint}`);
+			return true;
+		} catch (error) {
+			if (error instanceof Interrupted) throw error;
+			log(error instanceof Error ? error.message : String(error));
+			return false;
+		}
 	} finally {
 		await release();
 	}
@@ -297,6 +323,7 @@ async function pass(deps: FlushDependencies, log: (line: string) => void, mainte
 		try {
 			for (const line of await run()) log(line);
 		} catch (error) {
+			if (error instanceof Interrupted) throw error;
 			ok = false;
 			log(error instanceof Error ? error.message : String(error));
 		}
@@ -314,9 +341,7 @@ async function pass(deps: FlushDependencies, log: (line: string) => void, mainte
 	// After the records, whose clean pass clears the last failure, so what these leave for the stop hook stays.
 	await step(() => flushHolds(deps));
 	await step(() => flushReviews(deps));
-	await step(async () =>
-		(await heartbeat(deps)).map((each) => `sent a heartbeat naming ${each.ended} ended sessions to ${each.endpoint}`),
-	);
+	if (!(await heartbeatPass(deps, log))) ok = false;
 	await step(() => hostLogsPass(deps));
 	await step(async () => {
 		maintenance.start(deps.env, roots, deps.now());

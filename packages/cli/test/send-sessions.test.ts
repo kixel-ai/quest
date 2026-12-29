@@ -79,7 +79,7 @@ test("the sender settles a fully read session with unknown pricing", async () =>
 	const { deps, uploads, clock } = sender(env, 200, [read]);
 	// A complete line may have arrived while the scan ran. Its mtime cannot tell us whether
 	// token-max reported a partial read or simply could not price the model.
-	deps.sessions = () => {
+	deps.sessions = async () => {
 		appendFileSync(stop.transcript, '{"type":"summary"}\n');
 		const changed = new Date(clock.now + 1);
 		utimesSync(stop.transcript, changed, changed);
@@ -239,7 +239,7 @@ test.each(["known", "deleted", "private"])("child-only exports match the window 
 		const pass = sender(env, 200, [parent, ...tree]);
 		forkOfAcme(pass.deps, { fork: true, parent: false });
 		const window = pass.deps.sessions;
-		pass.deps.sessions = (since, selection) => (targeted && selection ? tree : window(since));
+		pass.deps.sessions = async (since, selection) => (targeted && selection ? tree : await window(since));
 		await sendPass(pass.deps);
 		return parseUpload(pass.uploads[0]!.body).records;
 	};
@@ -260,7 +260,8 @@ test("a gate run owned by another harness stays off the queued session", async (
 	const outer = session("s1", "main");
 	const inner = session("thread", "main", { harness: "codex", start: outer.start + 1000 });
 	const pass = sender(env, 200, [outer, inner]);
-	pass.deps.sessions = (_, selection) => (selection && !selection.roots.includes("thread") ? [outer] : [outer, inner]);
+	pass.deps.sessions = async (_, selection) =>
+		selection && !selection.roots.includes("thread") ? [outer] : [outer, inner];
 	pass.deps.waits = () => [
 		{
 			kind: "gate",
@@ -288,7 +289,7 @@ test("a child in a deleted checkout borrows its repository from outside the targ
 	const tree = [session("s1", "quest/m0/a"), session("child", "quest/m0/a", { parent: "s1", cwd, repositories: null })];
 	const pass = sender(env, 200, [...tree, session("other", "main", { cwd, recorded: true })]);
 	const window = pass.deps.sessions;
-	pass.deps.sessions = (since, only) => (only ? tree : window(since));
+	pass.deps.sessions = async (since, only) => (only ? tree : await window(since));
 	await sendPass(pass.deps);
 	expect(parseUpload(pass.uploads[0]!.body).records.map((r) => r.session)).toEqual(["s1", "child"]);
 });
@@ -734,6 +735,13 @@ test("the sender's hourly heartbeat names each session it saw end, once, and bea
 		{ repository: "acme/proj", harness: "claude", session: "s2" },
 		{ repository: "acme/proj", harness: "claude", session: "s3" },
 	]);
+	queue({ ...stopped(root), session: "s4" }, env);
+	await sendPass(deps);
+	clock.now += HEARTBEAT_INTERVAL;
+	beat.status = 413;
+	await expect(heartbeat(deps)).rejects.toThrow(`${URL_}/ingest/heartbeats refused the heartbeat (413)`);
+	beat.status = 200;
+	expect(await heartbeat(deps)).toEqual([]);
 
 	// A refused token is said, as a refused upload is, and sends no more heartbeats, or records.
 	clock.now += HEARTBEAT_INTERVAL;
@@ -743,6 +751,38 @@ test("the sender's hourly heartbeat names each session it saw end, once, and bea
 	const sent = beats.length;
 	expect(await heartbeat(deps)).toEqual([]);
 	expect(beats).toHaveLength(sent);
+});
+
+test("a session ending during a heartbeat remains for the next beat", async () => {
+	const env = home();
+	const root = checkout();
+	const first = session("s1", "quest/m0/a");
+	const second = session("s2", "quest/m0/a");
+	const sent = sender(env, 200, [first, second]);
+	queue({ ...stopped(root), session: "s1" }, env);
+	await sendPass(sent.deps);
+	sent.clock.now += HEARTBEAT_INTERVAL;
+	let entered!: () => void;
+	const started = new Promise<void>((resolve) => (entered = resolve));
+	let unblock!: () => void;
+	const blocked = new Promise<void>((resolve) => (unblock = resolve));
+	const fetch = sent.deps.fetch;
+	sent.deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+		if (String(input) === `${URL_}/ingest/heartbeats`) {
+			entered();
+			await blocked;
+		}
+		return fetch(input, init);
+	}) as typeof fetch;
+	const inFlight = heartbeat(sent.deps);
+	await started;
+	queue({ ...stopped(root), session: "s2" }, env);
+	await sendPass(sent.deps);
+	unblock();
+	await inFlight;
+	sent.clock.now += HEARTBEAT_INTERVAL;
+	await heartbeat(sent.deps);
+	expect(sent.beats.at(-1)!.body.ended).toEqual([{ repository: "acme/proj", harness: "claude", session: "s2" }]);
 });
 
 test("records carry the quest version their stop queued, sub-agents their nearest ancestor's", async () => {

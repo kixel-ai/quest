@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import type { Repository } from "@kixel-ai/quest-core/forge";
 import { CATALOG_REVISION, UNPRICED_CODE } from "@kixel-ai/quest-core/record";
 import {
@@ -10,6 +9,9 @@ import {
 } from "@kixel-ai/quest-github/client";
 import { githubRepository } from "../pr/github";
 import type { Started } from "../review/routing";
+import { Interrupted, interrupts, requested } from "../sys/interrupt";
+import { directProgram, pathProgram } from "../sys/program";
+import { CANCEL_GRACE, supervise } from "../sys/supervise";
 import { catalogDigest, catalogFile } from "./prices";
 import type { Coverage } from "./tokens";
 
@@ -151,20 +153,104 @@ const fetchedFrom = (session: Session, started?: StartedOf): string[] | null => 
 	return start.origin === null ? null : [start.origin];
 };
 
+/** The timeout for the cheap token-max probe, grounded by the systemd probe bound. */
+export const TOKEN_MAX_VERSION_TIMEOUT = 10_000;
+
+/** The default timeout for a token-max transcript scan, below the 15-minute records interval. */
+export const TOKEN_MAX_TIMEOUT = 10 * 60_000;
+
+const MAX_TOKEN_MAX_OUTPUT = 1 << 30;
+const TIMED_OUT = Symbol("token-max timeout");
+
+interface TokenMaxOptions {
+	timeout?: number;
+}
+
+/** Run token-max asynchronously, forwarding cancellation and reaping its complete process tree. */
+async function tokenMax(args: string[], label: string, timeout: number): Promise<string | null> {
+	const executable = pathProgram("token-max", process.env);
+	if (executable === undefined) return null;
+	const program = directProgram(executable, args, process.env);
+	const cancel = interrupts();
+	let deadline: ReturnType<typeof setTimeout> | undefined;
+	let grace: ReturnType<typeof setTimeout> | undefined;
+	let outputError: Error | undefined;
+	const stdoutChunks: Buffer[] = [];
+	const stderrChunks: Buffer[] = [];
+	let outputBytes = 0;
+	const reads: Promise<void>[] = [];
+	const capture = (stream: NodeJS.ReadableStream, target: "stdout" | "stderr") => {
+		reads.push(
+			(async () => {
+				try {
+					for await (const chunk of stream as AsyncIterable<Buffer | string>) {
+						const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+						if (target === "stdout") stdoutChunks.push(bytes);
+						else stderrChunks.push(bytes);
+						outputBytes += bytes.byteLength;
+						if (outputBytes > MAX_TOKEN_MAX_OUTPUT && outputError === undefined) {
+							outputError = new Error(`${label} produced more than ${MAX_TOKEN_MAX_OUTPUT} bytes`);
+							cancel.force();
+						}
+					}
+				} catch (error) {
+					outputError ??= error instanceof Error ? error : new Error(String(error));
+					cancel.force();
+				}
+			})(),
+		);
+	};
+	const onCancel = () => {
+		grace ??= setTimeout(() => cancel.force(), CANCEL_GRACE);
+	};
+	cancel.signal.addEventListener("abort", onCancel, { once: true });
+	deadline = setTimeout(() => cancel.stop(TIMED_OUT), timeout);
+	let status: number | undefined;
+	let failure: unknown;
+	try {
+		try {
+			status = await supervise([program.file, ...program.args], program.env, cancel, {
+				nested: true,
+				output: (out, err) => {
+					capture(out, "stdout");
+					capture(err, "stderr");
+				},
+			});
+		} catch (error) {
+			failure = error;
+		}
+		await Promise.all(reads);
+	} finally {
+		if (deadline !== undefined) clearTimeout(deadline);
+		if (grace !== undefined) clearTimeout(grace);
+		cancel.signal.removeEventListener("abort", onCancel);
+		cancel.close();
+	}
+	if (cancel.signal.aborted) {
+		if (cancel.signal.reason === TIMED_OUT)
+			throw new Error(`${label} timed out after ${timeout / 1000}s`, { cause: failure });
+		throw new Interrupted(requested(cancel.signal));
+	}
+	if (outputError !== undefined) throw outputError;
+	if (failure !== undefined) throw failure;
+	const stdout = Buffer.concat(stdoutChunks);
+	const stderr = Buffer.concat(stderrChunks);
+	if (status !== 0) throw new Error(`${label} exited ${status}: ${stderr.toString("utf8").trim()}`);
+	return stdout.toString("utf8");
+}
+
 /** The version `token-max --version` prints, whose release fixes its pricing rules, or null when it is not installed. */
-function tokenMaxVersion(): string | null {
-	const result = spawnSync("token-max", ["--version"], { encoding: "utf8" });
-	if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return null;
-	if (result.error) throw result.error;
-	if (result.status !== 0) throw new Error(`token-max --version exited ${result.status}: ${result.stderr.trim()}`);
-	const version = result.stdout.trim();
+export async function tokenMaxVersion(options: TokenMaxOptions = {}): Promise<string | null> {
+	const text = await tokenMax(["--version"], "token-max --version", options.timeout ?? TOKEN_MAX_VERSION_TIMEOUT);
+	if (text === null) return null;
+	const version = text.trim();
 	if (version === "") throw new Error("token-max --version printed no version");
 	return version;
 }
 
 /** What prices sessions here, token-max's version and Quest's catalog digest, or null when token-max is not installed. */
-export function pricingKey(): string | null {
-	const version = tokenMaxVersion();
+export async function pricingKey(options: TokenMaxOptions = {}): Promise<string | null> {
+	const version = await tokenMaxVersion(options);
 	return version === null ? null : `${version} ${catalogDigest()}`;
 }
 
@@ -175,8 +261,8 @@ const TOKEN_MAX_SESSION_INSTALL = "token-max 0.2.0 or newer with `cargo install 
 export function runTokenMax(
 	since: Date,
 	only?: { harness: string; session: string } | { roots: readonly string[] },
-	options?: { descendants?: boolean },
-): Session[] | null {
+	options?: { descendants?: boolean; timeout?: number },
+): Promise<Session[] | null> {
 	const args = ["sessions", "--prices-file", catalogFile(process.env), "--since", since.toISOString()];
 	if (only && "roots" in only) {
 		for (const name of TOKEN_MAX_HARNESSES.keys()) args.push("--harness", name);
@@ -186,15 +272,16 @@ export function runTokenMax(
 		args.push("--harness", harness, "--session", only.session);
 	}
 	if ((only && "roots" in only) || options?.descendants) args.push("--descendants");
-	const result = spawnSync("token-max", args, { encoding: "utf8", maxBuffer: 1 << 30 });
-	if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return null;
-	if (result.error) throw result.error;
-	// token-max prints its error as one JSON object, naming the host that failed.
-	if (result.status !== 0) {
-		const upgrade = only ? `; if it rejects --session, install ${TOKEN_MAX_SESSION_INSTALL}` : "";
-		throw new Error(`token-max sessions exited ${result.status}: ${result.stderr.trim()}${upgrade}`);
-	}
-	return parseSessions(result.stdout);
+	return tokenMax(args, "token-max sessions", options?.timeout ?? TOKEN_MAX_TIMEOUT).then(
+		(text) => (text === null ? null : parseSessions(text)),
+		(error: unknown) => {
+			if (only && error instanceof Error && /^token-max sessions exited \d+:/.test(error.message))
+				throw new Error(`${error.message}; if it rejects --session, install ${TOKEN_MAX_SESSION_INSTALL}`, {
+					cause: error,
+				});
+			throw error;
+		},
+	);
 }
 
 /**

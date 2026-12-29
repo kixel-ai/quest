@@ -212,11 +212,11 @@ function store(
 			quota: "wait",
 			warn: () => {},
 		}),
-		sessions: (since) => {
+		sessions: async (since) => {
 			windows.push(since);
 			return sessions;
 		},
-		pricingKey: () => "0.1.0",
+		pricingKey: async () => "0.1.0",
 		waits: () => [],
 		now: () => Date.parse("2026-11-06T12:00:00Z"),
 		interval: 60_000,
