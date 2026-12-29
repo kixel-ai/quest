@@ -57,6 +57,8 @@ export function sqliteCache<T>(
 	let abandoned = false;
 	const corrupt = (error: unknown) =>
 		/malformed|not a database|database disk image/i.test(error instanceof Error ? error.message : String(error));
+	const replaced = (error: unknown) =>
+		["SQLITE_IOERR_VNODE", "SQLITE_READONLY_DBMOVED"].includes(String((error as { code?: unknown }).code));
 	const busy = (error: unknown) => String((error as { code?: unknown }).code).startsWith("SQLITE_BUSY");
 	const initLocked = <R>(action: () => R): R => lockedSync(`${databasePath}.init`, "the SQLite cache", action);
 	const close = () => {
@@ -261,7 +263,12 @@ export function sqliteCache<T>(
 				return action(open());
 			} catch (error) {
 				if (abandoned) break;
-				if (recovered || !corrupt(error)) throw error;
+				if (recovered) throw error;
+				if (replaced(error)) {
+					close();
+					continue;
+				}
+				if (!corrupt(error)) throw error;
 			}
 			try {
 				recover();

@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { sqliteCache } from "../src/sys/disk-cache";
@@ -42,3 +42,15 @@ test("a busy SQLite cache write is dropped without failing the caller", async ()
 	}
 	expect(await cache.get(key(1))).toBe("kept");
 }, 10_000);
+
+test.if(process.platform !== "win32")("a SQLite cache reopens cleanly after its directory is cleared", async () => {
+	const root = join(tempDir(), "cache");
+	const path = join(root, "tasks.sqlite");
+	const cache = sqliteCache(path, (value) => (typeof value === "string" ? value : undefined), 1024);
+	onTestEnd(async () => closeSqliteCaches());
+	await cache.set(key(1), "before");
+	rmSync(root, { recursive: true, force: true });
+	await cache.set(key(2), "after");
+	expect(await cache.get(key(2))).toBe("after");
+	if (process.platform === "darwin") expect(existsSync(path)).toBe(true);
+});
