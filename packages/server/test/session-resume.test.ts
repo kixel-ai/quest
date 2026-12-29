@@ -13,7 +13,7 @@ const SONNET = "claude-sonnet-5-6";
 const ASTRA = "gpt-6.3-astra";
 const NEON = "gemini-4-neon";
 /** Each of these models' v_subscription_multipliers entry. */
-const MULTIPLIER = { [OPUS]: 66.07, [ASTRA]: 45.94 };
+const MULTIPLIER = { [OPUS]: 57.32, [ASTRA]: 52.4 };
 const HOUR = DAY / 24;
 const NOW = Date.now();
 

@@ -1,35 +1,39 @@
 -- Effective API-value-per-dollar multipliers on $200/mo subscriptions (Claude Ultra, ChatGPT Pro 20x, Google AI
--- Ultra 20x), from https://mypriors.com/subsidies (2026-12-12). Models not listed yield NULL in subscription-effective
--- views so unmapped historical or pay-as-you-go models never mix API dollars into subscription-dollar sums.
--- Refresh when a vendor changes $200 plan quotas or preliminary readings (GPT-6.3 Astra, Gemini 4 Neon) mature.
+-- Ultra 20x), from https://mypriors.com/subsidies (2026-12-28). Claude Ultra figures divide out Anthropic's temporary
+-- 2x holiday promotion (Dec 21–Jan 3) so historical views stay on steady-state SemiAnalysis measurements; GPT-6.3 Astra
+-- and Gemini 4 Neon reflect matured readings. Models not listed yield NULL in subscription-effective views so unmapped
+-- historical or pay-as-you-go models never mix API dollars into subscription-dollar sums.
+-- Refresh when a vendor changes $200 plan quotas or releases a new model.
 CREATE OR REPLACE VIEW v_subscription_multipliers AS
 SELECT map(
-	'claude-opus-5-6', 66.07,
-	'claude-sonnet-5-6', 66.07,
-	'claude-opus-5-5', 66.07,
-	'claude-sonnet-5-5', 66.07,
-	'claude-haiku-5-5', 47.19,
-	'claude-fable-5-2', 27.23,
-	'claude-opus-5', 60.15,
+	'claude-opus-5-6', 57.32,
+	'claude-sonnet-5-6', 42.70,
+	'claude-opus-5-5', 58.60,
+	'claude-sonnet-5-5', 42.70,
+	'claude-haiku-5-5', 38.40,
+	'claude-fable-5-2', 12.30,
+	'claude-opus-5', 86.38,
 	'claude-sonnet-5', 60.15,
 	'claude-opus-4-8', 60.15,
-	'claude-fable-5', 17.75,
-	'claude-fable-5-1', 12.83,
-	'gpt-6.3-astra', 45.94,
-	'gpt-6.2-sol', 19.42,
-	'gpt-6.2-astra', 15.31,
-	'gpt-6.1-sol', 29.87,
-	'gpt-6.1-terra', 28.02,
-	'gpt-6-astra', 28.02,
-	'gpt-6-sol', 32.34,
+	'claude-fable-5', 23.56,
+	'claude-fable-5-1', 12.40,
+	'gpt-6.3-astra', 52.40,
+	'gpt-6.2-sol', 22.40,
+	'gpt-6.2-astra', 17.70,
+	'gpt-6.1-sol', 20.84,
+	'gpt-6.1-terra', 22.40,
+	'gpt-6-astra', 28.67,
+	'gpt-6-sol', 29.52,
 	'gpt-6-luna', 13.53,
-	'gemini-4-neon', 48.04,
-	'gemini-4-carbon', 41.71,
-	'gemini-4-hydrogen', 41.71,
+	'gemini-4-neon', 52.20,
+	'gemini-4-carbon', 17.40,
+	'gemini-4-hydrogen', 52.20,
+	'gemini-4-hydrogen-tiered', 52.20,
+	'gemini-helium', 52.08,
 	'gemini-4', 41.71,
 	'gemini-3.8-flash', 41.71
 ) AS multipliers
-COMMENT 'API-value-per-dollar multipliers on $200/mo subscriptions by model ID (mypriors.com/subsidies, 2026-12-12)';
+COMMENT 'API-value-per-dollar multipliers on $200/mo subscriptions by model ID (mypriors.com/subsidies steady-state, 2026-12-28)';
 
 -- Each seat window's readings in time order, one per instant whichever hosts sent it, and the burn since the previous
 -- reading. Use rises against the highest earlier reading of the same period, so interleaved hosts' rounding never

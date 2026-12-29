@@ -247,7 +247,7 @@ test("subscription-effective cost views apply $200/mo multipliers and leave unli
 			model: "claude-opus-5-5",
 			effort: "high",
 			pulls: [1],
-			cost: 66.07,
+			cost: 58.6,
 			models: [
 				{
 					model: "claude-opus-5-5",
@@ -256,7 +256,7 @@ test("subscription-effective cost views apply $200/mo multipliers and leave unli
 					cache_write: 0,
 					cache_read: 1_000_000,
 					output: 100,
-					cost: 66.07,
+					cost: 58.6,
 					complete: true,
 				},
 			],
@@ -272,7 +272,7 @@ test("subscription-effective cost views apply $200/mo multipliers and leave unli
 			model: "gpt-6.3-astra",
 			effort: "medium",
 			pulls: [1],
-			cost: 45.94,
+			cost: 52.4,
 			models: [
 				{
 					model: "gpt-6.3-astra",
@@ -281,7 +281,7 @@ test("subscription-effective cost views apply $200/mo multipliers and leave unli
 					cache_write: 0,
 					cache_read: 1_000_000,
 					output: 100,
-					cost: 45.94,
+					cost: 52.4,
 					complete: true,
 				},
 			],
@@ -344,9 +344,9 @@ test("subscription-effective cost views apply $200/mo multipliers and leave unli
 		{ repository: repo, number: 1, harness: "codex", session: "sub-astra", round: 1, finding: 2, outcome: "fixed" },
 	]);
 
-	// ui_spend and pulse: $66.07 / 66.07 ($1) + $45.94 / 45.94 ($1) = $2; unlisted-model ($3 API) stays out of sub_spend_usd.
+	// ui_spend and pulse: $58.60 / 58.60 ($1) + $52.40 / 52.40 ($1) = $2; unlisted-model ($3 API) stays out of sub_spend_usd.
 	const pulse = (await data("pulse", `repo=${encodeURIComponent(repo)}&days=7`)).rows[0]!;
-	expect(pulse.spend_usd).toBeCloseTo(115.01, 2);
+	expect(pulse.spend_usd).toBeCloseTo(114, 2);
 	expect(pulse.sub_spend_usd).toBeCloseTo(2, 2);
 
 	// ui_models: Astra and Opus divide by their $200 multipliers; unlisted yields null and sorts after mapped models.
@@ -359,7 +359,7 @@ test("subscription-effective cost views apply $200/mo multipliers and leave unli
 	// ui_reviewer_pulls: sub_spend_usd ($1), sub_per_pr_usd ($1), sub_per_fix_usd ($0.50 over 2 fixed findings); unlisted is null.
 	const revRows = (await data("reviewers", `repo=${encodeURIComponent(repo)}`)).rows;
 	const astraRev = revRows.find((r) => r.model === "gpt-6.3-astra")!;
-	expect(astraRev.spend_usd).toBeCloseTo(45.94, 2);
+	expect(astraRev.spend_usd).toBeCloseTo(52.4, 2);
 	expect(astraRev.sub_spend_usd).toBeCloseTo(1, 2);
 	expect(astraRev.sub_per_pr_usd).toBeCloseTo(1, 2);
 	expect(astraRev.sub_per_fix_usd).toBeCloseTo(0.5, 2);
@@ -485,10 +485,10 @@ test("weekly outcomes resolve renames, exclude unanswered prompts and split mode
 			session: "weekly",
 			role: "planning",
 			pulls: [1, 2],
-			cost: 116.01,
+			cost: 115,
 			models: [
-				{ ...part, model: "claude-opus-5-5", cost: 66.07 },
-				{ ...part, model: "gpt-6.3-astra", cost: 45.94 },
+				{ ...part, model: "claude-opus-5-5", cost: 58.6 },
+				{ ...part, model: "gpt-6.3-astra", cost: 52.4 },
 			],
 		}),
 	]);
@@ -502,11 +502,11 @@ test("weekly outcomes resolve renames, exclude unanswered prompts and split mode
 		merged_complete: true,
 		sub_merged_complete: false,
 	});
-	expect(all?.wasted_usd).toBeCloseTo(58.005, 3);
-	expect(all?.merged_per_pr_usd).toBeCloseTo(58.005, 3);
+	expect(all?.wasted_usd).toBeCloseTo(57.5, 3);
+	expect(all?.merged_per_pr_usd).toBeCloseTo(57.5, 3);
 	expect(all?.sub_wasted_usd).toBeCloseTo(1);
 	expect(spend.find((x) => x.model === "gpt-6.3-astra")).toMatchObject({
-		wasted_usd: 22.97,
+		wasted_usd: 26.2,
 		sub_merged_per_pr_usd: 0.5,
 		sub_wasted_complete: true,
 	});

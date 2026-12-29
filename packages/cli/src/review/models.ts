@@ -1,7 +1,7 @@
 // The harnesses, models, and efforts `quest` runs for each role and size, the same for
 // every repository: the built-in ladders under this host's models.json. A repository's
 // AGENTS.md may override them in prose, which the session following it passes as flags. The model check
-// (quest/m1/model-check.md) audits these lists each milestone.
+// (quest/m1/model-check.md) audits these lists each month.
 import { type Doc, type QuestRole, questRole, SIZES, type Size, size } from "@kixel-ai/quest-core/doc";
 import { drawExperiment, type Experiment, WRITER_EXPERIMENTS, writerCohort } from "@kixel-ai/quest-core/experiments";
 import type { Routing } from "@kixel-ai/quest-core/record";

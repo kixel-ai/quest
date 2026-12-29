@@ -350,7 +350,7 @@ test("reviewer ROI splits outcomes, unique catches on shared heads, wrong approa
 	expect(pick.fixed_pct).toBeCloseTo(200 / 3, 9);
 	expect(pick.refuted_pct).toBeCloseTo(100 / 3, 9);
 	// Sol's subscription multiplier prices the pick's $4.
-	expect(pick.sub_spend_usd).toBeCloseTo(4 / 19.42, 9);
+	expect(pick.sub_spend_usd).toBeCloseTo(4 / 22.4, 9);
 	expect(seats.find((row) => row.seat === "second")).toMatchObject({
 		prs: 1,
 		spend_usd: 5,
@@ -380,7 +380,7 @@ test("A/B arms count PRs by their assigned arm, unknown apart, with one design's
 	// Arm A holds PRs 1 and 4, its target from the cohort's one design.
 	expect(arm(WRITER_COHORT, "A")).toMatchObject({ prs: 2, merged_prs: 2, target_prs: design.A, share: 64 });
 	// PR 1 also pays for its first review and PR 2's fix. Reviews without model breakdowns leave the estimate partial.
-	expect(arm(WRITER_COHORT, "A")!.sub_mean_usd).toBeCloseTo(((6 + 4 + 2) / 66.07 + (2 + 3) / 19.42) / 2, 9);
+	expect(arm(WRITER_COHORT, "A")!.sub_mean_usd).toBeCloseTo(((6 + 4 + 2) / 58.6 + (2 + 3) / 22.4) / 2, 9);
 	expect(arm(WRITER_COHORT, "A")!.sub_usd_complete).toBeFalsy();
 	expect((await data("cellPulls", { cell: `arm:${ENDED_WRITER}:B` })).map((x) => x.number)).toEqual([4]);
 	// Its rate counts the landings in its recent window, the last 14 days or since the cohort started if later, as at
@@ -622,7 +622,7 @@ test("reviewer experiment readout includes advising sessions on the PR", async (
 		spend_usd_complete: true,
 	});
 	expect(armB.sub_usd_complete).toBeTruthy();
-	const known = 2 / 19.42 + 1 / 48.04 + 0.5 / 66.07;
+	const known = 2 / 22.4 + 1 / 52.2 + 0.5 / 58.6;
 	expect(armB.sub_per_pr_usd).toBeCloseTo(known, 9);
 
 	// Unattributed cost still counts at API prices and leaves the known subscription subtotal intact.

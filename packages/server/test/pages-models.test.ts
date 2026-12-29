@@ -113,7 +113,7 @@ test("efficiency splits every day's spend into disjoint buckets that sum to its 
 		cost,
 		complete: true,
 	});
-	// claude-opus-5-6 is worth $66.07 of API value per subscription dollar.
+	// claude-opus-5-6 is worth $57.32 of API value per subscription dollar.
 	let sessionOffset = 0;
 	const spent = (name: string, cost: number, fields: object) =>
 		session({
@@ -125,16 +125,16 @@ test("efficiency splits every day's spend into disjoint buckets that sum to its 
 			...fields,
 		});
 	await insert(db, "sessions", [
-		spent("build", 66.07, { pulls: [1] }),
+		spent("build", 57.32, { pulls: [1] }),
 		// Half of this session's spend went to the fix.
-		spent("both", 132.14, { pulls: [1, 2] }),
-		spent("fix-review", 66.07, { pulls: [2], role: "reviewing" }),
-		spent("review", 66.07, { pulls: [1], role: "reviewing" }),
-		spent("chat", 66.07, { role: "interactive" }),
-		spent("meta", 66.07, { repository: META_REPO, pulls: [5] }),
-		spent("meta-fix", 66.07, { repository: META_REPO, pulls: [1] }),
+		spent("both", 114.64, { pulls: [1, 2] }),
+		spent("fix-review", 57.32, { pulls: [2], role: "reviewing" }),
+		spent("review", 57.32, { pulls: [1], role: "reviewing" }),
+		spent("chat", 57.32, { role: "interactive" }),
+		spent("meta", 57.32, { repository: META_REPO, pulls: [5] }),
+		spent("meta-fix", 57.32, { repository: META_REPO, pulls: [1] }),
 		// The models' costs exceed the session's, which caps them.
-		spent("capped", 66.07, { models: [model("claude-opus-5-6", 132.14)] }),
+		spent("capped", 57.32, { models: [model("claude-opus-5-6", 114.64)] }),
 		spent("unmapped", 10, { models: [model("no-subscription", 10)] }),
 	]);
 	const days = await read();
@@ -148,7 +148,7 @@ test("efficiency splits every day's spend into disjoint buckets that sum to its 
 		["fix", 2, 0],
 		["meta", 2, 0],
 	] as const) {
-		expect(added(bucket), bucket).toBeCloseTo(dollars * 66.07 + extra, 4);
+		expect(added(bucket), bucket).toBeCloseTo(dollars * 57.32 + extra, 4);
 		expect(added(`sub_${bucket}`), bucket).toBeCloseTo(dollars, 4);
 	}
 	expect(added("unmapped")).toBeCloseTo(10, 4);
@@ -187,8 +187,8 @@ test("efficiency splits every day's spend into disjoint buckets that sum to its 
 	const unset = on(((await response.json()) as { data: { efficiency: Efficiency[] } }).data.efficiency);
 	expect(unset).toMatchObject({ meta: 0, has_meta: false });
 	expect(unset.total).toBeCloseTo(after.total!, 4);
-	expect(unset.build! - after.build!).toBeCloseTo(66.07, 4);
-	expect(unset.fix! - after.fix!).toBeCloseTo(66.07, 4);
+	expect(unset.build! - after.build!).toBeCloseTo(57.32, 4);
+	expect(unset.fix! - after.fix!).toBeCloseTo(57.32, 4);
 });
 
 test("Model Health times sessions that report no turns, recent beside baseline", async () => {

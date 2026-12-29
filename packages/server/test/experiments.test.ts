@@ -25,7 +25,7 @@ const queries = experimentQueries([
 const opus = "claude-opus-5-5";
 const astra = "gpt-6.3-astra";
 /** The API dollars one subscription dollar buys on each model. */
-const perSub = { [opus]: 66.07, [astra]: 45.94 } as const;
+const perSub = { [opus]: 58.6, [astra]: 52.4 } as const;
 /** A session that spent `sub` subscription dollars on `model`. */
 const spent = (model: keyof typeof perSub, sub: number) => {
 	const cost = sub * perSub[model];
