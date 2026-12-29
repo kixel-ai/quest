@@ -24,10 +24,17 @@ auto-detected language toolchains and formatters, so its `flake.nix` pins only
 }
 ```
 
+`mkFlake` defaults to `cc = true` so native JS addons and Python extensions
+can compile. Set `cc = false` at the top level of the `mkFlake` arguments to
+use `pkgs.mkShellNoCC` for `mkShell`, `devShells.default`, `devShells.js` and
+`devShells.py`. Evaluation fails if Rust is enabled, including by auto-detection.
+This omits the shell's compiler. Packages can still depend on one, as
+[Git and actionlint do through Python on macOS](https://github.com/kixel-ai/quest/issues/2923).
+
 `perSystem` receives these helpers beside `pkgs` and `system`, so it must
 accept extra arguments with `...`:
 
-- `mkShell`: `pkgs.mkShell` that also sets `QUEST_DEV_SHELL` and runs
+- `mkShell` uses the selected shell builder, sets `QUEST_DEV_SHELL` and runs
   `quest.lib.mbxShellHook` last, without the default shell's tools.
 - `rustToolchain`: the Rust preset's toolchain, or `null` when Rust is off.
 - `treefmt`: the repository's formatter.
@@ -76,7 +83,8 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
 - `devShells.rust`, `devShells.js` and `devShells.py` for the enabled
   language presets, and `devShells.lint` for the shell, Nix, TOML and
   GitHub linters and formatters. Each includes Git, `util-linux` on Linux
-  and the checkout marker. Rust also runs the mbx hook. Interactive tools,
+  and the checkout marker. The lint preset always uses `pkgs.mkShellNoCC`.
+  Rust always uses `pkgs.mkShell` and runs the mbx hook. Interactive tools,
   the combined `treefmt` wrapper and `shell.packages` overrides stay in `default`.
   A `perSystem.devShells` entry can replace a preset or add a shell.
   To extend a preset, use e.g. `devShells.server = mkShell { inputsFrom = [ self.devShells.${system}.js ]; packages = [ pkgs.clickhouse ]; };`.

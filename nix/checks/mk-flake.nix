@@ -87,6 +87,12 @@ let
   tsBiomeNames = namesOf tsBiomeFixture;
   pyFixture = fixtureOf pySrc { };
   pyNames = namesOf pyFixture;
+  noCC =
+    (fixtureOf pySrc {
+      cc = false;
+      ts = true;
+      perSystem = { mkShell, ... }: { devShells.extra = mkShell { }; };
+    }).devShells.${system};
   # A specialized shell built with the helpers `perSystem` receives.
   extraShell =
     (fixtureOf rustSrc {
@@ -157,6 +163,26 @@ assert languages.js.drvPath == otherCli.js.drvPath;
 assert languages.default.drvPath != otherCli.default.drvPath;
 # The fixtures' shared nixpkgs gives the toolchain mkFlake's own import does.
 assert languages.rust.drvPath == otherCli.rust.drvPath;
+# Native addons and extensions keep a compiler by default. Lint never needs one.
+assert shell.stdenv.cc != null;
+assert languages.js.stdenv.cc != null;
+assert pyFixture.devShells.${system}.py.stdenv.cc != null;
+assert languages.rust.stdenv.cc != null;
+assert languages.lint.stdenv.cc == null;
+assert noCC.default.stdenv.cc == null;
+assert noCC.js.stdenv.cc == null;
+assert noCC.py.stdenv.cc == null;
+assert noCC.extra.stdenv.cc == null;
+assert pkgs.lib.all (s: s.stdenv.cc == null) (builtins.attrValues self.devShells.${system});
+assert
+  !(builtins.tryEval (mixed {
+    cc = false;
+  })).success;
+assert
+  !(builtins.tryEval (mixed {
+    rust = true;
+    cc = false;
+  })).success;
 assert builtins.elem (pkgs.lib.getName pkgs.shellcheck) (
   map pkgs.lib.getName languages.lint.nativeBuildInputs
 );

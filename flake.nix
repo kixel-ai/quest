@@ -55,6 +55,7 @@
     }
     // lib.mkFlake {
       inherit self nixpkgs;
+      cc = false;
       overlays = [
         # bun.lock's packages, parsed once for every derivation that reads them.
         (final: _: { questBunLock = final.callPackage ./nix/lock.nix { }; })
@@ -77,7 +78,7 @@
               questLock = pkgs.questBunLock;
             };
           quest-land = landWith quest;
-          jsShell = args: pkgs.mkShell (args // { inputsFrom = [ self.devShells.${system}.js ]; });
+          jsShell = args: pkgs.mkShellNoCC (args // { inputsFrom = [ self.devShells.${system}.js ]; });
           # Gate cancellation tests need GNU time.
           testTools = [
             pkgs.time

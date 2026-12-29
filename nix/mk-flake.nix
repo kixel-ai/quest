@@ -20,6 +20,8 @@
     "aarch64-darwin"
   ],
   overlays ? [ ],
+  # Keep a compiler by default for native JS addons and Python extensions. Rust requires it.
+  cc ? true,
   # Language presets: auto-detected from root manifests when null; pass false to disable,
   # true to enable with defaults, or an attrset to customize.
   rust ? null,
@@ -29,7 +31,7 @@
   fmt ? { },
   # `{ pkgs, system, mkShell, rustToolchain, treefmt, ... }` to this system's outputs: `shell`, the arguments of the
   # default dev shell's `mkShell`; `quest`, the package for `checks.quest`; and any outputs, such as `packages`,
-  # `checks`, or `apps`, merged with those this adds. `mkShell` is `pkgs.mkShell` with the checkout marker and mbx
+  # `checks`, or `apps`, merged with those this adds. `mkShell` uses the selected stdenv with the checkout marker and mbx
   # hook, `rustToolchain` is null when Rust is off, and `treefmt` is the formatter.
   perSystem ? _: { },
   # Internal, for Quest's own checks: an imported nixpkgs per system, with rust-overlay applied, to use instead of
@@ -235,10 +237,11 @@ let
           unset QUEST_DEV_SHELL
         fi
       '';
+      shellBuilder = if cc then pkgs.mkShell else pkgs.mkShellNoCC;
       # The mbx hook puts its Cargo shim first even if the shell's own hook changed PATH.
       mkShell =
         args:
-        pkgs.mkShell (
+        shellBuilder (
           args
           // {
             shellHook = rootHook + (args.shellHook or "") + "\n" + quest.lib.mbxShellHook;
@@ -252,7 +255,7 @@ let
       // lib.optionalAttrs pythonEnabled { py = pyPackages; };
       taskShells = lib.mapAttrs (
         name: tools:
-        pkgs.mkShell {
+        (if name == "lint" then pkgs.mkShellNoCC else shellBuilder) {
           packages = [ pkgs.git ] ++ tools ++ linuxTools;
           shellHook = rootHook + lib.optionalString (name == "rust") quest.lib.mbxShellHook;
         }
@@ -309,5 +312,8 @@ let
 in
 # From each system's outputs to each output's systems, as flakes lay them out.
 lib.genAttrs names (
-  name: lib.mapAttrs (_: each: each.${name}) (lib.filterAttrs (_: each: each ? ${name}) bySystem)
+  name:
+  # Rust detection reads self, which is recursive until the flake's output names are known.
+  assert cc || !rustEnabled || throw "mkFlake: cc = false cannot be combined with Rust";
+  lib.mapAttrs (_: each: each.${name}) (lib.filterAttrs (_: each: each ? ${name}) bySystem)
 )

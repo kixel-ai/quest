@@ -13,9 +13,9 @@ ci = false
 # The root package.json and bun.lock are each root-level task's inputs, so test-packages caches each package
 # against only the locked packages it resolves to.
 invalidate_all = ["bunfig.toml"]
-# The Nix the flake imports. This and flake.nix and flake.lock select every Nix test. Its digest names the derivation,
-# so an edit that leaves the shell alone reuses its passes.
-shell = ["nix/"]
+# The dev shells read the top-level Nix files and hooks. Only the package tests read nix/checks/,
+# whose tryEval assertions would disable caching of the shell derivations.
+shell = ["nix/*.nix", "nix/*.sh"]
 # The flake outputs .github/workflows/nix-cache.yml publishes to nix.kixel.quest weekly and when a dev shell input
 # changes. Other matching main pushes publish only packages.default and its bundle, which the workflow names itself.
 cache = ["devShells.default", "devShells.js", "devShells.lint", "devShells.format", "devShells.test", "devShells.server", "devShells.cache", "packages.default", "packages.default.bundle"]
