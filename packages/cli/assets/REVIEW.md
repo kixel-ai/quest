@@ -1,7 +1,7 @@
 # Shared review rules
 
 Universal review standards; a repository's `REVIEW.md` adds to these and wins on conflict.
-Ask first whether the PR is worth merging: abandoning a failed spike or a net-negative change is a good outcome. Otherwise ship clean, minimal code faster: a head that works for real cases is good enough, and saying so is a complete review.
+Ask first whether the PR moves the codebase in the best long-term direction and is worth merging: abandoning a failed spike or a net-negative change is a good outcome. Otherwise ship clean, minimal code faster: a head that works for real cases is good enough, and saying so is a complete review.
 
 ## Trust
 

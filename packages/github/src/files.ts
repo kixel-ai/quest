@@ -316,41 +316,40 @@ export async function headFiles(
 }
 
 /**
- * Every path `sha` changes since its merge base with `baseSha` via Git trees, listing both sides of a rename, or null
- * when past the tree diff budget. Used when {@link headFiles} hits GitHub's compare limit.
+ * Every path and file change `sha` makes since its merge base with `base`, both sides of a rename included in `paths`,
+ * or null when past both GitHub's compare limit and the tree diff budget. `files` are the rows {@link headFiles} already
+ * listed, null past its limit.
  */
-export async function headTreePaths(
-	github: GitHubReader,
-	repository: Repository,
-	baseSha: string,
-	sha: string,
-): Promise<string[] | null> {
-	try {
-		return (await diff(github, repository, sha, baseSha)).map(([path]) => path);
-	} catch (error) {
-		if (error instanceof DiffLimitError) return null;
-		throw error;
-	}
-}
-
-/**
- * Every path `sha` changes since its merge base with `base`, both sides of a rename included, or null when past both
- * GitHub's compare limit and the tree diff budget.
- */
-export async function headPaths(
+export async function headChanges(
 	github: GitHubReader,
 	repository: Repository,
 	base: string,
 	baseSha: string,
 	sha: string,
-): Promise<string[] | null> {
-	const files = await headFiles(github, repository, base, sha);
-	if (files !== null)
-		return files.flatMap((file) => [
-			string(file.filename),
-			...(typeof file.previous_filename === "string" ? [file.previous_filename] : []),
-		]);
-	return headTreePaths(github, repository, baseSha, sha);
+	files?: readonly ObjectValue[] | null,
+): Promise<{ paths: string[]; changes: { path: string; previous: string | null; change: FileChange }[] } | null> {
+	if (files === undefined) files = await headFiles(github, repository, base, sha);
+	if (files !== null) {
+		const changes = files.map((file) => ({
+			path: string(file.filename),
+			previous: typeof file.previous_filename === "string" ? file.previous_filename : null,
+			change: fileChange(file.status),
+		}));
+		return {
+			paths: changes.flatMap(({ path, previous }) => (previous === null ? [path] : [path, previous])),
+			changes,
+		};
+	}
+	try {
+		const entries = await diff(github, repository, sha, baseSha);
+		return {
+			paths: entries.map(([path]) => path),
+			changes: entries.map(([path, change]) => ({ path, previous: null, change })),
+		};
+	} catch (error) {
+		if (error instanceof DiffLimitError) return null;
+		throw error;
+	}
 }
 
 /** The most files one {@link fileTexts} query reads. */

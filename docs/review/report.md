@@ -54,7 +54,7 @@ unattested gate for a pick. [`quest next`](../pull-requests/next.md) asks the
 maintainer about tripped gates and dispatches a fresh review for a missing
 writer attestation unless the head is exempt or already picked.
 Bot and contributor statuses bind the PR body and omit Ask first gates.
-On an orchestrator-decides base, only `trust_boundary` requires a human pick.
+On an orchestrator-decides base, `trust_boundary` and `irreversible` still require a human pick.
 Open findings keep the unsuffixed failure format. Choices first flagged in a
 failed round mark the next pass.
 The status targets the diff from the head's merge base with the PR's base. The land gate counts it only from

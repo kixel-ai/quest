@@ -634,8 +634,8 @@ describe("merge --land of a head changing a protected path", () => {
 describe("merge --land of what only a person may land", () => {
 	const ARM = `enablePullRequestAutoMerge ${HEAD} SQUASH`;
 	const ORCHESTRATOR = '[repo]\ndecisions = "orchestrator"\n';
-	const pick = (pull: FakePull, auto = false) =>
-		land(PR, { sha: HEAD, method: "squash", auto, check: clean }, pull.deps());
+	const pick = (pull: FakePull, auto = false, sha = HEAD) =>
+		land(PR, { sha, method: "squash", auto, check: clean }, pull.deps());
 	const asking = (rest: string) => {
 		const pull = new FakePull();
 		pull.statuses[HEAD] = reviewed(HEAD, rest);
@@ -715,16 +715,63 @@ describe("merge --land of what only a person may land", () => {
 		expect(plain.writes).toEqual([ARM]);
 	});
 
-	test("an orchestrator's base leaves only trust_boundary and an unattested review to a person", async () => {
+	test("an orchestrator's base leaves only trust_boundary, irreversible, and an unattested review to a person", async () => {
 		for (const [, make, why] of NEEDS) {
 			const pull = make();
 			pull.manifestText = ORCHESTRATOR;
-			if (/trust_boundary|attests nothing/.test(why)) expect(await refused(pick(pull, true))).toContain(why);
+			if (/trust_boundary|irreversible|attests nothing/.test(why))
+				expect(await refused(pick(pull, true))).toContain(why);
 			else {
 				await pick(pull, true);
 				expect(pull.writes).toEqual([ARM]);
 			}
 			expect(pull.comments).toEqual([]);
+		}
+	});
+
+	test("an orchestrator's base still refuses automatic landing of a deletion-only quest drop until picked", async () => {
+		const drop = new FakePull();
+		drop.manifestText = ORCHESTRATOR;
+		drop.statuses[HEAD] = reviewed(HEAD, ", asks none");
+		drop.files = ["quest/m1/old.md"];
+		drop.removed.add("quest/m1/old.md");
+		expect(await refused(pick(drop, true))).toContain("it drops quest/m1/old.md");
+		expect(drop.writes).toEqual([]);
+		await pick(drop, false);
+		expect(drop.writes).toEqual([ARM]);
+
+		const impl = new FakePull();
+		impl.manifestText = ORCHESTRATOR;
+		impl.statuses[HEAD] = reviewed(HEAD, ", asks none");
+		impl.files = ["quest/m1/old.md", "src/app.ts"];
+		impl.removed.add("quest/m1/old.md");
+		await pick(impl, true);
+		expect(impl.writes).toEqual([ARM]);
+	});
+
+	test("a claim that only deletes its quest waits for a pick, even with more files than GitHub's compare lists", async () => {
+		const repo = repository();
+		commit(repo, { "quest/m0/example.md": "# [S] Example\n" });
+		for (const count of [0, 300]) {
+			git(repo, "checkout", "-q", "main");
+			const base = commit(
+				repo,
+				Object.fromEntries(Array.from({ length: count }, (_, i) => [`quest/m1/q${i}.md`, `# ${i}\n`])),
+			);
+			git(repo, "checkout", "-qB", "head");
+			git(repo, "rm", "-qr", "quest");
+			git(repo, "commit", "-qm", "drop");
+			const head = git(repo, "rev-parse", "HEAD").trim();
+			const removed = git(repo, "diff", "--name-only", base, head).trim().split("\n");
+			const drop = new FakePull();
+			Object.assign(drop, { head, base, mergeBase: base, manifestText: ORCHESTRATOR, git: gitRoutes(repo) });
+			const targetUrl = `https://github.com/example/project/compare/${base}...${head}`;
+			drop.statuses[head] = { ...reviewed(head, ", asks none"), targetUrl };
+			drop.files = removed;
+			for (const path of removed) drop.removed.add(path);
+			const landing = pick(drop, true, head);
+			expect(await refused(landing)).toContain(count === 0 ? "it drops quest/m0/example.md" : "it drops 301 quests");
+			expect(drop.writes).toEqual([]);
 		}
 	});
 

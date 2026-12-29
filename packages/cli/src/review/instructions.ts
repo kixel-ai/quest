@@ -2,6 +2,7 @@
 
 import { posix } from "node:path";
 import { branchQuest } from "@kixel-ai/quest-core/doc";
+import type { FileChange } from "@kixel-ai/quest-core/forge";
 import { changesCodeowners, INSTRUCTIONS, matches, protectedReason } from "@kixel-ai/quest-core/paths";
 import { git } from "../sys/git";
 import { exists, show } from "./history";
@@ -25,6 +26,31 @@ export const changedPaths = (root: string, mergeBase: string, head: string): str
 	git(root, ["diff", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", `${mergeBase}..${head}`])
 		.split("\0")
 		.filter(Boolean);
+
+/** What `mergeBase..head` does to each file, as GitHub lists it: a rename once, by its new path and its `previous` one. */
+export function changedFiles(
+	root: string,
+	mergeBase: string,
+	head: string,
+): { path: string; previous: string | null; change: FileChange }[] {
+	const range = `${mergeBase}..${head}`;
+	const fields = git(root, ["diff", "--name-status", "--find-renames", "--ignore-submodules=none", "-z", range])
+		.split("\0")
+		.filter(Boolean);
+	const files: ReturnType<typeof changedFiles> = [];
+	for (let i = 0; i + 1 < fields.length; ) {
+		const status = fields[i]![0];
+		if (status === "R") {
+			files.push({ path: fields[i + 2]!, previous: fields[i + 1]!, change: "renamed" });
+			i += 3;
+		} else {
+			const change = status === "A" ? "added" : status === "D" ? "removed" : "modified";
+			files.push({ path: fields[i + 1]!, previous: null, change });
+			i += 2;
+		}
+	}
+	return files;
+}
 
 /**
  * What a round of `mergeBase..head` follows from the base commit `base`: the instructions for every path it changes

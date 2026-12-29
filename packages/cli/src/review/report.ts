@@ -38,7 +38,7 @@ function nextStep(
 		: "next done: no findings remain on this head";
 	if (decisions === 0) return done;
 	if (orchestrator && !contributor)
-		return `${done}; the orchestrator settles the ${decisions} flagged decision(s) as \`Orchestrator:\` in the PR's \`## Decisions\`, and change nothing for them before that`;
+		return `${done}; the orchestrator settles the ${decisions} flagged decision(s) as \`Orchestrator:\` in the PR's \`## Decisions\`, but asks the maintainer about any on irreversible operations, trust boundaries, agent rules, quest or PR drops, or unsure long-term direction, and change nothing for them before that`;
 	if (!contributor && asksNone)
 		return `${done}; settle consequential flagged decision(s) (${decisions} listed) with the maintainer as \`Maintainer:\` (or the coordinator settles minor internal ones as \`Orchestrator:\`) in the PR's \`## Decisions\`, and change nothing for them before that`;
 	return `${done}; the maintainer settles the ${decisions} flagged decision(s), so ask, record each answer ${contributor ? "in a PR comment, never its body" : "as `Maintainer:` in the PR's `## Decisions`"}, and change nothing for them before that`;
@@ -46,7 +46,7 @@ function nextStep(
 
 const escalation = (stallReason: string, orchestrator = false) =>
 	orchestrator
-		? `${stallReason}; stop iterating — the orchestrator decides whether to change approach, accept findings with --orchestrator, or drop the PR`
+		? `${stallReason}; stop iterating — the orchestrator decides whether to change approach or accept findings with --orchestrator, and asks the maintainer before dropping the PR`
 		: `${stallReason}; stop iterating and ask the maintainer whether to change approach, accept findings, or drop the PR`;
 
 /** How a run left its head: passed, findings to answer, which the maintainer does first once `stalled`, or nothing GitHub counts. */

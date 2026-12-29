@@ -47,6 +47,10 @@ test("SessionStart injects the pre-production note only for orchestrator decisio
 	const context = JSON.parse(hook({ hook_event_name: "SessionStart", cwd, source: "startup" })).hookSpecificOutput
 		.additionalContext;
 	expect(context).toContain("breaking changes, clean refactors, and direct schema changes are welcome");
+	expect(context).toContain("--role advice");
+	expect(context).toContain(
+		"external contributors, rejected plans or quest/PR drops, and uncertainty on the best long-term direction",
+	);
 	writeFileSync(join(root, "quest.toml"), "[repo]\nauto_merge = true\n");
 	const ordinary = JSON.parse(hook({ hook_event_name: "SessionStart", cwd, source: "startup" })).hookSpecificOutput
 		.additionalContext;

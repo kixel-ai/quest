@@ -22,8 +22,8 @@ other quests ahead of every other ask:
 | `merge_candidate` | The review and pick requirements below are met. No failed or running required check, conflict, signal, open wait, or unsettled `AFK (unsure)` remains. The author can push or is a bot exempt from the security pass. |
 | `dispatch_iterate` | Work an agent can do: a conflict, failed check, open finding, stale outside wait, a hold whose session is proven ended, a draft with settled `## Waiting`, or a draft [to park](../pull-requests.md#park-a-blocked-draft) (`stale_blocked_draft`). |
 | `dispatch_review` | The head needs a security pass, a fresh review, or an Ask first attestation (`ask_first`). A counted review after settled `## Waiting` also goes here so `quest pr ready` drops the section (`cleared_wait`). |
-| `decide` | Only when the base's `quest.toml` sets `[repo] decisions = "orchestrator"`: a wait (`Maintainer:` decision, not `(action)` or `(PC)`), flagged `## Review` decision, unsettled `quest-plan/*` or `quest-import/*` choice, online reviewer lock, or `review_stall` that the coordinator settles directly without prompting the user. |
-| `ask_human` | A maintainer must settle a wait, a flagged decision, a tripped Ask first gate (`ask_first`), a breaking title (`breaking`), a review lock, an unsettled `quest-plan/*` or `quest-import/*` choice, a contributor's PR, a release, a manual dequeue, a [stalled review](../review.md#review-locally) (`review_stall`), an auto-merge opt-out (`auto_merge_off`), a `quest:awaiting-pick` label (`awaiting_pick`), or an edit to agent rules, skills, or context (`agent_rules`). Under `[repo] decisions = "orchestrator"`, only security (`contributor_pick`, `security_pass_failed`, contributor `review_lock`), trust-boundary Ask first gates (`ask_first`), non-writer `decisions_pending` / unattested `ask_first`, physical steps (`Maintainer (action)`/`(PC)`), `agent_rules`, `release`, non-check/non-live `landing_stopped` stops (such as `restore_refused`), and explicit human stops (`manual_dequeue`, `changes_requested`, `auto_merge_off`, `awaiting_pick`, `afk_unsure`) stay here. |
+| `decide` | Only when the base's `quest.toml` sets `[repo] decisions = "orchestrator"`: a wait (`Maintainer:` decision, not `(action)` or `(PC)`), flagged `## Review` decision, unsettled `quest-plan/*` or `quest-import/*` choice, online reviewer lock, or `review_stall` that the orchestrator settles via `--role advice` without prompting (still asking before rejecting a plan, dropping a quest/PR, or when unsure of the best long-term direction). |
+| `ask_human` | A maintainer must settle a wait, a flagged decision, a tripped Ask first gate (`ask_first`), a breaking title (`breaking`), a review lock, an unsettled `quest-plan/*` or `quest-import/*` choice, a contributor's PR, a release, a manual dequeue, a [stalled review](../review.md#review-locally) (`review_stall`), an auto-merge opt-out (`auto_merge_off`), a `quest:awaiting-pick` label (`awaiting_pick`), an edit to agent rules, skills, or context (`agent_rules`), or a quest dropped unfinished (`quest_drop`). Under `[repo] decisions = "orchestrator"`, security (`contributor_pick`, `security_pass_failed`, contributor `review_lock`), `trust_boundary` and `irreversible` Ask first gates (`ask_first`), non-writer `decisions_pending` / unattested `ask_first`, physical steps (`Maintainer (action)`/`(PC)`), `agent_rules`, `quest_drop`, `release`, non-check/non-live `landing_stopped` stops (such as `restore_refused`), and explicit human stops (`manual_dequeue`, `changes_requested`, `auto_merge_off`, `awaiting_pick`, `afk_unsure`) stay here. |
 | `dispatch_start` | A ready quest nobody holds, with the `models` that run it. `cleared` means its outside waits all look stale, so it starts with `quest start --cleared`. |
 | `wait` | Someone or something else moves it: a queue, running checks, a held PR, or an outside party. |
 
@@ -53,8 +53,8 @@ bind the PR body and omit these gates. A reviewed bot PR without an exemption
 therefore needs a pick (`ask_human` with `ask_first`).
 
 A tripped Ask first gate or a breaking title such as `feat(api)!: change`
-requires a pick. On an orchestrator-decides base, only `trust_boundary`
-of these requires one. A verified writer comment beginning with
+requires a pick. On an orchestrator-decides base, only `trust_boundary` and
+`irreversible` of these require one. A verified writer comment beginning with
 `Maintainer decision: land <sha>` on its own line clears `breaking`,
 `ask_first` (including a missing attestation), and `decisions_pending`
 for that exact head. All other gates still apply.
@@ -72,9 +72,10 @@ review, so either can be a `merge_candidate`. `quest next` runs `quest check` on
 a `quest-park/*` head, since no review read it. When the base's `quest.toml` sets
 `[repo] auto_merge = false`, or cannot be read, what would be a
 `merge_candidate` is `ask_human` with `auto_merge_off`; `quest:awaiting-pick`
-makes it `ask_human` with `awaiting_pick`; and changing agent instructions,
-skills, or context makes it `ask_human` with `agent_rules`. All three keep the
-candidate's `judge` gates.
+makes it `ask_human` with `awaiting_pick`; changing agent instructions,
+skills, or context makes it `ask_human` with `agent_rules`; and [dropping a quest
+unfinished](own.md#dropped-quests) makes it `ask_human` with `quest_drop`. All four
+keep the candidate's `judge` gates.
 
 A writer's `quest/*` draft idle for over 7 days is `stale_blocked_draft`, whose
 `detail` is the `quest pr park` command to run, when only `Maintainer (action)`,

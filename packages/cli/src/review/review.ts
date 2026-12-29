@@ -19,6 +19,7 @@ import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
 import { drawExperiment, EXCLUDED, REVIEW_OPUS_MEDIUM } from "@kixel-ai/quest-core/experiments";
 import { commitReader, orchestratorDecisions } from "@kixel-ai/quest-core/manifest";
 import { instructionReason } from "@kixel-ai/quest-core/paths";
+import { questDropReason } from "@kixel-ai/quest-core/pr-policy";
 import type { Routing } from "@kixel-ai/quest-core/record";
 import type { FindingOutcome } from "@kixel-ai/quest-core/reviews";
 import { securityFinding } from "@kixel-ai/quest-github/review-trust";
@@ -43,7 +44,7 @@ import {
 import type { ReviewHarness } from "./harness";
 import { DIFF_FLAGS, emptyTree, present, rawDiff, requireAttrSource } from "./history";
 import { merged, openHydrated, recordedTurns, recounted, requireAnswers, turnOf } from "./hydrate";
-import { baseRules, changedPaths, questOf } from "./instructions";
+import { baseRules, changedFiles, changedPaths, questOf } from "./instructions";
 import { seating } from "./lineup";
 import { fill, higher, ladders, type ReviewModel, reviewLadder } from "./models";
 import { copyOf, dropped, findingRef, mergeOutcomes, remembered, same, settledOutcomes, tallied } from "./outcomes";
@@ -501,9 +502,12 @@ export async function runReviewEngine(
 				(guarded ? "protected paths or CODEOWNERS" : null) ??
 				(changed.some((path) => /(?:^|\/)quest\.toml$/.test(path)) ? "quest.toml" : null) ??
 				(instructionReason(changed) !== null ? "agent rules, skills, or context" : null) ??
-				((prior?.askFirst ?? []).includes("trust_boundary") ? "trust boundaries" : null);
+				((prior?.askFirst ?? []).includes("trust_boundary") ? "trust boundaries" : null) ??
+				((prior?.askFirst ?? []).includes("irreversible") ? "irreversible operations" : null);
 			if (blocked !== null)
 				throw new ReviewRefusal(`--orchestrator cannot accept findings on a PR that changes ${blocked}`);
+			const drops = questDropReason(changedFiles(root, mergeBase, head), branch);
+			if (drops !== null) throw new ReviewRefusal(`--orchestrator cannot accept findings on this PR, since ${drops}`);
 		}
 		// Only the last reviewed head can supply a moved acceptance. Never mix seats from different diffs, nor bring back
 		// the seat that head passed without.

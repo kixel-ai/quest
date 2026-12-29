@@ -42,7 +42,16 @@ export function back(
 	const ready = (item: NextAction) =>
 		item.action === "merge_candidate" ||
 		(item.action === "ask_human" &&
-			has(item, "manual_dequeue", "ask_first", "breaking", "auto_merge_off", "awaiting_pick", "agent_rules"));
+			has(
+				item,
+				"manual_dequeue",
+				"ask_first",
+				"breaking",
+				"auto_merge_off",
+				"awaiting_pick",
+				"agent_rules",
+				"quest_drop",
+			));
 	return {
 		afkUnsure: actions.filter(unsure),
 		heldReady: actions.filter((item) => ready(item) && !unsure(item)),

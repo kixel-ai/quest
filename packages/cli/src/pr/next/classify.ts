@@ -5,6 +5,7 @@ import { reviewerOutage } from "@kixel-ai/quest-core/idle";
 import {
 	armedElsewhere,
 	evaluatePr,
+	questDropReason,
 	staleWaits,
 	type TriageFacts,
 	type TriageVerdict,
@@ -48,6 +49,10 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 			exempt: state.exempt,
 			files: state.renamedFrom?.length ? [...sweep.files, ...state.renamedFrom] : sweep.files,
 			...(state.renamedFrom === null && { agentRules: "its renamed files could not all be listed" }),
+			questDrop: questDropReason(
+				state.changes ?? Object.entries(sweep.changes).map(([path, change]) => ({ path, change })),
+				pull.branch,
+			),
 			waits,
 			checks: {
 				...status.checks,

@@ -42,6 +42,7 @@ import {
 	type PrBlocker,
 	pickNeeded,
 	QUEUE_CHECK,
+	questDropReason,
 	REVIEW_CONTEXT,
 	UNATTESTED,
 } from "@kixel-ai/quest-core/pr-policy";
@@ -60,7 +61,7 @@ import {
 	requirements,
 	string,
 } from "@kixel-ai/quest-github/client";
-import { headFiles, headTreePaths } from "@kixel-ai/quest-github/files";
+import { headChanges, headFiles } from "@kixel-ai/quest-github/files";
 import {
 	ago,
 	type LabelEvent,
@@ -592,16 +593,11 @@ export async function land(
 	/** What of the PR as `fresh` shows it only a person's recorded pick of the head may land. */
 	const needed = (fresh: Snapshot) => pickNeeded({ ...facts, ...gates, title: fresh.title, body: fresh.body });
 	if (auto) {
-		const paths =
-			compared === null
-				? await headTreePaths(labels.reader, pr, snapshot.baseSha, sha)
-				: compared.flatMap((file) => [
-						string(file.filename),
-						...(typeof file.previous_filename === "string" ? [file.previous_filename] : []),
-					]);
-		const agentRules = paths === null ? "it changes more files than GitHub lists" : instructionReason(paths);
+		const changed = await headChanges(labels.reader, pr, snapshot.base, snapshot.baseSha, sha, compared);
+		const agentRules = changed === null ? "it changes more files than GitHub lists" : instructionReason(changed.paths);
+		const questDrop = changed === null ? null : questDropReason(changed.changes, snapshot.branch);
 		const picked = needed(snapshot).length > 0 && (await landPicked(labels.reader, pr, pr.number, [sha]));
-		permit(snapshot, { ...gates, agentRules, landPick: picked });
+		permit(snapshot, { ...gates, agentRules, questDrop, landPick: picked });
 	}
 	/** Record a person's pick of what only they may land, so every later gate, such as the queue's, honors it. */
 	const recordPick = async (fresh: Snapshot) => {
@@ -843,6 +839,7 @@ function refusal(
 				`${url} cannot land automatically because ${detail}; ${detail === UNATTESTED ? "run quest review on its head, or " : ""}a person picks it with quest pr land --pick`,
 			);
 		case "agent_rules":
+		case "quest_drop":
 			return new Refusal(
 				`${url} cannot land automatically because ${detail}; a person picks it with quest pr land --pick`,
 			);

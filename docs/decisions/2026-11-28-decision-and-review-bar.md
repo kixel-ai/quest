@@ -5,6 +5,7 @@ Status: Partly superseded
 Superseded by:
 
 - [Retire the review courtroom, `quest advise`, and the Neon reviewer](2026-12-24-retire-review-courtroom.md)
+- [Settle orchestrator decisions with advice, and hold quest drops for a person](2026-12-29-orchestrator-advice-and-quest-drop.md)
 
 ## Record
 

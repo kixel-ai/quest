@@ -190,12 +190,15 @@ export function gitRoutes(
 			return Response.json({ sha: oid, tree: { sha: tree }, parents: parents.map((sha) => ({ sha })) });
 		}
 		if (object?.[1] === "trees") {
-			const tree = [...(await walk.tree(object[2]!))].map(([path, { mode, type, oid }]) => ({
-				path,
-				mode,
-				type,
-				sha: oid,
-			}));
+			const recursive = url.searchParams.get("recursive") === "1";
+			const list = async (sha: string, folder: string): Promise<object[]> => {
+				const entries = [...(await walk.tree(sha))].map(async ([name, { mode, type, oid }]) => [
+					{ path: folder + name, mode, type, sha: oid },
+					...(recursive && type === "tree" ? await list(oid, `${folder}${name}/`) : []),
+				]);
+				return (await Promise.all(entries)).flat();
+			};
+			const tree = await list(object[2]!, "");
 			return Response.json({ sha: object[2], tree, truncated: false });
 		}
 		const ref = /^\/git\/ref\/(heads\/.+)$/.exec(route);

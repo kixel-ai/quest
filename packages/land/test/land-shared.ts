@@ -439,8 +439,15 @@ export class Forge {
 			...(known && ((await response.json()) as object)),
 			merge_base_commit: { sha: git(this.origin, "merge-base", decodeURIComponent(from), head) },
 		};
-		const files = git(this.origin, "diff", "--no-renames", "--name-only", range).split("\n").filter(Boolean);
-		return Response.json({ ...compared, files: files.map((filename) => ({ filename })) });
+		const statuses: Record<string, string> = { A: "added", D: "removed", M: "modified" };
+		const files = git(this.origin, "diff", "--no-renames", "--name-status", range)
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => {
+				const [code = "M", filename = ""] = line.split("\t");
+				return { filename, status: statuses[code[0]!] ?? "modified" };
+			});
+		return Response.json({ ...compared, files });
 	}
 
 	/** The `quest review` statuses the world lists, each targeting its head's diff between the real commits. */

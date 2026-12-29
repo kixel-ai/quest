@@ -487,22 +487,28 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 	expect(between).not.toHaveBeenCalled();
 	expect((await naming(8)).pulls.map(({ sweep }) => sweep.number)).toEqual([8, 6]);
 	expect(between.mock.calls[0]!.slice(1)).toEqual([repository, "quest-park/", "-8"]);
-	// Renamed files resolve their previous paths via headPaths only when the sweep reports a rename.
-	const headPathsSpy = spyOn(files, "headPaths").mockResolvedValue(["docs/old.md", "AGENTS.md"]);
+	// Renamed files resolve their previous paths via headChanges only when the sweep reports a rename.
+	const headChangesSpy = spyOn(files, "headChanges").mockResolvedValue({
+		paths: ["docs/old.md", "AGENTS.md"],
+		changes: [{ path: "docs/old.md", previous: "AGENTS.md", change: "renamed" }],
+	});
 	const previousChanges = sweeps[0]!.changes;
 	const previousFiles = sweeps[0]!.files;
 	sweeps[0]!.files = ["docs/old.md"];
 	sweeps[0]!.changes = { "docs/old.md": "renamed" };
 	const renamedRun = await naming(1);
-	expect(headPathsSpy).toHaveBeenCalledTimes(1);
-	expect(renamedRun.pulls[0]!.renamedFrom).toEqual(["AGENTS.md"]);
-	headPathsSpy.mockResolvedValueOnce(null);
+	expect(headChangesSpy).toHaveBeenCalledTimes(1);
+	expect(renamedRun.pulls[0]!).toMatchObject({
+		renamedFrom: ["AGENTS.md"],
+		changes: [{ path: "docs/old.md", previous: "AGENTS.md" }],
+	});
+	headChangesSpy.mockResolvedValueOnce(null);
 	expect((await naming(1)).pulls[0]!.renamedFrom).toBeNull();
 	sweeps[0]!.files = previousFiles;
 	sweeps[0]!.changes = previousChanges;
-	headPathsSpy.mockClear();
+	headChangesSpy.mockClear();
 	await naming(1);
-	expect(headPathsSpy).not.toHaveBeenCalled();
+	expect(headChangesSpy).not.toHaveBeenCalled();
 	await expect(
 		gather(
 			repo.path,

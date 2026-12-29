@@ -31,6 +31,7 @@ describe("a batch whose members change or conflict", () => {
 			"quest/m0/x.md": null,
 			"quest/m0/y.md": null,
 			"quest/m0/moved.md": QUEST("Y"),
+			"x.txt": "x\n",
 		});
 		forge.advance({
 			"quest/m0/z.md": `${QUEST("Z")}\n## Related\n\n- [X](/quest/m0/x.md)\n- [Y](/quest/m0/y.md#goal)\n`,
@@ -51,8 +52,8 @@ describe("a batch whose members change or conflict", () => {
 			"quest/m0/group/x.md": "# [S] X\n\n## Goal\n\nX.\n",
 			"quest/m0/group/y.md": "# [S] Y\n\n## Goal\n\nY.\n",
 		});
-		forge.pull("Finish X", { "quest/m0/group/x.md": null });
-		forge.pull("Finish Y", { "quest/m0/group/y.md": null });
+		forge.pull("Finish X", { "quest/m0/group/x.md": null, "x.txt": "x\n" });
+		forge.pull("Finish Y", { "quest/m0/group/y.md": null, "y.txt": "y\n" });
 		forge.pull("Later", { "quest/m0/group/z.md": "# [S] Z\n\n## Goal\n\nZ.\n" });
 
 		expect(await pass()).toEqual(["building 1,2"]);
@@ -176,7 +177,7 @@ describe("a batch whose members change or conflict", () => {
 			"quest/m0/y.md": RELATED("Y", "x", "z"),
 			"quest/m0/z.md": QUEST("Z"),
 		});
-		forge.pull("Finish X", { "quest/m0/x.md": null, "quest/m0/y.md": RELATED("Y", "z") });
+		forge.pull("Finish X", { "quest/m0/x.md": null, "quest/m0/y.md": RELATED("Y", "z"), "x.txt": "x\n" });
 		forge.pull("Relink X", { "quest/m0/x.md": RELATED("X", "z"), "feature.txt": "f\n" });
 		expect(await pass()).toEqual(["building 1,2"]);
 		const tip = queued(forge)!;

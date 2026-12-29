@@ -204,6 +204,50 @@ fakes("orchestrator acceptance fails closed without writer access and on trust b
 	} finally {
 		unstubAllGlobals();
 	}
+
+	const irreversible = setup();
+	moveBase(irreversible.repo, (dir) => write(dir, "quest.toml", '[repo]\ndecisions = "orchestrator"\n'));
+	git(irreversible.repo, "merge", "-q", "--no-edit", "origin/main");
+	onGitHub(irreversible.repo, [{ number: 16, body: "" }]);
+	stubEnv(
+		"FAKE_REPLY",
+		JSON.stringify({
+			score: 8,
+			rationale: "Irreversible op needs a pick.",
+			findings: [FINDING],
+			askFirst: ["irreversible"],
+		}),
+	);
+	try {
+		expect((await quest("--root", irreversible.repo, "review")).code).toBe(0);
+		const result = await quest("--root", irreversible.repo, "review", "accept", "--reason", "Ship.", "--orchestrator");
+		expect(result.code).toBe(3);
+		expect(result.stderr).toContain("irreversible operations");
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("orchestrator acceptance refuses a PR that drops a quest", async () => {
+	const { repo } = setup();
+	moveBase(repo, (dir) => {
+		write(dir, "quest.toml", '[repo]\ndecisions = "orchestrator"\n');
+		write(dir, "quest/m0/old.md", "# [S] Old\n\n## Goal\n\nOld.\n");
+	});
+	git(repo, "fetch", "-q", "origin");
+	git(repo, "checkout", "-qB", git(repo, "branch", "--show-current").trim(), "origin/main");
+	git(repo, "rm", "-q", "quest/m0/old.md");
+	git(repo, "commit", "-qm", "drop");
+	onGitHub(repo, [{ number: 17, body: "" }]);
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 8, rationale: "Why drop it?", findings: [FINDING], askFirst: [] }));
+	try {
+		expect((await quest("--root", repo, "review")).code).toBe(0);
+		const result = await quest("--root", repo, "review", "accept", "--reason", "Ship.", "--orchestrator");
+		expect(result.code).toBe(3);
+		expect(result.stderr).toContain("it drops quest/m0/old.md");
+	} finally {
+		unstubAllGlobals();
+	}
 });
 
 for (const scenario of ["instructions", "Waiting edit", "missing author", "contributor", "diff"] as const) {

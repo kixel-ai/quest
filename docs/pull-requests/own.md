@@ -38,7 +38,7 @@ The pick records who authorized landing independently of how
 GitHub lands it. A `## Waiting` section refuses either, until `quest pr ready`
 removes it. A coordinator's pick is also refused while the PR has
 `quest:awaiting-pick`, while it changes agent instructions, skills, or context
-(or more files than GitHub lists), and for
+(or more files than GitHub lists), while it [drops a quest unfinished](#dropped-quests), and for
 [what only a person may land](#what-only-a-person-may-land).
 With ingest configured, successful picks queue for
 `quest records flush` at `/ingest/merges`. Upload failures never block landing.
@@ -61,6 +61,25 @@ the PR either. The label is no hold, and pushes keep it. `quest pr land --pick` 
 when a person picks the PR, or they remove it on GitHub; `quest pr land`
 refuses the PR while it is on.
 
+### Dropped quests
+
+A PR that changes only quest trees and documentation (`docs/`, root `*.md`)
+and removes a quest waits for a person's `quest pr land --pick` (`quest_drop`),
+even when the base sets `[repo] decisions = "orchestrator"`, unless each removed
+quest is accounted for:
+
+- An added quest moves it (the same name elsewhere) or splits it (`<quest>/...`
+  or `<quest>-...`). Each added quest stands in for one removal. GitHub's own
+  renames within a quest tree count as moves.
+- It is the quest the PR's `quest/*` branch claims, or a `README.md` of an epic
+  holding it, and the PR also changes documentation or adds a quest that stands
+  in for no other. A claim that only deletes, even with the link edits `quest rm`
+  makes, abandons its quest.
+
+`retire/` branches and PRs exempt from review, such as promotions, syncs, and
+an unmixed bot's, are exempt. The gate reads paths, not intent, so a PR that
+also changes code is left to review.
+
 ### What only a person may land
 
 `quest pr land` and [`quest-land`](../merge-queue.md) both refuse a PR,
@@ -69,7 +88,7 @@ until a person picks its head, when:
 | Refusal | Why |
 | --- | --- |
 | `decisions_pending` | `## Review` lists an item, or the review that counts flagged decisions, and `## Decisions` does not settle each one. An entry settles an item by naming its `path:line`, or a code span or link around the path for a whole-file decision. It is a `Maintainer:` entry, or an `Orchestrator:` one when no `Ask first` gate tripped or the base's `quest.toml` sets `[repo] decisions = "orchestrator"`. Nothing in the body of an author who cannot push settles one. |
-| `ask_first` | The review that counts attested a tripped `Ask first` gate (`plan_override`, `pivot`, `trust_boundary`, or `irreversible`), or attests none at all, as when none counts for the head or it is a contributor's. With `decisions = "orchestrator"`, of the four only `trust_boundary` does. |
+| `ask_first` | The review that counts attested a tripped `Ask first` gate (`plan_override`, `pivot`, `trust_boundary`, or `irreversible`), or attests none at all, as when none counts for the head or it is a contributor's. With `decisions = "orchestrator"`, `trust_boundary` and `irreversible` still do. |
 | `breaking` | Its title marks a breaking change (`feat!:`), unless the base sets `decisions = "orchestrator"`. |
 
 A person's pick is a comment whose first line is exactly
@@ -152,7 +171,7 @@ the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
   except for a `quest-park/*` PR.
 - A `quest review` of this exact head passed (`current` `local-review` status; `diff-identical` and regenerated heads require `quest pr land`), except for a valid `quest-park/*` PR, which needs no review. When review coverage is required, it must attest that no
   [`Ask first` gate](../review.md) was tripped (under
-  `[repo] decisions = "orchestrator"`, only `trust_boundary` gates block here),
+  `[repo] decisions = "orchestrator"`, `trust_boundary` and `irreversible` gates still block here),
   with no decision flagged there or listed in the PR's `## Review` unless
   settled by `Maintainer:` or `Orchestrator:` entries naming each `path:line` or a
   code span or link around the path for a whole-file decision when the review
@@ -167,9 +186,10 @@ the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
   `CLAUDE.md`, `GEMINI.md`, `REVIEW.md`, `VISION.md`, `SKILL.md`, `AGENTS.override.md`,
   `.claude/settings.json`, `.claude/settings.local.json`, `.claude/`, `.agents/`, `.codex/`, and `.gemini/`
   rule/skill directories, or `packages/cli/assets/{CONTEXT.md,context/,skills/}`),
-  and (unless `[repo] decisions = "orchestrator"`) its title marks no breaking
-  change (`feat!:`), and no migration drops a table or column, truncates one, or
-  has an unread diff (when GitHub omits `patch`).
+  does not [drop a quest unfinished](#dropped-quests),
+  and no migration drops a table or column, truncates one, or has an unread diff
+  (when GitHub omits `patch`), and (unless `[repo] decisions = "orchestrator"`)
+  its title marks no breaking change (`feat!:`).
 - Its merge method is not in doubt: the base has a merge queue or `quest land`,
   or the repository allows a single method.
 

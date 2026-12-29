@@ -143,8 +143,8 @@ export interface OwnQueue extends Recovery {
 	gates?: Map<number, { key: string; gates: HeadGates }>;
 	/** Unresolved candidate-check warnings emitted on the last pass, so unchanged misconfigurations log once. */
 	warnedChecks?: Set<string>;
-	/** Agent-rule checks cached for each exact queued head and base. */
-	agentRules?: Record<string, { key: string; reason: string | null }>;
+	/** Agent-rule and quest-drop checks cached for each exact queued head and base. */
+	agentRules?: Record<string, { key: string; reason: string | null; questDrop: string | null }>;
 }
 
 type DropReason = "failed_checks" | "checks_timed_out" | "merge_conflict";
@@ -1517,7 +1517,8 @@ class Queue {
 	 * Why `entry`'s pinned head on commit `base` lacks required review coverage, as
 	 * {@link unreviewedHead} says; null when it may land. A review that covered it holds until a landing asks `again`.
 	 */
-	async unreviewed({ number, approved, enabledAt }: Entry, base: string, again = false): Promise<string | null> {
+	async unreviewed(entry: Entry, base: string, again = false): Promise<string | null> {
+		const { number, approved } = entry;
 		this.queue.reviewed ??= new Map();
 		const { reviewed, root, state } = this.queue;
 		const key = `${base} ${approved}`;
@@ -1529,15 +1530,8 @@ class Queue {
 		}
 		// Coverage is deliberately sticky between head/base changes. Before a landing, `again` forces a fresh read.
 		if (known.covered && !again) return null;
-		await this.fetchHead(approved);
-		this.queue.gates ??= new Map();
-		const gatesKey = `${enabledAt} ${base} ${approved}`;
-		let knownGates = this.queue.gates.get(number);
-		if (knownGates?.key !== gatesKey || again) {
-			knownGates = { key: gatesKey, gates: await headGates(this.github, pr, approved, base, state, root) };
-			this.queue.gates.set(number, knownGates);
-		}
-		const why = await unreviewedHead(this.github, pr, approved, state, root, knownGates.gates.exempt);
+		const { exempt } = await this.gates(entry, base, again);
+		const why = await unreviewedHead(this.github, pr, approved, state, root, exempt);
 		known.covered = why === null;
 		return why;
 	}
@@ -1553,19 +1547,25 @@ class Queue {
 	 * Why landing `entry`, as the live `pull` shows it, on commit `base` still takes a person's pick, as {@link unpicked}
 	 * says; null when it may land. What its reviews attest and who picked it hold until a landing asks `again`.
 	 */
-	async unpicked({ number, approved, enabledAt }: Entry, pull: ObjectValue, base: string, again = false) {
+	async unpicked(entry: Entry, pull: ObjectValue, base: string, again = false) {
+		const pr = { ...this.repository, number: entry.number, base: this.base };
+		return unpicked(this.github, pr, pull, await this.gates(entry, base, again));
+	}
+
+	/** The {@link headGates} of `entry`'s pinned head on commit `base`, which hold until a landing asks `again`. */
+	async gates({ number, approved, enabledAt }: Entry, base: string, again = false): Promise<HeadGates> {
 		this.queue.gates ??= new Map();
 		const { gates, state, root } = this.queue;
 		// A pick made again may follow a comment this one lacked.
 		const key = `${enabledAt} ${base} ${approved}`;
-		const pr = { ...this.repository, number, base: this.base };
 		let known = gates.get(number);
 		if (known?.key !== key || again) {
 			await this.fetchHead(approved);
+			const pr = { ...this.repository, number, base: this.base };
 			known = { key, gates: await headGates(this.github, pr, approved, base, state, root) };
 			gates.set(number, known);
 		}
-		return unpicked(this.github, pr, pull, known.gates);
+		return known.gates;
 	}
 
 	/** Where the active candidate's required checks stand on its tip, and the runs on the candidate branch. */
@@ -1664,6 +1664,7 @@ export async function ownPass(
 			carried: (number, head) => carriedBy(state, number, head),
 			candidateChecks: queue.candidateChecks,
 			agentRules: queue.agentRules,
+			exempt: async (entry, sha) => (await own.gates(entry, sha)).exempt,
 		},
 	);
 	queue.warnedChecks = seenWarnings;

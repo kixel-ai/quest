@@ -21,6 +21,7 @@ export type Reason =
 	| "unreviewed"
 	| "security_pass"
 	| "agent_rules"
+	| "quest_drop"
 	| "caused_by"
 	// What a person decides by picking the head: a `## Review` item nobody settled, an `Ask first` gate, a breaking title.
 	| "decisions_pending"

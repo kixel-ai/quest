@@ -11,7 +11,7 @@ import { isHoldLabel } from "@kixel-ai/quest-core/hold";
 import { isLinkOnlyQuestEdit } from "@kixel-ai/quest-core/merge";
 import { instructionReason } from "@kixel-ai/quest-core/paths";
 import { afkUnsure } from "@kixel-ai/quest-core/pr-body";
-import { evaluatePr, type LandFacts, type PrBlocker } from "@kixel-ai/quest-core/pr-policy";
+import { evaluatePr, type LandFacts, type PrBlocker, questDropReason } from "@kixel-ai/quest-core/pr-policy";
 import {
 	type CheckSpec,
 	commitCheckContexts,
@@ -40,7 +40,7 @@ import {
 	string,
 	unanswered,
 } from "@kixel-ai/quest-github/client";
-import { headPaths } from "@kixel-ai/quest-github/files";
+import { headChanges } from "@kixel-ai/quest-github/files";
 import { LAND_CHECK, manualPicked, pinned, type Reason } from "@kixel-ai/quest-github/land";
 import { contributorClearance, REVIEW_CONTEXT } from "@kixel-ai/quest-github/review-trust";
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
@@ -385,8 +385,10 @@ interface QueueOptions {
 	 * admission: omitted from PR-head checks while staying strictly required on the candidate tip.
 	 */
 	candidateChecks?: readonly CandidateCheck[];
-	/** Cached agent-rule checks, keyed by PR number and the exact head/base pair. */
-	agentRules?: Record<string, { key: string; reason: string | null }>;
+	/** Cached agent-rule and quest-drop checks, keyed by PR number and the exact head/base pair. */
+	agentRules?: Record<string, { key: string; reason: string | null; questDrop: string | null }>;
+	/** Whether no review judges `entry` on commit `base`, as `quest pr land` exempts it, asked only of one that drops quests. */
+	exempt?(entry: Entry, base: string): Promise<boolean>;
 }
 
 /**
@@ -403,7 +405,7 @@ export async function resolveQueue(
 	deps: GitHubDependencies,
 	options: QueueOptions = {},
 ): Promise<Plan> {
-	const { carried, candidateChecks, agentRules } = options;
+	const { carried, candidateChecks, agentRules, exempt } = options;
 	const github = new GitHub(deps);
 	const name = `${repository.owner}/${repository.repo}`;
 	const settings = object(await (await github.request(repositoryPath(repository))).json());
@@ -515,21 +517,24 @@ export async function resolveQueue(
 		};
 		const signals = held.get(entry.number)?.head === head ? held.get(entry.number)!.signals : [];
 		const ruleKey = `${head} ${sha} ${approved ?? ""} ${manualPick}`;
-		let rules = agentRules?.[String(entry.number)]?.key === ruleKey ? agentRules[String(entry.number)]!.reason : null;
-		if (agentRules?.[String(entry.number)]?.key !== ruleKey) {
-			rules =
-				approved !== null && approved === head && !manualPick
-					? ((paths) => (paths === null ? "it changes more files than GitHub lists" : instructionReason(paths)))(
-							await headPaths(github, repository, ref, sha!, approved),
-						)
-					: null;
-			if (agentRules) agentRules[String(entry.number)] = { key: ruleKey, reason: rules };
+		const cached = agentRules?.[String(entry.number)];
+		let rules = cached?.key === ruleKey ? cached.reason : null;
+		let drop = cached?.key === ruleKey ? cached.questDrop : null;
+		if (cached?.key !== ruleKey) {
+			if (approved !== null && approved === head && !manualPick) {
+				const changed = await headChanges(github, repository, ref, sha!, approved);
+				rules = changed === null ? "it changes more files than GitHub lists" : instructionReason(changed.paths);
+				drop = changed === null ? null : questDropReason(changed.changes, entry.branch);
+				if (drop !== null && (await exempt?.(entry, sha!))) drop = null;
+			}
+			if (agentRules) agentRules[String(entry.number)] = { key: ruleKey, reason: rules, questDrop: drop };
 		}
 		const { blockers } = evaluatePr(
 			{
 				reviewDecision: decisionOf(node),
 				signals,
 				agentRules: rules,
+				questDrop: drop,
 				manualPick,
 				head,
 				picked: approved ?? undefined,
@@ -555,6 +560,11 @@ export async function resolveQueue(
 			eject(
 				"agent_rules",
 				`${rules}; this head was not picked with the manual marker; a maintainer must pick it with quest pr land --pick`,
+			);
+		} else if (blocked("quest_drop")) {
+			eject(
+				"quest_drop",
+				`${drop}; this head was not picked with the manual marker; a maintainer must pick it with quest pr land --pick`,
 			);
 		} else {
 			let unmet: { failing: string[]; pending: string[] } = { failing: [], pending: [] };

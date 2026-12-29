@@ -64,10 +64,23 @@ describe("quest land", () => {
 		expect(plan.queue.map(({ number }) => number)).toEqual([pull.number]);
 	});
 
+	test("quest-drop PRs require a head-bound manual pick", async () => {
+		const forge = new Forge();
+		forge.advance({ "quest/m1/old.md": "# [S] Old quest\n\n## Goal\n\nOld.\n" });
+		const pull = forge.pull("Drop old quest", { "quest/m1/old.md": null });
+		let plan = await resolveQueue(REPOSITORY, SQUASH, await forge.deps());
+		expect(plan.eject).toMatchObject([{ number: pull.number, reason: "quest_drop" }]);
+		expect(plan.eject[0]!.detail).toContain("quest pr land --pick");
+		pull.autoMerge = { ...pull.autoMerge!, commitBody: pin(pull.head!, true) };
+		plan = await resolveQueue(REPOSITORY, SQUASH, await forge.deps());
+		expect(plan.eject).toEqual([]);
+		expect(plan.queue.map(({ number }) => number)).toEqual([pull.number]);
+	});
+
 	test("does not reuse an unpinned agent-rule result after the same head is picked", async () => {
 		const forge = new Forge();
 		const pull = forge.pull("Rules", { "AGENTS.md": "new rules\n" });
-		const agentRules: Record<string, { key: string; reason: string | null }> = {};
+		const agentRules: Record<string, { key: string; reason: string | null; questDrop: string | null }> = {};
 		pull.autoMerge = { ...pull.autoMerge!, commitBody: pin("f".repeat(40)) };
 		let plan = await resolveQueue(REPOSITORY, SQUASH, await forge.deps(), { agentRules });
 		expect(plan.eject).toMatchObject([{ number: pull.number, reason: "head_moved" }]);

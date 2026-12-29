@@ -24,7 +24,7 @@ import { ready } from "@kixel-ai/quest-core/ready";
 import type { CheckedWait, WaitingQuest } from "@kixel-ai/quest-core/unblocked";
 import { namedPullRequests, pullsBetween } from "@kixel-ai/quest-github/claims";
 import { GitHubGraphQLError, type GitHubReader, repositoryPath, requirements } from "@kixel-ai/quest-github/client";
-import { fileTexts, headFiles, headPaths, namedPullFiles, openPullFilesAndPulls } from "@kixel-ai/quest-github/files";
+import { fileTexts, headChanges, headFiles, namedPullFiles, openPullFilesAndPulls } from "@kixel-ai/quest-github/files";
 import { REVIEW_CONTEXT, reviewStatuses, writerComments } from "@kixel-ai/quest-github/review-trust";
 import { landPicked } from "@kixel-ai/quest-github/signals";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
@@ -46,6 +46,8 @@ export interface PullState {
 	sweep: PullFiles;
 	/** Previous paths of renamed files, read only when the sweep reports a rename; null when they could not all be listed. */
 	renamedFrom?: readonly string[] | null;
+	/** What it does to each file, with where each rename came from; read with {@link renamedFrom}. */
+	changes?: NonNullable<Awaited<ReturnType<typeof headChanges>>>["changes"];
 	pull: Pick<OpenPull, "branch" | "head" | "sha" | "body" | "title">;
 	/** Verified only when a recorded pick would clear a blocker on this head. */
 	landPick?: boolean;
@@ -272,13 +274,10 @@ export async function gather(
 	const renamed = new Map(
 		await Promise.all(
 			unsettled.map(async (sweep) => {
-				if (!Object.values(sweep.changes).includes("renamed")) return [sweep.number, [] as string[]] as const;
+				if (!Object.values(sweep.changes).includes("renamed")) return [sweep.number, undefined] as const;
 				const tip = required.get(sweep.base!)?.tip;
 				if (tip === undefined) return [sweep.number, null] as const;
-				const all = await headPaths(reader, repository, sweep.base!, tip, sweep.headSha!);
-				if (all === null) return [sweep.number, null] as const;
-				const known = new Set(sweep.files);
-				return [sweep.number, all.filter((path) => !known.has(path))] as const;
+				return [sweep.number, await headChanges(reader, repository, sweep.base!, tip, sweep.headSha!)] as const;
 			}),
 		),
 	);
@@ -295,7 +294,11 @@ export async function gather(
 			const previous = renamed.get(sweep.number);
 			return {
 				sweep,
-				...(previous === null || (previous && previous.length > 0) ? { renamedFrom: previous } : {}),
+				...(previous === null && { renamedFrom: null }),
+				...(previous && {
+					renamedFrom: previous.paths.filter((path) => !sweep.files.includes(path)),
+					changes: previous.changes,
+				}),
 				pull: byNumber.get(sweep.number)!,
 				status: settled(sweep) ? null : (status.get(sweep.number) ?? null),
 				...(only && { shown: status.get(sweep.number)! }),

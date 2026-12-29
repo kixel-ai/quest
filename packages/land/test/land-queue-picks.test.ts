@@ -113,10 +113,12 @@ describe("the own queue's picks only a person may land", () => {
 		forge.advance(ORCHESTRATOR);
 		forge.pull("Boundary", { "a.txt": "a\n" }, { pull: { reviewed: ", asks trust_boundary" } });
 		forge.pull("Unattested", { "b.txt": "b\n" }, { pull: { reviewed: "" } });
-		forge.pull("feat!: pivot", { "c.txt": "c\n" }, { pull: { reviewed: ", asks plan_override+pivot+irreversible" } });
-		expect(await pass()).toEqual(["ejected 2", "ejected 3", "building 4"]);
+		forge.pull("Irreversible", { "d.txt": "d\n" }, { pull: { reviewed: ", asks irreversible" } });
+		forge.pull("feat!: pivot", { "c.txt": "c\n" }, { pull: { reviewed: ", asks plan_override+pivot" } });
+		expect(await pass()).toEqual(["ejected 2", "ejected 3", "ejected 4", "building 5"]);
 		expect(forge.comment(2)).toContain("<!-- quest land: ask_first -->");
 		expect(forge.comment(3)).toContain("<!-- quest land: unreviewed -->");
+		expect(forge.comment(4)).toContain("<!-- quest land: ask_first -->");
 	});
 
 	test("no pick lands a ## Waiting section, even one added while the candidate builds", async () => {
@@ -180,6 +182,17 @@ describe("the own queue's picks only a person may land", () => {
 		expect(await pass()).toEqual(["building 2"]);
 		report(forge, "SUCCESS");
 		expect(await pass()).toEqual(["landed 2"]);
+	});
+
+	test("a quest drop exempt from review lands without a pick, as quest pr land lets it", async () => {
+		const quest = "# [S] Old\n\n## Goal\n\nOld.\n";
+		const { forge, pass } = queueSetup();
+		forge.advance({ "quest/m0/a.md": quest, "quest/m0/b.md": quest, "quest/m0/c.md": quest });
+		forge.pull("Sync", { "quest/m0/a.md": null }, { branch: BACK_SYNC, pull: { reviewed: null } });
+		forge.pull("Bot", { "quest/m0/b.md": null }, { pull: { author: "renovate[bot]", reviewed: null } });
+		forge.pull("Drop", { "quest/m0/c.md": null }, { branch: "quest/m0/c" });
+		expect(await pass()).toEqual(["ejected 3", "building 1"]);
+		expect(forge.comment(3)).toContain("<!-- quest land: quest_drop -->");
 	});
 
 	test("a branch that only names itself a park or a retirement is asked for one", async () => {

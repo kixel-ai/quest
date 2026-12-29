@@ -45,6 +45,7 @@ export type Given = Partial<Omit<Status, "checks">> & {
 	body?: string;
 	files?: string[];
 	renamedFrom?: string[] | null;
+	changes?: PullState["changes"];
 	sweep?: Partial<PullFiles>;
 	waits?: CheckedWait[];
 	resolvesThreads?: boolean;
@@ -65,6 +66,7 @@ export function pull(given: Given = {}, number = 1): PullState {
 		body = "",
 		files = ["src/a.ts"],
 		renamedFrom,
+		changes,
 		sweep,
 		checks,
 		...rest
@@ -75,6 +77,7 @@ export function pull(given: Given = {}, number = 1): PullState {
 	return {
 		sweep: { number, url, files, changes: {}, headSha: HEAD, base: "main", idleSince: LATER, ...sweep },
 		...(renamedFrom !== undefined && { renamedFrom }),
+		...(changes !== undefined && { changes }),
 		pull: { branch, head: from, sha: HEAD, title, body },
 		waits,
 		resolvesThreads,

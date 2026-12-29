@@ -4,6 +4,7 @@
 
 import type { AskFirst } from "@kixel-ai/quest-protocol/constants";
 import { refused as causedByRefused } from "./caused";
+import { branchQuest, isQuest, retirement } from "./doc";
 import type { FileChange, SecurityPass, Status } from "./forge";
 import { AWAITING_PICK_LABEL } from "./hold";
 import { IDLE_REASONS, type IdleReason, reviewerOutage } from "./idle";
@@ -60,6 +61,7 @@ export const TRIAGE_BLOCKERS = [
 	"open_findings",
 	"outside_wait",
 	"parking",
+	"quest_drop",
 	"queued",
 	"release",
 	"review_lock",
@@ -165,6 +167,8 @@ export interface LandFacts extends IdleFacts {
 	landPick?: boolean;
 	/** Why changing agent instructions, skills, or context needs a person's pick, or null. */
 	agentRules?: string | null;
+	/** Why dropping a quest without implementing it needs a person's pick, or null. */
+	questDrop?: string | null;
 	/** Whether the active queue request pins this exact head with a manual `quest pr land` marker. */
 	manualPick?: boolean;
 	/** Whether the base's `quest.toml` sets `[repo] decisions = "orchestrator"`. */
@@ -321,9 +325,9 @@ const blocker = <Code extends PrBlockerCode>(code: Code, detail: string | null =
 const named = (checks: readonly { name: string }[]): string => checks.map(({ name }) => name).join(", ");
 /** What `ask_first` says of a head whose tripped gates nobody attested, which fails closed. */
 export const UNATTESTED = "its review attests nothing about the Ask first gates";
-/** On an orchestrator-decides base only a wider trust boundary requires a human pick. */
+/** On an orchestrator-decides base, trust boundaries and irreversible operations still require a human pick. */
 const humanGates = (gates: readonly AskFirst[], orchestrator: boolean) =>
-	orchestrator ? gates.filter((gate) => gate === "trust_boundary") : gates;
+	orchestrator ? gates.filter((gate) => gate === "trust_boundary" || gate === "irreversible") : gates;
 const askFirst = (gates: readonly AskFirst[]) =>
 	blocker("ask_first", `its review tripped Ask first gates: ${gates.join(", ")}`);
 const held = ({ holds, starterHold }: Pick<IdleFacts, "holds" | "starterHold">) =>
@@ -343,6 +347,65 @@ const queued = (facts: Pick<IdleFacts, "mergeQueue" | "autoMerge" | "head" | "me
 		!armedElsewhere(facts) &&
 		facts.mergeable !== "conflicting" &&
 		!failing(facts.checks).some(({ required }) => required));
+
+/** The folder a quest file's tree sits in, such as `app/`, or `""` at the top level; null when `path` is no quest. */
+const questFolder = (path: string): string | null =>
+	isQuest(path) ? (/^((?:.*?\/)??)quest\/.+$/.exec(path)?.[1] ?? null) : null;
+/** What a quest is called wherever it sits: its file name, or an epic README's directory. */
+const questName = (path: string): string => path.replace(/(?:\/README)?\.md$/, "").replace(/^.*\//, "");
+/** Whether the quest `added` stands in for the dropped `removed`: a move keeps its name, and a split nests or extends it. */
+const replacesQuest = (added: string, removed: string): boolean => {
+	const stem = removed.replace(/(?:\/README)?\.md$/, "");
+	return questName(added) === questName(removed) || added.startsWith(`${stem}/`) || added.startsWith(`${stem}-`);
+};
+
+/**
+ * Why a PR drops quests without finishing or replacing them, or null. Only a PR confined to quest trees and
+ * documentation (`docs/`, root `*.md`) can. Each quest it removes needs its own account: an added quest that moves or
+ * splits it, each standing in for one removal, or, for the quest its `quest/*` branch claims and that quest's epic
+ * READMEs, something the claim delivered. Edits to surviving quests deliver nothing, since `quest rm` makes them as it
+ * drops links. A `retire/` branch is exempt.
+ */
+export function questDropReason(
+	changes: readonly { path: string; previous?: string | null; change: FileChange }[],
+	branch?: string,
+): string | null {
+	if (branch !== undefined && retirement(branch, "", null).kind === "retirement") return null;
+	const removed = changes.flatMap(({ path, previous, change }) => {
+		if (change === "removed") return questFolder(path) === null ? [] : [path];
+		// A rename out of the tree drops the quest it took.
+		return change === "renamed" && previous && questFolder(previous) !== null && questFolder(path) === null
+			? [previous]
+			: [];
+	});
+	if (removed.length === 0) return null;
+	const trees = [...new Set(removed.map((path) => `${questFolder(path)}quest/`))];
+	const planned = (path: string) => trees.some((tree) => path.startsWith(tree)) || questFolder(path) !== null;
+	if (!changes.every(({ path }) => planned(path) || /(?:^|\/)docs\/.+|^[^/]+\.md$/.test(path))) return null;
+
+	const spare = changes
+		.filter(({ path, change }) => change === "added" && questFolder(path) !== null)
+		.map(({ path }) => path);
+	let dropped = removed.filter((path) => {
+		const at = spare.findIndex((each) => replacesQuest(each, path));
+		if (at !== -1) spare.splice(at, 1);
+		return at === -1;
+	});
+	// A claim delivers documentation or the quests it planned. One that only deletes abandons its quest.
+	const delivered = spare.length > 0 || changes.some(({ path, change }) => change !== "removed" && !planned(path));
+	if (delivered && branch?.startsWith("quest/")) {
+		const own = dropped.find((path) =>
+			[branchQuest(branch), `${branch}/README.md`].includes(path.slice(questFolder(path)!.length)),
+		);
+		if (own !== undefined)
+			dropped = dropped.filter(
+				(path) => path !== own && !(path.endsWith("/README.md") && own.startsWith(path.slice(0, -"README.md".length))),
+			);
+	}
+	if (dropped.length === 0) return null;
+	const sample = dropped.slice(0, 3).join(", ");
+	return `it drops ${dropped.length === 1 ? sample : `${dropped.length} quests (${sample}${dropped.length > 3 ? ", ..." : ""})`}`;
+}
 
 /** Whether a local review counts for the head. */
 export const reviewCounts = ({ reviewRecord }: Pick<Status, "reviewRecord">): boolean =>
@@ -432,6 +495,10 @@ const LAND_GATES = {
 		agentRules === null || (manualPick && head !== undefined && picked !== undefined && head === picked)
 			? null
 			: blocker("agent_rules", agentRules),
+	quest_drop: ({ questDrop = null, exempt, manualPick = false, head, picked }) =>
+		questDrop === null || exempt || (manualPick && head !== undefined && picked !== undefined && head === picked)
+			? null
+			: blocker("quest_drop", questDrop),
 } satisfies Record<string, (facts: Partial<LandFacts>) => PrBlocker | null>;
 
 /** What of `facts` only a person's recorded pick of the head may land. */
@@ -454,7 +521,15 @@ const PICK_GATES = [
 /** The gates each landing mode applies, in the order its caller reports them. */
 const LAND_ORDER: Record<"manual_land" | "auto_land" | "queue_tick", readonly (keyof typeof LAND_GATES)[]> = {
 	manual_land: PICK_GATES,
-	auto_land: ["not_open", "head_moved", "awaiting_pick", ...PICK_GATES.slice(2), ...PICK_CLEARS, "agent_rules"],
+	auto_land: [
+		"not_open",
+		"head_moved",
+		"awaiting_pick",
+		...PICK_GATES.slice(2),
+		...PICK_CLEARS,
+		"agent_rules",
+		"quest_drop",
+	],
 	// The pick already passed the rest, or the queue's own required checks decide them.
 	queue_tick: [
 		"held",
@@ -467,6 +542,7 @@ const LAND_ORDER: Record<"manual_land" | "auto_land" | "queue_tick", readonly (k
 		"security_pass",
 		...PICK_CLEARS,
 		"agent_rules",
+		"quest_drop",
 	],
 };
 
@@ -526,6 +602,7 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 	const caused = LAND_GATES.caused_by(facts);
 	const paths = (files ?? []).flatMap(({ path, previous }) => (previous === null ? [path] : [path, previous]));
 	const rules = instructionReason(paths);
+	const drop = files === null ? null : questDropReason(files, facts.branch);
 	const guarded =
 		protectedReason(paths) ??
 		paths
@@ -601,13 +678,10 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 		!orchestrator && BREAKING.test(facts.title) && blocker("breaking", "its title marks a breaking change"),
 		files === null && blocker("unlisted_files", "it changes more files than GitHub lists"),
 		rules !== null && blocker("agent_rules", rules),
+		drop !== null && blocker("quest_drop", drop),
 		guarded !== undefined && blocker("protected_path", guarded),
-		!orchestrator &&
-			unread !== undefined &&
-			blocker("destructive_migration", `GitHub sends no diff of the migration ${unread.path}`),
-		!orchestrator &&
-			destroys !== undefined &&
-			blocker("destructive_migration", `${destroys.path} drops or truncates stored data`),
+		unread !== undefined && blocker("destructive_migration", `GitHub sends no diff of the migration ${unread.path}`),
+		destroys !== undefined && blocker("destructive_migration", `${destroys.path} drops or truncates stored data`),
 	];
 	return gates.filter((gate) => gate !== false);
 }
@@ -807,6 +881,7 @@ function triage(facts: TriageFacts): Triage {
 	// Only a person's pick lands these, and whoever picks still settles every gate a candidate leaves to judge.
 	const awaiting = LAND_GATES.awaiting_pick(facts);
 	const rules = facts.agentRules ?? instructionReason(facts.files);
+	const questDrop = exempt ? null : (facts.questDrop ?? null);
 	const breaking = LAND_GATES.breaking(gates);
 	const picks = [
 		...(manual ? [blocker("manual_dequeue", detail)] : []),
@@ -815,6 +890,7 @@ function triage(facts: TriageFacts): Triage {
 		...(facts.optOut === null ? [] : [blocker("auto_merge_off", facts.optOut)]),
 		...(awaiting === null ? [] : [awaiting]),
 		...(rules === null ? [] : [blocker("agent_rules", rules)]),
+		...(questDrop === null ? [] : [blocker("quest_drop", questDrop)]),
 	];
 	return {
 		action: picks.length > 0 ? "ask_human" : "merge_candidate",

@@ -412,6 +412,20 @@ const cases: [string, Given, string][] = [
 	["a PR editing a shipped skill", { files: ["packages/cli/assets/skills/plan.md"] }, "ask_human: agent_rules"],
 	["a PR renaming out of AGENTS.md", { files: ["docs/old.md"], renamedFrom: ["AGENTS.md"] }, "ask_human: agent_rules"],
 	[
+		"a PR deleting only the quest it claims",
+		{ files: ["quest/m0/a.md"], sweep: { changes: { "quest/m0/a.md": "removed" } } },
+		"ask_human: quest_drop",
+	],
+	[
+		"a PR renaming a quest out of the tree",
+		{
+			files: ["docs/old.md"],
+			renamedFrom: ["quest/m1/old.md"],
+			changes: [{ path: "docs/old.md", previous: "quest/m1/old.md", change: "renamed" }],
+		},
+		"ask_human: quest_drop",
+	],
+	[
 		"a PR whose renamed files could not all be listed",
 		{ files: ["docs/old.md"], renamedFrom: null },
 		"ask_human: agent_rules",

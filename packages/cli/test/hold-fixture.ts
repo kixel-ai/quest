@@ -80,6 +80,8 @@ export class FakePull {
 	/** Runs on each comparison of the head with the base, whose last is the last request before landing. */
 	afterCompare?: () => void;
 	base = BASE;
+	/** Where the head forked from the base, as each comparison reports it. */
+	mergeBase = FORK;
 	/** Check names the base branch's rulesets require. */
 	required: string[] = [];
 	/** The base branch's other ruleset rules. */
@@ -379,7 +381,7 @@ export class FakePull {
 			return json(200, {
 				status: compared[1] === this.head ? this.comparison : "ahead",
 				base_commit: { sha: this.base },
-				merge_base_commit: { sha: FORK },
+				merge_base_commit: { sha: this.mergeBase },
 				files,
 			});
 		}

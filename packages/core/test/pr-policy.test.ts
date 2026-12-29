@@ -10,6 +10,7 @@ import {
 	type LandFacts,
 	pickNeeded,
 	QUEUE_CHECK,
+	questDropReason,
 	REVIEW_CONTEXT,
 	type TriageFacts,
 } from "../src/pr-policy";
@@ -745,18 +746,42 @@ test('[repo] decisions = "orchestrator" routes decidable gates to decide while k
 		"merge_candidate",
 	);
 
-	// Semantic Ask first narrows to trust_boundary alone; breaking & destructive migrations pass cli_auto_enqueue
+	// Semantic Ask first narrows to trust_boundary and irreversible; breaking titles pass cli_auto_enqueue while destructive migrations still block
 	expect(triage({ ...orch, tracked: false }).judge).toEqual([]);
 	expect(
 		enqueue(
 			{
 				...orch,
-				reviewRecord: { state: "current", head: HEAD, localReview: true, askFirst: ["pivot", "irreversible"] },
+				reviewRecord: { state: "current", head: HEAD, localReview: true, askFirst: ["pivot", "plan_override"] },
 			},
-			["migrations/0001.sql"],
+			["src/app.ts"],
 			"feat!: drop legacy",
 		).action,
 	).toBe("land");
+	expect(
+		codes(
+			enqueue({
+				...orch,
+				reviewRecord: { state: "current", head: HEAD, localReview: true, askFirst: ["irreversible"] },
+			}),
+		),
+	).toEqual(["ask_first"]);
+	expect(
+		codes(
+			evaluatePr(
+				{
+					...clean,
+					...orch,
+					files: [{ path: "migrations/0001.sql", previous: null, change: "modified", added: "DROP TABLE legacy;" }],
+					inBase: true,
+					gated: true,
+					queued: false,
+					ambiguousMethod: false,
+				},
+				"cli_auto_enqueue",
+			),
+		),
+	).toEqual(["destructive_migration"]);
 	expect(
 		codes(
 			enqueue({
@@ -800,6 +825,31 @@ test('[repo] decisions = "orchestrator" routes decidable gates to decide while k
 		blockers: [{ code: "agent_rules" }],
 	});
 	expect(codes(enqueue({ ...orch }, ["AGENTS.md"]))).toEqual(["agent_rules"]);
+	expect(triage({ ...orch, questDrop: "it drops quest/m1/old.md" })).toMatchObject({
+		action: "ask_human",
+		blockers: [{ code: "quest_drop" }],
+	});
+	expect(triage({ ...orch, exempt: true, questDrop: "it drops quest/m1/old.md" }).action).toBe("merge_candidate");
+	expect(codes(land("auto_land", { ...orch, questDrop: "it drops quest/m1/old.md" }))).toEqual(["quest_drop"]);
+	expect(land("auto_land", { ...orch, exempt: true, questDrop: "it drops quest/m1/old.md" }).action).toBe("land");
+	expect(land("manual_land", { ...orch, questDrop: "it drops quest/m1/old.md" }).action).toBe("land");
+	expect(
+		codes(
+			evaluatePr(
+				{
+					...clean,
+					...orch,
+					title: "chore: drop old quest",
+					files: [{ path: "quest/m1/old.md", previous: null, change: "removed", added: "" }],
+					inBase: true,
+					gated: true,
+					queued: false,
+					ambiguousMethod: false,
+				},
+				"cli_auto_enqueue",
+			),
+		),
+	).toContain("quest_drop");
 	expect(codes(enqueue({ ...orch }, [".github/workflows/ci.yml"]))).toEqual(["protected_path"]);
 	expect(codes(enqueue({ ...orch }, ["quest.toml"]))).toEqual(["protected_path"]);
 	expect(triage({ ...orch, branch: "release-plz-2026-12-26" })).toMatchObject({
@@ -830,14 +880,79 @@ test('[repo] decisions = "orchestrator" routes decidable gates to decide while k
 	).toMatchObject({ action: "ask_human", blockers: [{ code: "manual_dequeue" }] });
 });
 
+/** Why a PR from `branch` drops a quest, given `-removed`, `+added`, `~modified`, and `old>new` paths. */
+const drops = (branch: string | undefined, ...paths: string[]) =>
+	questDropReason(
+		paths.map((spec) => {
+			const [previous, path] = spec.split(">");
+			if (path !== undefined) return { path, previous, change: "renamed" };
+			const change = ({ "-": "removed", "+": "added", "~": "modified" } as const)[spec[0] as "-" | "+" | "~"];
+			return { path: spec.slice(1), change };
+		}),
+		branch,
+	);
+
+test("a PR that only drops quests needs a person, whatever branch it comes from", () => {
+	const old = "it drops quest/m1/old.md";
+	for (const branch of [undefined, "chore/tidy", "quest-plan/tidy", "quest/m1/other", "quest/m1/old"]) {
+		expect(drops(branch, "-quest/m1/old.md")).toBe(old);
+		// `quest rm` drops the links to it, which delivers nothing.
+		expect(drops(branch, "-quest/m1/old.md", "~quest/m1/other.md", "~quest/m1/README.md")).toBe(old);
+	}
+	expect(drops(undefined, "-quest/m1/old.md", "-quest/m1/old/diagram.png")).toBe(old);
+	expect(drops(undefined, "-quest/m1/old.md", "+docs/decisions/drop-old.md", "~README.md")).toBe(old);
+	expect(drops(undefined, "quest/m1/old.md>docs/old.md")).toBe(old);
+	expect(drops("quest/m1/foo/a", "-quest/m1/foo/a.md", "-quest/m1/foo/README.md")).toBe(
+		"it drops 2 quests (quest/m1/foo/a.md, quest/m1/foo/README.md)",
+	);
+	expect(drops(undefined, "-quest/a.md", "-quest/b.md", "-quest/c.md", "-quest/d.md")).toBe(
+		"it drops 4 quests (quest/a.md, quest/b.md, quest/c.md, ...)",
+	);
+	expect(drops("retire/quest/m1/old", "-quest/m1/old.md")).toBeNull();
+	expect(drops(undefined)).toBeNull();
+	expect(drops(undefined, "~quest/m1/parked.md")).toBeNull();
+	expect(drops(undefined, "-quest/m1/old.md", "~src/app.ts")).toBeNull();
+	expect(drops(undefined, "-quest/m1/old.md", "~packages/cli/src/quest/tree.ts")).toBeNull();
+});
+
+test("a claim that delivers something finishes its own quest and its epics, and no other", () => {
+	for (const folder of ["", "app/"]) {
+		const own = [`-${folder}quest/m1/foo/a.md`, `-${folder}quest/m1/foo/README.md`];
+		for (const delivered of ["~docs/guide.md", "+README.md", `+${folder}quest/m2/next.md`]) {
+			expect(drops("quest/m1/foo/a", ...own, delivered)).toBeNull();
+			expect(drops("quest/m1/foo/a", ...own, delivered, `-${folder}quest/m1/other.md`)).toBe(
+				`it drops ${folder}quest/m1/other.md`,
+			);
+		}
+		expect(drops("quest/m1/foo/a", ...own)).toContain("it drops 2 quests");
+	}
+	expect(drops("quest/m1/foo/README", "-quest/m1/foo/README.md", "~docs/guide.md")).toBeNull();
+	// Moving another quest is no delivery.
+	expect(drops("quest/m1/a", "-quest/m1/a.md", "-quest/m1/b.md", "+quest/m2/b.md")).toBe("it drops quest/m1/a.md");
+});
+
+test("an added quest accounts for one it moves or splits, never for an unrelated drop", () => {
+	expect(drops(undefined, "-quest/m1/a.md", "+quest/m2/a.md")).toBeNull();
+	expect(drops(undefined, "-quest/m1/a.md", "+quest/m1/a/README.md", "+quest/m1/a/one.md")).toBeNull();
+	expect(drops(undefined, "-quest/m1/a.md", "+quest/m1/a-one.md", "+quest/m1/a-two.md")).toBeNull();
+	expect(
+		drops(undefined, "-quest/m1/e/README.md", "-quest/m1/e/a.md", "+quest/m2/e/README.md", "+quest/m2/e/a.md"),
+	).toBe(null);
+	expect(drops(undefined, "quest/m1/a.md>quest/m2/renamed.md")).toBeNull();
+	expect(drops(undefined, "-quest/m1/old.md", "+quest/m1/unrelated.md")).toBe("it drops quest/m1/old.md");
+	expect(drops(undefined, "-quest/m1/a.md", "+quest/m2/a.md", "-quest/m1/old.md")).toBe("it drops quest/m1/old.md");
+	// One move cannot stand in for two drops.
+	expect(drops(undefined, "-quest/m1/a.md", "-quest/m2/a.md", "+quest/m3/a.md")).toBe("it drops quest/m2/a.md");
+});
+
 const UNPICKED = ["auto_land", "queue_tick"] as const;
 
-test("a tripped Ask first gate takes a person's pick, and only trust_boundary where the orchestrator decides", () => {
+test("a tripped Ask first gate takes a person's pick, and only trust_boundary and irreversible where the orchestrator decides", () => {
 	for (const mode of UNPICKED)
 		for (const orchestratorDecisions of [false, true]) {
 			for (const gate of ASK_FIRST_GATES) {
 				const given: Changes = { askFirst: [gate], orchestratorDecisions };
-				const stops = !orchestratorDecisions || gate === "trust_boundary";
+				const stops = !orchestratorDecisions || gate === "trust_boundary" || gate === "irreversible";
 				expect(land(mode, given).blockers).toEqual(
 					stops ? [{ code: "ask_first", detail: `its review tripped Ask first gates: ${gate}` }] : [],
 				);

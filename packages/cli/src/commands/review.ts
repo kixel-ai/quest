@@ -113,7 +113,8 @@ export function registerReview(cli: Cli): void {
 			"Accept the findings the last round of the checked-out branch, or of the open GitHub PR named, left open, and set " +
 				"the head's quest review commit status to success. Pass --user-asked to attest the user's explicit pick (a pick to " +
 				'merge is none), or --orchestrator when the base\'s quest.toml sets [repo] decisions = "orchestrator" (never on ' +
-				"contributor PRs or PRs changing protected paths, quest.toml, or agent rules).\n\n" +
+				"contributor PRs, PRs that change protected paths, quest.toml, or agent rules, ones whose review tripped the " +
+				"trust_boundary or irreversible Ask first gate, or ones that drop a quest (quest_drop)).\n\n" +
 				`Exits ${RECORDED}, 2 for invalid arguments, and 3 when refused, as when no counting round reviewed this diff ` +
 				"or none of its findings is open.\n\n" +
 				`${DOCS}/review.md`,
